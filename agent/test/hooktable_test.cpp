@@ -472,3 +472,25 @@ TEST_CASE("validateHook: THIS solo en la entrada") {
   CHECK_FALSE(insp::validateHook({"android/app/Dialog", "show", "()V", "screen", "dialog.show", {}, {insp::THIS()}}, why));
   CHECK(why.find("THIS") != std::string::npos);
 }
+
+TEST_CASE("findSameHook: los fijos de prueba solo cuentan en la fixture") {
+  size_t n = 0;
+  const HookSpec* t = hookTable(&n);
+  int bais = -1;
+  for (size_t i = 0; i < n; i++)
+    if (!(t[i].flags & kHookVirtual) && std::strcmp(t[i].category, kTestCategory) == 0 &&
+        std::strcmp(t[i].cls, "java/io/ByteArrayInputStream") == 0)
+      bais = static_cast<int>(i);
+  REQUIRE(bais >= 0);
+  HookSpec h = t[bais];
+  h.category = "x";
+  CHECK(findSameHook(t, n, n, true, h) == bais);   // fixture: idempotente con el fijo de prueba
+  CHECK(findSameHook(t, n, n, false, h) == -1);    // otra app: ranura dinamica propia
+  // Una ranura dinamica (detras de las fijas) con la misma linea si cuenta, aunque sea de categoria prueba.
+  std::vector<HookSpec> v(t, t + n);
+  v.push_back(t[bais]);
+  CHECK(findSameHook(v.data(), v.size(), n, false, h) == static_cast<int>(n));
+  HookSpec other = h;
+  other.method = "noExiste";
+  CHECK(findSameHook(t, n, n, true, other) == -1);
+}

@@ -91,6 +91,9 @@ struct DynByClass {
 std::atomic<const DynByClass*> gDynByClass{nullptr};
 // hooksInit termino: 0 = aun no, 1 = sin ganchos dinamicos (sin breakpoints o sin evento), 2 = listo.
 std::atomic<int> gInitState{0};
+bool gTestHooks;        // hooksInit: ganchos de prueba armados (solo la fixture); lo lee la idempotencia de los dinamicos
+bool gPrepareOk;        // hooksInit pudo habilitar ClassPrepare (sin el, un dinamico de una clase no cargada no se arma)
+bool gDefRejected[kMaxDynamic]; // ranura dinamica cuyo HOOK_DEF rechazo el registro (con gDynMu): responde 0xFFFF
 size_t slotCount() { return gCount + gDynN.load(std::memory_order_acquire); }
 std::mutex gArmMu;
 std::atomic<Armed*> gArmed[kMaxArmed];
@@ -352,7 +355,7 @@ void arm(jvmtiEnv* ti, jclass k, uint16_t id, jmethodID m) {
     a->idField = declaredField(ti, k, idf->field, idf->fieldSig);
     if (!a->idField) HLOG("gancho %u %s: el campo %s no esta en la clase; objId = this", id, h.name, idf->field);
   }
-  if (a->zeroIsTarget) HLOG("gancho %u: la location 0 es destino de un salto (se suprimen entradas repetidas)", id);
+  if (a->zeroIsTarget) HLOG("gancho %u: la location 0 es destino de un salto (se suprimen entradas repetidas)", hookWireId(id, gCount));
 
   // El HOOK_DEF va al registro ANTES de cualquier breakpoint: ningun HOOK de este gancho sale sin su definicion.
   if (!setStatus(id, kHookAvailable, nullptr)) return;
@@ -381,7 +384,7 @@ void arm(jvmtiEnv* ti, jclass k, uint16_t id, jmethodID m) {
     else HLOG("gancho %u: SetBreakpoint fallo en una clase; sigue armado en otra", id);
     return;
   }
-  HLOG("gancho %u armado: %zu retornos, entrada=%d", id, pub->sites.size(), pub->entryBp);
+  HLOG("gancho %u armado: %zu retornos, entrada=%d", hookWireId(id, gCount), pub->sites.size(), pub->entryBp);
 }
 
 void resolveClass(jvmtiEnv* ti, jclass k, const std::vector<uint16_t>& ids) {
@@ -1335,6 +1338,7 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
   struct Done {  // en toda salida: el hilo servidor espera esto antes de atender un HOOKS_ADD
     ~Done() { if (gInitState.load() == 0) gInitState.store(1, std::memory_order_release); }
   } done;
+  gTestHooks = testHooks;
   size_t n = 0;
   const HookSpec* fixed = hookTable(&n);
   if (n > kDynamicHookBase) n = kDynamicHookBase;  // los ids de cable de los dinamicos empiezan en 0x4000
@@ -1400,6 +1404,7 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
   // ClassPrepare antes de pedir las del sistema: una clase preparada entre medio se resuelve dos veces (idempotente).
   bool prepare = ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, nullptr) == JVMTI_ERROR_NONE;
   if (!prepare) HLOG("ganchos: no se pudo habilitar ClassPrepare (solo clases ya cargadas o del sistema)");
+  gPrepareOk = prepare;
 
   // Sin recorrer GetLoadedClasses (27k clases en Kino: GetClassStatus + GetClassSignature por clase, en el hilo
   // principal antes de que corra la app): el agente solo se carga al arrancar (wrap), y en VMInit no hay cargada ninguna
@@ -1435,15 +1440,17 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
 
 // HOOK_DEF de una ranura dinamica recien ocupada (aun pendiente; el armado o "(no disponible)" mandan otro). Si el
 // registro lo rechaza, la ranura queda no disponible (como en setStatus: ningun HOOK sin su definicion).
-static void announceDynamic(uint16_t slot) {
+static bool announceDynamic(uint16_t slot) {
   const HookSpec& h = gTable[slot];
   std::vector<uint8_t> f;
   WireWriter w(f);
   w.begin(MSG_HOOK_DEF); w.u16(hookWireId(slot, gCount)); w.str(h.category); w.str(h.name); w.end();
   if (!emitterRegisterHookDef(f.data(), f.size())) {
     gStatus[slot].store(kHookUnavailable, std::memory_order_release);
-    HLOG("gancho dinamico %u %s: no disponible - HOOK_DEF rechazado por el registro", slot, h.name);
+    HLOG("gancho dinamico %u %s: no disponible - HOOK_DEF rechazado por el registro", hookWireId(slot, gCount), h.name);
+    return false;
   }
+  return true;
 }
 
 // Ranura de una linea: la existente si (clase, metodo, firma) ya esta (fija o dinamica: idempotente) o una nueva.
@@ -1460,11 +1467,10 @@ static int slotForLine(const std::string& line, bool& added, AddState& forced) {
     return -1;
   }
   const size_t slots = slotCount();
-  for (size_t i = 0; i < slots; i++) {
-    const HookSpec& o = gTable[i];
-    if ((o.flags & kHookVirtual) || !o.cls) continue;
-    if (std::strcmp(o.cls, h.cls) == 0 && std::strcmp(o.method, h.method) == 0 && std::strcmp(o.sig, h.sig) == 0)
-      return static_cast<int>(i);
+  if (int same = findSameHook(gTable, slots, gCount, gTestHooks, h); same >= 0) {
+    if (static_cast<size_t>(same) < gCount || !gDefRejected[same - gCount]) return same;
+    forced = AddState::Unavailable;  // sin HOOK_DEF: no se entrega su id
+    return -1;
   }
   if (slots - gCount >= kMaxDynamic) {
     forced = AddState::Unavailable;
@@ -1479,7 +1485,11 @@ static int slotForLine(const std::string& line, bool& added, AddState& forced) {
   auto slot = static_cast<uint16_t>(slots);
   gTable[slot] = h;
   gDynN.store(slots - gCount + 1, std::memory_order_release);
-  announceDynamic(slot);
+  if (!announceDynamic(slot)) {
+    gDefRejected[slot - gCount] = true;
+    forced = AddState::Unavailable;
+    return -1;
+  }
   added = true;
   return slot;
 }
@@ -1540,6 +1550,10 @@ void hooksAddDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& 
     }
     HLOG("ganchos dinamicos: %zu nuevos, GetLoadedClasses %d clases (%d con ganchos) en %llu ms", fresh.size(), n, hit,
          static_cast<unsigned long long>((nowNanos() - t0) / 1000000));
+    if (!gPrepareOk)  // lo que no estaba cargado nunca llegaria por ClassPrepare
+      for (const auto& e : fresh)
+        for (uint16_t j : e.second)
+          if (gStatus[j].load(std::memory_order_acquire) == kHookPending) setStatus(j, kHookUnavailable, "sin ClassPrepare");
   }
   out.clear();
   for (size_t i = 0; i < lines.size(); i++) {
@@ -1567,7 +1581,10 @@ void hooksInitDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>&
   int boot = 0;
   for (const auto& e : fresh) {
     const char* cls = gTable[e.second.front()].cls;
-    if (!isBootClass(cls)) continue;
+    if (!isBootClass(cls)) {
+      if (!gPrepareOk) for (uint16_t j : e.second) setStatus(j, kHookUnavailable, "sin ClassPrepare");
+      continue;
+    }
     boot++;
     jclass k = jni->FindClass(cls);
     if (!k) {

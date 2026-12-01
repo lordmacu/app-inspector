@@ -36,3 +36,11 @@ TEST_CASE("línea desconocida se cuenta") {
   CHECK(c.include == std::vector<std::string>{"a."});
   CHECK(c.badLines == 5);
 }
+
+TEST_CASE("sangría, tabs y espacios finales") {
+  LaunchConfig c = parseLaunchConfig("  hook La/B;|m|()V|screen|x||  \n\tinc\tcom.x. \nexc  a.b. \t\n");
+  CHECK(c.hooks == std::vector<std::string>{"La/B;|m|()V|screen|x||"});
+  CHECK(c.include == std::vector<std::string>{"com.x."});
+  CHECK(c.exclude == std::vector<std::string>{"a.b."});
+  CHECK(c.badLines == 0);
+}

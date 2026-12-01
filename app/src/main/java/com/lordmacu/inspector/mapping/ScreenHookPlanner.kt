@@ -28,8 +28,14 @@ object ScreenHookPlanner {
             if (obf != null) { lines.add(obf); continue }
             if (d.isInlined(f[0], f[1], f[2])) skipped.add("${f[4]}: ${f[0]}.${f[1]} inlineado por R8")
             else skipped.add("${f[4]}: ${f[0]}.${f[1]} no está en el mapping")
-            val fb = FALLBACK[f[4]]?.split('|') ?: continue
-            if (d.obfClass(fb[0]) != null) translate(fb, d)?.let { lines.add(it) }
+            val fb = FALLBACK[f[4]] ?: continue
+            val fbf = fb.split('|')
+            when {
+                // sin renombrar: clase y método reales, pero sus pasos llegan a Fragment, que sí está renombrado
+                d.obfClass(fbf[0]) == null -> translate(fbf, d, keepMember = true)?.let { lines.add(it) }
+                    ?: skipped.add("${f[4]}: respaldo FragmentStateManager tampoco disponible")
+                else -> translate(fbf, d)?.let { lines.add(it) } ?: skipped.add("${f[4]}: respaldo FragmentStateManager tampoco disponible")
+            }
         }
         return Plan(lines.toList(), skipped)
     }
@@ -46,8 +52,13 @@ object ScreenHookPlanner {
         "fragment.pause" to "$FSM|pause|()V|screen|fragment.pause|$FSM_FRAG|",
     )
 
-    private fun translate(f: List<String>, d: Deobfuscator): String? {
-        val m = d.obfMethod(f[0], f[1], f[2]) ?: return null
+    /**
+     * [keepMember]: la clase no está en el mapping (no se renombró): se conservan clase, método y firma; solo se traducen los pasos.
+     * shortcut: la firma no se traduce (los respaldos actuales son `()V`); traducirla con el mapping si se agrega uno con
+     * parámetros de clases renombradas.
+     */
+    private fun translate(f: List<String>, d: Deobfuscator, keepMember: Boolean = false): String? {
+        val m = if (keepMember) ObfMethod(f[0], f[1], f[2]) else d.obfMethod(f[0], f[1], f[2]) ?: return null
         val params = HookLine.params(f[2]) ?: return null
         val steps = ArrayList<String>()
         if (f[5].isNotEmpty()) for (s in f[5].split(',')) steps.add(step(s, f[0], params, d) ?: return null)

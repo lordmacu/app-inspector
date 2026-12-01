@@ -88,8 +88,13 @@ object InspectorCtl {
         }
         val f = filters ?: FilterSet(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList())
         source.send(Commands.filters(f.include, f.exclude))
+        var hookReqs = 0
         if (!hooks.isNullOrEmpty()) {
-            if (agentVersion >= 3) source.send(Commands.hooksAdd(HOOKS_REQ, hooks)) else out("[hooks] agente v$agentVersion: sin HOOKS_ADD")
+            if (agentVersion >= 3) {
+                val batches = hookBatches(hooks, out)
+                if (batches.size > 1) out("[aviso] ${hooks.size} ganchos: van en ${batches.size} HOOKS_ADD (tope por comando: $HOOKS_MAX_LINES líneas y 64 KiB)")
+                for (b in batches) source.send(Commands.hooksAdd(++hookReqs, b))
+            } else out("[hooks] agente v$agentVersion: sin HOOKS_ADD")
         }
         limits?.let { source.send(limitsFor(agentVersion, it)) }
         if (trace) source.send(Commands.start())
@@ -114,10 +119,16 @@ object InspectorCtl {
                 }
                 is AgentMessage.Dropped -> if (net) lastDropped = m else if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
                 // estados: 0 instalado, 1 pendiente (clase sin cargar), 2 no disponible, 3 línea inválida
-                is AgentMessage.HooksResult -> if (m.reqId == HOOKS_REQ) out(
-                    "[hooks] req=${m.reqId} " + if (m.status == 0) "estados=" + m.results.joinToString(",") { it.state.toString() }
-                    else "rechazado status=${m.status}" + if (m.status == 1) " (más de 64 líneas)" else " (el agente no admite ganchos)",
-                )
+                is AgentMessage.HooksResult -> if (m.reqId in 1..hookReqs) {
+                    out(
+                        "[hooks] req=${m.reqId} " + if (m.status == 0) "estados=" + m.results.joinToString(",") { it.state.toString() }
+                        else "rechazado status=${m.status}" + if (m.status == 1) " (más de 64 líneas)" else " (el agente no admite ganchos)",
+                    )
+                    // pendiente = la clase aún no se cargó (o R8 la renombró y falta el mapping): puede no disparar nunca
+                    m.results.filter { it.state == 1 }.map { it.hookId }.distinct().forEach {
+                        out("[aviso] gancho pendiente: ${hookDefs[it]?.name ?: "#$it"}")
+                    }
+                }
                 else -> {}
             }
             if (netDump != null && m is AgentMessage.Hook) { netDump.hook(m, hookDefs).forEach(out); return }
@@ -147,7 +158,28 @@ object InspectorCtl {
     }
 
     private const val HEX = "0123456789abcdef"
-    private const val HOOKS_REQ = 1
+    internal const val HOOKS_MAX_LINES = 64 // tope del agente por HOOKS_ADD (más → status 1, nada se instala)
+    private const val HOOKS_MAX_FRAME = Commands.MAX_COMMAND_BYTES // Commands.hooksAdd: tipo + payload
+
+    /**
+     * Reparte [lines] en lotes que el agente y `Commands.hooksAdd` aceptan (≤ [HOOKS_MAX_LINES] líneas y trama ≤ 64 KiB).
+     * Una línea que sola no cabe se omite con aviso.
+     */
+    internal fun hookBatches(lines: List<String>, warn: (String) -> Unit): List<List<String>> {
+        val head = 1 + 4 + 2 // tipo + reqId + n
+        val out = ArrayList<List<String>>()
+        var cur = ArrayList<String>()
+        var size = head
+        for (l in lines) {
+            val b = 4 + l.toByteArray(Charsets.UTF_8).size
+            if (head + b > HOOKS_MAX_FRAME) { warn("[aviso] gancho omitido: la línea pasa de 64 KiB (${l.take(60)}…)"); continue }
+            if (cur.size == HOOKS_MAX_LINES || size + b > HOOKS_MAX_FRAME) { out += cur; cur = ArrayList(); size = head }
+            cur += l
+            size += b
+        }
+        if (cur.isNotEmpty()) out += cur
+        return out
+    }
 
     /** Texto del archivo de arranque (`plan`, lo lee el agente con `cfg=`): una línea `hook <línea>` por gancho. */
     internal fun cfgText(pkg: String, lines: List<String>, skipped: List<String>): String = buildString {
@@ -185,31 +217,12 @@ object InspectorCtl {
     }
 
     /**
-     * Copia [path] a `files/launch/<pkg>.cfg` del Inspector (inspectord lo consume en el siguiente `launch`). ctl corre
-     * como root: lo que crea queda con dueño = uid del Inspector (la carpeta en 700) para que la app pueda reescribirla.
+     * Archivo de arranque local de `launch --cfg` (ctl corre como root/shell en el dispositivo): sin seguir symlinks, solo
+     * archivo regular (nunca un FIFO), a lo sumo 256 KiB y UTF-8 válido. Viaja dentro del pedido al daemon.
      */
-    private fun installLaunchCfg(pkg: String, path: String) {
-        val src = java.io.File(path)
-        if (!PackageGuard.isValidName(pkg)) { println("err bad-package"); exitProcess(1) }
-        if (!src.isFile) { println("err cfg: no existe $path"); exitProcess(1) }
-        if (src.length() > InspectorDaemon.MAX_CFG_BYTES) { println("err cfg: pasa de ${InspectorDaemon.MAX_CFG_BYTES / 1024} KiB"); exitProcess(1) }
-        val data = InspectorDaemon.DATA_DIR
-        val uid = RealShell.run("stat", "-c", "%u", data).out.trim().toIntOrNull()
-        if (uid == null) { println("err cfg: no pude leer el uid de $data"); exitProcess(1) }
-        val files = java.io.File("$data/files")
-        val newFiles = !files.exists()
-        val dir = java.io.File(files, "launch")
-        if (!dir.isDirectory && !dir.mkdirs()) { println("err cfg: no pude crear $dir"); exitProcess(1) }
-        if (newFiles) { RealShell.run("chown", "$uid:$uid", files.path); RealShell.run("chmod", "771", files.path) }
-        RealShell.run("chown", "$uid:$uid", dir.path)
-        RealShell.run("chmod", "700", dir.path)
-        val dst = java.io.File(dir, "$pkg.cfg")
-        // REPLACE_EXISTING borra el destino antes de copiar: un symlink plantado no se sigue
-        java.nio.file.Files.copy(src.toPath(), dst.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        RealShell.run("chown", "$uid:$uid", dst.path)
-        RealShell.run("chmod", "600", dst.path)
-        RealShell.run("restorecon", "-R", files.path)
-    }
+    internal fun readLocalCfg(path: java.nio.file.Path): String =
+        InspectorDaemon.decodeUtf8Strict(InspectorDaemon.readBoundedRegular(path, InspectorDaemon.MAX_CFG_BYTES))
+            ?: throw IllegalArgumentException("no es UTF-8 válido: $path")
 
     /**
      * `--bytes`: `bytes[N] n=K trunc=0|1 "<texto>"` (N = largo original, K = bytes recibidos): ASCII imprimible tal cual;
@@ -292,8 +305,10 @@ object InspectorCtl {
             }
             i++
         }
-        cfg?.let { installLaunchCfg(args[1], it) }
-        DaemonClient().launch(args[1], trace, include, exc)
+        val text = cfg?.let { p ->
+            try { readLocalCfg(java.nio.file.Paths.get(p)) } catch (e: Exception) { println("err cfg: ${e.message}"); exitProcess(1) }
+        }
+        DaemonClient().launch(args[1], trace, include, exc, text)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
     }
