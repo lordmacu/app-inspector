@@ -74,9 +74,9 @@ object WireDecoder {
         12 -> WireValue.Unreadable
         13 -> {
             val t = b.get().toInt() != 0
-            val total = b.int
+            val total = b.int.toLong() and 0xFFFFFFFFL
             val n = b.int
-            if (n < 0 || n > b.remaining()) throw ProtocolException("longitud de bytes inválida: $n")
+            if (n < 0 || n > b.remaining() || n > total) throw ProtocolException("longitud de bytes inválida: $n de $total")
             WireValue.Bytes(ByteArray(n).also { b.get(it) }, t, total)
         }
         else -> throw ProtocolException("tag de valor desconocido $tag")

@@ -125,13 +125,34 @@ class WireDecoderTest {
         assertEquals(WireValue.Bytes(byteArrayOf(1, 2, 3, 4), true, 10), v)
         v as WireValue.Bytes
         assertTrue(v.truncated)
-        assertEquals(10, v.totalLen)
+        assertEquals(10L, v.totalLen)
         assertEquals(4, v.data.size)
         // Igualdad por contenido.
         assertEquals(WireValue.Bytes(byteArrayOf(1, 2), false, 2).hashCode(), WireValue.Bytes(byteArrayOf(1, 2), false, 2).hashCode())
         assertNotEquals(WireValue.Bytes(byteArrayOf(1, 2), false, 2), WireValue.Bytes(byteArrayOf(1, 3), false, 2))
         // n mayor que lo que queda: trama corta.
         assertThrows(ProtocolException::class.java) { exitValue { u8(13); u8(0); u32(5); u32(5); raw(byteArrayOf(1, 2)) } }
+        // n mayor que totalLen: inválido.
+        assertThrows(ProtocolException::class.java) { exitValue { u8(13); u8(0); u32(1); u32(2); raw(byteArrayOf(1, 2)) } }
+        // totalLen es u32 sin signo (el agente lo satura en 0xFFFFFFFF).
+        val sat = exitValue { u8(13); u8(1); u32(-1); u32(1); raw(byteArrayOf(7)) } as WireValue.Bytes
+        assertEquals(0xFFFFFFFFL, sat.totalLen)
+    }
+
+    // Mismas tramas doradas que agent/test/wire_test.cpp y emitter_test.cpp.
+    @Test fun goldenHookDefFromCpp() {
+        val f = hex("16000000 07 0201 03000000 6e6574 08000000 73736c2e72656164")
+        assertEquals(HookDef(0x0102, "net", "ssl.read"), WireDecoder.decode(f.copyOfRange(4, f.size)))
+    }
+
+    @Test fun goldenHelloV2FromCpp() {
+        val f = hex("0d000000 01 0200 07000000 01000000 70 01")
+        assertEquals(Hello(2, 7, "p", true), WireDecoder.decode(f.copyOfRange(4, f.size)))
+    }
+
+    @Test fun goldenDroppedV2FromCpp() {
+        val f = hex("19000000 05 0500000000000000 0300000000000000 0200000000000000")
+        assertEquals(Dropped(5, 3, 2), WireDecoder.decode(f.copyOfRange(4, f.size)))
     }
 
     @Test fun truncatedThrows() {
@@ -165,6 +186,7 @@ class WireDecoderTest {
     @Test fun commandsSimple() {
         assertArrayEquals(hex("01000000 81"), Commands.start())
         assertArrayEquals(hex("01000000 82"), Commands.stop())
+        assertArrayEquals(hex("05000000 84 00010000"), Commands.limits(256))
         assertArrayEquals(hex("09000000 84 00010000 00000100"), Commands.limits(256, 65536))
     }
 

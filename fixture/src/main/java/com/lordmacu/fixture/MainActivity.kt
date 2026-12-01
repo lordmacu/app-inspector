@@ -3,7 +3,9 @@ package com.lordmacu.fixture
 import android.app.Activity
 import android.util.Log
 import android.widget.TextView
+import com.lordmacu.fixture.events.EventScenario
 import com.lordmacu.fixture.flow.Pipeline
+import com.lordmacu.fixture.net.NetScenario
 
 class MainActivity : Activity() {
     private lateinit var tv: TextView
@@ -19,5 +21,42 @@ class MainActivity : Activity() {
         val r = Pipeline.run("hola")
         tv.text = r
         Log.i("fixture", "result=$r")
+        maybeRunScenario()
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        maybeRunScenario()
+    }
+
+    private fun maybeRunScenario() {
+        val sc = intent?.getStringExtra("scenario") ?: return
+        val key = System.identityHashCode(intent)
+        synchronized(MainActivity::class.java) {
+            if (lastIntentKey == key) return
+            lastIntentKey = key
+        }
+        run {
+            Thread {
+                try {
+                    if (sc == "net" || sc == "all") {
+                        val n = NetScenario().run()
+                        Log.i("fixture-net", "hello=${n.hello} echo=${n.echo} ws=${n.ws} legacy=${n.legacy} nio=${n.nio} udp=${n.udp}")
+                        Log.i("fixture-net", "ws-ext=${n.wsExt}")
+                        Log.i("fixture-net", "big size=${n.bigSize} sha256=${n.bigSha}")
+                        if (n.ws.isEmpty()) Log.e("fixture-net", "ws-error: sin respuesta pong-ws x2")
+                    }
+                    if (sc == "events" || sc == "all") EventScenario(this).run()
+                } catch (t: Throwable) {
+                    Log.e("fixture", "scenario-error", t)
+                }
+                Log.i("fixture", "scenario-done $sc")
+            }.start()
+        }
+    }
+
+    companion object {
+        @Volatile private var lastIntentKey = 0
     }
 }

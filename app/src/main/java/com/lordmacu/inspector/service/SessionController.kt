@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.service
 
+import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
@@ -141,6 +142,8 @@ class SessionController(
             throw e
         } catch (e: LaunchFailure) {
             fail(gen, pkg, e.message ?: "launch")
+        } catch (e: SessionStoreTooNewException) {
+            fail(gen, pkg, e.message ?: "base de sesiones más nueva")
         } catch (e: UnsupportedProtocolException) {
             fail(gen, pkg, e.message ?: "protocolo no soportado")
         } catch (e: ProtocolException) {

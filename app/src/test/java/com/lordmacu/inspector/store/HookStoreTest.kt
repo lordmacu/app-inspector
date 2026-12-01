@@ -141,14 +141,15 @@ class HookStoreTest {
             val w = s.hooksWhere(cat)
             val args = listOfNotNull("1", "0", cat).toTypedArray()
             val plans = listOf(
-                plan(s, "SELECT seq, length(payload) FROM hooks WHERE $w ORDER BY seq LIMIT 50", *args),
-                plan(s, "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM hooks WHERE $w AND seq<=? ORDER BY seq", *(args + "9")),
+                plan(s, "SELECT seq, length(payload) FROM ${s.hooksFrom(cat)} WHERE $w ORDER BY seq LIMIT 50", *args),
+                plan(s, "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM ${s.hooksFrom(cat)} WHERE $w AND seq<=? ORDER BY seq", *(args + "9")),
             )
             for (p in plans) {
                 val text = p.joinToString(" | ")
                 assertTrue(text, p.none { it.contains("USE TEMP B-TREE") })
                 assertTrue(text, p.none { Regex("\\bSCAN (hooks|h)\\b").containsMatchIn(it) })
                 assertTrue(text, p.any { it.contains("SEARCH hooks") && it.contains("USING") && it.contains("INDEX") })
+                if (cat != null) assertTrue(text, p.any { it.contains("idx_hooks_session_cat_seq") })
             }
         }
     }
@@ -241,5 +242,54 @@ class HookStoreTest {
             assertEquals(4, db.version)
             assertEquals(1L, db.rawQuery("SELECT COUNT(*) FROM sessions", null).use { it.moveToFirst(); it.getLong(0) })
         }
+    }
+
+    /** v3 tal como lo dejó el primer commit de Task 7: hooks sin `category` ni su índice. */
+    private fun buildOldV3(pkg: String, version: Int) {
+        build(pkg, 2)
+        SQLiteDatabase.openDatabase(ctx.getDatabasePath("$pkg.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("ALTER TABLE sessions ADD COLUMN hook_count INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE TABLE hook_defs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, hook_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, hook_id))")
+            db.execSQL("CREATE TABLE hooks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, obj_id INTEGER NOT NULL, payload BLOB NOT NULL)")
+            db.execSQL("CREATE UNIQUE INDEX idx_hooks_session_seq ON hooks(session_id, seq)")
+            db.execSQL("INSERT INTO hook_defs VALUES(1,1,'net','tls.read')")
+            val p = ValueCodec.encodeList(emptyList())
+            db.execSQL("INSERT INTO hooks VALUES(1,1,1,1,1,0,0,?)", arrayOf<Any>(p))
+            db.execSQL("INSERT INTO hooks VALUES(1,2,2,1,9,0,0,?)", arrayOf<Any>(p))
+            db.execSQL("UPDATE sessions SET hook_count=2")
+            db.version = version
+        }
+    }
+
+    @Test fun selfHealsV3WithoutCategoryColumn() {
+        buildOldV3("com.h.heal", 3)
+        val s = SessionStore(ctx, "com.h.heal")
+        assertEquals(listOf(1L), s.hooks(1, 0, 10, "net").map { it.seq })
+        s.appendBatch(1, listOf(AgentMessage.Hook(3, 1, 1, 0, 0, emptyList())))
+        assertEquals(listOf(1L, 3L), s.hooks(1, 0, 10, "net").map { it.seq })
+        assertEquals(3L, s.sessions().single().hookCount)
+        val idx = s.readableDatabase.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null)
+            .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+        assertTrue(idx.toString(), "idx_hooks_session_cat_seq" in idx)
+    }
+
+    @Test fun upgradeFromV2WithPreexistingHooksTable() {
+        buildOldV3("com.h.pre", 2)
+        val s = SessionStore(ctx, "com.h.pre")
+        assertEquals(3, s.readableDatabase.version)
+        assertEquals(listOf(1L), s.hooks(1, 0, 10, "net").map { it.seq })
+        assertEquals(3L, s.events(1, 0, 10).size.toLong())
+    }
+
+    @Test fun hookBeforeItsDefGetsCategoryWhenDefArrives() {
+        val s = SessionStore(ctx, "com.h.late2")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(AgentMessage.Hook(1, 1, 7, 0, 0, emptyList()), AgentMessage.Hook(2, 1, 7, 0, 0, emptyList())))
+        assertTrue(s.hooks(id, 0, 10, "net").isEmpty())
+        s.appendBatch(id, listOf(AgentMessage.HookDef(7, "net", "x"), AgentMessage.Hook(3, 1, 7, 0, 0, emptyList())))
+        assertEquals(listOf(1L, 2L, 3L), s.hooks(id, 0, 10, "net").map { it.seq })
+        // Mismo lote: gancho, def, gancho.
+        s.appendBatch(id, listOf(AgentMessage.Hook(4, 1, 8, 0, 0, emptyList()), AgentMessage.HookDef(8, "log", "y"), AgentMessage.Hook(5, 1, 8, 0, 0, emptyList())))
+        assertEquals(listOf(4L, 5L), s.hooks(id, 0, 10, "log").map { it.seq })
     }
 }

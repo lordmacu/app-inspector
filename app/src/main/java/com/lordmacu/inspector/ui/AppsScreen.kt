@@ -69,6 +69,7 @@ fun AppsScreen(vm: AppsViewModel) {
     val enabled by vm.enabled.collectAsState()
     val live by vm.live.collectAsState()
     val sessions by vm.sessions.collectAsState()
+    val storeErrors by vm.storeErrors.collectAsState()
     val daemonOk by vm.daemonOk.collectAsState()
     val overlayOk by vm.overlayGranted.collectAsState()
     val a11yOk by vm.accessibilityOn.collectAsState()
@@ -108,7 +109,7 @@ fun AppsScreen(vm: AppsViewModel) {
             items(shown, key = { it.pkg }) { app ->
                 AppItem(
                     app = app, enabled = app.pkg in enabled, live = live[app.pkg],
-                    sessions = sessions[app.pkg].orEmpty(),
+                    sessions = sessions[app.pkg].orEmpty(), storeError = storeErrors[app.pkg],
                     fromStart = fromStart[app.pkg] ?: false,
                     onFromStart = { fromStart[app.pkg] = it },
                     onToggle = { vm.setEnabled(app.pkg, it) },
@@ -154,7 +155,7 @@ private fun WarnCard(msg: String, action: String, onClick: () -> Unit) {
 
 @Composable
 private fun AppItem(
-    app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>,
+    app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>, storeError: String?,
     fromStart: Boolean, onFromStart: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
     onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit,
 ) {
@@ -191,6 +192,7 @@ private fun AppItem(
                     },
                 )
             }
+            storeError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             if (sessions.isEmpty()) Text("Sin sesiones guardadas", style = MaterialTheme.typography.bodySmall)
             val liveId = live

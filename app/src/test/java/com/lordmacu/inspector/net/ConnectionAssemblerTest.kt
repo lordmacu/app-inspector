@@ -122,6 +122,7 @@ class ConnectionAssemblerTest {
         val s1 = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".toByteArray()
         val items = run(listOf(c(true, r1 + r1), c(false, s1 + s1)))
         assertEquals(2, items.size)
+        assertEquals(listOf("ok", "ok"), items.map { String((it as HttpExchange).respBody) })
         assertEquals("http://h/a".replace("http", "https"), (items[1] as HttpExchange).url)
     }
 

@@ -88,11 +88,20 @@ object ProtobufRaw {
         return s
     }
 
-    /** Divide un cuerpo gRPC (flag + longitud u32 + mensaje) en mensajes. */
+    private const val MAX_GRPC_MESSAGES = 200
+    private const val MAX_RENDER_CHARS = 1 shl 20
+    private const val MAX_HEX_BYTES = 64
+    private const val MAX_TEXT_CHARS = 16 shl 10
+
+    /**
+     * Divide un cuerpo gRPC (flag + longitud u32 + mensaje) en mensajes. La descompresión gzip
+     * comparte un presupuesto TOTAL por cuerpo (no por mensaje) y hay un máximo de mensajes.
+     */
     fun grpcMessages(body: ByteArray, gzip: Boolean = false): List<ByteArray> {
         val out = ArrayList<ByteArray>()
+        var budget = NetLimits.MAX_BODY
         var i = 0
-        while (i + 5 <= body.size) {
+        while (i + 5 <= body.size && out.size < MAX_GRPC_MESSAGES) {
             val flag = body[i].toInt()
             val len = ((body[i + 1].toLong() and 0xff) shl 24) or ((body[i + 2].toLong() and 0xff) shl 16) or
                 ((body[i + 3].toLong() and 0xff) shl 8) or (body[i + 4].toLong() and 0xff)
@@ -100,7 +109,8 @@ object ProtobufRaw {
             if (len > body.size - i) break
             var msg = body.copyOfRange(i, i + len.toInt())
             i += len.toInt()
-            if (flag == 1 && gzip) msg = BodyCodec.gunzip(msg) ?: msg
+            if (flag == 1 && gzip && budget > 0) msg = BodyCodec.gunzip(msg, budget)?.bytes ?: msg
+            budget -= msg.size
             out += msg
         }
         return out
@@ -109,31 +119,52 @@ object ProtobufRaw {
     fun renderGrpc(body: ByteArray, gzip: Boolean = false): String? {
         val msgs = grpcMessages(body, gzip)
         if (msgs.isEmpty()) return null
-        return msgs.joinToString("\n--- mensaje ---\n") { m ->
-            decode(m)?.let { render(it) } ?: ("(no es protobuf) " + m.joinToString("") { "%02x".format(it) })
+        val sb = StringBuilder()
+        for ((k, m) in msgs.withIndex()) {
+            if (k > 0) sb.append("\n--- mensaje ---\n")
+            val f = decode(m)
+            if (f != null) render(f, 0, sb) else sb.append("(no es protobuf) ").append(hex(m, MAX_HEX_BYTES))
+            if (sb.length > MAX_RENDER_CHARS) { sb.append("\n… (recortado)"); break }
         }
+        return sb.toString()
+    }
+
+    private fun hex(b: ByteArray, max: Int): String {
+        val sb = StringBuilder()
+        val digits = "0123456789abcdef"
+        for (k in 0 until minOf(b.size, max)) {
+            sb.append(digits[(b[k].toInt() shr 4) and 15]).append(digits[b[k].toInt() and 15])
+        }
+        if (b.size > max) sb.append("… (").append(b.size).append(" bytes)")
+        return sb.toString()
     }
 
     fun render(fields: List<ProtoField>, indent: Int = 0): String {
         val sb = StringBuilder()
+        render(fields, indent, sb)
+        return sb.toString()
+    }
+
+    private fun render(fields: List<ProtoField>, indent: Int, sb: StringBuilder) {
         val pad = "  ".repeat(indent)
         for (f in fields) {
+            if (sb.length > MAX_RENDER_CHARS) return
             when (val v = f.value) {
                 is ProtoValue.Varint -> sb.append(pad).append(f.number).append(": ").append(v.v).append('\n')
                 is ProtoValue.Fixed32 -> sb.append(pad).append(f.number).append(": 0x").append("%08x".format(v.v)).append(" (fixed32)\n")
                 is ProtoValue.Fixed64 -> sb.append(pad).append(f.number).append(": 0x").append("%016x".format(v.v)).append(" (fixed64)\n")
                 is ProtoValue.Bytes -> when {
-                    v.text != null -> sb.append(pad).append(f.number).append(": \"").append(v.text).append("\"\n")
+                    v.text != null -> sb.append(pad).append(f.number).append(": \"")
+                        .append(if (v.text.length > MAX_TEXT_CHARS) v.text.substring(0, MAX_TEXT_CHARS) + "…" else v.text)
+                        .append("\"\n")
                     v.nested != null -> {
                         sb.append(pad).append(f.number).append(" {\n")
-                        sb.append(render(v.nested, indent + 1))
+                        render(v.nested, indent + 1, sb)
                         sb.append(pad).append("}\n")
                     }
-                    else -> sb.append(pad).append(f.number).append(": bytes ")
-                        .append(v.bytes.joinToString("") { "%02x".format(it) }).append('\n')
+                    else -> sb.append(pad).append(f.number).append(": bytes ").append(hex(v.bytes, MAX_HEX_BYTES)).append('\n')
                 }
             }
         }
-        return sb.toString()
     }
 }

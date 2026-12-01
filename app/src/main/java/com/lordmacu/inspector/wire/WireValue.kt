@@ -15,12 +15,15 @@ sealed interface WireValue {
     data class Boxed(val classSig: String, val value: WireValue) : WireValue
     data object Unreadable : WireValue
 
-    /** BYTES (v2): [data] son los primeros bytes; [totalLen] el largo original; [truncated] si el agente cortó. */
-    class Bytes(val data: ByteArray, val truncated: Boolean, val totalLen: Int) : WireValue {
+    /**
+     * BYTES (v2): [data] son los primeros bytes; [totalLen] el largo original (u32 sin signo en el cable);
+     * [truncated] si el agente cortó.
+     */
+    class Bytes(val data: ByteArray, val truncated: Boolean, val totalLen: Long) : WireValue {
         override fun equals(other: Any?) = other is Bytes && truncated == other.truncated &&
             totalLen == other.totalLen && data.contentEquals(other.data)
 
-        override fun hashCode() = (data.contentHashCode() * 31 + truncated.hashCode()) * 31 + totalLen
+        override fun hashCode() = (data.contentHashCode() * 31 + truncated.hashCode()) * 31 + totalLen.hashCode()
 
         override fun toString() = "Bytes(${data.size} de $totalLen${if (truncated) ", truncado" else ""})"
     }

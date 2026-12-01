@@ -68,6 +68,21 @@ bool emit(const uint8_t* frame, size_t n, Channel ch = Channel::Trace) noexcept;
 // Cuenta un evento perdido fuera de los rings (p. ej. cache de metodos saturada); viaja en DROPPED.
 void countDropped(Channel ch = Channel::Trace) noexcept;
 
+// Cota del registro de HOOK_DEF (suma de los largos de las tramas registradas).
+constexpr size_t kHookDefRegistryBytes = 1u << 20;
+
+// Registro de HOOK_DEF. Contrato:
+// - `frame` es la trama COMPLETA (`u32 len | 0x07 | u16 hookId | str categoria | str nombre`), escrita con WireWriter.
+// - Se copia una vez al registro; el emisor manda todo el registro justo despues de cada HELLO (antes del backlog) y,
+//   con un cliente ya conectado, los registrados nuevos antes de la siguiente tanda de los rings. Por eso un HOOK_DEF
+//   registrado antes de emitir el primer HOOK de ese hookId llega siempre antes que ese HOOK, en cada conexion.
+// - Un HOOK_DEF NUNCA se manda con emit() (ni pasa por rings ni backlog). Registrar el mismo hookId otra vez agrega
+//   la trama nueva al final (el Inspector se queda con la ultima).
+// - Se puede llamar desde cualquier hilo (incluidos callbacks JVMTI como ClassPrepare): toma un mutex corto y aloca;
+//   no lanza. false si la trama esta mal formada o el registro llego a kHookDefRegistryBytes (se cuenta un descarte
+//   en el canal de ganchos).
+bool emitterRegisterHookDef(const uint8_t* frame, size_t len) noexcept;
+
 // true cuando el hilo ya corrio sus destructores thread_local (ART puede ejecutar Java despues, al desadjuntarlo):
 // los callbacks no deben tocar ningun thread_local con destructor.
 bool threadExiting() noexcept;
@@ -89,13 +104,16 @@ void emitterDetach(int fd);
 
 // --- Piezas internas expuestas para los tests ---
 
+// Agrega a out los HOOK_DEF registrados a partir del byte `sentBytes` del registro y lo deja al final (0 = todos).
+void appendHookDefs(std::vector<uint8_t>& out, size_t& sentBytes);
 // Copia tramas completas de src a out; antes del primer ENTER/EXIT de cada key escribe su METHOD_DEF.
 void appendWithDefs(std::vector<uint8_t>& out, const std::vector<uint8_t>& src, std::unordered_set<uint64_t>& sent);
 // HELLO (version kProtocolVersion) y DROPPED v2 (u64 total, u64 traza, u64 ganchos).
 void writeHello(std::vector<uint8_t>& out, uint32_t pid, std::string_view process, bool captureOn);
 void writeDropped(std::vector<uint8_t>& out, const DropCounts& d);
 // Agrega tramas completas al backlog mientras quepan en el presupuesto de su canal; devuelve cuantas no cupieron (por
-// canal). Todo o nada: reserva antes de copiar, asi que si falta memoria lanza sin haber tocado el backlog.
+// canal). Todo o nada: reserva antes de copiar (crecimiento geometrico acotado por la suma de presupuestos), asi que si
+// falta memoria lanza sin haber tocado el backlog.
 DropCounts appendBounded(Backlog& backlog, const std::vector<uint8_t>& src, const BacklogBudget& budget = {});
 // Tramas de eventos (todo salvo HELLO, METHOD_DEF, DROPPED y HOOK_DEF) que no llegaron completas: terminan despues de
 // sentBytes. Por canal.

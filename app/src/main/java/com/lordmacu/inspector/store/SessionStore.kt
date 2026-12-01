@@ -90,6 +90,15 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 "ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, " +
                 "obj_id INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL)",
         )
+        // Bases v3 de un commit anterior (sin `category`) o tablas previas: se añade la columna y se rellena
+        // desde hook_defs ANTES de crear el índice que la usa.
+        if (!hasColumn(db, "hooks", "category")) {
+            db.execSQL("ALTER TABLE hooks ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+            db.execSQL(
+                "UPDATE hooks SET category=COALESCE((SELECT d.category FROM hook_defs d " +
+                    "WHERE d.session_id=hooks.session_id AND d.hook_id=hooks.hook_id), '')",
+            )
+        }
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_hooks_session_seq ON hooks(session_id, seq)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_hooks_session_hook_seq ON hooks(session_id, hook_id, seq)")
         // `category` está desnormalizada en cada fila (se copia del HOOK_DEF al insertar): el filtro por categoría
@@ -103,6 +112,11 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
      * v1 → v2: `sessions.event_count` (la pantalla Apps ya no cuenta eventos con COUNT(*)) e índice
      * UNIQUE(session_id, seq). seq es correlativo desde 1 por sesión, así que MAX(seq) es la cuenta.
      */
+    /** Autorreparación del schema v3 (nunca publicado en una forma anterior): idempotente. */
+    override fun onOpen(db: SQLiteDatabase) {
+        if (!db.isReadOnly) createHookTables(db)
+    }
+
     private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
         db.rawQuery("PRAGMA table_info($table)", null).use { c ->
             var found = false
@@ -154,6 +168,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 .use { it.moveToFirst(); it.getLong(0) }
             var hseq = firstHook
             val categories = HashMap<Int, String>()  // categoría por hook_id (el HOOK_DEF puede venir en un lote anterior)
+            val unknown = HashSet<Int>()  // hook_id sin HOOK_DEF aún: sin categoría (''), no se consulta en cada fila
             val ev = db.compileStatement(
                 "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(?,?,?,?,?,?,?,?,?)",
             )
@@ -167,13 +182,21 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 for (m in batch) when (m) {
                     is AgentMessage.HookDef -> hd.run {
                         categories[m.hookId] = m.category
+                        unknown.remove(m.hookId)
                         clearBindings(); bindLong(1, sessionId); bindLong(2, m.hookId.toLong()); bindString(3, m.category)
                         bindString(4, m.name); executeInsert()
+                        // Ganchos que llegaron antes que su definición: se les asigna ahora la categoría.
+                        db.execSQL(
+                            "UPDATE hooks SET category=? WHERE session_id=? AND hook_id=? AND category=''",
+                            arrayOf<Any>(m.category, sessionId, m.hookId),
+                        )
                     }
                     is AgentMessage.Hook -> hk.run {
                         clearBindings(); bindLong(1, sessionId); bindLong(2, ++hseq); bindLong(3, m.ts); bindLong(4, m.tid.toLong())
                         bindLong(5, m.hookId.toLong()); bindLong(6, m.phase.toLong()); bindLong(7, m.objId)
-                        bindString(8, categories.getOrPut(m.hookId) { categoryOf(db, sessionId, m.hookId) })
+                        bindString(8, categories[m.hookId] ?: if (m.hookId in unknown) "" else categoryOf(db, sessionId, m.hookId).also {
+                            if (it.isEmpty()) unknown += m.hookId else categories[m.hookId] = it
+                        })
                         bindBlob(9, ValueCodec.encodeList(m.values)); executeInsert()
                     }
                     is AgentMessage.MethodDef -> me.run {
@@ -302,7 +325,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         var last = afterSeq
         var bytes = 0L
         var count = 0
-        db.rawQuery("SELECT seq, length(payload) FROM hooks WHERE $where ORDER BY seq LIMIT $n", base.toTypedArray()).use { c ->
+        db.rawQuery("SELECT seq, length(payload) FROM ${hooksFrom(category)} WHERE $where ORDER BY seq LIMIT $n", base.toTypedArray()).use { c ->
             while (c.moveToNext()) {
                 val len = c.getLong(1)
                 if (count > 0 && bytes + len > HOOK_PAGE_BYTES) break
@@ -312,7 +335,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         if (count == 0) return emptyList()
         // 2) payloads de esa página (mismo índice, acotado por seq <= last).
         return db.rawQuery(
-            "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM hooks WHERE $where AND seq<=? ORDER BY seq",
+            "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM ${hooksFrom(category)} WHERE $where AND seq<=? ORDER BY seq",
             (base + "$last").toTypedArray(),
         ).use { c ->
             buildList {
@@ -330,6 +353,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             }
         }
     }
+
+    /** Fija el plan del filtro por categoría al índice (session_id, category, seq): sin TEMP B-TREE ni escaneo. */
+    internal fun hooksFrom(category: String?) = if (category != null) "hooks INDEXED BY idx_hooks_session_cat_seq" else "hooks"
 
     internal fun hooksWhere(category: String?) = "session_id=? AND seq>?" + (if (category != null) " AND category=?" else "")
 

@@ -26,6 +26,7 @@ class SessionStoreTest {
             WireValue.Unreadable,
             WireValue.Bytes(byteArrayOf(0, -1, 0x68, 0x69), false, 4),
             WireValue.Bytes(byteArrayOf(1, 2), true, 70_000),
+            WireValue.Bytes(byteArrayOf(3), true, 0xFFFFFFFFL),
             WireValue.Bytes(ByteArray(0), false, 0),
         )
         all.forEach { assertEquals(it, ValueCodec.decode(ValueCodec.encode(it))) }

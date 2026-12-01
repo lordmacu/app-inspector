@@ -38,11 +38,16 @@ u32 len | u8 type | payload        (len = 1 + tamaño del payload)
 | 0x07 | HOOK_DEF | `u16 hookId`, `str categoría`, `str nombre` (v2; un gancho no disponible en esta versión de Android se anuncia con nombre `"(no disponible) …"`) |
 | 0x08 | HOOK | `u64 ts`, `u32 tid`, `u16 hookId`, `u8 fase` (0 entrada, 1 retorno), `u64 objId` (identidad del socket/objeto), `u8 n`, `value × n` (v2) |
 
-Orden garantizado por conexión: `HELLO` primero; luego el backlog acumulado sin cliente (≤ 32 MiB, tramas
-completas, ≤ 8 MiB más para ganchos); luego en vivo. Cada `key` tiene su `METHOD_DEF` antes de su primer
-`ENTER`/`EXIT` **en esa conexión**. Los ganchos están siempre activos (no dependen de `START`).
+Orden garantizado por conexión: `HELLO` primero; luego **todos los `HOOK_DEF` registrados**; luego el backlog
+acumulado sin cliente (≤ 32 MiB de traza + ≤ 8 MiB de ganchos, tramas completas); luego en vivo. Cada `key` tiene su
+`METHOD_DEF` antes de su primer `ENTER`/`EXIT` **en esa conexión**; cada `hookId` tiene su `HOOK_DEF` antes de su
+primer `HOOK` en esa conexión (los `HOOK_DEF` no pasan por rings ni backlog: el agente los guarda en un registro y los
+reenvía tras cada `HELLO`; los que se registran con el cliente ya conectado llegan antes de la siguiente tanda).
+Los ganchos están siempre activos (no dependen de `START`).
 Cada hilo emite su `THREAD` antes de su primer evento tras conectar un cliente y tras cada `START` (y al nacer, si la
-captura está encendida). Dentro de un hilo el orden es el de ejecución; entre hilos no hay orden total (usar `ts`).
+captura está encendida). El orden de ejecución se garantiza solo **dentro de un hilo y un canal** (traza o ganchos):
+cada canal tiene su propio ring y se drenan por separado, así que un `HOOK` ocurrido entre un `ENTER` y su `EXIT` puede
+llegar después del `EXIT`. Entre canales y entre hilos no hay orden total: usar `ts`.
 
 ### Valores (`value` = `u8 tag` + datos)
 
@@ -61,7 +66,7 @@ captura está encendida). Dentro de un hilo el orden es el de ejecución; entre 
 | 10 | ARRAY | `str classSig`, `u32 length`, `u32 identityHash` |
 | 11 | BOXED | `str classSig`, `value` (anidado, profundidad ≤ 8) |
 | 12 | UNREADABLE | — (no se pudo leer sin ejecutar código de la app) |
-| 13 | BYTES | `u8 truncated`, `u32 totalLen` (largo original), `u32 n`, `n` bytes (n = min(totalLen, maxBytes); v2) |
+| 13 | BYTES | `u8 truncated`, `u32 totalLen` (largo original, sin signo), `u32 n`, `n` bytes (n = min(totalLen, maxBytes); el lector rechaza n > totalLen; v2) |
 
 Trama dorada de `HOOK` (ts=1, tid=2, hookId=3, fase=1, objId=4, values=[BYTES "hi" no truncado de largo 2]):
 

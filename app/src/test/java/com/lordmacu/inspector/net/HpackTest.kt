@@ -79,8 +79,13 @@ class HpackTest {
             d.decode(hex("4883 640e ffc1 c0bf")),
         )
         val r = d.decode(hex("88c1 6196 d07a be94 1054 d444 a820 0595 040b 8166 e084 a62d 1bff c05a 839b d9ab 77ad 94e7 821d d7f2 e6c7 b335 dfdf cd5b 3960 d5af 2708 7f36 72c1 ab27 0fb5 291f 9587 3160 65c0 03ed 4ee5 b106 3d50 07"))
-        assertEquals(":status" to "200", r[0])
-        assertEquals("set-cookie" to "foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1", r[5])
+        assertEquals(
+            listOf(
+                ":status" to "200", "cache-control" to "private", "date" to "Mon, 21 Oct 2013 20:13:22 GMT", "location" to loc,
+                "content-encoding" to "gzip", "set-cookie" to "foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1",
+            ),
+            r,
+        )
         assertTrue(r.size == 6)
     }
 }
