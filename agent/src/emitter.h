@@ -109,6 +109,15 @@ constexpr size_t kHookDefRegistryBytes = 1u << 20;
 //   reporta una vez en el log, como un gancho no disponible.
 bool emitterRegisterHookDef(const uint8_t* frame, size_t len) noexcept;
 
+// Canal de respuestas (v3): tramas que contestan un comando con reqId (HOOKS_RESULT), fuera de los rings.
+constexpr size_t kReplyMaxBytes = 64 * 1024;     // por trama
+constexpr size_t kReplyQueueBytes = 256 * 1024;  // cola entera
+// Copia la trama COMPLETA (u32 len | type | payload, <= kReplyMaxBytes) a la cola del cliente actual (mutex corto; aloca;
+// no lanza). El emisor la manda en su proxima vuelta despues de los HOOK_DEF del registro y antes de lo drenado de los
+// rings: todo HOOK_DEF registrado antes de encolar la respuesta llega antes que ella. emitterDetach vacia la cola.
+// false (descartada) si la trama esta mal formada, no hay cliente o la cola se llena.
+bool emitterQueueReply(const uint8_t* frame, size_t len) noexcept;
+
 #ifdef INSPECTOR_TESTING
 // Solo tests: vacia el registro de HOOK_DEF (es global y solo crece), asi los tests no dependen del orden.
 void emitterResetHookDefsForTest();
@@ -180,7 +189,7 @@ void writeDropped(std::vector<uint8_t>& out, const DropCounts& d);
 // canal). Todo o nada: reserva antes de copiar (crecimiento geometrico acotado por la suma de presupuestos), asi que si
 // falta memoria lanza sin haber tocado el backlog.
 DropCounts appendBounded(Backlog& backlog, const std::vector<uint8_t>& src, const BacklogBudget& budget = {});
-// Tramas de eventos (todo salvo HELLO, METHOD_DEF, DROPPED y HOOK_DEF) que no llegaron completas: terminan despues de
+// Tramas de eventos (todo salvo HELLO, METHOD_DEF, DROPPED, HOOK_DEF y HOOKS_RESULT) que no llegaron completas: terminan despues de
 // sentBytes. Por canal.
 DropCounts countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes);
 

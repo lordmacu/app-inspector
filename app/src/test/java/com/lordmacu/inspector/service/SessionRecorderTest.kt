@@ -116,13 +116,22 @@ class SessionRecorderTest {
         assertEquals(4L, last!!.eventCount)
     }
 
+    @Test fun helloV3Accepted() = runBlocking {
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.v3", true)) + events(2)
+        val states = ArrayList<SessionState>()
+        var last: LiveSession? = null
+        rec.record("com.v3", "1", 5, flow { msgs.forEach { emit(it) } }) { last = it; states += it.state }
+        assertTrue(states.toString(), SessionState.RECORDING in states)
+        assertEquals(4L, last!!.eventCount)
+    }
+
     @Test fun newerProtocolVersionFailsAndClosesSession() = runBlocking {
-        val f = flow<AgentMessage> { emit(AgentMessage.Hello(3, 5, "com.v", true)); events(3).forEach { emit(it) } }
+        val f = flow<AgentMessage> { emit(AgentMessage.Hello(4, 5, "com.v", true)); events(3).forEach { emit(it) } }
         val e = org.junit.Assert.assertThrows(UnsupportedProtocolException::class.java) {
             runBlocking { rec.record("com.v", "1", 5, f) {} }
         }
         assertTrue(com.lordmacu.inspector.wire.ProtocolException::class.java.isInstance(e))
-        assertEquals("protocolo v3 no soportado", e.message)
+        assertEquals("protocolo v4 no soportado", e.message)
         assertNotNull(storeFor("com.v").sessions().single().endedAt)
     }
 

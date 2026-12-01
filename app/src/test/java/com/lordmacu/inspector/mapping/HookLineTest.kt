@@ -2,7 +2,6 @@ package com.lordmacu.inspector.mapping
 
 import java.io.File
 import org.junit.Assert.*
-import org.junit.Assume
 import org.junit.Test
 
 class HookLineTest {
@@ -23,9 +22,10 @@ class HookLineTest {
 
     @Test fun sharedCases() {
         val f = File("../agent/test/data/hooklines.txt")
-        // TODO(integración Task 1): cuando exista agent/test/data/hooklines.txt, quitar este Assume para que falle si falta.
-        Assume.assumeTrue("hooklines.txt aún no existe (Task 1)", f.isFile)
-        for (l in f.readLines()) when {
+        // Archivo compartido con el test C++ de la gramática (los tests corren en app/).
+        val lines = f.readLines()
+        assertTrue(lines.any { it.startsWith("ok ") } && lines.any { it.startsWith("bad ") })
+        for (l in lines) when {
             l.startsWith("ok ") -> assertTrue(l, HookLine.isValid(l.removePrefix("ok ")))
             l.startsWith("bad ") -> assertFalse(l, HookLine.isValid(l.removePrefix("bad ")))
         }

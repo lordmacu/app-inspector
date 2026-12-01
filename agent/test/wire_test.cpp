@@ -78,7 +78,7 @@ TEST_CASE("truncado utf8 no parte secuencias de 3 y 4 bytes") {
 // --- Protocolo v2 ---
 
 TEST_CASE("v2: version del protocolo y tipos nuevos") {
-  CHECK(insp::kProtocolVersion == 2);
+  CHECK(insp::kProtocolVersion == 3);
   CHECK(insp::MSG_HOOK_DEF == 0x07);
   CHECK(insp::MSG_HOOK == 0x08);
 }
@@ -107,4 +107,13 @@ TEST_CASE("v2: BYTES truncado lleva el largo original") {
   b.clear();
   w.valueBytes(d, 3, 0);
   CHECK(b == hex("0d 01 03000000 00000000"));
+}
+
+// --- Protocolo v3 ---
+
+TEST_CASE("HOOKS_RESULT dorado") {
+  CHECK(insp::MSG_HOOKS_RESULT == 0x09);
+  std::vector<uint8_t> b; insp::WireWriter w(b);
+  w.hooksResult(7, 0, {{0x4000, 0}, {0x4001, 2}});
+  CHECK(b == hex("0e000000 09 07000000 00 0200 0040 00 0140 02"));
 }

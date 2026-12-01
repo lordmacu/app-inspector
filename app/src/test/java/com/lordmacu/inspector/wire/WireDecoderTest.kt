@@ -101,10 +101,19 @@ class WireDecoderTest {
         assertThrows(ProtocolException::class.java) { WireDecoder.decode(B().apply { u8(5); u64(10); u64(7) }.bytes()) }
     }
 
-    @Test fun protocolVersionIs2() {
-        assertEquals(2, AgentMessage.PROTOCOL_VERSION)
-        val b = B().apply { u8(1); u16(2); u32(77); str("com.app"); u8(0) }.bytes()
-        assertEquals(Hello(2, 77, "com.app", false), WireDecoder.decode(b))
+    @Test fun protocolVersionIs3() {
+        assertEquals(3, AgentMessage.PROTOCOL_VERSION)
+        val b = B().apply { u8(1); u16(3); u32(77); str("com.app"); u8(0) }.bytes()
+        assertEquals(Hello(3, 77, "com.app", false), WireDecoder.decode(b))
+    }
+
+    // Misma trama dorada que agent/test/wire_test.cpp "HOOKS_RESULT dorado".
+    @Test fun hooksResultGolden() {
+        val f = hex("0e000000 09 07000000 00 0200 0040 00 0140 02")
+        val m = WireDecoder.decode(f.copyOfRange(4, f.size))
+        assertEquals(HooksResult(7, 0, listOf(HookAddResult(0x4000, 0), HookAddResult(0x4001, 2))), m)
+        assertEquals(7, (m as Reply).reqId)
+        assertThrows(ProtocolException::class.java) { WireDecoder.decode(f.copyOfRange(4, f.size - 1)) }
     }
 
     @Test fun goldenHook() {

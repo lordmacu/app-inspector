@@ -14,12 +14,14 @@ struct ServerHooks {
   void (*limits)(uint32_t maxStringBytes, bool hasMaxBytes, uint32_t maxBytes);
   void (*disconnected)();
   void (*connected)();  // despues de emitterAttach: cliente nuevo autenticado
+  // HOOKS_ADD (v3): contesta con un HOOKS_RESULT del mismo reqId por emitterQueueReply.
+  void (*hooksAdd)(uint32_t reqId, std::vector<std::string> lines);
 };
 
 // Abre el socket abstracto @inspector.<pid> (CLOEXEC). -1 si falla.
 int serverListen(int pid);
 
-// Un cliente a la vez: SO_PEERCRED uid == allowedUid o 0 (si no, cierra); lee comandos 0x81-0x84. No retorna.
+// Un cliente a la vez: SO_PEERCRED uid == allowedUid o 0 (si no, cierra); lee comandos 0x81-0x85. No retorna.
 void serverLoop(int listenFd, int allowedUid, const ServerHooks& h);
 
 // Payload de CMD_FILTERS: u16 n, str x n (include), u16 m, str x m (exclude). false si esta mal formado.
@@ -27,5 +29,9 @@ bool parseFilters(const uint8_t* p, size_t n, std::vector<std::string>& include,
 
 // Payload de CMD_LIMITS: u32 maxStringBytes (v1, 4 bytes) [+ u32 maxBytes (v2, 8 bytes)]. false si es otro largo.
 bool parseLimits(const uint8_t* p, size_t n, uint32_t& maxStringBytes, bool& hasMaxBytes, uint32_t& maxBytes);
+
+// Payload de CMD_HOOKS_ADD: u32 reqId, u16 n, str x n (lineas de la gramatica de ganchos). false si esta mal formado;
+// n > 64 se acepta aqui (el agente responde status 1).
+bool parseHooksAdd(const uint8_t* p, size_t n, uint32_t& reqId, std::vector<std::string>& lines);
 
 }  // namespace insp

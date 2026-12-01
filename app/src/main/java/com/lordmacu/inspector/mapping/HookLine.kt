@@ -7,12 +7,14 @@ package com.lordmacu.inspector.mapping
  */
 object HookLine {
     private const val MAX_STEPS = 8
-    private val CLASS = Regex("L[^;|.\\[ ,]+;")
+    private const val MAX_ARG = 127
+    private const val CLS = "L[^;|.\\[ ,/]+(?:/[^;|.\\[ ,/]+)*;" // sin `/` al principio ni al final
+    private val CLASS = Regex(CLS)
     private val METHOD = Regex("<init>|<clinit>|[A-Za-z_\$][A-Za-z0-9_\$-]*") // `-` en nombres Kotlin (`getX-impl`, `\$r8\$lambda\$…-KCd`)
-    private val TYPE = Regex("\\[*(?:[BCDFIJSZ]|L[^;|.\\[ ,]+;)")
+    private val TYPE = Regex("\\[*(?:[BCDFIJSZ]|$CLS)")
     private val CATEGORY = Regex("[a-z][a-z0-9_]*")
     private val NAME = Regex("[a-z][a-z0-9_.]*")
-    private val FIELD = Regex("[A-Za-z_\$][A-Za-z0-9_\$]*:(\\[*(?:[BCDFIJSZ]|L[^;|.\\[ ,]+;))")
+    private val FIELD = Regex("[A-Za-z_\$][A-Za-z0-9_\$]*:(\\[*(?:[BCDFIJSZ]|$CLS))")
     private val SIG = Regex("\\((.*)\\)(.+)")
 
     /** Parámetros de un descriptor de método, o null si está mal formado. */
@@ -46,7 +48,7 @@ object HookLine {
         if (origin != "this") {
             if (!origin.startsWith("arg")) return false
             val n = origin.substring(3).toIntOrNull() ?: return false
-            if (origin.length > 4 && origin[3] == '0' || n >= nParams || n < 0 || !origin.substring(3).all { it.isDigit() }) return false
+            if (origin.length > 4 && origin[3] == '0' || n >= nParams || n < 0 || n > MAX_ARG || !origin.substring(3).all { it.isDigit() }) return false
             if (parts.size == 1) return true
         }
         return parts.size in 2..4 && parts.drop(1).all { FIELD.matches(it) }

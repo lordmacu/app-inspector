@@ -16,6 +16,7 @@ object MessageSize {
         is AgentMessage.Dropped -> OBJ
         is AgentMessage.HookDef -> OBJ + str(m.category) + str(m.name)
         is AgentMessage.Hook -> OBJ + 48 + m.values.sumOf { of(it) }
+        is AgentMessage.HooksResult -> OBJ + m.results.size * OBJ
         is AgentMessage.Unknown -> OBJ + m.payload.size
     }
 

@@ -13,7 +13,7 @@ target_compile_options(inspector PRIVATE -O2)
 
 if(INSPECTOR_TESTS)
   add_executable(agent_tests test/test_main.cpp test/sig_test.cpp test/filter_test.cpp test/wire_test.cpp test/ring_test.cpp
-    test/options_test.cpp test/emitter_test.cpp test/preset_test.cpp test/dexscan_test.cpp test/hooktable_test.cpp test/budget_test.cpp test/hookstate_test.cpp test/fieldcache_test.cpp test/hookspec_test.cpp
+    test/options_test.cpp test/emitter_test.cpp test/preset_test.cpp test/dexscan_test.cpp test/hooktable_test.cpp test/budget_test.cpp test/hookstate_test.cpp test/fieldcache_test.cpp test/server_test.cpp test/hookspec_test.cpp
     src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/emitter.cpp src/server.cpp
     src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp)
   target_include_directories(agent_tests PRIVATE src third_party)
