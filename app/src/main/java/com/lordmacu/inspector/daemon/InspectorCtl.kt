@@ -69,34 +69,38 @@ object InspectorCtl {
         val defs = HashMap<Long, AgentMessage.MethodDef>()
         val hooks = HashMap<Int, AgentMessage.HookDef>()
         val threads = HashMap<Int, String>()
+        // --bytes: salida con buffer (las lineas de red son largas; un flush por linea frena al cliente y al agente).
+        val out = if (full) java.io.PrintStream(java.io.BufferedOutputStream(java.io.FileOutputStream(java.io.FileDescriptor.out), 1 shl 20), false)
+        else System.out
         try {
             for (m in client.messages()) {
                 if (m is AgentMessage.MethodDef) defs[m.key] = m
                 if (m is AgentMessage.ThreadName) threads[m.tid] = m.name
                 if (m is AgentMessage.HookDef) {
                     hooks[m.hookId] = m
-                    println("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
+                    out.println("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
                 }
-                if (m is AgentMessage.Dropped && full) println("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
+                if (m is AgentMessage.Dropped && full) out.println("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
                 if (m is AgentMessage.Hook) {
                     val name = hooks[m.hookId]?.name ?: "#${m.hookId}"
                     val phase = if (m.phase == 0) "->" else "<-"
-                    println("HOOK $phase $name [${threads[m.tid] ?: m.tid.toString()}] obj=${java.lang.Long.toHexString(m.objId)} " +
+                    out.println("HOOK $phase $name [${threads[m.tid] ?: m.tid.toString()}] obj=${java.lang.Long.toHexString(m.objId)} " +
                         m.values.joinToString(", ") { if (full && it is WireValue.Bytes) fullBytes(it) else TextFormat.value(it) })
                 }
-                TextFormat.line(m, defs)?.let(::println)
+                TextFormat.line(m, defs)?.let(out::println)
             }
         } catch (_: java.io.IOException) { // cierre por tiempo agotado
         }
+        out.flush()
         client.close()
     }
+
+    private const val HEX = "0123456789abcdef"
 
     /**
      * `bytes[N] n=K trunc=0|1 "<texto>"` (N = largo original, K = bytes recibidos): ASCII imprimible tal cual; barra,
      * comillas, CR, LF y TAB escapados; el resto como `\xHH`. Para que un e2e busque texto dentro del payload.
      */
-    private const val HEX = "0123456789abcdef"
-
     private fun fullBytes(v: WireValue.Bytes): String {
         val sb = StringBuilder("bytes[").append(v.totalLen).append("] n=").append(v.data.size)
             .append(" trunc=").append(if (v.truncated) 1 else 0).append(" \"")
