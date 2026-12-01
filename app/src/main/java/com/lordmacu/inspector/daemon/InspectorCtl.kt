@@ -243,20 +243,28 @@ object InspectorCtl {
         try {
             try { s.connect(android.net.LocalSocketAddress(com.lordmacu.inspector.query.QueryServer.NAME, android.net.LocalSocketAddress.Namespace.ABSTRACT)) }
             catch (_: java.io.IOException) { println("err el servicio de accesibilidad del Inspector está apagado: actívalo en Ajustes > Accesibilidad"); exitProcess(1) }
+            // Los nombres abstractos no tienen dueño: ctl corre como root y no debe hablar (ni mandar el mapping) a un impostor.
+            val expected = runCatching { android.system.Os.stat(InspectorDaemon.DATA_DIR).st_uid }.getOrNull()
+            val peer = runCatching { s.peerCredentials.uid }.getOrNull()
+            if (expected == null || peer != expected) { println("err otro proceso ocupa @inspector.app (uid $peer, se esperaba el del Inspector)"); exitProcess(1) }
             s.soTimeout = timeoutMs
             val out = s.outputStream
-            out.write((line + "\n").toByteArray())
-            body?.inputStream()?.use { it.copyTo(out) }
-            out.flush()
+            // Si el servidor responde `err` antes de leer el cuerpo, escribir da EPIPE: se ignora y se lee igual la respuesta.
+            try {
+                out.write((line + "\n").toByteArray())
+                body?.inputStream()?.use { it.copyTo(out) }
+                out.flush()
+            } catch (_: java.io.IOException) { }
             val inp = java.io.BufferedInputStream(s.inputStream)
             val head = StringBuilder()
             while (head.length < 300) { val b = inp.read(); if (b < 0 || b == '\n'.code) break; head.append(b.toChar()) }
             val n = head.removePrefix("ok ").toString().toIntOrNull()
             if (!head.startsWith("ok ") || n == null) { println(if (head.isEmpty()) "err sin respuesta del Inspector" else head); exitProcess(1) }
-            val buf = inp.readNBytes(n)
-            if (buf.size < n) { println("err respuesta incompleta"); exitProcess(1) }
+            val buf = ByteArray(n)
+            try { java.io.DataInputStream(inp).readFully(buf) } catch (_: java.io.EOFException) { println("err respuesta incompleta"); exitProcess(1) }
             println(String(buf, Charsets.UTF_8))
         } catch (e: java.net.SocketTimeoutException) { println("err tiempo de espera agotado"); exitProcess(1) }
+        catch (e: java.io.IOException) { println("err de comunicación con el Inspector: ${e.message}"); exitProcess(1) }
         finally { runCatching { s.close() } }
     }
 

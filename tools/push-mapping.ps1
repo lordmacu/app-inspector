@@ -1,4 +1,4 @@
-# Sube el mapping.txt de R8 de una app al Inspector del dispositivo (consulta `mapping` de @inspector.app).
+﻿# Sube el mapping.txt de R8 de una app al Inspector del dispositivo (consulta `mapping` de @inspector.app).
 # Uso: tools\push-mapping.ps1 -Pkg com.lordmacu.fixture -Mapping fixture\build\outputs\mapping\release\mapping.txt [-Version 1.0] [-Serial emulator-5556]
 # Sin -Version usa el versionName instalado de la app. Requiere el servicio de accesibilidad del Inspector activo.
 param([Parameter(Mandatory = $true)][string]$Pkg, [Parameter(Mandatory = $true)][string]$Mapping, [string]$Version = '', [string]$Serial = '')
@@ -14,12 +14,14 @@ if (-not $Version) {
     if (-not $m) { Write-Host "no pude leer la versión de $Pkg (¿instalada?); pásala con -Version"; exit 1 }
     $Version = $m.Matches[0].Groups[1].Value
 }
-if ($Version -notmatch '^[A-Za-z0-9._-]{1,64}$') { Write-Host "versión no válida para ctl: $Version"; exit 2 }
+if ($Version.Length -lt 1 -or $Version.Length -gt 64 -or $Version -match '[\x00-\x1f]') { Write-Host "versión no válida: $Version"; exit 2 }
+# la versión viaja codificada con %XX (espacios, '+'...): el Inspector la decodifica
+$VersionEnc = [uri]::EscapeDataString($Version)
 $remote = "/data/local/tmp/mapping-$Pkg.txt"
 try {
     & $adb -s $Serial push $Mapping $remote | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "adb push falló"; exit 1 }
-    $out = & "$PSScriptRoot\ctl.ps1" mapping $Pkg $Version $remote
+    $out = & "$PSScriptRoot\ctl.ps1" mapping $Pkg $VersionEnc $remote
     $code = $LASTEXITCODE
     Write-Host ($out -join "`n")
     if ($code -eq 0 -and "$out" -match '"classes":(\d+)') { Write-Host "ok $($Matches[1]) clases ($Pkg $Version)" }

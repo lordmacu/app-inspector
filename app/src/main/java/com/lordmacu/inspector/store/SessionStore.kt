@@ -325,9 +325,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         )
     }
 
-    fun screens(sessionId: Long, limit: Int = 500): List<ScreenSpan> = readableDatabase.rawQuery(
+    /** Tramos abiertos ahora (sin tope por antigüedad, a diferencia de [screens]). */
+    fun openScreens(sessionId: Long): List<ScreenSpan> = screens(sessionId, Int.MAX_VALUE, onlyOpen = true)
+
+    fun screens(sessionId: Long, limit: Int = 500, onlyOpen: Boolean = false): List<ScreenSpan> = readableDatabase.rawQuery(
         "SELECT id, kind, name, obj_id, parent_id, start_ts, end_ts, start_seq, end_seq FROM screens " +
-            "WHERE session_id=? ORDER BY id DESC LIMIT ?",
+            "WHERE session_id=?" + (if (onlyOpen) " AND end_ts IS NULL" else "") + " ORDER BY id DESC LIMIT ?",
         arrayOf("$sessionId", "$limit"),
     ).use { c ->
         buildList {

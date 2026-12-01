@@ -15,6 +15,12 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("screen"))
     }
 
+    @Test fun versionIsPercentDecoded() {
+        assertEquals(QueryRequest.MappingPut("com.x", "1.0+12 beta", 5), QueryProtocol.parse("mapping com.x 1.0%2B12%20beta 5"))
+        assertNull(QueryProtocol.parse("mapping com.x 1%2 5"))
+        assertNull(QueryProtocol.parse("mapping com.x 1%0A 5"))
+    }
+
     @Test fun invalidPackageRejected() {
         assertNull(QueryProtocol.parse("screen ../etc"))
         assertNull(QueryProtocol.parse("ui com.x;reboot"))

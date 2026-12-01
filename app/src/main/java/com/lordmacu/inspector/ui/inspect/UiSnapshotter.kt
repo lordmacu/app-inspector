@@ -20,8 +20,13 @@ class UiSnapshotter(private val service: AccessibilityService) {
         val nodes = ArrayList<UiNode>()
         var truncated = false
         val r = Rect()
-        fun walk(n: AccessibilityNodeInfo, parent: Int, depth: Int, window: Int) {
-            if (nodes.size >= maxNodes || depth > maxDepth || SystemClock.uptimeMillis() > deadline) { truncated = true; return }
+        // Anchura (§8e.4): al cortar por nodos o por tiempo se pierde lo más profundo, no ramas enteras del final.
+        data class Item(val n: AccessibilityNodeInfo, val parent: Int, val depth: Int, val window: Int)
+        val queue = ArrayDeque<Item>()
+        for ((layer, root) in roots.sortedBy { it.first }) queue.add(Item(root, -1, 0, layer))
+        while (queue.isNotEmpty()) {
+            val (n, parent, depth, window) = queue.removeFirst()
+            if (nodes.size >= maxNodes || SystemClock.uptimeMillis() > deadline) { truncated = true; break }
             n.getBoundsInScreen(r)
             val id = nodes.size
             nodes += UiNode(
@@ -29,15 +34,8 @@ class UiSnapshotter(private val service: AccessibilityService) {
                 n.text?.toString()?.take(MAX_TEXT), n.contentDescription?.toString()?.take(MAX_TEXT),
                 r.left, r.top, r.right, r.bottom, n.isClickable, n.isEnabled, n.isVisibleToUser, window,
             )
-            for (i in 0 until n.childCount) {
-                val c = n.getChild(i) ?: continue
-                walk(c, id, depth + 1, window)
-                if (truncated) break
-            }
-        }
-        for ((layer, root) in roots.sortedBy { it.first }) {
-            walk(root, -1, 0, layer)
-            if (truncated) break
+            if (depth >= maxDepth) { if (n.childCount > 0) truncated = true; continue }
+            for (k in 0 until n.childCount) n.getChild(k)?.let { queue.add(Item(it, id, depth + 1, window)) }
         }
         return UiSnapshot(pkg, SystemClock.uptimeMillis() * 1_000_000, nodes, truncated)
     }

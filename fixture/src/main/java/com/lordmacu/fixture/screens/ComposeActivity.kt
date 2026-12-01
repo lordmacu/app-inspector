@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
@@ -31,7 +32,7 @@ class ComposeActivity : ComponentActivity() {
                         if (!done) { done = true; ScreensScenario.step("inicio"); android.util.Log.i("fixture", "scenario-done") }
                         else android.util.Log.i("fixture", "fx-screen inicio-vuelta")
                     }
-                    Column {
+                    Column(Modifier.safeDrawingPadding()) {
                         Text("Inicio")
                         Button(onClick = { nav.navigate("detalle/7") }, modifier = Modifier.testTag("ir_detalle")) { Text("Ir a detalle") }
                     }

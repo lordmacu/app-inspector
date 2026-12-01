@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import android.widget.Toast
 
 /**
  * Detecta la app en primer plano con TYPE_WINDOW_STATE_CHANGED y aloja la burbuja (vive mientras
@@ -36,24 +38,39 @@ class ForegroundWatcher : AccessibilityService() {
         ignored = (imes + listOf("com.android.systemui")).toSet()
         bubble = BubbleController(this).also { it.start() }
         InspectorConnection.bind(this)
-        marks = UiMarkWriter(scope, { SessionStores.get(applicationContext, it) }, { InspectorConnection.service.value?.live?.value.orEmpty() })
+        val writer = UiMarkWriter(scope, { SessionStores.get(applicationContext, it) }, { InspectorConnection.service.value?.live?.value.orEmpty() })
+        marks = writer
         val snapshotter = UiSnapshotter(this)
-        query = QueryServer(QueryHandlers(applicationContext) { snapshotter }, android.os.Process.myUid()).also { it.start() }
+        val server = QueryServer(QueryHandlers(applicationContext, { writer.dropped.value }) { snapshotter }, android.os.Process.myUid())
+        query = server
+        if (!server.start()) {
+            // El nombre abstracto lo ocupa otro proceso (o quedó tomado): sin esto el fallo solo estaría en el log.
+            Toast.makeText(this, "El Inspector no pudo abrir @inspector.app (otro proceso lo ocupa): las consultas desde la PC no funcionarán", Toast.LENGTH_LONG).show()
+        }
     }
 
-    /** Marca de ventana o toque de una app con sesión viva (ts en ns de uptimeMillis, el reloj del agente). */
+    /**
+     * Marca de ventana o toque de una app con sesión grabando (ts en ns de uptimeMillis, el reloj del agente). ts y traceSeq se
+     * toman aquí; `event.source` (IPC síncrona a la app, puede tardar) se pide en el hilo IO sobre una copia del evento.
+     * Correlación con `ui.click` (Task 8): TYPE_VIEW_CLICKED sale al final de performClick, así que la marca llega DESPUÉS del
+     * gancho: hay que buscar el último `ui.click` con ts <= ts de la marca, no igualdad exacta.
+     */
     private fun mark(event: AccessibilityEvent, kind: Int) {
         val w = marks ?: return
         val pkg = event.packageName?.toString() ?: return
-        val live = InspectorConnection.service.value?.live?.value?.get(pkg) ?: return
-        val src = if (kind == 0) null else event.source
-        val b = android.graphics.Rect().also { src?.getBoundsInScreen(it) }
-        val m = UiMark(
-            event.eventTime * 1_000_000, kind, (src?.className ?: event.className)?.toString().orEmpty(),
-            src?.viewIdResourceName.orEmpty(), (src?.text ?: src?.contentDescription ?: event.text.firstOrNull())?.toString()?.take(200).orEmpty(),
-            if (src == null) "" else "${b.left},${b.top},${b.right},${b.bottom}", live.eventCount,
-        )
-        w.offer(pkg, m)
+        val live = InspectorConnection.service.value?.live?.value?.get(pkg)?.takeIf { UiMarkWriter.recordable(it) } ?: return
+        val ts = event.eventTime * 1_000_000
+        if (kind == 0) { w.offer(pkg, UiMark(ts, 0, event.className?.toString().orEmpty(), traceSeq = live.eventCount)); return }
+        val copy = AccessibilityEvent(event)
+        scope.launch {
+            val src = runCatching { copy.source }.getOrNull()
+            val b = android.graphics.Rect().also { src?.getBoundsInScreen(it) }
+            w.offer(pkg, UiMark(
+                ts, kind, (src?.className ?: copy.className)?.toString().orEmpty(), src?.viewIdResourceName.orEmpty(),
+                (src?.text ?: src?.contentDescription ?: copy.text.firstOrNull())?.toString()?.take(200).orEmpty(),
+                if (src == null) "" else "${b.left},${b.top},${b.right},${b.bottom}", live.eventCount,
+            ))
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
