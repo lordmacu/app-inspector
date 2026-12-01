@@ -11,7 +11,7 @@ namespace insp {
 // el metodo de GetMethodName y la linea de GetLineNumberTable. Con tope de frecuencia (los excedentes se cuentan).
 
 // Despues de hooksInit y de VMInit: ubica los ids, cachea el campo y habilita los dos eventos (si hay capacidades).
-// mode (opcion exc=): 0 = ninguno, 1 = solo throw, 2 = throw + catch. Lo que no queda activo se anuncia "(no disponible)".
+// mode (opcion exc=): 0 = ninguno, 1 = solo throw, 2 = throw + catch. Lo que no queda activo se anuncia "(no disponible)"; lo apagado por una opcion, "(desactivado)".
 void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode);
 void eventsOnException(jvmtiEnv* ti, JNIEnv* jni, jmethodID method, jlocation location, jobject exception);
 void eventsOnExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jmethodID method, jlocation location, jobject exception);

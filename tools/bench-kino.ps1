@@ -30,6 +30,7 @@ if ($Tag -notmatch '^[A-Za-z0-9_-]+$') { throw "tag no permitido: $Tag" }
 $lib = "$dir/libinspector-$Tag.so"
 $script = "$dir/wrap-bench.sh"
 $pcap = '/data/local/tmp/bench-kino.pcap'
+if ($Opts -notmatch '^[A-Za-z0-9_.=;,]*$') { throw "opciones no permitidas: $Opts" }
 $leased = $false
 if (-not $Serial) {
     $o = @(& "$PSScriptRoot/emu.ps1" up -Avd inspector_2 -Owner bench-kino)
@@ -41,7 +42,6 @@ if (-not $Serial) {
 function Sh([string]$cmd) { return ((& $adb -s $Serial shell $cmd) -join "`n") }
 function Su([string]$cmd) { return ((& $adb -s $Serial shell "su 0 sh -c '$cmd'") -join "`n") }
 
-if ($Opts -notmatch '^[A-Za-z0-9_.=;,]*$') { throw "opciones no permitidas: $Opts" }
 Su "mkdir -p $dir" | Out-Null
 if ($So) {
     & $adb -s $Serial push $So /data/local/tmp/libinspector-bench.so | Out-Null

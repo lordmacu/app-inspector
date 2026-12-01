@@ -14,13 +14,15 @@ $insp = 'com.lordmacu.inspector'
 $allow = "/data/data/$insp/files/enabled-apps.txt"
 # Sin -Serial se pide el emulador inspector_2 (sin ventana) con `emu.ps1 up`, como el demo, y se suelta al final.
 $leased = $false
+$owner = "e2e-hooks-$PID"
 if (-not $Serial) {
-    $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner e2e-hooks)
+    $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner $owner)
     $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
     if (-not $Serial) { Write-Host "emu.ps1 up no devolvio un serial: $($o -join ' ')"; exit 1 }
     $leased = $true
 }
 $env:ANDROID_SERIAL = $Serial
+try {
 $res = [ordered]@{}
 $appPid = ''
 
@@ -137,7 +139,7 @@ try {
     foreach ($m in $hl) { Write-Host "(agente) $($m.Value)" }
 } catch { $res['Sin FATAL EXCEPTION ni Fatal signal del pid'] = $false }
 
-if ($leased) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner e2e-hooks | Out-Host }
+} finally { if ($leased) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner $owner | Out-Host } }
 Write-Host "`n===== RESUMEN e2e-hooks ====="
 foreach ($k in $res.Keys) { Write-Host ("[{0}] {1}" -f $(if ($res[$k]) { 'OK  ' } else { 'FAIL' }), $k) }
 if ($res.Values -contains $false) { Write-Host 'RESULTADO: FAIL'; exit 1 } else { Write-Host 'RESULTADO: OK' }
