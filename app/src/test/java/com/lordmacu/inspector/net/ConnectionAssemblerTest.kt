@@ -225,6 +225,18 @@ class ConnectionAssemblerTest {
         checkH2(run(listOf(c(false, cl), c(true, sv))))
     }
 
+    @Test fun `HTTP2 lado servidor que manda SETTINGS antes del preface`() {
+        val (cl, sv) = h2Exchange()
+        val settings = h2Frame(4, 0, 0, ByteArray(0))
+        val rest = sv.copyOfRange(settings.size, sv.size)
+        checkH2(run(listOf(c(true, settings), c(false, cl), c(true, rest))))
+    }
+
+    @Test fun `bytes salientes que no son SETTINGS siguen decidiendo crudo al instante`() {
+        val a = ConnectionAssembler()
+        assertTrue(a.feed(c(true, byteArrayOf(0, 0, 0, 1, 0, 0, 0, 0, 0))).single() is RawChunk)
+    }
+
     @Test fun `WebSocket lado servidor conserva la direccion real`() {
         val mask = byteArrayOf(1, 2, 3, 4)
         val cl = cat(upgradeReq, wsFrame(1, "cli".toByteArray(), mask = mask))

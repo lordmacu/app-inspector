@@ -17,6 +17,7 @@ class ConnectionAssembler {
         var heldBytes = 0
         val probe = Buf()
         var probeDir: Boolean? = null
+        var probeSwitched = false
         /** true = la app es el servidor (el primer fragmento entrante trae la petición o el preface). */
         var flip = false
         var lastTs = firstTs
@@ -46,6 +47,14 @@ class ConnectionAssembler {
                 if (st.probeDir == null) st.probeDir = chunk.outgoing
                 if (chunk.outgoing == st.probeDir) st.probe.append(chunk.bytes)
                 var decision = detect(st.probe)
+                // Un servidor h2 manda su SETTINGS antes de leer el preface: se prueba el otro sentido (una vez).
+                if (decision == Mode.RAW && st.probeDir == true && !st.probeSwitched && looksLikeH2Settings(st.probe)) {
+                    st.probeSwitched = true
+                    st.probeDir = false
+                    st.probe.takeAll()
+                    st.held.filter { !it.outgoing }.forEach { st.probe.append(it.bytes) }
+                    decision = detect(st.probe)
+                }
                 if (decision == null && st.heldBytes > NetLimits.MAX_UNDECIDED) decision = Mode.RAW
                 if (decision != null && decision != Mode.RAW && st.probeDir == false) {
                     st.flip = !startsWith(st.probe, h1Starts.last()) // "HTTP/1." entrante = la app es cliente
@@ -131,6 +140,10 @@ class ConnectionAssembler {
         }
         return if (needMore) null else Mode.RAW
     }
+
+    /** Cabecera de frame HTTP/2 SETTINGS (tipo 4) en el stream 0. */
+    private fun looksLikeH2Settings(b: Buf): Boolean =
+        b.size >= 9 && b[3] == 4.toByte() && (b[5].toInt() and 0x7f) == 0 && b[6] == 0.toByte() && b[7] == 0.toByte() && b[8] == 0.toByte()
 
     private fun missing(c: NetChunk): Long = (c.origLen - c.bytes.size).coerceAtLeast(0).toLong()
 
