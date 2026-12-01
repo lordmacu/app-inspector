@@ -77,6 +77,10 @@ TEST_CASE("argN, id y ret") {
   REQUIRE(parseHookLine("Lx/A;|m|(ILx/B;)Z|c|c.n|arg0,arg1.f:Lx/C;.g:J,id|ret,id", h2, err));
   CHECK(h2.cls == h.cls);
   CHECK(h2.onEntry.steps[1].field == h.onEntry.steps[1].field);
+  // id repetido: cuenta para el tope de 8 pero fija el objId una sola vez.
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|()V|c|c.n|this,id,this,id|id,id", h, err), err);
+  CHECK(h.onEntry.n == 3);
+  CHECK(h.onReturn.n == 1);
 }
 
 TEST_CASE("rechaza this en retorno") {

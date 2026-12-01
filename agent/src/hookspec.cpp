@@ -142,21 +142,27 @@ bool parseHookLine(std::string_view line, HookSpec& out, std::string& err) {
 
   std::deque<std::string> tmp{std::string(cls.substr(1, cls.size() - 2)), std::string(f[1]), std::string(f[3]), std::string(f[4])};
   HookSpec h{tmp[0].c_str(), tmp[1].c_str(), sig.c_str(), tmp[2].c_str(), tmp[3].c_str(), {}, {}};
+  // `id` no agrega valor (fija el objId): repetido en una fase cuenta para el tope de 8 pero se guarda una vez.
+  auto add = [](Extract& ex, const Step& st) {
+    if (st.op != StepOp::ThisId || !ex.has(StepOp::ThisId)) ex.steps[ex.n++] = st;
+  };
   Step st;
   if (!f[5].empty()) {
-    for (std::string_view s : split(f[5], ',')) {
-      if (h.onEntry.n == kMaxSteps) { err = "mas de 8 pasos de entrada"; return false; }
+    std::vector<std::string_view> steps = split(f[5], ',');
+    if (steps.size() > kMaxSteps) { err = "mas de 8 pasos de entrada"; return false; }
+    for (std::string_view s : steps) {
       if (!entryStep(s, params.size(), tmp, st, err)) return false;
-      h.onEntry.steps[h.onEntry.n++] = st;
+      add(h.onEntry, st);
     }
   }
   if (!f[6].empty()) {
-    for (std::string_view s : split(f[6], ',')) {
-      if (h.onReturn.n == kMaxSteps) { err = "mas de 8 pasos de retorno"; return false; }
+    std::vector<std::string_view> steps = split(f[6], ',');
+    if (steps.size() > kMaxSteps) { err = "mas de 8 pasos de retorno"; return false; }
+    for (std::string_view s : steps) {
       if (s == "ret") st = RET();
       else if (s == "id") st = THIS_ID();
       else { err = "en el retorno solo ret e id: " + std::string(s); return false; }
-      h.onReturn.steps[h.onReturn.n++] = st;
+      add(h.onReturn, st);
     }
   }
   if (!validateHook(h, err)) return false;
