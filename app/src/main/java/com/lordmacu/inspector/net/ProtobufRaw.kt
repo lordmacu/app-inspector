@@ -15,11 +15,17 @@ data class ProtoField(val number: Int, val wireType: Int, val value: ProtoValue)
 
 object ProtobufRaw {
     private const val MAX_DEPTH = 6
+    /** Campos totales por decodificación (toda la recursión): acota la memoria con cuerpos de 8 MiB. */
+    const val MAX_FIELDS = 10_000
 
-    /** Decodifica un mensaje protobuf sin esquema; null si los bytes no son protobuf válido. */
-    fun decode(bytes: ByteArray): List<ProtoField>? = decode(bytes, 0)
+    /**
+     * Decodifica un mensaje protobuf sin esquema; null si los bytes no son protobuf válido o si
+     * superan [MAX_FIELDS] campos (presupuesto compartido por toda la recursión).
+     */
+    fun decode(bytes: ByteArray): List<ProtoField>? = decode(bytes, 0, intArrayOf(MAX_FIELDS))
 
-    private fun decode(b: ByteArray, depth: Int): List<ProtoField>? {
+    /** [budget] se descuenta por campo; < 0 = agotado (todo el árbol devuelve null). */
+    private fun decode(b: ByteArray, depth: Int, budget: IntArray): List<ProtoField>? {
         val out = ArrayList<ProtoField>()
         var i = 0
         fun varint(): Long? {
@@ -34,6 +40,7 @@ object ProtobufRaw {
             return null
         }
         while (i < b.size) {
+            if (--budget[0] < 0) return null
             val tag = varint() ?: return null
             val wt = (tag and 7).toInt()
             val num = tag ushr 3
@@ -59,7 +66,7 @@ object ProtobufRaw {
                     if (len < 0 || len > b.size - i) return null
                     val sub = b.copyOfRange(i, i + len.toInt())
                     i += len.toInt()
-                    classify(sub, depth)
+                    classify(sub, depth, budget).also { if (budget[0] < 0) return null }
                 }
                 else -> return null
             }
@@ -68,11 +75,11 @@ object ProtobufRaw {
         return out
     }
 
-    private fun classify(sub: ByteArray, depth: Int): ProtoValue.Bytes {
+    private fun classify(sub: ByteArray, depth: Int, budget: IntArray): ProtoValue.Bytes {
         if (sub.isEmpty()) return ProtoValue.Bytes(sub, "", null)
         val text = asText(sub)
         if (text != null) return ProtoValue.Bytes(sub, text, null)
-        val nested = if (depth < MAX_DEPTH) decode(sub, depth + 1) else null
+        val nested = if (depth < MAX_DEPTH) decode(sub, depth + 1, budget) else null
         return ProtoValue.Bytes(sub, null, nested?.takeIf { it.isNotEmpty() })
     }
 
@@ -120,10 +127,13 @@ object ProtobufRaw {
         val msgs = grpcMessages(body, gzip)
         if (msgs.isEmpty()) return null
         val sb = StringBuilder()
+        val budget = intArrayOf(MAX_FIELDS) // compartido por todos los mensajes del cuerpo
         for ((k, m) in msgs.withIndex()) {
             if (k > 0) sb.append("\n--- mensaje ---\n")
-            val f = decode(m)
-            if (f != null) render(f, 0, sb) else sb.append("(no es protobuf) ").append(hex(m, MAX_HEX_BYTES))
+            val f = if (budget[0] >= 0) decode(m, 0, budget) else null
+            if (f != null) render(f, 0, sb)
+            else if (budget[0] < 0) { sb.append("(truncado: más de ").append(MAX_FIELDS).append(" campos) ").append(hex(m, MAX_HEX_BYTES)); break }
+            else sb.append("(no es protobuf) ").append(hex(m, MAX_HEX_BYTES))
             if (sb.length > MAX_RENDER_CHARS) { sb.append("\n… (recortado)"); break }
         }
         return sb.toString()

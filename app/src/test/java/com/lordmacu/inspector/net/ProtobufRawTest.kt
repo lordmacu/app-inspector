@@ -42,4 +42,27 @@ class ProtobufRawTest {
         assertNotNull(txt)
         assertTrue(txt!!.contains("1: 150"))
     }
+
+    @Test fun `1 MiB de campos de 2 bytes se corta por presupuesto`() {
+        val big = ByteArray(1 shl 20) { if (it % 2 == 0) 0x08 else 0x01 }
+        val t0 = System.nanoTime()
+        assertNull(ProtobufRaw.decode(big))
+        val n = big.size
+        val grpc = bytes(0, n ushr 24, (n ushr 16) and 0xff, (n ushr 8) and 0xff, n and 0xff) + big
+        val txt = ProtobufRaw.renderGrpc(grpc)!!
+        assertTrue(txt.startsWith("(truncado"))
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 2000)
+        // justo en el tope sigue decodificando
+        assertEquals(ProtobufRaw.MAX_FIELDS, ProtobufRaw.decode(big.copyOf(2 * ProtobufRaw.MAX_FIELDS))!!.size)
+    }
+
+    @Test fun `el presupuesto es compartido por la recursion`() {
+        // 3 { 600 x (1: 1) } repetido 20 veces = 12 020 campos en total
+        val inner = ByteArray(1200) { if (it % 2 == 0) 0x08 else 0x01 }
+        val one = bytes(0x1a, 0xb0, 0x09) + inner
+        var msg = ByteArray(0)
+        repeat(20) { msg += one }
+        assertNull(ProtobufRaw.decode(msg))
+        assertNotNull(ProtobufRaw.decode(msg.copyOf(one.size * 16)))
+    }
 }
