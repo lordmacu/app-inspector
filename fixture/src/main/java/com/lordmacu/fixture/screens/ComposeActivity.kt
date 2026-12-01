@@ -18,6 +18,8 @@ import kotlinx.coroutines.delay
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class ComposeActivity : ComponentActivity() {
+    private var done = false // por instancia: cada lanzamiento loguea scenario-done
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val auto = intent.getBooleanExtra("auto", false)
@@ -26,8 +28,8 @@ class ComposeActivity : ComponentActivity() {
             NavHost(nav, startDestination = "inicio", modifier = Modifier.semantics { testTagsAsResourceId = true }) {
                 composable("inicio") {
                     LaunchedEffect(Unit) {
-                        ScreensScenario.step("inicio")
-                        if (!done) { done = true; android.util.Log.i("fixture", "scenario-done") }
+                        if (!done) { done = true; ScreensScenario.step("inicio"); android.util.Log.i("fixture", "scenario-done") }
+                        else android.util.Log.i("fixture", "fx-screen inicio-vuelta")
                     }
                     Column {
                         Text("Inicio")
@@ -45,6 +47,4 @@ class ComposeActivity : ComponentActivity() {
             }
         }
     }
-
-    companion object { @Volatile private var done = false }
 }

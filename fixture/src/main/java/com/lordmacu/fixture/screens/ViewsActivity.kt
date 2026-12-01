@@ -21,14 +21,15 @@ class ViewsActivity : FragmentActivity() {
         ScreensScenario.step("lista")
         h.postDelayed({
             // supportFragmentManager ya ejecutó la transacción: las vistas existen
-            val lista = supportFragmentManager.findFragmentByTag("lista")?.view ?: return@postDelayed
+            val lista = supportFragmentManager.findFragmentByTag("lista")?.view
+            if (lista == null) { android.util.Log.w("fixture", "fx-screen lista-sin-vista"); return@postDelayed }
             ScreensScenario.step("click-titulo")
             lista.findViewById<TextView>(R.id.titulo).performClick()
             lista.findViewById<Button>(R.id.boton_detalle).performClick()
             h.post {
                 ScreensScenario.step("detalle")
                 AvisoDialog(this).also { ScreensScenario.step("aviso"); it.show() }.let { d ->
-                    h.postDelayed({ d.dismiss() }, 500)
+                    h.postDelayed({ if (!isFinishing && !isDestroyed) d.dismiss() }, 500)
                 }
             }
         }, 800)
