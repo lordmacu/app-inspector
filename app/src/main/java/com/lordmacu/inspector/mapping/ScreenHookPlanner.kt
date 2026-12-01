@@ -25,15 +25,40 @@ object ScreenHookPlanner {
             if (d.isRemoved(f[0])) { skipped.add("${f[4]}: ${f[0]} quitada por R8"); continue }
             if (d.obfClass(f[0]) == null) continue // clase fuera del mapping: no se renombró, vale la línea real
             val obf = translate(f, d)
-            if (obf != null) lines.add(obf)
-            else if (d.isInlined(f[0], f[1], f[2])) skipped.add("${f[4]}: ${f[0]}.${f[1]} inlineado por R8")
+            if (obf != null) { lines.add(obf); continue }
+            if (d.isInlined(f[0], f[1], f[2])) skipped.add("${f[4]}: ${f[0]}.${f[1]} inlineado por R8")
             else skipped.add("${f[4]}: ${f[0]}.${f[1]} no está en el mapping")
+            val fb = FALLBACK[f[4]] ?: continue
+            val fbf = fb.split('|')
+            when {
+                // sin renombrar: clase y método reales, pero sus pasos llegan a Fragment, que sí está renombrado
+                d.obfClass(fbf[0]) == null -> translate(fbf, d, keepMember = true)?.let { lines.add(it) }
+                    ?: skipped.add("${f[4]}: respaldo FragmentStateManager tampoco disponible")
+                else -> translate(fbf, d)?.let { lines.add(it) } ?: skipped.add("${f[4]}: respaldo FragmentStateManager tampoco disponible")
+            }
         }
         return Plan(lines.toList(), skipped)
     }
 
-    private fun translate(f: List<String>, d: Deobfuscator): String? {
-        val m = d.obfMethod(f[0], f[1], f[2]) ?: return null
+    private const val FSM = "Landroidx/fragment/app/FragmentStateManager;"
+    private const val FSM_FRAG = "this.mFragment:$FRAG"
+
+    /**
+     * Segundo candidato (solo con mapping, si el principal no se pudo traducir): R8 suele inlinear `Fragment.onResume/onPause`
+     * (vía `performResume/performPause`) en `FragmentStateManager.resume/pause`; mismos valores, leídos de `mFragment`.
+     */
+    private val FALLBACK: Map<String, String> = mapOf(
+        "fragment.resume" to "$FSM|resume|()V|screen|fragment.resume|$FSM_FRAG,$FSM_FRAG.mTag:Ljava/lang/String;,$FSM_FRAG.mFragmentId:I|",
+        "fragment.pause" to "$FSM|pause|()V|screen|fragment.pause|$FSM_FRAG|",
+    )
+
+    /**
+     * [keepMember]: la clase no está en el mapping (no se renombró): se conservan clase, método y firma; solo se traducen los pasos.
+     * shortcut: la firma no se traduce (los respaldos actuales son `()V`); traducirla con el mapping si se agrega uno con
+     * parámetros de clases renombradas.
+     */
+    private fun translate(f: List<String>, d: Deobfuscator, keepMember: Boolean = false): String? {
+        val m = if (keepMember) ObfMethod(f[0], f[1], f[2]) else d.obfMethod(f[0], f[1], f[2]) ?: return null
         val params = HookLine.params(f[2]) ?: return null
         val steps = ArrayList<String>()
         if (f[5].isNotEmpty()) for (s in f[5].split(',')) steps.add(step(s, f[0], params, d) ?: return null)

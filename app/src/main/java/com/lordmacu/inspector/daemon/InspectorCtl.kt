@@ -2,6 +2,11 @@ package com.lordmacu.inspector.daemon
 
 import com.lordmacu.inspector.agent.AgentClient
 import com.lordmacu.inspector.agent.AgentSource
+import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.mapping.FilterTranslator
+import com.lordmacu.inspector.mapping.R8Mapping
+import com.lordmacu.inspector.mapping.ScreenHookPlanner
+import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.Presets
@@ -14,7 +19,9 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers]\n" +
+        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo>\n" +
+            "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
+            "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
             "  --net: red decodificada (HTTP, WebSocket...) en una línea por intercambio; --headers (implica --net): además las " +
             "cabeceras completas de cada intercambio, '    > nombre: valor' del pedido y '    < nombre: valor' de la respuesta"
 
@@ -23,6 +30,7 @@ object InspectorCtl {
         when (args.firstOrNull()) {
             "launch" -> if (args.size >= 2) launch(args) else usage()
             "dump" -> if (args.size >= 3) dump(args) else usage()
+            "plan" -> if (args.size >= 2) plan(args) else usage()
             else -> usage()
         }
     }
@@ -41,6 +49,9 @@ object InspectorCtl {
         include: List<String>, limits: Int?, out: (String) -> Unit,
         trace: Boolean = true, pretty: Boolean = false, bytes: Boolean = false, net: Boolean = false,
         headers: Boolean = false,
+        hooks: List<String>? = null,
+        classNames: (String) -> String = { it },
+        filters: FilterSet? = null,
     ) {
         val gotFirst = java.util.concurrent.atomic.AtomicBoolean(false)
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -70,7 +81,16 @@ object InspectorCtl {
                     "instala la misma versión del Inspector que la del agente",
             )
         }
-        source.send(Commands.filters(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList()))
+        val f = filters ?: FilterSet(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList())
+        source.send(Commands.filters(f.include, f.exclude))
+        var hookReqs = 0
+        if (!hooks.isNullOrEmpty()) {
+            if (agentVersion >= 3) {
+                val batches = hookBatches(hooks, out)
+                if (batches.size > 1) out("[aviso] ${hooks.size} ganchos: van en ${batches.size} HOOKS_ADD (tope por comando: $HOOKS_MAX_LINES líneas y 64 KiB)")
+                for (b in batches) source.send(Commands.hooksAdd(++hookReqs, b))
+            } else out("[hooks] agente v$agentVersion: sin HOOKS_ADD")
+        }
         limits?.let { source.send(limitsFor(agentVersion, it)) }
         if (trace) source.send(Commands.start())
         val defs = HashMap<Long, AgentMessage.MethodDef>()
@@ -93,16 +113,27 @@ object InspectorCtl {
                     }
                 }
                 is AgentMessage.Dropped -> if (net) lastDropped = m else if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
+                // estados: 0 instalado, 1 pendiente (clase sin cargar), 2 no disponible, 3 línea inválida
+                is AgentMessage.HooksResult -> if (m.reqId in 1..hookReqs) {
+                    out(
+                        "[hooks] req=${m.reqId} " + if (m.status == 0) "estados=" + m.results.joinToString(",") { it.state.toString() }
+                        else "rechazado status=${m.status}" + if (m.status == 1) " (más de 64 líneas)" else " (el agente no admite ganchos)",
+                    )
+                    // pendiente = la clase aún no se cargó (o R8 la renombró y falta el mapping): puede no disparar nunca
+                    m.results.filter { it.state == 1 }.map { it.hookId }.distinct().forEach {
+                        out("[aviso] gancho pendiente: ${hookDefs[it]?.name ?: "#$it"}")
+                    }
+                }
                 else -> {}
             }
             if (netDump != null && m is AgentMessage.Hook) { netDump.hook(m, hookDefs).forEach(out); return }
             val line = when {
-                m is AgentMessage.Hook && pretty -> TextFormat.hookLine(m, hookDefs)
+                m is AgentMessage.Hook && pretty -> TextFormat.hookLine(m, hookDefs, classNames)
                 // Formato estable que parsean tools/e2e-*.ps1: HOOK <-|-> nombre [hilo] obj=<hex> v1, v2
                 m is AgentMessage.Hook -> TextFormat.escape(
                     "HOOK " + (if (m.phase == 0) "->" else "<-") + " " + (hookDefs[m.hookId]?.name ?: "#${m.hookId}") +
                         " [" + (threads[m.tid] ?: m.tid.toString()) + "] obj=" + java.lang.Long.toHexString(m.objId) + " " +
-                        m.values.joinToString(", ") { if (bytes && it is WireValue.Bytes) fullBytes(it) else TextFormat.value(it) },
+                        m.values.joinToString(", ") { if (bytes && it is WireValue.Bytes) fullBytes(it) else TextFormat.value(it, classNames) },
                 )
                 else -> TextFormat.line(m, defs)
             }
@@ -122,6 +153,71 @@ object InspectorCtl {
     }
 
     private const val HEX = "0123456789abcdef"
+    internal const val HOOKS_MAX_LINES = 64 // tope del agente por HOOKS_ADD (más → status 1, nada se instala)
+    private const val HOOKS_MAX_FRAME = Commands.MAX_COMMAND_BYTES // Commands.hooksAdd: tipo + payload
+
+    /**
+     * Reparte [lines] en lotes que el agente y `Commands.hooksAdd` aceptan (≤ [HOOKS_MAX_LINES] líneas y trama ≤ 64 KiB).
+     * Una línea que sola no cabe se omite con aviso.
+     */
+    internal fun hookBatches(lines: List<String>, warn: (String) -> Unit): List<List<String>> {
+        val head = 1 + 4 + 2 // tipo + reqId + n
+        val out = ArrayList<List<String>>()
+        var cur = ArrayList<String>()
+        var size = head
+        for (l in lines) {
+            val b = 4 + l.toByteArray(Charsets.UTF_8).size
+            if (head + b > HOOKS_MAX_FRAME) { warn("[aviso] gancho omitido: la línea pasa de 64 KiB (${l.take(60)}…)"); continue }
+            if (cur.size == HOOKS_MAX_LINES || size + b > HOOKS_MAX_FRAME) { out += cur; cur = ArrayList(); size = head }
+            cur += l
+            size += b
+        }
+        if (cur.isNotEmpty()) out += cur
+        return out
+    }
+
+    /** Texto del archivo de arranque (`plan`, lo lee el agente con `cfg=`): una línea `hook <línea>` por gancho. */
+    internal fun cfgText(pkg: String, lines: List<String>, skipped: List<String>): String = buildString {
+        append("# archivo de arranque de ").append(pkg).append(" (InspectorCtl plan)\n")
+        for (s in skipped) append("# omitido: ").append(s.replace('\n', ' ')).append('\n')
+        for (l in lines) append("hook ").append(l).append('\n')
+    }
+
+    private fun readMapping(path: String): Deobfuscator =
+        Deobfuscator(java.io.File(path).bufferedReader().use { R8Mapping.parse(it) })
+
+    /** Líneas de un `--hooks-file`: sin vacías ni comentarios `#`. */
+    private fun readHookLines(path: String): List<String> =
+        java.io.File(path).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+
+    private fun plan(args: Array<String>) {
+        val pkg = args[1]
+        var mapping: String? = null
+        var outPath: String? = null
+        var i = 2
+        while (i < args.size) {
+            val v = args.getOrNull(i + 1) ?: usage()
+            when (args[i]) {
+                "--mapping" -> mapping = v
+                "--out" -> outPath = v
+                else -> usage()
+            }
+            i += 2
+        }
+        if (mapping == null || outPath == null) usage()
+        val p = ScreenHookPlanner.plan(readMapping(mapping))
+        java.io.File(outPath).writeText(cfgText(pkg, p.lines, p.skipped))
+        p.skipped.forEach { println("[aviso] gancho omitido: $it") }
+        println("ok ${p.lines.size} ganchos -> $outPath")
+    }
+
+    /**
+     * Archivo de arranque local de `launch --cfg` (ctl corre como root/shell en el dispositivo): sin seguir symlinks, solo
+     * archivo regular (nunca un FIFO), a lo sumo 256 KiB y UTF-8 válido. Viaja dentro del pedido al daemon.
+     */
+    internal fun readLocalCfg(path: java.nio.file.Path): String =
+        InspectorDaemon.decodeUtf8Strict(InspectorDaemon.readBoundedRegular(path, InspectorDaemon.MAX_CFG_BYTES))
+            ?: throw IllegalArgumentException("no es UTF-8 válido: $path")
 
     /**
      * `--bytes`: `bytes[N] n=K trunc=0|1 "<texto>"` (N = largo original, K = bytes recibidos): ASCII imprimible tal cual;
@@ -155,17 +251,22 @@ object InspectorCtl {
         var trace = false
         val include = mutableListOf<String>()
         var exc = AgentOptions.DEFAULT_EXC
+        var cfg: String? = null
         var i = 2
         while (i < args.size) {
             when (args[i]) {
                 "--trace" -> trace = true
                 "--include" -> include += args.getOrNull(++i) ?: usage()
                 "--exc" -> exc = AgentOptions.parseExc(args.getOrNull(++i)) ?: usage()
+                "--cfg" -> cfg = args.getOrNull(++i) ?: usage()
                 else -> usage()
             }
             i++
         }
-        DaemonClient().launch(args[1], trace, include, exc)
+        val text = cfg?.let { p ->
+            try { readLocalCfg(java.nio.file.Paths.get(p)) } catch (e: Exception) { println("err cfg: ${e.message}"); exitProcess(1) }
+        }
+        DaemonClient().launch(args[1], trace, include, exc, text)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
     }
@@ -180,6 +281,8 @@ object InspectorCtl {
         var bytes = false
         var net = false
         var headers = false
+        var hooksFile: String? = null
+        var mapping: String? = null
         var i = 3
         while (i < args.size) {
             if (args[i] == "--no-trace") { trace = false; i++; continue } // sin START: solo ganchos (siempre activos)
@@ -191,9 +294,24 @@ object InspectorCtl {
             when (args[i]) {
                 "--include" -> include += v
                 "--limits" -> limits = v.toIntOrNull() ?: usage()
+                "--hooks-file" -> hooksFile = v
+                "--mapping" -> mapping = v
                 else -> usage()
             }
             i += 2
+        }
+        var hooks: List<String>? = hooksFile?.let { readHookLines(it) }
+        var classNames: (String) -> String = { it }
+        var filters: FilterSet? = null
+        if (mapping != null) {
+            val d = readMapping(mapping)
+            val p = ScreenHookPlanner.plan(d)
+            p.skipped.forEach { println("[aviso] gancho omitido: $it") }
+            hooks = (hooks ?: emptyList()) + p.lines
+            val t = FilterTranslator.toAgent(FilterSet(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList()), d)
+            if (t.collapsed) println("[aviso] los filtros traducidos no cabían: se mandan paquetes enteros (puede incluir de más)")
+            filters = t.filters
+            classNames = { d.realClass(it) }
         }
         val client = AgentClient(pid)
         client.connect()
@@ -205,7 +323,8 @@ object InspectorCtl {
             while (true) { Thread.sleep(500); synchronized(ps) { ps.flush() } }
         }
         try {
-            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { synchronized(ps) { ps.println(it) } }, trace, pretty, bytes, net, headers)
+            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { synchronized(ps) { ps.println(it) } }, trace, pretty, bytes, net, headers,
+                hooks, classNames, filters)
             synchronized(ps) { ps.flush() }
         } catch (e: DumpException) {
             ps.flush()

@@ -13,20 +13,26 @@ class InspectorDaemon(
     private val scriptDir: String = SCRIPT_DIR,
     private val writeFile: (path: String, text: String) -> Unit = ::writeNew,
 ) {
-    fun handle(line: String, peerUid: Int): String {
+    /** [body]: contenido del archivo de arranque si la línea trae `cfg=<n>` (ver [readRequest]). */
+    fun handle(line: String, peerUid: Int, body: ByteArray? = null): String {
         if (peerUid != inspectorUid && peerUid != 0) return "err denied"
         val a = line.trim().split(Regex("\\s+"))
         return try {
             when {
                 a[0] == "launch" && a.size >= 3 && a[2] in listOf("0", "1") -> {
-                    // Opcional tras el trace: exc=0|1|2 (modo de excepciones del agente).
-                    val excTok = a.getOrNull(3)?.takeIf { it.startsWith("exc=") }
+                    // Opcionales tras el trace, en este orden: exc=0|1|2 (modo de excepciones) y cfg=<n> (archivo de
+                    // arranque: n bytes UTF-8 que siguen a la línea en el mismo socket).
+                    var k = 3
+                    val excTok = a.getOrNull(k)?.takeIf { it.startsWith("exc=") }?.also { k++ }
                     val exc = if (excTok == null) AgentOptions.DEFAULT_EXC else excTok.removePrefix("exc=").toIntOrNull() ?: -1
-                    val include = a.drop(if (excTok == null) 3 else 4)
+                    val cfgTok = a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.also { k++ }
+                    val include = a.drop(k)
+                    val cfg = cfgTok?.let { decodeCfg(it.removePrefix("cfg=").toIntOrNull(), body) }
                     when {
                         !AgentOptions.validExc(exc) -> "err bad-exc"
+                        cfgTok != null && cfg == null -> "err bad-cfg"
                         !AgentOptions.validInclude(include) -> "err bad-include"
-                        else -> launch(a[1], a[2] == "1", include, exc)
+                        else -> launch(a[1], a[2] == "1", include, exc, cfg)
                     }
                 }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
@@ -38,7 +44,7 @@ class InspectorDaemon(
         }
     }
 
-    fun cleanupStale() = cleanupStale(shell, registry)
+    fun cleanupStale() = cleanupStale(shell, registry, scriptDir)
 
     private fun clearWrap(pkg: String) = clearWrap(shell, registry, pkg)
 
@@ -49,14 +55,24 @@ class InspectorDaemon(
         return "ok"
     }
 
-    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int): String {
+    /**
+     * [cfg]: archivo de arranque que llegó en el pedido. El daemon escribe su propia copia (CREATE_NEW, nombre único, 644)
+     * en su carpeta de root y la borra al terminar: nunca lee ni mueve archivos de las carpetas del Inspector, y entre
+     * lanzamientos no queda ninguno en disco (un cfg viejo no puede aplicarse a un `launch` posterior).
+     */
+    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val script = "$scriptDir/wrap-$pkg.sh"
+        val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
         try {
-            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include, exc)))
+            if (cfg != null) {
+                writeFile(cfgPath!!, cfg)
+                if (shell.run("chmod", "644", cfgPath).code != 0) return "err cfg-chmod"
+            }
+            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath)))
             shell.run("chmod", "755", script)
             registry.add(pkg)
             // setprop falla p. ej. si el valor pasa de 91 caracteres (PROP_VALUE_MAX): sin wrap no hay agente.
@@ -81,6 +97,7 @@ class InspectorDaemon(
             }
         } finally {
             clearWrap(pkg)
+            if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
     }
 
@@ -119,15 +136,114 @@ class InspectorDaemon(
     companion object {
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
+        /** Tope del archivo de arranque (el agente lee a lo sumo esto: agent/src/launchcfg.h kLaunchMaxBytes). */
+        const val MAX_CFG_BYTES = 256 * 1024
+
+        /** UTF-8 estricto (null si hay secuencias inválidas). */
+        fun decodeUtf8Strict(b: ByteArray): String? = try {
+            Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(b)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) { null }
+
+        /** `cfg=<n>` del pedido + su cuerpo: 1..[MAX_CFG_BYTES] bytes, exactamente n, UTF-8 válido; si no, null. */
+        fun decodeCfg(n: Int?, body: ByteArray?): String? =
+            if (n == null || n !in 1..MAX_CFG_BYTES || body == null || body.size != n) null else decodeUtf8Strict(body)
+
+        /** n de `cfg=<n>` en una línea `launch …`; null si no lo trae. */
+        fun cfgLength(line: String): Int? {
+            val a = line.trim().split(Regex("\\s+"))
+            if (a.firstOrNull() != "launch") return null
+            val k = if (a.getOrNull(3)?.startsWith("exc=") == true) 4 else 3  // mismo orden que handle
+            return a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.removePrefix("cfg=")?.toIntOrNull()
+        }
+
+        /**
+         * Un pedido: la línea (≤ 8192 bytes) y, si es `launch … cfg=<n>` con n en 1..[MAX_CFG_BYTES], los n bytes que la
+         * siguen (null si el cliente cortó antes). Un n fuera de rango no se lee: `handle` responde `err bad-cfg`. El cuerpo
+         * se lee por bloques (la memoria crece con lo que llega, no con lo anunciado).
+         */
+        fun readRequest(input: java.io.InputStream): Pair<String, ByteArray?>? {
+            val line = readBoundedLine(input, 8192) ?: return null
+            val n = cfgLength(line)?.takeIf { it in 1..MAX_CFG_BYTES } ?: return line to null
+            val out = java.io.ByteArrayOutputStream(minOf(n, 8192))
+            val chunk = ByteArray(8192)
+            while (out.size() < n) {
+                val k = input.read(chunk, 0, minOf(chunk.size, n - out.size()))
+                if (k < 0) return line to null
+                out.write(chunk, 0, k)
+            }
+            return line to out.toByteArray()
+        }
+
+        /** Clientes atendidos a la vez; el que sobra recibe `err ocupado`. */
+        const val MAX_CLIENTS = 8
+        /** Plazo total para recibir un pedido entero (además del soTimeout de cada lectura). */
+        const val REQUEST_DEADLINE_MS = 10_000L
+
+        /** Toma un cupo; si no hay, responde `err ocupado` y devuelve false (el llamador cierra). */
+        fun admit(slots: java.util.concurrent.Semaphore, out: java.io.OutputStream): Boolean {
+            if (slots.tryAcquire()) return true
+            runCatching { out.write("err ocupado\n".toByteArray()); out.flush() }
+            return false
+        }
+
+        /** Lecturas que fallan (SocketTimeoutException) pasado [deadlineNanos] (System.nanoTime). */
+        class DeadlineInputStream(input: java.io.InputStream, private val deadlineNanos: Long) : java.io.FilterInputStream(input) {
+            private fun check() {
+                if (System.nanoTime() - deadlineNanos > 0) throw java.net.SocketTimeoutException("plazo del pedido vencido")
+            }
+            override fun read(): Int { check(); return super.read() }
+            override fun read(b: ByteArray, off: Int, len: Int): Int { check(); return super.read(b, off, len) }
+        }
+
+        /** Atiende un pedido ya admitido: lo lee con plazo total y escribe la respuesta (nada si vence o se corta). */
+        fun respond(input: java.io.InputStream, output: java.io.OutputStream, deadlineMs: Long, handle: (String, ByteArray?) -> String) {
+            val (line, body) = try {
+                readRequest(DeadlineInputStream(input, System.nanoTime() + deadlineMs * 1_000_000)) ?: return
+            } catch (_: java.io.IOException) { return }
+            output.write((handle(line, body) + "\n").toByteArray()); output.flush()
+        }
+
+        /**
+         * Archivo regular de a lo sumo [max] bytes, sin seguir symlinks (O_NOFOLLOW) ni abrir FIFOs/dispositivos; lectura
+         * acotada aunque crezca mientras se lee. Lanza IllegalArgumentException (mensaje en español) si no cumple.
+         */
+        fun readBoundedRegular(path: java.nio.file.Path, max: Int): ByteArray {
+            val attrs = java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            require(attrs.isRegularFile) { "no es un archivo regular (symlink, FIFO o carpeta): $path" }
+            require(attrs.size() <= max) { "pasa de ${max / 1024} KiB: $path" }
+            val opts = setOf(java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            val bytes = java.nio.file.Files.newByteChannel(path, opts).use { ch ->
+                val buf = java.nio.ByteBuffer.allocate(max + 1)
+                while (buf.hasRemaining() && ch.read(buf) >= 0) { }
+                buf.flip()
+                ByteArray(buf.remaining()).also { buf.get(it) }
+            }
+            require(bytes.size <= max) { "pasa de ${max / 1024} KiB: $path" }
+            return bytes
+        }
+
+        const val MAX_ALLOWLIST_BYTES = 64 * 1024
+
+        /** files/enabled-apps.txt del Inspector (lo lee root): solo archivo regular, ≤ 64 KiB, UTF-8; si no, vacía. */
+        fun readAllowlist(path: java.nio.file.Path): Set<String> = try {
+            (decodeUtf8Strict(readBoundedRegular(path, MAX_ALLOWLIST_BYTES)) ?: "")
+                .lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        } catch (_: Exception) { emptySet() }
         private val INACTIVE = Regex("inactivo: motivo=(\\S+)")
 
         /** La línea de /proc/net/unix termina en el nombre: "@inspector.12" no debe coincidir con "@inspector.123". */
         fun hasAgentSocket(procNetUnix: String, pid: Int): Boolean =
             Regex("@inspector\\.$pid$", RegexOption.MULTILINE).containsMatchIn(procNetUnix)
 
-        /** Limpia los wrap.<pkg> que quedaron de una ejecución anterior. No depende de nada más del daemon. */
-        fun cleanupStale(shell: Shell, registry: WrapRegistry) {
+        /**
+         * Limpia lo que dejó una ejecución anterior que murió a mitad de un `launch`: los wrap.<pkg> y los
+         * `launch-*.cfg` de [scriptDir] (carpeta de root: nadie más puede plantar ahí). No depende de nada más del daemon.
+         */
+        fun cleanupStale(shell: Shell, registry: WrapRegistry, scriptDir: String = SCRIPT_DIR) {
             for (pkg in registry.all()) if (PackageGuard.isValidName(pkg)) clearWrap(shell, registry, pkg)
+            File(scriptDir).listFiles { f -> f.isFile && f.name.startsWith("launch-") && f.name.endsWith(".cfg") }
+                ?.forEach { it.delete() }
         }
 
         /** Solo se olvida el paquete si setprop funcionó: si no, el próximo arranque lo vuelve a intentar. */
@@ -172,26 +288,26 @@ class InspectorDaemon(
             cleanupStale(RealShell, registry)  // antes de todo lo que puede fallar (stat del uid, socket)
             val uid = RealShell.run("stat", "-c", "%u", DATA_DIR).out.trim().toIntOrNull()
                 ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
-            val allow = {
-                File("$DATA_DIR/files/enabled-apps.txt").takeIf { it.exists() }
-                    ?.readLines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
-            }
+            val allow = { readAllowlist(java.nio.file.Paths.get("$DATA_DIR/files/enabled-apps.txt")) }
             val d = InspectorDaemon(RealShell, registry, allow, uid)
             val server = LocalServerSocket("inspectord")
+            val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
             while (true) {
-                val s = server.accept()
+                // Un error de accept (o sin memoria) no mata el daemon: se reintenta.
+                val s = try { server.accept() } catch (_: Throwable) { runCatching { Thread.sleep(100) }; continue }
                 try {
                     val peer = s.peerCredentials.uid
                     if (peer != uid && peer != 0) { s.close(); continue }
-                    s.soTimeout = 5000
-                    thread {
-                        try {
-                            val line = readBoundedLine(s.inputStream, 8192) ?: return@thread
-                            val resp = d.handle(line, peer)
-                            s.outputStream.write((resp + "\n").toByteArray()); s.outputStream.flush()
-                        } catch (_: Throwable) {
-                        } finally { runCatching { s.close() } }
-                    }
+                    if (!admit(slots, s.outputStream)) { s.close(); continue }
+                    try {
+                        s.soTimeout = 5000
+                        thread {
+                            try {
+                                respond(s.inputStream, s.outputStream, REQUEST_DEADLINE_MS) { line, body -> d.handle(line, peer, body) }
+                            } catch (_: Throwable) {
+                            } finally { runCatching { s.close() }; slots.release() }
+                        }
+                    } catch (t: Throwable) { slots.release(); throw t }
                 } catch (_: Throwable) { runCatching { s.close() } }
             }
         }

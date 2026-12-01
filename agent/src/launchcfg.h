@@ -1,0 +1,26 @@
+#pragma once
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace insp {
+
+// Archivo de arranque (opcion cfg=, spec 8e.3): lo escribe el Inspector y lo copia inspectord. Una entrada por linea:
+//   hook <linea de la gramatica de ganchos>   inc <prefijo>   exc <prefijo>   # comentario
+// Cada linea y su valor se recortan (espacios, TAB); clave y valor van separados por espacio o TAB. Lineas vacias y comentarios se ignoran; lo desconocido (o sin valor) y los hooks pasados de kLaunchMaxHooks se
+// cuentan en badLines. CRLF tolerado.
+constexpr size_t kLaunchMaxHooks = 256;
+constexpr size_t kLaunchMaxBytes = 256 * 1024;
+
+struct LaunchConfig {
+  std::vector<std::string> hooks, include, exclude;
+  int badLines = 0;
+};
+
+LaunchConfig parseLaunchConfig(std::string_view text);
+
+// Lee el archivo entero si pesa a lo sumo kLaunchMaxBytes. false si no se puede abrir o es mas grande.
+bool readLaunchConfigFile(const char* path, std::string& out);
+
+}  // namespace insp

@@ -224,5 +224,9 @@ constexpr const char* kDisabledPrefix = "(desactivado) ";
 bool validateHook(const HookSpec& h, std::string& why);
 // validateHook(table[i]) + que (clase, metodo, firma) no aparezca antes en la tabla ("duplicado del gancho N").
 bool validateHook(const HookSpec* table, size_t i, std::string& why);
+// Ganchos dinamicos (idempotencia): indice de la entrada de table[0, n) con el mismo (clase, metodo, firma) que h, o -1.
+// Las fijas de categoria "prueba" de [0, fixedCount) solo cuentan si testHooks (fuera de la fixture no se arman: una
+// linea igual tiene que ocupar su propia ranura, no devolver un gancho que nunca se arma).
+int findSameHook(const HookSpec* table, size_t n, size_t fixedCount, bool testHooks, const HookSpec& h);
 
 }  // namespace insp

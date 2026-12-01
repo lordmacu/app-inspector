@@ -1,0 +1,46 @@
+#include <string>
+
+#include "doctest.h"
+#include "launchcfg.h"
+
+using namespace insp;
+
+TEST_CASE("hook, inc, exc y comentarios") {
+  LaunchConfig c = parseLaunchConfig(
+      "# planeado por el Inspector\r\n"
+      "hook La/B;|m|()V|screen|x.y|this|\n"
+      "\n"
+      "inc com.x.\n"
+      "exc com.x.y.Z;\r\n"
+      "  # sangrado\n"
+      "hook La/C;|n|()V|screen|x.z||");  // sin salto final
+  CHECK(c.hooks == std::vector<std::string>{"La/B;|m|()V|screen|x.y|this|", "La/C;|n|()V|screen|x.z||"});
+  CHECK(c.include == std::vector<std::string>{"com.x."});
+  CHECK(c.exclude == std::vector<std::string>{"com.x.y.Z;"});
+  CHECK(c.badLines == 0);
+  CHECK(parseLaunchConfig("").hooks.empty());
+}
+
+TEST_CASE("más de 256 hooks: recorta y cuenta") {
+  std::string t;
+  for (int i = 0; i < 300; i++) t += "hook La/B;|m" + std::to_string(i) + "|()V|screen|x||\n";
+  LaunchConfig c = parseLaunchConfig(t);
+  CHECK(c.hooks.size() == kLaunchMaxHooks);
+  CHECK(c.hooks.back() == "La/B;|m255|()V|screen|x||");
+  CHECK(c.badLines == 300 - 256);
+}
+
+TEST_CASE("línea desconocida se cuenta") {
+  LaunchConfig c = parseLaunchConfig("hookx La/B;|m|()V|c|n||\nfoo bar\ninc\nexc \nhook\ninc a.\n");
+  CHECK(c.hooks.empty());
+  CHECK(c.include == std::vector<std::string>{"a."});
+  CHECK(c.badLines == 5);
+}
+
+TEST_CASE("sangría, tabs y espacios finales") {
+  LaunchConfig c = parseLaunchConfig("  hook La/B;|m|()V|screen|x||  \n\tinc\tcom.x. \nexc  a.b. \t\n");
+  CHECK(c.hooks == std::vector<std::string>{"La/B;|m|()V|screen|x||"});
+  CHECK(c.include == std::vector<std::string>{"com.x."});
+  CHECK(c.exclude == std::vector<std::string>{"a.b."});
+  CHECK(c.badLines == 0);
+}

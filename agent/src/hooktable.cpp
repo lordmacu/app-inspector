@@ -381,6 +381,17 @@ void ConnSeenSet::clear() {
   n_.store(0, std::memory_order_release);
 }
 
+int findSameHook(const HookSpec* table, size_t n, size_t fixedCount, bool testHooks, const HookSpec& h) {
+  for (size_t i = 0; i < n; i++) {
+    const HookSpec& o = table[i];
+    if ((o.flags & kHookVirtual) || !o.cls || !o.method || !o.sig) continue;
+    if (i < fixedCount && !testHooks && std::strcmp(o.category, kTestCategory) == 0) continue;
+    if (std::strcmp(o.cls, h.cls) == 0 && std::strcmp(o.method, h.method) == 0 && std::strcmp(o.sig, h.sig) == 0)
+      return static_cast<int>(i);
+  }
+  return -1;
+}
+
 bool validateHook(const HookSpec* table, size_t i, std::string& why) {
   if (!validateHook(table[i], why)) return false;
   const HookSpec& h = table[i];

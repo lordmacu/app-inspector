@@ -61,3 +61,9 @@ TEST_CASE("opciones de medicion hooks= y stats=: por defecto ganchos si, estadis
   CHECK(insp::parseOptions("uid=1;proc=a;hooks=x;stats=9").hooks);
   CHECK_FALSE(insp::parseOptions("uid=1;proc=a;hooks=x;stats=9").stats);
 }
+TEST_CASE("cfg=") {
+  auto o = insp::parseOptions("uid=1;proc=a.b;trace=0;exc=2;inc=a.;cfg=/data/local/tmp/inspectord/launch-a.b.cfg");
+  CHECK(o.cfgPath == "/data/local/tmp/inspectord/launch-a.b.cfg");
+  CHECK(o.include == std::vector<std::string>{"a."});
+  CHECK(insp::parseOptions("uid=1;proc=a.b").cfgPath.empty());
+}

@@ -126,6 +126,181 @@ class DaemonLogicTest {
         assertEquals("ok 88", d.handle("launch com.x 1", 10213))
     }
 
+    private fun okShell(amStart: Int = 0): FakeShell {
+        val p = pidof("", "77\n")
+        return FakeShell {
+            p(it) ?: when {
+                it[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
+                it[0] == "am" && it[1] == "start" -> ShellResult(amStart, "")
+                else -> happy(it)
+            }
+        }
+    }
+
+    @Test fun launchWritesCfgFromRequestAndPassesOption() {
+        val sh = okShell()
+        val files = LinkedHashMap<String, String>()
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s",
+            writeFile = { p, t -> files[p] = t })
+        val cfg = "hook La/B;|m|()V|screen|x||\ninc com.x.\n"
+        val body = cfg.toByteArray()
+        assertEquals("ok 77", d.handle(DaemonClient.launchLine("com.x", true, emptyList(), 1, body.size), 10213, body))
+        val path = files.keys.single { it.endsWith(".cfg") }
+        assertTrue(path, Regex("^/s/launch-com\\.x\\.\\d+\\.cfg$").matches(path))
+        assertEquals(cfg, files[path])
+        assertTrue(sh.cmds.contains(listOf("chmod", "644", path)))
+        assertTrue(files["/s/wrap-com.x.sh"]!!, files["/s/wrap-com.x.sh"]!!.contains("=uid=10213;proc=com.x;trace=1;cfg=$path'"))
+        assertTrue(sh.cmds.indexOf(listOf("rm", "-f", path)) > sh.cmds.indexOfFirst { it[0] == "am" && it[1] == "start" })
+        // nada de las carpetas del Inspector ni copias/movidas/borrados recursivos como root
+        assertTrue(sh.cmds.toString(), sh.cmds.none { c -> c.any { it.contains(InspectorDaemon.DATA_DIR) } })
+        assertTrue(sh.cmds.none { it[0] == "mv" && it.last().endsWith(".cfg") || it[0] == "cp" && it.last().endsWith(".cfg") })
+        assertTrue(sh.cmds.none { it[0] == "rm" && it.any { a -> a.startsWith("-") && 'r' in a } })
+        // dos lanzamientos: nombres distintos
+        d.handle(DaemonClient.launchLine("com.x", true, emptyList(), 1, body.size), 10213, body)
+        assertEquals(2, files.keys.count { it.endsWith(".cfg") })
+    }
+
+    @Test fun cfgDeletedEvenIfAmStartFails() {
+        val sh = okShell(amStart = 1)
+        val files = LinkedHashMap<String, String>()
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s", writeFile = { p, t -> files[p] = t })
+        val body = "hook x\n".toByteArray()
+        assertTrue(d.handle("launch com.x 1 cfg=${body.size}", 10213, body).startsWith("err am-start"))
+        val path = files.keys.single { it.endsWith(".cfg") }
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", path)))
+        assertEquals(listOf("setprop", "wrap.com.x", ""), sh.setprops().last())
+    }
+
+    @Test fun badCfgRejectedBeforeAnyShell() {
+        val sh = okShell()
+        val d = daemon(sh, registry(), setOf("com.x"))
+        val big = ByteArray(InspectorDaemon.MAX_CFG_BYTES + 1) { 'a'.code.toByte() }
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=${big.size}", 10213, big)) // pasa de 256 KiB
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=2", 10213, byteArrayOf(0xC3.toByte(), 0x28))) // UTF-8 inválido
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=5", 10213, null)) // falta el cuerpo
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=5", 10213, "abc".toByteArray())) // cuerpo corto
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=0", 10213, ByteArray(0)))
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=x", 10213, null))
+        assertTrue(sh.cmds.isEmpty())
+        // exactamente 256 KiB sí vale
+        val max = ByteArray(InspectorDaemon.MAX_CFG_BYTES) { 'a'.code.toByte() }
+        assertEquals("ok 77", daemon(okShell(), registry(), setOf("com.x")).handle("launch com.x 1 cfg=${max.size}", 10213, max))
+    }
+
+    @Test fun readRequestReadsCfgBodyFromSocket() {
+        fun req(bytes: ByteArray) = InspectorDaemon.readRequest(bytes.inputStream())
+        val body = "hook ñ\n".toByteArray()
+        val ok = req("launch com.x 0 exc=2 cfg=${body.size} a.\n".toByteArray() + body)!!
+        assertEquals("launch com.x 0 exc=2 cfg=${body.size} a.", ok.first)
+        assertTrue(ok.second!!.contentEquals(body))
+        assertEquals(null, req("launch com.x 0 cfg=10\nabc".toByteArray())!!.second) // el cliente cortó antes
+        val over = req("launch com.x 0 cfg=${InspectorDaemon.MAX_CFG_BYTES + 1}\nxyz".toByteArray())!!
+        assertEquals(null, over.second) // fuera de rango: no se lee nada
+        assertEquals("status", req("status\n".toByteArray())!!.first)
+        assertEquals(null, InspectorDaemon.cfgLength("status cfg=3"))
+        assertEquals(12, InspectorDaemon.cfgLength("launch com.x 1 cfg=12 a."))
+        assertEquals(null, InspectorDaemon.cfgLength("launch com.x 1 a. cfg=12")) // solo tras trace/exc
+    }
+
+    @Test fun ctlReadsLocalCfgWithoutFollowingLinks() {
+        val dir = java.nio.file.Files.createTempDirectory("cfg")
+        val f = dir.resolve("a.cfg")
+        java.nio.file.Files.write(f, "hook x\n".toByteArray())
+        assertEquals("hook x\n", InspectorCtl.readLocalCfg(f))
+        val big = dir.resolve("big.cfg")
+        java.nio.file.Files.write(big, ByteArray(InspectorDaemon.MAX_CFG_BYTES + 1) { 'a'.code.toByte() })
+        assertTrue(runCatching { InspectorCtl.readLocalCfg(big) }.exceptionOrNull()!!.message!!.contains("pasa de 256 KiB"))
+        val bad = dir.resolve("bad.cfg")
+        java.nio.file.Files.write(bad, byteArrayOf(0xFF.toByte()))
+        assertTrue(runCatching { InspectorCtl.readLocalCfg(bad) }.exceptionOrNull()!!.message!!.contains("UTF-8"))
+        assertTrue(runCatching { InspectorCtl.readLocalCfg(dir) }.exceptionOrNull()!!.message!!.contains("archivo regular"))
+        val link = dir.resolve("link.cfg")
+        try { java.nio.file.Files.createSymbolicLink(link, f) } catch (e: Exception) { return } // sin permiso de symlinks (Windows)
+        assertTrue(runCatching { InspectorCtl.readLocalCfg(link) }.exceptionOrNull()!!.message!!.contains("archivo regular"))
+    }
+
+    @Test fun busyDaemonRejectsBeyondMaxClients() {
+        val slots = java.util.concurrent.Semaphore(InspectorDaemon.MAX_CLIENTS)
+        repeat(InspectorDaemon.MAX_CLIENTS) { assertTrue(InspectorDaemon.admit(slots, java.io.ByteArrayOutputStream())) }
+        val out = java.io.ByteArrayOutputStream()
+        assertFalse(InspectorDaemon.admit(slots, out))
+        assertEquals("err ocupado\n", out.toString())
+        slots.release()
+        assertTrue(InspectorDaemon.admit(slots, java.io.ByteArrayOutputStream()))
+    }
+
+    @Test fun respondReadsChunkedBodyAndHonoursDeadline() {
+        val body = "hook ñ\n".repeat(3000).toByteArray()
+        // stream que entrega de a pocos bytes (como un socket)
+        class Trickle(b: ByteArray) : java.io.InputStream() {
+            val src = b.inputStream()
+            override fun read() = src.read()
+            override fun read(b: ByteArray, off: Int, len: Int) = src.read(b, off, minOf(len, 7))
+        }
+        var got: ByteArray? = null
+        val out = java.io.ByteArrayOutputStream()
+        InspectorDaemon.respond(Trickle("launch com.x 0 cfg=${body.size}\n".toByteArray() + body), out, 10_000) { _, b -> got = b; "ok 1" }
+        assertTrue(got!!.contentEquals(body))
+        assertEquals("ok 1\n", out.toString())
+        // plazo vencido: no se atiende ni se responde
+        val late = java.io.ByteArrayOutputStream()
+        var called = false
+        InspectorDaemon.respond("status\n".toByteArray().inputStream(), late, -1) { _, _ -> called = true; "ok" }
+        assertFalse(called)
+        assertEquals(0, late.size())
+    }
+
+    @Test fun cleanupStaleRemovesLeftoverLaunchCfgs() {
+        val dir = java.nio.file.Files.createTempDirectory("insp").toFile()
+        val stale = File(dir, "launch-com.x.123.cfg").also { it.writeText("hook x\n") }
+        val keep = listOf(File(dir, "wrap-com.x.sh"), File(dir, "libinspector.so"), File(dir, "launch-notes.txt"))
+        keep.forEach { it.writeText("x") }
+        InspectorDaemon.cleanupStale(FakeShell(), registry(), dir.path)
+        assertFalse(stale.exists())
+        assertTrue(keep.all { it.exists() })
+    }
+
+    @Test fun allowlistReadWithoutFollowingLinksAndBounded() {
+        val dir = java.nio.file.Files.createTempDirectory("allow")
+        val f = dir.resolve("enabled-apps.txt")
+        java.nio.file.Files.write(f, " com.a \n\ncom.b\n".toByteArray())
+        assertEquals(setOf("com.a", "com.b"), InspectorDaemon.readAllowlist(f))
+        assertEquals(emptySet<String>(), InspectorDaemon.readAllowlist(dir.resolve("no-existe.txt")))
+        assertEquals(emptySet<String>(), InspectorDaemon.readAllowlist(dir)) // carpeta
+        val big = dir.resolve("big.txt")
+        java.nio.file.Files.write(big, ByteArray(InspectorDaemon.MAX_ALLOWLIST_BYTES + 1) { 'a'.code.toByte() })
+        assertEquals(emptySet<String>(), InspectorDaemon.readAllowlist(big))
+        val link = dir.resolve("link.txt")
+        try { java.nio.file.Files.createSymbolicLink(link, f) } catch (e: Exception) { return } // sin permiso de symlinks (Windows)
+        assertEquals(emptySet<String>(), InspectorDaemon.readAllowlist(link))
+    }
+
+    @Test fun hookBatchesRespectLineAndFrameCaps() {
+        val warn = mutableListOf<String>()
+        val many = (1..130).map { "La/B;|m$it|()V|screen|x||" }
+        assertEquals(listOf(64, 64, 2), InspectorCtl.hookBatches(many, { warn += it }).map { it.size })
+        val big = "x".repeat(30_000)
+        val b = InspectorCtl.hookBatches(listOf(big, big, big, "y".repeat(70_000)), { warn += it })
+        assertEquals(listOf(2, 1), b.map { it.size }) // 2 × 30 KB entran en una trama de 64 KiB, el tercero no
+        assertEquals(1, warn.size)
+        assertTrue(warn[0], warn[0].startsWith("[aviso] gancho omitido"))
+        for (x in b) com.lordmacu.inspector.wire.Commands.hooksAdd(1, x) // no lanza
+    }
+
+    @Test fun encodesCfgAfterInc() {
+        assertEquals(
+            "uid=1;proc=a.b;trace=0;exc=2;inc=a.;cfg=/data/local/tmp/inspectord/launch-a.b.cfg",
+            AgentOptions(1, "a.b", false, listOf("a."), 2, "/data/local/tmp/inspectord/launch-a.b.cfg").encode(),
+        )
+        assertEquals("uid=1;proc=a.b;trace=1;cfg=/x.cfg", AgentOptions(1, "a.b", true, cfg = "/x.cfg").encode())
+    }
+
+    @Test fun daemonClientParsesPidBeforeExtraWords() {
+        assertEquals(77, DaemonClient.parsePid("ok 77 cfg-ignored").getOrThrow())
+        assertEquals(77, DaemonClient.parsePid("ok 77").getOrThrow())
+        assertTrue(DaemonClient.parsePid("err agent-timeout").isFailure)
+    }
+
     @Test fun socketNameMatchesWholePid() {
         assertTrue(InspectorDaemon.hasAgentSocket("a\n0: 00 01 @inspector.12\nb", 12))
         assertFalse(InspectorDaemon.hasAgentSocket("0: 00 01 @inspector.123\n", 12))
@@ -374,6 +549,65 @@ class DaemonLogicTest {
             InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { pretty += it }, trace = false, pretty = true)
             assertEquals(listOf("[net] tls.read #3"), pretty)
         }
+    }
+
+    @Test fun dumpHooksFileSendsHooksAddAfterFiltersAndPrintsStates() {
+        val sent = mutableListOf<ByteArray>()
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) { sent += frame }
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(3, 1, "p", false))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(0x4000, "screen", "x"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HooksResult(1, 0, listOf(
+                    com.lordmacu.inspector.wire.HookAddResult(0x4000, 1), com.lordmacu.inspector.wire.HookAddResult(0x4001, 2),
+                    com.lordmacu.inspector.wire.HookAddResult(0xFFFF, 3))))
+            }
+            override fun close() {}
+        }
+        val lines = listOf("La/B;|m|()V|screen|x||", "La/B;|n|()V|screen|y||", "mal")
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, pretty = true, hooks = lines)
+        assertEquals(listOf("[hooks] req=1 estados=1,2,3", "[aviso] gancho pendiente: x"), out)
+        assertEquals(0x83, sent[0][4].toInt() and 0xFF) // filtros primero
+        assertTrue(sent[1].contentEquals(com.lordmacu.inspector.wire.Commands.hooksAdd(1, lines)))
+        assertEquals(2, sent.size)
+    }
+
+    @Test fun dumpHooksFileWithOldAgentSaysSo() {
+        val sent = mutableListOf<ByteArray>()
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) { sent += frame }
+            override fun messages() = sequence { yield(com.lordmacu.inspector.wire.AgentMessage.Hello(2, 1, "p", false)) }
+            override fun close() {}
+        }
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, pretty = true, hooks = listOf("x"))
+        assertEquals(listOf("[hooks] agente v2: sin HOOKS_ADD"), out)
+        assertEquals(1, sent.size) // solo filtros
+    }
+
+    @Test fun dumpPrettyDeobfuscatesObjectClasses() {
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) {}
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(3, 1, "p", false))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(0x4000, "screen", "fragment.resume"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hook(1, 1, 0x4000, 0, 0, listOf(
+                    com.lordmacu.inspector.wire.WireValue.Obj("La/b;", 0xab), com.lordmacu.inspector.wire.WireValue.Str("lista", false))))
+            }
+            override fun close() {}
+        }
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, pretty = true,
+            classNames = { if (it == "La/b;") "Lcom/x/ListaFragment;" else it })
+        assertEquals(listOf("[screen] fragment.resume ListaFragment@ab \"lista\""), out)
+    }
+
+    @Test fun planWritesCfgWithHookLines() {
+        val text = InspectorCtl.cfgText("com.x", listOf("La/B;|m|()V|screen|x||"), listOf("y: inlineado"))
+        val c = text.lines().filter { it.isNotEmpty() && !it.startsWith("#") }
+        assertEquals(listOf("hook La/B;|m|()V|screen|x||"), c)
+        assertTrue(text, text.contains("# omitido: y: inlineado"))
     }
 
     @Test fun dumpBytesPrintsWholePayloadEscapedAndDropped() {

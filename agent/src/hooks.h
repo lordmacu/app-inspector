@@ -2,9 +2,11 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "jvmti.h"
+#include "wire.h"
 
 namespace insp {
 
@@ -18,6 +20,21 @@ namespace insp {
 // En VMInit: valida la tabla, habilita Breakpoint y ClassPrepare y resuelve las clases ya cargadas.
 // testHooks: arma tambien los ganchos de prueba (categoria "prueba"; solo en la fixture, ver testHooksFor).
 void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks);
+// --- Ganchos dinamicos (spec 8e.3): lineas de la gramatica (hookspec.h) por el archivo de arranque (cfg=) o HOOKS_ADD.
+// Hasta 256 por proceso (viven lo que vive el proceso), ids de cable desde 0x4000 (hookWireId). Idempotentes: una linea
+// cuyo (clase, metodo, firma) ya existe, fija o dinamica, devuelve el id existente. Las clases pendientes se publican
+// copy-on-write (ClassPrepare las lee sin locks).
+enum class AddState : uint8_t { Installed = 0, Pending = 1, Unavailable = 2, Invalid = 3 };
+// Estado del motor para altas dinamicas: 0 = hooksInit aun no termino, 1 = no admite (sin breakpoints/eventos), 2 = listo.
+int hooksDynamicState();
+// Hilo servidor (HOOKS_ADD; agent.cpp ya miro hooks=0, el estado 2 y las 64 lineas). Una HookAddResult por linea en el
+// orden pedido (wire.h; state = AddState): ocupa ranuras y registra su HOOK_DEF, publica el mapa de pendientes,
+// recorre GetLoadedClasses solo si hubo alguna linea nueva y arma. Una linea mal escrita sale Invalid (0xFFFF) sola;
+// sin ranura (tope o almacen lleno) sale Unavailable con 0xFFFF.
+void hooksAddDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines, std::vector<HookAddResult>& out);
+// VMInit, tras hooksInit: las lineas del cfg. Las clases de arranque por FindClass; las demas quedan pendientes hasta
+// ClassPrepare (sin GetLoadedClasses: lo de androidx todavia no esta cargado).
+void hooksInitDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines);
 // ClassPrepare: si la clase es de la tabla, arma sus ganchos (o los anuncia como no disponibles).
 void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // ClassPrepare que no se pudo atender (hilo ocupado en un callback o terminando): si la clase es de la tabla, se

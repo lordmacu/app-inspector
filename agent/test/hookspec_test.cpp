@@ -190,3 +190,23 @@ TEST_CASE("almacen de ganchos acotado: lleno -> la linea falla sin internar nada
   hookStoreSetCapForTest(kHookStoreCap);
   CHECK(kHookStoreCap == 512 * 1024);
 }
+
+TEST_CASE("parseHookLineTemp valida sin gastar almacén; internHook interna") {
+  const char* line = "Lt4/Temp;|soloTemp|(I)V|screen|t4.temp|this,arg0,this.mT4:I|";
+  size_t before = hookStoreBytes();
+  HookSpec h{};
+  HookTemp tmp;
+  std::string err;
+  REQUIRE(parseHookLineTemp(line, h, tmp, err));
+  CHECK(hookStoreBytes() == before);
+  CHECK(std::string(h.cls) == "t4/Temp");
+  CHECK(std::string(h.sig) == "(I)V");
+  CHECK(std::string(h.onEntry.steps[2].field) == "mT4");
+  CHECK_FALSE(parseHookLineTemp("Lt4/Temp;|x|(I)V|screen|t4.temp|arg1|", h, tmp, err));
+  REQUIRE(parseHookLineTemp(line, h, tmp, err));
+  REQUIRE(internHook(h, err));
+  CHECK(hookStoreBytes() > before);
+  const char* cls = h.cls;
+  tmp.clear();
+  CHECK(std::string(cls) == "t4/Temp");  // ya no depende de tmp
+}

@@ -41,7 +41,7 @@ u32 len | u8 type | payload        (len = 1 + tamaño del payload)
 | 0x06 | THREAD | `u32 tid`, `str nombre` |
 | 0x07 | HOOK_DEF | `u16 hookId`, `str categoría`, `str nombre` (v2; un gancho no disponible en esta versión de Android se anuncia con nombre `"(no disponible) …"`; uno apagado por una opción del agente, p. ej. `exception.catch` con `exc=1`, con `"(desactivado) …"`, que no cambia durante la sesión) |
 | 0x08 | HOOK | `u64 ts`, `u32 tid`, `u16 hookId`, `u8 fase` (0 entrada, 1 retorno), `u64 objId` (identidad del socket/objeto), `u8 n`, `value × n` (v2) |
-| 0x09 | HOOKS_RESULT | v3, respuesta a `HOOKS_ADD`: `u32 reqId`, `u8 status` (0 ok; 1 rechazado: más de 64 líneas, no se instala nada; 2 sin capacidades de breakpoint o con `hooks=0`), `u16 n`, `(u16 hookId, u8 estado) × n` en el orden pedido; estado 0 instalado, 1 pendiente (clase aún no cargada), 2 no disponible, 3 línea inválida (`hookId` = `0xFFFF`). Cada `hookId` válido tiene además su `HOOK_DEF`. Los ganchos dinámicos usan ids desde `0x4000` |
+| 0x09 | HOOKS_RESULT | v3, respuesta a `HOOKS_ADD`: `u32 reqId`, `u8 status` (0 ok; 1 rechazado: más de 64 líneas, no se instala nada; 2 sin capacidades de breakpoint o con `hooks=0`), `u16 n`, `(u16 hookId, u8 estado) × n` en el orden pedido; estado 0 instalado, 1 pendiente (clase aún no cargada), 2 no disponible, 3 línea inválida (`hookId` = `0xFFFF`); un 2 sin `HOOK_DEF` (tope de 256 dinámicos, almacén de cadenas lleno o registro de `HOOK_DEF` lleno) también lleva `0xFFFF`. Cada `hookId` distinto de `0xFFFF` tiene su `HOOK_DEF`. Un `HOOK_DEF` sin prefijo **no** implica gancho armado: los fijos pendientes no mandan `HOOK_DEF` (sale al armarse), pero los dinámicos sí (uno al quedar pendiente y otro al armarse o quedar "(no disponible)"); el estado real de un dinámico lo da `HOOKS_RESULT`. Los ganchos dinámicos usan ids desde `0x4000` |
 
 Orden garantizado por conexión. En cada vuelta (cada 20 ms o antes si un ring se llena) el emisor manda, en este
 orden: **`HELLO`** (solo en la primera vuelta de la conexión) → **`HOOK_DEF`** (en la primera vuelta todo el registro;
@@ -114,6 +114,26 @@ Trama dorada de `HOOKS_ADD` (reqId=1, líneas=`["a"]`):
 
 El agente **ignora** los comandos que no conoce (tipo desconocido = no-op); una trama mal formada de un tipo
 conocido corta la conexión.
+
+## Archivo de arranque (`cfg=`) e `inspectord`
+
+El archivo de arranque (`hook <línea>`, `inc <prefijo>`, `exc <prefijo>`, `#` comentario; ≤ 256 KiB, UTF-8) **viaja
+dentro del pedido** a `inspectord` (socket abstracto `@inspectord`, solo uid del Inspector o 0 por `SO_PEERCRED`):
+
+```
+launch <pkg> 0|1 [exc=N] [cfg=<n>] [prefijos...]\n   seguido de exactamente n bytes (1 ≤ n ≤ 262144, UTF-8 válido)
+```
+
+Un `cfg=` fuera de rango, con menos bytes de los anunciados o con UTF-8 inválido se responde `err bad-cfg` sin tocar
+nada. El daemon atiende hasta 8 clientes a la vez (el resto recibe `err ocupado`) y cada pedido tiene que llegar entero en
+10 s. **Tras actualizar el Inspector hay que reiniciar el daemon** (`tools/start-daemon.ps1 -Force`): un daemon anterior a
+este formato toma `cfg=<n>` como prefijo y responde `err bad-include`. El daemon escribe **su propia** copia en su carpeta de root (`/data/local/tmp/inspectord/launch-<pkg>.<único>.cfg`,
+creación exclusiva, 644), pasa `cfg=<ruta>` al agente y la borra al terminar el `launch` (junto con el `wrap`; si el daemon muriera a mitad, la
+borra al volver a arrancar). Nunca lee
+ni mueve archivos de las carpetas del Inspector. Entre lanzamientos no queda ningún cfg en disco, así que uno viejo no
+puede aplicarse a un `launch` posterior (por ejemplo, uno hecho sin el Inspector). La app lo arma en cada lanzamiento
+nuevo (no al reconectar) y `InspectorCtl launch --cfg <archivo>` lo lee del archivo local (sin seguir symlinks, solo
+archivo regular) y lo manda igual.
 
 ## Gramática de ganchos (v3)
 
