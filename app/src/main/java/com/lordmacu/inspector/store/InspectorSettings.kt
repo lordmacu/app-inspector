@@ -70,6 +70,10 @@ class InspectorSettings private constructor(context: Context) {
     /** Modo de excepciones del agente para [pkg]: 1 (por defecto) o 2 (también dónde se atrapan; más lento). */
     fun excMode(pkg: String): Flow<Int> = store.data.map { p -> (p[excModeKey(pkg)] ?: 1).takeIf { it in 0..2 } ?: 1 }
 
+    /** Apps con exc=2 (una sola lectura, sin importar si están habilitadas). */
+    suspend fun excDeepApps(): Set<String> = store.data.first().asMap()
+        .filter { (k, v) -> k.name.startsWith("excmode:") && v == 2 }.keys.map { it.name.removePrefix("excmode:") }.toSet()
+
     suspend fun setExcMode(pkg: String, mode: Int) {
         require(mode in 0..2)
         store.edit { p -> p[excModeKey(pkg)] = mode }

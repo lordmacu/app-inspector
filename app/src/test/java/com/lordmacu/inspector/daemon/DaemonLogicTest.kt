@@ -210,6 +210,23 @@ class DaemonLogicTest {
         assertTrue(out[0], out[0].startsWith("[red] GET https://h/a → 200 "))
     }
 
+    @Test fun dumpNetPrintsDropWarningOnceAtTheEnd() {
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) {}
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(2, 1, "p", false))
+                yield(com.lordmacu.inspector.wire.AgentMessage.Dropped(3, 1, 2))
+                yield(com.lordmacu.inspector.wire.AgentMessage.Dropped(5, 1, 4))
+            }
+            override fun close() {}
+        }
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, net = true)
+        assertEquals(1, out.size)
+        assertTrue(out[0], out[0].startsWith("[aviso]") && out[0].contains("5"))
+        assertTrue(AgentOptions.validExc(2) && !AgentOptions.validExc(3) && !AgentOptions.validExc(-1))
+    }
+
     @Test fun badIncludeRejectedBeforeAnyShell() {
         val sh = FakeShell(::happy)
         val d = daemon(sh, registry(), setOf("com.x"))

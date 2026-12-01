@@ -1,5 +1,7 @@
 package com.lordmacu.inspector.net
 
+private const val MAX_PENDING = 64
+
 /** Decodifica una conexión HTTP/2 (ambas direcciones) y produce un [HttpExchange] por stream. */
 internal class Http2Decoder(private val connId: Long, private val tls: Boolean) : ConnDecoder {
     private class Stream(val id: Int, val startTs: Long) {
@@ -80,11 +82,15 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
     private fun frame(d: Dir, outgoing: Boolean, type: Int, flags: Int, sid: Int, p: ByteArray, ts: Long, out: MutableList<NetItem>) {
         when (type) {
             0 -> { // DATA: solo de streams conocidos (no resucitar streams cerrados)
-                val s = streams[sid] ?: return
-                val body = stripPadding(p, flags, 0) ?: return
-                (if (outgoing) s.reqBody else s.respBody).write(body)
-                s.endTs = ts
-                if (flags and 1 != 0) endStream(s, outgoing, ts, out)
+                val s = streams[sid]
+                if (s == null) { // sin HEADERS aún (escrituras de dos hilos invertidas): se retiene, acotado
+                    if (sid != 0 && sid !in closed && pendingData < MAX_PENDING) {
+                        pending.getOrPut(sid) { ArrayList() } += Pend(outgoing, flags, p, ts)
+                        pendingData++
+                    }
+                    return
+                }
+                data(s, outgoing, flags, p, ts, out)
             }
             1 -> { // HEADERS
                 val frag = stripPadding(p, flags, if (flags and 0x20 != 0) 5 else 0) ?: return
@@ -130,6 +136,18 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         }
     }
 
+    private class Pend(val outgoing: Boolean, val flags: Int, val payload: ByteArray, val ts: Long)
+
+    private val pending = HashMap<Int, ArrayList<Pend>>()
+    private var pendingData = 0
+
+    private fun data(s: Stream, outgoing: Boolean, flags: Int, p: ByteArray, ts: Long, out: MutableList<NetItem>) {
+        val body = stripPadding(p, flags, 0) ?: return
+        (if (outgoing) s.reqBody else s.respBody).write(body)
+        s.endTs = ts
+        if (flags and 1 != 0) endStream(s, outgoing, ts, out)
+    }
+
     private fun startContinuation(d: Dir, sid: Int, end: Boolean, discard: Boolean, frag: ByteArray) {
         d.contStream = sid
         d.contEnd = end
@@ -168,6 +186,7 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
             if (s.respHeaders.isEmpty() || (status != null && status in 100..199)) s.respHeaders = hs
             else s.respHeaders = s.respHeaders + hs
         }
+        pending.remove(sid)?.let { l -> pendingData -= l.size; l.forEach { data(s, it.outgoing, it.flags, it.payload, it.ts, out) } }
         if (endStream) endStream(s, outgoing, ts, out)
     }
 

@@ -53,7 +53,8 @@ fun liveStatusText(s: LiveSession?): String? = when (s?.state) {
     null -> null
     SessionState.STARTING -> "Iniciando… (en modo wrap el arranque tarda ~30 s)"
     SessionState.RECORDING ->
-        (if (s.capturing) "Grabando" else "En pausa") + " · ${s.eventCount} eventos" +
+        (if (s.capturing) "Traza grabando" else "Traza en pausa") + " · ${s.eventCount} eventos" +
+            (if (s.hooks > 0) " · ${s.hooks} ganchos" else "") +
             (if (s.dropped > 0) " · ${s.dropped} descartados" else "") +
             (if (s.unknown > 0) " · ${s.unknown} mensajes desconocidos" else "") +
             (s.notice?.let { "\n$it" } ?: "")
@@ -62,7 +63,7 @@ fun liveStatusText(s: LiveSession?): String? = when (s?.state) {
     SessionState.DISCONNECTED -> "Desconectado (la app sigue viva): ${s.error ?: "enlace perdido"}"
 }
 
-internal const val EXC_DEEP_LABEL = "Registrar dónde se atrapan las excepciones (más lento)"
+internal const val EXC_DEEP_LABEL = "Registrar dónde se atrapan las excepciones (más lento; se aplica al próximo lanzamiento)"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

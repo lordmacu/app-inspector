@@ -13,7 +13,7 @@ param(
     [string]$Pkg = 'com.lordmacu.fixture',
     [ValidateSet('net', 'events', 'all')][string]$Scenario = 'all',
     [string]$Serial = '',
-    [int]$Seconds = 60,
+    [int]$Seconds = 40,
     [switch]$Build,
     [switch]$KeepDevice,
     [string]$Expect = '',
@@ -32,6 +32,8 @@ $isFixture = ($Pkg -eq $fixture)
 $res = [ordered]@{}
 $warn = [ordered]@{}
 $appPid = ''
+$p = $null
+$prevSerial = $env:ANDROID_SERIAL   # se restaura al final: no dejar la consola apuntando a un emulador apagado
 $leased = $false
 $dumpFile = "$env:TEMP\demo-fase2-dump.txt"
 
@@ -113,7 +115,10 @@ try {
     }
 
     # ---- dump --net en segundo plano; el escenario se dispara con el cliente ya conectado ----
-    $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + "dump $appPid $Seconds --no-trace " + $(if ($Crudo) { '--bytes' } else { '--net' })
+    # La ventana del dump cuenta desde que arranca: espera del backlog (hasta 60 s) + $Seconds para el escenario/la app.
+    $dumpSecs = if ($isFixture) { 60 + $Seconds } else { $Seconds }
+    $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + "dump $appPid $dumpSecs --no-trace " + $(if ($Crudo) { '--bytes' } else { '--net' })
+    $dumpStart = Get-Date
     $p = Start-Process -FilePath $adb -ArgumentList "-s $Serial shell `"su 0 sh -c '$inner'`"" -RedirectStandardOutput $dumpFile -NoNewWindow -PassThru
     if ($isFixture) {
         # Espera a que el cliente termine de vaciar el backlog de arranque (la salida deja de crecer 3 s seguidos):
@@ -128,7 +133,8 @@ try {
         # SINGLE_TOP: el Intent nuevo entra por onNewIntent y corre el escenario.
         Sh "am start -f 0x20000000 -n $Pkg/.MainActivity --es scenario $Scenario" | Out-Null
         $done = $false
-        for ($i = 0; $i -lt ($Seconds - 6) * 2 -and -not $done; $i++) {
+        # Plazo absoluto: el dump se cierra a los $dumpSecs s de su arranque (se deja un margen de 8 s).
+        while (-not $done -and ((Get-Date) - $dumpStart).TotalSeconds -lt ($dumpSecs - 8)) {
             Start-Sleep -Milliseconds 500
             $done = ((& $adb -s $Serial logcat -d -s fixture:I) -join "`n") -match "scenario-done $Scenario"
         }
@@ -136,7 +142,7 @@ try {
     } else {
         Write-Host "Mostrando $Seconds s de lo que hace $Pkg (usala en el emulador para generar trafico)..."
     }
-    if (-not $p.WaitForExit(($Seconds + 40) * 1000)) { $p.Kill() }
+    if (-not $p.WaitForExit(($dumpSecs + 40) * 1000)) { $p.Kill() }
     $dump = [IO.File]::ReadAllText($dumpFile, [Text.Encoding]::UTF8)
     $all = @($dump -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
     $red = @($all | Where-Object { $_ -match '^\[red\] ' })
@@ -160,9 +166,7 @@ try {
                 (RedHas '^\[red\] GET https://127\.0\.0\.1:9443/hello .*→ 200 .*HTTP/1\.1 TLS 127\.0\.0\.1:9443.*hola-http1')
             $res['Red: POST /echo HTTP/2 -> respuesta gzip descomprimida {"echo":42}'] =
                 (RedHas '^\[red\] POST https://127\.0\.0\.1:9443/echo .*→ 200 .*HTTP/2 TLS.*respuesta: .*\{"echo":42\}')
-            # El agente emite cada write al ENTRAR: si OkHttp escribe HEADERS y DATA desde dos hilos distintos, las dos
-            # lineas pueden llegar en orden invertido y el pedido no se reconstruye. Es una limitacion conocida: aviso, no fallo.
-            $warn['Red: POST /echo con el pedido {"n":42} completo (puede faltar por el orden de escrituras de dos hilos)'] =
+            $res['Red: POST /echo con el pedido {"n":42} completo (HEADERS+DATA reordenados por ts)'] =
                 (RedHas '^\[red\] POST https://127\.0\.0\.1:9443/echo .*pedido: .*\{"n":42\}')
             $res['Red: HttpURLConnection GET /legacy -> legacy-ok'] = (RedHas '/legacy .*→ 200 .*legacy-ok')
             # Ktor CIO cifra por su cuenta (no usa SSLEngine): el cliente solo se ve como "cifrado"; el texto se ve en el lado servidor.
@@ -187,7 +191,8 @@ try {
             $res['Evento: excepcion atrapada ev-boom (exc=2)'] = (EvHas '^\[exception\] exception\.catch .*IllegalArgumentException.* "ev-boom"')
         }
     } else {
-        $res['Se vio trafico de red decodificado (lineas [red])'] = ($red.Count -gt 0)
+        if ($red.Count -gt 0) { $res['Se vio trafico de red decodificado (lineas [red])'] = $true }
+        else { $warn['Sin trafico de red en la ventana: usa la app en el emulador mientras corre el demo (o sube -Seconds)'] = $false }
         if ($Expect) { $res["Red: se ve '$Expect'"] = (RedHas ([regex]::Escape($Expect))) }
     }
 
@@ -200,13 +205,17 @@ try {
     Write-Host "ERROR: $_"
     $res['Ejecucion sin errores'] = $false
 } finally {
+    if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } }   # Ctrl+C: no dejar el volcado colgado
+    try { & $adb -s $Serial shell "su 0 pkill -f com.lordmacu.inspector.daemon.InspectorCtl" 2>&1 | Out-Null } catch { }
     # Sin propiedades wrap.* colgadas.
     try { $w = (Sh "getprop wrap.$Pkg").Trim(); if ($w) { Sh "su 0 setprop wrap.$Pkg ''" | Out-Null } } catch { }
     try { $res["wrap.$Pkg vacio"] = ((Sh "getprop wrap.$Pkg").Trim() -eq '') } catch { $res["wrap.$Pkg vacio"] = $false }
+    $env:ANDROID_SERIAL = $prevSerial
     if ($leased -and -not $KeepDevice) { & "$PSScriptRoot\emu.ps1" down -Avd kino_phone -Owner demo-fase2 | Out-Host }
 }
 
 Write-Host "`n===== RESUMEN Fase 2 ($Pkg) ====="
 foreach ($k in $res.Keys) { Write-Host ("[{0}] {1}" -f $(if ($res[$k]) { 'OK  ' } else { 'FAIL' }), $k) }
+Write-Host "`nNota: $Pkg queda habilitada en el Inspector (enabled-apps.txt) y la app sigue viva con el agente cargado (wrap.* ya esta limpio)."
 foreach ($k in $warn.Keys) { Write-Host ("[{0}] {1}" -f $(if ($warn[$k]) { 'OK  ' } else { 'AVISO' }), $k) }
 if ($res.Values -contains $false) { Write-Host 'RESULTADO: FAIL'; exit 1 } else { Write-Host 'RESULTADO: OK' }

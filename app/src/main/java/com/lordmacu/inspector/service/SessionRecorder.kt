@@ -44,6 +44,8 @@ class SessionRecorder(
         var events = 0L
         var dropped = 0L
         var unknown = 0L
+        var hooks = 0L
+        var hookDropped = 0L
         var state = SessionState.RECORDING
         val buf = ArrayList<AgentMessage>(minOf(maxBatch, 1024))
         // Presupuesto en KiB (Semaphore de permisos): se toma antes de encolar y se devuelve al persistir.
@@ -55,7 +57,7 @@ class SessionRecorder(
         var bufBytes = 0L
 
         fun publish() = onState(
-            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown),
+            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped),
         )
         fun flush() {
             if (buf.isEmpty()) return
@@ -104,10 +106,10 @@ class SessionRecorder(
                                 if (m.version > AgentMessage.PROTOCOL_VERSION) throw UnsupportedProtocolException(m.version)
                                 publish()
                             }
-                            is AgentMessage.Dropped -> { release(u); dropped = m.total; publish() }
+                            is AgentMessage.Dropped -> { release(u); dropped = m.total; hookDropped = m.hooks; publish() }
                             is AgentMessage.Unknown -> { release(u); unknown++ }  // mensaje de un agente más nuevo
                             else -> {
-                                if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++
+                                if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++ else if (m is AgentMessage.Hook) hooks++
                                 buf.add(m)
                                 bufUnits += u
                                 bufBytes += MessageSize.of(m)

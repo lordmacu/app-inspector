@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -87,10 +88,11 @@ internal fun EventsPanel(feed: EventsFeed) {
             }
             TextButton(onClick = { feed.follow.value = !follow }) { Text(if (follow) "Pausar" else "Seguir") }
         }
+        androidx.compose.material3.HorizontalDivider()
         if (rows.isEmpty()) {
             Text("Sin eventos todavía.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))
         }
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().nestedScroll(stopFollow)) {
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(stopFollow)) {
             items(rows, key = { it.seq }) { row ->
                 val cat = defs[row.hook.hookId]?.category ?: "?"
                 Row(

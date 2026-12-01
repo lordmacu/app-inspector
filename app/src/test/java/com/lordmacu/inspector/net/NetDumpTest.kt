@@ -28,19 +28,20 @@ class NetDumpTest {
         out += d.hook(
             Hook(13_000_000_000, 1, 3, 1, 7, listOf(bytes("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"msg\":\"hola-http1\"}"))), defs,
         )
+        out += d.finish() // el reordenado retiene lo último hasta que vence la ventana o termina el volcado
         assertEquals("[red] conexión #7 → 127.0.0.1:9443 TLS", out[0])
         val line = out.single { it.contains("GET") }
         assertTrue(line, line.startsWith("[red] GET https://127.0.0.1:9443/hello → 200 (20 B, 12000 ms) HTTP/1.1 TLS 127.0.0.1:9443"))
         assertTrue(line, line.contains("hola-http1"))
-        assertEquals(emptyList<String>(), d.finish())
     }
 
     @Test fun rawUdpAndOpenConnectionOnFinish() {
         val d = NetDump()
-        assertEquals(listOf("[red] crudo saliente (8 B) \"udp-hola\""), d.hook(Hook(1, 1, 4, 0, 9, listOf(bytes("udp-hola"))), defs))
+        d.hook(Hook(1, 1, 4, 0, 9, listOf(bytes("udp-hola"))), defs)
         val partial = d.hook(Hook(1, 1, 2, 0, 5, listOf(bytes("GET /big HTTP/1.1\r\nHost: h\r\n\r\n"))), defs)
         assertEquals(emptyList<String>(), partial)
         val fin = d.finish()
+        assertTrue(fin.toString(), fin.contains("[red] crudo saliente (8 B) \"udp-hola\""))
         assertTrue(fin.toString(), fin.any { it.contains("GET https://h/big") && it.contains("cortado al cerrar") })
     }
 
@@ -62,5 +63,32 @@ class NetDumpTest {
         val h = Hook(1, 1, 6, 0, 3, listOf(bytes("x")))
         assertEquals(1, d.hook(h, defs).size)
         assertEquals(0, d.hook(h, defs).size)
+    }
+
+    @Test fun webSocketMessagesShowDirection() {
+        val d = NetDump()
+        val out = ArrayList<String>()
+        val up = "GET /ws HTTP/1.1" + RN + "Host: h" + RN + "Upgrade: websocket" + RN + "Connection: Upgrade" + RN + "Sec-WebSocket-Key: x" + RN + RN
+        val sw = "HTTP/1.1 101 Switching Protocols" + RN + "Upgrade: websocket" + RN + "Connection: Upgrade" + RN + RN
+        fun w(id: Int, ts: Long, b: ByteArray) = Hook(ts, 1, id, 0, 5, listOf(WireValue.Bytes(b, false, b.size.toLong())))
+        for (h in listOf(
+            w(2, 100, up.toByteArray()), w(3, 101, sw.toByteArray()),
+            w(2, 102, wsFrame(1, "ping-ws".toByteArray(), mask = byteArrayOf(1, 2, 3, 4))), w(3, 103, wsFrame(1, "pong-ws".toByteArray())),
+        )) out += d.hook(h, defs)
+        out += d.finish()
+        assertTrue(out.toString(), out.any { it.startsWith("[red] WebSocket saliente texto") && it.contains("ping-ws") })
+        assertTrue(out.toString(), out.any { it.startsWith("[red] WebSocket entrante texto") && it.contains("pong-ws") })
+    }
+
+    @Test fun truncatedChunkIsMarked() {
+        val d = NetDump()
+        val b = "GET /big HTTP/1.1" + RN + "Host: h" + RN + RN
+        d.hook(Hook(1, 1, 2, 0, 5, listOf(WireValue.Bytes(b.toByteArray(), true, 99999))), defs)
+        val fin = d.finish()
+        assertTrue(fin.toString(), fin.any { it.contains("TRUNCADO") })
+    }
+
+    private companion object {
+        const val RN = "\r\n"
     }
 }

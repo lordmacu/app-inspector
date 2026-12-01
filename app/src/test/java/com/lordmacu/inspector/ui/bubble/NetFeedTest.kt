@@ -293,7 +293,7 @@ class NetFeedTest {
     @Test fun `sin filas net el cursor avanza y no se reescanea`() = runBlocking {
         val src = FakeSource(defs)
         for (i in 1..5000) src.rows += HookRow(i.toLong(), hook(5, 0, 0))
-        val feed = NetFeed(src, 1)
+        val feed = NetFeed(src, 1, NetState())
         feed.pollOnce()
         assertEquals(5000, src.examined)
         val firstAfter = src.afterSeqs.size
@@ -308,7 +308,7 @@ class NetFeedTest {
         val src = FakeSource(defs)
         src.rows += httpRows(1, 1, "/a")
         src.rows += HookRow(3, hook(3, 0, 2, WireValue.Bytes(byteArrayOf(0x16, 3, 1, 0, 1, 1), false, 6L)))
-        val feed = NetFeed(src, 1)
+        val feed = NetFeed(src, 1, NetState())
         feed.pollOnce()
         assertEquals(2, feed.entries.value.size)
         feed.pollOnce()
@@ -348,7 +348,7 @@ class NetFeedTest {
     @Test fun `fila con definicion desconocida se retiene y se reintenta`() = runBlocking {
         val src = FakeSource(emptyMap())
         src.rows += httpRows(1, 1, "/a")
-        val feed = NetFeed(src, 1, clock = ticking())
+        val feed = NetFeed(src, 1, NetState(), clock = ticking())
         feed.pollOnce()
         assertTrue(feed.entries.value.isEmpty())
         src.defsMap = defs
@@ -428,7 +428,7 @@ class NetFeedTest {
     @Test fun `run se detiene tras el ultimo sondeo cuando la sesion termino`() = runBlocking {
         val src = FakeSource(defs)
         src.rows += httpRows(1, 1, "/a")
-        val net = NetFeed(src, 1)
+        val net = NetFeed(src, 1, NetState())
         net.run(finished = { true }, pollMs = { 1 })
         assertEquals(1, net.entries.value.size)
         Unit

@@ -198,13 +198,18 @@ internal object NetFormat {
                 val tm = duration(item.startTs, item.endTs).takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                 val proto = if (item.protocol != "HTTP/1.1") " · ${item.protocol}" else ""
                 val msgs = if (e.ws) " · ${e.wsMessages.size} mensajes" else ""
-                lock + (if (e.ws) "[WS] " else "") + item.method + " " + item.url + " " + st + len + tm + proto + msgs + cut
+                // Lo importante (estado, tamaño, tiempo, método) va primero: lo que se corta es el medio de la URL.
+                lock + (if (e.ws) "[WS] " else "") + st + len + tm + proto + msgs + cut + " · " + item.method + " " + midCut(item.url, 70)
             }
             is WsMessage -> lock + "[WS] " + target(e) + " · ${e.wsMessages.size} mensajes" +
                 (e.wsMessages.lastOrNull()?.let { " · último: " + (if (it.outgoing) "↑ " else "↓ ") + wsText(it).replace('\n', ' ').take(60) }.orEmpty())
             is RawChunk -> lock + (if (item.outgoing) "↑ " else "↓ ") + "crudo ${size(item.bytes.size)} · " + target(e) + cut
         }
     }
+
+    /** Recorta por el medio ("https://host…/final") para conservar host y nombre del recurso. */
+    internal fun midCut(s: String, max: Int): String =
+        if (s.length <= max) s else s.take(max * 2 / 3) + "…" + s.takeLast(max - max * 2 / 3 - 1)
 
     // ---------------- Eventos ----------------
 
@@ -225,10 +230,10 @@ internal object NetFormat {
                 if (v.size >= 3 && prio != null) "${PRIO[prio] ?: prio}/${plain(v[1])}: ${plain(v[2])}"
                 else d.name + " " + v.joinToString(" ") { plain(it) }
             }
-            "sql" -> "SQL " + v.firstOrNull()?.let { plain(it) }.orEmpty() +
-                if (v.size > 1) "  args=" + v.drop(1).joinToString(", ") { plain(it) } else ""
+            "sql" -> "SQL " + (TextFormat.special(d, v) ?: (v.firstOrNull()?.let { plain(it) }.orEmpty() +
+                if (v.size > 1) "  args=" + v.drop(1).joinToString(", ") { plain(it) } else ""))
             "exception" -> d.name + " " + v.joinToString(" · ") { plain(it) }
-            "prefs" -> if (v.size == 2) "${d.name} ${plain(v[0])}=${plain(v[1])}" else d.name + " " + v.joinToString(" ") { plain(it) }
+            "prefs" -> d.name + " " + (TextFormat.special(d, v) ?: v.joinToString(" ") { plain(it) })
             "intent" -> d.name + " " + v.joinToString(" · ") { plain(it) }
             "crypto" -> d.name + " " + v.joinToString(" ") { plain(it) }
             "dexload" -> d.name + " " + v.joinToString(" ") { plain(it) }

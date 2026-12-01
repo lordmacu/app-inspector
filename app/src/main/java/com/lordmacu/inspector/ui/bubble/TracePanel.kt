@@ -311,7 +311,7 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
             }
         } else {
             Text(
-                "${live.eventCount} eventos" + (if (live.dropped > 0) " · ${live.dropped} descartados" else "") +
+                "${live.eventCount} eventos" + (if (live.hooks > 0) " · ${live.hooks} ganchos" else "") + (if (live.dropped > 0) " · ${live.dropped} descartados" else "") +
                     " · mostrando ${shown.size}" + if (follow) " · siguiendo" else "",
                 fontSize = 11.sp, color = Color.Gray, modifier = Modifier.padding(vertical = 2.dp),
             )

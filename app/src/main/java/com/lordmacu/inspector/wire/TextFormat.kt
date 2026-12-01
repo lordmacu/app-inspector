@@ -20,21 +20,19 @@ object TextFormat {
         val d = defs[h.hookId]
         val sb = StringBuilder("[").append(d?.category ?: "?").append("] ").append(d?.name ?: ("hook#" + h.hookId))
         if (h.objId != 0L) sb.append(" #").append(h.objId)
-        if (d?.category == "prefs" && h.values.size == 2) {
-            sb.append(' ').append(plain(h.values[0])).append('=').append(plain(h.values[1]))
-        } else if (d?.category == "prefs" && h.values.size == 3) {
-            // clave, valor, archivo de preferencias
-            sb.append(' ').append(plain(h.values[0])).append('=').append(plain(h.values[1]))
-                .append(" (").append(plain(h.values[2]).substringAfterLast('/')).append(')')
-        } else if (d?.category == "sql" && d.name.endsWith("exec") && h.values.size == 4) {
-            // sql, argumentos (o null), duración en ms (double; <?> si lanzó), resultado ok|threw
-            sb.append(' ').append(plain(h.values[0]))
-            if (h.values[1] !is WireValue.Null) sb.append(' ').append(plain(h.values[1]))
-            sb.append(' ').append(sqlMs(h.values[2])).append(' ').append(sqlOutcome(h.values[3]))
-        } else {
-            h.values.forEach { sb.append(' ').append(value(it)) }
-        }
+        val special = special(d, h.values)
+        if (special != null) sb.append(' ').append(special) else h.values.forEach { sb.append(' ').append(value(it)) }
         return escape(sb.toString())
+    }
+
+    /** Valores con formato propio (prefs clave=valor (archivo); sql con ms y resultado); null si no aplica. */
+    fun special(d: HookDef?, v: List<WireValue>): String? = when {
+        d?.category == "prefs" && v.size == 2 -> plain(v[0]) + "=" + plain(v[1])
+        d?.category == "prefs" && v.size == 3 -> plain(v[0]) + "=" + plain(v[1]) + " (" + plain(v[2]).substringAfterLast('/') + ")"
+        // sql, argumentos (o null), duración en ms (double; <?> si lanzó), resultado ok|threw
+        d?.category == "sql" && d.name.endsWith("exec") && v.size == 4 ->
+            plain(v[0]) + (if (v[1] !is WireValue.Null) " " + plain(v[1]) else "") + " " + sqlMs(v[2]) + " " + sqlOutcome(v[3])
+        else -> null
     }
 
     /** Los controles (salto de línea, etc.) de cadenas de la app no deben partir ni falsear líneas del dump. */

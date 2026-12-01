@@ -10,6 +10,7 @@ import com.lordmacu.inspector.wire.TextFormat
  */
 class NetDump(private val warn: (String) -> Unit = {}) {
     private val assembler = ConnectionAssembler()
+    private val reorder = ChunkReorder<HookToNetChunk.Mapped>(REORDER_NS, { it.chunk.ts }, { it.chunk.connId })
     private val peers = HashMap<Long, HookToNetChunk.Conn>()
     private val tlsConns = HashSet<Long>()
     private val open = LinkedHashSet<Long>()
@@ -43,6 +44,10 @@ class NetDump(private val warn: (String) -> Unit = {}) {
             // Un gancho net que el adaptador no entiende se muestra una vez (como línea de gancho normal).
             return if (!HookToNetChunk.recognizes(def) && warned.add(def.hookId)) listOf(TextFormat.hookLine(h, defs)) else emptyList()
         }
+        return reorder.offer(m).flatMap { chunk(it) }
+    }
+
+    private fun chunk(m: HookToNetChunk.Mapped): List<String> {
         val c = m.chunk
         // Igual que la pestaña Red: una conexión cuyo primer fragmento (sin marca TLS) parece un registro TLS es el
         // tráfico cifrado del socket; se resume en una línea al final y no pasa por el ensamblador.
@@ -59,6 +64,7 @@ class NetDump(private val warn: (String) -> Unit = {}) {
     /** Fin del dump: lo que quedó a medias sale marcado como cortado. */
     fun finish(): List<String> {
         val out = ArrayList<String>()
+        for (m in reorder.flush()) out += chunk(m)
         for (id in open.toList()) {
             try { assembler.close(id).forEach { out += render(it, id in tlsConns, closing = true) } } catch (_: Exception) { }
         }
@@ -128,5 +134,6 @@ class NetDump(private val warn: (String) -> Unit = {}) {
 
     private companion object {
         const val PREVIEW = 60
+        const val REORDER_NS = 50_000_000L
     }
 }

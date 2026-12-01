@@ -73,7 +73,7 @@ object InspectorCtl {
                     hookDefs[m.hookId] = m
                     if (!pretty && !net) out("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
                 }
-                is AgentMessage.Dropped -> if (net) { lastDropped = m; out("[aviso] descartes acumulados: ${m.total} (ganchos ${m.hooks})") } else if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
+                is AgentMessage.Dropped -> if (net) lastDropped = m else if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
                 else -> {}
             }
             if (netDump != null && m is AgentMessage.Hook) { netDump.hook(m, hookDefs).forEach(out); return }
