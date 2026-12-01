@@ -36,10 +36,10 @@ private val DEFS = mapOf(
     14 to HookDef(14, "dex", "DexClassLoader.<init>"),
 )
 
-private fun bytes(s: String, trunc: Boolean = false, total: Int = s.length) = WireValue.Bytes(s.toByteArray(), trunc, total)
+private fun bytes(s: String, trunc: Boolean = false, total: Int = s.length) = WireValue.Bytes(s.toByteArray(), trunc, total.toLong())
 private fun hook(id: Int, phase: Int, obj: Long, vararg v: WireValue, ts: Long = 1000) = Hook(ts, 1, id, phase, obj, v.toList())
 private fun hb(id: Int, phase: Int, obj: Long, b: ByteArray, ts: Long = 1000) =
-    hook(id, phase, obj, WireValue.Bytes(b, false, b.size), ts = ts)
+    hook(id, phase, obj, WireValue.Bytes(b, false, b.size.toLong()), ts = ts)
 
 class NetFeedTest {
     private val defs = DEFS
@@ -117,7 +117,7 @@ class NetFeedTest {
 
     @Test fun `udp crudo y fragmentos partidos`() {
         val s = NetState()
-        s.ingest(listOf(HookRow(1, hook(8, 0, 9, WireValue.Bytes(byteArrayOf(0x16, 3, 1), false, 3)))), defs)
+        s.ingest(listOf(HookRow(1, hook(8, 0, 9, WireValue.Bytes(byteArrayOf(0x16, 3, 1), false, 3L)))), defs)
         // UDP nunca se considera cifrado aunque empiece como un registro TLS.
         assertTrue(s.entries.single().item is RawChunk); assertFalse(s.entries.single().encrypted)
         val s2 = NetState()
@@ -270,7 +270,7 @@ class NetFeedTest {
     @Test fun `el feed de red entrega ordenado y avanza el cursor aunque falle la decodificacion`() = runBlocking {
         val src = FakeSource(defs)
         src.rows += httpRows(1, 1, "/a")
-        src.rows += HookRow(3, hook(3, 0, 2, WireValue.Bytes(byteArrayOf(0x16, 3, 1, 0, 1, 1), false, 6)))
+        src.rows += HookRow(3, hook(3, 0, 2, WireValue.Bytes(byteArrayOf(0x16, 3, 1, 0, 1, 1), false, 6L)))
         val feed = NetFeed(src, 1)
         feed.pollOnce()
         assertEquals(2, feed.entries.value.size)
@@ -321,10 +321,11 @@ class NetFeedTest {
     }
 
     @Test fun `eventos retienen filas sin definicion y las muestran despues`() = runBlocking {
-        val src = FakeSource(emptyMap())
-        src.rows += HookRow(1, hook(5, 0, 0, WireValue.Str("hola", false)))
+        val src = FakeSource(mapOf(11 to defs[11]!!))
         val feed = EventsFeed(src, 1)
-        feed.pollOnce()
+        feed.pollOnce()                                   // carga inicial (vacia)
+        src.rows += HookRow(1, hook(5, 0, 0, WireValue.Str("hola", false)))
+        feed.pollOnce()                                   // el HookDef 5 aun no existe
         assertTrue(feed.rows.value.isEmpty())
         src.defsMap = defs
         feed.pollOnce()
@@ -353,12 +354,12 @@ class NetFeedTest {
     }
 
     @Test fun `eventos recortan bytes a 4 KiB y acotan la ventana por bytes`() {
-        val big = WireValue.Bytes(ByteArray(10_000), false, 10_000)
+        val big = WireValue.Bytes(ByteArray(10_000), false, 10_000L)
         val r = trimForDisplay(HookRow(1, hook(13, 0, 0, big)))
         val b = r.hook.values[0] as WireValue.Bytes
-        assertEquals(4096, b.data.size); assertEquals(10_000, b.totalLen)
+        assertEquals(4096, b.data.size); assertEquals(10_000L, b.totalLen)
         assertTrue(NetFormat.eventLine(r.hook, defs).contains("bytes[10000]"))
-        val rows = (1L..10L).map { HookRow(it, hook(13, 0, 0, WireValue.Bytes(ByteArray(3000), false, 3000))) }
+        val rows = (1L..10L).map { HookRow(it, hook(13, 0, 0, WireValue.Bytes(ByteArray(3000), false, 3000L))) }
         val m = mergeEventWindow(emptyList(), rows, defs, maxBytes = 10_000)
         assertTrue(m.size in 2..4)
         assertEquals(10L, m.last().seq)

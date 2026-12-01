@@ -53,13 +53,14 @@ object HookToNetChunk {
         val b = h.values.firstOrNull { it is WireValue.Bytes } as WireValue.Bytes? ?: return null
         if (b.data.isEmpty()) return null
         val truncated = b.truncated || b.totalLen > b.data.size
+        val origLen = b.totalLen.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         return Mapped(
             NetChunk(
                 connId = h.objId, outgoing = !p.incoming, bytes = b.data, ts = h.ts, tls = p.tls,
-                truncated = truncated, origLen = b.totalLen,
+                truncated = truncated, origLen = origLen,
             ),
             truncated = truncated,
-            origLen = b.totalLen,
+            origLen = origLen,
             layer = p.layer,
             datagram = p.layer.startsWith("udp") || p.layer.startsWith("datagram"),
         )
