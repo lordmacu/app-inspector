@@ -50,7 +50,7 @@ class ForegroundWatcher : AccessibilityService() {
         val b = android.graphics.Rect().also { src?.getBoundsInScreen(it) }
         val m = UiMark(
             event.eventTime * 1_000_000, kind, (src?.className ?: event.className)?.toString().orEmpty(),
-            src?.viewIdResourceName.orEmpty(), (src?.text ?: src?.contentDescription)?.toString()?.take(200).orEmpty(),
+            src?.viewIdResourceName.orEmpty(), (src?.text ?: src?.contentDescription ?: event.text.firstOrNull())?.toString()?.take(200).orEmpty(),
             if (src == null) "" else "${b.left},${b.top},${b.right},${b.bottom}", live.eventCount,
         )
         w.offer(pkg, m)
