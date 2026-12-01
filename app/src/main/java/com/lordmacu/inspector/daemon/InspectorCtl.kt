@@ -154,7 +154,7 @@ object InspectorCtl {
 
     private const val HEX = "0123456789abcdef"
     internal const val HOOKS_MAX_LINES = 64 // tope del agente por HOOKS_ADD (más → status 1, nada se instala)
-    private const val HOOKS_MAX_FRAME = 65536 // Commands.hooksAdd: tipo + payload ≤ 64 KiB
+    private const val HOOKS_MAX_FRAME = Commands.MAX_COMMAND_BYTES // Commands.hooksAdd: tipo + payload
 
     /**
      * Reparte [lines] en lotes que el agente y `Commands.hooksAdd` aceptan (≤ [HOOKS_MAX_LINES] líneas y trama ≤ 64 KiB).
