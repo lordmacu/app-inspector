@@ -10,14 +10,29 @@ object Commands {
 
     fun filters(include: List<String>, exclude: List<String>): ByteArray {
         val p = ByteArrayOutputStream()
-        for (list in listOf(include, exclude)) {
-            p.write(le(2) { putShort(list.size.toShort()) })
-            for (s in list) {
-                val b = s.toByteArray(Charsets.UTF_8)
-                p.write(le(4) { putInt(b.size) }); p.write(b)
-            }
-        }
+        p.strList(include); p.strList(exclude)
         return frame(0x83, p.toByteArray())
+    }
+
+    /**
+     * HOOKS_ADD (v3): `u32 reqId, u16 n, str × n` (líneas de la gramática de ganchos, docs/protocol.md). El agente
+     * contesta con un [AgentMessage.HooksResult] del mismo [reqId]. Solo a agentes con `HELLO.version >= 3`.
+     */
+    fun hooksAdd(reqId: Int, lines: List<String>): ByteArray {
+        require(reqId != 0) { "reqId 0 está reservado" }
+        require(lines.size <= 0xFFFF) { "demasiadas líneas: ${lines.size}" }
+        val p = ByteArrayOutputStream()
+        p.write(le(4) { putInt(reqId) })
+        p.strList(lines)
+        return frame(0x85, p.toByteArray())
+    }
+
+    private fun ByteArrayOutputStream.strList(list: List<String>) {
+        write(le(2) { putShort(list.size.toShort()) })
+        for (s in list) {
+            val b = s.toByteArray(Charsets.UTF_8)
+            write(le(4) { putInt(b.size) }); write(b)
+        }
     }
 
     /** CMD_LIMITS v1 (4 bytes): lo entiende cualquier agente; `maxBytes` queda como estaba. */

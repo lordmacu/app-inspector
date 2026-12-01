@@ -39,6 +39,11 @@ object WireDecoder {
                     val n = b.get().toInt() and 0xFF
                     AgentMessage.Hook(ts, tid, hookId, phase, objId, List(n) { value(b) })
                 }
+                0x09 -> {
+                    val reqId = b.int; val status = b.get().toInt() and 0xFF
+                    val n = u16(b)
+                    AgentMessage.HooksResult(reqId, status, List(n) { HookAddResult(u16(b), b.get().toInt() and 0xFF) })
+                }
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }

@@ -42,3 +42,6 @@ bad Lx/A;|m|()V|c|c.n|id.a:I|
 bad Lx/A;|m|()V|c|c.n|this,|
 bad Lx/A;|m|()V|c|c.n| this|
 bad Lx/A;|m|()V|c|c.n|this,id,this,id,this,id,this,id,this|
+bad L/x;|m|()V|c|c.n|this|
+bad Lx/;|m|()V|c|c.n|this|
+bad Lx/A;|m|(IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII)V|c|c.n|arg128|
