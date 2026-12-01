@@ -1,0 +1,60 @@
+package com.lordmacu.inspector.wire
+
+import java.nio.BufferUnderflowException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class ProtocolException(msg: String) : Exception(msg)
+
+object WireDecoder {
+    /** [typeAndPayload] = trama sin el u32 len inicial. */
+    fun decode(typeAndPayload: ByteArray): AgentMessage {
+        val b = ByteBuffer.wrap(typeAndPayload).order(ByteOrder.LITTLE_ENDIAN)
+        try {
+            return when (val type = b.get().toInt() and 0xFF) {
+                0x01 -> AgentMessage.Hello(u16(b), b.int, str(b), b.get().toInt() != 0)
+                0x02 -> AgentMessage.MethodDef(b.long, str(b), str(b), str(b))
+                0x03 -> {
+                    val ts = b.long; val tid = b.int; val depth = u16(b); val key = b.long
+                    val argc = b.get().toInt() and 0xFF
+                    AgentMessage.Enter(ts, tid, depth, key, List(argc) { value(b) })
+                }
+                0x04 -> {
+                    val ts = b.long; val tid = b.int; val depth = u16(b); val key = b.long
+                    val threw = (b.get().toInt() and 1) != 0
+                    AgentMessage.Exit(ts, tid, depth, key, threw, value(b))
+                }
+                0x05 -> AgentMessage.Dropped(b.long)
+                0x06 -> AgentMessage.ThreadName(b.int, str(b))
+                else -> throw ProtocolException("tipo desconocido 0x%02x".format(type))
+            }
+        } catch (e: BufferUnderflowException) {
+            throw ProtocolException("trama corta")
+        }
+    }
+
+    private fun u16(b: ByteBuffer) = b.short.toInt() and 0xFFFF
+
+    private fun str(b: ByteBuffer): String {
+        val n = b.int
+        if (n < 0 || n > b.remaining()) throw ProtocolException("longitud de cadena inválida: $n")
+        return String(ByteArray(n).also { b.get(it) }, Charsets.UTF_8)
+    }
+
+    private fun value(b: ByteBuffer): WireValue = when (val tag = b.get().toInt() and 0xFF) {
+        0 -> WireValue.Void
+        1 -> WireValue.Null
+        2 -> WireValue.IntV(b.int)
+        3 -> WireValue.LongV(b.long)
+        4 -> WireValue.FloatV(b.float)
+        5 -> WireValue.DoubleV(b.double)
+        6 -> WireValue.BoolV(b.get().toInt() != 0)
+        7 -> WireValue.CharV(u16(b).toChar())
+        8 -> { val t = b.get().toInt() != 0; WireValue.Str(str(b), t) }
+        9 -> WireValue.Obj(str(b), b.int)
+        10 -> WireValue.Arr(str(b), b.int, b.int)
+        11 -> WireValue.Boxed(str(b), value(b))
+        12 -> WireValue.Unreadable
+        else -> throw ProtocolException("tag de valor desconocido $tag")
+    }
+}

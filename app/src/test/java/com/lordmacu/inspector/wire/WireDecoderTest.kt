@@ -1,0 +1,114 @@
+package com.lordmacu.inspector.wire
+
+import com.lordmacu.inspector.wire.AgentMessage.*
+import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+class WireDecoderTest {
+    private fun hex(s: String) = s.replace(" ", "").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    private class B {
+        val o = ByteArrayOutputStream()
+        private fun put(n: Int, f: ByteBuffer.() -> Unit) =
+            apply { o.write(ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN).also(f).array()) }
+        fun u8(v: Int) = put(1) { put(v.toByte()) }
+        fun u16(v: Int) = put(2) { putShort(v.toShort()) }
+        fun u32(v: Int) = put(4) { putInt(v) }
+        fun u64(v: Long) = put(8) { putLong(v) }
+        fun f32(v: Float) = put(4) { putFloat(v) }
+        fun f64(v: Double) = put(8) { putDouble(v) }
+        fun str(s: String) = apply { val b = s.toByteArray(); u32(b.size); o.write(b) }
+        fun bytes() = o.toByteArray()
+    }
+
+    /** EXIT (ts=1,tid=2,depth=3,key=4,flags) con un value arbitrario. */
+    private fun exit(flags: Int = 0, v: B.() -> Unit): ByteArray =
+        B().apply { u8(4); u64(1); u32(2); u16(3); u64(4); u8(flags); v() }.bytes()
+
+    private fun exitValue(v: B.() -> Unit): WireValue =
+        (WireDecoder.decode(exit(0, v)) as Exit).value
+
+    @Test fun goldenEnter() {
+        val frame = hex("25000000 03 0100000000000000 02000000 0300 0400000000000000 02 0205000000 0800 02000000 6869")
+        assertEquals(
+            Enter(1, 2, 3, 4, listOf(WireValue.IntV(5), WireValue.Str("hi", false))),
+            WireDecoder.decode(frame.copyOfRange(4, frame.size)),
+        )
+    }
+
+    @Test fun exitFields() {
+        assertEquals(Exit(1, 2, 3, 4, true, WireValue.Void), WireDecoder.decode(exit(1) { u8(0) }))
+    }
+
+    @Test fun allValueTags() {
+        assertEquals(WireValue.Void, exitValue { u8(0) })
+        assertEquals(WireValue.Null, exitValue { u8(1) })
+        assertEquals(WireValue.IntV(-7), exitValue { u8(2); u32(-7) })
+        assertEquals(WireValue.LongV(1L shl 40), exitValue { u8(3); u64(1L shl 40) })
+        assertEquals(WireValue.FloatV(1.5f), exitValue { u8(4); f32(1.5f) })
+        assertEquals(WireValue.DoubleV(2.25), exitValue { u8(5); f64(2.25) })
+        assertEquals(WireValue.BoolV(true), exitValue { u8(6); u8(1) })
+        assertEquals(WireValue.CharV('Z'), exitValue { u8(7); u16('Z'.code) })
+        assertEquals(WireValue.Str("hola", false), exitValue { u8(8); u8(0); str("hola") })
+        assertEquals(WireValue.Str("ho", true), exitValue { u8(8); u8(1); str("ho") })
+        assertEquals(WireValue.Obj("Lcom/x/Y;", 0xBEEF), exitValue { u8(9); str("Lcom/x/Y;"); u32(0xBEEF) })
+        assertEquals(WireValue.Arr("[I", 3, 9), exitValue { u8(10); str("[I"); u32(3); u32(9) })
+        assertEquals(
+            WireValue.Boxed("Ljava/lang/Integer;", WireValue.IntV(42)),
+            exitValue { u8(11); str("Ljava/lang/Integer;"); u8(2); u32(42) },
+        )
+        assertEquals(WireValue.Unreadable, exitValue { u8(12) })
+    }
+
+    @Test fun hello() {
+        val b = B().apply { u8(1); u16(1); u32(77); str("com.app"); u8(1) }.bytes()
+        assertEquals(Hello(1, 77, "com.app", true), WireDecoder.decode(b))
+    }
+
+    @Test fun methodDef() {
+        val b = B().apply { u8(2); u64(9); str("Lcom/x/Y;"); str("run"); str("()V") }.bytes()
+        assertEquals(MethodDef(9, "Lcom/x/Y;", "run", "()V"), WireDecoder.decode(b))
+    }
+
+    @Test fun thread() {
+        assertEquals(ThreadName(5, "main"), WireDecoder.decode(B().apply { u8(6); u32(5); str("main") }.bytes()))
+    }
+
+    @Test fun dropped() {
+        assertEquals(Dropped(123), WireDecoder.decode(B().apply { u8(5); u64(123) }.bytes()))
+    }
+
+    @Test fun truncatedThrows() {
+        val full = exit(0) { u8(8); u8(0); str("hola") }
+        assertThrows(ProtocolException::class.java) { WireDecoder.decode(full.copyOf(full.size - 2)) }
+    }
+
+    @Test fun unknownTypeThrows() {
+        assertThrows(ProtocolException::class.java) { WireDecoder.decode(byteArrayOf(0x7F)) }
+    }
+
+    @Test fun commandsFilters() {
+        assertArrayEquals(
+            hex("0F000000 83 0100 06000000 636f6d2e612e 0000"),
+            Commands.filters(listOf("com.a."), listOf()),
+        )
+    }
+
+    @Test fun commandsSimple() {
+        assertArrayEquals(hex("01000000 81"), Commands.start())
+        assertArrayEquals(hex("01000000 82"), Commands.stop())
+        assertArrayEquals(hex("05000000 84 00010000"), Commands.limits(256))
+    }
+
+    @Test fun frameReader() {
+        val g = hex("25000000 03 0100000000000000 02000000 0300 0400000000000000 02 0205000000 0800 02000000 6869")
+        val r = FrameReader(ByteArrayInputStream(g + Commands.start()))
+        assertEquals(0x25, r.next()!!.size)
+        assertArrayEquals(byteArrayOf(0x81.toByte()), r.next())
+        assertNull(r.next())
+    }
+}
