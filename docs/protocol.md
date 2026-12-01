@@ -115,6 +115,23 @@ Trama dorada de `HOOKS_ADD` (reqId=1, líneas=`["a"]`):
 El agente **ignora** los comandos que no conoce (tipo desconocido = no-op); una trama mal formada de un tipo
 conocido corta la conexión.
 
+## Archivo de arranque (`cfg=`) e `inspectord`
+
+El archivo de arranque (`hook <línea>`, `inc <prefijo>`, `exc <prefijo>`, `#` comentario; ≤ 256 KiB, UTF-8) **viaja
+dentro del pedido** a `inspectord` (socket abstracto `@inspectord`, solo uid del Inspector o 0 por `SO_PEERCRED`):
+
+```
+launch <pkg> 0|1 [exc=N] [cfg=<n>] [prefijos...]\n   seguido de exactamente n bytes (1 ≤ n ≤ 262144, UTF-8 válido)
+```
+
+Un `cfg=` fuera de rango, con menos bytes de los anunciados o con UTF-8 inválido se responde `err bad-cfg` sin tocar
+nada. El daemon escribe **su propia** copia en su carpeta de root (`/data/local/tmp/inspectord/launch-<pkg>.<único>.cfg`,
+creación exclusiva, 644), pasa `cfg=<ruta>` al agente y la borra al terminar el `launch` (junto con el `wrap`). Nunca lee
+ni mueve archivos de las carpetas del Inspector. Entre lanzamientos no queda ningún cfg en disco, así que uno viejo no
+puede aplicarse a un `launch` posterior (por ejemplo, uno hecho sin el Inspector). La app lo arma en cada lanzamiento
+nuevo (no al reconectar) y `InspectorCtl launch --cfg <archivo>` lo lee del archivo local (sin seguir symlinks, solo
+archivo regular) y lo manda igual.
+
 ## Gramática de ganchos (v3)
 
 Una línea de texto por gancho; la usan el archivo de arranque del agente (`cfg=`) y `HOOKS_ADD`:

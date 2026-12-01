@@ -5,12 +5,12 @@ import android.net.LocalSocketAddress
 
 class DaemonClient {
     /** [timeoutMs]: tope de espera de la respuesta (soTimeout); un daemon colgado no cuelga al llamador. */
-    private fun call(line: String, timeoutMs: Int = QUICK_TIMEOUT_MS): String {
+    private fun call(line: String, timeoutMs: Int = QUICK_TIMEOUT_MS, body: ByteArray? = null): String {
         val s = LocalSocket()
         try {
             s.connect(LocalSocketAddress("inspectord", LocalSocketAddress.Namespace.ABSTRACT))
             s.soTimeout = timeoutMs
-            s.outputStream.write((line + "\n").toByteArray()); s.outputStream.flush()
+            s.outputStream.write((line + "\n").toByteArray()); body?.let { s.outputStream.write(it) }; s.outputStream.flush()
             return s.inputStream.bufferedReader().readLine() ?: "err no-response"
         } finally { s.close() }
     }
@@ -18,19 +18,20 @@ class DaemonClient {
     private fun parse(r: String): Result<String> =
         if (r.startsWith("ok")) Result.success(r.removePrefix("ok").trim()) else Result.failure(RuntimeException(r))
 
+    /**
+     * [cfg]: archivo de arranque (`hook …`/`inc …`/`exc …`, ya traducidos) que viaja en el mismo pedido; el daemon lo
+     * entrega al agente con `cfg=` y lo borra al terminar. Vacío = sin archivo; más de 256 KiB = error.
+     */
     fun launch(
         pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
-    ): Result<Int> = launchInfo(pkg, traceFromStart, include, exc).map { it.pid }
-
-    /** Como [launch], con el aviso del daemon (archivo de arranque ignorado). */
-    fun launchInfo(
-        pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
-    ): Result<Launched> =
-        runCatching { call(launchLine(pkg, traceFromStart, include, exc), LAUNCH_TIMEOUT_MS) }
-            .fold({ parseLaunched(it) }, { Result.failure(it) })
-
-    /** [cfgIgnored]: había un archivo de arranque y el daemon no lo usó (no era archivo regular o pasaba de 256 KiB). */
-    data class Launched(val pid: Int, val cfgIgnored: Boolean)
+        cfg: String? = null,
+    ): Result<Int> {
+        val body = cfg?.toByteArray(Charsets.UTF_8)?.takeIf { it.isNotEmpty() }
+        if (body != null && body.size > InspectorDaemon.MAX_CFG_BYTES)
+            return Result.failure(RuntimeException("err cfg: el archivo de arranque pasa de ${InspectorDaemon.MAX_CFG_BYTES / 1024} KiB"))
+        return runCatching { call(launchLine(pkg, traceFromStart, include, exc, body?.size), LAUNCH_TIMEOUT_MS, body) }
+            .fold({ parsePid(it) }, { Result.failure(it) })
+    }
 
     /** `ok <pids>` si inspectord responde. */
     fun status(): Result<String> = runCatching { call("status") }.fold({ parse(it) }, { Result.failure(it) })
@@ -39,18 +40,16 @@ class DaemonClient {
         runCatching { call("stop $pkg") }.fold({ parse(it).map { } }, { Result.failure(it) })
 
     companion object {
-        /** `ok <pid> [cfg-ignored]` → pid (lo que sigue al pid son avisos del daemon). */
+        /** `ok <pid> […]` → pid (lo que siguiera al pid serían avisos del daemon). */
         fun parsePid(r: String): Result<Int> =
             if (r.startsWith("ok")) runCatching { r.removePrefix("ok").trim().substringBefore(' ').toInt() }
             else Result.failure(RuntimeException(r))
 
-        /** `ok <pid> [cfg-ignored]` → pid y si el daemon ignoró el archivo de arranque. */
-        fun parseLaunched(r: String): Result<Launched> = parsePid(r).map { Launched(it, r.split(' ').contains("cfg-ignored")) }
-
-        /** `launch <pkg> 0|1 [exc=N] [prefijos...]`; `exc=` solo si no es el valor por defecto. */
-        fun launchLine(pkg: String, trace: Boolean, include: List<String>, exc: Int): String =
+        /** `launch <pkg> 0|1 [exc=N] [cfg=<bytes>] [prefijos...]`; `exc=` solo si no es el valor por defecto. */
+        fun launchLine(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfgBytes: Int? = null): String =
             (listOf("launch", pkg, if (trace) "1" else "0") +
-                (if (exc == AgentOptions.DEFAULT_EXC) emptyList() else listOf("exc=$exc")) + include).joinToString(" ")
+                (if (exc == AgentOptions.DEFAULT_EXC) emptyList() else listOf("exc=$exc")) +
+                (if (cfgBytes == null) emptyList() else listOf("cfg=$cfgBytes")) + include).joinToString(" ")
 
         const val QUICK_TIMEOUT_MS = 3_000
         /** launch espera al agente hasta 90 s en el daemon (modo wrap arranca lento). */

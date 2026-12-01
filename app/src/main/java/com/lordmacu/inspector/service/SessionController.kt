@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.service
 
+import com.lordmacu.inspector.daemon.InspectorDaemon
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.FilterTranslator
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
@@ -35,7 +36,8 @@ class SessionController(
     private val scope: CoroutineScope,
     private val recorder: SessionRecorder,
     private val resolve: suspend (String) -> Pair<String, FilterSet>,
-    private val daemonLaunch: (String, Boolean, List<String>, Int) -> Result<Int>,
+    /** (pkg, trace, include, exc, archivo de arranque o null). */
+    private val daemonLaunch: (String, Boolean, List<String>, Int, String?) -> Result<Int>,
     private val connect: (Int) -> AgentLink,
     /** Modo de excepciones del agente para esa app (0/1/2). */
     private val excMode: suspend (String) -> Int = { 1 },
@@ -45,8 +47,6 @@ class SessionController(
     private val probe: (Int) -> Boolean = { false },
     /** mapping.txt de R8 de esa versión (null = sin mapping). Puede lanzar: se avisa y se sigue con nombres reales. */
     private val mapping: (String, String) -> Deobfuscator? = { _, _ -> null },
-    /** Deja el archivo de arranque (ganchos de pantalla y filtros ya traducidos) antes de `daemonLaunch`. */
-    private val launchCfg: (String, List<String>, FilterSet) -> Unit = { _, _, _ -> },
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -132,10 +132,13 @@ class SessionController(
             val tr = FilterTranslator.toAgent(filters, d)
             if (tr.collapsed) notices += "Filtros resumidos por tamaño"
             if (reconnectPid == null) {
-                runCatching { launchCfg(pkg, plan.lines, tr.filters) }.onFailure {
-                    notices += "No se pudo escribir el archivo de arranque: los ganchos de androidx se piden al conectar"
+                // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
+                val cfg = LaunchConfigWriter.text(plan.lines, tr.filters)?.takeIf {
+                    (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
+                        if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
+                    }
                 }
-                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg)).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
+                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
             val l = try { connect(pid) } catch (e: IOException) {

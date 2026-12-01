@@ -14,7 +14,6 @@ class DaemonLogicTest {
     }
 
     private fun happy(argv: List<String>): ShellResult = when (argv[0]) {
-        "mv" -> if (argv.last().endsWith(".cfg.in")) ShellResult(1, "No such file") else ShellResult(0, "") // sin cfg
         "pm" -> ShellResult(0, "package:/data/app/~~x/${argv[2]}-y/base.apk\n")
         "getprop" -> ShellResult(0, "x86_64\n")
         "cmd" -> ShellResult(0, "priority=0\ncom.x/.Main\n")
@@ -127,18 +126,10 @@ class DaemonLogicTest {
         assertEquals("ok 88", d.handle("launch com.x 1", 10213))
     }
 
-    /**
-     * inspectord con un cfg en files/launch/com.x.cfg: `mv` lo trae a `<copia>.in`; ahí [regular] (`test -f`), [link]
-     * (`test -L`) y [size] (`stat`). [amStart] = código de `am start`.
-     */
-    private fun cfgShell(size: String, amStart: Int = 0, regular: Boolean = true, link: Boolean = false): FakeShell {
+    private fun okShell(amStart: Int = 0): FakeShell {
         val p = pidof("", "77\n")
         return FakeShell {
             p(it) ?: when {
-                it[0] == "mv" && it[2] == "${InspectorDaemon.DATA_DIR}/files/launch/com.x.cfg" -> ShellResult(0, "")
-                it[0] == "stat" && it.last().endsWith(".cfg.in") -> ShellResult(0, "$size\n")
-                it[0] == "test" && it[1] == "-f" -> ShellResult(if (regular) 0 else 1, "")
-                it[0] == "test" && it[1] == "-L" -> ShellResult(if (link) 0 else 1, "")
                 it[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
                 it[0] == "am" && it[1] == "start" -> ShellResult(amStart, "")
                 else -> happy(it)
@@ -146,52 +137,86 @@ class DaemonLogicTest {
         }
     }
 
-    @Test fun launchCopiesCfgAndPassesOption() {
-        val sh = cfgShell("1234")
-        var script = ""
-        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s", writeFile = { _, t -> script = t })
-        assertEquals("ok 77", d.handle("launch com.x 1", 10213))
-        val src = "${InspectorDaemon.DATA_DIR}/files/launch/com.x.cfg"
-        val inbox = "/s/launch-com.x.cfg.in"
-        val mv = sh.cmds.indexOf(listOf("mv", "-f", src, inbox)) // se consume una vez, sin seguir symlinks
-        assertTrue(sh.cmds.toString(), mv >= 0)
-        assertTrue(sh.cmds.indexOf(listOf("stat", "-c", "%s", inbox)) > mv) // se mira ya en la carpeta de root
-        assertTrue(sh.cmds.none { it[0] != "mv" && it.contains(src) })
-        assertTrue(sh.cmds.toString(), sh.cmds.contains(listOf("cp", inbox, "/s/launch-com.x.cfg")))
-        assertTrue(sh.cmds.contains(listOf("chmod", "644", "/s/launch-com.x.cfg")))
-        assertTrue(script, script.contains("=uid=10213;proc=com.x;trace=1;cfg=/s/launch-com.x.cfg'"))
-        assertTrue(sh.cmds.lastIndexOf(listOf("rm", "-rf", inbox)) > sh.cmds.indexOf(listOf("cp", inbox, "/s/launch-com.x.cfg")))
-        val rmCopy = sh.cmds.indexOf(listOf("rm", "-f", "/s/launch-com.x.cfg"))
-        assertTrue(rmCopy > sh.cmds.indexOfFirst { it[0] == "am" && it[1] == "start" }) // la copia se borra al final
-    }
-
-    @Test fun bigCfgIsIgnored() {
-        val sh = cfgShell((256 * 1024 + 1).toString())
-        var script = ""
-        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s", writeFile = { _, t -> script = t })
-        assertEquals("ok 77 cfg-ignored", d.handle("launch com.x 1", 10213))
-        assertTrue(sh.cmds.none { it[0] == "cp" && it.last() == "/s/launch-com.x.cfg" })
-        assertFalse(script, script.contains("cfg="))
-        assertTrue(sh.cmds.contains(listOf("rm", "-rf", "/s/launch-com.x.cfg.in")))
-        // exactamente 256 KiB sí entra
-        assertEquals("ok 77", daemon(cfgShell((256 * 1024).toString()), registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    @Test fun launchWritesCfgFromRequestAndPassesOption() {
+        val sh = okShell()
+        val files = LinkedHashMap<String, String>()
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s",
+            writeFile = { p, t -> files[p] = t })
+        val cfg = "hook La/B;|m|()V|screen|x||\ninc com.x.\n"
+        val body = cfg.toByteArray()
+        assertEquals("ok 77", d.handle(DaemonClient.launchLine("com.x", true, emptyList(), 1, body.size), 10213, body))
+        val path = files.keys.single { it.endsWith(".cfg") }
+        assertTrue(path, Regex("^/s/launch-com\\.x\\.\\d+\\.cfg$").matches(path))
+        assertEquals(cfg, files[path])
+        assertTrue(sh.cmds.contains(listOf("chmod", "644", path)))
+        assertTrue(files["/s/wrap-com.x.sh"]!!, files["/s/wrap-com.x.sh"]!!.contains("=uid=10213;proc=com.x;trace=1;cfg=$path'"))
+        assertTrue(sh.cmds.indexOf(listOf("rm", "-f", path)) > sh.cmds.indexOfFirst { it[0] == "am" && it[1] == "start" })
+        // nada de las carpetas del Inspector ni copias/movidas/borrados recursivos como root
+        assertTrue(sh.cmds.toString(), sh.cmds.none { c -> c.any { it.contains(InspectorDaemon.DATA_DIR) } })
+        assertTrue(sh.cmds.none { it[0] == "mv" && it.last().endsWith(".cfg") || it[0] == "cp" && it.last().endsWith(".cfg") })
+        assertTrue(sh.cmds.none { it[0] == "rm" && it.any { a -> a.startsWith("-") && 'r' in a } })
+        // dos lanzamientos: nombres distintos
+        d.handle(DaemonClient.launchLine("com.x", true, emptyList(), 1, body.size), 10213, body)
+        assertEquals(2, files.keys.count { it.endsWith(".cfg") })
     }
 
     @Test fun cfgDeletedEvenIfAmStartFails() {
-        val sh = cfgShell("10", amStart = 1)
-        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s", writeFile = { _, _ -> })
-        assertTrue(d.handle("launch com.x 1", 10213).startsWith("err am-start"))
-        assertTrue(sh.cmds.contains(listOf("rm", "-f", "/s/launch-com.x.cfg")))
+        val sh = okShell(amStart = 1)
+        val files = LinkedHashMap<String, String>()
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s", writeFile = { p, t -> files[p] = t })
+        val body = "hook x\n".toByteArray()
+        assertTrue(d.handle("launch com.x 1 cfg=${body.size}", 10213, body).startsWith("err am-start"))
+        val path = files.keys.single { it.endsWith(".cfg") }
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", path)))
         assertEquals(listOf("setprop", "wrap.com.x", ""), sh.setprops().last())
     }
 
-    @Test fun symlinkFifoOrDeviceCfgIsIgnoredWithoutReadingIt() {
-        // symlink (test -f lo sigue, test -L lo delata) y FIFO/dispositivo (test -f falla): nunca cp ni stat del original
-        for (sh in listOf(cfgShell("12", link = true), cfgShell("0", regular = false))) {
-            assertEquals("ok 77 cfg-ignored", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
-            assertTrue(sh.cmds.none { it[0] == "cp" && it.last().endsWith(".cfg") })
-            assertTrue(sh.cmds.last { it[0] == "rm" }.toString(), sh.cmds.any { it[0] == "rm" && it.last().endsWith("launch-com.x.cfg.in") })
-        }
+    @Test fun badCfgRejectedBeforeAnyShell() {
+        val sh = okShell()
+        val d = daemon(sh, registry(), setOf("com.x"))
+        val big = ByteArray(InspectorDaemon.MAX_CFG_BYTES + 1) { 'a'.code.toByte() }
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=${big.size}", 10213, big)) // pasa de 256 KiB
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=2", 10213, byteArrayOf(0xC3.toByte(), 0x28))) // UTF-8 inválido
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=5", 10213, null)) // falta el cuerpo
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=5", 10213, "abc".toByteArray())) // cuerpo corto
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=0", 10213, ByteArray(0)))
+        assertEquals("err bad-cfg", d.handle("launch com.x 1 cfg=x", 10213, null))
+        assertTrue(sh.cmds.isEmpty())
+        // exactamente 256 KiB sí vale
+        val max = ByteArray(InspectorDaemon.MAX_CFG_BYTES) { 'a'.code.toByte() }
+        assertEquals("ok 77", daemon(okShell(), registry(), setOf("com.x")).handle("launch com.x 1 cfg=${max.size}", 10213, max))
+    }
+
+    @Test fun readRequestReadsCfgBodyFromSocket() {
+        fun req(bytes: ByteArray) = InspectorDaemon.readRequest(bytes.inputStream())
+        val body = "hook ñ\n".toByteArray()
+        val ok = req("launch com.x 0 exc=2 cfg=${body.size} a.\n".toByteArray() + body)!!
+        assertEquals("launch com.x 0 exc=2 cfg=${body.size} a.", ok.first)
+        assertTrue(ok.second!!.contentEquals(body))
+        assertEquals(null, req("launch com.x 0 cfg=10\nabc".toByteArray())!!.second) // el cliente cortó antes
+        val over = req("launch com.x 0 cfg=${InspectorDaemon.MAX_CFG_BYTES + 1}\nxyz".toByteArray())!!
+        assertEquals(null, over.second) // fuera de rango: no se lee nada
+        assertEquals("status", req("status\n".toByteArray())!!.first)
+        assertEquals(null, InspectorDaemon.cfgLength("status cfg=3"))
+        assertEquals(12, InspectorDaemon.cfgLength("launch com.x 1 cfg=12 a."))
+        assertEquals(null, InspectorDaemon.cfgLength("launch com.x 1 a. cfg=12")) // solo tras trace/exc
+    }
+
+    @Test fun ctlReadsLocalCfgWithoutFollowingLinks() {
+        val dir = java.nio.file.Files.createTempDirectory("cfg")
+        val f = dir.resolve("a.cfg")
+        java.nio.file.Files.write(f, "hook x\n".toByteArray())
+        assertEquals("hook x\n", InspectorCtl.readLocalCfg(f))
+        val big = dir.resolve("big.cfg")
+        java.nio.file.Files.write(big, ByteArray(InspectorDaemon.MAX_CFG_BYTES + 1) { 'a'.code.toByte() })
+        assertTrue(runCatching { InspectorCtl.readLocalCfg(big) }.exceptionOrNull()!!.message!!.contains("pasa de 256 KiB"))
+        val bad = dir.resolve("bad.cfg")
+        java.nio.file.Files.write(bad, byteArrayOf(0xFF.toByte()))
+        assertTrue(runCatching { InspectorCtl.readLocalCfg(bad) }.exceptionOrNull()!!.message!!.contains("UTF-8"))
+        assertTrue(runCatching { InspectorCtl.readLocalCfg(dir) }.exceptionOrNull()!!.message!!.contains("archivo regular"))
+        val link = dir.resolve("link.cfg")
+        try { java.nio.file.Files.createSymbolicLink(link, f) } catch (e: Exception) { return } // sin permiso de symlinks (Windows)
+        assertTrue(runCatching { InspectorCtl.readLocalCfg(link) }.exceptionOrNull()!!.message!!.contains("archivo regular"))
     }
 
     @Test fun hookBatchesRespectLineAndFrameCaps() {
@@ -204,11 +229,6 @@ class DaemonLogicTest {
         assertEquals(1, warn.size)
         assertTrue(warn[0], warn[0].startsWith("[aviso] gancho omitido"))
         for (x in b) com.lordmacu.inspector.wire.Commands.hooksAdd(1, x) // no lanza
-    }
-
-    @Test fun launchInfoFlagsIgnoredCfg() {
-        assertEquals(DaemonClient.Launched(77, true), DaemonClient.parseLaunched("ok 77 cfg-ignored").getOrThrow())
-        assertEquals(DaemonClient.Launched(77, false), DaemonClient.parseLaunched("ok 77").getOrThrow())
     }
 
     @Test fun encodesCfgAfterInc() {

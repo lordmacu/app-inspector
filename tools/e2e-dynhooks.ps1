@@ -4,7 +4,8 @@
 #  (b) `dump --mapping` con el mapping.txt de la fixture y el escenario `screens auto` -> fragment.resume de ListaFragment
 #      ("lista") y DetalleFragment ("detalle") ya desofuscados, nav.push "inicio" y "detalle/{id}", nav.pop.
 #  (c) meta 9: `ctl plan` -> cfg; `ctl launch --cfg`; escenario; `dump` conectado DESPUES -> el backlog trae el primer
-#      fragment.resume de ListaFragment; no queda ni la copia del cfg (inspectord) ni el original (files/launch).
+#      fragment.resume de ListaFragment; el cfg viaja en el pedido al daemon: no queda copia en inspectord y nada se
+#      escribe en las carpetas del Inspector (files/launch no existe).
 # Uso: tools\e2e-dynhooks.ps1 [-Serial <serie>]  (sin -Serial: presta inspector_2 con emu.ps1) [-Build] [-KeepDevice]
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice)
 $ErrorActionPreference = 'Stop'
@@ -138,7 +139,7 @@ try {
     $res['(c) ctl launch --cfg -> ok <pid>'] = ($cfgPid -ne '')
     if (-not $cfgPid) { throw 'no se pudo lanzar la fixture con el cfg' }
     $res['(c) sin copia del cfg en /data/local/tmp/inspectord'] = ((Sh "su 0 ls /data/local/tmp/inspectord/") -notmatch 'launch-')
-    $res['(c) files/launch sin el cfg original'] = ((Sh "su 0 ls /data/data/$insp/files/launch/") -notmatch [regex]::Escape("$pkg.cfg"))
+    $res['(c) nada en files/launch del Inspector'] = ((Sh "su 0 ls /data/data/$insp/files/launch/ 2>&1") -notmatch '\.cfg')
     $res['(c) el agente leyo el cfg'] = (WaitLog 'cfg: \d+ ganchos' 20 'inspector:I')
     $res['(c) la fixture arranco (result=)'] = (WaitLog 'result=' 180)
     $res['(c) escenario screens auto terminado'] = Scenario

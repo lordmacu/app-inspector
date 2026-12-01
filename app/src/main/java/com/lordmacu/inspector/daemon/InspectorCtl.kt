@@ -212,30 +212,23 @@ object InspectorCtl {
     }
 
     /**
-     * Copia [path] a `files/launch/<pkg>.cfg` del Inspector (inspectord lo consume en el siguiente `launch`). ctl corre
-     * como root: lo que crea queda con dueño = uid del Inspector (la carpeta en 700) para que la app pueda reescribirla.
+     * Archivo de arranque local de `launch --cfg` (ctl corre como root/shell en el dispositivo): sin seguir symlinks, solo
+     * archivo regular (nunca un FIFO), a lo sumo 256 KiB y UTF-8 válido. Viaja dentro del pedido al daemon.
      */
-    private fun installLaunchCfg(pkg: String, path: String) {
-        val src = java.io.File(path)
-        if (!PackageGuard.isValidName(pkg)) { println("err bad-package"); exitProcess(1) }
-        if (!src.isFile) { println("err cfg: no existe $path"); exitProcess(1) }
-        if (src.length() > InspectorDaemon.MAX_CFG_BYTES) { println("err cfg: pasa de ${InspectorDaemon.MAX_CFG_BYTES / 1024} KiB"); exitProcess(1) }
-        val data = InspectorDaemon.DATA_DIR
-        val uid = RealShell.run("stat", "-c", "%u", data).out.trim().toIntOrNull()
-        if (uid == null) { println("err cfg: no pude leer el uid de $data"); exitProcess(1) }
-        val files = java.io.File("$data/files")
-        val newFiles = !files.exists()
-        val dir = java.io.File(files, "launch")
-        if (!dir.isDirectory && !dir.mkdirs()) { println("err cfg: no pude crear $dir"); exitProcess(1) }
-        if (newFiles) { RealShell.run("chown", "$uid:$uid", files.path); RealShell.run("chmod", "771", files.path) }
-        RealShell.run("chown", "$uid:$uid", dir.path)
-        RealShell.run("chmod", "700", dir.path)
-        val dst = java.io.File(dir, "$pkg.cfg")
-        // REPLACE_EXISTING borra el destino antes de copiar: un symlink plantado no se sigue
-        java.nio.file.Files.copy(src.toPath(), dst.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        RealShell.run("chown", "$uid:$uid", dst.path)
-        RealShell.run("chmod", "600", dst.path)
-        RealShell.run("restorecon", "-R", files.path)
+    internal fun readLocalCfg(path: java.nio.file.Path): String {
+        val attrs = java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        require(attrs.isRegularFile) { "no es un archivo regular (symlink, FIFO o carpeta): $path" }
+        val max = InspectorDaemon.MAX_CFG_BYTES
+        require(attrs.size() <= max) { "pasa de ${max / 1024} KiB: $path" }
+        val opts = setOf(java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        val bytes = java.nio.file.Files.newByteChannel(path, opts).use { ch ->
+            val buf = java.nio.ByteBuffer.allocate(max + 1)
+            while (buf.hasRemaining() && ch.read(buf) >= 0) { }
+            buf.flip()
+            ByteArray(buf.remaining()).also { buf.get(it) }
+        }
+        require(bytes.size <= max) { "pasa de ${max / 1024} KiB: $path" }
+        return InspectorDaemon.decodeUtf8Strict(bytes) ?: throw IllegalArgumentException("no es UTF-8 válido: $path")
     }
 
     /**
@@ -282,12 +275,11 @@ object InspectorCtl {
             }
             i++
         }
-        cfg?.let { installLaunchCfg(args[1], it) }
-        DaemonClient().launchInfo(args[1], trace, include, exc)
-            .onSuccess {
-                println("ok ${it.pid}")
-                if (it.cfgIgnored) println("[aviso] el daemon ignoró el archivo de arranque (no era un archivo regular o pasaba de 256 KiB): la app arrancó sin él")
-            }
+        val text = cfg?.let { p ->
+            try { readLocalCfg(java.nio.file.Paths.get(p)) } catch (e: Exception) { println("err cfg: ${e.message}"); exitProcess(1) }
+        }
+        DaemonClient().launch(args[1], trace, include, exc, text)
+            .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
     }
 

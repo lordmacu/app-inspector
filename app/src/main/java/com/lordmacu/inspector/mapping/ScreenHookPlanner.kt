@@ -31,7 +31,9 @@ object ScreenHookPlanner {
             val fb = FALLBACK[f[4]] ?: continue
             val fbf = fb.split('|')
             when {
-                d.obfClass(fbf[0]) == null -> lines.add(fb) // sin renombrar: vale la línea real
+                // sin renombrar: clase y método reales, pero sus pasos llegan a Fragment, que sí está renombrado
+                d.obfClass(fbf[0]) == null -> translate(fbf, d, keepMember = true)?.let { lines.add(it) }
+                    ?: skipped.add("${f[4]}: respaldo FragmentStateManager tampoco disponible")
                 else -> translate(fbf, d)?.let { lines.add(it) } ?: skipped.add("${f[4]}: respaldo FragmentStateManager tampoco disponible")
             }
         }
@@ -50,8 +52,9 @@ object ScreenHookPlanner {
         "fragment.pause" to "$FSM|pause|()V|screen|fragment.pause|$FSM_FRAG|",
     )
 
-    private fun translate(f: List<String>, d: Deobfuscator): String? {
-        val m = d.obfMethod(f[0], f[1], f[2]) ?: return null
+    /** [keepMember]: la clase no está en el mapping (no se renombró): se conservan clase, método y firma; solo se traducen los pasos. */
+    private fun translate(f: List<String>, d: Deobfuscator, keepMember: Boolean = false): String? {
+        val m = if (keepMember) ObfMethod(f[0], f[1], f[2]) else d.obfMethod(f[0], f[1], f[2]) ?: return null
         val params = HookLine.params(f[2]) ?: return null
         val steps = ArrayList<String>()
         if (f[5].isNotEmpty()) for (s in f[5].split(',')) steps.add(step(s, f[0], params, d) ?: return null)

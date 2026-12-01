@@ -13,20 +13,26 @@ class InspectorDaemon(
     private val scriptDir: String = SCRIPT_DIR,
     private val writeFile: (path: String, text: String) -> Unit = ::writeNew,
 ) {
-    fun handle(line: String, peerUid: Int): String {
+    /** [body]: contenido del archivo de arranque si la línea trae `cfg=<n>` (ver [readRequest]). */
+    fun handle(line: String, peerUid: Int, body: ByteArray? = null): String {
         if (peerUid != inspectorUid && peerUid != 0) return "err denied"
         val a = line.trim().split(Regex("\\s+"))
         return try {
             when {
                 a[0] == "launch" && a.size >= 3 && a[2] in listOf("0", "1") -> {
-                    // Opcional tras el trace: exc=0|1|2 (modo de excepciones del agente).
-                    val excTok = a.getOrNull(3)?.takeIf { it.startsWith("exc=") }
+                    // Opcionales tras el trace, en este orden: exc=0|1|2 (modo de excepciones) y cfg=<n> (archivo de
+                    // arranque: n bytes UTF-8 que siguen a la línea en el mismo socket).
+                    var k = 3
+                    val excTok = a.getOrNull(k)?.takeIf { it.startsWith("exc=") }?.also { k++ }
                     val exc = if (excTok == null) AgentOptions.DEFAULT_EXC else excTok.removePrefix("exc=").toIntOrNull() ?: -1
-                    val include = a.drop(if (excTok == null) 3 else 4)
+                    val cfgTok = a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.also { k++ }
+                    val include = a.drop(k)
+                    val cfg = cfgTok?.let { decodeCfg(it.removePrefix("cfg=").toIntOrNull(), body) }
                     when {
                         !AgentOptions.validExc(exc) -> "err bad-exc"
+                        cfgTok != null && cfg == null -> "err bad-cfg"
                         !AgentOptions.validInclude(include) -> "err bad-include"
-                        else -> launch(a[1], a[2] == "1", include, exc)
+                        else -> launch(a[1], a[2] == "1", include, exc, cfg)
                     }
                 }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
@@ -49,17 +55,24 @@ class InspectorDaemon(
         return "ok"
     }
 
-    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int): String {
+    /**
+     * [cfg]: archivo de arranque que llegó en el pedido. El daemon escribe su propia copia (CREATE_NEW, nombre único, 644)
+     * en su carpeta de root y la borra al terminar: nunca lee ni mueve archivos de las carpetas del Inspector, y entre
+     * lanzamientos no queda ninguno en disco (un cfg viejo no puede aplicarse a un `launch` posterior).
+     */
+    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val script = "$scriptDir/wrap-$pkg.sh"
-        val cfgCopy = "$scriptDir/launch-$pkg.cfg"
+        val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
         try {
-            val cfg = takeLaunchCfg(pkg, cfgCopy)
-            val note = if (cfg == "") " cfg-ignored" else ""
-            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include, exc, cfg?.ifEmpty { null })))
+            if (cfg != null) {
+                writeFile(cfgPath!!, cfg)
+                if (shell.run("chmod", "644", cfgPath).code != 0) return "err cfg-chmod"
+            }
+            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath)))
             shell.run("chmod", "755", script)
             registry.add(pkg)
             // setprop falla p. ej. si el valor pasa de 91 caracteres (PROP_VALUE_MAX): sin wrap no hay agente.
@@ -74,7 +87,7 @@ class InspectorDaemon(
             while (true) {
                 val pid = pids(pkg).firstOrNull { it !in previous } ?: 0
                 if (pid > 0) {
-                    if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid$note"
+                    if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
                     // El agente deja "inactivo: motivo=..." en logcat cuando no se activa (cmdline, jvmti, ...).
                     if (round % 4 == 0) inactiveReason(pid)?.let { return "err agent-inactive $pid $it" }
                 }
@@ -84,30 +97,7 @@ class InspectorDaemon(
             }
         } finally {
             clearWrap(pkg)
-            shell.run("rm", "-f", cfgCopy)
-        }
-    }
-
-    /**
-     * Archivo de arranque que dejó el Inspector (`files/launch/<pkg>.cfg`, carpeta del uid del Inspector): se devuelve la
-     * ruta de su copia 644 (la lee la app) en [copy]; "" si se ignoró (no es archivo regular —symlink, FIFO, dispositivo,
-     * carpeta— o pesa más de [MAX_CFG_BYTES]); null si no hay. Primero `mv` a `<copy>.in`, en la carpeta de root:
-     * rename(2) no sigue symlinks y consume el original de un paso (un cfg viejo no se aplica a un `launch` posterior
-     * hecho sin el Inspector); recién ahí se mira qué es, sin ventana para cambiarlo, y nunca se lee un FIFO.
-     */
-    private fun takeLaunchCfg(pkg: String, copy: String): String? {
-        val src = "$DATA_DIR/files/launch/$pkg.cfg"
-        val inbox = "$copy.in"
-        shell.run("rm", "-rf", inbox)
-        if (shell.run("mv", "-f", src, inbox).code != 0) return null
-        try {
-            val regular = shell.run("test", "-f", inbox).code == 0 && shell.run("test", "-L", inbox).code != 0
-            val size = if (regular) shell.run("stat", "-c", "%s", inbox).takeIf { it.code == 0 }?.out?.trim()?.toLongOrNull() else null
-            val ok = size != null && size <= MAX_CFG_BYTES &&
-                shell.run("cp", inbox, copy).code == 0 && shell.run("chmod", "644", copy).code == 0
-            return if (ok) copy else ""
-        } finally {
-            shell.run("rm", "-rf", inbox)
+            if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
     }
 
@@ -147,7 +137,36 @@ class InspectorDaemon(
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
         /** Tope del archivo de arranque (el agente lee a lo sumo esto: agent/src/launchcfg.h kLaunchMaxBytes). */
-        const val MAX_CFG_BYTES = 256 * 1024L
+        const val MAX_CFG_BYTES = 256 * 1024
+
+        /** UTF-8 estricto (null si hay secuencias inválidas). */
+        fun decodeUtf8Strict(b: ByteArray): String? = try {
+            Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(b)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) { null }
+
+        /** `cfg=<n>` del pedido + su cuerpo: 1..[MAX_CFG_BYTES] bytes, exactamente n, UTF-8 válido; si no, null. */
+        fun decodeCfg(n: Int?, body: ByteArray?): String? =
+            if (n == null || n !in 1..MAX_CFG_BYTES || body == null || body.size != n) null else decodeUtf8Strict(body)
+
+        /** n de `cfg=<n>` en una línea `launch …`; null si no lo trae. */
+        fun cfgLength(line: String): Int? {
+            val a = line.trim().split(Regex("\\s+"))
+            if (a.firstOrNull() != "launch") return null
+            val k = if (a.getOrNull(3)?.startsWith("exc=") == true) 4 else 3  // mismo orden que handle
+            return a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.removePrefix("cfg=")?.toIntOrNull()
+        }
+
+        /**
+         * Un pedido: la línea (≤ 8192 bytes) y, si es `launch … cfg=<n>` con n en 1..[MAX_CFG_BYTES], los n bytes que la
+         * siguen (null si el cliente cortó antes). Un n fuera de rango no se lee: `handle` responde `err bad-cfg`.
+         */
+        fun readRequest(input: java.io.InputStream): Pair<String, ByteArray?>? {
+            val line = readBoundedLine(input, 8192) ?: return null
+            val n = cfgLength(line)?.takeIf { it in 1..MAX_CFG_BYTES } ?: return line to null
+            val b = ByteArray(n)
+            return line to try { java.io.DataInputStream(input).readFully(b); b } catch (_: java.io.EOFException) { null }
+        }
         private val INACTIVE = Regex("inactivo: motivo=(\\S+)")
 
         /** La línea de /proc/net/unix termina en el nombre: "@inspector.12" no debe coincidir con "@inspector.123". */
@@ -215,8 +234,8 @@ class InspectorDaemon(
                     s.soTimeout = 5000
                     thread {
                         try {
-                            val line = readBoundedLine(s.inputStream, 8192) ?: return@thread
-                            val resp = d.handle(line, peer)
+                            val (line, body) = readRequest(s.inputStream) ?: return@thread
+                            val resp = d.handle(line, peer, body)
                             s.outputStream.write((resp + "\n").toByteArray()); s.outputStream.flush()
                         } catch (_: Throwable) {
                         } finally { runCatching { s.close() } }
