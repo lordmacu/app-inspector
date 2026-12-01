@@ -106,3 +106,55 @@ TEST_CASE("codigo truncado o vacio no revienta") {
   CHECK(scan(code({0x0071, 0x0000})).empty());          // invoke cortado
   CHECK(scan(code({0x0100, 0x7fff, 0x0000})).empty());   // payload que se sale del codigo
 }
+
+TEST_CASE("0x73 return-void-no-barrier cuenta como return-void") {
+  auto r = scan(code({0x0073}));
+  REQUIRE(r.size() == 1);
+  CHECK(r[0].kind == 'V');
+}
+
+TEST_CASE("opcode quick 0xe9 (invoke-virtual-quick, 3 unidades) no desalinea") {
+  // 0: invoke-virtual-quick con operandos 0x000f/0x0011 ; 3: return v1
+  auto r = scan(code({0x00e9, 0x000f, 0x0011, 0x010f}));
+  REQUIRE(r.size() == 1);
+  CHECK(r[0].location == 3);
+  CHECK(r[0].reg == 1);
+}
+
+TEST_CASE("const/16 v1, #0x100: el operando 0x0100 no es un payload") {
+  // 0: const/16 v1, #0x100 ; 2: return v1
+  auto r = scan(code({0x0113, 0x0100, 0x010f}));
+  REQUIRE(r.size() == 1);
+  CHECK(r[0].location == 2);
+  CHECK(r[0].kind == 'I');
+}
+
+TEST_CASE("fill-array-data con largo enorme no revienta (se compara en 64 bits)") {
+  CHECK(scan(code({0x000e, 0x0300, 0xffff, 0xffff, 0xffff})).size() == 1);
+}
+
+TEST_CASE("isBranchTarget: bucles a la location 0") {
+  // 0: nop ; 1: goto -1 (a 0)
+  auto loop = code({0x0000, 0xff28});
+  CHECK(insp::isBranchTarget(loop.data(), loop.size(), 0));
+  // 0: if-eqz v0, +4 (a 4) ; 2: goto/16 -2 (a 0) ; 4: return-void  -> 0 y 4 son destinos; 3 no
+  auto g16 = code({0x0038, 0x0004, 0x0029, 0xfffe, 0x000e});
+  CHECK(insp::isBranchTarget(g16.data(), g16.size(), 0));
+  CHECK(insp::isBranchTarget(g16.data(), g16.size(), 4));
+  CHECK_FALSE(insp::isBranchTarget(g16.data(), g16.size(), 3));
+  // goto/32 +0 (a si mismo, en 0)
+  auto g32 = code({0x002a, 0x0000, 0x0000});
+  CHECK(insp::isBranchTarget(g32.data(), g32.size(), 0));
+  // sin saltos
+  auto plain = code({0x0012, 0x000f});
+  CHECK_FALSE(insp::isBranchTarget(plain.data(), plain.size(), 0));
+  // 2: packed-switch v0, +4 (payload en 6) con destinos -2 (a 0) y +3 (a 5)
+  auto sw = code({0x0000, 0x0000, 0x002b, 0x0004, 0x0000, 0x000e,
+                  0x0100, 0x0002, 0x0000, 0x0000, 0xfffe, 0xffff, 0x0003, 0x0000});
+  CHECK(insp::isBranchTarget(sw.data(), sw.size(), 0));
+  CHECK(insp::isBranchTarget(sw.data(), sw.size(), 5));
+  CHECK_FALSE(insp::isBranchTarget(sw.data(), sw.size(), 1));
+  // sparse-switch: 0: sparse-switch v0, +4 (payload en 4) ; 3: return-void ; payload: 1 clave, destino 0 (a 0)
+  auto sp = code({0x002c, 0x0004, 0x0000, 0x000e, 0x0200, 0x0001, 0x0007, 0x0000, 0x0000, 0x0000});
+  CHECK(insp::isBranchTarget(sp.data(), sp.size(), 0));
+}
