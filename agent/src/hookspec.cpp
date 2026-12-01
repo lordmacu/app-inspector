@@ -1,5 +1,7 @@
 #include "hookspec.h"
 
+#include <algorithm>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <set>
@@ -9,14 +11,29 @@ namespace insp {
 
 namespace {
 
-// Almacen de cadenas internadas: nunca se libera (el motor guarda los punteros para toda la vida del proceso).
-const char* intern(std::string_view s) {
-  static std::mutex& mu = *new std::mutex;
-  static std::set<std::string, std::less<>>& store = *new std::set<std::string, std::less<>>;
-  std::lock_guard<std::mutex> lock(mu);
-  auto it = store.find(s);
-  if (it == store.end()) it = store.emplace(s).first;
-  return it->c_str();
+// Almacen de cadenas internadas: nunca se libera (el motor guarda los punteros para toda la vida del proceso). Acotado
+// a gStoreCap bytes (cadenas + NUL): 256 ganchos x 7 cadenas caben de sobra.
+std::mutex& gStoreMu = *new std::mutex;
+std::set<std::string, std::less<>>& gStore = *new std::set<std::string, std::less<>>;
+size_t gStoreBytes = 0;
+size_t gStoreCap = kHookStoreCap;
+
+// Interna todas las cadenas *ps[0..n) o ninguna: false si las nuevas no caben.
+bool internAll(const char** ps[], size_t n) {
+  std::lock_guard<std::mutex> lock(gStoreMu);
+  size_t need = 0;
+  for (size_t i = 0; i < n; i++)
+    if (gStore.find(std::string_view(*ps[i])) == gStore.end()) need += std::strlen(*ps[i]) + 1;  // repetidas: cota holgada
+  if (need > gStoreCap - std::min(gStoreBytes, gStoreCap)) return false;
+  for (size_t i = 0; i < n; i++) {
+    auto it = gStore.find(std::string_view(*ps[i]));
+    if (it == gStore.end()) {
+      it = gStore.emplace(*ps[i]).first;
+      gStoreBytes += it->size() + 1;
+    }
+    *ps[i] = it->c_str();
+  }
+  return true;
 }
 
 std::vector<std::string_view> split(std::string_view s, char sep) {
@@ -34,9 +51,9 @@ bool digit(char c) { return c >= '0' && c <= '9'; }
 bool identStart(char c) { return lower(c) || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'; }
 bool identPart(char c) { return identStart(c) || digit(c); }
 
-// Cuerpo de un descriptor de clase "L...;": no vacio y sin ; | . [ espacio ni coma.
+// Cuerpo de un descriptor de clase "L...;": segmentos no vacios separados por '/', sin ; | . [ espacio ni coma.
 bool classBody(std::string_view b) {
-  if (b.empty()) return false;
+  if (b.empty() || b.front() == '/' || b.back() == '/' || b.find("//") != std::string_view::npos) return false;
   for (char c : b)
     if (c == ';' || c == '|' || c == '.' || c == '[' || c == ' ' || c == ',') return false;
   return true;
@@ -121,7 +138,8 @@ bool entryStep(std::string_view s, size_t nParams, std::deque<std::string>& tmp,
 }  // namespace
 
 bool parseHookLine(std::string_view line, HookSpec& out, std::string& err) {
-  if (line.find('\n') != std::string_view::npos || line.find('\r') != std::string_view::npos) { err = "salto de linea"; return false; }
+  for (char c : line)  // NUL cortaria las cadenas internadas; ningun control vale en la gramatica
+    if (static_cast<unsigned char>(c) < 0x20) { err = "caracter de control en la linea"; return false; }
   std::vector<std::string_view> f = split(line, '|');
   if (f.size() != 7) { err = "se esperan 7 campos separados por |"; return false; }
   std::string_view cls = f[0];
@@ -167,12 +185,25 @@ bool parseHookLine(std::string_view line, HookSpec& out, std::string& err) {
   }
   if (!validateHook(h, err)) return false;
   // Valida: recien ahora al almacen (una linea rechazada no deja nada en el).
-  h.cls = intern(h.cls); h.method = intern(h.method); h.sig = intern(h.sig);
-  h.category = intern(h.category); h.name = intern(h.name);
-  for (Step& x : h.onEntry.steps)
-    if (x.field) { x.field = intern(x.field); x.fieldSig = intern(x.fieldSig); }
+  const char** ps[5 + 2 * kMaxSteps] = {&h.cls, &h.method, &h.sig, &h.category, &h.name};
+  size_t n = 5;
+  for (uint8_t i = 0; i < h.onEntry.n; i++)
+    if (h.onEntry.steps[i].field) { ps[n++] = &h.onEntry.steps[i].field; ps[n++] = &h.onEntry.steps[i].fieldSig; }
+  if (!internAll(ps, n)) { err = "almacén de ganchos lleno"; return false; }
   out = h;
   return true;
 }
+
+size_t hookStoreBytes() {
+  std::lock_guard<std::mutex> lock(gStoreMu);
+  return gStoreBytes;
+}
+
+#ifdef INSPECTOR_TESTING
+void hookStoreSetCapForTest(size_t cap) {
+  std::lock_guard<std::mutex> lock(gStoreMu);
+  gStoreCap = cap;
+}
+#endif
 
 }  // namespace insp

@@ -1,3 +1,6 @@
+# Casos compartidos de la gramatica de ganchos (C++ hookspec_test y Kotlin HookLineTest). Solo cuentan las lineas
+# que empiezan con 'ok ' o 'bad '. Regla de los dos lectores: \xHH (dos digitos hex) se decodifica a ese
+# caracter antes de parsear (NUL y controles); la gramatica no usa la barra invertida.
 ok Landroid/view/View;|performClick|()Z|ui|ui.click|this,this.mListenerInfo:Landroid/view/View$ListenerInfo;.mOnClickListener:Landroid/view/View$OnClickListener;,this.mID:I|
 ok Landroidx/fragment/app/Fragment;|onResume|()V|screen|fragment.resume|this,this.mTag:Ljava/lang/String;,this.mFragmentId:I|
 ok Landroid/view/WindowManagerGlobal;|addView|(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;Landroid/view/Display;Landroid/view/Window;I)V|screen|window.add|arg0,arg1.type:I,arg1.mTitle:Ljava/lang/CharSequence;|
@@ -45,3 +48,19 @@ bad Lx/A;|m|()V|c|c.n|this,id,this,id,this,id,this,id,this|
 bad L/x;|m|()V|c|c.n|this|
 bad Lx/;|m|()V|c|c.n|this|
 bad Lx/A;|m|(IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII)V|c|c.n|arg128|
+bad Lx//A;|m|()V|c|c.n|this|
+bad Lx/A;|m|()V|c|c.n|this.a:L/x;|
+bad Lx/A;|m|()V|c|c.n|this.a:Lx/;|
+bad Lx/A;|m|()V|c|c.n|this.a:Lx//y;|
+bad Lx/A;|m|(L/x;)V|c|c.n||
+bad Lx/A;|m|(I)V|c|c.n|arg0.f:I|
+ok Lx/A;|m|(IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII)V|c|c.n|arg127|
+ok Lx/A;|m|(IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII)V|c|c.n||
+bad Lx/A;|m|(IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII)V|c|c.n||
+bad Lx/A;|m|(II)V|c|c.n|arg١|
+bad Lx/A\x00junk;|m|()V|c|c.n|this|
+bad Lx/A;|m|()V\x00abc|c|c.n|this|
+bad Lx/A\x09B;|m|()V|c|c.n|this|
+bad Lx/A\x1fB;|m|()V|c|c.n|this|
+bad Lx/A;|m|()V|c|c.n|this|\x1f
+ok Lx/Año;|ma|()V|c|c.n|this|

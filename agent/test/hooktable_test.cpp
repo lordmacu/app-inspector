@@ -456,6 +456,14 @@ TEST_CASE("la tabla trae los ganchos de pantalla e interfaz") {
   CHECK(c.onEntry.steps[0].op == insp::StepOp::This);
   CHECK(std::strcmp(c.onEntry.steps[1].field, "mListenerInfo.mOnClickListener") == 0);
   CHECK(std::strcmp(c.onEntry.steps[2].field, "mID") == 0);
+  // dialog.*: mShowing antes de la llamada (show con true / dismiss con false no hacen nada).
+  for (const char* d : {"dialog.show", "dialog.dismiss"}) {
+    const insp::HookSpec& h = t[find(d)];
+    REQUIRE(h.onEntry.n == 2);
+    CHECK(h.onEntry.steps[0].op == insp::StepOp::This);
+    CHECK(std::strcmp(h.onEntry.steps[1].field, "mShowing") == 0);
+    CHECK(std::strcmp(h.onEntry.steps[1].fieldSig, "Z") == 0);
+  }
 }
 
 TEST_CASE("validateHook: THIS solo en la entrada") {

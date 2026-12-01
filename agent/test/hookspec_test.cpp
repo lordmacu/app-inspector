@@ -1,3 +1,4 @@
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -8,6 +9,22 @@
 
 using namespace insp;
 
+// hooklines.txt: `\xHH` (dos digitos hex) se decodifica a ese byte antes de parsear (casos con NUL y controles); la
+// misma regla aplica HookLineTest de Kotlin. La gramatica no usa '\', asi que no hay ambiguedad.
+std::string decodeEscapes(const std::string& l) {
+  std::string o;
+  for (size_t i = 0; i < l.size(); i++) {
+    if (l[i] == '\\' && i + 3 < l.size() && l[i + 1] == 'x' && std::isxdigit(static_cast<unsigned char>(l[i + 2])) &&
+        std::isxdigit(static_cast<unsigned char>(l[i + 3]))) {
+      o += static_cast<char>(std::stoi(l.substr(i + 2, 2), nullptr, 16));
+      i += 3;
+    } else {
+      o += l[i];
+    }
+  }
+  return o;
+}
+
 // tools/native-test.ps1 sube hooklines.txt a INSPECTOR_TEST_DATA (los mismos casos que HookLineTest de Kotlin).
 TEST_CASE("hooklines.txt: los ok parsean y los bad no") {
   const char* dir = std::getenv("INSPECTOR_TEST_DATA");
@@ -17,6 +34,7 @@ TEST_CASE("hooklines.txt: los ok parsean y los bad no") {
   int ok = 0, bad = 0;
   for (std::string line; std::getline(in, line);) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
+    line = decodeEscapes(line);
     HookSpec h{};
     std::string err;
     if (line.rfind("ok ", 0) == 0) {
@@ -121,4 +139,54 @@ TEST_CASE("clase mal formada o con punto y coma de menos") {
   CHECK_FALSE(parseHookLine("Lx/A;|m|()V|c|c.n|this,,id|", h, err));    // paso vacio
   CHECK_FALSE(parseHookLine("Lx/A;|m|()V|c|c.n|this,this,this,this,this,this,this,this,this|", h, err));  // 9 pasos
   CHECK(parseHookLine("Lx/A;|getX-impl|()I|c|c.n|this|", h, err));      // nombre Kotlin con guion
+}
+
+TEST_CASE("entradas hostiles: sin crash y una linea rechazada no crece el almacen") {
+  HookSpec h{};
+  std::string err;
+  auto rejected = [&](const std::string& line) {
+    size_t before = hookStoreBytes();
+    bool ok = parseHookLine(line, h, err);
+    CHECK(hookStoreBytes() == before);
+    return !ok;
+  };
+  CHECK(rejected(std::string(64 * 1024, 'x')));                                     // 64 KiB sin |
+  CHECK(rejected("Lx/A;|" + std::string(64 * 1024, 'm') + "|()V|c|c.n|this|bad"));  // 64 KiB y retorno invalido
+  CHECK(rejected("Lx/A;|m|()V|c|c.n|this" + std::string(100000, ',') + "|"));         // 100 000 comas
+  std::string many = "this";
+  for (int i = 0; i < 100000; i++) many += ",this";
+  CHECK(rejected("Lx/A;|m|()V|c|c.n|" + many + "|"));
+  CHECK(rejected("Lx/A;|m|(I)V|c|c.n|arg99999999999|"));
+  CHECK(rejected("Lx/A;|m|(I)V|c|c.n|arg-1|"));
+  const char nulCls[] = "Lx/A\0junk;|m|()V|c|c.n|this|";  // NUL embebido
+  CHECK(rejected(std::string(nulCls, sizeof nulCls - 1)));
+  const char nulSig[] = "Lx/A;|m|()V\0abc|c|c.n|this|";
+  CHECK(rejected(std::string(nulSig, sizeof nulSig - 1)));
+  CHECK(rejected("Lx/A;|ma\xc3\xb1" "ana|()V|c|c.n|this|"));  // UTF-8 en el metodo
+  CHECK(rejected("Lx/A\tB;|m|()V|c|c.n|this|"));              // control
+  // 10 000 dimensiones: parsea (o no) sin crash ni recursion.
+  std::string dims(10000, '[');
+  parseHookLine("Lx/A;|m|(" + dims + "I)V|c|c.n||", h, err);
+  parseHookLine("Lx/A;|m|()V|c|c.n|this.f:" + dims + "I|", h, err);
+  CHECK(rejected("Lx/A;|m|()" + dims + "|c|c.n||"));
+  // UTF-8 en la clase: como en Kotlin, la clase admite cualquier caracter salvo ; | . [ espacio coma, / vacio y controles.
+  REQUIRE_MESSAGE(parseHookLine("Lx/A\xc3\xb1o;|m|()V|c|c.n|this|", h, err), err);
+  CHECK(std::string(h.cls) == "x/A\xc3\xb1o");
+}
+
+TEST_CASE("almacen de ganchos acotado: lleno -> la linea falla sin internar nada") {
+  HookSpec h{};
+  std::string err;
+  REQUIRE(parseHookLine("Lx/A;|m|()V|c|c.n|this|", h, err));
+  size_t used = hookStoreBytes();
+  hookStoreSetCapForTest(used + 100);
+  CHECK_FALSE(parseHookLine("Lx/A;|" + std::string(200, 'q') + "|()V|c|c.n|this|", h, err));
+  CHECK(err == "almacén de ganchos lleno");
+  CHECK(hookStoreBytes() == used);
+  CHECK(parseHookLine("Lx/A;|m|()V|c|c.n|this|", h, err));  // ya internadas: no ocupa mas
+  CHECK(hookStoreBytes() == used);
+  CHECK(parseHookLine("Lx/A;|q|()V|c|c.n|this|", h, err));  // "q" + NUL caben en lo que queda
+  CHECK(hookStoreBytes() == used + 2);
+  hookStoreSetCapForTest(kHookStoreCap);
+  CHECK(kHookStoreCap == 512 * 1024);
 }

@@ -1,6 +1,6 @@
 # E2E Tarea 3 (fase 3): ganchos fijos de pantalla e interfaz. Lanza la fixture con el agente (traza apagada), conecta con
 # `dump --no-trace --pretty` y dispara el escenario `screens` (auto=true); verifica activity.resume de ViewsActivity y de
-# ComposeActivity, dialog.show, window.add y los dos ui.click: el del TextView `titulo` (sin listener -> null) y el del
+# ComposeActivity, dialog.show/dismiss, window.add/remove, ui.longclick del titulo y los dos ui.click: el del TextView `titulo` (sin listener -> null) y el del
 # boton (listener = clase AbrirDetalle, con su nombre ofuscado segun el mapping.txt de la fixture).
 # Uso: tools\e2e-screens.ps1 [-Serial <serie>]  (sin -Serial: presta inspector_2 con emu.ps1) [-Build] [-KeepDevice]
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice)
@@ -21,7 +21,7 @@ function Sh([string]$cmd) { return ((& $adb -s $Serial shell $cmd) -join "`n") }
 try {
     # Sin -Serial se pide el emulador inspector_2 (sin ventana) con `emu.ps1 up` y se suelta al final (finally).
     if (-not $Serial) {
-        $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner e2e-screens)
+        $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner "e2e-screens-$PID")
         $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
         if (-not $Serial) { throw "emu.ps1 up no devolvio un serial: $($o -join ' ')" }
         $leased = $true
@@ -73,7 +73,7 @@ try {
         Start-Sleep -Milliseconds 500
         $up = ((& $adb -s $Serial logcat -d -s fixture:I) -join "`n") -match 'result='
     }
-    Write-Host "La fixture arranco: $up"
+    $res['la fixture arranco (result=)'] = $up
 
     # dump en segundo plano; el escenario corre con el cliente ya conectado.
     $f = "$env:TEMP\e2e-screens-$Serial.txt"
@@ -98,11 +98,14 @@ try {
     $res['activity.resume ComposeActivity@'] = Has '^\[screen\] activity\.resume ComposeActivity@[0-9a-f]+$'
     $res['activity.create ViewsActivity@'] = Has '^\[screen\] activity\.create ViewsActivity@'
     $res['activity.pause ViewsActivity@'] = Has '^\[screen\] activity\.pause ViewsActivity@'
-    $res['dialog.show'] = Has '^\[screen\] dialog\.show \S+@[0-9a-f]+$'
-    $res['dialog.dismiss'] = Has '^\[screen\] dialog\.dismiss \S+@[0-9a-f]+$'
+    # mShowing antes de la llamada: el show real ve false y el dismiss real ve true.
+    $res['dialog.show (mShowing=false)'] = Has '^\[screen\] dialog\.show \S+@[0-9a-f]+ false$'
+    $res['dialog.dismiss (mShowing=true)'] = Has '^\[screen\] dialog\.dismiss \S+@[0-9a-f]+ true$'
+    $res['window.remove'] = Has '^\[screen\] window\.remove \S+@[0-9a-f]+$'
     $res['window.add (vista, tipo int, titulo)'] = Has '^\[screen\] window\.add \S+@[0-9a-f]+ \d+ \S'
     # Review Focus 2: ruta de campos con intermedio null (TextView sin listener) -> null, nunca <?> ni excepcion.
     $res['ui.click del titulo (TextView) con listener null'] = Has '^\[ui\] ui\.click TextView@[0-9a-f]+ null -?\d+$'
+    $res['ui.longclick del titulo (TextView) con listener null'] = Has '^\[ui\] ui\.longclick TextView@[0-9a-f]+ null -?\d+$'
     $res["ui.click del boton con listener $abrir@ (AbrirDetalle)"] = ($abrir -ne '') -and (Has "^\[ui\] ui\.click Button@[0-9a-f]+ $([regex]::Escape($abrir))@[0-9a-f]+ -?\d+$")
     $res['ningun valor ilegible (<?>) en screen/ui'] = (@($hl | Where-Object { $_ -match '<\?>' }).Count -eq 0)
 
@@ -117,7 +120,7 @@ try {
     $res['sin errores del script'] = $false
     Write-Host $_
 } finally {
-    if ($leased -and -not $KeepDevice) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner e2e-screens | Out-Host }
+    if ($leased -and -not $KeepDevice) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner "e2e-screens-$PID" | Out-Host }
 }
 Write-Host "`n===== RESUMEN e2e-screens ====="
 foreach ($k in $res.Keys) { Write-Host ("[{0}] {1}" -f $(if ($res[$k]) { 'OK  ' } else { 'FAIL' }), $k) }

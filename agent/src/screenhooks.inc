@@ -3,8 +3,12 @@
 // Firmas sondeadas en Android 15 / API 35: docs/notes/2026-12-01-ganchos-pantalla-android15.md. Todas las clases son
 // del boot classpath (se arman en VMInit). Solo entrada: this y campos se leen en la location 0.
 //
-// Valores: activity.* y dialog.* (this); window.add (vista raiz, LayoutParams.type, LayoutParams.mTitle);
-// window.remove (vista raiz); ui.click/ui.longclick (this, listener que maneja el toque o null, View.mID).
+// Valores: activity.* (this); dialog.* (this, mShowing ANTES de la llamada: show con true o dismiss con false no hacen
+// nada y el consumidor los ignora); window.add (vista raiz, LayoutParams.type, LayoutParams.mTitle); window.remove
+// (vista raiz); ui.click/ui.longclick (this, listener que maneja el toque o null, View.mID).
+// Todo se emite en la ENTRADA: un addView/removeView que luego lanza (BadTokenException, vista no agregada) igual sale.
+// Las ventanas que WindowManagerGlobal.closeAll cierra al destruir la Activity no pasan por removeView: sus tramos
+// se cierran con activity.destroy.
 #define ACT "android/app/Activity"
 #define DLG "android/app/Dialog"
 #define WMG "android/view/WindowManagerGlobal"
@@ -16,8 +20,8 @@ const HookSpec kScreenHooks[] = {
     {ACT, "performResume", "(ZLjava/lang/String;)V", "screen", "activity.resume", {THIS()}, {}},
     {ACT, "performPause", "()V", "screen", "activity.pause", {THIS()}, {}},
     {ACT, "performDestroy", "()V", "screen", "activity.destroy", {THIS()}, {}},
-    {DLG, "show", "()V", "screen", "dialog.show", {THIS()}, {}},
-    {DLG, "dismissDialog", "()V", "screen", "dialog.dismiss", {THIS()}, {}},
+    {DLG, "show", "()V", "screen", "dialog.show", {THIS(), FIELD(-1, "mShowing", "Z")}, {}},
+    {DLG, "dismissDialog", "()V", "screen", "dialog.dismiss", {THIS(), FIELD(-1, "mShowing", "Z")}, {}},
     {WMG, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;Landroid/view/Display;Landroid/view/Window;I)V",
      "screen", "window.add", {ARG(0), FIELD(1, "type", "I"), FIELD(1, "mTitle", "Ljava/lang/CharSequence;")}, {}},
     {WMG, "removeView", "(Landroid/view/View;Z)V", "screen", "window.remove", {ARG(0)}, {}},

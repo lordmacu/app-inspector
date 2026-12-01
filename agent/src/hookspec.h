@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -17,6 +18,14 @@ namespace insp {
 //        validan y se descartan).
 // La clase de la linea es un descriptor ("Landroid/view/View;"); HookSpec.cls es la forma interna ("android/view/View").
 // No se llama desde callbacks de JVMTI (usa un mutex al internar).
+// Falla con err = "almacén de ganchos lleno" si las cadenas nuevas de la linea no caben en kHookStoreCap.
 bool parseHookLine(std::string_view line, HookSpec& out, std::string& err);
+
+constexpr size_t kHookStoreCap = 512 * 1024;
+// Bytes ocupados del almacen (cadenas + NUL).
+size_t hookStoreBytes();
+#ifdef INSPECTOR_TESTING
+void hookStoreSetCapForTest(size_t cap);
+#endif
 
 }  // namespace insp
