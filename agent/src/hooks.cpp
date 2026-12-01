@@ -228,7 +228,7 @@ bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false, boo
     HLOG("gancho %u %s: no disponible - HOOK_DEF rechazado por el registro (sin breakpoints)", id, h.name);
     return false;
   }
-  HLOG("gancho %u %s %s.%s%s: %s%s%s", id, h.name, h.cls ? h.cls : "(virtual)", h.method ? h.method : "",
+  HLOG("gancho %u %s %s.%s%s: %s%s%s", hookWireId(id, gCount), h.name, h.cls ? h.cls : "(virtual)", h.method ? h.method : "",
        h.sig ? h.sig : "", st == kHookAvailable ? "activo" : byOption ? "desactivado" : "no disponible", why ? " - " : "", why ? why : "");
   return true;
 }

@@ -25,12 +25,26 @@ object ScreenHookPlanner {
             if (d.isRemoved(f[0])) { skipped.add("${f[4]}: ${f[0]} quitada por R8"); continue }
             if (d.obfClass(f[0]) == null) continue // clase fuera del mapping: no se renombró, vale la línea real
             val obf = translate(f, d)
-            if (obf != null) lines.add(obf)
-            else if (d.isInlined(f[0], f[1], f[2])) skipped.add("${f[4]}: ${f[0]}.${f[1]} inlineado por R8")
+            if (obf != null) { lines.add(obf); continue }
+            if (d.isInlined(f[0], f[1], f[2])) skipped.add("${f[4]}: ${f[0]}.${f[1]} inlineado por R8")
             else skipped.add("${f[4]}: ${f[0]}.${f[1]} no está en el mapping")
+            val fb = FALLBACK[f[4]]?.split('|') ?: continue
+            if (d.obfClass(fb[0]) != null) translate(fb, d)?.let { lines.add(it) }
         }
         return Plan(lines.toList(), skipped)
     }
+
+    private const val FSM = "Landroidx/fragment/app/FragmentStateManager;"
+    private const val FSM_FRAG = "this.mFragment:$FRAG"
+
+    /**
+     * Segundo candidato (solo con mapping, si el principal no se pudo traducir): R8 suele inlinear `Fragment.onResume/onPause`
+     * (vía `performResume/performPause`) en `FragmentStateManager.resume/pause`; mismos valores, leídos de `mFragment`.
+     */
+    private val FALLBACK: Map<String, String> = mapOf(
+        "fragment.resume" to "$FSM|resume|()V|screen|fragment.resume|$FSM_FRAG,$FSM_FRAG.mTag:Ljava/lang/String;,$FSM_FRAG.mFragmentId:I|",
+        "fragment.pause" to "$FSM|pause|()V|screen|fragment.pause|$FSM_FRAG|",
+    )
 
     private fun translate(f: List<String>, d: Deobfuscator): String? {
         val m = d.obfMethod(f[0], f[1], f[2]) ?: return null
