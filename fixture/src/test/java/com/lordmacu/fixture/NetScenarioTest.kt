@@ -16,5 +16,6 @@ class NetScenarioTest {
         assertEquals("udp-hola", r.udp)
         assertTrue(r.wsExt, r.wsExt.contains("permessage-deflate"))
         assertEquals(1048576, r.bigSize)
+        assertEquals("HTTP/1.1 200 OK bigup=1048576", r.bigUp)
     }
 }

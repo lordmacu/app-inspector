@@ -35,6 +35,9 @@ private val DEFS = mapOf(
     12 to HookDef(12, "intent", "startActivity"),
     13 to HookDef(13, "crypto", "Cipher.doFinal"),
     14 to HookDef(14, "dex", "DexClassLoader.<init>"),
+    15 to HookDef(15, "net", "net.conn"),
+    16 to HookDef(16, "net", "engine.wrap"),
+    17 to HookDef(17, "net", "tcp.write"),
 )
 
 private fun bytes(s: String, trunc: Boolean = false, total: Int = s.length) = WireValue.Bytes(s.toByteArray(), trunc, total.toLong())
@@ -52,14 +55,46 @@ class NetFeedTest {
         assertFalse(r.chunk.outgoing); assertTrue(r.chunk.tls)
     }
 
-    @Test fun `socket plano no es tls y la fase equivocada se ignora`() {
+    @Test fun `socket plano no es tls y los bytes se toman de la fase que los traiga`() {
         val w = HookToNetChunk.map(hook(3, 0, 5, bytes("x")), defs[3])!!
         assertFalse(w.chunk.tls)
-        assertNull(HookToNetChunk.map(hook(3, 1, 5, bytes("x")), defs[3]))
-        assertNull(HookToNetChunk.map(hook(4, 0, 5, bytes("x")), defs[4]))
+        // Escrituras ByteBuffer (NIO, engine.wrap) traen lo consumido en el retorno: siguen siendo salientes.
+        val nio = HookToNetChunk.map(hook(17, 1, 5, bytes("GET /")), defs[17])!!
+        assertTrue(nio.chunk.outgoing); assertFalse(nio.chunk.tls)
+        assertFalse(HookToNetChunk.map(hook(4, 0, 5, bytes("x")), defs[4])!!.chunk.outgoing)
         assertNull(HookToNetChunk.map(hook(5, 0, 5, bytes("x")), defs[5]))
         assertNull(HookToNetChunk.map(hook(3, 0, 5), defs[3]))
         assertNull(HookToNetChunk.map(hook(3, 0, 5, bytes("x")), null))
+    }
+
+    @Test fun `engine es tls en claro y net conn no es trafico`() {
+        val e = HookToNetChunk.map(hook(16, 1, 4, bytes("GET /")), defs[16])!!
+        assertTrue(e.chunk.tls); assertTrue(e.chunk.outgoing)
+        assertTrue(HookToNetChunk.recognizes(defs[15]!!))
+        assertNull(HookToNetChunk.map(hook(15, 0, 4, WireValue.Str("h", false), WireValue.IntV(1), WireValue.BoolV(true)), defs[15]))
+        val c = HookToNetChunk.conn(hook(15, 0, 4, WireValue.Str("raw.githubusercontent.com", false), WireValue.IntV(443),
+            WireValue.BoolV(true)), defs[15])!!
+        assertEquals("raw.githubusercontent.com:443", c.label); assertTrue(c.tls); assertEquals(4L, c.connId)
+        assertNull(HookToNetChunk.conn(hook(15, 0, 4, WireValue.Str("", false), WireValue.IntV(-1), WireValue.BoolV(false)),
+            defs[15])!!.label)
+        assertEquals("[::1]:80", HookToNetChunk.Conn(1, "::1", 80, false).label)
+        assertNull(HookToNetChunk.conn(hook(1, 0, 4, bytes("x")), defs[1]))
+    }
+
+    @Test fun `la lista muestra host y puerto de net conn y el candado si es tls`() {
+        val s = NetState()
+        s.ingest(listOf(
+            HookRow(1, hook(15, 0, 7, WireValue.Str("api.example.com", false), WireValue.IntV(8443), WireValue.BoolV(true))),
+            HookRow(2, hook(4, 1, 7, WireValue.Bytes(byteArrayOf(1, 2, 3), false, 3L))),
+            HookRow(3, hook(8, 0, 9, bytes("udp"))),
+        ), defs)
+        assertEquals(2, s.entries.size)
+        val raw = s.entries[0]
+        assertEquals("api.example.com:8443", raw.peer); assertTrue(raw.tls)
+        val line = NetFormat.entryLine(raw)
+        assertTrue(line, line.startsWith("🔒 ") && line.contains("api.example.com:8443"))
+        // Sin net.conn: sigue el "conexión #id".
+        assertTrue(NetFormat.entryLine(s.entries[1]).contains("conexión #9"))
     }
 
     @Test fun `nombres variantes de conscrypt y desconocidos`() {

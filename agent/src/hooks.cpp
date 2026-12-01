@@ -57,6 +57,8 @@ struct Armed {
   std::vector<ReturnSite> sites;
   int nVar[2] = {0, 0};  // valores de tamano variable por fase
   mutable std::atomic<FieldCache*> fields[2][kMaxSteps] = {};
+  bool wantId = false;         // THIS_ID o ID_FIELD en alguna fase (el objId se fija en la entrada)
+  jfieldID idField = nullptr;  // ID_FIELD resuelto en la clase del metodo (nullptr: el objId es el de this)
 };
 
 const HookSpec* gTable;
@@ -68,6 +70,15 @@ std::atomic<Armed*> gArmed[kMaxArmed];
 std::atomic<int> gArmedN{0};
 bool gLocals;
 jclass gByteArray;  // global ref de [B: toda operacion de arreglo se hace solo sobre instancias de [B
+int gConnHook = -1;  // hookId del gancho virtual net.conn
+ConnSeenSet gSeen;   // objIds ya anunciados con net.conn
+
+// Campos de java.nio.Buffer/ByteBuffer y java.net.DatagramPacket (clases de arranque: los jfieldID no caducan).
+struct NetFields {
+  bool buf = false, packet = false;
+  jfieldID position = nullptr, hb = nullptr, offset = nullptr;
+  jfieldID pBuf = nullptr, pOffset = nullptr, pLength = nullptr;
+} gNet;
 
 // ClassPrepare que llegaron con el hilo ocupado (tBusy) o terminando: se arman en el siguiente callback de ganchos.
 std::mutex gDeferMu;
@@ -88,6 +99,7 @@ struct Saved {
   const void* key;  // Armed*
   bool ambiguous;   // no se sabe a que llamada pertenece: el retorno no usa lo capturado (UNREADABLE)
   uint64_t objId;
+  bool skip;  // kHookInner llamado debajo de un kHookOuter: el retorno no emite
   SavedStep st[kMaxSteps];
 };
 
@@ -160,12 +172,11 @@ bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false) {
   }
   if (!emitterRegisterHookDef(f.data(), f.size())) {
     gStatus[id].store(kHookUnavailable, std::memory_order_release);
-    HLOG("gancho %u %s.%s%s: no disponible - HOOK_DEF rechazado por el registro (sin breakpoints)", id, h.cls, h.method,
-         h.sig);
+    HLOG("gancho %u %s: no disponible - HOOK_DEF rechazado por el registro (sin breakpoints)", id, h.name);
     return false;
   }
-  HLOG("gancho %u %s.%s%s: %s%s%s", id, h.cls, h.method, h.sig, st == kHookAvailable ? "activo" : "no disponible",
-       why ? " - " : "", why ? why : "");
+  HLOG("gancho %u %s %s.%s%s: %s%s%s", id, h.name, h.cls ? h.cls : "(virtual)", h.method ? h.method : "",
+       h.sig ? h.sig : "", st == kHookAvailable ? "activo" : "no disponible", why ? " - " : "", why ? why : "");
   return true;
 }
 
@@ -179,7 +190,7 @@ int countVar(const Extract& ex, const Armed& a, bool isReturn) {
       case StepOp::Arg: if (isRef(a.params[static_cast<size_t>(s.a)].c_str())) n++; break;
       case StepOp::Ret: if (isReturn && isRef(a.ret.c_str())) n++; break;
       case StepOp::Field: if (isRef(s.fieldSig)) n++; break;
-      case StepOp::ArgBytes: case StepOp::RetBytesFromEntry: n++; break;
+      case StepOp::ArgBytes: case StepOp::RetBytesFromEntry: case StepOp::BufFromEntry: case StepOp::Packet: n++; break;
       default: break;
     }
   }
@@ -202,8 +213,34 @@ bool armedElsewhere(uint16_t id) {
   return false;
 }
 
+// Campo de instancia declarado en k con ese nombre y firma (solo JVMTI); nullptr si no esta.
+jfieldID declaredField(jvmtiEnv* ti, jclass k, const char* name, const char* sig) {
+  jint n = 0;
+  jfieldID* fs = nullptr;
+  if (!k || ti->GetClassFields(k, &n, &fs) != JVMTI_ERROR_NONE) return nullptr;
+  jfieldID found = nullptr;
+  for (jint i = 0; i < n && !found; i++) {
+    char *fn = nullptr, *fsig = nullptr;
+    if (ti->GetFieldName(k, fs[i], &fn, &fsig, nullptr) == JVMTI_ERROR_NONE && fn && fsig &&
+        std::strcmp(fn, name) == 0 && std::strcmp(fsig, sig) == 0) {
+      jint mods = 0;
+      if (ti->GetFieldModifiers(k, fs[i], &mods) == JVMTI_ERROR_NONE && !(mods & 0x0008)) found = fs[i];
+    }
+    dealloc(ti, fn);
+    dealloc(ti, fsig);
+  }
+  dealloc(ti, fs);
+  return found;
+}
+
+const Step* findStep(const Extract& ex, StepOp op) {
+  for (uint8_t i = 0; i < ex.n; i++)
+    if (ex.steps[i].op == op) return &ex.steps[i];
+  return nullptr;
+}
+
 // Pone los breakpoints de un metodo. Con gArmMu tomado.
-void arm(jvmtiEnv* ti, uint16_t id, jmethodID m) {
+void arm(jvmtiEnv* ti, jclass k, uint16_t id, jmethodID m) {
   // Dedup por (m, hook): ClassPrepare + GetLoadedClasses arman la misma clase dos veces. Si un loader de la app se
   // descarga y su ArtMethod* se reutiliza para la misma clase recargada, aqui se saltaria el re-armado (raro).
   for (int i = 0; i < std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed); i++) {
@@ -240,7 +277,8 @@ void arm(jvmtiEnv* ti, uint16_t id, jmethodID m) {
   // RET_BYTES_FROM_ENTRY) se guarda en la entrada. Con solo RET no hace falta breakpoint de entrada.
   const Extract& r = h.onReturn;
   a->saveEntry = r.has(StepOp::Arg) || r.has(StepOp::ArgBytes) || r.has(StepOp::Field) || r.has(StepOp::ThisId) ||
-                 r.has(StepOp::RetBytesFromEntry);
+                 r.has(StepOp::RetBytesFromEntry) || r.has(StepOp::IdField) || r.has(StepOp::BufFromEntry) ||
+                 r.has(StepOp::Packet) || (wantReturn && (h.flags & kHookInner));  // el "callado" llega al retorno
   a->zeroIsTarget = isBranchTarget(code, static_cast<size_t>(n), 0);
   a->track = a->saveEntry || a->zeroIsTarget;
   if (wantReturn || a->zeroIsTarget) a->sites = findReturns(code, static_cast<size_t>(n));  // con bucle: el retorno desapila
@@ -249,6 +287,14 @@ void arm(jvmtiEnv* ti, uint16_t id, jmethodID m) {
   a->entryBp = a->entryEvent || a->track;
   a->nVar[0] = countVar(h.onEntry, *a, false);
   a->nVar[1] = countVar(h.onReturn, *a, true);
+  a->wantId = h.onEntry.has(StepOp::ThisId) || h.onEntry.has(StepOp::IdField) || h.onReturn.has(StepOp::ThisId) ||
+              h.onReturn.has(StepOp::IdField);
+  const Step* idf = findStep(h.onEntry, StepOp::IdField);
+  if (!idf) idf = findStep(h.onReturn, StepOp::IdField);
+  if (idf) {
+    a->idField = declaredField(ti, k, idf->field, idf->fieldSig);
+    if (!a->idField) HLOG("gancho %u %s: el campo %s no esta en la clase; objId = this", id, h.name, idf->field);
+  }
   if (a->zeroIsTarget) HLOG("gancho %u: la location 0 es destino de un salto (se suprimen entradas repetidas)", id);
 
   // El HOOK_DEF va al registro ANTES de cualquier breakpoint: ningun HOOK de este gancho sale sin su definicion.
@@ -300,7 +346,7 @@ void resolveClass(jvmtiEnv* ti, jclass k, const std::vector<uint16_t>& ids) {
       const auto& ns = names[static_cast<size_t>(i)];
       if (ns.first == gTable[id].method && ns.second == gTable[id].sig) found = ms[i];
     }
-    if (found) arm(ti, id, found);
+    if (found) arm(ti, k, id, found);
     else setStatus(id, kHookUnavailable, "el metodo no existe en esta version");
   }
   dealloc(ti, ms);
@@ -351,6 +397,8 @@ struct Ctx {
   const Armed* a;
   bool own;  // sin excepcion Java ajena pendiente: se pueden leer objetos
   size_t maxStr, maxBytes;
+  int64_t bytesTotal = -1;  // largo original del ultimo BYTES escrito (-1: ninguno o ilegible)
+  size_t bytesAt = SIZE_MAX;  // offset en la trama del ultimo BYTES escrito (su tag 13)
 };
 
 bool isByteArray(Ctx& c, jobject o) { return o && gByteArray && c.jni->IsInstanceOf(o, gByteArray); }
@@ -365,8 +413,10 @@ void writeByteSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject arr,
   off = std::max<jlong>(0, std::min(off, alen));
   len = std::max<jlong>(0, std::min(len, alen - off));
   size_t total = static_cast<size_t>(len);
+  c.bytesTotal = static_cast<int64_t>(total);
   size_t k = std::min(total, c.maxBytes);
   size_t mark = f.size();
+  c.bytesAt = mark;
   w.u8(13); w.u8(k < total ? 1 : 0); w.u32(static_cast<uint32_t>(total)); w.u32(static_cast<uint32_t>(k));
   if (k) {
     size_t at = f.size();
@@ -375,6 +425,7 @@ void writeByteSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject arr,
     if (c.jni->ExceptionCheck()) {
       c.jni->ExceptionClear();
       f.resize(mark);
+      c.bytesAt = SIZE_MAX;
       w.valueUnreadable();
     }
   }
@@ -504,6 +555,38 @@ bool fieldOwner(Ctx& c, const Step& s, jobject& o) {
   return true;
 }
 
+// BYTES de un ByteBuffer en [from, to) de sus posiciones: heap (o directo de Android con arreglo respaldo) por
+// hb/offset; directo sin arreglo por GetDirectBufferAddress. Acotado a la capacidad, cortado en maxBytes con marca.
+void writeBufSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject buf, jint from, jint to) {
+  if (!buf) { w.valueNull(); return; }
+  if (!c.own || !gNet.buf) { w.valueUnreadable(); return; }
+  jlong n = std::max<jlong>(0, static_cast<jlong>(to) - from);
+  jobject hb = c.jni->GetObjectField(buf, gNet.hb);
+  if (hb) {
+    jint off = c.jni->GetIntField(buf, gNet.offset);
+    writeByteSlice(c, w, f, hb, static_cast<jlong>(off) + from, n);
+    return;
+  }
+  auto* addr = static_cast<const uint8_t*>(c.jni->GetDirectBufferAddress(buf));
+  jlong cap = c.jni->GetDirectBufferCapacity(buf);
+  if (!addr || cap < 0) { w.valueUnreadable(); return; }
+  jlong start = std::max<jlong>(0, std::min<jlong>(from, cap));
+  n = std::min(n, cap - start);
+  c.bytesTotal = n;
+  c.bytesAt = f.size();
+  w.valueBytes(addr + start, static_cast<size_t>(n), c.maxBytes);
+}
+
+// BYTES de un DatagramPacket: buf[offset..offset+length].
+void writePacket(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject p) {
+  if (!p) { w.valueNull(); return; }
+  if (!c.own || !gNet.packet) { w.valueUnreadable(); return; }
+  jobject arr = c.jni->GetObjectField(p, gNet.pBuf);
+  jint off = c.jni->GetIntField(p, gNet.pOffset);
+  jint len = c.jni->GetIntField(p, gNet.pLength);
+  writeByteSlice(c, w, f, arr, off, len);
+}
+
 // Entrada: lee en vivo (location 0, registros intactos).
 void writeEntryStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, const Step& s) {
   switch (s.op) {
@@ -526,7 +609,13 @@ void writeEntryStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, con
       writeField(c, w, f, 0, idx, s, o);
       return;
     }
-    default: w.valueUnreadable(); return;  // RET* no van en la entrada (validateHook)
+    case StepOp::Packet: {
+      SavedStep st;
+      if (!readParam(c, s.a, st)) { w.valueUnreadable(); return; }
+      writePacket(c, w, f, st.ref);
+      return;
+    }
+    default: w.valueUnreadable(); return;  // RET* / BUF_FROM_ENTRY no van en la entrada (validateHook)
   }
 }
 
@@ -556,6 +645,16 @@ void writeReturnStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, co
     case StepOp::Field:
       if (!st || !st->ok) { w.valueUnreadable(); return; }
       writeField(c, w, f, 1, idx, s, st->ref);
+      return;
+    case StepOp::BufFromEntry: {  // [position de la entrada, position ahora)
+      if (!st || !st->ok || !st->ref || !c.own || !gNet.buf) { w.valueUnreadable(); return; }
+      jint now = c.jni->GetIntField(st->ref, gNet.position);
+      writeBufSlice(c, w, f, st->ref, st->i1, now);
+      return;
+    }
+    case StepOp::Packet:  // el paquete guardado en la entrada: su length ya es el recibido
+      if (!st || !st->ok) { w.valueUnreadable(); return; }
+      writePacket(c, w, f, st->ref);
       return;
     default: w.valueUnreadable(); return;
   }
@@ -587,6 +686,17 @@ void saveStep(Ctx& c, const Step& s, SavedStep& out) {
       if (!fieldOwner(c, s, local)) return;
       out.ok = true;
       break;
+    case StepOp::BufFromEntry:
+      if (!gNet.buf || !c.own || !readParam(c, s.a, tmp) || !tmp.ref) return;
+      local = tmp.ref;
+      out.i1 = c.jni->GetIntField(local, gNet.position);
+      out.ok = true;
+      break;
+    case StepOp::Packet:
+      if (!readParam(c, s.a, tmp)) return;
+      local = tmp.ref;
+      out.ok = true;
+      break;
     default: return;
   }
   if (local) {
@@ -597,9 +707,28 @@ void saveStep(Ctx& c, const Step& s, SavedStep& out) {
   }
 }
 
+bool isIdStep(StepOp op) { return op == StepOp::ThisId || op == StepOp::IdField; }
+
+constexpr size_t kShrinkMargin = 256;   // holgura bajo el lugar libre del ring al recortar
+constexpr size_t kShrinkFloor = 4096;   // no se recorta un BYTES por debajo de esto (se descarta, contado)
+std::atomic<uint64_t> gNetShrunk{0}, gNetDropped{0};
+std::atomic<uint64_t> gNetLogNs{0};
+
+// Diagnostico (a lo sumo uno por segundo): cuanto ocupa el ring de este hilo, hace cuanto no da vuelta el emisor y
+// cuanto tiene pendiente de enviar al cliente. Separa "emisor sin CPU" de "emisor esperando al socket".
+void logNetPressure(const char* name, size_t frame, bool ok) {
+  uint64_t now = nowNanos(), last = gNetLogNs.load(std::memory_order_relaxed);
+  if (now - last < 1000000000ull || !gNetLogNs.compare_exchange_strong(last, now)) return;
+  size_t freeB = hookRingFree();
+  HLOG("red: %s %s trama=%zu ring usado=%zu/%zu emisor sin vuelta=%llu ms pendiente=%zu (recortados=%llu descartados=%llu)",
+       name, ok ? "recortado" : "descartado", frame, kHookRingBytes - std::min(freeB, kHookRingBytes), kHookRingBytes,
+       static_cast<unsigned long long>(emitterLagNs() / 1000000), emitterPendBytes(),
+       static_cast<unsigned long long>(gNetShrunk.load()), static_cast<unsigned long long>(gNetDropped.load()));
+}
+
 void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const ReturnSite* site, const Saved* saved) {
   int nv = 0;
-  for (uint8_t i = 0; i < ex.n; i++) if (ex.steps[i].op != StepOp::ThisId) nv++;
+  for (uint8_t i = 0; i < ex.n; i++) if (!isIdStep(ex.steps[i].op)) nv++;
   c.maxStr = hookValueCap(c.maxStr, c.a->nVar[phase], kHookRingBytes);
   c.maxBytes = hookValueCap(c.maxBytes, c.a->nVar[phase], kHookRingBytes);
   size_t cap = std::max(c.maxStr, c.maxBytes);
@@ -609,7 +738,7 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   w.u64(objId); w.u8(static_cast<uint8_t>(nv));
   for (uint8_t i = 0; i < ex.n; i++) {
     const Step& s = ex.steps[i];
-    if (s.op == StepOp::ThisId) continue;
+    if (isIdStep(s.op)) continue;
     if (f.size() + cap + kValueOverhead > kHookRingBytes) { w.valueUnreadable(); continue; }  // red de seguridad
     LocalFrame lf(c.jni);  // las refs locales de cada valor se sueltan enseguida
     if (!lf.ok) { w.valueUnreadable(); continue; }
@@ -617,8 +746,261 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
     else writeReturnStep(c, w, f, i, s, *site, saved);
   }
   w.end();
-  emit(f.data(), f.size(), Channel::Hooks);
+  bool net = (gTable[c.a->hook].flags & kHookConn) != 0;
+  // Red: una lectura/escritura sin bytes (EOF, handshake del SSLEngine, 0 consumidos) no es trafico: no se emite.
+  if (net && c.bytesTotal == 0) { releaseHookFrameIfBig(); return; }
+  bool shrunk = false;
+  if (net && c.bytesAt != SIZE_MAX) {
+    // Degradar en vez de descartar: si la trama no entra en el lugar libre del ring de este hilo (solo crece hasta que
+    // este hilo empuje), se recorta su BYTES final (truncated=1, totalLen original) en vez de perder el evento entero.
+    size_t freeB = hookRingFree();
+    if (f.size() > freeB) shrunk = shrinkLastBytes(f, c.bytesAt, freeB > kShrinkMargin ? freeB - kShrinkMargin : 0, kShrinkFloor);
+  }
+  bool ok = emit(f.data(), f.size(), Channel::Hooks);
+  if (shrunk) gNetShrunk.fetch_add(1, std::memory_order_relaxed);
+  if (!ok && net) gNetDropped.fetch_add(1, std::memory_order_relaxed);
+  if ((shrunk || !ok) && net) logNetPressure(gTable[c.a->hook].name, f.size(), ok);
   releaseHookFrameIfBig();
+}
+
+// --- net.conn: host/puerto de la conexion leidos de campos (solo la primera vez por objId) ---
+
+struct ConnInfo {
+  std::string host;
+  jint port = -1;
+  bool done() const { return !host.empty() && port > 0; }
+};
+
+// Cache de fieldByName por (clase exacta, nombre): entradas inmutables una vez publicadas (global ref de la clase),
+// tambien las negativas (f = nullptr). Llena, se busca sin cachear.
+struct FieldCacheEntry {
+  jclass k;
+  const char* name;  // literal: se compara por puntero
+  jfieldID f;
+  char sig[64];
+};
+constexpr int kFieldCacheMax = 512;
+FieldCacheEntry gFieldCache[kFieldCacheMax];
+std::atomic<int> gFieldCacheN{0};
+std::mutex gFieldCacheMu;
+
+jfieldID fieldByNameUncached(Ctx& c, jclass k, const char* name, std::string& sig);
+
+jfieldID fieldByName(Ctx& c, jobject o, const char* name, std::string& sig) {
+  jclass k = c.jni->GetObjectClass(o);
+  if (!k) return nullptr;
+  int n = std::min(gFieldCacheN.load(std::memory_order_acquire), kFieldCacheMax);
+  for (int i = 0; i < n; i++) {
+    const FieldCacheEntry& e = gFieldCache[i];
+    if (e.name == name && c.jni->IsSameObject(e.k, k)) {
+      sig = e.sig;
+      return e.f;
+    }
+  }
+  jfieldID f = fieldByNameUncached(c, k, name, sig);
+  if (sig.size() < sizeof(FieldCacheEntry::sig)) {
+    std::lock_guard<std::mutex> g(gFieldCacheMu);
+    int i = gFieldCacheN.load(std::memory_order_relaxed);
+    jobject gk = i < kFieldCacheMax ? c.jni->NewGlobalRef(k) : nullptr;
+    if (gk) {
+      FieldCacheEntry& e = gFieldCache[i];
+      e.k = static_cast<jclass>(gk);
+      e.name = name;
+      e.f = f;
+      std::memcpy(e.sig, sig.c_str(), sig.size() + 1);
+      gFieldCacheN.store(i + 1, std::memory_order_release);
+    }
+  }
+  return f;
+}
+
+// Campo de instancia por nombre (en la clase k o sus superclases); sig = su descriptor ("" si no esta).
+jfieldID fieldByNameUncached(Ctx& c, jclass k, const char* name, std::string& sig) {
+  sig.clear();
+  for (int depth = 0; k && depth < 12; depth++) {
+    jint n = 0;
+    jfieldID* fs = nullptr;
+    jfieldID found = nullptr;
+    if (c.ti->GetClassFields(k, &n, &fs) == JVMTI_ERROR_NONE) {
+      for (jint i = 0; i < n && !found; i++) {
+        char *fn = nullptr, *fsig = nullptr;
+        if (c.ti->GetFieldName(k, fs[i], &fn, &fsig, nullptr) == JVMTI_ERROR_NONE && fn && fsig &&
+            std::strcmp(fn, name) == 0) {
+          jint mods = 0;
+          if (c.ti->GetFieldModifiers(k, fs[i], &mods) == JVMTI_ERROR_NONE && !(mods & 0x0008)) {
+            found = fs[i];
+            sig = fsig;
+          }
+        }
+        dealloc(c.ti, fn);
+        dealloc(c.ti, fsig);
+      }
+      dealloc(c.ti, fs);
+    }
+    if (found) return found;
+    k = c.jni->GetSuperclass(k);
+  }
+  return nullptr;
+}
+
+jobject objField(Ctx& c, jobject o, const char* name, std::string* sigOut = nullptr) {
+  if (!o) return nullptr;
+  std::string sig;
+  jfieldID f = fieldByName(c, o, name, sig);
+  if (!f || sig.empty() || (sig[0] != 'L' && sig[0] != '[')) return nullptr;
+  if (sigOut) *sigOut = sig;
+  return c.jni->GetObjectField(o, f);
+}
+
+bool intField(Ctx& c, jobject o, const char* name, jint& out) {
+  if (!o) return false;
+  std::string sig;
+  jfieldID f = fieldByName(c, o, name, sig);
+  if (!f || sig != "I") return false;
+  out = c.jni->GetIntField(o, f);
+  return true;
+}
+
+bool strField(Ctx& c, jobject o, const char* name, std::string& out) {
+  std::string sig;
+  jobject s = objField(c, o, name, &sig);
+  if (!s || sig != "Ljava/lang/String;") return false;
+  const char* u = c.jni->GetStringUTFChars(static_cast<jstring>(s), nullptr);
+  if (!u) { c.jni->ExceptionClear(); return false; }
+  out = u;
+  c.jni->ReleaseStringUTFChars(static_cast<jstring>(s), u);
+  return !out.empty();
+}
+
+// Texto de un InetAddress: el nombre si lo tiene (resuelto por DNS); si no, la IP (v4 o v6).
+std::string inetHost(Ctx& c, jobject ia) {
+  if (!ia) return {};
+  jobject holder = objField(c, ia, "holder");
+  std::string host;
+  if (holder && strField(c, holder, "hostName", host)) return host;
+  jobject h6 = objField(c, ia, "holder6");
+  if (h6) {
+    jobject ip = objField(c, h6, "ipaddress");
+    if (isByteArray(c, ip) && c.jni->GetArrayLength(static_cast<jarray>(ip)) == 16) {
+      uint8_t b[16];
+      c.jni->GetByteArrayRegion(static_cast<jbyteArray>(ip), 0, 16, reinterpret_cast<jbyte*>(b));
+      if (!c.jni->ExceptionCheck()) return formatIPv6(b);
+      c.jni->ExceptionClear();
+    }
+  }
+  jint addr = 0;
+  if (holder && intField(c, holder, "address", addr)) return formatIPv4(addr);
+  return {};
+}
+
+void setHost(ConnInfo& ci, std::string h) { if (ci.host.empty() && !h.empty()) ci.host = std::move(h); }
+void setPort(ConnInfo& ci, jint p) { if (ci.port <= 0 && p > 0) ci.port = p; }
+
+// Recorre las formas conocidas (por nombre de campo) hasta tener host y puerto:
+//  - socket de Conscrypt (peerHostname/peerPort; si faltan, peerInfoProvider y el socket envuelto) y ConscryptEngine
+//    (peerHostname + peerInfoProvider: val$host/val$port o this$0 = el socket);
+//  - canales NIO (remoteAddress), Socket/DatagramSocket (impl), SocketImpl y DatagramPacket (address/port),
+//    DatagramSocket conectado (connectedAddress/connectedPort), InetSocketAddress (holder: hostname/addr/port).
+void resolveConn(Ctx& c, jobject o, ConnInfo& ci, int depth) {
+  if (!o || depth > 4 || ci.done()) return;
+  LocalFrame lf(c.jni);
+  if (!lf.ok) return;
+  std::string s, sig;
+  jint p = 0;
+  if (fieldByName(c, o, "peerHostname", sig) && sig == "Ljava/lang/String;") {  // socket o engine de Conscrypt
+    if (strField(c, o, "peerHostname", s)) setHost(ci, s);
+    if (intField(c, o, "peerPort", p)) setPort(ci, p);
+    if (!ci.done()) {
+      jobject pip = objField(c, o, "peerInfoProvider");
+      std::string h;
+      if (pip && strField(c, pip, "val$host", h)) setHost(ci, h);
+      if (pip && intField(c, pip, "val$port", p)) setPort(ci, p);
+      if (pip) resolveConn(c, objField(c, pip, "this$0"), ci, depth + 1);
+    }
+    resolveConn(c, objField(c, o, "socket"), ci, depth + 1);
+    return;
+  }
+  jobject holder = objField(c, o, "holder", &sig);
+  if (holder && sig == "Ljava/net/InetSocketAddress$InetSocketAddressHolder;") {
+    std::string h;
+    if (strField(c, holder, "hostname", h)) setHost(ci, h);
+    setHost(ci, inetHost(c, objField(c, holder, "addr")));
+    if (intField(c, holder, "port", p)) setPort(ci, p);
+    return;
+  }
+  resolveConn(c, objField(c, o, "remoteAddress"), ci, depth + 1);
+  jobject ia = objField(c, o, "address", &sig);
+  if (ia && sig == "Ljava/net/InetAddress;") {
+    setHost(ci, inetHost(c, ia));
+    if (intField(c, o, "port", p)) setPort(ci, p);
+  }
+  jobject ca = objField(c, o, "connectedAddress", &sig);
+  if (ca && sig == "Ljava/net/InetAddress;") {
+    setHost(ci, inetHost(c, ca));
+    if (intField(c, o, "connectedPort", p)) setPort(ci, p);
+  }
+  resolveConn(c, objField(c, o, "impl"), ci, depth + 1);
+}
+
+// Emite net.conn si objId aun no se anuncio. Con host, en cuanto se lee; sin host, solo si `final` (ya no hay otra
+// oportunidad: p. ej. el remitente de un recv UDP se conoce al volver): entonces sale una vez con host "" y port -1
+// (cache negativa: un SSLEngine sin host o un SocketImpl desconocido no se re-resuelven en cada evento). El objId entra
+// en gSeen solo si el HOOK se encolo (si se descarto, se reintenta en el proximo evento).
+void maybeConn(Ctx& c, const HookSpec& h, uint8_t phase, uint64_t objId, jobject a, jobject b, bool final) {
+  if (gConnHook < 0 || !(h.flags & kHookConn) || !objId || !c.own || gSeen.contains(objId)) return;
+  ConnInfo ci;
+  resolveConn(c, a, ci, 0);
+  resolveConn(c, b, ci, 0);
+  if (c.jni->ExceptionCheck()) c.jni->ExceptionClear();
+  if (ci.host.empty() && !final) return;
+  std::vector<uint8_t>& f = hookFrame();
+  WireWriter w(f);
+  w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(gConnHook));
+  w.u8(phase); w.u64(objId); w.u8(3);
+  w.valueString(ci.host, c.maxStr);
+  w.valueInt(ci.port);
+  w.valueBool((h.flags & kHookTls) != 0);
+  w.end();
+  if (emit(f.data(), f.size(), Channel::Hooks)) gSeen.insert(objId);
+}
+
+// Un gancho kHookInner (SSLEngine, TCP) llamado debajo de un kHookOuter (stream de ConscryptEngineSocket): esos bytes
+// ya salieron en claro como tls.*; no se duplican (ni su cifrado).
+// Ultimo kHookOuter que entro en este hilo (profundidad de su frame y su metodo). Trivial: sin destructor.
+struct OuterMark {
+  jint depth;
+  jmethodID m;
+};
+thread_local OuterMark tOuter;
+
+void markOuter(Ctx& c) {
+  jint d = 0;
+  if (c.ti->GetFrameCount(c.th, &d) == JVMTI_ERROR_NONE) tOuter = OuterMark{d, c.a->m};
+}
+
+// Se valida con UN GetFrameLocation: el frame a esa profundidad sigue siendo ese metodo (si el outer ya salio, normal o
+// por excepcion, ahi hay otra cosa). Casos borde (ver la nota): solo se recuerda el outer mas reciente (TLS dentro de
+// TLS: al volver del interno, el externo deja de callar a los de abajo: se emite de mas, nunca de menos); y TODO lo
+// que corra debajo de un tls.* en el mismo hilo (p. ej. I/O de un TrustManager/OCSP durante el handshake) se calla.
+bool underOuter(Ctx& c) {
+  if (!tOuter.m) return false;
+  jint cur = 0;
+  if (c.ti->GetFrameCount(c.th, &cur) != JVMTI_ERROR_NONE || cur <= tOuter.depth) return false;
+  jmethodID m = nullptr;
+  jlocation loc = 0;
+  if (c.ti->GetFrameLocation(c.th, cur - tOuter.depth, &m, &loc) != JVMTI_ERROR_NONE) return false;
+  return m == tOuter.m;
+}
+
+// Objeto que identifica la conexion: this.<ID_FIELD> (o this si falta o es null).
+jobject idObject(Ctx& c) {
+  jobject self = nullptr;
+  if (!thisObject(c, self)) return nullptr;
+  if (c.a->idField) {
+    jobject o = c.jni->GetObjectField(self, c.a->idField);
+    if (o) return o;
+  }
+  return self;
 }
 
 void onEntry(Ctx& c, const HookSpec& h) {
@@ -633,24 +1015,34 @@ void onEntry(Ctx& c, const HookSpec& h) {
     countDropped(Channel::Hooks);
     return;
   }
+  if (h.flags & kHookOuter) markOuter(c);
+  bool skip = (h.flags & kHookInner) && underOuter(c);
   uint64_t objId = 0;
-  if (h.onEntry.has(StepOp::ThisId) || h.onReturn.has(StepOp::ThisId)) {
+  if (c.a->wantId && !skip) {
     LocalFrame lf(c.jni);
-    jobject self = nullptr;
-    if (lf.ok && thisObject(c, self)) objId = identity(c, self);
+    if (lf.ok) {
+      jobject id = idObject(c);
+      objId = identity(c, id);
+      SavedStep peer{};
+      if (h.peerArg >= 0) readParam(c, h.peerArg, peer);
+      // Sin host en la entrada, el retorno puede tenerlo todavia (paquete recibido o SocketAddress devuelto).
+      bool laterChance = h.onReturn.has(StepOp::Packet) || (h.onReturn.n > 0 && isRef(c.a->ret.c_str()));
+      maybeConn(c, h, 0, objId, id, peer.ref, !laterChance);
+    }
   }
   if (tracked) {
     Saved s{};
     s.depth = depth;
     s.key = c.a;
     s.objId = objId;
-    if (c.a->saveEntry) {
+    s.skip = skip;
+    if (c.a->saveEntry && !skip) {
       LocalFrame lf(c.jni);
       for (uint8_t i = 0; i < h.onReturn.n && lf.ok; i++) saveStep(c, h.onReturn.steps[i], s.st[i]);
     }
     if (tSaved.push(s, [&](Saved& e) { releaseSaved(c.jni, e); })) countDropped(Channel::Hooks);
   }
-  if (c.a->entryEvent) emitHook(c, 0, h.onEntry, objId, nullptr, nullptr);
+  if (c.a->entryEvent && !skip) emitHook(c, 0, h.onEntry, objId, nullptr, nullptr);
 }
 
 void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
@@ -660,8 +1052,46 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   if (c.a->track && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE)
     have = tSaved.popMatch(depth, c.a, saved, [&](Saved& e) { releaseSaved(c.jni, e); });
   SavedGuard guard{c.jni, have ? &saved : nullptr};  // se suelta aunque emitHook lance
+  if ((have && saved.skip) || (!have && (h.flags & kHookInner))) return;  // callado (o sin su entrada: no se sabe)
   bool usable = have && !saved.ambiguous;
-  if (h.onReturn.n > 0) emitHook(c, 1, h.onReturn, usable ? saved.objId : 0, &site, usable ? &saved : nullptr);
+  uint64_t objId = usable ? saved.objId : 0;
+  if (objId && (h.flags & kHookConn) && !gSeen.contains(objId) && h.onReturn.n > 0) {
+    // Recepcion UDP sin conectar: el remitente recien se conoce al volver (paquete guardado o SocketAddress devuelto).
+    LocalFrame lf(c.jni);
+    jobject ret = nullptr;
+    if (lf.ok && site.kind == 'L' && gLocals && c.own) c.ti->GetLocalObject(c.th, 0, site.reg, &ret);
+    jobject pkt = nullptr;
+    for (uint8_t i = 0; i < h.onReturn.n; i++)
+      if (h.onReturn.steps[i].op == StepOp::Packet && saved.st[i].ok) pkt = saved.st[i].ref;
+    if (lf.ok) maybeConn(c, h, 1, objId, pkt, ret, true);
+  }
+  if (h.onReturn.n > 0) emitHook(c, 1, h.onReturn, objId, &site, usable ? &saved : nullptr);
+}
+
+// jfieldID de Buffer/ByteBuffer/DatagramPacket (clases de arranque). Si falta alguno, esos pasos dan UNREADABLE.
+void initNetFields(JNIEnv* jni) {
+  auto field = [&](jclass k, const char* name, const char* sig) -> jfieldID {
+    jfieldID f = k ? jni->GetFieldID(k, name, sig) : nullptr;
+    if (!f) jni->ExceptionClear();
+    return f;
+  };
+  auto cls = [&](const char* name) -> jclass {
+    jclass k = jni->FindClass(name);
+    if (!k) jni->ExceptionClear();
+    return k;
+  };
+  jclass buf = cls("java/nio/Buffer"), bb = cls("java/nio/ByteBuffer"), dp = cls("java/net/DatagramPacket");
+  gNet.position = field(buf, "position", "I");
+  gNet.hb = field(bb, "hb", "[B");
+  gNet.offset = field(bb, "offset", "I");
+  gNet.buf = gNet.position && gNet.hb && gNet.offset;
+  gNet.pBuf = field(dp, "buf", "[B");
+  gNet.pOffset = field(dp, "offset", "I");
+  gNet.pLength = field(dp, "length", "I");
+  gNet.packet = gNet.pBuf && gNet.pOffset && gNet.pLength;
+  for (jclass k : {buf, bb, dp})
+    if (k) jni->DeleteLocalRef(k);
+  if (!gNet.buf || !gNet.packet) HLOG("ganchos de red: campos de ByteBuffer=%d DatagramPacket=%d", gNet.buf, gNet.packet);
 }
 
 }  // namespace
@@ -686,8 +1116,13 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
     auto id = static_cast<uint16_t>(i);
     if (!validateHook(gTable, i, why)) { setStatus(id, kHookUnavailable, ("gancho invalido: " + why).c_str()); continue; }
     if (!can) { setStatus(id, kHookUnavailable, "sin breakpoints"); continue; }
+    if (gTable[i].flags & kHookVirtual) {  // sin metodo: su HOOK_DEF sale ya; lo emite el motor
+      if (setStatus(id, kHookAvailable, nullptr) && std::strcmp(gTable[i].name, kNetConnName) == 0) gConnHook = id;
+      continue;
+    }
     (*byClass)[std::string("L") + gTable[i].cls + ";"].push_back(id);
   }
+  if (can) initNetFields(jni);
   if (!can || byClass->empty()) { HLOG("ganchos: %zu en la tabla, ninguno armable", gCount); return; }
   // El evento Breakpoint (en ART instala un listener global) solo si queda al menos un gancho armable.
   if (ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_BREAKPOINT, nullptr) != JVMTI_ERROR_NONE) {

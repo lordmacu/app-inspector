@@ -63,7 +63,7 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(4.dp)) {
                 when {
                     entry.encrypted -> {
-                        mono(NetFormat.LOCK + " tráfico cifrado · " + NetFormat.target(entry.connId))
+                        mono(NetFormat.LOCK + " tráfico cifrado · " + NetFormat.target(entry))
                         mono("↑ ${NetFormat.size(entry.bytesOut.toInt())}  ↓ ${NetFormat.size(entry.bytesIn.toInt())}")
                         if (item is RawChunk) mono(NetFormat.hex(item.bytes, 256))
                     }
@@ -91,7 +91,7 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit) {
                             value = withContext(Dispatchers.Default) { NetFormat.hex(item.bytes) }
                         }
                         mono((if (entry.tls) NetFormat.LOCK + " " else "") + (if (item.outgoing) "↑ saliente " else "↓ entrante ") +
-                            NetFormat.size(item.bytes.size) + " · " + NetFormat.target(item.connId))
+                            NetFormat.size(item.bytes.size) + " · " + NetFormat.target(entry))
                         mono(hex)
                     }
                     else -> wsList(wsMsgs.size, wsText)

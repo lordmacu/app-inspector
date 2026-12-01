@@ -6,12 +6,13 @@ import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.Presets
 import com.lordmacu.inspector.wire.TextFormat
+import com.lordmacu.inspector.wire.WireValue
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty]"
+        "uso: launch <pkg> [--trace] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes]"
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -34,7 +35,7 @@ object InspectorCtl {
     internal fun runDump(
         source: AgentSource, durationMs: Long, helloTimeoutMs: Long,
         include: List<String>, limits: Int?, out: (String) -> Unit,
-        trace: Boolean = true, pretty: Boolean = false,
+        trace: Boolean = true, pretty: Boolean = false, bytes: Boolean = false,
     ) {
         val gotFirst = java.util.concurrent.atomic.AtomicBoolean(false)
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -70,6 +71,7 @@ object InspectorCtl {
                     hookDefs[m.hookId] = m
                     if (!pretty) out("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
                 }
+                is AgentMessage.Dropped -> if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
                 else -> {}
             }
             val line = when {
@@ -78,7 +80,7 @@ object InspectorCtl {
                 m is AgentMessage.Hook -> TextFormat.escape(
                     "HOOK " + (if (m.phase == 0) "->" else "<-") + " " + (hookDefs[m.hookId]?.name ?: "#${m.hookId}") +
                         " [" + (threads[m.tid] ?: m.tid.toString()) + "] obj=" + java.lang.Long.toHexString(m.objId) + " " +
-                        m.values.joinToString(", ") { TextFormat.value(it) },
+                        m.values.joinToString(", ") { if (bytes && it is WireValue.Bytes) fullBytes(it) else TextFormat.value(it) },
                 )
                 else -> TextFormat.line(m, defs)
             }
@@ -90,6 +92,30 @@ object InspectorCtl {
         } catch (_: java.io.IOException) { // cierre por tiempo agotado
         }
         source.close()
+    }
+
+    private const val HEX = "0123456789abcdef"
+
+    /**
+     * `--bytes`: `bytes[N] n=K trunc=0|1 "<texto>"` (N = largo original, K = bytes recibidos): ASCII imprimible tal cual;
+     * barra, comillas, CR, LF y TAB escapados; el resto como `\xHH`. Para que un e2e busque texto dentro del payload.
+     */
+    internal fun fullBytes(v: WireValue.Bytes): String {
+        val sb = StringBuilder("bytes[").append(v.totalLen).append("] n=").append(v.data.size)
+            .append(" trunc=").append(if (v.truncated) 1 else 0).append(" \"")
+        for (b in v.data) {
+            val c = b.toInt() and 0xFF
+            when (c) {
+                '\\'.code -> sb.append("\\\\")
+                '"'.code -> sb.append("\\\"")
+                '\r'.code -> sb.append("\\r")
+                '\n'.code -> sb.append("\\n")
+                '\t'.code -> sb.append("\\t")
+                in 0x20..0x7e -> sb.append(c.toChar())
+                else -> sb.append("\\x").append(HEX[c shr 4]).append(HEX[c and 0xF])
+            }
+        }
+        return sb.append('"').toString()
     }
 
     /** CMD_LIMITS según la versión del agente: v2 lleva también `maxBytes`, v1 solo el tope de cadenas. */
@@ -122,10 +148,12 @@ object InspectorCtl {
         var limits: Int? = null
         var trace = true
         var pretty = false
+        var bytes = false
         var i = 3
         while (i < args.size) {
             if (args[i] == "--no-trace") { trace = false; i++; continue } // sin START: solo ganchos (siempre activos)
             if (args[i] == "--pretty") { pretty = true; i++; continue } // ganchos como `[cat] nombre #obj valores`
+            if (args[i] == "--bytes") { bytes = true; i++; continue } // BYTES completos + DROPPED (e2e de red)
             val v = args.getOrNull(i + 1) ?: usage()
             when (args[i]) {
                 "--include" -> include += v
@@ -136,9 +164,14 @@ object InspectorCtl {
         }
         val client = AgentClient(pid)
         client.connect()
+        // --bytes: salida con buffer (las lineas de red son largas; un flush por linea frena al cliente y al agente).
+        val ps = if (bytes) java.io.PrintStream(java.io.BufferedOutputStream(java.io.FileOutputStream(java.io.FileDescriptor.out), 1 shl 20), false)
+        else System.out
         try {
-            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, ::println, trace, pretty)
+            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { ps.println(it) }, trace, pretty, bytes)
+            ps.flush()
         } catch (e: DumpException) {
+            ps.flush()
             System.err.println(e.message)
             exitProcess(1)
         }

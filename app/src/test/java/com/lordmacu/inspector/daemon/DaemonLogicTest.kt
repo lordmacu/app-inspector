@@ -275,4 +275,29 @@ class DaemonLogicTest {
             assertEquals(listOf("[net] tls.read #3"), pretty)
         }
     }
+
+    @Test fun dumpBytesPrintsWholePayloadEscapedAndDropped() {
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) {}
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(2, 1, "p", false))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(1, "net", "tls.write"))
+                val data = "GET /\r\n\"a\\b\u0001".toByteArray(Charsets.ISO_8859_1)
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hook(1, 1, 1, 0, 3,
+                    listOf(com.lordmacu.inspector.wire.WireValue.Bytes(data, true, 1048576))))
+                yield(com.lordmacu.inspector.wire.AgentMessage.Dropped(5, 1, 4))
+            }
+            override fun close() {}
+        }
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, bytes = true)
+        assertEquals(
+            listOf(
+                "HOOK_DEF 1 [net] tls.write",
+                "HOOK -> tls.write [1] obj=3 bytes[1048576] n=12 trunc=1 \"GET /\\r\\n\\\"a\\\\b\\x01\"",
+                "DROPPED total=5 trace=1 hooks=4",
+            ),
+            out,
+        )
+    }
 }
