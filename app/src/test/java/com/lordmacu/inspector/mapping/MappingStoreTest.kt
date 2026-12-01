@@ -37,4 +37,23 @@ class MappingStoreTest {
         try { s.save("com.x", "1.0", sample().byteInputStream(), maxBytes = 100); fail() } catch (_: IllegalArgumentException) {}
         assertNull(s.get("com.x", "1.0"))
     }
+
+    @Test fun namesAreValidatedAndDoNotCollide() {
+        val s = store()
+        for ((p, v) in listOf("" to "1", "a" to "")) try { s.save(p, v, sample().byteInputStream()); fail() } catch (_: IllegalArgumentException) {}
+        s.save("a/b", "1.0", sample().byteInputStream()); s.save("a_b", "1.0", sample().byteInputStream())
+        assertEquals(1, s.info("a/b").size); assertEquals(1, s.info("a_b").size)
+        s.save("com.x", "v 1/rc", sample().byteInputStream())
+        assertEquals("v 1/rc", s.info("com.x").single().version)
+        s.save("..", "x", sample().byteInputStream())
+        assertTrue(File(tmp.root, "mappings").list()!!.none { it == ".." || it.startsWith(".") })
+    }
+
+    @Test fun twoInstancesShareTheLockAndTheLatestFileWins() {
+        val a = store(); val b = store()
+        a.save("com.x", "1", sample().byteInputStream())
+        assertEquals(8, a.get("com.x", "1")!!.classCount)
+        b.save("com.x", "1", "Solo.Una -> a:\n".byteInputStream())
+        assertEquals(1, a.get("com.x", "1")!!.classCount)
+    }
 }

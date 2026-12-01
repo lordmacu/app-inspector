@@ -30,7 +30,24 @@ class R8MappingTest {
         // sample: callee inlineado (Other.helper) + llamador (work)
         assertEquals(listOf(RealFrame("com.example.app.util.Other", "helper", 101), RealFrame("com.example.app.util.Helper", "work", 50)),
             d.frames("La/a;", "b", 2))
-        assertEquals(listOf(RealFrame("com.example.app.util.Helper", "run", 62)), d.frames("La/a;", "b", 6))
+        assertEquals(listOf(RealFrame("com.example.app.util.Helper", "work", 62)), d.frames("La/a;", "b", 6))
+    }
+
+    @Test fun sameClassInlinedCalleeIsNotTheMethod() {
+        // `helper` solo existe inlineado en `work` (obf e): no es enganchable; `e` es `work`
+        assertNull(d.obfMethod("Lcom/example/app/util/Helper;", "helper2", "()V"))
+        assertTrue(d.isInlined("Lcom/example/app/util/Helper;", "helper2", "()V"))
+        assertEquals("work2", d.realMethod("La/a;", "e", "()V")!!.name)
+        assertEquals(ObfMethod("La/a;", "e", "()V"), d.obfMethod("Lcom/example/app/util/Helper;", "work2", "()V"))
+        assertEquals(listOf(RealFrame("com.example.app.util.Helper", "helper2", 71), RealFrame("com.example.app.util.Helper", "work2", 50)),
+            d.frames("La/a;", "e", 10))
+    }
+
+    @Test fun residualSignatureHonored() {
+        val m = ObfMethod("La/a;", "f", "(La/d;)V")
+        assertEquals(m, d.obfMethod("Lcom/example/app/util/Helper;", "resid", "(Lcom/example/app/util/Other;I)V"))
+        assertEquals("resid", d.realMethod("La/a;", "f", "(La/d;)V")!!.name)
+        assertEquals(ObfField("g", "Ljava/util/ArrayList;"), d.obfField("Lcom/example/app/util/Helper;", "items", "Ljava/util/List;"))
     }
 
     @Test fun metadataAndCompilerCommentsIgnored() {
@@ -61,11 +78,12 @@ class R8MappingTest {
 
     @Test fun synthetic200kClasses() {
         val rt = Runtime.getRuntime()
+        // nombres y firmas variados (pool realista): ~1 M de firmas y nombres distintos
         fun used(): Long { repeat(3) { System.gc() }; return rt.totalMemory() - rt.freeMemory() }
         val lines = sequence {
             for (i in 0 until 200_000) {
                 yield("com.app.p${i % 500}.Clase$i -> a.b${i % 40}.c$i:")
-                for (k in 0 until 5) yield("    ${k + 1}:${k + 3}:void metodo$k(int,java.lang.String):${k * 10}:${k * 10 + 2} -> m$k")
+                for (k in 0 until 5) yield("    ${k + 1}:${k + 3}:void metodo${k}_$i(int,com.app.p${(i + k) % 500}.Clase${(i * 7 + k) % 200_000},java.lang.String[]):${k * 10}:${k * 10 + 2} -> m$k")
             }
         }.iterator()
         val reader = object : Reader() {
@@ -86,6 +104,6 @@ class R8MappingTest {
         assertTrue("tardó $ms ms", ms < 8000)
         assertTrue("heap retenido ${heap shr 20} MB", heap < 150L shl 20)
         assertEquals("Lcom/app/p3/Clase3;", d.realClass("La/b3/c3;"))
-        assertEquals("metodo2", d.realMethod("La/b3/c3;", "m2", "(ILjava/lang/String;)V")!!.name)
+        assertEquals("metodo2_3", d.realMethod("La/b3/c3;", "m2", "(ILcom/app/p5/Clase23;[Ljava/lang/String;)V")!!.name)
     }
 }

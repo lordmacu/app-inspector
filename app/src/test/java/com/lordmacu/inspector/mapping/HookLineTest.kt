@@ -17,11 +17,13 @@ class HookLineTest {
         assertFalse(HookLine.isValid("Lx/A;|m|()V|c|c.n|this"))                         // falta un |
         assertFalse(HookLine.isValid("Lx/A;|m|()V|Cat|c.n|this|"))                      // mayúsculas
         assertFalse(HookLine.isValid("Lx/A;|m|()Z|c|c.n||ret.campo"))                   // ret.campo
+        assertTrue(HookLine.isValid("Lx/A;|getX-impl|()I|c|c.n|this|"))                 // nombre Kotlin con guion
         assertFalse(HookLine.isValid("x/A;|m|()V|c|c.n|this|"))                         // clase mal formada
     }
 
     @Test fun sharedCases() {
         val f = File("../agent/test/data/hooklines.txt")
+        // TODO(integración Task 1): cuando exista agent/test/data/hooklines.txt, quitar este Assume para que falle si falta.
         Assume.assumeTrue("hooklines.txt aún no existe (Task 1)", f.isFile)
         for (l in f.readLines()) when {
             l.startsWith("ok ") -> assertTrue(l, HookLine.isValid(l.removePrefix("ok ")))

@@ -45,4 +45,37 @@ class FilterTranslatorTest {
         assertTrue(Commands.filters(t.filters.include, t.filters.exclude).size <= 64 * 1024)
         assertTrue(Commands.filters(t.filters.include, t.filters.exclude).size <= 48 * 1024)
     }
+
+    @Test fun collapsesDeeperThanLevelZero() {
+        val sb = StringBuilder()
+        for (i in 0 until 40_000) sb.append(if ((i / 100) % 2 == 0) "com.real.C$i" else "ajeno.O$i").append(" -> x.a${i % 300}.b${i % 301}.c${i % 7}.k$i:\n")
+        val t = FilterTranslator.toAgent(inc("com.real."), deob(sb.toString()))
+        assertTrue(t.collapsed)
+        assertTrue(t.filters.include.size in 2..400)
+        assertTrue(Commands.filters(t.filters.include, t.filters.exclude).size <= 48 * 1024)
+    }
+
+    @Test fun collapseNeverGrowsAndFitsAtTheEnd() {
+        // paquetes de un solo segmento: bajar de nivel solo daría clases sueltas (más grande)
+        val sb = StringBuilder()
+        for (i in 0 until 30_000) sb.append(if (i % 2 == 0) "com.real.C$i" else "ajeno.O$i").append(" -> p$i.k:\n")
+        val t = FilterTranslator.toAgent(inc("com.real."), deob(sb.toString()))
+        assertTrue(t.collapsed)
+        assertEquals("com.real.", t.filters.include.first())
+        assertTrue(Commands.filters(t.filters.include, t.filters.exclude).size <= 48 * 1024)
+    }
+
+    @Test fun removedClassesAreNotTranslated() {
+        val d = deob("com.real.A -> x.a:\ncom.real.B -> R8\$\$REMOVED\$\$CLASS\$\$1:\n")
+        assertEquals(listOf("com.real.", "x."), FilterTranslator.toAgent(inc("com.real."), d).filters.include)
+        assertEquals(listOf("com.real.B;"), FilterTranslator.toAgent(inc("com.real.B;"), d).filters.include)
+    }
+
+    @Test fun neverExcludesWhatIsIncluded() {
+        val sb = StringBuilder()
+        for (i in 0 until 40_000) sb.append(if (i % 2 == 0) "com.real.C$i" else "android.O$i").append(" -> x.q${i % 2000}.b${i % 3}.k$i:\n")
+        val t = FilterTranslator.toAgent(FilterSet(listOf("com.real."), listOf("android.")), deob(sb.toString()), maxBytes = 8 * 1024)
+        assertTrue(t.collapsed)
+        assertTrue((t.filters.include.toSet() - "com.real.").intersect(t.filters.exclude.toSet()).isEmpty())
+    }
 }

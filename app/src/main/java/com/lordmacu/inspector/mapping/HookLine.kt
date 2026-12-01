@@ -8,7 +8,7 @@ package com.lordmacu.inspector.mapping
 object HookLine {
     private const val MAX_STEPS = 8
     private val CLASS = Regex("L[^;|.\\[ ,]+;")
-    private val METHOD = Regex("<init>|<clinit>|[A-Za-z_\$][A-Za-z0-9_\$]*")
+    private val METHOD = Regex("<init>|<clinit>|[A-Za-z_\$][A-Za-z0-9_\$-]*") // `-` en nombres Kotlin (`getX-impl`, `\$r8\$lambda\$…-KCd`)
     private val TYPE = Regex("\\[*(?:[BCDFIJSZ]|L[^;|.\\[ ,]+;)")
     private val CATEGORY = Regex("[a-z][a-z0-9_]*")
     private val NAME = Regex("[a-z][a-z0-9_.]*")

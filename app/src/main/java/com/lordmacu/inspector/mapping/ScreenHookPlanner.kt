@@ -22,9 +22,12 @@ object ScreenHookPlanner {
         val skipped = ArrayList<String>()
         if (d != null) for (c in CANDIDATES) {
             val f = c.split('|')
+            if (d.isRemoved(f[0])) { skipped.add("${f[4]}: ${f[0]} quitada por R8"); continue }
             if (d.obfClass(f[0]) == null) continue // clase fuera del mapping: no se renombró, vale la línea real
             val obf = translate(f, d)
-            if (obf == null) skipped.add("${f[4]}: ${f[0]}.${f[1]} no está en el mapping") else lines.add(obf)
+            if (obf != null) lines.add(obf)
+            else if (d.isInlined(f[0], f[1], f[2])) skipped.add("${f[4]}: ${f[0]}.${f[1]} inlineado por R8")
+            else skipped.add("${f[4]}: ${f[0]}.${f[1]} no está en el mapping")
         }
         return Plan(lines.toList(), skipped)
     }

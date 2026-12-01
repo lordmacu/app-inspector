@@ -1,0 +1,173 @@
+# compiler: R8
+# compiler_version: 8.10.21
+# min_api: 30
+# common_typos_disable
+# {"id":"com.android.tools.r8.mapping","version":"2.2"}
+# pg_map_id: 76619d0
+# pg_map_hash: SHA-256 76619d027d7adb70d80b848fdbef7957687d33a84e03c80c570006e4548a44f3
+_COROUTINE.ArtificialStackFrames -> R8$$REMOVED$$CLASS$$0:
+# {"id":"sourceFile","fileName":"CoroutineDebugging.kt"}
+_COROUTINE.CoroutineDebuggingKt -> R8$$REMOVED$$CLASS$$1:
+# {"id":"sourceFile","fileName":"CoroutineDebugging.kt"}
+_COROUTINE._BOUNDARY -> a.a:
+# {"id":"sourceFile","fileName":"CoroutineDebugging.kt"}
+    0:4:okhttp3.tls.internal.der.BasicDerAdapter okhttp3.tls.internal.der.DerAdapter$DefaultImpls.asSequenceOf(okhttp3.tls.internal.der.DerAdapter,java.lang.String,int,long):106:106 -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(LD0/t;Ljava/lang/String;J)LD0/m;"}
+    5:12:okhttp3.tls.internal.der.BasicDerAdapter okhttp3.tls.internal.der.DerAdapter$DefaultImpls.asSequenceOf(okhttp3.tls.internal.der.DerAdapter,java.lang.String,int,long):122:122 -> a
+    13:16:void okhttp3.tls.internal.der.BasicDerAdapter.<init>(java.lang.String,int,long,okhttp3.tls.internal.der.BasicDerAdapter$Codec,boolean,java.lang.Object,boolean,int,kotlin.jvm.internal.DefaultConstructorMarker):26:26 -> a
+    13:16:okhttp3.tls.internal.der.BasicDerAdapter okhttp3.tls.internal.der.DerAdapter$DefaultImpls.asSequenceOf(okhttp3.tls.internal.der.DerAdapter,java.lang.String,int,long):122 -> a
+    2:8:okhttp3.tls.internal.der.BasicDerAdapter okhttp3.tls.internal.der.DerAdapter$DefaultImpls.asSequenceOf$default(okhttp3.tls.internal.der.DerAdapter,java.lang.String,int,long,int,java.lang.Object):101:101 -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(LD0/t;)LD0/m;"}
+    21:23:void io.ktor.client.statement.HttpResponseKt$bodyAsText$1.<init>(kotlin.coroutines.Continuation):0:0 -> c
+    21:23:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):0 -> c
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ll/b;Ljava/nio/charset/Charset;LR/c;)Ljava/lang/Object;"}
+    24:27:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):0:0 -> c
+    28:51:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):84:84 -> c
+    52:59:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):85:85 -> c
+    60:63:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):86:86 -> c
+    64:73:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):97:97 -> c
+    74:77:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):99:99 -> c
+    78:81:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):100:100 -> c
+    82:86:io.ktor.util.reflect.TypeInfo io.ktor.util.reflect.TypeInfoJvmKt.typeInfoImpl(java.lang.reflect.Type,kotlin.reflect.KClass,kotlin.reflect.KType):23:23 -> c
+    82:86:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):100 -> c
+    87:102:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):97:97 -> c
+    103:107:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):89:89 -> c
+    108:112:java.lang.String io.ktor.utils.io.charsets.EncodingKt.decode$default(java.nio.charset.CharsetDecoder,io.ktor.utils.io.core.Input,int,int,java.lang.Object):101:101 -> c
+    108:112:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):89 -> c
+    113:120:java.lang.Object io.ktor.client.statement.HttpResponseKt.bodyAsText(io.ktor.client.statement.HttpResponse,java.nio.charset.Charset,kotlin.coroutines.Continuation):97:97 -> c
+    0:8:void kotlin.collections.AbstractList$Companion.checkRangeIndexes$kotlin_stdlib(int,int,int):129:129 -> d
+    9:34:void kotlin.collections.AbstractList$Companion.checkRangeIndexes$kotlin_stdlib(int,int,int):133:133 -> d
+    35:68:void kotlin.collections.AbstractList$Companion.checkRangeIndexes$kotlin_stdlib(int,int,int):130:130 -> d
+    6:9:boolean io.ktor.utils.io.ByteWriteChannelKt.close(io.ktor.utils.io.ByteWriteChannel):168:168 -> e
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lio/ktor/utils/io/L;)V"}
+    0:14:void io.ktor.client.statement.HttpResponseKt.complete(io.ktor.client.statement.HttpResponse):71:71 -> f
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Ll/b;)V"}
+    15:20:void io.ktor.client.statement.HttpResponseKt.complete(io.ktor.client.statement.HttpResponse):72:72 -> f
+    21:23:void io.ktor.network.sockets.ConnectUtilsJvmKt$connect$1.<init>(kotlin.coroutines.Continuation):0:0 -> g
+    21:23:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):0 -> g
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(Lu/e;Lv/l;Lv/t;LR/c;)Ljava/lang/Object;"}
+    24:27:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):0:0 -> g
+    28:55:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):12:12 -> g
+    56:57:java.nio.channels.spi.SelectorProvider io.ktor.network.selector.SelectorManagerSupport.getProvider():17:17 -> g
+    56:57:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):66 -> g
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    58:67:java.nio.channels.SocketChannel io.ktor.network.sockets.ConnectUtilsJvmKt.openSocketChannelFor(java.nio.channels.spi.SelectorProvider,io.ktor.network.sockets.SocketAddress):0:0 -> g
+    58:67:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):16 -> g
+    68:71:java.nio.channels.SocketChannel io.ktor.network.sockets.ConnectUtilsJvmKt.openSocketChannelFor(java.nio.channels.spi.SelectorProvider,io.ktor.network.sockets.SocketAddress):43:43 -> g
+    68:71:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):16 -> g
+    72:79:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):17:17 -> g
+    80:83:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):18:18 -> g
+    84:86:void io.ktor.network.sockets.JavaSocketOptionsKt.nonBlocking(java.nio.channels.SelectableChannel):21:21 -> g
+    84:86:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):18 -> g
+    87:91:java.lang.Object io.ktor.network.sockets.ConnectUtilsJvmKt.connect(io.ktor.network.selector.SelectorManager,io.ktor.network.sockets.SocketAddress,io.ktor.network.sockets.SocketOptions$TCPClientSocketOptions,kotlin.coroutines.Continuation):20:20 -> g
+com.lordmacu.fixture.MainActivity -> com.lordmacu.fixture.MainActivity:
+# {"id":"sourceFile","fileName":"MainActivity.kt"}
+    android.widget.TextView tv -> a
+    int lastIntentKey -> b
+    0:3:void <init>():11:11 -> <init>
+    0:14:void maybeRunScenario():36:36 -> a
+    15:22:void maybeRunScenario():37:37 -> a
+    23:25:void maybeRunScenario():38:38 -> a
+    26:29:void maybeRunScenario():39:39 -> a
+    30:31:void maybeRunScenario():38:38 -> a
+    32:33:void maybeRunScenario():40:40 -> a
+    34:34:void maybeRunScenario():38:38 -> a
+    35:36:void maybeRunScenario():43:43 -> a
+    37:41:void maybeRunScenario():62:62 -> a
+    42:44:void maybeRunScenario():43:43 -> a
+    45:49:void maybeRunScenario():62:62 -> a
+    50:52:void maybeRunScenario():38:38 -> a
+    0:2:void onCreate(android.os.Bundle):15:15 -> onCreate
+    3:9:void onCreate(android.os.Bundle):16:16 -> onCreate
+    10:13:void onCreate(android.os.Bundle):17:17 -> onCreate
+    5:7:void onNewIntent(android.content.Intent):30:30 -> onNewIntent
+    8:10:void onNewIntent(android.content.Intent):31:31 -> onNewIntent
+    11:14:void onNewIntent(android.content.Intent):32:32 -> onNewIntent
+    0:2:void onResume():21:21 -> onResume
+    3:10:void onResume():22:22 -> onResume
+    11:17:void onResume():23:23 -> onResume
+    18:36:void onResume():24:24 -> onResume
+    37:59:void onResume():25:25 -> onResume
+    60:63:void onResume():26:26 -> onResume
+    64:70:void onResume():23:23 -> onResume
+com.lordmacu.fixture.MainActivity$$ExternalSyntheticLambda0 -> b.a:
+# {"id":"sourceFile","fileName":"R8$$SyntheticClass"}
+# {"id":"com.android.tools.r8.synthesized"}
+    java.lang.String com.lordmacu.fixture.MainActivity$$InternalSyntheticLambda$1$0f2c05de02a87ab62a462da0e14d32b4ae90a9c7a219c214eade0b62b79c6425$0.f$0 -> b
+      # {"id":"com.android.tools.r8.synthesized"}
+    com.lordmacu.fixture.MainActivity com.lordmacu.fixture.MainActivity$$InternalSyntheticLambda$1$0f2c05de02a87ab62a462da0e14d32b4ae90a9c7a219c214eade0b62b79c6425$0.f$1 -> c
+      # {"id":"com.android.tools.r8.synthesized"}
+    0:7:void b.MainActivity$$ExternalSyntheticLambda0.<init>(java.lang.String,com.lordmacu.fixture.MainActivity):0:0 -> <init>
+      # {"id":"com.android.tools.r8.synthesized"}
+    8:21:void com.lordmacu.fixture.MainActivity.maybeRunScenario$lambda$1$0(java.lang.String,com.lordmacu.fixture.MainActivity):44:44 -> run
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()V"}
+    22:23:void com.lordmacu.fixture.MainActivity.maybeRunScenario$lambda$1$0(java.lang.String,com.lordmacu.fixture.MainActivity):45:45 -> run
+    24:27:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> run
+    24:27:void com.lordmacu.fixture.MainActivity.maybeRunScenario$lambda$1$0(java.lang.String,com.lordmacu.fixture.MainActivity):45 -> run
+    28:31:void com.lordmacu.fixture.MainActivity.maybeRunScenario$lambda$1$0(java.lang.String,com.lordmacu.fixture.MainActivity):45:45 -> run
+    32:50:boolean kotlin.jvm.internal.Intrinsics.areEqual(java.lang.Object,java.lang.Object):169:169 -> run
+com.lordmacu.fixture.net.NetScenario -> com.lordmacu.fixture.net.NetScenario:
+# {"id":"sourceFile","fileName":"NetScenario.kt"}
+    1:1:void <init>():0:0 -> <init>
+    2:2:void <init>(int,int,int,kotlin.jvm.internal.DefaultConstructorMarker):33:33 -> <init>
+    2:2:void <init>(int,int):33 -> <init>
+    3:3:void <init>(int,int,int,kotlin.jvm.internal.DefaultConstructorMarker):33:33 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(IIILY/e;)V"}
+    0:4:java.lang.CharSequence $r8$lambda$M1lnXRAJHJYZ1v5dPzAprrF8UlA(byte):0:0 -> a
+      # {"id":"com.android.tools.r8.synthesized"}
+    0:16:java.lang.String bigUpload(javax.net.ssl.SSLSocketFactory,int,byte[]):154:154 -> bigUpload
+    17:19:java.lang.String bigUpload(javax.net.ssl.SSLSocketFactory,int,byte[]):155:155 -> bigUpload
+    20:45:java.lang.String bigUpload(javax.net.ssl.SSLSocketFactory,int,byte[]):156:156 -> bigUpload
+    46:67:java.lang.String bigUpload(javax.net.ssl.SSLSocketFactory,int,byte[]):158:158 -> bigUpload
+    68:74:java.lang.String bigUpload(javax.net.ssl.SSLSocketFactory,int,byte[]):159:159 -> bigUpload
+    75:83:java.lang.String bigUpload(javax.net.ssl.SSLSocketFactory,int,byte[]):160:160 -> bigUpload
+    84:98:com.lordmacu.fixture.net.NetScenario$Result run():135:135 -> bigUpload
+    84:98:byte[] kotlin.io.ByteStreamsKt.readBytes(java.io.InputStream):135 -> bigUpload
+    84:98:java.lang.String bigUpload(javax.net.ssl.SSLSocketFactory,int,byte[]):160 -> bigUpload
+    99:100:long kotlin.io.ByteStreamsKt.copyTo(java.io.InputStream,java.io.OutputStream,int):105:105 -> bigUpload
+    99:100:long kotlin.io.ByteStreamsKt.copyTo$default(java.io.InputStream,java.io.OutputStream,int,int,java.lang.Object):103 -> bigUpload
+    99:100:byte[] kotlin.io.ByteStreamsKt.readBytes(java.io.InputStream):136 -> bigUpload
+okhttp3.tls.internal.der.DerReader -> D0.w:
+# {"id":"sourceFile","fileName":"DerReader.kt"}
+    okhttp3.tls.internal.der.DerReader$CountingSource countingSource -> a
+      # {"id":"com.android.tools.r8.residualsignature","signature":"LD0/v;"}
+    okio.BufferedSource source -> b
+      # {"id":"com.android.tools.r8.residualsignature","signature":"LE0/v;"}
+    long limit -> c
+    java.util.List typeHintStack -> d
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ljava/util/ArrayList;"}
+    java.util.List path -> e
+      # {"id":"com.android.tools.r8.residualsignature","signature":"Ljava/util/ArrayList;"}
+    boolean constructed -> f
+    okhttp3.tls.internal.der.DerHeader peekedHeader -> g
+      # {"id":"com.android.tools.r8.residualsignature","signature":"LD0/u;"}
+    okhttp3.tls.internal.der.DerHeader END_OF_DATA -> h
+      # {"id":"com.android.tools.r8.residualsignature","signature":"LD0/u;"}
+    0:13:void <clinit>():323:323 -> <clinit>
+    0:2:void <init>(okio.Source):40:40 -> <init>
+      # {"id":"com.android.tools.r8.residualsignature","signature":"(LE0/i;)V"}
+    3:4:void <init>(okio.Source):41:41 -> <init>
+    5:7:void okhttp3.tls.internal.der.DerReader$CountingSource.<init>(okio.Source):332:332 -> <init>
+    5:7:void <init>(okio.Source):41 -> <init>
+    8:9:void <init>(okio.Source):41:41 -> <init>
+    10:17:void <init>(okio.Source):42:42 -> <init>
+    18:19:void <init>(okio.Source):49:49 -> <init>
+    20:26:void <init>(okio.Source):52:52 -> <init>
+    27:34:void <init>(okio.Source):65:65 -> <init>
+    0:3:long okhttp3.tls.internal.der.DerReader$CountingSource.getBytesRead():333:333 -> a
+    0:3:long getByteCount():46 -> a
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    4:7:okio.Buffer okio.RealBufferedSource.getBuffer():62:62 -> a
+    4:7:long getByteCount():46 -> a
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    8:11:long okio.Buffer.size():80:80 -> a
+    8:11:long getByteCount():46 -> a
+      # {"id":"com.android.tools.r8.rewriteFrame","conditions":["throws(Ljava/lang/NullPointerException;)"],"actions":["removeInnerFrames(1)"]}
+    0:14:long getBytesLeft():72:72 -> b
+    0:9:boolean hasNext():74:74 -> c
+    2:9:okhttp3.tls.internal.der.DerHeader peekHeader():86:86 -> d
+      # {"id":"com.android.tools.r8.residualsignature","signature":"()LD0/u;"}
+    10:28:okhttp3.tls.internal.der.DerHeader readHeader$okhttp_tls():106:106 -> d
+    10:28:okhttp3.tls.internal.der.DerHeader peekHeader():89 -> d
+    29:39:okhttp3.tls.internal.der.DerHeader readHeader$okhttp_tls():109:109 -> d
+    29:39:okhttp3.tls.internal.der.DerHeader peekHeader():89 -> d

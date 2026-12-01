@@ -14,27 +14,41 @@ object FilterTranslator {
     fun toAgent(f: FilterSet, d: Deobfuscator?, maxBytes: Int = 48 * 1024): Translated {
         if (d == null) return Translated(f, false)
         val inc = Side(f.include, d); val exc = Side(f.exclude, d)
-        var level = -1 // -1 = preciso; 0.. = colapsado, recortando `level` segmentos del paquete
-        while (true) {
-            val i = inc.build(level); val e = exc.build(level)
-            if (bytes(i) + bytes(e) <= maxBytes) return Translated(FilterSet(i, e), level >= 0)
-            if (level >= MAX_LEVEL) return Translated(fit(i, e, inc.real.size, exc.real.size, maxBytes), true)
-            level++
+        fun build(level: Int): FilterSet {
+            val i = inc.build(level)
+            val inSet = i.toHashSet()
+            // el Filter del agente da el empate al exclude: un paquete incluido no se excluye (los ítems reales del usuario sí se respetan)
+            val e = exc.build(level).filter { it !in inSet || it in exc.real }
+            return FilterSet(i, e)
         }
+        fun size(s: FilterSet) = FRAME + bytes(s.include) + bytes(s.exclude)
+        val precise = build(-1)
+        if (size(precise) <= maxBytes) return Translated(precise, false)
+        var best = build(0); var bestSize = size(best); var level = 1
+        while (bestSize > maxBytes && level <= MAX_LEVEL) { // se queda con el más chico; corta si un nivel ya no reduce
+            val c = build(level); val cs = size(c)
+            if (cs >= bestSize) break
+            best = c; bestSize = cs; level++
+        }
+        return Translated(if (bestSize <= maxBytes) best else fit(best, inc.real.size, exc.real.size, maxBytes), true)
     }
 
     private const val MAX_LEVEL = 8
+    private const val FRAME = 5 // cabecera de la trama de Commands.filters (largo + tipo)
+
+    private fun itemBytes(s: String) = 4 + s.toByteArray(Charsets.UTF_8).size
 
     /** Mismo tamaño que `Commands.filters`: 2 + (4 + bytes) por ítem, en cada lista. */
-    private fun bytes(l: List<String>) = 2 + l.sumOf { 4 + it.toByteArray(Charsets.UTF_8).size }
+    private fun bytes(l: List<String>) = 2 + l.sumOf { itemBytes(it) }
 
-    /** Último recurso: quita ítems traducidos del final hasta que quepa (los prefijos reales se conservan). */
-    private fun fit(i: List<String>, e: List<String>, ri: Int, re: Int, max: Int): FilterSet {
-        val a = i.toMutableList(); val b = e.toMutableList()
-        while (bytes(a) + bytes(b) > max && (a.size > ri || b.size > re)) {
-            if (a.size - ri >= b.size - re) a.removeAt(a.size - 1) else b.removeAt(b.size - 1)
+    /** Último recurso: quita ítems traducidos del final (total acumulado, O(n)); los prefijos reales se conservan. */
+    private fun fit(s: FilterSet, ri: Int, re: Int, max: Int): FilterSet {
+        var na = s.include.size; var nb = s.exclude.size
+        var total = FRAME + bytes(s.include) + bytes(s.exclude)
+        while (total > max && (na > ri || nb > re)) {
+            if (na - ri >= nb - re) total -= itemBytes(s.include[--na]) else total -= itemBytes(s.exclude[--nb])
         }
-        return FilterSet(a, b)
+        return FilterSet(s.include.subList(0, na).toList(), s.exclude.subList(0, nb).toList())
     }
 
     private class Side(items: List<String>, val d: Deobfuscator) {

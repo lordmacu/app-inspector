@@ -36,4 +36,20 @@ class ScreenHookPlannerTest {
         val p = ScreenHookPlanner.plan(deob(identity))
         assertEquals(4, p.lines.size); assertEquals(p.lines.distinct(), p.lines)
     }
+
+    @Test fun onlyInlinedMethodGoesToSkippedNotToCallerHook() {
+        val txt = "androidx.fragment.app.Fragment -> r1.a:\n    1:2:void onResume():10:11 -> x\n    1:2:void performResume():5 -> x\n" +
+            "    void onPause() -> M\n    java.lang.String mTag -> a\n    int mFragmentId -> b\n"
+        val p = ScreenHookPlanner.plan(deob(txt))
+        assertTrue(p.skipped.single().contains("inlineado por R8") && p.skipped.single().startsWith("fragment.resume"))
+        assertTrue(p.lines.none { it.contains("|x|") })
+        assertTrue(p.lines.any { it.startsWith("Lr1/a;|M|") })
+    }
+
+    @Test fun removedClassGoesToSkipped() {
+        val p = ScreenHookPlanner.plan(deob("androidx.navigation.NavController\$NavControllerNavigatorState -> R8\$\$REMOVED\$\$CLASS\$\$3:\n"))
+        assertEquals(2, p.skipped.size)
+        assertTrue(p.skipped.all { it.contains("quitada por R8") })
+        assertEquals(4, p.lines.size)
+    }
 }
