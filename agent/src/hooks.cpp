@@ -227,7 +227,11 @@ void arm(jvmtiEnv* ti, uint16_t id, jmethodID m) {
     return;
   }
   bool wantReturn = h.onReturn.n > 0;
-  a->saveEntry = wantReturn;  // el retorno solo lee de la entrada (refs/primitivos guardados) y del registro de retorno
+  // El retorno solo lee en vivo el registro del return*; lo demas (ARG, ARG_BYTES, FIELD, THIS_ID, el buffer de
+  // RET_BYTES_FROM_ENTRY) se guarda en la entrada. Con solo RET no hace falta breakpoint de entrada.
+  const Extract& r = h.onReturn;
+  a->saveEntry = r.has(StepOp::Arg) || r.has(StepOp::ArgBytes) || r.has(StepOp::Field) || r.has(StepOp::ThisId) ||
+                 r.has(StepOp::RetBytesFromEntry);
   a->zeroIsTarget = isBranchTarget(code, static_cast<size_t>(n), 0);
   a->track = a->saveEntry || a->zeroIsTarget;
   if (wantReturn || a->zeroIsTarget) a->sites = findReturns(code, static_cast<size_t>(n));  // con bucle: el retorno desapila
