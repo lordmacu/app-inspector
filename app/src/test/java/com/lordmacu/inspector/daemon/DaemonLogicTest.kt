@@ -244,7 +244,7 @@ class DaemonLogicTest {
         val src = SilentSource()
         val t0 = System.nanoTime()
         val e = try {
-            InspectorCtl.runDump(src, 60_000, 150, emptyList(), null) {}; null
+            InspectorCtl.runDump(src, 60_000, 150, emptyList(), null, {}); null
         } catch (e: InspectorCtl.DumpException) { e }
         assertTrue(e != null)
         assertTrue(e!!.message!!, e.message!!.contains("no respondió"))
@@ -266,9 +266,13 @@ class DaemonLogicTest {
                 override fun close() = closed.countDown()
             }
             val out = mutableListOf<String>()
-            InspectorCtl.runDump(src, 50, 1_000, emptyList(), 256) { out += it }
-            assertEquals(listOf("[net] tls.read #3"), out)
+            InspectorCtl.runDump(src, 50, 1_000, emptyList(), 256, { out += it })
+            assertEquals(listOf("HOOK_DEF 1 [net] tls.read", "HOOK <- tls.read [1] obj=3 "), out)
             assertEquals(if (v >= 2) 13 else 9, sent[1].size)
+            assertEquals(3, sent.size) // filtros, límites, start
+            val pretty = mutableListOf<String>()
+            InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { pretty += it }, trace = false, pretty = true)
+            assertEquals(listOf("[net] tls.read #3"), pretty)
         }
     }
 }

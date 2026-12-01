@@ -11,7 +11,7 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>]"
+        "uso: launch <pkg> [--trace] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty]"
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -34,6 +34,7 @@ object InspectorCtl {
     internal fun runDump(
         source: AgentSource, durationMs: Long, helloTimeoutMs: Long,
         include: List<String>, limits: Int?, out: (String) -> Unit,
+        trace: Boolean = true, pretty: Boolean = false,
     ) {
         val gotFirst = java.util.concurrent.atomic.AtomicBoolean(false)
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -57,16 +58,30 @@ object InspectorCtl {
         val agentVersion = (first as? AgentMessage.Hello)?.version ?: 1
         source.send(Commands.filters(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList()))
         limits?.let { source.send(limitsFor(agentVersion, it)) }
-        source.send(Commands.start())
+        if (trace) source.send(Commands.start())
         val defs = HashMap<Long, AgentMessage.MethodDef>()
         val hookDefs = HashMap<Int, AgentMessage.HookDef>()
+        val threads = HashMap<Int, String>()
         fun show(m: AgentMessage) {
             when (m) {
                 is AgentMessage.MethodDef -> defs[m.key] = m
-                is AgentMessage.HookDef -> hookDefs[m.hookId] = m
+                is AgentMessage.ThreadName -> threads[m.tid] = m.name
+                is AgentMessage.HookDef -> {
+                    hookDefs[m.hookId] = m
+                    if (!pretty) out("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
+                }
                 else -> {}
             }
-            val line = if (m is AgentMessage.Hook) TextFormat.hookLine(m, hookDefs) else TextFormat.line(m, defs)
+            val line = when {
+                m is AgentMessage.Hook && pretty -> TextFormat.hookLine(m, hookDefs)
+                // Formato estable que parsean tools/e2e-*.ps1: HOOK <-|-> nombre [hilo] obj=<hex> v1, v2
+                m is AgentMessage.Hook -> TextFormat.escape(
+                    "HOOK " + (if (m.phase == 0) "->" else "<-") + " " + (hookDefs[m.hookId]?.name ?: "#${m.hookId}") +
+                        " [" + (threads[m.tid] ?: m.tid.toString()) + "] obj=" + java.lang.Long.toHexString(m.objId) + " " +
+                        m.values.joinToString(", ") { TextFormat.value(it) },
+                )
+                else -> TextFormat.line(m, defs)
+            }
             line?.let(out)
         }
         try {
@@ -105,8 +120,12 @@ object InspectorCtl {
         val seconds = args[2].toLongOrNull() ?: usage()
         val include = mutableListOf<String>()
         var limits: Int? = null
+        var trace = true
+        var pretty = false
         var i = 3
         while (i < args.size) {
+            if (args[i] == "--no-trace") { trace = false; i++; continue } // sin START: solo ganchos (siempre activos)
+            if (args[i] == "--pretty") { pretty = true; i++; continue } // ganchos como `[cat] nombre #obj valores`
             val v = args.getOrNull(i + 1) ?: usage()
             when (args[i]) {
                 "--include" -> include += v
@@ -118,7 +137,7 @@ object InspectorCtl {
         val client = AgentClient(pid)
         client.connect()
         try {
-            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, ::println)
+            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, ::println, trace, pretty)
         } catch (e: DumpException) {
             System.err.println(e.message)
             exitProcess(1)

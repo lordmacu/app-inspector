@@ -16,6 +16,7 @@
 
 #include "emitter.h"
 #include "filter.h"
+#include "hooks.h"
 #include "jvmti.h"
 #include "options.h"
 #include "server.h"
@@ -316,6 +317,35 @@ void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   }
 }
 
+// Ganchos (hooks.cpp): siempre activos, no dependen de la captura. Mismas guardias que la traza.
+void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
+  if (!active()) return;
+  if (tBusy || threadExiting()) { countDropped(Channel::Hooks); return; }  // disparo perdido: contado
+  BusyGuard busy;
+  try {
+    announceThread(ti, jni, th);  // el THREAD (canal de traza) antes del HOOK: nada de [tid] sin nombre
+    hooksOnBreakpoint(ti, jni, th, m, loc);
+  } catch (...) {
+    countDropped(Channel::Hooks);
+  }
+}
+
+void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
+  if (!active()) return;
+  if (tBusy || threadExiting()) {  // no se arma aqui, pero tampoco se pierde: se difiere (y se loguea)
+    try { hooksDeferClass(ti, jni, k); } catch (...) { countDropped(Channel::Hooks); }
+    return;
+  }
+  BusyGuard busy;
+  try { hooksOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks); }
+}
+
+// Sin guardia de tBusy/threadExiting: solo toca el estado trivial de ganchos del hilo (tSaved) y suelta global refs.
+void JNICALL onThreadEnd(jvmtiEnv*, JNIEnv* jni, jthread) {
+  if (!active()) return;
+  try { hooksOnThreadEnd(jni); } catch (...) {}
+}
+
 // Solo los llaman VMInit y el hilo servidor.
 void setCapture(bool on) {
   std::lock_guard<std::mutex> g(gCtlMu);
@@ -394,6 +424,9 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
             startAgentThread(jni, "inspector-server", serverThread, reinterpret_cast<void*>(static_cast<intptr_t>(lfd)));
   LOGI("VMInit pid=%d socket=@inspector.%d hilos=%d trace=%d", gActivePid, gActivePid, ok, gOpt.traceFromStart);
   if (!ok) LOGI("inactivo: motivo=hilos");
+  if (ok) {
+    try { hooksInit(gTi, jni); } catch (...) { LOGI("ganchos: error al iniciar"); }
+  }
   if (ok && gOpt.traceFromStart) setCapture(true);
 }
 
@@ -407,6 +440,11 @@ std::string selfCmdline() {
 }
 
 }  // namespace
+
+namespace insp {
+uint32_t currentMaxStr() { return gMaxStr.load(std::memory_order_relaxed); }
+uint32_t currentMaxBytes() { return gMaxBytes.load(std::memory_order_relaxed); }
+}  // namespace insp
 
 // Nunca devuelve JNI_ERR: abortaria el arranque de la app. Si algo falla, el agente queda inactivo.
 extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*) {
@@ -434,6 +472,8 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   want.can_generate_method_exit_events = pot.can_generate_method_exit_events;
   want.can_access_local_variables = pot.can_access_local_variables;
   want.can_tag_objects = pot.can_tag_objects;
+  want.can_generate_breakpoint_events = pot.can_generate_breakpoint_events;  // ganchos (hooks.cpp)
+  want.can_get_bytecodes = pot.can_get_bytecodes;
   if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
   gCanLocals = want.can_access_local_variables;
 
@@ -442,6 +482,9 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.MethodEntry = onMethodEntry;
   cb.MethodExit = onMethodExit;
   cb.ThreadStart = onThreadStart;
+  cb.Breakpoint = onBreakpoint;
+  cb.ClassPrepare = onClassPrepare;
+  cb.ThreadEnd = onThreadEnd;
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);

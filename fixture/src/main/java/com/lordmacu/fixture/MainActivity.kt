@@ -4,6 +4,7 @@ import android.app.Activity
 import android.util.Log
 import android.widget.TextView
 import com.lordmacu.fixture.events.EventScenario
+import com.lordmacu.fixture.flow.ByteProbe
 import com.lordmacu.fixture.flow.Pipeline
 import com.lordmacu.fixture.net.NetScenario
 
@@ -21,6 +22,7 @@ class MainActivity : Activity() {
         val r = Pipeline.run("hola")
         tv.text = r
         Log.i("fixture", "result=$r")
+        Log.i("fixture", "bytes=" + ByteProbe.run())
         maybeRunScenario()
     }
 
