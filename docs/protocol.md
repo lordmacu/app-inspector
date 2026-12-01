@@ -125,8 +125,11 @@ launch <pkg> 0|1 [exc=N] [cfg=<n>] [prefijos...]\n   seguido de exactamente n by
 ```
 
 Un `cfg=` fuera de rango, con menos bytes de los anunciados o con UTF-8 inválido se responde `err bad-cfg` sin tocar
-nada. El daemon escribe **su propia** copia en su carpeta de root (`/data/local/tmp/inspectord/launch-<pkg>.<único>.cfg`,
-creación exclusiva, 644), pasa `cfg=<ruta>` al agente y la borra al terminar el `launch` (junto con el `wrap`). Nunca lee
+nada. El daemon atiende hasta 8 clientes a la vez (el resto recibe `err ocupado`) y cada pedido tiene que llegar entero en
+10 s. **Tras actualizar el Inspector hay que reiniciar el daemon** (`tools/start-daemon.ps1 -Force`): un daemon anterior a
+este formato toma `cfg=<n>` como prefijo y responde `err bad-include`. El daemon escribe **su propia** copia en su carpeta de root (`/data/local/tmp/inspectord/launch-<pkg>.<único>.cfg`,
+creación exclusiva, 644), pasa `cfg=<ruta>` al agente y la borra al terminar el `launch` (junto con el `wrap`; si el daemon muriera a mitad, la
+borra al volver a arrancar). Nunca lee
 ni mueve archivos de las carpetas del Inspector. Entre lanzamientos no queda ningún cfg en disco, así que uno viejo no
 puede aplicarse a un `launch` posterior (por ejemplo, uno hecho sin el Inspector). La app lo arma en cada lanzamiento
 nuevo (no al reconectar) y `InspectorCtl launch --cfg <archivo>` lo lee del archivo local (sin seguir symlinks, solo

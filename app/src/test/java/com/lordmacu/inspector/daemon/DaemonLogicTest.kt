@@ -219,6 +219,62 @@ class DaemonLogicTest {
         assertTrue(runCatching { InspectorCtl.readLocalCfg(link) }.exceptionOrNull()!!.message!!.contains("archivo regular"))
     }
 
+    @Test fun busyDaemonRejectsBeyondMaxClients() {
+        val slots = java.util.concurrent.Semaphore(InspectorDaemon.MAX_CLIENTS)
+        repeat(InspectorDaemon.MAX_CLIENTS) { assertTrue(InspectorDaemon.admit(slots, java.io.ByteArrayOutputStream())) }
+        val out = java.io.ByteArrayOutputStream()
+        assertFalse(InspectorDaemon.admit(slots, out))
+        assertEquals("err ocupado\n", out.toString())
+        slots.release()
+        assertTrue(InspectorDaemon.admit(slots, java.io.ByteArrayOutputStream()))
+    }
+
+    @Test fun respondReadsChunkedBodyAndHonoursDeadline() {
+        val body = "hook ñ\n".repeat(3000).toByteArray()
+        // stream que entrega de a pocos bytes (como un socket)
+        class Trickle(b: ByteArray) : java.io.InputStream() {
+            val src = b.inputStream()
+            override fun read() = src.read()
+            override fun read(b: ByteArray, off: Int, len: Int) = src.read(b, off, minOf(len, 7))
+        }
+        var got: ByteArray? = null
+        val out = java.io.ByteArrayOutputStream()
+        InspectorDaemon.respond(Trickle("launch com.x 0 cfg=${body.size}\n".toByteArray() + body), out, 10_000) { _, b -> got = b; "ok 1" }
+        assertTrue(got!!.contentEquals(body))
+        assertEquals("ok 1\n", out.toString())
+        // plazo vencido: no se atiende ni se responde
+        val late = java.io.ByteArrayOutputStream()
+        var called = false
+        InspectorDaemon.respond("status\n".toByteArray().inputStream(), late, -1) { _, _ -> called = true; "ok" }
+        assertFalse(called)
+        assertEquals(0, late.size())
+    }
+
+    @Test fun cleanupStaleRemovesLeftoverLaunchCfgs() {
+        val dir = java.nio.file.Files.createTempDirectory("insp").toFile()
+        val stale = File(dir, "launch-com.x.123.cfg").also { it.writeText("hook x\n") }
+        val keep = listOf(File(dir, "wrap-com.x.sh"), File(dir, "libinspector.so"), File(dir, "launch-notes.txt"))
+        keep.forEach { it.writeText("x") }
+        InspectorDaemon.cleanupStale(FakeShell(), registry(), dir.path)
+        assertFalse(stale.exists())
+        assertTrue(keep.all { it.exists() })
+    }
+
+    @Test fun allowlistReadWithoutFollowingLinksAndBounded() {
+        val dir = java.nio.file.Files.createTempDirectory("allow")
+        val f = dir.resolve("enabled-apps.txt")
+        java.nio.file.Files.write(f, " com.a \n\ncom.b\n".toByteArray())
+        assertEquals(setOf("com.a", "com.b"), InspectorDaemon.readAllowlist(f))
+        assertEquals(emptySet<String>(), InspectorDaemon.readAllowlist(dir.resolve("no-existe.txt")))
+        assertEquals(emptySet<String>(), InspectorDaemon.readAllowlist(dir)) // carpeta
+        val big = dir.resolve("big.txt")
+        java.nio.file.Files.write(big, ByteArray(InspectorDaemon.MAX_ALLOWLIST_BYTES + 1) { 'a'.code.toByte() })
+        assertEquals(emptySet<String>(), InspectorDaemon.readAllowlist(big))
+        val link = dir.resolve("link.txt")
+        try { java.nio.file.Files.createSymbolicLink(link, f) } catch (e: Exception) { return } // sin permiso de symlinks (Windows)
+        assertEquals(emptySet<String>(), InspectorDaemon.readAllowlist(link))
+    }
+
     @Test fun hookBatchesRespectLineAndFrameCaps() {
         val warn = mutableListOf<String>()
         val many = (1..130).map { "La/B;|m$it|()V|screen|x||" }

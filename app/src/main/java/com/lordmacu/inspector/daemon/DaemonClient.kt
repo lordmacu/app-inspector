@@ -10,7 +10,10 @@ class DaemonClient {
         try {
             s.connect(LocalSocketAddress("inspectord", LocalSocketAddress.Namespace.ABSTRACT))
             s.soTimeout = timeoutMs
-            s.outputStream.write((line + "\n").toByteArray()); body?.let { s.outputStream.write(it) }; s.outputStream.flush()
+            // Un daemon que rechaza antes de leer el cuerpo (err bad-cfg, err ocupado, daemon viejo) cierra su lado: la
+            // escritura puede dar EPIPE, pero su respuesta ya está en el socket y se lee igual.
+            try { s.outputStream.write((line + "\n").toByteArray()); body?.let { s.outputStream.write(it) }; s.outputStream.flush() }
+            catch (_: java.io.IOException) { }
             return s.inputStream.bufferedReader().readLine() ?: "err no-response"
         } finally { s.close() }
     }

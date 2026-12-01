@@ -44,7 +44,7 @@ class InspectorDaemon(
         }
     }
 
-    fun cleanupStale() = cleanupStale(shell, registry)
+    fun cleanupStale() = cleanupStale(shell, registry, scriptDir)
 
     private fun clearWrap(pkg: String) = clearWrap(shell, registry, pkg)
 
@@ -159,23 +159,91 @@ class InspectorDaemon(
 
         /**
          * Un pedido: la línea (≤ 8192 bytes) y, si es `launch … cfg=<n>` con n en 1..[MAX_CFG_BYTES], los n bytes que la
-         * siguen (null si el cliente cortó antes). Un n fuera de rango no se lee: `handle` responde `err bad-cfg`.
+         * siguen (null si el cliente cortó antes). Un n fuera de rango no se lee: `handle` responde `err bad-cfg`. El cuerpo
+         * se lee por bloques (la memoria crece con lo que llega, no con lo anunciado).
          */
         fun readRequest(input: java.io.InputStream): Pair<String, ByteArray?>? {
             val line = readBoundedLine(input, 8192) ?: return null
             val n = cfgLength(line)?.takeIf { it in 1..MAX_CFG_BYTES } ?: return line to null
-            val b = ByteArray(n)
-            return line to try { java.io.DataInputStream(input).readFully(b); b } catch (_: java.io.EOFException) { null }
+            val out = java.io.ByteArrayOutputStream(minOf(n, 8192))
+            val chunk = ByteArray(8192)
+            while (out.size() < n) {
+                val k = input.read(chunk, 0, minOf(chunk.size, n - out.size()))
+                if (k < 0) return line to null
+                out.write(chunk, 0, k)
+            }
+            return line to out.toByteArray()
         }
+
+        /** Clientes atendidos a la vez; el que sobra recibe `err ocupado`. */
+        const val MAX_CLIENTS = 8
+        /** Plazo total para recibir un pedido entero (además del soTimeout de cada lectura). */
+        const val REQUEST_DEADLINE_MS = 10_000L
+
+        /** Toma un cupo; si no hay, responde `err ocupado` y devuelve false (el llamador cierra). */
+        fun admit(slots: java.util.concurrent.Semaphore, out: java.io.OutputStream): Boolean {
+            if (slots.tryAcquire()) return true
+            runCatching { out.write("err ocupado\n".toByteArray()); out.flush() }
+            return false
+        }
+
+        /** Lecturas que fallan (SocketTimeoutException) pasado [deadlineNanos] (System.nanoTime). */
+        class DeadlineInputStream(input: java.io.InputStream, private val deadlineNanos: Long) : java.io.FilterInputStream(input) {
+            private fun check() {
+                if (System.nanoTime() - deadlineNanos > 0) throw java.net.SocketTimeoutException("plazo del pedido vencido")
+            }
+            override fun read(): Int { check(); return super.read() }
+            override fun read(b: ByteArray, off: Int, len: Int): Int { check(); return super.read(b, off, len) }
+        }
+
+        /** Atiende un pedido ya admitido: lo lee con plazo total y escribe la respuesta (nada si vence o se corta). */
+        fun respond(input: java.io.InputStream, output: java.io.OutputStream, deadlineMs: Long, handle: (String, ByteArray?) -> String) {
+            val (line, body) = try {
+                readRequest(DeadlineInputStream(input, System.nanoTime() + deadlineMs * 1_000_000)) ?: return
+            } catch (_: java.io.IOException) { return }
+            output.write((handle(line, body) + "\n").toByteArray()); output.flush()
+        }
+
+        /**
+         * Archivo regular de a lo sumo [max] bytes, sin seguir symlinks (O_NOFOLLOW) ni abrir FIFOs/dispositivos; lectura
+         * acotada aunque crezca mientras se lee. Lanza IllegalArgumentException (mensaje en español) si no cumple.
+         */
+        fun readBoundedRegular(path: java.nio.file.Path, max: Int): ByteArray {
+            val attrs = java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            require(attrs.isRegularFile) { "no es un archivo regular (symlink, FIFO o carpeta): $path" }
+            require(attrs.size() <= max) { "pasa de ${max / 1024} KiB: $path" }
+            val opts = setOf(java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            val bytes = java.nio.file.Files.newByteChannel(path, opts).use { ch ->
+                val buf = java.nio.ByteBuffer.allocate(max + 1)
+                while (buf.hasRemaining() && ch.read(buf) >= 0) { }
+                buf.flip()
+                ByteArray(buf.remaining()).also { buf.get(it) }
+            }
+            require(bytes.size <= max) { "pasa de ${max / 1024} KiB: $path" }
+            return bytes
+        }
+
+        const val MAX_ALLOWLIST_BYTES = 64 * 1024
+
+        /** files/enabled-apps.txt del Inspector (lo lee root): solo archivo regular, ≤ 64 KiB, UTF-8; si no, vacía. */
+        fun readAllowlist(path: java.nio.file.Path): Set<String> = try {
+            (decodeUtf8Strict(readBoundedRegular(path, MAX_ALLOWLIST_BYTES)) ?: "")
+                .lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        } catch (_: Exception) { emptySet() }
         private val INACTIVE = Regex("inactivo: motivo=(\\S+)")
 
         /** La línea de /proc/net/unix termina en el nombre: "@inspector.12" no debe coincidir con "@inspector.123". */
         fun hasAgentSocket(procNetUnix: String, pid: Int): Boolean =
             Regex("@inspector\\.$pid$", RegexOption.MULTILINE).containsMatchIn(procNetUnix)
 
-        /** Limpia los wrap.<pkg> que quedaron de una ejecución anterior. No depende de nada más del daemon. */
-        fun cleanupStale(shell: Shell, registry: WrapRegistry) {
+        /**
+         * Limpia lo que dejó una ejecución anterior que murió a mitad de un `launch`: los wrap.<pkg> y los
+         * `launch-*.cfg` de [scriptDir] (carpeta de root: nadie más puede plantar ahí). No depende de nada más del daemon.
+         */
+        fun cleanupStale(shell: Shell, registry: WrapRegistry, scriptDir: String = SCRIPT_DIR) {
             for (pkg in registry.all()) if (PackageGuard.isValidName(pkg)) clearWrap(shell, registry, pkg)
+            File(scriptDir).listFiles { f -> f.isFile && f.name.startsWith("launch-") && f.name.endsWith(".cfg") }
+                ?.forEach { it.delete() }
         }
 
         /** Solo se olvida el paquete si setprop funcionó: si no, el próximo arranque lo vuelve a intentar. */
@@ -220,26 +288,26 @@ class InspectorDaemon(
             cleanupStale(RealShell, registry)  // antes de todo lo que puede fallar (stat del uid, socket)
             val uid = RealShell.run("stat", "-c", "%u", DATA_DIR).out.trim().toIntOrNull()
                 ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
-            val allow = {
-                File("$DATA_DIR/files/enabled-apps.txt").takeIf { it.exists() }
-                    ?.readLines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
-            }
+            val allow = { readAllowlist(java.nio.file.Paths.get("$DATA_DIR/files/enabled-apps.txt")) }
             val d = InspectorDaemon(RealShell, registry, allow, uid)
             val server = LocalServerSocket("inspectord")
+            val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
             while (true) {
-                val s = server.accept()
+                // Un error de accept (o sin memoria) no mata el daemon: se reintenta.
+                val s = try { server.accept() } catch (_: Throwable) { runCatching { Thread.sleep(100) }; continue }
                 try {
                     val peer = s.peerCredentials.uid
                     if (peer != uid && peer != 0) { s.close(); continue }
-                    s.soTimeout = 5000
-                    thread {
-                        try {
-                            val (line, body) = readRequest(s.inputStream) ?: return@thread
-                            val resp = d.handle(line, peer, body)
-                            s.outputStream.write((resp + "\n").toByteArray()); s.outputStream.flush()
-                        } catch (_: Throwable) {
-                        } finally { runCatching { s.close() } }
-                    }
+                    if (!admit(slots, s.outputStream)) { s.close(); continue }
+                    try {
+                        s.soTimeout = 5000
+                        thread {
+                            try {
+                                respond(s.inputStream, s.outputStream, REQUEST_DEADLINE_MS) { line, body -> d.handle(line, peer, body) }
+                            } catch (_: Throwable) {
+                            } finally { runCatching { s.close() }; slots.release() }
+                        }
+                    } catch (t: Throwable) { slots.release(); throw t }
                 } catch (_: Throwable) { runCatching { s.close() } }
             }
         }

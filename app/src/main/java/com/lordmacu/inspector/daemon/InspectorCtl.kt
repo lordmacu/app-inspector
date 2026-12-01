@@ -215,21 +215,9 @@ object InspectorCtl {
      * Archivo de arranque local de `launch --cfg` (ctl corre como root/shell en el dispositivo): sin seguir symlinks, solo
      * archivo regular (nunca un FIFO), a lo sumo 256 KiB y UTF-8 válido. Viaja dentro del pedido al daemon.
      */
-    internal fun readLocalCfg(path: java.nio.file.Path): String {
-        val attrs = java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-        require(attrs.isRegularFile) { "no es un archivo regular (symlink, FIFO o carpeta): $path" }
-        val max = InspectorDaemon.MAX_CFG_BYTES
-        require(attrs.size() <= max) { "pasa de ${max / 1024} KiB: $path" }
-        val opts = setOf(java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-        val bytes = java.nio.file.Files.newByteChannel(path, opts).use { ch ->
-            val buf = java.nio.ByteBuffer.allocate(max + 1)
-            while (buf.hasRemaining() && ch.read(buf) >= 0) { }
-            buf.flip()
-            ByteArray(buf.remaining()).also { buf.get(it) }
-        }
-        require(bytes.size <= max) { "pasa de ${max / 1024} KiB: $path" }
-        return InspectorDaemon.decodeUtf8Strict(bytes) ?: throw IllegalArgumentException("no es UTF-8 válido: $path")
-    }
+    internal fun readLocalCfg(path: java.nio.file.Path): String =
+        InspectorDaemon.decodeUtf8Strict(InspectorDaemon.readBoundedRegular(path, InspectorDaemon.MAX_CFG_BYTES))
+            ?: throw IllegalArgumentException("no es UTF-8 válido: $path")
 
     /**
      * `--bytes`: `bytes[N] n=K trunc=0|1 "<texto>"` (N = largo original, K = bytes recibidos): ASCII imprimible tal cual;

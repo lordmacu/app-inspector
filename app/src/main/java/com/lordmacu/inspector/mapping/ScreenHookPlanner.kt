@@ -52,7 +52,11 @@ object ScreenHookPlanner {
         "fragment.pause" to "$FSM|pause|()V|screen|fragment.pause|$FSM_FRAG|",
     )
 
-    /** [keepMember]: la clase no está en el mapping (no se renombró): se conservan clase, método y firma; solo se traducen los pasos. */
+    /**
+     * [keepMember]: la clase no está en el mapping (no se renombró): se conservan clase, método y firma; solo se traducen los pasos.
+     * shortcut: la firma no se traduce (los respaldos actuales son `()V`); traducirla con el mapping si se agrega uno con
+     * parámetros de clases renombradas.
+     */
     private fun translate(f: List<String>, d: Deobfuscator, keepMember: Boolean = false): String? {
         val m = if (keepMember) ObfMethod(f[0], f[1], f[2]) else d.obfMethod(f[0], f[1], f[2]) ?: return null
         val params = HookLine.params(f[2]) ?: return null
