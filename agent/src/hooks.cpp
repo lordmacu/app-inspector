@@ -398,6 +398,7 @@ struct Ctx {
   bool own;  // sin excepcion Java ajena pendiente: se pueden leer objetos
   size_t maxStr, maxBytes;
   int64_t bytesTotal = -1;  // largo original del ultimo BYTES escrito (-1: ninguno o ilegible)
+  size_t bytesAt = SIZE_MAX;  // offset en la trama del ultimo BYTES escrito (su tag 13)
 };
 
 bool isByteArray(Ctx& c, jobject o) { return o && gByteArray && c.jni->IsInstanceOf(o, gByteArray); }
@@ -415,6 +416,7 @@ void writeByteSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject arr,
   c.bytesTotal = static_cast<int64_t>(total);
   size_t k = std::min(total, c.maxBytes);
   size_t mark = f.size();
+  c.bytesAt = mark;
   w.u8(13); w.u8(k < total ? 1 : 0); w.u32(static_cast<uint32_t>(total)); w.u32(static_cast<uint32_t>(k));
   if (k) {
     size_t at = f.size();
@@ -423,6 +425,7 @@ void writeByteSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject arr,
     if (c.jni->ExceptionCheck()) {
       c.jni->ExceptionClear();
       f.resize(mark);
+      c.bytesAt = SIZE_MAX;
       w.valueUnreadable();
     }
   }
@@ -570,6 +573,7 @@ void writeBufSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject buf, 
   jlong start = std::max<jlong>(0, std::min<jlong>(from, cap));
   n = std::min(n, cap - start);
   c.bytesTotal = n;
+  c.bytesAt = f.size();
   w.valueBytes(addr + start, static_cast<size_t>(n), c.maxBytes);
 }
 
@@ -705,6 +709,23 @@ void saveStep(Ctx& c, const Step& s, SavedStep& out) {
 
 bool isIdStep(StepOp op) { return op == StepOp::ThisId || op == StepOp::IdField; }
 
+constexpr size_t kShrinkMargin = 256;   // holgura bajo el lugar libre del ring al recortar
+constexpr size_t kShrinkFloor = 4096;   // no se recorta un BYTES por debajo de esto (se descarta, contado)
+std::atomic<uint64_t> gNetShrunk{0}, gNetDropped{0};
+std::atomic<uint64_t> gNetLogNs{0};
+
+// Diagnostico (a lo sumo uno por segundo): cuanto ocupa el ring de este hilo, hace cuanto no da vuelta el emisor y
+// cuanto tiene pendiente de enviar al cliente. Separa "emisor sin CPU" de "emisor esperando al socket".
+void logNetPressure(const char* name, size_t frame, bool ok) {
+  uint64_t now = nowNanos(), last = gNetLogNs.load(std::memory_order_relaxed);
+  if (now - last < 1000000000ull || !gNetLogNs.compare_exchange_strong(last, now)) return;
+  size_t freeB = hookRingFree();
+  HLOG("red: %s %s trama=%zu ring usado=%zu/%zu emisor sin vuelta=%llu ms pendiente=%zu (recortados=%llu descartados=%llu)",
+       name, ok ? "recortado" : "descartado", frame, kHookRingBytes - std::min(freeB, kHookRingBytes), kHookRingBytes,
+       static_cast<unsigned long long>(emitterLagNs() / 1000000), emitterPendBytes(),
+       static_cast<unsigned long long>(gNetShrunk.load()), static_cast<unsigned long long>(gNetDropped.load()));
+}
+
 void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const ReturnSite* site, const Saved* saved) {
   int nv = 0;
   for (uint8_t i = 0; i < ex.n; i++) if (!isIdStep(ex.steps[i].op)) nv++;
@@ -725,8 +746,20 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
     else writeReturnStep(c, w, f, i, s, *site, saved);
   }
   w.end();
+  bool net = (gTable[c.a->hook].flags & kHookConn) != 0;
   // Red: una lectura/escritura sin bytes (EOF, handshake del SSLEngine, 0 consumidos) no es trafico: no se emite.
-  if (!((gTable[c.a->hook].flags & kHookConn) && c.bytesTotal == 0)) emit(f.data(), f.size(), Channel::Hooks);
+  if (net && c.bytesTotal == 0) { releaseHookFrameIfBig(); return; }
+  bool shrunk = false;
+  if (net && c.bytesAt != SIZE_MAX) {
+    // Degradar en vez de descartar: si la trama no entra en el lugar libre del ring de este hilo (solo crece hasta que
+    // este hilo empuje), se recorta su BYTES final (truncated=1, totalLen original) en vez de perder el evento entero.
+    size_t freeB = hookRingFree();
+    if (f.size() > freeB) shrunk = shrinkLastBytes(f, c.bytesAt, freeB > kShrinkMargin ? freeB - kShrinkMargin : 0, kShrinkFloor);
+  }
+  bool ok = emit(f.data(), f.size(), Channel::Hooks);
+  if (shrunk) gNetShrunk.fetch_add(1, std::memory_order_relaxed);
+  if (!ok && net) gNetDropped.fetch_add(1, std::memory_order_relaxed);
+  if ((shrunk || !ok) && net) logNetPressure(gTable[c.a->hook].name, f.size(), ok);
   releaseHookFrameIfBig();
 }
 
@@ -738,9 +771,52 @@ struct ConnInfo {
   bool done() const { return !host.empty() && port > 0; }
 };
 
-// Campo de instancia por nombre (en la clase de o o sus superclases); sig = su descriptor.
+// Cache de fieldByName por (clase exacta, nombre): entradas inmutables una vez publicadas (global ref de la clase),
+// tambien las negativas (f = nullptr). Llena, se busca sin cachear.
+struct FieldCacheEntry {
+  jclass k;
+  const char* name;  // literal: se compara por puntero
+  jfieldID f;
+  char sig[64];
+};
+constexpr int kFieldCacheMax = 512;
+FieldCacheEntry gFieldCache[kFieldCacheMax];
+std::atomic<int> gFieldCacheN{0};
+std::mutex gFieldCacheMu;
+
+jfieldID fieldByNameUncached(Ctx& c, jclass k, const char* name, std::string& sig);
+
 jfieldID fieldByName(Ctx& c, jobject o, const char* name, std::string& sig) {
   jclass k = c.jni->GetObjectClass(o);
+  if (!k) return nullptr;
+  int n = std::min(gFieldCacheN.load(std::memory_order_acquire), kFieldCacheMax);
+  for (int i = 0; i < n; i++) {
+    const FieldCacheEntry& e = gFieldCache[i];
+    if (e.name == name && c.jni->IsSameObject(e.k, k)) {
+      sig = e.sig;
+      return e.f;
+    }
+  }
+  jfieldID f = fieldByNameUncached(c, k, name, sig);
+  if (sig.size() < sizeof(FieldCacheEntry::sig)) {
+    std::lock_guard<std::mutex> g(gFieldCacheMu);
+    int i = gFieldCacheN.load(std::memory_order_relaxed);
+    jobject gk = i < kFieldCacheMax ? c.jni->NewGlobalRef(k) : nullptr;
+    if (gk) {
+      FieldCacheEntry& e = gFieldCache[i];
+      e.k = static_cast<jclass>(gk);
+      e.name = name;
+      e.f = f;
+      std::memcpy(e.sig, sig.c_str(), sig.size() + 1);
+      gFieldCacheN.store(i + 1, std::memory_order_release);
+    }
+  }
+  return f;
+}
+
+// Campo de instancia por nombre (en la clase k o sus superclases); sig = su descriptor ("" si no esta).
+jfieldID fieldByNameUncached(Ctx& c, jclass k, const char* name, std::string& sig) {
+  sig.clear();
   for (int depth = 0; k && depth < 12; depth++) {
     jint n = 0;
     jfieldID* fs = nullptr;
@@ -831,8 +907,8 @@ void resolveConn(Ctx& c, jobject o, ConnInfo& ci, int depth) {
   if (!lf.ok) return;
   std::string s, sig;
   jint p = 0;
-  if (strField(c, o, "peerHostname", s) || fieldByName(c, o, "peerHostname", sig)) {
-    setHost(ci, s);
+  if (fieldByName(c, o, "peerHostname", sig) && sig == "Ljava/lang/String;") {  // socket o engine de Conscrypt
+    if (strField(c, o, "peerHostname", s)) setHost(ci, s);
     if (intField(c, o, "peerPort", p)) setPort(ci, p);
     if (!ci.done()) {
       jobject pip = objField(c, o, "peerInfoProvider");
@@ -866,14 +942,17 @@ void resolveConn(Ctx& c, jobject o, ConnInfo& ci, int depth) {
   resolveConn(c, objField(c, o, "impl"), ci, depth + 1);
 }
 
-// Emite net.conn si objId aun no se anuncio y se pudo leer el host de alguno de los candidatos.
-void maybeConn(Ctx& c, const HookSpec& h, uint8_t phase, uint64_t objId, jobject a, jobject b) {
+// Emite net.conn si objId aun no se anuncio. Con host, en cuanto se lee; sin host, solo si `final` (ya no hay otra
+// oportunidad: p. ej. el remitente de un recv UDP se conoce al volver): entonces sale una vez con host "" y port -1
+// (cache negativa: un SSLEngine sin host o un SocketImpl desconocido no se re-resuelven en cada evento). El objId entra
+// en gSeen solo si el HOOK se encolo (si se descarto, se reintenta en el proximo evento).
+void maybeConn(Ctx& c, const HookSpec& h, uint8_t phase, uint64_t objId, jobject a, jobject b, bool final) {
   if (gConnHook < 0 || !(h.flags & kHookConn) || !objId || !c.own || gSeen.contains(objId)) return;
   ConnInfo ci;
   resolveConn(c, a, ci, 0);
   resolveConn(c, b, ci, 0);
   if (c.jni->ExceptionCheck()) c.jni->ExceptionClear();
-  if (ci.host.empty() || !gSeen.insert(objId)) return;
+  if (ci.host.empty() && !final) return;
   std::vector<uint8_t>& f = hookFrame();
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(gConnHook));
@@ -882,20 +961,35 @@ void maybeConn(Ctx& c, const HookSpec& h, uint8_t phase, uint64_t objId, jobject
   w.valueInt(ci.port);
   w.valueBool((h.flags & kHookTls) != 0);
   w.end();
-  emit(f.data(), f.size(), Channel::Hooks);
+  if (emit(f.data(), f.size(), Channel::Hooks)) gSeen.insert(objId);
 }
 
 // Un gancho kHookInner (SSLEngine, TCP) llamado debajo de un kHookOuter (stream de ConscryptEngineSocket): esos bytes
 // ya salieron en claro como tls.*; no se duplican (ni su cifrado).
+// Ultimo kHookOuter que entro en este hilo (profundidad de su frame y su metodo). Trivial: sin destructor.
+struct OuterMark {
+  jint depth;
+  jmethodID m;
+};
+thread_local OuterMark tOuter;
+
+void markOuter(Ctx& c) {
+  jint d = 0;
+  if (c.ti->GetFrameCount(c.th, &d) == JVMTI_ERROR_NONE) tOuter = OuterMark{d, c.a->m};
+}
+
+// Se valida con UN GetFrameLocation: el frame a esa profundidad sigue siendo ese metodo (si el outer ya salio, normal o
+// por excepcion, ahi hay otra cosa). Casos borde (ver la nota): solo se recuerda el outer mas reciente (TLS dentro de
+// TLS: al volver del interno, el externo deja de callar a los de abajo: se emite de mas, nunca de menos); y TODO lo
+// que corra debajo de un tls.* en el mismo hilo (p. ej. I/O de un TrustManager/OCSP durante el handshake) se calla.
 bool underOuter(Ctx& c) {
-  jvmtiFrameInfo fr[12];
-  jint n = 0;
-  if (c.ti->GetStackTrace(c.th, 1, 12, fr, &n) != JVMTI_ERROR_NONE) return false;
-  for (jint i = 0; i < n; i++) {
-    const Armed* a = findArmed(fr[i].method);
-    if (a && (gTable[a->hook].flags & kHookOuter)) return true;
-  }
-  return false;
+  if (!tOuter.m) return false;
+  jint cur = 0;
+  if (c.ti->GetFrameCount(c.th, &cur) != JVMTI_ERROR_NONE || cur <= tOuter.depth) return false;
+  jmethodID m = nullptr;
+  jlocation loc = 0;
+  if (c.ti->GetFrameLocation(c.th, cur - tOuter.depth, &m, &loc) != JVMTI_ERROR_NONE) return false;
+  return m == tOuter.m;
 }
 
 // Objeto que identifica la conexion: this.<ID_FIELD> (o this si falta o es null).
@@ -921,6 +1015,7 @@ void onEntry(Ctx& c, const HookSpec& h) {
     countDropped(Channel::Hooks);
     return;
   }
+  if (h.flags & kHookOuter) markOuter(c);
   bool skip = (h.flags & kHookInner) && underOuter(c);
   uint64_t objId = 0;
   if (c.a->wantId && !skip) {
@@ -930,7 +1025,9 @@ void onEntry(Ctx& c, const HookSpec& h) {
       objId = identity(c, id);
       SavedStep peer{};
       if (h.peerArg >= 0) readParam(c, h.peerArg, peer);
-      maybeConn(c, h, 0, objId, id, peer.ref);
+      // Sin host en la entrada, el retorno puede tenerlo todavia (paquete recibido o SocketAddress devuelto).
+      bool laterChance = h.onReturn.has(StepOp::Packet) || (h.onReturn.n > 0 && isRef(c.a->ret.c_str()));
+      maybeConn(c, h, 0, objId, id, peer.ref, !laterChance);
     }
   }
   if (tracked) {
@@ -966,7 +1063,7 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
     jobject pkt = nullptr;
     for (uint8_t i = 0; i < h.onReturn.n; i++)
       if (h.onReturn.steps[i].op == StepOp::Packet && saved.st[i].ok) pkt = saved.st[i].ref;
-    if (lf.ok) maybeConn(c, h, 1, objId, pkt, ret);
+    if (lf.ok) maybeConn(c, h, 1, objId, pkt, ret, true);
   }
   if (h.onReturn.n > 0) emitHook(c, 1, h.onReturn, objId, &site, usable ? &saved : nullptr);
 }

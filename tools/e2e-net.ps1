@@ -178,9 +178,12 @@ $res['HTTP/2: tls.write con el cuerpo {"n":42}'] = Has $tlsW '{\"n\":42}'
 $res['HttpURLConnection: tls.read con legacy-ok'] = Has $tlsR 'legacy-ok'
 $res['/big: tls.read con el cuerpo 0123456789abcdef'] = Has $tlsR '0123456789abcdef0123456789abcdef'
 
-$trunc = @($tlsW | Where-Object { $_.Contains('POST /bigup HTTP/1.1') -and $_ -match 'bytes\[(\d+)\] n=65536 trunc=1 ' })
-$res['Truncado: tls.write de 1 MiB (POST /bigup) -> n=65536 trunc=1, largo original > 1 MiB'] =
-    ($trunc.Count -ge 1 -and [int]([regex]::Match($trunc[0], 'bytes\[(\d+)\]').Groups[1].Value) -gt 1048576)
+# n = 65536 (tope) o menos si el agente lo recorto para que entrara en el ring ("degradar en vez de descartar"); siempre
+# con trunc=1, el largo original (> 1 MiB) y la linea de peticion.
+$trunc = @($tlsW | Where-Object { $_.Contains('POST /bigup HTTP/1.1') -and $_ -match 'bytes\[(\d+)\] n=(\d+) trunc=1 ' -and
+    [int]$Matches[2] -le 65536 -and [long]$Matches[1] -gt 1048576 })
+if ($trunc.Count -ge 1) { Write-Host ("bigup: " + [regex]::Match($trunc[0], 'bytes\[\d+\] n=\d+ trunc=1').Value) }
+$res['Truncado: tls.write de 1 MiB (POST /bigup) -> n<=65536 trunc=1, largo original > 1 MiB'] = ($trunc.Count -ge 1)
 $res['Ningun BYTES de mas de 65536'] = -not ($dump -match 'n=(6553[7-9]|655[4-9]\d|65[6-9]\d\d|6[6-9]\d{3}|[7-9]\d{4}|\d{6,}) trunc=')
 
 $conns = @($hl | Where-Object { $_ -match '^HOOK [-<>]+ net\.conn ' })

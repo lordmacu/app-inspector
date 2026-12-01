@@ -7,6 +7,7 @@
 #include "doctest.h"
 #include "hooktable.h"
 #include "sig.h"
+#include "wire.h"
 
 using namespace insp;
 
@@ -280,6 +281,34 @@ TEST_CASE("validateHook: pasos de red") {
   CHECK_FALSE(bad({nullptr, nullptr, nullptr, "net", "net.conn", {}, {}, kHookVirtual}));
   CHECK(bad({nullptr, nullptr, nullptr, "net", "", {}, {}, kHookVirtual}));
   CHECK(bad({nullptr, nullptr, nullptr, "net", "net.conn", {THIS_ID()}, {}, kHookVirtual}));
+}
+
+TEST_CASE("shrinkLastBytes: recorta el BYTES final en vez de descartar la trama") {
+  // Trama HOOK con un BYTES de 1000 bytes (totalLen 5000, sin truncar) al final.
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  w.begin(MSG_HOOK); w.u64(1); w.u32(2); w.u16(3); w.u8(0); w.u64(4); w.u8(1);
+  size_t at = f.size();
+  std::vector<uint8_t> data(1000, 0x41);
+  w.u8(13); w.u8(0); w.u32(5000); w.u32(1000);
+  f.insert(f.end(), data.begin(), data.end());
+  w.end();
+  const size_t full = f.size();
+  std::vector<uint8_t> g = f;
+  CHECK_FALSE(shrinkLastBytes(g, at, full, 16));      // ya cabe
+  CHECK_FALSE(shrinkLastBytes(g, at, at + 10 + 8, 16));  // ni con el piso
+  CHECK(g == f);
+  REQUIRE(shrinkLastBytes(g, at, full - 400, 16));
+  CHECK(g.size() == full - 400);
+  CHECK(g[at] == 13);
+  CHECK(g[at + 1] == 1);                                                   // truncated
+  CHECK((g[at + 2] | g[at + 3] << 8 | g[at + 4] << 16 | g[at + 5] << 24) == 5000);  // totalLen original
+  CHECK((g[at + 6] | g[at + 7] << 8 | g[at + 8] << 16 | g[at + 9] << 24) == 600);   // n
+  CHECK(static_cast<size_t>(g[0] | g[1] << 8 | g[2] << 16 | g[3] << 24) + 4 == g.size());  // largo de la trama
+  std::vector<uint8_t> h = f;
+  CHECK_FALSE(shrinkLastBytes(h, at - 1, full - 400, 16));  // no es un BYTES
+  h.push_back(0);
+  CHECK_FALSE(shrinkLastBytes(h, at, full - 400, 16));      // el BYTES no es el ultimo valor / largo roto
 }
 
 TEST_CASE("formatIPv4 / formatIPv6 como InetAddress.getHostAddress") {

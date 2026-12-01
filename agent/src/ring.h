@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <sys/mman.h>
 #include <vector>
 
 namespace insp {
@@ -47,6 +48,20 @@ class Ring {
     return (size_t)(head_.load(std::memory_order_relaxed) - tail_.load(std::memory_order_relaxed));
   }
   size_t capacity() const { return cap_; }
+  // Lugar libre para el productor (solo puede crecer mientras el productor no empuja: el consumidor libera).
+  size_t freeBytes() const { size_t u = used(); return u < cap_ ? cap_ - u : 0; }
+
+  // Solo sin productor ni consumidor activos (slot retirado y ya drenado): vacia el ring y devuelve al sistema sus
+  // paginas (MADV_DONTNEED sobre el tramo alineado a pagina). Los descartes acumulados se conservan.
+  void releaseMemory() noexcept {
+    head_.store(0, std::memory_order_relaxed);
+    tail_.store(0, std::memory_order_relaxed);
+    if (!buf_ || cap_ == 0) return;
+    const uintptr_t page = 4096;
+    uintptr_t b = (reinterpret_cast<uintptr_t>(buf_) + page - 1) & ~(page - 1);
+    uintptr_t e = (reinterpret_cast<uintptr_t>(buf_) + cap_) & ~(page - 1);
+    if (e > b) madvise(reinterpret_cast<void*>(b), e - b, MADV_DONTNEED);
+  }
 
  private:
   uint8_t* buf_;

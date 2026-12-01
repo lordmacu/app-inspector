@@ -256,6 +256,26 @@ bool validateHook(const HookSpec& h, std::string& why) {
 
 namespace insp {
 
+namespace {
+uint32_t le32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
+void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = static_cast<uint8_t>(v >> (8 * i)); }
+}  // namespace
+
+bool shrinkLastBytes(std::vector<uint8_t>& f, size_t bytesAt, size_t maxFrame, size_t floor) {
+  if (f.size() < 5 || bytesAt < 5 || bytesAt + 10 > f.size() || f[bytesAt] != 13) return false;
+  if (static_cast<size_t>(le32(&f[0])) + 4 != f.size()) return false;
+  size_t n = le32(&f[bytesAt + 6]);
+  if (bytesAt + 10 + n != f.size() || f.size() <= maxFrame) return false;
+  size_t excess = f.size() - maxFrame;
+  if (excess >= n || n - excess < floor) return false;
+  size_t keep = n - excess;
+  f[bytesAt + 1] = 1;
+  put32(&f[bytesAt + 6], static_cast<uint32_t>(keep));
+  f.resize(bytesAt + 10 + keep);
+  put32(&f[0], static_cast<uint32_t>(f.size() - 4));
+  return true;
+}
+
 std::string formatIPv4(int32_t addr) {
   auto u = static_cast<uint32_t>(addr);
   return std::to_string((u >> 24) & 0xff) + "." + std::to_string((u >> 16) & 0xff) + "." +

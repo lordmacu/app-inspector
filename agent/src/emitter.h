@@ -33,7 +33,7 @@ struct DropCounts {
 // Rings por hilo, uno por canal (malloc, sin cero-inicializar: el de ganchos no ocupa memoria real hasta que el hilo
 // emite un gancho). Una trama mas grande que su ring no cabe y se descarta (contada).
 constexpr size_t kRingBytes = 128 * 1024;
-constexpr size_t kHookRingBytes = 512 * 1024;
+constexpr size_t kHookRingBytes = 256 * 1024;
 // Backlog sin cliente: tramas completas hasta la cota de su canal; las que no caben se cuentan como descartadas.
 constexpr size_t kBacklogBytes = 32u << 20;      // traza
 constexpr size_t kHookBacklogBytes = 8u << 20;   // ganchos
@@ -97,6 +97,13 @@ bool threadExiting() noexcept;
 // Construye (si falta) el thread_local del ring de este hilo sin reclamar ring. Ver el invariante en agent.cpp
 // (frameBuf): se llama justo despues de construir cualquier thread_local con destructor que usen los callbacks.
 void touchThreadRing() noexcept;
+
+// Lugar libre en el ring de ganchos de este hilo (kHookRingBytes si aun no tiene ring; 0 si el hilo esta terminando).
+// Solo crece hasta el proximo emit de este hilo: un productor puede ajustar su trama antes de empujarla.
+size_t hookRingFree() noexcept;
+// Diagnostico de descartes: tiempo desde la ultima vuelta del emisor y bytes pendientes de enviar al cliente.
+uint64_t emitterLagNs() noexcept;
+size_t emitterPendBytes() noexcept;
 
 // Cuerpo del hilo emisor: drena los rings cada 20 ms; sin cliente acumula un backlog acotado por canal (budget);
 // con cliente manda HELLO, el backlog y luego en vivo. Inserta METHOD_DEF antes del primer uso de cada key por

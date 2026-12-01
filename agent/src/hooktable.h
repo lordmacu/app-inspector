@@ -117,6 +117,12 @@ struct HookSpec {
 // Nombre del gancho virtual de conexiones (categoria "net").
 constexpr const char* kNetConnName = "net.conn";
 
+// "Degradar en vez de descartar": f es una trama HOOK completa (u32 largo | tipo | ...) cuyo ULTIMO valor es un BYTES
+// (tag 13) que empieza en bytesAt. Si la trama no cabe en maxFrame, recorta los datos de ese BYTES para que quepa,
+// marca truncated=1, conserva totalLen y corrige n y el largo de la trama. No baja de `floor` bytes de datos. true si
+// recorto; false si no hacia falta, no alcanza o la trama no tiene esa forma.
+bool shrinkLastBytes(std::vector<uint8_t>& f, size_t bytesAt, size_t maxFrame, size_t floor);
+
 // Direccion IP como texto, igual que InetAddress.getHostAddress: IPv4 desde el int de InetAddressHolder.address
 // (big endian: 0x7f000001 -> "127.0.0.1"); IPv6 desde los 16 bytes (forma completa "0:0:0:0:0:0:0:1").
 std::string formatIPv4(int32_t addr);

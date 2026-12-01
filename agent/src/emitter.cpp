@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -21,7 +22,7 @@ namespace {
 
 constexpr int kMaxRings = 4096;
 constexpr uint32_t kClaimRetryEvents = 1024;  // tras un malloc fallido, el hilo descarta (contando) N eventos antes de reintentar
-constexpr unsigned kShrinkEvery = 250;        // ~5 s de iteraciones: devolver la memoria de los buferes del emisor
+constexpr uint64_t kShrinkEveryNs = 5000000000ull;  // cada 5 s: devolver la memoria de los buferes del emisor
 enum : int { kFree = 0, kOwned = 1, kRetiring = 2 };
 
 // Un par de rings (traza, ganchos) por hilo; al morir el hilo se marca kRetiring y el emisor lo devuelve a kFree tras
@@ -246,6 +247,28 @@ bool threadExiting() noexcept { return tDead; }
 
 void touchThreadRing() noexcept { (void)tRing.s; }
 
+static std::atomic<uint64_t> gEmitterLoopNs{0};  // CLOCK_MONOTONIC de la ultima vuelta del emisor
+static std::atomic<size_t> gEmitterPend{0};      // bytes pendientes de enviar al cliente
+
+static uint64_t monoNs() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
+}
+
+size_t hookRingFree() noexcept {
+  if (tDead) return 0;
+  RingSlot* s = tRing.s;
+  return s ? s->hooks.freeBytes() : kHookRingBytes;
+}
+
+uint64_t emitterLagNs() noexcept {
+  uint64_t last = gEmitterLoopNs.load(std::memory_order_relaxed), now = monoNs();
+  return last && now > last ? now - last : 0;
+}
+
+size_t emitterPendBytes() noexcept { return gEmitterPend.load(std::memory_order_relaxed); }
+
 void countDropped(Channel ch) noexcept { gNoRingDropped[static_cast<int>(ch)].fetch_add(1, std::memory_order_relaxed); }
 
 bool emit(const uint8_t* frame, size_t n, Channel ch) noexcept {
@@ -288,7 +311,8 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
   size_t hookDefsSent = 0;  // bytes del registro de HOOK_DEF ya enviados a este cliente
   int fd = -1;  // dup propio del cliente: se usa sin tener gClientMu tomado
   bool needHello = false;
-  for (unsigned iter = 1;; iter++) {
+  uint64_t lastShrink = monoNs();
+  for (;;) {
     {
       std::unique_lock<std::mutex> lk(gWakeMu);
       auto wait = std::chrono::milliseconds(pend.empty() ? 20 : 2);  // con envio pendiente, reintentar pronto
@@ -309,7 +333,13 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         s->hooks.drainTo(chunk);
         dropped.trace += s->trace.dropped();
         dropped.hooks += s->hooks.dropped();
-        if (st == kRetiring) s->state.store(kFree, std::memory_order_release);
+        if (st == kRetiring) {
+          // Sin productor (el hilo murio) y ya drenado: se devuelven sus paginas antes de reciclarlo, para que el RSS no
+          // quede en el pico de hilos que alguna vez emitieron.
+          s->trace.releaseMemory();
+          s->hooks.releaseMemory();
+          s->state.store(kFree, std::memory_order_release);
+        }
       }
 
       {
@@ -368,7 +398,11 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         if (helloNow) backlog.release();
       }
 
-      if (iter % kShrinkEvery == 0) {
+      uint64_t now = monoNs();
+      gEmitterLoopNs.store(now, std::memory_order_relaxed);
+      gEmitterPend.store(pend.size() - pendOff, std::memory_order_relaxed);
+      if (now - lastShrink >= kShrinkEveryNs) {
+        lastShrink = now;
         chunk.clear(); chunk.shrink_to_fit();
         out.clear(); out.shrink_to_fit();
         if (pend.empty()) pend.shrink_to_fit();
