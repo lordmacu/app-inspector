@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <mutex>
 #include <new>
@@ -70,6 +72,14 @@ std::mutex gHookDefMu;
 std::vector<uint8_t> gHookDefs;
 
 std::mutex gClientMu;
+
+// Despertador del emisor: el ciclo normal drena cada 20 ms; un hilo que emite ganchos grandes (red: 8-64 KiB por
+// evento) llena su ring de 128 KiB antes. Cuando un ring de ganchos pasa de 1/4 lleno, el productor despierta al
+// emisor (notify sin tomar el mutex: un futex wake, no bloquea). Si el aviso se pierde, el emisor despierta igual a los
+// 20 ms.
+std::mutex gWakeMu;
+std::condition_variable gWakeCv;
+std::atomic<bool> gWake{false};
 int gClientFd = -1;
 uint64_t gClientGen = 0;  // cambia en cada attach/detach: el emisor detecta cliente nuevo aunque se repita el fd
 
@@ -218,7 +228,11 @@ bool emit(const uint8_t* frame, size_t n, Channel ch) noexcept {
     tr.s = claimRing();
     if (!tr.s) { tr.retryIn = kClaimRetryEvents; countDropped(ch); return false; }
   }
-  return (ch == Channel::Hooks ? tr.s->hooks : tr.s->trace).push(frame, n);
+  if (ch != Channel::Hooks) return tr.s->trace.push(frame, n);
+  bool ok = tr.s->hooks.push(frame, n);
+  if (tr.s->hooks.used() > tr.s->hooks.capacity() / 4 && !gWake.exchange(true, std::memory_order_acq_rel))
+    gWakeCv.notify_one();
+  return ok;
 }
 
 void emitterAttach(int fd) {
@@ -243,7 +257,11 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
   int fd = -1;  // dup propio del cliente: se usa sin tener gClientMu tomado
   bool needHello = false;
   for (unsigned iter = 1;; iter++) {
-    usleep(20 * 1000);
+    {
+      std::unique_lock<std::mutex> lk(gWakeMu);
+      gWakeCv.wait_for(lk, std::chrono::milliseconds(20), [] { return gWake.load(std::memory_order_acquire); });
+    }
+    gWake.store(false, std::memory_order_release);
     try {
       chunk.clear();
       DropCounts dropped;

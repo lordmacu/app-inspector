@@ -42,6 +42,11 @@ class Ring {
   }
 
   uint64_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
+  // Bytes encolados sin drenar (aproximado: productor y consumidor corren a la vez).
+  size_t used() const {
+    return (size_t)(head_.load(std::memory_order_relaxed) - tail_.load(std::memory_order_relaxed));
+  }
+  size_t capacity() const { return cap_; }
 
  private:
   uint8_t* buf_;

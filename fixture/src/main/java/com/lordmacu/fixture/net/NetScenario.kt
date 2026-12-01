@@ -35,6 +35,7 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
         val hello: String, val echo: String, val ws: String,
         val legacy: String, val nio: String, val udp: String,
         val wsExt: String = "", val bigSize: Int = 0, val bigSha: String = "",
+        val bigMs: Long = 0, val bigUp: String = "",
     )
 
     fun run(): Result {
@@ -60,6 +61,8 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
                 "/legacy" -> MockResponse().setBody("legacy-ok")
                 "/nio" -> MockResponse().setBody("nio-ok")
                 "/big" -> MockResponse().setBody(Buffer().writeUtf8(BIG_UNIT.repeat(BIG_SIZE / BIG_UNIT.length)))
+                "/bigup" -> MockResponse().setBody("bigup=${request.bodySize}")
+                    .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_END)
                 "/ws" -> MockResponse().setHeader("Sec-WebSocket-Extensions", "permessage-deflate").withWebSocketUpgrade(object : WebSocketListener() {
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         webSocket.send("pong-ws")
@@ -109,9 +112,12 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
             ws.close(1000, null)
             val wsRes = synchronized(wsGot) { if (wsOk && wsGot.size == 2 && wsGot.all { it == "pong-ws" }) "pong-ws" else "" }
 
+            val bigT0 = System.nanoTime()
             val big = h1.newCall(Request.Builder().url("$base/big").build()).execute().use { it.body!!.bytes() }
+            val bigMs = (System.nanoTime() - bigT0) / 1_000_000
             val bigSha = java.security.MessageDigest.getInstance("SHA-256").digest(big)
                 .joinToString("") { "%02x".format(it) }
+            val bigUp = bigUpload(clientCerts.sslSocketFactory(), port, big)
 
             val conn = URL("$base/legacy").openConnection() as HttpsURLConnection
             conn.sslSocketFactory = clientCerts.sslSocketFactory()
@@ -129,7 +135,7 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
                 c.connectionPool.evictAll()
                 c.dispatcher.executorService.shutdown()
             }
-            return Result(hello, echo, wsRes, legacy, nio, udp, wsExt[0] ?: "", big.size, bigSha)
+            return Result(hello, echo, wsRes, legacy, nio, udp, wsExt[0] ?: "", big.size, bigSha, bigMs, bigUp)
         } finally {
             try { server.shutdown() } catch (_: java.io.IOException) { /* conexiones h2 ociosas */ }
         }
@@ -138,6 +144,24 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
     companion object {
         const val BIG_UNIT = "0123456789abcdef"
         const val BIG_SIZE = 1024 * 1024
+    }
+
+    /**
+     * POST /bigup de 1 MiB por un socket TLS crudo en UN SOLO write() (OkHttp/Okio escriben de a 8 KiB): el agente
+     * tiene que recortar ese evento a su tope (64 KiB) con marca de truncado. Devuelve la linea de estado + el cuerpo.
+     */
+    private fun bigUpload(factory: javax.net.ssl.SSLSocketFactory, port: Int, body: ByteArray): String {
+        (factory.createSocket("127.0.0.1", port) as javax.net.ssl.SSLSocket).use { s ->
+            s.soTimeout = 15000
+            val head = "POST /bigup HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Length: ${body.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            s.outputStream.write(head.toByteArray() + body)
+            s.outputStream.flush()
+            val resp = s.inputStream.readBytes().toString(Charsets.UTF_8)
+            val status = resp.substringBefore("\r\n")
+            val payload = resp.substringAfter("\r\n\r\n", "")
+            return "$status $payload"
+        }
     }
 
     private fun udpRoundTrip(): String {

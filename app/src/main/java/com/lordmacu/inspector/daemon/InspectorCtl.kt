@@ -5,12 +5,13 @@ import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.Presets
 import com.lordmacu.inspector.wire.TextFormat
+import com.lordmacu.inspector.wire.WireValue
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace]"
+        "uso: launch <pkg> [--trace] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--bytes]"
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -46,9 +47,11 @@ object InspectorCtl {
         val include = mutableListOf<String>()
         var limits: Int? = null
         var trace = true
+        var full = false
         var i = 3
         while (i < args.size) {
             if (args[i] == "--no-trace") { trace = false; i++; continue } // sin START: solo ganchos (siempre activos)
+            if (args[i] == "--bytes") { full = true; i++; continue } // BYTES completos (e2e de red)
             val v = args.getOrNull(i + 1) ?: usage()
             when (args[i]) {
                 "--include" -> include += v
@@ -74,16 +77,41 @@ object InspectorCtl {
                     hooks[m.hookId] = m
                     println("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
                 }
+                if (m is AgentMessage.Dropped && full) println("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
                 if (m is AgentMessage.Hook) {
                     val name = hooks[m.hookId]?.name ?: "#${m.hookId}"
                     val phase = if (m.phase == 0) "->" else "<-"
                     println("HOOK $phase $name [${threads[m.tid] ?: m.tid.toString()}] obj=${java.lang.Long.toHexString(m.objId)} " +
-                        m.values.joinToString(", ") { TextFormat.value(it) })
+                        m.values.joinToString(", ") { if (full && it is WireValue.Bytes) fullBytes(it) else TextFormat.value(it) })
                 }
                 TextFormat.line(m, defs)?.let(::println)
             }
         } catch (_: java.io.IOException) { // cierre por tiempo agotado
         }
         client.close()
+    }
+
+    /**
+     * `bytes[N] n=K trunc=0|1 "<texto>"` (N = largo original, K = bytes recibidos): ASCII imprimible tal cual; barra,
+     * comillas, CR, LF y TAB escapados; el resto como `\xHH`. Para que un e2e busque texto dentro del payload.
+     */
+    private const val HEX = "0123456789abcdef"
+
+    private fun fullBytes(v: WireValue.Bytes): String {
+        val sb = StringBuilder("bytes[").append(v.totalLen).append("] n=").append(v.data.size)
+            .append(" trunc=").append(if (v.truncated) 1 else 0).append(" \"")
+        for (b in v.data) {
+            val c = b.toInt() and 0xFF
+            when (c) {
+                '\\'.code -> sb.append("\\\\")
+                '"'.code -> sb.append("\\\"")
+                '\r'.code -> sb.append("\\r")
+                '\n'.code -> sb.append("\\n")
+                '\t'.code -> sb.append("\\t")
+                in 0x20..0x7e -> sb.append(c.toChar())
+                else -> sb.append("\\x").append(HEX[c shr 4]).append(HEX[c and 0xF])
+            }
+        }
+        return sb.append('"').toString()
     }
 }

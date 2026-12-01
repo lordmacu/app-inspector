@@ -41,10 +41,14 @@ class MainActivity : Activity() {
             Thread {
                 try {
                     if (sc == "net" || sc == "all") {
+                        val t0 = System.nanoTime()
                         val n = NetScenario().run()
+                        val totalMs = (System.nanoTime() - t0) / 1_000_000
                         Log.i("fixture-net", "hello=${n.hello} echo=${n.echo} ws=${n.ws} legacy=${n.legacy} nio=${n.nio} udp=${n.udp}")
                         Log.i("fixture-net", "ws-ext=${n.wsExt}")
                         Log.i("fixture-net", "big size=${n.bigSize} sha256=${n.bigSha}")
+                        Log.i("fixture-net", "bigup=${n.bigUp}")
+                        Log.i("fixture-net", "tiempos total-ms=$totalMs big-ms=${n.bigMs}")
                         if (n.ws.isEmpty()) Log.e("fixture-net", "ws-error: sin respuesta pong-ws x2")
                     }
                     if (sc == "events" || sc == "all") EventScenario(this).run()
