@@ -36,6 +36,7 @@ class Ring {
     if (cap_ == 0) return 0;
     uint64_t t = tail_.load(std::memory_order_relaxed), h = head_.load(std::memory_order_acquire);
     size_t n = (size_t)(h - t), pos = t % cap_, first = n < cap_ - pos ? n : cap_ - pos;
+    out.reserve(out.size() + n);  // todo o nada: si lanza, ni out ni el ring cambian
     out.insert(out.end(), buf_ + pos, buf_ + pos + first);
     out.insert(out.end(), buf_, buf_ + (n - first));
     tail_.store(h, std::memory_order_release);

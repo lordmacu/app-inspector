@@ -406,3 +406,16 @@ TEST_CASE("ganchos de prueba: solo en la fixture; la tabla los marca con la cate
     }
   CHECK(bais);
 }
+
+TEST_CASE("toda clase de la tabla es del boot classpath o de una lista explicita de clases de app (nada pendiente para siempre)") {
+  size_t n = 0;
+  const insp::HookSpec* t = insp::hookTable(&n);
+  for (size_t i = 0; i < n; i++) {
+    if (t[i].flags & insp::kHookVirtual) continue;
+    bool app = false;
+    for (const char* p : insp::kAppClassPrefixes) app = app || std::strncmp(t[i].cls, p, std::strlen(p)) == 0;
+    INFO(t[i].cls);
+    CHECK((insp::isBootClass(t[i].cls) || app));
+    CHECK_FALSE((insp::isBootClass(t[i].cls) && app));
+  }
+}

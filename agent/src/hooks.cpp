@@ -416,15 +416,6 @@ void drainDeferred(jvmtiEnv* ti, JNIEnv* jni) {
   }
 }
 
-// Clases del boot classpath: si FindClass no las encuentra, no existen en esta version (las de la app pueden cargarse
-// mas tarde y quedan pendientes hasta su ClassPrepare).
-bool isBootClass(const char* cls) {
-  static const char* const kPrefixes[] = {"java/", "javax/", "android/", "com/android/", "dalvik/", "libcore/",
-                                          "sun/", "jdk/", "org/apache/harmony/"};
-  for (const char* p : kPrefixes)
-    if (std::strncmp(cls, p, std::strlen(p)) == 0) return true;
-  return false;
-}
 
 // --- Extraccion de valores (solo JNI/JVMTI de lectura; nunca se ejecuta codigo Java de la app) ---
 
@@ -1490,10 +1481,11 @@ void hooksLogStats() {
          static_cast<unsigned long long>(gNetPressure.lagMs.load()), gNetPressure.pend.load(), static_cast<unsigned long long>(gNetShrunk.load()),
          static_cast<unsigned long long>(gNetDropped.load()));
   }
+  const bool per = gHits && gHitNs && gHookDrops;  // con hooks=0 no hay contadores por gancho
   // Firma barata de "algo cambio": suma de todos los contadores.
   uint64_t sig = gPrepareN.load() + ringFullDropped(Channel::Hooks) + ringFullDropped(Channel::Trace) + indirectFrames();
   for (int w = 0; w < static_cast<int>(DropWhy::Count); w++) sig += droppedFor(static_cast<DropWhy>(w));
-  for (size_t i = 0; gHits && i < gCount; i++) sig += gHits[i].load() + gHookDrops[i].load();
+  for (size_t i = 0; per && i < gCount; i++) sig += gHits[i].load() + gHookDrops[i].load();
   if (sig == lastSig) return;
   lastSig = sig;
   char buf[1024];
@@ -1510,10 +1502,10 @@ void hooksLogStats() {
   for (int w = 0; w < static_cast<int>(DropWhy::Count); w++)
     if (uint64_t n = droppedFor(static_cast<DropWhy>(w)))
       add(" %s=%llu", dropWhyName(static_cast<DropWhy>(w)), static_cast<unsigned long long>(n));
-  for (size_t i = 0; gHookDrops && i < gCount; i++)
+  for (size_t i = 0; per && i < gCount; i++)
     if (uint64_t n = gHookDrops[i].load()) add(" [%zu %s]=%llu", i, gTable[i].name, static_cast<unsigned long long>(n));
   HLOG("%s", buf);
-  if (!gStats || !gHits) return;
+  if (!gStats || !per) return;
   // Los 10 ganchos con mas disparos.
   at = 0;
   uint64_t total = 0, totalNs = 0;

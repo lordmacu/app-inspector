@@ -469,14 +469,8 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   LOGI("VMInit pid=%d socket=@inspector.%d hilos=%d trace=%d", gActivePid, gActivePid, ok, gOpt.traceFromStart);
   if (!ok) LOGI("inactivo: motivo=hilos");
   if (ok) {
-    emitterSetTick(emitterTick);
     hooksSetStats(gOpt.stats);
-    if (gOpt.hooks) {
-      try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
-    } else {
-      LOGI("ganchos: desactivados (hooks=0)");
-    }
-    try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
+    // Ids de los ganchos de excepciones antes de que eventsInit habilite los eventos que los leen.
     size_t n = 0;
     const HookSpec* t = hookTable(&n);
     for (size_t i = 0; i < n; i++) {
@@ -484,6 +478,14 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
       if (std::strcmp(t[i].name, "exception.throw") == 0) gExcThrowHook = static_cast<int>(i);
       if (std::strcmp(t[i].name, "exception.catch") == 0) gExcCatchHook = static_cast<int>(i);
     }
+    if (gOpt.hooks) {
+      try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
+    } else {
+      LOGI("ganchos: desactivados (hooks=0)");
+    }
+    try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
+    // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
+    emitterSetTick(emitterTick);
   }
   if (ok && gOpt.traceFromStart) setCapture(true);
   uint64_t t1 = nowNanos();

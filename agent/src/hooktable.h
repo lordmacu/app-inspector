@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -191,6 +192,21 @@ constexpr size_t hookValueCap(size_t limit, int nVar, size_t ringBytes) {
 constexpr const char* kTestCategory = "prueba";
 constexpr const char* kFixtureProcess = "com.lordmacu.fixture";
 inline bool testHooksFor(const std::string& process) { return process == kFixtureProcess; }
+
+// Clases del boot classpath: hooksInit las pide por nombre en VMInit (FindClass; si no esta, el gancho queda "(no
+// disponible)"). Las demas solo llegan por ClassPrepare: una clase del boot image con otro prefijo ya esta cargada y
+// nunca lo recibiria (quedaria pendiente para siempre). hooktable_test exige que toda clase de la tabla sea de una u
+// otra lista (kAppClassPrefixes).
+inline bool isBootClass(const char* cls) {
+  static const char* const kPrefixes[] = {"java/", "javax/", "android/", "com/android/", "dalvik/", "libcore/",
+                                          "sun/", "jdk/", "org/apache/harmony/", "org/json/", "org/xml/", "org/w3c/",
+                                          "org/xmlpull/"};
+  for (const char* p : kPrefixes)
+    if (std::strncmp(cls, p, std::strlen(p)) == 0) return true;
+  return false;
+}
+// Clases que carga la app (o GMS) despues de VMInit: se arman por ClassPrepare.
+constexpr const char* kAppClassPrefixes[] = {"org/conscrypt/", "com/google/android/gms/", "com/lordmacu/fixture/"};
 
 // Prefijo del nombre de un gancho cuyo metodo no existe en esta version de Android.
 constexpr const char* kUnavailablePrefix = "(no disponible) ";
