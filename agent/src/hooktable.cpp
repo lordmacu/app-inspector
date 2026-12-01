@@ -1,0 +1,140 @@
+#include "hooktable.h"
+
+#include <string_view>
+#include <utility>
+
+#include "sig.h"
+
+namespace insp {
+
+namespace {
+
+// La tabla de ganchos: una sola, para todas las versiones (un metodo que no existe en esta version se anuncia como
+// "(no disponible) ..." y no falla). Las tareas siguientes agregan red y eventos; por ahora solo los ganchos de prueba.
+const HookSpec kHooks[] = {
+    // Gancho de prueba sobre la fixture: el retorno de Steps.render es "HOLA!!!".
+    {"com/lordmacu/fixture/flow/Steps", "render", "(Lcom/lordmacu/fixture/flow/Token;)Ljava/lang/String;", "prueba",
+     "Steps.render", {}, {RET()}},
+    // Gancho de prueba a un metodo que no existe (en una clase ya cargada en VMInit): HOOK_DEF "(no disponible) ...".
+    {"java/lang/String", "metodoQueNoExiste", "()V", "prueba", "String.metodoQueNoExiste", {}, {}},
+};
+
+// Descriptor de un tipo de campo bien formado (una sola entrada).
+bool isFieldDesc(std::string_view d) {
+  std::vector<std::string> p;
+  std::string r;
+  return splitSignature(("(" + std::string(d) + ")V").c_str(), p, r) && p.size() == 1;
+}
+
+bool isObjectDesc(const std::string& d) { return !d.empty() && (d[0] == 'L' || d[0] == '['); }
+bool isIntLike(const std::string& d) { return d == "I" || d == "S" || d == "B" || d == "C"; }
+
+bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::vector<std::string>& params,
+                const std::string& ret, std::string& why) {
+  if (ex.overflow) { why = "mas de kMaxSteps pasos"; return false; }
+  auto param = [&](int i) -> const std::string* {
+    return i >= 0 && static_cast<size_t>(i) < params.size() ? &params[static_cast<size_t>(i)] : nullptr;
+  };
+  int thisIds = 0;
+  for (uint8_t k = 0; k < ex.n; k++) {
+    const Step& s = ex.steps[k];
+    switch (s.op) {
+      case StepOp::End: why = "paso vacio"; return false;
+      case StepOp::Arg:
+        if (!param(s.a)) { why = "ARG fuera de rango"; return false; }
+        break;
+      case StepOp::ArgBytes: {
+        const std::string *arr = param(s.a), *off = param(s.b), *len = param(s.c);
+        if (!arr || *arr != "[B") { why = "ARG_BYTES: el arreglo no es byte[]"; return false; }
+        if (!off || !isIntLike(*off) || !len || !isIntLike(*len)) { why = "ARG_BYTES: offset/largo no son int"; return false; }
+        break;
+      }
+      case StepOp::Ret:
+        if (!isReturn) { why = "RET en onEntry"; return false; }
+        break;
+      case StepOp::RetBytesFromEntry: {
+        if (!isReturn) { why = "RET_BYTES_FROM_ENTRY en onEntry"; return false; }
+        if (ret != "I") { why = "RET_BYTES_FROM_ENTRY: el metodo no devuelve int"; return false; }
+        const std::string *arr = param(s.a), *off = param(s.b);
+        if (!arr || *arr != "[B") { why = "RET_BYTES_FROM_ENTRY: el arreglo no es byte[]"; return false; }
+        if (!off || !isIntLike(*off)) { why = "RET_BYTES_FROM_ENTRY: el offset no es int"; return false; }
+        break;
+      }
+      case StepOp::Field: {
+        if (s.a == -1) {
+          // this: el metodo no puede ser estatico, pero eso solo se sabe al resolverlo (si lo es, UNREADABLE).
+        } else {
+          const std::string* p = param(s.a);
+          if (!p || !isObjectDesc(*p)) { why = "FIELD: el argumento no es un objeto"; return false; }
+        }
+        if (!s.field || !*s.field) { why = "FIELD sin nombre de campo"; return false; }
+        if (!s.fieldSig || !isFieldDesc(s.fieldSig)) { why = "FIELD con firma de campo mal formada"; return false; }
+        break;
+      }
+      case StepOp::ThisId:
+        if (++thisIds > 1) { why = "THIS_ID repetido"; return false; }
+        break;
+    }
+  }
+  (void)h;
+  return true;
+}
+
+}  // namespace
+
+const HookSpec* hookTable(size_t* count) {
+  if (count) *count = sizeof kHooks / sizeof kHooks[0];
+  return kHooks;
+}
+
+bool splitSignature(const char* sig, std::vector<std::string>& params, std::string& ret) {
+  params.clear();
+  ret.clear();
+  if (!sig) return false;
+  ParsedSig parsed;
+  if (!parseSignature(sig, parsed)) return false;
+  std::string_view s(sig);
+  size_t i = 1;  // despues de '('
+  auto one = [&](std::string& out) -> bool {
+    size_t start = i;
+    while (i < s.size() && s[i] == '[') i++;
+    if (i >= s.size()) return false;
+    if (s[i] == 'L') {
+      size_t semi = s.find(';', i);
+      if (semi == std::string_view::npos) return false;
+      i = semi + 1;
+    } else {
+      i++;
+    }
+    out.assign(s.substr(start, i - start));
+    return true;
+  };
+  while (i < s.size() && s[i] != ')') {
+    std::string p;
+    if (!one(p)) return false;
+    params.push_back(std::move(p));
+  }
+  if (i >= s.size()) return false;
+  i++;  // ')'
+  return one(ret) && i == s.size();
+}
+
+bool validateHook(const HookSpec& h, std::string& why) {
+  if (!h.cls || !*h.cls || !h.method || !*h.method || !h.sig || !h.category || !*h.category || !h.name || !*h.name) {
+    why = "campos vacios";
+    return false;
+  }
+  std::string_view cls(h.cls);
+  if (cls.find('.') != std::string_view::npos || cls.find(';') != std::string_view::npos || cls[0] == '[' ||
+      cls.front() == '/' || cls.back() == '/') {
+    why = "clase no esta en formato interno (java/lang/String)";
+    return false;
+  }
+  std::vector<std::string> params;
+  std::string ret;
+  if (!splitSignature(h.sig, params, ret)) { why = "firma mal formada"; return false; }
+  if (params.size() > 255) { why = "demasiados parametros"; return false; }
+  return checkSteps(h, h.onEntry, false, params, ret, why) && checkSteps(h, h.onReturn, true, params, ret, why);
+}
+
+}  // namespace insp

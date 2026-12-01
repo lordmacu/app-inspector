@@ -191,6 +191,13 @@ bool emitterRegisterHookDef(const uint8_t* frame, size_t len) noexcept {
   }
 }
 
+#ifdef INSPECTOR_TESTING
+void emitterResetHookDefsForTest() {
+  std::lock_guard<std::mutex> g(gHookDefMu);
+  std::vector<uint8_t>().swap(gHookDefs);
+}
+#endif
+
 void appendHookDefs(std::vector<uint8_t>& out, size_t& sentBytes) {
   std::lock_guard<std::mutex> g(gHookDefMu);
   if (sentBytes < gHookDefs.size()) out.insert(out.end(), gHookDefs.begin() + sentBytes, gHookDefs.end());

@@ -81,7 +81,14 @@ constexpr size_t kHookDefRegistryBytes = 1u << 20;
 // - Se puede llamar desde cualquier hilo (incluidos callbacks JVMTI como ClassPrepare): toma un mutex corto y aloca;
 //   no lanza. false si la trama esta mal formada o el registro llego a kHookDefRegistryBytes (se cuenta un descarte
 //   en el canal de ganchos).
+// - Si devuelve false, el llamador NO instala los breakpoints de ese gancho (sus HOOK llegarian sin definicion): lo
+//   reporta una vez en el log, como un gancho no disponible.
 bool emitterRegisterHookDef(const uint8_t* frame, size_t len) noexcept;
+
+#ifdef INSPECTOR_TESTING
+// Solo tests: vacia el registro de HOOK_DEF (es global y solo crece), asi los tests no dependen del orden.
+void emitterResetHookDefsForTest();
+#endif
 
 // true cuando el hilo ya corrio sus destructores thread_local (ART puede ejecutar Java despues, al desadjuntarlo):
 // los callbacks no deben tocar ningun thread_local con destructor.

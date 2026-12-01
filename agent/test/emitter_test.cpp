@@ -244,6 +244,7 @@ TEST_CASE("registro de HOOK_DEF: cada cliente recibe todos; con cliente, solo lo
     w.begin(insp::MSG_HOOK_DEF); w.u16(id); w.str("net"); w.str(name); w.end();
     return f;
   };
+  insp::emitterResetHookDefsForTest();  // el registro es global: no depender de otros tests
   auto d1 = def(1, "a"), d2 = def(2, "b"), d3 = def(3, "c");
   CHECK(insp::emitterRegisterHookDef(d1.data(), d1.size()));
   CHECK(insp::emitterRegisterHookDef(d2.data(), d2.size()));
@@ -280,4 +281,9 @@ TEST_CASE("registro de HOOK_DEF: cada cliente recibe todos; con cliente, solo lo
     w.begin(insp::MSG_HOOK_DEF); w.u16(9); w.str("x"); w.str(std::string(insp::kHookDefRegistryBytes, 'n')); w.end();
   }
   CHECK(!insp::emitterRegisterHookDef(big.data(), big.size()));
+  insp::emitterResetHookDefsForTest();
+  out.clear();
+  size_t fresh = 0;
+  insp::appendHookDefs(out, fresh);
+  CHECK(out.empty());
 }

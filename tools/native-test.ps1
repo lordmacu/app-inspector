@@ -5,6 +5,8 @@ $ndk = "$sdk\ndk\26.1.10909125"
 $cmakeBin = "$sdk\cmake\3.22.1\bin"
 $adb = "$sdk\platform-tools\adb.exe"
 $serial = if ($env:ANDROID_SERIAL) { $env:ANDROID_SERIAL } else { 'emulator-5556' }
+# Ruta remota: $env:INSPECTOR_TEST_REMOTE (por defecto /data/local/tmp) para no pisar a otro worktree en el mismo emulador.
+$remote = if ($env:INSPECTOR_TEST_REMOTE) { $env:INSPECTOR_TEST_REMOTE } else { '/data/local/tmp' }
 $root = Split-Path $PSScriptRoot -Parent
 $build = "$root\build\native-test"
 
@@ -15,12 +17,13 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & "$cmakeBin\cmake.exe" --build $build --target agent_tests
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-& $adb -s $serial push "$build\agent_tests" /data/local/tmp/agent_tests
+& $adb -s $serial shell "mkdir -p $remote"
+& $adb -s $serial push "$build\agent_tests" $remote/agent_tests
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $adb -s $serial shell "rm -rf /data/local/tmp/agent_test_data; mkdir -p /data/local/tmp/agent_test_data"
-& $adb -s $serial push "$root/agent/test/data/preset.txt" /data/local/tmp/agent_test_data/preset.txt
+& $adb -s $serial shell "rm -rf $remote/agent_test_data; mkdir -p $remote/agent_test_data"
+& $adb -s $serial push "$root/agent/test/data/preset.txt" $remote/agent_test_data/preset.txt
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $adb -s $serial shell "chmod 755 /data/local/tmp/agent_tests; INSPECTOR_TEST_DATA=/data/local/tmp/agent_test_data /data/local/tmp/agent_tests; echo EXIT=`$?"  | Tee-Object -Variable out
+& $adb -s $serial shell "chmod 755 $remote/agent_tests; INSPECTOR_TEST_DATA=$remote/agent_test_data $remote/agent_tests; echo EXIT=`$?"  | Tee-Object -Variable out
 $m = [regex]::Match(($out -join "`n"), 'EXIT=(\d+)')
 if (-not $m.Success) { exit 1 }
 exit [int]$m.Groups[1].Value

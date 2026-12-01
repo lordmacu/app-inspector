@@ -1,0 +1,28 @@
+#pragma once
+#include <jni.h>
+
+#include <cstdint>
+
+#include "jvmti.h"
+
+namespace insp {
+
+// Motor de ganchos (spec 8a): breakpoints JVMTI en la entrada y en cada return* de los metodos de la tabla
+// (hooktable.cpp), resueltos al preparar la clase. Emite HOOK_DEF (una vez por gancho y por cambio de estado,
+// tambien "(no disponible) ...") y HOOK por disparo, por el canal de ganchos. Siempre activos: no dependen de START.
+//
+// Requiere las capacidades can_generate_breakpoint_events y can_get_bytecodes (y can_access_local_variables para
+// leer valores). Los callbacks los envuelve agent.cpp (guardia de reentrada, proceso activo, sin excepciones C++).
+
+// En VMInit: valida la tabla, habilita Breakpoint y ClassPrepare y resuelve las clases ya cargadas.
+void hooksInit(jvmtiEnv* ti, JNIEnv* jni);
+// ClassPrepare: si la clase es de la tabla, arma sus ganchos (o los anuncia como no disponibles).
+void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
+// Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
+void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+
+// Topes vigentes de STRING y BYTES (CMD_LIMITS); los provee agent.cpp.
+uint32_t currentMaxStr();
+uint32_t currentMaxBytes();
+
+}  // namespace insp
