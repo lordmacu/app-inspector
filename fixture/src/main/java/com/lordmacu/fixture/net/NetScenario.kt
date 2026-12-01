@@ -34,6 +34,7 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
     class Result(
         val hello: String, val echo: String, val ws: String,
         val legacy: String, val nio: String, val udp: String,
+        val wsExt: String = "", val bigSize: Int = 0, val bigSha: String = "",
     )
 
     fun run(): Result {
@@ -58,7 +59,8 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
                 }
                 "/legacy" -> MockResponse().setBody("legacy-ok")
                 "/nio" -> MockResponse().setBody("nio-ok")
-                "/ws" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                "/big" -> MockResponse().setBody(Buffer().writeUtf8(BIG_UNIT.repeat(BIG_SIZE / BIG_UNIT.length)))
+                "/ws" -> MockResponse().setHeader("Sec-WebSocket-Extensions", "permessage-deflate").withWebSocketUpgrade(object : WebSocketListener() {
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         webSocket.send("pong-ws")
                     }
@@ -68,7 +70,7 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
         }
         server.start(InetAddress.getByName("127.0.0.1"), port)
         try {
-            val base = "https://localhost:$port"
+            val base = "https://127.0.0.1:$port"
             val h1 = OkHttpClient.Builder()
                 .protocols(listOf(Protocol.HTTP_1_1))
                 .sslSocketFactory(clientCerts.sslSocketFactory(), clientCerts.trustManager)
@@ -84,22 +86,32 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
                     .post("{\"n\":42}".toRequestBody("application/json".toMediaType())).build()
             ).execute().use { it.body!!.string() }
 
-            val wsGot = arrayOfNulls<String>(1)
-            val latch = CountDownLatch(1)
-            val ws = h1.newWebSocket(Request.Builder().url("$base/ws").build(), object : WebSocketListener() {
+            val wsGot = ArrayList<String>()
+            val wsExt = arrayOfNulls<String>(1)
+            val latch = CountDownLatch(2)
+            val wsClient = h1.newBuilder().minWebSocketMessageToCompress(0).build()
+            val ws = wsClient.newWebSocket(Request.Builder().url("$base/ws").build(), object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    wsExt[0] = response.header("Sec-WebSocket-Extensions")
+                    webSocket.send("ping-ws")
                     webSocket.send("ping-ws")
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    wsGot[0] = text
+                    synchronized(wsGot) { wsGot.add(text) }
                     latch.countDown()
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    latch.countDown()
+                    System.err.println("fixture ws-error: $t")
+                    while (latch.count > 0) latch.countDown()
                 }
             })
-            latch.await(10, TimeUnit.SECONDS)
+            val wsOk = latch.await(10, TimeUnit.SECONDS)
             ws.close(1000, null)
+            val wsRes = synchronized(wsGot) { if (wsOk && wsGot.size == 2 && wsGot.all { it == "pong-ws" }) "pong-ws" else "" }
+
+            val big = h1.newCall(Request.Builder().url("$base/big").build()).execute().use { it.body!!.bytes() }
+            val bigSha = java.security.MessageDigest.getInstance("SHA-256").digest(big)
+                .joinToString("") { "%02x".format(it) }
 
             val conn = URL("$base/legacy").openConnection() as HttpsURLConnection
             conn.sslSocketFactory = clientCerts.sslSocketFactory()
@@ -117,10 +129,15 @@ class NetScenario(private val port: Int = 9443, private val udpPort: Int = 9999)
                 c.connectionPool.evictAll()
                 c.dispatcher.executorService.shutdown()
             }
-            return Result(hello, echo, wsGot[0] ?: "", legacy, nio, udp)
+            return Result(hello, echo, wsRes, legacy, nio, udp, wsExt[0] ?: "", big.size, bigSha)
         } finally {
             try { server.shutdown() } catch (_: java.io.IOException) { /* conexiones h2 ociosas */ }
         }
+    }
+
+    companion object {
+        const val BIG_UNIT = "0123456789abcdef"
+        const val BIG_SIZE = 1024 * 1024
     }
 
     private fun udpRoundTrip(): String {

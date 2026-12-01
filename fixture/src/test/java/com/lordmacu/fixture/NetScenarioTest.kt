@@ -2,6 +2,7 @@ package com.lordmacu.fixture
 
 import com.lordmacu.fixture.net.NetScenario
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NetScenarioTest {
@@ -13,5 +14,7 @@ class NetScenarioTest {
         assertEquals("legacy-ok", r.legacy)
         assertEquals("nio-ok", r.nio)
         assertEquals("udp-hola", r.udp)
+        assertTrue(r.wsExt, r.wsExt.contains("permessage-deflate"))
+        assertEquals(1048576, r.bigSize)
     }
 }

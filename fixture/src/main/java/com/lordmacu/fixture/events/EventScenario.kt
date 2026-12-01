@@ -37,11 +37,20 @@ class EventScenario(private val activity: Activity) {
         activity.startActivity(Intent("com.lordmacu.fixture.PING").setPackage(ctx.packageName))
 
         try {
-            throw IllegalArgumentException("ev-boom")
+            boom("ev-boom")
         } catch (e: IllegalArgumentException) {
             Log.i("fixture-ev", "atrapada ${e.message}")
         }
 
         DexClassLoader(ctx.applicationInfo.sourceDir, ctx.codeCacheDir.absolutePath, null, ctx.classLoader)
+    }
+
+    companion object {
+        @JvmStatic
+        @Synchronized
+        fun boom(s: String): Nothing {
+            System.setProperty("fixture.boom", s)
+            throw IllegalArgumentException(s)
+        }
     }
 }
