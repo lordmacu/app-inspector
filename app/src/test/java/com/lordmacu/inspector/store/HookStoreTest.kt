@@ -77,6 +77,10 @@ class HookStoreTest {
         assertEquals(1L, s.sessions().single().hookCount)
         assertEquals(3L, s.sessions().single().eventCount)
         assertEquals(1, s.hooks(1, 0, 10).size)
+        assertEquals("net", s.hooks(1, 0, 10, "net").single().hook.let { s.hookDefs(1).getValue(it.hookId).category })
+        val idx = s.readableDatabase.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null)
+            .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+        assertTrue(idx.toString(), idx.containsAll(setOf("idx_hooks_session_seq", "idx_hooks_session_hook_seq", "idx_hooks_session_cat_seq", "idx_events_session_seq")))
     }
 
     @Test fun migratesV1WithoutLoss() { build("com.h.v1", 1); assertMigrated("com.h.v1") }
@@ -123,5 +127,119 @@ class HookStoreTest {
         s.delete(id)
         assertTrue(s.hooks(id, 0, 10).isEmpty())
         assertTrue(s.hookDefs(id).isEmpty())
+    }
+
+    private fun plan(s: SessionStore, sql: String, vararg args: String): List<String> =
+        s.readableDatabase.rawQuery("EXPLAIN QUERY PLAN $sql", args).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(c.getColumnCount() - 1)) }
+        }
+
+    @Test fun categoryQueryPlanUsesIndexWithoutSortOrFullScan() {
+        val s = SessionStore(ctx, "com.h.plan")
+        s.openSession("1", 1, 1)
+        for (cat in listOf<String?>("net", null)) {
+            val w = s.hooksWhere(cat)
+            val args = listOfNotNull("1", "0", cat).toTypedArray()
+            val plans = listOf(
+                plan(s, "SELECT seq, length(payload) FROM hooks WHERE $w ORDER BY seq LIMIT 50", *args),
+                plan(s, "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM hooks WHERE $w AND seq<=? ORDER BY seq", *(args + "9")),
+            )
+            for (p in plans) {
+                val text = p.joinToString(" | ")
+                assertTrue(text, p.none { it.contains("USE TEMP B-TREE") })
+                assertTrue(text, p.none { Regex("\\bSCAN (hooks|h)\\b").containsMatchIn(it) })
+                assertTrue(text, p.any { it.contains("SEARCH hooks") && it.contains("USING") && it.contains("INDEX") })
+            }
+        }
+    }
+
+    @Test fun categoryFilterWorksWhenDefArrivedInEarlierBatchAndUnknownHookHasNoCategory() {
+        val s = SessionStore(ctx, "com.h.late")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(AgentMessage.HookDef(1, "net", "tls.read")))
+        s.appendBatch(id, listOf(AgentMessage.Hook(1, 1, 1, 0, 0, emptyList()), AgentMessage.Hook(2, 1, 99, 0, 0, emptyList())))
+        assertEquals(listOf(1L), s.hooks(id, 0, 10, "net").map { it.seq })
+        assertEquals(2, s.hooks(id, 0, 10).size)
+    }
+
+    @Test fun pagesAreCappedByLimitAndBytes() {
+        val s = SessionStore(ctx, "com.h.page")
+        val id = s.openSession("1", 1, 1)
+        val big = WireValue.Bytes(ByteArray(64 * 1024), false, 64 * 1024)
+        s.appendBatch(id, listOf(AgentMessage.HookDef(1, "net", "x")) + List(100) { AgentMessage.Hook(it.toLong(), 1, 1, 0, 0, listOf(big, big, big)) })
+        val page = s.hooks(id, 0, 1_000_000)
+        // ~192 KiB por fila: caben 7 en 1,5 MB; nunca más que el tope.
+        assertTrue(page.size in 1..SessionStore.MAX_HOOK_PAGE)
+        assertTrue("filas=${page.size}", page.size <= 8)
+        assertEquals((1L..page.size).toList(), page.map { it.seq })
+        // Continuando desde el último seq se recorren todas, sin repetir.
+        var after = 0L; var total = 0
+        while (true) { val p = s.hooks(id, after, 1000, "net"); if (p.isEmpty()) break; total += p.size; after = p.last().seq }
+        assertEquals(100, total)
+        assertTrue(s.hooks(id, 0, 0).isEmpty())
+    }
+
+    @Test fun hookCountIsRecomputedOnCloseSessionAndCloseOrphans() {
+        val s = SessionStore(ctx, "com.h.cnt")
+        val a = s.openSession("1", 1, 1)
+        val b = s.openSession("1", 2, 2)
+        for (id in listOf(a, b)) s.appendBatch(id, List(5) { AgentMessage.Hook(it.toLong(), 1, 1, 0, 0, emptyList()) })
+        s.writableDatabase.execSQL("UPDATE sessions SET hook_count=0")
+        s.closeSession(a, 10, 0)
+        assertEquals(5L, s.sessions().single { it.id == a }.hookCount)
+        assertEquals(1, s.closeOrphans(20, alive = setOf(a)))
+        assertEquals(5L, s.sessions().single { it.id == b }.hookCount)
+    }
+
+    @Test fun failedMigrationRollsBackToOldVersion() {
+        for (v in 1..2) {
+            val pkg = "com.h.fail$v"
+            build(pkg, v)
+            val broken = object : SessionStore(ctx, pkg) {
+                override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    super.onUpgrade(db, oldVersion, newVersion)
+                    throw IllegalStateException("fallo inyectado")
+                }
+            }
+            try { broken.writableDatabase; org.junit.Assert.fail("debía fallar") } catch (_: IllegalStateException) {}
+            broken.close()
+            SQLiteDatabase.openDatabase(ctx.getDatabasePath("$pkg.db").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                assertEquals(v, db.version)
+                val tables = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)
+                    .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+                assertTrue(tables.toString(), "hooks" !in tables && "hook_defs" !in tables)
+                assertEquals(3L, db.rawQuery("SELECT COUNT(*) FROM events", null).use { it.moveToFirst(); it.getLong(0) })
+                assertEquals(1L, db.rawQuery("SELECT COUNT(*) FROM sessions", null).use { it.moveToFirst(); it.getLong(0) })
+            }
+            // Y un reintento normal migra bien.
+            assertMigrated(pkg)
+        }
+    }
+
+    @Test fun reopeningV3KeepsData() {
+        val pkg = "com.h.reopen"
+        val s = SessionStore(ctx, pkg)
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(AgentMessage.HookDef(1, "net", "t"), AgentMessage.Hook(1, 1, 1, 0, 9, listOf(WireValue.IntV(4)))))
+        s.close()
+        val again = SessionStore(ctx, pkg)
+        assertEquals(1L, again.sessions().single().hookCount)
+        assertEquals(listOf(WireValue.IntV(4)), again.hooks(id, 0, 10, "net").single().hook.values)
+        assertEquals(3, again.readableDatabase.version)
+    }
+
+    @Test fun newerDatabaseIsRejectedWithReadableError() {
+        val pkg = "com.h.newer"
+        SessionStore(ctx, pkg).also { it.openSession("1", 1, 1); it.writableDatabase.version = 4; it.close() }
+        val e = try { SessionStore(ctx, pkg).writableDatabase; null } catch (e: SessionStoreTooNewException) { e }
+        assertTrue(e != null)
+        assertTrue(e!!.message!!.contains("esta base la creó una versión más nueva del Inspector"))
+        val r = SessionStores.tryGet(ctx, pkg)
+        assertTrue(r.exceptionOrNull() is SessionStoreTooNewException)
+        // La base no se tocó.
+        SQLiteDatabase.openDatabase(ctx.getDatabasePath("$pkg.db").path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            assertEquals(4, db.version)
+            assertEquals(1L, db.rawQuery("SELECT COUNT(*) FROM sessions", null).use { it.moveToFirst(); it.getLong(0) })
+        }
     }
 }

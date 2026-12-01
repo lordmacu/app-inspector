@@ -25,7 +25,20 @@ object TextFormat {
         } else {
             h.values.forEach { sb.append(' ').append(value(it)) }
         }
-        return sb.toString()
+        return escape(sb.toString())
+    }
+
+    /** Los controles (salto de línea, etc.) de cadenas de la app no deben partir ni falsear líneas del dump. */
+    private fun escape(t: String): String {
+        val o = StringBuilder(t.length)
+        for (ch in t) when {
+            ch == '\n' -> o.append("\\n")
+            ch == '\r' -> o.append("\\r")
+            ch == '\t' -> o.append("\\t")
+            ch < ' ' || ch == '\u007f' -> o.append("\\u%04x".format(ch.code))
+            else -> o.append(ch)
+        }
+        return o.toString()
     }
 
     private fun plain(v: WireValue) = if (v is WireValue.Str) v.text + if (v.truncated) "…" else "" else value(v)

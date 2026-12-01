@@ -52,4 +52,10 @@ class TextFormatTest {
         )
         assertEquals("[?] hook#9", TextFormat.hookLine(Hook(1, 1, 9, 0, 0, emptyList()), hd))
     }
+
+    @Test fun hookLineEscapesControlChars() {
+        val hd = mapOf(2 to HookDef(2, "prefs", "put"))
+        val line = TextFormat.hookLine(Hook(1, 1, 2, 0, 0, listOf(WireValue.Str("k\n2", false), WireValue.Str("v\u0001\t", false))), hd)
+        assertEquals("[prefs] put k\\n2=v\\u0001\\t", line)
+    }
 }

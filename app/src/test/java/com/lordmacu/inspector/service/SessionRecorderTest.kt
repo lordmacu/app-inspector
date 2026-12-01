@@ -169,9 +169,37 @@ class SessionRecorderTest {
         val s = counting.sessions().single()
         assertEquals(200L, s.hookCount)
         assertEquals(0L, s.eventCount)
-        assertEquals(200, counting.hooks(s.id, 0, 1000, "net").size)
+        var after = 0L; var total = 0
+        while (true) { val pg = counting.hooks(s.id, after, 1000, "net"); if (pg.isEmpty()) break; total += pg.size; after = pg.last().seq }
+        assertEquals(200, total)
         assertEquals(1, counting.hookDefs(s.id).size)
         assertTrue(sizes.size > 1)
         assertTrue(sizes.all { it <= (4L shl 20) + 128 * 1024 })
+    }
+
+    @Test fun hookBackpressureSuspendsProducerWithSmallBudget() = runBlocking {
+        val persisted = java.util.concurrent.atomic.AtomicInteger(0)
+        val slow = object : SessionStore(ctx, "com.hookbp") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                Thread.sleep(15)
+                super.appendBatch(sessionId, batch)
+                persisted.addAndGet(batch.count { it is AgentMessage.Hook })
+            }
+        }
+        val big = WireValue.Bytes(ByteArray(64 * 1024), true, 1 shl 20)
+        val r = SessionRecorder({ slow }, budgetBytes = 256 * 1024) { System.currentTimeMillis() }
+        var emitted = 0
+        var maxGap = 0
+        val f = flow {
+            repeat(60) {
+                emit(AgentMessage.Hook(it.toLong(), 1, 1, 1, 5, listOf(big)))
+                emitted++
+                maxGap = maxOf(maxGap, emitted - persisted.get())
+            }
+        }
+        r.record("com.hookbp", "1", 1, f) {}
+        // Presupuesto 256 KiB / ~64 KiB por mensaje: unos 4 en vuelo; sin cota el productor iría 60 por delante.
+        assertTrue("gap=$maxGap", maxGap <= 8)
+        assertEquals(60L, slow.sessions().single().hookCount)
     }
 }

@@ -16,6 +16,7 @@ object ValueCodec {
 
     /** `u8 count` + valores. */
     fun encodeList(list: List<WireValue>): ByteArray {
+        // El conteo va en un u8 del protocolo: más de 255 valores se descartan (el agente nunca manda tantos).
         val items = list.take(255)
         val o = ByteArrayOutputStream()
         o.write(items.size)
