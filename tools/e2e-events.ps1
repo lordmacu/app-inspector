@@ -58,7 +58,14 @@ try {
     Write-Host "ctl launch (preparacion) -> $out"
     Sh "am force-stop $pkg" | Out-Null
     & $adb -s $Serial logcat -c | Out-Null
-    $script = "/data/local/tmp/inspectord/wrap-$pkg.sh"
+    # exc=2 (throw + catch): el valor por defecto del agente es exc=1 (ver el benchmark), el e2e pide los dos.
+    $dir = '/data/local/tmp/inspectord'
+    $w = (Sh "su 0 cat $dir/wrap-$pkg.sh") -replace "`r", ""
+    $tmpw = "$env:TEMP\wrap-events-$Serial.sh"
+    [IO.File]::WriteAllText($tmpw, ($w -replace 'trace=0', 'trace=0;exc=2') + "`n")
+    & $adb -s $Serial push $tmpw /data/local/tmp/wrap-events.sh | Out-Null
+    Sh "su 0 cp /data/local/tmp/wrap-events.sh $dir/wrap-events.sh; su 0 chmod 755 $dir/wrap-events.sh" | Out-Null
+    $script = "$dir/wrap-events.sh"
     Sh "su 0 setprop wrap.$pkg $script" | Out-Null
     try {
         Sh "am start -n $pkg/.MainActivity --es scenario events" | Out-Null

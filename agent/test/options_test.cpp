@@ -42,3 +42,11 @@ TEST_CASE("payload de CMD_FILTERS") {
   const uint8_t extra[] = {0, 0, 0, 0, 9};  // basura al final
   CHECK_FALSE(insp::parseFilters(extra, sizeof extra, inc, exc));
 }
+
+TEST_CASE("opcion exc: por defecto 1; 0, 1 y 2 validos; otros valores se ignoran") {
+  CHECK(insp::parseOptions("uid=1;proc=a;trace=0").exc == 1);
+  CHECK(insp::parseOptions("uid=1;proc=a;trace=0;exc=0").exc == 0);
+  CHECK(insp::parseOptions("uid=1;proc=a;trace=0;exc=2").exc == 2);
+  CHECK(insp::parseOptions("uid=1;proc=a;trace=0;exc=9").exc == 1);
+  CHECK(insp::parseOptions("uid=1;proc=a;exc=x;trace=1").exc == 1);
+}
