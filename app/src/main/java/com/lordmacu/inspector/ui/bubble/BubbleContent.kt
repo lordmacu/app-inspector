@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -142,8 +143,21 @@ fun PanelContent(ctrl: BubbleController) {
                         s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
                     tab == 1 -> FilterEditor(ctrl, p)
-                    tab == 2 -> NetPanel(ctrl.netFeed(p, s.sessionId))
-                    tab == 3 -> EventsPanel(ctrl.eventsFeed(p, s.sessionId))
+                    tab == 2 || tab == 3 -> {
+                        val r by produceState<Result<BubbleController.SessionFeeds>?>(null, p, s.sessionId) {
+                            value = ctrl.feedsResult(p, s.sessionId)
+                        }
+                        val res = r
+                        when {
+                            res == null -> Starting()
+                            res.isFailure -> Text(
+                                res.exceptionOrNull()?.message ?: "No se pudo abrir la base de sesiones.",
+                                color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(8.dp),
+                            )
+                            tab == 2 -> NetPanel(res.getOrThrow().net)
+                            else -> EventsPanel(res.getOrThrow().events)
+                        }
+                    }
                     else -> TracePanel(ctrl, p, s)
                 }
             }

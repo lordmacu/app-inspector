@@ -104,24 +104,27 @@ class BubbleController(private val context: Context) {
 
     fun storeFor(pkg: String): SessionStore = SessionStores.get(context, pkg)
 
-    private class SessionFeeds(val sessionId: Long, val net: NetFeed, val events: EventsFeed, val jobs: List<Job>)
+    internal class SessionFeeds(val sessionId: Long, val net: NetFeed, val events: EventsFeed, val jobs: List<Job>)
 
     private val feeds = HashMap<String, SessionFeeds>()
 
-    /** Feeds de Red/Eventos de la sesión: viven con ella (sobreviven a cambios de pestaña y a cerrar el panel). */
-    private fun feedsFor(pkg: String, sessionId: Long): SessionFeeds {
-        feeds[pkg]?.let { if (it.sessionId == sessionId) return it else it.jobs.forEach { j -> j.cancel() } }
-        val src = StoreHookSource(storeFor(pkg))
-        val net = NetFeed(src, sessionId)
-        val events = EventsFeed(src, sessionId)
-        val f = SessionFeeds(sessionId, net, events, listOf(scope.launch { net.run() }, scope.launch { events.run() }))
-        feeds[pkg] = f
-        return f
+    /**
+     * Feeds de Red/Eventos de la sesión: viven con ella (sobreviven a cambios de pestaña y a cerrar el panel).
+     * La base se abre en IO con tryGet; si la creó una versión más nueva, el Result trae el mensaje legible.
+     * Debe llamarse desde el hilo principal (corrutina de composición).
+     */
+    internal suspend fun feedsResult(pkg: String, sessionId: Long): Result<SessionFeeds> {
+        feeds[pkg]?.let { if (it.sessionId == sessionId) return Result.success(it) }
+        val store = withContext(Dispatchers.IO) { SessionStores.tryGet(context, pkg) }
+        return store.map { st ->
+            feeds[pkg]?.let { old -> if (old.sessionId == sessionId) return@map old else old.jobs.forEach { j -> j.cancel() } }
+            val src = StoreHookSource(st)
+            val net = NetFeed(src, sessionId)
+            val events = EventsFeed(src, sessionId)
+            SessionFeeds(sessionId, net, events, listOf(scope.launch { net.run() }, scope.launch { events.run() }))
+                .also { feeds[pkg] = it }
+        }
     }
-
-    internal fun netFeed(pkg: String, sessionId: Long): NetFeed = feedsFor(pkg, sessionId).net
-
-    internal fun eventsFeed(pkg: String, sessionId: Long): EventsFeed = feedsFor(pkg, sessionId).events
 
     fun versionOf(pkg: String): String =
         runCatching { context.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"

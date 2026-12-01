@@ -318,7 +318,7 @@ class NetFeedTest {
         val d = NetFormat.eventDetail(HookRow(7, hook(13, 1, 99, bytes("abc"), WireValue.IntV(3))), defs, mapOf(1 to "main"))
         assertTrue(d[0].startsWith("#7 · [crypto] Cipher.doFinal"))
         assertTrue(d[1].contains("hilo main (1)") && d[1].contains("retorno") && d[1].contains("objeto #99"))
-        assertTrue(d.any { it.startsWith("valor0 = bytes[3]") && it.contains("616263") })
+        assertTrue(d.any { it.startsWith("valor0 = bytes[3]") && it.contains("61 62 63") })
         assertTrue(d.contains("valor1 = 3"))
         assertEquals("Preferencias", categoryLabel("prefs"))
         assertEquals("Carga de código", categoryLabel("dex"))

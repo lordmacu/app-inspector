@@ -86,7 +86,7 @@ internal object NetFormat {
             while (i < t.length) {
                 val c = t[i++]
                 if (c == '"') return true
-                if (c == '\') { if (i >= t.length) return false; i++ } else if (c < ' ') return false
+                if (c == '\\') { if (i >= t.length) return false; i++ } else if (c < ' ') return false
             }
             return false
         }
