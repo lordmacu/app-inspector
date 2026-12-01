@@ -206,7 +206,7 @@ try {
     $res['Ejecucion sin errores'] = $false
 } finally {
     if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } }   # Ctrl+C: no dejar el volcado colgado
-    try { & $adb -s $Serial shell "su 0 pkill -f com.lordmacu.inspector.daemon.InspectorCtl" 2>&1 | Out-Null } catch { }
+    try { & $adb -s $Serial shell "su 0 sh -c 'pkill -f [I]nspectorCtl'" 2>&1 | Out-Null } catch { }
     # Sin propiedades wrap.* colgadas.
     try { $w = (Sh "getprop wrap.$Pkg").Trim(); if ($w) { Sh "su 0 setprop wrap.$Pkg ''" | Out-Null } } catch { }
     try { $res["wrap.$Pkg vacio"] = ((Sh "getprop wrap.$Pkg").Trim() -eq '') } catch { $res["wrap.$Pkg vacio"] = $false }

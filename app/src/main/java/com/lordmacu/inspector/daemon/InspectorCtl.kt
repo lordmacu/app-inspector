@@ -140,7 +140,7 @@ object InspectorCtl {
             when (args[i]) {
                 "--trace" -> trace = true
                 "--include" -> include += args.getOrNull(++i) ?: usage()
-                "--exc" -> exc = args.getOrNull(++i)?.toIntOrNull()?.takeIf { AgentOptions.validExc(it) } ?: usage()
+                "--exc" -> exc = AgentOptions.parseExc(args.getOrNull(++i)) ?: usage()
                 else -> usage()
             }
             i++

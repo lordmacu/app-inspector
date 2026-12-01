@@ -227,6 +227,14 @@ class DaemonLogicTest {
         assertTrue(AgentOptions.validExc(2) && !AgentOptions.validExc(3) && !AgentOptions.validExc(-1))
     }
 
+    @Test fun parseExcValidatesCliValue() {
+        assertEquals(2, AgentOptions.parseExc("2"))
+        assertEquals(0, AgentOptions.parseExc("0"))
+        assertEquals(null, AgentOptions.parseExc("3"))
+        assertEquals(null, AgentOptions.parseExc("x"))
+        assertEquals(null, AgentOptions.parseExc(null))
+    }
+
     @Test fun badIncludeRejectedBeforeAnyShell() {
         val sh = FakeShell(::happy)
         val d = daemon(sh, registry(), setOf("com.x"))

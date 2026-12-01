@@ -16,6 +16,9 @@ data class AgentOptions(
         const val MAX_INCLUDE = 32
         const val DEFAULT_EXC = 1
         fun validExc(v: Int): Boolean = v in 0..2
+
+        /** `--exc <n>` de la CLI: 0, 1 o 2; null si falta o no vale. */
+        fun parseExc(s: String?): Int? = s?.toIntOrNull()?.takeIf { validExc(it) }
         private val PREFIX = Regex("^[A-Za-z0-9_.$]{1,128}$")
 
         /** Prefijos que viajan dentro del wrap script (entre comillas simples): solo este alfabeto. */

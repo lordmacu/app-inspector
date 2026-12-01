@@ -89,7 +89,7 @@ internal class NetState(
     private val maxBytes: Long = NET_MAX_BYTES,
     private val maxConns: Int = NET_MAX_CONNS,
     private val idleNs: Long = NET_IDLE_NS,
-    reorderNs: Long = 0,
+    reorderNs: Long = NET_REORDER_NS,
     private val warn: (String) -> Unit = { msg -> runCatching { Log.w("Inspector", msg) } },
 ) {
     private class ConnInfo(var lastTs: Long, val tls: Boolean, val encrypted: Boolean)
@@ -254,7 +254,7 @@ internal class NetState(
  * fila examinada, coincida o no con la categoría.
  */
 internal class NetFeed(
-    private val src: HookSource, private val sessionId: Long, private val state: NetState = NetState(reorderNs = NET_REORDER_NS),
+    private val src: HookSource, private val sessionId: Long, private val state: NetState = NetState(),
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val throttle = DefsThrottle(clock)
@@ -274,17 +274,22 @@ internal class NetFeed(
      * [pollMs]: 300 ms con el panel abierto, 1 s oculto.
      */
     suspend fun run(finished: () -> Boolean = { false }, pollMs: () -> Long = { NET_POLL_MS }) = withContext(Dispatchers.IO) {
-        while (isActive) {
-            val last = finished()
-            try {
-                pollOnce()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("Inspector", "red: lectura de ganchos", e)
+        try {
+            while (isActive) {
+                val last = finished()
+                try {
+                    pollOnce()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("Inspector", "red: lectura de ganchos", e)
+                }
+                if (last) break
+                delay(pollMs())
             }
-            if (last) break
-            delay(pollMs())
+        } finally {
+            // Fin de sesión o cancelación: lo retenido por el reordenado no debe perderse.
+            if (state.flushIdle()) entries.value = state.entries
         }
     }
 

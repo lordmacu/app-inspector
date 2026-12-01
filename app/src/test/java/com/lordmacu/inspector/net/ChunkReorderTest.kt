@@ -50,6 +50,20 @@ class ChunkReorderTest {
         assertTrue(line, line.contains("pedido: \"{\"n\":42}\"") && line.contains("HTTP/2") && !line.contains("TRUNCADO"))
     }
 
+    @Test fun orphanDataExpiresAfterRstStream() {
+        val dec = Http2Decoder(1, true)
+        dec.feed(true, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toByteArray(), 1, false)
+        for (i in 0 until 200) dec.feed(true, h2Frame(0, 0, 5, byteArrayOf(1)), 2L + i, false) // más que MAX_PENDING (64)
+        dec.feed(true, h2Frame(3, 0, 5, ByteArray(4)), 300, false)   // RST_STREAM libera el stream 5
+        val reqH = h2Frame(1, 5, 7, hpackLiterals(listOf(":method" to "GET", ":path" to "/y", ":scheme" to "https", ":authority" to "h")))
+        val respH = h2Frame(1, 5, 7, hpackLiterals(listOf(":status" to "200")))
+        // si el hueco no se hubiera liberado, este DATA (stream 7) se perdería por el tope
+        dec.feed(true, h2Frame(0, 1, 7, "z".toByteArray()), 301, false)
+        dec.feed(true, reqH, 302, false)
+        val out = dec.feed(false, respH, 303, false)
+        assertEquals("z", String((out.single() as HttpExchange).reqBody))
+    }
+
     @Test fun h2DecoderHoldsDataWithoutHeadersUntilTheyArrive() {
         val dec = Http2Decoder(1, true)
         val reqH = h2Frame(1, 4, 3, hpackLiterals(listOf(":method" to "POST", ":path" to "/x", ":scheme" to "https", ":authority" to "h")))
