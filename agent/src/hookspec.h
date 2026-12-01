@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <deque>
 #include <string>
 #include <string_view>
 
@@ -20,6 +21,13 @@ namespace insp {
 // No se llama desde callbacks de JVMTI (usa un mutex al internar).
 // Falla con err = "almacén de ganchos lleno" si las cadenas nuevas de la linea no caben en kHookStoreCap.
 bool parseHookLine(std::string_view line, HookSpec& out, std::string& err);
+
+// parseHookLine en dos pasos (ganchos dinamicos: el cupo y la idempotencia se miran entre ambos, asi una linea que no
+// se instala no gasta almacen). parseHookLineTemp valida sin internar: las cadenas de `out` viven en `tmp` (deque:
+// direcciones estables) mientras viva. internHook las pasa al almacen (todo o nada; false = "almacén de ganchos lleno").
+using HookTemp = std::deque<std::string>;
+bool parseHookLineTemp(std::string_view line, HookSpec& out, HookTemp& tmp, std::string& err);
+bool internHook(HookSpec& h, std::string& err);
 
 constexpr size_t kHookStoreCap = 512 * 1024;
 // Bytes ocupados del almacen (cadenas + NUL).

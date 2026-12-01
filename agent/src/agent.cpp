@@ -21,6 +21,7 @@
 #include "hooks.h"
 #include "hooktable.h"
 #include "jvmti.h"
+#include "launchcfg.h"
 #include "options.h"
 #include "server.h"
 #include "sig.h"
@@ -49,7 +50,11 @@ constexpr int kMaxProbe = 64;
 constexpr uint32_t kThreadNameRetryEvents = 1024;
 
 jvmtiEnv* gTi;
+JavaVM* gVm;
 Options gOpt;
+// Archivo de arranque (cfg=): leido en Agent_OnLoad; sus ganchos se instalan en VMInit y sus exc se suman al filtro
+// del launch (launchFilter) en cada desconexion.
+LaunchConfig gCfg;
 pid_t gActivePid = -1;
 bool gCanLocals;
 std::atomic<bool> gCapture{false};
@@ -408,20 +413,41 @@ void cmdFilters(std::vector<std::string> inc, std::vector<std::string> exc) {
   f.set(std::move(inc), std::move(exc));
   setFilter(std::move(f));
 }
-// Filtro del launch: include pedido (si hay) + exclusiones del preset "app".
+// Filtro del launch: include pedido (si hay, con los inc del cfg) + exclusiones del preset "app" + exc del cfg.
 Filter launchFilter() {
-  if (gOpt.include.empty()) return Filter::appPreset();
+  std::vector<std::string> exc = Filter::appExclude();
+  exc.insert(exc.end(), gCfg.exclude.begin(), gCfg.exclude.end());
   Filter f;
-  f.set(gOpt.include, Filter::appExclude());
+  f.set(gOpt.include, std::move(exc));
   return f;
 }
 
 void cmdConnected() { gNamesGen.fetch_add(1); }
-// shortcut: provisional sin ganchos dinamicos, responde siempre status 2 sin resultados; la Task 4 de la fase 3 lo implementa.
-void cmdHooksAdd(uint32_t reqId, std::vector<std::string>) {
+constexpr size_t kHooksAddMaxLines = 64;
+// Hilo servidor, DURANTE el comando: la respuesta va a la cola del cliente actual (emitterQueueReply no lleva la
+// generacion del cliente; llamarla despues, desde otro hilo, podria entregarla a otro cliente).
+void cmdHooksAdd(uint32_t reqId, std::vector<std::string> lines) {
+  uint8_t status = 0;
+  std::vector<HookAddResult> r;
+  // hooksInit corre en VMInit despues de abrir el socket: un cliente muy temprano espera a que termine (acotado).
+  for (int i = 0; gOpt.hooks && hooksDynamicState() == 0 && i < 500; i++) usleep(10 * 1000);
+  JNIEnv* jni = nullptr;
+  if (!gOpt.hooks || hooksDynamicState() != 2 || gVm->GetEnv(reinterpret_cast<void**>(&jni), JNI_VERSION_1_6) != JNI_OK || !jni) {
+    status = 2;
+  } else if (lines.size() > kHooksAddMaxLines) {
+    status = 1;
+  } else {
+    try {
+      hooksAddDynamic(gTi, jni, lines, r);
+    } catch (...) {  // sin memoria: nada a medias en la respuesta
+      status = 2;
+      r.clear();
+      LOGI("HOOKS_ADD: error interno");
+    }
+  }
   std::vector<uint8_t> f;
-  WireWriter(f).hooksResult(reqId, 2, {});
-  emitterQueueReply(f.data(), f.size());
+  WireWriter(f).hooksResult(reqId, status, r);
+  if (!emitterQueueReply(f.data(), f.size())) LOGI("HOOKS_ADD %u: respuesta descartada (sin cliente o cola llena)", reqId);
 }
 void cmdLimits(uint32_t maxStr, bool hasMaxBytes, uint32_t maxBytes) {
   gMaxStr.store(std::min(maxStr, kMaxMaxStr));
@@ -486,6 +512,8 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     }
     if (gOpt.hooks) {
       try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
+      try { hooksInitDynamic(gTi, jni, gCfg.hooks); } catch (...) { LOGI("cfg: error al instalar los ganchos"); }
+      std::vector<std::string>().swap(gCfg.hooks);
     } else {
       LOGI("ganchos: desactivados (hooks=0)");
     }
@@ -527,6 +555,23 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
     return JNI_OK;
   }
   if (vm->GetEnv(reinterpret_cast<void**>(&gTi), JVMTI_VERSION_1_2) != JNI_OK || !gTi) { LOGI("inactivo: motivo=jvmti"); return JNI_OK; }
+  gVm = vm;
+  if (!gOpt.cfgPath.empty()) {  // fuera de todo callback; un cfg ilegible no impide el arranque
+    std::string text;
+    try {
+      if (readLaunchConfigFile(gOpt.cfgPath.c_str(), text)) {
+        gCfg = parseLaunchConfig(text);
+        gOpt.include.insert(gOpt.include.end(), gCfg.include.begin(), gCfg.include.end());
+        LOGI("cfg: %zu ganchos, %zu inc, %zu exc, %d lineas descartadas", gCfg.hooks.size(), gCfg.include.size(),
+             gCfg.exclude.size(), gCfg.badLines);
+      } else {
+        LOGI("cfg: no se pudo leer %s (o pasa de %zu bytes): sin archivo de arranque", gOpt.cfgPath.c_str(), kLaunchMaxBytes);
+      }
+    } catch (...) {
+      gCfg = LaunchConfig();
+      LOGI("cfg: sin memoria al leerlo: sin archivo de arranque");
+    }
+  }
   gCache = static_cast<CacheEntry*>(calloc(kCacheSize, sizeof(CacheEntry)));
   if (!gCache) { LOGI("inactivo: motivo=memoria"); return JNI_OK; }
   try {

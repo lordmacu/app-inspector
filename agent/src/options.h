@@ -5,7 +5,7 @@
 
 namespace insp {
 
-// Opciones del -agentpath: "uid=<n>;proc=<nombre>;trace=0|1[;exc=0|1|2][;hooks=0|1][;stats=0|1][;inc=p1,p2]". Claves
+// Opciones del -agentpath: "uid=<n>;proc=<nombre>;trace=0|1[;exc=0|1|2][;hooks=0|1][;stats=0|1][;inc=p1,p2][;cfg=<ruta>]". Claves
 // desconocidas se ignoran.
 struct Options {
   int uid = -1;  // -1 = falta o invalida: el agente no se activa
@@ -22,6 +22,8 @@ struct Options {
   // es include + exclusiones del preset (gana el prefijo mas largo); los exclude del usuario llegan al conectar
   // el Inspector, con CMD_FILTERS (ver docs/protocol.md).
   std::vector<std::string> include;
+  // Archivo de arranque (launchcfg.h) que copio inspectord; vacio = sin archivo. La ruta no lleva ';'.
+  std::string cfgPath;
 };
 
 Options parseOptions(std::string_view s);
