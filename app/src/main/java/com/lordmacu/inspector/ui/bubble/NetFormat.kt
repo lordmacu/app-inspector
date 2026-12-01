@@ -255,7 +255,19 @@ internal object NetFormat {
 
     /** Texto del cuerpo si es texto UTF-8 válido; null si hay que tratarlo como binario. */
     private fun bodyAsString(headers: Headers, body: ByteArray): String? =
-        if (isTextBody(headers, body)) strictText(body) else null
+        if (!isTextBody(headers, body) || encodingUnknown(headers)) null
+        else strictText(body)?.takeIf { '\u0000' !in it }
+
+    private val KNOWN_ENCODINGS = setOf("gzip", "x-gzip", "deflate", "identity")
+
+    private fun encodingTokens(h: Headers): List<String> =
+        h.header("content-encoding")?.split(',')?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }.orEmpty()
+
+    /** Content-Encoding que el agente no descomprime (br, zstd...): el cuerpo guardado sigue comprimido. */
+    private fun encodingUnknown(h: Headers) = encodingTokens(h).any { it !in KNOWN_ENCODINGS }
+
+    /** Content-Encoding gzip/deflate: el agente ya descomprimió el cuerpo guardado. */
+    private fun wasDecompressed(h: Headers) = encodingTokens(h).let { t -> t.isNotEmpty() && !encodingUnknown(h) && t.any { it != "identity" } }
 
     private fun copyBody(headers: Headers, body: ByteArray, decoded: String?): String = when {
         decoded != null -> decoded
@@ -266,8 +278,7 @@ internal object NetFormat {
     private fun headLines(h: Headers) = h.joinToString("") { it.first + ": " + it.second + "\n" }
 
     private fun encodingNote(h: Headers): String =
-        h.header("content-encoding")?.takeIf { it.isNotBlank() && !it.equals("identity", true) }
-            ?.let { "(cuerpo descomprimido; content-encoding original: $it)\n" }.orEmpty()
+        if (wasDecompressed(h)) "(cuerpo descomprimido; content-encoding original: ${h.header("content-encoding")})\n" else ""
 
     private fun capCopy(s: String): String {
         if (s.length <= MAX_COPY) return s
@@ -306,30 +317,41 @@ internal object NetFormat {
 
     private val SKIP_CURL = setOf(
         "host", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "proxy-connection",
-        "content-length", "content-encoding", // el cuerpo guardado ya está descomprimido y curl calcula el largo
+        "content-length", // curl calcula el largo
     )
 
+    /** Comillas simples POSIX. Todo dato capturado (método, URL, cabeceras, cuerpo) pasa por aquí. */
     private fun sh(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
     /** Comando curl equivalente (shell POSIX: bash/zsh/sh), o un aviso si la fila no es HTTP. */
     fun exchangeAsCurl(e: NetEntry): String {
         val item = e.item as? HttpExchange ?: return "# (esta fila no es una petición HTTP)"
+        val full = buildCurl(e, item, includeBody = true)
+        // Nunca se corta a media comilla o here-doc: si no cabe, se omite el cuerpo.
+        return if (full.length <= MAX_COPY) full else buildCurl(e, item, includeBody = false)
+    }
+
+    private fun buildCurl(e: NetEntry, item: HttpExchange, includeBody: Boolean): String {
         val head = StringBuilder("# bash/zsh/sh (no sirve en cmd.exe ni PowerShell)\n")
         if (item.truncated || e.cut) head.append("# AVISO: cuerpo incompleto\n")
         val parts = ArrayList<String>()
         parts += "curl"
         val h2 = item.protocol.lowercase().let { it == "h2" || it == "http/2" || it == "http/2.0" }
         if (h2) parts += if (item.url.startsWith("http://", true)) "--http2-prior-knowledge" else "--http2"
-        parts += if (item.method.equals("HEAD", true)) "-I" else "-X " + item.method
-        item.reqHeaders.filter { !it.first.startsWith(":") && it.first.lowercase() !in SKIP_CURL }
-            .forEach { parts += "-H " + sh(it.first + ": " + it.second) }
+        parts += if (item.method.equals("HEAD", true)) "-I" else "-X " + sh(item.method)
+        // content-encoding solo se quita si el agente descomprimió el cuerpo (gzip/deflate); br/zstd se dejan tal cual.
+        val dropEnc = encodingTokens(item.reqHeaders).let { t -> t.isNotEmpty() && !encodingUnknown(item.reqHeaders) }
+        item.reqHeaders.filter {
+            !it.first.startsWith(":") && it.first.lowercase() !in SKIP_CURL && !(dropEnc && it.first.equals("content-encoding", true))
+        }.forEach { parts += "-H " + sh(it.first + ": " + it.second) }
         parts += sh(item.url)
         val body = item.reqBody
         var stdin = ""
         if (body.isNotEmpty()) {
             val txt = bodyAsString(item.reqHeaders, body)
             when {
-                body.size > MAX_CURL_BODY -> head.append("# cuerpo ${if (txt == null) "binario " else ""}omitido (${size(body.size)}): demasiado grande para el comando\n")
+                !includeBody || body.size > MAX_CURL_BODY ->
+                    head.append("# cuerpo ${if (txt == null) "binario " else ""}omitido (${size(body.size)}): demasiado grande para el comando\n")
                 txt != null -> parts += "--data-binary " + sh(txt)
                 else -> {
                     // Binario: se decodifica de base64 por stdin (portable; printf '\x..' no lo es en dash).
@@ -339,7 +361,7 @@ internal object NetFormat {
             }
         }
         val cmd = (if (stdin.isEmpty()) "" else "base64 -d <<'B64' | ") + parts.joinToString(" \\\n  ") + (if (stdin.isEmpty()) "" else "\n$stdin")
-        return capCopy(head.toString() + cmd)
+        return head.toString() + cmd
     }
 
     // ---------------- Eventos ----------------

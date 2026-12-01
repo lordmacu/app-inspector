@@ -32,7 +32,7 @@ class NetCopyTest {
         assertEquals(listOf("POST https://a.com/p h2", ":method: POST", ":path: /p", "content-type: application/json", "{\"a\":1}", "--- respuesta: 201 ---"), t)
         val c = lines(NetFormat.exchangeAsCurl(e))
         assertTrue(c[0].startsWith("# bash/zsh/sh"))
-        assertTrue(c.contains("curl \\") && c.contains("--http2 \\") && c.contains("-X POST \\"))
+        assertTrue(c.contains("curl \\") && c.contains("--http2 \\") && c.contains("-X 'POST' \\"))
         assertTrue(c.contains("-H 'content-type: application/json' \\"))
         assertFalse(c.any { it.contains(":method") })
         assertTrue(c.contains("--data-binary '{\"a\":1}'"))
@@ -126,5 +126,36 @@ class NetCopyTest {
     @Test fun `tono por clase de estado`() {
         assertEquals(Tone.BLUE, statusTone(101)); assertEquals(Tone.GREEN, statusTone(204)); assertEquals(Tone.BLUE, statusTone(302))
         assertEquals(Tone.ORANGE, statusTone(404)); assertEquals(Tone.RED, statusTone(503))
+    }
+
+    @Test fun `metodo hostil queda entre comillas simples`() {
+        val c = NetFormat.exchangeAsCurl(entry(ex("GET`id`;x'|&\$(y)", "https://a.com/")))
+        assertTrue(c.contains("-X 'GET`id`;x'\\''|&\$(y)'"))
+        // Nada de lo capturado queda fuera de comillas.
+        assertFalse(c.lines().any { it.trim().startsWith("-X GET") })
+    }
+
+    @Test fun `solo gzip deflate identity se consideran descomprimidos`() {
+        val br = entry(ex("POST", rq = listOf("Content-Type" to "application/json", "Content-Encoding" to "br"), reqBody = "{}".toByteArray()))
+        val c = NetFormat.exchangeAsCurl(br)
+        assertTrue(c.contains("-H 'Content-Encoding: br'"))
+        assertTrue(c.contains("base64 -d")) // br: cuerpo comprimido, va como binario
+        assertFalse(NetFormat.exchangeAsText(br).contains("descomprimido"))
+        val gz = entry(ex("POST", rq = listOf("Content-Encoding" to "gzip, identity"), reqBody = "x".toByteArray()))
+        assertFalse(NetFormat.exchangeAsCurl(gz).contains("Content-Encoding"))
+        assertTrue(NetFormat.exchangeAsText(gz).contains("descomprimido"))
+    }
+
+    @Test fun `curl que no cabe omite el cuerpo sin cortar comillas`() {
+        val big = "'".repeat(NetFormat.MAX_CURL_BODY) // cada ' se escapa a 4 caracteres: supera MAX_COPY
+        val c = NetFormat.exchangeAsCurl(entry(ex("POST", reqBody = big.toByteArray())))
+        assertTrue(c.length <= NetFormat.MAX_COPY)
+        assertTrue(c.contains("# cuerpo omitido"))
+        assertFalse(c.contains("--data-binary")); assertFalse(c.contains("(recortado)"))
+    }
+
+    @Test fun `texto con NUL va por base64`() {
+        val c = NetFormat.exchangeAsCurl(entry(ex("POST", rq = listOf("Content-Type" to "text/plain"), reqBody = byteArrayOf(97, 0, 98))))
+        assertTrue(c.contains("base64 -d"))
     }
 }

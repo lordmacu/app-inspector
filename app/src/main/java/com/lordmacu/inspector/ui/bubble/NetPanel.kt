@@ -81,13 +81,16 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
     // El texto (hasta ~200 000 caracteres) se arma fuera del hilo principal.
     fun copy(e: NetEntry, curl: Boolean) {
         scope.launch {
-            val text = withContext(Dispatchers.Default) { if (curl) NetFormat.exchangeAsCurl(e) else NetFormat.exchangeAsText(e) }
+            val text = withContext(Dispatchers.Default) {
+                runCatching { if (curl) NetFormat.exchangeAsCurl(e) else NetFormat.exchangeAsText(e) }
+            }.getOrNull()
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val ok = cm != null && runCatching { cm.setPrimaryClip(ClipData.newPlainText("App Inspector", text)) }.isSuccess
-            toast = Toast(
-                if (ok) "Copiado" + (if (curl) " (cURL)" else "") + ": " + NetFormat.copyLabel(e)
-                else "No se pudo copiar (demasiado grande)",
-            )
+            val err = when {
+                text == null || cm == null -> "No se pudo copiar"
+                else -> runCatching { cm.setPrimaryClip(ClipData.newPlainText("App Inspector", text)) }.exceptionOrNull()
+                    ?.let { if (it.isTooLarge()) "No se pudo copiar (demasiado grande)" else "No se pudo copiar" }
+            }
+            toast = Toast(err ?: ("Copiado" + (if (curl) " (cURL)" else "") + ": " + NetFormat.copyLabel(e)))
         }
     }
 
@@ -257,3 +260,7 @@ private fun NetRow(e: NetEntry, modifier: Modifier) {
         }
     }
 }
+
+/** TransactionTooLargeException (Binder) o OutOfMemoryError, también como causa. */
+private fun Throwable.isTooLarge(): Boolean =
+    generateSequence(this) { it.cause }.take(5).any { it is android.os.TransactionTooLargeException || it is OutOfMemoryError }
