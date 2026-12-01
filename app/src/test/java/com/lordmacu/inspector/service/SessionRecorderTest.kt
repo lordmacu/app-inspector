@@ -152,4 +152,67 @@ class SessionRecorderTest {
         assertEquals(60, a.events(a.sessions().single().id, 0, 1000).size)
         assertEquals(20, b.events(b.sessions().single().id, 0, 1000).size)
     }
+
+    @Test fun recordsHooksAndKeepsBatchesUnderBudget() = runBlocking {
+        val sizes = ArrayList<Long>()
+        val counting = object : SessionStore(ctx, "com.hooks") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                sizes += batch.sumOf { com.lordmacu.inspector.wire.MessageSize.of(it) }
+                super.appendBatch(sessionId, batch)
+            }
+        }
+        val big = WireValue.Bytes(ByteArray(64 * 1024), true, 1 shl 20)
+        val msgs = listOf<AgentMessage>(AgentMessage.HookDef(1, "net", "tls.read")) +
+            List(200) { AgentMessage.Hook(it.toLong(), 1, 1, 1, 5, listOf(big)) }
+        val r = SessionRecorder({ counting }) { System.currentTimeMillis() }
+        r.record("com.hooks", "1.0", 5, flow { msgs.forEach { emit(it) } }) {}
+        val s = counting.sessions().single()
+        assertEquals(200L, s.hookCount)
+        assertEquals(0L, s.eventCount)
+        var after = 0L; var total = 0
+        while (true) { val pg = counting.hooks(s.id, after, 1000, "net"); if (pg.isEmpty()) break; total += pg.size; after = pg.last().seq }
+        assertEquals(200, total)
+        assertEquals(1, counting.hookDefs(s.id).size)
+        assertTrue(sizes.size > 1)
+        assertTrue(sizes.all { it <= (4L shl 20) + 128 * 1024 })
+    }
+
+    @Test fun hookBackpressureSuspendsProducerWithSmallBudget() = runBlocking {
+        // Determinista: appendBatch queda bloqueado en un latch; el productor debe suspenderse por presupuesto
+        // (256 KiB / ~64 KiB por mensaje) sin que nada avance, y reanudar al soltar el latch.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val inAppend = java.util.concurrent.CountDownLatch(1)
+        val store = object : SessionStore(ctx, "com.hookbp") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                inAppend.countDown()
+                gate.await()
+                super.appendBatch(sessionId, batch)
+            }
+        }
+        val big = WireValue.Bytes(ByteArray(64 * 1024), true, 1 shl 20)
+        val r = SessionRecorder({ store }, budgetBytes = 256 * 1024, maxBatch = 1) { System.currentTimeMillis() }
+        val emitted = java.util.concurrent.atomic.AtomicInteger(0)
+        val f = flow {
+            repeat(60) {
+                emit(AgentMessage.Hook(it.toLong(), 1, 1, 1, 5, listOf(big)))
+                emitted.incrementAndGet()
+            }
+        }
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { r.record("com.hookbp", "1", 1, f) {} }
+        assertTrue(inAppend.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        // Espera a que el emitido se estabilice (dos lecturas iguales separadas): el productor está suspendido.
+        var prev = -1
+        var stable = 0
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (stable < 5 && System.nanoTime() < deadline) {
+            val now = emitted.get()
+            if (now == prev) stable++ else { stable = 0; prev = now }
+            kotlinx.coroutines.delay(20)
+        }
+        assertTrue("emitidos=$prev", prev in 1..8)
+        gate.countDown()
+        job.join()
+        assertEquals(60, emitted.get())
+        assertEquals(60L, store.sessions().single().hookCount)
+    }
 }

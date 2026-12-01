@@ -103,7 +103,7 @@ void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode) {
   size_t n = 0;
   const HookSpec* t = hookTable(&n);
   for (size_t i = 0; i < n; i++) {
-    if (!t[i].virt) continue;
+    if (!(t[i].flags & kHookVirtual)) continue;
     if (std::strcmp(t[i].name, "exception.throw") == 0) gThrowId = static_cast<int>(i);
     if (std::strcmp(t[i].name, "exception.catch") == 0) gCatchId = static_cast<int>(i);
   }

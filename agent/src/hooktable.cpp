@@ -11,8 +11,38 @@ namespace insp {
 
 namespace {
 
+// --- Red (spec 8a; metodos sondeados en Android 15 / API 35: docs/notes/2026-12-01-ganchos-red-android15.md) ---
+// Convencion (alineada con app/.../net/HookToNetChunk.kt): categoria "net", nombre "<capa>.<op>"; objId = identidad
+// de la conexion (socket SSL, SocketImpl, canal o engine); cada gancho lleva sus BYTES en UNA sola fase: lecturas en
+// el retorno; escrituras byte[] en la entrada; escrituras ByteBuffer en el retorno (lo realmente consumido).
+constexpr uint8_t kTlsFlags = kHookConn | kHookTls | kHookOuter;
+constexpr uint8_t kEngineFlags = kHookConn | kHookTls | kHookInner;
+// TCP: debajo de un stream TLS (socket crudo de ConscryptEngineSocket) los bytes son el cifrado de lo que ya salio como
+// tls.*: no se emiten (mitad de volumen; foco de revision 1). Sin TLS de Conscrypt encima, se emiten normal.
+constexpr uint8_t kTcpFlags = kHookConn | kHookInner;
+
+// Conscrypt: plataforma (com/android/org/conscrypt), GMS (com/google/android/gms/org/conscrypt) y empaquetada en la
+// app (org/conscrypt). Mismos nombres en las tres; las de la app/GMS se arman al cargarse (ClassPrepare).
+// SSLEngine: los metodos privados por donde pasa TODO el texto en claro de wrap/unwrap (un solo ByteBuffer).
+#define INSP_CONSCRYPT(P)                                                                                            \
+  {P "/ConscryptFileDescriptorSocket$SSLOutputStream", "write", "([BII)V", "net", "tls.write",                     \
+   {ARG_BYTES(0, 1, 2), ID_FIELD("this$0", "L" P "/ConscryptFileDescriptorSocket;")}, {}, kTlsFlags},              \
+  {P "/ConscryptFileDescriptorSocket$SSLInputStream", "read", "([BII)I", "net", "tls.read", {},                      \
+   {RET_BYTES_FROM_ENTRY(0, 1), ID_FIELD("this$0", "L" P "/ConscryptFileDescriptorSocket;")}, kTlsFlags},          \
+  {P "/ConscryptEngineSocket$SSLOutputStream", "write", "([BII)V", "net", "tls.write",                             \
+   {ARG_BYTES(0, 1, 2), ID_FIELD("this$0", "L" P "/ConscryptEngineSocket;")}, {}, kTlsFlags},                      \
+  /* write(byte[]) del engine socket NO pasa por write([BII]) (va directo a writeInternal); read(byte[]) si. */      \
+  {P "/ConscryptEngineSocket$SSLOutputStream", "write", "([B)V", "net", "tls.write",                               \
+   {ARG(0), ID_FIELD("this$0", "L" P "/ConscryptEngineSocket;")}, {}, kTlsFlags},                                  \
+  {P "/ConscryptEngineSocket$SSLInputStream", "read", "([BII)I", "net", "tls.read", {},                              \
+   {RET_BYTES_FROM_ENTRY(0, 1), ID_FIELD("this$0", "L" P "/ConscryptEngineSocket;")}, kTlsFlags},                  \
+  {P "/ConscryptEngine", "writePlaintextData", "(Ljava/nio/ByteBuffer;I)I", "net", "engine.wrap", {},               \
+   {BUF_FROM_ENTRY(0), THIS_ID()}, kEngineFlags},                                                                    \
+  {P "/ConscryptEngine", "readPlaintextData", "(Ljava/nio/ByteBuffer;)I", "net", "engine.unwrap", {},               \
+   {BUF_FROM_ENTRY(0), THIS_ID()}, kEngineFlags}
+
 // La tabla de ganchos: una sola, para todas las versiones (un metodo que no existe en esta version se anuncia como
-// "(no disponible) ..." y no falla). Las tareas siguientes agregan red y eventos; por ahora solo los ganchos de prueba.
+// "(no disponible) ..." y no falla).
 const HookSpec kHooks[] = {
     // Gancho de prueba sobre la fixture: el retorno de Steps.render es "HOLA!!!".
     {"com/lordmacu/fixture/flow/Steps", "render", "(Lcom/lordmacu/fixture/flow/Token;)Ljava/lang/String;", "prueba",
@@ -25,7 +55,39 @@ const HookSpec kHooks[] = {
      {THIS_ID(), RET(), RET_BYTES_FROM_ENTRY(0, 1), ARG_BYTES(0, 1, 2)}},
     // Gancho de prueba a un metodo que no existe (en una clase ya cargada en VMInit): HOOK_DEF "(no disponible) ...".
     {"java/lang/String", "metodoQueNoExiste", "()V", "prueba", "String.metodoQueNoExiste", {}, {}},
+
+    // Red. net.conn: virtual (lo emite el motor en el primer disparo por objId de un gancho kHookConn).
+    {nullptr, nullptr, nullptr, "net", kNetConnName, {}, {}, kHookVirtual},
+    INSP_CONSCRYPT("com/android/org/conscrypt"),
+    INSP_CONSCRYPT("org/conscrypt"),
+    INSP_CONSCRYPT("com/google/android/gms/org/conscrypt"),
+    // java.net.Socket (PlainSocketImpl): los metodos privados que envuelven al nativo (todas las lecturas/escrituras
+    // pasan por ellos). objId = el SocketImpl del stream (compartido por entrada y salida).
+    {"java/net/SocketInputStream", "socketRead", "(Ljava/io/FileDescriptor;[BIII)I", "net", "tcp.read", {},
+     {RET_BYTES_FROM_ENTRY(1, 2), ID_FIELD("impl", "Ljava/net/AbstractPlainSocketImpl;")}, kTcpFlags},
+    {"java/net/SocketOutputStream", "socketWrite", "([BII)V", "net", "tcp.write",
+     {ARG_BYTES(0, 1, 2), ID_FIELD("impl", "Ljava/net/AbstractPlainSocketImpl;")}, {}, kTcpFlags},
+    // NIO (SocketChannel; tambien los streams de socket().getInputStream() de un canal pasan por aqui).
+    {"sun/nio/ch/SocketChannelImpl", "read", "(Ljava/nio/ByteBuffer;)I", "net", "tcp.read", {},
+     {BUF_FROM_ENTRY(0), THIS_ID()}, kTcpFlags},
+    {"sun/nio/ch/SocketChannelImpl", "write", "(Ljava/nio/ByteBuffer;)I", "net", "tcp.write", {},
+     {BUF_FROM_ENTRY(0), THIS_ID()}, kTcpFlags},
+    // UDP.
+    {"java/net/DatagramSocket", "send", "(Ljava/net/DatagramPacket;)V", "net", "udp.send", {PACKET(0), THIS_ID()}, {},
+     kHookConn, 0},
+    {"java/net/DatagramSocket", "receive", "(Ljava/net/DatagramPacket;)V", "net", "udp.recv", {},
+     {PACKET(0), THIS_ID()}, kHookConn},
+    {"sun/nio/ch/DatagramChannelImpl", "send", "(Ljava/nio/ByteBuffer;Ljava/net/SocketAddress;)I", "net", "udp.send",
+     {}, {BUF_FROM_ENTRY(0), THIS_ID()}, kHookConn, 1},
+    {"sun/nio/ch/DatagramChannelImpl", "receive", "(Ljava/nio/ByteBuffer;)Ljava/net/SocketAddress;", "net", "udp.recv",
+     {}, {BUF_FROM_ENTRY(0), THIS_ID()}, kHookConn},
+    {"sun/nio/ch/DatagramChannelImpl", "read", "(Ljava/nio/ByteBuffer;)I", "net", "udp.recv", {},
+     {BUF_FROM_ENTRY(0), THIS_ID()}, kHookConn},
+    {"sun/nio/ch/DatagramChannelImpl", "write", "(Ljava/nio/ByteBuffer;)I", "net", "udp.send", {},
+     {BUF_FROM_ENTRY(0), THIS_ID()}, kHookConn},
 };
+
+#undef INSP_CONSCRYPT
 
 #include "eventhooks.inc"
 
@@ -45,7 +107,7 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
   auto param = [&](int i) -> const std::string* {
     return i >= 0 && static_cast<size_t>(i) < params.size() ? &params[static_cast<size_t>(i)] : nullptr;
   };
-  int thisIds = 0;
+  int thisIds = 0, fromEntries = 0;
   for (uint8_t k = 0; k < ex.n; k++) {
     const Step& s = ex.steps[k];
     switch (s.op) {
@@ -109,10 +171,41 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
         if (!p || !isObjectDesc(*p)) { why = "INTENT_EXTRAS: el argumento no es un objeto"; return false; }
         break;
       }
+      case StepOp::IdField:
+        if (++thisIds > 1) { why = "ID_FIELD/THIS_ID repetido"; return false; }
+        if (!s.field || !*s.field) { why = "ID_FIELD sin nombre de campo"; return false; }
+        if (!s.fieldSig || !isFieldDesc(s.fieldSig) || s.fieldSig[0] != 'L') { why = "ID_FIELD: el campo no es un objeto"; return false; }
+        break;
+      case StepOp::BufFromEntry: {
+        if (!isReturn) { why = "BUF_FROM_ENTRY en onEntry"; return false; }
+        const std::string* b = param(s.a);
+        if (!b || *b != "Ljava/nio/ByteBuffer;") { why = "BUF_FROM_ENTRY: el argumento no es ByteBuffer"; return false; }
+        break;
+      }
+      case StepOp::Packet: {
+        const std::string* b = param(s.a);
+        if (!b || *b != "Ljava/net/DatagramPacket;") { why = "PACKET: el argumento no es DatagramPacket"; return false; }
+        break;
+      }
     }
+    bool fromEntry = isReturn && (s.op == StepOp::RetBytesFromEntry || s.op == StepOp::BufFromEntry || s.op == StepOp::Packet);
+    if (fromEntry && ++fromEntries > 1) { why = "mas de un paso guardado desde la entrada"; return false; }
   }
   (void)h;
   return true;
+}
+
+const Step* idStep(const Extract& ex) {
+  for (uint8_t i = 0; i < ex.n; i++)
+    if (ex.steps[i].op == StepOp::ThisId || ex.steps[i].op == StepOp::IdField) return &ex.steps[i];
+  return nullptr;
+}
+
+// El objId se fija una vez (en la entrada): si las dos fases lo piden, tiene que ser el mismo.
+bool sameId(const Step* a, const Step* b) {
+  if (!a || !b) return true;
+  if (a->op != b->op) return false;
+  return a->op == StepOp::ThisId || (std::string_view(a->field) == b->field && std::string_view(a->fieldSig) == b->fieldSig);
 }
 
 }  // namespace
@@ -161,8 +254,9 @@ bool splitSignature(const char* sig, std::vector<std::string>& params, std::stri
 }
 
 bool validateHook(const HookSpec& h, std::string& why) {
-  if (h.virt) {  // sin metodo: solo se anuncia
-    if (!h.category || !*h.category || !h.name || !*h.name) { why = "campos vacios"; return false; }
+  if (h.flags & kHookVirtual) {
+    if (!h.category || !*h.category || !h.name || !*h.name) { why = "virtual sin categoria o nombre"; return false; }
+    if (h.onEntry.n || h.onReturn.n || h.onEntry.overflow || h.onReturn.overflow) { why = "virtual con pasos"; return false; }
     return true;
   }
   if (!h.cls || !*h.cls || !h.method || !*h.method || !h.sig || !h.category || !*h.category || !h.name || !*h.name) {
@@ -179,14 +273,115 @@ bool validateHook(const HookSpec& h, std::string& why) {
   std::string ret;
   if (!splitSignature(h.sig, params, ret)) { why = "firma mal formada"; return false; }
   if (params.size() > 255) { why = "demasiados parametros"; return false; }
-  return checkSteps(h, h.onEntry, false, params, ret, why) && checkSteps(h, h.onReturn, true, params, ret, why);
+  if (!checkSteps(h, h.onEntry, false, params, ret, why) || !checkSteps(h, h.onReturn, true, params, ret, why)) return false;
+  if (!sameId(idStep(h.onEntry), idStep(h.onReturn))) { why = "objId distinto en entrada y retorno"; return false; }
+  if (h.peerArg >= 0) {
+    if (static_cast<size_t>(h.peerArg) >= params.size() || !isObjectDesc(params[static_cast<size_t>(h.peerArg)])) {
+      why = "peerArg fuera de rango o no es un objeto";
+      return false;
+    }
+  } else if (h.peerArg != -1) {
+    why = "peerArg invalido";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace insp
+
+namespace insp {
+
+namespace {
+uint32_t le32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
+void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = static_cast<uint8_t>(v >> (8 * i)); }
+}  // namespace
+
+bool shrinkLastBytes(std::vector<uint8_t>& f, size_t bytesAt, size_t maxFrame, size_t floor) {
+  if (f.size() < 5 || bytesAt < 5 || bytesAt + 10 > f.size() || f[bytesAt] != 13) return false;
+  if (static_cast<size_t>(le32(&f[0])) + 4 != f.size()) return false;
+  size_t n = le32(&f[bytesAt + 6]);
+  if (bytesAt + 10 + n != f.size() || f.size() <= maxFrame) return false;
+  size_t excess = f.size() - maxFrame;
+  if (excess >= n || n - excess < floor) return false;
+  size_t keep = n - excess;
+  f[bytesAt + 1] = 1;
+  put32(&f[bytesAt + 6], static_cast<uint32_t>(keep));
+  f.resize(bytesAt + 10 + keep);
+  put32(&f[0], static_cast<uint32_t>(f.size() - 4));
+  return true;
+}
+
+std::string formatIPv4(int32_t addr) {
+  auto u = static_cast<uint32_t>(addr);
+  return std::to_string((u >> 24) & 0xff) + "." + std::to_string((u >> 16) & 0xff) + "." +
+         std::to_string((u >> 8) & 0xff) + "." + std::to_string(u & 0xff);
+}
+
+std::string formatIPv6(const uint8_t* b) {
+  static const char kHex[] = "0123456789abcdef";
+  std::string out;
+  for (int i = 0; i < 8; i++) {
+    unsigned v = (static_cast<unsigned>(b[2 * i]) << 8) | b[2 * i + 1];
+    if (i) out += ':';
+    bool lead = true;
+    for (int sh = 12; sh >= 0; sh -= 4) {
+      unsigned d = (v >> sh) & 0xf;
+      if (d == 0 && lead && sh) continue;
+      lead = false;
+      out += kHex[d];
+    }
+  }
+  return out;
+}
+
+namespace {
+size_t seenHash(uint64_t objId) { return static_cast<size_t>((objId * 0x9E3779B97F4A7C15ull) >> 51) % ConnSeenSet::kSlots; }
+}  // namespace
+
+bool ConnSeenSet::contains(uint64_t objId) const {
+  if (!objId) return false;
+  size_t h = seenHash(objId);
+  for (size_t k = 0; k < 64; k++) {
+    uint64_t cur = slots_[(h + k) % kSlots].load(std::memory_order_acquire);
+    if (cur == objId) return true;
+    if (cur == 0) return false;
+  }
+  return false;
+}
+
+bool ConnSeenSet::insert(uint64_t objId) {
+  if (!objId) return false;
+  if (n_.load(std::memory_order_relaxed) >= kConnSeenMax) clear();
+  size_t h = seenHash(objId);
+  for (size_t k = 0; k < 64; k++) {
+    std::atomic<uint64_t>& slot = slots_[(h + k) % kSlots];
+    uint64_t cur = slot.load(std::memory_order_acquire);
+    if (cur == objId) return false;
+    if (cur == 0) {
+      if (slot.compare_exchange_strong(cur, objId, std::memory_order_acq_rel)) {
+        n_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+      }
+      if (cur == objId) return false;
+    }
+  }
+  // Racimo lleno: se vacia y se cuenta como nuevo (a lo sumo un net.conn repetido).
+  clear();
+  return true;
+}
+
+void ConnSeenSet::clear() {
+  for (auto& s : slots_) s.store(0, std::memory_order_relaxed);
+  n_.store(0, std::memory_order_release);
 }
 
 bool validateHook(const HookSpec* table, size_t i, std::string& why) {
   if (!validateHook(table[i], why)) return false;
   const HookSpec& h = table[i];
+  if (h.flags & kHookVirtual) return true;  // sin (clase, metodo, firma)
   for (size_t j = 0; j < i; j++) {
     const HookSpec& o = table[j];
+    if (o.flags & kHookVirtual) continue;
     if (std::string_view(o.cls) == h.cls && std::string_view(o.method) == h.method && std::string_view(o.sig) == h.sig) {
       why = "duplicado del gancho " + std::to_string(j) + " (" + h.cls + "." + h.method + h.sig + ")";
       return false;

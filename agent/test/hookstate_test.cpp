@@ -165,3 +165,19 @@ TEST_CASE("entrada descartada por el tope: popFrom(depth) saca el frame viejo y 
   CHECK_FALSE(st.popMatch(5, ka, out, none));  // su retorno no encuentra el frame viejo: no sale "ok" con datos ajenos
   CHECK(st.n == 0);
 }
+
+TEST_CASE("entrada descartada por el tope con location 0 cabeza de bucle: el tope se marca ambiguo, no se saca") {
+  FrameStack<E, 4> st{};
+  Released rel;
+  st.push(E{5, ka, false, 1}, rel);
+  REQUIRE(st.topIs(5, ka));
+  Released marked;
+  st.markTopAmbiguous(marked);  // lo que hace el camino del tope cuando zeroIsTarget && topIs
+  CHECK(marked.ids == std::vector<int>{1});
+  CHECK(st.n == 1);
+  CHECK(st.items[0].ambiguous);
+  E out{};
+  Released none;
+  CHECK(st.popMatch(5, ka, out, none));  // el retorno desapila el frame, pero sin datos (ambiguo)
+  CHECK(out.ambiguous);
+}

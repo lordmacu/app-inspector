@@ -95,8 +95,8 @@ const HookSpec kEventHooks[] = {
     {"java/lang/Runtime", "loadLibrary0", "(Ljava/lang/ClassLoader;Ljava/lang/Class;" STR ")V", "lib", "lib.load", {ARG(2)}, {}},
     {"java/lang/Runtime", "load0", "(Ljava/lang/Class;" STR ")V", "lib", "lib.load", {ARG(1)}, {}},
     // --- excepciones: las emite events.cpp desde los eventos JVMTI Exception/ExceptionCatch (ganchos "virtuales") ---
-    {"", "throw", "()V", "exception", "exception.throw", {}, {}, true},
-    {"", "catch", "()V", "exception", "exception.catch", {}, {}, true},
+    {nullptr, nullptr, nullptr, "exception", "exception.throw", {}, {}, kHookVirtual},
+    {nullptr, nullptr, nullptr, "exception", "exception.catch", {}, {}, kHookVirtual},
 };
 
 #undef STR

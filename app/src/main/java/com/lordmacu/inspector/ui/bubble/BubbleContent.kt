@@ -3,6 +3,8 @@ package com.lordmacu.inspector.ui.bubble
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -115,11 +118,14 @@ fun PanelContent(ctrl: BubbleController) {
                             )
                         }
                     }
-                    if (s?.state == SessionState.RECORDING) {
-                        TextButton(onClick = { tab = 0 }, enabled = tab != 0) { Text("Traza") }
-                        TextButton(onClick = { tab = 1 }, enabled = tab != 1) { Text("Filtros") }
-                    }
                     TextButton(onClick = { ctrl.closePanel() }) { Text("Cerrar") }
+                }
+                if (s?.state == SessionState.RECORDING) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        listOf("Traza", "Filtros", "Red", "Eventos").forEachIndexed { i, label ->
+                            TextButton(onClick = { tab = i }, enabled = tab != i) { Text(label) }
+                        }
+                    }
                 }
                 s?.notice?.let { msg ->
                     Text(
@@ -137,6 +143,21 @@ fun PanelContent(ctrl: BubbleController) {
                         s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
                     tab == 1 -> FilterEditor(ctrl, p)
+                    tab == 2 || tab == 3 -> {
+                        val r by produceState<Result<BubbleController.SessionFeeds>?>(null, p, s.sessionId) {
+                            value = ctrl.feedsResult(p, s.sessionId)
+                        }
+                        val res = r
+                        when {
+                            res == null -> Starting()
+                            res.isFailure -> Text(
+                                res.exceptionOrNull()?.message ?: "No se pudo abrir la base de sesiones.",
+                                color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(8.dp),
+                            )
+                            tab == 2 -> NetPanel(res.getOrThrow().net)
+                            else -> EventsPanel(res.getOrThrow().events)
+                        }
+                    }
                     else -> TracePanel(ctrl, p, s)
                 }
             }

@@ -7,6 +7,7 @@
 #include "doctest.h"
 #include "hooktable.h"
 #include "sig.h"
+#include "wire.h"
 
 using namespace insp;
 
@@ -20,13 +21,17 @@ TEST_CASE("la tabla de ganchos se valida") {
   for (size_t i = 0; i < n; i++) {
     const HookSpec& h = t[i];
     INFO("gancho " << i << ": " << (h.cls ? h.cls : "?") << "." << (h.method ? h.method : "?"));
-    ParsedSig p;
-    CHECK(parseSignature(h.sig, p));  // firma bien formada
     std::string why;
     CHECK_MESSAGE(validateHook(h, why), why);
     std::string whyTable;
     CHECK_MESSAGE(validateHook(t, i, whyTable), whyTable);  // incluye: sin duplicados en TODA la tabla
     CHECK(std::strncmp(h.name, kUnavailablePrefix, std::strlen(kUnavailablePrefix)) != 0);
+    if (h.flags & kHookVirtual) {
+      CHECK(seen.insert(std::string("virtual:") + h.name).second);
+      continue;
+    }
+    ParsedSig p;
+    CHECK(parseSignature(h.sig, p));  // firma bien formada
     CHECK(seen.insert(std::string(h.cls) + "." + h.method + h.sig).second);  // sin duplicados
   }
 }
@@ -36,6 +41,7 @@ TEST_CASE("la tabla trae el gancho de prueba sobre Steps.render con RET") {
   const HookSpec* t = hookTable(&n);
   bool found = false;
   for (size_t i = 0; i < n; i++) {
+    if (t[i].flags & kHookVirtual) continue;
     if (std::strcmp(t[i].cls, "com/lordmacu/fixture/flow/Steps") == 0 && std::strcmp(t[i].method, "render") == 0) {
       found = true;
       CHECK(std::strcmp(t[i].sig, "(Lcom/lordmacu/fixture/flow/Token;)Ljava/lang/String;") == 0);
@@ -120,10 +126,10 @@ TEST_CASE("la tabla trae los ganchos de eventos con las categorias y nombres del
                            "exception.catch"})
     CHECK_MESSAGE(names.count(want) == 1, want);
   // Log.println_native es nativo: no se engancha.
-  for (size_t i = 0; i < n; i++) CHECK(std::strcmp(t[i].method, "println_native") != 0);
+  for (size_t i = 0; i < n; i++) CHECK(((t[i].flags & kHookVirtual) != 0 || std::strcmp(t[i].method, "println_native") != 0));
   // Los dos ganchos de excepciones son virtuales (sin metodo).
   for (size_t i = 0; i < n; i++)
-    if (std::strncmp(t[i].name, "exception.", 10) == 0) CHECK(t[i].virt);
+    if (std::strncmp(t[i].name, "exception.", 10) == 0) CHECK((t[i].flags & kHookVirtual) != 0);
 }
 
 TEST_CASE("validateHook: pasos de eventos") {
@@ -136,7 +142,7 @@ TEST_CASE("validateHook: pasos de eventos") {
   CHECK(bad({c, "execute", "(Ljava/lang/String;I)V", "sql", "sql.exec", {}, {ENTRY_ARG_TEXT(0)}}));                   // no es Object[]
   CHECK(bad({c, "execute", "(Ljava/lang/String;)V", "sql", "sql.exec", {INTENT_EXTRAS(1)}, {}}));                     // fuera de rango
   CHECK_FALSE(bad({c, "execute", "(Ljava/lang/String;)V", "sql", "sql.exec", {CONST_INT(4), FIELD(0, "a.b.c", "Ljava/lang/String;")}, {}}));
-  CHECK_FALSE(bad({"", "throw", "()V", "exception", "exception.throw", {}, {}, true}));
+  CHECK_FALSE(bad({nullptr, nullptr, nullptr, "exception", "exception.throw", {}, {}, kHookVirtual}));
 }
 
 TEST_CASE("pasos de eventos nuevos: CONST_INT de 32 bits, OUTCOME, ARG/FIELD en el retorno, offset -1") {
@@ -159,4 +165,228 @@ TEST_CASE("validateHook: INTENT_EXTRAS y BUFFER_BYTES solo en onEntry") {
   CHECK_FALSE(bad({c, "m", "(Landroid/content/Intent;)V", "intent", "intent.start", {INTENT_EXTRAS(0)}, {}}));
   CHECK(bad({c, "m", "(Landroid/content/Intent;)V", "intent", "intent.start", {}, {INTENT_EXTRAS(0)}}));
   CHECK(bad({c, "m", "(Ljava/nio/ByteBuffer;)V", "dex", "dex.load", {}, {BUFFER_BYTES(0)}}));
+}
+
+// --- Red (Task 4) ---
+
+namespace {
+
+const HookSpec* findHook(const char* cls, const char* method, const char* sig) {
+  size_t n = 0;
+  const HookSpec* t = hookTable(&n);
+  for (size_t i = 0; i < n; i++)
+    if (!(t[i].flags & kHookVirtual) && std::strcmp(t[i].cls, cls) == 0 && std::strcmp(t[i].method, method) == 0 &&
+        std::strcmp(t[i].sig, sig) == 0)
+      return &t[i];
+  return nullptr;
+}
+
+bool isRead(const std::string& name) {
+  return name == "tls.read" || name == "tcp.read" || name == "udp.recv" || name == "engine.unwrap";
+}
+bool isWrite(const std::string& name) {
+  return name == "tls.write" || name == "tcp.write" || name == "udp.send" || name == "engine.wrap";
+}
+int bytesSteps(const Extract& ex) {
+  int k = 0;
+  for (uint8_t i = 0; i < ex.n; i++) {
+    StepOp op = ex.steps[i].op;
+    // ARG en la red solo se usa sobre byte[] (write(byte[]) del engine socket).
+    if (op == StepOp::Arg || op == StepOp::ArgBytes || op == StepOp::RetBytesFromEntry || op == StepOp::BufFromEntry ||
+        op == StepOp::Packet)
+      k++;
+  }
+  return k;
+}
+const Step* idStep(const Extract& ex) {
+  for (uint8_t i = 0; i < ex.n; i++)
+    if (ex.steps[i].op == StepOp::IdField) return &ex.steps[i];
+  return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("red: un solo net.conn virtual y nombres <capa>.<op> conocidos") {
+  size_t n = 0;
+  const HookSpec* t = hookTable(&n);
+  int conns = 0, net = 0;
+  for (size_t i = 0; i < n; i++) {
+    const HookSpec& h = t[i];
+    if (std::strcmp(h.category, "net") != 0) continue;
+    net++;
+    std::string name = h.name;
+    INFO(name << " " << (h.cls ? h.cls : "") << "." << (h.method ? h.method : ""));
+    if (h.flags & kHookVirtual) {
+      CHECK(name == kNetConnName);
+      conns++;
+      continue;
+    }
+    REQUIRE((isRead(name) || isWrite(name)));
+    // Cada gancho lleva los bytes en UNA sola fase: lecturas en el retorno; escrituras byte[] en la entrada;
+    // escrituras ByteBuffer en el retorno (lo realmente consumido: position de entrada -> position de salida).
+    CHECK(bytesSteps(h.onEntry) + bytesSteps(h.onReturn) == 1);
+    if (isRead(name)) CHECK(bytesSteps(h.onReturn) == 1);
+    if (isWrite(name) && bytesSteps(h.onEntry) == 0) CHECK(h.onReturn.has(StepOp::BufFromEntry));
+    // objId: identidad de la conexion (THIS_ID o ID_FIELD) y net.conn en el primer disparo.
+    bool id = h.onEntry.has(StepOp::ThisId) || h.onEntry.has(StepOp::IdField) || h.onReturn.has(StepOp::ThisId) ||
+              h.onReturn.has(StepOp::IdField);
+    CHECK(id);
+    CHECK((h.flags & kHookConn) != 0);
+    bool tlsLayer = name.rfind("tls.", 0) == 0 || name.rfind("engine.", 0) == 0;
+    CHECK(((h.flags & kHookTls) != 0) == tlsLayer);
+    // SSLEngine y TCP debajo de un stream TLS (ConscryptEngineSocket) se callan: ya salio como tls.* / es cifrado.
+    if (name.rfind("engine.", 0) == 0 || name.rfind("tcp.", 0) == 0) CHECK((h.flags & kHookInner) != 0);
+    if (name.rfind("udp.", 0) == 0) CHECK((h.flags & kHookInner) == 0);
+    if (name.rfind("tls.", 0) == 0) CHECK((h.flags & kHookOuter) != 0);
+  }
+  CHECK(conns == 1);
+  CHECK(net > 10);
+}
+
+TEST_CASE("red: los metodos de Android 15 sondeados estan en la tabla (tres variantes de Conscrypt)") {
+  for (const char* pkg : {"com/android/org/conscrypt", "org/conscrypt", "com/google/android/gms/org/conscrypt"}) {
+    std::string p(pkg);
+    INFO(p);
+    for (const char* sock : {"ConscryptFileDescriptorSocket", "ConscryptEngineSocket"}) {
+      const HookSpec* r = findHook((p + "/" + sock + "$SSLInputStream").c_str(), "read", "([BII)I");
+      const HookSpec* w = findHook((p + "/" + sock + "$SSLOutputStream").c_str(), "write", "([BII)V");
+      REQUIRE(r);
+      REQUIRE(w);
+      CHECK(std::string(r->name) == "tls.read");
+      CHECK(std::string(w->name) == "tls.write");
+      // objId = el socket (this$0), no el stream: lectura y escritura caen en la misma conexion.
+      const Step* ri = idStep(r->onReturn);
+      const Step* wi = idStep(w->onEntry);
+      REQUIRE(ri);
+      REQUIRE(wi);
+      CHECK(std::string(ri->field) == "this$0");
+      CHECK(std::string(wi->field) == "this$0");
+      CHECK(std::string(wi->fieldSig) == "L" + p + "/" + sock + ";");
+      CHECK(std::string(ri->fieldSig) == "L" + p + "/" + sock + ";");
+    }
+    const HookSpec* w1 = findHook((p + "/ConscryptEngineSocket$SSLOutputStream").c_str(), "write", "([B)V");
+    REQUIRE(w1);
+    CHECK(std::string(w1->name) == "tls.write");
+    CHECK(w1->onEntry.steps[0].op == StepOp::Arg);
+    const HookSpec* wrap = findHook((p + "/ConscryptEngine").c_str(), "writePlaintextData", "(Ljava/nio/ByteBuffer;I)I");
+    const HookSpec* unwrap = findHook((p + "/ConscryptEngine").c_str(), "readPlaintextData", "(Ljava/nio/ByteBuffer;)I");
+    REQUIRE(wrap);
+    REQUIRE(unwrap);
+    CHECK(std::string(wrap->name) == "engine.wrap");
+    CHECK(std::string(unwrap->name) == "engine.unwrap");
+  }
+  struct Want { const char* cls; const char* m; const char* sig; const char* name; };
+  const Want want[] = {
+      {"java/net/SocketInputStream", "socketRead", "(Ljava/io/FileDescriptor;[BIII)I", "tcp.read"},
+      {"java/net/SocketOutputStream", "socketWrite", "([BII)V", "tcp.write"},
+      {"sun/nio/ch/SocketChannelImpl", "read", "(Ljava/nio/ByteBuffer;)I", "tcp.read"},
+      {"sun/nio/ch/SocketChannelImpl", "write", "(Ljava/nio/ByteBuffer;)I", "tcp.write"},
+      {"java/net/DatagramSocket", "send", "(Ljava/net/DatagramPacket;)V", "udp.send"},
+      {"java/net/DatagramSocket", "receive", "(Ljava/net/DatagramPacket;)V", "udp.recv"},
+      {"sun/nio/ch/DatagramChannelImpl", "send", "(Ljava/nio/ByteBuffer;Ljava/net/SocketAddress;)I", "udp.send"},
+      {"sun/nio/ch/DatagramChannelImpl", "receive", "(Ljava/nio/ByteBuffer;)Ljava/net/SocketAddress;", "udp.recv"},
+      {"sun/nio/ch/DatagramChannelImpl", "read", "(Ljava/nio/ByteBuffer;)I", "udp.recv"},
+      {"sun/nio/ch/DatagramChannelImpl", "write", "(Ljava/nio/ByteBuffer;)I", "udp.send"},
+  };
+  for (const Want& x : want) {
+    INFO(x.cls << "." << x.m << x.sig);
+    const HookSpec* h = findHook(x.cls, x.m, x.sig);
+    REQUIRE(h);
+    CHECK(std::string(h->name) == x.name);
+  }
+  // El destino de un DatagramSocket.send sale del paquete; el de DatagramChannel.send, del SocketAddress.
+  CHECK(findHook("java/net/DatagramSocket", "send", "(Ljava/net/DatagramPacket;)V")->peerArg == 0);
+  CHECK(findHook("sun/nio/ch/DatagramChannelImpl", "send", "(Ljava/nio/ByteBuffer;Ljava/net/SocketAddress;)I")->peerArg == 1);
+}
+
+TEST_CASE("validateHook: pasos de red") {
+  std::string why;
+  auto bad = [&](HookSpec h) { return !validateHook(h, why); };
+  const char* c = "sun/nio/ch/SocketChannelImpl";
+  CHECK_FALSE(bad({c, "read", "(Ljava/nio/ByteBuffer;)I", "net", "tcp.read", {}, {BUF_FROM_ENTRY(0), THIS_ID()}}));
+  CHECK(bad({c, "read", "(Ljava/nio/ByteBuffer;)I", "net", "tcp.read", {BUF_FROM_ENTRY(0)}, {}}));  // en la entrada
+  CHECK(bad({c, "read", "([B)I", "net", "tcp.read", {}, {BUF_FROM_ENTRY(0)}}));                     // no es ByteBuffer
+  CHECK(bad({c, "read", "(Ljava/nio/ByteBuffer;)I", "net", "tcp.read", {}, {BUF_FROM_ENTRY(1)}}));  // fuera de rango
+  const char* d = "java/net/DatagramSocket";
+  CHECK_FALSE(bad({d, "send", "(Ljava/net/DatagramPacket;)V", "net", "udp.send", {PACKET(0), THIS_ID()}, {}, kHookConn, 0}));
+  CHECK_FALSE(bad({d, "receive", "(Ljava/net/DatagramPacket;)V", "net", "udp.recv", {}, {PACKET(0), THIS_ID()}}));
+  CHECK(bad({d, "send", "(Ljava/lang/Object;)V", "net", "udp.send", {PACKET(0)}, {}}));         // no es DatagramPacket
+  CHECK(bad({d, "send", "(Ljava/net/DatagramPacket;)V", "net", "udp.send", {PACKET(0)}, {}, kHookConn, 1}));  // peerArg
+  CHECK(bad({d, "send", "(I)V", "net", "udp.send", {}, {}, kHookConn, 0}));                    // peerArg no es objeto
+  // ID_FIELD: solo uno, no junto a THIS_ID, con nombre y firma de objeto.
+  const char* s = "com/android/org/conscrypt/ConscryptFileDescriptorSocket$SSLOutputStream";
+  const char* sockSig = "Lcom/android/org/conscrypt/ConscryptFileDescriptorSocket;";
+  CHECK_FALSE(bad({s, "write", "([BII)V", "net", "tls.write", {ARG_BYTES(0, 1, 2), ID_FIELD("this$0", sockSig)}, {}}));
+  CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", sockSig), THIS_ID()}, {}}));
+  CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", "I")}, {}}));
+  CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("", sockSig)}, {}}));
+  // El objId se fija en la entrada: si las dos fases lo piden, tiene que ser la misma identidad.
+  CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", sockSig)}, {THIS_ID()}}));
+  CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", sockSig)}, {ID_FIELD("socket", sockSig)}}));
+  CHECK_FALSE(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", sockSig)}, {ID_FIELD("this$0", sockSig)}}));
+  CHECK_FALSE(bad({s, "write", "([BII)V", "net", "tls.write", {THIS_ID()}, {THIS_ID()}}));
+  // Un solo paso "desde la entrada" por retorno (hay un unico estado guardado por frame).
+  CHECK(bad({"java/io/InputStream", "read", "([BII)I", "net", "tls.read", {},
+             {RET_BYTES_FROM_ENTRY(0, 1), RET_BYTES_FROM_ENTRY(0, 1)}}));
+  // Virtual: sin clase/metodo, con categoria y nombre.
+  CHECK_FALSE(bad({nullptr, nullptr, nullptr, "net", "net.conn", {}, {}, kHookVirtual}));
+  CHECK(bad({nullptr, nullptr, nullptr, "net", "", {}, {}, kHookVirtual}));
+  CHECK(bad({nullptr, nullptr, nullptr, "net", "net.conn", {THIS_ID()}, {}, kHookVirtual}));
+}
+
+TEST_CASE("shrinkLastBytes: recorta el BYTES final en vez de descartar la trama") {
+  // Trama HOOK con un BYTES de 1000 bytes (totalLen 5000, sin truncar) al final.
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  w.begin(MSG_HOOK); w.u64(1); w.u32(2); w.u16(3); w.u8(0); w.u64(4); w.u8(1);
+  size_t at = f.size();
+  std::vector<uint8_t> data(1000, 0x41);
+  w.u8(13); w.u8(0); w.u32(5000); w.u32(1000);
+  f.insert(f.end(), data.begin(), data.end());
+  w.end();
+  const size_t full = f.size();
+  std::vector<uint8_t> g = f;
+  CHECK_FALSE(shrinkLastBytes(g, at, full, 16));      // ya cabe
+  CHECK_FALSE(shrinkLastBytes(g, at, at + 10 + 8, 16));  // ni con el piso
+  CHECK(g == f);
+  REQUIRE(shrinkLastBytes(g, at, full - 400, 16));
+  CHECK(g.size() == full - 400);
+  CHECK(g[at] == 13);
+  CHECK(g[at + 1] == 1);                                                   // truncated
+  CHECK((g[at + 2] | g[at + 3] << 8 | g[at + 4] << 16 | g[at + 5] << 24) == 5000);  // totalLen original
+  CHECK((g[at + 6] | g[at + 7] << 8 | g[at + 8] << 16 | g[at + 9] << 24) == 600);   // n
+  CHECK(static_cast<size_t>(g[0] | g[1] << 8 | g[2] << 16 | g[3] << 24) + 4 == g.size());  // largo de la trama
+  std::vector<uint8_t> h = f;
+  CHECK_FALSE(shrinkLastBytes(h, at - 1, full - 400, 16));  // no es un BYTES
+  h.push_back(0);
+  CHECK_FALSE(shrinkLastBytes(h, at, full - 400, 16));      // el BYTES no es el ultimo valor / largo roto
+}
+
+TEST_CASE("formatIPv4 / formatIPv6 como InetAddress.getHostAddress") {
+  CHECK(formatIPv4(0x7f000001) == "127.0.0.1");
+  CHECK(formatIPv4(static_cast<int32_t>(0xC0A80A01u)) == "192.168.10.1");
+  CHECK(formatIPv4(0) == "0.0.0.0");
+  uint8_t lo[16] = {};
+  lo[15] = 1;
+  CHECK(formatIPv6(lo) == "0:0:0:0:0:0:0:1");
+  uint8_t g[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0xbc, 0xff, 0xff};
+  CHECK(formatIPv6(g) == "2001:db8:0:0:0:0:abc:ffff");
+}
+
+TEST_CASE("ConnSeenSet: el primer disparo por objId es nuevo; se vacia al llenarse") {
+  static ConnSeenSet s;  // grande: fuera de la pila
+  s.clear();
+  CHECK_FALSE(s.contains(0x1234));
+  CHECK(s.insert(0x1234));
+  CHECK(s.contains(0x1234));
+  CHECK_FALSE(s.insert(0x1234));
+  CHECK(s.insert(0x1235));
+  CHECK_FALSE(s.insert(0));  // sin identidad: nunca se anuncia
+  CHECK(s.size() == 2);
+  for (uint64_t i = 1; i <= ConnSeenSet::kConnSeenMax + 10; i++) s.insert(0x100000 + i * 8192);  // colisionan en el hash
+  CHECK(s.size() <= ConnSeenSet::kConnSeenMax);
+  // Tras vaciarse, un id ya visto vuelve a ser nuevo (se re-anuncia, nunca se pierde).
+  s.clear();
+  CHECK(s.size() == 0);
+  CHECK(s.insert(0x1234));
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -49,6 +50,13 @@ enum class StepOp : uint8_t {
   Outcome,            // OUTCOME(): "ok" al retornar; "threw" si el frame salio por excepcion (se emite al descubrirlo, con
                       // ELAPSED_US ilegible: la duracion real se ignora). OUTCOME_THREW_ONLY(): solo emite si salio por excepcion
   ConstNull,          // CONST_NULL(): valor null fijo (mantiene la forma de los valores entre ganchos hermanos)
+  IdField,            // ID_FIELD("campo", "sig"): objId = hash de identidad de this.campo (campo declarado en la clase
+                      // del metodo; si falta o es null, el de this). No agrega valor.
+  BufFromEntry,       // BUF_FROM_ENTRY(i): ByteBuffer i; en la entrada se guarda el buffer y su position; en el retorno
+                      // se emite BYTES [position de la entrada, position actual) (solo en onReturn). Heap: hb/offset por
+                      // campos; directo sin hb: GetDirectBufferAddress.
+  Packet,             // PACKET(i): DatagramPacket i -> BYTES buf[offset..offset+length] (campos). En onReturn usa el
+                      // paquete guardado en la entrada (el largo ya es el recibido).
 };
 
 struct Step {
@@ -71,6 +79,9 @@ constexpr Step FIELD(int argIdx, const char* name, const char* sig) {
   return Step{StepOp::Field, static_cast<int8_t>(argIdx), 0, 0, name, sig};
 }
 constexpr Step THIS_ID() { return Step{StepOp::ThisId, 0, 0, 0, nullptr, nullptr}; }
+constexpr Step ID_FIELD(const char* name, const char* sig) { return Step{StepOp::IdField, -1, 0, 0, name, sig}; }
+constexpr Step BUF_FROM_ENTRY(int i) { return Step{StepOp::BufFromEntry, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
+constexpr Step PACKET(int i) { return Step{StepOp::Packet, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 
 constexpr Step CONST_INT(int n) { return Step{StepOp::ConstInt, 0, 0, 0, nullptr, nullptr, n}; }
 constexpr Step ENTRY_ARG_TEXT(int i) { return Step{StepOp::EntryArgText, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
@@ -101,7 +112,18 @@ struct Extract {
   }
 };
 
+// Banderas de una entrada de la tabla.
+enum : uint8_t {
+  kHookConn = 1,     // red: en el primer disparo por objId se emite ademas un HOOK "net.conn" (host, port, tls)
+  kHookTls = 2,      // red: el valor `tls` de su net.conn es true (bytes en claro de la capa TLS)
+  kHookOuter = 4,    // red: capa TLS de un socket; un gancho kHookInner llamado debajo de este no emite
+  kHookInner = 8,    // red: SSLEngine y TCP; se calla si un metodo kHookOuter esta en la pila (ConscryptEngineSocket
+                     // ya emitio esos bytes en claro como tls.*): ni duplicado ni el cifrado de debajo
+  kHookVirtual = 16, // sin metodo: solo nombre/categoria (su HOOK_DEF sale al iniciar); lo emite el motor (net.conn)
+};
+
 // Una entrada de la tabla. cls en formato interno JNI ("java/net/Socket"); sig = descriptor JNI del metodo.
+// peerArg: indice del argumento con el destino (DatagramPacket o SocketAddress) para net.conn; -1 = ninguno.
 struct HookSpec {
   const char* cls;
   const char* method;
@@ -110,8 +132,39 @@ struct HookSpec {
   const char* name;
   Extract onEntry;
   Extract onReturn;
-  // Gancho "virtual" (sin metodo): solo anuncia su HOOK_DEF; lo emite otro codigo (eventos JVMTI de excepciones).
-  bool virt = false;
+  uint8_t flags = 0;
+  int8_t peerArg = -1;
+};
+
+// Nombre del gancho virtual de conexiones (categoria "net").
+constexpr const char* kNetConnName = "net.conn";
+
+// "Degradar en vez de descartar": f es una trama HOOK completa (u32 largo | tipo | ...) cuyo ULTIMO valor es un BYTES
+// (tag 13) que empieza en bytesAt. Si la trama no cabe en maxFrame, recorta los datos de ese BYTES para que quepa,
+// marca truncated=1, conserva totalLen y corrige n y el largo de la trama. No baja de `floor` bytes de datos. true si
+// recorto; false si no hacia falta, no alcanza o la trama no tiene esa forma.
+bool shrinkLastBytes(std::vector<uint8_t>& f, size_t bytesAt, size_t maxFrame, size_t floor);
+
+// Direccion IP como texto, igual que InetAddress.getHostAddress: IPv4 desde el int de InetAddressHolder.address
+// (big endian: 0x7f000001 -> "127.0.0.1"); IPv6 desde los 16 bytes (forma completa "0:0:0:0:0:0:0:1").
+std::string formatIPv4(int32_t addr);
+std::string formatIPv6(const uint8_t* b16);
+
+// Conjunto de objIds ya anunciados con net.conn (sin bloqueo; un falso "nuevo" solo duplica un net.conn). Al llegar
+// a kConnSeenMax se vacia: en una app de larga vida se re-anuncian las conexiones vivas, nunca se pierden.
+class ConnSeenSet {
+ public:
+  static constexpr size_t kSlots = 8192;
+  static constexpr size_t kConnSeenMax = 6144;
+  // true si objId (!= 0) no estaba y quedo marcado.
+  bool insert(uint64_t objId);
+  bool contains(uint64_t objId) const;
+  void clear();
+  size_t size() const { return n_.load(std::memory_order_relaxed); }
+
+ private:
+  std::atomic<uint64_t> slots_[kSlots] = {};
+  std::atomic<size_t> n_{0};
 };
 
 // La tabla de ganchos (una sola, en hooktable.cpp). hookId = indice en la tabla.

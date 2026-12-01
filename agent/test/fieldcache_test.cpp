@@ -4,7 +4,7 @@
 using namespace insp;
 
 TEST_CASE("FieldCache: la misma clase y nombre acierta; clases homonimas (claves distintas) no comparten") {
-  FieldCache<int, long> c(8);
+  FieldCache<int, long, 8> c;
   const int loaderA = 1, loaderB = 2;  // "la misma clase" cargada por dos class loaders = dos claves
   CHECK(c.insert("key", loaderA, 100));
   CHECK(c.find("key", [&](int k) { return k == loaderA; }) != nullptr);
@@ -17,7 +17,7 @@ TEST_CASE("FieldCache: la misma clase y nombre acierta; clases homonimas (claves
 }
 
 TEST_CASE("FieldCache: acotada y con entradas negativas por clave") {
-  FieldCache<int, bool> c(2);
+  FieldCache<int, bool, 2> c;
   CHECK(c.insert("a", 1, false));  // negativa: el campo no existe en esa clase
   CHECK(c.insert("b", 1, true));
   CHECK_FALSE(c.insert("c", 1, true));  // llena
@@ -26,4 +26,10 @@ TEST_CASE("FieldCache: acotada y con entradas negativas por clave") {
   REQUIRE(v != nullptr);
   CHECK_FALSE(*v);
   CHECK(c.find("a", [](int k) { return k == 2; }) == nullptr);
+}
+
+TEST_CASE("FieldCache: nombre demasiado largo no entra") {
+  FieldCache<int, int, 4> c;
+  CHECK_FALSE(c.insert(std::string(100, 'x').c_str(), 1, 1));
+  CHECK(c.size() == 0);
 }
