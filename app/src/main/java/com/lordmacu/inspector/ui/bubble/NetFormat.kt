@@ -211,6 +211,98 @@ internal object NetFormat {
     internal fun midCut(s: String, max: Int): String =
         if (s.length <= max) s else s.take(max * 2 / 3) + "…" + s.takeLast(max - max * 2 / 3 - 1)
 
+    // ---------------- Copiar ----------------
+
+    /** Texto breve de la fila para la confirmación ("GET https://…"). */
+    fun copyLabel(e: NetEntry): String = when (val i = e.item) {
+        is HttpExchange -> i.method + " " + midCut(i.url, 60)
+        else -> target(e)
+    }
+
+    /** (host:port, ruta) de la fila; la ruta puede ir vacía. */
+    fun hostAndPath(e: NetEntry): Pair<String, String> {
+        val i = e.item as? HttpExchange ?: return target(e) to ""
+        val m = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*)(.*)$").find(i.url)
+        val authority = m?.groupValues?.get(1) ?: i.reqHeaders.header(":authority") ?: i.reqHeaders.header("host") ?: e.peer
+            ?: return "" to i.url
+        val rest = m?.groupValues?.get(2) ?: i.url
+        val port = e.peer?.substringAfterLast(':', "")?.takeIf { it.isNotEmpty() }
+        val host = if (':' in authority.substringAfterLast(']') || port == null) authority else "$authority:$port"
+        return host to rest.ifEmpty { "/" }
+    }
+
+    const val MAX_COPY = 1 shl 20
+
+    private fun isTextBody(headers: Headers, body: ByteArray): Boolean {
+        val ct = headers.header("content-type")?.lowercase().orEmpty()
+        return ct.contains("json") || ct.startsWith("text/") || ct.contains("xml") ||
+            ct.contains("javascript") || ct.contains("x-www-form-urlencoded") || looksText(body)
+    }
+
+    private fun copyBody(headers: Headers, body: ByteArray, decoded: String?): String = when {
+        decoded != null -> decoded
+        body.isEmpty() -> ""
+        isTextBody(headers, body) -> String(body, Charsets.UTF_8)
+        else -> "(binario, ${size(body.size)}, en hex)\n" + hex(body, MAX_COPY / 8)
+    }
+
+    private fun headLines(h: Headers) = h.joinToString("") { it.first + ": " + it.second + "\n" }
+
+    private fun capCopy(s: String) = if (s.length > MAX_COPY) s.take(MAX_COPY) + "\n… (recortado)" else s
+
+    private fun wsLines(msgs: List<WsMessage>) =
+        msgs.joinToString("") { (if (it.outgoing) "↑ " else "↓ ") + wsOpcode(it.opcode) + ": " + wsText(it) + "\n" }
+
+    /** Intercambio completo como texto HTTP, listo para el portapapeles (máx. ~1 MiB). */
+    fun exchangeAsText(e: NetEntry): String {
+        val sb = StringBuilder()
+        when (val item = e.item) {
+            is HttpExchange -> {
+                sb.append("${item.method} ${item.url} ${item.protocol}\n")
+                sb.append(headLines(item.reqHeaders)).append('\n')
+                sb.append(copyBody(item.reqHeaders, item.reqBody, item.reqDecoded)).append('\n')
+                sb.append("--- respuesta: ${if (item.status > 0) item.status.toString() else "sin respuesta"} ---\n")
+                sb.append(headLines(item.respHeaders)).append('\n')
+                sb.append(copyBody(item.respHeaders, item.respBody, item.respDecoded)).append('\n')
+                if (item.truncated || e.cut) sb.append("(el flujo se cortó: el contenido puede estar incompleto)\n")
+                if (e.wsMessages.isNotEmpty()) sb.append("--- mensajes WebSocket (${e.wsMessages.size}) ---\n").append(wsLines(e.wsMessages))
+            }
+            is WsMessage -> sb.append("WebSocket · ${target(e)}\n").append(wsLines(e.wsMessages.ifEmpty { listOf(item) }))
+            is RawChunk -> {
+                sb.append((if (item.outgoing) "↑ saliente " else "↓ entrante ") + size(item.bytes.size) + " · " + target(e) + "\n")
+                sb.append(hex(item.bytes, MAX_COPY / 8)).append('\n')
+            }
+        }
+        return capCopy(sb.toString())
+    }
+
+    private val SKIP_CURL = setOf("host", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "proxy-connection", "content-length")
+
+    private fun sh(s: String) = "'" + s.replace("'", "'\\''") + "'"
+
+    /** Comando curl equivalente a la petición, o un aviso si la fila no es HTTP. */
+    fun exchangeAsCurl(e: NetEntry): String {
+        val item = e.item as? HttpExchange ?: return "# (esta fila no es una petición HTTP)"
+        val parts = ArrayList<String>()
+        parts += "curl"
+        if (item.protocol.lowercase().let { it == "h2" || it == "http/2" || it == "http/2.0" }) parts += "--http2"
+        parts += "-X " + item.method
+        item.reqHeaders.filter { !it.first.startsWith(":") && it.first.lowercase() !in SKIP_CURL }
+            .forEach { parts += "-H " + sh(it.first + ": " + it.second) }
+        parts += sh(item.url)
+        val body = item.reqBody
+        var prefix = ""
+        if (body.isNotEmpty()) {
+            if (isTextBody(item.reqHeaders, body)) parts += "--data-binary " + sh(String(body, Charsets.UTF_8))
+            else {
+                val esc = body.take(MAX_COPY / 8).joinToString("") { "\\x%02x".format(it.toInt() and 0xFF) }
+                prefix = "# cuerpo binario (${size(body.size)}): se envía por stdin\nprintf '%b' " + sh(esc) + " | "
+                parts += "--data-binary @-"
+            }
+        }
+        return capCopy(prefix + parts.joinToString(" \\\n  "))
+    }
+
     // ---------------- Eventos ----------------
 
     private fun plain(v: WireValue): String = when (v) {
