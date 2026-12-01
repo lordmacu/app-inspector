@@ -171,7 +171,7 @@ private val ORANGE = Color(0xFFEF6C00)
 private val RED = Color(0xFFC62828)
 
 internal fun statusColor(status: Int) = when (status) {
-    in 200..299 -> GREEN; in 300..399 -> BLUE; in 400..499 -> ORANGE; else -> RED
+    in 100..199, in 300..399 -> BLUE; in 200..299 -> GREEN; in 400..499 -> ORANGE; else -> RED
 }
 
 /** Fila de dos líneas: candado/método/chips y destino + ruta. */
