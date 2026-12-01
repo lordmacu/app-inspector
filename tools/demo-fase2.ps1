@@ -169,14 +169,19 @@ try {
             $res['Red: POST /echo con el pedido {"n":42} completo (HEADERS+DATA reordenados por ts)'] =
                 (RedHas '^\[red\] POST https://127\.0\.0\.1:9443/echo .*pedido: .*\{"n":42\}')
             $res['Red: HttpURLConnection GET /legacy -> legacy-ok'] = (RedHas '/legacy .*→ 200 .*legacy-ok')
-            # Ktor CIO cifra por su cuenta (no usa SSLEngine): el cliente solo se ve como "cifrado"; el texto se ve en el lado servidor.
+            # Ktor CIO cifra por su cuenta (no usa SSLEngine): el cliente solo se ve como "cifrado"; el texto se ve en el lado
+            # servidor, decodificado con el rol de servidor (la peticion llega entrante).
             $res['Red: Ktor CIO (NIO) GET /nio -> nio-ok (visto en el servidor de la fixture; el cliente va cifrado)'] =
-                ((RedHas 'GET /nio HTTP/1\.1') -and (RedHas '"nio-ok"') -and (RedHas '^\[red\] cifrado 127\.0\.0\.1:9443 '))
+                ((RedHas '^\[red\] GET https://127\.0\.0\.1:9443/nio → 200 .*nio-ok') -and (RedHas '^\[red\] cifrado 127\.0\.0\.1:9443 '))
             $res['Red: WebSocket 101 + ping-ws saliente + pong-ws entrante (permessage-deflate)'] =
                 ((RedHas '/ws .*→ 101 .*WebSocket') -and (RedHas '^\[red\] WebSocket saliente texto .*"ping-ws"') -and (RedHas '^\[red\] WebSocket entrante texto .*"pong-ws"'))
             $res['Red: UDP crudo udp-hola (saliente y entrante)'] =
                 ((RedHas '^\[red\] crudo saliente .*127\.0\.0\.1:9999.*"udp-hola"') -and (RedHas '^\[red\] crudo entrante .*"udp-hola"'))
-            $res['Red: /big truncado con marca (TRUNCADO)'] = (RedHas '/big .*TRUNCADO')
+            # Foco de revision 1: el write() de 1 MiB de la subida se recorta a 64 KiB (TRUNCADO) y la descarga llega entera.
+            $res['Red: POST /bigup recortado a 64 KiB con marca (TRUNCADO)'] =
+                (RedHas '^\[red\] POST https://127\.0\.0\.1:9443/bigup .*TRUNCADO')
+            $res['Red: GET /big -> 200 con 1048576 B (descarga completa)'] =
+                (RedHas '^\[red\] GET https://127\.0\.0\.1:9443/big → 200 \(1048576 B')
             $res['Red: host:puerto en la conexion (net.conn 127.0.0.1:9443 TLS)'] = (RedHas '^\[red\] conexión #\w+ → 127\.0\.0\.1:9443 TLS')
         }
         if ($Scenario -in 'events', 'all') {
