@@ -5,6 +5,7 @@ import android.net.LocalSocketAddress
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.FrameReader
 import com.lordmacu.inspector.wire.WireDecoder
+import java.io.BufferedInputStream
 import java.io.IOException
 
 /** Fino a propósito: la lógica vive en FrameReader/WireDecoder (testeables en JVM). */
@@ -27,13 +28,13 @@ class AgentClient(private val pid: Int) {
         }
     }
 
-    fun send(frame: ByteArray) {
+    @Synchronized fun send(frame: ByteArray) {
         val out = checkNotNull(socket) { "no conectado" }.outputStream
         out.write(frame); out.flush()
     }
 
     fun messages(): Sequence<AgentMessage> {
-        val reader = FrameReader(checkNotNull(socket) { "no conectado" }.inputStream)
+        val reader = FrameReader(BufferedInputStream(checkNotNull(socket) { "no conectado" }.inputStream))
         return generateSequence { reader.next()?.let(WireDecoder::decode) }
     }
 

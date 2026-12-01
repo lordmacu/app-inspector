@@ -50,6 +50,13 @@ class WireDecoderTest {
         assertEquals(Exit(1, 2, 3, 4, true, WireValue.Void), WireDecoder.decode(exit(1) { u8(0) }))
     }
 
+    @Test fun boxedDepthLimit() {
+        fun nested(n: Int): WireValue = exitValue { repeat(n) { u8(11); str("La;") }; u8(0) }
+        assertEquals(WireValue.Boxed("La;", WireValue.Void).javaClass, nested(1).javaClass)
+        nested(8)
+        org.junit.Assert.assertThrows(ProtocolException::class.java) { nested(9) }
+    }
+
     @Test fun allValueTags() {
         assertEquals(WireValue.Void, exitValue { u8(0) })
         assertEquals(WireValue.Null, exitValue { u8(1) })

@@ -7,6 +7,8 @@ import java.nio.ByteOrder
 class ProtocolException(msg: String) : Exception(msg)
 
 object WireDecoder {
+    private const val MAX_BOXED_DEPTH = 8
+
     /** [typeAndPayload] = trama sin el u32 len inicial. */
     fun decode(typeAndPayload: ByteArray): AgentMessage {
         val b = ByteBuffer.wrap(typeAndPayload).order(ByteOrder.LITTLE_ENDIAN)
@@ -41,7 +43,7 @@ object WireDecoder {
         return String(ByteArray(n).also { b.get(it) }, Charsets.UTF_8)
     }
 
-    internal fun value(b: ByteBuffer): WireValue = when (val tag = b.get().toInt() and 0xFF) {
+    internal fun value(b: ByteBuffer, depth: Int = 0): WireValue = when (val tag = b.get().toInt() and 0xFF) {
         0 -> WireValue.Void
         1 -> WireValue.Null
         2 -> WireValue.IntV(b.int)
@@ -53,7 +55,10 @@ object WireDecoder {
         8 -> { val t = b.get().toInt() != 0; WireValue.Str(str(b), t) }
         9 -> WireValue.Obj(str(b), b.int)
         10 -> WireValue.Arr(str(b), b.int, b.int)
-        11 -> WireValue.Boxed(str(b), value(b))
+        11 -> {
+            if (depth >= MAX_BOXED_DEPTH) throw ProtocolException("BOXED demasiado anidado")
+            WireValue.Boxed(str(b), value(b, depth + 1))
+        }
         12 -> WireValue.Unreadable
         else -> throw ProtocolException("tag de valor desconocido $tag")
     }
