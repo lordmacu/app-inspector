@@ -2,9 +2,15 @@
 
 namespace insp {
 
+// Un prefijo vacio coincidiria con todo (un exclude vacio apagaria la traza): se ignora.
 static std::vector<std::string> toInternal(std::vector<std::string> v) {
-  for (auto& s : v) for (auto& c : s) if (c == '.') c = '/';
-  return v;
+  std::vector<std::string> r;
+  for (auto& s : v) {
+    if (s.empty()) continue;
+    for (auto& c : s) if (c == '.') c = '/';
+    r.push_back(std::move(s));
+  }
+  return r;
 }
 
 void Filter::set(std::vector<std::string> inc, std::vector<std::string> exc) {

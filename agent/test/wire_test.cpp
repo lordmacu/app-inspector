@@ -32,3 +32,45 @@ TEST_CASE("string no parte utf8") {
   CHECK(b[6] == 1);
   CHECK(b[7] == 1); CHECK(b[11] == 'a'); CHECK(b.size() == 12);
 }
+
+static std::vector<uint8_t> val(void (*f)(insp::WireWriter&)) {
+  std::vector<uint8_t> b; insp::WireWriter w(b); f(w); return b;
+}
+
+TEST_CASE("helpers de valor: tags 0-7 y 12") {
+  CHECK(val([](insp::WireWriter& w) { w.valueVoid(); }) == hex("00"));
+  CHECK(val([](insp::WireWriter& w) { w.valueNull(); }) == hex("01"));
+  CHECK(val([](insp::WireWriter& w) { w.valueInt(-2); }) == hex("02 feffffff"));
+  CHECK(val([](insp::WireWriter& w) { w.valueLong(0x0102030405060708LL); }) == hex("03 0807060504030201"));
+  CHECK(val([](insp::WireWriter& w) { w.valueLong(-1); }) == hex("03 ffffffffffffffff"));
+  CHECK(val([](insp::WireWriter& w) { w.valueFloat(1.0f); }) == hex("04 0000803f"));
+  CHECK(val([](insp::WireWriter& w) { w.valueDouble(1.0); }) == hex("05 000000000000f03f"));
+  CHECK(val([](insp::WireWriter& w) { w.valueBool(true); }) == hex("06 01"));
+  CHECK(val([](insp::WireWriter& w) { w.valueBool(false); }) == hex("06 00"));
+  CHECK(val([](insp::WireWriter& w) { w.valueChar(0x00F1); }) == hex("07 f100"));
+  CHECK(val([](insp::WireWriter& w) { w.valueUnreadable(); }) == hex("0c"));
+}
+TEST_CASE("helpers de valor: STRING, OBJECT, ARRAY, BOXED") {
+  CHECK(val([](insp::WireWriter& w) { w.valueString("ok", 4096); }) == hex("08 00 02000000 6f6b"));
+  CHECK(val([](insp::WireWriter& w) { w.valueObject("LA;", 0x11223344); }) == hex("09 03000000 4c413b 44332211"));
+  // ARRAY: classSig, luego length, luego hash
+  CHECK(val([](insp::WireWriter& w) { w.valueArray("[I", 7, 0xAABBCCDD); }) == hex("0a 02000000 5b49 07000000 ddccbbaa"));
+  // BOXED: classSig seguido de un value completo (con su tag)
+  CHECK(val([](insp::WireWriter& w) { w.valueBoxedHeader("LI;"); w.valueInt(5); }) == hex("0b 03000000 4c493b 02 05000000"));
+  CHECK(val([](insp::WireWriter& w) { w.valueBoxedHeader("LJ;"); w.valueLong(1); }) == hex("0b 03000000 4c4a3b 03 0100000000000000"));
+  CHECK(val([](insp::WireWriter& w) { w.valueBoxedHeader("LZ;"); w.valueBool(true); }) == hex("0b 03000000 4c5a3b 06 01"));
+}
+TEST_CASE("truncado utf8 no parte secuencias de 3 y 4 bytes") {
+  auto s = [](const char* in, size_t max) {
+    std::vector<uint8_t> b; insp::WireWriter w(b); w.valueString(in, max); return b;
+  };
+  // "a€" = 61 e2 82 ac
+  CHECK(s("a\xE2\x82\xAC", 2) == hex("08 01 01000000 61"));
+  CHECK(s("a\xE2\x82\xAC", 3) == hex("08 01 01000000 61"));
+  CHECK(s("a\xE2\x82\xAC", 4) == hex("08 00 04000000 61e282ac"));
+  // "a😀" = 61 f0 9f 98 80
+  CHECK(s("a\xF0\x9F\x98\x80", 2) == hex("08 01 01000000 61"));
+  CHECK(s("a\xF0\x9F\x98\x80", 4) == hex("08 01 01000000 61"));
+  CHECK(s("a\xF0\x9F\x98\x80", 5) == hex("08 00 05000000 61f09f9880"));
+  CHECK(s("\xF0\x9F\x98\x80", 0) == hex("08 01 00000000"));
+}

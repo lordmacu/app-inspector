@@ -14,3 +14,12 @@ TEST_CASE("ring todo o nada") {
   out.clear(); r.drainTo(out);
   CHECK(out == b);
 }
+TEST_CASE("ring de capacidad 0 rechaza sin dividir por cero") {
+  insp::Ring r(0);
+  uint8_t x = 1;
+  CHECK_FALSE(r.push(&x, 1));
+  CHECK(r.dropped() == 1);
+  std::vector<uint8_t> out;
+  CHECK(r.drainTo(out) == 0);
+  CHECK(out.empty());
+}

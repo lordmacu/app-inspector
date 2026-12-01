@@ -1,0 +1,121 @@
+#include "server.h"
+
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+
+#include "emitter.h"
+
+namespace insp {
+
+namespace {
+
+constexpr uint32_t kMaxCommand = 64 * 1024;
+
+uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
+
+bool readFull(int fd, uint8_t* b, size_t n) {
+  for (size_t off = 0; off < n;) {
+    ssize_t k = read(fd, b + off, n - off);
+    if (k < 0 && errno == EINTR) continue;
+    if (k <= 0) return false;
+    off += static_cast<size_t>(k);
+  }
+  return true;
+}
+
+bool readList(const uint8_t* p, size_t n, size_t& off, std::vector<std::string>& out) {
+  if (off + 2 > n) return false;
+  size_t count = p[off] | p[off + 1] << 8;
+  off += 2;
+  for (size_t i = 0; i < count; i++) {
+    if (off + 4 > n) return false;
+    size_t len = rd32(p + off);
+    off += 4;
+    if (len > n - off) return false;
+    out.emplace_back(reinterpret_cast<const char*>(p + off), len);
+    off += len;
+  }
+  return true;
+}
+
+// Lee comandos hasta EOF, error o trama invalida.
+void readCommands(int fd, const ServerHooks& h) {
+  std::vector<uint8_t> b;
+  for (;;) {
+    uint8_t hdr[4];
+    if (!readFull(fd, hdr, 4)) return;
+    uint32_t len = rd32(hdr);
+    if (len < 1 || len > kMaxCommand) return;
+    b.resize(len);
+    if (!readFull(fd, b.data(), len)) return;
+    switch (b[0]) {
+      case 0x81: h.start(); break;
+      case 0x82: h.stop(); break;
+      case 0x83: {
+        std::vector<std::string> inc, exc;
+        if (!parseFilters(b.data() + 1, len - 1, inc, exc)) return;
+        h.filters(std::move(inc), std::move(exc));
+        break;
+      }
+      case 0x84:
+        if (len != 5) return;
+        h.limits(rd32(b.data() + 1));
+        break;
+      default: break;  // comando desconocido: se ignora
+    }
+  }
+}
+
+}  // namespace
+
+bool parseFilters(const uint8_t* p, size_t n, std::vector<std::string>& include, std::vector<std::string>& exclude) {
+  size_t off = 0;
+  include.clear();
+  exclude.clear();
+  return readList(p, n, off, include) && readList(p, n, off, exclude) && off == n;
+}
+
+int serverListen(int pid) {
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  sockaddr_un a{};
+  a.sun_family = AF_UNIX;
+  int n = snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "inspector.%d", pid);  // sun_path[0] = 0: abstracto
+  socklen_t len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + n);
+  if (bind(fd, reinterpret_cast<sockaddr*>(&a), len) != 0 || listen(fd, 1) != 0) { close(fd); return -1; }
+  return fd;
+}
+
+void serverLoop(int listenFd, int allowedUid, const ServerHooks& h) {
+  for (;;) {
+    int c = accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
+    if (c < 0) {
+      if (errno != EINTR) usleep(100 * 1000);
+      continue;
+    }
+    ucred cr{};
+    socklen_t l = sizeof cr;
+    if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &l) != 0 ||
+        (cr.uid != static_cast<uid_t>(allowedUid) && cr.uid != 0)) {
+      close(c);
+      continue;
+    }
+    timeval tv{5, 0};  // un cliente que no lee no deja al emisor colgado para siempre
+    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    emitterAttach(c);
+    readCommands(c, h);
+    shutdown(c, SHUT_RDWR);  // destraba un send en curso del emisor
+    emitterDetach(c);
+    h.disconnected();
+    close(c);
+  }
+}
+
+}  // namespace insp

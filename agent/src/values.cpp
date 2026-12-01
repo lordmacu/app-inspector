@@ -1,0 +1,137 @@
+#include "values.h"
+
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
+namespace insp {
+
+namespace {
+
+struct Boxed { const char* name; const char* sig; char kind; jclass k; jfieldID f; };
+Boxed gBoxed[] = {
+    {"java/lang/Integer", "Ljava/lang/Integer;", 'I', nullptr, nullptr},
+    {"java/lang/Long", "Ljava/lang/Long;", 'J', nullptr, nullptr},
+    {"java/lang/Boolean", "Ljava/lang/Boolean;", 'Z', nullptr, nullptr},
+    {"java/lang/Double", "Ljava/lang/Double;", 'D', nullptr, nullptr},
+    {"java/lang/Float", "Ljava/lang/Float;", 'F', nullptr, nullptr},
+    {"java/lang/Character", "Ljava/lang/Character;", 'C', nullptr, nullptr},
+    {"java/lang/Short", "Ljava/lang/Short;", 'S', nullptr, nullptr},
+    {"java/lang/Byte", "Ljava/lang/Byte;", 'B', nullptr, nullptr},
+};
+jclass gString;
+
+jclass globalClass(JNIEnv* jni, const char* name) {
+  jclass l = jni->FindClass(name);
+  if (!l) { jni->ExceptionClear(); return nullptr; }
+  auto g = static_cast<jclass>(jni->NewGlobalRef(l));
+  jni->DeleteLocalRef(l);
+  return g;
+}
+
+void writeBoxedValue(JNIEnv* jni, jobject o, const Boxed& b, WireWriter& w) {
+  switch (b.kind) {
+    case 'I': w.valueInt(jni->GetIntField(o, b.f)); break;
+    case 'S': w.valueInt(jni->GetShortField(o, b.f)); break;
+    case 'B': w.valueInt(jni->GetByteField(o, b.f)); break;
+    case 'J': w.valueLong(jni->GetLongField(o, b.f)); break;
+    case 'Z': w.valueBool(jni->GetBooleanField(o, b.f)); break;
+    case 'C': w.valueChar(jni->GetCharField(o, b.f)); break;
+    case 'F': w.valueFloat(jni->GetFloatField(o, b.f)); break;
+    default: w.valueDouble(jni->GetDoubleField(o, b.f)); break;
+  }
+}
+
+void writeString(JNIEnv* jni, jstring s, WireWriter& w, size_t maxStr) {
+  thread_local std::vector<char> buf;
+  // maxStr+1 unidades UTF-16 dan al menos maxStr+1 bytes: alcanza para saber si hay que truncar.
+  jsize take = static_cast<jsize>(std::min<size_t>(static_cast<size_t>(jni->GetStringLength(s)), maxStr + 1));
+  buf.assign(static_cast<size_t>(take) * 3 + 1, 0);  // UTF-8 modificado: hasta 3 bytes por unidad, sin NUL embebidos
+  jni->GetStringUTFRegion(s, 0, take, buf.data());
+  if (jni->ExceptionCheck()) { jni->ExceptionClear(); w.valueUnreadable(); return; }
+  w.valueString(std::string_view(buf.data(), std::strlen(buf.data())), maxStr);
+}
+
+}  // namespace
+
+bool initValues(JNIEnv* jni) {
+  gString = globalClass(jni, "java/lang/String");
+  for (auto& b : gBoxed) {
+    b.k = globalClass(jni, b.name);
+    if (!b.k) continue;
+    const char fs[2] = {b.kind, 0};
+    b.f = jni->GetFieldID(b.k, "value", fs);
+    if (!b.f) { jni->ExceptionClear(); b.k = nullptr; }
+  }
+  return gString != nullptr;
+}
+
+void writeObject(jvmtiEnv* ti, JNIEnv* jni, jobject o, WireWriter& w, size_t maxStr) {
+  if (!o) { w.valueNull(); return; }
+  jclass k = jni->GetObjectClass(o);
+  if (!k) { w.valueUnreadable(); return; }
+  if (gString && jni->IsSameObject(k, gString)) { writeString(jni, static_cast<jstring>(o), w, maxStr); return; }
+  for (const auto& b : gBoxed) {  // las clases boxed son final: basta comparar la clase exacta
+    if (b.k && jni->IsSameObject(k, b.k)) { w.valueBoxedHeader(b.sig); writeBoxedValue(jni, o, b, w); return; }
+  }
+  char* sig = nullptr;
+  jint hash = 0;
+  if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) { w.valueUnreadable(); return; }
+  ti->GetObjectHashCode(o, &hash);
+  if (sig[0] == '[') w.valueArray(sig, static_cast<uint32_t>(jni->GetArrayLength(static_cast<jarray>(o))), static_cast<uint32_t>(hash));
+  else w.valueObject(sig, static_cast<uint32_t>(hash));
+  ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
+}
+
+void writeArg(jvmtiEnv* ti, JNIEnv* jni, jthread th, int slot, JType t, WireWriter& w, size_t maxStr) {
+  switch (t) {
+    case JType::Object:
+    case JType::Array: {
+      jobject o = nullptr;
+      if (ti->GetLocalObject(th, 0, slot, &o) != JVMTI_ERROR_NONE) { w.valueUnreadable(); return; }
+      writeObject(ti, jni, o, w, maxStr);
+      return;
+    }
+    case JType::Long: {
+      jlong v;
+      if (ti->GetLocalLong(th, 0, slot, &v) != JVMTI_ERROR_NONE) w.valueUnreadable(); else w.valueLong(v);
+      return;
+    }
+    case JType::Double: {
+      jdouble v;
+      if (ti->GetLocalDouble(th, 0, slot, &v) != JVMTI_ERROR_NONE) w.valueUnreadable(); else w.valueDouble(v);
+      return;
+    }
+    case JType::Float: {
+      jfloat v;
+      if (ti->GetLocalFloat(th, 0, slot, &v) != JVMTI_ERROR_NONE) w.valueUnreadable(); else w.valueFloat(v);
+      return;
+    }
+    default: {
+      jint v;
+      if (ti->GetLocalInt(th, 0, slot, &v) != JVMTI_ERROR_NONE) { w.valueUnreadable(); return; }
+      if (t == JType::Bool) w.valueBool(v != 0);
+      else if (t == JType::Char) w.valueChar(static_cast<uint16_t>(v));
+      else w.valueInt(v);
+      return;
+    }
+  }
+}
+
+void writeReturn(jvmtiEnv* ti, JNIEnv* jni, JType t, jvalue v, WireWriter& w, size_t maxStr) {
+  switch (t) {
+    case JType::Void: w.valueVoid(); break;
+    case JType::Object:
+    case JType::Array: writeObject(ti, jni, v.l, w, maxStr); break;
+    case JType::Long: w.valueLong(v.j); break;
+    case JType::Double: w.valueDouble(v.d); break;
+    case JType::Float: w.valueFloat(v.f); break;
+    case JType::Bool: w.valueBool(v.z != 0); break;
+    case JType::Char: w.valueChar(v.c); break;
+    case JType::Byte: w.valueInt(v.b); break;
+    case JType::Short: w.valueInt(v.s); break;
+    default: w.valueInt(v.i); break;
+  }
+}
+
+}  // namespace insp

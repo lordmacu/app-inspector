@@ -1,0 +1,39 @@
+#include "doctest.h"
+#include "options.h"
+
+TEST_CASE("opciones completas") {
+  auto o = insp::parseOptions("uid=10213;proc=com.x;trace=1");
+  CHECK(o.uid == 10213);
+  CHECK(o.process == "com.x");
+  CHECK(o.traceFromStart);
+}
+TEST_CASE("falta uid") {
+  auto o = insp::parseOptions("proc=com.x");
+  CHECK(o.uid == -1);
+  CHECK(o.process == "com.x");
+  CHECK_FALSE(o.traceFromStart);
+}
+TEST_CASE("claves desconocidas y uid invalido") {
+  auto o = insp::parseOptions("foo=bar;uid=12x;trace=0;proc=a.b");
+  CHECK(o.uid == -1);
+  CHECK(o.process == "a.b");
+  CHECK_FALSE(o.traceFromStart);
+  CHECK(insp::parseOptions("").uid == -1);
+  CHECK(insp::parseOptions("uid=;proc=").uid == -1);
+}
+
+#include "server.h"
+
+TEST_CASE("payload de CMD_FILTERS") {
+  // include ["a."], exclude ["bc", ""]
+  const uint8_t ok[] = {1, 0, 2, 0, 0, 0, 'a', '.', 2, 0, 2, 0, 0, 0, 'b', 'c', 0, 0, 0, 0};
+  std::vector<std::string> inc, exc;
+  REQUIRE(insp::parseFilters(ok, sizeof ok, inc, exc));
+  CHECK(inc == std::vector<std::string>{"a."});
+  CHECK(exc == std::vector<std::string>{"bc", ""});
+  CHECK_FALSE(insp::parseFilters(ok, sizeof ok - 1, inc, exc));  // str cortado
+  const uint8_t big[] = {1, 0, 0xff, 0xff, 0xff, 0xff, 'a', 0, 0};  // longitud fuera de rango
+  CHECK_FALSE(insp::parseFilters(big, sizeof big, inc, exc));
+  const uint8_t extra[] = {0, 0, 0, 0, 9};  // basura al final
+  CHECK_FALSE(insp::parseFilters(extra, sizeof extra, inc, exc));
+}

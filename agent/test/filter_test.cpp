@@ -13,3 +13,10 @@ TEST_CASE("filter include/exclude") {
   CHECK_FALSE(f.matches("Lcom/a/b/C;"));
   CHECK_FALSE(f.matches("Lorg/z/C;"));
 }
+TEST_CASE("filter ignora prefijos vacios") {
+  insp::Filter f; f.set({}, {""});
+  CHECK(f.matches("Lcom/a/C;"));
+  f.set({"", "com.a."}, {});
+  CHECK(f.matches("Lcom/a/C;"));
+  CHECK_FALSE(f.matches("Lorg/z/C;"));
+}
