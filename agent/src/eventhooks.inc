@@ -13,18 +13,20 @@
 #define LOGCLS "android/util/Log"
 #define SQLCLS "android/database/sqlite/SQLiteConnection"
 #define CIPHER "javax/crypto/Cipher"
+#define BDCL "dalvik/system/BaseDexClassLoader"
 #define AMPROXY "android/app/IActivityManager$Stub$Proxy"
 #define CTX "android/app/ContextImpl"
 #define INSTR "android/app/Instrumentation"
 #define EDIT_RET ")Landroid/content/SharedPreferences$Editor;"
+#define PFILE "this$0.mFile.path"
 #define LOGH(m, prio)                                                                                         \
   {LOGCLS, m, "(" STR STR ")I", "log", "log", {CONST_INT(prio), ARG(0), ARG(1)}, {}},                          \
   {LOGCLS, m, "(" STR STR "Ljava/lang/Throwable;)I", "log", "log", {CONST_INT(prio), ARG(0), ARG(1)}, {}}
-#define PUT(m, t) {EDITOR, m, "(" STR t EDIT_RET, "prefs", "prefs.put", {ARG(0), ARG(1)}, {}}
-#define GET(m, t, r) {PREFS, m, "(" STR t ")" r, "prefs", "prefs.get", {}, {ENTRY_ARG(0), RET()}}
+#define PUT(m, t) {EDITOR, m, "(" STR t EDIT_RET, "prefs", "prefs.put", {ARG(0), ARG(1), FIELD(-1, PFILE, STR)}, {}}
+#define GET(m, t, r) {PREFS, m, "(" STR t ")" r, "prefs", "prefs.get", {}, {ENTRY_ARG(0), RET(), ENTRY_THIS_FIELD("mFile.path")}}
 #define SQLH(m, r)                                                                                         \
   {SQLCLS, m, "(" STR "[Ljava/lang/Object;Landroid/os/CancellationSignal;)" r, "sql", "sql.exec", {},     \
-   {ENTRY_ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_MS()}}
+   {ENTRY_ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US(), OUTCOME()}}
 #define INTENT_VALUES(i) {FIELD(i, "mAction", STR), FIELD(i, "mComponent.mClass", STR), INTENT_EXTRAS(i)}
 #define EXECSTART(t) \
   {INSTR, "execStartActivity", "(Landroid/content/Context;Landroid/os/IBinder;Landroid/os/IBinder;" t INTENT_SIG \
@@ -35,19 +37,25 @@ const HookSpec kEventHooks[] = {
     // --- logs: Log.println_native es nativo (sin breakpoints): se enganchan los metodos Java que lo llaman ---
     LOGH("v", 2), LOGH("d", 3), LOGH("i", 4), LOGH("w", 5), LOGH("e", 6),
     {LOGCLS, "println", "(I" STR STR ")I", "log", "log", {ARG(0), ARG(1), ARG(2)}, {}},
+    {LOGCLS, "w", "(" STR "Ljava/lang/Throwable;)I", "log", "log", {CONST_INT(5), ARG(0), ARG(1)}, {}},
+    {LOGCLS, "wtf", "(" STR STR ")I", "log", "log", {CONST_INT(7), ARG(0), ARG(1)}, {}},
+    {LOGCLS, "wtf", "(" STR STR "Ljava/lang/Throwable;)I", "log", "log", {CONST_INT(7), ARG(0), ARG(1)}, {}},
+    {LOGCLS, "wtf", "(" STR "Ljava/lang/Throwable;)I", "log", "log", {CONST_INT(7), ARG(0), ARG(1)}, {}},
     // --- SharedPreferences ---
     PUT("putString", STR), PUT("putInt", "I"), PUT("putLong", "J"), PUT("putFloat", "F"), PUT("putBoolean", "Z"),
     PUT("putStringSet", "Ljava/util/Set;"),
     GET("getString", STR, STR), GET("getInt", "I", "I"), GET("getLong", "J", "J"), GET("getFloat", "F", "F"),
-    GET("getBoolean", "Z", "Z"),
+    GET("getBoolean", "Z", "Z"), GET("getStringSet", "Ljava/util/Set;", "Ljava/util/Set;"),
+    {EDITOR, "remove", "(" STR EDIT_RET, "prefs", "prefs.remove", {ARG(0), FIELD(-1, PFILE, STR)}, {}},
+    {EDITOR, "clear", "(" EDIT_RET, "prefs", "prefs.clear", {FIELD(-1, PFILE, STR)}, {}},
     // commit()/apply(): el archivo (this$0 = SharedPreferencesImpl, mFile = File, path)
-    {EDITOR, "commit", "()Z", "prefs", "prefs.commit", {FIELD(-1, "this$0.mFile.path", STR)}, {}},
-    {EDITOR, "apply", "()V", "prefs", "prefs.commit", {FIELD(-1, "this$0.mFile.path", STR)}, {}},
+    {EDITOR, "commit", "()Z", "prefs", "prefs.commit", {FIELD(-1, PFILE, STR)}, {}},
+    {EDITOR, "apply", "()V", "prefs", "prefs.commit", {FIELD(-1, PFILE, STR)}, {}},
     // --- SQLite: todas las rutas pasan por SQLiteConnection.execute*; ms = entrada -> retorno ---
     SQLH("execute", "V"), SQLH("executeForLong", "J"), SQLH("executeForString", STR), SQLH("executeForChangedRowCount", "I"),
     SQLH("executeForLastInsertedRowId", "J"),
     {SQLCLS, "executeForCursorWindow", "(" STR "[Ljava/lang/Object;Landroid/database/CursorWindow;IIZLandroid/os/CancellationSignal;)I",
-     "sql", "sql.exec", {}, {ENTRY_ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_MS()}},
+     "sql", "sql.exec", {}, {ENTRY_ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US(), OUTCOME()}},
     // --- intents: actividades (Instrumentation), broadcasts (toda variante termina en el proxy de IActivityManager)
     // y servicios (ContextImpl) ---
     EXECSTART("Landroid/app/Activity;"), EXECSTART(STR),
@@ -70,11 +78,18 @@ const HookSpec kEventHooks[] = {
     {CIPHER, "doFinal", "([B)[B", "crypto", "crypto.final", {}, {ENTRY_ARG(0), RET()}},
     {CIPHER, "doFinal", "([BII)[B", "crypto", "crypto.final", {}, {ENTRY_BYTES(0, 1, 2), RET()}},
     {CIPHER, "doFinal", "([BII[BI)I", "crypto", "crypto.final", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, 4)}},
+    {CIPHER, "doFinal", "([BII[B)I", "crypto", "crypto.final", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}},
+    {CIPHER, "update", "([B)[B", "crypto", "crypto.update", {}, {ENTRY_ARG(0), RET()}},
+    {CIPHER, "update", "([BII)[B", "crypto", "crypto.update", {}, {ENTRY_BYTES(0, 1, 2), RET()}},
+    {CIPHER, "update", "([BII[B)I", "crypto", "crypto.update", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}},
+    {CIPHER, "update", "([BII[BI)I", "crypto", "crypto.update", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, 4)}},
     // --- carga dinamica ---
-    {"dalvik/system/DexClassLoader", "<init>", "(" STR STR STR "Ljava/lang/ClassLoader;)V", "dex", "dex.load", {ARG(0)}, {}},
-    {"dalvik/system/PathClassLoader", "<init>", "(" STR "Ljava/lang/ClassLoader;)V", "dex", "dex.load", {ARG(0)}, {}},
-    {"dalvik/system/PathClassLoader", "<init>", "(" STR STR "Ljava/lang/ClassLoader;)V", "dex", "dex.load", {ARG(0)}, {}},
-    {"dalvik/system/InMemoryDexClassLoader", "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V", "dex", "dex.load", {}, {}},
+    // Constructores de BaseDexClassLoader (los mas internos: DexClassLoader, PathClassLoader, InMemoryDexClassLoader y
+    // cualquier subclase propia terminan en uno de ellos): ruta, o bytes restantes de los ByteBuffer.
+    {BDCL, "<init>", "(" STR "Ljava/io/File;" STR "Ljava/lang/ClassLoader;Z)V", "dex", "dex.load", {ARG(0)}, {}},
+    {BDCL, "<init>", "(" STR STR "Ljava/lang/ClassLoader;[Ljava/lang/ClassLoader;[Ljava/lang/ClassLoader;Z)V", "dex", "dex.load",
+     {ARG(0)}, {}},
+    {BDCL, "<init>", "([Ljava/nio/ByteBuffer;" STR "Ljava/lang/ClassLoader;)V", "dex", "dex.load", {BUFFER_BYTES(0)}, {}},
     {"java/lang/Runtime", "loadLibrary0", "(Ljava/lang/ClassLoader;Ljava/lang/Class;" STR ")V", "lib", "lib.load", {ARG(2)}, {}},
     {"java/lang/Runtime", "load0", "(Ljava/lang/Class;" STR ")V", "lib", "lib.load", {ARG(1)}, {}},
     // --- excepciones: las emite events.cpp desde los eventos JVMTI Exception/ExceptionCatch (ganchos "virtuales") ---
@@ -89,6 +104,8 @@ const HookSpec kEventHooks[] = {
 #undef LOGCLS
 #undef SQLCLS
 #undef CIPHER
+#undef BDCL
+#undef PFILE
 #undef AMPROXY
 #undef CTX
 #undef INSTR

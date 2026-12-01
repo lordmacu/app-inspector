@@ -61,7 +61,7 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
         if (ret != "I") { why = "RET_BYTES_FROM_ENTRY: el metodo no devuelve int"; return false; }
         const std::string *arr = param(s.a), *off = param(s.b);
         if (!arr || *arr != "[B") { why = "RET_BYTES_FROM_ENTRY: el arreglo no es byte[]"; return false; }
-        if (!off || !isIntLike(*off)) { why = "RET_BYTES_FROM_ENTRY: el offset no es int"; return false; }
+        if (s.b >= 0 && (!off || !isIntLike(*off))) { why = "RET_BYTES_FROM_ENTRY: el offset no es int"; return false; }  // b < 0: offset 0
         break;
       }
       case StepOp::Field: {
@@ -95,9 +95,22 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
         if (++entryRefs > kMaxEntryRefs) { why = "demasiados ENTRY_*"; return false; }
         break;
       }
-      case StepOp::ElapsedMs:
-        if (!isReturn) { why = "ELAPSED_MS en onEntry"; return false; }
+      case StepOp::ElapsedUs:
+        if (!isReturn) { why = "ELAPSED_US en onEntry"; return false; }
         break;
+      case StepOp::Outcome:
+        if (!isReturn) { why = "OUTCOME en onEntry"; return false; }
+        break;
+      case StepOp::EntryThisField:
+        if (!isReturn) { why = "ENTRY_THIS_FIELD en onEntry"; return false; }
+        if (!s.field || !*s.field) { why = "ENTRY_THIS_FIELD sin campo"; return false; }
+        if (++entryRefs > kMaxEntryRefs) { why = "demasiados ENTRY_*"; return false; }
+        break;
+      case StepOp::BufferBytes: {
+        const std::string* p = param(s.a);
+        if (!p || !isObjectDesc(*p)) { why = "BUFFER_BYTES: el argumento no es un objeto"; return false; }
+        break;
+      }
       case StepOp::IntentExtras: {
         const std::string* p = param(s.a);
         if (!p || !isObjectDesc(*p)) { why = "INTENT_EXTRAS: el argumento no es un objeto"; return false; }

@@ -16,6 +16,7 @@
 
 #include "emitter.h"
 #include "filter.h"
+#include "budget.h"
 #include "events.h"
 #include "hooks.h"
 #include "jvmti.h"
@@ -330,12 +331,14 @@ void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jl
   }
 }
 
-// Eventos de excepciones (events.cpp): siempre activos, con tope de frecuencia propio.
+// Eventos de excepciones (events.cpp): activos segun exc=, con un tope total (throw + catch) de kExceptionsPerSecond.
+RateWindow gExcRate{kExceptionsPerSecond};
+
 void JNICALL onException(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jobject ex, jmethodID, jlocation) {
   if (tBusy || threadExiting() || !active()) return;
   BusyGuard busy;
   try {
-    if (!exceptionBudgetTake(nowNanos())) { countDropped(Channel::Hooks); return; }
+    if (!gExcRate.take(nowNanos())) { countDropped(Channel::Hooks); return; }  // un solo cobro, aqui
     announceThread(ti, jni, th);
     eventsOnException(ti, jni, m, loc, ex);
   } catch (...) { countDropped(Channel::Hooks); }
@@ -345,7 +348,7 @@ void JNICALL onExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m
   if (tBusy || threadExiting() || !active()) return;
   BusyGuard busy;
   try {
-    if (!exceptionBudgetTake(nowNanos())) { countDropped(Channel::Hooks); return; }
+    if (!gExcRate.take(nowNanos())) { countDropped(Channel::Hooks); return; }
     announceThread(ti, jni, th);
     eventsOnExceptionCatch(ti, jni, m, loc, ex);
   } catch (...) { countDropped(Channel::Hooks); }
@@ -437,7 +440,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   if (!ok) LOGI("inactivo: motivo=hilos");
   if (ok) {
     try { hooksInit(gTi, jni); } catch (...) { LOGI("ganchos: error al iniciar"); }
-    try { eventsInit(gTi, jni); } catch (...) { LOGI("eventos: error al iniciar"); }
+    try { eventsInit(gTi, jni, gOpt.exc); } catch (...) { LOGI("eventos: error al iniciar"); }
   }
   if (ok && gOpt.traceFromStart) setCapture(true);
 }

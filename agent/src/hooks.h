@@ -27,6 +27,10 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
 std::vector<uint8_t>& hookFrameBuf();
 void hookFrameDone();
 
+// Reloj monotonico del motor (ns) y marca de un gancho (p. ej. virtual) como "(no disponible)" con nuevo HOOK_DEF.
+uint64_t hookNowNanos();
+void hooksMarkUnavailable(uint16_t id, const char* why);
+
 // Topes vigentes de STRING y BYTES (CMD_LIMITS); los provee agent.cpp.
 uint32_t currentMaxStr();
 uint32_t currentMaxBytes();

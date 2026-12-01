@@ -23,8 +23,11 @@ enum class StepOp : uint8_t {
   EntryArg,           // ENTRY_ARG(i): en el retorno, el argumento i tal como estaba en la entrada (byte[] -> BYTES)
   EntryArgText,       // ENTRY_ARG_TEXT(i): idem, un Object[] como texto "[a, b]" (String/boxed/clase)
   EntryBytes,         // ENTRY_BYTES(iArr,iOff,iLen): en el retorno, BYTES arr[off..off+len) de la entrada
-  ElapsedMs,          // ELAPSED_MS(): milisegundos (long) entre la entrada y el retorno
+  ElapsedUs,          // ELAPSED_US(): tiempo entrada -> retorno, emitido como DOUBLE en milisegundos (con decimales)
   IntentExtras,       // INTENT_EXTRAS(i): extras del Intent i como texto "k=v, k=v" (mExtras.mMap.mArray, solo campos)
+  EntryThisField,     // ENTRY_THIS_FIELD("a.b"): en el retorno, un campo (con saltos) de this tal como estaba en la entrada
+  BufferBytes,        // BUFFER_BYTES(i): bytes restantes (limit - position) de un ByteBuffer o de un ByteBuffer[] (LONG)
+  Outcome,            // OUTCOME(): "ok" al retornar; "threw" si el frame salio por excepcion (se emite al descubrirlo)
 };
 
 struct Step {
@@ -32,6 +35,7 @@ struct Step {
   int8_t a = 0, b = 0, c = 0;
   const char* field = nullptr;
   const char* fieldSig = nullptr;
+  int32_t n = 0;  // CONST_INT
 };
 
 constexpr Step ARG(int i) { return Step{StepOp::Arg, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
@@ -47,13 +51,16 @@ constexpr Step FIELD(int argIdx, const char* name, const char* sig) {
 }
 constexpr Step THIS_ID() { return Step{StepOp::ThisId, 0, 0, 0, nullptr, nullptr}; }
 
-constexpr Step CONST_INT(int n) { return Step{StepOp::ConstInt, static_cast<int8_t>(n), 0, 0, nullptr, nullptr}; }
+constexpr Step CONST_INT(int n) { return Step{StepOp::ConstInt, 0, 0, 0, nullptr, nullptr, n}; }
 constexpr Step ENTRY_ARG(int i) { return Step{StepOp::EntryArg, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 constexpr Step ENTRY_ARG_TEXT(int i) { return Step{StepOp::EntryArgText, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 constexpr Step ENTRY_BYTES(int iArr, int iOff, int iLen) {
   return Step{StepOp::EntryBytes, static_cast<int8_t>(iArr), static_cast<int8_t>(iOff), static_cast<int8_t>(iLen), nullptr, nullptr};
 }
-constexpr Step ELAPSED_MS() { return Step{StepOp::ElapsedMs, 0, 0, 0, nullptr, nullptr}; }
+constexpr Step ELAPSED_US() { return Step{StepOp::ElapsedUs, 0, 0, 0, nullptr, nullptr}; }
+constexpr Step ENTRY_THIS_FIELD(const char* path) { return Step{StepOp::EntryThisField, 0, 0, 0, path, nullptr}; }
+constexpr Step BUFFER_BYTES(int i) { return Step{StepOp::BufferBytes, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
+constexpr Step OUTCOME() { return Step{StepOp::Outcome, 0, 0, 0, nullptr, nullptr}; }
 constexpr Step INTENT_EXTRAS(int i) { return Step{StepOp::IntentExtras, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 
 constexpr int kMaxSteps = 8;

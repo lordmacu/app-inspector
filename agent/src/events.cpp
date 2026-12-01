@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "budget.h"
 #include "emitter.h"
 #include "hooks.h"
 #include "hooktable.h"
@@ -22,14 +23,6 @@ namespace {
 int gThrowId = -1, gCatchId = -1;
 jfieldID gDetailMessage;
 
-std::atomic<uint64_t> gWindowStart{0};
-std::atomic<int> gWindowCount{0};
-
-uint64_t nowNs() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-}
 
 void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
@@ -76,10 +69,7 @@ int lineOf(jvmtiEnv* ti, jmethodID m, jlocation location) {
 }
 
 void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocation location, jobject exception) {
-  if (id < 0 || !exception || !exceptionBudgetTake(nowNs())) {
-    if (id >= 0 && exception) countDropped(Channel::Hooks);
-    return;
-  }
+  if (id < 0 || !exception) return;  // el tope ya lo cobro el callback
   bool own = !jni->ExceptionCheck();  // nunca limpiar una excepcion que no sea nuestra
   LocalFrame lf(jni);
   if (!lf.ok) { countDropped(Channel::Hooks); return; }
@@ -91,10 +81,10 @@ void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocatio
   }
   jint hash = 0;
   ti->GetObjectHashCode(exception, &hash);
-  size_t maxStr = currentMaxStr();
+  size_t maxStr = hookValueCap(currentMaxStr(), 3, kHookRingBytes);  // 3 STRING variables en la trama
   std::vector<uint8_t>& f = hookFrameBuf();
   WireWriter w(f);
-  w.begin(MSG_HOOK); w.u64(nowNs()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(id)); w.u8(0);
+  w.begin(MSG_HOOK); w.u64(hookNowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(id)); w.u8(0);
   w.u64(static_cast<uint32_t>(hash)); w.u8(4);
   w.valueString(cls, maxStr);
   jobject msg = gDetailMessage ? jni->GetObjectField(exception, gDetailMessage) : nullptr;
@@ -109,15 +99,7 @@ void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocatio
 
 }  // namespace
 
-bool exceptionBudgetTake(uint64_t now) {
-  uint64_t start = gWindowStart.load(std::memory_order_relaxed);
-  if (now - start >= 1000000000ull) {
-    if (gWindowStart.compare_exchange_strong(start, now)) gWindowCount.store(0, std::memory_order_relaxed);
-  }
-  return gWindowCount.fetch_add(1, std::memory_order_relaxed) < kExceptionsPerSecond;
-}
-
-void eventsInit(jvmtiEnv* ti, JNIEnv* jni) {
+void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode) {
   size_t n = 0;
   const HookSpec* t = hookTable(&n);
   for (size_t i = 0; i < n; i++) {
@@ -127,19 +109,27 @@ void eventsInit(jvmtiEnv* ti, JNIEnv* jni) {
   }
   jclass th = jni->FindClass("java/lang/Throwable");
   if (th) {
-    gDetailMessage = jni->GetFieldID(th, "detailMessage", "Ljava/lang/String;");
+    gDetailMessage = jni->GetFieldID(th, "detailMessage", "Ljava/lang/String;");  // campo de la plataforma: existe
     jni->DeleteLocalRef(th);
   }
   if (jni->ExceptionCheck()) jni->ExceptionClear();
   jvmtiCapabilities caps{};
   ti->GetCapabilities(&caps);
-  if (!caps.can_generate_exception_events || gThrowId < 0 || gCatchId < 0) {
-    __android_log_print(ANDROID_LOG_INFO, "inspector", "eventos de excepciones: no disponibles");
+  const char* why = nullptr;
+  if (gThrowId < 0 || gCatchId < 0) why = "sin ganchos de excepciones en la tabla";
+  else if (!caps.can_generate_exception_events) why = "sin capacidad can_generate_exception_events";
+  else if (!gDetailMessage) why = "Throwable.detailMessage no existe";
+  if (why || mode <= 0) {
+    if (gThrowId >= 0) hooksMarkUnavailable(static_cast<uint16_t>(gThrowId), why ? why : "desactivado (exc=0)");
+    if (gCatchId >= 0) hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), why ? why : "desactivado (exc=0)");
+    __android_log_print(ANDROID_LOG_INFO, "inspector", "eventos de excepciones: no disponibles (%s)", why ? why : "exc=0");
+    gThrowId = gCatchId = -1;
     return;
   }
   ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION, nullptr);
-  ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION_CATCH, nullptr);
-  __android_log_print(ANDROID_LOG_INFO, "inspector", "eventos de excepciones: activos (throw=%d catch=%d)", gThrowId, gCatchId);
+  if (mode >= 2) ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION_CATCH, nullptr);
+  else { hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "desactivado (exc=1)"); gCatchId = -1; }
+  __android_log_print(ANDROID_LOG_INFO, "inspector", "eventos de excepciones: activos exc=%d (throw=%d catch=%d)", mode, gThrowId, gCatchId);
 }
 
 void eventsOnException(jvmtiEnv* ti, JNIEnv* jni, jmethodID method, jlocation location, jobject exception) {

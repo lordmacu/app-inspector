@@ -11,12 +11,13 @@ namespace insp {
 // el metodo de GetMethodName y la linea de GetLineNumberTable. Con tope de frecuencia (los excedentes se cuentan).
 
 // Despues de hooksInit y de VMInit: ubica los ids, cachea el campo y habilita los dos eventos (si hay capacidades).
-void eventsInit(jvmtiEnv* ti, JNIEnv* jni);
+// mode (opcion exc=): 0 = ninguno, 1 = solo throw, 2 = throw + catch. Lo que no queda activo se anuncia "(no disponible)".
+void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode);
 void eventsOnException(jvmtiEnv* ti, JNIEnv* jni, jmethodID method, jlocation location, jobject exception);
 void eventsOnExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jmethodID method, jlocation location, jobject exception);
 
-// Presupuesto de la ventana de un segundo: true si este evento cabe (tope kExceptionsPerSecond). Expuesto para tests.
+// Tope total (throw + catch) de eventos de excepcion por segundo; lo cobran los callbacks de agent.cpp, una vez por evento
+// (RateWindow, budget.h). Lo que excede se cuenta como descarte del canal de ganchos.
 constexpr int kExceptionsPerSecond = 100;
-bool exceptionBudgetTake(uint64_t nowNanos);
 
 }  // namespace insp

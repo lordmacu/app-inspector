@@ -98,6 +98,11 @@ std::string objectText(jvmtiEnv* ti, JNIEnv* jni, jobject o, size_t maxStr) {
   if (!o) return "null";
   jclass k = jni->GetObjectClass(o);
   if (!k) return "<?>";
+  struct Release {
+    JNIEnv* j;
+    jclass c;
+    ~Release() { j->DeleteLocalRef(c); }
+  } release{jni, k};
   if (gString && jni->IsSameObject(k, gString)) return stringText(jni, static_cast<jstring>(o), maxStr);
   char tmp[48];
   for (const auto& b : gBoxed) {
@@ -108,7 +113,15 @@ std::string objectText(jvmtiEnv* ti, JNIEnv* jni, jobject o, size_t maxStr) {
       case 'B': snprintf(tmp, sizeof tmp, "%d", jni->GetByteField(o, b.f)); break;
       case 'J': snprintf(tmp, sizeof tmp, "%lld", static_cast<long long>(jni->GetLongField(o, b.f))); break;
       case 'Z': snprintf(tmp, sizeof tmp, "%s", jni->GetBooleanField(o, b.f) ? "true" : "false"); break;
-      case 'C': snprintf(tmp, sizeof tmp, "'%c'", static_cast<char>(jni->GetCharField(o, b.f) & 0x7f)); break;
+      case 'C': {  // UTF-16 -> UTF-8 (unidad suelta: los sustitutos se muestran como estan)
+        unsigned ch = jni->GetCharField(o, b.f);
+        char u[4] = {0, 0, 0, 0};
+        if (ch < 0x80) { u[0] = static_cast<char>(ch); }
+        else if (ch < 0x800) { u[0] = static_cast<char>(0xC0 | (ch >> 6)); u[1] = static_cast<char>(0x80 | (ch & 0x3F)); }
+        else { u[0] = static_cast<char>(0xE0 | (ch >> 12)); u[1] = static_cast<char>(0x80 | ((ch >> 6) & 0x3F)); u[2] = static_cast<char>(0x80 | (ch & 0x3F)); }
+        snprintf(tmp, sizeof tmp, "'%s'", u);
+        break;
+      }
       case 'F': snprintf(tmp, sizeof tmp, "%g", static_cast<double>(jni->GetFloatField(o, b.f))); break;
       default: snprintf(tmp, sizeof tmp, "%g", jni->GetDoubleField(o, b.f)); break;
     }
