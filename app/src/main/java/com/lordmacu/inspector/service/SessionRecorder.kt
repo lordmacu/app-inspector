@@ -3,14 +3,18 @@ package com.lordmacu.inspector.service
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.ChannelResult
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SessionRecorder(private val storeFor: (String) -> SessionStore, private val now: () -> Long) {
     suspend fun record(
         pkg: String, version: String, pid: Int,
@@ -20,10 +24,10 @@ class SessionRecorder(private val storeFor: (String) -> SessionStore, private va
         val sessionId = store.openSession(version, pid, now())
         var events = 0L
         var dropped = 0L
-        var capturing = false
+        var state = SessionState.RECORDING
         val buf = ArrayList<AgentMessage>(MAX_BATCH)
 
-        fun publish() = onState(LiveSession(pkg, sessionId, events, dropped, capturing))
+        fun publish() = onState(LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state))
         fun flush() {
             if (buf.isEmpty()) return
             store.appendBatch(sessionId, buf.toList())
@@ -47,7 +51,10 @@ class SessionRecorder(private val storeFor: (String) -> SessionStore, private va
                 var last = System.nanoTime()
                 while (true) {
                     val wait = (FLUSH_MS - (System.nanoTime() - last) / 1_000_000).coerceAtLeast(1)
-                    val r = withTimeoutOrNull(wait) { ch.receiveCatching() }
+                    val r = select<ChannelResult<AgentMessage>?> {
+                        ch.onReceiveCatching { it }
+                        onTimeout(wait) { null }
+                    }
                     if (r != null) {
                         if (r.isClosed) {
                             flush()
@@ -55,7 +62,7 @@ class SessionRecorder(private val storeFor: (String) -> SessionStore, private va
                             break
                         }
                         when (val m = r.getOrThrow()) {
-                            is AgentMessage.Hello -> { capturing = m.captureOn; publish() }
+                            is AgentMessage.Hello -> publish()
                             is AgentMessage.Dropped -> { dropped = m.total; publish() }
                             is AgentMessage.Enter, is AgentMessage.Exit -> { events++; buf.add(m) }
                             else -> buf.add(m)
@@ -71,6 +78,7 @@ class SessionRecorder(private val storeFor: (String) -> SessionStore, private va
             // Siempre cerrar: fin normal, excepción o cancelación.
             withContext(NonCancellable) {
                 runCatching { flush() }
+                state = SessionState.ENDED
                 store.closeSession(sessionId, now(), dropped)
                 publish()
             }

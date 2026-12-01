@@ -6,6 +6,8 @@ import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -49,6 +51,16 @@ class SessionRecorderTest {
         val s = storeFor("com.err").sessions().single()
         assertNotNull(s.endedAt)
         assertEquals(10, storeFor("com.err").events(s.id, 0, 100).size)
+    }
+
+    @Test fun cancellationClosesSession() = runBlocking {
+        val f = flow<AgentMessage> { events(3).forEach { emit(it) }; kotlinx.coroutines.awaitCancellation() }
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { rec.record("com.c", "1", 3, f) {} }
+        kotlinx.coroutines.delay(400)
+        job.cancelAndJoin()
+        val s = storeFor("com.c").sessions().single()
+        assertNotNull(s.endedAt)
+        assertEquals(6, storeFor("com.c").events(s.id, 0, 100).size)
     }
 
     @Test fun concurrentRecordsStayIsolated() = runBlocking {

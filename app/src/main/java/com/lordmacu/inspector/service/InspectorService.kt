@@ -8,40 +8,48 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.IBinder
+import android.util.Log
 import com.lordmacu.inspector.agent.AgentClient
 import com.lordmacu.inspector.daemon.DaemonClient
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
-import com.lordmacu.inspector.wire.Commands
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 class InspectorService : Service() {
     inner class LocalBinder : Binder() { val service get() = this@InspectorService }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e("Inspector", "coroutine", e) },
+    )
     private val daemon = DaemonClient()
     private val stores = HashMap<String, SessionStore>()
-    private val jobs = HashMap<String, Job>()
-    private val clients = HashMap<String, AgentClient>()
-    private val versions = HashMap<String, String>()
-    private val recorder by lazy { SessionRecorder(::storeFor) { System.currentTimeMillis() } }
-    private val _live = MutableStateFlow<Map<String, LiveSession>>(emptyMap())
-    val live: StateFlow<Map<String, LiveSession>> = _live
+    private val controller by lazy {
+        SessionController(
+            scope = scope,
+            recorder = SessionRecorder(::storeFor) { System.currentTimeMillis() },
+            resolve = { pkg ->
+                val v = versionOf(pkg)
+                v to InspectorSettings.getInstance(applicationContext).effective(pkg, v).first()
+            },
+            daemonLaunch = { pkg, trace, include -> daemon.launch(pkg, trace, include) },
+            connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
+        )
+    }
+    val live: StateFlow<Map<String, LiveSession>> get() = controller.live
 
     private fun storeFor(pkg: String) =
         synchronized(stores) { stores.getOrPut(pkg) { SessionStore(applicationContext, pkg) } }
@@ -54,8 +62,9 @@ class InspectorService : Service() {
     }
 
     override fun onDestroy() {
+        // Tiempo acotado para que cada grabador cierre su sesión (ended_at) antes de matar el scope.
+        runCatching { runBlocking { controller.shutdown(2_000) } }
         scope.cancel()
-        synchronized(clients) { clients.values.forEach { it.close() } }
         super.onDestroy()
     }
 
@@ -70,64 +79,25 @@ class InspectorService : Service() {
     private fun versionOf(pkg: String): String =
         runCatching { packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
 
-    /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
-    fun launch(pkg: String, traceFromStart: Boolean) {
-        val job: Job
-        synchronized(jobs) {
-            val prev = jobs[pkg]
-            job = scope.launch(start = CoroutineStart.LAZY) {
-                prev?.cancelAndJoin()
-                val version = versionOf(pkg)
-                synchronized(versions) { versions[pkg] = version }
-                val filters = InspectorSettings.getInstance(applicationContext).effective(pkg, version).first()
-                val pid = daemon.launch(pkg, traceFromStart, filters.include).getOrThrow()
-                val client = AgentClient(pid)
-                try {
-                    client.connect()
-                    synchronized(clients) { clients[pkg] = client }
-                    client.send(Commands.filters(filters.include, filters.exclude))
-                    if (traceFromStart) client.send(Commands.start())
-                    recorder.record(pkg, version, pid, client.messagesFlow()) { s ->
-                        _live.update { it + (pkg to s) }
-                    }
-                } finally {
-                    synchronized(clients) { if (clients[pkg] === client) clients.remove(pkg) }
-                    client.close()
-                }
-            }
-            jobs[pkg] = job
-        }
-        job.start()
-    }
-
-    fun setCapturing(pkg: String, on: Boolean) {
-        val c = synchronized(clients) { clients[pkg] } ?: return
-        scope.launch {
-            runCatching { c.send(if (on) Commands.start() else Commands.stop()) }
-            _live.update { m -> m[pkg]?.let { m + (pkg to it.copy(capturing = on)) } ?: m }
-        }
-    }
-
-    fun pushFilters(pkg: String) {
-        val c = synchronized(clients) { clients[pkg] } ?: return
-        scope.launch {
-            val v = synchronized(versions) { versions[pkg] } ?: versionOf(pkg)
-            val f = InspectorSettings.getInstance(applicationContext).effective(pkg, v).first()
-            runCatching { c.send(Commands.filters(f.include, f.exclude)) }
-        }
-    }
+    fun launch(pkg: String, traceFromStart: Boolean) = controller.launch(pkg, traceFromStart)
+    fun setCapturing(pkg: String, on: Boolean) = controller.setCapturing(pkg, on)
+    fun pushFilters(pkg: String) = controller.pushFilters(pkg)
 
     /** Lectura bloqueante en un hilo propio; cancelar cierra el socket y destraba el read. */
-    private fun AgentClient.messagesFlow(): Flow<AgentMessage> = callbackFlow {
-        val reader = launch(Dispatchers.IO) {
-            try {
-                for (m in messages()) if (trySend(m).isFailure) break
-                close()
-            } catch (e: Throwable) {
-                close(e)
+    private class SocketLink(private val client: AgentClient) : AgentLink {
+        override fun send(frame: ByteArray) = client.send(frame)
+        override fun close() = client.close()
+        override fun messages(): Flow<AgentMessage> = callbackFlow {
+            val reader = launch(Dispatchers.IO) {
+                try {
+                    for (m in client.messages()) trySend(m)
+                    close()
+                } catch (e: Throwable) {
+                    close(e)
+                }
             }
-        }
-        awaitClose { this@messagesFlow.close(); reader.cancel() }
+            awaitClose { client.close(); reader.cancel() }
+        }.buffer(Channel.UNLIMITED)
     }
 
     companion object {
