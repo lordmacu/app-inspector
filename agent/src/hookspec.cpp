@@ -102,7 +102,7 @@ int argIndex(std::string_view o) {
 }
 
 // Las cadenas de la ruta quedan en `tmp` (direcciones estables) hasta que la linea entera valida; recien ahi se internan.
-bool entryStep(std::string_view s, size_t nParams, std::deque<std::string>& tmp, Step& out, std::string& err) {
+bool entryStep(std::string_view s, size_t nParams, HookTemp& tmp, Step& out, std::string& err) {
   if (s == "this") { out = THIS(); return true; }
   if (s == "id") { out = THIS_ID(); return true; }
   std::vector<std::string_view> parts = split(s, '.');
@@ -137,7 +137,7 @@ bool entryStep(std::string_view s, size_t nParams, std::deque<std::string>& tmp,
 
 }  // namespace
 
-bool parseHookLine(std::string_view line, HookSpec& out, std::string& err) {
+bool parseHookLineTemp(std::string_view line, HookSpec& out, HookTemp& tmp, std::string& err) {
   for (char c : line)  // NUL cortaria las cadenas internadas; ningun control vale en la gramatica
     if (static_cast<unsigned char>(c) < 0x20) { err = "caracter de control en la linea"; return false; }
   std::vector<std::string_view> f = split(line, '|');
@@ -158,8 +158,10 @@ bool parseHookLine(std::string_view line, HookSpec& out, std::string& err) {
     if (!isType(p)) { err = "firma mal formada"; return false; }
   if (ret != "V" && !isType(ret)) { err = "firma mal formada"; return false; }
 
-  std::deque<std::string> tmp{std::string(cls.substr(1, cls.size() - 2)), std::string(f[1]), std::string(f[3]), std::string(f[4])};
-  HookSpec h{tmp[0].c_str(), tmp[1].c_str(), sig.c_str(), tmp[2].c_str(), tmp[3].c_str(), {}, {}};
+  tmp.clear();
+  for (std::string_view v : {cls.substr(1, cls.size() - 2), f[1], f[3], f[4]}) tmp.emplace_back(v);
+  tmp.push_back(std::move(sig));
+  HookSpec h{tmp[0].c_str(), tmp[1].c_str(), tmp[4].c_str(), tmp[2].c_str(), tmp[3].c_str(), {}, {}};
   // `id` no agrega valor (fija el objId): repetido en una fase cuenta para el tope de 8 pero se guarda una vez.
   auto add = [](Extract& ex, const Step& st) {
     if (st.op != StepOp::ThisId || !ex.has(StepOp::ThisId)) ex.steps[ex.n++] = st;
@@ -184,12 +186,26 @@ bool parseHookLine(std::string_view line, HookSpec& out, std::string& err) {
     }
   }
   if (!validateHook(h, err)) return false;
-  // Valida: recien ahora al almacen (una linea rechazada no deja nada en el).
-  const char** ps[5 + 2 * kMaxSteps] = {&h.cls, &h.method, &h.sig, &h.category, &h.name};
+  out = h;
+  return true;
+}
+
+bool internHook(HookSpec& h, std::string& err) {
+  HookSpec c = h;
+  const char** ps[5 + 2 * kMaxSteps] = {&c.cls, &c.method, &c.sig, &c.category, &c.name};
   size_t n = 5;
-  for (uint8_t i = 0; i < h.onEntry.n; i++)
-    if (h.onEntry.steps[i].field) { ps[n++] = &h.onEntry.steps[i].field; ps[n++] = &h.onEntry.steps[i].fieldSig; }
+  for (uint8_t i = 0; i < c.onEntry.n; i++)
+    if (c.onEntry.steps[i].field) { ps[n++] = &c.onEntry.steps[i].field; ps[n++] = &c.onEntry.steps[i].fieldSig; }
   if (!internAll(ps, n)) { err = "almacén de ganchos lleno"; return false; }
+  h = c;
+  return true;
+}
+
+bool parseHookLine(std::string_view line, HookSpec& out, std::string& err) {
+  HookTemp tmp;
+  HookSpec h{};
+  // Valida: recien ahora al almacen (una linea rechazada no deja nada en el).
+  if (!parseHookLineTemp(line, h, tmp, err) || !internHook(h, err)) return false;
   out = h;
   return true;
 }

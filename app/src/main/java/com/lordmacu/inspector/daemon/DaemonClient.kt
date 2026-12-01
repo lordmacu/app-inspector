@@ -22,7 +22,7 @@ class DaemonClient {
         pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
     ): Result<Int> =
         runCatching { call(launchLine(pkg, traceFromStart, include, exc), LAUNCH_TIMEOUT_MS) }
-            .fold({ parse(it).mapCatching { v -> v.toInt() } }, { Result.failure(it) })
+            .fold({ parsePid(it) }, { Result.failure(it) })
 
     /** `ok <pids>` si inspectord responde. */
     fun status(): Result<String> = runCatching { call("status") }.fold({ parse(it) }, { Result.failure(it) })
@@ -31,6 +31,11 @@ class DaemonClient {
         runCatching { call("stop $pkg") }.fold({ parse(it).map { } }, { Result.failure(it) })
 
     companion object {
+        /** `ok <pid> [cfg-ignored]` → pid (lo que sigue al pid son avisos del daemon). */
+        fun parsePid(r: String): Result<Int> =
+            if (r.startsWith("ok")) runCatching { r.removePrefix("ok").trim().substringBefore(' ').toInt() }
+            else Result.failure(RuntimeException(r))
+
         /** `launch <pkg> 0|1 [exc=N] [prefijos...]`; `exc=` solo si no es el valor por defecto. */
         fun launchLine(pkg: String, trace: Boolean, include: List<String>, exc: Int): String =
             (listOf("launch", pkg, if (trace) "1" else "0") +

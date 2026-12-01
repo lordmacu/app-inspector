@@ -126,6 +126,83 @@ class DaemonLogicTest {
         assertEquals("ok 88", d.handle("launch com.x 1", 10213))
     }
 
+    /** inspectord con un cfg de [size] bytes en files/launch/com.x.cfg (stat), no symlink; [amStart] = código de `am start`. */
+    private fun cfgShell(size: String, amStart: Int = 0): FakeShell {
+        val p = pidof("", "77\n")
+        return FakeShell {
+            p(it) ?: when {
+                it[0] == "stat" && it.last() == "${InspectorDaemon.DATA_DIR}/files/launch/com.x.cfg" -> ShellResult(0, "$size\n")
+                it[0] == "test" -> ShellResult(1, "")
+                it[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
+                it[0] == "am" && it[1] == "start" -> ShellResult(amStart, "")
+                else -> happy(it)
+            }
+        }
+    }
+
+    @Test fun launchCopiesCfgAndPassesOption() {
+        val sh = cfgShell("1234")
+        var script = ""
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s", writeFile = { _, t -> script = t })
+        assertEquals("ok 77", d.handle("launch com.x 1", 10213))
+        val src = "${InspectorDaemon.DATA_DIR}/files/launch/com.x.cfg"
+        assertTrue(sh.cmds.contains(listOf("stat", "-c", "%s", src)))
+        assertTrue(sh.cmds.toString(), sh.cmds.contains(listOf("cp", src, "/s/launch-com.x.cfg")))
+        assertTrue(sh.cmds.contains(listOf("chmod", "644", "/s/launch-com.x.cfg")))
+        assertTrue(script, script.contains("=uid=10213;proc=com.x;trace=1;cfg=/s/launch-com.x.cfg'"))
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", src))) // se consume una vez
+        val rmCopy = sh.cmds.indexOf(listOf("rm", "-f", "/s/launch-com.x.cfg"))
+        assertTrue(rmCopy > sh.cmds.indexOfFirst { it[0] == "am" && it[1] == "start" }) // la copia se borra al final
+    }
+
+    @Test fun bigCfgIsIgnored() {
+        val sh = cfgShell((256 * 1024 + 1).toString())
+        var script = ""
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s", writeFile = { _, t -> script = t })
+        assertEquals("ok 77 cfg-ignored", d.handle("launch com.x 1", 10213))
+        assertTrue(sh.cmds.none { it[0] == "cp" && it.last() == "/s/launch-com.x.cfg" })
+        assertFalse(script, script.contains("cfg="))
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", "${InspectorDaemon.DATA_DIR}/files/launch/com.x.cfg")))
+        // exactamente 256 KiB sí entra
+        assertEquals("ok 77", daemon(cfgShell((256 * 1024).toString()), registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
+    @Test fun cfgDeletedEvenIfAmStartFails() {
+        val sh = cfgShell("10", amStart = 1)
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s", writeFile = { _, _ -> })
+        assertTrue(d.handle("launch com.x 1", 10213).startsWith("err am-start"))
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", "/s/launch-com.x.cfg")))
+        assertEquals(listOf("setprop", "wrap.com.x", ""), sh.setprops().last())
+    }
+
+    @Test fun symlinkCfgIsIgnored() {
+        val p = pidof("", "77\n")
+        val sh = FakeShell {
+            p(it) ?: when (it[0]) {
+                "stat" -> ShellResult(0, "12\n")
+                "test" -> ShellResult(0, "") // test -L: es un symlink
+                "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
+                else -> happy(it)
+            }
+        }
+        assertEquals("ok 77 cfg-ignored", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue(sh.cmds.none { it[0] == "cp" && it.last().endsWith(".cfg") })
+    }
+
+    @Test fun encodesCfgAfterInc() {
+        assertEquals(
+            "uid=1;proc=a.b;trace=0;exc=2;inc=a.;cfg=/data/local/tmp/inspectord/launch-a.b.cfg",
+            AgentOptions(1, "a.b", false, listOf("a."), 2, "/data/local/tmp/inspectord/launch-a.b.cfg").encode(),
+        )
+        assertEquals("uid=1;proc=a.b;trace=1;cfg=/x.cfg", AgentOptions(1, "a.b", true, cfg = "/x.cfg").encode())
+    }
+
+    @Test fun daemonClientParsesPidBeforeExtraWords() {
+        assertEquals(77, DaemonClient.parsePid("ok 77 cfg-ignored").getOrThrow())
+        assertEquals(77, DaemonClient.parsePid("ok 77").getOrThrow())
+        assertTrue(DaemonClient.parsePid("err agent-timeout").isFailure)
+    }
+
     @Test fun socketNameMatchesWholePid() {
         assertTrue(InspectorDaemon.hasAgentSocket("a\n0: 00 01 @inspector.12\nb", 12))
         assertFalse(InspectorDaemon.hasAgentSocket("0: 00 01 @inspector.123\n", 12))
@@ -374,6 +451,64 @@ class DaemonLogicTest {
             InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { pretty += it }, trace = false, pretty = true)
             assertEquals(listOf("[net] tls.read #3"), pretty)
         }
+    }
+
+    @Test fun dumpHooksFileSendsHooksAddAfterFiltersAndPrintsStates() {
+        val sent = mutableListOf<ByteArray>()
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) { sent += frame }
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(3, 1, "p", false))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HooksResult(1, 0, listOf(
+                    com.lordmacu.inspector.wire.HookAddResult(0x4000, 1), com.lordmacu.inspector.wire.HookAddResult(0x4001, 2),
+                    com.lordmacu.inspector.wire.HookAddResult(0xFFFF, 3))))
+            }
+            override fun close() {}
+        }
+        val lines = listOf("La/B;|m|()V|screen|x||", "La/B;|n|()V|screen|y||", "mal")
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, pretty = true, hooks = lines)
+        assertEquals(listOf("[hooks] req=1 estados=1,2,3"), out)
+        assertEquals(0x83, sent[0][4].toInt() and 0xFF) // filtros primero
+        assertTrue(sent[1].contentEquals(com.lordmacu.inspector.wire.Commands.hooksAdd(1, lines)))
+        assertEquals(2, sent.size)
+    }
+
+    @Test fun dumpHooksFileWithOldAgentSaysSo() {
+        val sent = mutableListOf<ByteArray>()
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) { sent += frame }
+            override fun messages() = sequence { yield(com.lordmacu.inspector.wire.AgentMessage.Hello(2, 1, "p", false)) }
+            override fun close() {}
+        }
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, pretty = true, hooks = listOf("x"))
+        assertEquals(listOf("[hooks] agente v2: sin HOOKS_ADD"), out)
+        assertEquals(1, sent.size) // solo filtros
+    }
+
+    @Test fun dumpPrettyDeobfuscatesObjectClasses() {
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) {}
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(3, 1, "p", false))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(0x4000, "screen", "fragment.resume"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hook(1, 1, 0x4000, 0, 0, listOf(
+                    com.lordmacu.inspector.wire.WireValue.Obj("La/b;", 0xab), com.lordmacu.inspector.wire.WireValue.Str("lista", false))))
+            }
+            override fun close() {}
+        }
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, pretty = true,
+            classNames = { if (it == "La/b;") "Lcom/x/ListaFragment;" else it })
+        assertEquals(listOf("[screen] fragment.resume ListaFragment@ab \"lista\""), out)
+    }
+
+    @Test fun planWritesCfgWithHookLines() {
+        val text = InspectorCtl.cfgText("com.x", listOf("La/B;|m|()V|screen|x||"), listOf("y: inlineado"))
+        val c = text.lines().filter { it.isNotEmpty() && !it.startsWith("#") }
+        assertEquals(listOf("hook La/B;|m|()V|screen|x||"), c)
+        assertTrue(text, text.contains("# omitido: y: inlineado"))
     }
 
     @Test fun dumpBytesPrintsWholePayloadEscapedAndDropped() {

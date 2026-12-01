@@ -21,6 +21,7 @@
 #include "dexscan.h"
 #include "fieldcache.h"
 #include "emitter.h"
+#include "hookspec.h"
 #include "hookstate.h"
 #include "hooktable.h"
 #include "sig.h"
@@ -68,13 +69,29 @@ int hotCap(const HookSpec& h) {
   return 0;
 }
 
-const HookSpec* gTable;
+// Ranuras del motor: [0, gCount) = tabla fija (copia de hookTable()); [gCount, gCount + kMaxDynamic) = ganchos
+// dinamicos (cfg= y HOOKS_ADD), cada una llena ANTES de publicar su indice (gDynN, mapa de clases, Armed) con release.
+// gStatus/gHits/gHitNs/gHookDrops miden gCount + kMaxDynamic. Armed.hook es la ranura; al cable va hookWireId.
+constexpr size_t kMaxDynamic = 256;
+HookSpec* gTable;
 size_t gCount;
+std::atomic<size_t> gDynN{0};  // ranuras dinamicas ocupadas (solo crece)
+std::mutex gDynMu;             // altas dinamicas: hilo servidor (HOOKS_ADD) y VMInit (cfg=); nunca un callback
 std::atomic<uint8_t>* gStatus;
 // "Lcom/x/Y;" -> hookIds; solo lectura tras init. Claves string_view sobre gClassNames (estable: reservado una vez):
 // ClassPrepare (miles por arranque) busca sin construir un std::string.
 std::unordered_map<std::string_view, std::vector<uint16_t>>* gByClass;
 std::vector<std::string>* gClassNames;
+// Dinamicos: clase interna ("a/B", clave sobre la cadena internada de la ranura, nunca se libera) -> ranuras. Inmutable
+// una vez publicado; cada alta publica una copia (copy-on-write; las viejas no se liberan: un ClassPrepare puede estar
+// leyendolas). ClassPrepare lo lee sin locks.
+struct DynByClass {
+  std::unordered_map<std::string_view, std::vector<uint16_t>> m;
+};
+std::atomic<const DynByClass*> gDynByClass{nullptr};
+// hooksInit termino: 0 = aun no, 1 = sin ganchos dinamicos (sin breakpoints o sin evento), 2 = listo.
+std::atomic<int> gInitState{0};
+size_t slotCount() { return gCount + gDynN.load(std::memory_order_acquire); }
 std::mutex gArmMu;
 std::atomic<Armed*> gArmed[kMaxArmed];
 std::atomic<int> gArmedN{0};
@@ -200,7 +217,7 @@ bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false, boo
                                             : std::string(h.name);
   std::vector<uint8_t> f;
   WireWriter w(f);
-  w.begin(MSG_HOOK_DEF); w.u16(id); w.str(h.category); w.str(name); w.end();
+  w.begin(MSG_HOOK_DEF); w.u16(hookWireId(id, gCount)); w.str(h.category); w.str(name); w.end();
   uint8_t cur = gStatus[id].load(std::memory_order_acquire);
   for (;;) {
     if (!hookTransition(cur, st, force)) return true;
@@ -211,7 +228,7 @@ bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false, boo
     HLOG("gancho %u %s: no disponible - HOOK_DEF rechazado por el registro (sin breakpoints)", id, h.name);
     return false;
   }
-  HLOG("gancho %u %s %s.%s%s: %s%s%s", id, h.name, h.cls ? h.cls : "(virtual)", h.method ? h.method : "",
+  HLOG("gancho %u %s %s.%s%s: %s%s%s", hookWireId(id, gCount), h.name, h.cls ? h.cls : "(virtual)", h.method ? h.method : "",
        h.sig ? h.sig : "", st == kHookAvailable ? "activo" : byOption ? "desactivado" : "no disponible", why ? " - " : "", why ? why : "");
   return true;
 }
@@ -392,16 +409,37 @@ void resolveClass(jvmtiEnv* ti, jclass k, const std::vector<uint16_t>& ids) {
   dealloc(ti, ms);
 }
 
-const std::vector<uint16_t>* hookedIds(jvmtiEnv* ti, jclass k) {
+// Ganchos de la clase k: fijos (gByClass) y dinamicos (gDynByClass). Vectores inmutables; nullptr = ninguno.
+struct Hooked {
+  const std::vector<uint16_t>* st = nullptr;
+  const std::vector<uint16_t>* dyn = nullptr;
+  explicit operator bool() const { return st || dyn; }
+};
+
+Hooked hookedIds(jvmtiEnv* ti, jclass k) {
+  Hooked h;
   char* sig = nullptr;
-  if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return nullptr;
-  auto it = gByClass->find(std::string_view(sig));
+  if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return h;
+  std::string_view s(sig);
+  auto it = gByClass->find(s);
+  if (it != gByClass->end()) h.st = &it->second;
+  if (const DynByClass* d = gDynByClass.load(std::memory_order_acquire); d && s.size() > 2) {
+    auto jt = d->m.find(s.substr(1, s.size() - 2));
+    if (jt != d->m.end()) h.dyn = &jt->second;
+  }
   dealloc(ti, sig);
-  return it != gByClass->end() ? &it->second : nullptr;
+  return h;
 }
 
 void resolveIfHooked(jvmtiEnv* ti, jclass k) {
-  if (const std::vector<uint16_t>* ids = hookedIds(ti, k)) resolveClass(ti, k, *ids);
+  Hooked h = hookedIds(ti, k);
+  if (h.st && h.dyn) {  // raro (p. ej. un dinamico sobre Activity): un solo GetClassMethods
+    std::vector<uint16_t> ids(*h.st);
+    ids.insert(ids.end(), h.dyn->begin(), h.dyn->end());
+    resolveClass(ti, k, ids);
+  } else if (h.st || h.dyn) {
+    resolveClass(ti, k, h.st ? *h.st : *h.dyn);
+  }
 }
 
 void drainDeferred(jvmtiEnv* ti, JNIEnv* jni) {
@@ -971,7 +1009,7 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   size_t cap = std::max(c.maxStr, c.maxBytes);
   std::vector<uint8_t>& f = hookFrame();
   WireWriter w(f);
-  w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(c.a->hook); w.u8(phase);
+  w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount)); w.u8(phase);
   w.u64(objId); w.u8(static_cast<uint8_t>(nv));
   for (uint8_t i = 0; i < ex.n; i++) {
     const Step& s = ex.steps[i];
@@ -1294,14 +1332,23 @@ void initNetFields(JNIEnv* jni) {
 
 void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
   uint64_t t0 = nowNanos();
-  gTable = hookTable(&gCount);
-  if (gCount > 0xFFFF) gCount = 0xFFFF;
-  gStatus = new std::atomic<uint8_t>[gCount];
-  for (size_t i = 0; i < gCount; i++) gStatus[i].store(kHookPending);
+  struct Done {  // en toda salida: el hilo servidor espera esto antes de atender un HOOKS_ADD
+    ~Done() { if (gInitState.load() == 0) gInitState.store(1, std::memory_order_release); }
+  } done;
+  size_t n = 0;
+  const HookSpec* fixed = hookTable(&n);
+  if (n > kDynamicHookBase) n = kDynamicHookBase;  // los ids de cable de los dinamicos empiezan en 0x4000
+  const size_t total = n + kMaxDynamic;
   // Nunca se liberan (como el resto del estado global: ningun destructor estatico corre bajo un callback al salir).
-  gHits = new std::atomic<uint64_t>[gCount]();
-  gHitNs = new std::atomic<uint64_t>[gCount]();
-  gHookDrops = new std::atomic<uint64_t>[gCount]();
+  auto* table = new HookSpec[total]();
+  std::copy(fixed, fixed + n, table);
+  gCount = n;
+  gStatus = new std::atomic<uint8_t>[total];
+  for (size_t i = 0; i < total; i++) gStatus[i].store(kHookPending);
+  gHits = new std::atomic<uint64_t>[total]();
+  gHitNs = new std::atomic<uint64_t>[total]();
+  gHookDrops = new std::atomic<uint64_t>[total]();
+  gTable = table;
   auto* byClass = new std::unordered_map<std::string_view, std::vector<uint16_t>>;
   gClassNames = new std::vector<std::string>;
   gClassNames->reserve(gCount);  // sin realocar: las claves de byClass apuntan aqui
@@ -1378,9 +1425,162 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
     jni->DeleteLocalRef(k);
   }
   uint64_t t2 = nowNanos();
+  gInitState.store(2, std::memory_order_release);
   HLOG("ganchos: %zu en la tabla, %d metodos armados; hooksInit %llu ms (tabla %llu, FindClass+armado %d clases %llu)",
        gCount, gArmedN.load(), static_cast<unsigned long long>((t2 - t0) / 1000000),
        static_cast<unsigned long long>((t1 - t0) / 1000000), found, static_cast<unsigned long long>((t2 - t1) / 1000000));
+}
+
+// --- Ganchos dinamicos (cfg= y HOOKS_ADD) ---
+
+// HOOK_DEF de una ranura dinamica recien ocupada (aun pendiente; el armado o "(no disponible)" mandan otro). Si el
+// registro lo rechaza, la ranura queda no disponible (como en setStatus: ningun HOOK sin su definicion).
+static void announceDynamic(uint16_t slot) {
+  const HookSpec& h = gTable[slot];
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  w.begin(MSG_HOOK_DEF); w.u16(hookWireId(slot, gCount)); w.str(h.category); w.str(h.name); w.end();
+  if (!emitterRegisterHookDef(f.data(), f.size())) {
+    gStatus[slot].store(kHookUnavailable, std::memory_order_release);
+    HLOG("gancho dinamico %u %s: no disponible - HOOK_DEF rechazado por el registro", slot, h.name);
+  }
+}
+
+// Ranura de una linea: la existente si (clase, metodo, firma) ya esta (fija o dinamica: idempotente) o una nueva.
+// Con gDynMu tomado. Devuelve la ranura (o -1) y en `forced` el estado si no hay ranura (invalida, cupo, almacen).
+// El cupo y la idempotencia se miran ANTES de internar: una linea que no se instala no gasta almacen.
+static int slotForLine(const std::string& line, bool& added, AddState& forced) {
+  HookSpec h{};
+  HookTemp tmp;
+  std::string err;
+  added = false;
+  if (!parseHookLineTemp(line, h, tmp, err)) {
+    forced = AddState::Invalid;
+    HLOG("gancho dinamico invalido: %s [%.200s]", err.c_str(), line.c_str());
+    return -1;
+  }
+  const size_t slots = slotCount();
+  for (size_t i = 0; i < slots; i++) {
+    const HookSpec& o = gTable[i];
+    if ((o.flags & kHookVirtual) || !o.cls) continue;
+    if (std::strcmp(o.cls, h.cls) == 0 && std::strcmp(o.method, h.method) == 0 && std::strcmp(o.sig, h.sig) == 0)
+      return static_cast<int>(i);
+  }
+  if (slots - gCount >= kMaxDynamic) {
+    forced = AddState::Unavailable;
+    HLOG("gancho dinamico %s: no disponible - tope de %zu ganchos dinamicos", h.name, kMaxDynamic);
+    return -1;
+  }
+  if (!internHook(h, err)) {
+    forced = AddState::Unavailable;
+    HLOG("gancho dinamico %s: no disponible - %s", h.name, err.c_str());
+    return -1;
+  }
+  auto slot = static_cast<uint16_t>(slots);
+  gTable[slot] = h;
+  gDynN.store(slots - gCount + 1, std::memory_order_release);
+  announceDynamic(slot);
+  added = true;
+  return slot;
+}
+
+// Ocupa las ranuras de `lines` y publica el mapa de clases con las nuevas (copy-on-write). Con gDynMu tomado.
+// `fresh` = clase -> ranuras nuevas (para resolver las ya cargadas).
+static void addLines(const std::vector<std::string>& lines, std::vector<int>& slots, std::vector<AddState>& forced,
+                     std::unordered_map<std::string_view, std::vector<uint16_t>>& fresh) {
+  slots.assign(lines.size(), -1);
+  forced.assign(lines.size(), AddState::Pending);
+  for (size_t i = 0; i < lines.size(); i++) {
+    bool added = false;
+    slots[i] = slotForLine(lines[i], added, forced[i]);
+    if (added) fresh[gTable[slots[i]].cls].push_back(static_cast<uint16_t>(slots[i]));
+  }
+  if (fresh.empty()) return;
+  const DynByClass* old = gDynByClass.load(std::memory_order_acquire);
+  auto* next = old ? new DynByClass(*old) : new DynByClass;
+  for (const auto& e : fresh) {
+    std::vector<uint16_t>& v = next->m[e.first];
+    v.insert(v.end(), e.second.begin(), e.second.end());
+  }
+  gDynByClass.store(next, std::memory_order_release);  // el viejo no se libera (un ClassPrepare puede estar leyendolo)
+}
+
+int hooksDynamicState() { return gInitState.load(std::memory_order_acquire); }
+
+void hooksAddDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines, std::vector<HookAddResult>& out) {
+  std::lock_guard<std::mutex> g(gDynMu);
+  std::vector<int> slots;
+  std::vector<AddState> forced;
+  std::unordered_map<std::string_view, std::vector<uint16_t>> fresh;
+  addLines(lines, slots, forced, fresh);
+  // Las clases ya cargadas solo si hubo lineas nuevas (reenviar el mismo HOOKS_ADD en cada conexion no recorre). El
+  // mapa ya esta publicado: una clase preparada durante el recorrido la arma ClassPrepare (arm deduplica).
+  if (!fresh.empty()) {
+    uint64_t t0 = nowNanos();
+    jint n = 0;
+    jclass* ks = nullptr;
+    int hit = 0;
+    if (ti->GetLoadedClasses(&n, &ks) == JVMTI_ERROR_NONE && ks) {
+      for (jint i = 0; i < n; i++) {
+        jint st = 0;
+        char* sig = nullptr;
+        if (ti->GetClassStatus(ks[i], &st) == JVMTI_ERROR_NONE && (st & JVMTI_CLASS_STATUS_PREPARED) &&
+            ti->GetClassSignature(ks[i], &sig, nullptr) == JVMTI_ERROR_NONE && sig) {
+          std::string_view s(sig);
+          auto it = s.size() > 2 ? fresh.find(s.substr(1, s.size() - 2)) : fresh.end();
+          if (it != fresh.end()) {
+            hit++;
+            resolveClass(ti, ks[i], it->second);
+          }
+        }
+        dealloc(ti, sig);
+        jni->DeleteLocalRef(ks[i]);  // hilo servidor: nunca vuelve a Java, las refs locales no se sueltan solas
+      }
+      dealloc(ti, ks);
+    }
+    HLOG("ganchos dinamicos: %zu nuevos, GetLoadedClasses %d clases (%d con ganchos) en %llu ms", fresh.size(), n, hit,
+         static_cast<unsigned long long>((nowNanos() - t0) / 1000000));
+  }
+  out.clear();
+  for (size_t i = 0; i < lines.size(); i++) {
+    if (slots[i] < 0) {
+      out.push_back({0xFFFF, static_cast<uint8_t>(forced[i])});
+      continue;
+    }
+    auto slot = static_cast<uint16_t>(slots[i]);
+    uint8_t st = gStatus[slot].load(std::memory_order_acquire);
+    AddState a = st == kHookAvailable ? AddState::Installed : st == kHookPending ? AddState::Pending : AddState::Unavailable;
+    out.push_back({hookWireId(slot, gCount), static_cast<uint8_t>(a)});
+  }
+}
+
+void hooksInitDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines) {
+  if (lines.empty()) return;
+  if (hooksDynamicState() != 2) { HLOG("cfg: %zu ganchos ignorados (sin ganchos dinamicos)", lines.size()); return; }
+  std::lock_guard<std::mutex> g(gDynMu);
+  std::vector<int> slots;
+  std::vector<AddState> forced;
+  std::unordered_map<std::string_view, std::vector<uint16_t>> fresh;
+  addLines(lines, slots, forced, fresh);
+  // Como hooksInit: las de arranque por nombre; las demas (androidx, la app) llegan por ClassPrepare. Sin
+  // GetLoadedClasses: en VMInit no hay cargada ninguna clase fuera del boot classpath.
+  int boot = 0;
+  for (const auto& e : fresh) {
+    const char* cls = gTable[e.second.front()].cls;
+    if (!isBootClass(cls)) continue;
+    boot++;
+    jclass k = jni->FindClass(cls);
+    if (!k) {
+      jni->ExceptionClear();
+      for (uint16_t j : e.second) setStatus(j, kHookUnavailable, "la clase no existe en esta version");
+      continue;
+    }
+    resolveClass(ti, k, e.second);
+    jni->DeleteLocalRef(k);
+  }
+  int bad = 0;
+  for (size_t i = 0; i < lines.size(); i++) bad += slots[i] < 0;
+  HLOG("cfg: %zu lineas, %zu clases nuevas (%d de arranque), %d rechazadas", lines.size(), fresh.size(), boot, bad);
 }
 
 void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
@@ -1493,7 +1693,8 @@ void hooksLogStats() {
   // Firma barata de "algo cambio": suma de todos los contadores.
   uint64_t sig = gPrepareN.load() + ringFullDropped(Channel::Hooks) + ringFullDropped(Channel::Trace) + indirectFrames();
   for (int w = 0; w < static_cast<int>(DropWhy::Count); w++) sig += droppedFor(static_cast<DropWhy>(w));
-  for (size_t i = 0; per && i < gCount; i++) sig += gHits[i].load() + gHookDrops[i].load();
+  const size_t slots = slotCount();
+  for (size_t i = 0; per && i < slots; i++) sig += gHits[i].load() + gHookDrops[i].load();
   if (sig == lastSig) return;
   lastSig = sig;
   char buf[1024];
@@ -1510,7 +1711,7 @@ void hooksLogStats() {
   for (int w = 0; w < static_cast<int>(DropWhy::Count); w++)
     if (uint64_t n = droppedFor(static_cast<DropWhy>(w)))
       add(" %s=%llu", dropWhyName(static_cast<DropWhy>(w)), static_cast<unsigned long long>(n));
-  for (size_t i = 0; per && i < gCount; i++)
+  for (size_t i = 0; per && i < slots; i++)
     if (uint64_t n = gHookDrops[i].load()) add(" [%zu %s]=%llu", i, gTable[i].name, static_cast<unsigned long long>(n));
   HLOG("%s", buf);
   if (!gStats || !per) return;
@@ -1518,7 +1719,7 @@ void hooksLogStats() {
   at = 0;
   uint64_t total = 0, totalNs = 0;
   std::vector<size_t> ids;
-  for (size_t i = 0; i < gCount; i++) {
+  for (size_t i = 0; i < slots; i++) {
     total += gHits[i].load();
     totalNs += gHitNs[i].load();
     if (gHits[i].load()) ids.push_back(i);

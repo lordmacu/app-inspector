@@ -181,3 +181,11 @@ TEST_CASE("entrada descartada por el tope con location 0 cabeza de bucle: el top
   CHECK(st.popMatch(5, ka, out, none));  // el retorno desapila el frame, pero sin datos (ambiguo)
   CHECK(out.ambiguous);
 }
+
+TEST_CASE("hookWireId: estáticos igual, dinámicos desde 0x4000") {
+  CHECK(hookWireId(0, 108) == 0);
+  CHECK(hookWireId(107, 108) == 107);
+  CHECK(hookWireId(108, 108) == 0x4000);
+  CHECK(hookWireId(108 + 255, 108) == 0x40FF);
+  CHECK(hookWireId(5, 0) == 0x4005);
+}

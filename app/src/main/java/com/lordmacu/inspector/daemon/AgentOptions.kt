@@ -7,10 +7,13 @@ data class AgentOptions(
     val include: List<String> = emptyList(),
     /** Excepciones: 0 apagado, 1 solo lanzamiento (por defecto del agente), 2 lanzamiento + dónde se atrapan (más lento). */
     val exc: Int = DEFAULT_EXC,
+    /** Archivo de arranque que copió inspectord (`cfg=`; la ruta no lleva `;`): ganchos e inc/exc ya traducidos. */
+    val cfg: String? = null,
 ) {
     fun encode(): String = "uid=$uid;proc=$process;trace=${if (traceFromStart) 1 else 0}" +
         (if (exc == DEFAULT_EXC) "" else ";exc=$exc") +
-        if (include.isEmpty()) "" else ";inc=" + include.joinToString(",")
+        (if (include.isEmpty()) "" else ";inc=" + include.joinToString(",")) +
+        (if (cfg == null) "" else ";cfg=$cfg")
 
     companion object {
         const val MAX_INCLUDE = 32

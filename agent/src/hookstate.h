@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -15,6 +16,13 @@ inline bool hookTransition(uint8_t cur, uint8_t want, bool force) {
   if (cur == want) return false;
   if (cur == kHookAvailable && !force) return false;
   return true;
+}
+
+// --- Id de cable de una ranura del motor ---
+// Ranuras [0, staticCount) = tabla fija (id = indice); las dinamicas (HOOKS_ADD / cfg=) van detras y salen desde 0x4000.
+constexpr uint16_t kDynamicHookBase = 0x4000;
+inline uint16_t hookWireId(uint16_t slot, size_t staticCount) {
+  return slot < staticCount ? slot : static_cast<uint16_t>(kDynamicHookBase + (slot - staticCount));
 }
 
 // --- Pila por hilo de estados guardados en la entrada, emparejados con el retorno por profundidad de pila ---
