@@ -178,28 +178,41 @@ class SessionRecorderTest {
     }
 
     @Test fun hookBackpressureSuspendsProducerWithSmallBudget() = runBlocking {
-        val persisted = java.util.concurrent.atomic.AtomicInteger(0)
-        val slow = object : SessionStore(ctx, "com.hookbp") {
+        // Determinista: appendBatch queda bloqueado en un latch; el productor debe suspenderse por presupuesto
+        // (256 KiB / ~64 KiB por mensaje) sin que nada avance, y reanudar al soltar el latch.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val inAppend = java.util.concurrent.CountDownLatch(1)
+        val store = object : SessionStore(ctx, "com.hookbp") {
             override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
-                Thread.sleep(15)
+                inAppend.countDown()
+                gate.await()
                 super.appendBatch(sessionId, batch)
-                persisted.addAndGet(batch.count { it is AgentMessage.Hook })
             }
         }
         val big = WireValue.Bytes(ByteArray(64 * 1024), true, 1 shl 20)
-        val r = SessionRecorder({ slow }, budgetBytes = 256 * 1024) { System.currentTimeMillis() }
-        var emitted = 0
-        var maxGap = 0
+        val r = SessionRecorder({ store }, budgetBytes = 256 * 1024, maxBatch = 1) { System.currentTimeMillis() }
+        val emitted = java.util.concurrent.atomic.AtomicInteger(0)
         val f = flow {
             repeat(60) {
                 emit(AgentMessage.Hook(it.toLong(), 1, 1, 1, 5, listOf(big)))
-                emitted++
-                maxGap = maxOf(maxGap, emitted - persisted.get())
+                emitted.incrementAndGet()
             }
         }
-        r.record("com.hookbp", "1", 1, f) {}
-        // Presupuesto 256 KiB / ~64 KiB por mensaje: unos 4 en vuelo; sin cota el productor iría 60 por delante.
-        assertTrue("gap=$maxGap", maxGap <= 8)
-        assertEquals(60L, slow.sessions().single().hookCount)
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { r.record("com.hookbp", "1", 1, f) {} }
+        assertTrue(inAppend.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        // Espera a que el emitido se estabilice (dos lecturas iguales separadas): el productor está suspendido.
+        var prev = -1
+        var stable = 0
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (stable < 5 && System.nanoTime() < deadline) {
+            val now = emitted.get()
+            if (now == prev) stable++ else { stable = 0; prev = now }
+            kotlinx.coroutines.delay(20)
+        }
+        assertTrue("emitidos=$prev", prev in 1..8)
+        gate.countDown()
+        job.join()
+        assertEquals(60, emitted.get())
+        assertEquals(60L, store.sessions().single().hookCount)
     }
 }
