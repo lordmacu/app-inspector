@@ -36,7 +36,7 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
         var bufTs = 0L
         var held = false
         var scanned = 0
-        var trailers: Headers = emptyList()
+        val trailers = ArrayList<Pair<String, String>>()
     }
 
     override var broken = false
@@ -68,6 +68,7 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
         if (side.buf.size == 0) side.bufTs = ts
         side.buf.append(bytes)
         process(side, ts, out)
+        if (req.held && req.buf.size > NetLimits.MAX_HEAD) broken = true
         if (truncated) { gap = true; broken = true }
         return out
     }
@@ -130,7 +131,10 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
                 val line = String(s.buf.take(i + 2), Charsets.ISO_8859_1).trim()
                 if (line.isEmpty()) { finish(s, ts, out, false); return true }
                 val c = line.indexOf(':')
-                if (c > 0) s.trailers = s.trailers + (line.substring(0, c).trim() to line.substring(c + 1).trim())
+                if (c > 0) {
+                    if (s.trailers.size >= 100) { broken = true; return false }
+                    s.trailers.add(line.substring(0, c).trim() to line.substring(c + 1).trim())
+                }
                 return true
             }
         }
@@ -169,7 +173,7 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
         s.scanned = 0
         s.msg = Msg(first, hs, s.bufTs)
         s.body.reset()
-        s.trailers = emptyList()
+        s.trailers.clear()
         val te = hs.header("transfer-encoding")?.lowercase() ?: ""
         val status = if (s.isReq) 0 else parts[1].toInt()
         if (s.isReq) {
@@ -210,11 +214,13 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
                 r.truncated = overflow || forceTruncated
             }
             s.cur = null
+            if (pending.size > 256 || pending.sumOf { it.body.size.toLong() } > 32L shl 20) broken = true
             if (headers.header("upgrade")?.lowercase() == "websocket") s.held = true
         } else {
             val status = m.startLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
             if (status in 100..199 && status != 101) return // informativa: no cierra el intercambio
             val r = pending.removeFirstOrNull()
+            if (r != null && !r.done && r === req.cur) r.body = req.body.toByteArray() // subida aún en curso
             emit(r, status, headers, body, m.startTs, ts, overflow || forceTruncated || (r != null && !r.done), out)
             when {
                 status == 101 && r?.headers?.header("upgrade")?.lowercase() == "websocket" ->
@@ -256,7 +262,7 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
         if (wsOut != null) return out
         // respuesta delimitada por cierre: completa; con cuerpo a medias (o con hueco): truncada
         if (resp.msg != null) finish(resp, lastTs, out, gap || resp.st != St.UNTIL_CLOSE)
-        if (req.msg != null) req.cur?.truncated = true
+        if (req.msg != null) finish(req, lastTs, out, true) // conserva el cuerpo parcial de la petición
         while (pending.isNotEmpty()) {
             val r = pending.removeFirst()
             emit(r, 0, emptyList(), ByteArray(0), r.startTs, r.endTs, true, out)

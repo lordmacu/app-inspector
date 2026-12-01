@@ -74,7 +74,10 @@ class HpackDecoder(private var maxTableSize: Int = 4096) {
     private class Reader(val b: ByteArray) {
         var p = 0
         fun hasMore() = p < b.size
-        fun peek() = b[p].toInt() and 0xff
+        fun peek(): Int {
+            if (p >= b.size) throw HpackException("bloque HPACK truncado")
+            return b[p].toInt() and 0xff
+        }
         fun next(): Int {
             if (p >= b.size) throw HpackException("bloque HPACK truncado")
             return b[p++].toInt() and 0xff

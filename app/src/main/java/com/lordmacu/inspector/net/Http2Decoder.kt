@@ -27,6 +27,8 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
     private val streams = LinkedHashMap<Int, Stream>()
     private val closed = LinkedHashSet<Int>()
     private var lastTs = 0L
+    private val lost = ArrayList<Pair<Boolean, ByteArray>>()
+    private var curFrame: Pair<Boolean, ByteArray>? = null
     private val preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toByteArray()
 
     override var broken = false
@@ -56,12 +58,20 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
                 val flags = d.buf[4].toInt() and 0xff
                 val sid = ((d.buf[5].toInt() and 0x7f) shl 24) or ((d.buf[6].toInt() and 0xff) shl 16) or
                     ((d.buf[7].toInt() and 0xff) shl 8) or (d.buf[8].toInt() and 0xff)
-                d.buf.drop(9)
+                val hdr = d.buf.take(9)
                 val payload = d.buf.take(len)
+                curFrame = outgoing to (hdr + payload)
                 frame(d, outgoing, type, flags, sid, payload, ts, out)
+                curFrame = null
             }
         } catch (e: HpackException) {
             broken = true
+        }
+        if (broken) {
+            curFrame?.let { lost += it }
+            curFrame = null
+            for ((i, dd) in dirs.withIndex()) dd.contBlock?.let { lost += (i == 1) to it.toByteArray() }
+            for (dd in dirs) dd.contBlock = null
         }
         if (truncated) broken = true // hueco: no se puede seguir la sincronía de frames ni de HPACK
         return out
@@ -195,6 +205,8 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
 
     override fun leftover(): List<Pair<Boolean, ByteArray>> {
         val l = ArrayList<Pair<Boolean, ByteArray>>()
+        l += lost
+        lost.clear()
         if (dirs[1].buf.size > 0) l += true to dirs[1].buf.takeAll()
         if (dirs[0].buf.size > 0) l += false to dirs[0].buf.takeAll()
         return l

@@ -23,8 +23,15 @@ internal class WebSocketDecoder(
     var broken = false
         private set
 
-    /** Bytes recibidos que aún no forman un frame completo. */
-    fun pending(): ByteArray = buf.takeAll()
+    private var stash = ByteArray(0)
+
+    /** Bytes sin entregar: mensaje comprimido que desbordó, fragmentos acumulados y frame a medias. */
+    fun pending(): ByteArray {
+        val r = stash + frag.toByteArray() + buf.takeAll()
+        stash = ByteArray(0)
+        frag.reset()
+        return r
+    }
 
     fun feed(bytes: ByteArray, ts: Long, truncated: Boolean = false): List<WsMessage> {
         val out = ArrayList<WsMessage>()
@@ -81,7 +88,7 @@ internal class WebSocketDecoder(
             val inf = inflater ?: Inflater(true).also { inflater = it }
             try {
                 val r = BodyCodec.inflate(inf, data + tail, NetLimits.MAX_WS_MESSAGE)
-                if (r.overflow) { broken = true; return }
+                if (r.overflow) { broken = true; stash = data; return }
                 // un bloque BFINAL deja el inflater terminado: sin reset los siguientes saldrían vacíos
                 if (noContextTakeover || inf.finished()) inf.reset()
                 if (r.bytes.isNotEmpty() || data.isEmpty()) data = r.bytes
