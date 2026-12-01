@@ -321,7 +321,8 @@ void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
 
 // Ganchos (hooks.cpp): siempre activos, no dependen de la captura. Mismas guardias que la traza.
 void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
-  if (tBusy || threadExiting() || !active()) return;
+  if (!active()) return;
+  if (tBusy || threadExiting()) { countDropped(Channel::Hooks); return; }  // disparo perdido: contado
   BusyGuard busy;
   try {
     announceThread(ti, jni, th);  // el THREAD (canal de traza) antes del HOOK: nada de [tid] sin nombre
@@ -355,9 +356,19 @@ void JNICALL onExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m
 }
 
 void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
-  if (tBusy || threadExiting() || !active()) return;
+  if (!active()) return;
+  if (tBusy || threadExiting()) {  // no se arma aqui, pero tampoco se pierde: se difiere (y se loguea)
+    try { hooksDeferClass(ti, jni, k); } catch (...) { countDropped(Channel::Hooks); }
+    return;
+  }
   BusyGuard busy;
   try { hooksOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks); }
+}
+
+// Sin guardia de tBusy/threadExiting: solo toca el estado trivial de ganchos del hilo (tSaved) y suelta global refs.
+void JNICALL onThreadEnd(jvmtiEnv*, JNIEnv* jni, jthread) {
+  if (!active()) return;
+  try { hooksOnThreadEnd(jni); } catch (...) {}
 }
 
 // Solo los llaman VMInit y el hilo servidor.
@@ -503,6 +514,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.ClassPrepare = onClassPrepare;
   cb.Exception = onException;
   cb.ExceptionCatch = onExceptionCatch;
+  cb.ThreadEnd = onThreadEnd;
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);

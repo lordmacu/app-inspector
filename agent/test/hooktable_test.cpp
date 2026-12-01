@@ -24,6 +24,8 @@ TEST_CASE("la tabla de ganchos se valida") {
     CHECK(parseSignature(h.sig, p));  // firma bien formada
     std::string why;
     CHECK_MESSAGE(validateHook(h, why), why);
+    std::string whyTable;
+    CHECK_MESSAGE(validateHook(t, i, whyTable), whyTable);  // incluye: sin duplicados en TODA la tabla
     CHECK(std::strncmp(h.name, kUnavailablePrefix, std::strlen(kUnavailablePrefix)) != 0);
     CHECK(seen.insert(std::string(h.cls) + "." + h.method + h.sig).second);  // sin duplicados
   }
@@ -42,6 +44,19 @@ TEST_CASE("la tabla trae el gancho de prueba sobre Steps.render con RET") {
     }
   }
   CHECK(found);
+}
+
+TEST_CASE("validateHook(tabla, i) rechaza (clase, metodo, firma) repetidos") {
+  const HookSpec t[] = {
+      {"java/io/InputStream", "read", "([BII)I", "red", "a", {}, {RET()}},
+      {"java/io/InputStream", "read", "()I", "red", "b", {}, {RET()}},      // otra firma: vale
+      {"java/io/InputStream", "read", "([BII)I", "eventos", "c", {}, {}},  // repetido (aunque cambie el resto)
+  };
+  std::string why;
+  CHECK(validateHook(t, 0, why));
+  CHECK(validateHook(t, 1, why));
+  CHECK_FALSE(validateHook(t, 2, why));
+  CHECK(why.find("duplicado del gancho 0") != std::string::npos);
 }
 
 TEST_CASE("splitSignature") {
@@ -116,25 +131,23 @@ TEST_CASE("validateHook: pasos de eventos") {
   auto bad = [&](HookSpec h) { return !validateHook(h, why); };
   const char* c = "android/database/sqlite/SQLiteConnection";
   CHECK_FALSE(bad({c, "execute", "(Ljava/lang/String;[Ljava/lang/Object;)V", "sql", "sql.exec", {},
-                   {ENTRY_ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US()}}));
-  CHECK(bad({c, "execute", "(Ljava/lang/String;[Ljava/lang/Object;)V", "sql", "sql.exec", {ENTRY_ARG(0)}, {}}));      // en la entrada
+                   {ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US()}}));
   CHECK(bad({c, "execute", "(Ljava/lang/String;[Ljava/lang/Object;)V", "sql", "sql.exec", {ELAPSED_US()}, {}}));      // en la entrada
   CHECK(bad({c, "execute", "(Ljava/lang/String;I)V", "sql", "sql.exec", {}, {ENTRY_ARG_TEXT(0)}}));                   // no es Object[]
-  CHECK(bad({c, "execute", "(I)V", "sql", "sql.exec", {}, {ENTRY_ARG(0)}}));                                          // int
   CHECK(bad({c, "execute", "(Ljava/lang/String;)V", "sql", "sql.exec", {INTENT_EXTRAS(1)}, {}}));                     // fuera de rango
   CHECK_FALSE(bad({c, "execute", "(Ljava/lang/String;)V", "sql", "sql.exec", {CONST_INT(4), FIELD(0, "a.b.c", "Ljava/lang/String;")}, {}}));
   CHECK_FALSE(bad({"", "throw", "()V", "exception", "exception.throw", {}, {}, true}));
 }
 
-TEST_CASE("pasos de eventos nuevos: CONST_INT de 32 bits, OUTCOME, ENTRY_THIS_FIELD, offset -1") {
+TEST_CASE("pasos de eventos nuevos: CONST_INT de 32 bits, OUTCOME, ARG/FIELD en el retorno, offset -1") {
   CHECK(CONST_INT(100000).n == 100000);
   std::string why;
   auto bad = [&](HookSpec h) { return !validateHook(h, why); };
   const char* c = "android/app/SharedPreferencesImpl";
-  CHECK_FALSE(bad({c, "getInt", "(Ljava/lang/String;I)I", "prefs", "prefs.get", {}, {ENTRY_ARG(0), RET(), ENTRY_THIS_FIELD("mFile.path")}}));
-  CHECK(bad({c, "getInt", "(Ljava/lang/String;I)I", "prefs", "prefs.get", {ENTRY_THIS_FIELD("mFile.path")}, {}}));  // en la entrada
+  CHECK_FALSE(bad({c, "getInt", "(Ljava/lang/String;I)I", "prefs", "prefs.get", {}, {ARG(0), RET(), FIELD(-1, "mFile.path", "Ljava/lang/String;")}}));
   CHECK(bad({c, "getInt", "(Ljava/lang/String;I)I", "prefs", "prefs.get", {OUTCOME()}, {}}));                        // en la entrada
-  CHECK_FALSE(bad({c, "x", "([BII[B)I", "crypto", "crypto.update", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}}));
-  CHECK(bad({c, "x", "([BII[B)I", "crypto", "crypto.update", {}, {ENTRY_BYTES(0, 1, 2), ENTRY_ARG(3), ENTRY_ARG(3), ENTRY_ARG(3)}}));  // > 3 ENTRY_*
+  CHECK(bad({c, "getInt", "(Ljava/lang/String;I)I", "prefs", "prefs.get", {ENTRY_ARG_TEXT(0)}, {}}));                // en la entrada
+  CHECK(bad({c, "getInt", "(Ljava/lang/String;I)I", "prefs", "prefs.get", {}, {ENTRY_ARG_TEXT(0)}}));                // no es Object[]
+  CHECK_FALSE(bad({c, "x", "([BII[B)I", "crypto", "crypto.update", {}, {ARG_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}}));
   CHECK_FALSE(bad({c, "x", "([Ljava/nio/ByteBuffer;)V", "dex", "dex.load", {BUFFER_BYTES(0)}, {}}));
 }

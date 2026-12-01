@@ -17,4 +17,8 @@ struct ReturnSite {
 // desalinearse. Si el codigo esta truncado o mal formado, devuelve los sitios hallados hasta ahi.
 std::vector<ReturnSite> findReturns(const uint8_t* code, size_t bytes);
 
+// true si alguna instruccion salta a `location` (goto*, if-*, destinos de packed-switch / sparse-switch). Sirve para
+// saber si la location 0 (breakpoint de entrada) tambien es la cabeza de un bucle.
+bool isBranchTarget(const uint8_t* code, size_t bytes, int64_t location);
+
 }  // namespace insp

@@ -18,6 +18,7 @@
 #include "budget.h"
 #include "dexscan.h"
 #include "emitter.h"
+#include "hookstate.h"
 #include "hooktable.h"
 #include "sig.h"
 #include "values.h"
@@ -29,22 +30,22 @@ namespace insp {
 
 namespace {
 
-enum : uint8_t { kPending = 0, kAvailable = 1, kUnavailable = 2 };
-
 constexpr int kMaxArmed = 4096;
-constexpr int kMaxSaved = 32;
+constexpr int kMaxSaved = 16;
 // Presupuesto por trama HOOK: ver hookValueCap (hooktable.h).
 constexpr size_t kValueOverhead = 4096;  // cabecera de un valor (firma de clase de un OBJECT, etc.)
 
-// Un metodo con breakpoints puestos. Inmutable una vez publicado; nunca se libera (el jmethodID puede quedar
-// invalido si la clase se descarga, pero entonces no dispara).
+// Un metodo con breakpoints puestos. Inmutable una vez publicado (salvo la cache de campos); nunca se libera (el
+// jmethodID puede quedar invalido si la clase se descarga, pero entonces no dispara).
 struct Armed {
   jmethodID m = nullptr;
   uint16_t hook = 0;
   bool isStatic = false;
-  bool entryBp = false;     // breakpoint en la location 0
-  bool entryEvent = false;  // emite HOOK fase 0
-  bool saveEntry = false;   // el retorno usa estado guardado en la entrada
+  bool entryBp = false;      // breakpoint en la location 0
+  bool entryEvent = false;   // emite HOOK fase 0
+  bool saveEntry = false;    // el retorno usa estado guardado en la entrada
+  bool zeroIsTarget = false; // la location 0 es destino de un salto: suprimir entradas repetidas
+  bool track = false;        // apila la entrada en tSaved (saveEntry || zeroIsTarget)
   std::vector<std::string> params;
   std::string ret;
   std::vector<int> slots;  // registro de cada parametro (vacio si no se pudo calcular)
@@ -70,24 +71,47 @@ std::mutex gArmMu;
 std::atomic<Armed*> gArmed[kMaxArmed];
 std::atomic<int> gArmedN{0};
 bool gLocals;
+jclass gByteArray;  // global ref de [B: toda operacion de arreglo se hace solo sobre instancias de [B
 
-// Estado guardado en la entrada para el retorno (por hilo). Tipos triviales: sin destructor thread_local (ver el
-// invariante de agent.cpp); las global refs que queden al morir el hilo se pierden (acotadas por kMaxSaved).
-struct Saved {
-  const Armed* a;
-  jint depth;
-  jobject buf;  // global ref (o nullptr)
-  jint off;
-  uint64_t objId;
-  // ENTRY_ARG / ENTRY_ARG_TEXT / ENTRY_BYTES: un argumento por cada paso de ese tipo, en orden. rState: 0 = no se pudo
-  // leer, 1 = null, 2 = global ref valida.
-  jobject ref[kMaxEntryRefs];
-  jint rOff[kMaxEntryRefs], rLen[kMaxEntryRefs];
-  uint8_t rState[kMaxEntryRefs];
-  uint64_t t0;  // ELAPSED_US: instante de la entrada
+// ClassPrepare que llegaron con el hilo ocupado (tBusy) o terminando: se arman en el siguiente callback de ganchos.
+std::mutex gDeferMu;
+std::vector<jclass> gDeferred;  // global refs
+std::atomic<bool> gHasDeferred{false};
+
+// Lo que el retorno necesita de la entrada, por paso de onReturn: refs como global refs (se leen en el retorno: el
+// contenido del arreglo o el campo DESPUES de la llamada) y primitivos tal cual. Los registros de argumentos no se
+// leen en el retorno: d8/R8 pueden haberlos reutilizado.
+struct SavedStep {
+  jobject ref;  // global ref (o nullptr)
+  jlong prim;   // bits del primitivo (ARG primitivo)
+  jint i1, i2;  // offset/largo (ARG_BYTES, RET_BYTES_FROM_ENTRY)
+  bool ok;
 };
-thread_local Saved tSaved[kMaxSaved];
-thread_local int tSavedN;
+struct Saved {
+  int32_t depth;
+  const void* key;  // Armed*
+  bool ambiguous;   // no se sabe a que llamada pertenece: el retorno no usa lo capturado (UNREADABLE)
+  uint64_t objId;
+  uint64_t t0;  // instante de la entrada (ELAPSED_US)
+  SavedStep st[kMaxSteps];
+};
+
+void releaseSaved(JNIEnv* jni, Saved& s) {
+  for (SavedStep& st : s.st) {
+    if (st.ref) jni->DeleteGlobalRef(st.ref);
+    st.ref = nullptr;
+    st.ok = false;
+  }
+}
+
+// Suelta lo capturado de un Saved al salir del ambito (tambien si emitHook lanza).
+struct SavedGuard {
+  JNIEnv* jni;
+  Saved* s;
+  ~SavedGuard() { if (s) releaseSaved(jni, *s); }
+};
+// Tipos triviales: sin destructor thread_local (ver el invariante de agent.cpp). Se vacia en ThreadEnd.
+thread_local FrameStack<Saved, kMaxSaved> tSaved;
 
 thread_local std::vector<uint8_t> tHookFrame;
 
@@ -124,28 +148,28 @@ struct ClearOwnException {
   ~ClearOwnException() { if (own && jni->ExceptionCheck()) jni->ExceptionClear(); }
 };
 
-// HOOK_DEF al registro del emisor (nunca por emit). Solo en transiciones de estado: una vez por gancho, y otra si un
-// gancho "no disponible" aparece luego (otra clase con ese nombre en otro class loader). Disponible no vuelve atras
-// salvo con force (fallo al poner sus breakpoints). Devuelve false si el registro rechazo el HOOK_DEF: entonces el
-// gancho queda no disponible y NO se le ponen breakpoints (sus HOOK llegarian sin definicion).
+// HOOK_DEF al registro del emisor (nunca por emit). Solo en transiciones de estado (hookTransition): una vez por
+// gancho, otra si un gancho "no disponible" aparece luego en otro class loader, y "no disponible" forzado si fallo su
+// armado y no le queda otro. La trama se arma ANTES del CAS (si falta memoria, el estado no cambia). Devuelve false si
+// el registro rechazo el HOOK_DEF: el gancho queda no disponible y NO se le ponen breakpoints.
 bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false) {
-  uint8_t cur = gStatus[id].load(std::memory_order_acquire);
-  for (;;) {
-    if (cur == st || (cur == kAvailable && !force)) return true;
-    if (gStatus[id].compare_exchange_weak(cur, st, std::memory_order_acq_rel)) break;
-  }
   const HookSpec& h = gTable[id];
-  std::string name = st == kUnavailable ? std::string(kUnavailablePrefix) + h.name : std::string(h.name);
+  std::string name = st == kHookUnavailable ? std::string(kUnavailablePrefix) + h.name : std::string(h.name);
   std::vector<uint8_t> f;
   WireWriter w(f);
   w.begin(MSG_HOOK_DEF); w.u16(id); w.str(h.category); w.str(name); w.end();
+  uint8_t cur = gStatus[id].load(std::memory_order_acquire);
+  for (;;) {
+    if (!hookTransition(cur, st, force)) return true;
+    if (gStatus[id].compare_exchange_weak(cur, st, std::memory_order_acq_rel)) break;
+  }
   if (!emitterRegisterHookDef(f.data(), f.size())) {
-    gStatus[id].store(kUnavailable, std::memory_order_release);
+    gStatus[id].store(kHookUnavailable, std::memory_order_release);
     HLOG("gancho %u %s.%s%s: no disponible - HOOK_DEF rechazado por el registro (sin breakpoints)", id, h.cls, h.method,
          h.sig);
     return false;
   }
-  HLOG("gancho %u %s.%s%s: %s%s%s", id, h.cls, h.method, h.sig, st == kAvailable ? "activo" : "no disponible",
+  HLOG("gancho %u %s.%s%s: %s%s%s", id, h.cls, h.method, h.sig, st == kHookAvailable ? "activo" : "no disponible",
        why ? " - " : "", why ? why : "");
   return true;
 }
@@ -161,8 +185,7 @@ int countVar(const Extract& ex, const Armed& a, bool isReturn) {
       case StepOp::Ret: if (isReturn && isRef(a.ret.c_str())) n++; break;
       case StepOp::Field: if (isRef(s.fieldSig)) n++; break;
       case StepOp::ArgBytes: case StepOp::RetBytesFromEntry: n++; break;
-      case StepOp::EntryArg: case StepOp::EntryArgText: case StepOp::EntryBytes: case StepOp::IntentExtras:
-      case StepOp::EntryThisField: n++; break;
+      case StepOp::EntryArgText: case StepOp::IntentExtras: n++; break;
       default: break;
     }
   }
@@ -177,17 +200,28 @@ const Armed* findArmed(jmethodID m) {
   return nullptr;
 }
 
-// Pone los breakpoints de un metodo. Con gArmMu tomado.
-void arm(jvmtiEnv* ti, uint16_t id, jmethodID m) {
+bool armedElsewhere(uint16_t id) {
   for (int i = 0; i < std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed); i++) {
     const Armed* a = gArmed[i].load(std::memory_order_acquire);
-    if (a && a->m == m && a->hook == id) return;  // ya armado (ClassPrepare + GetLoadedClasses)
+    if (a && a->hook == id) return true;
+  }
+  return false;
+}
+
+// Pone los breakpoints de un metodo. Con gArmMu tomado.
+void arm(jvmtiEnv* ti, uint16_t id, jmethodID m) {
+  // Dedup por (m, hook): ClassPrepare + GetLoadedClasses arman la misma clase dos veces. Si un loader de la app se
+  // descarga y su ArtMethod* se reutiliza para la misma clase recargada, aqui se saltaria el re-armado (raro).
+  for (int i = 0; i < std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed); i++) {
+    const Armed* a = gArmed[i].load(std::memory_order_acquire);
+    if (a && a->m == m && a->hook == id) return;
   }
   const HookSpec& h = gTable[id];
   jint mods = 0;
-  if (ti->GetMethodModifiers(m, &mods) != JVMTI_ERROR_NONE) { setStatus(id, kUnavailable, "modificadores"); return; }
-  if (mods & (0x0100 | 0x0400)) { setStatus(id, kUnavailable, "nativo o abstracto"); return; }  // ACC_NATIVE/ABSTRACT
-  if (gArmedN.load(std::memory_order_acquire) >= kMaxArmed) { setStatus(id, kUnavailable, "tabla de armados llena"); return; }
+  if (ti->GetMethodModifiers(m, &mods) != JVMTI_ERROR_NONE) { setStatus(id, kHookUnavailable, "modificadores"); return; }
+  if (mods & (0x0100 | 0x0400)) { setStatus(id, kHookUnavailable, "nativo o abstracto"); return; }  // ACC_NATIVE/ABSTRACT
+  int idx = gArmedN.load(std::memory_order_acquire);
+  if (idx >= kMaxArmed) { setStatus(id, kHookUnavailable, "tabla de armados llena"); return; }
 
   std::unique_ptr<Armed> a(new (std::nothrow) Armed);
   if (!a) return;
@@ -201,49 +235,58 @@ void arm(jvmtiEnv* ti, uint16_t id, jmethodID m) {
       ti->GetMaxLocals(m, &maxLocals) == JVMTI_ERROR_NONE)
     a->slots = argSlots(parsed, a->isStatic, maxLocals, argsSize);
 
+  jint n = 0;
+  unsigned char* code = nullptr;
+  if (ti->GetBytecodes(m, &n, &code) != JVMTI_ERROR_NONE || !code) {
+    setStatus(id, kHookUnavailable, "GetBytecodes");
+    return;
+  }
   bool wantReturn = h.onReturn.n > 0;
-  a->saveEntry = h.onReturn.has(StepOp::RetBytesFromEntry) || h.onReturn.has(StepOp::ThisId) ||
-                 h.onReturn.has(StepOp::EntryArg) || h.onReturn.has(StepOp::EntryArgText) ||
-                 h.onReturn.has(StepOp::EntryBytes) || h.onReturn.has(StepOp::EntryThisField) ||
-                 h.onReturn.has(StepOp::ElapsedUs) || h.onReturn.has(StepOp::Outcome);
+  // El retorno solo lee en vivo el registro del return*; lo demas (ARG, ARG_BYTES, FIELD, THIS_ID, el buffer de
+  // RET_BYTES_FROM_ENTRY) se guarda en la entrada. Con solo RET no hace falta breakpoint de entrada.
+  const Extract& r = h.onReturn;
+  a->saveEntry = r.has(StepOp::Arg) || r.has(StepOp::ArgBytes) || r.has(StepOp::Field) || r.has(StepOp::ThisId) ||
+                 r.has(StepOp::RetBytesFromEntry) || r.has(StepOp::EntryArgText) || r.has(StepOp::ElapsedUs) ||
+                 r.has(StepOp::Outcome);
   a->cap = hotCap(h);
   a->rate.setLimit(a->cap);
+  a->zeroIsTarget = isBranchTarget(code, static_cast<size_t>(n), 0);
+  a->track = a->saveEntry || a->zeroIsTarget;
+  if (wantReturn || a->zeroIsTarget) a->sites = findReturns(code, static_cast<size_t>(n));  // con bucle: el retorno desapila
+  dealloc(ti, code);
   a->entryEvent = h.onEntry.n > 0 || !wantReturn;  // sin pasos: el disparo en la entrada es el evento
-  a->entryBp = a->entryEvent || a->saveEntry;
+  a->entryBp = a->entryEvent || a->track;
   a->nVar[0] = countVar(h.onEntry, *a, false);
   a->nVar[1] = countVar(h.onReturn, *a, true);
-  if (wantReturn) {
-    jint n = 0;
-    unsigned char* code = nullptr;
-    if (ti->GetBytecodes(m, &n, &code) != JVMTI_ERROR_NONE || !code) {
-      setStatus(id, kUnavailable, "GetBytecodes");
-      return;
-    }
-    a->sites = findReturns(code, static_cast<size_t>(n));
-    dealloc(ti, code);
-  }
+  if (a->zeroIsTarget) HLOG("gancho %u: la location 0 es destino de un salto (se suprimen entradas repetidas)", id);
 
   // El HOOK_DEF va al registro ANTES de cualquier breakpoint: ningun HOOK de este gancho sale sin su definicion.
-  if (!setStatus(id, kAvailable, nullptr)) return;
+  if (!setStatus(id, kHookAvailable, nullptr)) return;
 
   // Publicar antes de poner los breakpoints: uno puede disparar enseguida en otro hilo.
   Armed* pub = a.release();
-  int idx = gArmedN.load(std::memory_order_acquire);
   gArmed[idx].store(pub, std::memory_order_release);
   gArmedN.store(idx + 1, std::memory_order_release);
 
+  std::vector<jlocation> set;  // los que puso este armado (para deshacerlos si falla alguno)
   bool ok = true;
-  if (pub->entryBp) {
-    jvmtiError e = ti->SetBreakpoint(m, 0);
-    ok = e == JVMTI_ERROR_NONE || e == JVMTI_ERROR_DUPLICATE;
+  auto put = [&](jlocation loc) {
+    jvmtiError e = ti->SetBreakpoint(m, loc);
+    if (e == JVMTI_ERROR_NONE) set.push_back(loc);
+    else if (e != JVMTI_ERROR_DUPLICATE) ok = false;
+  };
+  if (pub->entryBp) put(0);
+  for (const ReturnSite& s : pub->sites)
+    if (ok && !(s.location == 0 && pub->entryBp)) put(s.location);
+  if (!ok) {
+    // Fallo parcial: se deshace todo (un HOOK nunca sale con medio armado) y se despublica (sin liberar: un callback
+    // puede estar leyendolo). "No disponible" solo si el gancho no quedo armado en otra clase.
+    for (jlocation loc : set) ti->ClearBreakpoint(m, loc);
+    gArmed[idx].store(nullptr, std::memory_order_release);
+    if (!armedElsewhere(id)) setStatus(id, kHookUnavailable, "SetBreakpoint", true);
+    else HLOG("gancho %u: SetBreakpoint fallo en una clase; sigue armado en otra", id);
+    return;
   }
-  size_t nRet = 0;
-  for (const ReturnSite& s : pub->sites) {
-    if (s.location == 0 && pub->entryBp) { nRet++; continue; }
-    jvmtiError e = ti->SetBreakpoint(m, s.location);
-    if (e == JVMTI_ERROR_NONE || e == JVMTI_ERROR_DUPLICATE) nRet++;
-  }
-  if (!ok || nRet < pub->sites.size()) { setStatus(id, kUnavailable, "SetBreakpoint", true); return; }
   HLOG("gancho %u armado: %zu retornos, entrada=%d", id, pub->sites.size(), pub->entryBp);
 }
 
@@ -267,17 +310,35 @@ void resolveClass(jvmtiEnv* ti, jclass k, const std::vector<uint16_t>& ids) {
       if (ns.first == gTable[id].method && ns.second == gTable[id].sig) found = ms[i];
     }
     if (found) arm(ti, id, found);
-    else setStatus(id, kUnavailable, "el metodo no existe en esta version");
+    else setStatus(id, kHookUnavailable, "el metodo no existe en esta version");
   }
   dealloc(ti, ms);
 }
 
-void resolveIfHooked(jvmtiEnv* ti, jclass k) {
+const std::vector<uint16_t>* hookedIds(jvmtiEnv* ti, jclass k) {
   char* sig = nullptr;
-  if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return;
+  if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return nullptr;
   auto it = gByClass->find(sig);
   dealloc(ti, sig);
-  if (it != gByClass->end()) resolveClass(ti, k, it->second);
+  return it != gByClass->end() ? &it->second : nullptr;
+}
+
+void resolveIfHooked(jvmtiEnv* ti, jclass k) {
+  if (const std::vector<uint16_t>* ids = hookedIds(ti, k)) resolveClass(ti, k, *ids);
+}
+
+void drainDeferred(jvmtiEnv* ti, JNIEnv* jni) {
+  if (!gHasDeferred.load(std::memory_order_acquire)) return;
+  std::vector<jclass> todo;
+  {
+    std::lock_guard<std::mutex> g(gDeferMu);
+    todo.swap(gDeferred);
+    gHasDeferred.store(false, std::memory_order_release);
+  }
+  for (jclass k : todo) {
+    resolveIfHooked(ti, k);
+    jni->DeleteGlobalRef(k);
+  }
 }
 
 // Clases del boot classpath: si FindClass no las encuentra, no existen en esta version (las de la app pueden cargarse
@@ -299,12 +360,18 @@ struct Ctx {
   const Armed* a;
   bool own;  // sin excepcion Java ajena pendiente: se pueden leer objetos
   size_t maxStr, maxBytes;
+  bool unwound = false;  // emision tardia de un frame que salio por excepcion (OUTCOME = "threw")
 };
 
-// BYTES arr[off..off+len) (acotado al arreglo), cortado en maxBytes con marca y largo original.
-void writeByteSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jbyteArray arr, jlong off, jlong len) {
+bool isByteArray(Ctx& c, jobject o) { return o && gByteArray && c.jni->IsInstanceOf(o, gByteArray); }
+
+// BYTES arr[off..off+len) (acotado al arreglo), cortado en maxBytes con marca y largo original. Si `arr` no es un
+// byte[] (registro reutilizado, tabla mal escrita), UNREADABLE: nunca una operacion de arreglo sobre otra cosa.
+void writeByteSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject arr, jlong off, jlong len) {
   if (!arr) { w.valueNull(); return; }
-  jlong alen = c.jni->GetArrayLength(arr);
+  if (!isByteArray(c, arr)) { w.valueUnreadable(); return; }
+  auto ba = static_cast<jbyteArray>(arr);
+  jlong alen = c.jni->GetArrayLength(ba);
   off = std::max<jlong>(0, std::min(off, alen));
   len = std::max<jlong>(0, std::min(len, alen - off));
   size_t total = static_cast<size_t>(len);
@@ -314,7 +381,7 @@ void writeByteSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jbyteArray a
   if (k) {
     size_t at = f.size();
     f.resize(at + k);
-    c.jni->GetByteArrayRegion(arr, static_cast<jsize>(off), static_cast<jsize>(k), reinterpret_cast<jbyte*>(&f[at]));
+    c.jni->GetByteArrayRegion(ba, static_cast<jsize>(off), static_cast<jsize>(k), reinterpret_cast<jbyte*>(&f[at]));
     if (c.jni->ExceptionCheck()) {
       c.jni->ExceptionClear();
       f.resize(mark);
@@ -323,15 +390,32 @@ void writeByteSlice(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jbyteArray a
   }
 }
 
-bool paramObject(Ctx& c, int i, jobject& out) {
-  out = nullptr;
-  if (!gLocals || !c.own || i < 0 || static_cast<size_t>(i) >= c.a->slots.size()) return false;
-  return c.ti->GetLocalObject(c.th, 0, c.a->slots[static_cast<size_t>(i)], &out) == JVMTI_ERROR_NONE;
+// Lee el parametro i (en la entrada): ref local u bits del primitivo segun el descriptor.
+bool readParam(Ctx& c, int i, SavedStep& st) {
+  st = SavedStep{};
+  if (!gLocals || i < 0 || static_cast<size_t>(i) >= c.a->slots.size()) return false;
+  int slot = c.a->slots[static_cast<size_t>(i)];
+  const std::string& d = c.a->params[static_cast<size_t>(i)];
+  jvmtiError e;
+  switch (d[0]) {
+    case 'L': case '[':
+      if (!c.own) return false;
+      e = c.ti->GetLocalObject(c.th, 0, slot, &st.ref);
+      break;
+    case 'J': { jlong v = 0; e = c.ti->GetLocalLong(c.th, 0, slot, &v); st.prim = v; break; }
+    case 'D': { jdouble v = 0; e = c.ti->GetLocalDouble(c.th, 0, slot, &v); std::memcpy(&st.prim, &v, sizeof v); break; }
+    case 'F': { jfloat v = 0; e = c.ti->GetLocalFloat(c.th, 0, slot, &v); std::memcpy(&st.prim, &v, sizeof v); break; }
+    default: { jint v = 0; e = c.ti->GetLocalInt(c.th, 0, slot, &v); st.prim = v; break; }
+  }
+  st.ok = e == JVMTI_ERROR_NONE;
+  return st.ok;
 }
 
 bool paramInt(Ctx& c, int i, jint& out) {
-  if (!gLocals || i < 0 || static_cast<size_t>(i) >= c.a->slots.size()) return false;
-  return c.ti->GetLocalInt(c.th, 0, c.a->slots[static_cast<size_t>(i)], &out) == JVMTI_ERROR_NONE;
+  SavedStep st;
+  if (!readParam(c, i, st) || isRef(c.a->params[static_cast<size_t>(i)].c_str())) return false;
+  out = static_cast<jint>(st.prim);
+  return true;
 }
 
 bool thisObject(Ctx& c, jobject& out) {
@@ -349,22 +433,38 @@ uint64_t identity(Ctx& c, jobject o) {
 // Un objeto ya leido, escrito segun su descriptor declarado: byte[] -> BYTES completo; el resto como en la traza.
 void writeObjectAs(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, const char* desc, jobject o) {
   if (std::strcmp(desc, "[B") == 0) {
-    writeByteSlice(c, w, f, static_cast<jbyteArray>(o), 0, o ? c.jni->GetArrayLength(static_cast<jarray>(o)) : 0);
+    writeByteSlice(c, w, f, o, 0, isByteArray(c, o) ? c.jni->GetArrayLength(static_cast<jarray>(o)) : 0);
   } else {
     writeObject(c.ti, c.jni, o, w, c.maxStr);
   }
 }
 
-// Valor de un registro segun el descriptor (primitivo u objeto).
-void writeRegister(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, const std::string& desc, int reg) {
+// Valor guardado (o recien leido) segun el descriptor.
+void writeValue(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, const std::string& desc, const SavedStep& st) {
+  if (!st.ok) { w.valueUnreadable(); return; }
+  switch (desc[0]) {
+    case 'L': case '[': writeObjectAs(c, w, f, desc.c_str(), st.ref); return;
+    case 'J': w.valueLong(st.prim); return;
+    case 'D': { jdouble v; std::memcpy(&v, &st.prim, sizeof v); w.valueDouble(v); return; }
+    case 'F': { jfloat v; std::memcpy(&v, &st.prim, sizeof v); w.valueFloat(v); return; }
+    case 'Z': w.valueBool(st.prim != 0); return;
+    case 'C': w.valueChar(static_cast<uint16_t>(st.prim)); return;
+    default: w.valueInt(static_cast<jint>(st.prim)); return;
+  }
+}
+
+// Valor del registro de un return* segun el tipo de retorno (el unico registro que se lee en el retorno).
+void writeReturnRegister(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, const ReturnSite& site) {
+  if (site.kind == 'V') { w.valueVoid(); return; }
   if (!gLocals) { w.valueUnreadable(); return; }
-  if (isRef(desc.c_str())) {
+  const std::string& d = c.a->ret;
+  if (isRef(d.c_str())) {
     jobject o = nullptr;
-    if (!c.own || c.ti->GetLocalObject(c.th, 0, reg, &o) != JVMTI_ERROR_NONE) { w.valueUnreadable(); return; }
-    writeObjectAs(c, w, f, desc.c_str(), o);
+    if (!c.own || c.ti->GetLocalObject(c.th, 0, site.reg, &o) != JVMTI_ERROR_NONE) { w.valueUnreadable(); return; }
+    writeObjectAs(c, w, f, d.c_str(), o);
     return;
   }
-  writeArg(c.ti, c.jni, c.th, reg, static_cast<JType>(desc[0]), w, c.maxStr);
+  writeArg(c.ti, c.jni, c.th, site.reg, static_cast<JType>(d[0]), w, c.maxStr);
 }
 
 struct FieldInfo {
@@ -411,7 +511,7 @@ bool scanField(Ctx& c, jclass k, const char* name, FieldInfo& out) {
 
 // Campo `name` de la clase de `o` (o de sus superclases) por JVMTI: el descriptor no hace falta y no se usa GetFieldID
 // (que construiria un NoSuchFieldError si el campo no existe: codigo Java dentro del callback). Con cache por
-// (clase, nombre), tambien negativa: pensado para ganchos poco frecuentes o con pocas clases distintas.
+// (clase, nombre), tambien negativa.
 bool findField(Ctx& c, jobject o, const char* name, jfieldID& fid, std::string& sig) {
   jclass k = c.jni->GetObjectClass(o);
   if (!k) return false;
@@ -457,8 +557,9 @@ jobject objectFieldDyn(Ctx& c, jobject o, const char* name) {
 // INTENT_EXTRAS: "k=v, k=v" de intent.mExtras.mMap.mArray (pares clave/valor) leyendo solo campos. Un Bundle aun
 // parcelado (mMap null) se anuncia como "(parcelado)": desparcelarlo ejecutaria codigo del framework.
 void writeIntentExtras(Ctx& c, WireWriter& w, int argIdx) {
-  jobject in = nullptr;
-  if (!paramObject(c, argIdx, in)) { w.valueUnreadable(); return; }
+  SavedStep st;
+  if (!readParam(c, argIdx, st)) { w.valueUnreadable(); return; }
+  jobject in = st.ref;
   if (!in) { w.valueNull(); return; }
   jobject bundle = objectFieldDyn(c, in, "mExtras");
   std::string text;
@@ -504,18 +605,35 @@ void writeObjectArrayText(Ctx& c, WireWriter& w, jobject arr) {
   w.valueString(text, c.maxStr);
 }
 
-void writeDottedField(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject o, const char* path);
-
-void writeField(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, const Step& s) {
-  jobject o = nullptr;
-  bool ok = s.a == -1 ? thisObject(c, o) : paramObject(c, s.a, o);
-  if (!ok) { w.valueUnreadable(); return; }
+// BUFFER_BYTES: bytes restantes (limit - position) de un ByteBuffer o de un ByteBuffer[] (hasta 64), solo campos.
+void writeBufferBytes(Ctx& c, WireWriter& w, int argIdx) {
+  SavedStep st;
+  if (!readParam(c, argIdx, st)) { w.valueUnreadable(); return; }
+  jobject o = st.ref;
   if (!o) { w.valueNull(); return; }
-  writeDottedField(c, w, f, o, s.field);
+  int64_t total = 0;
+  auto one = [&](jobject bb) {
+    jfieldID fl = nullptr, fp = nullptr;
+    std::string sl, sp;
+    if (bb && findField(c, bb, "limit", fl, sl) && findField(c, bb, "position", fp, sp) && sl == "I" && sp == "I")
+      total += std::max<jint>(0, c.jni->GetIntField(bb, fl) - c.jni->GetIntField(bb, fp));
+  };
+  if (c.a->params[static_cast<size_t>(argIdx)][0] == '[') {
+    jint n = c.jni->GetArrayLength(static_cast<jarray>(o));
+    for (jint i = 0; i < n && i < 64; i++) {
+      jobject e = c.jni->GetObjectArrayElement(static_cast<jobjectArray>(o), i);
+      one(e);
+      c.jni->DeleteLocalRef(e);
+    }
+  } else {
+    one(o);
+  }
+  w.valueLong(total);
 }
 
 // Un campo (con saltos opcionales) por JVMTI: "key" o "this$0.mFile.path". Intermedios null -> null. Nunca GetFieldID.
 void writeDottedField(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject o, const char* path) {
+  if (!o) { w.valueNull(); return; }
   std::string p(path);
   size_t start = 0;
   for (;;) {
@@ -545,95 +663,119 @@ void writeDottedField(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, jobject o,
   }
 }
 
-// Ordinal del paso `idx` entre los pasos ENTRY_* de la lista (indice en Saved::ref).
-int entryOrdinal(const Extract& ex, size_t idx) {
-  int n = 0;
-  for (size_t i = 0; i < idx; i++) {
-    StepOp op = ex.steps[i].op;
-    if (op == StepOp::EntryArg || op == StepOp::EntryArgText || op == StepOp::EntryBytes || op == StepOp::EntryThisField) n++;
-  }
-  return n;
+// Dueño de un FIELD en la entrada: this (-1) o el parametro.
+bool fieldOwner(Ctx& c, const Step& s, jobject& o) {
+  if (s.a == -1) return thisObject(c, o);
+  SavedStep st;
+  if (!readParam(c, s.a, st)) return false;
+  o = st.ref;
+  return true;
 }
 
-void writeStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, const Step& s, const ReturnSite* site, const Saved* saved,
-               int refIdx) {
+// Entrada: lee en vivo (location 0, registros intactos).
+void writeEntryStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, const Step& s) {
   switch (s.op) {
-    case StepOp::ConstInt: w.valueInt(s.n); return;
-    case StepOp::Outcome: w.valueString(!site && saved ? "threw" : "ok", 16); return;
-    case StepOp::BufferBytes: {
+    case StepOp::Arg: {
+      SavedStep st;
+      readParam(c, s.a, st);
+      writeValue(c, w, f, c.a->params[static_cast<size_t>(s.a)], st);
+      return;
+    }
+    case StepOp::ArgBytes: {
+      SavedStep arr;
+      jint off = 0, len = 0;
+      if (!readParam(c, s.a, arr) || !paramInt(c, s.b, off) || !paramInt(c, s.c, len)) { w.valueUnreadable(); return; }
+      writeByteSlice(c, w, f, arr.ref, off, len);
+      return;
+    }
+    case StepOp::Field: {
       jobject o = nullptr;
-      if (!paramObject(c, s.a, o)) { w.valueUnreadable(); return; }
-      if (!o) { w.valueNull(); return; }
-      int64_t total = 0;
-      auto one = [&](jobject bb) {
-        jfieldID fl = nullptr, fp = nullptr;
-        std::string sl, sp;
-        if (bb && findField(c, bb, "limit", fl, sl) && findField(c, bb, "position", fp, sp) && sl == "I" && sp == "I")
-          total += std::max<jint>(0, c.jni->GetIntField(bb, fl) - c.jni->GetIntField(bb, fp));
-      };
-      if (c.a->params[static_cast<size_t>(s.a)][0] == '[') {
-        jint n = c.jni->GetArrayLength(static_cast<jarray>(o));
-        for (jint i = 0; i < n && i < 64; i++) {
-          jobject e = c.jni->GetObjectArrayElement(static_cast<jobjectArray>(o), i);
-          one(e);
-          c.jni->DeleteLocalRef(e);
-        }
-      } else {
-        one(o);
-      }
-      w.valueLong(total);
+      if (!fieldOwner(c, s, o)) { w.valueUnreadable(); return; }
+      writeDottedField(c, w, f, o, s.field);
       return;
     }
-    case StepOp::EntryThisField: {
-      if (!saved || refIdx < 0 || refIdx >= kMaxEntryRefs || saved->rState[refIdx] == 0) { w.valueUnreadable(); return; }
-      if (saved->rState[refIdx] == 1) { w.valueNull(); return; }
-      writeDottedField(c, w, f, saved->ref[refIdx], s.field);
-      return;
-    }
+    case StepOp::ConstInt: w.valueInt(s.n); return;
     case StepOp::IntentExtras: writeIntentExtras(c, w, s.a); return;
+    case StepOp::BufferBytes: writeBufferBytes(c, w, s.a); return;
+    default: w.valueUnreadable(); return;  // RET* no van en la entrada (validateHook)
+  }
+}
+
+// Retorno: solo el registro de retorno en vivo; todo lo demas sale de lo guardado en la entrada.
+void writeReturnStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, const Step& s, const ReturnSite& site,
+                     const Saved* saved) {
+  const SavedStep* st = saved ? &saved->st[idx] : nullptr;
+  switch (s.op) {
+    case StepOp::Ret: writeReturnRegister(c, w, f, site); return;
+    case StepOp::RetBytesFromEntry: {
+      jint n = 0;
+      if (!st || !st->ok || site.kind != 'I' || !gLocals || c.ti->GetLocalInt(c.th, 0, site.reg, &n) != JVMTI_ERROR_NONE) {
+        w.valueUnreadable();
+        return;
+      }
+      writeByteSlice(c, w, f, st->ref, st->i1, std::max<jint>(n, 0));
+      return;
+    }
+    case StepOp::Arg:
+      if (!st) { w.valueUnreadable(); return; }
+      writeValue(c, w, f, c.a->params[static_cast<size_t>(s.a)], *st);
+      return;
+    case StepOp::ArgBytes:
+      if (!st || !st->ok) { w.valueUnreadable(); return; }
+      writeByteSlice(c, w, f, st->ref, st->i1, st->i2);
+      return;
+    case StepOp::Field:
+      if (!st || !st->ok) { w.valueUnreadable(); return; }
+      writeDottedField(c, w, f, st->ref, s.field);
+      return;
+    case StepOp::ConstInt: w.valueInt(s.n); return;
     case StepOp::ElapsedUs:  // microsegundos medidos, emitidos como ms con decimales
       if (!saved || !saved->t0) { w.valueUnreadable(); return; }
       w.valueDouble(static_cast<double>((nowNanos() - saved->t0) / 1000ull) / 1000.0);
       return;
-    case StepOp::EntryArg: case StepOp::EntryArgText: case StepOp::EntryBytes: {
-      if (!saved || refIdx < 0 || refIdx >= kMaxEntryRefs || saved->rState[refIdx] == 0) { w.valueUnreadable(); return; }
-      if (saved->rState[refIdx] == 1) { w.valueNull(); return; }
-      jobject r = saved->ref[refIdx];
-      if (s.op == StepOp::EntryBytes) writeByteSlice(c, w, f, static_cast<jbyteArray>(r), saved->rOff[refIdx], saved->rLen[refIdx]);
-      else if (s.op == StepOp::EntryArgText) writeObjectArrayText(c, w, r);
-      else writeObjectAs(c, w, f, c.a->params[static_cast<size_t>(s.a)].c_str(), r);
+    case StepOp::Outcome: w.valueString(c.unwound ? "threw" : "ok", 16); return;
+    case StepOp::EntryArgText:
+      if (!st || !st->ok) { w.valueUnreadable(); return; }
+      writeObjectArrayText(c, w, st->ref);
       return;
-    }
-    case StepOp::Arg: {
-      size_t i = static_cast<size_t>(s.a);
-      if (i >= c.a->slots.size()) { w.valueUnreadable(); return; }
-      writeRegister(c, w, f, c.a->params[i], c.a->slots[i]);
-      return;
-    }
-    case StepOp::ArgBytes: {
-      jobject arr = nullptr;
-      jint off = 0, len = 0;
-      if (!paramObject(c, s.a, arr) || !paramInt(c, s.b, off) || !paramInt(c, s.c, len)) { w.valueUnreadable(); return; }
-      writeByteSlice(c, w, f, static_cast<jbyteArray>(arr), off, len);
-      return;
-    }
-    case StepOp::Ret:
-      if (!site) { w.valueUnreadable(); return; }
-      if (site->kind == 'V') { w.valueVoid(); return; }
-      writeRegister(c, w, f, c.a->ret, site->reg);
-      return;
+    default: w.valueUnreadable(); return;
+  }
+}
+
+// Guarda en la entrada lo que necesita el paso `s` de onReturn (refs como global refs).
+void saveStep(Ctx& c, const Step& s, SavedStep& out) {
+  out = SavedStep{};
+  SavedStep tmp;
+  jobject local = nullptr;
+  switch (s.op) {
+    case StepOp::Arg:
+    case StepOp::EntryArgText:
+      if (!readParam(c, s.a, tmp)) return;
+      out = tmp;
+      local = tmp.ref;
+      break;
+    case StepOp::ArgBytes:
     case StepOp::RetBytesFromEntry: {
-      jint n = 0;
-      if (!site || site->kind != 'I' || !saved || !saved->buf || !gLocals ||
-          c.ti->GetLocalInt(c.th, 0, site->reg, &n) != JVMTI_ERROR_NONE) {
-        w.valueUnreadable();
-        return;
-      }
-      writeByteSlice(c, w, f, static_cast<jbyteArray>(saved->buf), saved->off, std::max<jint>(n, 0));
-      return;
+      jint off = 0, len = 0;
+      if (!readParam(c, s.a, tmp) || (s.b >= 0 && !paramInt(c, s.b, off))) return;  // b < 0: offset 0
+      if (s.op == StepOp::ArgBytes && !paramInt(c, s.c, len)) return;
+      local = tmp.ref;
+      out.i1 = off;
+      out.i2 = len;
+      out.ok = true;
+      break;
     }
-    case StepOp::Field: writeField(c, w, f, s); return;
-    case StepOp::ThisId: case StepOp::End: return;
+    case StepOp::Field:
+      if (!fieldOwner(c, s, local)) return;
+      out.ok = true;
+      break;
+    default: return;
+  }
+  if (local) {
+    out.ref = c.jni->NewGlobalRef(local);
+    if (!out.ref) out.ok = false;
+  } else {
+    out.ref = nullptr;
   }
 }
 
@@ -653,85 +795,60 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
     if (f.size() + cap + kValueOverhead > kHookRingBytes) { w.valueUnreadable(); continue; }  // red de seguridad
     LocalFrame lf(c.jni);  // las refs locales de cada valor se sueltan enseguida
     if (!lf.ok) { w.valueUnreadable(); continue; }
-    writeStep(c, w, f, s, site, saved, entryOrdinal(ex, i));
+    if (phase == 0) writeEntryStep(c, w, f, i, s);
+    else writeReturnStep(c, w, f, i, s, *site, saved);
   }
   w.end();
   emit(f.data(), f.size(), Channel::Hooks);
   releaseHookFrameIfBig();
 }
 
-void releaseSaved(JNIEnv* jni, Saved& s) {
-  if (s.buf) jni->DeleteGlobalRef(s.buf);
-  s.buf = nullptr;
-  for (int i = 0; i < kMaxEntryRefs; i++) {
-    if (s.ref[i]) jni->DeleteGlobalRef(s.ref[i]);
-    s.ref[i] = nullptr;
-  }
-}
-
-// Descarta los estados de frames que ya no existen (a esta profundidad o mas): salieron por excepcion. Los ganchos con
-// OUTCOME (sql.exec) emiten entonces su HOOK de retorno con "threw" (se descubre al siguiente disparo del hilo).
-void popFrom(Ctx& c, jint depth) {
-  while (tSavedN > 0 && tSaved[tSavedN - 1].depth >= depth) {
-    Saved s = tSaved[--tSavedN];
-    const HookSpec& hs = gTable[s.a->hook];
+// Libera un estado descartado. Si es de un frame que salio por excepcion (e.depth >= liveFrom) y su gancho tiene OUTCOME
+// (sql.exec), emite su HOOK de retorno con "threw": se descubre en el siguiente disparo del hilo.
+void releaseDropped(Ctx& c, Saved& e, jint liveFrom) {
+  if (e.depth >= liveFrom && !e.ambiguous && e.key) {
+    const Armed* a = static_cast<const Armed*>(e.key);
+    const HookSpec& hs = gTable[a->hook];
     if (hs.onReturn.has(StepOp::Outcome)) {
-      Ctx u{c.ti, c.jni, c.th, s.a, c.own, currentMaxStr(), currentMaxBytes()};
-      emitHook(u, 1, hs.onReturn, s.objId, nullptr, &s);
+      Ctx u{c.ti, c.jni, c.th, a, c.own, currentMaxStr(), currentMaxBytes()};
+      u.unwound = true;
+      ReturnSite rs{};
+      rs.kind = 'V';
+      emitHook(u, 1, hs.onReturn, e.objId, &rs, &e);
     }
-    releaseSaved(c.jni, s);
   }
+  releaseSaved(c.jni, e);
 }
 
 void onEntry(Ctx& c, const HookSpec& h) {
-  uint64_t objId = 0;
-  if (h.onEntry.has(StepOp::ThisId) || (c.a->saveEntry && h.onReturn.has(StepOp::ThisId))) {
-    jobject self = nullptr;
-    if (thisObject(c, self)) objId = identity(c, self);
+  jint depth = 0;
+  bool tracked = c.a->track && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE;
+  // Location 0 como cabeza de un bucle y ya hay una entrada de este metodo a esta profundidad: puede ser otra vuelta
+  // del mismo frame o una llamada NUEVA tras otra que salio por excepcion; no se distingue. No se emite la entrada
+  // (descarte contado) y el frame queda ambiguo: su retorno sale con UNREADABLE en lo capturado, nunca con datos de
+  // otra llamada.
+  if (tracked && c.a->zeroIsTarget && tSaved.topIs(depth, c.a)) {
+    tSaved.markTopAmbiguous([&](Saved& e) { releaseSaved(c.jni, e); });
+    countDropped(Channel::Hooks);
+    return;
   }
-  if (c.a->saveEntry) {
-    jint depth = 0;
-    if (c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE) {
-      popFrom(c, depth);
-      if (tSavedN == kMaxSaved) {  // lleno: se pierde el mas viejo
-        releaseSaved(c.jni, tSaved[0]);
-        std::memmove(&tSaved[0], &tSaved[1], sizeof(Saved) * (kMaxSaved - 1));
-        tSavedN--;
-      }
-      Saved s{};
-      s.a = c.a;
-      s.depth = depth;
-      s.objId = objId;
-      s.t0 = nowNanos();
-      bool gotBuf = false;
-      int nref = 0;
-      for (uint8_t i = 0; i < h.onReturn.n; i++) {
-        const Step& st = h.onReturn.steps[i];
-        if (st.op == StepOp::RetBytesFromEntry && !gotBuf) {
-          gotBuf = true;
-          jobject arr = nullptr;
-          jint off = 0;
-          if (paramObject(c, st.a, arr) && arr && (st.b < 0 || paramInt(c, st.b, off))) {  // b < 0: offset 0
-            s.buf = c.jni->NewGlobalRef(arr);
-            s.off = off;
-          }
-        } else if ((st.op == StepOp::EntryArg || st.op == StepOp::EntryArgText || st.op == StepOp::EntryBytes ||
-                    st.op == StepOp::EntryThisField) && nref < kMaxEntryRefs) {
-          jobject o = nullptr;
-          if (st.op == StepOp::EntryThisField ? thisObject(c, o) : paramObject(c, st.a, o)) {
-            if (!o) {
-              s.rState[nref] = 1;
-            } else if ((s.ref[nref] = c.jni->NewGlobalRef(o)) != nullptr) {
-              s.rState[nref] = 2;
-            }
-          }
-          if (st.op == StepOp::EntryBytes && !(paramInt(c, st.b, s.rOff[nref]) && paramInt(c, st.c, s.rLen[nref])))
-            s.rState[nref] = 0;
-          nref++;
-        }
-      }
-      tSaved[tSavedN++] = s;
+  uint64_t objId = 0;
+  if (h.onEntry.has(StepOp::ThisId) || h.onReturn.has(StepOp::ThisId)) {
+    LocalFrame lf(c.jni);
+    jobject self = nullptr;
+    if (lf.ok && thisObject(c, self)) objId = identity(c, self);
+  }
+  if (tracked) {
+    Saved s{};
+    s.depth = depth;
+    s.key = c.a;
+    s.objId = objId;
+    s.t0 = nowNanos();
+    if (c.a->saveEntry) {
+      LocalFrame lf(c.jni);
+      for (uint8_t i = 0; i < h.onReturn.n && lf.ok; i++) saveStep(c, h.onReturn.steps[i], s.st[i]);
     }
+    if (tSaved.push(s, [&](Saved& e) { releaseDropped(c, e, depth); })) countDropped(Channel::Hooks);
   }
   if (c.a->entryEvent) emitHook(c, 0, h.onEntry, objId, nullptr, nullptr);
 }
@@ -739,24 +856,13 @@ void onEntry(Ctx& c, const HookSpec& h) {
 void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   Saved saved{};
   bool have = false;
-  if (c.a->saveEntry) {
-    jint depth = 0;
-    if (c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE) {
-      popFrom(c, depth + 1);
-      if (tSavedN > 0 && tSaved[tSavedN - 1].depth == depth && tSaved[tSavedN - 1].a == c.a) {
-        saved = tSaved[--tSavedN];
-        have = true;
-      }
-    }
-  }
+  jint depth = 0;
+  if (c.a->track && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE)
+    have = tSaved.popMatch(depth, c.a, saved, [&](Saved& e) { releaseDropped(c, e, depth + 1); });
+  SavedGuard guard{c.jni, have ? &saved : nullptr};  // se suelta aunque emitHook lance
   if (!have && c.a->cap && c.a->saveEntry) return;  // su entrada se descarto por el tope (ya contado)
-  uint64_t objId = have ? saved.objId : 0;
-  if (!have && h.onReturn.has(StepOp::ThisId)) {
-    jobject self = nullptr;
-    if (thisObject(c, self)) objId = identity(c, self);
-  }
-  emitHook(c, 1, h.onReturn, objId, &site, have ? &saved : nullptr);
-  if (have) releaseSaved(c.jni, saved);
+  bool usable = have && !saved.ambiguous;
+  if (h.onReturn.n > 0) emitHook(c, 1, h.onReturn, usable ? saved.objId : 0, &site, usable ? &saved : nullptr);
 }
 
 }  // namespace
@@ -765,27 +871,41 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
   gTable = hookTable(&gCount);
   if (gCount > 0xFFFF) gCount = 0xFFFF;
   gStatus = new std::atomic<uint8_t>[gCount];
-  for (size_t i = 0; i < gCount; i++) gStatus[i].store(kPending);
+  for (size_t i = 0; i < gCount; i++) gStatus[i].store(kHookPending);
   auto* byClass = new std::unordered_map<std::string, std::vector<uint16_t>>;
+
+  jclass ba = jni->FindClass("[B");
+  if (ba) { gByteArray = static_cast<jclass>(jni->NewGlobalRef(ba)); jni->DeleteLocalRef(ba); }
+  else jni->ExceptionClear();
 
   jvmtiCapabilities caps{};
   ti->GetCapabilities(&caps);
   gLocals = caps.can_access_local_variables;
-  bool can = caps.can_generate_breakpoint_events && caps.can_get_bytecodes;
+  bool can = caps.can_generate_breakpoint_events && caps.can_get_bytecodes && gByteArray;
   for (size_t i = 0; i < gCount; i++) {
     std::string why;
     auto id = static_cast<uint16_t>(i);
-    if (gTable[i].virt) { setStatus(id, kAvailable, nullptr); continue; }  // sin metodo: solo su HOOK_DEF (events.cpp)
-    if (!validateHook(gTable[i], why)) { setStatus(id, kUnavailable, ("gancho invalido: " + why).c_str()); continue; }
-    if (!can) { setStatus(id, kUnavailable, "sin capacidad de breakpoints"); continue; }
+    if (gTable[i].virt) { setStatus(id, kHookAvailable, nullptr); continue; }  // sin metodo: solo su HOOK_DEF (events.cpp)
+    if (!validateHook(gTable, i, why)) { setStatus(id, kHookUnavailable, ("gancho invalido: " + why).c_str()); continue; }
+    if (!can) { setStatus(id, kHookUnavailable, "sin breakpoints"); continue; }
     (*byClass)[std::string("L") + gTable[i].cls + ";"].push_back(id);
   }
   if (!can || byClass->empty()) { HLOG("ganchos: %zu en la tabla, ninguno armable", gCount); return; }
+  // El evento Breakpoint (en ART instala un listener global) solo si queda al menos un gancho armable.
+  if (ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_BREAKPOINT, nullptr) != JVMTI_ERROR_NONE) {
+    HLOG("ganchos: no se pudo habilitar el evento Breakpoint");
+    for (const auto& e : *byClass)
+      for (uint16_t j : e.second) setStatus(j, kHookUnavailable, "sin evento Breakpoint");
+    return;
+  }
   gByClass = byClass;  // solo lectura desde aqui
 
+  // El fin de hilo suelta las global refs guardadas en la entrada (tSaved).
+  if (ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_THREAD_END, nullptr) != JVMTI_ERROR_NONE)
+    HLOG("ganchos: no se pudo habilitar ThreadEnd (los estados de hilos muertos no se liberan)");
   // ClassPrepare antes de recorrer las cargadas: una clase preparada entre medio se resuelve dos veces (idempotente).
-  ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_BREAKPOINT, nullptr);
-  ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, nullptr);
+  bool prepare = ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, nullptr) == JVMTI_ERROR_NONE;
+  if (!prepare) HLOG("ganchos: no se pudo habilitar ClassPrepare (solo clases ya cargadas o del sistema)");
 
   jint n = 0;
   jclass* ks = nullptr;
@@ -803,11 +923,15 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
   // Clases del sistema que no estaban cargadas: cargarlas (sin inicializar) para saber si existen en esta version.
   for (const auto& e : *gByClass) {
     uint16_t id = e.second.front();
-    if (gStatus[id].load(std::memory_order_acquire) != kPending || !isBootClass(gTable[id].cls)) continue;
+    if (gStatus[id].load(std::memory_order_acquire) != kHookPending) continue;
+    if (!isBootClass(gTable[id].cls)) {
+      if (!prepare) for (uint16_t j : e.second) setStatus(j, kHookUnavailable, "sin ClassPrepare");
+      continue;
+    }
     jclass k = jni->FindClass(gTable[id].cls);
     if (!k) {
       jni->ExceptionClear();
-      for (uint16_t j : e.second) setStatus(j, kUnavailable, "la clase no existe en esta version");
+      for (uint16_t j : e.second) setStatus(j, kHookUnavailable, "la clase no existe en esta version");
       continue;
     }
     resolveClass(ti, k, e.second);
@@ -816,22 +940,28 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
   HLOG("ganchos: %zu en la tabla, %d metodos armados", gCount, gArmedN.load());
 }
 
-std::vector<uint8_t>& hookFrameBuf() { return hookFrame(); }
-void hookFrameDone() { releaseHookFrameIfBig(); }
-
-uint64_t hookNowNanos() { return nowNanos(); }
-
-void hooksMarkUnavailable(uint16_t id, const char* why) {
-  if (gStatus && id < gCount) setStatus(id, kUnavailable, why, true);
+void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
+  if (!gByClass) return;
+  drainDeferred(ti, jni);
+  resolveIfHooked(ti, k);
 }
 
-void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv*, jclass k) {
+void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
   if (!gByClass) return;
-  resolveIfHooked(ti, k);
+  if (!hookedIds(ti, k)) return;
+  auto g = static_cast<jclass>(jni->NewGlobalRef(k));
+  if (!g) return;
+  {
+    std::lock_guard<std::mutex> lock(gDeferMu);
+    gDeferred.push_back(g);
+    gHasDeferred.store(true, std::memory_order_release);
+  }
+  HLOG("ganchos: ClassPrepare de una clase enganchada con el hilo ocupado: se arma en el siguiente callback");
 }
 
 void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
   if (!gTable) return;
+  if (gByClass) drainDeferred(ti, jni);
   const Armed* a = findArmed(m);
   if (!a) return;
   const HookSpec& h = gTable[a->hook];
@@ -846,13 +976,25 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
       onEntry(c, h);
     }
   }
-  if (h.onReturn.n == 0) return;
   for (const ReturnSite& s : a->sites) {
     if (s.location != loc) continue;
     Ctx c{ti, jni, th, a, clear.own, currentMaxStr(), currentMaxBytes()};
     onReturn(c, h, s);
     break;
   }
+}
+
+uint64_t hookNowNanos() { return nowNanos(); }
+
+void hooksMarkUnavailable(uint16_t id, const char* why) {
+  if (gStatus && id < gCount) setStatus(id, kHookUnavailable, why, true);
+}
+
+std::vector<uint8_t>& hookFrameBuf() { return hookFrame(); }
+void hookFrameDone() { releaseHookFrameIfBig(); }
+
+void hooksOnThreadEnd(JNIEnv* jni) {
+  tSaved.clear([&](Saved& e) { releaseSaved(jni, e); });
 }
 
 }  // namespace insp

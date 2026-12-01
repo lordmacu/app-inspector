@@ -17,6 +17,12 @@ const HookSpec kHooks[] = {
     // Gancho de prueba sobre la fixture: el retorno de Steps.render es "HOLA!!!".
     {"com/lordmacu/fixture/flow/Steps", "render", "(Lcom/lordmacu/fixture/flow/Token;)Ljava/lang/String;", "prueba",
      "Steps.render", {}, {RET()}},
+    // Gancho de prueba de framework (clase del boot classpath, armada en VMInit): la fixture (flow/ByteProbe) lee
+    // "hola mundo" con valores conocidos. Ejercita la entrada, ARG, FIELD, THIS_ID, RET, RET_BYTES_FROM_ENTRY,
+    // ARG_BYTES guardado en la entrada y el emparejamiento por profundidad (una llamada sale por excepcion).
+    {"java/io/ByteArrayInputStream", "read", "([BII)I", "prueba", "ByteArrayInputStream.read",
+     {THIS_ID(), ARG(2), FIELD(-1, "pos", "I")},
+     {THIS_ID(), RET(), RET_BYTES_FROM_ENTRY(0, 1), ARG_BYTES(0, 1, 2)}},
     // Gancho de prueba a un metodo que no existe (en una clase ya cargada en VMInit): HOOK_DEF "(no disponible) ...".
     {"java/lang/String", "metodoQueNoExiste", "()V", "prueba", "String.metodoQueNoExiste", {}, {}},
 };
@@ -39,7 +45,7 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
   auto param = [&](int i) -> const std::string* {
     return i >= 0 && static_cast<size_t>(i) < params.size() ? &params[static_cast<size_t>(i)] : nullptr;
   };
-  int thisIds = 0, entryRefs = 0;
+  int thisIds = 0;
   for (uint8_t k = 0; k < ex.n; k++) {
     const Step& s = ex.steps[k];
     switch (s.op) {
@@ -79,20 +85,10 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
         if (++thisIds > 1) { why = "THIS_ID repetido"; return false; }
         break;
       case StepOp::ConstInt: break;
-      case StepOp::EntryArg: case StepOp::EntryArgText: {
-        if (!isReturn) { why = "ENTRY_ARG en onEntry"; return false; }
+      case StepOp::EntryArgText: {
+        if (!isReturn) { why = "ENTRY_ARG_TEXT en onEntry"; return false; }
         const std::string* p = param(s.a);
-        if (!p || !isObjectDesc(*p)) { why = "ENTRY_ARG: el argumento no es un objeto"; return false; }
-        if (s.op == StepOp::EntryArgText && *p != "[Ljava/lang/Object;") { why = "ENTRY_ARG_TEXT: no es Object[]"; return false; }
-        if (++entryRefs > kMaxEntryRefs) { why = "demasiados ENTRY_*"; return false; }
-        break;
-      }
-      case StepOp::EntryBytes: {
-        if (!isReturn) { why = "ENTRY_BYTES en onEntry"; return false; }
-        const std::string *arr = param(s.a), *off = param(s.b), *len = param(s.c);
-        if (!arr || *arr != "[B") { why = "ENTRY_BYTES: el arreglo no es byte[]"; return false; }
-        if (!off || !isIntLike(*off) || !len || !isIntLike(*len)) { why = "ENTRY_BYTES: offset/largo no son int"; return false; }
-        if (++entryRefs > kMaxEntryRefs) { why = "demasiados ENTRY_*"; return false; }
+        if (!p || *p != "[Ljava/lang/Object;") { why = "ENTRY_ARG_TEXT: no es Object[]"; return false; }
         break;
       }
       case StepOp::ElapsedUs:
@@ -100,11 +96,6 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
         break;
       case StepOp::Outcome:
         if (!isReturn) { why = "OUTCOME en onEntry"; return false; }
-        break;
-      case StepOp::EntryThisField:
-        if (!isReturn) { why = "ENTRY_THIS_FIELD en onEntry"; return false; }
-        if (!s.field || !*s.field) { why = "ENTRY_THIS_FIELD sin campo"; return false; }
-        if (++entryRefs > kMaxEntryRefs) { why = "demasiados ENTRY_*"; return false; }
         break;
       case StepOp::BufferBytes: {
         const std::string* p = param(s.a);
@@ -187,6 +178,19 @@ bool validateHook(const HookSpec& h, std::string& why) {
   if (!splitSignature(h.sig, params, ret)) { why = "firma mal formada"; return false; }
   if (params.size() > 255) { why = "demasiados parametros"; return false; }
   return checkSteps(h, h.onEntry, false, params, ret, why) && checkSteps(h, h.onReturn, true, params, ret, why);
+}
+
+bool validateHook(const HookSpec* table, size_t i, std::string& why) {
+  if (!validateHook(table[i], why)) return false;
+  const HookSpec& h = table[i];
+  for (size_t j = 0; j < i; j++) {
+    const HookSpec& o = table[j];
+    if (std::string_view(o.cls) == h.cls && std::string_view(o.method) == h.method && std::string_view(o.sig) == h.sig) {
+      why = "duplicado del gancho " + std::to_string(j) + " (" + h.cls + "." + h.method + h.sig + ")";
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace insp

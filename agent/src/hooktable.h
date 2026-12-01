@@ -7,6 +7,25 @@
 
 namespace insp {
 
+// ===== Guia para tablas de ganchos =====
+// - Una entrada = (clase en formato interno, metodo, descriptor JNI, categoria, nombre, onEntry, onReturn). hookId =
+//   indice en hookTable(). (clase, metodo, firma) no se repite en toda la tabla: validateHook(table, i) lo rechaza y
+//   hooktable_test lo exige sobre la tabla completa.
+// - Pasos en onEntry: ARG, ARG_BYTES, FIELD, THIS_ID (se leen en vivo en la location 0).
+// - Pasos en onReturn: RET y RET_BYTES_FROM_ENTRY, y tambien ARG, ARG_BYTES, FIELD, THIS_ID. En el retorno solo se lee
+//   EN VIVO el registro del return* (RET y el largo de RET_BYTES_FROM_ENTRY): los registros de argumentos pueden estar
+//   reutilizados. Todo lo demas se CAPTURA EN LA ENTRADA: primitivos por valor; objetos/arreglos como referencia que se
+//   lee en el retorno (contenido del arreglo o valor del campo DESPUES de la llamada). Por eso un onReturn con esos
+//   pasos pone breakpoint de entrada aunque onEntry este vacio.
+// - Un StepOp NUEVO que se pueda usar en el retorno tiene que agregarse en hooks.cpp al calculo de saveEntry (arm), a
+//   saveStep (captura en la entrada) y a writeReturnStep (escritura en el retorno); y a validateHook.
+// - Estado por hilo: a lo sumo 16 llamadas enganchadas anidadas con estado guardado (kMaxSaved en hooks.cpp); la mas
+//   vieja se desaloja (descarte contado) y su retorno sale sin lo capturado (UNREADABLE).
+// - Frame ambiguo (location 0 cabeza de un bucle con una entrada previa a la misma profundidad): no se emite esa
+//   entrada (descarte contado) y su retorno sale con UNREADABLE en lo capturado; nunca datos de otra llamada.
+// - byte[] -> BYTES (tope LIMITS y presupuesto por trama, hookValueCap). Toda operacion de arreglo se hace solo sobre
+//   instancias reales de [B (si no, UNREADABLE).
+
 // Pasos de extraccion de un gancho. Solo lectura con JNI/JVMTI: nunca se ejecuta codigo Java de la app.
 // Indices de argumento: 0-based sobre los parametros de la firma (sin this); -1 = this (solo en FIELD).
 enum class StepOp : uint8_t {
@@ -16,16 +35,13 @@ enum class StepOp : uint8_t {
   Ret,                // RET(): valor de retorno (solo en onReturn; byte[] -> BYTES)
   RetBytesFromEntry,  // RET_BYTES_FROM_ENTRY(iArr, iOff): en la entrada se guardan arr y off; en el retorno se emite
                       // BYTES arr[off..off+ret) con el int devuelto como largo (solo en onReturn, metodo que devuelve int)
-  Field,              // FIELD(argIdx, "campo", "sig"): campo de instancia del argumento (o de this con -1)
+  Field,              // FIELD(argIdx, "campo", "sig"): campo de instancia del argumento (o de this con -1); "a.b.c" encadena campos (por JVMTI)
   ThisId,             // THIS_ID(): objId del HOOK = hash de identidad de this (no agrega valor)
-  // --- Eventos ligeros (Task 5). Los Entry* solo en onReturn: en la entrada guardan una global ref del argumento. ---
+  // --- Eventos ligeros (Task 5). Lo capturado en la entrada se declara con ARG/ARG_BYTES/FIELD en onReturn. ---
   ConstInt,           // CONST_INT(n): valor int constante (p. ej. la prioridad de Log.i)
-  EntryArg,           // ENTRY_ARG(i): en el retorno, el argumento i tal como estaba en la entrada (byte[] -> BYTES)
-  EntryArgText,       // ENTRY_ARG_TEXT(i): idem, un Object[] como texto "[a, b]" (String/boxed/clase)
-  EntryBytes,         // ENTRY_BYTES(iArr,iOff,iLen): en el retorno, BYTES arr[off..off+len) de la entrada
+  EntryArgText,       // ENTRY_ARG_TEXT(i): solo onReturn, capturado en la entrada: un Object[] como texto "[a, b]" (String/boxed/clase)
   ElapsedUs,          // ELAPSED_US(): tiempo entrada -> retorno, emitido como DOUBLE en milisegundos (con decimales)
   IntentExtras,       // INTENT_EXTRAS(i): extras del Intent i como texto "k=v, k=v" (mExtras.mMap.mArray, solo campos)
-  EntryThisField,     // ENTRY_THIS_FIELD("a.b"): en el retorno, un campo (con saltos) de this tal como estaba en la entrada
   BufferBytes,        // BUFFER_BYTES(i): bytes restantes (limit - position) de un ByteBuffer o de un ByteBuffer[] (LONG)
   Outcome,            // OUTCOME(): "ok" al retornar; "threw" si el frame salio por excepcion (se emite al descubrirlo)
 };
@@ -52,20 +68,13 @@ constexpr Step FIELD(int argIdx, const char* name, const char* sig) {
 constexpr Step THIS_ID() { return Step{StepOp::ThisId, 0, 0, 0, nullptr, nullptr}; }
 
 constexpr Step CONST_INT(int n) { return Step{StepOp::ConstInt, 0, 0, 0, nullptr, nullptr, n}; }
-constexpr Step ENTRY_ARG(int i) { return Step{StepOp::EntryArg, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 constexpr Step ENTRY_ARG_TEXT(int i) { return Step{StepOp::EntryArgText, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
-constexpr Step ENTRY_BYTES(int iArr, int iOff, int iLen) {
-  return Step{StepOp::EntryBytes, static_cast<int8_t>(iArr), static_cast<int8_t>(iOff), static_cast<int8_t>(iLen), nullptr, nullptr};
-}
 constexpr Step ELAPSED_US() { return Step{StepOp::ElapsedUs, 0, 0, 0, nullptr, nullptr}; }
-constexpr Step ENTRY_THIS_FIELD(const char* path) { return Step{StepOp::EntryThisField, 0, 0, 0, path, nullptr}; }
 constexpr Step BUFFER_BYTES(int i) { return Step{StepOp::BufferBytes, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 constexpr Step OUTCOME() { return Step{StepOp::Outcome, 0, 0, 0, nullptr, nullptr}; }
 constexpr Step INTENT_EXTRAS(int i) { return Step{StepOp::IntentExtras, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 
 constexpr int kMaxSteps = 8;
-// Cantidad maxima de argumentos que un gancho guarda en la entrada para el retorno (Entry*).
-constexpr int kMaxEntryRefs = 3;
 
 // Lista corta de pasos (a lo sumo kMaxSteps; validateHook rechaza listas mas largas).
 struct Extract {
@@ -121,5 +130,7 @@ constexpr const char* kUnavailablePrefix = "(no disponible) ";
 // Comprueba una entrada: firma bien formada (parseSignature), clase en formato interno, indices de los pasos dentro de
 // los parametros y con el tipo que piden, RET/RET_BYTES_FROM_ENTRY solo en onReturn, etc. Si falla, `why` explica.
 bool validateHook(const HookSpec& h, std::string& why);
+// validateHook(table[i]) + que (clase, metodo, firma) no aparezca antes en la tabla ("duplicado del gancho N").
+bool validateHook(const HookSpec* table, size_t i, std::string& why);
 
 }  // namespace insp

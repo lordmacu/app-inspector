@@ -23,10 +23,10 @@
   {LOGCLS, m, "(" STR STR ")I", "log", "log", {CONST_INT(prio), ARG(0), ARG(1)}, {}},                          \
   {LOGCLS, m, "(" STR STR "Ljava/lang/Throwable;)I", "log", "log", {CONST_INT(prio), ARG(0), ARG(1)}, {}}
 #define PUT(m, t) {EDITOR, m, "(" STR t EDIT_RET, "prefs", "prefs.put", {ARG(0), ARG(1), FIELD(-1, PFILE, STR)}, {}}
-#define GET(m, t, r) {PREFS, m, "(" STR t ")" r, "prefs", "prefs.get", {}, {ENTRY_ARG(0), RET(), ENTRY_THIS_FIELD("mFile.path")}}
+#define GET(m, t, r) {PREFS, m, "(" STR t ")" r, "prefs", "prefs.get", {}, {ARG(0), RET(), FIELD(-1, "mFile.path", STR)}}
 #define SQLH(m, r)                                                                                         \
   {SQLCLS, m, "(" STR "[Ljava/lang/Object;Landroid/os/CancellationSignal;)" r, "sql", "sql.exec", {},     \
-   {ENTRY_ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US(), OUTCOME()}}
+   {ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US(), OUTCOME()}}
 #define INTENT_VALUES(i) {FIELD(i, "mAction", STR), FIELD(i, "mComponent.mClass", STR), INTENT_EXTRAS(i)}
 #define EXECSTART(t) \
   {INSTR, "execStartActivity", "(Landroid/content/Context;Landroid/os/IBinder;Landroid/os/IBinder;" t INTENT_SIG \
@@ -55,7 +55,7 @@ const HookSpec kEventHooks[] = {
     SQLH("execute", "V"), SQLH("executeForLong", "J"), SQLH("executeForString", STR), SQLH("executeForChangedRowCount", "I"),
     SQLH("executeForLastInsertedRowId", "J"),
     {SQLCLS, "executeForCursorWindow", "(" STR "[Ljava/lang/Object;Landroid/database/CursorWindow;IIZLandroid/os/CancellationSignal;)I",
-     "sql", "sql.exec", {}, {ENTRY_ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US(), OUTCOME()}},
+     "sql", "sql.exec", {}, {ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US(), OUTCOME()}},
     // --- intents: actividades (Instrumentation), broadcasts (toda variante termina en el proxy de IActivityManager)
     // y servicios (ContextImpl) ---
     EXECSTART("Landroid/app/Activity;"), EXECSTART(STR),
@@ -75,14 +75,14 @@ const HookSpec kEventHooks[] = {
     INITH("(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;Ljava/security/SecureRandom;)V"),
     INITH("(ILjava/security/Key;Ljava/security/AlgorithmParameters;Ljava/security/SecureRandom;)V"),
     {CIPHER, "doFinal", "()[B", "crypto", "crypto.final", {}, {RET()}},
-    {CIPHER, "doFinal", "([B)[B", "crypto", "crypto.final", {}, {ENTRY_ARG(0), RET()}},
-    {CIPHER, "doFinal", "([BII)[B", "crypto", "crypto.final", {}, {ENTRY_BYTES(0, 1, 2), RET()}},
-    {CIPHER, "doFinal", "([BII[BI)I", "crypto", "crypto.final", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, 4)}},
-    {CIPHER, "doFinal", "([BII[B)I", "crypto", "crypto.final", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}},
-    {CIPHER, "update", "([B)[B", "crypto", "crypto.update", {}, {ENTRY_ARG(0), RET()}},
-    {CIPHER, "update", "([BII)[B", "crypto", "crypto.update", {}, {ENTRY_BYTES(0, 1, 2), RET()}},
-    {CIPHER, "update", "([BII[B)I", "crypto", "crypto.update", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}},
-    {CIPHER, "update", "([BII[BI)I", "crypto", "crypto.update", {}, {ENTRY_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, 4)}},
+    {CIPHER, "doFinal", "([B)[B", "crypto", "crypto.final", {}, {ARG(0), RET()}},
+    {CIPHER, "doFinal", "([BII)[B", "crypto", "crypto.final", {}, {ARG_BYTES(0, 1, 2), RET()}},
+    {CIPHER, "doFinal", "([BII[BI)I", "crypto", "crypto.final", {}, {ARG_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, 4)}},
+    {CIPHER, "doFinal", "([BII[B)I", "crypto", "crypto.final", {}, {ARG_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}},
+    {CIPHER, "update", "([B)[B", "crypto", "crypto.update", {}, {ARG(0), RET()}},
+    {CIPHER, "update", "([BII)[B", "crypto", "crypto.update", {}, {ARG_BYTES(0, 1, 2), RET()}},
+    {CIPHER, "update", "([BII[B)I", "crypto", "crypto.update", {}, {ARG_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}},
+    {CIPHER, "update", "([BII[BI)I", "crypto", "crypto.update", {}, {ARG_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, 4)}},
     // --- carga dinamica ---
     // Constructores de BaseDexClassLoader (los mas internos: DexClassLoader, PathClassLoader, InMemoryDexClassLoader y
     // cualquier subclase propia terminan en uno de ellos): ruta, o bytes restantes de los ByteBuffer.
