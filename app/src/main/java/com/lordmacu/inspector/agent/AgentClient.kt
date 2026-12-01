@@ -37,5 +37,6 @@ class AgentClient(private val pid: Int) {
         return generateSequence { reader.next()?.let(WireDecoder::decode) }
     }
 
-    fun close() { socket?.close(); socket = null }
+    // shutdownInput destraba un read() bloqueado en otro hilo (close solo no lo hace si la app no manda nada).
+    fun close() { socket?.let { runCatching { it.shutdownInput() }; it.close() }; socket = null }
 }

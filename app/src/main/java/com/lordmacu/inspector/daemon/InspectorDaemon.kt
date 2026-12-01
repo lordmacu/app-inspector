@@ -48,7 +48,7 @@ class InspectorDaemon(
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
-        val agentPath = agentPath() ?: return "err no-agent-path"
+        val agentPath = stageAgent() ?: return "err no-agent-path"
         val script = "$scriptDir/wrap-$pkg.sh"
         try {
             writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace)))
@@ -69,6 +69,19 @@ class InspectorDaemon(
         } finally {
             clearWrap(pkg)
         }
+    }
+
+    /**
+     * ART corta `-agentpath:` en el primer '=' y la ruta del APK lleva "==" (~~xxx==/pkg-yyy==): se copia el
+     * agente a una ruta sin '=' en el directorio root del daemon. tmp + mv: una app que ya lo tiene mapeado no se rompe.
+     */
+    private fun stageAgent(): String? {
+        val src = agentPath() ?: return null
+        val dst = "$scriptDir/libinspector.so"
+        val tmp = "$dst.tmp"
+        val ok = shell.run("cp", src, tmp).code == 0 && shell.run("chmod", "644", tmp).code == 0 &&
+            shell.run("mv", "-f", tmp, dst).code == 0
+        return if (ok) dst else null
     }
 
     private fun agentPath(): String? {

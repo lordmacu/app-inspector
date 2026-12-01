@@ -77,6 +77,26 @@ class DaemonLogicTest {
         assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
     }
 
+    @Test fun agentStagedToPathWithoutEquals() {
+        val sh = FakeShell {
+            when (it[0]) {
+                "pm" -> ShellResult(0, "package:/data/app/~~ab==/com.lordmacu.inspector-cd==/base.apk\n")
+                "pidof" -> ShellResult(0, "77\n")
+                "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
+                else -> happy(it)
+            }
+        }
+        var script = ""
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s",
+            writeFile = { _, t -> script = t })
+        assertEquals("ok 77", d.handle("launch com.x 1", 10213))
+        assertTrue(sh.cmds.contains(listOf("cp", "/data/app/~~ab==/com.lordmacu.inspector-cd==/lib/x86_64/libinspector.so", "/s/libinspector.so.tmp")))
+        assertTrue(sh.cmds.contains(listOf("mv", "-f", "/s/libinspector.so.tmp", "/s/libinspector.so")))
+        assertTrue(script, script.contains("'-agentpath:/s/libinspector.so=uid=10213;proc=com.x;trace=1'"))
+        val failing = FakeShell { if (it[0] == "cp") ShellResult(1, "no") else happy(it) }
+        assertEquals("err no-agent-path", daemon(failing, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
     @Test fun cleanupStale() {
         val reg = registry().also { it.add("com.a"); it.add("com.b") }
         val sh = FakeShell()
