@@ -18,7 +18,7 @@ $owner = "e2e-hooks-$PID"
 if (-not $Serial) {
     $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner $owner)
     $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
-    if (-not $Serial) { Write-Host "emu.ps1 up no devolvio un serial: $($o -join ' ')"; exit 1 }
+    if (-not $Serial) { Write-Host "emu.ps1 up no devolvio un serial: $($o -join ' ')"; & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner $owner | Out-Host; exit 1 }
     $leased = $true
 }
 $env:ANDROID_SERIAL = $Serial

@@ -5,6 +5,17 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -64,15 +75,19 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
     val listState = rememberLazyListState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var toast by remember { mutableStateOf<String?>(null) }
+    var toast by remember { mutableStateOf<Toast?>(null) }
+    // Instancia nueva en cada copia: el temporizador se reinicia aunque el texto sea idéntico.
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
-    // El texto (hasta ~1 MiB) se arma fuera del hilo principal.
+    // El texto (hasta ~200 000 caracteres) se arma fuera del hilo principal.
     fun copy(e: NetEntry, curl: Boolean) {
         scope.launch {
             val text = withContext(Dispatchers.Default) { if (curl) NetFormat.exchangeAsCurl(e) else NetFormat.exchangeAsText(e) }
-            (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
-                ?.setPrimaryClip(ClipData.newPlainText("App Inspector", text))
-            toast = "Copiado" + (if (curl) " (cURL)" else "") + ": " + NetFormat.copyLabel(e)
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val ok = cm != null && runCatching { cm.setPrimaryClip(ClipData.newPlainText("App Inspector", text)) }.isSuccess
+            toast = Toast(
+                if (ok) "Copiado" + (if (curl) " (cURL)" else "") + ": " + NetFormat.copyLabel(e)
+                else "No se pudo copiar (demasiado grande)",
+            )
         }
     }
 
@@ -106,10 +121,15 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
             Surface(
                 color = MaterialTheme.colorScheme.inverseSurface, contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                 shape = RoundedCornerShape(6.dp), modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
-            ) { Text(it, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) }
+            ) {
+                Text(it.text, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 10.dp, vertical = 6.dp))
+            }
         }
     }
 }
+
+private class Toast(val text: String)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -118,7 +138,8 @@ private fun NetList(
     follow: Boolean, showEnc: Boolean, hidden: Int, hookDropped: Long, onCopy: (NetEntry) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Altura fija: que "Seguir" aparezca al tocar la lista no debe desplazar las filas.
+        Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!follow) TextButton(onClick = { feed.follow.value = true }) { Text("Seguir") }
             if (hidden > 0 || showEnc) {
                 TextButton(onClick = { feed.showEncrypted.value = !showEnc }) {
@@ -135,19 +156,29 @@ private fun NetList(
         if (shown.isEmpty()) {
             Text("Sin tráfico de red todavía.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))
         }
-        val sel = feed.detail.collectAsState().value?.id
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(stopFollow)) {
+        // Al tocar la lista se deja de seguir: así la fila bajo el dedo no se mueve antes de soltar.
+        val pauseFollow = Modifier.pointerInput(feed) {
+            awaitEachGesture { awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial); feed.follow.value = false }
+        }
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().then(pauseFollow).nestedScroll(stopFollow)) {
             items(shown, key = { it.id }) { e ->
                 Row(
                     Modifier.fillMaxWidth()
-                        .background(if (e.id == sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                        .combinedClickable(onClick = { onCopy(e) }, onLongClick = { feed.detail.value = e })
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                        .combinedClickable(
+                            onClickLabel = "Copiar petición", onClick = { onCopy(e) },
+                            onLongClickLabel = "Abrir detalle", onLongClick = { feed.detail.value = e },
+                        )
+                        .padding(start = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    NetRow(e, Modifier.weight(1f))
-                    Text("▸", fontSize = 16.sp, color = Color.Gray,
-                        modifier = Modifier.clickable { feed.detail.value = e }.padding(horizontal = 8.dp, vertical = 4.dp))
+                    NetRow(e, Modifier.weight(1f).padding(vertical = 3.dp))
+                    Box(
+                        Modifier.size(48.dp).clickable(onClickLabel = "Abrir detalle") { feed.detail.value = e },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("▸", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.semantics { contentDescription = "Abrir detalle" })
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             }
@@ -165,13 +196,22 @@ private fun Chip(text: String, color: Color) = Text(
     modifier = Modifier.background(color.copy(alpha = 0.16f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
 )
 
-private val GREEN = Color(0xFF2E7D32)
-private val BLUE = Color(0xFF1565C0)
-private val ORANGE = Color(0xFFEF6C00)
-private val RED = Color(0xFFC62828)
+internal enum class Tone { GREEN, BLUE, ORANGE, RED }
 
-internal fun statusColor(status: Int) = when (status) {
-    in 100..199, in 300..399 -> BLUE; in 200..299 -> GREEN; in 400..499 -> ORANGE; else -> RED
+internal fun statusTone(status: Int) = when (status) {
+    in 100..199, in 300..399 -> Tone.BLUE; in 200..299 -> Tone.GREEN; in 400..499 -> Tone.ORANGE; else -> Tone.RED
+}
+
+/** Colores de texto con contraste >= 4.5:1 sobre el tinte del chip: oscuros en tema claro, claros en tema oscuro. */
+@Composable
+private fun tone(t: Tone): Color {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return when (t) {
+        Tone.GREEN -> if (dark) Color(0xFF81C784) else Color(0xFF2E7D32)
+        Tone.BLUE -> if (dark) Color(0xFF90CAF9) else Color(0xFF1565C0)
+        Tone.ORANGE -> if (dark) Color(0xFFFFB74D) else Color(0xFFB45309)
+        Tone.RED -> if (dark) Color(0xFFEF9A9A) else Color(0xFFC62828)
+    }
 }
 
 /** Fila de dos líneas: candado/método/chips y destino + ruta. */
@@ -189,31 +229,31 @@ private fun NetRow(e: NetEntry, modifier: Modifier) {
                 }
                 item is HttpExchange -> {
                     Text(item.method, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    if (e.ws) Chip("WS", BLUE)
-                    Chip(if (item.status > 0) item.status.toString() else "…", if (item.status > 0) statusColor(item.status) else gray)
-                    Chip(if (item.protocol == "h2") "h2" else item.protocol, gray)
+                    if (e.ws) Chip("WS", tone(Tone.BLUE))
+                    Chip(if (item.status > 0) item.status.toString() else "…", if (item.status > 0) tone(statusTone(item.status)) else gray)
+                    if (item.protocol != "HTTP/1.1") Chip(item.protocol, gray)
                     val info = listOfNotNull(
                         item.respBody.size.takeIf { it > 0 }?.let { NetFormat.size(it) },
                         NetFormat.duration(item.startTs, item.endTs).takeIf { it.isNotEmpty() },
                     ).joinToString(" · ")
                     Text(info, fontSize = 10.sp, color = gray, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (e.cut || item.truncated) Chip("TRUNCADO", ORANGE)
+                    if (e.cut || item.truncated) Chip("TRUNCADO", tone(Tone.ORANGE))
                 }
                 item is WsMessage -> {
-                    Chip("WS", BLUE)
+                    Chip("WS", tone(Tone.BLUE))
                     Text("${e.wsMessages.size} mensajes", fontSize = 10.sp, color = gray)
                 }
                 item is RawChunk -> {
                     Chip("crudo", gray)
                     Text((if (item.outgoing) "↑ " else "↓ ") + NetFormat.size(item.bytes.size), fontSize = 10.sp, color = gray)
-                    if (e.cut) Chip("TRUNCADO", ORANGE)
+                    if (e.cut) Chip("TRUNCADO", tone(Tone.ORANGE))
                 }
             }
         }
         val (host, path) = NetFormat.hostAndPath(e)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(host, fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, maxLines = 1, color = MaterialTheme.colorScheme.onSurface)
-            if (path.isNotEmpty()) Text(NetFormat.midCut(path, 60), fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, color = gray)
+            Text(host, fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false), color = MaterialTheme.colorScheme.onSurface)
+            if (path.isNotEmpty()) Text(NetFormat.midCut(path, 60), modifier = Modifier.weight(2f, fill = false), fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, color = gray)
         }
     }
 }

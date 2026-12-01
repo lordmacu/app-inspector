@@ -55,7 +55,7 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit, onCopy: (curl: Boole
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Volver") }
             TextButton(onClick = { onCopy(false) }) { Text("Copiar") }
-            if (item is HttpExchange) TextButton(onClick = { onCopy(true) }) { Text("Copiar como cURL") }
+            if (item is HttpExchange) TextButton(onClick = { onCopy(true) }) { Text("Copiar como cURL (bash)") }
             if (item is HttpExchange) {
                 TextButton(onClick = { tab = 0 }, enabled = tab != 0) { Text("Petición") }
                 TextButton(onClick = { tab = 1 }, enabled = tab != 1) { Text("Respuesta") }

@@ -219,10 +219,12 @@ internal object NetFormat {
         else -> target(e)
     }
 
+    private val URL_RE = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*)(.*)$")
+
     /** (host:port, ruta) de la fila; la ruta puede ir vacía. */
     fun hostAndPath(e: NetEntry): Pair<String, String> {
         val i = e.item as? HttpExchange ?: return target(e) to ""
-        val m = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*)(.*)$").find(i.url)
+        val m = URL_RE.find(i.url)
         val authority = m?.groupValues?.get(1) ?: i.reqHeaders.header(":authority") ?: i.reqHeaders.header("host") ?: e.peer
             ?: return "" to i.url
         val rest = m?.groupValues?.get(2) ?: i.url
@@ -231,7 +233,19 @@ internal object NetFormat {
         return host to rest.ifEmpty { "/" }
     }
 
-    const val MAX_COPY = 1 shl 20
+    /** Tope del texto copiado: el portapapeles pasa por Binder (~1 MB, UTF-16), así que se queda corto. */
+    const val MAX_COPY = 200_000
+
+    /** Cuerpos mayores no se incluyen en el comando cURL. */
+    const val MAX_CURL_BODY = 64 * 1024
+
+    /** Texto UTF-8 estricto, o null si los bytes no son UTF-8 válido. */
+    internal fun strictText(b: ByteArray): String? = runCatching {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(b)).toString()
+    }.getOrNull()
 
     private fun isTextBody(headers: Headers, body: ByteArray): Boolean {
         val ct = headers.header("content-type")?.lowercase().orEmpty()
@@ -239,32 +253,46 @@ internal object NetFormat {
             ct.contains("javascript") || ct.contains("x-www-form-urlencoded") || looksText(body)
     }
 
+    /** Texto del cuerpo si es texto UTF-8 válido; null si hay que tratarlo como binario. */
+    private fun bodyAsString(headers: Headers, body: ByteArray): String? =
+        if (isTextBody(headers, body)) strictText(body) else null
+
     private fun copyBody(headers: Headers, body: ByteArray, decoded: String?): String = when {
         decoded != null -> decoded
         body.isEmpty() -> ""
-        isTextBody(headers, body) -> String(body, Charsets.UTF_8)
-        else -> "(binario, ${size(body.size)}, en hex)\n" + hex(body, MAX_COPY / 8)
+        else -> bodyAsString(headers, body) ?: ("(binario, ${size(body.size)}, en hex)\n" + hex(body, MAX_COPY / 8))
     }
 
     private fun headLines(h: Headers) = h.joinToString("") { it.first + ": " + it.second + "\n" }
 
-    private fun capCopy(s: String) = if (s.length > MAX_COPY) s.take(MAX_COPY) + "\n… (recortado)" else s
+    private fun encodingNote(h: Headers): String =
+        h.header("content-encoding")?.takeIf { it.isNotBlank() && !it.equals("identity", true) }
+            ?.let { "(cuerpo descomprimido; content-encoding original: $it)\n" }.orEmpty()
+
+    private fun capCopy(s: String): String {
+        if (s.length <= MAX_COPY) return s
+        var n = MAX_COPY
+        if (s[n - 1].isHighSurrogate()) n-- // no partir un par sustituto
+        return s.take(n) + "\n… (recortado)"
+    }
 
     private fun wsLines(msgs: List<WsMessage>) =
         msgs.joinToString("") { (if (it.outgoing) "↑ " else "↓ ") + wsOpcode(it.opcode) + ": " + wsText(it) + "\n" }
 
-    /** Intercambio completo como texto HTTP, listo para el portapapeles (máx. ~1 MiB). */
+    /** Intercambio completo como texto HTTP (URL absoluta, protocolo tal cual), listo para el portapapeles. */
     fun exchangeAsText(e: NetEntry): String {
         val sb = StringBuilder()
         when (val item = e.item) {
             is HttpExchange -> {
+                val cut = item.truncated || e.cut
                 sb.append("${item.method} ${item.url} ${item.protocol}\n")
-                sb.append(headLines(item.reqHeaders)).append('\n')
+                sb.append(headLines(item.reqHeaders)).append(encodingNote(item.reqHeaders)).append('\n')
                 sb.append(copyBody(item.reqHeaders, item.reqBody, item.reqDecoded)).append('\n')
+                if (cut && item.reqBody.isNotEmpty()) sb.append("(petición cortada: cuerpo posiblemente incompleto)\n")
                 sb.append("--- respuesta: ${if (item.status > 0) item.status.toString() else "sin respuesta"} ---\n")
-                sb.append(headLines(item.respHeaders)).append('\n')
+                sb.append(headLines(item.respHeaders)).append(encodingNote(item.respHeaders)).append('\n')
                 sb.append(copyBody(item.respHeaders, item.respBody, item.respDecoded)).append('\n')
-                if (item.truncated || e.cut) sb.append("(el flujo se cortó: el contenido puede estar incompleto)\n")
+                if (cut) sb.append("(el flujo se cortó: el contenido puede estar incompleto)\n")
                 if (e.wsMessages.isNotEmpty()) sb.append("--- mensajes WebSocket (${e.wsMessages.size}) ---\n").append(wsLines(e.wsMessages))
             }
             is WsMessage -> sb.append("WebSocket · ${target(e)}\n").append(wsLines(e.wsMessages.ifEmpty { listOf(item) }))
@@ -276,31 +304,42 @@ internal object NetFormat {
         return capCopy(sb.toString())
     }
 
-    private val SKIP_CURL = setOf("host", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "proxy-connection", "content-length")
+    private val SKIP_CURL = setOf(
+        "host", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "proxy-connection",
+        "content-length", "content-encoding", // el cuerpo guardado ya está descomprimido y curl calcula el largo
+    )
 
     private fun sh(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
-    /** Comando curl equivalente a la petición, o un aviso si la fila no es HTTP. */
+    /** Comando curl equivalente (shell POSIX: bash/zsh/sh), o un aviso si la fila no es HTTP. */
     fun exchangeAsCurl(e: NetEntry): String {
         val item = e.item as? HttpExchange ?: return "# (esta fila no es una petición HTTP)"
+        val head = StringBuilder("# bash/zsh/sh (no sirve en cmd.exe ni PowerShell)\n")
+        if (item.truncated || e.cut) head.append("# AVISO: cuerpo incompleto\n")
         val parts = ArrayList<String>()
         parts += "curl"
-        if (item.protocol.lowercase().let { it == "h2" || it == "http/2" || it == "http/2.0" }) parts += "--http2"
-        parts += "-X " + item.method
+        val h2 = item.protocol.lowercase().let { it == "h2" || it == "http/2" || it == "http/2.0" }
+        if (h2) parts += if (item.url.startsWith("http://", true)) "--http2-prior-knowledge" else "--http2"
+        parts += if (item.method.equals("HEAD", true)) "-I" else "-X " + item.method
         item.reqHeaders.filter { !it.first.startsWith(":") && it.first.lowercase() !in SKIP_CURL }
             .forEach { parts += "-H " + sh(it.first + ": " + it.second) }
         parts += sh(item.url)
         val body = item.reqBody
-        var prefix = ""
+        var stdin = ""
         if (body.isNotEmpty()) {
-            if (isTextBody(item.reqHeaders, body)) parts += "--data-binary " + sh(String(body, Charsets.UTF_8))
-            else {
-                val esc = body.take(MAX_COPY / 8).joinToString("") { "\\x%02x".format(it.toInt() and 0xFF) }
-                prefix = "# cuerpo binario (${size(body.size)}): se envía por stdin\nprintf '%b' " + sh(esc) + " | "
-                parts += "--data-binary @-"
+            val txt = bodyAsString(item.reqHeaders, body)
+            when {
+                body.size > MAX_CURL_BODY -> head.append("# cuerpo ${if (txt == null) "binario " else ""}omitido (${size(body.size)}): demasiado grande para el comando\n")
+                txt != null -> parts += "--data-binary " + sh(txt)
+                else -> {
+                    // Binario: se decodifica de base64 por stdin (portable; printf '\x..' no lo es en dash).
+                    stdin = java.util.Base64.getMimeEncoder(76, "\n".toByteArray()).encodeToString(body) + "\nB64\n"
+                    parts += "--data-binary @-"
+                }
             }
         }
-        return capCopy(prefix + parts.joinToString(" \\\n  "))
+        val cmd = (if (stdin.isEmpty()) "" else "base64 -d <<'B64' | ") + parts.joinToString(" \\\n  ") + (if (stdin.isEmpty()) "" else "\n$stdin")
+        return capCopy(head.toString() + cmd)
     }
 
     // ---------------- Eventos ----------------
