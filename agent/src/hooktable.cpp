@@ -317,4 +317,19 @@ void ConnSeenSet::clear() {
   n_.store(0, std::memory_order_release);
 }
 
+bool validateHook(const HookSpec* table, size_t i, std::string& why) {
+  if (!validateHook(table[i], why)) return false;
+  const HookSpec& h = table[i];
+  if (h.flags & kHookVirtual) return true;  // sin (clase, metodo, firma)
+  for (size_t j = 0; j < i; j++) {
+    const HookSpec& o = table[j];
+    if (o.flags & kHookVirtual) continue;
+    if (std::string_view(o.cls) == h.cls && std::string_view(o.method) == h.method && std::string_view(o.sig) == h.sig) {
+      why = "duplicado del gancho " + std::to_string(j) + " (" + h.cls + "." + h.method + h.sig + ")";
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace insp

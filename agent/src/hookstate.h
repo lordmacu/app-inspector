@@ -19,7 +19,7 @@ inline bool hookTransition(uint8_t cur, uint8_t want, bool force) {
 
 // --- Pila por hilo de estados guardados en la entrada, emparejados con el retorno por profundidad de pila ---
 //
-// E es trivial y tiene `int32_t depth` y `const void* key` (el metodo armado). Sin constructor ni destructor: vive en
+// E es trivial y tiene `int32_t depth`, `const void* key` (el metodo armado) y `bool ambiguous`. Sin constructor ni destructor: vive en
 // un thread_local trivial (ver el invariante de thread_local de agent.cpp). Las entradas que se descartan pasan por
 // `release` (p. ej. para soltar global refs).
 //
@@ -67,6 +67,16 @@ struct FrameStack {
   // El tope es (depth, key): la entrada de ese frame ya se guardo (p. ej. la location 0 es cabeza de un bucle).
   bool topIs(int32_t depth, const void* key) const {
     return n > 0 && items[n - 1].depth == depth && items[n - 1].key == key;
+  }
+
+  // El tope pasa a ambiguo (location 0 cabeza de un bucle: no se sabe si es otra vuelta del mismo frame o una llamada
+  // nueva tras una que salio por excepcion). Suelta lo capturado (release) y deja la entrada para que el retorno la
+  // desapile, pero sin datos: nunca se usa lo de otra llamada.
+  template <class R>
+  void markTopAmbiguous(R&& release) {
+    if (n == 0) return;
+    release(items[n - 1]);
+    items[n - 1].ambiguous = true;
   }
 
   template <class R>

@@ -8,11 +8,27 @@
 
 namespace insp {
 
+// ===== Guia para tablas de ganchos =====
+// - Una entrada = (clase en formato interno, metodo, descriptor JNI, categoria, nombre, onEntry, onReturn). hookId =
+//   indice en hookTable(). (clase, metodo, firma) no se repite en toda la tabla: validateHook(table, i) lo rechaza y
+//   hooktable_test lo exige sobre la tabla completa.
+// - Pasos en onEntry: ARG, ARG_BYTES, FIELD, THIS_ID (se leen en vivo en la location 0).
+// - Pasos en onReturn: RET y RET_BYTES_FROM_ENTRY, y tambien ARG, ARG_BYTES, FIELD, THIS_ID. En el retorno solo se lee
+//   EN VIVO el registro del return* (RET y el largo de RET_BYTES_FROM_ENTRY): los registros de argumentos pueden estar
+//   reutilizados. Todo lo demas se CAPTURA EN LA ENTRADA: primitivos por valor; objetos/arreglos como referencia que se
+//   lee en el retorno (contenido del arreglo o valor del campo DESPUES de la llamada). Por eso un onReturn con esos
+//   pasos pone breakpoint de entrada aunque onEntry este vacio.
+// - Un StepOp NUEVO que se pueda usar en el retorno tiene que agregarse en hooks.cpp al calculo de saveEntry (arm), a
+//   saveStep (captura en la entrada) y a writeReturnStep (escritura en el retorno); y a validateHook.
+// - Estado por hilo: a lo sumo 16 llamadas enganchadas anidadas con estado guardado (kMaxSaved en hooks.cpp); la mas
+//   vieja se desaloja (descarte contado) y su retorno sale sin lo capturado (UNREADABLE).
+// - Frame ambiguo (location 0 cabeza de un bucle con una entrada previa a la misma profundidad): no se emite esa
+//   entrada (descarte contado) y su retorno sale con UNREADABLE en lo capturado; nunca datos de otra llamada.
+// - byte[] -> BYTES (tope LIMITS y presupuesto por trama, hookValueCap). Toda operacion de arreglo se hace solo sobre
+//   instancias reales de [B (si no, UNREADABLE).
+
 // Pasos de extraccion de un gancho. Solo lectura con JNI/JVMTI: nunca se ejecuta codigo Java de la app.
 // Indices de argumento: 0-based sobre los parametros de la firma (sin this); -1 = this (solo en FIELD).
-// En onReturn, ARG / ARG_BYTES / FIELD / THIS_ID se capturan en la ENTRADA (los registros de argumentos pueden estar
-// reutilizados en el return*): primitivos por valor y objetos como referencia, que se leen en el retorno (contenido del
-// arreglo o valor del campo DESPUES de la llamada). En el retorno solo se lee en vivo el registro del return*.
 enum class StepOp : uint8_t {
   End = 0,
   Arg,                // ARG(i): valor del parametro i (byte[] -> BYTES)
@@ -146,5 +162,7 @@ constexpr const char* kUnavailablePrefix = "(no disponible) ";
 // Comprueba una entrada: firma bien formada (parseSignature), clase en formato interno, indices de los pasos dentro de
 // los parametros y con el tipo que piden, RET/RET_BYTES_FROM_ENTRY solo en onReturn, etc. Si falla, `why` explica.
 bool validateHook(const HookSpec& h, std::string& why);
+// validateHook(table[i]) + que (clase, metodo, firma) no aparezca antes en la tabla ("duplicado del gancho N").
+bool validateHook(const HookSpec* table, size_t i, std::string& why);
 
 }  // namespace insp
