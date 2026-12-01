@@ -10,7 +10,8 @@ struct ServerHooks {
   void (*start)();
   void (*stop)();
   void (*filters)(std::vector<std::string> include, std::vector<std::string> exclude);
-  void (*limits)(uint32_t maxStringBytes);
+  // hasMaxBytes = false con el CMD_LIMITS de 4 bytes (v1): maxBytes queda como estaba.
+  void (*limits)(uint32_t maxStringBytes, bool hasMaxBytes, uint32_t maxBytes);
   void (*disconnected)();
   void (*connected)();  // despues de emitterAttach: cliente nuevo autenticado
 };
@@ -23,5 +24,8 @@ void serverLoop(int listenFd, int allowedUid, const ServerHooks& h);
 
 // Payload de CMD_FILTERS: u16 n, str x n (include), u16 m, str x m (exclude). false si esta mal formado.
 bool parseFilters(const uint8_t* p, size_t n, std::vector<std::string>& include, std::vector<std::string>& exclude);
+
+// Payload de CMD_LIMITS: u32 maxStringBytes (v1, 4 bytes) [+ u32 maxBytes (v2, 8 bytes)]. false si es otro largo.
+bool parseLimits(const uint8_t* p, size_t n, uint32_t& maxStringBytes, bool& hasMaxBytes, uint32_t& maxBytes);
 
 }  // namespace insp

@@ -14,6 +14,8 @@ object MessageSize {
         is AgentMessage.ThreadName -> OBJ + str(m.name)
         is AgentMessage.Hello -> OBJ + str(m.processName)
         is AgentMessage.Dropped -> OBJ
+        is AgentMessage.HookDef -> OBJ + str(m.category) + str(m.name)
+        is AgentMessage.Hook -> OBJ + 48 + m.values.sumOf { of(it) }
         is AgentMessage.Unknown -> OBJ + m.payload.size
     }
 
@@ -22,6 +24,7 @@ object MessageSize {
         is WireValue.Obj -> OBJ + str(v.classSig)
         is WireValue.Arr -> OBJ + str(v.classSig)
         is WireValue.Boxed -> OBJ + str(v.classSig) + of(v.value)
+        is WireValue.Bytes -> OBJ + 16 + v.data.size
         else -> OBJ
     }
 

@@ -20,7 +20,15 @@ object Commands {
         return frame(0x83, p.toByteArray())
     }
 
+    /** CMD_LIMITS v1 (4 bytes): lo entiende cualquier agente; `maxBytes` queda como estaba. */
     fun limits(maxStringBytes: Int) = frame(0x84, le(4) { putInt(maxStringBytes) })
+
+    /**
+     * CMD_LIMITS v2: `u32 maxStringBytes, u32 maxBytes` (el agente acota ambos a 64 KiB). Solo a agentes que anunciaron
+     * `HELLO.version >= 2`: un agente v1 corta la conexión con este payload.
+     */
+    fun limits(maxStringBytes: Int, maxBytes: Int) =
+        frame(0x84, le(8) { putInt(maxStringBytes); putInt(maxBytes) })
 
     private fun le(n: Int, f: ByteBuffer.() -> Unit) =
         ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN).also(f).array()

@@ -3,16 +3,52 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 #include "sig.h"
+#include "wire.h"
 
 namespace insp {
 
-// Ring por hilo (malloc, sin cero-inicializar). Una trama mas grande no cabe y se descarta (contada).
+// Dos canales con presupuestos propios (rings por hilo y backlog sin cliente): la traza (ENTER/EXIT/THREAD/...) y
+// los ganchos (HOOK_DEF/HOOK). Una traza "desde el arranque" no deja sin lugar a los ganchos ni al reves.
+enum class Channel : uint8_t { Trace = 0, Hooks = 1 };
+
+// Canal de una trama segun su tipo.
+inline Channel channelOf(uint8_t type) {
+  return type == MSG_HOOK_DEF || type == MSG_HOOK ? Channel::Hooks : Channel::Trace;
+}
+
+// Descartes por canal (DROPPED v2: total, traza, ganchos).
+struct DropCounts {
+  uint64_t trace = 0, hooks = 0;
+  uint64_t total() const { return trace + hooks; }
+  void add(Channel ch, uint64_t n = 1) { (ch == Channel::Hooks ? hooks : trace) += n; }
+  DropCounts& operator+=(const DropCounts& o) { trace += o.trace; hooks += o.hooks; return *this; }
+  bool operator==(const DropCounts& o) const { return trace == o.trace && hooks == o.hooks; }
+  bool operator!=(const DropCounts& o) const { return !(*this == o); }
+};
+
+// Rings por hilo, uno por canal (malloc, sin cero-inicializar: el de ganchos no ocupa memoria real hasta que el hilo
+// emite un gancho). Una trama mas grande que su ring no cabe y se descarta (contada).
 constexpr size_t kRingBytes = 128 * 1024;
-// Backlog sin cliente: tramas completas hasta esta cota; las que no caben se cuentan como descartadas.
-constexpr size_t kBacklogBytes = 32u << 20;
+constexpr size_t kHookRingBytes = 128 * 1024;
+// Backlog sin cliente: tramas completas hasta la cota de su canal; las que no caben se cuentan como descartadas.
+constexpr size_t kBacklogBytes = 32u << 20;      // traza
+constexpr size_t kHookBacklogBytes = 8u << 20;   // ganchos
+
+struct BacklogBudget {
+  size_t trace = kBacklogBytes;
+  size_t hooks = kHookBacklogBytes;
+};
+
+// Backlog sin cliente: tramas completas en orden de llegada + bytes ocupados por cada canal.
+struct Backlog {
+  std::vector<uint8_t> bytes;
+  size_t traceBytes = 0, hookBytes = 0;
+  void release() { std::vector<uint8_t>().swap(bytes); traceBytes = hookBytes = 0; }
+};
 
 // Datos fijos de un metodo que pasa el filtro. Inmutable una vez publicado y nunca se libera:
 // su direccion es la `key` de METHOD_DEF/ENTER/EXIT.
@@ -25,12 +61,27 @@ struct MethodInfo {
 
 inline uint64_t methodKey(const MethodInfo* m) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(m)); }
 
-// Productores (callbacks de la app): copia la trama al ring del hilo. Nunca bloquea, aloca con malloc comprobado
-// y no lanza; si no cabe o no hay ring, la descarta y la cuenta.
-bool emit(const uint8_t* frame, size_t n) noexcept;
+// Productores (callbacks de la app): copia la trama al ring del hilo para ese canal. Nunca bloquea, aloca con malloc
+// comprobado y no lanza; si no cabe o no hay ring, la descarta y la cuenta (en su canal). true si quedo encolada.
+bool emit(const uint8_t* frame, size_t n, Channel ch = Channel::Trace) noexcept;
 
 // Cuenta un evento perdido fuera de los rings (p. ej. cache de metodos saturada); viaja en DROPPED.
-void countDropped() noexcept;
+void countDropped(Channel ch = Channel::Trace) noexcept;
+
+// Cota del registro de HOOK_DEF (suma de los largos de las tramas registradas).
+constexpr size_t kHookDefRegistryBytes = 1u << 20;
+
+// Registro de HOOK_DEF. Contrato:
+// - `frame` es la trama COMPLETA (`u32 len | 0x07 | u16 hookId | str categoria | str nombre`), escrita con WireWriter.
+// - Se copia una vez al registro; el emisor manda todo el registro justo despues de cada HELLO (antes del backlog) y,
+//   con un cliente ya conectado, los registrados nuevos antes de la siguiente tanda de los rings. Por eso un HOOK_DEF
+//   registrado antes de emitir el primer HOOK de ese hookId llega siempre antes que ese HOOK, en cada conexion.
+// - Un HOOK_DEF NUNCA se manda con emit() (ni pasa por rings ni backlog). Registrar el mismo hookId otra vez agrega
+//   la trama nueva al final (el Inspector se queda con la ultima).
+// - Se puede llamar desde cualquier hilo (incluidos callbacks JVMTI como ClassPrepare): toma un mutex corto y aloca;
+//   no lanza. false si la trama esta mal formada o el registro llego a kHookDefRegistryBytes (se cuenta un descarte
+//   en el canal de ganchos).
+bool emitterRegisterHookDef(const uint8_t* frame, size_t len) noexcept;
 
 // true cuando el hilo ya corrio sus destructores thread_local (ART puede ejecutar Java despues, al desadjuntarlo):
 // los callbacks no deben tocar ningun thread_local con destructor.
@@ -40,11 +91,11 @@ bool threadExiting() noexcept;
 // (frameBuf): se llama justo despues de construir cualquier thread_local con destructor que usen los callbacks.
 void touchThreadRing() noexcept;
 
-// Cuerpo del hilo emisor: drena los rings cada 20 ms; sin cliente acumula un backlog acotado (kBacklogBytes);
+// Cuerpo del hilo emisor: drena los rings cada 20 ms; sin cliente acumula un backlog acotado por canal (budget);
 // con cliente manda HELLO, el backlog y luego en vivo. Inserta METHOD_DEF antes del primer uso de cada key por
 // conexion. Envia sin timeout y sin el lock del cliente: mientras el cliente no lee, no drena (los rings descartan
 // y cuentan). Lo que no llega a enviarse se cuenta en DROPPED. Nunca deja escapar una excepcion.
-void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* captureOn);
+void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* captureOn, BacklogBudget budget = {});
 
 // Servidor: el cliente autenticado pasa a recibir la salida / deja de recibirla (el servidor cierra el fd despues;
 // el emisor usa su propio dup, asi que el numero de fd nunca se reutiliza bajo sus pies).
@@ -53,11 +104,19 @@ void emitterDetach(int fd);
 
 // --- Piezas internas expuestas para los tests ---
 
+// Agrega a out los HOOK_DEF registrados a partir del byte `sentBytes` del registro y lo deja al final (0 = todos).
+void appendHookDefs(std::vector<uint8_t>& out, size_t& sentBytes);
 // Copia tramas completas de src a out; antes del primer ENTER/EXIT de cada key escribe su METHOD_DEF.
 void appendWithDefs(std::vector<uint8_t>& out, const std::vector<uint8_t>& src, std::unordered_set<uint64_t>& sent);
-// Agrega tramas completas al backlog mientras quepan en `cap`; devuelve cuantas no cupieron.
-uint64_t appendBounded(std::vector<uint8_t>& backlog, const std::vector<uint8_t>& src, size_t cap = kBacklogBytes);
-// Tramas de eventos (todo salvo HELLO, METHOD_DEF y DROPPED) que no llegaron completas: terminan despues de sentBytes.
-uint64_t countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes);
+// HELLO (version kProtocolVersion) y DROPPED v2 (u64 total, u64 traza, u64 ganchos).
+void writeHello(std::vector<uint8_t>& out, uint32_t pid, std::string_view process, bool captureOn);
+void writeDropped(std::vector<uint8_t>& out, const DropCounts& d);
+// Agrega tramas completas al backlog mientras quepan en el presupuesto de su canal; devuelve cuantas no cupieron (por
+// canal). Todo o nada: reserva antes de copiar (crecimiento geometrico acotado por la suma de presupuestos), asi que si
+// falta memoria lanza sin haber tocado el backlog.
+DropCounts appendBounded(Backlog& backlog, const std::vector<uint8_t>& src, const BacklogBudget& budget = {});
+// Tramas de eventos (todo salvo HELLO, METHOD_DEF, DROPPED y HOOK_DEF) que no llegaron completas: terminan despues de
+// sentBytes. Por canal.
+DropCounts countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes);
 
 }  // namespace insp

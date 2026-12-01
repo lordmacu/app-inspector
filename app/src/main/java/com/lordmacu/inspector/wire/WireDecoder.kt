@@ -26,8 +26,19 @@ object WireDecoder {
                     val threw = (b.get().toInt() and 1) != 0
                     AgentMessage.Exit(ts, tid, depth, key, threw, value(b))
                 }
-                0x05 -> AgentMessage.Dropped(b.long)
+                0x05 -> {
+                    val total = b.long
+                    // v1: solo el total (8 bytes); v2: total, traza, ganchos.
+                    if (!b.hasRemaining()) AgentMessage.Dropped(total) else AgentMessage.Dropped(total, b.long, b.long)
+                }
                 0x06 -> AgentMessage.ThreadName(b.int, str(b))
+                0x07 -> AgentMessage.HookDef(u16(b), str(b), str(b))
+                0x08 -> {
+                    val ts = b.long; val tid = b.int; val hookId = u16(b); val phase = b.get().toInt() and 0xFF
+                    val objId = b.long
+                    val n = b.get().toInt() and 0xFF
+                    AgentMessage.Hook(ts, tid, hookId, phase, objId, List(n) { value(b) })
+                }
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }
@@ -61,6 +72,13 @@ object WireDecoder {
             WireValue.Boxed(str(b), value(b, depth + 1))
         }
         12 -> WireValue.Unreadable
+        13 -> {
+            val t = b.get().toInt() != 0
+            val total = b.int.toLong() and 0xFFFFFFFFL
+            val n = b.int
+            if (n < 0 || n > b.remaining() || n > total) throw ProtocolException("longitud de bytes inválida: $n de $total")
+            WireValue.Bytes(ByteArray(n).also { b.get(it) }, t, total)
+        }
         else -> throw ProtocolException("tag de valor desconocido $tag")
     }
 }

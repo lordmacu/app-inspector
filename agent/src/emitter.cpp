@@ -22,14 +22,16 @@ constexpr uint32_t kClaimRetryEvents = 1024;  // tras un malloc fallido, el hilo
 constexpr unsigned kShrinkEvery = 250;        // ~5 s de iteraciones: devolver la memoria de los buferes del emisor
 enum : int { kFree = 0, kOwned = 1, kRetiring = 2 };
 
-// Un ring por hilo; al morir el hilo se marca kRetiring y el emisor lo devuelve a kFree tras drenarlo (se recicla).
+// Un par de rings (traza, ganchos) por hilo; al morir el hilo se marca kRetiring y el emisor lo devuelve a kFree tras
+// drenarlo (se recicla).
 struct RingSlot {
-  Ring ring{kRingBytes};
+  Ring trace{kRingBytes};
+  Ring hooks{kHookRingBytes};
   std::atomic<int> state{kOwned};
 };
 std::atomic<RingSlot*> gSlots[kMaxRings];
 std::atomic<int> gSlotCount{0};
-std::atomic<uint64_t> gNoRingDropped{0};
+std::atomic<uint64_t> gNoRingDropped[2];  // por canal (indice = Channel)
 
 thread_local bool tDead;  // trivial: sigue valido despues de los destructores del hilo
 
@@ -56,12 +58,16 @@ RingSlot* claimRing() noexcept {
   void* mem = std::malloc(sizeof(RingSlot));
   if (!mem) return nullptr;
   auto* s = new (mem) RingSlot;
-  if (!s->ring.ok()) { s->~RingSlot(); std::free(mem); return nullptr; }
+  if (!s->trace.ok() || !s->hooks.ok()) { s->~RingSlot(); std::free(mem); return nullptr; }
   int i = gSlotCount.fetch_add(1, std::memory_order_acq_rel);
   if (i >= kMaxRings) { s->~RingSlot(); std::free(mem); return nullptr; }
   gSlots[i].store(s, std::memory_order_release);
   return s;
 }
+
+// Registro de HOOK_DEF: tramas completas concatenadas (solo crece, acotado por kHookDefRegistryBytes).
+std::mutex gHookDefMu;
+std::vector<uint8_t> gHookDefs;
 
 std::mutex gClientMu;
 int gClientFd = -1;
@@ -110,45 +116,102 @@ void appendWithDefs(std::vector<uint8_t>& out, const std::vector<uint8_t>& src, 
   }
 }
 
-uint64_t appendBounded(std::vector<uint8_t>& backlog, const std::vector<uint8_t>& src, size_t cap) {
-  uint64_t dropped = 0;
-  for (size_t p = 0; p + 4 <= src.size();) {
-    size_t n = 4 + rd32(&src[p]);
-    if (p + n > src.size()) break;
-    if (backlog.size() + n <= cap) backlog.insert(backlog.end(), src.begin() + p, src.begin() + p + n);
-    else dropped++;
-    p += n;
-  }
+void writeHello(std::vector<uint8_t>& out, uint32_t pid, std::string_view process, bool captureOn) {
+  WireWriter w(out);
+  w.begin(MSG_HELLO); w.u16(kProtocolVersion); w.u32(pid); w.str(process); w.u8(captureOn ? 1 : 0); w.end();
+}
+
+void writeDropped(std::vector<uint8_t>& out, const DropCounts& d) {
+  WireWriter w(out);
+  w.begin(MSG_DROPPED); w.u64(d.total()); w.u64(d.trace); w.u64(d.hooks); w.end();
+}
+
+DropCounts appendBounded(Backlog& backlog, const std::vector<uint8_t>& src, const BacklogBudget& budget) {
+  // Dos pasadas con la misma decision: la primera mide y reserva (puede lanzar sin haber tocado nada), la segunda copia
+  // sin realocar. Asi el camino de error del emisor cuenta cada trama una sola vez.
+  auto walk = [&](bool copy, DropCounts& dropped) {
+    size_t trace = backlog.traceBytes, hooks = backlog.hookBytes, added = 0;
+    for (size_t p = 0; p + 5 <= src.size();) {
+      size_t n = 4 + static_cast<size_t>(rd32(&src[p]));
+      if (n < 5 || p + n > src.size()) break;
+      bool isHook = channelOf(src[p + 4]) == Channel::Hooks;
+      size_t& used = isHook ? hooks : trace;
+      if (used + n <= (isHook ? budget.hooks : budget.trace)) {
+        used += n;
+        added += n;
+        if (copy) backlog.bytes.insert(backlog.bytes.end(), src.begin() + p, src.begin() + p + n);
+      } else {
+        dropped.add(isHook ? Channel::Hooks : Channel::Trace);
+      }
+      p += n;
+    }
+    if (copy) { backlog.traceBytes = trace; backlog.hookBytes = hooks; }
+    return added;
+  };
+  DropCounts dropped;
+  size_t added = walk(false, dropped);
+  // Crecimiento geometrico (no realocar y copiar todo el backlog en cada tanda), acotado por la suma de presupuestos.
+  size_t need = backlog.bytes.size() + added;
+  if (need > backlog.bytes.capacity())
+    backlog.bytes.reserve(std::max(need, std::min(2 * backlog.bytes.capacity(), budget.trace + budget.hooks)));
+  dropped = DropCounts{};
+  walk(true, dropped);
   return dropped;
 }
 
-uint64_t countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes) {
-  uint64_t lost = 0;
+DropCounts countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes) {
+  DropCounts lost;
   for (size_t p = 0; p + 5 <= b.size();) {
     size_t n = 4 + static_cast<size_t>(rd32(&b[p]));
     if (n < 5 || p + n > b.size()) break;
     uint8_t type = b[p + 4];
-    if (p + n > sentBytes && type != 1 && type != 2 && type != 5) lost++;
+    if (p + n > sentBytes && type != MSG_HELLO && type != MSG_METHOD_DEF && type != MSG_DROPPED && type != MSG_HOOK_DEF)
+      lost.add(channelOf(type));
     p += n;
   }
   return lost;
+}
+
+bool emitterRegisterHookDef(const uint8_t* frame, size_t len) noexcept {
+  if (!frame || len < 5 || 4 + static_cast<size_t>(rd32(frame)) != len || frame[4] != MSG_HOOK_DEF) {
+    countDropped(Channel::Hooks);
+    return false;
+  }
+  try {
+    std::lock_guard<std::mutex> g(gHookDefMu);
+    if (gHookDefs.size() + len > kHookDefRegistryBytes) {
+      countDropped(Channel::Hooks);
+      return false;
+    }
+    gHookDefs.insert(gHookDefs.end(), frame, frame + len);
+    return true;
+  } catch (...) {
+    countDropped(Channel::Hooks);
+    return false;
+  }
+}
+
+void appendHookDefs(std::vector<uint8_t>& out, size_t& sentBytes) {
+  std::lock_guard<std::mutex> g(gHookDefMu);
+  if (sentBytes < gHookDefs.size()) out.insert(out.end(), gHookDefs.begin() + sentBytes, gHookDefs.end());
+  sentBytes = gHookDefs.size();
 }
 
 bool threadExiting() noexcept { return tDead; }
 
 void touchThreadRing() noexcept { (void)tRing.s; }
 
-void countDropped() noexcept { gNoRingDropped.fetch_add(1, std::memory_order_relaxed); }
+void countDropped(Channel ch) noexcept { gNoRingDropped[static_cast<int>(ch)].fetch_add(1, std::memory_order_relaxed); }
 
-bool emit(const uint8_t* frame, size_t n) noexcept {
-  if (tDead) { countDropped(); return false; }
+bool emit(const uint8_t* frame, size_t n, Channel ch) noexcept {
+  if (tDead) { countDropped(ch); return false; }
   ThreadRing& tr = tRing;
   if (!tr.s) {
-    if (tr.retryIn > 0) { tr.retryIn--; countDropped(); return false; }
+    if (tr.retryIn > 0) { tr.retryIn--; countDropped(ch); return false; }
     tr.s = claimRing();
-    if (!tr.s) { tr.retryIn = kClaimRetryEvents; countDropped(); return false; }
+    if (!tr.s) { tr.retryIn = kClaimRetryEvents; countDropped(ch); return false; }
   }
-  return tr.s->ring.push(frame, n);
+  return (ch == Channel::Hooks ? tr.s->hooks : tr.s->trace).push(frame, n);
 }
 
 void emitterAttach(int fd) {
@@ -162,25 +225,32 @@ void emitterDetach(int fd) {
   if (gClientFd == fd) { gClientFd = -1; gClientGen++; }
 }
 
-void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* captureOn) {
-  std::vector<uint8_t> chunk, out, backlog;
+void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* captureOn, BacklogBudget budget) {
+  std::vector<uint8_t> chunk, out;
+  Backlog backlog;
   std::unordered_set<uint64_t> sent;
   // lost: tramas perdidas fuera de los rings (backlog lleno, envio cortado, sin memoria); se suman a DROPPED.
-  uint64_t lost = 0, lastDropped = 0, curGen = 0;
+  DropCounts lost, lastDropped;
+  uint64_t curGen = 0;
+  size_t hookDefsSent = 0;  // bytes del registro de HOOK_DEF ya enviados a este cliente
   int fd = -1;  // dup propio del cliente: se usa sin tener gClientMu tomado
   bool needHello = false;
   for (unsigned iter = 1;; iter++) {
     usleep(20 * 1000);
     try {
       chunk.clear();
-      uint64_t dropped = gNoRingDropped.load(std::memory_order_relaxed);
+      DropCounts dropped;
+      dropped.trace = gNoRingDropped[0].load(std::memory_order_relaxed);
+      dropped.hooks = gNoRingDropped[1].load(std::memory_order_relaxed);
       int n = std::min(gSlotCount.load(std::memory_order_acquire), kMaxRings);
       for (int i = 0; i < n; i++) {
         RingSlot* s = gSlots[i].load(std::memory_order_acquire);
         if (!s) continue;
         int st = s->state.load(std::memory_order_acquire);  // leer antes de drenar: si ya se retiro, todo lo suyo esta visible
-        s->ring.drainTo(chunk);
-        dropped += s->ring.dropped();
+        s->trace.drainTo(chunk);  // traza antes que ganchos: el THREAD del hilo llega antes que sus HOOK de la tanda
+        s->hooks.drainTo(chunk);
+        dropped.trace += s->trace.dropped();
+        dropped.hooks += s->hooks.dropped();
         if (st == kRetiring) s->state.store(kFree, std::memory_order_release);
       }
 
@@ -193,27 +263,28 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
           if (gClientFd >= 0 && fd < 0) shutdown(gClientFd, SHUT_RDWR);  // sin fd propio no se le puede servir
           needHello = fd >= 0;
           sent.clear();
-          lastDropped = 0;
+          hookDefsSent = 0;
+          lastDropped = DropCounts{};
         }
       }
 
       if (fd < 0) {
-        lost += appendBounded(backlog, chunk);
+        lost += appendBounded(backlog, chunk, budget);
+        chunk.clear();  // ya quedo en el backlog o contada: el camino de error no la vuelve a contar
       } else {
         out.clear();
-        if (needHello) {
-          WireWriter w(out);
-          w.begin(1); w.u16(1); w.u32(pid); w.str(process); w.u8(captureOn->load() ? 1 : 0); w.end();
-          appendWithDefs(out, backlog, sent);
-          backlog.clear();
-          backlog.shrink_to_fit();
+        bool helloNow = needHello;
+        if (helloNow) writeHello(out, pid, process, captureOn->load());
+        // Despues de drenar los rings: todo HOOK de esta tanda tiene su HOOK_DEF ya registrado (ver el contrato).
+        appendHookDefs(out, hookDefsSent);
+        if (helloNow) {
+          appendWithDefs(out, backlog.bytes, sent);
           needHello = false;
         }
         appendWithDefs(out, chunk, sent);
         dropped += lost;
         if (dropped != lastDropped) {
-          WireWriter w(out);
-          w.begin(5); w.u64(dropped); w.end();
+          writeDropped(out, dropped);
           lastDropped = dropped;
         }
         if (!out.empty()) {
@@ -223,20 +294,24 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
             closeClient(fd);
           }
         }
+        // Recien ahora: si algo lanzaba antes, el catch contaba el backlog (sus copias en `out` no se cuentan).
+        if (helloNow) backlog.release();
       }
 
       if (iter % kShrinkEvery == 0) {
         chunk.clear(); chunk.shrink_to_fit();
         out.clear(); out.shrink_to_fit();
-        if (backlog.empty()) backlog.shrink_to_fit();
+        if (backlog.bytes.empty()) backlog.bytes.shrink_to_fit();
       }
     } catch (...) {
       // Sin memoria (u otra excepcion): se suelta todo lo acumulado y se cuenta. Se corta al cliente: el estado de
       // `sent` ya no es fiable y el Inspector puede reconectar.
-      lost += countLostFrames(chunk, 0) + countLostFrames(backlog, 0);
+      // appendBounded es todo o nada y chunk se vacia al pasar al backlog: cada trama se cuenta una sola vez.
+      lost += countLostFrames(chunk, 0);
+      lost += countLostFrames(backlog.bytes, 0);
       std::vector<uint8_t>().swap(chunk);
       std::vector<uint8_t>().swap(out);
-      std::vector<uint8_t>().swap(backlog);
+      backlog.release();
       sent.clear();
       needHello = false;
       closeClient(fd);

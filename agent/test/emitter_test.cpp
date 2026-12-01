@@ -3,6 +3,7 @@
 
 #include "doctest.h"
 #include "emitter.h"
+#include "server.h"
 #include "wire.h"
 
 namespace {
@@ -68,18 +69,21 @@ TEST_CASE("appendBounded: cota de 32 MiB por tramas completas, el resto se cuent
   }
   std::vector<uint8_t> src;
   for (int i = 0; i < 40; i++) src.insert(src.end(), frame.begin(), frame.end());
-  std::vector<uint8_t> backlog;
-  uint64_t dropped = insp::appendBounded(backlog, src);
+  insp::Backlog backlog;
+  insp::DropCounts dropped = insp::appendBounded(backlog, src);
   size_t fit = insp::kBacklogBytes / frame.size();
-  CHECK(backlog.size() == fit * frame.size());
-  CHECK(backlog.size() <= insp::kBacklogBytes);
-  CHECK(dropped == 40 - fit);
+  CHECK(backlog.bytes.size() == fit * frame.size());
+  CHECK(backlog.bytes.size() <= insp::kBacklogBytes);
+  CHECK(dropped.trace == 40 - fit);
+  CHECK(dropped.hooks == 0);
   // Ya lleno: todo lo que llega se descarta y se cuenta.
-  CHECK(insp::appendBounded(backlog, frame) == 1);
+  CHECK(insp::appendBounded(backlog, frame).trace == 1);
   // Cota explicita pequena.
-  std::vector<uint8_t> small;
-  CHECK(insp::appendBounded(small, src, frame.size() * 2) == 38);
-  CHECK(small.size() == frame.size() * 2);
+  insp::Backlog small;
+  insp::BacklogBudget budget;
+  budget.trace = frame.size() * 2;
+  CHECK(insp::appendBounded(small, src, budget).trace == 38);
+  CHECK(small.bytes.size() == frame.size() * 2);
 }
 
 TEST_CASE("countLostFrames: cuenta eventos no enviados enteros, no HELLO/METHOD_DEF/DROPPED") {
@@ -101,9 +105,179 @@ TEST_CASE("countLostFrames: cuenta eventos no enviados enteros, no HELLO/METHOD_
     insp::WireWriter w(out);
     w.begin(5); w.u64(3); w.end();
   }
-  CHECK(insp::countLostFrames(out, out.size()) == 0);
-  CHECK(insp::countLostFrames(out, 0) == 3);
-  CHECK(insp::countLostFrames(out, helloEnd) == 3);
-  CHECK(insp::countLostFrames(out, helloEnd + 1) == 3);  // el METHOD_DEF cortado no cuenta; los eventos si
-  CHECK(insp::countLostFrames(out, out.size() - 1) == 0); // solo el DROPPED quedo a medias
+  CHECK(insp::countLostFrames(out, out.size()).total() == 0);
+  CHECK(insp::countLostFrames(out, 0).trace == 3);
+  CHECK(insp::countLostFrames(out, 0).hooks == 0);
+  CHECK(insp::countLostFrames(out, helloEnd).total() == 3);
+  CHECK(insp::countLostFrames(out, helloEnd + 1).total() == 3);  // el METHOD_DEF cortado no cuenta; los eventos si
+  CHECK(insp::countLostFrames(out, out.size() - 1).total() == 0); // solo el DROPPED quedo a medias
+}
+
+namespace {
+void hook(std::vector<uint8_t>& b, size_t payload) {
+  std::vector<uint8_t> data(payload, 'x');
+  insp::WireWriter w(b);
+  w.begin(insp::MSG_HOOK); w.u64(1); w.u32(2); w.u16(3); w.u8(0); w.u64(4); w.u8(1);
+  w.valueBytes(data.data(), data.size(), data.size()); w.end();
+}
+}  // namespace
+
+TEST_CASE("v2: HELLO anuncia la version 2") {
+  std::vector<uint8_t> out;
+  insp::writeHello(out, 7, "p", true);
+  CHECK(out == std::vector<uint8_t>{0x0d, 0, 0, 0, 0x01, 0x02, 0x00, 7, 0, 0, 0, 1, 0, 0, 0, 'p', 1});
+}
+
+TEST_CASE("v2: DROPPED lleva total, traza y ganchos") {
+  std::vector<uint8_t> out;
+  insp::DropCounts d;
+  d.trace = 3; d.hooks = 2;
+  CHECK(d.total() == 5);
+  insp::writeDropped(out, d);
+  CHECK(out == std::vector<uint8_t>{0x19, 0, 0, 0, 0x05, 5, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0});
+}
+
+TEST_CASE("v2: canal de cada trama por su tipo") {
+  CHECK(insp::channelOf(insp::MSG_HOOK) == insp::Channel::Hooks);
+  CHECK(insp::channelOf(insp::MSG_HOOK_DEF) == insp::Channel::Hooks);
+  CHECK(insp::channelOf(insp::MSG_ENTER) == insp::Channel::Trace);
+  CHECK(insp::channelOf(insp::MSG_THREAD) == insp::Channel::Trace);
+}
+
+TEST_CASE("backlog: presupuestos separados; una traza que llena el suyo no deja sin lugar a los ganchos") {
+  CHECK(insp::kHookBacklogBytes == 8u * 1024 * 1024);
+  std::vector<uint8_t> big;  // ~1 MiB de traza
+  {
+    insp::WireWriter w(big);
+    w.begin(6); w.u32(1); w.str(std::string(1u << 20, 'x')); w.end();
+  }
+  std::vector<uint8_t> h;
+  hook(h, 1000);
+  std::vector<uint8_t> src;
+  for (int i = 0; i < 40; i++) src.insert(src.end(), big.begin(), big.end());
+  for (int i = 0; i < 3; i++) src.insert(src.end(), h.begin(), h.end());
+  insp::Backlog b;
+  insp::DropCounts d = insp::appendBounded(b, src);
+  size_t fit = insp::kBacklogBytes / big.size();
+  CHECK(d.trace == 40 - fit);
+  CHECK(d.hooks == 0);
+  CHECK(b.traceBytes == fit * big.size());
+  CHECK(b.hookBytes == 3 * h.size());
+  CHECK(b.bytes.size() == b.traceBytes + b.hookBytes);
+  // El orden se conserva: las tramas de ganchos quedan al final.
+  CHECK(types(b.bytes).back() == insp::MSG_HOOK);
+
+  // Presupuesto de ganchos chico y configurable: solo entran 2.
+  insp::BacklogBudget small;
+  small.trace = big.size();
+  small.hooks = 2 * h.size();
+  insp::Backlog s;
+  d = insp::appendBounded(s, src, small);
+  CHECK(d.trace == 39);
+  CHECK(d.hooks == 1);
+  CHECK(s.bytes.size() == big.size() + 2 * h.size());
+  s.release();
+  CHECK(s.bytes.empty());
+  CHECK(s.traceBytes == 0);
+  CHECK(s.hookBytes == 0);
+}
+
+TEST_CASE("countLostFrames: separa por canal y no cuenta HOOK_DEF") {
+  std::vector<uint8_t> out;
+  insp::writeHello(out, 1, "p", false);
+  {
+    insp::WireWriter w(out);
+    w.begin(insp::MSG_HOOK_DEF); w.u16(3); w.str("net"); w.str("x"); w.end();
+  }
+  hook(out, 10);
+  thread(out);
+  hook(out, 10);
+  insp::DropCounts d = insp::countLostFrames(out, 0);
+  CHECK(d.trace == 1);
+  CHECK(d.hooks == 2);
+}
+
+TEST_CASE("CMD_LIMITS: 4 bytes (v1) deja maxBytes; 8 bytes (v2) trae los dos; otro largo es invalido") {
+  uint32_t s = 0, b = 0;
+  bool has = true;
+  const uint8_t v1[] = {0x00, 0x01, 0, 0};
+  CHECK(insp::parseLimits(v1, 4, s, has, b));
+  CHECK(s == 256);
+  CHECK(!has);
+  const uint8_t v2[] = {0x00, 0x02, 0, 0, 0x00, 0x00, 0x01, 0};
+  CHECK(insp::parseLimits(v2, 8, s, has, b));
+  CHECK(s == 512);
+  CHECK(has);
+  CHECK(b == 65536);
+  CHECK(!insp::parseLimits(v2, 6, s, has, b));
+  CHECK(!insp::parseLimits(v2, 0, s, has, b));
+}
+
+TEST_CASE("appendBounded: el backlog crece geometricamente y no pasa de la suma de presupuestos") {
+  std::vector<uint8_t> f;
+  thread(f);
+  insp::Backlog b;
+  insp::appendBounded(b, f);
+  insp::appendBounded(b, f);
+  size_t c2 = b.bytes.capacity();
+  insp::appendBounded(b, f);
+  size_t c3 = b.bytes.capacity();
+  CHECK(c3 >= 2 * c2);  // no exacto: duplica
+  const uint8_t* data = b.bytes.data();
+  insp::appendBounded(b, f);  // cabe en la capacidad: no realoca
+  CHECK(b.bytes.data() == data);
+  CHECK(b.bytes.size() == 4 * f.size());
+  // Tope: nunca reserva mas que traza + ganchos.
+  insp::BacklogBudget small;
+  small.trace = 5 * f.size();
+  small.hooks = 0;
+  insp::Backlog s;
+  for (int i = 0; i < 10; i++) insp::appendBounded(s, f, small);
+  CHECK(s.bytes.size() == 5 * f.size());
+  CHECK(s.bytes.capacity() <= 5 * f.size());
+}
+
+TEST_CASE("registro de HOOK_DEF: cada cliente recibe todos; con cliente, solo los nuevos") {
+  auto def = [](uint16_t id, const char* name) {
+    std::vector<uint8_t> f;
+    insp::WireWriter w(f);
+    w.begin(insp::MSG_HOOK_DEF); w.u16(id); w.str("net"); w.str(name); w.end();
+    return f;
+  };
+  auto d1 = def(1, "a"), d2 = def(2, "b"), d3 = def(3, "c");
+  CHECK(insp::emitterRegisterHookDef(d1.data(), d1.size()));
+  CHECK(insp::emitterRegisterHookDef(d2.data(), d2.size()));
+  // Mal formadas: largo que no cuadra, tipo que no es HOOK_DEF.
+  CHECK(!insp::emitterRegisterHookDef(d1.data(), d1.size() - 1));
+  std::vector<uint8_t> th;
+  thread(th);
+  CHECK(!insp::emitterRegisterHookDef(th.data(), th.size()));
+
+  std::vector<uint8_t> out;
+  size_t sent = 0;  // cliente nuevo
+  insp::appendHookDefs(out, sent);
+  std::vector<uint8_t> both(d1);
+  both.insert(both.end(), d2.begin(), d2.end());
+  CHECK(out == both);
+  // Mismo cliente: nada nuevo, nada se repite.
+  out.clear();
+  insp::appendHookDefs(out, sent);
+  CHECK(out.empty());
+  // Se registra otro con el cliente conectado: solo llega el nuevo.
+  CHECK(insp::emitterRegisterHookDef(d3.data(), d3.size()));
+  insp::appendHookDefs(out, sent);
+  CHECK(out == d3);
+  // Reconexion: recibe los tres, en orden.
+  out.clear();
+  size_t again = 0;
+  insp::appendHookDefs(out, again);
+  CHECK(types(out) == std::vector<int>{7, 7, 7});
+  CHECK(out.size() == d1.size() + d2.size() + d3.size());
+  // Lleno: se rechaza.
+  std::vector<uint8_t> big;
+  {
+    insp::WireWriter w(big);
+    w.begin(insp::MSG_HOOK_DEF); w.u16(9); w.str("x"); w.str(std::string(insp::kHookDefRegistryBytes, 'n')); w.end();
+  }
+  CHECK(!insp::emitterRegisterHookDef(big.data(), big.size()));
 }

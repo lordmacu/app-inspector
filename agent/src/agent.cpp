@@ -31,12 +31,18 @@ using namespace insp;
 
 constexpr uint32_t kDefaultMaxStr = 4096;
 constexpr uint32_t kMaxMaxStr = 64 * 1024;  // un STRING tiene que caber en el ring (kRingBytes = 128 KiB)
+// Tope de BYTES por evento de gancho (CMD_LIMITS v2); igual que STRING, tiene que caber en el ring de ganchos.
+constexpr uint32_t kDefaultMaxBytes = 64 * 1024;
+constexpr uint32_t kMaxMaxBytes = 64 * 1024;
 // Pasado este tamano, los argumentos que faltan van como UNREADABLE: la trama sigue cabiendo en el ring y tFrame
 // queda acotado (presupuesto + un valor de a lo sumo kMaxMaxStr + firmas).
 constexpr size_t kFrameBudget = kRingBytes - kMaxMaxStr - 4096;
 constexpr size_t kCacheBits = 19;
 constexpr size_t kCacheSize = size_t{1} << kCacheBits;
 constexpr int kMaxProbe = 64;
+// Tras un THREAD descartado (ring lleno), el hilo deja pasar N eventos antes de reintentarlo: no rehacer
+// GetThreadInfo en cada callback justo cuando la app ya va cargada.
+constexpr uint32_t kThreadNameRetryEvents = 1024;
 
 jvmtiEnv* gTi;
 Options gOpt;
@@ -45,6 +51,7 @@ bool gCanLocals;
 std::atomic<bool> gCapture{false};
 std::atomic<uint32_t> gEpoch{0};  // cambia con START y FILTERS: los hilos reinician su profundidad
 std::atomic<uint32_t> gMaxStr{kDefaultMaxStr};
+std::atomic<uint32_t> gMaxBytes{kDefaultMaxBytes};
 std::atomic<uint32_t> gGen{1};  // generacion del filtro: invalida la cache de decisiones
 std::atomic<const Filter*> gFilter;
 std::mutex gCtlMu;
@@ -66,6 +73,8 @@ thread_local int tDepth;
 thread_local uint32_t tEpoch;
 thread_local uint32_t tTid;
 thread_local uint32_t tNamedGen;  // trivial; generacion de gNamesGen para la que este hilo ya emitio THREAD
+thread_local uint32_t tNameFailedGen;  // trivial; generacion en la que fallo el ultimo THREAD
+thread_local uint32_t tNameRetryIn;    // trivial; eventos que faltan para reintentar el THREAD de tNameFailedGen
 thread_local std::vector<uint8_t> tFrame;
 
 // Invariante de orden de thread_local: tFrame (y el bufer de values.cpp) tienen destructor; tRing (emitter.cpp)
@@ -202,10 +211,10 @@ MethodInfo* lookup(JNIEnv* jni, jmethodID m) {
 
 uint16_t depth16() { return static_cast<uint16_t>(std::min(tDepth, 0xFFFF)); }
 
-// THREAD (u32 tid, str nombre) del hilo actual. Solo JVMTI (no ejecuta Java de la app).
-void emitThreadName(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
+// THREAD (u32 tid, str nombre) del hilo actual. Solo JVMTI (no ejecuta Java de la app). true si quedo encolado.
+bool emitThreadName(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   jvmtiThreadInfo info{};
-  if (ti->GetThreadInfo(th, &info) != JVMTI_ERROR_NONE) return;
+  if (ti->GetThreadInfo(th, &info) != JVMTI_ERROR_NONE) return false;
   if (info.thread_group) jni->DeleteLocalRef(info.thread_group);
   if (info.context_class_loader) jni->DeleteLocalRef(info.context_class_loader);
   struct Name {
@@ -214,8 +223,15 @@ void emitThreadName(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   } name{info.name};
   std::vector<uint8_t>& f = frameBuf();
   WireWriter w(f);
-  w.begin(6); w.u32(tid()); w.str(name.p ? name.p : ""); w.end();
-  emit(f.data(), f.size());
+  w.begin(MSG_THREAD); w.u32(tid()); w.str(name.p ? name.p : ""); w.end();
+  return emit(f.data(), f.size());
+}
+
+// Si el THREAD se descarto, se reintenta tras kThreadNameRetryEvents eventos (o enseguida si cambia la generacion).
+void noteThreadName(uint32_t g, bool ok) {
+  if (ok) { tNamedGen = g; return; }
+  tNameFailedGen = g;
+  tNameRetryIn = kThreadNameRetryEvents;
 }
 
 // Antes del primer evento de este hilo para el cliente/captura vigente: su THREAD (nada de [tid] sin nombre aunque
@@ -223,8 +239,8 @@ void emitThreadName(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
 void announceThread(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   uint32_t g = gNamesGen.load(std::memory_order_relaxed);
   if (tNamedGen == g || jni->ExceptionCheck()) return;
-  tNamedGen = g;
-  emitThreadName(ti, jni, th);
+  if (tNameFailedGen == g && tNameRetryIn > 0) { tNameRetryIn--; return; }
+  noteThreadName(g, emitThreadName(ti, jni, th));
 }
 
 void methodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
@@ -293,8 +309,8 @@ void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
   BusyGuard busy;
   try {
-    tNamedGen = gNamesGen.load(std::memory_order_relaxed);
-    emitThreadName(ti, jni, th);
+    uint32_t g = gNamesGen.load(std::memory_order_relaxed);
+    noteThreadName(g, emitThreadName(ti, jni, th));
   } catch (...) {
     countDropped();
   }
@@ -335,11 +351,15 @@ Filter launchFilter() {
 }
 
 void cmdConnected() { gNamesGen.fetch_add(1); }
-void cmdLimits(uint32_t n) { gMaxStr.store(std::min(n, kMaxMaxStr)); }
+void cmdLimits(uint32_t maxStr, bool hasMaxBytes, uint32_t maxBytes) {
+  gMaxStr.store(std::min(maxStr, kMaxMaxStr));
+  if (hasMaxBytes) gMaxBytes.store(std::min(maxBytes, kMaxMaxBytes));
+}
 // La configuracion es por conexion: al irse el cliente se apaga la captura y vuelven los valores por defecto.
 void cmdDisconnected() {
   setCapture(false);
   gMaxStr.store(kDefaultMaxStr);
+  gMaxBytes.store(kDefaultMaxBytes);
   setFilter(launchFilter());
 }
 

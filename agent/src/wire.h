@@ -6,6 +6,19 @@
 
 namespace insp {
 
+// Version del protocolo que anuncia HELLO (ver docs/protocol.md).
+constexpr uint16_t kProtocolVersion = 2;
+
+// Tipos de mensaje agente -> Inspector.
+constexpr uint8_t MSG_HELLO = 0x01;
+constexpr uint8_t MSG_METHOD_DEF = 0x02;
+constexpr uint8_t MSG_ENTER = 0x03;
+constexpr uint8_t MSG_EXIT = 0x04;
+constexpr uint8_t MSG_DROPPED = 0x05;
+constexpr uint8_t MSG_THREAD = 0x06;
+constexpr uint8_t MSG_HOOK_DEF = 0x07;  // u16 hookId, str categoria, str nombre
+constexpr uint8_t MSG_HOOK = 0x08;      // u64 ts, u32 tid, u16 hookId, u8 fase, u64 objId, u8 n, value x n
+
 // Little-endian. Trama: u32 len | u8 type | payload (ver protocol.md).
 class WireWriter {
  public:
@@ -36,6 +49,8 @@ class WireWriter {
   void valueArray(std::string_view sig, uint32_t length, uint32_t hash) { u8(10); str(sig); u32(length); u32(hash); }
   void valueBoxedHeader(std::string_view sig) { u8(11); str(sig); }  // seguido de un value
   void valueUnreadable() { u8(12); }
+  // BYTES (13): u8 truncated, u32 totalLen (largo original), u32 n, n bytes; n = min(totalLen, maxBytes).
+  void valueBytes(const uint8_t* p, size_t n, size_t maxBytes);
 
  private:
   template <class T> void raw(T v) { for (size_t i = 0; i < sizeof(T); i++) o_.push_back((uint8_t)(v >> (8 * i))); }
