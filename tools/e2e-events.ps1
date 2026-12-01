@@ -85,23 +85,29 @@ $lines = @($dump -split "`r?`n" | Where-Object { $_ -match '^HOOK ' })
 function Has([string]$pattern) { return (@($lines | Where-Object { $_ -match $pattern }).Count -ge 1) }
 function Count([string]$pattern) { return @($lines | Where-Object { $_ -match $pattern }).Count }
 
-$res['prefs.put clave=valor'] = Has '^HOOK -> prefs\.put \[.+\] obj=\w+ "clave", "valor"$'
+$res['prefs.put clave=valor + archivo fx.xml'] = Has '^HOOK -> prefs\.put \[.+\] obj=\w+ "clave", "valor", ".*/fx\.xml"$'
+$res['prefs.get clave=valor + archivo (getString)'] = Has '^HOOK <- prefs\.get \[.+\] obj=\w+ "clave", "valor", ".*/fx\.xml"$'
 $res['prefs.commit con fx.xml'] = Has '^HOOK -> prefs\.commit \[.+\] obj=\w+ ".*/fx\.xml"$'
-$res['sql.exec INSERT INTO t VALUES(?) [7] (con ms)'] = Has '^HOOK <- sql\.exec \[.+\] obj=\w+ "INSERT INTO t VALUES\(\?\)", "\[7\]", \d+$'
-$res['sql.exec CREATE TABLE t(x)'] = Has '^HOOK <- sql\.exec .*"CREATE TABLE t\(x\)", null, \d+$'
+$res['sql.exec INSERT INTO t VALUES(?) [7] (ms con decimales, ok)'] = Has '^HOOK <- sql\.exec \[.+\] obj=\w+ "INSERT INTO t VALUES\(\?\)", "\[7\]", [\d.]+, "ok"$'
+$res['sql.exec CREATE TABLE t(x)'] = Has '^HOOK <- sql\.exec .*"CREATE TABLE t\(x\)", null, [\d.]+, "ok"$'
+$res['sql.exec que lanza: marcador "threw"'] = Has '^HOOK <- sql\.exec \[.+\] obj=\w+ "INSERT INTO no_existe VALUES\(1\)", null, [\d.]+, "threw"$'
 $res['log 4 fixture-ev log-hola'] = Has '^HOOK -> log \[.+\] obj=\w+ 4, "fixture-ev", "log-hola"$'
 $res['crypto.init 1 AES/GCM/NoPadding clave 00..0f'] = Has '^HOOK -> crypto\.init \[.+\] obj=\w+ 1, "AES/GCM/NoPadding", bytes\[16\] 000102030405060708090a0b0c0d0e0f$'
 $res['crypto.init una sola vez (sin doble gancho)'] = ((Count '^HOOK -> crypto\.init ') -eq 1)
 $res['crypto.final entrada "secreto" (7365637265746f)'] = Has '^HOOK <- crypto\.final \[.+\] obj=\w+ bytes\[7\] 7365637265746f, bytes\[23\] '
-$res['intent.start com.lordmacu.fixture.PING'] = Has '^HOOK -> intent\.start \[.+\] obj=\w+ "com\.lordmacu\.fixture\.PING", '
+$res['intent.start PING con extras exactos "k=v, n=3"'] = Has '^HOOK -> intent\.start \[.+\] obj=\w+ "com\.lordmacu\.fixture\.PING", null, "k=v, n=3"$'
 $res['intent.start una sola vez'] = ((Count 'intent\.start .*com\.lordmacu\.fixture\.PING') -eq 1)
+$res['intent.broadcast PONG con extras "b=true"'] = Has '^HOOK -> intent\.broadcast \[.+\] obj=\w+ "com\.lordmacu\.fixture\.PONG", null, "b=true"$'
+$res['intent.broadcast una sola vez'] = ((Count 'intent\.broadcast .*com\.lordmacu\.fixture\.PONG') -eq 1)
+$res['lib.load /no/existe.so (System.load dentro de try)'] = Has '^HOOK -> lib\.load \[.+\] obj=\w+ "/no/existe\.so"$'
 $res['exception.throw IllegalArgumentException ev-boom'] = Has '^HOOK -> exception\.throw \[.+\] obj=\w+ "java\.lang\.IllegalArgumentException", "ev-boom", "[^"]*EventScenario[^"]*boom"'
 $res['exception.catch IllegalArgumentException ev-boom'] = Has '^HOOK -> exception\.catch \[.+\] obj=\w+ "java\.lang\.IllegalArgumentException", "ev-boom", '
 $res['exception: throw y catch comparten objeto (obj)'] = $false
 $t = $lines | Where-Object { $_ -match 'exception\.throw .*"ev-boom"' } | Select-Object -First 1
 $c = $lines | Where-Object { $_ -match 'exception\.catch .*"ev-boom"' } | Select-Object -First 1
 if ($t -and $c -and $t -match 'obj=(\w+)' ) { $o = $Matches[1]; $res['exception: throw y catch comparten objeto (obj)'] = ($c -match "obj=$o ") -and $o -ne '0' }
-$res['dex.load ...base.apk'] = Has '^HOOK -> dex\.load \[.+\] obj=\w+ ".*base\.apk"$'
+$res['dex.load base.apk (una sola vez: sin doble gancho DexClassLoader/BaseDexClassLoader)'] = ((Count '^HOOK -> dex\.load \[.+\] obj=\w+ ".*base\.apk"$') -eq 1)
+$res['dex.load InMemoryDexClassLoader con tamano (8 bytes)'] = Has '^HOOK -> dex\.load \[.+\] obj=\w+ 8$'
 $res['Todos los HOOK con hilo con nombre (no [tid])'] = (@($lines | Where-Object { $_ -match '^HOOK [-<]> \S+ \[\d+\]' }).Count -eq 0)
 
 try {

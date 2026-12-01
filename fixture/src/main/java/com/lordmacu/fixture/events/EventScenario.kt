@@ -6,6 +6,8 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import dalvik.system.DexClassLoader
+import dalvik.system.InMemoryDexClassLoader
+import java.nio.ByteBuffer
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -14,7 +16,9 @@ import javax.crypto.spec.SecretKeySpec
 class EventScenario(private val activity: Activity) {
     fun run() {
         val ctx: Context = activity.applicationContext
-        ctx.getSharedPreferences("fx", Context.MODE_PRIVATE).edit().putString("clave", "valor").commit()
+        val prefs = ctx.getSharedPreferences("fx", Context.MODE_PRIVATE)
+        prefs.edit().putString("clave", "valor").commit()
+        prefs.getString("clave", null)
 
         val dbFile = ctx.getDatabasePath("fx.db")
         dbFile.parentFile?.mkdirs()
@@ -23,6 +27,10 @@ class EventScenario(private val activity: Activity) {
             db.execSQL("DROP TABLE IF EXISTS t")
             db.execSQL("CREATE TABLE t(x)")
             db.execSQL("INSERT INTO t VALUES(?)", arrayOf<Any>(7))
+            try {
+                db.execSQL("INSERT INTO no_existe VALUES(1)")  // lanza SQLiteException: sql.exec con "threw"
+            } catch (_: Exception) {
+            }
         } finally {
             db.close()
         }
@@ -34,7 +42,14 @@ class EventScenario(private val activity: Activity) {
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, ByteArray(12)))
         cipher.doFinal("secreto".toByteArray())
 
-        activity.startActivity(Intent("com.lordmacu.fixture.PING").setPackage(ctx.packageName))
+        activity.startActivity(
+            Intent("com.lordmacu.fixture.PING").setPackage(ctx.packageName).putExtra("k", "v").putExtra("n", 3)
+        )
+        ctx.sendBroadcast(Intent("com.lordmacu.fixture.PONG").setPackage(ctx.packageName).putExtra("b", true))
+        try {
+            System.load("/no/existe.so")
+        } catch (_: UnsatisfiedLinkError) {
+        }
 
         try {
             boom("ev-boom")
@@ -43,6 +58,10 @@ class EventScenario(private val activity: Activity) {
         }
 
         DexClassLoader(ctx.applicationInfo.sourceDir, ctx.codeCacheDir.absolutePath, null, ctx.classLoader)
+        try {
+            InMemoryDexClassLoader(ByteBuffer.wrap(ByteArray(8)), ctx.classLoader)  // 8 bytes: no es un dex valido
+        } catch (_: Throwable) {
+        }
     }
 
     companion object {
