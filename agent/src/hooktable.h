@@ -1,0 +1,88 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+namespace insp {
+
+// Pasos de extraccion de un gancho. Solo lectura con JNI/JVMTI: nunca se ejecuta codigo Java de la app.
+// Indices de argumento: 0-based sobre los parametros de la firma (sin this); -1 = this (solo en FIELD).
+enum class StepOp : uint8_t {
+  End = 0,
+  Arg,                // ARG(i): valor del parametro i (byte[] -> BYTES)
+  ArgBytes,           // ARG_BYTES(iArr, iOff, iLen): BYTES arr[off..off+len)
+  Ret,                // RET(): valor de retorno (solo en onReturn; byte[] -> BYTES)
+  RetBytesFromEntry,  // RET_BYTES_FROM_ENTRY(iArr, iOff): en la entrada se guardan arr y off; en el retorno se emite
+                      // BYTES arr[off..off+ret) con el int devuelto como largo (solo en onReturn, metodo que devuelve int)
+  Field,              // FIELD(argIdx, "campo", "sig"): campo de instancia del argumento (o de this con -1)
+  ThisId,             // THIS_ID(): objId del HOOK = hash de identidad de this (no agrega valor)
+};
+
+struct Step {
+  StepOp op = StepOp::End;
+  int8_t a = 0, b = 0, c = 0;
+  const char* field = nullptr;
+  const char* fieldSig = nullptr;
+};
+
+constexpr Step ARG(int i) { return Step{StepOp::Arg, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
+constexpr Step ARG_BYTES(int iArr, int iOff, int iLen) {
+  return Step{StepOp::ArgBytes, static_cast<int8_t>(iArr), static_cast<int8_t>(iOff), static_cast<int8_t>(iLen), nullptr, nullptr};
+}
+constexpr Step RET() { return Step{StepOp::Ret, 0, 0, 0, nullptr, nullptr}; }
+constexpr Step RET_BYTES_FROM_ENTRY(int iArr = 0, int iOff = 1) {
+  return Step{StepOp::RetBytesFromEntry, static_cast<int8_t>(iArr), static_cast<int8_t>(iOff), 0, nullptr, nullptr};
+}
+constexpr Step FIELD(int argIdx, const char* name, const char* sig) {
+  return Step{StepOp::Field, static_cast<int8_t>(argIdx), 0, 0, name, sig};
+}
+constexpr Step THIS_ID() { return Step{StepOp::ThisId, 0, 0, 0, nullptr, nullptr}; }
+
+constexpr int kMaxSteps = 8;
+
+// Lista corta de pasos (a lo sumo kMaxSteps; validateHook rechaza listas mas largas).
+struct Extract {
+  Step steps[kMaxSteps] = {};
+  uint8_t n = 0;
+  bool overflow = false;
+  constexpr Extract() = default;
+  constexpr Extract(std::initializer_list<Step> l) {
+    for (const Step& s : l) {
+      if (n < kMaxSteps) steps[n++] = s;
+      else overflow = true;
+    }
+  }
+  constexpr bool has(StepOp op) const {
+    for (uint8_t i = 0; i < n; i++) if (steps[i].op == op) return true;
+    return false;
+  }
+};
+
+// Una entrada de la tabla. cls en formato interno JNI ("java/net/Socket"); sig = descriptor JNI del metodo.
+struct HookSpec {
+  const char* cls;
+  const char* method;
+  const char* sig;
+  const char* category;
+  const char* name;
+  Extract onEntry;
+  Extract onReturn;
+};
+
+// La tabla de ganchos (una sola, en hooktable.cpp). hookId = indice en la tabla.
+const HookSpec* hookTable(size_t* count);
+
+// Descriptores de cada parametro de una firma ("(I[BLjava/lang/String;)V" -> {"I", "[B", "Ljava/lang/String;"}) y
+// del retorno. false si la firma esta mal formada.
+bool splitSignature(const char* sig, std::vector<std::string>& params, std::string& ret);
+
+// Prefijo del nombre de un gancho cuyo metodo no existe en esta version de Android.
+constexpr const char* kUnavailablePrefix = "(no disponible) ";
+
+// Comprueba una entrada: firma bien formada (parseSignature), clase en formato interno, indices de los pasos dentro de
+// los parametros y con el tipo que piden, RET/RET_BYTES_FROM_ENTRY solo en onReturn, etc. Si falla, `why` explica.
+bool validateHook(const HookSpec& h, std::string& why);
+
+}  // namespace insp
