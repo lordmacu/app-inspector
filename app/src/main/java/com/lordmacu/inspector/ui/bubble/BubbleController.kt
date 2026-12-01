@@ -32,12 +32,14 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.lordmacu.inspector.service.ForegroundApp
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.cancel
@@ -74,7 +76,7 @@ class BubbleController(private val context: Context) {
 
     private var bubble: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
-    private var panel: View? = null
+    @Volatile private var panel: View? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var savedX: Int? = null
     private var savedY: Int? = null
@@ -102,6 +104,39 @@ class BubbleController(private val context: Context) {
     // ---- acciones usadas por el contenido Compose ----
 
     fun storeFor(pkg: String): SessionStore = SessionStores.get(context, pkg)
+
+    internal class SessionFeeds(val sessionId: Long, val net: NetFeed, val events: EventsFeed, val jobs: List<Job>)
+
+    private val feeds = HashMap<String, SessionFeeds>()
+
+    /**
+     * Feeds de Red/Eventos de la sesión: viven con ella (sobreviven a cambios de pestaña y a cerrar el panel).
+     * La base se abre en IO con tryGet; si la creó una versión más nueva, el Result trae el mensaje legible.
+     * Debe llamarse desde el hilo principal (corrutina de composición).
+     */
+    private fun sessionEnded(pkg: String, sessionId: Long): Boolean {
+        val s = live.value[pkg] ?: return false
+        return s.sessionId != sessionId || s.state == SessionState.ENDED || s.state == SessionState.FAILED
+    }
+
+    internal suspend fun feedsResult(pkg: String, sessionId: Long): Result<SessionFeeds> {
+        feeds[pkg]?.let { if (it.sessionId == sessionId) return Result.success(it) }
+        val store = withContext(Dispatchers.IO) { SessionStores.tryGet(context, pkg) }
+        return store.map { st ->
+            feeds[pkg]?.let { old -> if (old.sessionId == sessionId) return@map old else old.jobs.forEach { j -> j.cancel() } }
+            val src = StoreHookSource(st)
+            val net = NetFeed(src, sessionId)
+            val events = EventsFeed(src, sessionId)
+            // Al terminar la sesión el feed hace un último sondeo y se detiene (la última foto sigue visible);
+            // con el panel oculto sondea cada 1 s.
+            val finished = { sessionEnded(pkg, sessionId) }
+            val pollMs = { if (panel != null) 300L else 1000L }
+            SessionFeeds(
+                sessionId, net, events,
+                listOf(scope.launch { net.run(finished, pollMs) }, scope.launch { events.run(finished, pollMs) }),
+            ).also { feeds[pkg] = it }
+        }
+    }
 
     fun versionOf(pkg: String): String =
         runCatching { context.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
