@@ -86,4 +86,35 @@ class ScreenTrackerTest {
         ev("activity.pause", obj("a/A", 1))
         assertEquals(1, t.closeAll(50, 60).size)  // la ventana sigue abierta tras el pause
     }
+
+    @Test fun navPopUpToTruncatesStackAndReopensBase() {
+        ev("activity.resume", obj("a/A", 1))
+        for ((r, i) in listOf("inicio" to 1, "lista" to 2, "detalle" to 3)) ev("nav.push", WireValue.Str(r, false), WireValue.IntV(i))
+        assertEquals(listOf("detalle"), names())
+        val ch = ev("nav.pop", WireValue.Str("lista", false), WireValue.IntV(2))
+        assertEquals(listOf("inicio"), names())
+        assertEquals(2, ch.size)  // cierra detalle, reabre inicio
+        assertEquals(1L, t.current().single().objId)  // conserva el id de destino
+    }
+
+    @Test fun duplicatePushIsIgnored() {
+        ev("activity.resume", obj("a/A", 1))
+        ev("nav.push", WireValue.Str("inicio", false), WireValue.IntV(1))
+        assertTrue(ev("nav.push", WireValue.Str("inicio", false), WireValue.IntV(1)).isEmpty())
+    }
+
+    @Test fun destroyClosesLeakedDialogOfAlreadyPausedActivity() {
+        ev("activity.resume", obj("a/A", 1))
+        ev("dialog.show", obj("d/D", 3), WireValue.BoolV(false))
+        ev("activity.pause", obj("a/A", 1))
+        assertEquals(listOf("d.D"), names())  // el diálogo sobrevive al pause
+        ev("activity.destroy", obj("a/A", 1))
+        assertTrue(t.current().isEmpty())
+    }
+
+    @Test fun resumeOlderThanLastPauseIsIgnored() {
+        ev("activity.pause", obj("a/A", 1))
+        t.feed(AgentMessage.Hook(0, 1, ids.indexOf("activity.resume"), 0, 0, listOf(obj("a/A", 1))), 0)
+        assertTrue(t.current().isEmpty())
+    }
 }

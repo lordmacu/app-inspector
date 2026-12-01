@@ -228,6 +228,26 @@ class SessionControllerTest {
         assertEquals("Pantallas: 4 instalados, 2 pendientes, 1 no disponible", s.screenHooks)
     }
 
+    @Test fun launchCfgWrittenBeforeDaemonLaunchAndNotOnReconnect() = runBlocking {
+        val order = Collections.synchronizedList(ArrayList<String>())
+        var cfg: Pair<List<String>, FilterSet>? = null
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(listOf("com.real."), emptyList()) },
+            { _, _, _, _ -> order.add("daemon"); Result.success(5) }, { FakeLink(emptyList()) }, probe = { true },
+            mapping = { _, _ -> deob("com.real.A -> x.y.a:\ncom.real.B -> x.y.b:\n") },
+            launchCfg = { _, lines, f -> order.add("cfg"); cfg = lines to f; error("disco lleno") },
+        )
+        c.launch("com.cf", false)
+        val s = awaitState(c, "com.cf", SessionState.DISCONNECTED)
+        assertEquals(listOf("cfg", "daemon"), order)
+        assertEquals(ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines, cfg!!.first)
+        assertEquals(listOf("com.real.", "x."), cfg!!.second.include)
+        assertTrue(s.notice!!.startsWith("No se pudo escribir el archivo de arranque"))
+        c.reconnect("com.cf")
+        awaitState(c, "com.cf", SessionState.DISCONNECTED)
+        assertEquals(listOf("cfg", "daemon"), order)  // la reconexión no relanza ni reescribe
+    }
+
     @Test fun tooNewStoreFailsStartWithSpanishMessage() = runBlocking {
         val pkg = "com.too.new"
         SessionStore(ctx, pkg).also { it.openSession("1", 1, 1); it.writableDatabase.version = 99; it.close() }

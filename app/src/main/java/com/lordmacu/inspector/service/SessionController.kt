@@ -132,7 +132,9 @@ class SessionController(
             val tr = FilterTranslator.toAgent(filters, d)
             if (tr.collapsed) notices += "Filtros resumidos por tamaño"
             if (reconnectPid == null) {
-                runCatching { launchCfg(pkg, plan.lines, tr.filters) }
+                runCatching { launchCfg(pkg, plan.lines, tr.filters) }.onFailure {
+                    notices += "No se pudo escribir el archivo de arranque: los ganchos de androidx se piden al conectar"
+                }
                 pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg)).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
@@ -214,12 +216,17 @@ class SessionController(
 
     fun pushFilters(pkg: String) {
         val l = synchronized(lock) { links[pkg] } ?: return
+        val gen = synchronized(lock) { gens[pkg] } ?: return
         scope.launch {
             val f = resolve(pkg).second
             val version = synchronized(lock) { versions[pkg] }
             val d = runCatching { version?.let { mapping(pkg, it) } }.getOrNull()
-            val t = FilterTranslator.toAgent(f, d).filters
+            val tr = FilterTranslator.toAgent(f, d)
+            val t = tr.filters
             runCatching { l.send(Commands.filters(t.include, t.exclude)) }
+            if (tr.collapsed) synchronized(lock) {
+                if (gens[pkg] == gen) _live.update { m -> m[pkg]?.let { m + (pkg to it.copy(notice = "Filtros resumidos por tamaño")) } ?: m }
+            }
         }
     }
 

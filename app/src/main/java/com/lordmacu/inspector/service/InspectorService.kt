@@ -35,7 +35,7 @@ class InspectorService : Service() {
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e("Inspector", "coroutine", e) },
     )
     private val daemon = DaemonClient()
-    private val mappings by lazy { MappingStore(File(filesDir, "mapping")) }
+    private val mappings by lazy { MappingStore(File(filesDir, "mappings")) }
 
     /**
      * Arranque del servicio, antes de grabar nada: enabled-apps.txt al día con DataStore (M7) y cierre de las

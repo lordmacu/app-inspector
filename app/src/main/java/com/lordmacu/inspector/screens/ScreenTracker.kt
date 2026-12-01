@@ -11,8 +11,17 @@ import com.lordmacu.inspector.wire.WireValue
 class ScreenTracker(startId: Long = 1) {
     private val names = HashMap<Int, String>()
     private val open = LinkedHashMap<Long, ScreenSpan>()  // por id, en orden de apertura
-    private val navStacks = HashMap<Long, MutableList<String>>()  // pila de destinos por objeto Activity (0 = sin Activity)
+    private val navStacks = HashMap<Long, MutableList<Pair<String, Long>>>()  // pila de destinos por objeto Activity (0 = sin Activity)
     private var nextId = startId
+    private val parentObj = HashMap<Long, Long>()  // id de tramo DIALOG/WINDOW -> obj de la Activity que lo abrió (aunque ya se cerró)
+    private val lastPause = HashMap<Long, Long>()  // obj de Activity -> ts de su último pause (acotado)
+
+    /** Reincorpora un tramo ya guardado con `end_ts` NULL (tracker nuevo tras un rollback o al reabrir); la pila de nav se pierde. */
+    fun seed(s: ScreenSpan) {
+        open[s.id] = s
+        if (s.id >= nextId) nextId = s.id + 1
+        s.parentId?.let { open[it]?.let { a -> parentObj[s.id] = a.objId } }
+    }
 
     /** Mayor `ts` visto: con él se cierran los tramos abiertos al terminar la sesión. */
     var lastTs = 0L
@@ -43,9 +52,10 @@ class ScreenTracker(startId: Long = 1) {
         fun open(kind: ScreenKind, n: String, o: Long, parent: Long?): ScreenSpan {
             val s = ScreenSpan(nextId++, kind, n, o, parent, ts, null, traceSeq, null)
             open[s.id] = s; out += ScreenChange.Open(s)
+            if (kind == ScreenKind.DIALOG || kind == ScreenKind.WINDOW) currentActivity()?.let { parentObj[s.id] = it.objId }
             return s
         }
-        fun close(s: ScreenSpan) { if (open.remove(s.id) != null) out += ScreenChange.Close(s.id, ts, traceSeq) }
+        fun close(s: ScreenSpan) { if (open.remove(s.id) != null) { parentObj.remove(s.id); out += ScreenChange.Close(s.id, ts, traceSeq) } }
         fun find(kind: ScreenKind, o: Long) = open.values.lastOrNull { it.kind == kind && it.objId == o }
         fun closeChildren(id: Long, kinds: Set<ScreenKind>) {
             for (c in open.values.filter { it.parentId == id && it.kind in kinds }) { closeChildren(c.id, kinds); close(c) }
@@ -53,14 +63,21 @@ class ScreenTracker(startId: Long = 1) {
         val mutable = setOf(ScreenKind.FRAGMENT, ScreenKind.NAV)
         val all = ScreenKind.entries.toSet()
         when (name) {
-            "activity.resume" -> if (cls != null && find(ScreenKind.ACTIVITY, obj) == null) {
+            "activity.resume" -> if (cls != null && find(ScreenKind.ACTIVITY, obj) == null && ts >= (lastPause[obj] ?: 0)) {
                 val a = open(ScreenKind.ACTIVITY, cls, obj, null)
                 // El destino de navegación no se vuelve a anunciar al reanudar: se reabre el de la pila.
-                navStacks[obj]?.lastOrNull()?.let { open(ScreenKind.NAV, it, 0, a.id) }
+                navStacks[obj]?.lastOrNull()?.let { open(ScreenKind.NAV, it.first, it.second, a.id) }
             }
-            "activity.pause" -> find(ScreenKind.ACTIVITY, obj)?.let { closeChildren(it.id, mutable); close(it) }
-            "activity.destroy" -> find(ScreenKind.ACTIVITY, obj)?.let {
-                closeChildren(it.id, all); close(it); navStacks.remove(obj)
+            "activity.pause" -> {
+                if (lastPause.size > 256) lastPause.clear()
+                lastPause[obj] = ts
+                find(ScreenKind.ACTIVITY, obj)?.let { closeChildren(it.id, mutable); close(it) }
+            }
+            "activity.destroy" -> {
+                find(ScreenKind.ACTIVITY, obj)?.let { closeChildren(it.id, all); close(it) }
+                // En el orden real la Activity ya está cerrada: diálogos/ventanas filtrados se cierran por su Activity.
+                for (c in open.values.filter { parentObj[it.id] == obj }) close(c)
+                navStacks.remove(obj); lastPause.remove(obj)
             }
             "fragment.resume" -> if (cls != null && find(ScreenKind.FRAGMENT, obj) == null) {
                 open(ScreenKind.FRAGMENT, cls, obj, currentActivity()?.id)
@@ -70,6 +87,7 @@ class ScreenTracker(startId: Long = 1) {
                 open(ScreenKind.DIALOG, cls, obj, currentActivity()?.id)
             }
             "dialog.dismiss" -> if (v.getOrNull(1) != WireValue.BoolV(false)) find(ScreenKind.DIALOG, obj)?.let { close(it) }
+            // shortcut: un addView que luego lanza (BadTokenException) deja el tramo abierto hasta destroy/closeAll; raro y acotado.
             "window.add" -> if (cls != null && find(ScreenKind.WINDOW, obj) == null) {
                 val title = (v.getOrNull(2) as? WireValue.Str)?.text.orEmpty()
                 open(ScreenKind.WINDOW, title.ifEmpty { cls }, obj, currentActivity()?.id)
@@ -78,20 +96,22 @@ class ScreenTracker(startId: Long = 1) {
             "nav.push" -> {
                 val act = currentActivity(); val dest = destination(v)
                 val stack = navStacks.getOrPut(act?.objId ?: 0) { ArrayList() }
-                open.values.lastOrNull { it.kind == ScreenKind.NAV && it.parentId == act?.id }?.let { close(it) }
-                stack += dest.first
-                open(ScreenKind.NAV, dest.first, dest.second, act?.id)
+                // NavigatorState encadenados pueden anunciar dos veces el mismo destino: se ignora la repetición.
+                if (stack.lastOrNull() != dest) {
+                    open.values.lastOrNull { it.kind == ScreenKind.NAV && it.parentId == act?.id }?.let { close(it) }
+                    stack += dest
+                    open(ScreenKind.NAV, dest.first, dest.second, act?.id)
+                }
             }
             "nav.pop" -> {
                 val act = currentActivity(); val dest = destination(v)
                 val stack = navStacks[act?.objId ?: 0] ?: return out
-                val i = stack.lastIndexOf(dest.first)
+                // NavigatorState.pop(popUpTo): quita popUpTo y todo lo que está encima.
+                val i = stack.indexOfLast { it.first == dest.first }
                 if (i >= 0) {
-                    stack.removeAt(i)
-                    if (i == stack.size) {  // era el de arriba: se cierra y se reabre el anterior
-                        open.values.lastOrNull { it.kind == ScreenKind.NAV && it.parentId == act?.id }?.let { close(it) }
-                        stack.lastOrNull()?.let { open(ScreenKind.NAV, it, 0, act?.id) }
-                    }
+                    while (stack.size > i) stack.removeAt(stack.lastIndex)
+                    open.values.lastOrNull { it.kind == ScreenKind.NAV && it.parentId == act?.id }?.let { close(it) }
+                    stack.lastOrNull()?.let { open(ScreenKind.NAV, it.first, it.second, act?.id) }
                 }
             }
         }

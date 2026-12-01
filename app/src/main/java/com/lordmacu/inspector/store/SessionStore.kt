@@ -278,6 +278,15 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     "SELECT hook_id, category, name FROM hook_defs WHERE session_id=? AND category=?",
                     arrayOf("$sessionId", SCREEN_CATEGORY),
                 ).use { c -> while (c.moveToNext()) t.onDef(AgentMessage.HookDef(c.getInt(0), c.getString(1), c.getString(2))) }
+                db.rawQuery(
+                    "SELECT id, kind, name, obj_id, parent_id, start_ts, start_seq FROM screens WHERE session_id=? AND end_ts IS NULL ORDER BY id",
+                    arrayOf("$sessionId"),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val kind = ScreenKind.entries.firstOrNull { it.name.equals(c.getString(1), true) } ?: continue
+                        t.seed(ScreenSpan(c.getLong(0), kind, c.getString(2), c.getLong(3), if (c.isNull(4)) null else c.getLong(4), c.getLong(5), null, c.getLong(6), null))
+                    }
+                }
             }
         }
     }
@@ -304,17 +313,21 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     private fun closeOpenScreens(db: SQLiteDatabase, sessionId: Long) {
         val eventSeq = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
             .use { it.moveToFirst(); it.getLong(0) }
-        synchronized(trackers) { trackers.remove(sessionId) }?.let { applyScreen(db, sessionId, it.closeAll(it.lastTs, eventSeq)) }
+        // El último tramo dura hasta lo último que se vio de la sesión: tracker, último evento o último gancho.
+        fun lastTs(table: String) = db.rawQuery("SELECT ts FROM $table WHERE session_id=? ORDER BY seq DESC LIMIT 1", arrayOf("$sessionId"))
+            .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        val tracker = synchronized(trackers) { trackers.remove(sessionId) }
+        val endTs = maxOf(tracker?.lastTs ?: 0L, lastTs("events"), lastTs("hooks"))
+        tracker?.let { applyScreen(db, sessionId, it.closeAll(endTs, eventSeq)) }
         db.execSQL(
-            "UPDATE screens SET end_ts=(SELECT max(MAX(start_ts), COALESCE(MAX(end_ts),0)) FROM screens s2 WHERE s2.session_id=?), " +
-                "end_seq=? WHERE session_id=? AND end_ts IS NULL",
-            arrayOf<Any>(sessionId, eventSeq, sessionId),
+            "UPDATE screens SET end_ts=max(start_ts, ?), end_seq=? WHERE session_id=? AND end_ts IS NULL",
+            arrayOf<Any>(endTs, eventSeq, sessionId),
         )
     }
 
     fun screens(sessionId: Long, limit: Int = 500): List<ScreenSpan> = readableDatabase.rawQuery(
         "SELECT id, kind, name, obj_id, parent_id, start_ts, end_ts, start_seq, end_seq FROM screens " +
-            "WHERE session_id=? ORDER BY id LIMIT ?",
+            "WHERE session_id=? ORDER BY id DESC LIMIT ?",
         arrayOf("$sessionId", "$limit"),
     ).use { c ->
         buildList {
@@ -328,7 +341,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 )
             }
         }
-    }
+    }.reversed()  // los ÚLTIMOS [limit] tramos, en orden cronológico
 
     fun appendMarks(sessionId: Long, marks: List<UiMark>) {
         if (marks.isEmpty()) return

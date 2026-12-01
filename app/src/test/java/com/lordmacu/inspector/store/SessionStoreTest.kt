@@ -291,15 +291,30 @@ class SessionStoreTest {
         val s = SessionStore(ctx, "com.scr2")
         val id = s.openSession("1", 1, 1)
         s.appendBatch(id, screenDefs() + AgentMessage.Exit(1, 1, 0, 4, false, WireValue.Void) + act(1, 10, 1))
+        s.appendBatch(id, listOf(AgentMessage.Exit(50, 1, 0, 4, false, WireValue.Void)))
         assertEquals(null, s.screens(id).single().endTs)
         s.closeSession(id, 999, 0)
         val sp = s.screens(id).single()
-        assertEquals(10L, sp.endTs); assertEquals(1L, sp.endSeq)
+        assertEquals(50L, sp.endTs); assertEquals(2L, sp.endSeq)  // hasta el último evento de la sesión
         // un huérfano (sin tracker vivo) también se cierra
         val id2 = s.openSession("1", 2, 2)
         s.writableDatabase.execSQL("INSERT INTO screens VALUES(?,1,'activity','x.B',5,NULL,40,NULL,0,NULL)", arrayOf<Any>(id2))
         assertEquals(1, s.closeOrphans(500))
         assertEquals(40L, s.screens(id2).single().endTs)
+    }
+
+    @Test fun screensReturnsLastNAndReopenedStoreSeedsOpenSpans() {
+        val s = SessionStore(ctx, "com.scr3")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, screenDefs() + (1..5).flatMap { listOf(act(1, it * 10L, it), act(2, it * 10L + 5, it)) })
+        assertEquals(listOf(4L, 5L), s.screens(id, 2).map { it.id })
+        // tracker perdido (reabrir): un resume sin cerrar se reincorpora y el pause lo cierra, sin duplicar
+        s.appendBatch(id, listOf(act(1, 100, 9)))
+        s.close()
+        val again = SessionStore(ctx, "com.scr3")
+        again.appendBatch(id, listOf(act(1, 101, 9), act(2, 110, 9)))
+        val last = again.screens(id, 1).single()
+        assertEquals(6L, last.id); assertEquals(110L, last.endTs)
     }
 
     @Test fun marksRoundTrip() {
