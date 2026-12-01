@@ -117,12 +117,14 @@ class SessionRecorderTest {
     }
 
     @Test fun helloV3Accepted() = runBlocking {
-        val msgs = listOf(AgentMessage.Hello(3, 5, "com.v3", true)) + events(2)
+        val reply = AgentMessage.HooksResult(1, 2, emptyList())  // las respuestas no se graban ni cuentan como desconocidas
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.v3", true), reply) + events(2)
         val states = ArrayList<SessionState>()
         var last: LiveSession? = null
         rec.record("com.v3", "1", 5, flow { msgs.forEach { emit(it) } }) { last = it; states += it.state }
         assertTrue(states.toString(), SessionState.RECORDING in states)
         assertEquals(4L, last!!.eventCount)
+        assertEquals(0L, last!!.unknown)
     }
 
     @Test fun newerProtocolVersionFailsAndClosesSession() = runBlocking {

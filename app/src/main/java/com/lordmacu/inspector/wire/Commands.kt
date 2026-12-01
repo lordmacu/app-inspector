@@ -24,8 +24,15 @@ object Commands {
         val p = ByteArrayOutputStream()
         p.write(le(4) { putInt(reqId) })
         p.strList(lines)
+        // El agente corta la conexión entera con un comando de más de 64 KiB (kMaxCommand de server.cpp).
+        require(1 + p.size() <= MAX_COMMAND_BYTES) {
+            "HOOKS_ADD de ${1 + p.size()} bytes: el agente acepta comandos de hasta $MAX_COMMAND_BYTES"
+        }
         return frame(0x85, p.toByteArray())
     }
+
+    /** Tope de `len` (tipo + payload) de un comando en el agente. */
+    const val MAX_COMMAND_BYTES = 64 * 1024
 
     private fun ByteArrayOutputStream.strList(list: List<String>) {
         write(le(2) { putShort(list.size.toShort()) })
