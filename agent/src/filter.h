@@ -11,6 +11,7 @@ class Filter {
   void set(std::vector<std::string> includeDotted, std::vector<std::string> excludeDotted);
   bool matches(std::string_view classSig) const;
   static Filter appPreset();
+  static std::vector<std::string> appExclude();  // misma lista que Presets.APP_EXCLUDE en Kotlin
  private:
   std::vector<std::string> include_, exclude_;  // ya en forma interna "com/foo/"
 };

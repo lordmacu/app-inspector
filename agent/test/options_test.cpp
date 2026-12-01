@@ -7,6 +7,11 @@ TEST_CASE("opciones completas") {
   CHECK(o.process == "com.x");
   CHECK(o.traceFromStart);
 }
+TEST_CASE("prefijos de include desde el launch") {
+  auto o = insp::parseOptions("uid=1;proc=a.b;trace=1;inc=com.a.,$Proxy,,x.y");
+  CHECK(o.include == std::vector<std::string>{"com.a.", "$Proxy", "x.y"});
+  CHECK(insp::parseOptions("uid=1;proc=a.b").include.empty());
+}
 TEST_CASE("falta uid") {
   auto o = insp::parseOptions("proc=com.x");
   CHECK(o.uid == -1);

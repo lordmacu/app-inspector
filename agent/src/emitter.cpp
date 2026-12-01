@@ -29,9 +29,15 @@ std::atomic<RingSlot*> gSlots[kMaxRings];
 std::atomic<int> gSlotCount{0};
 std::atomic<uint64_t> gNoRingDropped{0};
 
+thread_local bool tDead;  // trivial: sigue valido despues de los destructores del hilo
+
 struct ThreadRing {
   RingSlot* s = nullptr;
-  ~ThreadRing() { if (s) s->state.store(kRetiring, std::memory_order_release); }
+  ~ThreadRing() {
+    tDead = true;  // un callback posterior no puede volver a escribir en un ring ya devuelto (seria un 2do productor)
+    if (s) s->state.store(kRetiring, std::memory_order_release);
+    s = nullptr;
+  }
 };
 thread_local ThreadRing tRing;
 
@@ -99,7 +105,12 @@ bool sendAll(int fd, const std::vector<uint8_t>& b) {
 
 }  // namespace
 
+bool threadExiting() { return tDead; }
+
+void countDropped() { gNoRingDropped.fetch_add(1, std::memory_order_relaxed); }
+
 bool emit(const uint8_t* frame, size_t n) {
+  if (tDead) { countDropped(); return false; }
   RingSlot* s = tRing.s;
   if (!s) {
     s = claimRing();

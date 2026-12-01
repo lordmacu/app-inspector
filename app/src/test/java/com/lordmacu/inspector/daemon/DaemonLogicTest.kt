@@ -90,11 +90,38 @@ class DaemonLogicTest {
         val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s",
             writeFile = { _, t -> script = t })
         assertEquals("ok 77", d.handle("launch com.x 1", 10213))
-        assertTrue(sh.cmds.contains(listOf("cp", "/data/app/~~ab==/com.lordmacu.inspector-cd==/lib/x86_64/libinspector.so", "/s/libinspector.so.tmp")))
-        assertTrue(sh.cmds.contains(listOf("mv", "-f", "/s/libinspector.so.tmp", "/s/libinspector.so")))
+        val cp = sh.cmds.single { it[0] == "cp" }
+        assertEquals("/data/app/~~ab==/com.lordmacu.inspector-cd==/lib/x86_64/libinspector.so", cp[1])
+        assertTrue(cp[2], cp[2].startsWith("/s/libinspector.so.") && cp[2].endsWith(".tmp"))
+        assertTrue(sh.cmds.contains(listOf("mv", "-f", cp[2], "/s/libinspector.so")))
         assertTrue(script, script.contains("'-agentpath:/s/libinspector.so=uid=10213;proc=com.x;trace=1'"))
         val failing = FakeShell { if (it[0] == "cp") ShellResult(1, "no") else happy(it) }
         assertEquals("err no-agent-path", daemon(failing, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
+    @Test fun launchWithIncludeGoesToAgentOptions() {
+        val sh = FakeShell {
+            when (it[0]) {
+                "pidof" -> ShellResult(0, "77\n")
+                "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
+                else -> happy(it)
+            }
+        }
+        var script = ""
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, writeFile = { _, t -> script = t })
+        assertEquals("ok 77", d.handle("launch com.x 1 com.x. \$Proxy", 10213))
+        assertTrue(script, script.contains("=uid=10213;proc=com.x;trace=1;inc=com.x.,\$Proxy'"))
+    }
+
+    @Test fun badIncludeRejectedBeforeAnyShell() {
+        val sh = FakeShell(::happy)
+        val d = daemon(sh, registry(), setOf("com.x"))
+        assertEquals("err bad-include", d.handle("launch com.x 1 com.x';rm", 10213))
+        assertEquals("err bad-include", d.handle("launch com.x 1 a,b", 10213))
+        assertEquals("err bad-include", d.handle("launch com.x 1 " + (1..33).joinToString(" ") { "p$it." }, 10213))
+        assertTrue(sh.cmds.isEmpty())
+        assertEquals("uid=1;proc=a.b;trace=0", AgentOptions(1, "a.b", false).encode())
+        assertEquals("uid=1;proc=a.b;trace=1;inc=a.,b.", AgentOptions(1, "a.b", true, listOf("a.", "b.")).encode())
     }
 
     @Test fun cleanupStale() {

@@ -16,8 +16,8 @@ class DaemonClient {
     private fun parse(r: String): Result<String> =
         if (r.startsWith("ok")) Result.success(r.removePrefix("ok").trim()) else Result.failure(RuntimeException(r))
 
-    fun launch(pkg: String, traceFromStart: Boolean): Result<Int> =
-        runCatching { call("launch $pkg ${if (traceFromStart) 1 else 0}") }
+    fun launch(pkg: String, traceFromStart: Boolean, include: List<String> = emptyList()): Result<Int> =
+        runCatching { call((listOf("launch", pkg, if (traceFromStart) "1" else "0") + include).joinToString(" ")) }
             .fold({ parse(it).mapCatching { v -> v.toInt() } }, { Result.failure(it) })
 
     fun stop(pkg: String): Result<Unit> =

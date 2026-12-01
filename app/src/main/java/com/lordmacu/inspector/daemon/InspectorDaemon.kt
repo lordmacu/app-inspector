@@ -18,7 +18,8 @@ class InspectorDaemon(
         val a = line.trim().split(Regex("\\s+"))
         return try {
             when {
-                a[0] == "launch" && a.size == 3 && a[2] in listOf("0", "1") -> launch(a[1], a[2] == "1")
+                a[0] == "launch" && a.size >= 3 && a[2] in listOf("0", "1") ->
+                    if (AgentOptions.validInclude(a.drop(3))) launch(a[1], a[2] == "1", a.drop(3)) else "err bad-include"
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
                 a[0] == "status" && a.size == 1 -> "ok " + registry.all().sorted().joinToString(",")
                 else -> "err bad-command"
@@ -44,14 +45,14 @@ class InspectorDaemon(
         return "ok"
     }
 
-    private fun launch(pkg: String, trace: Boolean): String {
+    private fun launch(pkg: String, trace: Boolean, include: List<String>): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val script = "$scriptDir/wrap-$pkg.sh"
         try {
-            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace)))
+            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include)))
             shell.run("chmod", "755", script)
             registry.add(pkg)
             shell.run("setprop", "wrap.$pkg", script)
@@ -78,7 +79,7 @@ class InspectorDaemon(
     private fun stageAgent(): String? {
         val src = agentPath() ?: return null
         val dst = "$scriptDir/libinspector.so"
-        val tmp = "$dst.tmp"
+        val tmp = "$dst.${System.nanoTime()}.tmp"  // unico: dos launches a la vez no comparten temporal
         val ok = shell.run("cp", src, tmp).code == 0 && shell.run("chmod", "644", tmp).code == 0 &&
             shell.run("mv", "-f", tmp, dst).code == 0
         return if (ok) dst else null
@@ -150,7 +151,7 @@ class InspectorDaemon(
                     s.soTimeout = 5000
                     thread {
                         try {
-                            val line = readBoundedLine(s.inputStream) ?: return@thread
+                            val line = readBoundedLine(s.inputStream, 8192) ?: return@thread
                             val resp = d.handle(line, peer)
                             s.outputStream.write((resp + "\n").toByteArray()); s.outputStream.flush()
                         } catch (_: Throwable) {

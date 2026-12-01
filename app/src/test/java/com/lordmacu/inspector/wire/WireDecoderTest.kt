@@ -9,6 +9,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WireDecoderTest {
+    @Test fun appPresetExcludesFrameworkExtras() {  // misma lista que Filter::appExclude() en C++
+        for (p in listOf("org.apache.harmony.", "org.apache.http.", "org.xmlpull.", "org.xml.", "org.w3c.", "gov.nist.", "\$Proxy"))
+            assertTrue(p, p in Presets.APP_EXCLUDE)
+        assertEquals(20, Presets.APP_EXCLUDE.size)
+    }
+
     private fun hex(s: String) = s.replace(" ", "").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
     private class B {

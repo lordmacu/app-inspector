@@ -1,7 +1,6 @@
 // Agente JVMTI: se carga al arrancar la app via wrap.<pkg> + -agentpath (ver docs/notes/2026-11-30-sigsys-child.md).
 #include <android/log.h>
 #include <jni.h>
-#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -32,7 +31,7 @@ using namespace insp;
 
 constexpr uint32_t kDefaultMaxStr = 4096;
 constexpr uint32_t kMaxMaxStr = 64 * 1024;  // una trama tiene que caber en el ring de 512 KiB
-constexpr size_t kCacheBits = 18;
+constexpr size_t kCacheBits = 19;
 constexpr size_t kCacheSize = size_t{1} << kCacheBits;
 constexpr int kMaxProbe = 64;
 
@@ -46,6 +45,7 @@ std::atomic<uint32_t> gMaxStr{kDefaultMaxStr};
 std::atomic<uint32_t> gGen{1};  // generacion del filtro: invalida la cache de decisiones
 std::atomic<const Filter*> gFilter;
 std::mutex gCtlMu;
+std::atomic<bool> gCacheFullLogged{false};
 
 // Cache jmethodID -> decision del filtro (por generacion) + MethodInfo. Sin locks: open addressing con CAS.
 struct CacheEntry {
@@ -58,6 +58,7 @@ CacheEntry* gCache;
 thread_local bool tBusy;
 thread_local int tDepth;
 thread_local uint32_t tEpoch;
+thread_local uint32_t tTid;
 thread_local std::vector<uint8_t> tFrame;
 
 uint64_t nowNanos() {
@@ -66,7 +67,7 @@ uint64_t nowNanos() {
   return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
 }
 
-uint32_t tid() { return static_cast<uint32_t>(syscall(SYS_gettid)); }
+uint32_t tid() { return tTid ? tTid : (tTid = static_cast<uint32_t>(gettid())); }
 
 bool active() { return getpid() == gActivePid; }  // los hijos por fork heredan el agente: se ignoran
 
@@ -146,13 +147,19 @@ MethodInfo* lookup(JNIEnv* jni, jmethodID m) {
     e.state.store((g << 1) | (match ? 1u : 0u), std::memory_order_release);
     return match ? mi : nullptr;
   }
-  return nullptr;  // shortcut: zona de la tabla saturada -> el metodo no se traza; agrandar kCacheBits si pasa
+  // Zona de la tabla saturada: decidir sin cache; si el metodo pasaba el filtro, el evento se pierde y se cuenta.
+  std::string cls;
+  if (classSigOf(jni, m, cls) && gFilter.load(std::memory_order_acquire)->matches(cls)) {
+    countDropped();
+    if (!gCacheFullLogged.exchange(true)) LOGI("cache de metodos saturada: eventos descartados (ver DROPPED)");
+  }
+  return nullptr;
 }
 
 uint16_t depth16() { return static_cast<uint16_t>(std::min(tDepth, 0xFFFF)); }
 
 void JNICALL onMethodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
-  if (tBusy || !gCapture.load(std::memory_order_relaxed) || !active()) return;
+  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
   tBusy = true;
   if (MethodInfo* mi = lookup(jni, m)) {
     syncDepth();
@@ -179,7 +186,7 @@ void JNICALL onMethodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
 }
 
 void JNICALL onMethodExit(jvmtiEnv* ti, JNIEnv* jni, jthread, jmethodID m, jboolean threw, jvalue rv) {
-  if (tBusy || !gCapture.load(std::memory_order_relaxed) || !active()) return;
+  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
   tBusy = true;
   if (MethodInfo* mi = lookup(jni, m)) {
     syncDepth();
@@ -204,7 +211,7 @@ void JNICALL onMethodExit(jvmtiEnv* ti, JNIEnv* jni, jthread, jmethodID m, jbool
 }
 
 void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
-  if (tBusy || !gCapture.load(std::memory_order_relaxed) || !active()) return;
+  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
   tBusy = true;
   jvmtiThreadInfo info{};
   if (ti->GetThreadInfo(th, &info) == JVMTI_ERROR_NONE) {
@@ -245,12 +252,20 @@ void cmdFilters(std::vector<std::string> inc, std::vector<std::string> exc) {
   f.set(std::move(inc), std::move(exc));
   setFilter(std::move(f));
 }
+// Filtro del launch: include pedido (si hay) + exclusiones del preset "app".
+Filter launchFilter() {
+  if (gOpt.include.empty()) return Filter::appPreset();
+  Filter f;
+  f.set(gOpt.include, Filter::appExclude());
+  return f;
+}
+
 void cmdLimits(uint32_t n) { gMaxStr.store(std::min(n, kMaxMaxStr)); }
 // La configuracion es por conexion: al irse el cliente se apaga la captura y vuelven los valores por defecto.
 void cmdDisconnected() {
   setCapture(false);
   gMaxStr.store(kDefaultMaxStr);
-  setFilter(Filter::appPreset());
+  setFilter(launchFilter());
 }
 
 void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
@@ -309,7 +324,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   if (vm->GetEnv(reinterpret_cast<void**>(&gTi), JVMTI_VERSION_1_2) != JNI_OK || !gTi) { LOGI("sin JVMTI"); return JNI_OK; }
   gCache = static_cast<CacheEntry*>(calloc(kCacheSize, sizeof(CacheEntry)));
   if (!gCache) return JNI_OK;
-  gFilter.store(new Filter(Filter::appPreset()));
+  gFilter.store(new Filter(launchFilter()));
 
   jvmtiCapabilities pot{}, want{};
   gTi->GetPotentialCapabilities(&pot);
@@ -329,7 +344,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   gActivePid = getpid();
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_THREAD_START, nullptr);
-  LOGI("activo pid=%d proc=%s uid=%d trace=%d locals=%d", gActivePid, gOpt.process.c_str(), gOpt.uid,
-       gOpt.traceFromStart, gCanLocals);
+  LOGI("activo pid=%d proc=%s uid=%d trace=%d locals=%d include=%zu", gActivePid, gOpt.process.c_str(), gOpt.uid,
+       gOpt.traceFromStart, gCanLocals, gOpt.include.size());
   return JNI_OK;
 }

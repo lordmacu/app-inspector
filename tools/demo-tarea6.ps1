@@ -44,7 +44,9 @@ try {
 try {
     & $adb -s $Serial logcat -c | Out-Null
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $out = (& "$PSScriptRoot\ctl.ps1" launch $Pkg --trace) -join "`n"
+    $launchArgs = @('launch', $Pkg, '--trace')
+    if ($Include) { $launchArgs += @('--include', $Include) }  # filtra tambien el backlog de arranque
+    $out = (& "$PSScriptRoot\ctl.ps1" @launchArgs) -join "`n"
     Write-Host ("ctl launch -> {0}  ({1:N1} s hasta @inspector.<pid>)" -f $out, $sw.Elapsed.TotalSeconds)
     if ($out -match '^ok (\d+)') { $appPid = $Matches[1] }
     $res['launch --trace -> ok <pid>'] = ($appPid -ne '')

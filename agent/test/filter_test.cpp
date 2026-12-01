@@ -6,6 +6,14 @@ TEST_CASE("filter preset") {
   CHECK(f.matches("Lcom/arkiv/X;"));
   CHECK_FALSE(f.matches("Landroidx/compose/A;"));
   CHECK_FALSE(f.matches("Ljava/lang/String;"));
+  CHECK_FALSE(f.matches("Lorg/apache/harmony/dalvik/ddmc/DdmServer;"));
+  CHECK_FALSE(f.matches("Lorg/apache/http/A;"));
+  CHECK_FALSE(f.matches("Lorg/xmlpull/v1/XmlPullParserFactory;"));
+  CHECK_FALSE(f.matches("Lorg/xml/sax/A;"));
+  CHECK_FALSE(f.matches("Lorg/w3c/dom/A;"));
+  CHECK_FALSE(f.matches("Lgov/nist/javax/sip/A;"));
+  CHECK_FALSE(f.matches("L$Proxy0;"));
+  CHECK(f.matches("Lorg/apache/commons/A;"));
 }
 TEST_CASE("filter include/exclude") {
   insp::Filter f; f.set({"com.a."}, {"com.a.b."});

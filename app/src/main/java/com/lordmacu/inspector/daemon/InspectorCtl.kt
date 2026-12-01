@@ -10,12 +10,12 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>]"
+        "uso: launch <pkg> [--trace] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>]"
 
     @JvmStatic
     fun main(args: Array<String>) {
         when (args.firstOrNull()) {
-            "launch" -> if (args.size >= 2) launch(args[1], "--trace" in args) else usage()
+            "launch" -> if (args.size >= 2) launch(args) else usage()
             "dump" -> if (args.size >= 3) dump(args) else usage()
             else -> usage()
         }
@@ -23,8 +23,19 @@ object InspectorCtl {
 
     private fun usage(): Nothing { System.err.println(USAGE); exitProcess(2) }
 
-    private fun launch(pkg: String, trace: Boolean) {
-        DaemonClient().launch(pkg, trace)
+    private fun launch(args: Array<String>) {
+        var trace = false
+        val include = mutableListOf<String>()
+        var i = 2
+        while (i < args.size) {
+            when (args[i]) {
+                "--trace" -> trace = true
+                "--include" -> include += args.getOrNull(++i) ?: usage()
+                else -> usage()
+            }
+            i++
+        }
+        DaemonClient().launch(args[1], trace, include)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
     }

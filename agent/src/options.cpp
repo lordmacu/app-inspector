@@ -21,6 +21,14 @@ Options parseOptions(std::string_view s) {
     if (k == "uid") o.uid = parseUid(v);
     else if (k == "proc") o.process = std::string(v);
     else if (k == "trace") o.traceFromStart = v == "1";
+    else if (k == "inc") {
+      o.include.clear();
+      while (!v.empty()) {
+        size_t c = v.find(',');
+        if (c != 0) o.include.emplace_back(v.substr(0, c));
+        v = c == std::string_view::npos ? std::string_view() : v.substr(c + 1);
+      }
+    }
   }
   return o;
 }
