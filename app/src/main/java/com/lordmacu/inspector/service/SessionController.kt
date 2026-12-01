@@ -64,6 +64,18 @@ class SessionController(
     fun launch(pkg: String, traceFromStart: Boolean) = start(pkg, traceFromStart, reconnectPid = null)
 
     /**
+     * Tras reiniciarse el Inspector (su proceso murió con apps grabando): si [pkg] no tiene sesión en este
+     * controlador y su agente sigue vivo en [pid], queda DISCONNECTED para ofrecer "Reconectar".
+     */
+    fun adoptOrphan(pkg: String, pid: Int, msg: String) = synchronized(lock) {
+        if (pkg in jobs || _live.value[pkg] != null) return@synchronized
+        val gen = (gens[pkg] ?: 0) + 1
+        gens[pkg] = gen
+        pids[pkg] = pid
+        _live.update { it + (pkg to LiveSession(pkg, 0, 0, 0, false, SessionState.DISCONNECTED, error = msg, pid = pid)) }
+    }
+
+    /**
      * Vuelve a conectar con el agente de una app que sigue viva (sin relanzarla): nueva sesión, captura apagada
      * (el agente la apaga al perder al cliente). [pid] null = el último conocido para [pkg].
      */

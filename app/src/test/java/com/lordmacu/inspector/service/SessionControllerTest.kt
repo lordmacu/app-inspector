@@ -159,4 +159,24 @@ class SessionControllerTest {
         c.launch("com.n", false)
         assertEquals("protocolo v9 no soportado", awaitState(c, "com.n", SessionState.FAILED).error)
     }
+
+    @Test fun orphanAdoptedAfterInspectorRestartCanReconnect() = runBlocking {
+        val connects = Collections.synchronizedList(ArrayList<Int>())
+        val launches = AtomicLong(0)
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
+            { _, _, _ -> launches.incrementAndGet(); Result.success(1) },
+            { pid -> connects.add(pid); FakeLink(listOf(AgentMessage.Enter(1, 1, 0, 1, emptyList()))) },
+        )
+        c.adoptOrphan("com.o", 4242, "el Inspector se reinició; la app sigue viva")
+        val d = c.live.value["com.o"]!!
+        assertEquals(SessionState.DISCONNECTED, d.state)
+        assertEquals(4242, d.pid)
+        c.adoptOrphan("com.o", 9, "x")  // ya conocida: no se pisa
+        assertEquals(4242, c.live.value["com.o"]!!.pid)
+        c.reconnect("com.o")
+        assertEquals(1L, awaitState(c, "com.o", SessionState.ENDED).eventCount)
+        assertEquals(listOf(4242), connects)
+        assertEquals(0L, launches.get())
+    }
 }

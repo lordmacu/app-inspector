@@ -43,7 +43,15 @@ class InspectorService : Service() {
                 .onFailure { Log.e("Inspector", "sync enabled-apps", it) }
             val now = System.currentTimeMillis()
             for (pkg in SessionStores.knownPackages(applicationContext)) {
-                runCatching { storeFor(pkg).closeOrphans(now) }.onFailure { Log.e("Inspector", "huérfanas $pkg", it) }
+                runCatching {
+                    val store = storeFor(pkg)
+                    val orphan = store.sessions().firstOrNull { it.endedAt == null }  // la más reciente abierta
+                    store.closeOrphans(now)
+                    // Si la app de esa sesión sigue viva con su agente, se ofrece reconectar sin relanzarla.
+                    if (orphan != null && orphan.pid > 0 && probe(orphan.pid)) {
+                        controller.adoptOrphan(pkg, orphan.pid, "el Inspector se reinició; la app sigue viva")
+                    }
+                }.onFailure { Log.e("Inspector", "huérfanas $pkg", it) }
             }
         }
     }
@@ -59,13 +67,15 @@ class InspectorService : Service() {
             },
             daemonLaunch = { pkg, trace, include -> daemon.launch(pkg, trace, include) },
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
-            // Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir).
-            probe = { pid -> runCatching { AgentClient(pid).also { it.connect(timeoutMs = 0) }.close() }.isSuccess },
+            probe = ::probe,
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
 
     private fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
+
+    /** Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir). */
+    private fun probe(pid: Int): Boolean = runCatching { AgentClient(pid).also { it.connect(timeoutMs = 0) }.close() }.isSuccess
 
     override fun onCreate() {
         super.onCreate()
