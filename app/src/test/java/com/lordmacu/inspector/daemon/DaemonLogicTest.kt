@@ -89,4 +89,30 @@ class DaemonLogicTest {
     @Test fun deniedPeer() {
         assertEquals("err denied", daemon(FakeShell(), registry(), emptySet()).handle("status", 10999))
     }
+
+    @Test fun boundedLine() {
+        fun rd(t: String, max: Int = 8) = InspectorDaemon.readBoundedLine(t.toByteArray().inputStream(), max)
+        assertEquals("status", rd("status\nmas"))
+        assertEquals(null, rd("a".repeat(100)))
+        assertEquals(null, rd(""))
+    }
+
+    @Test fun registryIgnoresInvalidEntries() {
+        val f = File.createTempFile("wraps", ".txt")
+        f.writeText("com.a\n../evil\n; rm -rf /\n")
+        assertEquals(setOf("com.a"), WrapRegistry(f).all())
+        val sh = FakeShell()
+        daemon(sh, WrapRegistry(f), emptySet()).cleanupStale()
+        assertEquals(1, sh.setprops().size)
+    }
+
+    @Test fun writeNewReplacesSymlinkWithoutFollowing() {
+        val dir = java.nio.file.Files.createTempDirectory("wn").toFile()
+        val target = File(dir, "target").also { it.writeText("keep") }
+        val link = File(dir, "wrap.sh")
+        try { java.nio.file.Files.createSymbolicLink(link.toPath(), target.toPath()) } catch (e: Exception) { return }
+        InspectorDaemon.writeNew(link.path, "new")
+        assertEquals("keep", target.readText())
+        assertEquals("new", link.readText())
+    }
 }

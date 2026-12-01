@@ -11,9 +11,7 @@ class InspectorDaemon(
     private val inspectorUid: Int,
     private val agentWaitMs: Long = 90_000,
     private val scriptDir: String = SCRIPT_DIR,
-    private val writeFile: (path: String, text: String) -> Unit = { p, t ->
-        File(p).apply { absoluteFile.parentFile?.mkdirs(); writeText(t) }
-    },
+    private val writeFile: (path: String, text: String) -> Unit = ::writeNew,
 ) {
     fun handle(line: String, peerUid: Int): String {
         if (peerUid != inspectorUid && peerUid != 0) return "err denied"
@@ -31,7 +29,7 @@ class InspectorDaemon(
     }
 
     fun cleanupStale() {
-        for (pkg in registry.all()) clearWrap(pkg)
+        for (pkg in registry.all()) if (PackageGuard.isValidName(pkg)) clearWrap(pkg)
     }
 
     private fun clearWrap(pkg: String) {
@@ -90,8 +88,39 @@ class InspectorDaemon(
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
 
+        /** Borra y crea con CREATE_NEW: no sigue symlinks plantados. */
+        fun writeNew(path: String, text: String) {
+            val p = java.nio.file.Paths.get(path)
+            java.nio.file.Files.deleteIfExists(p)
+            java.nio.file.Files.newOutputStream(p, java.nio.file.StandardOpenOption.CREATE_NEW).use { it.write(text.toByteArray()) }
+        }
+
+        /** Una línea de a lo sumo max bytes; null si se excede o hay EOF sin datos. */
+        fun readBoundedLine(input: java.io.InputStream, max: Int = 256): String? {
+            val buf = java.io.ByteArrayOutputStream()
+            while (true) {
+                val b = input.read()
+                if (b == '\n'.code) return buf.toString("UTF-8")
+                if (b < 0) return if (buf.size() == 0) null else buf.toString("UTF-8")
+                if (buf.size() >= max) return null
+                buf.write(b)
+            }
+        }
+
+        /** El estado root no puede vivir en un directorio controlado por shell: symlink fuera, dueño root, 0755. */
+        private fun secureDir() {
+            val d = File(SCRIPT_DIR)
+            if (java.nio.file.Files.isSymbolicLink(d.toPath())) d.delete()
+            d.mkdirs()
+            RealShell.run("chown", "0:0", SCRIPT_DIR)
+            RealShell.run("chmod", "755", SCRIPT_DIR)
+            val owner = RealShell.run("stat", "-c", "%u %a", SCRIPT_DIR).out.trim()
+            check(owner == "0 755") { "directorio inseguro: $owner" }
+        }
+
         @JvmStatic
         fun main(args: Array<String>) {
+            secureDir()
             val uid = RealShell.run("stat", "-c", "%u", DATA_DIR).out.trim().toInt()
             val allow = {
                 File("$DATA_DIR/files/enabled-apps.txt").takeIf { it.exists() }
@@ -102,14 +131,19 @@ class InspectorDaemon(
             val server = LocalServerSocket("inspectord")
             while (true) {
                 val s = server.accept()
-                thread {
-                    try {
-                        val line = s.inputStream.bufferedReader().readLine() ?: return@thread
-                        val resp = d.handle(line, s.peerCredentials.uid)
-                        s.outputStream.write((resp + "\n").toByteArray()); s.outputStream.flush()
-                    } catch (_: Exception) {
-                    } finally { s.close() }
-                }
+                try {
+                    val peer = s.peerCredentials.uid
+                    if (peer != uid && peer != 0) { s.close(); continue }
+                    s.soTimeout = 5000
+                    thread {
+                        try {
+                            val line = readBoundedLine(s.inputStream) ?: return@thread
+                            val resp = d.handle(line, peer)
+                            s.outputStream.write((resp + "\n").toByteArray()); s.outputStream.flush()
+                        } catch (_: Throwable) {
+                        } finally { runCatching { s.close() } }
+                    }
+                } catch (_: Throwable) { runCatching { s.close() } }
             }
         }
     }
