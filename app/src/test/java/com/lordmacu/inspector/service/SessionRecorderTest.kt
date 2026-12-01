@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.HookAddResult
 import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -44,6 +45,18 @@ class SessionRecorderTest {
         assertEquals(7L, s.dropped)
         assertEquals(2000, storeFor("com.x").events(s.id, 0, 5000).size)
         assertEquals(2000, last!!.eventCount)
+    }
+
+    @Test fun controlMessagesReachCallbackAndAreNotStored() = runBlocking {
+        val got = java.util.Collections.synchronizedList(ArrayList<AgentMessage>())
+        val msgs = listOf(
+            AgentMessage.Hello(3, 5, "com.ctl", true), AgentMessage.HooksResult(1, 0, listOf(HookAddResult(0x4000, 0))),
+        ) + events(2)
+        rec.record("com.ctl", "1.0", 5, flow { msgs.forEach { emit(it) } }, { got.add(it) }) {}
+        assertEquals(msgs.take(2), got.toList())
+        val s = storeFor("com.ctl").sessions().single()
+        assertEquals(4, storeFor("com.ctl").events(s.id, 0, 10).size)
+        assertEquals(0L, s.hookCount)
     }
 
     @Test fun closesSessionOnException() = runBlocking {

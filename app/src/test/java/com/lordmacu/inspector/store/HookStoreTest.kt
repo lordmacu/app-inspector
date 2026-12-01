@@ -65,7 +65,7 @@ class HookStoreTest {
         assertEquals(listOf(1L, 2L, 3L), s.events(1, 0, 10).map { it.seq })
         assertEquals("m", s.methods(1).getValue(4).name)
         assertEquals("main", s.threads(1).getValue(1))
-        assertEquals(3, s.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
         // Las tablas nuevas funcionan sobre la sesión migrada.
         s.appendBatch(
             1,
@@ -226,12 +226,12 @@ class HookStoreTest {
         val again = SessionStore(ctx, pkg)
         assertEquals(1L, again.sessions().single().hookCount)
         assertEquals(listOf(WireValue.IntV(4)), again.hooks(id, 0, 10, "net").single().hook.values)
-        assertEquals(3, again.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, again.readableDatabase.version)
     }
 
     @Test fun newerDatabaseIsRejectedWithReadableError() {
         val pkg = "com.h.newer"
-        SessionStore(ctx, pkg).also { it.openSession("1", 1, 1); it.writableDatabase.version = 4; it.close() }
+        SessionStore(ctx, pkg).also { it.openSession("1", 1, 1); it.writableDatabase.version = SessionStore.SCHEMA_VERSION + 1; it.close() }
         val e = try { SessionStore(ctx, pkg).writableDatabase; null } catch (e: SessionStoreTooNewException) { e }
         assertTrue(e != null)
         assertTrue(e!!.message!!.contains("esta base la creó una versión más nueva del Inspector"))
@@ -239,7 +239,7 @@ class HookStoreTest {
         assertTrue(r.exceptionOrNull() is SessionStoreTooNewException)
         // La base no se tocó.
         SQLiteDatabase.openDatabase(ctx.getDatabasePath("$pkg.db").path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            assertEquals(4, db.version)
+            assertEquals(SessionStore.SCHEMA_VERSION + 1, db.version)
             assertEquals(1L, db.rawQuery("SELECT COUNT(*) FROM sessions", null).use { it.moveToFirst(); it.getLong(0) })
         }
     }
@@ -276,7 +276,7 @@ class HookStoreTest {
     @Test fun upgradeFromV2WithPreexistingHooksTable() {
         buildOldV3("com.h.pre", 2)
         val s = SessionStore(ctx, "com.h.pre")
-        assertEquals(3, s.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
         assertEquals(listOf(1L), s.hooks(1, 0, 10, "net").map { it.seq })
         assertEquals(3L, s.events(1, 0, 10).size.toLong())
     }

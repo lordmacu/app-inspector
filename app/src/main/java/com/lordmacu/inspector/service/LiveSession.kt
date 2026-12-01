@@ -21,4 +21,6 @@ data class LiveSession(
     val hooks: Long = 0,
     /** Descartes de ganchos (parte `hooks` de DROPPED; el resto es traza). */
     val hookDropped: Long = 0,
+    /** Resumen de los ganchos de pantalla pedidos al conectar ("Pantallas: 4 instalados, 2 pendientes…"); null si no hubo. */
+    val screenHooks: String? = null,
 )

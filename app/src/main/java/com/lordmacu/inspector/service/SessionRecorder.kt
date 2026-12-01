@@ -37,7 +37,10 @@ class SessionRecorder(
 ) {
     suspend fun record(
         pkg: String, version: String, pid: Int,
-        messages: Flow<AgentMessage>, onState: (LiveSession) -> Unit,
+        messages: Flow<AgentMessage>,
+        /** Recibe Hello y Reply (no se guardan). No debe bloquear al grabador: quien manda comandos usa su propio scope. */
+        onControl: (AgentMessage) -> Unit = {},
+        onState: (LiveSession) -> Unit,
     ) {
         val store = storeFor(pkg)
         val sessionId = store.openSession(version, pid, now())
@@ -104,8 +107,10 @@ class SessionRecorder(
                             is AgentMessage.Hello -> {
                                 release(u)
                                 if (m.version > AgentMessage.PROTOCOL_VERSION) throw UnsupportedProtocolException(m.version)
+                                runCatching { onControl(m) }
                                 publish()
                             }
+                            is AgentMessage.Reply -> { release(u); runCatching { onControl(m) } }
                             is AgentMessage.Dropped -> { release(u); dropped = m.total; hookDropped = m.hooks; publish() }
                             is AgentMessage.Unknown -> { release(u); unknown++ }  // mensaje de un agente más nuevo
                             is AgentMessage.Reply -> release(u)  // respuesta a un comando: no se graba (la atiende quien la pidió)
