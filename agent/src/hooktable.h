@@ -43,7 +43,9 @@ enum class StepOp : uint8_t {
   ElapsedUs,          // ELAPSED_US(): tiempo entrada -> retorno, emitido como DOUBLE en milisegundos (con decimales)
   IntentExtras,       // INTENT_EXTRAS(i): extras del Intent i como texto "k=v, k=v" (mExtras.mMap.mArray, solo campos)
   BufferBytes,        // BUFFER_BYTES(i): bytes restantes (limit - position) de un ByteBuffer o de un ByteBuffer[] (LONG)
-  Outcome,            // OUTCOME(): "ok" al retornar; "threw" si el frame salio por excepcion (se emite al descubrirlo)
+  Outcome,            // OUTCOME(): "ok" al retornar; "threw" si el frame salio por excepcion (se emite al descubrirlo, con
+                      // ELAPSED_US ilegible: la duracion real se ignora). OUTCOME_THREW_ONLY(): solo emite si salio por excepcion
+  ConstNull,          // CONST_NULL(): valor null fijo (mantiene la forma de los valores entre ganchos hermanos)
 };
 
 struct Step {
@@ -72,6 +74,8 @@ constexpr Step ENTRY_ARG_TEXT(int i) { return Step{StepOp::EntryArgText, static_
 constexpr Step ELAPSED_US() { return Step{StepOp::ElapsedUs, 0, 0, 0, nullptr, nullptr}; }
 constexpr Step BUFFER_BYTES(int i) { return Step{StepOp::BufferBytes, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 constexpr Step OUTCOME() { return Step{StepOp::Outcome, 0, 0, 0, nullptr, nullptr}; }
+constexpr Step OUTCOME_THREW_ONLY() { return Step{StepOp::Outcome, 1, 0, 0, nullptr, nullptr}; }
+constexpr Step CONST_NULL() { return Step{StepOp::ConstNull, 0, 0, 0, nullptr, nullptr}; }
 constexpr Step INTENT_EXTRAS(int i) { return Step{StepOp::IntentExtras, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
 
 constexpr int kMaxSteps = 8;

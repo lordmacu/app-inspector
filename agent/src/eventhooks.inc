@@ -56,6 +56,8 @@ const HookSpec kEventHooks[] = {
     SQLH("executeForLastInsertedRowId", "J"),
     {SQLCLS, "executeForCursorWindow", "(" STR "[Ljava/lang/Object;Landroid/database/CursorWindow;IIZLandroid/os/CancellationSignal;)I",
      "sql", "sql.exec", {}, {ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_US(), OUTCOME()}},
+    {SQLCLS, "prepare", "(" STR "Landroid/database/sqlite/SQLiteStatementInfo;)V", "sql", "sql.exec", {},
+     {ARG(0), CONST_NULL(), ELAPSED_US(), OUTCOME_THREW_ONLY()}},  // errores de compilacion (no such table, sintaxis)
     // --- intents: actividades (Instrumentation), broadcasts (toda variante termina en el proxy de IActivityManager)
     // y servicios (ContextImpl) ---
     EXECSTART("Landroid/app/Activity;"), EXECSTART(STR),

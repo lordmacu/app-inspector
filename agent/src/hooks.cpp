@@ -695,6 +695,7 @@ void writeEntryStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, con
       return;
     }
     case StepOp::ConstInt: w.valueInt(s.n); return;
+    case StepOp::ConstNull: w.valueNull(); return;
     case StepOp::IntentExtras: writeIntentExtras(c, w, s.a); return;
     case StepOp::BufferBytes: writeBufferBytes(c, w, s.a); return;
     default: w.valueUnreadable(); return;  // RET* no van en la entrada (validateHook)
@@ -729,8 +730,9 @@ void writeReturnStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, co
       writeDottedField(c, w, f, st->ref, s.field);
       return;
     case StepOp::ConstInt: w.valueInt(s.n); return;
+    case StepOp::ConstNull: w.valueNull(); return;
     case StepOp::ElapsedUs:  // microsegundos medidos, emitidos como ms con decimales
-      if (!saved || !saved->t0) { w.valueUnreadable(); return; }
+      if (c.unwound || !saved || !saved->t0) { w.valueUnreadable(); return; }  // unwound: se descubrio despues, sin duracion
       w.valueDouble(static_cast<double>((nowNanos() - saved->t0) / 1000ull) / 1000.0);
       return;
     case StepOp::Outcome: w.valueString(c.unwound ? "threw" : "ok", 16); return;
@@ -862,6 +864,8 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   SavedGuard guard{c.jni, have ? &saved : nullptr};  // se suelta aunque emitHook lance
   if (!have && c.a->cap && c.a->saveEntry) return;  // su entrada se descarto por el tope (ya contado)
   bool usable = have && !saved.ambiguous;
+  for (uint8_t i = 0; i < h.onReturn.n; i++)
+    if (h.onReturn.steps[i].op == StepOp::Outcome && h.onReturn.steps[i].a == 1) return;  // OUTCOME_THREW_ONLY: retorno normal, nada
   if (h.onReturn.n > 0) emitHook(c, 1, h.onReturn, usable ? saved.objId : 0, &site, usable ? &saved : nullptr);
 }
 

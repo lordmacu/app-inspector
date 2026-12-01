@@ -84,7 +84,7 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
       case StepOp::ThisId:
         if (++thisIds > 1) { why = "THIS_ID repetido"; return false; }
         break;
-      case StepOp::ConstInt: break;
+      case StepOp::ConstInt: case StepOp::ConstNull: break;
       case StepOp::EntryArgText: {
         if (!isReturn) { why = "ENTRY_ARG_TEXT en onEntry"; return false; }
         const std::string* p = param(s.a);
