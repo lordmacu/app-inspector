@@ -16,6 +16,7 @@ void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode);
 void eventsOnException(jvmtiEnv* ti, JNIEnv* jni, jmethodID method, jlocation location, jobject exception);
 void eventsOnExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jmethodID method, jlocation location, jobject exception);
 
+// Con exc=2 el exception.catch PUEDE FALTAR cuando ART no puede deoptimizar el frame (ver docs/notes/2026-12-01-eventos-excepciones.md).
 // Tope total (throw + catch) de eventos de excepcion por segundo; lo cobran los callbacks de agent.cpp, una vez por evento
 // (RateWindow, budget.h). Lo que excede se cuenta como descarte del canal de ganchos.
 constexpr int kExceptionsPerSecond = 100;

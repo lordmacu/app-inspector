@@ -151,3 +151,17 @@ TEST_CASE("FrameStack: fin del hilo suelta todo") {
   CHECK(rel.ids == std::vector<int>{2, 1});
   CHECK(s.n == 0);
 }
+
+TEST_CASE("entrada descartada por el tope: popFrom(depth) saca el frame viejo y el retorno no empareja con el") {
+  FrameStack<E, 4> st{};
+  Released rel;
+  st.push(E{5, ka, false, 1}, rel);  // llamada que lanzo: su estado queda a profundidad 5
+  // La siguiente llamada (misma profundidad) cae en el tope: no apila, pero libera lo de frames que ya no existen.
+  Released dropped;
+  st.popFrom(5, dropped);
+  CHECK(dropped.ids == std::vector<int>{1});  // aqui se emite su "threw"
+  E out{};
+  Released none;
+  CHECK_FALSE(st.popMatch(5, ka, out, none));  // su retorno no encuentra el frame viejo: no sale "ok" con datos ajenos
+  CHECK(st.n == 0);
+}

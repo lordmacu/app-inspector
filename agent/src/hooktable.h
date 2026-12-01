@@ -19,6 +19,9 @@ namespace insp {
 //   pasos pone breakpoint de entrada aunque onEntry este vacio.
 // - Un StepOp NUEVO que se pueda usar en el retorno tiene que agregarse en hooks.cpp al calculo de saveEntry (arm), a
 //   saveStep (captura en la entrada) y a writeReturnStep (escritura en el retorno); y a validateHook.
+// - exc= (events.cpp): con exc=2 el evento ExceptionCatch fuerza a ART a entregar las excepciones por el camino lento;
+//   cuando un frame no se puede deoptimizar (metodo nativo) el exception.catch correspondiente PUEDE FALTAR. Por defecto
+//   exc=1 (solo throw): ver docs/notes/2026-12-01-eventos-excepciones.md.
 // - Estado por hilo: a lo sumo 16 llamadas enganchadas anidadas con estado guardado (kMaxSaved en hooks.cpp); la mas
 //   vieja se desaloja (descarte contado) y su retorno sale sin lo capturado (UNREADABLE).
 // - Frame ambiguo (location 0 cabeza de un bucle con una entrada previa a la misma profundidad): no se emite esa
@@ -41,8 +44,8 @@ enum class StepOp : uint8_t {
   ConstInt,           // CONST_INT(n): valor int constante (p. ej. la prioridad de Log.i)
   EntryArgText,       // ENTRY_ARG_TEXT(i): solo onReturn, capturado en la entrada: un Object[] como texto "[a, b]" (String/boxed/clase)
   ElapsedUs,          // ELAPSED_US(): tiempo entrada -> retorno, emitido como DOUBLE en milisegundos (con decimales)
-  IntentExtras,       // INTENT_EXTRAS(i): extras del Intent i como texto "k=v, k=v" (mExtras.mMap.mArray, solo campos)
-  BufferBytes,        // BUFFER_BYTES(i): bytes restantes (limit - position) de un ByteBuffer o de un ByteBuffer[] (LONG)
+  IntentExtras,       // INTENT_EXTRAS(i): SOLO onEntry. Extras del Intent i como texto "k=v, k=v" (mExtras.mMap.mArray, solo campos)
+  BufferBytes,        // BUFFER_BYTES(i): SOLO onEntry. Bytes restantes (limit - position) de un ByteBuffer o de un ByteBuffer[] (LONG)
   Outcome,            // OUTCOME(): "ok" al retornar; "threw" si el frame salio por excepcion (se emite al descubrirlo, con
                       // ELAPSED_US ilegible: la duracion real se ignora). OUTCOME_THREW_ONLY(): solo emite si salio por excepcion
   ConstNull,          // CONST_NULL(): valor null fijo (mantiene la forma de los valores entre ganchos hermanos)

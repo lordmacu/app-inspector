@@ -126,9 +126,20 @@ void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode) {
     gThrowId = gCatchId = -1;
     return;
   }
-  ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION, nullptr);
-  if (mode >= 2) ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION_CATCH, nullptr);
-  else { hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "desactivado (exc=1)"); gCatchId = -1; }
+  if (ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION, nullptr) != JVMTI_ERROR_NONE) {
+    hooksMarkUnavailable(static_cast<uint16_t>(gThrowId), "no se pudo habilitar el evento Exception");
+    hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "no se pudo habilitar el evento Exception");
+    __android_log_print(ANDROID_LOG_INFO, "inspector", "eventos de excepciones: no se pudo habilitar Exception");
+    gThrowId = gCatchId = -1;
+    return;
+  }
+  if (mode >= 2 && ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION_CATCH, nullptr) != JVMTI_ERROR_NONE) {
+    hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "no se pudo habilitar el evento ExceptionCatch");
+    gCatchId = -1;
+  } else if (mode < 2) {
+    hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "desactivado (exc=1)");
+    gCatchId = -1;
+  }
   __android_log_print(ANDROID_LOG_INFO, "inspector", "eventos de excepciones: activos exc=%d (throw=%d catch=%d)", mode, gThrowId, gCatchId);
 }
 

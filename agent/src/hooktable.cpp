@@ -99,11 +99,13 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
         break;
       case StepOp::BufferBytes: {
         const std::string* p = param(s.a);
+        if (isReturn) { why = "BUFFER_BYTES solo en onEntry"; return false; }
         if (!p || !isObjectDesc(*p)) { why = "BUFFER_BYTES: el argumento no es un objeto"; return false; }
         break;
       }
       case StepOp::IntentExtras: {
         const std::string* p = param(s.a);
+        if (isReturn) { why = "INTENT_EXTRAS solo en onEntry"; return false; }
         if (!p || !isObjectDesc(*p)) { why = "INTENT_EXTRAS: el argumento no es un objeto"; return false; }
         break;
       }

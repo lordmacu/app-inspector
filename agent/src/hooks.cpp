@@ -17,6 +17,7 @@
 
 #include "budget.h"
 #include "dexscan.h"
+#include "fieldcache.h"
 #include "emitter.h"
 #include "hookstate.h"
 #include "hooktable.h"
@@ -473,7 +474,9 @@ struct FieldInfo {
   std::string sig;
 };
 std::mutex gFieldMu;
-std::unordered_map<std::string, FieldInfo>* gFieldCache;  // "Lcls; nombre" -> campo (tambien negativos); acotado
+// (clase EXACTA, nombre) -> campo, tambien negativos; la clase es una weak global ref validada con IsSameObject: dos clases
+// homonimas de class loaders distintos no comparten jfieldID y una clase descargada deja de acertar (sin fijarla).
+FieldCache<jweak, FieldInfo>* gFieldCache;
 constexpr size_t kFieldCacheMax = 512;
 
 bool scanField(Ctx& c, jclass k, const char* name, FieldInfo& out) {
@@ -515,30 +518,28 @@ bool scanField(Ctx& c, jclass k, const char* name, FieldInfo& out) {
 bool findField(Ctx& c, jobject o, const char* name, jfieldID& fid, std::string& sig) {
   jclass k = c.jni->GetObjectClass(o);
   if (!k) return false;
-  char* csig = nullptr;
-  std::string key;
-  if (c.ti->GetClassSignature(k, &csig, nullptr) == JVMTI_ERROR_NONE && csig) key = std::string(csig) + " " + name;
-  dealloc(c.ti, csig);
-  if (!key.empty()) {
+  {
     std::lock_guard<std::mutex> g(gFieldMu);
     if (gFieldCache) {
-      auto it = gFieldCache->find(key);
-      if (it != gFieldCache->end()) {
+      const FieldInfo* hit =
+          gFieldCache->find(name, [&](jweak w) { return c.jni->IsSameObject(w, k) == JNI_TRUE; });
+      if (hit) {
         c.jni->DeleteLocalRef(k);
-        if (!it->second.found) return false;
-        fid = it->second.fid;
-        sig = it->second.sig;
+        if (!hit->found) return false;
+        fid = hit->fid;
+        sig = hit->sig;
         return true;
       }
     }
   }
   FieldInfo info;
   scanField(c, k, name, info);
+  jweak weak = c.jni->NewWeakGlobalRef(k);
   c.jni->DeleteLocalRef(k);
-  if (!key.empty()) {
+  if (weak) {
     std::lock_guard<std::mutex> g(gFieldMu);
-    if (!gFieldCache) gFieldCache = new std::unordered_map<std::string, FieldInfo>;
-    if (gFieldCache->size() < kFieldCacheMax) (*gFieldCache)[key] = info;
+    if (!gFieldCache) gFieldCache = new FieldCache<jweak, FieldInfo>(kFieldCacheMax);
+    if (!gFieldCache->insert(name, weak, info)) c.jni->DeleteWeakGlobalRef(weak);
   }
   if (!info.found) return false;
   fid = info.fid;
@@ -808,6 +809,7 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
 // Libera un estado descartado. Si es de un frame que salio por excepcion (e.depth >= liveFrom) y su gancho tiene OUTCOME
 // (sql.exec), emite su HOOK de retorno con "threw": se descubre en el siguiente disparo del hilo.
 void releaseDropped(Ctx& c, Saved& e, jint liveFrom) {
+  SavedGuard guard{c.jni, &e};  // suelta las refs aunque emitHook lance
   if (e.depth >= liveFrom && !e.ambiguous && e.key) {
     const Armed* a = static_cast<const Armed*>(e.key);
     const HookSpec& hs = gTable[a->hook];
@@ -819,12 +821,12 @@ void releaseDropped(Ctx& c, Saved& e, jint liveFrom) {
       emitHook(u, 1, hs.onReturn, e.objId, &rs, &e);
     }
   }
-  releaseSaved(c.jni, e);
 }
 
 void onEntry(Ctx& c, const HookSpec& h) {
   jint depth = 0;
   bool tracked = c.a->track && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE;
+  if (c.a->track && !tracked && c.a->cap) countDropped(Channel::Hooks);  // sin profundidad no se apila: su retorno no saldra
   // Location 0 como cabeza de un bucle y ya hay una entrada de este metodo a esta profundidad: puede ser otra vuelta
   // del mismo frame o una llamada NUEVA tras otra que salio por excepcion; no se distingue. No se emite la entrada
   // (descarte contado) y el frame queda ambiguo: su retorno sale con UNREADABLE en lo capturado, nunca con datos de
@@ -850,7 +852,9 @@ void onEntry(Ctx& c, const HookSpec& h) {
       LocalFrame lf(c.jni);
       for (uint8_t i = 0; i < h.onReturn.n && lf.ok; i++) saveStep(c, h.onReturn.steps[i], s.st[i]);
     }
+    SavedGuard own{c.jni, &s};  // las refs del Saved nuevo se sueltan si push lanza antes de apilarlo
     if (tSaved.push(s, [&](Saved& e) { releaseDropped(c, e, depth); })) countDropped(Channel::Hooks);
+    own.s = nullptr;  // apilado: ahora es de tSaved
   }
   if (c.a->entryEvent) emitHook(c, 0, h.onEntry, objId, nullptr, nullptr);
 }
@@ -975,6 +979,14 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
   if (loc == 0 && a->entryBp) {
     if (a->cap && !a->rate.take(nowNanos())) {  // gancho caliente: el exceso se cuenta y no se procesa
       countDropped(Channel::Hooks);
+      if (a->track) {
+        // Su retorno no tiene que emparejarse con el Saved viejo de una llamada que lanzo (misma profundidad): se sacan los
+        // frames que ya no existen (emitiendo sus "threw") para que popMatch no encuentre nada.
+        Ctx c{ti, jni, th, a, clear.own, currentMaxStr(), currentMaxBytes()};
+        jint depth = 0;
+        if (ti->GetFrameCount(th, &depth) == JVMTI_ERROR_NONE)
+          tSaved.popFrom(depth, [&](Saved& e) { releaseDropped(c, e, depth); });
+      }
     } else {
       Ctx c{ti, jni, th, a, clear.own, currentMaxStr(), currentMaxBytes()};
       onEntry(c, h);

@@ -151,3 +151,12 @@ TEST_CASE("pasos de eventos nuevos: CONST_INT de 32 bits, OUTCOME, ARG/FIELD en 
   CHECK_FALSE(bad({c, "x", "([BII[B)I", "crypto", "crypto.update", {}, {ARG_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}}));
   CHECK_FALSE(bad({c, "x", "([Ljava/nio/ByteBuffer;)V", "dex", "dex.load", {BUFFER_BYTES(0)}, {}}));
 }
+
+TEST_CASE("validateHook: INTENT_EXTRAS y BUFFER_BYTES solo en onEntry") {
+  std::string why;
+  auto bad = [&](HookSpec h) { return !validateHook(h, why); };
+  const char* c = "android/app/ContextImpl";
+  CHECK_FALSE(bad({c, "m", "(Landroid/content/Intent;)V", "intent", "intent.start", {INTENT_EXTRAS(0)}, {}}));
+  CHECK(bad({c, "m", "(Landroid/content/Intent;)V", "intent", "intent.start", {}, {INTENT_EXTRAS(0)}}));
+  CHECK(bad({c, "m", "(Ljava/nio/ByteBuffer;)V", "dex", "dex.load", {}, {BUFFER_BYTES(0)}}));
+}
