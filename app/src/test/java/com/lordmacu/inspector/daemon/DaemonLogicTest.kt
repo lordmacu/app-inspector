@@ -236,13 +236,19 @@ class DaemonLogicTest {
                 yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(1, "net", "(no disponible) tls.write"))
                 yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(2, "exception", "(no disponible) exception.catch"))
                 yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(3, "net", "tls.read"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(4, "exception", "(desactivado) exception.catch"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(4, "exception", "(desactivado) exception.catch"))
             }
             override fun close() {}
         }
         for (mode in listOf("net", "pretty")) {
             val out = mutableListOf<String>()
             InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, net = mode == "net", pretty = mode == "pretty")
-            assertEquals(mode, listOf("[aviso] gancho no disponible: tls.write", "[aviso] gancho no disponible: exception.catch"), out)
+            assertEquals(
+                mode,
+                listOf("[aviso] gancho no disponible: tls.write", "[aviso] gancho no disponible: exception.catch", "[info] gancho desactivado por opción: exception.catch"),
+                out,
+            )
         }
     }
 

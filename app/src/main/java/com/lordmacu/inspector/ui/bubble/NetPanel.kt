@@ -130,7 +130,7 @@ private fun NetList(
             // TODO(protocolo v3): contador de descartes solo de red (el agente ya tiene gNetDropped).
             Text("$hookDropped eventos de ganchos descartados (incluye los topes por segundo de logs, SQL, prefs y excepciones); si son de red, puede faltar tráfico.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
         }
-        UnavailableHooksLine(feed.unavailable.collectAsState().value)
+        UnavailableHooksLine(feed.unavailable.collectAsState().value, feed.disabled.collectAsState().value)
         HorizontalDivider()
         if (shown.isEmpty()) {
             Text("Sin tráfico de red todavía.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))

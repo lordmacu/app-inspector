@@ -36,6 +36,8 @@ void hookFrameDone();
 // Reloj monotonico del motor (ns) y marca de un gancho (p. ej. virtual) como "(no disponible)" con nuevo HOOK_DEF.
 uint64_t hookNowNanos();
 void hooksMarkUnavailable(uint16_t id, const char* why);
+// Igual, pero apagado por una opcion del agente (exc=): HOOK_DEF "(desactivado) ...". Para el agente es no disponible.
+void hooksMarkDisabled(uint16_t id, const char* why);
 
 // Diagnostico. hooksSetStats(true) (antes de hooksInit, opcion stats=1): disparos y tiempo por gancho. hooksNoteDrop y
 // hooksNoteHit: descartes y disparos de ganchos que no son breakpoints (events.cpp, agent.cpp). hooksLogStats: SOLO

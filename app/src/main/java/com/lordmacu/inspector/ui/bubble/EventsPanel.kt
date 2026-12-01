@@ -56,18 +56,26 @@ internal fun categoryColor(cat: String): Color = when (cat) {
 internal fun unavailableSummary(n: Int): String =
     if (n == 1) "1 gancho no disponible en esta versión de Android" else "$n ganchos no disponibles en esta versión de Android"
 
-/** Línea compacta "N ganchos no disponibles…"; al tocarla lista los nombres. Nada si [names] está vacía. */
+/** Resumen de la línea: los no disponibles avisan; los desactivados por opción solo se cuentan aparte. */
+internal fun hooksSummary(unavailable: Int, disabled: Int): String = when {
+    unavailable > 0 && disabled > 0 -> unavailableSummary(unavailable) + " · $disabled desactivado" + (if (disabled == 1) "" else "s") + " por opción"
+    unavailable > 0 -> unavailableSummary(unavailable)
+    else -> "$disabled gancho" + (if (disabled == 1) "" else "s") + " desactivado" + (if (disabled == 1) "" else "s") + " por opción"
+}
+
+/** Línea compacta "N ganchos no disponibles…" (más los desactivados por opción); al tocarla lista los nombres. */
 @Composable
-internal fun UnavailableHooksLine(names: List<String>) {
-    if (names.isEmpty()) return
+internal fun UnavailableHooksLine(names: List<String>, disabled: List<String> = emptyList()) {
+    if (names.isEmpty() && disabled.isEmpty()) return
     var open by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 2.dp)) {
-        Text(unavailableSummary(names.size) + if (open) " ▾" else " ▸", fontSize = 11.sp, color = Color(0xFFFFA726))
+        Text(
+            hooksSummary(names.size, disabled.size) + if (open) " ▾" else " ▸",
+            fontSize = 11.sp, color = if (names.isEmpty()) Color.Gray else Color(0xFFFFA726),
+        )
         if (open) {
             names.forEach { Text("  · $it", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color.Gray) }
-            if (names.any { it.startsWith("exception.") }) {
-                Text("  (los de excepciones también salen así si la opción de excepciones de la app los desactiva)", fontSize = 10.sp, color = Color.Gray)
-            }
+            disabled.forEach { Text("  · $it (desactivado por opción)", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color.Gray) }
         }
     }
 }
@@ -110,7 +118,7 @@ internal fun EventsPanel(feed: EventsFeed) {
             }
             TextButton(onClick = { feed.follow.value = !follow }) { Text(if (follow) "Pausar" else "Seguir") }
         }
-        UnavailableHooksLine(remember(defs) { unavailableHooks(defs, net = false) })
+        UnavailableHooksLine(remember(defs) { unavailableHooks(defs, net = false) }, remember(defs) { disabledHooks(defs, net = false) })
         androidx.compose.material3.HorizontalDivider()
         if (rows.isEmpty()) {
             Text("Sin eventos todavía.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))

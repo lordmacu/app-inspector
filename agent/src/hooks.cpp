@@ -193,9 +193,11 @@ struct ClearOwnException {
 // gancho, otra si un gancho "no disponible" aparece luego en otro class loader, y "no disponible" forzado si fallo su
 // armado y no le queda otro. La trama se arma ANTES del CAS (si falta memoria, el estado no cambia). Devuelve false si
 // el registro rechazo el HOOK_DEF: el gancho queda no disponible y NO se le ponen breakpoints.
-bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false) {
+// byOption: no disponible porque lo apago una opcion del agente; se anuncia "(desactivado) ..." en vez de "(no disponible)".
+bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false, bool byOption = false) {
   const HookSpec& h = gTable[id];
-  std::string name = st == kHookUnavailable ? std::string(kUnavailablePrefix) + h.name : std::string(h.name);
+  std::string name = st == kHookUnavailable ? std::string(byOption ? kDisabledPrefix : kUnavailablePrefix) + h.name
+                                            : std::string(h.name);
   std::vector<uint8_t> f;
   WireWriter w(f);
   w.begin(MSG_HOOK_DEF); w.u16(id); w.str(h.category); w.str(name); w.end();
@@ -210,7 +212,7 @@ bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false) {
     return false;
   }
   HLOG("gancho %u %s %s.%s%s: %s%s%s", id, h.name, h.cls ? h.cls : "(virtual)", h.method ? h.method : "",
-       h.sig ? h.sig : "", st == kHookAvailable ? "activo" : "no disponible", why ? " - " : "", why ? why : "");
+       h.sig ? h.sig : "", st == kHookAvailable ? "activo" : byOption ? "desactivado" : "no disponible", why ? " - " : "", why ? why : "");
   return true;
 }
 
@@ -1534,6 +1536,10 @@ void hooksLogStats() {
 
 void hooksMarkUnavailable(uint16_t id, const char* why) {
   if (gStatus && id < gCount) setStatus(id, kHookUnavailable, why, true);
+}
+
+void hooksMarkDisabled(uint16_t id, const char* why) {
+  if (gStatus && id < gCount) setStatus(id, kHookUnavailable, why, true, true);
 }
 
 std::vector<uint8_t>& hookFrameBuf() { return hookFrame(); }

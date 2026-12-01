@@ -121,8 +121,9 @@ void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode) {
   else if (!caps.can_generate_exception_events) why = "sin capacidad can_generate_exception_events";
   else if (!gDetailMessage) why = "Throwable.detailMessage no existe";
   if (why || mode <= 0) {
-    if (gThrowId >= 0) hooksMarkUnavailable(static_cast<uint16_t>(gThrowId), why ? why : "desactivado (exc=0)");
-    if (gCatchId >= 0) hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), why ? why : "desactivado (exc=0)");
+    auto mark = why ? hooksMarkUnavailable : hooksMarkDisabled;  // sin why: lo apago la opcion exc=0
+    if (gThrowId >= 0) mark(static_cast<uint16_t>(gThrowId), why ? why : "exc=0");
+    if (gCatchId >= 0) mark(static_cast<uint16_t>(gCatchId), why ? why : "exc=0");
     __android_log_print(ANDROID_LOG_INFO, "inspector", "eventos de excepciones: no disponibles (%s)", why ? why : "exc=0");
     gThrowId = gCatchId = -1;
     return;
@@ -135,7 +136,7 @@ void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode) {
     return;
   }
   if (mode < 2) {
-    hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "desactivado (exc=1)");
+    hooksMarkDisabled(static_cast<uint16_t>(gCatchId), "exc=1");
     gCatchId = -1;
   } else if (hooksUnavailable(static_cast<uint16_t>(gCatchId))) {  // su gancho ya quedo no disponible: no se habilita
     gCatchId = -1;
