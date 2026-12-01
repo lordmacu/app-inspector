@@ -169,13 +169,17 @@ class NetFeedTest {
         assertFalse(s2.entries.single().encrypted)
     }
 
-    @Test fun `chunk truncado cierra la conexion y marca cortado`() {
-        val s = NetState()
-        val head = "POST /u HTTP/1.1\r\nHost: h\r\nContent-Length: 100000\r\n\r\n"
-        s.ingest(listOf(HookRow(1, hook(3, 0, 1, WireValue.Bytes((head + "abc").toByteArray(), true, 100000)))), defs)
-        assertEquals(1, s.entries.size)
+    @Test fun `chunk truncado pasa truncated y origLen al ensamblador y marca la fila cortada`() {
+        val m = HookToNetChunk.map(hook(3, 0, 1, bytes("abc", trunc = true, total = 100000)), defs[3])!!
+        assertTrue(m.chunk.truncated); assertEquals(100000, m.chunk.origLen)
+        val full = HookToNetChunk.map(hook(3, 0, 1, bytes("abc")), defs[3])!!
+        assertFalse(full.chunk.truncated); assertEquals(3, full.chunk.origLen)
+        val asm = FakeAsm()
+        val s = NetState(asm, warn = {})
+        s.ingest(listOf(HookRow(1, hook(3, 0, 1, bytes("abc", trunc = true, total = 100000)))), defs)
         assertTrue(s.entries.single().cut)
-        assertEquals(0, s.openConnections)
+        assertEquals(1, s.openConnections)      // ya no se cierra: el ensamblador resincroniza solo
+        assertTrue(asm.closed.isEmpty())
     }
 
     private class FakeAsm(val throwOn: Long = -1) : NetAssembler {
@@ -210,7 +214,7 @@ class NetFeedTest {
         val s = NetState(warn = {})
         s.ingest(listOf(HookRow(1, hook(3, 0, 1, bytes("GET /p HTTP/1.1\r\nHost: h\r\n\r\n"), ts = 1000))), defs)
         assertTrue(s.entries.isEmpty())
-        s.ingest(listOf(HookRow(2, hook(3, 0, 2, bytes("GET /q HTTP/1.1\r\nHost: h\r\n\r\n"), ts = 70_000_000_000L))), defs)
+        s.ingest(listOf(HookRow(2, hook(3, 0, 2, bytes("GET /q HTTP/1.1\r\nHost: h\r\n\r\n"), ts = 700_000_000_000L))), defs)
         val e = s.entries.single()
         assertTrue(e.cut); assertTrue((e.item as HttpExchange).url.endsWith("/p"))
     }
@@ -225,7 +229,7 @@ class NetFeedTest {
 
     // ---------- fuente falsa ----------
 
-    private class FakeSource(val defsMap: Map<Int, HookDef>) : HookSource {
+    private class FakeSource(var defsMap: Map<Int, HookDef>) : HookSource {
         val rows = ArrayList<HookRow>()
         val afterSeqs = ArrayList<Long>()
         var examined = 0
@@ -240,9 +244,12 @@ class NetFeedTest {
             return ScanPage(page.filter { it.hook.hookId in fetch || it.hook.hookId !in known }, page.lastOrNull()?.seq ?: afterSeq, page.size)
         }
         override fun maxSeq(sessionId: Long) = rows.lastOrNull()?.seq ?: 0L
-        override fun tail(sessionId: Long, limit: Int, fetch: Set<Int>, upTo: Long): List<HookRow> {
+        override fun tail(sessionId: Long, limit: Int, category: String?, upTo: Long): List<HookRow> {
             tails++
-            return rows.filter { it.hook.hookId in fetch && it.seq <= upTo }.takeLast(limit)
+            return rows.filter {
+                val c = defsMap[it.hook.hookId]?.category
+                it.seq <= upTo && c != null && (if (category != null) c == category else c != "net")
+            }.takeLast(limit)
         }
     }
 
@@ -301,6 +308,62 @@ class NetFeedTest {
         assertEquals(listOf(5L, 7L, 9L), m.map { it.seq })
     }
 
+    @Test fun `fila con definicion desconocida se retiene y se reintenta`() = runBlocking {
+        val src = FakeSource(emptyMap())
+        src.rows += httpRows(1, 1, "/a")
+        val feed = NetFeed(src, 1)
+        feed.pollOnce()
+        assertTrue(feed.entries.value.isEmpty())
+        src.defsMap = defs
+        feed.pollOnce()
+        assertEquals(1, feed.entries.value.size)
+        Unit
+    }
+
+    @Test fun `eventos retienen filas sin definicion y las muestran despues`() = runBlocking {
+        val src = FakeSource(emptyMap())
+        src.rows += HookRow(1, hook(5, 0, 0, WireValue.Str("hola", false)))
+        val feed = EventsFeed(src, 1)
+        feed.pollOnce()
+        assertTrue(feed.rows.value.isEmpty())
+        src.defsMap = defs
+        feed.pollOnce()
+        assertEquals(listOf(1L), feed.rows.value.map { it.seq })
+        Unit
+    }
+
+    @Test fun `PendingRows acota y libera en orden`() {
+        val p = PendingRows(cap = 3)
+        p.hold((1L..5L).map { HookRow(it, hook(if (it % 2 == 0L) 5 else 99, 0, 0)) })
+        assertEquals(3, p.size)
+        assertEquals(listOf(4L), p.release(mapOf(5 to HookDef(5, "log", "x"))).map { it.seq })
+        assertEquals(2, p.size)
+    }
+
+    @Test fun `run se detiene tras el ultimo sondeo cuando la sesion termino`() = runBlocking {
+        val src = FakeSource(defs)
+        src.rows += httpRows(1, 1, "/a")
+        val net = NetFeed(src, 1)
+        net.run(finished = { true }, pollMs = { 1 })
+        assertEquals(1, net.entries.value.size)
+        val ev = EventsFeed(src, 1)
+        ev.run(finished = { true }, pollMs = { 1 })
+        assertTrue(ev.defs.value.isNotEmpty())
+        Unit
+    }
+
+    @Test fun `eventos recortan bytes a 4 KiB y acotan la ventana por bytes`() {
+        val big = WireValue.Bytes(ByteArray(10_000), false, 10_000)
+        val r = trimForDisplay(HookRow(1, hook(13, 0, 0, big)))
+        val b = r.hook.values[0] as WireValue.Bytes
+        assertEquals(4096, b.data.size); assertEquals(10_000, b.totalLen)
+        assertTrue(NetFormat.eventLine(r.hook, defs).contains("bytes[10000]"))
+        val rows = (1L..10L).map { HookRow(it, hook(13, 0, 0, WireValue.Bytes(ByteArray(3000), false, 3000))) }
+        val m = mergeEventWindow(emptyList(), rows, defs, maxBytes = 10_000)
+        assertTrue(m.size in 2..4)
+        assertEquals(10L, m.last().seq)
+    }
+
     // ---------- formato ----------
 
     @Test fun `una linea por categoria`() {
@@ -316,7 +379,7 @@ class NetFeedTest {
 
     @Test fun `detalle de evento y etiquetas en espanol`() {
         val d = NetFormat.eventDetail(HookRow(7, hook(13, 1, 99, bytes("abc"), WireValue.IntV(3))), defs, mapOf(1 to "main"))
-        assertTrue(d[0].startsWith("#7 · [crypto] Cipher.doFinal"))
+        assertTrue(d[0].startsWith("#7 · [Cifrado] Cipher.doFinal"))
         assertTrue(d[1].contains("hilo main (1)") && d[1].contains("retorno") && d[1].contains("objeto #99"))
         assertTrue(d.any { it.startsWith("valor0 = bytes[3]") && it.contains("61 62 63") })
         assertTrue(d.contains("valor1 = 3"))

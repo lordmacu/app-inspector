@@ -21,7 +21,8 @@ import kotlinx.coroutines.yield
 internal const val NET_WINDOW = 500
 internal const val NET_MAX_BYTES = 32L * 1024 * 1024
 internal const val NET_MAX_CONNS = 200
-internal const val NET_IDLE_NS = 60_000_000_000L
+/** Inactividad (en tiempo de ganchos) tras la que se cierra una conexión: >= 10 min para no destruir HTTP/2 vivo. */
+internal const val NET_IDLE_NS = 600_000_000_000L
 internal const val WS_MAX_MESSAGES = 500
 private const val NET_PAGE = 100
 private const val NET_POLL_MS = 300L
@@ -128,15 +129,9 @@ internal class NetState(
         if (info.encrypted) return addEncrypted(c, info) or changed
 
         val items = ArrayList<NetItem>()
-        var cut = false
+        val cut = m.truncated   // el ensamblador resincroniza solo; la fila se marca "cortado"
         try {
             items += assembler.feed(c)
-            if (m.truncated) {
-                // Fragmento cortado por el agente: el flujo queda desincronizado; se cierra y se marca cortado.
-                cut = true
-                items += assembler.close(c.connId)
-                conns.remove(c.connId); wsEntry.remove(c.connId)
-            }
         } catch (e: Exception) {
             warn("red: fallo decodificando conexión ${c.connId}: $e")
             runCatching { assembler.close(c.connId) }
@@ -167,7 +162,7 @@ internal class NetState(
             when (it) {
                 is WsMessage -> addWs(it, tls)
                 is HttpExchange -> list += NetEntry(nextId++, it.connId, it, tls, ws = it.status == 101, cut = cut || it.truncated)
-                is RawChunk -> list += NetEntry(nextId++, it.connId, it, tls, cut = cut)
+                is RawChunk -> list += NetEntry(nextId++, it.connId, it, tls, cut = cut || it.truncated)
             }
         }
         return items.isNotEmpty()
@@ -237,8 +232,15 @@ internal class NetFeed(
     /** Detalle abierto (sobrevive al cambio de pestaña). */
     val detail = MutableStateFlow<NetEntry?>(null)
 
-    suspend fun run() = withContext(Dispatchers.IO) {
+    private val pending = PendingRows()
+
+    /**
+     * Sondea hasta que [finished] sea true (entonces hace un último sondeo y deja la última foto visible).
+     * [pollMs]: 300 ms con el panel abierto, 1 s oculto.
+     */
+    suspend fun run(finished: () -> Boolean = { false }, pollMs: () -> Long = { NET_POLL_MS }) = withContext(Dispatchers.IO) {
         while (isActive) {
+            val last = finished()
             try {
                 pollOnce()
             } catch (e: CancellationException) {
@@ -246,19 +248,24 @@ internal class NetFeed(
             } catch (e: Exception) {
                 Log.w("Inspector", "red: lectura de ganchos", e)
             }
-            delay(NET_POLL_MS)
+            if (last) break
+            delay(pollMs())
         }
     }
 
     suspend fun pollOnce() {
-        if (defs.isEmpty()) defs = src.defs(sessionId)
+        if (defs.isEmpty() || pending.size > 0) defs = src.defs(sessionId)
+        pending.release(defs).takeIf { it.isNotEmpty() }?.let { if (state.ingest(it, defs)) entries.value = state.entries }
         while (true) {
             val fetch = defs.values.filter { it.category == HookToNetChunk.CATEGORY }.map { it.hookId }.toSet()
             val page = src.scan(sessionId, lastSeq, NET_PAGE, fetch, defs.keys)
             if (page.scanned == 0) return
             if (page.rows.any { it.hook.hookId !in defs }) defs = src.defs(sessionId)
+            // Una fila cuya definición aún no llegó se retiene (acotada) y se reintenta tras el próximo refresco.
+            val (known, unknown) = page.rows.partition { it.hook.hookId in defs }
+            pending.hold(unknown)
             try {
-                if (state.ingest(page.rows, defs)) entries.value = state.entries
+                if (state.ingest(known, defs)) entries.value = state.entries
             } finally {
                 lastSeq = page.maxSeq
             }

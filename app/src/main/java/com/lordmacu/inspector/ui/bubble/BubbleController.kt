@@ -32,6 +32,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.lordmacu.inspector.service.ForegroundApp
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
@@ -113,6 +114,11 @@ class BubbleController(private val context: Context) {
      * La base se abre en IO con tryGet; si la creó una versión más nueva, el Result trae el mensaje legible.
      * Debe llamarse desde el hilo principal (corrutina de composición).
      */
+    private fun sessionEnded(pkg: String, sessionId: Long): Boolean {
+        val s = live.value[pkg] ?: return false
+        return s.sessionId != sessionId || s.state == SessionState.ENDED || s.state == SessionState.FAILED
+    }
+
     internal suspend fun feedsResult(pkg: String, sessionId: Long): Result<SessionFeeds> {
         feeds[pkg]?.let { if (it.sessionId == sessionId) return Result.success(it) }
         val store = withContext(Dispatchers.IO) { SessionStores.tryGet(context, pkg) }
@@ -121,8 +127,14 @@ class BubbleController(private val context: Context) {
             val src = StoreHookSource(st)
             val net = NetFeed(src, sessionId)
             val events = EventsFeed(src, sessionId)
-            SessionFeeds(sessionId, net, events, listOf(scope.launch { net.run() }, scope.launch { events.run() }))
-                .also { feeds[pkg] = it }
+            // Al terminar la sesión el feed hace un último sondeo y se detiene (la última foto sigue visible);
+            // con el panel oculto sondea cada 1 s.
+            val finished = { sessionEnded(pkg, sessionId) }
+            val pollMs = { if (panel != null) 300L else 1000L }
+            SessionFeeds(
+                sessionId, net, events,
+                listOf(scope.launch { net.run(finished, pollMs) }, scope.launch { events.run(finished, pollMs) }),
+            ).also { feeds[pkg] = it }
         }
     }
 

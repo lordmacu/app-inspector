@@ -4,6 +4,7 @@ import android.util.Log
 import com.lordmacu.inspector.net.HookToNetChunk
 import com.lordmacu.inspector.store.HookRow
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -17,11 +18,40 @@ private const val EV_PAGE = 100
 private const val EV_POLL_MS = 300L
 
 /** Une filas nuevas a la ventana de eventos (tope [window]); excluye la categoría de red. */
+internal const val EV_MAX_BYTES = 16L * 1024 * 1024
+internal const val EV_BYTES_SHOWN = 4096
+
+/** Recorta los valores BYTES a ~4 KiB para mostrar (se conserva `totalLen`). */
+internal fun trimForDisplay(r: HookRow): HookRow {
+    if (r.hook.values.none { it is WireValue.Bytes && it.data.size > EV_BYTES_SHOWN }) return r
+    return HookRow(r.seq, r.hook.copy(values = r.hook.values.map {
+        if (it is WireValue.Bytes && it.data.size > EV_BYTES_SHOWN) WireValue.Bytes(it.data.copyOf(EV_BYTES_SHOWN), it.truncated, it.totalLen) else it
+    }))
+}
+
+internal fun rowBytes(r: HookRow): Long = 64L + r.hook.values.sumOf {
+    when (it) {
+        is WireValue.Bytes -> it.data.size.toLong()
+        is WireValue.Str -> it.text.length * 2L
+        else -> 16L
+    }
+}
+
+/** Une filas nuevas a la ventana de eventos (tope por conteo [window] y por bytes [maxBytes]); excluye la red. */
 internal fun mergeEventWindow(
-    current: List<HookRow>, page: List<HookRow>, defs: Map<Int, AgentMessage.HookDef>, window: Int = EV_WINDOW,
+    current: List<HookRow>, page: List<HookRow>, defs: Map<Int, AgentMessage.HookDef>,
+    window: Int = EV_WINDOW, maxBytes: Long = EV_MAX_BYTES,
 ): List<HookRow> {
-    val fresh = page.filter { defs[it.hook.hookId]?.category != HookToNetChunk.CATEGORY }
-    return if (fresh.isEmpty()) current else (current + fresh).takeLast(window)
+    val fresh = page.filter { defs[it.hook.hookId]?.category != HookToNetChunk.CATEGORY }.map(::trimForDisplay)
+    if (fresh.isEmpty()) return current
+    val joined = current + fresh
+    val all = if (fresh.first().seq < (current.lastOrNull()?.seq ?: 0L)) joined.sortedBy { it.seq } else joined
+    var out = all.takeLast(window)
+    var total = out.sumOf(::rowBytes)
+    var drop = 0
+    while (total > maxBytes && drop < out.size - 1) { total -= rowBytes(out[drop]); drop++ }
+    if (drop > 0) out = out.drop(drop)
+    return out
 }
 
 /** Etiqueta en español de una categoría de gancho. */
@@ -54,8 +84,12 @@ internal class EventsFeed(private val src: HookSource, private val sessionId: Lo
     val follow = MutableStateFlow(true)
     val detail = MutableStateFlow<HookRow?>(null)
 
-    suspend fun run() = withContext(Dispatchers.IO) {
+    private val pending = PendingRows()
+
+    /** Como NetFeed.run: se detiene (tras un último sondeo) cuando [finished]; 1 s con el panel oculto. */
+    suspend fun run(finished: () -> Boolean = { false }, pollMs: () -> Long = { EV_POLL_MS }) = withContext(Dispatchers.IO) {
         while (isActive) {
+            val last = finished()
             try {
                 pollOnce()
             } catch (e: CancellationException) {
@@ -63,7 +97,8 @@ internal class EventsFeed(private val src: HookSource, private val sessionId: Lo
             } catch (e: Exception) {
                 Log.w("Inspector", "eventos: lectura de ganchos", e)
             }
-            delay(EV_POLL_MS)
+            if (last) break
+            delay(pollMs())
         }
     }
 
@@ -82,28 +117,38 @@ internal class EventsFeed(private val src: HookSource, private val sessionId: Lo
         }
         wasFollowing = fol
         if (!fol) return
+        if (pending.size > 0) {
+            defs.value = src.defs(sessionId)
+            take(pending.release(defs.value), cat)
+        }
         while (true) {
             val fetch = fetchIds(cat)
             val page = src.scan(sessionId, lastSeq, EV_PAGE, fetch, defs.value.keys)
             if (page.scanned == 0) return
             if (page.rows.any { it.hook.hookId !in defs.value }) defs.value = src.defs(sessionId)
             val d = defs.value
-            val mine = page.rows.filter { r -> d[r.hook.hookId]?.let { wanted(it, cat) } == true }
+            // Definición aún desconocida: se retiene (acotada) y se reintenta tras el próximo refresco.
+            pending.hold(page.rows.filter { it.hook.hookId !in d })
             lastSeq = page.maxSeq
-            if (mine.isNotEmpty()) {
-                refreshThreads(mine)
-                rows.value = mergeEventWindow(rows.value, mine, d)
-            }
+            take(page.rows.filter { it.hook.hookId in d }, cat)
             if (page.scanned < EV_PAGE) return
             yield()
         }
     }
 
+    private fun take(candidates: List<HookRow>, cat: String?) {
+        val d = defs.value
+        val mine = candidates.filter { r -> d[r.hook.hookId]?.let { wanted(it, cat) } == true }
+        if (mine.isEmpty()) return
+        refreshThreads(mine)
+        rows.value = mergeEventWindow(rows.value, mine, d)
+    }
+
     private fun reloadTail(cat: String?) {
         val upTo = src.maxSeq(sessionId)
-        val tail = src.tail(sessionId, EV_WINDOW, fetchIds(cat), upTo)
+        val tail = src.tail(sessionId, EV_WINDOW, cat, upTo)
         refreshThreads(tail)
-        rows.value = tail
+        rows.value = mergeEventWindow(emptyList(), tail, defs.value)
         lastSeq = upTo
     }
 

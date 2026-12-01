@@ -46,6 +46,11 @@ internal fun wsListText(msgs: List<WsMessage>): String {
 internal fun NetDetail(entry: NetEntry, onBack: () -> Unit) {
     val item = entry.item
     var tab by remember(entry.id) { mutableStateOf(1) }
+    // La lista de mensajes WebSocket se arma fuera del hilo principal.
+    val wsMsgs = entry.wsMessages.ifEmpty { listOfNotNull(item as? WsMessage) }
+    val wsText by produceState("", entry) {
+        value = if (wsMsgs.isEmpty()) "" else withContext(Dispatchers.Default) { wsListText(wsMsgs) }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Volver") }
@@ -79,7 +84,7 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit) {
                         }
                         mono("— Cuerpo —"); mono(body)
                         if (entry.cut) mono("(el flujo se cortó: el cuerpo puede estar incompleto)")
-                        if (entry.wsMessages.isNotEmpty()) wsList(entry.wsMessages)
+                        if (entry.wsMessages.isNotEmpty()) wsList(entry.wsMessages.size, wsText)
                     }
                     item is RawChunk -> {
                         val hex by produceState("Cargando…", entry) {
@@ -89,7 +94,7 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit) {
                             NetFormat.size(item.bytes.size) + " · " + NetFormat.target(item.connId))
                         mono(hex)
                     }
-                    else -> wsList(entry.wsMessages.ifEmpty { listOfNotNull(item as? WsMessage) })
+                    else -> wsList(wsMsgs.size, wsText)
                 }
             }
         }
@@ -100,7 +105,7 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit) {
 private fun mono(s: String) = Text(s, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp)
 
 @Composable
-private fun wsList(msgs: List<WsMessage>) {
-    mono("— Mensajes WebSocket (${msgs.size}) —")
-    mono(wsListText(msgs))
+private fun wsList(count: Int, text: String) {
+    mono("— Mensajes WebSocket ($count) —")
+    mono(text)
 }

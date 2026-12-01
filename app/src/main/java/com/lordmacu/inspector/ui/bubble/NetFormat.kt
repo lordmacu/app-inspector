@@ -238,14 +238,14 @@ internal object NetFormat {
         val h = row.hook
         val d = defs[h.hookId]
         val out = ArrayList<String>()
-        out += "#${row.seq} · [${d?.category ?: "?"}] ${d?.name ?: "hook#${h.hookId}"}"
+        out += "#${row.seq} · [${d?.category?.let { categoryLabel(it) } ?: "?"}] ${d?.name ?: "hook#${h.hookId}"}"
         out += "hilo ${threads[h.tid] ?: "?"} (${h.tid}) · fase ${if (h.phase == 0) "entrada" else "retorno"} · t=${h.ts} ns" +
             if (h.objId != 0L) " · objeto #${h.objId}" else ""
         if (h.values.isEmpty()) out += "(sin valores)"
         h.values.forEachIndexed { i, x ->
             out += when (x) {
                 is WireValue.Bytes -> "valor$i = bytes[${x.totalLen}]" + (if (x.truncated) " (cortado por el agente)" else "") +
-                    "\n" + hex(x.data)
+                    (if (x.data.size < x.totalLen) " · mostrando ${x.data.size}" else "") + "\n" + hex(x.data)
                 is WireValue.Str -> "valor$i = " + x.text + if (x.truncated) "  (cortado por el agente)" else ""
                 else -> "valor$i = " + TextFormat.value(x)
             }

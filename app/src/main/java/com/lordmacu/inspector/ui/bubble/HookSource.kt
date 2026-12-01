@@ -26,8 +26,11 @@ internal interface HookSource {
 
     fun maxSeq(sessionId: Long): Long
 
-    /** Las últimas [limit] filas con `hook_id` en [fetch] y `seq <= upTo`, en orden ascendente. */
-    fun tail(sessionId: Long, limit: Int, fetch: Set<Int>, upTo: Long): List<HookRow>
+    /**
+     * Las últimas [limit] filas con `seq <= upTo`, en orden ascendente: de la categoría [category] o, si es null, de
+     * todas menos la de red.
+     */
+    fun tail(sessionId: Long, limit: Int, category: String?, upTo: Long): List<HookRow>
 }
 
 internal class StoreHookSource(private val store: SessionStore) : HookSource {
@@ -58,18 +61,19 @@ internal class StoreHookSource(private val store: SessionStore) : HookSource {
         "SELECT COALESCE(MAX(seq),0) FROM hooks WHERE session_id=?", arrayOf("$sessionId"),
     ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
 
-    override fun tail(sessionId: Long, limit: Int, fetch: Set<Int>, upTo: Long): List<HookRow> {
-        if (fetch.isEmpty()) return emptyList()
-        val sql = "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM hooks " +
-            "WHERE session_id=? AND hook_id IN (${ids(fetch)}) AND seq<=? ORDER BY seq DESC LIMIT ?"
+    override fun tail(sessionId: Long, limit: Int, category: String?, upTo: Long): List<HookRow> {
+        // Primero los últimos N seq por el índice (sin leer payloads) y solo después los payloads de esas filas.
+        val cat = if (category != null) "category=?" else "category<>'net'"
+        val sql = "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM hooks WHERE session_id=? AND seq IN " +
+            "(SELECT seq FROM hooks WHERE session_id=? AND $cat AND seq<=? ORDER BY seq DESC LIMIT ?) ORDER BY seq"
+        val args = buildList { add("$sessionId"); add("$sessionId"); if (category != null) add(category); add("$upTo"); add("$limit") }
         val out = ArrayList<HookRow>()
-        store.readableDatabase.rawQuery(sql, arrayOf("$sessionId", "$upTo", "$limit")).use { c ->
+        store.readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) {
                 decode(c.getLong(0), c.getLong(1), c.getInt(2), c.getInt(3), c.getInt(4), c.getLong(5), c.getBlob(6))
                     ?.let { out += it }
             }
         }
-        out.reverse()
         return out
     }
 
@@ -81,4 +85,22 @@ internal class StoreHookSource(private val store: SessionStore) : HookSource {
             Log.w("Inspector", "gancho #$seq ilegible", e)
             null
         }
+}
+
+/** Filas cuyo `HookDef` aún no se conoce: se retienen (máx. [cap]) y se reintentan tras refrescar las definiciones. */
+internal class PendingRows(private val cap: Int = 1000) {
+    private val q = ArrayDeque<com.lordmacu.inspector.store.HookRow>()
+    val size get() = q.size
+
+    fun hold(rows: List<com.lordmacu.inspector.store.HookRow>) {
+        rows.forEach { q.addLast(it) }
+        while (q.size > cap) q.removeFirst()
+    }
+
+    fun release(defs: Map<Int, AgentMessage.HookDef>): List<com.lordmacu.inspector.store.HookRow> {
+        if (q.isEmpty()) return emptyList()
+        val out = q.filter { it.hook.hookId in defs }
+        if (out.isNotEmpty()) q.removeAll(out.toSet())
+        return out
+    }
 }
