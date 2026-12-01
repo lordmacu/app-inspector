@@ -1,0 +1,41 @@
+package com.lordmacu.inspector.ui.inspect
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class UiTreeTest {
+    private fun n(id: Int, parent: Int, depth: Int, l: Int, t: Int, r: Int, b: Int, visible: Boolean = true, window: Int = 0) =
+        UiNode(id, parent, depth, "v$id", null, null, null, l, t, r, b, false, true, visible, window)
+
+    private fun snap(vararg nodes: UiNode) = UiSnapshot("com.x", 0, nodes.toList(), false)
+
+    @Test fun hitTestPicksDeepest() {
+        val s = snap(n(0, -1, 0, 0, 0, 100, 100), n(1, 0, 1, 0, 0, 100, 100), n(2, 1, 2, 10, 10, 90, 90))
+        assertEquals(2, UiTree.hitTest(s, 50, 50)?.id)
+        assertEquals(1, UiTree.hitTest(s, 5, 5)?.id)
+    }
+
+    @Test fun tieGoesToSmallestArea() {
+        val s = snap(n(0, -1, 0, 0, 0, 100, 100), n(1, 0, 1, 0, 0, 100, 100), n(2, 0, 1, 40, 40, 60, 60))
+        assertEquals(2, UiTree.hitTest(s, 50, 50)?.id)
+    }
+
+    @Test fun invisibleNodesIgnored() {
+        val s = snap(n(0, -1, 0, 0, 0, 100, 100), n(1, 0, 1, 0, 0, 100, 100, visible = false))
+        assertEquals(0, UiTree.hitTest(s, 50, 50)?.id)
+        assertNull(UiTree.hitTest(s, 500, 5))
+    }
+
+    @Test fun topWindowWins() {
+        val s = snap(n(0, -1, 0, 0, 0, 100, 100, window = 1), n(1, 0, 5, 0, 0, 100, 100, window = 1), n(2, -1, 0, 0, 0, 100, 100, window = 3))
+        assertEquals(2, UiTree.hitTest(s, 50, 50)?.id)
+    }
+
+    @Test fun ancestorsRootFirst() {
+        val s = snap(n(0, -1, 0, 0, 0, 9, 9), n(1, 0, 1, 0, 0, 9, 9), n(2, 1, 2, 0, 0, 9, 9))
+        assertEquals(listOf(0, 1), UiTree.ancestors(s, 2).map { it.id })
+        assertEquals(emptyList<UiNode>(), UiTree.ancestors(s, 0))
+        assertEquals(listOf(1), UiTree.children(s, 0).map { it.id })
+    }
+}

@@ -376,6 +376,14 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
     }
 
+    /** Los últimos [limit] toques (clic y clic largo, no las marcas de ventana), en orden cronológico. */
+    fun recentTaps(sessionId: Long, limit: Int): List<UiMark> = readableDatabase.rawQuery(
+        "SELECT ts, kind, cls, view_id, text, bounds, trace_seq FROM ui_marks WHERE session_id=? AND kind>0 ORDER BY seq DESC LIMIT ?",
+        arrayOf("$sessionId", "$limit"),
+    ).use { c ->
+        buildList { while (c.moveToNext()) add(UiMark(c.getLong(0), c.getInt(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5), c.getLong(6))) }
+    }.reversed()
+
     fun closeSession(sessionId: Long, endedAt: Long, dropped: Long) {
         closeOpenScreens(writableDatabase, sessionId)
         writableDatabase.execSQL(

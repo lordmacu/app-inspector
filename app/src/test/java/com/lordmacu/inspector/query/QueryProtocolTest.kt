@@ -1,0 +1,35 @@
+package com.lordmacu.inspector.query
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class QueryProtocolTest {
+    @Test fun parsesScreenUiMappingLaunch() {
+        assertEquals(QueryRequest.Screen("com.x"), QueryProtocol.parse("screen com.x"))
+        assertEquals(QueryRequest.Ui("com.x"), QueryProtocol.parse("ui com.x"))
+        assertEquals(QueryRequest.MappingPut("com.x", "1.0", 10), QueryProtocol.parse("mapping com.x 1.0 10"))
+        assertEquals(QueryRequest.Launch("com.x", true), QueryProtocol.parse("launch com.x 1"))
+        assertNull(QueryProtocol.parse("sh -c ls"))
+        assertNull(QueryProtocol.parse("screen"))
+    }
+
+    @Test fun invalidPackageRejected() {
+        assertNull(QueryProtocol.parse("screen ../etc"))
+        assertNull(QueryProtocol.parse("ui com.x;reboot"))
+        assertNull(QueryProtocol.parse("mapping com.x ../v 10"))
+    }
+
+    @Test fun mappingOver200MiBRejected() {
+        assertNull(QueryProtocol.parse("mapping com.x 1 ${(200L shl 20) + 1}"))
+        assertNull(QueryProtocol.parse("mapping com.x 1 0"))
+        assertEquals(QueryRequest.MappingPut("com.x", "1", 200L shl 20), QueryProtocol.parse("mapping com.x 1 ${200L shl 20}"))
+    }
+
+    @Test fun okFrameHasExactLength() {
+        val json = "{\"a\":\"ñ\"}".toByteArray()
+        assertArrayEquals("ok ${json.size}\n".toByteArray() + json, QueryProtocol.ok(json))
+        assertEquals("err uno dos\n", String(QueryProtocol.err("uno\ndos")))
+    }
+}

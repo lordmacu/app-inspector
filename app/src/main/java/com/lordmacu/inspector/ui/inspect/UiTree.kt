@@ -1,0 +1,48 @@
+package com.lordmacu.inspector.ui.inspect
+
+import com.lordmacu.inspector.util.Json
+
+/** [window]: capa de la ventana (mayor = más arriba). [parent] = -1 en la raíz. */
+data class UiNode(
+    val id: Int, val parent: Int, val depth: Int, val cls: String, val viewId: String?, val text: String?, val desc: String?,
+    val l: Int, val t: Int, val r: Int, val b: Int, val clickable: Boolean, val enabled: Boolean, val visible: Boolean, val window: Int,
+) {
+    val area: Long get() = maxOf(0, r - l).toLong() * maxOf(0, b - t)
+}
+
+data class UiSnapshot(val pkg: String, val ts: Long, val nodes: List<UiNode>, val truncated: Boolean)
+
+object UiTree {
+    /** Ventana de más arriba, luego el nodo más profundo, luego el de menor área. Los invisibles no cuentan. */
+    fun hitTest(s: UiSnapshot, x: Int, y: Int): UiNode? = s.nodes
+        .filter { it.visible && x >= it.l && x < it.r && y >= it.t && y < it.b }
+        .sortedWith(compareByDescending<UiNode> { it.window }.thenByDescending { it.depth }.thenBy { it.area })
+        .firstOrNull()
+
+    /** Desde la raíz hasta el padre del nodo (sin incluirlo). */
+    fun ancestors(s: UiSnapshot, id: Int): List<UiNode> {
+        val byId = s.nodes.associateBy { it.id }
+        val out = ArrayList<UiNode>()
+        var p = byId[id]?.parent ?: return out
+        while (p >= 0 && out.size <= s.nodes.size) { val n = byId[p] ?: break; out += n; p = n.parent }
+        return out.asReversed()
+    }
+
+    fun children(s: UiSnapshot, id: Int): List<UiNode> = s.nodes.filter { it.parent == id }
+
+    fun toJson(s: UiSnapshot): String = buildString {
+        append("{\"pkg\":").append(Json.quote(s.pkg)).append(",\"ts\":").append(s.ts)
+            .append(",\"truncated\":").append(s.truncated).append(",\"nodes\":[")
+        s.nodes.forEachIndexed { i, n ->
+            if (i > 0) append(',')
+            append("{\"id\":").append(n.id).append(",\"parent\":").append(n.parent).append(",\"depth\":").append(n.depth)
+                .append(",\"window\":").append(n.window).append(",\"cls\":").append(Json.quote(n.cls))
+                .append(",\"viewId\":").append(Json.quote(n.viewId)).append(",\"text\":").append(Json.quote(n.text))
+                .append(",\"desc\":").append(Json.quote(n.desc))
+                .append(",\"l\":").append(n.l).append(",\"t\":").append(n.t).append(",\"r\":").append(n.r).append(",\"b\":").append(n.b)
+                .append(",\"clickable\":").append(n.clickable).append(",\"enabled\":").append(n.enabled)
+                .append(",\"visible\":").append(n.visible).append('}')
+        }
+        append("]}")
+    }
+}

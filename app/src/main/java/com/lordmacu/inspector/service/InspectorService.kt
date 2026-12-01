@@ -84,7 +84,11 @@ class InspectorService : Service() {
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
 
-    private fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
+    fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
+
+    // Para las consultas de la PC (QueryHandlers).
+    fun mappingFor(pkg: String, version: String) = mappings.get(pkg, version)
+    fun saveMapping(pkg: String, version: String, input: java.io.InputStream, max: Long) = mappings.save(pkg, version, input, max)
 
     /** Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir). */
     private fun probe(pid: Int): Boolean = runCatching { AgentClient(pid).also { it.connect(timeoutMs = 0) }.close() }.isSuccess
