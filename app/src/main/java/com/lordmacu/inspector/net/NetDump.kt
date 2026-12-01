@@ -14,6 +14,10 @@ class NetDump(private val warn: (String) -> Unit = {}) {
     private val tlsConns = HashSet<Long>()
     private val open = LinkedHashSet<Long>()
     private val warned = HashSet<Int>()
+    /** Conexiones cuyo socket lleva TLS sin descifrar (el tráfico en claro viene de otra capa): solo se cuentan los bytes. */
+    private class Cipher(var out: Long = 0, var inn: Long = 0)
+    private val cipher = HashMap<Long, Cipher>()
+    private val plain = HashSet<Long>()
 
     /** Líneas para un gancho; vacío si solo alimentó el ensamblador (aún no hay nada completo que mostrar). */
     fun hook(h: AgentMessage.Hook, defs: Map<Int, AgentMessage.HookDef>): List<String> {
@@ -40,6 +44,13 @@ class NetDump(private val warn: (String) -> Unit = {}) {
             return if (!HookToNetChunk.recognizes(def) && warned.add(def.hookId)) listOf(TextFormat.hookLine(h, defs)) else emptyList()
         }
         val c = m.chunk
+        // Igual que la pestaña Red: una conexión cuyo primer fragmento (sin marca TLS) parece un registro TLS es el
+        // tráfico cifrado del socket; se resume en una línea al final y no pasa por el ensamblador.
+        if (c.connId !in plain && c.connId !in cipher) {
+            val enc = !c.tls && c.connId !in tlsConns && !m.datagram && com.lordmacu.inspector.ui.bubble.looksLikeTlsRecord(c.bytes)
+            if (enc) cipher[c.connId] = Cipher() else plain += c.connId
+        }
+        cipher[c.connId]?.let { if (c.outgoing) it.out += c.bytes.size else it.inn += c.bytes.size; return emptyList() }
         open += c.connId
         val tls = c.tls || c.connId in tlsConns
         return assembler.feed(if (tls == c.tls) c else c.copy(tls = tls)).map { render(it, tls) }
@@ -52,6 +63,12 @@ class NetDump(private val warn: (String) -> Unit = {}) {
             try { assembler.close(id).forEach { out += render(it, id in tlsConns, closing = true) } } catch (_: Exception) { }
         }
         open.clear()
+        for ((id, c) in cipher) {
+            out += TextFormat.escape(
+                "[red] cifrado${peers[id]?.label?.let { " $it" } ?: ""} (salida ${c.out} B, entrada ${c.inn} B; TLS sin descifrar en el socket)",
+            )
+        }
+        cipher.clear()
         return out
     }
 
@@ -68,7 +85,7 @@ class NetDump(private val warn: (String) -> Unit = {}) {
                         if (item.reqBody.isNotEmpty()) append(" | pedido: ").append(preview(item.reqDecoded?.toByteArray() ?: item.reqBody))
                         if (item.respBody.isNotEmpty()) append(" | respuesta: ").append(preview(item.respDecoded?.toByteArray() ?: item.respBody))
                     }
-                    "[red] ${item.method} ${item.url} → ${item.status} (${item.respBody.size} B, $ms ms) ${item.protocol}$ws$tail" +
+                    "[red] ${item.method} ${item.url} → ${item.status} (${item.respBody.size} B, $ms ms) ${if (item.protocol == "h2") "HTTP/2" else item.protocol}$ws$tail" +
                         (if (item.truncated) " TRUNCADO" else "") + bodies + cut
                 }
                 is WsMessage -> {

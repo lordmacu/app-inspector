@@ -175,6 +175,41 @@ class DaemonLogicTest {
         assertTrue(script, script.contains("=uid=10213;proc=com.x;trace=1;inc=com.x.,\$Proxy'"))
     }
 
+    @Test fun excOptionTravelsFromClientLineToWrapScript() {
+        assertEquals("launch com.x 1", DaemonClient.launchLine("com.x", true, emptyList(), 1))
+        assertEquals("launch com.x 0 exc=2 a. b.", DaemonClient.launchLine("com.x", false, listOf("a.", "b."), 2))
+        assertEquals("uid=1;proc=a.b;trace=0;exc=2", AgentOptions(1, "a.b", false, exc = 2).encode())
+        assertEquals("uid=1;proc=a.b;trace=1;exc=0;inc=a.", AgentOptions(1, "a.b", true, listOf("a."), 0).encode())
+        val p = pidof("", "77\n")
+        val sh = FakeShell { p(it) ?: if (it[0] == "cat") ShellResult(0, "0: 00 @inspector.77\n") else happy(it) }
+        var script = ""
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, writeFile = { _, t -> script = t })
+        assertEquals("ok 77", d.handle("launch com.x 0 exc=2 com.x.", 10213))
+        assertTrue(script, script.contains("=uid=10213;proc=com.x;trace=0;exc=2;inc=com.x.'"))
+        assertEquals("err bad-exc", d.handle("launch com.x 0 exc=3", 10213))
+        assertEquals("err bad-exc", d.handle("launch com.x 0 exc=x", 10213))
+    }
+
+    @Test fun dumpNetPrintsDecodedHttp() {
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) {}
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(2, 1, "p", false))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(1, "net", "tls.write"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(2, "net", "tls.read"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hook(1, 1, 1, 0, 3,
+                    listOf(com.lordmacu.inspector.wire.WireValue.Bytes("GET /a HTTP/1.1\r\nHost: h\r\n\r\n".toByteArray(), false, 28))))
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hook(2, 1, 2, 1, 3,
+                    listOf(com.lordmacu.inspector.wire.WireValue.Bytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray(), false, 38))))
+            }
+            override fun close() {}
+        }
+        val out = mutableListOf<String>()
+        InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, net = true)
+        assertEquals(out.toString(), 1, out.size)
+        assertTrue(out[0], out[0].startsWith("[red] GET https://h/a → 200 "))
+    }
+
     @Test fun badIncludeRejectedBeforeAnyShell() {
         val sh = FakeShell(::happy)
         val d = daemon(sh, registry(), setOf("com.x"))

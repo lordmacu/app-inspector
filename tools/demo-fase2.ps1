@@ -1,4 +1,4 @@
-# Demo de la fase 2 (red y eventos): lanza una app con el agente, conecta `InspectorCtl dump --net` y muestra en
+﻿# Demo de la fase 2 (red y eventos): lanza una app con el agente, conecta `InspectorCtl dump --net` y muestra en
 # texto las peticiones/mensajes decodificados (HTTP/1.1, HTTP/2, WebSocket, UDP, crudo, con host:puerto) y los eventos
 # (prefs, SQL, log, intents, cripto, carga dinamica, excepciones). Resume OK/FAIL en espanol.
 #
@@ -100,6 +100,16 @@ try {
     $res['Lanzar con agente -> ok <pid>'] = ($appPid -ne '')
     if (-not $appPid) { throw 'no se pudo lanzar la app con el agente' }
 
+    if ($isFixture) {
+        # En modo wrap el arranque tarda ~30 s: se espera a que la fixture termine de iniciar antes de conectar el cliente.
+        $up = $false
+        for ($i = 0; $i -lt 180 -and -not $up; $i++) {
+            Start-Sleep -Milliseconds 500
+            $up = ((& $adb -s $Serial logcat -d -s fixture:I) -join "`n") -match 'result='
+        }
+        Write-Host "La fixture arranco: $up"
+    }
+
     # ---- dump --net en segundo plano; el escenario se dispara con el cliente ya conectado ----
     $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + "dump $appPid $Seconds --no-trace --net"
     $p = Start-Process -FilePath $adb -ArgumentList "-s $Serial shell `"su 0 sh -c '$inner'`"" -RedirectStandardOutput $dumpFile -NoNewWindow -PassThru
@@ -125,42 +135,44 @@ try {
     Write-Host "`n===== RED ($($red.Count) lineas) ====="
     $red | Select-Object -First 80 | ForEach-Object { Write-Host $_ }
     if ($red.Count -gt 80) { Write-Host "... ($($red.Count - 80) mas)" }
-    Write-Host "`n===== EVENTOS ($($ev.Count) lineas) ====="
-    $ev | Select-Object -First 60 | ForEach-Object { Write-Host $_ }
-    if ($ev.Count -gt 60) { Write-Host "... ($($ev.Count - 60) mas)" }
+    Write-Host "`n===== EVENTOS ($($ev.Count) lineas; salida completa en $dumpFile) ====="
+    $ev | ForEach-Object { if ($_ -match '^\[(\w+)\]') { $Matches[1] } } | Group-Object | Sort-Object Count -Descending |
+        ForEach-Object { Write-Host ("  {0,-10} {1}" -f $_.Name, $_.Count) }
+    Write-Host "(ultimos 40)"
+    $ev | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
 
-    function R([string]$pattern) { return @($red | Where-Object { $_ -match $pattern }).Count -ge 1 }
-    function E([string]$pattern) { return @($ev | Where-Object { $_ -match $pattern }).Count -ge 1 }
+    function RedHas([string]$pattern) { return @($red | Where-Object { $_ -match $pattern }).Count -ge 1 }
+    function EvHas([string]$pattern) { return @($ev | Where-Object { $_ -match $pattern }).Count -ge 1 }
 
     if ($isFixture) {
         if ($Scenario -in 'net', 'all') {
             $res['Red: GET /hello HTTP/1.1 -> 200 con {"msg":"hola-http1"} (TLS, 127.0.0.1:9443)'] =
-                (R '^\[red\] GET https://127\.0\.0\.1:9443/hello .*→ 200 .*HTTP/1\.1 TLS 127\.0\.0\.1:9443.*hola-http1')
+                (RedHas '^\[red\] GET https://127\.0\.0\.1:9443/hello .*→ 200 .*HTTP/1\.1 TLS 127\.0\.0\.1:9443.*hola-http1')
             $res['Red: POST /echo HTTP/2 (gzip descomprimido) -> {"echo":42}'] =
-                (R '^\[red\] POST https://127\.0\.0\.1:9443/echo .*→ 200 .*HTTP/2.*pedido: .*\{"n":42\}.*respuesta: .*\{"echo":42\}')
-            $res['Red: HttpURLConnection GET /legacy -> legacy-ok'] = (R '/legacy .*→ 200 .*legacy-ok')
-            $res['Red: Ktor CIO (NIO) GET /nio -> nio-ok'] = (R '/nio .*→ 200 .*nio-ok')
+                (RedHas '^\[red\] POST https://127\.0\.0\.1:9443/echo .*→ 200 .*HTTP/2 TLS.*pedido: .*\{"n":42\}.*respuesta: .*\{"echo":42\}')
+            $res['Red: HttpURLConnection GET /legacy -> legacy-ok'] = (RedHas '/legacy .*→ 200 .*legacy-ok')
+            $res['Red: Ktor CIO (NIO) GET /nio -> nio-ok'] = (RedHas '/nio .*→ 200 .*nio-ok')
             $res['Red: WebSocket 101 + ping-ws saliente + pong-ws entrante (permessage-deflate)'] =
-                ((R '/ws .*→ 101 .*WebSocket') -and (R '^\[red\] WebSocket saliente texto .*"ping-ws"') -and (R '^\[red\] WebSocket entrante texto .*"pong-ws"'))
+                ((RedHas '/ws .*→ 101 .*WebSocket') -and (RedHas '^\[red\] WebSocket saliente texto .*"ping-ws"') -and (RedHas '^\[red\] WebSocket entrante texto .*"pong-ws"'))
             $res['Red: UDP crudo udp-hola (saliente y entrante)'] =
-                ((R '^\[red\] crudo saliente .*127\.0\.0\.1:9999.*"udp-hola"') -and (R '^\[red\] crudo entrante .*"udp-hola"'))
-            $res['Red: /big truncado con marca (TRUNCADO)'] = (R '/big .*TRUNCADO')
-            $res['Red: host:puerto en la conexion (net.conn 127.0.0.1:9443 TLS)'] = (R '^\[red\] conexión #\w+ → 127\.0\.0\.1:9443 TLS')
+                ((RedHas '^\[red\] crudo saliente .*127\.0\.0\.1:9999.*"udp-hola"') -and (RedHas '^\[red\] crudo entrante .*"udp-hola"'))
+            $res['Red: /big truncado con marca (TRUNCADO)'] = (RedHas '/big .*TRUNCADO')
+            $res['Red: host:puerto en la conexion (net.conn 127.0.0.1:9443 TLS)'] = (RedHas '^\[red\] conexión #\w+ → 127\.0\.0\.1:9443 TLS')
         }
         if ($Scenario -in 'events', 'all') {
-            $res['Evento: prefs.put clave=valor (fx.xml)'] = (E '^\[prefs\] prefs\.put clave=valor \(fx\.xml\)')
-            $res['Evento: SQL INSERT INTO t VALUES(?) con [7], ms y ok'] = (E '^\[sql\] sql\.exec "INSERT INTO t VALUES\(\?\)" "\[7\]" [\d.]+ ms ok')
-            $res['Evento: SQL que lanza (<?> lanzo excepcion)'] = (E '^\[sql\] sql\.exec "INSERT INTO no_existe.*<\?> lanzó excepción')
-            $res['Evento: log fixture-ev "log-hola"'] = (E '^\[log\] .*"fixture-ev" "log-hola"')
-            $res['Evento: cripto AES/GCM/NoPadding'] = (E '^\[crypto\] crypto\.init .*"AES/GCM/NoPadding"')
-            $res['Evento: intent PING (extras k=v, n=3)'] = (E '^\[intent\] intent\.start .*com\.lordmacu\.fixture\.PING.*k=v, n=3')
-            $res['Evento: carga dinamica dex.load (base.apk)'] = (E '^\[dex\] dex\.load .*base\.apk')
-            $res['Evento: excepcion lanzada ev-boom'] = (E '^\[exception\] exception\.throw .*IllegalArgumentException.* "ev-boom"')
-            $res['Evento: excepcion atrapada ev-boom (exc=2)'] = (E '^\[exception\] exception\.catch .*IllegalArgumentException.* "ev-boom"')
+            $res['Evento: prefs.put clave=valor (fx.xml)'] = (EvHas '^\[prefs\] prefs\.put clave=valor \(fx\.xml\)')
+            $res['Evento: SQL INSERT INTO t VALUES(?) con [7], ms y ok'] = (EvHas '^\[sql\] sql\.exec INSERT INTO t VALUES\(\?\) \[7\] [\d.]+ ms ok')
+            $res['Evento: SQL que lanza (<?> lanzo excepcion)'] = (EvHas '^\[sql\] sql\.exec INSERT INTO no_existe VALUES\(1\) <\?> lanzó excepción')
+            $res['Evento: log fixture-ev "log-hola"'] = (EvHas '^\[log\] .*"fixture-ev" "log-hola"')
+            $res['Evento: cripto AES/GCM/NoPadding'] = (EvHas '^\[crypto\] crypto\.init .*"AES/GCM/NoPadding"')
+            $res['Evento: intent PING (extras k=v, n=3)'] = (EvHas '^\[intent\] intent\.start .*com\.lordmacu\.fixture\.PING.*k=v, n=3')
+            $res['Evento: carga dinamica dex.load (base.apk)'] = (EvHas '^\[dex\] dex\.load .*base\.apk')
+            $res['Evento: excepcion lanzada ev-boom'] = (EvHas '^\[exception\] exception\.throw .*IllegalArgumentException.* "ev-boom"')
+            $res['Evento: excepcion atrapada ev-boom (exc=2)'] = (EvHas '^\[exception\] exception\.catch .*IllegalArgumentException.* "ev-boom"')
         }
     } else {
         $res['Se vio trafico de red decodificado (lineas [red])'] = ($red.Count -gt 0)
-        if ($Expect) { $res["Red: se ve '$Expect'"] = (R ([regex]::Escape($Expect))) }
+        if ($Expect) { $res["Red: se ve '$Expect'"] = (RedHas ([regex]::Escape($Expect))) }
     }
 
     $res['La app sigue viva (mismo pid)'] = (((Sh "pidof $Pkg").Trim() -split '\s+') -contains $appPid)
