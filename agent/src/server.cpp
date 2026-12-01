@@ -70,6 +70,13 @@ void readCommands(int fd, const ServerHooks& h) {
         h.limits(maxStr, hasMaxBytes, maxBytes);
         break;
       }
+      case 0x85: {
+        uint32_t reqId = 0;
+        std::vector<std::string> lines;
+        if (!parseHooksAdd(b.data() + 1, len - 1, reqId, lines)) return;
+        h.hooksAdd(reqId, std::move(lines));
+        break;
+      }
       default: break;  // comando desconocido: se ignora
     }
   }
@@ -90,6 +97,14 @@ bool parseLimits(const uint8_t* p, size_t n, uint32_t& maxStringBytes, bool& has
   hasMaxBytes = n == 8;
   if (hasMaxBytes) maxBytes = rd32(p + 4);
   return true;
+}
+
+bool parseHooksAdd(const uint8_t* p, size_t n, uint32_t& reqId, std::vector<std::string>& lines) {
+  lines.clear();
+  if (n < 4) return false;
+  reqId = rd32(p);
+  size_t off = 4;
+  return readList(p, n, off, lines) && off == n;
 }
 
 int serverListen(int pid) {

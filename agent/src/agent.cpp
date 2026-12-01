@@ -417,6 +417,12 @@ Filter launchFilter() {
 }
 
 void cmdConnected() { gNamesGen.fetch_add(1); }
+// shortcut: provisional sin ganchos dinamicos, responde siempre status 2 sin resultados; la Task 4 de la fase 3 lo implementa.
+void cmdHooksAdd(uint32_t reqId, std::vector<std::string>) {
+  std::vector<uint8_t> f;
+  WireWriter(f).hooksResult(reqId, 2, {});
+  emitterQueueReply(f.data(), f.size());
+}
 void cmdLimits(uint32_t maxStr, bool hasMaxBytes, uint32_t maxBytes) {
   gMaxStr.store(std::min(maxStr, kMaxMaxStr));
   if (hasMaxBytes) gMaxBytes.store(std::min(maxBytes, kMaxMaxBytes));
@@ -439,7 +445,7 @@ void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
 }
 
 void JNICALL serverThread(jvmtiEnv*, JNIEnv*, void* arg) {
-  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected};
+  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd};
   serverLoop(static_cast<int>(reinterpret_cast<intptr_t>(arg)), gOpt.uid, hooks);
 }
 

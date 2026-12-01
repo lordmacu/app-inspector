@@ -1,4 +1,11 @@
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -123,10 +130,10 @@ void hook(std::vector<uint8_t>& b, size_t payload) {
 }
 }  // namespace
 
-TEST_CASE("v2: HELLO anuncia la version 2") {
+TEST_CASE("v3: HELLO anuncia la version 3") {
   std::vector<uint8_t> out;
   insp::writeHello(out, 7, "p", true);
-  CHECK(out == std::vector<uint8_t>{0x0d, 0, 0, 0, 0x01, 0x02, 0x00, 7, 0, 0, 0, 1, 0, 0, 0, 'p', 1});
+  CHECK(out == std::vector<uint8_t>{0x0d, 0, 0, 0, 0x01, 0x03, 0x00, 7, 0, 0, 0, 1, 0, 0, 0, 'p', 1});
 }
 
 TEST_CASE("v2: DROPPED lleva total, traza y ganchos") {
@@ -359,4 +366,81 @@ TEST_CASE("tramas fuera del ring: el presupuesto acota lo pendiente") {
   insp::freeIndirect(all, lost);
   CHECK(lost.hooks == ms.size());
   CHECK(insp::indirectBytes() == base);
+}
+
+// --- Canal de respuestas (v3) ---
+
+namespace {
+std::vector<uint8_t> reply(uint32_t reqId, size_t len) {  // trama HOOKS_RESULT de `len` bytes en total
+  std::vector<uint8_t> f;
+  insp::WireWriter w(f);
+  w.hooksResult(reqId, 0, std::vector<insp::HookAddResult>((len - 4 - 1 - 7) / 3, insp::HookAddResult{1, 0}));
+  return f;
+}
+}  // namespace
+
+// Debe correr antes que el de abajo, que arranca el hilo emisor (orden del archivo, el de doctest por defecto).
+TEST_CASE("sin cliente la respuesta se descarta") {
+  auto r = reply(1, 4 + 1 + 7 + 3);
+  CHECK(!insp::emitterQueueReply(r.data(), r.size()));
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  CHECK(insp::emitterQueueReply(r.data(), r.size()));
+  CHECK(!insp::emitterQueueReply(r.data(), r.size() - 1));  // largo que no cuadra
+  CHECK(!insp::emitterQueueReply(nullptr, 0));
+  auto big = reply(2, insp::kReplyMaxBytes + 3);  // mas de 64 KiB
+  CHECK(!insp::emitterQueueReply(big.data(), big.size()));
+  // Al irse el cliente la cola se vacia: el siguiente cliente tiene la cota entera (256 KiB = 4 tramas de 64 KiB).
+  insp::emitterDetach(sv[0]);
+  CHECK(!insp::emitterQueueReply(r.data(), r.size()));
+  insp::emitterAttach(sv[0]);
+  auto full = reply(3, insp::kReplyMaxBytes);
+  REQUIRE(full.size() <= insp::kReplyMaxBytes);
+  REQUIRE(4 * full.size() + r.size() > insp::kReplyQueueBytes);
+  for (int i = 0; i < 4; i++) CHECK(insp::emitterQueueReply(full.data(), full.size()));
+  CHECK(!insp::emitterQueueReply(r.data(), r.size()));  // llena
+  insp::emitterDetach(sv[0]);
+  close(sv[0]);
+  close(sv[1]);
+}
+
+TEST_CASE("respuesta encolada sale tras los HOOK_DEF y antes de los rings") {
+  insp::emitterResetHookDefsForTest();
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  std::vector<uint8_t> def;
+  {
+    insp::WireWriter w(def);
+    w.begin(insp::MSG_HOOK_DEF); w.u16(0x4000); w.str("screen"); w.str("x"); w.end();
+  }
+  REQUIRE(insp::emitterRegisterHookDef(def.data(), def.size()));
+  auto r = reply(9, 4 + 1 + 7 + 3);
+  REQUIRE(insp::emitterQueueReply(r.data(), r.size()));
+  std::vector<uint8_t> th;
+  thread(th);
+  REQUIRE(insp::emit(th.data(), th.size()));  // al ring de este hilo, despues de encolar la respuesta
+  // El emisor vive lo que vive el proceso (como en el agente): un solo hilo para todo el binario de tests.
+  static std::atomic<bool> capture{false};
+  std::thread(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{}).detach();
+  std::vector<uint8_t> in;
+  std::vector<int> got;
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::find(got.begin(), got.end(), insp::MSG_THREAD) == got.end() && std::chrono::steady_clock::now() < until) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(sv[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+    got = types(in);
+  }
+  got.erase(std::remove(got.begin(), got.end(), insp::MSG_DROPPED), got.end());  // otros tests cuentan descartes
+  CHECK(got == std::vector<int>{insp::MSG_HELLO, insp::MSG_HOOK_DEF, insp::MSG_HOOKS_RESULT, insp::MSG_THREAD});
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  close(sv[0]);
+  close(sv[1]);
+  insp::emitterResetHookDefsForTest();
 }

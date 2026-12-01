@@ -77,6 +77,9 @@ std::mutex gHookDefMu;
 std::vector<uint8_t>& gHookDefs = *new std::vector<uint8_t>;
 
 std::mutex gClientMu;
+// Cola de respuestas (emitterQueueReply). La protege gClientMu: "sin cliente" y el vaciado de emitterDetach van juntos
+// con el cambio de cliente, sin un segundo mutex que ordenar. Nunca se libera (como gHookDefs).
+std::vector<uint8_t>& gReplies = *new std::vector<uint8_t>;
 
 // Despertador del emisor: el ciclo normal drena cada 20 ms; un hilo que emite ganchos grandes (red: 8-64 KiB por
 // evento) llena su ring de 128 KiB antes. Cuando un ring de ganchos pasa de 1/4 lleno, el productor despierta al
@@ -245,7 +248,7 @@ DropCounts countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes) {
     if (n < 5 || p + n > b.size()) break;
     uint8_t type = b[p + 4];
     if (p + n > sentBytes && type != MSG_HELLO && type != MSG_METHOD_DEF && type != MSG_DROPPED && type != MSG_HOOK_DEF &&
-        type != kMsgIndirect)
+        type != MSG_HOOKS_RESULT && type != kMsgIndirect)
       lost.add(channelOf(type));
     p += n;
   }
@@ -267,6 +270,18 @@ bool emitterRegisterHookDef(const uint8_t* frame, size_t len) noexcept {
     return true;
   } catch (...) {
     countDropped(Channel::Hooks);
+    return false;
+  }
+}
+
+bool emitterQueueReply(const uint8_t* frame, size_t len) noexcept {
+  if (!frame || len < 5 || len > kReplyMaxBytes || 4 + static_cast<size_t>(rd32(frame)) != len) return false;
+  try {
+    std::lock_guard<std::mutex> g(gClientMu);
+    if (gClientFd < 0 || gReplies.size() + len > kReplyQueueBytes) return false;
+    gReplies.insert(gReplies.end(), frame, frame + len);
+    return true;
+  } catch (...) {
     return false;
   }
 }
@@ -436,11 +451,11 @@ void emitterAttach(int fd) {
 
 void emitterDetach(int fd) {
   std::lock_guard<std::mutex> g(gClientMu);
-  if (gClientFd == fd) { gClientFd = -1; gClientGen++; }
+  if (gClientFd == fd) { gClientFd = -1; gClientGen++; gReplies.clear(); }
 }
 
 void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* captureOn, BacklogBudget budget) {
-  std::vector<uint8_t> chunk, out;
+  std::vector<uint8_t> chunk, out, replies;
   std::vector<uint8_t> hooksTmp;  // ring de ganchos drenado, con marcadores de tramas fuera del ring
   std::vector<uint8_t> pend;  // enviado en parte al cliente actual (ver sendSome)
   size_t pendOff = 0;
@@ -503,6 +518,8 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
           hookDefsSent = 0;
           lastDropped = DropCounts{};
         }
+        replies.clear();
+        replies.swap(gReplies);  // del cliente actual (emitterDetach vacia la cola); sin cliente se descartan abajo
       }
 
       if (fd < 0) {
@@ -514,6 +531,8 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         if (helloNow) writeHello(out, pid, process, captureOn->load());
         // Despues de drenar los rings: todo HOOK de esta tanda tiene su HOOK_DEF ya registrado (ver el contrato).
         appendHookDefs(out, hookDefsSent);
+        // Tomadas antes que estos HOOK_DEF: todo HOOK_DEF registrado antes de encolar una respuesta ya va delante.
+        out.insert(out.end(), replies.begin(), replies.end());
         if (helloNow) {
           appendWithDefs(out, backlog.bytes, sent);
           needHello = false;

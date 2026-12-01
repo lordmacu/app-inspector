@@ -7,7 +7,7 @@
 namespace insp {
 
 // Version del protocolo que anuncia HELLO (ver docs/protocol.md).
-constexpr uint16_t kProtocolVersion = 2;
+constexpr uint16_t kProtocolVersion = 3;
 
 // Tipos de mensaje agente -> Inspector.
 constexpr uint8_t MSG_HELLO = 0x01;
@@ -18,6 +18,13 @@ constexpr uint8_t MSG_DROPPED = 0x05;
 constexpr uint8_t MSG_THREAD = 0x06;
 constexpr uint8_t MSG_HOOK_DEF = 0x07;  // u16 hookId, str categoria, str nombre
 constexpr uint8_t MSG_HOOK = 0x08;      // u64 ts, u32 tid, u16 hookId, u8 fase, u64 objId, u8 n, value x n
+constexpr uint8_t MSG_HOOKS_RESULT = 0x09;  // v3, respuesta a HOOKS_ADD: u32 reqId, u8 status, u16 n, (u16 hookId, u8 estado) x n
+
+// Estado de una linea de HOOKS_ADD en HOOKS_RESULT (ver docs/protocol.md).
+struct HookAddResult {
+  uint16_t hookId;  // 0xFFFF si la linea es invalida
+  uint8_t state;    // 0 instalado, 1 pendiente, 2 no disponible, 3 linea invalida
+};
 
 // Little-endian. Trama: u32 len | u8 type | payload (ver protocol.md).
 class WireWriter {
@@ -51,6 +58,13 @@ class WireWriter {
   void valueUnreadable() { u8(12); }
   // BYTES (13): u8 truncated, u32 totalLen (largo original), u32 n, n bytes; n = min(totalLen, maxBytes).
   void valueBytes(const uint8_t* p, size_t n, size_t maxBytes);
+
+  // Trama HOOKS_RESULT completa (begin/end incluidos). status: 0 ok, 1 rechazado (> 64 lineas), 2 sin breakpoints.
+  void hooksResult(uint32_t reqId, uint8_t status, const std::vector<HookAddResult>& r) {
+    begin(MSG_HOOKS_RESULT); u32(reqId); u8(status); u16(static_cast<uint16_t>(r.size()));
+    for (const HookAddResult& x : r) { u16(x.hookId); u8(x.state); }
+    end();
+  }
 
  private:
   template <class T> void raw(T v) { for (size_t i = 0; i < sizeof(T); i++) o_.push_back((uint8_t)(v >> (8 * i))); }

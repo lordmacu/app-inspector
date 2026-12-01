@@ -2,7 +2,6 @@ package com.lordmacu.inspector.mapping
 
 import java.io.File
 import org.junit.Assert.*
-import org.junit.Assume
 import org.junit.Test
 
 class HookLineTest {
@@ -19,13 +18,18 @@ class HookLineTest {
         assertFalse(HookLine.isValid("Lx/A;|m|()Z|c|c.n||ret.campo"))                   // ret.campo
         assertTrue(HookLine.isValid("Lx/A;|getX-impl|()I|c|c.n|this|"))                 // nombre Kotlin con guion
         assertFalse(HookLine.isValid("x/A;|m|()V|c|c.n|this|"))                         // clase mal formada
+        assertFalse(HookLine.isValid("Lx/A\u0000junk;|m|()V|c|c.n|this|"))               // NUL
     }
+
+    /** Regla de hooklines.txt (igual en hookspec_test.cpp): `\xHH` se decodifica a ese carácter antes de parsear. */
+    private fun decodeEscapes(l: String) = Regex("""\\x([0-9a-fA-F]{2})""").replace(l) { it.groupValues[1].toInt(16).toChar().toString() }
 
     @Test fun sharedCases() {
         val f = File("../agent/test/data/hooklines.txt")
-        // TODO(integración Task 1): cuando exista agent/test/data/hooklines.txt, quitar este Assume para que falle si falta.
-        Assume.assumeTrue("hooklines.txt aún no existe (Task 1)", f.isFile)
-        for (l in f.readLines()) when {
+        // Archivo compartido con el test C++ de la gramática (los tests corren en app/).
+        val lines = f.readLines().map(::decodeEscapes)
+        assertTrue(lines.any { it.startsWith("ok ") } && lines.any { it.startsWith("bad ") })
+        for (l in lines) when {
             l.startsWith("ok ") -> assertTrue(l, HookLine.isValid(l.removePrefix("ok ")))
             l.startsWith("bad ") -> assertFalse(l, HookLine.isValid(l.removePrefix("bad ")))
         }

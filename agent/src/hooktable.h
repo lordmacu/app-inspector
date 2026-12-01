@@ -11,9 +11,13 @@ namespace insp {
 
 // ===== Guia para tablas de ganchos =====
 // - Una entrada = (clase en formato interno, metodo, descriptor JNI, categoria, nombre, onEntry, onReturn). hookId =
-//   indice en hookTable(). (clase, metodo, firma) no se repite en toda la tabla: validateHook(table, i) lo rechaza y
+//   indice en hookTable() (secciones en este orden: kHooks, eventhooks.inc, screenhooks.inc; lo nuevo va al FINAL para
+//   no mover los hookId existentes). (clase, metodo, firma) no se repite en toda la tabla: validateHook(table, i) lo rechaza y
 //   hooktable_test lo exige sobre la tabla completa.
-// - Pasos en onEntry: ARG, ARG_BYTES, FIELD, THIS_ID (se leen en vivo en la location 0).
+// - Pasos en onEntry: ARG, ARG_BYTES, FIELD, THIS_ID, THIS (se leen en vivo en la location 0).
+// - THIS() (this como valor OBJECT con su clase real) va SOLO en onEntry: validateHook lo rechaza en onReturn, asi que
+//   arm (saveEntry), saveStep y writeReturnStep no lo conocen. Lo mismo la gramatica de texto (hookspec.h): this,
+//   argN y sus campos solo en la entrada; en el retorno solo ret e id.
 // - Pasos en onReturn: RET y RET_BYTES_FROM_ENTRY, y tambien ARG, ARG_BYTES, FIELD, THIS_ID. En el retorno solo se lee
 //   EN VIVO el registro del return* (RET y el largo de RET_BYTES_FROM_ENTRY): los registros de argumentos pueden estar
 //   reutilizados. Todo lo demas se CAPTURA EN LA ENTRADA: primitivos por valor; objetos/arreglos como referencia que se
@@ -59,6 +63,7 @@ enum class StepOp : uint8_t {
                       // campos; directo sin hb: GetDirectBufferAddress.
   Packet,             // PACKET(i): DatagramPacket i -> BYTES buf[offset..offset+length] (campos). En onReturn usa el
                       // paquete guardado en la entrada (el largo ya es el recibido).
+  This,               // THIS(): SOLO onEntry. this como valor (OBJECT con la clase real del objeto, como ARG de un objeto)
 };
 
 struct Step {
@@ -80,6 +85,7 @@ constexpr Step RET_BYTES_FROM_ENTRY(int iArr = 0, int iOff = 1) {
 constexpr Step FIELD(int argIdx, const char* name, const char* sig) {
   return Step{StepOp::Field, static_cast<int8_t>(argIdx), 0, 0, name, sig};
 }
+constexpr Step THIS() { return Step{StepOp::This, 0, 0, 0, nullptr, nullptr}; }
 constexpr Step THIS_ID() { return Step{StepOp::ThisId, 0, 0, 0, nullptr, nullptr}; }
 constexpr Step ID_FIELD(const char* name, const char* sig) { return Step{StepOp::IdField, -1, 0, 0, name, sig}; }
 constexpr Step BUF_FROM_ENTRY(int i) { return Step{StepOp::BufFromEntry, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }

@@ -25,6 +25,9 @@ class ViewsActivity : FragmentActivity() {
             if (lista == null) { android.util.Log.w("fixture", "fx-screen lista-sin-vista"); return@postDelayed }
             ScreensScenario.step("click-titulo")
             lista.findViewById<TextView>(R.id.titulo).performClick()
+            // Un toque largo conocido (sin listener): los e2e esperan ui.longclick del titulo.
+            android.util.Log.i("fixture", "fx-longclick titulo")
+            lista.findViewById<TextView>(R.id.titulo).performLongClick()
             lista.findViewById<Button>(R.id.boton_detalle).performClick()
             h.post {
                 ScreensScenario.step("detalle")

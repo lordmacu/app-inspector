@@ -90,6 +90,7 @@ const HookSpec kHooks[] = {
 #undef INSP_CONSCRYPT
 
 #include "eventhooks.inc"
+#include "screenhooks.inc"
 
 // Descriptor de un tipo de campo bien formado (una sola entrada).
 bool isFieldDesc(std::string_view d) {
@@ -143,6 +144,9 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
         if (!s.fieldSig || !isFieldDesc(s.fieldSig)) { why = "FIELD con firma de campo mal formada"; return false; }
         break;
       }
+      case StepOp::This:
+        if (isReturn) { why = "THIS en onReturn (solo en la entrada)"; return false; }
+        break;
       case StepOp::ThisId:
         if (++thisIds > 1) { why = "THIS_ID repetido"; return false; }
         break;
@@ -211,10 +215,12 @@ bool sameId(const Step* a, const Step* b) {
 }  // namespace
 
 const HookSpec* hookTable(size_t* count) {
-  // Tabla unica = ganchos de prueba/red (kHooks) + eventos (kEventHooks, eventhooks.inc); hookId = indice aqui.
+  // Tabla unica = ganchos de prueba/red (kHooks) + eventos (kEventHooks, eventhooks.inc) + pantalla e interfaz
+  // (kScreenHooks, screenhooks.inc, al final: no mueve los hookId de antes); hookId = indice aqui.
   static const std::vector<HookSpec> all = [] {
     std::vector<HookSpec> v(std::begin(kHooks), std::end(kHooks));
     v.insert(v.end(), std::begin(kEventHooks), std::end(kEventHooks));
+    v.insert(v.end(), std::begin(kScreenHooks), std::end(kScreenHooks));
     return v;
   }();
   if (count) *count = all.size();
