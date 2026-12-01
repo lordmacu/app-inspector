@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +65,16 @@ class InspectorSettings private constructor(context: Context) {
 
     private fun incKey(pkg: String) = stringPreferencesKey("include:$pkg")
     private fun excKey(pkg: String) = stringPreferencesKey("exclude:$pkg")
+    private fun excModeKey(pkg: String) = intPreferencesKey("excmode:$pkg")
+
+    /** Modo de excepciones del agente para [pkg]: 1 (por defecto) o 2 (también dónde se atrapan; más lento). */
+    fun excMode(pkg: String): Flow<Int> = store.data.map { p -> (p[excModeKey(pkg)] ?: 1).takeIf { it in 0..2 } ?: 1 }
+
+    suspend fun setExcMode(pkg: String, mode: Int) {
+        require(mode in 0..2)
+        store.edit { p -> p[excModeKey(pkg)] = mode }
+    }
+
     private fun mutedKey(pkg: String, version: String) = stringSetPreferencesKey("muted:$pkg:$version")
 
     private fun split(s: String?): List<String> = s?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()

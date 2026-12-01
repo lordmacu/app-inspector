@@ -59,6 +59,14 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
     /** Apps cuya base de sesiones no se pudo abrir (p. ej. la creó una versión más nueva): mensaje en español. */
     val storeErrors = MutableStateFlow<Map<String, String>>(emptyMap())
 
+    /** Apps con "registrar dónde se atrapan las excepciones" (exc=2 del agente). */
+    val excDeep = MutableStateFlow<Set<String>>(emptySet())
+
+    fun setExcDeep(pkg: String, on: Boolean) {
+        excDeep.value = if (on) excDeep.value + pkg else excDeep.value - pkg
+        viewModelScope.launch { withContext(Dispatchers.IO) { settings.setExcMode(pkg, if (on) 2 else 1) } }
+    }
+
     /** null = aún no se sabe; true = inspectord respondió a `status`. */
     val daemonOk = MutableStateFlow<Boolean?>(null)
     val overlayGranted = MutableStateFlow(true)
@@ -86,6 +94,7 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         val en = runCatching { settings.enabledApps.first() }.getOrDefault(emptySet())
         val r = withContext(Dispatchers.IO) { loadSessionsFor(en, ::storeFor) }
         sessions.value = r.sessions
+        excDeep.value = withContext(Dispatchers.IO) { en.filter { runCatching { settings.excMode(it).first() }.getOrDefault(1) == 2 }.toSet() }
         storeErrors.value = r.errors
     }
 

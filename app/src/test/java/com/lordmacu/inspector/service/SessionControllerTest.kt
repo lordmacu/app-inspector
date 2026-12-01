@@ -42,7 +42,7 @@ class SessionControllerTest {
 
     private fun controller(gate: CompletableDeferred<Unit>, daemon: Result<Int>, link: AgentLink) = SessionController(
         scope, recorder, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) },
-        { _, _, _ -> daemon }, { link },
+        { _, _, _, _ -> daemon }, { link },
     )
 
     private suspend fun awaitState(c: SessionController, pkg: String, st: SessionState): LiveSession =
@@ -89,7 +89,7 @@ class SessionControllerTest {
         }
         val fake = AtomicLong(0)
         c = SessionController(
-            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _ -> Result.success(9) }, { link },
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _ -> Result.success(9) }, { link },
             clock = { fake.addAndGet(250) }, newBrake = { AutoBrake(limitPerSec = 1, sustainMs = 2000) },
         )
         c.launch("com.brake", true)
@@ -118,7 +118,7 @@ class SessionControllerTest {
         }
         val c = SessionController(
             scope, recorder, { "1.0" to FilterSet(listOf("com.r."), emptyList()) },
-            { _, _, _ -> launches.incrementAndGet(); Result.success(77) },
+            { _, _, _, _ -> launches.incrementAndGet(); Result.success(77) },
             { pid -> connects.add(pid); if (connects.size == 1) failing else healthy },
             probe = { it == 77 && connects.size == 1 },
         )
@@ -143,7 +143,7 @@ class SessionControllerTest {
             override fun close() {}
         }
         val c = SessionController(
-            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _ -> Result.success(5) }, { failing },
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _ -> Result.success(5) }, { failing },
             probe = { false },
         )
         c.launch("com.dead", false)
@@ -153,7 +153,7 @@ class SessionControllerTest {
     @Test fun newerProtocolFailsWithoutReconnect() = runBlocking {
         val gate = CompletableDeferred<Unit>().apply { complete(Unit) }
         val c = SessionController(
-            scope, recorder, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _ -> Result.success(6) },
+            scope, recorder, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _ -> Result.success(6) },
             { FakeLink(listOf(AgentMessage.Hello(9, 6, "com.n", false))) }, probe = { true },
         )
         c.launch("com.n", false)
@@ -165,7 +165,7 @@ class SessionControllerTest {
         val launches = AtomicLong(0)
         val c = SessionController(
             scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
-            { _, _, _ -> launches.incrementAndGet(); Result.success(1) },
+            { _, _, _, _ -> launches.incrementAndGet(); Result.success(1) },
             { pid -> connects.add(pid); FakeLink(listOf(AgentMessage.Enter(1, 1, 0, 1, emptyList()))) },
         )
         c.adoptOrphan("com.o", 4242, "el Inspector se reinició; la app sigue viva")
@@ -187,7 +187,7 @@ class SessionControllerTest {
         val gate = CompletableDeferred<Unit>()
         val c = SessionController(
             scope, rec, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) },
-            { _, _, _ -> Result.success(7) }, { FakeLink(emptyList()) },
+            { _, _, _, _ -> Result.success(7) }, { FakeLink(emptyList()) },
         )
         c.launch(pkg, false)
         gate.complete(Unit)

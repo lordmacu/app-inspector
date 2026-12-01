@@ -62,6 +62,8 @@ fun liveStatusText(s: LiveSession?): String? = when (s?.state) {
     SessionState.DISCONNECTED -> "Desconectado (la app sigue viva): ${s.error ?: "enlace perdido"}"
 }
 
+internal const val EXC_DEEP_LABEL = "Registrar dónde se atrapan las excepciones (más lento)"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppsScreen(vm: AppsViewModel) {
@@ -70,6 +72,7 @@ fun AppsScreen(vm: AppsViewModel) {
     val live by vm.live.collectAsState()
     val sessions by vm.sessions.collectAsState()
     val storeErrors by vm.storeErrors.collectAsState()
+    val excDeep by vm.excDeep.collectAsState()
     val daemonOk by vm.daemonOk.collectAsState()
     val overlayOk by vm.overlayGranted.collectAsState()
     val a11yOk by vm.accessibilityOn.collectAsState()
@@ -112,6 +115,7 @@ fun AppsScreen(vm: AppsViewModel) {
                     sessions = sessions[app.pkg].orEmpty(), storeError = storeErrors[app.pkg],
                     fromStart = fromStart[app.pkg] ?: false,
                     onFromStart = { fromStart[app.pkg] = it },
+                    excDeep = app.pkg in excDeep, onExcDeep = { vm.setExcDeep(app.pkg, it) },
                     onToggle = { vm.setEnabled(app.pkg, it) },
                     onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: false) },
                     onReconnect = { vm.reconnect(app.pkg) },
@@ -156,7 +160,7 @@ private fun WarnCard(msg: String, action: String, onClick: () -> Unit) {
 @Composable
 private fun AppItem(
     app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>, storeError: String?,
-    fromStart: Boolean, onFromStart: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
+    fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
     onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit,
 ) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -180,6 +184,10 @@ private fun AppItem(
                 Spacer(Modifier.width(8.dp))
                 Checkbox(checked = fromStart, onCheckedChange = onFromStart)
                 Text("capturar desde el arranque", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = excDeep, onCheckedChange = onExcDeep)
+                Text(EXC_DEEP_LABEL, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             }
             liveStatusText(live)?.let {
                 Text(

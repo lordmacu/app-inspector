@@ -70,7 +70,8 @@ class InspectorService : Service() {
                 val v = versionOf(pkg)
                 v to InspectorSettings.getInstance(applicationContext).effective(pkg, v).first()
             },
-            daemonLaunch = { pkg, trace, include -> daemon.launch(pkg, trace, include) },
+            daemonLaunch = { pkg, trace, include, exc -> daemon.launch(pkg, trace, include, exc) },
+            excMode = { pkg -> InspectorSettings.getInstance(applicationContext).excMode(pkg).first() },
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
             probe = ::probe,
         )

@@ -1,0 +1,115 @@
+package com.lordmacu.inspector.net
+
+import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.TextFormat
+
+/**
+ * Salida de texto de `InspectorCtl dump --net`: pasa los ganchos de red por [HookToNetChunk] + [ConnectionAssembler]
+ * y devuelve líneas en español (`[red] GET https://127.0.0.1:9443/hello → 200 (34 B, 12 ms) HTTP/1.1 TLS 127.0.0.1:9443`).
+ * Los ganchos que no son de red (eventos) pasan por [TextFormat.hookLine]. Nunca lanza.
+ */
+class NetDump(private val warn: (String) -> Unit = {}) {
+    private val assembler = ConnectionAssembler()
+    private val peers = HashMap<Long, HookToNetChunk.Conn>()
+    private val tlsConns = HashSet<Long>()
+    private val open = LinkedHashSet<Long>()
+    private val warned = HashSet<Int>()
+
+    /** Líneas para un gancho; vacío si solo alimentó el ensamblador (aún no hay nada completo que mostrar). */
+    fun hook(h: AgentMessage.Hook, defs: Map<Int, AgentMessage.HookDef>): List<String> {
+        val def = defs[h.hookId]
+        return try {
+            if (def == null || def.category != HookToNetChunk.CATEGORY) listOf(TextFormat.hookLine(h, defs)) else net(h, def, defs)
+        } catch (e: Exception) {
+            warn("red: fallo decodificando un gancho: $e")
+            emptyList()
+        }
+    }
+
+    private fun net(h: AgentMessage.Hook, def: AgentMessage.HookDef, defs: Map<Int, AgentMessage.HookDef>): List<String> {
+        HookToNetChunk.conn(h, def)?.let {
+            peers[it.connId] = it
+            if (it.tls) tlsConns += it.connId
+            return listOf(
+                TextFormat.escape("[red] conexión #${hex(it.connId)} → ${it.label ?: "destino desconocido"}" + if (it.tls) " TLS" else ""),
+            )
+        }
+        val m = HookToNetChunk.map(h, def)
+        if (m == null) {
+            // Un gancho net que el adaptador no entiende se muestra una vez (como línea de gancho normal).
+            return if (!HookToNetChunk.recognizes(def) && warned.add(def.hookId)) listOf(TextFormat.hookLine(h, defs)) else emptyList()
+        }
+        val c = m.chunk
+        open += c.connId
+        val tls = c.tls || c.connId in tlsConns
+        return assembler.feed(if (tls == c.tls) c else c.copy(tls = tls)).map { render(it, tls) }
+    }
+
+    /** Fin del dump: lo que quedó a medias sale marcado como cortado. */
+    fun finish(): List<String> {
+        val out = ArrayList<String>()
+        for (id in open.toList()) {
+            try { assembler.close(id).forEach { out += render(it, id in tlsConns, closing = true) } } catch (_: Exception) { }
+        }
+        open.clear()
+        return out
+    }
+
+    private fun render(item: NetItem, tls: Boolean, closing: Boolean = false): String {
+        val peer = peers[item.connId]?.label
+        val tail = (if (tls) " TLS" else "") + (peer?.let { " $it" } ?: "")
+        val cut = if (closing) " (cortado al cerrar)" else ""
+        return TextFormat.escape(
+            when (item) {
+                is HttpExchange -> {
+                    val ms = (item.endTs - item.startTs) / 1_000_000
+                    val ws = if (item.status == 101) " WebSocket" else ""
+                    val bodies = buildString {
+                        if (item.reqBody.isNotEmpty()) append(" | pedido: ").append(preview(item.reqDecoded?.toByteArray() ?: item.reqBody))
+                        if (item.respBody.isNotEmpty()) append(" | respuesta: ").append(preview(item.respDecoded?.toByteArray() ?: item.respBody))
+                    }
+                    "[red] ${item.method} ${item.url} → ${item.status} (${item.respBody.size} B, $ms ms) ${item.protocol}$ws$tail" +
+                        (if (item.truncated) " TRUNCADO" else "") + bodies + cut
+                }
+                is WsMessage -> {
+                    val dir = if (item.outgoing) "saliente" else "entrante"
+                    val body = item.text?.let { "\"" + clip(it) + "\"" } ?: preview(item.bytes)
+                    "[red] WebSocket $dir ${wsKind(item.opcode)} (${item.bytes.size} B)$tail $body"
+                }
+                is RawChunk -> {
+                    val dir = if (item.outgoing) "saliente" else "entrante"
+                    "[red] crudo $dir (${item.bytes.size} B)$tail ${preview(item.bytes)}" + (if (item.truncated) " TRUNCADO" else "") + cut
+                }
+            },
+        )
+    }
+
+    private fun wsKind(op: Int) = when (op) {
+        1 -> "texto"
+        2 -> "binario"
+        8 -> "cierre"
+        9 -> "ping"
+        10 -> "pong"
+        else -> "opcode $op"
+    }
+
+    private fun clip(s: String) = if (s.length > PREVIEW) s.take(PREVIEW) + "…" else s
+
+    /** Texto si los bytes son casi todo imprimible; si no, los primeros bytes en hex. */
+    private fun preview(b: ByteArray): String {
+        val n = minOf(b.size, PREVIEW)
+        val printable = (0 until n).count { val c = b[it].toInt() and 0xFF; c in 0x20..0x7e || c == 9 || c == 10 || c == 13 }
+        if (n > 0 && printable * 10 >= n * 9) {
+            return "\"" + String(b, 0, n, Charsets.ISO_8859_1) + "\"" + if (b.size > n) "…" else ""
+        }
+        val sb = StringBuilder("hex ")
+        for (i in 0 until minOf(b.size, 16)) sb.append("%02x".format(b[i].toInt() and 0xFF))
+        return sb.toString() + if (b.size > 16) "…" else ""
+    }
+
+    private fun hex(v: Long) = java.lang.Long.toHexString(v)
+
+    private companion object {
+        const val PREVIEW = 60
+    }
+}

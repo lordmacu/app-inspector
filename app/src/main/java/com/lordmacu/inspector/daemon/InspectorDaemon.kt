@@ -18,8 +18,17 @@ class InspectorDaemon(
         val a = line.trim().split(Regex("\\s+"))
         return try {
             when {
-                a[0] == "launch" && a.size >= 3 && a[2] in listOf("0", "1") ->
-                    if (AgentOptions.validInclude(a.drop(3))) launch(a[1], a[2] == "1", a.drop(3)) else "err bad-include"
+                a[0] == "launch" && a.size >= 3 && a[2] in listOf("0", "1") -> {
+                    // Opcional tras el trace: exc=0|1|2 (modo de excepciones del agente).
+                    val excTok = a.getOrNull(3)?.takeIf { it.startsWith("exc=") }
+                    val exc = if (excTok == null) AgentOptions.DEFAULT_EXC else excTok.removePrefix("exc=").toIntOrNull() ?: -1
+                    val include = a.drop(if (excTok == null) 3 else 4)
+                    when {
+                        !AgentOptions.validExc(exc) -> "err bad-exc"
+                        !AgentOptions.validInclude(include) -> "err bad-include"
+                        else -> launch(a[1], a[2] == "1", include, exc)
+                    }
+                }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
                 a[0] == "status" && a.size == 1 -> "ok " + registry.all().sorted().joinToString(",")
                 else -> "err bad-command"
@@ -40,14 +49,14 @@ class InspectorDaemon(
         return "ok"
     }
 
-    private fun launch(pkg: String, trace: Boolean, include: List<String>): String {
+    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val script = "$scriptDir/wrap-$pkg.sh"
         try {
-            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include)))
+            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include, exc)))
             shell.run("chmod", "755", script)
             registry.add(pkg)
             // setprop falla p. ej. si el valor pasa de 91 caracteres (PROP_VALUE_MAX): sin wrap no hay agente.

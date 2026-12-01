@@ -22,6 +22,15 @@ object TextFormat {
         if (h.objId != 0L) sb.append(" #").append(h.objId)
         if (d?.category == "prefs" && h.values.size == 2) {
             sb.append(' ').append(plain(h.values[0])).append('=').append(plain(h.values[1]))
+        } else if (d?.category == "prefs" && h.values.size == 3) {
+            // clave, valor, archivo de preferencias
+            sb.append(' ').append(plain(h.values[0])).append('=').append(plain(h.values[1]))
+                .append(" (").append(plain(h.values[2]).substringAfterLast('/')).append(')')
+        } else if (d?.category == "sql" && d.name.endsWith("exec") && h.values.size == 4) {
+            // sql, argumentos (o null), duración en ms (double; <?> si lanzó), resultado ok|threw
+            sb.append(' ').append(plain(h.values[0]))
+            if (h.values[1] !is WireValue.Null) sb.append(' ').append(plain(h.values[1]))
+            sb.append(' ').append(sqlMs(h.values[2])).append(' ').append(sqlOutcome(h.values[3]))
         } else {
             h.values.forEach { sb.append(' ').append(value(it)) }
         }
@@ -39,6 +48,20 @@ object TextFormat {
             else -> o.append(ch)
         }
         return o.toString()
+    }
+
+    private fun sqlMs(v: WireValue): String = when (v) {
+        is WireValue.DoubleV -> String.format(java.util.Locale.ROOT, "%.2f ms", v.v)
+        is WireValue.FloatV -> String.format(java.util.Locale.ROOT, "%.2f ms", v.v.toDouble())
+        is WireValue.IntV -> "${v.v} ms"
+        is WireValue.LongV -> "${v.v} ms"
+        else -> "<?>"
+    }
+
+    private fun sqlOutcome(v: WireValue): String = when ((v as? WireValue.Str)?.text) {
+        "ok" -> "ok"
+        "threw" -> "lanzó excepción"
+        else -> plain(v)
     }
 
     private fun plain(v: WireValue) = if (v is WireValue.Str) v.text + if (v.truncated) "…" else "" else value(v)

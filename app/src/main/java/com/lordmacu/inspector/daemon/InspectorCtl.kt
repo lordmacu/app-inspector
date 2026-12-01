@@ -12,7 +12,7 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes]"
+        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net]"
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -35,7 +35,7 @@ object InspectorCtl {
     internal fun runDump(
         source: AgentSource, durationMs: Long, helloTimeoutMs: Long,
         include: List<String>, limits: Int?, out: (String) -> Unit,
-        trace: Boolean = true, pretty: Boolean = false, bytes: Boolean = false,
+        trace: Boolean = true, pretty: Boolean = false, bytes: Boolean = false, net: Boolean = false,
     ) {
         val gotFirst = java.util.concurrent.atomic.AtomicBoolean(false)
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -63,17 +63,19 @@ object InspectorCtl {
         val defs = HashMap<Long, AgentMessage.MethodDef>()
         val hookDefs = HashMap<Int, AgentMessage.HookDef>()
         val threads = HashMap<Int, String>()
+        val netDump = if (net) com.lordmacu.inspector.net.NetDump() else null
         fun show(m: AgentMessage) {
             when (m) {
                 is AgentMessage.MethodDef -> defs[m.key] = m
                 is AgentMessage.ThreadName -> threads[m.tid] = m.name
                 is AgentMessage.HookDef -> {
                     hookDefs[m.hookId] = m
-                    if (!pretty) out("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
+                    if (!pretty && !net) out("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
                 }
                 is AgentMessage.Dropped -> if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
                 else -> {}
             }
+            if (netDump != null && m is AgentMessage.Hook) { netDump.hook(m, hookDefs).forEach(out); return }
             val line = when {
                 m is AgentMessage.Hook && pretty -> TextFormat.hookLine(m, hookDefs)
                 // Formato estable que parsean tools/e2e-*.ps1: HOOK <-|-> nombre [hilo] obj=<hex> v1, v2
@@ -91,6 +93,7 @@ object InspectorCtl {
             for (m in msgs) show(m)
         } catch (_: java.io.IOException) { // cierre por tiempo agotado
         }
+        netDump?.finish()?.forEach(out)
         source.close()
     }
 
@@ -127,16 +130,18 @@ object InspectorCtl {
     private fun launch(args: Array<String>) {
         var trace = false
         val include = mutableListOf<String>()
+        var exc = AgentOptions.DEFAULT_EXC
         var i = 2
         while (i < args.size) {
             when (args[i]) {
                 "--trace" -> trace = true
                 "--include" -> include += args.getOrNull(++i) ?: usage()
+                "--exc" -> exc = args.getOrNull(++i)?.toIntOrNull()?.takeIf { AgentOptions.validExc(it) } ?: usage()
                 else -> usage()
             }
             i++
         }
-        DaemonClient().launch(args[1], trace, include)
+        DaemonClient().launch(args[1], trace, include, exc)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
     }
@@ -149,10 +154,12 @@ object InspectorCtl {
         var trace = true
         var pretty = false
         var bytes = false
+        var net = false
         var i = 3
         while (i < args.size) {
             if (args[i] == "--no-trace") { trace = false; i++; continue } // sin START: solo ganchos (siempre activos)
             if (args[i] == "--pretty") { pretty = true; i++; continue } // ganchos como `[cat] nombre #obj valores`
+            if (args[i] == "--net") { net = true; i++; continue } // ganchos de red decodificados (HTTP, WebSocket...) en texto
             if (args[i] == "--bytes") { bytes = true; i++; continue } // BYTES completos + DROPPED (e2e de red)
             val v = args.getOrNull(i + 1) ?: usage()
             when (args[i]) {
@@ -165,10 +172,10 @@ object InspectorCtl {
         val client = AgentClient(pid)
         client.connect()
         // --bytes: salida con buffer (las lineas de red son largas; un flush por linea frena al cliente y al agente).
-        val ps = if (bytes) java.io.PrintStream(java.io.BufferedOutputStream(java.io.FileOutputStream(java.io.FileDescriptor.out), 1 shl 20), false)
+        val ps = if (bytes || net) java.io.PrintStream(java.io.BufferedOutputStream(java.io.FileOutputStream(java.io.FileDescriptor.out), 1 shl 20), false)
         else System.out
         try {
-            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { ps.println(it) }, trace, pretty, bytes)
+            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { ps.println(it) }, trace, pretty, bytes, net)
             ps.flush()
         } catch (e: DumpException) {
             ps.flush()
