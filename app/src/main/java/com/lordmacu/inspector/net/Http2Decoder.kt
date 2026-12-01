@@ -1,18 +1,15 @@
 package com.lordmacu.inspector.net
 
-import java.io.ByteArrayOutputStream
-
 /** Decodifica una conexión HTTP/2 (ambas direcciones) y produce un [HttpExchange] por stream. */
 internal class Http2Decoder(private val connId: Long, private val tls: Boolean) : ConnDecoder {
     private class Stream(val id: Int, val startTs: Long) {
         var reqHeaders: Headers = emptyList()
         var respHeaders: Headers = emptyList()
-        val reqBody = ByteArrayOutputStream()
-        val respBody = ByteArrayOutputStream()
+        val reqBody = CappedOut(NetLimits.MAX_BODY)
+        val respBody = CappedOut(NetLimits.MAX_BODY)
         var endTs = startTs
         var respEnded = false
         var reqEnded = false
-        var emitted = false
     }
 
     private class Dir {
@@ -21,30 +18,39 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         var prefaceDone = false
         var contStream = 0
         var contEnd = false
-        var contBlock: ByteArrayOutputStream? = null
+        var contDiscard = false
+        var contBlock: java.io.ByteArrayOutputStream? = null
+        var maxFrame = NetLimits.MAX_H2_FRAME
     }
 
     private val dirs = arrayOf(Dir(), Dir()) // 0 = entrante, 1 = saliente
     private val streams = LinkedHashMap<Int, Stream>()
-    private var broken = false
+    private val closed = LinkedHashSet<Int>()
+    private var lastTs = 0L
     private val preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toByteArray()
 
-    override fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long): List<NetItem> {
-        if (broken) return emptyList()
+    override var broken = false
+        private set
+
+    override fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long, truncated: Boolean): List<NetItem> {
+        val out = ArrayList<NetItem>()
+        if (broken) return out
+        lastTs = ts
         val d = dirs[if (outgoing) 1 else 0]
         d.buf.append(bytes)
-        val out = ArrayList<NetItem>()
         try {
             if (outgoing && !d.prefaceDone) {
                 if (d.buf.size < preface.size) {
-                    if (!d.buf.startsWith(preface.copyOf(d.buf.size))) d.prefaceDone = true else return out
+                    if (!d.buf.startsWith(preface.copyOf(d.buf.size))) d.prefaceDone = true
+                    else { if (truncated) broken = true; return out }
                 } else {
                     if (d.buf.startsWith(preface)) d.buf.drop(preface.size)
                     d.prefaceDone = true
                 }
             }
-            while (d.buf.size >= 9) {
+            while (!broken && d.buf.size >= 9) {
                 val len = ((d.buf[0].toInt() and 0xff) shl 16) or ((d.buf[1].toInt() and 0xff) shl 8) or (d.buf[2].toInt() and 0xff)
+                if (len > d.maxFrame) { broken = true; break }
                 if (d.buf.size < 9 + len) break
                 val type = d.buf[3].toInt() and 0xff
                 val flags = d.buf[4].toInt() and 0xff
@@ -57,16 +63,15 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         } catch (e: HpackException) {
             broken = true
         }
+        if (truncated) broken = true // hueco: no se puede seguir la sincronía de frames ni de HPACK
         return out
     }
 
-    private fun stream(id: Int, ts: Long) = streams.getOrPut(id) { Stream(id, ts) }
-
     private fun frame(d: Dir, outgoing: Boolean, type: Int, flags: Int, sid: Int, p: ByteArray, ts: Long, out: MutableList<NetItem>) {
         when (type) {
-            0 -> { // DATA
+            0 -> { // DATA: solo de streams conocidos (no resucitar streams cerrados)
+                val s = streams[sid] ?: return
                 val body = stripPadding(p, flags, 0) ?: return
-                val s = stream(sid, ts)
                 (if (outgoing) s.reqBody else s.respBody).write(body)
                 s.endTs = ts
                 if (flags and 1 != 0) endStream(s, outgoing, ts, out)
@@ -74,31 +79,52 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
             1 -> { // HEADERS
                 val frag = stripPadding(p, flags, if (flags and 0x20 != 0) 5 else 0) ?: return
                 if (flags and 0x4 != 0) headers(d, outgoing, sid, frag, flags and 1 != 0, ts, out)
-                else {
-                    d.contStream = sid
-                    d.contEnd = flags and 1 != 0
-                    d.contBlock = ByteArrayOutputStream().also { it.write(frag) }
-                }
+                else startContinuation(d, sid, flags and 1 != 0, false, frag)
             }
             9 -> { // CONTINUATION
                 val blk = d.contBlock ?: return
                 blk.write(p)
+                if (blk.size() > NetLimits.MAX_BODY) { broken = true; return }
                 if (flags and 0x4 != 0) {
                     d.contBlock = null
-                    headers(d, outgoing, d.contStream, blk.toByteArray(), d.contEnd, ts, out)
+                    val all = blk.toByteArray()
+                    if (d.contDiscard) d.hpack.decode(all) // PUSH_PROMISE: solo mantiene la tabla
+                    else headers(d, outgoing, d.contStream, all, d.contEnd, ts, out)
                 }
             }
             3 -> { // RST_STREAM
                 val s = streams[sid] ?: return
                 s.endTs = ts
-                emit(s, truncated = true, out = out)
+                emit(s, true, out)
+            }
+            4 -> { // SETTINGS: solo MAX_FRAME_SIZE (del par hacia el otro sentido)
+                if (flags and 1 != 0) return
+                var i = 0
+                while (i + 6 <= p.size) {
+                    val id = ((p[i].toInt() and 0xff) shl 8) or (p[i + 1].toInt() and 0xff)
+                    val v = ((p[i + 2].toLong() and 0xff) shl 24) or ((p[i + 3].toLong() and 0xff) shl 16) or
+                        ((p[i + 4].toLong() and 0xff) shl 8) or (p[i + 5].toLong() and 0xff)
+                    if (id == 5 && v > 16384) {
+                        val other = if (d === dirs[0]) dirs[1] else dirs[0]
+                        other.maxFrame = maxOf(other.maxFrame, minOf(v, NetLimits.MAX_H2_FRAME_HARD.toLong()).toInt())
+                    }
+                    i += 6
+                }
             }
             5 -> { // PUSH_PROMISE: solo para mantener sincronizada la tabla dinámica
                 val frag = stripPadding(p, flags, 4) ?: return
                 if (flags and 0x4 != 0) d.hpack.decode(frag)
+                else startContinuation(d, sid, false, true, frag)
             }
             else -> {}
         }
+    }
+
+    private fun startContinuation(d: Dir, sid: Int, end: Boolean, discard: Boolean, frag: ByteArray) {
+        d.contStream = sid
+        d.contEnd = end
+        d.contDiscard = discard
+        d.contBlock = java.io.ByteArrayOutputStream().also { it.write(frag) }
     }
 
     /** Quita el relleno (flag PADDED 0x8) y `skip` bytes iniciales (prioridad / id prometido). */
@@ -115,8 +141,14 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
     }
 
     private fun headers(d: Dir, outgoing: Boolean, sid: Int, block: ByteArray, endStream: Boolean, ts: Long, out: MutableList<NetItem>) {
-        val hs = d.hpack.decode(block)
-        val s = stream(sid, ts)
+        val hs = d.hpack.decode(block) // siempre: mantiene la tabla dinámica aunque el stream no nos interese
+        var s = streams[sid]
+        if (s == null) {
+            if (sid in closed || sid == 0) return
+            if (streams.size >= NetLimits.MAX_STREAMS) { broken = true; return }
+            s = Stream(sid, ts)
+            streams[sid] = s
+        }
         s.endTs = ts
         if (outgoing) {
             s.reqHeaders = s.reqHeaders + hs
@@ -136,26 +168,35 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
     }
 
     private fun emit(s: Stream, truncated: Boolean, out: MutableList<NetItem>) {
-        if (s.emitted || (s.reqHeaders.isEmpty() && s.respHeaders.isEmpty())) return
-        s.emitted = true
+        streams.remove(s.id)
+        closed.add(s.id)
+        if (closed.size > 4096) closed.remove(closed.first())
+        if (s.reqHeaders.isEmpty() && s.respHeaders.isEmpty()) return
         val method = s.reqHeaders.header(":method") ?: ""
         val path = s.reqHeaders.header(":path") ?: ""
         val auth = s.reqHeaders.header(":authority")
         val scheme = s.reqHeaders.header(":scheme") ?: if (tls) "https" else "http"
         val url = if (auth != null) "$scheme://$auth$path" else path
-        val (reqBody, reqDec) = BodyCodec.process(s.reqHeaders, s.reqBody.toByteArray())
-        val (respBody, respDec) = BodyCodec.process(s.respHeaders, s.respBody.toByteArray())
+        val q = BodyCodec.process(s.reqHeaders, s.reqBody.toByteArray())
+        val p = BodyCodec.process(s.respHeaders, s.respBody.toByteArray())
         out += HttpExchange(
             connId, method, url, s.respHeaders.header(":status")?.toIntOrNull() ?: 0,
-            s.reqHeaders, s.respHeaders, reqBody, respBody, s.startTs, s.endTs,
-            truncated || !s.respEnded || !s.reqEnded, "h2", reqDec, respDec,
+            s.reqHeaders, s.respHeaders, q.body, p.body, s.startTs, s.endTs,
+            truncated || !s.respEnded || !s.reqEnded || s.reqBody.overflow || s.respBody.overflow || q.truncated || p.truncated,
+            "h2", q.decoded, p.decoded,
         )
-        streams.remove(s.id)
     }
 
     override fun close(): List<NetItem> {
         val out = ArrayList<NetItem>()
         for (s in streams.values.toList()) emit(s, true, out)
         return out
+    }
+
+    override fun leftover(): List<Pair<Boolean, ByteArray>> {
+        val l = ArrayList<Pair<Boolean, ByteArray>>()
+        if (dirs[1].buf.size > 0) l += true to dirs[1].buf.takeAll()
+        if (dirs[0].buf.size > 0) l += false to dirs[0].buf.takeAll()
+        return l
     }
 }

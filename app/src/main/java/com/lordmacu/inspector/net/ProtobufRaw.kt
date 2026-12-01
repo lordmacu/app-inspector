@@ -100,7 +100,7 @@ object ProtobufRaw {
             if (len > body.size - i) break
             var msg = body.copyOfRange(i, i + len.toInt())
             i += len.toInt()
-            if (flag == 1 && gzip) msg = BodyCodec.gunzip(msg) ?: msg
+            if (flag == 1 && gzip) msg = BodyCodec.gunzip(msg)?.bytes ?: msg
             out += msg
         }
         return out

@@ -11,6 +11,9 @@ data class NetChunk(
     val bytes: ByteArray,
     val ts: Long,
     val tls: Boolean,
+    /** El agente recortó el payload (p. ej. a 64 KiB): hay un hueco tras estos bytes. */
+    val truncated: Boolean = false,
+    val origLen: Int = bytes.size,
 )
 
 typealias Headers = List<Pair<String, String>>
@@ -55,9 +58,38 @@ data class RawChunk(
     val outgoing: Boolean,
     val bytes: ByteArray,
     val ts: Long,
+    val truncated: Boolean = false,
 ) : NetItem
 
 data class Connection(val connId: Long, val protocol: String, val tls: Boolean, val firstTs: Long)
+
+internal object NetLimits {
+    const val MAX_BODY = 8 shl 20
+    const val MAX_HEAD = 64 shl 10
+    const val MAX_WS_MESSAGE = 8 shl 20
+    const val MAX_UNDECIDED = 256 shl 10
+    const val MAX_H2_FRAME = 1 shl 20
+    const val MAX_H2_FRAME_HARD = 16 shl 20
+    const val MAX_STREAMS = 2048
+}
+
+/** Salida acotada: sigue contando lo que descarta (`overflow`). */
+internal class CappedOut(private val cap: Int) {
+    private val o = ByteArrayOutputStream()
+    var overflow = false
+        private set
+
+    fun write(b: ByteArray, off: Int = 0, len: Int = b.size) {
+        val room = cap - o.size()
+        if (len <= room) o.write(b, off, len) else {
+            if (room > 0) o.write(b, off, room)
+            overflow = true
+        }
+    }
+
+    fun reset() { o.reset(); overflow = false }
+    fun toByteArray(): ByteArray = o.toByteArray()
+}
 
 /** Buffer de bytes con consumo desde el frente. */
 internal class Buf {
@@ -73,11 +105,12 @@ internal class Buf {
         }
         System.arraycopy(b, 0, a, e, b.size); e += b.size
     }
+    fun peek(n: Int): ByteArray = a.copyOfRange(s, s + n)
     fun take(n: Int): ByteArray { val r = a.copyOfRange(s, s + n); drop(n); return r }
     fun takeAll(): ByteArray = take(size)
     fun drop(n: Int) { s += n; if (s == e) { s = 0; e = 0 } }
     fun indexOf(pat: ByteArray, from: Int = 0): Int {
-        var i = from
+        var i = maxOf(from, 0)
         while (i + pat.size <= size) {
             var ok = true
             for (j in pat.indices) if (a[s + i + j] != pat[j]) { ok = false; break }
@@ -93,18 +126,24 @@ internal class Buf {
     }
 }
 
+internal class Decomp(val bytes: ByteArray, val overflow: Boolean)
+
+internal class Processed(val body: ByteArray, val decoded: String?, val truncated: Boolean)
+
 internal object BodyCodec {
     /** Aplica Content-Encoding y, si es gRPC, decodifica el protobuf. */
-    fun process(headers: Headers, raw: ByteArray): Pair<ByteArray, String?> {
+    fun process(headers: Headers, raw: ByteArray): Processed {
         var body = raw
+        var overflow = false
         val enc = headers.header("content-encoding")
         if (enc != null) {
             for (tok in enc.split(',').map { it.trim().lowercase() }.reversed()) {
-                body = when (tok) {
-                    "gzip", "x-gzip" -> gunzip(body) ?: body
-                    "deflate" -> inflateAny(body) ?: body
-                    else -> body
+                val r = when (tok) {
+                    "gzip", "x-gzip" -> gunzip(body)
+                    "deflate" -> inflateAny(body)
+                    else -> null
                 }
+                if (r != null) { body = r.bytes; overflow = overflow || r.overflow }
             }
         }
         val ct = headers.header("content-type")?.lowercase() ?: ""
@@ -112,45 +151,52 @@ internal object BodyCodec {
             val gz = headers.header("grpc-encoding")?.lowercase() == "gzip"
             ProtobufRaw.renderGrpc(body, gz)
         } else null
-        return body to decoded
+        return Processed(body, decoded, overflow)
     }
 
-    fun gunzip(data: ByteArray): ByteArray? {
+    fun gunzip(data: ByteArray, limit: Int = NetLimits.MAX_BODY): Decomp? {
         if (data.size < 2 || data[0] != 0x1f.toByte() || data[1] != 0x8b.toByte()) return null
-        val out = ByteArrayOutputStream()
+        val out = CappedOut(limit)
         try {
             GZIPInputStream(data.inputStream()).use { zin ->
                 val tmp = ByteArray(8192)
-                while (true) { val n = zin.read(tmp); if (n < 0) break; out.write(tmp, 0, n) }
+                while (!out.overflow) {
+                    val n = zin.read(tmp)
+                    if (n < 0) break
+                    out.write(tmp, 0, n)
+                }
             }
         } catch (_: Exception) {
-            // flujo truncado: nos quedamos con lo descomprimido hasta ahí
-            if (out.size() == 0) return null
+            // flujo truncado o corrupto: nos quedamos con lo descomprimido hasta ahí
         }
-        return out.toByteArray()
+        val r = out.toByteArray()
+        if (r.isEmpty()) return null
+        return Decomp(r, out.overflow)
     }
 
-    fun inflateAny(data: ByteArray): ByteArray? {
+    fun inflateAny(data: ByteArray, limit: Int = NetLimits.MAX_BODY): Decomp? {
         for (nowrap in booleanArrayOf(false, true)) {
             val inf = Inflater(nowrap)
             try {
-                val r = inflate(inf, data)
-                if (r.isNotEmpty() || data.isEmpty()) return r
+                val r = inflate(inf, data, limit)
+                if (r.bytes.isNotEmpty()) return r
             } catch (_: Exception) {
-            } finally { inf.end() }
+            } finally {
+                inf.end()
+            }
         }
         return null
     }
 
-    fun inflate(inf: Inflater, data: ByteArray): ByteArray {
+    /** Descomprime `data` con el Inflater dado, con tope de salida. */
+    fun inflate(inf: Inflater, data: ByteArray, limit: Int = NetLimits.MAX_BODY): Decomp {
         inf.setInput(data)
-        val out = ByteArrayOutputStream()
+        val out = CappedOut(limit)
         val tmp = ByteArray(8192)
-        while (true) {
+        while (!out.overflow) {
             val n = inf.inflate(tmp)
-            if (n > 0) out.write(tmp, 0, n)
-            else if (inf.finished() || inf.needsInput() || inf.needsDictionary()) break
+            if (n > 0) out.write(tmp, 0, n) else break
         }
-        return out.toByteArray()
+        return Decomp(out.toByteArray(), out.overflow)
     }
 }

@@ -1,11 +1,11 @@
 package com.lordmacu.inspector.net
 
-import java.io.ByteArrayOutputStream
 import java.util.zip.Inflater
 
 /**
- * Decodifica los frames WebSocket de UNA dirección: máscara, fragmentación y
- * permessage-deflate (con contexto compartido entre mensajes salvo `no_context_takeover`).
+ * Decodifica los frames WebSocket de UNA dirección: máscara, fragmentación (con frames de
+ * control intercalados) y permessage-deflate (contexto compartido salvo `no_context_takeover`).
+ * Si el flujo es incoherente (longitud absurda, hueco del agente, bomba) pone `broken`.
  */
 internal class WebSocketDecoder(
     private val connId: Long,
@@ -14,17 +14,23 @@ internal class WebSocketDecoder(
     private val noContextTakeover: Boolean = false,
 ) {
     private val buf = Buf()
-    private val inflater = Inflater(true)
+    private var inflater: Inflater? = null
     private var fragOpcode = 0
     private var fragCompressed = false
-    private val frag = ByteArrayOutputStream()
+    private val frag = CappedOut(NetLimits.MAX_WS_MESSAGE)
     private val tail = byteArrayOf(0, 0, 0xff.toByte(), 0xff.toByte())
 
-    fun feed(bytes: ByteArray, ts: Long): List<WsMessage> {
-        buf.append(bytes)
+    var broken = false
+        private set
+
+    /** Bytes recibidos que aún no forman un frame completo. */
+    fun pending(): ByteArray = buf.takeAll()
+
+    fun feed(bytes: ByteArray, ts: Long, truncated: Boolean = false): List<WsMessage> {
         val out = ArrayList<WsMessage>()
-        while (true) {
-            if (buf.size < 2) break
+        if (broken) return out
+        buf.append(bytes)
+        while (!broken && buf.size >= 2) {
             val b0 = buf[0].toInt() and 0xff
             val b1 = buf[1].toInt() and 0xff
             val fin = b0 and 0x80 != 0
@@ -43,8 +49,8 @@ internal class WebSocketDecoder(
                 for (k in 2..9) len = (len shl 8) or (buf[k].toLong() and 0xff)
                 off = 10
             }
+            if (len < 0 || len > NetLimits.MAX_WS_MESSAGE) { broken = true; break }
             val maskLen = if (masked) 4 else 0
-            if (len < 0 || len > Int.MAX_VALUE - 16) { buf.takeAll(); break }
             if (buf.size < off + maskLen + len) break
             val key = ByteArray(maskLen) { buf[off + it] }
             buf.drop(off + maskLen)
@@ -52,11 +58,12 @@ internal class WebSocketDecoder(
             if (masked) for (k in payload.indices) payload[k] = (payload[k].toInt() xor key[k and 3].toInt()).toByte()
             handle(fin, rsv1, opcode, payload, ts, out)
         }
+        if (truncated) broken = true
         return out
     }
 
     private fun handle(fin: Boolean, rsv1: Boolean, opcode: Int, payload: ByteArray, ts: Long, out: MutableList<WsMessage>) {
-        if (opcode >= 8) { // control: nunca fragmentado ni comprimido
+        if (opcode >= 8) { // control: nunca fragmentado ni comprimido; puede ir dentro de un mensaje fragmentado
             out += WsMessage(connId, outgoing, opcode, null, payload, ts)
             return
         }
@@ -66,22 +73,28 @@ internal class WebSocketDecoder(
             frag.reset()
         }
         frag.write(payload)
+        if (frag.overflow) { broken = true; return }
         if (!fin) return
         var data = frag.toByteArray()
         frag.reset()
         if (fragCompressed) {
-            data = try {
-                val r = BodyCodec.inflate(inflater, data + tail)
-                if (noContextTakeover) inflater.reset()
-                r
+            val inf = inflater ?: Inflater(true).also { inflater = it }
+            try {
+                val r = BodyCodec.inflate(inf, data + tail, NetLimits.MAX_WS_MESSAGE)
+                if (r.overflow) { broken = true; return }
+                // un bloque BFINAL deja el inflater terminado: sin reset los siguientes saldrían vacíos
+                if (noContextTakeover || inf.finished()) inf.reset()
+                if (r.bytes.isNotEmpty() || data.isEmpty()) data = r.bytes
             } catch (_: Exception) {
-                inflater.reset()
-                data
+                inf.reset()
             }
         }
         val text = if (fragOpcode == 1) String(data, Charsets.UTF_8) else null
         out += WsMessage(connId, outgoing, fragOpcode, text, data, ts)
     }
 
-    fun release() = inflater.end()
+    fun release() {
+        inflater?.end()
+        inflater = null
+    }
 }
