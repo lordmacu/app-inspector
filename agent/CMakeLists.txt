@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(inspector SHARED src/agent.cpp src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/values.cpp
-  src/emitter.cpp src/server.cpp src/dexscan.cpp src/hooktable.cpp src/hooks.cpp)
+  src/emitter.cpp src/server.cpp src/dexscan.cpp src/hooktable.cpp src/hooks.cpp src/events.cpp)
 target_include_directories(inspector PRIVATE include src)
 target_link_libraries(inspector log)
 

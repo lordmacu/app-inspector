@@ -1,7 +1,9 @@
 #include "values.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace insp {
@@ -81,6 +83,49 @@ void writeObject(jvmtiEnv* ti, JNIEnv* jni, jobject o, WireWriter& w, size_t max
   if (sig[0] == '[') w.valueArray(sig, static_cast<uint32_t>(jni->GetArrayLength(static_cast<jarray>(o))), static_cast<uint32_t>(hash));
   else w.valueObject(sig, static_cast<uint32_t>(hash));
   ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
+}
+
+std::string stringText(JNIEnv* jni, jstring s, size_t maxStr) {
+  if (!s) return "null";
+  jsize take = static_cast<jsize>(std::min<size_t>(static_cast<size_t>(jni->GetStringLength(s)), maxStr));
+  std::vector<char> buf(static_cast<size_t>(take) * 3 + 1, 0);
+  jni->GetStringUTFRegion(s, 0, take, buf.data());
+  if (jni->ExceptionCheck()) { jni->ExceptionClear(); return "<?>"; }
+  return std::string(buf.data(), std::strlen(buf.data()));
+}
+
+std::string objectText(jvmtiEnv* ti, JNIEnv* jni, jobject o, size_t maxStr) {
+  if (!o) return "null";
+  jclass k = jni->GetObjectClass(o);
+  if (!k) return "<?>";
+  if (gString && jni->IsSameObject(k, gString)) return stringText(jni, static_cast<jstring>(o), maxStr);
+  char tmp[48];
+  for (const auto& b : gBoxed) {
+    if (!b.k || !jni->IsSameObject(k, b.k)) continue;
+    switch (b.kind) {
+      case 'I': snprintf(tmp, sizeof tmp, "%d", jni->GetIntField(o, b.f)); break;
+      case 'S': snprintf(tmp, sizeof tmp, "%d", jni->GetShortField(o, b.f)); break;
+      case 'B': snprintf(tmp, sizeof tmp, "%d", jni->GetByteField(o, b.f)); break;
+      case 'J': snprintf(tmp, sizeof tmp, "%lld", static_cast<long long>(jni->GetLongField(o, b.f))); break;
+      case 'Z': snprintf(tmp, sizeof tmp, "%s", jni->GetBooleanField(o, b.f) ? "true" : "false"); break;
+      case 'C': snprintf(tmp, sizeof tmp, "'%c'", static_cast<char>(jni->GetCharField(o, b.f) & 0x7f)); break;
+      case 'F': snprintf(tmp, sizeof tmp, "%g", static_cast<double>(jni->GetFloatField(o, b.f))); break;
+      default: snprintf(tmp, sizeof tmp, "%g", jni->GetDoubleField(o, b.f)); break;
+    }
+    return tmp;
+  }
+  char* sig = nullptr;
+  if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return "<?>";
+  std::string r(sig);
+  ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
+  if (r == "[B") {
+    snprintf(tmp, sizeof tmp, "blob[%d]", static_cast<int>(jni->GetArrayLength(static_cast<jarray>(o))));
+    return tmp;
+  }
+  size_t slash = r.rfind('/');
+  size_t from = slash == std::string::npos ? (r[0] == 'L' ? 1 : 0) : slash + 1;
+  size_t to = !r.empty() && r.back() == ';' ? r.size() - 1 : r.size();
+  return r.substr(from, to - from);
 }
 
 void writeArg(jvmtiEnv* ti, JNIEnv* jni, jthread th, int slot, JType t, WireWriter& w, size_t maxStr) {

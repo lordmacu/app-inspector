@@ -1,7 +1,9 @@
 #include "hooktable.h"
 
+#include <iterator>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "sig.h"
 
@@ -19,6 +21,8 @@ const HookSpec kHooks[] = {
     {"java/lang/String", "metodoQueNoExiste", "()V", "prueba", "String.metodoQueNoExiste", {}, {}},
 };
 
+#include "eventhooks.inc"
+
 // Descriptor de un tipo de campo bien formado (una sola entrada).
 bool isFieldDesc(std::string_view d) {
   std::vector<std::string> p;
@@ -35,7 +39,7 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
   auto param = [&](int i) -> const std::string* {
     return i >= 0 && static_cast<size_t>(i) < params.size() ? &params[static_cast<size_t>(i)] : nullptr;
   };
-  int thisIds = 0;
+  int thisIds = 0, entryRefs = 0;
   for (uint8_t k = 0; k < ex.n; k++) {
     const Step& s = ex.steps[k];
     switch (s.op) {
@@ -74,6 +78,31 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
       case StepOp::ThisId:
         if (++thisIds > 1) { why = "THIS_ID repetido"; return false; }
         break;
+      case StepOp::ConstInt: break;
+      case StepOp::EntryArg: case StepOp::EntryArgText: {
+        if (!isReturn) { why = "ENTRY_ARG en onEntry"; return false; }
+        const std::string* p = param(s.a);
+        if (!p || !isObjectDesc(*p)) { why = "ENTRY_ARG: el argumento no es un objeto"; return false; }
+        if (s.op == StepOp::EntryArgText && *p != "[Ljava/lang/Object;") { why = "ENTRY_ARG_TEXT: no es Object[]"; return false; }
+        if (++entryRefs > kMaxEntryRefs) { why = "demasiados ENTRY_*"; return false; }
+        break;
+      }
+      case StepOp::EntryBytes: {
+        if (!isReturn) { why = "ENTRY_BYTES en onEntry"; return false; }
+        const std::string *arr = param(s.a), *off = param(s.b), *len = param(s.c);
+        if (!arr || *arr != "[B") { why = "ENTRY_BYTES: el arreglo no es byte[]"; return false; }
+        if (!off || !isIntLike(*off) || !len || !isIntLike(*len)) { why = "ENTRY_BYTES: offset/largo no son int"; return false; }
+        if (++entryRefs > kMaxEntryRefs) { why = "demasiados ENTRY_*"; return false; }
+        break;
+      }
+      case StepOp::ElapsedMs:
+        if (!isReturn) { why = "ELAPSED_MS en onEntry"; return false; }
+        break;
+      case StepOp::IntentExtras: {
+        const std::string* p = param(s.a);
+        if (!p || !isObjectDesc(*p)) { why = "INTENT_EXTRAS: el argumento no es un objeto"; return false; }
+        break;
+      }
     }
   }
   (void)h;
@@ -83,8 +112,14 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
 }  // namespace
 
 const HookSpec* hookTable(size_t* count) {
-  if (count) *count = sizeof kHooks / sizeof kHooks[0];
-  return kHooks;
+  // Tabla unica = ganchos de prueba/red (kHooks) + eventos (kEventHooks, eventhooks.inc); hookId = indice aqui.
+  static const std::vector<HookSpec> all = [] {
+    std::vector<HookSpec> v(std::begin(kHooks), std::end(kHooks));
+    v.insert(v.end(), std::begin(kEventHooks), std::end(kEventHooks));
+    return v;
+  }();
+  if (count) *count = all.size();
+  return all.data();
 }
 
 bool splitSignature(const char* sig, std::vector<std::string>& params, std::string& ret) {
@@ -120,6 +155,10 @@ bool splitSignature(const char* sig, std::vector<std::string>& params, std::stri
 }
 
 bool validateHook(const HookSpec& h, std::string& why) {
+  if (h.virt) {  // sin metodo: solo se anuncia
+    if (!h.category || !*h.category || !h.name || !*h.name) { why = "campos vacios"; return false; }
+    return true;
+  }
   if (!h.cls || !*h.cls || !h.method || !*h.method || !h.sig || !h.category || !*h.category || !h.name || !*h.name) {
     why = "campos vacios";
     return false;

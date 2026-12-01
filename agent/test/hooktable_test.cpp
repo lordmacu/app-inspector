@@ -94,3 +94,34 @@ TEST_CASE("presupuesto por trama: los BYTES se recortan para que el HOOK siempre
     CHECK(cap * static_cast<size_t>(n) + header < ring);  // n valores llenos + cabeceras caben
   }
 }
+
+TEST_CASE("la tabla trae los ganchos de eventos con las categorias y nombres del brief") {
+  size_t n = 0;
+  const HookSpec* t = hookTable(&n);
+  std::set<std::string> names;
+  for (size_t i = 0; i < n; i++) names.insert(t[i].name);
+  for (const char* want : {"prefs.put", "prefs.get", "prefs.commit", "sql.exec", "log", "intent.start", "intent.broadcast",
+                           "intent.service", "crypto.init", "crypto.final", "dex.load", "lib.load", "exception.throw",
+                           "exception.catch"})
+    CHECK_MESSAGE(names.count(want) == 1, want);
+  // Log.println_native es nativo: no se engancha.
+  for (size_t i = 0; i < n; i++) CHECK(std::strcmp(t[i].method, "println_native") != 0);
+  // Los dos ganchos de excepciones son virtuales (sin metodo).
+  for (size_t i = 0; i < n; i++)
+    if (std::strncmp(t[i].name, "exception.", 10) == 0) CHECK(t[i].virt);
+}
+
+TEST_CASE("validateHook: pasos de eventos") {
+  std::string why;
+  auto bad = [&](HookSpec h) { return !validateHook(h, why); };
+  const char* c = "android/database/sqlite/SQLiteConnection";
+  CHECK_FALSE(bad({c, "execute", "(Ljava/lang/String;[Ljava/lang/Object;)V", "sql", "sql.exec", {},
+                   {ENTRY_ARG(0), ENTRY_ARG_TEXT(1), ELAPSED_MS()}}));
+  CHECK(bad({c, "execute", "(Ljava/lang/String;[Ljava/lang/Object;)V", "sql", "sql.exec", {ENTRY_ARG(0)}, {}}));      // en la entrada
+  CHECK(bad({c, "execute", "(Ljava/lang/String;[Ljava/lang/Object;)V", "sql", "sql.exec", {ELAPSED_MS()}, {}}));      // en la entrada
+  CHECK(bad({c, "execute", "(Ljava/lang/String;I)V", "sql", "sql.exec", {}, {ENTRY_ARG_TEXT(0)}}));                   // no es Object[]
+  CHECK(bad({c, "execute", "(I)V", "sql", "sql.exec", {}, {ENTRY_ARG(0)}}));                                          // int
+  CHECK(bad({c, "execute", "(Ljava/lang/String;)V", "sql", "sql.exec", {INTENT_EXTRAS(1)}, {}}));                     // fuera de rango
+  CHECK_FALSE(bad({c, "execute", "(Ljava/lang/String;)V", "sql", "sql.exec", {CONST_INT(4), FIELD(0, "a.b.c", "Ljava/lang/String;")}, {}}));
+  CHECK_FALSE(bad({"", "throw", "()V", "exception", "exception.throw", {}, {}, true}));
+}

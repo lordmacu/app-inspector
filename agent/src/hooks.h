@@ -2,6 +2,7 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <vector>
 
 #include "jvmti.h"
 
@@ -20,6 +21,11 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni);
 void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
 void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+
+// Bufer de trama del hilo para HOOK (mismo invariante de thread_local que el motor) y su liberacion si quedo grande.
+// Los usa events.cpp (ganchos virtuales de excepciones).
+std::vector<uint8_t>& hookFrameBuf();
+void hookFrameDone();
 
 // Topes vigentes de STRING y BYTES (CMD_LIMITS); los provee agent.cpp.
 uint32_t currentMaxStr();

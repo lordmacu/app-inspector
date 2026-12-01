@@ -16,6 +16,7 @@
 
 #include "emitter.h"
 #include "filter.h"
+#include "events.h"
 #include "hooks.h"
 #include "jvmti.h"
 #include "options.h"
@@ -329,6 +330,27 @@ void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jl
   }
 }
 
+// Eventos de excepciones (events.cpp): siempre activos, con tope de frecuencia propio.
+void JNICALL onException(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jobject ex, jmethodID, jlocation) {
+  if (tBusy || threadExiting() || !active()) return;
+  BusyGuard busy;
+  try {
+    if (!exceptionBudgetTake(nowNanos())) { countDropped(Channel::Hooks); return; }
+    announceThread(ti, jni, th);
+    eventsOnException(ti, jni, m, loc, ex);
+  } catch (...) { countDropped(Channel::Hooks); }
+}
+
+void JNICALL onExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jobject ex) {
+  if (tBusy || threadExiting() || !active()) return;
+  BusyGuard busy;
+  try {
+    if (!exceptionBudgetTake(nowNanos())) { countDropped(Channel::Hooks); return; }
+    announceThread(ti, jni, th);
+    eventsOnExceptionCatch(ti, jni, m, loc, ex);
+  } catch (...) { countDropped(Channel::Hooks); }
+}
+
 void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
   if (tBusy || threadExiting() || !active()) return;
   BusyGuard busy;
@@ -415,6 +437,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   if (!ok) LOGI("inactivo: motivo=hilos");
   if (ok) {
     try { hooksInit(gTi, jni); } catch (...) { LOGI("ganchos: error al iniciar"); }
+    try { eventsInit(gTi, jni); } catch (...) { LOGI("eventos: error al iniciar"); }
   }
   if (ok && gOpt.traceFromStart) setCapture(true);
 }
@@ -463,6 +486,8 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   want.can_tag_objects = pot.can_tag_objects;
   want.can_generate_breakpoint_events = pot.can_generate_breakpoint_events;  // ganchos (hooks.cpp)
   want.can_get_bytecodes = pot.can_get_bytecodes;
+  want.can_generate_exception_events = pot.can_generate_exception_events;  // eventos (events.cpp)
+  want.can_get_line_numbers = pot.can_get_line_numbers;
   if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
   gCanLocals = want.can_access_local_variables;
 
@@ -473,6 +498,8 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.ThreadStart = onThreadStart;
   cb.Breakpoint = onBreakpoint;
   cb.ClassPrepare = onClassPrepare;
+  cb.Exception = onException;
+  cb.ExceptionCatch = onExceptionCatch;
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);

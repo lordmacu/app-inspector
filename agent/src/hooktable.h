@@ -18,6 +18,13 @@ enum class StepOp : uint8_t {
                       // BYTES arr[off..off+ret) con el int devuelto como largo (solo en onReturn, metodo que devuelve int)
   Field,              // FIELD(argIdx, "campo", "sig"): campo de instancia del argumento (o de this con -1)
   ThisId,             // THIS_ID(): objId del HOOK = hash de identidad de this (no agrega valor)
+  // --- Eventos ligeros (Task 5). Los Entry* solo en onReturn: en la entrada guardan una global ref del argumento. ---
+  ConstInt,           // CONST_INT(n): valor int constante (p. ej. la prioridad de Log.i)
+  EntryArg,           // ENTRY_ARG(i): en el retorno, el argumento i tal como estaba en la entrada (byte[] -> BYTES)
+  EntryArgText,       // ENTRY_ARG_TEXT(i): idem, un Object[] como texto "[a, b]" (String/boxed/clase)
+  EntryBytes,         // ENTRY_BYTES(iArr,iOff,iLen): en el retorno, BYTES arr[off..off+len) de la entrada
+  ElapsedMs,          // ELAPSED_MS(): milisegundos (long) entre la entrada y el retorno
+  IntentExtras,       // INTENT_EXTRAS(i): extras del Intent i como texto "k=v, k=v" (mExtras.mMap.mArray, solo campos)
 };
 
 struct Step {
@@ -40,7 +47,18 @@ constexpr Step FIELD(int argIdx, const char* name, const char* sig) {
 }
 constexpr Step THIS_ID() { return Step{StepOp::ThisId, 0, 0, 0, nullptr, nullptr}; }
 
+constexpr Step CONST_INT(int n) { return Step{StepOp::ConstInt, static_cast<int8_t>(n), 0, 0, nullptr, nullptr}; }
+constexpr Step ENTRY_ARG(int i) { return Step{StepOp::EntryArg, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
+constexpr Step ENTRY_ARG_TEXT(int i) { return Step{StepOp::EntryArgText, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
+constexpr Step ENTRY_BYTES(int iArr, int iOff, int iLen) {
+  return Step{StepOp::EntryBytes, static_cast<int8_t>(iArr), static_cast<int8_t>(iOff), static_cast<int8_t>(iLen), nullptr, nullptr};
+}
+constexpr Step ELAPSED_MS() { return Step{StepOp::ElapsedMs, 0, 0, 0, nullptr, nullptr}; }
+constexpr Step INTENT_EXTRAS(int i) { return Step{StepOp::IntentExtras, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
+
 constexpr int kMaxSteps = 8;
+// Cantidad maxima de argumentos que un gancho guarda en la entrada para el retorno (Entry*).
+constexpr int kMaxEntryRefs = 3;
 
 // Lista corta de pasos (a lo sumo kMaxSteps; validateHook rechaza listas mas largas).
 struct Extract {
@@ -69,6 +87,8 @@ struct HookSpec {
   const char* name;
   Extract onEntry;
   Extract onReturn;
+  // Gancho "virtual" (sin metodo): solo anuncia su HOOK_DEF; lo emite otro codigo (eventos JVMTI de excepciones).
+  bool virt = false;
 };
 
 // La tabla de ganchos (una sola, en hooktable.cpp). hookId = indice en la tabla.
