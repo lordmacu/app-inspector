@@ -20,6 +20,9 @@ class DaemonClient {
         runCatching { call((listOf("launch", pkg, if (traceFromStart) "1" else "0") + include).joinToString(" ")) }
             .fold({ parse(it).mapCatching { v -> v.toInt() } }, { Result.failure(it) })
 
+    /** `ok <pids>` si inspectord responde. */
+    fun status(): Result<String> = runCatching { call("status") }.fold({ parse(it) }, { Result.failure(it) })
+
     fun stop(pkg: String): Result<Unit> =
         runCatching { call("stop $pkg") }.fold({ parse(it).map { } }, { Result.failure(it) })
 }

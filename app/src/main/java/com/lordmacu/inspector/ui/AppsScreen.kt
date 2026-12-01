@@ -1,0 +1,242 @@
+package com.lordmacu.inspector.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.service.SessionState
+import com.lordmacu.inspector.store.SessionInfo
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val dateFmt = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale("es"))
+
+/** Texto del estado de la sesión viva de una app (compartido con la burbuja). */
+fun liveStatusText(s: LiveSession?): String? = when (s?.state) {
+    null -> null
+    SessionState.STARTING -> "Iniciando… (en modo wrap el arranque tarda ~30 s)"
+    SessionState.RECORDING ->
+        (if (s.capturing) "Grabando" else "En pausa") + " · ${s.eventCount} eventos" +
+            (if (s.dropped > 0) " · ${s.dropped} descartados" else "")
+    SessionState.ENDED -> "Sesión cerrada · ${s.eventCount} eventos"
+    SessionState.FAILED -> "Falló: ${s.error ?: "error desconocido"}"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppsScreen(vm: AppsViewModel) {
+    val apps by vm.apps.collectAsState()
+    val enabled by vm.enabled.collectAsState()
+    val live by vm.live.collectAsState()
+    val sessions by vm.sessions.collectAsState()
+    val daemonOk by vm.daemonOk.collectAsState()
+    val overlayOk by vm.overlayGranted.collectAsState()
+    val a11yOk by vm.accessibilityOn.collectAsState()
+    var query by remember { mutableStateOf("") }
+    val fromStart = remember { mutableStateMapOf<String, Boolean>() }
+    val ctx = LocalContext.current
+
+    Scaffold(topBar = { TopAppBar(title = { Text("App Inspector · Apps") }) }) { pad ->
+        LazyColumn(Modifier.fillMaxSize().padding(pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DaemonCard(daemonOk)
+                    if (!overlayOk) WarnCard(
+                        "Falta el permiso para mostrarse sobre otras apps (burbuja).", "Conceder",
+                    ) {
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                    if (!a11yOk) WarnCard(
+                        "Activa el servicio de accesibilidad \"App Inspector\": detecta la app en primer plano " +
+                            "para mostrar la burbuja.",
+                        "Abrir ajustes",
+                    ) {
+                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it }, singleLine = true,
+                        label = { Text("Buscar app") }, modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            val shown = apps
+                .filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }
+                .sortedBy { if (it.pkg in enabled) 0 else 1 }
+            items(shown, key = { it.pkg }) { app ->
+                AppItem(
+                    app = app, enabled = app.pkg in enabled, live = live[app.pkg],
+                    sessions = sessions[app.pkg].orEmpty(),
+                    fromStart = fromStart[app.pkg] ?: true,
+                    onFromStart = { fromStart[app.pkg] = it },
+                    onToggle = { vm.setEnabled(app.pkg, it) },
+                    onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: true) },
+                    onRename = { id, name -> vm.rename(app.pkg, id, name) },
+                    onDelete = { id -> vm.delete(app.pkg, id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DaemonCard(ok: Boolean?) {
+    val (msg, warn) = when (ok) {
+        null -> "Comprobando inspectord…" to false
+        true -> "inspectord responde (root listo)" to false
+        false -> "inspectord no responde. En el PC ejecuta:\ntools\\start-daemon.ps1" to true
+    }
+    Card(
+        colors = if (warn) {
+            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+        } else {
+            CardDefaults.cardColors()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(msg, Modifier.padding(12.dp)) }
+}
+
+@Composable
+private fun WarnCard(msg: String, action: String, onClick: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(msg, Modifier.weight(1f))
+            TextButton(onClick = onClick) { Text(action) }
+        }
+    }
+}
+
+@Composable
+private fun AppItem(
+    app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>,
+    fromStart: Boolean, onFromStart: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit,
+    onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit,
+) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(app.label, style = MaterialTheme.typography.titleMedium)
+                    Text(app.pkg, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+                Text(if (enabled) "Habilitada" else "Habilitar", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.width(8.dp))
+                Switch(checked = enabled, onCheckedChange = onToggle)
+            }
+            if (!enabled) return@Column
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = onLaunch, enabled = live?.state != SessionState.STARTING) { Text("Lanzar con inspector") }
+                Spacer(Modifier.width(8.dp))
+                Checkbox(checked = fromStart, onCheckedChange = onFromStart)
+                Text("capturar desde el arranque", style = MaterialTheme.typography.bodySmall)
+            }
+            liveStatusText(live)?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (live?.state == SessionState.FAILED) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                )
+            }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp))
+            if (sessions.isEmpty()) Text("Sin sesiones guardadas", style = MaterialTheme.typography.bodySmall)
+            val liveId = live
+                ?.takeIf { it.state == SessionState.STARTING || it.state == SessionState.RECORDING }
+                ?.sessionId
+            sessions.forEach { s -> SessionItem(s, isLive = s.id == liveId, onRename = onRename, onDelete = onDelete) }
+        }
+    }
+}
+
+@Composable
+private fun SessionItem(s: SessionInfo, isLive: Boolean, onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit) {
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(s.name, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                dateFmt.format(Date(s.startedAt)) + " · versión ${s.versionName} · ${s.eventCount} eventos · " +
+                    "${s.dropped} descartes" + (if (s.endedAt == null) " · abierta" else " · cerrada"),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        TextButton(onClick = { renaming = true }) { Text("Renombrar") }
+        // La sesión que se está grabando no se borra: el grabador fallaría al insertar.
+        TextButton(onClick = { deleting = true }, enabled = !isLive) { Text("Borrar") }
+    }
+    if (renaming) {
+        var name by remember { mutableStateOf(s.name) }
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Renombrar sesión") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    renaming = false
+                    if (name.isNotBlank()) onRename(s.id, name.trim())
+                }) { Text("Guardar") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancelar") } },
+        )
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Borrar sesión") },
+            text = { Text("¿Borrar \"${s.name}\" y sus ${s.eventCount} eventos?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = false
+                    onDelete(s.id)
+                }) { Text("Borrar") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancelar") } },
+        )
+    }
+}
