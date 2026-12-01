@@ -55,8 +55,11 @@ class InspectorDaemon(
         if (pkg !in allowlist()) return "err not-enabled"
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val script = "$scriptDir/wrap-$pkg.sh"
+        val cfgCopy = "$scriptDir/launch-$pkg.cfg"
         try {
-            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include, exc)))
+            val cfg = takeLaunchCfg(pkg, cfgCopy)
+            val note = if (cfg == "") " cfg-ignored" else ""
+            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include, exc, cfg?.ifEmpty { null })))
             shell.run("chmod", "755", script)
             registry.add(pkg)
             // setprop falla p. ej. si el valor pasa de 91 caracteres (PROP_VALUE_MAX): sin wrap no hay agente.
@@ -71,7 +74,7 @@ class InspectorDaemon(
             while (true) {
                 val pid = pids(pkg).firstOrNull { it !in previous } ?: 0
                 if (pid > 0) {
-                    if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
+                    if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid$note"
                     // El agente deja "inactivo: motivo=..." en logcat cuando no se activa (cmdline, jvmti, ...).
                     if (round % 4 == 0) inactiveReason(pid)?.let { return "err agent-inactive $pid $it" }
                 }
@@ -81,7 +84,23 @@ class InspectorDaemon(
             }
         } finally {
             clearWrap(pkg)
+            shell.run("rm", "-f", cfgCopy)
         }
+    }
+
+    /**
+     * Archivo de arranque que dejó el Inspector (`files/launch/<pkg>.cfg`): si pesa ≤ [MAX_CFG_BYTES] se copia (644,
+     * lo lee la app) a [copy] y se devuelve su ruta; más grande o symlink → "" (ignorado); null si no hay. El original
+     * se borra siempre: se consume una vez (un cfg viejo no se aplica a un `launch` posterior hecho sin el Inspector).
+     */
+    private fun takeLaunchCfg(pkg: String, copy: String): String? {
+        val src = "$DATA_DIR/files/launch/$pkg.cfg"
+        val size = shell.run("stat", "-c", "%s", src).takeIf { it.code == 0 }?.out?.trim()?.toLongOrNull() ?: return null
+        // root copiaría el destino de un symlink como 644: se ignora
+        val ok = size <= MAX_CFG_BYTES && shell.run("test", "-L", src).code != 0 &&
+            shell.run("cp", src, copy).code == 0 && shell.run("chmod", "644", copy).code == 0
+        shell.run("rm", "-f", src)
+        return if (ok) copy else ""
     }
 
     /**
@@ -119,6 +138,8 @@ class InspectorDaemon(
     companion object {
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
+        /** Tope del archivo de arranque (el agente lee a lo sumo esto: agent/src/launchcfg.h kLaunchMaxBytes). */
+        const val MAX_CFG_BYTES = 256 * 1024L
         private val INACTIVE = Regex("inactivo: motivo=(\\S+)")
 
         /** La línea de /proc/net/unix termina en el nombre: "@inspector.12" no debe coincidir con "@inspector.123". */
