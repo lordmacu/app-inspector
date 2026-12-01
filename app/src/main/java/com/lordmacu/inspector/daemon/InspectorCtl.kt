@@ -96,7 +96,8 @@ object InspectorCtl {
         }
         netDump?.finish()?.forEach(out)
         lastDropped?.takeIf { it.total > 0 }?.let {
-            out("[aviso] el agente descartó ${it.total} eventos (ganchos: ${it.hooks}, traza: ${it.trace}); lo decodificado puede estar incompleto")
+            // TODO(protocolo v3): contador de descartes solo de red (el agente ya tiene gNetDropped).
+            out("[aviso] el agente descartó ${it.total} eventos (ganchos: ${it.hooks}, traza: ${it.trace}); los de ganchos incluyen los topes por segundo de logs, SQL, prefs y excepciones, así que no implican que falte tráfico de red")
         }
         source.close()
     }
