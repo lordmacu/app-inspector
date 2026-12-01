@@ -13,7 +13,9 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net]"
+        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers]\n" +
+            "  --net: red decodificada (HTTP, WebSocket...) en una línea por intercambio; --headers (implica --net): además las " +
+            "cabeceras completas de cada intercambio, '    > nombre: valor' del pedido y '    < nombre: valor' de la respuesta"
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -37,6 +39,7 @@ object InspectorCtl {
         source: AgentSource, durationMs: Long, helloTimeoutMs: Long,
         include: List<String>, limits: Int?, out: (String) -> Unit,
         trace: Boolean = true, pretty: Boolean = false, bytes: Boolean = false, net: Boolean = false,
+        headers: Boolean = false,
     ) {
         val gotFirst = java.util.concurrent.atomic.AtomicBoolean(false)
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -73,7 +76,7 @@ object InspectorCtl {
         val hookDefs = HashMap<Int, AgentMessage.HookDef>()
         val warnedUnavailable = HashSet<Int>()
         val threads = HashMap<Int, String>()
-        val netDump = if (net) com.lordmacu.inspector.net.NetDump() else null
+        val netDump = if (net) com.lordmacu.inspector.net.NetDump(headers = headers) else null
         var lastDropped: AgentMessage.Dropped? = null
         fun show(m: AgentMessage) {
             when (m) {
@@ -173,11 +176,13 @@ object InspectorCtl {
         var pretty = false
         var bytes = false
         var net = false
+        var headers = false
         var i = 3
         while (i < args.size) {
             if (args[i] == "--no-trace") { trace = false; i++; continue } // sin START: solo ganchos (siempre activos)
             if (args[i] == "--pretty") { pretty = true; i++; continue } // ganchos como `[cat] nombre #obj valores`
             if (args[i] == "--net") { net = true; i++; continue } // ganchos de red decodificados (HTTP, WebSocket...) en texto
+            if (args[i] == "--headers") { net = true; headers = true; i++; continue } // --net + cabeceras de cada intercambio
             if (args[i] == "--bytes") { bytes = true; i++; continue } // BYTES completos + DROPPED (e2e de red)
             val v = args.getOrNull(i + 1) ?: usage()
             when (args[i]) {
@@ -197,7 +202,7 @@ object InspectorCtl {
             while (true) { Thread.sleep(500); synchronized(ps) { ps.flush() } }
         }
         try {
-            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { synchronized(ps) { ps.println(it) } }, trace, pretty, bytes, net)
+            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { synchronized(ps) { ps.println(it) } }, trace, pretty, bytes, net, headers)
             synchronized(ps) { ps.flush() }
         } catch (e: DumpException) {
             ps.flush()

@@ -88,6 +88,51 @@ class NetDumpTest {
         assertTrue(fin.toString(), fin.any { it.contains("TRUNCADO") })
     }
 
+    @Test fun headersFlagPrintsHttp1HeadersIndentedEscapedAndCapped() {
+        val big = "x".repeat(5000)
+        val req = "GET /hello HTTP/1.1" + RN + "Host: h" + RN + "Accept: application/json" + RN + "X-Ctl: a\u0001b" + RN + RN
+        val resp = "HTTP/1.1 200 OK" + RN + "Content-Type: application/json" + RN + "X-Big: " + big + RN + "Content-Length: 2" + RN + RN + "{}"
+        fun run(headers: Boolean): List<String> {
+            val d = NetDump(headers = headers)
+            val out = ArrayList<String>()
+            out += d.hook(Hook(1, 1, 2, 0, 5, listOf(bytes(req))), defs)
+            out += d.hook(Hook(2, 1, 3, 1, 5, listOf(bytes(resp))), defs)
+            out += d.finish()
+            return out
+        }
+        assertEquals(1, run(false).size) // sin --headers: una sola línea
+        val out = run(true)
+        assertTrue(out[0], out[0].startsWith("[red] GET https://h/hello → 200"))
+        assertEquals(
+            listOf("    > Host: h", "    > Accept: application/json", "    > X-Ctl: a\\u0001b", "    < Content-Type: application/json"),
+            out.subList(1, 5),
+        )
+        assertEquals("    < X-Big: " + "x".repeat(4096) + "…", out[5])
+        assertEquals("    < Content-Length: 2", out[6])
+        assertEquals(7, out.size)
+    }
+
+    @Test fun headersFlagPrintsHttp2PseudoHeaders() {
+        val d = NetDump(headers = true)
+        val preface = ("PRI * HTTP/2.0" + RN + RN + "SM" + RN + RN).toByteArray()
+        val reqHdr = hpackLiterals(listOf(":method" to "POST", ":scheme" to "https", ":path" to "/echo", ":authority" to "a.com", "accept" to "application/json"))
+        val respHdr = hpackLiterals(listOf(":status" to "200", "content-type" to "application/json"))
+        val cl = cat(preface, h2Frame(4, 0, 0, ByteArray(0)), h2Frame(1, 5, 1, reqHdr))
+        val sv = cat(h2Frame(4, 0, 0, ByteArray(0)), h2Frame(1, 4, 1, respHdr), h2Frame(0, 1, 1, "{}".toByteArray()))
+        val out = ArrayList<String>()
+        out += d.hook(Hook(1, 1, 2, 0, 5, listOf(WireValue.Bytes(cl, false, cl.size.toLong()))), defs)
+        out += d.hook(Hook(2, 1, 3, 1, 5, listOf(WireValue.Bytes(sv, false, sv.size.toLong()))), defs)
+        out += d.finish()
+        assertTrue(out[0], out[0].startsWith("[red] POST https://a.com/echo → 200") && out[0].contains("HTTP/2"))
+        assertEquals(
+            listOf(
+                "    > :method: POST", "    > :scheme: https", "    > :path: /echo", "    > :authority: a.com", "    > accept: application/json",
+                "    < :status: 200", "    < content-type: application/json",
+            ),
+            out.drop(1),
+        )
+    }
+
     private companion object {
         const val RN = "\r\n"
     }

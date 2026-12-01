@@ -7,8 +7,10 @@ import com.lordmacu.inspector.wire.TextFormat
  * Salida de texto de `InspectorCtl dump --net`: pasa los ganchos de red por [HookToNetChunk] + [ConnectionAssembler]
  * y devuelve líneas en español (`[red] GET https://127.0.0.1:9443/hello → 200 (34 B, 12 ms) HTTP/1.1 TLS 127.0.0.1:9443`).
  * Los ganchos que no son de red (eventos) pasan por [TextFormat.hookLine]. Nunca lanza.
+ * Con [headers] (`--headers`), bajo cada intercambio HTTP van sus cabeceras, una por línea: `    > nombre: valor` las
+ * del pedido y `    < nombre: valor` las de la respuesta (en HTTP/2 con las pseudo-cabeceras :method, :path...).
  */
-class NetDump(private val warn: (String) -> Unit = {}) {
+class NetDump(private val warn: (String) -> Unit = {}, private val headers: Boolean = false) {
     private val assembler = ConnectionAssembler()
     private val reorder = ChunkReorder<HookToNetChunk.Mapped>(REORDER_NS, { it.chunk.ts }, { it.chunk.connId })
     private val peers = HashMap<Long, HookToNetChunk.Conn>()
@@ -58,7 +60,7 @@ class NetDump(private val warn: (String) -> Unit = {}) {
         cipher[c.connId]?.let { if (c.outgoing) it.out += c.bytes.size else it.inn += c.bytes.size; return emptyList() }
         open += c.connId
         val tls = c.tls || c.connId in tlsConns
-        return assembler.feed(if (tls == c.tls) c else c.copy(tls = tls)).map { render(it, tls) }
+        return assembler.feed(if (tls == c.tls) c else c.copy(tls = tls)).flatMap { render(it, tls) }
     }
 
     /** Fin del dump: lo que quedó a medias sale marcado como cortado. */
@@ -78,7 +80,19 @@ class NetDump(private val warn: (String) -> Unit = {}) {
         return out
     }
 
-    private fun render(item: NetItem, tls: Boolean, closing: Boolean = false): String {
+    private fun render(item: NetItem, tls: Boolean, closing: Boolean = false): List<String> {
+        val line = line(item, tls, closing)
+        if (!headers || item !is HttpExchange) return listOf(line)
+        return listOf(line) + item.reqHeaders.map { headerLine('>', it) } + item.respHeaders.map { headerLine('<', it) }
+    }
+
+    /** Una cabecera indentada; controles escapados y valor acotado a [MAX_HEADER] caracteres. */
+    private fun headerLine(dir: Char, h: Pair<String, String>): String {
+        val v = if (h.second.length > MAX_HEADER) h.second.take(MAX_HEADER) + "…" else h.second
+        return TextFormat.escape("    $dir ${h.first}: $v")
+    }
+
+    private fun line(item: NetItem, tls: Boolean, closing: Boolean): String {
         val peer = peers[item.connId]?.label
         val tail = (if (tls) " TLS" else "") + (peer?.let { " $it" } ?: "")
         val cut = if (closing) " (cortado al cerrar)" else ""
@@ -134,6 +148,7 @@ class NetDump(private val warn: (String) -> Unit = {}) {
 
     private companion object {
         const val PREVIEW = 60
+        const val MAX_HEADER = 4096
         const val REORDER_NS = 50_000_000L
     }
 }

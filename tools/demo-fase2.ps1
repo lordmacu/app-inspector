@@ -2,13 +2,15 @@
 # texto las peticiones/mensajes decodificados (HTTP/1.1, HTTP/2, WebSocket, UDP, crudo, con host:puerto) y los eventos
 # (prefs, SQL, log, intents, cripto, carga dinamica, excepciones). Resume OK/FAIL en espanol.
 #
-# Uso: tools\demo-fase2.ps1 -Pkg <paquete> [-Scenario net|events|all] [-Serial <serie>] [-Seconds 30] [-Build] [-KeepDevice]
+# Uso: tools\demo-fase2.ps1 -Pkg <paquete> [-Scenario net|events|all] [-Serial <serie>] [-Seconds 30] [-Build] [-KeepDevice] [-Headers]
 #   -Pkg       com.lordmacu.fixture (por defecto): dispara el escenario y comprueba los valores conocidos.
 #              Cualquier otro paquete: solo muestra lo que se ve (y comprueba que hubo trafico de red).
 #   -Serial    dispositivo ya encendido. Sin -Serial se pide el emulador kino_phone (con ventana) con `emu.ps1 up`
 #              y al final se suelta el prestamo (`emu.ps1 down`) salvo que se pase -KeepDevice.
 #   -Build     compila antes :app:assembleDebug y :fixture:assembleRelease.
 #   -Expect    texto que debe verse en una linea [red] (p. ej. raw.githubusercontent.com) para paquetes que no son la fixture.
+#              Con -Headers tambien casa con las cabeceras (p. ej. -Expect 'content-type: application/json').
+#   -Headers   pasa --headers al dump: bajo cada intercambio HTTP sus cabeceras ('    > ' pedido, '    < ' respuesta).
 param(
     [string]$Pkg = 'com.lordmacu.fixture',
     [ValidateSet('net', 'events', 'all')][string]$Scenario = 'all',
@@ -17,6 +19,7 @@ param(
     [switch]$Build,
     [switch]$KeepDevice,
     [string]$Expect = '',
+    [switch]$Headers,
     [switch]$Crudo   # depuracion: en vez de --net usa --bytes (lineas HOOK crudas) y no comprueba nada
 )
 $ErrorActionPreference = 'Stop'
@@ -117,7 +120,7 @@ try {
     # ---- dump --net en segundo plano; el escenario se dispara con el cliente ya conectado ----
     # La ventana del dump cuenta desde que arranca: espera del backlog (hasta 60 s) + $Seconds para el escenario/la app.
     $dumpSecs = if ($isFixture) { 60 + $Seconds } else { $Seconds }
-    $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + "dump $appPid $dumpSecs --no-trace " + $(if ($Crudo) { '--bytes' } else { '--net' })
+    $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + "dump $appPid $dumpSecs --no-trace " + $(if ($Crudo) { '--bytes' } elseif ($Headers) { '--net --headers' } else { '--net' })
     $dumpStart = Get-Date
     $p = Start-Process -FilePath $adb -ArgumentList "-s $Serial shell `"su 0 sh -c '$inner'`"" -RedirectStandardOutput $dumpFile -NoNewWindow -PassThru
     if ($isFixture) {
@@ -145,8 +148,9 @@ try {
     if (-not $p.WaitForExit(($dumpSecs + 40) * 1000)) { $p.Kill() }
     $dump = [IO.File]::ReadAllText($dumpFile, [Text.Encoding]::UTF8)
     $all = @($dump -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
-    $red = @($all | Where-Object { $_ -match '^\[red\] ' })
-    $ev = @($all | Where-Object { $_ -notmatch '^\[red\] ' })
+    # Las cabeceras de --headers ('    > ' / '    < ') son parte de la red.
+    $red = @($all | Where-Object { $_ -match '^(\[red\] |    [<>] )' })
+    $ev = @($all | Where-Object { $_ -notmatch '^(\[red\] |    [<>] )' })
 
     Write-Host "`n===== RED ($($red.Count) lineas) ====="
     $red | Select-Object -First 80 | ForEach-Object { Write-Host $_ }
@@ -182,6 +186,11 @@ try {
                 (RedHas '^\[red\] POST https://127\.0\.0\.1:9443/bigup .*TRUNCADO')
             $res['Red: GET /big -> 200 con 1048576 B (descarga completa)'] =
                 (RedHas '^\[red\] GET https://127\.0\.0\.1:9443/big → 200 \(1048576 B')
+            if ($Headers) {
+                $res['Red --headers: cabecera Host del pedido HTTP/1.1 (    > Host: 127.0.0.1:9443)'] = (RedHas '^    > Host: 127\.0\.0\.1:9443$')
+                $res['Red --headers: pseudo-cabeceras HTTP/2 (    > :method: POST y     < :status: 200)'] =
+                    ((RedHas '^    > :method: POST$') -and (RedHas '^    < :status: 200$'))
+            }
             $res['Red: host:puerto en la conexion (net.conn 127.0.0.1:9443 TLS)'] = (RedHas '^\[red\] conexión #\w+ → 127\.0\.0\.1:9443 TLS')
         }
         if ($Scenario -in 'events', 'all') {
