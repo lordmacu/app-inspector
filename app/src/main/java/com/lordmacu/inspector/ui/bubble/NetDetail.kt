@@ -43,7 +43,7 @@ internal fun wsListText(msgs: List<WsMessage>): String {
 
 /** Detalle de una fila de red. El formateo de cuerpos se hace fuera del hilo principal. */
 @Composable
-internal fun NetDetail(entry: NetEntry, onBack: () -> Unit) {
+internal fun NetDetail(entry: NetEntry, onBack: () -> Unit, onCopy: (curl: Boolean) -> Unit = {}) {
     val item = entry.item
     var tab by remember(entry.id) { mutableStateOf(1) }
     // La lista de mensajes WebSocket se arma fuera del hilo principal.
@@ -54,6 +54,8 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Volver") }
+            TextButton(onClick = { onCopy(false) }) { Text("Copiar") }
+            if (item is HttpExchange) TextButton(onClick = { onCopy(true) }) { Text("Copiar como cURL (bash)") }
             if (item is HttpExchange) {
                 TextButton(onClick = { tab = 0 }, enabled = tab != 0) { Text("Petición") }
                 TextButton(onClick = { tab = 1 }, enabled = tab != 1) { Text("Respuesta") }
