@@ -20,9 +20,17 @@ class DaemonClient {
 
     fun launch(
         pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
-    ): Result<Int> =
+    ): Result<Int> = launchInfo(pkg, traceFromStart, include, exc).map { it.pid }
+
+    /** Como [launch], con el aviso del daemon (archivo de arranque ignorado). */
+    fun launchInfo(
+        pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
+    ): Result<Launched> =
         runCatching { call(launchLine(pkg, traceFromStart, include, exc), LAUNCH_TIMEOUT_MS) }
-            .fold({ parsePid(it) }, { Result.failure(it) })
+            .fold({ parseLaunched(it) }, { Result.failure(it) })
+
+    /** [cfgIgnored]: había un archivo de arranque y el daemon no lo usó (no era archivo regular o pasaba de 256 KiB). */
+    data class Launched(val pid: Int, val cfgIgnored: Boolean)
 
     /** `ok <pids>` si inspectord responde. */
     fun status(): Result<String> = runCatching { call("status") }.fold({ parse(it) }, { Result.failure(it) })
@@ -35,6 +43,9 @@ class DaemonClient {
         fun parsePid(r: String): Result<Int> =
             if (r.startsWith("ok")) runCatching { r.removePrefix("ok").trim().substringBefore(' ').toInt() }
             else Result.failure(RuntimeException(r))
+
+        /** `ok <pid> [cfg-ignored]` → pid y si el daemon ignoró el archivo de arranque. */
+        fun parseLaunched(r: String): Result<Launched> = parsePid(r).map { Launched(it, r.split(' ').contains("cfg-ignored")) }
 
         /** `launch <pkg> 0|1 [exc=N] [prefijos...]`; `exc=` solo si no es el valor por defecto. */
         fun launchLine(pkg: String, trace: Boolean, include: List<String>, exc: Int): String =

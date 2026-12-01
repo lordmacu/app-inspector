@@ -23,7 +23,9 @@ class ScreenHookPlannerTest {
         val p = ScreenHookPlanner.plan(deob(sample().replace("    void onPause() -> M\n", "").replace("    int mFragmentId -> b\n", "")))
         assertEquals(2, p.skipped.size)
         assertTrue(p.skipped.any { it.startsWith("fragment.pause") } && p.skipped.any { it.startsWith("fragment.resume") })
-        assertEquals(6, p.lines.size)
+        // FragmentStateManager no está en el mapping (sin renombrar): van sus líneas reales como respaldo
+        assertEquals(8, p.lines.size)
+        assertTrue(p.lines.any { it.startsWith("Landroidx/fragment/app/FragmentStateManager;|resume|") })
     }
 
     @Test fun everyLineIsValid() {
@@ -59,6 +61,15 @@ class ScreenHookPlannerTest {
         assertEquals(2, p.skipped.count { it.startsWith("fragment.") }) // los principales siguen avisados
         assertTrue(p.lines.none { it.startsWith("Landroidx/fragment/app/FragmentStateManager;") })
         for (l in p.lines) assertTrue(l, HookLine.isValid(l))
+    }
+
+    @Test fun fallbackThatCannotTranslateIsReported() {
+        val txt = "androidx.fragment.app.Fragment -> r1.a:\n    1:2:void onResume():10:11 -> x\n    1:2:void performResume():5 -> x\n" +
+            "    void onPause() -> M\n    java.lang.String mTag -> a\n    int mFragmentId -> b\n" +
+            "androidx.fragment.app.FragmentStateManager -> r1.t:\n    1:3:void resume():656:658 -> n\n" // sin mFragment
+        val p = ScreenHookPlanner.plan(deob(txt))
+        assertTrue(p.skipped.toString(), p.skipped.contains("fragment.resume: respaldo FragmentStateManager tampoco disponible"))
+        assertTrue(p.lines.none { it.contains("FragmentStateManager") || it.startsWith("Lr1/t;") })
     }
 
     @Test fun removedClassGoesToSkipped() {

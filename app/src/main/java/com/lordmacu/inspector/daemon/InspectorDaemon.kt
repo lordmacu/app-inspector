@@ -89,18 +89,26 @@ class InspectorDaemon(
     }
 
     /**
-     * Archivo de arranque que dejó el Inspector (`files/launch/<pkg>.cfg`): si pesa ≤ [MAX_CFG_BYTES] se copia (644,
-     * lo lee la app) a [copy] y se devuelve su ruta; más grande o symlink → "" (ignorado); null si no hay. El original
-     * se borra siempre: se consume una vez (un cfg viejo no se aplica a un `launch` posterior hecho sin el Inspector).
+     * Archivo de arranque que dejó el Inspector (`files/launch/<pkg>.cfg`, carpeta del uid del Inspector): se devuelve la
+     * ruta de su copia 644 (la lee la app) en [copy]; "" si se ignoró (no es archivo regular —symlink, FIFO, dispositivo,
+     * carpeta— o pesa más de [MAX_CFG_BYTES]); null si no hay. Primero `mv` a `<copy>.in`, en la carpeta de root:
+     * rename(2) no sigue symlinks y consume el original de un paso (un cfg viejo no se aplica a un `launch` posterior
+     * hecho sin el Inspector); recién ahí se mira qué es, sin ventana para cambiarlo, y nunca se lee un FIFO.
      */
     private fun takeLaunchCfg(pkg: String, copy: String): String? {
         val src = "$DATA_DIR/files/launch/$pkg.cfg"
-        val size = shell.run("stat", "-c", "%s", src).takeIf { it.code == 0 }?.out?.trim()?.toLongOrNull() ?: return null
-        // root copiaría el destino de un symlink como 644: se ignora
-        val ok = size <= MAX_CFG_BYTES && shell.run("test", "-L", src).code != 0 &&
-            shell.run("cp", src, copy).code == 0 && shell.run("chmod", "644", copy).code == 0
-        shell.run("rm", "-f", src)
-        return if (ok) copy else ""
+        val inbox = "$copy.in"
+        shell.run("rm", "-rf", inbox)
+        if (shell.run("mv", "-f", src, inbox).code != 0) return null
+        try {
+            val regular = shell.run("test", "-f", inbox).code == 0 && shell.run("test", "-L", inbox).code != 0
+            val size = if (regular) shell.run("stat", "-c", "%s", inbox).takeIf { it.code == 0 }?.out?.trim()?.toLongOrNull() else null
+            val ok = size != null && size <= MAX_CFG_BYTES &&
+                shell.run("cp", inbox, copy).code == 0 && shell.run("chmod", "644", copy).code == 0
+            return if (ok) copy else ""
+        } finally {
+            shell.run("rm", "-rf", inbox)
+        }
     }
 
     /**

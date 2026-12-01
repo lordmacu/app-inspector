@@ -28,8 +28,12 @@ object ScreenHookPlanner {
             if (obf != null) { lines.add(obf); continue }
             if (d.isInlined(f[0], f[1], f[2])) skipped.add("${f[4]}: ${f[0]}.${f[1]} inlineado por R8")
             else skipped.add("${f[4]}: ${f[0]}.${f[1]} no está en el mapping")
-            val fb = FALLBACK[f[4]]?.split('|') ?: continue
-            if (d.obfClass(fb[0]) != null) translate(fb, d)?.let { lines.add(it) }
+            val fb = FALLBACK[f[4]] ?: continue
+            val fbf = fb.split('|')
+            when {
+                d.obfClass(fbf[0]) == null -> lines.add(fb) // sin renombrar: vale la línea real
+                else -> translate(fbf, d)?.let { lines.add(it) } ?: skipped.add("${f[4]}: respaldo FragmentStateManager tampoco disponible")
+            }
         }
         return Plan(lines.toList(), skipped)
     }
