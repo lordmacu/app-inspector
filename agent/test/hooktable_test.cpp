@@ -81,3 +81,16 @@ TEST_CASE("validateHook rechaza entradas mal armadas") {
              {THIS_ID(), ARG(0), ARG(0), ARG(0), ARG(0), ARG(0), ARG(0), ARG(0), ARG(0)}, {}}));  // > kMaxSteps
   CHECK_FALSE(bad({c, "read", "()V", "red", "read", {FIELD(-1, "impl", "Ljava/net/SocketImpl;")}, {THIS_ID()}}));
 }
+
+TEST_CASE("presupuesto por trama: los BYTES se recortan para que el HOOK siempre quepa en el ring") {
+  const size_t ring = 128 * 1024, max = 64 * 1024, header = 4096;
+  CHECK(hookValueCap(max, 0, ring) == max);  // sin valores variables / uno solo: el tope de LIMITS
+  CHECK(hookValueCap(max, 1, ring) == max);
+  CHECK(hookValueCap(100, 2, ring) == 100);  // un LIMITS chico manda
+  for (int n = 2; n <= 8; n++) {
+    size_t cap = hookValueCap(max, n, ring);
+    INFO("n=" << n);
+    CHECK(cap < max);
+    CHECK(cap * static_cast<size_t>(n) + header < ring);  // n valores llenos + cabeceras caben
+  }
+}

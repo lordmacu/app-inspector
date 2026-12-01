@@ -78,6 +78,16 @@ const HookSpec* hookTable(size_t* count);
 // del retorno. false si la firma esta mal formada.
 bool splitSignature(const char* sig, std::vector<std::string>& params, std::string& ret);
 
+// Presupuesto por trama HOOK (tiene que caber en el ring de ganchos de ringBytes): los nVar valores de tamano variable
+// (STRING, BYTES) de un evento se reparten ringBytes - kHookHeadroom en partes iguales; cada uno queda acotado ademas
+// por su LIMITS (limit). Asi un HOOK con dos BYTES llenos (p. ej. entrada y salida de Cipher.doFinal) se recorta, con
+// marca y largo original, en vez de descartarse siempre.
+constexpr size_t kHookHeadroom = 16 * 1024;
+constexpr size_t hookValueCap(size_t limit, int nVar, size_t ringBytes) {
+  size_t share = (ringBytes - kHookHeadroom) / static_cast<size_t>(nVar > 1 ? nVar : 1);
+  return limit < share ? limit : share;
+}
+
 // Prefijo del nombre de un gancho cuyo metodo no existe en esta version de Android.
 constexpr const char* kUnavailablePrefix = "(no disponible) ";
 
