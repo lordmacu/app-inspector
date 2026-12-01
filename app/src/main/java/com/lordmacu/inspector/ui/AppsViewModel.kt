@@ -45,14 +45,31 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
     init {
         InspectorConnection.bind(ctx)
         viewModelScope.launch { apps.value = withContext(Dispatchers.IO) { loadApps() } }
-        viewModelScope.launch {
-            while (true) {
-                daemonOk.value = withContext(Dispatchers.IO) { daemon.status().isSuccess }
-                refreshSessions()
-                delay(3_000)
-            }
-        }
         refreshPermissions()
+    }
+
+    /**
+     * Refresco periódico (daemon + sesiones). Lo corre la Activity con `repeatOnLifecycle(STARTED)`: en segundo
+     * plano no consulta nada. Las sesiones traen `event_count` de la tabla (sin COUNT(*) sobre los eventos).
+     */
+    suspend fun pollWhileVisible() {
+        while (true) {
+            daemonOk.value = withContext(Dispatchers.IO) { daemon.status().isSuccess }
+            loadSessions()
+            delay(POLL_MS)
+        }
+    }
+
+    private suspend fun loadSessions() {
+        val en = runCatching { settings.enabledApps.first() }.getOrDefault(emptySet())
+        sessions.value = withContext(Dispatchers.IO) {
+            en.associateWith { pkg -> runCatching { storeFor(pkg).sessions() }.getOrDefault(emptyList()) }
+        }
+    }
+
+    /** Reconecta (sin relanzarla) con la app [pkg] cuyo enlace se perdió y que sigue viva. */
+    fun reconnect(pkg: String) {
+        InspectorConnection.service.value?.reconnect(pkg)
     }
 
     private fun loadApps(): List<AppEntry> {
@@ -68,12 +85,7 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
     private fun storeFor(pkg: String): SessionStore = SessionStores.get(ctx, pkg)
 
     fun refreshSessions() {
-        viewModelScope.launch {
-            val en = settings.enabledApps.first()
-            sessions.value = withContext(Dispatchers.IO) {
-                en.associateWith { pkg -> runCatching { storeFor(pkg).sessions() }.getOrDefault(emptyList()) }
-            }
-        }
+        viewModelScope.launch { loadSessions() }
     }
 
     fun refreshPermissions() {
@@ -99,6 +111,10 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { storeFor(pkg).rename(id, name) }
             refreshSessions()
         }
+    }
+
+    companion object {
+        const val POLL_MS = 3_000L
     }
 
     fun delete(pkg: String, id: Long) {

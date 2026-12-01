@@ -113,6 +113,7 @@ fun AppsScreen(vm: AppsViewModel) {
                     onFromStart = { fromStart[app.pkg] = it },
                     onToggle = { vm.setEnabled(app.pkg, it) },
                     onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: false) },
+                    onReconnect = { vm.reconnect(app.pkg) },
                     onRename = { id, name -> vm.rename(app.pkg, id, name) },
                     onDelete = { id -> vm.delete(app.pkg, id) },
                 )
@@ -154,7 +155,7 @@ private fun WarnCard(msg: String, action: String, onClick: () -> Unit) {
 @Composable
 private fun AppItem(
     app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>,
-    fromStart: Boolean, onFromStart: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit,
+    fromStart: Boolean, onFromStart: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
     onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit,
 ) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -171,6 +172,10 @@ private fun AppItem(
             if (!enabled) return@Column
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = onLaunch, enabled = live?.state != SessionState.STARTING) { Text("Lanzar con inspector") }
+                if (live?.state == SessionState.DISCONNECTED) {
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = onReconnect) { Text("Reconectar") }
+                }
                 Spacer(Modifier.width(8.dp))
                 Checkbox(checked = fromStart, onCheckedChange = onFromStart)
                 Text("capturar desde el arranque", style = MaterialTheme.typography.bodySmall)
@@ -179,7 +184,7 @@ private fun AppItem(
                 Text(
                     it,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (live?.state == SessionState.FAILED) {
+                    color = if (live?.state == SessionState.FAILED || live?.state == SessionState.DISCONNECTED) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.primary

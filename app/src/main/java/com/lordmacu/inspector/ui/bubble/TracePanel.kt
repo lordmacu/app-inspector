@@ -12,7 +12,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +50,9 @@ import com.lordmacu.inspector.store.EventRow
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
+import com.lordmacu.inspector.wire.WireValue
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,6 +97,41 @@ internal fun muteLabel(prefix: String): String =
  * Ventana de eventos paginada desde [SessionStore]: nunca tiene en memoria más de [MAX_ROWS].
  * En modo seguir lee la cola cada [POLL_MS]; si va atrasada más de una página, salta a las últimas [PAGE].
  */
+private fun dottedClass(sig: String) = sig.removePrefix("L").removeSuffix(";").replace('/', '.')
+
+/** Detalle completo de un evento, sin cortar: cabecera, método con firma y cada argumento o el retorno. */
+internal fun eventDetail(row: EventRow, defs: Map<Long, AgentMessage.MethodDef>, threads: Map<Int, String>): List<String> {
+    val m = row.message
+    val def = defs[m.key]
+    val method = def?.let { dottedClass(it.classSig) + "." + it.name + it.sig } ?: ("0x" + java.lang.Long.toHexString(m.key))
+    val (depth, ts) = when (m) {
+        is AgentMessage.Enter -> m.depth to m.ts
+        is AgentMessage.Exit -> m.depth to m.ts
+        else -> 0 to 0L
+    }
+    val head = "#${row.seq} · hilo ${threads[m.tid] ?: "?"} (${m.tid}) · profundidad $depth · t=$ts ns"
+    fun v(x: WireValue): String = when (x) {
+        is WireValue.Boxed -> dottedClass(x.classSig).substringAfterLast('.') + "(" + v(x.value) + ")"
+        is WireValue.Obj -> dottedClass(x.classSig) + "@" + Integer.toHexString(x.hash)
+        is WireValue.Arr -> dottedClass(x.classSig) + " length=" + x.length + " @" + Integer.toHexString(x.hash)
+        is WireValue.Str -> TextFormat.value(x) + if (x.truncated) "  (cortado por el agente)" else ""
+        else -> TextFormat.value(x)
+    }
+    return when (m) {
+        is AgentMessage.Enter -> listOf(head, "→ $method") +
+            (if (m.args.isEmpty()) listOf("(sin argumentos)") else m.args.mapIndexed { i, a -> "arg$i = ${v(a)}" })
+        is AgentMessage.Exit -> listOf(
+            head, "← $method",
+            when {
+                m.threw -> "terminó lanzando una excepción"
+                m.value is WireValue.Void -> "retorno: (void)"
+                else -> "retorno = ${v(m.value)}"
+            },
+        )
+        else -> listOf(head)
+    }
+}
+
 internal class TraceFeed(private val store: SessionStore, private val sessionId: Long) {
     private val mutex = Mutex()
     private var lastSeq = 0L
@@ -116,8 +158,21 @@ internal class TraceFeed(private val store: SessionStore, private val sessionId:
         lastSeq = page.last().seq
     }
 
-    /** Página anterior (al llegar arriba sin seguir); recorta lo más nuevo si pasa de [MAX_ROWS]. */
+    /**
+     * Página anterior (al llegar arriba sin seguir); recorta lo más nuevo si pasa de [MAX_ROWS]. Un error de SQLite
+     * se ignora (se reintenta al volver arriba): la corrutina de Compose no debe propagarlo y tumbar el proceso.
+     */
     suspend fun loadOlder() = withContext(Dispatchers.IO) {
+        try {
+            loadOlderLocked()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Inspector", "traza: página anterior", e)
+        }
+    }
+
+    private suspend fun loadOlderLocked() {
         mutex.withLock {
             val first = rows.value.firstOrNull()?.seq ?: return@withLock
             if (first <= 1) return@withLock
@@ -154,6 +209,7 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
     val follow by feed.follow.collectAsState()
     var query by remember { mutableStateOf("") }
     var selected by remember(feed) { mutableStateOf<EventRow?>(null) }
+    var detail by remember(feed) { mutableStateOf<EventRow?>(null) }
     val listState = rememberLazyListState()
 
     val shown = remember(rows, defs, query) {
@@ -211,9 +267,31 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(if (selected?.seq == row.seq) Color(0x33FFFFFF) else Color.Transparent)
-                        .combinedClickable(onClick = { selected = null }, onLongClick = { selected = row })
+                        // Tocar: detalle completo; mantener: silenciar.
+                        .combinedClickable(onClick = { selected = null; detail = row }, onLongClick = { detail = null; selected = row })
                         .padding(vertical = 1.dp),
                 )
+            }
+        }
+        detail?.let { d ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .background(Color(0x22FFFFFF))
+                    .padding(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Detalle", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { detail = null }) { Text("Cerrar") }
+                }
+                SelectionContainer {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        eventDetail(d, defs, threads).forEach {
+                            Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp)
+                        }
+                    }
+                }
             }
         }
         val sel = selected

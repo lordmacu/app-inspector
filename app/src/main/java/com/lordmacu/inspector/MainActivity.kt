@@ -8,6 +8,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.material3.MaterialTheme
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import com.lordmacu.inspector.ui.AppsScreen
 import com.lordmacu.inspector.ui.AppsViewModel
 
@@ -21,11 +25,12 @@ class MainActivity : ComponentActivity() {
             askNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent { MaterialTheme { AppsScreen(vm) } }
+        // Solo mientras la pantalla se ve: nada de consultas al daemon ni a SQLite en segundo plano.
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { vm.pollWhileVisible() } }
     }
 
     override fun onResume() {
         super.onResume()
         vm.refreshPermissions()
-        vm.refreshSessions()
     }
 }

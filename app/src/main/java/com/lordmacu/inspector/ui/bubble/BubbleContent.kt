@@ -107,7 +107,11 @@ fun PanelContent(ctrl: BubbleController) {
                         liveStatusText(s)?.let {
                             Text(
                                 it, fontSize = 11.sp, maxLines = 2,
-                                color = if (s?.state == SessionState.FAILED) MaterialTheme.colorScheme.error else PausedGray,
+                                color = if (s?.state == SessionState.FAILED || s?.state == SessionState.DISCONNECTED) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    PausedGray
+                                },
                             )
                         }
                     }
@@ -129,7 +133,8 @@ fun PanelContent(ctrl: BubbleController) {
                     )
                 }
                 when {
-                    s == null || s.state == SessionState.ENDED || s.state == SessionState.FAILED -> RelaunchView(ctrl, p, s)
+                    s == null || s.state == SessionState.ENDED || s.state == SessionState.FAILED ||
+                        s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
                     tab == 1 -> FilterEditor(ctrl, p)
                     else -> TracePanel(ctrl, p, s)
@@ -146,12 +151,17 @@ private fun RelaunchView(ctrl: BubbleController, pkg: String, s: LiveSession?) {
         Text(
             when (s?.state) {
                 SessionState.FAILED -> "La última sesión falló:"
+                SessionState.DISCONNECTED -> "Se perdió la conexión con el agente, pero la app sigue viva:"
                 SessionState.ENDED -> "La sesión anterior terminó. Esta app no tiene sesión viva."
                 else -> "Esta app no se lanzó con el inspector."
             },
         )
-        if (s?.state == SessionState.FAILED) {
+        if (s?.state == SessionState.FAILED || s?.state == SessionState.DISCONNECTED) {
             Text(s.error ?: "error desconocido", color = MaterialTheme.colorScheme.error, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        }
+        if (s?.state == SessionState.DISCONNECTED) {
+            // Sin relanzar: misma app, mismo pid; la captura vuelve apagada.
+            Button(onClick = { ctrl.reconnect(pkg) }) { Text("Reconectar") }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = { ctrl.relaunch(pkg, fromStart) }) { Text("Relanzar con inspector") }

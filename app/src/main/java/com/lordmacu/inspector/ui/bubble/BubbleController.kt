@@ -37,7 +37,9 @@ import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,7 +63,8 @@ fun shouldShowBubble(foreground: String?, enabled: Set<String>, inspectorPkg: St
 class BubbleController(private val context: Context) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val settings = InspectorSettings.getInstance(context)
-    private val scope = MainScope()
+    // Una excepción de DataStore/SQLite en una corrutina de la burbuja se registra; nunca mata el proceso.
+    private val scope = MainScope() + CoroutineExceptionHandler { _, e -> Log.e("Inspector", "burbuja", e) }
     private val owner = OverlayOwner()
 
     /** Paquete sobre el que está la burbuja; null = oculta. */
@@ -105,6 +108,10 @@ class BubbleController(private val context: Context) {
 
     fun relaunch(pkg: String, fromStart: Boolean) {
         scope.launch { InspectorConnection.launch(context, pkg, fromStart) }
+    }
+
+    fun reconnect(pkg: String) {
+        InspectorConnection.service.value?.reconnect(pkg)
     }
 
     fun setCapturing(pkg: String, on: Boolean) {

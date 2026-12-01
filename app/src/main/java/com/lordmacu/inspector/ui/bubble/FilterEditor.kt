@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.wire.Presets
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 
 /** Un prefijo por línea, con puntos (`com.foo.`); se aceptan barras y se pasan a puntos. */
@@ -38,9 +39,10 @@ fun FilterEditor(ctrl: BubbleController, pkg: String) {
     var include by remember(pkg) { mutableStateOf("") }
     var exclude by remember(pkg) { mutableStateOf("") }
     var loaded by remember(pkg) { mutableStateOf(false) }
-    val muted by remember(pkg) { ctrl.muted(pkg) }.collectAsState(emptySet())
+    // Un error de DataStore aquí no debe propagarse por la corrutina de Compose y tumbar el proceso.
+    val muted by remember(pkg) { ctrl.muted(pkg).catch { emit(emptySet()) } }.collectAsState(emptySet())
     LaunchedEffect(pkg) {
-        val f = ctrl.filters(pkg).first()
+        val f = ctrl.filters(pkg).catch { emit(FilterSet.APP_PRESET) }.first()
         include = f.include.joinToString("\n")
         exclude = f.exclude.joinToString("\n")
         loaded = true
