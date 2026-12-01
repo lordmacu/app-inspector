@@ -1,0 +1,22 @@
+#pragma once
+#include <string>
+#include <string_view>
+
+#include "hooktable.h"
+
+namespace insp {
+
+// Gramatica de ganchos (spec 8e.1; casos compartidos con el Inspector en agent/test/data/hooklines.txt, espejo en
+// Kotlin: app/.../mapping/HookLine.kt):
+//   <clase>|<metodo>|<firma>|<categoria>|<nombre>|<pasos de entrada>|<pasos de retorno>
+// Produce un HookSpec del motor. Las cadenas (clase interna, metodo, firma, categoria, nombre, ruta "a.b.c" y tipo final)
+// se internan en un almacen que nunca se libera (como MethodInfo): el motor recibe punteros. Una misma cadena se interna
+// una sola vez (reenviar los ganchos en cada conexion no hace crecer el almacen).
+// Mapeo: this -> THIS(); id -> THIS_ID(); argN -> ARG(N); ret -> RET() (solo retorno);
+//        this.a:T.b:U -> FIELD(-1, "a.b", "U"); argN.a:T -> FIELD(N, "a", "T")  (1..3 saltos; los T intermedios se
+//        validan y se descartan).
+// La clase de la linea es un descriptor ("Landroid/view/View;"); HookSpec.cls es la forma interna ("android/view/View").
+// No se llama desde callbacks de JVMTI (usa un mutex al internar).
+bool parseHookLine(std::string_view line, HookSpec& out, std::string& err);
+
+}  // namespace insp

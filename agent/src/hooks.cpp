@@ -227,7 +227,7 @@ int countVar(const Extract& ex, const Armed& a, bool isReturn) {
       case StepOp::Ret: if (isReturn && isRef(a.ret.c_str())) n++; break;
       case StepOp::Field: if (isRef(s.fieldSig)) n++; break;
       case StepOp::ArgBytes: case StepOp::RetBytesFromEntry: case StepOp::BufFromEntry: case StepOp::Packet: n++; break;
-      case StepOp::EntryArgText: case StepOp::IntentExtras: n++; break;
+      case StepOp::EntryArgText: case StepOp::IntentExtras: case StepOp::This: n++; break;
       default: break;
     }
   }
@@ -811,6 +811,12 @@ void writeEntryStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, con
       jobject o = nullptr;
       if (!fieldOwner(c, s, o)) { w.valueUnreadable(); return; }
       writeDottedField(c, w, f, o, s.field);
+      return;
+    }
+    case StepOp::This: {  // clase real del objeto (como ARG de un objeto); metodo estatico -> UNREADABLE
+      jobject o = nullptr;
+      if (!thisObject(c, o)) { w.valueUnreadable(); return; }
+      writeObjectAs(c, w, f, "Ljava/lang/Object;", o);
       return;
     }
     case StepOp::ConstInt: w.valueInt(s.n); return;

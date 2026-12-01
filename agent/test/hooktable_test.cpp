@@ -420,3 +420,47 @@ TEST_CASE("toda clase de la tabla es del boot classpath o de una lista explicita
     CHECK_FALSE((insp::isBootClass(t[i].cls) && app));
   }
 }
+
+TEST_CASE("la tabla trae los ganchos de pantalla e interfaz") {
+  size_t n = 0;
+  const insp::HookSpec* t = insp::hookTable(&n);
+  auto find = [&](const char* name) -> long {
+    for (size_t i = 0; i < n; i++)
+      if (std::strcmp(t[i].name, name) == 0) return static_cast<long>(i);
+    return -1;
+  };
+  for (const char* want : {"activity.create", "activity.resume", "activity.pause", "activity.destroy", "dialog.show",
+                           "dialog.dismiss", "window.add", "window.remove"}) {
+    long i = find(want);
+    REQUIRE_MESSAGE(i >= 0, want);
+    CHECK(std::strcmp(t[i].category, "screen") == 0);
+  }
+  for (const char* want : {"ui.click", "ui.longclick"}) {
+    long i = find(want);
+    REQUIRE_MESSAGE(i >= 0, want);
+    CHECK(std::strcmp(t[i].category, "ui") == 0);
+  }
+  // Van al FINAL (no mueven los hookId de la fase 2): las categorias screen/ui forman un sufijo de la tabla.
+  bool tail = false;
+  for (size_t i = 0; i < n; i++) {
+    bool mine = std::strcmp(t[i].category, "screen") == 0 || std::strcmp(t[i].category, "ui") == 0;
+    INFO("gancho " << i << " " << t[i].name);
+    if (tail) CHECK(mine);
+    tail = tail || mine;
+  }
+  CHECK(find("prefs.put") == 50);  // hookId de la fase 2 (fijo)
+  // ui.click: this, el listener (2 saltos) y el id de la vista.
+  const insp::HookSpec& c = t[find("ui.click")];
+  CHECK(std::strcmp(c.cls, "android/view/View") == 0);
+  REQUIRE(c.onEntry.n == 3);
+  CHECK(c.onEntry.steps[0].op == insp::StepOp::This);
+  CHECK(std::strcmp(c.onEntry.steps[1].field, "mListenerInfo.mOnClickListener") == 0);
+  CHECK(std::strcmp(c.onEntry.steps[2].field, "mID") == 0);
+}
+
+TEST_CASE("validateHook: THIS solo en la entrada") {
+  std::string why;
+  CHECK(insp::validateHook({"android/app/Dialog", "show", "()V", "screen", "dialog.show", {insp::THIS()}, {}}, why));
+  CHECK_FALSE(insp::validateHook({"android/app/Dialog", "show", "()V", "screen", "dialog.show", {}, {insp::THIS()}}, why));
+  CHECK(why.find("THIS") != std::string::npos);
+}
