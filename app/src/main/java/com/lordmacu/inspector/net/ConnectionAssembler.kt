@@ -39,7 +39,7 @@ class ConnectionAssembler {
         val trunc = chunk.truncated || chunk.bytes.size < chunk.origLen
         return when (st.mode) {
             Mode.RAW -> listOf(RawChunk(chunk.connId, chunk.outgoing, chunk.bytes, chunk.ts, trunc))
-            Mode.H1, Mode.H2 -> decode(chunk.connId, st) { it.feed(chunk.outgoing != st.flip, chunk.bytes, chunk.ts, trunc) }
+            Mode.H1, Mode.H2 -> decode(chunk.connId, st) { it.feed(chunk.outgoing != st.flip, chunk.bytes, chunk.ts, trunc, missing(chunk)) }
             Mode.UNDECIDED -> {
                 st.held += chunk
                 st.heldBytes += chunk.bytes.size
@@ -110,7 +110,7 @@ class ConnectionAssembler {
                 out += RawChunk(id, c.outgoing, c.bytes, c.ts, c.truncated || c.bytes.size < c.origLen)
                 continue
             }
-            out += decode(id, st) { it.feed(c.outgoing != st.flip, c.bytes, c.ts, c.truncated || c.bytes.size < c.origLen) }
+            out += decode(id, st) { it.feed(c.outgoing != st.flip, c.bytes, c.ts, c.truncated || c.bytes.size < c.origLen, missing(c)) }
         }
         return out
     }
@@ -131,6 +131,8 @@ class ConnectionAssembler {
         }
         return if (needMore) null else Mode.RAW
     }
+
+    private fun missing(c: NetChunk): Long = (c.origLen - c.bytes.size).coerceAtLeast(0).toLong()
 
     private fun startsWith(b: Buf, p: ByteArray): Boolean {
         var off = 0

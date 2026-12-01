@@ -271,6 +271,42 @@ class RobustnessTest {
         assertTrue(a.feed(c).filterIsInstance<HttpExchange>().single().truncated)
     }
 
+    @Test fun `HTTP1 subida recortada con Content-Length resincroniza el keep-alive`() {
+        val a = ConnectionAssembler()
+        a.feed(chunk(true, "POST /bigup HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\n".toByteArray()))
+        // el agente recortó la escritura del cuerpo: llegan 64 de 1000 bytes
+        assertTrue(a.feed(NetChunk(1, true, ByteArray(64) { 'x'.code.toByte() }, 1, true, truncated = true, origLen = 1000)).isEmpty())
+        val o1 = a.feed(chunk(false, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".toByteArray()))
+        val e = o1.filterIsInstance<HttpExchange>().single()
+        assertEquals(200, e.status)
+        assertTrue(e.truncated)
+        assertEquals(64, e.reqBody.size)
+        a.feed(chunk(true, "GET /next HTTP/1.1\r\nHost: a\r\n\r\n".toByteArray()))
+        val e2 = a.feed(chunk(false, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nyes".toByteArray())).single() as HttpExchange
+        assertEquals("https://a/next", e2.url)
+        assertFalse(e2.truncated)
+        assertEquals("yes", s(e2.respBody))
+    }
+
+    @Test fun `HTTP1 respuesta recortada con Content-Length sale truncada y la siguiente se decodifica`() {
+        val a = ConnectionAssembler()
+        a.feed(chunk(true, "GET /big HTTP/1.1\r\nHost: a\r\n\r\nGET /b HTTP/1.1\r\nHost: a\r\n\r\n".toByteArray()))
+        val head = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".toByteArray()
+        // recorte justo al final del cuerpo: el mensaje se cierra al saltar el hueco
+        val o = a.feed(NetChunk(1, false, head + ByteArray(10), 1, true, truncated = true, origLen = head.size + 100))
+        assertTrue((o.single() as HttpExchange).truncated)
+        val o2 = a.feed(chunk(false, "HTTP/1.1 204 No Content\r\n\r\n".toByteArray()))
+        assertEquals(204, (o2.single() as HttpExchange).status)
+    }
+
+    @Test fun `HTTP1 recorte en chunked sigue pasando a crudo`() {
+        val a = ConnectionAssembler()
+        a.feed(chunk(true, "GET /c HTTP/1.1\r\nHost: a\r\n\r\n".toByteArray()))
+        val b = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc".toByteArray()
+        assertTrue(a.feed(NetChunk(1, false, b, 1, true, truncated = true, origLen = b.size + 50)).filterIsInstance<HttpExchange>().single().truncated)
+        assertTrue(a.feed(chunk(true, "GET /next HTTP/1.1\r\n\r\n".toByteArray())).single() is RawChunk)
+    }
+
     @Test fun `HTTP1 CONNECT 2xx y 101 sin websocket pasan a crudo`() {
         val a = ConnectionAssembler()
         a.feed(chunk(true, "CONNECT h:443 HTTP/1.1\r\nHost: h\r\n\r\n".toByteArray()))

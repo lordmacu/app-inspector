@@ -27,6 +27,8 @@ object TextFormat {
 
     /** Valores con formato propio (prefs clave=valor (archivo); sql con ms y resultado); null si no aplica. */
     fun special(d: HookDef?, v: List<WireValue>): String? = when {
+        // prefs.remove trae (clave, archivo): no es clave=valor
+        d?.category == "prefs" && d.name == "prefs.remove" && v.size == 2 -> plain(v[0]) + " (" + plain(v[1]).substringAfterLast('/') + ")"
         d?.category == "prefs" && v.size == 2 -> plain(v[0]) + "=" + plain(v[1])
         d?.category == "prefs" && v.size == 3 -> plain(v[0]) + "=" + plain(v[1]) + " (" + plain(v[2]).substringAfterLast('/') + ")"
         // sql, argumentos (o null), duración en ms (double; <?> si lanzó), resultado ok|threw

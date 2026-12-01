@@ -4,8 +4,8 @@
 # (preface + cuerpo del POST), legacy-ok, WebSocket (frames permessage-deflate inflados: ping-ws / pong-ws), UDP
 # (udp-hola en udp.send y udp.recv), net.conn con 127.0.0.1 y tls=true, la marca de truncado a 64 KiB del write() de
 # 1 MiB (POST /bigup) y que el escenario con agente tarde < 2x que sin agente (foco de revision 1).
-# Uso: tools\e2e-net.ps1 [-Serial emulator-5558] [-Build] [-SkipInstall] [-DumpSeconds 60]
-param([string]$Serial = 'emulator-5556', [switch]$Build, [switch]$SkipInstall, [int]$DumpSeconds = 60)
+# Uso: tools\e2e-net.ps1 [-Serial <serie>]  (sin -Serial: presta inspector_2 con emu.ps1) [-Build] [-SkipInstall] [-DumpSeconds 60]
+param([string]$Serial = '', [switch]$Build, [switch]$SkipInstall, [int]$DumpSeconds = 60)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -14,6 +14,14 @@ $adb = "$sdk\platform-tools\adb.exe"
 $pkg = 'com.lordmacu.fixture'
 $insp = 'com.lordmacu.inspector'
 $allow = "/data/data/$insp/files/enabled-apps.txt"
+# Sin -Serial se pide el emulador inspector_2 (sin ventana) con `emu.ps1 up`, como el demo, y se suelta al final.
+$leased = $false
+if (-not $Serial) {
+    $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner e2e-net)
+    $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
+    if (-not $Serial) { Write-Host "emu.ps1 up no devolvio un serial: $($o -join ' ')"; exit 1 }
+    $leased = $true
+}
 $env:ANDROID_SERIAL = $Serial
 $res = [ordered]@{}
 $appPid = ''
@@ -244,6 +252,7 @@ try {
     $res['Sin scenario-error'] = -not ($all -match 'scenario-error')
 } catch { $res['Sin FATAL EXCEPTION ni Fatal signal del pid'] = $false }
 
+if ($leased) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner e2e-net | Out-Host }
 Write-Host "`n===== RESUMEN e2e-net ====="
 foreach ($k in $res.Keys) { Write-Host ("[{0}] {1}" -f $(if ($res[$k]) { 'OK  ' } else { 'FAIL' }), $k) }
 if ($res.Values -contains $false) { Write-Host 'RESULTADO: FAIL'; exit 1 } else { Write-Host 'RESULTADO: OK' }

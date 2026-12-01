@@ -25,7 +25,7 @@ class SocketLinkTest {
     @get:org.junit.Rule val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.seconds(30)
 
     /** Fuente infinita: cada read entrega un mensaje al instante; [blockAfter] lecturas después bloquea como un socket. */
-    private class FakeSource(private val blockAfter: Long = Long.MAX_VALUE) : AgentSource {
+    private class FakeSource(private val blockAfter: Long = Long.MAX_VALUE, private val onRead: (Long) -> Unit = {}) : AgentSource {
         val reads = AtomicLong(0)
         val closed = AtomicBoolean(false)
         private val unblock = LinkedBlockingQueue<Unit>()
@@ -36,7 +36,7 @@ class SocketLinkTest {
                 unblock.take()  // read bloqueado: solo close() lo destraba
                 throw java.io.IOException("cerrado")
             }
-            AgentMessage.Dropped(reads.incrementAndGet())
+            AgentMessage.Dropped(reads.incrementAndGet().also(onRead))
         }
         override fun close() { closed.set(true); unblock.offer(Unit) }
     }
@@ -49,18 +49,18 @@ class SocketLinkTest {
     }
 
     @Test fun noOwnBufferReaderStaysCloseToCollector() = runBlocking {
-        val src = FakeSource()
-        var collected = 0L
-        var maxAhead = 0L
-        withTimeout(5_000) {
-            SocketLink(src).messages().take(200).collect {
-                collected++
-                delay(1)
-                maxAhead = maxOf(maxAhead, src.reads.get() - collected)
-            }
+        val collected = AtomicLong(0)
+        val maxAhead = AtomicLong(0)
+        // El adelanto se mide en el propio read (sin tiempos): cuántos mensajes leyó el lector que el colector no tomó.
+        val src = FakeSource(onRead = { n -> maxAhead.accumulateAndGet(n - collected.get(), ::maxOf) })
+        SocketLink(src).messages().take(200).collect {
+            val c = collected.incrementAndGet()
+            // Condición, no espera fija: el lector ya leyó el siguiente y quedó bloqueado entregándolo. Con un búfer
+            // propio seguiría leyendo y el adelanto medido en onRead crecería.
+            while (src.reads.get() < c + 1) Thread.onSpinWait()
         }
-        // RENDEZVOUS: el lector va a lo sumo un par de mensajes por delante (el que espera en trySendBlocking).
-        assertTrue("adelanto=$maxAhead", maxAhead <= 2)
+        // RENDEZVOUS: a lo sumo el que espera entrega más el leído antes de que el colector cuente el anterior.
+        assertTrue("adelanto=${maxAhead.get()}", maxAhead.get() <= 2)
     }
 
     @Test fun cancelWhileReaderBlockedInTrySendBlocking() = runBlocking {

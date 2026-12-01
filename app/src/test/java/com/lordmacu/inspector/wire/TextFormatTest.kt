@@ -62,6 +62,10 @@ class TextFormatTest {
             TextFormat.hookLine(Hook(1, 1, 2, 0, 0, listOf(s("clave"), s("valor"), s("/data/x/shared_prefs/fx.xml"))), hd),
         )
         assertEquals(
+            "[prefs] prefs.remove clave (fx.xml)",
+            TextFormat.hookLine(Hook(1, 1, 4, 0, 0, listOf(s("clave"), s("/data/x/shared_prefs/fx.xml"))), hd + (4 to HookDef(4, "prefs", "prefs.remove"))),
+        )
+        assertEquals(
             "[sql] sql.exec INSERT INTO t VALUES(?) [7] 0.42 ms ok",
             TextFormat.hookLine(Hook(1, 1, 3, 1, 0, listOf(s("INSERT INTO t VALUES(?)"), s("[7]"), WireValue.DoubleV(0.4237), s("ok"))), hd),
         )

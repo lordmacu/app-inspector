@@ -10,11 +10,15 @@ Inspector (`app/.../wire/`). Todo en **little-endian**.
 - **Un cliente a la vez.** La configuración es por conexión: al irse el cliente el agente apaga la captura, vuelve
   `LIMITS` a sus valores por defecto (4096 / 64 KiB) y el filtro al de arranque (ver *Filtros*). Un cliente nuevo
   recibe `HELLO` de nuevo.
-- Sin timeout de envío en el agente: si el cliente no lee, el emisor deja de drenar y los rings por hilo descartan y
-  cuentan (llega en `DROPPED`). Un cliente muerto da EOF/EPIPE.
+- Sin timeout de envío en el agente: si el cliente no lee, el emisor sigue drenando a un búfer de envío pendiente
+  (hasta 8 MiB); por encima de eso vuelve al envío bloqueante y los rings por hilo descartan y cuentan (llega en
+  `DROPPED`). Un cliente muerto da EOF/EPIPE.
 - **Dos canales** con presupuestos propios: *traza* (`ENTER`/`EXIT`/`THREAD`/…) y *ganchos* (`HOOK_DEF`/`HOOK`). Cada
-  hilo tiene un ring por canal (128 KiB cada uno) y el backlog sin cliente se acota por canal (traza 32 MiB, ganchos
-  8 MiB), así una traza "desde el arranque" no deja sin lugar a los ganchos. Los descartes se cuentan por canal.
+  hilo tiene un ring por canal (traza 128 KiB, ganchos 256 KiB) y el backlog sin cliente se acota por canal (traza
+  32 MiB, ganchos 8 MiB), así una traza "desde el arranque" no deja sin lugar a los ganchos. Los descartes se cuentan
+  por canal.
+- Una trama de ganchos de 16 KiB o más (o que no cabe en el ring de su hilo) va fuera del ring, a un búfer propio con
+  presupuesto global de 8 MiB; el ring guarda un marcador en su lugar, así se conserva el orden por hilo.
 
 ## Trama
 

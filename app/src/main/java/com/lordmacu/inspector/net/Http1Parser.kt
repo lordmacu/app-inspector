@@ -3,7 +3,8 @@ package com.lordmacu.inspector.net
 /** Contrato común de los decodificadores por conexión. Nunca lanzan: ante un flujo incoherente ponen `broken`. */
 internal interface ConnDecoder {
     val broken: Boolean
-    fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long, truncated: Boolean): List<NetItem>
+    /** [missing]: bytes que el agente recortó tras [bytes] (origLen - recibidos; 0 = desconocido). */
+    fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long, truncated: Boolean, missing: Long = 0): List<NetItem>
     /** Emite lo que quede abierto como truncado y libera recursos. */
     fun close(): List<NetItem>
     /** Bytes recibidos que no llegaron a decodificarse (para volcarlos como crudos). */
@@ -37,6 +38,8 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
         var held = false
         var scanned = 0
         val trailers = ArrayList<Pair<String, String>>()
+        /** El mensaje en curso perdió bytes recortados (se saltaron): sale truncado. */
+        var cut = false
     }
 
     override var broken = false
@@ -53,7 +56,7 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
     private val crlf2 = "\r\n\r\n".toByteArray()
     private val hexSize = Regex("[0-9a-fA-F]{1,8}")
 
-    override fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long, truncated: Boolean): List<NetItem> {
+    override fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long, truncated: Boolean, missing: Long): List<NetItem> {
         val out = ArrayList<NetItem>()
         if (broken) return out
         lastTs = ts
@@ -69,8 +72,26 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
         side.buf.append(bytes)
         process(side, ts, out)
         if (req.held && req.buf.size > NetLimits.MAX_HEAD) broken = true
-        if (truncated) { gap = true; broken = true }
+        if (truncated && !broken && !skipCut(side, missing, ts, out)) { gap = true; broken = true }
         return out
+    }
+
+    /**
+     * Hueco de [missing] bytes conocidos dentro de un cuerpo con Content-Length (o hasta el cierre): se saltan, el
+     * mensaje sale truncado y la conexión keep-alive sigue en sincronía. false = no es seguro (cabecera, chunked...).
+     */
+    private fun skipCut(s: Side, missing: Long, ts: Long, out: MutableList<NetItem>): Boolean {
+        if (missing <= 0 || s.msg == null || s.buf.size != 0) return false
+        when {
+            s.st == St.UNTIL_CLOSE -> s.cut = true
+            s.st == St.FIXED && s.remaining >= missing -> {
+                s.cut = true
+                s.remaining -= missing
+                if (s.remaining == 0L) { finish(s, ts, out, true); process(s, ts, out) }
+            }
+            else -> return false
+        }
+        return true
     }
 
     private fun process(side: Side, ts: Long, out: MutableList<NetItem>) {
@@ -200,7 +221,8 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
     private fun finish(s: Side, ts: Long, out: MutableList<NetItem>, forceTruncated: Boolean) {
         val m = s.msg ?: return
         val body = s.body.toByteArray()
-        val overflow = s.body.overflow
+        val overflow = s.body.overflow || s.cut
+        s.cut = false
         val headers = m.headers + s.trailers
         s.st = St.HEAD
         s.msg = null

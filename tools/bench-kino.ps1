@@ -8,9 +8,9 @@
 #   plugin -> wrap + -Xplugin:libopenjdkjvmti   agent  -> wrap + plugin + -agentpath (opciones extra en -Opts)
 # -So sube ese libinspector.so como libinspector-<Tag>.so (si no, usa el que ya este subido con ese -Tag): asi se
 # pueden intercalar corridas de dos versiones del agente (el ruido del emulador cambia mucho de un minuto a otro).
-# Uso: tools\bench-kino.ps1 -Mode agent -Opts 'hooks=0;exc=0' -Runs 5 [-So path\libinspector.so] [-Serial emulator-5558]
+# Uso: tools\bench-kino.ps1 -Mode agent -Opts 'hooks=0;exc=0' -Runs 5 [-So path\libinspector.so] [-Serial <serie>]  (sin -Serial: presta inspector_2 con emu.ps1)
 param(
-    [string]$Serial = 'emulator-5558',
+    [string]$Serial = '',
     [ValidateSet('nowrap', 'wrap', 'plugin', 'agent')][string]$Mode = 'agent',
     [string]$Opts = '',
     [int]$Runs = 5,
@@ -30,6 +30,13 @@ if ($Tag -notmatch '^[A-Za-z0-9_-]+$') { throw "tag no permitido: $Tag" }
 $lib = "$dir/libinspector-$Tag.so"
 $script = "$dir/wrap-bench.sh"
 $pcap = '/data/local/tmp/bench-kino.pcap'
+$leased = $false
+if (-not $Serial) {
+    $o = @(& "$PSScriptRoot/emu.ps1" up -Avd inspector_2 -Owner bench-kino)
+    $Serial = @($o | Where-Object { "$_" -match '^emulator-[0-9]+$' } | Select-Object -Last 1)[0]
+    if (-not $Serial) { Write-Host "emu.ps1 up no devolvio un serial: $($o -join ' ')"; exit 1 }
+    $leased = $true
+}
 
 function Sh([string]$cmd) { return ((& $adb -s $Serial shell $cmd) -join "`n") }
 function Su([string]$cmd) { return ((& $adb -s $Serial shell "su 0 sh -c '$cmd'") -join "`n") }
@@ -100,6 +107,7 @@ try {
     Su $clear | Out-Null
     Sh "am force-stop $Pkg" | Out-Null
     Write-Host "wrap.$Pkg = [$((Sh "getprop wrap.$Pkg").Trim())]"
+    if ($leased) { & "$PSScriptRoot/emu.ps1" down -Avd inspector_2 -Owner bench-kino | Out-Host }
 }
 $sorted = @($times | Sort-Object)
 $median = if ($sorted.Count) { $sorted[[int][math]::Floor(($sorted.Count - 1) / 2)] } else { -1 }

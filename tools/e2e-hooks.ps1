@@ -2,8 +2,8 @@
 # Pipeline.run y conecta despues sin START (--no-trace): el HOOK de Steps.render (RET = "HOLA!!!") tiene que salir del
 # backlog de ganchos; luego relanza la fixture con el cliente conectado y lo espera en vivo. Ademas, el gancho de prueba a
 # un metodo inexistente se anuncia como HOOK_DEF "(no disponible) ..." sin tumbar la app.
-# Uso: tools\e2e-hooks.ps1 [-Serial emulator-5556] [-Build]
-param([string]$Serial = 'emulator-5556', [switch]$Build)
+# Uso: tools\e2e-hooks.ps1 [-Serial <serie>]  (sin -Serial: presta inspector_2 con emu.ps1) [-Build]
+param([string]$Serial = '', [switch]$Build)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -12,6 +12,14 @@ $adb = "$sdk\platform-tools\adb.exe"
 $pkg = 'com.lordmacu.fixture'
 $insp = 'com.lordmacu.inspector'
 $allow = "/data/data/$insp/files/enabled-apps.txt"
+# Sin -Serial se pide el emulador inspector_2 (sin ventana) con `emu.ps1 up`, como el demo, y se suelta al final.
+$leased = $false
+if (-not $Serial) {
+    $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner e2e-hooks)
+    $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
+    if (-not $Serial) { Write-Host "emu.ps1 up no devolvio un serial: $($o -join ' ')"; exit 1 }
+    $leased = $true
+}
 $env:ANDROID_SERIAL = $Serial
 $res = [ordered]@{}
 $appPid = ''
@@ -129,6 +137,7 @@ try {
     foreach ($m in $hl) { Write-Host "(agente) $($m.Value)" }
 } catch { $res['Sin FATAL EXCEPTION ni Fatal signal del pid'] = $false }
 
+if ($leased) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner e2e-hooks | Out-Host }
 Write-Host "`n===== RESUMEN e2e-hooks ====="
 foreach ($k in $res.Keys) { Write-Host ("[{0}] {1}" -f $(if ($res[$k]) { 'OK  ' } else { 'FAIL' }), $k) }
 if ($res.Values -contains $false) { Write-Host 'RESULTADO: FAIL'; exit 1 } else { Write-Host 'RESULTADO: OK' }

@@ -37,7 +37,7 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
     override var broken = false
         private set
 
-    override fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long, truncated: Boolean): List<NetItem> {
+    override fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long, truncated: Boolean, missing: Long): List<NetItem> {
         val out = ArrayList<NetItem>()
         if (broken) return out
         lastTs = ts

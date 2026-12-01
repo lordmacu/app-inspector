@@ -1,8 +1,8 @@
 # E2E Tarea 5 (fase 2): ganchos de eventos ligeros. Lanza la fixture con el agente (traza apagada), conecta con
 # `dump --no-trace` y dispara `am start --es scenario events`; verifica cada valor conocido del escenario (prefs, SQLite,
 # log, cripto AES-GCM con clave 00..0f, intent PING, excepcion ev-boom lanzada y atrapada, DexClassLoader).
-# Uso: tools\e2e-events.ps1 [-Serial emulator-5556] [-Build]
-param([string]$Serial = 'emulator-5556', [switch]$Build)
+# Uso: tools\e2e-events.ps1 [-Serial <serie>]  (sin -Serial: presta inspector_2 con emu.ps1) [-Build]
+param([string]$Serial = '', [switch]$Build)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -11,6 +11,14 @@ $adb = "$sdk\platform-tools\adb.exe"
 $pkg = 'com.lordmacu.fixture'
 $insp = 'com.lordmacu.inspector'
 $allow = "/data/data/$insp/files/enabled-apps.txt"
+# Sin -Serial se pide el emulador inspector_2 (sin ventana) con `emu.ps1 up`, como el demo, y se suelta al final.
+$leased = $false
+if (-not $Serial) {
+    $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner e2e-events)
+    $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
+    if (-not $Serial) { Write-Host "emu.ps1 up no devolvio un serial: $($o -join ' ')"; exit 1 }
+    $leased = $true
+}
 $env:ANDROID_SERIAL = $Serial
 $res = [ordered]@{}
 $appPid = ''
@@ -50,22 +58,18 @@ try {
     $res['Allowlist con la fixture'] = ((Sh "su 0 cat $allow") -split "`r?`n" -contains $pkg)
 } catch { $res['Allowlist con la fixture'] = $false; Write-Host $_ }
 
-# El launch del daemon no pasa extras: se usa una vez para que deje el wrap script y el agente en su sitio, y despues se
-# repite a mano (setprop wrap + am start --es scenario events + limpiar wrap) para que el escenario corra desde el arranque.
+# El launch del daemon no pasa extras: se usa una vez (con --exc 2) para que deje el wrap script y el agente en su sitio,
+# y despues se repite a mano (setprop wrap + am start --es scenario events + limpiar wrap) para que el escenario corra
+# desde el arranque.
 try {
     Sh "am force-stop $pkg" | Out-Null
-    $out = (& "$PSScriptRoot\ctl.ps1" launch $pkg) -join "`n"
-    Write-Host "ctl launch (preparacion) -> $out"
+    # exc=2 (throw + catch): el valor por defecto del agente es exc=1 (ver el benchmark), el e2e pide los dos.
+    $out = (& "$PSScriptRoot\ctl.ps1" launch $pkg --exc 2) -join "`n"
+    Write-Host "ctl launch --exc 2 (preparacion) -> $out"
     Sh "am force-stop $pkg" | Out-Null
     & $adb -s $Serial logcat -c | Out-Null
-    # exc=2 (throw + catch): el valor por defecto del agente es exc=1 (ver el benchmark), el e2e pide los dos.
-    $dir = '/data/local/tmp/inspectord'
-    $w = (Sh "su 0 cat $dir/wrap-$pkg.sh") -replace "`r", ""
-    $tmpw = "$env:TEMP\wrap-events-$Serial.sh"
-    [IO.File]::WriteAllText($tmpw, ($w -replace 'trace=0', 'trace=0;exc=2') + "`n")
-    & $adb -s $Serial push $tmpw /data/local/tmp/wrap-events.sh | Out-Null
-    Sh "su 0 cp /data/local/tmp/wrap-events.sh $dir/wrap-events.sh; su 0 chmod 755 $dir/wrap-events.sh" | Out-Null
-    $script = "$dir/wrap-events.sh"
+    $script = "/data/local/tmp/inspectord/wrap-$pkg.sh"
+    $res['wrap script con exc=2 (ctl launch --exc 2)'] = ((Sh "su 0 cat $script") -match 'exc=2')
     Sh "su 0 setprop wrap.$pkg $script" | Out-Null
     try {
         Sh "am start -n $pkg/.MainActivity --es scenario events" | Out-Null
@@ -134,6 +138,7 @@ try {
     foreach ($m in [regex]::Matches($all, 'inspector\s*:\s*(gancho|ganchos|eventos)[^\r\n]*')) { Write-Host "(agente) $($m.Value)" }
 } catch { $res['Sin FATAL EXCEPTION ni Fatal signal del pid'] = $false }
 
+if ($leased) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner e2e-events | Out-Host }
 Write-Host "`n===== RESUMEN e2e-events ====="
 foreach ($k in $res.Keys) { Write-Host ("[{0}] {1}" -f $(if ($res[$k]) { 'OK  ' } else { 'FAIL' }), $k) }
 if ($res.Values -contains $false) { Write-Host 'RESULTADO: FAIL'; exit 1 } else { Write-Host 'RESULTADO: OK' }
