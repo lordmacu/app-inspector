@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "AppInspector"
 include(":app")
+include(":fixture")
