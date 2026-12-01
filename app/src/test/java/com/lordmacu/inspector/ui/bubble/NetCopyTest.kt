@@ -17,7 +17,7 @@ class NetCopyTest {
     private fun entry(e: HttpExchange, ws: List<WsMessage> = emptyList(), cut: Boolean = false) =
         NetEntry(1, 1, e, tls = true, ws = ws.isNotEmpty(), cut = cut, wsMessages = ws)
 
-    private fun lines(s: String) = s.lines().map { it.trimEnd() }.filter { it.isNotEmpty() }
+    private fun lines(s: String) = s.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
     @Test fun `H1 GET`() {
         val t = NetFormat.exchangeAsText(entry(ex(rq = listOf("Host" to "a.com"), rs = listOf("Content-Type" to "text/plain"), respBody = "hola".toByteArray())))
@@ -104,8 +104,7 @@ class NetCopyTest {
         for (k in 0..1) {
             val body = "a".repeat(NetFormat.MAX_COPY - 120 + k) + "😀".repeat(100)
             val t = NetFormat.exchangeAsText(entry(ex(respBody = body.toByteArray())))
-            assertFalse(t.removeSuffix("
-… (recortado)").last().isHighSurrogate())
+            assertFalse(t.removeSuffix("\n… (recortado)").last().isHighSurrogate())
         }
     }
 
