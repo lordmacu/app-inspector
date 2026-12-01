@@ -4,6 +4,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.lordmacu.inspector.screens.ScreenChange
+import com.lordmacu.inspector.screens.ScreenKind
+import com.lordmacu.inspector.screens.ScreenSpan
+import com.lordmacu.inspector.screens.ScreenTracker
+import com.lordmacu.inspector.screens.UiMark
 import com.lordmacu.inspector.wire.AgentMessage
 
 private val PKG_RE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
@@ -77,6 +82,21 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         )
         db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
         createHookTables(db)
+        createScreenTables(db)
+    }
+
+    /** Tablas de pantallas (v4). Solo crea: una migración desde v3 no toca nada existente. */
+    private fun createScreenTables(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS screens(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                "id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, obj_id INTEGER NOT NULL, parent_id INTEGER, " +
+                "start_ts INTEGER NOT NULL, end_ts INTEGER, start_seq INTEGER NOT NULL, end_seq INTEGER, PRIMARY KEY(session_id, id))",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS ui_marks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                "seq INTEGER NOT NULL, ts INTEGER NOT NULL, kind INTEGER NOT NULL, cls TEXT NOT NULL, view_id TEXT NOT NULL, " +
+                "text TEXT NOT NULL, bounds TEXT NOT NULL, trace_seq INTEGER NOT NULL, PRIMARY KEY(session_id, seq))",
+        )
     }
 
     /** Tablas de ganchos (v3). `hooks.seq` es correlativo desde 1 por sesión, independiente del de `events`. */
@@ -114,7 +134,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
      */
     /** Autorreparación del schema v3 (nunca publicado en una forma anterior): idempotente. */
     override fun onOpen(db: SQLiteDatabase) {
-        if (!db.isReadOnly) createHookTables(db)
+        if (!db.isReadOnly) { createHookTables(db); createScreenTables(db) }
     }
 
     private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
@@ -144,6 +164,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             }
             createHookTables(db)
         }
+        if (oldVersion < 4) createScreenTables(db)
     }
 
     fun openSession(versionName: String, pid: Int, startedAt: Long): Long {
@@ -168,6 +189,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 .use { it.moveToFirst(); it.getLong(0) }
             var hseq = firstHook
             val categories = HashMap<Int, String>()  // categoría por hook_id (el HOOK_DEF puede venir en un lote anterior)
+            val tracker by lazy { trackerFor(db, sessionId) }
             val unknown = HashSet<Int>()  // hook_id sin HOOK_DEF aún: sin categoría (''), no se consulta en cada fila
             val ev = db.compileStatement(
                 "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -182,6 +204,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 for (m in batch) when (m) {
                     is AgentMessage.HookDef -> hd.run {
                         categories[m.hookId] = m.category
+                        if (m.category == SCREEN_CATEGORY) tracker.onDef(m)
                         unknown.remove(m.hookId)
                         clearBindings(); bindLong(1, sessionId); bindLong(2, m.hookId.toLong()); bindString(3, m.category)
                         bindString(4, m.name); executeInsert()
@@ -194,10 +217,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     is AgentMessage.Hook -> hk.run {
                         clearBindings(); bindLong(1, sessionId); bindLong(2, ++hseq); bindLong(3, m.ts); bindLong(4, m.tid.toLong())
                         bindLong(5, m.hookId.toLong()); bindLong(6, m.phase.toLong()); bindLong(7, m.objId)
-                        bindString(8, categories[m.hookId] ?: if (m.hookId in unknown) "" else categoryOf(db, sessionId, m.hookId).also {
+                        val cat = categories[m.hookId] ?: if (m.hookId in unknown) "" else categoryOf(db, sessionId, m.hookId).also {
                             if (it.isEmpty()) unknown += m.hookId else categories[m.hookId] = it
-                        })
+                        }
+                        bindString(8, cat)
                         bindBlob(9, ValueCodec.encodeList(m.values)); executeInsert()
+                        if (cat == SCREEN_CATEGORY) applyScreen(db, sessionId, tracker.feed(m, seq))
                     }
                     is AgentMessage.MethodDef -> me.run {
                         clearBindings(); bindLong(1, sessionId); bindLong(2, m.key); bindString(3, m.classSig)
@@ -233,12 +258,126 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 }
             }
             db.setTransactionSuccessful()
+        } catch (e: Throwable) {
+            synchronized(trackers) { trackers.remove(sessionId) }  // la transacción se revierte: el tracker quedó adelantado
+            throw e
         } finally {
             db.endTransaction()
         }
     }
 
+    /** Un tracker por sesión viva; se crea con los ids siguientes a los ya escritos y los HOOK_DEF `screen` conocidos. */
+    private val trackers = HashMap<Long, ScreenTracker>()
+
+    private fun trackerFor(db: SQLiteDatabase, sessionId: Long): ScreenTracker = synchronized(trackers) {
+        trackers.getOrPut(sessionId) {
+            val next = db.rawQuery("SELECT COALESCE(MAX(id),0)+1 FROM screens WHERE session_id=?", arrayOf("$sessionId"))
+                .use { it.moveToFirst(); it.getLong(0) }
+            ScreenTracker(next).also { t ->
+                db.rawQuery(
+                    "SELECT hook_id, category, name FROM hook_defs WHERE session_id=? AND category=?",
+                    arrayOf("$sessionId", SCREEN_CATEGORY),
+                ).use { c -> while (c.moveToNext()) t.onDef(AgentMessage.HookDef(c.getInt(0), c.getString(1), c.getString(2))) }
+                db.rawQuery(
+                    "SELECT id, kind, name, obj_id, parent_id, start_ts, start_seq FROM screens WHERE session_id=? AND end_ts IS NULL ORDER BY id",
+                    arrayOf("$sessionId"),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val kind = ScreenKind.entries.firstOrNull { it.name.equals(c.getString(1), true) } ?: continue
+                        t.seed(ScreenSpan(c.getLong(0), kind, c.getString(2), c.getLong(3), if (c.isNull(4)) null else c.getLong(4), c.getLong(5), null, c.getLong(6), null))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyScreen(db: SQLiteDatabase, sessionId: Long, changes: List<ScreenChange>) {
+        for (c in changes) when (c) {
+            is ScreenChange.Open -> c.span.let {
+                db.execSQL(
+                    "INSERT INTO screens(session_id,id,kind,name,obj_id,parent_id,start_ts,end_ts,start_seq,end_seq) " +
+                        "VALUES(?,?,?,?,?,?,?,NULL,?,NULL)",
+                    arrayOf<Any?>(sessionId, it.id, it.kind.name.lowercase(), it.name, it.objId, it.parentId, it.startTs, it.startSeq),
+                )
+            }
+            is ScreenChange.Close -> db.execSQL(
+                "UPDATE screens SET end_ts=?, end_seq=? WHERE session_id=? AND id=?", arrayOf<Any>(c.endTs, c.endSeq, sessionId, c.id),
+            )
+        }
+    }
+
+    /**
+     * Cierra los tramos que quedaron abiertos: con el tracker vivo, al último `ts` visto; los huérfanos (proceso muerto,
+     * transacción revertida) al mayor `ts` de la sesión. `end_seq` = eventos de traza grabados.
+     */
+    private fun closeOpenScreens(db: SQLiteDatabase, sessionId: Long) {
+        val eventSeq = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
+            .use { it.moveToFirst(); it.getLong(0) }
+        // El último tramo dura hasta lo último que se vio de la sesión: tracker, último evento o último gancho.
+        fun lastTs(table: String) = db.rawQuery("SELECT ts FROM $table WHERE session_id=? ORDER BY seq DESC LIMIT 1", arrayOf("$sessionId"))
+            .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        val tracker = synchronized(trackers) { trackers.remove(sessionId) }
+        val endTs = maxOf(tracker?.lastTs ?: 0L, lastTs("events"), lastTs("hooks"))
+        tracker?.let { applyScreen(db, sessionId, it.closeAll(endTs, eventSeq)) }
+        db.execSQL(
+            "UPDATE screens SET end_ts=max(start_ts, ?), end_seq=? WHERE session_id=? AND end_ts IS NULL",
+            arrayOf<Any>(endTs, eventSeq, sessionId),
+        )
+    }
+
+    fun screens(sessionId: Long, limit: Int = 500): List<ScreenSpan> = readableDatabase.rawQuery(
+        "SELECT id, kind, name, obj_id, parent_id, start_ts, end_ts, start_seq, end_seq FROM screens " +
+            "WHERE session_id=? ORDER BY id DESC LIMIT ?",
+        arrayOf("$sessionId", "$limit"),
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                val kind = ScreenKind.entries.firstOrNull { it.name.equals(c.getString(1), true) } ?: continue  // tipo de una versión futura
+                add(
+                    ScreenSpan(
+                        c.getLong(0), kind, c.getString(2), c.getLong(3), if (c.isNull(4)) null else c.getLong(4), c.getLong(5),
+                        if (c.isNull(6)) null else c.getLong(6), c.getLong(7), if (c.isNull(8)) null else c.getLong(8),
+                    ),
+                )
+            }
+        }
+    }.reversed()  // los ÚLTIMOS [limit] tramos, en orden cronológico
+
+    fun appendMarks(sessionId: Long, marks: List<UiMark>) {
+        if (marks.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var seq = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM ui_marks WHERE session_id=?", arrayOf("$sessionId"))
+                .use { it.moveToFirst(); it.getLong(0) }
+            db.compileStatement(
+                "INSERT INTO ui_marks(session_id,seq,ts,kind,cls,view_id,text,bounds,trace_seq) VALUES(?,?,?,?,?,?,?,?,?)",
+            ).use { st ->
+                for (m in marks) {
+                    st.clearBindings(); st.bindLong(1, sessionId); st.bindLong(2, ++seq); st.bindLong(3, m.ts)
+                    st.bindLong(4, m.kind.toLong()); st.bindString(5, m.cls); st.bindString(6, m.viewId)
+                    st.bindString(7, m.text); st.bindString(8, m.bounds); st.bindLong(9, m.traceSeq); st.executeInsert()
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun marks(sessionId: Long, afterSeq: Long, limit: Int): List<Pair<Long, UiMark>> = readableDatabase.rawQuery(
+        "SELECT seq, ts, kind, cls, view_id, text, bounds, trace_seq FROM ui_marks WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?",
+        arrayOf("$sessionId", "$afterSeq", "$limit"),
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                add(c.getLong(0) to UiMark(c.getLong(1), c.getInt(2), c.getString(3), c.getString(4), c.getString(5), c.getString(6), c.getLong(7)))
+            }
+        }
+    }
+
     fun closeSession(sessionId: Long, endedAt: Long, dropped: Long) {
+        closeOpenScreens(writableDatabase, sessionId)
         writableDatabase.execSQL(
             "UPDATE sessions SET ended_at=?, dropped=?, " +
                 "event_count=(SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?), " +
@@ -257,6 +396,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
             .filter { it !in alive }
         for (id in ids) {
+            closeOpenScreens(db, id)
             db.execSQL(
                 "UPDATE sessions SET ended_at=?, event_count=(SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?), " +
                     "hook_count=(SELECT COALESCE(MAX(seq),0) FROM hooks WHERE session_id=?) WHERE id=? AND ended_at IS NULL",
@@ -386,11 +526,13 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 "events", "rowid IN (SELECT rowid FROM events WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
             ) > 0
         ) Unit
+        synchronized(trackers) { trackers.remove(sessionId) }
         db.delete("sessions", "id=?", arrayOf("$sessionId"))
     }
 
     companion object {
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 4
+        const val SCREEN_CATEGORY = "screen"
         const val KIND_ENTER = 0
         const val KIND_EXIT = 1
         const val MAX_HOOK_PAGE = 500

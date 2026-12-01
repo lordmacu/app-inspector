@@ -1,5 +1,8 @@
 package com.lordmacu.inspector.service
 
+import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.mapping.FilterTranslator
+import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.wire.AgentMessage
@@ -40,7 +43,13 @@ class SessionController(
     private val newBrake: () -> AutoBrake = { AutoBrake() },
     /** true si la app sigue viva y su @inspector.<pid> acepta conexiones (bloqueante, corto). */
     private val probe: (Int) -> Boolean = { false },
+    /** mapping.txt de R8 de esa versión (null = sin mapping). Puede lanzar: se avisa y se sigue con nombres reales. */
+    private val mapping: (String, String) -> Deobfuscator? = { _, _ -> null },
+    /** Deja el archivo de arranque (ganchos de pantalla y filtros ya traducidos) antes de `daemonLaunch`. */
+    private val launchCfg: (String, List<String>, FilterSet) -> Unit = { _, _, _ -> },
 ) {
+    private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
+
     private val lock = Any()
     private val gens = HashMap<String, Int>()
     private val jobs = HashMap<String, Job>()
@@ -113,7 +122,19 @@ class SessionController(
             prev?.cancelAndJoin()
             val (version, filters) = resolve(pkg)
             synchronized(lock) { versions[pkg] = version }
+            val notices = ArrayList<String>()
+            val d = try { mapping(pkg, version) } catch (e: Exception) {
+                notices += "No se pudo leer el mapping de R8 (${e.message}): se usan los nombres reales"; null
+            } catch (e: OutOfMemoryError) {
+                notices += "El mapping de R8 es demasiado grande: se usan los nombres reales"; null
+            }
+            val plan = ScreenHookPlanner.plan(d)
+            val tr = FilterTranslator.toAgent(filters, d)
+            if (tr.collapsed) notices += "Filtros resumidos por tamaño"
             if (reconnectPid == null) {
+                runCatching { launchCfg(pkg, plan.lines, tr.filters) }.onFailure {
+                    notices += "No se pudo escribir el archivo de arranque: los ganchos de androidx se piden al conectar"
+                }
                 pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg)).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
@@ -122,19 +143,38 @@ class SessionController(
             }
             link = l
             synchronized(lock) { links[pkg] = l }
-            l.send(Commands.filters(filters.include, filters.exclude))
+            l.send(Commands.filters(tr.filters.include, tr.filters.exclude))
             if (trace) l.send(Commands.start())
-            update(gen, pkg) { (it ?: LiveSession(pkg, 0, 0, 0, trace)).copy(state = SessionState.RECORDING, pid = pid) }
+            update(gen, pkg) {
+                (it ?: LiveSession(pkg, 0, 0, 0, trace)).copy(
+                    state = SessionState.RECORDING, pid = pid, notice = notices.joinToString(" · ").ifEmpty { null },
+                )
+            }
+            var hooksReq = 0
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }
-            recorder.record(pkg, version, pid, l.messages()) { s ->
+            val onControl: (AgentMessage) -> Unit = { m ->
+                when {
+                    // HOOKS_ADD solo a agentes v3+ (los anteriores no lo entienden y cortarían la conexión).
+                    m is AgentMessage.Hello && m.version >= 3 && plan.lines.isNotEmpty() -> {
+                        val req = reqIds.incrementAndGet().also { hooksReq = it }
+                        scope.launch { runCatching { l.send(Commands.hooksAdd(req, plan.lines)) } }
+                    }
+                    m is AgentMessage.HooksResult && m.reqId == hooksReq -> {
+                        val text = hooksSummary(m, plan.skipped.size)
+                        update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(screenHooks = text) }
+                    }
+                    else -> Unit
+                }
+            }
+            recorder.record(pkg, version, pid, l.messages(), onControl) { s ->
                 val rate = if (s.state == SessionState.RECORDING) brake.sample(clock(), s.eventCount + s.dropped) else null
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
                     runCatching { l.send(Commands.stop()) }
-                    update(gen, pkg) { s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks) }
                 } else {
-                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice) }
+                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks) }
                 }
             }
             // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.
@@ -176,10 +216,30 @@ class SessionController(
 
     fun pushFilters(pkg: String) {
         val l = synchronized(lock) { links[pkg] } ?: return
+        val gen = synchronized(lock) { gens[pkg] } ?: return
         scope.launch {
             val f = resolve(pkg).second
-            runCatching { l.send(Commands.filters(f.include, f.exclude)) }
+            val version = synchronized(lock) { versions[pkg] }
+            val d = runCatching { version?.let { mapping(pkg, it) } }.getOrNull()
+            val tr = FilterTranslator.toAgent(f, d)
+            val t = tr.filters
+            runCatching { l.send(Commands.filters(t.include, t.exclude)) }
+            if (tr.collapsed) synchronized(lock) {
+                if (gens[pkg] == gen) _live.update { m -> m[pkg]?.let { m + (pkg to it.copy(notice = "Filtros resumidos por tamaño")) } ?: m }
+            }
         }
+    }
+
+    private fun hooksSummary(r: AgentMessage.HooksResult, skipped: Int): String {
+        if (r.status == 1) return "Pantallas: el agente rechazó los ganchos (demasiadas líneas)"
+        if (r.status != 0) return "Pantallas: el agente no admite ganchos dinámicos"
+        val by = r.results.groupingBy { it.state }.eachCount()
+        val parts = listOf(
+            0 to ("instalado" to "instalados"), 1 to ("pendiente" to "pendientes"),
+            2 to ("no disponible" to "no disponibles"), 3 to ("inválido" to "inválidos"),
+        ).mapNotNull { (st, w) -> by[st]?.let { "$it ${if (it == 1) w.first else w.second}" } }.toMutableList()
+        if (skipped > 0) parts += "$skipped omitido${if (skipped == 1) "" else "s"} por el mapping"
+        return "Pantallas: " + parts.joinToString(", ").ifEmpty { "sin ganchos" }
     }
 
     /** Cancela y espera (acotado) a que cada grabador cierre su sesión. */

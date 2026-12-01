@@ -2,6 +2,8 @@ package com.lordmacu.inspector.store
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.lordmacu.inspector.screens.ScreenKind
+import com.lordmacu.inspector.screens.UiMark
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.WireValue
 import org.junit.Assert.assertArrayEquals
@@ -147,7 +149,7 @@ class SessionStoreTest {
         assertEquals(3L, infos.getValue(1).eventCount)
         assertEquals(2L, infos.getValue(1).dropped)
         assertEquals(1L, infos.getValue(2).eventCount)
-        assertEquals(3, s.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
         assertTrue(s.hookDefs(1).isEmpty()); assertEquals(0L, infos.getValue(1).hookCount)
         // Índice único: un seq repetido ya no entra.
         assertThrows(android.database.sqlite.SQLiteConstraintException::class.java) {
@@ -187,6 +189,155 @@ class SessionStoreTest {
         )
         s.appendBatch(id, listOf(AgentMessage.Exit(3, 1, 0, 4, false, WireValue.Void)))
         assertEquals(listOf(1L, 3L), s.events(id, 0, 10).map { it.seq })
+    }
+
+    // --- v4: pantallas y marcas ---
+
+    private fun screenDefs() = listOf("activity.resume", "activity.pause").mapIndexed { i, n -> AgentMessage.HookDef(i + 1, "screen", n) }
+    private fun act(hookId: Int, ts: Long, h: Int) = AgentMessage.Hook(ts, 1, hookId, 0, 0, listOf(WireValue.Obj("Lx/A$h;", h)))
+
+    /** Review Focus 5: base v3 FINAL de la fase 2 (con category, hook_count e idx_hooks_session_cat_seq) armada a mano. */
+    @Test fun migratesV3ToV4WithoutLoss() {
+        val f = ctx.getDatabasePath("com.mig3.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                    "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
+                    "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL(
+                "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "key INTEGER NOT NULL, class_sig TEXT NOT NULL, name TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY(session_id, key))",
+            )
+            db.execSQL(
+                "CREATE TABLE threads(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "tid INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, tid))",
+            )
+            db.execSQL(
+                "CREATE TABLE events(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
+                    "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+            db.execSQL(
+                "CREATE TABLE hook_defs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "hook_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, hook_id))",
+            )
+            db.execSQL(
+                "CREATE TABLE hooks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, " +
+                    "obj_id INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_hooks_session_seq ON hooks(session_id, seq)")
+            db.execSQL("CREATE INDEX idx_hooks_session_hook_seq ON hooks(session_id, hook_id, seq)")
+            db.execSQL("CREATE INDEX idx_hooks_session_cat_seq ON hooks(session_id, category, seq)")
+            db.execSQL("INSERT INTO sessions VALUES(1,'a','1.0',10,100,200,2,2,1)")
+            db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
+            db.execSQL("INSERT INTO threads VALUES(1,1,'main')")
+            val p = ValueCodec.encode(WireValue.Void)
+            for (seq in 1..2) db.execSQL("INSERT INTO events VALUES(1,?,1,?,1,0,4,0,?)", arrayOf<Any>(seq, seq, p))
+            db.execSQL("INSERT INTO hook_defs VALUES(1,1,'net','tls.read')")
+            db.execSQL("INSERT INTO hooks VALUES(1,1,1,1,1,0,0,'net',?)", arrayOf<Any>(ValueCodec.encodeList(emptyList())))
+            db.version = 3
+        }
+        val s = SessionStore(ctx, "com.mig3")
+        assertEquals(4, s.readableDatabase.version)
+        val info = s.sessions().single()
+        assertEquals(2L, info.eventCount); assertEquals(1L, info.hookCount); assertEquals(2L, info.dropped)
+        assertEquals(2, s.events(1, 0, 10).size)
+        assertEquals(1, s.hooks(1, 0, 10, "net").size)
+        assertEquals(1, s.methods(1).size); assertEquals(1, s.threads(1).size)
+        assertTrue(s.screens(1).isEmpty()); assertTrue(s.marks(1, 0, 10).isEmpty())
+        // las tablas nuevas funcionan y la sesión vieja sigue aceptando datos
+        s.appendBatch(1, screenDefs() + act(1, 5, 1))
+        assertEquals(1, s.screens(1).size)
+        // reabrir la v4 conserva todo; onOpen repite las tablas sin error
+        s.close()
+        val again = SessionStore(ctx, "com.mig3")
+        assertEquals(1, again.screens(1).size); assertEquals(1, again.hooks(1, 0, 10, "net").size)
+    }
+
+    @Test fun onOpenCreatesV4TablesWhenMissing() {
+        val s = SessionStore(ctx, "com.open4")
+        s.writableDatabase.execSQL("DROP TABLE screens"); s.writableDatabase.execSQL("DROP TABLE ui_marks")
+        s.close()
+        val again = SessionStore(ctx, "com.open4")
+        assertTrue(again.screens(1).isEmpty()); assertTrue(again.marks(1, 0, 5).isEmpty())
+    }
+
+    @Test fun screenHooksWriteSpansWithStartSeq() {
+        val s = SessionStore(ctx, "com.scr")
+        val id = s.openSession("1", 1, 1)
+        // el HOOK_DEF llega en un lote anterior al de los ganchos
+        s.appendBatch(id, screenDefs())
+        s.appendBatch(
+            id,
+            listOf(
+                AgentMessage.Exit(1, 1, 0, 4, false, WireValue.Void), act(1, 10, 1),
+                AgentMessage.Exit(2, 1, 0, 4, false, WireValue.Void), act(2, 20, 1),
+            ),
+        )
+        val sp = s.screens(id).single()
+        assertEquals(ScreenKind.ACTIVITY, sp.kind); assertEquals("x.A1", sp.name); assertEquals(1L, sp.objId)
+        assertEquals(10L, sp.startTs); assertEquals(1L, sp.startSeq)
+        assertEquals(20L, sp.endTs); assertEquals(2L, sp.endSeq)
+        // un lote posterior continúa los ids
+        s.appendBatch(id, listOf(act(1, 30, 2)))
+        assertEquals(listOf(1L, 2L), s.screens(id).map { it.id })
+    }
+
+    @Test fun closeSessionClosesOpenSpans() {
+        val s = SessionStore(ctx, "com.scr2")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, screenDefs() + AgentMessage.Exit(1, 1, 0, 4, false, WireValue.Void) + act(1, 10, 1))
+        s.appendBatch(id, listOf(AgentMessage.Exit(50, 1, 0, 4, false, WireValue.Void)))
+        assertEquals(null, s.screens(id).single().endTs)
+        s.closeSession(id, 999, 0)
+        val sp = s.screens(id).single()
+        assertEquals(50L, sp.endTs); assertEquals(2L, sp.endSeq)  // hasta el último evento de la sesión
+        // un huérfano (sin tracker vivo) también se cierra
+        val id2 = s.openSession("1", 2, 2)
+        s.writableDatabase.execSQL("INSERT INTO screens VALUES(?,1,'activity','x.B',5,NULL,40,NULL,0,NULL)", arrayOf<Any>(id2))
+        assertEquals(1, s.closeOrphans(500))
+        assertEquals(40L, s.screens(id2).single().endTs)
+    }
+
+    @Test fun screensReturnsLastNAndReopenedStoreSeedsOpenSpans() {
+        val s = SessionStore(ctx, "com.scr3")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, screenDefs() + (1..5).flatMap { listOf(act(1, it * 10L, it), act(2, it * 10L + 5, it)) })
+        assertEquals(listOf(4L, 5L), s.screens(id, 2).map { it.id })
+        // tracker perdido (reabrir): un resume sin cerrar se reincorpora y el pause lo cierra, sin duplicar
+        s.appendBatch(id, listOf(act(1, 100, 9)))
+        s.close()
+        val again = SessionStore(ctx, "com.scr3")
+        again.appendBatch(id, listOf(act(1, 101, 9), act(2, 110, 9)))
+        val last = again.screens(id, 1).single()
+        assertEquals(6L, last.id); assertEquals(110L, last.endTs)
+    }
+
+    @Test fun marksRoundTrip() {
+        val s = SessionStore(ctx, "com.mk")
+        val id = s.openSession("1", 1, 1)
+        s.appendMarks(id, listOf(UiMark(5, 0, "x.Dlg", traceSeq = 3), UiMark(6, 1, "android.widget.Button", "a:id/ok", "OK", "[0,0][5,5]", 4)))
+        s.appendMarks(id, listOf(UiMark(7, 2, "T")))
+        val all = s.marks(id, 0, 10)
+        assertEquals(listOf(1L, 2L, 3L), all.map { it.first })
+        assertEquals(UiMark(6, 1, "android.widget.Button", "a:id/ok", "OK", "[0,0][5,5]", 4), all[1].second)
+        assertEquals(listOf(3L), s.marks(id, 2, 10).map { it.first })
+    }
+
+    @Test fun deleteCascadesScreensAndMarks() {
+        val s = SessionStore(ctx, "com.del4")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, screenDefs() + act(1, 10, 1))
+        s.appendMarks(id, listOf(UiMark(5, 0, "x")))
+        s.delete(id)
+        val db = s.readableDatabase
+        for (t in listOf("screens", "ui_marks")) {
+            assertEquals(0L, db.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getLong(0) })
+        }
     }
 
     @Test fun invalidPackageRejected() {

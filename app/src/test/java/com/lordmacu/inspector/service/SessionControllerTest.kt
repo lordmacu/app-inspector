@@ -2,9 +2,12 @@ package com.lordmacu.inspector.service
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.lordmacu.inspector.mapping.ScreenHookPlanner
+import com.lordmacu.inspector.mapping.deob
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.HookAddResult
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.CompletableDeferred
@@ -16,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -178,6 +182,70 @@ class SessionControllerTest {
         assertEquals(1L, awaitState(c, "com.o", SessionState.ENDED).eventCount)
         assertEquals(listOf(4242), connects)
         assertEquals(0L, launches.get())
+    }
+
+    /** Enlace que anota lo enviado y, tras el Hello, espera a que haya salido un HOOKS_ADD (o tras 300 ms si no sale). */
+    private class HelloLink(val version: Int, val sent: MutableList<ByteArray>, val result: ((Int) -> AgentMessage)? = null) : AgentLink {
+        override fun send(frame: ByteArray) { sent.add(frame) }
+        override fun messages(): Flow<AgentMessage> = flow {
+            emit(AgentMessage.Hello(version, 5, "com.h", false))
+            withTimeoutOrNull(300) { while (sent.none { it.size > 4 && it[4] == 0x85.toByte() }) delay(5) }
+            result?.let { emit(it(1)) }
+        }
+        override fun close() {}
+    }
+
+    private fun withMapping(link: AgentLink, pkg: String) = SessionController(
+        scope, recorder, { "1.0" to FilterSet(listOf("com.real."), emptyList()) }, { _, _, _, _ -> Result.success(5) }, { link },
+        mapping = { _, _ -> deob("com.real.A -> x.y.a:\ncom.real.B -> x.y.b:\nother.C -> z.c:\n") },
+    ).also { it.launch(pkg, false) }
+
+    @Test fun helloV3SendsHooksAddAndTranslatedFilters() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = withMapping(HelloLink(3, sent), "com.h3")
+        awaitState(c, "com.h3", SessionState.ENDED)
+        assertTrue(sent.any { it.contentEquals(Commands.filters(listOf("com.real.", "x."), emptyList())) })
+        assertTrue(sent.any { it.contentEquals(Commands.hooksAdd(1, ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines)) })
+    }
+
+    @Test fun helloV2SendsNoHooksAdd() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = withMapping(HelloLink(2, sent), "com.h2")
+        awaitState(c, "com.h2", SessionState.ENDED)
+        assertTrue(sent.any { it.contentEquals(Commands.filters(listOf("com.real.", "x."), emptyList())) })
+        assertFalse(sent.any { it.size > 4 && it[4] == 0x85.toByte() })
+    }
+
+    @Test fun hooksResultUpdatesLiveSummary() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val res = { req: Int ->
+            AgentMessage.HooksResult(
+                req, 0, listOf(0, 0, 0, 0, 1, 1, 2).mapIndexed { i, st -> HookAddResult(0x4000 + i, st) },
+            ) as AgentMessage
+        }
+        val c = withMapping(HelloLink(3, sent, res), "com.hr")
+        val s = awaitState(c, "com.hr", SessionState.ENDED)
+        assertEquals("Pantallas: 4 instalados, 2 pendientes, 1 no disponible", s.screenHooks)
+    }
+
+    @Test fun launchCfgWrittenBeforeDaemonLaunchAndNotOnReconnect() = runBlocking {
+        val order = Collections.synchronizedList(ArrayList<String>())
+        var cfg: Pair<List<String>, FilterSet>? = null
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(listOf("com.real."), emptyList()) },
+            { _, _, _, _ -> order.add("daemon"); Result.success(5) }, { FakeLink(emptyList()) }, probe = { true },
+            mapping = { _, _ -> deob("com.real.A -> x.y.a:\ncom.real.B -> x.y.b:\n") },
+            launchCfg = { _, lines, f -> order.add("cfg"); cfg = lines to f; error("disco lleno") },
+        )
+        c.launch("com.cf", false)
+        val s = awaitState(c, "com.cf", SessionState.DISCONNECTED)
+        assertEquals(listOf("cfg", "daemon"), order)
+        assertEquals(ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines, cfg!!.first)
+        assertEquals(listOf("com.real.", "x."), cfg!!.second.include)
+        assertTrue(s.notice!!.startsWith("No se pudo escribir el archivo de arranque"))
+        c.reconnect("com.cf")
+        awaitState(c, "com.cf", SessionState.DISCONNECTED)
+        assertEquals(listOf("cfg", "daemon"), order)  // la reconexión no relanza ni reescribe
     }
 
     @Test fun tooNewStoreFailsStartWithSpanishMessage() = runBlocking {
