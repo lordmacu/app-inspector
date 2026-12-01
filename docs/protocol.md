@@ -39,7 +39,7 @@ u32 len | u8 type | payload        (len = 1 + tamaño del payload)
 | 0x04 | EXIT | `u64 ts`, `u32 tid`, `u16 depth`, `u64 key`, `u8 threw`, `value` (VOID si threw) |
 | 0x05 | DROPPED | v2: `u64 total`, `u64 traza`, `u64 ganchos` (total = traza + ganchos). v1: solo `u64 total` (8 bytes; el Inspector lo lee como todo traza). Acumulados desde el arranque del proceso (no un delta). `ganchos` incluye los topes por diseño (excepciones 100/s, log/sql/prefs.get por segundo, ambiguos, ocupado): un valor > 0 no implica tráfico de red perdido. Protocolo v3 (fase 3): contador aparte solo de red (`gNetDropped` ya existe en el agente) |
 | 0x06 | THREAD | `u32 tid`, `str nombre` |
-| 0x07 | HOOK_DEF | `u16 hookId`, `str categoría`, `str nombre` (v2; un gancho no disponible en esta versión de Android se anuncia con nombre `"(no disponible) …"`) |
+| 0x07 | HOOK_DEF | `u16 hookId`, `str categoría`, `str nombre` (v2; un gancho no disponible en esta versión de Android se anuncia con nombre `"(no disponible) …"`; uno apagado por una opción del agente, p. ej. `exception.catch` con `exc=1`, con `"(desactivado) …"`, que no cambia durante la sesión) |
 | 0x08 | HOOK | `u64 ts`, `u32 tid`, `u16 hookId`, `u8 fase` (0 entrada, 1 retorno), `u64 objId` (identidad del socket/objeto), `u8 n`, `value × n` (v2) |
 
 Orden garantizado por conexión: `HELLO` primero; luego **todos los `HOOK_DEF` registrados**; luego el backlog

@@ -210,6 +210,8 @@ constexpr const char* kAppClassPrefixes[] = {"org/conscrypt/", "com/google/andro
 
 // Prefijo del nombre de un gancho cuyo metodo no existe en esta version de Android.
 constexpr const char* kUnavailablePrefix = "(no disponible) ";
+// Prefijo de un gancho apagado por una opcion del agente (p. ej. exception.catch con exc=1): no cambia en la sesion.
+constexpr const char* kDisabledPrefix = "(desactivado) ";
 
 // Comprueba una entrada: firma bien formada (parseSignature), clase en formato interno, indices de los pasos dentro de
 // los parametros y con el tipo que piden, RET/RET_BYTES_FROM_ENTRY solo en onReturn, etc. Si falla, `why` explica.

@@ -261,9 +261,11 @@ internal class NetFeed(
     private var lastSeq = 0L
     private var lastDataAt = 0L
     private var defs: Map<Int, AgentMessage.HookDef> = emptyMap()
-        set(v) { field = v; unavailable.value = unavailableHooks(v, net = true) }
+        set(v) { field = v; unavailable.value = unavailableHooks(v, net = true); disabled.value = disabledHooks(v, net = true) }
     /** Ganchos de red "(no disponible)" de la sesión (sin prefijo). */
     val unavailable = MutableStateFlow<List<String>>(emptyList())
+    /** Ganchos de red "(desactivado)" por una opción del agente (sin prefijo). */
+    val disabled = MutableStateFlow<List<String>>(emptyList())
     val entries = MutableStateFlow<List<NetEntry>>(emptyList())
     val follow = MutableStateFlow(true)
     val showEncrypted = MutableStateFlow(false)

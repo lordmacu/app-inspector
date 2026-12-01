@@ -442,6 +442,25 @@ class NetFeedTest {
         Unit
     }
 
+    @Test fun `desactivados por opcion no cuentan como no disponibles ni se refrescan`() = runBlocking {
+        val off = defs + mapOf(11 to HookDef(11, "exception", "(desactivado) exception.catch"))
+        assertTrue(unavailableHooks(off, net = false).isEmpty())
+        assertEquals(listOf("exception.catch"), disabledHooks(off, net = false))
+        assertEquals("1 gancho desactivado por opción", hooksSummary(0, 1))
+        assertEquals("2 ganchos no disponibles en esta versión de Android · 1 desactivado por opción", hooksSummary(2, 1))
+        assertEquals("1 gancho no disponible en esta versión de Android", hooksSummary(1, 0))
+        var now = 0L
+        val src = FakeSource(off)
+        val net = NetFeed(src, 1, NetState(reorderNs = 0), clock = { now })
+        val ev = EventsFeed(src, 1, clock = { now })
+        net.pollOnce(); ev.pollOnce()
+        val calls = src.defsCalls
+        repeat(3) { now += 2500; net.pollOnce(); ev.pollOnce() }
+        assertEquals(calls, src.defsCalls)   // nada que cambie en la sesión: sin relectura de hook_defs cada 2 s
+        assertTrue(net.unavailable.value.isEmpty() && net.disabled.value.isEmpty())
+        Unit
+    }
+
     @Test fun `PendingRows acota y libera en orden`() {
         val p = PendingRows(cap = 3)
         p.hold((1L..5L).map { HookRow(it, hook(if (it % 2 == 0L) 5 else 99, 0, 0)) })

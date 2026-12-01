@@ -26,6 +26,7 @@ TEST_CASE("la tabla de ganchos se valida") {
     std::string whyTable;
     CHECK_MESSAGE(validateHook(t, i, whyTable), whyTable);  // incluye: sin duplicados en TODA la tabla
     CHECK(std::strncmp(h.name, kUnavailablePrefix, std::strlen(kUnavailablePrefix)) != 0);
+    CHECK(std::strncmp(h.name, kDisabledPrefix, std::strlen(kDisabledPrefix)) != 0);
     if (h.flags & kHookVirtual) {
       CHECK(seen.insert(std::string("virtual:") + h.name).second);
       continue;

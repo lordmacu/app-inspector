@@ -6,6 +6,7 @@ import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.Presets
 import com.lordmacu.inspector.wire.TextFormat
+import com.lordmacu.inspector.wire.DISABLED_PREFIX
 import com.lordmacu.inspector.wire.UNAVAILABLE_PREFIX
 import com.lordmacu.inspector.wire.WireValue
 import kotlin.concurrent.thread
@@ -87,6 +88,8 @@ object InspectorCtl {
                     if (!pretty && !net) out("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
                     else if (m.name.startsWith(UNAVAILABLE_PREFIX) && warnedUnavailable.add(m.hookId)) {
                         out("[aviso] gancho no disponible: ${m.name.removePrefix(UNAVAILABLE_PREFIX)}")
+                    } else if (m.name.startsWith(DISABLED_PREFIX) && warnedUnavailable.add(m.hookId)) {
+                        out("[info] gancho desactivado por opción: ${m.name.removePrefix(DISABLED_PREFIX)}")
                     }
                 }
                 is AgentMessage.Dropped -> if (net) lastDropped = m else if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")

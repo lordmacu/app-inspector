@@ -4,6 +4,7 @@ import android.util.Log
 import com.lordmacu.inspector.net.HookToNetChunk
 import com.lordmacu.inspector.store.HookRow
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.DISABLED_PREFIX
 import com.lordmacu.inspector.wire.UNAVAILABLE_PREFIX
 import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.CancellationException
@@ -57,9 +58,12 @@ internal fun mergeEventWindow(
 }
 
 /** Nombres (sin prefijo, ordenados) de los ganchos "(no disponible)" de la red ([net] = true) o de los demás. */
-internal fun unavailableHooks(defs: Map<Int, AgentMessage.HookDef>, net: Boolean): List<String> =
-    defs.values.filter { it.name.startsWith(UNAVAILABLE_PREFIX) && (it.category == HookToNetChunk.CATEGORY) == net }
-        .map { it.name.removePrefix(UNAVAILABLE_PREFIX) }.sorted()
+internal fun unavailableHooks(defs: Map<Int, AgentMessage.HookDef>, net: Boolean, prefix: String = UNAVAILABLE_PREFIX): List<String> =
+    defs.values.filter { it.name.startsWith(prefix) && (it.category == HookToNetChunk.CATEGORY) == net }
+        .map { it.name.removePrefix(prefix) }.sorted()
+
+/** Ganchos "(desactivado)" por una opción del agente: no cuentan como no disponibles ni hace falta refrescarlos. */
+internal fun disabledHooks(defs: Map<Int, AgentMessage.HookDef>, net: Boolean): List<String> = unavailableHooks(defs, net, DISABLED_PREFIX)
 
 /** Etiqueta en español de una categoría de gancho. */
 internal fun categoryLabel(cat: String): String = when (cat) {
