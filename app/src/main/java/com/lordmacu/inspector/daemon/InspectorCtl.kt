@@ -64,6 +64,7 @@ object InspectorCtl {
         val hookDefs = HashMap<Int, AgentMessage.HookDef>()
         val threads = HashMap<Int, String>()
         val netDump = if (net) com.lordmacu.inspector.net.NetDump() else null
+        var lastDropped: AgentMessage.Dropped? = null
         fun show(m: AgentMessage) {
             when (m) {
                 is AgentMessage.MethodDef -> defs[m.key] = m
@@ -72,7 +73,7 @@ object InspectorCtl {
                     hookDefs[m.hookId] = m
                     if (!pretty && !net) out("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
                 }
-                is AgentMessage.Dropped -> if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
+                is AgentMessage.Dropped -> if (net) { lastDropped = m; out("[aviso] descartes acumulados: ${m.total} (ganchos ${m.hooks})") } else if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
                 else -> {}
             }
             if (netDump != null && m is AgentMessage.Hook) { netDump.hook(m, hookDefs).forEach(out); return }
@@ -94,6 +95,9 @@ object InspectorCtl {
         } catch (_: java.io.IOException) { // cierre por tiempo agotado
         }
         netDump?.finish()?.forEach(out)
+        lastDropped?.takeIf { it.total > 0 }?.let {
+            out("[aviso] el agente descartó ${it.total} eventos (ganchos: ${it.hooks}, traza: ${it.trace}); lo decodificado puede estar incompleto")
+        }
         source.close()
     }
 
@@ -174,9 +178,13 @@ object InspectorCtl {
         // --bytes: salida con buffer (las lineas de red son largas; un flush por linea frena al cliente y al agente).
         val ps = if (bytes || net) java.io.PrintStream(java.io.BufferedOutputStream(java.io.FileOutputStream(java.io.FileDescriptor.out), 1 shl 20), false)
         else System.out
+        // Con buffer, un volcado de red largo tardaría en verse: un hilo vacía el buffer cada 500 ms.
+        if (ps !== System.out) kotlin.concurrent.thread(isDaemon = true) {
+            while (true) { Thread.sleep(500); synchronized(ps) { ps.flush() } }
+        }
         try {
-            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { ps.println(it) }, trace, pretty, bytes, net)
-            ps.flush()
+            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { synchronized(ps) { ps.println(it) } }, trace, pretty, bytes, net)
+            synchronized(ps) { ps.flush() }
         } catch (e: DumpException) {
             ps.flush()
             System.err.println(e.message)
