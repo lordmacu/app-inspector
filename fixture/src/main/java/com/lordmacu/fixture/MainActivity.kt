@@ -9,6 +9,7 @@ import com.lordmacu.fixture.net.NetScenario
 
 class MainActivity : Activity() {
     private lateinit var tv: TextView
+    private var scenarioStarted = false
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,7 +23,8 @@ class MainActivity : Activity() {
         tv.text = r
         Log.i("fixture", "result=$r")
         val sc = intent?.getStringExtra("scenario")
-        if (sc != null) {
+        if (sc != null && !scenarioStarted) {
+            scenarioStarted = true
             Thread {
                 try {
                     if (sc == "net" || sc == "all") {
