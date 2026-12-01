@@ -1,0 +1,136 @@
+package com.lordmacu.inspector.store
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.lordmacu.inspector.wire.AgentMessage
+
+private val PKG_RE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
+
+private fun requirePkg(pkg: String): String {
+    require(PKG_RE.matches(pkg)) { "paquete inválido: $pkg" }
+    return pkg
+}
+
+class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
+    context, "${requirePkg(pkg)}.db", null, 1,
+) {
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0)",
+        )
+        db.execSQL(
+            "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                "key INTEGER NOT NULL, class_sig TEXT NOT NULL, name TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY(session_id, key))",
+        )
+        db.execSQL(
+            "CREATE TABLE threads(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                "tid INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, tid))",
+        )
+        db.execSQL(
+            "CREATE TABLE events(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
+                "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
+        )
+        db.execSQL("CREATE INDEX idx_events_session_seq ON events(session_id, seq)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+
+    fun openSession(versionName: String, pid: Int, startedAt: Long): Long {
+        val cv = ContentValues().apply {
+            put("name", "Sesión $versionName · pid $pid")
+            put("version_name", versionName)
+            put("pid", pid)
+            put("started_at", startedAt)
+        }
+        return writableDatabase.insertOrThrow("sessions", null, cv)
+    }
+
+    fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var seq = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
+                .use { it.moveToFirst(); it.getLong(0) }
+            for (m in batch) when (m) {
+                is AgentMessage.MethodDef -> db.insertWithOnConflict("methods", null, ContentValues().apply {
+                    put("session_id", sessionId); put("key", m.key); put("class_sig", m.classSig)
+                    put("name", m.name); put("sig", m.sig)
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+                is AgentMessage.ThreadName -> db.insertWithOnConflict("threads", null, ContentValues().apply {
+                    put("session_id", sessionId); put("tid", m.tid); put("name", m.name)
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+                is AgentMessage.Enter -> db.insertOrThrow("events", null, ContentValues().apply {
+                    put("session_id", sessionId); put("seq", ++seq); put("kind", 0)
+                    put("ts", m.ts); put("tid", m.tid); put("depth", m.depth); put("key", m.key)
+                    put("payload", ValueCodec.encodeList(m.args))
+                })
+                is AgentMessage.Exit -> db.insertOrThrow("events", null, ContentValues().apply {
+                    put("session_id", sessionId); put("seq", ++seq); put("kind", 1)
+                    put("ts", m.ts); put("tid", m.tid); put("depth", m.depth); put("key", m.key)
+                    put("threw", if (m.threw) 1 else 0)
+                    put("payload", ValueCodec.encode(m.value))
+                })
+                else -> {}
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun closeSession(sessionId: Long, endedAt: Long, dropped: Long) {
+        writableDatabase.update(
+            "sessions", ContentValues().apply { put("ended_at", endedAt); put("dropped", dropped) },
+            "id=?", arrayOf("$sessionId"),
+        )
+    }
+
+    fun sessions(): List<SessionInfo> = readableDatabase.rawQuery(
+        "SELECT s.id, s.name, s.version_name, s.pid, s.started_at, s.ended_at, s.dropped, " +
+            "(SELECT COUNT(*) FROM events e WHERE e.session_id=s.id) FROM sessions s ORDER BY s.started_at DESC, s.id DESC",
+        null,
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) add(
+                SessionInfo(
+                    c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getLong(4),
+                    if (c.isNull(5)) null else c.getLong(5), c.getLong(7), c.getLong(6),
+                ),
+            )
+        }
+    }
+
+    fun events(sessionId: Long, afterSeq: Long, limit: Int): List<EventRow> = readableDatabase.rawQuery(
+        "SELECT seq, kind, ts, tid, depth, key, threw, payload FROM events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?",
+        arrayOf("$sessionId", "$afterSeq", "$limit"),
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                val ts = c.getLong(2); val tid = c.getInt(3); val depth = c.getInt(4); val key = c.getLong(5)
+                val payload = c.getBlob(7)
+                val msg = if (c.getInt(1) == 0) {
+                    AgentMessage.Enter(ts, tid, depth, key, ValueCodec.decodeList(payload))
+                } else {
+                    AgentMessage.Exit(ts, tid, depth, key, c.getInt(6) != 0, ValueCodec.decode(payload))
+                }
+                add(EventRow(c.getLong(0), msg))
+            }
+        }
+    }
+
+    fun rename(sessionId: Long, name: String) {
+        writableDatabase.update("sessions", ContentValues().apply { put("name", name) }, "id=?", arrayOf("$sessionId"))
+    }
+
+    fun delete(sessionId: Long) {
+        writableDatabase.delete("sessions", "id=?", arrayOf("$sessionId"))
+    }
+}
