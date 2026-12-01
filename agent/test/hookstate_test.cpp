@@ -10,6 +10,7 @@ namespace {
 struct E {
   int32_t depth;
   const void* key;
+  bool ambiguous;
   int id;
 };
 
@@ -38,7 +39,7 @@ TEST_CASE("FrameStack: entrada y retorno a la misma profundidad se emparejan") {
   static FrameStack<E, 4> s;  // estatica: arranca en cero como el thread_local
   Released rel;
   s.clear(rel);
-  CHECK_FALSE(s.push({10, ka, 1}, rel));
+  CHECK_FALSE(s.push({10, ka, false, 1}, rel));
   E out{};
   CHECK(s.popMatch(10, ka, out, rel));
   CHECK(out.id == 1);
@@ -49,8 +50,8 @@ TEST_CASE("FrameStack: entrada y retorno a la misma profundidad se emparejan") {
 TEST_CASE("FrameStack: anidados (ganchos dentro de ganchos)") {
   static FrameStack<E, 4> s;
   Released rel;
-  s.push({10, ka, 1}, rel);
-  s.push({14, kb, 2}, rel);  // mas profundo: SSL read llama a socket read
+  s.push({10, ka, false, 1}, rel);
+  s.push({14, kb, false, 2}, rel);  // mas profundo: SSL read llama a socket read
   E out{};
   CHECK(s.popMatch(14, kb, out, rel));
   CHECK(out.id == 2);
@@ -62,8 +63,8 @@ TEST_CASE("FrameStack: anidados (ganchos dentro de ganchos)") {
 TEST_CASE("FrameStack: una entrada que salio por excepcion no se empareja con la siguiente llamada") {
   static FrameStack<E, 4> s;
   Released rel;
-  s.push({10, ka, 1}, rel);  // read(null, ...) lanza: no hay retorno
-  s.push({10, ka, 2}, rel);  // siguiente read a la misma profundidad: descarta la vieja
+  s.push({10, ka, false, 1}, rel);  // read(null, ...) lanza: no hay retorno
+  s.push({10, ka, false, 2}, rel);  // siguiente read a la misma profundidad: descarta la vieja
   CHECK(rel.ids == std::vector<int>{1});
   E out{};
   CHECK(s.popMatch(10, ka, out, rel));
@@ -73,8 +74,8 @@ TEST_CASE("FrameStack: una entrada que salio por excepcion no se empareja con la
 TEST_CASE("FrameStack: el retorno descarta lo mas profundo que quedo colgado") {
   static FrameStack<E, 4> s;
   Released rel;
-  s.push({10, ka, 1}, rel);
-  s.push({15, kb, 2}, rel);  // interno salio por excepcion atrapada dentro de ka
+  s.push({10, ka, false, 1}, rel);
+  s.push({15, kb, false, 2}, rel);  // interno salio por excepcion atrapada dentro de ka
   E out{};
   CHECK(s.popMatch(10, ka, out, rel));
   CHECK(out.id == 1);
@@ -84,7 +85,7 @@ TEST_CASE("FrameStack: el retorno descarta lo mas profundo que quedo colgado") {
 TEST_CASE("FrameStack: retorno sin entrada guardada no toma la de otro metodo") {
   static FrameStack<E, 4> s;
   Released rel;
-  s.push({10, ka, 1}, rel);
+  s.push({10, ka, false, 1}, rel);
   E out{};
   CHECK_FALSE(s.popMatch(10, kb, out, rel));  // misma profundidad, otro metodo
   CHECK(s.n == 1);
@@ -97,10 +98,10 @@ TEST_CASE("FrameStack: retorno sin entrada guardada no toma la de otro metodo") 
 TEST_CASE("FrameStack: llena, desaloja la mas vieja y lo avisa (se cuenta como descarte)") {
   static FrameStack<E, 3> s;
   Released rel;
-  CHECK_FALSE(s.push({1, ka, 1}, rel));
-  CHECK_FALSE(s.push({2, ka, 2}, rel));
-  CHECK_FALSE(s.push({3, ka, 3}, rel));
-  CHECK(s.push({4, ka, 4}, rel));
+  CHECK_FALSE(s.push({1, ka, false, 1}, rel));
+  CHECK_FALSE(s.push({2, ka, false, 2}, rel));
+  CHECK_FALSE(s.push({3, ka, false, 3}, rel));
+  CHECK(s.push({4, ka, false, 4}, rel));
   CHECK(rel.ids == std::vector<int>{1});
   CHECK(s.n == 3);
   CHECK(s.items[0].id == 2);
@@ -112,7 +113,7 @@ TEST_CASE("FrameStack: llena, desaloja la mas vieja y lo avisa (se cuenta como d
 TEST_CASE("FrameStack: topIs detecta la re-entrada por un bucle a la location 0") {
   static FrameStack<E, 4> s;
   Released rel;
-  s.push({7, ka, 1}, rel);
+  s.push({7, ka, false, 1}, rel);
   CHECK(s.topIs(7, ka));
   CHECK_FALSE(s.topIs(7, kb));
   CHECK_FALSE(s.topIs(8, ka));
@@ -120,11 +121,32 @@ TEST_CASE("FrameStack: topIs detecta la re-entrada por un bucle a la location 0"
   CHECK_FALSE(s.topIs(7, ka));
 }
 
+TEST_CASE("FrameStack: bucle a la location 0 tras una llamada que salio por excepcion -> frame ambiguo") {
+  static FrameStack<E, 4> s;
+  Released rel;
+  s.clear(rel);
+  s.push({7, ka, false, 1}, rel);  // llamada 1: sale por excepcion (no hay retorno)
+  // Llamada 2 a la misma profundidad entra por la location 0 (cabeza de bucle): el tope coincide y no se sabe si es
+  // otra vuelta o una llamada nueva. No se reutiliza: se suelta lo capturado y se marca ambiguo.
+  REQUIRE(s.topIs(7, ka));
+  s.markTopAmbiguous(rel);
+  CHECK(rel.ids == std::vector<int>{1});
+  E out{};
+  REQUIRE(s.popMatch(7, ka, out, rel));
+  CHECK(out.ambiguous);  // el retorno emite UNREADABLE en lo capturado, no datos de la llamada 1
+  CHECK(s.n == 0);
+  // Una llamada normal despues vuelve a ser no ambigua.
+  s.push({7, ka, false, 3}, rel);
+  REQUIRE(s.popMatch(7, ka, out, rel));
+  CHECK_FALSE(out.ambiguous);
+  CHECK(out.id == 3);
+}
+
 TEST_CASE("FrameStack: fin del hilo suelta todo") {
   static FrameStack<E, 4> s;
   Released rel;
-  s.push({1, ka, 1}, rel);
-  s.push({2, kb, 2}, rel);
+  s.push({1, ka, false, 1}, rel);
+  s.push({2, kb, false, 2}, rel);
   s.clear(rel);
   CHECK(rel.ids == std::vector<int>{2, 1});
   CHECK(s.n == 0);

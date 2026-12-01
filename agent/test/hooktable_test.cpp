@@ -24,6 +24,8 @@ TEST_CASE("la tabla de ganchos se valida") {
     CHECK(parseSignature(h.sig, p));  // firma bien formada
     std::string why;
     CHECK_MESSAGE(validateHook(h, why), why);
+    std::string whyTable;
+    CHECK_MESSAGE(validateHook(t, i, whyTable), whyTable);  // incluye: sin duplicados en TODA la tabla
     CHECK(std::strncmp(h.name, kUnavailablePrefix, std::strlen(kUnavailablePrefix)) != 0);
     CHECK(seen.insert(std::string(h.cls) + "." + h.method + h.sig).second);  // sin duplicados
   }
@@ -42,6 +44,19 @@ TEST_CASE("la tabla trae el gancho de prueba sobre Steps.render con RET") {
     }
   }
   CHECK(found);
+}
+
+TEST_CASE("validateHook(tabla, i) rechaza (clase, metodo, firma) repetidos") {
+  const HookSpec t[] = {
+      {"java/io/InputStream", "read", "([BII)I", "red", "a", {}, {RET()}},
+      {"java/io/InputStream", "read", "()I", "red", "b", {}, {RET()}},      // otra firma: vale
+      {"java/io/InputStream", "read", "([BII)I", "eventos", "c", {}, {}},  // repetido (aunque cambie el resto)
+  };
+  std::string why;
+  CHECK(validateHook(t, 0, why));
+  CHECK(validateHook(t, 1, why));
+  CHECK_FALSE(validateHook(t, 2, why));
+  CHECK(why.find("duplicado del gancho 0") != std::string::npos);
 }
 
 TEST_CASE("splitSignature") {

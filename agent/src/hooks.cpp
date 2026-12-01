@@ -86,8 +86,24 @@ struct SavedStep {
 struct Saved {
   int32_t depth;
   const void* key;  // Armed*
+  bool ambiguous;   // no se sabe a que llamada pertenece: el retorno no usa lo capturado (UNREADABLE)
   uint64_t objId;
   SavedStep st[kMaxSteps];
+};
+
+void releaseSaved(JNIEnv* jni, Saved& s) {
+  for (SavedStep& st : s.st) {
+    if (st.ref) jni->DeleteGlobalRef(st.ref);
+    st.ref = nullptr;
+    st.ok = false;
+  }
+}
+
+// Suelta lo capturado de un Saved al salir del ambito (tambien si emitHook lanza).
+struct SavedGuard {
+  JNIEnv* jni;
+  Saved* s;
+  ~SavedGuard() { if (s) releaseSaved(jni, *s); }
 };
 // Tipos triviales: sin destructor thread_local (ver el invariante de agent.cpp). Se vacia en ThreadEnd.
 thread_local FrameStack<Saved, kMaxSaved> tSaved;
@@ -126,13 +142,6 @@ struct ClearOwnException {
   bool own;
   ~ClearOwnException() { if (own && jni->ExceptionCheck()) jni->ExceptionClear(); }
 };
-
-void releaseSaved(JNIEnv* jni, Saved& s) {
-  for (SavedStep& st : s.st) {
-    if (st.ref) jni->DeleteGlobalRef(st.ref);
-    st.ref = nullptr;
-  }
-}
 
 // HOOK_DEF al registro del emisor (nunca por emit). Solo en transiciones de estado (hookTransition): una vez por
 // gancho, otra si un gancho "no disponible" aparece luego en otro class loader, y "no disponible" forzado si fallo su
@@ -615,9 +624,15 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
 void onEntry(Ctx& c, const HookSpec& h) {
   jint depth = 0;
   bool tracked = c.a->track && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE;
-  // Location 0 como cabeza de un bucle: el frame ya tiene su entrada apilada, no es una llamada nueva. (Una llamada
-  // anterior a la misma profundidad que salio por excepcion tambien coincide: se pierde esa entrada, contada.)
-  if (tracked && c.a->zeroIsTarget && tSaved.topIs(depth, c.a)) return;
+  // Location 0 como cabeza de un bucle y ya hay una entrada de este metodo a esta profundidad: puede ser otra vuelta
+  // del mismo frame o una llamada NUEVA tras otra que salio por excepcion; no se distingue. No se emite la entrada
+  // (descarte contado) y el frame queda ambiguo: su retorno sale con UNREADABLE en lo capturado, nunca con datos de
+  // otra llamada.
+  if (tracked && c.a->zeroIsTarget && tSaved.topIs(depth, c.a)) {
+    tSaved.markTopAmbiguous([&](Saved& e) { releaseSaved(c.jni, e); });
+    countDropped(Channel::Hooks);
+    return;
+  }
   uint64_t objId = 0;
   if (h.onEntry.has(StepOp::ThisId) || h.onReturn.has(StepOp::ThisId)) {
     LocalFrame lf(c.jni);
@@ -644,8 +659,9 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   jint depth = 0;
   if (c.a->track && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE)
     have = tSaved.popMatch(depth, c.a, saved, [&](Saved& e) { releaseSaved(c.jni, e); });
-  if (h.onReturn.n > 0) emitHook(c, 1, h.onReturn, have ? saved.objId : 0, &site, have ? &saved : nullptr);
-  if (have) releaseSaved(c.jni, saved);
+  SavedGuard guard{c.jni, have ? &saved : nullptr};  // se suelta aunque emitHook lance
+  bool usable = have && !saved.ambiguous;
+  if (h.onReturn.n > 0) emitHook(c, 1, h.onReturn, usable ? saved.objId : 0, &site, usable ? &saved : nullptr);
 }
 
 }  // namespace
@@ -665,18 +681,21 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
   ti->GetCapabilities(&caps);
   gLocals = caps.can_access_local_variables;
   bool can = caps.can_generate_breakpoint_events && caps.can_get_bytecodes && gByteArray;
-  if (can && ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_BREAKPOINT, nullptr) != JVMTI_ERROR_NONE) {
-    HLOG("ganchos: no se pudo habilitar el evento Breakpoint");
-    can = false;
-  }
   for (size_t i = 0; i < gCount; i++) {
     std::string why;
     auto id = static_cast<uint16_t>(i);
-    if (!validateHook(gTable[i], why)) { setStatus(id, kHookUnavailable, ("gancho invalido: " + why).c_str()); continue; }
+    if (!validateHook(gTable, i, why)) { setStatus(id, kHookUnavailable, ("gancho invalido: " + why).c_str()); continue; }
     if (!can) { setStatus(id, kHookUnavailable, "sin breakpoints"); continue; }
     (*byClass)[std::string("L") + gTable[i].cls + ";"].push_back(id);
   }
   if (!can || byClass->empty()) { HLOG("ganchos: %zu en la tabla, ninguno armable", gCount); return; }
+  // El evento Breakpoint (en ART instala un listener global) solo si queda al menos un gancho armable.
+  if (ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_BREAKPOINT, nullptr) != JVMTI_ERROR_NONE) {
+    HLOG("ganchos: no se pudo habilitar el evento Breakpoint");
+    for (const auto& e : *byClass)
+      for (uint16_t j : e.second) setStatus(j, kHookUnavailable, "sin evento Breakpoint");
+    return;
+  }
   gByClass = byClass;  // solo lectura desde aqui
 
   // El fin de hilo suelta las global refs guardadas en la entrada (tSaved).
