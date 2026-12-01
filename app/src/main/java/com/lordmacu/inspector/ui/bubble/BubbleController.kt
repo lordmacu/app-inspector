@@ -1,12 +1,340 @@
 package com.lordmacu.inspector.ui.bubble
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Toast
+import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.lordmacu.inspector.service.ForegroundApp
+import com.lordmacu.inspector.service.InspectorConnection
+import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.store.FilterSet
+import com.lordmacu.inspector.store.InspectorSettings
+import com.lordmacu.inspector.store.SessionStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 /** La burbuja solo aparece sobre una app habilitada que no sea el propio Inspector. */
 fun shouldShowBubble(foreground: String?, enabled: Set<String>, inspectorPkg: String): Boolean =
     foreground != null && foreground != inspectorPkg && foreground in enabled
 
+/**
+ * Burbuja overlay (TYPE_APPLICATION_OVERLAY) y su panel. La aloja [com.lordmacu.inspector.service.ForegroundWatcher];
+ * todo se ejecuta en el hilo principal.
+ */
 class BubbleController(private val context: Context) {
-    fun start() {}
-    fun stop() {}
+    private val wm = context.getSystemService(WindowManager::class.java)
+    private val settings = InspectorSettings.getInstance(context)
+    private val scope = MainScope()
+    private val owner = OverlayOwner()
+    private val stores = HashMap<String, SessionStore>()
+
+    /** Paquete sobre el que está la burbuja; null = oculta. */
+    val current = MutableStateFlow<String?>(null)
+    val live: StateFlow<Map<String, LiveSession>> =
+        InspectorConnection.live.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    private var bubble: View? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var panel: View? = null
+    private var panelParams: WindowManager.LayoutParams? = null
+    private var savedX: Int? = null
+    private var savedY: Int? = null
+    private var panelHeight: Int? = null
+
+    fun start() {
+        owner.start()
+        InspectorConnection.bind(context)
+        scope.launch {
+            combine(ForegroundApp.pkg, settings.enabledApps) { fg, en ->
+                fg.takeIf { shouldShowBubble(fg, en, context.packageName) }
+            }.distinctUntilChanged().collect { pkg ->
+                current.value = pkg
+                if (pkg == null) hideAll() else showBubble()
+            }
+        }
+    }
+
+    fun stop() {
+        hideAll()
+        scope.cancel()
+        owner.destroy()
+        synchronized(stores) { stores.values.forEach { it.close() }; stores.clear() }
+    }
+
+    // ---- acciones usadas por el contenido Compose ----
+
+    fun storeFor(pkg: String): SessionStore = synchronized(stores) { stores.getOrPut(pkg) { SessionStore(context, pkg) } }
+
+    fun versionOf(pkg: String): String =
+        runCatching { context.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
+
+    fun relaunch(pkg: String, fromStart: Boolean) {
+        scope.launch { InspectorConnection.launch(context, pkg, fromStart) }
+    }
+
+    fun setCapturing(pkg: String, on: Boolean) {
+        InspectorConnection.service.value?.setCapturing(pkg, on)
+    }
+
+    fun mute(pkg: String, prefix: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) { settings.mute(pkg, versionOf(pkg), prefix) }
+            InspectorConnection.service.value?.pushFilters(pkg)
+            Toast.makeText(context, "Silenciado: ${prefix.removeSuffix(".")}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun filters(pkg: String): Flow<FilterSet> = settings.filters(pkg)
+
+    fun muted(pkg: String): Flow<Set<String>> = settings.muted(pkg, versionOf(pkg))
+
+    fun saveFilters(pkg: String, f: FilterSet) {
+        scope.launch {
+            withContext(Dispatchers.IO) { settings.setFilters(pkg, f) }
+            InspectorConnection.service.value?.pushFilters(pkg)
+            Toast.makeText(context, "Filtros aplicados", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun togglePanel() {
+        if (panel != null) closePanel() else openPanel()
+    }
+
+    fun closePanel() {
+        panel?.let { v -> runCatching { wm.removeView(v) } }
+        panel = null
+    }
+
+    // ---- ventanas ----
+
+    private fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
+
+    private fun overlayParams(w: Int, h: Int, flags: Int) = WindowManager.LayoutParams(
+        w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT,
+    )
+
+    private fun showBubble() {
+        if (bubble != null) return
+        if (!Settings.canDrawOverlays(context)) {
+            Log.w(TAG, "sin permiso de superposición: no se muestra la burbuja")
+            return
+        }
+        val bounds = wm.currentWindowMetrics.bounds
+        val p = overlayParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = savedX ?: (bounds.width() - dp(BUBBLE_DP))
+            y = savedY ?: (bounds.height() / 3)
+        }
+        var sx = 0
+        var sy = 0
+        lateinit var frame: DragFrame
+        frame = DragFrame(
+            context,
+            onStart = { sx = p.x; sy = p.y },
+            onMove = { dx, dy ->
+                p.x = sx + dx.toInt(); p.y = sy + dy.toInt()
+                runCatching { wm.updateViewLayout(frame, p) }
+            },
+            onRelease = { snapToEdge(frame, p) },
+        )
+        frame.addView(ComposeView(context).apply { setContent { BubbleDot(this@BubbleController) } })
+        owner.attach(frame)
+        runCatching { wm.addView(frame, p) }
+            .onSuccess { bubble = frame; bubbleParams = p }
+            .onFailure { Log.e(TAG, "no se pudo mostrar la burbuja", it) }
+    }
+
+    private fun snapToEdge(v: View, p: WindowManager.LayoutParams) {
+        val b = wm.currentWindowMetrics.bounds
+        p.x = if (p.x + v.width / 2 < b.width() / 2) 0 else b.width() - v.width
+        p.y = p.y.coerceIn(0, (b.height() - v.height).coerceAtLeast(0))
+        savedX = p.x
+        savedY = p.y
+        runCatching { wm.updateViewLayout(v, p) }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun openPanel() {
+        if (current.value == null || !Settings.canDrawOverlays(context)) return
+        val b = wm.currentWindowMetrics.bounds
+        val p = overlayParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, panelHeight ?: (b.height() * 0.55).toInt(),
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+        ).apply {
+            gravity = Gravity.BOTTOM
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+        val root = PanelFrame(context, onBack = ::closePanel)
+        var sh = 0
+        val handle = FrameLayout(context).apply {
+            setBackgroundColor(PANEL_BG)
+            addView(
+                View(context).apply {
+                    background = GradientDrawable().apply { cornerRadius = dp(2).toFloat(); setColor(Color.GRAY) }
+                },
+                FrameLayout.LayoutParams(dp(40), dp(4), Gravity.CENTER),
+            )
+            // Deslizar el asa cambia la altura del panel (coordenadas crudas: la vista se mueve con el dedo).
+            var downY = 0f
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { downY = e.rawY; sh = p.height }
+                    MotionEvent.ACTION_MOVE -> {
+                        p.height = (sh - (e.rawY - downY).toInt()).coerceIn((b.height() * 0.2).toInt(), (b.height() * 0.92).toInt())
+                        panelHeight = p.height
+                        runCatching { wm.updateViewLayout(root, p) }
+                    }
+                }
+                true
+            }
+        }
+        root.addView(handle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)))
+        root.addView(
+            ComposeView(context).apply { setContent { PanelContent(this@BubbleController) } },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+        owner.attach(root)
+        runCatching { wm.addView(root, p) }
+            .onSuccess { panel = root; panelParams = p }
+            .onFailure { Log.e(TAG, "no se pudo abrir el panel", it); return }
+        // La burbuja queda por encima del panel.
+        val bv = bubble
+        val bp = bubbleParams
+        if (bv != null && bp != null) runCatching { wm.removeView(bv); wm.addView(bv, bp) }
+    }
+
+    private fun hideAll() {
+        closePanel()
+        bubble?.let { v -> runCatching { wm.removeView(v) } }
+        bubble = null
+    }
+
+    companion object {
+        private const val TAG = "InspectorBubble"
+        const val BUBBLE_DP = 56
+        private const val PANEL_BG = 0xFF141218.toInt()
+    }
+}
+
+/** Dueño de ciclo de vida/estado/ViewModels para los ComposeView del overlay (no hay Activity). */
+private class OverlayOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
+    private val registry = LifecycleRegistry(this)
+    private val saved = SavedStateRegistryController.create(this)
+    override val lifecycle: Lifecycle get() = registry
+    override val savedStateRegistry: SavedStateRegistry get() = saved.savedStateRegistry
+    override val viewModelStore = ViewModelStore()
+
+    fun start() {
+        saved.performAttach()
+        saved.performRestore(null)
+        registry.currentState = Lifecycle.State.RESUMED
+    }
+
+    fun destroy() {
+        registry.currentState = Lifecycle.State.DESTROYED
+        viewModelStore.clear()
+    }
+
+    fun attach(v: View) {
+        v.setViewTreeLifecycleOwner(this)
+        v.setViewTreeSavedStateRegistryOwner(this)
+        v.setViewTreeViewModelStoreOwner(this)
+    }
+}
+
+/** Arrastre con coordenadas crudas; un toque sin arrastre llega intacto al ComposeView hijo. */
+private class DragFrame(
+    context: Context,
+    private val onStart: () -> Unit,
+    private val onMove: (Float, Float) -> Unit,
+    private val onRelease: () -> Unit,
+) : FrameLayout(context) {
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; dragging = false }
+            MotionEvent.ACTION_MOVE -> if (!dragging && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) {
+                dragging = true
+                onStart()
+            }
+        }
+        return dragging
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) {
+                    dragging = true
+                    onStart()
+                }
+                if (dragging) onMove(e.rawX - downX, e.rawY - downY)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (dragging) onRelease()
+                dragging = false
+            }
+        }
+        return true
+    }
+}
+
+/** Raíz del panel: la tecla atrás lo cierra. */
+private class PanelFrame(context: Context, private val onBack: () -> Unit) : LinearLayout(context) {
+    init {
+        orientation = VERTICAL
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP) onBack()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 }

@@ -1,0 +1,150 @@
+package com.lordmacu.inspector.ui.bubble
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.service.SessionState
+import com.lordmacu.inspector.ui.liveStatusText
+
+private val RecRed = Color(0xFFE53935)
+private val PausedGray = Color(0xFF9E9E9E)
+
+private fun LiveSession?.isActive() = this != null && (state == SessionState.STARTING || state == SessionState.RECORDING)
+
+/** Burbuja: punto rojo = capturando, gris = pausado/sin sesión; insignia con los descartes si > 0. */
+@Composable
+fun BubbleDot(ctrl: BubbleController) {
+    val pkg by ctrl.current.collectAsState()
+    val live by ctrl.live.collectAsState()
+    val s = pkg?.let { live[it] }
+    val recording = s?.state == SessionState.RECORDING && s.capturing
+    Box(Modifier.size(BubbleController.BUBBLE_DP.dp)) {
+        Box(
+            Modifier
+                .padding(4.dp)
+                .fillMaxSize()
+                .background(Color(0xE6202124), CircleShape)
+                .border(2.dp, if (s.isActive()) Color.White else PausedGray, CircleShape)
+                .clickable { ctrl.togglePanel() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(18.dp).background(if (recording) RecRed else PausedGray, CircleShape))
+        }
+        val dropped = s?.dropped ?: 0
+        if (dropped > 0) {
+            Text(
+                if (dropped > 999) "999+" else "$dropped",
+                color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .background(Color(0xFFFF6F00), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 3.dp),
+            )
+        }
+    }
+}
+
+/** Contenido del panel: relanzar si no hay sesión viva; si la hay, Traza o Filtros. */
+@Composable
+fun PanelContent(ctrl: BubbleController) {
+    val pkg by ctrl.current.collectAsState()
+    val live by ctrl.live.collectAsState()
+    MaterialTheme(colorScheme = darkColorScheme()) {
+        Surface(Modifier.fillMaxSize()) {
+            val p = pkg ?: return@Surface
+            val s = live[p]
+            var tab by remember(p) { mutableStateOf(0) }
+            Column(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(p, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        liveStatusText(s)?.let {
+                            Text(
+                                it, fontSize = 11.sp, maxLines = 2,
+                                color = if (s?.state == SessionState.FAILED) MaterialTheme.colorScheme.error else PausedGray,
+                            )
+                        }
+                    }
+                    if (s?.state == SessionState.RECORDING) {
+                        TextButton(onClick = { tab = 0 }, enabled = tab != 0) { Text("Traza") }
+                        TextButton(onClick = { tab = 1 }, enabled = tab != 1) { Text("Filtros") }
+                    }
+                    TextButton(onClick = { ctrl.closePanel() }) { Text("Cerrar") }
+                }
+                when {
+                    s == null || s.state == SessionState.ENDED || s.state == SessionState.FAILED -> RelaunchView(ctrl, p, s)
+                    s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
+                    tab == 1 -> FilterEditor(ctrl, p)
+                    else -> TracePanel(ctrl, p, s)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelaunchView(ctrl: BubbleController, pkg: String, s: LiveSession?) {
+    var fromStart by remember { mutableStateOf(true) }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            when (s?.state) {
+                SessionState.FAILED -> "La última sesión falló:"
+                SessionState.ENDED -> "La sesión anterior terminó. Esta app no tiene sesión viva."
+                else -> "Esta app no se lanzó con el inspector."
+            },
+        )
+        if (s?.state == SessionState.FAILED) {
+            Text(s.error ?: "error desconocido", color = MaterialTheme.colorScheme.error, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { ctrl.relaunch(pkg, fromStart) }) { Text("Relanzar con inspector") }
+            Spacer(Modifier.width(8.dp))
+            Checkbox(checked = fromStart, onCheckedChange = { fromStart = it })
+            Text("desde el arranque", fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun Starting() {
+    Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(12.dp))
+        Text("Conectando con el agente…")
+    }
+}
