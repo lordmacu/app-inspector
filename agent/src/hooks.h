@@ -16,7 +16,8 @@ namespace insp {
 // leer valores). Los callbacks los envuelve agent.cpp (guardia de reentrada, proceso activo, sin excepciones C++).
 
 // En VMInit: valida la tabla, habilita Breakpoint y ClassPrepare y resuelve las clases ya cargadas.
-void hooksInit(jvmtiEnv* ti, JNIEnv* jni);
+// testHooks: arma tambien los ganchos de prueba (categoria "prueba"; solo en la fixture, ver testHooksFor).
+void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks);
 // ClassPrepare: si la clase es de la tabla, arma sus ganchos (o los anuncia como no disponibles).
 void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // ClassPrepare que no se pudo atender (hilo ocupado en un callback o terminando): si la clase es de la tabla, se
@@ -35,6 +36,16 @@ void hookFrameDone();
 // Reloj monotonico del motor (ns) y marca de un gancho (p. ej. virtual) como "(no disponible)" con nuevo HOOK_DEF.
 uint64_t hookNowNanos();
 void hooksMarkUnavailable(uint16_t id, const char* why);
+
+// Diagnostico. hooksSetStats(true) (antes de hooksInit, opcion stats=1): disparos y tiempo por gancho. hooksNoteDrop y
+// hooksNoteHit: descartes y disparos de ganchos que no son breakpoints (events.cpp, agent.cpp). hooksLogStats: SOLO
+// desde el hilo emisor (escribe al log; a lo sumo una vez por segundo y solo si algo cambio).
+void hooksSetStats(bool on);
+void hooksNoteDrop(uint16_t id);
+void hooksNoteHit(uint16_t id, uint64_t ns);
+void hooksLogStats();
+// true si el gancho ya quedo "(no disponible)" (p. ej. entrada invalida): events.cpp no habilita su evento.
+bool hooksUnavailable(uint16_t id);
 
 // Topes vigentes de STRING y BYTES (CMD_LIMITS); los provee agent.cpp.
 uint32_t currentMaxStr();

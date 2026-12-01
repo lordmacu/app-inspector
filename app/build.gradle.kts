@@ -16,6 +16,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         ndk { abiFilters += listOf("x86_64", "arm64-v8a") }
+        // libinspector corre dentro de cada callback JVMTI de la app: siempre optimizado (tambien en el APK debug).
+        // AGP pasa -DCMAKE_BUILD_TYPE=Debug a la variante debug; el argumento propio va despues y gana.
+        externalNativeBuild { cmake { arguments += "-DCMAKE_BUILD_TYPE=Release" } }
     }
     externalNativeBuild {
         cmake {

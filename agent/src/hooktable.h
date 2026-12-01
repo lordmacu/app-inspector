@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@ namespace insp {
 // - exc= (events.cpp): con exc=2 el evento ExceptionCatch fuerza a ART a entregar las excepciones por el camino lento;
 //   cuando un frame no se puede deoptimizar (metodo nativo) el exception.catch correspondiente PUEDE FALTAR. Por defecto
 //   exc=1 (solo throw): ver docs/notes/2026-12-01-eventos-excepciones.md.
+// - Categoria "prueba" (kTestCategory): ganchos de los e2e; solo se arman en la fixture (testHooksFor).
 // - Estado por hilo: a lo sumo 16 llamadas enganchadas anidadas con estado guardado (kMaxSaved en hooks.cpp); la mas
 //   vieja se desaloja (descarte contado) y su retorno sale sin lo capturado (UNREADABLE).
 // - Frame ambiguo (location 0 cabeza de un bucle con una entrada previa a la misma profundidad): no se emite esa
@@ -119,7 +121,8 @@ enum : uint8_t {
   kHookOuter = 4,    // red: capa TLS de un socket; un gancho kHookInner llamado debajo de este no emite
   kHookInner = 8,    // red: SSLEngine y TCP; se calla si un metodo kHookOuter esta en la pila (ConscryptEngineSocket
                      // ya emitio esos bytes en claro como tls.*): ni duplicado ni el cifrado de debajo
-  kHookVirtual = 16, // sin metodo: solo nombre/categoria (su HOOK_DEF sale al iniciar); lo emite el motor (net.conn)
+  kHookVirtual = 16, // sin metodo: solo nombre/categoria (su HOOK_DEF sale al iniciar); lo emite el motor (net.conn) o
+                     // events.cpp (exception.throw/catch). No depende de la capacidad de breakpoints.
 };
 
 // Una entrada de la tabla. cls en formato interno JNI ("java/net/Socket"); sig = descriptor JNI del metodo.
@@ -183,6 +186,27 @@ constexpr size_t hookValueCap(size_t limit, int nVar, size_t ringBytes) {
   size_t share = (ringBytes - kHookHeadroom) / static_cast<size_t>(nVar > 1 ? nVar : 1);
   return limit < share ? limit : share;
 }
+
+// Ganchos de prueba (categoria "prueba", para los e2e): solo se arman en la fixture. En cualquier otra app no se anuncian
+// ni se arman (uno es ByteArrayInputStream.read: miles de disparos en el arranque de una app real).
+constexpr const char* kTestCategory = "prueba";
+constexpr const char* kFixtureProcess = "com.lordmacu.fixture";
+inline bool testHooksFor(const std::string& process) { return process == kFixtureProcess; }
+
+// Clases del boot classpath: hooksInit las pide por nombre en VMInit (FindClass; si no esta, el gancho queda "(no
+// disponible)"). Las demas solo llegan por ClassPrepare: una clase del boot image con otro prefijo ya esta cargada y
+// nunca lo recibiria (quedaria pendiente para siempre). hooktable_test exige que toda clase de la tabla sea de una u
+// otra lista (kAppClassPrefixes).
+inline bool isBootClass(const char* cls) {
+  static const char* const kPrefixes[] = {"java/", "javax/", "android/", "com/android/", "dalvik/", "libcore/",
+                                          "sun/", "jdk/", "org/apache/harmony/", "org/json/", "org/xml/", "org/w3c/",
+                                          "org/xmlpull/"};
+  for (const char* p : kPrefixes)
+    if (std::strncmp(cls, p, std::strlen(p)) == 0) return true;
+  return false;
+}
+// Clases que carga la app (o GMS) despues de VMInit: se arman por ClassPrepare.
+constexpr const char* kAppClassPrefixes[] = {"org/conscrypt/", "com/google/android/gms/", "com/lordmacu/fixture/"};
 
 // Prefijo del nombre de un gancho cuyo metodo no existe en esta version de Android.
 constexpr const char* kUnavailablePrefix = "(no disponible) ";

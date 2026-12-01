@@ -9,13 +9,13 @@
 namespace insp {
 
 // SPSC de bytes. push nunca bloquea, nunca aloca ni lanza; todo o nada por trama. Capacidad 0 rechaza todo.
-// El bufer sale de malloc (sin cero-inicializar: las paginas se tocan solo al escribir); si malloc falla la
-// capacidad queda en 0 y ok() es false.
+// El bufer es un mmap anonimo propio (no del heap): las paginas se tocan solo al escribir y releaseMemory puede
+// devolverlas con MADV_DONTNEED sin romper nada del allocator (con MTE, las paginas del heap llevan etiquetas que
+// MADV_DONTNEED pondria en cero bajo un puntero etiquetado). Si mmap falla la capacidad queda en 0 y ok() es false.
 class Ring {
  public:
-  explicit Ring(size_t capacityBytes) noexcept
-      : buf_(capacityBytes ? static_cast<uint8_t*>(std::malloc(capacityBytes)) : nullptr), cap_(buf_ ? capacityBytes : 0) {}
-  ~Ring() { std::free(buf_); }
+  explicit Ring(size_t capacityBytes) noexcept : buf_(map(capacityBytes)), cap_(buf_ ? capacityBytes : 0) {}
+  ~Ring() { if (buf_) munmap(buf_, mappedBytes(cap_)); }
   Ring(const Ring&) = delete;
   Ring& operator=(const Ring&) = delete;
 
@@ -36,6 +36,7 @@ class Ring {
     if (cap_ == 0) return 0;
     uint64_t t = tail_.load(std::memory_order_relaxed), h = head_.load(std::memory_order_acquire);
     size_t n = (size_t)(h - t), pos = t % cap_, first = n < cap_ - pos ? n : cap_ - pos;
+    out.reserve(out.size() + n);  // todo o nada: si lanza, ni out ni el ring cambian
     out.insert(out.end(), buf_ + pos, buf_ + pos + first);
     out.insert(out.end(), buf_, buf_ + (n - first));
     tail_.store(h, std::memory_order_release);
@@ -57,13 +58,20 @@ class Ring {
     head_.store(0, std::memory_order_relaxed);
     tail_.store(0, std::memory_order_relaxed);
     if (!buf_ || cap_ == 0) return;
-    const uintptr_t page = 4096;
-    uintptr_t b = (reinterpret_cast<uintptr_t>(buf_) + page - 1) & ~(page - 1);
-    uintptr_t e = (reinterpret_cast<uintptr_t>(buf_) + cap_) & ~(page - 1);
-    if (e > b) madvise(reinterpret_cast<void*>(b), e - b, MADV_DONTNEED);
+    madvise(buf_, mappedBytes(cap_), MADV_DONTNEED);  // mapeo propio, alineado a pagina
   }
 
  private:
+  static size_t mappedBytes(size_t n) {
+    const size_t page = 4096;
+    return (n + page - 1) & ~(page - 1);
+  }
+  static uint8_t* map(size_t n) noexcept {
+    if (!n) return nullptr;
+    void* p = mmap(nullptr, mappedBytes(n), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
+  }
+
   uint8_t* buf_;
   size_t cap_;
   std::atomic<uint64_t> head_{0}, tail_{0}, dropped_{0};

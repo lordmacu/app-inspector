@@ -72,7 +72,7 @@ void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocatio
   if (id < 0 || !exception) return;  // el tope ya lo cobro el callback
   bool own = !jni->ExceptionCheck();  // nunca limpiar una excepcion que no sea nuestra
   LocalFrame lf(jni);
-  if (!lf.ok) { countDropped(Channel::Hooks); return; }
+  if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }
   std::string cls = "?";
   if (jclass k = jni->GetObjectClass(exception)) {
     char* sig = nullptr;
@@ -93,7 +93,7 @@ void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocatio
   w.valueString(methodText(ti, jni, method), maxStr);
   w.valueInt(lineOf(ti, method, location));
   w.end();
-  emit(f.data(), f.size(), Channel::Hooks);
+  if (!emit(f.data(), f.size(), Channel::Hooks)) hooksNoteDrop(static_cast<uint16_t>(id));
   hookFrameDone();
 }
 
@@ -117,6 +117,7 @@ void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode) {
   ti->GetCapabilities(&caps);
   const char* why = nullptr;
   if (gThrowId < 0 || gCatchId < 0) why = "sin ganchos de excepciones en la tabla";
+  else if (hooksUnavailable(static_cast<uint16_t>(gThrowId))) why = "gancho exception.throw no disponible";
   else if (!caps.can_generate_exception_events) why = "sin capacidad can_generate_exception_events";
   else if (!gDetailMessage) why = "Throwable.detailMessage no existe";
   if (why || mode <= 0) {
@@ -133,11 +134,13 @@ void eventsInit(jvmtiEnv* ti, JNIEnv* jni, int mode) {
     gThrowId = gCatchId = -1;
     return;
   }
-  if (mode >= 2 && ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION_CATCH, nullptr) != JVMTI_ERROR_NONE) {
-    hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "no se pudo habilitar el evento ExceptionCatch");
-    gCatchId = -1;
-  } else if (mode < 2) {
+  if (mode < 2) {
     hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "desactivado (exc=1)");
+    gCatchId = -1;
+  } else if (hooksUnavailable(static_cast<uint16_t>(gCatchId))) {  // su gancho ya quedo no disponible: no se habilita
+    gCatchId = -1;
+  } else if (ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_EXCEPTION_CATCH, nullptr) != JVMTI_ERROR_NONE) {
+    hooksMarkUnavailable(static_cast<uint16_t>(gCatchId), "no se pudo habilitar el evento ExceptionCatch");
     gCatchId = -1;
   }
   __android_log_print(ANDROID_LOG_INFO, "inspector", "eventos de excepciones: activos exc=%d (throw=%d catch=%d)", mode, gThrowId, gCatchId);

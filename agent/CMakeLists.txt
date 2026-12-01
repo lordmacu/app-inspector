@@ -7,6 +7,9 @@ add_library(inspector SHARED src/agent.cpp src/sig.cpp src/filter.cpp src/wire.c
   src/emitter.cpp src/server.cpp src/dexscan.cpp src/hooktable.cpp src/hooks.cpp src/events.cpp src/budget.cpp)
 target_include_directories(inspector PRIVATE include src)
 target_link_libraries(inspector log)
+# Optimizado aunque la variante sea debug (app/build.gradle.kts fuerza Release); -O2 explicito despues de los flags del
+# tipo de build. El agente no usa assert(): NDEBUG no le quita comprobaciones.
+target_compile_options(inspector PRIVATE -O2)
 
 if(INSPECTOR_TESTS)
   add_executable(agent_tests test/test_main.cpp test/sig_test.cpp test/filter_test.cpp test/wire_test.cpp test/ring_test.cpp

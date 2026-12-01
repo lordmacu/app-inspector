@@ -50,3 +50,14 @@ TEST_CASE("opcion exc: por defecto 1; 0, 1 y 2 validos; otros valores se ignoran
   CHECK(insp::parseOptions("uid=1;proc=a;trace=0;exc=9").exc == 1);
   CHECK(insp::parseOptions("uid=1;proc=a;exc=x;trace=1").exc == 1);
 }
+
+TEST_CASE("opciones de medicion hooks= y stats=: por defecto ganchos si, estadisticas no") {
+  auto d = insp::parseOptions("uid=1;proc=a;trace=0");
+  CHECK(d.hooks);
+  CHECK_FALSE(d.stats);
+  auto o = insp::parseOptions("uid=1;proc=a;trace=0;hooks=0;stats=1");
+  CHECK_FALSE(o.hooks);
+  CHECK(o.stats);
+  CHECK(insp::parseOptions("uid=1;proc=a;hooks=x;stats=9").hooks);
+  CHECK_FALSE(insp::parseOptions("uid=1;proc=a;hooks=x;stats=9").stats);
+}

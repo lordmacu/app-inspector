@@ -30,7 +30,7 @@ struct DropCounts {
   bool operator!=(const DropCounts& o) const { return !(*this == o); }
 };
 
-// Rings por hilo, uno por canal (malloc, sin cero-inicializar: el de ganchos no ocupa memoria real hasta que el hilo
+// Rings por hilo, uno por canal (mmap anonimo, ver ring.h: el de ganchos no ocupa memoria real hasta que el hilo
 // emite un gancho). Una trama mas grande que su ring no cabe y se descarta (contada).
 constexpr size_t kRingBytes = 128 * 1024;
 constexpr size_t kHookRingBytes = 256 * 1024;
@@ -68,6 +68,30 @@ bool emit(const uint8_t* frame, size_t n, Channel ch = Channel::Trace) noexcept;
 // Cuenta un evento perdido fuera de los rings (p. ej. cache de metodos saturada); viaja en DROPPED.
 void countDropped(Channel ch = Channel::Trace) noexcept;
 
+// Motivo de un descarte fuera de los rings. Solo diagnostico: DROPPED lleva el total por canal; el desglose lo resume el
+// hilo emisor en el log (emitterSetTick), nunca un callback.
+enum class DropWhy : uint8_t {
+  Other = 0,
+  Busy,          // callback reentrante (tBusy) o hilo terminando
+  HotCap,        // tope por segundo de un gancho caliente (log, sql, prefs.get)
+  ExcCap,        // tope por segundo de eventos de excepcion
+  Ambiguous,     // entrada en un frame ambiguo (location 0 cabeza de un bucle)
+  Evicted,       // pila de estados del hilo llena (kMaxSaved): se desaloja la mas vieja
+  NoDepth,       // GetFrameCount fallo: la entrada no se apila
+  NoFrame,       // PushLocalFrame fallo
+  CppException,  // excepcion C++ en un callback
+  CacheFull,     // cache de metodos de la traza saturada
+  NoRing,        // sin ring (malloc fallido) o hilo ya sin ring
+  Count
+};
+void countDropped(Channel ch, DropWhy why) noexcept;
+uint64_t droppedFor(DropWhy why) noexcept;
+const char* dropWhyName(DropWhy why) noexcept;
+// Descartes por ring lleno de un canal (suma de todos los rings).
+uint64_t ringFullDropped(Channel ch) noexcept;
+// Funcion que el hilo emisor llama al final de cada vuelta (logs de diagnostico fuera de los callbacks). nullptr = nada.
+void emitterSetTick(void (*fn)()) noexcept;
+
 // Cota del registro de HOOK_DEF (suma de los largos de las tramas registradas).
 constexpr size_t kHookDefRegistryBytes = 1u << 20;
 
@@ -101,6 +125,33 @@ void touchThreadRing() noexcept;
 // Lugar libre en el ring de ganchos de este hilo (kHookRingBytes si aun no tiene ring; 0 si el hilo esta terminando).
 // Solo crece hasta el proximo emit de este hilo: un productor puede ajustar su trama antes de empujarla.
 size_t hookRingFree() noexcept;
+
+// --- Tramas de ganchos grandes fuera del ring ---
+// Una trama de ganchos de kIndirectMin bytes o mas, o una que no cabe en el lugar libre del ring de su hilo, no se copia
+// al ring: va a un bufer propio (malloc) y el ring lleva solo un marcador (u32 largo | kMsgIndirect | u64 puntero | u32 n)
+// en su lugar, asi el orden del hilo se conserva. El emisor reemplaza el marcador por la trama al drenar
+// (expandIndirect). Asi un evento (p. ej. el write de 1 MiB recortado a 64 KiB, o una rafaga de tls.read con el emisor
+// atrasado) no depende de que el emisor haya vaciado el ring de su hilo: solo del presupuesto global de bytes fuera del
+// ring (kIndirectBudget). Sin presupuesto o sin memoria, la trama va al ring como siempre (y si no cabe, se cuenta).
+constexpr uint8_t kMsgIndirect = 0xFE;  // interno: nunca sale del proceso
+constexpr size_t kIndirectMin = 16 * 1024;
+constexpr size_t kIndirectBudget = 8u << 20;
+constexpr size_t kIndirectMarkerBytes = 4 + 1 + 8 + 4;
+// Lugar para la proxima trama de ganchos de este hilo: el mayor entre el libre del ring y el presupuesto fuera del ring
+// que queda (si en el ring cabe el marcador).
+size_t hookRoom() noexcept;
+// Bytes fuera del ring pendientes de drenar (diagnostico y tests); tramas que fueron fuera del ring y, de esas, las que
+// en ese momento no cabian en el ring de su hilo (sin esto se habrian recortado o descartado).
+size_t indirectBytes() noexcept;
+uint64_t indirectFrames() noexcept;
+uint64_t indirectRescued() noexcept;
+// Copia las tramas de src al final de out reemplazando cada marcador por su trama (y libera el bufer). Reserva antes de
+// tocar nada: si la reserva lanza, src queda intacto (el llamador libera con freeIndirect).
+void expandIndirect(const std::vector<uint8_t>& src, std::vector<uint8_t>& out);
+// Libera los buferes de los marcadores de src (camino de error) y los cuenta como descartes del canal de ganchos.
+void freeIndirect(const std::vector<uint8_t>& src, DropCounts& lost) noexcept;
+// Solo tests: el marcador de una trama (aloca su copia y descuenta presupuesto como emit). false sin presupuesto/memoria.
+bool makeIndirect(const uint8_t* frame, size_t n, std::vector<uint8_t>& marker) noexcept;
 // Diagnostico de descartes: tiempo desde la ultima vuelta del emisor y bytes pendientes de enviar al cliente.
 uint64_t emitterLagNs() noexcept;
 size_t emitterPendBytes() noexcept;

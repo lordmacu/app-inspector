@@ -167,13 +167,15 @@ object InspectorCtl {
         // --bytes: salida con buffer (las lineas de red son largas; un flush por linea frena al cliente y al agente).
         val ps = if (bytes) java.io.PrintStream(java.io.BufferedOutputStream(java.io.FileOutputStream(java.io.FileDescriptor.out), 1 shl 20), false)
         else System.out
+        // flush en todas las salidas (tambien una excepcion inesperada): con --bytes la salida va con buffer.
         try {
             runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, { ps.println(it) }, trace, pretty, bytes)
-            ps.flush()
         } catch (e: DumpException) {
             ps.flush()
             System.err.println(e.message)
             exitProcess(1)
+        } finally {
+            ps.flush()
         }
     }
 }

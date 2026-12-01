@@ -390,3 +390,32 @@ TEST_CASE("ConnSeenSet: el primer disparo por objId es nuevo; se vacia al llenar
   CHECK(s.size() == 0);
   CHECK(s.insert(0x1234));
 }
+
+TEST_CASE("ganchos de prueba: solo en la fixture; la tabla los marca con la categoria de prueba") {
+  CHECK(insp::testHooksFor("com.lordmacu.fixture"));
+  CHECK_FALSE(insp::testHooksFor("com.arkiv.player.light"));
+  CHECK_FALSE(insp::testHooksFor("com.lordmacu.fixture:remote"));
+  CHECK_FALSE(insp::testHooksFor(""));
+  size_t n = 0;
+  const insp::HookSpec* t = insp::hookTable(&n);
+  bool bais = false;
+  for (size_t i = 0; i < n; i++)
+    if (t[i].cls && std::strcmp(t[i].cls, "java/io/ByteArrayInputStream") == 0) {
+      bais = true;
+      CHECK(std::strcmp(t[i].category, insp::kTestCategory) == 0);  // nunca armado en apps reales
+    }
+  CHECK(bais);
+}
+
+TEST_CASE("toda clase de la tabla es del boot classpath o de una lista explicita de clases de app (nada pendiente para siempre)") {
+  size_t n = 0;
+  const insp::HookSpec* t = insp::hookTable(&n);
+  for (size_t i = 0; i < n; i++) {
+    if (t[i].flags & insp::kHookVirtual) continue;
+    bool app = false;
+    for (const char* p : insp::kAppClassPrefixes) app = app || std::strncmp(t[i].cls, p, std::strlen(p)) == 0;
+    INFO(t[i].cls);
+    CHECK((insp::isBootClass(t[i].cls) || app));
+    CHECK_FALSE((insp::isBootClass(t[i].cls) && app));
+  }
+}
