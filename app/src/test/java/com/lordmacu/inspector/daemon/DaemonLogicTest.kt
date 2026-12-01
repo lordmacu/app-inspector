@@ -224,4 +224,9 @@ class DaemonLogicTest {
         assertEquals("keep", target.readText())
         assertEquals("new", link.readText())
     }
+
+    @Test fun limitsDependOnAgentVersion() {
+        assertEquals(4 + 1 + 8, InspectorCtl.limitsFor(2, 256).size)
+        assertEquals(4 + 1 + 4, InspectorCtl.limitsFor(1, 256).size)
+    }
 }

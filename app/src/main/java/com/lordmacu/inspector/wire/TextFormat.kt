@@ -12,6 +12,24 @@ object TextFormat {
         else -> null
     }
 
+    /**
+     * Línea de un gancho: `[net] tls.read #77 bytes[5] 68656c6c6f`; `[prefs] put clave=valor` (categoría prefs con
+     * clave y valor). `#obj` solo si el gancho trae identidad de objeto.
+     */
+    fun hookLine(h: Hook, defs: Map<Int, HookDef>): String {
+        val d = defs[h.hookId]
+        val sb = StringBuilder("[").append(d?.category ?: "?").append("] ").append(d?.name ?: ("hook#" + h.hookId))
+        if (h.objId != 0L) sb.append(" #").append(h.objId)
+        if (d?.category == "prefs" && h.values.size == 2) {
+            sb.append(' ').append(plain(h.values[0])).append('=').append(plain(h.values[1]))
+        } else {
+            h.values.forEach { sb.append(' ').append(value(it)) }
+        }
+        return sb.toString()
+    }
+
+    private fun plain(v: WireValue) = if (v is WireValue.Str) v.text + if (v.truncated) "…" else "" else value(v)
+
     fun value(v: WireValue): String = when (v) {
         WireValue.Void -> ""
         WireValue.Null -> "null"

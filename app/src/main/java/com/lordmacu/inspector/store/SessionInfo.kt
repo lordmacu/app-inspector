@@ -9,4 +9,5 @@ data class SessionInfo(
     val endedAt: Long?,
     val eventCount: Long,
     val dropped: Long,
+    val hookCount: Long = 0,
 )

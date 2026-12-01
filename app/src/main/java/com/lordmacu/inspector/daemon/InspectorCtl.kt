@@ -21,6 +21,10 @@ object InspectorCtl {
         }
     }
 
+    /** CMD_LIMITS según la versión del agente: v2 lleva también `maxBytes`, v1 solo el tope de cadenas. */
+    internal fun limitsFor(agentVersion: Int, maxStringBytes: Int): ByteArray =
+        if (agentVersion >= 2) Commands.limits(maxStringBytes, Commands.DEFAULT_MAX_BYTES) else Commands.limitsV1(maxStringBytes)
+
     private fun usage(): Nothing { System.err.println(USAGE); exitProcess(2) }
 
     private fun launch(args: Array<String>) {
@@ -57,16 +61,28 @@ object InspectorCtl {
         }
         val client = AgentClient(pid)
         client.connect()
+        // HELLO primero: CMD_LIMITS de 8 bytes tumbaría la conexión de un agente v1 (espera 4).
+        val msgs = client.messages().iterator()
+        val first = try { if (msgs.hasNext()) msgs.next() else null } catch (_: java.io.IOException) { null }
+        val agentVersion = (first as? AgentMessage.Hello)?.version ?: 1
         client.send(Commands.filters(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList()))
-        limits?.let { client.send(Commands.limits(it, Commands.DEFAULT_MAX_BYTES)) }
+        limits?.let { client.send(limitsFor(agentVersion, it)) }
         client.send(Commands.start())
         thread(isDaemon = true) { Thread.sleep(seconds * 1000); client.close() }
         val defs = HashMap<Long, AgentMessage.MethodDef>()
-        try {
-            for (m in client.messages()) {
-                if (m is AgentMessage.MethodDef) defs[m.key] = m
-                TextFormat.line(m, defs)?.let(::println)
+        val hookDefs = HashMap<Int, AgentMessage.HookDef>()
+        fun show(m: AgentMessage) {
+            when (m) {
+                is AgentMessage.MethodDef -> defs[m.key] = m
+                is AgentMessage.HookDef -> hookDefs[m.hookId] = m
+                else -> {}
             }
+            val line = if (m is AgentMessage.Hook) TextFormat.hookLine(m, hookDefs) else TextFormat.line(m, defs)
+            line?.let(::println)
+        }
+        try {
+            first?.let(::show)
+            for (m in msgs) show(m)
         } catch (_: java.io.IOException) { // cierre por tiempo agotado
         }
         client.close()

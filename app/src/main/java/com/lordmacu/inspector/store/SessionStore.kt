@@ -43,7 +43,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         db.execSQL(
             "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
                 "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
-                "event_count INTEGER NOT NULL DEFAULT 0)",
+                "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0)",
         )
         db.execSQL(
             "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
@@ -59,9 +59,27 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
         )
         db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+        createHookTables(db)
+    }
+
+    /** Tablas de ganchos (v3). `hooks.seq` es correlativo desde 1 por sesión, independiente del de `events`. */
+    private fun createHookTables(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE hook_defs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                "hook_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, hook_id))",
+        )
+        db.execSQL(
+            "CREATE TABLE hooks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                "ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, " +
+                "obj_id INTEGER NOT NULL, payload BLOB NOT NULL)",
+        )
+        db.execSQL("CREATE UNIQUE INDEX idx_hooks_session_seq ON hooks(session_id, seq)")
+        db.execSQL("CREATE INDEX idx_hooks_session_hook_seq ON hooks(session_id, hook_id, seq)")
     }
 
     /**
+     * v2 → v3: `sessions.hook_count` y las tablas `hook_defs`/`hooks`. Se migra paso a paso (1→2→3).
+     *
      * v1 → v2: `sessions.event_count` (la pantalla Apps ya no cuenta eventos con COUNT(*)) e índice
      * UNIQUE(session_id, seq). seq es correlativo desde 1 por sesión, así que MAX(seq) es la cuenta.
      */
@@ -75,6 +93,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             db.execSQL(
                 "UPDATE sessions SET event_count=(SELECT COALESCE(MAX(seq),0) FROM events e WHERE e.session_id=sessions.id)",
             )
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN hook_count INTEGER NOT NULL DEFAULT 0")
+            createHookTables(db)
         }
     }
 
@@ -96,13 +118,29 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             val first = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
                 .use { it.moveToFirst(); it.getLong(0) }
             var seq = first
+            val firstHook = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM hooks WHERE session_id=?", arrayOf("$sessionId"))
+                .use { it.moveToFirst(); it.getLong(0) }
+            var hseq = firstHook
             val ev = db.compileStatement(
                 "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(?,?,?,?,?,?,?,?,?)",
             )
             val me = db.compileStatement("INSERT OR REPLACE INTO methods(session_id,key,class_sig,name,sig) VALUES(?,?,?,?,?)")
             val th = db.compileStatement("INSERT OR REPLACE INTO threads(session_id,tid,name) VALUES(?,?,?)")
+            val hd = db.compileStatement("INSERT OR REPLACE INTO hook_defs(session_id,hook_id,category,name) VALUES(?,?,?,?)")
+            val hk = db.compileStatement(
+                "INSERT INTO hooks(session_id,seq,ts,tid,hook_id,phase,obj_id,payload) VALUES(?,?,?,?,?,?,?,?)",
+            )
             try {
                 for (m in batch) when (m) {
+                    is AgentMessage.HookDef -> hd.run {
+                        clearBindings(); bindLong(1, sessionId); bindLong(2, m.hookId.toLong()); bindString(3, m.category)
+                        bindString(4, m.name); executeInsert()
+                    }
+                    is AgentMessage.Hook -> hk.run {
+                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++hseq); bindLong(3, m.ts); bindLong(4, m.tid.toLong())
+                        bindLong(5, m.hookId.toLong()); bindLong(6, m.phase.toLong()); bindLong(7, m.objId)
+                        bindBlob(8, ValueCodec.encodeList(m.values)); executeInsert()
+                    }
                     is AgentMessage.MethodDef -> me.run {
                         clearBindings(); bindLong(1, sessionId); bindLong(2, m.key); bindString(3, m.classSig)
                         bindString(4, m.name); bindString(5, m.sig); executeInsert()
@@ -124,11 +162,16 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     else -> {}
                 }
             } finally {
-                ev.close(); me.close(); th.close()
+                ev.close(); me.close(); th.close(); hd.close(); hk.close()
             }
             if (seq != first) {
                 db.compileStatement("UPDATE sessions SET event_count=? WHERE id=?").use {
                     it.bindLong(1, seq); it.bindLong(2, sessionId); it.executeUpdateDelete()
+                }
+            }
+            if (hseq != firstHook) {
+                db.compileStatement("UPDATE sessions SET hook_count=? WHERE id=?").use {
+                    it.bindLong(1, hseq); it.bindLong(2, sessionId); it.executeUpdateDelete()
                 }
             }
             db.setTransactionSuccessful()
@@ -140,8 +183,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     fun closeSession(sessionId: Long, endedAt: Long, dropped: Long) {
         writableDatabase.execSQL(
             "UPDATE sessions SET ended_at=?, dropped=?, " +
-                "event_count=(SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?) WHERE id=?",
-            arrayOf<Any>(endedAt, dropped, sessionId, sessionId),
+                "event_count=(SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?), " +
+                "hook_count=(SELECT COALESCE(MAX(seq),0) FROM hooks WHERE session_id=?) WHERE id=?",
+            arrayOf<Any>(endedAt, dropped, sessionId, sessionId, sessionId),
         )
     }
 
@@ -156,16 +200,16 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             .filter { it !in alive }
         for (id in ids) {
             db.execSQL(
-                "UPDATE sessions SET ended_at=?, event_count=(SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?) " +
-                    "WHERE id=? AND ended_at IS NULL",
-                arrayOf<Any>(endedAt, id, id),
+                "UPDATE sessions SET ended_at=?, event_count=(SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?), " +
+                    "hook_count=(SELECT COALESCE(MAX(seq),0) FROM hooks WHERE session_id=?) WHERE id=? AND ended_at IS NULL",
+                arrayOf<Any>(endedAt, id, id, id),
             )
         }
         return ids.size
     }
 
     fun sessions(): List<SessionInfo> = readableDatabase.rawQuery(
-        "SELECT s.id, s.name, s.version_name, s.pid, s.started_at, s.ended_at, s.dropped, s.event_count " +
+        "SELECT s.id, s.name, s.version_name, s.pid, s.started_at, s.ended_at, s.dropped, s.event_count, s.hook_count " +
             "FROM sessions s ORDER BY s.started_at DESC, s.id DESC",
         null,
     ).use { c ->
@@ -173,7 +217,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             while (c.moveToNext()) add(
                 SessionInfo(
                     c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getLong(4),
-                    if (c.isNull(5)) null else c.getLong(5), c.getLong(7), c.getLong(6),
+                    if (c.isNull(5)) null else c.getLong(5), c.getLong(7), c.getLong(6), c.getLong(8),
                 ),
             )
         }
@@ -193,6 +237,38 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     else -> null  // tipo de evento de una versión futura: se salta
                 }
                 if (msg != null) add(EventRow(c.getLong(0), msg))
+            }
+        }
+    }
+
+    fun hookDefs(sessionId: Long): Map<Int, AgentMessage.HookDef> = readableDatabase.rawQuery(
+        "SELECT hook_id, category, name FROM hook_defs WHERE session_id=?", arrayOf("$sessionId"),
+    ).use { c ->
+        buildMap { while (c.moveToNext()) put(c.getInt(0), AgentMessage.HookDef(c.getInt(0), c.getString(1), c.getString(2))) }
+    }
+
+    /** Ganchos con `seq > afterSeq` en orden; [category] filtra por la categoría de su `HOOK_DEF` (null = todos). */
+    fun hooks(sessionId: Long, afterSeq: Long, limit: Int, category: String? = null): List<HookRow> {
+        val sql = "SELECT h.seq, h.ts, h.tid, h.hook_id, h.phase, h.obj_id, h.payload FROM hooks h " +
+            (if (category != null) "JOIN hook_defs d ON d.session_id=h.session_id AND d.hook_id=h.hook_id AND d.category=? " else "") +
+            "WHERE h.session_id=? AND h.seq>? ORDER BY h.seq LIMIT ?"
+        val args = buildList {
+            if (category != null) add(category)
+            add("$sessionId"); add("$afterSeq"); add("$limit")
+        }.toTypedArray()
+        return readableDatabase.rawQuery(sql, args).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        HookRow(
+                            c.getLong(0),
+                            AgentMessage.Hook(
+                                c.getLong(1), c.getInt(2), c.getInt(3), c.getInt(4), c.getLong(5),
+                                ValueCodec.decodeList(c.getBlob(6)),
+                            ),
+                        ),
+                    )
+                }
             }
         }
     }
@@ -217,6 +293,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     fun delete(sessionId: Long) {
         val db = writableDatabase
         while (db.delete(
+                "hooks", "rowid IN (SELECT rowid FROM hooks WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
+            ) > 0
+        ) Unit
+        while (db.delete(
                 "events", "rowid IN (SELECT rowid FROM events WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
             ) > 0
         ) Unit
@@ -224,7 +304,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     companion object {
-        const val SCHEMA_VERSION = 2
+        const val SCHEMA_VERSION = 3
         const val KIND_ENTER = 0
         const val KIND_EXIT = 1
         const val DELETE_BATCH = 50_000

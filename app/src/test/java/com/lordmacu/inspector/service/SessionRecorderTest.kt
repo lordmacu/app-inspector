@@ -152,4 +152,26 @@ class SessionRecorderTest {
         assertEquals(60, a.events(a.sessions().single().id, 0, 1000).size)
         assertEquals(20, b.events(b.sessions().single().id, 0, 1000).size)
     }
+
+    @Test fun recordsHooksAndKeepsBatchesUnderBudget() = runBlocking {
+        val sizes = ArrayList<Long>()
+        val counting = object : SessionStore(ctx, "com.hooks") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                sizes += batch.sumOf { com.lordmacu.inspector.wire.MessageSize.of(it) }
+                super.appendBatch(sessionId, batch)
+            }
+        }
+        val big = WireValue.Bytes(ByteArray(64 * 1024), true, 1 shl 20)
+        val msgs = listOf<AgentMessage>(AgentMessage.HookDef(1, "net", "tls.read")) +
+            List(200) { AgentMessage.Hook(it.toLong(), 1, 1, 1, 5, listOf(big)) }
+        val r = SessionRecorder({ counting }) { System.currentTimeMillis() }
+        r.record("com.hooks", "1.0", 5, flow { msgs.forEach { emit(it) } }) {}
+        val s = counting.sessions().single()
+        assertEquals(200L, s.hookCount)
+        assertEquals(0L, s.eventCount)
+        assertEquals(200, counting.hooks(s.id, 0, 1000, "net").size)
+        assertEquals(1, counting.hookDefs(s.id).size)
+        assertTrue(sizes.size > 1)
+        assertTrue(sizes.all { it <= (4L shl 20) + 128 * 1024 })
+    }
 }

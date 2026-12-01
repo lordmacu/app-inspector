@@ -27,6 +27,9 @@ object Commands {
     fun limits(maxStringBytes: Int, maxBytes: Int) =
         frame(0x84, le(8) { putInt(maxStringBytes); putInt(maxBytes) })
 
+    /** CMD_LIMITS de la fase 1 (agente con HELLO.version 1): solo `u32 maxStringBytes`. */
+    fun limitsV1(maxStringBytes: Int) = frame(0x84, le(4) { putInt(maxStringBytes) })
+
     private fun le(n: Int, f: ByteBuffer.() -> Unit) =
         ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN).also(f).array()
 
