@@ -223,7 +223,9 @@ internal class NetState(
  */
 internal class NetFeed(
     private val src: HookSource, private val sessionId: Long, private val state: NetState = NetState(),
+    clock: () -> Long = System::currentTimeMillis,
 ) {
+    private val throttle = DefsThrottle(clock)
     private var lastSeq = 0L
     private var defs: Map<Int, AgentMessage.HookDef> = emptyMap()
     val entries = MutableStateFlow<List<NetEntry>>(emptyList())
@@ -254,13 +256,13 @@ internal class NetFeed(
     }
 
     suspend fun pollOnce() {
-        if (defs.isEmpty() || pending.size > 0) defs = src.defs(sessionId)
+        if (defs.isEmpty() || (pending.size > 0 && throttle.due())) defs = src.defs(sessionId)
         pending.release(defs).takeIf { it.isNotEmpty() }?.let { if (state.ingest(it, defs)) entries.value = state.entries }
         while (true) {
             val fetch = defs.values.filter { it.category == HookToNetChunk.CATEGORY }.map { it.hookId }.toSet()
             val page = src.scan(sessionId, lastSeq, NET_PAGE, fetch, defs.keys)
             if (page.scanned == 0) return
-            if (page.rows.any { it.hook.hookId !in defs }) defs = src.defs(sessionId)
+            if (page.rows.any { it.hook.hookId !in defs } && throttle.due()) defs = src.defs(sessionId)
             // Una fila cuya definición aún no llegó se retiene (acotada) y se reintenta tras el próximo refresco.
             val (known, unknown) = page.rows.partition { it.hook.hookId in defs }
             pending.hold(unknown)

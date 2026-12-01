@@ -104,3 +104,15 @@ internal class PendingRows(private val cap: Int = 1000) {
         return out
     }
 }
+
+/** Limita el refresco de definiciones a una vez por [intervalMs] (filas cuyo HookDef quizá nunca llegue). */
+internal class DefsThrottle(private val clock: () -> Long = System::currentTimeMillis, private val intervalMs: Long = 2000) {
+    private var last = Long.MIN_VALUE / 2
+
+    fun due(): Boolean {
+        val now = clock()
+        if (now - last < intervalMs) return false
+        last = now
+        return true
+    }
+}

@@ -11,6 +11,7 @@ import com.lordmacu.inspector.store.HookRow
 import com.lordmacu.inspector.wire.AgentMessage.Hook
 import com.lordmacu.inspector.wire.AgentMessage.HookDef
 import com.lordmacu.inspector.wire.WireValue
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -235,7 +236,8 @@ class NetFeedTest {
         var examined = 0
         var tails = 0
         var threadCalls = 0
-        override fun defs(sessionId: Long) = defsMap
+        var defsCalls = 0
+        override fun defs(sessionId: Long): Map<Int, HookDef> { defsCalls++; return defsMap }
         override fun threads(sessionId: Long): Map<Int, String> { threadCalls++; return mapOf(1 to "main") }
         override fun scan(sessionId: Long, afterSeq: Long, limit: Int, fetch: Set<Int>, known: Set<Int>): ScanPage {
             afterSeqs += afterSeq
@@ -311,7 +313,7 @@ class NetFeedTest {
     @Test fun `fila con definicion desconocida se retiene y se reintenta`() = runBlocking {
         val src = FakeSource(emptyMap())
         src.rows += httpRows(1, 1, "/a")
-        val feed = NetFeed(src, 1)
+        val feed = NetFeed(src, 1, clock = ticking())
         feed.pollOnce()
         assertTrue(feed.entries.value.isEmpty())
         src.defsMap = defs
@@ -322,7 +324,7 @@ class NetFeedTest {
 
     @Test fun `eventos retienen filas sin definicion y las muestran despues`() = runBlocking {
         val src = FakeSource(mapOf(11 to defs[11]!!))
-        val feed = EventsFeed(src, 1)
+        val feed = EventsFeed(src, 1, clock = ticking())
         feed.pollOnce()                                   // carga inicial (vacia)
         src.rows += HookRow(1, hook(5, 0, 0, WireValue.Str("hola", false)))
         feed.pollOnce()                                   // el HookDef 5 aun no existe
@@ -330,6 +332,53 @@ class NetFeedTest {
         src.defsMap = defs
         feed.pollOnce()
         assertEquals(listOf(1L), feed.rows.value.map { it.seq })
+        Unit
+    }
+
+    private fun ticking(): () -> Long { var t = 0L; return { t += 5000; t } }
+
+    @Test fun `el refresco de definiciones con filas retenidas se limita a una vez cada 2 s`() = runBlocking {
+        var now = 0L
+        val src = FakeSource(mapOf(11 to defs[11]!!))
+        val feed = EventsFeed(src, 1, clock = { now })
+        feed.pollOnce()                                   // carga inicial (vacia)
+        src.rows += HookRow(1, hook(5, 0, 0, WireValue.Str("x", false)))
+        feed.pollOnce()                                   // fila sin definicion: se retiene
+        val first = src.defsCalls
+        repeat(5) { feed.pollOnce() }
+        assertEquals(first, src.defsCalls)       // dentro de la ventana de 2 s no se vuelve a consultar
+        now += 2500
+        feed.pollOnce()
+        assertEquals(first + 1, src.defsCalls)
+        Unit
+    }
+
+    @Test fun `sin duplicados entre la cola recargada y las filas retenidas`() = runBlocking {
+        val noDef = HookRow(2, hook(5, 0, 0, WireValue.Str("dup", false)))
+        val src = FakeSource(mapOf(11 to defs[11]!!))
+        src.rows += HookRow(1, hook(11, 0, 0, WireValue.Str("a", false)))
+        val feed = EventsFeed(src, 1, clock = ticking())
+        feed.pollOnce()
+        src.rows += noDef
+        feed.pollOnce()                                    // seq 2 retenido: su def (log) aun no existe
+        src.defsMap = defs
+        feed.category.value = "log"; feed.category.value = null   // fuerza recarga de cola que ya incluye seq 2
+        feed.pollOnce()
+        assertEquals(1, feed.rows.value.count { it.seq == 2L })
+        Unit
+    }
+
+    @Test fun `con la sesion terminada cambiar de categoria recarga la cola`() = runBlocking {
+        val src = FakeSource(defs)
+        src.rows += HookRow(1, hook(5, 0, 0, WireValue.Str("log1", false)))
+        src.rows += HookRow(2, hook(11, 0, 0, WireValue.Str("boom", false)))
+        val feed = EventsFeed(src, 1)
+        val job = kotlinx.coroutines.GlobalScope.launch { feed.run(finished = { true }, pollMs = { 1 }, endedMs = 5) }
+        kotlinx.coroutines.withTimeout(5000) { while (feed.rows.value.size != 2) kotlinx.coroutines.delay(5) }
+        feed.category.value = "exception"
+        kotlinx.coroutines.withTimeout(5000) { while (feed.rows.value.size != 1) kotlinx.coroutines.delay(5) }
+        assertEquals(listOf(2L), feed.rows.value.map { it.seq })
+        job.cancel()
         Unit
     }
 
@@ -347,9 +396,6 @@ class NetFeedTest {
         val net = NetFeed(src, 1)
         net.run(finished = { true }, pollMs = { 1 })
         assertEquals(1, net.entries.value.size)
-        val ev = EventsFeed(src, 1)
-        ev.run(finished = { true }, pollMs = { 1 })
-        assertTrue(ev.defs.value.isNotEmpty())
         Unit
     }
 

@@ -16,6 +16,7 @@ import kotlinx.coroutines.yield
 internal const val EV_WINDOW = 500
 private const val EV_PAGE = 100
 private const val EV_POLL_MS = 300L
+private const val EV_ENDED_POLL_MS = 1000L
 
 /** Une filas nuevas a la ventana de eventos (tope [window]); excluye la categoría de red. */
 internal const val EV_MAX_BYTES = 16L * 1024 * 1024
@@ -72,7 +73,10 @@ internal fun categoryLabel(cat: String): String = when (cat) {
  * [EV_WINDOW] filas por `seq DESC` y luego sigue hacia delante; el cursor avanza hasta la última fila examinada.
  * Cambiar de categoría (o reanudar el seguimiento) recarga solo la cola.
  */
-internal class EventsFeed(private val src: HookSource, private val sessionId: Long) {
+internal class EventsFeed(
+    private val src: HookSource, private val sessionId: Long, clock: () -> Long = System::currentTimeMillis,
+) {
+    private val throttle = DefsThrottle(clock)
     private var lastSeq = 0L
     private var loadedCategory: String? = "\u0000"   // centinela: fuerza la primera carga
     private var wasFollowing = true
@@ -86,8 +90,13 @@ internal class EventsFeed(private val src: HookSource, private val sessionId: Lo
 
     private val pending = PendingRows()
 
-    /** Como NetFeed.run: se detiene (tras un último sondeo) cuando [finished]; 1 s con el panel oculto. */
-    suspend fun run(finished: () -> Boolean = { false }, pollMs: () -> Long = { EV_POLL_MS }) = withContext(Dispatchers.IO) {
+    /**
+     * Sondea mientras viva. Con la sesión terminada ([finished]) no se detiene: sigue cada [endedMs] (barato: no hay
+     * filas nuevas) para que cambiar de categoría o reanudar "Seguir" recargue la cola desde la base.
+     */
+    suspend fun run(
+        finished: () -> Boolean = { false }, pollMs: () -> Long = { EV_POLL_MS }, endedMs: Long = EV_ENDED_POLL_MS,
+    ) = withContext(Dispatchers.IO) {
         while (isActive) {
             val last = finished()
             try {
@@ -97,8 +106,7 @@ internal class EventsFeed(private val src: HookSource, private val sessionId: Lo
             } catch (e: Exception) {
                 Log.w("Inspector", "eventos: lectura de ganchos", e)
             }
-            if (last) break
-            delay(pollMs())
+            delay(if (last) endedMs else pollMs())
         }
     }
 
@@ -117,7 +125,7 @@ internal class EventsFeed(private val src: HookSource, private val sessionId: Lo
         }
         wasFollowing = fol
         if (!fol) return
-        if (pending.size > 0) {
+        if (pending.size > 0 && throttle.due()) {
             defs.value = src.defs(sessionId)
             take(pending.release(defs.value), cat)
         }
@@ -125,7 +133,7 @@ internal class EventsFeed(private val src: HookSource, private val sessionId: Lo
             val fetch = fetchIds(cat)
             val page = src.scan(sessionId, lastSeq, EV_PAGE, fetch, defs.value.keys)
             if (page.scanned == 0) return
-            if (page.rows.any { it.hook.hookId !in defs.value }) defs.value = src.defs(sessionId)
+            if (page.rows.any { it.hook.hookId !in defs.value } && throttle.due()) defs.value = src.defs(sessionId)
             val d = defs.value
             // Definición aún desconocida: se retiene (acotada) y se reintenta tras el próximo refresco.
             pending.hold(page.rows.filter { it.hook.hookId !in d })
@@ -138,7 +146,9 @@ internal class EventsFeed(private val src: HookSource, private val sessionId: Lo
 
     private fun take(candidates: List<HookRow>, cat: String?) {
         val d = defs.value
-        val mine = candidates.filter { r -> d[r.hook.hookId]?.let { wanted(it, cat) } == true }
+        // Sin duplicados: la cola recargada puede incluir filas que luego salen de PendingRows.
+        val have = rows.value.mapTo(HashSet()) { it.seq }
+        val mine = candidates.filter { r -> r.seq !in have && d[r.hook.hookId]?.let { wanted(it, cat) } == true }
         if (mine.isEmpty()) return
         refreshThreads(mine)
         rows.value = mergeEventWindow(rows.value, mine, d)

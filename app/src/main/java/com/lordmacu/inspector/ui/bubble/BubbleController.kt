@@ -76,7 +76,7 @@ class BubbleController(private val context: Context) {
 
     private var bubble: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
-    private var panel: View? = null
+    @Volatile private var panel: View? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var savedX: Int? = null
     private var savedY: Int? = null
