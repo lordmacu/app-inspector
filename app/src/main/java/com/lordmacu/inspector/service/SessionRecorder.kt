@@ -113,6 +113,7 @@ class SessionRecorder(
                             is AgentMessage.Reply -> { release(u); runCatching { onControl(m) } }
                             is AgentMessage.Dropped -> { release(u); dropped = m.total; hookDropped = m.hooks; publish() }
                             is AgentMessage.Unknown -> { release(u); unknown++ }  // mensaje de un agente más nuevo
+                            is AgentMessage.Reply -> release(u)  // respuesta a un comando: no se graba (la atiende quien la pidió)
                             else -> {
                                 if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++ else if (m is AgentMessage.Hook) hooks++
                                 buf.add(m)
