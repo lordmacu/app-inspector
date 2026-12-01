@@ -97,10 +97,12 @@ class ScreenTrackerTest {
         assertEquals(1L, t.current().single().objId)  // conserva el id de destino
     }
 
-    @Test fun duplicatePushIsIgnored() {
+    @Test fun sameDestinationPushedTwiceKeepsDetalleAfterPop() {
         ev("activity.resume", obj("a/A", 1))
-        ev("nav.push", WireValue.Str("inicio", false), WireValue.IntV(1))
-        assertTrue(ev("nav.push", WireValue.Str("inicio", false), WireValue.IntV(1)).isEmpty())
+        ev("nav.push", WireValue.Str("detalle/{id}", false), WireValue.IntV(2))
+        ev("nav.push", WireValue.Str("detalle/{id}", false), WireValue.IntV(2))
+        ev("nav.pop", WireValue.Str("detalle/{id}", false), WireValue.IntV(2))
+        assertEquals(listOf("detalle/{id}"), names())
     }
 
     @Test fun destroyClosesLeakedDialogOfAlreadyPausedActivity() {

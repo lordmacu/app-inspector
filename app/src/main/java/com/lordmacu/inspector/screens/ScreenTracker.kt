@@ -96,12 +96,10 @@ class ScreenTracker(startId: Long = 1) {
             "nav.push" -> {
                 val act = currentActivity(); val dest = destination(v)
                 val stack = navStacks.getOrPut(act?.objId ?: 0) { ArrayList() }
-                // NavigatorState encadenados pueden anunciar dos veces el mismo destino: se ignora la repetición.
-                if (stack.lastOrNull() != dest) {
-                    open.values.lastOrNull { it.kind == ScreenKind.NAV && it.parentId == act?.id }?.let { close(it) }
-                    stack += dest
-                    open(ScreenKind.NAV, dest.first, dest.second, act?.id)
-                }
+                // verificar en el e2e de la Task 9 si NavigatorState encadena push (doble anuncio); sin deduplicar: detalle/{id} repetido es legítimo.
+                open.values.lastOrNull { it.kind == ScreenKind.NAV && it.parentId == act?.id }?.let { close(it) }
+                stack += dest
+                open(ScreenKind.NAV, dest.first, dest.second, act?.id)
             }
             "nav.pop" -> {
                 val act = currentActivity(); val dest = destination(v)
