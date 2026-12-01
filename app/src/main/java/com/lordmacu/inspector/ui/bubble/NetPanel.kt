@@ -2,6 +2,7 @@ package com.lordmacu.inspector.ui.bubble
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -10,59 +11,83 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Pestaña Red: lista de ítems decodificados y, al tocar, su detalle. */
+/** Pestaña Red: lista de ítems decodificados y, al tocar, su detalle. El feed vive en el BubbleController. */
 @Composable
-fun NetPanel(ctrl: BubbleController, pkg: String, sessionId: Long) {
-    val store = remember(pkg) { ctrl.storeFor(pkg) }
-    val feed = remember(store, sessionId) { NetFeed(store, sessionId) }
-    LaunchedEffect(feed) { feed.run() }
+internal fun NetPanel(feed: NetFeed) {
     val entries by feed.entries.collectAsState()
-    var detail by remember(feed) { mutableStateOf<NetEntry?>(null) }
+    val follow by feed.follow.collectAsState()
+    val showEnc by feed.showEncrypted.collectAsState()
+    val detail by feed.detail.collectAsState()
     val listState = rememberLazyListState()
-    var follow by remember(feed) { mutableStateOf(true) }
 
-    LaunchedEffect(entries.size, entries.lastOrNull()?.id, follow, detail) {
-        if (detail == null && follow && entries.isNotEmpty()) listState.scrollToItem(entries.lastIndex)
+    // Mantiene el detalle abierto al día (p. ej. más mensajes WebSocket) sin recomponerlo si no cambió.
+    LaunchedEffect(entries) {
+        val d = feed.detail.value ?: return@LaunchedEffect
+        entries.firstOrNull { it.id == d.id }?.let { if (it !== d) feed.detail.value = it }
+    }
+    val shown = remember(entries, showEnc) { if (showEnc) entries else entries.filter { !it.encrypted } }
+    val hidden = remember(entries) { entries.count { it.encrypted } }
+    LaunchedEffect(shown.size, shown.lastOrNull()?.id, follow, detail == null) {
+        if (detail == null && follow && shown.isNotEmpty()) listState.scrollToItem(shown.lastIndex)
+    }
+    val stopFollow = remember(feed) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) feed.follow.value = false
+                return Offset.Zero
+            }
+        }
     }
 
     val d = detail
     if (d != null) {
-        NetDetail(d, feed.wsMessages(d.item.connId), onBack = { detail = null })
+        NetDetail(d, onBack = { feed.detail.value = null })
         return
     }
     Column(Modifier.fillMaxSize()) {
-        if (entries.isEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!follow) TextButton(onClick = { feed.follow.value = true }) { Text("Seguir") }
+            if (hidden > 0 || showEnc) {
+                TextButton(onClick = { feed.showEncrypted.value = !showEnc }) {
+                    Text(if (showEnc) "Ocultar tráfico cifrado" else "Mostrar tráfico cifrado ($hidden)", fontSize = 12.sp)
+                }
+            }
+        }
+        if (shown.isEmpty()) {
             Text("Sin tráfico de red todavía.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))
         }
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
-            items(entries, key = { it.id }) { e ->
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().nestedScroll(stopFollow)) {
+            items(shown, key = { it.id }) { e ->
                 Text(
-                    NetFormat.netLine(e.item, e.tls, feed.isWs(e.item.connId)),
+                    NetFormat.entryLine(e),
                     fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.fillMaxWidth().clickable { follow = false; detail = e }.padding(vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { feed.detail.value = e }.padding(vertical = 2.dp),
                 )
             }
         }
         Text(
-            "mostrando ${entries.size}" + if (follow) " · siguiendo" else "",
-            fontSize = 11.sp, color = Color.Gray,
-            modifier = Modifier.padding(vertical = 2.dp).clickable { follow = true },
+            "mostrando ${shown.size}" + if (follow) " · siguiendo" else "",
+            fontSize = 11.sp, color = Color.Gray, modifier = Modifier.padding(vertical = 2.dp),
         )
     }
 }

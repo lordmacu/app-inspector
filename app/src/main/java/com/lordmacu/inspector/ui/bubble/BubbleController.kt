@@ -38,6 +38,7 @@ import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.cancel
@@ -102,6 +103,25 @@ class BubbleController(private val context: Context) {
     // ---- acciones usadas por el contenido Compose ----
 
     fun storeFor(pkg: String): SessionStore = SessionStores.get(context, pkg)
+
+    private class SessionFeeds(val sessionId: Long, val net: NetFeed, val events: EventsFeed, val jobs: List<Job>)
+
+    private val feeds = HashMap<String, SessionFeeds>()
+
+    /** Feeds de Red/Eventos de la sesión: viven con ella (sobreviven a cambios de pestaña y a cerrar el panel). */
+    private fun feedsFor(pkg: String, sessionId: Long): SessionFeeds {
+        feeds[pkg]?.let { if (it.sessionId == sessionId) return it else it.jobs.forEach { j -> j.cancel() } }
+        val src = StoreHookSource(storeFor(pkg))
+        val net = NetFeed(src, sessionId)
+        val events = EventsFeed(src, sessionId)
+        val f = SessionFeeds(sessionId, net, events, listOf(scope.launch { net.run() }, scope.launch { events.run() }))
+        feeds[pkg] = f
+        return f
+    }
+
+    internal fun netFeed(pkg: String, sessionId: Long): NetFeed = feedsFor(pkg, sessionId).net
+
+    internal fun eventsFeed(pkg: String, sessionId: Long): EventsFeed = feedsFor(pkg, sessionId).events
 
     fun versionOf(pkg: String): String =
         runCatching { context.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"

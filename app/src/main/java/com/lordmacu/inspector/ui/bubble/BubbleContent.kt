@@ -3,6 +3,8 @@ package com.lordmacu.inspector.ui.bubble
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,13 +117,14 @@ fun PanelContent(ctrl: BubbleController) {
                             )
                         }
                     }
-                    if (s?.state == SessionState.RECORDING) {
-                        TextButton(onClick = { tab = 0 }, enabled = tab != 0) { Text("Traza") }
-                        TextButton(onClick = { tab = 2 }, enabled = tab != 2) { Text("Red") }
-                        TextButton(onClick = { tab = 3 }, enabled = tab != 3) { Text("Eventos") }
-                        TextButton(onClick = { tab = 1 }, enabled = tab != 1) { Text("Filtros") }
-                    }
                     TextButton(onClick = { ctrl.closePanel() }) { Text("Cerrar") }
+                }
+                if (s?.state == SessionState.RECORDING) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        listOf("Traza", "Filtros", "Red", "Eventos").forEachIndexed { i, label ->
+                            TextButton(onClick = { tab = i }, enabled = tab != i) { Text(label) }
+                        }
+                    }
                 }
                 s?.notice?.let { msg ->
                     Text(
@@ -139,8 +142,8 @@ fun PanelContent(ctrl: BubbleController) {
                         s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
                     tab == 1 -> FilterEditor(ctrl, p)
-                    tab == 2 -> NetPanel(ctrl, p, s.sessionId)
-                    tab == 3 -> EventsPanel(ctrl, p, s.sessionId)
+                    tab == 2 -> NetPanel(ctrl.netFeed(p, s.sessionId))
+                    tab == 3 -> EventsPanel(ctrl.eventsFeed(p, s.sessionId))
                     else -> TracePanel(ctrl, p, s)
                 }
             }

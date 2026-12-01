@@ -4,10 +4,11 @@ import android.util.Log
 import com.lordmacu.inspector.net.ConnectionAssembler
 import com.lordmacu.inspector.net.HookToNetChunk
 import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.net.NetChunk
 import com.lordmacu.inspector.net.NetItem
+import com.lordmacu.inspector.net.RawChunk
 import com.lordmacu.inspector.net.WsMessage
 import com.lordmacu.inspector.store.HookRow
-import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -15,59 +16,226 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 internal const val NET_WINDOW = 500
-private const val NET_PAGE = 500
+internal const val NET_MAX_BYTES = 32L * 1024 * 1024
+internal const val NET_MAX_CONNS = 200
+internal const val NET_IDLE_NS = 60_000_000_000L
+internal const val WS_MAX_MESSAGES = 500
+private const val NET_PAGE = 100
 private const val NET_POLL_MS = 300L
 
-/** Ítem de la lista Red con el orden de llegada. */
-internal class NetEntry(val id: Long, val item: NetItem, val tls: Boolean)
+/**
+ * Fila inmutable de la lista Red. [ws]/[tls]/[encrypted] van horneados (nada se lee del estado vivo). Una conexión
+ * WebSocket es UNA fila con sus mensajes en [wsMessages]; el tráfico cifrado sin decodificar es una fila por conexión.
+ */
+internal class NetEntry(
+    val id: Long,
+    val connId: Long,
+    val item: NetItem,
+    val tls: Boolean,
+    val ws: Boolean = false,
+    val encrypted: Boolean = false,
+    val cut: Boolean = false,
+    val wsMessages: List<WsMessage> = emptyList(),
+    val bytesIn: Long = 0,
+    val bytesOut: Long = 0,
+) {
+    /** Estimación de memoria retenida. */
+    val size: Long = when (item) {
+        is HttpExchange -> item.reqBody.size.toLong() + item.respBody.size + 512
+        is RawChunk -> item.bytes.size.toLong() + 64
+        is WsMessage -> 64L
+    } + wsMessages.sumOf { it.bytes.size.toLong() + (it.text?.length ?: 0) + 64 }
+
+    fun copy(
+        item: NetItem = this.item, ws: Boolean = this.ws, wsMessages: List<WsMessage> = this.wsMessages,
+        bytesIn: Long = this.bytesIn, bytesOut: Long = this.bytesOut,
+    ) = NetEntry(id, connId, item, tls, ws, encrypted, cut, wsMessages, bytesIn, bytesOut)
+}
+
+internal interface NetAssembler {
+    fun feed(chunk: NetChunk): List<NetItem>
+    fun close(connId: Long): List<NetItem>
+}
+
+internal class RealAssembler : NetAssembler {
+    private val a = ConnectionAssembler()
+    override fun feed(chunk: NetChunk) = a.feed(chunk)
+    override fun close(connId: Long) = a.close(connId)
+}
+
+/** ¿Los bytes empiezan con una cabecera de registro TLS (tipos 0x14-0x17, versión 3.0-3.4)? */
+internal fun looksLikeTlsRecord(b: ByteArray): Boolean =
+    b.size >= 3 && (b[0].toInt() and 0xFF) in 0x14..0x17 && b[1].toInt() == 3 && (b[2].toInt() and 0xFF) <= 4
 
 /**
- * Lógica pura de la pestaña Red: recibe filas de ganchos en orden, las pasa por un [ConnectionAssembler] propio y
- * conserva solo los últimos [NET_WINDOW] ítems.
+ * Lógica pura de la pestaña Red: recibe filas de ganchos en orden, las pasa por un reensamblador propio y conserva
+ * una ventana acotada por conteo ([window]) y por bytes ([maxBytes]). Cierra conexiones inactivas (> [idleNs] en
+ * tiempo de ganchos) y limita las abiertas a [maxConns] (LRU), emitiendo lo pendiente como cortado.
  */
-internal class NetState(private val window: Int = NET_WINDOW) {
-    private val assembler = ConnectionAssembler()
-    private val tlsConns = HashSet<Long>()
-    private val wsConns = HashSet<Long>()
+internal class NetState(
+    private val assembler: NetAssembler = RealAssembler(),
+    private val window: Int = NET_WINDOW,
+    private val maxBytes: Long = NET_MAX_BYTES,
+    private val maxConns: Int = NET_MAX_CONNS,
+    private val idleNs: Long = NET_IDLE_NS,
+    private val warn: (String) -> Unit = { msg -> runCatching { Log.w("Inspector", msg) } },
+) {
+    private class ConnInfo(var lastTs: Long, val tls: Boolean, val encrypted: Boolean)
+
+    private val conns = LinkedHashMap<Long, ConnInfo>(16, 0.75f, true)
+    private val list = ArrayList<NetEntry>()
+    private val wsEntry = HashMap<Long, Long>()
+    private val encEntry = HashMap<Long, Long>()
+    private val warned = HashSet<Int>()
     private var nextId = 1L
-    var entries: List<NetEntry> = emptyList()
+    private var now = 0L
+
+    @Volatile var entries: List<NetEntry> = emptyList()
         private set
 
-    fun isWs(connId: Long) = connId in wsConns
+    val openConnections get() = conns.size
 
-    /** Mensajes WebSocket de [connId] dentro de la ventana, en orden. */
-    fun wsMessages(connId: Long): List<WsMessage> =
-        entries.mapNotNull { it.item as? WsMessage }.filter { it.connId == connId }
-
-    /** Procesa [rows]; devuelve true si cambió la lista. */
+    /** Procesa [rows]; devuelve true si cambió la lista. Nunca lanza: un fallo de decodificación cierra esa conexión. */
     fun ingest(rows: List<HookRow>, defs: Map<Int, AgentMessage.HookDef>): Boolean {
-        val produced = ArrayList<NetItem>()
+        var changed = false
         for (r in rows) {
-            val m = HookToNetChunk.map(r.hook, defs[r.hook.hookId]) ?: continue
-            if (m.chunk.tls) tlsConns += m.chunk.connId
-            produced += assembler.feed(m.chunk)
+            val def = defs[r.hook.hookId]
+            if (def != null && def.category == HookToNetChunk.CATEGORY && !HookToNetChunk.recognizes(def) && warned.add(def.hookId)) {
+                warn("red: gancho net no reconocido '${def.name}' (#${def.hookId}); se ignora")
+            }
+            val m = try { HookToNetChunk.map(r.hook, def) } catch (e: Exception) { null } ?: continue
+            if (m.chunk.ts > now) now = m.chunk.ts
+            changed = handle(m) or changed
         }
-        if (produced.isEmpty()) return false
-        for (it in produced) if (it is WsMessage) wsConns += it.connId
-        val added = produced.map { NetEntry(nextId++, it, it.connId in tlsConns) }
-        entries = (entries + added).takeLast(window)
+        changed = expire() or changed
+        if (changed) { evict(); entries = list.toList() }
+        return changed
+    }
+
+    private fun handle(m: HookToNetChunk.Mapped): Boolean {
+        val c = m.chunk
+        var info = conns[c.connId]
+        var changed = false
+        if (info == null) {
+            val enc = !c.tls && !m.datagram && looksLikeTlsRecord(c.bytes)
+            info = ConnInfo(c.ts, c.tls, enc)
+            conns[c.connId] = info
+            if (conns.size > maxConns) changed = closeConn(conns.keys.first())
+        } else if (c.ts > info.lastTs) info.lastTs = c.ts
+        if (info.encrypted) return addEncrypted(c, info) or changed
+
+        val items = ArrayList<NetItem>()
+        var cut = false
+        try {
+            items += assembler.feed(c)
+            if (m.truncated) {
+                // Fragmento cortado por el agente: el flujo queda desincronizado; se cierra y se marca cortado.
+                cut = true
+                items += assembler.close(c.connId)
+                conns.remove(c.connId); wsEntry.remove(c.connId)
+            }
+        } catch (e: Exception) {
+            warn("red: fallo decodificando conexión ${c.connId}: $e")
+            runCatching { assembler.close(c.connId) }
+            conns.remove(c.connId); wsEntry.remove(c.connId)
+        }
+        return addItems(items, info.tls, cut) or changed
+    }
+
+    private fun addEncrypted(c: NetChunk, info: ConnInfo): Boolean {
+        val id = encEntry[c.connId]
+        val idx = if (id == null) -1 else list.indexOfLast { it.id == id }
+        val inB = if (c.outgoing) 0L else c.bytes.size.toLong()
+        val outB = if (c.outgoing) c.bytes.size.toLong() else 0L
+        if (idx >= 0) {
+            val e = list[idx]
+            list[idx] = e.copy(bytesIn = e.bytesIn + inB, bytesOut = e.bytesOut + outB)
+        } else {
+            val nid = nextId++
+            encEntry[c.connId] = nid
+            list += NetEntry(nid, c.connId, RawChunk(c.connId, c.outgoing, c.bytes, c.ts), info.tls, encrypted = true,
+                bytesIn = inB, bytesOut = outB)
+        }
         return true
     }
 
-    fun isWsUpgrade(item: NetItem) = item is HttpExchange && item.status == 101
+    private fun addItems(items: List<NetItem>, tls: Boolean, cut: Boolean): Boolean {
+        for (it in items) {
+            when (it) {
+                is WsMessage -> addWs(it, tls)
+                is HttpExchange -> list += NetEntry(nextId++, it.connId, it, tls, ws = it.status == 101, cut = cut || it.truncated)
+                is RawChunk -> list += NetEntry(nextId++, it.connId, it, tls, cut = cut)
+            }
+        }
+        return items.isNotEmpty()
+    }
+
+    private fun addWs(m: WsMessage, tls: Boolean) {
+        var id = wsEntry[m.connId]
+        var idx = if (id == null) -1 else list.indexOfLast { it.id == id }
+        if (idx < 0) {
+            // La fila del 101 (si sigue en la ventana) pasa a ser la fila de la conexión.
+            idx = list.indexOfLast { it.connId == m.connId && it.item is HttpExchange && (it.item as HttpExchange).status == 101 }
+            if (idx >= 0) {
+                id = list[idx].id
+                wsEntry[m.connId] = id
+            }
+        }
+        if (idx < 0) {
+            val nid = nextId++
+            wsEntry[m.connId] = nid
+            list += NetEntry(nid, m.connId, m, tls, ws = true, wsMessages = listOf(m))
+        } else {
+            val e = list[idx]
+            list[idx] = e.copy(ws = true, wsMessages = (e.wsMessages + m).takeLast(WS_MAX_MESSAGES))
+        }
+    }
+
+    /** Cierra conexiones sin actividad en [idleNs] (tiempo de ganchos). */
+    private fun expire(): Boolean {
+        var changed = false
+        val stale = conns.entries.filter { now - it.value.lastTs > idleNs }.map { it.key }
+        for (id in stale) changed = closeConn(id) or changed
+        return changed
+    }
+
+    private fun closeConn(connId: Long): Boolean {
+        val info = conns.remove(connId)
+        wsEntry.remove(connId); encEntry.remove(connId)
+        if (info == null || info.encrypted) return false
+        val items = try { assembler.close(connId) } catch (e: Exception) { emptyList() }
+        return addItems(items, info.tls, cut = true)
+    }
+
+    private fun evict() {
+        var total = list.sumOf { it.size }
+        while (list.size > 1 && (list.size > window || total > maxBytes)) {
+            val r = list.removeAt(0)
+            total -= r.size
+            if (wsEntry[r.connId] == r.id) wsEntry.remove(r.connId)
+            if (encEntry[r.connId] == r.id) encEntry.remove(r.connId)
+        }
+    }
 }
 
-/** Encuesta `hooks` de la sesión en IO (cada 300 ms) y publica la ventana de ítems de red. */
-internal class NetFeed(private val store: SessionStore, private val sessionId: Long) {
-    private val state = NetState()
+/**
+ * Feed de la pestaña Red, uno por sesión (vive en el BubbleController). Lee desde el principio de la sesión (el
+ * reensamblado necesita el flujo completo) en páginas de [NET_PAGE] filas y el cursor avanza siempre hasta la última
+ * fila examinada, coincida o no con la categoría.
+ */
+internal class NetFeed(
+    private val src: HookSource, private val sessionId: Long, private val state: NetState = NetState(),
+) {
     private var lastSeq = 0L
     private var defs: Map<Int, AgentMessage.HookDef> = emptyMap()
     val entries = MutableStateFlow<List<NetEntry>>(emptyList())
-
-    fun isWs(connId: Long) = state.isWs(connId)
-    fun wsMessages(connId: Long) = state.wsMessages(connId)
+    val follow = MutableStateFlow(true)
+    val showEncrypted = MutableStateFlow(false)
+    /** Detalle abierto (sobrevive al cambio de pestaña). */
+    val detail = MutableStateFlow<NetEntry?>(null)
 
     suspend fun run() = withContext(Dispatchers.IO) {
         while (isActive) {
@@ -82,15 +250,20 @@ internal class NetFeed(private val store: SessionStore, private val sessionId: L
         }
     }
 
-    private fun pollOnce() {
+    suspend fun pollOnce() {
+        if (defs.isEmpty()) defs = src.defs(sessionId)
         while (true) {
-            // Siempre se lee desde seq 0 sin perder nada: el reensamblado necesita el flujo completo.
-            val page = store.hooks(sessionId, lastSeq, NET_PAGE, HookToNetChunk.CATEGORY)
-            if (page.isEmpty()) return
-            if (page.any { it.hook.hookId !in defs }) defs = store.hookDefs(sessionId)
-            if (state.ingest(page, defs)) entries.value = state.entries
-            lastSeq = page.last().seq
-            if (page.size < NET_PAGE) return
+            val fetch = defs.values.filter { it.category == HookToNetChunk.CATEGORY }.map { it.hookId }.toSet()
+            val page = src.scan(sessionId, lastSeq, NET_PAGE, fetch, defs.keys)
+            if (page.scanned == 0) return
+            if (page.rows.any { it.hook.hookId !in defs }) defs = src.defs(sessionId)
+            try {
+                if (state.ingest(page.rows, defs)) entries.value = state.entries
+            } finally {
+                lastSeq = page.maxSeq
+            }
+            if (page.scanned < NET_PAGE) return
+            yield()
         }
     }
 }

@@ -14,6 +14,8 @@ import com.lordmacu.inspector.wire.WireValue
 
 /** Formateo puro (sin Compose) de la pestaña Red y de Eventos. Todo el texto en español. */
 internal object NetFormat {
+    const val LOCK = "🔒"
+
     fun size(n: Int): String = when {
         n < 1024 -> "$n B"
         n < 1024 * 1024 -> "%.1f KB".format(n / 1024.0)
@@ -42,6 +44,7 @@ internal object NetFormat {
     fun prettyJson(text: String): String? {
         val t = text.trim()
         if (t.isEmpty() || !((t.first() == '{' && t.last() == '}') || (t.first() == '[' && t.last() == ']'))) return null
+        if (!isValidJson(t)) return null
         val sb = StringBuilder()
         var depth = 0
         var inStr = false
@@ -73,26 +76,96 @@ internal object NetFormat {
         return if (depth == 0 && !inStr) sb.toString() else null
     }
 
-    private fun looksText(b: ByteArray): Boolean {
-        if (b.isEmpty()) return true
-        val n = minOf(b.size, 512)
-        var bad = 0
-        for (i in 0 until n) { val c = b[i].toInt() and 0xFF; if (c < 9 || (c in 14..31) || c == 127) bad++ }
-        return bad == 0 && runCatching {
-            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(b, 0, n)); true
-        }.getOrDefault(true)
+    /** Validador JSON mínimo (RFC 8259) para no reformatear texto que solo "parece" JSON. */
+    internal fun isValidJson(t: String): Boolean {
+        var i = 0
+        fun ws() { while (i < t.length && t[i].isWhitespace()) i++ }
+        fun str(): Boolean {
+            if (i >= t.length || t[i] != '"') return false
+            i++
+            while (i < t.length) {
+                val c = t[i++]
+                if (c == '"') return true
+                if (c == '\') { if (i >= t.length) return false; i++ } else if (c < ' ') return false
+            }
+            return false
+        }
+        fun lit(w: String): Boolean = t.startsWith(w, i).also { if (it) i += w.length }
+        fun num(): Boolean {
+            val st = i
+            while (i < t.length && (t[i].isDigit() || t[i] in ".eE+-")) i++
+            return i > st && t.substring(st, i).toDoubleOrNull() != null
+        }
+        fun value(depth: Int): Boolean {
+            if (depth > 200) return false
+            ws()
+            if (i >= t.length) return false
+            when (t[i]) {
+                '{' -> {
+                    i++; ws()
+                    if (i < t.length && t[i] == '}') { i++; return true }
+                    while (true) {
+                        ws(); if (!str()) return false
+                        ws(); if (i >= t.length || t[i] != ':') return false
+                        i++
+                        if (!value(depth + 1)) return false
+                        ws(); if (i >= t.length) return false
+                        if (t[i] == ',') { i++; continue }
+                        if (t[i] == '}') { i++; return true }
+                        return false
+                    }
+                }
+                '[' -> {
+                    i++; ws()
+                    if (i < t.length && t[i] == ']') { i++; return true }
+                    while (true) {
+                        if (!value(depth + 1)) return false
+                        ws(); if (i >= t.length) return false
+                        if (t[i] == ',') { i++; continue }
+                        if (t[i] == ']') { i++; return true }
+                        return false
+                    }
+                }
+                '"' -> return str()
+                't' -> return lit("true")
+                'f' -> return lit("false")
+                'n' -> return lit("null")
+                else -> return num()
+            }
+        }
+        if (!value(0)) return false
+        ws()
+        return i == t.length
     }
 
-    /** Cuerpo legible: protobuf/gRPC decodificado, JSON con sangría, texto, o binario en hex. */
+    /** ¿Parece texto UTF-8? Tolera una secuencia final cortada por el límite de muestreo. */
+    internal fun looksText(b: ByteArray): Boolean {
+        if (b.isEmpty()) return true
+        val n = minOf(b.size, 512)
+        for (i in 0 until n) { val c = b[i].toInt() and 0xFF; if (c < 9 || (c in 14..31) || c == 127) return false }
+        val dec = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        val r = dec.decode(java.nio.ByteBuffer.wrap(b, 0, n), java.nio.CharBuffer.allocate(n + 1), n == b.size)
+        return !r.isError
+    }
+
+    const val MAX_TEXT = 64 * 1024
+
+    private fun capText(s: String): String =
+        if (s.length > MAX_TEXT) s.take(MAX_TEXT) + "\n… (${s.length - MAX_TEXT} caracteres más)" else s
+
+    /** Cuerpo legible (máx. ~64 KiB mostrados): protobuf/gRPC decodificado, JSON con sangría, texto, o hex. */
     fun bodyText(headers: Headers, body: ByteArray, decoded: String? = null): String {
-        if (decoded != null) return decoded
+        if (decoded != null) return capText(decoded)
         if (body.isEmpty()) return "(sin cuerpo)"
         val ct = headers.header("content-type")?.lowercase().orEmpty()
         val isText = ct.contains("json") || ct.startsWith("text/") || ct.contains("xml") ||
             ct.contains("javascript") || ct.contains("x-www-form-urlencoded") || looksText(body)
         if (!isText) return "(binario, ${size(body.size)})\n" + hex(body)
-        val s = String(body, Charsets.UTF_8)
-        return prettyJson(s) ?: s
+        val big = body.size > MAX_TEXT
+        val s = String(if (big) body.copyOf(MAX_TEXT) else body, Charsets.UTF_8)
+        return if (big) s + "\n… (${body.size - MAX_TEXT} bytes más)" else (prettyJson(s) ?: s)
     }
 
     fun wsOpcode(op: Int) = when (op) {
@@ -110,22 +183,23 @@ internal object NetFormat {
     /** Destino legible de una conexión sin HTTP. */
     fun target(connId: Long) = "conexión #$connId"
 
-    /** Línea de lista para un ítem de red. [tls]: la conexión va cifrada; [ws]: la conexión pasó a WebSocket. */
-    fun netLine(item: NetItem, tls: Boolean, ws: Boolean): String {
-        val lock = if (tls) "🔒 " else ""
-        val badge = if (ws) "[WS] " else ""
-        return when (item) {
+    /** Línea de lista de una fila de red. */
+    internal fun entryLine(e: NetEntry): String {
+        val lock = if (e.tls) "🔒 " else ""
+        val cut = if (e.cut) " · cortado" else ""
+        if (e.encrypted) return "🔒 cifrado · ${target(e.connId)} · ↑ ${size(e.bytesOut.toInt())} ↓ ${size(e.bytesIn.toInt())}"
+        return when (val item = e.item) {
             is HttpExchange -> {
                 val st = if (item.status > 0) item.status.toString() else "…"
                 val len = item.respBody.size.takeIf { it > 0 }?.let { " · " + size(it) }.orEmpty()
                 val tm = duration(item.startTs, item.endTs).takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                 val proto = if (item.protocol != "HTTP/1.1") " · ${item.protocol}" else ""
-                lock + badge + item.method + " " + item.url + " " + st + len + tm + proto +
-                    if (item.truncated) " · cortado" else ""
+                val msgs = if (e.ws) " · ${e.wsMessages.size} mensajes" else ""
+                lock + (if (e.ws) "[WS] " else "") + item.method + " " + item.url + " " + st + len + tm + proto + msgs + cut
             }
-            is WsMessage -> lock + "[WS] " + (if (item.outgoing) "↑ " else "↓ ") + wsOpcode(item.opcode) + " " +
-                wsText(item).replace('\n', ' ').take(80)
-            is RawChunk -> lock + (if (item.outgoing) "↑ " else "↓ ") + "crudo ${size(item.bytes.size)} · " + target(item.connId)
+            is WsMessage -> lock + "[WS] " + target(e.connId) + " · ${e.wsMessages.size} mensajes" +
+                (e.wsMessages.lastOrNull()?.let { " · último: " + (if (it.outgoing) "↑ " else "↓ ") + wsText(it).replace('\n', ' ').take(60) }.orEmpty())
+            is RawChunk -> lock + (if (item.outgoing) "↑ " else "↓ ") + "crudo ${size(item.bytes.size)} · " + target(item.connId) + cut
         }
     }
 
