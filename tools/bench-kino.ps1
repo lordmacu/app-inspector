@@ -87,9 +87,13 @@ try {
         $log = (& $adb -s $Serial logcat -d -s inspector:I) -join "`n"
         $notes = @($log -split "`r?`n" | Where-Object { $_ -match 'tiempos:|hooksInit|stats:|descartes:|activo pid|eventos de excepciones' } |
             ForEach-Object { ($_ -replace '^.*?inspector\s*:\s*', '') })
+        # Con wrap, WrapperInit repite en el proceso el preload del zygote: su tiempo explica buena parte del costo.
+        $wl = (& $adb -s $Serial logcat -d -s WrapperInitTiming:V Zygote:I) -join "`n"
+        $notes += @($wl -split "`r?`n" | Where-Object { $_ -match 'PreloadClasses took|PreloadResources took|preloaded \d+ classes' } |
+            ForEach-Object { ($_ -replace '^.*?(WrapperInitTiming|Zygote)\s*:\s*', 'preload: ') })
         $shown = if ($null -eq $ms) { 'sin paquete' } else { "$ms ms" }
         Write-Host "[$Mode $Tag $Opts] corrida ${r}: $shown"
-        foreach ($n in $notes | Select-Object -Last 6) { Write-Host "    $n" }
+        foreach ($n in $notes | Select-Object -Last 8) { Write-Host "    $n" }
         if ($null -ne $ms) { $times += $ms }
     }
 } finally {
