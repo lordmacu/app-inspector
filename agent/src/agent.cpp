@@ -40,6 +40,9 @@ constexpr size_t kFrameBudget = kRingBytes - kMaxMaxStr - 4096;
 constexpr size_t kCacheBits = 19;
 constexpr size_t kCacheSize = size_t{1} << kCacheBits;
 constexpr int kMaxProbe = 64;
+// Tras un THREAD descartado (ring lleno), el hilo deja pasar N eventos antes de reintentarlo: no rehacer
+// GetThreadInfo en cada callback justo cuando la app ya va cargada.
+constexpr uint32_t kThreadNameRetryEvents = 1024;
 
 jvmtiEnv* gTi;
 Options gOpt;
@@ -70,6 +73,8 @@ thread_local int tDepth;
 thread_local uint32_t tEpoch;
 thread_local uint32_t tTid;
 thread_local uint32_t tNamedGen;  // trivial; generacion de gNamesGen para la que este hilo ya emitio THREAD
+thread_local uint32_t tNameFailedGen;  // trivial; generacion en la que fallo el ultimo THREAD
+thread_local uint32_t tNameRetryIn;    // trivial; eventos que faltan para reintentar el THREAD de tNameFailedGen
 thread_local std::vector<uint8_t> tFrame;
 
 // Invariante de orden de thread_local: tFrame (y el bufer de values.cpp) tienen destructor; tRing (emitter.cpp)
@@ -222,12 +227,20 @@ bool emitThreadName(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   return emit(f.data(), f.size());
 }
 
+// Si el THREAD se descarto, se reintenta tras kThreadNameRetryEvents eventos (o enseguida si cambia la generacion).
+void noteThreadName(uint32_t g, bool ok) {
+  if (ok) { tNamedGen = g; return; }
+  tNameFailedGen = g;
+  tNameRetryIn = kThreadNameRetryEvents;
+}
+
 // Antes del primer evento de este hilo para el cliente/captura vigente: su THREAD (nada de [tid] sin nombre aunque
 // el hilo naciera antes de encender la captura). Solo sin excepcion Java pendiente; si no, en el siguiente evento.
 void announceThread(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   uint32_t g = gNamesGen.load(std::memory_order_relaxed);
   if (tNamedGen == g || jni->ExceptionCheck()) return;
-  if (emitThreadName(ti, jni, th)) tNamedGen = g;  // si se descarto, se reintenta en el siguiente evento
+  if (tNameFailedGen == g && tNameRetryIn > 0) { tNameRetryIn--; return; }
+  noteThreadName(g, emitThreadName(ti, jni, th));
 }
 
 void methodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
@@ -297,7 +310,7 @@ void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   BusyGuard busy;
   try {
     uint32_t g = gNamesGen.load(std::memory_order_relaxed);
-    if (emitThreadName(ti, jni, th)) tNamedGen = g;
+    noteThreadName(g, emitThreadName(ti, jni, th));
   } catch (...) {
     countDropped();
   }

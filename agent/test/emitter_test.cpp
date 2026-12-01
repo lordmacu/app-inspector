@@ -212,3 +212,72 @@ TEST_CASE("CMD_LIMITS: 4 bytes (v1) deja maxBytes; 8 bytes (v2) trae los dos; ot
   CHECK(!insp::parseLimits(v2, 6, s, has, b));
   CHECK(!insp::parseLimits(v2, 0, s, has, b));
 }
+
+TEST_CASE("appendBounded: el backlog crece geometricamente y no pasa de la suma de presupuestos") {
+  std::vector<uint8_t> f;
+  thread(f);
+  insp::Backlog b;
+  insp::appendBounded(b, f);
+  insp::appendBounded(b, f);
+  size_t c2 = b.bytes.capacity();
+  insp::appendBounded(b, f);
+  size_t c3 = b.bytes.capacity();
+  CHECK(c3 >= 2 * c2);  // no exacto: duplica
+  const uint8_t* data = b.bytes.data();
+  insp::appendBounded(b, f);  // cabe en la capacidad: no realoca
+  CHECK(b.bytes.data() == data);
+  CHECK(b.bytes.size() == 4 * f.size());
+  // Tope: nunca reserva mas que traza + ganchos.
+  insp::BacklogBudget small;
+  small.trace = 5 * f.size();
+  small.hooks = 0;
+  insp::Backlog s;
+  for (int i = 0; i < 10; i++) insp::appendBounded(s, f, small);
+  CHECK(s.bytes.size() == 5 * f.size());
+  CHECK(s.bytes.capacity() <= 5 * f.size());
+}
+
+TEST_CASE("registro de HOOK_DEF: cada cliente recibe todos; con cliente, solo los nuevos") {
+  auto def = [](uint16_t id, const char* name) {
+    std::vector<uint8_t> f;
+    insp::WireWriter w(f);
+    w.begin(insp::MSG_HOOK_DEF); w.u16(id); w.str("net"); w.str(name); w.end();
+    return f;
+  };
+  auto d1 = def(1, "a"), d2 = def(2, "b"), d3 = def(3, "c");
+  CHECK(insp::emitterRegisterHookDef(d1.data(), d1.size()));
+  CHECK(insp::emitterRegisterHookDef(d2.data(), d2.size()));
+  // Mal formadas: largo que no cuadra, tipo que no es HOOK_DEF.
+  CHECK(!insp::emitterRegisterHookDef(d1.data(), d1.size() - 1));
+  std::vector<uint8_t> th;
+  thread(th);
+  CHECK(!insp::emitterRegisterHookDef(th.data(), th.size()));
+
+  std::vector<uint8_t> out;
+  size_t sent = 0;  // cliente nuevo
+  insp::appendHookDefs(out, sent);
+  std::vector<uint8_t> both(d1);
+  both.insert(both.end(), d2.begin(), d2.end());
+  CHECK(out == both);
+  // Mismo cliente: nada nuevo, nada se repite.
+  out.clear();
+  insp::appendHookDefs(out, sent);
+  CHECK(out.empty());
+  // Se registra otro con el cliente conectado: solo llega el nuevo.
+  CHECK(insp::emitterRegisterHookDef(d3.data(), d3.size()));
+  insp::appendHookDefs(out, sent);
+  CHECK(out == d3);
+  // Reconexion: recibe los tres, en orden.
+  out.clear();
+  size_t again = 0;
+  insp::appendHookDefs(out, again);
+  CHECK(types(out) == std::vector<int>{7, 7, 7});
+  CHECK(out.size() == d1.size() + d2.size() + d3.size());
+  // Lleno: se rechaza.
+  std::vector<uint8_t> big;
+  {
+    insp::WireWriter w(big);
+    w.begin(insp::MSG_HOOK_DEF); w.u16(9); w.str("x"); w.str(std::string(insp::kHookDefRegistryBytes, 'n')); w.end();
+  }
+  CHECK(!insp::emitterRegisterHookDef(big.data(), big.size()));
+}
