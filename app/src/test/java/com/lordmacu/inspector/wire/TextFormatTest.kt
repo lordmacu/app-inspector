@@ -34,6 +34,7 @@ class TextFormatTest {
         assertEquals("bytes[40] $hex32…", TextFormat.value(WireValue.Bytes(forty, false, 40)))
         // Truncado por el agente: N es el largo original y se marca.
         assertEquals("bytes[1000] 0aff…", TextFormat.value(WireValue.Bytes(byteArrayOf(10, -1), true, 1000)))
+        assertEquals("bytes[4294967295] 01…", TextFormat.value(WireValue.Bytes(byteArrayOf(1), true, 0xFFFFFFFFL)))
     }
 
     @Test fun nonTraceMessagesHaveNoLine() {

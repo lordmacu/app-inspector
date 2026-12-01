@@ -20,10 +20,13 @@ object Commands {
         return frame(0x83, p.toByteArray())
     }
 
-    /** Tope por defecto de un valor BYTES en el agente (64 KiB). */
-    const val DEFAULT_MAX_BYTES = 64 * 1024
+    /** CMD_LIMITS v1 (4 bytes): lo entiende cualquier agente; `maxBytes` queda como estaba. */
+    fun limits(maxStringBytes: Int) = frame(0x84, le(4) { putInt(maxStringBytes) })
 
-    /** CMD_LIMITS v2: `u32 maxStringBytes, u32 maxBytes` (el agente acota ambos a 64 KiB). */
+    /**
+     * CMD_LIMITS v2: `u32 maxStringBytes, u32 maxBytes` (el agente acota ambos a 64 KiB). Solo a agentes que anunciaron
+     * `HELLO.version >= 2`: un agente v1 corta la conexión con este payload.
+     */
     fun limits(maxStringBytes: Int, maxBytes: Int) =
         frame(0x84, le(8) { putInt(maxStringBytes); putInt(maxBytes) })
 
