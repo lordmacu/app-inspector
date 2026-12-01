@@ -9,6 +9,9 @@ namespace insp {
 
 // Pasos de extraccion de un gancho. Solo lectura con JNI/JVMTI: nunca se ejecuta codigo Java de la app.
 // Indices de argumento: 0-based sobre los parametros de la firma (sin this); -1 = this (solo en FIELD).
+// En onReturn, ARG / ARG_BYTES / FIELD / THIS_ID se capturan en la ENTRADA (los registros de argumentos pueden estar
+// reutilizados en el return*): primitivos por valor y objetos como referencia, que se leen en el retorno (contenido del
+// arreglo o valor del campo DESPUES de la llamada). En el retorno solo se lee en vivo el registro del return*.
 enum class StepOp : uint8_t {
   End = 0,
   Arg,                // ARG(i): valor del parametro i (byte[] -> BYTES)

@@ -15,6 +15,12 @@ const HookSpec kHooks[] = {
     // Gancho de prueba sobre la fixture: el retorno de Steps.render es "HOLA!!!".
     {"com/lordmacu/fixture/flow/Steps", "render", "(Lcom/lordmacu/fixture/flow/Token;)Ljava/lang/String;", "prueba",
      "Steps.render", {}, {RET()}},
+    // Gancho de prueba de framework (clase del boot classpath, armada en VMInit): la fixture (flow/ByteProbe) lee
+    // "hola mundo" con valores conocidos. Ejercita la entrada, ARG, FIELD, THIS_ID, RET, RET_BYTES_FROM_ENTRY,
+    // ARG_BYTES guardado en la entrada y el emparejamiento por profundidad (una llamada sale por excepcion).
+    {"java/io/ByteArrayInputStream", "read", "([BII)I", "prueba", "ByteArrayInputStream.read",
+     {THIS_ID(), ARG(2), FIELD(-1, "pos", "I")},
+     {THIS_ID(), RET(), RET_BYTES_FROM_ENTRY(0, 1), ARG_BYTES(0, 1, 2)}},
     // Gancho de prueba a un metodo que no existe (en una clase ya cargada en VMInit): HOOK_DEF "(no disponible) ...".
     {"java/lang/String", "metodoQueNoExiste", "()V", "prueba", "String.metodoQueNoExiste", {}, {}},
 };

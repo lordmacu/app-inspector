@@ -3,6 +3,7 @@ package com.lordmacu.fixture
 import android.app.Activity
 import android.util.Log
 import android.widget.TextView
+import com.lordmacu.fixture.flow.ByteProbe
 import com.lordmacu.fixture.flow.Pipeline
 
 class MainActivity : Activity() {
@@ -19,5 +20,6 @@ class MainActivity : Activity() {
         val r = Pipeline.run("hola")
         tv.text = r
         Log.i("fixture", "result=$r")
+        Log.i("fixture", "bytes=" + ByteProbe.run())
     }
 }
