@@ -13,11 +13,24 @@ private fun requirePkg(pkg: String): String {
     return pkg
 }
 
+/** Registro por proceso: el servicio, la pantalla Apps y la burbuja comparten una sola conexión por app. */
+object SessionStores {
+    private val map = HashMap<String, SessionStore>()
+
+    fun get(context: Context, pkg: String): SessionStore {
+        val app = context.applicationContext ?: context
+        val key = app.getDatabasePath("${requirePkg(pkg)}.db").absolutePath
+        return synchronized(map) { map.getOrPut(key) { SessionStore(app, pkg) } }
+    }
+}
+
 class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     context, "${requirePkg(pkg)}.db", null, 1,
 ) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
+        // WAL: los lectores (UI) no bloquean al grabador ni al revés.
+        db.enableWriteAheadLogging()
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -142,7 +155,17 @@ class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         writableDatabase.update("sessions", ContentValues().apply { put("name", name) }, "id=?", arrayOf("$sessionId"))
     }
 
+    /** Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. */
     fun delete(sessionId: Long) {
-        writableDatabase.delete("sessions", "id=?", arrayOf("$sessionId"))
+        val db = writableDatabase
+        while (db.delete(
+                "events", "rowid IN (SELECT rowid FROM events WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
+            ) > 0
+        ) Unit
+        db.delete("sessions", "id=?", arrayOf("$sessionId"))
+    }
+
+    companion object {
+        const val DELETE_BATCH = 50_000
     }
 }

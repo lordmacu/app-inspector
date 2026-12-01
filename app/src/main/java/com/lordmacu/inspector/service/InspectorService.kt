@@ -13,6 +13,7 @@ import com.lordmacu.inspector.agent.AgentClient
 import com.lordmacu.inspector.daemon.DaemonClient
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.store.SessionStores
 import com.lordmacu.inspector.wire.AgentMessage
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -36,7 +37,6 @@ class InspectorService : Service() {
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e("Inspector", "coroutine", e) },
     )
     private val daemon = DaemonClient()
-    private val stores = HashMap<String, SessionStore>()
     private val controller by lazy {
         SessionController(
             scope = scope,
@@ -51,8 +51,7 @@ class InspectorService : Service() {
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
 
-    private fun storeFor(pkg: String) =
-        synchronized(stores) { stores.getOrPut(pkg) { SessionStore(applicationContext, pkg) } }
+    private fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
 
     override fun onBind(intent: Intent?): IBinder = LocalBinder()
 

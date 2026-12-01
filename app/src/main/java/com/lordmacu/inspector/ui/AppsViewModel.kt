@@ -13,6 +13,7 @@ import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionInfo
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.store.SessionStores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +30,6 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx = app.applicationContext
     private val settings = InspectorSettings.getInstance(ctx)
     private val daemon = DaemonClient()
-    private val stores = HashMap<String, SessionStore>()
 
     val apps = MutableStateFlow<List<AppEntry>>(emptyList())
     val enabled: StateFlow<Set<String>> = settings.enabledApps.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
@@ -65,7 +65,7 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
             .sortedBy { it.label.lowercase() }
     }
 
-    private fun storeFor(pkg: String) = synchronized(stores) { stores.getOrPut(pkg) { SessionStore(ctx, pkg) } }
+    private fun storeFor(pkg: String): SessionStore = SessionStores.get(ctx, pkg)
 
     fun refreshSessions() {
         viewModelScope.launch {
@@ -106,9 +106,5 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { storeFor(pkg).delete(id) }
             refreshSessions()
         }
-    }
-
-    override fun onCleared() {
-        synchronized(stores) { stores.values.forEach { it.close() }; stores.clear() }
     }
 }

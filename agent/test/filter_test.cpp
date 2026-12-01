@@ -28,3 +28,11 @@ TEST_CASE("filter ignora prefijos vacios") {
   CHECK(f.matches("Lcom/a/C;"));
   CHECK_FALSE(f.matches("Lorg/z/C;"));
 }
+TEST_CASE("filter exclude de clase sin paquete coincide solo con esa clase") {
+  insp::Filter f; f.set({}, {"a;", "b."});
+  CHECK_FALSE(f.matches("La;"));
+  CHECK(f.matches("Lab;"));
+  CHECK(f.matches("Lapp/X;"));
+  CHECK(f.matches("Lau/Y;"));
+  CHECK_FALSE(f.matches("Lb/a;"));
+}

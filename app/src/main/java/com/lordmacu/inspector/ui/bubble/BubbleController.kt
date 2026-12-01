@@ -35,6 +35,7 @@ import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.store.SessionStores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -62,7 +63,6 @@ class BubbleController(private val context: Context) {
     private val settings = InspectorSettings.getInstance(context)
     private val scope = MainScope()
     private val owner = OverlayOwner()
-    private val stores = HashMap<String, SessionStore>()
 
     /** Paquete sobre el que está la burbuja; null = oculta. */
     val current = MutableStateFlow<String?>(null)
@@ -94,12 +94,11 @@ class BubbleController(private val context: Context) {
         hideAll()
         scope.cancel()
         owner.destroy()
-        synchronized(stores) { stores.values.forEach { it.close() }; stores.clear() }
     }
 
     // ---- acciones usadas por el contenido Compose ----
 
-    fun storeFor(pkg: String): SessionStore = synchronized(stores) { stores.getOrPut(pkg) { SessionStore(context, pkg) } }
+    fun storeFor(pkg: String): SessionStore = SessionStores.get(context, pkg)
 
     fun versionOf(pkg: String): String =
         runCatching { context.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
@@ -116,7 +115,7 @@ class BubbleController(private val context: Context) {
         scope.launch {
             withContext(Dispatchers.IO) { settings.mute(pkg, versionOf(pkg), prefix) }
             InspectorConnection.service.value?.pushFilters(pkg)
-            Toast.makeText(context, "Silenciado: ${prefix.removeSuffix(".")}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Silenciado: ${prefix.removeSuffix(".").removeSuffix(";")}", Toast.LENGTH_SHORT).show()
         }
     }
 

@@ -71,12 +71,20 @@ private val AgentMessage.tid: Int get() = when (this) {
     else -> 0
 }
 
-/** Prefijo con punto del paquete de la clase del método (`com.a.b.`); null si no se conoce el método. */
+/**
+ * Prefijo para silenciar la clase del método: su paquete con punto final (`com.a.`); si la clase no tiene
+ * paquete (R8 `-repackageclasses`), `a;`, que el agente compara como `La;` y solo coincide con esa clase.
+ */
 internal fun classPackagePrefix(classSig: String): String {
     val cls = classSig.removePrefix("L").removeSuffix(";").replace('/', '.')
     val dot = cls.lastIndexOf('.')
-    return if (dot < 0) cls else cls.substring(0, dot + 1)
+    return if (dot < 0) "$cls;" else cls.substring(0, dot + 1)
 }
+
+/** Texto del botón: "Silenciar com.a" o "Silenciar clase a". */
+internal fun muteLabel(prefix: String): String =
+    if (prefix.endsWith(";")) "Silenciar clase ${prefix.removeSuffix(";")}" else "Silenciar ${prefix.removeSuffix(".")}"
+
 
 /**
  * Ventana de eventos paginada desde [SessionStore]: nunca tiene en memoria más de [MAX_ROWS].
@@ -103,7 +111,8 @@ internal class TraceFeed(private val store: SessionStore, private val sessionId:
         val page = store.events(sessionId, if (jump) tailStart else lastSeq, PAGE)
         if (page.isEmpty()) return@withLock
         refreshNames(page)
-        rows.value = if (jump) page else (rows.value + page).takeLast(MAX_ROWS)
+        // Siguiendo, la ventana se queda en las últimas PAGE filas; solo loadOlder la hace crecer.
+        rows.value = if (jump) page else (rows.value + page).takeLast(PAGE)
         lastSeq = page.last().seq
     }
 
@@ -215,7 +224,7 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
                 if (prefix != null) {
                     TextButton(onClick = { ctrl.mute(pkg, prefix); selected = null }, modifier = Modifier.weight(1f)) {
                         Text(
-                            "Silenciar ${prefix.removeSuffix(".")}",
+                            muteLabel(prefix),
                             fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
