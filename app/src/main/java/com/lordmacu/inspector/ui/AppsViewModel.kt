@@ -13,6 +13,7 @@ import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionInfo
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.SessionStores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -26,6 +27,24 @@ import kotlinx.coroutines.withContext
 
 data class AppEntry(val pkg: String, val label: String)
 
+class LoadedSessions(val sessions: Map<String, List<SessionInfo>>, val errors: Map<String, String>)
+
+/** Sesiones por app; una base ilegible no tumba a las demás: su mensaje va a `errors` para mostrarlo en su fila. */
+internal fun loadSessionsFor(pkgs: Set<String>, storeFor: (String) -> SessionStore): LoadedSessions {
+    val errors = HashMap<String, String>()
+    val sessions = pkgs.associateWith { pkg ->
+        try {
+            storeFor(pkg).sessions()
+        } catch (e: SessionStoreTooNewException) {
+            errors[pkg] = e.message ?: "base de sesiones más nueva"
+            emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+    return LoadedSessions(sessions, errors)
+}
+
 class AppsViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx = app.applicationContext
     private val settings = InspectorSettings.getInstance(ctx)
@@ -36,6 +55,9 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
     val live: StateFlow<Map<String, LiveSession>> =
         InspectorConnection.live.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     val sessions = MutableStateFlow<Map<String, List<SessionInfo>>>(emptyMap())
+
+    /** Apps cuya base de sesiones no se pudo abrir (p. ej. la creó una versión más nueva): mensaje en español. */
+    val storeErrors = MutableStateFlow<Map<String, String>>(emptyMap())
 
     /** null = aún no se sabe; true = inspectord respondió a `status`. */
     val daemonOk = MutableStateFlow<Boolean?>(null)
@@ -62,9 +84,9 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadSessions() {
         val en = runCatching { settings.enabledApps.first() }.getOrDefault(emptySet())
-        sessions.value = withContext(Dispatchers.IO) {
-            en.associateWith { pkg -> runCatching { storeFor(pkg).sessions() }.getOrDefault(emptyList()) }
-        }
+        val r = withContext(Dispatchers.IO) { loadSessionsFor(en, ::storeFor) }
+        sessions.value = r.sessions
+        storeErrors.value = r.errors
     }
 
     /** Reconecta (sin relanzarla) con la app [pkg] cuyo enlace se perdió y que sigue viva. */

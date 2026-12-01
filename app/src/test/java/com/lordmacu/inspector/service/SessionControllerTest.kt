@@ -179,4 +179,19 @@ class SessionControllerTest {
         assertEquals(listOf(4242), connects)
         assertEquals(0L, launches.get())
     }
+
+    @Test fun tooNewStoreFailsStartWithSpanishMessage() = runBlocking {
+        val pkg = "com.too.new"
+        SessionStore(ctx, pkg).also { it.openSession("1", 1, 1); it.writableDatabase.version = 99; it.close() }
+        val rec = SessionRecorder({ p -> SessionStore(ctx, p) }) { System.currentTimeMillis() }
+        val gate = CompletableDeferred<Unit>()
+        val c = SessionController(
+            scope, rec, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) },
+            { _, _, _ -> Result.success(7) }, { FakeLink(emptyList()) },
+        )
+        c.launch(pkg, false)
+        gate.complete(Unit)
+        val err = awaitState(c, pkg, SessionState.FAILED).error!!
+        assertTrue(err, err.contains("esta base la creó una versión más nueva del Inspector"))
+    }
 }

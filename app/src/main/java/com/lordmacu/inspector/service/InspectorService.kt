@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.service
 
+import com.lordmacu.inspector.store.SessionStoreTooNewException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -44,7 +45,11 @@ class InspectorService : Service() {
             val now = System.currentTimeMillis()
             for (pkg in SessionStores.knownPackages(applicationContext)) {
                 runCatching {
-                    val store = storeFor(pkg)
+                    // Una base más nueva que este Inspector se salta (un aviso en el log); no se toca ni se cierra nada.
+                    val store = SessionStores.tryGet(applicationContext, pkg).getOrElse {
+                        if (it is SessionStoreTooNewException) { Log.w("Inspector", "$pkg: ${it.message}"); return@runCatching }
+                        throw it
+                    }
                     val orphan = store.sessions().firstOrNull { it.endedAt == null }  // la más reciente abierta
                     store.closeOrphans(now)
                     // Si la app de esa sesión sigue viva con su agente, se ofrece reconectar sin relanzarla.
