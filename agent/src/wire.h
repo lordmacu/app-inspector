@@ -1,0 +1,46 @@
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+#include <vector>
+
+namespace insp {
+
+// Little-endian. Trama: u32 len | u8 type | payload (ver protocol.md).
+class WireWriter {
+ public:
+  explicit WireWriter(std::vector<uint8_t>& out) : o_(out) {}
+  void begin(uint8_t type) { start_ = o_.size(); u32(0); u8(type); }
+  void end() { uint32_t n = (uint32_t)(o_.size() - start_ - 4); for (int i = 0; i < 4; i++) o_[start_ + i] = (uint8_t)(n >> (8 * i)); }
+  void u8(uint8_t v) { o_.push_back(v); }
+  void u16(uint16_t v) { raw(v); }
+  void u32(uint32_t v) { raw(v); }
+  void u64(uint64_t v) { raw(v); }
+  void i32(int32_t v) { raw((uint32_t)v); }
+  void i64(int64_t v) { raw((uint64_t)v); }
+  void f32(float v) { uint32_t b; std::memcpy(&b, &v, 4); raw(b); }
+  void f64(double v) { uint64_t b; std::memcpy(&b, &v, 8); raw(b); }
+  void str(std::string_view s) { u32((uint32_t)s.size()); o_.insert(o_.end(), s.begin(), s.end()); }
+
+  void valueVoid() { u8(0); }
+  void valueNull() { u8(1); }
+  void valueInt(int32_t v) { u8(2); i32(v); }
+  void valueLong(int64_t v) { u8(3); i64(v); }
+  void valueFloat(float v) { u8(4); f32(v); }
+  void valueDouble(double v) { u8(5); f64(v); }
+  void valueBool(bool v) { u8(6); u8(v ? 1 : 0); }
+  void valueChar(uint16_t v) { u8(7); u16(v); }
+  // Corta en maxBytes sin partir un caracter UTF-8 y marca truncated.
+  void valueString(std::string_view s, size_t maxBytes);
+  void valueObject(std::string_view sig, uint32_t hash) { u8(9); str(sig); u32(hash); }
+  void valueArray(std::string_view sig, uint32_t length, uint32_t hash) { u8(10); str(sig); u32(length); u32(hash); }
+  void valueBoxedHeader(std::string_view sig) { u8(11); str(sig); }  // seguido de un value
+  void valueUnreadable() { u8(12); }
+
+ private:
+  template <class T> void raw(T v) { for (size_t i = 0; i < sizeof(T); i++) o_.push_back((uint8_t)(v >> (8 * i))); }
+  std::vector<uint8_t>& o_;
+  size_t start_ = 0;
+};
+
+}  // namespace insp

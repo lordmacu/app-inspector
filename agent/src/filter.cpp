@@ -1,0 +1,33 @@
+#include "filter.h"
+
+namespace insp {
+
+static std::vector<std::string> toInternal(std::vector<std::string> v) {
+  for (auto& s : v) for (auto& c : s) if (c == '.') c = '/';
+  return v;
+}
+
+void Filter::set(std::vector<std::string> inc, std::vector<std::string> exc) {
+  include_ = toInternal(std::move(inc));
+  exclude_ = toInternal(std::move(exc));
+}
+
+static bool anyPrefix(const std::vector<std::string>& v, std::string_view name) {
+  for (const auto& p : v) if (name.substr(0, p.size()) == p) return true;
+  return false;
+}
+
+bool Filter::matches(std::string_view sig) const {
+  if (!sig.empty() && sig[0] == 'L') sig.remove_prefix(1);
+  if (anyPrefix(exclude_, sig)) return false;
+  return include_.empty() || anyPrefix(include_, sig);
+}
+
+Filter Filter::appPreset() {
+  Filter f;
+  f.set({}, {"android.", "androidx.", "java.", "javax.", "jdk.", "kotlin.", "kotlinx.", "com.android.",
+             "com.google.", "dalvik.", "libcore.", "sun.", "org.json."});
+  return f;
+}
+
+}  // namespace insp

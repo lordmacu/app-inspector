@@ -27,7 +27,7 @@ static bool readType(std::string_view sig, size_t& i, JType& t) {
 }
 
 bool parseSignature(std::string_view sig, ParsedSig& out) {
-  out.params.clear();
+  out.params.clear(); out.ret = JType::Void;
   if (sig.empty() || sig[0] != '(') return false;
   size_t i = 1;
   while (i < sig.size() && sig[i] != ')') {
