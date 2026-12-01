@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -74,6 +75,13 @@ std::mutex gArmMu;
 std::atomic<Armed*> gArmed[kMaxArmed];
 std::atomic<int> gArmedN{0};
 bool gLocals;
+// Diagnostico (siempre): descartes por gancho. Con stats=1 ademas disparos y tiempo dentro del callback por gancho, y
+// ClassPrepare. Se resumen en el log desde el hilo emisor (hooksLogStats), nunca desde un callback.
+bool gStats;
+std::atomic<uint64_t>* gHits;
+std::atomic<uint64_t>* gHitNs;
+std::atomic<uint64_t>* gHookDrops;
+std::atomic<uint64_t> gPrepareN{0}, gPrepareNs{0};
 jclass gByteArray;  // global ref de [B: toda operacion de arreglo se hace solo sobre instancias de [B
 int gConnHook = -1;  // hookId del gancho virtual net.conn
 ConnSeenSet gSeen;   // objIds ya anunciados con net.conn
@@ -87,7 +95,7 @@ struct NetFields {
 
 // ClassPrepare que llegaron con el hilo ocupado (tBusy) o terminando: se arman en el siguiente callback de ganchos.
 std::mutex gDeferMu;
-std::vector<jclass> gDeferred;  // global refs
+std::vector<jclass>& gDeferred = *new std::vector<jclass>;  // global refs; nunca se libera (sin destructor al salir)
 std::atomic<bool> gHasDeferred{false};
 
 // Lo que el retorno necesita de la entrada, por paso de onReturn: refs como global refs (se leen en el retorno: el
@@ -136,8 +144,10 @@ std::vector<uint8_t>& hookFrame() {
   return f;
 }
 
+// Una trama de red de 64 KiB deja tHookFrame en ~66 KiB y se reutiliza; mas de la mitad del ring (dos BYTES grandes en
+// la misma trama) se devuelve enseguida: un hilo no retiene 128-256 KiB para siempre.
 void releaseHookFrameIfBig() {
-  if (tHookFrame.capacity() > kHookRingBytes) std::vector<uint8_t>().swap(tHookFrame);
+  if (tHookFrame.capacity() > kHookRingBytes / 2) std::vector<uint8_t>().swap(tHookFrame);
 }
 
 uint64_t nowNanos() {
@@ -528,22 +538,32 @@ struct FieldInfo {
 // clase es una weak global ref validada con IsSameObject, asi que dos clases homonimas de loaders distintos no comparten
 // jfieldID, una clase descargada deja de acertar y no se fija el class loader de un plugin. Lectura sin locks.
 constexpr size_t kFieldCacheMax = 512;
-FieldCache<jweak, FieldInfo, kFieldCacheMax> gFieldCache;
+// Nunca se liberan: un destructor estatico al salir (System.exit) correria mientras otros hilos siguen en callbacks.
+FieldCache<jweak, FieldInfo, kFieldCacheMax>& gFieldCache = *new FieldCache<jweak, FieldInfo, kFieldCacheMax>;
 std::mutex gFieldInsertMu;
 
+// Busca `name` en k y sus superclases. Devuelve true si la respuesta es DEFINITIVA (encontrado, o recorrida toda la
+// jerarquia sin errores y no esta): solo esa se cachea. Un error de JVMTI o el limite de 12 niveles no dejan una
+// negativa permanente.
 bool scanField(Ctx& c, jclass k, const char* name, FieldInfo& out) {
   jclass cur = k;
   bool owned = false;  // cur es una ref local propia (superclase) que hay que soltar
-  for (int depth = 0; cur && depth < 12; depth++) {
+  bool definitive = false;
+  for (int depth = 0; cur; depth++) {
+    if (depth >= 12) break;  // limite: no definitivo
     jint n = 0;
     jfieldID* fs = nullptr;
     if (c.ti->GetClassFields(cur, &n, &fs) != JVMTI_ERROR_NONE) break;
-    bool found = false;
+    bool found = false, err = false;
     for (jint i = 0; i < n && !found; i++) {
       char *nm = nullptr, *sg = nullptr;
-      if (c.ti->GetFieldName(cur, fs[i], &nm, &sg, nullptr) == JVMTI_ERROR_NONE && nm && sg && std::strcmp(nm, name) == 0) {
+      if (c.ti->GetFieldName(cur, fs[i], &nm, &sg, nullptr) != JVMTI_ERROR_NONE || !nm || !sg) {
+        err = true;
+      } else if (std::strcmp(nm, name) == 0) {
         jint mods = 0;
-        if (c.ti->GetFieldModifiers(cur, fs[i], &mods) == JVMTI_ERROR_NONE && !(mods & 0x0008)) {  // no estatico
+        if (c.ti->GetFieldModifiers(cur, fs[i], &mods) != JVMTI_ERROR_NONE) {
+          err = true;
+        } else if (!(mods & 0x0008)) {  // no estatico
           out.found = true;
           out.fid = fs[i];
           out.sig = sg;
@@ -555,13 +575,15 @@ bool scanField(Ctx& c, jclass k, const char* name, FieldInfo& out) {
     }
     dealloc(c.ti, fs);
     if (found) { if (owned) c.jni->DeleteLocalRef(cur); return true; }
+    if (err) break;
     jclass sup = c.jni->GetSuperclass(cur);
     if (owned) c.jni->DeleteLocalRef(cur);
     cur = sup;
     owned = true;
+    if (!cur) definitive = true;  // llego a la raiz sin encontrarlo
   }
   if (owned && cur) c.jni->DeleteLocalRef(cur);
-  return false;
+  return definitive;
 }
 
 // Campo de instancia `name` de la clase de `o` (o de sus superclases) por JVMTI: no usa GetFieldID (que construiria un
@@ -578,13 +600,16 @@ jfieldID fieldByName(Ctx& c, jobject o, const char* name, std::string& sig) {
     return hit->fid;
   }
   FieldInfo info;
-  scanField(c, k, name, info);
-  jweak weak = c.jni->NewWeakGlobalRef(k);
-  c.jni->DeleteLocalRef(k);
-  if (weak) {
-    std::lock_guard<std::mutex> g(gFieldInsertMu);
-    if (!gFieldCache.insert(name, weak, info)) c.jni->DeleteWeakGlobalRef(weak);
+  // Se cachea solo una respuesta definitiva, con lugar en la cache y si otro hilo no la inserto mientras tanto (se
+  // vuelve a buscar bajo el mutex: sin duplicados).
+  if (scanField(c, k, name, info) && gFieldCache.size() < kFieldCacheMax) {
+    if (jweak weak = c.jni->NewWeakGlobalRef(k)) {
+      std::lock_guard<std::mutex> g(gFieldInsertMu);
+      bool dup = gFieldCache.find(name, [&](jweak w) { return c.jni->IsSameObject(w, k) == JNI_TRUE; }) != nullptr;
+      if (dup || !gFieldCache.insert(name, weak, info)) c.jni->DeleteWeakGlobalRef(weak);
+    }
   }
+  c.jni->DeleteLocalRef(k);
   if (!info.found) return nullptr;
   sig = info.sig;
   return info.fid;
@@ -894,18 +919,27 @@ bool isIdStep(StepOp op) { return op == StepOp::ThisId || op == StepOp::IdField;
 constexpr size_t kShrinkMargin = 256;   // holgura bajo el lugar libre del ring al recortar
 constexpr size_t kShrinkFloor = 4096;   // no se recorta un BYTES por debajo de esto (se descarta, contado)
 std::atomic<uint64_t> gNetShrunk{0}, gNetDropped{0};
-std::atomic<uint64_t> gNetLogNs{0};
 
-// Diagnostico (a lo sumo uno por segundo): cuanto ocupa el ring de este hilo, hace cuanto no da vuelta el emisor y
-// cuanto tiene pendiente de enviar al cliente. Separa "emisor sin CPU" de "emisor esperando al socket".
-void logNetPressure(const char* name, size_t frame, bool ok) {
-  uint64_t now = nowNanos(), last = gNetLogNs.load(std::memory_order_relaxed);
-  if (now - last < 1000000000ull || !gNetLogNs.compare_exchange_strong(last, now)) return;
+// Diagnostico de red: la ultima trama recortada/descartada con cuanto ocupaba el ring de su hilo, hace cuanto no daba
+// vuelta el emisor y cuanto tenia pendiente de enviar (separa "emisor sin CPU" de "emisor esperando al socket"). El
+// callback solo guarda numeros (atomicos, sin bloquear); el log lo escribe el hilo emisor (hooksLogStats).
+struct NetPressure {
+  std::atomic<uint64_t> seq{0};
+  std::atomic<const char*> name{nullptr};
+  std::atomic<size_t> frame{0}, used{0}, pend{0};
+  std::atomic<uint64_t> lagMs{0};
+  std::atomic<bool> ok{false};
+} gNetPressure;
+
+void noteNetPressure(const char* name, size_t frame, bool ok) {
   size_t freeB = hookRingFree();
-  HLOG("red: %s %s trama=%zu ring usado=%zu/%zu emisor sin vuelta=%llu ms pendiente=%zu (recortados=%llu descartados=%llu)",
-       name, ok ? "recortado" : "descartado", frame, kHookRingBytes - std::min(freeB, kHookRingBytes), kHookRingBytes,
-       static_cast<unsigned long long>(emitterLagNs() / 1000000), emitterPendBytes(),
-       static_cast<unsigned long long>(gNetShrunk.load()), static_cast<unsigned long long>(gNetDropped.load()));
+  gNetPressure.name.store(name, std::memory_order_relaxed);
+  gNetPressure.frame.store(frame, std::memory_order_relaxed);
+  gNetPressure.used.store(kHookRingBytes - std::min(freeB, kHookRingBytes), std::memory_order_relaxed);
+  gNetPressure.pend.store(emitterPendBytes(), std::memory_order_relaxed);
+  gNetPressure.lagMs.store(emitterLagNs() / 1000000, std::memory_order_relaxed);
+  gNetPressure.ok.store(ok, std::memory_order_relaxed);
+  gNetPressure.seq.fetch_add(1, std::memory_order_release);
 }
 
 void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const ReturnSite* site, const Saved* saved) {
@@ -940,8 +974,9 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   }
   bool ok = emit(f.data(), f.size(), Channel::Hooks);
   if (shrunk) gNetShrunk.fetch_add(1, std::memory_order_relaxed);
+  if (!ok) gHookDrops[c.a->hook].fetch_add(1, std::memory_order_relaxed);
   if (!ok && net) gNetDropped.fetch_add(1, std::memory_order_relaxed);
-  if ((shrunk || !ok) && net) logNetPressure(gTable[c.a->hook].name, f.size(), ok);
+  if ((shrunk || !ok) && net) noteNetPressure(gTable[c.a->hook].name, f.size(), ok);
   releaseHookFrameIfBig();
 }
 
@@ -1089,6 +1124,7 @@ void maybeConn(Ctx& c, const HookSpec& h, uint8_t phase, uint64_t objId, jobject
   w.valueBool((h.flags & kHookTls) != 0);
   w.end();
   if (emit(f.data(), f.size(), Channel::Hooks)) gSeen.insert(objId);
+  else gHookDrops[gConnHook].fetch_add(1, std::memory_order_relaxed);
 }
 
 // Un gancho kHookInner (SSLEngine, TCP) llamado debajo de un kHookOuter (stream de ConscryptEngineSocket): esos bytes
@@ -1100,19 +1136,15 @@ struct OuterMark {
 };
 thread_local OuterMark tOuter;
 
-void markOuter(Ctx& c) {
-  jint d = 0;
-  if (c.ti->GetFrameCount(c.th, &d) == JVMTI_ERROR_NONE) tOuter = OuterMark{d, c.a->m};
-}
+void markOuter(Ctx& c, jint depth) { tOuter = OuterMark{depth, c.a->m}; }
 
 // Se valida con UN GetFrameLocation: el frame a esa profundidad sigue siendo ese metodo (si el outer ya salio, normal o
 // por excepcion, ahi hay otra cosa). Casos borde (ver la nota): solo se recuerda el outer mas reciente (TLS dentro de
 // TLS: al volver del interno, el externo deja de callar a los de abajo: se emite de mas, nunca de menos); y TODO lo
 // que corra debajo de un tls.* en el mismo hilo (p. ej. I/O de un TrustManager/OCSP durante el handshake) se calla.
-bool underOuter(Ctx& c) {
-  if (!tOuter.m) return false;
-  jint cur = 0;
-  if (c.ti->GetFrameCount(c.th, &cur) != JVMTI_ERROR_NONE || cur <= tOuter.depth) return false;
+// cur = profundidad del frame actual (ya calculada por onEntry: un solo GetFrameCount por disparo).
+bool underOuter(Ctx& c, jint cur) {
+  if (!tOuter.m || cur <= tOuter.depth) return false;
   jmethodID m = nullptr;
   jlocation loc = 0;
   if (c.ti->GetFrameLocation(c.th, cur - tOuter.depth, &m, &loc) != JVMTI_ERROR_NONE) return false;
@@ -1131,20 +1163,23 @@ jobject idObject(Ctx& c) {
 }
 
 void onEntry(Ctx& c, const HookSpec& h) {
+  // Un solo GetFrameCount por disparo: lo usan la pila de estados (track) y la marca TLS (outer/inner).
   jint depth = 0;
-  bool tracked = c.a->track && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE;
-  if (c.a->track && !tracked && c.a->cap) countDropped(Channel::Hooks);  // sin profundidad no se apila: su retorno no saldra
+  bool needDepth = c.a->track || (h.flags & (kHookOuter | kHookInner));
+  bool haveDepth = needDepth && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE;
+  bool tracked = c.a->track && haveDepth;
+  if (c.a->track && !tracked && c.a->cap) countDropped(Channel::Hooks, DropWhy::NoDepth);  // sin profundidad no se apila: su retorno no saldra
   // Location 0 como cabeza de un bucle y ya hay una entrada de este metodo a esta profundidad: puede ser otra vuelta
   // del mismo frame o una llamada NUEVA tras otra que salio por excepcion; no se distingue. No se emite la entrada
   // (descarte contado) y el frame queda ambiguo: su retorno sale con UNREADABLE en lo capturado, nunca con datos de
   // otra llamada.
   if (tracked && c.a->zeroIsTarget && tSaved.topIs(depth, c.a)) {
     tSaved.markTopAmbiguous([&](Saved& e) { releaseSaved(c.jni, e); });
-    countDropped(Channel::Hooks);
+    countDropped(Channel::Hooks, DropWhy::Ambiguous);
     return;
   }
-  if (h.flags & kHookOuter) markOuter(c);
-  bool skip = (h.flags & kHookInner) && underOuter(c);
+  if ((h.flags & kHookOuter) && haveDepth) markOuter(c, depth);
+  bool skip = (h.flags & kHookInner) && haveDepth && underOuter(c, depth);
   uint64_t objId = 0;
   if (c.a->wantId && !skip) {
     LocalFrame lf(c.jni);
@@ -1170,7 +1205,7 @@ void onEntry(Ctx& c, const HookSpec& h) {
       for (uint8_t i = 0; i < h.onReturn.n && lf.ok; i++) saveStep(c, h.onReturn.steps[i], s.st[i]);
     }
     SavedGuard own{c.jni, &s};  // las refs del Saved nuevo se sueltan si push lanza antes de apilarlo
-    if (tSaved.push(s, [&](Saved& e) { releaseDropped(c, e, depth); })) countDropped(Channel::Hooks);
+    if (tSaved.push(s, [&](Saved& e) { releaseDropped(c, e, depth); })) countDropped(Channel::Hooks, DropWhy::Evicted);
     own.s = nullptr;  // apilado: ahora es de tSaved
   }
   if (c.a->entryEvent && !skip) emitHook(c, 0, h.onEntry, objId, nullptr, nullptr);
@@ -1230,11 +1265,16 @@ void initNetFields(JNIEnv* jni) {
 
 }  // namespace
 
-void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
+void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
+  uint64_t t0 = nowNanos();
   gTable = hookTable(&gCount);
   if (gCount > 0xFFFF) gCount = 0xFFFF;
   gStatus = new std::atomic<uint8_t>[gCount];
   for (size_t i = 0; i < gCount; i++) gStatus[i].store(kHookPending);
+  // Nunca se liberan (como el resto del estado global: ningun destructor estatico corre bajo un callback al salir).
+  gHits = new std::atomic<uint64_t>[gCount]();
+  gHitNs = new std::atomic<uint64_t>[gCount]();
+  gHookDrops = new std::atomic<uint64_t>[gCount]();
   auto* byClass = new std::unordered_map<std::string, std::vector<uint16_t>>;
 
   jclass ba = jni->FindClass("[B");
@@ -1248,12 +1288,17 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
   for (size_t i = 0; i < gCount; i++) {
     std::string why;
     auto id = static_cast<uint16_t>(i);
+    // Ganchos de prueba (e2e): solo en la fixture. En cualquier otra app ni se anuncian ni se arman (ByteArrayInputStream.read
+    // disparaba miles de veces en el arranque de Kino).
+    if (!testHooks && std::strcmp(gTable[i].category, kTestCategory) == 0) continue;
     if (!validateHook(gTable, i, why)) { setStatus(id, kHookUnavailable, ("gancho invalido: " + why).c_str()); continue; }
-    if (!can) { setStatus(id, kHookUnavailable, "sin breakpoints"); continue; }
-    if (gTable[i].flags & kHookVirtual) {  // sin metodo: su HOOK_DEF sale ya; lo emite el motor
+    // Virtuales antes de mirar los breakpoints: los de excepciones (events.cpp) no los necesitan. net.conn sin
+    // breakpoints queda "activo" pero nunca dispara (lo emiten los ganchos de red).
+    if (gTable[i].flags & kHookVirtual) {  // sin metodo: su HOOK_DEF sale ya; lo emite el motor o events.cpp
       if (setStatus(id, kHookAvailable, nullptr) && std::strcmp(gTable[i].name, kNetConnName) == 0) gConnHook = id;
       continue;
     }
+    if (!can) { setStatus(id, kHookUnavailable, "sin breakpoints"); continue; }
     (*byClass)[std::string("L") + gTable[i].cls + ";"].push_back(id);
   }
   if (can) initNetFields(jni);
@@ -1270,24 +1315,16 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
   // El fin de hilo suelta las global refs guardadas en la entrada (tSaved).
   if (ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_THREAD_END, nullptr) != JVMTI_ERROR_NONE)
     HLOG("ganchos: no se pudo habilitar ThreadEnd (los estados de hilos muertos no se liberan)");
-  // ClassPrepare antes de recorrer las cargadas: una clase preparada entre medio se resuelve dos veces (idempotente).
+  // ClassPrepare antes de pedir las del sistema: una clase preparada entre medio se resuelve dos veces (idempotente).
   bool prepare = ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, nullptr) == JVMTI_ERROR_NONE;
   if (!prepare) HLOG("ganchos: no se pudo habilitar ClassPrepare (solo clases ya cargadas o del sistema)");
 
-  jint n = 0;
-  jclass* ks = nullptr;
-  if (ti->GetLoadedClasses(&n, &ks) == JVMTI_ERROR_NONE && ks) {
-    for (jint i = 0; i < n; i++) {
-      jint st = 0;
-      if (ti->GetClassStatus(ks[i], &st) == JVMTI_ERROR_NONE && (st & JVMTI_CLASS_STATUS_PREPARED) &&
-          !(st & (JVMTI_CLASS_STATUS_ARRAY | JVMTI_CLASS_STATUS_PRIMITIVE)))
-        resolveIfHooked(ti, ks[i]);
-      jni->DeleteLocalRef(ks[i]);
-    }
-    dealloc(ti, ks);
-  }
-
-  // Clases del sistema que no estaban cargadas: cargarlas (sin inicializar) para saber si existen en esta version.
+  // Sin recorrer GetLoadedClasses (27k clases en Kino: GetClassStatus + GetClassSignature por clase, en el hilo
+  // principal antes de que corra la app): el agente solo se carga al arrancar (wrap), y en VMInit no hay cargada ninguna
+  // clase fuera del boot classpath (el codigo de la app aun no corrio). Las del boot classpath se piden por nombre
+  // (FindClass: la busca si ya esta cargada o la carga sin inicializar); las demas llegan por ClassPrepare.
+  uint64_t t1 = nowNanos();
+  int found = 0;
   for (const auto& e : *gByClass) {
     uint16_t id = e.second.front();
     if (gStatus[id].load(std::memory_order_acquire) != kHookPending) continue;
@@ -1301,16 +1338,25 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni) {
       for (uint16_t j : e.second) setStatus(j, kHookUnavailable, "la clase no existe en esta version");
       continue;
     }
+    found++;
     resolveClass(ti, k, e.second);
     jni->DeleteLocalRef(k);
   }
-  HLOG("ganchos: %zu en la tabla, %d metodos armados", gCount, gArmedN.load());
+  uint64_t t2 = nowNanos();
+  HLOG("ganchos: %zu en la tabla, %d metodos armados; hooksInit %llu ms (tabla %llu, FindClass+armado %d clases %llu)",
+       gCount, gArmedN.load(), static_cast<unsigned long long>((t2 - t0) / 1000000),
+       static_cast<unsigned long long>((t1 - t0) / 1000000), found, static_cast<unsigned long long>((t2 - t1) / 1000000));
 }
 
 void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
   if (!gByClass) return;
+  uint64_t t0 = gStats ? nowNanos() : 0;
   drainDeferred(ti, jni);
   resolveIfHooked(ti, k);
+  if (gStats) {
+    gPrepareN.fetch_add(1, std::memory_order_relaxed);
+    gPrepareNs.fetch_add(nowNanos() - t0, std::memory_order_relaxed);
+  }
 }
 
 void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
@@ -1331,13 +1377,22 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
   if (gByClass) drainDeferred(ti, jni);
   const Armed* a = findArmed(m);
   if (!a) return;
+  struct HitStat {  // stats=1: disparos y tiempo dentro del callback, por gancho
+    uint16_t id;
+    uint64_t t0;
+    ~HitStat() {
+      if (!t0) return;
+      gHits[id].fetch_add(1, std::memory_order_relaxed);
+      gHitNs[id].fetch_add(nowNanos() - t0, std::memory_order_relaxed);
+    }
+  } stat{a->hook, gStats ? nowNanos() : 0};
   const HookSpec& h = gTable[a->hook];
   ClearOwnException clear{jni, !jni->ExceptionCheck()};  // nunca tocar una excepcion que no sea nuestra
   LocalFrame lf(jni);
-  if (!lf.ok) { countDropped(Channel::Hooks); return; }
+  if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }
   if (loc == 0 && a->entryBp) {
     if (a->cap && !a->rate.take(nowNanos())) {  // gancho caliente: el exceso se cuenta y no se procesa
-      countDropped(Channel::Hooks);
+      countDropped(Channel::Hooks, DropWhy::HotCap);
       if (a->track) {
         // Su retorno no tiene que emparejarse con el Saved viejo de una llamada que lanzo (misma profundidad): se sacan los
         // frames que ya no existen (emitiendo sus "threw") para que popMatch no encuentre nada.
@@ -1364,6 +1419,83 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
 }
 
 uint64_t hookNowNanos() { return nowNanos(); }
+
+void hooksSetStats(bool on) { gStats = on; }
+
+void hooksNoteDrop(uint16_t id) {
+  if (gHookDrops && id < gCount) gHookDrops[id].fetch_add(1, std::memory_order_relaxed);
+}
+
+void hooksNoteHit(uint16_t id, uint64_t ns) {
+  if (!gStats || !gHits || id >= gCount) return;
+  gHits[id].fetch_add(1, std::memory_order_relaxed);
+  gHitNs[id].fetch_add(ns, std::memory_order_relaxed);
+}
+
+bool hooksUnavailable(uint16_t id) {
+  return gStatus && id < gCount && gStatus[id].load(std::memory_order_acquire) == kHookUnavailable;
+}
+
+// Hilo emisor, a lo sumo una vez por segundo y solo si algo cambio: descartes por motivo y por gancho, la ultima
+// presion de red y (stats=1) disparos y tiempo por gancho. Nunca desde un callback.
+void hooksLogStats() {
+  static uint64_t lastNs, lastSig, lastNetSeq;
+  uint64_t now = nowNanos();
+  if (now - lastNs < 1000000000ull) return;
+  lastNs = now;
+  uint64_t netSeq = gNetPressure.seq.load(std::memory_order_acquire);
+  if (netSeq != lastNetSeq) {
+    lastNetSeq = netSeq;
+    const char* nm = gNetPressure.name.load(std::memory_order_relaxed);
+    HLOG("red: %s %s trama=%zu ring usado=%zu/%zu emisor sin vuelta=%llu ms pendiente=%zu (recortados=%llu descartados=%llu)",
+         nm ? nm : "?", gNetPressure.ok.load() ? "recortado" : "descartado", gNetPressure.frame.load(),
+         gNetPressure.used.load(), kHookRingBytes, static_cast<unsigned long long>(gNetPressure.lagMs.load()),
+         gNetPressure.pend.load(), static_cast<unsigned long long>(gNetShrunk.load()),
+         static_cast<unsigned long long>(gNetDropped.load()));
+  }
+  // Firma barata de "algo cambio": suma de todos los contadores.
+  uint64_t sig = gPrepareN.load() + ringFullDropped(Channel::Hooks) + ringFullDropped(Channel::Trace);
+  for (int w = 0; w < static_cast<int>(DropWhy::Count); w++) sig += droppedFor(static_cast<DropWhy>(w));
+  for (size_t i = 0; gHits && i < gCount; i++) sig += gHits[i].load() + gHookDrops[i].load();
+  if (sig == lastSig) return;
+  lastSig = sig;
+  char buf[1024];
+  size_t at = 0;
+  auto add = [&](const char* fmt, auto... args) {
+    if (at >= sizeof buf) return;
+    int k = std::snprintf(buf + at, sizeof buf - at, fmt, args...);
+    if (k > 0) at += static_cast<size_t>(k);
+  };
+  add("descartes: ring-lleno ganchos=%llu traza=%llu", static_cast<unsigned long long>(ringFullDropped(Channel::Hooks)),
+      static_cast<unsigned long long>(ringFullDropped(Channel::Trace)));
+  for (int w = 0; w < static_cast<int>(DropWhy::Count); w++)
+    if (uint64_t n = droppedFor(static_cast<DropWhy>(w)))
+      add(" %s=%llu", dropWhyName(static_cast<DropWhy>(w)), static_cast<unsigned long long>(n));
+  for (size_t i = 0; gHookDrops && i < gCount; i++)
+    if (uint64_t n = gHookDrops[i].load()) add(" [%zu %s]=%llu", i, gTable[i].name, static_cast<unsigned long long>(n));
+  HLOG("%s", buf);
+  if (!gStats || !gHits) return;
+  // Los 10 ganchos con mas disparos.
+  at = 0;
+  uint64_t total = 0, totalNs = 0;
+  std::vector<size_t> ids;
+  for (size_t i = 0; i < gCount; i++) {
+    total += gHits[i].load();
+    totalNs += gHitNs[i].load();
+    if (gHits[i].load()) ids.push_back(i);
+  }
+  std::sort(ids.begin(), ids.end(), [](size_t x, size_t y) { return gHits[x].load() > gHits[y].load(); });
+  add("stats: disparos=%llu cb=%llu ms prepare=%llu (%llu ms)", static_cast<unsigned long long>(total),
+      static_cast<unsigned long long>(totalNs / 1000000), static_cast<unsigned long long>(gPrepareN.load()),
+      static_cast<unsigned long long>(gPrepareNs.load() / 1000000));
+  for (size_t k = 0; k < ids.size() && k < 10; k++) {
+    size_t i = ids[k];
+    const char* cls = gTable[i].cls ? std::strrchr(gTable[i].cls, '/') : nullptr;
+    add(" | %zu %s %s.%s n=%llu %llu us", i, gTable[i].name, cls ? cls + 1 : "", gTable[i].method ? gTable[i].method : "",
+        static_cast<unsigned long long>(gHits[i].load()), static_cast<unsigned long long>(gHitNs[i].load() / 1000));
+  }
+  HLOG("%s", buf);
+}
 
 void hooksMarkUnavailable(uint16_t id, const char* why) {
   if (gStatus && id < gCount) setStatus(id, kHookUnavailable, why, true);

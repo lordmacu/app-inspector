@@ -35,6 +35,8 @@ struct RingSlot {
 std::atomic<RingSlot*> gSlots[kMaxRings];
 std::atomic<int> gSlotCount{0};
 std::atomic<uint64_t> gNoRingDropped[2];  // por canal (indice = Channel)
+std::atomic<uint64_t> gDropWhy[static_cast<int>(DropWhy::Count)];
+std::atomic<void (*)()> gTick{nullptr};
 
 thread_local bool tDead;  // trivial: sigue valido despues de los destructores del hilo
 
@@ -70,7 +72,8 @@ RingSlot* claimRing() noexcept {
 
 // Registro de HOOK_DEF: tramas completas concatenadas (solo crece, acotado por kHookDefRegistryBytes).
 std::mutex gHookDefMu;
-std::vector<uint8_t> gHookDefs;
+// Nunca se libera: sin destructor estatico al salir mientras el emisor o un callback lo usan.
+std::vector<uint8_t>& gHookDefs = *new std::vector<uint8_t>;
 
 std::mutex gClientMu;
 
@@ -79,7 +82,7 @@ std::mutex gClientMu;
 // emisor (notify sin tomar el mutex: un futex wake, no bloquea). Si el aviso se pierde, el emisor despierta igual a los
 // 20 ms.
 std::mutex gWakeMu;
-std::condition_variable gWakeCv;
+std::condition_variable& gWakeCv = *new std::condition_variable;  // el emisor espera en ella hasta el final del proceso
 std::atomic<bool> gWake{false};
 int gClientFd = -1;
 uint64_t gClientGen = 0;  // cambia en cada attach/detach: el emisor detecta cliente nuevo aunque se repita el fd
@@ -269,15 +272,39 @@ uint64_t emitterLagNs() noexcept {
 
 size_t emitterPendBytes() noexcept { return gEmitterPend.load(std::memory_order_relaxed); }
 
-void countDropped(Channel ch) noexcept { gNoRingDropped[static_cast<int>(ch)].fetch_add(1, std::memory_order_relaxed); }
+void countDropped(Channel ch) noexcept { countDropped(ch, DropWhy::Other); }
+
+void countDropped(Channel ch, DropWhy why) noexcept {
+  gNoRingDropped[static_cast<int>(ch)].fetch_add(1, std::memory_order_relaxed);
+  gDropWhy[static_cast<int>(why)].fetch_add(1, std::memory_order_relaxed);
+}
+
+uint64_t droppedFor(DropWhy why) noexcept { return gDropWhy[static_cast<int>(why)].load(std::memory_order_relaxed); }
+
+const char* dropWhyName(DropWhy why) noexcept {
+  static const char* const kNames[] = {"otro", "ocupado", "tope-caliente", "tope-excepciones", "ambiguo", "desalojado",
+                                       "sin-profundidad", "sin-local-frame", "excepcion-c++", "cache-llena", "sin-ring"};
+  static_assert(sizeof kNames / sizeof kNames[0] == static_cast<size_t>(DropWhy::Count), "un nombre por motivo");
+  return kNames[static_cast<int>(why)];
+}
+
+uint64_t ringFullDropped(Channel ch) noexcept {
+  uint64_t n = 0;
+  int c = std::min(gSlotCount.load(std::memory_order_acquire), kMaxRings);
+  for (int i = 0; i < c; i++)
+    if (RingSlot* s = gSlots[i].load(std::memory_order_acquire)) n += (ch == Channel::Hooks ? s->hooks : s->trace).dropped();
+  return n;
+}
+
+void emitterSetTick(void (*fn)()) noexcept { gTick.store(fn, std::memory_order_release); }
 
 bool emit(const uint8_t* frame, size_t n, Channel ch) noexcept {
-  if (tDead) { countDropped(ch); return false; }
+  if (tDead) { countDropped(ch, DropWhy::NoRing); return false; }
   ThreadRing& tr = tRing;
   if (!tr.s) {
-    if (tr.retryIn > 0) { tr.retryIn--; countDropped(ch); return false; }
+    if (tr.retryIn > 0) { tr.retryIn--; countDropped(ch, DropWhy::NoRing); return false; }
     tr.s = claimRing();
-    if (!tr.s) { tr.retryIn = kClaimRetryEvents; countDropped(ch); return false; }
+    if (!tr.s) { tr.retryIn = kClaimRetryEvents; countDropped(ch, DropWhy::NoRing); return false; }
   }
   if (ch != Channel::Hooks) return tr.s->trace.push(frame, n);
   bool ok = tr.s->hooks.push(frame, n);
@@ -398,6 +425,7 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         if (helloNow) backlog.release();
       }
 
+      if (void (*tick)() = gTick.load(std::memory_order_acquire)) tick();
       uint64_t now = monoNs();
       gEmitterLoopNs.store(now, std::memory_order_relaxed);
       gEmitterPend.store(pend.size() - pendOff, std::memory_order_relaxed);

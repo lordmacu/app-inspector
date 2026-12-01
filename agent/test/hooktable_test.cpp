@@ -390,3 +390,19 @@ TEST_CASE("ConnSeenSet: el primer disparo por objId es nuevo; se vacia al llenar
   CHECK(s.size() == 0);
   CHECK(s.insert(0x1234));
 }
+
+TEST_CASE("ganchos de prueba: solo en la fixture; la tabla los marca con la categoria de prueba") {
+  CHECK(insp::testHooksFor("com.lordmacu.fixture"));
+  CHECK_FALSE(insp::testHooksFor("com.arkiv.player.light"));
+  CHECK_FALSE(insp::testHooksFor("com.lordmacu.fixture:remote"));
+  CHECK_FALSE(insp::testHooksFor(""));
+  size_t n = 0;
+  const insp::HookSpec* t = insp::hookTable(&n);
+  bool bais = false;
+  for (size_t i = 0; i < n; i++)
+    if (t[i].cls && std::strcmp(t[i].cls, "java/io/ByteArrayInputStream") == 0) {
+      bais = true;
+      CHECK(std::strcmp(t[i].category, insp::kTestCategory) == 0);  // nunca armado en apps reales
+    }
+  CHECK(bais);
+}

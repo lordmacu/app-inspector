@@ -19,6 +19,7 @@
 #include "budget.h"
 #include "events.h"
 #include "hooks.h"
+#include "hooktable.h"
 #include "jvmti.h"
 #include "options.h"
 #include "server.h"
@@ -206,7 +207,7 @@ MethodInfo* lookup(JNIEnv* jni, jmethodID m) {
   // Zona de la tabla saturada: decidir sin cache; si el metodo pasaba el filtro, el evento se pierde y se cuenta.
   std::string cls;
   if (classSigOf(jni, m, cls) && gFilter.load(std::memory_order_acquire)->matches(cls)) {
-    countDropped();
+    countDropped(Channel::Trace, DropWhy::CacheFull);
     if (!gCacheFullLogged.exchange(true)) LOGI("cache de metodos saturada: eventos descartados (ver DROPPED)");
   }
   return nullptr;
@@ -299,13 +300,13 @@ void methodExit(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jboolean thr
 void JNICALL onMethodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
   if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
   BusyGuard busy;
-  try { methodEntry(ti, jni, th, m); } catch (...) { countDropped(); }
+  try { methodEntry(ti, jni, th, m); } catch (...) { countDropped(Channel::Trace, DropWhy::CppException); }
 }
 
 void JNICALL onMethodExit(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jboolean threw, jvalue rv) {
   if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
   BusyGuard busy;
-  try { methodExit(ti, jni, th, m, threw, rv); } catch (...) { countDropped(); }
+  try { methodExit(ti, jni, th, m, threw, rv); } catch (...) { countDropped(Channel::Trace, DropWhy::CppException); }
 }
 
 void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
@@ -315,54 +316,64 @@ void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
     uint32_t g = gNamesGen.load(std::memory_order_relaxed);
     noteThreadName(g, emitThreadName(ti, jni, th));
   } catch (...) {
-    countDropped();
+    countDropped(Channel::Trace, DropWhy::CppException);
   }
 }
 
 // Ganchos (hooks.cpp): siempre activos, no dependen de la captura. Mismas guardias que la traza.
 void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
   if (!active()) return;
-  if (tBusy || threadExiting()) { countDropped(Channel::Hooks); return; }  // disparo perdido: contado
+  if (tBusy || threadExiting()) { countDropped(Channel::Hooks, DropWhy::Busy); return; }  // disparo perdido: contado
   BusyGuard busy;
   try {
     announceThread(ti, jni, th);  // el THREAD (canal de traza) antes del HOOK: nada de [tid] sin nombre
     hooksOnBreakpoint(ti, jni, th, m, loc);
   } catch (...) {
-    countDropped(Channel::Hooks);
+    countDropped(Channel::Hooks, DropWhy::CppException);
   }
 }
 
 // Eventos de excepciones (events.cpp): activos segun exc=, con un tope total (throw + catch) de kExceptionsPerSecond.
 RateWindow gExcRate{kExceptionsPerSecond};
 
+// stats=1: cuenta el evento y su tiempo dentro del callback (en el gancho virtual con id `id`; -1 = no se cuenta).
+struct ExcStat {
+  int id;
+  uint64_t t0;
+  ~ExcStat() { if (t0 && id >= 0) hooksNoteHit(static_cast<uint16_t>(id), nowNanos() - t0); }
+};
+int gExcThrowHook = -1, gExcCatchHook = -1;
+
 void JNICALL onException(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jobject ex, jmethodID, jlocation) {
   if (tBusy || threadExiting() || !active()) return;
   BusyGuard busy;
+  ExcStat stat{gExcThrowHook, gOpt.stats ? nowNanos() : 0};
   try {
-    if (!gExcRate.take(nowNanos())) { countDropped(Channel::Hooks); return; }  // un solo cobro, aqui
+    if (!gExcRate.take(nowNanos())) { countDropped(Channel::Hooks, DropWhy::ExcCap); return; }  // un solo cobro, aqui
     announceThread(ti, jni, th);
     eventsOnException(ti, jni, m, loc, ex);
-  } catch (...) { countDropped(Channel::Hooks); }
+  } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
 
 void JNICALL onExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jobject ex) {
   if (tBusy || threadExiting() || !active()) return;
   BusyGuard busy;
+  ExcStat stat{gExcCatchHook, gOpt.stats ? nowNanos() : 0};
   try {
-    if (!gExcRate.take(nowNanos())) { countDropped(Channel::Hooks); return; }
+    if (!gExcRate.take(nowNanos())) { countDropped(Channel::Hooks, DropWhy::ExcCap); return; }
     announceThread(ti, jni, th);
     eventsOnExceptionCatch(ti, jni, m, loc, ex);
-  } catch (...) { countDropped(Channel::Hooks); }
+  } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
 
 void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
   if (!active()) return;
   if (tBusy || threadExiting()) {  // no se arma aqui, pero tampoco se pierde: se difiere (y se loguea)
-    try { hooksDeferClass(ti, jni, k); } catch (...) { countDropped(Channel::Hooks); }
+    try { hooksDeferClass(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
     return;
   }
   BusyGuard busy;
-  try { hooksOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks); }
+  try { hooksOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
 
 // Sin guardia de tBusy/threadExiting: solo toca el estado trivial de ganchos del hilo (tSaved) y suelta global refs.
@@ -418,6 +429,11 @@ void cmdDisconnected() {
   setFilter(launchFilter());
 }
 
+// Hilo emisor, al final de cada vuelta: diagnosticos al log (nunca desde un callback de la app).
+void emitterTick() {
+  try { hooksLogStats(); } catch (...) {}
+}
+
 void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
   emitterLoop(static_cast<uint32_t>(gActivePid), gOpt.process, &gCapture);
 }
@@ -440,8 +456,11 @@ bool startAgentThread(JNIEnv* jni, const char* name, jvmtiStartFunction fn, void
   return ok;
 }
 
+uint64_t gLoadNs;  // Agent_OnLoad (CLOCK_MONOTONIC)
+
 void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   if (!active()) return;
+  uint64_t t0 = nowNanos();
   initValues(jni);
   int lfd = serverListen(gActivePid);
   if (lfd < 0) { LOGI("inactivo: motivo=socket @inspector.%d", gActivePid); return; }
@@ -450,10 +469,26 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   LOGI("VMInit pid=%d socket=@inspector.%d hilos=%d trace=%d", gActivePid, gActivePid, ok, gOpt.traceFromStart);
   if (!ok) LOGI("inactivo: motivo=hilos");
   if (ok) {
-    try { hooksInit(gTi, jni); } catch (...) { LOGI("ganchos: error al iniciar"); }
-    try { eventsInit(gTi, jni, gOpt.exc); } catch (...) { LOGI("eventos: error al iniciar"); }
+    emitterSetTick(emitterTick);
+    hooksSetStats(gOpt.stats);
+    if (gOpt.hooks) {
+      try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
+    } else {
+      LOGI("ganchos: desactivados (hooks=0)");
+    }
+    try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
+    size_t n = 0;
+    const HookSpec* t = hookTable(&n);
+    for (size_t i = 0; i < n; i++) {
+      if (!(t[i].flags & kHookVirtual)) continue;
+      if (std::strcmp(t[i].name, "exception.throw") == 0) gExcThrowHook = static_cast<int>(i);
+      if (std::strcmp(t[i].name, "exception.catch") == 0) gExcCatchHook = static_cast<int>(i);
+    }
   }
   if (ok && gOpt.traceFromStart) setCapture(true);
+  uint64_t t1 = nowNanos();
+  LOGI("tiempos: OnLoad->VMInit %llu ms, VMInit %llu ms", static_cast<unsigned long long>((t0 - gLoadNs) / 1000000),
+       static_cast<unsigned long long>((t1 - t0) / 1000000));
 }
 
 std::string selfCmdline() {
@@ -474,6 +509,7 @@ uint32_t currentMaxBytes() { return gMaxBytes.load(std::memory_order_relaxed); }
 
 // Nunca devuelve JNI_ERR: abortaria el arranque de la app. Si algo falla, el agente queda inactivo.
 extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*) {
+  gLoadNs = nowNanos();
   gOpt = parseOptions(options ? options : "");
   std::string cmd = selfCmdline();
   // shouldActivate(): solo el proceso pedido (ver docs/notes/2026-11-30-sigsys-child.md).

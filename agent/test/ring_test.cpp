@@ -24,7 +24,7 @@ TEST_CASE("ring de capacidad 0 rechaza sin dividir por cero") {
   CHECK(r.drainTo(out) == 0);
   CHECK(out.empty());
 }
-TEST_CASE("ring con bufer de malloc: wrap y capacidad real de 128 KiB") {
+TEST_CASE("ring con bufer mmap: wrap y capacidad real de 128 KiB") {
   insp::Ring r(insp::kRingBytes);
   CHECK(r.ok());
   std::vector<uint8_t> a(100 * 1024, 7), b(60 * 1024, 9);
@@ -37,4 +37,16 @@ TEST_CASE("ring con bufer de malloc: wrap y capacidad real de 128 KiB") {
   CHECK(out == b);
   std::vector<uint8_t> huge(insp::kRingBytes + 1, 1);
   CHECK_FALSE(r.push(huge.data(), huge.size()));
+}
+TEST_CASE("ring mmap: releaseMemory vacia y el ring sigue usable (capacidad no multiplo de pagina)") {
+  insp::Ring r(5000);
+  REQUIRE(r.ok());
+  std::vector<uint8_t> a(4000, 3);
+  CHECK(r.push(a.data(), a.size()));
+  r.releaseMemory();
+  CHECK(r.used() == 0);
+  std::vector<uint8_t> b(4500, 5), out;
+  CHECK(r.push(b.data(), b.size()));
+  CHECK(r.drainTo(out) == b.size());
+  CHECK(out == b);
 }

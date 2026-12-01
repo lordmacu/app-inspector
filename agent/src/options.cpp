@@ -22,6 +22,8 @@ Options parseOptions(std::string_view s) {
     else if (k == "proc") o.process = std::string(v);
     else if (k == "trace") o.traceFromStart = v == "1";
     else if (k == "exc" && (v == "0" || v == "1" || v == "2")) o.exc = v[0] - '0';
+    else if (k == "hooks" && (v == "0" || v == "1")) o.hooks = v == "1";
+    else if (k == "stats" && (v == "0" || v == "1")) o.stats = v == "1";
     else if (k == "inc") {
       o.include.clear();
       while (!v.empty()) {
