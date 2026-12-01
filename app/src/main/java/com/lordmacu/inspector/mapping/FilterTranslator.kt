@@ -13,24 +13,44 @@ data class Translated(val filters: FilterSet, val collapsed: Boolean)
 object FilterTranslator {
     fun toAgent(f: FilterSet, d: Deobfuscator?, maxBytes: Int = 48 * 1024): Translated {
         if (d == null) return Translated(f, false)
-        val inc = Side(f.include, d); val exc = Side(f.exclude, d)
+        val decide = { r: String -> decision(r, f) }
+        val inc = Side(f.include, d, INCLUDE, decide); val exc = Side(f.exclude, d, EXCLUDE, decide)
         fun build(level: Int): FilterSet {
-            val i = inc.build(level)
+            val i = inc.build(level); val e = exc.build(level)
+            if (level < 0) return FilterSet(i, e) // preciso: cada paquete emitido es homogéneo, no hay choques
+            // colapsado: si un paquete queda en ambos lados el agente da el empate al exclude; se prefiere incluir de más (ya se avisa)
             val inSet = i.toHashSet()
-            // el Filter del agente da el empate al exclude: un paquete incluido no se excluye (los ítems reales del usuario sí se respetan)
-            val e = exc.build(level).filter { it !in inSet || it in exc.real }
-            return FilterSet(i, e)
+            return FilterSet(i, e.filter { it !in inSet || it in exc.real })
         }
         fun size(s: FilterSet) = FRAME + bytes(s.include) + bytes(s.exclude)
         val precise = build(-1)
         if (size(precise) <= maxBytes) return Translated(precise, false)
-        var best = build(0); var bestSize = size(best); var level = 1
-        while (bestSize > maxBytes && level <= MAX_LEVEL) { // se queda con el más chico; corta si un nivel ya no reduce
+        var best = precise; var bestSize = size(precise); var prev = Int.MAX_VALUE
+        for (level in 0..MAX_LEVEL) { // el preciso compite; se corta cuando un nivel crece (los empates siguen)
             val c = build(level); val cs = size(c)
-            if (cs >= bestSize) break
-            best = c; bestSize = cs; level++
+            if (cs > prev) break
+            prev = cs
+            if (cs < bestSize) { best = c; bestSize = cs }
+            if (bestSize <= maxBytes) break
         }
         return Translated(if (bestSize <= maxBytes) best else fit(best, inc.real.size, exc.real.size, maxBytes), true)
+    }
+
+    private const val INCLUDE = 1
+    private const val EXCLUDE = 2
+
+    /** Decisión del `Filter` del agente con nombres reales: gana el prefijo más largo (clase exacta `x;` por encima); empate → exclude; 0 = ninguno. */
+    private fun decision(real: String, f: FilterSet): Int {
+        fun best(l: List<String>): Int {
+            var b = -1
+            for (p in l) {
+                val m = if (p.endsWith(";")) (p.length == real.length + 1 && p.startsWith(real)) else real.startsWith(p)
+                if (m) b = maxOf(b, if (p.endsWith(";")) Int.MAX_VALUE else p.length)
+            }
+            return b
+        }
+        val i = best(f.include); val e = best(f.exclude)
+        return if (i < 0 && e < 0) 0 else if (i > e) INCLUDE else EXCLUDE
     }
 
     private const val MAX_LEVEL = 8
@@ -51,46 +71,33 @@ object FilterTranslator {
         return FilterSet(s.include.subList(0, na).toList(), s.exclude.subList(0, nb).toList())
     }
 
-    private class Side(items: List<String>, val d: Deobfuscator) {
+    /** Las clases cuya decisión (con nombres reales) pertenece a este lado; así los paquetes emitidos son homogéneos. */
+    private class Side(items: List<String>, val d: Deobfuscator, side: Int, decide: (String) -> Int) {
         val real: List<String> = items
-        /** Por ítem: clases ofuscadas que caen en él (pares con nombre real). */
-        private val hits: List<List<String>>
-        private val exact: List<String?>
+        private val hits = ArrayList<String>()  // ofuscado distinto del real: hay que emitirlo
+        private val ident = ArrayList<String>() // ofuscado == real: ya lo cubre el ítem real, solo cuenta para la homogeneidad
 
         init {
-            val prefixes = items.map { if (it.endsWith(";")) null else it }
-            exact = items.map { if (it.endsWith(";")) d.classByReal(it.dropLast(1))?.let { o -> "$o;" } else null }
-            val h = items.map { ArrayList<String>() }
-            if (prefixes.any { it != null }) d.forEachClass { r, o ->
-                for (k in prefixes.indices) { val p = prefixes[k]; if (p != null && r.startsWith(p)) h[k].add(o) }
-            }
-            hits = h
+            if (items.isNotEmpty()) d.forEachClass { r, o -> if (decide(r) == side) (if (o == r) ident else hits).add(o) }
         }
 
         fun build(level: Int): List<String> {
             val out = LinkedHashSet<String>(real)
-            for (k in real.indices) {
-                exact[k]?.let { out.add(it) }
-                val prefix = real[k]
-                val obf = hits[k]
-                if (obf.isEmpty()) continue
-                if (level < 0) {
-                    val under = HashMap<String, Int>()
-                    for (o in obf) forEachAncestor(o) { under.merge(it, 1, Int::plus) }
-                    for (o in obf) {
-                        if (o.startsWith(prefix)) continue // ya lo cubre el prefijo real
-                        var done = false
-                        forEachAncestor(o, shortestFirst = true) { p ->
-                            if (!done && under[p] == d.obfTotals[p]) { out.add("$p."); done = true }
-                        }
-                        if (!done) out.add("$o;")
+            if (level < 0) {
+                val under = HashMap<String, Int>()
+                for (o in hits) forEachAncestor(o) { under.merge(it, 1, Int::plus) }
+                for (o in ident) forEachAncestor(o) { under.merge(it, 1, Int::plus) }
+                for (o in hits) {
+                    var done = false
+                    forEachAncestor(o, shortestFirst = true) { p ->
+                        if (!done && under[p] == d.obfTotals[p]) { out.add("$p."); done = true }
                     }
-                } else for (o in obf) {
-                    if (o.startsWith(prefix)) continue
-                    var p = o.substringBeforeLast('.', "")
-                    repeat(level) { p = p.substringBeforeLast('.', "") }
-                    out.add(if (p.isEmpty()) "$o;" else "$p.")
+                    if (!done) out.add("$o;")
                 }
+            } else for (o in hits) {
+                var p = o.substringBeforeLast('.', "")
+                repeat(level) { p = p.substringBeforeLast('.', "") }
+                out.add(if (p.isEmpty()) "$o;" else "$p.")
             }
             return out.toList()
         }

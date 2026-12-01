@@ -24,7 +24,7 @@ class FilterTranslatorTest {
     @Test fun keepsRealPrefix() {
         val t = FilterTranslator.toAgent(FilterSet(listOf("com.sin.mapping."), listOf("android.", "com.real.A;")), deob("com.real.A -> x.a:\n"))
         assertEquals(listOf("com.sin.mapping."), t.filters.include)
-        assertEquals(listOf("android.", "com.real.A;", "x.a;"), t.filters.exclude)
+        assertEquals(listOf("android.", "com.real.A;", "x."), t.filters.exclude)
     }
 
     @Test fun noMappingIsIdentity() {
@@ -77,5 +77,39 @@ class FilterTranslatorTest {
         val t = FilterTranslator.toAgent(FilterSet(listOf("com.real."), listOf("android.")), deob(sb.toString()), maxBytes = 8 * 1024)
         assertTrue(t.collapsed)
         assertTrue((t.filters.include.toSet() - "com.real.").intersect(t.filters.exclude.toSet()).isEmpty())
+    }
+
+    @Test fun nestedExcludeInsideIncludeStaysExcluded() {
+        // a.* incluido y a.n.* excluido caen todos en el paquete ofuscado X: el paquete es mixto, así que va clase por clase
+        val d = deob("a.One -> X.a:\na.Two -> X.b:\na.n.Three -> X.c:\na.n.Four -> X.d:\n")
+        val t = FilterTranslator.toAgent(FilterSet(listOf("a."), listOf("a.n.")), d)
+        assertFalse(t.collapsed)
+        assertEquals(listOf("a.", "X.a;", "X.b;"), t.filters.include)
+        assertEquals(listOf("a.n.", "X.c;", "X.d;"), t.filters.exclude)
+        assertEquals(listOf("a.n.", "X."), FilterTranslator.toAgent(FilterSet(emptyList(), listOf("a.n.")), deob("a.n.Three -> X.c:\na.n.Four -> X.d:\n")).filters.exclude)
+    }
+
+    /** `Filter` del agente: gana el prefijo más largo, empate → exclude; 0 = ninguno, 1 = include, 2 = exclude. */
+    private fun agent(name: String, f: FilterSet): Int {
+        fun best(l: List<String>) = l.filter { if (it.endsWith(";")) it == "$name;" else name.startsWith(it) }.maxOfOrNull { it.length } ?: -1
+        val i = best(f.include); val e = best(f.exclude)
+        return if (i < 0 && e < 0) 0 else if (i > e) 1 else 2
+    }
+
+    @Test fun translatedDecisionEqualsRealDecisionOnRealExcerpt() {
+        val text = FilterTranslatorTest::class.java.getResourceAsStream("/mapping/real-excerpt.txt")!!.bufferedReader().readText()
+        val d = deob(text)
+        val cases = listOf(
+            FilterSet(listOf("com.lordmacu."), listOf("com.lordmacu.fixture.net.")),
+            FilterSet(listOf("com.lordmacu.fixture."), listOf("com.lordmacu.fixture.MainActivity\$")),
+            FilterSet(listOf("okhttp3."), listOf("okhttp3.tls.internal.der.DerReader")),
+            FilterSet(listOf("okhttp3.tls.", "com.lordmacu.fixture.net.NetScenario;"), listOf("okhttp3.", "com.lordmacu.")),
+            FilterSet(emptyList(), listOf("android.", "okhttp3.tls.", "com.lordmacu.fixture.MainActivity\$\$")),
+        )
+        for (f in cases) {
+            val t = FilterTranslator.toAgent(f, d)
+            assertFalse(t.collapsed)
+            d.forEachClass { r, o -> assertEquals("$r ($o) con $f", agent(r, f), agent(o, t.filters)) }
+        }
     }
 }
