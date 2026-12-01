@@ -29,14 +29,9 @@ class InspectorDaemon(
         }
     }
 
-    fun cleanupStale() {
-        for (pkg in registry.all()) if (PackageGuard.isValidName(pkg)) clearWrap(pkg)
-    }
+    fun cleanupStale() = cleanupStale(shell, registry)
 
-    private fun clearWrap(pkg: String) {
-        shell.run("setprop", "wrap.$pkg", "")
-        registry.remove(pkg)
-    }
+    private fun clearWrap(pkg: String) = clearWrap(shell, registry, pkg)
 
     private fun stop(pkg: String): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
@@ -55,16 +50,24 @@ class InspectorDaemon(
             writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include)))
             shell.run("chmod", "755", script)
             registry.add(pkg)
-            shell.run("setprop", "wrap.$pkg", script)
+            // setprop falla p. ej. si el valor pasa de 91 caracteres (PROP_VALUE_MAX): sin wrap no hay agente.
+            if (shell.run("setprop", "wrap.$pkg", script).code != 0) return "err setprop"
+            val previous = pids(pkg)  // un pid viejo que sigue vivo un instante tras force-stop no cuenta
             shell.run("am", "force-stop", pkg)
             val comp = launcher(pkg) ?: return "err no-launcher"
             val st = shell.run("am", "start", "-n", comp)
             if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
             val deadline = System.currentTimeMillis() + agentWaitMs
+            var round = 0
             while (true) {
-                val pid = shell.run("pidof", pkg).out.trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull() ?: 0
-                if (pid > 0 && shell.run("cat", "/proc/net/unix").out.contains("@inspector.$pid")) return "ok $pid"
-                if (System.currentTimeMillis() >= deadline) return "err agent-timeout $pid"
+                val pid = pids(pkg).firstOrNull { it !in previous } ?: 0
+                if (pid > 0) {
+                    if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
+                    // El agente deja "inactivo: motivo=..." en logcat cuando no se activa (cmdline, jvmti, ...).
+                    if (round % 4 == 0) inactiveReason(pid)?.let { return "err agent-inactive $pid $it" }
+                }
+                if (System.currentTimeMillis() >= deadline) return if (pid > 0) "err agent-no-socket $pid" else "err agent-timeout"
+                round++
                 Thread.sleep(500)
             }
         } finally {
@@ -94,6 +97,12 @@ class InspectorDaemon(
         return apk.substringBeforeLast('/') + "/lib/$dir/libinspector.so"
     }
 
+    private fun pids(pkg: String): List<Int> =
+        shell.run("pidof", pkg).out.trim().split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }.filter { it > 0 }
+
+    private fun inactiveReason(pid: Int): String? =
+        INACTIVE.find(shell.run("logcat", "-d", "--pid=$pid", "-s", "inspector:I").out)?.groupValues?.get(1)
+
     private fun launcher(pkg: String): String? =
         shell.run("cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", pkg)
             .out.lines().map { it.trim() }.lastOrNull { it.contains('/') }
@@ -101,6 +110,21 @@ class InspectorDaemon(
     companion object {
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
+        private val INACTIVE = Regex("inactivo: motivo=(\\S+)")
+
+        /** La línea de /proc/net/unix termina en el nombre: "@inspector.12" no debe coincidir con "@inspector.123". */
+        fun hasAgentSocket(procNetUnix: String, pid: Int): Boolean =
+            Regex("@inspector\\.$pid$", RegexOption.MULTILINE).containsMatchIn(procNetUnix)
+
+        /** Limpia los wrap.<pkg> que quedaron de una ejecución anterior. No depende de nada más del daemon. */
+        fun cleanupStale(shell: Shell, registry: WrapRegistry) {
+            for (pkg in registry.all()) if (PackageGuard.isValidName(pkg)) clearWrap(shell, registry, pkg)
+        }
+
+        /** Solo se olvida el paquete si setprop funcionó: si no, el próximo arranque lo vuelve a intentar. */
+        private fun clearWrap(shell: Shell, registry: WrapRegistry, pkg: String) {
+            if (shell.run("setprop", "wrap.$pkg", "").code == 0) registry.remove(pkg)
+        }
 
         /** Borra y crea con CREATE_NEW: no sigue symlinks plantados. */
         fun writeNew(path: String, text: String) {
@@ -135,13 +159,15 @@ class InspectorDaemon(
         @JvmStatic
         fun main(args: Array<String>) {
             secureDir()
-            val uid = RealShell.run("stat", "-c", "%u", DATA_DIR).out.trim().toInt()
+            val registry = WrapRegistry(File("$SCRIPT_DIR/wraps.txt"))
+            cleanupStale(RealShell, registry)  // antes de todo lo que puede fallar (stat del uid, socket)
+            val uid = RealShell.run("stat", "-c", "%u", DATA_DIR).out.trim().toIntOrNull()
+                ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
             val allow = {
                 File("$DATA_DIR/files/enabled-apps.txt").takeIf { it.exists() }
                     ?.readLines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
             }
-            val d = InspectorDaemon(RealShell, WrapRegistry(File("$SCRIPT_DIR/wraps.txt")), allow, uid)
-            d.cleanupStale()
+            val d = InspectorDaemon(RealShell, registry, allow, uid)
             val server = LocalServerSocket("inspectord")
             while (true) {
                 val s = server.accept()

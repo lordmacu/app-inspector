@@ -20,6 +20,12 @@ class DaemonLogicTest {
         else -> ShellResult(0, "")
     }
 
+    /** pidof: la 1ra llamada (antes de force-stop) devuelve [before]; las siguientes, [after]. */
+    private fun pidof(before: String, after: String): (List<String>) -> ShellResult? {
+        var n = 0
+        return { argv -> if (argv[0] == "pidof") ShellResult(0, if (n++ == 0) before else after) else null }
+    }
+
     private fun registry() = WrapRegistry(File.createTempFile("wraps", ".txt").also { it.delete() })
 
     private fun daemon(shell: Shell, reg: WrapRegistry, allow: Set<String>) =
@@ -57,19 +63,48 @@ class DaemonLogicTest {
         assertTrue(reg.all().isEmpty())
     }
 
-    @Test fun agentTimeoutReportsPidAndClears() {
-        val sh = FakeShell { if (it[0] == "pidof") ShellResult(0, "4321\n") else happy(it) }
+    @Test fun agentNoSocketReportsPidAndClears() {
+        val p = pidof("", "4321\n")
+        val sh = FakeShell { p(it) ?: happy(it) }
         val reg = registry()
         val r = daemon(sh, reg, setOf("com.x")).handle("launch com.x 0", 0)
-        assertEquals("err agent-timeout 4321", r)
+        assertEquals("err agent-no-socket 4321", r)
+        assertEquals(listOf("setprop", "wrap.com.x", ""), sh.setprops().last())
+        assertTrue(reg.all().isEmpty())
+    }
+
+    @Test fun agentTimeoutWithoutPid() {
+        val sh = FakeShell { if (it[0] == "pidof") ShellResult(1, "") else happy(it) }
+        assertEquals("err agent-timeout", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 0", 0))
+    }
+
+    @Test fun agentInactiveReasonFromLogcat() {
+        val p = pidof("", "4321\n")
+        val sh = FakeShell {
+            p(it) ?: when (it[0]) {
+                "logcat" -> {
+                    assertEquals(listOf("logcat", "-d", "--pid=4321", "-s", "inspector:I"), it)
+                    ShellResult(0, "12-01 I inspector: inactivo: motivo=cmdline cmdline=[x] proc=[com.x] uid=1\n")
+                }
+                else -> happy(it)
+            }
+        }
+        assertEquals("err agent-inactive 4321 cmdline", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 0", 0))
+    }
+
+    @Test fun setpropFailureIsReportedAndClears() {
+        val sh = FakeShell { if (it[0] == "setprop" && it[2].isNotEmpty()) ShellResult(1, "failed") else happy(it) }
+        val reg = registry()
+        assertEquals("err setprop", daemon(sh, reg, setOf("com.x")).handle("launch com.x 0", 0))
+        assertTrue(sh.cmds.none { it[0] == "am" })
         assertEquals(listOf("setprop", "wrap.com.x", ""), sh.setprops().last())
         assertTrue(reg.all().isEmpty())
     }
 
     @Test fun launchOk() {
+        val p = pidof("", "77\n")
         val sh = FakeShell {
-            when (it[0]) {
-                "pidof" -> ShellResult(0, "77\n")
+            p(it) ?: when (it[0]) {
                 "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
                 else -> happy(it)
             }
@@ -77,11 +112,38 @@ class DaemonLogicTest {
         assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
     }
 
-    @Test fun agentStagedToPathWithoutEquals() {
+    @Test fun relaunchWaitsForNewPid() {
+        // La app ya corría con 77; tras force-stop pidof aún la ve un instante: no vale, hay que esperar a 88.
+        var n = 0
         val sh = FakeShell {
             when (it[0]) {
+                "pidof" -> ShellResult(0, if (n++ < 2) "77\n" else "88\n")
+                "cat" -> ShellResult(0, "0: 00 @inspector.77\n0: 00 @inspector.88\n")
+                else -> happy(it)
+            }
+        }
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 5_000, writeFile = { _, _ -> })
+        assertEquals("ok 88", d.handle("launch com.x 1", 10213))
+    }
+
+    @Test fun socketNameMatchesWholePid() {
+        assertTrue(InspectorDaemon.hasAgentSocket("a\n0: 00 01 @inspector.12\nb", 12))
+        assertFalse(InspectorDaemon.hasAgentSocket("0: 00 01 @inspector.123\n", 12))
+        assertFalse(InspectorDaemon.hasAgentSocket("0: 00 01 @inspector.12.x\n", 12))
+    }
+
+    @Test fun cleanupKeepsPackageWhenSetpropFails() {
+        val reg = registry().also { it.add("com.a"); it.add("com.b") }
+        val sh = FakeShell { if (it[0] == "setprop" && it[1] == "wrap.com.a") ShellResult(1, "") else ShellResult(0, "") }
+        daemon(sh, reg, emptySet()).cleanupStale()
+        assertEquals(setOf("com.a"), reg.all())  // se reintenta en el próximo arranque
+    }
+
+    @Test fun agentStagedToPathWithoutEquals() {
+        val p = pidof("", "77\n")
+        val sh = FakeShell {
+            p(it) ?: when (it[0]) {
                 "pm" -> ShellResult(0, "package:/data/app/~~ab==/com.lordmacu.inspector-cd==/base.apk\n")
-                "pidof" -> ShellResult(0, "77\n")
                 "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
                 else -> happy(it)
             }
@@ -100,9 +162,9 @@ class DaemonLogicTest {
     }
 
     @Test fun launchWithIncludeGoesToAgentOptions() {
+        val p = pidof("", "77\n")
         val sh = FakeShell {
-            when (it[0]) {
-                "pidof" -> ShellResult(0, "77\n")
+            p(it) ?: when (it[0]) {
                 "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
                 else -> happy(it)
             }
