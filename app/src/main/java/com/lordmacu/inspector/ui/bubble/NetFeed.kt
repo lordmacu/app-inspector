@@ -158,7 +158,7 @@ internal class NetState(
         if (info.encrypted) return addEncrypted(c, info) or changed
 
         val items = ArrayList<NetItem>()
-        val cut = m.truncated   // el ensamblador resincroniza solo; la fila se marca "cortado"
+        val cut = m.truncated   // H1 con Content-Length se resincroniza; si no, la conexión pasa a crudo. La fila se marca "cortado"
         try {
             items += assembler.feed(c)
         } catch (e: Exception) {
@@ -261,6 +261,9 @@ internal class NetFeed(
     private var lastSeq = 0L
     private var lastDataAt = 0L
     private var defs: Map<Int, AgentMessage.HookDef> = emptyMap()
+        set(v) { field = v; unavailable.value = unavailableHooks(v, net = true) }
+    /** Ganchos de red "(no disponible)" de la sesión (sin prefijo). */
+    val unavailable = MutableStateFlow<List<String>>(emptyList())
     val entries = MutableStateFlow<List<NetEntry>>(emptyList())
     val follow = MutableStateFlow(true)
     val showEncrypted = MutableStateFlow(false)
@@ -294,7 +297,8 @@ internal class NetFeed(
     }
 
     suspend fun pollOnce() {
-        if (defs.isEmpty() || (pending.size > 0 && throttle.due())) defs = src.defs(sessionId)
+        // Un gancho "(no disponible) X" puede pasar a "X" (otro class loader): se refresca con el mismo freno.
+        if (defs.isEmpty() || ((pending.size > 0 || unavailable.value.isNotEmpty()) && throttle.due())) defs = src.defs(sessionId)
         pending.release(defs).takeIf { it.isNotEmpty() }?.let { if (state.ingest(it, defs)) entries.value = state.entries }
         while (true) {
             val fetch = defs.values.filter { it.category == HookToNetChunk.CATEGORY }.map { it.hookId }.toSet()

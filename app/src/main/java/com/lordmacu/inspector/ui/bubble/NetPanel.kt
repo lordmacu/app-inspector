@@ -38,6 +38,7 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
     val follow by feed.follow.collectAsState()
     val showEnc by feed.showEncrypted.collectAsState()
     val detail by feed.detail.collectAsState()
+    val unavailable by feed.unavailable.collectAsState()
     val listState = rememberLazyListState()
 
     // Mantiene el detalle abierto al día (p. ej. más mensajes WebSocket) sin recomponerlo si no cambió.
@@ -77,6 +78,7 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
             // TODO(protocolo v3): contador de descartes solo de red (el agente ya tiene gNetDropped).
             Text("$hookDropped eventos de ganchos descartados (incluye los topes por segundo de logs, SQL, prefs y excepciones); si son de red, puede faltar tráfico.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
         }
+        UnavailableHooksLine(unavailable)
         HorizontalDivider()
         if (shown.isEmpty()) {
             Text("Sin tráfico de red todavía.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))

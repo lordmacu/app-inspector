@@ -6,6 +6,7 @@ import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.Presets
 import com.lordmacu.inspector.wire.TextFormat
+import com.lordmacu.inspector.wire.UNAVAILABLE_PREFIX
 import com.lordmacu.inspector.wire.WireValue
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
@@ -52,16 +53,25 @@ object InspectorCtl {
         if (first == null) {
             source.close()
             throw DumpException(
-                if (timedOut.get()) "el agente no respondió (sin HELLO) en ${helloTimeoutMs / 1000.0} s"
+                if (timedOut.get()) "el agente no respondió (sin HELLO) en ${helloTimeoutMs / 1000.0} s; " +
+                    "el agente atiende a un solo cliente: si la burbuja del Inspector está conectada a esta app, ciérrala o detén la sesión"
                 else "el agente cerró la conexión antes de enviar HELLO",
             )
         }
         val agentVersion = (first as? AgentMessage.Hello)?.version ?: 1
+        if (agentVersion > AgentMessage.PROTOCOL_VERSION) {
+            source.close()
+            throw DumpException(
+                "el agente habla el protocolo v$agentVersion y este InspectorCtl solo entiende hasta v${AgentMessage.PROTOCOL_VERSION}: " +
+                    "instala la misma versión del Inspector que la del agente",
+            )
+        }
         source.send(Commands.filters(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList()))
         limits?.let { source.send(limitsFor(agentVersion, it)) }
         if (trace) source.send(Commands.start())
         val defs = HashMap<Long, AgentMessage.MethodDef>()
         val hookDefs = HashMap<Int, AgentMessage.HookDef>()
+        val warnedUnavailable = HashSet<Int>()
         val threads = HashMap<Int, String>()
         val netDump = if (net) com.lordmacu.inspector.net.NetDump() else null
         var lastDropped: AgentMessage.Dropped? = null
@@ -72,6 +82,9 @@ object InspectorCtl {
                 is AgentMessage.HookDef -> {
                     hookDefs[m.hookId] = m
                     if (!pretty && !net) out("HOOK_DEF ${m.hookId} [${m.category}] ${m.name}")
+                    else if (m.name.startsWith(UNAVAILABLE_PREFIX) && warnedUnavailable.add(m.hookId)) {
+                        out("[aviso] gancho no disponible: ${m.name.removePrefix(UNAVAILABLE_PREFIX)}")
+                    }
                 }
                 is AgentMessage.Dropped -> if (net) lastDropped = m else if (bytes) out("DROPPED total=${m.total} trace=${m.trace} hooks=${m.hooks}")
                 else -> {}

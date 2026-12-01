@@ -4,6 +4,7 @@ import android.util.Log
 import com.lordmacu.inspector.net.HookToNetChunk
 import com.lordmacu.inspector.store.HookRow
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.UNAVAILABLE_PREFIX
 import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +56,11 @@ internal fun mergeEventWindow(
     return out
 }
 
+/** Nombres (sin prefijo, ordenados) de los ganchos "(no disponible)" de la red ([net] = true) o de los demás. */
+internal fun unavailableHooks(defs: Map<Int, AgentMessage.HookDef>, net: Boolean): List<String> =
+    defs.values.filter { it.name.startsWith(UNAVAILABLE_PREFIX) && (it.category == HookToNetChunk.CATEGORY) == net }
+        .map { it.name.removePrefix(UNAVAILABLE_PREFIX) }.sorted()
+
 /** Etiqueta en español de una categoría de gancho. */
 internal fun categoryLabel(cat: String): String = when (cat) {
     "log" -> "Log"
@@ -63,6 +69,7 @@ internal fun categoryLabel(cat: String): String = when (cat) {
     "intent" -> "Intents"
     "crypto" -> "Cifrado"
     "dex", "dexload" -> "Carga de código"
+    "lib" -> "Librerías"
     "exception" -> "Excepciones"
     "net" -> "Red"
     else -> cat
@@ -125,7 +132,8 @@ internal class EventsFeed(
         }
         wasFollowing = fol
         if (!fol) return
-        if (pending.size > 0 && throttle.due()) {
+        // Un gancho "(no disponible) X" puede pasar a "X" (otro class loader): se refresca con el mismo freno.
+        if ((pending.size > 0 || unavailableHooks(defs.value, net = false).isNotEmpty()) && throttle.due()) {
             defs.value = src.defs(sessionId)
             take(pending.release(defs.value), cat)
         }

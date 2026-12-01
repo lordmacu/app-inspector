@@ -417,6 +417,31 @@ class NetFeedTest {
         Unit
     }
 
+    @Test fun `ganchos no disponibles por pestana y refresco cuando pasan a disponibles`() = runBlocking {
+        val off = defs + mapOf(1 to HookDef(1, "net", "(no disponible) tls.write"), 11 to HookDef(11, "exception", "(no disponible) exception.catch"))
+        assertEquals(listOf("tls.write"), unavailableHooks(off, net = true))
+        assertEquals(listOf("exception.catch"), unavailableHooks(off, net = false))
+        assertEquals("1 gancho no disponible en esta versión de Android", unavailableSummary(1))
+        assertEquals("3 ganchos no disponibles en esta versión de Android", unavailableSummary(3))
+        var now = 0L
+        val src = FakeSource(off)
+        val net = NetFeed(src, 1, NetState(reorderNs = 0), clock = { now })
+        val ev = EventsFeed(src, 1, clock = { now })
+        net.pollOnce(); ev.pollOnce()
+        assertEquals(listOf("tls.write"), net.unavailable.value)
+        src.defsMap = defs                          // setStatus: "(no disponible) X" -> "X"
+        now += 2500
+        net.pollOnce(); ev.pollOnce()
+        assertTrue(net.unavailable.value.isEmpty())
+        assertEquals("tls.write", ev.defs.value[1]!!.name)
+        assertTrue(unavailableHooks(ev.defs.value, net = false).isEmpty())
+        val calls = src.defsCalls
+        now += 2500
+        net.pollOnce(); ev.pollOnce()
+        assertEquals(calls, src.defsCalls)           // sin no disponibles ni retenidas no se vuelve a consultar
+        Unit
+    }
+
     @Test fun `PendingRows acota y libera en orden`() {
         val p = PendingRows(cap = 3)
         p.hold((1L..5L).map { HookRow(it, hook(if (it % 2 == 0L) 5 else 99, 0, 0)) })
@@ -487,6 +512,7 @@ class NetFeedTest {
         assertEquals("Preferencias", categoryLabel("prefs"))
         assertEquals("Carga de código", categoryLabel("dex"))
         assertEquals("Excepciones", categoryLabel("exception"))
+        assertEquals("Librerías", categoryLabel("lib"))
         assertEquals("Cifrado", categoryLabel("crypto"))
         assertEquals("raro", categoryLabel("raro"))
     }

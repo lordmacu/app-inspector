@@ -1,5 +1,8 @@
 package com.lordmacu.inspector.wire
 
+/** Prefijo con el que el agente anuncia un gancho que no pudo armar (agent/src/hooktable.h kUnavailablePrefix). */
+const val UNAVAILABLE_PREFIX = "(no disponible) "
+
 sealed interface AgentMessage {
     data class Hello(val version: Int, val pid: Int, val processName: String, val captureOn: Boolean) : AgentMessage
     data class MethodDef(val key: Long, val classSig: String, val name: String, val sig: String) : AgentMessage

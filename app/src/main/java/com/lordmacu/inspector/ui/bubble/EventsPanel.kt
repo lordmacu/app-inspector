@@ -24,7 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -48,6 +50,26 @@ internal fun categoryColor(cat: String): Color = when (cat) {
     "crypto" -> Color(0xFFAB47BC)
     "dex", "dexload" -> Color(0xFF26A69A)
     else -> Color(0xFF78909C)
+}
+
+/** Texto de la línea compacta de ganchos no disponibles. */
+internal fun unavailableSummary(n: Int): String =
+    if (n == 1) "1 gancho no disponible en esta versión de Android" else "$n ganchos no disponibles en esta versión de Android"
+
+/** Línea compacta "N ganchos no disponibles…"; al tocarla lista los nombres. Nada si [names] está vacía. */
+@Composable
+internal fun UnavailableHooksLine(names: List<String>) {
+    if (names.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 2.dp)) {
+        Text(unavailableSummary(names.size) + if (open) " ▾" else " ▸", fontSize = 11.sp, color = Color(0xFFFFA726))
+        if (open) {
+            names.forEach { Text("  · $it", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color.Gray) }
+            if (names.any { it.startsWith("exception.") }) {
+                Text("  (los de excepciones también salen así si la opción de excepciones de la app los desactiva)", fontSize = 10.sp, color = Color.Gray)
+            }
+        }
+    }
 }
 
 /** Pestaña Eventos: lista con chip de categoría, filtro por categoría y detalle al tocar. */
@@ -88,6 +110,7 @@ internal fun EventsPanel(feed: EventsFeed) {
             }
             TextButton(onClick = { feed.follow.value = !follow }) { Text(if (follow) "Pausar" else "Seguir") }
         }
+        UnavailableHooksLine(remember(defs) { unavailableHooks(defs, net = false) })
         androidx.compose.material3.HorizontalDivider()
         if (rows.isEmpty()) {
             Text("Sin eventos todavía.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))

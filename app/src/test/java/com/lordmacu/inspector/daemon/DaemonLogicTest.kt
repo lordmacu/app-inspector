@@ -227,6 +227,25 @@ class DaemonLogicTest {
         assertTrue(AgentOptions.validExc(2) && !AgentOptions.validExc(3) && !AgentOptions.validExc(-1))
     }
 
+    @Test fun dumpNetAndPrettyWarnUnavailableHookOncePerDef() {
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) {}
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(2, 1, "p", false))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(1, "net", "(no disponible) tls.write"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(1, "net", "(no disponible) tls.write"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(2, "exception", "(no disponible) exception.catch"))
+                yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(3, "net", "tls.read"))
+            }
+            override fun close() {}
+        }
+        for (mode in listOf("net", "pretty")) {
+            val out = mutableListOf<String>()
+            InspectorCtl.runDump(src, 50, 1_000, emptyList(), null, { out += it }, trace = false, net = mode == "net", pretty = mode == "pretty")
+            assertEquals(mode, listOf("[aviso] gancho no disponible: tls.write", "[aviso] gancho no disponible: exception.catch"), out)
+        }
+    }
+
     @Test fun parseExcValidatesCliValue() {
         assertEquals(2, AgentOptions.parseExc("2"))
         assertEquals(0, AgentOptions.parseExc("0"))
@@ -308,8 +327,23 @@ class DaemonLogicTest {
         } catch (e: InspectorCtl.DumpException) { e }
         assertTrue(e != null)
         assertTrue(e!!.message!!, e.message!!.contains("no respondió"))
+        assertTrue(e.message!!, e.message!!.contains("un solo cliente") && e.message!!.contains("burbuja"))
         assertTrue("tardó demasiado", (System.nanoTime() - t0) / 1_000_000 < 5_000)
         assertTrue(src.sent.isEmpty())
+    }
+
+    @Test fun dumpRejectsNewerProtocolWithSpanishError() {
+        val sent = mutableListOf<ByteArray>()
+        val src = object : com.lordmacu.inspector.agent.AgentSource {
+            override fun send(frame: ByteArray) { sent += frame }
+            override fun messages() = sequence {
+                yield(com.lordmacu.inspector.wire.AgentMessage.Hello(com.lordmacu.inspector.wire.AgentMessage.PROTOCOL_VERSION + 1, 1, "p", false))
+            }
+            override fun close() {}
+        }
+        val e = try { InspectorCtl.runDump(src, 50, 1_000, emptyList(), 256, {}); null } catch (e: InspectorCtl.DumpException) { e }
+        assertTrue(e != null && e.message!!.contains("protocolo v${com.lordmacu.inspector.wire.AgentMessage.PROTOCOL_VERSION + 1}") && e.message!!.contains("solo entiende hasta"))
+        assertTrue(sent.isEmpty()) // nada de comandos a un agente que no entendemos
     }
 
     @Test fun dumpWithHelloSendsLimitsByVersionAndPrintsHooks() {
