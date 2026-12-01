@@ -33,7 +33,7 @@ struct DropCounts {
 // Rings por hilo, uno por canal (malloc, sin cero-inicializar: el de ganchos no ocupa memoria real hasta que el hilo
 // emite un gancho). Una trama mas grande que su ring no cabe y se descarta (contada).
 constexpr size_t kRingBytes = 128 * 1024;
-constexpr size_t kHookRingBytes = 128 * 1024;
+constexpr size_t kHookRingBytes = 512 * 1024;
 // Backlog sin cliente: tramas completas hasta la cota de su canal; las que no caben se cuentan como descartadas.
 constexpr size_t kBacklogBytes = 32u << 20;      // traza
 constexpr size_t kHookBacklogBytes = 8u << 20;   // ganchos

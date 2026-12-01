@@ -99,6 +99,34 @@ size_t sendAll(int fd, const uint8_t* p, size_t n) {
   return off;
 }
 
+// Envio sin bloquear: lo que el socket no acepta queda en `pend` (empieza siempre en un borde de trama; `off` = bytes
+// ya enviados). Asi un cliente lento no frena el drenado de los rings (los hilos de la app no descartan mientras el
+// emisor espera al socket). false si el cliente se cayo.
+bool sendSome(int fd, std::vector<uint8_t>& pend, size_t& off) {
+  while (off < pend.size()) {
+    ssize_t k = send(fd, pend.data() + off, pend.size() - off, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (k < 0 && errno == EINTR) continue;
+    if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+    if (k <= 0) return false;
+    off += static_cast<size_t>(k);
+  }
+  return true;
+}
+
+// Suelta del frente de `pend` las tramas ya enviadas enteras (se compacta en un borde de trama).
+void compactSent(std::vector<uint8_t>& pend, size_t& off) {
+  if (off == pend.size()) { pend.clear(); off = 0; return; }
+  if (off < (1u << 20)) return;
+  size_t b = 0;
+  while (b + 4 <= pend.size()) {
+    size_t n = 4 + static_cast<size_t>(rd32(&pend[b]));
+    if (b + n > off) break;
+    b += n;
+  }
+  pend.erase(pend.begin(), pend.begin() + static_cast<std::ptrdiff_t>(b));
+  off -= b;
+}
+
 void closeClient(int& fd) {
   if (fd < 0) return;
   shutdown(fd, SHUT_RDWR);  // el servidor ve EOF en su lectura y libera la conexion
@@ -248,6 +276,10 @@ void emitterDetach(int fd) {
 
 void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* captureOn, BacklogBudget budget) {
   std::vector<uint8_t> chunk, out;
+  std::vector<uint8_t> pend;  // enviado en parte al cliente actual (ver sendSome)
+  size_t pendOff = 0;
+  // Por encima de esto (cliente que no lee) se vuelve al envio bloqueante: los rings descartan como antes.
+  constexpr size_t kPendMax = 8u << 20;
   Backlog backlog;
   std::unordered_set<uint64_t> sent;
   // lost: tramas perdidas fuera de los rings (backlog lleno, envio cortado, sin memoria); se suman a DROPPED.
@@ -259,7 +291,8 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
   for (unsigned iter = 1;; iter++) {
     {
       std::unique_lock<std::mutex> lk(gWakeMu);
-      gWakeCv.wait_for(lk, std::chrono::milliseconds(20), [] { return gWake.load(std::memory_order_acquire); });
+      auto wait = std::chrono::milliseconds(pend.empty() ? 20 : 2);  // con envio pendiente, reintentar pronto
+      gWakeCv.wait_for(lk, wait, [] { return gWake.load(std::memory_order_acquire); });
     }
     gWake.store(false, std::memory_order_release);
     try {
@@ -284,6 +317,9 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         if (gClientGen != curGen) {  // cliente nuevo o desconectado
           curGen = gClientGen;
           if (fd >= 0) close(fd);  // el servidor ya hizo shutdown del socket
+          lost += countLostFrames(pend, pendOff);  // lo que no llego entero al cliente anterior
+          pend.clear();
+          pendOff = 0;
           fd = gClientFd >= 0 ? fcntl(gClientFd, F_DUPFD_CLOEXEC, 0) : -1;
           if (gClientFd >= 0 && fd < 0) shutdown(gClientFd, SHUT_RDWR);  // sin fd propio no se le puede servir
           needHello = fd >= 0;
@@ -312,11 +348,20 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
           writeDropped(out, dropped);
           lastDropped = dropped;
         }
-        if (!out.empty()) {
-          size_t k = sendAll(fd, out.data(), out.size());
-          if (k < out.size()) {  // cliente caido: lo que no llego entero se cuenta
-            lost += countLostFrames(out, k);
+        if (!out.empty() || !pend.empty()) {
+          pend.insert(pend.end(), out.begin(), out.end());
+          bool alive = sendSome(fd, pend, pendOff);
+          if (alive && pend.size() - pendOff > kPendMax) {  // cliente que no lee: envio bloqueante (como antes)
+            pendOff += sendAll(fd, pend.data() + pendOff, pend.size() - pendOff);
+            alive = pendOff == pend.size();
+          }
+          if (!alive) {  // cliente caido: lo que no llego entero se cuenta
+            lost += countLostFrames(pend, pendOff);
+            pend.clear();
+            pendOff = 0;
             closeClient(fd);
+          } else {
+            compactSent(pend, pendOff);
           }
         }
         // Recien ahora: si algo lanzaba antes, el catch contaba el backlog (sus copias en `out` no se cuentan).
@@ -326,6 +371,7 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
       if (iter % kShrinkEvery == 0) {
         chunk.clear(); chunk.shrink_to_fit();
         out.clear(); out.shrink_to_fit();
+        if (pend.empty()) pend.shrink_to_fit();
         if (backlog.bytes.empty()) backlog.bytes.shrink_to_fit();
       }
     } catch (...) {
@@ -334,6 +380,9 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
       // appendBounded es todo o nada y chunk se vacia al pasar al backlog: cada trama se cuenta una sola vez.
       lost += countLostFrames(chunk, 0);
       lost += countLostFrames(backlog.bytes, 0);
+      lost += countLostFrames(pend, pendOff);
+      std::vector<uint8_t>().swap(pend);
+      pendOff = 0;
       std::vector<uint8_t>().swap(chunk);
       std::vector<uint8_t>().swap(out);
       backlog.release();

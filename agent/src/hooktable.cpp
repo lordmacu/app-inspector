@@ -29,6 +29,9 @@ constexpr uint8_t kTcpFlags = kHookConn | kHookInner;
    {RET_BYTES_FROM_ENTRY(0, 1), ID_FIELD("this$0", "L" P "/ConscryptFileDescriptorSocket;")}, kTlsFlags},          \
   {P "/ConscryptEngineSocket$SSLOutputStream", "write", "([BII)V", "net", "tls.write",                             \
    {ARG_BYTES(0, 1, 2), ID_FIELD("this$0", "L" P "/ConscryptEngineSocket;")}, {}, kTlsFlags},                      \
+  /* write(byte[]) del engine socket NO pasa por write([BII]) (va directo a writeInternal); read(byte[]) si. */      \
+  {P "/ConscryptEngineSocket$SSLOutputStream", "write", "([B)V", "net", "tls.write",                               \
+   {ARG(0), ID_FIELD("this$0", "L" P "/ConscryptEngineSocket;")}, {}, kTlsFlags},                                  \
   {P "/ConscryptEngineSocket$SSLInputStream", "read", "([BII)I", "net", "tls.read", {},                              \
    {RET_BYTES_FROM_ENTRY(0, 1), ID_FIELD("this$0", "L" P "/ConscryptEngineSocket;")}, kTlsFlags},                  \
   {P "/ConscryptEngine", "writePlaintextData", "(Ljava/nio/ByteBuffer;I)I", "net", "engine.wrap", {},               \

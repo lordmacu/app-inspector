@@ -139,7 +139,10 @@ int bytesSteps(const Extract& ex) {
   int k = 0;
   for (uint8_t i = 0; i < ex.n; i++) {
     StepOp op = ex.steps[i].op;
-    if (op == StepOp::ArgBytes || op == StepOp::RetBytesFromEntry || op == StepOp::BufFromEntry || op == StepOp::Packet) k++;
+    // ARG en la red solo se usa sobre byte[] (write(byte[]) del engine socket).
+    if (op == StepOp::Arg || op == StepOp::ArgBytes || op == StepOp::RetBytesFromEntry || op == StepOp::BufFromEntry ||
+        op == StepOp::Packet)
+      k++;
   }
   return k;
 }
@@ -209,6 +212,10 @@ TEST_CASE("red: los metodos de Android 15 sondeados estan en la tabla (tres vari
       CHECK(std::string(wi->fieldSig) == "L" + p + "/" + sock + ";");
       CHECK(std::string(ri->fieldSig) == "L" + p + "/" + sock + ";");
     }
+    const HookSpec* w1 = findHook((p + "/ConscryptEngineSocket$SSLOutputStream").c_str(), "write", "([B)V");
+    REQUIRE(w1);
+    CHECK(std::string(w1->name) == "tls.write");
+    CHECK(w1->onEntry.steps[0].op == StepOp::Arg);
     const HookSpec* wrap = findHook((p + "/ConscryptEngine").c_str(), "writePlaintextData", "(Ljava/nio/ByteBuffer;I)I");
     const HookSpec* unwrap = findHook((p + "/ConscryptEngine").c_str(), "readPlaintextData", "(Ljava/nio/ByteBuffer;)I");
     REQUIRE(wrap);
