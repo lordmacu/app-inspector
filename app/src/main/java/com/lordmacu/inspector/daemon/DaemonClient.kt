@@ -18,8 +18,10 @@ class DaemonClient {
     private fun parse(r: String): Result<String> =
         if (r.startsWith("ok")) Result.success(r.removePrefix("ok").trim()) else Result.failure(RuntimeException(r))
 
-    fun launch(pkg: String, traceFromStart: Boolean, include: List<String> = emptyList()): Result<Int> =
-        runCatching { call((listOf("launch", pkg, if (traceFromStart) "1" else "0") + include).joinToString(" "), LAUNCH_TIMEOUT_MS) }
+    fun launch(
+        pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
+    ): Result<Int> =
+        runCatching { call(launchLine(pkg, traceFromStart, include, exc), LAUNCH_TIMEOUT_MS) }
             .fold({ parse(it).mapCatching { v -> v.toInt() } }, { Result.failure(it) })
 
     /** `ok <pids>` si inspectord responde. */
@@ -29,6 +31,11 @@ class DaemonClient {
         runCatching { call("stop $pkg") }.fold({ parse(it).map { } }, { Result.failure(it) })
 
     companion object {
+        /** `launch <pkg> 0|1 [exc=N] [prefijos...]`; `exc=` solo si no es el valor por defecto. */
+        fun launchLine(pkg: String, trace: Boolean, include: List<String>, exc: Int): String =
+            (listOf("launch", pkg, if (trace) "1" else "0") +
+                (if (exc == AgentOptions.DEFAULT_EXC) emptyList() else listOf("exc=$exc")) + include).joinToString(" ")
+
         const val QUICK_TIMEOUT_MS = 3_000
         /** launch espera al agente hasta 90 s en el daemon (modo wrap arranca lento). */
         const val LAUNCH_TIMEOUT_MS = 100_000

@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.ui.bubble
 
 import android.util.Log
+import com.lordmacu.inspector.net.ChunkReorder
 import com.lordmacu.inspector.net.ConnectionAssembler
 import com.lordmacu.inspector.net.HookToNetChunk
 import com.lordmacu.inspector.net.HttpExchange
@@ -24,6 +25,10 @@ internal const val NET_MAX_CONNS = 200
 /** Inactividad (en tiempo de ganchos) tras la que se cierra una conexión: >= 10 min para no destruir HTTP/2 vivo. */
 internal const val NET_IDLE_NS = 600_000_000_000L
 internal const val WS_MAX_MESSAGES = 500
+/** Ventana de reordenado por `ts` del agente (HEADERS/DATA de h2 escritos desde hilos distintos). */
+internal const val NET_REORDER_NS = 50_000_000L
+/** Inactividad (reloj de pared) tras la que se suelta lo retenido por el reordenado. */
+private const val NET_REORDER_IDLE_MS = 100L
 private const val NET_PAGE = 100
 private const val NET_POLL_MS = 300L
 
@@ -84,6 +89,7 @@ internal class NetState(
     private val maxBytes: Long = NET_MAX_BYTES,
     private val maxConns: Int = NET_MAX_CONNS,
     private val idleNs: Long = NET_IDLE_NS,
+    reorderNs: Long = NET_REORDER_NS,
     private val warn: (String) -> Unit = { msg -> runCatching { Log.w("Inspector", msg) } },
 ) {
     private class ConnInfo(var lastTs: Long, val tls: Boolean, val encrypted: Boolean)
@@ -99,6 +105,18 @@ internal class NetState(
     }
     private var nextId = 1L
     private var now = 0L
+    private val reorder = ChunkReorder<HookToNetChunk.Mapped>(reorderNs, { it.chunk.ts }, { it.chunk.connId })
+
+    /** Fragmentos retenidos por el reordenado. */
+    val held get() = reorder.pending
+
+    /** Suelta lo retenido (el flujo se quedó quieto); true si cambió la lista. */
+    fun flushIdle(): Boolean {
+        var changed = false
+        for (m in reorder.flush()) changed = process(m) or changed
+        if (changed) { evict(); entries = list.toList() }
+        return changed
+    }
 
     @Volatile var entries: List<NetEntry> = emptyList()
         private set
@@ -115,12 +133,16 @@ internal class NetState(
             }
             HookToNetChunk.conn(r.hook, def)?.let { peers[it.connId] = it; continue }
             val m = try { HookToNetChunk.map(r.hook, def) } catch (e: Exception) { null } ?: continue
-            if (m.chunk.ts > now) now = m.chunk.ts
-            changed = handle(m) or changed
+            for (x in reorder.offer(m)) changed = process(x) or changed
         }
         changed = expire() or changed
         if (changed) { evict(); entries = list.toList() }
         return changed
+    }
+
+    private fun process(m: HookToNetChunk.Mapped): Boolean {
+        if (m.chunk.ts > now) now = m.chunk.ts
+        return handle(m)
     }
 
     private fun handle(m: HookToNetChunk.Mapped): Boolean {
@@ -233,10 +255,11 @@ internal class NetState(
  */
 internal class NetFeed(
     private val src: HookSource, private val sessionId: Long, private val state: NetState = NetState(),
-    clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val throttle = DefsThrottle(clock)
     private var lastSeq = 0L
+    private var lastDataAt = 0L
     private var defs: Map<Int, AgentMessage.HookDef> = emptyMap()
     val entries = MutableStateFlow<List<NetEntry>>(emptyList())
     val follow = MutableStateFlow(true)
@@ -251,17 +274,22 @@ internal class NetFeed(
      * [pollMs]: 300 ms con el panel abierto, 1 s oculto.
      */
     suspend fun run(finished: () -> Boolean = { false }, pollMs: () -> Long = { NET_POLL_MS }) = withContext(Dispatchers.IO) {
-        while (isActive) {
-            val last = finished()
-            try {
-                pollOnce()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("Inspector", "red: lectura de ganchos", e)
+        try {
+            while (isActive) {
+                val last = finished()
+                try {
+                    pollOnce()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("Inspector", "red: lectura de ganchos", e)
+                }
+                if (last) break
+                delay(pollMs())
             }
-            if (last) break
-            delay(pollMs())
+        } finally {
+            // Fin de sesión o cancelación: lo retenido por el reordenado no debe perderse.
+            if (state.flushIdle()) entries.value = state.entries
         }
     }
 
@@ -271,7 +299,11 @@ internal class NetFeed(
         while (true) {
             val fetch = defs.values.filter { it.category == HookToNetChunk.CATEGORY }.map { it.hookId }.toSet()
             val page = src.scan(sessionId, lastSeq, NET_PAGE, fetch, defs.keys)
-            if (page.scanned == 0) return
+            if (page.scanned == 0) {
+                if (state.held > 0 && clock() - lastDataAt >= NET_REORDER_IDLE_MS && state.flushIdle()) entries.value = state.entries
+                return
+            }
+            lastDataAt = clock()
             if (page.rows.any { it.hook.hookId !in defs } && throttle.due()) defs = src.defs(sessionId)
             // Una fila cuya definición aún no llegó se retiene (acotada) y se reintenta tras el próximo refresco.
             val (known, unknown) = page.rows.partition { it.hook.hookId in defs }

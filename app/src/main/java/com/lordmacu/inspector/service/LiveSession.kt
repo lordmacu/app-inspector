@@ -17,4 +17,8 @@ data class LiveSession(
     val pid: Int = 0,
     /** Mensajes de tipo desconocido (agente más nuevo) que se saltaron. */
     val unknown: Long = 0,
+    /** Eventos de ganchos (red, prefs, SQL…) recibidos: aparte de la traza. */
+    val hooks: Long = 0,
+    /** Descartes de ganchos (parte `hooks` de DROPPED; el resto es traza). */
+    val hookDropped: Long = 0,
 )

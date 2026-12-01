@@ -82,7 +82,7 @@ class NetFeedTest {
     }
 
     @Test fun `la lista muestra host y puerto de net conn y el candado si es tls`() {
-        val s = NetState()
+        val s = NetState(reorderNs = 0)
         s.ingest(listOf(
             HookRow(1, hook(15, 0, 7, WireValue.Str("api.example.com", false), WireValue.IntV(8443), WireValue.BoolV(true))),
             HookRow(2, hook(4, 1, 7, WireValue.Bytes(byteArrayOf(1, 2, 3), false, 3L))),
@@ -116,7 +116,7 @@ class NetFeedTest {
     )
 
     @Test fun `feed de ganchos sinteticos da items en orden`() {
-        val s = NetState()
+        val s = NetState(reorderNs = 0)
         assertTrue(s.ingest(httpRows(1, 1, "/a") + httpRows(2, 3, "/b"), defs))
         val ex = s.entries.map { it.item }.filterIsInstance<HttpExchange>()
         assertEquals(2, ex.size)
@@ -125,13 +125,13 @@ class NetFeedTest {
     }
 
     @Test fun `keep-alive con dos peticiones en la misma conexion`() {
-        val s = NetState()
+        val s = NetState(reorderNs = 0)
         s.ingest(httpRows(1, 1, "/a") + httpRows(1, 3, "/b"), defs)
         assertEquals(2, s.entries.size)
     }
 
     @Test fun `tope de 500 items incluyendo websocket`() {
-        val s = NetState()
+        val s = NetState(reorderNs = 0)
         for (i in 0 until 600) s.ingest(httpRows(i.toLong() + 1, i * 2L + 1, "/p$i"), defs)
         assertEquals(500, s.entries.size)
         assertTrue((s.entries.last().item as HttpExchange).url.endsWith("/p599"))
@@ -139,7 +139,7 @@ class NetFeedTest {
     }
 
     @Test fun `tope por bytes`() {
-        val s = NetState(maxBytes = 5_000)
+        val s = NetState(maxBytes = 5_000, reorderNs = 0)
         val big = "x".repeat(2000)
         for (i in 0 until 10) {
             s.ingest(listOf(
@@ -152,11 +152,11 @@ class NetFeedTest {
     }
 
     @Test fun `udp crudo y fragmentos partidos`() {
-        val s = NetState()
+        val s = NetState(reorderNs = 0)
         s.ingest(listOf(HookRow(1, hook(8, 0, 9, WireValue.Bytes(byteArrayOf(0x16, 3, 1), false, 3L)))), defs)
         // UDP nunca se considera cifrado aunque empiece como un registro TLS.
         assertTrue(s.entries.single().item is RawChunk); assertFalse(s.entries.single().encrypted)
-        val s2 = NetState()
+        val s2 = NetState(reorderNs = 0)
         s2.ingest(listOf(HookRow(1, hook(3, 0, 3, bytes("GET /x HTTP/1.1\r\nHo")))), defs)
         assertTrue(s2.entries.isEmpty())
         s2.ingest(listOf(
@@ -167,7 +167,7 @@ class NetFeedTest {
     }
 
     @Test fun `una fila por conexion websocket con sus mensajes y badge desde el 101`() {
-        val s = NetState()
+        val s = NetState(reorderNs = 0)
         val req = "GET /ws HTTP/1.1\r\nHost: w\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: x\r\n\r\n".toByteArray()
         val resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".toByteArray()
         s.ingest(listOf(HookRow(1, hb(3, 0, 5, req)), HookRow(2, hb(4, 1, 5, resp))), defs)
@@ -188,7 +188,7 @@ class NetFeedTest {
     }
 
     @Test fun `trafico cifrado en socket se marca y se agrega por conexion`() {
-        val s = NetState()
+        val s = NetState(reorderNs = 0)
         val rec = byteArrayOf(0x16, 3, 1, 0, 5, 1, 2, 3, 4, 5)
         s.ingest(listOf(
             HookRow(1, hb(3, 0, 42, rec)), HookRow(2, hb(4, 1, 42, rec)), HookRow(3, hb(3, 0, 42, byteArrayOf(0x17, 3, 3, 0, 1, 9))),
@@ -200,7 +200,7 @@ class NetFeedTest {
         assertTrue(NetFormat.entryLine(e).contains("cifrado"))
         assertTrue(looksLikeTlsRecord(rec)); assertFalse(looksLikeTlsRecord("GET /".toByteArray()))
         // la capa TLS en claro (otro objId) no se marca como cifrada
-        val s2 = NetState()
+        val s2 = NetState(reorderNs = 0)
         s2.ingest(listOf(HookRow(1, hb(1, 0, 7, rec))), defs)
         assertFalse(s2.entries.single().encrypted)
     }
@@ -211,7 +211,7 @@ class NetFeedTest {
         val full = HookToNetChunk.map(hook(3, 0, 1, bytes("abc")), defs[3])!!
         assertFalse(full.chunk.truncated); assertEquals(3, full.chunk.origLen)
         val asm = FakeAsm()
-        val s = NetState(asm, warn = {})
+        val s = NetState(asm, warn = {}, reorderNs = 0)
         s.ingest(listOf(HookRow(1, hook(3, 0, 1, bytes("abc", trunc = true, total = 100000)))), defs)
         assertTrue(s.entries.single().cut)
         assertEquals(1, s.openConnections)      // ya no se cierra: el ensamblador resincroniza solo
@@ -229,7 +229,7 @@ class NetFeedTest {
 
     @Test fun `una excepcion del decodificador cierra esa conexion y el feed sigue`() {
         val a = FakeAsm(throwOn = 1)
-        val s = NetState(a, warn = {})
+        val s = NetState(a, warn = {}, reorderNs = 0)
         s.ingest(listOf(HookRow(1, hb(3, 0, 1, "abc".toByteArray())), HookRow(2, hb(3, 0, 2, "def".toByteArray()))), defs)
         assertEquals(listOf(1L), a.closed)
         assertEquals(listOf(2L), s.entries.map { it.connId })
@@ -237,7 +237,7 @@ class NetFeedTest {
 
     @Test fun `conexiones inactivas se cierran y las abiertas tienen tope LRU`() {
         val a = FakeAsm()
-        val s = NetState(a, maxConns = 3, idleNs = 60_000_000_000L, warn = {})
+        val s = NetState(a, maxConns = 3, idleNs = 60_000_000_000L, warn = {}, reorderNs = 0)
         for (c in 1L..5L) s.ingest(listOf(HookRow(c, hb(3, 0, c, "x".toByteArray(), ts = c * 10))), defs)
         assertEquals(3, s.openConnections)
         assertEquals(listOf(1L, 2L), a.closed)
@@ -247,7 +247,7 @@ class NetFeedTest {
     }
 
     @Test fun `pendiente al cerrar por inactividad sale como cortado`() {
-        val s = NetState(warn = {})
+        val s = NetState(warn = {}, reorderNs = 0)
         s.ingest(listOf(HookRow(1, hook(3, 0, 1, bytes("GET /p HTTP/1.1\r\nHost: h\r\n\r\n"), ts = 1000))), defs)
         assertTrue(s.entries.isEmpty())
         s.ingest(listOf(HookRow(2, hook(3, 0, 2, bytes("GET /q HTTP/1.1\r\nHost: h\r\n\r\n"), ts = 700_000_000_000L))), defs)
@@ -257,7 +257,7 @@ class NetFeedTest {
 
     @Test fun `nombre net desconocido avisa una sola vez`() {
         val warns = ArrayList<String>()
-        val s = NetState(warn = { warns += it })
+        val s = NetState(warn = { warns += it }, reorderNs = 0)
         repeat(3) { s.ingest(listOf(HookRow(it + 1L, hb(10, 0, 1, "x".toByteArray()))), defs) }
         assertEquals(1, warns.size)
         assertTrue(s.entries.isEmpty())
@@ -293,7 +293,7 @@ class NetFeedTest {
     @Test fun `sin filas net el cursor avanza y no se reescanea`() = runBlocking {
         val src = FakeSource(defs)
         for (i in 1..5000) src.rows += HookRow(i.toLong(), hook(5, 0, 0))
-        val feed = NetFeed(src, 1)
+        val feed = NetFeed(src, 1, NetState(reorderNs = 0))
         feed.pollOnce()
         assertEquals(5000, src.examined)
         val firstAfter = src.afterSeqs.size
@@ -308,7 +308,7 @@ class NetFeedTest {
         val src = FakeSource(defs)
         src.rows += httpRows(1, 1, "/a")
         src.rows += HookRow(3, hook(3, 0, 2, WireValue.Bytes(byteArrayOf(0x16, 3, 1, 0, 1, 1), false, 6L)))
-        val feed = NetFeed(src, 1)
+        val feed = NetFeed(src, 1, NetState(reorderNs = 0))
         feed.pollOnce()
         assertEquals(2, feed.entries.value.size)
         feed.pollOnce()
@@ -348,7 +348,7 @@ class NetFeedTest {
     @Test fun `fila con definicion desconocida se retiene y se reintenta`() = runBlocking {
         val src = FakeSource(emptyMap())
         src.rows += httpRows(1, 1, "/a")
-        val feed = NetFeed(src, 1, clock = ticking())
+        val feed = NetFeed(src, 1, NetState(reorderNs = 0), clock = ticking())
         feed.pollOnce()
         assertTrue(feed.entries.value.isEmpty())
         src.defsMap = defs
@@ -428,10 +428,29 @@ class NetFeedTest {
     @Test fun `run se detiene tras el ultimo sondeo cuando la sesion termino`() = runBlocking {
         val src = FakeSource(defs)
         src.rows += httpRows(1, 1, "/a")
-        val net = NetFeed(src, 1)
+        val net = NetFeed(src, 1, NetState(reorderNs = 0))
         net.run(finished = { true }, pollMs = { 1 })
         assertEquals(1, net.entries.value.size)
         Unit
+    }
+
+    @Test fun `con el reordenado de produccion el ultimo intercambio sale al terminar la sesion`() = runBlocking {
+        val src = FakeSource(defs)
+        src.rows += httpRows(1, 1, "/a")
+        val net = NetFeed(src, 1)   // NetState por defecto = ventana de produccion (50 ms)
+        net.run(finished = { true }, pollMs = { 1 })
+        assertEquals(1, net.entries.value.size)
+        Unit
+    }
+
+    @Test fun `flushIdle suelta lo retenido por el reordenado`() {
+        val s = NetState()
+        s.ingest(httpRows(1, 1, "/a"), defs)
+        assertTrue(s.held > 0)
+        assertTrue(s.entries.isEmpty())
+        assertTrue(s.flushIdle())
+        assertEquals(1, s.entries.size)
+        assertEquals(0, s.held)
     }
 
     @Test fun `eventos recortan bytes a 4 KiB y acotan la ventana por bytes`() {
@@ -498,7 +517,7 @@ class NetFeedTest {
     }
 
     @Test fun `linea de una fila http con candado`() {
-        val s = NetState()
+        val s = NetState(reorderNs = 0)
         s.ingest(listOf(
             HookRow(1, hook(1, 0, 1, bytes("GET /hello HTTP/1.1\r\nHost: h\r\n\r\n"))),
             HookRow(2, hook(2, 1, 1, bytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"))),

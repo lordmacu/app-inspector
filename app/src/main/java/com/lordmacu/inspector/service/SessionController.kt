@@ -32,8 +32,10 @@ class SessionController(
     private val scope: CoroutineScope,
     private val recorder: SessionRecorder,
     private val resolve: suspend (String) -> Pair<String, FilterSet>,
-    private val daemonLaunch: (String, Boolean, List<String>) -> Result<Int>,
+    private val daemonLaunch: (String, Boolean, List<String>, Int) -> Result<Int>,
     private val connect: (Int) -> AgentLink,
+    /** Modo de excepciones del agente para esa app (0/1/2). */
+    private val excMode: suspend (String) -> Int = { 1 },
     private val clock: () -> Long = System::currentTimeMillis,
     private val newBrake: () -> AutoBrake = { AutoBrake() },
     /** true si la app sigue viva y su @inspector.<pid> acepta conexiones (bloqueante, corto). */
@@ -112,7 +114,7 @@ class SessionController(
             val (version, filters) = resolve(pkg)
             synchronized(lock) { versions[pkg] = version }
             if (reconnectPid == null) {
-                pid = daemonLaunch(pkg, trace, filters.include).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
+                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg)).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
             val l = try { connect(pid) } catch (e: IOException) {

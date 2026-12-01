@@ -54,6 +54,23 @@ class TextFormatTest {
         assertEquals("[?] hook#9", TextFormat.hookLine(Hook(1, 1, 9, 0, 0, emptyList()), hd))
     }
 
+    @Test fun prefsThreeValuesSqlDurationAndThrew() {
+        val hd = mapOf(2 to HookDef(2, "prefs", "prefs.put"), 3 to HookDef(3, "sql", "sql.exec"))
+        fun s(t: String) = WireValue.Str(t, false)
+        assertEquals(
+            "[prefs] prefs.put clave=valor (fx.xml)",
+            TextFormat.hookLine(Hook(1, 1, 2, 0, 0, listOf(s("clave"), s("valor"), s("/data/x/shared_prefs/fx.xml"))), hd),
+        )
+        assertEquals(
+            "[sql] sql.exec INSERT INTO t VALUES(?) [7] 0.42 ms ok",
+            TextFormat.hookLine(Hook(1, 1, 3, 1, 0, listOf(s("INSERT INTO t VALUES(?)"), s("[7]"), WireValue.DoubleV(0.4237), s("ok"))), hd),
+        )
+        assertEquals(
+            "[sql] sql.exec x <?> lanzó excepción",
+            TextFormat.hookLine(Hook(1, 1, 3, 1, 0, listOf(s("x"), WireValue.Null, WireValue.Unreadable, s("threw"))), hd),
+        )
+    }
+
     @Test fun hookLineEscapesControlChars() {
         val hd = mapOf(2 to HookDef(2, "prefs", "put"))
         val line = TextFormat.hookLine(Hook(1, 1, 2, 0, 0, listOf(WireValue.Str("k\n2", false), WireValue.Str("v\u0001\t", false))), hd)

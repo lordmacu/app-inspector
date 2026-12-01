@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -19,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -31,7 +33,7 @@ import androidx.compose.ui.unit.sp
 
 /** Pestaña Red: lista de ítems decodificados y, al tocar, su detalle. El feed vive en el BubbleController. */
 @Composable
-internal fun NetPanel(feed: NetFeed) {
+internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
     val entries by feed.entries.collectAsState()
     val follow by feed.follow.collectAsState()
     val showEnc by feed.showEncrypted.collectAsState()
@@ -71,10 +73,14 @@ internal fun NetPanel(feed: NetFeed) {
                 }
             }
         }
+        if (hookDropped > 0) {
+            Text("$hookDropped eventos de ganchos descartados: puede haber tráfico incompleto.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+        }
+        HorizontalDivider()
         if (shown.isEmpty()) {
             Text("Sin tráfico de red todavía.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))
         }
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().nestedScroll(stopFollow)) {
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(stopFollow)) {
             items(shown, key = { it.id }) { e ->
                 Text(
                     NetFormat.entryLine(e),

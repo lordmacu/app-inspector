@@ -5,12 +5,20 @@ data class AgentOptions(
     val process: String,
     val traceFromStart: Boolean,
     val include: List<String> = emptyList(),
+    /** Excepciones: 0 apagado, 1 solo lanzamiento (por defecto del agente), 2 lanzamiento + dónde se atrapan (más lento). */
+    val exc: Int = DEFAULT_EXC,
 ) {
     fun encode(): String = "uid=$uid;proc=$process;trace=${if (traceFromStart) 1 else 0}" +
+        (if (exc == DEFAULT_EXC) "" else ";exc=$exc") +
         if (include.isEmpty()) "" else ";inc=" + include.joinToString(",")
 
     companion object {
         const val MAX_INCLUDE = 32
+        const val DEFAULT_EXC = 1
+        fun validExc(v: Int): Boolean = v in 0..2
+
+        /** `--exc <n>` de la CLI: 0, 1 o 2; null si falta o no vale. */
+        fun parseExc(s: String?): Int? = s?.toIntOrNull()?.takeIf { validExc(it) }
         private val PREFIX = Regex("^[A-Za-z0-9_.$]{1,128}$")
 
         /** Prefijos que viajan dentro del wrap script (entre comillas simples): solo este alfabeto. */

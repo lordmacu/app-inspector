@@ -59,6 +59,20 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
     /** Apps cuya base de sesiones no se pudo abrir (p. ej. la creó una versión más nueva): mensaje en español. */
     val storeErrors = MutableStateFlow<Map<String, String>>(emptyMap())
 
+    /** Apps con "registrar dónde se atrapan las excepciones" (exc=2 del agente). */
+    val excDeep = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Apps con una escritura en curso: el sondeo no pisa su casilla. */
+    private val excPending = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun setExcDeep(pkg: String, on: Boolean) {
+        excPending += pkg
+        excDeep.value = if (on) excDeep.value + pkg else excDeep.value - pkg
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { settings.setExcMode(pkg, if (on) 2 else 1) } } finally { excPending -= pkg }
+        }
+    }
+
     /** null = aún no se sabe; true = inspectord respondió a `status`. */
     val daemonOk = MutableStateFlow<Boolean?>(null)
     val overlayGranted = MutableStateFlow(true)
@@ -86,6 +100,9 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         val en = runCatching { settings.enabledApps.first() }.getOrDefault(emptySet())
         val r = withContext(Dispatchers.IO) { loadSessionsFor(en, ::storeFor) }
         sessions.value = r.sessions
+        val stored = withContext(Dispatchers.IO) { runCatching { settings.excDeepApps() }.getOrDefault(emptySet()) }
+        val keep = synchronized(excPending) { excPending.toSet() }
+        excDeep.value = stored.filter { it !in keep }.toSet() + excDeep.value.filter { it in keep }
         storeErrors.value = r.errors
     }
 
