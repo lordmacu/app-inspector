@@ -42,6 +42,8 @@ internal class NetEntry(
     val wsMessages: List<WsMessage> = emptyList(),
     val bytesIn: Long = 0,
     val bytesOut: Long = 0,
+    /** `host:port` de la conexión (de `net.conn`), o null si no llegó. */
+    val peer: String? = null,
 ) {
     /** Estimación de memoria retenida. */
     val size: Long = when (item) {
@@ -53,7 +55,7 @@ internal class NetEntry(
     fun copy(
         item: NetItem = this.item, ws: Boolean = this.ws, wsMessages: List<WsMessage> = this.wsMessages,
         bytesIn: Long = this.bytesIn, bytesOut: Long = this.bytesOut,
-    ) = NetEntry(id, connId, item, tls, ws, encrypted, cut, wsMessages, bytesIn, bytesOut)
+    ) = NetEntry(id, connId, item, tls, ws, encrypted, cut, wsMessages, bytesIn, bytesOut, peer)
 }
 
 internal interface NetAssembler {
@@ -91,6 +93,10 @@ internal class NetState(
     private val wsEntry = HashMap<Long, Long>()
     private val encEntry = HashMap<Long, Long>()
     private val warned = HashSet<Int>()
+    /** Destinos por conexión (`net.conn`), acotados: llegan antes que el tráfico de esa conexión. */
+    private val peers = object : LinkedHashMap<Long, HookToNetChunk.Conn>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, HookToNetChunk.Conn>?) = size > 4 * maxConns
+    }
     private var nextId = 1L
     private var now = 0L
 
@@ -107,6 +113,7 @@ internal class NetState(
             if (def != null && def.category == HookToNetChunk.CATEGORY && !HookToNetChunk.recognizes(def) && warned.add(def.hookId)) {
                 warn("red: gancho net no reconocido '${def.name}' (#${def.hookId}); se ignora")
             }
+            HookToNetChunk.conn(r.hook, def)?.let { peers[it.connId] = it; continue }
             val m = try { HookToNetChunk.map(r.hook, def) } catch (e: Exception) { null } ?: continue
             if (m.chunk.ts > now) now = m.chunk.ts
             changed = handle(m) or changed
@@ -122,7 +129,7 @@ internal class NetState(
         var changed = false
         if (info == null) {
             val enc = !c.tls && !m.datagram && looksLikeTlsRecord(c.bytes)
-            info = ConnInfo(c.ts, c.tls, enc)
+            info = ConnInfo(c.ts, c.tls || peers[c.connId]?.tls == true, enc)
             conns[c.connId] = info
             if (conns.size > maxConns) changed = closeConn(conns.keys.first())
         } else if (c.ts > info.lastTs) info.lastTs = c.ts
@@ -140,6 +147,8 @@ internal class NetState(
         return addItems(items, info.tls, cut) or changed
     }
 
+    private fun peer(connId: Long): String? = peers[connId]?.label
+
     private fun addEncrypted(c: NetChunk, info: ConnInfo): Boolean {
         val id = encEntry[c.connId]
         val idx = if (id == null) -1 else list.indexOfLast { it.id == id }
@@ -152,7 +161,7 @@ internal class NetState(
             val nid = nextId++
             encEntry[c.connId] = nid
             list += NetEntry(nid, c.connId, RawChunk(c.connId, c.outgoing, c.bytes, c.ts), info.tls, encrypted = true,
-                bytesIn = inB, bytesOut = outB)
+                bytesIn = inB, bytesOut = outB, peer = peer(c.connId))
         }
         return true
     }
@@ -161,8 +170,9 @@ internal class NetState(
         for (it in items) {
             when (it) {
                 is WsMessage -> addWs(it, tls)
-                is HttpExchange -> list += NetEntry(nextId++, it.connId, it, tls, ws = it.status == 101, cut = cut || it.truncated)
-                is RawChunk -> list += NetEntry(nextId++, it.connId, it, tls, cut = cut || it.truncated)
+                is HttpExchange -> list += NetEntry(nextId++, it.connId, it, tls, ws = it.status == 101, cut = cut || it.truncated,
+                    peer = peer(it.connId))
+                is RawChunk -> list += NetEntry(nextId++, it.connId, it, tls, cut = cut || it.truncated, peer = peer(it.connId))
             }
         }
         return items.isNotEmpty()
@@ -182,7 +192,7 @@ internal class NetState(
         if (idx < 0) {
             val nid = nextId++
             wsEntry[m.connId] = nid
-            list += NetEntry(nid, m.connId, m, tls, ws = true, wsMessages = listOf(m))
+            list += NetEntry(nid, m.connId, m, tls, ws = true, wsMessages = listOf(m), peer = peer(m.connId))
         } else {
             val e = list[idx]
             list[idx] = e.copy(ws = true, wsMessages = (e.wsMessages + m).takeLast(WS_MAX_MESSAGES))

@@ -183,11 +183,14 @@ internal object NetFormat {
     /** Destino legible de una conexión sin HTTP. */
     fun target(connId: Long) = "conexión #$connId"
 
+    /** Destino de una fila: `host:port` si el agente lo anunció (`net.conn`), si no `conexión #id`. */
+    fun target(e: NetEntry) = e.peer ?: target(e.connId)
+
     /** Línea de lista de una fila de red. */
     internal fun entryLine(e: NetEntry): String {
         val lock = if (e.tls) "🔒 " else ""
         val cut = if (e.cut) " · cortado" else ""
-        if (e.encrypted) return "🔒 cifrado · ${target(e.connId)} · ↑ ${size(e.bytesOut.toInt())} ↓ ${size(e.bytesIn.toInt())}"
+        if (e.encrypted) return "🔒 cifrado · ${target(e)} · ↑ ${size(e.bytesOut.toInt())} ↓ ${size(e.bytesIn.toInt())}"
         return when (val item = e.item) {
             is HttpExchange -> {
                 val st = if (item.status > 0) item.status.toString() else "…"
@@ -197,9 +200,9 @@ internal object NetFormat {
                 val msgs = if (e.ws) " · ${e.wsMessages.size} mensajes" else ""
                 lock + (if (e.ws) "[WS] " else "") + item.method + " " + item.url + " " + st + len + tm + proto + msgs + cut
             }
-            is WsMessage -> lock + "[WS] " + target(e.connId) + " · ${e.wsMessages.size} mensajes" +
+            is WsMessage -> lock + "[WS] " + target(e) + " · ${e.wsMessages.size} mensajes" +
                 (e.wsMessages.lastOrNull()?.let { " · último: " + (if (it.outgoing) "↑ " else "↓ ") + wsText(it).replace('\n', ' ').take(60) }.orEmpty())
-            is RawChunk -> lock + (if (item.outgoing) "↑ " else "↓ ") + "crudo ${size(item.bytes.size)} · " + target(item.connId) + cut
+            is RawChunk -> lock + (if (item.outgoing) "↑ " else "↓ ") + "crudo ${size(item.bytes.size)} · " + target(e) + cut
         }
     }
 
