@@ -43,16 +43,20 @@ u32 len | u8 type | payload        (len = 1 + tamaño del payload)
 | 0x08 | HOOK | `u64 ts`, `u32 tid`, `u16 hookId`, `u8 fase` (0 entrada, 1 retorno), `u64 objId` (identidad del socket/objeto), `u8 n`, `value × n` (v2) |
 | 0x09 | HOOKS_RESULT | v3, respuesta a `HOOKS_ADD`: `u32 reqId`, `u8 status` (0 ok; 1 rechazado: más de 64 líneas, no se instala nada; 2 sin capacidades de breakpoint o con `hooks=0`), `u16 n`, `(u16 hookId, u8 estado) × n` en el orden pedido; estado 0 instalado, 1 pendiente (clase aún no cargada), 2 no disponible, 3 línea inválida (`hookId` = `0xFFFF`). Cada `hookId` válido tiene además su `HOOK_DEF`. Los ganchos dinámicos usan ids desde `0x4000` |
 
-Orden garantizado por conexión: `HELLO` primero; luego **todos los `HOOK_DEF` registrados**; luego el backlog
-acumulado sin cliente (≤ 32 MiB de traza + ≤ 8 MiB de ganchos, tramas completas); luego en vivo. Cada `key` tiene su
-`METHOD_DEF` antes de su primer `ENTER`/`EXIT` **en esa conexión**; cada `hookId` tiene su `HOOK_DEF` antes de su
-primer `HOOK` en esa conexión (los `HOOK_DEF` no pasan por rings ni backlog: el agente los guarda en un registro y los
-reenvía tras cada `HELLO`; los que se registran con el cliente ya conectado llegan antes de la siguiente tanda).
-Las **respuestas** (`HOOKS_RESULT`, v3) tampoco pasan por rings ni backlog: van a una cola por cliente (≤ 64 KiB por
-trama, 256 KiB en total; sin cliente o llena se descartan) que el emisor vacía en cada vuelta **después** de los
-`HOOK_DEF` del registro y **antes** de lo drenado de los rings. Orden por vuelta: `HOOK_DEF` → respuestas → rings. Así
-todo `HOOK_DEF` que el agente registró antes de responder llega antes que la respuesta. Al irse el cliente la cola se
-vacía (una respuesta nunca llega a otro cliente).
+Orden garantizado por conexión. En cada vuelta (cada 20 ms o antes si un ring se llena) el emisor manda, en este
+orden: **`HELLO`** (solo en la primera vuelta de la conexión) → **`HOOK_DEF`** (en la primera vuelta todo el registro;
+después, los registrados desde la vuelta anterior) → **respuestas** (`HOOKS_RESULT`, v3) → **backlog** acumulado sin
+cliente (solo en la primera vuelta: ≤ 32 MiB de traza + ≤ 8 MiB de ganchos, tramas completas) → **rings** (lo
+drenado en esa vuelta, en vivo). Ni los `HOOK_DEF` ni las respuestas pasan por rings ni backlog: los `HOOK_DEF` van a
+un registro que se reenvía tras cada `HELLO`, y las respuestas van a una cola del cliente actual (≤ 64 KiB por trama,
+256 KiB en total; sin cliente o llena se descartan; al irse el cliente se vacía, así que una respuesta nunca llega a
+otro cliente). Consecuencias:
+- Cada `key` tiene su `METHOD_DEF` antes de su primer `ENTER`/`EXIT` **en esa conexión**, y cada `hookId` tiene su
+  `HOOK_DEF` antes de su primer `HOOK` en esa conexión.
+- Todo `HOOK_DEF` que el agente registró antes de responder llega antes que la respuesta.
+- Un `HOOK` de un gancho recién agregado con `HOOKS_ADD` **puede llegar antes** que su `HOOKS_RESULT`: el gancho se
+  arma antes de encolar la respuesta, y si dispara, su evento se puede drenar en una vuelta anterior. Su `HOOK_DEF`
+  siempre llega antes que los dos. El Inspector no debe suponer "respuesta antes que eventos".
 Los ganchos están siempre activos (no dependen de `START`).
 Cada hilo emite su `THREAD` antes de su primer evento tras conectar un cliente y tras cada `START` (y al nacer, si la
 captura está encendida). El orden de ejecución se garantiza solo **dentro de un hilo y un canal** (traza o ganchos):
@@ -100,7 +104,7 @@ Los valores se leen solo con JNI/JVMTI: el agente nunca ejecuta código Java de 
 | 0x82 | STOP | — los apaga |
 | 0x83 | FILTERS | `u16 n`, `str × n` (include), `u16 m`, `str × m` (exclude); prefijos con puntos (`com.foo.`) |
 | 0x84 | LIMITS | `u32 maxStringBytes` [+ `u32 maxBytes`] — tope de STRING y de BYTES por valor; el agente acota ambos a 64 KiB. Con el payload de 4 bytes (v1) `maxBytes` queda como estaba; cualquier otro largo que no sea 4 u 8 corta la conexión |
-| 0x85 | HOOKS_ADD | v3: `u32 reqId` (≠ 0), `u16 n` (≤ 64; más → `HOOKS_RESULT` status 1), `str línea × n` (ver *Gramática de ganchos*). Respuesta: `HOOKS_RESULT` con el mismo `reqId`. Idempotente: una línea cuyo (clase, método, firma) ya existe devuelve el `hookId` existente. Solo a agentes que anunciaron v3 |
+| 0x85 | HOOKS_ADD | v3: `u32 reqId` (≠ 0 por convención; el agente no lo valida y responde con el mismo `reqId`, también si es 0), `u16 n` (≤ 64; más → `HOOKS_RESULT` status 1), `str línea × n` (ver *Gramática de ganchos*). Respuesta: `HOOKS_RESULT` con el mismo `reqId`. Idempotente: una línea cuyo (clase, método, firma) ya existe devuelve el `hookId` existente. Solo a agentes que anunciaron v3. La trama entera debe caber en 64 KiB (`Commands.hooksAdd` lo exige): una más grande corta la conexión |
 
 Trama dorada de `HOOKS_ADD` (reqId=1, líneas=`["a"]`):
 
