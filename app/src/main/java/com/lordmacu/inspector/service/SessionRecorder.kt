@@ -15,7 +15,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class SessionRecorder(private val storeFor: (String) -> SessionStore, private val now: () -> Long) {
+/**
+ * Persiste los mensajes de una sesión. El canal intermedio está acotado a [capacity]: si SQLite no da abasto,
+ * `send` se suspende, el lector del socket deja de leer y el agente descarta (y cuenta) en su lado.
+ */
+class SessionRecorder(
+    private val storeFor: (String) -> SessionStore,
+    private val capacity: Int = CAPACITY,
+    private val maxBatch: Int = MAX_BATCH,
+    private val now: () -> Long,
+) {
     suspend fun record(
         pkg: String, version: String, pid: Int,
         messages: Flow<AgentMessage>, onState: (LiveSession) -> Unit,
@@ -25,7 +34,7 @@ class SessionRecorder(private val storeFor: (String) -> SessionStore, private va
         var events = 0L
         var dropped = 0L
         var state = SessionState.RECORDING
-        val buf = ArrayList<AgentMessage>(MAX_BATCH)
+        val buf = ArrayList<AgentMessage>(maxBatch)
 
         fun publish() = onState(LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state))
         fun flush() {
@@ -38,7 +47,7 @@ class SessionRecorder(private val storeFor: (String) -> SessionStore, private va
         try {
             publish()
             coroutineScope {
-                val ch = Channel<AgentMessage>(Channel.UNLIMITED)
+                val ch = Channel<AgentMessage>(capacity)
                 launch {
                     try {
                         messages.collect { ch.send(it) }
@@ -68,7 +77,7 @@ class SessionRecorder(private val storeFor: (String) -> SessionStore, private va
                             else -> buf.add(m)
                         }
                     }
-                    if (buf.size >= MAX_BATCH || (System.nanoTime() - last) / 1_000_000 >= FLUSH_MS) {
+                    if (buf.size >= maxBatch || (System.nanoTime() - last) / 1_000_000 >= FLUSH_MS) {
                         flush()
                         last = System.nanoTime()
                     }
@@ -85,8 +94,9 @@ class SessionRecorder(private val storeFor: (String) -> SessionStore, private va
         }
     }
 
-    private companion object {
-        const val MAX_BATCH = 500
-        const val FLUSH_MS = 100L
+    companion object {
+        const val CAPACITY = 20_000
+        const val MAX_BATCH = 5_000
+        const val FLUSH_MS = 250L
     }
 }

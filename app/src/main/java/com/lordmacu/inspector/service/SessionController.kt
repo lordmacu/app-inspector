@@ -33,12 +33,15 @@ class SessionController(
     private val resolve: suspend (String) -> Pair<String, FilterSet>,
     private val daemonLaunch: (String, Boolean, List<String>) -> Result<Int>,
     private val connect: (Int) -> AgentLink,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val newBrake: () -> AutoBrake = { AutoBrake() },
 ) {
     private val lock = Any()
     private val gens = HashMap<String, Int>()
     private val jobs = HashMap<String, Job>()
     private val links = HashMap<String, AgentLink>()
     private val versions = HashMap<String, String>()
+    private val brakes = HashMap<String, AutoBrake>()
     private val _live = MutableStateFlow<Map<String, LiveSession>>(emptyMap())
     val live: StateFlow<Map<String, LiveSession>> = _live
 
@@ -77,8 +80,17 @@ class SessionController(
             l.send(Commands.filters(filters.include, filters.exclude))
             if (trace) l.send(Commands.start())
             update(gen, pkg) { (it ?: LiveSession(pkg, 0, 0, 0, trace)).copy(state = SessionState.RECORDING) }
+            val brake = newBrake()
+            synchronized(lock) { brakes[pkg] = brake }
             recorder.record(pkg, version, pid, l.messages()) { s ->
-                update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null) }
+                val rate = if (s.state == SessionState.RECORDING) brake.sample(clock(), s.eventCount + s.dropped) else null
+                if (rate != null) {
+                    // Demasiados eventos: se pausa la captura para que la app siga usable.
+                    runCatching { l.send(Commands.stop()) }
+                    update(gen, pkg) { s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate)) }
+                } else {
+                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice) }
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -101,7 +113,11 @@ class SessionController(
         val gen = synchronized(lock) { gens[pkg] } ?: return
         scope.launch {
             runCatching { l.send(if (on) Commands.start() else Commands.stop()) }.onSuccess {
-                update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, on)).copy(capturing = on) }
+                // Reanudar a mano borra el aviso y vuelve a armar el freno.
+                if (on) synchronized(lock) { brakes[pkg] }?.rearm()
+                update(gen, pkg) { cur ->
+                    (cur ?: LiveSession(pkg, 0, 0, 0, on)).copy(capturing = on, notice = if (on) null else cur?.notice)
+                }
             }
         }
     }

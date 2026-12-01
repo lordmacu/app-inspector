@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -54,13 +55,46 @@ class SessionRecorderTest {
     }
 
     @Test fun cancellationClosesSession() = runBlocking {
-        val f = flow<AgentMessage> { events(3).forEach { emit(it) }; kotlinx.coroutines.awaitCancellation() }
+        val sent = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val f = flow<AgentMessage> { events(3).forEach { emit(it) }; sent.complete(Unit); kotlinx.coroutines.awaitCancellation() }
         val job = launch(kotlinx.coroutines.Dispatchers.Default) { rec.record("com.c", "1", 3, f) {} }
-        kotlinx.coroutines.delay(400)
+        // Esperar a que la fuente haya entregado todo (abrir la BD puede tardar) y dar margen al receptor.
+        sent.await()
+        kotlinx.coroutines.delay(100)
         job.cancelAndJoin()
         val s = storeFor("com.c").sessions().single()
         assertNotNull(s.endedAt)
         assertEquals(6, storeFor("com.c").events(s.id, 0, 100).size)
+    }
+
+    @Test fun boundedBufferBackpressuresAndClosesPromptly() = runBlocking {
+        val slow = object : SessionStore(ctx, "com.slow") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                Thread.sleep(5)
+                super.appendBatch(sessionId, batch)
+            }
+        }
+        val r = SessionRecorder({ slow }, capacity = 1_000, maxBatch = 200) { System.currentTimeMillis() }
+        val persisted = java.util.concurrent.atomic.AtomicLong(0)
+        var emitted = 0L
+        var maxGap = 0L
+        var sourceEnd = 0L
+        val f = flow {
+            events(5_000).forEach {
+                emit(it)
+                emitted++
+                maxGap = maxOf(maxGap, emitted - persisted.get())
+            }
+            sourceEnd = System.nanoTime()
+        }
+        r.record("com.slow", "1", 1, f) { persisted.set(it.eventCount) }
+        val closeMs = (System.nanoTime() - sourceEnd) / 1_000_000
+        // Sin cota el productor iría ~10 000 por delante; acotado: canal + un lote + el elemento en vuelo.
+        assertTrue("gap=$maxGap", maxGap <= 1_000 + 200 + 2)
+        assertTrue("cierre en $closeMs ms", closeMs < 2_000)
+        val s = slow.sessions().single()
+        assertNotNull(s.endedAt)
+        assertEquals(10_000L, s.eventCount)
     }
 
     @Test fun concurrentRecordsStayIsolated() = runBlocking {

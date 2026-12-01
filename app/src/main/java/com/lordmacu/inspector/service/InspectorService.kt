@@ -20,8 +20,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.buffer
@@ -89,14 +89,16 @@ class InspectorService : Service() {
         override fun messages(): Flow<AgentMessage> = callbackFlow {
             val reader = launch(Dispatchers.IO) {
                 try {
-                    for (m in client.messages()) trySend(m)
+                    // Envío bloqueante: si el grabador no da abasto, este hilo deja de leer el socket
+                    // (contrapresión) y el agente descarta y cuenta en su lado.
+                    for (m in client.messages()) if (trySendBlocking(m).isFailure) break
                     close()
                 } catch (e: Throwable) {
                     close(e)
                 }
             }
             awaitClose { client.close(); reader.cancel() }
-        }.buffer(Channel.UNLIMITED)
+        }.buffer(SessionRecorder.CAPACITY)
     }
 
     companion object {

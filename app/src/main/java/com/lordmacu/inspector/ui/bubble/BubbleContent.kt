@@ -65,6 +65,17 @@ fun BubbleDot(ctrl: BubbleController) {
         ) {
             Box(Modifier.size(18.dp).background(if (recording) RecRed else PausedGray, CircleShape))
         }
+        if (s?.notice != null) {
+            // Marca del freno automático.
+            Text(
+                "!",
+                color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .background(Color(0xFFFFC107), CircleShape)
+                    .padding(horizontal = 5.dp),
+            )
+        }
         val dropped = s?.dropped ?: 0
         if (dropped > 0) {
             Text(
@@ -106,6 +117,17 @@ fun PanelContent(ctrl: BubbleController) {
                     }
                     TextButton(onClick = { ctrl.closePanel() }) { Text("Cerrar") }
                 }
+                s?.notice?.let { msg ->
+                    Text(
+                        msg,
+                        color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .background(Color(0xFFFFC107), RoundedCornerShape(6.dp))
+                            .padding(8.dp),
+                    )
+                }
                 when {
                     s == null || s.state == SessionState.ENDED || s.state == SessionState.FAILED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
@@ -119,7 +141,7 @@ fun PanelContent(ctrl: BubbleController) {
 
 @Composable
 private fun RelaunchView(ctrl: BubbleController, pkg: String, s: LiveSession?) {
-    var fromStart by remember { mutableStateOf(true) }
+    var fromStart by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             when (s?.state) {

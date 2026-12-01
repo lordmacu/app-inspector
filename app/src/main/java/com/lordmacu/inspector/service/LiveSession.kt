@@ -10,4 +10,6 @@ data class LiveSession(
     val capturing: Boolean,
     val state: SessionState = SessionState.RECORDING,
     val error: String? = null,
+    /** Aviso para el usuario (p. ej. freno automático); se borra al reanudar a mano. */
+    val notice: String? = null,
 )

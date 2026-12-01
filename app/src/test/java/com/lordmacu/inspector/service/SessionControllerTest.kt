@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -16,7 +17,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -66,5 +70,30 @@ class SessionControllerTest {
         val s = awaitState(c, "com.e", SessionState.ENDED)
         assertEquals(1L, s.eventCount)
         assertTrue(s.capturing)
+    }
+
+    @Test fun autoBrakeSendsStopOnceAndSetsNotice() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { sent.add(frame) }
+            override fun messages(): Flow<AgentMessage> = flow {
+                repeat(14) { i ->
+                    emit(AgentMessage.Enter(i.toLong(), 1, 0, 1, emptyList()))
+                    emit(AgentMessage.Exit(i.toLong(), 1, 0, 1, false, WireValue.Void))
+                    delay(300) // > FLUSH_MS: un lote (y una muestra) por vuelta
+                }
+            }
+            override fun close() {}
+        }
+        val fake = AtomicLong(0)
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _ -> Result.success(9) }, { link },
+            clock = { fake.addAndGet(250) }, newBrake = { AutoBrake(limitPerSec = 1, sustainMs = 2000) },
+        )
+        c.launch("com.brake", true)
+        val s = awaitState(c, "com.brake", SessionState.ENDED)
+        assertEquals(1, sent.count { it.contentEquals(Commands.stop()) })
+        assertFalse(s.capturing)
+        assertTrue(s.notice!!.startsWith("Captura pausada automáticamente ("))
     }
 }

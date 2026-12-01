@@ -54,7 +54,8 @@ fun liveStatusText(s: LiveSession?): String? = when (s?.state) {
     SessionState.STARTING -> "Iniciando… (en modo wrap el arranque tarda ~30 s)"
     SessionState.RECORDING ->
         (if (s.capturing) "Grabando" else "En pausa") + " · ${s.eventCount} eventos" +
-            (if (s.dropped > 0) " · ${s.dropped} descartados" else "")
+            (if (s.dropped > 0) " · ${s.dropped} descartados" else "") +
+            (s.notice?.let { "\n$it" } ?: "")
     SessionState.ENDED -> "Sesión cerrada · ${s.eventCount} eventos"
     SessionState.FAILED -> "Falló: ${s.error ?: "error desconocido"}"
 }
@@ -106,10 +107,10 @@ fun AppsScreen(vm: AppsViewModel) {
                 AppItem(
                     app = app, enabled = app.pkg in enabled, live = live[app.pkg],
                     sessions = sessions[app.pkg].orEmpty(),
-                    fromStart = fromStart[app.pkg] ?: true,
+                    fromStart = fromStart[app.pkg] ?: false,
                     onFromStart = { fromStart[app.pkg] = it },
                     onToggle = { vm.setEnabled(app.pkg, it) },
-                    onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: true) },
+                    onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: false) },
                     onRename = { id, name -> vm.rename(app.pkg, id, name) },
                     onDelete = { id -> vm.delete(app.pkg, id) },
                 )

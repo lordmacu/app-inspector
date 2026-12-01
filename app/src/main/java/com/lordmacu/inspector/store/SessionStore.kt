@@ -24,7 +24,7 @@ object SessionStores {
     }
 }
 
-class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
+open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     context, "${requirePkg(pkg)}.db", null, 1,
 ) {
     override fun onConfigure(db: SQLiteDatabase) {
@@ -66,32 +66,42 @@ class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         return writableDatabase.insertOrThrow("sessions", null, cv)
     }
 
-    fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+    /** Un lote por transacción con sentencias compiladas reutilizadas (mucho más rápido que ContentValues). */
+    open fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             var seq = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
                 .use { it.moveToFirst(); it.getLong(0) }
-            for (m in batch) when (m) {
-                is AgentMessage.MethodDef -> db.insertWithOnConflict("methods", null, ContentValues().apply {
-                    put("session_id", sessionId); put("key", m.key); put("class_sig", m.classSig)
-                    put("name", m.name); put("sig", m.sig)
-                }, SQLiteDatabase.CONFLICT_REPLACE)
-                is AgentMessage.ThreadName -> db.insertWithOnConflict("threads", null, ContentValues().apply {
-                    put("session_id", sessionId); put("tid", m.tid); put("name", m.name)
-                }, SQLiteDatabase.CONFLICT_REPLACE)
-                is AgentMessage.Enter -> db.insertOrThrow("events", null, ContentValues().apply {
-                    put("session_id", sessionId); put("seq", ++seq); put("kind", 0)
-                    put("ts", m.ts); put("tid", m.tid); put("depth", m.depth); put("key", m.key)
-                    put("payload", ValueCodec.encodeList(m.args))
-                })
-                is AgentMessage.Exit -> db.insertOrThrow("events", null, ContentValues().apply {
-                    put("session_id", sessionId); put("seq", ++seq); put("kind", 1)
-                    put("ts", m.ts); put("tid", m.tid); put("depth", m.depth); put("key", m.key)
-                    put("threw", if (m.threw) 1 else 0)
-                    put("payload", ValueCodec.encode(m.value))
-                })
-                else -> {}
+            val ev = db.compileStatement(
+                "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(?,?,?,?,?,?,?,?,?)",
+            )
+            val me = db.compileStatement("INSERT OR REPLACE INTO methods(session_id,key,class_sig,name,sig) VALUES(?,?,?,?,?)")
+            val th = db.compileStatement("INSERT OR REPLACE INTO threads(session_id,tid,name) VALUES(?,?,?)")
+            try {
+                for (m in batch) when (m) {
+                    is AgentMessage.MethodDef -> me.run {
+                        clearBindings(); bindLong(1, sessionId); bindLong(2, m.key); bindString(3, m.classSig)
+                        bindString(4, m.name); bindString(5, m.sig); executeInsert()
+                    }
+                    is AgentMessage.ThreadName -> th.run {
+                        clearBindings(); bindLong(1, sessionId); bindLong(2, m.tid.toLong()); bindString(3, m.name)
+                        executeInsert()
+                    }
+                    is AgentMessage.Enter -> ev.run {
+                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++seq); bindLong(3, 0); bindLong(4, m.ts)
+                        bindLong(5, m.tid.toLong()); bindLong(6, m.depth.toLong()); bindLong(7, m.key); bindLong(8, 0)
+                        bindBlob(9, ValueCodec.encodeList(m.args)); executeInsert()
+                    }
+                    is AgentMessage.Exit -> ev.run {
+                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++seq); bindLong(3, 1); bindLong(4, m.ts)
+                        bindLong(5, m.tid.toLong()); bindLong(6, m.depth.toLong()); bindLong(7, m.key)
+                        bindLong(8, if (m.threw) 1 else 0); bindBlob(9, ValueCodec.encode(m.value)); executeInsert()
+                    }
+                    else -> {}
+                }
+            } finally {
+                ev.close(); me.close(); th.close()
             }
             db.setTransactionSuccessful()
         } finally {
