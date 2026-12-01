@@ -29,6 +29,20 @@ class SessionStoreTest {
         assertEquals(all, ValueCodec.decodeList(ValueCodec.encodeList(all)))
     }
 
+    @Test fun encoderMatchesWireReaderForEveryTag() {
+        val all = listOf(
+            WireValue.Void, WireValue.Null, WireValue.IntV(7), WireValue.LongV(-9L), WireValue.FloatV(0.5f),
+            WireValue.DoubleV(3.5), WireValue.BoolV(false), WireValue.CharV('z'), WireValue.Str("é", true),
+            WireValue.Obj("Lq;", 1), WireValue.Arr("[B", 2, 3), WireValue.Boxed("Lb;", WireValue.LongV(4)),
+            WireValue.Unreadable,
+        )
+        all.forEach { v ->
+            val b = java.nio.ByteBuffer.wrap(ValueCodec.encode(v)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            assertEquals(v, com.lordmacu.inspector.wire.WireDecoder.value(b))
+            assertEquals(0, b.remaining())
+        }
+    }
+
     @Test fun goldenIntEncoding() {
         assertArrayEquals(byteArrayOf(2, 5, 0, 0, 0), ValueCodec.encode(WireValue.IntV(5)))
     }
@@ -48,6 +62,8 @@ class SessionStoreTest {
         assertEquals(enter, ev[0].message)
         assertEquals(exit, ev[1].message)
         assertEquals(1, s.events(id, 1, 10).size)
+        assertEquals(mapOf(4L to AgentMessage.MethodDef(4, "Lcom/x/Y;", "m", "()V")), s.methods(id))
+        assertEquals(mapOf(2 to "main"), s.threads(id))
         s.appendBatch(id, listOf(AgentMessage.Exit(3, 2, 0, 4, true, WireValue.Null)))
         assertEquals(3L, s.events(id, 2, 10).single().seq)
 

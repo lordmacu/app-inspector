@@ -16,7 +16,17 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-class InspectorSettings(context: Context) {
+class InspectorSettings private constructor(context: Context) {
+    companion object {
+        private val instances = java.util.concurrent.ConcurrentHashMap<String, InspectorSettings>()
+
+        /** Una instancia por filesDir: DataStore no admite dos sobre el mismo archivo. */
+        fun getInstance(context: Context): InspectorSettings {
+            val app = context.applicationContext ?: context
+            return instances.getOrPut(app.filesDir.absolutePath) { InspectorSettings(app) }
+        }
+    }
+
     private val filesDir: File = context.filesDir
     private val store: DataStore<Preferences> = PreferenceDataStoreFactory.create(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),

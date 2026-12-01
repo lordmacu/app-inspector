@@ -35,13 +35,13 @@ object WireDecoder {
 
     private fun u16(b: ByteBuffer) = b.short.toInt() and 0xFFFF
 
-    private fun str(b: ByteBuffer): String {
+    internal fun str(b: ByteBuffer): String {
         val n = b.int
         if (n < 0 || n > b.remaining()) throw ProtocolException("longitud de cadena inválida: $n")
         return String(ByteArray(n).also { b.get(it) }, Charsets.UTF_8)
     }
 
-    private fun value(b: ByteBuffer): WireValue = when (val tag = b.get().toInt() and 0xFF) {
+    internal fun value(b: ByteBuffer): WireValue = when (val tag = b.get().toInt() and 0xFF) {
         0 -> WireValue.Void
         1 -> WireValue.Null
         2 -> WireValue.IntV(b.int)

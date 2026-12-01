@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.store
 
 import com.lordmacu.inspector.wire.ProtocolException
+import com.lordmacu.inspector.wire.WireDecoder
 import com.lordmacu.inspector.wire.WireValue
 import java.io.ByteArrayOutputStream
 import java.nio.BufferUnderflowException
@@ -62,29 +63,8 @@ object ValueCodec {
         }
     }
 
-    private fun str(b: ByteBuffer): String {
-        val n = b.int
-        if (n < 0 || n > b.remaining()) throw ProtocolException("longitud de cadena inválida: $n")
-        return String(ByteArray(n).also { b.get(it) }, Charsets.UTF_8)
-    }
-
     private fun value(b: ByteBuffer): WireValue = try {
-        when (val tag = b.get().toInt() and 0xFF) {
-            0 -> WireValue.Void
-            1 -> WireValue.Null
-            2 -> WireValue.IntV(b.int)
-            3 -> WireValue.LongV(b.long)
-            4 -> WireValue.FloatV(b.float)
-            5 -> WireValue.DoubleV(b.double)
-            6 -> WireValue.BoolV(b.get().toInt() != 0)
-            7 -> WireValue.CharV((b.short.toInt() and 0xFFFF).toChar())
-            8 -> { val t = b.get().toInt() != 0; WireValue.Str(str(b), t) }
-            9 -> WireValue.Obj(str(b), b.int)
-            10 -> WireValue.Arr(str(b), b.int, b.int)
-            11 -> WireValue.Boxed(str(b), value(b))
-            12 -> WireValue.Unreadable
-            else -> throw ProtocolException("tag de valor desconocido $tag")
-        }
+        WireDecoder.value(b)
     } catch (e: BufferUnderflowException) {
         throw ProtocolException("valor corto")
     }

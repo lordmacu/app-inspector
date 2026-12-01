@@ -126,6 +126,18 @@ class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
     }
 
+    fun methods(sessionId: Long): Map<Long, AgentMessage.MethodDef> = readableDatabase.rawQuery(
+        "SELECT key, class_sig, name, sig FROM methods WHERE session_id=?", arrayOf("$sessionId"),
+    ).use { c ->
+        buildMap { while (c.moveToNext()) put(c.getLong(0), AgentMessage.MethodDef(c.getLong(0), c.getString(1), c.getString(2), c.getString(3))) }
+    }
+
+    fun threads(sessionId: Long): Map<Int, String> = readableDatabase.rawQuery(
+        "SELECT tid, name FROM threads WHERE session_id=?", arrayOf("$sessionId"),
+    ).use { c ->
+        buildMap { while (c.moveToNext()) put(c.getInt(0), c.getString(1)) }
+    }
+
     fun rename(sessionId: Long, name: String) {
         writableDatabase.update("sessions", ContentValues().apply { put("name", name) }, "id=?", arrayOf("$sessionId"))
     }

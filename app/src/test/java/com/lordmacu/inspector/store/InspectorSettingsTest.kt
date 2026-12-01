@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,7 +18,7 @@ class InspectorSettingsTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
 
     @Test fun setEnabledWritesFileAtomicallySorted() = runBlocking {
-        val s = InspectorSettings(ctx)
+        val s = InspectorSettings.getInstance(ctx)
         s.setEnabled("com.a", true)
         val f = File(ctx.filesDir, "enabled-apps.txt")
         assertEquals("com.a\n", f.readText())
@@ -29,8 +30,12 @@ class InspectorSettingsTest {
         assertFalse(File(ctx.filesDir, "enabled-apps.txt.tmp").exists())
     }
 
+    @Test fun getInstanceReturnsSameInstance() {
+        assertSame(InspectorSettings.getInstance(ctx), InspectorSettings.getInstance(ctx))
+    }
+
     @Test fun filtersDefaultAndEffectiveIncludeMuted() = runBlocking {
-        val s = InspectorSettings(ctx)
+        val s = InspectorSettings.getInstance(ctx)
         assertEquals(FilterSet.APP_PRESET, s.filters("com.a").first())
         s.mute("com.a", "1.0", "com.noisy.")
         assertEquals(setOf("com.noisy."), s.muted("com.a", "1.0").first())
