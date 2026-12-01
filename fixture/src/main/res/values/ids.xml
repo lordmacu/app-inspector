@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="titulo" type="id" />
+    <item name="boton_detalle" type="id" />
+    <item name="contenedor" type="id" />
+</resources>

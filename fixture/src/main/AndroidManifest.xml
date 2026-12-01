@@ -14,5 +14,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <activity android:name="com.lordmacu.fixture.screens.ViewsActivity" android:exported="false" />
+        <activity android:name="com.lordmacu.fixture.screens.ComposeActivity" android:exported="false" />
     </application>
 </manifest>

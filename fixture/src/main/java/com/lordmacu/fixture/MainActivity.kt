@@ -39,6 +39,11 @@ class MainActivity : Activity() {
             if (lastIntentKey == key) return
             lastIntentKey = key
         }
+        if (sc == "screens") {
+            startActivity(android.content.Intent(this, com.lordmacu.fixture.screens.ViewsActivity::class.java)
+                .putExtra("auto", intent.getBooleanExtra("auto", false)))
+            return
+        }
         run {
             Thread {
                 try {
