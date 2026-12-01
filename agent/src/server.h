@@ -12,6 +12,7 @@ struct ServerHooks {
   void (*filters)(std::vector<std::string> include, std::vector<std::string> exclude);
   void (*limits)(uint32_t maxStringBytes);
   void (*disconnected)();
+  void (*connected)();  // despues de emitterAttach: cliente nuevo autenticado
 };
 
 // Abre el socket abstracto @inspector.<pid> (CLOEXEC). -1 si falla.

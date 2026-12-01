@@ -30,7 +30,10 @@ namespace {
 using namespace insp;
 
 constexpr uint32_t kDefaultMaxStr = 4096;
-constexpr uint32_t kMaxMaxStr = 64 * 1024;  // una trama tiene que caber en el ring de 512 KiB
+constexpr uint32_t kMaxMaxStr = 64 * 1024;  // un STRING tiene que caber en el ring (kRingBytes = 128 KiB)
+// Pasado este tamano, los argumentos que faltan van como UNREADABLE: la trama sigue cabiendo en el ring y tFrame
+// queda acotado (presupuesto + un valor de a lo sumo kMaxMaxStr + firmas).
+constexpr size_t kFrameBudget = kRingBytes - kMaxMaxStr - 4096;
 constexpr size_t kCacheBits = 19;
 constexpr size_t kCacheSize = size_t{1} << kCacheBits;
 constexpr int kMaxProbe = 64;
@@ -46,6 +49,9 @@ std::atomic<uint32_t> gGen{1};  // generacion del filtro: invalida la cache de d
 std::atomic<const Filter*> gFilter;
 std::mutex gCtlMu;
 std::atomic<bool> gCacheFullLogged{false};
+// Cambia al conectar un cliente y con START: cada hilo vuelve a emitir su THREAD antes de su siguiente evento
+// (asi el cliente conoce el nombre de hilos que nacieron antes de la captura; ver announceThread).
+std::atomic<uint32_t> gNamesGen{1};
 
 // Cache jmethodID -> decision del filtro (por generacion) + MethodInfo. Sin locks: open addressing con CAS.
 struct CacheEntry {
@@ -59,7 +65,42 @@ thread_local bool tBusy;
 thread_local int tDepth;
 thread_local uint32_t tEpoch;
 thread_local uint32_t tTid;
+thread_local uint32_t tNamedGen;  // trivial; generacion de gNamesGen para la que este hilo ya emitio THREAD
 thread_local std::vector<uint8_t> tFrame;
+
+// Invariante de orden de thread_local: tFrame (y el bufer de values.cpp) tienen destructor; tRing (emitter.cpp)
+// tambien, y es el que marca tDead. frameBuf() construye tRing justo DESPUES de tFrame, asi que su destructor corre
+// ANTES (orden inverso de construccion). bionic corre todos los destructores thread_local antes de los de las
+// pthread keys, donde ART desadjunta el hilo y puede volver a ejecutar Java (y llamar a los callbacks): para
+// entonces tDead ya es true y ningun callback toca un thread_local destruido. Todo acceso a tFrame pasa por aqui.
+std::vector<uint8_t>& frameBuf() {
+  std::vector<uint8_t>& f = tFrame;
+  touchThreadRing();
+  f.clear();
+  return f;
+}
+
+// Tras una trama grande se devuelve la memoria: tFrame no queda inflado para siempre en ese hilo.
+void releaseFrameIfBig() {
+  if (tFrame.capacity() > kRingBytes) std::vector<uint8_t>().swap(tFrame);
+}
+
+struct BusyGuard {
+  BusyGuard() { tBusy = true; }
+  ~BusyGuard() { tBusy = false; }
+};
+// Limpia al salir (tambien por excepcion C++) una excepcion Java que hayamos provocado nosotros.
+struct ClearOwnException {
+  JNIEnv* jni;
+  bool own;
+  ~ClearOwnException() { if (own && jni->ExceptionCheck()) jni->ExceptionClear(); }
+};
+struct LocalFrame {
+  JNIEnv* jni;
+  bool ok;
+  explicit LocalFrame(JNIEnv* j) : jni(j), ok(j->PushLocalFrame(16) == JNI_OK) {}
+  ~LocalFrame() { if (ok) jni->PopLocalFrame(nullptr); }
+};
 
 uint64_t nowNanos() {
   timespec t;
@@ -97,7 +138,7 @@ MethodInfo* buildInfo(jmethodID m, std::string cls) {
     return nullptr;
   }
   auto* mi = new (std::nothrow) MethodInfo;
-  if (mi) {
+  if (mi) try {
     mi->cls = std::move(cls);
     mi->name = name;
     mi->sig = sig;
@@ -108,6 +149,9 @@ MethodInfo* buildInfo(jmethodID m, std::string cls) {
         gTi->GetMaxLocals(m, &maxLocals) == JVMTI_ERROR_NONE) {
       mi->slots = argSlots(mi->parsed, (mods & 0x0008) != 0, maxLocals, argsSize);  // 0x0008 = ACC_STATIC
     }
+  } catch (...) {  // sin memoria copiando cadenas: el metodo no se traza (el llamador lo trata como no coincidente)
+    delete mi;
+    mi = nullptr;
   }
   dealloc(name);
   dealloc(sig);
@@ -158,78 +202,108 @@ MethodInfo* lookup(JNIEnv* jni, jmethodID m) {
 
 uint16_t depth16() { return static_cast<uint16_t>(std::min(tDepth, 0xFFFF)); }
 
-void JNICALL onMethodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
-  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
-  tBusy = true;
-  if (MethodInfo* mi = lookup(jni, m)) {
-    syncDepth();
-    bool own = !jni->ExceptionCheck();  // nunca tocar una excepcion que no sea nuestra
-    if (jni->PushLocalFrame(16) == JNI_OK) {
-      size_t maxStr = gMaxStr.load(std::memory_order_relaxed);
-      size_t argc = std::min<size_t>(mi->parsed.params.size(), 255);
-      tFrame.clear();
-      WireWriter w(tFrame);
-      w.begin(3); w.u64(nowNanos()); w.u32(tid()); w.u16(depth16()); w.u64(methodKey(mi));
-      w.u8(static_cast<uint8_t>(argc));
-      for (size_t i = 0; i < argc; i++) {
-        if (own && gCanLocals && i < mi->slots.size()) writeArg(ti, jni, th, mi->slots[i], mi->parsed.params[i], w, maxStr);
-        else w.valueUnreadable();
-      }
-      w.end();
-      emit(tFrame.data(), tFrame.size());
-      jni->PopLocalFrame(nullptr);
-    }
-    if (own && jni->ExceptionCheck()) jni->ExceptionClear();
-    tDepth++;
-  }
-  tBusy = false;
+// THREAD (u32 tid, str nombre) del hilo actual. Solo JVMTI (no ejecuta Java de la app).
+void emitThreadName(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
+  jvmtiThreadInfo info{};
+  if (ti->GetThreadInfo(th, &info) != JVMTI_ERROR_NONE) return;
+  if (info.thread_group) jni->DeleteLocalRef(info.thread_group);
+  if (info.context_class_loader) jni->DeleteLocalRef(info.context_class_loader);
+  struct Name {
+    char* p;
+    ~Name() { dealloc(p); }
+  } name{info.name};
+  std::vector<uint8_t>& f = frameBuf();
+  WireWriter w(f);
+  w.begin(6); w.u32(tid()); w.str(name.p ? name.p : ""); w.end();
+  emit(f.data(), f.size());
 }
 
-void JNICALL onMethodExit(jvmtiEnv* ti, JNIEnv* jni, jthread, jmethodID m, jboolean threw, jvalue rv) {
-  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
-  tBusy = true;
-  if (MethodInfo* mi = lookup(jni, m)) {
-    syncDepth();
-    if (tDepth > 0) tDepth--;
-    bool own = !jni->ExceptionCheck();
-    if (jni->PushLocalFrame(16) == JNI_OK) {
-      JType ret = mi->sigOk ? mi->parsed.ret : JType::Void;
-      bool ref = ret == JType::Object || ret == JType::Array;
-      tFrame.clear();
-      WireWriter w(tFrame);
-      w.begin(4); w.u64(nowNanos()); w.u32(tid()); w.u16(depth16()); w.u64(methodKey(mi)); w.u8(threw ? 1 : 0);
-      if (threw) w.valueVoid();
-      else if (!mi->sigOk || (!own && ref)) w.valueUnreadable();
-      else writeReturn(ti, jni, ret, rv, w, gMaxStr.load(std::memory_order_relaxed));
-      w.end();
-      emit(tFrame.data(), tFrame.size());
-      jni->PopLocalFrame(nullptr);
-    }
-    if (own && jni->ExceptionCheck()) jni->ExceptionClear();
+// Antes del primer evento de este hilo para el cliente/captura vigente: su THREAD (nada de [tid] sin nombre aunque
+// el hilo naciera antes de encender la captura). Solo sin excepcion Java pendiente; si no, en el siguiente evento.
+void announceThread(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
+  uint32_t g = gNamesGen.load(std::memory_order_relaxed);
+  if (tNamedGen == g || jni->ExceptionCheck()) return;
+  tNamedGen = g;
+  emitThreadName(ti, jni, th);
+}
+
+void methodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
+  MethodInfo* mi = lookup(jni, m);
+  if (!mi) return;
+  announceThread(ti, jni, th);
+  syncDepth();
+  ClearOwnException clear{jni, !jni->ExceptionCheck()};  // nunca tocar una excepcion que no sea nuestra
+  uint16_t depth = depth16();
+  tDepth++;
+  LocalFrame lf(jni);
+  if (!lf.ok) return;
+  size_t maxStr = gMaxStr.load(std::memory_order_relaxed);
+  size_t argc = std::min<size_t>(mi->parsed.params.size(), 255);
+  std::vector<uint8_t>& f = frameBuf();
+  WireWriter w(f);
+  w.begin(3); w.u64(nowNanos()); w.u32(tid()); w.u16(depth); w.u64(methodKey(mi));
+  w.u8(static_cast<uint8_t>(argc));
+  for (size_t i = 0; i < argc; i++) {
+    if (clear.own && gCanLocals && i < mi->slots.size() && f.size() <= kFrameBudget)
+      writeArg(ti, jni, th, mi->slots[i], mi->parsed.params[i], w, maxStr);
+    else
+      w.valueUnreadable();
   }
-  tBusy = false;
+  w.end();
+  emit(f.data(), f.size());
+  releaseFrameIfBig();
+}
+
+void methodExit(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jboolean threw, jvalue rv) {
+  MethodInfo* mi = lookup(jni, m);
+  if (!mi) return;
+  announceThread(ti, jni, th);
+  syncDepth();
+  if (tDepth > 0) tDepth--;
+  ClearOwnException clear{jni, !jni->ExceptionCheck()};
+  LocalFrame lf(jni);
+  if (!lf.ok) return;
+  JType ret = mi->sigOk ? mi->parsed.ret : JType::Void;
+  bool ref = ret == JType::Object || ret == JType::Array;
+  std::vector<uint8_t>& f = frameBuf();
+  WireWriter w(f);
+  w.begin(4); w.u64(nowNanos()); w.u32(tid()); w.u16(depth16()); w.u64(methodKey(mi)); w.u8(threw ? 1 : 0);
+  if (threw) w.valueVoid();
+  else if (!mi->sigOk || (!clear.own && ref)) w.valueUnreadable();
+  else writeReturn(ti, jni, ret, rv, w, gMaxStr.load(std::memory_order_relaxed));
+  w.end();
+  emit(f.data(), f.size());
+  releaseFrameIfBig();
+}
+
+// Los callbacks nunca dejan escapar una excepcion C++ (std::terminate tumbaria la app): se descarta y se cuenta.
+void JNICALL onMethodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
+  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
+  BusyGuard busy;
+  try { methodEntry(ti, jni, th, m); } catch (...) { countDropped(); }
+}
+
+void JNICALL onMethodExit(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jboolean threw, jvalue rv) {
+  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
+  BusyGuard busy;
+  try { methodExit(ti, jni, th, m, threw, rv); } catch (...) { countDropped(); }
 }
 
 void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
-  tBusy = true;
-  jvmtiThreadInfo info{};
-  if (ti->GetThreadInfo(th, &info) == JVMTI_ERROR_NONE) {
-    tFrame.clear();
-    WireWriter w(tFrame);
-    w.begin(6); w.u32(tid()); w.str(info.name ? info.name : ""); w.end();
-    emit(tFrame.data(), tFrame.size());
-    dealloc(info.name);
-    if (info.thread_group) jni->DeleteLocalRef(info.thread_group);
-    if (info.context_class_loader) jni->DeleteLocalRef(info.context_class_loader);
+  BusyGuard busy;
+  try {
+    tNamedGen = gNamesGen.load(std::memory_order_relaxed);
+    emitThreadName(ti, jni, th);
+  } catch (...) {
+    countDropped();
   }
-  tBusy = false;
 }
 
 // Solo los llaman VMInit y el hilo servidor.
 void setCapture(bool on) {
   std::lock_guard<std::mutex> g(gCtlMu);
-  if (on) gEpoch.fetch_add(1);
+  if (on) { gEpoch.fetch_add(1); gNamesGen.fetch_add(1); }
   gCapture.store(on);
   jvmtiEventMode mode = on ? JVMTI_ENABLE : JVMTI_DISABLE;
   jvmtiError a = gTi->SetEventNotificationMode(mode, JVMTI_EVENT_METHOD_ENTRY, nullptr);
@@ -260,6 +334,7 @@ Filter launchFilter() {
   return f;
 }
 
+void cmdConnected() { gNamesGen.fetch_add(1); }
 void cmdLimits(uint32_t n) { gMaxStr.store(std::min(n, kMaxMaxStr)); }
 // La configuracion es por conexion: al irse el cliente se apaga la captura y vuelven los valores por defecto.
 void cmdDisconnected() {
@@ -273,7 +348,7 @@ void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
 }
 
 void JNICALL serverThread(jvmtiEnv*, JNIEnv*, void* arg) {
-  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected};
+  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected};
   serverLoop(static_cast<int>(reinterpret_cast<intptr_t>(arg)), gOpt.uid, hooks);
 }
 
@@ -294,10 +369,11 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   if (!active()) return;
   initValues(jni);
   int lfd = serverListen(gActivePid);
-  if (lfd < 0) { LOGI("no pude abrir @inspector.%d", gActivePid); return; }
+  if (lfd < 0) { LOGI("inactivo: motivo=socket @inspector.%d", gActivePid); return; }
   bool ok = startAgentThread(jni, "inspector-emitter", emitterThread, nullptr) &&
             startAgentThread(jni, "inspector-server", serverThread, reinterpret_cast<void*>(static_cast<intptr_t>(lfd)));
   LOGI("VMInit pid=%d socket=@inspector.%d hilos=%d trace=%d", gActivePid, gActivePid, ok, gOpt.traceFromStart);
+  if (!ok) LOGI("inactivo: motivo=hilos");
   if (ok && gOpt.traceFromStart) setCapture(true);
 }
 
@@ -318,13 +394,19 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   std::string cmd = selfCmdline();
   // shouldActivate(): solo el proceso pedido (ver docs/notes/2026-11-30-sigsys-child.md).
   if (gOpt.uid < 0 || gOpt.process.empty() || cmd != gOpt.process) {
-    LOGI("inactivo: cmdline=[%s] proc=[%s] uid=%d", cmd.c_str(), gOpt.process.c_str(), gOpt.uid);
+    LOGI("inactivo: motivo=%s cmdline=[%s] proc=[%s] uid=%d",
+         gOpt.uid < 0 || gOpt.process.empty() ? "opciones" : "cmdline", cmd.c_str(), gOpt.process.c_str(), gOpt.uid);
     return JNI_OK;
   }
-  if (vm->GetEnv(reinterpret_cast<void**>(&gTi), JVMTI_VERSION_1_2) != JNI_OK || !gTi) { LOGI("sin JVMTI"); return JNI_OK; }
+  if (vm->GetEnv(reinterpret_cast<void**>(&gTi), JVMTI_VERSION_1_2) != JNI_OK || !gTi) { LOGI("inactivo: motivo=jvmti"); return JNI_OK; }
   gCache = static_cast<CacheEntry*>(calloc(kCacheSize, sizeof(CacheEntry)));
-  if (!gCache) return JNI_OK;
-  gFilter.store(new Filter(launchFilter()));
+  if (!gCache) { LOGI("inactivo: motivo=memoria"); return JNI_OK; }
+  try {
+    gFilter.store(new Filter(launchFilter()));
+  } catch (...) {
+    LOGI("inactivo: motivo=memoria");
+    return JNI_OK;
+  }
 
   jvmtiCapabilities pot{}, want{};
   gTi->GetPotentialCapabilities(&pot);
@@ -332,7 +414,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   want.can_generate_method_exit_events = pot.can_generate_method_exit_events;
   want.can_access_local_variables = pot.can_access_local_variables;
   want.can_tag_objects = pot.can_tag_objects;
-  if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("AddCapabilities fallo"); return JNI_OK; }
+  if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
   gCanLocals = want.can_access_local_variables;
 
   jvmtiEventCallbacks cb{};

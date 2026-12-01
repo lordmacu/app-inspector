@@ -1,4 +1,5 @@
 #include "doctest.h"
+#include "emitter.h"
 #include "ring.h"
 
 TEST_CASE("ring todo o nada") {
@@ -22,4 +23,18 @@ TEST_CASE("ring de capacidad 0 rechaza sin dividir por cero") {
   std::vector<uint8_t> out;
   CHECK(r.drainTo(out) == 0);
   CHECK(out.empty());
+}
+TEST_CASE("ring con bufer de malloc: wrap y capacidad real de 128 KiB") {
+  insp::Ring r(insp::kRingBytes);
+  CHECK(r.ok());
+  std::vector<uint8_t> a(100 * 1024, 7), b(60 * 1024, 9);
+  CHECK(r.push(a.data(), a.size()));
+  CHECK_FALSE(r.push(b.data(), b.size()));  // no cabe: todo o nada
+  std::vector<uint8_t> out;
+  CHECK(r.drainTo(out) == a.size());
+  CHECK(r.push(b.data(), b.size()));  // da la vuelta
+  out.clear(); r.drainTo(out);
+  CHECK(out == b);
+  std::vector<uint8_t> huge(insp::kRingBytes + 1, 1);
+  CHECK_FALSE(r.push(huge.data(), huge.size()));
 }

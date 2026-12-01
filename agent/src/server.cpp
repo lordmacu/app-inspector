@@ -2,7 +2,6 @@
 
 #include <errno.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -107,13 +106,17 @@ void serverLoop(int listenFd, int allowedUid, const ServerHooks& h) {
       close(c);
       continue;
     }
-    timeval tv{5, 0};  // un cliente que no lee no deja al emisor colgado para siempre
-    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    // Sin SO_SNDTIMEO: una pausa larga del Inspector no corta la sesion (el emisor deja de drenar y los rings
+    // descartan contando); un cliente muerto da EOF/EPIPE y el shutdown de abajo destraba un envio en curso.
     emitterAttach(c);
-    readCommands(c, h);
+    try {  // sin memoria en un comando: se corta este cliente, nunca se tumba la app
+      h.connected();
+      readCommands(c, h);
+    } catch (...) {
+    }
     shutdown(c, SHUT_RDWR);  // destraba un send en curso del emisor
     emitterDetach(c);
-    h.disconnected();
+    try { h.disconnected(); } catch (...) {}
     close(c);
   }
 }

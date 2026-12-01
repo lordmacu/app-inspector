@@ -1,0 +1,22 @@
+# Preset "app": prefijos excluidos (uno por linea). Fuente unica comparada por los tests de C++ (filter.cpp)
+# y de Kotlin (Presets.APP_EXCLUDE). Lineas vacias y las que empiezan con # se ignoran.
+android.
+androidx.
+java.
+javax.
+jdk.
+kotlin.
+kotlinx.
+com.android.
+com.google.
+dalvik.
+libcore.
+sun.
+org.json.
+org.apache.harmony.
+org.apache.http.
+org.xmlpull.
+org.xml.
+org.w3c.
+gov.nist.
+$Proxy

@@ -17,7 +17,10 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & $adb -s $serial push "$build\agent_tests" /data/local/tmp/agent_tests
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $adb -s $serial shell "chmod 755 /data/local/tmp/agent_tests; /data/local/tmp/agent_tests; echo EXIT=`$?"  | Tee-Object -Variable out
+& $adb -s $serial shell "rm -rf /data/local/tmp/agent_test_data; mkdir -p /data/local/tmp/agent_test_data"
+& $adb -s $serial push "$root/agent/test/data/preset.txt" /data/local/tmp/agent_test_data/preset.txt
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $adb -s $serial shell "chmod 755 /data/local/tmp/agent_tests; INSPECTOR_TEST_DATA=/data/local/tmp/agent_test_data /data/local/tmp/agent_tests; echo EXIT=`$?"  | Tee-Object -Variable out
 $m = [regex]::Match(($out -join "`n"), 'EXIT=(\d+)')
 if (-not $m.Success) { exit 1 }
 exit [int]$m.Groups[1].Value

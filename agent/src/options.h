@@ -10,7 +10,10 @@ struct Options {
   int uid = -1;  // -1 = falta o invalida: el agente no se activa
   std::string process;
   bool traceFromStart = false;
-  std::vector<std::string> include;  // prefijos con puntos desde el launch; vacio = preset "app"
+  // Prefijos con puntos desde el launch; vacio = preset "app". El daemon solo recibe include: el filtro de arranque
+  // es include + exclusiones del preset (gana el prefijo mas largo); los exclude del usuario llegan al conectar
+  // el Inspector, con CMD_FILTERS (ver docs/protocol.md).
+  std::vector<std::string> include;
 };
 
 Options parseOptions(std::string_view s);

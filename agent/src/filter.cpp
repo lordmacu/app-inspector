@@ -18,15 +18,21 @@ void Filter::set(std::vector<std::string> inc, std::vector<std::string> exc) {
   exclude_ = toInternal(std::move(exc));
 }
 
-static bool anyPrefix(const std::vector<std::string>& v, std::string_view name) {
-  for (const auto& p : v) if (name.substr(0, p.size()) == p) return true;
-  return false;
+// Largo del prefijo mas largo de v que coincide con name; -1 si ninguno.
+static int longestPrefix(const std::vector<std::string>& v, std::string_view name) {
+  int best = -1;
+  for (const auto& p : v)
+    if (static_cast<int>(p.size()) > best && name.substr(0, p.size()) == p) best = static_cast<int>(p.size());
+  return best;
 }
 
+// Gana el prefijo mas largo entre include y exclude (un include explicito "com.google.android.exoplayer." vence al
+// exclude del preset "com.google."); a igual largo gana el exclude. Sin include, todo lo no excluido coincide.
 bool Filter::matches(std::string_view sig) const {
   if (!sig.empty() && sig[0] == 'L') sig.remove_prefix(1);
-  if (anyPrefix(exclude_, sig)) return false;
-  return include_.empty() || anyPrefix(include_, sig);
+  int exc = longestPrefix(exclude_, sig);
+  if (include_.empty()) return exc < 0;
+  return longestPrefix(include_, sig) > exc;
 }
 
 std::vector<std::string> Filter::appExclude() {

@@ -36,3 +36,15 @@ TEST_CASE("filter exclude de clase sin paquete coincide solo con esa clase") {
   CHECK(f.matches("Lau/Y;"));
   CHECK_FALSE(f.matches("Lb/a;"));
 }
+TEST_CASE("filter: gana el prefijo mas largo entre include y exclude") {
+  insp::Filter f; f.set({"com.google.android.exoplayer."}, insp::Filter::appExclude());
+  CHECK(f.matches("Lcom/google/android/exoplayer/Player;"));   // include explicito vence al preset com.google.
+  CHECK_FALSE(f.matches("Lcom/google/gson/Gson;"));             // fuera del include
+  CHECK_FALSE(f.matches("Lcom/arkiv/X;"));                      // con include, lo demas no coincide
+  insp::Filter g; g.set({"com.a.", "com.a.b.c."}, {"com.a.b."});
+  CHECK(g.matches("Lcom/a/X;"));
+  CHECK_FALSE(g.matches("Lcom/a/b/X;"));  // exclude mas largo que com.a.
+  CHECK(g.matches("Lcom/a/b/c/X;"));      // include mas largo que el exclude
+  insp::Filter t; t.set({"com.a."}, {"com.a."});
+  CHECK_FALSE(t.matches("Lcom/a/X;"));    // empate: gana el exclude
+}

@@ -6,6 +6,7 @@
 namespace insp {
 
 // Prefijos en forma con puntos ("com.foo."); se comparan contra firmas "Lcom/foo/...;".
+// Regla: el prefijo mas largo que coincide decide (include o exclude); a igual largo gana exclude.
 class Filter {
  public:
   void set(std::vector<std::string> includeDotted, std::vector<std::string> excludeDotted);
