@@ -17,6 +17,8 @@ class ConnectionAssembler {
         var heldBytes = 0
         val probe = Buf()
         var probeDir: Boolean? = null
+        /** true = la app es el servidor (el primer fragmento entrante trae la petición o el preface). */
+        var flip = false
         var lastTs = firstTs
     }
 
@@ -37,7 +39,7 @@ class ConnectionAssembler {
         val trunc = chunk.truncated || chunk.bytes.size < chunk.origLen
         return when (st.mode) {
             Mode.RAW -> listOf(RawChunk(chunk.connId, chunk.outgoing, chunk.bytes, chunk.ts, trunc))
-            Mode.H1, Mode.H2 -> decode(chunk.connId, st) { it.feed(chunk.outgoing, chunk.bytes, chunk.ts, trunc) }
+            Mode.H1, Mode.H2 -> decode(chunk.connId, st) { it.feed(chunk.outgoing != st.flip, chunk.bytes, chunk.ts, trunc) }
             Mode.UNDECIDED -> {
                 st.held += chunk
                 st.heldBytes += chunk.bytes.size
@@ -45,6 +47,9 @@ class ConnectionAssembler {
                 if (chunk.outgoing == st.probeDir) st.probe.append(chunk.bytes)
                 var decision = detect(st.probe)
                 if (decision == null && st.heldBytes > NetLimits.MAX_UNDECIDED) decision = Mode.RAW
+                if (decision != null && decision != Mode.RAW && st.probeDir == false) {
+                    st.flip = !startsWith(st.probe, h1Starts.last()) // "HTTP/1." entrante = la app es cliente
+                }
                 if (decision == null) emptyList() else decide(chunk.connId, st, decision)
             }
         }
@@ -60,7 +65,7 @@ class ConnectionAssembler {
         val out = ArrayList<NetItem>()
         try { out += d.close() } catch (_: Exception) { }
         try { for ((o, b) in d.leftover()) out += RawChunk(connId, o, b, st.lastTs, true) } catch (_: Exception) { }
-        return out
+        return if (st.flip) out.map(::unflip) else out
     }
 
     private inline fun decode(id: Long, st: State, block: (ConnDecoder) -> List<NetItem>): List<NetItem> {
@@ -69,7 +74,14 @@ class ConnectionAssembler {
         var failed = false
         try { out += block(d) } catch (_: Exception) { failed = true }
         if (failed || d.broken) out += fallback(id, st, d)
-        return out
+        return if (st.flip) out.map(::unflip) else out
+    }
+
+    /** Los decodificadores ven la petición como saliente; devuelve la dirección real de la app. */
+    private fun unflip(i: NetItem): NetItem = when (i) {
+        is WsMessage -> i.copy(outgoing = !i.outgoing)
+        is RawChunk -> i.copy(outgoing = !i.outgoing)
+        else -> i
     }
 
     /** Vuelca lo abierto como truncado, los bytes sin decodificar como crudos, y pasa a RAW. */
@@ -98,7 +110,7 @@ class ConnectionAssembler {
                 out += RawChunk(id, c.outgoing, c.bytes, c.ts, c.truncated || c.bytes.size < c.origLen)
                 continue
             }
-            out += decode(id, st) { it.feed(c.outgoing, c.bytes, c.ts, c.truncated || c.bytes.size < c.origLen) }
+            out += decode(id, st) { it.feed(c.outgoing != st.flip, c.bytes, c.ts, c.truncated || c.bytes.size < c.origLen) }
         }
         return out
     }
@@ -118,6 +130,12 @@ class ConnectionAssembler {
             }
         }
         return if (needMore) null else Mode.RAW
+    }
+
+    private fun startsWith(b: Buf, p: ByteArray): Boolean {
+        var off = 0
+        while (off < b.size && (b[off] == 13.toByte() || b[off] == 10.toByte())) off++
+        return matches(b, p, off) == 1
     }
 
     /** 1 = empieza con p; 0 = es prefijo propio de p (falta más); -1 = no coincide. */

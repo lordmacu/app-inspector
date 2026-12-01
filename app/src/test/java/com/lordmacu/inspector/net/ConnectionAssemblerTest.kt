@@ -215,6 +215,27 @@ class ConnectionAssemblerTest {
         assertEquals(listOf("abcabcabc", "abcabcabd"), ws.map { it.text })
     }
 
+    // ---------- Lado servidor (la app atiende: la petición llega entrante) ----------
+    @Test fun `HTTP1 lado servidor se decodifica sin truncar`() {
+        checkH1(run(listOf(c(false, req1), c(true, resp1()))))
+    }
+
+    @Test fun `HTTP2 lado servidor se decodifica sin truncar`() {
+        val (cl, sv) = h2Exchange()
+        checkH2(run(listOf(c(false, cl), c(true, sv))))
+    }
+
+    @Test fun `WebSocket lado servidor conserva la direccion real`() {
+        val mask = byteArrayOf(1, 2, 3, 4)
+        val cl = cat(upgradeReq, wsFrame(1, "cli".toByteArray(), mask = mask))
+        val sv = cat(upgradeResp(), wsFrame(1, "srv".toByteArray()))
+        val items = run(listOf(c(false, cl), c(true, sv)))
+        assertEquals(101, (items[0] as HttpExchange).status)
+        val ws = items.filterIsInstance<WsMessage>()
+        assertEquals("cli", ws.single { !it.outgoing }.text)
+        assertEquals("srv", ws.single { it.outgoing }.text)
+    }
+
     // ---------- Crudo ----------
     @Test fun `bytes desconocidos salen como RawChunk`() {
         val items = run(listOf(c(true, byteArrayOf(1, 2, 3)), c(false, byteArrayOf(4))))
