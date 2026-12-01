@@ -74,3 +74,37 @@ TEST_CASE("truncado utf8 no parte secuencias de 3 y 4 bytes") {
   CHECK(s("a\xF0\x9F\x98\x80", 5) == hex("08 00 05000000 61f09f9880"));
   CHECK(s("\xF0\x9F\x98\x80", 0) == hex("08 01 00000000"));
 }
+
+// --- Protocolo v2 ---
+
+TEST_CASE("v2: version del protocolo y tipos nuevos") {
+  CHECK(insp::kProtocolVersion == 2);
+  CHECK(insp::MSG_HOOK_DEF == 0x07);
+  CHECK(insp::MSG_HOOK == 0x08);
+}
+TEST_CASE("v2: trama dorada de HOOK") {
+  std::vector<uint8_t> b; insp::WireWriter w(b);
+  const uint8_t hi[] = {'h', 'i'};
+  w.begin(insp::MSG_HOOK); w.u64(1); w.u32(2); w.u16(3); w.u8(1); w.u64(4); w.u8(1);
+  w.valueBytes(hi, 2, 64 * 1024); w.end();
+  CHECK(b == hex("25000000 08 0100000000000000 02000000 0300 01 0400000000000000 01 0d 00 02000000 02000000 6869"));
+}
+TEST_CASE("v2: HOOK_DEF") {
+  std::vector<uint8_t> b; insp::WireWriter w(b);
+  w.begin(insp::MSG_HOOK_DEF); w.u16(0x0102); w.str("net"); w.str("ssl.read"); w.end();
+  CHECK(b == hex("16000000 07 0201 03000000 6e6574 08000000 73736c2e72656164"));
+}
+TEST_CASE("v2: BYTES truncado lleva el largo original") {
+  const uint8_t d[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  CHECK(val([](insp::WireWriter& w) { const uint8_t x[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; w.valueBytes(x, 10, 4); }) ==
+        hex("0d 01 0a000000 04000000 01020304"));
+  std::vector<uint8_t> b; insp::WireWriter w(b);
+  w.valueBytes(d, 10, 10);
+  CHECK(b == hex("0d 00 0a000000 0a000000 0102030405060708090a"));
+  b.clear();
+  w.valueBytes(nullptr, 0, 4);
+  CHECK(b == hex("0d 00 00000000 00000000"));
+  b.clear();
+  w.valueBytes(d, 3, 0);
+  CHECK(b == hex("0d 01 03000000 00000000"));
+}
