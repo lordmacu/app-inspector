@@ -42,6 +42,12 @@ const HookSpec kHooks[] = {
     // Gancho de prueba sobre la fixture: el retorno de Steps.render es "HOLA!!!".
     {"com/lordmacu/fixture/flow/Steps", "render", "(Lcom/lordmacu/fixture/flow/Token;)Ljava/lang/String;", "prueba",
      "Steps.render", {}, {RET()}},
+    // Gancho de prueba de framework (clase del boot classpath, armada en VMInit): la fixture (flow/ByteProbe) lee
+    // "hola mundo" con valores conocidos. Ejercita la entrada, ARG, FIELD, THIS_ID, RET, RET_BYTES_FROM_ENTRY,
+    // ARG_BYTES guardado en la entrada y el emparejamiento por profundidad (una llamada sale por excepcion).
+    {"java/io/ByteArrayInputStream", "read", "([BII)I", "prueba", "ByteArrayInputStream.read",
+     {THIS_ID(), ARG(2), FIELD(-1, "pos", "I")},
+     {THIS_ID(), RET(), RET_BYTES_FROM_ENTRY(0, 1), ARG_BYTES(0, 1, 2)}},
     // Gancho de prueba a un metodo que no existe (en una clase ya cargada en VMInit): HOOK_DEF "(no disponible) ...".
     {"java/lang/String", "metodoQueNoExiste", "()V", "prueba", "String.metodoQueNoExiste", {}, {}},
 
@@ -157,11 +163,17 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
   return true;
 }
 
-int idSteps(const Extract& ex) {
-  int n = 0;
+const Step* idStep(const Extract& ex) {
   for (uint8_t i = 0; i < ex.n; i++)
-    if (ex.steps[i].op == StepOp::ThisId || ex.steps[i].op == StepOp::IdField) n++;
-  return n;
+    if (ex.steps[i].op == StepOp::ThisId || ex.steps[i].op == StepOp::IdField) return &ex.steps[i];
+  return nullptr;
+}
+
+// El objId se fija una vez (en la entrada): si las dos fases lo piden, tiene que ser el mismo.
+bool sameId(const Step* a, const Step* b) {
+  if (!a || !b) return true;
+  if (a->op != b->op) return false;
+  return a->op == StepOp::ThisId || (std::string_view(a->field) == b->field && std::string_view(a->fieldSig) == b->fieldSig);
 }
 
 }  // namespace
@@ -224,7 +236,7 @@ bool validateHook(const HookSpec& h, std::string& why) {
   if (!splitSignature(h.sig, params, ret)) { why = "firma mal formada"; return false; }
   if (params.size() > 255) { why = "demasiados parametros"; return false; }
   if (!checkSteps(h, h.onEntry, false, params, ret, why) || !checkSteps(h, h.onReturn, true, params, ret, why)) return false;
-  if (idSteps(h.onEntry) + idSteps(h.onReturn) > 1) { why = "objId pedido en entrada y retorno"; return false; }
+  if (!sameId(idStep(h.onEntry), idStep(h.onReturn))) { why = "objId distinto en entrada y retorno"; return false; }
   if (h.peerArg >= 0) {
     if (static_cast<size_t>(h.peerArg) >= params.size() || !isObjectDesc(params[static_cast<size_t>(h.peerArg)])) {
       why = "peerArg fuera de rango o no es un objeto";

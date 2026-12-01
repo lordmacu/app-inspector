@@ -90,6 +90,27 @@ $res['Sin HOOK del gancho no disponible'] = -not ($dump -match 'HOOK [-<>]+ \(no
 $res['Traza apagada: ningun ENTER/EXIT'] = -not ($dump -match '(?m)^\s*(->|<-) com\.')
 $res['THREAD antes del HOOK: el hilo con nombre ([main], no [tid])'] = ($renders.Count -ge 1 -and ($renders | Where-Object { $_ -notmatch 'Steps\.render \[main\] ' }).Count -eq 0)
 
+# Gancho de framework (ByteArrayInputStream.read, clase del boot classpath armada en VMInit), con valores conocidos de
+# flow/ByteProbe: entrada {THIS_ID, ARG(2)=len, FIELD pos}, retorno {THIS_ID, RET, RET_BYTES_FROM_ENTRY, ARG_BYTES}.
+# La 2a lectura (read(null,...)) sale por excepcion: la 3a tiene que emparejarse con SU entrada (offset 2), no con la
+# que quedo colgada. Secuencia esperada por objeto (mismo obj = THIS_ID en entrada y retorno):
+$dl = @($dump -split "`r?`n")
+$bais = 'HOOK (->|<-) ByteArrayInputStream\.read \[main\] obj=([0-9a-f]+) (.*)$'
+$seqOk = 0
+foreach ($obj in @($dl | ForEach-Object { if ($_ -match $bais -and $Matches[1] -eq '->' -and $Matches[3] -eq '4, 0') { $Matches[2] } } | Select-Object -Unique)) {
+    $mine = @($dl | ForEach-Object { if ($_ -match $bais -and $Matches[2] -eq $obj) { "$($Matches[1]) $($Matches[3])" } })
+    $want = @('-> 4, 0', '<- 4, bytes[4] 686f6c61, bytes[4] 686f6c61', '-> 1, 4', '-> 6, 4',
+              '<- 6, bytes[6] 206d756e646f, bytes[6] 206d756e646f')
+    Write-Host "(bais obj=$obj) $($mine -join ' | ')"
+    if (($mine -join '|') -eq ($want -join '|')) { $seqOk++ }
+}
+$res['ByteArrayInputStream.read: entrada/ARG/FIELD/THIS_ID/RET/RET_BYTES_FROM_ENTRY/ARG_BYTES y profundidad (backlog y en vivo)'] = ($seqOk -ge 2)
+$res['HOOK_DEF de ByteArrayInputStream.read (no "(no disponible)")'] = ($dump -match 'HOOK_DEF \d+ \[prueba\] ByteArrayInputStream\.read')
+try {
+    $blog = (& $adb -s $Serial logcat -d -s fixture) -join "`n"
+    $res['logcat de la fixture: bytes=4:6'] = $blog.Contains('bytes=4:6')
+} catch { $res['logcat de la fixture: bytes=4:6'] = $false }
+
 try {
     $w = (Sh "getprop wrap.$pkg").Trim()
     $res["wrap.$pkg vacio"] = ($w -eq '')

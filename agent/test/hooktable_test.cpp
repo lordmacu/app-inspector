@@ -246,8 +246,11 @@ TEST_CASE("validateHook: pasos de red") {
   CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", sockSig), THIS_ID()}, {}}));
   CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", "I")}, {}}));
   CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("", sockSig)}, {}}));
-  // El objId se fija en una sola fase: la entrada y el retorno no pueden pedir identidades distintas.
+  // El objId se fija en la entrada: si las dos fases lo piden, tiene que ser la misma identidad.
   CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", sockSig)}, {THIS_ID()}}));
+  CHECK(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", sockSig)}, {ID_FIELD("socket", sockSig)}}));
+  CHECK_FALSE(bad({s, "write", "([BII)V", "net", "tls.write", {ID_FIELD("this$0", sockSig)}, {ID_FIELD("this$0", sockSig)}}));
+  CHECK_FALSE(bad({s, "write", "([BII)V", "net", "tls.write", {THIS_ID()}, {THIS_ID()}}));
   // Un solo paso "desde la entrada" por retorno (hay un unico estado guardado por frame).
   CHECK(bad({"java/io/InputStream", "read", "([BII)I", "net", "tls.read", {},
              {RET_BYTES_FROM_ENTRY(0, 1), RET_BYTES_FROM_ENTRY(0, 1)}}));

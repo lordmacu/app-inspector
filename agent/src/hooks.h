@@ -18,8 +18,13 @@ namespace insp {
 void hooksInit(jvmtiEnv* ti, JNIEnv* jni);
 // ClassPrepare: si la clase es de la tabla, arma sus ganchos (o los anuncia como no disponibles).
 void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
+// ClassPrepare que no se pudo atender (hilo ocupado en un callback o terminando): si la clase es de la tabla, se
+// guarda y se arma en el siguiente callback de ganchos (ClassPrepare o Breakpoint) de cualquier hilo.
+void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
 void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+// ThreadEnd: suelta los estados guardados en la entrada por este hilo (global refs de arreglos/objetos).
+void hooksOnThreadEnd(JNIEnv* jni);
 
 // Topes vigentes de STRING y BYTES (CMD_LIMITS); los provee agent.cpp.
 uint32_t currentMaxStr();
