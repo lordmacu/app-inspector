@@ -117,6 +117,8 @@ fun PanelContent(ctrl: BubbleController) {
                     }
                     if (s?.state == SessionState.RECORDING) {
                         TextButton(onClick = { tab = 0 }, enabled = tab != 0) { Text("Traza") }
+                        TextButton(onClick = { tab = 2 }, enabled = tab != 2) { Text("Red") }
+                        TextButton(onClick = { tab = 3 }, enabled = tab != 3) { Text("Eventos") }
                         TextButton(onClick = { tab = 1 }, enabled = tab != 1) { Text("Filtros") }
                     }
                     TextButton(onClick = { ctrl.closePanel() }) { Text("Cerrar") }
@@ -137,6 +139,8 @@ fun PanelContent(ctrl: BubbleController) {
                         s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
                     tab == 1 -> FilterEditor(ctrl, p)
+                    tab == 2 -> NetPanel(ctrl, p, s.sessionId)
+                    tab == 3 -> EventsPanel(ctrl, p, s.sessionId)
                     else -> TracePanel(ctrl, p, s)
                 }
             }
