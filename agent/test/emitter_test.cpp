@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <unordered_set>
 #include <vector>
 
@@ -286,4 +287,76 @@ TEST_CASE("registro de HOOK_DEF: cada cliente recibe todos; con cliente, solo lo
   size_t fresh = 0;
   insp::appendHookDefs(out, fresh);
   CHECK(out.empty());
+}
+
+namespace {
+// HOOK con un BYTES de n bytes (valor 'x').
+std::vector<uint8_t> bigHook(size_t n) {
+  std::vector<uint8_t> f, data(n, 'x');
+  insp::WireWriter w(f);
+  w.begin(insp::MSG_HOOK); w.u64(1); w.u32(2); w.u16(3); w.u8(0); w.u64(0); w.u8(1);
+  w.valueBytes(data.data(), data.size(), data.size());
+  w.end();
+  return f;
+}
+}  // namespace
+
+TEST_CASE("tramas fuera del ring: el marcador se expande en su lugar, en orden, y libera el presupuesto") {
+  size_t base = insp::indirectBytes();
+  std::vector<uint8_t> big = bigHook(40 * 1024), marker, src, out;
+  REQUIRE(insp::makeIndirect(big.data(), big.size(), marker));
+  CHECK(marker.size() == insp::kIndirectMarkerBytes);
+  CHECK(insp::indirectBytes() == base + big.size());
+  thread(src);
+  src.insert(src.end(), marker.begin(), marker.end());
+  enter(src, 7);
+  insp::expandIndirect(src, out);
+  CHECK(types(out) == std::vector<int>{6, insp::MSG_HOOK, 3});
+  std::vector<uint8_t> th;
+  thread(th);
+  CHECK(std::equal(big.begin(), big.end(), out.begin() + th.size()));  // la trama tal cual, despues del THREAD
+  CHECK(insp::indirectBytes() == base);
+}
+
+TEST_CASE("tramas fuera del ring: sin marcadores se copia tal cual; en el camino de error se liberan y cuentan") {
+  std::vector<uint8_t> src, out;
+  enter(src, 1);
+  insp::expandIndirect(src, out);
+  CHECK(out == src);
+  size_t base = insp::indirectBytes();
+  std::vector<uint8_t> big = bigHook(20 * 1024), m1, m2, lostSrc;
+  REQUIRE(insp::makeIndirect(big.data(), big.size(), m1));
+  REQUIRE(insp::makeIndirect(big.data(), big.size(), m2));
+  enter(lostSrc, 1);
+  lostSrc.insert(lostSrc.end(), m1.begin(), m1.end());
+  lostSrc.insert(lostSrc.end(), m2.begin(), m2.end());
+  insp::DropCounts lost;
+  insp::freeIndirect(lostSrc, lost);
+  CHECK(lost.hooks == 2);
+  CHECK(lost.trace == 0);
+  CHECK(insp::indirectBytes() == base);
+  // countLostFrames no cuenta los marcadores (los cuenta freeIndirect): solo el ENTER.
+  insp::DropCounts c = insp::countLostFrames(lostSrc, 0);
+  CHECK(c.trace == 1);
+  CHECK(c.hooks == 0);
+}
+
+TEST_CASE("tramas fuera del ring: el presupuesto acota lo pendiente") {
+  size_t base = insp::indirectBytes();
+  std::vector<uint8_t> big = bigHook(1u << 20);
+  std::vector<std::vector<uint8_t>> ms;
+  for (;;) {
+    std::vector<uint8_t> m;
+    if (!insp::makeIndirect(big.data(), big.size(), m)) break;
+    ms.push_back(m);
+    REQUIRE(ms.size() < 64);
+  }
+  CHECK(insp::indirectBytes() <= insp::kIndirectBudget);
+  CHECK(insp::indirectBytes() + big.size() > insp::kIndirectBudget);
+  std::vector<uint8_t> all;
+  for (auto& m : ms) all.insert(all.end(), m.begin(), m.end());
+  insp::DropCounts lost;
+  insp::freeIndirect(all, lost);
+  CHECK(lost.hooks == ms.size());
+  CHECK(insp::indirectBytes() == base);
 }

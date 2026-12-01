@@ -12,6 +12,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -70,7 +71,10 @@ int hotCap(const HookSpec& h) {
 const HookSpec* gTable;
 size_t gCount;
 std::atomic<uint8_t>* gStatus;
-std::unordered_map<std::string, std::vector<uint16_t>>* gByClass;  // "Lcom/x/Y;" -> hookIds; solo lectura tras init
+// "Lcom/x/Y;" -> hookIds; solo lectura tras init. Claves string_view sobre gClassNames (estable: reservado una vez):
+// ClassPrepare (miles por arranque) busca sin construir un std::string.
+std::unordered_map<std::string_view, std::vector<uint16_t>>* gByClass;
+std::vector<std::string>* gClassNames;
 std::mutex gArmMu;
 std::atomic<Armed*> gArmed[kMaxArmed];
 std::atomic<int> gArmedN{0};
@@ -82,6 +86,20 @@ std::atomic<uint64_t>* gHits;
 std::atomic<uint64_t>* gHitNs;
 std::atomic<uint64_t>* gHookDrops;
 std::atomic<uint64_t> gPrepareN{0}, gPrepareNs{0};
+// stats=1: llamadas y tiempo de las piezas caras de un disparo (GetLocal*, GetFrameCount, armar+encolar la trama).
+enum { kCostLocal = 0, kCostFrameCount, kCostEmit, kCostKinds };
+std::atomic<uint64_t> gCostN[kCostKinds], gCostNs[kCostKinds];
+uint64_t nowNanos();
+struct Cost {
+  int kind;
+  uint64_t t0;
+  explicit Cost(int k) : kind(k), t0(gStats ? nowNanos() : 0) {}
+  ~Cost() {
+    if (!t0) return;
+    gCostN[kind].fetch_add(1, std::memory_order_relaxed);
+    gCostNs[kind].fetch_add(nowNanos() - t0, std::memory_order_relaxed);
+  }
+};
 jclass gByteArray;  // global ref de [B: toda operacion de arreglo se hace solo sobre instancias de [B
 int gConnHook = -1;  // hookId del gancho virtual net.conn
 ConnSeenSet gSeen;   // objIds ya anunciados con net.conn
@@ -375,7 +393,7 @@ void resolveClass(jvmtiEnv* ti, jclass k, const std::vector<uint16_t>& ids) {
 const std::vector<uint16_t>* hookedIds(jvmtiEnv* ti, jclass k) {
   char* sig = nullptr;
   if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return nullptr;
-  auto it = gByClass->find(sig);
+  auto it = gByClass->find(std::string_view(sig));
   dealloc(ti, sig);
   return it != gByClass->end() ? &it->second : nullptr;
 }
@@ -458,6 +476,7 @@ bool readParam(Ctx& c, int i, SavedStep& st) {
   if (!gLocals || i < 0 || static_cast<size_t>(i) >= c.a->slots.size()) return false;
   int slot = c.a->slots[static_cast<size_t>(i)];
   const std::string& d = c.a->params[static_cast<size_t>(i)];
+  Cost cost(kCostLocal);
   jvmtiError e;
   switch (d[0]) {
     case 'L': case '[':
@@ -483,6 +502,7 @@ bool paramInt(Ctx& c, int i, jint& out) {
 bool thisObject(Ctx& c, jobject& out) {
   out = nullptr;
   if (!gLocals || !c.own || c.a->isStatic) return false;
+  Cost cost(kCostLocal);
   return c.ti->GetLocalInstance(c.th, 0, &out) == JVMTI_ERROR_NONE && out;
 }
 
@@ -926,7 +946,7 @@ std::atomic<uint64_t> gNetShrunk{0}, gNetDropped{0};
 struct NetPressure {
   std::atomic<uint64_t> seq{0};
   std::atomic<const char*> name{nullptr};
-  std::atomic<size_t> frame{0}, used{0}, pend{0};
+  std::atomic<size_t> frame{0}, used{0}, pend{0}, indirect{0};
   std::atomic<uint64_t> lagMs{0};
   std::atomic<bool> ok{false};
 } gNetPressure;
@@ -937,12 +957,14 @@ void noteNetPressure(const char* name, size_t frame, bool ok) {
   gNetPressure.frame.store(frame, std::memory_order_relaxed);
   gNetPressure.used.store(kHookRingBytes - std::min(freeB, kHookRingBytes), std::memory_order_relaxed);
   gNetPressure.pend.store(emitterPendBytes(), std::memory_order_relaxed);
+  gNetPressure.indirect.store(indirectBytes(), std::memory_order_relaxed);
   gNetPressure.lagMs.store(emitterLagNs() / 1000000, std::memory_order_relaxed);
   gNetPressure.ok.store(ok, std::memory_order_relaxed);
   gNetPressure.seq.fetch_add(1, std::memory_order_release);
 }
 
 void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const ReturnSite* site, const Saved* saved) {
+  Cost cost(kCostEmit);
   int nv = 0;
   for (uint8_t i = 0; i < ex.n; i++) if (!isIdStep(ex.steps[i].op)) nv++;
   c.maxStr = hookValueCap(c.maxStr, c.a->nVar[phase], kHookRingBytes);
@@ -967,9 +989,10 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   if (net && c.bytesTotal == 0) { releaseHookFrameIfBig(); return; }
   bool shrunk = false;
   if (net && c.bytesAt != SIZE_MAX) {
-    // Degradar en vez de descartar: si la trama no entra en el lugar libre del ring de este hilo (solo crece hasta que
-    // este hilo empuje), se recorta su BYTES final (truncated=1, totalLen original) en vez de perder el evento entero.
-    size_t freeB = hookRingFree();
+    // Degradar en vez de descartar: si la trama no entra en el lugar de este hilo (ring, o fuera del ring si es grande;
+    // solo crece hasta que este hilo empuje), se recorta su BYTES final (truncated=1, totalLen original) en vez de
+    // perder el evento entero.
+    size_t freeB = hookRoom();
     if (f.size() > freeB) shrunk = shrinkLastBytes(f, c.bytesAt, freeB > kShrinkMargin ? freeB - kShrinkMargin : 0, kShrinkFloor);
   }
   bool ok = emit(f.data(), f.size(), Channel::Hooks);
@@ -1162,11 +1185,16 @@ jobject idObject(Ctx& c) {
   return self;
 }
 
+bool frameCount(Ctx& c, jint& depth) {
+  Cost cost(kCostFrameCount);
+  return c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE;
+}
+
 void onEntry(Ctx& c, const HookSpec& h) {
   // Un solo GetFrameCount por disparo: lo usan la pila de estados (track) y la marca TLS (outer/inner).
   jint depth = 0;
   bool needDepth = c.a->track || (h.flags & (kHookOuter | kHookInner));
-  bool haveDepth = needDepth && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE;
+  bool haveDepth = needDepth && frameCount(c, depth);
   bool tracked = c.a->track && haveDepth;
   if (c.a->track && !tracked && c.a->cap) countDropped(Channel::Hooks, DropWhy::NoDepth);  // sin profundidad no se apila: su retorno no saldra
   // Location 0 como cabeza de un bucle y ya hay una entrada de este metodo a esta profundidad: puede ser otra vuelta
@@ -1215,7 +1243,7 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   Saved saved{};
   bool have = false;
   jint depth = 0;
-  if (c.a->track && c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE)
+  if (c.a->track && frameCount(c, depth))
     have = tSaved.popMatch(depth, c.a, saved, [&](Saved& e) { releaseDropped(c, e, depth + 1); });
   SavedGuard guard{c.jni, have ? &saved : nullptr};  // se suelta aunque emitHook lance
   if (!have && c.a->cap && c.a->saveEntry) return;  // su entrada se descarto por el tope (ya contado)
@@ -1275,7 +1303,9 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
   gHits = new std::atomic<uint64_t>[gCount]();
   gHitNs = new std::atomic<uint64_t>[gCount]();
   gHookDrops = new std::atomic<uint64_t>[gCount]();
-  auto* byClass = new std::unordered_map<std::string, std::vector<uint16_t>>;
+  auto* byClass = new std::unordered_map<std::string_view, std::vector<uint16_t>>;
+  gClassNames = new std::vector<std::string>;
+  gClassNames->reserve(gCount);  // sin realocar: las claves de byClass apuntan aqui
 
   jclass ba = jni->FindClass("[B");
   if (ba) { gByteArray = static_cast<jclass>(jni->NewGlobalRef(ba)); jni->DeleteLocalRef(ba); }
@@ -1299,7 +1329,13 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
       continue;
     }
     if (!can) { setStatus(id, kHookUnavailable, "sin breakpoints"); continue; }
-    (*byClass)[std::string("L") + gTable[i].cls + ";"].push_back(id);
+    std::string name = std::string("L") + gTable[i].cls + ";";
+    auto it = byClass->find(name);
+    if (it == byClass->end()) {
+      gClassNames->push_back(std::move(name));
+      it = byClass->emplace(std::string_view(gClassNames->back()), std::vector<uint16_t>()).first;
+    }
+    it->second.push_back(id);
   }
   if (can) initNetFields(jni);
   if (!can || byClass->empty()) { HLOG("ganchos: %zu en la tabla, ninguno armable", gCount); return; }
@@ -1447,14 +1483,15 @@ void hooksLogStats() {
   if (netSeq != lastNetSeq) {
     lastNetSeq = netSeq;
     const char* nm = gNetPressure.name.load(std::memory_order_relaxed);
-    HLOG("red: %s %s trama=%zu ring usado=%zu/%zu emisor sin vuelta=%llu ms pendiente=%zu (recortados=%llu descartados=%llu)",
+    HLOG("red: %s %s trama=%zu ring usado=%zu/%zu fuera del ring=%zu emisor sin vuelta=%llu ms pendiente=%zu "
+         "(recortados=%llu descartados=%llu)",
          nm ? nm : "?", gNetPressure.ok.load() ? "recortado" : "descartado", gNetPressure.frame.load(),
-         gNetPressure.used.load(), kHookRingBytes, static_cast<unsigned long long>(gNetPressure.lagMs.load()),
-         gNetPressure.pend.load(), static_cast<unsigned long long>(gNetShrunk.load()),
+         gNetPressure.used.load(), kHookRingBytes, gNetPressure.indirect.load(),
+         static_cast<unsigned long long>(gNetPressure.lagMs.load()), gNetPressure.pend.load(), static_cast<unsigned long long>(gNetShrunk.load()),
          static_cast<unsigned long long>(gNetDropped.load()));
   }
   // Firma barata de "algo cambio": suma de todos los contadores.
-  uint64_t sig = gPrepareN.load() + ringFullDropped(Channel::Hooks) + ringFullDropped(Channel::Trace);
+  uint64_t sig = gPrepareN.load() + ringFullDropped(Channel::Hooks) + ringFullDropped(Channel::Trace) + indirectFrames();
   for (int w = 0; w < static_cast<int>(DropWhy::Count); w++) sig += droppedFor(static_cast<DropWhy>(w));
   for (size_t i = 0; gHits && i < gCount; i++) sig += gHits[i].load() + gHookDrops[i].load();
   if (sig == lastSig) return;
@@ -1466,8 +1503,10 @@ void hooksLogStats() {
     int k = std::snprintf(buf + at, sizeof buf - at, fmt, args...);
     if (k > 0) at += static_cast<size_t>(k);
   };
-  add("descartes: ring-lleno ganchos=%llu traza=%llu", static_cast<unsigned long long>(ringFullDropped(Channel::Hooks)),
-      static_cast<unsigned long long>(ringFullDropped(Channel::Trace)));
+  add("descartes: ring-lleno ganchos=%llu traza=%llu (fuera del ring: %llu tramas, %llu no cabian en el ring)",
+      static_cast<unsigned long long>(ringFullDropped(Channel::Hooks)),
+      static_cast<unsigned long long>(ringFullDropped(Channel::Trace)), static_cast<unsigned long long>(indirectFrames()),
+      static_cast<unsigned long long>(indirectRescued()));
   for (int w = 0; w < static_cast<int>(DropWhy::Count); w++)
     if (uint64_t n = droppedFor(static_cast<DropWhy>(w)))
       add(" %s=%llu", dropWhyName(static_cast<DropWhy>(w)), static_cast<unsigned long long>(n));
@@ -1485,9 +1524,13 @@ void hooksLogStats() {
     if (gHits[i].load()) ids.push_back(i);
   }
   std::sort(ids.begin(), ids.end(), [](size_t x, size_t y) { return gHits[x].load() > gHits[y].load(); });
-  add("stats: disparos=%llu cb=%llu ms prepare=%llu (%llu ms)", static_cast<unsigned long long>(total),
-      static_cast<unsigned long long>(totalNs / 1000000), static_cast<unsigned long long>(gPrepareN.load()),
-      static_cast<unsigned long long>(gPrepareNs.load() / 1000000));
+  add("stats: disparos=%llu cb=%llu ms prepare=%llu (%llu ms) local=%llu (%llu ms) framecount=%llu (%llu ms) emit=%llu (%llu ms)",
+      static_cast<unsigned long long>(total), static_cast<unsigned long long>(totalNs / 1000000),
+      static_cast<unsigned long long>(gPrepareN.load()), static_cast<unsigned long long>(gPrepareNs.load() / 1000000),
+      static_cast<unsigned long long>(gCostN[kCostLocal].load()), static_cast<unsigned long long>(gCostNs[kCostLocal].load() / 1000000),
+      static_cast<unsigned long long>(gCostN[kCostFrameCount].load()),
+      static_cast<unsigned long long>(gCostNs[kCostFrameCount].load() / 1000000),
+      static_cast<unsigned long long>(gCostN[kCostEmit].load()), static_cast<unsigned long long>(gCostNs[kCostEmit].load() / 1000000));
   for (size_t k = 0; k < ids.size() && k < 10; k++) {
     size_t i = ids[k];
     const char* cls = gTable[i].cls ? std::strrchr(gTable[i].cls, '/') : nullptr;

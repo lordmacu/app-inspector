@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <new>
 
@@ -89,6 +90,42 @@ uint64_t gClientGen = 0;  // cambia en cada attach/detach: el emisor detecta cli
 
 uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
 uint64_t rd64(const uint8_t* p) { return rd32(p) | static_cast<uint64_t>(rd32(p + 4)) << 32; }
+
+std::atomic<size_t> gIndirect{0};  // bytes fuera del ring sin drenar
+std::atomic<uint64_t> gIndirectN{0}, gIndirectRescued{0};  // tramas fuera del ring; de esas, las que no cabian en el ring
+
+void wr32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = static_cast<uint8_t>(v >> (8 * i)); }
+void wr64(uint8_t* p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = static_cast<uint8_t>(v >> (8 * i)); }
+
+// Copia propia de la trama + marcador. false (sin tocar nada) si no hay presupuesto o memoria.
+bool indirectCopy(const uint8_t* frame, size_t n, uint8_t (&m)[kIndirectMarkerBytes]) noexcept {
+  if (gIndirect.fetch_add(n, std::memory_order_relaxed) + n > kIndirectBudget) {
+    gIndirect.fetch_sub(n, std::memory_order_relaxed);
+    return false;
+  }
+  auto* p = static_cast<uint8_t*>(std::malloc(n));
+  if (!p) { gIndirect.fetch_sub(n, std::memory_order_relaxed); return false; }
+  std::memcpy(p, frame, n);
+  wr32(m, kIndirectMarkerBytes - 4);
+  m[4] = kMsgIndirect;
+  wr64(m + 5, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)));
+  wr32(m + 13, static_cast<uint32_t>(n));
+  return true;
+}
+
+uint8_t* markerPtr(const uint8_t* m, size_t& n) {
+  n = rd32(m + 13);
+  return reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(rd64(m + 5)));
+}
+
+void releaseIndirect(uint8_t* p, size_t n) {
+  std::free(p);
+  gIndirect.fetch_sub(n, std::memory_order_relaxed);
+}
+
+bool isMarker(const std::vector<uint8_t>& b, size_t p, size_t len) {
+  return len == kIndirectMarkerBytes - 4 && b[p + 4] == kMsgIndirect;
+}
 
 // Bytes efectivamente enviados (== n si todo salio). Bloqueante y sin timeout: un cliente muerto da EPIPE/EOF y el
 // servidor destraba un envio en curso con shutdown().
@@ -207,7 +244,8 @@ DropCounts countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes) {
     size_t n = 4 + static_cast<size_t>(rd32(&b[p]));
     if (n < 5 || p + n > b.size()) break;
     uint8_t type = b[p + 4];
-    if (p + n > sentBytes && type != MSG_HELLO && type != MSG_METHOD_DEF && type != MSG_DROPPED && type != MSG_HOOK_DEF)
+    if (p + n > sentBytes && type != MSG_HELLO && type != MSG_METHOD_DEF && type != MSG_DROPPED && type != MSG_HOOK_DEF &&
+        type != kMsgIndirect)
       lost.add(channelOf(type));
     p += n;
   }
@@ -265,6 +303,71 @@ size_t hookRingFree() noexcept {
   return s ? s->hooks.freeBytes() : kHookRingBytes;
 }
 
+size_t indirectBytes() noexcept { return gIndirect.load(std::memory_order_relaxed); }
+uint64_t indirectFrames() noexcept { return gIndirectN.load(std::memory_order_relaxed); }
+uint64_t indirectRescued() noexcept { return gIndirectRescued.load(std::memory_order_relaxed); }
+
+size_t hookRoom() noexcept {
+  size_t ring = hookRingFree();
+  if (ring < kIndirectMarkerBytes) return ring;  // ni el marcador cabe
+  size_t used = gIndirect.load(std::memory_order_relaxed);
+  return std::max(ring, used < kIndirectBudget ? kIndirectBudget - used : size_t{0});
+}
+
+bool makeIndirect(const uint8_t* frame, size_t n, std::vector<uint8_t>& marker) noexcept {
+  uint8_t m[kIndirectMarkerBytes];
+  if (!indirectCopy(frame, n, m)) return false;
+  try {
+    marker.assign(m, m + sizeof m);
+  } catch (...) {
+    size_t k = 0;
+    releaseIndirect(markerPtr(m, k), k);
+    return false;
+  }
+  return true;
+}
+
+void expandIndirect(const std::vector<uint8_t>& src, std::vector<uint8_t>& out) {
+  size_t need = 0;
+  bool any = false;
+  for (size_t p = 0; p + 5 <= src.size();) {
+    size_t len = rd32(&src[p]);
+    if (len < 1 || p + 4 + len > src.size()) break;
+    if (isMarker(src, p, len)) { any = true; need += rd32(&src[p + 13]); }
+    else need += 4 + len;
+    p += 4 + len;
+  }
+  if (!any) { out.insert(out.end(), src.begin(), src.end()); return; }
+  out.reserve(out.size() + need);  // si lanza, src y sus buferes quedan intactos
+  for (size_t p = 0; p + 5 <= src.size();) {
+    size_t len = rd32(&src[p]);
+    if (len < 1 || p + 4 + len > src.size()) break;
+    if (isMarker(src, p, len)) {
+      size_t n = 0;
+      uint8_t* b = markerPtr(&src[p], n);
+      out.insert(out.end(), b, b + n);  // sin realocar (reservado)
+      releaseIndirect(b, n);
+    } else {
+      out.insert(out.end(), src.begin() + p, src.begin() + p + 4 + len);
+    }
+    p += 4 + len;
+  }
+}
+
+void freeIndirect(const std::vector<uint8_t>& src, DropCounts& lost) noexcept {
+  for (size_t p = 0; p + 5 <= src.size();) {
+    size_t len = rd32(&src[p]);
+    if (len < 1 || p + 4 + len > src.size()) break;
+    if (isMarker(src, p, len)) {
+      size_t n = 0;
+      uint8_t* b = markerPtr(&src[p], n);
+      releaseIndirect(b, n);
+      lost.add(Channel::Hooks);
+    }
+    p += 4 + len;
+  }
+}
+
 uint64_t emitterLagNs() noexcept {
   uint64_t last = gEmitterLoopNs.load(std::memory_order_relaxed), now = monoNs();
   return last && now > last ? now - last : 0;
@@ -307,9 +410,21 @@ bool emit(const uint8_t* frame, size_t n, Channel ch) noexcept {
     if (!tr.s) { tr.retryIn = kClaimRetryEvents; countDropped(ch, DropWhy::NoRing); return false; }
   }
   if (ch != Channel::Hooks) return tr.s->trace.push(frame, n);
-  bool ok = tr.s->hooks.push(frame, n);
-  if (tr.s->hooks.used() > tr.s->hooks.capacity() / 4 && !gWake.exchange(true, std::memory_order_acq_rel))
-    gWakeCv.notify_one();
+  bool ok;
+  uint8_t m[kIndirectMarkerBytes];
+  // Grande, o que no cabe en el ring (el emisor va atrasado): fuera del ring; el marcador conserva el orden del hilo.
+  bool fits = n <= tr.s->hooks.freeBytes();
+  if ((n >= kIndirectMin || !fits) && indirectCopy(frame, n, m)) {
+    gIndirectN.fetch_add(1, std::memory_order_relaxed);
+    if (!fits) gIndirectRescued.fetch_add(1, std::memory_order_relaxed);
+    ok = tr.s->hooks.push(m, sizeof m);
+    if (!ok) { size_t k = 0; releaseIndirect(markerPtr(m, k), k); }  // ring lleno: descarte ya contado por el ring
+  } else {
+    ok = tr.s->hooks.push(frame, n);
+  }
+  // Despertar al emisor si el ring pasa de 1/4 o si lo de fuera del ring pasa de 1/8 de su presupuesto.
+  bool full = tr.s->hooks.used() > tr.s->hooks.capacity() / 4 || gIndirect.load(std::memory_order_relaxed) > kIndirectBudget / 8;
+  if (full && !gWake.exchange(true, std::memory_order_acq_rel)) gWakeCv.notify_one();
   return ok;
 }
 
@@ -326,6 +441,7 @@ void emitterDetach(int fd) {
 
 void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* captureOn, BacklogBudget budget) {
   std::vector<uint8_t> chunk, out;
+  std::vector<uint8_t> hooksTmp;  // ring de ganchos drenado, con marcadores de tramas fuera del ring
   std::vector<uint8_t> pend;  // enviado en parte al cliente actual (ver sendSome)
   size_t pendOff = 0;
   // Por encima de esto (cliente que no lee) se vuelve al envio bloqueante: los rings descartan como antes.
@@ -357,7 +473,10 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         if (!s) continue;
         int st = s->state.load(std::memory_order_acquire);  // leer antes de drenar: si ya se retiro, todo lo suyo esta visible
         s->trace.drainTo(chunk);  // traza antes que ganchos: el THREAD del hilo llega antes que sus HOOK de la tanda
-        s->hooks.drainTo(chunk);
+        hooksTmp.clear();
+        s->hooks.drainTo(hooksTmp);
+        expandIndirect(hooksTmp, chunk);  // si lanza, el catch libera y cuenta lo de hooksTmp
+        hooksTmp.clear();
         dropped.trace += s->trace.dropped();
         dropped.hooks += s->hooks.dropped();
         if (st == kRetiring) {
@@ -441,6 +560,9 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
       // `sent` ya no es fiable y el Inspector puede reconectar.
       // appendBounded es todo o nada y chunk se vacia al pasar al backlog: cada trama se cuenta una sola vez.
       lost += countLostFrames(chunk, 0);
+      lost += countLostFrames(hooksTmp, 0);  // tramas comunes (los marcadores no cuentan aqui)
+      freeIndirect(hooksTmp, lost);          // y las de fuera del ring
+      std::vector<uint8_t>().swap(hooksTmp);
       lost += countLostFrames(backlog.bytes, 0);
       lost += countLostFrames(pend, pendOff);
       std::vector<uint8_t>().swap(pend);
