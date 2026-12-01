@@ -34,6 +34,26 @@ class InspectorSettingsTest {
         assertSame(InspectorSettings.getInstance(ctx), InspectorSettings.getInstance(ctx))
     }
 
+    @Test fun getInstanceIsAtomicAcrossThreads() {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        val start = java.util.concurrent.CountDownLatch(1)
+        val futures = List(16) { pool.submit<InspectorSettings> { start.await(); InspectorSettings.getInstance(ctx) } }
+        start.countDown()
+        val all = futures.map { it.get() }.toSet()
+        pool.shutdown()
+        assertEquals(1, all.size)
+    }
+
+    @Test fun syncEnabledFileRestoresFileFromDataStore() = runBlocking {
+        val s = InspectorSettings.getInstance(ctx)
+        s.setEnabled("com.sync", true)
+        val f = File(ctx.filesDir, "enabled-apps.txt")
+        f.writeText("")  // desfasado (p. ej. borrado o escrito por una versión vieja)
+        s.syncEnabledFile()
+        assertEquals(s.enabledApps.first().sorted().joinToString("") { "$it\n" }, f.readText())
+        assertTrue(f.readText().contains("com.sync\n"))
+    }
+
     @Test fun filtersDefaultAndEffectiveIncludeMuted() = runBlocking {
         val s = InspectorSettings.getInstance(ctx)
         assertEquals(FilterSet.APP_PRESET, s.filters("com.a").first())

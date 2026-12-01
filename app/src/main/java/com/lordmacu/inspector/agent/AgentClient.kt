@@ -8,8 +8,15 @@ import com.lordmacu.inspector.wire.WireDecoder
 import java.io.BufferedInputStream
 import java.io.IOException
 
+/** Fuente bloqueante de mensajes del agente (el socket en el dispositivo; un falso en los tests). */
+interface AgentSource {
+    fun send(frame: ByteArray)
+    fun messages(): Sequence<AgentMessage>
+    fun close()
+}
+
 /** Fino a propósito: la lógica vive en FrameReader/WireDecoder (testeables en JVM). */
-class AgentClient(private val pid: Int) {
+class AgentClient(private val pid: Int) : AgentSource {
     private var socket: LocalSocket? = null
 
     fun connect(timeoutMs: Long = 10_000) {
@@ -28,16 +35,16 @@ class AgentClient(private val pid: Int) {
         }
     }
 
-    @Synchronized fun send(frame: ByteArray) {
+    @Synchronized override fun send(frame: ByteArray) {
         val out = checkNotNull(socket) { "no conectado" }.outputStream
         out.write(frame); out.flush()
     }
 
-    fun messages(): Sequence<AgentMessage> {
+    override fun messages(): Sequence<AgentMessage> {
         val reader = FrameReader(BufferedInputStream(checkNotNull(socket) { "no conectado" }.inputStream))
         return generateSequence { reader.next()?.let(WireDecoder::decode) }
     }
 
     // shutdownInput destraba un read() bloqueado en otro hilo (close solo no lo hace si la app no manda nada).
-    fun close() { socket?.let { runCatching { it.shutdownInput() }; it.close() }; socket = null }
+    override fun close() { socket?.let { runCatching { it.shutdownInput() }; it.close() }; socket = null }
 }

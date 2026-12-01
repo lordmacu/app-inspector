@@ -55,9 +55,11 @@ fun liveStatusText(s: LiveSession?): String? = when (s?.state) {
     SessionState.RECORDING ->
         (if (s.capturing) "Grabando" else "En pausa") + " · ${s.eventCount} eventos" +
             (if (s.dropped > 0) " · ${s.dropped} descartados" else "") +
+            (if (s.unknown > 0) " · ${s.unknown} mensajes desconocidos" else "") +
             (s.notice?.let { "\n$it" } ?: "")
     SessionState.ENDED -> "Sesión cerrada · ${s.eventCount} eventos"
     SessionState.FAILED -> "Falló: ${s.error ?: "error desconocido"}"
+    SessionState.DISCONNECTED -> "Desconectado (la app sigue viva): ${s.error ?: "enlace perdido"}"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

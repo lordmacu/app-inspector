@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.service
 
-enum class SessionState { STARTING, RECORDING, ENDED, FAILED }
+/** DISCONNECTED: se perdió el enlace pero la app y su socket siguen vivos: se puede reconectar. */
+enum class SessionState { STARTING, RECORDING, ENDED, FAILED, DISCONNECTED }
 
 data class LiveSession(
     val pkg: String,
@@ -12,4 +13,8 @@ data class LiveSession(
     val error: String? = null,
     /** Aviso para el usuario (p. ej. freno automático); se borra al reanudar a mano. */
     val notice: String? = null,
+    /** pid de la app (0 mientras no se conoce). */
+    val pid: Int = 0,
+    /** Mensajes de tipo desconocido (agente más nuevo) que se saltaron. */
+    val unknown: Long = 0,
 )

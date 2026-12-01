@@ -100,8 +100,20 @@ class WireDecoderTest {
         assertThrows(ProtocolException::class.java) { WireDecoder.decode(full.copyOf(full.size - 2)) }
     }
 
-    @Test fun unknownTypeThrows() {
-        assertThrows(ProtocolException::class.java) { WireDecoder.decode(byteArrayOf(0x7F)) }
+    @Test fun unknownTypeIsSkippableNotFatal() {
+        val m = WireDecoder.decode(byteArrayOf(0x7F, 1, 2, 3))
+        assertTrue(m is AgentMessage.Unknown)
+        m as AgentMessage.Unknown
+        assertEquals(0x7F, m.type)
+        assertArrayEquals(byteArrayOf(1, 2, 3), m.payload)
+        assertEquals(0, (WireDecoder.decode(byteArrayOf(0x40)) as AgentMessage.Unknown).payload.size)
+    }
+
+    @Test fun presetMatchesGoldenFile() {
+        // Archivo dorado compartido con el test C++ (agent/test/preset_test.cpp). Gradle corre los tests en app/.
+        val golden = java.io.File("../agent/test/data/preset.txt").readLines()
+            .map { it.trimEnd() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        assertEquals(golden, Presets.APP_EXCLUDE)
     }
 
     @Test fun commandsFilters() {

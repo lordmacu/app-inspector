@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.File
 import java.nio.file.Files
@@ -23,7 +24,8 @@ class InspectorSettings private constructor(context: Context) {
         /** Una instancia por filesDir: DataStore no admite dos sobre el mismo archivo. */
         fun getInstance(context: Context): InspectorSettings {
             val app = context.applicationContext ?: context
-            return instances.getOrPut(app.filesDir.absolutePath) { InspectorSettings(app) }
+            // computeIfAbsent es atómico: getOrPut podía crear dos DataStore sobre el mismo archivo.
+            return instances.computeIfAbsent(app.filesDir.absolutePath) { InspectorSettings(app) }
         }
     }
 
@@ -42,6 +44,11 @@ class InspectorSettings private constructor(context: Context) {
             p[enabledKey] = if (on) cur + pkg else cur - pkg
         }
         writeEnabledFile(updated[enabledKey] ?: emptySet())
+    }
+
+    /** Reescribe enabled-apps.txt desde DataStore (fuente de verdad): al arrancar, por si quedó desfasado. */
+    suspend fun syncEnabledFile() {
+        writeEnabledFile(enabledApps.first())
     }
 
     /** El daemon root lee este archivo: tmp en el mismo directorio + rename atómico. */

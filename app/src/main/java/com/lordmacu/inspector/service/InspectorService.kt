@@ -14,20 +14,15 @@ import com.lordmacu.inspector.daemon.DaemonClient
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
-import com.lordmacu.inspector.wire.AgentMessage
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.trySendBlocking
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 class InspectorService : Service() {
@@ -37,21 +32,45 @@ class InspectorService : Service() {
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e("Inspector", "coroutine", e) },
     )
     private val daemon = DaemonClient()
+
+    /**
+     * Arranque del servicio, antes de grabar nada: enabled-apps.txt al día con DataStore (M7) y cierre de las
+     * sesiones que dejó abiertas un proceso anterior (M9; aquí todavía no hay ninguna viva). Cada lanzamiento lo espera.
+     */
+    private val startup: Deferred<Unit> by lazy {
+        scope.async {
+            runCatching { InspectorSettings.getInstance(applicationContext).syncEnabledFile() }
+                .onFailure { Log.e("Inspector", "sync enabled-apps", it) }
+            val now = System.currentTimeMillis()
+            for (pkg in SessionStores.knownPackages(applicationContext)) {
+                runCatching { storeFor(pkg).closeOrphans(now) }.onFailure { Log.e("Inspector", "huérfanas $pkg", it) }
+            }
+        }
+    }
+
     private val controller by lazy {
         SessionController(
             scope = scope,
             recorder = SessionRecorder(::storeFor) { System.currentTimeMillis() },
             resolve = { pkg ->
+                startup.await()
                 val v = versionOf(pkg)
                 v to InspectorSettings.getInstance(applicationContext).effective(pkg, v).first()
             },
             daemonLaunch = { pkg, trace, include -> daemon.launch(pkg, trace, include) },
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
+            // Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir).
+            probe = { pid -> runCatching { AgentClient(pid).also { it.connect(timeoutMs = 0) }.close() }.isSuccess },
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
 
     private fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
+
+    override fun onCreate() {
+        super.onCreate()
+        startup.start()
+    }
 
     override fun onBind(intent: Intent?): IBinder = LocalBinder()
 
@@ -81,25 +100,7 @@ class InspectorService : Service() {
     fun launch(pkg: String, traceFromStart: Boolean) = controller.launch(pkg, traceFromStart)
     fun setCapturing(pkg: String, on: Boolean) = controller.setCapturing(pkg, on)
     fun pushFilters(pkg: String) = controller.pushFilters(pkg)
-
-    /** Lectura bloqueante en un hilo propio; cancelar cierra el socket y destraba el read. */
-    private class SocketLink(private val client: AgentClient) : AgentLink {
-        override fun send(frame: ByteArray) = client.send(frame)
-        override fun close() = client.close()
-        override fun messages(): Flow<AgentMessage> = callbackFlow {
-            val reader = launch(Dispatchers.IO) {
-                try {
-                    // Envío bloqueante: si el grabador no da abasto, este hilo deja de leer el socket
-                    // (contrapresión) y el agente descarta y cuenta en su lado.
-                    for (m in client.messages()) if (trySendBlocking(m).isFailure) break
-                    close()
-                } catch (e: Throwable) {
-                    close(e)
-                }
-            }
-            awaitClose { client.close(); reader.cancel() }
-        }.buffer(SessionRecorder.CAPACITY)
-    }
+    fun reconnect(pkg: String, pid: Int? = null) = controller.reconnect(pkg, pid)
 
     companion object {
         private const val CHANNEL = "inspector"

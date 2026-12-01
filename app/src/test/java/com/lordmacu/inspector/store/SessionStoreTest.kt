@@ -92,6 +92,91 @@ class SessionStoreTest {
         assertTrue(ctx.getDatabasePath("com.b.db").exists())
     }
 
+    /** DB tal como la dejaba la fase 1 (schema v1): sin event_count e índice no único. */
+    private fun buildV1(pkg: String) {
+        val f = ctx.getDatabasePath("$pkg.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                    "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL(
+                "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "key INTEGER NOT NULL, class_sig TEXT NOT NULL, name TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY(session_id, key))",
+            )
+            db.execSQL(
+                "CREATE TABLE threads(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "tid INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, tid))",
+            )
+            db.execSQL(
+                "CREATE TABLE events(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
+                    "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE INDEX idx_events_session_seq ON events(session_id, seq)")
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped) VALUES(1,'a','1.0',10,100,200,2)")
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped) VALUES(2,'b','1.0',11,300,NULL,0)")
+            val voidPayload = ValueCodec.encode(WireValue.Void)
+            for (seq in 1..3) {
+                db.execSQL(
+                    "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(1,?,1,?,1,0,4,0,?)",
+                    arrayOf<Any>(seq, seq, voidPayload),
+                )
+            }
+            db.execSQL("INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(2,1,1,1,1,0,4,0,?)", arrayOf<Any>(voidPayload))
+            db.version = 1
+        }
+    }
+
+    @Test fun migratesV1DatabaseToV2() {
+        buildV1("com.mig")
+        val s = SessionStore(ctx, "com.mig")
+        val infos = s.sessions().associateBy { it.id }
+        assertEquals(3L, infos.getValue(1).eventCount)
+        assertEquals(2L, infos.getValue(1).dropped)
+        assertEquals(1L, infos.getValue(2).eventCount)
+        assertEquals(2, s.readableDatabase.version)
+        // Índice único: un seq repetido ya no entra.
+        assertThrows(android.database.sqlite.SQLiteConstraintException::class.java) {
+            s.writableDatabase.execSQL(
+                "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(1,3,1,1,1,0,4,0,x'00')",
+            )
+        }
+        // Se sigue escribiendo sobre la DB migrada: seq continúa y event_count se mantiene al día por lote.
+        s.appendBatch(1, listOf(AgentMessage.Exit(9, 1, 0, 4, false, WireValue.Void)))
+        assertEquals(4L, s.events(1, 3, 10).single().seq)
+        assertEquals(4L, s.sessions().single { it.id == 1L }.eventCount)
+        // La sesión 2 quedó abierta por un proceso muerto: closeOrphans la cierra (y respeta las vivas).
+        assertEquals(0, s.closeOrphans(500, alive = setOf(2L)))
+        assertEquals(1, s.closeOrphans(500))
+        assertEquals(500L, s.sessions().single { it.id == 2L }.endedAt)
+        assertEquals(0, s.closeOrphans(600))
+    }
+
+    @Test fun eventCountKeptPerBatchWithoutCountQuery() {
+        val s = SessionStore(ctx, "com.cnt")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(AgentMessage.ThreadName(1, "main")))
+        assertEquals(0L, s.sessions().single().eventCount)
+        s.appendBatch(id, List(5) { AgentMessage.Exit(it.toLong(), 1, 0, 4, false, WireValue.Void) })
+        assertEquals(5L, s.sessions().single().eventCount)
+        assertEquals(null, s.sessions().single().endedAt)
+        s.closeSession(id, 9, 0)
+        assertEquals(5L, s.sessions().single().eventCount)
+    }
+
+    @Test fun unknownEventKindIsSkipped() {
+        val s = SessionStore(ctx, "com.kind")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(AgentMessage.Exit(1, 1, 0, 4, false, WireValue.Void)))
+        s.writableDatabase.execSQL(
+            "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(?,2,7,1,1,0,4,0,x'00')", arrayOf<Any>(id),
+        )
+        s.appendBatch(id, listOf(AgentMessage.Exit(3, 1, 0, 4, false, WireValue.Void)))
+        assertEquals(listOf(1L, 3L), s.events(id, 0, 10).map { it.seq })
+    }
+
     @Test fun invalidPackageRejected() {
         assertThrows(IllegalArgumentException::class.java) { SessionStore(ctx, "../evil") }
         assertThrows(IllegalArgumentException::class.java) { SessionStore(ctx, "nodots") }

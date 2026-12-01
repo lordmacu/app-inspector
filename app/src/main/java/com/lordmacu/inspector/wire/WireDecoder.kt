@@ -4,7 +4,7 @@ import java.nio.BufferUnderflowException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-class ProtocolException(msg: String) : Exception(msg)
+open class ProtocolException(msg: String) : Exception(msg)
 
 object WireDecoder {
     private const val MAX_BOXED_DEPTH = 8
@@ -28,7 +28,8 @@ object WireDecoder {
                 }
                 0x05 -> AgentMessage.Dropped(b.long)
                 0x06 -> AgentMessage.ThreadName(b.int, str(b))
-                else -> throw ProtocolException("tipo desconocido 0x%02x".format(type))
+                // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
+                else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }
         } catch (e: BufferUnderflowException) {
             throw ProtocolException("trama corta")

@@ -74,19 +74,21 @@ class SessionControllerTest {
 
     @Test fun autoBrakeSendsStopOnceAndSetsNotice() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        lateinit var c: SessionController
         val link = object : AgentLink {
             override fun send(frame: ByteArray) { sent.add(frame) }
             override fun messages(): Flow<AgentMessage> = flow {
                 repeat(14) { i ->
                     emit(AgentMessage.Enter(i.toLong(), 1, 0, 1, emptyList()))
                     emit(AgentMessage.Exit(i.toLong(), 1, 0, 1, false, WireValue.Void))
-                    delay(300) // > FLUSH_MS: un lote (y una muestra) por vuelta
+                    // Por condición, no por reloj: un lote (y una muestra del freno) por vuelta.
+                    withTimeout(10_000) { while ((c.live.value["com.brake"]?.eventCount ?: 0) < 2L * (i + 1)) delay(5) }
                 }
             }
             override fun close() {}
         }
         val fake = AtomicLong(0)
-        val c = SessionController(
+        c = SessionController(
             scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _ -> Result.success(9) }, { link },
             clock = { fake.addAndGet(250) }, newBrake = { AutoBrake(limitPerSec = 1, sustainMs = 2000) },
         )
@@ -95,5 +97,66 @@ class SessionControllerTest {
         assertEquals(1, sent.count { it.contentEquals(Commands.stop()) })
         assertFalse(s.capturing)
         assertTrue(s.notice!!.startsWith("Captura pausada automáticamente ("))
+    }
+
+    @Test fun lostLinkWithLiveAppGoesDisconnectedAndReconnects() = runBlocking {
+        val connects = Collections.synchronizedList(ArrayList<Int>())
+        val launches = AtomicLong(0)
+        val failing = object : AgentLink {
+            override fun send(frame: ByteArray) {}
+            override fun messages(): Flow<AgentMessage> = flow {
+                emit(AgentMessage.Enter(1, 1, 0, 1, emptyList()))
+                throw java.io.EOFException("trama incompleta")
+            }
+            override fun close() {}
+        }
+        val sentAfter = Collections.synchronizedList(ArrayList<ByteArray>())
+        val healthy = object : AgentLink {
+            override fun send(frame: ByteArray) { sentAfter.add(frame) }
+            override fun messages(): Flow<AgentMessage> = flow { emit(AgentMessage.Exit(2, 1, 0, 1, false, WireValue.Void)) }
+            override fun close() {}
+        }
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(listOf("com.r."), emptyList()) },
+            { _, _, _ -> launches.incrementAndGet(); Result.success(77) },
+            { pid -> connects.add(pid); if (connects.size == 1) failing else healthy },
+            probe = { it == 77 && connects.size == 1 },
+        )
+        c.launch("com.r", true)
+        val d = awaitState(c, "com.r", SessionState.DISCONNECTED)
+        assertEquals("io: trama incompleta", d.error)
+        assertEquals(77, d.pid)
+        assertFalse(d.capturing)
+        c.reconnect("com.r")
+        val e = awaitState(c, "com.r", SessionState.ENDED)
+        assertEquals(1L, launches.get())          // sin relanzar la app
+        assertEquals(listOf(77, 77), connects)
+        assertEquals(1L, e.eventCount)
+        assertTrue(sentAfter.any { it.contentEquals(Commands.filters(listOf("com.r."), emptyList())) })
+        assertFalse(sentAfter.any { it.contentEquals(Commands.start()) })  // la captura vuelve apagada
+    }
+
+    @Test fun lostLinkWithDeadAppFails() = runBlocking {
+        val failing = object : AgentLink {
+            override fun send(frame: ByteArray) {}
+            override fun messages(): Flow<AgentMessage> = flow { throw java.io.IOException("reset") }
+            override fun close() {}
+        }
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _ -> Result.success(5) }, { failing },
+            probe = { false },
+        )
+        c.launch("com.dead", false)
+        assertEquals("io: reset", awaitState(c, "com.dead", SessionState.FAILED).error)
+    }
+
+    @Test fun newerProtocolFailsWithoutReconnect() = runBlocking {
+        val gate = CompletableDeferred<Unit>().apply { complete(Unit) }
+        val c = SessionController(
+            scope, recorder, { gate.await(); "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _ -> Result.success(6) },
+            { FakeLink(listOf(AgentMessage.Hello(9, 6, "com.n", false))) }, probe = { true },
+        )
+        c.launch("com.n", false)
+        assertEquals("protocolo v9 no soportado", awaitState(c, "com.n", SessionState.FAILED).error)
     }
 }

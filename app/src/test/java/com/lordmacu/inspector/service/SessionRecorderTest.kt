@@ -55,12 +55,13 @@ class SessionRecorderTest {
     }
 
     @Test fun cancellationClosesSession() = runBlocking {
-        val sent = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val f = flow<AgentMessage> { events(3).forEach { emit(it) }; sent.complete(Unit); kotlinx.coroutines.awaitCancellation() }
-        val job = launch(kotlinx.coroutines.Dispatchers.Default) { rec.record("com.c", "1", 3, f) {} }
-        // Esperar a que la fuente haya entregado todo (abrir la BD puede tardar) y dar margen al receptor.
-        sent.await()
-        kotlinx.coroutines.delay(100)
+        val received = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val f = flow<AgentMessage> { events(3).forEach { emit(it) }; kotlinx.coroutines.awaitCancellation() }
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+            rec.record("com.c", "1", 3, f) { if (it.eventCount >= 6) received.complete(Unit) }
+        }
+        // Por condición, no por reloj: el grabador ya recibió (y publicó) los 6 eventos.
+        kotlinx.coroutines.withTimeout(10_000) { received.await() }
         job.cancelAndJoin()
         val s = storeFor("com.c").sessions().single()
         assertNotNull(s.endedAt)
@@ -95,6 +96,42 @@ class SessionRecorderTest {
         val s = slow.sessions().single()
         assertNotNull(s.endedAt)
         assertEquals(10_000L, s.eventCount)
+    }
+
+    @Test fun unknownMessagesAreSkippedAndCounted() = runBlocking {
+        val msgs = listOf(AgentMessage.Hello(1, 5, "com.u", true), AgentMessage.Unknown(0x40, byteArrayOf(1, 2))) +
+            events(2) + AgentMessage.Unknown(0x41, ByteArray(0))
+        var last: LiveSession? = null
+        rec.record("com.u", "1", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        assertEquals(2L, last!!.unknown)
+        assertEquals(4L, last!!.eventCount)
+        val s = storeFor("com.u").sessions().single()
+        assertEquals(4, storeFor("com.u").events(s.id, 0, 100).size)
+    }
+
+    @Test fun newerProtocolVersionFailsAndClosesSession() = runBlocking {
+        val f = flow<AgentMessage> { emit(AgentMessage.Hello(2, 5, "com.v", true)); events(3).forEach { emit(it) } }
+        val e = org.junit.Assert.assertThrows(UnsupportedProtocolException::class.java) {
+            runBlocking { rec.record("com.v", "1", 5, f) {} }
+        }
+        assertEquals("protocolo v2 no soportado", e.message)
+        assertNotNull(storeFor("com.v").sessions().single().endedAt)
+    }
+
+    @Test fun batchesAreCutByBytes() = runBlocking {
+        val batches = java.util.concurrent.atomic.AtomicInteger(0)
+        val counting = object : SessionStore(ctx, "com.bytes") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                batches.incrementAndGet()
+                super.appendBatch(sessionId, batch)
+            }
+        }
+        // ~8 KiB por mensaje y lotes de 64 KiB: ~8 mensajes por lote aunque el tope por cantidad sea 2000.
+        val big = WireValue.Str("x".repeat(4096), false)
+        val r = SessionRecorder({ counting }, maxBatchBytes = 64 * 1024, budgetBytes = 256 * 1024) { System.currentTimeMillis() }
+        r.record("com.bytes", "1", 1, flow { repeat(200) { emit(AgentMessage.Enter(it.toLong(), 1, 0, 1, listOf(big))) } }) {}
+        assertTrue("lotes=${batches.get()}", batches.get() >= 20)
+        assertEquals(200L, counting.sessions().single().eventCount)
     }
 
     @Test fun concurrentRecordsStayIsolated() = runBlocking {

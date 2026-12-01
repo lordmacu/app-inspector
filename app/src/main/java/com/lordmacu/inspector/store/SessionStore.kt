@@ -22,10 +22,16 @@ object SessionStores {
         val key = app.getDatabasePath("${requirePkg(pkg)}.db").absolutePath
         return synchronized(map) { map.getOrPut(key) { SessionStore(app, pkg) } }
     }
+
+    /** Paquetes con base de datos de sesiones (archivos <pkg>.db). */
+    fun knownPackages(context: Context): List<String> {
+        val dir = (context.applicationContext ?: context).getDatabasePath("x.db").parentFile ?: return emptyList()
+        return dir.list().orEmpty().filter { it.endsWith(".db") }.map { it.removeSuffix(".db") }.filter { PKG_RE.matches(it) }
+    }
 }
 
 open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
-    context, "${requirePkg(pkg)}.db", null, 1,
+    context, "${requirePkg(pkg)}.db", null, SCHEMA_VERSION,
 ) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
@@ -36,7 +42,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
-                "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0)",
+                "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
+                "event_count INTEGER NOT NULL DEFAULT 0)",
         )
         db.execSQL(
             "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
@@ -51,10 +58,25 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
                 "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
         )
-        db.execSQL("CREATE INDEX idx_events_session_seq ON events(session_id, seq)")
+        db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    /**
+     * v1 → v2: `sessions.event_count` (la pantalla Apps ya no cuenta eventos con COUNT(*)) e índice
+     * UNIQUE(session_id, seq). seq es correlativo desde 1 por sesión, así que MAX(seq) es la cuenta.
+     */
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN event_count INTEGER NOT NULL DEFAULT 0")
+            // Un duplicado (no debería haberlo) impediría crear el índice único: se queda la primera fila.
+            db.execSQL("DELETE FROM events WHERE rowid NOT IN (SELECT MIN(rowid) FROM events GROUP BY session_id, seq)")
+            db.execSQL("DROP INDEX IF EXISTS idx_events_session_seq")
+            db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+            db.execSQL(
+                "UPDATE sessions SET event_count=(SELECT COALESCE(MAX(seq),0) FROM events e WHERE e.session_id=sessions.id)",
+            )
+        }
+    }
 
     fun openSession(versionName: String, pid: Int, startedAt: Long): Long {
         val cv = ContentValues().apply {
@@ -71,8 +93,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            var seq = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
+            val first = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
                 .use { it.moveToFirst(); it.getLong(0) }
+            var seq = first
             val ev = db.compileStatement(
                 "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(?,?,?,?,?,?,?,?,?)",
             )
@@ -89,12 +112,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                         executeInsert()
                     }
                     is AgentMessage.Enter -> ev.run {
-                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++seq); bindLong(3, 0); bindLong(4, m.ts)
+                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++seq); bindLong(3, KIND_ENTER.toLong()); bindLong(4, m.ts)
                         bindLong(5, m.tid.toLong()); bindLong(6, m.depth.toLong()); bindLong(7, m.key); bindLong(8, 0)
                         bindBlob(9, ValueCodec.encodeList(m.args)); executeInsert()
                     }
                     is AgentMessage.Exit -> ev.run {
-                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++seq); bindLong(3, 1); bindLong(4, m.ts)
+                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++seq); bindLong(3, KIND_EXIT.toLong()); bindLong(4, m.ts)
                         bindLong(5, m.tid.toLong()); bindLong(6, m.depth.toLong()); bindLong(7, m.key)
                         bindLong(8, if (m.threw) 1 else 0); bindBlob(9, ValueCodec.encode(m.value)); executeInsert()
                     }
@@ -103,6 +126,11 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             } finally {
                 ev.close(); me.close(); th.close()
             }
+            if (seq != first) {
+                db.compileStatement("UPDATE sessions SET event_count=? WHERE id=?").use {
+                    it.bindLong(1, seq); it.bindLong(2, sessionId); it.executeUpdateDelete()
+                }
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -110,15 +138,35 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     fun closeSession(sessionId: Long, endedAt: Long, dropped: Long) {
-        writableDatabase.update(
-            "sessions", ContentValues().apply { put("ended_at", endedAt); put("dropped", dropped) },
-            "id=?", arrayOf("$sessionId"),
+        writableDatabase.execSQL(
+            "UPDATE sessions SET ended_at=?, dropped=?, " +
+                "event_count=(SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?) WHERE id=?",
+            arrayOf<Any>(endedAt, dropped, sessionId, sessionId),
         )
     }
 
+    /**
+     * Cierra las sesiones que quedaron abiertas (ended_at NULL) por un proceso que murió: el servicio lo llama al
+     * arrancar, antes de grabar nada, con las que siguen vivas en [alive]. Devuelve cuántas cerró.
+     */
+    fun closeOrphans(endedAt: Long, alive: Set<Long> = emptySet()): Int {
+        val db = writableDatabase
+        val ids = db.rawQuery("SELECT id FROM sessions WHERE ended_at IS NULL", null)
+            .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+            .filter { it !in alive }
+        for (id in ids) {
+            db.execSQL(
+                "UPDATE sessions SET ended_at=?, event_count=(SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?) " +
+                    "WHERE id=? AND ended_at IS NULL",
+                arrayOf<Any>(endedAt, id, id),
+            )
+        }
+        return ids.size
+    }
+
     fun sessions(): List<SessionInfo> = readableDatabase.rawQuery(
-        "SELECT s.id, s.name, s.version_name, s.pid, s.started_at, s.ended_at, s.dropped, " +
-            "(SELECT COUNT(*) FROM events e WHERE e.session_id=s.id) FROM sessions s ORDER BY s.started_at DESC, s.id DESC",
+        "SELECT s.id, s.name, s.version_name, s.pid, s.started_at, s.ended_at, s.dropped, s.event_count " +
+            "FROM sessions s ORDER BY s.started_at DESC, s.id DESC",
         null,
     ).use { c ->
         buildList {
@@ -139,12 +187,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             while (c.moveToNext()) {
                 val ts = c.getLong(2); val tid = c.getInt(3); val depth = c.getInt(4); val key = c.getLong(5)
                 val payload = c.getBlob(7)
-                val msg = if (c.getInt(1) == 0) {
-                    AgentMessage.Enter(ts, tid, depth, key, ValueCodec.decodeList(payload))
-                } else {
-                    AgentMessage.Exit(ts, tid, depth, key, c.getInt(6) != 0, ValueCodec.decode(payload))
+                val msg = when (c.getInt(1)) {
+                    KIND_ENTER -> AgentMessage.Enter(ts, tid, depth, key, ValueCodec.decodeList(payload))
+                    KIND_EXIT -> AgentMessage.Exit(ts, tid, depth, key, c.getInt(6) != 0, ValueCodec.decode(payload))
+                    else -> null  // tipo de evento de una versión futura: se salta
                 }
-                add(EventRow(c.getLong(0), msg))
+                if (msg != null) add(EventRow(c.getLong(0), msg))
             }
         }
     }
@@ -176,6 +224,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     companion object {
+        const val SCHEMA_VERSION = 2
+        const val KIND_ENTER = 0
+        const val KIND_EXIT = 1
         const val DELETE_BATCH = 50_000
     }
 }

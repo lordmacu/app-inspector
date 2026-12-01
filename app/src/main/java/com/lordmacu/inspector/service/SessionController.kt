@@ -35,6 +35,8 @@ class SessionController(
     private val connect: (Int) -> AgentLink,
     private val clock: () -> Long = System::currentTimeMillis,
     private val newBrake: () -> AutoBrake = { AutoBrake() },
+    /** true si la app sigue viva y su @inspector.<pid> acepta conexiones (bloqueante, corto). */
+    private val probe: (Int) -> Boolean = { false },
 ) {
     private val lock = Any()
     private val gens = HashMap<String, Int>()
@@ -42,6 +44,7 @@ class SessionController(
     private val links = HashMap<String, AgentLink>()
     private val versions = HashMap<String, String>()
     private val brakes = HashMap<String, AutoBrake>()
+    private val pids = HashMap<String, Int>()
     private val _live = MutableStateFlow<Map<String, LiveSession>>(emptyMap())
     val live: StateFlow<Map<String, LiveSession>> = _live
 
@@ -53,33 +56,60 @@ class SessionController(
         (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.FAILED, error = msg)
     }
 
+    private fun disconnected(gen: Int, pkg: String, pid: Int, msg: String) = update(gen, pkg) {
+        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.DISCONNECTED, error = msg, capturing = false, pid = pid)
+    }
+
     /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
-    fun launch(pkg: String, traceFromStart: Boolean) {
+    fun launch(pkg: String, traceFromStart: Boolean) = start(pkg, traceFromStart, reconnectPid = null)
+
+    /**
+     * Vuelve a conectar con el agente de una app que sigue viva (sin relanzarla): nueva sesión, captura apagada
+     * (el agente la apaga al perder al cliente). [pid] null = el último conocido para [pkg].
+     */
+    fun reconnect(pkg: String, pid: Int? = null) {
+        val p = pid ?: synchronized(lock) { pids[pkg] } ?: return
+        start(pkg, false, reconnectPid = p)
+    }
+
+    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?) {
         val job: Job
         synchronized(lock) {
             val gen = (gens[pkg] ?: 0) + 1
             gens[pkg] = gen
             val prev = jobs[pkg]
-            _live.update { it + (pkg to LiveSession(pkg, 0, 0, 0, traceFromStart, SessionState.STARTING)) }
-            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, traceFromStart, prev) }
+            _live.update { it + (pkg to LiveSession(pkg, 0, 0, 0, trace, SessionState.STARTING, pid = reconnectPid ?: 0)) }
+            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid) }
             jobs[pkg] = job
         }
         job.start()
     }
 
-    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?) {
+    /** Enlace perdido: si la app sigue viva queda DISCONNECTED (se puede reconectar); si no, FAILED. */
+    private fun lost(gen: Int, pkg: String, pid: Int, link: AgentLink?, msg: String) {
+        runCatching { link?.close() }
+        if (pid > 0 && runCatching { probe(pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, msg) else fail(gen, pkg, msg)
+    }
+
+    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?) {
         var link: AgentLink? = null
+        var pid = reconnectPid ?: 0
         try {
             prev?.cancelAndJoin()
             val (version, filters) = resolve(pkg)
             synchronized(lock) { versions[pkg] = version }
-            val pid = daemonLaunch(pkg, trace, filters.include).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
-            val l = try { connect(pid) } catch (e: IOException) { throw LaunchFailure("connect: ${e.message}") }
+            if (reconnectPid == null) {
+                pid = daemonLaunch(pkg, trace, filters.include).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
+            }
+            synchronized(lock) { pids[pkg] = pid }
+            val l = try { connect(pid) } catch (e: IOException) {
+                throw LaunchFailure(if (reconnectPid != null) "reconectar: la app ya no está viva (${e.message})" else "connect: ${e.message}")
+            }
             link = l
             synchronized(lock) { links[pkg] = l }
             l.send(Commands.filters(filters.include, filters.exclude))
             if (trace) l.send(Commands.start())
-            update(gen, pkg) { (it ?: LiveSession(pkg, 0, 0, 0, trace)).copy(state = SessionState.RECORDING) }
+            update(gen, pkg) { (it ?: LiveSession(pkg, 0, 0, 0, trace)).copy(state = SessionState.RECORDING, pid = pid) }
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }
             recorder.record(pkg, version, pid, l.messages()) { s ->
@@ -92,14 +122,19 @@ class SessionController(
                     update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice) }
                 }
             }
+            // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.
+            runCatching { l.close() }
+            if (runCatching { probe(pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, "el agente cerró la conexión")
         } catch (e: CancellationException) {
             throw e
         } catch (e: LaunchFailure) {
             fail(gen, pkg, e.message ?: "launch")
+        } catch (e: UnsupportedProtocolException) {
+            fail(gen, pkg, e.message ?: "protocolo no soportado")
         } catch (e: ProtocolException) {
-            fail(gen, pkg, "protocol: ${e.message}")
+            lost(gen, pkg, pid, link, "protocol: ${e.message}")
         } catch (e: IOException) {
-            fail(gen, pkg, "io: ${e.message}")
+            lost(gen, pkg, pid, link, "io: ${e.message}")
         } catch (e: Throwable) {
             fail(gen, pkg, "error: ${e.message}")
         } finally {

@@ -1,0 +1,29 @@
+package com.lordmacu.inspector.wire
+
+/**
+ * Estimación (por exceso) de la memoria que ocupa un mensaje decodificado en el heap: sirve para acotar por bytes
+ * los búferes del Inspector, no para nada exacto.
+ */
+object MessageSize {
+    private const val OBJ = 32L
+
+    fun of(m: AgentMessage): Long = when (m) {
+        is AgentMessage.Enter -> OBJ + 48 + m.args.sumOf { of(it) }
+        is AgentMessage.Exit -> OBJ + 48 + of(m.value)
+        is AgentMessage.MethodDef -> OBJ + str(m.classSig) + str(m.name) + str(m.sig)
+        is AgentMessage.ThreadName -> OBJ + str(m.name)
+        is AgentMessage.Hello -> OBJ + str(m.processName)
+        is AgentMessage.Dropped -> OBJ
+        is AgentMessage.Unknown -> OBJ + m.payload.size
+    }
+
+    fun of(v: WireValue): Long = when (v) {
+        is WireValue.Str -> OBJ + str(v.text)
+        is WireValue.Obj -> OBJ + str(v.classSig)
+        is WireValue.Arr -> OBJ + str(v.classSig)
+        is WireValue.Boxed -> OBJ + str(v.classSig) + of(v.value)
+        else -> OBJ
+    }
+
+    private fun str(s: String) = 40L + 2L * s.length
+}

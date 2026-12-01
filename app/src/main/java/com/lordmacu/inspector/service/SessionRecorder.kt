@@ -2,6 +2,8 @@ package com.lordmacu.inspector.service
 
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.MessageSize
+import com.lordmacu.inspector.wire.ProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ChannelResult
@@ -12,17 +14,25 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+
+/** El agente habla un protocolo más nuevo que el que entiende este Inspector. */
+class UnsupportedProtocolException(val version: Int) : ProtocolException("protocolo v$version no soportado")
 
 @OptIn(ExperimentalCoroutinesApi::class)
 /**
- * Persiste los mensajes de una sesión. El canal intermedio está acotado a [capacity]: si SQLite no da abasto,
- * `send` se suspende, el lector del socket deja de leer y el agente descarta (y cuenta) en su lado.
+ * Persiste los mensajes de una sesión. Único búfer del Inspector: un canal acotado a [capacity] mensajes y, además,
+ * a [budgetBytes] (estimados con [MessageSize]) entre el canal y el lote en curso. Si SQLite no da abasto, el
+ * productor se suspende, el lector del socket deja de leer y el agente descarta (y cuenta) en su lado.
+ * Los lotes se cortan por cantidad ([maxBatch]), por bytes ([maxBatchBytes]) o por tiempo ([FLUSH_MS]).
  */
 class SessionRecorder(
     private val storeFor: (String) -> SessionStore,
     private val capacity: Int = CAPACITY,
     private val maxBatch: Int = MAX_BATCH,
+    private val maxBatchBytes: Long = MAX_BATCH_BYTES,
+    private val budgetBytes: Long = BUDGET_BYTES,
     private val now: () -> Long,
 ) {
     suspend fun record(
@@ -33,14 +43,27 @@ class SessionRecorder(
         val sessionId = store.openSession(version, pid, now())
         var events = 0L
         var dropped = 0L
+        var unknown = 0L
         var state = SessionState.RECORDING
-        val buf = ArrayList<AgentMessage>(maxBatch)
+        val buf = ArrayList<AgentMessage>(minOf(maxBatch, 1024))
+        // Presupuesto en KiB (Semaphore de permisos): se toma antes de encolar y se devuelve al persistir.
+        val budgetKiB = (budgetBytes / 1024).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+        val budget = Semaphore(budgetKiB)
+        fun units(m: AgentMessage): Int = ((MessageSize.of(m) + 1023) / 1024).coerceIn(1, budgetKiB.toLong()).toInt()
+        fun release(n: Int) = repeat(n) { budget.release() }
+        var bufUnits = 0
+        var bufBytes = 0L
 
-        fun publish() = onState(LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state))
+        fun publish() = onState(
+            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown),
+        )
         fun flush() {
             if (buf.isEmpty()) return
             store.appendBatch(sessionId, buf.toList())
             buf.clear()
+            release(bufUnits)
+            bufUnits = 0
+            bufBytes = 0
             publish()
         }
 
@@ -50,7 +73,10 @@ class SessionRecorder(
                 val ch = Channel<AgentMessage>(capacity)
                 launch {
                     try {
-                        messages.collect { ch.send(it) }
+                        messages.collect { m ->
+                            repeat(units(m)) { budget.acquire() }
+                            ch.send(m)
+                        }
                         ch.close()
                     } catch (e: Throwable) {
                         ch.close(e)
@@ -70,14 +96,25 @@ class SessionRecorder(
                             r.exceptionOrNull()?.let { throw it }
                             break
                         }
-                        when (val m = r.getOrThrow()) {
-                            is AgentMessage.Hello -> publish()
-                            is AgentMessage.Dropped -> { dropped = m.total; publish() }
-                            is AgentMessage.Enter, is AgentMessage.Exit -> { events++; buf.add(m) }
-                            else -> buf.add(m)
+                        val m = r.getOrThrow()
+                        val u = units(m)
+                        when (m) {
+                            is AgentMessage.Hello -> {
+                                release(u)
+                                if (m.version > AgentMessage.PROTOCOL_VERSION) throw UnsupportedProtocolException(m.version)
+                                publish()
+                            }
+                            is AgentMessage.Dropped -> { release(u); dropped = m.total; publish() }
+                            is AgentMessage.Unknown -> { release(u); unknown++ }  // mensaje de un agente más nuevo
+                            else -> {
+                                if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++
+                                buf.add(m)
+                                bufUnits += u
+                                bufBytes += MessageSize.of(m)
+                            }
                         }
                     }
-                    if (buf.size >= maxBatch || (System.nanoTime() - last) / 1_000_000 >= FLUSH_MS) {
+                    if (buf.size >= maxBatch || bufBytes >= maxBatchBytes || (System.nanoTime() - last) / 1_000_000 >= FLUSH_MS) {
                         flush()
                         last = System.nanoTime()
                     }
@@ -95,8 +132,10 @@ class SessionRecorder(
     }
 
     companion object {
-        const val CAPACITY = 20_000
-        const val MAX_BATCH = 5_000
+        const val CAPACITY = 2_000
+        const val MAX_BATCH = 2_000
+        const val MAX_BATCH_BYTES = 4L shl 20
+        const val BUDGET_BYTES = 16L shl 20
         const val FLUSH_MS = 250L
     }
 }
