@@ -40,4 +40,23 @@ class TextFormatTest {
     @Test fun nonTraceMessagesHaveNoLine() {
         assertNull(TextFormat.line(Dropped(1), defs))
     }
+
+    @Test fun hookLines() {
+        val hd = mapOf(1 to HookDef(1, "net", "tls.read"), 2 to HookDef(2, "prefs", "put"))
+        assertEquals(
+            "[net] tls.read #77 bytes[2] 6869",
+            TextFormat.hookLine(Hook(1, 1, 1, 1, 77, listOf(WireValue.Bytes("hi".toByteArray(), false, 2))), hd),
+        )
+        assertEquals(
+            "[prefs] put clave=valor",
+            TextFormat.hookLine(Hook(1, 1, 2, 0, 0, listOf(WireValue.Str("clave", false), WireValue.Str("valor", false))), hd),
+        )
+        assertEquals("[?] hook#9", TextFormat.hookLine(Hook(1, 1, 9, 0, 0, emptyList()), hd))
+    }
+
+    @Test fun hookLineEscapesControlChars() {
+        val hd = mapOf(2 to HookDef(2, "prefs", "put"))
+        val line = TextFormat.hookLine(Hook(1, 1, 2, 0, 0, listOf(WireValue.Str("k\n2", false), WireValue.Str("v\u0001\t", false))), hd)
+        assertEquals("[prefs] put k\\n2=v\\u0001\\t", line)
+    }
 }

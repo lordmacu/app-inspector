@@ -140,14 +140,15 @@ class SessionStoreTest {
         }
     }
 
-    @Test fun migratesV1DatabaseToV2() {
+    @Test fun migratesV1DatabaseToV3() {
         buildV1("com.mig")
         val s = SessionStore(ctx, "com.mig")
         val infos = s.sessions().associateBy { it.id }
         assertEquals(3L, infos.getValue(1).eventCount)
         assertEquals(2L, infos.getValue(1).dropped)
         assertEquals(1L, infos.getValue(2).eventCount)
-        assertEquals(2, s.readableDatabase.version)
+        assertEquals(3, s.readableDatabase.version)
+        assertTrue(s.hookDefs(1).isEmpty()); assertEquals(0L, infos.getValue(1).hookCount)
         // Índice único: un seq repetido ya no entra.
         assertThrows(android.database.sqlite.SQLiteConstraintException::class.java) {
             s.writableDatabase.execSQL(

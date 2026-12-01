@@ -224,4 +224,51 @@ class DaemonLogicTest {
         assertEquals("keep", target.readText())
         assertEquals("new", link.readText())
     }
+
+    @Test fun limitsDependOnAgentVersion() {
+        assertEquals(4 + 1 + 8, InspectorCtl.limitsFor(2, 256).size)
+        assertEquals(4 + 1 + 4, InspectorCtl.limitsFor(1, 256).size)
+    }
+
+    private class SilentSource : com.lordmacu.inspector.agent.AgentSource {
+        val closed = java.util.concurrent.CountDownLatch(1)
+        val sent = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+        override fun send(frame: ByteArray) { sent += frame }
+        override fun messages(): Sequence<com.lordmacu.inspector.wire.AgentMessage> = sequence {
+            closed.await()  // bloquea hasta close(), como un socket mudo
+        }
+        override fun close() = closed.countDown()
+    }
+
+    @Test fun dumpWithoutHelloEndsWithSpanishError() {
+        val src = SilentSource()
+        val t0 = System.nanoTime()
+        val e = try {
+            InspectorCtl.runDump(src, 60_000, 150, emptyList(), null) {}; null
+        } catch (e: InspectorCtl.DumpException) { e }
+        assertTrue(e != null)
+        assertTrue(e!!.message!!, e.message!!.contains("no respondió"))
+        assertTrue("tardó demasiado", (System.nanoTime() - t0) / 1_000_000 < 5_000)
+        assertTrue(src.sent.isEmpty())
+    }
+
+    @Test fun dumpWithHelloSendsLimitsByVersionAndPrintsHooks() {
+        for (v in 1..2) {
+            val closed = java.util.concurrent.CountDownLatch(1)
+            val sent = mutableListOf<ByteArray>()
+            val src = object : com.lordmacu.inspector.agent.AgentSource {
+                override fun send(frame: ByteArray) { sent += frame }
+                override fun messages() = sequence {
+                    yield(com.lordmacu.inspector.wire.AgentMessage.Hello(v, 1, "p", false))
+                    yield(com.lordmacu.inspector.wire.AgentMessage.HookDef(1, "net", "tls.read"))
+                    yield(com.lordmacu.inspector.wire.AgentMessage.Hook(1, 1, 1, 1, 3, emptyList()))
+                }
+                override fun close() = closed.countDown()
+            }
+            val out = mutableListOf<String>()
+            InspectorCtl.runDump(src, 50, 1_000, emptyList(), 256) { out += it }
+            assertEquals(listOf("[net] tls.read #3"), out)
+            assertEquals(if (v >= 2) 13 else 9, sent[1].size)
+        }
+    }
 }
