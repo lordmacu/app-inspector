@@ -908,7 +908,7 @@ void onEntry(Ctx& c, const HookSpec& h) {
     if (lf.ok) {
       jobject id = idObject(c);
       objId = identity(c, id);
-      SavedStep peer;
+      SavedStep peer{};
       if (h.peerArg >= 0) readParam(c, h.peerArg, peer);
       maybeConn(c, h, 0, objId, id, peer.ref);
     }

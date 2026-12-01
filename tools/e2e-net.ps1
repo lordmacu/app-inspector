@@ -163,7 +163,7 @@ $res['Con agente: la fixture completa el escenario (hello, bigup)'] = ($log1 -ma
 
 $hl = @($dump -split "`r?`n" | Where-Object { $_ -match '^HOOK [-<>]+ ' })
 function Lines([string]$dir, [string]$name) { return @($hl | Where-Object { $_.StartsWith("HOOK $dir $name ") }) }
-function Has([string[]]$ls, [string]$text) { return @($ls | Where-Object { $_.Contains($text) }).Count -gt 0 }
+function Has([string[]]$ls, [string]$text) { return @($ls | Where-Object { $_ -and $_.Contains($text) }).Count -gt 0 }
 
 $tlsW = Lines '->' 'tls.write'
 $tlsR = Lines '<-' 'tls.read'
