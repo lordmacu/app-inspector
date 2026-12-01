@@ -116,11 +116,16 @@ constexpr size_t kReplyQueueBytes = 256 * 1024;  // cola entera
 // no lanza). El emisor la manda en su proxima vuelta despues de los HOOK_DEF del registro y antes de lo drenado de los
 // rings: todo HOOK_DEF registrado antes de encolar la respuesta llega antes que ella. emitterDetach vacia la cola.
 // false (descartada) si la trama esta mal formada, no hay cliente o la cola se llena.
+// Solo desde el hilo servidor, durante el comando que se contesta (dentro de ServerHooks): asi el "cliente actual" es
+// el que pidio. Otro hilo (p. ej. ClassPrepare) podria encolar para un cliente nuevo: tendria que guardar y comprobar
+// la generacion del cliente (gClientGen), que hoy no se expone.
 bool emitterQueueReply(const uint8_t* frame, size_t len) noexcept;
 
 #ifdef INSPECTOR_TESTING
 // Solo tests: vacia el registro de HOOK_DEF (es global y solo crece), asi los tests no dependen del orden.
 void emitterResetHookDefsForTest();
+// Solo tests: pide a emitterLoop que retorne al empezar su proxima vuelta (cierra su dup del cliente), para hacer join.
+void emitterStopForTest();
 #endif
 
 // true cuando el hilo ya corrio sus destructores thread_local (ART puede ejecutar Java despues, al desadjuntarlo):

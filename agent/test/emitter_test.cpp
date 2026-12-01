@@ -379,7 +379,6 @@ std::vector<uint8_t> reply(uint32_t reqId, size_t len) {  // trama HOOKS_RESULT 
 }
 }  // namespace
 
-// Debe correr antes que el de abajo, que arranca el hilo emisor (orden del archivo, el de doctest por defecto).
 TEST_CASE("sin cliente la respuesta se descarta") {
   auto r = reply(1, 4 + 1 + 7 + 3);
   CHECK(!insp::emitterQueueReply(r.data(), r.size()));
@@ -421,9 +420,9 @@ TEST_CASE("respuesta encolada sale tras los HOOK_DEF y antes de los rings") {
   std::vector<uint8_t> th;
   thread(th);
   REQUIRE(insp::emit(th.data(), th.size()));  // al ring de este hilo, despues de encolar la respuesta
-  // El emisor vive lo que vive el proceso (como en el agente): un solo hilo para todo el binario de tests.
-  static std::atomic<bool> capture{false};
-  std::thread(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{}).detach();
+  // Emisor real; se detiene y se espera al final (emitterStopForTest), asi no queda drenando para otros tests.
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
   std::vector<uint8_t> in;
   std::vector<int> got;
   auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -440,6 +439,8 @@ TEST_CASE("respuesta encolada sale tras los HOOK_DEF y antes de los rings") {
   CHECK(got == std::vector<int>{insp::MSG_HELLO, insp::MSG_HOOK_DEF, insp::MSG_HOOKS_RESULT, insp::MSG_THREAD});
   shutdown(sv[0], SHUT_RDWR);
   insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
   close(sv[0]);
   close(sv[1]);
   insp::emitterResetHookDefsForTest();

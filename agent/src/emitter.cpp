@@ -287,6 +287,13 @@ bool emitterQueueReply(const uint8_t* frame, size_t len) noexcept {
 }
 
 #ifdef INSPECTOR_TESTING
+static std::atomic<bool> gStopForTest{false};
+void emitterStopForTest() {
+  gStopForTest.store(true);
+  gWake.store(true);
+  gWakeCv.notify_one();
+}
+
 void emitterResetHookDefsForTest() {
   std::lock_guard<std::mutex> g(gHookDefMu);
   std::vector<uint8_t>().swap(gHookDefs);
@@ -477,6 +484,12 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
       gWakeCv.wait_for(lk, wait, [] { return gWake.load(std::memory_order_acquire); });
     }
     gWake.store(false, std::memory_order_release);
+#ifdef INSPECTOR_TESTING
+    if (gStopForTest.exchange(false)) {
+      if (fd >= 0) close(fd);
+      return;
+    }
+#endif
     try {
       chunk.clear();
       DropCounts dropped;
