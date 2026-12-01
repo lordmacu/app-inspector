@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.daemon
 
 import com.lordmacu.inspector.agent.AgentClient
+import com.lordmacu.inspector.agent.AgentSource
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.Presets
@@ -19,6 +20,61 @@ object InspectorCtl {
             "dump" -> if (args.size >= 3) dump(args) else usage()
             else -> usage()
         }
+    }
+
+    /** El agente no cumplió el protocolo de `dump` (p. ej. nunca mandó HELLO). */
+    class DumpException(message: String) : RuntimeException(message)
+
+    internal const val HELLO_TIMEOUT_MS = 10_000L
+
+    /**
+     * Cuerpo de `dump`: espera el HELLO (acotado por [helloTimeoutMs]; si no llega se cierra la fuente y se lanza
+     * [DumpException]), manda filtros/límites/start y imprime durante [durationMs] por [out].
+     */
+    internal fun runDump(
+        source: AgentSource, durationMs: Long, helloTimeoutMs: Long,
+        include: List<String>, limits: Int?, out: (String) -> Unit,
+    ) {
+        val gotFirst = java.util.concurrent.atomic.AtomicBoolean(false)
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+        // El temporizador arranca ANTES de esperar el HELLO: un agente mudo no puede colgar el comando.
+        thread(isDaemon = true) {
+            try { Thread.sleep(helloTimeoutMs) } catch (_: InterruptedException) { return@thread }
+            if (!gotFirst.get()) { timedOut.set(true); source.close() }
+        }
+        thread(isDaemon = true) { Thread.sleep(durationMs); source.close() }
+        // HELLO primero: CMD_LIMITS de 8 bytes tumbaría la conexión de un agente v1 (espera 4).
+        val msgs = source.messages().iterator()
+        val first = try { if (msgs.hasNext()) msgs.next() else null } catch (_: java.io.IOException) { null }
+        gotFirst.set(true)
+        if (first == null) {
+            source.close()
+            throw DumpException(
+                if (timedOut.get()) "el agente no respondió (sin HELLO) en ${helloTimeoutMs / 1000.0} s"
+                else "el agente cerró la conexión antes de enviar HELLO",
+            )
+        }
+        val agentVersion = (first as? AgentMessage.Hello)?.version ?: 1
+        source.send(Commands.filters(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList()))
+        limits?.let { source.send(limitsFor(agentVersion, it)) }
+        source.send(Commands.start())
+        val defs = HashMap<Long, AgentMessage.MethodDef>()
+        val hookDefs = HashMap<Int, AgentMessage.HookDef>()
+        fun show(m: AgentMessage) {
+            when (m) {
+                is AgentMessage.MethodDef -> defs[m.key] = m
+                is AgentMessage.HookDef -> hookDefs[m.hookId] = m
+                else -> {}
+            }
+            val line = if (m is AgentMessage.Hook) TextFormat.hookLine(m, hookDefs) else TextFormat.line(m, defs)
+            line?.let(out)
+        }
+        try {
+            show(first)
+            for (m in msgs) show(m)
+        } catch (_: java.io.IOException) { // cierre por tiempo agotado
+        }
+        source.close()
     }
 
     /** CMD_LIMITS según la versión del agente: v2 lleva también `maxBytes`, v1 solo el tope de cadenas. */
@@ -61,30 +117,11 @@ object InspectorCtl {
         }
         val client = AgentClient(pid)
         client.connect()
-        // HELLO primero: CMD_LIMITS de 8 bytes tumbaría la conexión de un agente v1 (espera 4).
-        val msgs = client.messages().iterator()
-        val first = try { if (msgs.hasNext()) msgs.next() else null } catch (_: java.io.IOException) { null }
-        val agentVersion = (first as? AgentMessage.Hello)?.version ?: 1
-        client.send(Commands.filters(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList()))
-        limits?.let { client.send(limitsFor(agentVersion, it)) }
-        client.send(Commands.start())
-        thread(isDaemon = true) { Thread.sleep(seconds * 1000); client.close() }
-        val defs = HashMap<Long, AgentMessage.MethodDef>()
-        val hookDefs = HashMap<Int, AgentMessage.HookDef>()
-        fun show(m: AgentMessage) {
-            when (m) {
-                is AgentMessage.MethodDef -> defs[m.key] = m
-                is AgentMessage.HookDef -> hookDefs[m.hookId] = m
-                else -> {}
-            }
-            val line = if (m is AgentMessage.Hook) TextFormat.hookLine(m, hookDefs) else TextFormat.line(m, defs)
-            line?.let(::println)
-        }
         try {
-            first?.let(::show)
-            for (m in msgs) show(m)
-        } catch (_: java.io.IOException) { // cierre por tiempo agotado
+            runDump(client, seconds * 1000, HELLO_TIMEOUT_MS, include, limits, ::println)
+        } catch (e: DumpException) {
+            System.err.println(e.message)
+            exitProcess(1)
         }
-        client.close()
     }
 }
