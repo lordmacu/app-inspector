@@ -20,7 +20,12 @@ object Commands {
         return frame(0x83, p.toByteArray())
     }
 
-    fun limits(maxStringBytes: Int) = frame(0x84, le(4) { putInt(maxStringBytes) })
+    /** Tope por defecto de un valor BYTES en el agente (64 KiB). */
+    const val DEFAULT_MAX_BYTES = 64 * 1024
+
+    /** CMD_LIMITS v2: `u32 maxStringBytes, u32 maxBytes` (el agente acota ambos a 64 KiB). */
+    fun limits(maxStringBytes: Int, maxBytes: Int) =
+        frame(0x84, le(8) { putInt(maxStringBytes); putInt(maxBytes) })
 
     private fun le(n: Int, f: ByteBuffer.() -> Unit) =
         ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN).also(f).array()

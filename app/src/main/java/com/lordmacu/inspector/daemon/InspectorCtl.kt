@@ -58,7 +58,7 @@ object InspectorCtl {
         val client = AgentClient(pid)
         client.connect()
         client.send(Commands.filters(include, if (include.isEmpty()) Presets.APP_EXCLUDE else emptyList()))
-        limits?.let { client.send(Commands.limits(it)) }
+        limits?.let { client.send(Commands.limits(it, Commands.DEFAULT_MAX_BYTES)) }
         client.send(Commands.start())
         thread(isDaemon = true) { Thread.sleep(seconds * 1000); client.close() }
         val defs = HashMap<Long, AgentMessage.MethodDef>()

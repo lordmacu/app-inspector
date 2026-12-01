@@ -60,6 +60,7 @@ object ValueCodec {
             is WireValue.Arr -> { o.write(10); o.str(v.classSig); o.u32(v.length); o.u32(v.hash) }
             is WireValue.Boxed -> { o.write(11); o.str(v.classSig); write(o, v.value) }
             WireValue.Unreadable -> o.write(12)
+            is WireValue.Bytes -> { o.write(13); o.write(if (v.truncated) 1 else 0); o.u32(v.totalLen); o.u32(v.data.size); o.write(v.data) }
         }
     }
 

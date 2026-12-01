@@ -26,6 +26,16 @@ class TextFormatTest {
         assertEquals("null", TextFormat.value(WireValue.Null))
     }
 
+    @Test fun bytesShowLengthAndFirst32InHex() {
+        assertEquals("bytes[2] 6869", TextFormat.value(WireValue.Bytes("hi".toByteArray(), false, 2)))
+        assertEquals("bytes[0]", TextFormat.value(WireValue.Bytes(ByteArray(0), false, 0)))
+        val forty = ByteArray(40) { it.toByte() }
+        val hex32 = (0 until 32).joinToString("") { "%02x".format(it) }
+        assertEquals("bytes[40] $hex32…", TextFormat.value(WireValue.Bytes(forty, false, 40)))
+        // Truncado por el agente: N es el largo original y se marca.
+        assertEquals("bytes[1000] 0aff…", TextFormat.value(WireValue.Bytes(byteArrayOf(10, -1), true, 1000)))
+    }
+
     @Test fun nonTraceMessagesHaveNoLine() {
         assertNull(TextFormat.line(Dropped(1), defs))
     }

@@ -24,6 +24,9 @@ class SessionStoreTest {
             WireValue.Arr("[I", 3, 9),
             WireValue.Boxed("Ljava/lang/Integer;", WireValue.Boxed("La;", WireValue.IntV(1))),
             WireValue.Unreadable,
+            WireValue.Bytes(byteArrayOf(0, -1, 0x68, 0x69), false, 4),
+            WireValue.Bytes(byteArrayOf(1, 2), true, 70_000),
+            WireValue.Bytes(ByteArray(0), false, 0),
         )
         all.forEach { assertEquals(it, ValueCodec.decode(ValueCodec.encode(it))) }
         assertEquals(all, ValueCodec.decodeList(ValueCodec.encodeList(all)))
@@ -34,7 +37,7 @@ class SessionStoreTest {
             WireValue.Void, WireValue.Null, WireValue.IntV(7), WireValue.LongV(-9L), WireValue.FloatV(0.5f),
             WireValue.DoubleV(3.5), WireValue.BoolV(false), WireValue.CharV('z'), WireValue.Str("é", true),
             WireValue.Obj("Lq;", 1), WireValue.Arr("[B", 2, 3), WireValue.Boxed("Lb;", WireValue.LongV(4)),
-            WireValue.Unreadable,
+            WireValue.Unreadable, WireValue.Bytes("hi".toByteArray(), true, 9),
         )
         all.forEach { v ->
             val b = java.nio.ByteBuffer.wrap(ValueCodec.encode(v)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -45,6 +48,13 @@ class SessionStoreTest {
 
     @Test fun goldenIntEncoding() {
         assertArrayEquals(byteArrayOf(2, 5, 0, 0, 0), ValueCodec.encode(WireValue.IntV(5)))
+    }
+
+    @Test fun goldenBytesEncoding() {
+        assertArrayEquals(
+            byteArrayOf(13, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0x68, 0x69),
+            ValueCodec.encode(WireValue.Bytes("hi".toByteArray(), false, 2)),
+        )
     }
 
     @Test fun sessionLifecycle() {

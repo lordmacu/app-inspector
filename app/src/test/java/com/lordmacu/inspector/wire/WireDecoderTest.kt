@@ -28,6 +28,7 @@ class WireDecoderTest {
         fun f32(v: Float) = put(4) { putFloat(v) }
         fun f64(v: Double) = put(8) { putDouble(v) }
         fun str(s: String) = apply { val b = s.toByteArray(); u32(b.size); o.write(b) }
+        fun raw(b: ByteArray) = apply { o.write(b) }
         fun bytes() = o.toByteArray()
     }
 
@@ -92,7 +93,45 @@ class WireDecoderTest {
     }
 
     @Test fun dropped() {
+        // v1: solo el total (todo es traza).
+        assertEquals(Dropped(123, 123, 0), WireDecoder.decode(B().apply { u8(5); u64(123) }.bytes()))
         assertEquals(Dropped(123), WireDecoder.decode(B().apply { u8(5); u64(123) }.bytes()))
+        // v2: total, traza, ganchos.
+        assertEquals(Dropped(10, 7, 3), WireDecoder.decode(B().apply { u8(5); u64(10); u64(7); u64(3) }.bytes()))
+        assertThrows(ProtocolException::class.java) { WireDecoder.decode(B().apply { u8(5); u64(10); u64(7) }.bytes()) }
+    }
+
+    @Test fun protocolVersionIs2() {
+        assertEquals(2, AgentMessage.PROTOCOL_VERSION)
+        val b = B().apply { u8(1); u16(2); u32(77); str("com.app"); u8(0) }.bytes()
+        assertEquals(Hello(2, 77, "com.app", false), WireDecoder.decode(b))
+    }
+
+    @Test fun goldenHook() {
+        val frame = hex("25000000 08 0100000000000000 02000000 0300 01 0400000000000000 01 0d 00 02000000 02000000 6869")
+        assertEquals(
+            Hook(1, 2, 3, 1, 4, listOf(WireValue.Bytes("hi".toByteArray(), false, 2))),
+            WireDecoder.decode(frame.copyOfRange(4, frame.size)),
+        )
+    }
+
+    @Test fun hookDef() {
+        val b = B().apply { u8(7); u16(0xFFFE); str("net"); str("ssl.read") }.bytes()
+        assertEquals(HookDef(0xFFFE, "net", "ssl.read"), WireDecoder.decode(b))
+    }
+
+    @Test fun bytesTruncatedKeepsOriginalLength() {
+        val v = exitValue { u8(13); u8(1); u32(10); u32(4); raw(byteArrayOf(1, 2, 3, 4)) }
+        assertEquals(WireValue.Bytes(byteArrayOf(1, 2, 3, 4), true, 10), v)
+        v as WireValue.Bytes
+        assertTrue(v.truncated)
+        assertEquals(10, v.totalLen)
+        assertEquals(4, v.data.size)
+        // Igualdad por contenido.
+        assertEquals(WireValue.Bytes(byteArrayOf(1, 2), false, 2).hashCode(), WireValue.Bytes(byteArrayOf(1, 2), false, 2).hashCode())
+        assertNotEquals(WireValue.Bytes(byteArrayOf(1, 2), false, 2), WireValue.Bytes(byteArrayOf(1, 3), false, 2))
+        // n mayor que lo que queda: trama corta.
+        assertThrows(ProtocolException::class.java) { exitValue { u8(13); u8(0); u32(5); u32(5); raw(byteArrayOf(1, 2)) } }
     }
 
     @Test fun truncatedThrows() {
@@ -126,7 +165,7 @@ class WireDecoderTest {
     @Test fun commandsSimple() {
         assertArrayEquals(hex("01000000 81"), Commands.start())
         assertArrayEquals(hex("01000000 82"), Commands.stop())
-        assertArrayEquals(hex("05000000 84 00010000"), Commands.limits(256))
+        assertArrayEquals(hex("09000000 84 00010000 00000100"), Commands.limits(256, 65536))
     }
 
     @Test fun frameReader() {

@@ -26,6 +26,19 @@ object TextFormat {
         is WireValue.Arr -> simple(v.classSig) + "[" + v.length + "]@" + Integer.toHexString(v.hash)
         is WireValue.Boxed -> value(v.value)
         WireValue.Unreadable -> "<?>"
+        is WireValue.Bytes -> bytes(v)
+    }
+
+    private const val BYTES_PREVIEW = 32
+
+    /** `bytes[N]` (N = largo original) + los primeros 32 bytes en hex; `…` si hay más o el agente cortó. */
+    private fun bytes(v: WireValue.Bytes): String {
+        val shown = minOf(v.data.size, BYTES_PREVIEW)
+        val sb = StringBuilder("bytes[").append(v.totalLen).append(']')
+        if (shown > 0) sb.append(' ')
+        for (i in 0 until shown) sb.append("%02x".format(v.data[i].toInt() and 0xFF))
+        if (v.truncated || v.data.size > shown) sb.append('…')
+        return sb.toString()
     }
 
     private fun indent(d: Int) = "  ".repeat(d)
