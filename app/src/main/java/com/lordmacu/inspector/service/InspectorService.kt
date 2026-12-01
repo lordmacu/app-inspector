@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.util.Log
 import com.lordmacu.inspector.agent.AgentClient
 import com.lordmacu.inspector.daemon.DaemonClient
+import com.lordmacu.inspector.mapping.MappingStore
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
@@ -25,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import java.io.File
 
 class InspectorService : Service() {
     inner class LocalBinder : Binder() { val service get() = this@InspectorService }
@@ -33,6 +35,7 @@ class InspectorService : Service() {
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e("Inspector", "coroutine", e) },
     )
     private val daemon = DaemonClient()
+    private val mappings by lazy { MappingStore(File(filesDir, "mapping")) }
 
     /**
      * Arranque del servicio, antes de grabar nada: enabled-apps.txt al día con DataStore (M7) y cierre de las
@@ -74,6 +77,9 @@ class InspectorService : Service() {
             excMode = { pkg -> InspectorSettings.getInstance(applicationContext).excMode(pkg).first() },
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
             probe = ::probe,
+            mapping = { pkg, v -> mappings.get(pkg, v) },
+            // files/launch/<pkg>.cfg: lo consume inspectord en el launch (Task 4).
+            launchCfg = { pkg, lines, filters -> LaunchConfigWriter.write(File(filesDir, "launch/$pkg.cfg"), lines, filters) },
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
