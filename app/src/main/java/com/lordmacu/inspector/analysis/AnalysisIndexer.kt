@@ -61,10 +61,12 @@ internal object AnalysisDispatcher {
  * [AsyncPairer] (`finish`) en la MISMA transacción (documentos mezclados por docid: sin choques); en una viva solo `drain`.
  * shortcut: una instancia NUEVA sobre una sesión cerrada con las marcas ya al final da por hecho el cierre; si la anterior
  * (viva) dejó conexiones abiertas sin vaciar, esas filas faltan hasta reindexar (borrar `ana_*` o `AnalysisSchema` reset).
+ * Convención de cierre: los intercambios que salen del vaciado final llevan un `seq` de cierre PROPIO (> el mayor `hooks.seq`) en su docid
+ * y en `net_x.last_seq`; quien consuma `net_x` o esos docids NO debe tratarlo como el `seq` de un gancho real.
  * Los ganchos `net` no entran al FTS como valores (los cubre el intercambio ya decodificado).
  * `SessionStore.delete`/`close` llaman a [stop]; la fila de la sesión se revisa dentro de cada transacción de escritura.
  */
-class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, private val chunk: Int = 1_000) {
+class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, private val chunk: Int = 100) {
     private val mutex = Mutex()
     private val ioLock = ReentrantLock()
     @Volatile private var stopped = false

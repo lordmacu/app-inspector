@@ -136,7 +136,7 @@ class AnalysisIndexerTest {
         }
         val mWithout = maxWithout.sorted()[1]; val mWith = maxWith.sorted()[1]
         System.err.println("PERF recorderNotBlocked: max por lote con indexador ${mWith / 1_000_000.0} ms (${maxWith.map { it / 1_000_000 }}), sin ${mWithout / 1_000_000.0} ms (${maxWithout.map { it / 1_000_000 }})")
-        assertTrue("max con $mWith ns vs sin $mWithout ns", mWith <= maxOf(mWithout * 3, 50_000_000L))
+        assertTrue("max con $mWith ns vs sin $mWithout ns", mWith <= maxOf(mWithout * 3, 15_000_000L))
     }
 
     private fun b(x: ByteArray) = WireValue.Bytes(x, false, x.size.toLong())
