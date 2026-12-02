@@ -33,9 +33,30 @@ object HttpResponseBuilder {
     fun fromExchange(x: HttpExchange): NetRuleSpec {
         require(!x.truncated) { "el intercambio está truncado: no se puede editar la respuesta real" }
         return NetRuleSpec(
-            method = x.method, pattern = x.url, status = x.status,
+            method = x.method, pattern = patternFor(x.url), status = x.status,
             headers = x.respHeaders.filter { !it.first.startsWith(":") && it.first.lowercase() !in dropped }, body = x.respBody,
         )
+    }
+
+    private fun bytes(s: String) = s.toByteArray(Charsets.UTF_8).size
+
+    /**
+     * La URL tal cual si cabe en el tope del patrón; si no, se descarta la query y luego segmentos de ruta (siempre en una `/`)
+     * y se termina en `*`, con esquema y autoridad intactos. Sin espacio ni para esquema, autoridad, barra y asterisco: error.
+     */
+    internal fun patternFor(url: String): String {
+        if (bytes(url) <= NetRuleSpec.MAX_PATTERN_BYTES) return url
+        val sch = url.indexOf("://")
+        val ue = if (sch < 0) -1 else url.indexOfAny(charArrayOf('/', '?', '#'), sch + 3).let { if (it < 0) url.length else it }
+        val tooLong = "la URL es demasiado larga para una regla (máximo ${NetRuleSpec.MAX_PATTERN_BYTES} bytes de patrón)"
+        require(ue >= 0) { tooLong }
+        var p = url.substring(0, url.indexOfAny(charArrayOf('?', '#'), ue).let { if (it < 0) url.length else it })
+        while (bytes(p) + 1 > NetRuleSpec.MAX_PATTERN_BYTES) {
+            val cut = p.lastIndexOf('/', p.length - 2)
+            require(cut >= ue) { tooLong }
+            p = p.substring(0, cut + 1)
+        }
+        return "$p*"
     }
 
     private fun reasonOf(s: Int) = when (s) {
