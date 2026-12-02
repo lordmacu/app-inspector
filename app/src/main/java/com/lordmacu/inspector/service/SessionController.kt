@@ -66,11 +66,11 @@ class SessionController(
     }
 
     private fun fail(gen: Int, pkg: String, msg: String) = update(gen, pkg) {
-        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.FAILED, error = msg)
+        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.FAILED, error = msg, memCaps = 0)
     }
 
     private fun disconnected(gen: Int, pkg: String, pid: Int, msg: String) = update(gen, pkg) {
-        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.DISCONNECTED, error = msg, capturing = false, pid = pid)
+        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.DISCONNECTED, error = msg, capturing = false, pid = pid, memCaps = 0)
     }
 
     /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
@@ -156,7 +156,7 @@ class SessionController(
             }
             var hooksReq = 0
             // Un AgentRpc por conexión; comparte el contador de reqId con HOOKS_ADD.
-            val rpc = AgentRpc({ l.send(it) }, scope, { reqIds.incrementAndGet() })
+            val rpc = AgentRpc({ l.send(it) }, scope, { reqIds.incrementAndGet().let { if (it == 0) reqIds.incrementAndGet() else it } })
             synchronized(lock) { rpcs[pkg] = rpc }
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }

@@ -9,13 +9,20 @@ import com.lordmacu.inspector.ui.bubble.TextHit
 import com.lordmacu.inspector.ui.bubble.TextOptions
 import com.lordmacu.inspector.wire.HeapRef
 import com.lordmacu.inspector.wire.HistoRow
+import kotlinx.coroutines.CancellationException
 
-/** [MemorySource] de la burbuja sobre [MemoryRepo]: los fallos del agente salen como [MemorySourceException]. */
+/**
+ * [MemorySource] de la burbuja sobre [MemoryRepo]. Los fallos del agente salen como [MemorySourceException] con su
+ * status; los pedidos mal armados (hex inválido, consulta vacía) como status 6 con el mensaje en español.
+ * El status 5 (truncado) nunca es excepción: llega como [MemReply.truncated] con lo recibido.
+ */
 class RepoMemorySource(private val repo: MemoryRepo, private val rpc: AgentRpc) : MemorySource {
     override val caps: Int get() = rpc.caps
 
     private suspend fun <T> guard(f: suspend () -> T): T =
-        try { f() } catch (e: MemoryException) { throw MemorySourceException(e.status, e.message) }
+        try { f() } catch (e: CancellationException) { throw e }
+        catch (e: MemoryException) { throw MemorySourceException(e.status, e.message) }
+        catch (e: IllegalArgumentException) { throw MemorySourceException(6, e.message) }
 
     override suspend fun histogram(): MemReply<List<HistoRow>> = guard {
         val h = repo.histo()
@@ -27,13 +34,23 @@ class RepoMemorySource(private val repo: MemoryRepo, private val rpc: AgentRpc) 
         MemReply(r.objects, r.truncated, r.pauseNs, r.total)
     }
 
-    override suspend fun open(handle: Long, from: Int, max: Int): MemReply<HeapObj> = guard { MemReply(repo.open(handle, null, from)) }
-
-    override suspend fun statics(classSig: String): MemReply<HeapObj> = guard {
-        MemReply(repo.statics(classSig).firstOrNull() ?: throw MemorySourceException(3, "Clase no cargada"))
+    override suspend fun open(handle: Long, from: Int, max: Int): MemReply<HeapObj> = guard {
+        val r = repo.open(handle, null, from)
+        MemReply(r.value, r.truncated, r.pauseNs)
     }
 
-    override suspend fun referrers(handle: Long): MemReply<List<HeapRef>> = guard { MemReply(repo.referrers(handle)) }
+    /** Prefiere la vista de una clase inicializada (estado bit 4); con varias copias avisa ([MemReply.truncated], total = cuántas). */
+    override suspend fun statics(classSig: String): MemReply<HeapObj> = guard {
+        val r = repo.statics(classSig)
+        val v = r.objects.firstOrNull { it.size and 4L != 0L } ?: r.objects.firstOrNull()
+            ?: throw MemorySourceException(6, "La clase no está cargada en la app")
+        MemReply(v, r.truncated || r.objects.size > 1, r.pauseNs, r.objects.size.toLong())
+    }
+
+    override suspend fun referrers(handle: Long): MemReply<List<HeapRef>> = guard {
+        val r = repo.referrers(handle)
+        MemReply(r.value, r.truncated)
+    }
 
     override suspend fun findText(q: TextOptions, max: Int): MemReply<List<TextHit>> = guard {
         val where = buildSet {

@@ -112,7 +112,7 @@ class AgentRpcTest {
         assertFalse(f.rpc.onMessage(AgentMessage.HooksResult(f.req(0) + 100, 0, listOf(HookAddResult(1, 0)))))
         assertFalse(f.rpc.onMessage(AgentMessage.Dropped(1)))
         f.rpc.onMessage(refs(f.req(0)))
-        assertEquals(0, r.await().status)
+        assertEquals(0, r.await().value.status)
     }
 
     @Test fun classesCollectsStaticsViews() = runTest {
@@ -122,7 +122,7 @@ class AgentRpcTest {
         assertEquals(0x87, f.type(0))
         f.rpc.onMessage(obj(f.req(0), 1L shl 62).copy(statics = true))
         f.rpc.onMessage(status(f.req(0), 0, 1))
-        assertTrue(r.await().single().statics)
+        assertTrue(r.await().value.single().statics)
     }
 
     @Test fun textHitsPairedWithRefs() = runTest {
@@ -146,7 +146,11 @@ class AgentRpcTest {
 
     @Test fun capsGateCommands() = runTest {
         val none = Fake(this, 0)
-        assertEquals("Relanza la app para usar Memoria", runCatching { none.rpc.heapHisto() }.exceptionOrNull()!!.message)
+        assertEquals("Esta app no tiene Memoria disponible", runCatching { none.rpc.heapHisto() }.exceptionOrNull()!!.message)
+        val old = AgentRpc({ }, this, io = EmptyCoroutineContext).also { it.onMessage(AgentMessage.Hello(2, 1, "p", false)) }
+        assertEquals("Relanza la app para usar Memoria", runCatching { old.heapHisto() }.exceptionOrNull()!!.message)
+        val early = AgentRpc({ }, this, io = EmptyCoroutineContext)
+        assertTrue(runCatching { early.heapHisto() }.exceptionOrNull()!!.message!!.contains("reintenta"))
         val noText = Fake(this, 1)
         assertEquals("Esta app no permite buscar texto en la memoria", runCatching { noText.rpc.textSearch(byteArrayOf(1), 1, 0) }.exceptionOrNull()!!.message)
         assertTrue(noText.sent.isEmpty())
@@ -165,5 +169,82 @@ class AgentRpcTest {
         assertEquals(0x8B, f.type(1))
         f.rpc.onMessage(AgentMessage.AllocStats(id, 0, 1, 10, 5, 50, 1, 0, emptyList(), emptyList()))
         assertEquals(5, r.await().totalCount)
+    }
+
+    @Test fun textDanglingObjectBeforeStatus5IsTruncated() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.textSearch("fx".toByteArray(), 7, 1) }
+        runCurrent()
+        val id = f.req(0)
+        listOf(obj(id, 1), refs(id), obj(id, 2), status(id, 5, 9)).forEach { f.rpc.onMessage(it) }
+        val v = r.await()
+        assertTrue(v.truncated)
+        assertEquals(listOf(1L), v.hits.map { it.obj.handle })
+    }
+
+    @Test fun textDanglingObjectWithStatus0Fails() = runTest {
+        val f = Fake(this)
+        val r = async { runCatching { f.rpc.textSearch("fx".toByteArray(), 7, 1) } }
+        runCurrent()
+        f.rpc.onMessage(obj(f.req(0), 1)); f.rpc.onMessage(status(f.req(0), 0))
+        assertEquals("Respuesta inesperada del agente", r.await().exceptionOrNull()!!.message)
+    }
+
+    @Test fun anySendFailureIsDisconnected() = runTest {
+        val rpc = AgentRpc({ throw IllegalStateException("no conectado") }, this, io = EmptyCoroutineContext)
+        rpc.onMessage(AgentMessage.AgentCaps(1))
+        assertEquals("La app se desconectó", runCatching { rpc.heapHisto() }.exceptionOrNull()!!.message)
+    }
+
+    @Test fun referrersStaleHandleIsError() = runTest {
+        val f = Fake(this)
+        val r = async { runCatching { f.rpc.referrers(1) } }
+        runCurrent()
+        f.rpc.onMessage(AgentMessage.HeapRefs(f.req(0), 3, emptyList()))
+        val e = r.await().exceptionOrNull() as MemoryException
+        assertEquals(3, e.status)
+    }
+
+    @Test fun referrersTruncatedAndOpenTruncatedAreFlags() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.referrers(1) }
+        runCurrent()
+        f.rpc.onMessage(AgentMessage.HeapRefs(f.req(0), 5, emptyList()))
+        assertTrue(r.await().truncated)
+        val o = async { f.rpc.open(1) }
+        runCurrent()
+        f.rpc.onMessage(obj(f.req(1), 1)); f.rpc.onMessage(status(f.req(1), 5))
+        assertTrue(o.await().truncated)
+        val none = async { runCatching { f.rpc.open(1) } }
+        runCurrent()
+        f.rpc.onMessage(status(f.req(2), 5))
+        assertEquals("Resultado recortado", none.await().exceptionOrNull()!!.message)
+    }
+
+    @Test fun cancellationCleansPending() = runTest {
+        val f = Fake(this)
+        val r = launch { runCatching { f.rpc.heapHisto() } }
+        runCurrent()
+        r.cancel(); runCurrent()
+        assertFalse(f.rpc.onMessage(status(f.req(0), 0)))
+    }
+
+    @Test fun cancelledAllocSendsStop() = runTest {
+        val f = Fake(this)
+        val r = launch { runCatching { f.rpc.alloc(10, 5000) } }
+        runCurrent()
+        f.rpc.onMessage(status(f.req(0), 0)); runCurrent()
+        r.cancel(); runCurrent()
+        assertEquals(0x8B, f.type(f.sent.size - 1))
+    }
+
+    @Test fun allocWithEmptyStopFlowDoesNotFail() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.alloc(10, 5000) }
+        runCurrent()
+        f.rpc.onMessage(status(f.req(0), 0)); runCurrent()
+        f.rpc.onMessage(AgentMessage.AllocStats(f.req(0), 0, 1, 10, 5, 50, 1, 0, emptyList(), emptyList()))
+        assertEquals(5, r.await().totalCount)
+        assertEquals(1, f.sent.size)  // sin ALLOC_STOP: terminó solo
     }
 }

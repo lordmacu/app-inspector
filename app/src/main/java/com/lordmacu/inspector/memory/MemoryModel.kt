@@ -6,7 +6,7 @@ import com.lordmacu.inspector.wire.AllocFrame
 import com.lordmacu.inspector.wire.HistoRow
 import com.lordmacu.inspector.wire.WireValue
 
-/** Fallo de una consulta de memoria; [status] sigue a REPLY_STATUS (0 no es error; 2 también = "relanzá la app"). El mensaje va en español. */
+/** Fallo de una consulta de memoria; [status] sigue a REPLY_STATUS (0 no es error; 2 también = "relanza la app"). El mensaje va en español. */
 class MemoryException(val status: Int, msg: String) : Exception(msg)
 
 /** Histograma con nombres reales. [id] 0 = aún no guardado. */

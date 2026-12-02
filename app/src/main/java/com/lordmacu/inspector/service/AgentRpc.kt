@@ -4,6 +4,7 @@ import com.lordmacu.inspector.memory.FindResult
 import com.lordmacu.inspector.memory.MemoryException
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -11,7 +12,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -21,6 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 
 data class TextHitResult(val obj: AgentMessage.HeapObject, val refs: AgentMessage.HeapRefs)
+/** Resultado con lo que hay que avisar: [truncated] = status 5 (se cortó; [value] es lo recibido). */
+data class RpcResult<T>(val value: T, val truncated: Boolean = false, val pauseNs: Long = 0, val total: Long? = null)
 data class TextSearchResult(val pauseNs: Long, val total: Long, val truncated: Boolean, val hits: List<TextHitResult>)
 
 /**
@@ -39,13 +42,16 @@ class AgentRpc(
     private val pending = ConcurrentHashMap<Int, Channel<AgentMessage>>()
     @Volatile private var closed = false
 
-    /** Bits de AGENT_CAPS de esta conexión (0 = aún no llegó o agente viejo). */
+    /** Bits de AGENT_CAPS de esta conexión (0 = aún no llegó, agente viejo o sin memoria). */
     @Volatile var caps: Int = 0
         private set
+    @Volatile private var capsSeen = false
+    @Volatile private var helloVersion = 0
 
     /** true si el mensaje era de este objeto (las capacidades o la respuesta a un pedido en curso). */
     fun onMessage(m: AgentMessage): Boolean {
-        if (m is AgentMessage.AgentCaps) { caps = m.bits; return true }
+        if (m is AgentMessage.AgentCaps) { caps = m.bits; capsSeen = true; return true }
+        if (m is AgentMessage.Hello) { helloVersion = m.version; return false }  // sigue su camino: solo se anota la versión
         if (m !is AgentMessage.Reply) return false
         val ch = pending[m.reqId] ?: return false
         return ch.trySend(m).isSuccess
@@ -60,19 +66,28 @@ class AgentRpc(
 
     private fun need(bit: Int) {
         if (closed) throw MemoryException(2, DISCONNECTED)
-        if (caps == 0) throw MemoryException(2, "Relanza la app para usar Memoria")
+        if (!capsSeen) {
+            throw MemoryException(2, if (helloVersion in 1..2) "Relanza la app para usar Memoria" else "El agente aún no anunció sus capacidades; reintenta en un momento")
+        }
+        if (caps == 0) throw MemoryException(2, "Esta app no tiene Memoria disponible")
         if (caps and bit == 0) {
             throw MemoryException(2, if (bit == AgentMessage.AgentCaps.HEAP_TEXT) "Esta app no permite buscar texto en la memoria" else "Esta app no permite esa consulta de memoria")
         }
     }
 
+    private suspend fun doSend(frame: ByteArray) {
+        try { withContext(io) { send(frame) } } catch (e: CancellationException) { throw e } catch (e: Exception) { throw MemoryException(2, DISCONNECTED) }
+    }
+
     private suspend fun <T> call(ms: Long, cmd: (Int) -> ByteArray, body: suspend (next: suspend () -> AgentMessage) -> T): T {
         val id = nextReqId()
+        val frame = try { cmd(id) } catch (e: IllegalArgumentException) { throw MemoryException(6, "Pedido inválido: ${e.message}") }
         val ch = Channel<AgentMessage>(Channel.UNLIMITED)
         pending[id] = ch
         try {
+            if (closed) throw MemoryException(2, DISCONNECTED)  // onDisconnected pudo correr entre need() y aquí
             return withTimeout(ms) {
-                try { withContext(io) { send(cmd(id)) } } catch (e: IOException) { throw MemoryException(2, DISCONNECTED) }
+                doSend(frame)
                 body { ch.receive() }
             }
         } catch (e: TimeoutCancellationException) {
@@ -104,9 +119,9 @@ class AgentRpc(
     }
 
     /** Vistas de estáticos de las clases cargadas con esa firma. */
-    suspend fun classes(classSig: String): List<AgentMessage.HeapObject> {
+    suspend fun classes(classSig: String): RpcResult<List<AgentMessage.HeapObject>> {
         need(AgentMessage.AgentCaps.HEAP)
-        return objects(SHORT_MS) { Commands.heapFindClasses(it, classSig) }.objects
+        return objects(SHORT_MS) { Commands.heapFindClasses(it, classSig) }.let { RpcResult(it.objects, it.truncated, it.pauseNs, it.total) }
     }
 
     private suspend fun objects(ms: Long, cmd: (Int) -> ByteArray): FindResult<AgentMessage.HeapObject> =
@@ -133,7 +148,8 @@ class AgentRpc(
                 is AgentMessage.HeapRefs -> { hits += TextHitResult(last ?: unexpected(), m); last = null }
                 is AgentMessage.ReplyStatus -> {
                     if (m.status != 0 && m.status != 5) fail(m)
-                    if (last != null) unexpected()
+                    // Contrapresión: entró el objeto y no su HEAP_REFS; con status 5 se descarta, con 0 es un error.
+                    if (last != null && m.status == 0) unexpected()
                     return@call TextSearchResult(m.pauseNs, m.count, m.status == 5, hits)
                 }
                 else -> unexpected()
@@ -143,7 +159,7 @@ class AgentRpc(
     }
 
     /** [handle] de clase → vista de estáticos. */
-    suspend fun open(handle: Long, index: Int? = null, from: Int = 0): AgentMessage.HeapObject {
+    suspend fun open(handle: Long, index: Int? = null, from: Int = 0): RpcResult<AgentMessage.HeapObject> {
         need(AgentMessage.AgentCaps.HEAP)
         return call(SHORT_MS, { Commands.objOpen(it, handle, index, from) }) { next ->
             var obj: AgentMessage.HeapObject? = null
@@ -151,7 +167,8 @@ class AgentRpc(
                 is AgentMessage.HeapObject -> if (obj == null) obj = m
                 is AgentMessage.ReplyStatus -> {
                     if (m.status != 0 && m.status != 5) fail(m)
-                    return@call obj ?: unexpected()
+                    val o = obj ?: if (m.status == 5) fail(m) else unexpected()
+                    return@call RpcResult(o, m.status == 5, m.pauseNs)
                 }
                 else -> unexpected()
             }
@@ -159,11 +176,15 @@ class AgentRpc(
         }
     }
 
-    suspend fun referrers(handle: Long, max: Int = 50): AgentMessage.HeapRefs {
+    /** `HEAP_REFS.status` usa los códigos de REPLY_STATUS (3 handle vencido, 5 truncado); protocol.md no lo detalla. */
+    suspend fun referrers(handle: Long, max: Int = 50): RpcResult<AgentMessage.HeapRefs> {
         need(AgentMessage.AgentCaps.HEAP)
         return call(SHORT_MS, { Commands.objReferrers(it, handle, max) }) { next ->
             while (true) when (val m = next()) {
-                is AgentMessage.HeapRefs -> return@call m
+                is AgentMessage.HeapRefs -> {
+                    if (m.status != 0 && m.status != 5) throw MemoryException(m.status, statusMessage(m.status, ""))
+                    return@call RpcResult(m, m.status == 5)
+                }
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
                 else -> unexpected()
             }
@@ -171,21 +192,26 @@ class AgentRpc(
         }
     }
 
-    /** Muestrea asignaciones hasta [maxMs], o hasta que [stop] emita; devuelve el resumen. */
+    /**
+     * Muestrea asignaciones hasta [maxMs], o hasta que [stop] emita (debe ser `StateFlow` o tener replay: un "parar"
+     * anterior al arranque se perdería); devuelve el resumen. Si se cancela o vence sin resumen, manda ALLOC_STOP.
+     */
     suspend fun alloc(sampleEvery: Int, maxMs: Int, stop: Flow<Unit> = emptyFlow()): AgentMessage.AllocStats {
         need(AgentMessage.AgentCaps.ALLOC)
         var watcher: Job? = null
+        var done = false
         try {
             return call(maxMs + 10_000L, { Commands.allocStart(it, sampleEvery, maxMs) }) { next ->
                 // Primero el REPLY_STATUS de arranque; recién ahí se escucha el "parar".
                 while (true) when (val m = next()) {
                     is AgentMessage.ReplyStatus -> { if (m.status != 0) fail(m); break }
-                    is AgentMessage.AllocStats -> return@call m
+                    is AgentMessage.AllocStats -> { done = true; return@call m }
                     else -> unexpected()
                 }
-                watcher = scope.launch { stop.first(); runCatching { withContext(io) { send(Commands.allocStop(nextReqId())) } } }
+                watcher = scope.launch { stop.firstOrNull() ?: return@launch; stopAlloc() }
                 while (true) when (val m = next()) {
                     is AgentMessage.AllocStats -> {
+                        done = true
                         if (m.status != 0 && m.status != 5) throw MemoryException(m.status, statusMessage(m.status, ""))
                         return@call m
                     }
@@ -194,8 +220,13 @@ class AgentRpc(
                 }
                 @Suppress("UNREACHABLE_CODE") unexpected()
             }
-        } finally { watcher?.cancel() }
+        } finally {
+            watcher?.cancel()
+            if (!done) scope.launch { stopAlloc() }  // cancelado o vencido: que el agente apague VMObjectAlloc ya
+        }
     }
+
+    private suspend fun stopAlloc() { runCatching { withContext(io) { send(Commands.allocStop(nextReqId())) } } }
 
     companion object {
         const val LONG_MS = 60_000L

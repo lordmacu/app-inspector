@@ -28,6 +28,7 @@ class MemoryRepoTest {
     private class Mem : MemoryPersistence {
         val histos = ArrayList<HeapHisto>()
         val objs = ArrayList<AgentMessage.HeapObject>()
+        val classesOfAllocs = ArrayList<String>()
         val texts = ArrayList<TextSearch>()
         val runs = ArrayList<AllocRun>()
         override fun saveHisto(sessionId: Long, h: HeapHisto): Long { histos += h; return histos.size.toLong() }
@@ -43,7 +44,7 @@ class MemoryRepoTest {
     private fun TestScope.repo(): Pair<MemoryRepo, AgentRpc> {
         val rpc = AgentRpc({ sent += it }, this, io = EmptyCoroutineContext)
         rpc.onMessage(AgentMessage.AgentCaps(0xFF))
-        return MemoryRepo(rpc, store, 9, NameResolver.of(d), d) { 1000 } to rpc
+        return MemoryRepo(rpc, store, 9, NameResolver.of(d), d, { 1000 }, EmptyCoroutineContext) to rpc
     }
 
     private fun req(i: Int) = ByteBuffer.wrap(sent[i], 5, 4).order(ByteOrder.LITTLE_ENDIAN).int
@@ -74,15 +75,51 @@ class MemoryRepoTest {
         rpc.onMessage(AgentMessage.HeapHistoResult(req(0), 5, 2, 40, listOf(HistoRow("La/a;", 2, 40))))
         val h = r.await()
         assertEquals("com.example.app.util.Helper", h.rows[0].classSig)
+        assertEquals("La/a;", store.histos[0].rows[0].classSig)
         assertEquals(1L, h.id)
         assertEquals(1, store.histos.size)
         val o = async { repo.open(5, null) }
         runCurrent()
         rpc.onMessage(obj(req(1), fields = listOf(HeapField("a", "Ljava/lang/String;", WireValue.Str("x", false)), HeapField("g", "La/a;", WireValue.Obj("La/a;", 1)))))
         rpc.onMessage(st(req(1)))
-        val got = o.await()
+        val got = o.await().value
         assertEquals("name", got.fields[0].name)
         assertEquals("com.example.app.util.Helper", (got.fields[1].value as WireValue.Obj).classSig)
+        assertEquals("a", store.objs[0].fields[0].name)  // lo guardado va crudo
+        assertEquals("La/a;", store.objs[0].classSig)
+    }
+
+    @Test fun arrayDescriptorsGoBackToObfuscated() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.find("[Lcom.example.app.util.Helper", 10, false) }
+        runCurrent()
+        assertEquals("[La/a;", sigIn(0))
+        rpc.onMessage(st(req(0), 0, 0))
+        r.await()
+        val r2 = async { repo.find("[Ljava.lang.String", 10, false) }
+        runCurrent()
+        assertEquals("[Ljava/lang/String;", sigIn(1))
+        rpc.onMessage(st(req(1), 0, 0))
+        r2.await()
+        val r3 = async { repo.find("[[I", 10, false) }
+        runCurrent()
+        assertEquals("[[I", sigIn(2))
+        rpc.onMessage(st(req(2), 0, 0))
+        r3.await()
+    }
+
+    @Test fun excerptRangeUsesPositionField() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.searchText("fx", false, true, setOf(TextTarget.STRING)) }
+        runCurrent()
+        val o = AgentMessage.HeapObject(
+            req(0), 8, "Ljava/lang/String;", 1, 24, null, 10,
+            listOf(HeapField("(texto)", "Ljava/lang/String;", WireValue.Str("ab FX cd", false)), HeapField("(posición)", "I", WireValue.IntV(13))),
+        )
+        rpc.onMessage(o); rpc.onMessage(AgentMessage.HeapRefs(req(0), 0, emptyList())); rpc.onMessage(st(req(0), 0, 1))
+        val h = r.await().hits.single()
+        assertEquals(3 to 5, h.start to h.end)
+        assertEquals(true, h.cutBefore)
     }
 
     @Test fun openPersistsObject() = runTest {
@@ -103,7 +140,7 @@ class MemoryRepoTest {
         assertEquals("La/a;", sigIn(0))
         rpc.onMessage(obj(req(0), 1L shl 62, statics = true))
         rpc.onMessage(st(req(0)))
-        assertEquals(true, r.await().single().statics)
+        assertEquals(true, r.await().objects.single().statics)
         assertEquals(true, store.objs.single().statics)
     }
 
@@ -119,6 +156,7 @@ class MemoryRepoTest {
         assertEquals("com.example.app.util.Helper", s.hits.single().retainers.single().classSig)
         assertEquals(3 to 5, s.hits.single().start to s.hits.single().end)
         assertEquals(1, store.texts.size)
+        assertEquals("La/a;", store.texts[0].hits.single().retainers.single().classSig)  // crudo en la base
         assertEquals(1L, s.id)
     }
 
@@ -135,6 +173,7 @@ class MemoryRepoTest {
         )
         val run = r.await()
         assertEquals(1, store.runs.size)
+        assertEquals("La/a;", store.runs[0].classes[0].classSig)
         assertEquals("com.example.app.util.Helper", run.classes[0].classSig)
         assertTrue(run.sites[0].frames.isNotEmpty())
     }

@@ -272,4 +272,37 @@ class SessionControllerTest {
         val err = awaitState(c, pkg, SessionState.FAILED).error!!
         assertTrue(err, err.contains("esta base la creó una versión más nueva del Inspector"))
     }
+
+    /** Enlace con memoria: Hello v3 + AGENT_CAPS y, si [waitReq], espera a que salga un comando de memoria antes de cerrar. */
+    private class MemLink(val caps: Int, val sent: MutableList<ByteArray>, val waitReq: Boolean) : AgentLink {
+        override fun send(frame: ByteArray) { sent.add(frame) }
+        override fun messages(): Flow<AgentMessage> = flow {
+            emit(AgentMessage.Hello(3, 5, "com.m", false))
+            emit(AgentMessage.AgentCaps(caps))
+            if (waitReq) withTimeoutOrNull(3_000) { while (sent.none { it.size > 4 && it[4] == 0x86.toByte() }) delay(5) }
+        }
+        override fun close() {}
+    }
+
+    private fun memController(link: AgentLink) = SessionController(
+        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _ -> Result.success(5) }, { link },
+    )
+
+    @Test fun agentCapsReachesLiveSessionAndRpc() = runBlocking {
+        val c = memController(MemLink(129, Collections.synchronizedList(ArrayList()), false))
+        c.launch("com.caps", false)
+        val s = awaitState(c, "com.caps", SessionState.ENDED)
+        assertEquals(129, s.memCaps)
+        assertEquals(null, c.rpc("com.caps"))  // conexión terminada: ya no hay rpc
+    }
+
+    @Test fun disconnectFailsPendingMemoryRequest() = runBlocking {
+        val c = memController(MemLink(1, Collections.synchronizedList(ArrayList()), true))
+        c.launch("com.pend", false)
+        val rpc = withTimeout(5_000) { while (c.rpc("com.pend")?.caps != 1) delay(5); c.rpc("com.pend")!! }
+        val e = runCatching { rpc.heapHisto() }.exceptionOrNull() as com.lordmacu.inspector.memory.MemoryException
+        assertEquals("La app se desconectó", e.message)
+        awaitState(c, "com.pend", SessionState.ENDED)
+        assertEquals(null, c.rpc("com.pend"))
+    }
 }
