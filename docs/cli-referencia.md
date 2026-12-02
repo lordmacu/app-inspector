@@ -461,7 +461,7 @@ call <pkg> <Clase.método> [<args-JSON>] [--on #n|Clase@hash | --on-new] [--on-m
 ```
 - `<args-JSON>`: arreglo JSON de argumentos (empieza por `[`, hasta 3500 caracteres).
 - Receptor del método (uno de tres): **estático** (sin flag) · **instancia existente** (`--on #n` o `--on Clase@hash`, un objeto vivo) · **instancia nueva** (`--on-new`).
-- `--on-new` (llega con un cambio aún sin integrar en esta rama; no está en el código que se leyó para este documento): el agente crea una instancia temporal de la clase con su constructor sin argumentos (`<init>()V`) y llama el método sobre ella. Alternativa a `--on` cuando no tienes un handle vivo. La clase debe tener constructor público sin argumentos; si no lo tiene o falla, error de semántica (status 6: "la clase no tiene constructor sin argumentos" / "el constructor falló al crear la instancia"). No se combina con `--on`; para métodos estáticos no hace falta ninguno.
+- `--on-new`: el agente crea una instancia temporal de la clase con su constructor sin argumentos (`<init>()V`) y llama el método sobre ella. Alternativa a `--on` cuando no tienes un handle vivo. La clase debe tener constructor público sin argumentos; si no lo tiene o falla, error de semántica (status 6: "la clase no tiene constructor sin argumentos" / "el constructor falló al crear la instancia"). No se combina con `--on`; para métodos estáticos no hace falta ninguno.
 - `--on-main`: ejecuta en el hilo principal.
 - `--timeout s`: 1 a 60 s (por defecto 5).
 - `--sig firma`: desambigua sobrecargas (hasta 600 caracteres).
