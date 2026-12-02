@@ -132,6 +132,18 @@ class SessionRecorderTest {
         assertEquals(libs, com.lordmacu.inspector.wire.NativeLibsJson.decode(storeFor("com.nl").sessions().single().nativeLibs))
     }
 
+    @Test fun repeatedNativeLibsWrittenOnce() = runBlocking {
+        var calls = 0
+        val st = object : SessionStore(ctx, "com.nl1") {
+            override fun setNativeLibs(sessionId: Long, json: String) { calls++; super.setNativeLibs(sessionId, json) }
+        }
+        val l = AgentMessage.NativeLibs(listOf(com.lordmacu.inspector.wire.NativeLib(3, "a", "b")))
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.nl1", true), l, l, l)
+        SessionRecorder({ st }, capacity = 100, maxBatch = 10) { System.currentTimeMillis() }
+            .record("com.nl1", "1", 5, flow { msgs.forEach { emit(it) } }) { }
+        assertEquals(1, calls)
+    }
+
     @Test fun protocolV2IsAccepted() = runBlocking {
         val msgs = listOf(AgentMessage.Hello(2, 5, "com.v2", true)) + events(2)
         var last: LiveSession? = null

@@ -3,7 +3,6 @@ package com.lordmacu.inspector.wire
 import com.lordmacu.inspector.wire.AgentMessage.*
 
 object TextFormat {
-    private val LF = 10.toChar().toString()
     /** Línea de traza para ENTER/EXIT; null para el resto de mensajes. */
     fun line(m: AgentMessage, defs: Map<Long, MethodDef>): String? = when (m) {
         is Enter -> indent(m.depth) + "-> " + name(m.key, defs) + "(" + m.args.joinToString(", ") { value(it) } + ")"
@@ -11,7 +10,7 @@ object TextFormat {
             (if (m.value is WireValue.Void) "" else " = " + value(m.value)) +
             (if (m.threw) " !exception" else "")
         // Una línea `[native] <tipo> <nombre>` por librería (sin librerías: nada que imprimir).
-        is NativeLibs -> m.libs.joinToString(LF) { escape("[native] ${it.kindLabel} ${it.name}") }.ifEmpty { null }
+        is NativeLibs -> m.libs.joinToString("\n") { escape("[native] ${it.kindLabel} ${it.name}") }.ifEmpty { null }
         else -> null
     }
 

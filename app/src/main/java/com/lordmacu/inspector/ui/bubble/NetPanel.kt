@@ -135,7 +135,8 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0, nativeLibs: List<Nat
 
 /** Aviso de red nativa: el tráfico de esas librerías no pasa por los ganchos Java. */
 internal fun nativeWarning(libs: List<NativeLib>): String =
-    "Esta app usa red nativa: parte del tráfico no será visible (" + libs.joinToString(", ") { it.name } + ")"
+    "Esta app usa red nativa (" + libs.map { it.name }.distinct().joinToString(", ") +
+        "): el tráfico de esas librerías no pasa por los ganchos Java, así que no lo verás aquí."
 
 private class Toast(val text: String)
 

@@ -269,7 +269,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         )
     }
 
-    fun setNativeLibs(sessionId: Long, json: String) {
+    open fun setNativeLibs(sessionId: Long, json: String) {
         writableDatabase.execSQL("UPDATE sessions SET native_libs=? WHERE id=?", arrayOf<Any>(json, sessionId))
     }
 

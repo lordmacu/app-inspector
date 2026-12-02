@@ -23,6 +23,6 @@ data class LiveSession(
     val hookDropped: Long = 0,
     /** Resumen de los ganchos de pantalla pedidos al conectar ("Pantallas: 4 instalados, 2 pendientes…"); null si no hubo. */
     /** Librerías nativas de red detectadas por el agente (su tráfico no lo ven los ganchos Java). */
-    val nativeLibs: List<com.lordmacu.inspector.wire.NativeLib> = emptyList(),
     val screenHooks: String? = null,
+    val nativeLibs: List<com.lordmacu.inspector.wire.NativeLib> = emptyList(),
 )

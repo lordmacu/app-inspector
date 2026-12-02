@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.SessionInfo
+import com.lordmacu.inspector.ui.bubble.nativeWarning
 import com.lordmacu.inspector.wire.NativeLibsJson
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -262,8 +263,8 @@ private fun SessionItem(s: SessionInfo, isLive: Boolean, onRename: (Long, String
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(s.name, style = MaterialTheme.typography.bodyMedium)
-            NativeLibsJson.decode(s.nativeLibs).takeIf { it.isNotEmpty() }?.let {
-                Text("Red nativa: " + it.joinToString(", ") { l -> l.name } + " (su tráfico no se captura)",
+            remember(s.nativeLibs) { NativeLibsJson.decode(s.nativeLibs) }.takeIf { it.isNotEmpty() }?.let {
+                Text(nativeWarning(it),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             Text(
