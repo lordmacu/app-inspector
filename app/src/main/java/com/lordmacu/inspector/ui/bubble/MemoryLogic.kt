@@ -150,7 +150,7 @@ class MemLoader<T>(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: MemorySourceException) {
-                MemState.Failed(if (e.status == 6 && !e.message.isNullOrBlank()) e.message!! else statusMessage(e.status))
+                MemState.Failed(if ((e.status == 5 || e.status == 6) && !e.message.isNullOrBlank()) e.message!! else statusMessage(e.status))
             } catch (e: Exception) {
                 MemState.Failed(GENERIC_ERROR)
             }

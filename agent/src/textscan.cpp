@@ -80,18 +80,18 @@ int32_t findUnits(const Needle& nd, const uint8_t* b, size_t n, bool be) noexcep
 
 bool prepareNeedle(const MemCmd& c, Needle& out, std::string& err) {
   const std::string& p = c.pattern;
-  if (p.empty()) { err = "patron vacio"; return false; }
-  if (p.size() > kMaxTextPattern) { err = "patron de mas de 256 bytes"; return false; }
+  if (p.empty()) { err = "patrón vacío"; return false; }
+  if (p.size() > kMaxTextPattern) { err = "patrón de más de 256 bytes"; return false; }
   out = Needle{};
   if (c.mode & MODE_RAW) {
-    if (!(c.where & WHERE_BYTES)) { err = "un patron en bytes crudos solo busca en byte[]"; return false; }
+    if (!(c.where & WHERE_BYTES)) { err = "un patrón en bytes crudos solo busca en byte[]"; return false; }
     out.raw = p;
     out.where = WHERE_BYTES;
     return true;
   }
   out.where = c.where & (WHERE_STRING | WHERE_CHARS | WHERE_BYTES);
-  if (!out.where) { err = "falta donde buscar"; return false; }
-  if (!decodeUtf8(p, out.u16)) { err = "el patron no es UTF-8 valido"; return false; }
+  if (!out.where) { err = "falta dónde buscar"; return false; }
+  if (!decodeUtf8(p, out.u16)) { err = "el patrón no es UTF-8 válido"; return false; }
   out.u8 = p;
   for (char16_t u : out.u16) {
     out.u16le.push_back(static_cast<char>(u & 0xFF));

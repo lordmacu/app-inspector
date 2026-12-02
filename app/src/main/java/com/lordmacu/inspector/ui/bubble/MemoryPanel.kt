@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.ui.bubble
 
 import androidx.compose.foundation.clickable
+import com.lordmacu.inspector.service.SessionState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,9 +47,16 @@ import kotlinx.coroutines.withContext
 internal fun MemoryPanel(ctrl: BubbleController, pkg: String, live: LiveSession, draft: CaptureConfig?, onDraftUsed: () -> Unit) {
     if (live.memCaps == 0) {
         Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Esta app no tiene Memoria disponible: el agente es de una versión anterior.")
-            Text("Relánzala con el Inspector actualizado para usar Memoria.", fontSize = 12.sp, color = Color.Gray)
-            Button(onClick = { ctrl.relaunch(pkg, false) }) { Text("Relanzar con inspector") }
+            when {
+                live.state == SessionState.DISCONNECTED || live.state == SessionState.ENDED || live.state == SessionState.FAILED ->
+                    Text("La app no está conectada: vuelve a conectarla para usar Memoria.")
+                live.helloVersion in 1..2 -> {
+                    Text("Esta app no tiene Memoria disponible: el agente es de una versión anterior.")
+                    Text("Relánzala con el Inspector actualizado para usar Memoria.", fontSize = 12.sp, color = Color.Gray)
+                    Button(onClick = { ctrl.relaunch(pkg, false) }) { Text("Relanzar con inspector") }
+                }
+                else -> Text("La Memoria todavía no está lista en esta app; reintenta en un momento.")
+            }
         }
         return
     }

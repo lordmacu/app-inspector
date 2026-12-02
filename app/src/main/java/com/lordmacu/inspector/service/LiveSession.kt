@@ -31,6 +31,8 @@ data class LiveSession(
     val screenHooks: String? = null,
     /** Bits de AGENT_CAPS de esta conexión (0 = aún no llegó o agente viejo: sin Memoria). */
     val memCaps: Int = 0,
+    /** Versión del protocolo que anunció el agente en su HELLO (0 = aún no llegó). */
+    val helloVersion: Int = 0,
     /** Librerías nativas de red detectadas por el agente (su tráfico no lo ven los ganchos Java). */
     val nativeLibs: List<com.lordmacu.inspector.wire.NativeLib> = emptyList(),
     /** Capturas de objetos por nombre de gancho: estado, omitidas y recortadas (visibles para el usuario). */

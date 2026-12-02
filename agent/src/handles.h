@@ -17,7 +17,7 @@ jlong handleNext() noexcept;
 size_t handlesRoom();                     // lugares que quedan para anotar
 void handlesNote(jlong handle, uint64_t gen);
 constexpr const char* kHandlesFull =
-    "tope de 100 000 handles en esta conexion: cerra y volve a abrir la sesion para liberarlos";
+    "tope de 100 000 handles en esta conexión: cierra y vuelve a abrir la sesión para liberarlos";
 
 // Tag del objeto (lo etiqueta si no tenia): una clase recibe su tag de clase del registro; otro objeto, un handle nuevo
 // anotado con gen. 0 si no hay lugar o JVMTI falla; *why (si no es nullptr) dice por que.

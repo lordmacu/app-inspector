@@ -407,4 +407,35 @@ class SessionControllerTest {
         val s = awaitState(c, "com.fail", SessionState.ENDED)
         assertTrue(s.captures.getValue("cap.Sesion.iniciar").note!!.contains("roto"))
     }
+
+    @Test fun liveCaptureWithoutReplyTimesOutAndLateResultStillApplies() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val configs = java.util.concurrent.CopyOnWriteArrayList<CaptureConfig>()
+        fun isCapAdd(f: ByteArray) = f.size > 4 && f[4] == 0x85.toByte() && String(f, Charsets.ISO_8859_1).contains("|capture|")
+        lateinit var c: SessionController
+        var sawNoReply = false
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { sent.add(frame) }
+            override fun messages(): Flow<AgentMessage> = flow {
+                emit(AgentMessage.Hello(3, 5, "com.c", false)); emit(AgentMessage.AgentCaps(64))
+                withTimeoutOrNull(5_000) { while (sent.count(::isCapAdd) < 2) delay(5) }
+                // Sin respuesta: vence el plazo y se ve "Sin respuesta del agente"; después llega tarde y corrige.
+                sawNoReply = withTimeoutOrNull(5_000) { while (c.live.value["com.latecap"]?.captures?.get("cap.Otra.m")?.note != "Sin respuesta del agente") delay(5); true } == true
+                val req = java.nio.ByteBuffer.wrap(sent.filter(::isCapAdd)[1], 5, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+                emit(AgentMessage.HooksResult(req, 0, listOf(HookAddResult(1, 0))))
+                delay(200)
+            }
+            override fun close() {}
+        }
+        c = SessionController(scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _ -> Result.success(5) }, { link }, captureConfigs = { configs })
+        c.capReplyTimeoutMs = 100
+        configs.add(CaptureConfig("com.x.Sesion", "iniciar"))
+        c.launch("com.latecap", false)
+        withTimeout(5_000) { while (sent.count(::isCapAdd) < 1) delay(5) }
+        val nuevo = CaptureConfig("com.x.Otra", "m"); configs.add(nuevo)
+        assertEquals(true, c.addCapture("com.latecap", nuevo))
+        val s = awaitState(c, "com.latecap", SessionState.ENDED)
+        assertTrue(sawNoReply)
+        assertEquals(0, s.captures.getValue("cap.Otra.m").state)
+    }
 }

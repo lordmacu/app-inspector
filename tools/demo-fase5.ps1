@@ -235,7 +235,7 @@ try {
         try { $alj = $al | ConvertFrom-Json } catch { $alj = $null; Write-Host "(alloc no devolvió JSON: $($al.Substring(0, [Math]::Min(300, $al.Length))))" }
         Write-Host "alloc 5 --every 16: $(if ($alj) { Short ($alj.classes | Select-Object -First 3) })"
         $res['alloc 5 --every 16: Burbuja entre las 3 primeras clases'] = (@($alj.classes | Select-Object -First 3 | Where-Object { $_.class -match 'Burbuja' }).Count -ge 1)
-        # Sobrecarga: alloc-fast (1 000 000 de burbujas sin pausas). Una corrida de calentamiento descartada, la base sin muestreo y la medida con muestreo.
+        # Sobrecarga: alloc-fast (1 M de Burbuja + 1 M de byte[256] = 2 M de asignaciones, sin pausas). Una corrida de calentamiento descartada, la base sin muestreo y la medida con muestreo.
         $fastRe = 'alloc-fast-done ms=(\d+)'
         [void](Scenario 'alloc-fast' $fastRe)
         $m0 = Scenario 'alloc-fast' $fastRe
@@ -244,15 +244,23 @@ try {
         Start-Sleep -Seconds 2
         $m1 = Scenario 'alloc-fast' $fastRe
         $samp = if ($m1) { [int]$m1.Groups[1].Value } else { $null }
-        [void](Receive-Job $job -Wait -AutoRemoveJob)
+        $fj = (Receive-Job $job -Wait -AutoRemoveJob) -join "`n"
+        $fst = $null
+        # El aviso de ctl alloc (stderr) puede venir antes del JSON.
+        try { $fst = $fj.Substring($fj.IndexOf('{')) | ConvertFrom-Json } catch { }
+        $sampled = if ($fst) { [int64]$fst.sampled } else { 0 }
+        $totalEv = if ($fst) { [int64]$fst.total.count } else { 0 }
         Write-Host "alloc-fast ms: sin muestreo=$base, con muestreo (N por defecto, 64)=$samp"
         if ($null -ne $base -and $base -lt 5) { Write-Host "base demasiado pequeña ($base ms): la medida no distingue el costo" }
         # Spec 8b.1: <= 3x sin piso. Si pasa de 3x con N=64 es una limitacion conocida de ART (costo fijo por evento): [INFO] con la razon, no FAIL.
-        if ($null -ne $base -and $null -ne $samp -and $base -ge 5) {
+        Write-Host "alloc-fast ventana: total=$totalEv muestreados=$sampled"
+        $res['alloc-fast: el muestreo estuvo activo durante toda la corrida (total >= 2 000 000, muestreados > 0)'] = ($totalEv -ge 2000000 -and $sampled -gt 0)
+        if ($null -ne $base -and $null -ne $samp -and $base -ge 5 -and $totalEv -ge 2000000 -and $sampled -gt 0) {
             $ratio = [math]::Round($samp / $base, 2)
             if ($samp -le 3 * $base) { $res["alloc-fast con muestreo <= 3x (sin $base ms, con $samp ms, razon $ratio)"] = $true }
-            else { $info["alloc-fast con muestreo N=64: razon $ratio x (sin $base ms, con $samp ms) > 3x: limitacion conocida de ART, ver spec 8b.1 Riesgos"] = $true }
-        } else { $res["alloc-fast: medida valida (sin $base ms, con $samp ms; base >= 5 ms)"] = $false }
+            elseif ($samp -gt 6 * $base) { $res["alloc-fast con muestreo N=64: razon $ratio x > 6x (sin $base ms, con $samp ms)"] = $false }
+            else { $info["alloc-fast con muestreo N=64: razon $ratio x (sin $base ms, con $samp ms) entre 3x y 6x: limitacion conocida de ART, ver spec 8b.1 Riesgos"] = $true }
+        } elseif ($null -eq $base -or $null -eq $samp -or $base -lt 5) { $res["alloc-fast: medida valida (sin $base ms, con $samp ms; base >= 5 ms)"] = $false }
 
         # ---- 3) estáticos ----
         Write-Host "`n===== 3) Estáticos ====="

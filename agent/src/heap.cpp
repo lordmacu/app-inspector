@@ -817,7 +817,7 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
   auto count = static_cast<uint32_t>(hits.size());
   bool cutWalk = ctx.timedOut || ctx.full;
-  const char* cutMsg = ctx.timedOut ? "tiempo agotado (10 s): puede haber más coincidencias" : "hay más coincidencias que el maximo pedido";
+  const char* cutMsg = ctx.timedOut ? "tiempo agotado (10 s): puede haber más coincidencias" : "hay más coincidencias que el máximo pedido";
   if (hits.size() == 0) {
     if (cutWalk) rep.status(5, 0, pause, cutMsg); else rep.status(0, 0, pause, "ok");
     return;
@@ -936,7 +936,7 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
   auto handle = static_cast<jlong>(c.handle);
   jobject o = objectForTag(ti, jni, handle);
-  if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo libero"); return; }
+  if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo liberó"); return; }
   bool cls = isClassHandle(c.handle);
   auto close = [&](bool more) {
     if (more) rep.status(5, 1, 0, "hay más campos: pide desde un índice mayor");
@@ -997,7 +997,7 @@ void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   }
   auto target = static_cast<jlong>(c.handle);
   jobject o = objectForTag(ti, jni, target);
-  if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo libero"); return; }
+  if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo liberó"); return; }
   jni->DeleteLocalRef(o);  // ninguna referencia nuestra durante el recorrido (seria una raiz mas)
   scanClasses(ti, jni, nullptr, nullptr);  // los referentes que son clases ya tienen su tag de clase
   size_t cap = std::min<size_t>(c.max ? std::min(c.max, kRefsMax) : kRefsDefault, handlesRoom());
@@ -1090,7 +1090,7 @@ void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   // OBJ_REFERRERS siempre cierra con REPLY_STATUS: lleva la pausa de FollowReferences (y 5 si HEAP_REFS no entro).
   if (!cut) rep.status(0, n, pause, "ok");
   else rep.status(5, n, pause, ctx.aborted ? "tiempo agotado (5 s): puede haber más retenedores"
-                                           : "hay más retenedores que el maximo pedido");
+                                           : "hay más retenedores que el máximo pedido");
 }
 
 }  // namespace insp
