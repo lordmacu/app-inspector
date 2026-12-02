@@ -129,6 +129,17 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
 
     private class Row(val ended: Boolean, val eventTotal: Long, val hookTotal: Long, val eventMark: Long, val hookMark: Long)
     private fun stopResult(): IndexResult = if (stoppedByDelete) IndexResult.SessionDeleted else IndexResult.Cancelled
+
+    /**
+     * Al día. Si la sesión ya está CERRADA y completa ([finished]), se saca del registro del store: volver a pedirla
+     * crea una instancia nueva que solo hace `ensureValFts` (sin reset ni inserts, sin carrera), así la unicidad por
+     * instancia solo se conserva para sesiones VIVAS y el registro no crece sin cota (I1). Una viva nunca llega aquí con
+     * [finished] (no está `ended`), así que queda fijada.
+     */
+    private fun done(): IndexResult {
+        if (finished) store.releaseIndexer(sessionId, this)
+        return IndexResult.UpToDate
+    }
     private class Gone : RuntimeException()
     private class Stopped : RuntimeException()
 
@@ -162,7 +173,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
                 val wantH = r.hookMark < minOf(uptoH, r.hookTotal)
                 val bounded = uptoE != Long.MAX_VALUE || uptoH != Long.MAX_VALUE
                 val needsFinish = r.ended && !finished && !bounded
-                if (!wantE && !wantH && !needsFinish) return IndexResult.UpToDate
+                if (!wantE && !wantH && !needsFinish) return done()
                 val evs = if (wantE) store.events(sessionId, r.eventMark, chunk) else emptyList()
                 val hks = ArrayList<HookRow>()
                 var after = r.hookMark
@@ -171,7 +182,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
                     if (page.isEmpty()) break
                     hks += page; after = page.last().seq
                 }
-                if (evs.isEmpty() && hks.isEmpty() && !needsFinish) return IndexResult.UpToDate  // contadores por delante de las filas
+                if (evs.isEmpty() && hks.isEmpty() && !needsFinish) return done()  // contadores por delante de las filas
                 var eMark = r.eventMark
                 for (e in evs) {
                     if (docBytes > MAX_BATCH_TEXT) break
@@ -288,10 +299,10 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
 
     /**
      * Escritura de un sublote en transacciones CORTAS y SEPARADAS (I3): ninguna retiene el bloqueo > 15 ms. `net_x` y
-     * `async_edges` (pocas filas) van primero en su propia transacción; el FTS (acotado a [MAX_BATCH_TEXT] por el bucle
-     * de [run]) va con las marcas de agua en la ÚLTIMA transacción, atómicos entre sí (el docid es determinista: sin
-     * esa atomicidad, reanudar duplicaría documentos). Un corte entre transacciones es seguro: toda instancia nueva de
-     * una sesión incompleta hace `reset` (borra `net_x`/`async_edges` y la FTS) y reindexa desde las marcas.
+     * `async_edges` (pocas filas) van primero en su propia transacción; el FTS va troceado por [writeDocsAndMarks], que
+     * co-committea las marcas de agua SOLO en su última transacción (atómicas con el FTS: el docid es determinista, sin
+     * esa atomicidad reanudar duplicaría). Un corte entre transacciones es seguro: toda instancia nueva de una sesión
+     * incompleta hace `reset` (borra `net_x`/`async_edges` y la FTS) y reindexa desde las marcas.
      */
     private fun write(db: SQLiteDatabase, eventMark: Long, hookMark: Long, last: Boolean) {
         val fts = AnalysisSchema.valFts(sessionId)
@@ -316,14 +327,41 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
                 }
             }
         }
-        inWrite(db) {
-            db.compileStatement("INSERT INTO $fts(docid, v) VALUES(?,?)").use { st ->
-                for ((id, text) in docs) { st.clearBindings(); st.bindLong(1, id); st.bindString(2, text); st.executeInsert() }
-            }
-            db.execSQL("UPDATE sessions SET ana_event_seq=?, ana_hook_seq=? WHERE id=?", arrayOf<Any>(eventMark, hookMark, sessionId))
-        }
+        writeDocsAndMarks(db, fts, eventMark, hookMark)
         if (last) finished = true
         clearBatch()
+    }
+
+    /**
+     * Inserta los documentos del FTS agrupándolos para que cada transacción no pase de [MAX_BATCH_TEXT] caracteres, así
+     * ninguna retiene el bloqueo mucho tiempo (I3). Es lo que acota el vaciado de `closeAll` (hasta [MAX_CONNS]
+     * conexiones): cada intercambio produce documentos con docid PROPIO, que se reparten en transacciones acotadas en
+     * vez de ir todos en una. Las marcas de agua se co-commitean SOLO en la última transacción (atómicas con el FTS: el
+     * docid es determinista; sin eso reanudar duplicaría). Un corte antes lo repara el `reset` de la próxima instancia
+     * incompleta. No se parte un documento en filas con el mismo docid porque en FTS4 el docid ES el rowid (único).
+     * shortcut: un ÚNICO documento > [MAX_BATCH_TEXT] (p. ej. un cuerpo HTTP de decenas de KB; `ValueExtractor` corta
+     * cada valor a 64 KiB) va solo en su transacción pero entero, con una retención proporcional a su tamaño (~1.5 ms/
+     * KiB). Son pocos por sesión; si el p99 real sube, partir el texto con un docid que lleve índice de trozo.
+     */
+    private fun writeDocsAndMarks(db: SQLiteDatabase, fts: String, eventMark: Long, hookMark: Long) {
+        val marks = { db.execSQL("UPDATE sessions SET ana_event_seq=?, ana_hook_seq=? WHERE id=?", arrayOf<Any>(eventMark, hookMark, sessionId)) }
+        val entries = docs.entries.toList()
+        if (entries.isEmpty()) { inWrite(db) { marks() }; return }  // sublote sin documentos: las marcas avanzan igual
+        var i = 0
+        while (i < entries.size) {
+            val group = ArrayList<Map.Entry<Long, String>>(); var bytes = 0
+            // el primer doc entra siempre (uno solo grande queda aislado); los siguientes mientras no pasen del tope
+            while (i < entries.size && (group.isEmpty() || bytes + entries[i].value.length <= MAX_BATCH_TEXT)) {
+                group += entries[i]; bytes += entries[i].value.length; i++
+            }
+            val last = i >= entries.size
+            inWrite(db) {
+                db.compileStatement("INSERT INTO $fts(docid, v) VALUES(?,?)").use { st ->
+                    for (e in group) { st.clearBindings(); st.bindLong(1, e.key); st.bindString(2, e.value); st.executeInsert() }
+                }
+                if (last) marks()
+            }
+        }
     }
 
     private fun clearBatch() { docs.clear(); docBytes = 0; netRows.clear(); edges.clear() }
@@ -353,8 +391,11 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
 
     companion object {
         const val MAX_CONNS = 256
-        // Texto por sublote tokenizado dentro de UNA transacción del FTS (I3): medido en el emulador, ~1.5 ms por 1 KiB,
-        // así que 8 KiB mantiene la retención del INSERT del FTS por debajo de ~15 ms (objetivo ≤ 10). net_x/async van aparte.
+        // Tope de texto por transacción del FTS (I3): [writeDocsAndMarks] trocea para que NINGÚN INSERT pase de esto,
+        // incluso un cuerpo HTTP grande o el vaciado de closeAll. Medido ~1.5 ms/KiB → 8 KiB ≈ ≤12 ms de trabajo de
+        // inserción por transacción. shortcut: el TIEMPO total con el bloqueo puede superar 15 ms por el autocheckpoint
+        // periódico del WAL (piso ~cientos de ms en el emulador, común a todo escritor, no al INSERT); eso NO lo acota
+        // este valor — la puerta de la demo mira el p99 y la gestión de checkpoint quedó fuera de 3b.
         const val MAX_BATCH_TEXT = 8_000
     }
 }

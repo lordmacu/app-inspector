@@ -312,6 +312,44 @@ class AnalysisIndexerTest {
         assertEquals(1000, count(s.readableDatabase, "SELECT COUNT(*) FROM val_fts_${id}_docsize"))  // sin docids duplicados
     }
 
+    /** I1: una sesión CERRADA y completa se suelta del registro al indexarse (acota el mapa); una VIVA queda fijada. */
+    @Test fun completeSessionReleasedButLivePinned() = runBlocking {
+        val s = store()
+        val live = s.openSession("1", 1, 1)
+        s.appendBatch(live, listOf(enter(1, "viva")))
+        val lix = s.analysisIndexer(live)
+        assertTrue(lix.catchUp())
+        assertSame(lix, s.analysisIndexer(live))  // viva (no ended): sigue fijada
+
+        val closed = s.openSession("2", 2, 2)
+        s.appendBatch(closed, listOf(enter(1, "cerrada")))
+        s.closeSession(closed, 100, 0)
+        val cix = s.analysisIndexer(closed)
+        assertTrue(cix.catchUp())
+        assertNotSame(cix, s.analysisIndexer(closed))  // cerrada y completa: soltada del registro
+    }
+
+    /** I2: un valor mayor que MAX_BATCH_TEXT se indexa ENTERO (su transacción queda aislada, no se trunca ni se pierde). */
+    @Test fun largeDocFullyIndexed() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        val big = "fx-inicio-1122 " + "palabra ".repeat(3000) + "fx-final-7788"  // ~24 KB > MAX_BATCH_TEXT (8 KB)
+        s.appendBatch(id, listOf(enter(1, big)))
+        assertTrue(s.analysisIndexer(id).catchUp())
+        val db = s.readableDatabase
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx inicio 1122\"'"))
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx final 7788\"'"))
+    }
+
+    /** I2: muchos documentos (distinto docid) que suman mucho más que MAX_BATCH_TEXT se reparten en varias transacciones acotadas. */
+    @Test fun manyDocsChunkedAcrossTransactions() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, (1..500).map { enter(it.toLong(), "valor-unico-$it-" + "x".repeat(200)) })  // 500×~215 chars ≫ 8 KB
+        assertTrue(s.analysisIndexer(id).catchUp())
+        val db = s.readableDatabase
+        assertEquals(500, count(db, "SELECT COUNT(*) FROM val_fts_${id}_docsize"))  // todos indexados, sin choques de docid
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"valor unico 250\"'"))
+    }
+
     @Test fun deleteBatchesValFtsViaGoneAndSweeps() = runBlocking {
         val s = store(); val id = s.openSession("1", 1, 1)
         s.appendBatch(id, (1..200).map { enter(it.toLong(), "valor-$it") })

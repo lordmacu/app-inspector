@@ -257,9 +257,11 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
 
     /** Para el indexador al cerrar y no vuelve a abrir la base por su cuenta (los avisos posteriores se ignoran). */
     override fun close() {
-        stopIndexers(null)
+        // Apagar los interruptores ANTES de detener: así una tarea ya encolada en anaExec no hace getOrPut de una
+        // instancia nueva (no detenida) tras vaciar el registro.
         indexObjects = false
         indexAnalysis = false
+        stopIndexers(null)
         if (anaExecLazy.isInitialized()) {
             anaExecLazy.value.shutdownNow()
             anaExecLazy.value.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS)
@@ -639,6 +641,13 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
         l.forEach { it.stop(deleted = sessionId != null) }
     }
+
+    /**
+     * El indexador se saca a sí mismo del registro al terminar una sesión CERRADA y completa (I1): así el mapa queda
+     * acotado a ~las sesiones vivas. Solo quita [instance] si sigue siendo la del registro (otra ya pudo reemplazarla).
+     */
+    internal fun releaseIndexer(sessionId: Long, instance: com.lordmacu.inspector.analysis.AnalysisIndexer) =
+        synchronized(analysisIndexers) { if (analysisIndexers[sessionId] === instance) analysisIndexers.remove(sessionId) }
 
     /** Borra `net_x`/`async_edges` de la sesión por lotes de [DELETE_BATCH] (cada uno su transacción corta, medida): el `reset` del indexador no retiene la escritura. */
     internal fun deleteAnalysisRowsBatched(sessionId: Long) {
