@@ -20,7 +20,7 @@ import kotlin.system.exitProcess
 object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo>\n" +
-            "  screen <pkg> | ui <pkg> | mapping <pkg> <versión> <mapping.txt> | sessions <pkg> | import <archivo.inspector> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
+            "  screen <pkg> | ui <pkg> | mapping <pkg> <versión> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
             "  --net: red decodificada (HTTP, WebSocket...) en una línea por intercambio; --headers (implica --net): además las " +
@@ -37,7 +37,6 @@ object InspectorCtl {
             "app-launch" -> if (args.size in 2..3 && (args.size == 2 || args[2] == "--trace")) query("launch ${args[1]} ${if (args.size == 3) 1 else 0}", 120_000) else usage()
             "mapping" -> if (args.size == 4) mappingPut(args[1], args[2], args[3]) else usage()
             "sessions" -> if (args.size == 2) query("sessions ${args[1]}") else usage()
-            "import" -> if (args.size == 2) importArchive(args[1]) else usage()
             else -> usage()
         }
     }
@@ -287,21 +286,6 @@ object InspectorCtl {
         val f = java.io.File(path)
         if (!f.isFile) { println("err no existe $path"); exitProcess(1) }
         query("mapping $pkg $version ${f.length()}", 120_000, f)
-    }
-
-    /** Lee el paquete de `manifest.json` (el Inspector no puede leer /data/local/tmp) y manda el archivo por el socket. */
-    private fun importArchive(path: String) {
-        val f = java.io.File(path)
-        if (!f.isFile) { println("err no existe $path"); exitProcess(1) }
-        val pkg = try {
-            java.util.zip.ZipFile(f).use { z ->
-                val e = z.getEntry("manifest.json") ?: throw IllegalArgumentException("falta manifest.json")
-                if (e.size !in 1..(1L shl 20)) throw IllegalArgumentException("manifest.json de tamaño no válido")
-                org.json.JSONObject(z.getInputStream(e).use { it.readBytes().toString(Charsets.UTF_8) }).getString("pkg")
-            }
-        } catch (e: Exception) { println("err no es un .inspector válido: ${e.message}"); exitProcess(1) }
-        if (!PackageGuard.isValidName(pkg)) { println("err el paquete del archivo no es válido"); exitProcess(1) }
-        query("import $pkg ${f.length()} ${java.net.URLEncoder.encode(f.name, "UTF-8").replace("*", "%2A").replace("+", "%20")}", 300_000, f)
     }
 
     private fun usage(): Nothing { System.err.println(USAGE); exitProcess(2) }

@@ -10,7 +10,6 @@ import com.lordmacu.inspector.daemon.DaemonClient
 import com.lordmacu.inspector.service.ForegroundWatcher
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.service.LiveSession
-import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionInfo
 import com.lordmacu.inspector.store.SessionStore
@@ -236,10 +235,10 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         const val POLL_MS = 3_000L
     }
 
-    /** Último resultado de exportar/importar una sesión, por app (texto en español para su fila). */
+    /** Último resultado de exportar una sesión, por app (texto en español para su fila). */
     val sessionMessage = MutableStateFlow<Map<String, String>>(emptyMap())
 
-    /** Operación en curso por app ("Exportando…" / "Importando…"): bloquea otra y se puede cancelar. */
+    /** Exportación en curso por app ("Exportando…"): bloquea otra y se puede cancelar. */
     val sessionBusy = MutableStateFlow<Map<String, String>>(emptyMap())
     private val sessionJobs = HashMap<String, kotlinx.coroutines.Job>()
 
@@ -267,31 +266,6 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
                 "Sesión exportada a Documents/AppInspector/$pkg/."
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { "No se pudo exportar la sesión (revisa el espacio libre y el permiso de almacenamiento)." }
-        }
-    }
-
-    /** Importa un `.inspector` elegido con OpenDocument a la base de [pkg] (el archivo se valida entero antes de tocarla). */
-    fun importSession(pkg: String, uri: android.net.Uri) = runSessionJob(pkg, "Importando…") {
-        withContext(Dispatchers.IO) {
-            val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-            try {
-                val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "archivo.inspector"
-                val input = ctx.contentResolver.openInputStream(uri) ?: return@withContext "No se pudo abrir el archivo."
-                input.use {
-                    com.lordmacu.inspector.store.SessionArchive.import(
-                        it, pkg, java.io.File(ctx.cacheDir, "import"), ::storeFor,
-                        { p, id -> com.lordmacu.inspector.store.Exporter.shotsDir(ctx, p, id) }, name,
-                        canImport = { p -> live.value[p]?.state.let { st -> st != SessionState.RECORDING && st != SessionState.STARTING } },
-                        cancelled = { job?.isCancelled == true },
-                    )
-                }
-                "Sesión importada."
-            } catch (e: com.lordmacu.inspector.store.ImportException) {
-                e.message ?: "Archivo rechazado."
-            } catch (e: Exception) {
-                "No se pudo importar el archivo."
-            }
         }
     }
 

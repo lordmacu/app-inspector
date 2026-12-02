@@ -96,13 +96,6 @@ fun AppsScreen(vm: AppsViewModel) {
     val sessionMessage by vm.sessionMessage.collectAsState()
     val sessionBusy by vm.sessionBusy.collectAsState()
     val exportOnClose by vm.exportOnClose.collectAsState()
-    var sessionImportFor by remember { mutableStateOf<String?>(null) }
-    val sessionPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val pkg = sessionImportFor
-        sessionImportFor = null
-        if (uri != null && pkg != null) vm.importSession(pkg, uri)
-    }
-
     var confirmFor by remember { mutableStateOf<String?>(null) }
     confirmFor?.let { pkg ->
         val v = mappings[pkg]?.version ?: "?"
@@ -177,7 +170,6 @@ fun AppsScreen(vm: AppsViewModel) {
                     onRename = { id, name -> vm.rename(app.pkg, id, name) },
                     onDelete = { id -> vm.delete(app.pkg, id) },
                     onExport = { id -> vm.exportSession(app.pkg, id) },
-                    onImportSession = { sessionImportFor = app.pkg; sessionPicker.launch(arrayOf("*/*")) },
                     sessionMessage = sessionMessage[app.pkg], busy = sessionBusy[app.pkg], onCancelBusy = { vm.cancelSessionJob(app.pkg) },
                 )
             }
@@ -220,7 +212,7 @@ private fun AppItem(
     app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>, storeError: String?,
     fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
     onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit, mapping: MappingState?, onImportMapping: () -> Unit,
-    onExport: (Long) -> Unit, onImportSession: () -> Unit, sessionMessage: String?, busy: String?, onCancelBusy: () -> Unit,
+    onExport: (Long) -> Unit, sessionMessage: String?, busy: String?, onCancelBusy: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Column(Modifier.padding(12.dp)) {
@@ -273,7 +265,6 @@ private fun AppItem(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(busy ?: sessionMessage ?: "", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 if (busy != null) TextButton(onClick = onCancelBusy) { Text("Cancelar") }
-                else TextButton(onClick = onImportSession) { Text("Importar sesión") }
             }
             val liveId = live
                 ?.takeIf { it.state == SessionState.STARTING || it.state == SessionState.RECORDING }
@@ -292,8 +283,7 @@ private fun SessionItem(s: SessionInfo, isLive: Boolean, onRename: (Long, String
             Text(s.name, style = MaterialTheme.typography.bodyMedium)
             Text(
                 dateFmt.format(Date(s.startedAt)) + " · versión ${s.versionName} · ${s.eventCount} eventos · " +
-                    "${s.dropped} descartes" + (if (s.endedAt == null) " · abierta" else " · cerrada") +
-                    (s.importedFrom?.let { " · importada de $it" } ?: ""),
+                    "${s.dropped} descartes" + (if (s.endedAt == null) " · abierta" else " · cerrada"),
                 style = MaterialTheme.typography.bodySmall,
             )
         }

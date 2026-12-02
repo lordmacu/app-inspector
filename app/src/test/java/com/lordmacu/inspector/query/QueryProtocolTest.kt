@@ -35,15 +35,10 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.MappingPut("com.x", "1", 200L shl 20), QueryProtocol.parse("mapping com.x 1 ${200L shl 20}"))
     }
 
-    @Test fun importAndSessionsParse() {
-        assertEquals(QueryRequest.ImportArchive("com.x", 10), QueryProtocol.parse("import com.x 10"))
+    @Test fun sessionsParses() {
         assertEquals(QueryRequest.Sessions("com.x"), QueryProtocol.parse("sessions com.x"))
-        assertEquals(QueryRequest.ImportArchive("com.x", 10, "a b.inspector"), QueryProtocol.parse("import com.x 10 a%20b.inspector"))
-        assertNull(QueryProtocol.parse("import com.x 10 a%0Ab"))
-        assertNull(QueryProtocol.parse("import com.x 0"))
-        assertNull(QueryProtocol.parse("import com.x ${(2L shl 30) + 1}"))
-        assertNull(QueryProtocol.parse("import com.x"))
         assertNull(QueryProtocol.parse("sessions ../x"))
+        assertNull(QueryProtocol.parse("import com.x 10"))
     }
 
     @Test fun okFrameHasExactLength() {

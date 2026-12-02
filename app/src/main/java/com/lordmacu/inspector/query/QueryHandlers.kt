@@ -7,9 +7,6 @@ import com.lordmacu.inspector.screens.ScreenSpan
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.service.InspectorService
 import com.lordmacu.inspector.service.SessionState
-import com.lordmacu.inspector.store.Exporter
-import com.lordmacu.inspector.store.ImportException
-import com.lordmacu.inspector.store.SessionArchive
 import com.lordmacu.inspector.store.SessionStores
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
@@ -96,42 +93,6 @@ open class QueryHandlers(
                 "\"nativeLibs\":${s.nativeLibs?.let { Json.quote(it) } ?: "null"}," +
                 "\"importedFrom\":${s.importedFrom?.let { Json.quote(it) } ?: "null"},\"objIndexed\":${s.objIndexed}}"
         }.toByteArray()
-    }
-
-    private val importing = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    /** Como [mappingPut]: el archivo llega completo a un temporal de `cacheDir` y solo entonces se valida e importa (uno a la vez). */
-    open fun importArchive(pkg: String, input: InputStream, bytes: Long, name: String? = null): ByteArray {
-        if (!importing.compareAndSet(false, true)) throw QueryException("ya hay una importación en curso")
-        try {
-            if (context.cacheDir.usableSpace < bytes * 2) throw QueryException("no hay espacio suficiente para importar el archivo")
-            val tmp = File.createTempFile("imp", ".inspector", context.cacheDir)
-            try {
-                var left = bytes
-                val buf = ByteArray(64 * 1024)
-                tmp.outputStream().use { out ->
-                    while (left > 0) {
-                        val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                        if (n < 0) throw QueryException("archivo incompleto: llegaron ${bytes - left} de $bytes bytes")
-                        out.write(buf, 0, n); left -= n
-                    }
-                }
-                val r = try {
-                    tmp.inputStream().use {
-                        SessionArchive.import(
-                            it, pkg, File(context.cacheDir, "import"), { p -> SessionStores.get(context, p) },
-                            { p, id -> Exporter.shotsDir(context, p, id) }, name ?: "archivo.inspector",
-                            canImport = { p -> InspectorConnection.service.value?.live?.value?.get(p)?.state.let { it != SessionState.RECORDING && it != SessionState.STARTING } },
-                        )
-                    }
-                } catch (e: ImportException) { throw QueryException(e.message ?: "archivo rechazado") }
-                return "{\"pkg\":${Json.quote(r.pkg)},\"sessionId\":${r.sessionId}}".toByteArray()
-            } finally {
-                tmp.delete()
-            }
-        } finally {
-            importing.set(false)
-        }
     }
 
     open fun launch(pkg: String, trace: Boolean): ByteArray {
