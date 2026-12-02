@@ -259,7 +259,8 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
     val listState = rememberLazyListState()
 
     // Formato (y traducción con el mapping) fuera del hilo principal: con miles de clases y 500+ filas daría tirones.
-    val shown by produceState(emptyList<Pair<EventRow, String>>(), rows, shownDefs, query) {
+    val shown by produceState(emptyList<Pair<EventRow, String>>(), rows, defs, names, query) {  // no shownDefs: su equals resolvería todo en main
+        val shownDefs = resolvedDefs(defs, names)
         value = withContext(Dispatchers.Default) {
             val q = query.trim()
             val lines = rows.mapNotNull { r -> TextFormat.line(r.message, shownDefs)?.let { r to it } }
@@ -373,6 +374,7 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
         if (sel != null) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
                 if (prefix == null) Text("Método desconocido", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                else if (names !== NameResolver.Raw) Text("El prefijo ofuscado puede cubrir varios paquetes reales", fontSize = 11.sp, color = Color.Gray, modifier = Modifier.weight(0.6f))
                 if (prefix != null) {
                     TextButton(onClick = { ctrl.mute(pkg, prefix); selected = null }, modifier = Modifier.weight(1f)) {
                         Text(

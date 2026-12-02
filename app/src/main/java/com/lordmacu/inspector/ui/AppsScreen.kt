@@ -101,13 +101,14 @@ fun AppsScreen(vm: AppsViewModel) {
             title = { Text("Importar mapping.txt") },
             text = {
                 Text(
-                    if (v == "?") "No se pudo leer la versión instalada de la app: no se puede importar."
+                    if (mappings[pkg] == null) "Cargando la versión instalada…"
+                    else if (v == "?") "No se pudo leer la versión instalada de la app: no se puede importar."
                     else "Se guardará para la versión $v instalada de ${apps.firstOrNull { it.pkg == pkg }?.label ?: pkg}. " +
                         "Elige el mapping.txt de esa misma versión; con otro los nombres saldrían mal.",
                 )
             },
             confirmButton = {
-                TextButton(enabled = v != "?", onClick = { confirmFor = null; importFor = pkg; picker.launch(arrayOf("*/*")) }) { Text("Elegir archivo") }
+                TextButton(enabled = v != "?" && mappings[pkg] != null, onClick = { confirmFor = null; importFor = pkg; picker.launch(arrayOf("*/*")) }) { Text("Elegir archivo") }
             },
             dismissButton = { TextButton(onClick = { confirmFor = null }) { Text("Cancelar") } },
         )

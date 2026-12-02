@@ -16,7 +16,8 @@ import android.widget.TextView
 
 /**
  * Capa de "Señalar": cubre la pantalla, captura UN toque (sus coordenadas absolutas) y no deja que llegue a la app.
- * Va sin foco (la tecla atrás no le llega): se cancela con su botón.
+ * Va sin foco (la tecla atrás no le llega): se cancela con su botón. No sirve con TalkBack: la capa consume el toque y
+ * la exploración por voz no puede "señalar" un elemento de la app (limitación conocida).
  */
 @SuppressLint("ViewConstructor")
 internal class PointerLayer(context: Context, private val onPick: (Int, Int) -> Unit, private val onCancel: () -> Unit) : FrameLayout(context) {

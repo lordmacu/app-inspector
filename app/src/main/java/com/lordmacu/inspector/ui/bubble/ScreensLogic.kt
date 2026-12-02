@@ -138,7 +138,7 @@ internal class UiData(
 ) {
     /** Qué cambió respecto a otro sondeo; `now` no cuenta (la lista solo se rehace si hay algo nuevo o pasó mucho tiempo). */
     val signature: List<Any?> by lazy {
-        listOf(spans.size, spans.lastOrNull()?.id, spans.lastOrNull()?.endTs, open.map { it.id }, taps.size, clicks.lastOrNull()?.seq)
+        listOf(spans.size, spans.lastOrNull()?.id, spans.lastOrNull()?.endTs, open.map { it.id }, taps.lastOrNull()?.ts, clicks.lastOrNull()?.seq)
     }
 }
 

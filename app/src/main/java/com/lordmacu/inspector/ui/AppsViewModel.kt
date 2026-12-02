@@ -99,6 +99,7 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var allLoaded = false
+    private var appsSeen = -1
 
     /** Importa el `mapping.txt` elegido (OpenDocument) para la versión instalada de [pkg]; el archivo se lee por flujo. */
     fun importMapping(pkg: String, uri: android.net.Uri) {
@@ -113,7 +114,7 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
                     val d = runCatching { svc.mappingFor(pkg, v) }.getOrNull()
                     "Importado para la versión $v: $n clases." +
                         if (d != null && !mappingMatchesPackage(d, pkg)) {
-                            " Ninguna clase coincide con $pkg: verifica que sea el mapping.txt de la versión $v de esta app."
+                            " Ninguna clase del mapping empieza por el paquete de $pkg (puede ser normal si el código usa otro paquete): verifica que sea el mapping.txt de la versión $v."
                         } else ""
                 } catch (e: IllegalArgumentException) {
                     "El archivo no es un mapping.txt de R8 válido (vacío, sin clases o más grande de lo permitido)."
@@ -175,7 +176,10 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         storeErrors.value = r.errors
         // Todas las apps listadas una vez (y cada vez que cambia algo del servicio); después solo las habilitadas.
         withContext(Dispatchers.IO) {
-            val all = !allLoaded && apps.value.isNotEmpty()
+            // La lista de apps cambió (instalación/desinstalación): se vuelve a leer el mapping de todas.
+            val n = apps.value.size
+            if (n != appsSeen) { appsSeen = n; allLoaded = false }
+            val all = !allLoaded && n > 0
             loadMappings(if (all) en + apps.value.map { it.pkg } else en)
             if (all && InspectorConnection.service.value != null) allLoaded = true
         }
