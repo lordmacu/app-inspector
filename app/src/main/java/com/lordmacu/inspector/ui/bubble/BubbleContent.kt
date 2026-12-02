@@ -133,7 +133,7 @@ fun PanelContent(ctrl: BubbleController) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                         BubbleTab.entries.forEach { t ->
                             TextButton(
-                                onClick = { tab = t }, enabled = tab != t,
+                                onClick = { tab = t; follow = null }, enabled = tab != t,
                                 modifier = Modifier.semantics { contentDescription = if (tab == t) "Pestaña ${t.label}, abierta" else "Abrir la pestaña ${t.label}" },
                             ) { Text(t.label) }
                         }

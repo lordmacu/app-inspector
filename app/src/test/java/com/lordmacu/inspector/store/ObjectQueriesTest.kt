@@ -103,4 +103,28 @@ class ObjectQueriesTest {
         assertEquals("Lcom/fx/Token;", sum.classSig)
         assertEquals(listOf("com.fx.Main"), sum.screens)  // Main (0..15) no toca 20..30;
     }
+
+    @Test fun tieAtPageBoundaryIsKeptWhole() {
+        val msgs = listOf(10L, 20, 20, 20, 30).map { AgentMessage.Exit(it, 1, 0, 1, false, tok(7)) }
+        val (s, id) = store("com.oq.tie", *msgs.toTypedArray())
+        val p1 = ObjectQueries.occurrences(s, id, 7, null, Long.MIN_VALUE, 2, NameResolver.Raw)
+        assertEquals(listOf(10L, 20, 20, 20), p1.map { it.ts })  // el empate de ts=20 llega completo en la página 1
+        val p2 = ObjectQueries.occurrences(s, id, 7, null, p1.last().ts, 2, NameResolver.Raw)
+        assertEquals(listOf(30L), p2.map { it.ts })
+    }
+
+    @Test fun sameTsOrderedBySrcThenSeq() {
+        val (s, id) = store(
+            "com.oq.srcseq",
+            AgentMessage.HookDef(1, "net", "tls"),
+            AgentMessage.Exit(20, 1, 0, 1, false, tok(7)),
+            AgentMessage.Exit(20, 1, 0, 1, false, tok(7)),
+            AgentMessage.Hook(20, 1, 1, 0, 7L, emptyList()),
+            AgentMessage.Hook(20, 1, 1, 0, 7L, emptyList()),
+        )
+        val o = ObjectQueries.occurrences(s, id, 7, null, Long.MIN_VALUE, 50, NameResolver.Raw)
+        assertEquals(listOf(0 to 1L, 0 to 2L, 1 to 1L, 1 to 2L), o.map { it.src to it.seq })
+        val p1 = ObjectQueries.occurrences(s, id, 7, null, Long.MIN_VALUE, 1, NameResolver.Raw)
+        assertEquals(4, p1.size)  // un solo ts: no se parte
+    }
 }

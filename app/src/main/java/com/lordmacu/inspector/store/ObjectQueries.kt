@@ -2,6 +2,7 @@ package com.lordmacu.inspector.store
 
 import com.lordmacu.inspector.screens.ScreenKind
 import com.lordmacu.inspector.ui.NameResolver
+import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.WireValue
 
 /** [src] 0 traza, 1 gancho; [role] como en [ObjRef]. [label]: "← retorno de Steps.parse". */
@@ -13,6 +14,7 @@ data class ObjectSummary(val classSig: String, val hash: Int, val count: Long, v
 object ObjectQueries {
     /** Tope de apariciones que recorre [summary] (el conteo es exacto por debajo). */
     const val SUMMARY_CAP = 50_000
+    const val FIRST_RETURN_CAP = 5_000
 
     private class Raw(val ts: Long, val src: Int, val seq: Long, val role: Int)
 
@@ -40,10 +42,11 @@ object ObjectQueries {
 
     fun occurrences(
         store: SessionStore, sessionId: Long, hash: Int, classSig: String?, afterTs: Long, limit: Int, names: NameResolver,
+        preMethods: Map<Long, AgentMessage.MethodDef>? = null, preHookDefs: Map<Int, AgentMessage.HookDef>? = null,
     ): List<Occurrence> {
         val db = store.readableDatabase
-        val methods by lazy { store.methods(sessionId) }
-        val hookDefs by lazy { store.hookDefs(sessionId) }
+        val methods by lazy { preMethods ?: store.methods(sessionId) }
+        val hookDefs by lazy { preHookDefs ?: store.hookDefs(sessionId) }
         fun payload(table: String, seq: Long) =
             db.rawQuery("SELECT payload FROM $table WHERE session_id=? AND seq=?", arrayOf("$sessionId", "$seq")).use { if (it.moveToFirst()) it.getBlob(0) else null }
         fun matches(v: WireValue?) = when (v) {
@@ -84,8 +87,10 @@ object ObjectQueries {
     fun summary(store: SessionStore, sessionId: Long, hash: Int, classSig: String?, names: NameResolver): ObjectSummary {
         val all = ArrayList<Occurrence>()
         var after = Long.MIN_VALUE
+        val methods = store.methods(sessionId)
+        val hookDefs = store.hookDefs(sessionId)
         while (all.size < SUMMARY_CAP) {
-            val page = occurrences(store, sessionId, hash, classSig, after, 1_000, names)
+            val page = occurrences(store, sessionId, hash, classSig, after, 1_000, names, methods, hookDefs)
             if (page.isEmpty()) break
             all += page; after = page.last().ts
         }
@@ -119,7 +124,8 @@ object ObjectQueries {
         if (keys.isEmpty()) return null
         val db = store.readableDatabase
         var after = 0L
-        while (true) {
+        var scanned = 0
+        while (scanned < FIRST_RETURN_CAP) {  // tope: un método que devuelve null miles de veces no recorre toda la sesión
             val seqs = db.rawQuery(
                 "SELECT seq FROM events WHERE session_id=? AND seq>? AND kind=${SessionStore.KIND_EXIT} AND threw=0 AND key IN (${keys.joinToString(",")}) ORDER BY seq LIMIT 50",
                 arrayOf("$sessionId", "$after"),
@@ -130,7 +136,8 @@ object ObjectQueries {
                     .use { if (it.moveToFirst()) it.getBlob(0) else null } ?: continue
                 (ValueCodec.decode(blob) as? WireValue.Obj)?.let { return it }
             }
-            after = seqs.last()
+            after = seqs.last(); scanned += seqs.size
         }
+        return null
     }
 }

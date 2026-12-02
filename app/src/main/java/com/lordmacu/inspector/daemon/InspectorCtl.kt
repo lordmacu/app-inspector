@@ -34,7 +34,7 @@ object InspectorCtl {
             "plan" -> if (args.size >= 2) plan(args) else usage()
             "screen" -> if (args.size == 2) query("screen ${args[1]}") else usage()
             "exceptions" -> if (args.size == 3) query("exceptions ${args[1]} ${args[2]}") else usage()
-            "follow" -> if (args.size == 4 || (args.size == 6 && args[3] == "--method" && args[5] == "--ret")) query(args.joinToString(" ")) else usage()
+            "follow" -> if (args.size == 4 || (args.size == 6 && args[3] == "--method" && args[5] == "--ret")) query(args.joinToString(" "), 120_000) else usage()
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
             "app-launch" -> if (args.size in 2..3 && (args.size == 2 || args[2] == "--trace")) query("launch ${args[1]} ${if (args.size == 3) 1 else 0}", 120_000) else usage()
             "mapping" -> if (args.size == 4) mappingPut(args[1], args[2], args[3]) else usage()

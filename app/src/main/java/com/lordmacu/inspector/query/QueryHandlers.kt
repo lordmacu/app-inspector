@@ -112,18 +112,26 @@ open class QueryHandlers(
             else svc.live.value[pkg]?.takeIf { it.sessionId > 0 }?.let { l -> all.firstOrNull { it.id == l.sessionId } } ?: all.firstOrNull())
             ?: throw QueryException(if (session != null) "no existe la sesión $session de $pkg" else "no hay sesiones de $pkg")
         val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        return followJson(store, info.id, names, hash, method)
+    }
+
+    /**
+     * Cuerpo de `follow` sobre una sesión concreta (separado para probarlo sin servicio). `truncated` = hay más apariciones que
+     * las [MAX_FOLLOW] listadas.
+     */
+    internal fun followJson(store: com.lordmacu.inspector.store.SessionStore, sessionId: Long, names: NameResolver, hash: Int?, method: String?): ByteArray {
         try {
-            runBlocking { store.ensureIndexed(info.id, store.maxSeq(info.id, "events")) }
+            runBlocking { store.ensureIndexed(sessionId, store.maxSeq(sessionId, "events")) }
         } catch (e: SessionDeletedException) {
-            throw QueryException("la sesión ${info.id} ya no existe")
+            throw QueryException("la sesión $sessionId ya no existe")
         }
-        val obj = if (method != null) ObjectQueries.firstReturnOf(store, info.id, method, names)
-            ?: throw QueryException("no se encontró un retorno de objeto de $method en la sesión ${info.id}") else null
+        val obj = if (method != null) ObjectQueries.firstReturnOf(store, sessionId, method, names)
+            ?: throw QueryException("no se encontró un retorno de objeto de $method en la sesión $sessionId") else null
         val h = hash ?: obj!!.hash
         val sig = obj?.classSig
-        val sum = ObjectQueries.summary(store, info.id, h, sig, names)
-        val occ = ObjectQueries.occurrences(store, info.id, h, sig, Long.MIN_VALUE, MAX_FOLLOW, names)
-        return ("{\"class\":${Json.quote(names.cls(sum.classSig))},\"hash\":$h,\"count\":${sum.count},\"screens\":[${sum.screens.joinToString(",") { Json.quote(it) }}]," +
+        val sum = ObjectQueries.summary(store, sessionId, h, sig, names)
+        val occ = ObjectQueries.occurrences(store, sessionId, h, sig, Long.MIN_VALUE, MAX_FOLLOW, names)
+        return ("{\"class\":${Json.quote(names.cls(sum.classSig))},\"hash\":$h,\"count\":${sum.count},\"truncated\":${sum.count > occ.size},\"screens\":[${sum.screens.joinToString(",") { Json.quote(it) }}]," +
             "\"occurrences\":[${occ.joinToString(",") { "{\"ts\":${it.ts},\"src\":${it.src},\"seq\":${it.seq},\"role\":${it.role},\"label\":${Json.quote(it.label)}}" }}]}").toByteArray()
     }
 

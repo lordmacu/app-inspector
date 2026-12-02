@@ -71,16 +71,16 @@ private const val MAX_SHOWN = 2_000
 internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, target: Follow, onBack: () -> Unit) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
     val names = rememberNames(ctrl, pkg)
-    var progress by remember(target) { mutableStateOf<Float?>(0f) }  // null = indexado
-    var error by remember(target) { mutableStateOf<String?>(null) }
-    var summary by remember(target) { mutableStateOf<ObjectSummary?>(null) }
-    var rows by remember(target) { mutableStateOf(emptyList<Occurrence>()) }
-    var exhausted by remember(target) { mutableStateOf(false) }
-    var more by remember(target) { mutableStateOf(0) }
+    var progress by remember(target, sessionId) { mutableStateOf<Float?>(0f) }  // null = indexado
+    var error by remember(target, sessionId) { mutableStateOf<String?>(null) }
+    var summary by remember(target, sessionId) { mutableStateOf<ObjectSummary?>(null) }
+    var rows by remember(target, sessionId) { mutableStateOf(emptyList<Occurrence>()) }
+    var exhausted by remember(target, sessionId) { mutableStateOf(false) }
+    var more by remember(target, sessionId) { mutableStateOf(0) }
 
-    LaunchedEffect(target, names) {
+    LaunchedEffect(target, sessionId, names) {
         try {
-            store.ensureIndexed(sessionId, store.maxSeq(sessionId, "events"), progress = { progress = it })
+            store.ensureIndexed(sessionId, withContext(Dispatchers.IO) { store.maxSeq(sessionId, "events") }, progress = { progress = it })
             progress = null
             withContext(Dispatchers.IO) { ObjectQueries.summary(store, sessionId, target.hash, target.classSig, names) }.let { summary = it }
         } catch (e: CancellationException) {
@@ -91,7 +91,7 @@ internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, t
             error = "No se pudo consultar el objeto (${e.javaClass.simpleName})."
         }
     }
-    LaunchedEffect(target, names, more, summary != null) {
+    LaunchedEffect(target, sessionId, names, more, summary != null) {
         if (summary == null || exhausted) return@LaunchedEffect
         try {
             val page = withContext(Dispatchers.IO) {
