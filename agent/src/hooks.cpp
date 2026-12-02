@@ -1425,7 +1425,8 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   // deshacerse (a lo sumo uno a la vez). Asi WireWriter no realoca en medio del recorrido.
   f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes));
   WireWriter w(f);
-  w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
+  // `now` sirve de marca de tiempo y de cobro: en el emulador (HPET) cada lectura del reloj cuesta ~10-30 us.
+  w.begin(MSG_HOOK); w.u64(now); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
   w.u8(entry ? 0 : 1); w.u64(0);
   size_t nAt = f.size();
   w.u8(0);
@@ -1501,7 +1502,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     patchInt(f, truncatedAt, truncated);
   }
   Cost ec(kCostCapEmit);
-  gCapBudget[d].charge(nowNanos(), f.size());  // la CPU de la copia ya se gasto, salga o no
+  gCapBudget[d].charge(now, f.size());  // la CPU de la copia ya se gasto, salga o no
   if (emit(f.data(), f.size(), Channel::Hooks)) {
     cnt.reportedOmitted.store(omitted, std::memory_order_relaxed);
     cnt.reportedTruncated.store(truncated, std::memory_order_relaxed);
