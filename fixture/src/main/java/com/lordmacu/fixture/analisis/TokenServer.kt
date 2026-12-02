@@ -15,7 +15,10 @@ import okio.buffer
 import java.net.InetAddress
 
 /** HTTPS/1.1 local con Content-Encoding gzip: /token y /token2 devuelven JSON con valor conocido. */
-class TokenServer(private val port: Int) {
+class TokenServer(private val requestedPort: Int = 0) {
+    /** Puerto real (efímero si se pidió 0); válido tras start(). */
+    val port: Int get() = server.port
+
     private val cert = HeldCertificate.Builder().commonName("localhost")
         .addSubjectAlternativeName("localhost").addSubjectAlternativeName("127.0.0.1").build()
     private val server = MockWebServer()
@@ -31,7 +34,7 @@ class TokenServer(private val port: Int) {
                 else -> MockResponse().setResponseCode(404)
             }
         }
-        server.start(InetAddress.getByName("127.0.0.1"), port)
+        server.start(InetAddress.getByName("127.0.0.1"), requestedPort)
     }
 
     private fun gz(s: String): MockResponse {

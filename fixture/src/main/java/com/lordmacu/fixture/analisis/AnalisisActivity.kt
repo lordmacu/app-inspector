@@ -3,6 +3,8 @@ package com.lordmacu.fixture.analisis
 import android.app.Activity
 import android.os.Bundle
 import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.lordmacu.fixture.R
 
 class AnalisisActivity : Activity() {
@@ -13,7 +15,9 @@ class AnalisisActivity : Activity() {
             text = "Analizar"
             setOnClickListener(AlTocar(intent.getBooleanExtra("b", false)))
         }
-        setContentView(btn)
+        val tv = TextView(this)
+        Pantalla.tv = tv
+        setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(btn); addView(tv) })
         if (savedInstanceState == null && intent.getBooleanExtra("auto", false)) btn.postDelayed({ btn.performClick() }, 800)
     }
 }

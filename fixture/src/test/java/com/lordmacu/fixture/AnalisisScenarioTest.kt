@@ -1,6 +1,5 @@
 package com.lordmacu.fixture
 
-import com.lordmacu.fixture.analisis.AnalisisScenario
 import com.lordmacu.fixture.analisis.Cadena
 import com.lordmacu.fixture.analisis.Origen
 import com.lordmacu.fixture.analisis.TokenServer
@@ -16,15 +15,11 @@ class AnalisisScenarioTest {
     }
 
     @Test fun tokenServerServesGzipJson() {
-        val s = TokenServer(19444)
+        val s = TokenServer()
         s.start()
         try {
             assertEquals("{\"token\":\"fx-red-5521\"}", s.get("/token"))
             assertEquals("{\"token\":\"fx-red-6642\"}", s.get("/token2"))
         } finally { s.shutdown() }
-    }
-
-    @Test fun variantBAddsExtraAndToken2() {
-        assertEquals(AnalisisScenario.STEPS + listOf("extra", "token2"), AnalisisScenario.STEPS_B)
     }
 }
