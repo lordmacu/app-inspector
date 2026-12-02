@@ -122,6 +122,16 @@ class SessionRecorderTest {
         assertEquals(4, storeFor("com.u").events(s.id, 0, 100).size)
     }
 
+    @Test fun nativeLibsPersisted() = runBlocking {
+        val libs = listOf(com.lordmacu.inspector.wire.NativeLib(3, "libcronet_fx.so", "/data/app/x/libcronet_fx.so"))
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.nl", true), AgentMessage.NativeLibs(libs), AgentMessage.NativeLibs(libs)) + events(1)
+        var last: LiveSession? = null
+        rec.record("com.nl", "1", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        assertEquals(libs, last!!.nativeLibs)
+        assertEquals(0L, last!!.unknown)
+        assertEquals(libs, com.lordmacu.inspector.wire.NativeLibsJson.decode(storeFor("com.nl").sessions().single().nativeLibs))
+    }
+
     @Test fun protocolV2IsAccepted() = runBlocking {
         val msgs = listOf(AgentMessage.Hello(2, 5, "com.v2", true)) + events(2)
         var last: LiveSession? = null

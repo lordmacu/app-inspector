@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.wire.NativeLib
 import com.lordmacu.inspector.net.RawChunk
 import com.lordmacu.inspector.net.WsMessage
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,7 @@ import kotlinx.coroutines.withContext
 
 /** Pestaña Red: lista de ítems decodificados (tocar copia, mantener/▸ abre el detalle). El feed vive en el BubbleController. */
 @Composable
-internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
+internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0, nativeLibs: List<NativeLib> = emptyList()) {
     val entries by feed.entries.collectAsState()
     val follow by feed.follow.collectAsState()
     val showEnc by feed.showEncrypted.collectAsState()
@@ -118,7 +119,7 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
         if (d != null) {
             NetDetail(d, onBack = { feed.detail.value = null }, onCopy = { curl -> copy(d, curl) })
         } else {
-            NetList(feed, shown, listState, stopFollow, follow, showEnc, hidden, hookDropped, onCopy = { copy(it, false) })
+            NetList(feed, shown, listState, stopFollow, follow, showEnc, hidden, hookDropped, nativeLibs, onCopy = { copy(it, false) })
         }
         toast?.let {
             Surface(
@@ -132,13 +133,17 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0) {
     }
 }
 
+/** Aviso de red nativa: el tráfico de esas librerías no pasa por los ganchos Java. */
+internal fun nativeWarning(libs: List<NativeLib>): String =
+    "Esta app usa red nativa: parte del tráfico no será visible (" + libs.joinToString(", ") { it.name } + ")"
+
 private class Toast(val text: String)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NetList(
     feed: NetFeed, shown: List<NetEntry>, listState: LazyListState, stopFollow: NestedScrollConnection,
-    follow: Boolean, showEnc: Boolean, hidden: Int, hookDropped: Long, onCopy: (NetEntry) -> Unit,
+    follow: Boolean, showEnc: Boolean, hidden: Int, hookDropped: Long, nativeLibs: List<NativeLib>, onCopy: (NetEntry) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         // Altura fija: que "Seguir" aparezca al tocar la lista no debe desplazar las filas.
@@ -153,6 +158,9 @@ private fun NetList(
         if (hookDropped > 0) {
             // TODO(protocolo v3): contador de descartes solo de red (el agente ya tiene gNetDropped).
             Text("$hookDropped eventos de ganchos descartados (incluye los topes por segundo de logs, SQL, prefs y excepciones); si son de red, puede faltar tráfico.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+        }
+        if (nativeLibs.isNotEmpty()) {
+            Text(nativeWarning(nativeLibs), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
         }
         UnavailableHooksLine(feed.unavailable.collectAsState().value, feed.disabled.collectAsState().value)
         HorizontalDivider()

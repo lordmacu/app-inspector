@@ -167,7 +167,7 @@ fun PanelContent(ctrl: BubbleController) {
                                 res.exceptionOrNull()?.message ?: "No se pudo abrir la base de sesiones.",
                                 color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(8.dp),
                             )
-                            tab == BubbleTab.RED -> NetPanel(res.getOrThrow().net, s.hookDropped)
+                            tab == BubbleTab.RED -> NetPanel(res.getOrThrow().net, s.hookDropped, s.nativeLibs)
                             else -> EventsPanel(res.getOrThrow().events)
                         }
                     }

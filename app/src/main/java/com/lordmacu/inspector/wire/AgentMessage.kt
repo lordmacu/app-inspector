@@ -32,6 +32,9 @@ sealed interface AgentMessage {
      */
     data class HooksResult(override val reqId: Int, val status: Int, val results: List<HookAddResult>) : Reply
 
+    /** Conjunto COMPLETO de librerías nativas de red (protocolo v3, 0x0A); el último reemplaza al anterior. */
+    data class NativeLibs(val libs: List<NativeLib>) : AgentMessage
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -45,3 +48,10 @@ sealed interface AgentMessage {
 
 /** Una línea de HOOKS_ADD. [state]: 0 instalado, 1 pendiente, 2 no disponible, 3 línea inválida (`hookId` 0xFFFF). */
 data class HookAddResult(val hookId: Int, val state: Int)
+
+/** [kind]: 1 flutter, 2 dart-aot, 3 cronet, 4 ssl-propio, 5 unity, 6 webview; otro (agente más nuevo) = "nativa". */
+data class NativeLib(val kind: Int, val name: String, val path: String) {
+    val kindLabel: String get() = when (kind) {
+        1 -> "flutter"; 2 -> "dart-aot"; 3 -> "cronet"; 4 -> "ssl-propio"; 5 -> "unity"; 6 -> "webview"; else -> "nativa"
+    }
+}
