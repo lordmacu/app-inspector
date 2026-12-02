@@ -1,0 +1,3 @@
+# e2e-alloc (Task 4): muestreo cada 16 con corte a los 5 s (sin alloc-stop). El script lanza el escenario alloc mientras.
+alloc-start every=16 ms=5000
+sleep 6500

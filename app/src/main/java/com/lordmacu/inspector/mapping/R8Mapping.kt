@@ -69,6 +69,8 @@ class R8Mapping private constructor(
     internal val pool: StringPool, internal val cpool: StringPool,
     internal val cReal: IntArray, internal val cObf: IntArray,
     internal val cFirst: IntArray, internal val cCount: IntArray,
+    /** Por clase: id (en [pool]) del `fileName` de `# {"id":"sourceFile",…}`, o -1. */
+    internal val cSource: IntArray,
     internal val members: IntArray,
     /** Líneas que no se pudieron interpretar (se cuentan, no abortan). */
     val brokenLines: Int,
@@ -88,6 +90,7 @@ class R8Mapping private constructor(
     companion object {
         private const val STRIDE = Layout.STRIDE
         private const val RESIDUAL = "# {\"id\":\"com.android.tools.r8.residualsignature\""
+        private const val SOURCE_FILE = "# {\"id\":\"sourceFile\",\"fileName\":\""
         private const val SIG_KEY = "\"signature\":\""
 
         fun parse(r: Reader): R8Mapping = try { parseImpl(r) } catch (e: OutOfMemoryError) {
@@ -96,7 +99,7 @@ class R8Mapping private constructor(
 
         private fun parseImpl(r: Reader): R8Mapping {
             val pool = StringPool(); val cpool = StringPool() // los nombres de clase van aparte: los índices por nombre quedan pequeños
-            var cReal = IntArray(1024); var cObf = IntArray(1024); var cFirst = IntArray(1024)
+            var cReal = IntArray(1024); var cObf = IntArray(1024); var cFirst = IntArray(1024); var cSource = IntArray(1024)
             var nc = 0
             var mem = IntArray(STRIDE * 4096); var nm = 0
             var broken = 0
@@ -107,6 +110,11 @@ class R8Mapping private constructor(
                 val t = line.trim()
                 if (t.isEmpty()) continue
                 if (t[0] == '#') {
+                    if (inClass && t.startsWith(SOURCE_FILE)) {
+                        val e = t.indexOf('"', SOURCE_FILE.length)
+                        if (e > SOURCE_FILE.length) cSource[nc - 1] = pool.intern(t.substring(SOURCE_FILE.length, e))
+                        continue
+                    }
                     if (inClass && nm > cFirst[nc - 1] && line[0].isWhitespace() && t.startsWith(RESIDUAL)) {
                         val a = t.indexOf(SIG_KEY)
                         val e = if (a < 0) -1 else t.indexOf('"', a + SIG_KEY.length)
@@ -119,8 +127,8 @@ class R8Mapping private constructor(
                     if (a <= 0 || !t.endsWith(":") || t.length - 1 <= a + 4) { broken++; inClass = false; continue }
                     val real = t.substring(0, a); val obf = t.substring(a + 4, t.length - 1).trim()
                     if (real.contains(' ') || obf.isEmpty() || obf.contains(' ')) { broken++; inClass = false; continue }
-                    if (nc == cReal.size) { cReal = cReal.copyOf(nc * 2); cObf = cObf.copyOf(nc * 2); cFirst = cFirst.copyOf(nc * 2) }
-                    cReal[nc] = cpool.intern(real); cObf[nc] = cpool.intern(obf); cFirst[nc] = nm; nc++
+                    if (nc == cReal.size) { cReal = cReal.copyOf(nc * 2); cObf = cObf.copyOf(nc * 2); cFirst = cFirst.copyOf(nc * 2); cSource = cSource.copyOf(nc * 2) }
+                    cReal[nc] = cpool.intern(real); cObf[nc] = cpool.intern(obf); cFirst[nc] = nm; cSource[nc] = -1; nc++
                     inClass = true
                     continue
                 }
@@ -139,7 +147,7 @@ class R8Mapping private constructor(
             pool.trim(); cpool.trim()
             val first = cFirst.copyOf(nc)
             val cnt = IntArray(nc) { (if (it + 1 < nc) first[it + 1] else nm) - first[it] }
-            return R8Mapping(pool, cpool, cReal.copyOf(nc), cObf.copyOf(nc), first, cnt, mem.copyOf(nm * STRIDE), broken)
+            return R8Mapping(pool, cpool, cReal.copyOf(nc), cObf.copyOf(nc), first, cnt, cSource.copyOf(nc), mem.copyOf(nm * STRIDE), broken)
         }
 
         /** Un entero decimal desde [from]; devuelve (valor shl 32) or siguiente, o -1. */

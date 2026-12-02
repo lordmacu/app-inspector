@@ -77,12 +77,24 @@ void readCommands(int fd, const ServerHooks& h) {
         h.hooksAdd(reqId, std::move(lines));
         break;
       }
+      case CMD_HEAP_HISTO: case CMD_HEAP_FIND: case CMD_OBJ_OPEN: case CMD_OBJ_REFERRERS: case CMD_ALLOC_START:
+      case CMD_ALLOC_STOP: {
+        MemCmd cmd;
+        if (!parseMemCmd(b[0], b.data() + 1, len - 1, cmd)) return;
+        cmd.gen = emitterClientGen();
+        if (h.mem) h.mem(cmd);
+        break;
+      }
       default: break;  // comando desconocido: se ignora
     }
   }
 }
 
 }  // namespace
+
+#ifdef INSPECTOR_TESTING
+void serverReadCommandsForTest(int fd, const ServerHooks& h) { readCommands(fd, h); }
+#endif
 
 bool parseFilters(const uint8_t* p, size_t n, std::vector<std::string>& include, std::vector<std::string>& exclude) {
   size_t off = 0;

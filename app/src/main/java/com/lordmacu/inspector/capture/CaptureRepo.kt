@@ -1,0 +1,74 @@
+package com.lordmacu.inspector.capture
+
+import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.store.CaptureStore
+import com.lordmacu.inspector.store.RawCapture
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.ui.NameResolver
+import com.lordmacu.inspector.wire.CopyCodec
+import com.lordmacu.inspector.wire.CopyField
+import com.lordmacu.inspector.wire.CopyNode
+import com.lordmacu.inspector.wire.ObjCopy
+import com.lordmacu.inspector.wire.ProtocolException
+import com.lordmacu.inspector.wire.WireValue
+
+data class CaptureRow(
+    val id: Long, val ts: Long, val tid: Int, val name: String, val sig: String, val phase: Int,
+    val omitted: Int, val truncated: Int, val flags: Int, val summary: String,
+)
+
+/** Una captura con sus copias decodificadas y los nombres de clase reales. */
+data class Capture(val row: CaptureRow, val copies: List<ObjCopy>)
+
+/**
+ * Lee las capturas de una sesión (bloqueante: llamar fuera del hilo principal). Lo guardado va CRUDO; aquí se traduce a los nombres
+ * reales al devolver. [d] no se usa para nada más que [names] (se deja por simetría con MemoryRepo).
+ */
+class CaptureRepo(store: SessionStore, private val sessionId: Long, private val names: NameResolver, d: Deobfuscator? = null) {
+    private val db = CaptureStore(store)
+
+    fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList()): List<CaptureRow> =
+        db.list(sessionId, listOfNotNull(method) + names, afterId, limit).map(::row)
+
+    /** Las más nuevas primero (hasta [limit], máx. 200), de un gancho ([hook] = nombre `cap.Clase.método`) o de todos. */
+    fun latest(hook: String? = null, limit: Int = 200): List<CaptureRow> = db.latest(sessionId, hook, limit).map(::row)
+
+    fun get(id: Long): Capture? = db.get(sessionId, id)?.let { r ->
+        Capture(row(r), CaptureStore.unpack(r.copies).mapNotNull { try { CopyCodec.decode(it) } catch (_: ProtocolException) { null } }.map(::real))
+    }
+
+    /**
+     * Sin distinguir mayúsculas (la consulta se recorta a [CaptureStore.MAX_QUERY] caracteres). Más nuevas primero, hasta [limit] (máx. 200);
+     * la página siguiente = [beforeId] con el id de la última fila. Los nombres de clase se buscan por su nombre real, pero el de las
+     * capturas YA guardadas es el que daba el mapping al grabar: si luego llega el mapping, usa [reindex].
+     */
+    fun search(text: String, limit: Int = 200, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList()): List<CaptureRow> =
+        db.search(sessionId, text.trim().lowercase(), limit, beforeId, names).map(::row)
+
+    /** Omitidas y recortadas acumuladas por gancho de captura (nombre del gancho -> contadores), también de sesiones ya cerradas. */
+    fun hookCounts() = db.hookCounts(sessionId)
+
+    /** Vuelve a indexar texto y resúmenes con los nombres de ahora (bloqueante, transacciones pequeñas, para si [active] es false). */
+    fun reindex(active: () -> Boolean = { true }): Int = db.reindex(sessionId, names, active)
+
+    private fun row(r: RawCapture) = CaptureRow(r.id, r.ts, r.tid, r.name, realSig(r.sig), r.phase, r.omitted, r.truncated, r.flags, r.summary)
+
+    /** Descriptor de método con las clases reales (`(Lcom/x/Y;I)V` con los nombres de R8 traducidos). */
+    private fun realSig(sig: String): String = com.lordmacu.inspector.ui.bubble.realDescriptor(sig, names)
+
+    private fun realValue(v: WireValue): WireValue = when (v) {
+        is WireValue.Obj -> v.copy(classSig = cls(v.classSig))
+        is WireValue.Arr -> v.copy(classSig = cls(v.classSig))
+        is WireValue.Boxed -> v.copy(classSig = cls(v.classSig))
+        else -> v
+    }
+
+    private fun cls(sig: String) = if (sig.startsWith("L") || sig.startsWith("[")) names.cls(sig) else sig
+
+    private fun real(c: ObjCopy) = c.copy(
+        root = realValue(c.root),
+        nodes = c.nodes.map { n ->
+            CopyNode(cls(n.classSig), n.hash, n.arrayLen, n.fields.map { f -> CopyField(f.name, cls(f.type), f.child, realValue(f.value)) })
+        },
+    )
+}

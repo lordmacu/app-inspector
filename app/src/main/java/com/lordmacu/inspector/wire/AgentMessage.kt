@@ -32,6 +32,36 @@ sealed interface AgentMessage {
      */
     data class HooksResult(override val reqId: Int, val status: Int, val results: List<HookAddResult>) : Reply
 
+    /** Capacidades del agente (protocolo v3, 0x0B): HEAP = 1, ALLOC = 2, CAPTURE = 64, HEAP_TEXT = 128. Control, no se graba. */
+    data class AgentCaps(val bits: Int) : AgentMessage {
+        companion object { const val HEAP = 1; const val ALLOC = 2; const val CAPTURE = 64; const val HEAP_TEXT = 128 }
+    }
+
+    /** REPLY_STATUS (0x0C). [status]: 0 ok, 1 ocupado, 2 no soportado, 3 no existe, 4 error JVMTI, 5 truncado, 6 argumento inválido. */
+    data class ReplyStatus(
+        override val reqId: Int, val status: Int, val count: Long, val pauseNs: Long, val message: String,
+    ) : Reply
+
+    data class HeapHistoResult(
+        override val reqId: Int, val pauseNs: Long, val objects: Long, val bytes: Long, val rows: List<HistoRow>,
+    ) : Reply
+
+    /** HEAP_OBJECT (0x0E). [arrayLen] null si no es arreglo; [statics]: vista de estáticos (largoArreglo 0xFFFFFFFE, [size] = estado de la clase). */
+    data class HeapObject(
+        override val reqId: Int, val handle: Long, val classSig: String, val hash: Int, val size: Long,
+        val arrayLen: Int?, val from: Int, val fields: List<HeapField>, val statics: Boolean = false,
+    ) : Reply
+
+    data class HeapRefs(override val reqId: Int, val status: Int, val refs: List<HeapRef>) : Reply
+
+    data class AllocStats(
+        override val reqId: Int, val status: Int, val durationNs: Long, val sampleEvery: Int, val totalCount: Long,
+        val totalBytes: Long, val sampled: Long, val lost: Long, val classes: List<HistoRow>, val sites: List<AllocSite>,
+    ) : Reply
+
+    /** Conjunto COMPLETO de librerías nativas de red (protocolo v3, 0x0A); el último reemplaza al anterior. */
+    data class NativeLibs(val libs: List<NativeLib>) : AgentMessage
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -45,3 +75,18 @@ sealed interface AgentMessage {
 
 /** Una línea de HOOKS_ADD. [state]: 0 instalado, 1 pendiente, 2 no disponible, 3 línea inválida (`hookId` 0xFFFF). */
 data class HookAddResult(val hookId: Int, val state: Int)
+
+data class HistoRow(val classSig: String, val count: Long, val bytes: Long)
+data class HeapField(val name: String, val type: String, val value: WireValue)
+
+/** [kind]: 0 campo de objeto, 1 raíz JNI global, 2 clase del sistema, 3 hilo, 4 local de pila, 5 monitor, 6 otra raíz. */
+data class HeapRef(val kind: Int, val handle: Long, val classSig: String, val hash: Int, val via: String)
+data class AllocFrame(val cls: String, val method: String, val line: Int, val pc: Int = -1)
+data class AllocSite(val classSig: String, val count: Long, val bytes: Long, val frames: List<AllocFrame>)
+
+/** [kind]: 1 flutter, 2 dart-aot, 3 cronet, 4 ssl-propio, 5 unity, 6 webview; otro (agente más nuevo) = "nativa". */
+data class NativeLib(val kind: Int, val name: String, val path: String) {
+    val kindLabel: String get() = when (kind) {
+        1 -> "flutter"; 2 -> "dart-aot"; 3 -> "cronet"; 4 -> "ssl-propio"; 5 -> "unity"; 6 -> "webview"; else -> "nativa"
+    }
+}

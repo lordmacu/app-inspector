@@ -6,6 +6,7 @@ import android.widget.TextView
 import com.lordmacu.fixture.events.EventScenario
 import com.lordmacu.fixture.flow.ByteProbe
 import com.lordmacu.fixture.flow.Pipeline
+import com.lordmacu.fixture.flow.Steps
 import com.lordmacu.fixture.net.NetScenario
 
 class MainActivity : Activity() {
@@ -49,6 +50,7 @@ class MainActivity : Activity() {
             Thread({ com.lordmacu.fixture.iv.IvScenario(secs).run() }, "fx-iv").start()
             return
         }
+        if (com.lordmacu.fixture.mem.MemScenario.run(sc) { Log.i("fixture", it) }) return
         run {
             Thread {
                 try {
@@ -64,7 +66,14 @@ class MainActivity : Activity() {
                         if (n.ws.isEmpty()) Log.e("fixture-net", "ws-error: sin respuesta pong-ws x2")
                     }
                     if (sc == "events" || sc == "all") EventScenario(this).run()
+                    if (sc == "retrace") com.lordmacu.fixture.extra.Validador.probar()
                     if (sc == "bench") com.lordmacu.fixture.events.Bench.run()
+                    if (sc == "tracebench") {  // sobrecarga de grabar con traza: 20 000 vueltas de Steps.* (demo de la fase 4)
+                        val t0 = System.nanoTime()
+                        repeat(20_000) { Steps.render(Steps.transform(Steps.parse("hola"), 3)) }
+                        Log.i("fixture-bench", "trace n=20000 ms=${(System.nanoTime() - t0) / 1_000_000}")
+                    }
+                    if (sc == "native") System.loadLibrary("cronet_fx")
                 } catch (t: Throwable) {
                     Log.e("fixture", "scenario-error", t)
                 }
