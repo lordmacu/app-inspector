@@ -20,6 +20,7 @@ import kotlin.system.exitProcess
 object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo>\n" +
+            "  screen <pkg> | ui <pkg> | mapping <pkg> <versión> <mapping.txt> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
             "  --net: red decodificada (HTTP, WebSocket...) en una línea por intercambio; --headers (implica --net): además las " +
@@ -31,6 +32,10 @@ object InspectorCtl {
             "launch" -> if (args.size >= 2) launch(args) else usage()
             "dump" -> if (args.size >= 3) dump(args) else usage()
             "plan" -> if (args.size >= 2) plan(args) else usage()
+            "screen" -> if (args.size == 2) query("screen ${args[1]}") else usage()
+            "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
+            "app-launch" -> if (args.size in 2..3 && (args.size == 2 || args[2] == "--trace")) query("launch ${args[1]} ${if (args.size == 3) 1 else 0}", 120_000) else usage()
+            "mapping" -> if (args.size == 4) mappingPut(args[1], args[2], args[3]) else usage()
             else -> usage()
         }
     }
@@ -244,6 +249,43 @@ object InspectorCtl {
     /** CMD_LIMITS según la versión del agente: v2 lleva también `maxBytes`, v1 solo el tope de cadenas. */
     internal fun limitsFor(agentVersion: Int, maxStringBytes: Int): ByteArray =
         if (agentVersion >= 2) Commands.limits(maxStringBytes, Commands.DEFAULT_MAX_BYTES) else Commands.limitsV1(maxStringBytes)
+
+    /** Pide una consulta a `@inspector.app`; imprime el JSON (o `err ...` con salida 1). Sin servicio de accesibilidad el connect falla al instante. */
+    private fun query(line: String, timeoutMs: Int = 30_000, body: java.io.File? = null) {
+        val s = android.net.LocalSocket()
+        try {
+            try { s.connect(android.net.LocalSocketAddress(com.lordmacu.inspector.query.QueryServer.NAME, android.net.LocalSocketAddress.Namespace.ABSTRACT)) }
+            catch (_: java.io.IOException) { println("err el servicio de accesibilidad del Inspector está apagado: actívalo en Ajustes > Accesibilidad"); exitProcess(1) }
+            // Los nombres abstractos no tienen dueño: ctl corre como root y no debe hablar (ni mandar el mapping) a un impostor.
+            val expected = runCatching { android.system.Os.stat(InspectorDaemon.DATA_DIR).st_uid }.getOrNull()
+            val peer = runCatching { s.peerCredentials.uid }.getOrNull()
+            if (expected == null || peer != expected) { println("err otro proceso ocupa @inspector.app (uid $peer, se esperaba el del Inspector)"); exitProcess(1) }
+            s.soTimeout = timeoutMs
+            val out = s.outputStream
+            // Si el servidor responde `err` antes de leer el cuerpo, escribir da EPIPE: se ignora y se lee igual la respuesta.
+            try {
+                out.write((line + "\n").toByteArray())
+                body?.inputStream()?.use { it.copyTo(out) }
+                out.flush()
+            } catch (_: java.io.IOException) { }
+            val inp = java.io.BufferedInputStream(s.inputStream)
+            val head = StringBuilder()
+            while (head.length < 300) { val b = inp.read(); if (b < 0 || b == '\n'.code) break; head.append(b.toChar()) }
+            val n = head.removePrefix("ok ").toString().toIntOrNull()
+            if (!head.startsWith("ok ") || n == null) { println(if (head.isEmpty()) "err sin respuesta del Inspector" else head); exitProcess(1) }
+            val buf = ByteArray(n)
+            try { java.io.DataInputStream(inp).readFully(buf) } catch (_: java.io.EOFException) { println("err respuesta incompleta"); exitProcess(1) }
+            println(String(buf, Charsets.UTF_8))
+        } catch (e: java.net.SocketTimeoutException) { println("err tiempo de espera agotado"); exitProcess(1) }
+        catch (e: java.io.IOException) { println("err de comunicación con el Inspector: ${e.message}"); exitProcess(1) }
+        finally { runCatching { s.close() } }
+    }
+
+    private fun mappingPut(pkg: String, version: String, path: String) {
+        val f = java.io.File(path)
+        if (!f.isFile) { println("err no existe $path"); exitProcess(1) }
+        query("mapping $pkg $version ${f.length()}", 120_000, f)
+    }
 
     private fun usage(): Nothing { System.err.println(USAGE); exitProcess(2) }
 
