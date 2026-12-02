@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { ops } from '../lib/ops.js';
+import { query, verifyPeer, close, InspectorError, DEFAULT_SERIAL } from '../lib/transport.js';
+
+const BOOL = new Set(['trace', 'on-main', 'human', 'no-verify-peer', 'inherited']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout']);
+const usage = (m) => new InspectorError(m, 2);
+
+function parseArgs(argv) {
+  const pos = [], o = {}, flags = new Set();
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') { pos.push(...argv.slice(i + 1)); break; } // fin de opciones: un texto que empiece por -- va después
+    if (!a.startsWith('--')) { pos.push(a); continue; }
+    const k = a.slice(2);
+    if (BOOL.has(k)) { flags.add(k); continue; }
+    if (!VALUE.has(k)) throw usage(`opción desconocida: ${a}`);
+    if (i + 1 >= argv.length) throw usage(`falta el valor de ${a}`);
+    o[k] = argv[++i];
+  }
+  if (o.timeout !== undefined && !(Number(o.timeout) > 0)) throw usage(`--timeout debe ser un número positivo: ${o.timeout}`);
+  return { pos, o, flags };
+}
+
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <apps|launch|screen|ui|get|methods|call|find-value|raw> …\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+
+function plan(cmd, a, rawRest) {
+  const [pkg, ...rest] = a.pos;
+  const need = (n, what) => { if (a.pos.length < n) throw usage(`uso: inspector ${cmd} ${what}`); };
+  switch (cmd) {
+    case 'apps': return ops.apps();
+    case 'launch': need(1, '<pkg> [--trace]'); return ops.launch(pkg, { trace: a.flags.has('trace') });
+    case 'screen': need(1, '<pkg>'); return ops.screen(pkg);
+    case 'ui': need(1, '<pkg>'); return ops.ui(pkg);
+    case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
+    case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
+    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures]'); return ops.findValue(pkg, rest[0], a.o.where);
+    case 'call': {
+      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …] [--on-main] [--timeout s]");
+      const m = /^([^()\s]+)\((.*)\)$/s.exec(rest[0]);
+      if (!m) throw usage("el método debe ser Clase.método(args JSON), por ejemplo 'com.x.Calc.sumar(2,3)'");
+      const args = `[${m[2]}]`;
+      try { JSON.parse(args); } catch { throw usage(`los argumentos no son JSON válido: ${m[2]}`); }
+      return ops.call(pkg, m[1], args, { on: a.o.on, onMain: a.flags.has('on-main'), timeout: a.o.timeout });
+    }
+    case 'raw':
+      if (rawRest.length < 2) throw usage('uso: inspector raw <pkg> <cmd> [args…]');
+      return ops.raw(rawRest[0], rawRest[1], ...rawRest.slice(2));
+    default: throw usage(cmd ? `comando desconocido: ${cmd}\n${USO}` : USO);
+  }
+}
+
+async function ask(r, serial) {
+  try { return await query(r.line, { serial, timeoutMs: r.timeoutMs }); }
+  catch (e) {
+    if (e.code === 4 && e.message === 'pedido no válido') {
+      throw new InspectorError(`esta versión del Inspector no soporta o no acepta ${r.line.split(' ')[0]}`, 4);
+    }
+    throw e;
+  }
+}
+
+export function human(v, ind = '') {
+  if (v === null || typeof v !== 'object') return `${ind}${v}`;
+  return Object.entries(v).map(([k, x]) => (x !== null && typeof x === 'object'
+    ? `${ind}${k}:\n${human(x, ind + '  ')}` : `${ind}${k}: ${x}`)).join('\n');
+}
+
+/** Separa opciones globales (hasta el comando) del resto; tras `raw` todo va tal cual. */
+function split(argv) {
+  const g = { flags: new Set() };
+  let i = 0;
+  for (; i < argv.length && argv[i].startsWith('--'); i++) {
+    if (argv[i] === '--serial') { g.serial = argv[++i]; if (g.serial === undefined) throw usage('falta el valor de --serial'); }
+    else if (argv[i] === '--human' || argv[i] === '--no-verify-peer') g.flags.add(argv[i].slice(2));
+    else break;
+  }
+  return { g, cmd: argv[i], rest: argv.slice(i + 1) };
+}
+
+export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
+  let hum = argv.includes('--human');
+  try {
+    const { g, cmd, rest } = split(argv);
+    const a = cmd === 'raw' ? { pos: [], o: {}, flags: new Set() } : parseArgs(rest);
+    for (const f of g.flags) a.flags.add(f);
+    hum = a.flags.has('human');
+    const serial = g.serial ?? a.o.serial ?? process.env.ANDROID_SERIAL ?? DEFAULT_SERIAL;
+    const r = plan(cmd, a, rest);
+    let apps;
+    if (!a.flags.has('no-verify-peer')) apps = await verifyPeer(serial); // antes de mandar el pedido real
+    let result;
+    if (cmd === 'apps' && apps) result = apps;
+    else if (r.parts) {
+      result = {};
+      for (const [k, pr] of Object.entries(r.parts)) {
+        try { result[k] = await ask(pr, serial); }
+        catch (e) { if (e.code === 4 && /no soporta o no acepta/.test(e.message)) result[k] = { unavailable: e.message }; else throw e; }
+      }
+    } else result = await ask(r, serial);
+    out(hum ? human(result) : JSON.stringify(result));
+    return 0;
+  } catch (e) {
+    const code = e instanceof InspectorError ? e.code : (typeof e?.code === 'string' ? 3 : 4);
+    const msg = e instanceof InspectorError ? e.message : `error interno: ${e?.message ?? e}`;
+    out(hum ? `error: ${msg}` : JSON.stringify({ error: msg }));
+    return code;
+  } finally {
+    await close();
+  }
+}
+
+function isMain() {
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+if (isMain()) {
+  const bye = (c) => () => close().finally(() => process.exit(c));
+  process.once('SIGINT', bye(130));
+  process.once('SIGTERM', bye(143));
+  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => { console.error(e); process.exitCode = 4; });
+}
