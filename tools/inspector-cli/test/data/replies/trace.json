@@ -1,0 +1,1 @@
+{"events":[{"seq":1,"ts":1,"tid":1,"thread":"main","kind":"enter","depth":0,"method":"a.B.c","args":"","ret":"","threw":false}],"next":2,"truncated":false}

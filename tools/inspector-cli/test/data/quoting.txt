@@ -1,0 +1,10 @@
+abc	abc
+com.x.Calc.sumar	com.x.Calc.sumar
+[2,3]	[2,3]
+hola mundo	"hola mundo"
+a"b	"a\"b"
+a\b	"a\\b"
+[2, 3]	"[2, 3]"
+{"a":1}	"{\"a\":1}"
+{"a": "x y"}	"{\"a\": \"x y\"}"
+ñandú cañón	"ñandú cañón"

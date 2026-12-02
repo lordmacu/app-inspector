@@ -7,3 +7,5 @@ local.properties
 .superpowers/
 .kotlin/
 build-alt/
+
+tools/inspector-cli/node_modules/
