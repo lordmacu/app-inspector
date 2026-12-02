@@ -166,7 +166,8 @@ class CaptureStore(private val store: SessionStore) {
 
         /** Una línea con la primera copia (nombres reales con [names]); se guarda al escribir para listar sin decodificar. */
         fun summaryOf(ts: Long, phase: Int, name: String, copies: List<ObjCopy>, omitted: Long, names: NameResolver): String =
-            copies.firstOrNull()?.let { captureSummary(CaptureEntry(ts, phase == 1, name, it, omitted, 0), names) } ?: "(copia ilegible)"
+            // HOOK.ts es CLOCK_MONOTONIC (ns), no hora de pared: se quita la hora que antepone captureSummary (la fila lleva ts).
+            copies.firstOrNull()?.let { captureSummary(CaptureEntry(ts, phase == 1, name, it, omitted, 0), names).substringAfter(" · ") } ?: "(copia ilegible)"
 
         /** `u16 n` + `(u32 largo, copia) x n`, las copias tal como llegaron. */
         fun pack(copies: List<ByteArray>): ByteArray {
