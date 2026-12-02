@@ -1,17 +1,20 @@
 #include "alloc.h"
 
+#include <android/log.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <deque>
 #include <mutex>
+#include <map>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include "classreg.h"
 #include "emitter.h"
+#include "lines.h"
 #include "memthread.h"
 
 namespace insp {
@@ -60,7 +63,7 @@ bool AllocTable::sample() noexcept {
   uint32_t n = every_.load(std::memory_order_relaxed);
   if (tOwner != this || tGen != g) {
     tOwner = this; tGen = g; tCount = 0;
-    if (tRng == 0) tRng = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&tRng) >> 4) | 1;
+    if (tRng == 0) tRng = static_cast<uint32_t>(mix(static_cast<uint64_t>(gettid()), nowNs())) | 1;
     tRng ^= tRng << 13; tRng ^= tRng >> 17; tRng ^= tRng << 5;
     tPick = tRng % n;
   }
@@ -86,17 +89,22 @@ void AllocTable::add(const SiteKey& k, uint64_t bytes) noexcept {
   for (int p = 0; p < kProbe; p++) {
     Slot& s = slots_[(h + static_cast<size_t>(p)) & (kSlots - 1)];
     uint64_t t = s.tag.load(std::memory_order_acquire);
-    for (;;) {
+    for (int spin = 0;; spin++) {
       uint64_t tg = t >> 2, st = t & 3;
       if (tg > g) { addLost(); return; }  // ya empezo otra corrida: este callback es de la anterior
+      if (st == 1) {
+        if (tg < g) break;  // escritor de una corrida vieja a medias: no se le roba la casilla, se sigue sondeando
+        if (spin >= 1000) { addLost(); return; }  // acotado: nunca se gira un quantum entero en un hilo de la app
+        t = s.tag.load(std::memory_order_acquire);
+        continue;
+      }
       if (tg == g && st == 2) {
         if (!same(s.key, k)) break;  // otro sitio: siguiente casilla
         s.count.fetch_add(1, std::memory_order_relaxed);
         s.bytes.fetch_add(bytes, std::memory_order_relaxed);
         return;
       }
-      if (tg == g) { t = s.tag.load(std::memory_order_acquire); continue; }  // otro hilo la esta escribiendo
-      if (s.tag.compare_exchange_strong(t, (g << 2) | 1, std::memory_order_acq_rel)) {  // libre o de una corrida vieja
+      if (s.tag.compare_exchange_strong(t, (g << 2) | 1, std::memory_order_acq_rel)) {  // libre o de una corrida vieja ya publicada
         s.key = k;
         s.count.store(1, std::memory_order_relaxed);
         s.bytes.store(bytes, std::memory_order_relaxed);
@@ -139,7 +147,7 @@ void allocIgnoreThisThread() { tSkip = true; }
 void allocSetAvailable(bool on) { gAvail.store(on); }
 
 // Callback: sin JNI que ejecute Java; solo JVMTI de consulta (GetTag/SetTag/GetClassSignature/GetStackTrace).
-void JNICALL onVMObjectAlloc(jvmtiEnv* ti, JNIEnv*, jthread thread, jobject, jclass klass, jlong size) {
+void JNICALL onVMObjectAlloc(jvmtiEnv* ti, JNIEnv*, jthread, jobject, jclass klass, jlong size) {
   if (tSkip || tIn) return;
   tIn = true;
   AllocTable& tab = allocTable();
@@ -160,7 +168,7 @@ void JNICALL onVMObjectAlloc(jvmtiEnv* ti, JNIEnv*, jthread thread, jobject, jcl
       }
       jvmtiFrameInfo f[4];
       jint n = 0;
-      if (ti->GetStackTrace(thread, 0, 4, f, &n) == JVMTI_ERROR_NONE && n > 0 && n <= 4) {
+      if (ti->GetStackTrace(nullptr, 0, 4, f, &n) == JVMTI_ERROR_NONE && n > 0 && n <= 4) {
         k.n = static_cast<uint8_t>(n);
         for (jint i = 0; i < n; i++) { k.m[i] = f[i].method; k.loc[i] = f[i].location; }
       }
@@ -194,19 +202,6 @@ Names namesOf(jvmtiEnv* ti, JNIEnv* jni, jmethodID m) {
   return r;
 }
 
-int32_t lineOf(jvmtiEnv* ti, jmethodID m, int64_t loc) {
-  jint n = 0;
-  jvmtiLineNumberEntry* t = nullptr;
-  int32_t line = -1;
-  if (ti->GetLineNumberTable(m, &n, &t) == JVMTI_ERROR_NONE && t) {
-    jlocation best = -1;
-    for (jint i = 0; i < n; i++)
-      if (t[i].start_location <= loc && t[i].start_location >= best) { best = t[i].start_location; line = t[i].line_number; }
-  }
-  dealloc(ti, t);
-  return line;
-}
-
 constexpr size_t kTopClasses = 2000, kTopSites = 500;
 }  // namespace
 
@@ -236,14 +231,31 @@ void allocRun(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     r.status(4, 0, 0, "no se pudo habilitar VMObjectAlloc: error de JVMTI " + std::to_string(e));
     return;
   }
+  // Nombres y lineas de los marcos, resueltos cada ~1 s mientras corre: el jmethodID de una clase que se descarga despues
+  // ya no se puede consultar, y asi la ventana es de 1 s y no la de toda la corrida. Los nodos de los mapas son estables.
+  std::unordered_map<jmethodID, Names> names;
+  std::map<std::pair<jmethodID, int64_t>, int32_t> lines;
+  auto resolve = [&](const AllocTable::Snapshot& snap) {
+    for (const auto& row : snap.sites)
+      for (int j = 0; j < row.key.n; j++) {
+        if (!names.count(row.key.m[j])) names.emplace(row.key.m[j], namesOf(ti, jni, row.key.m[j]));
+        auto lk = std::make_pair(row.key.m[j], row.key.loc[j]);
+        if (!lines.count(lk)) lines.emplace(lk, lineOfLocation(ti, row.key.m[j], row.key.loc[j]));
+      }
+  };
   bool alive = r.status(0, 0, 0, "");
+  uint64_t lastResolve = t0;
   while (alive && nowNs() - t0 < maxNs) {
     usleep(20 * 1000);
     if (emitterClientGen() != c.gen) alive = false;
-    std::lock_guard<std::mutex> g(gMu);
-    if (gStopReq != 0) break;
+    {
+      std::lock_guard<std::mutex> g(gMu);
+      if (gStopReq != 0) break;
+    }
+    if (nowNs() - lastResolve >= 1'000'000'000ull) { resolve(tab.snapshot()); lastResolve = nowNs(); }
   }
-  ti->SetEventNotificationMode(JVMTI_DISABLE, JVMTI_EVENT_VM_OBJECT_ALLOC, nullptr);
+  jvmtiError d = ti->SetEventNotificationMode(JVMTI_DISABLE, JVMTI_EVENT_VM_OBJECT_ALLOC, nullptr);
+  if (d != JVMTI_ERROR_NONE) __android_log_print(ANDROID_LOG_INFO, "inspector", "alloc: no se pudo deshabilitar VMObjectAlloc (error %d)", d);
   uint64_t dur = nowNs() - t0;
   uint32_t stopReq;
   {
@@ -255,25 +267,29 @@ void allocRun(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (!alive) return;  // el cliente se fue: no se manda nada
   usleep(50 * 1000);   // callbacks en vuelo que ya pasaron el chequeo del evento
   AllocTable::Snapshot s = tab.snapshot();
+  resolve(s);
 
-  std::deque<std::string> keep;  // estable: los string_view de las tramas apuntan aqui
   static const std::string kUnknown = "(desconocida)";
   ClassRegistry& reg = classRegistry();
   auto sigOf = [&](uint32_t id) -> const std::string& { const std::string* p = reg.sig(id); return p ? *p : kUnknown; };
+  // Una clase puede tener dos ids si dos hilos la registraron a la vez: se fusionan por firma.
+  std::unordered_map<std::string_view, MemRow> merged;
+  for (const auto& cr : s.classes) {
+    const std::string& sg = sigOf(cr.classId);
+    MemRow& m = merged.try_emplace(sg, MemRow{sg, 0, 0}).first->second;
+    m.count += cr.count; m.bytes += cr.bytes;
+  }
   std::vector<MemRow> classes;
-  for (size_t i = 0; i < s.classes.size() && i < kTopClasses; i++)
-    classes.push_back(MemRow{sigOf(s.classes[i].classId), s.classes[i].count, s.classes[i].bytes});
-  std::unordered_map<jmethodID, Names> cache;
+  for (auto& kv : merged) classes.push_back(kv.second);
+  std::sort(classes.begin(), classes.end(), [](const MemRow& a, const MemRow& b) { return a.bytes != b.bytes ? a.bytes > b.bytes : a.count > b.count; });
+  if (classes.size() > kTopClasses) classes.resize(kTopClasses);
   std::vector<MemSite> sites;
   for (size_t i = 0; i < s.sites.size() && i < kTopSites; i++) {
     const auto& row = s.sites[i];
     MemSite ms{sigOf(row.key.classId), row.count, row.bytes, {}};
     for (int j = 0; j < row.key.n; j++) {
-      auto it = cache.find(row.key.m[j]);
-      if (it == cache.end()) it = cache.emplace(row.key.m[j], namesOf(ti, jni, row.key.m[j])).first;
-      keep.push_back(it->second.cls);
-      keep.push_back(it->second.method);
-      ms.frames.push_back(MemFrame{keep[keep.size() - 2], keep.back(), lineOf(ti, row.key.m[j], row.key.loc[j])});
+      const Names& nm = names.at(row.key.m[j]);
+      ms.frames.push_back(MemFrame{nm.cls, nm.method, lines.at(std::make_pair(row.key.m[j], row.key.loc[j])), static_cast<int32_t>(row.key.loc[j])});
     }
     sites.push_back(std::move(ms));
   }

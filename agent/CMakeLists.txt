@@ -19,5 +19,6 @@ if(INSPECTOR_TESTS)
     src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/emitter.cpp src/server.cpp
     src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/memwire.cpp src/classreg.cpp src/heapcore.cpp src/alloc.cpp)
   target_include_directories(agent_tests PRIVATE src include third_party)
+  target_link_libraries(agent_tests log)
   target_compile_definitions(agent_tests PRIVATE INSPECTOR_TESTING=1)
 endif()

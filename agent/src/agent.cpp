@@ -542,8 +542,8 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     // Heap (Task 3): hilo inspector-mem propio; necesita can_tag_objects.
     if (gCanTag) gMemOn.store(startAgentThread(jni, "inspector-mem", memThreadMain, nullptr));
     if (gMemOn.load()) gCaps |= CAP_HEAP;
-    if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
     else LOGI("memoria: no disponible (tags=%d)", gCanTag);
+    if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
     emitterSetCaps(gCaps);
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).

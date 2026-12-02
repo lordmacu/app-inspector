@@ -44,9 +44,12 @@ class AllocTable {  // 16 Ki sitios, direccionamiento abierto con CAS; una gener
     std::atomic<uint64_t> count, bytes;
   };
   Slot* slots_ = nullptr;  // calloc (paginas en cero perezosas); nunca se libera
-  std::atomic<uint64_t> gen_{0};
+  // Cada grupo en su linea de cache: total/bytes reciben fetch_add de todos los hilos en cada asignacion y gen_/every_ se
+  // leen en cada callback (sin esto, false sharing).
+  alignas(64) std::atomic<uint64_t> gen_{0};
   std::atomic<uint32_t> every_{1};
-  std::atomic<uint64_t> total_{0}, totalBytes_{0}, sampled_{0}, lost_{0};
+  alignas(64) std::atomic<uint64_t> total_{0}, totalBytes_{0};
+  alignas(64) std::atomic<uint64_t> sampled_{0}, lost_{0};
 };
 
 AllocTable& allocTable();  // la del proceso

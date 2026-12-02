@@ -67,7 +67,7 @@ object WireDecoder {
                     val total = b.long; val tbytes = b.long; val sampled = b.long; val lost = b.long
                     val classes = list(b) { HistoRow(str(b), b.long, b.long) }
                     val sites = list(b) {
-                        AllocSite(str(b), b.long, b.long, buildList { repeat(u8(b)) { add(AllocFrame(str(b), str(b), b.int)) } })
+                        AllocSite(str(b), b.long, b.long, buildList { repeat(u8(b)) { add(AllocFrame(str(b), str(b), b.int, b.int)) } })
                     }
                     AgentMessage.AllocStats(reqId, status, dur, every, total, tbytes, sampled, lost, classes, sites)
                 }
