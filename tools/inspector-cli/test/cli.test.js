@@ -37,6 +37,8 @@ test('get, methods y launch arman su línea', async () => {
   assert.equal(srv.lines.at(-1), `methods ${PKG} com.x.Calc --inherited`);
   assert.equal((await run(NV, 'launch', PKG, '--trace')).code, 0);
   assert.equal(srv.lines.at(-1), `launch ${PKG} 1`);
+  assert.equal((await run(NV, 'launch', PKG, '--trace', '--main')).code, 0);
+  assert.equal(srv.lines.at(-1), `launch ${PKG} 1 1`);
 });
 
 test('raw manda el pedido tal cual, sin interpretar opciones', async () => {

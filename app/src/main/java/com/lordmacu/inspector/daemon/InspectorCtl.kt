@@ -20,13 +20,13 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] | agents <pkg> | stop <pkg> | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
+        "uso: launch <pkg> [--trace] [--main] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] | agents <pkg> | stop <pkg> | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | methods <firma> [inherited] | call [main] [static] <clase> <mÃ©todo> <firma> [on=@k] [timeout=ms] <args> | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
             "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | net-rule <MÉTODO|*> <patrón> <archivo> [once] | net-rule-clear <id> | bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>] | bp-clear <id> | wait-park | resume @k|all|<parkId> [into|over|out] | frame @k [depth=<n>] | set-local @k slot=<n> [depth=<n>] <valor> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; @k = parkId que guardó el wait-park del paso k; <archivo> = respuesta HTTP/1.1 completa; reglas (de valores y de red) y puntos se numeran 1, 2, ... por su tipo)\n" +
             "  bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c] | list | clear <id> | resume <parkId|all> [over|into|out] | frame <parkId> <n> | set-local <parkId> <n> <slot> <valor> | wait [--timeout s]; rule <pkg> return <Clase.método> <valor> | arg <Clase.método> <n> <valor> [--sig s] [--if c] [--once] | list | clear <id>; net-rule <pkg> <MÉTODO|%2A> <patrón> [--status n] [--header K:%20V]... [--body t | --body-file <ruta>] [--once] | list | clear <id>; iv <pkg> status | undo-all | log [--session id] [--after seq] [--limit n] | allow on|off (cambiarlo desde la PC se salta el aviso de la burbuja y queda en iv log; el texto va con %XX; necesita «Permitir intervenir» de esa app)\n" +
             "  heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
             "  apps | allow-call <pkg> on|off | trace <pkg> <sesion|live> [--after n] [--limit n] [--since-ms n] [--include p] | events <pkg> <sesion|live> [--category c] [--after n] [--limit n] | net <pkg> <sesion|live> [--url t] [--limit n] | net-get <pkg> <sesion|live> <id> [--max-body n] | get <pkg> <objetivo> | methods <pkg> <Clase> [--inherited] | call <pkg> <Clase.metodo> <args-JSON> [--on #n|Clase@hash] [--on-main] [--timeout s] [--sig firma]: API para la PC (get, call y sus argumentos van en %XX con tools/ctl.ps1). En los argumentos de call, un texto \"#12\" o \"Clase@hash\" es TEXTO para parametros String/Object; para pasar un objeto vivo usa {\"ref\":\"#12\"} o {\"ref\":\"Clase@hash\"}. Nota: el permiso allow-call se lee una vez por pedido (apagarlo a media llamada no la cancela)\n" +
-            "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | taps <pkg> <sesión|live> (toques y cambios de pantalla) | tap <pkg> <sesión|live> <n> (qué corrió tras el toque n) | find-value <pkg> <sesión|live> <texto> [--ci] (dónde salió un valor; las capturas siempre ignoran mayúsculas) | profile <pkg> <sesion|live> [--tid t] [--top n] [--app: solo código de la app (paquete = applicationId; con R8 sin mapping queda vacío), la app va primero] | jank <pkg> <sesion|live> (arbol de llamadas, tiempos y tirones del hilo principal) | anaperf <pkg> (retenciÃ³n de escritura del indexado) | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
+            "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | taps <pkg> <sesión|live> (toques y cambios de pantalla) | tap <pkg> <sesión|live> <n> (qué corrió tras el toque n) | find-value <pkg> <sesión|live> <texto> [--ci] (dónde salió un valor; las capturas siempre ignoran mayúsculas) | profile <pkg> <sesion|live> [--tid t] [--top n] [--app: solo código de la app (paquete = applicationId; con R8 sin mapping queda vacío), la app va primero] | jank <pkg> <sesion|live> (arbol de llamadas, tiempos y tirones del hilo principal) | anaperf <pkg> (retenciÃ³n de escritura del indexado) | app-launch <pkg> [--trace] [--main] (--main: incluir el hilo principal/UI en la traza; por defecto no, evita ANR): consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
             "  --net: red decodificada (HTTP, WebSocket...) en una línea por intercambio; --headers (implica --net): además las " +
@@ -50,7 +50,8 @@ object InspectorCtl {
             "taps" -> if (args.size == 3) query(args.joinToString(" "), 120_000) else usage()
             "tap" -> if (args.size == 4) query(args.joinToString(" "), 120_000) else usage()
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
-            "app-launch" -> if (args.size in 2..3 && (args.size == 2 || args[2] == "--trace")) query("launch ${args[1]} ${if (args.size == 3) 1 else 0}", 120_000) else usage()
+            "app-launch" -> if (args.size >= 2 && args.drop(2).all { it == "--trace" || it == "--main" })
+                query("launch ${args[1]} ${if ("--trace" in args) 1 else 0} ${if ("--main" in args) 1 else 0}", 120_000) else usage()
             "snapshot" -> if (args.size == 2 || (args.size == 3 && args[2] == "--png")) snapshot(args[1], args.size == 3) else usage()
             "mapping" -> if (args.size == 4) mappingPut(args[1], args[2], args[3]) else usage()
             "sessions" -> if (args.size == 2) query("sessions ${args[1]}") else usage()
@@ -879,6 +880,7 @@ object InspectorCtl {
 
     private fun launch(args: Array<String>) {
         var trace = false
+        var traceMain = false
         val include = mutableListOf<String>()
         var exc = AgentOptions.DEFAULT_EXC
         var cfg: String? = null
@@ -887,6 +889,7 @@ object InspectorCtl {
         while (i < args.size) {
             when (args[i]) {
                 "--trace" -> trace = true
+                "--main" -> traceMain = true
                 "--include" -> include += args.getOrNull(++i) ?: usage()
                 "--exc" -> exc = AgentOptions.parseExc(args.getOrNull(++i)) ?: usage()
                 "--cfg" -> cfg = args.getOrNull(++i) ?: usage()
@@ -898,7 +901,7 @@ object InspectorCtl {
         val text = cfg?.let { p ->
             try { readLocalCfg(java.nio.file.Paths.get(p)) } catch (e: Exception) { println("err cfg: ${e.message}"); exitProcess(1) }
         }
-        DaemonClient().launch(args[1], trace, include, exc, text, procs)
+        DaemonClient().launch(args[1], trace, include, exc, text, procs, traceMain)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
     }

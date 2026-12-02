@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,7 +25,12 @@ struct Options {
   std::vector<std::string> include;
   // Archivo de arranque (launchcfg.h) que copio inspectord; vacio = sin archivo. La ruta no lleva ';'.
   std::string cfgPath;
+  // Incluir el hilo principal (UI) en la traza: opcion `main=1`. Por defecto no (trazarlo satura la UI y dispara ANR).
+  bool traceMain = false;
 };
+
+// En Linux el tid del hilo principal == pid.
+inline bool shouldSkipThread(bool traceMain, uint32_t tid, uint32_t pid) { return !traceMain && tid == pid; }
 
 Options parseOptions(std::string_view s);
 

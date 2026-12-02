@@ -27,12 +27,12 @@ class DaemonClient {
      */
     fun launch(
         pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
-        cfg: String? = null, procs: List<String> = emptyList(),
+        cfg: String? = null, procs: List<String> = emptyList(), traceMain: Boolean = false,
     ): Result<Int> {
         val body = cfg?.toByteArray(Charsets.UTF_8)?.takeIf { it.isNotEmpty() }
         if (body != null && body.size > InspectorDaemon.MAX_CFG_BYTES)
             return Result.failure(RuntimeException("err cfg: el archivo de arranque pasa de ${InspectorDaemon.MAX_CFG_BYTES / 1024} KiB"))
-        return runCatching { call(launchLine(pkg, traceFromStart, include, exc, body?.size, procs), LAUNCH_TIMEOUT_MS, body) }
+        return runCatching { call(launchLine(pkg, traceFromStart, include, exc, body?.size, procs, traceMain), LAUNCH_TIMEOUT_MS, body) }
             .fold({ parsePid(it) }, { Result.failure(it) })
     }
 
@@ -51,10 +51,11 @@ class DaemonClient {
             if (r.startsWith("ok")) runCatching { r.removePrefix("ok").trim().substringBefore(' ').toInt() }
             else Result.failure(RuntimeException(r))
 
-        /** `launch <pkg> 0|1 [exc=N] [procs=a,b] [cfg=<bytes>] [prefijos...]`; `exc=` solo si no es el valor por defecto. */
-        fun launchLine(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfgBytes: Int? = null, procs: List<String> = emptyList()): String =
+        /** `launch <pkg> 0|1 [exc=N] [main=1] [procs=a,b] [cfg=<bytes>] [prefijos...]`; `exc=` solo si no es el valor por defecto. */
+        fun launchLine(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfgBytes: Int? = null, procs: List<String> = emptyList(), traceMain: Boolean = false): String =
             (listOf("launch", pkg, if (trace) "1" else "0") +
                 (if (exc == AgentOptions.DEFAULT_EXC) emptyList() else listOf("exc=$exc")) +
+                (if (traceMain) listOf("main=1") else emptyList()) +
                 (if (procs.isEmpty()) emptyList() else listOf("procs=" + procs.joinToString(","))) +
                 (if (cfgBytes == null) emptyList() else listOf("cfg=$cfgBytes")) + include).joinToString(" ")
 

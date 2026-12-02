@@ -10,7 +10,7 @@ sealed interface QueryRequest {
     data class Shot(val pkg: String, val id: Long) : QueryRequest
     /** Tras la línea siguen [bytes] bytes del mapping.txt. */
     data class MappingPut(val pkg: String, val version: String, val bytes: Long) : QueryRequest
-    data class Launch(val pkg: String, val trace: Boolean) : QueryRequest
+    data class Launch(val pkg: String, val trace: Boolean, val traceMain: Boolean = false) : QueryRequest
     /** [session] null = la viva (o la última guardada). */
     data class Exceptions(val pkg: String, val session: Long?) : QueryRequest
     data class Sessions(val pkg: String) : QueryRequest
@@ -475,7 +475,8 @@ object QueryProtocol {
             p[0] == "ui" && p.size == 2 -> QueryRequest.Ui(pkg)
             p[0] == "snapshot" && p.size == 2 -> QueryRequest.Snapshot(pkg)
             p[0] == "shot" && p.size == 3 -> p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Shot(pkg, it) }
-            p[0] == "launch" && p.size == 3 && (p[2] == "0" || p[2] == "1") -> QueryRequest.Launch(pkg, p[2] == "1")
+            p[0] == "launch" && p.size in 3..4 && (p[2] == "0" || p[2] == "1") && (p.size == 3 || p[3] == "0" || p[3] == "1") ->
+                QueryRequest.Launch(pkg, p[2] == "1", p.getOrNull(3) == "1")
             p[0] == "exceptions" && p.size == 3 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) ->
                 QueryRequest.Exceptions(pkg, p[2].toLongOrNull())
             p[0] == "follow" && p.size >= 4 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) -> when {

@@ -15,7 +15,7 @@ const line = (cmd, pkg, ...rest) => ({ line: build(cmd, req(pkg), ...rest) });
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
 export const ops = {
   apps: () => ({ line: 'apps' }),
-  launch: (pkg, { trace = false } = {}) => ({ ...line('launch', pkg, trace ? '1' : '0'), timeoutMs: 120_000 }),
+  launch: (pkg, { trace = false, main = false } = {}) => ({ ...line('launch', pkg, trace ? '1' : '0', main ? '1' : undefined), timeoutMs: 120_000 }),
   screen: (pkg) => line('screen', pkg),
   ui: (pkg) => line('ui', pkg),
   get: (pkg, target) => line('get', pkg, target),

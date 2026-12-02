@@ -97,7 +97,7 @@ export async function startFakeServer(opts = {}) {
         const cmd = t?.[0];
         const bad = !t || !KNOWN.includes(cmd) || server.unsupported.has(cmd) || (cmd !== 'apps' && !PKG.test(t[1] ?? ''))
           || ((cmd === 'screen' || cmd === 'ui') && t.length !== 2)
-          || (cmd === 'launch' && !(t.length === 3 && (t[2] === '0' || t[2] === '1')))
+          || (cmd === 'launch' && !((t.length === 3 || (t.length === 4 && (t[3] === '0' || t[3] === '1'))) && (t[2] === '0' || t[2] === '1')))
           || (cmd === 'mapping' && !(t.length === 4 && versionOk(t[2]) && Number(t[3]) > 0 && Number(t[3]) <= 200 * 1024 * 1024));
         if (bad) { sock.end('err pedido no válido\n'); return; }
         if (t[1] === 'com.lordmacu.ausente' && cmd !== 'apps') { sock.end('err no hay sesiones de com.lordmacu.ausente\n'); return; }

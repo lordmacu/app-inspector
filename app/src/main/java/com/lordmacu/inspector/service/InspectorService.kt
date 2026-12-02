@@ -83,7 +83,7 @@ class InspectorService : Service() {
                 val v = versionOf(pkg)
                 v to InspectorSettings.getInstance(applicationContext).effective(pkg, v).first()
             },
-            daemonLaunch = { pkg, trace, include, exc, cfg -> daemon.launch(pkg, trace, include, exc, cfg) },
+            daemonLaunch = { pkg, trace, include, exc, cfg, traceMain -> daemon.launch(pkg, trace, include, exc, cfg, traceMain = traceMain) },
             excMode = { pkg -> InspectorSettings.getInstance(applicationContext).excMode(pkg).first() },
             allowCall = { pkg -> InspectorSettings.getInstance(applicationContext).allowCall(pkg).first() },
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
@@ -181,7 +181,7 @@ class InspectorService : Service() {
     private fun versionOf(pkg: String): String =
         runCatching { packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
 
-    fun launch(pkg: String, traceFromStart: Boolean) = controller.launch(pkg, traceFromStart)
+    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false) = controller.launch(pkg, traceFromStart, traceMain)
     fun setCapturing(pkg: String, on: Boolean) = controller.setCapturing(pkg, on)
     fun pushFilters(pkg: String) = controller.pushFilters(pkg)
     fun reconnect(pkg: String, pid: Int? = null) = controller.reconnect(pkg, pid)

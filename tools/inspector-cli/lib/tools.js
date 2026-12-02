@@ -112,7 +112,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       { pkg, session }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'summary', sess(a.session)))),
     def('inspector_launch', 'Relanzar la app',
       'RELANZA la app (la cierra y la abre de nuevo); con trace=true arranca con la traza activada. Devuelve {pkg, trace, started, state}.',
-      { pkg, trace: z.boolean().optional() }, ACT, (a, ctx) => send(ctx, ops.launch(a.pkg, { trace: a.trace }))),
+      { pkg, trace: z.boolean().optional(), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app') }, ACT, (a, ctx) => send(ctx, ops.launch(a.pkg, { trace: a.trace, main: a.main }))),
   ];
   if (readOnly) return read;
 
