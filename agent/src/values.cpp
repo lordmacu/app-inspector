@@ -91,6 +91,17 @@ void writeObject(jvmtiEnv* ti, JNIEnv* jni, jobject o, WireWriter& w, size_t max
   ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
 }
 
+bool writeLeafBySig(JNIEnv* jni, jobject o, std::string_view sig, WireWriter& w, size_t maxStr) {
+  if (sig == "Ljava/lang/String;") {
+    if (!gString) return false;
+    writeString(jni, static_cast<jstring>(o), w, maxStr);
+    return true;
+  }
+  for (const auto& b : gBoxed)
+    if (b.k && sig == b.sig) { w.valueBoxedHeader(b.sig); writeBoxedValue(jni, o, b, w); return true; }
+  return false;
+}
+
 std::string stringText(JNIEnv* jni, jstring s, size_t maxStr) {
   if (!s) return "null";
   jsize take = static_cast<jsize>(std::min<size_t>(static_cast<size_t>(jni->GetStringLength(s)), maxStr));

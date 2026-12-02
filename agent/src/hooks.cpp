@@ -131,8 +131,10 @@ std::atomic<uint64_t>* gHits;
 std::atomic<uint64_t>* gHitNs;
 std::atomic<uint64_t>* gHookDrops;
 std::atomic<uint64_t> gPrepareN{0}, gPrepareNs{0};
-// stats=1: llamadas y tiempo de las piezas caras de un disparo (GetLocal*, GetFrameCount, armar+encolar la trama).
-enum { kCostLocal = 0, kCostFrameCount, kCostEmit, kCostKinds };
+// stats=1: llamadas y tiempo de las piezas caras de un disparo (GetLocal*, GetFrameCount, armar+encolar la trama) y,
+// en las capturas, el disparo entero (kCostCapture, que contiene a los otros tres: los GetLocal* de this/args/ret cuentan
+// en kCostLocal y tambien dentro de kCostCapture), la copia del grafo y kCostCapEmit = cobro + emit + releaseHookFrameIfBig.
+enum { kCostLocal = 0, kCostFrameCount, kCostEmit, kCostCapture, kCostCopy, kCostCapEmit, kCostKinds };
 std::atomic<uint64_t> gCostN[kCostKinds], gCostNs[kCostKinds];
 uint64_t nowNanos();
 struct Cost {
@@ -1367,6 +1369,7 @@ uint8_t writeCopy(Ctx& c, std::vector<uint8_t>& f, WireWriter& w, const char* st
   size_t base = f.size();
   uint8_t flags = 0;
   if (isRefRoot) {
+    Cost cost(kCostCopy);
     flags = copyObjectJni(c.ti, c.jni, ref, step, depth, o, c.maxStr, c.maxBytes, f, o.bytes, deadline);
   } else {
     CopyWriter cw(f, o.bytes);
@@ -1393,11 +1396,12 @@ uint8_t writeCopy(Ctx& c, std::vector<uint8_t>& f, WireWriter& w, const char* st
 // ficha -> lugar -> copia (un solo tiempo `ms` para todo el disparo) -> HOOK por el ring de ganchos con
 // [INT omitidas, INT recortadas, STRING firma, BYTES copia...]. Lo que no se copia suma omitidas (nunca en silencio).
 void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* site) {
+  Cost cost(kCostCapture);
   size_t d = c.a->hook - gCount;
   const Extract& ex = entry ? sp->onEntry : sp->onReturn;
   const CaptureOpts& o = *sp->opts;
   CaptureCounters& cnt = gCapCount[d];
-  uint64_t now = nowNanos();
+  uint64_t now = nowNanos(), tsc = copyTsc();  // el TSC junto a `now`: la ventana de reutilizacion del reloj empieza aqui
   // sin presupuesto no se gasta ficha; el presupuesto se cobra despues, con el tamano real
   if (!gCapBudget[d].admit(now) || !gCapBucket[d].take(now)) { cnt.omitted.fetch_add(1, std::memory_order_relaxed); return; }
   size_t copies = 0;
@@ -1413,7 +1417,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     cnt.omitted.fetch_add(1, std::memory_order_relaxed);
     return;
   }
-  copyFireStart();
+  copyFireStart(now, tsc);
   uint64_t deadline = now + static_cast<uint64_t>(o.ms) * 1000000ull;  // por disparo, no por copia
   c.maxStr = std::min<size_t>(c.maxStr, o.bytes);
   c.maxBytes = std::min<size_t>(c.maxBytes, o.bytes);
@@ -1422,7 +1426,8 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   // deshacerse (a lo sumo uno a la vez). Asi WireWriter no realoca en medio del recorrido.
   f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes));
   WireWriter w(f);
-  w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
+  // `now` sirve de marca de tiempo y de cobro: en el emulador (HPET) cada lectura del reloj cuesta ~10-30 us.
+  w.begin(MSG_HOOK); w.u64(now); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
   w.u8(entry ? 0 : 1); w.u64(0);
   size_t nAt = f.size();
   w.u8(0);
@@ -1468,8 +1473,12 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
       case CopyFrom::Ret: {
         if (!site) break;
         jobject r = nullptr;
-        bool ref = site->kind != 'V' && isRef(c.a->ret.c_str());
-        if (ref && gLocals && c.ti->GetLocalObject(c.th, 0, site->reg, &r) == JVMTI_ERROR_NONE)
+        bool ref = site->kind != 'V' && isRef(c.a->ret.c_str()), got = false;
+        if (ref && gLocals) {
+          Cost lc(kCostLocal);
+          got = c.ti->GetLocalObject(c.th, 0, site->reg, &r) == JVMTI_ERROR_NONE;
+        }
+        if (got)
           one("ret", depth, true, r, unreadable);
         else if (ref)
           one("ret", depth, false, nullptr, unreadable);
@@ -1493,7 +1502,8 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     truncated = cnt.truncated.fetch_add(1, std::memory_order_relaxed) + 1;
     patchInt(f, truncatedAt, truncated);
   }
-  gCapBudget[d].charge(nowNanos(), f.size());  // la CPU de la copia ya se gasto, salga o no
+  Cost ec(kCostCapEmit);
+  gCapBudget[d].charge(now, f.size());  // la CPU de la copia ya se gasto, salga o no
   if (emit(f.data(), f.size(), Channel::Hooks)) {
     cnt.reportedOmitted.store(omitted, std::memory_order_relaxed);
     cnt.reportedTruncated.store(truncated, std::memory_order_relaxed);
@@ -2076,6 +2086,13 @@ void hooksLogStats() {
       static_cast<unsigned long long>(gCostN[kCostFrameCount].load()),
       static_cast<unsigned long long>(gCostNs[kCostFrameCount].load() / 1000000),
       static_cast<unsigned long long>(gCostN[kCostEmit].load()), static_cast<unsigned long long>(gCostNs[kCostEmit].load() / 1000000));
+  if (uint64_t n = gCostN[kCostCapture].load()) {  // otra linea: la de arriba se llena con los 10 ganchos
+    auto us = [](int k) { return static_cast<unsigned long long>(gCostNs[k].load() / 1000); };
+    HLOG("stats captura: disparos=%llu (%llu us) local=%llu (%llu us) copia=%llu (%llu us) emit=%llu (%llu us)",
+         static_cast<unsigned long long>(n), us(kCostCapture), static_cast<unsigned long long>(gCostN[kCostLocal].load()),
+         us(kCostLocal), static_cast<unsigned long long>(gCostN[kCostCopy].load()), us(kCostCopy),
+         static_cast<unsigned long long>(gCostN[kCostCapEmit].load()), us(kCostCapEmit));
+  }
   for (size_t k = 0; k < ids.size() && k < 10; k++) {
     size_t i = ids[k];
     const char* cls = gTable[i].cls ? std::strrchr(gTable[i].cls, '/') : nullptr;
