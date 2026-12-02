@@ -6,6 +6,7 @@
 #             com.arkiv.player.light): bloque "otra app" (si no está instalada en el dispositivo sale [SKIP]).
 #   -Serial   dispositivo ya encendido. Sin -Serial presta el emulador con `emu.ps1 up` (turno <= 30 min) y lo suelta al final.
 #   -NoBuild  no compila (usa los APK ya construidos); sin él: :app:assembleDebug :fixture:assembleRelease en una invocación.
+#   -ForceClear  permite borrar los datos del Inspector (pm clear) en un dispositivo que no es emulador.
 #   -Mapping  mapping.txt de R8 (por defecto el de la fixture; en otras apps solo si se pasa).
 # Nunca borra exportaciones que ya existían: solo los .inspector nuevos de la corrida.
 param(
@@ -13,7 +14,8 @@ param(
     [string]$Serial = '',
     [string]$Mapping = '',
     [switch]$NoBuild,
-    [switch]$KeepDevice
+    [switch]$KeepDevice,
+    [switch]$ForceClear
 )
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
@@ -42,7 +44,7 @@ function Json([string]$a) {
     $raw = Ctl $a
     try { return $raw | ConvertFrom-Json } catch { Write-Host "(ctl $a no devolvió JSON: $($raw.Substring(0, [Math]::Min(300, $raw.Length))))"; return $null }
 }
-function Short($o) { $s = ($o | ConvertTo-Json -Depth 6 -Compress); return $s.Substring(0, [Math]::Min(400, $s.Length)) }
+function Short($o) { if ($null -eq $o) { return '(null)' }; $s = ($o | ConvertTo-Json -Depth 6 -Compress); return $s.Substring(0, [Math]::Min(400, $s.Length)) }
 function WaitLog([string]$pattern, [int]$secs, [string]$tag = 'fixture:I') {
     $end = (Get-Date).AddSeconds($secs)
     while ((Get-Date) -lt $end) {
@@ -73,6 +75,8 @@ function Scenario([string]$name, [string]$pattern = '', [int]$secs = 60) {
     Sh "am start -f 0x20000000 -n $Pkg/.MainActivity --es scenario $name" | Out-Null
     return (WaitLog $pattern $secs)
 }
+# Total de instancias de una clase (0 si no está cargada): el histograma del servidor se corta en 2000 clases, esto no.
+function HeapTotal([string]$cls) { try { $j = (Ctl "heap $Pkg $cls --max 1") | ConvertFrom-Json; if ($null -ne $j.total) { return [int]$j.total } } catch { }; return 0 }
 function Histo { return (Json "heap-histo $Pkg --top 4000") }
 function HistoCount($h, [string]$name) { $r = @($h.classes | Where-Object { $_.class -match "(^|[./])$name;?$" }) | Select-Object -First 1; if ($r) { return [int]$r.count } else { return 0 } }
 function FieldVal($o, [string]$name) { $f = @($o.fields | Where-Object { $_.name -eq $name }) | Select-Object -First 1; if ($f) { return "$($f.value)" } else { return $null } }
@@ -121,7 +125,16 @@ function CloseAndExport {
     Sh "am force-stop $Pkg" | Out-Null
     $end = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $end -and (ExportFiles).Count -eq 0) { Start-Sleep -Seconds 2 }
-    return @(ExportFiles)
+    $f = @(ExportFiles)
+    if ($f.Count -ge 1) {   # esperar a que el archivo deje de crecer (dos lecturas iguales)
+        $last = -1
+        for ($t = 0; $t -lt 20; $t++) {
+            $sz = (Sh "stat -c %s '/sdcard/Documents/AppInspector/$Pkg/$($f[0])'").Trim()
+            if ($sz -eq $last) { break }
+            $last = $sz; Start-Sleep -Seconds 1
+        }
+    }
+    return $f
 }
 
 $script:PreExisting = $null
@@ -161,6 +174,7 @@ try {
         throw "SKIP:$Pkg"
     }
     # La base v6 de una corrida de desarrollo anterior puede carecer de una columna: datos del Inspector limpios.
+    if ($Serial -notlike 'emulator-*' -and -not $ForceClear) { throw "ERROR: $Serial no es un emulador: pm clear borraría las sesiones del Inspector (usa -ForceClear)" }
     Sh "am force-stop $insp" | Out-Null
     Sh "pm clear $insp" | Out-Null
     & "$PSScriptRoot\demo-tarea9.ps1" -Pkg $Pkg -Serial $Serial -NoBuild | Out-Host
@@ -188,8 +202,8 @@ try {
         Write-Host "`n===== 1) Heap: histograma, instancias, objeto, referentes, fuga ====="
         [void](Scenario 'memory')
         $h = Histo
-        Write-Host "heap-histo: pauseMs=$($h.pauseMs) objects=$($h.objects) Entrada=$(HistoCount $h 'Entrada')"
-        $res['heap-histo: Entrada con 3 objetos y pauseMs'] = ($null -ne $h -and (HistoCount $h 'Entrada') -eq 3 -and $null -ne $h.pauseMs)
+        Write-Host "heap-histo: pauseMs=$($h.pauseMs) objects=$($h.objects) Entrada=$(HeapTotal "$M.Entrada")"
+        $res['heap-histo: Entrada con 3 objetos y pauseMs'] = ($null -ne $h -and (HeapTotal "$M.Entrada") -eq 3 -and $null -ne $h.pauseMs)
         $he = Json "heap $Pkg $M.Entrada"
         $ks = @($he.objects | ForEach-Object { FieldVal $_ 'clave' } | Sort-Object) -join ','
         $vs = @($he.objects | ForEach-Object { FieldVal $_ 'valor' } | Sort-Object) -join ','
@@ -204,27 +218,35 @@ try {
         $rf = Json "referrers $Pkg $(@($he.objects)[0].handle)"
         Write-Host "referrers de una Entrada: $(Short $rf)"
         $res['referrers de una Entrada: [Ljava/lang/Object;'] = (@($rf.refs | Where-Object { $_.class -match '^\[Ljava[./]lang[./]Object;?$' }).Count -ge 1)
-        $h0 = Histo
+        $f0 = HeapTotal "$M.Fuga"
         [void](Scenario 'memory-leak')
-        $h1 = Histo
-        $f0 = HistoCount $h0 'Fuga'; $f1 = HistoCount $h1 'Fuga'
+        $f1 = HeapTotal "$M.Fuga"
         Write-Host "memory-leak: Fuga $f0 -> $f1"
-        $res["memory-leak entre dos heap-histo: Fuga crece en 1000 ($f0 -> $f1)"] = (($f1 - $f0) -eq 1000)
+        $res["memory-leak: Fuga crece en 1000 ($f0 -> $f1)"] = (($f1 - $f0) -eq 1000)
 
         # ---- 2) asignaciones: muestreo ----
         Write-Host "`n===== 2) alloc con muestreo ====="
-        $m0 = Scenario 'alloc' 'alloc-done ms=(\d+)'
-        $base = if ($m0) { [int]$m0.Groups[1].Value } else { $null }
+        # Burbuja arriba: escenario alloc (2 s) con la ventana de muestreo every=16.
         $job = Start-Job -ScriptBlock { param($s, $f, $p) $env:ANDROID_SERIAL = $s; & $f alloc $p 5 --every 16 } -ArgumentList $Serial, "$PSScriptRoot\ctl.ps1", $Pkg
         Start-Sleep -Seconds 2
-        $m1 = Scenario 'alloc' 'alloc-done ms=(\d+)'
-        $samp = if ($m1) { [int]$m1.Groups[1].Value } else { $null }
+        [void](Scenario 'alloc' 'alloc-done ms=(\d+)')
         $al = (Receive-Job $job -Wait -AutoRemoveJob) -join "`n"
         try { $alj = $al | ConvertFrom-Json } catch { $alj = $null; Write-Host "(alloc no devolvió JSON: $($al.Substring(0, [Math]::Min(300, $al.Length))))" }
         Write-Host "alloc 5 --every 16: $(if ($alj) { Short ($alj.classes | Select-Object -First 3) })"
         $res['alloc 5 --every 16: Burbuja entre las 3 primeras clases'] = (@($alj.classes | Select-Object -First 3 | Where-Object { $_.class -match 'Burbuja' }).Count -ge 1)
-        Write-Host "alloc-done ms: sin muestreo=$base, con every=16=$samp"
-        $res["alloc con muestreo <= 3x sin muestreo (sin $base ms, con $samp ms)"] = ($null -ne $base -and $null -ne $samp -and $samp -le 3 * $base)
+        # Sobrecarga: alloc-fast (300 000 burbujas sin pausas). Una corrida de calentamiento descartada, la base sin muestreo y la medida con muestreo.
+        $fastRe = 'alloc-fast-done ms=(\d+)'
+        [void](Scenario 'alloc-fast' $fastRe)
+        $m0 = Scenario 'alloc-fast' $fastRe
+        $base = if ($m0) { [int]$m0.Groups[1].Value } else { $null }
+        $job = Start-Job -ScriptBlock { param($s, $f, $p) $env:ANDROID_SERIAL = $s; & $f alloc $p 20 --every 16 } -ArgumentList $Serial, "$PSScriptRoot\ctl.ps1", $Pkg
+        Start-Sleep -Seconds 2
+        $m1 = Scenario 'alloc-fast' $fastRe
+        $samp = if ($m1) { [int]$m1.Groups[1].Value } else { $null }
+        [void](Receive-Job $job -Wait -AutoRemoveJob)
+        Write-Host "alloc-fast ms: sin muestreo=$base, con every=16=$samp"
+        if ($null -ne $base -and $base -lt 5) { Write-Host "base demasiado pequeña ($base ms): la medida no distingue el costo" }
+        $res["alloc-fast con muestreo <= 3x + 150 ms (sin $base ms, con $samp ms; base >= 5 ms)"] = ($null -ne $base -and $null -ne $samp -and $base -ge 5 -and $samp -le 3 * $base + 150)
 
         # ---- 3) estáticos ----
         Write-Host "`n===== 3) Estáticos ====="
@@ -348,12 +370,12 @@ try {
 } finally {
     try { & $adb -s $Serial shell "su 0 sh -c 'pkill -f [I]nspectorCtl'" 2>&1 | Out-Null } catch { }
     try { $w = (Sh "getprop wrap.$Pkg").Trim(); if ($w) { Sh "su 0 setprop wrap.$Pkg ''" | Out-Null } } catch { }
-    try { $res["wrap.$Pkg vacío (final)"] = ((Sh "getprop wrap.$Pkg").Trim() -eq '') } catch { $res["wrap.$Pkg vacío (final)"] = $false }
+    if ($skip.Count -eq 0) { try { $res["wrap.$Pkg vacío (final)"] = ((Sh "getprop wrap.$Pkg").Trim() -eq '') } catch { $res["wrap.$Pkg vacío (final)"] = $false } }
     try {
         Sh "am force-stop $Pkg" | Out-Null
         foreach ($f in @(ExportFiles)) { Sh "rm -f '/sdcard/Documents/AppInspector/$Pkg/$f'" | Out-Null }   # solo lo creado en esta corrida
         Sh "am force-stop $insp" | Out-Null
-        Sh "su 0 rm -f $dsFile" | Out-Null   # exportar apagado (por defecto)
+        if ($Serial -like 'emulator-*' -or $ForceClear) { Sh "su 0 rm -f $dsFile" | Out-Null }   # exportar apagado (por defecto)
         Sh 'rm -f /data/local/tmp/t9.xml' | Out-Null
     } catch { }
     Remove-Item $pull -Recurse -Force -ErrorAction SilentlyContinue
@@ -365,12 +387,13 @@ try {
         }
     } catch { }
     $env:ANDROID_SERIAL = $prevSerial
-    if ($leased -and -not $KeepDevice) { & "$PSScriptRoot\emu.ps1" down -Owner $owner | Out-Host }
+    if ($leased -and -not $KeepDevice) { try { & "$PSScriptRoot\emu.ps1" down -Owner $owner | Out-Host } catch { Write-Host "emu.ps1 down falló: $_" } }
 }
 
 Write-Host "`n===== RESUMEN Fase 5 ($Pkg) ====="
 foreach ($k in $res.Keys) { Write-Host ("[{0}] {1}" -f $(if ($res[$k]) { 'OK  ' } else { 'FAIL' }), $k) }
 foreach ($k in $skip.Keys) { Write-Host ("[SKIP] {0}" -f $k) }
+if ($isFixture) {
 Write-Host @"
 
 Para mirar la pestaña Memoria a mano (burbuja del Inspector con $Pkg en primer plano):
@@ -380,5 +403,16 @@ Para mirar la pestaña Memoria a mano (burbuja del Inspector con $Pkg en primer 
   4. Capturas: lista de capturas de objetos (Sesion.iniciar); busca por texto (tk-7f3a) y abre una para ver su copia.
   5. Objeto: en el panel Objeto toca "Ver estado actual" para comparar la copia capturada con el objeto vivo.
 "@
-if ($skip.Count -gt 0 -and $res.Count -eq 0) { Write-Host 'RESULTADO: SKIP'; exit 0 }
+} else {
+Write-Host @"
+
+Para mirar la pestaña Memoria a mano con $Pkg en primer plano:
+  1. Clases: histograma del heap (anota la pausa); abre la clase con más bytes para ver instancias.
+  2. Estáticos: busca la clase Application de la app y revisa sus campos estáticos.
+  3. Texto: busca "https://" en el heap y mira quién retiene cada coincidencia.
+  4. Capturas: engancha android.app.Activity.performResume, abre y cierra una pantalla y mira la lista de capturas.
+  5. Objeto: en el panel Objeto toca "Ver estado actual" sobre una captura.
+"@
+}
+if ($skip.Count -gt 0 -and -not ($res.Values -contains $false)) { Write-Host 'RESULTADO: SKIP'; exit 0 }
 if ($res.Count -eq 0 -or ($res.Values -contains $false)) { Write-Host 'RESULTADO: FAIL'; exit 1 } else { Write-Host 'RESULTADO: OK' }

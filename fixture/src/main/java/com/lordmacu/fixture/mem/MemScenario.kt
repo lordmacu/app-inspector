@@ -2,7 +2,7 @@ package com.lordmacu.fixture.mem
 
 /** Escenarios de memoria con valores conocidos. [log] recibe las marcas `*-done`; [pausaMs] se acorta en los tests. */
 object MemScenario {
-    val SCENARIOS = setOf("memory", "memory-leak", "memory-free", "alloc", "capture", "capture-burst", "text", "statics")
+    val SCENARIOS = setOf("memory", "memory-leak", "memory-free", "alloc", "alloc-fast", "capture", "capture-burst", "text", "statics")
 
     fun usuario() = Usuario("ana", Perfil("admin", arrayOf("lectura", "escritura")))
 
@@ -31,6 +31,12 @@ object MemScenario {
     fun alloc(log: (String) -> Unit, durMs: Long = 2000) {
         val ms = Generador.crear(durMs = durMs)
         log("alloc-done ms=$ms")
+    }
+
+    /** Sin pausas: mide el costo real del muestreo de asignaciones (la variante `alloc` pasa 2 s durmiendo). */
+    fun allocFast(log: (String) -> Unit) {
+        val ms = Generador.crear(total = 300_000, durMs = 0)
+        log("alloc-fast-done ms=$ms")
     }
 
     /** Devuelve el valor que ve quien llama tras mutar el token. */
@@ -80,13 +86,14 @@ object MemScenario {
             "memory-leak" -> { { leak(log) } }
             "memory-free" -> { { free(log) } }
             "alloc" -> { { alloc(log) } }
+            "alloc-fast" -> { { allocFast(log) } }
             "capture" -> { { capture(log) } }
             "capture-burst" -> { { burst(log) } }
             "text" -> { { text(log) } }
             "statics" -> { { statics(log) } }
             else -> return false
         }
-        val nombre = when (sc) { "alloc" -> "fx-alloc"; "capture" -> "fx-capture"; else -> "fx-mem" }
+        val nombre = when (sc) { "alloc", "alloc-fast" -> "fx-alloc"; "capture" -> "fx-capture"; else -> "fx-mem" }
         Thread(cuerpo, nombre).start()
         return true
     }
