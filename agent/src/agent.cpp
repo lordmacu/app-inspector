@@ -23,6 +23,7 @@
 #include "events.h"
 #include "hooks.h"
 #include "hooktable.h"
+#include "ivbreak.h"
 #include "ivrules.h"
 #include "ivstate.h"
 #include "ivvalue.h"
@@ -353,11 +354,23 @@ void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jl
     if (gIvState.load(std::memory_order_acquire) == 2) {
       BpListener ls[BpMux::kPerSite];
       size_t n = bpmux().listeners(m, loc, ls, BpMux::kPerSite);
-      if (n && ls[n - 1].kind != BpKind::Hook && ivRulesOnEntry(ti, jni, th, m, ls, n)) hooksForgetFrame(ti, jni, th, m);
+      if (n && ls[n - 1].kind != BpKind::Hook) {
+        // Reglas (devolver/argumento) primero; si una devolvio, el metodo ya no corre: no se pausa. Si no, puntos de parada.
+        if (ivRulesOnEntry(ti, jni, th, m, ls, n)) hooksForgetFrame(ti, jni, th, m);
+        else ivBreakOnEntry(ti, jni, th, m, loc, ls, n);
+      }
     }
   } catch (...) {
     countDropped(Channel::Hooks, DropWhy::CppException);
   }
+}
+
+// Paso a paso (fase 7, Task 4): solo del hilo que esta avanzando (SINGLE_STEP se habilita por hilo). Guarda rapida por
+// el thread_local de ivbreak; al pararse vuelve a pausar el propio hilo.
+void JNICALL onSingleStep(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
+  if (!active() || tBusy || threadExiting()) return;
+  BusyGuard busy;
+  try { ivBreakOnSingleStep(ti, jni, th, m, loc); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
 
 // Eventos de excepciones (events.cpp): activos segun exc=, con un tope total (throw + catch) de kExceptionsPerSecond.
@@ -407,9 +420,10 @@ void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
 }
 
 // Sin guardia de tBusy/threadExiting: solo toca el estado trivial de ganchos del hilo (tSaved) y suelta global refs.
-void JNICALL onThreadEnd(jvmtiEnv*, JNIEnv* jni, jthread) {
+void JNICALL onThreadEnd(jvmtiEnv* ti, JNIEnv* jni, jthread) {
   if (!active()) return;
   try { hooksOnThreadEnd(jni); } catch (...) {}
+  if (gIvState.load(std::memory_order_acquire) == 2) try { ivBreakOnThreadEnd(ti); } catch (...) {}
 }
 
 // Solo los llaman VMInit y el hilo servidor.
@@ -517,8 +531,15 @@ void cmdIv(const IvCmd& c) {
         switch (c.type) {
           case CMD_IV_RULE_SET: r = ivRulesSet(gTi, jni, c); break;
           case CMD_IV_RULE_CLEAR: r = ivRulesClear(gTi, jni, c.id); break;
+          case CMD_IV_BP_SET: r = ivBreakSet(gTi, jni, c); break;
+          case CMD_IV_BP_CLEAR: r = ivBreakClear(gTi, c.id); break;
+          case CMD_IV_RESUME: r = ivBreakResume(gTi, c); break;
+          // IV_INSPECT / IV_SET_LOCAL: el hilo en pausa contesta (IV_FRAME / REPLY_STATUS + IV_EVENT 2). Si no esta en
+          // pausa, el servidor contesta status 7 aqui.
+          case CMD_IV_INSPECT: if (ivBreakInspect(c)) { if (jni->ExceptionCheck()) jni->ExceptionClear(); return; } r.status = 7; r.msg = "no está en pausa"; break;
+          case CMD_IV_SET_LOCAL: if (ivBreakSetLocal(c)) { if (jni->ExceptionCheck()) jni->ExceptionClear(); return; } r.status = 7; r.msg = "no está en pausa"; break;
           case CMD_IV_CLEAR_ALL: clearAllIv(kIvReasonClearAll); r.msg = "todo deshecho"; break;
-          default: r.status = 2; r.msg = "no soportado todavía"; break;  // puntos de parada (Task 4) y red (Task 5)
+          default: r.status = 2; r.msg = "no soportado todavía"; break;  // red (Task 5)
         }
       } catch (...) {  // sin memoria: el estado nunca queda a medias (las altas publican al final)
         r = IvReply{4, 0, "error interno"};
@@ -636,7 +657,7 @@ bool startAgentThread(JNIEnv* jni, const char* name, jvmtiStartFunction fn, void
 
 uint64_t gLoadNs;  // Agent_OnLoad (CLOCK_MONOTONIC)
 
-void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
+void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread mainThread) {
   if (!active()) return;
   uint64_t t0 = nowNanos();
   initValues(jni);
@@ -677,6 +698,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     if (gCfg.allowIntervene && gOpt.hooks && hooksDynamicState() == 2 && ivValueInit(jni)) {
       ivRulesInit(gVm, gCanEarly, gCanLocals);
       ivRegisterPart(IvPartKind::Rules, IvPart{ivRulesCount, ivRulesClearAll});
+      ivBreakInit(gVm, gTi, gCanStep, mainThread);  // registra las partes Breakpoints, Steps y Parked
       gCaps |= CAP_INTERVENE | (gCanEarly ? CAP_EARLY_RETURN : 0) | (gCanStep ? CAP_STEP : 0);
       gIvState.store(2);
       LOGI("intervenir: permitido (devolver=%d pasos=%d)", gCanEarly, gCanStep);
@@ -791,6 +813,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.Exception = onException;
   cb.ExceptionCatch = onExceptionCatch;
   cb.ThreadEnd = onThreadEnd;
+  cb.SingleStep = onSingleStep;  // fase 7: habilitado por hilo solo mientras avanza paso a paso
   cb.VMObjectAlloc = onVMObjectAlloc;  // habilitado solo durante una corrida (alloc.cpp)
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();

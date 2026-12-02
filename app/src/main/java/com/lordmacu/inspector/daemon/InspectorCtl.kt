@@ -22,7 +22,7 @@ object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
-            "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; las reglas se numeran 1, 2, ... en el orden del archivo)\n" +
+            "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>] | bp-clear <id> | wait-park | resume @k|all|<parkId> [into|over|out] | frame @k [depth=<n>] | set-local @k slot=<n> [depth=<n>] <valor> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; @k = parkId que guardó el wait-park del paso k; reglas y puntos se numeran 1, 2, ... por su tipo)\n" +
             "  heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
@@ -382,9 +382,11 @@ object InspectorCtl {
 
     internal const val IVS_STEP_TIMEOUT_MS = 30_000L
 
-    /** Un paso de `ivs --steps` ya parseado: el comando (`reqId` = número de paso) o una espera. */
+    /** Un paso de `ivs --steps` ya parseado: el comando (`reqId` = número de paso), esperar una pausa o una espera. */
     internal sealed interface IvsStep {
         class Send(val frame: ByteArray) : IvsStep
+        /** `wait-park`: no manda nada; espera el próximo IV_PARKED y guarda su parkId bajo el número de este paso (`@k`). */
+        data class WaitPark(val step: Int) : IvsStep
         data class Sleep(val ms: Long) : IvsStep
     }
 
@@ -412,12 +414,28 @@ object InspectorCtl {
         else -> throw IllegalArgumentException("valor inválido: $t (99, true, null, \"texto\", #handle)")
     }
 
-    /** Parsea el paso [k]; [nextRule] da el id de la próxima regla (1, 2, ...). Lanza IllegalArgumentException con el motivo. */
-    internal fun parseIvsStep(k: Int, line: String, nextRule: () -> Int): IvsStep {
+    /**
+     * Parsea el paso [k]. [nextRule]/[nextBp] dan el id de la próxima regla/punto (1, 2, ...); [parkOf] devuelve el
+     * parkId que guardó un `wait-park` previo (`@k` = parkId del paso k; `all` = todos; o un número literal). Lanza
+     * IllegalArgumentException con el motivo.
+     */
+    internal fun parseIvsStep(k: Int, line: String, nextRule: () -> Int, nextBp: () -> Int, parkOf: (Int) -> Int?): IvsStep {
         val t = line.trim().split(Regex("\\s+"))
         val cond = t.firstOrNull { it.startsWith("if=") }?.let { pctDecode(it.removePrefix("if=")) } ?: ""
         val once = if ("once" in t) 1 else 0
-        val pos = t.filter { !it.startsWith("if=") && it != "once" }
+        val opts = t.drop(1).filter { '=' in it && !it.startsWith("if=") }.associate { it.substringBefore('=') to it.substringAfter('=') }
+        val pos = t.filter { !it.startsWith("if=") && it != "once" && it != "main" && '=' !in it }
+        fun optInt(name: String, def: Int): Int = opts[name]?.let { it.toIntOrNull() ?: throw IllegalArgumentException("$name no es un número: $it") } ?: def
+        // @k (parkId del paso k), all (todos = 0xFFFFFFFF -> -1) o un número literal.
+        fun ref(tok: String?): Int = when {
+            tok == null -> throw IllegalArgumentException("se esperaba @k, all o un parkId")
+            tok == "all" -> -1
+            tok.startsWith("@") -> {
+                val s = tok.drop(1).toIntOrNull() ?: throw IllegalArgumentException("referencia inválida: $tok")
+                parkOf(s) ?: throw IllegalArgumentException("el paso $s no pausó ningún hilo")
+            }
+            else -> tok.toIntOrNull() ?: throw IllegalArgumentException("parkId inválido: $tok")
+        }
         return when (t[0]) {
             "rule-return" -> {
                 if (pos.size != 5) throw IllegalArgumentException("rule-return <clase> <método> <firma> <valor> [if=<cond>] [once]")
@@ -431,6 +449,31 @@ object InspectorCtl {
                 IvsStep.Send(Commands.ivRuleSet(k, nextRule(), pos[1], pos[2], pos[3], 1, n, v, cond, once))
             }
             "rule-clear" -> IvsStep.Send(Commands.ivRuleClear(k, pos.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("rule-clear <id>")))
+            // bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>]; line -1 = entrada; timeout 0 = por defecto.
+            "bp" -> {
+                if (pos.size != 4) throw IllegalArgumentException("bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>]")
+                var flags = once
+                if ("main" in t) flags = flags or 2
+                IvsStep.Send(Commands.ivBpSet(k, nextBp(), pos[1], pos[2], pos[3], optInt("line", -1), flags, optInt("timeout", 0), cond))
+            }
+            "bp-clear" -> IvsStep.Send(Commands.ivBpClear(k, pos.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("bp-clear <id>")))
+            "wait-park" -> IvsStep.WaitPark(k)
+            // resume @k|all|<parkId> [continue|into|over|out]
+            "resume" -> {
+                val mode = when (pos.getOrNull(2)) {
+                    null, "continue" -> 0; "into" -> 1; "over" -> 2; "out" -> 3
+                    else -> throw IllegalArgumentException("modo inválido: ${pos[2]} (continue|into|over|out)")
+                }
+                IvsStep.Send(Commands.ivResume(k, ref(pos.getOrNull(1)), mode))
+            }
+            // frame @k [depth=<n>]
+            "frame" -> IvsStep.Send(Commands.ivInspect(k, ref(pos.getOrNull(1)), optInt("depth", 0)))
+            // set-local @k slot=<n> [depth=<n>] <valor>
+            "set-local" -> {
+                val slot = opts["slot"]?.toIntOrNull() ?: throw IllegalArgumentException("set-local @k slot=<n> [depth=<n>] <valor>")
+                val v = parseIvsValue(pos.getOrNull(2) ?: throw IllegalArgumentException("falta el valor"))
+                IvsStep.Send(Commands.ivSetLocal(k, ref(pos.getOrNull(1)), optInt("depth", 0), slot, v))
+            }
             "clear-all" -> IvsStep.Send(Commands.ivClearAll(k))
             "sleep" -> IvsStep.Sleep(pos.getOrNull(1)?.toLongOrNull() ?: throw IllegalArgumentException("sleep <ms>"))
             else -> throw IllegalArgumentException("paso desconocido: ${t[0]}")
@@ -442,10 +485,18 @@ object InspectorCtl {
         6 to "argumento inválido", 7 to "no está en pausa", 8 to "tipo incompatible", 9 to "no permitido",
     )
 
+    private fun localLine(l: com.lordmacu.inspector.wire.IvLocal) =
+        "[iv]   local ${l.name} ${l.sig} reg=${l.slot}" + (if (l.handle != 0L) " handle=${l.handle}" else "") + " = ${TextFormat.value(l.value)}"
+
     /** Texto de un mensaje en `ivs` (las líneas `[iv] …` que afirman los tools/e2e-iv-*.ps1). */
     internal fun ivsLines(m: AgentMessage): List<String> = when (m) {
         is AgentMessage.ReplyStatus -> listOf("[iv] status ${m.status} count ${m.count} req=${m.reqId} ${IV_STATUS[m.status] ?: "?"}: ${m.message}")
         is AgentMessage.IvEvent -> listOf("[iv] evento ${m.kind} regla ${m.ruleId} ${m.detail}")
+        is AgentMessage.IvParked -> listOf(
+            "[iv] parked park=${m.parkId} bp=${m.bpId} motivo=${m.reason} tid=${m.tid} timeout=${m.timeoutMs} this=${m.thisHandle} marcos=${m.frames.size}",
+        ) + m.frames.take(1).map { "[iv]   marco0 ${it.cls}.${it.method}${it.sig}:${it.line}" } + m.locals.map(::localLine)
+        is AgentMessage.IvResumed -> listOf("[iv] resumed park=${m.parkId} motivo=${m.reason} pausa=${ms(m.pauseNs)} ms")
+        is AgentMessage.IvFrame -> listOf("[iv] frame park=${m.parkId} depth=${m.depth} locales=${m.locals.size}") + m.locals.map(::localLine)
         is AgentMessage.AgentCaps -> listOf("[iv] caps ${m.bits}")
         else -> emptyList()
     }.map(TextFormat::escape)
@@ -474,7 +525,9 @@ object InspectorCtl {
         }
         var ok = true
         var rules = 0
+        var bps = 0
         var closed = false
+        val parkByStep = HashMap<Int, Int>()  // paso de `wait-park` -> parkId (para `@k`)
         // Imprime lo que llega hasta `deadline` o hasta que `stop` lo acepte (true).
         fun drainUntil(deadline: Long, stop: (AgentMessage) -> Boolean): Boolean {
             while (true) {
@@ -488,10 +541,15 @@ object InspectorCtl {
         }
         for ((i, line) in steps.withIndex()) {
             val k = i + 1
-            val step = try { parseIvsStep(k, line) { ++rules } } catch (e: IllegalArgumentException) { out("[iv] paso $k inválido: ${e.message}"); ok = false; continue }
+            val step = try { parseIvsStep(k, line, { ++rules }, { ++bps }, { parkByStep[it] }) } catch (e: IllegalArgumentException) { out("[iv] paso $k inválido: ${e.message}"); ok = false; continue }
             out("[iv] paso $k: ${line.trim()}")
             when (step) {
                 is IvsStep.Sleep -> drainUntil(System.currentTimeMillis() + step.ms) { false }
+                is IvsStep.WaitPark -> {
+                    if (!drainUntil(System.currentTimeMillis() + stepTimeoutMs) { m -> (m is AgentMessage.IvParked).also { if (it) parkByStep[step.step] = (m as AgentMessage.IvParked).parkId } } && !closed) {
+                        out("[iv] paso $k: no llegó IV_PARKED en ${stepTimeoutMs / 1000} s"); ok = false
+                    }
+                }
                 is IvsStep.Send -> {
                     source.send(step.frame)
                     if (!drainUntil(System.currentTimeMillis() + stepTimeoutMs) { it is AgentMessage.ReplyStatus && it.reqId == k } && !closed) {
