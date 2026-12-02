@@ -35,7 +35,11 @@ class UiSnapshotter(private val service: AccessibilityService) {
                 r.left, r.top, r.right, r.bottom, n.isClickable, n.isEnabled, n.isVisibleToUser, window,
             )
             if (depth >= maxDepth) { if (n.childCount > 0) truncated = true; continue }
-            for (k in 0 until n.childCount) n.getChild(k)?.let { queue.add(Item(it, id, depth + 1, window)) }
+            // Cada getChild es una IPC: una lista enorme también corta por tiempo y por nodos dentro del bucle.
+            for (k in 0 until n.childCount) {
+                if (nodes.size + queue.size >= maxNodes || SystemClock.uptimeMillis() > deadline) { truncated = true; break }
+                n.getChild(k)?.let { queue.add(Item(it, id, depth + 1, window)) }
+            }
         }
         return UiSnapshot(pkg, SystemClock.uptimeMillis() * 1_000_000, nodes, truncated)
     }

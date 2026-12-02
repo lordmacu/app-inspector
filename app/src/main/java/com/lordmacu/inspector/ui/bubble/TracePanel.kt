@@ -1,6 +1,13 @@
 package com.lordmacu.inspector.ui.bubble
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.ui.NameResolver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -132,15 +139,34 @@ internal fun eventDetail(row: EventRow, defs: Map<Long, AgentMessage.MethodDef>,
     }
 }
 
-internal class TraceFeed(private val store: SessionStore, private val sessionId: Long) {
+/**
+ * [seqRange] (tramo de una pantalla): sin "seguir"; solo se pagina dentro del rango, empezando por su cola.
+ * Sin rango es la traza completa de siempre.
+ */
+internal class TraceFeed(private val store: SessionStore, private val sessionId: Long, private val seqRange: LongRange? = null) {
     private val mutex = Mutex()
     private var lastSeq = 0L
     val rows = MutableStateFlow<List<EventRow>>(emptyList())
     val defs = MutableStateFlow<Map<Long, AgentMessage.MethodDef>>(emptyMap())
     val threads = MutableStateFlow<Map<Int, String>>(emptyMap())
-    val follow = MutableStateFlow(true)
+    val follow = MutableStateFlow(seqRange == null)
+
+    /** Primera página del rango (sus últimas [PAGE] filas); el resto llega con [loadOlder]. */
+    suspend fun loadInitial() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val r = seqRange ?: return@withLock
+            if (r.isEmpty()) return@withLock
+            val after = maxOf(r.first - 1, r.last - PAGE, 0L)
+            val page = runCatching { store.events(sessionId, after, (r.last - after).toInt()) }.getOrNull()
+            if (page.isNullOrEmpty()) return@withLock
+            refreshNames(page)
+            rows.value = page
+            lastSeq = page.last().seq
+        }
+    }
 
     suspend fun run(latestCount: () -> Long) = withContext(Dispatchers.IO) {
+        if (seqRange != null) { loadInitial(); return@withContext }
         while (isActive) {
             if (follow.value) runCatching { pollTail(latestCount()) }
             delay(POLL_MS)
@@ -175,8 +201,9 @@ internal class TraceFeed(private val store: SessionStore, private val sessionId:
     private suspend fun loadOlderLocked() {
         mutex.withLock {
             val first = rows.value.firstOrNull()?.seq ?: return@withLock
-            if (first <= 1) return@withLock
-            val after = (first - 1 - PAGE).coerceAtLeast(0)
+            val lower = (seqRange?.first ?: 1L).coerceAtLeast(1L)
+            if (first <= lower) return@withLock
+            val after = maxOf(first - 1 - PAGE, lower - 1, 0L)
             val page = runCatching { store.events(sessionId, after, (first - 1 - after).toInt()) }.getOrNull()
             if (page.isNullOrEmpty()) return@withLock
             refreshNames(page)
@@ -195,11 +222,27 @@ internal class TraceFeed(private val store: SessionStore, private val sessionId:
     }
 }
 
+/** Filtro de la traza por el tramo de una pantalla: eventos con `seq` en [range]; [label] es su nombre mostrado. */
+internal data class TraceFilter(val range: LongRange, val label: String)
+
+/** Definiciones con nombres reales, resueltas solo al consultarlas (una traza no pide más que los métodos que muestra). */
+internal fun resolvedDefs(defs: Map<Long, AgentMessage.MethodDef>, names: NameResolver): Map<Long, AgentMessage.MethodDef> {
+    if (names === NameResolver.Raw) return defs
+    val cache = HashMap<Long, AgentMessage.MethodDef>()
+    return object : AbstractMap<Long, AgentMessage.MethodDef>() {
+        override val entries get() = defs.entries
+        override fun get(key: Long): AgentMessage.MethodDef? = cache[key] ?: defs[key]?.let { names.def(it).also { r -> cache[key] = r } }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
+internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, filter: TraceFilter? = null, onClearFilter: () -> Unit = {}) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
-    val feed = remember(store, live.sessionId) { TraceFeed(store, live.sessionId) }
+    val feed = remember(store, live.sessionId, filter?.range) { TraceFeed(store, live.sessionId, filter?.range) }
+    val mapping by produceState<Deobfuscator?>(null, pkg) { value = withContext(Dispatchers.IO) { ctrl.deobfuscatorFor(pkg) } }
+    var real by remember { mutableStateOf(true) }
+    val names = remember(mapping, real) { if (real) NameResolver.of(mapping) else NameResolver.Raw }
     val currentLive by rememberUpdatedState(live)
     LaunchedEffect(feed) { feed.run { currentLive.eventCount } }
 
@@ -207,14 +250,15 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
     val defs by feed.defs.collectAsState()
     val threads by feed.threads.collectAsState()
     val follow by feed.follow.collectAsState()
+    val shownDefs = remember(defs, names) { resolvedDefs(defs, names) }
     var query by remember { mutableStateOf("") }
     var selected by remember(feed) { mutableStateOf<EventRow?>(null) }
     var detail by remember(feed) { mutableStateOf<EventRow?>(null) }
     val listState = rememberLazyListState()
 
-    val shown = remember(rows, defs, query) {
+    val shown = remember(rows, shownDefs, query) {
         val q = query.trim()
-        val lines = rows.mapNotNull { r -> TextFormat.line(r.message, defs)?.let { r to it } }
+        val lines = rows.mapNotNull { r -> TextFormat.line(r.message, shownDefs)?.let { r to it } }
         if (q.isEmpty()) lines else lines.filter { it.second.contains(q, ignoreCase = true) }
     }
 
@@ -229,6 +273,10 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
     }
     LaunchedEffect(shown.size, shown.lastOrNull()?.first?.seq, follow) {
         if (follow && shown.isNotEmpty()) listState.scrollToItem(shown.lastIndex)
+    }
+    // Un tramo de pantalla abre en su cola, como la traza que sigue.
+    LaunchedEffect(feed, shown.isNotEmpty()) {
+        if (filter != null && shown.isNotEmpty()) listState.scrollToItem(shown.lastIndex)
     }
     LaunchedEffect(feed, follow) {
         if (!follow) snapshotFlow { listState.firstVisibleItemIndex }.filter { it == 0 }.collect { feed.loadOlder() }
@@ -247,7 +295,28 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
                 textStyle = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f),
             )
-            if (!follow) TextButton(onClick = { feed.follow.value = true }) { Text("Seguir") }
+            if (!follow && filter == null) TextButton(onClick = { feed.follow.value = true }) { Text("Seguir") }
+        }
+        if (filter != null || mapping != null) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                if (filter != null) {
+                    FilterChip(
+                        selected = true, onClick = onClearFilter,
+                        label = { Text("Pantalla: ${filter.label} ✕", fontSize = 11.sp) },
+                        modifier = Modifier.semantics { contentDescription = "Filtro por pantalla ${filter.label}. Tocar para quitarlo" },
+                    )
+                }
+                if (mapping != null) {
+                    FilterChip(
+                        selected = real, onClick = { real = !real },
+                        label = { Text(if (real) "R8 · nombres reales" else "R8 · ofuscados", fontSize = 11.sp) },
+                        modifier = Modifier.padding(start = 4.dp).semantics {
+                            contentDescription = if (real) "Mostrando nombres reales con el mapping de R8. Tocar para ver los ofuscados"
+                            else "Mostrando nombres ofuscados. Tocar para ver los reales"
+                        },
+                    )
+                }
+            }
         }
         LazyColumn(
             state = listState,
@@ -287,7 +356,7 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
                 }
                 SelectionContainer {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        eventDetail(d, defs, threads).forEach {
+                        eventDetail(d, shownDefs, threads).forEach {
                             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp)
                         }
                     }
@@ -295,7 +364,7 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
             }
         }
         val sel = selected
-        val prefix = sel?.let { defs[it.message.key] }?.let { classPackagePrefix(it.classSig) }
+        val prefix = sel?.let { defs[it.message.key] }?.let { classPackagePrefix(it.classSig) }  // el filtro del agente usa nombres ofuscados
         if (sel != null) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
                 if (prefix == null) Text("Método desconocido", fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -312,7 +381,7 @@ fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
         } else {
             Text(
                 "${live.eventCount} eventos" + (if (live.hooks > 0) " · ${live.hooks} ganchos" else "") + (if (live.dropped > 0) " · ${live.dropped} descartados" else "") +
-                    " · mostrando ${shown.size}" + if (follow) " · siguiendo" else "",
+                     (filter?.let { " · tramo #${it.range.first}–#${it.range.last}" } ?: "") + " · mostrando ${shown.size}" + if (follow) " · siguiendo" else "",
                 fontSize = 11.sp, color = Color.Gray, modifier = Modifier.padding(vertical = 2.dp),
             )
         }

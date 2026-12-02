@@ -36,11 +36,11 @@ class ForegroundWatcher : AccessibilityService() {
             getSystemService(InputMethodManager::class.java).enabledInputMethodList.map { it.packageName }
         }.getOrDefault(emptyList())
         ignored = (imes + listOf("com.android.systemui")).toSet()
-        bubble = BubbleController(this).also { it.start() }
+        val snapshotter = UiSnapshotter(this)
+        bubble = BubbleController(this, snapshotter).also { it.start() }
         InspectorConnection.bind(this)
         val writer = UiMarkWriter(scope, { SessionStores.get(applicationContext, it) }, { InspectorConnection.service.value?.live?.value.orEmpty() })
         marks = writer
-        val snapshotter = UiSnapshotter(this)
         val server = QueryServer(QueryHandlers(applicationContext, { writer.dropped.value }) { snapshotter }, android.os.Process.myUid())
         query = server
         if (!server.start()) {

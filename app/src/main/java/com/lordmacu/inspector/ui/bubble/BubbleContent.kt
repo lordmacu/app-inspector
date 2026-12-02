@@ -35,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +50,11 @@ private val RecRed = Color(0xFFE53935)
 private val PausedGray = Color(0xFF9E9E9E)
 
 private fun LiveSession?.isActive() = this != null && (state == SessionState.STARTING || state == SessionState.RECORDING)
+
+/** Pestañas del panel, en el orden en que se muestran. */
+internal enum class BubbleTab(val label: String) {
+    TRAZA("Traza"), RED("Red"), EVENTOS("Eventos"), PANTALLAS("Pantallas"), INTERFAZ("Interfaz"), FILTROS("Filtros"),
+}
 
 /** Burbuja: punto rojo = capturando, gris = pausado/sin sesión; insignia con los descartes si > 0. */
 @Composable
@@ -102,7 +109,8 @@ fun PanelContent(ctrl: BubbleController) {
         Surface(Modifier.fillMaxSize()) {
             val p = pkg ?: return@Surface
             val s = live[p]
-            var tab by remember(p) { mutableStateOf(0) }
+            var tab by remember(p) { mutableStateOf(ctrl.pendingTab.also { ctrl.pendingTab = null } ?: BubbleTab.TRAZA) }
+            var traceFilter by remember(p) { mutableStateOf<TraceFilter?>(null) }
             Column(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -122,8 +130,11 @@ fun PanelContent(ctrl: BubbleController) {
                 }
                 if (s?.state == SessionState.RECORDING) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                        listOf("Traza", "Filtros", "Red", "Eventos").forEachIndexed { i, label ->
-                            TextButton(onClick = { tab = i }, enabled = tab != i) { Text(label) }
+                        BubbleTab.entries.forEach { t ->
+                            TextButton(
+                                onClick = { tab = t }, enabled = tab != t,
+                                modifier = Modifier.semantics { contentDescription = if (tab == t) "Pestaña ${t.label}, abierta" else "Abrir la pestaña ${t.label}" },
+                            ) { Text(t.label) }
                         }
                     }
                 }
@@ -142,8 +153,10 @@ fun PanelContent(ctrl: BubbleController) {
                     s == null || s.state == SessionState.ENDED || s.state == SessionState.FAILED ||
                         s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
-                    tab == 1 -> FilterEditor(ctrl, p)
-                    tab == 2 || tab == 3 -> {
+                    tab == BubbleTab.FILTROS -> FilterEditor(ctrl, p)
+                    tab == BubbleTab.PANTALLAS -> ScreensPanel(ctrl, p, s) { f -> traceFilter = f; tab = BubbleTab.TRAZA }
+                    tab == BubbleTab.INTERFAZ -> InterfacePanel(ctrl, p, s)
+                    tab == BubbleTab.RED || tab == BubbleTab.EVENTOS -> {
                         val r by produceState<Result<BubbleController.SessionFeeds>?>(null, p, s.sessionId) {
                             value = ctrl.feedsResult(p, s.sessionId)
                         }
@@ -154,11 +167,11 @@ fun PanelContent(ctrl: BubbleController) {
                                 res.exceptionOrNull()?.message ?: "No se pudo abrir la base de sesiones.",
                                 color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(8.dp),
                             )
-                            tab == 2 -> NetPanel(res.getOrThrow().net, s.hookDropped)
+                            tab == BubbleTab.RED -> NetPanel(res.getOrThrow().net, s.hookDropped)
                             else -> EventsPanel(res.getOrThrow().events)
                         }
                     }
-                    else -> TracePanel(ctrl, p, s)
+                    else -> TracePanel(ctrl, p, s, traceFilter) { traceFilter = null }
                 }
             }
         }

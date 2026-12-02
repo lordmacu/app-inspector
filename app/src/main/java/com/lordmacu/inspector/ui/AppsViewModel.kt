@@ -45,6 +45,17 @@ internal fun loadSessionsFor(pkgs: Set<String>, storeFor: (String) -> SessionSto
     return LoadedSessions(sessions, errors)
 }
 
+/** Estado del mapping de R8 de una app para su versión instalada. [classes] null = no hay mapping de esa versión. */
+data class MappingState(val version: String, val classes: Int?, val message: String? = null)
+
+/** "mapping.txt: 1.2 (3045 clases)" o, sin él, "mapping.txt: ninguno para la versión 1.2". */
+internal fun mappingLine(m: MappingState?): String = when {
+    m == null -> "mapping.txt: leyendo…"
+    m.classes == null -> "mapping.txt: ninguno para la versión ${m.version}"
+    m.classes < 0 -> "mapping.txt: ${m.version}"
+    else -> "mapping.txt: ${m.version} (${m.classes} ${if (m.classes == 1) "clase" else "clases"})"
+}
+
 class AppsViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx = app.applicationContext
     private val settings = InspectorSettings.getInstance(ctx)
@@ -58,6 +69,43 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Apps cuya base de sesiones no se pudo abrir (p. ej. la creó una versión más nueva): mensaje en español. */
     val storeErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Mapping de R8 por app habilitada (de su versión instalada); el mensaje es el último resultado de importar. */
+    val mappings = MutableStateFlow<Map<String, MappingState>>(emptyMap())
+
+    private fun versionOf(pkg: String): String =
+        runCatching { ctx.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
+
+    private fun loadMappings(pkgs: Set<String>) {
+        val svc = InspectorConnection.service.value ?: return
+        val old = mappings.value
+        mappings.value = old + pkgs.associateWith { pkg ->
+            val v = versionOf(pkg)
+            val info = runCatching { svc.mappingInfo(pkg).firstOrNull { it.version == v } }.getOrNull()
+            MappingState(v, info?.classes, old[pkg]?.message)
+        }
+    }
+
+    /** Importa el `mapping.txt` elegido (OpenDocument) para la versión instalada de [pkg]; el archivo se lee por flujo. */
+    fun importMapping(pkg: String, uri: android.net.Uri) {
+        viewModelScope.launch {
+            val v = versionOf(pkg)
+            val msg = withContext(Dispatchers.IO) {
+                val svc = InspectorConnection.service.value ?: return@withContext "El servicio del Inspector no está listo; reintenta en unos segundos."
+                try {
+                    val input = ctx.contentResolver.openInputStream(uri) ?: return@withContext "No se pudo abrir el archivo."
+                    val n = input.use { svc.saveMapping(pkg, v, it, com.lordmacu.inspector.query.QueryProtocol.MAX_MAPPING_BYTES) }
+                    "Importado: $n clases."
+                } catch (e: IllegalArgumentException) {
+                    "Mapping rechazado: ${e.message}"
+                } catch (e: Exception) {
+                    "No se pudo importar: ${e.message}"
+                }
+            }
+            withContext(Dispatchers.IO) { loadMappings(setOf(pkg)) }
+            mappings.value = mappings.value + (pkg to (mappings.value[pkg] ?: MappingState(v, null)).copy(message = msg))
+        }
+    }
 
     /** Apps con "registrar dónde se atrapan las excepciones" (exc=2 del agente). */
     val excDeep = MutableStateFlow<Set<String>>(emptySet())
@@ -104,6 +152,7 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         val keep = synchronized(excPending) { excPending.toSet() }
         excDeep.value = stored.filter { it !in keep }.toSet() + excDeep.value.filter { it in keep }
         storeErrors.value = r.errors
+        withContext(Dispatchers.IO) { loadMappings(en) }
     }
 
     /** Reconecta (sin relanzarla) con la app [pkg] cuyo enlace se perdió y que sigue viva. */

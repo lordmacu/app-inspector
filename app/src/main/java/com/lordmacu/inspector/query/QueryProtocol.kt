@@ -23,7 +23,10 @@ object QueryProtocol {
         var i = 0
         while (i < t.length) {
             if (t[i] == '%') {
-                val b = t.substring(i + 1, minOf(i + 3, t.length)).takeIf { it.length == 2 }?.toIntOrNull(16) ?: return null
+                val h = t.substring(i + 1, minOf(i + 3, t.length))
+                // exactamente dos dígitos hexadecimales: toIntOrNull(16) aceptaría "-1" o "+1"
+                if (h.length != 2 || !h.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+                val b = h.toInt(16)
                 out.write(b); i += 3
             } else { out.write(t[i].code); i++ }
         }
