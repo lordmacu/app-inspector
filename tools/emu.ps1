@@ -33,10 +33,28 @@ function Get-LeaseDir([string]$a) { $d = Join-Path $leaseRoot $a; New-Item -Item
 function Get-Leases([string]$a) { @(Get-ChildItem (Get-LeaseDir $a) -File -ErrorAction SilentlyContinue) }
 function Read-Turn { if (Test-Path $turnFile) { (Get-Content $turnFile -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -First 1) } }
 
+function Test-EmuProcess {
+    # ya hay un qemu de este AVD (arrancando o encendido): no lanzar otro (FATAL "multiple emulators with the same AVD")
+    @(Get-CimInstance Win32_Process -Filter "Name LIKE 'qemu-system%'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match "-avd\s+$A(\s|$)" }).Count -gt 0
+}
+
 function Start-Emu {
     if (Test-Online $serial) { return }
     $log = Join-Path $env:TEMP "emu-$A.log"
-    Start-Process -FilePath $emulator -ArgumentList $emuArgs -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" | Out-Null
+    # candado de arranque: dos `up` a la vez no lanzan dos emuladores
+    $startLock = Join-Path $leaseRoot "$A.starting"
+    $mine = $false
+    try {
+        try { $fs = [IO.File]::Open($startLock, 'CreateNew', 'Write', 'None'); $fs.Close(); $mine = $true }
+        catch [IO.IOException] { if (((Get-Date) - (Get-Item $startLock).LastWriteTime).TotalMinutes -gt 6) { Remove-Item $startLock -ErrorAction SilentlyContinue } }
+        if ($mine -and -not (Test-EmuProcess)) {
+            Start-Process -FilePath $emulator -ArgumentList $emuArgs -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" | Out-Null
+        }
+        Wait-Boot $log
+    } finally { if ($mine) { Remove-Item $startLock -ErrorAction SilentlyContinue } }
+}
+
+function Wait-Boot([string]$log) {
     $deadline = (Get-Date).AddMinutes(4)
     while ((Get-Date) -lt $deadline) {
         if (Test-Online $serial) {
@@ -92,7 +110,7 @@ switch ($Cmd) {
         } else { "Sigue encendido ${A}: lo usan $($left.Name -join ', ')" }
     }
     'status' {
-        $on = if (Test-Online $serial) { 'encendido' } else { 'apagado' }
+        $on = if (Test-Online $serial) { 'encendido' } elseif (Test-EmuProcess) { 'arrancando' } else { 'apagado' }
         $who = (Get-Leases $A).Name -join ', '
         '{0,-12} {1,-15} {2,-10} turno: {3}  préstamos: {4}' -f $A, $serial, $on, ($(if (Read-Turn) { Read-Turn } else { '-' })), ($(if ($who) { $who } else { '-' }))
         if (Test-Online 'emulator-5558') { "inspector_2  emulator-5558   encendido (legado; se apaga al soltarlo: $((Get-Leases 'inspector_2').Name -join ', '))" }
