@@ -1,0 +1,54 @@
+export const LIMITS = { maxResponseBytes: 24 * 1024, maxText: 512, maxBody: 8 * 1024, traceDefault: 200, traceMax: 2000, uiNodes: 300, heapObjects: 50 };
+export const MARK = '…[recortado]';
+
+const size = (v) => Buffer.byteLength(JSON.stringify(v));
+
+// Recorta cada texto (maxBody si la clave habla de un cuerpo) y devuelve el valor nuevo; st.cut = algo se recortó.
+function trim(v, key, st) {
+  if (typeof v === 'string') {
+    const max = /body/i.test(key) ? LIMITS.maxBody : LIMITS.maxText;
+    if (v.length <= max) return v;
+    st.cut = true;
+    return v.slice(0, max) + MARK;
+  }
+  if (Array.isArray(v)) return v.map((x) => trim(x, key, st));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trim(x, k, st)]));
+  return v;
+}
+
+// La lista más larga del árbol: { owner, key, len } (owner[key] es el array).
+function longest(v, best = { len: 0 }) {
+  if (Array.isArray(v)) v.forEach((x, i) => { if (v.length > best.len) Object.assign(best, { owner: v, key: null, len: v.length }); longest(x, best); });
+  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) {
+    if (Array.isArray(x) && x.length > best.len) Object.assign(best, { owner: v, key: k, len: x.length });
+    longest(x, best);
+  }
+  return best;
+}
+
+/** Recorta textos y la lista más larga hasta caber en maxResponseBytes; marca `truncated` y deja `next` apuntando a lo último conservado. */
+export function compact(result) {
+  const st = { cut: false };
+  const r = trim(result, '', st);
+  const isObj = r && typeof r === 'object' && !Array.isArray(r);
+  if (st.cut && isObj) r.truncated = true; // se marca antes de medir: la marca cuenta dentro del tope
+  while (size(r) > LIMITS.maxResponseBytes) {
+    const b = longest(r);
+    if (!b.owner || b.key === null) break;
+    b.owner[b.key] = b.owner[b.key].slice(0, Math.floor(b.len / 2));
+    if (isObj) r.truncated = true;
+    // `next` se pagina con --after <seq>: si recortamos la página, la siguiente empieza tras el último evento conservado
+    const last = b.owner[b.key].at(-1)?.seq;
+    if (typeof last === 'number' && 'next' in b.owner) b.owner.next = last;
+  }
+  if (size(r) <= LIMITS.maxResponseBytes) return r;
+  // sin listas que recortar: se corta el JSON por bytes hasta que el envoltorio (con sus escapes) quepa
+  const buf = Buffer.from(JSON.stringify(r));
+  let n = LIMITS.maxResponseBytes;
+  for (;;) {
+    const out = { truncated: true, partial: buf.subarray(0, n).toString('utf8') };
+    const over = size(out) - LIMITS.maxResponseBytes;
+    if (over <= 0) return out;
+    n = Math.max(0, n - Math.ceil(over / 6)); // un byte puede escaparse hasta en 6 (\u00XX)
+  }
+}
