@@ -66,6 +66,45 @@ class InspectorCtlIvsTest {
         assertTrue(out.contains("[iv] evento 0 regla 1 $calc.doble(I)I → 99"))
     }
 
+    @Test fun netRuleStepsSendRuleAndRenderServedChunk() {
+        val resp = "HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{\"modo\":\"falso\"}".toByteArray(Charsets.ISO_8859_1)
+        val file = java.io.File.createTempFile("config-falso", ".http").apply { writeBytes(resp); deleteOnExit() }
+        val agent = FakeAgent { req, type ->
+            // net-rule (0x93): instalada; luego el agente anuncia el gancho virtual y sirve un trozo por net.iv.read.
+            if (type == 0x93 && req == 1) listOf(
+                AgentMessage.HookDef(0x1234, "net", "net.iv.read"),
+                AgentMessage.IvEvent(1, 2, 3, 1, 0x55, "https://127.0.0.1:4430/config <- regla 1 GET */config"),
+                AgentMessage.Hook(1, 2, 0x1234, 1, 0x55, listOf(com.lordmacu.inspector.wire.WireValue.Bytes(resp, false, resp.size.toLong()))),
+                AgentMessage.ReplyStatus(req, 0, 1, 0, "ok"),
+            ) else listOf(AgentMessage.ReplyStatus(req, 0, if (type == 0x94) 1 else 0, 0, "ok"))
+        }
+        val out = ArrayList<String>()
+        val ok = InspectorCtl.runIvs(agent, listOf(
+            "net-rule GET */config ${file.absolutePath}",
+            "net-rule-clear 1",
+        ), { out += it }, 2_000, 2_000)
+        assertTrue(out.joinToString("\n"), ok)
+        assertArrayEquals(Commands.ivNetRuleSet(1, 1, "GET", "*/config", 0, resp), agent.sent[0])
+        assertArrayEquals(Commands.ivNetRuleClear(2, 1), agent.sent[1])
+        assertTrue(out.any { it.startsWith("[iv] evento 3 regla 1 ") })
+        assertTrue(out.any { it.startsWith("[net] net.iv.read ") && it.contains("HTTP/1.1 200") && it.contains("{\"modo\":\"falso\"}") })
+    }
+
+    @Test fun netRuleAnyMethodAndMissingFile() {
+        val resp = "HTTP/1.1 204 No Content\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+        val file = java.io.File.createTempFile("c", ".http").apply { writeBytes(resp); deleteOnExit() }
+        val agent = FakeAgent { req, _ -> listOf(AgentMessage.ReplyStatus(req, 0, 1, 0, "ok")) }
+        val out = ArrayList<String>()
+        // metodo "*" = cualquiera (cadena vacia); archivo inexistente = paso invalido.
+        val ok = InspectorCtl.runIvs(agent, listOf(
+            "net-rule * */x ${file.absolutePath} once",
+            "net-rule GET */y /no/existe.http",
+        ), { out += it }, 2_000, 2_000)
+        assertFalse(ok)
+        assertArrayEquals(Commands.ivNetRuleSet(1, 1, "", "*/x", 1, resp), agent.sent[0])
+        assertTrue(out.any { it.startsWith("[iv] paso 2 inválido") })
+    }
+
     @Test fun refusedAndBadStepsFail() {
         val agent = FakeAgent { req, _ -> listOf(AgentMessage.ReplyStatus(req, 9, 0, 0, "no permitido")) }
         val out = ArrayList<String>()
