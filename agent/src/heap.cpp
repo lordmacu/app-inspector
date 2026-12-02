@@ -14,6 +14,7 @@
 #include "heapcore.h"
 #include "hooks.h"
 #include "memthread.h"
+#include "textscan.h"
 #include "values.h"
 
 namespace insp {
@@ -443,6 +444,109 @@ jint JNICALL refsCb(jvmtiHeapReferenceKind kind, const jvmtiHeapReferenceInfo* i
   return JVMTI_VISIT_OBJECTS;
 }
 
+// --- Busqueda de texto: callbacks de primitivos de IterateThroughHeap y de un salto de FollowReferences ---
+
+struct TextCtx {
+  const Needle* needle;
+  HitTable* hits;
+  std::vector<jlong>* fresh;  // capacidad reservada = la de la tabla
+  uint64_t deadline, seen = 0;
+  bool timedOut = false, full = false;
+};
+
+jint textRecord(TextCtx* c, jlong* tagPtr, uint8_t kind, int32_t pos, int32_t len, uint8_t enc) {
+  jlong t = *tagPtr;
+  bool isNew = t == 0;
+  if (isNew) t = handleNext();
+  if (!c->hits->add(TextHit{t, kind, pos, len, enc})) {
+    c->full = true;
+    return JVMTI_VISIT_ABORT;
+  }
+  if (isNew) {
+    *tagPtr = t;
+    c->fresh->push_back(t);
+  }
+  return 0;
+}
+
+bool textTick(TextCtx* c) {
+  if ((++c->seen & 255) == 0 && nowNs() > c->deadline) { c->timedOut = true; return true; }
+  return false;
+}
+
+// ART llama a heap_iteration_callback sin comprobar que no sea nulo (SIGSEGV, probado en Android 15): hace falta uno,
+// aunque solo sirva de reloj. Se llama por cada objeto; los de texto se miran en los callbacks de primitivos.
+jint JNICALL textObjCb(jlong, jlong, jlong*, jint, void* ud) {
+  auto* c = static_cast<TextCtx*>(ud);
+  if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
+  return textTick(c) ? JVMTI_VISIT_ABORT : 0;
+}
+
+jint JNICALL textStringCb(jlong, jlong, jlong* tagPtr, const jchar* v, jint n, void* ud) {
+  auto* c = static_cast<TextCtx*>(ud);
+  int32_t p = findInChars(*c->needle, v, static_cast<size_t>(n));
+  if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
+  return p < 0 ? 0 : textRecord(c, tagPtr, 0, p, static_cast<int32_t>(c->needle->u16.size()), kEncUtf16);
+}
+
+jint JNICALL textArrayCb(jlong, jlong, jlong* tagPtr, jint n, jvmtiPrimitiveType type, const void* el, void* ud) {
+  auto* c = static_cast<TextCtx*>(ud);
+  if (type == JVMTI_PRIMITIVE_TYPE_CHAR && (c->needle->where & WHERE_CHARS)) {
+    int32_t p = findInChars(*c->needle, static_cast<const uint16_t*>(el), static_cast<size_t>(n));
+    if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
+    return p < 0 ? 0 : textRecord(c, tagPtr, 1, p, static_cast<int32_t>(c->needle->u16.size()), kEncUtf16);
+  }
+  if (type == JVMTI_PRIMITIVE_TYPE_BYTE && (c->needle->where & WHERE_BYTES)) {
+    uint8_t enc;
+    int32_t len;
+    int32_t p = findInBytesEnc(*c->needle, static_cast<const uint8_t*>(el), static_cast<size_t>(n), &enc, &len);
+    if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
+    return p < 0 ? 0 : textRecord(c, tagPtr, 2, p, len, enc);
+  }
+  return 0;
+}
+
+struct TextRefsCtx {
+  const HitTable* hits;
+  HitRefs* refs;
+  std::vector<jlong>* fresh;  // capacidad reservada = hits * perHit
+  uint64_t deadline, seen = 0;
+  bool aborted = false;
+};
+
+jint JNICALL textRefsCb(jvmtiHeapReferenceKind kind, const jvmtiHeapReferenceInfo* info, jlong, jlong, jlong,
+                        jlong* tagPtr, jlong* referrerTagPtr, jint, void* ud) {
+  auto* c = static_cast<TextRefsCtx*>(ud);
+  if ((++c->seen & 4095) == 0 && nowNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
+  if (*tagPtr == 0) return JVMTI_VISIT_OBJECTS;
+  int32_t h = c->hits->indexOfTag(*tagPtr);
+  if (h < 0) return JVMTI_VISIT_OBJECTS;
+  jlong rt = 0;
+  if (referrerTagPtr) {
+    rt = *referrerTagPtr;
+    if (!rt && !classReferrer(kind) && c->refs->count(static_cast<size_t>(h)) < c->refs->perHit()) {
+      rt = handleNext();
+      *referrerTagPtr = rt;
+      c->fresh->push_back(rt);
+    }
+  }
+  int32_t idx = -1;
+  jmethodID method = nullptr;
+  if (info) {
+    switch (kind) {
+      case JVMTI_HEAP_REFERENCE_FIELD:
+      case JVMTI_HEAP_REFERENCE_STATIC_FIELD: idx = info->field.index; break;
+      case JVMTI_HEAP_REFERENCE_ARRAY_ELEMENT: idx = info->array.index; break;
+      case JVMTI_HEAP_REFERENCE_CONSTANT_POOL: idx = info->constant_pool.index; break;
+      case JVMTI_HEAP_REFERENCE_STACK_LOCAL: method = info->stack_local.method; break;
+      case JVMTI_HEAP_REFERENCE_JNI_LOCAL: method = info->jni_local.method; break;
+      default: break;
+    }
+  }
+  c->refs->add(static_cast<size_t>(h), static_cast<uint8_t>(kind), rt, idx, method);
+  return JVMTI_VISIT_OBJECTS;
+}
+
 // "com.x.Clase.metodo" de un metodo (vía de una raiz de pila).
 std::string methodText(jvmtiEnv* ti, JNIEnv* jni, jmethodID m) {
   if (!m) return {};
@@ -509,7 +613,11 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     else classViews(ti, jni, c);
     return;
   }
-  if (c.flags & FIND_TEXT) { rep.status(2, 0, 0, "busqueda de texto: no disponible en este agente"); return; }
+  if (c.flags & FIND_TEXT) {
+    if (c.flags != FIND_TEXT || !c.classSig.empty()) rep.status(6, 0, 0, "la bandera 4 (texto) no se combina con otras ni con una clase");
+    else heapTextSearch(ti, jni, c);
+    return;
+  }
   if (c.classSig.empty()) { rep.status(6, 0, 0, "falta la clase"); return; }
   std::vector<std::pair<jclass, jlong>> named;
   scanClasses(ti, jni, &c.classSig, &named);
@@ -590,6 +698,215 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar los objetos: pedi menos (max)");
   else if (untagged) rep.status(5, count, pause, kRegistryFull);
   else if (more) rep.status(5, count, pause, ctx.aborted ? "tiempo agotado (10 s): hay mas" : "hay mas que el maximo pedido");
+  else rep.status(0, count, pause, "ok");
+}
+
+namespace {
+
+constexpr uint32_t kTextDefault = 100, kTextMax = 1000, kExcerptBefore = 48, kExcerptLen = 400;
+constexpr const char* kTextSig[] = {"Ljava/lang/String;", "[C", "[B"};
+constexpr const char* kEncName[] = {"utf8", "utf16le", "utf16be", "utf16", "raw"};
+
+struct RefOut {
+  std::string sig, via;
+  jint hash = 0;
+};
+
+// HEAP_OBJECT de una coincidencia (ventana de kExcerptLen unidades que arranca kExcerptBefore antes de pos; desde =
+// su inicio) y despues su HEAP_REFS. false si alguna trama no salio.
+bool sendTextHit(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jobject o, const TextHit& h, const HitRefs& refs, size_t hi,
+                 const std::vector<RefOut>& outs, bool refsCut) {
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  jint hash = 0;
+  jlong size = 0;
+  ti->GetObjectHashCode(o, &hash);
+  ti->GetObjectSize(o, &size);
+  bool isString = h.kind == 0;
+  jsize total = isString ? jni->GetStringLength(static_cast<jstring>(o)) : jni->GetArrayLength(static_cast<jarray>(o));
+  jsize from = std::min<jsize>(h.pos > static_cast<int32_t>(kExcerptBefore) ? h.pos - kExcerptBefore : 0, total);
+  jsize len = std::min<jsize>(total - from, kExcerptLen);
+  beginHeapObject(w, rep.reqId(), static_cast<uint64_t>(h.tag), kTextSig[h.kind], static_cast<uint32_t>(hash),
+                  static_cast<uint64_t>(size), isString ? kArrayLenNone : static_cast<uint32_t>(total),
+                  static_cast<uint32_t>(from), 4);
+  if (h.kind == 2) {
+    std::vector<jbyte> b(static_cast<size_t>(len));
+    if (len) jni->GetByteArrayRegion(static_cast<jbyteArray>(o), from, len, b.data());
+    w.str("(bytes)");
+    w.str("[B");
+    // totalLen = lo que queda del arreglo desde `from`: si es mas que el extracto, valueBytes marca truncated
+    w.valueBytes(reinterpret_cast<const uint8_t*>(b.data()), static_cast<size_t>(total - from), static_cast<size_t>(len));
+  } else {
+    std::vector<jchar> c(static_cast<size_t>(len));
+    if (len) {
+      if (isString) jni->GetStringRegion(static_cast<jstring>(o), from, len, c.data());
+      else jni->GetCharArrayRegion(static_cast<jcharArray>(o), from, len, c.data());
+    }
+    std::string u8;
+    appendMutf8(u8, c.data(), c.size());
+    bool cut = from + len < total;
+    size_t mx = currentMaxStr();
+    if (u8.size() > mx) {  // sin partir un caracter, como valueString
+      size_t k = mx;
+      while (k > 0 && (static_cast<uint8_t>(u8[k]) & 0xC0) == 0x80) k--;
+      u8.resize(k);
+      cut = true;
+    }
+    w.str("(texto)");
+    w.str("Ljava/lang/String;");
+    w.u8(8);
+    w.u8(cut ? 1 : 0);
+    w.str(u8);
+  }
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  w.str("(posición)");
+  w.str("I");
+  w.valueInt(h.pos);
+  w.str("(codificación)");
+  w.str("Ljava/lang/String;");
+  w.valueString(kEncName[h.enc], 16);
+  w.str("(largo)");
+  w.str("I");
+  w.valueInt(h.len);
+  w.end();
+  if (!rep.data(f)) return false;
+  f.clear();
+  WireWriter r(f);
+  r.begin(MSG_HEAP_REFS);
+  r.u32(rep.reqId());
+  r.u8(refs.overflow(hi) || refsCut ? 5 : 0);  // 5 = no entraron todos los retenedores
+  r.u16(static_cast<uint16_t>(refs.count(hi)));
+  for (size_t i = 0; i < refs.count(hi); i++) {
+    const HitRef& e = refs.at(hi, i);
+    const RefOut& out = outs[hi * refs.perHit() + i];
+    auto k = static_cast<jvmtiHeapReferenceKind>(e.kind);
+    r.u8(refKind(k));
+    r.u64(static_cast<uint64_t>(refHasReferrer(k) ? e.referrer : 0));
+    r.str(out.sig);
+    r.u32(static_cast<uint32_t>(out.hash));
+    r.str(out.via);
+  }
+  r.end();
+  return rep.data(f);
+}
+
+}  // namespace
+
+void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
+  MemReply rep(c.gen, c.reqId);
+  Needle nd;
+  std::string err;
+  if (!prepareNeedle(c, nd, err)) { rep.status(6, 0, 0, err); return; }
+  // Cada coincidencia puede etiquetar hasta 8 retenedores: 9 handles por coincidencia en el peor caso.
+  size_t maxHits = std::min<size_t>({c.max ? c.max : kTextDefault, kTextMax, handlesRoom() / 9});
+  if (!maxHits) { rep.status(5, 0, 0, kHandlesFull); return; }
+  HitTable hits(maxHits);
+  std::vector<jlong> fresh;
+  fresh.reserve(maxHits);
+  TextCtx ctx{&nd, &hits, &fresh};
+  jvmtiHeapCallbacks cb{};
+  cb.heap_iteration_callback = textObjCb;
+  if (nd.where & WHERE_STRING) cb.string_primitive_value_callback = textStringCb;
+  if (nd.where & (WHERE_CHARS | WHERE_BYTES)) cb.array_primitive_value_callback = textArrayCb;
+  uint64_t t0 = nowNs();
+  ctx.deadline = t0 + kWalkBudgetNs;
+  nd.deadlineNs = ctx.deadline;  // tambien dentro de los arreglos grandes (lazos ci y findInChars)
+  jvmtiError e = ti->IterateThroughHeap(0, nullptr, &cb, &ctx);
+  uint64_t pause = nowNs() - t0;
+  for (jlong t : fresh) handlesNote(t, c.gen);
+  if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
+  auto count = static_cast<uint32_t>(hits.size());
+  bool cutWalk = ctx.timedOut || ctx.full;
+  const char* cutMsg = ctx.timedOut ? "tiempo agotado (10 s): puede haber mas coincidencias" : "hay mas coincidencias que el maximo pedido";
+  if (hits.size() == 0) {
+    if (cutWalk) rep.status(5, 0, pause, cutMsg); else rep.status(0, 0, pause, "ok");
+    return;
+  }
+  hits.sortByTag();
+  // Un unico FollowReferences anota quien referencia cada coincidencia. Las clases cargadas se fijan con referencias
+  // locales durante el recorrido (ART no reporta como raices las de los classloaders de la app), como en objReferrers.
+  scanClasses(ti, jni, nullptr, nullptr);
+  HitRefs refs(hits.size());
+  std::vector<jlong> fresh2;
+  fresh2.reserve(hits.size() * refs.perHit());
+  TextRefsCtx rctx{&hits, &refs, &fresh2};
+  jvmtiHeapCallbacks rcb{};
+  rcb.heap_reference_callback = textRefsCb;
+  jint nk = 0;
+  jclass* ks = nullptr;
+  if (ti->GetLoadedClasses(&nk, &ks) != JVMTI_ERROR_NONE) { nk = 0; ks = nullptr; }
+  uint64_t t1 = nowNs();
+  rctx.deadline = t1 + kRefsBudgetNs;
+  e = ti->FollowReferences(0, nullptr, nullptr, &rcb, &rctx);
+  uint64_t pause2 = nowNs() - t1;
+  for (jint i = 0; i < nk; i++) jni->DeleteLocalRef(ks[i]);
+  dealloc(ti, ks);
+  for (jlong t : fresh2) handlesNote(t, c.gen);
+  __android_log_print(ANDROID_LOG_INFO, "inspector", "texto: %u coincidencias, IterateThroughHeap %llu ms + FollowReferences %llu ms (%d)%s%s",
+                      count, static_cast<unsigned long long>(pause / 1000000), static_cast<unsigned long long>(pause2 / 1000000), e,
+                      ctx.timedOut ? ", tiempo agotado" : "", rctx.aborted ? ", refs: tiempo agotado" : "");
+  pause += pause2;
+  bool refsFailed = e != JVMTI_ERROR_NONE;
+  if (refsFailed) refs = HitRefs(hits.size());  // las coincidencias se mandan igual, sin retenedores (HEAP_REFS status 5)
+
+  // Hash, firma y via de cada retenedor: una pasada de GetObjectsWithTags sobre los tags distintos.
+  std::vector<RefOut> outs(hits.size() * refs.perHit());
+  std::unordered_map<jlong, std::vector<size_t>> byTag;  // tag del retenedor -> posiciones en outs
+  for (size_t i = 0; i < hits.size(); i++)
+    for (size_t j = 0; j < refs.count(i); j++) {
+      const HitRef& r = refs.at(i, j);
+      if (refHasReferrer(static_cast<jvmtiHeapReferenceKind>(r.kind)) && r.referrer) byTag[r.referrer].push_back(i * refs.perHit() + j);
+    }
+  std::vector<jlong> rtags;
+  for (const auto& kv : byTag) rtags.push_back(kv.first);
+  std::sort(rtags.begin(), rtags.end());
+  forEachTagged(ti, jni, rtags, [&](jobject ref, jlong t) {
+    jclass k = isClassHandle(static_cast<uint64_t>(t)) ? static_cast<jclass>(ref) : jni->GetObjectClass(ref);
+    std::string sig = classSigOf(ti, k);
+    jint h = 0;
+    ti->GetObjectHashCode(ref, &h);
+    std::vector<ClassFields> chain;
+    uint32_t ifc = 0;
+    int chainKind = -1;
+    for (size_t pos : byTag[t]) {
+      const HitRef& r = refs.at(pos / refs.perHit(), pos % refs.perHit());
+      RefOut& o = outs[pos];
+      o.sig = sig;
+      o.hash = h;
+      if (r.kind == JVMTI_HEAP_REFERENCE_ARRAY_ELEMENT) { o.via = "[" + std::to_string(r.index) + "]"; continue; }
+      if (r.kind == JVMTI_HEAP_REFERENCE_FIELD || r.kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD) {
+        if (chainKind != r.kind) {
+          jclass kk = r.kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD ? static_cast<jclass>(ref)
+                    : (isClassHandle(static_cast<uint64_t>(t)) ? jni->GetObjectClass(ref) : k);
+          chain = chainFields(ti, jni, kk);
+          ifc = interfaceFieldCount(ti, jni, kk);
+          chainKind = r.kind;
+        }
+        o.via = jvmtiFieldName(chain, ifc, r.index);
+      }
+      if (o.via.empty() && r.index >= 0) o.via = "campo #" + std::to_string(r.index);
+    }
+    return true;
+  });
+
+  for (size_t i = 0; i < hits.size(); i++)  // raices de pila / JNI local: la via es el metodo
+    for (size_t j = 0; j < refs.count(i); j++)
+      if (refs.at(i, j).method) outs[i * refs.perHit() + j].via = methodText(ti, jni, refs.at(i, j).method);
+
+  // Los pares HEAP_OBJECT + HEAP_REFS, en orden de tag; al primer envio rechazado no sale nada mas (MemReply).
+  std::vector<jlong> htags;
+  for (size_t i = 0; i < hits.size(); i++) htags.push_back(hits.at(i).tag);
+  uint64_t sendDeadline = nowNs() + kSendBudgetNs;
+  bool late = false;
+  forEachTagged(ti, jni, htags, [&](jobject o, jlong t) {
+    if (nowNs() > sendDeadline) { late = true; return false; }
+    auto hi = static_cast<size_t>(hits.indexOfTag(t));
+    return sendTextHit(ti, jni, rep, o, hits.at(hi), refs, hi, outs, rctx.aborted || refsFailed);
+  });
+  if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar las coincidencias: pedi menos (max)");
+  else if (cutWalk) rep.status(5, count, pause, cutMsg);
+  else if (refsFailed) rep.status(0, count, pause, jvmtiErr("FollowReferences", e) + ": coincidencias sin retenedores (cada HEAP_REFS lleva 5)");
+  else if (rctx.aborted) rep.status(0, count, pause, "tiempo agotado (5 s) buscando retenedores: pueden faltar (cada HEAP_REFS lleva 5)");
   else rep.status(0, count, pause, "ok");
 }
 

@@ -541,7 +541,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     gCaps = gOpt.hooks && hooksDynamicState() == 2 ? CAP_CAPTURE : 0;
     // Heap (Task 3): hilo inspector-mem propio; necesita can_tag_objects.
     if (gCanTag) gMemOn.store(startAgentThread(jni, "inspector-mem", memThreadMain, nullptr));
-    if (gMemOn.load()) gCaps |= CAP_HEAP;
+    if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT;  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
     else LOGI("memoria: no disponible (tags=%d)", gCanTag);
     if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
     emitterSetCaps(gCaps);

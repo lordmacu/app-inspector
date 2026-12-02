@@ -143,19 +143,18 @@ class AgentRpc(
         return call(LONG_MS, { Commands.heapFindText(it, pattern, where, mode, max) }) { next ->
             val hits = ArrayList<TextHitResult>()
             var last: AgentMessage.HeapObject? = null
-            var cut = false
             while (true) when (val m = next()) {
                 is AgentMessage.HeapObject -> { if (last != null) unexpected(); last = m }
                 is AgentMessage.HeapRefs -> {
                     if (m.status != 0 && m.status != 5) throw MemoryException(m.status, statusMessage(m.status, ""))
-                    if (m.status == 5) cut = true
+                    // status 5 de un HEAP_REFS = retenedores incompletos de ESA coincidencia (no recorta la búsqueda)
                     hits += TextHitResult(last ?: unexpected(), m); last = null
                 }
                 is AgentMessage.ReplyStatus -> {
                     if (m.status != 0 && m.status != 5) fail(m)
                     // Contrapresión: entró el objeto y no su HEAP_REFS; con status 5 se descarta, con 0 es un error.
                     if (last != null && m.status == 0) unexpected()
-                    return@call TextSearchResult(m.pauseNs, m.count, m.status == 5 || cut, hits)
+                    return@call TextSearchResult(m.pauseNs, m.count, m.status == 5, hits)
                 }
                 else -> unexpected()
             }
