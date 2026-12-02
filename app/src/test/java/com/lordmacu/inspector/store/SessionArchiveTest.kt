@@ -75,7 +75,8 @@ class SessionArchiveTest {
         val (src, id, shots) = seeded()
         MemoryStoreTest.seed(src, id)
         val w = src.writableDatabase
-        w.execSQL("INSERT INTO captures VALUES(?,1,5,1,1,'Sesion.iniciar','()LToken;',1,0,0,0,?)", arrayOf<Any>(id, byteArrayOf(1, 2, 3)))
+        w.execSQL("INSERT INTO captures(session_id,id,ts,tid,hook_id,name,sig,phase,omitted,truncated,flags,summary,copies) VALUES(?,1,5,1,1,'Sesion.iniciar','()LToken;',1,0,0,0,'s',?)", arrayOf<Any>(id, byteArrayOf(1, 2, 3)))
+        w.execSQL("INSERT INTO capture_hooks VALUES(?,1,'cap.Sesion.iniciar',448,7)", arrayOf<Any>(id))
         w.execSQL("INSERT INTO capture_text VALUES(?,1,'valor','tk-7f3a')", arrayOf<Any>(id))
         val out = ByteArrayOutputStream()
         SessionArchive.export(src, id, shots, out, tmp)
@@ -92,7 +93,7 @@ class SessionArchiveTest {
             assertEquals("La/b;", hit[0]); assertEquals(1, hit[1]); assertEquals(8, hit[2]); assertTrue((hit[3] as String).contains("campo e"))
             val fr = db.rawQuery("SELECT frames FROM alloc_rows WHERE frames<>''", null).use { it.moveToFirst(); it.getString(0) }
             assertEquals("""[["Lx;","m",12,7],["Ly;","n",-1,3]]""", fr)
-            assertEquals(1, count("captures")); assertEquals(1, count("capture_text WHERE text_lc='tk-7f3a'"))
+            assertEquals(1, count("captures")); assertEquals(1, count("capture_text WHERE text_lc='tk-7f3a'")); assertEquals(1, count("capture_hooks WHERE omitted=448 AND trimmed=7"))
         }
     }
 

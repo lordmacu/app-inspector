@@ -3,6 +3,12 @@ package com.lordmacu.inspector.service
 /** DISCONNECTED: se perdió el enlace pero la app y su socket siguen vivos: se puede reconectar. */
 enum class SessionState { STARTING, RECORDING, ENDED, FAILED, DISCONNECTED }
 
+/**
+ * Estado de una captura de objetos (por nombre de gancho `cap.Clase.método`). [state]: 0 instalada, 1 se armará al cargar su clase,
+ * 2 no disponible, 3 inválida, null = aún sin respuesta del agente. [omitted] y [trimmed] son los acumulados del agente; [stored] las guardadas.
+ */
+data class CaptureLive(val state: Int? = null, val omitted: Long = 0, val trimmed: Long = 0, val stored: Long = 0, val note: String? = null)
+
 data class LiveSession(
     val pkg: String,
     val sessionId: Long,
@@ -27,4 +33,6 @@ data class LiveSession(
     val memCaps: Int = 0,
     /** Librerías nativas de red detectadas por el agente (su tráfico no lo ven los ganchos Java). */
     val nativeLibs: List<com.lordmacu.inspector.wire.NativeLib> = emptyList(),
+    /** Capturas de objetos por nombre de gancho: estado, omitidas y recortadas (visibles para el usuario). */
+    val captures: Map<String, CaptureLive> = emptyMap(),
 )

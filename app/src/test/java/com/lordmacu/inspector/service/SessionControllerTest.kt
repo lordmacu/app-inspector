@@ -2,6 +2,8 @@ package com.lordmacu.inspector.service
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.capture.CapturePlanner
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.mapping.deob
 import com.lordmacu.inspector.store.FilterSet
@@ -304,5 +306,77 @@ class SessionControllerTest {
         assertEquals("La app se desconectó", e.message)
         awaitState(c, "com.pend", SessionState.ENDED)
         assertEquals(null, c.rpc("com.pend"))
+    }
+
+    private fun capController(link: AgentLink, pkg: String) = SessionController(
+        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _ -> Result.success(5) }, { link },
+        captureConfigs = { listOf(CaptureConfig("com.x.Sesion", "iniciar")) },
+    ).also { it.launch(pkg, false) }
+
+    private fun hooksAddLines(sent: List<ByteArray>) = sent.filter { it.size > 4 && it[4] == 0x85.toByte() }
+
+    /** Hello v3 + AGENT_CAPS(caps); espera a que salga un HOOKS_ADD (o 300 ms) y entonces responde con [result]. */
+    private class CapLink(val caps: Int, val sent: MutableList<ByteArray>, val result: ((Int) -> AgentMessage)? = null) : AgentLink {
+        override fun send(frame: ByteArray) { sent.add(frame) }
+        override fun messages(): Flow<AgentMessage> = flow {
+            emit(AgentMessage.Hello(3, 5, "com.c", false))
+            emit(AgentMessage.AgentCaps(caps))
+            withTimeoutOrNull(300) { while (sent.count { it.size > 4 && it[4] == 0x85.toByte() } < 2) delay(5) }
+            result?.let { emit(it(2)) }  // reqId 1 = pantallas, 2 = capturas
+        }
+        override fun close() {}
+    }
+
+    @Test fun capturesSentOnHelloWithCap64() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = capController(CapLink(64, sent), "com.cap64")
+        awaitState(c, "com.cap64", SessionState.ENDED)
+        val line = CapturePlanner.lines(CaptureConfig("com.x.Sesion", "iniciar"), null)
+        assertTrue(hooksAddLines(sent).any { it.contentEquals(Commands.hooksAdd(2, line)) })
+    }
+
+    @Test fun noCap64NoCaptureLines() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = capController(CapLink(1, sent), "com.nocap")
+        val s = awaitState(c, "com.nocap", SessionState.ENDED)
+        assertTrue(hooksAddLines(sent).none { it.toString(Charsets.ISO_8859_1).contains("|capture|") })
+        assertEquals("Relanza la app para capturar objetos", s.captures.getValue("cap.Sesion.iniciar").note)
+    }
+
+    @Test fun hooksResultMarksCaptureUnavailable() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = capController(CapLink(64, sent) { req -> AgentMessage.HooksResult(req, 0, listOf(HookAddResult(0xFFFF, 2))) }, "com.unav")
+        val s = awaitState(c, "com.unav", SessionState.ENDED)
+        assertEquals(2, s.captures.getValue("cap.Sesion.iniciar").state)
+    }
+
+    @Test fun capturesSentOnceAndAfterScreensEvenIfCapsRepeat() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { sent.add(frame) }
+            override fun messages(): Flow<AgentMessage> = flow {
+                emit(AgentMessage.Hello(3, 5, "com.c", false)); emit(AgentMessage.AgentCaps(64)); emit(AgentMessage.AgentCaps(64))
+                withTimeoutOrNull(300) { while (sent.count { it.size > 4 && it[4] == 0x85.toByte() } < 2) delay(5) }
+                delay(100)
+            }
+            override fun close() {}
+        }
+        val c = capController(link, "com.once")
+        awaitState(c, "com.once", SessionState.ENDED)
+        val adds = hooksAddLines(sent)
+        assertEquals(2, adds.size)  // pantallas, capturas (una sola vez)
+        assertTrue(adds[0].toString(Charsets.ISO_8859_1).contains("|screen|"))
+        assertTrue(adds[1].toString(Charsets.ISO_8859_1).contains("|capture|"))
+    }
+
+    @Test fun hooksAddFailureShownAsNote() = runBlocking {
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { if (frame.size > 4 && frame[4] == 0x85.toByte() && String(frame, Charsets.ISO_8859_1).contains("|capture|")) throw java.io.IOException("roto") }
+            override fun messages(): Flow<AgentMessage> = flow { emit(AgentMessage.Hello(3, 5, "com.c", false)); emit(AgentMessage.AgentCaps(64)); delay(300) }
+            override fun close() {}
+        }
+        val c = capController(link, "com.fail")
+        val s = awaitState(c, "com.fail", SessionState.ENDED)
+        assertTrue(s.captures.getValue("cap.Sesion.iniciar").note!!.contains("roto"))
     }
 }
