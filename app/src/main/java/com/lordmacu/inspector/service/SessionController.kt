@@ -57,6 +57,7 @@ class SessionController(
     private val versions = HashMap<String, String>()
     private val brakes = HashMap<String, AutoBrake>()
     private val pids = HashMap<String, Int>()
+    private val rpcs = HashMap<String, AgentRpc>()
     private val _live = MutableStateFlow<Map<String, LiveSession>>(emptyMap())
     val live: StateFlow<Map<String, LiveSession>> = _live
 
@@ -154,9 +155,15 @@ class SessionController(
                 )
             }
             var hooksReq = 0
+            // Un AgentRpc por conexión; comparte el contador de reqId con HOOKS_ADD.
+            val rpc = AgentRpc({ l.send(it) }, scope, { reqIds.incrementAndGet() })
+            synchronized(lock) { rpcs[pkg] = rpc }
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }
             val onControl: (AgentMessage) -> Unit = { m ->
+                if (rpc.onMessage(m) && m is AgentMessage.AgentCaps) {
+                    update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(memCaps = m.bits) }
+                }
                 when {
                     // HOOKS_ADD solo a agentes v3+ (los anteriores no lo entienden y cortarían la conexión).
                     m is AgentMessage.Hello && m.version >= 3 && plan.lines.isNotEmpty() -> {
@@ -175,9 +182,9 @@ class SessionController(
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
                     runCatching { l.send(Commands.stop()) }
-                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks) }
+                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0) }
                 } else {
-                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks) }
+                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0) }
                 }
             }
             // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.
@@ -199,9 +206,15 @@ class SessionController(
             fail(gen, pkg, "error: ${e.message}")
         } finally {
             runCatching { link?.close() }
-            synchronized(lock) { if (links[pkg] === link) links.remove(pkg) }
+            synchronized(lock) {
+                if (links[pkg] === link) links.remove(pkg)
+                rpcs.remove(pkg)?.onDisconnected()
+            }
         }
     }
+
+    /** Consultas de memoria de la conexión actual de [pkg] (null sin conexión). */
+    fun rpc(pkg: String): AgentRpc? = synchronized(lock) { rpcs[pkg] }
 
     fun setCapturing(pkg: String, on: Boolean) {
         val l = synchronized(lock) { links[pkg] } ?: return

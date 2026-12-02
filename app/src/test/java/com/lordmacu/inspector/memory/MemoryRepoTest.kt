@@ -1,0 +1,140 @@
+package com.lordmacu.inspector.memory
+
+import com.lordmacu.inspector.mapping.deob
+import com.lordmacu.inspector.service.AgentRpc
+import com.lordmacu.inspector.ui.NameResolver
+import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.AllocFrame
+import com.lordmacu.inspector.wire.AllocSite
+import com.lordmacu.inspector.wire.HeapField
+import com.lordmacu.inspector.wire.HeapRef
+import com.lordmacu.inspector.wire.HistoRow
+import com.lordmacu.inspector.wire.WireValue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.coroutines.EmptyCoroutineContext
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MemoryRepoTest {
+    private class Mem : MemoryPersistence {
+        val histos = ArrayList<HeapHisto>()
+        val objs = ArrayList<HeapObj>()
+        val texts = ArrayList<TextSearch>()
+        val runs = ArrayList<AllocRun>()
+        override fun saveHisto(sessionId: Long, h: HeapHisto): Long { histos += h; return histos.size.toLong() }
+        override fun saveObject(sessionId: Long, o: HeapObj): Long { objs += o; return objs.size.toLong() }
+        override fun saveTextSearch(sessionId: Long, s: TextSearch): Long { texts += s; return texts.size.toLong() }
+        override fun saveAllocRun(sessionId: Long, r: AllocRun): Long { runs += r; return runs.size.toLong() }
+    }
+
+    private val d = deob()
+    private val store = Mem()
+    private val sent = ArrayList<ByteArray>()
+
+    private fun TestScope.repo(): Pair<MemoryRepo, AgentRpc> {
+        val rpc = AgentRpc({ sent += it }, this, io = EmptyCoroutineContext)
+        rpc.onMessage(AgentMessage.AgentCaps(0xFF))
+        return MemoryRepo(rpc, store, 9, NameResolver.of(d), d) { 1000 } to rpc
+    }
+
+    private fun req(i: Int) = ByteBuffer.wrap(sent[i], 5, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    private fun sigIn(i: Int): String {
+        val n = ByteBuffer.wrap(sent[i], 9, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        return String(sent[i], 13, n)
+    }
+
+    private fun obj(req: Int, h: Long = 5, sig: String = "La/a;", fields: List<HeapField> = emptyList(), statics: Boolean = false) =
+        AgentMessage.HeapObject(req, h, sig, 3, 24, null, 0, fields, statics)
+
+    private fun st(req: Int, s: Int = 0, n: Long = 1) = AgentMessage.ReplyStatus(req, s, n, 7, "")
+
+    @Test fun findTranslatesRealToObfuscated() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.find("com.example.app.util.Helper", 10, false) }
+        runCurrent()
+        assertEquals("La/a;", sigIn(0))
+        rpc.onMessage(obj(req(0)))
+        rpc.onMessage(st(req(0)))
+        assertEquals(1, r.await().objects.size)
+    }
+
+    @Test fun resultsShowRealNames() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.histo() }
+        runCurrent()
+        rpc.onMessage(AgentMessage.HeapHistoResult(req(0), 5, 2, 40, listOf(HistoRow("La/a;", 2, 40))))
+        val h = r.await()
+        assertEquals("com.example.app.util.Helper", h.rows[0].classSig)
+        assertEquals(1L, h.id)
+        assertEquals(1, store.histos.size)
+        val o = async { repo.open(5, null) }
+        runCurrent()
+        rpc.onMessage(obj(req(1), fields = listOf(HeapField("a", "Ljava/lang/String;", WireValue.Str("x", false)), HeapField("g", "La/a;", WireValue.Obj("La/a;", 1)))))
+        rpc.onMessage(st(req(1)))
+        val got = o.await()
+        assertEquals("name", got.fields[0].name)
+        assertEquals("com.example.app.util.Helper", (got.fields[1].value as WireValue.Obj).classSig)
+    }
+
+    @Test fun openPersistsObject() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.open(5, null) }
+        runCurrent()
+        rpc.onMessage(obj(req(0)))
+        rpc.onMessage(st(req(0)))
+        r.await()
+        assertEquals(listOf(5L), store.objs.map { it.handle })
+        assertEquals(0, store.objs[0].kind)
+    }
+
+    @Test fun staticsTranslatesClassAndPersistsKind1() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.statics("Lcom/example/app/util/Helper;") }
+        runCurrent()
+        assertEquals("La/a;", sigIn(0))
+        rpc.onMessage(obj(req(0), 1L shl 62, statics = true))
+        rpc.onMessage(st(req(0)))
+        assertEquals(1, r.await().single().kind)
+        assertEquals(1, store.objs.single().kind)
+    }
+
+    @Test fun searchTextPersistsHitsAndRetainers() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.searchText("fx", false, true, setOf(TextTarget.STRING, TextTarget.BYTES)) }
+        runCurrent()
+        rpc.onMessage(obj(req(0), 8, "Ljava/lang/String;"))
+        rpc.onMessage(AgentMessage.HeapRefs(req(0), 0, listOf(HeapRef(0, 9, "La/a;", 1, "a"))))
+        rpc.onMessage(st(req(0), 0, 1))
+        val s = r.await()
+        assertEquals("name", s.hits.single().retainers.single().via)
+        assertEquals("com.example.app.util.Helper", s.hits.single().retainers.single().classSig)
+        assertEquals(1, store.texts.size)
+        assertEquals(1L, s.id)
+    }
+
+    @Test fun allocPersistsRun() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.alloc(1, 5, emptyFlow()) }
+        runCurrent()
+        rpc.onMessage(st(req(0), 0, 0))
+        rpc.onMessage(
+            AgentMessage.AllocStats(
+                req(0), 0, 9, 10, 3, 30, 1, 0, listOf(HistoRow("La/a;", 1, 10)),
+                listOf(AllocSite("La/a;", 1, 10, listOf(AllocFrame("La/a;", "b", 1)))),
+            ),
+        )
+        val run = r.await()
+        assertEquals(1, store.runs.size)
+        assertEquals("com.example.app.util.Helper", run.classes[0].classSig)
+        assertTrue(run.sites[0].frames.isNotEmpty())
+    }
+}

@@ -1,0 +1,169 @@
+package com.lordmacu.inspector.service
+
+import com.lordmacu.inspector.memory.MemoryException
+import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.HookAddResult
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.coroutines.EmptyCoroutineContext
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AgentRpcTest {
+    private class Fake(scope: TestScope, caps: Int = 0xFF) {
+        val sent = ArrayList<ByteArray>()
+        val rpc = AgentRpc({ sent += it }, scope, io = EmptyCoroutineContext).also { it.onMessage(AgentMessage.AgentCaps(caps)) }
+        fun type(i: Int) = sent[i][4].toInt() and 0xFF
+        fun req(i: Int) = ByteBuffer.wrap(sent[i], 5, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    }
+
+    private fun obj(req: Int, h: Long) = AgentMessage.HeapObject(req, h, "La;", 1, 16, null, 0, emptyList())
+    private fun refs(req: Int) = AgentMessage.HeapRefs(req, 0, emptyList())
+    private fun status(req: Int, st: Int, count: Long = 0, msg: String = "") = AgentMessage.ReplyStatus(req, st, count, 5, msg)
+
+    @Test fun reqIdsUniqueAndNonZero() = runTest {
+        val f = Fake(this)
+        (1..5).forEach { launch { runCatching { f.rpc.referrers(it.toLong()) } } }
+        runCurrent()
+        val ids = f.sent.indices.map { f.req(it) }
+        assertEquals(5, ids.toSet().size)
+        assertTrue(ids.none { it == 0 })
+        f.rpc.onDisconnected()
+    }
+
+    @Test fun findCollectsObjectsUntilStatus() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.heapFind("La;", 10) }
+        runCurrent()
+        val id = f.req(0)
+        assertEquals(0x87, f.type(0))
+        assertTrue(f.rpc.onMessage(obj(id, 1)))
+        assertTrue(f.rpc.onMessage(obj(id, 2)))
+        assertTrue(f.rpc.onMessage(status(id, 0, 2)))
+        val v = r.await()
+        assertEquals(listOf(1L, 2L), v.objects.map { it.handle })
+        assertEquals(2, v.total)
+        assertFalse(v.truncated)
+    }
+
+    @Test fun truncatedFlagFromStatus5() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.heapFind("La;", 1) }
+        runCurrent()
+        f.rpc.onMessage(obj(f.req(0), 1))
+        f.rpc.onMessage(status(f.req(0), 5, 40))
+        val v = r.await()
+        assertTrue(v.truncated)
+        assertEquals(40, v.total)
+    }
+
+    @Test fun statusMapsToSpanishMessages() {
+        assertEquals("La app está ocupada con otra consulta de memoria", AgentRpc.statusMessage(1, ""))
+        assertEquals("El objeto ya no existe (lo liberó el recolector)", AgentRpc.statusMessage(3, ""))
+        assertEquals("Resultado recortado", AgentRpc.statusMessage(5, ""))
+        assertEquals("Pedido inválido", AgentRpc.statusMessage(6, ""))
+    }
+
+    @Test fun statusFailureThrowsMemoryException() = runTest {
+        val f = Fake(this)
+        val r = async { runCatching { f.rpc.open(7, null) } }
+        runCurrent()
+        f.rpc.onMessage(status(f.req(0), 3))
+        val e = r.await().exceptionOrNull() as MemoryException
+        assertEquals(3, e.status)
+        assertEquals("El objeto ya no existe (lo liberó el recolector)", e.message)
+    }
+
+    @Test fun timeoutGivesSpanishError() = runTest {
+        val f = Fake(this)
+        val r = async { runCatching { f.rpc.heapHisto() } }
+        runCurrent()
+        advanceTimeBy(60_001)
+        val e = r.await().exceptionOrNull() as MemoryException
+        assertEquals("El agente no respondió a tiempo", e.message)
+        assertFalse(f.rpc.onMessage(status(f.req(0), 0)))  // el pedido ya no está pendiente
+    }
+
+    @Test fun disconnectFailsPending() = runTest {
+        val f = Fake(this)
+        val r = async { runCatching { f.rpc.heapHisto() } }
+        runCurrent()
+        f.rpc.onDisconnected()
+        assertEquals("La app se desconectó", (r.await().exceptionOrNull() as MemoryException).message)
+        try { f.rpc.heapHisto(); fail() } catch (e: MemoryException) { assertEquals("La app se desconectó", e.message) }
+    }
+
+    @Test fun unrelatedRepliesIgnored() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.referrers(1) }
+        runCurrent()
+        assertFalse(f.rpc.onMessage(AgentMessage.HooksResult(f.req(0) + 100, 0, listOf(HookAddResult(1, 0)))))
+        assertFalse(f.rpc.onMessage(AgentMessage.Dropped(1)))
+        f.rpc.onMessage(refs(f.req(0)))
+        assertEquals(0, r.await().status)
+    }
+
+    @Test fun classesCollectsStaticsViews() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.classes("La;") }
+        runCurrent()
+        assertEquals(0x87, f.type(0))
+        f.rpc.onMessage(obj(f.req(0), 1L shl 62).copy(statics = true))
+        f.rpc.onMessage(status(f.req(0), 0, 1))
+        assertTrue(r.await().single().statics)
+    }
+
+    @Test fun textHitsPairedWithRefs() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.textSearch("fx".toByteArray(), 7, 1) }
+        runCurrent()
+        val id = f.req(0)
+        listOf(obj(id, 1), refs(id), obj(id, 2), refs(id), status(id, 0, 2)).forEach { f.rpc.onMessage(it) }
+        val v = r.await()
+        assertEquals(listOf(1L, 2L), v.hits.map { it.obj.handle })
+        assertEquals(2, v.total)
+    }
+
+    @Test fun textRefsWithoutObjectFails() = runTest {
+        val f = Fake(this)
+        val r = async { runCatching { f.rpc.textSearch("fx".toByteArray(), 7, 1) } }
+        runCurrent()
+        f.rpc.onMessage(refs(f.req(0)))
+        assertEquals("Respuesta inesperada del agente", r.await().exceptionOrNull()!!.message)
+    }
+
+    @Test fun capsGateCommands() = runTest {
+        val none = Fake(this, 0)
+        assertEquals("Relanzá la app para usar Memoria", runCatching { none.rpc.heapHisto() }.exceptionOrNull()!!.message)
+        val noText = Fake(this, 1)
+        assertEquals("Esta app no permite buscar texto en la memoria", runCatching { noText.rpc.textSearch(byteArrayOf(1), 1, 0) }.exceptionOrNull()!!.message)
+        assertTrue(noText.sent.isEmpty())
+    }
+
+    @Test fun allocStopsOnFlow() = runTest {
+        val f = Fake(this)
+        val stop = MutableSharedFlow<Unit>()
+        val r = async { f.rpc.alloc(10, 5000, stop) }
+        runCurrent()
+        val id = f.req(0)
+        f.rpc.onMessage(status(id, 0))
+        runCurrent()
+        stop.emit(Unit)
+        runCurrent()
+        assertEquals(0x8B, f.type(1))
+        f.rpc.onMessage(AgentMessage.AllocStats(id, 0, 1, 10, 5, 50, 1, 0, emptyList(), emptyList()))
+        assertEquals(5, r.await().totalCount)
+    }
+}
