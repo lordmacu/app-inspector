@@ -221,7 +221,13 @@ open class QueryHandlers(
 
     /** Solo cambia el ajuste; con `on` y la app abierta hay que relanzarla para que el agente lo lea. */
     open fun allowCall(pkg: String, on: Boolean): ByteArray {
-        runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).setAllowCall(pkg, on) }
+        val settings = com.lordmacu.inspector.store.InspectorSettings.getInstance(context)
+        // solo apps que existen: si no, cualquier nombre con forma válida ensuciaría el almacén
+        val known = pkg.length <= 255 && (runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess ||
+            pkg in SessionStores.knownPackages(context) ||
+            runBlocking { pkg in settings.enabledApps.first() || (!on && pkg in settings.allowCallApps()) })  // apagar uno ya guardado siempre se puede
+        if (!known) throw QueryException("app no instalada: $pkg")
+        runBlocking { settings.setAllowCall(pkg, on) }
         val live = InspectorConnection.service.value?.live?.value?.get(pkg) != null
         return "{\"relaunch\":${on && live}}".toByteArray()
     }

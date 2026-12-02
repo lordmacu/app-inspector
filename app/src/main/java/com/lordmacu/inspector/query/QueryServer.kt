@@ -110,13 +110,13 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
     }
 
     /** Lee hasta `\n` byte a byte (sin leer de más: tras la línea pueden venir datos del mapping); null si pasa del tope o se cierra. */
-    private fun readLine(i: InputStream): String? {
-        val sb = StringBuilder()
-        while (sb.length < QueryProtocol.MAX_LINE) {
+    internal fun readLine(i: InputStream): String? {
+        val buf = java.io.ByteArrayOutputStream()
+        while (buf.size() < QueryProtocol.MAX_LINE) {  // tope en bytes; la línea viaja en UTF-8
             val b = i.read()
             if (b < 0) return null
-            if (b == '\n'.code) return sb.toString()
-            sb.append(b.toChar())
+            if (b == '\n'.code) return buf.toString(Charsets.UTF_8)
+            buf.write(b)
         }
         return null
     }

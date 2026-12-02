@@ -107,6 +107,22 @@ class QueryServerTest {
 
     @Test fun legacyLinesStay512ButNewCommandsTake4096() {
         assertEquals("", run(0, "screen com." + "a".repeat(520) + "\n").first)
-        assertTrue(run(0, "allow-call com." + "a".repeat(520) + " on\n").first.startsWith("ok"))  // pasa de 512 y aun así llega al manejador (tope 4096)
+        // pasa de 512 y aun así llega al parser (tope 4096): responde, no se corta en silencio
+        assertEquals("err pedido no válido\n", run(0, "allow-call com.x on " + "a".repeat(600) + "\n").first)
+    }
+
+    @Test fun lineBoundary4095And4096() {
+        assertEquals("err pedido no válido\n", run(0, "apps " + "a".repeat(4095 - 5) + "\n").first)  // 4095 + salto: cabe
+        assertEquals("", run(0, "apps " + "a".repeat(4096 - 5) + "\n").first)  // 4096 sin salto: pasa del tope
+    }
+
+    @Test fun readLineDecodesUtf8() {
+        val line = server.readLine(ByteArrayInputStream("x \"ñandú caña\"\n".toByteArray(Charsets.UTF_8)))
+        assertEquals(listOf("x", "ñandú caña"), QueryProtocol.tokenize(line!!))
+    }
+
+    @Test fun allowCallRefusesUnknownApp() {
+        assertEquals("err app no instalada: com.fantasma.nada\n", run(0, "allow-call com.fantasma.nada on\n").first)
+        assertEquals("err pedido no válido\n", run(0, "allow-call com." + "a".repeat(260) + " on\n").first)
     }
 }

@@ -227,7 +227,10 @@ object QueryProtocol {
             val tok = StringBuilder()
             if (i < s.length && s[i] == '"') {
                 i++
-                while (i < s.length && s[i] != '"') { if (s[i] == '\\' && i + 1 < s.length) i++; tok.append(s[i]); i++ }
+                while (i < s.length && s[i] != '"') {
+                    if (s[i] == '\\') { if (s.getOrNull(i + 1).let { it != '"' && it != '\\' }) return null; i++ }  // solo \" y \\
+                    tok.append(s[i]); i++
+                }
                 if (i >= s.length) return null
                 i++
                 if (i < s.length && s[i] != ' ') return null
@@ -245,7 +248,7 @@ object QueryProtocol {
     fun parse(line: String): QueryRequest? {
         val p = tokenize(line) ?: return null
         if (p[0] == "apps") return if (p.size == 1) QueryRequest.Apps else null
-        val pkg = p.getOrNull(1)?.takeIf { PackageGuard.isValidName(it) } ?: return null
+        val pkg = p.getOrNull(1)?.takeIf { it.length <= 255 && PackageGuard.isValidName(it) } ?: return null
         return when {
             p[0] == "screen" && p.size == 2 -> QueryRequest.Screen(pkg)
             p[0] == "ui" && p.size == 2 -> QueryRequest.Ui(pkg)

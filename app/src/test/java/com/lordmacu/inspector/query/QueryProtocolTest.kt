@@ -228,6 +228,9 @@ class QueryProtocolTest {
         for ((arg, enc) in cases) assertEquals(arg, listOf("x", arg), QueryProtocol.tokenize("x $enc"))
         assertNull(QueryProtocol.tokenize("x \"abc"))
         assertNull(QueryProtocol.tokenize("x \"a\"b"))
+        assertNull(QueryProtocol.tokenize("x \"a\\qb\""))  // otra barra: rechazada
+        assertNull(QueryProtocol.tokenize("x \"abc\\"))    // barra final sin cierre
+        assertEquals(listOf("x", ""), QueryProtocol.tokenize("x \"\""))
     }
 
     @Test fun lineLimit4096() {

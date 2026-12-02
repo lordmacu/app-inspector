@@ -101,6 +101,22 @@ fun AppsScreen(vm: AppsViewModel) {
     val sessionBusy by vm.sessionBusy.collectAsState()
     val exportOnClose by vm.exportOnClose.collectAsState()
     var confirmFor by remember { mutableStateOf<String?>(null) }
+    var allowCallFor by remember { mutableStateOf<String?>(null) }
+    allowCallFor?.let { pkg ->
+        AlertDialog(
+            onDismissRequest = { allowCallFor = null },
+            title = { Text("Permitir llamar métodos") },
+            text = {
+                Text(
+                    "Si lo activas, desde tu PC (adb) o desde Claude se podrá ejecutar código de " +
+                        "${apps.firstOrNull { it.pkg == pkg }?.label ?: pkg} con sus datos y su sesión. " +
+                        "Actívalo solo si confías en tu PC. Se aplica al próximo lanzamiento.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { vm.setAllowCall(pkg, true); allowCallFor = null }) { Text("Activar") } },
+            dismissButton = { TextButton(onClick = { allowCallFor = null }) { Text("Cancelar") } },
+        )
+    }
     confirmFor?.let { pkg ->
         val v = mappings[pkg]?.version ?: "?"
         AlertDialog(
@@ -167,7 +183,7 @@ fun AppsScreen(vm: AppsViewModel) {
                     fromStart = fromStart[app.pkg] ?: false,
                     onFromStart = { fromStart[app.pkg] = it },
                     excDeep = app.pkg in excDeep, onExcDeep = { vm.setExcDeep(app.pkg, it) },
-                    allowCall = app.pkg in allowCall, onAllowCall = { vm.setAllowCall(app.pkg, it) },
+                    allowCall = app.pkg in allowCall, onAllowCall = { if (it) allowCallFor = app.pkg else vm.setAllowCall(app.pkg, false) },
                     mapping = mappings[app.pkg], onImportMapping = { confirmFor = app.pkg },
                     onToggle = { vm.setEnabled(app.pkg, it) },
                     onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: false) },
