@@ -80,8 +80,8 @@ struct JniAccess {
     ok();
     return l;
   }
-  void writeLeaf(Ref o, WireWriter& w, size_t maxStr) {
-    writeObject(ti, jni, o, w, maxStr);
+  void writeLeaf(Ref o, std::string_view sig, WireWriter& w, size_t maxStr) {
+    if (!writeLeafBySig(jni, o, sig, w, maxStr)) writeObject(ti, jni, o, w, maxStr);
     ok();
   }
   void writeBytes(Ref a, WireWriter& w, size_t maxBytes) {

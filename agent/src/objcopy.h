@@ -19,7 +19,8 @@ namespace insp {
 //   bool info(Ref o, CopyObj& out);              // clase (firma estable, id del registro) y clase de valor; false = ilegible
 //   uint32_t hash(Ref o); bool same(Ref a, Ref b); uint32_t length(Ref arr);
 //   const ClassLayout* layout(Ref o, uint32_t classId);           // nullptr = sin campos legibles
-//   void writeLeaf(Ref o, WireWriter&, size_t maxStr);            // String -> STRING, boxed -> BOXED (o lo que sea)
+//   void writeLeaf(Ref o, std::string_view sig, WireWriter&, size_t maxStr); // String -> STRING, boxed -> BOXED (o lo
+//                                                                  // que sea); sig = firma de su clase o {} si no se sabe
 //   void writeBytes(Ref arr, WireWriter&, size_t maxBytes);       // byte[] -> BYTES
 //   void writeChars(Ref arr, WireWriter&, size_t maxStr);         // char[] -> STRING
 //   void writePrimField(Ref o, const FieldInfo&, WireWriter&);    Ref readRefField(Ref o, const FieldInfo&);
@@ -109,13 +110,13 @@ struct Walk {
     }
     CopyObj ob;
     if (!acc.info(r, ob)) {  // sin clase legible: el valor como lo escribe la traza, sin nodo
-      if (WireWriter* w = head(kNoChild)) acc.writeLeaf(r, *w, maxStr);
+      if (WireWriter* w = head(kNoChild)) acc.writeLeaf(r, {}, *w, maxStr);
       acc.drop(r);
       return;
     }
     if (ob.kind == CopyKind::Leaf || ob.kind == CopyKind::Bytes || ob.kind == CopyKind::Chars) {
       if (WireWriter* w = head(kNoChild)) {
-        if (ob.kind == CopyKind::Leaf) acc.writeLeaf(r, *w, maxStr);
+        if (ob.kind == CopyKind::Leaf) acc.writeLeaf(r, ob.sig, *w, maxStr);
         else if (ob.kind == CopyKind::Bytes) acc.writeBytes(r, *w, maxBytes);
         else acc.writeChars(r, *w, maxStr);
       }

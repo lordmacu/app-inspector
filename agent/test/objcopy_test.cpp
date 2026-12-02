@@ -67,7 +67,7 @@ struct FakeAccess {
     return static_cast<uint32_t>(o.sig == "[I" ? o.ints.size() : o.refs.size());
   }
   const ClassLayout* layout(Ref r, uint32_t) { return g.layouts[g.objs[r].sig]; }
-  void writeLeaf(Ref r, WireWriter& w, size_t maxStr) { w.valueString(g.objs[r].text, maxStr); }
+  void writeLeaf(Ref r, std::string_view, WireWriter& w, size_t maxStr) { w.valueString(g.objs[r].text, maxStr); }
   void writeBytes(Ref r, WireWriter& w, size_t maxBytes) { w.valueBytes(g.objs[r].bytes.data(), g.objs[r].bytes.size(), maxBytes); }
   void writeChars(Ref r, WireWriter& w, size_t maxStr) { w.valueString(g.objs[r].text, maxStr); }
   void writePrimField(Ref r, const FieldInfo& f, WireWriter& w) { w.valueInt(g.objs[r].ints[reinterpret_cast<uintptr_t>(f.id)]); }
