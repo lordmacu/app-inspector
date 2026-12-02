@@ -34,7 +34,7 @@ function WaitLog([string]$pattern, [int]$tries) {
 # Lineas de logcat con hora (epoch) de la fixture y del agente.
 function Timed {
     $out = @()
-    foreach ($l in @(& $adb -s $Serial logcat -d -v epoch -s fixture:I fixture:W inspector:I)) {
+    foreach ($l in @(& $adb -s $Serial logcat -d -v epoch -s fixture:I inspector:I)) {
         if ("$l" -match '^\s*(\d+\.\d+)\s+\d+\s+\d+\s+\w\s+(\w+)\s*:\s?(.*)$') {
             $out += [pscustomobject]@{ t = [double]$Matches[1]; tag = $Matches[2]; text = $Matches[3] }
         }
