@@ -35,6 +35,12 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.MappingPut("com.x", "1", 200L shl 20), QueryProtocol.parse("mapping com.x 1 ${200L shl 20}"))
     }
 
+    @Test fun sessionsParses() {
+        assertEquals(QueryRequest.Sessions("com.x"), QueryProtocol.parse("sessions com.x"))
+        assertNull(QueryProtocol.parse("sessions ../x"))
+        assertNull(QueryProtocol.parse("import com.x 10"))
+    }
+
     @Test fun okFrameHasExactLength() {
         val json = "{\"a\":\"ñ\"}".toByteArray()
         assertArrayEquals("ok ${json.size}\n".toByteArray() + json, QueryProtocol.ok(json))

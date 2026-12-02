@@ -9,6 +9,8 @@ object TextFormat {
         is Exit -> indent(m.depth) + "<- " + name(m.key, defs) +
             (if (m.value is WireValue.Void) "" else " = " + value(m.value)) +
             (if (m.threw) " !exception" else "")
+        // Una línea `[native] <tipo> <nombre>` por librería (sin librerías: nada que imprimir).
+        is NativeLibs -> m.libs.joinToString("\n") { escape("[native] ${it.kindLabel} ${it.name}") }.ifEmpty { null }
         else -> null
     }
 

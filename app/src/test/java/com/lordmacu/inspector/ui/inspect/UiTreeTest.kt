@@ -3,11 +3,7 @@ package com.lordmacu.inspector.ui.inspect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 
-// Robolectric: fromJson usa org.json de Android (en JVM puro solo hay stubs)
-@RunWith(RobolectricTestRunner::class)
 class UiTreeTest {
     private fun n(id: Int, parent: Int, depth: Int, l: Int, t: Int, r: Int, b: Int, visible: Boolean = true, window: Int = 0) =
         UiNode(id, parent, depth, "v$id", null, null, null, l, t, r, b, false, true, visible, window)
@@ -44,8 +40,17 @@ class UiTreeTest {
     }
 
     @Test fun jsonRoundTrip() {
-        val a = UiNode(0, -1, 0, "android.widget.Button", "com.x:id/ir", "Ir \"a\"\n", null, 1, 2, 30, 40, true, false, true, 3)
-        val s = UiSnapshot("com.x", 123456789012L, listOf(a, n(1, 0, 1, 0, 0, 5, 5)), true)
+        val a = UiNode(0, -1, 0, "android.widget.Button", "com.x:id/ir", "Ir \"a\"\n\\ ñ", null, 1, 2, 30, 40, true, false, true, 3)
+        val s = UiSnapshot("com.x", 123456789012L, listOf(a, n(1, 0, 1, 0, 0, 5, 5)), true, 1080, 2400)
         assertEquals(s, UiTree.fromJson(UiTree.toJson(s)))
+    }
+
+    @Test fun jsonNullsAndMissingScreenSize() {
+        val s = UiSnapshot("com.x", 1, listOf(n(0, -1, 0, 0, 0, 5, 5)), false)
+        val back = UiTree.fromJson(UiTree.toJson(s))
+        assertEquals(s, back)
+        assertNull(back.nodes[0].viewId)
+        // árbol guardado por una versión sin screenW/screenH
+        assertEquals(0, UiTree.fromJson("{\"pkg\":\"p.q\",\"ts\":1,\"truncated\":false,\"nodes\":[]}").screenW)
     }
 }

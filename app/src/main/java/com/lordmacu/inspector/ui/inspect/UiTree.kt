@@ -10,7 +10,8 @@ data class UiNode(
     val area: Long get() = maxOf(0, r - l).toLong() * maxOf(0, b - t)
 }
 
-data class UiSnapshot(val pkg: String, val ts: Long, val nodes: List<UiNode>, val truncated: Boolean)
+/** [screenW]/[screenH]: tamaño en píxeles de la pantalla capturada (0 = sin captura); los límites de los nodos van en esos píxeles. */
+data class UiSnapshot(val pkg: String, val ts: Long, val nodes: List<UiNode>, val truncated: Boolean, val screenW: Int = 0, val screenH: Int = 0)
 
 object UiTree {
     /** Ventana de más arriba, luego el nodo más profundo, luego el de menor área. Los invisibles no cuentan. */
@@ -43,12 +44,12 @@ object UiTree {
                 n.getBoolean("clickable"), n.getBoolean("enabled"), n.getBoolean("visible"), n.getInt("window"),
             )
         }
-        return UiSnapshot(o.getString("pkg"), o.getLong("ts"), nodes, o.getBoolean("truncated"))
+        return UiSnapshot(o.getString("pkg"), o.getLong("ts"), nodes, o.getBoolean("truncated"), o.optInt("screenW", 0), o.optInt("screenH", 0))
     }
 
     fun toJson(s: UiSnapshot): String = buildString {
         append("{\"pkg\":").append(Json.quote(s.pkg)).append(",\"ts\":").append(s.ts)
-            .append(",\"truncated\":").append(s.truncated).append(",\"nodes\":[")
+            .append(",\"truncated\":").append(s.truncated).append(",\"screenW\":").append(s.screenW).append(",\"screenH\":").append(s.screenH).append(",\"nodes\":[")
         s.nodes.forEachIndexed { i, n ->
             if (i > 0) append(',')
             append("{\"id\":").append(n.id).append(",\"parent\":").append(n.parent).append(",\"depth\":").append(n.depth)

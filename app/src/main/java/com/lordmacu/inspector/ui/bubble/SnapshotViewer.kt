@@ -48,7 +48,7 @@ private class Loaded(val snap: UiSnapshot, val bmp: android.graphics.Bitmap?)
 @Composable
 internal fun SnapshotViewer(ctrl: BubbleController, pkg: String, id: Long, onBack: () -> Unit) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
-    val screenW = LocalContext.current.resources.displayMetrics.widthPixels
+    val displayW = LocalContext.current.resources.displayMetrics.widthPixels
     val loaded by produceState<Result<Loaded>?>(null, id) {
         value = runCatching {
             withContext(Dispatchers.IO) {
@@ -68,6 +68,8 @@ internal fun SnapshotViewer(ctrl: BubbleController, pkg: String, id: Long, onBac
             l.bmp == null -> Text("La imagen de esta instantánea ya no está.", fontSize = 12.sp, color = Amber)
             else -> {
                 // Los límites van en píxeles de pantalla y la imagen se estira al ancho de la vista: factor = ancho de la vista / ancho de pantalla.
+                // Los límites van en píxeles de la pantalla capturada (guardados con el árbol), no de la pantalla de ahora.
+                val sw = l.snap.screenW.takeIf { it > 0 } ?: displayW
                 val img = remember(l) { l.bmp.asImageBitmap() }
                 Box(Modifier.fillMaxWidth()) {
                     Image(
@@ -76,12 +78,12 @@ internal fun SnapshotViewer(ctrl: BubbleController, pkg: String, id: Long, onBac
                     Canvas(
                         Modifier.matchParentSize().pointerInput(l) {
                             detectTapGestures { o ->
-                                val f = size.width / screenW.toFloat()
+                                val f = size.width / sw.toFloat()
                                 picked = UiTree.hitTest(l.snap, (o.x / f).toInt(), (o.y / f).toInt())
                             }
                         }.semantics { contentDescription = "Toca un elemento para ver su detalle" },
                     ) {
-                        val f = size.width / screenW.toFloat()
+                        val f = size.width / sw.toFloat()
                         l.snap.nodes.filter { it.visible && it.r > it.l && it.b > it.t }.forEach {
                             drawRect(Color(0x6600B0FF), Offset(it.l * f, it.t * f), Size((it.r - it.l) * f, (it.b - it.t) * f), style = Stroke(1f))
                         }

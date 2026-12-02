@@ -60,10 +60,12 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int) 
             when (val req = QueryProtocol.parse(line)) {
                 null -> QueryProtocol.err("pedido no válido")
                 is QueryRequest.Screen -> QueryProtocol.ok(handlers.screen(req.pkg))
+                is QueryRequest.Exceptions -> QueryProtocol.ok(handlers.exceptions(req.pkg, req.session))
                 is QueryRequest.Ui -> QueryProtocol.ok(handlers.ui(req.pkg))
                 is QueryRequest.Snapshot -> QueryProtocol.ok(handlers.snapshot(req.pkg))
                 is QueryRequest.Shot -> QueryProtocol.ok(handlers.shot(req.pkg, req.id))
                 is QueryRequest.Launch -> QueryProtocol.ok(handlers.launch(req.pkg, req.trace))
+                is QueryRequest.Sessions -> QueryProtocol.ok(handlers.sessions(req.pkg))
                 is QueryRequest.MappingPut -> QueryProtocol.ok(handlers.mappingPut(req.pkg, req.version, input, req.bytes))
             }
         } catch (e: QueryException) {

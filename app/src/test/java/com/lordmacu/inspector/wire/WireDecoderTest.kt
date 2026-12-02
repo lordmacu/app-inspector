@@ -116,6 +116,22 @@ class WireDecoderTest {
         assertThrows(ProtocolException::class.java) { WireDecoder.decode(f.copyOfRange(4, f.size - 1)) }
     }
 
+    // Misma trama dorada que agent/test/wire_test.cpp "NATIVE_LIBS dorado".
+    @Test fun nativeLibsGolden() {
+        val f = hex("0e000000 0a 0100 03 01000000 61 01000000 62")
+        val m = WireDecoder.decode(f.copyOfRange(4, f.size))
+        assertEquals(NativeLibs(listOf(NativeLib(3, "a", "b"))), m)
+        assertEquals("[native] cronet a", TextFormat.line(m, emptyMap()))
+        assertThrows(ProtocolException::class.java) { WireDecoder.decode(f.copyOfRange(4, f.size - 1)) }
+    }
+
+    @Test fun unknownKindKeptAsIs() {
+        val f = hex("0e000000 0a 0100 63 01000000 61 01000000 62")
+        val m = WireDecoder.decode(f.copyOfRange(4, f.size)) as NativeLibs
+        assertEquals(99, m.libs.single().kind)
+        assertEquals("[native] nativa a", TextFormat.line(m, emptyMap()))
+    }
+
     @Test fun goldenHook() {
         val frame = hex("25000000 08 0100000000000000 02000000 0300 01 0400000000000000 01 0d 00 02000000 02000000 6869")
         assertEquals(

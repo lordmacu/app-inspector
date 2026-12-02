@@ -1,9 +1,11 @@
 package com.lordmacu.inspector.store
 
+import com.lordmacu.inspector.util.writeAtomically
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -15,8 +17,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 class InspectorSettings private constructor(context: Context) {
     companion object {
@@ -54,14 +54,15 @@ class InspectorSettings private constructor(context: Context) {
 
     /** El daemon root lee este archivo: tmp en el mismo directorio + rename atómico. */
     private fun writeEnabledFile(apps: Set<String>) {
-        filesDir.mkdirs()
-        val tmp = File(filesDir, "enabled-apps.txt.tmp")
-        tmp.writeText(apps.sorted().joinToString("") { "$it\n" })
-        Files.move(
-            tmp.toPath(), File(filesDir, "enabled-apps.txt").toPath(),
-            StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
-        )
+        writeAtomically(File(filesDir, "enabled-apps.txt"), apps.sorted().joinToString("") { "$it\n" }.toByteArray())
     }
+
+    private val exportOnCloseKey = booleanPreferencesKey("export_on_close")
+
+    /** Exportar cada sesión a Documents/AppInspector al cerrarla (por defecto NO: el archivo puede incluir tokens y capturas). */
+    val exportOnClose: Flow<Boolean> = store.data.map { it[exportOnCloseKey] ?: false }
+
+    suspend fun setExportOnClose(on: Boolean) { store.edit { it[exportOnCloseKey] = on } }
 
     private fun incKey(pkg: String) = stringPreferencesKey("include:$pkg")
     private fun excKey(pkg: String) = stringPreferencesKey("exclude:$pkg")

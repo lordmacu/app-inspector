@@ -136,6 +136,14 @@ puede aplicarse a un `launch` posterior (por ejemplo, uno hecho sin el Inspector
 nuevo (no al reconectar) y `InspectorCtl launch --cfg <archivo>` lo lee del archivo local (sin seguir symlinks, solo
 archivo regular) y lo manda igual.
 
+### Gancho de excepciones (`exception.throw` / `exception.catch`)
+
+`HOOK` con `n` = 5 valores: `[STRING clase, mensaje (STRING u OBJ/NULL), STRING "a.b.c.método", INT línea, INT pc]`. `línea` es -1 si el
+método no tiene LineNumberTable (release de R8). `pc` (5.º valor) es la posición dex en unidades de 16 bits (`location` de JVMTI);
+los agentes antiguos mandan solo 4 valores (sin `pc`). Con R8 sin tabla de líneas los rangos del `mapping.txt` son pcs, así que el
+Inspector usa `pc` únicamente cuando `línea` ≤ 0. Consulta `exceptions <pkg> <sesión|live>`: `[{ts, kind, cls, message, frames, raw, pc}]`,
+con `raw` = `método:línea` (o `método@pc<N>` cuando `línea` ≤ 0 y hay pc) y `pc` = -1 si el agente no lo mandó.
+
 ## Gramática de ganchos (v3)
 
 Una línea de texto por gancho; la usan el archivo de arranque del agente (`cfg=`) y `HOOKS_ADD`:

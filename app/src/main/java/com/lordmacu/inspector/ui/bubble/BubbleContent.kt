@@ -161,14 +161,15 @@ fun PanelContent(ctrl: BubbleController) {
                             value = ctrl.feedsResult(p, s.sessionId)
                         }
                         val res = r
+                        val names = rememberNames(ctrl, p)
                         when {
                             res == null -> Starting()
                             res.isFailure -> Text(
                                 res.exceptionOrNull()?.message ?: "No se pudo abrir la base de sesiones.",
                                 color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(8.dp),
                             )
-                            tab == BubbleTab.RED -> NetPanel(res.getOrThrow().net, s.hookDropped)
-                            else -> EventsPanel(res.getOrThrow().events)
+                            tab == BubbleTab.RED -> NetPanel(res.getOrThrow().net, s.hookDropped, s.nativeLibs)
+                            else -> EventsPanel(res.getOrThrow().events, names)
                         }
                     }
                     else -> TracePanel(ctrl, p, s, traceFilter) { traceFilter = null }

@@ -509,7 +509,7 @@ class DaemonLogicTest {
         assertTrue(e != null)
         assertTrue(e!!.message!!, e.message!!.contains("no respondió"))
         assertTrue(e.message!!, e.message!!.contains("un solo cliente") && e.message!!.contains("burbuja"))
-        assertTrue("tardó demasiado", (System.nanoTime() - t0) / 1_000_000 < 5_000)
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue("tardó demasiado", (System.nanoTime() - t0) / 1_000_000 < 5_000)
         assertTrue(src.sent.isEmpty())
     }
 

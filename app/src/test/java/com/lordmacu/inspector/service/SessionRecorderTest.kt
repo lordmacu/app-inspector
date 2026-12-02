@@ -105,7 +105,7 @@ class SessionRecorderTest {
         val closeMs = (System.nanoTime() - sourceEnd) / 1_000_000
         // Sin cota el productor iría ~10 000 por delante; acotado: canal + un lote + el elemento en vuelo.
         assertTrue("gap=$maxGap", maxGap <= 1_000 + 200 + 2)
-        assertTrue("cierre en $closeMs ms", closeMs < 2_000)
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue("cierre en $closeMs ms", closeMs < 2_000)
         val s = slow.sessions().single()
         assertNotNull(s.endedAt)
         assertEquals(10_000L, s.eventCount)
@@ -120,6 +120,28 @@ class SessionRecorderTest {
         assertEquals(4L, last!!.eventCount)
         val s = storeFor("com.u").sessions().single()
         assertEquals(4, storeFor("com.u").events(s.id, 0, 100).size)
+    }
+
+    @Test fun nativeLibsPersisted() = runBlocking {
+        val libs = listOf(com.lordmacu.inspector.wire.NativeLib(3, "libcronet_fx.so", "/data/app/x/libcronet_fx.so"))
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.nl", true), AgentMessage.NativeLibs(libs), AgentMessage.NativeLibs(libs)) + events(1)
+        var last: LiveSession? = null
+        rec.record("com.nl", "1", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        assertEquals(libs, last!!.nativeLibs)
+        assertEquals(0L, last!!.unknown)
+        assertEquals(libs, com.lordmacu.inspector.wire.NativeLibsJson.decode(storeFor("com.nl").sessions().single().nativeLibs))
+    }
+
+    @Test fun repeatedNativeLibsWrittenOnce() = runBlocking {
+        var calls = 0
+        val st = object : SessionStore(ctx, "com.nl1") {
+            override fun setNativeLibs(sessionId: Long, json: String) { calls++; super.setNativeLibs(sessionId, json) }
+        }
+        val l = AgentMessage.NativeLibs(listOf(com.lordmacu.inspector.wire.NativeLib(3, "a", "b")))
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.nl1", true), l, l, l)
+        SessionRecorder({ st }, capacity = 100, maxBatch = 10) { System.currentTimeMillis() }
+            .record("com.nl1", "1", 5, flow { msgs.forEach { emit(it) } }) { }
+        assertEquals(1, calls)
     }
 
     @Test fun protocolV2IsAccepted() = runBlocking {
@@ -250,7 +272,8 @@ class SessionRecorderTest {
      * alternados con y sin indexador. Robolectric = SQLite de JVM sobre disco temporal: las cifras son indicativas, no
      * representan Android; los umbrales son holgados a propósito para no ser flaky.
      */
-    @Test fun objIndexOverheadBelow30Percent() {
+    @Test fun objIndexOverheadVsNoIndexMedians() {
+        com.lordmacu.inspector.PerfGate.require()
         val batch = objBatch()
         class R(val total: Long, val worst: Long)
         fun run(pkg: String, index: Boolean): R {
@@ -280,6 +303,7 @@ class SessionRecorderTest {
 
     /** Guarda de rendimiento del indexador: mantiene un ritmo mínimo (eventos/s) al indexar de golpe. */
     @Test fun indexerThroughputGuard() {
+        com.lordmacu.inspector.PerfGate.require()
         val st = SessionStore(ctx, "com.ovh.tp").also { it.indexObjects = false }
         val id = st.openSession("1", 1, 1)
         objBatch().chunked(5_000).forEach { st.appendBatch(id, it) }

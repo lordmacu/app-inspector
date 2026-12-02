@@ -93,7 +93,7 @@ internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSessi
                     busy = true; shotMsg = "Tomando la instantánea…"
                     scope.launch {
                         val res = ctrl.takeSnapshot(pkg, live)
-                        shotMsg = res.exceptionOrNull()?.let { it.message ?: "No se pudo tomar la instantánea." }
+                        shotMsg = res.exceptionOrNull()?.let { (it.message ?: "No se pudo tomar la instantánea.").replaceFirstChar { c -> c.uppercase() } }
                         busy = false
                     }
                 },
@@ -122,7 +122,7 @@ internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSessi
                 fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Abrir la instantánea") { viewing = sh.id }
                     .heightIn(min = 48.dp).padding(vertical = 5.dp)
-                    .semantics { contentDescription = "Instantánea ${sh.id}. Tocar para abrirla" },
+                    .semantics { contentDescription = "Instantánea ${sh.id}. Toca para abrirla" },
             )
         }
         Section("Últimos toques")

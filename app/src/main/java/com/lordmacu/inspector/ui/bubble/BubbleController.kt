@@ -162,15 +162,25 @@ class BubbleController(
     /** Overlays que no deben salir en la captura; INVISIBLE (no se quitan) para volver al mismo estado. */
     private fun overlayViews(): List<View> = listOfNotNull(bubble, panel, highlightView, pointer)
 
-    override suspend fun hide() = withContext(Dispatchers.Main) { overlayViews().forEach { it.visibility = View.INVISIBLE } }
+    private var hiddenFrom: Map<View, Int>? = null
 
-    override suspend fun restore() = withContext(Dispatchers.Main) { overlayViews().forEach { it.visibility = View.VISIBLE } }
+    override suspend fun hide() = withContext(Dispatchers.Main) {
+        val views = overlayViews()
+        hiddenFrom = views.associateWith { it.visibility }
+        views.forEach { it.visibility = View.INVISIBLE }
+    }
+
+    /** Devuelve a cada vista la visibilidad que tenía antes de [hide]. */
+    override suspend fun restore() = withContext(Dispatchers.Main) {
+        hiddenFrom?.forEach { (v, vis) -> v.visibility = vis }
+        hiddenFrom = null
+    }
 
     /** Toma y guarda una instantánea de [pkg] con su sesión; el texto del fallo (en español) va en el Result. */
     internal suspend fun takeSnapshot(pkg: String, live: LiveSession?): Result<Long> = runCatching {
         val store = withContext(Dispatchers.IO) { SessionStores.get(context, pkg) }
         // El árbol y el PNG se leen/guardan fuera del hilo principal; ocultar/restaurar se pasan al principal por su cuenta.
-        withContext(Dispatchers.IO) { SnapshotStore.capture(context, store, pkg, live, snapshotter, screenshots) }
+        withContext(Dispatchers.IO) { SnapshotStore.capture(store, pkg, live, snapshotter, screenshots).id }
     }.onFailure { if (it !is IllegalStateException) Log.e(TAG, "instantánea", it) }
 
     // ---- Interfaz: señalar un elemento y resaltarlo ----

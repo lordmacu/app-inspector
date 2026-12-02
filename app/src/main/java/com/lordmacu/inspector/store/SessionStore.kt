@@ -55,6 +55,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     private val pkgName = pkg
+    private val shotsRoot = java.io.File((context.applicationContext ?: context).filesDir, "shots/$pkg")
+
+    /** Carpeta de las capturas de una sesión (`files/shots/<pkg>/<sesión>/`); solo privada del Inspector. */
+    fun shotsDir(sessionId: Long): java.io.File = java.io.File(shotsRoot, "$sessionId")
 
     /** Una base más nueva se rechaza con un error legible (SQLiteOpenHelper lanzaría una SQLiteException genérica). */
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -73,44 +77,22 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     override fun onOpen(db: SQLiteDatabase) {
         if (!db.isReadOnly) {
             createHookTables(db); createScreenTables(db); createObjTables(db)
-            // Sesiones cerradas sin indexar (migradas, importadas, proceso muerto): se ponen al día en segundo plano.
+            sweepShots(db)
+            // Sesiones cerradas sin indexar (migradas, proceso muerto): se ponen al día en segundo plano.
             if (indexObjects) db.rawQuery("SELECT id FROM sessions WHERE obj_index=0 AND ended_at IS NOT NULL", null)
                 .use { c -> while (c.moveToNext()) indexer.kick(c.getLong(0)) }
         }
     }
 
-    // SQLiteOpenHelper envuelve onUpgrade en una transacción: si algo falla se revierte todo y la versión no sube.
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            if (!hasColumn(db, "sessions", "event_count")) {
-                db.execSQL("ALTER TABLE sessions ADD COLUMN event_count INTEGER NOT NULL DEFAULT 0")
-            }
-            // Un duplicado (no debería haberlo) impediría crear el índice único: se queda la primera fila.
-            db.execSQL("DELETE FROM events WHERE rowid NOT IN (SELECT MIN(rowid) FROM events GROUP BY session_id, seq)")
-            db.execSQL("DROP INDEX IF EXISTS idx_events_session_seq")
-            db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
-            db.execSQL(
-                "UPDATE sessions SET event_count=(SELECT COALESCE(MAX(seq),0) FROM events e WHERE e.session_id=sessions.id)",
-            )
-        }
-        if (oldVersion < 3) {
-            if (!hasColumn(db, "sessions", "hook_count")) {
-                db.execSQL("ALTER TABLE sessions ADD COLUMN hook_count INTEGER NOT NULL DEFAULT 0")
-            }
-            createHookTables(db)
-        }
-        if (oldVersion < 4) createScreenTables(db)
-        if (oldVersion < 5) {
-            if (!hasColumn(db, "sessions", "native_libs")) db.execSQL("ALTER TABLE sessions ADD COLUMN native_libs TEXT")
-            if (!hasColumn(db, "sessions", "imported_from")) db.execSQL("ALTER TABLE sessions ADD COLUMN imported_from TEXT")
-            // 0 = sin indexar: las sesiones migradas se indexan a pedido con ObjectIndex.backfill.
-            if (!hasColumn(db, "sessions", "obj_index")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_index INTEGER NOT NULL DEFAULT 0")
-            // Marcas de agua del indexador (último seq indexado de events / hooks).
-            if (!hasColumn(db, "sessions", "obj_idx_ev")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_ev INTEGER NOT NULL DEFAULT 0")
-            if (!hasColumn(db, "sessions", "obj_idx_hk")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_hk INTEGER NOT NULL DEFAULT 0")
-            createObjTables(db)
-        }
+    /** Borra las carpetas de capturas cuya sesión ya no existe (borrado interrumpido, base restaurada). */
+    private fun sweepShots(db: SQLiteDatabase) {
+        val dirs = shotsRoot.listFiles { f -> f.isDirectory } ?: return
+        val live = db.rawQuery("SELECT id FROM sessions", null).use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0).toString()) } }
+        dirs.filter { it.name !in live }.forEach { it.deleteRecursively() }
     }
+
+    // SQLiteOpenHelper envuelve onUpgrade en una transacción: si algo falla se revierte todo y la versión no sube.
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = upgrade(db, oldVersion, newVersion)
 
     fun openSession(versionName: String, pid: Int, startedAt: Long): Long {
         val cv = ContentValues().apply {
@@ -269,7 +251,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         )
     }
 
-    fun setNativeLibs(sessionId: Long, json: String) {
+    open fun setNativeLibs(sessionId: Long, json: String) {
         writableDatabase.execSQL("UPDATE sessions SET native_libs=? WHERE id=?", arrayOf<Any>(json, sessionId))
     }
 
@@ -555,12 +537,46 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             ) Unit
             synchronized(trackers) { trackers.remove(sessionId) }
             db.delete("sessions", "id=?", arrayOf("$sessionId"))
+            shotsDir(sessionId).deleteRecursively()
         }
         indexLocks.remove(sessionId)
     }
 
     companion object {
-        /** Esquema completo vigente (bases nuevas, importación, fixtures). */
+        /** Migración escalonada entre versiones del esquema. */
+        fun upgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                if (!hasColumn(db, "sessions", "event_count")) {
+                    db.execSQL("ALTER TABLE sessions ADD COLUMN event_count INTEGER NOT NULL DEFAULT 0")
+                }
+                // Un duplicado (no debería haberlo) impediría crear el índice único: se queda la primera fila.
+                db.execSQL("DELETE FROM events WHERE rowid NOT IN (SELECT MIN(rowid) FROM events GROUP BY session_id, seq)")
+                db.execSQL("DROP INDEX IF EXISTS idx_events_session_seq")
+                db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+                db.execSQL(
+                    "UPDATE sessions SET event_count=(SELECT COALESCE(MAX(seq),0) FROM events e WHERE e.session_id=sessions.id)",
+                )
+            }
+            if (oldVersion < 3) {
+                if (!hasColumn(db, "sessions", "hook_count")) {
+                    db.execSQL("ALTER TABLE sessions ADD COLUMN hook_count INTEGER NOT NULL DEFAULT 0")
+                }
+                createHookTables(db)
+            }
+            if (oldVersion < 4) createScreenTables(db)
+            if (oldVersion < 5) {
+                if (!hasColumn(db, "sessions", "native_libs")) db.execSQL("ALTER TABLE sessions ADD COLUMN native_libs TEXT")
+                if (!hasColumn(db, "sessions", "imported_from")) db.execSQL("ALTER TABLE sessions ADD COLUMN imported_from TEXT")
+                // 0 = sin indexar: las sesiones migradas se indexan a pedido con ObjectIndex.backfill.
+                if (!hasColumn(db, "sessions", "obj_index")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_index INTEGER NOT NULL DEFAULT 0")
+                // Marcas de agua del indexador (último seq indexado de events / hooks).
+                if (!hasColumn(db, "sessions", "obj_idx_ev")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_ev INTEGER NOT NULL DEFAULT 0")
+                if (!hasColumn(db, "sessions", "obj_idx_hk")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_hk INTEGER NOT NULL DEFAULT 0")
+                createObjTables(db)
+            }
+        }
+
+        /** Esquema completo vigente (bases nuevas, exportación, fixtures). */
         fun createSchema(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
