@@ -353,4 +353,31 @@ class WireDecoderTest {
         assertEquals(IvFrame(7, 1, 2, expectedLocals), m)
         assertEquals(7, (m as AgentMessage.Reply).reqId)
     }
+
+    // API (fase 9): las mismas tramas que agent/test/apiwire_test.cpp.
+    private val callResultHex = "16 03000000 00 0100000000000000 0000000000000000 02 05000000 00000000 00000000"
+    private val methodsHex = "17 02000000 00 0100 03000000 4c613b 01000000 73 05000000 2849492949 09000000"
+
+    @Test fun callResultGolden() {
+        assertEquals(CallResult(3, 0, 1, 0, WireValue.IntV(5), "", ""), WireDecoder.decode(hex(callResultHex)))
+    }
+
+    @Test fun methodsGolden() {
+        assertEquals(Methods(2, 0, listOf(MethodInfo("La;", "s", "(II)I", 9))), WireDecoder.decode(hex(methodsHex)))
+    }
+
+    @Test fun callResultWithException() {
+        val b = B().u8(0x16).u32(4).u8(11).u64(7).u64(0).u8(0).str("Ljava/lang/IllegalStateException;").str("fx-call-boom")
+        assertEquals(
+            CallResult(4, 11, 7, 0, WireValue.Void, "Ljava/lang/IllegalStateException;", "fx-call-boom"),
+            WireDecoder.decode(b.o.toByteArray()),
+        )
+    }
+
+    @Test fun apiMessagesCutAtEveryByteAreProtocolErrors() {
+        for (h in listOf(callResultHex, methodsHex)) {
+            val full = hex(h)
+            for (n in 1 until full.size) assertThrows(ProtocolException::class.java) { WireDecoder.decode(full.copyOf(n)) }
+        }
+    }
 }

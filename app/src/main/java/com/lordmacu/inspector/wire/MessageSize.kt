@@ -29,6 +29,8 @@ object MessageSize {
         is AgentMessage.IvResumed -> OBJ
         is AgentMessage.IvFrame -> OBJ + m.locals.sumOf { of(it) }
         is AgentMessage.IvEvent -> OBJ + str(m.detail)
+        is AgentMessage.CallResult -> OBJ + of(m.value) + str(m.excClass) + str(m.excMessage)
+        is AgentMessage.Methods -> OBJ + m.methods.sumOf { OBJ + str(it.cls) + str(it.name) + str(it.sig) }
         is AgentMessage.Unknown -> OBJ + m.payload.size
     }
 

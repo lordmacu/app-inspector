@@ -131,6 +131,42 @@ object Commands {
     fun ivNetRuleClear(reqId: Int, ruleId: Int) = iv(0x94, reqId, le(2) { putShort(u16(ruleId, "ruleId")) })
     fun ivClearAll(reqId: Int) = iv(0x95, reqId, ByteArray(0))
 
+    // Comandos de la API (fase 9, 0x97-0x98): `u32 reqId != 0` primero. 0x96 (GET) reservado: no existe en el agente.
+
+    /** Tope de argumentos y de `timeoutMs` de CALL en el agente (kMaxApiArgs, kMaxCallTimeoutMs de apiwire.h). */
+    const val MAX_CALL_ARGS = 32
+    const val MAX_CALL_TIMEOUT_MS = 60000
+    private const val MAX_API_NAME = 4096
+
+    /** CALL: [timeoutMs] se recorta a 0..60000 (0 = el del agente). [handle] = receptor (0 si [static]). */
+    fun call(
+        reqId: Int, onMain: Boolean, static: Boolean, classSig: String, method: String, sig: String, handle: Long, timeoutMs: Int,
+        args: List<InputValue>,
+    ): ByteArray {
+        require(args.size <= MAX_CALL_ARGS) { "demasiados argumentos: ${args.size}" }
+        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0)
+        val vals = ByteArrayOutputStream().also { o -> args.forEach { InputValueCodec.encode(it, o) } }.toByteArray()
+        return api(0x97, reqId, byteArrayOf(flags.toByte()) + apiStr(classSig) + apiStr(method) + apiStr(sig) +
+            le(12) { putLong(handle); putInt(timeoutMs.coerceIn(0, MAX_CALL_TIMEOUT_MS)) } + byteArrayOf(args.size.toByte()) + vals)
+    }
+
+    /** CLASS_METHODS: los métodos de [classSig]; con [inherited] también los de sus superclases. */
+    fun classMethods(reqId: Int, classSig: String, inherited: Boolean) =
+        api(0x98, reqId, apiStr(classSig) + byteArrayOf(if (inherited) 1 else 0))
+
+    private fun apiStr(s: String): ByteArray {
+        val n = s.toByteArray(Charsets.UTF_8).size
+        require(n <= MAX_API_NAME) { "cadena de $n bytes: el agente acepta hasta $MAX_API_NAME" }
+        return str(s)
+    }
+
+    private fun api(type: Int, reqId: Int, body: ByteArray): ByteArray {
+        require(reqId != 0) { "reqId 0 está reservado" }
+        val max = if (type == 0x98) 4 + 4 + MAX_API_NAME + 1 else MAX_COMMAND_BYTES
+        require(4 + body.size <= max) { "comando 0x%02X con payload de ${4 + body.size} bytes: el agente acepta payloads de hasta $max".format(type) }
+        return frame(type, le(4) { putInt(reqId) } + body)
+    }
+
     private fun u16(v: Int, what: String): Short { require(v in 0..0xFFFF) { "$what fuera de rango: $v" }; return v.toShort() }
     private fun str(s: String) = s.toByteArray(Charsets.UTF_8).let { le(4) { putInt(it.size) } + it }
     private fun value(v: InputValue) = ByteArrayOutputStream().also { InputValueCodec.encode(v, it) }.toByteArray()

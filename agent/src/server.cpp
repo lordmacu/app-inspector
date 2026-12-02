@@ -44,6 +44,19 @@ bool readList(const uint8_t* p, size_t n, size_t& off, std::vector<std::string>&
   return true;
 }
 
+// Un comando que el agente no puede atender igual termina en REPLY_STATUS (2 = no soportado).
+void replyUnsupported(uint32_t reqId) {
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  writeReplyStatus(w, reqId, 2, 0, 0, "no soportado");
+  emitterReply(emitterClientGen(), f.data(), f.size());
+}
+
+// Tope del payload (len - 1) por tipo: hay que conocerlo antes de leer el cuerpo.
+size_t maxPayload(uint8_t type) {
+  return isIvCommand(type) ? maxCommandBytes(type) : isApiCommand(type) ? maxApiCommandBytes(type) : kMaxCommand - 1;
+}
+
 // Lee comandos hasta EOF, error o trama invalida.
 void readCommands(int fd, const ServerHooks& h) {
   std::vector<uint8_t> b;
@@ -55,7 +68,7 @@ void readCommands(int fd, const ServerHooks& h) {
     uint8_t type;
     if (!readFull(fd, &type, 1)) return;
     // Tope por tipo: hay que conocer el tipo antes de decidir cuanto se lee.
-    if (len > (isIvCommand(type) ? maxCommandBytes(type) + 1 : kMaxCommand)) return;
+    if (len - 1 > maxPayload(type)) return;
     b.resize(len);
     b[0] = type;
     if (len > 1 && !readFull(fd, b.data() + 1, len - 1)) return;
@@ -96,6 +109,22 @@ void readCommands(int fd, const ServerHooks& h) {
         IvCmd cmd;
         if (!parseIvCmd(b[0], b.data() + 1, len - 1, cmd)) return;
         if (h.iv) h.iv(cmd);
+        break;
+      }
+      case CMD_CLASS_METHODS: {
+        ApiCmd cmd;
+        if (!parseApiCmd(b[0], b.data() + 1, len - 1, cmd)) return;
+        if (!h.mem) { replyUnsupported(cmd.reqId); break; }
+        MemCmd m;
+        m.type = cmd.type; m.reqId = cmd.reqId; m.gen = emitterClientGen(); m.classSig = std::move(cmd.classSig); m.flags = cmd.flags;
+        h.mem(m);
+        break;
+      }
+      case CMD_CALL: {
+        ApiCmd cmd;
+        if (!parseApiCmd(b[0], b.data() + 1, len - 1, cmd)) return;
+        cmd.gen = emitterClientGen();
+        if (h.call) h.call(cmd); else replyUnsupported(cmd.reqId);
         break;
       }
       default: break;  // comando desconocido: se ignora

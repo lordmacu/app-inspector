@@ -128,8 +128,36 @@ class CommandsTest {
             Commands.ivBpSet(1, 1, "a", "b", "c", -1, 0, 0, ""), Commands.ivBpClear(1, 1), Commands.ivResume(1, 1, 0), Commands.ivInspect(1, 1, 0),
             Commands.ivSetLocal(1, 1, 0, 0, InputValue.Null), Commands.ivRuleSet(1, 1, "a", "b", "c", 0, 0, InputValue.Null, "", 0),
             Commands.ivRuleClear(1, 1), Commands.ivNetRuleSet(1, 1, "GET", "*", 0, ByteArray(0)), Commands.ivNetRuleClear(1, 1), Commands.ivClearAll(1),
+            Commands.call(1, false, true, "La;", "m", "()V", 0, 0, emptyList()), Commands.classMethods(1, "La;", false),
         ).map { it[4].toInt() and 0xFF }
         assertEquals(frames.size, frames.toSet().size)
-        assertEquals((0x8C..0x95).toList(), frames.filter { it in 0x8C..0x95 })  // fase 7 ocupa exactamente 0x8C-0x95; 0x96-0x98 son de la fase 9
+        assertEquals((0x8C..0x95).toList(), frames.filter { it in 0x8C..0x95 })
+        assertEquals(listOf(0x97, 0x98), frames.filter { it >= 0x96 && it !in 0x8C..0x95 })  // fase 9 usa 0x97-0x98; 0x96 (GET) reservado sin uso
+    }
+
+    @Test fun callGolden() {
+        assertArrayEquals(
+            hex("32000000 97 03000000 02 03000000 4c613b 01000000 73 05000000 2849492949 0000000000000000 00000000 02 01 02000000 01 03000000"),
+            Commands.call(3, false, true, "La;", "s", "(II)I", 0, 0, listOf(InputValue.I(2), InputValue.I(3))),
+        )
+        assertArrayEquals(hex("0d000000 98 02000000 03000000 4c613b 01"), Commands.classMethods(2, "La;", true))
+    }
+
+    @Test fun timeoutCappedAt60000() {
+        val f = Commands.call(1, true, false, "La;", "m", "()V", 9, 1_000_000, emptyList())
+        // len(4) tipo(1) reqId(4) flags(1) 3 cadenas(7+5+7) handle(8) timeout(4)
+        val off = 4 + 1 + 4 + 1 + 7 + 5 + 7 + 8
+        assertEquals(60000, java.nio.ByteBuffer.wrap(f, off, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int)
+        assertEquals(1, f[9].toInt())  // onMain
+        val neg = Commands.call(1, false, false, "La;", "m", "()V", 0, -5, emptyList())
+        assertEquals(0, java.nio.ByteBuffer.wrap(neg, off, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int)
+    }
+
+    @Test fun apiCommandsRejectBadInput() {
+        assertThrows(IllegalArgumentException::class.java) { Commands.call(0, false, false, "La;", "m", "()V", 0, 0, emptyList()) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.call(1, false, false, "La;", "m", "()V", 0, 0, List(33) { InputValue.Null }) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.call(1, false, false, "L" + "a".repeat(4096), "m", "()V", 0, 0, emptyList()) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.classMethods(0, "La;", false) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.classMethods(1, "a".repeat(4097), false) }
     }
 }

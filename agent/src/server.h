@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "apiwire.h"
 #include "ivwire.h"
 #include "memwire.h"
 
@@ -23,6 +24,9 @@ struct ServerHooks {
   void (*mem)(const MemCmd&);
   // Intervencion (fase 7, 0x8C-0x95): ya parseado (0x93 admite hasta 4 MiB + 64 KiB, el resto 64 KiB). nullptr = se ignora. Mal formado corta.
   void (*iv)(const IvCmd&);
+  // API (fase 9): CALL (0x97) ya parseado (<= 64 KiB). nullptr = el servidor contesta REPLY_STATUS 2 (no soportado). Mal formado corta.
+  // CLASS_METHODS (0x98) llega por `mem` como MemCmd{type 0x98, reqId, gen, classSig, flags = ApiCmd.flags}; sin `mem`, status 2.
+  void (*call)(const ApiCmd&);
 };
 
 // Abre el socket abstracto @inspector.<pid> (CLOEXEC). -1 si falla.

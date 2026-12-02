@@ -1,11 +1,17 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <poll.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "doctest.h"
+#include "emitter.h"
 #include "server.h"
 
 namespace {
@@ -137,4 +143,88 @@ TEST_CASE("0x8C de 70 KiB corta la conexion") {
   gIvN = 0;
   feed(f, h);
   CHECK(gIvN == 0);
+}
+
+namespace {
+insp::MemCmd gM98;
+int gM98N = 0, gCallN = 0;
+insp::ApiCmd gCall{0x97, 0};
+void onMem98(const insp::MemCmd& c) { gM98 = c; gM98N++; }
+void onCall(const insp::ApiCmd& c) { gCall = c; gCallN++; }
+const char* kCallHex = "32000000 97 03000000 02 03000000 4c613b 01000000 73 05000000 2849492949 0000000000000000 00000000 02 01 02000000 01 03000000";
+const char* kMethHex = "0d000000 98 02000000 03000000 4c613b 01";
+}  // namespace
+
+TEST_CASE("0x97 llega a hooks.call y 0x98 a hooks.mem") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.mem = onMem98;
+  h.call = onCall;
+  std::vector<uint8_t> f = hex(kCallHex), meth = hex(kMethHex);
+  f.insert(f.end(), meth.begin(), meth.end());
+  gM98N = gCallN = 0;
+  feed(f, h);
+  REQUIRE(gCallN == 1);
+  CHECK(gCall.reqId == 3); CHECK(gCall.args.size() == 2);
+  REQUIRE(gM98N == 1);
+  CHECK(gM98.type == 0x98); CHECK(gM98.reqId == 2); CHECK(gM98.classSig == "La;"); CHECK(gM98.flags == 1);
+}
+
+TEST_CASE("0x97/0x98 sin hook no cortan; mal formado y tope por tipo si") {
+  insp::ServerHooks h{};  // sin call ni mem: el servidor contesta status 2 y sigue leyendo
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.iv = onIv;
+  auto clear = hex("05000000 95 05000000");
+  auto get = hex("0c000000 96 01000000 03000000 4c613b");  // GET reservado: tipo desconocido, se ignora
+  std::vector<uint8_t> f = hex(kCallHex), meth = hex(kMethHex);
+  for (auto* x : {&meth, &get, &clear}) f.insert(f.end(), x->begin(), x->end());
+  gIvN = 0;
+  feed(f, h);
+  CHECK(gIvN == 1);
+
+  h.call = onCall;  // reqId 0 corta la conexion
+  gCallN = 0; gIvN = 0;
+  f = hex(kCallHex); f[5] = 0;
+  f.insert(f.end(), clear.begin(), clear.end());
+  feed(f, h);
+  CHECK(gCallN == 0); CHECK(gIvN == 0);
+
+  std::vector<uint8_t> big;  // 0x98 de 8 KiB: pasa su tope (4105), corta sin leer el cuerpo
+  insp::WireWriter w(big);
+  w.begin(insp::CMD_CLASS_METHODS); w.u32(1);
+  big.insert(big.end(), 8 * 1024, 'x');
+  w.end();
+  big.insert(big.end(), clear.begin(), clear.end());
+  gIvN = 0;
+  feed(big, h);
+  CHECK(gIvN == 0);
+}
+
+TEST_CASE("0x97 sin hook contesta REPLY_STATUS 2 con su reqId") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  feed(hex(kCallHex), h);
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  std::vector<uint8_t> in;
+  const auto want = hex("22000000 0c 03000000 02 00000000 0000000000000000 0c000000 6e6f20736f706f727461646f");
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::search(in.begin(), in.end(), want.begin(), want.end()) == in.end() && std::chrono::steady_clock::now() < until) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(sv[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+  }
+  CHECK(std::search(in.begin(), in.end(), want.begin(), want.end()) != in.end());
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  close(sv[0]);
+  close(sv[1]);
 }
