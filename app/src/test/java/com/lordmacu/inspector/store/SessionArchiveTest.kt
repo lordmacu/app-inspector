@@ -71,18 +71,34 @@ class SessionArchiveTest {
         assertTrue(tmp.listFiles()!!.none { it.name.startsWith("exp") })
     }
 
-    @Test fun v6TablesTravel() {
+    /** Paridad: toda tabla de la base con `session_id` (salvo la FTS por sesión) viaja en el `.inspector`. */
+    @Test fun everySessionTableTravels() {
+        val db = SessionStore(ctx, "com.parity.arch").also { it.indexObjects = false }.readableDatabase
+        val withSession = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null)
+            .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+            .filter { t -> db.rawQuery("PRAGMA table_info($t)", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(1)) } }.contains("session_id") }
+        assertEquals((withSession + "sessions").toSet(), SessionArchive.TABLES.toSet())
+    }
+
+    @Test fun v6AndV7TablesTravel() {
         val (src, id, shots) = seeded()
         MemoryStoreTest.seed(src, id)
         val w = src.writableDatabase
         w.execSQL("INSERT INTO captures(session_id,id,ts,tid,hook_id,name,sig,phase,omitted,truncated,flags,summary,copies) VALUES(?,1,5,1,1,'Sesion.iniciar','()LToken;',1,0,0,0,'s',?)", arrayOf<Any>(id, byteArrayOf(1, 2, 3)))
         w.execSQL("INSERT INTO capture_hooks VALUES(?,1,'cap.Sesion.iniciar',448,7)", arrayOf<Any>(id))
         w.execSQL("INSERT INTO capture_text VALUES(?,1,'valor','tk-7f3a')", arrayOf<Any>(id))
+        w.execSQL("INSERT INTO net_x VALUES(?,1,5,'GET','https://h/t','h','/t','/t',200,10,20,1,2,3)", arrayOf<Any>(id))
+        w.execSQL("INSERT INTO async_edges VALUES(?,'msg',7,1,1,2,2,3)", arrayOf<Any>(id))
+        w.execSQL("INSERT INTO prof_methods VALUES(?,4,1,10,10,10,0)", arrayOf<Any>(id))
+        w.execSQL("INSERT INTO prof_nodes VALUES(?,1,0,1,4,1,10,10)", arrayOf<Any>(id))
+        w.execSQL("INSERT INTO prof_jank VALUES(?,1,1,1,60,4,0)", arrayOf<Any>(id))
+        w.execSQL("UPDATE sessions SET ana_event_seq=5, ana_hook_seq=1, prof_done=1 WHERE id=?", arrayOf<Any>(id))
+        AnalysisSchema.ensureValFts(w, id)
         val out = ByteArrayOutputStream()
         SessionArchive.export(src, id, shots, out, tmp)
         val e = entries(out.toByteArray())
-        assertEquals(6, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
-        val f = File(tmp, "check6.db").also { it.writeBytes(e["session.db"]!!) }
+        assertEquals(7, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
+        val f = File(tmp, "check7.db").also { it.writeBytes(e["session.db"]!!) }
         val exp = SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY)
         exp.use { db ->
             fun count(t: String) = db.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
@@ -94,6 +110,10 @@ class SessionArchiveTest {
             val fr = db.rawQuery("SELECT frames FROM alloc_rows WHERE frames<>''", null).use { it.moveToFirst(); it.getString(0) }
             assertEquals("""[["Lx;","m",12,7],["Ly;","n",-1,3]]""", fr)
             assertEquals(1, count("captures")); assertEquals(1, count("capture_text WHERE text_lc='tk-7f3a'")); assertEquals(1, count("capture_hooks WHERE omitted=448 AND trimmed=7"))
+            for (t in SessionStore.ANA_TABLES) assertEquals(t, 1, count(t))
+            // la FTS no viaja: sin marcas de agua (quien abra la copia reindexa); el perfil sí viaja
+            assertEquals(0, count("sqlite_master WHERE name LIKE 'val_fts_%'"))
+            assertEquals(1, count("sessions WHERE ana_event_seq=0 AND ana_hook_seq=0 AND prof_done=1"))
         }
     }
 

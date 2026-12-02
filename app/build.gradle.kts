@@ -35,6 +35,7 @@ android {
     buildFeatures { compose = true }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // Pruebas de rendimiento opt-in: ./gradlew ... -Dinspector.perf=true
         unitTests.all { it.systemProperty("inspector.perf", System.getProperty("inspector.perf") ?: "false") }
     }
 }

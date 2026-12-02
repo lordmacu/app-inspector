@@ -142,6 +142,14 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("capture-get com.x 0"))
     }
 
+    @Test fun parsesFindValue() {
+        assertEquals(QueryRequest.FindValue("com.x", null, "fx origen", false), QueryProtocol.parse("find-value com.x live fx%20origen"))
+        assertEquals(QueryRequest.FindValue("com.x", 7, "fx-1", true), QueryProtocol.parse("find-value com.x 7 fx-1 --ci"))
+        assertNull(QueryProtocol.parse("find-value com.x 0 fx-1"))
+        assertNull(QueryProtocol.parse("find-value com.x live %zz"))
+        assertNull(QueryProtocol.parse("find-value com.x live"))
+    }
+
     @Test fun heapTextFlags() {
         assertEquals(QueryRequest.HeapText("com.x", "https://", false, false, 7, 100), QueryProtocol.parse("heap-text com.x https%3A%2F%2F"))
         assertEquals(QueryRequest.HeapText("com.x", "a b", true, false, 5, 20), QueryProtocol.parse("heap-text com.x a%20b --ci --in s,b --max 20"))
@@ -273,5 +281,13 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Net("com.x", 2, "hello", 100), QueryProtocol.parse("net com.x 2 --url hello"))
         assertEquals(QueryRequest.NetGet("com.x", null, 7, 8192), QueryProtocol.parse("net-get com.x live 7"))
         assertNull(QueryProtocol.parse("net-get com.x live 0"))
+    @Test fun profileAndJankParse() {
+        assertEquals(QueryRequest.Profile("com.x", null, null, 20), QueryProtocol.parse("profile com.x live"))
+        assertEquals(QueryRequest.Profile("com.x", 3, 9, 10), QueryProtocol.parse("profile com.x 3 --tid 9 --top 10"))
+        assertEquals(QueryRequest.Profile("com.x", 3, null, 20, appOnly = true), QueryProtocol.parse("profile com.x 3 --app"))
+        assertEquals(false, (QueryProtocol.parse("profile com.x 3") as QueryRequest.Profile).appOnly)
+        assertEquals(QueryRequest.Jank("com.x", 3), QueryProtocol.parse("jank com.x 3"))
+        assertEquals(null, QueryProtocol.parse("jank com.x 3 --top 1"))
+        assertEquals(null, QueryProtocol.parse("profile com.x 0"))
     }
 }

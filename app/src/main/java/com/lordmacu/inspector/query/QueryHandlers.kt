@@ -1,6 +1,12 @@
 package com.lordmacu.inspector.query
 
 import android.content.Context
+import com.lordmacu.inspector.analysis.JankDetector
+import com.lordmacu.inspector.analysis.JankReport
+import com.lordmacu.inspector.analysis.Profile
+import com.lordmacu.inspector.analysis.ProfileJson
+import com.lordmacu.inspector.analysis.ProfileStore
+import com.lordmacu.inspector.analysis.Profiler
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.Retrace
 import com.lordmacu.inspector.wire.WireValue
@@ -165,6 +171,28 @@ open class QueryHandlers(
         return followJson(store, info.id, names, hash, method)
     }
 
+    /** Dónde apareció [text]: origen (primera aparición como retorno/gancho/red/captura) y recorrido posterior. */
+    open fun findValue(pkg: String, session: Long?, text: String, ignoreCase: Boolean): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        return findValueJson(store, info.id, names, text, ignoreCase)
+    }
+
+    internal fun findValueJson(store: com.lordmacu.inspector.store.SessionStore, sessionId: Long, names: NameResolver, text: String, ignoreCase: Boolean, timeoutMs: Long = FOLLOW_TIMEOUT_MS): ByteArray {
+        val r = try {
+            runBlocking { withTimeoutOrNull(timeoutMs) { com.lordmacu.inspector.analysis.ValueOrigin.find(store, sessionId, text, names, !ignoreCase) } }
+        } catch (e: SessionDeletedException) {
+            throw QueryException("la sesión $sessionId ya no existe")
+        } catch (e: com.lordmacu.inspector.analysis.IndexFailedException) {
+            throw QueryException("no se pudo indexar la sesión $sessionId: ${e.message}")
+        } ?: throw QueryException("la sesión $sessionId sigue indexándose: vuelve a intentarlo en un momento")
+        fun hit(h: com.lordmacu.inspector.analysis.ValueHit?) = if (h == null) "null" else
+            "{\"ts\":${h.ts},\"src\":${h.src},\"seq\":${h.seq},\"role\":${h.role},\"tid\":${h.tid},\"label\":${Json.quote(h.label)},\"value\":${Json.quote(h.value)}}"
+        return ("{\"query\":${Json.quote(r.query)},\"first\":${hit(r.first)},\"origin\":${hit(r.origin)},\"outsideTrace\":${r.outsideTrace}," +
+            "\"path\":[${r.path.joinToString(",") { hit(it) }}],\"total\":${r.total},\"truncated\":${r.truncated}}").toByteArray()
+    }
+
     /**
      * Cuerpo de `follow` sobre una sesión concreta (separado para probarlo sin servicio). `truncated` = hay más apariciones que
      * las [MAX_FOLLOW] listadas.
@@ -188,6 +216,69 @@ open class QueryHandlers(
         val occ = ObjectQueries.occurrences(store, sessionId, h, sig, Long.MIN_VALUE, MAX_FOLLOW, names)
         return ("{\"sessionId\":$sessionId,\"class\":${Json.quote(names.cls(sum.classSig))},\"hash\":$h,\"count\":${sum.count},\"truncated\":${sum.count > occ.size},\"screens\":[${sum.screens.joinToString(",") { Json.quote(it) }}]," +
             "\"occurrences\":[${occ.joinToString(",") { "{\"ts\":${it.ts},\"src\":${it.src},\"seq\":${it.seq},\"role\":${it.role},\"label\":${Json.quote(it.label)}}" }}]}").toByteArray()
+    }
+
+    /** Perfil (tiempos por método y árbol de llamadas) de la sesión pedida; ver [analyzeSession]. */
+    open fun profile(pkg: String, session: Long?, tid: Int?, top: Int, appOnly: Boolean = false): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        val (p, rep) = analyzeSession(store, info, tid)
+        return ProfileJson.profile(p, store.methods(info.id), store.threads(info.id), names, top, listOfNotNull(ProfileJson.warning(p), rep.warning).joinToString(". ").ifEmpty { null }, pkg, appOnly)
+    }
+
+    /** Tirones del hilo principal (`Hello.pid` = su tid) de la sesión pedida. */
+    open fun jank(pkg: String, session: Long?): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        val (_, rep) = analyzeSession(store, info, null)
+        return ProfileJson.jank(info.pid, rep.janks, store.methods(info.id), names, rep.warning)
+    }
+
+    /**
+     * Cerrada y sin filtro: el perfil guardado, o se calcula y se guarda la primera vez (`prof_done`). Viva (o con `--tid`):
+     * se calcula a pedido y no se guarda. Usa el indexador de la sesión (el del store, no uno propio) para los traspasos `msg`.
+     */
+    internal fun analyzeSession(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, tid: Int?, timeoutMs: Long = FOLLOW_TIMEOUT_MS): Pair<Profile, JankReport> {
+        val closed = info.endedAt != null
+        if (!closed || tid != null) return compute(store, info, tid, timeoutMs)
+        fun saved() = ProfileStore.load(store, info.id)?.let { (p, j) -> p to JankReport(j, "perfil guardado: sin marcas de apertura ni marcos descartados") }
+        saved()?.let { return it }
+        // el cálculo (con su timeout) va FUERA del candado: otra consulta de la misma sesión no espera por él
+        val r = compute(store, info, null, timeoutMs)
+        val lock = saveLocks.getOrPut(info.id) { Any() }
+        try {
+            // solo el guardado va bajo el candado y solo una vez (prof_done): quien llega tarde descarta lo suyo y usa lo guardado
+            synchronized(lock) {
+                saved()?.let { return it }
+                ProfileStore.save(store, info.id, r.first, r.second.janks)
+            }
+        } finally {
+            saveLocks.remove(info.id, lock)
+        }
+        return r
+    }
+
+    private val saveLocks = java.util.concurrent.ConcurrentHashMap<Long, Any>()
+
+    private fun compute(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, tid: Int?, timeoutMs: Long): Pair<Profile, JankReport> {
+        val closed = info.endedAt != null
+        val r = try {
+            runBlocking {
+                withTimeoutOrNull(timeoutMs) {
+                    // viva: solo los ganchos (traspasos); cerrada: todo, para que el indexador cierre las ejecuciones abiertas
+                    if (closed) store.analysisIndexer(info.id).ensureIndexed() else store.analysisIndexer(info.id).ensureIndexed(uptoEventSeq = 0)
+                    val p = Profiler.forSession(store, info.id, tid = tid, mainTid = info.pid)
+                    p to JankDetector.analyze(info.pid, p.frames, ProfileStore.msgRuns(store, info.id))
+                }
+            }
+        } catch (e: SessionDeletedException) {
+            throw QueryException("la sesión ${info.id} ya no existe")
+        } catch (e: com.lordmacu.inspector.analysis.IndexFailedException) {
+            throw QueryException("no se pudo indexar la sesión ${info.id}: ${e.message}")
+        } ?: throw QueryException("la sesión ${info.id} sigue procesándose: vuelve a intentarlo en un momento")
+        return r
     }
 
     /**
@@ -252,6 +343,12 @@ open class QueryHandlers(
                 "\"nativeLibs\":${s.nativeLibs?.takeIf { it.startsWith("[") } ?: "null"}," +
                 "\"importedFrom\":${s.importedFrom?.let { Json.quote(it) } ?: "null"},\"objIndexed\":${s.objIndexed}}"
         }.toByteArray()
+    }
+
+    /** Contador global de retención de escritura (I3): la demo de la fase 6 lee `maxMs` y exige ≤ 15 (objetivo 10). */
+    open fun analysisPerf(): ByteArray {
+        val s = com.lordmacu.inspector.store.WriteHold.snapshot()
+        return ("{\"maxMs\":${s.maxMs},\"p99Ms\":${s.p99Ms},\"over15ms\":${s.over15},\"count\":${s.count}}").toByteArray()
     }
 
     open fun launch(pkg: String, trace: Boolean): ByteArray {

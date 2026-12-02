@@ -105,7 +105,9 @@ class InspectorService : Service() {
         }
     }
 
-    fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
+    // El servicio es el único que graba (único que llama a appendBatch): enciende aquí el indexado de análisis de la
+    // sesión viva. Otros procesos (burbuja, pantalla Apps) abren la misma base solo para leer y no deben indexar de fondo.
+    fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg).also { it.indexAnalysis = true }
 
     private val captureDir by lazy { File(filesDir, "capture") }
 

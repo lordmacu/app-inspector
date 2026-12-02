@@ -440,10 +440,11 @@ TEST_CASE("la tabla trae los ganchos de pantalla e interfaz") {
     REQUIRE_MESSAGE(i >= 0, want);
     CHECK(std::strcmp(t[i].category, "ui") == 0);
   }
-  // Van al FINAL (no mueven los hookId de la fase 2): las categorias screen/ui forman un sufijo de la tabla.
+  // Van despues de la fase 2 (no mueven sus hookId): screen/ui forman un sufijo de la tabla, solo seguido por async.
   bool tail = false;
   for (size_t i = 0; i < n; i++) {
-    bool mine = std::strcmp(t[i].category, "screen") == 0 || std::strcmp(t[i].category, "ui") == 0;
+    bool mine = std::strcmp(t[i].category, "screen") == 0 || std::strcmp(t[i].category, "ui") == 0 ||
+                std::strcmp(t[i].category, "async") == 0;
     INFO("gancho " << i << " " << t[i].name);
     if (tail) CHECK(mine);
     tail = tail || mine;
@@ -493,4 +494,64 @@ TEST_CASE("findSameHook: los fijos de prueba solo cuentan en la fixture") {
   HookSpec other = h;
   other.method = "noExiste";
   CHECK(findSameHook(t, n, n, true, other) == -1);
+}
+
+TEST_CASE("async es el último sufijo de la tabla y todas sus entradas validan") {
+  size_t n = 0;
+  const insp::HookSpec* t = insp::hookTable(&n);
+  auto find = [&](const char* name) -> long {
+    for (size_t i = 0; i < n; i++)
+      if (std::strcmp(t[i].name, name) == 0) return static_cast<long>(i);
+    return -1;
+  };
+  // hookId de fases anteriores (fijos): no se mueven.
+  CHECK(find("prefs.put") == 50);
+  long first = find("async.msg.post");
+  REQUIRE(first > find("ui.longclick"));
+  for (size_t i = 0; i < n; i++) {
+    INFO("gancho " << i << " " << t[i].name);
+    bool async = std::strcmp(t[i].category, "async") == 0;
+    CHECK(async == (static_cast<long>(i) >= first));
+    if (!async) continue;
+    std::string why;
+    CHECK_MESSAGE(insp::validateHook(t, i, why), why);
+  }
+  for (const char* want : {"async.msg.post", "async.msg.run", "async.exec.post", "async.exec.run", "async.exec.done",
+                           "async.thread.start", "async.thread.begin", "async.thread.end"})
+    CHECK_MESSAGE(find(want) >= first, want);
+  // El primer valor de cada post/run es el objeto traspasado (AsyncPairer empareja por su hash).
+  const insp::HookSpec& post = t[find("async.msg.post")];
+  CHECK(std::strcmp(post.cls, "android/os/MessageQueue") == 0);
+  REQUIRE(post.onEntry.n == 3);
+  CHECK(post.onEntry.steps[0].op == insp::StepOp::Arg);
+  CHECK(std::strcmp(post.onEntry.steps[1].field, "callback") == 0);
+  CHECK(std::strcmp(post.onEntry.steps[2].field, "target") == 0);
+  const insp::HookSpec& run = t[find("async.msg.run")];
+  REQUIRE(run.onEntry.n == 1);
+  CHECK(run.onEntry.steps[0].op == insp::StepOp::Arg);
+  REQUIRE(run.onReturn.n == 1);
+  CHECK(run.onReturn.steps[0].op == insp::StepOp::ThisId);  // cierre: objId = Handler, sin valores
+  const insp::HookSpec& exr = t[find("async.exec.run")];
+  REQUIRE(exr.onEntry.n == 1);
+  CHECK(exr.onEntry.steps[0].a == 1);  // beforeExecute(Thread, Runnable): el Runnable
+  const insp::HookSpec& st = t[find("async.thread.start")];
+  REQUIRE(st.onEntry.n == 2);
+  CHECK(st.onEntry.steps[0].op == insp::StepOp::This);
+  CHECK(std::strcmp(st.onEntry.steps[1].field, "name") == 0);
+}
+
+TEST_CASE("los virtuales async.thread.begin/end no tienen pasos") {
+  size_t n = 0;
+  const insp::HookSpec* t = insp::hookTable(&n);
+  int seen = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (std::strcmp(t[i].name, "async.thread.begin") != 0 && std::strcmp(t[i].name, "async.thread.end") != 0) continue;
+    seen++;
+    CHECK((t[i].flags & insp::kHookVirtual) != 0);
+    CHECK(t[i].cls == nullptr);
+    CHECK(t[i].onEntry.n == 0);
+    CHECK(t[i].onReturn.n == 0);
+    CHECK(std::strcmp(t[i].category, "async") == 0);
+  }
+  CHECK(seen == 2);
 }

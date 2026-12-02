@@ -41,6 +41,11 @@ class MainActivity : Activity() {
             lastIntentKey = key
         }
         if (sc == "api") { com.lordmacu.fixture.api.ApiScenario.run(); return }
+        if (sc == "analysis" || sc == "analysis-b") {
+            startActivity(android.content.Intent(this, com.lordmacu.fixture.analisis.AnalisisActivity::class.java)
+                .putExtra("auto", intent.getBooleanExtra("auto", false)).putExtra("b", sc == "analysis-b"))
+            return
+        }
         if (sc == "screens") {
             startActivity(android.content.Intent(this, com.lordmacu.fixture.screens.ViewsActivity::class.java)
                 .putExtra("auto", intent.getBooleanExtra("auto", false)))

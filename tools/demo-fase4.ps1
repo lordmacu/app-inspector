@@ -314,8 +314,8 @@ try {
                 $z = [IO.Compression.ZipFile]::OpenRead($first.FullName)
                 try { $e = $z.GetEntry('manifest.json'); $mf = (New-Object IO.StreamReader($e.Open())).ReadToEnd() } finally { $z.Dispose() }
                 Write-Host "manifest.json: $mf"
-                $res['manifest.json: "format":1 y "schema":5'] = ($mf -match '"format"\s*:\s*1\b') -and ($mf -match '"schema"\s*:\s*5\b')
-            } else { $res['manifest.json: "format":1 y "schema":5'] = $false }
+                $res['manifest.json: "format":1 y "schema">=5'] = ($mf -match '"format"\s*:\s*1\b') -and ($mf -match '"schema"\s*:\s*([5-9]|\d{2,})\b')
+            } else { $res['manifest.json: "format":1 y "schema">=5'] = $false }
         }
         $se = @(Json "sessions $Pkg")
         $res["ctl sessions lista las sesiones ($($se.Count))"] = ($se.Count -ge 1)

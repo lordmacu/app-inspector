@@ -324,12 +324,32 @@ void JNICALL onMethodExit(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jb
   try { methodExit(ti, jni, th, m, threw, rv); } catch (...) { countDropped(Channel::Trace, DropWhy::CppException); }
 }
 
+// Ganchos virtuales async.thread.begin/end (fase 6): ids por nombre en VMInit (-1 = sin ganchos o no estan).
+std::atomic<int> gThreadBeginHook{-1}, gThreadEndHook{-1};
+
+// HOOK sintetico del hilo actual, como exception.throw: objId = hash del Thread, sin valores. Solo con la captura
+// encendida (la categoria async va con ella), proceso activo y sin reentrada (lo miran los callbacks).
+void asyncEmitThread(bool begin, JNIEnv*, jthread th) {
+  int id = (begin ? gThreadBeginHook : gThreadEndHook).load(std::memory_order_acquire);
+  if (id < 0 || hooksUnavailable(static_cast<uint16_t>(id))) return;
+  jint hash = 0;
+  if (!th || gTi->GetObjectHashCode(th, &hash) != JVMTI_ERROR_NONE) return;
+  std::vector<uint8_t>& f = hookFrameBuf();
+  WireWriter w(f);
+  w.begin(MSG_HOOK); w.u64(hookNowNanos()); w.u32(tid()); w.u16(static_cast<uint16_t>(id)); w.u8(0);
+  w.u64(static_cast<uint32_t>(hash)); w.u8(0);
+  w.end();
+  if (!emit(f.data(), f.size(), Channel::Hooks)) hooksNoteDrop(static_cast<uint16_t>(id));
+  hookFrameDone();
+}
+
 void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
   BusyGuard busy;
   try {
     uint32_t g = gNamesGen.load(std::memory_order_relaxed);
     noteThreadName(g, emitThreadName(ti, jni, th));
+    asyncEmitThread(true, jni, th);
   } catch (...) {
     countDropped(Channel::Trace, DropWhy::CppException);
   }
@@ -393,8 +413,13 @@ void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
 }
 
 // Sin guardia de tBusy/threadExiting: solo toca el estado trivial de ganchos del hilo (tSaved) y suelta global refs.
-void JNICALL onThreadEnd(jvmtiEnv*, JNIEnv* jni, jthread) {
+// async.thread.end solo con las guardias de siempre (un fin de hilo durante otro callback o terminando se pierde).
+void JNICALL onThreadEnd(jvmtiEnv*, JNIEnv* jni, jthread th) {
   if (!active()) return;
+  if (!tBusy && !threadExiting() && gCapture.load(std::memory_order_relaxed)) {
+    BusyGuard busy;
+    try { asyncEmitThread(false, jni, th); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
+  }
   try { hooksOnThreadEnd(jni); } catch (...) {}
 }
 
@@ -403,6 +428,7 @@ void setCapture(bool on) {
   std::lock_guard<std::mutex> g(gCtlMu);
   if (on) { gEpoch.fetch_add(1); gNamesGen.fetch_add(1); }
   gCapture.store(on);
+  hooksSetCategoryEnabled(gTi, "async", on);  // traspasos entre hilos solo con captura (fase 6)
   jvmtiEventMode mode = on ? JVMTI_ENABLE : JVMTI_DISABLE;
   jvmtiError a = gTi->SetEventNotificationMode(mode, JVMTI_EVENT_METHOD_ENTRY, nullptr);
   jvmtiError b = gTi->SetEventNotificationMode(mode, JVMTI_EVENT_METHOD_EXIT, nullptr);
@@ -618,6 +644,12 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     if (gOpt.hooks) {
       try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
       try { hooksInitDynamic(gTi, jni, gCfg.hooks); } catch (...) { LOGI("cfg: error al instalar los ganchos"); }
+      // Despues de hooksInit (sus HOOK_DEF ya salieron): un START temprano no emite un HOOK sin definicion.
+      for (size_t i = 0; i < n; i++) {
+        if (!(t[i].flags & kHookVirtual)) continue;
+        if (std::strcmp(t[i].name, "async.thread.begin") == 0) gThreadBeginHook.store(static_cast<int>(i));
+        if (std::strcmp(t[i].name, "async.thread.end") == 0) gThreadEndHook.store(static_cast<int>(i));
+      }
       std::vector<std::string>().swap(gCfg.hooks);
     } else {
       LOGI("ganchos: desactivados (hooks=0)");

@@ -421,12 +421,44 @@ class SessionStoreTest {
         assertThrows(IllegalArgumentException::class.java) { SessionStore(ctx, "nodots") }
     }
 
-    @Test fun migratesV5ToV6WithoutLoss() {
+    /** DDL v6 = el vigente sin lo de la v7 (la v7 solo agrega tablas y columnas de `sessions`); v5 = además sin las de memoria. */
+    private fun createV6(db: android.database.sqlite.SQLiteDatabase) {
+        SessionStore.createSchema(db)
+        for (t in SessionStore.ANA_TABLES) db.execSQL("DROP TABLE $t")
+        db.execSQL("DROP TABLE sessions")  // sin claves foráneas activas en esta conexión: las hijas no se tocan
+        db.execSQL(
+            "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
+                "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0, " +
+                "native_libs TEXT, imported_from TEXT, obj_index INTEGER NOT NULL DEFAULT 0, " +
+                "obj_idx_ev INTEGER NOT NULL DEFAULT 0, obj_idx_hk INTEGER NOT NULL DEFAULT 0)",
+        )
+    }
+
+    private fun shape(db: android.database.sqlite.SQLiteDatabase): Set<String> = buildSet {
+        val names = db.rawQuery("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'", null)
+            .use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+        for ((n, t) in names) {
+            add("$t:$n")
+            if (t == "table") db.rawQuery("PRAGMA table_info($n)", null).use { c ->
+                while (c.moveToNext()) add("$n.${c.getString(1)}|${c.getString(2)}|${c.getInt(3)}|${c.getString(4)}|${c.getInt(5)}")
+            }
+        }
+    }
+
+    private fun freshShape(): Set<String> {
+        val fresh = android.database.sqlite.SQLiteDatabase.create(null)
+        SessionStore.createSchema(fresh)
+        return shape(fresh).also { fresh.close() }
+    }
+
+    private fun count(s: SessionStore, t: String) = s.readableDatabase.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
+
+    @Test fun migratesV5ToV7WithoutLoss() {
         val f = ctx.getDatabasePath("com.mig5.db")
         f.parentFile!!.mkdirs()
         android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
-            // El DDL v5 = el vigente sin las tablas de memoria (la fase 5 solo agrega tablas).
-            SessionStore.createSchema(db)
+            createV6(db)
             for (t in SessionStore.MEM_TABLES) db.execSQL("DROP TABLE $t")
             db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped,event_count,hook_count) VALUES(1,'a','1.0',10,100,200,2,2,1)")
             db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
@@ -440,11 +472,12 @@ class SessionStoreTest {
             db.version = 5
         }
         val s = SessionStore(ctx, "com.mig5").also { it.indexObjects = false }
-        assertEquals(6, s.readableDatabase.version)
+        assertEquals(7, s.readableDatabase.version)
+        assertEquals(freshShape(), shape(s.readableDatabase))
         assertEquals(2, s.events(1, 0, 10).size); assertEquals(1, s.hooks(1, 0, 10, "net").size)
         assertEquals(1, s.methods(1).size); assertEquals(1, s.screens(1).size)
-        assertEquals(1, s.readableDatabase.rawQuery("SELECT COUNT(*) FROM obj_refs", null).use { it.moveToFirst(); it.getInt(0) })
-        for (t in SessionStore.MEM_TABLES) assertEquals(t, 0, s.readableDatabase.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) })
+        assertEquals(1, count(s, "obj_refs"))
+        for (t in SessionStore.MEM_TABLES + SessionStore.ANA_TABLES) assertEquals(t, 0, count(s, t))
         val cols = s.readableDatabase.rawQuery("PRAGMA table_info(heap_objects)", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(1)) } }
         assertTrue("kind" in cols)
         // y se puede guardar memoria en la sesión vieja
@@ -452,6 +485,47 @@ class SessionStoreTest {
         assertEquals(1, MemoryStore.histos(s, 1).size)
         s.delete(1)
         assertEquals(0, MemoryStore.histos(s, 1).size)
+    }
+
+    /** Base v6 de la fase 5 con datos de todas las fases: sube a v7 sin perder nada, se indexa y se borra entera. */
+    @Test fun migratesV6ToV7WithoutLoss() {
+        val f = ctx.getDatabasePath("com.mig6.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            createV6(db)
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped,event_count,hook_count) VALUES(1,'a','1.0',10,100,200,0,3,1)")
+            db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
+            db.execSQL("INSERT INTO threads VALUES(1,1,'main')")
+            val p = ValueCodec.encode(WireValue.Void)
+            for (seq in 1..2) db.execSQL("INSERT INTO events VALUES(1,?,1,?,1,0,4,0,?)", arrayOf<Any>(seq, seq, p))
+            db.execSQL("INSERT INTO events VALUES(1,3,0,3,1,0,4,0,?)", arrayOf<Any>(ValueCodec.encodeList(listOf(WireValue.Str("fx-mig-4242", false)))))
+            db.execSQL("INSERT INTO hook_defs VALUES(1,1,'net','tls.read')")
+            db.execSQL("INSERT INTO hooks VALUES(1,1,1,1,1,0,0,'net',?)", arrayOf<Any>(ValueCodec.encodeList(emptyList())))
+            db.execSQL("INSERT INTO screens VALUES(1,1,'activity','Main',5,NULL,1,NULL,1,NULL)")
+            db.execSQL("INSERT INTO obj_refs VALUES(1,9,0,1,0)")
+            db.execSQL("INSERT INTO heap_histos VALUES(1,1,5,3,10,300,4)")
+            db.execSQL("INSERT INTO heap_histo_rows VALUES(1,1,'La;',1,100)")
+            db.execSQL("INSERT INTO captures(session_id,id,ts,tid,hook_id,name,sig,phase,copies) VALUES(1,1,5,1,1,'Sesion.iniciar','()V',1,?)", arrayOf<Any>(byteArrayOf(1)))
+            db.execSQL("INSERT INTO capture_text VALUES(1,1,'valor','tk-7f3a')")
+            db.version = 6
+        }
+        val s = SessionStore(ctx, "com.mig6").also { it.indexObjects = false }
+        assertEquals(7, s.readableDatabase.version)
+        assertEquals(freshShape(), shape(s.readableDatabase))
+        assertEquals(3, s.events(1, 0, 10).size); assertEquals(1, s.hooks(1, 0, 10, "net").size)
+        assertEquals(1, s.methods(1).size); assertEquals(1, s.threads(1).size); assertEquals(1, s.screens(1).size)
+        assertEquals(1, count(s, "obj_refs")); assertEquals(1, count(s, "heap_histos")); assertEquals(1, count(s, "heap_histo_rows"))
+        assertEquals(1, count(s, "captures")); assertEquals(1, count(s, "capture_text WHERE text_lc='tk-7f3a'"))
+        for (t in SessionStore.ANA_TABLES) assertEquals(t, 0, count(s, t))
+        assertEquals(1, count(s, "sessions WHERE ana_event_seq=0 AND ana_hook_seq=0 AND prof_done=0"))
+        // el indexador de análisis trabaja sobre la sesión migrada
+        kotlinx.coroutines.runBlocking { assertTrue(com.lordmacu.inspector.analysis.AnalysisIndexer(s, 1).catchUp()) }
+        assertEquals(1, count(s, "val_fts_1 WHERE val_fts_1 MATCH '\"fx mig 4242\"'"))
+        s.writableDatabase.execSQL("INSERT INTO async_edges VALUES(1,'msg',7,1,1,2,2,3)")
+        s.writableDatabase.execSQL("INSERT INTO prof_methods VALUES(1,4,1,10,10,10,0)")
+        s.delete(1)
+        for (t in listOf("sessions", "events", "hooks", "obj_refs") + SessionStore.MEM_TABLES + SessionStore.ANA_TABLES) assertEquals(t, 0, count(s, t))
+        assertEquals(0, count(s, "sqlite_master WHERE name='val_fts_1'"))
     }
 
     /** Guarda para fases futuras: la base migrada desde v4 y la recién creada deben tener el MISMO esquema. */
@@ -503,20 +577,8 @@ class SessionStoreTest {
             db.version = 4
         }
         val migrated = SessionStore(ctx, "com.parity").also { it.indexObjects = false }
-        val fresh = android.database.sqlite.SQLiteDatabase.create(null)
-        SessionStore.createSchema(fresh)
-        fun shape(db: android.database.sqlite.SQLiteDatabase): Set<String> = buildSet {
-            val names = db.rawQuery("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'", null)
-                .use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
-            for ((n, t) in names) {
-                add("$t:$n")
-                if (t == "table") db.rawQuery("PRAGMA table_info($n)", null).use { c ->
-                    while (c.moveToNext()) add("$n.${c.getString(1)}|${c.getString(2)}|${c.getInt(3)}|${c.getString(4)}|${c.getInt(5)}")
-                }
-            }
-        }
-        val a = shape(migrated.readableDatabase); val b = shape(fresh)
+        val a = shape(migrated.readableDatabase); val b = freshShape()
         assertEquals("solo migrada: ${a - b}; solo nueva: ${b - a}", b, a)
-        migrated.close(); fresh.close()
+        migrated.close()
     }
 }

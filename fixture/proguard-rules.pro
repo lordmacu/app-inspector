@@ -3,6 +3,7 @@
 -keep class com.lordmacu.fixture.events.** { *; }
 -keep class com.lordmacu.fixture.api.** { *; }
 -keep class com.lordmacu.fixture.iv.** { *; }
+-keep class com.lordmacu.fixture.analisis.** { *; }
 -keep class com.lordmacu.fixture.mem.** { *; }
 -dontwarn org.junit.**
 -dontwarn org.slf4j.**

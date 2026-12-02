@@ -17,7 +17,7 @@ if(INSPECTOR_TESTS)
   add_executable(agent_tests test/test_main.cpp test/sig_test.cpp test/filter_test.cpp test/wire_test.cpp test/ring_test.cpp
     test/options_test.cpp test/emitter_test.cpp test/preset_test.cpp test/dexscan_test.cpp test/hooktable_test.cpp test/budget_test.cpp test/hookstate_test.cpp test/fieldcache_test.cpp test/server_test.cpp test/hookspec_test.cpp test/launchcfg_test.cpp test/nativescan_test.cpp test/memwire_test.cpp
     test/classreg_test.cpp test/heapcore_test.cpp test/memslot_test.cpp test/memthread_test.cpp test/alloc_test.cpp test/textscan_test.cpp
-    test/objcopy_test.cpp test/ratelimit_test.cpp test/layoutcache_test.cpp
+    test/objcopy_test.cpp test/ratelimit_test.cpp test/layoutcache_test.cpp test/hookcat_test.cpp
     test/ivwire_test.cpp test/ivcond_test.cpp test/urlpattern_test.cpp test/httpsniff_test.cpp test/netserve_test.cpp test/steps_test.cpp test/park_test.cpp test/apiwire_test.cpp test/classfind_test.cpp
     test/callslot_test.cpp test/argcheck_test.cpp test/apimethods_test.cpp
     src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/emitter.cpp src/server.cpp

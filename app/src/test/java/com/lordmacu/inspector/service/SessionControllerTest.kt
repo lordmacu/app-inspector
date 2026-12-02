@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.lordmacu.inspector.capture.CaptureConfig
 import com.lordmacu.inspector.capture.CapturePlanner
+import com.lordmacu.inspector.mapping.AsyncHookPlanner
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.mapping.deob
 import com.lordmacu.inspector.store.FilterSet
@@ -207,7 +208,7 @@ class SessionControllerTest {
         val c = withMapping(HelloLink(3, sent), "com.h3")
         awaitState(c, "com.h3", SessionState.ENDED)
         assertTrue(sent.any { it.contentEquals(Commands.filters(listOf("com.real.", "x."), emptyList())) })
-        assertTrue(sent.any { it.contentEquals(Commands.hooksAdd(1, ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines)) })
+        assertTrue(sent.any { it.contentEquals(Commands.hooksAdd(1, ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines + AsyncHookPlanner.plan(null).lines)) })
     }
 
     @Test fun helloV2SendsNoHooksAdd() = runBlocking {
@@ -220,14 +221,16 @@ class SessionControllerTest {
 
     @Test fun hooksResultUpdatesLiveSummary() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        // El HOOKS_ADD lleva las 4 líneas de pantalla seguidas de las async.co.* (al final); el resumen "Pantallas"
+        // cuenta SOLO la porción de pantallas: las async (aquí 2 no disponibles + 2 pendientes) no inflan el conteo.
         val res = { req: Int ->
             AgentMessage.HooksResult(
-                req, 0, listOf(0, 0, 0, 0, 1, 1, 2).mapIndexed { i, st -> HookAddResult(0x4000 + i, st) },
+                req, 0, listOf(0, 0, 1, 2, 2, 2, 1, 1).mapIndexed { i, st -> HookAddResult(0x4000 + i, st) },
             ) as AgentMessage
         }
         val c = withMapping(HelloLink(3, sent, res), "com.hr")
         val s = awaitState(c, "com.hr", SessionState.ENDED)
-        assertEquals("Pantallas: 4 instalados, 2 se armarán al cargar su clase (si R8 la renombró, puede no llegar nunca), 1 no disponible", s.screenHooks)
+        assertEquals("Pantallas: 2 instalados, 1 se armará al cargar su clase, 1 no disponible", s.screenHooks)
     }
 
     @Test fun launchCfgTravelsWithDaemonLaunchAndNotOnReconnect() = runBlocking {
@@ -240,7 +243,7 @@ class SessionControllerTest {
         c.launch("com.cf", false)
         awaitState(c, "com.cf", SessionState.DISCONNECTED)
         assertEquals(1, cfgs.size)
-        val lines = ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines
+        val lines = ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines + AsyncHookPlanner.plan(null).lines
         assertEquals(lines.joinToString("") { "hook $it\n" } + "inc com.real.\ninc x.\n", cfgs[0])
         c.reconnect("com.cf")
         awaitState(c, "com.cf", SessionState.DISCONNECTED)

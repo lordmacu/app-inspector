@@ -13,8 +13,17 @@ sealed interface QueryRequest {
     /** [session] null = la viva (o la última guardada). */
     data class Exceptions(val pkg: String, val session: Long?) : QueryRequest
     data class Sessions(val pkg: String) : QueryRequest
+    /** Contador de retención de escritura (I3): `maxMs`/`p99Ms`/`over15ms`/`count`. Proceso-global; [pkg] solo valida la línea. */
+    data class AnalysisPerf(val pkg: String) : QueryRequest
+    /** ¿De dónde salió [text] (ya decodificado)? [session] null = live. */
+    data class FindValue(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean) : QueryRequest
     /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
     data class Follow(val pkg: String, val session: Long?, val hash: Int?, val method: String?) : QueryRequest
+
+    /** Tiempos por método y árbol de llamadas; [tid] limita a un hilo, [top] = métodos listados. */
+    data class Profile(val pkg: String, val session: Long?, val tid: Int?, val top: Int, val appOnly: Boolean = false) : QueryRequest
+    /** Tirones del hilo principal. */
+    data class Jank(val pkg: String, val session: Long?) : QueryRequest
 
     // ---- Memoria (fase 5): nombres reales; los topes ya vienen recortados al rango admitido ----
     sealed interface MemoryQuery : QueryRequest
@@ -347,6 +356,17 @@ object QueryProtocol {
                 p.size == 6 && p[3] == "--method" && p[5] == "--ret" && METHOD_TOKEN.matches(p[4]) -> QueryRequest.Follow(pkg, p[2].toLongOrNull(), null, p[4])
                 else -> null
             }
+            p[0] == "find-value" && (p.size == 4 || (p.size == 5 && p[4] == "--ci")) && sessionOf(p[2]).first ->
+                decodeText(p[3])?.let { QueryRequest.FindValue(pkg, sessionOf(p[2]).second, it, p.size == 5) }
+            (p[0] == "profile" || p[0] == "jank") && p.size >= 3 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) -> {
+                val sid = p[2].toLongOrNull()
+                if (p[0] == "jank") { if (p.size == 3) QueryRequest.Jank(pkg, sid) else null }
+                else opts(p, 3, setOf("--tid", "--top"), setOf("--app"))?.let { o ->
+                    val tid = o["--tid"]?.toIntOrNull()?.takeIf { it > 0 }
+                    val top = num(o["--top"], 20, 1, 200)
+                    if ((o["--tid"] != null && tid == null) || top == null) null else QueryRequest.Profile(pkg, sid, tid, top, "--app" in o)
+                }
+            }
             p[0] == "mapping" && p.size == 4 -> {
                 val v = decodeVersion(p[2])
                 val n = p[3].toLongOrNull()
@@ -354,6 +374,7 @@ object QueryProtocol {
             }
             p[0] == "allow-call" && p.size == 3 && (p[2] == "on" || p[2] == "off") -> QueryRequest.AllowCall(pkg, p[2] == "on")
             p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
+            p[0] == "anaperf" && p.size == 2 -> QueryRequest.AnalysisPerf(pkg)
             else -> parseApi(p[0], pkg, p) ?: parseMemory(p[0], pkg, p)
         }
     }

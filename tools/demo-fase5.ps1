@@ -335,7 +335,7 @@ try {
             }
         }
         Write-Host "manifest.json: $mf"
-        $res['.inspector: manifest "schema":6'] = ($mf -match '"schema"\s*:\s*6\b')
+        $res['.inspector: manifest "schema">=6'] = ($mf -match '"schema"\s*:\s*([6-9]|\d{2,})\b')
         $res['.inspector: session.db trae capture_text con tk-7f3a'] = ($dbBytes -match 'capture_text' -and $dbBytes -match 'tk-7f3a')
         $cs2 = Json "captures $Pkg --session $sid --text tk-7f3a"
         Write-Host "captures de la sesión guardada ${sid}: count=$($cs2.count)"
