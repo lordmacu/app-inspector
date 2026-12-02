@@ -23,4 +23,6 @@ data class LiveSession(
     val hookDropped: Long = 0,
     /** Resumen de los ganchos de pantalla pedidos al conectar ("Pantallas: 4 instalados, 2 pendientes…"); null si no hubo. */
     val screenHooks: String? = null,
+    /** Bits de AGENT_CAPS de esta conexión (0 = aún no llegó o agente viejo: sin Memoria). */
+    val memCaps: Int = 0,
 )
