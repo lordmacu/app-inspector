@@ -49,7 +49,7 @@ class RepoMemorySource(private val repo: MemoryRepo, private val rpc: AgentRpc) 
 
     override suspend fun referrers(handle: Long): MemReply<List<HeapRef>> = guard {
         val r = repo.referrers(handle)
-        MemReply(r.value, r.truncated)
+        MemReply(r.value, r.truncated, r.pauseNs)
     }
 
     override suspend fun findText(q: TextOptions, max: Int): MemReply<List<TextHit>> = guard {

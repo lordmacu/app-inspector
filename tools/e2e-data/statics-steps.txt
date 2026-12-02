@@ -1,0 +1,7 @@
+# e2e-heap paso 6-7 (estaticos): antes, escenarios memory y statics.
+classes Lcom/lordmacu/fixture/mem/Config;
+classes Lcom/lordmacu/fixture/mem/Cache;
+open @2 field=INSTANCIA
+classes Lcom/lordmacu/fixture/mem/ConfigTardia;
+open @1 field=MODO
+classes Lno/Existe;

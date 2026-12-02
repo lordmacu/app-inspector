@@ -130,7 +130,7 @@ class MemoryRepo(
 
     suspend fun referrers(handle: Long): RpcResult<List<HeapRef>> {
         val r = rpc.referrers(handle)
-        return RpcResult(r.value.refs.map(::real), r.truncated)
+        return RpcResult(r.value.refs.map(::real), r.truncated, r.pauseNs)
     }
 
     suspend fun alloc(seconds: Int, sampleEvery: Int, stop: Flow<Unit>): AllocRun {

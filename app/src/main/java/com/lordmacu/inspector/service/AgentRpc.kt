@@ -91,7 +91,7 @@ class AgentRpc(
                 body { ch.receive() }
             }
         } catch (e: TimeoutCancellationException) {
-            throw MemoryException(4, "El agente no respondió a tiempo")
+            throw MemoryException(4, TIMEOUT)
         } finally {
             pending.remove(id)
             ch.close()
@@ -181,19 +181,33 @@ class AgentRpc(
         }
     }
 
-    /** `HEAP_REFS.status` usa los códigos de REPLY_STATUS (3 handle vencido, 5 truncado); protocol.md no lo detalla. */
+    /**
+     * `OBJ_REFERRERS` termina siempre en `REPLY_STATUS` (con la pausa de FollowReferences), después del `HEAP_REFS`.
+     * Handle vencido → `REPLY_STATUS` 3 sin `HEAP_REFS`; handle de clase → 6. Un `HEAP_REFS` que no entró en la cola
+     * llega como solo el `REPLY_STATUS` 5: lista vacía y truncada. Se tolera un `HEAP_REFS` con status de error.
+     */
     suspend fun referrers(handle: Long, max: Int = 50): RpcResult<AgentMessage.HeapRefs> {
         need(AgentMessage.AgentCaps.HEAP)
-        return call(SHORT_MS, { Commands.objReferrers(it, handle, max) }) { next ->
+        var refs: AgentMessage.HeapRefs? = null
+        // Un agente sin el REPLY_STATUS final (builds intermedios de la fase 5): al vencer el plazo se devuelve el
+        // HEAP_REFS ya recibido, sin pausa, en vez de perderlo.
+        return try { call(SHORT_MS, { Commands.objReferrers(it, handle, max) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.HeapRefs -> {
                     if (m.status != 0 && m.status != 5) throw MemoryException(m.status, statusMessage(m.status, ""))
-                    return@call RpcResult(m, m.status == 5)
+                    if (refs == null) refs = m
                 }
-                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                is AgentMessage.ReplyStatus -> {
+                    if (m.status != 0 && m.status != 5) fail(m)
+                    val r = refs ?: if (m.status == 5) AgentMessage.HeapRefs(m.reqId, 5, emptyList()) else unexpected()
+                    return@call RpcResult(r, r.status == 5 || m.status == 5, m.pauseNs)
+                }
                 else -> unexpected()
             }
             @Suppress("UNREACHABLE_CODE") unexpected()
+        } } catch (e: MemoryException) {
+            val got = refs
+            if (e.status == 4 && e.message == TIMEOUT && got != null) RpcResult(got, got.status == 5, 0) else throw e
         }
     }
 
@@ -237,6 +251,7 @@ class AgentRpc(
     companion object {
         const val LONG_MS = 60_000L
         const val SHORT_MS = 10_000L
+        private const val TIMEOUT = "El agente no respondió a tiempo"
         private const val DISCONNECTED = "La app se desconectó"
 
         fun statusMessage(status: Int, detail: String): String = when (status) {

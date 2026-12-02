@@ -72,6 +72,12 @@ void writeObject(jvmtiEnv* ti, JNIEnv* jni, jobject o, WireWriter& w, size_t max
   if (!o) { w.valueNull(); return; }
   jclass k = jni->GetObjectClass(o);
   if (!k) { w.valueUnreadable(); return; }
+  // Se suelta en todas las salidas: inspector-mem (y la copia de la Task 6) la llaman muchas veces en un mismo frame.
+  struct Release {
+    JNIEnv* j;
+    jclass c;
+    ~Release() { j->DeleteLocalRef(c); }
+  } release{jni, k};
   if (gString && jni->IsSameObject(k, gString)) { writeString(jni, static_cast<jstring>(o), w, maxStr); return; }
   for (const auto& b : gBoxed) {  // las clases boxed son final: basta comparar la clase exacta
     if (b.k && jni->IsSameObject(k, b.k)) { w.valueBoxedHeader(b.sig); writeBoxedValue(jni, o, b, w); return; }

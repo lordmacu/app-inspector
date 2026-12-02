@@ -1,0 +1,7 @@
+# e2e-heap -CheckJni: uso de JNI bajo CheckJNI con pedidos grandes (muchos objetos con campos referencia)
+find Ljava/util/HashMap$Node; max=20000
+find Ljava/lang/Object; max=30000 sub
+classes Ljava/lang/Character;
+classes Landroid/view/KeyEvent;
+find Lcom/lordmacu/fixture/mem/Entrada; max=1
+refs @5
