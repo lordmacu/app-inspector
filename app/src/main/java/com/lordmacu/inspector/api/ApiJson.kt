@@ -63,7 +63,7 @@ object ApiJson {
     fun netGet(id: Long, e: HttpExchange, maxBody: Int = Compact.MAX_BODY): String {
         val (rq, rqCut) = body(e.reqBody, e.reqDecoded, maxBody)
         val (rs, rsCut) = body(e.respBody, e.respDecoded, maxBody)
-        return "{\"id\":$id,\"method\":${Json.quote(e.method)},\"url\":${Json.quote(e.url)},\"status\":${e.status},\"protocol\":${Json.quote(e.protocol)}," +
+        return "{\"id\":$id,\"method\":${Json.quote(e.method)},\"url\":${text(e.url)},\"status\":${e.status},\"protocol\":${Json.quote(e.protocol)}," +
             "\"ms\":${ms(e.endTs - e.startTs)},\"modified\":false," +
             "\"request\":{\"headers\":${headers(e.reqHeaders)},$rq,\"truncated\":$rqCut}," +
             "\"response\":{\"headers\":${headers(e.respHeaders)},$rs,\"truncated\":$rsCut}," +
@@ -74,9 +74,12 @@ object ApiJson {
     fun get(o: GetOut, cls: (String) -> String): String =
         "{\"type\":${Json.quote(o.type)},\"value\":${MemoryJson.value(o.value, cls)},\"handle\":${if (o.handle > 0) o.handle else "null"}}"
 
-    fun methods(list: List<Candidate>): String =
-        list.joinToString(",", "{\"methods\":[", "]}") {
-            "{\"name\":${Json.quote(it.name)},\"sig\":${Json.quote(it.sig)},\"static\":${it.isStatic},\"real\":${Json.quote(it.realName)}}"
+    const val MAX_METHODS = 500
+
+    /** Hasta [MAX_METHODS] métodos; [realSig] pasa la firma a nombres reales. */
+    fun methods(list: List<Candidate>, realSig: (String) -> String = { it }): String =
+        list.take(MAX_METHODS).joinToString(",", "{\"methods\":[", "],\"truncated\":${list.size > MAX_METHODS}}") {
+            "{\"name\":${Json.quote(it.name)},\"sig\":${Json.quote(realSig(it.sig))},\"static\":${it.isStatic},\"real\":${Json.quote(it.realName)}}"
         }
 
     fun call(o: CallOut, cls: (String) -> String): String =

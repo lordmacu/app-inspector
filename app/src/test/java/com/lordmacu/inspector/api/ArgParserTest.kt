@@ -57,4 +57,15 @@ class ArgParserTest {
             try { JsonArgs.parse(bad); fail(bad) } catch (e: ApiException) { assertTrue(bad, e.message!!.startsWith("Argumentos inválidos") || bad == "") }
         }
     }
+
+    @Test fun refFormIsAnObjectEvenForObjectParams() {
+        val asked = ArrayList<String>()
+        val args = JsonArgs.parse("[{\"ref\":\"#12\"}, {\"ref\": \"x.Tok@1a2b\"}, \"#12\"]")
+        assertEquals(listOf(JsonValue.JRef("#12"), JsonValue.JRef("x.Tok@1a2b"), JsonValue.JStr("#12")), args)
+        val r = runBlocking { ArgParser.convert("(Ljava/lang/Object;Ljava/lang/Comparable;Ljava/lang/Object;)V", args) { asked += it; asked.size.toLong() * 10 } }
+        // los dos {"ref"} se resuelven a handle; el "#12" suelto sigue siendo texto
+        assertEquals(listOf(InputValue.Handle(10), InputValue.Handle(20), InputValue.Str("#12")), r)
+        try { JsonArgs.parse("[{\"ref\":\"hola\"}]"); fail() } catch (e: ApiException) { assertTrue(e.message!!.startsWith("Argumentos inválidos")) }
+        try { conv("(I)V", "[{\"ref\":\"#1\"}]"); fail() } catch (e: ApiException) { assertTrue(e.message!!.contains("objeto")) }
+    }
 }

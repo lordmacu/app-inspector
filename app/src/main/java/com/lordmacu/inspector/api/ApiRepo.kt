@@ -157,7 +157,9 @@ class ApiRepo(
         if (args.size > Commands.MAX_CALL_ARGS) throw ApiException("Demasiados argumentos (máx. ${Commands.MAX_CALL_ARGS})")
         val cands = methods(cls, true).filter { it.realName == name || it.name == name }
         if (cands.isEmpty()) throw ApiException("No existe el método $name en $cls (usa methods para ver los que hay)")
-        val c = OverloadPicker.pick(cands, args, on == null, sig)
+        // --sig puede venir con nombres reales (como los muestra methods) o crudos
+        val rawSig = sig?.let { s -> cands.firstOrNull { it.sig == s || realSig(it.sig) == s }?.sig ?: s }
+        val c = OverloadPicker.pick(cands, args, on == null, rawSig)
         val resolve: suspend (String) -> Long = { ref -> handleOf(ref) }
         val receiver = if (c.isStatic) 0L else handleOf(on ?: throw ApiException("${c.realName} es de instancia: indica el objeto con --on"))
         val inputs = ArgParser.convert(c.sig, args, resolve)
@@ -167,9 +169,14 @@ class ApiRepo(
             0 -> CallOut("ok", r.value, r.handle, null, null, ms)
             11 -> CallOut("exception", WireValue.Void, 0, realExc(r.excClass), r.excMessage, ms)
             12 -> CallOut("timeout", WireValue.Void, 0, null, null, ms, "La llamada venció a los $timeoutMs ms; puede seguir corriendo en la app")
-            else -> throw ApiException(callError(r.status))
+            else -> throw ApiException(callError(r.status, r.excMessage))
         }
     }
+
+    private fun detailOf(d: String) = if (d.isBlank()) "" else ": " + Compact.text(d).first
+
+    /** Firma con los nombres reales de las clases (`(Lcom/x/Y;I)V`); sin mapping queda igual. */
+    fun realSig(sig: String): String = Regex("L([^;]+);").replace(sig) { m -> "L" + names.cls("L" + m.groupValues[1] + ";").replace('.', '/') + ";" }
 
     private fun realExc(sig: String) = if (sig.startsWith("L") && sig.endsWith(";")) names.cls(sig) else sig
 
@@ -185,12 +192,12 @@ class ApiRepo(
         }
     }
 
-    private fun callError(status: Int) = when (status) {
+    private fun callError(status: Int, detail: String) = when (status) {
         1 -> "La app está ocupada con otra llamada; reintenta en un momento"
         2 -> "Esta app no admite llamar métodos: relánzala con «Permitir llamar» activo"
         3 -> "El método o el objeto ya no existe en la app (puede haberse liberado; vuelve a buscarlo)"
-        6 -> "Argumentos incoherentes con el método (estático o de instancia, o un valor que no corresponde)"
-        8 -> "Un argumento no es del tipo que pide el método"
+        6 -> "Argumentos incoherentes con el método (estático o de instancia, o un valor que no corresponde)" + detailOf(detail)
+        8 -> "Un argumento no es del tipo que pide el método" + detailOf(detail)
         9 -> "La app no permite llamar métodos: actívalo en Apps y relánzala"
         10 -> "Firma ambigua: indica cuál sobrecarga con --sig"
         else -> "Error al llamar el método (estado $status)"

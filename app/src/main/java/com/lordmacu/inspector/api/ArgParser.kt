@@ -71,6 +71,7 @@ object ArgParser {
             else -> 0
         }
         JsonValue.JNull -> if (isRef(type)) 2 else 0
+        is JsonValue.JRef -> if (isRef(type)) (if (type == "Ljava/lang/String;") 1 else 4) else 0
         is JsonValue.JStr -> when {
             isHandleRef(v.v) && isRef(type) -> if (type in TEXT_LIKE) 1 else 3
             type == "Ljava/lang/String;" -> 5
@@ -94,9 +95,14 @@ object ArgParser {
         is JsonValue.JBool -> v.v.toString()
         is JsonValue.JStr -> "\"" + v.v.take(40) + "\""
         JsonValue.JNull -> "null"
+        is JsonValue.JRef -> "{ref:" + v.v + "}"
     }
 
     private suspend fun one(n: Int, t: String, v: JsonValue, resolve: suspend (String) -> Long): InputValue {
+        if (v is JsonValue.JRef) {
+            if (score(t, v) == 0) throw ApiException("El argumento $n debe ser de tipo ${typeName(t)} y llegó un objeto ${show(v)}")
+            return InputValue.Handle(resolve(v.v))
+        }
         if (v is JsonValue.JStr && isHandleRef(v.v) && isRef(t) && t !in TEXT_LIKE) return InputValue.Handle(resolve(v.v))
         if (score(t, v) == 0) {
             if (v is JsonValue.JStr && isRef(t)) {
@@ -127,6 +133,7 @@ object ArgParser {
             }
             is JsonValue.JBool -> if (t == "Z") InputValue.Z(v.v) else InputValue.Boxed("Ljava/lang/Boolean;", InputValue.Z(v.v))
             JsonValue.JNull -> InputValue.Null
+            is JsonValue.JRef -> throw IllegalStateException()
             is JsonValue.JStr -> when (t) {
                 "C" -> InputValue.C(v.v[0])
                 "Ljava/lang/Character;" -> InputValue.Boxed(t, InputValue.C(v.v[0]))

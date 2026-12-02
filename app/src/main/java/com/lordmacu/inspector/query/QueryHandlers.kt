@@ -479,7 +479,7 @@ open class QueryHandlers(
         }
         is QueryRequest.Methods -> {
             val (repo, _) = apiRepo(req.pkg)
-            ApiJson.methods(apiRun(API_TIMEOUT_MS) { repo.methods(req.cls, req.inherited) })
+            ApiJson.methods(apiRun(API_TIMEOUT_MS) { repo.methods(req.cls, req.inherited) }, repo::realSig)
         }
         is QueryRequest.Call -> {
             val (repo, names) = apiRepo(req.pkg)

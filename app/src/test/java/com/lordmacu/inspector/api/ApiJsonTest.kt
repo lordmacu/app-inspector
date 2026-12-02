@@ -43,4 +43,12 @@ class ApiJsonTest {
         assertTrue(j, j.startsWith("{\"id\":5,\"method\":\"GET\",\"url\":\"https://127.0.0.1/hello\",\"status\":200"))
         assertTrue(j, j.contains("\"respBytes\":4") && j.contains("\"modified\":false"))
     }
+
+    @Test fun methodsCappedAndRealSig() {
+        val c = Candidate("La/a;", "a", "(La/b;)V", false, "calc")
+        val j = ApiJson.methods(List(600) { c }) { it.replace("La/b;", "Lcom/x/B;") }
+        assertTrue(j.endsWith("\"truncated\":true}"))
+        assertEquals(500, Regex("\"real\":").findAll(j).count())
+        assertTrue(j.contains("(Lcom/x/B;)V"))
+    }
 }

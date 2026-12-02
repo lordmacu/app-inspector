@@ -7,6 +7,8 @@ sealed interface JsonValue {
     data class JStr(val v: String) : JsonValue
     data class JBool(val v: Boolean) : JsonValue
     data object JNull : JsonValue
+    /** `{"ref":"#12"}` o `{"ref":"Clase@hash"}`: un objeto vivo de la app (nunca texto). */
+    data class JRef(val v: String) : JsonValue
 }
 
 /** Fallo de la API con mensaje para el usuario (en español). */
@@ -16,6 +18,7 @@ class ApiException(msg: String) : Exception(msg)
 object JsonArgs {
     const val MAX_ARGS = 32
     private val NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+    private val REF = Regex("\\{\\s*\"ref\"\\s*:\\s*\"([^\"\\\\]{1,320})\"\\s*\\}")
     private const val HELP = "Los argumentos van como un arreglo JSON, por ejemplo [2, 3] o [\"texto\", true, null]"
 
     private fun bad(why: String): Nothing = throw ApiException("Argumentos inválidos: $why. $HELP")
@@ -69,9 +72,17 @@ object JsonArgs {
                 }
                 v to start + t.length
             }
-            c == '[' || c == '{' -> bad("no se admiten arreglos ni objetos dentro de los argumentos (usa #n o Clase@hash para un objeto)")
+            c == '{' -> ref(s, start)
+            c == '[' -> bad("no se admiten arreglos ni objetos dentro de los argumentos (usa #n o Clase@hash para un objeto)")
             else -> bad("valor no reconocido en la posición $start")
         }
+    }
+
+    private fun ref(s: String, start: Int): Pair<JsonValue, Int> {
+        val m = REF.find(s, start)?.takeIf { it.range.first == start } ?: bad("un objeto debe escribirse {\"ref\":\"#12\"} o {\"ref\":\"Clase@hash\"}")
+        val r = m.groupValues[1]
+        if (!ArgParser.isHandleRef(r)) bad("la referencia $r no es #n ni Clase@hash")
+        return JsonValue.JRef(r) to start + m.value.length
     }
 
     private fun boundary(s: String, i: Int) = i >= s.length || s[i] in " \t\r\n,]"

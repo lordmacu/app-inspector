@@ -103,6 +103,10 @@ try {
         $r = Show 'get #h.valor' (Ctl @('get', $pkg, "#$($h.Groups[1].Value).valor"))
         $res['(2) get #handle.valor -> 11'] = ($r -match '"value":11\b')
     }
+    if ($h.Success) {
+        $r = Show 'call describir {"ref":"#h"}' (Ctl @('call', $pkg, "$A.Calculadora.describir", ('[{"ref":"#' + $h.Groups[1].Value + '"}]')))
+        $res['(2) call describir con {"ref":"#h"} (objeto vivo) -> valor=11'] = ($r -match 'valor=11')
+    }
     $r = Show 'call con 5 args (no encaja)' (Ctl @('call', $pkg, "$A.Calculadora.sumar", '[1,2,3,4,5]'))
     $res['(2) argumentos que no encajan -> err en español'] = ($r -match '^err Ninguna sobrecarga acepta 5')
 
