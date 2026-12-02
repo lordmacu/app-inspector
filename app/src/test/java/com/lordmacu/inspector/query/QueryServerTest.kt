@@ -95,4 +95,18 @@ class QueryServerTest {
         assertEquals(25, opens)  // reintenta mientras otro tiene el nombre y se detiene con stop()
         assertEquals(1, busy)    // un solo aviso, tras ~5 s (10 intentos) ocupado
     }
+
+    @Test fun acceptsUid0And2000AndOwn() {
+        for (u in listOf(0, 2000, 10_100)) assertEquals("ok 2\n{}", run(u, "screen com.x\n").first)
+    }
+
+    @Test fun rejectsOtherUid() {
+        for (u in listOf(1000, 2001, 10_999, -1)) assertEquals("", run(u, "screen com.x\n").first)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun legacyLinesStay512ButNewCommandsTake4096() {
+        assertEquals("", run(0, "screen com." + "a".repeat(520) + "\n").first)
+        assertTrue(run(0, "allow-call com." + "a".repeat(520) + " on\n").first.startsWith("ok"))  // pasa de 512 y aun así llega al manejador (tope 4096)
+    }
 }

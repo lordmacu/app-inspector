@@ -143,6 +143,13 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    val allowCall = MutableStateFlow<Set<String>>(emptySet())
+
+    fun setAllowCall(pkg: String, on: Boolean) {
+        allowCall.value = if (on) allowCall.value + pkg else allowCall.value - pkg
+        viewModelScope.launch(Dispatchers.IO) { settings.setAllowCall(pkg, on) }
+    }
+
     /** null = aún no se sabe; true = inspectord respondió a `status`. */
     val daemonOk = MutableStateFlow<Boolean?>(null)
     val overlayGranted = MutableStateFlow(true)
@@ -174,6 +181,7 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         val keep = synchronized(excPending) { excPending.toSet() }
         excDeep.value = stored.filter { it !in keep }.toSet() + excDeep.value.filter { it in keep }
         storeErrors.value = r.errors
+        allowCall.value = withContext(Dispatchers.IO) { runCatching { settings.allowCallApps() }.getOrDefault(allowCall.value) }
         // Todas las apps listadas una vez (y cada vez que cambia algo del servicio); después solo las habilitadas.
         withContext(Dispatchers.IO) {
             // La lista de apps cambió (instalación/desinstalación): se vuelve a leer el mapping de todas.

@@ -204,4 +204,34 @@ class QueryProtocolTest {
         assertTrue((QueryProtocol.parse("captures com.x --before 9") as QueryRequest.Invalid).message.startsWith("--before solo se usa con --text"))
         assertTrue((QueryProtocol.parse("captures com.x --text a --after 9") as QueryRequest.Invalid).message.startsWith("--after no se combina"))
     }
+
+    @Test fun parsesAllowCall() {
+        assertEquals(QueryRequest.AllowCall("com.x", true), QueryProtocol.parse("allow-call com.x on"))
+        assertEquals(QueryRequest.AllowCall("com.x", false), QueryProtocol.parse("allow-call com.x off"))
+        assertNull(QueryProtocol.parse("allow-call com.x maybe"))
+        assertNull(QueryProtocol.parse("allow-call ../x on"))
+        assertEquals(QueryRequest.Apps, QueryProtocol.parse("apps"))
+        assertNull(QueryProtocol.parse("apps com.x"))
+    }
+
+    @Test fun tokenizeNoQuotesEqualsSplit() {
+        for (l in listOf("screen com.x", "heap com.x %5BLjava%2Flang%2FString%3B --max 3", "heap-text com.x a%20b --ci", "a  b", "mapping com.x 1.0%2B12%20beta 5"))
+            assertEquals(l, l.split(' '), QueryProtocol.tokenize(l))
+    }
+
+    @Test fun sharedQuotingCases() {
+        // mismo archivo que usa tools/inspector-cli/test/quote.test.js
+        val f = generateSequence(java.io.File("").absoluteFile) { it.parentFile }
+            .map { java.io.File(it, "tools/inspector-cli/test/data/quoting.txt") }.first { it.isFile }
+        val cases = f.readLines(Charsets.UTF_8).filter { it.isNotEmpty() }.map { it.split('\t') }
+        assertTrue(cases.size >= 10)
+        for ((arg, enc) in cases) assertEquals(arg, listOf("x", arg), QueryProtocol.tokenize("x $enc"))
+        assertNull(QueryProtocol.tokenize("x \"abc"))
+        assertNull(QueryProtocol.tokenize("x \"a\"b"))
+    }
+
+    @Test fun lineLimit4096() {
+        assertEquals(4096, QueryProtocol.MAX_LINE)
+        assertEquals(QueryRequest.Apps, QueryProtocol.parse("apps"))
+    }
 }

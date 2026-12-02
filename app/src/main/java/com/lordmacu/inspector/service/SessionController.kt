@@ -46,6 +46,8 @@ class SessionController(
     private val connect: (Int) -> AgentLink,
     /** Modo de excepciones del agente para esa app (0/1/2). */
     private val excMode: suspend (String) -> Int = { 1 },
+    /** ¿La app permite llamar métodos desde la PC? Va como `allow call` en el archivo de arranque. */
+    private val allowCall: suspend (String) -> Boolean = { false },
     private val clock: () -> Long = System::currentTimeMillis,
     private val newBrake: () -> AutoBrake = { AutoBrake() },
     /** true si la app sigue viva y su @inspector.<pid> acepta conexiones (bloqueante, corto). */
@@ -154,7 +156,7 @@ class SessionController(
             if (tr.collapsed) notices += "Filtros resumidos por tamaño"
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
-                val cfg = LaunchConfigWriter.text(plan.lines + capLines, tr.filters)?.takeIf {
+                val cfg = LaunchConfigWriter.text(plan.lines + capLines, tr.filters, allowCall(pkg))?.takeIf {
                     (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }

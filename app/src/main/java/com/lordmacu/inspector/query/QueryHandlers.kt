@@ -30,6 +30,7 @@ import com.lordmacu.inspector.capture.CaptureRepo
 import com.lordmacu.inspector.memory.TextTarget
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -201,6 +202,28 @@ open class QueryHandlers(
         } finally {
             tmp.delete()
         }
+    }
+
+    /** Apps conocidas (habilitadas, con permiso de llamar o vivas) + uid del Inspector, que la PC compara con `adb shell stat`. */
+    open fun apps(inspectorUid: Int): ByteArray {
+        val settings = com.lordmacu.inspector.store.InspectorSettings.getInstance(context)
+        val (enabled, allow) = runBlocking { settings.enabledApps.first() to settings.allowCallApps() }
+        val live = InspectorConnection.service.value?.live?.value.orEmpty()
+        val pm = context.packageManager
+        val rows = (enabled + allow + live.keys).sorted().joinToString(",") { p ->
+            val l = live[p]
+            val v = runCatching { pm.getPackageInfo(p, 0).versionName }.getOrNull()
+            "{\"pkg\":${Json.quote(p)},\"enabled\":${p in enabled},\"live\":${l != null},\"pid\":${l?.pid ?: 0}," +
+                "\"versionName\":${v?.let { Json.quote(it) } ?: "null"},\"allowCall\":${p in allow}}"
+        }
+        return "{\"inspectorUid\":$inspectorUid,\"apps\":[$rows]}".toByteArray()
+    }
+
+    /** Solo cambia el ajuste; con `on` y la app abierta hay que relanzarla para que el agente lo lea. */
+    open fun allowCall(pkg: String, on: Boolean): ByteArray {
+        runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).setAllowCall(pkg, on) }
+        val live = InspectorConnection.service.value?.live?.value?.get(pkg) != null
+        return "{\"relaunch\":${on && live}}".toByteArray()
     }
 
     open fun sessions(pkg: String): ByteArray {

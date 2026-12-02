@@ -35,6 +35,9 @@ sealed interface QueryRequest {
     data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long, val before: Long = Long.MAX_VALUE) : MemoryQuery
     data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
 
+    object Apps : QueryRequest
+    data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
+
     /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
     data class Invalid(val message: String) : QueryRequest
 }
@@ -42,7 +45,8 @@ sealed interface QueryRequest {
 /** Una línea de texto por pedido; respuesta `ok <n>\n` + n bytes de JSON, o `err <motivo>\n`. Nunca se ejecuta nada. */
 object QueryProtocol {
     const val MAX_MAPPING_BYTES = 200L shl 20
-    const val MAX_LINE = 512
+    const val MAX_LINE = 4096  // los comandos de la fase 3 siguen limitados a 512 en parse()
+    internal const val MAX_LINE_LEGACY = 512
     // la versión viaja codificada con %XX (un versionName puede llevar espacios o '+'); aquí se decodifica
     private val VERSION_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,200}$")
 
@@ -210,8 +214,37 @@ object QueryProtocol {
         else -> null
     }
 
+    /**
+     * Sin comillas = `split(' ')` exacto. Con `"…"` al inicio de un token admite `\"` y `\\` (igual que `quoteArg` del CLI);
+     * null si falta el cierre o algo pega con la comilla de cierre.
+     */
+    fun tokenize(line: String): List<String>? {
+        val s = line.trim()
+        if ('"' !in s) return s.split(' ')
+        val out = ArrayList<String>()
+        var i = 0
+        while (i <= s.length) {
+            val tok = StringBuilder()
+            if (i < s.length && s[i] == '"') {
+                i++
+                while (i < s.length && s[i] != '"') { if (s[i] == '\\' && i + 1 < s.length) i++; tok.append(s[i]); i++ }
+                if (i >= s.length) return null
+                i++
+                if (i < s.length && s[i] != ' ') return null
+            } else {
+                while (i < s.length && s[i] != ' ') tok.append(s[i++])
+            }
+            out += tok.toString(); i++
+        }
+        return out
+    }
+
+    /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
+    internal val NEW_COMMANDS = setOf("apps", "allow-call")
+
     fun parse(line: String): QueryRequest? {
-        val p = line.trim().split(' ')
+        val p = tokenize(line) ?: return null
+        if (p[0] == "apps") return if (p.size == 1) QueryRequest.Apps else null
         val pkg = p.getOrNull(1)?.takeIf { PackageGuard.isValidName(it) } ?: return null
         return when {
             p[0] == "screen" && p.size == 2 -> QueryRequest.Screen(pkg)
@@ -231,6 +264,7 @@ object QueryProtocol {
                 val n = p[3].toLongOrNull()
                 if (v == null || n == null || n <= 0 || n > MAX_MAPPING_BYTES) null else QueryRequest.MappingPut(pkg, v, n)
             }
+            p[0] == "allow-call" && p.size == 3 && (p[2] == "on" || p[2] == "off") -> QueryRequest.AllowCall(pkg, p[2] == "on")
             p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
             else -> parseMemory(p[0], pkg, p)
         }

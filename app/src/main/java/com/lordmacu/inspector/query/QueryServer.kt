@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
- * Socket abstracto `@inspector.app` para consultas desde la PC (`InspectorCtl`). Solo uid 0 y el uid propio, comprobado con
+ * Socket abstracto `@inspector.app` para consultas desde la PC (`InspectorCtl`). Solo uid 0, 2000 (adb shell) y el uid propio, comprobado con
  * SO_PEERCRED ANTES de leer; pedido de una línea acotada, tiempo por lectura acotado, y nunca se ejecuta un shell.
  */
 class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, private val retryMs: Long = 500) {
@@ -76,11 +76,12 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
         handle(uid, c.inputStream, c.outputStream)
     }
 
-    /** Atiende un pedido: [uid] ya viene del par (SO_PEERCRED); si no es 0 ni el propio se cierra sin leer ni responder. */
+    /** Atiende un pedido: [uid] ya viene del par (SO_PEERCRED); si no es 0, 2000 ni el propio se cierra sin leer ni responder. */
     internal fun handle(uid: Int, input: InputStream, out: OutputStream) {
-        if (uid != 0 && uid != ownUid) return
+        if (uid != 0 && uid != 2000 && uid != ownUid) return  // 2000 = adb shell (la PC)
         val reply = try {
             val line = readLine(input) ?: return
+            if (line.length >= QueryProtocol.MAX_LINE_LEGACY && line.substringBefore(' ') !in QueryProtocol.NEW_COMMANDS) return
             when (val req = QueryProtocol.parse(line)) {
                 null -> QueryProtocol.err("pedido no válido")
                 is QueryRequest.Screen -> QueryProtocol.ok(handlers.screen(req.pkg))
@@ -91,6 +92,8 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Shot -> QueryProtocol.ok(handlers.shot(req.pkg, req.id))
                 is QueryRequest.Launch -> QueryProtocol.ok(handlers.launch(req.pkg, req.trace))
                 is QueryRequest.Sessions -> QueryProtocol.ok(handlers.sessions(req.pkg))
+                is QueryRequest.Apps -> QueryProtocol.ok(handlers.apps(ownUid))
+                is QueryRequest.AllowCall -> QueryProtocol.ok(handlers.allowCall(req.pkg, req.on))
                 is QueryRequest.Invalid -> QueryProtocol.err(req.message)
                 is QueryRequest.MemoryQuery -> QueryProtocol.ok(handlers.memory(req))
                 is QueryRequest.MappingPut -> QueryProtocol.ok(handlers.mappingPut(req.pkg, req.version, input, req.bytes))
