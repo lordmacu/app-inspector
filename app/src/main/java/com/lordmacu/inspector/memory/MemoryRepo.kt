@@ -38,8 +38,9 @@ class MemoryRepo(
         val dims = real.takeWhile { it == '[' }
         val rest = real.substring(dims.length)
         val elem = when {
-            rest.length == 1 && rest[0] in "ZBCSIJFD" -> rest
-            rest.startsWith("L") -> "L" + rest.drop(1).removeSuffix(";").replace('.', '/') + ";"
+            dims.isNotEmpty() && rest.length == 1 && rest[0] in "ZBCSIJFD" -> rest
+            // Descriptor solo si es arreglo o termina en ";": `Logger` (paquete por defecto) es una clase, no `L` + `ogger`.
+            rest.startsWith("L") && (dims.isNotEmpty() || rest.endsWith(";")) -> "L" + rest.drop(1).removeSuffix(";").replace('.', '/') + ";"
             else -> "L" + rest.replace('.', '/') + ";"
         }
         val sig = dims + elem

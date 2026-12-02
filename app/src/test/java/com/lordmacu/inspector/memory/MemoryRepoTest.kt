@@ -108,6 +108,18 @@ class MemoryRepoTest {
         r3.await()
     }
 
+    @Test fun defaultPackageClassIsNotADescriptor() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.find("Logger", 10, false) }
+        runCurrent()
+        assertEquals("LLogger;", sigIn(0))
+        rpc.onMessage(st(req(0), 0, 0)); r.await()
+        val r2 = async { repo.find("[LLogger;", 10, false) }
+        runCurrent()
+        assertEquals("[LLogger;", sigIn(1))
+        rpc.onMessage(st(req(1), 0, 0)); r2.await()
+    }
+
     @Test fun excerptRangeUsesPositionField() = runTest {
         val (repo, rpc) = repo()
         val r = async { repo.searchText("fx", false, true, setOf(TextTarget.STRING)) }

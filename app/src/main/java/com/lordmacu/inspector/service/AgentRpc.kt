@@ -143,14 +143,19 @@ class AgentRpc(
         return call(LONG_MS, { Commands.heapFindText(it, pattern, where, mode, max) }) { next ->
             val hits = ArrayList<TextHitResult>()
             var last: AgentMessage.HeapObject? = null
+            var cut = false
             while (true) when (val m = next()) {
                 is AgentMessage.HeapObject -> { if (last != null) unexpected(); last = m }
-                is AgentMessage.HeapRefs -> { hits += TextHitResult(last ?: unexpected(), m); last = null }
+                is AgentMessage.HeapRefs -> {
+                    if (m.status != 0 && m.status != 5) throw MemoryException(m.status, statusMessage(m.status, ""))
+                    if (m.status == 5) cut = true
+                    hits += TextHitResult(last ?: unexpected(), m); last = null
+                }
                 is AgentMessage.ReplyStatus -> {
                     if (m.status != 0 && m.status != 5) fail(m)
                     // Contrapresión: entró el objeto y no su HEAP_REFS; con status 5 se descarta, con 0 es un error.
                     if (last != null && m.status == 0) unexpected()
-                    return@call TextSearchResult(m.pauseNs, m.count, m.status == 5, hits)
+                    return@call TextSearchResult(m.pauseNs, m.count, m.status == 5 || cut, hits)
                 }
                 else -> unexpected()
             }
@@ -200,11 +205,12 @@ class AgentRpc(
         need(AgentMessage.AgentCaps.ALLOC)
         var watcher: Job? = null
         var done = false
+        var started = false
         try {
             return call(maxMs + 10_000L, { Commands.allocStart(it, sampleEvery, maxMs) }) { next ->
                 // Primero el REPLY_STATUS de arranque; recién ahí se escucha el "parar".
                 while (true) when (val m = next()) {
-                    is AgentMessage.ReplyStatus -> { if (m.status != 0) fail(m); break }
+                    is AgentMessage.ReplyStatus -> { if (m.status != 0) fail(m); started = true; break }
                     is AgentMessage.AllocStats -> { done = true; return@call m }
                     else -> unexpected()
                 }
@@ -222,7 +228,7 @@ class AgentRpc(
             }
         } finally {
             watcher?.cancel()
-            if (!done) scope.launch { stopAlloc() }  // cancelado o vencido: que el agente apague VMObjectAlloc ya
+            if (started && !done) scope.launch { stopAlloc() }  // cancelado o vencido: que el agente apague VMObjectAlloc ya
         }
     }
 

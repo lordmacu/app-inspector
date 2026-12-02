@@ -238,6 +238,28 @@ class AgentRpcTest {
         assertEquals(0x8B, f.type(f.sent.size - 1))
     }
 
+    @Test fun busyAllocStartDoesNotStopOtherRun() = runTest {
+        val f = Fake(this)
+        val r = async { runCatching { f.rpc.alloc(10, 5000) } }
+        runCurrent()
+        f.rpc.onMessage(status(f.req(0), 1)); runCurrent()
+        assertEquals(1, (r.await().exceptionOrNull() as MemoryException).status)
+        assertEquals(1, f.sent.size)  // sin ALLOC_STOP: la corrida ocupada no es nuestra
+    }
+
+    @Test fun textRefsStatusHandled() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.textSearch("fx".toByteArray(), 7, 1) }
+        runCurrent()
+        val id = f.req(0)
+        listOf(obj(id, 1), AgentMessage.HeapRefs(id, 5, emptyList()), status(id, 5, 1)).forEach { f.rpc.onMessage(it) }
+        assertTrue(r.await().truncated)
+        val r2 = async { runCatching { f.rpc.textSearch("fx".toByteArray(), 7, 1) } }
+        runCurrent()
+        f.rpc.onMessage(obj(f.req(1), 1)); f.rpc.onMessage(AgentMessage.HeapRefs(f.req(1), 3, emptyList()))
+        assertEquals(3, (r2.await().exceptionOrNull() as MemoryException).status)
+    }
+
     @Test fun allocWithEmptyStopFlowDoesNotFail() = runTest {
         val f = Fake(this)
         val r = async { f.rpc.alloc(10, 5000) }
