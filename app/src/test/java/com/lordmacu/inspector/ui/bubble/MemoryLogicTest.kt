@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.ui.bubble
 
+import com.lordmacu.inspector.service.CaptureLive
 import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.CopyField
@@ -164,5 +165,24 @@ class MemoryLogicTest {
         assertFalse(TextOptions("a", inString = false, inChars = false, inBytes = false).valid)
         assertTrue(TextOptions("de ad", hex = true).valid); assertFalse(TextOptions("abc", hex = true).valid)
         assertFalse(TextOptions("zz", hex = true).valid)
+    }
+
+    @Test fun upsertConfigReplacesSameKeyAndEditedOne() {
+        val a = com.lordmacu.inspector.capture.CaptureConfig("com.x.A", "m")
+        val b = com.lordmacu.inspector.capture.CaptureConfig("com.x.B", "n")
+        assertEquals(listOf(b, a.copy(depth = 5)), upsertConfig(listOf(a, b), null, a.copy(depth = 5)))
+        // Editar y cambiar el método: la vieja desaparece.
+        assertEquals(listOf(b, a.copy(realMethod = "z")), upsertConfig(listOf(a, b), a, a.copy(realMethod = "z")))
+    }
+
+    @Test fun captureDraftFromTraceMethodUsesRealNames() {
+        val c = captureDraft(AgentMessage.MethodDef(1, "Lcom/x/Sesion;", "iniciar", "(Ljava/lang/String;I)V"), NameResolver.Raw)
+        assertEquals(Triple("com.x.Sesion", "iniciar", "(Ljava/lang/String;I)V"), Triple(c.realClass, c.realMethod, c.realSig))
+    }
+
+    @Test fun captureLiveTextShowsCounters() {
+        assertEquals("instalada · omitidas 3 · recortadas 1 · guardadas 20", captureLiveText(CaptureLive(0, 3, 1, 20)))
+        assertEquals("no disponible: Relanza", captureLiveText(CaptureLive(2, note = "Relanza")))
+        assertTrue(captureLiveText(null).startsWith("pendiente"))
     }
 }

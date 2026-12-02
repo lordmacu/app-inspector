@@ -40,11 +40,17 @@ object CapturePlanner {
 
     /** Planes de varias configuraciones (sin repetir clase+método+firma, gana la última) con nombres de gancho únicos. */
     fun planAll(list: List<CaptureConfig>, d: Deobfuscator?): List<Pair<CaptureConfig, CapturePlan>> {
+        val names = hookNames(list)
+        return list.associateBy { it.key }.values.map { c -> c to plan(c, d, names.getValue(c.key)) }
+    }
+
+    /** Nombre de gancho único de cada configuración (por [CaptureConfig.key]); la UI lo usa para casar los contadores en vivo. */
+    fun hookNames(list: List<CaptureConfig>): Map<String, String> {
         val uniq = list.associateBy { it.key }.values.toList()
         val count = uniq.groupingBy { it.hookName() }.eachCount()
-        return uniq.map { c ->
+        return uniq.associate { c ->
             val n = c.hookName()
-            c to plan(c, d, if (count.getValue(n) > 1 && c.realSig == null) n + "_" + CaptureConfig.shortHash(c.key) else n)
+            c.key to if (count.getValue(n) > 1 && c.realSig == null) n + "_" + CaptureConfig.shortHash(c.key) else n
         }
     }
 }

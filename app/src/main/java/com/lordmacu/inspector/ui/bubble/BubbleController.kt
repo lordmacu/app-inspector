@@ -31,6 +31,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.lordmacu.inspector.service.ForegroundApp
 import com.lordmacu.inspector.service.InspectorConnection
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.FilterSet
@@ -160,6 +161,30 @@ class BubbleController(
         val version = svc.storeFor(pkg).sessions().firstOrNull { it.id == sessionId }?.versionName ?: versionOf(pkg)
         svc.mappingFor(pkg, version)
     }.getOrNull()
+
+    // ---- Memoria y capturas de objetos (todo bloqueante: llamar en IO) ----
+
+    private fun sessionVersion(svc: com.lordmacu.inspector.service.InspectorService, pkg: String, sessionId: Long) =
+        svc.storeFor(pkg).sessions().firstOrNull { it.id == sessionId }?.versionName ?: versionOf(pkg)
+
+    /** Consultas de memoria de la conexión viva; null si no hay. */
+    internal fun memoryEnv(pkg: String, sessionId: Long): MemEnv? {
+        val svc = InspectorConnection.service.value ?: return null
+        val repo = svc.memoryRepo(pkg, sessionId, sessionVersion(svc, pkg, sessionId)) ?: return null
+        val rpc = svc.rpc(pkg) ?: return null
+        return MemEnv(repo, com.lordmacu.inspector.memory.RepoMemorySource(repo, rpc), deobfuscatorFor(pkg, sessionId).let { NameResolver.of(it) })
+    }
+
+    internal fun captureRepo(pkg: String, sessionId: Long): com.lordmacu.inspector.capture.CaptureRepo? {
+        val svc = InspectorConnection.service.value ?: return null
+        return svc.captureRepo(pkg, sessionId, sessionVersion(svc, pkg, sessionId))
+    }
+
+    fun captureConfigs(pkg: String) = InspectorConnection.service.value?.captureConfigs(pkg) ?: emptyList()
+
+    /** Cuántas configuraciones quedaron fuera por el tope; null si el servicio no está. */
+    fun saveCaptureConfigs(pkg: String, list: List<com.lordmacu.inspector.capture.CaptureConfig>): Int? =
+        InspectorConnection.service.value?.saveCaptureConfigs(pkg, list)
 
     // ---- Instantánea con captura de pantalla ----
 

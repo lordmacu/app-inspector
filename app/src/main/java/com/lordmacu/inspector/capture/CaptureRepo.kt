@@ -30,6 +30,9 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     fun list(method: String? = null, afterId: Long = 0, limit: Int = 50): List<CaptureRow> =
         db.list(sessionId, method, afterId, limit).map(::row)
 
+    /** Las más nuevas primero (hasta [limit], máx. 200), de un gancho ([hook] = nombre `cap.Clase.método`) o de todos. */
+    fun latest(hook: String? = null, limit: Int = 200): List<CaptureRow> = db.latest(sessionId, hook, limit).map(::row)
+
     fun get(id: Long): Capture? = db.get(sessionId, id)?.let { r ->
         Capture(row(r), CaptureStore.unpack(r.copies).mapNotNull { try { CopyCodec.decode(it) } catch (_: ProtocolException) { null } }.map(::real))
     }

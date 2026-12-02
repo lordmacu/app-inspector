@@ -5,6 +5,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.service.CaptureLive
 import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.CopyField
@@ -341,4 +343,38 @@ internal fun capturesView(all: List<CaptureEntry>, methodKey: String? = null, li
 internal fun copyNotice(tsMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
     val t = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).apply { timeZone = zone }.format(Date(tsMs))
     return "Copia tomada a las $t; puede no ser atómica si otro hilo la cambiaba"
+}
+
+// ---------- Configuración de capturas ----------
+
+/** Agrega [new] o reemplaza [old] al editar; la misma clave (clase+método+firma) es la misma captura y gana la nueva. */
+internal fun upsertConfig(list: List<CaptureConfig>, old: CaptureConfig?, new: CaptureConfig): List<CaptureConfig> =
+    list.filter { it.key != new.key && (old == null || it.key != old.key) } + new
+
+/** Descriptor de método con las clases reales (`(Lcom/x/Y;I)V` con los nombres de R8 traducidos). */
+internal fun realDescriptor(sig: String, names: NameResolver): String =
+    Regex("L([^;]+);").replace(sig) { m -> "L" + names.cls(m.value).replace('.', '/') + ";" }
+
+/** Borrador de captura de un método de la traza (el [def] ya trae nombres reales si pasó por `names.def`). */
+internal fun captureDraft(def: AgentMessage.MethodDef, names: NameResolver): CaptureConfig {
+    val d = names.def(def)
+    return CaptureConfig(realClass = names.cls(d.classSig), realMethod = d.name, realSig = realDescriptor(d.sig, names))
+}
+
+/** Estado y contadores en vivo de un gancho de captura: "instalada · omitidas 3 · recortadas 1 · guardadas 20". */
+internal fun captureLiveText(c: CaptureLive?): String {
+    val st = when (c?.state) {
+        0 -> "instalada"
+        1 -> "se armará al cargar su clase"
+        2 -> "no disponible" + (c.note?.let { ": $it" } ?: "")
+        3 -> "inválida"
+        else -> "pendiente: aplica al relanzar o reconectar la app"
+    }
+    if (c == null) return st
+    return buildList {
+        add(st)
+        if (c.omitted > 0) add("omitidas ${c.omitted}")
+        if (c.trimmed > 0) add("recortadas ${c.trimmed}")
+        if (c.stored > 0) add("guardadas ${c.stored}")
+    }.joinToString(" · ")
 }

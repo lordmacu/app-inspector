@@ -39,6 +39,18 @@ class RepoMemorySource(private val repo: MemoryRepo, private val rpc: AgentRpc) 
         MemReply(r.value, r.truncated, r.pauseNs)
     }
 
+    /** Abre el campo/elemento [index] de [handle] (null = el propio objeto); [from] pagina. */
+    suspend fun openField(handle: Long, index: Int?, from: Int = 0): MemReply<HeapObj> = guard {
+        val r = repo.open(handle, index, from)
+        MemReply(r.value, r.truncated, r.pauseNs)
+    }
+
+    /** El objeto vivo con ese hash de identidad (null si ya no está). */
+    suspend fun byHash(realClass: String, hash: Int): MemReply<HeapObj?> = guard {
+        val r = repo.find(realClass, 1, false, hash)
+        MemReply(r.objects.firstOrNull(), false, r.pauseNs)
+    }
+
     /** Prefiere la vista de una clase inicializada (estado bit 4); con varias copias avisa ([MemReply.truncated], total = cuántas). */
     override suspend fun statics(classSig: String): MemReply<HeapObj> = guard {
         val r = repo.statics(classSig)
