@@ -17,6 +17,10 @@ import com.lordmacu.inspector.store.Exporter
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.capture.CaptureConfigStore
+import com.lordmacu.inspector.capture.CaptureRepo
+import com.lordmacu.inspector.ui.NameResolver
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -71,7 +75,7 @@ class InspectorService : Service() {
     private val controller by lazy {
         SessionController(
             scope = scope,
-            recorder = SessionRecorder(::storeFor, onClosed = ::exportClosed) { System.currentTimeMillis() },
+            recorder = SessionRecorder(::storeFor, onClosed = ::exportClosed, captureNames = { pkg, v -> NameResolver.of(mappings.get(pkg, v)) }) { System.currentTimeMillis() },
             resolve = { pkg ->
                 startup.await()
                 val v = versionOf(pkg)
@@ -82,6 +86,7 @@ class InspectorService : Service() {
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
             probe = ::probe,
             mapping = { pkg, v -> mappings.get(pkg, v) },
+            captureConfigs = ::captureConfigs,
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
@@ -98,6 +103,20 @@ class InspectorService : Service() {
     }
 
     fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
+
+    private val captureDir by lazy { File(filesDir, "capture") }
+
+    /** Configuraciones de captura de objetos de [pkg] (nombres reales, como mucho 32). */
+    fun captureConfigs(pkg: String): List<CaptureConfig> = CaptureConfigStore.load(captureDir, pkg)
+
+    /** Guarda las configuraciones; devuelve cuántas quedaron fuera por el tope de 32 (la UI debe decirlo). Aplican al siguiente lanzamiento o reconexión. */
+    fun saveCaptureConfigs(pkg: String, list: List<CaptureConfig>): Int = CaptureConfigStore.save(captureDir, pkg, list)
+
+    /** Capturas guardadas de una sesión con nombres reales (bloqueante: usar fuera del hilo principal). */
+    fun captureRepo(pkg: String, sessionId: Long, version: String): CaptureRepo {
+        val d = runCatching { mappings.get(pkg, version) }.getOrNull()
+        return CaptureRepo(storeFor(pkg), sessionId, NameResolver.of(d), d)
+    }
 
     // Para las consultas de la PC (QueryHandlers).
     fun mappingFor(pkg: String, version: String) = mappings.get(pkg, version)

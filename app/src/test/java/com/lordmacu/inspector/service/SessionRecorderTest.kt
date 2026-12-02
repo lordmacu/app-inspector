@@ -315,4 +315,44 @@ class SessionRecorderTest {
         assertTrue("indexar 200 000 eventos tardó $ms ms", ms < 60_000)
         st.close()
     }
+
+    private fun capMsgs() = listOf(
+        AgentMessage.HookDef(1, "capture", "cap.Sesion.iniciar"),
+        com.lordmacu.inspector.store.CaptureStoreTest.hook(1, com.lordmacu.inspector.store.CaptureStoreTest.copy("tk-1"), omitted = 3),
+    )
+
+    @Test fun captureHooksGoToCapturesNotHooks() = runBlocking {
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap1", true)) + capMsgs() + events(1)
+        var last: LiveSession? = null
+        rec.record("com.cap1", "1.0", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        val st = storeFor("com.cap1"); val s = st.sessions().single()
+        assertEquals(0L, s.hookCount)
+        assertEquals(0, st.hooks(s.id, 0, 100).size)
+        val rows = com.lordmacu.inspector.capture.CaptureRepo(st, s.id, com.lordmacu.inspector.ui.NameResolver.Raw).list()
+        assertEquals(1, rows.size); assertEquals("cap.Sesion.iniciar", rows[0].name); assertEquals(3, rows[0].omitted)
+        assertEquals(0L, last!!.hooks)
+        assertEquals(1L, last!!.captures.getValue("cap.Sesion.iniciar").stored)
+    }
+
+    @Test fun summaryHookUpdatesCountersOnly() = runBlocking {
+        val summary = AgentMessage.Hook(9, 1, 1, 0, 0, listOf(WireValue.IntV(448), WireValue.IntV(7)))
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap2", true)) + capMsgs() + summary
+        var last: LiveSession? = null
+        rec.record("com.cap2", "1.0", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        val st = storeFor("com.cap2"); val s = st.sessions().single()
+        assertEquals(1, com.lordmacu.inspector.capture.CaptureRepo(st, s.id, com.lordmacu.inspector.ui.NameResolver.Raw).list().size)
+        val live = last!!.captures.getValue("cap.Sesion.iniciar")
+        assertEquals(448L, live.omitted); assertEquals(7L, live.trimmed); assertEquals(1L, live.stored)
+    }
+
+    @Test fun captureAndEventsSameTransaction() {
+        val st = storeFor("com.cap3"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, events(2) + capMsgs())
+        assertEquals(4, st.events(id, 0, 100).size)
+        assertEquals(1, com.lordmacu.inspector.capture.CaptureRepo(st, id, com.lordmacu.inspector.ui.NameResolver.Raw).list().size)
+        // sesión borrada: el lote entero falla tipado y no deja nada
+        st.delete(id)
+        try { st.appendBatch(id, events(2) + capMsgs()); org.junit.Assert.fail() } catch (_: com.lordmacu.inspector.store.SessionDeletedException) {}
+        assertEquals(0, st.events(id, 0, 100).size)
+    }
 }

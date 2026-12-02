@@ -1,5 +1,7 @@
 package com.lordmacu.inspector.service
 
+import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.capture.CapturePlanner
 import com.lordmacu.inspector.daemon.InspectorDaemon
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.FilterTranslator
@@ -8,6 +10,7 @@ import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
+import com.lordmacu.inspector.wire.HookAddResult
 import com.lordmacu.inspector.wire.ProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +50,8 @@ class SessionController(
     private val probe: (Int) -> Boolean = { false },
     /** mapping.txt de R8 de esa versión (null = sin mapping). Puede lanzar: se avisa y se sigue con nombres reales. */
     private val mapping: (String, String) -> Deobfuscator? = { _, _ -> null },
+    /** Configuraciones de captura de objetos de esa app (nombres reales). */
+    private val captureConfigs: (String) -> List<CaptureConfig> = { emptyList() },
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -130,11 +135,18 @@ class SessionController(
                 notices += "El mapping de R8 es demasiado grande: se usan los nombres reales"; null
             }
             val plan = ScreenHookPlanner.plan(d)
+            // Capturas de objetos: planAll (real -> ofuscado, nombres únicos); las que no tienen línea quedan visibles con su motivo.
+            val capPlans = try { CapturePlanner.planAll(captureConfigs(pkg), d) } catch (e: Exception) {
+                notices += "No se pudieron leer las capturas de objetos (${e.message})"; emptyList()
+            }
+            val capLines = capPlans.flatMap { it.second.lines }
+            val capNames = capLines.map { it.split('|').getOrElse(4) { "" } }
+            val capInit = capPlans.filter { it.second.lines.isEmpty() }.associate { (c, p) -> c.hookName() to CaptureLive(state = 2, note = p.reason) }
             val tr = FilterTranslator.toAgent(filters, d)
             if (tr.collapsed) notices += "Filtros resumidos por tamaño"
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
-                val cfg = LaunchConfigWriter.text(plan.lines, tr.filters)?.takeIf {
+                val cfg = LaunchConfigWriter.text(plan.lines + capLines, tr.filters)?.takeIf {
                     (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }
@@ -151,10 +163,18 @@ class SessionController(
             if (trace) l.send(Commands.start())
             update(gen, pkg) {
                 (it ?: LiveSession(pkg, 0, 0, 0, trace)).copy(
-                    state = SessionState.RECORDING, pid = pid, notice = notices.joinToString(" · ").ifEmpty { null },
+                    state = SessionState.RECORDING, pid = pid, notice = notices.joinToString(" · ").ifEmpty { null }, captures = capInit,
                 )
             }
             var hooksReq = 0
+            var capReq = 0
+            fun capState(f: (String) -> CaptureLive) = update(gen, pkg) { cur ->
+                (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
+                    c.copy(captures = c.captures + capNames.distinct().associateWith { n ->
+                        f(n).copy(omitted = c.captures[n]?.omitted ?: 0, trimmed = c.captures[n]?.trimmed ?: 0, stored = c.captures[n]?.stored ?: 0)
+                    })
+                }
+            }
             // Un AgentRpc por conexión; comparte el contador de reqId con HOOKS_ADD.
             val rpc = AgentRpc({ l.send(it) }, scope, { reqIds.incrementAndGet().let { if (it == 0) reqIds.incrementAndGet() else it } })
             synchronized(lock) { rpcs[pkg] = rpc }
@@ -164,7 +184,23 @@ class SessionController(
                 if (rpc.onMessage(m) && m is AgentMessage.AgentCaps) {
                     update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(memCaps = m.bits) }
                 }
+                if (m is AgentMessage.AgentCaps && capLines.isNotEmpty()) {
+                    // Las capturas se mandan tras las de pantalla, solo si el agente anunció el bit 64 (si no, hay que relanzar la app).
+                    if (m.bits and AgentMessage.AgentCaps.CAPTURE != 0) {
+                        val req = reqIds.incrementAndGet().also { capReq = it }
+                        scope.launch {
+                            runCatching { l.send(Commands.hooksAdd(req, capLines)) }.onFailure { e ->
+                                capState { CaptureLive(2, note = "No se pudieron mandar las capturas: ${e.message}") }
+                            }
+                        }
+                    } else capState { CaptureLive(2, note = NEEDS_RELAUNCH) }
+                }
                 when {
+                    m is AgentMessage.Hello && m.version < 3 && capLines.isNotEmpty() -> capState { CaptureLive(2, note = NEEDS_RELAUNCH) }
+                    m is AgentMessage.HooksResult && capReq != 0 && m.reqId == capReq -> {
+                        val st = captureStates(m, capNames)
+                        capState { n -> CaptureLive(st[n] ?: 2) }
+                    }
                     // HOOKS_ADD solo a agentes v3+ (los anteriores no lo entienden y cortarían la conexión).
                     m is AgentMessage.Hello && m.version >= 3 && plan.lines.isNotEmpty() -> {
                         val req = reqIds.incrementAndGet().also { hooksReq = it }
@@ -182,9 +218,9 @@ class SessionController(
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
                     runCatching { l.send(Commands.stop()) }
-                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0) }
+                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
                 } else {
-                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0) }
+                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
                 }
             }
             // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.
@@ -212,6 +248,13 @@ class SessionController(
             }
         }
     }
+
+    /** Estado/nota que ya tenía el controlador + contadores nuevos del grabador. */
+    private fun mergeCaps(cur: Map<String, CaptureLive>?, s: Map<String, CaptureLive>): Map<String, CaptureLive> =
+        (cur.orEmpty().keys + s.keys).associateWith { k ->
+            val a = cur?.get(k); val b = s[k]
+            CaptureLive(a?.state, b?.omitted ?: a?.omitted ?: 0, b?.trimmed ?: a?.trimmed ?: 0, b?.stored ?: a?.stored ?: 0, a?.note)
+        }
 
     /** Consultas de memoria de la conexión actual de [pkg] (null sin conexión). */
     fun rpc(pkg: String): AgentRpc? = synchronized(lock) { rpcs[pkg] }
@@ -246,6 +289,16 @@ class SessionController(
         }
     }
 
+    /** Estado por nombre de gancho: el peor de sus líneas (una sobrecarga que falla se ve). Sin respuesta útil = no disponible. */
+    private fun captureStates(r: AgentMessage.HooksResult, names: List<String>): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        names.forEachIndexed { i, n ->
+            val st = if (r.status == 0) r.results.getOrNull(i)?.state ?: 2 else if (r.status == 1) 3 else 2
+            out[n] = maxOf(out[n] ?: 0, st)
+        }
+        return out
+    }
+
     private fun hooksSummary(r: AgentMessage.HooksResult, skipped: Int): String {
         if (r.status == 1) return "Pantallas: el agente rechazó los ganchos (demasiadas líneas)"
         if (r.status != 0) return "Pantallas: el agente no admite ganchos dinámicos"
@@ -264,4 +317,6 @@ class SessionController(
         js.forEach { it.cancel() }
         withTimeoutOrNull(timeoutMs) { js.joinAll() }
     }
+
+    private companion object { const val NEEDS_RELAUNCH = "Relanza la app para capturar objetos" }
 }

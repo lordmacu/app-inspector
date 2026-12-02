@@ -1,6 +1,9 @@
 package com.lordmacu.inspector.service
 
+import com.lordmacu.inspector.store.CaptureStore
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.ui.NameResolver
+import com.lordmacu.inspector.wire.WireValue
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.MessageSize
 import com.lordmacu.inspector.wire.NativeLib
@@ -37,6 +40,8 @@ class SessionRecorder(
     private val budgetBytes: Long = BUDGET_BYTES,
     /** Tras cerrar la sesión (p. ej. exportarla); no debe bloquear: quien lo da encola. */
     private val onClosed: (String, Long) -> Unit = { _, _ -> },
+    /** Resolutor de nombres reales (pkg, versión) para indexar el texto de las capturas; se pide solo al llegar la primera captura. */
+    private val captureNames: (String, String) -> NameResolver = { _, _ -> NameResolver.Raw },
     private val now: () -> Long,
 ) {
     suspend fun record(
@@ -53,6 +58,10 @@ class SessionRecorder(
         var unknown = 0L
         var hooks = 0L
         var hookDropped = 0L
+        val hookDefs = HashMap<Int, AgentMessage.HookDef>()
+        val caps = HashMap<String, CaptureLive>()  // por nombre de gancho; el estado (HOOKS_RESULT) lo pone el controlador
+        val names by lazy { runCatching { captureNames(pkg, version) }.getOrDefault(NameResolver.Raw) }
+        store.captureNames[sessionId] = { names }
         var nativeLibs = emptyList<NativeLib>()
         var state = SessionState.RECORDING
         val buf = ArrayList<AgentMessage>(minOf(maxBatch, 1024))
@@ -65,7 +74,7 @@ class SessionRecorder(
         var bufBytes = 0L
 
         fun publish() = onState(
-            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped, nativeLibs = nativeLibs),
+            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped, nativeLibs = nativeLibs, captures = caps.toMap()),
         )
         fun flush() {
             if (buf.isEmpty()) return
@@ -124,7 +133,21 @@ class SessionRecorder(
                             }
                             is AgentMessage.Unknown -> { release(u); unknown++ }  // mensaje de un agente más nuevo
                             else -> {
-                                if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++ else if (m is AgentMessage.Hook) hooks++
+                                if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++
+                                else if (m is AgentMessage.HookDef) hookDefs[m.hookId] = m
+                                else if (m is AgentMessage.Hook) {
+                                    val def = hookDefs[m.hookId]
+                                    if (def?.category == CaptureStore.CATEGORY) {
+                                        // Una captura (con copias) o el resumen por segundo (solo contadores): en ambos casos suben los contadores en vivo.
+                                        val cur = caps[def.name] ?: CaptureLive()
+                                        val stored = if (m.values.any { it is WireValue.Bytes }) 1 else 0
+                                        caps[def.name] = cur.copy(
+                                            omitted = (m.values.getOrNull(0) as? WireValue.IntV)?.v?.toLong() ?: cur.omitted,
+                                            trimmed = (m.values.getOrNull(1) as? WireValue.IntV)?.v?.toLong() ?: cur.trimmed,
+                                            stored = cur.stored + stored,
+                                        )
+                                    } else hooks++
+                                }
                                 buf.add(m)
                                 bufUnits += u
                                 bufBytes += MessageSize.of(m)
@@ -141,6 +164,7 @@ class SessionRecorder(
             // Siempre cerrar: fin normal, excepción o cancelación.
             withContext(NonCancellable) {
                 runCatching { flush() }
+                store.captureNames.remove(sessionId)
                 state = SessionState.ENDED
                 store.closeSession(sessionId, now(), dropped)
                 runCatching { onClosed(pkg, sessionId) }
