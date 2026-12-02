@@ -556,7 +556,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
 
     internal fun stopIndexers(sessionId: Long?) {
         val l = synchronized(indexers) { indexers.filter { sessionId == null || it.sessionId == sessionId } }
-        l.forEach { it.stop() }
+        l.forEach { it.stop(deleted = sessionId != null) }
     }
 
     override fun close() {

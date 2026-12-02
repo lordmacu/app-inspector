@@ -59,6 +59,8 @@ internal object AnalysisDispatcher {
  * Toda instancia nueva, o una que falló, reconstruye desde cero (borra lo suyo y reindexa) salvo que la sesión esté
  * cerrada y las marcas ya al final. El último sublote de una sesión CERRADA vacía reordenado y ensamblador y cierra el
  * [AsyncPairer] (`finish`) en la MISMA transacción (documentos mezclados por docid: sin choques); en una viva solo `drain`.
+ * shortcut: una instancia NUEVA sobre una sesión cerrada con las marcas ya al final da por hecho el cierre; si la anterior
+ * (viva) dejó conexiones abiertas sin vaciar, esas filas faltan hasta reindexar (borrar `ana_*` o `AnalysisSchema` reset).
  * Los ganchos `net` no entran al FTS como valores (los cubre el intercambio ya decodificado).
  * `SessionStore.delete`/`close` llaman a [stop]; la fila de la sesión se revisa dentro de cada transacción de escritura.
  */
@@ -66,6 +68,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     private val mutex = Mutex()
     private val ioLock = ReentrantLock()
     @Volatile private var stopped = false
+    @Volatile private var stoppedByDelete = false
     private val _state = MutableStateFlow(IndexState())
     val state: StateFlow<IndexState> = _state
 
@@ -77,6 +80,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     private var pairer = AsyncPairer()
     private var nextNetId = 1L
     private var lastHookSeq = 0L
+    private var closeSeq = -1L   // >= 0 solo durante el vaciado final
 
     private val docs = LinkedHashMap<Long, String>()
     private var docBytes = 0
@@ -88,7 +92,8 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     private fun newReorder() = ChunkReorder<HookToNetChunk.Mapped>(NET_REORDER_NS, { it.chunk.ts }, { it.chunk.connId })
 
     /** Detiene el indexador (sesión borrada o base cerrada): espera a la escritura en curso y no deja otra. */
-    fun stop() {
+    fun stop(deleted: Boolean = false) {
+        stoppedByDelete = stoppedByDelete || deleted
         stopped = true
         ioLock.lockWith { }
     }
@@ -122,6 +127,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     }
 
     private class Row(val ended: Boolean, val eventTotal: Long, val hookTotal: Long, val eventMark: Long, val hookMark: Long)
+    private fun stopResult(): IndexResult = if (stoppedByDelete) IndexResult.SessionDeleted else IndexResult.Cancelled
     private class Gone : RuntimeException()
     private class Stopped : RuntimeException()
 
@@ -130,7 +136,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     ).use { c -> if (c.moveToFirst()) Row(c.getInt(0) != 0, c.getLong(1), c.getLong(2), c.getLong(3), c.getLong(4)) else null }
 
     private suspend fun run(isCancelled: () -> Boolean, progress: (Float) -> Unit, uptoE: Long, uptoH: Long): IndexResult {
-        if (stopped) return IndexResult.Cancelled
+        if (stopped) return stopResult()
         val db = store.writableDatabase
         try {
             if (!started) {
@@ -147,7 +153,8 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
                 started = true
             }
             while (true) {
-                if (stopped || isCancelled()) return IndexResult.Cancelled
+                if (stopped) return stopResult()
+                if (isCancelled()) return IndexResult.Cancelled
                 val r = row(db) ?: return IndexResult.SessionDeleted
                 _state.value = IndexState(r.eventMark, r.eventTotal, r.hookMark, r.hookTotal)
                 progress(((r.eventMark + r.hookMark).toFloat() / (r.eventTotal + r.hookTotal).coerceAtLeast(1)).coerceIn(0f, 1f))
@@ -183,8 +190,9 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
                 }
                 if (maxTs != Long.MIN_VALUE) edges += pairer.drain(maxTs)
                 // Último sublote de una sesión cerrada: se vacía todo en esta misma transacción.
-                val last = needsFinish && eMark >= r.eventTotal && hMark >= r.hookTotal
-                if (last) closeAll()
+                // (sin datos nuevos también cierra: contadores por delante de las filas no pueden dejarlo girando)
+                val last = needsFinish && ((evs.isEmpty() && hks.isEmpty()) || (eMark >= r.eventTotal && hMark >= r.hookTotal))
+                if (last) closeAll(maxOf(lastHookSeq, r.hookTotal))
                 write(db, eMark, hMark, last)
                 yield()
             }
@@ -195,7 +203,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
             return IndexResult.SessionDeleted
         } catch (e: Stopped) {
             clearBatch()
-            return IndexResult.Cancelled
+            return stopResult()
         } catch (e: Exception) {
             started = false  // lo calculado en memoria pudo quedar por delante de la base: la próxima vez se reconstruye
             clearBatch()
@@ -236,13 +244,24 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
 
     private fun emit(item: NetItem, seq: Long) {
         if (item !is HttpExchange) return
-        netRows += NetSummarizer.row(nextNetId++, seq, item)
-        ValueExtractor.fromExchange(seq, item).forEach(::addDoc)
+        val s = if (closeSeq >= 0) ++closeSeq else seq
+        netRows += NetSummarizer.row(nextNetId++, s, item)
+        ValueExtractor.fromExchange(s, item).forEach(::addDoc)
     }
 
-    private fun closeAll() {
-        for (m in reorder.flush()) assemble(m, lastHookSeq)
-        for (id in conns.keys.toList()) closeConn(id, lastHookSeq)
+    /**
+     * Vaciado final. Los intercambios que salen aquí no los completó ningún gancho concreto: cada uno recibe su PROPIO
+     * `seq` de cierre (> el mayor `hooks.seq`, correlativo), así su docid y su `net_x.last_seq` no pueden chocar con
+     * nada ya escrito (ni entre sí) sea cual sea el sublote o el momento del cierre. Esos `seq` no son de ningún gancho.
+     */
+    private fun closeAll(maxHookSeq: Long) {
+        closeSeq = maxHookSeq
+        try {
+            for (m in reorder.flush()) assemble(m, maxHookSeq)
+            for (id in conns.keys.toList()) closeConn(id, maxHookSeq)
+        } finally {
+            closeSeq = -1
+        }
         edges += pairer.finish()
     }
 
@@ -299,7 +318,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
 
     private fun resetMemory() {
         assembler = ConnectionAssembler(); reorder = newReorder(); conns.clear(); pairer = AsyncPairer()
-        nextNetId = 1; lastHookSeq = 0; finished = false
+        nextNetId = 1; lastHookSeq = 0; closeSeq = -1; finished = false
         clearBatch()
     }
 

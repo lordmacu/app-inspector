@@ -106,20 +106,37 @@ class AnalysisIndexerTest {
     /** Opt-in (-Dinspector.perf=true): el grabador no espera al indexador. */
     @Test fun recorderNotBlocked() {
         assumeTrue(System.getProperty("inspector.perf") == "true")
-        fun big(n: Int, base: Long) = (1..n).map { enter(base + it, "valor-${base + it}") }
-        fun timeAppend(s: SessionStore, id: Long, base: Long): Long {
-            val t = System.nanoTime(); s.appendBatch(id, big(20_000, base)); return System.nanoTime() - t
+        // Mismo montaje en ambos almacenes (precarga + calentamiento); 200 appendBatch pequeños; se compara la latencia MÁXIMA
+        // por lote (la espera por el candado de escritura), mediana de 3 repeticiones.
+        fun small(base: Long) = (1..100).map { enter(base + it, "valor-${base + it}") }
+        fun prepare(): Pair<SessionStore, Long> {
+            val s = store(); val id = s.openSession("1", 1, 1)
+            for (k in 0 until 10) s.appendBatch(id, (1..20_000).map { enter(k * 20_000L + it, "precarga-${k * 20_000L + it}") })
+            for (k in 0 until 30) s.appendBatch(id, small(1_000_000L + k * 100))
+            return s to id
         }
-        val a = store(); val ida = a.openSession("1", 1, 1)
-        timeAppend(a, ida, 0)  // calentamiento
-        val without = timeAppend(a, ida, 100_000)
-        val b = store(); val idb = b.openSession("1", 1, 1)
-        b.appendBatch(idb, big(200_000, 0))
-        val th = thread { runBlocking { AnalysisIndexer(b, idb).catchUp() } }
-        val with = timeAppend(b, idb, 300_000)
-        th.join()
-        System.err.println("PERF recorderNotBlocked: con indexador ${with / 1_000_000} ms, sin ${without / 1_000_000} ms, razón ${with.toDouble() / without}")
-        assertTrue("con indexador $with ns vs sin $without ns", with <= without * 1.3)
+        fun loop(s: SessionStore, id: Long): List<Long> = (0 until 200).map { k ->
+            Thread.sleep(10)  // cadencia del grabador; no cuenta en la latencia
+            val t = System.nanoTime(); s.appendBatch(id, small(2_000_000L + k * 100)); System.nanoTime() - t
+        }
+        val maxWithout = ArrayList<Long>(); val maxWith = ArrayList<Long>()
+        repeat(3) {
+            val (a, ida) = prepare()
+            maxWithout += loop(a, ida).max()
+            val (b, idb) = prepare()
+            val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+            val th = thread { runBlocking { AnalysisIndexer(b, idb).catchUp({ cancel.get() }) } }
+            val lat = loop(b, idb)
+            val mark = count(b.readableDatabase, "SELECT ana_event_seq FROM sessions WHERE id=$idb")
+            val total = count(b.readableDatabase, "SELECT event_count FROM sessions WHERE id=$idb")
+            cancel.set(true); th.join()
+            assertTrue("el indexador no avanzó durante el bucle (marca $mark)", mark > 0)
+            assertTrue("el indexador ya había terminado ($mark de $total): sin solapamiento", mark < total)
+            maxWith += lat.max()
+        }
+        val mWithout = maxWithout.sorted()[1]; val mWith = maxWith.sorted()[1]
+        System.err.println("PERF recorderNotBlocked: max por lote con indexador ${mWith / 1_000_000.0} ms (${maxWith.map { it / 1_000_000 }}), sin ${mWithout / 1_000_000.0} ms (${maxWithout.map { it / 1_000_000 }})")
+        assertTrue("max con $mWith ns vs sin $mWithout ns", mWith <= maxOf(mWithout * 3, 50_000_000L))
     }
 
     private fun b(x: ByteArray) = WireValue.Bytes(x, false, x.size.toLong())
@@ -161,13 +178,55 @@ class AnalysisIndexerTest {
         val s = store(); val id = s.openSession("1", 1, 1)
         val n = AnalysisIndexer.MAX_CONNS + 44
         val hooks = ArrayList<com.lordmacu.inspector.wire.AgentMessage>(netDefs)
+        // n conexiones con pedido y sin respuesta (se desalojan las más viejas) y, al final, un intercambio completo
         for (c in 1..n) hooks += Hook(10L + c, 1, 1, 0, c.toLong(), listOf(b(req("/c$c"))))
-        for (c in 1..n) hooks += Hook(1000L + c, 1, 2, 1, c.toLong(), listOf(b(resp("{\"v\":\"valor-$c\"}"))))
+        hooks += Hook(5000, 1, 1, 0, 9999, listOf(b(req("/final"))))
+        hooks += Hook(5001, 1, 2, 1, 9999, listOf(b(resp("{\"v\":\"fx-tras-evict-4417\"}"))))
         s.appendBatch(id, hooks)
-        s.closeSession(id, 5000, 0)
+        s.closeSession(id, 6000, 0)
         assertEquals(IndexResult.UpToDate, AnalysisIndexer(s, id, chunk = 100).index())
-        val rows = count(s.readableDatabase, "SELECT COUNT(*) FROM net_x")
-        assertTrue("filas $rows", rows in 1..n.toLong())
+        val db = s.readableDatabase
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM net_x WHERE path='/final' AND status=200"))
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx tras evict 4417\"'"))
+        assertEquals(count(db, "SELECT COUNT(*) FROM net_x"), count(db, "SELECT COUNT(DISTINCT last_seq) FROM net_x"))
+    }
+
+    private val partial = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nparcial".toByteArray()
+
+    @Test fun liveIndexedThenClosedFlushDoesNotCollide() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(
+            id,
+            netDefs + listOf(
+                Hook(10, 1, 1, 0, 6, listOf(b(req("/lento")))), Hook(11, 1, 2, 1, 6, listOf(b(partial))),
+                Hook(20, 1, 1, 0, 5, listOf(b(req("/ok")))), Hook(21, 1, 2, 1, 5, listOf(b(resp("{\"t\":\"fx-viva-3302\"}")))),
+            ),
+        )
+        val ix = AnalysisIndexer(s, id, chunk = 2)
+        assertEquals(IndexResult.UpToDate, ix.index())  // sesión viva: marcas al día, sin vaciar
+        s.closeSession(id, 100, 0)
+        assertEquals(IndexResult.UpToDate, ix.index())  // cierre: vacía con seq propios
+        val db = s.readableDatabase
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx viva 3302\"'"))
+        assertEquals(count(db, "SELECT COUNT(*) FROM net_x"), count(db, "SELECT COUNT(DISTINCT last_seq) FROM net_x"))
+        assertTrue(count(db, "SELECT COUNT(*) FROM net_x") >= 1)
+    }
+
+    @Test fun tailEventsOnlyBatchFlushDoesNotCollide() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(
+            id,
+            netDefs + listOf(
+                Hook(10, 1, 1, 0, 6, listOf(b(req("/lento")))), Hook(11, 1, 2, 1, 6, listOf(b(partial))),
+                Hook(20, 1, 1, 0, 5, listOf(b(req("/ok")))), Hook(21, 1, 2, 1, 5, listOf(b(resp("{\"t\":\"fx-cola-5518\"}")))),
+            ) + (1..10).map { enter(100L + it, "evento-$it") },
+        )
+        s.closeSession(id, 1000, 0)
+        assertEquals(IndexResult.UpToDate, AnalysisIndexer(s, id, chunk = 2).index())
+        val db = s.readableDatabase
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx cola 5518\"'"))
+        assertEquals(10, count(db, "SELECT ana_event_seq FROM sessions"))
+        assertEquals(count(db, "SELECT COUNT(*) FROM net_x"), count(db, "SELECT COUNT(DISTINCT last_seq) FROM net_x"))
     }
 
     @Test fun retryAfterInBatchFailureRebuilds() = runBlocking {
@@ -202,7 +261,10 @@ class AnalysisIndexerTest {
         val live = AnalysisIndexer(s, id)
         assertTrue(live.catchUp())
         s.delete(id)
-        assertEquals(IndexResult.Cancelled, live.index())  // `delete` lo detuvo
+        assertEquals(IndexResult.SessionDeleted, live.index())  // `delete` lo detuvo y guardó el motivo
+        var thrownLive = false
+        try { live.ensureIndexed() } catch (e: SessionDeletedException) { thrownLive = true }
+        assertTrue(thrownLive)
         val fresh = AnalysisIndexer(s, id)
         assertEquals(IndexResult.SessionDeleted, fresh.index())
         var thrown = false
