@@ -66,7 +66,10 @@ object MemScenario {
 
     fun statics(log: (String) -> Unit) {
         log("statics-init modo=${Config.MODO} nivel=${Config.NIVEL}")
-        ConfigTardia::class.java.name // carga sin inicializar: no corre el <clinit>
+        // carga sin inicializar (initialize=false): no corre el <clinit>; forName no se pliega en R8
+        val nombre = "com.lordmacu.fixture.mem." + listOf("Config", "Tardia").joinToString("")
+        Class.forName(nombre, false, MemScenario::class.java.classLoader)
+        log("statics-load ConfigTardia")
         log("statics-done")
     }
 
