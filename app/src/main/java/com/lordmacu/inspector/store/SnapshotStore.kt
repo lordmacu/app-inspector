@@ -65,8 +65,7 @@ object SnapshotStore {
         val snap = checkNotNull(snapshotter.take(pkg)) { "la app $pkg no está en pantalla" }
         val bmp = taken.take().getOrElse { throw IllegalStateException(it.message ?: "no se pudo capturar la pantalla") }
         val png = ScreenshotTaker.encodePng(bmp)
-        val screen = store.openScreens(live!!.sessionId).lastOrNull { it.kind != ScreenKind.A11Y }?.name
-            ?: store.openScreens(live.sessionId).lastOrNull()?.name
+        val screen = store.openScreens(live!!.sessionId).let { o -> (o.lastOrNull { it.kind == ScreenKind.ACTIVITY } ?: o.lastOrNull())?.name }
         return save(store, shotsDir(context, pkg), live.sessionId, snap, png, screen, live.eventCount)
     }
 }
