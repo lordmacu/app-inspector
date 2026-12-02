@@ -76,7 +76,8 @@ try {
     Start-Sleep -Seconds 1
     $nodes = Get-Nodes
     if (-not ($nodes | Where-Object { $_.text -eq $Pkg })) { throw "$Pkg no aparece en la lista de apps con launcher" }
-    $sw = $nodes | Where-Object { $_.checkable -eq 'true' -and $_.'resource-id' -eq '' } | Where-Object { $_.class -match 'View|Switch' } | Select-Object -First 1
+    # Con la busqueda filtrada queda una sola tarjeta y su interruptor es el último (el primero es el de exportar al cerrar).
+    $sw = $nodes | Where-Object { $_.checkable -eq 'true' -and $_.'resource-id' -eq '' } | Where-Object { $_.class -match 'View|Switch' } | Select-Object -Last 1
     if (-not $sw) { throw 'no se encontro el interruptor Habilitar' }
     if ($sw.checked -ne 'true') { Tap-Node $sw; Start-Sleep -Seconds 1 }
     $ok = $false

@@ -195,8 +195,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         if (indexObjects) indexer.kick(sessionId)
     }
 
-    /** Pruebas de sobrecarga: false graba sin índice de objetos. */
-    @Volatile internal var indexObjects = true
+    /** Pruebas de sobrecarga: false graba sin índice de objetos. `databases/no-obj-index` (la demo de la fase 4) lo apaga en el dispositivo. */
+    @Volatile internal var indexObjects = !context.getDatabasePath("no-obj-index").exists()
 
     private val indexerLazy = lazy { ObjectIndexer(this) }
     private val indexer by indexerLazy
