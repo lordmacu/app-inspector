@@ -44,6 +44,11 @@ class MainActivity : Activity() {
                 .putExtra("auto", intent.getBooleanExtra("auto", false)))
             return
         }
+        if (sc == "intervene") {
+            val secs = intent.getIntExtra("seconds", 30)
+            Thread({ com.lordmacu.fixture.iv.IvScenario(secs).run() }, "fx-iv").start()
+            return
+        }
         run {
             Thread {
                 try {
