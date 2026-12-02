@@ -23,10 +23,12 @@ class IvScenario(private val seconds: Int = 30) {
     }
 
     fun run() {
-        if (!running.compareAndSet(false, true)) { Log.w(TAG, "intervene-error ya-en-marcha"); return }
+        if (!running.compareAndSet(false, true)) { Log.e(TAG, "intervene-error ya-en-marcha"); return }
         var env: Env? = null
+        var netThread: Thread? = null
         try {
             val e = open().also { env = it }
+            Log.i(TAG, "iv-net-port=${e.port}")
             val deadline = System.currentTimeMillis() + seconds * 1000L
             val ticks = AtomicInteger()
             val net1 = AtomicInteger(); val net2 = AtomicInteger(); val netErr = AtomicInteger()
@@ -38,7 +40,7 @@ class IvScenario(private val seconds: Int = 30) {
                 }
             }
             handler.post(tickJob)
-            val netThread = Thread({
+            val nt = Thread({
                 val c1 = client(e, listOf(Protocol.HTTP_1_1))
                 val c2 = client(e, listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
                 while (System.currentTimeMillis() < deadline) {
@@ -46,23 +48,28 @@ class IvScenario(private val seconds: Int = 30) {
                         c1.connectionPool.evictAll()
                         val m1 = modo(get(c1, e.port, "/config").first)
                         Log.i(TAG, "iv-net modo=$m1"); if (m1 == "real") net1.incrementAndGet()
+                    } catch (t: Throwable) {
+                        netErr.incrementAndGet(); Log.w(TAG, "iv-net-fallo $t")
+                    }
+                    try {
                         c2.connectionPool.evictAll()
                         val (b2, p2) = get(c2, e.port, "/config2")
                         val m2 = modo(b2)
                         Log.i(TAG, "iv-net2 modo=$m2 proto=${if (p2 == Protocol.HTTP_2) "h2" else "http/1.1"}")
                         if (m2 == "real2") net2.incrementAndGet()
                     } catch (t: Throwable) {
-                        netErr.incrementAndGet(); Log.w(TAG, "iv-net-fallo $t")
+                        netErr.incrementAndGet(); Log.w(TAG, "iv-net2-fallo $t")
                     }
-                    Thread.sleep(2000)
+                    try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 }
                 for (c in listOf(c1, c2)) { c.connectionPool.evictAll(); c.dispatcher.executorService.shutdown() }
             }, "fx-iv-net").also { it.start() }
+            netThread = nt
             while (System.currentTimeMillis() < deadline) {
                 Log.i(TAG, line(Calculo.doble(21), Saludo.texto("fx"), Bandera.activa()))
                 Thread.sleep(500)
             }
-            netThread.join(15000)
+            nt.join(15000)
             // shortcut: exito = al menos un pedido sin alterar de cada ruta; si una regla los altera siempre, cuenta como error del escenario
             when {
                 ticks.get() == 0 -> Log.e(TAG, "intervene-error sin-ticks")
@@ -72,6 +79,7 @@ class IvScenario(private val seconds: Int = 30) {
         } catch (t: Throwable) {
             Log.e(TAG, "intervene-error ${t.javaClass.simpleName}: ${t.message}")
         } finally {
+            netThread?.let { it.interrupt(); it.join(5000) }
             try { env?.server?.shutdown() } catch (_: java.io.IOException) { /* h2 ocioso */ }
             running.set(false)
         }
