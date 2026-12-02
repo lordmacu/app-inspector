@@ -40,7 +40,7 @@ function Read-Turn { if (Test-Path $turnFile) { (Get-Content $turnFile -Encoding
 function Start-Detached([string]$commandLine) {
     # Win32_Process.Create crea el proceso fuera del job del llamador (su padre es WmiPrvSE)
     $hidden = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
-    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "cmd.exe /c $commandLine"; ProcessStartupInformation = $hidden }
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "cmd.exe /c `"$commandLine`""; ProcessStartupInformation = $hidden }
     if ($r.ReturnValue -ne 0) { throw "No se pudo lanzar (WMI $($r.ReturnValue)): $commandLine" }
 }
 
