@@ -74,7 +74,7 @@ struct Armed {
 
 // Tope por segundo de cada gancho async (por metodo armado): medido en Kino, ver
 // docs/notes/2026-12-01-ganchos-async-android15.md. Lo que excede se cuenta como descarte (HotCap) y su retorno no sale.
-constexpr int kAsyncCap = 0;
+constexpr int kAsyncCap = 500;
 
 // Ganchos que una app puede disparar miles de veces por segundo.
 int hotCap(const HookSpec& h) {
