@@ -630,8 +630,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     "sample_every INTEGER NOT NULL, total_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, " +
                     "sampled INTEGER NOT NULL, lost INTEGER NOT NULL, PRIMARY KEY(session_id, id))",
                 // frames = '' en las filas por clase; JSON [[cls,método,línea,pc],…] en las de sitio
-                "alloc_rows($fk, run_id INTEGER NOT NULL, class_sig TEXT NOT NULL, frames TEXT NOT NULL, count INTEGER NOT NULL, " +
-                    "bytes INTEGER NOT NULL, PRIMARY KEY(session_id, run_id, class_sig, frames))",
+                "alloc_rows($fk, run_id INTEGER NOT NULL, idx INTEGER NOT NULL, class_sig TEXT NOT NULL, frames TEXT NOT NULL, " +
+                    "count INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(session_id, run_id, idx))",
                 // mode: 0 exacto, 1 ignora mayúsculas, 2 hex
                 "heap_text_searches($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, pattern TEXT NOT NULL, where_mask INTEGER NOT NULL, " +
                     "mode INTEGER NOT NULL, pause_ns INTEGER NOT NULL, total INTEGER NOT NULL, truncated INTEGER NOT NULL, " +
@@ -647,6 +647,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 "capture_text($fk, capture_id INTEGER NOT NULL, path TEXT NOT NULL, text_lc TEXT NOT NULL, " +
                     "PRIMARY KEY(session_id, capture_id, path))",
             )) db.execSQL("CREATE TABLE IF NOT EXISTS $sql")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_heap_objects_class ON heap_objects(session_id, class_sig)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_heap_text_hits_class ON heap_text_hits(session_id, class_sig)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_captures_name ON captures(session_id, name, id)")
         }
 

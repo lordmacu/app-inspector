@@ -83,4 +83,11 @@ class MemoryStoreTest {
         assertEquals(1, MemoryStore.histos(s, b).size)
         assertEquals(1, MemoryStore.textSearches(s, b).single().hits.size)
     }
+
+    @Test fun saveOnDeletedSessionFailsTyped() {
+        val s = SessionStore(ctx, "com.ms4").also { it.indexObjects = false }
+        val sid = s.openSession("1", 1, 1)
+        s.delete(sid)
+        org.junit.Assert.assertThrows(SessionDeletedException::class.java) { MemoryStore(s).saveObject(sid, obj()) }
+    }
 }

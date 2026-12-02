@@ -88,6 +88,10 @@ class SessionArchiveTest {
             assertEquals(1, count("heap_histos")); assertEquals(2, count("heap_histo_rows"))
             assertEquals(2, count("heap_objects")); assertEquals(1, count("heap_objects WHERE kind=1"))
             assertEquals(2, count("alloc_rows")); assertEquals(1, count("heap_text_searches")); assertEquals(1, count("heap_text_hits"))
+            val hit = db.rawQuery("SELECT class_sig,start_off,end_off,retainers FROM heap_text_hits", null).use { it.moveToFirst(); listOf(it.getString(0), it.getInt(1), it.getInt(2), it.getString(3)) }
+            assertEquals("La/b;", hit[0]); assertEquals(1, hit[1]); assertEquals(8, hit[2]); assertTrue((hit[3] as String).contains("campo e"))
+            val fr = db.rawQuery("SELECT frames FROM alloc_rows WHERE frames<>''", null).use { it.moveToFirst(); it.getString(0) }
+            assertEquals("""[["Lx;","m",12,7],["Ly;","n",-1,3]]""", fr)
             assertEquals(1, count("captures")); assertEquals(1, count("capture_text WHERE text_lc='tk-7f3a'"))
         }
     }

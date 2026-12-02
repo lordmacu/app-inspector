@@ -421,7 +421,6 @@ class SessionStoreTest {
         assertThrows(IllegalArgumentException::class.java) { SessionStore(ctx, "nodots") }
     }
 
-    /** Guarda para fases futuras: la base migrada desde v4 y la recién creada deben tener el MISMO esquema. */
     @Test fun migratesV5ToV6WithoutLoss() {
         val f = ctx.getDatabasePath("com.mig5.db")
         f.parentFile!!.mkdirs()
@@ -455,6 +454,7 @@ class SessionStoreTest {
         assertEquals(0, MemoryStore.histos(s, 1).size)
     }
 
+    /** Guarda para fases futuras: la base migrada desde v4 y la recién creada deben tener el MISMO esquema. */
     @Test fun migratedSchemaEqualsFreshSchema() {
         val f = ctx.getDatabasePath("com.parity.db")
         f.parentFile!!.mkdirs()

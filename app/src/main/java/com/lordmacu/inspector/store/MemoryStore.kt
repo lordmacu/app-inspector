@@ -26,21 +26,26 @@ import org.json.JSONObject
  */
 class MemoryStore(private val store: SessionStore, private val now: () -> Long = System::currentTimeMillis) : MemoryPersistence {
 
-    private inline fun <T> tx(f: (SQLiteDatabase) -> T): T {
+    /** Una transacción; falla con [SessionDeletedException] si la sesión ya no existe (borrada mientras se guardaba). */
+    private inline fun <T> tx(sessionId: Long, f: (SQLiteDatabase) -> T): T {
         val db = store.writableDatabase
         db.beginTransaction()
-        try { return f(db).also { db.setTransactionSuccessful() } } finally { db.endTransaction() }
+        try {
+            val alive = db.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() }
+            if (!alive) throw SessionDeletedException(sessionId)
+            return f(db).also { db.setTransactionSuccessful() }
+        } finally { db.endTransaction() }
     }
 
     private fun nextId(db: SQLiteDatabase, table: String): Long =
         db.rawQuery("SELECT COALESCE(MAX(id),0)+1 FROM $table", null).use { it.moveToFirst(); it.getLong(0) }
 
-    override fun saveHisto(sessionId: Long, h: HeapHisto): Long = tx { db ->
+    override fun saveHisto(sessionId: Long, h: HeapHisto): Long = tx(sessionId) { db ->
         val id = nextId(db, "heap_histos")
         val seq = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
             .use { it.moveToFirst(); it.getLong(0) }
-        db.execSQL("INSERT INTO heap_histos VALUES(?,?,?,?,?,?,?)", arrayOf<Any>(sessionId, id, h.takenAt, seq, h.objects, h.bytes, h.pauseNs))
-        val st = db.compileStatement("INSERT OR REPLACE INTO heap_histo_rows VALUES(?,?,?,?,?)")
+        db.execSQL("INSERT INTO heap_histos(session_id,id,ts,trace_seq,objects,bytes,pause_ns) VALUES(?,?,?,?,?,?,?)", arrayOf<Any>(sessionId, id, h.takenAt, seq, h.objects, h.bytes, h.pauseNs))
+        val st = db.compileStatement("INSERT OR REPLACE INTO heap_histo_rows(session_id,histo_id,class_sig,count,bytes) VALUES(?,?,?,?,?)")
         for (r in h.rows) {
             st.bindLong(1, sessionId); st.bindLong(2, id); st.bindString(3, r.classSig); st.bindLong(4, r.count); st.bindLong(5, r.bytes)
             st.executeInsert()
@@ -48,7 +53,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
         id
     }
 
-    override fun saveObject(sessionId: Long, o: AgentMessage.HeapObject): Long = tx { db ->
+    override fun saveObject(sessionId: Long, o: AgentMessage.HeapObject): Long = tx(sessionId) { db ->
         val id = nextId(db, "heap_objects")
         val fs = o.fields.take(255)  // el u8 de ValueCodec.encodeList
         val meta = JSONObject().put("n", JSONArray(fs.map { it.name })).put("t", JSONArray(fs.map { it.type })).toString()
@@ -60,14 +65,14 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
         id
     }
 
-    override fun saveTextSearch(sessionId: Long, s: TextSearch): Long = tx { db ->
+    override fun saveTextSearch(sessionId: Long, s: TextSearch): Long = tx(sessionId) { db ->
         val id = nextId(db, "heap_text_searches")
         val mode = if (s.hex) 2 else if (s.ignoreCase) 1 else 0
         db.execSQL(
-            "INSERT INTO heap_text_searches VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO heap_text_searches(session_id,id,ts,pattern,where_mask,mode,pause_ns,total,truncated) VALUES(?,?,?,?,?,?,?,?,?)",
             arrayOf<Any>(sessionId, id, s.takenAt, s.query, s.where.sumOf { it.bit }, mode, s.pauseNs, s.total, if (s.truncated) 1 else 0),
         )
-        val st = db.compileStatement("INSERT INTO heap_text_hits VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        val st = db.compileStatement("INSERT INTO heap_text_hits(session_id,search_id,idx,handle,class_sig,hash,size,array_len,from_idx,kind,start_off,end_off,excerpt,retainers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         s.hits.forEachIndexed { i, h ->
             st.bindLong(1, sessionId); st.bindLong(2, id); st.bindLong(3, i.toLong()); st.bindLong(4, h.obj.handle)
             st.bindString(5, h.obj.classSig); st.bindLong(6, h.obj.hash.toLong()); st.bindLong(7, h.obj.size)
@@ -75,23 +80,24 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
             st.bindLong(9, h.obj.from.toLong())
             st.bindLong(10, (if (h.cutBefore) 1L else 0L) or (if (h.cutAfter) 2L else 0L) or (if (h.retainersPartial) 4L else 0L))
             st.bindLong(11, h.start.toLong()); st.bindLong(12, h.end.toLong())
-            st.bindBlob(13, ValueCodec.encode(WireValue.Str(h.text, false)))
+            st.bindBlob(13, ValueCodec.encode(WireValue.Str(h.text.take(MAX_EXCERPT), h.text.length > MAX_EXCERPT)))
             st.bindString(14, retainersJson(h.retainers))
             st.executeInsert()
         }
         id
     }
 
-    override fun saveAllocRun(sessionId: Long, r: AllocRun): Long = tx { db ->
+    override fun saveAllocRun(sessionId: Long, r: AllocRun): Long = tx(sessionId) { db ->
         val id = nextId(db, "alloc_runs")
         db.execSQL(
-            "INSERT INTO alloc_runs VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO alloc_runs(session_id,id,start_ts,end_ts,duration_ns,sample_every,total_count,total_bytes,sampled,lost) VALUES(?,?,?,?,?,?,?,?,?,?)",
             arrayOf<Any>(sessionId, id, r.startedAt, r.startedAt + r.durationNs / 1_000_000, r.durationNs, r.sampleEvery, r.totalCount, r.totalBytes, r.sampled, r.lost),
         )
-        val st = db.compileStatement("INSERT OR REPLACE INTO alloc_rows VALUES(?,?,?,?,?,?)")
+        val st = db.compileStatement("INSERT INTO alloc_rows(session_id,run_id,idx,class_sig,frames,count,bytes) VALUES(?,?,?,?,?,?,?)")
+        var idx = 0L
         fun row(cls: String, frames: String, count: Long, bytes: Long) {
-            st.bindLong(1, sessionId); st.bindLong(2, id); st.bindString(3, cls); st.bindString(4, frames)
-            st.bindLong(5, count); st.bindLong(6, bytes); st.executeInsert()
+            st.bindLong(1, sessionId); st.bindLong(2, id); st.bindLong(3, idx++); st.bindString(4, cls); st.bindString(5, frames)
+            st.bindLong(6, count); st.bindLong(7, bytes); st.executeInsert()
         }
         r.classes.forEach { row(it.classSig, "", it.count, it.bytes) }
         r.sites.forEach { s -> row(s.classSig, framesJson(s.frames), s.count, s.bytes) }
@@ -103,8 +109,12 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
             l.forEach { a.put(JSONObject().put("kind", it.kind).put("handle", it.handle).put("class", it.classSig).put("hash", it.hash).put("via", it.via)) }
         }.toString()
 
+        /** Topes al escribir: extracto de texto en caracteres, marcos por sitio (el agente ya acota; esto protege la base). */
+        const val MAX_EXCERPT = 4096
+        const val MAX_FRAMES = 64
+
         private fun framesJson(l: List<AllocFrame>) = JSONArray().also { a ->
-            l.forEach { a.put(JSONArray().put(it.cls).put(it.method).put(it.line).put(it.pc)) }
+            l.take(MAX_FRAMES).forEach { a.put(JSONArray().put(it.cls).put(it.method).put(it.line).put(it.pc)) }
         }.toString()
 
         private fun <T> rows(db: SQLiteDatabase, sql: String, vararg args: Any, f: (android.database.Cursor) -> T): List<T> =
@@ -144,7 +154,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
             val db = store.readableDatabase
             return rows(db, "SELECT id,start_ts,sample_every,duration_ns,total_count,total_bytes,sampled,lost FROM alloc_runs WHERE session_id=? ORDER BY id", sessionId) { c ->
                 val id = c.getLong(0)
-                val all = rows(db, "SELECT class_sig,frames,count,bytes FROM alloc_rows WHERE session_id=? AND run_id=? ORDER BY bytes DESC", sessionId, id) {
+                val all = rows(db, "SELECT class_sig,frames,count,bytes FROM alloc_rows WHERE session_id=? AND run_id=? ORDER BY idx", sessionId, id) {
                     Triple(it.getString(0), it.getString(1), it.getLong(2) to it.getLong(3))
                 }
                 AllocRun(
