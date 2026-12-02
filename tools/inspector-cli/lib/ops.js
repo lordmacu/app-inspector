@@ -11,10 +11,8 @@ const req = (pkg) => {
   return pkg;
 };
 const line = (cmd, pkg, ...rest) => ({ line: build(cmd, req(pkg), ...rest) });
-const passthrough = (cmd) => (pkg, ...rest) => line(cmd, pkg, ...rest);
 
-// Solo get/methods/call/find-value tienen gramática fijada por el plan de esta fase; el resto es passthrough puro
-// (`<cmd> <pkg> args…`, sin flags interpretados) hasta que su fase fije la línea.
+// Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
 export const ops = {
   apps: () => ({ line: 'apps' }),
   launch: (pkg, { trace = false } = {}) => ({ ...line('launch', pkg, trace ? '1' : '0'), timeoutMs: 120_000 }),
@@ -34,9 +32,8 @@ export const ops = {
     const k = where === 'trace' ? 'origin' : where;
     return { parts: { [k]: parts[k] } };
   },
-  raw: (pkg, cmd, ...args) => line(cmd, pkg, ...args),
+  raw: (pkg, cmd, ...args) => {
+    if (!/^[a-z][a-z0-9-]*$/.test(cmd ?? '')) throw new InspectorError(`comando no válido: ${cmd}`, 2);
+    return line(cmd, pkg, ...args);
+  },
 };
-for (const c of ['sessions', 'trace', 'events', 'net', 'net-get', 'heap', 'object', 'summary', 'bookmarks', 'taps', 'profile', 'jank', 'diff',
-  'exceptions', 'follow', 'bp', 'rule', 'net-rule', 'iv']) {
-  ops[c.replace(/-(.)/g, (_, x) => x.toUpperCase())] = passthrough(c);
-}

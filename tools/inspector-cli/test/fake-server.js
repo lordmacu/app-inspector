@@ -67,24 +67,27 @@ export async function startFakeServer(opts = {}) {
     sock.on('error', () => {});
     if (server.active >= 4) { sock.end('err ocupado: demasiadas consultas a la vez\n'); return; }
     server.active++;
-    sock.on('close', () => { server.active--; clearTimeout(timer); });
+    let released = false; // libera el cupo una sola vez y de forma síncrona, también antes de cada destroy()
+    const release = () => { if (!released) { released = true; server.active--; clearTimeout(timer); } };
+    sock.on('close', release);
+    const drop = () => { release(); sock.destroy(); };
     let buf = Buffer.alloc(0), handled = false, need = -1, head = null;
     const timer = setTimeout(() => { if (!handled) { handled = true; sock.end('err tiempo de espera agotado\n'); } }, readTimeoutMs);
     // uid no admitido: cierra sin escribir nada (como el servidor real)
-    if (!server.allowedUids.has(server.peerUid)) { sock.destroy(); return; }
+    if (!server.allowedUids.has(server.peerUid)) { drop(); return; }
     const finish = (text) => { if (server.mode === 'slow') setTimeout(() => sock.end(text), server.ms); else sock.end(text); };
 
     function process_() {
       const nl = buf.indexOf(10);
       if (head === null) {
         // la línea llega a 512 caracteres: se descarta sin respuesta, aunque el \n venga en el mismo trozo
-        if (nl >= 512 || (nl < 0 && buf.length >= 512)) { handled = true; sock.destroy(); return; }
+        if (nl >= 512 || (nl < 0 && buf.length >= 512)) { handled = true; drop(); return; }
         if (nl < 0) return;
         head = buf.subarray(0, nl).toString('utf8');
         buf = buf.subarray(nl + 1);
         handled = true;
         server.lines.push(head);
-        if (server.mode === 'eof' || server.mode === 'badUid') { sock.destroy(); return; }
+        if (server.mode === 'eof' || server.mode === 'badUid') { drop(); return; }
         if (server.mode === 'partial') { sock.end('ok 100\n' + 'x'.repeat(10)); return; }
         const t0 = head.trim().split(' ');
         const t = REAL_PHASE3.includes(t0[0]) ? t0 : tokenize(head);

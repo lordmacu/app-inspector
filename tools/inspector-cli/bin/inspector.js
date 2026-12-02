@@ -12,6 +12,7 @@ function parseArgs(argv) {
   const pos = [], o = {}, flags = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--') { pos.push(...argv.slice(i + 1)); break; } // fin de opciones: un texto que empiece por -- va después
     if (!a.startsWith('--')) { pos.push(a); continue; }
     const k = a.slice(2);
     if (BOOL.has(k)) { flags.add(k); continue; }

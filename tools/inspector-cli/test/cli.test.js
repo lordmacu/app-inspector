@@ -139,3 +139,10 @@ test('sin dispositivo (adb falla) sale con 3', async () => {
     assert.equal(r.code, 3);
   } finally { delete process.env.FAKE_NODEV; }
 });
+
+test('raw valida el comando y -- termina las opciones', async () => {
+  assert.equal((await run(NV, 'raw', PKG, 'BP;x')).code, 2);
+  const r = await run(NV, 'find-value', PKG, '--', '--texto');
+  assert.equal(r.code, 0);
+  assert.equal(srv.lines.at(-3), `find-value ${PKG} --texto`);
+});

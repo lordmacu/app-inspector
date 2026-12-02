@@ -9,3 +9,6 @@ CLI `inspector` (y base del servidor MCP) sobre el socket de consultas del Inspe
   **Riesgo residual**: un impostor que tome el nombre `@inspector.app` y conteste `apps` con el uid real pasa la comprobación; el cliente TCP no puede ver el uid del servidor.
 - `ADB_PATH` acabado en `.js` (ejecutado con `node`) es **solo para tests** (adb falso).
 - Tests: `npm test` (Node >= 21 por el glob de `node --test test/*.test.js`).
+- `find-value` con un texto que empieza por `--`: `inspector find-value <pkg> -- "--texto"`.
+- El cuerpo de `mapping` (hasta 200 MB) se carga entero en memoria antes de enviarse.
+- Un `ECONNRESET` nunca se reenvía (un comando que modifica podría ejecutarse dos veces); solo `ECONNREFUSED` reintenta con un forward nuevo.

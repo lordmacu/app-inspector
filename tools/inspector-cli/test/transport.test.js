@@ -38,6 +38,7 @@ test('EOF sin bytes da código 3 con el mensaje de accesibilidad', async () => {
 });
 
 test('quinta conexión: ocupado se reintenta y luego código 3', async () => {
+  for (let i = 0; i < 100 && srv.active !== 0; i++) await new Promise((r) => setTimeout(r, 20));
   const held = await Promise.all([1, 2, 3, 4].map(() => new Promise((res) => { const s = net.connect(srv.port, '127.0.0.1', () => res(s)); })));
   await new Promise((r) => setTimeout(r, 50));
   const before = srv.conns;
@@ -97,6 +98,11 @@ test('close() quita los forward de este proceso', async () => {
   assert.ok(adb.log().includes(`-s para-cerrar forward --remove tcp:${srv.port}`));
 });
 
+test('uid no admitido: cierre sin bytes (código 3)', async () => {
+  srv.peerUid = 10999;
+  try { await fails(q('apps'), 3, /accesibilidad/); } finally { srv.peerUid = 2000; }
+});
+
 test('línea de 600 bytes: hoy el servidor la cierra sin responder (código 3)', async () => {
   const n = srv.lines.length;
   await fails(q('screen ' + 'a'.repeat(600)), 3, /accesibilidad/);
@@ -104,6 +110,7 @@ test('línea de 600 bytes: hoy el servidor la cierra sin responder (código 3)',
 });
 
 test('timeoutMs es un plazo total, también con reintentos por ocupado', async () => {
+  for (let i = 0; i < 100 && srv.active !== 0; i++) await new Promise((r) => setTimeout(r, 20));
   const held = await Promise.all([1, 2, 3, 4].map(() => new Promise((res) => { const s = net.connect(srv.port, '127.0.0.1', () => res(s)); })));
   for (let i = 0; i < 50 && srv.active < 4; i++) await new Promise((r) => setTimeout(r, 20));
   const t0 = Date.now();
@@ -116,9 +123,4 @@ test('cuerpo como stream se lee entero y llega completo', async () => {
   const r = await q(`mapping com.lordmacu.fixture 1.0%2B2 ${body.length}`, { body: Readable.from([body.subarray(0, 1000), body.subarray(1000)]) });
   assert.equal(r.version, '1.0');
   assert.deepEqual(srv.bodies.at(-1), body);
-});
-
-test('uid no admitido: cierre sin bytes (código 3)', async () => {
-  srv.peerUid = 10999;
-  try { await fails(q('apps'), 3, /accesibilidad/); } finally { srv.peerUid = 2000; }
 });

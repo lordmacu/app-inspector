@@ -82,7 +82,7 @@ function once(port, line, body, timeoutMs) {
       // el servidor pudo contestar y cerrar mientras aún escribíamos el cuerpo: lo recibido vale
       if (chunks.length) return finish(resolve, Buffer.concat(chunks));
       const err = new InspectorError(`no se pudo hablar con el Inspector (${e.code ?? e.message})`, 3);
-      err.stale = e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET';
+      err.stale = e.code === 'ECONNREFUSED'; // nunca se reenvía tras un reset: un comando que modifica podría ejecutarse dos veces
       err.reset = e.code === 'ECONNRESET';
       finish(reject, err);
     });
@@ -121,7 +121,7 @@ export async function query(line, { serial = process.env.ANDROID_SERIAL || DEFAU
     if (ms <= 0) throw new InspectorError('tiempo de espera agotado esperando al Inspector', 3);
     return ms;
   };
-  body = await toBuffer(body);
+  body = await toBuffer(body); // el cuerpo (mapping, hasta 200 MB) se carga entero en memoria
   const cached = port === undefined;
   let fresh = false, busy = 0;
   for (;;) {
@@ -131,7 +131,7 @@ export async function query(line, { serial = process.env.ANDROID_SERIAL || DEFAU
     catch (e) {
       // puerto cacheado muerto (adb reiniciado): se descarta y se reintenta una vez con un forward nuevo
       if (e.stale && cached && !fresh) { fresh = true; await dropForward(serial); continue; }
-      // reset sin bytes también tras el forward nuevo: el servidor cierra sin responder (uid no admitido, accesibilidad apagada)
+      // reset sin bytes: el servidor cierra sin responder (uid no admitido, accesibilidad apagada)
       if (e.reset) throw new InspectorError(EOF_MSG, 3);
       throw e;
     }
