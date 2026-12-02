@@ -523,6 +523,7 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
           WireWriter w(f);
           w.nativeLibs(cur);
           emit(f.data(), f.size(), Channel::Hooks);
+          LOGI("nativas: %zu librerias (nuevo=%d)", cur.size(), client ? 1 : 0);
         }
         last = std::move(cur);
         first = false;
