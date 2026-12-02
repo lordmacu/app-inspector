@@ -78,5 +78,5 @@ data class HeapField(val name: String, val type: String, val value: WireValue)
 
 /** [kind]: 0 campo de objeto, 1 raíz JNI global, 2 clase del sistema, 3 hilo, 4 local de pila, 5 monitor, 6 otra raíz. */
 data class HeapRef(val kind: Int, val handle: Long, val classSig: String, val hash: Int, val via: String)
-data class AllocFrame(val cls: String, val method: String, val line: Int)
+data class AllocFrame(val cls: String, val method: String, val line: Int, val pc: Int = -1)
 data class AllocSite(val classSig: String, val count: Long, val bytes: Long, val frames: List<AllocFrame>)

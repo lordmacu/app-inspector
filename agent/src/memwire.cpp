@@ -84,7 +84,7 @@ void writeAllocStats(WireWriter& w, uint32_t reqId, uint8_t status, uint64_t dur
   for (; ns < std::min<size_t>(sites.size(), 0xFFFF); ns++) {
     size_t sz = 4 + sites[ns].sig.size() + 16 + 1, nf = 0;
     for (; nf < std::min<size_t>(sites[ns].frames.size(), 0xFF); nf++) {
-      size_t fz = 4 + sites[ns].frames[nf].cls.size() + 4 + sites[ns].frames[nf].method.size() + 4;
+      size_t fz = 4 + sites[ns].frames[nf].cls.size() + 4 + sites[ns].frames[nf].method.size() + 4 + 4;
       if (sz + fz > room) break;
       sz += fz;
     }
@@ -99,7 +99,7 @@ void writeAllocStats(WireWriter& w, uint32_t reqId, uint8_t status, uint64_t dur
   for (size_t i = 0; i < ns; i++) {
     const MemSite& s = sites[i];
     w.str(s.sig); w.u64(s.count); w.u64(s.bytes); w.u8(static_cast<uint8_t>(nfs[i]));
-    for (size_t j = 0; j < nfs[i]; j++) { w.str(s.frames[j].cls); w.str(s.frames[j].method); w.i32(s.frames[j].line); }
+    for (size_t j = 0; j < nfs[i]; j++) { w.str(s.frames[j].cls); w.str(s.frames[j].method); w.i32(s.frames[j].line); w.i32(s.frames[j].pc); }
   }
   w.end();
 }

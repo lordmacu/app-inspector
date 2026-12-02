@@ -42,7 +42,7 @@ void beginHeapObject(WireWriter&, uint32_t reqId, uint64_t handle, std::string_v
                      uint32_t arrayLen, uint32_t from, uint16_t nFields);
 
 struct MemRow { std::string_view sig; uint64_t count, bytes; };
-struct MemFrame { std::string_view cls, method; int32_t line; };
+struct MemFrame { std::string_view cls, method; int32_t line; int32_t pc = -1; };  // pc = jlocation (unidades de 16 bits); -1 nativo/desconocido
 struct MemSite { std::string_view sig; uint64_t count, bytes; std::vector<MemFrame> frames; };
 void writeAllocStats(WireWriter&, uint32_t reqId, uint8_t status, uint64_t durationNs, uint32_t sampleEvery,
                      uint64_t totalCount, uint64_t totalBytes, uint64_t sampled, uint64_t lost,

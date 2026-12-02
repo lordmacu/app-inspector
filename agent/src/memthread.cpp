@@ -2,6 +2,7 @@
 
 #include <atomic>
 
+#include "alloc.h"
 #include "handles.h"
 #include "heap.h"
 
@@ -17,12 +18,15 @@ void dispatch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     case CMD_HEAP_FIND: heapFind(ti, jni, c); break;
     case CMD_OBJ_OPEN: objOpen(ti, jni, c); break;
     case CMD_OBJ_REFERRERS: objReferrers(ti, jni, c); break;
+    case CMD_ALLOC_START: allocRun(ti, jni, c); break;
+    case CMD_ALLOC_STOP: MemReply(c.gen, c.reqId).status(3, 0, 0, "no hay muestreo en curso en esta conexion"); break;
     default: MemReply(c.gen, c.reqId).status(2, 0, 0, "no soportado por este agente"); break;
   }
 }
 }  // namespace
 
 void JNICALL memThreadMain(jvmtiEnv* ti, JNIEnv* jni, void*) {
+  allocIgnoreThisThread();
   auto clear = [&] {
     try { handlesClearOld(ti, jni, emitterClientGen()); } catch (...) {}
   };

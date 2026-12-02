@@ -262,7 +262,8 @@ object InspectorCtl {
             m.refs.map { "[mem]   ref tipo=${it.kind} #${it.handle} ${it.classSig}@${Integer.toHexString(it.hash)} vía=${it.via}" }
         is AgentMessage.AllocStats ->
             listOf("[mem] alloc status=${m.status} ms=${ms(m.durationNs)} cadaN=${m.sampleEvery} total=${m.totalCount} bytes=${m.totalBytes} muestreados=${m.sampled} perdidos=${m.lost}") +
-                m.classes.map { "[mem]   ${it.classSig} objetos=${it.count} bytes=${it.bytes}" }
+                m.classes.map { "[mem]   ${it.classSig} objetos=${it.count} bytes=${it.bytes}" } +
+                m.sites.map { s -> "[mem]   sitio ${s.classSig} objetos=${s.count} bytes=${s.bytes} en " + s.frames.joinToString(" < ") { "${it.cls}.${it.method}:${it.line}@${it.pc}" } }
         is AgentMessage.AgentCaps -> listOf("[mem] caps ${m.bits}")
         else -> emptyList()
     }.map(TextFormat::escape)
@@ -306,7 +307,15 @@ object InspectorCtl {
         for ((i, line) in steps.withIndex()) {
             val k = i + 1
             val step = try { parseMemStep(k, line) } catch (e: IllegalArgumentException) { out("[mem] paso $k inválido: ${e.message}"); ok = false; continue }
-            if (step is MemStep.Sleep) { out("[mem] paso $k: sleep ${step.ms}"); Thread.sleep(step.ms); continue }
+            var closedEarly = false
+            if (step is MemStep.Sleep) {
+                out("[mem] paso $k: sleep ${step.ms}")
+                Thread.sleep(step.ms)
+                // Lo que llegó mientras tanto (p. ej. el ALLOC_STATS de un alloc-start que termina solo) se imprime ahora.
+                while (true) { val m = q.poll() ?: break; if (m === end) { out("[mem] el agente cerró la conexión"); ok = false; closedEarly = true; break } else note(m as AgentMessage) }
+                if (closedEarly) break
+                continue
+            }
             step as MemStep.Send
             val frame = try { step.frame(handles, lastObj) } catch (e: IllegalArgumentException) { out("[mem] paso $k: ${e.message}"); ok = false; continue }
             out("[mem] paso $k: ${line.trim()}")
