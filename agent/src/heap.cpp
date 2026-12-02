@@ -475,9 +475,14 @@ bool textTick(TextCtx* c) {
   return false;
 }
 
+// ART llama a heap_iteration_callback sin comprobar que no sea nulo (SIGSEGV, probado en Android 15): hace falta uno,
+// aunque solo sirva de reloj. Se llama por cada objeto; los de texto se miran en los callbacks de primitivos.
+jint JNICALL textObjCb(jlong, jlong, jlong*, jint, void* ud) {
+  return textTick(static_cast<TextCtx*>(ud)) ? JVMTI_VISIT_ABORT : 0;
+}
+
 jint JNICALL textStringCb(jlong, jlong, jlong* tagPtr, const jchar* v, jint n, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
-  if (textTick(c)) return JVMTI_VISIT_ABORT;
   int32_t p = findInChars(*c->needle, v, static_cast<size_t>(n));
   return p < 0 ? 0 : textRecord(c, tagPtr, 0, p);
 }
@@ -485,12 +490,10 @@ jint JNICALL textStringCb(jlong, jlong, jlong* tagPtr, const jchar* v, jint n, v
 jint JNICALL textArrayCb(jlong, jlong, jlong* tagPtr, jint n, jvmtiPrimitiveType type, const void* el, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
   if (type == JVMTI_PRIMITIVE_TYPE_CHAR && (c->needle->where & WHERE_CHARS)) {
-    if (textTick(c)) return JVMTI_VISIT_ABORT;
     int32_t p = findInChars(*c->needle, static_cast<const uint16_t*>(el), static_cast<size_t>(n));
     return p < 0 ? 0 : textRecord(c, tagPtr, 1, p);
   }
   if (type == JVMTI_PRIMITIVE_TYPE_BYTE && (c->needle->where & WHERE_BYTES)) {
-    if (textTick(c)) return JVMTI_VISIT_ABORT;
     int32_t p = findInBytes(*c->needle, static_cast<const uint8_t*>(el), static_cast<size_t>(n));
     return p < 0 ? 0 : textRecord(c, tagPtr, 2, p);
   }
@@ -774,6 +777,7 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   fresh.reserve(maxHits);
   TextCtx ctx{&nd, &hits, &fresh};
   jvmtiHeapCallbacks cb{};
+  cb.heap_iteration_callback = textObjCb;
   if (nd.where & WHERE_STRING) cb.string_primitive_value_callback = textStringCb;
   if (nd.where & (WHERE_CHARS | WHERE_BYTES)) cb.array_primitive_value_callback = textArrayCb;
   uint64_t t0 = nowNs();
