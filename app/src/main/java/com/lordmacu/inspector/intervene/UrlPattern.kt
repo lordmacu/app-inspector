@@ -1,42 +1,51 @@
 package com.lordmacu.inspector.intervene
 
-/** `*` = cualquier secuencia (también vacía); comparación completa; esquema y host sin distinguir mayúsculas. Espejo de urlpattern.cpp. */
+/** Espejo línea a línea de agent/src/urlpattern.cpp (el contrato es C++; casos en agent/test/data/urlpatterns.txt). */
 object UrlPattern {
-    fun matches(pattern: String, url: String): Boolean = glob(foldAuthority(pattern), foldAuthority(url))
-
-    /** Baja a minúsculas `esquema://host[:puerto]` (hasta la primera `/` tras `://`), si el texto lo tiene literal. */
-    private fun foldAuthority(s: String): String {
-        val i = s.indexOf("://")
-        if (i < 0 || s.substring(0, i).contains('*')) return s
-        val e = s.indexOf('/', i + 3).let { if (it < 0) s.length else it }
-        return s.substring(0, e).lowercase() + s.substring(e)
+    fun matches(pattern: String, url: String): Boolean {
+        val hs = url.indexOf("://")
+        var from = 0
+        var to = 0
+        if (hs >= 0) {
+            from = hs + 3
+            to = url.indexOfAny(charArrayOf('/', '?', '#'), from).let { if (it < 0) url.length else it }
+        }
+        return glob(pattern, url, from, to)
     }
 
-    private fun glob(p: String, t: String): Boolean {
-        var pi = 0
-        var ti = 0
+    private fun lower(c: Char) = if (c in 'A'..'Z') c + 32 else c
+
+    /** `*` = cualquier secuencia; sin distinguir mayúsculas solo dentro de [ciFrom, ciTo) del texto. */
+    private fun glob(pat: String, text: String, ciFrom: Int, ciTo: Int): Boolean {
+        var p = 0
+        var t = 0
         var star = -1
         var mark = 0
-        while (ti < t.length) {
-            if (pi < p.length && p[pi] == '*') { star = pi++; mark = ti }
-            else if (pi < p.length && p[pi] == t[ti]) { pi++; ti++ }
-            else if (star >= 0) { pi = star + 1; ti = ++mark }
+        fun eq(pc: Char, ti: Int) = pc == text[ti] || (ti in ciFrom until ciTo && lower(pc) == lower(text[ti]))
+        while (t < text.length) {
+            if (p < pat.length && pat[p] == '*') { star = p++; mark = t }
+            else if (p < pat.length && eq(pat[p], t)) { p++; t++ }
+            else if (star >= 0) { p = star + 1; t = ++mark }
             else return false
         }
-        while (pi < p.length && p[pi] == '*') pi++
-        return pi == p.length
+        while (p < pat.length && pat[p] == '*') p++
+        return p == pat.length
     }
 
-    /** ¿Algún URL con ese `host[:puerto]` podría coincidir? Conservador: sin esquema literal en el patrón, sí. */
     fun mayMatchHost(pattern: String, hostPort: String): Boolean {
-        val i = pattern.indexOf("://")
-        if (i < 0 || pattern.substring(0, i).contains('*')) return true
-        val e = pattern.indexOf('/', i + 3).let { if (it < 0) pattern.length else it }
-        val auth = pattern.substring(i + 3, e).lowercase()
-        val hp = hostPort.lowercase()
-        val port = Regex(":[0-9]+$")
-        // Con puerto en ambos se compara completo; si falta en alguno, solo el host.
-        return if (port.containsMatchIn(auth) && port.containsMatchIn(hp)) glob(auth, hp)
-        else glob(auth.replace(port, ""), hp.replace(port, ""))
+        val star = pattern.indexOf('*')
+        val sch = pattern.indexOf("://")
+        if (sch < 0 || (star >= 0 && star < sch)) {
+            if (star < 0) return false
+            val lit = pattern.substring(0, star)
+            for (s in arrayOf("https://", "http://")) {
+                if (lit.length <= s.length && glob(lit, s.substring(0, lit.length), 0, s.length)) return true
+            }
+            return false
+        }
+        val rest = pattern.substring(sch + 3)
+        val auth = rest.substring(0, rest.indexOf('/').let { if (it < 0) rest.length else it })
+        val host = hostPort.substring(0, hostPort.lastIndexOf(':').let { if (it < 0) hostPort.length else it })
+        return glob(auth, hostPort, 0, hostPort.length) || glob(auth, host, 0, host.length)
     }
 }

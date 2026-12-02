@@ -1,89 +1,75 @@
 package com.lordmacu.inspector.intervene
 
-/**
- * Validador espejo de `ivcond` del agente: `<origen> (==|!=) <literal>`; origen `argN`, `this.<campo>:<tipo>[.…]` o
- * `argN.<campo>:<tipo>[.…]` (hasta 3 saltos); literal entero, `true`/`false`, `null` o `"texto"`. Vacío = sin condición.
- */
+/** Espejo línea a línea de `parseCond` (agent/src/ivcond.cpp); solo valida. Vacío = sin condición (válido). */
 object ConditionText {
-    private const val MAX_HOPS = 3
+    fun isValid(text: String): Boolean {
+        val t = trim(text)
+        if (t.isEmpty()) return true
+        val op = t.indexOfFirst { it == '=' || it == '!' }
+        if (op < 0 || op + 1 >= t.length || t[op + 1] != '=') return false
+        val origin = trim(t.substring(0, op))
+        val lit = trim(t.substring(op + 2))
+        if (origin.isEmpty() || lit.isEmpty()) return false
+        return validOrigin(origin) && validLiteral(lit)
+    }
 
-    fun isValid(text: String): Boolean = Parser(text).run()
+    private fun trim(s: String) = s.trim(' ', '\t')
+    private fun isDigit(c: Char) = c in '0'..'9'
+    private fun isIdent(s: String) =
+        s.isNotEmpty() && !isDigit(s[0]) && s.all { it == '_' || it == '$' || isDigit(it) || it in 'a'..'z' || it in 'A'..'Z' }
 
-    private class Parser(val s: String) {
+    private fun validType(t: String): Boolean {
         var i = 0
-        fun ws() { while (i < s.length && s[i] == ' ') i++ }
-        fun peek(): Char = if (i < s.length) s[i] else '\u0000'
-
-        fun run(): Boolean {
-            ws()
-            if (i >= s.length) return true
-            if (!origin()) return false
-            ws()
-            if (!(s.startsWith("==", i) || s.startsWith("!=", i))) return false
-            i += 2
-            ws()
-            if (!literal()) return false
-            ws()
-            return i == s.length
+        while (i < t.length && t[i] == '[') i++
+        if (i > 255 || i >= t.length) return false
+        if (t[i] == 'L') {
+            val semi = t.indexOf(';', i)
+            if (semi != t.length - 1 || semi == i + 1) return false
+            return (i + 1 until semi).none { t[it] == '.' || t[it] == '[' || t[it] == ';' }
         }
+        return i + 1 == t.length && t[i] in "ZBCSIJFD"
+    }
 
-        fun origin(): Boolean {
-            val needHop: Boolean
-            if (s.startsWith("this", i)) {
-                i += 4
-                needHop = true
-            } else if (s.startsWith("arg", i)) {
-                i += 3
-                val st = i
-                while (peek() in '0'..'9') i++
-                if (i == st || i - st > 3 || s.substring(st, i).toInt() > 255) return false
-                needHop = false
-            } else return false
-            var hops = 0
-            while (peek() == '.') {
-                i++
-                if (++hops > MAX_HOPS) return false
-                val st = i
-                while (peek().isLetterOrDigit() || peek() == '_' || peek() == '$') i++
-                if (i == st || s[st].isDigit() || peek() != ':') return false
-                i++
-                val canHop = descriptor() ?: return false
-                if (!canHop && peek() == '.') return false // no se salta desde un primitivo
-            }
-            return hops > 0 || !needHop
+    private fun validOrigin(o: String): Boolean {
+        val seg = o.split('.')
+        val head = seg[0]
+        val isThis = head == "this"
+        if (!isThis) {
+            if (head.length < 4 || !head.startsWith("arg")) return false
+            val n = head.substring(3)
+            if (n.length > 3 || !n.all(::isDigit) || n.toInt() > 254) return false
         }
+        val hops = seg.size - 1
+        if (hops > 3 || (isThis && hops == 0)) return false
+        for (k in 1 until seg.size) {
+            val colon = seg[k].indexOf(':')
+            if (colon < 0) return false
+            val name = seg[k].substring(0, colon)
+            val type = seg[k].substring(colon + 1)
+            if (!isIdent(name) || !validType(type)) return false
+            if (k + 1 < seg.size && type[0] != 'L') return false
+        }
+        return true
+    }
 
-        /** Consume un descriptor; devuelve si es de objeto/arreglo (se puede seguir) o null si es inválido. */
-        fun descriptor(): Boolean? {
-            var arr = false
-            while (peek() == '[') { i++; arr = true }
-            return when (peek()) {
-                'Z', 'B', 'C', 'S', 'I', 'J', 'F', 'D' -> { i++; arr }
-                'L' -> {
-                    val e = s.indexOf(';', i)
-                    if (e < i + 2) return null
-                    if (!s.substring(i + 1, e).all { it.isLetterOrDigit() || it == '/' || it == '_' || it == '$' }) return null
-                    i = e + 1
-                    true
+    private fun validLiteral(l: String): Boolean {
+        if (l == "null" || l == "true" || l == "false") return true
+        if (l.length >= 2 && l[0] == '"') {
+            if (l.last() != '"') return false
+            var k = 1
+            while (k + 1 < l.length) {
+                val c = l[k]
+                if (c == '"') return false
+                if (c == '\\') {
+                    if (k + 2 >= l.length) return false
+                    if (l[++k] !in "\"\\nt") return false
                 }
-                else -> null
+                k++
             }
+            return true
         }
-
-        fun literal(): Boolean {
-            for (w in arrayOf("true", "false", "null")) if (s.startsWith(w, i)) { i += w.length; return true }
-            if (peek() == '"') {
-                i++
-                while (i < s.length && s[i] != '"') { if (s[i] == '\\') i++; i++ }
-                if (i >= s.length) return false
-                i++
-                return true
-            }
-            val st = i
-            if (peek() == '-') i++
-            val d = i
-            while (peek() in '0'..'9') i++
-            return i > d && s.substring(st, i).toLongOrNull() != null
-        }
+        val k = if (l[0] == '-') 1 else 0
+        if (k >= l.length || l.length - k > 19 || !l.substring(k).all(::isDigit)) return false
+        return l.toLongOrNull() != null // fuera del rango de int64 se rechaza
     }
 }

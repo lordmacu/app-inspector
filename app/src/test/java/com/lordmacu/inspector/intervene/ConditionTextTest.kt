@@ -3,17 +3,17 @@ package com.lordmacu.inspector.intervene
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ConditionTextTest {
     @Test
     fun sharedCases() {
-        val lines = javaClass.getResourceAsStream("/intervene/conditions.txt")!!.bufferedReader().readLines()
-            .filter { it.isNotBlank() && !it.startsWith("#") }
-        assertTrue(lines.size > 20)
+        // Archivo compartido con ivcond_test.cpp (los tests corren en app/).
+        val lines = File("../agent/test/data/conditions.txt").readLines().filter { it.startsWith("ok ") || it.startsWith("bad ") }
+        assertTrue(lines.size > 40)
         for (l in lines) {
-            val verdict = l.substringBefore(' ')
-            val cond = l.substringAfter(' ', "")
-            assertEquals(l, verdict == "ok", ConditionText.isValid(cond))
+            val ok = l.startsWith("ok ")
+            assertEquals(l, ok, ConditionText.isValid(l.substring(if (ok) 3 else 4)))
         }
     }
 
