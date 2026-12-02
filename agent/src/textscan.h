@@ -28,6 +28,9 @@ bool prepareNeedle(const MemCmd&, Needle& out, std::string& err);
 int32_t findInChars(const Needle&, const uint16_t* s, size_t n) noexcept;
 // UTF-8, UTF-16LE y UTF-16BE (la menor posicion), o el patron crudo.
 int32_t findInBytes(const Needle&, const uint8_t* b, size_t n) noexcept;
+// Igual, y dice cual coincidio (enc: kEncUtf8/kEncUtf16le/kEncUtf16be/kEncRaw) y su largo en bytes.
+int32_t findInBytesEnc(const Needle&, const uint8_t* b, size_t n, uint8_t* enc, int32_t* len) noexcept;
+enum : uint8_t { kEncUtf8 = 0, kEncUtf16le = 1, kEncUtf16be = 2, kEncUtf16 = 3, kEncRaw = 4 };  // kEncUtf16: String/char[]
 
 // UTF-16 -> UTF-8 modificado (U+0000 como C0 80, sustitutos sueltos como 3 bytes), igual que GetStringUTFChars.
 void appendMutf8(std::string& out, const uint16_t* s, size_t n);
@@ -35,7 +38,8 @@ void appendMutf8(std::string& out, const uint16_t* s, size_t n);
 struct TextHit {
   jlong tag;
   uint8_t kind;  // 0 String, 1 char[], 2 byte[]
-  int32_t pos, len;
+  int32_t pos, len;  // len en las unidades de pos (unidades UTF-16 en String/char[], bytes en byte[])
+  uint8_t enc = kEncUtf16;
 };
 
 class HitTable {
@@ -60,15 +64,16 @@ struct HitRef {
   jlong referrer;  // tag del referente (0 = raiz)
   int32_t index;   // campo / elemento / -1
   uint8_t kind;    // jvmtiHeapReferenceKind
+  jmethodID method = nullptr;  // raices de pila / JNI local
 };
 
 class HitRefs {
  public:
   explicit HitRefs(size_t hits, size_t perHit = 8) : per_(perHit), n_(hits, 0), over_(hits, 0), v_(hits * perHit) {}
-  bool add(size_t hit, uint8_t kind, jlong referrer, int32_t index) noexcept {  // false = no entro (contado)
+  bool add(size_t hit, uint8_t kind, jlong referrer, int32_t index, jmethodID method = nullptr) noexcept {  // false = no entro (contado)
     if (hit >= n_.size()) return false;
     if (n_[hit] >= per_) { over_[hit]++; return false; }
-    v_[hit * per_ + n_[hit]++] = HitRef{referrer, index, kind};
+    v_[hit * per_ + n_[hit]++] = HitRef{referrer, index, kind, method};
     return true;
   }
   size_t perHit() const { return per_; }

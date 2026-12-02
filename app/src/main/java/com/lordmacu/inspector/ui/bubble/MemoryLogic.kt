@@ -56,6 +56,8 @@ data class TextOptions(
 data class TextHit(
     val text: String, val start: Int, val end: Int, val cutBefore: Boolean, val cutAfter: Boolean,
     val obj: HeapObj, val retainers: List<HeapRef>,
+    /** El agente no mandó todos los retenedores de esta coincidencia (más de 8 o tiempo agotado). */
+    val retainersPartial: Boolean = false,
 )
 
 data class CaptureEntry(

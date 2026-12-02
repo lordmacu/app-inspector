@@ -75,20 +75,42 @@ class MemoryRepo(
      * texto entero y [AgentMessage.HeapObject.from] dónde empieza el extracto. Sin "(posición)" se busca el patrón; si
      * tampoco está, no se marca nada (start = end = 0).
      */
-    private fun textHit(o: AgentMessage.HeapObject, refs: List<HeapRef>, pat: ByteArray, ignoreCase: Boolean): TextHit {
+    private fun textHit(o: AgentMessage.HeapObject, refs: List<HeapRef>, pat: ByteArray, ignoreCase: Boolean, partial: Boolean = false): TextHit {
         val v = o.fields.firstOrNull { it.name == "(texto)" || it.name == "(bytes)" }?.value
-        val (text, cutAfter) = when (v) {
-            is WireValue.Str -> v.text to v.truncated
-            is WireValue.Bytes -> String(v.data, Charsets.UTF_8) to (v.truncated || v.data.size < v.totalLen)
-            else -> "" to false
-        }
-        val len = if (v is WireValue.Bytes) pat.size else String(pat, Charsets.UTF_8).length
         val pos = (o.fields.firstOrNull { it.name == "(posición)" }?.value as? WireValue.IntV)?.v
-        var start = if (pos != null) pos - o.from else text.indexOf(String(pat, Charsets.UTF_8), ignoreCase = ignoreCase)
+        val enc = (o.fields.firstOrNull { it.name == "(codificación)" }?.value as? WireValue.Str)?.text
+        val largo = (o.fields.firstOrNull { it.name == "(largo)" }?.value as? WireValue.IntV)?.v
+        val text: String
+        val cutAfter: Boolean
+        var start: Int
+        var len: Int
+        if (v is WireValue.Bytes) {
+            cutAfter = v.truncated || v.data.size < v.totalLen
+            val rel = (pos ?: -1) - o.from  // byte de la coincidencia dentro del extracto
+            val d = v.data
+            if (enc == "utf16le" || enc == "utf16be") {
+                // UTF-16 en bytes: se decodifica desde el primer byte alineado con la coincidencia
+                val cs = if (enc == "utf16le") Charsets.UTF_16LE else Charsets.UTF_16BE
+                val skip = if (rel >= 0) rel % 2 else 0
+                text = String(d, skip, d.size - skip, cs)
+                start = if (rel >= 0) (rel - skip) / 2 else -1
+                len = (largo ?: pat.size) / 2
+            } else {
+                text = String(d, Charsets.UTF_8)
+                start = if (rel in 0..d.size) String(d, 0, rel, Charsets.UTF_8).length else -1
+                val n = largo ?: pat.size
+                len = if (rel in 0..d.size) String(d, rel, minOf(n, d.size - rel), Charsets.UTF_8).length else 0
+            }
+        } else {
+            text = (v as? WireValue.Str)?.text ?: ""
+            cutAfter = (v as? WireValue.Str)?.truncated ?: false
+            len = largo ?: String(pat, Charsets.UTF_8).length
+            start = if (pos != null) pos - o.from else text.indexOf(String(pat, Charsets.UTF_8), ignoreCase = ignoreCase)
+        }
         if (start !in 0..text.length) start = -1
         val s = start.coerceAtLeast(0)
         val e = if (start < 0) 0 else (s + len).coerceAtMost(text.length)
-        return TextHit(text, s, e, o.from > 0, cutAfter, o, refs)
+        return TextHit(text, s, e, o.from > 0, cutAfter, o, refs, partial)
     }
 
     private suspend fun <T> persist(f: () -> T): T = withContext(io) { f() }
@@ -116,7 +138,7 @@ class MemoryRepo(
         require(where.isNotEmpty()) { "Elige dónde buscar" }
         val pat = TextQuery.pattern(query, hex)
         val r = rpc.textSearch(pat, where.sumOf { it.bit }, if (hex) 2 else if (ignoreCase) 1 else 0, max)
-        val hits = r.hits.map { textHit(it.obj, it.refs.refs, pat, ignoreCase) }
+        val hits = r.hits.map { textHit(it.obj, it.refs.refs, pat, ignoreCase, it.refs.status == 5) }
         val raw = TextSearch(0, now(), query, hex, ignoreCase, where, r.pauseNs, r.total, r.truncated, hits)
         val id = persist { store.saveTextSearch(sessionId, raw) }
         return raw.copy(id = id, hits = hits.map { it.copy(obj = real(it.obj), retainers = it.retainers.map(::real)) })

@@ -134,6 +134,36 @@ class MemoryRepoTest {
         assertEquals(true, h.cutBefore)
     }
 
+    private suspend fun TestScope.bytesHit(data: ByteArray, pos: Int, enc: String, largo: Int, from: Int = 0): com.lordmacu.inspector.ui.bubble.TextHit {
+        val (repo, rpc) = repo()
+        val r = async { repo.searchText("fx", false, true, setOf(TextTarget.BYTES)) }
+        runCurrent()
+        val o = AgentMessage.HeapObject(
+            req(0), 8, "[B", 1, 24, 100, from,
+            listOf(
+                HeapField("(bytes)", "[B", WireValue.Bytes(data, false, data.size.toLong())), HeapField("(posición)", "I", WireValue.IntV(pos)),
+                HeapField("(codificación)", "Ljava/lang/String;", WireValue.Str(enc, false)), HeapField("(largo)", "I", WireValue.IntV(largo)),
+            ),
+        )
+        rpc.onMessage(o); rpc.onMessage(AgentMessage.HeapRefs(req(0), 5, emptyList())); rpc.onMessage(st(req(0), 0, 1))
+        return r.await().hits.single()
+    }
+
+    @Test fun bytesExcerptMarksUtf8AfterNonAsciiBytes() = runTest {
+        val h = bytesHit("ñ ab fx cd".toByteArray(), 6, "utf8", 2)  // "ñ" ocupa 2 bytes
+        assertEquals(5 to 7, h.start to h.end)
+        assertEquals(true, h.retainersPartial)
+    }
+
+    @Test fun bytesExcerptMarksUtf16Match() = runTest {
+        val data = byteArrayOf(0) + "ab fx".toByteArray(Charsets.UTF_16LE)  // el 0 inicial desalinea
+        val h = bytesHit(data, 7, "utf16le", 4)
+        assertEquals("ab fx", h.text)
+        assertEquals(3 to 5, h.start to h.end)
+        val be = bytesHit("ab fx".toByteArray(Charsets.UTF_16BE), 6, "utf16be", 4)
+        assertEquals(3 to 5, be.start to be.end)
+    }
+
     @Test fun openPersistsObject() = runTest {
         val (repo, rpc) = repo()
         val r = async { repo.open(5, null) }

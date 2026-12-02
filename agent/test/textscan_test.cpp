@@ -131,3 +131,38 @@ TEST_CASE("appendMutf8: NUL, 2 y 3 bytes") {
   appendMutf8(s, u, 4);
   CHECK(s == "a\xC0\x80\xC3\xA1\xE2\x82\xAC");
 }
+
+TEST_CASE("byte[] UTF-16LE con prefijo ASCII: la posicion no se corre un byte (BE solo si LE no coincide)") {
+  Needle n = need("co");
+  std::vector<uint8_t> le = {'m', 0, ' ', 0, 'c', 0, 'o', 0};  // "m co" en LE
+  uint8_t enc = 9;
+  int32_t len = 0;
+  CHECK(findInBytesEnc(n, le.data(), le.size(), &enc, &len) == 4);
+  CHECK(enc == kEncUtf16le);
+  CHECK(len == 4);
+  std::vector<uint8_t> be = {0, 'm', 0, ' ', 0, 'c', 0, 'o'};
+  CHECK(findInBytesEnc(n, be.data(), be.size(), &enc, &len) == 4);
+  CHECK(enc == kEncUtf16be);
+  auto u8 = bytes("xco");
+  CHECK(findInBytesEnc(n, u8.data(), u8.size(), &enc, &len) == 1);
+  CHECK(enc == kEncUtf8);
+  CHECK(len == 2);
+}
+
+TEST_CASE("byte[]: ci sobre UTF-16, Latin-1 ci en LE y coincidencia al final del arreglo") {
+  Needle n = need("correo", 7, MODE_CI);
+  std::vector<uint8_t> le;
+  for (char c : std::string("--CORREO")) { le.push_back(static_cast<uint8_t>(c)); le.push_back(0); }
+  CHECK(findInBytes(n, le.data(), le.size()) == 4);  // al final exacto del arreglo
+  std::vector<uint8_t> be;
+  for (char c : std::string("-CORREO")) { be.push_back(0); be.push_back(static_cast<uint8_t>(c)); }
+  CHECK(findInBytes(n, be.data(), be.size()) == 2);
+  Needle a = need("\xC3\xA1rbol", 7, MODE_CI);  // "árbol"
+  std::vector<uint8_t> l1 = {'x', 0, 0xC1, 0, 'R', 0, 'B', 0, 'O', 0, 'L', 0};  // "xÁRBOL" en LE
+  CHECK(findInBytes(a, l1.data(), l1.size()) == 2);
+  auto end = bytes("ab");
+  Needle e = need("ab");
+  CHECK(findInBytes(e, end.data(), end.size()) == 0);
+  auto shortb = bytes("a");
+  CHECK(findInBytes(e, shortb.data(), shortb.size()) == -1);
+}

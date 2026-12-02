@@ -106,30 +106,47 @@ int32_t findInChars(const Needle& nd, const uint16_t* s, size_t n) noexcept {
   return -1;
 }
 
-int32_t findInBytes(const Needle& nd, const uint8_t* b, size_t n) noexcept {
+int32_t findInBytesEnc(const Needle& nd, const uint8_t* b, size_t n, uint8_t* enc, int32_t* len) noexcept {
   if (!nd.raw.empty()) {
+    *enc = kEncRaw;
+    *len = static_cast<int32_t>(nd.raw.size());
     if (n < nd.raw.size()) return -1;
     auto* r = static_cast<const uint8_t*>(memmem(b, n, nd.raw.data(), nd.raw.size()));
     return r ? static_cast<int32_t>(r - b) : -1;
   }
   int32_t best = -1;
-  auto take = [&](int32_t p) { if (p >= 0 && (best < 0 || p < best)) best = p; };
+  *enc = kEncUtf8;
+  *len = static_cast<int32_t>(nd.u8.size());
   size_t m = nd.u8.size();
   if (m && n >= m) {
     if (!nd.ci) {
       auto* r = static_cast<const uint8_t*>(memmem(b, n, nd.u8.data(), m));
-      if (r) take(static_cast<int32_t>(r - b));
+      if (r) best = static_cast<int32_t>(r - b);
     } else {  // shortcut: en UTF-8 solo se pliega ASCII; el Latin-1 se pliega en String/char[] y en UTF-16
       for (size_t i = 0; i + m <= n; i++) {
         size_t j = 0;
         for (; j < m; j++) if (foldA(b[i + j]) != foldA(static_cast<uint8_t>(nd.u8[j]))) break;
-        if (j == m) { take(static_cast<int32_t>(i)); break; }
+        if (j == m) { best = static_cast<int32_t>(i); break; }
       }
     }
   }
-  take(findUnits(nd, b, n, false));
-  take(findUnits(nd, b, n, true));
+  // LE primero: un patron BE (00 63 00 6f ..) tambien cae un byte antes de un texto LE (el 0 alto del caracter previo),
+  // asi que BE solo cuenta si LE no coincide en ninguna parte.
+  int32_t u = findUnits(nd, b, n, false);
+  uint8_t ue = kEncUtf16le;
+  if (u < 0) { u = findUnits(nd, b, n, true); ue = kEncUtf16be; }
+  if (u >= 0 && (best < 0 || u < best)) {
+    best = u;
+    *enc = ue;
+    *len = static_cast<int32_t>(nd.u16.size() * 2);
+  }
   return best;
+}
+
+int32_t findInBytes(const Needle& nd, const uint8_t* b, size_t n) noexcept {
+  uint8_t e;
+  int32_t l;
+  return findInBytesEnc(nd, b, n, &e, &l);
 }
 
 void appendMutf8(std::string& out, const uint16_t* s, size_t n) {
