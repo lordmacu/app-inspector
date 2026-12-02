@@ -1,16 +1,18 @@
 package com.lordmacu.inspector.analysis
 
-import com.lordmacu.inspector.capture.CaptureIndexer
-import com.lordmacu.inspector.capture.CaptureRepo
 import com.lordmacu.inspector.net.HttpExchange
 import com.lordmacu.inspector.store.AnalysisSchema
+import com.lordmacu.inspector.store.CaptureStore
 import com.lordmacu.inspector.store.ObjectQueries
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 
 /** src: 0 traza, 1 gancho, 2 red, 3 captura. Para src 3, `seq` = `captures.id` y `role` = 255 si la ruta es `ret.*`, 256 si `this.*`, N si `argN.*`. */
-data class ValueHit(val ts: Long, val src: Int, val seq: Long, val role: Int, val tid: Int, val label: String, val value: String)
+data class ValueHit(val ts: Long, val src: Int, val seq: Long, val role: Int, val tid: Int, val label: String, val value: String,
+    /** Coincidencia sin verificar (red: solo prefijo FTS): entra al recorrido pero nunca es primera aparición ni origen. */
+    val approx: Boolean = false,
+)
 
 data class OriginResult(
     val query: String, val first: ValueHit?, val origin: ValueHit?, val outsideTrace: Boolean,
@@ -62,16 +64,16 @@ object ValueOrigin {
 
     fun isOriginCandidate(h: ValueHit): Boolean = h.role == ValueExtractor.ROLE_RET || h.src == 1 || (h.src == 2 && h.role == ValueExtractor.ROLE_RESP)
 
-    fun analyze(query: String, hits: List<ValueHit>, caseSensitive: Boolean = true, limit: Int = 200): OriginResult {
-        val found = hits.filter { it.value.contains(query, ignoreCase = !caseSensitive) }
+    fun analyze(query: String, hits: List<ValueHit>, caseSensitive: Boolean = true, limit: Int = 200, capped: Boolean = false): OriginResult {
+        val found = hits.filter { it.approx || it.value.contains(query, ignoreCase = !caseSensitive) }
             .sortedWith(compareBy({ it.ts }, { it.src }, { it.seq }, { it.role }))
-        val first = found.firstOrNull()
-        val cand = found.firstOrNull(::isOriginCandidate)
+        val first = found.firstOrNull { !it.approx }
+        val cand = found.firstOrNull { !it.approx && isOriginCandidate(it) }
         val outside = first != null && !isOriginCandidate(first)
-        val folded = fold(found.drop(1))
+        val folded = fold(if (first == null) found else found.dropWhile { it !== first }.drop(1))
         return OriginResult(
             query, first, if (outside) null else cand, outsideTrace = outside,
-            path = folded.take(limit), total = found.size, truncated = folded.size > limit, firstCandidate = cand,
+            path = folded.take(limit), total = found.size, truncated = folded.size > limit || capped, firstCandidate = cand,
         )
     }
 
@@ -139,9 +141,9 @@ object ValueOrigin {
 
     /**
      * Dónde apareció [text] en la sesión: FTS (`val_fts`, del indexador DE ESA sesión: `store.analysisIndexer`, nunca uno propio)
-     * para traza, ganchos y red; capturas por `CaptureRepo.search` (no están en el FTS). Cada candidato se verifica con "contiene".
-     * shortcut: los candidatos de red (src 2) no se pueden verificar (el FTS es sin contenido y el cuerpo no se guarda): se aceptan
-     * por coincidir la frase FTS (+ prefijo en la última palabra) y su `value` es el propio [text].
+     * para traza, ganchos y red; capturas por `capture_text` (no están en el FTS). Traza y ganchos se verifican con "contiene". Los
+     * candidatos de red solo por prefijo FTS quedan `approx` (en el recorrido, "(aproximada)", nunca origen). `truncated` también
+     * indica que se alcanzó el tope de candidatos ([MAX_CANDIDATES]) del FTS o de las capturas.
      */
     suspend fun find(
         store: SessionStore, sessionId: Long, text: String, names: NameResolver,
@@ -149,39 +151,59 @@ object ValueOrigin {
     ): OriginResult {
         store.analysisIndexer(sessionId).ensureIndexed()
         val hits = ArrayList<ValueHit>()
+        var capped = false
         val fq = ftsQuery(text)
         if (fq.isNotEmpty()) {
             val db = store.readableDatabase
-            val docids = db.rawQuery(
-                "SELECT docid FROM ${AnalysisSchema.valFts(sessionId)} WHERE v MATCH ? ORDER BY docid LIMIT $MAX_CANDIDATES", arrayOf(fq),
-            ).use { c -> buildList { while (c.moveToNext()) add(ValueExtractor.decode(c.getLong(0))) } }
+            val fts = AnalysisSchema.valFts(sessionId)
+            fun docids(q: String) = db.rawQuery("SELECT docid FROM $fts WHERE v MATCH ? ORDER BY docid LIMIT $MAX_CANDIDATES", arrayOf(q)).use { c ->
+                buildList { while (c.moveToNext()) add(c.getLong(0)) }
+            }
+            val all = docids(fq).map { ValueExtractor.decode(it) }
+            capped = all.size >= MAX_CANDIDATES
+            // Red: el FTS no guarda contenido, así que se verifica con la frase EXACTA (sin '*'): un hit solo por prefijo ("tok" ~ "token123") es aproximado.
+            // shortcut: la frase exacta casa por tokens (a-b == a b) y no distingue mayúsculas; un hit de red exacto puede ser algo más laxo que "contiene".
+            val exact: Set<Long> by lazy { docids(fq.removeSuffix("*\"") + "\"").toSet() }
             val methods = store.methods(sessionId)
             val defs by lazy { store.hookDefs(sessionId) }
             val mname = { k: Long -> methods[k]?.let { short(names.method(it)) } ?: ("0x" + java.lang.Long.toHexString(k)) }
-            for ((seq, src, role) in docids.distinctBy { if (it.second == 2) it else Triple(it.first, it.second, 0) }) when (src) {
+            for ((seq, src, role) in all.distinctBy { if (it.second == 2) it else Triple(it.first, it.second, 0) }) when (src) {
                 0 -> store.events(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let { hits += hitsFromEvent(seq, it.message, mname, text, caseSensitive) }
                 1 -> store.hooks(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let { hits += hitsFromHook(seq, it.hook, defs[it.hook.hookId], text, caseSensitive) }
                 2 -> db.rawQuery("SELECT method, path, start_ts, end_ts FROM net_x WHERE session_id=? AND last_seq=?", arrayOf("$sessionId", "$seq")).use { c ->
                     while (c.moveToNext()) {
                         val resp = role == ValueExtractor.ROLE_RESP
+                        val ok = ValueExtractor.docid(seq, 2, role) in exact
                         hits += ValueHit(
                             if (resp) c.getLong(3) else c.getLong(2), 2, seq, if (resp) ValueExtractor.ROLE_RESP else ValueExtractor.ROLE_REQ, 0,
-                            (if (resp) "respuesta de " else "pedido de ") + "${c.getString(0)} ${c.getString(1)}", text,
+                            (if (resp) "respuesta de " else "pedido de ") + "${c.getString(0)} ${c.getString(1)}" + (if (ok) "" else " (aproximada)"), text, approx = !ok,
                         )
                     }
                 }
             }
         }
-        val repo = CaptureRepo(store, sessionId, names)
-        val lc = text.trim().lowercase()
-        for (row in repo.search(text)) {
-            val cap = repo.get(row.id) ?: continue
-            val (path, _) = CaptureIndexer.texts(cap.copies, names).firstOrNull { it.second.contains(lc) } ?: continue
-            val step = path.substringBefore('.').substringBefore('[')
-            val role = when { step == "ret" -> ValueExtractor.ROLE_RET; step == "this" -> 256; else -> step.removePrefix("arg").toIntOrNull() ?: 0 }
-            hits += ValueHit(row.ts, 3, row.id, role, row.tid, "captura ${row.name} $path", text)  // value = lo buscado (el texto de la captura va en minúsculas)
+        // Capturas: se verifica con el texto indexado (capture_text.text_lc), sin cargar copias; las MÁS ANTIGUAS primero (la primera aparición).
+        // shortcut: text_lc va en minúsculas, así que las capturas son siempre insensibles a mayúsculas (aunque no pases --ci).
+        val lc = text.trim().lowercase().take(CaptureStore.MAX_QUERY)
+        if (lc.isNotEmpty()) {
+            val seen = HashSet<Long>()
+            store.readableDatabase.rawQuery(
+                "SELECT c.id, c.ts, c.tid, c.name, t.path FROM capture_text t JOIN captures c ON c.session_id=t.session_id AND c.id=t.capture_id " +
+                    "WHERE t.session_id=? AND instr(t.text_lc,?)>0 ORDER BY c.id, t.path LIMIT ${MAX_CANDIDATES + 1}",
+                arrayOf("$sessionId", lc),
+            ).use { c ->
+                var n = 0
+                while (c.moveToNext()) {
+                    if (++n > MAX_CANDIDATES) { capped = true; break }
+                    if (!seen.add(c.getLong(0))) continue  // la primera ruta que casa decide el rol
+                    val path = c.getString(4)
+                    val step = path.substringBefore('.').substringBefore('[')
+                    val role = when { step == "ret" -> ValueExtractor.ROLE_RET; step == "this" -> 256; else -> step.removePrefix("arg").toIntOrNull() ?: 0 }
+                    hits += ValueHit(c.getLong(1), 3, c.getLong(0), role, c.getInt(2), "captura ${c.getString(3)} $path", text)
+                }
+            }
         }
-        return analyze(text, hits, caseSensitive, limit)
+        return analyze(text, hits, caseSensitive, limit, capped)
     }
 
     /** Apariciones de un objeto `Clase@hash` (vía [ObjectQueries]; el índice de objetos lo mantiene el store). */

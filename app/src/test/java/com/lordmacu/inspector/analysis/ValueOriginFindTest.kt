@@ -62,4 +62,34 @@ class ValueOriginFindTest {
         assertEquals(listOf(0), r.path.map { it.src })
         assertEquals(1, ValueOrigin.find(st, id, "TK-7F3A", NameResolver.Raw, caseSensitive = false).path.size)
     }
+
+    @Test fun candidateCapMarksTruncated() = runBlocking {
+        val st = store(); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, defs + (1..ValueOrigin.MAX_CANDIDATES + 50).map { Enter(it.toLong(), 1, 0, 2, listOf(s("capx-$it"))) })
+        val r = ValueOrigin.find(st, id, "capx", NameResolver.Raw, limit = 10_000)
+        assertTrue(r.truncated); assertTrue(r.total <= ValueOrigin.MAX_CANDIDATES)
+    }
+
+    @Test fun oldestCaptureNotDroppedBeyond200() = runBlocking {
+        val st = store(); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, defs + listOf(CaptureStoreTest.def()) + (1..250).map { CaptureStoreTest.hook(it.toLong(), CaptureStoreTest.copy("tk-7f3a")) })
+        val r = ValueOrigin.find(st, id, "tk-7f3a", NameResolver.Raw, limit = 1000)
+        assertEquals(1L, r.origin!!.seq); assertEquals(250, r.total)
+    }
+
+    @Test fun netPrefixOnlyIsNeverOrigin() = runBlocking {
+        val st = store(); val id = st.openSession("1", 1, 1)
+        fun b(x: String) = x.toByteArray().let { WireValue.Bytes(it, false, it.size.toLong()) }
+        val body = "{\"t\":\"token123\"}"
+        st.appendBatch(id, listOf(
+            AgentMessage.HookDef(1, "net", "tls.write"), AgentMessage.HookDef(2, "net", "tls.read"),
+            AgentMessage.Hook(10, 1, 1, 0, 5, listOf(b("GET /items HTTP/1.1\r\nHost: h.test\r\n\r\n"))),
+            AgentMessage.Hook(20, 1, 2, 1, 5, listOf(b("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n$body"))),
+        ))
+        st.closeSession(id, 100, 0)
+        val prefix = ValueOrigin.find(st, id, "tok", NameResolver.Raw)
+        assertNull(prefix.origin); assertNull(prefix.first)
+        assertTrue(prefix.path.single().approx)
+        assertEquals(2, ValueOrigin.find(st, id, "token123", NameResolver.Raw).origin!!.src)
+    }
 }
