@@ -71,7 +71,7 @@ TEST_CASE("reconfigurar en caliente no pierde ni inventa fichas") {
   CHECK(takeAll(b, t + 10 * kSec, 100) == 0);
 }
 
-TEST_CASE("presupuesto de bytes: 1 MiB de rafaga, despues 256 KiB/s, a lo sumo una trama de mas") {
+TEST_CASE("presupuesto de bytes: 1 MiB de rafaga, despues kCaptureBytesPerSec (32 KiB/s), una trama de mas por hilo") {
   ByteBudget b;
   uint64_t t = 7000 * kSec;
   uint64_t got = 0;
@@ -79,7 +79,7 @@ TEST_CASE("presupuesto de bytes: 1 MiB de rafaga, despues 256 KiB/s, a lo sumo u
   CHECK(got >= kCaptureBurstBytes);
   CHECK(got <= kCaptureBurstBytes + 1000);
   got = 0;
-  uint64_t t2 = t + kSec;  // un segundo despues: unos 256 KiB mas
+  uint64_t t2 = t + kSec;  // un segundo despues: unos kCaptureBytesPerSec mas
   while (b.admit(t2)) { b.charge(t2, 1000); got += 1000; }
   CHECK(got >= kCaptureBytesPerSec - 1000);
   CHECK(got <= kCaptureBytesPerSec + 2000);

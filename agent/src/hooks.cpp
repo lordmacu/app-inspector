@@ -324,10 +324,11 @@ const Step* findStep(const Extract& ex, StepOp op) {
 // Pone los breakpoints de un metodo (sig = su firma: con firma * la de la sobrecarga). Con gArmMu tomado.
 void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const std::string& sig) {
   // Dedup por (m, hook): ClassPrepare + GetLoadedClasses arman la misma clase dos veces. Si un loader de la app se
-  // descarga y su ArtMethod* se reutiliza para la misma clase recargada, aqui se saltaria el re-armado (raro).
+  // descarga y su ArtMethod* se reutiliza para la misma clase recargada, aqui se saltaria el re-armado (raro); una captura
+  // cuya clase ya no existe (weak muerto) no cuenta: se vuelve a armar para la clase recargada (plugin recargado).
   for (int i = 0; i < std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed); i++) {
     const Armed* a = gArmed[i].load(std::memory_order_acquire);
-    if (a && a->m == m && a->hook == id) return;
+    if (a && a->m == m && a->hook == id && !(a->capture && jni->IsSameObject(a->cls, nullptr))) return;
   }
   const HookSpec& h = gTable[id];
   jint mods = 0;
@@ -343,9 +344,6 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   a->isStatic = (mods & 0x0008) != 0;
   a->sig = sig;
   a->capture = h.capture != nullptr;
-  // Captura: weak de la clase (nunca se libera, como el Armed). Sin ella no se arma: un ArtMethod* reutilizado tras
-  // descargar el loader dispararia la captura con otros parametros.
-  if (a->capture && !(a->cls = jni->NewWeakGlobalRef(k))) { jni->ExceptionClear(); return; }
   splitSignature(sig.c_str(), a->params, a->ret);  // ya validada (o la da JVMTI)
   ParsedSig parsed;
   jint argsSize = 0, maxLocals = 0;
@@ -390,8 +388,14 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   }
   if (a->zeroIsTarget) HLOG("gancho %u: la location 0 es destino de un salto (se suprimen entradas repetidas)", hookWireId(id, gCount));
 
+  // Captura: weak de la clase (nunca se libera, como el Armed publicado). Sin ella no se arma: un ArtMethod* reutilizado
+  // tras descargar el loader dispararia la captura con otros parametros. Recien aqui, despues de las salidas tempranas.
+  if (a->capture && !(a->cls = jni->NewWeakGlobalRef(k))) { jni->ExceptionClear(); return; }
   // El HOOK_DEF va al registro ANTES de cualquier breakpoint: ningun HOOK de este gancho sale sin su definicion.
-  if (!setStatus(id, kHookAvailable, nullptr)) return;
+  if (!setStatus(id, kHookAvailable, nullptr)) {
+    if (a->cls) jni->DeleteWeakGlobalRef(a->cls);
+    return;
+  }
 
   // Publicar antes de poner los breakpoints: uno puede disparar enseguida en otro hilo.
   Armed* pub = a.release();
@@ -1401,7 +1405,11 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     copies += static_cast<CopyFrom>(ex.steps[i].a) == CopyFrom::Args ? std::min<size_t>(c.a->params.size(), 8) : 1;
   copies = std::min(copies, kMaxCopies);
   size_t need = copies * o.bytes + 1024;
-  if (hookRingFree() < need + kCaptureRingReserve && (indirectBytes() + need > kCaptureIndirectMax || hookRoom() < need)) {
+  // Una trama >= kIndirectMin va siempre fuera del ring (emit): esa solo con el tope de 2 MiB fuera del ring; una chica
+  // tambien entra si deja la reserva de 32 KiB en el ring del hilo. El tope fuera del ring se lee y despues se usa: con
+  // hilos concurrentes se puede pasar hasta una `need` por hilo.
+  bool inRing = need < kIndirectMin && hookRingFree() >= need + kCaptureRingReserve;
+  if (!inRing && (indirectBytes() + need > kCaptureIndirectMax || hookRoom() < need)) {
     cnt.omitted.fetch_add(1, std::memory_order_relaxed);
     return;
   }
@@ -1485,8 +1493,8 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     truncated = cnt.truncated.fetch_add(1, std::memory_order_relaxed) + 1;
     patchInt(f, truncatedAt, truncated);
   }
+  gCapBudget[d].charge(nowNanos(), f.size());  // la CPU de la copia ya se gasto, salga o no
   if (emit(f.data(), f.size(), Channel::Hooks)) {
-    gCapBudget[d].charge(nowNanos(), f.size());
     cnt.reportedOmitted.store(omitted, std::memory_order_relaxed);
     cnt.reportedTruncated.store(truncated, std::memory_order_relaxed);
   } else {

@@ -57,7 +57,8 @@ class TokenBucket {
 
 // Presupuesto de bytes de un gancho capture (el limitador real de las capturas): GCRA en bytes en un solo atomico.
 // admit: queda presupuesto (tat <= now + rafaga). charge: despues de la copia se cobra el tamano real de la trama, asi
-// que a lo sumo se pasa por una trama (ya acotada por bytes x copias). Sin locks; apto para el callback.
+// que se pasa a lo sumo por una trama por hilo concurrente (admit lee, no reserva; cada trama acotada por bytes x copias).
+// Se cobra aunque la trama no salga: la CPU de la copia ya se gasto. Sin locks; apto para el callback.
 // 32 KiB/s: medido en el emulador compartido (0,6-1,2 ms por captura de ~0,8 KiB, con y sin CheckJNI) da ~40 capturas/s,
 // unos 25-50 ms/s de CPU sostenida (<= 5 % de un nucleo); la rafaga de 1 MiB deja pasar enteras ~1200 capturas chicas.
 constexpr uint64_t kCaptureBytesPerSec = 32 * 1024, kCaptureBurstBytes = 1024 * 1024;

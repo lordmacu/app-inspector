@@ -190,7 +190,7 @@ struct Walk {
 // Copia `root` (referencia; un primitivo lo escribe quien llama) a profundidad `depth` (1 = solo la raiz como nodo).
 // Nodo 0 = raiz; cola en anchura; ciclos y objetos compartidos apuntan al nodo ya visto (hash de identidad + same).
 // Topes de `o`: nodos, campos, elems, tiempo (reloj de A antes de cada nodo despues de la raiz y cada 32 campos; hasta
-// deadlineNs, el del disparo, o o.ms si es 0) y bytes (cap del CopyWriter). Al pasarse deja de
+// deadlineNs, el del disparo, o o.ms si es 0: si ya se paso, de la raiz salen la cabecera y sus primeros 32 campos) y bytes (cap del CopyWriter). Al pasarse deja de
 // expandir y marca la bandera (1 tiempo, 2 bytes, 4 nodos, 8 campos/elementos, 16 error JNI). Devuelve las banderas;
 // el largo es lo que escribio cw (0 = ni la cabecera entro).
 template <class A>

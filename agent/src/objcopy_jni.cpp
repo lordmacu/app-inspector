@@ -54,7 +54,7 @@ struct JniAccess {
         if (id) ti->SetTag(k, reg.tagFor(id));
       }
       if (sig) ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
-      tColdNs += monoNs() - t0;
+      if (id) tColdNs += monoNs() - t0;  // solo si quedo registrada: una vez por clase (registro lleno: cuenta para ms)
     }
     jni->DeleteLocalRef(k);
     const std::string* s = reg.sig(id);
@@ -75,7 +75,7 @@ struct JniAccess {
     jclass k = jni->GetObjectClass(o);
     if (!k) { ok(); return nullptr; }
     const ClassLayout* l = layoutFor(ti, jni, k, id);
-    tColdNs += monoNs() - t0;
+    if (l) tColdNs += monoNs() - t0;  // solo si se publico (un layout que falla se reintenta: cuenta para ms)
     jni->DeleteLocalRef(k);
     ok();
     return l;

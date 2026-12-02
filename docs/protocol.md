@@ -253,7 +253,7 @@ Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,ar
   → `UNREADABLE`. El `nombre` de una captura admite mayúsculas (`[A-Za-z][A-Za-z0-9_.]*`).
 - 8.ª columna opcional (nunca vacía; si no hay opciones, 7 columnas), separadas por coma: `nodos=` (128, máx. 1024), `campos=`
   (64/512), `elems=` (32/256), `bytes=` (16 384/60 000, por copia), `ms=` (2/20, por disparo: todas las copias de una
-  llamada comparten ese tiempo; la raíz de cada copia se escribe siempre), `porSeg=` (1000/1000), `rafaga=` (1000/1000) y `off`
+  llamada comparten ese tiempo; de la raíz de cada copia salen siempre la cabecera y sus primeros 32 campos/elementos), `porSeg=` (1000/1000), `rafaga=` (1000/1000) y `off`
   (pausada). Cada una ≥ 1. Opción desconocida o fuera de rango → línea inválida. `porSeg`/`rafaga` son solo un freno por
   llamadas (un método caliente de copias vacías); el límite real es el **presupuesto de bytes** de cada gancho capture,
   fijo en el agente: 32 KiB/s sostenidos y 1 MiB de ráfaga (se cobra el tamaño real de cada `HOOK`). El tiempo de preparar
