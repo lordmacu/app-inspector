@@ -17,7 +17,7 @@ function trim(v, key, st) {
 }
 
 // La lista más larga del árbol: { owner, key, len } (owner[key] es el array).
-function longest(v, best = { len: 1 }) {
+function longest(v, best = { len: 0 }) {
   if (Array.isArray(v)) v.forEach((x, i) => { if (v.length > best.len) Object.assign(best, { owner: v, key: null, len: v.length }); longest(x, best); });
   else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) {
     if (Array.isArray(x) && x.length > best.len) Object.assign(best, { owner: v, key: k, len: x.length });
@@ -30,20 +30,25 @@ function longest(v, best = { len: 1 }) {
 export function compact(result) {
   const st = { cut: false };
   const r = trim(result, '', st);
+  const isObj = r && typeof r === 'object' && !Array.isArray(r);
+  if (st.cut && isObj) r.truncated = true; // se marca antes de medir: la marca cuenta dentro del tope
   while (size(r) > LIMITS.maxResponseBytes) {
     const b = longest(r);
     if (!b.owner || b.key === null) break;
-    const keep = Math.floor(b.len / 2);
-    const kept = b.owner[b.key].slice(0, keep);
-    b.owner[b.key] = kept;
-    st.cut = true;
+    b.owner[b.key] = b.owner[b.key].slice(0, Math.floor(b.len / 2));
+    if (isObj) r.truncated = true;
     // `next` se pagina con --after <seq>: si recortamos la página, la siguiente empieza tras el último evento conservado
-    const last = kept.at(-1)?.seq;
+    const last = b.owner[b.key].at(-1)?.seq;
     if (typeof last === 'number' && 'next' in b.owner) b.owner.next = last;
   }
-  if (size(r) > LIMITS.maxResponseBytes) { // sin listas que recortar: se corta el JSON entero
-    return { truncated: true, partial: JSON.stringify(r).slice(0, LIMITS.maxResponseBytes - 200) };
+  if (size(r) <= LIMITS.maxResponseBytes) return r;
+  // sin listas que recortar: se corta el JSON por bytes hasta que el envoltorio (con sus escapes) quepa
+  const buf = Buffer.from(JSON.stringify(r));
+  let n = LIMITS.maxResponseBytes;
+  for (;;) {
+    const out = { truncated: true, partial: buf.subarray(0, n).toString('utf8') };
+    const over = size(out) - LIMITS.maxResponseBytes;
+    if (over <= 0) return out;
+    n = Math.max(0, n - Math.ceil(over / 6)); // un byte puede escaparse hasta en 6 (\u00XX)
   }
-  if (st.cut && r && typeof r === 'object' && !Array.isArray(r)) r.truncated = true;
-  return r;
 }

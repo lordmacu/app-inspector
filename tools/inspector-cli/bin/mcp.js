@@ -15,7 +15,7 @@ function makeAsk({ serial, verify }) {
     if (verify) await verifyPeer(serial);
     try { return await query(r.line, { serial, timeoutMs: r.timeoutMs }); } catch (e) {
       if (e.code === 4 && e.message === 'pedido no válido') {
-        const err = new InspectorError(`esta versión del Inspector no soporta \`${r.line.split(' ')[0]}\``, 4);
+        const err = new InspectorError(`esta versión del Inspector no soporta \`${r.line.split(' ')[0]}\` o rechazó los argumentos (revisa pkg, sesión y texto)`, 4);
         err.unsupported = true;
         throw err;
       }

@@ -43,3 +43,20 @@ test('Review Focus 4: next pide la página siguiente', async () => {
   await client.callTool({ name: 'inspector_trace', arguments: { pkg: 'com.lordmacu.fixture', after: r1.next } });
   assert.equal(srv.lines.at(-1), `trace com.lordmacu.fixture live --after ${r1.next} --limit 200`);
 });
+
+test('sin listas: comillas y multibyte caben en 24 KB medidos en bytes, con truncated dentro', () => {
+  const quotes = {}; const multi = {};
+  for (let i = 0; i < 100; i++) { quotes['k' + i] = '"'.repeat(500); multi['k' + i] = 'ñ€😀'.repeat(150); }
+  for (const o of [quotes, multi, { a: quotes, b: multi }]) {
+    const r = compact(o);
+    assert.equal(r.truncated, true);
+    assert.ok(bytes(r) <= 24576, String(bytes(r)));
+  }
+});
+
+test('una lista de un solo elemento enorme también se recorta', () => {
+  const big = {}; for (let i = 0; i < 100; i++) big['k' + i] = 'y'.repeat(500);
+  const r = compact({ items: [big] });
+  assert.ok(bytes(r) <= 24576);
+  assert.equal(r.truncated, true);
+});

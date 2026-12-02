@@ -1,24 +1,28 @@
 import { z } from 'zod';
+
+z.config(z.locales.es()); // mensajes de validación en español
 import { ops } from './ops.js';
 import { InspectorError } from './transport.js';
 import { LIMITS } from './compact.js';
 
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
-const session = z.union([z.literal('live'), z.number().int().positive()]).optional()
+const session = z.union([z.literal('live'), z.number().int().positive(), z.string().regex(/^[1-9][0-9]{0,17}$/, 'id de sesión no válido')]).optional()
   .describe('Sesión: un id numérico o "live" (por defecto, la viva o la última guardada)');
 const sess = (s) => String(s ?? 'live');
 const usage = (m) => new InspectorError(m, 2);
 
-// Texto libre y clases viajan con %XX en los comandos de memoria (fase 5): los bytes UTF-8 fuera de `keep` se codifican.
+// Texto libre y clases viajan con %XX en los comandos de memoria : los bytes UTF-8 fuera de `keep` se codifican.
 const enc = (s, keep) => [...Buffer.from(String(s), 'utf8')]
   .map((b) => (keep.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join('');
 const encText = (s) => enc(s, /[A-Za-z0-9._+-]/);
 const encClass = (s) => enc(s, /[A-Za-z0-9_.$-]/);
 const encRef = (r) => (r.includes('@') ? `${encClass(r.slice(0, r.lastIndexOf('@')))}@${r.slice(r.lastIndexOf('@') + 1)}` : r);
+const MAXI = 2147483647;
 const flag = (name, v) => (v ? [`--${name}`] : []);
 const val = (name, v) => (v === undefined || v === null ? [] : [`--${name}`, v]);
 
 const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const DEST = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (e.unsupported si el comando no existe en esta versión)
@@ -34,13 +38,13 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'Lista las sesiones de captura de una app (la viva y las guardadas) con su id. Úsalo para obtener el parámetro session de otras herramientas.',
       { pkg }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'sessions'))),
     def('inspector_trace', 'Traza de métodos',
-      `Devuelve eventos de la traza de métodos (seq, ts, hilo, kind, profundidad, método, args, ret, threw) más next y truncated. Límite por defecto ${LIMITS.traceDefault}, máximo ${LIMITS.traceMax}; la respuesta se recorta a ${LIMITS.maxResponseBytes / 1024} KB: pide la página siguiente con after = next. Requiere la API de consultas (fase 9) en el Inspector.`,
+      `Devuelve eventos de la traza de métodos (seq, ts, hilo, kind, profundidad, método, args, ret, threw) más next y truncated. Límite por defecto ${LIMITS.traceDefault}, máximo ${LIMITS.traceMax}; la respuesta se recorta a ${LIMITS.maxResponseBytes / 1024} KB: pide la página siguiente con after = next. Requiere un Inspector con consulta de traza.`,
       {
         pkg, session,
         limit: z.number().int().min(1).max(LIMITS.traceMax).optional().describe(`Eventos por página (por defecto ${LIMITS.traceDefault})`),
-        after: z.number().int().min(0).optional().describe('Devuelve eventos con seq posterior (usa el next de la respuesta anterior)'),
+        after: z.number().int().min(0).max(MAXI).optional().describe('Devuelve eventos con seq posterior (usa el next de la respuesta anterior)'),
         include: z.array(z.string()).optional().describe('Prefijos de paquete/clase a incluir'),
-        sinceSeconds: z.number().min(0).optional().describe('Solo los últimos N segundos'),
+        sinceSeconds: z.number().int().min(0).max(86400).optional().describe('Solo los últimos N segundos'),
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'trace', sess(a.session), ...val('after', a.after),
         ...val('limit', a.limit ?? LIMITS.traceDefault),
         ...val('since-ms', a.sinceSeconds === undefined ? undefined : Math.round(a.sinceSeconds * 1000)),
@@ -49,13 +53,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
       `Devuelve eventos de sistema (red, UI, logs…) con seq, ts, categoría, nombre y texto, más next. Límite por defecto ${LIMITS.traceDefault}; pagina con after = next.`,
       {
         pkg, session, category: z.string().optional().describe('Categoría, p. ej. net'),
-        limit: z.number().int().min(1).max(LIMITS.traceMax).optional(), after: z.number().int().min(0).optional(),
+        limit: z.number().int().min(1).max(LIMITS.traceMax).optional(), after: z.number().int().min(0).max(MAXI).optional(),
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'events', sess(a.session), ...val('category', a.category),
         ...val('after', a.after), ...val('limit', a.limit ?? LIMITS.traceDefault)))),
     def('inspector_find_value', 'Buscar un valor',
-      'Busca un texto y devuelve { origin, heap, captures }: origin = de dónde sale en la traza/red (fase 6), heap = coincidencias en el heap vivo (fase 5, máx. 50), captures = capturas guardadas que lo contienen (fase 5). Una parte que su fase aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
+      'Busca un texto y devuelve { origin, heap, captures }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
       { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures']).optional() },
       RO, async (a, ctx) => {
+        if (encText(a.text).length > 300) throw usage('el texto es demasiado largo una vez codificado (máx. 300 caracteres codificados; con acentos o símbolos usa un texto más corto)');
         const where = a.where ?? 'all';
         const parts = {
           origin: ops.raw(a.pkg, 'find-value', sess(a.session), a.text),
@@ -66,13 +71,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
         const out = {};
         for (const k of keys) {
           try { out[k] = await send(ctx, parts[k]); } catch (e) {
-            if (e instanceof InspectorError && e.unsupported) out[k] = { unavailable: e.message }; else throw e;
+            if (!(e instanceof InspectorError)) throw e;
+            out[k] = e.unsupported ? { unavailable: e.message } : { error: e.message };
           }
         }
         return out;
       }),
     def('inspector_screen', 'Pantalla actual',
-      'Devuelve la pantalla/actividad actual de la app, los spans recientes y los toques (fase 3).', { pkg }, RO, (a, ctx) => send(ctx, ops.screen(a.pkg))),
+      'Devuelve la pantalla/actividad actual de la app, los spans recientes y los toques.', { pkg }, RO, (a, ctx) => send(ctx, ops.screen(a.pkg))),
     def('inspector_ui_tree', 'Árbol de vistas',
       `Devuelve el árbol de vistas accesible de la app (nodos con cls, viewId, text, bounds, clickable). Máx. ${LIMITS.uiNodes} nodos por defecto; maxNodes lo ajusta; truncated indica recorte.`,
       { pkg, maxNodes: z.number().int().min(1).max(2000).optional() }, RO, async (a, ctx) => {
@@ -88,11 +94,11 @@ export function toolDefinitions({ readOnly = false } = {}) {
         ? ops.raw(a.pkg, 'net-get', sess(a.session), a.id, '--max-body', LIMITS.maxBody)
         : ops.raw(a.pkg, 'net', sess(a.session), ...val('url', a.url)))),
     def('inspector_heap_find', 'Instancias en el heap',
-      `Busca instancias vivas de una clase en el heap (fase 5): devuelve handles y resumen, hasta max (por defecto ${LIMITS.heapObjects}, tope 1000).`,
+      `Busca instancias vivas de una clase en el heap: devuelve handles y resumen, hasta max (por defecto ${LIMITS.heapObjects}, tope 1000).`,
       { pkg, class: z.string().min(1).describe('Nombre completo de la clase'), max: z.number().int().min(1).max(1000).optional() }, RO,
       (a, ctx) => send(ctx, ops.raw(a.pkg, 'heap', encClass(a.class), '--max', a.max ?? LIMITS.heapObjects))),
     def('inspector_object', 'Inspeccionar un objeto',
-      'Muestra los campos de un objeto del heap (fase 5) por handle numérico o Clase@hash; field = índice de un campo.',
+      'Muestra los campos de un objeto del heap por handle numérico o Clase@hash; field = índice de un campo.',
       { pkg, ref: z.string().min(1).describe('Handle (n o #n) o Clase@hash'), field: z.number().int().min(0).optional() }, RO,
       (a, ctx) => send(ctx, ops.raw(a.pkg, 'object', encRef(a.ref.replace(/^#/, '')), ...val('field', a.field)))),
     def('inspector_get', 'Leer un valor',
@@ -102,7 +108,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'Lista los métodos de una clase ({name, sig, static, real}); inherited=true incluye los heredados.',
       { pkg, class: z.string().min(1), inherited: z.boolean().optional() }, RO, (a, ctx) => send(ctx, ops.methods(a.pkg, a.class, { inherited: a.inherited }))),
     def('inspector_summary', 'Resumen de la sesión',
-      'Devuelve el resumen de una sesión (fase 8): qué pasó, hilos, red y excepciones.',
+      'Devuelve el resumen de una sesión: qué pasó, hilos, red y excepciones.',
       { pkg, session }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'summary', sess(a.session)))),
     def('inspector_launch', 'Relanzar la app',
       'RELANZA la app (la cierra y la abre de nuevo); con trace=true arranca con la traza activada. Devuelve {pkg, trace, started, state}.',
@@ -112,37 +118,39 @@ export function toolDefinitions({ readOnly = false } = {}) {
 
   const actions = [
     def('inspector_call', 'Llamar a un método',
-      'EJECUTA un método de la app (fase 7; requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON; on = #n o Clase@hash para instancia.',
+      'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON; on = #n o Clase@hash para instancia.',
       {
         pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).optional(), on: z.string().optional(),
-        onMain: z.boolean().optional(), timeoutSeconds: z.number().positive().max(60).optional(),
-      }, ACT, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onMain: a.onMain, timeout: a.timeoutSeconds }))),
+        onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
+      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onMain: a.onMain, timeout: a.timeoutSeconds }))),
     def('inspector_breakpoint', 'Puntos de parada',
-      'Gestiona puntos de parada (fase 7, "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id), list, wait (timeoutSeconds?), resume (parkId o "all", step?), frame (parkId, depth). Pausa hilos de la app: se reanudan solos al agotar el tiempo.',
+      'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id), list, wait (timeoutSeconds?), resume (parkId o "all", step?), frame (parkId, depth). Pausa hilos de la app: se reanudan solos al agotar el tiempo.',
       {
         pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'frame']), method: z.string().optional(), sig: z.string().optional(),
-        line: z.number().int().positive().optional(), once: z.boolean().optional(), main: z.boolean().optional(),
-        timeoutSeconds: z.number().positive().max(60).optional(), condition: z.string().optional(),
+        line: z.number().int().positive().max(MAXI).optional(), once: z.boolean().optional(), main: z.boolean().optional(),
+        timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional(),
         id: z.number().int().positive().optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
-        step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).optional(),
-      }, ACT, (a, ctx) => {
+        step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).max(10000).optional(),
+      }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`bp ${a.action} necesita ${k}`); return a[k]; };
         const rest = {
           set: () => ['set', need('method'), ...val('sig', a.sig), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', a.condition)],
           clear: () => ['clear', need('id')], list: () => ['list'], wait: () => ['wait', ...val('timeout', a.timeoutSeconds)],
           resume: () => ['resume', need('parkId'), ...(a.step ? [a.step] : [])], frame: () => ['frame', need('parkId'), need('depth')],
         }[a.action]();
-        return send(ctx, ops.raw(a.pkg, 'bp', ...rest));
+        const r = ops.raw(a.pkg, 'bp', ...rest);
+        if (a.action === 'wait') r.timeoutMs = ((a.timeoutSeconds ?? 60) + 10) * 1000;
+        return send(ctx, r);
       }),
     def('inspector_rule', 'Reglas de valores y de red',
-      'Gestiona reglas de intervención (fase 7). kind=value: add con valueKind return (method, value) o arg (method, argIndex, value), opcionales sig, condition, once; kind=net: add con httpMethod (o *), pattern, body, status?, headers?, once?. clear (id) y list para ambos. Cambian el comportamiento de la app hasta inspector_undo_all.',
+      'Gestiona reglas de intervención. kind=value: add con valueKind return (method, value) o arg (method, argIndex, value), opcionales sig, condition, once; kind=net: add con httpMethod (o *), pattern, body, status?, headers?, once?. clear (id) y list para ambos. Cambian el comportamiento de la app hasta inspector_undo_all.',
       {
         pkg, kind: z.enum(['value', 'net']), action: z.enum(['add', 'clear', 'list']),
-        valueKind: z.enum(['return', 'arg']).optional(), method: z.string().optional(), argIndex: z.number().int().min(0).optional(), value: z.string().optional(),
+        valueKind: z.enum(['return', 'arg']).optional(), method: z.string().optional(), argIndex: z.number().int().min(0).max(255).optional(), value: z.string().optional(),
         sig: z.string().optional(), condition: z.string().optional(), once: z.boolean().optional(), id: z.number().int().positive().optional(),
         httpMethod: z.string().optional(), pattern: z.string().optional(), status: z.number().int().min(100).max(599).optional(),
         headers: z.array(z.string()).optional(), body: z.string().optional(),
-      }, ACT, (a, ctx) => {
+      }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`rule ${a.kind} ${a.action} necesita ${k}`); return a[k]; };
         const cmd = a.kind === 'net' ? 'net-rule' : 'rule';
         let rest;
@@ -154,7 +162,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, ops.raw(a.pkg, cmd, ...rest));
       }),
     def('inspector_undo_all', 'Deshacer todo',
-      'Quita todas las reglas, puntos de parada y pausas activas y reanuda los hilos (fase 7). Devuelve el estado.',
+      'Quita todas las reglas, puntos de parada y pausas activas y reanuda los hilos. Devuelve el estado.',
       { pkg }, ACT, (a, ctx) => send(ctx, ops.raw(a.pkg, 'iv', 'undo-all'))),
   ];
   return [...read, ...actions];

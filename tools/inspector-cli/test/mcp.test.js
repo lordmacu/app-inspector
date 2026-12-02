@@ -5,6 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startFakeServer, makeFakeAdb } from './fake-server.js';
 import { createServer } from '../bin/mcp.js';
 import { close } from '../lib/transport.js';
+import { fileURLToPath } from 'node:url';
 
 let srv, n = 0;
 before(async () => {
@@ -101,4 +102,93 @@ test('acciones: call y breakpoint arman la línea del protocolo', async () => {
   assert.equal(srv.lines.at(-1), `bp ${PKG} set a.B.c --once --timeout 3`);
   const r = await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'clear' } });
   assert.equal(r.isError, true); // falta id
+});
+
+test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-rule, bp wait, undo_all', async () => {
+  const c = await connect();
+  const call = async (name, args) => { const r = await c.callTool({ name, arguments: { pkg: PKG, ...args } }); assert.ok(!r.isError, text(r)); return srv.lines.at(-1); };
+  assert.equal(await call('inspector_trace', { session: 7, limit: 50, after: 3, include: ['a.b', 'c.d'], sinceSeconds: 2 }),
+    `trace ${PKG} 7 --after 3 --limit 50 --since-ms 2000 --include a.b --include c.d`);
+  assert.equal(await call('inspector_trace', { session: '12' }), `trace ${PKG} 12 --limit 200`);
+  assert.equal(await call('inspector_events', { category: 'net', after: 5 }), `events ${PKG} live --category net --after 5 --limit 200`);
+  assert.equal(await call('inspector_network', { session: 2, url: 'a/b' }), `net ${PKG} 2 --url a/b`);
+  assert.equal(await call('inspector_network', { id: 9 }), `net-get ${PKG} live 9 --max-body 8192`);
+  assert.equal(await call('inspector_heap_find', { class: '[Ljava.lang.String;', max: 10 }), `heap ${PKG} %5BLjava.lang.String%3B --max 10`);
+  assert.equal(await call('inspector_object', { ref: '#12', field: 2 }), `object ${PKG} 12 --field 2`);
+  assert.equal(await call('inspector_object', { ref: 'a.B$C@1f' }), `object ${PKG} a.B$C@1f`);
+  assert.equal(await call('inspector_rule', { kind: 'value', action: 'add', valueKind: 'return', method: 'a.B.c', value: '99', once: true }), `rule ${PKG} return a.B.c 99 --once`);
+  assert.equal(await call('inspector_rule', { kind: 'net', action: 'add', httpMethod: 'GET', pattern: '*/config', status: 200, body: 'x' }), `net-rule ${PKG} GET */config --status 200 --body x`);
+  assert.equal(await call('inspector_rule', { kind: 'net', action: 'list' }), `net-rule ${PKG} list`);
+  assert.equal(await call('inspector_breakpoint', { action: 'wait', timeoutSeconds: 3 }), `bp ${PKG} wait --timeout 3`);
+  assert.equal(await call('inspector_undo_all', {}), `iv ${PKG} undo-all`);
+});
+
+test('pkg inválido y salto de línea en un argumento → isError', async () => {
+  const c = await connect();
+  const n = srv.lines.length;
+  const bad = await c.callTool({ name: 'inspector_screen', arguments: { pkg: 'no es paquete' } });
+  assert.equal(bad.isError, true);
+  const nl = await c.callTool({ name: 'inspector_get', arguments: { pkg: PKG, target: 'a\nb' } });
+  assert.equal(nl.isError, true);
+  assert.match(text(nl), /saltos de línea/);
+  assert.equal(srv.lines.length, n, 'no se mandó nada al socket');
+});
+
+test('esquema inválido → error de validación del esquema, en español', async () => {
+  const c = await connect();
+  const r = await c.callTool({ name: 'inspector_screen', arguments: {} });
+  assert.equal(r.isError, true);
+  assert.match(text(r), /validation|Entrada inválida/);
+  assert.match(text(r), /se esperaba texto/);
+});
+
+test('find_value: texto demasiado largo una vez codificado → error de uso; un error de una parte no pierde las otras', async () => {
+  const c = await connect();
+  const r = await c.callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'é'.repeat(100) } });
+  assert.equal(r.isError, true);
+  assert.match(text(r), /demasiado largo/);
+  const r2 = await c.callTool({ name: 'inspector_find_value', arguments: { pkg: 'com.lordmacu.ausente', text: 'x' } });
+  assert.ok(!r2.isError);
+  const j = JSON.parse(text(r2));
+  assert.match(j.origin.error, /no hay sesiones/);
+  assert.match(j.heap.error, /no hay sesiones/);
+});
+
+test('anotaciones: call, rule y breakpoint destructivas; undo_all y launch no', async () => {
+  const { tools } = await (await connect()).listTools();
+  const d = Object.fromEntries(tools.map((t) => [t.name, t.annotations.destructiveHint]));
+  assert.deepEqual([d.inspector_call, d.inspector_rule, d.inspector_breakpoint, d.inspector_undo_all, d.inspector_launch], [true, true, true, false, false]);
+});
+
+test('paginación: tras un recorte real de compact, after = next pide desde donde se cortó', async () => {
+  srv.replies = { trace: JSON.stringify({ events: Array.from({ length: 5000 }, (_, i) => ({ seq: i + 1, method: 'a.B.c', args: 'x'.repeat(30) })), next: 5001, truncated: false }) };
+  try {
+    const c = await connect();
+    const j = JSON.parse(text(await c.callTool({ name: 'inspector_trace', arguments: { pkg: PKG } })));
+    assert.equal(j.truncated, true);
+    assert.equal(j.next, j.events.at(-1).seq);
+    assert.ok(j.next < 5000);
+    await c.callTool({ name: 'inspector_trace', arguments: { pkg: PKG, after: j.next } });
+    assert.equal(srv.lines.at(-1), `trace ${PKG} live --after ${j.next} --limit 200`);
+  } finally { delete srv.replies; }
+});
+
+test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
+  const { spawn } = await import('node:child_process');
+  const p = spawn(process.execPath, [fileURLToPath(new URL('../bin/mcp.js', import.meta.url)), '--serial', 'stdio-1', '--no-verify-peer'], { env: process.env });
+  let out = '';
+  p.stdout.on('data', (d) => { out += d; });
+  const send = (o) => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n');
+  send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+  send({ method: 'notifications/initialized' });
+  send({ id: 2, method: 'tools/list' });
+  send({ id: 3, method: 'tools/call', params: { name: 'inspector_screen', arguments: { pkg: PKG } } });
+  await new Promise((res) => { const t = setInterval(() => { if (out.split('\n').filter(Boolean).length >= 3) { clearInterval(t); res(); } }, 20); });
+  const done = new Promise((res) => p.on('close', res));
+  p.stdin.end();
+  await done;
+  const lines = out.split('\n').filter(Boolean);
+  assert.equal(lines.length, 3);
+  for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 18);
 });
