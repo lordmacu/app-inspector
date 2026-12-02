@@ -1,0 +1,87 @@
+# Casos compartidos de la gramatica de condiciones (C++ ivcond_test y Kotlin ConditionTextTest).
+# Solo cuentan las lineas que empiezan con 'ok ' o 'bad '. Gramatica: <origen> (==|!=) <literal>;
+# origen = argN | this.<campo>:<tipo>[.<campo>:<tipo>...] | argN.<campo>:<tipo>[...] (1 a 3 saltos, tipo = descriptor JNI,
+# los saltos intermedios son objetos); literal = entero | true | false | null | "texto" (escapes \" \\ \n \t).
+# El espacio alrededor del operador es opcional. Mayusculas y minusculas importan (TRUE no es un literal).
+ok arg0==21
+ok arg0 == 21
+ok   arg0   !=   -5  
+ok arg12==0
+ok arg254==1
+ok arg0==null
+ok arg1==true
+ok arg1!=false
+ok arg0=="hola"
+ok arg0==""
+ok arg0=="con espacios y == dentro"
+ok arg0=="con \"comillas\" y \\ barra"
+ok arg0=="linea\ncon\ttab"
+ok arg0==9999999999
+ok arg3==-9223372036854775808
+ok this.nombre:Ljava/lang/String;=="x"
+ok this.nombre:Ljava/lang/String; != null
+ok this.mItems:Ljava/util/List;.size:I==0
+ok this.a:La/B;.b:Lc/D;.c:I!=3
+ok arg2.a:La/B;.b:Lc/D;.c:J==-1
+ok arg0.names:[Ljava/lang/String;==null
+ok arg0.flags:[I!=null
+ok arg0.vivo:Z==true
+ok this.inner$1:Lx/Y$Z;.v:I==7
+bad arg0
+bad arg0==
+bad ==1
+bad arg0=1
+bad arg0<1
+bad arg0>=1
+bad arg0=!1
+bad arg0===1
+bad this==null
+bad this.x==1
+bad this.x:==1
+bad this.x:Q==1
+bad this.x:Ljava/lang/String==1
+bad this.x:L;==1
+bad this.x:V==1
+bad this.:I==1
+bad this..x:I==1
+bad this.a:I.b:I==1
+bad this.a:[I.b:I==1
+bad this.a:La/B;.b:La/B;.c:La/B;.d:I==1
+bad argX==1
+bad arg==1
+bad arg-1==1
+bad arg255==1
+bad arg99999==1
+bad Arg0==1
+bad ARG0==1
+bad that.x:I==1
+bad arg0==1 && arg1==2
+bad arg0=="x
+bad arg0==x"
+bad arg0=="a" "b"
+bad arg0=="a"x
+bad arg0=="\q"
+bad arg0=="abc\"
+bad arg0==1.5
+bad arg0==abc
+bad arg0==TRUE
+bad arg0==Null
+bad arg0==--1
+bad arg0==-
+bad arg0==+1
+bad arg0==99999999999999999999
+bad arg0==9223372036854775808
+bad arg0==0x10
+bad this.1a:I==1
+bad this.a b:I==1
+ok arg007==1
+ok arg0==007
+ok arg0==-0
+ok arg0	==	1
+ok 	arg0==1	
+ok arg0=="ñ"
+ok this.nombre:Ljava/lang/String;.x:I==1
+bad this.x:[==1
+bad this.x:[L;==1
+bad arg0==1 2
+bad arg0==0x

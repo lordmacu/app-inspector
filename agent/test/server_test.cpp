@@ -2,6 +2,7 @@
 #include <unistd.h>
 
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "doctest.h"
@@ -78,4 +79,62 @@ TEST_CASE("0x87 llega a hooks.mem") {
   CHECK(gGot.max == 200);
   CHECK(gGot.hash == 42);
   close(sv[0]);
+}
+
+namespace {
+insp::IvCmd gIv;
+int gIvN = 0;
+void onIv(const insp::IvCmd& c) { gIv = c; gIvN++; }
+
+// Escribe en otro hilo (un socketpair no admite 1 MiB sin lector) y lee con el servidor.
+void feed(const std::vector<uint8_t>& bytes, const insp::ServerHooks& h) {
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  std::thread t([&] {
+    for (size_t off = 0; off < bytes.size();) {
+      ssize_t k = write(sv[1], bytes.data() + off, bytes.size() - off);
+      if (k <= 0) break;  // el servidor corto: nadie lee mas
+      off += (size_t)k;
+    }
+    close(sv[1]);
+  });
+  insp::serverReadCommandsForTest(sv[0], h);
+  close(sv[0]);  // destraba al escritor si el servidor corto antes
+  t.join();
+}
+}  // namespace
+
+TEST_CASE("0x93 de 1 MiB llega a hooks.iv") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.iv = onIv;
+  const uint32_t body = 1024 * 1024;
+  std::vector<uint8_t> f;
+  insp::WireWriter w(f);
+  w.begin(insp::CMD_IV_NET_RULE_SET);
+  w.u32(1); w.u16(1); w.str("GET"); w.str("*/c"); w.u8(0); w.u32(body);
+  f.insert(f.end(), body, 'x');
+  w.end();
+  gIvN = 0;
+  feed(f, h);
+  REQUIRE(gIvN == 1);
+  CHECK(gIv.type == 0x93);
+  CHECK(gIv.body.size() == body);
+}
+
+TEST_CASE("0x8C de 70 KiB corta la conexion") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.iv = onIv;
+  std::vector<uint8_t> f;
+  insp::WireWriter w(f);
+  w.begin(insp::CMD_IV_BP_SET);
+  w.u32(1);
+  f.insert(f.end(), 70 * 1024, 'x');
+  w.end();
+  auto after = hex("05000000 8b 05000000");  // no se lee: ya cortamos
+  f.insert(f.end(), after.begin(), after.end());
+  gIvN = 0;
+  feed(f, h);
+  CHECK(gIvN == 0);
 }
