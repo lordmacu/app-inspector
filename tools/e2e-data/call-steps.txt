@@ -7,12 +7,16 @@ classes Lcom/lordmacu/fixture/api/Contador;
 open @3 field=INSTANCIA
 call Lcom/lordmacu/fixture/api/Contador; incrementar ()I on=@4
 open @4
-# 7: la app lanza -> status 11 con clase y mensaje.
+# 7: argumento objeto del tipo correcto (@4 = Contador) -> "valor=11".
+call static Lcom/lordmacu/fixture/api/Calculadora; describir (Lcom/lordmacu/fixture/api/Contador;)Ljava/lang/String; @4
+# 8: argumento objeto del tipo EQUIVOCADO (@3 = la Class de Contador, no una instancia) -> status 8, nunca abort de CheckJNI.
+call static Lcom/lordmacu/fixture/api/Calculadora; describir (Lcom/lordmacu/fixture/api/Contador;)Ljava/lang/String; @3
+# 9: la app lanza -> status 11 con clase y mensaje.
 call static Lcom/lordmacu/fixture/api/Falla; lanzar ()V
-# 8: vence el tiempo -> status 12 en ~1 s (el sueño se interrumpe).
+# 10: vence el tiempo -> status 12 en ~1 s (el sueño se interrumpe).
 call static Lcom/lordmacu/fixture/api/Lento; dormir (J)Ljava/lang/String; timeout=1000 10000
-# 9: el siguiente responde enseguida (el sueño se interrumpió); además llega IV_EVENT 7 "terminó tras".
+# 11: el siguiente responde enseguida (el sueño se interrumpió); además llega IV_EVENT 7 "terminó tras".
 call static Lcom/lordmacu/fixture/api/Calculadora; sumar (II)I 2 3
-# 10-11: en el hilo principal -> "main"; en el hilo dedicado -> "inspector-call".
+# 12-13: en el hilo principal -> "main"; en el hilo dedicado -> "inspector-call".
 call main static Lcom/lordmacu/fixture/api/Hilo; nombre ()Ljava/lang/String;
 call static Lcom/lordmacu/fixture/api/Hilo; nombre ()Ljava/lang/String;

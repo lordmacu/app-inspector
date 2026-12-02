@@ -108,14 +108,6 @@ std::vector<std::string> paramDescriptors(const std::string& sig) {
   return out;
 }
 
-jclass resolveClass(JNIEnv* jni, const std::string& desc) {
-  jclass k = nullptr;
-  if (!desc.empty() && desc[0] == 'L' && desc.back() == ';') k = jni->FindClass(desc.substr(1, desc.size() - 2).c_str());
-  else if (!desc.empty() && desc[0] == '[') k = jni->FindClass(desc.c_str());
-  if (jni->ExceptionCheck()) jni->ExceptionClear();
-  return k;
-}
-
 // valueOf de la clase boxed con el primitivo adentro. nullptr si falla.
 jobject boxValue(JNIEnv* jni, const IValue& v) {
   if (!v.boxed || v.boxSig.size() < 3) return nullptr;
@@ -191,17 +183,20 @@ bool buildArg(jvmtiEnv* ti, JNIEnv* jni, const std::string& desc, JType t, const
   jobject obj = nullptr;
   if (v.kind == IV_STRING) obj = newString(jni, v.s);
   else if (v.kind == IV_HANDLE) {
-    if (v.handle) { obj = objectForTag(ti, jni, (jlong)v.handle); if (!obj) { es = 8; em = "un argumento (handle) ya no existe"; return false; } }
+    if (!v.handle) { es = 8; em = "un argumento (handle) es 0"; return false; }  // 0 no es un objeto válido
+    obj = objectForTag(ti, jni, (jlong)v.handle);
+    if (!obj) { es = 8; em = "un argumento (handle) ya no existe"; return false; }
   } else if (v.kind == IV_BOXED) {
     obj = boxValue(jni, v); if (!obj) { es = 6; em = "no se pudo construir el argumento boxed"; return false; }
   }  // IV_NULL -> obj = nullptr
-  if (obj) {  // el tipo real contra el parametro (evita un aborto de CheckJNI por argumento incompatible)
-    jclass pc = resolveClass(jni, desc);
-    if (pc) {
-      bool ok = jni->IsInstanceOf(obj, pc);
-      jni->DeleteLocalRef(pc);
-      if (!ok) { es = 8; em = "un argumento no es del tipo del parámetro"; return false; }
-    }
+  if (obj) {  // el tipo real contra el parámetro (si no se verifica, un argumento del tipo equivocado abortaría CheckJNI)
+    // pickLoadedClass ve los classloaders hijos (plugins, dex dinámico), a diferencia de FindClass; si no resuelve, fallar cerrado.
+    PickKind pk;
+    jclass pc = pickLoadedClass(ti, jni, desc, pk);
+    if (!pc) { es = 8; em = "no se pudo resolver el tipo del parámetro " + desc; return false; }
+    bool ok = jni->IsInstanceOf(obj, pc);
+    jni->DeleteLocalRef(pc);
+    if (!ok) { es = 8; em = "un argumento no es del tipo del parámetro"; return false; }
   }
   out.l = obj;
   return true;
@@ -396,7 +391,7 @@ ApiSlot gPost;
 CallSlot gExpire;
 std::atomic<bool> gIsMain{false};
 std::atomic<uint64_t> gCurGen{0};
-jthread gCallThread = nullptr;  // ref global; se fija una vez al arrancar inspector-call
+std::atomic<jthread> gCallThread{nullptr};  // ref global; la fija inspector-call al arrancar, la lee el vigía
 
 struct MainWork {
   std::mutex mu;
@@ -506,7 +501,7 @@ void apiCallPost(const ApiCmd& c) {
 void JNICALL apiCallThreadMain(jvmtiEnv* ti, JNIEnv* jni, void*) {
   allocIgnoreThisThread();
   jthread self = nullptr;
-  if (ti->GetCurrentThread(&self) == JVMTI_ERROR_NONE && self) gCallThread = jni->NewGlobalRef(self);
+  if (ti->GetCurrentThread(&self) == JVMTI_ERROR_NONE && self) gCallThread.store(jni->NewGlobalRef(self));
   mainRunSetHandler(onMain);
   mainRunInit(ti, jni);  // de una vez (best-effort); --on-main depende de esto
   for (;;) {
@@ -526,7 +521,7 @@ void JNICALL apiCallWatchdogMain(jvmtiEnv* ti, JNIEnv*, void*) {
     uint32_t id;
     if (gExpire.expireIfDue(nowMs(), id)) {
       sendStatus(gCurGen.load(), id, ST_TIMEOUT);
-      if (gCallThread) ti->InterruptThread(gCallThread);  // despierta un Thread.sleep en inspector-call
+      if (jthread ct = gCallThread.load()) ti->InterruptThread(ct);  // despierta un Thread.sleep en inspector-call
     }
   }
 }

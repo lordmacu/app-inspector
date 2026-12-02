@@ -101,12 +101,15 @@ try {
     $res['(1) Contador.INSTANCIA abierto'] = Has $la ('^\[mem\] obj #\d+ ' + (Q 'Lcom/lordmacu/fixture/api/Contador;'))
     $res['(1) incrementar on=@k -> INT 11'] = Has $la '^\[call\] status 0 ok req=5 .* INT 11$'
     $res['(1) releer valor=11'] = Has $la ('^\[mem\] obj #\d+ ' + (Q 'Lcom/lordmacu/fixture/api/Contador;') + '.* valor=11(\s|$)')
-    $res['(2) Falla.lanzar -> status 11 con clase y mensaje'] = Has $la '^\[call\] status 11 lanzó req=7 .* Ljava/lang/IllegalStateException; fx-call-boom'
-    $res['(3) Lento.dormir -> status 12'] = Has $la '^\[call\] status 12 venció el tiempo req=8'
-    $res['(3) siguiente sumar responde INT 5'] = Has $la '^\[call\] status 0 ok req=9 .* INT 5$'
-    $res['(3) IV_EVENT 7 "terminó tras"'] = Has $la '^\[iv\] evento 7 .*terminó tras'
-    $res['(4) call main Hilo.nombre -> "main"'] = Has $la '^\[call\] status 0 ok req=10 .* "main"$'
-    $res['(4) call Hilo.nombre (hilo dedicado) -> "inspector-call"'] = Has $la '^\[call\] status 0 ok req=11 .* "inspector-call"$'
+    $res['(1b) describir(@Contador) tipo correcto -> "valor=11"'] = Has $la '^\[call\] status 0 ok req=7 .* "valor=11"$'
+    $res['(1b) describir(@Class) tipo equivocado -> status 8 (sin abort)'] = Has $la '^\[call\] status 8 tipo incompatible req=8'
+    # Regex sin caracteres acentuados: PowerShell 5.1 lee el .ps1 en ANSI y una 'o'/'i' acentuada literal no casaria el UTF-8 del archivo.
+    $res['(2) Falla.lanzar -> status 11 con clase y mensaje'] = Has $la '^\[call\] status 11 .* req=9 .* Ljava/lang/IllegalStateException; fx-call-boom'
+    $res['(3) Lento.dormir -> status 12'] = Has $la '^\[call\] status 12 .* req=10'
+    $res['(3) siguiente sumar responde INT 5'] = Has $la '^\[call\] status 0 ok req=11 .* INT 5$'
+    $res['(3) IV_EVENT 7 termino tras'] = Has $la '^\[iv\] evento 7 .*termin.* tras'
+    $res['(4) call main Hilo.nombre -> "main"'] = Has $la '^\[call\] status 0 ok req=12 .* "main"$'
+    $res['(4) call Hilo.nombre (hilo dedicado) -> "inspector-call"'] = Has $la '^\[call\] status 0 ok req=13 .* "inspector-call"$'
     $res['(3) el timeout no colgó la corrida (< 30 s)'] = ($elapsed -lt 30)
     $res['(1-4) la fixture sigue viva'] = Alive $appPid
     $res['wrap vacio'] = ((Sh "getprop wrap.$pkg").Trim() -eq '')
