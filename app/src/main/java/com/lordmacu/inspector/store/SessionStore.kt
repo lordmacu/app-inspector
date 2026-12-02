@@ -100,6 +100,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             if (!hasColumn(db, "sessions", "imported_from")) db.execSQL("ALTER TABLE sessions ADD COLUMN imported_from TEXT")
             // 0 = sin indexar: las sesiones migradas se indexan a pedido con ObjectIndex.backfill.
             if (!hasColumn(db, "sessions", "obj_index")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_index INTEGER NOT NULL DEFAULT 0")
+            // Marcas de agua del indexador (último seq indexado de events / hooks).
+            if (!hasColumn(db, "sessions", "obj_idx_ev")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_ev INTEGER NOT NULL DEFAULT 0")
+            if (!hasColumn(db, "sessions", "obj_idx_hk")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_hk INTEGER NOT NULL DEFAULT 0")
             createObjTables(db)
         }
     }
@@ -110,7 +113,6 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             put("version_name", versionName)
             put("pid", pid)
             put("started_at", startedAt)
-            put("obj_index", 1)
         }
         return writableDatabase.insertOrThrow("sessions", null, cv)
     }
@@ -135,7 +137,6 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             val me = db.compileStatement("INSERT OR REPLACE INTO methods(session_id,key,class_sig,name,sig) VALUES(?,?,?,?,?)")
             val th = db.compileStatement("INSERT OR REPLACE INTO threads(session_id,tid,name) VALUES(?,?,?)")
             val hd = db.compileStatement("INSERT OR REPLACE INTO hook_defs(session_id,hook_id,category,name) VALUES(?,?,?,?)")
-            val orf = if (indexObjects) RefWriter(db, sessionId) else null
             val hk = db.compileStatement(
                 "INSERT INTO hooks(session_id,seq,ts,tid,hook_id,phase,obj_id,category,payload) VALUES(?,?,?,?,?,?,?,?,?)",
             )
@@ -161,7 +162,6 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                         }
                         bindString(8, cat)
                         bindBlob(9, ValueCodec.encodeList(m.values)); executeInsert()
-                        orf?.add(m, hseq)
                         if (cat == SCREEN_CATEGORY) applyScreen(db, sessionId, tracker.feed(m, seq))
                     }
                     is AgentMessage.MethodDef -> me.run {
@@ -176,19 +176,16 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                         clearBindings(); bindLong(1, sessionId); bindLong(2, ++seq); bindLong(3, KIND_ENTER.toLong()); bindLong(4, m.ts)
                         bindLong(5, m.tid.toLong()); bindLong(6, m.depth.toLong()); bindLong(7, m.key); bindLong(8, 0)
                         bindBlob(9, ValueCodec.encodeList(m.args)); executeInsert()
-                        orf?.add(m, seq)
                     }
                     is AgentMessage.Exit -> ev.run {
                         clearBindings(); bindLong(1, sessionId); bindLong(2, ++seq); bindLong(3, KIND_EXIT.toLong()); bindLong(4, m.ts)
                         bindLong(5, m.tid.toLong()); bindLong(6, m.depth.toLong()); bindLong(7, m.key)
                         bindLong(8, if (m.threw) 1 else 0); bindBlob(9, ValueCodec.encode(m.value)); executeInsert()
-                        orf?.add(m, seq)
                     }
                     else -> {}
                 }
-                orf?.flush()
             } finally {
-                ev.close(); me.close(); th.close(); hd.close(); hk.close(); orf?.close()
+                ev.close(); me.close(); th.close(); hd.close(); hk.close()
             }
             if (seq != first) {
                 db.compileStatement("UPDATE sessions SET event_count=? WHERE id=?").use {
@@ -207,6 +204,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         } finally {
             db.endTransaction()
         }
+        // Fuera de la ruta caliente: el indexador de objetos va por detrás en su propio hilo.
+        if (indexObjects) indexer.kick(sessionId)
     }
 
     /** Pruebas de sobrecarga: false graba sin índice de objetos. */
@@ -226,13 +225,28 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         fun close() = st.close()
     }
 
-    /** Índice de filas ya guardadas (relectura de [ObjectIndex.backfill]): un lote, una transacción. */
-    internal fun insertRefs(sessionId: Long, rows: List<Pair<Long, AgentMessage>>) {
+    private val indexer by lazy { ObjectIndexer(this) }
+
+    /** Candado por sesión: indexador de fondo y [ensureIndexed] no se pisan (la clave primaria evita duplicados igualmente). */
+    private val indexLocks = java.util.concurrent.ConcurrentHashMap<Long, Any>()
+    internal fun indexLock(sessionId: Long): Any = indexLocks.getOrPut(sessionId) { Any() }
+
+    /** Espera/conduce el índice hasta el `seq` de traza [uptoSeq] (y todos los ganchos grabados): nunca devuelve parcial. */
+    suspend fun ensureIndexed(sessionId: Long, uptoSeq: Long) = ObjectIndex.ensureIndexed(this, sessionId, uptoSeq)
+
+    /** Marcas de agua del índice: seq de `events` y de `hooks` ya indexados, y si la sesión está cerrada. */
+    internal fun indexState(sessionId: Long): Triple<Long, Long, Boolean>? = readableDatabase.rawQuery(
+        "SELECT obj_idx_ev, obj_idx_hk, ended_at IS NOT NULL FROM sessions WHERE id=?", arrayOf("$sessionId"),
+    ).use { if (it.moveToFirst()) Triple(it.getLong(0), it.getLong(1), it.getInt(2) != 0) else null }
+
+    /** Índice de filas ya guardadas: un lote, una transacción; avanza la marca de agua de [src] a [lastSeq] en ella. */
+    internal fun insertRefs(sessionId: Long, src: Int, lastSeq: Long, rows: List<Pair<Long, AgentMessage>>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val w = RefWriter(db, sessionId)
             try { for ((seq, m) in rows) w.add(m, seq); w.flush() } finally { w.close() }
+            db.execSQL("UPDATE sessions SET ${if (src == 0) "obj_idx_ev" else "obj_idx_hk"}=? WHERE id=?", arrayOf<Any>(lastSeq, sessionId))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -376,6 +390,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 "hook_count=(SELECT COALESCE(MAX(seq),0) FROM hooks WHERE session_id=?) WHERE id=?",
             arrayOf<Any>(endedAt, dropped, sessionId, sessionId, sessionId),
         )
+        if (indexObjects) indexer.kick(sessionId)
     }
 
     /**
@@ -395,6 +410,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 arrayOf<Any>(endedAt, id, id, id),
             )
         }
+        if (indexObjects) ids.forEach { indexer.kick(it) }
         return ids.size
     }
 
@@ -534,7 +550,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
                     "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
                     "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0, " +
-                    "native_libs TEXT, imported_from TEXT, obj_index INTEGER NOT NULL DEFAULT 0)",
+                    "native_libs TEXT, imported_from TEXT, obj_index INTEGER NOT NULL DEFAULT 0, " +
+                    "obj_idx_ev INTEGER NOT NULL DEFAULT 0, obj_idx_hk INTEGER NOT NULL DEFAULT 0)",
             )
             db.execSQL(
                 "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +

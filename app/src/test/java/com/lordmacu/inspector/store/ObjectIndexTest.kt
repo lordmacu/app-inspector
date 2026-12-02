@@ -52,30 +52,56 @@ class ObjectIndexTest {
         "SELECT hash,src,seq,role FROM obj_refs WHERE session_id=? ORDER BY hash,src,seq,role", arrayOf("$id"),
     ).use { c -> buildList { while (c.moveToNext()) add(listOf(c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3))) } }
 
-    private fun liveAndBare(pkg: String): Triple<SessionStore, Long, List<List<Long>>> {
-        val s = SessionStore(ctx, pkg)
+    /** Lo que debe haber en obj_refs, calculado a mano con la numeración de seq de events y de hooks. */
+    private fun expected(): List<List<Long>> {
+        var ev = 0L; var hk = 0L
+        val out = ArrayList<List<Long>>()
+        for (m in msgs()) {
+            val seq = when (m) { is AgentMessage.Hook -> ++hk; is AgentMessage.Enter, is AgentMessage.Exit -> ++ev; else -> 0L }
+            ObjectIndex.refs(m).forEach { out += listOf(it.hash.toLong(), it.src.toLong(), seq, it.role.toLong()) }
+        }
+        return out.sortedWith(compareBy({ it[0] }, { it[1] }, { it[2] }, { it[3] }))
+    }
+
+    /** Sesión grabada SIN indexador de fondo (determinista): el índice lo construye la prueba. */
+    private fun bare(pkg: String): Pair<SessionStore, Long> {
+        val s = SessionStore(ctx, pkg).also { it.indexObjects = false }
         val id = s.openSession("1", 1, 1)
         s.appendBatch(id, msgs())
-        val live = refs(s, id)
-        s.writableDatabase.execSQL("DELETE FROM obj_refs"); s.writableDatabase.execSQL("UPDATE sessions SET obj_index=0")
-        return Triple(s, id, live)
+        assertTrue(refs(s, id).isEmpty()); assertFalse(s.sessions().single().objIndexed)
+        return s to id
     }
 
     @Test fun backfillEqualsLiveIndex() {
-        val (s, id, live) = liveAndBare("com.oi.eq")
-        assertTrue(live.isNotEmpty()); assertFalse(s.sessions().single().objIndexed)
-        assertTrue(ObjectIndex.backfill(s, id, 7, { false }) {})
-        assertEquals(live, refs(s, id)); assertTrue(s.sessions().single().objIndexed)
+        val (s, id) = bare("com.oi.eq")
+        assertTrue(ObjectIndex.backfill(s, id, 7, isCancelled = { false }) {})
+        assertEquals(expected(), refs(s, id))
+        assertFalse(s.sessions().single().objIndexed)  // sesión abierta: completo hasta ahora, no definitivo
+        s.closeSession(id, 9, 0)
+        assertTrue(ObjectIndex.backfill(s, id, 7, isCancelled = { false }) {})
+        assertTrue(s.sessions().single().objIndexed)
     }
 
     @Test fun backfillCancelledThenResumedHasNoDuplicates() {
-        val (s, id, live) = liveAndBare("com.oi.res")
+        val (s, id) = bare("com.oi.res")
         var calls = 0
-        assertFalse(ObjectIndex.backfill(s, id, 10, { ++calls > 3 }) {})
-        assertFalse(s.sessions().single().objIndexed)
-        assertTrue(refs(s, id).size in 1 until live.size)
-        assertTrue(ObjectIndex.backfill(s, id, 10, { false }) {})
-        assertEquals(live, refs(s, id))
+        assertFalse(ObjectIndex.backfill(s, id, 10, isCancelled = { ++calls > 3 }) {})
+        assertTrue(refs(s, id).size in 1 until expected().size)
+        assertTrue(ObjectIndex.backfill(s, id, 10, isCancelled = { false }) {})
+        assertEquals(expected(), refs(s, id))
+    }
+
+    @Test fun indexerCatchesUpAndEnsureIndexedIsComplete() = kotlinx.coroutines.runBlocking {
+        val s = SessionStore(ctx, "com.oi.live")  // indexador de fondo activo
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, msgs())
+        s.ensureIndexed(id, 100)  // 100 = último seq de events; los ganchos se indexan todos
+        assertEquals(expected(), refs(s, id))
+        s.closeSession(id, 9, 0)
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!s.sessions().single().objIndexed && System.nanoTime() < deadline) Thread.sleep(20)
+        assertTrue(s.sessions().single().objIndexed)
+        assertEquals(expected(), refs(s, id))
     }
 
     @Test fun setNativeLibsRoundTrip() {
@@ -87,9 +113,8 @@ class ObjectIndexTest {
     }
 
     @Test fun deleteSessionRemovesObjRefs() {
-        val s = SessionStore(ctx, "com.oi.del")
-        val id = s.openSession("1", 1, 1)
-        s.appendBatch(id, msgs())
+        val (s, id) = bare("com.oi.del")
+        ObjectIndex.backfill(s, id, 100, isCancelled = { false }) {}
         assertTrue(refs(s, id).isNotEmpty())
         s.delete(id)
         assertEquals(0L, s.readableDatabase.rawQuery("SELECT COUNT(*) FROM obj_refs", null).use { it.moveToFirst(); it.getLong(0) })
