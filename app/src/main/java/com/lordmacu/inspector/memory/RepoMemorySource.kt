@@ -17,6 +17,8 @@ import kotlinx.coroutines.CancellationException
  * El status 5 (truncado) nunca es excepción: llega como [MemReply.truncated] con lo recibido.
  */
 class RepoMemorySource(private val repo: MemoryRepo, private val rpc: AgentRpc) : MemorySource {
+    private companion object { const val HISTO_TOP = 4000 }
+
     override val caps: Int get() = rpc.caps
 
     private suspend fun <T> guard(f: suspend () -> T): T =
@@ -25,8 +27,8 @@ class RepoMemorySource(private val repo: MemoryRepo, private val rpc: AgentRpc) 
         catch (e: IllegalArgumentException) { throw MemorySourceException(6, e.message) }
 
     override suspend fun histogram(): MemReply<List<HistoRow>> = guard {
-        val h = repo.histo()
-        MemReply(h.rows, false, h.pauseNs, h.objects)
+        val h = repo.histo(HISTO_TOP)  // todas las clases que quepan: una clase pequeña (3 instancias) no debe quedar fuera
+        MemReply(h.rows, false, h.pauseNs, null)
     }
 
     override suspend fun instances(classSig: String, max: Int): MemReply<List<HeapObj>> = guard {

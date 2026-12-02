@@ -80,6 +80,7 @@ internal fun MemoryClassesView(env: MemEnv, st: MemoryUiState) {
             StateView(st.histo.state, { st.histo.loader.cancel() }, "El heap no devolvió clases") { _, info ->
                 info?.let { Notice(it) }
                 val all = remember(rows, query) { histoRows(rows ?: emptyList(), env.names, query, Int.MAX_VALUE) }
+                if (all.isEmpty()) Text("Ninguna clase coincide con el filtro.", fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                 val p = pageOf(all.size, page, MemoryLimits.HISTO_PAGE)
                 PagerRow(p, { page = it }, page.coerceIn(0, maxOf(0, (all.size - 1) / MemoryLimits.HISTO_PAGE)))
                 LazyColumn(Modifier.fillMaxWidth()) {
