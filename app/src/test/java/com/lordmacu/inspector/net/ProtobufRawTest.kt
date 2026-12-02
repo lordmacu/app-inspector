@@ -51,7 +51,7 @@ class ProtobufRawTest {
         val grpc = bytes(0, n ushr 24, (n ushr 16) and 0xff, (n ushr 8) and 0xff, n and 0xff) + big
         val txt = ProtobufRaw.renderGrpc(grpc)!!
         assertTrue(txt.startsWith("(truncado"))
-        assertTrue((System.nanoTime() - t0) / 1_000_000 < 2000)
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue((System.nanoTime() - t0) / 1_000_000 < 2000)
         // justo en el tope sigue decodificando
         assertEquals(ProtobufRaw.MAX_FIELDS, ProtobufRaw.decode(big.copyOf(2 * ProtobufRaw.MAX_FIELDS))!!.size)
     }

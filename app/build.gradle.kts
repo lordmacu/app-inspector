@@ -33,7 +33,10 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.systemProperty("inspector.perf", System.getProperty("inspector.perf") ?: "false") }
+    }
 }
 
 dependencies {

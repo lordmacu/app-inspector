@@ -105,7 +105,7 @@ class SessionRecorderTest {
         val closeMs = (System.nanoTime() - sourceEnd) / 1_000_000
         // Sin cota el productor iría ~10 000 por delante; acotado: canal + un lote + el elemento en vuelo.
         assertTrue("gap=$maxGap", maxGap <= 1_000 + 200 + 2)
-        assertTrue("cierre en $closeMs ms", closeMs < 2_000)
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue("cierre en $closeMs ms", closeMs < 2_000)
         val s = slow.sessions().single()
         assertNotNull(s.endedAt)
         assertEquals(10_000L, s.eventCount)
@@ -250,7 +250,8 @@ class SessionRecorderTest {
      * alternados con y sin indexador. Robolectric = SQLite de JVM sobre disco temporal: las cifras son indicativas, no
      * representan Android; los umbrales son holgados a propósito para no ser flaky.
      */
-    @Test fun objIndexOverheadBelow30Percent() {
+    @Test fun objIndexOverheadVsNoIndexMedians() {
+        com.lordmacu.inspector.PerfGate.require()
         val batch = objBatch()
         class R(val total: Long, val worst: Long)
         fun run(pkg: String, index: Boolean): R {
@@ -280,6 +281,7 @@ class SessionRecorderTest {
 
     /** Guarda de rendimiento del indexador: mantiene un ritmo mínimo (eventos/s) al indexar de golpe. */
     @Test fun indexerThroughputGuard() {
+        com.lordmacu.inspector.PerfGate.require()
         val st = SessionStore(ctx, "com.ovh.tp").also { it.indexObjects = false }
         val id = st.openSession("1", 1, 1)
         objBatch().chunked(5_000).forEach { st.appendBatch(id, it) }
