@@ -15,6 +15,7 @@ import com.lordmacu.inspector.store.SessionInfo
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.store.SnapshotStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -237,7 +238,7 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun delete(pkg: String, id: Long) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { storeFor(pkg).delete(id) }
+            withContext(Dispatchers.IO) { SnapshotStore.deleteSession(storeFor(pkg), SnapshotStore.shotsDir(getApplication(), pkg), id) }
             refreshSessions()
         }
     }

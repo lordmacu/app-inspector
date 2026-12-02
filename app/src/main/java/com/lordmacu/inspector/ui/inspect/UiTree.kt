@@ -30,6 +30,22 @@ object UiTree {
 
     fun children(s: UiSnapshot, id: Int): List<UiNode> = s.nodes.filter { it.parent == id }
 
+    /** Inverso de [toJson]. */
+    fun fromJson(json: String): UiSnapshot {
+        val o = org.json.JSONObject(json)
+        fun str(n: org.json.JSONObject, k: String) = if (n.isNull(k)) null else n.getString(k)
+        val a = o.getJSONArray("nodes")
+        val nodes = List(a.length()) { i ->
+            val n = a.getJSONObject(i)
+            UiNode(
+                n.getInt("id"), n.getInt("parent"), n.getInt("depth"), n.getString("cls"), str(n, "viewId"), str(n, "text"), str(n, "desc"),
+                n.getInt("l"), n.getInt("t"), n.getInt("r"), n.getInt("b"),
+                n.getBoolean("clickable"), n.getBoolean("enabled"), n.getBoolean("visible"), n.getInt("window"),
+            )
+        }
+        return UiSnapshot(o.getString("pkg"), o.getLong("ts"), nodes, o.getBoolean("truncated"))
+    }
+
     fun toJson(s: UiSnapshot): String = buildString {
         append("{\"pkg\":").append(Json.quote(s.pkg)).append(",\"ts\":").append(s.ts)
             .append(",\"truncated\":").append(s.truncated).append(",\"nodes\":[")

@@ -3,7 +3,11 @@ package com.lordmacu.inspector.ui.inspect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+// Robolectric: fromJson usa org.json de Android (en JVM puro solo hay stubs)
+@RunWith(RobolectricTestRunner::class)
 class UiTreeTest {
     private fun n(id: Int, parent: Int, depth: Int, l: Int, t: Int, r: Int, b: Int, visible: Boolean = true, window: Int = 0) =
         UiNode(id, parent, depth, "v$id", null, null, null, l, t, r, b, false, true, visible, window)
@@ -37,5 +41,11 @@ class UiTreeTest {
         assertEquals(listOf(0, 1), UiTree.ancestors(s, 2).map { it.id })
         assertEquals(emptyList<UiNode>(), UiTree.ancestors(s, 0))
         assertEquals(listOf(1), UiTree.children(s, 0).map { it.id })
+    }
+
+    @Test fun jsonRoundTrip() {
+        val a = UiNode(0, -1, 0, "android.widget.Button", "com.x:id/ir", "Ir \"a\"\n", null, 1, 2, 30, 40, true, false, true, 3)
+        val s = UiSnapshot("com.x", 123456789012L, listOf(a, n(1, 0, 1, 0, 0, 5, 5)), true)
+        assertEquals(s, UiTree.fromJson(UiTree.toJson(s)))
     }
 }

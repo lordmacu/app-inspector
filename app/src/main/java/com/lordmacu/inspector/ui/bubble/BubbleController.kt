@@ -37,7 +37,11 @@ import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.store.SnapshotStore
 import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.ui.inspect.OverlayHider
+import com.lordmacu.inspector.ui.inspect.ScreenCapturer
+import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiNode
 import com.lordmacu.inspector.ui.inspect.UiSnapshot
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
@@ -68,7 +72,9 @@ fun shouldShowBubble(foreground: String?, enabled: Set<String>, inspectorPkg: St
  * Burbuja overlay (TYPE_APPLICATION_OVERLAY) y su panel. La aloja [com.lordmacu.inspector.service.ForegroundWatcher];
  * todo se ejecuta en el hilo principal.
  */
-class BubbleController(private val context: Context, private val snapshotter: UiSnapshotter? = null) {
+class BubbleController(
+    private val context: Context, private val snapshotter: UiSnapshotter? = null, capturer: ScreenCapturer? = null,
+) : OverlayHider {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val settings = InspectorSettings.getInstance(context)
     // Una excepción de DataStore/SQLite en una corrutina de la burbuja se registra; nunca mata el proceso.
@@ -147,6 +153,25 @@ class BubbleController(private val context: Context, private val snapshotter: Ui
     /** Mapping de R8 de la versión instalada de [pkg] (lee y analiza el archivo: llamar en IO); null si no hay. */
     fun deobfuscatorFor(pkg: String): Deobfuscator? =
         runCatching { InspectorConnection.service.value?.mappingFor(pkg, versionOf(pkg)) }.getOrNull()
+
+    // ---- Instantánea con captura de pantalla ----
+
+    /** null si el servicio no puede capturar. */
+    val screenshots: ScreenshotTaker? = capturer?.let { ScreenshotTaker(it, this) }
+
+    /** Overlays que no deben salir en la captura; INVISIBLE (no se quitan) para volver al mismo estado. */
+    private fun overlayViews(): List<View> = listOfNotNull(bubble, panel, highlightView, pointer)
+
+    override suspend fun hide() = withContext(Dispatchers.Main) { overlayViews().forEach { it.visibility = View.INVISIBLE } }
+
+    override suspend fun restore() = withContext(Dispatchers.Main) { overlayViews().forEach { it.visibility = View.VISIBLE } }
+
+    /** Toma y guarda una instantánea de [pkg] con su sesión; el texto del fallo (en español) va en el Result. */
+    internal suspend fun takeSnapshot(pkg: String, live: LiveSession?): Result<Long> = runCatching {
+        val store = withContext(Dispatchers.IO) { SessionStores.get(context, pkg) }
+        // El árbol y el PNG se leen/guardan fuera del hilo principal; ocultar/restaurar se pasan al principal por su cuenta.
+        withContext(Dispatchers.IO) { SnapshotStore.capture(context, store, pkg, live, snapshotter, screenshots) }
+    }.onFailure { if (it !is IllegalStateException) Log.e(TAG, "instantánea", it) }
 
     // ---- Interfaz: señalar un elemento y resaltarlo ----
 

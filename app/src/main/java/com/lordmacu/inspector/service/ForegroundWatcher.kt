@@ -9,6 +9,7 @@ import com.lordmacu.inspector.query.QueryServer
 import com.lordmacu.inspector.screens.UiMark
 import com.lordmacu.inspector.store.SessionStores
 import com.lordmacu.inspector.ui.bubble.BubbleController
+import com.lordmacu.inspector.ui.inspect.AccessibilityCapturer
 import com.lordmacu.inspector.ui.inspect.UiMarkWriter
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import kotlinx.coroutines.CoroutineScope
@@ -37,11 +38,11 @@ class ForegroundWatcher : AccessibilityService() {
         }.getOrDefault(emptyList())
         ignored = (imes + listOf("com.android.systemui")).toSet()
         val snapshotter = UiSnapshotter(this)
-        bubble = BubbleController(this, snapshotter).also { it.start() }
+        bubble = BubbleController(this, snapshotter, AccessibilityCapturer(this)).also { it.start() }
         InspectorConnection.bind(this)
         val writer = UiMarkWriter(scope, { SessionStores.get(applicationContext, it) }, { InspectorConnection.service.value?.live?.value.orEmpty() })
         marks = writer
-        val server = QueryServer(QueryHandlers(applicationContext, { writer.dropped.value }) { snapshotter }, android.os.Process.myUid())
+        val server = QueryServer(QueryHandlers(applicationContext, { writer.dropped.value }, { bubble?.screenshots }) { snapshotter }, android.os.Process.myUid())
         query = server
         if (!server.start()) {
             // El nombre abstracto lo ocupa otro proceso (o quedó tomado): sin esto el fallo solo estaría en el log.

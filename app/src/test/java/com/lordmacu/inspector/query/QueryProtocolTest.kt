@@ -40,4 +40,13 @@ class QueryProtocolTest {
         assertArrayEquals("ok ${json.size}\n".toByteArray() + json, QueryProtocol.ok(json))
         assertEquals("err uno dos\n", String(QueryProtocol.err("uno\ndos")))
     }
+
+    @Test fun snapshotAndShotParse() {
+        assertEquals(QueryRequest.Snapshot("com.x"), QueryProtocol.parse("snapshot com.x"))
+        assertEquals(QueryRequest.Shot("com.x", 7), QueryProtocol.parse("shot com.x 7"))
+        assertNull(QueryProtocol.parse("shot com.x"))
+        assertNull(QueryProtocol.parse("shot com.x -1"))
+        assertNull(QueryProtocol.parse("shot com.x ../1"))
+        assertNull(QueryProtocol.parse("snapshot com.x extra"))
+    }
 }
