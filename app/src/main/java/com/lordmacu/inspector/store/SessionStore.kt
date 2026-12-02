@@ -73,7 +73,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     override fun onOpen(db: SQLiteDatabase) {
         if (!db.isReadOnly) {
             createHookTables(db); createScreenTables(db); createObjTables(db)
-            // Sesiones cerradas sin indexar (migradas, importadas, proceso muerto): se ponen al día en segundo plano.
+            // Sesiones cerradas sin indexar (migradas, proceso muerto): se ponen al día en segundo plano.
             if (indexObjects) db.rawQuery("SELECT id FROM sessions WHERE obj_index=0 AND ended_at IS NOT NULL", null)
                 .use { c -> while (c.moveToNext()) indexer.kick(c.getLong(0)) }
         }
@@ -530,7 +530,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     companion object {
-        /** Migración escalonada; también migra la copia temporal de un `.inspector` más viejo (SessionArchive). */
+        /** Migración escalonada entre versiones del esquema. */
         fun upgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             if (oldVersion < 2) {
                 if (!hasColumn(db, "sessions", "event_count")) {
@@ -563,7 +563,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             }
         }
 
-        /** Esquema completo vigente (bases nuevas, importación, fixtures). */
+        /** Esquema completo vigente (bases nuevas, exportación, fixtures). */
         fun createSchema(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +

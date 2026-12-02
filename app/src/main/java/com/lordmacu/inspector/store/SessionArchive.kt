@@ -39,6 +39,7 @@ object SessionArchive {
         val tmp = File.createTempFile("exp", ".db", tmpDir)
         fun check() { if (cancelled()) throw java.util.concurrent.CancellationException("exportación cancelada") }
         try {
+            var shotIds = emptyList<Long>()
             val dst = SQLiteDatabase.openOrCreateDatabase(tmp, null)
             try {
                 SessionStore.createSchema(dst)
@@ -49,6 +50,8 @@ object SessionArchive {
                     dst.beginTransaction()
                     try {
                         for (t in TABLES) { check(); copyTable(dst, t, sessionId) }
+                        // los ids de capturas salen de la misma foto coherente que la base exportada
+                        shotIds = dst.rawQuery("SELECT id FROM ui_snapshots", null).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
                         dst.setTransactionSuccessful()
                     } finally { dst.endTransaction() }
                 } finally {
@@ -57,8 +60,6 @@ object SessionArchive {
             } finally {
                 dst.close()
             }
-            val shotIds = store.readableDatabase.rawQuery("SELECT id FROM ui_snapshots WHERE session_id=?", arrayOf("$sessionId"))
-                .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
             val manifest = JSONObject()
                 .put("format", FORMAT).put("pkg", store.databaseName.removeSuffix(".db")).put("versionName", info.versionName)
                 .put("schema", SessionStore.SCHEMA_VERSION).put("name", info.name).put("startedAt", info.startedAt)
@@ -66,7 +67,11 @@ object SessionArchive {
                 .put("dropped", info.dropped).put("nativeLibs", info.nativeLibs ?: JSONObject.NULL)
             ZipOutputStream(out).use { z ->
                 z.putNextEntry(ZipEntry("manifest.json")); z.write(manifest.toString().toByteArray()); z.closeEntry()
-                z.putNextEntry(ZipEntry("session.db")); tmp.inputStream().use { it.copyTo(z) }; z.closeEntry()
+                z.putNextEntry(ZipEntry("session.db")); tmp.inputStream().use { i ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) { val n = i.read(buf); if (n < 0) break; check(); z.write(buf, 0, n) }
+                }
+                z.closeEntry()
                 for (id in shotIds) {
                     check()
                     val f = File(shotsDir, "$id.png")
