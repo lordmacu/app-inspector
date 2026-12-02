@@ -375,6 +375,19 @@ void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, u
   ParkSlot slot(100);
   slot.enter();
   { std::lock_guard<std::mutex> g(gParkMu); try { gParked.push_back({parkId, &slot, bpId}); } catch (...) {} }
+  // Saca &slot (puntero a la pila) del registro y suelta el cupo en CUALQUIER salida, incluida una excepción (bad_alloc en
+  // emitParked/serve/std::string): si no, el registro quedaría con un puntero colgante a la pila desarmada y el cupo fugado.
+  struct ParkGuard {
+    ParkSlot* slot;
+    ~ParkGuard() {
+      {
+        std::lock_guard<std::mutex> g(gParkMu);
+        for (size_t i = 0; i < gParked.size(); i++)
+          if (gParked[i].slot == slot) { gParked.erase(gParked.begin() + i); break; }
+      }
+      parkRelease();
+    }
+  } guard{&slot};
 
   emitParked(ti, jni, th, parkId, bpId, reason, timeoutMs, gen);
 
@@ -397,14 +410,7 @@ void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, u
   };
   auto reject = [&](const IvCmd& c) { replyStatus(gen, c.reqId, 7, 0, "no esta en pausa (venció)"); };
 
-  ResumeReason why = slot.run(timeoutMs, serve, nowMs, every1s, reject);
-
-  {
-    std::lock_guard<std::mutex> g(gParkMu);
-    for (size_t i = 0; i < gParked.size(); i++)
-      if (gParked[i].slot == &slot) { gParked.erase(gParked.begin() + i); break; }
-  }
-  parkRelease();
+  ResumeReason why = slot.run(timeoutMs, serve, nowMs, every1s, reject);  // la limpieza (erase + parkRelease) la hace ~ParkGuard
   emitResumed(gen, parkId, static_cast<uint8_t>(why), nowNs() - t0);
 
   ParkOrder mode = slot.resumeMode();
