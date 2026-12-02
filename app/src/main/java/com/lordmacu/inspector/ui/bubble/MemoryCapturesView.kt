@@ -72,8 +72,8 @@ internal fun MemoryCapturesView(
     val startedAt by produceState(0L, pkg, live.sessionId) {
         value = withContext(Dispatchers.IO) { runCatching { ctrl.storeFor(pkg).sessions().firstOrNull { it.id == live.sessionId }?.startedAt }.getOrNull() ?: 0L }
     }
-    val anchor = remember { System.currentTimeMillis() to System.nanoTime() }
-    fun wall(ts: Long): Long? = if (startedAt == 0L) null else wallClockOf(ts, anchor.first, anchor.second, startedAt)
+    // Ancla nueva en cada conversión: una captura posterior a abrir la vista no debe salir "del futuro".
+    fun wall(ts: Long): Long? = if (startedAt == 0L) null else wallClockOf(ts, System.currentTimeMillis(), System.nanoTime(), startedAt)
 
     LaunchedEffect(pkg) {
         if (cs.configs == null) cs.configs = withContext(Dispatchers.IO) { runCatching { ctrl.captureConfigs(pkg) }.getOrDefault(emptyList()) }

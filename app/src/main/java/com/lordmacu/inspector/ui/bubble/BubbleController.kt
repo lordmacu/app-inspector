@@ -99,6 +99,7 @@ class BubbleController(
     fun start() {
         owner.start()
         InspectorConnection.bind(context)
+        scope.launch { live.collect { sweepMemStates(it) } }
         scope.launch {
             combine(ForegroundApp.pkg, settings.enabledApps) { fg, en ->
                 fg.takeIf { shouldShowBubble(fg, en, context.packageName) }
@@ -177,6 +178,16 @@ class BubbleController(
     }
 
     private val memStates = HashMap<String, Pair<Long, MemoryUiState>>()
+
+    /** Suelta el estado de Memoria de las sesiones que terminaron o ya no son la actual (cancela grabación y consultas). */
+    private fun sweepMemStates(m: Map<String, LiveSession>) {
+        val it = memStates.entries.iterator()
+        while (it.hasNext()) {
+            val (pkg, v) = it.next()
+            val s = m[pkg]
+            if (s == null || s.sessionId != v.first || s.state == SessionState.ENDED || s.state == SessionState.FAILED) { v.second.dispose(); it.remove() }
+        }
+    }
 
     /** Estado de la pestaña Memoria de la sesión (vive aquí, no en la composición: replegar el panel no cancela nada). Hilo principal. */
     internal fun memoryState(pkg: String, sessionId: Long): MemoryUiState {

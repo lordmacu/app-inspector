@@ -357,8 +357,9 @@ internal fun upsertConfig(list: List<CaptureConfig>, old: CaptureConfig?, new: C
 /** Hora de pared (ms) de un `ts` monotónico del agente (CLOCK_MONOTONIC en ns, el mismo reloj que `System.nanoTime` del Inspector); null si no encaja con la sesión (otro arranque del dispositivo). */
 internal fun wallClockOf(tsNs: Long, nowWallMs: Long, nowMonoNs: Long, startedAtMs: Long): Long? {
     val ageMs = (nowMonoNs - tsNs) / 1_000_000
-    if (ageMs < 0) return null
-    val wall = nowWallMs - ageMs
+    if (ageMs < -2000) return null  // del futuro de verdad: no es de este arranque
+    // CLOCK_MONOTONIC no avanza en reposo profundo: la hora puede salir más tarde de la real por lo dormido desde la captura.
+    val wall = nowWallMs - ageMs.coerceAtLeast(0)
     return if (wall >= startedAtMs - 1000) wall else null
 }
 

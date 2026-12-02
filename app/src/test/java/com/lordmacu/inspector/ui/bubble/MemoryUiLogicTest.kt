@@ -21,7 +21,9 @@ class MemoryUiLogicTest {
     @Test fun wallClockOfUsesMonotonicAnchorAndRejectsOtherBoots() {
         val nowMono = 100_000_000_000L; val nowWall = 1_800_000_000_000L
         assertEquals(nowWall - 5_000, wallClockOf(nowMono - 5_000_000_000L, nowWall, nowMono, nowWall - 60_000))
-        assertNull(wallClockOf(nowMono + 5_000_000, nowWall, nowMono, 0))
+        // Captura posterior al ancla (la vista ya estaba abierta): hora actual, no "#id".
+        assertEquals(nowWall, wallClockOf(nowMono + 5_000_000, nowWall, nowMono, 0))
+        assertNull(wallClockOf(nowMono + 5_000_000_000L, nowWall, nowMono, 0))         // del futuro de verdad
         assertNull(wallClockOf(1, nowWall, nowMono, nowWall - 60_000))  // anterior a la sesión: otro arranque
     }
 
