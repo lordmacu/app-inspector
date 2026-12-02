@@ -108,8 +108,10 @@ struct Walk {
       if (WireWriter* w = head(kNoChild)) w->valueNull();
       return;
     }
-    CopyObj ob;
-    if (!acc.info(r, ob)) {  // sin clase legible: el valor como lo escribe la traza, sin nodo
+    // Tipo declarado final (String, boxed, arreglo de primitivos): la clase real es esa y no hace falta info().
+    CopyObj ob{type, 0, copyKindOf(type)};
+    bool isFinal = ob.kind != CopyKind::Object && ob.kind != CopyKind::ObjArray;
+    if (!isFinal && !acc.info(r, ob)) {  // sin clase legible: el valor como lo escribe la traza, sin nodo
       if (WireWriter* w = head(kNoChild)) acc.writeLeaf(r, {}, *w, maxStr);
       acc.drop(r);
       return;
