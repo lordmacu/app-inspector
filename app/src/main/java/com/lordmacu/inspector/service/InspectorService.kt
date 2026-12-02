@@ -85,6 +85,7 @@ class InspectorService : Service() {
             },
             daemonLaunch = { pkg, trace, include, exc, cfg -> daemon.launch(pkg, trace, include, exc, cfg) },
             excMode = { pkg -> InspectorSettings.getInstance(applicationContext).excMode(pkg).first() },
+            allowCall = { pkg -> InspectorSettings.getInstance(applicationContext).allowCall(pkg).first() },
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
             probe = ::probe,
             mapping = { pkg, v -> mappings.get(pkg, v) },

@@ -95,4 +95,34 @@ class QueryServerTest {
         assertEquals(25, opens)  // reintenta mientras otro tiene el nombre y se detiene con stop()
         assertEquals(1, busy)    // un solo aviso, tras ~5 s (10 intentos) ocupado
     }
+
+    @Test fun acceptsUid0And2000AndOwn() {
+        for (u in listOf(0, 2000, 10_100)) assertEquals("ok 2\n{}", run(u, "screen com.x\n").first)
+    }
+
+    @Test fun rejectsOtherUid() {
+        for (u in listOf(1000, 2001, 10_999, -1)) assertEquals("", run(u, "screen com.x\n").first)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun legacyLinesStay512ButNewCommandsTake4096() {
+        assertEquals("", run(0, "screen com." + "a".repeat(520) + "\n").first)
+        // pasa de 512 y aun así llega al parser (tope 4096): responde, no se corta en silencio
+        assertEquals("err pedido no válido\n", run(0, "allow-call com.x on " + "a".repeat(600) + "\n").first)
+    }
+
+    @Test fun lineBoundary4095And4096() {
+        assertEquals("err pedido no válido\n", run(0, "apps " + "a".repeat(4095 - 5) + "\n").first)  // 4095 + salto: cabe
+        assertEquals("", run(0, "apps " + "a".repeat(4096 - 5) + "\n").first)  // 4096 sin salto: pasa del tope
+    }
+
+    @Test fun readLineDecodesUtf8() {
+        val line = server.readLine(ByteArrayInputStream("x \"ñandú caña\"\n".toByteArray(Charsets.UTF_8)))
+        assertEquals(listOf("x", "ñandú caña"), QueryProtocol.tokenize(line!!))
+    }
+
+    @Test fun allowCallRefusesUnknownApp() {
+        assertEquals("err app no instalada: com.fantasma.nada\n", run(0, "allow-call com.fantasma.nada on\n").first)
+        assertEquals("err pedido no válido\n", run(0, "allow-call com." + "a".repeat(260) + " on\n").first)
+    }
 }

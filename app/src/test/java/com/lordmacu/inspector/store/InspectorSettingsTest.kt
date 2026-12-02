@@ -74,4 +74,12 @@ class InspectorSettingsTest {
         assertEquals(FilterSet(listOf("com.a."), listOf("x.")), s.filters("com.a").first())
         assertEquals(listOf("x.", "com.noisy."), s.effective("com.a", "1.0").first().exclude)
     }
+
+    @Test fun allowCallDefaultsOff() = runBlocking {
+        val s = InspectorSettings.getInstance(ctx)
+        assertFalse(s.allowCall("com.z").first())
+        s.setAllowCall("com.z", true)
+        assertTrue(s.allowCall("com.z").first())
+        assertEquals(setOf("com.z"), s.allowCallApps())
+    }
 }

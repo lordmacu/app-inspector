@@ -27,7 +27,7 @@ function versionOk(t) {
   return v.length >= 1 && v.length <= 64 && ![...v].some((c) => c < ' ' || c.charCodeAt(0) === 127);
 }
 
-/** Igual que QueryProtocol.tokenize de Task 5a (legacy:false): sin comillas = split(' '); con "…" admite \" y \\. */
+/** Igual que QueryProtocol.tokenize de Task 5a (legacy:false): sin comillas = split(' '); con "…" admite solo \" y \\ (otra barra = null). */
 export function tokenize(line) {
   const out = [];
   let i = 0;
@@ -36,7 +36,10 @@ export function tokenize(line) {
     let tok = '';
     if (s[i] === '"') {
       i++;
-      for (; i < s.length && s[i] !== '"'; i++) tok += s[i] === '\\' && i + 1 < s.length ? s[++i] : s[i];
+      for (; i < s.length && s[i] !== '"'; i++) {
+        if (s[i] === '\\') { if (s[i + 1] !== '"' && s[i + 1] !== '\\') return null; i++; }  // solo \" y \\
+        tok += s[i];
+      }
       if (s[i] !== '"') return null;
       i++;
       if (i < s.length && s[i] !== ' ') return null;

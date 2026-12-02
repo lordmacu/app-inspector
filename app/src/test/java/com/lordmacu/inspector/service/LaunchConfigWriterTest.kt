@@ -15,4 +15,8 @@ class LaunchConfigWriterTest {
         assertNull(LaunchConfigWriter.text(emptyList(), FilterSet(emptyList(), emptyList())))
         assertNull(LaunchConfigWriter.text(emptyList(), null))
     }
+
+    @Test fun allowCallLine() {
+        assertEquals("allow call\n",LaunchConfigWriter.text(emptyList(), null, allowCall = true))
+    }
 }

@@ -80,6 +80,16 @@ class InspectorSettings private constructor(context: Context) {
         store.edit { p -> p[excModeKey(pkg)] = mode }
     }
 
+    private fun allowCallKey(pkg: String) = booleanPreferencesKey("allowcall:$pkg")
+
+    /** Permitir llamar métodos desde la PC/Claude: por app y apagado por defecto. */
+    fun allowCall(pkg: String): Flow<Boolean> = store.data.map { it[allowCallKey(pkg)] ?: false }
+
+    suspend fun allowCallApps(): Set<String> = store.data.first().asMap()
+        .filter { (k, v) -> k.name.startsWith("allowcall:") && v == true }.keys.map { it.name.removePrefix("allowcall:") }.toSet()
+
+    suspend fun setAllowCall(pkg: String, on: Boolean) { store.edit { it[allowCallKey(pkg)] = on } }
+
     private fun mutedKey(pkg: String, version: String) = stringSetPreferencesKey("muted:$pkg:$version")
 
     private fun split(s: String?): List<String> = s?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()

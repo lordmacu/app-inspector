@@ -8,10 +8,10 @@ import com.lordmacu.inspector.store.FilterSet
  * disco entre lanzamientos. null = nada que decir (se lanza sin `cfg=`).
  */
 object LaunchConfigWriter {
-    fun text(lines: List<String>, filters: FilterSet?): String? {
+    fun text(lines: List<String>, filters: FilterSet?, allowCall: Boolean = false): String? {
         // Una línea es un registro: se descartan las que traen saltos (no deberían existir).
         fun ok(s: String) = '\n' !in s && '\r' !in s
-        val out = lines.filter(::ok).map { "hook $it" } +
+        val out = listOf("allow call").filter { allowCall } + lines.filter(::ok).map { "hook $it" } +
             filters?.include.orEmpty().filter(::ok).map { "inc $it" } + filters?.exclude.orEmpty().filter(::ok).map { "exc $it" }
         return if (out.isEmpty()) null else out.joinToString("\n", postfix = "\n")
     }

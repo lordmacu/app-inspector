@@ -69,6 +69,7 @@ fun liveStatusText(s: LiveSession?): String? = when (s?.state) {
     SessionState.DISCONNECTED -> "Desconectado (la app sigue viva): ${s.error ?: "enlace perdido"}"
 }
 
+internal const val ALLOW_CALL_LABEL = "Permitir llamar métodos desde la PC/Claude (ejecuta código de la app con tus datos; se aplica al próximo lanzamiento)"
 internal const val EXC_DEEP_LABEL = "Registrar dónde se atrapan las excepciones (más lento; se aplica al próximo lanzamiento)"
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,6 +81,7 @@ fun AppsScreen(vm: AppsViewModel) {
     val sessions by vm.sessions.collectAsState()
     val storeErrors by vm.storeErrors.collectAsState()
     val excDeep by vm.excDeep.collectAsState()
+    val allowCall by vm.allowCall.collectAsState()
     val daemonOk by vm.daemonOk.collectAsState()
     val overlayOk by vm.overlayGranted.collectAsState()
     val a11yOk by vm.accessibilityOn.collectAsState()
@@ -99,6 +101,22 @@ fun AppsScreen(vm: AppsViewModel) {
     val sessionBusy by vm.sessionBusy.collectAsState()
     val exportOnClose by vm.exportOnClose.collectAsState()
     var confirmFor by remember { mutableStateOf<String?>(null) }
+    var allowCallFor by remember { mutableStateOf<String?>(null) }
+    allowCallFor?.let { pkg ->
+        AlertDialog(
+            onDismissRequest = { allowCallFor = null },
+            title = { Text("Permitir llamar métodos") },
+            text = {
+                Text(
+                    "Si lo activas, desde tu PC (adb) o desde Claude se podrá ejecutar código de " +
+                        "${apps.firstOrNull { it.pkg == pkg }?.label ?: pkg} con sus datos y su sesión. " +
+                        "Actívalo solo si confías en tu PC. Se aplica al próximo lanzamiento.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { vm.setAllowCall(pkg, true); allowCallFor = null }) { Text("Activar") } },
+            dismissButton = { TextButton(onClick = { allowCallFor = null }) { Text("Cancelar") } },
+        )
+    }
     confirmFor?.let { pkg ->
         val v = mappings[pkg]?.version ?: "?"
         AlertDialog(
@@ -165,6 +183,7 @@ fun AppsScreen(vm: AppsViewModel) {
                     fromStart = fromStart[app.pkg] ?: false,
                     onFromStart = { fromStart[app.pkg] = it },
                     excDeep = app.pkg in excDeep, onExcDeep = { vm.setExcDeep(app.pkg, it) },
+                    allowCall = app.pkg in allowCall, onAllowCall = { if (it) allowCallFor = app.pkg else vm.setAllowCall(app.pkg, false) },
                     mapping = mappings[app.pkg], onImportMapping = { confirmFor = app.pkg },
                     onToggle = { vm.setEnabled(app.pkg, it) },
                     onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: false) },
@@ -212,7 +231,7 @@ private fun WarnCard(msg: String, action: String, onClick: () -> Unit) {
 @Composable
 private fun AppItem(
     app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>, storeError: String?,
-    fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
+    fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, allowCall: Boolean, onAllowCall: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
     onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit, mapping: MappingState?, onImportMapping: () -> Unit,
     onExport: (Long) -> Unit, sessionMessage: String?, busy: String?, onCancelBusy: () -> Unit,
 ) {
@@ -241,6 +260,11 @@ private fun AppItem(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = excDeep, onCheckedChange = onExcDeep)
                 Text(EXC_DEEP_LABEL, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = allowCall, onCheckedChange = onAllowCall)
+                Spacer(Modifier.width(8.dp))
+                Text(ALLOW_CALL_LABEL, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(mappingLine(mapping), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))

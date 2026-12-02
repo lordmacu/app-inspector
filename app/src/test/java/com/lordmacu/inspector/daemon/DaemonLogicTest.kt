@@ -142,7 +142,7 @@ class DaemonLogicTest {
         val files = LinkedHashMap<String, String>()
         val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, scriptDir = "/s",
             writeFile = { p, t -> files[p] = t })
-        val cfg = "hook La/B;|m|()V|screen|x||\ninc com.x.\n"
+        val cfg = "allow call\nhook La/B;|m|()V|screen|x||\ninc com.x.\n"  // `allow call`: el daemon trata el cuerpo como opaco; el agente cuenta las líneas desconocidas (badLines) sin fallar
         val body = cfg.toByteArray()
         assertEquals("ok 77", d.handle(DaemonClient.launchLine("com.x", true, emptyList(), 1, body.size), 10213, body))
         val path = files.keys.single { it.endsWith(".cfg") }
