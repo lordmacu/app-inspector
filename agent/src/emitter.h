@@ -17,7 +17,7 @@ enum class Channel : uint8_t { Trace = 0, Hooks = 1 };
 
 // Canal de una trama segun su tipo.
 inline Channel channelOf(uint8_t type) {
-  return type == MSG_HOOK_DEF || type == MSG_HOOK ? Channel::Hooks : Channel::Trace;
+  return type == MSG_HOOK_DEF || type == MSG_HOOK || type == MSG_NATIVE_LIBS ? Channel::Hooks : Channel::Trace;
 }
 
 // Descartes por canal (DROPPED v2: total, traza, ganchos).
