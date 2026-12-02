@@ -32,6 +32,11 @@ test('call separa nombre y argumentos JSON', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.nueva [] --on-new`);
 });
 
+test('reconnect manda pkg y pid', async () => {
+  await run(NV, 'reconnect', PKG, '5848');
+  assert.equal(srv.lines.at(-1), `reconnect ${PKG} 5848`);
+});
+
 test('get, methods y launch arman su línea', async () => {
   await run(NV, 'get', PKG, 'com.x.Config.MODO');
   assert.equal(srv.lines.at(-1), `get ${PKG} com.x.Config.MODO`);

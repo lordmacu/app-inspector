@@ -75,6 +75,19 @@ app-launch <pkg> [--trace]
 tools\ctl.ps1 app-launch com.arkiv.player.light --trace
 ```
 
+### `app-reconnect`
+Reconecta el Inspector a un agente **ya inyectado** en un proceso vivo, **sin relanzar** la app: recupera una sesión que se cayó (p. ej. tras una desconexión). Devuelve `{pkg, pid, started}`.
+
+```
+app-reconnect <pkg> <pid>
+```
+
+- `<pid>`: el pid de la app ya inyectada (de `sessions` o `apps`). El agente debe seguir vivo en ese pid.
+
+```powershell
+tools\ctl.ps1 app-reconnect com.arkiv.player.light 5848
+```
+
 ### `stop`
 Detiene la app y limpia el `wrap` del daemon.
 

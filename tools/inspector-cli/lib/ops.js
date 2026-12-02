@@ -16,6 +16,7 @@ const line = (cmd, pkg, ...rest) => ({ line: build(cmd, req(pkg), ...rest) });
 export const ops = {
   apps: () => ({ line: 'apps' }),
   launch: (pkg, { trace = false } = {}) => ({ ...line('launch', pkg, trace ? '1' : '0'), timeoutMs: 120_000 }),
+  reconnect: (pkg, pid) => ({ ...line('reconnect', pkg, String(pid)), timeoutMs: 120_000 }),
   screen: (pkg) => line('screen', pkg),
   ui: (pkg) => line('ui', pkg),
   get: (pkg, target) => line('get', pkg, target),

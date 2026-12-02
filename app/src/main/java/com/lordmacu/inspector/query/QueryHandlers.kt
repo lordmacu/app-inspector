@@ -412,6 +412,12 @@ open class QueryHandlers(
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
     }
 
+    open fun reconnect(pkg: String, pid: Int): ByteArray {
+        val svc = service()
+        svc.reconnect(pkg, pid)
+        return "{\"pkg\":${Json.quote(pkg)},\"pid\":$pid,\"started\":true}".toByteArray()
+    }
+
     // (pkg, sessionId) -> versionName de la sesión: evita una consulta SQL por pedido; el mapping ya lo cachea MappingStore (LRU de 2).
     private val versions = java.util.concurrent.ConcurrentHashMap<Pair<String, Long>, String>()
 

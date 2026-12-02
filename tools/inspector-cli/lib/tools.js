@@ -113,6 +113,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_launch', 'Relanzar la app',
       'RELANZA la app (la cierra y la abre de nuevo); con trace=true arranca con la traza activada. Devuelve {pkg, trace, started, state}.',
       { pkg, trace: z.boolean().optional() }, ACT, (a, ctx) => send(ctx, ops.launch(a.pkg, { trace: a.trace }))),
+    def('inspector_reconnect', 'Reconectar a la app',
+      'RECONECTA a un agente ya inyectado en <pid> SIN relanzar la app: recupera una sesión que se cayó (la app sigue viva). Devuelve {pkg, pid, started}.',
+      { pkg, pid: z.number().int().positive().describe('pid de la app ya inyectada (de inspector_sessions/inspector_apps)') }, ACT,
+      (a, ctx) => send(ctx, ops.reconnect(a.pkg, a.pid))),
   ];
   if (readOnly) return read;
 

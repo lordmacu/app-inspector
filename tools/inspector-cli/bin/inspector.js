@@ -32,6 +32,7 @@ function plan(cmd, a, rawRest) {
   switch (cmd) {
     case 'apps': return ops.apps();
     case 'launch': need(1, '<pkg> [--trace]'); return ops.launch(pkg, { trace: a.flags.has('trace') });
+    case 'reconnect': need(2, '<pkg> <pid>'); return ops.reconnect(pkg, Number(rest[0]));
     case 'screen': need(1, '<pkg>'); return ops.screen(pkg);
     case 'ui': need(1, '<pkg>'); return ops.ui(pkg);
     case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
