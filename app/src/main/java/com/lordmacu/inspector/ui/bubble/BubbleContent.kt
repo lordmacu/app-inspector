@@ -111,6 +111,7 @@ fun PanelContent(ctrl: BubbleController) {
             val s = live[p]
             var tab by remember(p) { mutableStateOf(ctrl.pendingTab.also { ctrl.pendingTab = null } ?: BubbleTab.TRAZA) }
             var traceFilter by remember(p) { mutableStateOf<TraceFilter?>(null) }
+            var follow by remember(p) { mutableStateOf<Follow?>(null) }
             Column(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -153,9 +154,10 @@ fun PanelContent(ctrl: BubbleController) {
                     s == null || s.state == SessionState.ENDED || s.state == SessionState.FAILED ||
                         s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
+                    follow != null -> ObjectPanel(ctrl, p, s.sessionId, follow!!) { follow = null }
                     tab == BubbleTab.FILTROS -> FilterEditor(ctrl, p)
                     tab == BubbleTab.PANTALLAS -> ScreensPanel(ctrl, p, s) { f -> traceFilter = f; tab = BubbleTab.TRAZA }
-                    tab == BubbleTab.INTERFAZ -> InterfacePanel(ctrl, p, s)
+                    tab == BubbleTab.INTERFAZ -> InterfacePanel(ctrl, p, s) { follow = it }
                     tab == BubbleTab.RED || tab == BubbleTab.EVENTOS -> {
                         val r by produceState<Result<BubbleController.SessionFeeds>?>(null, p, s.sessionId) {
                             value = ctrl.feedsResult(p, s.sessionId)
@@ -169,10 +171,10 @@ fun PanelContent(ctrl: BubbleController) {
                                 color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(8.dp),
                             )
                             tab == BubbleTab.RED -> NetPanel(res.getOrThrow().net, s.hookDropped)
-                            else -> EventsPanel(res.getOrThrow().events, names)
+                            else -> EventsPanel(res.getOrThrow().events, names) { follow = it }
                         }
                     }
-                    else -> TracePanel(ctrl, p, s, traceFilter) { traceFilter = null }
+                    else -> TracePanel(ctrl, p, s, traceFilter, { traceFilter = null }) { follow = it }
                 }
             }
         }

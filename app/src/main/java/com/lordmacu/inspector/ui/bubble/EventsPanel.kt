@@ -85,7 +85,7 @@ internal fun UnavailableHooksLine(names: List<String>, disabled: List<String> = 
 
 /** Pestaña Eventos: lista con chip de categoría, filtro por categoría y detalle al tocar. */
 @Composable
-internal fun EventsPanel(feed: EventsFeed, names: NameResolver = NameResolver.Raw) {
+internal fun EventsPanel(feed: EventsFeed, names: NameResolver = NameResolver.Raw, onFollow: (Follow) -> Unit = {}) {
     val rows by feed.rows.collectAsState()
     val defs by feed.defs.collectAsState()
     val threads by feed.threads.collectAsState()
@@ -159,6 +159,7 @@ internal fun EventsPanel(feed: EventsFeed, names: NameResolver = NameResolver.Ra
                         NetFormat.eventDetail(d, defs, threads, names).forEach {
                             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp)
                         }
+                        FollowButtons(followTargets(d.hook), names, onFollow)
                     }
                 }
             }
