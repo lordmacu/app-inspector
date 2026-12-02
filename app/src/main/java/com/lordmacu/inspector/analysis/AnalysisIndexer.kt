@@ -286,13 +286,16 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
         }
     }
 
-    /** Una transacción corta: documentos, filas, traspasos y marcas de agua. */
+    /**
+     * Escritura de un sublote en transacciones CORTAS y SEPARADAS (I3): ninguna retiene el bloqueo > 15 ms. `net_x` y
+     * `async_edges` (pocas filas) van primero en su propia transacción; el FTS (acotado a [MAX_BATCH_TEXT] por el bucle
+     * de [run]) va con las marcas de agua en la ÚLTIMA transacción, atómicos entre sí (el docid es determinista: sin
+     * esa atomicidad, reanudar duplicaría documentos). Un corte entre transacciones es seguro: toda instancia nueva de
+     * una sesión incompleta hace `reset` (borra `net_x`/`async_edges` y la FTS) y reindexa desde las marcas.
+     */
     private fun write(db: SQLiteDatabase, eventMark: Long, hookMark: Long, last: Boolean) {
         val fts = AnalysisSchema.valFts(sessionId)
-        inWrite(db) {
-            db.compileStatement("INSERT INTO $fts(docid, v) VALUES(?,?)").use { st ->
-                for ((id, text) in docs) { st.clearBindings(); st.bindLong(1, id); st.bindString(2, text); st.executeInsert() }
-            }
+        if (netRows.isNotEmpty()) inWrite(db) {
             db.compileStatement("INSERT INTO net_x VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").use { st ->
                 for (n in netRows) {
                     st.clearBindings(); st.bindLong(1, sessionId); st.bindLong(2, n.id); st.bindLong(3, n.connId)
@@ -302,6 +305,8 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
                     st.executeInsert()
                 }
             }
+        }
+        if (edges.isNotEmpty()) inWrite(db) {
             db.compileStatement("INSERT INTO async_edges VALUES(?,?,?,?,?,?,?,?)").use { st ->
                 for (e in edges) {
                     st.clearBindings(); st.bindLong(1, sessionId); st.bindString(2, e.kind); st.bindLong(3, e.key)
@@ -309,6 +314,11 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
                     st.bindLong(7, e.runStart); if (e.runEnd == null) st.bindNull(8) else st.bindLong(8, e.runEnd)
                     st.executeInsert()
                 }
+            }
+        }
+        inWrite(db) {
+            db.compileStatement("INSERT INTO $fts(docid, v) VALUES(?,?)").use { st ->
+                for ((id, text) in docs) { st.clearBindings(); st.bindLong(1, id); st.bindString(2, text); st.executeInsert() }
             }
             db.execSQL("UPDATE sessions SET ana_event_seq=?, ana_hook_seq=? WHERE id=?", arrayOf<Any>(eventMark, hookMark, sessionId))
         }
@@ -343,7 +353,8 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
 
     companion object {
         const val MAX_CONNS = 256
-        // Texto por sublote tokenizado dentro de UNA transacción (I3): 256 KiB acota el tiempo con el bloqueo tomado.
-        const val MAX_BATCH_TEXT = 256_000
+        // Texto por sublote tokenizado dentro de UNA transacción del FTS (I3): medido en el emulador, ~1.5 ms por 1 KiB,
+        // así que 8 KiB mantiene la retención del INSERT del FTS por debajo de ~15 ms (objetivo ≤ 10). net_x/async van aparte.
+        const val MAX_BATCH_TEXT = 8_000
     }
 }
