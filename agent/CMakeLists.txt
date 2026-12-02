@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(inspector SHARED src/agent.cpp src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/values.cpp
   src/emitter.cpp src/server.cpp src/dexscan.cpp src/hooktable.cpp src/hooks.cpp src/events.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/memwire.cpp
-  src/classreg.cpp src/heapcore.cpp src/handles.cpp src/heap.cpp src/memthread.cpp)
+  src/classreg.cpp src/heapcore.cpp src/handles.cpp src/heap.cpp src/memthread.cpp src/alloc.cpp)
 target_include_directories(inspector PRIVATE include src)
 target_link_libraries(inspector log)
 # Optimizado aunque la variante sea debug (app/build.gradle.kts fuerza Release); -O2 explicito despues de los flags del
@@ -15,9 +15,9 @@ target_compile_options(inspector PRIVATE -O2)
 if(INSPECTOR_TESTS)
   add_executable(agent_tests test/test_main.cpp test/sig_test.cpp test/filter_test.cpp test/wire_test.cpp test/ring_test.cpp
     test/options_test.cpp test/emitter_test.cpp test/preset_test.cpp test/dexscan_test.cpp test/hooktable_test.cpp test/budget_test.cpp test/hookstate_test.cpp test/fieldcache_test.cpp test/server_test.cpp test/hookspec_test.cpp test/launchcfg_test.cpp test/memwire_test.cpp
-    test/classreg_test.cpp test/heapcore_test.cpp test/memslot_test.cpp test/memthread_test.cpp
+    test/classreg_test.cpp test/heapcore_test.cpp test/memslot_test.cpp test/memthread_test.cpp test/alloc_test.cpp
     src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/emitter.cpp src/server.cpp
-    src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/memwire.cpp src/classreg.cpp src/heapcore.cpp)
+    src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/memwire.cpp src/classreg.cpp src/heapcore.cpp src/alloc.cpp)
   target_include_directories(agent_tests PRIVATE src include third_party)
   target_compile_definitions(agent_tests PRIVATE INSPECTOR_TESTING=1)
 endif()

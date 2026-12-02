@@ -262,7 +262,8 @@ object InspectorCtl {
             m.refs.map { "[mem]   ref tipo=${it.kind} #${it.handle} ${it.classSig}@${Integer.toHexString(it.hash)} vía=${it.via}" }
         is AgentMessage.AllocStats ->
             listOf("[mem] alloc status=${m.status} ms=${ms(m.durationNs)} cadaN=${m.sampleEvery} total=${m.totalCount} bytes=${m.totalBytes} muestreados=${m.sampled} perdidos=${m.lost}") +
-                m.classes.map { "[mem]   ${it.classSig} objetos=${it.count} bytes=${it.bytes}" }
+                m.classes.map { "[mem]   ${it.classSig} objetos=${it.count} bytes=${it.bytes}" } +
+                m.sites.map { s -> "[mem]   sitio ${s.classSig} objetos=${s.count} bytes=${s.bytes} en " + s.frames.joinToString(" < ") { "${it.cls}.${it.method}:${it.line}" } }
         is AgentMessage.AgentCaps -> listOf("[mem] caps ${m.bits}")
         else -> emptyList()
     }.map(TextFormat::escape)

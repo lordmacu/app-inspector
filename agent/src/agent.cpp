@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "alloc.h"
 #include "emitter.h"
 #include "filter.h"
 #include "budget.h"
@@ -59,6 +60,7 @@ LaunchConfig gCfg;
 pid_t gActivePid = -1;
 bool gCanLocals;
 bool gCanTag;
+bool gCanAlloc;
 std::atomic<bool> gMemOn{false};  // hilo inspector-mem en marcha
 uint32_t gCaps;  // bits de AGENT_CAPS (VMInit)
 std::atomic<bool> gCapture{false};
@@ -455,6 +457,7 @@ void cmdHooksAdd(uint32_t reqId, std::vector<std::string> lines) {
 }
 // Memoria (fase 5): el hilo servidor solo deposita en el casillero; todo el trabajo es de inspector-mem.
 void cmdMem(const MemCmd& c) {
+  if (c.type == CMD_ALLOC_STOP && allocStopRequest(c.gen, c.reqId)) return;  // la corrida contesta; no pasa por el casillero
   if (gMemOn.load() && memPost(c)) return;
   uint8_t st = gMemOn.load() ? 1 : 2;
   std::vector<uint8_t> f;
@@ -539,6 +542,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     // Heap (Task 3): hilo inspector-mem propio; necesita can_tag_objects.
     if (gCanTag) gMemOn.store(startAgentThread(jni, "inspector-mem", memThreadMain, nullptr));
     if (gMemOn.load()) gCaps |= CAP_HEAP;
+    if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
     else LOGI("memoria: no disponible (tags=%d)", gCanTag);
     emitterSetCaps(gCaps);
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
@@ -615,9 +619,12 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   want.can_get_bytecodes = pot.can_get_bytecodes;
   want.can_generate_exception_events = pot.can_generate_exception_events;  // eventos (events.cpp)
   want.can_get_line_numbers = pot.can_get_line_numbers;
+  want.can_generate_vm_object_alloc_events = pot.can_generate_vm_object_alloc_events;  // alloc.cpp
   if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
   gCanLocals = want.can_access_local_variables;
   gCanTag = want.can_tag_objects;
+  gCanAlloc = want.can_generate_vm_object_alloc_events;
+  allocSetAvailable(gCanTag && gCanAlloc);
 
   jvmtiEventCallbacks cb{};
   cb.VMInit = onVMInit;
@@ -629,6 +636,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.Exception = onException;
   cb.ExceptionCatch = onExceptionCatch;
   cb.ThreadEnd = onThreadEnd;
+  cb.VMObjectAlloc = onVMObjectAlloc;  // habilitado solo durante una corrida (alloc.cpp)
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);
