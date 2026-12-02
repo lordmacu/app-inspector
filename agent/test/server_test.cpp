@@ -138,3 +138,58 @@ TEST_CASE("0x8C de 70 KiB corta la conexion") {
   feed(f, h);
   CHECK(gIvN == 0);
 }
+
+namespace {
+insp::MemCmd gM98;
+int gM98N = 0, gCallN = 0;
+insp::ApiCmd gCall{0x97, 0};
+void onMem98(const insp::MemCmd& c) { gM98 = c; gM98N++; }
+void onCall(const insp::ApiCmd& c) { gCall = c; gCallN++; }
+const char* kCallHex = "32000000 97 03000000 02 03000000 4c613b 01000000 73 05000000 2849492949 0000000000000000 00000000 02 01 02000000 01 03000000";
+const char* kMethHex = "0d000000 98 02000000 03000000 4c613b 01";
+}  // namespace
+
+TEST_CASE("0x97 llega a hooks.call y 0x98 a hooks.mem") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.mem = onMem98;
+  h.call = onCall;
+  std::vector<uint8_t> f = hex(kCallHex), meth = hex(kMethHex);
+  f.insert(f.end(), meth.begin(), meth.end());
+  gM98N = gCallN = 0;
+  feed(f, h);
+  REQUIRE(gCallN == 1);
+  CHECK(gCall.reqId == 3); CHECK(gCall.args.size() == 2);
+  REQUIRE(gM98N == 1);
+  CHECK(gM98.type == 0x98); CHECK(gM98.reqId == 2); CHECK(gM98.classSig == "La;"); CHECK(gM98.flags == 1);
+}
+
+TEST_CASE("0x97/0x98 sin hook no cortan; mal formado y tope por tipo si") {
+  insp::ServerHooks h{};  // sin call ni mem: el servidor contesta status 2 y sigue leyendo
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.iv = onIv;
+  auto clear = hex("05000000 95 05000000");
+  auto get = hex("0c000000 96 01000000 03000000 4c613b");  // GET reservado: tipo desconocido, se ignora
+  std::vector<uint8_t> f = hex(kCallHex), meth = hex(kMethHex);
+  for (auto* x : {&meth, &get, &clear}) f.insert(f.end(), x->begin(), x->end());
+  gIvN = 0;
+  feed(f, h);
+  CHECK(gIvN == 1);
+
+  h.call = onCall;  // reqId 0 corta la conexion
+  gCallN = 0; gIvN = 0;
+  f = hex(kCallHex); f[5] = 0;
+  f.insert(f.end(), clear.begin(), clear.end());
+  feed(f, h);
+  CHECK(gCallN == 0); CHECK(gIvN == 0);
+
+  std::vector<uint8_t> big;  // 0x98 de 8 KiB: pasa su tope (4105), corta sin leer el cuerpo
+  insp::WireWriter w(big);
+  w.begin(insp::CMD_CLASS_METHODS); w.u32(1);
+  big.insert(big.end(), 8 * 1024, 'x');
+  w.end();
+  big.insert(big.end(), clear.begin(), clear.end());
+  gIvN = 0;
+  feed(big, h);
+  CHECK(gIvN == 0);
+}

@@ -57,6 +57,15 @@ constexpr uint8_t CMD_IV_NET_RULE_CLEAR = 0x94;
 constexpr uint8_t CMD_IV_CLEAR_ALL = 0x95;
 constexpr uint32_t CAP_INTERVENE = 4, CAP_STEP = 8, CAP_EARLY_RETURN = 16;
 
+// Fase 9 (API, ver docs/protocol.md): mensajes 0x16-0x17 y comandos 0x97-0x98. 0x15 / 0x96 (GET) quedan reservados sin uso.
+constexpr uint8_t MSG_CALL_RESULT = 0x16;
+constexpr uint8_t MSG_METHODS = 0x17;
+constexpr uint8_t CMD_CALL = 0x97;
+constexpr uint8_t CMD_CLASS_METHODS = 0x98;
+constexpr uint32_t CAP_CALL = 32;
+// REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
+constexpr uint8_t ST_AMBIGUOUS = 10, ST_EXCEPTION = 11, ST_TIMEOUT = 12;
+
 
 // Estado de una linea de HOOKS_ADD en HOOKS_RESULT (ver docs/protocol.md).
 struct HookAddResult {

@@ -49,7 +49,7 @@ Mensajes de la fase 5 (memoria):
 | type | nombre | payload |
 |---|---|---|
 | 0x0B | AGENT_CAPS | v3 (fase 5): `u32 bits`. Se manda justo después de `HELLO` en **cada** conexión (y otra vez si cambian). Bits: 1 heap (histograma, instancias, objetos, retenido por, estáticos), 2 asignaciones, **64 capturas** (el agente entiende la categoría `capture`), **128 búsqueda de texto**, **4 intervención**, **8 pasos**, **16 devolver antes** (los tres de la fase 7: solo con `allow intervene`, ver *Intervención*; el 32 es de la fase 9). Un agente sin este mensaje es viejo: el Inspector no manda comandos de memoria. **`AGENT_CAPS` habilita los comandos de memoria**: solo se mandan los del bit anunciado |
-| 0x0C | REPLY_STATUS | `u32 reqId`, `u8 status`, `u32 count`, `u64 pausaNs`, `str mensaje`. `status`: 0 ok, 1 ocupado, 2 no soportado, 3 no existe (handle vencido), 4 error de JVMTI (`mensaje` con el código), 5 truncado (límite, presupuesto de tiempo o de la cola de respuestas), 6 argumento inválido, **7 no está en pausa**, **8 tipo incompatible**, **9 no permitido** (fase 7, ver *Intervención*) |
+| 0x0C | REPLY_STATUS | `u32 reqId`, `u8 status`, `u32 count`, `u64 pausaNs`, `str mensaje`. `status`: 0 ok, 1 ocupado, 2 no soportado, 3 no existe (handle vencido), 4 error de JVMTI (`mensaje` con el código), 5 truncado (límite, presupuesto de tiempo o de la cola de respuestas), 6 argumento inválido, **7 no está en pausa**, **8 tipo incompatible**, **9 no permitido** (fase 7, ver *Intervención*), **10 firma de clase ambigua**, **11 la app lanzó una excepción**, **12 venció el tiempo** (fase 9, ver *API*) |
 | 0x0D | HEAP_HISTO_RESULT | `u32 reqId`, `u64 pausaNs`, `u64 objetos`, `u64 bytes`, `u16 n`, `(str classSig, u64 count, u64 bytes) × n` |
 | 0x0E | HEAP_OBJECT | `u32 reqId`, `u64 handle`, `str classSig`, `u32 hash`, `u64 tamaño`, `u32 largoArreglo` (`0xFFFFFFFF` no es arreglo; **`0xFFFFFFFE` vista de estáticos** de una clase, con `tamaño` = estado de la clase y `handle` de clase = `1<<62 \| id`), `u32 desde`, `u16 n`, `(str nombre, str tipo, value) × n` |
 | 0x0F | HEAP_REFS | `u32 reqId`, `u8 status`, `u16 n`, `(u8 tipo, u64 handle, str classSig, u32 hash, str vía) × n`. `tipo`: 0 campo de objeto (`vía` = nombre o `[i]`), 1 raíz JNI global, 2 clase del sistema, 3 hilo, 4 local de pila, 5 monitor, 6 otra raíz (`handle` 0) |
@@ -220,7 +220,7 @@ conocido corta la conexión.
 ## Intervención (fase 7)
 
 La versión del protocolo **sigue en 3**. Mensajes `0x11-0x14` y comandos `0x8C-0x95`, los siguientes libres tras los de la
-fase 5 (la fase 9 reserva `0x15-0x17` y `0x96-0x98`; hay pruebas en C++ y Kotlin que fallan si dos constantes chocan).
+fase 5 (la fase 9 usa `0x16-0x17` y `0x97-0x98` y deja `0x15` / `0x96` sin uso; hay pruebas en C++ y Kotlin que fallan si dos constantes chocan).
 **Los comandos de intervención solo se aceptan con `allow intervene`** en el archivo de arranque (`cfg=`): sin esa línea el
 agente contesta `REPLY_STATUS` 9 "no permitido", no pide las capacidades extra y `AGENT_CAPS` no anuncia los bits 4/8/16.
 El Inspector tampoco manda nada de esto sin el ajuste de la app. Todos los comandos llevan `u32 reqId ≠ 0`; uno mal formado
@@ -280,6 +280,40 @@ comandos 64 KiB (`kMaxCommand`), y pasarse corta la conexión. En el Inspector, 
 Tramas doradas: `IV_RESUME` (reqId 7, todos, continuar) = `0a000000 8e 07000000 ffffffff 00`; `IV_RULE_SET` (reqId 1, regla 2,
 `"La;"`, `"m"`, `"()I"`, devolver, arg 0, int 99, sin condición, flags 0) =
 `26000000 91 01000000 0200 03000000 4c613b 01000000 6d 03000000 282949 00 00 01 63000000 00000000 00`.
+
+## API (fase 9)
+
+La versión del protocolo **sigue en 3**. Mensajes `0x16-0x17` y comandos `0x97-0x98`. **`0x15` y `0x96` (`GET` /
+`GET_RESULT`) quedan reservados sin uso**: el Inspector resuelve `GET` con la vista de estáticos y `OBJ_OPEN` de la fase 5;
+el agente trata `0x96` como un tipo desconocido (se ignora). Bit **32** de `AGENT_CAPS` = `CAP_CALL` (`allow call` en el
+archivo de arranque). **`CALL` ejecuta código de la app: solo con ese permiso** (sin él, `REPLY_STATUS` 9). Los argumentos
+usan el `ivalue` de la fase 7. Todos los comandos llevan `u32 reqId ≠ 0`; uno mal formado (reqId 0, bytes de sobra, más de 32
+argumentos, cadena > 4096 bytes o UTF-8 inválido, banderas o `timeoutMs` > 60000 fuera de rango) corta la conexión. Un comando
+que el agente no puede atender (sin hook, p. ej. antes de que exista la ejecución) recibe `REPLY_STATUS` 2, nunca silencio.
+
+### Mensajes agente → Inspector
+
+| type | nombre | payload |
+|---|---|---|
+| 0x16 | CALL_RESULT | `u32 reqId`, `u8 status`, `u64 duraciónNs`, `u64 handle` (objeto devuelto, 0 si no), `value`, `str excClase`, `str excMensaje`. `status`: 0 ok, 11 la app lanzó (clase y mensaje en `exc*`), 12 venció el tiempo, 10 firma ambigua, 3 no existe, 8 tipo incompatible, 9 no permitido, 1 ocupado, 6 argumento inválido. Es un `Reply` |
+| 0x17 | METHODS | `u32 reqId`, `u8 status` (0 ok, 3 la clase no existe, 10 ambigua), `u16 n`, `(str clase, str nombre, str firma, u32 modificadores) × n`. Es un `Reply` |
+
+### Comandos Inspector → agente
+
+| type | nombre | payload |
+|---|---|---|
+| 0x97 | CALL | `u32 reqId`, `u8 flags` (1 en el hilo principal, 2 estático; otros bits → mal formado), `str classSig`, `str método`, `str firma`, `u64 handle` (receptor; 0 si estático), `u32 timeoutMs` (0 = el del agente; ≤ 60000), `u8 n` (≤ 32), `ivalue × n`. Payload ≤ 64 KiB |
+| 0x98 | CLASS_METHODS | `u32 reqId`, `str classSig`, `u8 flags` (1 incluir heredados). Llega al hilo de memoria; no pide `allow call`. Payload ≤ 4105 bytes |
+
+Las tres cadenas de `CALL` y la de `CLASS_METHODS` miden ≤ 4096 bytes, son UTF-8 válido (sin sobrelargos ni sustitutos) y no
+llevan NUL. El tope de tamaño se compara con el byte de tipo leído, antes de guardar el cuerpo.
+
+Tramas doradas (`apiwire_test`, `WireDecoderTest`, `CommandsTest`): `CALL` (reqId 3, estático, `"La;"`, `"s"`, `"(II)I"`,
+handle 0, timeout 0, int 2 e int 3) =
+`32000000 97 03000000 02 03000000 4c613b 01000000 73 05000000 2849492949 0000000000000000 00000000 02 01 02000000 01 03000000`;
+`CALL_RESULT` (reqId 3, status 0, 1 ns, handle 0, `INT 5`, sin excepción) =
+`23000000 16 03000000 00 0100000000000000 0000000000000000 02 05000000 00000000 00000000`; `METHODS` (reqId 2, status 0,
+`("La;", "s", "(II)I", 9)`) = `21000000 17 02000000 00 0100 03000000 4c613b 01000000 73 05000000 2849492949 09000000`.
 
 ## Archivo de arranque (`cfg=`) e `inspectord`
 

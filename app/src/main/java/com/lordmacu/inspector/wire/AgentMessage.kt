@@ -35,7 +35,7 @@ sealed interface AgentMessage {
     /** Capacidades del agente (protocolo v3, 0x0B): HEAP = 1, ALLOC = 2, CAPTURE = 64, HEAP_TEXT = 128. Control, no se graba. */
     data class AgentCaps(val bits: Int) : AgentMessage {
         companion object { const val HEAP = 1; const val ALLOC = 2; const val CAPTURE = 64; const val HEAP_TEXT = 128
-            const val INTERVENE = 4; const val STEP = 8; const val EARLY_RETURN = 16
+            const val CALL = 32; const val INTERVENE = 4; const val STEP = 8; const val EARLY_RETURN = 16
         }
     }
 
@@ -81,6 +81,20 @@ sealed interface AgentMessage {
     /** IV_EVENT: algo que el agente hizo o rechazó ([kind], ver docs/protocol.md). Canal de ganchos. */
     data class IvEvent(val ts: Long, val tid: Int, val kind: Int, val ruleId: Int, val objId: Long, val detail: String) : AgentMessage
 
+    // API (fase 9, 0x16-0x17; docs/protocol.md). 0x15 reservado sin uso.
+
+    /**
+     * CALL_RESULT (0x16). [status]: 0 ok, 1 ocupado, 2 no soportado, 3 no existe, 6 argumento inválido, 8 tipo incompatible,
+     * 9 no permitido, 10 firma ambigua, 11 la app lanzó ([excClass], [excMessage]), 12 venció el tiempo. [handle] != 0: objeto devuelto.
+     */
+    data class CallResult(
+        override val reqId: Int, val status: Int, val durationNs: Long, val handle: Long, val value: WireValue,
+        val excClass: String, val excMessage: String,
+    ) : Reply
+
+    /** METHODS (0x17): respuesta a CLASS_METHODS. [status]: 0 ok, 3 la clase no existe, 10 firma ambigua. */
+    data class Methods(override val reqId: Int, val status: Int, val methods: List<MethodInfo>) : Reply
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -91,6 +105,9 @@ sealed interface AgentMessage {
         const val PROTOCOL_VERSION = 3
     }
 }
+
+/** Un método de METHODS: [modifiers] = `GetMethodModifiers` (0x8 estático). */
+data class MethodInfo(val cls: String, val name: String, val sig: String, val modifiers: Int)
 
 data class IvFrameInfo(val cls: String, val method: String, val sig: String, val location: Long, val line: Int)
 data class IvLocal(val name: String, val sig: String, val slot: Int, val handle: Long, val value: WireValue)
