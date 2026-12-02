@@ -103,6 +103,18 @@ class Deobfuscator(private val m: R8Mapping) {
         return if (o < 0) null else RealMethod(m.pool.get(m.members[o + REAL]), m.pool.get(m.members[o + SIG]))
     }
 
+    /** Métodos reales que R8 dejó con el mismo nombre ofuscado en la clase (sobrecargas y métodos ajenos). */
+    fun realMethodsNamed(obfClassSig: String, obfName: String): List<RealMethod> {
+        val c = idx(obfClassSig, byObf); val n = m.pool.lookup(obfName)
+        if (c < 0 || n < 0) return emptyList()
+        val first = m.cFirst[c]; val out = ArrayList<RealMethod>()
+        for (i in first until first + m.cCount[c]) {
+            val o = i * STRIDE
+            if (isMethod(o) && m.members[o + OBF] == n) out.add(RealMethod(m.pool.get(m.members[o + REAL]), m.pool.get(m.members[o + SIG])))
+        }
+        return out
+    }
+
     fun realField(obfClassSig: String, obfName: String): String? {
         val c = idx(obfClassSig, byObf); val n = m.pool.lookup(obfName)
         if (c < 0 || n < 0) return null

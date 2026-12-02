@@ -3,19 +3,48 @@ package com.lordmacu.inspector.capture
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.HookLine
 
+/** [reason] != null = no hay líneas y la UI puede mostrar por qué. */
+data class CapturePlan(val lines: List<String>, val reason: String? = null)
+
 object CapturePlanner {
+    const val NOT_FOUND = "Método no encontrado en el mapping"
+
+    fun lines(c: CaptureConfig, d: Deobfuscator?): List<String> = plan(c, d).lines
+
     /**
-     * Líneas `capture` de [c]: real → ofuscado con [d]. Sin firma, una línea por nombre ofuscado distinto (sobrecargas que R8
-     * renombró distinto); clase fuera del mapping = nombres reales; clase mapeada sin ese método = ninguna línea.
-     * Configuración sin pasos o línea que no pasa [HookLine.isValid] = ninguna.
+     * Líneas `capture` de [c]: real → ofuscado con [d]. Sin firma, una línea por nombre ofuscado distinto, con `*`; si R8 usó
+     * ese nombre ofuscado también para otro método real de la clase, una línea por firma exacta (para no capturar métodos ajenos).
+     * Clase fuera del mapping = nombres reales; clase mapeada sin ese método = sin líneas y con [CapturePlan.reason].
+     * [name] permite a [planAll] dar nombres de gancho únicos.
      */
-    fun lines(c: CaptureConfig, d: Deobfuscator?): List<String> {
-        if (c.error() != null) return emptyList()
+    fun plan(c: CaptureConfig, d: Deobfuscator?, name: String = c.hookName()): CapturePlan {
+        c.error()?.let { return CapturePlan(emptyList(), it) }
         val real = "L" + c.realClass.replace('.', '/') + ";"
         val out = LinkedHashSet<String>()
-        if (d == null || d.obfClass(real) == null) out.add(c.line(real, c.realMethod, c.realSig))
-        else if (c.realSig == null) for (m in d.obfMethods(real, c.realMethod)) out.add(c.line(m.classSig, m.name, null))
-        else d.obfMethod(real, c.realMethod, c.realSig)?.let { out.add(c.line(it.classSig, it.name, it.sig)) }
-        return out.filter { HookLine.isValid(it) }
+        var reason: String? = null
+        if (d == null || d.obfClass(real) == null) out.add(c.line(real, c.realMethod, c.realSig, name))
+        else if (c.realSig == null) {
+            val ms = d.obfMethods(real, c.realMethod)
+            for (m in ms) {
+                val shared = d.realMethodsNamed(m.classSig, m.name).any { it.name != c.realMethod }
+                out.add(if (shared) c.line(m.classSig, m.name, m.sig, name) else c.line(m.classSig, m.name, null, name))
+            }
+            if (ms.isEmpty()) reason = NOT_FOUND
+        } else {
+            val m = d.obfMethod(real, c.realMethod, c.realSig)
+            if (m == null) reason = NOT_FOUND else out.add(c.line(m.classSig, m.name, m.sig, name))
+        }
+        val lines = out.filter { HookLine.isValid(it) }
+        return CapturePlan(lines, reason ?: if (lines.isEmpty()) "La línea de captura no es válida" else null)
+    }
+
+    /** Planes de varias configuraciones (sin repetir clase+método+firma, gana la última) con nombres de gancho únicos. */
+    fun planAll(list: List<CaptureConfig>, d: Deobfuscator?): List<Pair<CaptureConfig, CapturePlan>> {
+        val uniq = list.associateBy { it.key }.values.toList()
+        val count = uniq.groupingBy { it.hookName() }.eachCount()
+        return uniq.map { c ->
+            val n = c.hookName()
+            c to plan(c, d, if (count.getValue(n) > 1 && c.realSig == null) n + "_" + CaptureConfig.shortHash(c.key) else n)
+        }
     }
 }

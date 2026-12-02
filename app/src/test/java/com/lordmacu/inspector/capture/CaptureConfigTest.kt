@@ -20,7 +20,7 @@ class CaptureConfigTest {
     }
 
     @Test fun noStepsRejectedInSpanish() {
-        assertEquals("Elegí al menos this, argumentos o retorno", base.copy(copyThis = false, copyArgs = false, copyRet = false).error())
+        assertEquals("Elige al menos this, argumentos o retorno", base.copy(copyThis = false, copyArgs = false, copyRet = false).error())
         assertNull(base.error()); assertNull(base.copy(copyThis = false, copyArgs = false).error())
     }
 

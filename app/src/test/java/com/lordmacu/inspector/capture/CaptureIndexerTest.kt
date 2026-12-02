@@ -43,6 +43,19 @@ class CaptureIndexerTest {
         assertEquals("rw", m["arg0.perfil.permisos[1]"]); assertEquals("admin", m["arg0.perfil.permisos[0]"])
     }
 
+    @Test fun shadowedFieldsAndBoxedAndRowCap() {
+        val c = ObjCopy("this", 0, usuario, 0, listOf(CopyNode("Lcom/x/Usuario;", 1, null, listOf(
+            f("id", "S", null, WireValue.Str("uno", false)), f("id", "S", null, WireValue.Str("dos", false)),
+            f("n", "O", null, WireValue.Boxed("Ljava/lang/Integer;", WireValue.IntV(42))),
+        ))))
+        val m = CaptureIndexer.texts(listOf(c), NameResolver.Raw).toMap()
+        assertEquals("uno", m["this.id"]); assertEquals("dos", m["this.id#2"])
+        assertEquals("java.lang.integer", m["this.n"]); assertEquals("42", m["this.n.valor"])
+        val big = ObjCopy("this", 0, usuario, 0, listOf(CopyNode("Lcom/x/Usuario;", 1, null,
+            (1..CaptureIndexer.MAX_ROWS + 50).map { f("c$it", "S", null, WireValue.Str("v$it", false)) })))
+        assertEquals(CaptureIndexer.MAX_ROWS, CaptureIndexer.texts(listOf(big), NameResolver.Raw).size)
+    }
+
     @Test fun cycleDoesNotLoop() {
         val c = ObjCopy("this", 0, usuario, 0, listOf(CopyNode("Lcom/x/Usuario;", 1, null, listOf(f("yo", "U", 0, usuario)))))
         assertEquals(2, CaptureIndexer.texts(listOf(c), NameResolver.Raw).size)

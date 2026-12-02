@@ -7,8 +7,16 @@ data class CaptureConfig(
     val perSec: Int = 20, val burst: Int = 50, val nodes: Int = 128, val bytes: Int = 16384, val ms: Int = 2,
     val on: Boolean = true,
 ) {
+    /** Identidad de la configuración: dos con la misma clave son la misma captura. */
+    val key: String get() = "$realClass|$realMethod|${realSig ?: "*"}"
+
     /** Mensaje en español si no se puede capturar nada con esta configuración. */
-    fun error(): String? = if (!copyThis && !copyArgs && !copyRet) "Elegí al menos this, argumentos o retorno" else null
+    fun error(): String? = when {
+        realClass.isBlank() || realMethod.isBlank() || listOf(realClass, realMethod, realSig ?: "").any { s -> s.any { it == '|' || it == ',' || it < ' ' } } ->
+            "Nombre de clase, método o firma inválido (no puede llevar |, coma ni saltos de línea)"
+        !copyThis && !copyArgs && !copyRet -> "Elige al menos this, argumentos o retorno"
+        else -> null
+    }
 
     /** Los topes dentro de los rangos de la gramática (spec 8b.1). */
     fun clamped() = copy(
@@ -16,19 +24,28 @@ data class CaptureConfig(
         nodes = nodes.coerceIn(1, 1024), bytes = bytes.coerceIn(1, 60_000), ms = ms.coerceIn(1, 20),
     )
 
-    /** Nombre del gancho: `cap.<ClaseCorta>.<método>`, solo con los caracteres que admite la gramática. */
-    fun hookName(): String =
-        "cap." + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
+    /**
+     * Nombre del gancho: `cap.<ClaseCorta>.<método>`, solo con los caracteres que admite la gramática. Con firma exacta lleva un
+     * sufijo corto (hash de clase+método+firma) para no pisar a otra sobrecarga; [CapturePlanner.planAll] lo hace único entre varias.
+     */
+    fun hookName(): String {
+        val base = "cap." + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
+        return if (realSig == null) base else base + "_" + shortHash(key)
+    }
 
     /** Línea para la clase/método/firma (ya ofuscados o reales) dados; `*` si [sig] es null. */
-    fun line(classSig: String, method: String, sig: String?): String {
+    fun line(classSig: String, method: String, sig: String?, name: String = hookName()): String {
         val c = clamped()
         val entry = listOfNotNull("this*${c.depth}".takeIf { copyThis }, "args*${c.depth}".takeIf { copyArgs }).joinToString(",")
         val ret = if (copyRet) "ret*${c.depth}" else ""
         val opts = "nodos=${c.nodes},campos=64,elems=32,bytes=${c.bytes},ms=${c.ms},porSeg=${c.perSec},rafaga=${c.burst}" + if (on) "" else ",off"
-        return "$classSig|$method|${sig ?: "*"}|capture|${hookName()}|$entry|$ret|$opts"
+        return "$classSig|$method|${sig ?: "*"}|capture|$name|$entry|$ret|$opts"
     }
 
     /** Línea con los nombres reales (sin mapping). */
     fun defaultLine() = line("L" + realClass.replace('.', '/') + ";", realMethod, realSig)
+
+    companion object {
+        fun shortHash(s: String): String = Integer.toHexString(s.hashCode()).padStart(8, '0').take(6)
+    }
 }
