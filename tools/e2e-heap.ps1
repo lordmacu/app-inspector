@@ -40,6 +40,13 @@ function Scenario([string]$sc, [string]$done) {
     Sh "am start -f 0x20000000 -n $pkg/.MainActivity --es scenario $sc" | Out-Null
     return (WaitLog $done 40)
 }
+# Lee un archivo que otro proceso sigue escribiendo (la salida de un ctl en segundo plano).
+function Peek([string]$file) {
+    try {
+        $fs = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite')
+        try { return (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Close() }
+    } catch { return '' }
+}
 function Lines([string]$file) { return @([IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) -split "`r?`n") }
 function Has($lines, [string]$pattern) { return (@($lines | Where-Object { $_ -match $pattern }).Count -ge 1) }
 function Count($lines, [string]$pattern) { return @($lines | Where-Object { $_ -match $pattern }).Count }
@@ -100,7 +107,7 @@ try {
     $freed = $false
     for ($i = 0; $i -lt 240 -and -not $p.HasExited; $i++) {
         Start-Sleep -Milliseconds 250
-        if ((Test-Path $fh) -and ([IO.File]::ReadAllText($fh) -match '\[mem\] paso 8: sleep')) {
+        if ((Test-Path $fh) -and ((Peek $fh) -match '\[mem\] paso 8: sleep')) {
             $freed = Scenario 'memory-free' 'memory-free-done'
             break
         }

@@ -1,5 +1,6 @@
 #include "heap.h"
 
+#include <android/log.h>
 #include <time.h>
 
 #include <algorithm>
@@ -624,9 +625,27 @@ void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   cb.heap_reference_callback = refsCb;
   uint64_t t0 = nowNs();
   ctx.deadline = t0 + kRefsBudgetNs;
+  // ART no reporta como raices las clases de los classloaders de la app (su tabla de clases es nativa): sin esto, sus
+  // estaticos y todo lo que cuelga de ellos (Cache.INSTANCIA -> ... -> Entrada) nunca se visita. Se las fija con las
+  // referencias locales de GetLoadedClasses durante el recorrido (raices JNI locales de este hilo); la clase objetivo
+  // no, para no inventarle un retenedor.
+  jint nk = 0;
+  jclass* ks = nullptr;
+  if (ti->GetLoadedClasses(&nk, &ks) != JVMTI_ERROR_NONE) { nk = 0; ks = nullptr; }
+  for (jint i = 0; i < nk; i++) {
+    jlong t = 0;
+    ti->GetTag(ks[i], &t);
+    if (t == target) { jni->DeleteLocalRef(ks[i]); ks[i] = nullptr; }
+  }
   jvmtiError e = ti->FollowReferences(0, nullptr, nullptr, &cb, &ctx);
+  uint64_t pause = nowNs() - t0;
+  for (jint i = 0; i < nk; i++) if (ks[i]) jni->DeleteLocalRef(ks[i]);
+  dealloc(ti, ks);
+  __android_log_print(ANDROID_LOG_INFO, "inspector", "refs: FollowReferences %d en %llu ms: %llu referencias, %zu al objetivo%s (%d clases fijadas)",
+                      e, static_cast<unsigned long long>(pause / 1000000), static_cast<unsigned long long>(ctx.seen), ctx.n,
+                      ctx.aborted ? ", tiempo agotado" : "", nk);
   for (jlong t : fresh) handlesNote(t, c.gen);
-  if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, nowNs() - t0, jvmtiErr("FollowReferences", e)); return; }
+  if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("FollowReferences", e)); return; }
   ClassRegistry& reg = classRegistry();
   std::vector<uint8_t> f;
   WireWriter w(f);

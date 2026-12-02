@@ -59,8 +59,8 @@ FieldDecl fd(const char* n, const char* s, bool st, uintptr_t id) { return Field
 TEST_CASE("orderFields: clase real primero, estáticos fuera, orden estable") {
   ClassFields real{{fd("clave", "Ljava/lang/String;", false, 1), fd("CONST", "I", true, 2), fd("valor", "I", false, 3)}};
   ClassFields super{{fd("base", "J", false, 4), fd("S", "I", true, 5)}};
-  ClassFields object{};
-  auto f = orderFields({real, super, object});
+  ClassFields object{{fd("shadow$_klass_", "Ljava/lang/Class;", false, 6), fd("shadow$_monitor_", "I", false, 7)}};
+  auto f = orderFields({real, super, object});  // los shadow$_ internos de ART no se listan
   REQUIRE(f.size() == 3);
   CHECK(f[0].name == "clave");
   CHECK(f[0].owner == 0);

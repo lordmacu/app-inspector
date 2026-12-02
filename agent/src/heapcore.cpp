@@ -27,7 +27,8 @@ std::vector<FieldRef> orderFields(const std::vector<ClassFields>& chainFromReal)
   std::vector<FieldRef> out;
   for (size_t c = 0; c < chainFromReal.size(); c++)
     for (const FieldDecl& f : chainFromReal[c].fields)
-      if (!f.isStatic) out.push_back(FieldRef{f.name, f.sig, f.id, static_cast<uint32_t>(c)});
+      // shadow$_klass_/shadow$_monitor_ de java.lang.Object son internos de ART (clase y lock word): no se muestran.
+      if (!f.isStatic && f.name.rfind("shadow$_", 0) != 0) out.push_back(FieldRef{f.name, f.sig, f.id, static_cast<uint32_t>(c)});
   return out;
 }
 

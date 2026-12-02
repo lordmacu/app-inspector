@@ -79,6 +79,20 @@ en el orden de `GetClassFields`, sin estáticos, tope 512 desde `desde`); un arr
 cuando se va; un objeto que ya tenía handle lo conserva. `HEAP_REFS.vía` de un campo se resuelve con la numeración de
 `FollowReferences` (spec de JVMTI); si no se puede, `"campo #n"`.
 
+**Códigos de estado** (iguales en `REPLY_STATUS.status` y `HEAP_REFS.status`): 0 ok; 1 ocupado (otra consulta de
+memoria en curso; lo contesta el hilo servidor al instante); 2 no soportado (agente sin la capacidad o función de otra
+tarea, p. ej. texto o asignaciones en un agente que no las anuncia); 3 no existe (handle vencido: el recolector liberó el
+objeto; o ninguna clase cargada con esa firma); 4 error de JVMTI (`mensaje` con el código); 5 truncado (había más que
+`max`, se agotó el tiempo —10 s por recorrido del heap, 5 s para retenidos— o la cola de respuestas se llenó); 6
+argumento inválido (banderas incompatibles, índice fuera de rango, abrir un primitivo, `String`, `null` o un estático de
+una clase sin inicializar). `HEAP_REFS` solo lleva 0 o 5: un `OBJ_REFERRERS` con handle vencido contesta
+**`REPLY_STATUS` 3** (falla antes de empezar), nunca `HEAP_REFS` 3.
+
+**Sin cancelación**: no hay comando para cancelar un recorrido. Un pedido ya tomado por el hilo de memoria sigue hasta
+terminar o agotar su tiempo (10 s / 5 s); mientras tanto cualquier otro comando de memoria recibe `REPLY_STATUS` 1
+(ocupado). Si el cliente se va, lo que ese pedido conteste se descarta (generación del cliente), un pedido todavía no
+tomado se salta sin ejecutarse, y al quedar libre el hilo borra los handles de objeto de ese cliente.
+
 Orden garantizado por conexión. En cada vuelta (cada 20 ms o antes si un ring se llena) el emisor manda, en este
 orden: **`HELLO`** (solo en la primera vuelta de la conexión) → **`HOOK_DEF`** (en la primera vuelta todo el registro;
 después, los registrados desde la vuelta anterior) → **respuestas** (`HOOKS_RESULT`, v3) → **backlog** acumulado sin
