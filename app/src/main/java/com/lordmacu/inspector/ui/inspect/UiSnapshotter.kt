@@ -2,6 +2,7 @@ package com.lordmacu.inspector.ui.inspect
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -10,6 +11,9 @@ class UiSnapshotter(private val service: AccessibilityService) {
     /** null si la app no tiene ninguna ventana en pantalla. Acotado por nodos, profundidad, largo de texto y tiempo. */
     fun take(pkg: String, maxNodes: Int = 5000, maxDepth: Int = 80, budgetMs: Long = 1000): UiSnapshot? {
         val deadline = SystemClock.uptimeMillis() + budgetMs
+        // La caché de nodos del servicio solo se invalida con los eventos que recibe (no pide WINDOW_CONTENT_CHANGED): sin
+        // vaciarla, un cambio dentro de la misma ventana (p. ej. una pestaña de Compose) sale con el árbol viejo.
+        val fresh = Build.VERSION.SDK_INT >= 34 && runCatching { service.clearCache() }.getOrDefault(false)
         val roots = ArrayList<Pair<Int, AccessibilityNodeInfo>>()
         for (w in service.windows.orEmpty()) {
             val root = w.root ?: continue
@@ -27,6 +31,7 @@ class UiSnapshotter(private val service: AccessibilityService) {
         while (queue.isNotEmpty()) {
             val (n, parent, depth, window) = queue.removeFirst()
             if (nodes.size >= maxNodes || SystemClock.uptimeMillis() > deadline) { truncated = true; break }
+            if (!fresh) n.refresh()  // API < 34: sin clearCache, se relee cada nodo (una IPC más por nodo)
             n.getBoundsInScreen(r)
             val id = nodes.size
             nodes += UiNode(

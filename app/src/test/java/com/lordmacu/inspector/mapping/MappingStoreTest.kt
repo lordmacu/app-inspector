@@ -18,6 +18,16 @@ class MappingStoreTest {
         assertEquals("1.0", i.version); assertEquals(8, i.classes)
     }
 
+    @Test fun cacheKeepsTwoMappingsAndEvictsTheOldest() {
+        val s = store()
+        for (p in listOf("com.a", "com.b")) s.save(p, "1.0", sample().byteInputStream())
+        val a = s.get("com.a", "1.0"); val b = s.get("com.b", "1.0")
+        assertSame(a, s.get("com.a", "1.0")); assertSame(b, s.get("com.b", "1.0"))  // alternar no vuelve a parsear
+        s.save("com.c", "1.0", sample().byteInputStream())  // saca a com.a (el menos usado)
+        assertSame(b, s.get("com.b", "1.0"))
+        assertNotSame(a, s.get("com.a", "1.0"))
+    }
+
     @Test fun otherVersionIsNull() {
         val s = store(); s.save("com.x", "1.0", sample().byteInputStream())
         assertNull(s.get("com.x", "2.0")); assertNull(s.get("otra", "1.0"))
