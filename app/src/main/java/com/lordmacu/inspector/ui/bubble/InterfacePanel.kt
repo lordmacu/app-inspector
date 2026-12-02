@@ -61,7 +61,7 @@ internal fun nodeDetail(n: UiNode): List<String> = listOf(
 @Composable
 internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSession, onFollow: (Follow) -> Unit = {}) {
     val picked by ctrl.picked.collectAsState()
-    val names = rememberNames(ctrl, pkg)
+    val names = rememberNames(ctrl, pkg, live.sessionId)
     val data = rememberUiData(ctrl, pkg, live.sessionId)
     val p = picked?.takeIf { it.pkg == pkg }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {

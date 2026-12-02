@@ -115,7 +115,7 @@ class SessionRecorder(
                                 runCatching { onControl(m) }
                                 publish()
                             }
-                            is AgentMessage.Reply -> { release(u); runCatching { onControl(m) } }
+                            is AgentMessage.Reply -> { release(u); runCatching { onControl(m) } }  // respuesta a un comando: no se graba
                             is AgentMessage.Dropped -> { release(u); dropped = m.total; hookDropped = m.hooks; publish() }
                             is AgentMessage.NativeLibs -> {  // el último conjunto reemplaza (puede repetirse); no pasa por appendBatch
                                 release(u)
@@ -123,7 +123,6 @@ class SessionRecorder(
                                 publish()
                             }
                             is AgentMessage.Unknown -> { release(u); unknown++ }  // mensaje de un agente más nuevo
-                            is AgentMessage.Reply -> release(u)  // respuesta a un comando: no se graba (la atiende quien la pidió)
                             else -> {
                                 if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++ else if (m is AgentMessage.Hook) hooks++
                                 buf.add(m)
