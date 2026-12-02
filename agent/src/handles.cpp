@@ -21,7 +21,10 @@ size_t handlesRoom() { return gNoted.size() >= kMaxHandles ? 0 : kMaxHandles - g
 
 void handlesNote(jlong handle, uint64_t gen) { gNoted.emplace_back(handle, gen); }
 
-jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen) {
+jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen, const char** why) {
+  const char* dummy = nullptr;
+  if (!why) why = &dummy;
+  *why = "error de JVMTI al etiquetar el objeto";
   jlong t = 0;
   if (!o || ti->GetTag(o, &t) != JVMTI_ERROR_NONE) return 0;
   if (t) return t;
@@ -35,11 +38,11 @@ jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen) {
     std::string s(sig);
     ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
     uint32_t id = classRegistry().add(std::move(s));
-    if (!id) return 0;
+    if (!id) { *why = "registro de clases lleno (64 Ki clases): esta clase no se puede etiquetar"; return 0; }
     t = classRegistry().tagFor(id);
     return ti->SetTag(o, t) == JVMTI_ERROR_NONE ? t : 0;
   }
-  if (!handlesRoom()) return 0;
+  if (!handlesRoom()) { *why = kHandlesFull; return 0; }
   t = handleNext();
   if (ti->SetTag(o, t) != JVMTI_ERROR_NONE) return 0;
   handlesNote(t, gen);

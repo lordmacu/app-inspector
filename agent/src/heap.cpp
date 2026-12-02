@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <unordered_map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +22,8 @@ namespace {
 
 constexpr uint64_t kWalkBudgetNs = 10'000'000'000ull;  // IterateThroughHeap (histograma, instancias)
 constexpr uint64_t kRefsBudgetNs = 5'000'000'000ull;   // FollowReferences (retenido por)
+constexpr uint64_t kSendBudgetNs = 20'000'000'000ull;  // envio de los HEAP_OBJECT de un find (fuera de la pausa)
+constexpr const char* kRegistryFull = "registro de clases lleno (64 Ki clases): esta clase no se puede etiquetar";
 constexpr uint16_t kHistoTopDefault = 300, kHistoTopMax = 2000;
 constexpr uint32_t kFindDefault = 200, kHashCandidates = 100000, kRefsDefault = 100, kRefsMax = 1000;
 constexpr uint32_t kArrayPage = 100, kMaxFields = 512;
@@ -174,8 +177,13 @@ void patchCount(std::vector<uint8_t>& f, size_t at, uint16_t n) {
   f[at + 1] = static_cast<uint8_t>(n >> 8);
 }
 
-// HEAP_OBJECT de o (campos o pagina del arreglo desde `from`). false si la trama no salio.
-bool sendObject(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jobject o, jlong handle, uint32_t from) {
+// Campos de instancia por tag de clase, solo dentro de un pedido (los jfieldID valen mientras la clase este cargada).
+using Layouts = std::unordered_map<jlong, std::vector<FieldRef>>;
+
+// HEAP_OBJECT de o (campos o pagina del arreglo desde `from`). false si la trama no salio. *more = quedaron campos sin
+// mandar (mas de 512 desde `from` o el tope de la trama); un arreglo se pagina con su largo y no lo marca.
+bool sendObject(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jobject o, jlong handle, uint32_t from,
+                Layouts* layouts = nullptr, bool* more = nullptr) {
   std::vector<uint8_t> f;
   WireWriter w(f);
   jclass k = jni->GetObjectClass(o);
@@ -186,10 +194,11 @@ bool sendObject(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jobject o, jlong handl
   ti->GetObjectSize(o, &size);
   size_t maxStr = currentMaxStr();
   uint16_t written = 0;
-  size_t nAt = 0;
+  uint32_t n = 0;
+  size_t nAt = 0, total = 0;
   if (!sig.empty() && sig[0] == '[') {
     auto len = static_cast<uint32_t>(jni->GetArrayLength(static_cast<jarray>(o)));
-    uint32_t n = from < len ? std::min(kArrayPage, len - from) : 0;
+    n = from < len ? std::min(kArrayPage, len - from) : 0;
     beginHeapObject(w, rep.reqId(), static_cast<uint64_t>(handle), sig, static_cast<uint32_t>(hash),
                     static_cast<uint64_t>(size), len, from, static_cast<uint16_t>(n));
     nAt = f.size() - 2;
@@ -200,8 +209,20 @@ bool sendObject(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jobject o, jlong handl
       writeElement(ti, jni, w, static_cast<jarray>(o), type[0], static_cast<jsize>(from + i), maxStr);
     }
   } else {
-    std::vector<FieldRef> fs = orderFields(chainFields(ti, jni, k));
-    uint32_t n = from < fs.size() ? std::min<uint32_t>(kMaxFields, static_cast<uint32_t>(fs.size()) - from) : 0;
+    jlong ct = 0;
+    ti->GetTag(k, &ct);
+    std::vector<FieldRef> own;
+    const std::vector<FieldRef>* fsp = &own;
+    if (layouts && classRegistry().idForTag(ct)) {
+      auto it = layouts->find(ct);
+      if (it == layouts->end()) it = layouts->emplace(ct, orderFields(chainFields(ti, jni, k))).first;
+      fsp = &it->second;
+    } else {
+      own = orderFields(chainFields(ti, jni, k));
+    }
+    const std::vector<FieldRef>& fs = *fsp;
+    total = fs.size();
+    n = from < fs.size() ? std::min<uint32_t>(kMaxFields, static_cast<uint32_t>(fs.size()) - from) : 0;
     beginHeapObject(w, rep.reqId(), static_cast<uint64_t>(handle), sig, static_cast<uint32_t>(hash),
                     static_cast<uint64_t>(size), kArrayLenNone, from, static_cast<uint16_t>(n));
     nAt = f.size() - 2;
@@ -215,12 +236,14 @@ bool sendObject(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jobject o, jlong handl
   patchCount(f, nAt, written);
   w.end();
   jni->DeleteLocalRef(k);
+  if (more) *more = written < n || (total && from + n < total);
   return rep.data(f);
 }
 
 // Vista de estaticos de k (handle = su tag de clase; tamano = bits de GetClassStatus). Los valores solo si la clase esta
 // INITIALIZED: GetStatic<Tipo>Field con los jfieldID de GetClassFields, nunca GetStaticFieldID (correria su <clinit>).
-bool sendClassView(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jclass k, jlong tag) {
+// Pagina desde `from` (tope 512); *more = quedaron estaticos sin mandar.
+bool sendClassView(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jclass k, jlong tag, uint32_t from = 0, bool* more = nullptr) {
   std::vector<uint8_t> f;
   WireWriter w(f);
   std::string sig = classSigOf(ti, k);
@@ -229,20 +252,23 @@ bool sendClassView(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jclass k, jlong tag
   ti->GetClassStatus(k, &status);
   bool init = (status & JVMTI_CLASS_STATUS_INITIALIZED) != 0;
   std::vector<FieldRef> fs = orderStatics(declaredFields(ti, k));
-  auto n = std::min<uint32_t>(kMaxFields, static_cast<uint32_t>(fs.size()));
+  auto total = static_cast<uint32_t>(fs.size());
+  uint32_t n = from < total ? std::min<uint32_t>(kMaxFields, total - from) : 0;
   beginHeapObject(w, rep.reqId(), static_cast<uint64_t>(tag), sig, static_cast<uint32_t>(hash),
-                  static_cast<uint64_t>(static_cast<uint32_t>(status)), kArrayLenStatics, 0, static_cast<uint16_t>(n));
+                  static_cast<uint64_t>(static_cast<uint32_t>(status)), kArrayLenStatics, from, static_cast<uint16_t>(n));
   size_t nAt = f.size() - 2;
   size_t maxStr = currentMaxStr();
   uint16_t written = 0;
   for (uint32_t i = 0; i < n && f.size() < kFrameRoom; i++, written++) {
-    w.str(fs[i].name);
-    w.str(fs[i].sig);
-    if (init) writeField(ti, jni, w, nullptr, k, fs[i], maxStr);
+    const FieldRef& fr = fs[from + i];
+    w.str(fr.name);
+    w.str(fr.sig);
+    if (init) writeField(ti, jni, w, nullptr, k, fr, maxStr);
     else w.valueUnreadable();
   }
   patchCount(f, nAt, written);
   w.end();
+  if (more) *more = written < n || from + n < total;
   return rep.data(f);
 }
 
@@ -271,7 +297,11 @@ void forEachTagged(jvmtiEnv* ti, JNIEnv* jni, const std::vector<jlong>& tags, Fn
     std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     bool stop = false;
     for (auto& p : v) {
-      if (!stop) stop = !fn(p.second, p.first);
+      // Un frame por objeto: lo que crea fn (campos, clases, firmas) se suelta enseguida, no crece con el pedido.
+      if (!stop && jni->PushLocalFrame(32) == JNI_OK) {
+        struct Pop { JNIEnv* j; ~Pop() { j->PopLocalFrame(nullptr); } } pop{jni};
+        stop = !fn(p.second, p.first);
+      }
       jni->DeleteLocalRef(p.second);
     }
     if (stop) return;
@@ -296,9 +326,13 @@ void scanClasses(jvmtiEnv* ti, JNIEnv* jni, const std::string* want, std::vector
       if (id && ti->SetTag(k, reg.tagFor(id)) == JVMTI_ERROR_NONE) t = reg.tagFor(id);
     }
     bool keep = false;
-    if (want && reg.idForTag(t)) {
-      const std::string* s = sig.empty() ? reg.sig(reg.idForTag(t)) : &sig;
-      keep = s && *s == *want;
+    if (want) {  // con el registro lleno la clase queda sin id: igual se compara por su firma (el llamador lo avisa)
+      const std::string* s = reg.idForTag(t) ? reg.sig(reg.idForTag(t)) : nullptr;
+      if (!s) {
+        if (sig.empty()) sig = classSigOf(ti, k);
+        s = &sig;
+      }
+      keep = *s == *want;
     }
     if (keep) out->emplace_back(k, t);
     else jni->DeleteLocalRef(k);
@@ -479,7 +513,9 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (named.empty()) { rep.status(3, 0, 0, "no existe: ninguna clase cargada con esa firma"); return; }
   ClassRegistry& reg = classRegistry();
   TargetSet targets;
-  for (const auto& p : named) targets.set(reg.idForTag(p.second));
+  for (const auto& p : named)
+    if (reg.idForTag(p.second)) targets.set(reg.idForTag(p.second));
+  if (targets.empty()) { rep.status(5, 0, 0, kRegistryFull); return; }
   if (c.flags & FIND_SUB) {  // subclases e implementaciones: IsAssignableFrom antes del recorrido
     jint n = 0;
     jclass* ks = nullptr;
@@ -500,7 +536,7 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   uint32_t max = c.max ? c.max : kFindDefault;
   size_t room = handlesRoom();
   size_t cap = std::min<size_t>(byHash ? kHashCandidates : max, room);
-  if (!cap) { rep.status(5, 0, 0, "tope de handles de esta conexion (100 000)"); return; }
+  if (!cap) { rep.status(5, 0, 0, kHandlesFull); return; }
   std::vector<jlong> found, fresh;
   found.reserve(cap);
   fresh.reserve(cap);
@@ -536,12 +572,17 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   for (jlong t : fresh) handlesNote(t, c.gen);
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
   std::sort(found.begin(), found.end());
+  Layouts layouts;  // un orderFields por clase en todo el pedido
+  uint64_t sendDeadline = nowNs() + kSendBudgetNs;
+  bool late = false;
   forEachTagged(ti, jni, found, [&](jobject o, jlong t) {
+    if (nowNs() > sendDeadline) { late = true; return false; }
     return isClassHandle(static_cast<uint64_t>(t)) ? sendClassView(ti, jni, rep, static_cast<jclass>(o), t)
-                                                    : sendObject(ti, jni, rep, o, t, 0);
+                                                    : sendObject(ti, jni, rep, o, t, 0, &layouts);
   });
   uint32_t count = static_cast<uint32_t>(std::min<uint64_t>(total, 0xFFFFFFFFu));
-  if (more) rep.status(5, count, pause, ctx.aborted ? "tiempo agotado (10 s): hay mas" : "hay mas que el maximo pedido");
+  if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar los objetos: pedi menos (max)");
+  else if (more) rep.status(5, count, pause, ctx.aborted ? "tiempo agotado (10 s): hay mas" : "hay mas que el maximo pedido");
   else rep.status(0, count, pause, "ok");
 }
 
@@ -551,11 +592,20 @@ void classViews(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   scanClasses(ti, jni, &c.classSig, &named);
   if (named.empty()) { rep.status(3, 0, 0, "no existe: ninguna clase cargada con esa firma"); return; }
   uint32_t n = 0;
+  bool more = false, untagged = false;
   for (const auto& p : named) {
-    if (!sendClassView(ti, jni, rep, p.first, p.second)) break;
+    if (!classRegistry().idForTag(p.second)) { untagged = true; continue; }  // sin tag de clase no hay handle
+    if (jni->PushLocalFrame(32) != JNI_OK) { jni->ExceptionClear(); break; }
+    bool m = false, ok = sendClassView(ti, jni, rep, p.first, p.second, c.from, &m);
+    jni->PopLocalFrame(nullptr);
+    if (!ok) break;
+    more = more || m;
     n++;
   }
-  rep.status(0, n, 0, "ok");
+  if (untagged && !n) rep.status(5, 0, 0, kRegistryFull);
+  else if (untagged) rep.status(5, n, 0, kRegistryFull);
+  else if (more) rep.status(5, n, 0, "hay mas estaticos: pedi desde un indice mayor");
+  else rep.status(0, n, 0, "ok");
 }
 
 void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
@@ -564,10 +614,15 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   jobject o = objectForTag(ti, jni, handle);
   if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo libero"); return; }
   bool cls = isClassHandle(c.handle);
+  auto close = [&](bool more) {
+    if (more) rep.status(5, 1, 0, "hay mas campos: pedi desde un indice mayor");
+    else rep.status(0, 1, 0, "ok");
+  };
+  bool more = false;
   if (c.index == kIndexSelf) {
-    if (cls) sendClassView(ti, jni, rep, static_cast<jclass>(o), handle);
-    else sendObject(ti, jni, rep, o, handle, c.from);
-    rep.status(0, 1, 0, "ok");
+    if (cls) sendClassView(ti, jni, rep, static_cast<jclass>(o), handle, c.from, &more);
+    else sendObject(ti, jni, rep, o, handle, c.from, nullptr, &more);
+    close(more);
     return;
   }
   jobject child = nullptr;
@@ -602,56 +657,88 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (jni->ExceptionCheck()) { jni->ExceptionClear(); child = nullptr; }
   if (!child) { rep.status(6, 0, 0, "null no se abre"); return; }
   if (isString(jni, child)) { rep.status(6, 0, 0, "un String no se abre"); return; }
-  jlong h = handleFor(ti, jni, child, c.gen);
-  if (!h) { rep.status(5, 0, 0, "tope de handles de esta conexion (100 000)"); return; }
-  if (isClassHandle(static_cast<uint64_t>(h))) sendClassView(ti, jni, rep, static_cast<jclass>(child), h);
-  else sendObject(ti, jni, rep, child, h, c.from);
-  rep.status(0, 1, 0, "ok");
+  const char* why = nullptr;
+  jlong h = handleFor(ti, jni, child, c.gen, &why);
+  if (!h) { rep.status(5, 0, 0, why ? why : kHandlesFull); return; }
+  if (isClassHandle(static_cast<uint64_t>(h))) sendClassView(ti, jni, rep, static_cast<jclass>(child), h, c.from, &more);
+  else sendObject(ti, jni, rep, child, h, c.from, nullptr, &more);
+  close(more);
 }
 
 void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
+  if (isClassHandle(c.handle)) {
+    rep.status(6, 0, 0, "retenido por de una clase: no disponible (ART no informa quien referencia un objeto Class)");
+    return;
+  }
   auto target = static_cast<jlong>(c.handle);
   jobject o = objectForTag(ti, jni, target);
   if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo libero"); return; }
   jni->DeleteLocalRef(o);  // ninguna referencia nuestra durante el recorrido (seria una raiz mas)
   scanClasses(ti, jni, nullptr, nullptr);  // los referentes que son clases ya tienen su tag de clase
   size_t cap = std::min<size_t>(c.max ? std::min(c.max, kRefsMax) : kRefsDefault, handlesRoom());
+  if (!cap) { rep.status(5, 0, 0, kHandlesFull); return; }
   std::vector<Ref> refs(cap);
   std::vector<jlong> fresh;
   fresh.reserve(cap);
   RefsCtx ctx{target, refs.data(), cap, 0, &fresh};
   jvmtiHeapCallbacks cb{};
   cb.heap_reference_callback = refsCb;
-  uint64_t t0 = nowNs();
-  ctx.deadline = t0 + kRefsBudgetNs;
   // ART no reporta como raices las clases de los classloaders de la app (su tabla de clases es nativa): sin esto, sus
   // estaticos y todo lo que cuelga de ellos (Cache.INSTANCIA -> ... -> Entrada) nunca se visita. Se las fija con las
-  // referencias locales de GetLoadedClasses durante el recorrido (raices JNI locales de este hilo); la clase objetivo
-  // no, para no inventarle un retenedor.
+  // referencias locales de GetLoadedClasses durante el recorrido (raices JNI locales de este hilo). El objetivo nunca es
+  // una clase (status 6 arriba), asi que no se le inventa un retenedor.
   jint nk = 0;
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&nk, &ks) != JVMTI_ERROR_NONE) { nk = 0; ks = nullptr; }
-  for (jint i = 0; i < nk; i++) {
-    jlong t = 0;
-    ti->GetTag(ks[i], &t);
-    if (t == target) { jni->DeleteLocalRef(ks[i]); ks[i] = nullptr; }
-  }
+  uint64_t t0 = nowNs();
+  ctx.deadline = t0 + kRefsBudgetNs;
   jvmtiError e = ti->FollowReferences(0, nullptr, nullptr, &cb, &ctx);
   uint64_t pause = nowNs() - t0;
-  for (jint i = 0; i < nk; i++) if (ks[i]) jni->DeleteLocalRef(ks[i]);
+  for (jint i = 0; i < nk; i++) jni->DeleteLocalRef(ks[i]);
   dealloc(ti, ks);
   __android_log_print(ANDROID_LOG_INFO, "inspector", "refs: FollowReferences %d en %llu ms: %llu referencias, %zu al objetivo%s (%d clases fijadas)",
                       e, static_cast<unsigned long long>(pause / 1000000), static_cast<unsigned long long>(ctx.seen), ctx.n,
                       ctx.aborted ? ", tiempo agotado" : "", nk);
   for (jlong t : fresh) handlesNote(t, c.gen);
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("FollowReferences", e)); return; }
+  // Hash y via de todos los referentes con una sola pasada de GetObjectsWithTags (no una por referente).
+  std::vector<jint> hashes(ctx.n, 0);
+  std::vector<std::string> vias(ctx.n);
+  std::unordered_map<jlong, std::vector<size_t>> byTag;
+  for (size_t i = 0; i < ctx.n; i++)
+    if (refHasReferrer(refs[i].kind) && refs[i].tag) byTag[refs[i].tag].push_back(i);
+  std::vector<jlong> tags;
+  for (const auto& kv : byTag) tags.push_back(kv.first);
+  std::sort(tags.begin(), tags.end());
+  forEachTagged(ti, jni, tags, [&](jobject ref, jlong t) {
+    jint h = 0;
+    ti->GetObjectHashCode(ref, &h);
+    std::vector<ClassFields> chain;
+    uint32_t ifc = 0;
+    bool chainDone = false;
+    for (size_t i : byTag[t]) {
+      hashes[i] = h;
+      const Ref& r = refs[i];
+      if (r.kind != JVMTI_HEAP_REFERENCE_FIELD && r.kind != JVMTI_HEAP_REFERENCE_STATIC_FIELD) continue;
+      if (!chainDone) {
+        jclass k = r.kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD ? static_cast<jclass>(jni->NewLocalRef(ref)) : jni->GetObjectClass(ref);
+        chain = chainFields(ti, jni, k);
+        ifc = interfaceFieldCount(ti, jni, k);
+        jni->DeleteLocalRef(k);
+        chainDone = true;
+      }
+      vias[i] = jvmtiFieldName(chain, ifc, r.index);
+    }
+    return true;
+  });
   ClassRegistry& reg = classRegistry();
   std::vector<uint8_t> f;
   WireWriter w(f);
   w.begin(MSG_HEAP_REFS);
   w.u32(c.reqId);
-  w.u8(ctx.aborted || ctx.more ? 5 : 0);
+  w.u8(0);
+  size_t stAt = f.size() - 1;
   w.u16(0);
   size_t nAt = f.size() - 2;
   uint16_t n = 0;
@@ -661,30 +748,25 @@ void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     jlong tag = obj ? r.tag : 0;
     const std::string* sig = nullptr;
     if (obj) sig = reg.sig(reg.idForTag(isClassHandle(static_cast<uint64_t>(tag)) ? tag : r.classTag));
-    jint hash = 0;
-    std::string via;
-    jobject ref = objectForTag(ti, jni, tag);
-    if (ref) ti->GetObjectHashCode(ref, &hash);
-    if (r.kind == JVMTI_HEAP_REFERENCE_ARRAY_ELEMENT) {
-      via = "[" + std::to_string(r.index) + "]";
-    } else if ((r.kind == JVMTI_HEAP_REFERENCE_FIELD || r.kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD) && ref) {
-      jclass k = r.kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD ? static_cast<jclass>(jni->NewLocalRef(ref)) : jni->GetObjectClass(ref);
-      via = jvmtiFieldName(chainFields(ti, jni, k), interfaceFieldCount(ti, jni, k), r.index);
-      jni->DeleteLocalRef(k);
-    } else if (r.method) {
-      via = methodText(ti, jni, r.method);
-    }
+    std::string via = std::move(vias[i]);
+    if (r.kind == JVMTI_HEAP_REFERENCE_ARRAY_ELEMENT) via = "[" + std::to_string(r.index) + "]";
+    else if (via.empty() && r.method) via = methodText(ti, jni, r.method);
     if (via.empty() && r.index >= 0) via = "campo #" + std::to_string(r.index);
-    if (ref) jni->DeleteLocalRef(ref);
     w.u8(refKind(r.kind));
     w.u64(static_cast<uint64_t>(tag));
     w.str(sig ? std::string_view(*sig) : std::string_view());
-    w.u32(static_cast<uint32_t>(hash));
+    w.u32(static_cast<uint32_t>(hashes[i]));
     w.str(via);
   }
+  bool cut = ctx.aborted || ctx.more || n < ctx.n;  // tiempo, max o el tope de la trama
+  f[stAt] = cut ? 5 : 0;
   patchCount(f, nAt, n);
   w.end();
-  rep.final(f);
+  rep.data(f);
+  // OBJ_REFERRERS siempre cierra con REPLY_STATUS: lleva la pausa de FollowReferences (y 5 si HEAP_REFS no entro).
+  if (!cut) rep.status(0, n, pause, "ok");
+  else rep.status(5, n, pause, ctx.aborted ? "tiempo agotado (5 s): puede haber mas retenedores"
+                                           : "hay mas retenedores que el maximo pedido");
 }
 
 }  // namespace insp

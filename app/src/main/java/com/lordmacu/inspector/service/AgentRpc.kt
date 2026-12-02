@@ -181,16 +181,25 @@ class AgentRpc(
         }
     }
 
-    /** `HEAP_REFS.status` usa los códigos de REPLY_STATUS (3 handle vencido, 5 truncado); protocol.md no lo detalla. */
+    /**
+     * `OBJ_REFERRERS` termina siempre en `REPLY_STATUS` (con la pausa de FollowReferences), después del `HEAP_REFS`.
+     * Handle vencido → `REPLY_STATUS` 3 sin `HEAP_REFS`; handle de clase → 6. Un `HEAP_REFS` que no entró en la cola
+     * llega como solo el `REPLY_STATUS` 5: lista vacía y truncada. Se tolera un `HEAP_REFS` con status de error.
+     */
     suspend fun referrers(handle: Long, max: Int = 50): RpcResult<AgentMessage.HeapRefs> {
         need(AgentMessage.AgentCaps.HEAP)
         return call(SHORT_MS, { Commands.objReferrers(it, handle, max) }) { next ->
+            var refs: AgentMessage.HeapRefs? = null
             while (true) when (val m = next()) {
                 is AgentMessage.HeapRefs -> {
                     if (m.status != 0 && m.status != 5) throw MemoryException(m.status, statusMessage(m.status, ""))
-                    return@call RpcResult(m, m.status == 5)
+                    if (refs == null) refs = m
                 }
-                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                is AgentMessage.ReplyStatus -> {
+                    if (m.status != 0 && m.status != 5) fail(m)
+                    val r = refs ?: if (m.status == 5) AgentMessage.HeapRefs(m.reqId, 5, emptyList()) else unexpected()
+                    return@call RpcResult(r, r.status == 5 || m.status == 5, m.pauseNs)
+                }
                 else -> unexpected()
             }
             @Suppress("UNREACHABLE_CODE") unexpected()

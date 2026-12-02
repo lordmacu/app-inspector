@@ -23,29 +23,25 @@ void dispatch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
 }  // namespace
 
 void JNICALL memThreadMain(jvmtiEnv* ti, JNIEnv* jni, void*) {
-  for (;;) {
-    MemCmd c;
-    if (gSlot.take(c, 500)) {
-      if (c.gen == emitterClientGen()) {  // el cliente que pidio sigue ahi
-        try {
-          if (jni->PushLocalFrame(256) == JNI_OK) {
-            struct Pop { JNIEnv* j; ~Pop() { j->PopLocalFrame(nullptr); } } pop{jni};  // tambien si lanza
-            dispatch(ti, jni, c);
-          } else {
-            jni->ExceptionClear();
-            MemReply(c.gen, c.reqId).status(4, 0, 0, "sin memoria para referencias locales");
-          }
-        } catch (...) {  // sin memoria: se contesta y el hilo sigue
-          MemReply(c.gen, c.reqId).status(4, 0, 0, "error interno (sin memoria)");
-        }
-        if (jni->ExceptionCheck()) jni->ExceptionClear();
+  auto clear = [&] {
+    try { handlesClearOld(ti, jni, emitterClientGen()); } catch (...) {}
+  };
+  auto run = [&](const MemCmd& c) {
+    if (c.gen != emitterClientGen()) return;  // el cliente que pidio ya no esta
+    try {
+      if (jni->PushLocalFrame(256) == JNI_OK) {
+        struct Pop { JNIEnv* j; ~Pop() { j->PopLocalFrame(nullptr); } } pop{jni};  // tambien si lanza
+        dispatch(ti, jni, c);
+      } else {
+        jni->ExceptionClear();
+        MemReply(c.gen, c.reqId).status(4, 0, 0, "sin memoria para referencias locales");
       }
-      gSlot.done();
+    } catch (...) {  // sin memoria: se contesta y el hilo sigue
+      MemReply(c.gen, c.reqId).status(4, 0, 0, "error interno (sin memoria)");
     }
-    if (gClear.exchange(false)) {
-      try { handlesClearOld(ti, jni, emitterClientGen()); } catch (...) {}
-    }
-  }
+    if (jni->ExceptionCheck()) jni->ExceptionClear();
+  };
+  for (;;) memServeOnce(gSlot, gClear, 500, clear, run);
 }
 
 bool memPost(const MemCmd& c) { return gSlot.tryPost(c); }

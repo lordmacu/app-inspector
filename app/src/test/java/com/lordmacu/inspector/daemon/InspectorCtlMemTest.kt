@@ -39,7 +39,7 @@ class InspectorCtlMemTest {
                     AgentMessage.ReplyStatus(req, 0, 1, 2_000_000, "ok"),
                 )
                 0x88 -> listOf(AgentMessage.ReplyStatus(req, 3, 0, 0, "no existe"))
-                0x89 -> listOf(AgentMessage.HeapRefs(req, 0, listOf(HeapRef(0, 9, "[Ljava/lang/Object;", 0x2b, "[1]"))))
+                0x89 -> listOf(AgentMessage.HeapRefs(req, 0, listOf(HeapRef(0, 9, "[Ljava/lang/Object;", 0x2b, "[1]"))), AgentMessage.ReplyStatus(req, 0, 1, 700_000_000, "ok"))
                 else -> listOf(AgentMessage.ReplyStatus(req, 2, 0, 0, ""))
             }
         }
@@ -49,6 +49,7 @@ class InspectorCtlMemTest {
         assertTrue(out.toString(), out.contains("[mem] obj #5 $entrada clave=\"k1\" valor=1"))
         assertTrue(out.toString(), out.any { it.startsWith("[mem] status 3 no existe") })
         assertTrue(out.toString(), out.contains("[mem]   ref tipo=0 #9 [Ljava/lang/Object;@2b vía=[1]"))
+        assertTrue(out.toString(), out.any { it.startsWith("[mem] status 0 ok count=1 pausa=700.0 ms req=3") })
         val open = ByteBuffer.wrap(agent.sent[1]).order(ByteOrder.LITTLE_ENDIAN)
         assertEquals(0x88, agent.sent[1][4].toInt() and 0xFF)
         assertEquals(2, open.getInt(5))       // reqId = número de paso

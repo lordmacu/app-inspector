@@ -112,6 +112,7 @@ class AgentRpcTest {
         assertFalse(f.rpc.onMessage(AgentMessage.HooksResult(f.req(0) + 100, 0, listOf(HookAddResult(1, 0)))))
         assertFalse(f.rpc.onMessage(AgentMessage.Dropped(1)))
         f.rpc.onMessage(refs(f.req(0)))
+        f.rpc.onMessage(status(f.req(0), 0))
         assertEquals(0, r.await().value.status)
     }
 
@@ -200,9 +201,36 @@ class AgentRpcTest {
         val f = Fake(this)
         val r = async { runCatching { f.rpc.referrers(1) } }
         runCurrent()
-        f.rpc.onMessage(AgentMessage.HeapRefs(f.req(0), 3, emptyList()))
+        f.rpc.onMessage(AgentMessage.HeapRefs(f.req(0), 3, emptyList()))  // tolerado: el agente manda REPLY_STATUS 3
         val e = r.await().exceptionOrNull() as MemoryException
         assertEquals(3, e.status)
+        val r2 = async { runCatching { f.rpc.referrers(1) } }
+        runCurrent()
+        f.rpc.onMessage(status(f.req(1), 3, msg = "no existe"))  // lo que manda el agente: sin HEAP_REFS
+        assertEquals(3, (r2.await().exceptionOrNull() as MemoryException).status)
+    }
+
+    @Test fun referrersEndsOnReplyStatusWithPause() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.referrers(1) }
+        runCurrent()
+        f.rpc.onMessage(AgentMessage.HeapRefs(f.req(0), 0, listOf(com.lordmacu.inspector.wire.HeapRef(0, 9, "La;", 1, "[0]"))))
+        runCurrent()
+        assertFalse(r.isCompleted)  // el HEAP_REFS solo no cierra: falta el REPLY_STATUS con la pausa
+        f.rpc.onMessage(AgentMessage.ReplyStatus(f.req(0), 0, 1, 788_000_000, "ok"))
+        val v = r.await()
+        assertEquals(788_000_000L, v.pauseNs)
+        assertEquals(1, v.value.refs.size)
+        assertFalse(v.truncated)
+        val cls = async { runCatching { f.rpc.referrers(1L shl 62) } }
+        runCurrent()
+        f.rpc.onMessage(status(f.req(1), 6, msg = "retenido por de una clase: no disponible"))
+        assertEquals(6, (cls.await().exceptionOrNull() as MemoryException).status)
+        val lost = async { f.rpc.referrers(2) }  // el HEAP_REFS no entro en la cola: solo REPLY_STATUS 5
+        runCurrent()
+        f.rpc.onMessage(status(f.req(2), 5))
+        assertTrue(lost.await().truncated)
+        assertTrue(lost.await().value.refs.isEmpty())
     }
 
     @Test fun referrersTruncatedAndOpenTruncatedAreFlags() = runTest {
@@ -210,6 +238,7 @@ class AgentRpcTest {
         val r = async { f.rpc.referrers(1) }
         runCurrent()
         f.rpc.onMessage(AgentMessage.HeapRefs(f.req(0), 5, emptyList()))
+        f.rpc.onMessage(status(f.req(0), 5))
         assertTrue(r.await().truncated)
         val o = async { f.rpc.open(1) }
         runCurrent()

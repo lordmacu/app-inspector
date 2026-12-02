@@ -71,13 +71,22 @@ reciba "no cabe" (contrapresión): el agente cierra con `REPLY_STATUS` 5 y no ma
 16 arreglo, 32 primitiva). Sin el bit 4 la clase está cargada pero sin inicializar: el agente no lee ningún estático
 (nunca corre su `<clinit>`) y cada campo va `UNREADABLE`. `handle` = tag de la clase (`1<<62 | id`); los campos son
 solo los estáticos declarados en esa clase, en el orden de `GetClassFields`, y `OBJ_OPEN` con ese handle e `índice = i`
-abre el estático `i` (objeto o arreglo; primitivo, `String`, `null` o clase sin inicializar → status 6).
+abre el estático `i` (objeto o arreglo; primitivo, `String`, `null` o clase sin inicializar → status 6). La vista se
+pagina como un objeto: tope 512 estáticos desde `desde` (`OBJ_OPEN` con `índice = 0xFFFFFFFF` y `desde = n`); si
+quedaron sin mandar, el `REPLY_STATUS` final es 5 ("hay más estáticos").
 
 **Handles e índices**: un `HEAP_OBJECT` de objeto lista los campos de instancia de la clase real hacia arriba (cada clase
 en el orden de `GetClassFields`, sin estáticos, tope 512 desde `desde`); un arreglo, una página de 100 elementos desde
 `desde` (`"[i]"`). `OBJ_OPEN.índice` es la posición en esa lista. Los handles de objeto que vio un cliente se borran
-cuando se va; un objeto que ya tenía handle lo conserva. `HEAP_REFS.vía` de un campo se resuelve con la numeración de
+cuando se va (antes de atender el primer pedido del cliente siguiente); un objeto que ya tenía handle lo conserva. Tope:
+100 000 handles por conexión, sin LRU; al llegar, todo lo que etiquetaría objetos nuevos contesta 5 con "tope de 100 000
+handles en esta conexión: cerrá y volvé a abrir la sesión". Un objeto con más de 512 campos desde `desde` (o que no
+cabe en la trama) cierra con `REPLY_STATUS` 5. `HEAP_REFS.vía` de un campo se resuelve con la numeración de
 `FollowReferences` (spec de JVMTI); si no se puede, `"campo #n"`.
+
+**Efecto lateral**: el `hash` de cada `HEAP_OBJECT`/`HEAP_REFS` sale de `GetObjectHashCode`, que **instala** el hash de
+identidad del objeto si todavía no lo tenía (en ART puede inflar el lock word de un objeto bloqueado a un monitor). No
+cambia el comportamiento de la app, pero es lo único que la consulta escribe en un objeto además de su tag de JVMTI.
 
 **Códigos de estado** (iguales en `REPLY_STATUS.status` y `HEAP_REFS.status`): 0 ok; 1 ocupado (otra consulta de
 memoria en curso; lo contesta el hilo servidor al instante); 2 no soportado (agente sin la capacidad o función de otra
@@ -85,8 +94,13 @@ tarea, p. ej. texto o asignaciones en un agente que no las anuncia); 3 no existe
 objeto; o ninguna clase cargada con esa firma); 4 error de JVMTI (`mensaje` con el código); 5 truncado (había más que
 `max`, se agotó el tiempo —10 s por recorrido del heap, 5 s para retenidos— o la cola de respuestas se llenó); 6
 argumento inválido (banderas incompatibles, índice fuera de rango, abrir un primitivo, `String`, `null` o un estático de
-una clase sin inicializar). `HEAP_REFS` solo lleva 0 o 5: un `OBJ_REFERRERS` con handle vencido contesta
-**`REPLY_STATUS` 3** (falla antes de empezar), nunca `HEAP_REFS` 3.
+una clase sin inicializar). El registro de clases lleno (64 Ki) también da 5, con su mensaje.
+
+**`OBJ_REFERRERS` termina siempre en `REPLY_STATUS`**: `HEAP_REFS` (status 0, o 5 si se cortó por `max`, por tiempo o
+por el tope de la trama) y enseguida `REPLY_STATUS` con el mismo status, `count` = referentes enviados y `pausaNs` =
+lo que duró `FollowReferences` (para avisar la pausa). Handle vencido → solo `REPLY_STATUS` 3, sin `HEAP_REFS`. Handle
+de clase → solo `REPLY_STATUS` 6 ("retenido por de una clase: no disponible": ART no informa quién referencia un objeto
+`Class`). Si el `HEAP_REFS` no entró en la cola, llega solo el `REPLY_STATUS` 5.
 
 **Sin cancelación**: no hay comando para cancelar un recorrido. Un pedido ya tomado por el hilo de memoria sigue hasta
 terminar o agotar su tiempo (10 s / 5 s); mientras tanto cualquier otro comando de memoria recibe `REPLY_STATUS` 1
@@ -169,7 +183,7 @@ Comandos de la fase 5 (memoria):
 | 0x86 | HEAP_HISTO | fase 5: `u32 reqId`, `u16 top`. Respuesta: `HEAP_HISTO_RESULT` (o `REPLY_STATUS` si falla) |
 | 0x87 | HEAP_FIND | `u32 reqId`, `str classSig`, `u32 max`, `u8 flags` (1 subclases, 2 filtrar por hash, **4 texto**, **8 clases**), `u32 hash`; **solo con la bandera 4** siguen `u8 dónde` (1 `String`, 2 `char[]`, 4 `byte[]`), `u8 modo` (1 sin distinguir mayúsculas, 2 patrón en bytes crudos), `u32 n` (1–256), `n` bytes de patrón. 4 y 8 son excluyentes entre sí y con 1/2 (si no, status 6) y con 4 la `classSig` va vacía. Un `HEAP_OBJECT` por objeto y al final `REPLY_STATUS` (count = total; 5 si había más que `max`). Con la bandera 4 cada coincidencia llega como **un par** del mismo `reqId`: `HEAP_OBJECT` y `HEAP_REFS` de quién la retiene. Con la 8, un `HEAP_OBJECT` "vista de clase" (`largoArreglo = 0xFFFFFFFE`) por clase cargada con esa firma |
 | 0x88 | OBJ_OPEN | `u32 reqId`, `u64 handle` (de objeto, o **de clase** con el bit 62: estáticos), `u32 índice` (`0xFFFFFFFF` = el propio objeto o la vista de la clase), `u32 desde`. Termina en `REPLY_STATUS` |
-| 0x89 | OBJ_REFERRERS | `u32 reqId`, `u64 handle`, `u16 max`. Respuesta: `HEAP_REFS` |
+| 0x89 | OBJ_REFERRERS | `u32 reqId`, `u64 handle`, `u16 max`. Respuesta: `HEAP_REFS` y después siempre `REPLY_STATUS` (con `pausaNs`); handle vencido → solo `REPLY_STATUS` 3; handle de clase → solo `REPLY_STATUS` 6 |
 | 0x8A | ALLOC_START | `u32 reqId`, `u32 cadaN`, `u32 maxMs`. `REPLY_STATUS` al empezar y `ALLOC_STATS` al terminar, ambos con su `reqId` |
 | 0x8B | ALLOC_STOP | `u32 reqId`. Termina en `REPLY_STATUS` |
 

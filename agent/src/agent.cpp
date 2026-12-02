@@ -460,7 +460,9 @@ void cmdMem(const MemCmd& c) {
   std::vector<uint8_t> f;
   WireWriter w(f);
   writeReplyStatus(w, c.reqId, st, 0, 0, st == 1 ? "ocupado: hay otra consulta de memoria en curso" : "no soportado");
-  emitterReply(c.gen, f.data(), f.size());  // una vez: el hilo servidor no espera (sin lugar, el cliente no lee)
+  // Cada pedido rechazado recibe su respuesta: con la cola llena se reintenta un rato corto (hasta 0,5 s: el hilo
+  // servidor no se queda colgado de un cliente que no lee) mientras siga el mismo cliente.
+  for (int i = 0; i < 50 && !emitterReply(c.gen, f.data(), f.size()) && emitterClientGen() == c.gen; i++) usleep(10 * 1000);
 }
 void cmdLimits(uint32_t maxStr, bool hasMaxBytes, uint32_t maxBytes) {
   gMaxStr.store(std::min(maxStr, kMaxMaxStr));

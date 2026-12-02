@@ -3,7 +3,8 @@
 #  (2) find Entrada -> 3 objetos clave="k1".."k3", valor=1..3.
 #  (3) find Cache + open field=entradas -> ArrayList; open field=elementData -> 3 OBJECT de Entrada (+ null de relleno).
 #  (4) refs de una Entrada -> referente [Ljava/lang/Object; via [0], [1] o [2].
-#  Review Focus 1: tras los pasos, `ctl dump <pid>` sigue mostrando traza y ganchos y la app vive.
+#  Review Focus 1: los recorridos corren con traza y ganchos (cfg) encendidos y la fixture asignando (alloc, memory-leak);
+#      despues `ctl dump <pid>` sigue mostrando traza y ganchos y la app vive.
 #  (5) Review Focus 2: memory-leak, find Fuga max=1, sleep mientras el script lanza memory-free, open -> status 3.
 #  (6) escenario statics: Config MODO="prueba" NIVEL=7; Cache.INSTANCIA -> Cache con entradas; ConfigTardia "sin
 #      inicializar" y sin clinit-tardia en logcat (Review Focus 8); open MODO -> status 6. (7) classes Lno/Existe; -> 3.
@@ -47,6 +48,8 @@ function Peek([string]$file) {
         try { return (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Close() }
     } catch { return '' }
 }
+# Lanza un escenario sin esperar su *-done (asigna en segundo plano mientras se recorre el heap).
+function Fire([string]$sc) { Sh "am start -f 0x20000000 -n $pkg/.MainActivity --es scenario $sc" | Out-Null }
 function Lines([string]$file) { return @([IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) -split "`r?`n") }
 function Has($lines, [string]$pattern) { return (@($lines | Where-Object { $_ -match $pattern }).Count -ge 1) }
 function Count($lines, [string]$pattern) { return @($lines | Where-Object { $_ -match $pattern }).Count }
@@ -85,14 +88,16 @@ try {
         & $adb -s $Serial push "$PSScriptRoot\e2e-data\$f" "/data/local/tmp/fx-$f" | Out-Null
         Sh "chmod 644 /data/local/tmp/fx-$f" | Out-Null
     }
-    $hooks = "$env:TEMP\e2e-heap-hooks-$Serial.txt"
-    [IO.File]::WriteAllText($hooks, "$mem/Fuga;|<init>|(I)V|prueba|mem.fuga|arg0|`n")
-    & $adb -s $Serial push $hooks /data/local/tmp/fx-heap-hooks.txt | Out-Null
+    # Gancho desde el arranque (archivo de arranque): los recorridos corren con traza Y ganchos encendidos (RF1).
+    $cfg = "$env:TEMP\e2e-heap-cfg-$Serial.txt"
+    [IO.File]::WriteAllText($cfg, "hook $mem/Fuga;|<init>|(I)V|prueba|mem.fuga|arg0|`n")
+    & $adb -s $Serial push $cfg /data/local/tmp/fx-heap.cfg | Out-Null
+    Sh "chmod 644 /data/local/tmp/fx-heap.cfg" | Out-Null
 
     # ---- lanzar con traza desde el arranque ----
     Sh "am force-stop $pkg" | Out-Null
     & $adb -s $Serial logcat -c | Out-Null
-    $out = Ctl "launch $pkg --trace --include com.lordmacu.fixture."
+    $out = Ctl "launch $pkg --trace --include com.lordmacu.fixture. --cfg /data/local/tmp/fx-heap.cfg"
     Write-Host "ctl launch -> $out"
     $appPid = if ($out -match '(?m)^ok (\d+)') { $Matches[1] } else { '' }
     $res['ctl launch --trace -> ok <pid>'] = ($appPid -ne '')
@@ -101,13 +106,19 @@ try {
     $res['escenario memory'] = (Scenario 'memory' 'memory-done')
     $res['escenario memory-leak'] = (Scenario 'memory-leak' 'memory-leak-done total=')
 
-    # ---- (1)-(5) heap-steps: el script lanza memory-free mientras el paso 8 duerme ----
+    # ---- (1)-(5) heap-steps: la fixture asigna (alloc: 20 000 objetos en 2 s; memory-leak con su gancho) mientras se
+    # recorre el heap (RF1); el script lanza memory-free mientras el paso 8 duerme ----
     $fh = "$env:TEMP\e2e-heap-a-$Serial.txt"
+    Fire 'alloc'
+    Fire 'memory-leak'
     $p = StartCtl "mem $appPid --steps /data/local/tmp/fx-heap-steps.txt" $fh
     $freed = $false
+    $again = $false
     for ($i = 0; $i -lt 240 -and -not $p.HasExited; $i++) {
         Start-Sleep -Milliseconds 250
-        if ((Test-Path $fh) -and ((Peek $fh) -match '\[mem\] paso 8: sleep')) {
+        $now = if (Test-Path $fh) { Peek $fh } else { '' }
+        if (-not $again -and $now -match '\[mem\] paso [45]:') { Fire 'alloc'; Fire 'memory-leak'; $again = $true }  # durante refs (paso 6)
+        if ($now -match '\[mem\] paso 8: sleep') {
             $freed = Scenario 'memory-free' 'memory-free-done'
             break
         }
@@ -125,6 +136,8 @@ try {
     $arr = @($la | Where-Object { $_ -match '^\[mem\] obj #\d+ \[Ljava/lang/Object; largo=\d+ desde=0 ' })
     $res['(3) elementData: 3 OBJECT de Entrada y null de relleno'] = ($arr.Count -ge 1 -and ([regex]::Matches($arr[0], ' \[\d+\]=' + (Q "$mem/Entrada;") + '@')).Count -eq 3 -and $arr[0] -match ' \[3\]=null')
     $res['(4) refs: [Ljava/lang/Object; via [0], [1] o [2]'] = Has $la '^\[mem\]   ref tipo=0 #\d+ \[Ljava/lang/Object;@[0-9a-f]+ v.a=\[[012]\]$'
+    $res['(4) refs cierra con REPLY_STATUS y la pausa'] = Has $la '^\[mem\] status 0 ok count=1 pausa=\d+\.\d ms req=6 '
+    $res['(RF1) la fixture asigno durante los recorridos (alloc-done)'] = (WaitLog 'alloc-done ms=' 20)
     $res['(5) find Fuga max=1 -> un objeto'] = Has $la ('^\[mem\] obj #\d+ ' + (Q "$mem/Fuga;"))
     $res['(5) memory-free durante el sleep'] = $freed
     $res['(5) open del Fuga liberado -> status 3'] = Has $la '^\[mem\] status 3 no existe .* req=9 '
@@ -133,7 +146,7 @@ try {
     # ---- Review Focus 1: traza y ganchos siguen llegando ----
     $fd = "$env:TEMP\e2e-heap-dump-$Serial.txt"
     & $adb -s $Serial logcat -c | Out-Null  # el memory-leak-done de antes no cuenta; "sigue viva" cubre lo anterior
-    $p = StartCtl "dump $appPid 8 --include com.lordmacu.fixture. --hooks-file /data/local/tmp/fx-heap-hooks.txt" $fd
+    $p = StartCtl "dump $appPid 8 --include com.lordmacu.fixture." $fd
     Start-Sleep -Seconds 3
     $res['(RF1) escenario memory-leak durante el dump'] = (Scenario 'memory-leak' 'memory-leak-done total=')
     if (-not $p.WaitForExit(60000)) { $p.Kill() }

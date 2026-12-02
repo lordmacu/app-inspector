@@ -16,9 +16,12 @@ constexpr size_t kMaxHandles = 100000;  // por conexion
 jlong handleNext() noexcept;
 size_t handlesRoom();                     // lugares que quedan para anotar
 void handlesNote(jlong handle, uint64_t gen);
+constexpr const char* kHandlesFull =
+    "tope de 100 000 handles en esta conexion: cerra y volve a abrir la sesion para liberarlos";
+
 // Tag del objeto (lo etiqueta si no tenia): una clase recibe su tag de clase del registro; otro objeto, un handle nuevo
-// anotado con gen. 0 si no hay lugar o JVMTI falla.
-jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen);
+// anotado con gen. 0 si no hay lugar o JVMTI falla; *why (si no es nullptr) dice por que.
+jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen, const char** why = nullptr);
 // Borra los tags de los handles anotados con una generacion distinta de curGen (clientes que ya se fueron).
 void handlesClearOld(jvmtiEnv* ti, JNIEnv* jni, uint64_t curGen);
 

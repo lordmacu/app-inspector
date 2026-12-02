@@ -1,6 +1,7 @@
 #pragma once
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -99,6 +100,21 @@ class MemReply {
   SleepFn sleep_;
   bool failed_ = false;
 };
+
+// Una vuelta del hilo de memoria: espera un pedido y, si un cliente se fue (clearFlag), borra sus handles ANTES de
+// atender el pedido tomado. Si se borraran despues, un objeto que el cliente A dejo etiquetado le saldria al cliente B
+// con el handle de A y quedaria sin tag enseguida: el siguiente open/refs de B daria "no existe" con el objeto vivo.
+template <class Clear, class Run>
+bool memServeOnce(MemSlot& slot, std::atomic<bool>& clearFlag, int timeoutMs, Clear&& clear, Run&& run) {
+  MemCmd c;
+  bool got = slot.take(c, timeoutMs);
+  if (clearFlag.exchange(false)) clear();
+  if (got) {
+    run(c);
+    slot.done();
+  }
+  return got;
+}
 
 // --- Hilo inspector-mem (memthread.cpp) ---
 // Cuerpo del hilo (startAgentThread en VMInit). Atiende el casillero y, sin trabajo, borra los handles del cliente que
