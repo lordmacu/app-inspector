@@ -37,6 +37,17 @@ TEST_CASE("línea desconocida se cuenta") {
   CHECK(c.badLines == 5);
 }
 
+TEST_CASE("allow call se lee") {
+  LaunchConfig c = parseLaunchConfig("inc com.x.\nallow call\nhook La/B;|m|()V|c|n||\n");
+  CHECK(c.allowCall);
+  CHECK(c.badLines == 0);
+  CHECK(c.include == std::vector<std::string>{"com.x."});
+  CHECK_FALSE(parseLaunchConfig("inc com.x.\n").allowCall);      // sin la linea: apagado
+  CHECK_FALSE(parseLaunchConfig("allow intervene\n").allowCall);  // otra cosa no la enciende
+  CHECK(parseLaunchConfig("allow intervene\n").badLines == 1);    // y se cuenta como desconocida
+  CHECK(parseLaunchConfig("allow\n").badLines == 1);               // "allow" sin valor: linea invalida
+}
+
 TEST_CASE("sangría, tabs y espacios finales") {
   LaunchConfig c = parseLaunchConfig("  hook La/B;|m|()V|screen|x||  \n\tinc\tcom.x. \nexc  a.b. \t\n");
   CHECK(c.hooks == std::vector<std::string>{"La/B;|m|()V|screen|x||"});

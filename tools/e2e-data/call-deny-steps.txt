@@ -1,0 +1,2 @@
+# CALL sin allow call: el agente responde status 9 (no permitido) desde su propio hook.
+call static Lcom/lordmacu/fixture/api/Calculadora; sumar (II)I 2 3

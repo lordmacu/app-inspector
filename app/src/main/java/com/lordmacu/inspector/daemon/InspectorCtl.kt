@@ -9,6 +9,7 @@ import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
+import com.lordmacu.inspector.wire.InputValue
 import com.lordmacu.inspector.wire.Presets
 import com.lordmacu.inspector.wire.TextFormat
 import com.lordmacu.inspector.wire.DISABLED_PREFIX
@@ -20,7 +21,7 @@ import kotlin.system.exitProcess
 object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
-            "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
+            "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | methods <firma> [inherited] | call [main] [static] <clase> <mÃ©todo> <firma> [on=@k] [timeout=ms] <args> | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
             "  heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
@@ -262,9 +263,95 @@ object InspectorCtl {
                 MemStep.Send({ _, _ -> Commands.allocStart(k, every, ms) }, status)
             }
             "alloc-stop" -> MemStep.Send({ _, _ -> Commands.allocStop(k) }, status)
+            // CLASS_METHODS (fase 9): `methods <firma> [inherited]`.
+            "methods" -> {
+                val sig = t.getOrNull(1)?.takeIf { it != "inherited" } ?: throw IllegalArgumentException("falta la firma de la clase")
+                val inherited = "inherited" in t.drop(2)
+                MemStep.Send({ _, _ -> Commands.classMethods(k, sig, inherited) }) { it is AgentMessage.Methods }
+            }
+            // CALL (fase 9): `call [main] [static] <clase> <método> <firma> [on=@k] [timeout=ms] <args…>`; los args se
+            // interpretan según los tipos de la firma (p. ej. (JJ)J → longs).
+            "call" -> parseCall(k, t)
             "sleep" -> MemStep.Sleep(t.getOrNull(1)?.toLongOrNull() ?: throw IllegalArgumentException("sleep <ms>"))
             else -> throw IllegalArgumentException("paso desconocido: ${t[0]}")
         }
+    }
+
+    /** Descriptores de cada parámetro de una firma `(...)R` (p. ej. `(ILjava/lang/String;)V` → `["I", "Ljava/lang/String;"]`). */
+    internal fun paramDescriptors(sig: String): List<String> {
+        val open = sig.indexOf('('); val close = sig.indexOf(')')
+        if (open < 0 || close < 0 || close < open) return emptyList()
+        val out = ArrayList<String>()
+        var i = open + 1
+        while (i < close) {
+            val start = i
+            while (i < close && sig[i] == '[') i++
+            i = if (i < close && sig[i] == 'L') (sig.indexOf(';', i).let { if (it in 0 until close) it + 1 else close })
+                else i + 1
+            out += sig.substring(start, i)
+        }
+        return out
+    }
+
+    /** Un argumento textual de `call` convertido al [InputValue] que pide su descriptor de parámetro. */
+    private fun parseArg(desc: String, token: String, handles: Map<Int, Long>): InputValue = when (desc.firstOrNull()) {
+        'I' -> InputValue.I(token.toInt())
+        'J' -> InputValue.J(token.toLong())
+        'Z' -> InputValue.Z(token == "true" || token == "1")
+        'B' -> InputValue.B(token.toByte())
+        'S' -> InputValue.S(token.toShort())
+        'C' -> InputValue.C(token.firstOrNull() ?: throw IllegalArgumentException("char vacío"))
+        'F' -> InputValue.F(token.toFloat())
+        'D' -> InputValue.D(token.toDouble())
+        'L', '[' ->
+            if (token == "null") InputValue.Null
+            else if (desc == "Ljava/lang/String;") InputValue.Str(token)
+            else if (token.startsWith("@")) InputValue.Handle(handles[token.drop(1).toIntOrNull() ?: throw IllegalArgumentException("@k inválido: $token")]
+                ?: throw IllegalArgumentException("el paso ${token.drop(1)} no devolvió handle"))
+            else throw IllegalArgumentException("para $desc usa null o @k (handle): $token")
+        else -> throw IllegalArgumentException("descriptor de parámetro no soportado: $desc")
+    }
+
+    private fun parseCall(k: Int, t: List<String>): MemStep {
+        var i = 1
+        var onMain = false; var static = false
+        while (t.getOrNull(i) == "main" || t.getOrNull(i) == "static") { if (t[i] == "main") onMain = true else static = true; i++ }
+        val clazz = t.getOrNull(i++) ?: throw IllegalArgumentException("falta la clase")
+        val method = t.getOrNull(i++) ?: throw IllegalArgumentException("falta el método")
+        val sig = t.getOrNull(i++) ?: throw IllegalArgumentException("falta la firma")
+        val rest = t.drop(i)
+        val onRef = rest.firstOrNull { it.startsWith("on=") }?.removePrefix("on=")?.removePrefix("@")?.toIntOrNull()
+        val timeout = rest.firstOrNull { it.startsWith("timeout=") }?.removePrefix("timeout=")?.toIntOrNull() ?: 0
+        val argTokens = rest.filterNot { it.startsWith("on=") || it.startsWith("timeout=") }
+        val params = paramDescriptors(sig)
+        if (argTokens.size != params.size) throw IllegalArgumentException("la firma pide ${params.size} argumento(s) y se dieron ${argTokens.size}")
+        return MemStep.Send({ h, _ ->
+            val handle = onRef?.let { h[it] ?: throw IllegalArgumentException("el paso $it no devolvió handle") } ?: 0L
+            val args = params.mapIndexed { idx, d -> parseArg(d, argTokens[idx], h) }
+            Commands.call(k, onMain, static, clazz, method, sig, handle, timeout, args)
+        }) { it is AgentMessage.CallResult }
+    }
+
+    private val CALL_STATUS = mapOf(
+        0 to "ok", 1 to "ocupado", 3 to "no existe", 6 to "argumento inválido", 8 to "tipo incompatible",
+        9 to "no permitido", 10 to "ambigua", 11 to "lanzó", 12 to "venció el tiempo",
+    )
+    private val METHODS_STATUS = mapOf(0 to "ok", 3 to "no existe", 5 to "truncado", 10 to "ambigua")
+
+    /** Valor devuelto por CALL con una etiqueta de tipo (`INT 5`, `LONG 5`, `"main"`, `OBJ ...`). */
+    private fun callValue(v: WireValue): String = when (v) {
+        is WireValue.Void -> "void"
+        is WireValue.Null -> "null"
+        is WireValue.IntV -> "INT ${v.v}"
+        is WireValue.LongV -> "LONG ${v.v}"
+        is WireValue.FloatV -> "FLOAT ${v.v}"
+        is WireValue.DoubleV -> "DOUBLE ${v.v}"
+        is WireValue.BoolV -> "BOOL ${v.v}"
+        is WireValue.CharV -> "CHAR '${v.v}'"
+        is WireValue.Str -> "\"${v.text}\"" + if (v.truncated) "…" else ""
+        is WireValue.Obj -> "OBJ ${v.classSig}@${Integer.toHexString(v.hash)}"
+        is WireValue.Arr -> "ARR ${v.classSig}[${v.length}]@${Integer.toHexString(v.hash)}"
+        else -> TextFormat.value(v)
     }
 
     private val MEM_STATUS = mapOf(
@@ -304,6 +391,15 @@ object InspectorCtl {
                 m.classes.map { "[mem]   ${it.classSig} objetos=${it.count} bytes=${it.bytes}" } +
                 m.sites.map { s -> "[mem]   sitio ${s.classSig} objetos=${s.count} bytes=${s.bytes} en " + s.frames.joinToString(" < ") { "${it.cls}.${it.method}:${it.line}@${it.pc}" } }
         is AgentMessage.AgentCaps -> listOf("[mem] caps ${m.bits}")
+        // API (fase 9): METHODS, CALL_RESULT e IV_EVENT (tipo 7 = una llamada hecha/vencida).
+        is AgentMessage.Methods ->
+            listOf("[methods] status ${m.status} ${METHODS_STATUS[m.status] ?: "?"} n=${m.methods.size} req=${m.reqId}") +
+                m.methods.map { "[methods]   ${it.cls} ${it.name} ${it.sig} mods=0x${Integer.toHexString(it.modifiers)}" }
+        is AgentMessage.CallResult -> listOf(
+            "[call] status ${m.status} ${CALL_STATUS[m.status] ?: "?"} req=${m.reqId} ms=${ms(m.durationNs)} handle=${m.handle} " +
+                callValue(m.value) + (if (m.excClass.isNotEmpty() || m.excMessage.isNotEmpty()) " ${m.excClass} ${m.excMessage}" else ""),
+        )
+        is AgentMessage.IvEvent -> listOf("[iv] evento ${m.kind} ${m.detail}")
         else -> emptyList()
     }.map(TextFormat::escape)
 
@@ -339,6 +435,7 @@ object InspectorCtl {
             val h = when (m) {
                 is AgentMessage.HeapObject -> { lastObj[m.handle] = m; m.handle }
                 is AgentMessage.HeapRefs -> m.refs.firstOrNull { it.handle != 0L }?.handle
+                is AgentMessage.CallResult -> m.handle.takeIf { it != 0L }
                 else -> null
             }
             if (m is AgentMessage.Reply && h != null) handles.putIfAbsent(m.reqId, h)

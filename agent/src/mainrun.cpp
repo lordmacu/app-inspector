@@ -1,0 +1,86 @@
+#include "mainrun.h"
+
+#include <android/log.h>
+
+#include <atomic>
+
+namespace insp {
+
+namespace {
+
+jobject gHandler = nullptr;      // Handler(Looper.getMainLooper()), global ref
+jobject gMainThread = nullptr;   // el hilo principal, global ref
+jmethodID gDispatch = nullptr;   // Handler.dispatchMessage(Landroid/os/Message;)V
+jmethodID gSendEmpty = nullptr;  // Handler.sendEmptyMessage(I)Z
+jmethodID gRemove = nullptr;     // Handler.removeMessages(I)V
+std::atomic<uint32_t> gPending{0};
+std::atomic<bool> gReady{false};
+void (*gOnMain)(jvmtiEnv*, JNIEnv*, uint32_t) = nullptr;
+
+}  // namespace
+
+void mainRunSetHandler(void (*fn)(jvmtiEnv*, JNIEnv*, uint32_t)) { gOnMain = fn; }
+
+bool mainRunInit(jvmtiEnv* ti, JNIEnv* jni) {
+  if (gReady.load()) return true;
+  jclass looperCls = jni->FindClass("android/os/Looper");
+  jclass handlerCls = jni->FindClass("android/os/Handler");
+  if (!looperCls || !handlerCls) { jni->ExceptionClear(); return false; }
+  jmethodID getMain = jni->GetStaticMethodID(looperCls, "getMainLooper", "()Landroid/os/Looper;");
+  jmethodID getThread = jni->GetMethodID(looperCls, "getThread", "()Ljava/lang/Thread;");
+  jmethodID ctor = jni->GetMethodID(handlerCls, "<init>", "(Landroid/os/Looper;)V");
+  gSendEmpty = jni->GetMethodID(handlerCls, "sendEmptyMessage", "(I)Z");
+  gRemove = jni->GetMethodID(handlerCls, "removeMessages", "(I)V");
+  gDispatch = jni->GetMethodID(handlerCls, "dispatchMessage", "(Landroid/os/Message;)V");
+  if (!getMain || !getThread || !ctor || !gSendEmpty || !gRemove || !gDispatch) { jni->ExceptionClear(); return false; }
+  jobject looper = jni->CallStaticObjectMethod(looperCls, getMain);
+  jobject th = looper ? jni->CallObjectMethod(looper, getThread) : nullptr;
+  jobject handler = looper ? jni->NewObject(handlerCls, ctor, looper) : nullptr;
+  bool ok = !jni->ExceptionCheck() && looper && th && handler;
+  if (ok) {
+    gHandler = jni->NewGlobalRef(handler);
+    gMainThread = jni->NewGlobalRef(th);
+    // El evento de breakpoint es global (lo comparten los ganchos); habilitarlo es idempotente y NUNCA se desactiva aqui.
+    ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_BREAKPOINT, nullptr);
+    ok = gHandler && gMainThread;
+  }
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  if (handler) jni->DeleteLocalRef(handler);
+  if (th) jni->DeleteLocalRef(th);
+  if (looper) jni->DeleteLocalRef(looper);
+  jni->DeleteLocalRef(looperCls);
+  jni->DeleteLocalRef(handlerCls);
+  gReady.store(ok);
+  if (!ok) __android_log_print(ANDROID_LOG_INFO, "inspector", "CALL --on-main: no disponible (Handler/Looper)");
+  return ok;
+}
+
+bool mainRunPost(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
+  if (!gReady.load()) return false;
+  gPending.store(callId);
+  ti->SetBreakpoint(gDispatch, 0);  // location 0 = entrada; DUPLICATE imposible (una llamada a la vez)
+  jni->CallBooleanMethod(gHandler, gSendEmpty, static_cast<jint>(callId));
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  return true;
+}
+
+void mainRunCancel(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
+  gPending.store(0);
+  if (gReady.load()) {
+    ti->ClearBreakpoint(gDispatch, 0);  // NOT_FOUND si ya se quito: se ignora
+    jni->CallVoidMethod(gHandler, gRemove, static_cast<jint>(callId));
+    if (jni->ExceptionCheck()) jni->ExceptionClear();
+  }
+}
+
+bool mainRunOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation) {
+  if (m != gDispatch) return false;
+  uint32_t id = gPending.load();
+  if (id == 0 || !jni->IsSameObject(th, gMainThread)) return false;  // otra cola / otro hilo
+  gPending.store(0);
+  ti->ClearBreakpoint(gDispatch, 0);  // una sola corrida; quita el breakpoint antes de ejecutar
+  if (gOnMain) gOnMain(ti, jni, id);
+  return true;
+}
+
+}  // namespace insp

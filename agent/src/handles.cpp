@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,14 +13,17 @@ namespace insp {
 
 namespace {
 std::atomic<jlong> gNext{1};
-std::vector<std::pair<jlong, uint64_t>> gNoted;  // (handle, generacion); solo inspector-mem
+// gNoted lo tocan inspector-mem (heap, clear) e inspector-call (handle de un objeto devuelto por CALL): el mutex evita
+// que un push_back que realoca choque con el recorrido/erase del clear. Las llamadas JVMTI quedan fuera del lock.
+std::mutex gNotedMu;
+std::vector<std::pair<jlong, uint64_t>> gNoted;  // (handle, generacion)
 }  // namespace
 
 jlong handleNext() noexcept { return gNext.fetch_add(1, std::memory_order_relaxed); }
 
-size_t handlesRoom() { return gNoted.size() >= kMaxHandles ? 0 : kMaxHandles - gNoted.size(); }
+size_t handlesRoom() { std::lock_guard<std::mutex> g(gNotedMu); return gNoted.size() >= kMaxHandles ? 0 : kMaxHandles - gNoted.size(); }
 
-void handlesNote(jlong handle, uint64_t gen) { gNoted.emplace_back(handle, gen); }
+void handlesNote(jlong handle, uint64_t gen) { std::lock_guard<std::mutex> g(gNotedMu); gNoted.emplace_back(handle, gen); }
 
 jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen, const char** why) {
   const char* dummy = nullptr;
@@ -51,8 +55,11 @@ jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen, const char**
 
 void handlesClearOld(jvmtiEnv* ti, JNIEnv* jni, uint64_t curGen) {
   std::vector<jlong> old;
-  for (const auto& e : gNoted)
-    if (e.second != curGen) old.push_back(e.first);
+  {
+    std::lock_guard<std::mutex> g(gNotedMu);
+    for (const auto& e : gNoted)
+      if (e.second != curGen) old.push_back(e.first);
+  }
   if (old.empty()) return;
   constexpr size_t kChunk = 1024;  // acota las referencias locales vivas
   for (size_t i = 0; i < old.size(); i += kChunk) {
@@ -67,6 +74,7 @@ void handlesClearOld(jvmtiEnv* ti, JNIEnv* jni, uint64_t curGen) {
     ti->Deallocate(reinterpret_cast<unsigned char*>(objs));
     ti->Deallocate(reinterpret_cast<unsigned char*>(tags));
   }
+  std::lock_guard<std::mutex> g(gNotedMu);
   gNoted.erase(std::remove_if(gNoted.begin(), gNoted.end(), [&](const auto& e) { return e.second != curGen; }),
                gNoted.end());
 }
