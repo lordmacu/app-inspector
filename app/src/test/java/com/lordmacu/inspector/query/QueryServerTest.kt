@@ -19,6 +19,10 @@ class QueryServerTest {
         override fun screen(pkg: String): ByteArray { calls += "screen $pkg"; return "{}".toByteArray() }
         override fun ui(pkg: String): ByteArray = throw QueryException("la app $pkg no está en pantalla")
         override fun snapshot(pkg: String): ByteArray = throw QueryException("no hay sesión grabando de $pkg")
+        override fun follow(pkg: String, session: Long?, hash: Int?, method: String?): ByteArray { calls += "follow $pkg $session $hash $method"; return "{}".toByteArray() }
+        override fun sessions(pkg: String): ByteArray { calls += "sessions $pkg"; return "[]".toByteArray() }
+        override fun exceptions(pkg: String, session: Long?): ByteArray { calls += "exceptions $pkg $session"; return "{}".toByteArray() }
+        override fun launch(pkg: String, trace: Boolean): ByteArray { calls += "launch $pkg $trace"; return "{}".toByteArray() }
         override fun shot(pkg: String, id: Long): ByteArray { calls += "shot $pkg $id"; return byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 0) }
     }
 
@@ -38,6 +42,15 @@ class QueryServerTest {
         val inp = ByteArrayInputStream(req.toByteArray()); val out = ByteArrayOutputStream()
         server.handle(uid, inp, out)
         return String(out.toByteArray()) to inp.available()
+    }
+
+    @Test fun followSessionsExceptionsAndLaunchAreDispatched() {
+        run(0, "follow com.x live -5\n"); run(0, "follow com.x 3 --method a.B.m --ret\n")
+        run(0, "sessions com.x\n"); run(0, "exceptions com.x 4\n"); run(0, "exceptions com.x live\n"); run(0, "launch com.x 1\n")
+        assertEquals(
+            listOf("follow com.x null -5 null", "follow com.x 3 null a.B.m", "sessions com.x", "exceptions com.x 4", "exceptions com.x null", "launch com.x true"),
+            calls,
+        )
     }
 
     @Test fun rootAndOwnUidAreServed() {

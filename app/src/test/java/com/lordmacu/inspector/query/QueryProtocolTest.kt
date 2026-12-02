@@ -47,6 +47,16 @@ class QueryProtocolTest {
         assertEquals("err uno dos\n", String(QueryProtocol.err("uno\ndos")))
     }
 
+    @Test fun exceptionsParses() {
+        assertEquals(QueryRequest.Exceptions("com.x", null), QueryProtocol.parse("exceptions com.x live"))
+        assertEquals(QueryRequest.Exceptions("com.x", 12), QueryProtocol.parse("exceptions com.x 12"))
+        assertNull(QueryProtocol.parse("exceptions com.x 0"))
+        assertNull(QueryProtocol.parse("exceptions com.x -1"))
+        assertNull(QueryProtocol.parse("exceptions com.x latest"))
+        assertNull(QueryProtocol.parse("exceptions com.x"))
+        assertNull(QueryProtocol.parse("exceptions ../x live"))
+    }
+
     @Test fun followParses() {
         assertEquals(QueryRequest.Follow("com.x", null, -12345, null), QueryProtocol.parse("follow com.x live -12345"))
         assertEquals(QueryRequest.Follow("com.x", 3, 77, null), QueryProtocol.parse("follow com.x 3 77"))

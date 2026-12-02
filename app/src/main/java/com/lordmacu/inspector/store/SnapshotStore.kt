@@ -3,6 +3,7 @@ package com.lordmacu.inspector.store
 import android.content.ContentValues
 import com.lordmacu.inspector.screens.ScreenKind
 import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.ui.inspect.BlackScreenException
 import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiMarkWriter
 import com.lordmacu.inspector.ui.inspect.UiSnapshot
@@ -13,7 +14,8 @@ import java.io.File
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-data class SnapshotInfo(val id: Long, val ts: Long, val screen: String?, val traceSeq: Long)
+/** [note]: aviso para el usuario (p. ej. se guardó el árbol sin imagen). */
+data class SnapshotInfo(val id: Long, val ts: Long, val screen: String?, val traceSeq: Long, val note: String? = null)
 
 /**
  * Instantáneas de interfaz: árbol (JSON + gzip) en `ui_snapshots`; PNG en `files/shots/<pkg>/<sesión>/<id>.png` (solo privado del
@@ -23,17 +25,18 @@ object SnapshotStore {
     private val PNG_NAME = Regex("[0-9]+\\.png")
 
     /** `id` es único en toda la base (el visor y `shot` lo piden sin sesión). Primero la fila (bajo candado), luego el archivo. */
-    fun save(store: SessionStore, sessionId: Long, snap: UiSnapshot, png: ByteArray, screen: String?, traceSeq: Long): Long {
+    fun save(store: SessionStore, sessionId: Long, snap: UiSnapshot, png: ByteArray?, screen: String?, traceSeq: Long): Long {
         val db = store.writableDatabase
         val gz = ByteArrayOutputStream().also { o -> GZIPOutputStream(o).use { it.write(UiTree.toJson(snap).toByteArray()) } }.toByteArray()
         val id = synchronized(store) {
             val next = db.rawQuery("SELECT COALESCE(MAX(id),0)+1 FROM ui_snapshots", null).use { it.moveToFirst(); it.getLong(0) }
             db.insertOrThrow("ui_snapshots", null, ContentValues().apply {
                 put("session_id", sessionId); put("id", next); put("ts", snap.ts); put("trace_seq", traceSeq)
-                put("screen", screen); put("tree", gz); put("png", "$next.png")
+                put("screen", screen); put("tree", gz); put("png", if (png != null) "$next.png" else "")
             })
             next
         }
+        if (png == null) return id  // sin imagen: la fila queda con png vacío
         try {
             val dir = store.shotsDir(sessionId)
             dir.mkdirs()
@@ -54,9 +57,9 @@ object SnapshotStore {
     ).use { c ->
         require(c.moveToFirst()) { "no existe la instantánea $id" }
         val name = c.getString(2).orEmpty()
-        require(PNG_NAME.matches(name)) { "nombre de captura no válido" } // la fila puede venir de un archivo importado
+        require(name.isEmpty() || PNG_NAME.matches(name)) { "nombre de captura no válido" } // la fila puede venir de un archivo importado
         val json = GZIPInputStream(c.getBlob(1).inputStream()).use { String(it.readBytes()) }
-        UiTree.fromJson(json) to File(store.shotsDir(c.getLong(0)), name)
+        UiTree.fromJson(json) to File(store.shotsDir(c.getLong(0)), name.ifEmpty { "$id.png" }) // vacío: sin imagen (el archivo no existe)
     }
 
     /** Árbol + captura de la app en primer plano, guardados con la sesión que graba. Falla con [IllegalStateException] (mensaje en español). */
@@ -67,12 +70,15 @@ object SnapshotStore {
         checkNotNull(snapshotter) { "el servicio de accesibilidad no está listo" }
         val taken = checkNotNull(taker) { "el servicio de accesibilidad no está listo" }
         val tree = checkNotNull(snapshotter.take(pkg)) { "la app $pkg no está en pantalla" }
-        val bmp = taken.take().getOrElse { throw IllegalStateException(it.message ?: "No se pudo capturar la pantalla.") }
-        val snap = tree.copy(screenW = bmp.width, screenH = bmp.height) // límites en píxeles de pantalla; el PNG se reduce
-        val png = ScreenshotTaker.encodePng(bmp)
+        val res = taken.take()
+        // Pantalla negra: se guarda el árbol sin imagen y se avisa; otros fallos abortan.
+        val black = res.exceptionOrNull() as? BlackScreenException
+        val bmp = if (black != null) null else res.getOrElse { throw IllegalStateException(it.message ?: "No se pudo capturar la pantalla.") }
+        val snap = if (bmp != null) tree.copy(screenW = bmp.width, screenH = bmp.height) else tree // límites en píxeles de pantalla; el PNG se reduce
+        val png = bmp?.let { ScreenshotTaker.encodePng(it) }
         val open = store.openScreens(live.sessionId)
         val screen = (open.lastOrNull { it.kind == ScreenKind.ACTIVITY } ?: open.lastOrNull())?.name
         val id = save(store, live.sessionId, snap, png, screen, live.eventCount)
-        return SnapshotInfo(id, snap.ts, screen, live.eventCount)
+        return SnapshotInfo(id, snap.ts, screen, live.eventCount, black?.let { "${it.message}: se guardó el árbol sin imagen." })
     }
 }

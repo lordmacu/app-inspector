@@ -196,7 +196,15 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     /** Pruebas de sobrecarga: false graba sin índice de objetos. `databases/no-obj-index` (la demo de la fase 4) lo apaga en el dispositivo. */
-    @Volatile internal var indexObjects = !context.getDatabasePath("no-obj-index").exists()
+    @Volatile internal var indexObjects = !noObjIndexSwitch(context)
+
+    private fun noObjIndexSwitch(context: Context): Boolean {
+        // Solo en apps depurables: en producción un archivo olvidado no debe apagar el índice en silencio.
+        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return false
+        val on = context.getDatabasePath("no-obj-index").exists()
+        if (on) android.util.Log.w("SessionStore", "databases/no-obj-index presente: el índice de objetos está APAGADO")
+        return on
+    }
 
     private val indexerLazy = lazy { ObjectIndexer(this) }
     private val indexer by indexerLazy

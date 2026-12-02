@@ -154,7 +154,7 @@ fun PanelContent(ctrl: BubbleController) {
                     s == null || s.state == SessionState.ENDED || s.state == SessionState.FAILED ||
                         s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
-                    follow != null -> ObjectPanel(ctrl, p, s.sessionId, follow!!) { follow = null }
+                    follow != null -> ObjectPanel(ctrl, p, s.sessionId, follow!!, onOpenTrace = { f -> traceFilter = f; tab = BubbleTab.TRAZA; follow = null }) { follow = null }
                     tab == BubbleTab.FILTROS -> FilterEditor(ctrl, p)
                     tab == BubbleTab.PANTALLAS -> ScreensPanel(ctrl, p, s) { f -> traceFilter = f; tab = BubbleTab.TRAZA }
                     tab == BubbleTab.INTERFAZ -> InterfacePanel(ctrl, p, s) { follow = it }

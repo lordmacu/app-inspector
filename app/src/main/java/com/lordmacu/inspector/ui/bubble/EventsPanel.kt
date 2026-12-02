@@ -3,6 +3,9 @@ package com.lordmacu.inspector.ui.bubble
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -129,6 +132,8 @@ internal fun EventsPanel(feed: EventsFeed, names: NameResolver = NameResolver.Ra
         LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(stopFollow)) {
             items(rows, key = { it.seq }) { row ->
                 val cat = defs[row.hook.hookId]?.category ?: "?"
+                // El formato (con retrace de excepciones) va fuera del hilo principal.
+                val line by produceState("…", row.seq, defs, names) { value = withContext(Dispatchers.Default) { NetFormat.eventLine(row.hook, defs, names) } }
                 Row(
                     Modifier.fillMaxWidth().clickable { feed.detail.value = row }.padding(vertical = 1.dp),
                     verticalAlignment = Alignment.Top,
@@ -140,7 +145,7 @@ internal fun EventsPanel(feed: EventsFeed, names: NameResolver = NameResolver.Ra
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                     Text(
-                        " " + NetFormat.eventLine(row.hook, defs, names),
+                        " " + line,
                         fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                         color = if (cat == "exception") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,

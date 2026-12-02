@@ -19,7 +19,7 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesión|live>\n" +
+        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesión|live> | follow <pkg> <sesión|live> <hash> | follow <pkg> <sesión|live> --method <Clase.método> --ret\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versión> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
@@ -295,6 +295,7 @@ object InspectorCtl {
         var json = ""
         query("snapshot $pkg", 60_000, sink = { json = String(it, Charsets.UTF_8); println(json) })
         val id = Regex("\"id\":([0-9]+)").find(json)?.groupValues?.get(1) ?: exitProcess(1)
+        if (Regex("\"png\":0[,}]").containsMatchIn(json)) { println("no se guardó imagen (pantalla en negro)"); return }
         val f = java.io.File("/data/local/tmp/inspector-shot-${java.util.UUID.randomUUID()}.png")
         query("shot $pkg $id", 60_000, sink = {
             java.nio.file.Files.createFile(

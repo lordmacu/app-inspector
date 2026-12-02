@@ -38,7 +38,7 @@ class Exporter(context: Context) {
             val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values) ?: error("no se pudo crear el archivo en Documentos")
             try {
                 val out = resolver.openOutputStream(uri) ?: error("no se pudo abrir el archivo en Documentos")
-                out.use { SessionArchive.export(store, sessionId, shotsDir(ctx, pkg, sessionId), it, File(ctx.cacheDir, "export"), cancelled) }
+                out.use { SessionArchive.export(store, sessionId, store.shotsDir(sessionId), it, File(ctx.cacheDir, "export"), cancelled) }
                 resolver.update(uri, ContentValues().apply { put(MediaStore.Files.FileColumns.IS_PENDING, 0) }, null, null)
             } catch (e: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }
@@ -50,8 +50,5 @@ class Exporter(context: Context) {
 
     companion object {
         private val lock = Mutex()
-
-        /** Carpeta de capturas de una sesión (la llena la Task 5; aquí se exporta e importa). */
-        fun shotsDir(context: Context, pkg: String, sessionId: Long) = File(context.filesDir, "shots/$pkg/$sessionId")
     }
 }

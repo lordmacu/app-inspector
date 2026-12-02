@@ -259,13 +259,13 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportSession(pkg: String, id: Long) = runSessionJob(pkg, "Exportando…") {
+    fun exportSession(pkg: String, id: Long) = runSessionJob(pkg, "Exportando… $EXPORT_PRIVACY") {
         withContext(Dispatchers.IO) {
             try {
                 com.lordmacu.inspector.store.Exporter(ctx).exportToDocuments(pkg, id)
-                "Sesión exportada a Documents/AppInspector/$pkg/."
+                "Sesión exportada a Documents/AppInspector/$pkg/. $EXPORT_PRIVACY"
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { "No se pudo exportar la sesión (revisa el espacio libre y el permiso de almacenamiento)." }
+            catch (e: Exception) { "No se pudo exportar la sesión (revisa el espacio libre)." }
         }
     }
 
@@ -276,3 +276,6 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/** Aviso de privacidad de las exportaciones (el interruptor de exportar al cerrar usa el mismo texto). */
+internal const val EXPORT_PRIVACY = "Las sesiones exportadas quedan en Documents y pueden incluir tokens, cabeceras y capturas."

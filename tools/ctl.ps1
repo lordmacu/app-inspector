@@ -1,4 +1,4 @@
-# Ejecuta InspectorCtl como root en el dispositivo: tools\ctl.ps1 launch <pkg> [--trace] | dump <pid> <seg> [...]
+﻿# Ejecuta InspectorCtl como root en el dispositivo: tools\ctl.ps1 launch <pkg> [--trace] | dump <pid> <seg> [...]
 # Serie del dispositivo: $env:ANDROID_SERIAL (por defecto emulator-5556).
 # `snapshot <pkg> --png <archivo-en-la-PC>`: ctl deja la imagen en un temporal privado del dispositivo; aquí se baja y se borra.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$CtlArgs)
@@ -16,8 +16,9 @@ if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'snapshot') {
         $CtlArgs = @($CtlArgs | Select-Object -First ($i + 1)) + @($CtlArgs | Select-Object -Skip ($i + 2))
     }
 }
-foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,%+-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
-$inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + ($CtlArgs -join ' ')
+foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,%+$-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
+# '$' (p. ej. a.b$C.m en --method) se escapa para que el sh interno no lo expanda; el sh externo lo lee entre comillas simples.
+$inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + (($CtlArgs | ForEach-Object { $_.Replace('$', '\$') }) -join ' ')
 if (-not $pcPng) {
     & $adb -s $serial shell "su 0 sh -c '$inner'"
     exit $LASTEXITCODE
