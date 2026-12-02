@@ -56,7 +56,7 @@ class InterventionRepoTest {
 
     @Test fun gateOffRefusesWithoutSending() = runTest {
         val f = Fx(this, allowed = false); val r = f.repo()
-        val msg = "La intervención está apagada para esta app: activala en Apps"
+        val msg = "La intervención está apagada para esta app: actívala en Apps"
         val ops: List<suspend () -> Unit> = listOf(
             { r.addBreakpoint(bp()) }, { r.removeBreakpoint(1) }, { r.resume(-1) }, { r.frame(1, 0) }, { r.setLocal(1, 0, 0, InputValue.Null) },
             { r.addRule(rule()) }, { r.removeRule(1) }, { r.addNetRule(NetRuleSpec("", "*", 200, emptyList(), ByteArray(0))) }, { r.removeNetRule(1) },
@@ -67,7 +67,7 @@ class InterventionRepoTest {
 
     @Test fun noCapRequiresRelaunch() = runTest {
         val f = Fx(this, caps = 1); val r = f.repo()
-        assertEquals("Relanzá la app para intervenir", runCatching { r.addBreakpoint(bp()) }.exceptionOrNull()?.message)
+        assertEquals("Relanza la app para intervenir", runCatching { r.addBreakpoint(bp()) }.exceptionOrNull()?.message)
         assertTrue(f.sent.isEmpty())
         assertTrue(r.state.value.pendingRelaunch)
     }

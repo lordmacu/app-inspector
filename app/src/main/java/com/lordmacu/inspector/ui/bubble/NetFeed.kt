@@ -326,9 +326,10 @@ internal class NetFeed(
         if (defs.isEmpty() || ((pending.size > 0 || unavailable.value.isNotEmpty()) && throttle.due())) defs = src.defs(sessionId)
         pending.release(defs).takeIf { it.isNotEmpty() }?.let { if (state.ingest(it, defs)) entries.value = state.entries }
         while (true) {
-            pollIvServed()
             val fetch = defs.values.filter { it.category == HookToNetChunk.CATEGORY }.map { it.hookId }.toSet()
             val page = src.scan(sessionId, lastSeq, NET_PAGE, fetch, defs.keys)
+            // Después del scan: si los bytes servidos ya son visibles, su IV_EVENT 3 anterior también (así el ruleId se resuelve).
+            pollIvServed()
             if (page.scanned == 0) {
                 if (state.held > 0 && clock() - lastDataAt >= NET_REORDER_IDLE_MS && state.flushIdle()) entries.value = state.entries
                 return

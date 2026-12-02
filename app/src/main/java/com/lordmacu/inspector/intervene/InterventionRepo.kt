@@ -51,7 +51,7 @@ class InterventionRepo(
 
     private fun nextId(): Int {
         val id = ids.incrementAndGet()
-        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reiniciá la sesión")
+        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reinicia la sesión")
         return id
     }
 
@@ -181,11 +181,11 @@ class InterventionRepo(
 
     private companion object {
         const val MAX_ID = 65534
-        const val OFF = "La intervención está apagada para esta app: activala en Apps"
-        const val RELAUNCH = "Relanzá la app para intervenir"
+        const val OFF = "La intervención está apagada para esta app: actívala en Apps"
+        const val RELAUNCH = "Relanza la app para intervenir"
         fun flags(once: Boolean, mainOnly: Boolean) = (if (once) 1 else 0) or (if (mainOnly) 2 else 0)
         fun statusText(status: Int, detail: String) = when (status) {
-            1 -> "El agente está ocupado: probá de nuevo"
+            1 -> "El agente está ocupado: prueba de nuevo"
             2 -> "Esta app no admite intervenir: relanzala con la intervención activada"
             3 -> "Eso ya no existe en la app (se liberó o se reconectó)"
             4 -> "El agente no pudo aplicarlo" + if (detail.isNotEmpty()) ": $detail" else ""

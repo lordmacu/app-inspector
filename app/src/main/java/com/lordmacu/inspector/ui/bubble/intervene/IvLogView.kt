@@ -68,14 +68,15 @@ internal class IvLogFeed(private val store: SessionStore, private val sessionId:
 /** Ejecuta órdenes de intervención fuera de Main (el repositorio escribe en SQLite) y deja el error en español a la vista. */
 internal class IvActor(private val scope: CoroutineScope) {
     var message by mutableStateOf<String?>(null)
-    var busy by mutableStateOf(false)
+    private var running by mutableStateOf(0)
+    val busy get() = running > 0
 
     fun run(block: suspend () -> Unit) {
         scope.launch(Dispatchers.IO) {
-            busy = true
+            synchronized(this) { running++ }
             try { block(); message = null } catch (e: CancellationException) { throw e } catch (e: InterventionException) {
                 message = e.message
-            } catch (e: Exception) { message = e.message ?: "No se pudo completar la orden" } finally { busy = false }
+            } catch (e: Exception) { message = e.message ?: "No se pudo completar la orden" } finally { synchronized(this) { running-- } }
         }
     }
 }
