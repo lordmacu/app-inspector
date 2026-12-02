@@ -90,6 +90,8 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.FindValue -> QueryProtocol.ok(handlers.findValue(req.pkg, req.session, req.text, req.ignoreCase))
                 is QueryRequest.Profile -> QueryProtocol.ok(handlers.profile(req.pkg, req.session, req.tid, req.top, req.appOnly))
                 is QueryRequest.Jank -> QueryProtocol.ok(handlers.jank(req.pkg, req.session))
+                is QueryRequest.Taps -> QueryProtocol.ok(handlers.taps(req.pkg, req.session))
+                is QueryRequest.Tap -> QueryProtocol.ok(handlers.tap(req.pkg, req.session, req.index))
                 is QueryRequest.Ui -> QueryProtocol.ok(handlers.ui(req.pkg))
                 is QueryRequest.Snapshot -> QueryProtocol.ok(handlers.snapshot(req.pkg))
                 is QueryRequest.Shot -> QueryProtocol.ok(handlers.shot(req.pkg, req.id))

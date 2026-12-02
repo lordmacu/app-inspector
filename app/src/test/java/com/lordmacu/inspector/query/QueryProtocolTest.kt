@@ -358,4 +358,11 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("iv com.x bogus"))
         assertNull(QueryProtocol.parse("net-rule com.x"))
     }
+
+    @Test fun parsesTaps() {
+        assertEquals(QueryRequest.Taps("com.x", null), QueryProtocol.parse("taps com.x live"))
+        assertEquals(QueryRequest.Tap("com.x", 7, 0), QueryProtocol.parse("tap com.x 7 0"))
+        assertNull(QueryProtocol.parse("tap com.x live -1"))
+        assertNull(QueryProtocol.parse("tap com.x live"))
+    }
 }
