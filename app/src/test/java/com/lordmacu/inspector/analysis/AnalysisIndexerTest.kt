@@ -106,7 +106,8 @@ class AnalysisIndexerTest {
     @Test fun recorderNotBlocked() {
         com.lordmacu.inspector.PerfGate.require()
         // Mismo montaje en ambos almacenes (precarga + calentamiento); 200 appendBatch pequeños; se compara la latencia MÁXIMA
-        // por lote (la espera por el candado de escritura), mediana de 3 repeticiones.
+        // por lote (la espera por el candado de escritura), mediana de 3 repeticiones. El indexador de objetos (fase 5) corre en
+        // los dos brazos; GC antes de medir: la basura de la precarga daba pausas de hasta 40 ms aun sin ningún indexador.
         fun small(base: Long) = (1..100).map { enter(base + it, "valor-${base + it}") }
         fun prepare(): Pair<SessionStore, Long> {
             val s = store(); val id = s.openSession("1", 1, 1)
@@ -114,9 +115,12 @@ class AnalysisIndexerTest {
             for (k in 0 until 30) s.appendBatch(id, small(1_000_000L + k * 100))
             return s to id
         }
-        fun loop(s: SessionStore, id: Long): List<Long> = (0 until 200).map { k ->
-            Thread.sleep(10)  // cadencia del grabador; no cuenta en la latencia
-            val t = System.nanoTime(); s.appendBatch(id, small(2_000_000L + k * 100)); System.nanoTime() - t
+        fun loop(s: SessionStore, id: Long): List<Long> {
+            System.gc(); Thread.sleep(200)
+            return (0 until 200).map { k ->
+                Thread.sleep(10)  // cadencia del grabador; no cuenta en la latencia
+                val t = System.nanoTime(); s.appendBatch(id, small(2_000_000L + k * 100)); System.nanoTime() - t
+            }
         }
         val maxWithout = ArrayList<Long>(); val maxWith = ArrayList<Long>()
         repeat(3) {
