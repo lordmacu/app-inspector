@@ -193,8 +193,13 @@ try {
         $res['push-mapping -> ok <n> clases'] = ($LASTEXITCODE -eq 0)
     }
     Sh "su 0 rm -f /data/data/$insp/databases/no-obj-index" | Out-Null
-    $script:PreExisting = @(ListExports)
-    Write-Host "Exportaciones previas en Documents/AppInspector/$Pkg (se conservan): $($script:PreExisting.Count)"
+    # Una falla de adb/ls NO debe parecer una carpeta vacía: solo se acepta __OK__ al final o __NODIR__; si no, PreExisting queda $null (no se borra nada).
+    $dir = "/sdcard/Documents/AppInspector/$Pkg"
+    $raw = @(& $adb -s $script:Serial shell "if [ -d '$dir' ]; then ls -1 '$dir'; echo __OK__; else echo __NODIR__; fi" 2>$null | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+    if ($LASTEXITCODE -eq 0 -and $raw.Count -ge 1 -and $raw[-1] -eq '__NODIR__' -and $raw.Count -eq 1) { $script:PreExisting = @() }
+    elseif ($LASTEXITCODE -eq 0 -and $raw.Count -ge 1 -and $raw[-1] -eq '__OK__') { $script:PreExisting = @($raw | Where-Object { $_ -like '*.inspector' }) }
+    else { $script:PreExisting = $null; Write-Host '(no se pudo listar Documents/AppInspector: no se contarán ni se borrarán exportaciones)' }
+    Write-Host "Exportaciones previas en $dir (se conservan): $(@($script:PreExisting).Count)"
 
     if ($isFixture) {
         # ---- 1) grabación con traza + escenarios native y retrace ----
