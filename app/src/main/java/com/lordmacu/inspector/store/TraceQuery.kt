@@ -2,6 +2,7 @@ package com.lordmacu.inspector.store
 
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.wire.AgentMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.yield
 
 /** Filtro de la traza sobre toda la sesión: texto (clase/método, real u ofuscado), hilos y tramo de `seq`. */
@@ -9,55 +10,111 @@ data class TraceQuery(val text: String? = null, val tids: Set<Int> = emptySet(),
     val isEmpty get() = text.isNullOrBlank() && tids.isEmpty() && seqRange == null
 }
 
+/** Una pasada de [TraceSearch.page]: filas, hasta qué `seq` se revisó y si ya no queda nada por revisar. */
+class TracePage(val rows: List<EventRow>, val scannedUpTo: Long, val done: Boolean)
+
 object TraceSearch {
     private const val BLOCK = 2_000
 
-    /** Claves de `methods` cuyo nombre contiene el texto; null = sin filtro de texto. */
-    fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?): Set<Long>? {
+    /** Claves de `methods` cuyo nombre contiene el texto; null = sin filtro de texto. Cancelable. */
+    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?): Set<Long>? {
         val t = q.text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val keys = HashSet<Long>()
-        // instr y no LIKE: `_` y `%` del texto no son comodines.
+        // instr y no LIKE: `_` y `%` del texto no son comodines. `com.a.Net` también encuentra `Lcom/a/Net;`.
         store.readableDatabase.rawQuery(
-            "SELECT key FROM methods WHERE session_id=? AND (instr(lower(class_sig), lower(?)) > 0 OR instr(lower(name), lower(?)) > 0)",
-            arrayOf("$sessionId", t, t),
+            "SELECT key FROM methods WHERE session_id=? AND (instr(lower(class_sig), lower(?)) > 0 OR instr(lower(class_sig), lower(?)) > 0 OR instr(lower(name), lower(?)) > 0)",
+            arrayOf("$sessionId", t, t.replace('.', '/'), t),
         ).use { while (it.moveToNext()) keys.add(it.getLong(0)) }
         if (d != null) {
-            val cand = d.obfCandidates(t)
-            if (cand.classSigs.isNotEmpty() || cand.methods.isNotEmpty()) {
-                for (m in store.methods(sessionId).values) {
-                    if (m.classSig in cand.classSigs || (m.classSig to m.name) in cand.methods) keys.add(m.key)
-                }
+            // Al revés que enumerar el mapping: se pregunta por cada método que la sesión sí tiene.
+            var i = 0
+            for (m in store.methods(sessionId).values) {
+                if (++i % 500 == 0) yield()
+                if (m.key !in keys && d.matchesReal(m.classSig, m.name, t)) keys.add(m.key)
             }
         }
         return keys
     }
 
-    /** Eventos con `seq > afterSeq` que cumplen [q]; hilo y rango en SQL, `key` en Kotlin (sin `IN` de miles de claves). */
-    suspend fun page(store: SessionStore, sessionId: Long, q: TraceQuery, keys: Set<Long>?, afterSeq: Long, limit: Int): List<EventRow> {
+    /**
+     * Eventos con `seq > afterSeq` que cumplen [q]: hilo y rango en SQL, `key` en Kotlin (sin `IN` de miles de claves) y
+     * el `payload` solo de los que coinciden. Devuelve al llenar [limit], al agotar la sesión o al pasar [budgetMs]
+     * (siempre revisa un bloque); `scannedUpTo` es desde donde se reanuda. Cede entre bloques para cancelarse.
+     */
+    suspend fun page(
+        store: SessionStore, sessionId: Long, q: TraceQuery, keys: Set<Long>?, afterSeq: Long, limit: Int, budgetMs: Long = 300,
+    ): TracePage {
+        val t0 = System.nanoTime()
         val out = ArrayList<EventRow>()
         var cursor = maxOf(afterSeq, (q.seqRange?.first ?: 1L) - 1)
         val last = q.seqRange?.last ?: Long.MAX_VALUE
-        val sql = "SELECT seq, kind, ts, tid, depth, key, threw, payload FROM events WHERE session_id=? AND seq>? AND seq<=?" +
+        val db = store.readableDatabase
+        val sql = "SELECT seq, kind, ts, tid, depth, key, threw FROM events WHERE session_id=? AND seq>? AND seq<=?" +
             (if (q.tids.isEmpty()) "" else " AND tid IN (${q.tids.joinToString(",")})") + " ORDER BY seq LIMIT $BLOCK"
-        while (out.size < limit && cursor < last) {
+        var done = false
+        while (true) {
+            if (cursor >= last) { done = true; break }
             var n = 0
-            store.readableDatabase.rawQuery(sql, arrayOf("$sessionId", "$cursor", "$last")).use { c ->
-                while (c.moveToNext() && out.size < limit) {
+            var full = false
+            db.rawQuery(sql, arrayOf("$sessionId", "$cursor", "$last")).use { c ->
+                while (c.moveToNext()) {
                     n++; cursor = c.getLong(0)
                     val key = c.getLong(5)
                     if (keys != null && key !in keys) continue
+                    val kind = c.getInt(1)
+                    if (kind != SessionStore.KIND_ENTER && kind != SessionStore.KIND_EXIT) continue
+                    val payload = db.rawQuery("SELECT payload FROM events WHERE session_id=? AND seq=?", arrayOf("$sessionId", "$cursor"))
+                        .use { p -> if (p.moveToFirst()) p.getBlob(0) else null } ?: continue
                     val ts = c.getLong(2); val tid = c.getInt(3); val depth = c.getInt(4)
-                    val msg = when (c.getInt(1)) {
-                        SessionStore.KIND_ENTER -> AgentMessage.Enter(ts, tid, depth, key, ValueCodec.decodeList(c.getBlob(7)))
-                        SessionStore.KIND_EXIT -> AgentMessage.Exit(ts, tid, depth, key, c.getInt(6) != 0, ValueCodec.decode(c.getBlob(7)))
-                        else -> null
-                    } ?: continue
-                    out.add(EventRow(c.getLong(0), msg))
+                    out.add(
+                        EventRow(
+                            cursor,
+                            if (kind == SessionStore.KIND_ENTER) AgentMessage.Enter(ts, tid, depth, key, ValueCodec.decodeList(payload))
+                            else AgentMessage.Exit(ts, tid, depth, key, c.getInt(6) != 0, ValueCodec.decode(payload)),
+                        ),
+                    )
+                    if (out.size >= limit) { full = true; break }
                 }
             }
-            if (n < BLOCK) break
+            if (full) break
+            if (n < BLOCK) { done = true; break }
             yield()  // punto de cancelación entre bloques
+            if ((System.nanoTime() - t0) / 1_000_000 >= budgetMs) break
         }
-        return out
+        return TracePage(out, cursor, done)
     }
 }
+
+/** Estado de una búsqueda en curso; lo que ve la interfaz. */
+data class SearchState(
+    val rows: List<EventRow> = emptyList(), val scannedUpTo: Long = 0, val done: Boolean = false, val capped: Boolean = false,
+    val error: String? = null, val defs: Map<Long, AgentMessage.MethodDef> = emptyMap(), val threads: Map<Int, String> = emptyMap(),
+)
+
+/** Una consulta: calcula las claves una sola vez y avanza por presupuesto de tiempo. Solo lanza si la cancelan. */
+class TraceSearchRun(private val store: SessionStore, private val sessionId: Long, private val q: TraceQuery, private val d: Deobfuscator?) {
+    private var keys: Set<Long>? = null
+    private var keysReady = false
+
+    /** Un paso desde [prev] (hasta [pageSize] filas nuevas). Errores de SQLite o base cerrada vuelven en `error`. */
+    suspend fun step(prev: SearchState, pageSize: Int = 500, budgetMs: Long = 300): SearchState = try {
+        if (!keysReady) { keys = TraceSearch.keysMatching(store, sessionId, q, d); keysReady = true }
+        val page = TraceSearch.page(store, sessionId, q, keys, prev.scannedUpTo, pageSize, budgetMs)
+        var defs = prev.defs
+        var threads = prev.threads
+        if (page.rows.any { it.message.keyOf() !in defs }) defs = store.methods(sessionId)
+        if (page.rows.any { it.message.tidOf() !in threads }) threads = store.threads(sessionId)
+        val all = prev.rows + page.rows
+        val capped = all.size >= MAX_RESULTS
+        prev.copy(rows = all.take(MAX_RESULTS), scannedUpTo = page.scannedUpTo, done = page.done || capped, capped = capped, error = null, defs = defs, threads = threads)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        prev.copy(error = "No se pudo buscar en la sesión (${e.javaClass.simpleName})", done = true)
+    }
+
+    companion object { const val MAX_RESULTS = 5_000 }
+}
+
+private fun AgentMessage.keyOf(): Long = when (this) { is AgentMessage.Enter -> key; is AgentMessage.Exit -> key; else -> 0L }
+private fun AgentMessage.tidOf(): Int = when (this) { is AgentMessage.Enter -> tid; is AgentMessage.Exit -> tid; else -> 0 }

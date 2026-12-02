@@ -31,28 +31,30 @@ class TraceQueryTest {
     }
 
     private fun seqs(s: SessionStore, id: Long, q: TraceQuery, d: com.lordmacu.inspector.mapping.Deobfuscator? = null, after: Long = 0, limit: Int = 1000) = runBlocking {
-        TraceSearch.page(s, id, q, TraceSearch.keysMatching(s, id, q, d), after, limit).map { it.seq }
+        TraceSearch.page(s, id, q, TraceSearch.keysMatching(s, id, q, d), after, limit, budgetMs = Long.MAX_VALUE).rows.map { it.seq }
     }
+
+    private fun keys(s: SessionStore, id: Long, q: TraceQuery, d: com.lordmacu.inspector.mapping.Deobfuscator?) = runBlocking { TraceSearch.keysMatching(s, id, q, d) }
 
     @Test fun textMatchesClassOrMethod() {
         val (s, id) = store()
-        assertEquals(setOf(1L), TraceSearch.keysMatching(s, id, TraceQuery("net"), null))
-        assertEquals(setOf(2L), TraceSearch.keysMatching(s, id, TraceQuery("QUERY"), null))
-        assertNull(TraceSearch.keysMatching(s, id, TraceQuery(" "), null))
+        assertEquals(setOf(1L), keys(s, id, TraceQuery("net"), null))
+        assertEquals(setOf(2L), keys(s, id, TraceQuery("QUERY"), null))
+        assertNull(keys(s, id, TraceQuery(" "), null))
     }
 
     @Test fun underscoreIsNotWildcard() {
         val (s, id) = store()
-        assertEquals(setOf(2L), TraceSearch.keysMatching(s, id, TraceQuery("y_a"), null))
-        assertTrue(TraceSearch.keysMatching(s, id, TraceQuery("yxa"), null)!!.isEmpty())
-        assertTrue(TraceSearch.keysMatching(s, id, TraceQuery("%"), null)!!.isEmpty())
+        assertEquals(setOf(2L), keys(s, id, TraceQuery("y_a"), null))
+        assertTrue(keys(s, id, TraceQuery("yxa"), null)!!.isEmpty())
+        assertTrue(keys(s, id, TraceQuery("%"), null)!!.isEmpty())
     }
 
     @Test fun realNameFindsObfuscatedKey() {
         val (s, id) = store()
-        assertTrue(TraceSearch.keysMatching(s, id, TraceQuery("work"), null)!!.isEmpty())
-        assertEquals(setOf(3L), TraceSearch.keysMatching(s, id, TraceQuery("work"), deob()))
-        assertEquals(setOf(3L), TraceSearch.keysMatching(s, id, TraceQuery("Helper"), deob()))
+        assertTrue(keys(s, id, TraceQuery("work"), null)!!.isEmpty())
+        assertEquals(setOf(3L), keys(s, id, TraceQuery("work"), deob()))
+        assertEquals(setOf(3L), keys(s, id, TraceQuery("Helper"), deob()))
     }
 
     @Test fun threadFilter() {
@@ -94,5 +96,36 @@ class TraceQueryTest {
             job.cancel(); job.join()
         }
         assertTrue(!done)
+    }
+
+    @Test fun resumeFromCursorHasNoDuplicatesNorGaps() = runBlocking {
+        val (s, id) = store(7000)
+        val q = TraceQuery("db", setOf(1, 2))
+        val keys = TraceSearch.keysMatching(s, id, q, null)
+        val all = TraceSearch.page(s, id, q, keys, 0, 100_000, budgetMs = Long.MAX_VALUE).rows.map { it.seq }
+        val got = ArrayList<Long>(); var cur = 0L; var guard = 0
+        while (guard++ < 100) {
+            val p = TraceSearch.page(s, id, q, keys, cur, 300, budgetMs = 0)  // un bloque por pasada
+            got += p.rows.map { it.seq }; cur = p.scannedUpTo
+            if (p.done) break
+        }
+        assertEquals(all, got)
+        assertEquals(all.size, got.toSet().size)
+    }
+
+    @Test fun inlinedCalleeFromOtherClassAndDottedText() {
+        val (s, id) = store()
+        assertEquals(setOf(3L), keys(s, id, TraceQuery("other"), deob()))
+        assertEquals(setOf(1L), keys(s, id, TraceQuery("com.a.Net"), null))
+    }
+
+    @Test fun stepReportsErrorInsteadOfThrowing() = runBlocking {
+        val (s, id) = store()
+        val run = TraceSearchRun(s, id, TraceQuery("net"), null)
+        val ok = run.step(SearchState())
+        assertNull(ok.error); assertTrue(ok.done); assertEquals(10, ok.rows.size)
+        s.writableDatabase.execSQL("DROP TABLE events")
+        val bad = TraceSearchRun(s, id, TraceQuery("net"), null).step(SearchState())
+        assertTrue(bad.error!!.startsWith("No se pudo buscar"))
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.screens.ScreenSpan
@@ -28,13 +29,13 @@ import com.lordmacu.inspector.store.TraceQuery
 @Composable
 internal fun TraceFilterBar(
     q: TraceQuery, onQuery: (TraceQuery) -> Unit, threads: Map<Int, String>, screens: List<ScreenSpan>,
-    busy: Boolean, noResults: Boolean, onCancel: () -> Unit,
+    busy: Boolean, status: String?, onCancel: () -> Unit,
 ) {
     var threadMenu by remember { mutableStateOf(false) }
     var screenMenu by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = q.text ?: "", onValueChange = { onQuery(q.copy(text = it.ifEmpty { null })) }, singleLine = true,
-        placeholder = { Text("Buscar en toda la sesión", fontSize = 12.sp) },
+        placeholder = { Text("Buscar clase o método (toda la sesión)", fontSize = 12.sp) },
         textStyle = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth(),
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
@@ -57,7 +58,18 @@ internal fun TraceFilterBar(
                 DropdownMenuItem(text = { Text(s.name) }, onClick = { screenMenu = false; onQuery(q.copy(seqRange = s.startSeq..(s.endSeq ?: Long.MAX_VALUE))) })
             }
         }
-        if (busy) { Text("Buscando…", fontSize = 11.sp, modifier = Modifier.padding(start = 8.dp)); TextButton(onClick = onCancel) { Text("Cancelar") } }
-        else if (noResults) Text("Sin resultados", fontSize = 11.sp, modifier = Modifier.padding(start = 8.dp))
+        if (status != null) Text(status, fontSize = 11.sp, modifier = Modifier.padding(start = 8.dp), color = if (status.startsWith("No se pudo")) MaterialTheme.colorScheme.error else Color.Unspecified)
+        if (busy) TextButton(onClick = onCancel) { Text("Cancelar") }
     }
+}
+
+/** Línea de estado de la búsqueda (null = nada que decir). [total] = eventos de la sesión, para el avance. */
+internal fun searchStatus(st: com.lordmacu.inspector.store.SearchState, busy: Boolean, paused: Boolean, total: Long): String? = when {
+    st.error != null -> st.error
+    busy -> "Buscando… revisados ${st.scannedUpTo} de $total"
+    st.capped -> "Primeros ${st.rows.size} resultados: afina la búsqueda"
+    paused -> "Búsqueda detenida en #${st.scannedUpTo}"
+    st.done && st.rows.isEmpty() -> "Sin resultados"
+    st.done -> "Fin de los resultados"
+    else -> null
 }

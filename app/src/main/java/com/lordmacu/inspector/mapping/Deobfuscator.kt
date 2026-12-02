@@ -166,6 +166,24 @@ class Deobfuscator(private val m: R8Mapping) {
         return ObfCandidates(classes, methods)
     }
 
+    /**
+     * ¿El método ofuscado (clase, nombre) tiene un nombre real (su clase, su método, o el de un callee inlineado y su
+     * clase dueña) que contiene [text]? Se consulta por cada método de la sesión: no recorre todo el mapping.
+     */
+    fun matchesReal(obfClassSig: String, obfName: String, text: String): Boolean {
+        val c = idx(obfClassSig, byObf); val n = m.pool.lookup(obfName)
+        if (c < 0 || n < 0) return false
+        if (m.cpool.get(m.cReal[c]).contains(text, ignoreCase = true)) return true
+        val first = m.cFirst[c]
+        for (i in first until first + m.cCount[c]) {
+            val o = i * STRIDE
+            if (m.members[o + FLAGS] and F_FIELD != 0 || m.members[o + OBF] != n) continue
+            if (m.pool.get(m.members[o + REAL]).contains(text, ignoreCase = true)) return true
+            if (m.members[o + OWNER] >= 0 && m.pool.get(m.members[o + OWNER]).contains(text, ignoreCase = true)) return true
+        }
+        return false
+    }
+
     /** Pares (nombre real, nombre ofuscado), ambos con puntos; para traducir filtros. */
     internal fun forEachClass(f: (real: String, obf: String) -> Unit) {
         for (c in 0 until m.classCount) { val o = m.cpool.get(m.cObf[c]); if (!o.startsWith(REMOVED)) f(m.cpool.get(m.cReal[c]), o) }
