@@ -28,6 +28,10 @@ $emuArgs = @('-avd', $A, '-port', 5556, '-writable-system', '-no-snapshot-load')
 $turnFile = Join-Path $leaseRoot "$A.turn"
 $StaleTurnMin = 60
 
+function Write-EmuLog([string]$what) {
+    # bitácora para saber quién encendió/apagó el emulador (se investigaron reinicios inesperados)
+    try { Add-Content -Path (Join-Path $leaseRoot 'emu.log') -Value "$(Get-Date -Format o) [$Owner] pid=$PID $what" -Encoding utf8 } catch {}
+}
 function Test-Online([string]$s) { ((& $adb devices) -match "^$s\s+device$").Count -gt 0 }
 function Get-LeaseDir([string]$a) { $d = Join-Path $leaseRoot $a; New-Item -ItemType Directory -Force $d | Out-Null; $d }
 function Get-Leases([string]$a) { @(Get-ChildItem (Get-LeaseDir $a) -File -ErrorAction SilentlyContinue) }
@@ -48,6 +52,7 @@ function Start-Emu {
         try { $fs = [IO.File]::Open($startLock, 'CreateNew', 'Write', 'None'); $fs.Close(); $mine = $true }
         catch [IO.IOException] { if (((Get-Date) - (Get-Item $startLock).LastWriteTime).TotalMinutes -gt 6) { Remove-Item $startLock -ErrorAction SilentlyContinue } }
         if ($mine -and -not (Test-EmuProcess)) {
+            Write-EmuLog "arranca el emulador"
             Start-Process -FilePath $emulator -ArgumentList $emuArgs -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" | Out-Null
         }
         Wait-Boot $log
@@ -92,6 +97,7 @@ function Enter-Turn {
 
 switch ($Cmd) {
     'up' {
+        Write-EmuLog "up$(if ($Shared) {' -Shared'})"
         if ($Avd -ne $A) { Write-Host "Aviso: se usa $A (un solo emulador compartido), no $Avd." }
         Set-Content -Path (Join-Path (Get-LeaseDir $A) $Owner) -Value (Get-Date -Format o) -Encoding utf8
         if (-not $Shared) { Enter-Turn }
@@ -99,6 +105,7 @@ switch ($Cmd) {
         Write-Output $serial
     }
     'down' {
+        Write-EmuLog 'down'
         foreach ($a in @($A, 'inspector_2')) { Remove-Item (Join-Path (Get-LeaseDir $a) $Owner) -ErrorAction SilentlyContinue }
         if ((Read-Turn) -eq $Owner) { Remove-Item $turnFile -ErrorAction SilentlyContinue }
         # inspector_2 (legado): apagarlo cuando ya nadie lo use
@@ -122,7 +129,7 @@ switch ($Cmd) {
         }
         if ((Get-Leases $A).Count -eq 0) {
             Remove-Item $turnFile -ErrorAction SilentlyContinue
-            if (Test-Online $serial) { & $adb -s $serial emu kill 2>$null | Out-Null; "Apagado $A (sin préstamos)" }
+            if (Test-Online $serial) { Write-EmuLog "reap: apaga (sin préstamos)"; & $adb -s $serial emu kill 2>$null | Out-Null; "Apagado $A (sin préstamos)" }
         }
         if ((Get-Leases 'inspector_2').Count -eq 0 -and (Test-Online 'emulator-5558')) { & $adb -s emulator-5558 emu kill 2>$null | Out-Null; "Apagado inspector_2 (legado)" }
     }
