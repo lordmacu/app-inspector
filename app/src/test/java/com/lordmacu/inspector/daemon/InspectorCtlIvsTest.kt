@@ -92,7 +92,7 @@ class InspectorCtlIvsTest {
 
     @Test fun netRuleAnyMethodAndMissingFile() {
         val resp = "HTTP/1.1 204 No Content\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
-        val file = java.io.File.createTempFile("c", ".http").apply { writeBytes(resp); deleteOnExit() }
+        val file = java.io.File.createTempFile("config-204", ".http").apply { writeBytes(resp); deleteOnExit() }
         val agent = FakeAgent { req, _ -> listOf(AgentMessage.ReplyStatus(req, 0, 1, 0, "ok")) }
         val out = ArrayList<String>()
         // metodo "*" = cualquiera (cadena vacia); archivo inexistente = paso invalido.
