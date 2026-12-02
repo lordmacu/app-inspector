@@ -79,6 +79,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         if (!db.isReadOnly) {
             createHookTables(db); createScreenTables(db); createObjTables(db)
             sweepShots(db)
+            AnalysisSchema.sweepGone(db)  // FTS renombradas por un borrado/reset interrumpido: se vacían y sueltan aquí
             // Sesiones cerradas sin indexar (migradas, proceso muerto): se ponen al día en segundo plano.
             if (indexObjects) db.rawQuery("SELECT id FROM sessions WHERE obj_index=0 AND ended_at IS NOT NULL", null)
                 .use { c -> while (c.moveToNext()) indexer.kick(c.getLong(0)) }
@@ -209,6 +210,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
         // Fuera de la ruta caliente: el indexador de objetos va por detrás en su propio hilo.
         if (indexObjects) indexer.kick(sessionId)
+        kickAnalysis(sessionId)
     }
 
     /** Pruebas de sobrecarga: false graba sin índice de objetos. `databases/no-obj-index` (la demo de la fase 4) lo apaga en el dispositivo. */
@@ -225,10 +227,45 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     private val indexerLazy = lazy { ObjectIndexer(this) }
     private val indexer by indexerLazy
 
+    /**
+     * Indexado de análisis (FTS de valores, red, traspasos): lo enciende el servicio en el almacén de la sesión viva
+     * (`InspectorService.storeFor`). Apagado por defecto para que otros procesos (burbuja, pantalla Apps) y los tests
+     * no indexen de fondo; la demo de rendimiento alterna este interruptor (brazos A/B).
+     */
+    @Volatile var indexAnalysis = false
+    private val anaPending = java.util.Collections.synchronizedSet(HashSet<Long>())
+    private val anaExecLazy = lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "ana-indexer").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+        }
+    }
+
+    /** Pone al día (en un hilo de prioridad mínima) el indexador de análisis de la sesión viva; coalesce avisos repetidos. */
+    private fun kickAnalysis(sessionId: Long) {
+        if (!indexAnalysis) return
+        if (!anaPending.add(sessionId)) return
+        try {
+            anaExecLazy.value.execute {
+                anaPending.remove(sessionId)  // un aviso durante la pasada programa otra
+                // La instancia la comparte el registro con las consultas; su mutex serializa. Base cerrada/borrada: se abandona sin ruido.
+                runCatching { kotlinx.coroutines.runBlocking { analysisIndexer(sessionId).catchUp() } }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            anaPending.remove(sessionId)  // store cerrado
+        }
+    }
+
     /** Para el indexador al cerrar y no vuelve a abrir la base por su cuenta (los avisos posteriores se ignoran). */
     override fun close() {
-        stopIndexers(null)
+        // Apagar los interruptores ANTES de detener: así una tarea ya encolada en anaExec no hace getOrPut de una
+        // instancia nueva (no detenida) tras vaciar el registro.
         indexObjects = false
+        indexAnalysis = false
+        stopIndexers(null)
+        if (anaExecLazy.isInitialized()) {
+            anaExecLazy.value.shutdownNow()
+            anaExecLazy.value.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS)
+        }
         if (indexerLazy.isInitialized()) indexer.shutdown()
         super.close()
     }
@@ -253,18 +290,20 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     /** Índice de filas ya guardadas: un lote, una transacción; avanza la marca de agua de [src] a [lastSeq] en ella. */
     internal fun insertRefs(sessionId: Long, src: Int, lastSeq: Long, rows: List<Pair<Long, AgentMessage>>) {
         val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.compileStatement("INSERT OR IGNORE INTO obj_refs(session_id,hash,src,seq,role) VALUES(?,?,?,?,?)").use { st ->
-                for ((seq, m) in rows) ObjectIndex.forEachRef(m) { hash, src, role ->
-                    st.clearBindings(); st.bindLong(1, sessionId); st.bindLong(2, hash.toLong()); st.bindLong(3, src.toLong())
-                    st.bindLong(4, seq); st.bindLong(5, role.toLong()); st.executeInsert()
+        WriteHold.measured {
+            db.beginTransaction()
+            try {
+                db.compileStatement("INSERT OR IGNORE INTO obj_refs(session_id,hash,src,seq,role) VALUES(?,?,?,?,?)").use { st ->
+                    for ((seq, m) in rows) ObjectIndex.forEachRef(m) { hash, src, role ->
+                        st.clearBindings(); st.bindLong(1, sessionId); st.bindLong(2, hash.toLong()); st.bindLong(3, src.toLong())
+                        st.bindLong(4, seq); st.bindLong(5, role.toLong()); st.executeInsert()
+                    }
                 }
+                db.execSQL("UPDATE sessions SET ${if (src == 0) "obj_idx_ev" else "obj_idx_hk"}=? WHERE id=?", arrayOf<Any>(lastSeq, sessionId))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
-            db.execSQL("UPDATE sessions SET ${if (src == 0) "obj_idx_ev" else "obj_idx_hk"}=? WHERE id=?", arrayOf<Any>(lastSeq, sessionId))
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -410,6 +449,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             arrayOf<Any>(endedAt, dropped, sessionId, sessionId, sessionId),
         )
         if (indexObjects) indexer.kick(sessionId)
+        kickAnalysis(sessionId)  // vaciado final del análisis de la sesión que cierra
     }
 
     /**
@@ -554,37 +594,72 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             for (table in listOf("hooks", "events") + MEM_TABLES + ANA_TABLES) {
                 // Las capturas llevan copias de hasta 60 KB: lotes chicos para no retener el bloqueo de escritura.
                 val batch = if (table == "captures" || table == "capture_text") DELETE_BATCH_CAPTURES else DELETE_BATCH
-                while (db.delete(
-                        table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $batch)", arrayOf("$sessionId"),
-                    ) > 0
+                while (WriteHold.measured {
+                        db.delete(table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $batch)", arrayOf("$sessionId"))
+                    } > 0
                 ) Unit
             }
-            while (db.delete(
-                    "obj_refs", "(session_id,hash,src,seq,role) IN (SELECT session_id,hash,src,seq,role FROM obj_refs WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
-                ) > 0
+            while (WriteHold.measured {
+                    db.delete("obj_refs", "(session_id,hash,src,seq,role) IN (SELECT session_id,hash,src,seq,role FROM obj_refs WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"))
+                } > 0
             ) Unit
             synchronized(trackers) { trackers.remove(sessionId) }
-            // Fila y tabla FTS juntas: el indexador de análisis revisa la fila dentro de su propia transacción de escritura.
-            db.beginTransaction()
-            try {
-                db.delete("sessions", "id=?", arrayOf("$sessionId"))
-                AnalysisSchema.dropValFts(db, sessionId)
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+            // Fila y FTS en una transacción corta: borrar la fila y RENOMBRAR la FTS (barato; el DROP de una FTS grande
+            // retiene la escritura cientos de ms, I1). El indexador revisa la fila dentro de su propia transacción.
+            WriteHold.measured {
+                db.beginTransaction()
+                try {
+                    db.delete("sessions", "id=?", arrayOf("$sessionId"))
+                    AnalysisSchema.renameValFtsToGone(db, sessionId)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
             }
+            AnalysisSchema.sweepGone(db)  // vacía la FTS renombrada por lotes y la suelta (ya barato)
             shotsDir(sessionId).deleteRecursively()
         }
         indexLocks.remove(sessionId)
     }
 
-    /** Indexadores de análisis vivos de esta base (débiles): `delete` y `close` los detienen antes de tocar nada. */
-    internal val indexers: MutableSet<com.lordmacu.inspector.analysis.AnalysisIndexer> =
-        java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(java.util.WeakHashMap()))
+    /**
+     * Registro por sesión de indexadores de análisis: UNA instancia por sesión (`getOrPut`). El servicio arranca el de
+     * la sesión viva; las consultas (`find-value`, perfil, toques) piden el de esa sesión en vez de construir el suyo,
+     * así el `mutex` por instancia serializa `reset`+`write` del servicio y de una consulta sobre la MISMA FTS (si no,
+     * una borra la tabla que la otra llena, o se duplican docids). `delete`/`close` lo detienen y lo quitan del registro.
+     */
+    private val analysisIndexers = HashMap<Long, com.lordmacu.inspector.analysis.AnalysisIndexer>()
+
+    fun analysisIndexer(sessionId: Long): com.lordmacu.inspector.analysis.AnalysisIndexer = synchronized(analysisIndexers) {
+        analysisIndexers.getOrPut(sessionId) { com.lordmacu.inspector.analysis.AnalysisIndexer(this, sessionId) }
+    }
 
     internal fun stopIndexers(sessionId: Long?) {
-        val l = synchronized(indexers) { indexers.filter { sessionId == null || it.sessionId == sessionId } }
+        val l = synchronized(analysisIndexers) {
+            if (sessionId == null) analysisIndexers.values.toList().also { analysisIndexers.clear() }
+            else analysisIndexers.remove(sessionId)?.let { listOf(it) } ?: emptyList()
+        }
         l.forEach { it.stop(deleted = sessionId != null) }
+    }
+
+    /**
+     * El indexador se saca a sí mismo del registro al terminar una sesión CERRADA y completa (I1): así el mapa queda
+     * acotado a ~las sesiones vivas. Solo quita [instance] si sigue siendo la del registro (otra ya pudo reemplazarla).
+     */
+    internal fun releaseIndexer(sessionId: Long, instance: com.lordmacu.inspector.analysis.AnalysisIndexer) =
+        synchronized(analysisIndexers) { if (analysisIndexers[sessionId] === instance) analysisIndexers.remove(sessionId) }
+
+    /** Borra `net_x`/`async_edges` de la sesión por lotes de [DELETE_BATCH] (cada uno su transacción corta, medida): el `reset` del indexador no retiene la escritura. */
+    internal fun deleteAnalysisRowsBatched(sessionId: Long) {
+        val db = writableDatabase
+        for (table in listOf("net_x", "async_edges")) {
+            while (true) {
+                val removed = WriteHold.measured {
+                    db.delete(table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"))
+                }
+                if (removed == 0) break
+            }
+        }
     }
 
     companion object {

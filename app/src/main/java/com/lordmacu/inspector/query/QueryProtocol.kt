@@ -13,6 +13,8 @@ sealed interface QueryRequest {
     /** [session] null = la viva (o la última guardada). */
     data class Exceptions(val pkg: String, val session: Long?) : QueryRequest
     data class Sessions(val pkg: String) : QueryRequest
+    /** Contador de retención de escritura (I3): `maxMs`/`p99Ms`/`over15ms`/`count`. Proceso-global; [pkg] solo valida la línea. */
+    data class AnalysisPerf(val pkg: String) : QueryRequest
     /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
     data class Follow(val pkg: String, val session: Long?, val hash: Int?, val method: String?) : QueryRequest
 
@@ -232,6 +234,7 @@ object QueryProtocol {
                 if (v == null || n == null || n <= 0 || n > MAX_MAPPING_BYTES) null else QueryRequest.MappingPut(pkg, v, n)
             }
             p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
+            p[0] == "anaperf" && p.size == 2 -> QueryRequest.AnalysisPerf(pkg)
             else -> parseMemory(p[0], pkg, p)
         }
     }
