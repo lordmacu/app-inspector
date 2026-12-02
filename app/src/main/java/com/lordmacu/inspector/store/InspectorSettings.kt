@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.store
 
+import com.lordmacu.inspector.util.writeAtomically
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -15,8 +16,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 class InspectorSettings private constructor(context: Context) {
     companion object {
@@ -54,13 +53,7 @@ class InspectorSettings private constructor(context: Context) {
 
     /** El daemon root lee este archivo: tmp en el mismo directorio + rename atómico. */
     private fun writeEnabledFile(apps: Set<String>) {
-        filesDir.mkdirs()
-        val tmp = File(filesDir, "enabled-apps.txt.tmp")
-        tmp.writeText(apps.sorted().joinToString("") { "$it\n" })
-        Files.move(
-            tmp.toPath(), File(filesDir, "enabled-apps.txt").toPath(),
-            StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
-        )
+        writeAtomically(File(filesDir, "enabled-apps.txt"), apps.sorted().joinToString("") { "$it\n" }.toByteArray())
     }
 
     private fun incKey(pkg: String) = stringPreferencesKey("include:$pkg")
