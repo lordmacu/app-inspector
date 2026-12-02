@@ -23,6 +23,7 @@ class QueryServerTest {
         override fun sessions(pkg: String): ByteArray { calls += "sessions $pkg"; return "[]".toByteArray() }
         override fun exceptions(pkg: String, session: Long?): ByteArray { calls += "exceptions $pkg $session"; return "{}".toByteArray() }
         override fun launch(pkg: String, trace: Boolean): ByteArray { calls += "launch $pkg $trace"; return "{}".toByteArray() }
+        override fun memory(req: QueryRequest.MemoryQuery): ByteArray { calls += "memory $req"; return "{}".toByteArray() }
         override fun shot(pkg: String, id: Long): ByteArray { calls += "shot $pkg $id"; return byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 0) }
     }
 
@@ -51,6 +52,13 @@ class QueryServerTest {
             listOf("follow com.x null -5 null", "follow com.x 3 null a.B.m", "sessions com.x", "exceptions com.x 4", "exceptions com.x null", "launch com.x true"),
             calls,
         )
+    }
+
+    @Test fun memoryCommandsAreDispatchedAndBadHexIsExplained() {
+        assertEquals("ok 2\n{}", run(0, "heap com.x com.x.A --max 3\n").first)
+        assertEquals(listOf("memory Heap(pkg=com.x, cls=com.x.A, max=3, sub=false)"), calls)
+        assertTrue(run(0, "heap-text com.x 6g --hex\n").first.startsWith("err Hex inválido"))
+        assertEquals(1, calls.size)
     }
 
     @Test fun rootAndOwnUidAreServed() {

@@ -3,6 +3,7 @@ package com.lordmacu.inspector.query
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueryProtocolTest {
@@ -82,5 +83,114 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("shot com.x -1"))
         assertNull(QueryProtocol.parse("shot com.x ../1"))
         assertNull(QueryProtocol.parse("snapshot com.x extra"))
+    }
+
+    // ---- memoria (fase 5) ----
+    @Test fun parsesMemoryCommands() {
+        assertEquals(QueryRequest.HeapHisto("com.x", 100), QueryProtocol.parse("heap-histo com.x"))
+        assertEquals(QueryRequest.HeapHisto("com.x", 20), QueryProtocol.parse("heap-histo com.x --top 20"))
+        assertEquals(QueryRequest.Heap("com.x", "com.x.Entrada", 200, false), QueryProtocol.parse("heap com.x com.x.Entrada"))
+        assertEquals(QueryRequest.Heap("com.x", "com.x.A\$B", 5, true), QueryProtocol.parse("heap com.x com.x.A\$B --max 5 --sub"))
+        assertEquals(QueryRequest.Object("com.x", 42, null, null, 0, 10), QueryProtocol.parse("object com.x 42 --field 0 --from 10"))
+        assertEquals(QueryRequest.Referrers("com.x", 7), QueryProtocol.parse("referrers com.x 7"))
+        assertEquals(QueryRequest.Alloc("com.x", 5, 16), QueryProtocol.parse("alloc com.x 5 --every 16"))
+        assertNull(QueryProtocol.parse("heap com.x"))
+        assertNull(QueryProtocol.parse("heap com.x A --max"))
+        assertNull(QueryProtocol.parse("heap com.x A --max 1 --max 2"))
+        assertNull(QueryProtocol.parse("heap com.x A --bogus"))
+        assertNull(QueryProtocol.parse("referrers com.x 0"))
+        assertNull(QueryProtocol.parse("referrers com.x -3"))
+    }
+
+    @Test fun classAtHashParsed() {
+        assertEquals(QueryRequest.Object("com.x", null, "com.x.Token", 0x1a2b, null, 0), QueryProtocol.parse("object com.x com.x.Token@1a2b"))
+        assertEquals(QueryRequest.Object("com.x", null, "com.x.Token", -1, null, 0), QueryProtocol.parse("object com.x com.x.Token@ffffffff"))
+    }
+
+    @Test fun badHashRejected() {
+        assertNull(QueryProtocol.parse("object com.x com.x.Token@zz"))
+        assertNull(QueryProtocol.parse("object com.x com.x.Token@"))
+        assertNull(QueryProtocol.parse("object com.x com.x.Token@123456789"))
+        assertNull(QueryProtocol.parse("object com.x @1a2b"))
+    }
+
+    @Test fun allocSecondsCappedAt60() {
+        assertEquals(QueryRequest.Alloc("com.x", 60, 64), QueryProtocol.parse("alloc com.x 600"))
+        assertNull(QueryProtocol.parse("alloc com.x 0"))
+        assertNull(QueryProtocol.parse("alloc com.x abc"))
+    }
+
+    @Test fun parsesStaticsAndCaptureCommands() {
+        assertEquals(QueryRequest.Statics("com.x", "com.x.Config", null), QueryProtocol.parse("statics com.x com.x.Config"))
+        assertEquals(QueryRequest.Statics("com.x", "com.x.Config", 2), QueryProtocol.parse("statics com.x com.x.Config --field 2"))
+        assertEquals(
+            QueryRequest.Capture("com.x", "com.x.Sesion", "iniciar", null, 3, true, true, true, null, false),
+            QueryProtocol.parse("capture com.x com.x.Sesion.iniciar"),
+        )
+        assertEquals(
+            QueryRequest.Capture("com.x", "com.x.S", "m", "(Ljava/lang/String;)V", 5, false, true, false, 20, true),
+            QueryProtocol.parse("capture com.x com.x.S.m --sig %28Ljava%2Flang%2FString%3B%29V --depth 5 --no-this --no-ret --rate 20 --off"),
+        )
+        assertEquals(QueryRequest.Captures("com.x", null, null, null, 50, 0), QueryProtocol.parse("captures com.x"))
+        assertEquals(
+            QueryRequest.Captures("com.x", 3, "com.x.S.m", "tk-7f3a", 10, 99),
+            QueryProtocol.parse("captures com.x --session 3 --method com.x.S.m --text tk-7f3a --limit 10 --after 99"),
+        )
+        assertNull(QueryProtocol.parse("captures com.x --session 0"))
+        assertEquals(QueryRequest.CaptureGet("com.x", 8, null), QueryProtocol.parse("capture-get com.x 8 --session live"))
+        assertEquals(QueryRequest.CaptureGet("com.x", 8, 2), QueryProtocol.parse("capture-get com.x 8 --session 2"))
+        assertNull(QueryProtocol.parse("capture-get com.x 0"))
+    }
+
+    @Test fun heapTextFlags() {
+        assertEquals(QueryRequest.HeapText("com.x", "https://", false, false, 7, 100), QueryProtocol.parse("heap-text com.x https%3A%2F%2F"))
+        assertEquals(QueryRequest.HeapText("com.x", "a b", true, false, 5, 20), QueryProtocol.parse("heap-text com.x a%20b --ci --in s,b --max 20"))
+        assertEquals(QueryRequest.HeapText("com.x", "ñ", false, false, 7, 100), QueryProtocol.parse("heap-text com.x %C3%B1"))
+        assertEquals(QueryRequest.HeapText("com.x", "6a7b", false, true, 7, 100), QueryProtocol.parse("heap-text com.x 6a7b --hex"))
+        val bad = QueryProtocol.parse("heap-text com.x 6g --hex") as QueryRequest.Invalid
+        assertTrue(bad.message.startsWith("Hex inválido"))
+        assertNull(QueryProtocol.parse("heap-text com.x abc --in x"))
+        assertNull(QueryProtocol.parse("heap-text com.x %ZZ"))
+        assertNull(QueryProtocol.parse("heap-text com.x %0A"))
+        assertNull(QueryProtocol.parse("heap-text com.x %FF"))
+        assertEquals(QueryRequest.Invalid("Escribe qué buscar"), QueryProtocol.parse("heap-text com.x"))
+    }
+
+    @Test fun captureMethodSplit() {
+        val r = QueryProtocol.parse("capture com.x com.x.Sesion.iniciar") as QueryRequest.Capture
+        assertEquals("com.x.Sesion", r.cls)
+        assertEquals("iniciar", r.method)
+        assertNull(QueryProtocol.parse("capture com.x iniciar"))
+    }
+
+    @Test fun arrayClassNamesTravelPercentEncoded() {
+        assertEquals(QueryRequest.Heap("com.x", "[I", 200, false), QueryProtocol.parse("heap com.x %5BI"))
+        assertEquals(QueryRequest.Statics("com.x", "[Ljava/lang/String;", null), QueryProtocol.parse("statics com.x %5BLjava%2Flang%2FString%3B"))
+        assertEquals(QueryRequest.Object("com.x", null, "[Ljava/lang/String;", 0x1a, null, 0), QueryProtocol.parse("object com.x %5BLjava%2Flang%2FString%3B@1a"))
+        assertNull(QueryProtocol.parse("heap com.x %0A"))
+        assertNull(QueryProtocol.parse("heap com.x %00"))
+        assertNull(QueryProtocol.parse("heap com.x %C3%B1"))
+        assertNull(QueryProtocol.parse("heap com.x [I"))
+        assertNull(QueryProtocol.parse("heap com.x %5B"))
+    }
+
+    @Test fun controlCharsInTextRejected() {
+        assertNull(QueryProtocol.parse("heap-text com.x a%00b"))
+        assertNull(QueryProtocol.parse("heap-text com.x a%0Db"))
+        assertNull(QueryProtocol.parse("captures com.x --text a%0Ab"))
+    }
+
+    @Test fun longPatternIsExplained() {
+        assertEquals(QueryRequest.Invalid("Texto demasiado largo (máx. 128)"), QueryProtocol.parse("heap-text com.x " + "a".repeat(129)))
+        assertEquals(QueryRequest.Invalid("Texto demasiado largo (máx. 128)"), QueryProtocol.parse("heap-text com.x " + "6a".repeat(65) + " --hex"))
+        assertTrue(QueryProtocol.parse("heap-text com.x " + "a".repeat(128)) is QueryRequest.HeapText)
+        assertNull(QueryProtocol.parse("heap-text com.x " + "a".repeat(301)))
+    }
+
+    @Test fun lineOver512IsNotParsedByServerReader() {
+        // el tope de 512 lo aplica QueryServer (ver QueryServerTest.overlongLineGetsNoAnswerAndNeverReachesHandlers); aquí, el patrón máximo cabe
+        val line = "heap-text com.x " + "%C3%B1".repeat(50) + " --in s,c,b --max 500"
+        assertTrue(line.length < QueryProtocol.MAX_LINE)
+        assertTrue(QueryProtocol.parse(line) is QueryRequest.HeapText)
     }
 }

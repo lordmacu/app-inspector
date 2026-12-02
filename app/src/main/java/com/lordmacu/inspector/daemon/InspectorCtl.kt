@@ -21,6 +21,7 @@ object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
+            "  heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--text <t-%XX>] [--limit n] [--after id] | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
@@ -42,6 +43,10 @@ object InspectorCtl {
             "snapshot" -> if (args.size == 2 || (args.size == 3 && args[2] == "--png")) snapshot(args[1], args.size == 3) else usage()
             "mapping" -> if (args.size == 4) mappingPut(args[1], args[2], args[3]) else usage()
             "sessions" -> if (args.size == 2) query("sessions ${args[1]}") else usage()
+            // Memoria: la validación fina (opciones, rangos) la hace el servidor. Un comando ocupa una conexión hasta 60 s; alloc, además su ventana.
+            "heap-histo", "heap", "object", "referrers", "statics", "heap-text", "capture", "captures", "capture-get" ->
+                if (args.size >= 2) query(args.joinToString(" "), 90_000) else usage()
+            "alloc" -> if (args.size >= 3) query(args.joinToString(" "), 90_000 + (args[2].toIntOrNull()?.coerceIn(1, 60) ?: 60) * 1000) else usage()
             else -> usage()
         }
     }

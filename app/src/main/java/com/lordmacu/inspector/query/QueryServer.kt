@@ -91,6 +91,8 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Shot -> QueryProtocol.ok(handlers.shot(req.pkg, req.id))
                 is QueryRequest.Launch -> QueryProtocol.ok(handlers.launch(req.pkg, req.trace))
                 is QueryRequest.Sessions -> QueryProtocol.ok(handlers.sessions(req.pkg))
+                is QueryRequest.Invalid -> QueryProtocol.err(req.message)
+                is QueryRequest.MemoryQuery -> QueryProtocol.ok(handlers.memory(req))
                 is QueryRequest.MappingPut -> QueryProtocol.ok(handlers.mappingPut(req.pkg, req.version, input, req.bytes))
             }
         } catch (e: QueryException) {

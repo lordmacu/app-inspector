@@ -116,8 +116,8 @@ class MemoryRepo(
 
     private suspend fun <T> persist(f: () -> T): T = withContext(io) { f() }
 
-    suspend fun histo(): HeapHisto {
-        val h = rpc.heapHisto()
+    suspend fun histo(top: Int = 300): HeapHisto {
+        val h = rpc.heapHisto(top)
         val raw = HeapHisto(0, now(), h.pauseNs, h.objects, h.bytes, h.rows)
         val id = persist { store.saveHisto(sessionId, raw) }
         return raw.copy(id = id, rows = realRows(raw.rows))
