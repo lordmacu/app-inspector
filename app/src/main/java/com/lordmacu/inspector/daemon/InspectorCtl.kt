@@ -307,7 +307,13 @@ object InspectorCtl {
         for ((i, line) in steps.withIndex()) {
             val k = i + 1
             val step = try { parseMemStep(k, line) } catch (e: IllegalArgumentException) { out("[mem] paso $k invÃ¡lido: ${e.message}"); ok = false; continue }
-            if (step is MemStep.Sleep) { out("[mem] paso $k: sleep ${step.ms}"); Thread.sleep(step.ms); continue }
+            if (step is MemStep.Sleep) {
+                out("[mem] paso $k: sleep ${step.ms}")
+                Thread.sleep(step.ms)
+                // Lo que llegó mientras tanto (p. ej. el ALLOC_STATS de un alloc-start que termina solo) se imprime ahora.
+                while (true) { val m = q.poll() ?: break; if (m === end) { out("[mem] el agente cerró la conexión"); ok = false; break } else note(m as AgentMessage) }
+                continue
+            }
             step as MemStep.Send
             val frame = try { step.frame(handles, lastObj) } catch (e: IllegalArgumentException) { out("[mem] paso $k: ${e.message}"); ok = false; continue }
             out("[mem] paso $k: ${line.trim()}")

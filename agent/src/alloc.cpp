@@ -20,7 +20,7 @@ namespace {
 constexpr int kProbe = 256;
 thread_local const AllocTable* tOwner;  // trivial: seguro en cualquier hilo, tambien al morir
 thread_local uint64_t tGen;
-thread_local uint32_t tCount;
+thread_local uint32_t tCount, tPick, tRng;
 thread_local bool tSkip, tIn;
 std::atomic<bool> gAvail{false};
 
@@ -53,12 +53,24 @@ void AllocTable::begin(uint32_t sampleEvery) {
   gen_.fetch_add(1, std::memory_order_release);
 }
 
+// Exactamente una de cada N por hilo, pero en una posicion al azar de cada bloque de N: con un periodo fijo, un
+// bucle que asigna siempre en el mismo orden (Burbuja, [B, Burbuja, ...) caeria siempre en el mismo tipo.
 bool AllocTable::sample() noexcept {
   uint64_t g = gen_.load(std::memory_order_relaxed);
-  if (tOwner != this || tGen != g) { tOwner = this; tGen = g; tCount = 0; }
-  if (++tCount < every_.load(std::memory_order_relaxed)) return false;
-  tCount = 0;
-  return true;
+  uint32_t n = every_.load(std::memory_order_relaxed);
+  if (tOwner != this || tGen != g) {
+    tOwner = this; tGen = g; tCount = 0;
+    if (tRng == 0) tRng = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&tRng) >> 4) | 1;
+    tRng ^= tRng << 13; tRng ^= tRng >> 17; tRng ^= tRng << 5;
+    tPick = tRng % n;
+  }
+  bool hit = tCount == tPick;
+  if (++tCount >= n) {
+    tCount = 0;
+    tRng ^= tRng << 13; tRng ^= tRng >> 17; tRng ^= tRng << 5;
+    tPick = tRng % n;
+  }
+  return hit;
 }
 
 void AllocTable::addTotal(uint64_t bytes) noexcept {
