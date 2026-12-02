@@ -3,4 +3,5 @@
     <item name="titulo" type="id" />
     <item name="boton_detalle" type="id" />
     <item name="contenedor" type="id" />
+    <item name="boton_analisis" type="id" />
 </resources>

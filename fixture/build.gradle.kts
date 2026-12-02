@@ -43,3 +43,9 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.8.5")
     testImplementation("junit:junit:4.13.2")
 }
+
+// R8 no debe plegar Cadena.a->b->c ni Origen.token (los e2e de la fase 6 dependen de ellos).
+val checkFixtureDex by tasks.registering(Exec::class) {
+    commandLine("powershell", "-NoProfile", "-File", rootProject.file("tools/check-fixture-dex.ps1").absolutePath)
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy(checkFixtureDex) }
