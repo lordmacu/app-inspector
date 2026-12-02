@@ -75,6 +75,7 @@ struct Walk {
   uint8_t depth;
   size_t maxStr, maxBytes;
   uint32_t mask = 0;
+  uint64_t deadline = 0;
   uint16_t qn = 0;
   uint8_t flags = 0;
   bool rootOk = false;
@@ -142,6 +143,13 @@ struct Walk {
     qn++;
   }
 
+  // Corta el bucle de campos: ya no entra nada (tope de bytes) o, cada 32 campos, se paso el tiempo del disparo.
+  bool late(uint32_t k) {
+    if (cw.cut()) return true;
+    if (k && k % 32 == 0 && acc.nowNs() > deadline) { flags |= kCopyTime; return true; }
+    return false;
+  }
+
   void node(uint16_t i) {
     auto& it = s.q[i];
     char name[16];
@@ -151,7 +159,7 @@ struct Walk {
       if (!l) flags |= kCopyJni;
       if (n > o.fields) { n = o.fields; flags |= kCopyFields; }
       if (!cw.node(it.obj.sig, it.hash, kArrayLenNone, n)) { stop = true; return; }
-      for (uint16_t k = 0; k < n; k++) {
+      for (uint16_t k = 0; k < n && !late(k); k++) {
         const FieldInfo& f = l->f[k];
         if (f.kind == 'L' || f.kind == '[') {
           ref(acc.readRefField(it.ref, f), f.name, f.type, it.level, {});
@@ -164,7 +172,7 @@ struct Walk {
       if (n > o.elems) { n = o.elems; flags |= kCopyFields; }
       if (!cw.node(it.obj.sig, it.hash, it.len, static_cast<uint16_t>(n))) { stop = true; return; }
       std::string_view comp = it.obj.sig.substr(1);
-      for (uint32_t k = 0; k < n; k++) {
+      for (uint32_t k = 0; k < n && !late(k); k++) {
         std::snprintf(name, sizeof name, "[%u]", k);
         if (it.obj.kind == CopyKind::ObjArray) {
           ref(acc.readElem(it.ref, k), name, comp, it.level, {});
@@ -181,12 +189,13 @@ struct Walk {
 
 // Copia `root` (referencia; un primitivo lo escribe quien llama) a profundidad `depth` (1 = solo la raiz como nodo).
 // Nodo 0 = raiz; cola en anchura; ciclos y objetos compartidos apuntan al nodo ya visto (hash de identidad + same).
-// Topes de `o`: nodos, campos, elems, ms (reloj de A antes de cada nodo despues de la raiz) y bytes (cap del CopyWriter). Al pasarse deja de
+// Topes de `o`: nodos, campos, elems, tiempo (reloj de A antes de cada nodo despues de la raiz y cada 32 campos; hasta
+// deadlineNs, el del disparo, o o.ms si es 0) y bytes (cap del CopyWriter). Al pasarse deja de
 // expandir y marca la bandera (1 tiempo, 2 bytes, 4 nodos, 8 campos/elementos, 16 error JNI). Devuelve las banderas;
 // el largo es lo que escribio cw (0 = ni la cabecera entro).
 template <class A>
 uint8_t copyGraph(A& acc, typename A::Ref root, std::string_view step, uint8_t depth, const CaptureOpts& o, size_t maxStr,
-                  size_t maxBytes, CopyWriter& cw) {
+                  size_t maxBytes, CopyWriter& cw, uint64_t deadlineNs = 0) {
   using Ref = typename A::Ref;
   CopyScratch<Ref>* s = acc.scratch();
   if (!s) {
@@ -200,11 +209,12 @@ uint8_t copyGraph(A& acc, typename A::Ref root, std::string_view step, uint8_t d
   while (cap < 2u * std::min<uint32_t>(o.nodes, kMaxCopyNodes)) cap <<= 1;
   wk.mask = cap - 1;
   std::memset(s->table, 0, cap * sizeof(uint16_t));
-  uint64_t deadline = acc.nowNs() + static_cast<uint64_t>(o.ms) * 1000000ull;
+  // deadlineNs: el del disparo entero (captureFire); 0 = esta copia sola con o.ms.
+  wk.deadline = deadlineNs ? deadlineNs : acc.nowNs() + static_cast<uint64_t>(o.ms) * 1000000ull;
   wk.ref(root, nullptr, {}, 0, step);
   if (wk.rootOk) cw.beginNodes();  // sin cabecera no hay copia (finish devuelve 0)
-  for (uint16_t i = 0; wk.rootOk && i < wk.qn && !wk.stop; i++) {
-    if (i > 0 && acc.nowNs() > deadline) { wk.flags |= kCopyTime; break; }  // la raiz siempre (acotada por campos/bytes)
+  for (uint16_t i = 0; wk.rootOk && i < wk.qn && !wk.stop && !cw.cut(); i++) {
+    if (i > 0 && acc.nowNs() > wk.deadline) { wk.flags |= kCopyTime; break; }  // la raiz siempre (acotada por campos/bytes)
     wk.node(i);
   }
   for (uint16_t k = 0; k < wk.qn; k++) acc.drop(s->q[k].ref);  // los nodos se comparan (same) hasta el final

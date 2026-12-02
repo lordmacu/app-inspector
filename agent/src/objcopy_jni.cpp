@@ -17,6 +17,13 @@ namespace {
 
 // Memoria del recorrido: una por hilo, la primera vez (trivial: sin destructor thread_local; ThreadEnd la libera).
 thread_local CopyScratch<jobject>* tScratch;
+thread_local uint64_t tColdNs;  // tiempo de preparar clases nuevas en el disparo actual (no cuenta para `ms`)
+
+uint64_t monoNs() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
+}
 
 struct JniAccess {
   using Ref = jobject;
@@ -40,12 +47,14 @@ struct JniAccess {
     ti->GetTag(k, &tag);
     uint32_t id = reg.idForTag(tag);
     if (!id && tag == 0) {  // primera vez que se ve la clase: al registro y su tag (como el heap)
+      uint64_t t0 = monoNs();
       char* sig = nullptr;
       if (ti->GetClassSignature(k, &sig, nullptr) == JVMTI_ERROR_NONE && sig) {
         try { id = reg.add(sig); } catch (...) { id = 0; }
         if (id) ti->SetTag(k, reg.tagFor(id));
       }
       if (sig) ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
+      tColdNs += monoNs() - t0;
     }
     jni->DeleteLocalRef(k);
     const std::string* s = reg.sig(id);
@@ -62,9 +71,11 @@ struct JniAccess {
   uint32_t length(Ref a) { return static_cast<uint32_t>(jni->GetArrayLength(static_cast<jarray>(a))); }
   const ClassLayout* layout(Ref o, uint32_t id) {
     if (const ClassLayout* l = layoutCache().get(id)) return l;
+    uint64_t t0 = monoNs();
     jclass k = jni->GetObjectClass(o);
     if (!k) { ok(); return nullptr; }
     const ClassLayout* l = layoutFor(ti, jni, k, id);
+    tColdNs += monoNs() - t0;
     jni->DeleteLocalRef(k);
     ok();
     return l;
@@ -150,11 +161,7 @@ struct JniAccess {
     return ok() ? r : nullptr;
   }
   void drop(Ref r) { if (r) jni->DeleteLocalRef(r); }
-  uint64_t nowNs() {
-    timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-  }
+  uint64_t nowNs() { return monoNs() - tColdNs; }
   bool takeError() { bool e = err; err = false; return e; }
   CopyScratch<jobject>* scratch() {
     if (!tScratch) tScratch = new (std::nothrow) CopyScratch<jobject>;
@@ -165,7 +172,7 @@ struct JniAccess {
 }  // namespace
 
 uint8_t copyObjectJni(jvmtiEnv* ti, JNIEnv* jni, jobject root, std::string_view step, uint8_t depth, const CaptureOpts& o,
-                      size_t maxStr, size_t maxBytes, std::vector<uint8_t>& f, size_t cap) {
+                      size_t maxStr, size_t maxBytes, std::vector<uint8_t>& f, size_t cap, uint64_t deadlineNs) {
   // Nodos vivos (a lo sumo o.nodes) + los transitorios de un campo (clase, valor, superclases del layout).
   if (jni->PushLocalFrame(static_cast<jint>(std::min<uint32_t>(o.nodes, kMaxCopyNodes)) + 16) != JNI_OK) {
     jni->ExceptionClear();  // OutOfMemoryError de PushLocalFrame
@@ -175,11 +182,13 @@ uint8_t copyObjectJni(jvmtiEnv* ti, JNIEnv* jni, jobject root, std::string_view 
   JniAccess acc{ti, jni, f};
   CopyWriter cw(f, cap);
   // La raiz vive en el frame de quien llama: el recorrido trabaja (y suelta) una copia local de este frame.
-  uint8_t flags = copyGraph(acc, root ? jni->NewLocalRef(root) : nullptr, step, depth, o, maxStr, maxBytes, cw);
+  uint8_t flags = copyGraph(acc, root ? jni->NewLocalRef(root) : nullptr, step, depth, o, maxStr, maxBytes, cw, deadlineNs);
   jni->PopLocalFrame(nullptr);
   if (root) jni->DeleteLocalRef(root);
   return flags;
 }
+
+void copyFireStart() noexcept { tColdNs = 0; }
 
 void copyThreadEnd() noexcept {
   delete tScratch;

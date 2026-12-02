@@ -1,1 +1,1 @@
-Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,args*3|ret*3|bytes=512
+Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,args*3|ret*3|bytes=512,ms=20

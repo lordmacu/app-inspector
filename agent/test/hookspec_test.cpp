@@ -239,7 +239,7 @@ TEST_CASE("capture: pasos de copia, firma * y opciones") {
   CHECK(h.capture->fields == 64);
   CHECK(h.capture->elems == 32);
   CHECK(h.capture->bytes == 16384);
-  CHECK(h.capture->burst == 50);
+  CHECK(h.capture->burst == 1000);  // por defecto: freno por llamadas al maximo (el limite real es el presupuesto de bytes)
   CHECK_FALSE(h.capture->off);
   // argN con su indice; una linea normal no lleva opciones.
   REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|arg2*4|ret*1|off", h, err), err);

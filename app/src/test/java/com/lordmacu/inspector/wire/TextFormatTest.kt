@@ -115,5 +115,12 @@ class TextFormatTest {
         assertTrue(line, line.endsWith("xxx… (recortada)"))
         assertTrue(line.startsWith("[capture] cap.Sesion.iniciar entrada omitidas=0 recortadas=1 ()V this=Token{valor=\"xxx"))
         assertTrue(line.length < 2100)
+        // arreglo primitivo: int[3][1, 2, …] copiado y int[10][…] sin copiar
+        val ints = byteArrayOf(1, 0) + str("arg0") + u16(0) + byteArrayOf(10) + str("[I") + u32(3) + u32(9) + u16(1) +
+            str("[I") + u32(9) + u32(3) + u16(2) +
+            field("[0]", "I", 0xFFFF, byteArrayOf(2) + u32(1)) + field("[1]", "I", 0xFFFF, byteArrayOf(2) + u32(2))
+        assertEquals("arg0=int[3][1, 2, …]", TextFormat.copyText(CopyCodec.decode(ints)).let { "arg0=$it" })
+        val notCopied = byteArrayOf(1, 0) + str("ret") + u16(0xFFFF) + byteArrayOf(10) + str("[I") + u32(10) + u32(9) + u16(0)
+        assertEquals("int[10][…]", TextFormat.copyText(CopyCodec.decode(notCopied)))
     }
 }

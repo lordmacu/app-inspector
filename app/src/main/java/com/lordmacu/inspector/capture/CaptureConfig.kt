@@ -4,7 +4,7 @@ package com.lordmacu.inspector.capture
 data class CaptureConfig(
     val realClass: String, val realMethod: String, val realSig: String? = null /* null = todas las sobrecargas */,
     val depth: Int = 3, val copyThis: Boolean = true, val copyArgs: Boolean = true, val copyRet: Boolean = true,
-    val perSec: Int = 20, val burst: Int = 50, val nodes: Int = 128, val bytes: Int = 16384, val ms: Int = 2,
+    val perSec: Int = 1000, val burst: Int = 1000, val nodes: Int = 128, val bytes: Int = 16384, val ms: Int = 2,
     val on: Boolean = true,
 ) {
     /** Identidad de la configuración: dos con la misma clave son la misma captura. */

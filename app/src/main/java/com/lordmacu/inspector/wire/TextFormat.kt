@@ -59,7 +59,7 @@ object TextFormat {
             when {
                 n != null && open.add(child!!) -> {
                     val len = n.arrayLen
-                    sb.append(simple(classNames(n.classSig)))
+                    sb.append(copyName(n.classSig, classNames))
                     if (len != null) sb.append('[').append(len).append(']')
                     sb.append(if (len != null) '[' else '{')
                     n.fields.forEachIndexed { i, f ->
@@ -73,13 +73,19 @@ object TextFormat {
                 }
                 n != null -> sb.append(value(x, classNames))
                 x is WireValue.Obj -> sb.append(simple(classNames(x.classSig))).append("{…}")
-                x is WireValue.Arr -> sb.append(simple(classNames(x.classSig))).append('[').append(x.length).append("][…]")
+                x is WireValue.Arr -> sb.append(copyName(x.classSig, classNames)).append('[').append(x.length).append("][…]")
                 else -> sb.append(value(x, classNames))
             }
         }
         put(c.root, c.rootNode)
         return if (sb.length > COPY_TEXT_MAX) sb.substring(0, COPY_TEXT_MAX) + "…" else sb.toString()
     }
+
+    private val PRIMS = mapOf('Z' to "boolean", 'B' to "byte", 'C' to "char", 'S' to "short", 'I' to "int", 'J' to "long", 'F' to "float", 'D' to "double")
+
+    /** Nombre corto de la clase de un nodo de copia; un arreglo primitivo por su tipo (`[I` → `int`, luego `int[10]`). */
+    private fun copyName(sig: String, classNames: (String) -> String): String =
+        if (sig.length == 2 && sig[0] == '[') PRIMS[sig[1]] ?: sig else simple(classNames(sig))
 
     /** Valores con formato propio (prefs clave=valor (archivo); sql con ms y resultado); null si no aplica. */
     fun special(d: HookDef?, v: List<WireValue>): String? = when {

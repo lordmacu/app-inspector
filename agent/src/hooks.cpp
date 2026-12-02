@@ -64,6 +64,7 @@ struct Armed {
   mutable RateWindow rate;
   bool capture = false;        // categoria capture (fase 5): lo atiende captureFire con la especificacion vigente
   std::string sig;             // firma de esta sobrecarga (con firma * cada una tiene la suya)
+  jweak cls = nullptr;         // captura: clase que declara el metodo; si se descargo, el jmethodID pudo reutilizarse
   bool wantId = false;         // THIS_ID o ID_FIELD en alguna fase (el objId se fija en la entrada)
   jfieldID idField = nullptr;  // ID_FIELD resuelto en la clase del metodo (nullptr: el objId es el de this)
 };
@@ -111,7 +112,12 @@ struct CaptureSpec {
 constexpr size_t kMaxCaptureSpecs = 1024;
 std::deque<CaptureSpec>& gCapSpecs = *new std::deque<CaptureSpec>;  // con gDynMu; direcciones estables
 std::atomic<const CaptureSpec*> gCapSpec[kMaxDynamic];
-TokenBucket gCapBucket[kMaxDynamic];
+TokenBucket gCapBucket[kMaxDynamic];  // freno por llamadas (porSeg/rafaga): un metodo caliente de copias vacias
+ByteBudget gCapBudget[kMaxDynamic];   // el limitador real: 32 KiB/s y 1 MiB de rafaga por gancho (ratelimit.h)
+// Reserva del ring (las capturas no dejan sin lugar a los ganchos comunes del hilo ni al presupuesto fuera del ring de
+// todos): se admite si quedan 32 KiB libres en el ring ademas de lo que necesita, o si lo pendiente fuera del ring mas
+// lo que necesita no pasa de 2 MiB (indirectBytes: aproximacion, cuenta tambien lo de los ganchos comunes).
+constexpr size_t kCaptureRingReserve = 32 * 1024, kCaptureIndirectMax = 2u << 20;
 CaptureCounters gCapCount[kMaxDynamic];
 std::atomic<bool> gAnyCapture{false};  // hay algun gancho capture: el breakpoint busca todos los armados del metodo
 std::mutex gArmMu;
@@ -316,7 +322,7 @@ const Step* findStep(const Extract& ex, StepOp op) {
 }
 
 // Pone los breakpoints de un metodo (sig = su firma: con firma * la de la sobrecarga). Con gArmMu tomado.
-void arm(jvmtiEnv* ti, jclass k, uint16_t id, jmethodID m, const std::string& sig) {
+void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const std::string& sig) {
   // Dedup por (m, hook): ClassPrepare + GetLoadedClasses arman la misma clase dos veces. Si un loader de la app se
   // descarga y su ArtMethod* se reutiliza para la misma clase recargada, aqui se saltaria el re-armado (raro).
   for (int i = 0; i < std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed); i++) {
@@ -337,6 +343,9 @@ void arm(jvmtiEnv* ti, jclass k, uint16_t id, jmethodID m, const std::string& si
   a->isStatic = (mods & 0x0008) != 0;
   a->sig = sig;
   a->capture = h.capture != nullptr;
+  // Captura: weak de la clase (nunca se libera, como el Armed). Sin ella no se arma: un ArtMethod* reutilizado tras
+  // descargar el loader dispararia la captura con otros parametros.
+  if (a->capture && !(a->cls = jni->NewWeakGlobalRef(k))) { jni->ExceptionClear(); return; }
   splitSignature(sig.c_str(), a->params, a->ret);  // ya validada (o la da JVMTI)
   ParsedSig parsed;
   jint argsSize = 0, maxLocals = 0;
@@ -411,7 +420,7 @@ void arm(jvmtiEnv* ti, jclass k, uint16_t id, jmethodID m, const std::string& si
   HLOG("gancho %u armado: %zu retornos, entrada=%d", hookWireId(id, gCount), pub->sites.size(), pub->entryBp);
 }
 
-void resolveClass(jvmtiEnv* ti, jclass k, const std::vector<uint16_t>& ids) {
+void resolveClass(jvmtiEnv* ti, JNIEnv* jni, jclass k, const std::vector<uint16_t>& ids) {
   jint n = 0;
   jmethodID* ms = nullptr;
   if (ti->GetClassMethods(k, &n, &ms) != JVMTI_ERROR_NONE) return;
@@ -425,15 +434,16 @@ void resolveClass(jvmtiEnv* ti, jclass k, const std::vector<uint16_t>& ids) {
   }
   std::lock_guard<std::mutex> g(gArmMu);
   for (uint16_t id : ids) {
-    // Firma * (capture): todas las sobrecargas del nombre con el mismo hookId (salvo nativas y abstractas).
+    // Firma * (capture): todas las sobrecargas del nombre con el mismo hookId (salvo nativas, abstractas y puentes).
     bool any = std::strcmp(gTable[id].sig, kAnySig) == 0;
     int found = 0;
     for (jint i = 0; i < n && (any || !found); i++) {
       const auto& ns = names[static_cast<size_t>(i)];
       if (ns.first != gTable[id].method || (!any && ns.second != gTable[id].sig)) continue;
       jint mods = 0;
-      if (any && (ti->GetMethodModifiers(ms[i], &mods) != JVMTI_ERROR_NONE || (mods & (0x0100 | 0x0400)))) continue;
-      arm(ti, k, id, ms[i], ns.second);
+      // nativos, abstractos y puentes/sinteticos (un generico capturaria dos veces la misma llamada)
+      if (any && (ti->GetMethodModifiers(ms[i], &mods) != JVMTI_ERROR_NONE || (mods & (0x0100 | 0x0400 | 0x0040 | 0x1000)))) continue;
+      arm(ti, jni, k, id, ms[i], ns.second);
       found++;
     }
     if (!found) setStatus(id, kHookUnavailable, "el metodo no existe en esta version");
@@ -463,14 +473,14 @@ Hooked hookedIds(jvmtiEnv* ti, jclass k) {
   return h;
 }
 
-void resolveIfHooked(jvmtiEnv* ti, jclass k) {
+void resolveIfHooked(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
   Hooked h = hookedIds(ti, k);
   if (h.st && h.dyn) {  // raro (p. ej. un dinamico sobre Activity): un solo GetClassMethods
     std::vector<uint16_t> ids(*h.st);
     ids.insert(ids.end(), h.dyn->begin(), h.dyn->end());
-    resolveClass(ti, k, ids);
+    resolveClass(ti, jni, k, ids);
   } else if (h.st || h.dyn) {
-    resolveClass(ti, k, h.st ? *h.st : *h.dyn);
+    resolveClass(ti, jni, k, h.st ? *h.st : *h.dyn);
   }
 }
 
@@ -483,7 +493,7 @@ void drainDeferred(jvmtiEnv* ti, JNIEnv* jni) {
     gHasDeferred.store(false, std::memory_order_release);
   }
   for (jclass k : todo) {
-    resolveIfHooked(ti, k);
+    resolveIfHooked(ti, jni, k);
     jni->DeleteGlobalRef(k);
   }
 }
@@ -1347,13 +1357,13 @@ void patchInt(std::vector<uint8_t>& f, size_t at, uint32_t v) {
 // void o ilegible) y la copia no tiene nodos. Devuelve las banderas; bytesAt = offset del BYTES (SIZE_MAX si UNREADABLE).
 template <class RootFn>
 uint8_t writeCopy(Ctx& c, std::vector<uint8_t>& f, WireWriter& w, const char* step, uint8_t depth, const CaptureOpts& o,
-                  bool isRefRoot, jobject ref, RootFn&& root, size_t& bytesAt) {
+                  uint64_t deadline, bool isRefRoot, jobject ref, RootFn&& root, size_t& bytesAt) {
   size_t at = f.size();
   w.u8(13); w.u8(0); w.u32(0); w.u32(0);
   size_t base = f.size();
   uint8_t flags = 0;
   if (isRefRoot) {
-    flags = copyObjectJni(c.ti, c.jni, ref, step, depth, o, c.maxStr, c.maxBytes, f, o.bytes);
+    flags = copyObjectJni(c.ti, c.jni, ref, step, depth, o, c.maxStr, c.maxBytes, f, o.bytes, deadline);
   } else {
     CopyWriter cw(f, o.bytes);
     if (WireWriter* rw = cw.root(step, 0xFFFF)) root(*rw);
@@ -1375,23 +1385,28 @@ uint8_t writeCopy(Ctx& c, std::vector<uint8_t>& f, WireWriter& w, const char* st
   return flags;
 }
 
-// Disparo de un gancho capture (entrada o un return*): ficha -> lugar -> copia -> HOOK por el ring de ganchos con
+// Disparo de un gancho capture (entrada o un return*, con pasos; sp = la especificacion vigente): presupuesto de bytes ->
+// ficha -> lugar -> copia (un solo tiempo `ms` para todo el disparo) -> HOOK por el ring de ganchos con
 // [INT omitidas, INT recortadas, STRING firma, BYTES copia...]. Lo que no se copia suma omitidas (nunca en silencio).
-void captureFire(Ctx& c, bool entry, const ReturnSite* site) {
+void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* site) {
   size_t d = c.a->hook - gCount;
-  const CaptureSpec* sp = gCapSpec[d].load(std::memory_order_acquire);
-  if (!sp) return;
   const Extract& ex = entry ? sp->onEntry : sp->onReturn;
   const CaptureOpts& o = *sp->opts;
-  if (ex.n == 0 || o.off) return;
   CaptureCounters& cnt = gCapCount[d];
-  if (!gCapBucket[d].take(nowNanos()) || !c.own) { cnt.omitted.fetch_add(1, std::memory_order_relaxed); return; }
+  uint64_t now = nowNanos();
+  // sin presupuesto no se gasta ficha; el presupuesto se cobra despues, con el tamano real
+  if (!gCapBudget[d].admit(now) || !gCapBucket[d].take(now)) { cnt.omitted.fetch_add(1, std::memory_order_relaxed); return; }
   size_t copies = 0;
   for (uint8_t i = 0; i < ex.n; i++)
     copies += static_cast<CopyFrom>(ex.steps[i].a) == CopyFrom::Args ? std::min<size_t>(c.a->params.size(), 8) : 1;
   copies = std::min(copies, kMaxCopies);
-  // Lugar para la trama de este hilo (ring o fuera del ring): si no alcanza para las copias llenas, ni se empieza.
-  if (hookRoom() < copies * o.bytes + 1024) { cnt.omitted.fetch_add(1, std::memory_order_relaxed); return; }
+  size_t need = copies * o.bytes + 1024;
+  if (hookRingFree() < need + kCaptureRingReserve && (indirectBytes() + need > kCaptureIndirectMax || hookRoom() < need)) {
+    cnt.omitted.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  copyFireStart();
+  uint64_t deadline = now + static_cast<uint64_t>(o.ms) * 1000000ull;  // por disparo, no por copia
   c.maxStr = std::min<size_t>(c.maxStr, o.bytes);
   c.maxBytes = std::min<size_t>(c.maxBytes, o.bytes);
   std::vector<uint8_t>& f = hookFrame();
@@ -1414,7 +1429,7 @@ void captureFire(Ctx& c, bool entry, const ReturnSite* site) {
   auto unreadable = [](WireWriter& rw) { rw.valueUnreadable(); };
   auto one = [&](const char* name, uint8_t depth, bool isRefRoot, jobject ref, auto&& root) {
     if (nv >= 3 + kMaxCopies) { if (ref) c.jni->DeleteLocalRef(ref); return; }
-    flags |= writeCopy(c, f, w, name, depth, o, isRefRoot, ref, root, lastBytes);
+    flags |= writeCopy(c, f, w, name, depth, o, deadline, isRefRoot, ref, root, lastBytes);
     nv++;
   };
   auto arg = [&](int i, uint8_t depth) {
@@ -1471,12 +1486,14 @@ void captureFire(Ctx& c, bool entry, const ReturnSite* site) {
     patchInt(f, truncatedAt, truncated);
   }
   if (emit(f.data(), f.size(), Channel::Hooks)) {
+    gCapBudget[d].charge(nowNanos(), f.size());
     cnt.reportedOmitted.store(omitted, std::memory_order_relaxed);
     cnt.reportedTruncated.store(truncated, std::memory_order_relaxed);
   } else {
     cnt.omitted.fetch_add(1, std::memory_order_relaxed);  // la captura se perdio: cuenta como omitida
     gHookDrops[c.a->hook].fetch_add(1, std::memory_order_relaxed);
   }
+  releaseHookFrameIfBig();
 }
 
 // Resumen por segundo (hilo emisor): un HOOK [INT omitidas, INT recortadas] por gancho capture cuyos contadores
@@ -1627,7 +1644,7 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
       continue;
     }
     found++;
-    resolveClass(ti, k, e.second);
+    resolveClass(ti, jni, k, e.second);
     jni->DeleteLocalRef(k);
   }
   uint64_t t2 = nowNanos();
@@ -1781,7 +1798,7 @@ void hooksAddDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& 
           auto it = s.size() > 2 ? fresh.find(s.substr(1, s.size() - 2)) : fresh.end();
           if (it != fresh.end()) {
             hit++;
-            resolveClass(ti, ks[i], it->second);
+            resolveClass(ti, jni, ks[i], it->second);
           }
         }
         dealloc(ti, sig);
@@ -1833,7 +1850,7 @@ void hooksInitDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>&
       for (uint16_t j : e.second) setStatus(j, kHookUnavailable, "la clase no existe en esta version");
       continue;
     }
-    resolveClass(ti, k, e.second);
+    resolveClass(ti, jni, k, e.second);
     jni->DeleteLocalRef(k);
   }
   int bad = 0;
@@ -1845,7 +1862,7 @@ void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
   if (!gByClass) return;
   uint64_t t0 = gStats ? nowNanos() : 0;
   drainDeferred(ti, jni);
-  resolveIfHooked(ti, k);
+  resolveIfHooked(ti, jni, k);
   if (gStats) {
     gPrepareN.fetch_add(1, std::memory_order_relaxed);
     gPrepareNs.fetch_add(nowNanos() - t0, std::memory_order_relaxed);
@@ -1877,22 +1894,36 @@ static void fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
     }
   } stat{a->hook, gStats ? nowNanos() : 0};
   const HookSpec& h = gTable[a->hook];
-  ClearOwnException clear{jni, !jni->ExceptionCheck()};  // nunca tocar una excepcion que no sea nuestra
-  LocalFrame lf(jni);
-  if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }
   if (a->capture) {  // sin estado entre la entrada y el retorno: cada disparo copia lo suyo
-    if (loc == 0) {
-      Ctx c{ti, jni, th, a, clear.own, currentMaxStr(), currentMaxBytes()};
-      captureFire(c, true, nullptr);
+    // La especificacion vigente antes de cualquier JNI: con off o sin pasos en esta fase, el disparo no cuesta nada.
+    const CaptureSpec* sp = gCapSpec[a->hook - gCount].load(std::memory_order_acquire);
+    if (!sp || sp->opts->off) return;
+    const ReturnSite* site = nullptr;
+    for (const ReturnSite& s : a->sites)
+      if (s.location == loc) { site = &s; break; }
+    bool entry = loc == 0 && sp->onEntry.n > 0, ret = site && sp->onReturn.n > 0;
+    if (!entry && !ret) return;
+    if (jni->ExceptionCheck()) {  // excepcion ajena: nada de JNI (ni la ficha); se cuenta como omitida
+      gCapCount[a->hook - gCount].omitted.fetch_add(entry + ret, std::memory_order_relaxed);
+      return;
     }
-    for (const ReturnSite& s : a->sites) {
-      if (s.location != loc) continue;
-      Ctx c{ti, jni, th, a, clear.own, currentMaxStr(), currentMaxBytes()};
-      captureFire(c, false, &s);
-      break;
+    if (jni->IsSameObject(a->cls, nullptr)) return;  // clase descargada: el jmethodID ya no es este metodo
+    ClearOwnException clear{jni, true};
+    LocalFrame lf(jni);
+    if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }
+    if (entry) {
+      Ctx c{ti, jni, th, a, true, currentMaxStr(), currentMaxBytes()};
+      captureFire(c, sp, true, nullptr);
+    }
+    if (ret) {
+      Ctx c{ti, jni, th, a, true, currentMaxStr(), currentMaxBytes()};
+      captureFire(c, sp, false, site);
     }
     return;
   }
+  ClearOwnException clear{jni, !jni->ExceptionCheck()};  // nunca tocar una excepcion que no sea nuestra
+  LocalFrame lf(jni);
+  if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }
   if (loc == 0 && a->entryBp) {
     if (a->cap && !a->rate.take(nowNanos())) {  // gancho caliente: el exceso se cuenta y no se procesa
       countDropped(Channel::Hooks, DropWhy::HotCap);
@@ -1930,15 +1961,21 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
   }
   // Con capturas, un metodo puede tener ademas de su gancho comun (el armado mas nuevo gana, como siempre) una o varias
   // capturas: cada una dispara por su cuenta, despues del comun.
-  const Armed* hits[8];
+  constexpr int kMaxHits = 16;
+  const Armed* hits[kMaxHits];
   int nh = 0;
   bool common = false;
-  for (int i = std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed) - 1; i >= 0 && nh < 8; i--) {
+  for (int i = std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed) - 1; i >= 0; i--) {
     const Armed* a = gArmed[i].load(std::memory_order_acquire);
     if (!a || a->m != m) continue;
     bool dup = a->capture ? false : common;
     for (int j = 0; j < nh && !dup; j++) dup = a->capture && hits[j]->hook == a->hook;
     if (dup) continue;
+    if (nh == kMaxHits) {  // mas armados que lugares en el mismo metodo: no dispara, pero se cuenta
+      countDropped(Channel::Hooks, DropWhy::Other);
+      if (a->capture) gCapCount[a->hook - gCount].omitted.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
     if (!a->capture) {
       common = true;
       std::copy_backward(hits, hits + nh, hits + nh + 1);  // el comun primero

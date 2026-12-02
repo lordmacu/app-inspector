@@ -252,16 +252,24 @@ Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,ar
 - Firma `*` (solo en `capture`): todas las sobrecargas del nombre con el mismo `hookId`. Un `argN` que una sobrecarga no tiene
   → `UNREADABLE`. El `nombre` de una captura admite mayúsculas (`[A-Za-z][A-Za-z0-9_.]*`).
 - 8.ª columna opcional (nunca vacía; si no hay opciones, 7 columnas), separadas por coma: `nodos=` (128, máx. 1024), `campos=`
-  (64/512), `elems=` (32/256), `bytes=` (16 384/60 000), `ms=` (2/20), `porSeg=` (20/1000), `rafaga=` (50/1000) y `off` (pausada).
-  Cada una ≥ 1. Opción desconocida o fuera de rango → línea inválida.
+  (64/512), `elems=` (32/256), `bytes=` (16 384/60 000, por copia), `ms=` (2/20, por disparo: todas las copias de una
+  llamada comparten ese tiempo; la raíz de cada copia se escribe siempre), `porSeg=` (1000/1000), `rafaga=` (1000/1000) y `off`
+  (pausada). Cada una ≥ 1. Opción desconocida o fuera de rango → línea inválida. `porSeg`/`rafaga` son solo un freno por
+  llamadas (un método caliente de copias vacías); el límite real es el **presupuesto de bytes** de cada gancho capture,
+  fijo en el agente: 32 KiB/s sostenidos y 1 MiB de ráfaga (se cobra el tamaño real de cada `HOOK`). El tiempo de preparar
+  una clase nueva (registro y layout de campos, una vez por clase) no cuenta para `ms`.
 - Un `HOOK` de captura lleva como valores `INT omitidas`, `INT recortadas`, `STRING firma` y `BYTES copia…`; el resumen por
   segundo lleva solo los dos `INT`. La copia es el formato siguiente.
 - Identidad de una línea `capture`: (clase, método, firma, nombre). Repetirla (archivo de arranque o `HOOKS_ADD`) con otros
   pasos u opciones **actualiza** el gancho (mismo `hookId`; el agente publica la especificación nueva, tope 1024 distintas
   por proceso); con otro nombre es otra captura. Una captura nunca coincide con un gancho común del mismo método: los dos
-  disparan.
-- En el agente: una ficha de la cubeta (`porSeg`/`rafaga`) por disparo con pasos; sin ficha, sin lugar para la trama o trama
-  descartada → `omitidas` +1 (acumulado por gancho, nunca en silencio); una copia con banderas → `recortadas` +1. Un
+  disparan. Si la actualización no se puede aplicar (tope de 1024 especificaciones o almacén lleno), esa línea responde
+  estado 2 (no disponible) con `hookId` 0xFFFF, pero la captura **sigue activa con la especificación anterior**.
+- En el agente, por disparo con pasos: presupuesto de bytes, una ficha de la cubeta (`porSeg`/`rafaga`) y lugar para la trama
+  (32 KiB de reserva en el ring de ganchos del hilo, o a lo sumo 2 MiB pendientes fuera del ring); sin presupuesto, sin ficha,
+  sin lugar, con una excepción Java ajena pendiente o con la trama descartada → `omitidas` +1 (acumulado por gancho, nunca en
+  silencio); una copia con banderas → `recortadas` +1. Firma `*`: no se arman las sobrecargas nativas, abstractas ni los
+  puentes/sintéticos. Un
   `BYTES` por objeto copiado, en el orden de los pasos: pasos `"this"`, `"arg0"`… (`args*n` = uno por argumento de la
   sobrecarga que corrió, hasta 8) y `"ret"`; un primitivo es una copia sin nodos con la raíz por valor; un `argN` que la
   sobrecarga no tiene, o `this` de un método estático, es una raíz `UNREADABLE`. `HOOK.objId` = 0. El resumen sale

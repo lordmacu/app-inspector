@@ -55,6 +55,28 @@ class TokenBucket {
   std::atomic<bool> configured_{false};
 };
 
+// Presupuesto de bytes de un gancho capture (el limitador real de las capturas): GCRA en bytes en un solo atomico.
+// admit: queda presupuesto (tat <= now + rafaga). charge: despues de la copia se cobra el tamano real de la trama, asi
+// que a lo sumo se pasa por una trama (ya acotada por bytes x copias). Sin locks; apto para el callback.
+// 32 KiB/s: medido en el emulador compartido (0,6-1,2 ms por captura de ~0,8 KiB, con y sin CheckJNI) da ~40 capturas/s,
+// unos 25-50 ms/s de CPU sostenida (<= 5 % de un nucleo); la rafaga de 1 MiB deja pasar enteras ~1200 capturas chicas.
+constexpr uint64_t kCaptureBytesPerSec = 32 * 1024, kCaptureBurstBytes = 1024 * 1024;
+class ByteBudget {
+ public:
+  constexpr ByteBudget() = default;
+  constexpr ByteBudget(uint64_t perSec, uint64_t burst) : perSec_(perSec), burstNs_(burst * 1000000000ull / perSec) {}
+  bool admit(uint64_t nowNs) const noexcept { return tat_.load(std::memory_order_acquire) <= nowNs + burstNs_; }
+  void charge(uint64_t nowNs, uint64_t bytes) noexcept {
+    uint64_t cost = bytes * 1000000000ull / perSec_;
+    uint64_t tat = tat_.load(std::memory_order_acquire);
+    while (!tat_.compare_exchange_weak(tat, (tat > nowNs ? tat : nowNs) + cost, std::memory_order_acq_rel)) {}
+  }
+
+ private:
+  std::atomic<uint64_t> tat_{0};
+  uint64_t perSec_ = kCaptureBytesPerSec, burstNs_ = kCaptureBurstBytes * 1000000000ull / kCaptureBytesPerSec;
+};
+
 // Contadores acumulados de un gancho capture: omitidas (sin ficha, sin lugar o trama descartada) y recortadas (copia con
 // alguna bandera). reported* = lo ultimo que salio en un HOOK (captura o resumen): el resumen por segundo solo sale si cambio.
 struct CaptureCounters {

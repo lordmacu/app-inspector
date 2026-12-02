@@ -40,9 +40,11 @@ namespace insp {
 //   los return* y el callback (captureFire, hooks.cpp) usa la especificacion VIGENTE: repetir una linea con el mismo
 //   (clase, metodo, firma, nombre) publica pasos y opciones nuevos por puntero atomico (tope 1024 distintas) y conserva
 //   el hookId. Firma "*": todas las sobrecargas del nombre (salvo nativas/abstractas) con el mismo hookId; el HOOK lleva
-//   la firma de la que corrio. Por disparo: ficha de la cubeta (porSeg/rafaga) -> lugar para la trama -> copia acotada
-//   (nodos, campos, elems, bytes, ms; objcopy.h) -> HOOK [INT omitidas, INT recortadas, STRING firma, BYTES copia...]
-//   (pasos "this", "argN", "ret"). Sin ficha, sin lugar o trama descartada -> omitidas++; copia con banderas ->
+//   la firma de la que corrio. Por disparo: presupuesto de bytes del gancho (32 KiB/s, 1 MiB de rafaga; constantes) ->
+//   ficha de la cubeta (porSeg/rafaga, por defecto 1000/1000: solo freno) -> lugar (32 KiB de reserva en el ring o
+//   <= 2 MiB fuera del ring) -> copias acotadas (nodos, campos, elems, bytes por copia; `ms` por disparo; objcopy.h) ->
+//   HOOK [INT omitidas, INT recortadas, STRING firma, BYTES copia...] (pasos "this", "argN", "ret"). Sin presupuesto,
+//   sin ficha, sin lugar, excepcion ajena pendiente o trama descartada -> omitidas++; copia con banderas ->
 //   recortadas++. Cada segundo el emisor manda un HOOK de resumen [omitidas, recortadas] si cambiaron sin captura.
 //   Una captura convive con el gancho comun del mismo metodo (los dos disparan).
 
@@ -153,7 +155,7 @@ enum : uint8_t {
 struct CaptureOpts {
   uint16_t nodes = 128, fields = 64, elems = 32;
   uint32_t bytes = 16384;
-  uint16_t ms = 2, perSec = 20, burst = 50;
+  uint16_t ms = 2, perSec = 1000, burst = 1000;  // porSeg/rafaga: solo freno de un metodo caliente; el limite real es ByteBudget (ratelimit.h)
   bool off = false;
   bool operator==(const CaptureOpts& o) const {
     return nodes == o.nodes && fields == o.fields && elems == o.elems && bytes == o.bytes && ms == o.ms &&

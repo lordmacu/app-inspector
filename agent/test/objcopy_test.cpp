@@ -385,3 +385,18 @@ TEST_CASE("raiz null y String: sin nodos") {
   CHECK(c.root.s == "hola");
   CHECK(c.nodes.empty());
 }
+
+TEST_CASE("tiempo del disparo ya vencido: la raiz se copia igual, el resto no (bandera 1)") {
+  Fixture fx;
+  FakeAccess a{fx.g};
+  a.clock = 100;
+  std::vector<uint8_t> out;
+  out.reserve(1 << 16);
+  CopyWriter cw(out, 16384);
+  uint8_t f = copyGraph(a, fx.usuario, "arg0", 3, opts(), 1024, 1024, cw, 50);  // deadline del disparo: antes de empezar
+  CHECK((f & kCopyTime) != 0);
+  Copy c = decode(out);
+  REQUIRE(c.nodes.size() == 1);
+  CHECK(c.nodes[0].fields.size() == 2);
+  CHECK(c.nodes[0].fields[0].v.s == "ana");
+}
