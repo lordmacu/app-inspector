@@ -1,6 +1,12 @@
 package com.lordmacu.inspector.analysis
 
+import com.lordmacu.inspector.capture.CaptureIndexer
+import com.lordmacu.inspector.capture.CaptureRepo
 import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.store.AnalysisSchema
+import com.lordmacu.inspector.store.ObjectQueries
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 
 /** src: 0 traza, 1 gancho, 2 red, 3 captura. Para src 3, `seq` = `captures.id` y `role` = 255 si la ruta es `ret.*`, 256 si `this.*`, N si `argN.*`. */
@@ -122,5 +128,67 @@ object ValueOrigin {
                 )
             }
         }
+    }
+
+    // ---- con el almacén (Task 4) ----
+
+    /** Tope de candidatos del FTS (un token común en 1M eventos daría cientos de miles). shortcut: van por docid (≈ seq), no por ts; sube el tope si hace falta. */
+    const val MAX_CANDIDATES = 2000
+
+    private fun short(full: String) = full.substringBeforeLast('.').substringAfterLast('.') + "." + full.substringAfterLast('.')
+
+    /**
+     * Dónde apareció [text] en la sesión: FTS (`val_fts`, del indexador DE ESA sesión: `store.analysisIndexer`, nunca uno propio)
+     * para traza, ganchos y red; capturas por `CaptureRepo.search` (no están en el FTS). Cada candidato se verifica con "contiene".
+     * shortcut: los candidatos de red (src 2) no se pueden verificar (el FTS es sin contenido y el cuerpo no se guarda): se aceptan
+     * por coincidir la frase FTS (+ prefijo en la última palabra) y su `value` es el propio [text].
+     */
+    suspend fun find(
+        store: SessionStore, sessionId: Long, text: String, names: NameResolver,
+        caseSensitive: Boolean = true, limit: Int = 200,
+    ): OriginResult {
+        store.analysisIndexer(sessionId).ensureIndexed()
+        val hits = ArrayList<ValueHit>()
+        val fq = ftsQuery(text)
+        if (fq.isNotEmpty()) {
+            val db = store.readableDatabase
+            val docids = db.rawQuery(
+                "SELECT docid FROM ${AnalysisSchema.valFts(sessionId)} WHERE v MATCH ? ORDER BY docid LIMIT $MAX_CANDIDATES", arrayOf(fq),
+            ).use { c -> buildList { while (c.moveToNext()) add(ValueExtractor.decode(c.getLong(0))) } }
+            val methods = store.methods(sessionId)
+            val defs by lazy { store.hookDefs(sessionId) }
+            val mname = { k: Long -> methods[k]?.let { short(names.method(it)) } ?: ("0x" + java.lang.Long.toHexString(k)) }
+            for ((seq, src, role) in docids.distinctBy { if (it.second == 2) it else Triple(it.first, it.second, 0) }) when (src) {
+                0 -> store.events(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let { hits += hitsFromEvent(seq, it.message, mname, text, caseSensitive) }
+                1 -> store.hooks(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let { hits += hitsFromHook(seq, it.hook, defs[it.hook.hookId], text, caseSensitive) }
+                2 -> db.rawQuery("SELECT method, path, start_ts, end_ts FROM net_x WHERE session_id=? AND last_seq=?", arrayOf("$sessionId", "$seq")).use { c ->
+                    while (c.moveToNext()) {
+                        val resp = role == ValueExtractor.ROLE_RESP
+                        hits += ValueHit(
+                            if (resp) c.getLong(3) else c.getLong(2), 2, seq, if (resp) ValueExtractor.ROLE_RESP else ValueExtractor.ROLE_REQ, 0,
+                            (if (resp) "respuesta de " else "pedido de ") + "${c.getString(0)} ${c.getString(1)}", text,
+                        )
+                    }
+                }
+            }
+        }
+        val repo = CaptureRepo(store, sessionId, names)
+        val lc = text.trim().lowercase()
+        for (row in repo.search(text)) {
+            val cap = repo.get(row.id) ?: continue
+            val (path, _) = CaptureIndexer.texts(cap.copies, names).firstOrNull { it.second.contains(lc) } ?: continue
+            val step = path.substringBefore('.').substringBefore('[')
+            val role = when { step == "ret" -> ValueExtractor.ROLE_RET; step == "this" -> 256; else -> step.removePrefix("arg").toIntOrNull() ?: 0 }
+            hits += ValueHit(row.ts, 3, row.id, role, row.tid, "captura ${row.name} $path", text)  // value = lo buscado (el texto de la captura va en minúsculas)
+        }
+        return analyze(text, hits, caseSensitive, limit)
+    }
+
+    /** Apariciones de un objeto `Clase@hash` (vía [ObjectQueries]; el índice de objetos lo mantiene el store). */
+    suspend fun findObject(store: SessionStore, sessionId: Long, classSig: String, hash: Int, names: NameResolver, limit: Int = 200): OriginResult {
+        store.ensureIndexed(sessionId, store.maxSeq(sessionId, "events"))
+        val q = "$classSig@$hash"
+        val occ = ObjectQueries.occurrences(store, sessionId, hash, classSig, Long.MIN_VALUE, MAX_CANDIDATES, names)
+        return analyze(q, occ.map { ValueHit(it.ts, it.src, it.seq, it.role, 0, it.label, q) }, true, limit)
     }
 }

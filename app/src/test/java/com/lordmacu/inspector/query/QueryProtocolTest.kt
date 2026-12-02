@@ -142,6 +142,14 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("capture-get com.x 0"))
     }
 
+    @Test fun parsesFindValue() {
+        assertEquals(QueryRequest.FindValue("com.x", null, "fx origen", false), QueryProtocol.parse("find-value com.x live fx%20origen"))
+        assertEquals(QueryRequest.FindValue("com.x", 7, "fx-1", true), QueryProtocol.parse("find-value com.x 7 fx-1 --ci"))
+        assertNull(QueryProtocol.parse("find-value com.x 0 fx-1"))
+        assertNull(QueryProtocol.parse("find-value com.x live %zz"))
+        assertNull(QueryProtocol.parse("find-value com.x live"))
+    }
+
     @Test fun heapTextFlags() {
         assertEquals(QueryRequest.HeapText("com.x", "https://", false, false, 7, 100), QueryProtocol.parse("heap-text com.x https%3A%2F%2F"))
         assertEquals(QueryRequest.HeapText("com.x", "a b", true, false, 5, 20), QueryProtocol.parse("heap-text com.x a%20b --ci --in s,b --max 20"))
