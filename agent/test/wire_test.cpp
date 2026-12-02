@@ -117,3 +117,10 @@ TEST_CASE("HOOKS_RESULT dorado") {
   w.hooksResult(7, 0, {{0x4000, 0}, {0x4001, 2}});
   CHECK(b == hex("0e000000 09 07000000 00 0200 0040 00 0140 02"));
 }
+
+TEST_CASE("NATIVE_LIBS dorado") {
+  CHECK(insp::MSG_NATIVE_LIBS == 0x0A);
+  std::vector<uint8_t> b; insp::WireWriter w(b);
+  w.nativeLibs({{insp::NativeKind::Cronet, "a", "b"}});
+  CHECK(b == hex("0e000000 0a 0100 03 01000000 61 01000000 62"));
+}

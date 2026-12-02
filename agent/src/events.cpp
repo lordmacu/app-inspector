@@ -1,4 +1,5 @@
 #include "events.h"
+#include "lines.h"
 
 #include <android/log.h>
 #include <time.h>
@@ -55,18 +56,7 @@ std::string methodText(jvmtiEnv* ti, JNIEnv* jni, jmethodID m) {
   return out;
 }
 
-// Linea de `location` (la entrada con el mayor start_location <= location); -1 si no hay tabla.
-int lineOf(jvmtiEnv* ti, jmethodID m, jlocation location) {
-  jint n = 0;
-  jvmtiLineNumberEntry* tab = nullptr;
-  if (ti->GetLineNumberTable(m, &n, &tab) != JVMTI_ERROR_NONE || !tab) return -1;
-  int line = -1;
-  jlocation best = -1;
-  for (jint i = 0; i < n; i++)
-    if (tab[i].start_location <= location && tab[i].start_location >= best) { best = tab[i].start_location; line = tab[i].line_number; }
-  dealloc(ti, tab);
-  return line;
-}
+int lineOf(jvmtiEnv* ti, jmethodID m, jlocation location) { return lineOfLocation(ti, m, location); }
 
 void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocation location, jobject exception) {
   if (id < 0 || !exception) return;  // el tope ya lo cobro el callback
@@ -85,13 +75,16 @@ void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocatio
   std::vector<uint8_t>& f = hookFrameBuf();
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(hookNowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(id)); w.u8(0);
-  w.u64(static_cast<uint32_t>(hash)); w.u8(4);
+  w.u64(static_cast<uint32_t>(hash)); w.u8(5);
   w.valueString(cls, maxStr);
   jobject msg = gDetailMessage ? jni->GetObjectField(exception, gDetailMessage) : nullptr;
   if (own && jni->ExceptionCheck()) { jni->ExceptionClear(); msg = nullptr; }
   writeObject(ti, jni, msg, w, maxStr);
   w.valueString(methodText(ti, jni, method), maxStr);
   w.valueInt(lineOf(ti, method, location));
+  // R8 sin LineNumberTable (release) mapea por posicion de codigo: el mapping.txt trae "lineas" que son el dex pc, asi que
+  // se manda tambien `location` (el pc) para que el retrace de la app lo use cuando la linea es -1.
+  w.valueInt(static_cast<jint>(location));
   w.end();
   if (!emit(f.data(), f.size(), Channel::Hooks)) hooksNoteDrop(static_cast<uint16_t>(id));
   hookFrameDone();

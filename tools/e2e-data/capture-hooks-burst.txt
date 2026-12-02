@@ -1,0 +1,1 @@
+Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,args*3||porSeg=20,rafaga=50

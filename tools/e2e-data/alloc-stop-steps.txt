@@ -1,0 +1,5 @@
+# e2e-alloc: ALLOC_STOP de la misma conexion corta antes de maxMs; responde REPLY_STATUS 0 tras el ALLOC_STATS.
+alloc-start every=16 ms=30000
+sleep 2500
+alloc-stop
+sleep 500

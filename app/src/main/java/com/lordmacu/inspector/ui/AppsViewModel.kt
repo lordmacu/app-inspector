@@ -235,6 +235,40 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         const val POLL_MS = 3_000L
     }
 
+    /** Último resultado de exportar una sesión, por app (texto en español para su fila). */
+    val sessionMessage = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Exportación en curso por app ("Exportando…"): bloquea otra y se puede cancelar. */
+    val sessionBusy = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val sessionJobs = HashMap<String, kotlinx.coroutines.Job>()
+
+    val exportOnClose: StateFlow<Boolean> = settings.exportOnClose.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    fun setExportOnClose(on: Boolean) { viewModelScope.launch(Dispatchers.IO) { settings.setExportOnClose(on) } }
+
+    fun cancelSessionJob(pkg: String) { sessionJobs[pkg]?.cancel() }
+
+    private fun runSessionJob(pkg: String, busy: String, block: suspend () -> String) {
+        if (pkg in sessionBusy.value) return
+        sessionBusy.update { it + (pkg to busy) }
+        sessionMessage.update { it - pkg }
+        sessionJobs[pkg] = viewModelScope.launch {
+            val msg = try { block() } catch (e: kotlinx.coroutines.CancellationException) { "Operación cancelada." }
+            sessionBusy.update { it - pkg }; sessionJobs.remove(pkg)
+            sessionMessage.update { it + (pkg to msg) }
+            loadSessions()
+        }
+    }
+
+    fun exportSession(pkg: String, id: Long) = runSessionJob(pkg, "Exportando… $EXPORT_PRIVACY") {
+        withContext(Dispatchers.IO) {
+            try {
+                com.lordmacu.inspector.store.Exporter(ctx).exportToDocuments(pkg, id)
+                "Sesión exportada a Documents/AppInspector/$pkg/. $EXPORT_PRIVACY"
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { "No se pudo exportar la sesión (revisa el espacio libre)." }
+        }
+    }
+
     fun delete(pkg: String, id: Long) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { storeFor(pkg).delete(id) }
@@ -242,3 +276,6 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/** Aviso de privacidad de las exportaciones (el interruptor de exportar al cerrar usa el mismo texto). */
+internal const val EXPORT_PRIVACY = "Las sesiones exportadas quedan en Documents y pueden incluir tokens, cabeceras y capturas."

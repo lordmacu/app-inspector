@@ -3,6 +3,9 @@ package com.lordmacu.inspector.ui.bubble
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.net.HookToNetChunk
+import com.lordmacu.inspector.ui.NameResolver
 
 internal fun categoryColor(cat: String): Color = when (cat) {
     "exception" -> Color(0xFFE53935)
@@ -84,7 +88,7 @@ internal fun UnavailableHooksLine(names: List<String>, disabled: List<String> = 
 
 /** Pestaña Eventos: lista con chip de categoría, filtro por categoría y detalle al tocar. */
 @Composable
-internal fun EventsPanel(feed: EventsFeed) {
+internal fun EventsPanel(feed: EventsFeed, names: NameResolver = NameResolver.Raw, onFollow: (Follow) -> Unit = {}) {
     val rows by feed.rows.collectAsState()
     val defs by feed.defs.collectAsState()
     val threads by feed.threads.collectAsState()
@@ -128,6 +132,8 @@ internal fun EventsPanel(feed: EventsFeed) {
         LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(stopFollow)) {
             items(rows, key = { it.seq }) { row ->
                 val cat = defs[row.hook.hookId]?.category ?: "?"
+                // El formato (con retrace de excepciones) va fuera del hilo principal.
+                val line by produceState("…", row.seq, defs, names) { value = withContext(Dispatchers.Default) { NetFormat.eventLine(row.hook, defs, names) } }
                 Row(
                     Modifier.fillMaxWidth().clickable { feed.detail.value = row }.padding(vertical = 1.dp),
                     verticalAlignment = Alignment.Top,
@@ -139,7 +145,7 @@ internal fun EventsPanel(feed: EventsFeed) {
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                     Text(
-                        " " + NetFormat.eventLine(row.hook, defs),
+                        " " + line,
                         fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                         color = if (cat == "exception") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -155,9 +161,10 @@ internal fun EventsPanel(feed: EventsFeed) {
                 }
                 SelectionContainer {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        NetFormat.eventDetail(d, defs, threads).forEach {
+                        NetFormat.eventDetail(d, defs, threads, names).forEach {
                             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp)
                         }
+                        FollowButtons(followTargets(d.hook), names, onFollow)
                     }
                 }
             }

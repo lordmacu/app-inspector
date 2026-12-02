@@ -34,4 +34,32 @@ class HookLineTest {
             l.startsWith("bad ") -> assertFalse(l, HookLine.isValid(l.removePrefix("bad ")))
         }
     }
+
+    @Test fun captureLines() {
+        val base = "Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,args*3|ret*3"
+        assertTrue(HookLine.isValid("$base|nodos=128,ms=2,porSeg=20"))
+        assertTrue(HookLine.isValid("$base|off"))
+        assertTrue(HookLine.isValid(base))
+        assertTrue(HookLine.isValid("Lx/A;|m|(I)V|capture|cap.m|arg0*2|ret*1|bytes=60000,rafaga=1000"))
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*1|this*3"))        // this en retorno
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|ret*3|"))               // ret en entrada
+        assertFalse(HookLine.isValid("Lx/A;|m|*|net|n.m|this|"))                      // * fuera de capture
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*9|"))
+        assertFalse(HookLine.isValid("Lx/A;|m|(I)V|capture|cap.m|arg0|"))             // paso común
+        assertFalse(HookLine.isValid("Lx/A;|m|(I)V|capture|cap.m|arg1*2|"))           // arg1 con 1 parámetro
+        assertFalse(HookLine.isValid("Lx/A;|m|()V|c|c.n|this||nodos=1"))              // 8.ª columna sin capture
+        assertFalse(HookLine.isValid("$base|foo=1"))
+        assertFalse(HookLine.isValid("$base|bytes=70000"))
+        assertFalse(HookLine.isValid("$base|porSeg=0"))
+        assertFalse(HookLine.isValid("$base|"))
+    }
+
+    @Test fun captureAlignedWithAgentParser() {  // el parser C++ acepta ceros a la izquierda en opciones (no en la profundidad), y opciones repetidas
+        assertTrue(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*1||nodos=007,nodos=8"))
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*01|"))
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*1|args*2"))
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*1||nodos=0"))
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*1||nodos=+5"))
+        assertFalse(HookLine.isValid("Lx/A;|m|()V|c|c.N|this|"))
+    }
 }

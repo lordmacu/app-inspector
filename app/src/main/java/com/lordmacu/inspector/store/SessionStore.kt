@@ -9,6 +9,7 @@ import com.lordmacu.inspector.screens.ScreenKind
 import com.lordmacu.inspector.screens.ScreenSpan
 import com.lordmacu.inspector.screens.ScreenTracker
 import com.lordmacu.inspector.screens.UiMark
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 
 private val PKG_RE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
@@ -55,76 +56,17 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     private val pkgName = pkg
+    private val shotsRoot = java.io.File((context.applicationContext ?: context).filesDir, "shots/$pkg")
+
+    /** Carpeta de las capturas de una sesión (`files/shots/<pkg>/<sesión>/`); solo privada del Inspector. */
+    fun shotsDir(sessionId: Long): java.io.File = java.io.File(shotsRoot, "$sessionId")
 
     /** Una base más nueva se rechaza con un error legible (SQLiteOpenHelper lanzaría una SQLiteException genérica). */
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         throw SessionStoreTooNewException(pkgName, oldVersion, newVersion)
     }
 
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
-                "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
-                "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0)",
-        )
-        db.execSQL(
-            "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
-                "key INTEGER NOT NULL, class_sig TEXT NOT NULL, name TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY(session_id, key))",
-        )
-        db.execSQL(
-            "CREATE TABLE threads(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
-                "tid INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, tid))",
-        )
-        db.execSQL(
-            "CREATE TABLE events(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
-                "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
-                "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
-        )
-        db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
-        createHookTables(db)
-        createScreenTables(db)
-    }
-
-    /** Tablas de pantallas (v4). Solo crea: una migración desde v3 no toca nada existente. */
-    private fun createScreenTables(db: SQLiteDatabase) {
-        db.execSQL(
-            "CREATE TABLE IF NOT EXISTS screens(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
-                "id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, obj_id INTEGER NOT NULL, parent_id INTEGER, " +
-                "start_ts INTEGER NOT NULL, end_ts INTEGER, start_seq INTEGER NOT NULL, end_seq INTEGER, PRIMARY KEY(session_id, id))",
-        )
-        db.execSQL(
-            "CREATE TABLE IF NOT EXISTS ui_marks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
-                "seq INTEGER NOT NULL, ts INTEGER NOT NULL, kind INTEGER NOT NULL, cls TEXT NOT NULL, view_id TEXT NOT NULL, " +
-                "text TEXT NOT NULL, bounds TEXT NOT NULL, trace_seq INTEGER NOT NULL, PRIMARY KEY(session_id, seq))",
-        )
-    }
-
-    /** Tablas de ganchos (v3). `hooks.seq` es correlativo desde 1 por sesión, independiente del de `events`. */
-    private fun createHookTables(db: SQLiteDatabase) {
-        db.execSQL(
-            "CREATE TABLE IF NOT EXISTS hook_defs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
-                "hook_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, hook_id))",
-        )
-        db.execSQL(
-            "CREATE TABLE IF NOT EXISTS hooks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
-                "ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, " +
-                "obj_id INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL)",
-        )
-        // Bases v3 de un commit anterior (sin `category`) o tablas previas: se añade la columna y se rellena
-        // desde hook_defs ANTES de crear el índice que la usa.
-        if (!hasColumn(db, "hooks", "category")) {
-            db.execSQL("ALTER TABLE hooks ADD COLUMN category TEXT NOT NULL DEFAULT ''")
-            db.execSQL(
-                "UPDATE hooks SET category=COALESCE((SELECT d.category FROM hook_defs d " +
-                    "WHERE d.session_id=hooks.session_id AND d.hook_id=hooks.hook_id), '')",
-            )
-        }
-        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_hooks_session_seq ON hooks(session_id, seq)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_hooks_session_hook_seq ON hooks(session_id, hook_id, seq)")
-        // `category` está desnormalizada en cada fila (se copia del HOOK_DEF al insertar): el filtro por categoría
-        // pagina por este índice, ya ordenado por seq, sin JOIN ni TEMP B-TREE.
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_hooks_session_cat_seq ON hooks(session_id, category, seq)")
-    }
+    override fun onCreate(db: SQLiteDatabase) = createSchema(db)
 
     /**
      * v2 → v3: `sessions.hook_count` y las tablas `hook_defs`/`hooks`. Se migra paso a paso (1→2→3).
@@ -134,38 +76,24 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
      */
     /** Autorreparación del schema v3 (nunca publicado en una forma anterior): idempotente. */
     override fun onOpen(db: SQLiteDatabase) {
-        if (!db.isReadOnly) { createHookTables(db); createScreenTables(db) }
+        if (!db.isReadOnly) {
+            createHookTables(db); createScreenTables(db); createObjTables(db)
+            sweepShots(db)
+            // Sesiones cerradas sin indexar (migradas, proceso muerto): se ponen al día en segundo plano.
+            if (indexObjects) db.rawQuery("SELECT id FROM sessions WHERE obj_index=0 AND ended_at IS NOT NULL", null)
+                .use { c -> while (c.moveToNext()) indexer.kick(c.getLong(0)) }
+        }
     }
 
-    private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
-        db.rawQuery("PRAGMA table_info($table)", null).use { c ->
-            var found = false
-            while (c.moveToNext()) if (c.getString(1) == column) found = true
-            found
-        }
+    /** Borra las carpetas de capturas cuya sesión ya no existe (borrado interrumpido, base restaurada). */
+    private fun sweepShots(db: SQLiteDatabase) {
+        val dirs = shotsRoot.listFiles { f -> f.isDirectory } ?: return
+        val live = db.rawQuery("SELECT id FROM sessions", null).use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0).toString()) } }
+        dirs.filter { it.name !in live }.forEach { it.deleteRecursively() }
+    }
 
     // SQLiteOpenHelper envuelve onUpgrade en una transacción: si algo falla se revierte todo y la versión no sube.
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            if (!hasColumn(db, "sessions", "event_count")) {
-                db.execSQL("ALTER TABLE sessions ADD COLUMN event_count INTEGER NOT NULL DEFAULT 0")
-            }
-            // Un duplicado (no debería haberlo) impediría crear el índice único: se queda la primera fila.
-            db.execSQL("DELETE FROM events WHERE rowid NOT IN (SELECT MIN(rowid) FROM events GROUP BY session_id, seq)")
-            db.execSQL("DROP INDEX IF EXISTS idx_events_session_seq")
-            db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
-            db.execSQL(
-                "UPDATE sessions SET event_count=(SELECT COALESCE(MAX(seq),0) FROM events e WHERE e.session_id=sessions.id)",
-            )
-        }
-        if (oldVersion < 3) {
-            if (!hasColumn(db, "sessions", "hook_count")) {
-                db.execSQL("ALTER TABLE sessions ADD COLUMN hook_count INTEGER NOT NULL DEFAULT 0")
-            }
-            createHookTables(db)
-        }
-        if (oldVersion < 4) createScreenTables(db)
-    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = upgrade(db, oldVersion, newVersion)
 
     fun openSession(versionName: String, pid: Int, startedAt: Long): Long {
         val cv = ContentValues().apply {
@@ -176,6 +104,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
         return writableDatabase.insertOrThrow("sessions", null, cv)
     }
+
+    /** Resolutor de nombres reales por sesión en grabación (lo pone el grabador; sin él, los textos de captura se indexan con nombres crudos). */
+    val captureNames = java.util.concurrent.ConcurrentHashMap<Long, NameResolver>()
 
     /** Un lote por transacción con sentencias compiladas reutilizadas (mucho más rápido que ContentValues). */
     open fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
@@ -190,6 +121,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             var hseq = firstHook
             val categories = HashMap<Int, String>()  // categoría por hook_id (el HOOK_DEF puede venir en un lote anterior)
             val tracker by lazy { trackerFor(db, sessionId) }
+            var captureWriter: CaptureStore.Writer? = null
             val unknown = HashSet<Int>()  // hook_id sin HOOK_DEF aún: sin categoría (''), no se consulta en cada fila
             val ev = db.compileStatement(
                 "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -204,6 +136,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 for (m in batch) when (m) {
                     is AgentMessage.HookDef -> hd.run {
                         categories[m.hookId] = m.category
+                        captureWriter?.onDef(m)
                         if (m.category == SCREEN_CATEGORY) tracker.onDef(m)
                         unknown.remove(m.hookId)
                         clearBindings(); bindLong(1, sessionId); bindLong(2, m.hookId.toLong()); bindString(3, m.category)
@@ -214,15 +147,20 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                             arrayOf<Any>(m.category, sessionId, m.hookId),
                         )
                     }
-                    is AgentMessage.Hook -> hk.run {
-                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++hseq); bindLong(3, m.ts); bindLong(4, m.tid.toLong())
-                        bindLong(5, m.hookId.toLong()); bindLong(6, m.phase.toLong()); bindLong(7, m.objId)
+                    is AgentMessage.Hook -> {
                         val cat = categories[m.hookId] ?: if (m.hookId in unknown) "" else categoryOf(db, sessionId, m.hookId).also {
                             if (it.isEmpty()) unknown += m.hookId else categories[m.hookId] = it
                         }
-                        bindString(8, cat)
-                        bindBlob(9, ValueCodec.encodeList(m.values)); executeInsert()
-                        if (cat == SCREEN_CATEGORY) applyScreen(db, sessionId, tracker.feed(m, seq))
+                        if (cat == CaptureStore.CATEGORY) {
+                            // Las capturas van a `captures`/`capture_text` en esta misma transacción; el resumen por segundo no se guarda.
+                            (captureWriter ?: CaptureStore.Writer(db, sessionId, captureNames[sessionId] ?: NameResolver.Raw).also { captureWriter = it }).add(m)
+                        } else hk.run {
+                            clearBindings(); bindLong(1, sessionId); bindLong(2, ++hseq); bindLong(3, m.ts); bindLong(4, m.tid.toLong())
+                            bindLong(5, m.hookId.toLong()); bindLong(6, m.phase.toLong()); bindLong(7, m.objId)
+                            bindString(8, cat)
+                            bindBlob(9, ValueCodec.encodeList(m.values)); executeInsert()
+                            if (cat == SCREEN_CATEGORY) applyScreen(db, sessionId, tracker.feed(m, seq))
+                        }
                     }
                     is AgentMessage.MethodDef -> me.run {
                         clearBindings(); bindLong(1, sessionId); bindLong(2, m.key); bindString(3, m.classSig)
@@ -244,8 +182,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     }
                     else -> {}
                 }
+                captureWriter?.flushCounts()
             } finally {
-                ev.close(); me.close(); th.close(); hd.close(); hk.close()
+                ev.close(); me.close(); th.close(); hd.close(); hk.close(); captureWriter?.close()
             }
             if (seq != first) {
                 db.compileStatement("UPDATE sessions SET event_count=? WHERE id=?").use {
@@ -260,10 +199,85 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             db.setTransactionSuccessful()
         } catch (e: Throwable) {
             synchronized(trackers) { trackers.remove(sessionId) }  // la transacción se revierte: el tracker quedó adelantado
+            // Sesión borrada mientras se grababa: error tipado (la clave foránea falla en la primera fila).
+            // (runCatching: el diagnóstico no debe tapar la excepción original)
+            if (e is android.database.sqlite.SQLiteConstraintException &&
+                runCatching { !db.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() } }.getOrDefault(false)) throw SessionDeletedException(sessionId)
             throw e
         } finally {
             db.endTransaction()
         }
+        // Fuera de la ruta caliente: el indexador de objetos va por detrás en su propio hilo.
+        if (indexObjects) indexer.kick(sessionId)
+    }
+
+    /** Pruebas de sobrecarga: false graba sin índice de objetos. `databases/no-obj-index` (la demo de la fase 4) lo apaga en el dispositivo. */
+    @Volatile internal var indexObjects = !noObjIndexSwitch(context)
+
+    private fun noObjIndexSwitch(context: Context): Boolean {
+        // Solo en apps depurables: en producción un archivo olvidado no debe apagar el índice en silencio.
+        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return false
+        val on = context.getDatabasePath("no-obj-index").exists()
+        if (on) android.util.Log.w("SessionStore", "databases/no-obj-index presente: el índice de objetos está APAGADO")
+        return on
+    }
+
+    private val indexerLazy = lazy { ObjectIndexer(this) }
+    private val indexer by indexerLazy
+
+    /** Para el indexador al cerrar y no vuelve a abrir la base por su cuenta (los avisos posteriores se ignoran). */
+    override fun close() {
+        stopIndexers(null)
+        indexObjects = false
+        if (indexerLazy.isInitialized()) indexer.shutdown()
+        super.close()
+    }
+
+    internal fun maxSeq(sessionId: Long, table: String): Long =
+        readableDatabase.rawQuery("SELECT COALESCE(MAX(seq),0) FROM $table WHERE session_id=?", arrayOf("$sessionId"))
+            .use { it.moveToFirst(); it.getLong(0) }
+
+    /** Candado por sesión: indexador de fondo y [ensureIndexed] no se pisan (la clave primaria evita duplicados igualmente). */
+    private val indexLocks = java.util.concurrent.ConcurrentHashMap<Long, Any>()
+    internal fun indexLock(sessionId: Long): Any = indexLocks.getOrPut(sessionId) { Any() }
+
+    /** Espera/conduce el índice hasta el `seq` de traza [uptoSeq] (y todos los ganchos grabados): nunca devuelve parcial. */
+    suspend fun ensureIndexed(sessionId: Long, uptoSeq: Long, progress: (Float) -> Unit = {}) =
+        ObjectIndex.ensureIndexed(this, sessionId, uptoSeq, progress)
+
+    /** Marcas de agua del índice: seq de `events` y de `hooks` ya indexados, y si la sesión está cerrada. */
+    internal fun indexState(sessionId: Long): Triple<Long, Long, Boolean>? = readableDatabase.rawQuery(
+        "SELECT obj_idx_ev, obj_idx_hk, ended_at IS NOT NULL FROM sessions WHERE id=?", arrayOf("$sessionId"),
+    ).use { if (it.moveToFirst()) Triple(it.getLong(0), it.getLong(1), it.getInt(2) != 0) else null }
+
+    /** Índice de filas ya guardadas: un lote, una transacción; avanza la marca de agua de [src] a [lastSeq] en ella. */
+    internal fun insertRefs(sessionId: Long, src: Int, lastSeq: Long, rows: List<Pair<Long, AgentMessage>>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.compileStatement("INSERT OR IGNORE INTO obj_refs(session_id,hash,src,seq,role) VALUES(?,?,?,?,?)").use { st ->
+                for ((seq, m) in rows) ObjectIndex.forEachRef(m) { hash, src, role ->
+                    st.clearBindings(); st.bindLong(1, sessionId); st.bindLong(2, hash.toLong()); st.bindLong(3, src.toLong())
+                    st.bindLong(4, seq); st.bindLong(5, role.toLong()); st.executeInsert()
+                }
+            }
+            db.execSQL("UPDATE sessions SET ${if (src == 0) "obj_idx_ev" else "obj_idx_hk"}=? WHERE id=?", arrayOf<Any>(lastSeq, sessionId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Un solo UPDATE condicional: cerrada y con las marcas de agua al día de sus conteos (sin carrera con el cierre). */
+    internal fun markObjIndexedIfComplete(sessionId: Long) {
+        writableDatabase.execSQL(
+            "UPDATE sessions SET obj_index=1 WHERE id=? AND ended_at IS NOT NULL AND obj_idx_ev>=event_count AND obj_idx_hk>=hook_count",
+            arrayOf<Any>(sessionId),
+        )
+    }
+
+    open fun setNativeLibs(sessionId: Long, json: String) {
+        writableDatabase.execSQL("UPDATE sessions SET native_libs=? WHERE id=?", arrayOf<Any>(json, sessionId))
     }
 
     /** Un tracker por sesión viva; se crea con los ids siguientes a los ya escritos y los HOOK_DEF `screen` conocidos. */
@@ -395,6 +409,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 "hook_count=(SELECT COALESCE(MAX(seq),0) FROM hooks WHERE session_id=?) WHERE id=?",
             arrayOf<Any>(endedAt, dropped, sessionId, sessionId, sessionId),
         )
+        if (indexObjects) indexer.kick(sessionId)
     }
 
     /**
@@ -414,11 +429,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 arrayOf<Any>(endedAt, id, id, id),
             )
         }
+        if (indexObjects) ids.forEach { indexer.kick(it) }
         return ids.size
     }
 
     fun sessions(): List<SessionInfo> = readableDatabase.rawQuery(
-        "SELECT s.id, s.name, s.version_name, s.pid, s.started_at, s.ended_at, s.dropped, s.event_count, s.hook_count " +
+        "SELECT s.id, s.name, s.version_name, s.pid, s.started_at, s.ended_at, s.dropped, s.event_count, s.hook_count, s.native_libs, s.imported_from, s.obj_index " +
             "FROM sessions s ORDER BY s.started_at DESC, s.id DESC",
         null,
     ).use { c ->
@@ -427,6 +443,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 SessionInfo(
                     c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getLong(4),
                     if (c.isNull(5)) null else c.getLong(5), c.getLong(7), c.getLong(6), c.getLong(8),
+                    c.getString(9), c.getString(10), c.getInt(11) != 0,
                 ),
             )
         }
@@ -526,28 +543,39 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         writableDatabase.update("sessions", ContentValues().apply { put("name", name) }, "id=?", arrayOf("$sessionId"))
     }
 
-    /** Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. */
+    /**
+     * Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. Toma el
+     * candado del indexador de la sesión: ningún lote del indexador entra entre los borrados.
+     */
     fun delete(sessionId: Long) {
         stopIndexers(sessionId)
         val db = writableDatabase
-        while (db.delete(
-                "hooks", "rowid IN (SELECT rowid FROM hooks WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
-            ) > 0
-        ) Unit
-        while (db.delete(
-                "events", "rowid IN (SELECT rowid FROM events WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
-            ) > 0
-        ) Unit
-        synchronized(trackers) { trackers.remove(sessionId) }
-        // Fila y tabla FTS juntas: el indexador revisa la fila dentro de su propia transacción de escritura.
-        db.beginTransaction()
-        try {
-            db.delete("sessions", "id=?", arrayOf("$sessionId"))
-            AnalysisSchema.dropValFts(db, sessionId)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+        synchronized(indexLock(sessionId)) {
+            for (table in listOf("hooks", "events") + MEM_TABLES) {
+                // Las capturas llevan copias de hasta 60 KB: lotes chicos para no retener el bloqueo de escritura.
+                val batch = if (table == "captures" || table == "capture_text") DELETE_BATCH_CAPTURES else DELETE_BATCH
+                while (db.delete(
+                        table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $batch)", arrayOf("$sessionId"),
+                    ) > 0
+                ) Unit
+            }
+            while (db.delete(
+                    "obj_refs", "(session_id,hash,src,seq,role) IN (SELECT session_id,hash,src,seq,role FROM obj_refs WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
+                ) > 0
+            ) Unit
+            synchronized(trackers) { trackers.remove(sessionId) }
+            // Fila y tabla FTS juntas: el indexador de análisis revisa la fila dentro de su propia transacción de escritura.
+            db.beginTransaction()
+            try {
+                db.delete("sessions", "id=?", arrayOf("$sessionId"))
+                AnalysisSchema.dropValFts(db, sessionId)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            shotsDir(sessionId).deleteRecursively()
         }
+        indexLocks.remove(sessionId)
     }
 
     /** Indexadores de análisis vivos de esta base (débiles): `delete` y `close` los detienen antes de tocar nada. */
@@ -559,18 +587,185 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         l.forEach { it.stop(deleted = sessionId != null) }
     }
 
-    override fun close() {
-        stopIndexers(null)
-        super.close()
-    }
-
     companion object {
-        const val SCHEMA_VERSION = 4
+        /** Migración escalonada entre versiones del esquema. */
+        fun upgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                if (!hasColumn(db, "sessions", "event_count")) {
+                    db.execSQL("ALTER TABLE sessions ADD COLUMN event_count INTEGER NOT NULL DEFAULT 0")
+                }
+                // Un duplicado (no debería haberlo) impediría crear el índice único: se queda la primera fila.
+                db.execSQL("DELETE FROM events WHERE rowid NOT IN (SELECT MIN(rowid) FROM events GROUP BY session_id, seq)")
+                db.execSQL("DROP INDEX IF EXISTS idx_events_session_seq")
+                db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+                db.execSQL(
+                    "UPDATE sessions SET event_count=(SELECT COALESCE(MAX(seq),0) FROM events e WHERE e.session_id=sessions.id)",
+                )
+            }
+            if (oldVersion < 3) {
+                if (!hasColumn(db, "sessions", "hook_count")) {
+                    db.execSQL("ALTER TABLE sessions ADD COLUMN hook_count INTEGER NOT NULL DEFAULT 0")
+                }
+                createHookTables(db)
+            }
+            if (oldVersion < 4) createScreenTables(db)
+            if (oldVersion < 5) {
+                if (!hasColumn(db, "sessions", "native_libs")) db.execSQL("ALTER TABLE sessions ADD COLUMN native_libs TEXT")
+                if (!hasColumn(db, "sessions", "imported_from")) db.execSQL("ALTER TABLE sessions ADD COLUMN imported_from TEXT")
+                // 0 = sin indexar: las sesiones migradas se indexan a pedido con ObjectIndex.backfill.
+                if (!hasColumn(db, "sessions", "obj_index")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_index INTEGER NOT NULL DEFAULT 0")
+                // Marcas de agua del indexador (último seq indexado de events / hooks).
+                if (!hasColumn(db, "sessions", "obj_idx_ev")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_ev INTEGER NOT NULL DEFAULT 0")
+                if (!hasColumn(db, "sessions", "obj_idx_hk")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_hk INTEGER NOT NULL DEFAULT 0")
+                createObjTables(db)
+            }
+            if (oldVersion < 6) createMemTables(db)
+        }
+
+        /** Esquema completo vigente (bases nuevas, exportación, fixtures). */
+        fun createSchema(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                    "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
+                    "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0, " +
+                    "native_libs TEXT, imported_from TEXT, obj_index INTEGER NOT NULL DEFAULT 0, " +
+                    "obj_idx_ev INTEGER NOT NULL DEFAULT 0, obj_idx_hk INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL(
+                "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "key INTEGER NOT NULL, class_sig TEXT NOT NULL, name TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY(session_id, key))",
+            )
+            db.execSQL(
+                "CREATE TABLE threads(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "tid INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, tid))",
+            )
+            db.execSQL(
+                "CREATE TABLE events(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
+                    "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+            createHookTables(db)
+            createScreenTables(db)
+            createObjTables(db)
+            createMemTables(db)
+        }
+
+        /** Tablas de memoria y capturas (v6). Solo crea: idempotente. Las de `captures` las llena la Task 8b. */
+        private fun createMemTables(db: SQLiteDatabase) {
+            val fk = "session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE"
+            for (sql in listOf(
+                "heap_histos($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, trace_seq INTEGER NOT NULL, objects INTEGER NOT NULL, " +
+                    "bytes INTEGER NOT NULL, pause_ns INTEGER NOT NULL, PRIMARY KEY(session_id, id))",
+                "heap_histo_rows($fk, histo_id INTEGER NOT NULL, class_sig TEXT NOT NULL, count INTEGER NOT NULL, " +
+                    "bytes INTEGER NOT NULL, PRIMARY KEY(session_id, histo_id, class_sig))",
+                // kind 0 objeto, 1 vista de estáticos; `fields` = ValueCodec.encodeList, `meta` = JSON {n:[nombres],t:[tipos]}
+                "heap_objects($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, handle INTEGER NOT NULL, class_sig TEXT NOT NULL, " +
+                    "hash INTEGER NOT NULL, size INTEGER NOT NULL, kind INTEGER NOT NULL DEFAULT 0, array_len INTEGER, " +
+                    "from_idx INTEGER NOT NULL DEFAULT 0, fields BLOB NOT NULL, meta TEXT NOT NULL, PRIMARY KEY(session_id, id))",
+                "alloc_runs($fk, id INTEGER NOT NULL, start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, duration_ns INTEGER NOT NULL, " +
+                    "sample_every INTEGER NOT NULL, total_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, " +
+                    "sampled INTEGER NOT NULL, lost INTEGER NOT NULL, PRIMARY KEY(session_id, id))",
+                // frames = '' en las filas por clase; JSON [[cls,método,línea,pc],…] en las de sitio
+                "alloc_rows($fk, run_id INTEGER NOT NULL, idx INTEGER NOT NULL, class_sig TEXT NOT NULL, frames TEXT NOT NULL, " +
+                    "count INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(session_id, run_id, idx))",
+                // mode: 0 exacto, 1 ignora mayúsculas, 2 hex
+                "heap_text_searches($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, pattern TEXT NOT NULL, where_mask INTEGER NOT NULL, " +
+                    "mode INTEGER NOT NULL, pause_ns INTEGER NOT NULL, total INTEGER NOT NULL, truncated INTEGER NOT NULL, " +
+                    "PRIMARY KEY(session_id, id))",
+                // kind = banderas: 1 corte antes, 2 corte después, 4 retenedores parciales; start_off/end_off = coincidencia en el extracto
+                "heap_text_hits($fk, search_id INTEGER NOT NULL, idx INTEGER NOT NULL, handle INTEGER NOT NULL, class_sig TEXT NOT NULL, " +
+                    "hash INTEGER NOT NULL, size INTEGER NOT NULL, array_len INTEGER, from_idx INTEGER NOT NULL DEFAULT 0, " +
+                    "kind INTEGER NOT NULL, start_off INTEGER NOT NULL, end_off INTEGER NOT NULL, excerpt BLOB NOT NULL, " +
+                    "retainers TEXT NOT NULL, PRIMARY KEY(session_id, search_id, idx))",
+                "captures($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, " +
+                    "name TEXT NOT NULL, sig TEXT NOT NULL, phase INTEGER NOT NULL, omitted INTEGER NOT NULL DEFAULT 0, " +
+                    "truncated INTEGER NOT NULL DEFAULT 0, flags INTEGER NOT NULL DEFAULT 0, copies BLOB NOT NULL, summary TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_id, id))",
+                // omitidas/recortadas ACUMULADAS por gancho de captura (las manda el agente en cada HOOK y en el resumen de 1 s)
+                "capture_hooks($fk, hook_id INTEGER NOT NULL, name TEXT NOT NULL, omitted INTEGER NOT NULL, trimmed INTEGER NOT NULL, " +
+                    "PRIMARY KEY(session_id, hook_id))",
+                "capture_text($fk, capture_id INTEGER NOT NULL, path TEXT NOT NULL, text_lc TEXT NOT NULL, " +
+                    "PRIMARY KEY(session_id, capture_id, path))",
+            )) db.execSQL("CREATE TABLE IF NOT EXISTS $sql")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_heap_objects_class ON heap_objects(session_id, class_sig)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_heap_text_hits_class ON heap_text_hits(session_id, class_sig)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_captures_name ON captures(session_id, name, id)")
+        }
+
+        /** Tablas de pantallas (v4). Solo crea: una migración desde v3 no toca nada existente. */
+        private fun createScreenTables(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS screens(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, obj_id INTEGER NOT NULL, parent_id INTEGER, " +
+                    "start_ts INTEGER NOT NULL, end_ts INTEGER, start_seq INTEGER NOT NULL, end_seq INTEGER, PRIMARY KEY(session_id, id))",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS ui_marks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "seq INTEGER NOT NULL, ts INTEGER NOT NULL, kind INTEGER NOT NULL, cls TEXT NOT NULL, view_id TEXT NOT NULL, " +
+                    "text TEXT NOT NULL, bounds TEXT NOT NULL, trace_seq INTEGER NOT NULL, PRIMARY KEY(session_id, seq))",
+            )
+        }
+
+        /** Tablas de ganchos (v3). `hooks.seq` es correlativo desde 1 por sesión, independiente del de `events`. */
+        private fun createHookTables(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS hook_defs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "hook_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, hook_id))",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS hooks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, " +
+                    "obj_id INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL)",
+            )
+            // Bases v3 de un commit anterior (sin `category`) o tablas previas: se añade la columna y se rellena
+            // desde hook_defs ANTES de crear el índice que la usa.
+            if (!hasColumn(db, "hooks", "category")) {
+                db.execSQL("ALTER TABLE hooks ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "UPDATE hooks SET category=COALESCE((SELECT d.category FROM hook_defs d " +
+                        "WHERE d.session_id=hooks.session_id AND d.hook_id=hooks.hook_id), '')",
+                )
+            }
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_hooks_session_seq ON hooks(session_id, seq)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_hooks_session_hook_seq ON hooks(session_id, hook_id, seq)")
+            // `category` está desnormalizada en cada fila (se copia del HOOK_DEF al insertar): el filtro por categoría
+            // pagina por este índice, ya ordenado por seq, sin JOIN ni TEMP B-TREE.
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_hooks_session_cat_seq ON hooks(session_id, category, seq)")
+        }
+
+        private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
+            db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+                var found = false
+                while (c.moveToNext()) if (c.getString(1) == column) found = true
+                found
+            }
+
+        /** Tablas del índice de objetos y capturas (v5). Solo crea: idempotente. */
+        private fun createObjTables(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS obj_refs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "hash INTEGER NOT NULL, src INTEGER NOT NULL, seq INTEGER NOT NULL, role INTEGER NOT NULL, " +
+                    "PRIMARY KEY(session_id, hash, src, seq, role)) WITHOUT ROWID",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS ui_snapshots(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "id INTEGER NOT NULL, ts INTEGER NOT NULL, trace_seq INTEGER NOT NULL, screen TEXT, tree BLOB, png TEXT, " +
+                    "PRIMARY KEY(session_id, id))",
+            )
+        }
+
+        const val SCHEMA_VERSION = 6
         const val SCREEN_CATEGORY = "screen"
         const val KIND_ENTER = 0
         const val KIND_EXIT = 1
         const val MAX_HOOK_PAGE = 500
         const val HOOK_PAGE_BYTES = 1_500_000L
         const val DELETE_BATCH = 50_000
+        const val DELETE_BATCH_CAPTURES = 500
+        /** Tablas v6 con rowid: se vacían por lotes al borrar la sesión. */
+        val MEM_TABLES = listOf(
+            "heap_histo_rows", "heap_histos", "heap_objects", "alloc_rows", "alloc_runs", "heap_text_hits", "heap_text_searches",
+            "capture_text", "captures", "capture_hooks",
+        )
     }
 }

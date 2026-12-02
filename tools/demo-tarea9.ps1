@@ -1,4 +1,4 @@
-# Demo Tarea 9: compila e instala el Inspector, concede lo que adb puede conceder (overlay, notificaciones,
+﻿# Demo Tarea 9: compila e instala el Inspector, concede lo que adb puede conceder (overlay, notificaciones,
 # servicio de accesibilidad), arranca inspectord, habilita -Pkg desde la pantalla Apps y abre el Inspector.
 # Uso: tools\demo-tarea9.ps1 [-Pkg com.lordmacu.fixture] [-Serial emulator-5556] [-NoBuild]
 param([string]$Pkg = 'com.lordmacu.fixture', [string]$Serial = 'emulator-5556', [switch]$NoBuild)
@@ -76,7 +76,14 @@ try {
     Start-Sleep -Seconds 1
     $nodes = Get-Nodes
     if (-not ($nodes | Where-Object { $_.text -eq $Pkg })) { throw "$Pkg no aparece en la lista de apps con launcher" }
-    $sw = $nodes | Where-Object { $_.checkable -eq 'true' -and $_.'resource-id' -eq '' } | Where-Object { $_.class -match 'View|Switch' } | Select-Object -First 1
+    # El interruptor de la fila cuyo texto es Habilitar/Habilitada (no el de exportar al cerrar ni otra tarjeta).
+    function B([string]$bounds) { if ($bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') { return @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4]) }; return $null }
+    $label = $nodes | Where-Object { $_.text -match '^Habilitad[ao]$|^Habilitar$' } | Select-Object -First 1
+    if (-not $label) { throw 'no se encontro la fila Habilitar' }
+    $lb = B $label.bounds
+    $sw = $nodes | Where-Object { $_.checkable -eq 'true' -and $_.'resource-id' -eq '' } | Where-Object {
+        $b = B $_.bounds; $b -and $b[1] -lt $lb[3] -and $b[3] -gt $lb[1] -and $b[0] -ge $lb[0]   # misma fila (solapa en vertical), a la derecha del texto
+    } | Select-Object -First 1
     if (-not $sw) { throw 'no se encontro el interruptor Habilitar' }
     if ($sw.checked -ne 'true') { Tap-Node $sw; Start-Sleep -Seconds 1 }
     $ok = $false

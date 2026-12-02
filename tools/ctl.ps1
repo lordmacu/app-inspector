@@ -1,12 +1,62 @@
-# Ejecuta InspectorCtl como root en el dispositivo: tools\ctl.ps1 launch <pkg> [--trace] | dump <pid> <seg> [...]
+﻿# Ejecuta InspectorCtl como root en el dispositivo: tools\ctl.ps1 launch <pkg> [--trace] | dump <pid> <seg> [...]
+# Memoria: captures <pkg> [--text t [--before id] | --after id] pagina con el `next` de la respuesta (con texto: --before; sin texto: --after).
 # Serie del dispositivo: $env:ANDROID_SERIAL (por defecto emulator-5556).
+# `snapshot <pkg> --png <archivo-en-la-PC>`: ctl deja la imagen en un temporal privado del dispositivo; aquí se baja y se borra.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$CtlArgs)
 $ErrorActionPreference = 'Stop'
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
 $adb = "$sdk\platform-tools\adb.exe"
 $serial = if ($env:ANDROID_SERIAL) { $env:ANDROID_SERIAL } else { 'emulator-5556' }
 
-foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,%+-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
-$inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + ($CtlArgs -join ' ')
-& $adb -s $serial shell "su 0 sh -c '$inner'"
-exit $LASTEXITCODE
+# El aviso va por la PC (no por stderr del dispositivo, que PowerShell trata como error y ensucia el JSON).
+if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'alloc') { Write-Host 'Aviso: mientras se graban asignaciones la app va unas 3× más lenta (máx. 60 s).' }
+
+$pcPng = $null
+if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'snapshot') {
+    $i = [array]::IndexOf($CtlArgs, '--png')
+    if ($i -ge 0) {
+        if ($i + 1 -ge $CtlArgs.Count) { Write-Host 'falta la ruta de --png'; exit 2 }
+        $pcPng = $CtlArgs[$i + 1]
+        $CtlArgs = @($CtlArgs | Select-Object -First ($i + 1)) + @($CtlArgs | Select-Object -Skip ($i + 2))
+    }
+}
+# Memoria: el texto libre (patrón de heap-text, --sig y --text de capture/captures) viaja codificado %XX (UTF-8) por el socket,
+# porque la línea se parte por espacios y admite pocos caracteres; el servidor lo decodifica.  El resto de argumentos va tal cual.
+function ConvertTo-PctText([string]$t) {
+    -join ([Text.Encoding]::UTF8.GetBytes($t) | ForEach-Object { if (($_ -ge 48 -and $_ -le 57) -or ($_ -ge 65 -and $_ -le 90) -or ($_ -ge 97 -and $_ -le 122) -or $_ -eq 46 -or $_ -eq 45 -or $_ -eq 95) { [string][char]$_ } else { '%{0:X2}' -f $_ } })
+}
+if ($CtlArgs.Count -ge 2 -and $CtlArgs[0] -eq 'heap-text') {
+    if ($CtlArgs.Count -lt 3 -or [string]::IsNullOrWhiteSpace($CtlArgs[2])) { Write-Host 'Escribe qué buscar'; exit 2 }
+    if ($CtlArgs[2].Length -gt 128) { Write-Host 'Texto demasiado largo (máx. 128)'; exit 2 }
+    $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2]
+}
+# Clases de arreglo ([I, [Ljava/lang/String;): '[' y ';' no pasan al sh interno (glob y separador de comandos), así que van %XX; el servidor las decodifica.
+if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -in 'heap', 'statics', 'object' -and $CtlArgs[2] -match '[\[;]') {
+    $at = $CtlArgs[2].LastIndexOf('@')
+    if ($at -ge 0) { $CtlArgs[2] = (ConvertTo-PctText $CtlArgs[2].Substring(0, $at)) + $CtlArgs[2].Substring($at) }
+    else { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }
+}
+if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -in 'capture', 'captures') {
+    for ($i = 2; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -in '--sig', '--text') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
+}
+foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,@%+$-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
+# '$' (p. ej. a.b$C.m en --method) se escapa para que el sh interno no lo expanda; el sh externo lo lee entre comillas simples.
+$inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + (($CtlArgs | ForEach-Object { $_.Replace('$', '\$') }) -join ' ')
+if (-not $pcPng) {
+    & $adb -s $serial shell "su 0 sh -c '$inner'"
+    exit $LASTEXITCODE
+}
+$out = @(& $adb -s $serial shell "su 0 sh -c '$inner'")
+$code = $LASTEXITCODE
+$devRe = '^png (/data/local/tmp/inspector-shot-[0-9a-f-]+\.png)$'
+$out | Where-Object { $_ -notmatch $devRe }
+$dev = @($out | Where-Object { $_ -match $devRe } | ForEach-Object { $Matches[1] })[0]
+if ($code -eq 0 -and $dev) {
+    $full = [IO.Path]::GetFullPath($pcPng)
+    # exec-out es binario-seguro solo si no pasa por la tubería de PowerShell: se redirige con cmd.
+    cmd /c "`"$adb`" -s $serial exec-out su 0 cat $dev > `"$full`""
+    $code = $LASTEXITCODE
+    if ($code -eq 0) { Write-Host "png -> $full ($((Get-Item $full).Length) bytes)" }
+}
+if ($dev) { & $adb -s $serial shell "su 0 rm -f $dev" | Out-Null }
+exit $code

@@ -1,6 +1,7 @@
 // Agente JVMTI: se carga al arrancar la app via wrap.<pkg> + -agentpath (ver docs/notes/2026-11-30-sigsys-child.md).
 #include <android/log.h>
 #include <jni.h>
+#include <link.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -14,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "alloc.h"
 #include "emitter.h"
 #include "filter.h"
 #include "budget.h"
@@ -22,6 +24,8 @@
 #include "hooktable.h"
 #include "jvmti.h"
 #include "launchcfg.h"
+#include "memthread.h"
+#include "nativescan.h"
 #include "options.h"
 #include "server.h"
 #include "sig.h"
@@ -57,6 +61,10 @@ Options gOpt;
 LaunchConfig gCfg;
 pid_t gActivePid = -1;
 bool gCanLocals;
+bool gCanTag;
+bool gCanAlloc;
+std::atomic<bool> gMemOn{false};  // hilo inspector-mem en marcha
+uint32_t gCaps;  // bits de AGENT_CAPS (VMInit)
 std::atomic<bool> gCapture{false};
 std::atomic<uint32_t> gEpoch{0};  // cambia con START y FILTERS: los hilos reinician su profundidad
 std::atomic<uint32_t> gMaxStr{kDefaultMaxStr};
@@ -422,7 +430,8 @@ Filter launchFilter() {
   return f;
 }
 
-void cmdConnected() { gNamesGen.fetch_add(1); }
+std::atomic<bool> gScanNewClient{false};  // cliente nuevo: el hilo inspector-scan re-emite NATIVE_LIBS
+void cmdConnected() { gNamesGen.fetch_add(1); gScanNewClient.store(true); }
 constexpr size_t kHooksAddMaxLines = 64;
 // Hilo servidor, DURANTE el comando: la respuesta va a la cola del cliente actual (emitterQueueReply no lleva la
 // generacion del cliente; llamarla despues, desde otro hilo, podria entregarla a otro cliente).
@@ -449,6 +458,18 @@ void cmdHooksAdd(uint32_t reqId, std::vector<std::string> lines) {
   WireWriter(f).hooksResult(reqId, status, r);
   if (!emitterQueueReply(f.data(), f.size())) LOGI("HOOKS_ADD %u: respuesta descartada (sin cliente o cola llena)", reqId);
 }
+// Memoria (fase 5): el hilo servidor solo deposita en el casillero; todo el trabajo es de inspector-mem.
+void cmdMem(const MemCmd& c) {
+  if (c.type == CMD_ALLOC_STOP && allocStopRequest(c.gen, c.reqId)) return;  // la corrida contesta; no pasa por el casillero
+  if (gMemOn.load() && memPost(c)) return;
+  uint8_t st = gMemOn.load() ? 1 : 2;
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  writeReplyStatus(w, c.reqId, st, 0, 0, st == 1 ? "ocupado: hay otra consulta de memoria en curso" : "no soportado");
+  // Cada pedido rechazado recibe su respuesta: con la cola llena se reintenta un rato corto (hasta 0,5 s: el hilo
+  // servidor no se queda colgado de un cliente que no lee) mientras siga el mismo cliente.
+  for (int i = 0; i < 50 && !emitterReply(c.gen, f.data(), f.size()) && emitterClientGen() == c.gen; i++) usleep(10 * 1000);
+}
 void cmdLimits(uint32_t maxStr, bool hasMaxBytes, uint32_t maxBytes) {
   gMaxStr.store(std::min(maxStr, kMaxMaxStr));
   if (hasMaxBytes) gMaxBytes.store(std::min(maxBytes, kMaxMaxBytes));
@@ -459,6 +480,7 @@ void cmdDisconnected() {
   gMaxStr.store(kDefaultMaxStr);
   gMaxBytes.store(kDefaultMaxBytes);
   setFilter(launchFilter());
+  memRequestClear();  // los handles de objeto de este cliente se borran en inspector-mem
 }
 
 // Hilo emisor, al final de cada vuelta: diagnosticos al log (nunca desde un callback de la app).
@@ -471,8 +493,73 @@ void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
 }
 
 void JNICALL serverThread(jvmtiEnv*, JNIEnv*, void* arg) {
-  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd};
+  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd, cmdMem};
   serverLoop(static_cast<int>(reinterpret_cast<intptr_t>(arg)), gOpt.uid, hooks);
+}
+
+// Corre con el lock del loader tomado: sin excepciones hacia libc y pocas asignaciones (solo nombres con ".so"; el
+// clasificador los vuelve a mirar por nombre de archivo).
+int dlCollect(dl_phdr_info* info, size_t, void* arg) {
+  try {
+    const char* n = info->dlpi_name;
+    if (n && n[0] == '/' && std::strstr(n, ".so")) static_cast<std::vector<std::string>*>(arg)->emplace_back(n);
+    return 0;
+  } catch (...) { return 1; }
+}
+
+// /proc/self/maps (los .so sueltos) + dl_iterate_phdr (los de dentro del APK: maps solo muestra base.apk).
+std::vector<NativeLib> scanNativeNow() {
+  std::string maps;
+  if (FILE* f = fopen("/proc/self/maps", "r")) {
+    char buf[8192];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && maps.size() < (8u << 20)) maps.append(buf, n);
+    fclose(f);
+  }
+  std::vector<std::string> paths = pathsFromMaps(maps);
+  paths.reserve(paths.size() + 512);
+  dl_iterate_phdr(dlCollect, &paths);
+  return scanPaths(paths);
+}
+
+// Hilo propio: el escaneo nunca corre en un callback. Escanea al arrancar, cada 200 ms si un gancho lib.load marco
+// gNativeDirty (y unas vueltas mas: la marca se pone al ENTRAR a loadLibrary, antes de que el .so este mapeado), cada
+// 30 s de respaldo (hooks=0) y al conectar un cliente. Emite solo si el conjunto cambio o hay cliente nuevo.
+void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
+  std::vector<NativeLib> last;
+  bool first = true;
+  int follow = 0;
+  uint64_t lastScan = 0;
+  for (;;) {
+    bool dirty = gNativeDirty.exchange(false);
+    if (dirty) follow = 10;
+    else if (follow > 0) { dirty = true; follow--; }
+    bool client = gScanNewClient.exchange(false);
+    uint64_t now = nowNanos();
+    if (first || dirty || client || now - lastScan >= 30'000'000'000ull) {
+      lastScan = now;
+      try {
+        std::vector<NativeLib> cur = scanNativeNow();
+        bool changed = !cur.empty() && (first || cur.size() != last.size());
+        for (size_t i = 0; !changed && i < cur.size(); i++)
+          changed = cur[i].kind != last[i].kind || cur[i].path != last[i].path;
+        if (changed || (client && !cur.empty())) {
+          std::vector<uint8_t> f;
+          WireWriter w(f);
+          w.nativeLibs(cur);
+          emit(f.data(), f.size(), Channel::Hooks);
+          LOGI("nativas: %zu librerias (nuevo=%d)", cur.size(), client ? 1 : 0);
+        }
+        last = std::move(cur);
+        first = false;
+      } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
+    }
+    // 200 ms solo mientras hay marcas recientes; en reposo 1 s. Ventana de carga: una .so cargada por dlopen desde
+    // codigo nativo (sin Runtime.loadLibrary0, p. ej. libapp.so de Flutter o WebView) no marca nada: aparece en el
+    // respaldo de 30 s o al reconectar.
+    struct timespec ts{follow > 0 ? 0 : 1, follow > 0 ? 200'000'000 : 0};
+    nanosleep(&ts, nullptr);
+  }
 }
 
 bool startAgentThread(JNIEnv* jni, const char* name, jvmtiStartFunction fn, void* arg) {
@@ -494,12 +581,14 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   if (!active()) return;
   uint64_t t0 = nowNanos();
   initValues(jni);
+  emitterSetCaps(0);  // antes del servidor: un cliente temprano recibe AGENT_CAPS (0 bits) justo despues de HELLO
   int lfd = serverListen(gActivePid);
   if (lfd < 0) { LOGI("inactivo: motivo=socket @inspector.%d", gActivePid); return; }
   bool ok = startAgentThread(jni, "inspector-emitter", emitterThread, nullptr) &&
             startAgentThread(jni, "inspector-server", serverThread, reinterpret_cast<void*>(static_cast<intptr_t>(lfd)));
   LOGI("VMInit pid=%d socket=@inspector.%d hilos=%d trace=%d", gActivePid, gActivePid, ok, gOpt.traceFromStart);
   if (!ok) LOGI("inactivo: motivo=hilos");
+  if (ok && !startAgentThread(jni, "inspector-scan", scanThread, nullptr)) LOGI("escaneo nativo: sin hilo");
   if (ok) {
     hooksSetStats(gOpt.stats);
     // Ids de los ganchos de excepciones antes de que eventsInit habilite los eventos que los leen.
@@ -517,6 +606,14 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     } else {
       LOGI("ganchos: desactivados (hooks=0)");
     }
+    // AGENT_CAPS (fase 5): las capturas solo si el motor de ganchos dinamicos esta listo; las Tasks 3-5 suman sus bits aqui.
+    gCaps = gOpt.hooks && hooksDynamicState() == 2 ? CAP_CAPTURE : 0;
+    // Heap (Task 3): hilo inspector-mem propio; necesita can_tag_objects.
+    if (gCanTag) gMemOn.store(startAgentThread(jni, "inspector-mem", memThreadMain, nullptr));
+    if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT;  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
+    else LOGI("memoria: no disponible (tags=%d)", gCanTag);
+    if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
+    emitterSetCaps(gCaps);
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
     emitterSetTick(emitterTick);
@@ -591,8 +688,12 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   want.can_get_bytecodes = pot.can_get_bytecodes;
   want.can_generate_exception_events = pot.can_generate_exception_events;  // eventos (events.cpp)
   want.can_get_line_numbers = pot.can_get_line_numbers;
+  want.can_generate_vm_object_alloc_events = pot.can_generate_vm_object_alloc_events;  // alloc.cpp
   if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
   gCanLocals = want.can_access_local_variables;
+  gCanTag = want.can_tag_objects;
+  gCanAlloc = want.can_generate_vm_object_alloc_events;
+  allocSetAvailable(gCanTag && gCanAlloc);
 
   jvmtiEventCallbacks cb{};
   cb.VMInit = onVMInit;
@@ -604,6 +705,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.Exception = onException;
   cb.ExceptionCatch = onExceptionCatch;
   cb.ThreadEnd = onThreadEnd;
+  cb.VMObjectAlloc = onVMObjectAlloc;  // habilitado solo durante una corrida (alloc.cpp)
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);
