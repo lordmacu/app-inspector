@@ -1,0 +1,87 @@
+#pragma once
+#include <atomic>
+#include <cstdint>
+
+namespace insp {
+
+// Cubeta de fichas de una captura (fase 5): `burst` fichas de golpe y `perSec` por segundo despues. Sin locks: GCRA
+// ("theoretical arrival time") en un solo atomico de 64 bits, un CAS por intento; apta para el callback del gancho.
+// Una ficha cuesta interval = 1e9 / perSec ns; hay lugar si max(tat, now) + interval <= now + burst * interval.
+class TokenBucket {
+ public:
+  // La primera vez la cubeta queda llena. Despues conserva las fichas disponibles (recortadas al nuevo `burst`): un
+  // cambio de ritmo en caliente no pierde ni inventa fichas. Lo llama un solo hilo a la vez (el servidor, con gDynMu).
+  void configure(uint32_t perSec, uint32_t burst, uint64_t nowNs) noexcept {
+    if (perSec < 1) perSec = 1;
+    if (burst < 1) burst = 1;
+    uint64_t interval = 1000000000ull / perSec;
+    if (!configured_.load(std::memory_order_acquire)) {
+      interval_.store(interval, std::memory_order_relaxed);
+      burst_.store(burst, std::memory_order_relaxed);
+      tat_.store(0, std::memory_order_relaxed);  // tat <= now: llena
+      configured_.store(true, std::memory_order_release);
+      return;
+    }
+    uint64_t oldI = interval_.load(std::memory_order_relaxed);
+    uint64_t oldB = burst_.load(std::memory_order_relaxed);
+    uint64_t tat = tat_.load(std::memory_order_acquire);
+    for (;;) {
+      uint64_t debt = tat > nowNs ? tat - nowNs : 0;     // fichas gastadas aun no repuestas, en ns del ritmo viejo
+      double avail = static_cast<double>(oldB) - static_cast<double>(debt) / static_cast<double>(oldI);
+      if (avail < 0) avail = 0;
+      if (avail > burst) avail = burst;
+      auto newDebt = static_cast<uint64_t>((static_cast<double>(burst) - avail) * static_cast<double>(interval) + 0.5);
+      uint64_t next = newDebt ? nowNs + newDebt : 0;
+      if (tat_.compare_exchange_weak(tat, next, std::memory_order_acq_rel)) break;
+    }
+    interval_.store(interval, std::memory_order_relaxed);
+    burst_.store(burst, std::memory_order_relaxed);
+  }
+
+  // true si habia ficha (y la gasta).
+  bool take(uint64_t nowNs) noexcept {
+    uint64_t interval = interval_.load(std::memory_order_relaxed);
+    uint64_t limit = nowNs + burst_.load(std::memory_order_relaxed) * interval;
+    uint64_t tat = tat_.load(std::memory_order_acquire);
+    for (;;) {
+      uint64_t next = (tat > nowNs ? tat : nowNs) + interval;
+      if (next > limit) return false;
+      if (tat_.compare_exchange_weak(tat, next, std::memory_order_acq_rel)) return true;
+    }
+  }
+
+ private:
+  std::atomic<uint64_t> tat_{0}, interval_{50000000}, burst_{50};
+  std::atomic<bool> configured_{false};
+};
+
+// Presupuesto de bytes de un gancho capture (el limitador real de las capturas): GCRA en bytes en un solo atomico.
+// admit: queda presupuesto (tat <= now + rafaga). charge: despues de la copia se cobra el tamano real de la trama, asi
+// que se pasa a lo sumo por una trama por hilo concurrente (admit lee, no reserva; cada trama acotada por bytes x copias).
+// Se cobra aunque la trama no salga: la CPU de la copia ya se gasto. Sin locks; apto para el callback.
+// 32 KiB/s: medido en el emulador compartido (0,6-1,2 ms por captura de ~0,8 KiB, con y sin CheckJNI) da ~40 capturas/s,
+// unos 25-50 ms/s de CPU sostenida (<= 5 % de un nucleo); la rafaga de 1 MiB deja pasar enteras ~1200 capturas chicas.
+constexpr uint64_t kCaptureBytesPerSec = 32 * 1024, kCaptureBurstBytes = 1024 * 1024;
+class ByteBudget {
+ public:
+  constexpr ByteBudget() = default;
+  constexpr ByteBudget(uint64_t perSec, uint64_t burst) : perSec_(perSec), burstNs_(burst * 1000000000ull / perSec) {}
+  bool admit(uint64_t nowNs) const noexcept { return tat_.load(std::memory_order_acquire) <= nowNs + burstNs_; }
+  void charge(uint64_t nowNs, uint64_t bytes) noexcept {
+    uint64_t cost = bytes * 1000000000ull / perSec_;
+    uint64_t tat = tat_.load(std::memory_order_acquire);
+    while (!tat_.compare_exchange_weak(tat, (tat > nowNs ? tat : nowNs) + cost, std::memory_order_acq_rel)) {}
+  }
+
+ private:
+  std::atomic<uint64_t> tat_{0};
+  uint64_t perSec_ = kCaptureBytesPerSec, burstNs_ = kCaptureBurstBytes * 1000000000ull / kCaptureBytesPerSec;
+};
+
+// Contadores acumulados de un gancho capture: omitidas (sin ficha, sin lugar o trama descartada) y recortadas (copia con
+// alguna bandera). reported* = lo ultimo que salio en un HOOK (captura o resumen): el resumen por segundo solo sale si cambio.
+struct CaptureCounters {
+  std::atomic<uint32_t> omitted{0}, truncated{0}, reportedOmitted{0}, reportedTruncated{0};
+};
+
+}  // namespace insp

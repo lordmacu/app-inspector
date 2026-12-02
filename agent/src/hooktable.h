@@ -35,6 +35,18 @@ namespace insp {
 //   entrada (descarte contado) y su retorno sale con UNREADABLE en lo capturado; nunca datos de otra llamada.
 // - byte[] -> BYTES (tope LIMITS y presupuesto por trama, hookValueCap). Toda operacion de arreglo se hace solo sobre
 //   instancias reales de [B (si no, UNREADABLE).
+// - Categoria "capture" (fase 5; gramatica en hookspec.h): solo pasos COPY. this/argN/args en onEntry y ret en onReturn,
+//   profundidad 1..8 (1 = solo el objeto). Sin estado entre entrada y retorno: arm pone breakpoint de entrada y en todos
+//   los return* y el callback (captureFire, hooks.cpp) usa la especificacion VIGENTE: repetir una linea con el mismo
+//   (clase, metodo, firma, nombre) publica pasos y opciones nuevos por puntero atomico (tope 1024 distintas) y conserva
+//   el hookId. Firma "*": todas las sobrecargas del nombre (salvo nativas/abstractas) con el mismo hookId; el HOOK lleva
+//   la firma de la que corrio. Por disparo: presupuesto de bytes del gancho (32 KiB/s, 1 MiB de rafaga; constantes) ->
+//   ficha de la cubeta (porSeg/rafaga, por defecto 1000/1000: solo freno) -> lugar (32 KiB de reserva en el ring o
+//   <= 2 MiB fuera del ring) -> copias acotadas (nodos, campos, elems, bytes por copia; `ms` por disparo; objcopy.h) ->
+//   HOOK [INT omitidas, INT recortadas, STRING firma, BYTES copia...] (pasos "this", "argN", "ret"). Sin presupuesto,
+//   sin ficha, sin lugar, excepcion ajena pendiente o trama descartada -> omitidas++; copia con banderas ->
+//   recortadas++. Cada segundo el emisor manda un HOOK de resumen [omitidas, recortadas] si cambiaron sin captura.
+//   Una captura convive con el gancho comun del mismo metodo (los dos disparan).
 
 // Pasos de extraccion de un gancho. Solo lectura con JNI/JVMTI: nunca se ejecuta codigo Java de la app.
 // Indices de argumento: 0-based sobre los parametros de la firma (sin this); -1 = this (solo en FIELD).
@@ -143,7 +155,7 @@ enum : uint8_t {
 struct CaptureOpts {
   uint16_t nodes = 128, fields = 64, elems = 32;
   uint32_t bytes = 16384;
-  uint16_t ms = 2, perSec = 20, burst = 50;
+  uint16_t ms = 2, perSec = 1000, burst = 1000;  // porSeg/rafaga: solo freno de un metodo caliente; el limite real es ByteBudget (ratelimit.h)
   bool off = false;
   bool operator==(const CaptureOpts& o) const {
     return nodes == o.nodes && fields == o.fields && elems == o.elems && bytes == o.bytes && ms == o.ms &&
@@ -254,6 +266,8 @@ bool validateHook(const HookSpec& h, std::string& why);
 // validateHook(table[i]) + que (clase, metodo, firma) no aparezca antes en la tabla ("duplicado del gancho N").
 bool validateHook(const HookSpec* table, size_t i, std::string& why);
 // Ganchos dinamicos (idempotencia): indice de la entrada de table[0, n) con el mismo (clase, metodo, firma) que h, o -1.
+// Una linea capture solo coincide con otra capture del mismo (clase, metodo, firma, nombre) (hooks.cpp le actualiza
+// pasos y opciones); un gancho comun nunca coincide con una captura.
 // Las fijas de categoria "prueba" de [0, fixedCount) solo cuentan si testHooks (fuera de la fixture no se arman: una
 // linea igual tiene que ocupar su propia ranura, no devolver un gancho que nunca se arma).
 int findSameHook(const HookSpec* table, size_t n, size_t fixedCount, bool testHooks, const HookSpec& h);

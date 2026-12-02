@@ -91,6 +91,10 @@ const char* dropWhyName(DropWhy why) noexcept;
 uint64_t ringFullDropped(Channel ch) noexcept;
 // Funcion que el hilo emisor llama al final de cada vuelta (logs de diagnostico fuera de los callbacks). nullptr = nada.
 void emitterSetTick(void (*fn)()) noexcept;
+// Capturas (fase 5): funcion que el emisor llama en cada vuelta, despues de drenar los rings, para agregar a la tanda los
+// HOOK de resumen [INT omitidas, INT recortadas] de los ganchos capture cuyos contadores cambiaron sin captura nueva
+// (ella misma se limita a una vez por segundo). La registra el motor de ganchos. nullptr = nada.
+void emitterSetCaptureSummaries(void (*fn)(std::vector<uint8_t>& out)) noexcept;
 
 // Cota del registro de HOOK_DEF (suma de los largos de las tramas registradas).
 constexpr size_t kHookDefRegistryBytes = 1u << 20;

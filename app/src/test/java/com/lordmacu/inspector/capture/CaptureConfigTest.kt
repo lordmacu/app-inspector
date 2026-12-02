@@ -9,13 +9,13 @@ class CaptureConfigTest {
 
     @Test fun defaultLineGolden() {
         assertEquals(
-            "Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*3,args*3|ret*3|nodos=128,campos=64,elems=32,bytes=16384,ms=2,porSeg=20,rafaga=50",
+            "Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*3,args*3|ret*3|nodos=128,campos=64,elems=32,bytes=16384,ms=2,porSeg=1000,rafaga=1000",
             base.defaultLine(),
         )
     }
 
     @Test fun offAddsOff() {
-        assertTrue(base.copy(on = false).defaultLine().endsWith(",rafaga=50,off"))
+        assertTrue(base.copy(on = false).defaultLine().endsWith(",rafaga=1000,off"))
         assertFalse(base.defaultLine().contains("off"))
     }
 
