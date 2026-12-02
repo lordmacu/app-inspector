@@ -20,6 +20,9 @@ data class ObfField(val name: String, val type: String)
 /** [line] = línea real (o la ofuscada si el mapping no trae líneas para ese marco). */
 data class RealFrame(val className: String, val method: String, val line: Int)
 
+/** Clases (firma ofuscada) y métodos (firma de clase ofuscada, nombre ofuscado) cuyo nombre real contiene un texto. */
+class ObfCandidates(val classSigs: Set<String>, val methods: Set<Pair<String, String>>)
+
 class Deobfuscator(private val m: R8Mapping) {
     private val byReal = IntArray(m.cpool.count) { -1 }
     private val byObf = IntArray(m.cpool.count) { -1 }
@@ -144,6 +147,23 @@ class Deobfuscator(private val m: R8Mapping) {
             ranged.add(RealFrame(cls, name, l))
         }
         return if (ranged.isNotEmpty()) ranged else plain.toList()
+    }
+
+    /** Clases y métodos ofuscados cuyo nombre real contiene [text] (sin distinguir mayúsculas). */
+    fun obfCandidates(text: String): ObfCandidates {
+        val classes = HashSet<String>(); val methods = HashSet<Pair<String, String>>()
+        if (text.isEmpty()) return ObfCandidates(classes, methods)
+        for (c in 0 until m.classCount) {
+            val obf = m.cpool.get(m.cObf[c]); if (obf.startsWith(REMOVED)) continue
+            val sig = sigOf(obf)
+            if (m.cpool.get(m.cReal[c]).contains(text, ignoreCase = true)) classes.add(sig)
+            val first = m.cFirst[c]
+            for (i in first until first + m.cCount[c]) {
+                val o = i * STRIDE
+                if (m.members[o + FLAGS] and F_FIELD == 0 && m.members[o + OWNER] < 0 && m.pool.get(m.members[o + REAL]).contains(text, ignoreCase = true)) methods.add(sig to m.pool.get(m.members[o + OBF]))
+            }
+        }
+        return ObfCandidates(classes, methods)
     }
 
     /** Pares (nombre real, nombre ofuscado), ambos con puntos; para traducir filtros. */

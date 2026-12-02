@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.store.EventRow
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.store.TraceQuery
+import com.lordmacu.inspector.store.TraceSearch
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
 import com.lordmacu.inspector.wire.WireValue
@@ -248,23 +250,49 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
     val currentLive by rememberUpdatedState(live)
     LaunchedEffect(feed) { feed.run { currentLive.eventCount } }
 
-    val rows by feed.rows.collectAsState()
-    val defs by feed.defs.collectAsState()
-    val threads by feed.threads.collectAsState()
-    val follow by feed.follow.collectAsState()
+    val feedRows by feed.rows.collectAsState()
+    val feedDefs by feed.defs.collectAsState()
+    val feedThreads by feed.threads.collectAsState()
+    val feedFollow by feed.follow.collectAsState()
+    // Búsqueda/filtros sobre toda la sesión (no solo la ventana en memoria): sin "seguir", paginada por la consulta.
+    var tq by remember { mutableStateOf(TraceQuery()) }
+    val searching = !tq.isEmpty
+    var found by remember { mutableStateOf<List<EventRow>>(emptyList()) }
+    var foundDefs by remember { mutableStateOf<Map<Long, AgentMessage.MethodDef>>(emptyMap()) }
+    var foundThreads by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var busy by remember { mutableStateOf(false) }
+    val allThreads by produceState(emptyMap<Int, String>(), store, live.sessionId) { value = withContext(Dispatchers.IO) { runCatching { store.threads(live.sessionId) }.getOrDefault(emptyMap()) } }
+    val allScreens by produceState(emptyList<com.lordmacu.inspector.screens.ScreenSpan>(), store, live.sessionId) { value = withContext(Dispatchers.IO) { runCatching { store.screens(live.sessionId) }.getOrDefault(emptyList()) } }
+    val effQ = remember(tq, filter?.range) { if (tq.seqRange == null && filter != null) tq.copy(seqRange = filter.range) else tq }
+    var more by remember(effQ, mapping) { mutableStateOf(0) }  // sube al pedir la página siguiente; se reinicia con otra consulta
+    LaunchedEffect(effQ, mapping, more) {
+        if (!searching) { found = emptyList(); busy = false; return@LaunchedEffect }
+        if (more == 0) delay(300)  // espera a que termine de teclear
+        busy = true
+        try {
+            withContext(Dispatchers.IO) {
+                val keys = TraceSearch.keysMatching(store, live.sessionId, effQ, mapping)
+                val after = if (more == 0) 0L else found.lastOrNull()?.seq ?: 0L
+                val page = TraceSearch.page(store, live.sessionId, effQ, keys, after, PAGE)
+                foundDefs = store.methods(live.sessionId); foundThreads = store.threads(live.sessionId)
+                found = if (more == 0) page else found + page
+            }
+        } finally { busy = false }
+    }
+    val rows = if (searching) found else feedRows
+    val defs = if (searching) foundDefs else feedDefs
+    val threads = if (searching) foundThreads else feedThreads
+    val follow = feedFollow && !searching
     val shownDefs = remember(defs, names) { resolvedDefs(defs, names) }
-    var query by remember { mutableStateOf("") }
     var selected by remember(feed) { mutableStateOf<EventRow?>(null) }
     var detail by remember(feed) { mutableStateOf<EventRow?>(null) }
     val listState = rememberLazyListState()
 
     // Formato (y traducción con el mapping) fuera del hilo principal: con miles de clases y 500+ filas daría tirones.
-    val shown by produceState(emptyList<Pair<EventRow, String>>(), rows, defs, names, query) {  // no shownDefs: su equals resolvería todo en main
+    val shown by produceState(emptyList<Pair<EventRow, String>>(), rows, defs, names) {  // no shownDefs: su equals resolvería todo en main
         val shownDefs = resolvedDefs(defs, names)
         value = withContext(Dispatchers.Default) {
-            val q = query.trim()
-            val lines = rows.mapNotNull { r -> TextFormat.line(r.message, shownDefs)?.let { r to it } }
-            if (q.isEmpty()) lines else lines.filter { it.second.contains(q, ignoreCase = true) }
+            rows.mapNotNull { r -> TextFormat.line(r.message, shownDefs)?.let { r to it } }
         }
     }
 
@@ -284,8 +312,8 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
     LaunchedEffect(feed, shown.isNotEmpty()) {
         if (filter != null && shown.isNotEmpty()) listState.scrollToItem(shown.lastIndex)
     }
-    LaunchedEffect(feed, follow) {
-        if (!follow) snapshotFlow { listState.firstVisibleItemIndex }.filter { it == 0 }.collect { feed.loadOlder() }
+    LaunchedEffect(feed, follow, searching) {
+        if (!follow && !searching) snapshotFlow { listState.firstVisibleItemIndex }.filter { it == 0 }.collect { feed.loadOlder() }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -295,14 +323,10 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
                 Text(if (live.capturing) " Pausar" else " Grabar")
             }
             Spacer(Modifier.width(6.dp))
-            OutlinedTextField(
-                value = query, onValueChange = { query = it }, singleLine = true,
-                placeholder = { Text("Buscar", fontSize = 12.sp) },
-                textStyle = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f),
-            )
-            if (!follow && filter == null) TextButton(onClick = { feed.follow.value = true }) { Text("Seguir") }
+            Spacer(Modifier.weight(1f))
+            if (!follow && filter == null && !searching) TextButton(onClick = { feed.follow.value = true }) { Text("Seguir") }
         }
+        TraceFilterBar(tq, { tq = it }, allThreads, allScreens, busy, searching && !busy && found.isEmpty(), onCancel = { tq = TraceQuery() })
         if (filter != null || mapping != null) {
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 if (filter != null) {
@@ -348,6 +372,7 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
                 )
             }
         }
+        if (searching && !busy && found.size >= PAGE) TextButton(onClick = { more++ }) { Text("Cargar más resultados") }
         detail?.let { d ->
             Column(
                 Modifier
