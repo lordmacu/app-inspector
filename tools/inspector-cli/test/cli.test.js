@@ -146,3 +146,19 @@ test('raw valida el comando y -- termina las opciones', async () => {
   assert.equal(r.code, 0);
   assert.equal(srv.lines.at(-3), `find-value ${PKG} --texto`);
 });
+
+test('exceptions y follow (fase 4): línea real y respuesta con sessionId', async () => {
+  const e = await run(NV, 'raw', PKG, 'exceptions', 'live');
+  assert.equal(e.code, 0);
+  assert.equal(srv.lines.at(-1), `exceptions ${PKG} live`);
+  const ej = JSON.parse(e.out);
+  assert.equal(ej.sessionId, 7);
+  assert.ok(Array.isArray(ej.exceptions));
+  const f = await run(NV, 'raw', PKG, 'follow', '7', '--method', 'com.x.A.f', '--ret');
+  assert.equal(f.code, 0);
+  assert.equal(srv.lines.at(-1), `follow ${PKG} 7 --method com.x.A.f --ret`);
+  assert.equal(JSON.parse(f.out).sessionId, 7);
+  const h = await run('--human', NV, 'raw', PKG, 'exceptions', '7');
+  assert.match(h.out, /sessionId: 7/);
+  assert.match(h.out, /kind: throw/);
+});
