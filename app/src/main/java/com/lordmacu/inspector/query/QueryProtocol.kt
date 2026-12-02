@@ -15,6 +15,27 @@ sealed interface QueryRequest {
     data class Sessions(val pkg: String) : QueryRequest
     /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
     data class Follow(val pkg: String, val session: Long?, val hash: Int?, val method: String?) : QueryRequest
+
+    // ---- Memoria (fase 5): nombres reales; los topes ya vienen recortados al rango admitido ----
+    sealed interface MemoryQuery : QueryRequest
+    data class HeapHisto(val pkg: String, val top: Int) : MemoryQuery
+    data class Heap(val pkg: String, val cls: String, val max: Int, val sub: Boolean) : MemoryQuery
+    /** Por [handle] o por [cls]+[hash] (hexadecimal en la línea, aquí con signo); [field] = índice a abrir, [from] = desde dónde (arreglos). */
+    data class Object(val pkg: String, val handle: Long?, val cls: String?, val hash: Int?, val field: Int?, val from: Int) : MemoryQuery
+    data class Referrers(val pkg: String, val handle: Long) : MemoryQuery
+    data class Alloc(val pkg: String, val seconds: Int, val every: Int) : MemoryQuery
+    data class Statics(val pkg: String, val cls: String, val field: Int?) : MemoryQuery
+    /** [pattern] ya decodificado (texto, o dígitos hex si [hex]); [where] = bits 1 String, 2 char[], 4 byte[]. */
+    data class HeapText(val pkg: String, val pattern: String, val ignoreCase: Boolean, val hex: Boolean, val where: Int, val max: Int) : MemoryQuery
+    data class Capture(
+        val pkg: String, val cls: String, val method: String, val sig: String?, val depth: Int,
+        val copyThis: Boolean, val copyArgs: Boolean, val copyRet: Boolean, val rate: Int?, val off: Boolean,
+    ) : MemoryQuery
+    data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long) : MemoryQuery
+    data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
+
+    /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
+    data class Invalid(val message: String) : QueryRequest
 }
 
 /** Una línea de texto por pedido; respuesta `ok <n>\n` + n bytes de JSON, o `err <motivo>\n`. Nunca se ejecuta nada. */
@@ -43,6 +64,118 @@ object QueryProtocol {
         return v.takeIf { it.length in 1..64 && it.none { c -> c < ' ' || c.code == 127 } }
     }
 
+    private val CLASS_TOKEN = Regex("^[A-Za-z0-9_.$]{1,200}$")
+    private val CLASS_AT_HASH = Regex("^([A-Za-z0-9_.$]{1,200})@([0-9a-fA-F]{1,8})$")
+    // texto libre (patrón de heap-text, --sig, --text): siempre %XX; ctl.ps1 lo codifica y InspectorCtl lo pasa tal cual
+    private val TEXT_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,300}$")
+
+    /** Texto UTF-8 con %XX (patrón de `heap-text`, `--sig`, `--text`); null si es inválido, vacío, con controles o de más de 128 caracteres. */
+    internal fun decodeText(t: String): String? {
+        if (!TEXT_TOKEN.matches(t)) return null
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < t.length) {
+            if (t[i] == '%') {
+                val h = t.substring(i + 1, minOf(i + 3, t.length))
+                if (h.length != 2 || !h.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+                out.write(h.toInt(16)); i += 3
+            } else { out.write(t[i].code); i++ }
+        }
+        val v = try {
+            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) { return null }
+        return v.takeIf { it.length in 1..128 && it.none { c -> c < ' ' || c.code == 127 } }
+    }
+
+    /** Opciones `--x [valor]` desde [from]; null si hay una desconocida, repetida o sin valor. */
+    private fun opts(t: List<String>, from: Int, valued: Set<String>, flags: Set<String>): Map<String, String?>? {
+        val m = HashMap<String, String?>()
+        var i = from
+        while (i < t.size) {
+            val k = t[i]
+            when {
+                k in flags && k !in m -> { m[k] = null; i++ }
+                k in valued && k !in m && i + 1 < t.size -> { m[k] = t[i + 1]; i += 2 }
+                else -> return null
+            }
+        }
+        return m
+    }
+
+    /** Entero >= 0 recortado a [lo]..[hi]; [def] si falta; null si no es número. */
+    private fun num(s: String?, def: Int, lo: Int, hi: Int): Int? =
+        if (s == null) def else s.toIntOrNull()?.takeIf { it >= 0 }?.coerceIn(lo, hi)
+
+    /** (válido, id): sin valor o `live` = (true, null). */
+    private fun sessionOf(s: String?): Pair<Boolean, Long?> {
+        if (s == null || s == "live") return true to null
+        val id = s.toLongOrNull()?.takeIf { it > 0 }
+        return (id != null) to id
+    }
+
+    private fun isHex(s: String) = s.isNotEmpty() && s.length % 2 == 0 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+    private fun whereBits(w: String?): Int? {
+        if (w == null) return 7
+        val parts = w.split(',')
+        if (parts.any { it != "s" && it != "c" && it != "b" }) return null
+        return parts.distinct().sumOf { if (it == "s") 1 else if (it == "c") 2 else 4 }
+    }
+
+    private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
+        "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 1000)?.let { QueryRequest.HeapHisto(pkg, it) } }
+        "heap" -> if (p.size < 3 || !CLASS_TOKEN.matches(p[2])) null
+            else opts(p, 3, setOf("--max"), setOf("--sub"))?.let { o -> num(o["--max"], 200, 1, 1000)?.let { QueryRequest.Heap(pkg, p[2], it, "--sub" in o) } }
+        "object" -> if (p.size < 3) null else opts(p, 3, setOf("--field", "--from"), emptySet())?.let { o ->
+            val f = o["--field"]?.toIntOrNull()?.takeIf { it >= 0 }
+            val from = num(o["--from"], 0, 0, Int.MAX_VALUE)
+            if ((o["--field"] != null && f == null) || from == null) null
+            else CLASS_AT_HASH.matchEntire(p[2])?.let { QueryRequest.Object(pkg, null, it.groupValues[1], it.groupValues[2].toLong(16).toInt(), f, from) }
+                ?: p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Object(pkg, it, null, null, f, from) }
+        }
+        "referrers" -> if (p.size == 3) p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Referrers(pkg, it) } else null
+        "alloc" -> if (p.size < 3) null else p[2].toIntOrNull()?.takeIf { it >= 1 }?.let { sec ->
+            opts(p, 3, setOf("--every"), emptySet())?.let { o -> num(o["--every"], 64, 1, 65536)?.let { QueryRequest.Alloc(pkg, minOf(sec, 60), it) } }
+        }
+        "statics" -> if (p.size < 3 || !CLASS_TOKEN.matches(p[2])) null else opts(p, 3, setOf("--field"), emptySet())?.let { o ->
+            val f = o["--field"]?.toIntOrNull()?.takeIf { it >= 0 }
+            if (o["--field"] != null && f == null) null else QueryRequest.Statics(pkg, p[2], f)
+        }
+        "heap-text" -> if (p.size < 3) null else opts(p, 3, setOf("--in", "--max"), setOf("--ci", "--hex"))?.let { o ->
+            val pat = decodeText(p[2])
+            val where = whereBits(o["--in"])
+            val max = num(o["--max"], 100, 1, 500)
+            when {
+                pat == null || where == null || max == null -> null
+                "--hex" in o && !isHex(pat.filterNot { it.isWhitespace() }) ->
+                    QueryRequest.Invalid("Hex inválido: usa pares de dígitos (0-9, a-f), por ejemplo 6a7b")
+                else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max)
+            }
+        }
+        "capture" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null
+            else opts(p, 3, setOf("--sig", "--depth", "--rate"), setOf("--no-this", "--no-args", "--no-ret", "--off"))?.let { o ->
+                val sig = o["--sig"]?.let { decodeText(it) }
+                val depth = num(o["--depth"], 3, 1, 8)
+                val rate = o["--rate"]?.let { num(it, 20, 1, 1000) }
+                if ((o["--sig"] != null && sig == null) || depth == null || (o["--rate"] != null && rate == null)) null
+                else QueryRequest.Capture(pkg, p[2].substringBeforeLast('.'), p[2].substringAfterLast('.'), sig, depth,
+                    "--no-this" !in o, "--no-args" !in o, "--no-ret" !in o, rate, "--off" in o)
+            }
+        "captures" -> opts(p, 2, setOf("--session", "--method", "--text", "--limit", "--after"), emptySet())?.let { o ->
+            val (ok, sid) = sessionOf(o["--session"])
+            val method = o["--method"]?.takeIf { METHOD_TOKEN.matches(it) }
+            val text = o["--text"]?.let { decodeText(it) }
+            val limit = num(o["--limit"], 50, 1, 200)
+            val after = if (o["--after"] == null) 0L else o["--after"]!!.toLongOrNull()?.takeIf { it >= 0 }
+            if (!ok || (o["--method"] != null && method == null) || (o["--text"] != null && text == null) || limit == null || after == null) null
+            else QueryRequest.Captures(pkg, sid, method, text, limit, after)
+        }
+        "capture-get" -> if (p.size < 3) null else p[2].toLongOrNull()?.takeIf { it > 0 }?.let { id ->
+            opts(p, 3, setOf("--session"), emptySet())?.let { o -> sessionOf(o["--session"]).let { (ok, sid) -> if (ok) QueryRequest.CaptureGet(pkg, id, sid) else null } }
+        }
+        else -> null
+    }
+
     fun parse(line: String): QueryRequest? {
         val p = line.trim().split(' ')
         val pkg = p.getOrNull(1)?.takeIf { PackageGuard.isValidName(it) } ?: return null
@@ -65,7 +198,7 @@ object QueryProtocol {
                 if (v == null || n == null || n <= 0 || n > MAX_MAPPING_BYTES) null else QueryRequest.MappingPut(pkg, v, n)
             }
             p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
-            else -> null
+            else -> parseMemory(p[0], pkg, p)
         }
     }
 

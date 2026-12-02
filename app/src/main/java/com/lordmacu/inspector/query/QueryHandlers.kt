@@ -20,6 +20,18 @@ import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
+import com.lordmacu.inspector.memory.AllocRun
+import com.lordmacu.inspector.memory.HeapHisto
+import com.lordmacu.inspector.memory.MemoryException
+import com.lordmacu.inspector.memory.MemoryJson
+import com.lordmacu.inspector.memory.MemoryPersistence
+import com.lordmacu.inspector.memory.MemoryRepo
+import com.lordmacu.inspector.memory.TextSearch
+import com.lordmacu.inspector.memory.TextTarget
+import com.lordmacu.inspector.wire.AgentMessage
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -211,5 +223,92 @@ open class QueryHandlers(
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
     }
 
-    private companion object { const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L }
+    /** Repo de memoria de la sesión viva de [pkg] y su id; sobrescribible en pruebas. La persistencia real la conecta 7b (hoy no guarda). */
+    open fun memoryRepo(pkg: String): Pair<MemoryRepo, Long> {
+        val svc = service()
+        val live = svc.live.value[pkg]?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
+            ?: throw QueryException("sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando")
+        val rpc = svc.rpc(pkg) ?: throw QueryException("sin conexión con el agente de $pkg: lánzala de nuevo con app-launch")
+        val info = svc.storeFor(pkg).sessions().firstOrNull { it.id == live.sessionId }
+        val d = info?.let { runCatching { svc.mappingFor(pkg, it.versionName) }.getOrNull() }
+        return MemoryRepo(rpc, NoPersistence, live.sessionId, NameResolver.of(d), d, System::currentTimeMillis) to live.sessionId
+    }
+
+    private object NoPersistence : MemoryPersistence {
+        override fun saveHisto(sessionId: Long, h: HeapHisto) = 0L
+        override fun saveObject(sessionId: Long, o: AgentMessage.HeapObject) = 0L
+        override fun saveTextSearch(sessionId: Long, s: TextSearch) = 0L
+        override fun saveAllocRun(sessionId: Long, r: AllocRun) = 0L
+    }
+
+    /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
+    private fun <T> mem(timeoutMs: Long = MEM_TIMEOUT_MS, f: suspend () -> T): T = try {
+        runBlocking { withTimeout(timeoutMs) { f() } }
+    } catch (e: MemoryException) {
+        throw QueryException(e.message ?: "error de memoria")
+    } catch (e: TimeoutCancellationException) {
+        throw QueryException("tiempo agotado: la app no respondió a la consulta de memoria")
+    } catch (e: IllegalArgumentException) {
+        throw QueryException(e.message ?: "pedido inválido")
+    }
+
+    /** Comandos de memoria de la PC. Los handles valen mientras la sesión viva siga conectada a la app. */
+    open fun memory(req: QueryRequest.MemoryQuery): ByteArray = when (req) {
+        is QueryRequest.HeapHisto -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val h = mem { repo.histo() }
+            MemoryJson.histo(sid, h.pauseNs, h.objects, h.bytes, h.rows.take(req.top))
+        }
+        is QueryRequest.Heap -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            MemoryJson.heap(sid, req.cls, mem { repo.find(req.cls, req.max, req.sub) })
+        }
+        is QueryRequest.Object -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            mem {
+                suspend fun open(h: Long) = repo.open(h, req.field, req.from).let { MemoryJson.opened(sid, it.value, it.truncated, it.pauseNs) }
+                if (req.handle != null) open(req.handle)
+                else {
+                    val o = repo.find(req.cls!!, 1, false, req.hash).objects.firstOrNull()
+                        ?: throw QueryException("El objeto ya no existe (lo liberó el recolector) o no es de esa clase")
+                    if (req.field == null && req.from == 0) MemoryJson.opened(sid, o, false, 0) else open(o.handle)
+                }
+            }
+        }
+        is QueryRequest.Referrers -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            mem { repo.referrers(req.handle) }.let { MemoryJson.refs(sid, it.value, it.truncated, it.pauseNs) }
+        }
+        is QueryRequest.Alloc -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            MemoryJson.alloc(sid, mem(req.seconds * 1000L + MEM_TIMEOUT_MS) { repo.alloc(req.seconds, req.every, emptyFlow()) })
+        }
+        is QueryRequest.Statics -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            mem {
+                val r = repo.statics(req.cls)
+                // una vista por classloader: con --field se abre la inicializada (o la primera)
+                if (req.field == null) MemoryJson.statics(sid, r.objects, r.truncated, r.pauseNs)
+                else {
+                    val v = r.objects.firstOrNull { it.size and 4L != 0L } ?: r.objects.firstOrNull()
+                        ?: throw QueryException("La clase ${req.cls} no está cargada en la app")
+                    repo.open(v.handle, req.field).let { MemoryJson.opened(sid, it.value, it.truncated, it.pauseNs) }
+                }
+            }
+        }
+        is QueryRequest.HeapText -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val where = buildSet {
+                if (req.where and 1 != 0) add(TextTarget.STRING)
+                if (req.where and 2 != 0) add(TextTarget.CHARS)
+                if (req.where and 4 != 0) add(TextTarget.BYTES)
+            }
+            MemoryJson.text(sid, mem { repo.searchText(req.pattern, req.hex, req.ignoreCase, where, req.max) })
+        }
+        // Depende del almacén de capturas (7b) y de la configuración con envío al agente (8b): se conectan al fusionar.
+        is QueryRequest.Capture, is QueryRequest.Captures, is QueryRequest.CaptureGet ->
+            throw QueryException("las capturas desde la PC aún no están disponibles en esta compilación")
+    }.toByteArray()
+
+    private companion object { const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L }
 }

@@ -1,0 +1,140 @@
+package com.lordmacu.inspector.memory
+
+import com.lordmacu.inspector.ui.bubble.TextHit
+import com.lordmacu.inspector.util.Json
+import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.AllocFrame
+import com.lordmacu.inspector.wire.CopyNode
+import com.lordmacu.inspector.wire.HeapField
+import com.lordmacu.inspector.wire.HeapRef
+import com.lordmacu.inspector.wire.HistoRow
+import com.lordmacu.inspector.wire.ObjCopy
+import com.lordmacu.inspector.wire.TextFormat
+import com.lordmacu.inspector.wire.WireValue
+import java.util.Locale
+
+/**
+ * JSON de las consultas de memoria de la PC. Todo lo que recibe ya trae nombres reales (lo traduce [MemoryRepo]), salvo las
+ * copias de capturas, que se guardan crudas: ahí [cls] pasa cada nombre por el mapping de la sesión. Los hashes van con signo
+ * (como en `follow`); dentro de `Clase@hash` van en hexadecimal, que es lo que acepta `object`.
+ */
+object MemoryJson {
+    private fun ms(ns: Long) = String.format(Locale.ROOT, "%.1f", ns / 1e6)
+    private fun hex(h: Int) = Integer.toHexString(h)
+    private fun num(d: Double) = if (d.isNaN() || d.isInfinite()) Json.quote(d.toString()) else d.toString()
+
+    /** Valor suelto: números y booleanos tal cual, cadenas escapadas, objetos `"Clase@hash"`, arreglos `"Clase[n]@hash"`. */
+    fun value(v: WireValue, cls: (String) -> String = { it }): String = when (v) {
+        WireValue.Void, WireValue.Null -> "null"
+        is WireValue.IntV -> v.v.toString()
+        is WireValue.LongV -> v.v.toString()
+        is WireValue.FloatV -> num(v.v.toDouble())
+        is WireValue.DoubleV -> num(v.v)
+        is WireValue.BoolV -> v.v.toString()
+        is WireValue.CharV -> Json.quote(v.v.toString())
+        is WireValue.Str -> Json.quote(v.text)
+        is WireValue.Obj -> Json.quote(cls(v.classSig) + "@" + hex(v.hash))
+        is WireValue.Arr -> Json.quote(cls(v.classSig) + "[" + v.length + "]@" + hex(v.hash))
+        is WireValue.Boxed -> value(v.value, cls)
+        WireValue.Unreadable -> Json.quote("<ilegible>")
+        is WireValue.Bytes -> Json.quote(TextFormat.value(v))
+    }
+
+    private fun fields(fs: List<HeapField>) =
+        fs.joinToString(",", "[", "]") { "{\"name\":${Json.quote(it.name)},\"type\":${Json.quote(it.type)},\"value\":${value(it.value)}}" }
+
+    /** `{"handle","class","hash","size","arrayLen"?,"from"?,"fields":[…]}`. */
+    fun obj(o: AgentMessage.HeapObject): String =
+        "{\"handle\":${o.handle},\"class\":${Json.quote(o.classSig)},\"hash\":${o.hash},\"size\":${o.size}" +
+            (o.arrayLen?.let { ",\"arrayLen\":$it,\"from\":${o.from}" } ?: "") + ",\"fields\":${fields(o.fields)}}"
+
+    fun histo(sessionId: Long, pauseNs: Long, objects: Long, bytes: Long, rows: List<HistoRow>): String =
+        "{\"sessionId\":$sessionId,\"pauseMs\":${ms(pauseNs)},\"objects\":$objects,\"bytes\":$bytes,\"classes\":${classes(rows)}}"
+
+    private fun classes(rows: List<HistoRow>) =
+        rows.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.classSig)},\"count\":${it.count},\"bytes\":${it.bytes}}" }
+
+    fun heap(sessionId: Long, cls: String, r: FindResult<AgentMessage.HeapObject>): String =
+        "{\"sessionId\":$sessionId,\"class\":${Json.quote(cls)},\"pauseMs\":${ms(r.pauseNs)},\"total\":${r.total},\"truncated\":${r.truncated}," +
+            "\"objects\":${r.objects.joinToString(",", "[", "]") { obj(it) }}}"
+
+    /** Un objeto abierto (mismo formato que un elemento de `heap`) con `sessionId`, `pauseMs` y `truncated`. */
+    fun opened(sessionId: Long, o: AgentMessage.HeapObject, truncated: Boolean, pauseNs: Long): String =
+        "{\"sessionId\":$sessionId,\"pauseMs\":${ms(pauseNs)},\"truncated\":$truncated,\"object\":${obj(o)}}"
+
+    private val KINDS = listOf("field", "jni-global", "system-class", "thread", "stack-local", "monitor", "other")
+
+    private fun ref(r: HeapRef) =
+        "{\"kind\":${Json.quote(KINDS.getOrElse(r.kind) { "other" })},\"handle\":${r.handle},\"class\":${Json.quote(r.classSig)},\"hash\":${r.hash},\"via\":${Json.quote(r.via)}}"
+
+    fun refs(sessionId: Long, refs: List<HeapRef>, truncated: Boolean, pauseNs: Long): String =
+        "{\"sessionId\":$sessionId,\"pauseMs\":${ms(pauseNs)},\"truncated\":$truncated,\"refs\":${refs.joinToString(",", "[", "]") { ref(it) }}}"
+
+    /** `initialized`: bit 4 del estado de clase, que el agente deja en `size`. */
+    fun statics(sessionId: Long, views: List<AgentMessage.HeapObject>, truncated: Boolean, pauseNs: Long): String =
+        "{\"sessionId\":$sessionId,\"pauseMs\":${ms(pauseNs)},\"truncated\":$truncated,\"classes\":" + views.joinToString(",", "[", "]") {
+            "{\"class\":${Json.quote(it.classSig)},\"handle\":${it.handle},\"initialized\":${it.size and 4L != 0L},\"fields\":${fields(it.fields)}}"
+        } + "}"
+
+    /** `Clase.método(línea)`; sin línea, `(pc N)` si hay pc, y si no solo `Clase.método`. */
+    fun frame(f: AllocFrame): String {
+        val c = if (f.cls.startsWith("L") && f.cls.endsWith(";")) f.cls.drop(1).dropLast(1).replace('/', '.') else f.cls
+        return c + "." + f.method + when {
+            f.line > 0 -> "(${f.line})"
+            f.pc >= 0 -> "(pc ${f.pc})"
+            else -> ""
+        }
+    }
+
+    fun alloc(sessionId: Long, r: AllocRun): String =
+        "{\"sessionId\":$sessionId,\"durationMs\":${r.durationNs / 1_000_000},\"sampleEvery\":${r.sampleEvery}," +
+            "\"total\":{\"count\":${r.totalCount},\"bytes\":${r.totalBytes}},\"sampled\":${r.sampled},\"lost\":${r.lost}," +
+            "\"classes\":${classes(r.classes)},\"sites\":" + r.sites.joinToString(",", "[", "]") { s ->
+                "{\"class\":${Json.quote(s.classSig)},\"count\":${s.count},\"bytes\":${s.bytes},\"frames\":${s.frames.joinToString(",", "[", "]") { Json.quote(frame(it)) }}}"
+            } + "}"
+
+    private fun kind(h: TextHit) = when (h.obj.classSig) {
+        "java.lang.String", "Ljava/lang/String;" -> "string"
+        "[C" -> "char[]"
+        "[B" -> "byte[]"
+        else -> h.obj.classSig
+    }
+
+    /** `offset` = posición de la coincidencia en el texto entero (campo "(posición)") o, sin ella, dentro del extracto. */
+    fun textHit(h: TextHit): String {
+        val pos = (h.obj.fields.firstOrNull { it.name == "(posición)" }?.value as? WireValue.IntV)?.v
+        return "{\"handle\":${h.obj.handle},\"class\":${Json.quote(h.obj.classSig)},\"kind\":${Json.quote(kind(h))}," +
+            "\"offset\":${pos ?: (h.obj.from + h.start)},\"excerpt\":${Json.quote(h.text)}," +
+            "\"retainers\":${h.retainers.joinToString(",", "[", "]") { ref(it) }}}"
+    }
+
+    fun text(sessionId: Long, s: TextSearch): String =
+        "{\"sessionId\":$sessionId,\"pauseMs\":${ms(s.pauseNs)},\"total\":${s.total},\"truncated\":${s.truncated}," +
+            "\"hits\":${s.hits.joinToString(",", "[", "]") { textHit(it) }}}"
+
+    /**
+     * Una copia de captura: `{"step","flags","truncated","root":{"class","hash","fields":{…}}}`. Un nodo ya visto sale como
+     * `{"$ref":"<ruta>"}` (ciclos y compartidos); un objeto sin copiar como `{"class","hash","notCopied":true}`.
+     */
+    fun copy(c: ObjCopy, cls: (String) -> String = { it }): String {
+        val seen = HashMap<Int, String>()
+        fun notCopied(v: WireValue): String? = when (v) {
+            is WireValue.Obj -> "{\"class\":${Json.quote(cls(v.classSig))},\"hash\":${v.hash},\"notCopied\":true}"
+            is WireValue.Arr -> "{\"class\":${Json.quote(cls(v.classSig))},\"hash\":${v.hash},\"notCopied\":true}"
+            else -> null
+        }
+        fun node(i: Int, path: String): String {
+            seen[i]?.let { return "{\"\$ref\":${Json.quote(it)}}" }
+            val n: CopyNode = c.nodes.getOrNull(i) ?: return "{\"notCopied\":true}"
+            seen[i] = path
+            val fs = n.fields.joinToString(",") { f ->
+                val v = f.child?.let { node(it, "$path.${f.name}") } ?: notCopied(f.value) ?: value(f.value) { s -> cls(s) }
+                "${Json.quote(f.name)}:$v"
+            }
+            return "{\"class\":${Json.quote(cls(n.classSig))},\"hash\":${n.hash}" +
+                (n.arrayLen?.let { ",\"length\":$it" } ?: "") + ",\"fields\":{$fs}}"
+        }
+        val root = c.rootNode?.let { node(it, c.step) } ?: notCopied(c.root) ?: value(c.root) { s -> cls(s) }
+        return "{\"step\":${Json.quote(c.step)},\"flags\":${c.flags},\"truncated\":${c.truncated},\"root\":$root}"
+    }
+}

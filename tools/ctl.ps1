@@ -16,7 +16,16 @@ if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'snapshot') {
         $CtlArgs = @($CtlArgs | Select-Object -First ($i + 1)) + @($CtlArgs | Select-Object -Skip ($i + 2))
     }
 }
-foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,%+$-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
+# Memoria: el texto libre (patrón de heap-text, --sig y --text de capture/captures) viaja codificado %XX (UTF-8) por el socket,
+# porque la línea se parte por espacios y admite pocos caracteres; el servidor lo decodifica.  El resto de argumentos va tal cual.
+function ConvertTo-PctText([string]$t) {
+    -join ([Text.Encoding]::UTF8.GetBytes($t) | ForEach-Object { if (($_ -ge 48 -and $_ -le 57) -or ($_ -ge 65 -and $_ -le 90) -or ($_ -ge 97 -and $_ -le 122) -or $_ -eq 46 -or $_ -eq 45 -or $_ -eq 95) { [string][char]$_ } else { '%{0:X2}' -f $_ } })
+}
+if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'heap-text') { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }
+if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -in 'capture', 'captures') {
+    for ($i = 2; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -in '--sig', '--text') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
+}
+foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,@%+$-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
 # '$' (p. ej. a.b$C.m en --method) se escapa para que el sh interno no lo expanda; el sh externo lo lee entre comillas simples.
 $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + (($CtlArgs | ForEach-Object { $_.Replace('$', '\$') }) -join ' ')
 if (-not $pcPng) {

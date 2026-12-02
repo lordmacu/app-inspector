@@ -102,6 +102,8 @@ class InspectorService : Service() {
     // Para las consultas de la PC (QueryHandlers).
     fun mappingFor(pkg: String, version: String) = mappings.get(pkg, version)
     fun mappingInfo(pkg: String) = mappings.info(pkg)
+    /** Consultas de memoria de la conexión actual de [pkg] (null sin conexión). */
+    fun rpc(pkg: String) = controller.rpc(pkg)
     fun saveMapping(pkg: String, version: String, input: java.io.InputStream, max: Long) = mappings.save(pkg, version, input, max)
 
     /** Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir). */
