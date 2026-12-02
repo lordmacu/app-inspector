@@ -27,8 +27,8 @@ data class Capture(val row: CaptureRow, val copies: List<ObjCopy>)
 class CaptureRepo(store: SessionStore, private val sessionId: Long, private val names: NameResolver, d: Deobfuscator? = null) {
     private val db = CaptureStore(store)
 
-    fun list(method: String? = null, afterId: Long = 0, limit: Int = 50): List<CaptureRow> =
-        db.list(sessionId, method, afterId, limit).map(::row)
+    fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList()): List<CaptureRow> =
+        db.list(sessionId, listOfNotNull(method) + names, afterId, limit).map(::row)
 
     fun get(id: Long): Capture? = db.get(sessionId, id)?.let { r ->
         Capture(row(r), CaptureStore.unpack(r.copies).mapNotNull { try { CopyCodec.decode(it) } catch (_: ProtocolException) { null } }.map(::real))
@@ -39,8 +39,8 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
      * la página siguiente = [beforeId] con el id de la última fila. Los nombres de clase se buscan por su nombre real, pero el de las
      * capturas YA guardadas es el que daba el mapping al grabar: si luego llega el mapping, usa [reindex].
      */
-    fun search(text: String, limit: Int = 200, beforeId: Long = Long.MAX_VALUE): List<CaptureRow> =
-        db.search(sessionId, text.trim().lowercase(), limit, beforeId).map(::row)
+    fun search(text: String, limit: Int = 200, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList()): List<CaptureRow> =
+        db.search(sessionId, text.trim().lowercase(), limit, beforeId, names).map(::row)
 
     /** Omitidas y recortadas acumuladas por gancho de captura (nombre del gancho -> contadores), también de sesiones ya cerradas. */
     fun hookCounts() = db.hookCounts(sessionId)

@@ -131,4 +131,19 @@ class MemoryJsonTest {
         assertTrue(f.getJSONObject("arr").getBoolean("notCopied"))
         assertEquals("9", f.getJSONObject("arr").getString("hashHex"))
     }
+
+    @Test fun capturesAndCaptureGetShapes() {
+        val row = com.lordmacu.inspector.capture.CaptureRow(7, 100, 1, "cap.Sesion.iniciar", "()Lcom/x/Token;", 1, 2, 0, 0, "ret=Token")
+        val j = JSONObject(MemoryJson.captures(3, listOf(row), 1))
+        assertEquals(3, j.getLong("sessionId"))
+        assertTrue(j.getBoolean("truncated"))
+        assertEquals(1, j.getInt("count"))
+        assertEquals(7, j.getLong("next"))
+        assertEquals("return", j.getJSONArray("captures").getJSONObject(0).getString("phase"))
+        assertTrue(JSONObject(MemoryJson.captures(3, listOf(row), 50)).isNull("next"))
+        val node = CopyNode("com.x.Token", 5, null, listOf(CopyField("valor", "java.lang.String", null, WireValue.Str("tk-7f3a", false))))
+        val c = com.lordmacu.inspector.capture.Capture(row, listOf(ObjCopy("ret", 0, WireValue.Obj("com.x.Token", 5), 0, listOf(node))))
+        val g = JSONObject(MemoryJson.captureGet(3, c))
+        assertEquals("tk-7f3a", g.getJSONArray("copies").getJSONObject(0).getJSONObject("root").getJSONObject("fields").getString("valor"))
+    }
 }

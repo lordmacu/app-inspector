@@ -1,5 +1,7 @@
 package com.lordmacu.inspector.memory
 
+import com.lordmacu.inspector.capture.Capture
+import com.lordmacu.inspector.capture.CaptureRow
 import com.lordmacu.inspector.ui.bubble.TextHit
 import com.lordmacu.inspector.util.Json
 import com.lordmacu.inspector.wire.AgentMessage
@@ -138,5 +140,24 @@ object MemoryJson {
         }
         val root = c.rootNode?.let { node(it, c.step) } ?: notCopied(c.root) ?: value(c.root) { s -> cls(s) }
         return "{\"step\":${Json.quote(c.step)},\"flags\":${c.flags},\"truncated\":${c.truncated},\"root\":$root}"
+    }
+
+    private fun phaseName(p: Int) = if (p == 1) "return" else "entry"
+
+    private fun captureRow(r: CaptureRow) =
+        "{\"id\":${r.id},\"ts\":${r.ts},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)},\"phase\":${Json.quote(phaseName(r.phase))}," +
+            "\"omitted\":${r.omitted},\"truncated\":${r.truncated},\"summary\":${Json.quote(r.summary)}}"
+
+    /** `count` = filas de ESTA página. [next] = id con el que pedir la página siguiente (null si ya no hay más); truncated = la página llegó llena. */
+    fun captures(sessionId: Long, rows: List<CaptureRow>, limit: Int): String =
+        "{\"sessionId\":$sessionId,\"count\":${rows.size},\"truncated\":${rows.size >= limit},\"next\":${if (rows.size >= limit) rows.last().id else "null"}," +
+            "\"captures\":${rows.joinToString(",", "[", "]") { captureRow(it) }}}"
+
+    /** Una captura con sus copias (nombres ya reales). */
+    fun captureGet(sessionId: Long, c: Capture): String {
+        val r = c.row
+        return "{\"sessionId\":$sessionId,\"id\":${r.id},\"ts\":${r.ts},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)}," +
+            "\"phase\":${Json.quote(phaseName(r.phase))},\"omitted\":${r.omitted},\"truncated\":${r.truncated}," +
+            "\"copies\":${c.copies.joinToString(",", "[", "]") { copy(it) }}}"
     }
 }

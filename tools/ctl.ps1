@@ -1,4 +1,5 @@
 ﻿# Ejecuta InspectorCtl como root en el dispositivo: tools\ctl.ps1 launch <pkg> [--trace] | dump <pid> <seg> [...]
+# Memoria: captures <pkg> [--text t [--before id] | --after id] pagina con el `next` de la respuesta (con texto: --before; sin texto: --after).
 # Serie del dispositivo: $env:ANDROID_SERIAL (por defecto emulator-5556).
 # `snapshot <pkg> --png <archivo-en-la-PC>`: ctl deja la imagen en un temporal privado del dispositivo; aquí se baja y se borra.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$CtlArgs)
