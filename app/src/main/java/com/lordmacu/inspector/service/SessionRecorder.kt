@@ -3,6 +3,8 @@ package com.lordmacu.inspector.service
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.MessageSize
+import com.lordmacu.inspector.wire.NativeLib
+import com.lordmacu.inspector.wire.NativeLibsJson
 import com.lordmacu.inspector.wire.ProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -51,6 +53,7 @@ class SessionRecorder(
         var unknown = 0L
         var hooks = 0L
         var hookDropped = 0L
+        var nativeLibs = emptyList<NativeLib>()
         var state = SessionState.RECORDING
         val buf = ArrayList<AgentMessage>(minOf(maxBatch, 1024))
         // Presupuesto en KiB (Semaphore de permisos): se toma antes de encolar y se devuelve al persistir.
@@ -62,7 +65,7 @@ class SessionRecorder(
         var bufBytes = 0L
 
         fun publish() = onState(
-            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped),
+            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped, nativeLibs = nativeLibs),
         )
         fun flush() {
             if (buf.isEmpty()) return
@@ -114,6 +117,11 @@ class SessionRecorder(
                             }
                             is AgentMessage.Reply -> { release(u); runCatching { onControl(m) } }
                             is AgentMessage.Dropped -> { release(u); dropped = m.total; hookDropped = m.hooks; publish() }
+                            is AgentMessage.NativeLibs -> {  // el último conjunto reemplaza (puede repetirse); no pasa por appendBatch
+                                release(u)
+                                if (m.libs != nativeLibs) { nativeLibs = m.libs; store.setNativeLibs(sessionId, NativeLibsJson.encode(m.libs)) }
+                                publish()
+                            }
                             is AgentMessage.Unknown -> { release(u); unknown++ }  // mensaje de un agente más nuevo
                             is AgentMessage.Reply -> release(u)  // respuesta a un comando: no se graba (la atiende quien la pidió)
                             else -> {
