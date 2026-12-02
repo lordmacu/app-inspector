@@ -189,10 +189,9 @@ class SessionController(
             // Un AgentRpc por conexión; comparte el contador de reqId con HOOKS_ADD.
             val rpc = AgentRpc({ l.send(it) }, scope, { reqIds.incrementAndGet().let { if (it == 0) reqIds.incrementAndGet() else it } })
             synchronized(lock) { rpcs[pkg] = rpc }
-            var helloVer = 0
             val extraCaps = java.util.concurrent.ConcurrentHashMap<Int, List<String>>()
             val adder: (CaptureConfig) -> Boolean = add@{ cfg ->
-                if (helloVer < 3 || rpc.caps and AgentMessage.AgentCaps.CAPTURE == 0) return@add false
+                if (rpc.helloVersion < 3 || rpc.caps and AgentMessage.AgentCaps.CAPTURE == 0) return@add false
                 val plan = CapturePlanner.planAll(captureConfigs(pkg), d).firstOrNull { it.first.key == cfg.key }?.second ?: return@add false
                 val names = plan.lines.map { it.split('|').getOrElse(4) { "" } }.distinct()
                 if (plan.lines.isEmpty()) {
@@ -202,7 +201,14 @@ class SessionController(
                 val req = reqIds.incrementAndGet()
                 extraCaps[req] = names
                 update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c -> c.copy(captures = c.captures + names.associateWith { CaptureLive(null) }) } }
-                outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }
+                val queued = outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }.isSuccess
+                // Sin envío o sin HOOKS_RESULT en 10 s (como la tanda inicial) la captura no queda "pendiente" para siempre.
+                val failNames = {
+                    if (extraCaps.remove(req) != null) update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
+                        c.copy(captures = c.captures + names.associateWith { n -> c.captures[n]?.takeIf { it.state != null } ?: CaptureLive(2, note = NO_REPLY) })
+                    } }
+                }
+                if (!queued) failNames() else scope.launch { delay(CAP_REPLY_TIMEOUT_MS); failNames() }
                 true
             }
             synchronized(lock) { capAdders[pkg] = adder }
@@ -228,7 +234,6 @@ class SessionController(
                         }
                     } else capState { CaptureLive(2, note = NEEDS_RELAUNCH) }
                 }
-                if (m is AgentMessage.Hello) helloVer = m.version
                 when {
                     m is AgentMessage.HooksResult && extraCaps.containsKey(m.reqId) -> {
                         val names = extraCaps.remove(m.reqId).orEmpty()

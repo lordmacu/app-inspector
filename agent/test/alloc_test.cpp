@@ -107,3 +107,9 @@ TEST_CASE("snapshot ordena clases y sitios por bytes") {
   CHECK(s.sites[0].bytes == 300);
   CHECK(s.sites[3].bytes == 10);
 }
+
+TEST_CASE("maxMs se recorta a 60 s") {
+  CHECK(allocClampMs(600000) == 60000);
+  CHECK(allocClampMs(5000) == 5000);
+  CHECK(allocClampMs(60000) == 60000);
+}

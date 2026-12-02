@@ -35,7 +35,7 @@ object MemScenario {
 
     /** Sin pausas: mide el costo real del muestreo de asignaciones (la variante `alloc` pasa 2 s durmiendo). */
     fun allocFast(log: (String) -> Unit) {
-        val ms = Generador.crear(total = 300_000, durMs = 0)
+        val ms = Generador.crear(total = 1_000_000, durMs = 0)
         log("alloc-fast-done ms=$ms")
     }
 

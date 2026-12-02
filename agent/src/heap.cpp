@@ -695,9 +695,9 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
                                                     : sendObject(ti, jni, rep, o, t, 0, &layouts);
   });
   uint32_t count = static_cast<uint32_t>(std::min<uint64_t>(total, 0xFFFFFFFFu));
-  if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar los objetos: pedi menos (max)");
+  if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar los objetos: pide menos (max)");
   else if (untagged) rep.status(5, count, pause, kRegistryFull);
-  else if (more) rep.status(5, count, pause, ctx.aborted ? "tiempo agotado (10 s): hay mas" : "hay mas que el maximo pedido");
+  else if (more) rep.status(5, count, pause, ctx.aborted ? "tiempo agotado (10 s): hay más" : "hay más que el máximo pedido");
   else rep.status(0, count, pause, "ok");
 }
 
@@ -817,13 +817,13 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
   auto count = static_cast<uint32_t>(hits.size());
   bool cutWalk = ctx.timedOut || ctx.full;
-  const char* cutMsg = ctx.timedOut ? "tiempo agotado (10 s): puede haber mas coincidencias" : "hay mas coincidencias que el maximo pedido";
+  const char* cutMsg = ctx.timedOut ? "tiempo agotado (10 s): puede haber más coincidencias" : "hay más coincidencias que el maximo pedido";
   if (hits.size() == 0) {
     if (cutWalk) rep.status(5, 0, pause, cutMsg); else rep.status(0, 0, pause, "ok");
     return;
   }
   hits.sortByTag();
-  // Un unico FollowReferences anota quien referencia cada coincidencia. Las clases cargadas se fijan con referencias
+  // Un unico FollowReferences anota quién referencia cada coincidencia. Las clases cargadas se fijan con referencias
   // locales durante el recorrido (ART no reporta como raices las de los classloaders de la app), como en objReferrers.
   scanClasses(ti, jni, nullptr, nullptr);
   HitRefs refs(hits.size());
@@ -903,7 +903,7 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     auto hi = static_cast<size_t>(hits.indexOfTag(t));
     return sendTextHit(ti, jni, rep, o, hits.at(hi), refs, hi, outs, rctx.aborted || refsFailed);
   });
-  if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar las coincidencias: pedi menos (max)");
+  if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar las coincidencias: pide menos (max)");
   else if (cutWalk) rep.status(5, count, pause, cutMsg);
   else if (refsFailed) rep.status(0, count, pause, jvmtiErr("FollowReferences", e) + ": coincidencias sin retenedores (cada HEAP_REFS lleva 5)");
   else if (rctx.aborted) rep.status(0, count, pause, "tiempo agotado (5 s) buscando retenedores: pueden faltar (cada HEAP_REFS lleva 5)");
@@ -928,7 +928,7 @@ void classViews(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   }
   if (untagged && !n) rep.status(5, 0, 0, kRegistryFull);
   else if (untagged) rep.status(5, n, 0, kRegistryFull);
-  else if (more) rep.status(5, n, 0, "hay mas estaticos: pedi desde un indice mayor");
+  else if (more) rep.status(5, n, 0, "hay más estáticos: pide desde un índice mayor");
   else rep.status(0, n, 0, "ok");
 }
 
@@ -939,7 +939,7 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo libero"); return; }
   bool cls = isClassHandle(c.handle);
   auto close = [&](bool more) {
-    if (more) rep.status(5, 1, 0, "hay mas campos: pedi desde un indice mayor");
+    if (more) rep.status(5, 1, 0, "hay más campos: pide desde un índice mayor");
     else rep.status(0, 1, 0, "ok");
   };
   bool more = false;
@@ -953,7 +953,7 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (cls) {
     auto k = static_cast<jclass>(o);
     std::vector<FieldRef> fs = orderStatics(declaredFields(ti, k));
-    if (c.index >= fs.size()) { rep.status(6, 0, 0, "indice fuera de rango"); return; }
+    if (c.index >= fs.size()) { rep.status(6, 0, 0, "índice fuera de rango"); return; }
     const FieldRef& fr = fs[c.index];
     if (fr.sig[0] != 'L' && fr.sig[0] != '[') { rep.status(6, 0, 0, "un primitivo no se abre"); return; }
     jint st = 0;
@@ -966,13 +966,13 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     if (!sig.empty() && sig[0] == '[') {
       if (sig[1] != 'L' && sig[1] != '[') { rep.status(6, 0, 0, "un primitivo no se abre"); return; }
       if (c.index >= static_cast<uint32_t>(jni->GetArrayLength(static_cast<jarray>(o)))) {
-        rep.status(6, 0, 0, "indice fuera de rango");
+        rep.status(6, 0, 0, "índice fuera de rango");
         return;
       }
       child = jni->GetObjectArrayElement(static_cast<jobjectArray>(o), static_cast<jsize>(c.index));
     } else {
       std::vector<FieldRef> fs = orderFields(chainFields(ti, jni, k));
-      if (c.index >= fs.size()) { rep.status(6, 0, 0, "indice fuera de rango"); return; }
+      if (c.index >= fs.size()) { rep.status(6, 0, 0, "índice fuera de rango"); return; }
       const FieldRef& fr = fs[c.index];
       if (fr.sig[0] != 'L' && fr.sig[0] != '[') { rep.status(6, 0, 0, "un primitivo no se abre"); return; }
       child = jni->GetObjectField(o, reinterpret_cast<jfieldID>(fr.id));
@@ -992,7 +992,7 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
 void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
   if (isClassHandle(c.handle)) {
-    rep.status(6, 0, 0, "retenido por de una clase: no disponible (ART no informa quien referencia un objeto Class)");
+    rep.status(6, 0, 0, "retenido por de una clase: no disponible (ART no informa quién referencia un objeto Class)");
     return;
   }
   auto target = static_cast<jlong>(c.handle);
@@ -1089,8 +1089,8 @@ void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   rep.data(f);
   // OBJ_REFERRERS siempre cierra con REPLY_STATUS: lleva la pausa de FollowReferences (y 5 si HEAP_REFS no entro).
   if (!cut) rep.status(0, n, pause, "ok");
-  else rep.status(5, n, pause, ctx.aborted ? "tiempo agotado (5 s): puede haber mas retenedores"
-                                           : "hay mas retenedores que el maximo pedido");
+  else rep.status(5, n, pause, ctx.aborted ? "tiempo agotado (5 s): puede haber más retenedores"
+                                           : "hay más retenedores que el maximo pedido");
 }
 
 }  // namespace insp

@@ -56,6 +56,9 @@ AllocTable& allocTable();  // la del proceso
 
 // Callback de VMObjectAlloc (registrado siempre, habilitado solo durante una corrida).
 void JNICALL onVMObjectAlloc(jvmtiEnv*, JNIEnv*, jthread, jobject, jclass klass, jlong size);
+// Tope de la ventana de muestreo (spec 8b.1: 60 s), aplicado a maxMs aunque el cliente pida mas.
+constexpr uint32_t kAllocMaxMs = 60'000;
+inline uint32_t allocClampMs(uint32_t ms) { return ms < kAllocMaxMs ? ms : kAllocMaxMs; }
 // El hilo actual (inspector-mem) no se cuenta ni se muestrea.
 void allocIgnoreThisThread();
 // El agente tiene can_generate_vm_object_alloc_events (agent.cpp, Agent_OnLoad).
