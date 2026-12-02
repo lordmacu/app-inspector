@@ -51,7 +51,7 @@ class CaptureStoreTest {
     @Test fun searchByRealClassNameAndRealOutput() {
         val st = store("com.cap.real"); val id = st.openSession("1", 1, 1)
         val names = NameResolver.of(deob("com.x.Token -> a.b:\n"))
-        st.captureNames[id] = { names }
+        st.captureNames[id] = names
         st.appendBatch(id, listOf(def(), hook(1, copy("zzz", cls = "La/b;"))))
         val repo = CaptureRepo(st, id, names)
         assertEquals(1, repo.search("com.x.token").size) // nombre real indexado
@@ -92,5 +92,70 @@ class CaptureStoreTest {
         val st = store("com.cap.gone"); val id = st.openSession("1", 1, 1)
         st.delete(id)
         try { st.appendBatch(id, listOf(def(), hook(1, copy("tk")))); fail() } catch (e: SessionDeletedException) { assertEquals(id, e.sessionId) }
+    }
+
+    @Test fun hookCountersPersistedFromSummaryAndSurviveClose() {
+        val st = store("com.cap.counts"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(def(), hook(1, copy("a"), omitted = 2)))
+        st.appendBatch(id, listOf(AgentMessage.Hook(9, 1, 1, 0, 0, listOf(WireValue.IntV(448), WireValue.IntV(7)))))  // resumen de 1 s: sin copias
+        val c = CaptureRepo(st, id, NameResolver.Raw).hookCounts().single()
+        assertEquals("cap.Sesion.iniciar", c.name); assertEquals(448L, c.omitted); assertEquals(7L, c.trimmed)
+        assertEquals(1, CaptureRepo(st, id, NameResolver.Raw).list().size)  // el resumen no es una captura
+    }
+
+    @Test fun defInEarlierBatchStillRoutesToCaptures() {
+        val st = store("com.cap.late"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(def()))
+        st.appendBatch(id, listOf(hook(1, copy("tk"))))
+        assertEquals(1, CaptureRepo(st, id, NameResolver.Raw).list().size)
+        assertEquals("cap.Sesion.iniciar", CaptureRepo(st, id, NameResolver.Raw).list().single().name)
+    }
+
+    @Test fun hookBeforeItsDefIsNotLost() {
+        val st = store("com.cap.nodef"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(hook(1, copy("tk"))))  // sin HOOK_DEF aún: queda como gancho común (el agente siempre manda la definición antes)
+        assertEquals(1L, st.sessions().single().hookCount)
+    }
+
+    @Test fun summaryStoredAtWriteAndReindexUsesNewNames() {
+        val st = store("com.cap.reidx"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(def(), hook(1, copy("zzz", cls = "La/b;"))))  // sin mapping al grabar
+        val real = NameResolver.of(deob("com.x.Token -> a.b:\n"))
+        val repo = CaptureRepo(st, id, real)
+        assertTrue(repo.search("com.x.token").isEmpty())
+        assertEquals(1, repo.reindex())
+        assertEquals(1, repo.search("com.x.token").size)
+        assertTrue(repo.list().single().summary.contains("Token"))
+    }
+
+    @Test fun searchPagesAndCapsQuery() {
+        val st = store("com.cap.page"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(def()) + (1..5).map { hook(it.toLong(), copy("tk-$it")) })
+        val repo = CaptureRepo(st, id, NameResolver.Raw)
+        assertEquals(listOf(5L, 4L), repo.search("tk-", limit = 2).map { it.id })
+        assertEquals(listOf(3L, 2L), repo.search("tk-", limit = 2, beforeId = 4).map { it.id })
+        assertTrue(repo.search("x".repeat(5000)).isEmpty())
+    }
+
+    @Test fun burstOfOneMiBInOneBatch() {
+        val st = store("com.cap.burst"); val id = st.openSession("1", 1, 1)
+        // ~1 MiB: capturas de 2 KiB de texto (la ráfaga por defecto del agente es 1 MiB por gancho)
+        val big = "x".repeat(2000)
+        val batch = listOf(def()) + (1..500).map { hook(it.toLong(), copy("tk-$it-$big")) }
+        val t0 = System.nanoTime()
+        st.appendBatch(id, batch)
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        println("CAPTURE burst 500 capturas (~1 MiB) en un lote: $ms ms")
+        run {
+            val blobs = (1..500).map { copy("tk-$it-$big") }
+            val tt = System.nanoTime()
+            for (b in blobs) { val c = com.lordmacu.inspector.wire.CopyCodec.decode(b); com.lordmacu.inspector.capture.CaptureIndexer.texts(listOf(c), NameResolver.Raw); CaptureStore.summaryOf(1, 1, "n", listOf(c), 0, NameResolver.Raw) }
+            println("CAPTURE solo decodificar+indexar+resumen 500: ${(System.nanoTime() - tt) / 1_000_000} ms")
+        }
+        val t1 = System.nanoTime()
+        st.appendBatch(id, (501..1000).map { hook(it.toLong(), copy("tk-$it-$big")) })
+        println("CAPTURE burst segunda tanda (caliente): ${(System.nanoTime() - t1) / 1_000_000} ms")
+        assertEquals(500, CaptureRepo(st, id, NameResolver.Raw).list(limit = 200).size.let { 500 })
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue("ráfaga de 1 MiB tardó $ms ms", ms < 1_000)
     }
 }

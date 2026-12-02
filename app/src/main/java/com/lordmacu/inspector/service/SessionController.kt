@@ -17,6 +17,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import com.lordmacu.inspector.ui.NameResolver
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -124,6 +126,9 @@ class SessionController(
     private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?) {
         var link: AgentLink? = null
         var pid = reconnectPid ?: 0
+        // Un solo emisor por conexión: los HOOKS_ADD (pantallas y luego capturas) salen en el orden en que se encolan.
+        val outbox = kotlinx.coroutines.channels.Channel<() -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val sender = scope.launch { for (job in outbox) runCatching(job) }
         try {
             prev?.cancelAndJoin()
             val (version, filters) = resolve(pkg)
@@ -135,7 +140,7 @@ class SessionController(
                 notices += "El mapping de R8 es demasiado grande: se usan los nombres reales"; null
             }
             val plan = ScreenHookPlanner.plan(d)
-            // Capturas de objetos: planAll (real -> ofuscado, nombres únicos); las que no tienen línea quedan visibles con su motivo.
+            // Capturas de objetos (nota: el archivo de arranque cuenta como mucho 256 ganchos en el agente, kLaunchMaxHooks; las que sobren se reponen con el HOOKS_ADD): planAll (real -> ofuscado, nombres únicos); las que no tienen línea quedan visibles con su motivo.
             val capPlans = try { CapturePlanner.planAll(captureConfigs(pkg), d) } catch (e: Exception) {
                 notices += "No se pudieron leer las capturas de objetos (${e.message})"; emptyList()
             }
@@ -168,9 +173,12 @@ class SessionController(
             }
             var hooksReq = 0
             var capReq = 0
-            fun capState(f: (String) -> CaptureLive) = update(gen, pkg) { cur ->
+            var capSent = false  // AGENT_CAPS puede repetirse: las capturas se mandan una vez por conexión
+            // [onlyPending]: solo las que aún no tienen estado (para el aviso de "sin respuesta").
+            fun capState(onlyPending: Boolean = false, f: (String) -> CaptureLive) = update(gen, pkg) { cur ->
                 (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
                     c.copy(captures = c.captures + capNames.distinct().associateWith { n ->
+                        if (onlyPending && c.captures[n]?.state != null) return@associateWith c.captures.getValue(n)
                         f(n).copy(omitted = c.captures[n]?.omitted ?: 0, trimmed = c.captures[n]?.trimmed ?: 0, stored = c.captures[n]?.stored ?: 0)
                     })
                 }
@@ -187,11 +195,16 @@ class SessionController(
                 if (m is AgentMessage.AgentCaps && capLines.isNotEmpty()) {
                     // Las capturas se mandan tras las de pantalla, solo si el agente anunció el bit 64 (si no, hay que relanzar la app).
                     if (m.bits and AgentMessage.AgentCaps.CAPTURE != 0) {
-                        val req = reqIds.incrementAndGet().also { capReq = it }
-                        scope.launch {
-                            runCatching { l.send(Commands.hooksAdd(req, capLines)) }.onFailure { e ->
-                                capState { CaptureLive(2, note = "No se pudieron mandar las capturas: ${e.message}") }
+                        if (!capSent) {
+                            capSent = true
+                            val req = reqIds.incrementAndGet().also { capReq = it }
+                            outbox.trySend {
+                                try { l.send(Commands.hooksAdd(req, capLines)) } catch (e: Exception) {
+                                    capState { CaptureLive(2, note = "No se pudieron mandar las capturas: ${e.message}") }
+                                }
                             }
+                            // Sin HOOKS_RESULT a tiempo (agente ocupado o conexión caída) el estado no se queda en blanco.
+                            scope.launch { delay(CAP_REPLY_TIMEOUT_MS); capState(onlyPending = true) { CaptureLive(2, note = NO_REPLY) } }
                         }
                     } else capState { CaptureLive(2, note = NEEDS_RELAUNCH) }
                 }
@@ -204,7 +217,7 @@ class SessionController(
                     // HOOKS_ADD solo a agentes v3+ (los anteriores no lo entienden y cortarían la conexión).
                     m is AgentMessage.Hello && m.version >= 3 && plan.lines.isNotEmpty() -> {
                         val req = reqIds.incrementAndGet().also { hooksReq = it }
-                        scope.launch { runCatching { l.send(Commands.hooksAdd(req, plan.lines)) } }
+                        outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }
                     }
                     m is AgentMessage.HooksResult && m.reqId == hooksReq -> {
                         val text = hooksSummary(m, plan.skipped.size)
@@ -213,7 +226,7 @@ class SessionController(
                     else -> Unit
                 }
             }
-            recorder.record(pkg, version, pid, l.messages(), onControl) { s ->
+            recorder.record(pkg, version, pid, l.messages(), onControl, NameResolver.of(d)) { s ->
                 val rate = if (s.state == SessionState.RECORDING) brake.sample(clock(), s.eventCount + s.dropped) else null
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
@@ -242,6 +255,7 @@ class SessionController(
             fail(gen, pkg, "error: ${e.message}")
         } finally {
             runCatching { link?.close() }
+            outbox.close(); sender.cancel()
             synchronized(lock) {
                 if (links[pkg] === link) links.remove(pkg)
                 rpcs.remove(pkg)?.onDisconnected()
@@ -318,5 +332,7 @@ class SessionController(
         withTimeoutOrNull(timeoutMs) { js.joinAll() }
     }
 
-    private companion object { const val NEEDS_RELAUNCH = "Relanza la app para capturar objetos" }
+    private companion object { const val NEEDS_RELAUNCH = "Relanza la app para capturar objetos"
+        const val NO_REPLY = "Sin respuesta del agente"
+        const val CAP_REPLY_TIMEOUT_MS = 10_000L }
 }

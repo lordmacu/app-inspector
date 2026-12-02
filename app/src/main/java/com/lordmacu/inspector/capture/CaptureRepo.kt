@@ -5,8 +5,6 @@ import com.lordmacu.inspector.store.CaptureStore
 import com.lordmacu.inspector.store.RawCapture
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.ui.NameResolver
-import com.lordmacu.inspector.ui.bubble.CaptureEntry
-import com.lordmacu.inspector.ui.bubble.captureSummary
 import com.lordmacu.inspector.wire.CopyCodec
 import com.lordmacu.inspector.wire.CopyField
 import com.lordmacu.inspector.wire.CopyNode
@@ -32,20 +30,25 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     fun list(method: String? = null, afterId: Long = 0, limit: Int = 50): List<CaptureRow> =
         db.list(sessionId, method, afterId, limit).map(::row)
 
-    fun get(id: Long): Capture? = db.get(sessionId, id)?.let { Capture(row(it), copies(it).map(::real)) }
-
-    /** Sin distinguir mayúsculas; los nombres de clase se buscan por su nombre real (así se indexaron). Máximo [limit] filas. */
-    fun search(text: String, limit: Int = 200): List<CaptureRow> =
-        db.search(sessionId, text.trim().lowercase(), limit).map(::row)
-
-    private fun copies(r: RawCapture): List<ObjCopy> =
-        CaptureStore.unpack(r.copies).mapNotNull { try { CopyCodec.decode(it) } catch (_: ProtocolException) { null } }
-
-    private fun row(r: RawCapture): CaptureRow {
-        val first = copies(r).firstOrNull()
-        val summary = if (first == null) "(copia ilegible)" else captureSummary(CaptureEntry(r.ts, r.phase == 1, r.name, first, r.omitted.toLong(), 0), names)
-        return CaptureRow(r.id, r.ts, r.tid, r.name, realSig(r.sig), r.phase, r.omitted, r.truncated, r.flags, summary)
+    fun get(id: Long): Capture? = db.get(sessionId, id)?.let { r ->
+        Capture(row(r), CaptureStore.unpack(r.copies).mapNotNull { try { CopyCodec.decode(it) } catch (_: ProtocolException) { null } }.map(::real))
     }
+
+    /**
+     * Sin distinguir mayúsculas (la consulta se recorta a [CaptureStore.MAX_QUERY] caracteres). Más nuevas primero, hasta [limit] (máx. 200);
+     * la página siguiente = [beforeId] con el id de la última fila. Los nombres de clase se buscan por su nombre real, pero el de las
+     * capturas YA guardadas es el que daba el mapping al grabar: si luego llega el mapping, usa [reindex].
+     */
+    fun search(text: String, limit: Int = 200, beforeId: Long = Long.MAX_VALUE): List<CaptureRow> =
+        db.search(sessionId, text.trim().lowercase(), limit, beforeId).map(::row)
+
+    /** Omitidas y recortadas acumuladas por gancho de captura (nombre del gancho -> contadores), también de sesiones ya cerradas. */
+    fun hookCounts() = db.hookCounts(sessionId)
+
+    /** Vuelve a indexar texto y resúmenes con los nombres de ahora (bloqueante, transacciones pequeñas, para si [active] es false). */
+    fun reindex(active: () -> Boolean = { true }): Int = db.reindex(sessionId, names, active)
+
+    private fun row(r: RawCapture) = CaptureRow(r.id, r.ts, r.tid, r.name, realSig(r.sig), r.phase, r.omitted, r.truncated, r.flags, r.summary)
 
     /** Descriptor de método con las clases reales (`(Lcom/x/Y;I)V` con los nombres de R8 traducidos). */
     private fun realSig(sig: String): String =

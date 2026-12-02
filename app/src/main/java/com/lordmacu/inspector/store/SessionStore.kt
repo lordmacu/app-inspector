@@ -106,7 +106,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     /** Resolutor de nombres reales por sesión en grabación (lo pone el grabador; sin él, los textos de captura se indexan con nombres crudos). */
-    val captureNames = java.util.concurrent.ConcurrentHashMap<Long, () -> NameResolver>()
+    val captureNames = java.util.concurrent.ConcurrentHashMap<Long, NameResolver>()
 
     /** Un lote por transacción con sentencias compiladas reutilizadas (mucho más rápido que ContentValues). */
     open fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
@@ -153,7 +153,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                         }
                         if (cat == CaptureStore.CATEGORY) {
                             // Las capturas van a `captures`/`capture_text` en esta misma transacción; el resumen por segundo no se guarda.
-                            (captureWriter ?: CaptureStore.Writer(db, sessionId, captureNames[sessionId] ?: { NameResolver.Raw }).also { captureWriter = it }).add(m)
+                            (captureWriter ?: CaptureStore.Writer(db, sessionId, captureNames[sessionId] ?: NameResolver.Raw).also { captureWriter = it }).add(m)
                         } else hk.run {
                             clearBindings(); bindLong(1, sessionId); bindLong(2, ++hseq); bindLong(3, m.ts); bindLong(4, m.tid.toLong())
                             bindLong(5, m.hookId.toLong()); bindLong(6, m.phase.toLong()); bindLong(7, m.objId)
@@ -182,6 +182,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     }
                     else -> {}
                 }
+                captureWriter?.flushCounts()
             } finally {
                 ev.close(); me.close(); th.close(); hd.close(); hk.close(); captureWriter?.close()
             }
@@ -199,8 +200,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         } catch (e: Throwable) {
             synchronized(trackers) { trackers.remove(sessionId) }  // la transacción se revierte: el tracker quedó adelantado
             // Sesión borrada mientras se grababa: error tipado (la clave foránea falla en la primera fila).
+            // (runCatching: el diagnóstico no debe tapar la excepción original)
             if (e is android.database.sqlite.SQLiteConstraintException &&
-                !db.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() }) throw SessionDeletedException(sessionId)
+                runCatching { !db.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() } }.getOrDefault(false)) throw SessionDeletedException(sessionId)
             throw e
         } finally {
             db.endTransaction()
@@ -657,7 +659,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     "retainers TEXT NOT NULL, PRIMARY KEY(session_id, search_id, idx))",
                 "captures($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, " +
                     "name TEXT NOT NULL, sig TEXT NOT NULL, phase INTEGER NOT NULL, omitted INTEGER NOT NULL DEFAULT 0, " +
-                    "truncated INTEGER NOT NULL DEFAULT 0, flags INTEGER NOT NULL DEFAULT 0, copies BLOB NOT NULL, PRIMARY KEY(session_id, id))",
+                    "truncated INTEGER NOT NULL DEFAULT 0, flags INTEGER NOT NULL DEFAULT 0, copies BLOB NOT NULL, summary TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_id, id))",
+                // omitidas/recortadas ACUMULADAS por gancho de captura (las manda el agente en cada HOOK y en el resumen de 1 s)
+                "capture_hooks($fk, hook_id INTEGER NOT NULL, name TEXT NOT NULL, omitted INTEGER NOT NULL, trimmed INTEGER NOT NULL, " +
+                    "PRIMARY KEY(session_id, hook_id))",
                 "capture_text($fk, capture_id INTEGER NOT NULL, path TEXT NOT NULL, text_lc TEXT NOT NULL, " +
                     "PRIMARY KEY(session_id, capture_id, path))",
             )) db.execSQL("CREATE TABLE IF NOT EXISTS $sql")
@@ -738,7 +743,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         /** Tablas v6 con rowid: se vacían por lotes al borrar la sesión. */
         val MEM_TABLES = listOf(
             "heap_histo_rows", "heap_histos", "heap_objects", "alloc_rows", "alloc_runs", "heap_text_hits", "heap_text_searches",
-            "capture_text", "captures",
+            "capture_text", "captures", "capture_hooks",
         )
     }
 }

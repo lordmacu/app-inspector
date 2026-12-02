@@ -40,8 +40,6 @@ class SessionRecorder(
     private val budgetBytes: Long = BUDGET_BYTES,
     /** Tras cerrar la sesión (p. ej. exportarla); no debe bloquear: quien lo da encola. */
     private val onClosed: (String, Long) -> Unit = { _, _ -> },
-    /** Resolutor de nombres reales (pkg, versión) para indexar el texto de las capturas; se pide solo al llegar la primera captura. */
-    private val captureNames: (String, String) -> NameResolver = { _, _ -> NameResolver.Raw },
     private val now: () -> Long,
 ) {
     suspend fun record(
@@ -49,6 +47,8 @@ class SessionRecorder(
         messages: Flow<AgentMessage>,
         /** Recibe Hello y Reply (no se guardan). No debe bloquear al grabador: quien manda comandos usa su propio scope. */
         onControl: (AgentMessage) -> Unit = {},
+        /** Nombres reales para indexar y resumir las capturas: ya resuelto (parsear un mapping dentro de la transacción de escritura frenaría al grabador). */
+        names: NameResolver = NameResolver.Raw,
         onState: (LiveSession) -> Unit,
     ) {
         val store = storeFor(pkg)
@@ -60,8 +60,7 @@ class SessionRecorder(
         var hookDropped = 0L
         val hookDefs = HashMap<Int, AgentMessage.HookDef>()
         val caps = HashMap<String, CaptureLive>()  // por nombre de gancho; el estado (HOOKS_RESULT) lo pone el controlador
-        val names by lazy { runCatching { captureNames(pkg, version) }.getOrDefault(NameResolver.Raw) }
-        store.captureNames[sessionId] = { names }
+        store.captureNames[sessionId] = names
         var nativeLibs = emptyList<NativeLib>()
         var state = SessionState.RECORDING
         val buf = ArrayList<AgentMessage>(minOf(maxBatch, 1024))

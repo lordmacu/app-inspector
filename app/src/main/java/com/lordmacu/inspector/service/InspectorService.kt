@@ -75,7 +75,7 @@ class InspectorService : Service() {
     private val controller by lazy {
         SessionController(
             scope = scope,
-            recorder = SessionRecorder(::storeFor, onClosed = ::exportClosed, captureNames = { pkg, v -> NameResolver.of(mappings.get(pkg, v)) }) { System.currentTimeMillis() },
+            recorder = SessionRecorder(::storeFor, onClosed = ::exportClosed) { System.currentTimeMillis() },
             resolve = { pkg ->
                 startup.await()
                 val v = versionOf(pkg)

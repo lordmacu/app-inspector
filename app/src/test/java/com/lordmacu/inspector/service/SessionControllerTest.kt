@@ -349,4 +349,34 @@ class SessionControllerTest {
         val s = awaitState(c, "com.unav", SessionState.ENDED)
         assertEquals(2, s.captures.getValue("cap.Sesion.iniciar").state)
     }
+
+    @Test fun capturesSentOnceAndAfterScreensEvenIfCapsRepeat() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { sent.add(frame) }
+            override fun messages(): Flow<AgentMessage> = flow {
+                emit(AgentMessage.Hello(3, 5, "com.c", false)); emit(AgentMessage.AgentCaps(64)); emit(AgentMessage.AgentCaps(64))
+                withTimeoutOrNull(300) { while (sent.count { it.size > 4 && it[4] == 0x85.toByte() } < 2) delay(5) }
+                delay(100)
+            }
+            override fun close() {}
+        }
+        val c = capController(link, "com.once")
+        awaitState(c, "com.once", SessionState.ENDED)
+        val adds = hooksAddLines(sent)
+        assertEquals(2, adds.size)  // pantallas, capturas (una sola vez)
+        assertTrue(adds[0].toString(Charsets.ISO_8859_1).contains("|screen|"))
+        assertTrue(adds[1].toString(Charsets.ISO_8859_1).contains("|capture|"))
+    }
+
+    @Test fun hooksAddFailureShownAsNote() = runBlocking {
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { if (frame.size > 4 && frame[4] == 0x85.toByte() && String(frame, Charsets.ISO_8859_1).contains("|capture|")) throw java.io.IOException("roto") }
+            override fun messages(): Flow<AgentMessage> = flow { emit(AgentMessage.Hello(3, 5, "com.c", false)); emit(AgentMessage.AgentCaps(64)); delay(300) }
+            override fun close() {}
+        }
+        val c = capController(link, "com.fail")
+        val s = awaitState(c, "com.fail", SessionState.ENDED)
+        assertTrue(s.captures.getValue("cap.Sesion.iniciar").note!!.contains("roto"))
+    }
 }
