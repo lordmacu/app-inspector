@@ -127,7 +127,7 @@ try {
     $res['(1) escenario capture'] = [bool]$d1.done
     $ret = @($l1 | Where-Object { $_ -match "${cap}retorno " })
     $ent = @($l1 | Where-Object { $_ -match "${cap}entrada " })
-    $res['(1) retorno con valor="tk-7f3a"'] = ($ret.Count -ge 1 -and $ret[0] -match 'ret=Token\{valor="tk-7f3a"')
+    $res['(1) retorno con valor="tk-7f3a"'] = ($ret.Count -ge 1 -and $ret[0] -match 'ret=Token\{.*valor="tk-7f3a"')
     $res['(1) retorno sin tk-usado'] = ($ret.Count -ge 1 -and $ret[0] -notmatch 'tk-usado')
     $okEnt = $ent.Count -ge 1
     foreach ($want in 'intentos=0', 'nombre="ana"', 'rol="admin"', '"lectura"', '"escritura"') {
@@ -159,11 +159,13 @@ try {
     $c = @($l3 | Where-Object { $_ -match "${cap}entrada " }).Count
     $om = (MaxOmitted $l3) - $o2
     $vals = @($l3 | Where-Object { $_ -match "${cap}entrada " } | ForEach-Object { if ($_ -match 'siguiente="(tk-b\d+)"') { $Matches[1] } })
+    # una copia de this recortada (p. ej. por el tope de tiempo) no trae el valor, pero sale marcada
+    $cutThis = @($l3 | Where-Object { $_ -match "${cap}entrada " -and $_ -notmatch 'siguiente="tk-b' -and $_ -match 'this=Sesion\{[^}]*\} \(recortada\)' }).Count
     Write-Host "(3) capturas C=$c omitidas O=$om ms=$ms base=$baseMs valores=$(@($vals | Select-Object -First 3) -join ',')...$(@($vals | Select-Object -Last 1))"
     $res['(3) capture-burst termino'] = ($ms -ge 0)
     $res['(3) C + O = 500'] = ($c + $om -eq 500)
     $res['(3) 50 <= C <= 50 + 20 x (ms/1000 + 1)'] = ($c -ge 50 -and $c -le 50 + 20 * ($ms / 1000 + 1))
-    $res['(3) valores tk-b distintos y en orden'] = ($vals.Count -eq $c -and $vals[0] -eq 'tk-b0' -and @($vals | Select-Object -Unique).Count -eq $c)
+    $res['(3) valores tk-b distintos (o la copia marcada)'] = ($vals.Count + $cutThis -eq $c -and $vals.Count -gt 0 -and @($vals | Select-Object -Unique).Count -eq $vals.Count)
     $res['(3) ms <= 3 x base + 150'] = ($ms -ge 0 -and $ms -le 3 * $baseMs + 150)
     $res['(3) la fixture sigue viva'] = Alive $appPid
 

@@ -181,7 +181,7 @@ struct Walk {
 
 // Copia `root` (referencia; un primitivo lo escribe quien llama) a profundidad `depth` (1 = solo la raiz como nodo).
 // Nodo 0 = raiz; cola en anchura; ciclos y objetos compartidos apuntan al nodo ya visto (hash de identidad + same).
-// Topes de `o`: nodos, campos, elems, ms (reloj de A por nodo) y bytes (cap del CopyWriter). Al pasarse deja de
+// Topes de `o`: nodos, campos, elems, ms (reloj de A antes de cada nodo despues de la raiz) y bytes (cap del CopyWriter). Al pasarse deja de
 // expandir y marca la bandera (1 tiempo, 2 bytes, 4 nodos, 8 campos/elementos, 16 error JNI). Devuelve las banderas;
 // el largo es lo que escribio cw (0 = ni la cabecera entro).
 template <class A>
@@ -204,7 +204,7 @@ uint8_t copyGraph(A& acc, typename A::Ref root, std::string_view step, uint8_t d
   wk.ref(root, nullptr, {}, 0, step);
   if (wk.rootOk) cw.beginNodes();  // sin cabecera no hay copia (finish devuelve 0)
   for (uint16_t i = 0; wk.rootOk && i < wk.qn && !wk.stop; i++) {
-    if (acc.nowNs() > deadline) { wk.flags |= kCopyTime; break; }
+    if (i > 0 && acc.nowNs() > deadline) { wk.flags |= kCopyTime; break; }  // la raiz siempre (acotada por campos/bytes)
     wk.node(i);
   }
   for (uint16_t k = 0; k < wk.qn; k++) acc.drop(s->q[k].ref);  // los nodos se comparan (same) hasta el final

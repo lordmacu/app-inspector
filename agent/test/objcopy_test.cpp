@@ -300,7 +300,7 @@ TEST_CASE("tope de tiempo con reloj falso: bandera 1") {
   CaptureOpts o = opts();
   o.ms = 2;
   std::vector<uint8_t> out;
-  uint8_t f = run(fx.g, fx.usuario, 3, o, out, 1024, 1024, 1000000);  // 1 ms por lectura del reloj
+  uint8_t f = run(fx.g, fx.usuario, 3, o, out, 1024, 1024, 2000000);  // 2 ms por lectura del reloj
   CHECK((f & kCopyTime) != 0);
   Copy c = decode(out);
   CHECK((c.flags & kCopyTime) != 0);
