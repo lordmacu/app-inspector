@@ -34,7 +34,7 @@ class SessionControllerTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private val stores = HashMap<String, SessionStore>()
     private val recorder = SessionRecorder(
-        { p -> synchronized(stores) { stores.getOrPut(p) { SessionStore(ctx, p) } } },
+        { p -> synchronized(stores) { stores.getOrPut(p) { SessionStore(ctx, p).also { it.indexObjects = false } } } },
     ) { System.currentTimeMillis() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 

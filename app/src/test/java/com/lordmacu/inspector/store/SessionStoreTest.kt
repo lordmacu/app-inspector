@@ -420,4 +420,70 @@ class SessionStoreTest {
         assertThrows(IllegalArgumentException::class.java) { SessionStore(ctx, "../evil") }
         assertThrows(IllegalArgumentException::class.java) { SessionStore(ctx, "nodots") }
     }
+
+    /** Guarda para fases futuras: la base migrada desde v4 y la recién creada deben tener el MISMO esquema. */
+    @Test fun migratedSchemaEqualsFreshSchema() {
+        val f = ctx.getDatabasePath("com.parity.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                    "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
+                    "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL(
+                "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "key INTEGER NOT NULL, class_sig TEXT NOT NULL, name TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY(session_id, key))",
+            )
+            db.execSQL(
+                "CREATE TABLE threads(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "tid INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, tid))",
+            )
+            db.execSQL(
+                "CREATE TABLE events(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
+                    "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+            db.execSQL(
+                "CREATE TABLE hook_defs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "hook_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, hook_id))",
+            )
+            db.execSQL(
+                "CREATE TABLE hooks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, " +
+                    "obj_id INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_hooks_session_seq ON hooks(session_id, seq)")
+            db.execSQL("CREATE INDEX idx_hooks_session_hook_seq ON hooks(session_id, hook_id, seq)")
+            db.execSQL("CREATE INDEX idx_hooks_session_cat_seq ON hooks(session_id, category, seq)")
+            db.execSQL(
+                "CREATE TABLE screens(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, obj_id INTEGER NOT NULL, parent_id INTEGER, " +
+                    "start_ts INTEGER NOT NULL, end_ts INTEGER, start_seq INTEGER NOT NULL, end_seq INTEGER, PRIMARY KEY(session_id, id))",
+            )
+            db.execSQL(
+                "CREATE TABLE ui_marks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "seq INTEGER NOT NULL, ts INTEGER NOT NULL, kind INTEGER NOT NULL, cls TEXT NOT NULL, view_id TEXT NOT NULL, " +
+                    "text TEXT NOT NULL, bounds TEXT NOT NULL, trace_seq INTEGER NOT NULL, PRIMARY KEY(session_id, seq))",
+            )
+            db.version = 4
+        }
+        val migrated = SessionStore(ctx, "com.parity").also { it.indexObjects = false }
+        val fresh = android.database.sqlite.SQLiteDatabase.create(null)
+        SessionStore.createSchema(fresh)
+        fun shape(db: android.database.sqlite.SQLiteDatabase): Set<String> = buildSet {
+            val names = db.rawQuery("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'", null)
+                .use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+            for ((n, t) in names) {
+                add("$t:$n")
+                if (t == "table") db.rawQuery("PRAGMA table_info($n)", null).use { c ->
+                    while (c.moveToNext()) add("$n.${c.getString(1)}|${c.getString(2)}|${c.getInt(3)}|${c.getString(4)}|${c.getInt(5)}")
+                }
+            }
+        }
+        val a = shape(migrated.readableDatabase); val b = shape(fresh)
+        assertEquals("solo migrada: ${a - b}; solo nueva: ${b - a}", b, a)
+        migrated.close(); fresh.close()
+    }
 }

@@ -2,6 +2,7 @@ package com.lordmacu.inspector.store
 
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.WireValue
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 
 /** [src]: 0 traza (`events`), 1 gancho (`hooks`). [role]: 0..254 argN o índice de valor, 255 retorno, 256 this/objId. */
@@ -32,16 +33,20 @@ object ObjectIndex {
                     if (i > 254) break
                     hashOf(m.values[i])?.let { f(it, 1, i) }
                 }
-                f(m.objId.toInt(), 1, ROLE_THIS)
+                val o = m.objId.toInt()
+                if (o != 0) f(o, 1, ROLE_THIS)  // objId 0 = sin objeto: no se indexa (ruido masivo)
             }
             else -> {}
         }
     }
 
     /**
-     * Indexa hasta el `seq` de traza [uptoSeq] (por defecto todo) y todos los ganchos grabados. Reanuda desde la marca
-     * de agua de la sesión; cada lote va en su transacción con `INSERT OR IGNORE` (cancelar y reanudar no duplica).
-     * true = completo hasta ahí; si además la sesión está cerrada y se indexó todo, `obj_index = 1`.
+     * Indexa hasta el `seq` de traza [uptoSeq] (por defecto todo lo grabado) y los ganchos grabados al empezar (tope
+     * `MAX(seq)` leído al inicio: no persigue a un grabador rápido; un nuevo aviso al indexador cubre el resto).
+     * Reanuda desde la marca de agua de la sesión; cada lote va en su transacción con `INSERT OR IGNORE` (cancelar y
+     * reanudar no duplica). true = al día hasta ahí (un [uptoSeq] mayor que lo grabado se recorta a lo grabado);
+     * false = cancelado o sesión inexistente. Al terminar marca `obj_index = 1` si la sesión está cerrada y completa
+     * (un solo UPDATE condicional, sin carreras con el cierre).
      */
     fun backfill(
         store: SessionStore, sessionId: Long, chunk: Int = 20_000, uptoSeq: Long = Long.MAX_VALUE,
@@ -49,6 +54,7 @@ object ObjectIndex {
     ): Boolean {
         val info = store.sessions().firstOrNull { it.id == sessionId } ?: return false
         val total = (info.eventCount + info.hookCount).coerceAtLeast(1).toFloat()
+        val hookLimit = store.maxSeq(sessionId, "hooks")
         var done = 0L
         for (src in 0..1) {
             while (true) {
@@ -57,7 +63,7 @@ object ObjectIndex {
                     val (wEv, wHk, _) = store.indexState(sessionId) ?: return false
                     val after = if (src == 0) wEv else wHk
                     val n = if (src == 0) minOf(chunk.toLong(), uptoSeq - after).toInt() else chunk
-                    if (n <= 0) return@synchronized true
+                    if (n <= 0 || (src == 1 && after >= hookLimit)) return@synchronized true
                     val rows: List<Pair<Long, AgentMessage>> =
                         if (src == 0) store.events(sessionId, after, n).map { it.seq to it.message }
                         else store.hooks(sessionId, after, n).map { it.seq to it.hook }
@@ -70,20 +76,39 @@ object ObjectIndex {
                 progress((done / total).coerceAtMost(1f))
             }
         }
-        if (uptoSeq == Long.MAX_VALUE && store.indexState(sessionId)?.third == true) store.markObjIndexed(sessionId)
+        store.markObjIndexedIfComplete(sessionId)
         progress(1f)
         return true
     }
 
-    /** Espera/conduce el índice hasta [uptoSeq] en un hilo de E/S; cancelable. Los consumidores lo llaman antes de leer `obj_refs`. */
-    suspend fun ensureIndexed(store: SessionStore, sessionId: Long, uptoSeq: Long) {
+    /**
+     * Pone al día el índice hasta [uptoSeq] (recortado a lo grabado) en un hilo de E/S; cancelable (lanza
+     * `CancellationException`). Lanza [SessionDeletedException] si la sesión no existe o se borra a mitad. Los
+     * consumidores lo llaman antes de leer `obj_refs` con un `seq` que ya vieron.
+     */
+    suspend fun ensureIndexed(store: SessionStore, sessionId: Long, uptoSeq: Long, progress: (Float) -> Unit = {}) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            check(backfill(store, sessionId, 5_000, uptoSeq, { !isActive }, {})) { "no se pudo indexar la sesión $sessionId" }
+            try {
+                if (!backfill(store, sessionId, 5_000, uptoSeq, { !isActive }, progress)) {
+                    ensureActive()
+                    throw SessionDeletedException(sessionId)
+                }
+            } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                // La sesión se borró entre una lectura y la escritura del lote (FK).
+                if (store.indexState(sessionId) == null) throw SessionDeletedException(sessionId) else throw e
+            }
         }
     }
 }
 
-/** Un hilo de baja prioridad que pone al día el índice de las sesiones que graban; coalesce avisos repetidos. */
+class SessionDeletedException(val sessionId: Long) : RuntimeException("la sesión $sessionId ya no existe")
+
+/**
+ * Un hilo (daemon) que pone al día el índice de las sesiones que graban; coalesce avisos repetidos.
+ * Ritmo con la sesión ABIERTA: lotes de 1 000 eventos y pausa de 20 ms, es decir < ~50 k ev/s; si el grabador supera
+ * eso el rezago crece y se paga al cerrar (cerrada va a toda marcha) o en `ensureIndexed`. La prioridad del hilo solo
+ * tiene efecto en Android; en la JVM de CI se ignora.
+ */
 internal class ObjectIndexer(private val store: SessionStore) {
     private val pending = java.util.Collections.synchronizedSet(HashSet<Long>())
     private val exec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -92,15 +117,24 @@ internal class ObjectIndexer(private val store: SessionStore) {
 
     fun kick(sessionId: Long) {
         if (!pending.add(sessionId)) return
-        exec.execute {
-            pending.remove(sessionId)  // un aviso durante la pasada programa otra
-            // La base puede estar cerrada/borrada (sesión eliminada, fin de proceso): se abandona sin ruido.
-            // Con la sesión abierta cede el candado de escritura al grabador (lotes pequeños + pausa); cerrada, a toda marcha.
-            runCatching {
-                ObjectIndex.backfill(store, sessionId, 1_000, Long.MAX_VALUE, { false }, {
-                    if (store.indexState(sessionId)?.third == false) Thread.sleep(20)
-                })
+        try {
+            exec.execute {
+                pending.remove(sessionId)  // un aviso durante la pasada programa otra
+                // La base puede estar cerrada/borrada (sesión eliminada, fin de proceso): se abandona sin ruido.
+                runCatching {
+                    ObjectIndex.backfill(store, sessionId, 1_000, Long.MAX_VALUE, { exec.isShutdown }, {
+                        if (store.indexState(sessionId)?.third == false) Thread.sleep(20)
+                    })
+                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            pending.remove(sessionId)  // store cerrado
         }
+    }
+
+    /** Detiene el hilo y espera a que suelte la base (SessionStore.close). */
+    fun shutdown() {
+        exec.shutdownNow()
+        exec.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS)
     }
 }

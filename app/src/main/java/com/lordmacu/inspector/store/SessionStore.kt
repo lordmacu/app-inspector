@@ -71,7 +71,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
      */
     /** Autorreparación del schema v3 (nunca publicado en una forma anterior): idempotente. */
     override fun onOpen(db: SQLiteDatabase) {
-        if (!db.isReadOnly) { createHookTables(db); createScreenTables(db); createObjTables(db) }
+        if (!db.isReadOnly) {
+            createHookTables(db); createScreenTables(db); createObjTables(db)
+            // Sesiones cerradas sin indexar (migradas, importadas, proceso muerto): se ponen al día en segundo plano.
+            if (indexObjects) db.rawQuery("SELECT id FROM sessions WHERE obj_index=0 AND ended_at IS NOT NULL", null)
+                .use { c -> while (c.moveToNext()) indexer.kick(c.getLong(0)) }
+        }
     }
 
     // SQLiteOpenHelper envuelve onUpgrade en una transacción: si algo falla se revierte todo y la versión no sube.
@@ -211,28 +216,27 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     /** Pruebas de sobrecarga: false graba sin índice de objetos. */
     @Volatile internal var indexObjects = true
 
-    /** Escribe las referencias con una sentencia compilada reutilizada (misma transacción que el lote). */
-    private class RefWriter(db: SQLiteDatabase, private val sessionId: Long) {
-        private val st = db.compileStatement("INSERT OR IGNORE INTO obj_refs(session_id,hash,src,seq,role) VALUES(?,?,?,?,?)")
+    private val indexerLazy = lazy { ObjectIndexer(this) }
+    private val indexer by indexerLazy
 
-        fun add(m: AgentMessage, seq: Long) = ObjectIndex.forEachRef(m) { hash, src, role ->
-            st.clearBindings(); st.bindLong(1, sessionId); st.bindLong(2, hash.toLong()); st.bindLong(3, src.toLong())
-            st.bindLong(4, seq); st.bindLong(5, role.toLong()); st.executeInsert()
-        }
-
-        fun flush() {}
-
-        fun close() = st.close()
+    /** Para el indexador al cerrar y no vuelve a abrir la base por su cuenta (los avisos posteriores se ignoran). */
+    override fun close() {
+        indexObjects = false
+        if (indexerLazy.isInitialized()) indexer.shutdown()
+        super.close()
     }
 
-    private val indexer by lazy { ObjectIndexer(this) }
+    internal fun maxSeq(sessionId: Long, table: String): Long =
+        readableDatabase.rawQuery("SELECT COALESCE(MAX(seq),0) FROM $table WHERE session_id=?", arrayOf("$sessionId"))
+            .use { it.moveToFirst(); it.getLong(0) }
 
     /** Candado por sesión: indexador de fondo y [ensureIndexed] no se pisan (la clave primaria evita duplicados igualmente). */
     private val indexLocks = java.util.concurrent.ConcurrentHashMap<Long, Any>()
     internal fun indexLock(sessionId: Long): Any = indexLocks.getOrPut(sessionId) { Any() }
 
     /** Espera/conduce el índice hasta el `seq` de traza [uptoSeq] (y todos los ganchos grabados): nunca devuelve parcial. */
-    suspend fun ensureIndexed(sessionId: Long, uptoSeq: Long) = ObjectIndex.ensureIndexed(this, sessionId, uptoSeq)
+    suspend fun ensureIndexed(sessionId: Long, uptoSeq: Long, progress: (Float) -> Unit = {}) =
+        ObjectIndex.ensureIndexed(this, sessionId, uptoSeq, progress)
 
     /** Marcas de agua del índice: seq de `events` y de `hooks` ya indexados, y si la sesión está cerrada. */
     internal fun indexState(sessionId: Long): Triple<Long, Long, Boolean>? = readableDatabase.rawQuery(
@@ -244,8 +248,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val w = RefWriter(db, sessionId)
-            try { for ((seq, m) in rows) w.add(m, seq); w.flush() } finally { w.close() }
+            db.compileStatement("INSERT OR IGNORE INTO obj_refs(session_id,hash,src,seq,role) VALUES(?,?,?,?,?)").use { st ->
+                for ((seq, m) in rows) ObjectIndex.forEachRef(m) { hash, src, role ->
+                    st.clearBindings(); st.bindLong(1, sessionId); st.bindLong(2, hash.toLong()); st.bindLong(3, src.toLong())
+                    st.bindLong(4, seq); st.bindLong(5, role.toLong()); st.executeInsert()
+                }
+            }
             db.execSQL("UPDATE sessions SET ${if (src == 0) "obj_idx_ev" else "obj_idx_hk"}=? WHERE id=?", arrayOf<Any>(lastSeq, sessionId))
             db.setTransactionSuccessful()
         } finally {
@@ -253,8 +261,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
     }
 
-    internal fun markObjIndexed(sessionId: Long) {
-        writableDatabase.execSQL("UPDATE sessions SET obj_index=1 WHERE id=?", arrayOf<Any>(sessionId))
+    /** Un solo UPDATE condicional: cerrada y con las marcas de agua al día de sus conteos (sin carrera con el cierre). */
+    internal fun markObjIndexedIfComplete(sessionId: Long) {
+        writableDatabase.execSQL(
+            "UPDATE sessions SET obj_index=1 WHERE id=? AND ended_at IS NOT NULL AND obj_idx_ev>=event_count AND obj_idx_hk>=hook_count",
+            arrayOf<Any>(sessionId),
+        )
     }
 
     fun setNativeLibs(sessionId: Long, json: String) {
@@ -524,23 +536,27 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         writableDatabase.update("sessions", ContentValues().apply { put("name", name) }, "id=?", arrayOf("$sessionId"))
     }
 
-    /** Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. */
+    /**
+     * Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. Toma el
+     * candado del indexador de la sesión: ningún lote del indexador entra entre los borrados.
+     */
     fun delete(sessionId: Long) {
         val db = writableDatabase
-        while (db.delete(
-                "hooks", "rowid IN (SELECT rowid FROM hooks WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
-            ) > 0
-        ) Unit
-        while (db.delete(
-                "obj_refs", "(session_id,hash,src,seq,role) IN (SELECT session_id,hash,src,seq,role FROM obj_refs WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
-            ) > 0
-        ) Unit
-        while (db.delete(
-                "events", "rowid IN (SELECT rowid FROM events WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
-            ) > 0
-        ) Unit
-        synchronized(trackers) { trackers.remove(sessionId) }
-        db.delete("sessions", "id=?", arrayOf("$sessionId"))
+        synchronized(indexLock(sessionId)) {
+            for (table in listOf("hooks", "events")) {
+                while (db.delete(
+                        table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
+                    ) > 0
+                ) Unit
+            }
+            while (db.delete(
+                    "obj_refs", "(session_id,hash,src,seq,role) IN (SELECT session_id,hash,src,seq,role FROM obj_refs WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
+                ) > 0
+            ) Unit
+            synchronized(trackers) { trackers.remove(sessionId) }
+            db.delete("sessions", "id=?", arrayOf("$sessionId"))
+        }
+        indexLocks.remove(sessionId)
     }
 
     companion object {
