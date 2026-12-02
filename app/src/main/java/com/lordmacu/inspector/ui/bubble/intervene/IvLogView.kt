@@ -82,7 +82,6 @@ internal class IvActor(private val scope: CoroutineScope) {
 
 @Composable
 internal fun IvLogView(feed: IvLogFeed, names: NameResolver, onGoNet: () -> Unit, onGoTrace: () -> Unit) {
-    LaunchedEffect(feed) { feed.run() }
     val rows by feed.rows.collectAsState()
     if (rows.isEmpty()) {
         Text("Todavía no pasó nada: aquí verás cada valor devuelto, argumento cambiado y respuesta servida.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))

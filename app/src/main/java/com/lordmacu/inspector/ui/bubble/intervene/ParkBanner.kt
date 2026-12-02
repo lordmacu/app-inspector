@@ -34,7 +34,7 @@ import com.lordmacu.inspector.wire.IvLocal
 import kotlinx.coroutines.delay
 
 private val Alert = Color(0xFFB71C1C)
-private const val FRAMES_MAX = 30
+private const val FRAMES_MAX = 8
 private const val LOCALS_MAX = 60
 
 /**
@@ -82,6 +82,8 @@ private fun ParkCard(p: ParkState, repo: InterventionRepo, names: NameResolver, 
             TextButton(onClick = { vars = !vars }, colors = c) { Text(if (vars) "Ocultar variables" else "Variables") }
         }
         if (vars) {
+            if (locals.isEmpty()) Text("Sin variables en este marco (o el método no tiene información de depuración).", color = Color.White, fontSize = 11.sp)
+            locals.take(LOCALS_MAX).forEach { l -> LocalRow(p, depth, l, repo, act, onOpenObject) { if (depth == 0) locals = p.locals else act.run { locals = repo.frame(p.parkId, depth) } } }
             Text("Marcos (toca uno para ver sus variables):", color = Color.White, fontSize = 11.sp)
             p.frames.take(FRAMES_MAX).forEachIndexed { i, f ->
                 Text(
@@ -93,8 +95,6 @@ private fun ParkCard(p: ParkState, repo: InterventionRepo, names: NameResolver, 
                     }.padding(vertical = 6.dp),
                 )
             }
-            if (locals.isEmpty()) Text("Sin variables en este marco (o el método no tiene información de depuración).", color = Color.White, fontSize = 11.sp)
-            locals.take(LOCALS_MAX).forEach { l -> LocalRow(p, depth, l, repo, act, onOpenObject) { if (depth == 0) locals = p.locals else act.run { locals = repo.frame(p.parkId, depth) } } }
         }
     }
 }

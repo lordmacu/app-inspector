@@ -66,10 +66,13 @@ internal fun InterventionPanel(
     LaunchedEffect(draft) { sub = when (draft) { is IvDraft.Bp -> IvSub.PUNTOS; is IvDraft.Rule -> IvSub.REGLAS; is IvDraft.Net -> IvSub.RED; null -> sub } }
     val names = rememberNames(ctrl, pkg, live.sessionId)
     val feed = remember(pkg, live.sessionId) { ctrl.ivLogFeed(pkg, live.sessionId) }
+    // El registro también alimenta los contadores de las reglas: sondea mientras la pestaña esté abierta.
+    LaunchedEffect(feed) { feed.run() }
     val hits by feed.hits.collectAsState()
     val cur = st
     Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // padding final: la burbuja flotante queda sobre el borde derecho del panel.
+        Row(Modifier.padding(end = 44.dp), verticalAlignment = Alignment.CenterVertically) {
             Switch(
                 checked = allowed, onCheckedChange = { ctrl.setIntervene(pkg, it) },
                 modifier = Modifier.semantics { contentDescription = "Permitir intervenir en esta app" },

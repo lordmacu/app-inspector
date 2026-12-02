@@ -35,4 +35,4 @@ internal fun ValueEditor(text: String, onText: (String) -> Unit, type: String?, 
 /** Condición opcional (misma gramática que el agente: `ConditionText`). */
 @Composable
 internal fun CondField(cond: String, onCond: (String) -> Unit) =
-    IvField(cond, onCond, "Condición (opcional, p. ej. n > 3)", error = if (cond.isNotEmpty() && !ConditionText.isValid(cond)) "La condición no es válida" else null)
+    IvField(cond, onCond, "Condición (opcional, p. ej. arg0 == 5)", error = if (cond.isNotEmpty() && !ConditionText.isValid(cond)) "La condición no es válida" else null)
