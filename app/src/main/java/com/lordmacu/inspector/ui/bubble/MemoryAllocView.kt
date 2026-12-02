@@ -40,7 +40,7 @@ internal fun MemoryAllocView(env: MemEnv, st: MemoryUiState) {
             Text("Muestreo:", fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp))
             listOf(16, 64, 256).forEach { FilterChip(st.allocEvery == it, { if (!recording) st.allocEvery = it }, { Text("1 de $it", fontSize = 12.sp) }, Modifier.padding(end = 4.dp)) }
         }
-        Notice("Mientras graba la app va más lenta. Con muestreo mayor es más liviano y los conteos son aproximados (≈). Puedes cambiar de pestaña: la grabación sigue.")
+        Notice("Mientras graba, la app va unas 3 veces más lenta al crear objetos (con cualquier muestreo). Los conteos son aproximados (≈). Puedes cambiar de pestaña: la grabación sigue.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(enabled = !recording, onClick = { st.startAlloc(env.repo) }) { Text("Grabar") }
             TextButton(enabled = recording, onClick = { st.stopAlloc() }) { Text("Detener") }

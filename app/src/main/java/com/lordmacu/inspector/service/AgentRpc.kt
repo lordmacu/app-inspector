@@ -46,7 +46,7 @@ class AgentRpc(
     @Volatile var caps: Int = 0
         private set
     @Volatile private var capsSeen = false
-    @Volatile private var helloVersion = 0
+    @Volatile var helloVersion = 0; private set
 
     /** true si el mensaje era de este objeto (las capacidades o la respuesta a un pedido en curso). */
     fun onMessage(m: AgentMessage): Boolean {
@@ -69,7 +69,7 @@ class AgentRpc(
         if (!capsSeen) {
             throw MemoryException(2, if (helloVersion in 1..2) "Relanza la app para usar Memoria" else "El agente aún no anunció sus capacidades; reintenta en un momento")
         }
-        if (caps == 0) throw MemoryException(2, "Esta app no tiene Memoria disponible")
+        if (caps == 0) throw MemoryException(2, "La Memoria todavía no está lista en esta app; reintenta en un momento")
         if (caps and bit == 0) {
             throw MemoryException(2, if (bit == AgentMessage.AgentCaps.HEAP_TEXT) "Esta app no permite buscar texto en la memoria" else "Esta app no permite esa consulta de memoria")
         }
@@ -258,8 +258,8 @@ class AgentRpc(
             2 -> "Esta app no admite esa consulta de memoria"
             3 -> "El objeto ya no está disponible (se liberó o la app se reconectó)"
             4 -> "El agente no pudo leer la memoria" + if (detail.isNotEmpty()) ": $detail" else ""
-            5 -> "Resultado recortado"
-            6 -> "Pedido inválido"
+            5 -> detail.ifEmpty { "Resultado recortado" }
+            6 -> detail.ifEmpty { "Pedido inválido" }
             else -> "Error de memoria ($status)"
         }
     }

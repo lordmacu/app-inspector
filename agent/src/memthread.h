@@ -76,7 +76,7 @@ class MemReply {
 
   // Cierre: REPLY_STATUS (5 si fallo una trama de datos). false si el cliente cambio antes de que entrara.
   bool status(uint8_t st, uint32_t count, uint64_t pauseNs, std::string_view msg) {
-    if (failed_) { st = 5; msg = "respuesta truncada: la cola de respuestas esta llena"; }
+    if (failed_) { st = 5; msg = "respuesta truncada: la cola de respuestas está llena"; }
     std::vector<uint8_t> f;
     WireWriter w(f);
     writeReplyStatus(w, reqId_, st, count, pauseNs, msg);

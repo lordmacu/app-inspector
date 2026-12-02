@@ -97,6 +97,8 @@ objeto; o ninguna clase cargada con esa firma); 4 error de JVMTI (`mensaje` con 
 argumento inválido (banderas incompatibles, índice fuera de rango, abrir un primitivo, `String`, `null` o un estático de
 una clase sin inicializar). El registro de clases lleno (64 Ki) también da 5, con su mensaje.
 
+**`REPLY_STATUS` con la cola llena**: `inspector-mem` reintenta mandarlo cada 10 ms mientras el mismo cliente siga conectado sin leer (sin límite de tiempo; una respuesta de otra generación se descarta). Un cliente que no lee deja ese hilo girando durante toda la conexión.
+
 **`OBJ_REFERRERS` termina siempre en `REPLY_STATUS`**: `HEAP_REFS` (status 0, o 5 si se cortó por `max`, por tiempo o
 por el tope de la trama) y enseguida `REPLY_STATUS` con el mismo status, `count` = referentes enviados y `pausaNs` =
 lo que duró `FollowReferences` (para avisar la pausa). Handle vencido → solo `REPLY_STATUS` 3, sin `HEAP_REFS`. Handle

@@ -550,8 +550,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         val db = writableDatabase
         synchronized(indexLock(sessionId)) {
             for (table in listOf("hooks", "events") + MEM_TABLES) {
+                // Las capturas llevan copias de hasta 60 KB: lotes chicos para no retener el bloqueo de escritura.
+                val batch = if (table == "captures" || table == "capture_text") DELETE_BATCH_CAPTURES else DELETE_BATCH
                 while (db.delete(
-                        table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
+                        table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $batch)", arrayOf("$sessionId"),
                     ) > 0
                 ) Unit
             }
@@ -740,6 +742,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         const val MAX_HOOK_PAGE = 500
         const val HOOK_PAGE_BYTES = 1_500_000L
         const val DELETE_BATCH = 50_000
+        const val DELETE_BATCH_CAPTURES = 500
         /** Tablas v6 con rowid: se vacían por lotes al borrar la sesión. */
         val MEM_TABLES = listOf(
             "heap_histo_rows", "heap_histos", "heap_objects", "alloc_rows", "alloc_runs", "heap_text_hits", "heap_text_searches",

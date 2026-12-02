@@ -139,7 +139,7 @@ internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, t
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: MemorySourceException) {
-                        currentMsg = if (e.status == 6 && !e.message.isNullOrBlank()) e.message else statusMessage(e.status)
+                        currentMsg = if ((e.status == 5 || e.status == 6) && !e.message.isNullOrBlank()) e.message else statusMessage(e.status)
                     } catch (e: Exception) {
                         currentMsg = GENERIC_ERROR
                     } finally { currentBusy = false }

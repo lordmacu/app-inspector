@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.ui.bubble
 
 import androidx.compose.foundation.clickable
+import com.lordmacu.inspector.service.SessionState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,13 +43,30 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal enum class MemUnavailable { DISCONNECTED, ENDED, OLD_AGENT, NOT_READY }
+
+/** Por qué no hay Memoria cuando `memCaps == 0`. */
+internal fun memUnavailableKind(state: SessionState, helloVersion: Int) = when {
+    state == SessionState.DISCONNECTED -> MemUnavailable.DISCONNECTED
+    state == SessionState.ENDED || state == SessionState.FAILED -> MemUnavailable.ENDED
+    helloVersion in 1..2 -> MemUnavailable.OLD_AGENT
+    else -> MemUnavailable.NOT_READY
+}
+
 @Composable
 internal fun MemoryPanel(ctrl: BubbleController, pkg: String, live: LiveSession, draft: CaptureConfig?, onDraftUsed: () -> Unit) {
     if (live.memCaps == 0) {
         Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Esta app no tiene Memoria disponible: el agente es de una versión anterior.")
-            Text("Relánzala con el Inspector actualizado para usar Memoria.", fontSize = 12.sp, color = Color.Gray)
-            Button(onClick = { ctrl.relaunch(pkg, false) }) { Text("Relanzar con inspector") }
+            when (memUnavailableKind(live.state, live.helloVersion)) {
+                MemUnavailable.DISCONNECTED -> Text("La app no está conectada: vuelve a conectarla para usar Memoria.")
+                MemUnavailable.ENDED -> Text("La sesión terminó; lanza la app de nuevo con el inspector.")
+                MemUnavailable.OLD_AGENT -> {
+                    Text("Esta app no tiene Memoria disponible: el agente es de una versión anterior.")
+                    Text("Relánzala con el Inspector actualizado para usar Memoria.", fontSize = 12.sp, color = Color.Gray)
+                    Button(onClick = { ctrl.relaunch(pkg, false) }) { Text("Relanzar con inspector") }
+                }
+                MemUnavailable.NOT_READY -> Text("La Memoria todavía no está lista en esta app; reintenta en un momento.")
+            }
         }
         return
     }

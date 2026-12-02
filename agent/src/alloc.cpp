@@ -216,7 +216,7 @@ void allocRun(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   MemReply r(c.gen, c.reqId);
   if (!gAvail.load()) { r.status(2, 0, 0, "asignaciones no soportadas por este agente"); return; }
   if (c.sampleEvery == 0 || c.maxMs == 0) { r.status(6, 0, 0, "cadaN y maxMs tienen que ser mayores que 0"); return; }
-  const uint64_t maxNs = static_cast<uint64_t>(std::min<uint32_t>(c.maxMs, 600'000)) * 1'000'000ull;
+  const uint64_t maxNs = static_cast<uint64_t>(allocClampMs(c.maxMs)) * 1'000'000ull;
   AllocTable& tab = allocTable();
   tab.begin(c.sampleEvery);
   {

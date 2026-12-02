@@ -74,6 +74,8 @@ class AgentRpcTest {
         assertEquals("El objeto ya no está disponible (se liberó o la app se reconectó)", AgentRpc.statusMessage(3, ""))
         assertEquals("Resultado recortado", AgentRpc.statusMessage(5, ""))
         assertEquals("Pedido inválido", AgentRpc.statusMessage(6, ""))
+        assertEquals("índice fuera de rango", AgentRpc.statusMessage(6, "índice fuera de rango"))
+        assertEquals("pide menos (max)", AgentRpc.statusMessage(5, "pide menos (max)"))
     }
 
     @Test fun statusFailureThrowsMemoryException() = runTest {
@@ -147,7 +149,7 @@ class AgentRpcTest {
 
     @Test fun capsGateCommands() = runTest {
         val none = Fake(this, 0)
-        assertEquals("Esta app no tiene Memoria disponible", runCatching { none.rpc.heapHisto() }.exceptionOrNull()!!.message)
+        assertEquals("La Memoria todavía no está lista en esta app; reintenta en un momento", runCatching { none.rpc.heapHisto() }.exceptionOrNull()!!.message)
         val old = AgentRpc({ }, this, io = EmptyCoroutineContext).also { it.onMessage(AgentMessage.Hello(2, 1, "p", false)) }
         assertEquals("Relanza la app para usar Memoria", runCatching { old.heapHisto() }.exceptionOrNull()!!.message)
         val early = AgentRpc({ }, this, io = EmptyCoroutineContext)

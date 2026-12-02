@@ -8,6 +8,9 @@ $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\An
 $adb = "$sdk\platform-tools\adb.exe"
 $serial = if ($env:ANDROID_SERIAL) { $env:ANDROID_SERIAL } else { 'emulator-5556' }
 
+# El aviso va por la PC (no por stderr del dispositivo, que PowerShell trata como error y ensucia el JSON).
+if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'alloc') { Write-Host 'Aviso: mientras se graban asignaciones la app va unas 3× más lenta (máx. 60 s).' }
+
 $pcPng = $null
 if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'snapshot') {
     $i = [array]::IndexOf($CtlArgs, '--png')

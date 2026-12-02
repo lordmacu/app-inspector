@@ -189,10 +189,11 @@ class SessionController(
             // Un AgentRpc por conexión; comparte el contador de reqId con HOOKS_ADD.
             val rpc = AgentRpc({ l.send(it) }, scope, { reqIds.incrementAndGet().let { if (it == 0) reqIds.incrementAndGet() else it } })
             synchronized(lock) { rpcs[pkg] = rpc }
-            var helloVer = 0
             val extraCaps = java.util.concurrent.ConcurrentHashMap<Int, List<String>>()
+            // Pedidos vencidos sin respuesta: si el HOOKS_RESULT llega tarde todavía corrige el estado.
+            val lateCaps = java.util.concurrent.ConcurrentHashMap<Int, List<String>>()
             val adder: (CaptureConfig) -> Boolean = add@{ cfg ->
-                if (helloVer < 3 || rpc.caps and AgentMessage.AgentCaps.CAPTURE == 0) return@add false
+                if (rpc.helloVersion < 3 || rpc.caps and AgentMessage.AgentCaps.CAPTURE == 0) return@add false
                 val plan = CapturePlanner.planAll(captureConfigs(pkg), d).firstOrNull { it.first.key == cfg.key }?.second ?: return@add false
                 val names = plan.lines.map { it.split('|').getOrElse(4) { "" } }.distinct()
                 if (plan.lines.isEmpty()) {
@@ -202,13 +203,22 @@ class SessionController(
                 val req = reqIds.incrementAndGet()
                 extraCaps[req] = names
                 update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c -> c.copy(captures = c.captures + names.associateWith { CaptureLive(null) }) } }
-                outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }
-                true
+                val queued = outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }.isSuccess
+                // Sin envío o sin HOOKS_RESULT en 10 s (como la tanda inicial) la captura no queda "pendiente" para siempre.
+                val failNames = {
+                    lateCaps[req] = names  // antes del remove: una respuesta intermedia no se pierde
+                    if (extraCaps.remove(req) == null) lateCaps.remove(req) else { update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
+                        c.copy(captures = c.captures + names.associateWith { n -> c.captures[n]?.takeIf { it.state != null } ?: CaptureLive(2, note = NO_REPLY) })
+                    } } }
+                }
+                if (!queued) failNames() else scope.launch { delay(capReplyTimeoutMs); failNames() }
+                queued
             }
             synchronized(lock) { capAdders[pkg] = adder }
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }
             val onControl: (AgentMessage) -> Unit = { m ->
+                if (m is AgentMessage.Hello) update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(helloVersion = m.version) }
                 if (rpc.onMessage(m) && m is AgentMessage.AgentCaps) {
                     update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(memCaps = m.bits) }
                 }
@@ -224,14 +234,13 @@ class SessionController(
                                 }
                             }
                             // Sin HOOKS_RESULT a tiempo (agente ocupado o conexión caída) el estado no se queda en blanco.
-                            capTimer = scope.launch { delay(CAP_REPLY_TIMEOUT_MS); capState(onlyPending = true) { CaptureLive(2, note = NO_REPLY) } }
+                            capTimer = scope.launch { delay(capReplyTimeoutMs); capState(onlyPending = true) { CaptureLive(2, note = NO_REPLY) } }
                         }
                     } else capState { CaptureLive(2, note = NEEDS_RELAUNCH) }
                 }
-                if (m is AgentMessage.Hello) helloVer = m.version
                 when {
-                    m is AgentMessage.HooksResult && extraCaps.containsKey(m.reqId) -> {
-                        val names = extraCaps.remove(m.reqId).orEmpty()
+                    m is AgentMessage.HooksResult && (extraCaps.containsKey(m.reqId) || lateCaps.containsKey(m.reqId)) -> {
+                        val names = (extraCaps.remove(m.reqId) ?: lateCaps.remove(m.reqId)).orEmpty()
                         val st = captureStates(m, names)
                         update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
                             c.copy(captures = c.captures + names.associateWith { n -> CaptureLive(st[n] ?: 2, c.captures[n]?.omitted ?: 0, c.captures[n]?.trimmed ?: 0, c.captures[n]?.stored ?: 0) })
@@ -259,9 +268,9 @@ class SessionController(
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
                     runCatching { l.send(Commands.stop()) }
-                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
                 } else {
-                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
                 }
             }
             // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.
@@ -370,4 +379,7 @@ class SessionController(
     private companion object { const val NEEDS_RELAUNCH = "Relanza la app para capturar objetos"
         const val NO_REPLY = "Sin respuesta del agente"
         const val CAP_REPLY_TIMEOUT_MS = 10_000L }
+
+    /** Plazo de la respuesta de las capturas (los tests lo acortan). */
+    @Volatile internal var capReplyTimeoutMs = CAP_REPLY_TIMEOUT_MS
 }

@@ -258,7 +258,7 @@ private fun CaptureDetail(c: Capture, env: MemEnv?, st: MemoryUiState, wall: (Lo
                     val o = r.value
                     if (o == null) msg = "Ese objeto ya no existe en la app" else st.openObject(ObjReq.Obj(o, r.pauseNs))
                 } catch (x: CancellationException) { throw x }
-                catch (x: MemorySourceException) { msg = if (x.status == 6 && x.message != null) x.message else statusMessage(x.status) }
+                catch (x: MemorySourceException) { msg = if ((x.status == 5 || x.status == 6) && !x.message.isNullOrBlank()) x.message else statusMessage(x.status) }
                 catch (x: Exception) { msg = GENERIC_ERROR }
                 finally { busy = false }
             }
