@@ -196,3 +196,34 @@ TEST_CASE("ningun par de constantes de mensaje o comando choca (fases 1-9)") {
   CHECK(MSG_IV_PARKED == 0x11); CHECK(MSG_IV_EVENT == 0x14); CHECK(CMD_IV_BP_SET == 0x8C); CHECK(CMD_IV_CLEAR_ALL == 0x95);
   CHECK(CAP_INTERVENE == 4); CHECK(CAP_STEP == 8); CHECK(CAP_EARLY_RETURN == 16);
 }
+
+TEST_CASE("BP_SET, RULE_SET, SET_LOCAL y NET_RULE_SET cortados en cada byte se rechazan") {
+  const char* frames[][2] = {
+      {"8c", "01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31"},
+      {"91", "01000000 0200 03000000 4c613b 01000000 6d 03000000 282949 00 00 0b 13000000 4c6a6176612f6c616e672f496e74656765723b 01 07000000 00000000 01"},
+      {"90", "01000000 02000000 0300 0400 09 02000000 6869"},
+      {"93", "01000000 0200 03000000 474554 03000000 2a2f63 01 02000000 6162"},
+  };
+  for (auto& f : frames) {
+    uint8_t type = static_cast<uint8_t>(std::stoi(f[0], nullptr, 16));
+    auto p = hex(f[1]);
+    IvCmd c;
+    REQUIRE_MESSAGE(parseIvCmd(type, p.data(), p.size(), c), f[0]);
+    for (size_t n = 0; n < p.size(); n++) CHECK_MESSAGE(!parseIvCmd(type, p.data(), n, c), f[0] << " cortado en " << n);
+  }
+}
+
+TEST_CASE("los rangos reservados a la fase 9 siguen libres") {
+  std::vector<uint8_t> msgs{MSG_HELLO, MSG_METHOD_DEF, MSG_ENTER, MSG_EXIT, MSG_DROPPED, MSG_THREAD, MSG_HOOK_DEF, MSG_HOOK,
+                            MSG_HOOKS_RESULT, MSG_NATIVE_LIBS, MSG_AGENT_CAPS, MSG_REPLY_STATUS, MSG_HEAP_HISTO_RESULT,
+                            MSG_HEAP_OBJECT, MSG_HEAP_REFS, MSG_ALLOC_STATS, MSG_IV_PARKED, MSG_IV_RESUMED, MSG_IV_FRAME, MSG_IV_EVENT};
+  std::vector<uint8_t> cmds{0x81, 0x82, 0x83, 0x84, 0x85, CMD_HEAP_HISTO, CMD_HEAP_FIND, CMD_OBJ_OPEN, CMD_OBJ_REFERRERS,
+                            CMD_ALLOC_START, CMD_ALLOC_STOP, CMD_IV_BP_SET, CMD_IV_BP_CLEAR, CMD_IV_RESUME, CMD_IV_INSPECT,
+                            CMD_IV_SET_LOCAL, CMD_IV_RULE_SET, CMD_IV_RULE_CLEAR, CMD_IV_NET_RULE_SET, CMD_IV_NET_RULE_CLEAR,
+                            CMD_IV_CLEAR_ALL};
+  for (uint8_t m : msgs) CHECK_MESSAGE((m < 0x15 || m > 0x17), "mensaje en el rango de la fase 9: " << int(m));
+  for (uint8_t c : cmds) CHECK_MESSAGE((c < 0x96 || c > 0x98), "comando en el rango de la fase 9: " << int(c));
+  for (uint8_t t = 0x96; t <= 0x98; t++) CHECK_FALSE(isIvCommand(t));
+  // los bits de AGENT_CAPS de la fase 7 no pisan los de las fases 5 y 9 (32)
+  CHECK(((CAP_INTERVENE | CAP_STEP | CAP_EARLY_RETURN) & (CAP_HEAP | CAP_ALLOC | CAP_CAPTURE | CAP_HEAP_TEXT | 32u)) == 0);
+}

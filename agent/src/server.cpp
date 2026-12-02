@@ -55,7 +55,7 @@ void readCommands(int fd, const ServerHooks& h) {
     uint8_t type;
     if (!readFull(fd, &type, 1)) return;
     // Tope por tipo: hay que conocer el tipo antes de decidir cuanto se lee.
-    if (len > (isIvCommand(type) ? maxCommandBytes(type) + 1 : kMaxCommand)) return;
+    if (isIvCommand(type) ? len - 1 > maxCommandBytes(type) : len > kMaxCommand) return;
     b.resize(len);
     b[0] = type;
     if (len > 1 && !readFull(fd, b.data() + 1, len - 1)) return;
@@ -95,7 +95,14 @@ void readCommands(int fd, const ServerHooks& h) {
       case CMD_IV_CLEAR_ALL: {
         IvCmd cmd;
         if (!parseIvCmd(b[0], b.data() + 1, len - 1, cmd)) return;
-        if (h.iv) h.iv(cmd);
+        if (h.iv) {
+          h.iv(cmd);
+        } else {  // todo comando de intervencion termina en un REPLY_STATUS: agente sin intervencion = no soportado
+          std::vector<uint8_t> f;
+          WireWriter w(f);
+          writeReplyStatus(w, cmd.reqId, 2, 0, 0, "no soportado: este agente no interviene");
+          emitterQueueReply(f.data(), f.size());
+        }
         break;
       }
       default: break;  // comando desconocido: se ignora
