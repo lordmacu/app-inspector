@@ -1,1 +1,1 @@
-{"events":[]}
+{"sessionId":7,"class":"com.x.Foo","hash":123,"count":1,"truncated":false,"screens":["Main"],"occurrences":[{"ts":100,"src":1,"seq":5,"role":0,"label":"arg0"}]}

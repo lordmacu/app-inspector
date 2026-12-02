@@ -1,1 +1,1 @@
-{"exceptions":[]}
+{"sessionId":7,"exceptions":[{"ts":100,"kind":"throw","cls":"java.lang.IllegalStateException","message":"boom","frames":["com.x.A.f(A.kt:10)"],"raw":"a.b:10","pc":-1}]}
