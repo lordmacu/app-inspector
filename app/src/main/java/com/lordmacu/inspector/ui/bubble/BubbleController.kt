@@ -37,6 +37,12 @@ import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.ui.inspect.UiNode
+import com.lordmacu.inspector.ui.inspect.UiSnapshot
+import com.lordmacu.inspector.ui.inspect.UiSnapshotter
+import com.lordmacu.inspector.ui.inspect.UiTree
+import android.graphics.Rect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Job
@@ -62,7 +68,7 @@ fun shouldShowBubble(foreground: String?, enabled: Set<String>, inspectorPkg: St
  * Burbuja overlay (TYPE_APPLICATION_OVERLAY) y su panel. La aloja [com.lordmacu.inspector.service.ForegroundWatcher];
  * todo se ejecuta en el hilo principal.
  */
-class BubbleController(private val context: Context) {
+class BubbleController(private val context: Context, private val snapshotter: UiSnapshotter? = null) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val settings = InspectorSettings.getInstance(context)
     // Una excepción de DataStore/SQLite en una corrutina de la burbuja se registra; nunca mata el proceso.
@@ -138,6 +144,94 @@ class BubbleController(private val context: Context) {
         }
     }
 
+    /** Mapping de R8 de la versión instalada de [pkg] (lee y analiza el archivo: llamar en IO); null si no hay. */
+    fun deobfuscatorFor(pkg: String): Deobfuscator? =
+        runCatching { InspectorConnection.service.value?.mappingFor(pkg, versionOf(pkg)) }.getOrNull()
+
+    // ---- Interfaz: señalar un elemento y resaltarlo ----
+
+    /** Elemento señalado: [node] null si no se halló nada (entonces [message] dice por qué). */
+    internal data class Picked(val pkg: String, val snapshot: UiSnapshot?, val node: UiNode?, val message: String?)
+
+    internal val picked = MutableStateFlow<Picked?>(null)
+    val pointing = MutableStateFlow(false)
+
+    /** Pestaña con la que debe abrir el próximo panel (la lee y borra [PanelContent]). */
+    @Volatile internal var pendingTab: BubbleTab? = null
+    private var pointer: View? = null
+    private var highlightView: HighlightView? = null
+
+    private fun fullParams(flags: Int) = overlayParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+        flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+    }
+
+    /** Cierra el panel y toma UN toque sobre la app; al soltarlo se lee la interfaz, se resalta el nodo y el panel vuelve. */
+    fun startPointing() {
+        if (pointer != null || current.value == null || !Settings.canDrawOverlays(context)) return
+        closePanel()
+        val layer = PointerLayer(
+            context, onPick = ::onPointed,
+            onCancel = { stopPointing(); pendingTab = BubbleTab.INTERFAZ; openPanel() },
+        )
+        runCatching { wm.addView(layer, fullParams(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) }
+            .onSuccess { pointer = layer; pointing.value = true }
+            .onFailure { Log.e(TAG, "no se pudo mostrar la capa de selección", it); openPanel() }
+    }
+
+    private fun stopPointing() {
+        pointer?.let { v -> runCatching { wm.removeView(v) } }
+        pointer = null
+        pointing.value = false
+    }
+
+    private fun onPointed(x: Int, y: Int) {
+        val pkg = current.value
+        stopPointing()
+        if (pkg == null) return
+        scope.launch {
+            val snap = withContext(Dispatchers.IO) { runCatching { snapshotter?.take(pkg) }.getOrNull() }
+            val node = snap?.let { UiTree.hitTest(it, x, y) }
+            picked.value = Picked(
+                pkg, snap, node,
+                when {
+                    snapshotter == null -> "El servicio de accesibilidad no está listo."
+                    snap == null -> "No se pudo leer la interfaz de la app (¿sigue en pantalla?)."
+                    node == null -> "No hay ningún elemento en ese punto."
+                    else -> null
+                },
+            )
+            node?.let { highlight(it) }
+            pendingTab = BubbleTab.INTERFAZ
+            openPanel()
+        }
+    }
+
+    /** Elige otro nodo del mismo árbol (ancestro o hijo) y lo resalta. */
+    internal fun select(node: UiNode) {
+        picked.value = picked.value?.copy(node = node, message = null)
+        highlight(node)
+    }
+
+    fun highlight(node: UiNode) {
+        val v = highlightView ?: HighlightView(context).also { hv ->
+            runCatching {
+                wm.addView(
+                    hv, fullParams(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
+                )
+            }.onSuccess { highlightView = hv }.onFailure { Log.e(TAG, "no se pudo resaltar", it) }
+        }
+        v.bounds = Rect(node.l, node.t, node.r, node.b)
+    }
+
+    fun clearHighlight() {
+        highlightView?.let { v -> runCatching { wm.removeView(v) } }
+        highlightView = null
+    }
+
     fun versionOf(pkg: String): String =
         runCatching { context.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
 
@@ -178,6 +272,7 @@ class BubbleController(private val context: Context) {
     }
 
     fun closePanel() {
+        clearHighlight()
         panel?.let { v -> runCatching { wm.removeView(v) } }
         panel = null
     }
@@ -284,6 +379,8 @@ class BubbleController(private val context: Context) {
     }
 
     private fun hideAll() {
+        stopPointing()
+        picked.value = null
         closePanel()
         bubble?.let { v -> runCatching { wm.removeView(v) } }
         bubble = null

@@ -49,6 +49,8 @@ internal fun categoryColor(cat: String): Color = when (cat) {
     "intent" -> Color(0xFFFFA726)
     "crypto" -> Color(0xFFAB47BC)
     "dex", "dexload" -> Color(0xFF26A69A)
+    "screen" -> Color(0xFF5E35B1)
+    "ui" -> Color(0xFF00796B)
     else -> Color(0xFF78909C)
 }
 

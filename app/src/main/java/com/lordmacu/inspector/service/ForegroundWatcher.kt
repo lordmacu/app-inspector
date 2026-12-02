@@ -36,11 +36,11 @@ class ForegroundWatcher : AccessibilityService() {
             getSystemService(InputMethodManager::class.java).enabledInputMethodList.map { it.packageName }
         }.getOrDefault(emptyList())
         ignored = (imes + listOf("com.android.systemui")).toSet()
-        bubble = BubbleController(this).also { it.start() }
+        val snapshotter = UiSnapshotter(this)
+        bubble = BubbleController(this, snapshotter).also { it.start() }
         InspectorConnection.bind(this)
         val writer = UiMarkWriter(scope, { SessionStores.get(applicationContext, it) }, { InspectorConnection.service.value?.live?.value.orEmpty() })
         marks = writer
-        val snapshotter = UiSnapshotter(this)
         val server = QueryServer(QueryHandlers(applicationContext, { writer.dropped.value }) { snapshotter }, android.os.Process.myUid())
         query = server
         if (!server.start()) {
@@ -64,6 +64,7 @@ class ForegroundWatcher : AccessibilityService() {
         val copy = AccessibilityEvent(event)
         scope.launch {
             val src = runCatching { copy.source }.getOrNull()
+            if (android.util.Log.isLoggable("InspectorTapDbg", android.util.Log.DEBUG)) android.util.Log.d("InspectorTapDbg", "copia en IO: source=${if (src == null) "null" else "ok"}")
             val b = android.graphics.Rect().also { src?.getBoundsInScreen(it) }
             w.offer(pkg, UiMark(
                 ts, kind, (src?.className ?: copy.className)?.toString().orEmpty(), src?.viewIdResourceName.orEmpty(),
@@ -73,8 +74,26 @@ class ForegroundWatcher : AccessibilityService() {
         }
     }
 
+    /** Diagnóstico (`setprop log.tag.InspectorTapDbg DEBUG`): ¿llega `event.source` en el hilo principal, y bounds/id? */
+    private fun tapDiag(event: AccessibilityEvent) {
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val src = runCatching { event.source }.getOrNull()
+        val r = android.graphics.Rect().also { src?.getBoundsInScreen(it) }
+        android.util.Log.d(
+            "InspectorTapDbg",
+            "principal: source=${if (src == null) "null" else "ok"} id=${src?.viewIdResourceName} bounds=$r " +
+                "cls=${event.className} retraso=${t0 - event.eventTime} ms, IPC=${android.os.SystemClock.uptimeMillis() - t0} ms",
+        )
+        val copy = AccessibilityEvent(event)
+        scope.launch {
+            val late = runCatching { copy.source }.getOrNull()
+            android.util.Log.d("InspectorTapDbg", "copia en IO (sin sesión): source=${if (late == null) "null" else "ok"} id=${late?.viewIdResourceName}")
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && android.util.Log.isLoggable("InspectorTapDbg", android.util.Log.DEBUG)) tapDiag(event)
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_CLICKED -> { mark(event, 1); return }
             AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> { mark(event, 2); return }

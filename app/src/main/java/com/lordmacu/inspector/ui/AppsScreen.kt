@@ -3,6 +3,8 @@ package com.lordmacu.inspector.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.lordmacu.inspector.service.LiveSession
@@ -79,7 +83,36 @@ fun AppsScreen(vm: AppsViewModel) {
     val a11yOk by vm.accessibilityOn.collectAsState()
     var query by remember { mutableStateOf("") }
     val fromStart = remember { mutableStateMapOf<String, Boolean>() }
+    val mappings by vm.mappings.collectAsState()
     val ctx = LocalContext.current
+    // El mapping.txt de R8 no tiene tipo MIME propio: se acepta cualquier archivo y el análisis lo valida.
+    var importFor by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val pkg = importFor
+        importFor = null
+        if (uri != null && pkg != null) vm.importMapping(pkg, uri)
+    }
+
+    var confirmFor by remember { mutableStateOf<String?>(null) }
+    confirmFor?.let { pkg ->
+        val v = mappings[pkg]?.version ?: "?"
+        AlertDialog(
+            onDismissRequest = { confirmFor = null },
+            title = { Text("Importar mapping.txt") },
+            text = {
+                Text(
+                    if (mappings[pkg] == null) "Cargando la versión instalada…"
+                    else if (v == "?") "No se pudo leer la versión instalada de la app: no se puede importar."
+                    else "Se guardará para la versión $v instalada de ${apps.firstOrNull { it.pkg == pkg }?.label ?: pkg}. " +
+                        "Elige el mapping.txt de esa misma versión; con otro los nombres saldrían mal.",
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = v != "?" && mappings[pkg] != null, onClick = { confirmFor = null; importFor = pkg; picker.launch(arrayOf("*/*")) }) { Text("Elegir archivo") }
+            },
+            dismissButton = { TextButton(onClick = { confirmFor = null }) { Text("Cancelar") } },
+        )
+    }
 
     Scaffold(topBar = { TopAppBar(title = { Text("App Inspector · Apps") }) }) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -117,6 +150,7 @@ fun AppsScreen(vm: AppsViewModel) {
                     fromStart = fromStart[app.pkg] ?: false,
                     onFromStart = { fromStart[app.pkg] = it },
                     excDeep = app.pkg in excDeep, onExcDeep = { vm.setExcDeep(app.pkg, it) },
+                    mapping = mappings[app.pkg], onImportMapping = { confirmFor = app.pkg },
                     onToggle = { vm.setEnabled(app.pkg, it) },
                     onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: false) },
                     onReconnect = { vm.reconnect(app.pkg) },
@@ -162,7 +196,7 @@ private fun WarnCard(msg: String, action: String, onClick: () -> Unit) {
 private fun AppItem(
     app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>, storeError: String?,
     fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
-    onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit,
+    onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit, mapping: MappingState?, onImportMapping: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Column(Modifier.padding(12.dp)) {
@@ -190,6 +224,14 @@ private fun AppItem(
                 Checkbox(checked = excDeep, onCheckedChange = onExcDeep)
                 Text(EXC_DEEP_LABEL, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(mappingLine(mapping), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = onImportMapping,
+                    modifier = Modifier.semantics { contentDescription = "Importar el mapping.txt de R8 de ${app.label}" },
+                ) { Text("Importar") }
+            }
+            mapping?.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             liveStatusText(live)?.let {
                 Text(
                     it,

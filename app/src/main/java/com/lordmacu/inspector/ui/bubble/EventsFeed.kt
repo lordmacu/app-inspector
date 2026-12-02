@@ -76,6 +76,8 @@ internal fun categoryLabel(cat: String): String = when (cat) {
     "lib" -> "Librerías"
     "exception" -> "Excepciones"
     "net" -> "Red"
+    "screen" -> "Pantalla"
+    "ui" -> "Interfaz"
     else -> cat
 }
 
