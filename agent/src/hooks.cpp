@@ -1395,8 +1395,9 @@ void captureFire(Ctx& c, bool entry, const ReturnSite* site) {
   c.maxStr = std::min<size_t>(c.maxStr, o.bytes);
   c.maxBytes = std::min<size_t>(c.maxBytes, o.bytes);
   std::vector<uint8_t>& f = hookFrame();
-  // Una reserva por disparo (el bufer del hilo se reutiliza): copias + el mayor value que se escribe antes de deshacerlo.
-  f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + std::max(c.maxStr, c.maxBytes) + 1024));
+  // Una reserva por disparo (el bufer del hilo se reutiliza): las copias llenas + el mayor value que se escribe antes de
+  // deshacerse (a lo sumo uno a la vez). Asi WireWriter no realoca en medio del recorrido.
+  f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes));
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
   w.u8(entry ? 0 : 1); w.u64(0);

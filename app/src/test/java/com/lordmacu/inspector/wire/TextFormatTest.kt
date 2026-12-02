@@ -80,4 +80,40 @@ class TextFormatTest {
         val line = TextFormat.hookLine(Hook(1, 1, 2, 0, 0, listOf(WireValue.Str("k\n2", false), WireValue.Str("v\u0001\t", false))), hd)
         assertEquals("[prefs] put k\\n2=v\\u0001\\t", line)
     }
+
+    // Copia (docs/protocol.md): u8 1, u8 banderas, str paso, u16 hijoRaíz, value raíz, u16 nNodos, nodos.
+    private fun u16(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte())
+    private fun u32(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
+    private fun str(t: String) = t.toByteArray().let { u32(it.size) + it }
+    private fun vStr(t: String) = byteArrayOf(8, 0) + str(t)
+    private fun vObj(sig: String, h: Int) = byteArrayOf(9) + str(sig) + u32(h)
+    private fun field(name: String, type: String, child: Int, v: ByteArray) = str(name) + str(type) + u16(child) + v
+    private fun txt(t: String) = WireValue.Str(t, false)
+
+    @Test fun captureOneLine() {
+        val tok = "Lcom/x/Token;"
+        val copy = byteArrayOf(1, 0) + str("ret") + u16(0) + vObj(tok, 1) + u16(1) +
+            str(tok) + u32(1) + u32(-1) + u16(3) +
+            field("valor", "Ljava/lang/String;", 0xFFFF, vStr("tk-7f3a")) +
+            field("expira", "J", 0xFFFF, byteArrayOf(3) + u32(5) + u32(0)) +
+            field("perfil", "Lcom/x/Perfil;", 0xFFFF, vObj("Lcom/x/Perfil;", 2))
+        val def = HookDef(0x4000, "capture", "cap.Sesion.iniciar")
+        val h = Hook(1, 1, 0x4000, 1, 0, listOf(WireValue.IntV(3), WireValue.IntV(0), txt("()Lcom/x/Token;"), WireValue.Bytes(copy, false, copy.size.toLong())))
+        assertEquals(
+            "[capture] cap.Sesion.iniciar retorno omitidas=3 recortadas=0 ()Lcom/x/Token; ret=Token{valor=\"tk-7f3a\", expira=5, perfil=Perfil{…}}",
+            TextFormat.captureLine(h, def),
+        )
+        // resumen: solo los contadores
+        assertEquals(
+            "[capture] cap.Sesion.iniciar resumen omitidas=7 recortadas=1",
+            TextFormat.captureLine(Hook(1, 1, 0x4000, 0, 0, listOf(WireValue.IntV(7), WireValue.IntV(1))), def),
+        )
+        // texto largo: se corta en 2000 caracteres con …; con banderas, (recortada)
+        val big = byteArrayOf(1, 4) + str("this") + u16(0) + vObj(tok, 1) + u16(1) +
+            str(tok) + u32(1) + u32(-1) + u16(1) + field("valor", "Ljava/lang/String;", 0xFFFF, vStr("x".repeat(3000)))
+        val line = TextFormat.captureLine(Hook(1, 1, 0x4000, 0, 0, listOf(WireValue.IntV(0), WireValue.IntV(1), txt("()V"), WireValue.Bytes(big, false, big.size.toLong()))), def)
+        assertTrue(line, line.endsWith("xxx… (recortada)"))
+        assertTrue(line.startsWith("[capture] cap.Sesion.iniciar entrada omitidas=0 recortadas=1 ()V this=Token{valor=\"xxx"))
+        assertTrue(line.length < 2100)
+    }
 }

@@ -25,6 +25,62 @@ object TextFormat {
         return escape(sb.toString())
     }
 
+    /** Tope de texto de una copia en [captureLine] (después, `…`). */
+    const val COPY_TEXT_MAX = 2000
+
+    /**
+     * Línea de un HOOK de un gancho `capture` (fase 5): `[capture] cap.X entrada|retorno omitidas=O recortadas=R <firma>
+     * this=Sesion{intentos=0, …} arg0=…`; una copia con banderas o cortada lleva ` (recortada)`. El resumen por segundo
+     * (solo los dos contadores) sale como `[capture] cap.X resumen omitidas=O recortadas=R`.
+     */
+    fun captureLine(h: Hook, d: HookDef?, classNames: (String) -> String = { it }): String {
+        val v = h.values
+        val sb = StringBuilder("[capture] ").append(d?.name ?: ("hook#" + h.hookId))
+        val counts = " omitidas=" + plain(v.getOrElse(0) { WireValue.Unreadable }) + " recortadas=" + plain(v.getOrElse(1) { WireValue.Unreadable })
+        if (v.size <= 2) return escape(sb.append(" resumen").append(counts).toString())
+        sb.append(if (h.phase == 0) " entrada" else " retorno").append(counts).append(' ').append(plain(v[2]))
+        for (x in v.drop(3)) {
+            sb.append(' ')
+            if (x !is WireValue.Bytes) { sb.append(value(x, classNames)); continue }
+            val c = try { CopyCodec.decode(x.data) } catch (_: ProtocolException) { sb.append("<copia inválida>"); continue }
+            sb.append(c.step).append('=').append(copyText(c, classNames))
+            if (c.flags != 0 || c.truncated || x.truncated) sb.append(" (recortada)")
+        }
+        return escape(sb.toString())
+    }
+
+    /** Una copia como `Token{valor="tk-7f3a", expira=…}` (nombres cortos); un objeto no copiado sale `Perfil{…}`. */
+    fun copyText(c: ObjCopy, classNames: (String) -> String = { it }): String {
+        val sb = StringBuilder()
+        val open = HashSet<Int>() // nodos en el camino actual: un ciclo sale como Clase@hash
+        fun put(x: WireValue, child: Int?) {
+            if (sb.length > COPY_TEXT_MAX) return
+            val n = child?.let { c.nodes.getOrNull(it) }
+            when {
+                n != null && open.add(child!!) -> {
+                    val len = n.arrayLen
+                    sb.append(simple(classNames(n.classSig)))
+                    if (len != null) sb.append('[').append(len).append(']')
+                    sb.append(if (len != null) '[' else '{')
+                    n.fields.forEachIndexed { i, f ->
+                        if (i > 0) sb.append(", ")
+                        if (len == null) sb.append(f.name).append('=')
+                        put(f.value, f.child)
+                    }
+                    if (len != null && n.fields.size < len) sb.append(if (n.fields.isEmpty()) "…" else ", …")
+                    sb.append(if (len != null) ']' else '}')
+                    open.remove(child!!)
+                }
+                n != null -> sb.append(value(x, classNames))
+                x is WireValue.Obj -> sb.append(simple(classNames(x.classSig))).append("{…}")
+                x is WireValue.Arr -> sb.append(simple(classNames(x.classSig))).append('[').append(x.length).append("][…]")
+                else -> sb.append(value(x, classNames))
+            }
+        }
+        put(c.root, c.rootNode)
+        return if (sb.length > COPY_TEXT_MAX) sb.substring(0, COPY_TEXT_MAX) + "…" else sb.toString()
+    }
+
     /** Valores con formato propio (prefs clave=valor (archivo); sql con ms y resultado); null si no aplica. */
     fun special(d: HookDef?, v: List<WireValue>): String? = when {
         // prefs.remove trae (clave, archivo): no es clave=valor

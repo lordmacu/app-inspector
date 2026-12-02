@@ -135,6 +135,8 @@ object InspectorCtl {
             }
             if (netDump != null && m is AgentMessage.Hook) { netDump.hook(m, hookDefs).forEach(out); return }
             val line = when {
+                // capturas (fase 5): la copia decodificada, en ambos formatos
+                m is AgentMessage.Hook && hookDefs[m.hookId]?.category == "capture" -> TextFormat.captureLine(m, hookDefs[m.hookId], classNames)
                 m is AgentMessage.Hook && pretty -> TextFormat.hookLine(m, hookDefs, classNames)
                 // Formato estable que parsean tools/e2e-*.ps1: HOOK <-|-> nombre [hilo] obj=<hex> v1, v2
                 m is AgentMessage.Hook -> TextFormat.escape(
