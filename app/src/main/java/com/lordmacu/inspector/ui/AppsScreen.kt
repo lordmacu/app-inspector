@@ -93,6 +93,14 @@ fun AppsScreen(vm: AppsViewModel) {
         if (uri != null && pkg != null) vm.importMapping(pkg, uri)
     }
 
+    val sessionMessage by vm.sessionMessage.collectAsState()
+    var sessionImportFor by remember { mutableStateOf<String?>(null) }
+    val sessionPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val pkg = sessionImportFor
+        sessionImportFor = null
+        if (uri != null && pkg != null) vm.importSession(pkg, uri)
+    }
+
     var confirmFor by remember { mutableStateOf<String?>(null) }
     confirmFor?.let { pkg ->
         val v = mappings[pkg]?.version ?: "?"
@@ -156,6 +164,9 @@ fun AppsScreen(vm: AppsViewModel) {
                     onReconnect = { vm.reconnect(app.pkg) },
                     onRename = { id, name -> vm.rename(app.pkg, id, name) },
                     onDelete = { id -> vm.delete(app.pkg, id) },
+                    onExport = { id -> vm.exportSession(app.pkg, id) },
+                    onImportSession = { sessionImportFor = app.pkg; sessionPicker.launch(arrayOf("*/*")) },
+                    sessionMessage = sessionMessage[app.pkg],
                 )
             }
         }
@@ -197,6 +208,7 @@ private fun AppItem(
     app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>, storeError: String?,
     fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
     onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit, mapping: MappingState?, onImportMapping: () -> Unit,
+    onExport: (Long) -> Unit, onImportSession: () -> Unit, sessionMessage: String?,
 ) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Column(Modifier.padding(12.dp)) {
@@ -246,16 +258,20 @@ private fun AppItem(
             storeError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             if (sessions.isEmpty()) Text("Sin sesiones guardadas", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(sessionMessage ?: "", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = onImportSession) { Text("Importar sesión") }
+            }
             val liveId = live
                 ?.takeIf { it.state == SessionState.STARTING || it.state == SessionState.RECORDING }
                 ?.sessionId
-            sessions.forEach { s -> SessionItem(s, isLive = s.id == liveId, onRename = onRename, onDelete = onDelete) }
+            sessions.forEach { s -> SessionItem(s, isLive = s.id == liveId, onRename = onRename, onDelete = onDelete, onExport = onExport) }
         }
     }
 }
 
 @Composable
-private fun SessionItem(s: SessionInfo, isLive: Boolean, onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit) {
+private fun SessionItem(s: SessionInfo, isLive: Boolean, onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit, onExport: (Long) -> Unit) {
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -263,10 +279,12 @@ private fun SessionItem(s: SessionInfo, isLive: Boolean, onRename: (Long, String
             Text(s.name, style = MaterialTheme.typography.bodyMedium)
             Text(
                 dateFmt.format(Date(s.startedAt)) + " · versión ${s.versionName} · ${s.eventCount} eventos · " +
-                    "${s.dropped} descartes" + (if (s.endedAt == null) " · abierta" else " · cerrada"),
+                    "${s.dropped} descartes" + (if (s.endedAt == null) " · abierta" else " · cerrada") +
+                    (s.importedFrom?.let { " · importada de $it" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+        TextButton(onClick = { onExport(s.id) }, enabled = !isLive) { Text("Exportar") }
         TextButton(onClick = { renaming = true }) { Text("Renombrar") }
         // La sesión que se está grabando no se borra: el grabador fallaría al insertar.
         TextButton(onClick = { deleting = true }, enabled = !isLive) { Text("Borrar") }

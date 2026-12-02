@@ -13,6 +13,7 @@ import android.util.Log
 import com.lordmacu.inspector.agent.AgentClient
 import com.lordmacu.inspector.daemon.DaemonClient
 import com.lordmacu.inspector.mapping.MappingStore
+import com.lordmacu.inspector.store.Exporter
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
@@ -25,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
 
@@ -67,7 +69,7 @@ class InspectorService : Service() {
     private val controller by lazy {
         SessionController(
             scope = scope,
-            recorder = SessionRecorder(::storeFor) { System.currentTimeMillis() },
+            recorder = SessionRecorder(::storeFor, onClosed = ::exportClosed) { System.currentTimeMillis() },
             resolve = { pkg ->
                 startup.await()
                 val v = versionOf(pkg)
@@ -81,6 +83,17 @@ class InspectorService : Service() {
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
+
+    private val exporter by lazy { Exporter(applicationContext) }
+
+    /** Exporta la sesión recién cerrada si el ajuste está activo; en `scope` (no bloquea al grabador) y sin tumbar nada si falla. */
+    private fun exportClosed(pkg: String, sessionId: Long) {
+        scope.launch {
+            runCatching {
+                if (InspectorSettings.getInstance(applicationContext).exportOnClose.first()) exporter.exportToDocuments(pkg, sessionId)
+            }.onFailure { Log.w("Inspector", "exportar $pkg/$sessionId", it) }
+        }
+    }
 
     fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
 

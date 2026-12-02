@@ -8,11 +8,15 @@ sealed interface QueryRequest {
     /** Tras la línea siguen [bytes] bytes del mapping.txt. */
     data class MappingPut(val pkg: String, val version: String, val bytes: Long) : QueryRequest
     data class Launch(val pkg: String, val trace: Boolean) : QueryRequest
+    /** Tras la línea siguen [bytes] bytes de un `.inspector`. */
+    data class ImportArchive(val pkg: String, val bytes: Long) : QueryRequest
+    data class Sessions(val pkg: String) : QueryRequest
 }
 
 /** Una línea de texto por pedido; respuesta `ok <n>\n` + n bytes de JSON, o `err <motivo>\n`. Nunca se ejecuta nada. */
 object QueryProtocol {
     const val MAX_MAPPING_BYTES = 200L shl 20
+    const val MAX_IMPORT_BYTES = 2L shl 30
     const val MAX_LINE = 512
     // la versión viaja codificada con %XX (un versionName puede llevar espacios o '+'); aquí se decodifica
     private val VERSION_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,200}$")
@@ -45,6 +49,11 @@ object QueryProtocol {
                 val v = decodeVersion(p[2])
                 val n = p[3].toLongOrNull()
                 if (v == null || n == null || n <= 0 || n > MAX_MAPPING_BYTES) null else QueryRequest.MappingPut(pkg, v, n)
+            }
+            p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
+            p[0] == "import" && p.size == 3 -> {
+                val n = p[2].toLongOrNull()
+                if (n == null || n <= 0 || n > MAX_IMPORT_BYTES) null else QueryRequest.ImportArchive(pkg, n)
             }
             else -> null
         }

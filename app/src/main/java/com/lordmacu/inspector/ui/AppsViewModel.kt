@@ -235,6 +235,45 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         const val POLL_MS = 3_000L
     }
 
+    /** Último resultado de exportar/importar una sesión, por app (texto en español para su fila). */
+    val sessionMessage = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    fun exportSession(pkg: String, id: Long) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                runCatching { com.lordmacu.inspector.store.Exporter(ctx).exportToDocuments(pkg, id) }
+                    .fold({ "Sesión exportada a Documentos/AppInspector/$pkg/." }, { "No se pudo exportar: ${it.message ?: "error"}." })
+            }
+            sessionMessage.update { it + (pkg to msg) }
+        }
+    }
+
+    /** Importa un `.inspector` elegido con OpenDocument a la base de [pkg] (el archivo se valida entero antes de tocarla). */
+    fun importSession(pkg: String, uri: android.net.Uri) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "archivo.inspector"
+                    val input = ctx.contentResolver.openInputStream(uri) ?: return@withContext "No se pudo abrir el archivo."
+                    input.use {
+                        com.lordmacu.inspector.store.SessionArchive.import(
+                            it, pkg, java.io.File(ctx.cacheDir, "import"), ::storeFor,
+                            { p, id -> com.lordmacu.inspector.store.Exporter.shotsDir(ctx, p, id) }, name,
+                        )
+                    }
+                    "Sesión importada."
+                } catch (e: com.lordmacu.inspector.store.ImportException) {
+                    e.message ?: "Archivo rechazado."
+                } catch (e: Exception) {
+                    "No se pudo importar el archivo: ${e.message ?: "error de lectura"}."
+                }
+            }
+            sessionMessage.update { it + (pkg to msg) }
+            loadSessions()
+        }
+    }
+
     fun delete(pkg: String, id: Long) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { storeFor(pkg).delete(id) }
