@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "bpmux.h"
 #include "budget.h"
 #include "dexscan.h"
 #include "fieldcache.h"
@@ -25,6 +26,7 @@
 #include "hookspec.h"
 #include "hookstate.h"
 #include "hooktable.h"
+#include "ivnet.h"
 #include "memwire.h"
 #include "objcopy_jni.h"
 #include "ratelimit.h"
@@ -70,11 +72,28 @@ struct Armed {
   // Breakpoints puestos de verdad (fase 6): false si su categoria estaba apagada al armar o se apago despues. Lo cambian
   // arm() y hooksSetCategoryEnabled con gArmMu; el callback lo lee para ignorar un disparo de un armado apagado.
   std::atomic<bool> bpOn{false};
+  uint8_t iv = 0;              // papel en las reglas de red (fase 7, ivRole): solo ganchos fijos
+  uint8_t alpn = 0;            // kIvAlpn: 0 setSSLParameters, 1 setApplicationProtocols, 2 setAlpnProtocols
 };
 
 // Tope por segundo de cada gancho async (por metodo armado): medido en Kino, ver
 // docs/notes/2026-12-01-ganchos-async-android15.md. Lo que excede se cuenta como descarte (HotCap) y su retorno no sale.
 constexpr int kAsyncCap = 500;
+
+// Papel de un gancho fijo en las reglas de red (ivnet.h).
+enum : uint8_t { kIvNone = 0, kIvWrite, kIvNioWrite, kIvRead, kIvAlpn };
+uint8_t ivRole(const HookSpec& h) {
+  std::string_view cat(h.category), name(h.name);
+  if (cat == kIvCategory) return kIvAlpn;
+  if (cat != "net" || !(h.flags & kHookConn)) return kIvNone;
+  if (name == "tls.write" || name == "tcp.write") {
+    if (h.onEntry.has(StepOp::ArgBytes) || h.onEntry.has(StepOp::Arg)) return kIvWrite;
+    if (h.onReturn.has(StepOp::BufFromEntry)) return kIvNioWrite;
+  }
+  if (name == "engine.wrap") return kIvNioWrite;
+  if ((name == "tls.read" || name == "tcp.read") && h.onReturn.has(StepOp::RetBytesFromEntry)) return kIvRead;
+  return kIvNone;
+}
 
 // Ganchos que una app puede disparar miles de veces por segundo.
 int hotCap(const HookSpec& h) {
@@ -106,6 +125,7 @@ struct DynByClass {
 std::atomic<const DynByClass*> gDynByClass{nullptr};
 // hooksInit termino: 0 = aun no, 1 = sin ganchos dinamicos (sin breakpoints o sin evento), 2 = listo.
 std::atomic<int> gInitState{0};
+bool gIntervene;        // `allow intervene`: se arman los ganchos de categoria "iv" (ALPN)
 bool gTestHooks;        // hooksInit: ganchos de prueba armados (solo la fixture); lo lee la idempotencia de los dinamicos
 bool gPrepareOk;        // hooksInit pudo habilitar ClassPrepare (sin el, un dinamico de una clase no cargada no se arma)
 bool gDefRejected[kMaxDynamic]; // ranura dinamica cuyo HOOK_DEF rechazo el registro (con gDynMu): responde 0xFFFF
@@ -390,6 +410,8 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   a->nVar[1] = countVar(h.onReturn, *a, true);
   a->wantId = h.onEntry.has(StepOp::ThisId) || h.onEntry.has(StepOp::IdField) || h.onReturn.has(StepOp::ThisId) ||
               h.onReturn.has(StepOp::IdField);
+  if (id < gCount) a->iv = ivRole(h);
+  if (a->iv == kIvAlpn) a->alpn = std::strcmp(h.method, "setSSLParameters") == 0 ? 0 : std::strcmp(h.method, "setApplicationProtocols") == 0 ? 1 : 2;
   const Step* idf = findStep(h.onEntry, StepOp::IdField);
   if (!idf) idf = findStep(h.onReturn, StepOp::IdField);
   if (idf) {
@@ -420,10 +442,10 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
 
   std::vector<jlocation> set;  // los que puso este armado (para deshacerlos si falla alguno)
   bool ok = true;
+  // Por bpmux (cuenta de referencias): una regla de intervencion que se va nunca le quita el breakpoint a un gancho.
   auto put = [&](jlocation loc) {
-    jvmtiError e = ti->SetBreakpoint(m, loc);
-    if (e == JVMTI_ERROR_NONE) set.push_back(loc);
-    else if (e != JVMTI_ERROR_DUPLICATE) ok = false;
+    if (bpmux().add(m, loc, BpListener{BpKind::Hook, id})) set.push_back(loc);
+    else ok = false;
   };
   if (pub->entryBp) put(0);
   for (const ReturnSite& s : pub->sites)
@@ -431,7 +453,7 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   if (!ok) {
     // Fallo parcial: se deshace todo (un HOOK nunca sale con medio armado) y se despublica (sin liberar: un callback
     // puede estar leyendolo). "No disponible" solo si el gancho no quedo armado en otra clase.
-    for (jlocation loc : set) ti->ClearBreakpoint(m, loc);
+    for (jlocation loc : set) bpmux().remove(m, loc, BpListener{BpKind::Hook, id});
     gArmed[idx].store(nullptr, std::memory_order_release);
     if (!armedElsewhere(id)) setStatus(id, kHookUnavailable, "SetBreakpoint", true);
     else HLOG("gancho %u: SetBreakpoint fallo en una clase; sigue armado en otra", id);
@@ -531,6 +553,7 @@ struct Ctx {
   bool unwound = false;  // emision tardia de un frame que salio por excepcion (OUTCOME = "threw")
   int64_t bytesTotal = -1;  // largo original del ultimo BYTES escrito (-1: ninguno o ilegible)
   size_t bytesAt = SIZE_MAX;  // offset en la trama del ultimo BYTES escrito (su tag 13)
+  bool forced = false;  // ivnet sirvio una respuesta falsa con ForceEarlyReturn: no corren mas oyentes de este disparo
 };
 
 bool isByteArray(Ctx& c, jobject o) { return o && gByteArray && c.jni->IsInstanceOf(o, gByteArray); }
@@ -1086,6 +1109,13 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   bool net = (gTable[c.a->hook].flags & kHookConn) != 0;
   // Red: una lectura/escritura sin bytes (EOF, handshake del SSLEngine, 0 consumidos) no es trafico: no se emite.
   if (net && c.bytesTotal == 0) { releaseHookFrameIfBig(); return; }
+  if (c.a->iv == kIvNioWrite && ivnetActive()) {
+    // Escritura NIO (no modificable): el sniffer mira los bytes ya armados en el BYTES (tag, recortado, total, n, datos).
+    bool lost = c.bytesAt == SIZE_MAX || f[c.bytesAt + 1] != 0;
+    uint32_t k = 0;
+    if (!lost) for (int i = 0; i < 4; i++) k |= static_cast<uint32_t>(f[c.bytesAt + 6 + i]) << (8 * i);
+    ivnetOnNioWrite(c.jni, objId, lost ? nullptr : f.data() + c.bytesAt + 10, k, (gTable[c.a->hook].flags & kHookTls) != 0, lost);
+  }
   bool shrunk = false;
   if (net && c.bytesAt != SIZE_MAX) {
     // Degradar en vez de descartar: si la trama no entra en el lugar de este hilo (ring, o fuera del ring si es grande;
@@ -1284,6 +1314,41 @@ jobject idObject(Ctx& c) {
   return self;
 }
 
+// Reglas de red (fase 7, ivnet.h) en la entrada de un gancho de red con objId. Escrituras byte[]: los bytes al sniffer en
+// trozos (sin depender de LIMITS). Lecturas: true = respuesta falsa servida (ya hizo ForceEarlyReturn).
+bool ivEntry(Ctx& c, const HookSpec& h, uint64_t objId, jobject conn) {
+  if (!c.own) return false;
+  SavedStep arr;
+  if (c.a->iv == kIvRead) {
+    const Step* s = findStep(h.onReturn, StepOp::RetBytesFromEntry);
+    jint off = 0, len = 0;
+    if (!s || !readParam(c, s->a, arr) || !isByteArray(c, arr.ref) || !paramInt(c, s->b, off) || !paramInt(c, s->b + 1, len))
+      return false;
+    return ivnetOnReadEntry(c.ti, c.jni, c.th, objId, static_cast<jbyteArray>(arr.ref), off, len, conn);
+  }
+  if (c.a->iv != kIvWrite) return false;
+  jint off = 0, len = -1;
+  const Step* s = findStep(h.onEntry, StepOp::ArgBytes);
+  bool ok = s ? readParam(c, s->a, arr) && paramInt(c, s->b, off) && paramInt(c, s->c, len)
+              : (s = findStep(h.onEntry, StepOp::Arg)) != nullptr && readParam(c, s->a, arr);
+  if (ok && !arr.ref) return false;   // write(null): la escritura real lanza sin escribir nada
+  if (!ok || !isByteArray(c, arr.ref)) { ivnetOnWriteLost(objId); return false; }
+  auto ba = static_cast<jbyteArray>(arr.ref);
+  jsize alen = c.jni->GetArrayLength(ba);
+  if (len < 0) len = alen;   // write(byte[])
+  if (off < 0 || off > alen - len) return false;   // idem: IndexOutOfBounds antes de escribir
+  uint8_t tmp[4096];
+  bool tls = (h.flags & kHookTls) != 0;
+  for (jint at = 0; at < len;) {
+    jint k = std::min<jint>(len - at, static_cast<jint>(sizeof tmp));
+    c.jni->GetByteArrayRegion(ba, off + at, k, reinterpret_cast<jbyte*>(tmp));
+    if (c.jni->ExceptionCheck()) { c.jni->ExceptionClear(); ivnetOnWriteLost(objId); return false; }
+    ivnetOnWrite(c.jni, objId, tmp, static_cast<size_t>(k), tls, conn);
+    at += k;
+  }
+  return false;
+}
+
 bool frameCount(Ctx& c, jint& depth) {
   Cost cost(kCostFrameCount);
   return c.ti->GetFrameCount(c.th, &depth) == JVMTI_ERROR_NONE;
@@ -1303,11 +1368,13 @@ void onEntry(Ctx& c, const HookSpec& h) {
   if (tracked && c.a->zeroIsTarget && tSaved.topIs(depth, c.a)) {
     tSaved.markTopAmbiguous([&](Saved& e) { releaseSaved(c.jni, e); });
     countDropped(Channel::Hooks, DropWhy::Ambiguous);
+    if (c.a->iv == kIvWrite && ivnetActive()) ivnetOnWriteLost(0);
     return;
   }
   if ((h.flags & kHookOuter) && haveDepth) markOuter(c, depth);
   bool skip = (h.flags & kHookInner) && haveDepth && underOuter(c, depth);
   uint64_t objId = 0;
+  bool served = false;
   if (c.a->wantId && !skip) {
     LocalFrame lf(c.jni);
     if (lf.ok) {
@@ -1318,8 +1385,13 @@ void onEntry(Ctx& c, const HookSpec& h) {
       // Sin host en la entrada, el retorno puede tenerlo todavia (paquete recibido o SocketAddress devuelto).
       bool laterChance = h.onReturn.has(StepOp::Packet) || (h.onReturn.n > 0 && isRef(c.a->ret.c_str()));
       maybeConn(c, h, 0, objId, id, peer.ref, !laterChance);
+      // Antes de guardar la entrada: una lectura servida vuelve por ForceEarlyReturn (sin return*, sin Saved que limpiar).
+      if (c.a->iv && objId && ivnetActive()) served = ivEntry(c, h, objId, id);
+    } else if (c.a->iv == kIvWrite && ivnetActive()) {
+      ivnetOnWriteLost(0);
     }
   }
+  if (served) { c.forced = true; return; }
   if (tracked) {
     Saved s{};
     s.depth = depth;
@@ -1623,6 +1695,7 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
     // Ganchos de prueba (e2e): solo en la fixture. En cualquier otra app ni se anuncian ni se arman (ByteArrayInputStream.read
     // disparaba miles de veces en el arranque de Kino).
     if (!testHooks && std::strcmp(gTable[i].category, kTestCategory) == 0) continue;
+    if (!gIntervene && std::strcmp(gTable[i].category, kIvCategory) == 0) continue;   // ALPN: solo con `allow intervene`
     if (!validateHook(gTable, i, why)) { setStatus(id, kHookUnavailable, ("gancho invalido: " + why).c_str()); continue; }
     // Virtuales antes de mirar los breakpoints: los de excepciones (events.cpp) no los necesitan. net.conn sin
     // breakpoints queda "activo" pero nunca dispara (lo emiten los ganchos de red).
@@ -1917,7 +1990,8 @@ void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
 }
 
 // Un disparo de un armado (gancho comun o captura).
-static void fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlocation loc) {
+// true = ivnet sirvio una respuesta falsa (ForceEarlyReturn): no corren mas oyentes de este disparo.
+static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlocation loc) {
   struct HitStat {  // stats=1: disparos y tiempo dentro del callback, por gancho
     uint16_t id;
     uint64_t t0;
@@ -1927,26 +2001,26 @@ static void fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
       gHitNs[id].fetch_add(nowNanos() - t0, std::memory_order_relaxed);
     }
   } stat{a->hook, gStats ? nowNanos() : 0};
-  if (!a->bpOn.load(std::memory_order_acquire)) return;  // categoria apagada (breakpoint ajeno compartido o en vuelo)
+  if (!a->bpOn.load(std::memory_order_acquire)) return false;  // categoria apagada (breakpoint ajeno compartido o en vuelo)
   const HookSpec& h = gTable[a->hook];
   if (loc == 0 && a->entryBp && h.onFire) h.onFire();  // antes de cualquier retorno temprano
   if (a->capture) {  // sin estado entre la entrada y el retorno: cada disparo copia lo suyo
     // La especificacion vigente antes de cualquier JNI: con off o sin pasos en esta fase, el disparo no cuesta nada.
     const CaptureSpec* sp = gCapSpec[a->hook - gCount].load(std::memory_order_acquire);
-    if (!sp || sp->opts->off) return;
+    if (!sp || sp->opts->off) return false;
     const ReturnSite* site = nullptr;
     for (const ReturnSite& s : a->sites)
       if (s.location == loc) { site = &s; break; }
     bool entry = loc == 0 && sp->onEntry.n > 0, ret = site && sp->onReturn.n > 0;
-    if (!entry && !ret) return;
+    if (!entry && !ret) return false;
     if (jni->ExceptionCheck()) {  // excepcion ajena: nada de JNI (ni la ficha); se cuenta como omitida
       gCapCount[a->hook - gCount].omitted.fetch_add(entry + ret, std::memory_order_relaxed);
-      return;
+      return false;
     }
-    if (jni->IsSameObject(a->cls, nullptr)) return;  // clase descargada: el jmethodID ya no es este metodo
+    if (jni->IsSameObject(a->cls, nullptr)) return false;  // clase descargada: el jmethodID ya no es este metodo
     ClearOwnException clear{jni, true};
     LocalFrame lf(jni);
-    if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }
+    if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return false; }
     if (entry) {
       Ctx c{ti, jni, th, a, true, currentMaxStr(), currentMaxBytes()};
       captureFire(c, sp, true, nullptr);
@@ -1955,14 +2029,25 @@ static void fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
       Ctx c{ti, jni, th, a, true, currentMaxStr(), currentMaxBytes()};
       captureFire(c, sp, false, site);
     }
-    return;
+    return false;
   }
   ClearOwnException clear{jni, !jni->ExceptionCheck()};  // nunca tocar una excepcion que no sea nuestra
   LocalFrame lf(jni);
-  if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }
+  if (!lf.ok) {
+    countDropped(Channel::Hooks, DropWhy::NoFrame);
+    if (a->iv == kIvWrite && ivnetActive()) ivnetOnWriteLost(0);   // HOOK de escritura perdido: conexion insegura
+    return false;
+  }
+  if (a->iv == kIvAlpn) {   // ALPN (solo con `allow intervene`): no emite HOOK
+    jobject self = nullptr;
+    if (loc == 0 && clear.own && gLocals && ivnetActive() && ti->GetLocalInstance(th, 0, &self) == JVMTI_ERROR_NONE && self)
+      ivnetOnAlpnEntry(ti, jni, th, self, a->alpn);
+    return false;
+  }
   if (loc == 0 && a->entryBp) {
     if (a->cap && !a->rate.take(nowNanos())) {  // gancho caliente: el exceso se cuenta y no se procesa
       countDropped(Channel::Hooks, DropWhy::HotCap);
+      if (a->iv == kIvWrite && ivnetActive()) ivnetOnWriteLost(0);
       if (a->track) {
         // Su retorno no tiene que emparejarse con el Saved viejo de una llamada que lanzo (misma profundidad): se sacan los
         // frames que ya no existen (emitiendo sus "threw") para que popMatch no encuentre nada.
@@ -1978,6 +2063,7 @@ static void fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
     } else {
       Ctx c{ti, jni, th, a, clear.own, currentMaxStr(), currentMaxBytes()};
       onEntry(c, h);
+      if (c.forced) return true;
     }
   }
   for (const ReturnSite& s : a->sites) {
@@ -1986,6 +2072,7 @@ static void fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
     onReturn(c, h, s);
     break;
   }
+  return false;
 }
 
 void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
@@ -2021,10 +2108,13 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
     }
     nh++;
   }
-  for (int j = 0; j < nh; j++) fireArmed(ti, jni, th, hits[j], loc);
+  for (int j = 0; j < nh; j++)
+    if (fireArmed(ti, jni, th, hits[j], loc)) break;   // respuesta falsa servida: el metodo ya volvio
 }
 
 uint64_t hookNowNanos() { return nowNanos(); }
+
+void hooksSetIntervene(bool on) { gIntervene = on; }
 
 void hooksSetStats(bool on) { gStats = on; }
 
@@ -2129,6 +2219,16 @@ void hooksMarkDisabled(uint16_t id, const char* why) {
 
 std::vector<uint8_t>& hookFrameBuf() { return hookFrame(); }
 void hookFrameDone() { releaseHookFrameIfBig(); }
+
+void hooksForgetFrame(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID) {
+  jint depth = 0;
+  if (ti->GetFrameCount(th, &depth) != JVMTI_ERROR_NONE) return;
+  // El marco actual (y lo de mas arriba, ya inexistente) no pasara por su return*: su retorno no sale (descarte contado).
+  tSaved.popFrom(depth, [&](Saved& e) {
+    releaseSaved(jni, e);
+    countDropped(Channel::Hooks, DropWhy::Other);
+  });
+}
 
 void hooksOnThreadEnd(JNIEnv* jni) {
   tSaved.clear([&](Saved& e) { releaseSaved(jni, e); });

@@ -45,6 +45,11 @@ import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.ui.liveStatusText
+import androidx.compose.runtime.LaunchedEffect
+import com.lordmacu.inspector.intervene.HttpResponseBuilder
+import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.ui.bubble.intervene.IvDraft
+import com.lordmacu.inspector.ui.bubble.intervene.indicatorText
 
 private val RecRed = Color(0xFFE53935)
 private val PausedGray = Color(0xFF9E9E9E)
@@ -53,7 +58,7 @@ private fun LiveSession?.isActive() = this != null && (state == SessionState.STA
 
 /** Pestañas del panel, en el orden en que se muestran. */
 internal enum class BubbleTab(val label: String) {
-    TRAZA("Traza"), RED("Red"), EVENTOS("Eventos"), PANTALLAS("Pantallas"), INTERFAZ("Interfaz"), FILTROS("Filtros"), MEMORIA("Memoria"),
+    TRAZA("Traza"), RED("Red"), EVENTOS("Eventos"), PANTALLAS("Pantallas"), INTERFAZ("Interfaz"), FILTROS("Filtros"), MEMORIA("Memoria"), INTERVENIR("Intervenir"),
 }
 
 /** Burbuja: punto rojo = capturando, gris = pausado/sin sesión; insignia con los descartes si > 0. */
@@ -63,6 +68,10 @@ fun BubbleDot(ctrl: BubbleController) {
     val live by ctrl.live.collectAsState()
     val s = pkg?.let { live[it] }
     val recording = s?.state == SessionState.RECORDING && s.capturing
+    val iv by remember(pkg) { pkg?.let { ctrl.ivState(it) } ?: kotlinx.coroutines.flow.flowOf(null) }.collectAsState(null)
+    val parkedNow = iv?.parked?.size ?: 0
+    // Un hilo en pausa bloquea la app: el aviso no puede quedar escondido con el panel cerrado.
+    LaunchedEffect(parkedNow) { if (parkedNow > 0) ctrl.openPanelIfClosed() }
     Box(Modifier.size(BubbleController.BUBBLE_DP.dp)) {
         Box(
             Modifier
@@ -85,6 +94,21 @@ fun BubbleDot(ctrl: BubbleController) {
                     .background(Color(0xFFFFC107), CircleShape)
                     .padding(horizontal = 5.dp),
             )
+        }
+        iv?.let { st ->
+            indicatorText(st)?.let {
+                // Intervención activa: color de aviso (rojo si hay un hilo detenido) y contador de reglas + puntos.
+                val n = st.rules.size + st.netRules.size + st.breakpoints.size
+                Text(
+                    if (parkedNow > 0) "⏸ $parkedNow" else "⚡$n",
+                    color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .semantics { contentDescription = it }
+                        .background(if (parkedNow > 0) Color(0xFFFF5252) else Color(0xFFFFC107), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 3.dp),
+                )
+            }
         }
         val dropped = s?.dropped ?: 0
         if (dropped > 0) {
@@ -112,6 +136,8 @@ fun PanelContent(ctrl: BubbleController) {
             var tab by remember(p) { mutableStateOf(ctrl.pendingTab.also { ctrl.pendingTab = null } ?: BubbleTab.TRAZA) }
             var traceFilter by remember(p) { mutableStateOf<TraceFilter?>(null) }
             var follow by remember(p) { mutableStateOf<Follow?>(null) }
+            var ivDraft by remember(p) { mutableStateOf<IvDraft?>(null) }
+            val ivOn by remember(p) { ctrl.interveneAllowed(p) }.collectAsState(false)
             var captureDraft by remember(p) { mutableStateOf<com.lordmacu.inspector.capture.CaptureConfig?>(null) }
             Column(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -151,12 +177,16 @@ fun PanelContent(ctrl: BubbleController) {
                             .padding(8.dp),
                     )
                 }
+                if (s?.state == SessionState.RECORDING) IvBanner(ctrl, p, s) { handle, label ->
+                    ctrl.memoryState(p, s.sessionId).openObject(ObjReq.Handle(handle, label)); tab = BubbleTab.MEMORIA; follow = null
+                }
                 when {
                     s == null || s.state == SessionState.ENDED || s.state == SessionState.FAILED ||
                         s.state == SessionState.DISCONNECTED -> RelaunchView(ctrl, p, s)
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
                     follow != null -> ObjectPanel(ctrl, p, s.sessionId, follow!!, onOpenTrace = { f -> traceFilter = f; tab = BubbleTab.TRAZA; follow = null }) { follow = null }
                     tab == BubbleTab.FILTROS -> FilterEditor(ctrl, p)
+                    tab == BubbleTab.INTERVENIR -> InterventionPanel(ctrl, p, s, ivDraft, { ivDraft = null }, { tab = BubbleTab.RED }, { tab = BubbleTab.TRAZA })
                     tab == BubbleTab.MEMORIA -> MemoryPanel(ctrl, p, s, captureDraft) { captureDraft = null }
                     tab == BubbleTab.PANTALLAS -> ScreensPanel(ctrl, p, s) { f -> traceFilter = f; tab = BubbleTab.TRAZA }
                     tab == BubbleTab.INTERFAZ -> InterfacePanel(ctrl, p, s) { follow = it }
@@ -172,11 +202,15 @@ fun PanelContent(ctrl: BubbleController) {
                                 res.exceptionOrNull()?.message ?: "No se pudo abrir la base de sesiones.",
                                 color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(8.dp),
                             )
-                            tab == BubbleTab.RED -> NetPanel(res.getOrThrow().net, s.hookDropped, s.nativeLibs)
+                            tab == BubbleTab.RED -> NetPanel(res.getOrThrow().net, s.hookDropped, s.nativeLibs, onModify = if (ivOn) { e ->
+                                (e.item as? HttpExchange)?.let { x -> runCatching { HttpResponseBuilder.fromExchange(x) }.getOrNull() }?.let { spec ->
+                                    ivDraft = IvDraft.Net(spec); tab = BubbleTab.INTERVENIR
+                                }
+                            } else null)
                             else -> EventsPanel(res.getOrThrow().events, names) { follow = it }
                         }
                     }
-                    else -> TracePanel(ctrl, p, s, traceFilter, { traceFilter = null }, { follow = it }) { captureDraft = it; tab = BubbleTab.MEMORIA }
+                    else -> TracePanel(ctrl, p, s, traceFilter, { traceFilter = null }, { follow = it }, onIntervene = if (ivOn) { d -> ivDraft = d; tab = BubbleTab.INTERVENIR } else null) { captureDraft = it; tab = BubbleTab.MEMORIA }
                 }
             }
         }

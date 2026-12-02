@@ -8,6 +8,8 @@ import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.FilterTranslator
 import com.lordmacu.inspector.mapping.Plan
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
+import com.lordmacu.inspector.intervene.InterventionRepo
+import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.wire.AgentMessage
@@ -58,6 +60,10 @@ class SessionController(
     private val mapping: (String, String) -> Deobfuscator? = { _, _ -> null },
     /** Configuraciones de captura de objetos de esa app (nombres reales). */
     private val captureConfigs: (String) -> List<CaptureConfig> = { emptyList() },
+    /** Permiso de intervenir de esa app (ajuste `intervene:<pkg>`), leído al lanzar. */
+    private val allowIntervene: suspend (String) -> Boolean = { false },
+    /** Almacén de sesiones de esa app (para el registro de intervención); null = sin repositorio de intervención. */
+    private val storeFor: ((String) -> SessionStore)? = null,
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -69,6 +75,8 @@ class SessionController(
     private val brakes = HashMap<String, AutoBrake>()
     private val pids = HashMap<String, Int>()
     private val rpcs = HashMap<String, AgentRpc>()
+    private val ivAllow = HashMap<String, Boolean>()
+    private val ivRepos = HashMap<String, InterventionRepo>()
     // por conexión: manda un gancho de captura NUEVO al agente ya conectado (true = enviado)
     private val capAdders = HashMap<String, (CaptureConfig) -> Boolean>()
     private val _live = MutableStateFlow<Map<String, LiveSession>>(emptyMap())
@@ -79,11 +87,11 @@ class SessionController(
     }
 
     private fun fail(gen: Int, pkg: String, msg: String) = update(gen, pkg) {
-        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.FAILED, error = msg, memCaps = 0)
+        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.FAILED, error = msg, memCaps = 0, ivCaps = 0)
     }
 
     private fun disconnected(gen: Int, pkg: String, pid: Int, msg: String) = update(gen, pkg) {
-        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.DISCONNECTED, error = msg, capturing = false, pid = pid, memCaps = 0)
+        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.DISCONNECTED, error = msg, capturing = false, pid = pid, memCaps = 0, ivCaps = 0)
     }
 
     /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
@@ -159,9 +167,11 @@ class SessionController(
             val capInit = capPlans.filter { it.second.lines.isEmpty() }.associate { (c, p) -> c.hookName() to CaptureLive(state = 2, note = p.reason) }
             val tr = FilterTranslator.toAgent(filters, d)
             if (tr.collapsed) notices += "Filtros resumidos por tamaño"
+            val ivOn = runCatching { allowIntervene(pkg) }.getOrDefault(false)
+            synchronized(lock) { ivAllow[pkg] = ivOn }
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
-                val cfg = LaunchConfigWriter.text(plan.lines + capLines, tr.filters, allowCall(pkg))?.takeIf {
+                val cfg = LaunchConfigWriter.text(plan.lines + capLines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg))?.takeIf {
                     (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }
@@ -224,10 +234,13 @@ class SessionController(
             synchronized(lock) { capAdders[pkg] = adder }
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }
+            var ivSession = 0L
             val onControl: (AgentMessage) -> Unit = { m ->
+                if (m is AgentMessage.IvParked || m is AgentMessage.IvResumed || m is AgentMessage.IvEvent) synchronized(lock) { ivRepos[pkg] }?.onMessage(m)
                 if (m is AgentMessage.Hello) update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(helloVersion = m.version) }
                 if (rpc.onMessage(m) && m is AgentMessage.AgentCaps) {
-                    update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(memCaps = m.bits) }
+                    update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(memCaps = m.bits, ivCaps = m.bits and IV_CAPS_MASK) }
+                    synchronized(lock) { ivRepos[pkg] }?.refresh()
                 }
                 if (m is AgentMessage.AgentCaps && capLines.isNotEmpty()) {
                     // Las capturas se mandan tras las de pantalla, solo si el agente anunció el bit 64 (si no, hay que relanzar la app).
@@ -272,13 +285,21 @@ class SessionController(
                 }
             }
             recorder.record(pkg, version, pid, l.messages(), onControl, NameResolver.of(d)) { s ->
+                if (s.sessionId != 0L && s.sessionId != ivSession) {
+                    ivSession = s.sessionId
+                    storeFor?.let { sf ->
+                        // Una sesión nueva empieza sin reglas: el repositorio es por sesión (y por conexión: usa este rpc).
+                        val repo = InterventionRepo(rpc, sf(pkg), s.sessionId, { synchronized(lock) { ivAllow[pkg] } == true }, { rpc.caps }, clock)
+                        synchronized(lock) { if (gens[pkg] == gen) ivRepos[pkg] = repo }
+                    }
+                }
                 val rate = if (s.state == SessionState.RECORDING) brake.sample(clock(), s.eventCount + s.dropped) else null
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
                     runCatching { l.send(Commands.stop()) }
-                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, ivCaps = cur?.ivCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
                 } else {
-                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, ivCaps = cur?.ivCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
                 }
             }
             // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.
@@ -304,6 +325,7 @@ class SessionController(
             synchronized(lock) {
                 if (links[pkg] === link) links.remove(pkg)
                 rpcs.remove(pkg)?.onDisconnected()
+                ivRepos.remove(pkg)
                 capAdders.remove(pkg)
             }
         }
@@ -315,6 +337,18 @@ class SessionController(
             val a = cur?.get(k); val b = s[k]
             CaptureLive(a?.state, b?.omitted ?: a?.omitted ?: 0, b?.trimmed ?: a?.trimmed ?: 0, b?.stored ?: a?.stored ?: 0, a?.note)
         }
+
+    /** Repositorio de intervención de la sesión viva de [pkg] (null sin sesión grabando). */
+    fun interventions(pkg: String): InterventionRepo? = synchronized(lock) { ivRepos[pkg] }
+
+    /**
+     * El usuario cambió el permiso de intervenir de [pkg] (el ajuste ya está guardado). Apagarlo con la sesión viva deshace todo;
+     * encenderlo aplica desde el siguiente lanzamiento (el agente se arma con `allow intervene` al arrancar).
+     */
+    fun setInterveneAllowed(pkg: String, on: Boolean) {
+        val repo = synchronized(lock) { ivAllow[pkg] = on; ivRepos[pkg] } ?: return
+        scope.launch { runCatching { repo.gateChanged() } }
+    }
 
     /** Consultas de memoria de la conexión actual de [pkg] (null sin conexión). */
     fun rpc(pkg: String): AgentRpc? = synchronized(lock) { rpcs[pkg] }
@@ -384,7 +418,8 @@ class SessionController(
         withTimeoutOrNull(timeoutMs) { js.joinAll() }
     }
 
-    private companion object { const val NEEDS_RELAUNCH = "Relanza la app para capturar objetos"
+    private companion object { const val IV_CAPS_MASK = 4 or 8 or 16
+        const val NEEDS_RELAUNCH = "Relanza la app para capturar objetos"
         const val NO_REPLY = "Sin respuesta del agente"
         const val CAP_REPLY_TIMEOUT_MS = 10_000L }
 

@@ -11,7 +11,7 @@ namespace insp {
 
 // ===== Guia para tablas de ganchos =====
 // - Una entrada = (clase en formato interno, metodo, descriptor JNI, categoria, nombre, onEntry, onReturn). hookId =
-//   indice en hookTable() (secciones en este orden: kHooks, eventhooks.inc, screenhooks.inc; lo nuevo va al FINAL para
+//   indice en hookTable() (secciones en este orden: kHooks, eventhooks.inc, screenhooks.inc, kIvHooks; lo nuevo va al FINAL para
 //   no mover los hookId existentes). (clase, metodo, firma) no se repite en toda la tabla: validateHook(table, i) lo rechaza y
 //   hooktable_test lo exige sobre la tabla completa.
 // - Pasos en onEntry: ARG, ARG_BYTES, FIELD, THIS_ID, THIS (se leen en vivo en la location 0).
@@ -188,6 +188,10 @@ inline void markNativeDirty() { gNativeDirty.store(true, std::memory_order_relax
 
 // Nombre del gancho virtual de conexiones (categoria "net").
 constexpr const char* kNetConnName = "net.conn";
+// Gancho virtual de los trozos de una respuesta falsa servida (fase 7; categoria "net": lectura entrante).
+constexpr const char* kNetIvReadName = "net.iv.read";
+// Categoria de los ganchos de intervencion (ALPN): solo se arman con `allow intervene` (hooksSetIntervene).
+constexpr const char* kIvCategory = "iv";
 
 // "Degradar en vez de descartar": f es una trama HOOK completa (u32 largo | tipo | ...) cuyo ULTIMO valor es un BYTES
 // (tag 13) que empieza en bytesAt. Si la trama no cabe en maxFrame, recorta los datos de ese BYTES para que quepa,

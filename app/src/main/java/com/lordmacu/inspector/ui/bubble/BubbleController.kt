@@ -29,6 +29,9 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.lordmacu.inspector.intervene.InterventionRepo
+import com.lordmacu.inspector.intervene.IvState
+import com.lordmacu.inspector.store.InterventionStore
 import com.lordmacu.inspector.service.ForegroundApp
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.ui.NameResolver
@@ -61,6 +64,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -140,7 +145,8 @@ class BubbleController(
         return store.map { st ->
             feeds[pkg]?.let { old -> if (old.sessionId == sessionId) return@map old else old.jobs.forEach { j -> j.cancel() } }
             val src = StoreHookSource(st)
-            val net = NetFeed(src, sessionId)
+            // La marca "modificada" de Red sale de IV_EVENT 3 (guardado en iv_log por el repositorio de intervención).
+            val net = NetFeed(src, sessionId, ivLog = { after -> runCatching { InterventionStore.log(st, sessionId, after, 200) }.getOrDefault(emptyList()) })
             val events = EventsFeed(src, sessionId)
             // Al terminar la sesión el feed hace un último sondeo y se detiene (la última foto sigue visible);
             // con el panel oculto sondea cada 1 s.
@@ -162,6 +168,41 @@ class BubbleController(
         val version = svc.storeFor(pkg).sessions().firstOrNull { it.id == sessionId }?.versionName ?: versionOf(pkg)
         svc.mappingFor(pkg, version)
     }.getOrNull()
+
+    // ---- Intervención (fase 7) ----
+
+    /** Repositorio de intervención de la sesión viva de [pkg] (null sin sesión). */
+    internal fun interventions(pkg: String): InterventionRepo? = InspectorConnection.service.value?.interventions(pkg)
+
+    /** Estado de intervención de [pkg] (null sin sesión); cambia de repositorio con cada sesión nueva. */
+    internal fun ivState(pkg: String): Flow<IvState?> =
+        combine(InspectorConnection.service, live) { svc, m -> svc?.interventions(pkg) to m[pkg]?.sessionId }
+            .distinctUntilChanged().flatMapLatest { (repo, _) -> repo?.state ?: flowOf(null) }
+
+    /** Permiso de intervenir de [pkg] (ajuste guardado; apagado por defecto). */
+    fun interveneAllowed(pkg: String): Flow<Boolean> = settings.intervene(pkg)
+
+    /** Cambia el permiso: apagarlo con la sesión viva deshace todo. Aplica al agente en el siguiente lanzamiento. */
+    fun setIntervene(pkg: String, on: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { InspectorConnection.service.value?.setIntervene(pkg, on) ?: settings.setIntervene(pkg, on) }
+        }
+    }
+
+    private val ivFeeds = HashMap<String, Pair<Long, com.lordmacu.inspector.ui.bubble.intervene.IvLogFeed>>()
+
+    /** Registro de intervención de la sesión (acotado; hilo principal). */
+    internal fun ivLogFeed(pkg: String, sessionId: Long): com.lordmacu.inspector.ui.bubble.intervene.IvLogFeed {
+        ivFeeds[pkg]?.let { if (it.first == sessionId) return it.second }
+        return com.lordmacu.inspector.ui.bubble.intervene.IvLogFeed(storeFor(pkg), sessionId).also { ivFeeds[pkg] = sessionId to it }
+    }
+
+    /** Filas que la lista Red ya tiene de la sesión (vacío si esa pestaña aún no se abrió). */
+    internal fun netEntries(pkg: String, sessionId: Long): List<NetEntry> =
+        feeds[pkg]?.takeIf { it.sessionId == sessionId }?.net?.entries?.value ?: emptyList()
+
+    /** Abre el panel si no lo está (un hilo en pausa bloquea la app: el aviso no puede quedar escondido). */
+    fun openPanelIfClosed() { if (panel == null) openPanel() }
 
     // ---- Memoria y capturas de objetos (todo bloqueante: llamar en IO) ----
 

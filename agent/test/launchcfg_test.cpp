@@ -55,3 +55,12 @@ TEST_CASE("sangría, tabs y espacios finales") {
   CHECK(c.exclude == std::vector<std::string>{"a.b."});
   CHECK(c.badLines == 0);
 }
+
+TEST_CASE("allow intervene se lee; allow otra cosa cuenta como línea mala") {
+  LaunchConfig off = parseLaunchConfig("hook La/B;|m|()V|screen|x||\n");
+  CHECK_FALSE(off.allowIntervene);
+  LaunchConfig c = parseLaunchConfig("allow intervene\r\nallow\tintervene \nallow todo\nallow\nallow intervene ya\n");
+  CHECK(c.allowIntervene);
+  CHECK(c.badLines == 3);
+  CHECK_FALSE(parseLaunchConfig("allow todo\n").allowIntervene);
+}

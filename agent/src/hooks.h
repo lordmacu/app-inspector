@@ -20,6 +20,9 @@ namespace insp {
 // En VMInit: valida la tabla, habilita Breakpoint y ClassPrepare y resuelve las clases ya cargadas.
 // testHooks: arma tambien los ganchos de prueba (categoria "prueba"; solo en la fixture, ver testHooksFor).
 void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks);
+// Antes de hooksInit: con `allow intervene` se arman tambien los ganchos de categoria "iv" (ALPN, fase 7). Sin el ni se
+// anuncian ni se arman.
+void hooksSetIntervene(bool on);
 // --- Ganchos dinamicos (spec 8e.3): lineas de la gramatica (hookspec.h) por el archivo de arranque (cfg=) o HOOKS_ADD.
 // Hasta 256 por proceso (viven lo que vive el proceso), ids de cable desde 0x4000 (hookWireId). Idempotentes: una linea
 // cuyo (clase, metodo, firma) ya existe, fija o dinamica, devuelve el id existente. Las clases pendientes se publican
@@ -42,6 +45,9 @@ void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
 void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+// Tras un ForceEarlyReturn en la entrada de m (reglas de intervencion, fase 7): suelta la entrada guardada de ese marco
+// (su return* no va a disparar); se cuenta como descarte. Desde el mismo Breakpoint.
+void hooksForgetFrame(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m);
 // ThreadEnd: suelta los estados guardados en la entrada por este hilo (global refs de arreglos/objetos).
 void hooksOnThreadEnd(JNIEnv* jni);
 

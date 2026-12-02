@@ -22,6 +22,8 @@ object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | methods <firma> [inherited] | call [main] [static] <clase> <mÃ©todo> <firma> [on=@k] [timeout=ms] <args> | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
+            "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | net-rule <MÉTODO|*> <patrón> <archivo> [once] | net-rule-clear <id> | bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>] | bp-clear <id> | wait-park | resume @k|all|<parkId> [into|over|out] | frame @k [depth=<n>] | set-local @k slot=<n> [depth=<n>] <valor> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; @k = parkId que guardó el wait-park del paso k; <archivo> = respuesta HTTP/1.1 completa; reglas (de valores y de red) y puntos se numeran 1, 2, ... por su tipo)\n" +
+            "  bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c] | list | clear <id> | resume <parkId|all> [over|into|out] | frame <parkId> <n> | set-local <parkId> <n> <slot> <valor> | wait [--timeout s]; rule <pkg> return <Clase.método> <valor> | arg <Clase.método> <n> <valor> [--sig s] [--if c] [--once] | list | clear <id>; net-rule <pkg> <MÉTODO|%2A> <patrón> [--status n] [--header K:%20V]... [--body t | --body-file <ruta>] [--once] | list | clear <id>; iv <pkg> status | undo-all | log [--session id] [--after seq] [--limit n] | allow on|off (cambiarlo desde la PC se salta el aviso de la burbuja y queda en iv log; el texto va con %XX; necesita «Permitir intervenir» de esa app)\n" +
             "  heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
             "  apps | allow-call <pkg> on|off | trace <pkg> <sesion|live> [--after n] [--limit n] [--since-ms n] [--include p] | events <pkg> <sesion|live> [--category c] [--after n] [--limit n] | net <pkg> <sesion|live> [--url t] [--limit n] | net-get <pkg> <sesion|live> <id> [--max-body n] | get <pkg> <objetivo> | methods <pkg> <Clase> [--inherited] | call <pkg> <Clase.metodo> <args-JSON> [--on #n|Clase@hash] [--on-main] [--timeout s] [--sig firma]: API para la PC (get, call y sus argumentos van en %XX con tools/ctl.ps1). En los argumentos de call, un texto \"#12\" o \"Clase@hash\" es TEXTO para parametros String/Object; para pasar un objeto vivo usa {\"ref\":\"#12\"} o {\"ref\":\"Clase@hash\"}. Nota: el permiso allow-call se lee una vez por pedido (apagarlo a media llamada no la cancela)\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | find-value <pkg> <sesión|live> <texto> [--ci] (dónde salió un valor; las capturas siempre ignoran mayúsculas) | profile <pkg> <sesion|live> [--tid t] [--top n] [--app: solo código de la app (paquete = applicationId; con R8 sin mapping queda vacío), la app va primero] | jank <pkg> <sesion|live> (arbol de llamadas, tiempos y tirones del hilo principal) | anaperf <pkg> (retenciÃ³n de escritura del indexado) | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
@@ -36,6 +38,7 @@ object InspectorCtl {
             "launch" -> if (args.size >= 2) launch(args) else usage()
             "dump" -> if (args.size >= 3) dump(args) else usage()
             "mem" -> if (args.size == 4 && args[2] == "--steps") mem(args[1], args[3]) else usage()
+            "ivs" -> if (args.size == 4 && args[2] == "--steps") ivs(args[1], args[3]) else usage()
             "plan" -> if (args.size >= 2) plan(args) else usage()
             "screen" -> if (args.size == 2) query("screen ${args[1]}") else usage()
             "exceptions" -> if (args.size == 3) query("exceptions ${args[1]} ${args[2]}") else usage()
@@ -59,6 +62,9 @@ object InspectorCtl {
             // decodifica y se pone entre comillas para el socket.
             "get" -> if (args.size == 3) query(apiLine(args), 120_000) else usage()
             "call" -> if (args.size >= 3) query(apiLine(args), 180_000) else usage()
+            // Intervenir: la validación la hace el servidor; `bp wait` puede esperar hasta 60 s.
+            "bp", "rule", "iv" -> if (args.size >= 3) query(args.joinToString(" "), 75_000) else usage()
+            "net-rule" -> if (args.size >= 3) netRule(args.drop(1)) else usage()
             "alloc" -> if (args.size >= 3) query(args.joinToString(" "), 90_000 + (args[2].toIntOrNull()?.coerceIn(1, 60) ?: 60) * 1000) else usage()
             else -> usage()
         }
@@ -515,6 +521,196 @@ object InspectorCtl {
         return ok
     }
 
+    // ---- ivs: intervención directa al agente (fase 7) ----
+
+    internal const val IVS_STEP_TIMEOUT_MS = 30_000L
+
+    /** Un paso de `ivs --steps` ya parseado: el comando (`reqId` = número de paso), esperar una pausa o una espera. */
+    internal sealed interface IvsStep {
+        class Send(val frame: ByteArray) : IvsStep
+        /** `wait-park`: no manda nada; espera el próximo IV_PARKED y guarda su parkId bajo el número de este paso (`@k`). */
+        data class WaitPark(val step: Int) : IvsStep
+        data class Sleep(val ms: Long) : IvsStep
+    }
+
+    /** `<valor>` de `ivs`: 99, -3, 9999999999, 1.5, true, false, null, "texto" (con %XX), #handle. */
+    internal fun parseIvsValue(t: String): InputValue = when {
+        t == "null" -> InputValue.Null
+        t == "true" || t == "false" -> InputValue.Z(t == "true")
+        t.startsWith("#") -> InputValue.Handle(t.drop(1).toLongOrNull()?.takeIf { it > 0 } ?: throw IllegalArgumentException("handle inválido: $t"))
+        t.length >= 2 && t.startsWith("\"") && t.endsWith("\"") -> InputValue.Str(pctDecode(t.substring(1, t.length - 1)))
+        t.toIntOrNull() != null -> InputValue.I(t.toInt())
+        t.toLongOrNull() != null -> InputValue.J(t.toLong())
+        '.' in t && t.toDoubleOrNull() != null -> InputValue.D(t.toDouble())
+        else -> throw IllegalArgumentException("valor inválido: $t (99, true, null, \"texto\", #handle)")
+    }
+
+    /**
+     * Parsea el paso [k]. [nextRule]/[nextBp] dan el id de la próxima regla/punto (1, 2, ...); [parkOf] devuelve el
+     * parkId que guardó un `wait-park` previo (`@k` = parkId del paso k; `all` = todos; o un número literal). Lanza
+     * IllegalArgumentException con el motivo.
+     */
+    internal fun parseIvsStep(k: Int, line: String, nextRule: () -> Int, nextBp: () -> Int, parkOf: (Int) -> Int?): IvsStep {
+        val t = line.trim().split(Regex("\\s+"))
+        val cond = t.firstOrNull { it.startsWith("if=") }?.let { pctDecode(it.removePrefix("if=")) } ?: ""
+        val once = if ("once" in t) 1 else 0
+        val opts = t.drop(1).filter { '=' in it && !it.startsWith("if=") }.associate { it.substringBefore('=') to it.substringAfter('=') }
+        val pos = t.filter { !it.startsWith("if=") && it != "once" && it != "main" && '=' !in it }
+        fun optInt(name: String, def: Int): Int = opts[name]?.let { it.toIntOrNull() ?: throw IllegalArgumentException("$name no es un número: $it") } ?: def
+        // @k (parkId del paso k), all (todos = 0xFFFFFFFF -> -1) o un número literal.
+        fun ref(tok: String?): Int = when {
+            tok == null -> throw IllegalArgumentException("se esperaba @k, all o un parkId")
+            tok == "all" -> -1
+            tok.startsWith("@") -> {
+                val s = tok.drop(1).toIntOrNull() ?: throw IllegalArgumentException("referencia inválida: $tok")
+                parkOf(s) ?: throw IllegalArgumentException("el paso $s no pausó ningún hilo")
+            }
+            else -> tok.toIntOrNull() ?: throw IllegalArgumentException("parkId inválido: $tok")
+        }
+        return when (t[0]) {
+            "rule-return" -> {
+                if (pos.size != 5) throw IllegalArgumentException("rule-return <clase> <método> <firma> <valor> [if=<cond>] [once]")
+                val v = parseIvsValue(pos[4])
+                IvsStep.Send(Commands.ivRuleSet(k, nextRule(), pos[1], pos[2], pos[3], 0, 0, v, cond, once))
+            }
+            "rule-arg" -> {
+                if (pos.size != 6) throw IllegalArgumentException("rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once]")
+                val n = pos[4].toIntOrNull()?.takeIf { it in 0..255 } ?: throw IllegalArgumentException("argumento inválido: ${pos[4]}")
+                val v = parseIvsValue(pos[5])
+                IvsStep.Send(Commands.ivRuleSet(k, nextRule(), pos[1], pos[2], pos[3], 1, n, v, cond, once))
+            }
+            "rule-clear" -> IvsStep.Send(Commands.ivRuleClear(k, pos.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("rule-clear <id>")))
+            "net-rule" -> {
+                if (pos.size != 4) throw IllegalArgumentException("net-rule <MÉTODO|*> <patrón> <archivo> [once]")
+                val method = if (pos[1] == "*") "" else pos[1]
+                val file = java.io.File(pos[3])
+                if (!file.isFile) throw IllegalArgumentException("no existe el archivo de respuesta: ${pos[3]}")
+                IvsStep.Send(Commands.ivNetRuleSet(k, nextRule(), method, pos[2], once, file.readBytes()))
+            }
+            "net-rule-clear" -> IvsStep.Send(Commands.ivNetRuleClear(k, pos.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("net-rule-clear <id>")))
+            // bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>]; line -1 = entrada; timeout 0 = por defecto.
+            "bp" -> {
+                if (pos.size != 4) throw IllegalArgumentException("bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>]")
+                var flags = once
+                if ("main" in t) flags = flags or 2
+                IvsStep.Send(Commands.ivBpSet(k, nextBp(), pos[1], pos[2], pos[3], optInt("line", -1), flags, optInt("timeout", 0), cond))
+            }
+            "bp-clear" -> IvsStep.Send(Commands.ivBpClear(k, pos.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("bp-clear <id>")))
+            "wait-park" -> IvsStep.WaitPark(k)
+            // resume @k|all|<parkId> [continue|into|over|out]
+            "resume" -> {
+                val mode = when (pos.getOrNull(2)) {
+                    null, "continue" -> 0; "into" -> 1; "over" -> 2; "out" -> 3
+                    else -> throw IllegalArgumentException("modo inválido: ${pos[2]} (continue|into|over|out)")
+                }
+                IvsStep.Send(Commands.ivResume(k, ref(pos.getOrNull(1)), mode))
+            }
+            // frame @k [depth=<n>]
+            "frame" -> IvsStep.Send(Commands.ivInspect(k, ref(pos.getOrNull(1)), optInt("depth", 0)))
+            // set-local @k slot=<n> [depth=<n>] <valor>
+            "set-local" -> {
+                val slot = opts["slot"]?.toIntOrNull() ?: throw IllegalArgumentException("set-local @k slot=<n> [depth=<n>] <valor>")
+                val v = parseIvsValue(pos.getOrNull(2) ?: throw IllegalArgumentException("falta el valor"))
+                IvsStep.Send(Commands.ivSetLocal(k, ref(pos.getOrNull(1)), optInt("depth", 0), slot, v))
+            }
+            "clear-all" -> IvsStep.Send(Commands.ivClearAll(k))
+            "sleep" -> IvsStep.Sleep(pos.getOrNull(1)?.toLongOrNull() ?: throw IllegalArgumentException("sleep <ms>"))
+            else -> throw IllegalArgumentException("paso desconocido: ${t[0]}")
+        }
+    }
+
+    private val IV_STATUS = mapOf(
+        0 to "ok", 1 to "ocupado", 2 to "no soportado", 3 to "no existe", 4 to "error de JVMTI", 5 to "truncado",
+        6 to "argumento inválido", 7 to "no está en pausa", 8 to "tipo incompatible", 9 to "no permitido",
+    )
+
+    private fun localLine(l: com.lordmacu.inspector.wire.IvLocal) =
+        "[iv]   local ${l.name} ${l.sig} reg=${l.slot}" + (if (l.handle != 0L) " handle=${l.handle}" else "") + " = ${TextFormat.value(l.value)}"
+    /**
+     * Texto de un mensaje en `ivs` (las líneas `[iv] …` que afirman los tools/e2e-iv-*.ps1). [defs] acumula los
+     * HOOK_DEF: así un HOOK sintético `net.iv.read` (fase 7, Task 5: un trozo de respuesta falsa servida) sale como
+     * `[net] net.iv.read <bytes>`. El resto de los HOOK no se muestran (la intervención va por IV_EVENT).
+     */
+    internal fun ivsLines(m: AgentMessage, defs: MutableMap<Int, AgentMessage.HookDef> = HashMap()): List<String> = when (m) {
+        is AgentMessage.ReplyStatus -> listOf("[iv] status ${m.status} count ${m.count} req=${m.reqId} ${IV_STATUS[m.status] ?: "?"}: ${m.message}")
+        is AgentMessage.IvEvent -> listOf("[iv] evento ${m.kind} regla ${m.ruleId} ${m.detail}")
+        is AgentMessage.IvParked -> listOf(
+            "[iv] parked park=${m.parkId} bp=${m.bpId} motivo=${m.reason} tid=${m.tid} timeout=${m.timeoutMs} this=${m.thisHandle} marcos=${m.frames.size}",
+        ) + m.frames.take(1).map { "[iv]   marco0 ${it.cls}.${it.method}${it.sig}:${it.line}" } + m.locals.map(::localLine)
+        is AgentMessage.IvResumed -> listOf("[iv] resumed park=${m.parkId} motivo=${m.reason} pausa=${ms(m.pauseNs)} ms")
+        is AgentMessage.IvFrame -> listOf("[iv] frame park=${m.parkId} depth=${m.depth} locales=${m.locals.size}") + m.locals.map(::localLine)
+        is AgentMessage.AgentCaps -> listOf("[iv] caps ${m.bits}")
+        is AgentMessage.HookDef -> { defs[m.hookId] = m; emptyList() }
+        is AgentMessage.Hook -> if (defs[m.hookId]?.name == "net.iv.read") {
+            val b = m.values.firstOrNull { it is WireValue.Bytes } as WireValue.Bytes?
+            if (b != null) listOf("[net] net.iv.read ${String(b.data, Charsets.ISO_8859_1)}") else emptyList()
+        } else emptyList()
+        else -> emptyList()
+    }.map(TextFormat::escape)
+
+    /**
+     * Cuerpo de `ivs --steps`: una sola conexión; manda cada paso con `reqId` = su número, espera su REPLY_STATUS
+     * (≤ [stepTimeoutMs]) e imprime lo que llega (también los IV_EVENT durante los `sleep`). false si algún paso falló.
+     */
+    internal fun runIvs(
+        source: AgentSource, steps: List<String>, out: (String) -> Unit,
+        helloTimeoutMs: Long = HELLO_TIMEOUT_MS, stepTimeoutMs: Long = IVS_STEP_TIMEOUT_MS,
+    ): Boolean {
+        val q = java.util.concurrent.LinkedBlockingQueue<Any>()
+        val end = Any()
+        thread(isDaemon = true) {
+            try { for (m in source.messages()) q.put(m) } catch (_: Exception) { }
+            q.put(end)
+        }
+        val first = q.poll(helloTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (first !is AgentMessage.Hello) {
+            source.close()
+            throw DumpException(
+                if (first == null) "el agente no respondió (sin HELLO) en ${helloTimeoutMs / 1000.0} s; el agente atiende a un solo cliente"
+                else "el agente cerró la conexión antes de enviar HELLO",
+            )
+        }
+        var ok = true
+        var rules = 0
+        var bps = 0
+        var closed = false
+        val defs = HashMap<Int, AgentMessage.HookDef>()
+        val parkByStep = HashMap<Int, Int>()  // paso de `wait-park` -> parkId (para `@k`)
+        // Imprime lo que llega hasta `deadline` o hasta que `stop` lo acepte (true).
+        fun drainUntil(deadline: Long, stop: (AgentMessage) -> Boolean): Boolean {
+            while (true) {
+                val left = deadline - System.currentTimeMillis()
+                val m = (if (left > 0) q.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS) else q.poll()) ?: return false
+                if (m === end) { out("[iv] el agente cerró la conexión"); closed = true; return false }
+                m as AgentMessage
+                ivsLines(m, defs).forEach(out)
+                if (stop(m)) return true
+            }
+        }
+        for ((i, line) in steps.withIndex()) {
+            val k = i + 1
+            val step = try { parseIvsStep(k, line, { ++rules }, { ++bps }, { parkByStep[it] }) } catch (e: IllegalArgumentException) { out("[iv] paso $k inválido: ${e.message}"); ok = false; continue }
+            out("[iv] paso $k: ${line.trim()}")
+            when (step) {
+                is IvsStep.Sleep -> drainUntil(System.currentTimeMillis() + step.ms) { false }
+                is IvsStep.WaitPark -> {
+                    if (!drainUntil(System.currentTimeMillis() + stepTimeoutMs) { m -> (m is AgentMessage.IvParked).also { if (it) parkByStep[step.step] = (m as AgentMessage.IvParked).parkId } } && !closed) {
+                        out("[iv] paso $k: no llegó IV_PARKED en ${stepTimeoutMs / 1000} s"); ok = false
+                    }
+                }
+                is IvsStep.Send -> {
+                    source.send(step.frame)
+                    if (!drainUntil(System.currentTimeMillis() + stepTimeoutMs) { it is AgentMessage.ReplyStatus && it.reqId == k } && !closed) {
+                        out("[iv] paso $k: sin respuesta en ${stepTimeoutMs / 1000} s"); ok = false
+                    }
+                }
+            }
+            if (closed) { ok = false; break }
+        }
+        source.close()
+        return ok
+    }
+
     private const val HEX = "0123456789abcdef"
     internal const val HOOKS_MAX_LINES = 64 // tope del agente por HOOKS_ADD (más → status 1, nada se instala)
     private const val HOOKS_MAX_FRAME = Commands.MAX_COMMAND_BYTES // Commands.hooksAdd: tipo + payload
@@ -660,6 +856,15 @@ object InspectorCtl {
         println("png ${f.path}")
     }
 
+    /** `net-rule`: `--body-file <ruta en el dispositivo>` se manda como `--body-len n` + los bytes tras la línea (no cabe en 512 caracteres). */
+    private fun netRule(a: List<String>) {
+        val i = a.indexOf("--body-file")
+        if (i < 0) return query("net-rule " + a.joinToString(" "), 40_000)
+        val f = a.getOrNull(i + 1)?.let { java.io.File(it) }
+        if (f == null || !f.isFile) { println("err no existe el archivo del cuerpo"); exitProcess(1) }
+        query("net-rule " + (a.take(i) + listOf("--body-len", "${f.length()}") + a.drop(i + 2)).joinToString(" "), 40_000, f)
+    }
+
     private fun mappingPut(pkg: String, version: String, path: String) {
         val f = java.io.File(path)
         if (!f.isFile) { println("err no existe $path"); exitProcess(1) }
@@ -701,6 +906,18 @@ object InspectorCtl {
             exitProcess(1)
         }
         val ok = try { runMem(client, steps, { println(it) }) } catch (e: DumpException) { System.err.println(e.message); exitProcess(1) }
+        if (!ok) exitProcess(1)
+    }
+
+    private fun ivs(pidArg: String, stepsPath: String) {
+        val pid = pidArg.toIntOrNull() ?: usage()
+        val steps = java.io.File(stepsPath).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        val client = AgentClient(pid)
+        try { client.connect() } catch (e: java.io.IOException) {
+            System.err.println("err no se pudo conectar al agente de $pid (@inspector.$pid): ¿la app corre con el inspector y no hay otro cliente conectado (p. ej. la sesión del Inspector)? (${e.message})")
+            exitProcess(1)
+        }
+        val ok = try { runIvs(client, steps, { println(it); System.out.flush() }) } catch (e: DumpException) { System.err.println(e.message); exitProcess(1) }
         if (!ok) exitProcess(1)
     }
 

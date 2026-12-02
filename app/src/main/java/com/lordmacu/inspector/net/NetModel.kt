@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.net
 
+import com.lordmacu.inspector.intervene.IvMark
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
@@ -14,6 +15,8 @@ data class NetChunk(
     /** El agente recortó el payload (p. ej. a 64 KiB): hay un hueco tras estos bytes. */
     val truncated: Boolean = false,
     val origLen: Int = bytes.size,
+    /** Bytes que sirvió una regla de red de intervención (`net.iv.read`): la respuesta real nunca se leyó. */
+    val served: Boolean = false,
 )
 
 typealias Headers = List<Pair<String, String>>
@@ -41,6 +44,8 @@ data class HttpExchange(
     /** Representación legible de un cuerpo protobuf/gRPC (null si no aplica). */
     val reqDecoded: String? = null,
     val respDecoded: String? = null,
+    /** No es la respuesta real: la sirvió una regla de intervención. */
+    val modified: IvMark? = null,
 ) : NetItem
 
 data class WsMessage(

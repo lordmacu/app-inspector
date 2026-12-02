@@ -48,6 +48,16 @@ import com.lordmacu.inspector.memory.TextTarget
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import com.lordmacu.inspector.intervene.BreakpointSpec
+import com.lordmacu.inspector.intervene.InterventionException
+import com.lordmacu.inspector.intervene.InterventionJson
+import com.lordmacu.inspector.intervene.InterventionRepo
+import com.lordmacu.inspector.intervene.MethodResolver
+import com.lordmacu.inspector.intervene.MethodRow
+import com.lordmacu.inspector.intervene.NetRuleSpec
+import com.lordmacu.inspector.intervene.ResolvedMethod
+import com.lordmacu.inspector.intervene.ValueRuleSpec
+import com.lordmacu.inspector.store.InterventionStore
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -688,6 +698,111 @@ open class QueryHandlers(
         return state.entries.mapNotNull { (it.item as? HttpExchange)?.let { x -> it.id to x } }
     }
 
+    // ---- Intervenir (fase 7): `bp`, `rule`, `net-rule`, `iv` sobre el InterventionRepo de la sesión viva ----
+
+    /** Repositorio de intervención de la sesión viva de [pkg]; sobrescribible en pruebas. */
+    open fun ivRepo(pkg: String): InterventionRepo =
+        service().interventions(pkg) ?: throw QueryException("sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando")
+
+    /** `Clase.método` real → lo que entiende el agente (con el mapping y los métodos vistos de la sesión); sobrescribible en pruebas. */
+    open fun ivResolve(pkg: String, method: String, sig: String?): ResolvedMethod {
+        val svc = service()
+        val live = svc.live.value[pkg]?.takeIf { it.sessionId > 0 } ?: throw QueryException("sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando")
+        val store = svc.storeFor(pkg)
+        val d = store.sessions().firstOrNull { it.id == live.sessionId }?.versionName?.let { runCatching { svc.mappingFor(pkg, it) }.getOrNull() }
+        val seen = store.methods(live.sessionId).values.map { MethodRow(it.classSig, it.name, it.sig) }
+        return try { MethodResolver.resolve(method, sig, d, seen) } catch (e: InterventionException) { throw QueryException(e.message ?: "método no válido") }
+    }
+
+    protected open fun nowMs(): Long = System.currentTimeMillis()
+
+    private fun <T> iv(timeoutMs: Long = IV_TIMEOUT_MS, f: suspend () -> T): T = try {
+        runBlocking { withTimeout(timeoutMs) { f() } }
+    } catch (e: InterventionException) {
+        throw QueryException(e.message ?: "error de intervención")
+    } catch (e: TimeoutCancellationException) {
+        throw QueryException("tiempo agotado: la app no respondió a la intervención")
+    }
+
+    private fun id(n: Int) = "{\"id\":$n}".toByteArray()
+    private val cleared = { n: Int -> "{\"cleared\":$n}".toByteArray() }
+
+    open fun bp(req: QueryRequest.Bp): ByteArray {
+        val repo = ivRepo(req.pkg)
+        return when (req.op) {
+            "set" -> {
+                val m = ivResolve(req.pkg, req.method, req.sig)
+                id(iv { repo.addBreakpoint(BreakpointSpec(m.classSig, m.name, m.sig, req.line, req.once, req.main, req.timeoutS * 1000, req.cond)) })
+            }
+            "list" -> "{\"breakpoints\":${InterventionJson.breakpoints(repo.state.value)},\"parked\":${InterventionJson.parkedList(repo.state.value, nowMs())}}".toByteArray()
+            "clear" -> { iv { repo.removeBreakpoint(req.id) }; cleared(req.id) }
+            "resume" -> { iv { repo.resume(req.id, req.mode) }; "{\"resumed\":${if (req.id < 0) "\"all\"" else req.id.toString()}}".toByteArray() }
+            "frame" -> {
+                val ls = iv { repo.frame(req.id, req.depth) }
+                "{\"parkId\":${req.id},\"depth\":${req.depth},\"locals\":${ls.joinToString(",", "[", "]") {
+                    "{\"name\":${Json.quote(it.name)},\"type\":${Json.quote(it.sig)},\"slot\":${it.slot},\"value\":${MemoryJson.value(it.value)},\"handle\":${it.handle}}"
+                }}}".toByteArray()
+            }
+            "set-local" -> { iv { repo.setLocal(req.id, req.depth, req.slot, req.value!!) }; "{\"set\":true}".toByteArray() }
+            else -> { // wait: respeta el permiso (no espera 60 s para negarse)
+                iv { repo.requireGate() }
+                // wait: el próximo hilo detenido (o uno que ya lo esté: así no se pierde la carrera con el aviso)
+                val p = try {
+                    runBlocking { withTimeoutOrNull(req.timeoutS * 1000L) { repo.state.first { it.parked.isNotEmpty() }.parked.values.first() } }
+                } catch (e: InterventionException) { throw QueryException(e.message ?: "error de intervención") }
+                if (p == null) "{\"parked\":null,\"timedOut\":true}".toByteArray() else "{\"parked\":${InterventionJson.parkedOne(p, nowMs())}}".toByteArray()
+            }
+        }
+    }
+
+    open fun rule(req: QueryRequest.Rule): ByteArray {
+        val repo = ivRepo(req.pkg)
+        return when (req.op) {
+            "list" -> "{\"rules\":${InterventionJson.rules(repo.state.value)}}".toByteArray()
+            "clear" -> { iv { repo.removeRule(req.id) }; cleared(req.id) }
+            else -> {
+                val m = ivResolve(req.pkg, req.method, req.sig)
+                id(iv { repo.addRule(ValueRuleSpec(m.classSig, m.name, m.sig, if (req.op == "return") 0 else 1, req.argIndex, req.value!!, req.cond, req.once)) })
+            }
+        }
+    }
+
+    /** [input]: tras la línea siguen `bodyLen` bytes del cuerpo (solo con `--body-len`). */
+    open fun netRule(req: QueryRequest.NetRule, input: InputStream): ByteArray {
+        val repo = ivRepo(req.pkg)
+        return when (req.op) {
+            "list" -> "{\"netRules\":${InterventionJson.netRules(repo.state.value)}}".toByteArray()
+            "clear" -> { iv { repo.removeNetRule(req.id) }; cleared(req.id) }
+            else -> {
+                val body = if (req.bodyLen > 0) {
+                    val b = ByteArray(req.bodyLen.toInt()); var n = 0
+                    while (n < b.size) { val r = input.read(b, n, b.size - n); if (r < 0) throw QueryException("cuerpo incompleto: llegaron $n de ${b.size} bytes"); n += r }
+                    b
+                } else (req.body ?: "").toByteArray(Charsets.UTF_8)
+                val headers = req.headers.map { it.substringBefore(": ") to it.substringAfter(": ") }
+                id(iv { repo.addNetRule(NetRuleSpec(req.method, req.pattern, req.status, headers, body, req.once)) })
+            }
+        }
+    }
+
+    open fun iv(req: QueryRequest.Iv): ByteArray = when (req.op) {
+        "status" -> InterventionJson.state(ivRepo(req.pkg).also { it.refresh() }.state.value, nowMs()).toByteArray()
+        "undo-all" -> { val r = ivRepo(req.pkg); iv { r.undoAll() }; "{\"undone\":true}".toByteArray() }  // siempre, con el permiso apagado también
+        "allow" -> {
+            val svc = service()
+            iv { svc.setIntervene(req.pkg, req.on) }
+            svc.interventions(req.pkg)?.logAllowChange(req.on)
+            val relaunch = req.on && svc.interventions(req.pkg)?.also { it.refresh() }?.state?.value?.pendingRelaunch == true
+            "{\"allowed\":${req.on},\"relaunch\":$relaunch}".toByteArray()
+        }
+        else -> {
+            val svc = service()
+            val (store, info) = resolveSession(svc, req.pkg, req.session)
+            InterventionJson.log(info.id, InterventionStore.log(store, info.id, req.after, req.limit)).toByteArray()
+        }
+    }
+
     private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
-        const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000 }
+        const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
+        const val IV_TIMEOUT_MS = 40_000L }
 }

@@ -97,7 +97,7 @@ class SessionArchiveTest {
         val out = ByteArrayOutputStream()
         SessionArchive.export(src, id, shots, out, tmp)
         val e = entries(out.toByteArray())
-        assertEquals(7, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
+        assertEquals(SessionStore.SCHEMA_VERSION, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
         val f = File(tmp, "check7.db").also { it.writeBytes(e["session.db"]!!) }
         val exp = SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY)
         exp.use { db ->
@@ -114,6 +114,22 @@ class SessionArchiveTest {
             // la FTS no viaja: sin marcas de agua (quien abra la copia reindexa); el perfil sí viaja
             assertEquals(0, count("sqlite_master WHERE name LIKE 'val_fts_%'"))
             assertEquals(1, count("sessions WHERE ana_event_seq=0 AND ana_hook_seq=0 AND prof_done=1"))
+        }
+    }
+
+    @Test fun v8TablesTravel() {
+        val (src, id, shots) = seeded()
+        InterventionStore.addRule(src, id, 1, InterventionStore.KIND_NET, "{}", 5)
+        InterventionStore.addLog(src, id, IvLogRow(1, 5, 1, 3, 1, 9, "servida"))
+        InterventionStore.addPark(src, id, IvParkRow(1, 1, 1, "main", 0, 5, 100, 0, "[]", null, null))
+        val out = ByteArrayOutputStream()
+        SessionArchive.export(src, id, shots, out, tmp)
+        val e = entries(out.toByteArray())
+        assertEquals(8, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
+        val f = File(tmp, "check8.db").also { it.writeBytes(e["session.db"]!!) }
+        SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            fun count(t: String) = db.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
+            assertEquals(1, count("iv_rules")); assertEquals(1, count("iv_log WHERE detail='servida'")); assertEquals(1, count("iv_parks"))
         }
     }
 

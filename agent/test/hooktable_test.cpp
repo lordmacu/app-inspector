@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstring>
 #include <set>
 #include <string>
@@ -218,8 +219,8 @@ TEST_CASE("red: un solo net.conn virtual y nombres <capa>.<op> conocidos") {
     std::string name = h.name;
     INFO(name << " " << (h.cls ? h.cls : "") << "." << (h.method ? h.method : ""));
     if (h.flags & kHookVirtual) {
-      CHECK(name == kNetConnName);
-      conns++;
+      CHECK((name == kNetConnName || name == kNetIvReadName));
+      if (name == kNetConnName) conns++;
       continue;
     }
     REQUIRE((isRead(name) || isWrite(name)));
@@ -440,11 +441,13 @@ TEST_CASE("la tabla trae los ganchos de pantalla e interfaz") {
     REQUIRE_MESSAGE(i >= 0, want);
     CHECK(std::strcmp(t[i].category, "ui") == 0);
   }
-  // Van despues de la fase 2 (no mueven sus hookId): screen/ui forman un sufijo de la tabla, solo seguido por async.
+  // Van al FINAL (no mueven los hookId de la fase 2): las categorias screen/ui forman un sufijo de la tabla, seguido por
+  // async (fase 6) y por la seccion de intervencion de la fase 7 (net.iv.read y alpn).
   bool tail = false;
   for (size_t i = 0; i < n; i++) {
+    bool iv = std::strcmp(t[i].category, kIvCategory) == 0 || std::strcmp(t[i].name, kNetIvReadName) == 0;
     bool mine = std::strcmp(t[i].category, "screen") == 0 || std::strcmp(t[i].category, "ui") == 0 ||
-                std::strcmp(t[i].category, "async") == 0;
+                std::strcmp(t[i].category, "async") == 0 || iv;
     INFO("gancho " << i << " " << t[i].name);
     if (tail) CHECK(mine);
     tail = tail || mine;
@@ -554,4 +557,26 @@ TEST_CASE("los virtuales async.thread.begin/end no tienen pasos") {
     CHECK(std::strcmp(t[i].category, "async") == 0);
   }
   CHECK(seen == 2);
+}
+
+TEST_CASE("intervencion: net.iv.read virtual y alpn de las tres variantes al final de la tabla") {
+  size_t n = 0;
+  const insp::HookSpec* t = insp::hookTable(&n);
+  size_t first = n, alpn = 0;
+  for (size_t i = 0; i < n; i++) {
+    bool iv = std::strcmp(t[i].category, insp::kIvCategory) == 0;
+    if (std::strcmp(t[i].name, insp::kNetIvReadName) == 0) {
+      CHECK(std::strcmp(t[i].category, "net") == 0);
+      CHECK((t[i].flags & insp::kHookVirtual) != 0);
+      first = std::min(first, i);
+    }
+    if (iv) {
+      alpn++;
+      first = std::min(first, i);
+      CHECK(t[i].onEntry.n == 0);
+      CHECK(t[i].onReturn.n == 0);
+    }
+    if (i > first) CHECK((iv || std::strcmp(t[i].name, insp::kNetIvReadName) == 0));
+  }
+  CHECK(alpn == 18);   // 3 metodos x 2 sockets x 3 variantes
 }

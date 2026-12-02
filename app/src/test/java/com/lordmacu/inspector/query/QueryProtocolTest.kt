@@ -281,6 +281,8 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Net("com.x", 2, "hello", 100), QueryProtocol.parse("net com.x 2 --url hello"))
         assertEquals(QueryRequest.NetGet("com.x", null, 7, 8192), QueryProtocol.parse("net-get com.x live 7"))
         assertNull(QueryProtocol.parse("net-get com.x live 0"))
+    }
+
     @Test fun profileAndJankParse() {
         assertEquals(QueryRequest.Profile("com.x", null, null, 20), QueryProtocol.parse("profile com.x live"))
         assertEquals(QueryRequest.Profile("com.x", 3, 9, 10), QueryProtocol.parse("profile com.x 3 --tid 9 --top 10"))
@@ -289,5 +291,71 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Jank("com.x", 3), QueryProtocol.parse("jank com.x 3"))
         assertEquals(null, QueryProtocol.parse("jank com.x 3 --top 1"))
         assertEquals(null, QueryProtocol.parse("profile com.x 0"))
+    }
+
+    @Test fun parsesBpSetWithOptions() {
+        assertEquals(
+            QueryRequest.Bp("com.x", "set", "com.x.A.tick", "(I)V", 12, true, true, 3, "arg0==1"),
+            QueryProtocol.parse("bp com.x set com.x.A.tick --sig %28I%29V --line 12 --once --main --timeout 3 --if arg0%3D%3D1"),
+        )
+        assertEquals(QueryRequest.Bp("com.x", "set", "com.x.A.tick"), QueryProtocol.parse("bp com.x set com.x.A.tick"))
+        assertEquals(QueryRequest.Bp("com.x", "resume", id = -1, mode = 2), QueryProtocol.parse("bp com.x resume all over"))
+        assertEquals(QueryRequest.Bp("com.x", "frame", id = 4, depth = 1), QueryProtocol.parse("bp com.x frame 4 1"))
+        assertEquals(QueryRequest.Bp("com.x", "wait", timeoutS = 60), QueryProtocol.parse("bp com.x wait"))
+        assertEquals(QueryRequest.Bp("com.x", "wait", timeoutS = 60), QueryProtocol.parse("bp com.x wait --timeout 900"))
+        assertEquals(QueryRequest.Bp("com.x", "clear", id = 7), QueryProtocol.parse("bp com.x clear 7"))
+        assertNull(QueryProtocol.parse("bp com.x clear 0"))
+        assertEquals(QueryRequest.Invalid("El slot debe estar entre 0 y 65535"), QueryProtocol.parse("bp com.x set-local 4 0 70000 1"))
+        assertNull(QueryProtocol.parse("bp com.x set tick"))
+        assertNull(QueryProtocol.parse("bp com.x set com.x.A.tick --line 0"))
+        assertEquals(
+            QueryRequest.Bp("com.x", "set-local", id = 4, depth = 0, slot = 2, value = com.lordmacu.inspector.wire.InputValue.Str("hi")),
+            QueryProtocol.parse("bp com.x set-local 4 0 2 %22hi%22"),
+        )
+    }
+
+    @Test fun parsesRuleReturnJsonValue() {
+        assertEquals(
+            QueryRequest.Rule("com.x", "return", "com.x.C.doble", null, 0, com.lordmacu.inspector.wire.InputValue.I(99)),
+            QueryProtocol.parse("rule com.x return com.x.C.doble 99"),
+        )
+        assertEquals(
+            QueryRequest.Rule("com.x", "arg", "com.x.C.f", "(I)I", 1, com.lordmacu.inspector.wire.InputValue.Str("mundo"), "", true),
+            QueryProtocol.parse("rule com.x arg com.x.C.f 1 %22mundo%22 --sig %28I%29I --once"),
+        )
+        assertEquals(com.lordmacu.inspector.wire.InputValue.Handle(12), (QueryProtocol.parse("rule com.x return com.x.C.f %22%2312%22") as QueryRequest.Rule).value)
+        assertEquals(com.lordmacu.inspector.wire.InputValue.Null, (QueryProtocol.parse("rule com.x return com.x.C.f null") as QueryRequest.Rule).value)
+        assertTrue(QueryProtocol.parse("rule com.x return com.x.C.f abc") is QueryRequest.Invalid)
+    }
+
+    @Test fun parsesNetRuleWithBinaryBody() {
+        val r = QueryProtocol.parse("net-rule com.x GET %2A/config --status 201 --header X-A%3A%20b --header X-B%3A%20c --body-len 5 --once")
+        assertEquals(QueryRequest.NetRule("com.x", "add", "GET", "*/config", 201, listOf("X-A: b", "X-B: c"), null, 5, true), r)
+        assertEquals(
+            QueryRequest.NetRule("com.x", "add", "", "*/config", 200, emptyList(), "{\"modo\":\"pc\"}"),
+            QueryProtocol.parse("net-rule com.x %2A %2A/config --body %7B%22modo%22%3A%22pc%22%7D"),
+        )
+        assertEquals(QueryRequest.NetRule("com.x", "clear", id = 3), QueryProtocol.parse("net-rule com.x clear 3"))
+        assertNull(QueryProtocol.parse("net-rule com.x GET %2A/config --body a --body-len 5"))
+        assertNull(QueryProtocol.parse("net-rule com.x GET %2A/config --body-len ${(1 shl 20) + 1}"))
+        assertNull(QueryProtocol.parse("net-rule com.x GET %2A/config --status 99"))
+        assertNull(QueryProtocol.parse("net-rule com.x get %2A/config"))
+    }
+
+    @Test fun parsesIvAllow() {
+        assertEquals(QueryRequest.Iv("com.x", "allow", on = true), QueryProtocol.parse("iv com.x allow on"))
+        assertEquals(QueryRequest.Iv("com.x", "allow", on = false), QueryProtocol.parse("iv com.x allow off"))
+        assertNull(QueryProtocol.parse("iv com.x allow maybe"))
+        assertEquals(QueryRequest.Iv("com.x", "status"), QueryProtocol.parse("iv com.x status"))
+        assertEquals(QueryRequest.Iv("com.x", "undo-all"), QueryProtocol.parse("iv com.x undo-all"))
+        assertEquals(QueryRequest.Iv("com.x", "log", 5L, 10, 20), QueryProtocol.parse("iv com.x log --session 5 --after 10 --limit 20"))
+    }
+
+    @Test fun rejectsUnknownSubcommand() {
+        assertNull(QueryProtocol.parse("bp com.x bogus"))
+        assertNull(QueryProtocol.parse("bp com.x"))
+        assertNull(QueryProtocol.parse("rule com.x bogus"))
+        assertNull(QueryProtocol.parse("iv com.x bogus"))
+        assertNull(QueryProtocol.parse("net-rule com.x"))
     }
 }

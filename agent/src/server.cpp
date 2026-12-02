@@ -108,7 +108,14 @@ void readCommands(int fd, const ServerHooks& h) {
       case CMD_IV_CLEAR_ALL: {
         IvCmd cmd;
         if (!parseIvCmd(b[0], b.data() + 1, len - 1, cmd)) return;
-        if (h.iv) h.iv(cmd);
+        if (h.iv) {
+          h.iv(cmd);
+        } else {  // todo comando de intervencion termina en un REPLY_STATUS: agente sin intervencion = no soportado
+          std::vector<uint8_t> f;
+          WireWriter w(f);
+          writeReplyStatus(w, cmd.reqId, 2, 0, 0, "no soportado: este agente no interviene");
+          emitterQueueReply(f.data(), f.size());
+        }
         break;
       }
       case CMD_CLASS_METHODS: {

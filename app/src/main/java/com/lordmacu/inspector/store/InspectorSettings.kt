@@ -90,6 +90,17 @@ class InspectorSettings private constructor(context: Context) {
 
     suspend fun setAllowCall(pkg: String, on: Boolean) { store.edit { it[allowCallKey(pkg)] = on } }
 
+    private fun interveneKey(pkg: String) = booleanPreferencesKey("intervene:$pkg")
+
+    /** Permiso de intervenir (puntos de parada, reglas de valores y de red) en [pkg]: apagado por defecto. Aplica al siguiente lanzamiento. */
+    fun intervene(pkg: String): Flow<Boolean> = store.data.map { it[interveneKey(pkg)] ?: false }
+
+    suspend fun setIntervene(pkg: String, on: Boolean) { store.edit { it[interveneKey(pkg)] = on } }
+
+    /** Apps con el permiso de intervenir encendido. */
+    suspend fun interveneApps(): Set<String> = store.data.first().asMap()
+        .filter { (k, v) -> k.name.startsWith("intervene:") && v == true }.keys.map { it.name.removePrefix("intervene:") }.toSet()
+
     private fun mutedKey(pkg: String, version: String) = stringSetPreferencesKey("muted:$pkg:$version")
 
     private fun split(s: String?): List<String> = s?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()

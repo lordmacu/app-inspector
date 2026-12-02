@@ -17,8 +17,8 @@ constexpr size_t kMaxNetBody = 4 * 1024 * 1024;
 constexpr size_t kMaxNetPattern = 512, kMaxHttpMethod = 16;   // IV_NET_RULE_SET: el glob corre en el hilo de la app (costo ~ patron x URL; ver kMaxMatchUrl en urlpattern.h)
 constexpr uint32_t kParkAll = 0xFFFFFFFFu;
 // maxCommandBytes: tope del payload; server.cpp compara la trama completa (len-1) con el mismo valor.
-// TODO(fase7-T3): los String hacia Java se crean con NewString (UTF-16), no NewStringUTF (Modified UTF-8: un emoji o un NUL
-// romperian con CheckJNI); lo mismo al comparar condiciones de texto.
+// Los String hacia Java se crean con NewString (UTF-16) tras validar el UTF-8 (ivvalue.h), nunca con NewStringUTF (UTF-8
+// modificado: un emoji o un NUL romperian con CheckJNI); las condiciones de texto comparan contra GetStringRegion.
 
 // `kind` de ivalue: espacio propio (no son los tags de valor de HOOK).
 enum IvKind : uint8_t { IV_NULL = 0, IV_INT = 1, IV_LONG = 2, IV_FLOAT = 3, IV_DOUBLE = 4, IV_BOOL = 5, IV_CHAR = 6,

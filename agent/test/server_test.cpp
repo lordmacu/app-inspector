@@ -1,7 +1,6 @@
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
-
-#include <poll.h>
 
 #include <algorithm>
 #include <atomic>
@@ -227,4 +226,43 @@ TEST_CASE("0x97 sin hook contesta REPLY_STATUS 2 con su reqId") {
   loop.join();
   close(sv[0]);
   close(sv[1]);
+}
+
+TEST_CASE("sin hooks.iv cada comando de intervencion contesta REPLY_STATUS 2") {
+  int cli[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, cli) == 0);
+  insp::emitterAttach(cli[0]);
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  std::vector<uint8_t> f = hex("05000000 95 07000000");          // IV_CLEAR_ALL reqId 7
+  auto r = hex("0a000000 8e 08000000 ffffffff 00");               // IV_RESUME reqId 8
+  f.insert(f.end(), r.begin(), r.end());
+  feed(f, h);
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  std::vector<uint8_t> in;
+  std::vector<std::pair<uint32_t, uint8_t>> got;  // (reqId, status) de cada REPLY_STATUS
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (got.size() < 2 && std::chrono::steady_clock::now() < until) {
+    pollfd pf{cli[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(cli[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+    got.clear();
+    for (size_t off = 0; off + 5 <= in.size();) {
+      uint32_t len = in[off] | in[off + 1] << 8 | in[off + 2] << 16 | (uint32_t)in[off + 3] << 24;
+      if (off + 4 + len > in.size()) break;
+      if (in[off + 4] == insp::MSG_REPLY_STATUS) got.push_back({in[off + 5] | in[off + 6] << 8, in[off + 9]});
+      off += 4 + len;
+    }
+  }
+  CHECK(got == std::vector<std::pair<uint32_t, uint8_t>>{{7, 2}, {8, 2}});
+  shutdown(cli[0], SHUT_RDWR);
+  insp::emitterDetach(cli[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  close(cli[0]);
+  close(cli[1]);
 }

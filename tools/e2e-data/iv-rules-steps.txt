@@ -1,0 +1,12 @@
+# tools/e2e-iv-rules.ps1, paso 1 (fixture con allow intervene, escenario intervene). Reglas numeradas 1, 2, ... en orden.
+rule-return Lcom/lordmacu/fixture/iv/Calculo; doble (I)I 99
+sleep 2500
+rule-arg Lcom/lordmacu/fixture/iv/Saludo; texto (Ljava/lang/String;)Ljava/lang/String; 0 "mundo"
+sleep 2500
+rule-return Lcom/lordmacu/fixture/iv/Bandera; activa ()Z true
+sleep 2500
+rule-clear 1
+rule-return Lcom/lordmacu/fixture/iv/Calculo; doble (I)I 77 if=arg0==22
+sleep 3000
+clear-all
+sleep 3000

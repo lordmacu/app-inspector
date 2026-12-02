@@ -36,6 +36,8 @@ LaunchConfig parseLaunchConfig(std::string_view text) {
       c.exclude.emplace_back(v);
     } else if (key == "allow" && v == "call") {
       c.allowCall = true;
+    } else if (key == "allow" && v == "intervene") {
+      c.allowIntervene = true;
     } else {
       c.badLines++;
     }

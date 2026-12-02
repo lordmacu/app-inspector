@@ -77,7 +77,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     /** Autorreparación del schema v3 (nunca publicado en una forma anterior): idempotente. */
     override fun onOpen(db: SQLiteDatabase) {
         if (!db.isReadOnly) {
-            createHookTables(db); createScreenTables(db); createObjTables(db)
+            createHookTables(db); createScreenTables(db); createObjTables(db); AnalysisSchema.upgrade(db); createIvTables(db)
             sweepShots(db)
             AnalysisSchema.sweepGone(db)  // FTS renombradas por un borrado/reset interrumpido: se vacían y sueltan aquí
             // Sesiones cerradas sin indexar (migradas, proceso muerto): se ponen al día en segundo plano.
@@ -702,6 +702,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 if (!hasColumn(db, "captures", "summary")) db.execSQL("ALTER TABLE captures ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
                 AnalysisSchema.upgrade(db)
             }
+            if (oldVersion < 8) createIvTables(db)
         }
 
         /** Esquema completo vigente (bases nuevas, exportación, fixtures). */
@@ -732,6 +733,22 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             createObjTables(db)
             createMemTables(db)
             AnalysisSchema.upgrade(db)
+            createIvTables(db)
+        }
+
+        /** Tablas de intervención (v8). Solo crea: idempotente. `spec` = JSON con claves en inglés. */
+        private fun createIvTables(db: SQLiteDatabase) {
+            val fk = "session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE"
+            for (sql in listOf(
+                // kind: bp | rule | net; un id puede reusarse en la misma sesión (de ahí created_ts en la clave); removed_ts null = vigente
+                "iv_rules($fk, id INTEGER NOT NULL, kind TEXT NOT NULL, spec TEXT NOT NULL, created_ts INTEGER NOT NULL, " +
+                    "removed_ts INTEGER, PRIMARY KEY(session_id, id, created_ts))",
+                "iv_log($fk, seq INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, kind INTEGER NOT NULL, " +
+                    "rule_id INTEGER NOT NULL, obj_id INTEGER NOT NULL, detail TEXT NOT NULL, PRIMARY KEY(session_id, seq))",
+                "iv_parks($fk, park_id INTEGER NOT NULL, bp_id INTEGER NOT NULL, tid INTEGER NOT NULL, thread_name TEXT NOT NULL, " +
+                    "reason INTEGER NOT NULL, since INTEGER NOT NULL, timeout_ms INTEGER NOT NULL, this_handle INTEGER NOT NULL, " +
+                    "frames TEXT NOT NULL, resumed_ts INTEGER, resume_reason INTEGER, PRIMARY KEY(session_id, park_id))",
+            )) db.execSQL("CREATE TABLE IF NOT EXISTS $sql")
         }
 
         /** Tablas de memoria y capturas (v6). Solo crea: idempotente. Las de `captures` las llena la Task 8b. */
@@ -837,7 +854,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             )
         }
 
-        const val SCHEMA_VERSION = 7
+        const val SCHEMA_VERSION = 8
         const val SCREEN_CATEGORY = "screen"
         const val KIND_ENTER = 0
         const val KIND_EXIT = 1

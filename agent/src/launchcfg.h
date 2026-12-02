@@ -7,7 +7,7 @@
 namespace insp {
 
 // Archivo de arranque (opcion cfg=, spec 8e.3): lo escribe el Inspector y lo copia inspectord. Una entrada por linea:
-//   hook <linea de la gramatica de ganchos>   inc <prefijo>   exc <prefijo>   # comentario
+//   hook <linea de la gramatica de ganchos>   inc <prefijo>   exc <prefijo>   allow intervene   # comentario
 // Cada linea y su valor se recortan (espacios, TAB); clave y valor van separados por espacio o TAB. Lineas vacias y comentarios se ignoran; lo desconocido (o sin valor) y los hooks pasados de kLaunchMaxHooks se
 // cuentan en badLines. CRLF tolerado.
 constexpr size_t kLaunchMaxHooks = 256;
@@ -16,6 +16,7 @@ constexpr size_t kLaunchMaxBytes = 256 * 1024;
 struct LaunchConfig {
   std::vector<std::string> hooks, include, exclude;
   bool allowCall = false;  // linea "allow call": habilita CALL (ejecutar codigo de la app), ver fase 9
+  bool allowIntervene = false;  // fase 7: capacidades extra y comandos 0x8C-0x95 (si no, REPLY_STATUS 9)
   int badLines = 0;
 };
 

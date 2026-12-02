@@ -30,6 +30,16 @@ class InspectorSettingsTest {
         assertFalse(File(ctx.filesDir, "enabled-apps.txt.tmp").exists())
     }
 
+    @Test fun interveneDefaultsOffPerApp() = runBlocking {
+        val s = InspectorSettings.getInstance(ctx)
+        assertFalse(s.intervene("com.iv.a").first())
+        s.setIntervene("com.iv.a", true)
+        assertTrue(s.intervene("com.iv.a").first())
+        assertFalse(s.intervene("com.iv.b").first())
+        s.setIntervene("com.iv.a", false)
+        assertFalse(s.intervene("com.iv.a").first())
+    }
+
     @Test fun exportOnCloseDefaultsOff() = runBlocking {
         val s = InspectorSettings.getInstance(ctx)
         assertFalse(s.exportOnClose.first())

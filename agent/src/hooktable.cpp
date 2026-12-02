@@ -95,6 +95,21 @@ const HookSpec kHooks[] = {
 #include "screenhooks.inc"
 #include "asynchooks.inc"
 
+// --- Intervencion (fase 7, Task 5), al FINAL: no mueve los hookId de antes. ---
+// net.iv.read: virtual; lo emite ivnet.cpp por cada trozo de una respuesta falsa servida (mismo objId que la conexion).
+// alpn (categoria "iv", solo armados con `allow intervene`): entrada de los metodos con los que la app pone ALPN en un
+// socket Conscrypt; ivnet quita "h2" si una regla de red puede coincidir con el host. Sin pasos: no emiten HOOK.
+#define INSP_ALPN(P, S)                                                                                                {P S, "setSSLParameters", "(Ljavax/net/ssl/SSLParameters;)V", kIvCategory, "alpn", {}, {}},                         {P S, "setApplicationProtocols", "([Ljava/lang/String;)V", kIvCategory, "alpn", {}, {}},                             {P S, "setAlpnProtocols", "([B)V", kIvCategory, "alpn", {}, {}}
+#define INSP_ALPN2(P) INSP_ALPN(P, "/ConscryptFileDescriptorSocket"), INSP_ALPN(P, "/ConscryptEngineSocket")
+const HookSpec kIvHooks[] = {
+    {nullptr, nullptr, nullptr, "net", kNetIvReadName, {}, {}, kHookVirtual},
+    INSP_ALPN2("com/android/org/conscrypt"),
+    INSP_ALPN2("org/conscrypt"),
+    INSP_ALPN2("com/google/android/gms/org/conscrypt"),
+};
+#undef INSP_ALPN2
+#undef INSP_ALPN
+
 // Descriptor de un tipo de campo bien formado (una sola entrada).
 bool isFieldDesc(std::string_view d) {
   std::vector<std::string> p;
@@ -228,13 +243,14 @@ bool sameId(const Step* a, const Step* b) {
 
 const HookSpec* hookTable(size_t* count) {
   // Tabla unica = ganchos de prueba/red (kHooks) + eventos (kEventHooks, eventhooks.inc) + pantalla e interfaz
-  // (kScreenHooks, screenhooks.inc) + traspasos entre hilos (kAsyncHooks, asynchooks.inc, al final: ninguna seccion
-  // nueva mueve los hookId de antes); hookId = indice aqui.
+  // (kScreenHooks, screenhooks.inc) + traspasos entre hilos (kAsyncHooks, asynchooks.inc) + intervencion (kIvHooks),
+  // al final: ninguna seccion nueva mueve los hookId de antes; hookId = indice aqui.
   static const std::vector<HookSpec> all = [] {
     std::vector<HookSpec> v(std::begin(kHooks), std::end(kHooks));
     v.insert(v.end(), std::begin(kEventHooks), std::end(kEventHooks));
     v.insert(v.end(), std::begin(kScreenHooks), std::end(kScreenHooks));
     v.insert(v.end(), std::begin(kAsyncHooks), std::end(kAsyncHooks));
+    v.insert(v.end(), std::begin(kIvHooks), std::end(kIvHooks));
     return v;
   }();
   if (count) *count = all.size();

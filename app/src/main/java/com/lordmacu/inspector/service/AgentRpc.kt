@@ -267,6 +267,27 @@ class AgentRpc(
         }
     }
 
+    /** Comando de intervención (0x8C-0x95): `cmd` recibe el reqId y arma la trama; devuelve el `REPLY_STATUS` (el llamador mira `status`). 10 s. */
+    suspend fun ivCommand(cmd: (Int) -> ByteArray): AgentMessage.ReplyStatus =
+        call(SHORT_MS, cmd) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> return@call m
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+
+    /** IV_INSPECT: locales de un marco de un hilo detenido (10 s). Un estado distinto de 0 lanza [MemoryException]. */
+    suspend fun ivInspect(parkId: Int, depth: Int): AgentMessage.IvFrame =
+        call(SHORT_MS, { Commands.ivInspect(it, parkId, depth) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.IvFrame -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+
     /** CLASS_METHODS: no pide `allow call`, solo el hilo de memoria. */
     suspend fun methods(classSig: String, inherited: Boolean): AgentMessage.Methods {
         need(AgentMessage.AgentCaps.HEAP)

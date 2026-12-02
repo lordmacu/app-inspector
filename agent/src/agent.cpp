@@ -18,12 +18,18 @@
 #include "alloc.h"
 #include "apicall.h"
 #include "apiwire.h"
+#include "bpmux.h"
 #include "emitter.h"
 #include "filter.h"
 #include "budget.h"
 #include "events.h"
 #include "hooks.h"
 #include "hooktable.h"
+#include "ivnet.h"
+#include "ivbreak.h"
+#include "ivrules.h"
+#include "ivstate.h"
+#include "ivvalue.h"
 #include "jvmti.h"
 #include "launchcfg.h"
 #include "memthread.h"
@@ -65,6 +71,10 @@ pid_t gActivePid = -1;
 bool gCanLocals;
 bool gCanTag;
 bool gCanAlloc;
+bool gCanEarly;  // can_force_early_return (solo con allow intervene)
+bool gCanStep;   // can_generate_single_step_events (solo con allow intervene)
+// Intervencion (fase 7): 0 = VMInit aun no decidio, 1 = no disponible (sin permiso o sin breakpoints), 2 = lista.
+std::atomic<int> gIvState{0};
 std::atomic<bool> gMemOn{false};  // hilo inspector-mem en marcha
 uint32_t gCaps;  // bits de AGENT_CAPS (VMInit)
 std::atomic<bool> gCapture{false};
@@ -364,9 +374,27 @@ void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jl
     if (apiCallOnBreakpoint(ti, jni, th, m, loc)) return;  // CALL --on-main: corre la llamada en el hilo principal
     announceThread(ti, jni, th);  // el THREAD (canal de traza) antes del HOOK: nada de [tid] sin nombre
     hooksOnBreakpoint(ti, jni, th, m, loc);
+    // Intervencion: despues de los ganchos (findArmed), los oyentes de bpmux. Un ForceEarlyReturn corta el disparo.
+    if (gIvState.load(std::memory_order_acquire) == 2) {
+      BpListener ls[BpMux::kPerSite];
+      size_t n = bpmux().listeners(m, loc, ls, BpMux::kPerSite);
+      if (n && ls[n - 1].kind != BpKind::Hook) {
+        // Reglas (devolver/argumento) primero; si una devolvio, el metodo ya no corre: no se pausa. Si no, puntos de parada.
+        if (ivRulesOnEntry(ti, jni, th, m, ls, n)) hooksForgetFrame(ti, jni, th, m);
+        else ivBreakOnEntry(ti, jni, th, m, loc, ls, n);
+      }
+    }
   } catch (...) {
     countDropped(Channel::Hooks, DropWhy::CppException);
   }
+}
+
+// Paso a paso (fase 7, Task 4): solo del hilo que esta avanzando (SINGLE_STEP se habilita por hilo). Guarda rapida por
+// el thread_local de ivbreak; al pararse vuelve a pausar el propio hilo.
+void JNICALL onSingleStep(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
+  if (!active() || tBusy || threadExiting()) return;
+  BusyGuard busy;
+  try { ivBreakOnSingleStep(ti, jni, th, m, loc); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
 
 // Eventos de excepciones (events.cpp): activos segun exc=, con un tope total (throw + catch) de kExceptionsPerSecond.
@@ -410,17 +438,21 @@ void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
   }
   BusyGuard busy;
   try { hooksOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
+  // shortcut: una regla pendiente cuya clase se prepara con el hilo ocupado (arriba) no se instala; diferirla como los ganchos si aparece.
+  if (gIvState.load(std::memory_order_acquire) == 2)
+    try { ivRulesOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
 
 // Sin guardia de tBusy/threadExiting: solo toca el estado trivial de ganchos del hilo (tSaved) y suelta global refs.
 // async.thread.end solo con las guardias de siempre (un fin de hilo durante otro callback o terminando se pierde).
-void JNICALL onThreadEnd(jvmtiEnv*, JNIEnv* jni, jthread th) {
+void JNICALL onThreadEnd(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   if (!active()) return;
   if (!tBusy && !threadExiting() && gCapture.load(std::memory_order_relaxed)) {
     BusyGuard busy;
     try { asyncEmitThread(false, jni, th); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
   }
   try { hooksOnThreadEnd(jni); } catch (...) {}
+  if (gIvState.load(std::memory_order_acquire) == 2) try { ivBreakOnThreadEnd(ti); } catch (...) {}
 }
 
 // Solo los llaman VMInit y el hilo servidor.
@@ -516,6 +548,56 @@ void cmdLimits(uint32_t maxStr, bool hasMaxBytes, uint32_t maxBytes) {
   gMaxStr.store(std::min(maxStr, kMaxMaxStr));
   if (hasMaxBytes) gMaxBytes.store(std::min(maxBytes, kMaxMaxBytes));
 }
+// Deshacer todo (hilo servidor): IV_CLEAR_ALL (motivo 2) o cliente que se va (motivo 3). Se loguea: los e2e lo miden.
+void clearAllIv(uint8_t reason) {
+  IvSnapshot b = ivSnapshot();
+  ivClearAll(gTi, reason);
+  IvSnapshot a = ivSnapshot();
+  LOGI("intervenir: deshacer todo (motivo %u): reglas %zu -> %zu, puntos %zu -> %zu, red %zu -> %zu, en pausa %zu -> %zu", reason,
+       b.rules, a.rules, b.breakpoints, a.breakpoints, b.netRules, a.netRules, b.parked, a.parked);
+}
+
+// Intervencion (fase 7, 0x8C-0x95): hilo servidor, durante el comando; siempre termina en un REPLY_STATUS.
+void cmdIv(const IvCmd& c) {
+  IvReply r;
+  if (!gCfg.allowIntervene) {
+    r.status = 9;
+    r.msg = "no permitido: la app no tiene permiso de intervenir (allow intervene)";
+  } else {
+    for (int i = 0; gIvState.load() == 0 && i < 500; i++) usleep(10 * 1000);  // VMInit todavia armando (acotado)
+    JNIEnv* jni = nullptr;
+    if (gIvState.load() != 2 || gVm->GetEnv(reinterpret_cast<void**>(&jni), JNI_VERSION_1_6) != JNI_OK || !jni) {
+      r.status = 2;
+      r.msg = "no soportado: sin breakpoints (hooks=0 o sin capacidades)";
+    } else {
+      try {
+        switch (c.type) {
+          case CMD_IV_RULE_SET: r = ivRulesSet(gTi, jni, c); break;
+          case CMD_IV_RULE_CLEAR: r = ivRulesClear(gTi, jni, c.id); break;
+          case CMD_IV_NET_RULE_SET: r.status = ivnetRuleSet(c, r.msg); r.count = r.status == 0 ? 1 : 0; break;
+          case CMD_IV_NET_RULE_CLEAR: { bool had = ivnetRuleClear(c.id); r.count = had ? 1 : 0; if (!had) { r.status = 3; r.msg = "no existe esa regla de red"; } break; }
+          case CMD_IV_BP_SET: r = ivBreakSet(gTi, jni, c); break;
+          case CMD_IV_BP_CLEAR: r = ivBreakClear(gTi, c.id); break;
+          case CMD_IV_RESUME: r = ivBreakResume(gTi, c); break;
+          // IV_INSPECT / IV_SET_LOCAL: el hilo en pausa contesta (IV_FRAME / REPLY_STATUS + IV_EVENT 2). Si no esta en
+          // pausa, el servidor contesta status 7 aqui.
+          case CMD_IV_INSPECT: if (ivBreakInspect(c)) { if (jni->ExceptionCheck()) jni->ExceptionClear(); return; } r.status = 7; r.msg = "no está en pausa"; break;
+          case CMD_IV_SET_LOCAL: if (ivBreakSetLocal(c)) { if (jni->ExceptionCheck()) jni->ExceptionClear(); return; } r.status = 7; r.msg = "no está en pausa"; break;
+          case CMD_IV_CLEAR_ALL: clearAllIv(kIvReasonClearAll); r.msg = "todo deshecho"; break;
+          default: r.status = 2; r.msg = "no soportado todavía"; break;  // puntos de parada (Task 4)
+        }
+      } catch (...) {  // sin memoria: el estado nunca queda a medias (las altas publican al final)
+        r = IvReply{4, 0, "error interno"};
+      }
+      if (jni->ExceptionCheck()) jni->ExceptionClear();
+    }
+  }
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  writeReplyStatus(w, c.reqId, r.status, r.count, 0, r.msg);
+  if (!emitterQueueReply(f.data(), f.size())) LOGI("intervenir %u: respuesta descartada (sin cliente o cola llena)", c.reqId);
+}
+
 // La configuracion es por conexion: al irse el cliente se apaga la captura y vuelven los valores por defecto.
 void cmdDisconnected() {
   setCapture(false);
@@ -523,6 +605,7 @@ void cmdDisconnected() {
   gMaxBytes.store(kDefaultMaxBytes);
   setFilter(launchFilter());
   memRequestClear();  // los handles de objeto de este cliente se borran en inspector-mem
+  if (gIvState.load() == 2) clearAllIv(kIvReasonDisconnected);  // cliente que se va: la app vuelve a lo normal
 }
 
 // Hilo emisor, al final de cada vuelta: diagnosticos al log (nunca desde un callback de la app).
@@ -535,7 +618,7 @@ void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
 }
 
 void JNICALL serverThread(jvmtiEnv*, JNIEnv*, void* arg) {
-  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd, cmdMem, nullptr, cmdCall};
+  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd, cmdMem, cmdIv, cmdCall};
   serverLoop(static_cast<int>(reinterpret_cast<intptr_t>(arg)), gOpt.uid, hooks);
 }
 
@@ -619,10 +702,11 @@ bool startAgentThread(JNIEnv* jni, const char* name, jvmtiStartFunction fn, void
 
 uint64_t gLoadNs;  // Agent_OnLoad (CLOCK_MONOTONIC)
 
-void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
+void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread mainThread) {
   if (!active()) return;
   uint64_t t0 = nowNanos();
   initValues(jni);
+  bpmuxSetEnv(gTi);  // antes de hooksInit: el motor pone sus breakpoints por bpmux
   emitterSetCaps(0);  // antes del servidor: un cliente temprano recibe AGENT_CAPS (0 bits) justo despues de HELLO
   int lfd = serverListen(gActivePid);
   if (lfd < 0) { LOGI("inactivo: motivo=socket @inspector.%d", gActivePid); return; }
@@ -642,6 +726,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
       if (std::strcmp(t[i].name, "exception.catch") == 0) gExcCatchHook = static_cast<int>(i);
     }
     if (gOpt.hooks) {
+      hooksSetIntervene(gCfg.allowIntervene && gCanEarly);  // ALPN (fase 7): solo con permiso y ForceEarlyReturn
       try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
       try { hooksInitDynamic(gTi, jni, gCfg.hooks); } catch (...) { LOGI("cfg: error al instalar los ganchos"); }
       // Despues de hooksInit (sus HOOK_DEF ya salieron): un START temprano no emite un HOOK sin definicion.
@@ -667,6 +752,22 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
       bool c2 = c1 && startAgentThread(jni, "inspector-callwd", apiCallWatchdogMain, nullptr);
       if (c1 && c2) gCaps |= CAP_CALL;
       else LOGI("call: no se pudieron arrancar los hilos de CALL");
+    }
+    // Intervencion (fase 7): solo con allow intervene y con breakpoints; el bit 8 (pasos) lo usa la Task 4.
+    if (gCfg.allowIntervene && gOpt.hooks && hooksDynamicState() == 2 && ivValueInit(jni)) {
+      ivRulesInit(gVm, gCanEarly, gCanLocals);
+      ivnetSetCanForceReturn(gCanEarly);
+      ivRegisterPart(IvPartKind::Rules, IvPart{ivRulesCount, ivRulesClearAll});
+      ivRegisterPart(IvPartKind::NetRules, IvPart{ivnetRuleCount, [](jvmtiEnv*, uint8_t) { ivnetClearAll(); }});
+      ivRegisterPart(IvPartKind::Alpn, IvPart{[]() -> size_t { return ivnetAlpnDegrading() ? 1 : 0; }, [](jvmtiEnv*, uint8_t) {}});
+      ivBreakInit(gVm, gTi, gCanStep, mainThread);  // registra las partes Breakpoints, Steps y Parked
+      gCaps |= CAP_INTERVENE | (gCanEarly ? CAP_EARLY_RETURN : 0) | (gCanStep ? CAP_STEP : 0);
+      gIvState.store(2);
+      LOGI("intervenir: permitido (devolver=%d pasos=%d)", gCanEarly, gCanStep);
+    } else {
+      if (jni->ExceptionCheck()) jni->ExceptionClear();
+      gIvState.store(1);
+      if (gCfg.allowIntervene) LOGI("intervenir: no disponible (hooks=%d estado=%d)", gOpt.hooks, hooksDynamicState());
     }
     emitterSetCaps(gCaps);
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
@@ -718,8 +819,8 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
       if (readLaunchConfigFile(gOpt.cfgPath.c_str(), text)) {
         gCfg = parseLaunchConfig(text);
         gOpt.include.insert(gOpt.include.end(), gCfg.include.begin(), gCfg.include.end());
-        LOGI("cfg: %zu ganchos, %zu inc, %zu exc, %d lineas descartadas", gCfg.hooks.size(), gCfg.include.size(),
-             gCfg.exclude.size(), gCfg.badLines);
+        LOGI("cfg: %zu ganchos, %zu inc, %zu exc, intervenir=%d, %d lineas descartadas", gCfg.hooks.size(), gCfg.include.size(),
+             gCfg.exclude.size(), gCfg.allowIntervene, gCfg.badLines);
       } else {
         LOGI("cfg: no se pudo leer %s (o pasa de %zu bytes): sin archivo de arranque", gOpt.cfgPath.c_str(), kLaunchMaxBytes);
       }
@@ -749,7 +850,21 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   want.can_get_line_numbers = pot.can_get_line_numbers;
   want.can_generate_vm_object_alloc_events = pot.can_generate_vm_object_alloc_events;  // alloc.cpp
   if (gCfg.allowCall) want.can_signal_thread = pot.can_signal_thread;  // CALL: InterruptThread al vencer (fase 9)
-  if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
+  if (gCfg.allowIntervene) {  // fase 7: solo con permiso (sin permiso, las mismas capacidades que la fase 6)
+    want.can_force_early_return = pot.can_force_early_return;
+    want.can_generate_single_step_events = pot.can_generate_single_step_events;
+    LOGI("intervenir: potenciales devolver=%d pasos=%d", pot.can_force_early_return, pot.can_generate_single_step_events);
+  }
+  jvmtiError capErr = gTi->AddCapabilities(&want);
+  if (capErr != JVMTI_ERROR_NONE && gCfg.allowIntervene) {  // las extra nunca dejan inactivo al agente
+    LOGI("intervenir: AddCapabilities con las extra fallo (%d): sin ellas", capErr);
+    want.can_force_early_return = 0;
+    want.can_generate_single_step_events = 0;
+    capErr = gTi->AddCapabilities(&want);
+  }
+  if (capErr != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
+  gCanEarly = want.can_force_early_return;
+  gCanStep = want.can_generate_single_step_events;
   gCanLocals = want.can_access_local_variables;
   gCanTag = want.can_tag_objects;
   gCanAlloc = want.can_generate_vm_object_alloc_events;
@@ -765,6 +880,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.Exception = onException;
   cb.ExceptionCatch = onExceptionCatch;
   cb.ThreadEnd = onThreadEnd;
+  cb.SingleStep = onSingleStep;  // fase 7: habilitado por hilo solo mientras avanza paso a paso
   cb.VMObjectAlloc = onVMObjectAlloc;  // habilitado solo durante una corrida (alloc.cpp)
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();

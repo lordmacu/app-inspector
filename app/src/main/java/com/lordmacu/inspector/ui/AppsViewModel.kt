@@ -150,6 +150,23 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { settings.setAllowCall(pkg, on) }
     }
 
+    /** Apps con el permiso de intervenir (ajuste `intervene:<pkg>`); como [excDeep], con escritura en curso protegida. */
+    val interveneOn = MutableStateFlow<Set<String>>(emptySet())
+    private val ivPending = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun setIntervene(pkg: String, on: Boolean) {
+        ivPending += pkg
+        interveneOn.value = if (on) interveneOn.value + pkg else interveneOn.value - pkg
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    // Con el servicio vivo, apagarlo también deshace lo activo en la sesión.
+                    InspectorConnection.service.value?.setIntervene(pkg, on) ?: settings.setIntervene(pkg, on)
+                }
+            } finally { ivPending -= pkg }
+        }
+    }
+
     /** null = aún no se sabe; true = inspectord respondió a `status`. */
     val daemonOk = MutableStateFlow<Boolean?>(null)
     val overlayGranted = MutableStateFlow(true)
@@ -180,6 +197,9 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         val stored = withContext(Dispatchers.IO) { runCatching { settings.excDeepApps() }.getOrDefault(emptySet()) }
         val keep = synchronized(excPending) { excPending.toSet() }
         excDeep.value = stored.filter { it !in keep }.toSet() + excDeep.value.filter { it in keep }
+        val ivStored = withContext(Dispatchers.IO) { runCatching { settings.interveneApps() }.getOrDefault(emptySet()) }
+        val ivKeep = synchronized(ivPending) { ivPending.toSet() }
+        interveneOn.value = ivStored.filter { it !in ivKeep }.toSet() + interveneOn.value.filter { it in ivKeep }
         storeErrors.value = r.errors
         allowCall.value = withContext(Dispatchers.IO) { runCatching { settings.allowCallApps() }.getOrDefault(allowCall.value) }
         // Todas las apps listadas una vez (y cada vez que cambia algo del servicio); después solo las habilitadas.

@@ -1,0 +1,208 @@
+package com.lordmacu.inspector.intervene
+
+import com.lordmacu.inspector.memory.MemoryException
+import com.lordmacu.inspector.service.AgentRpc
+import com.lordmacu.inspector.store.InterventionStore
+import com.lordmacu.inspector.store.IvLogRow
+import com.lordmacu.inspector.store.IvParkRow
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.Commands
+import com.lordmacu.inspector.wire.InputValue
+import com.lordmacu.inspector.wire.IvLocal
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Intervención de UNA sesión: puntos de parada, reglas de valores y de red. Todo pasa por el permiso por app ([allowed]) y por
+ * el bit INTERVENE del agente ([caps]); sin ellos no se manda nada. Las reglas no se heredan: una sesión nueva empieza vacía.
+ * Ids (puntos y reglas comparten contador, 1…65534): nunca se reusan dentro de una sesión.
+ */
+class InterventionRepo(
+    private val rpc: AgentRpc,
+    private val store: SessionStore,
+    private val sessionId: Long,
+    private val allowed: () -> Boolean,
+    private val caps: () -> Int,
+    private val now: () -> Long,
+) {
+    private val ids = AtomicInteger(0)
+    private val logSeq = AtomicLong(runCatching { InterventionStore.maxLogSeq(store, sessionId) }.getOrDefault(0))
+    private val _state = MutableStateFlow(snap(IvState()))
+    val state: StateFlow<IvState> = _state
+
+    private fun snap(s: IvState): IvState {
+        val a = allowed(); val c = caps()
+        return s.copy(allowed = a, caps = c, pendingRelaunch = a && c != 0 && c and AgentMessage.AgentCaps.INTERVENE == 0)
+    }
+
+    /** Vuelve a leer el permiso y las capacidades (la pantalla lo llama cuando cambian). */
+    fun refresh() { _state.update(::snap) }
+
+    private fun gate() {
+        refresh()
+        if (!allowed()) throw InterventionException(OFF)
+        if (caps() and AgentMessage.AgentCaps.INTERVENE == 0) throw InterventionException(RELAUNCH)
+    }
+
+    /** Falla con el mensaje en español si la intervención está apagada o la app no la anunció (para esperas que no mandan nada). */
+    fun requireGate() = gate()
+
+    /** Rastro en el dispositivo de que el permiso se cambió desde la PC (`iv allow`). */
+    fun logAllowChange(on: Boolean) =
+        log(IvLogRow(0, now(), 0, InterventionStore.LOG_ALLOW, if (on) 1 else 0, 0, if (on) "permiso encendido desde la PC" else "permiso apagado desde la PC"))
+
+    private fun nextId(): Int {
+        val id = ids.incrementAndGet()
+        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reinicia la sesión")
+        return id
+    }
+
+    private fun checkCond(cond: String) {
+        if (!ConditionText.isValid(cond)) throw InterventionException("La condición no es válida: «$cond»")
+    }
+
+    private suspend fun send(cmd: (Int) -> ByteArray): AgentMessage.ReplyStatus {
+        val st = try { rpc.ivCommand(cmd) } catch (e: MemoryException) { throw InterventionException(e.message ?: "El agente no respondió") }
+        if (st.status != 0) throw InterventionException(statusText(st.status, st.message))
+        return st
+    }
+
+    private fun db(block: () -> Unit) { runCatching(block) }  // el registro no debe tumbar la intervención ni al grabador
+
+    suspend fun addBreakpoint(b: BreakpointSpec): Int {
+        gate(); checkCond(b.cond)
+        val id = nextId()
+        val st = send { Commands.ivBpSet(it, id, b.classSig, b.method, b.sig, b.line, flags(b.once, b.mainOnly), b.timeoutMs, b.cond) }
+        _state.update { it.copy(breakpoints = it.breakpoints + (id to b), bpPending = if (st.count == 0L) it.bpPending + id else it.bpPending) }
+        db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_BP, SpecJson.of(b), now()) }
+        return id
+    }
+
+    suspend fun removeBreakpoint(id: Int) {
+        gate()
+        send { Commands.ivBpClear(it, id) }
+        _state.update { it.copy(breakpoints = it.breakpoints - id, bpPending = it.bpPending - id) }
+        db { InterventionStore.removeRule(store, sessionId, id, now()) }
+    }
+
+    /** [parkId] -1 = todos los hilos detenidos. [mode]: 0 continuar, 1 paso dentro, 2 paso por encima, 3 salir del método. */
+    suspend fun resume(parkId: Int, mode: Int = 0) {
+        gate()
+        send { Commands.ivResume(it, parkId, mode) }  // el estado lo baja IV_RESUMED
+    }
+
+    suspend fun frame(parkId: Int, depth: Int): List<IvLocal> {
+        gate()
+        return try { rpc.ivInspect(parkId, depth).locals } catch (e: MemoryException) {
+            throw InterventionException(if (e.status == 7) "Ese hilo ya no está en pausa (se reanudó)" else e.message ?: "El agente no respondió")
+        }
+    }
+
+    suspend fun setLocal(parkId: Int, depth: Int, slot: Int, v: InputValue) {
+        gate()
+        send { Commands.ivSetLocal(it, parkId, depth, slot, v) }
+    }
+
+    suspend fun addRule(r: ValueRuleSpec): Int {
+        gate(); checkCond(r.cond)
+        val id = nextId()
+        send { Commands.ivRuleSet(it, id, r.classSig, r.method, r.sig, r.action, r.argIndex, r.value, r.cond, if (r.once) 1 else 0) }
+        _state.update { it.copy(rules = it.rules + (id to r)) }
+        db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_RULE, SpecJson.of(r), now()) }
+        return id
+    }
+
+    suspend fun removeRule(id: Int) {
+        gate()
+        send { Commands.ivRuleClear(it, id) }
+        _state.update { it.copy(rules = it.rules - id) }
+        db { InterventionStore.removeRule(store, sessionId, id, now()) }
+    }
+
+    suspend fun addNetRule(r: NetRuleSpec): Int {
+        gate()
+        val response = try { HttpResponseBuilder.build(r.status, null, r.headers, r.body) } catch (e: IllegalArgumentException) {
+            throw InterventionException(e.message ?: "La respuesta no es válida")
+        }
+        val id = nextId()
+        send { Commands.ivNetRuleSet(it, id, r.method, r.pattern, if (r.once) 1 else 0, response) }
+        _state.update { it.copy(netRules = it.netRules + (id to r)) }
+        db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_NET, SpecJson.of(r), now()) }
+        return id
+    }
+
+    suspend fun removeNetRule(id: Int) {
+        gate()
+        send { Commands.ivNetRuleClear(it, id) }
+        _state.update { it.copy(netRules = it.netRules - id) }
+        db { InterventionStore.removeRule(store, sessionId, id, now()) }
+    }
+
+    /**
+     * Deshace todo (también con el permiso apagado: es la salida). El estado queda vacío aunque el agente no conteste;
+     * eso se registra en el log.
+     */
+    suspend fun undoAll() {
+        var note = "deshacer todo"
+        if (caps() and AgentMessage.AgentCaps.INTERVENE == 0) note += " (sin conexión con intervención: solo se limpió el estado)"
+        else try { send { Commands.ivClearAll(it) } } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            note += " (el agente no confirmó: ${e.message})"
+        }
+        _state.update { snap(it.copy(breakpoints = emptyMap(), bpPending = emptySet(), rules = emptyMap(), netRules = emptyMap(), parked = emptyMap())) }
+        val t = now()
+        db { InterventionStore.removeRule(store, sessionId, null, t); InterventionStore.resumePark(store, sessionId, null, 2, t) }
+        log(IvLogRow(0, t, 0, InterventionStore.LOG_UNDO_ALL, 0, 0, note))
+    }
+
+    /** Llamar cuando cambie el permiso: apagarlo con cosas activas las deshace. */
+    suspend fun gateChanged() {
+        refresh()
+        val s = _state.value
+        if (!s.allowed && (s.breakpoints.isNotEmpty() || s.rules.isNotEmpty() || s.netRules.isNotEmpty() || s.parked.isNotEmpty())) undoAll()
+    }
+
+    private fun log(r: IvLogRow) { db { InterventionStore.addLog(store, sessionId, r.copy(seq = logSeq.incrementAndGet())) } }
+
+    /** true si el mensaje era de intervención (ya reflejado en el estado y en el almacén). */
+    fun onMessage(m: AgentMessage): Boolean {
+        when (m) {
+            is AgentMessage.IvParked -> {
+                val name = runCatching { InterventionStore.threadName(store, sessionId, m.tid) }.getOrDefault("")
+                _state.update {
+                    snap(it.copy(parked = it.parked + (m.parkId to ParkState(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.frames, m.locals, m.thisHandle, now()))))
+                }
+                db { InterventionStore.addPark(store, sessionId, IvParkRow(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.thisHandle, SpecJson.frames(m.frames), null, null)) }
+            }
+            is AgentMessage.IvResumed -> {
+                val tid = _state.value.parked[m.parkId]?.tid ?: 0
+                log(IvLogRow(0, now(), tid, InterventionStore.LOG_RESUMED, 0, m.parkId.toLong(), "reanudado (${RESUME_REASONS.getOrElse(m.reason) { "motivo ${m.reason}" }})"))
+                _state.update { snap(it.copy(parked = it.parked - m.parkId)) }
+                db { InterventionStore.resumePark(store, sessionId, m.parkId, m.reason, now()) }
+            }
+            is AgentMessage.IvEvent -> log(IvLogRow(0, now(), m.tid, m.kind, m.ruleId, m.objId, m.detail))
+            else -> return false
+        }
+        return true
+    }
+
+    private companion object {
+        const val MAX_ID = 65534
+        val RESUME_REASONS = listOf("por orden", "tiempo agotado", "deshacer todo", "cliente desconectado")
+        const val OFF = "La intervención está apagada para esta app: actívala en Apps"
+        const val RELAUNCH = "Relanza la app para intervenir"
+        fun flags(once: Boolean, mainOnly: Boolean) = (if (once) 1 else 0) or (if (mainOnly) 2 else 0)
+        fun statusText(status: Int, detail: String) = when (status) {
+            1 -> "El agente está ocupado: prueba de nuevo"
+            2 -> "Esta app no admite intervenir: relánzala con la intervención activada"
+            3 -> "Eso ya no existe en la app (se liberó o se reconectó)"
+            4 -> "El agente no pudo aplicarlo" + if (detail.isNotEmpty()) ": $detail" else ""
+            6 -> detail.ifEmpty { "Pedido inválido" }
+            else -> "Error de intervención ($status)" + if (detail.isNotEmpty()) ": $detail" else ""
+        }
+    }
+}

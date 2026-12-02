@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.SessionInfo
+import com.lordmacu.inspector.ui.bubble.INTERVENE_WARNING
 import com.lordmacu.inspector.ui.bubble.nativeWarning
 import com.lordmacu.inspector.wire.NativeLibsJson
 import java.text.SimpleDateFormat
@@ -70,6 +71,7 @@ fun liveStatusText(s: LiveSession?): String? = when (s?.state) {
 }
 
 internal const val ALLOW_CALL_LABEL = "Permitir llamar métodos desde la PC/Claude (ejecuta código de la app con tus datos; se aplica al próximo lanzamiento)"
+internal const val INTERVENE_LABEL = "Permitir intervenir (puntos de parada, cambiar valores, modificar red)"
 internal const val EXC_DEEP_LABEL = "Registrar dónde se atrapan las excepciones (más lento; se aplica al próximo lanzamiento)"
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,6 +84,7 @@ fun AppsScreen(vm: AppsViewModel) {
     val storeErrors by vm.storeErrors.collectAsState()
     val excDeep by vm.excDeep.collectAsState()
     val allowCall by vm.allowCall.collectAsState()
+    val interveneOn by vm.interveneOn.collectAsState()
     val daemonOk by vm.daemonOk.collectAsState()
     val overlayOk by vm.overlayGranted.collectAsState()
     val a11yOk by vm.accessibilityOn.collectAsState()
@@ -184,6 +187,7 @@ fun AppsScreen(vm: AppsViewModel) {
                     onFromStart = { fromStart[app.pkg] = it },
                     excDeep = app.pkg in excDeep, onExcDeep = { vm.setExcDeep(app.pkg, it) },
                     allowCall = app.pkg in allowCall, onAllowCall = { if (it) allowCallFor = app.pkg else vm.setAllowCall(app.pkg, false) },
+                    intervene = app.pkg in interveneOn, onIntervene = { vm.setIntervene(app.pkg, it) },
                     mapping = mappings[app.pkg], onImportMapping = { confirmFor = app.pkg },
                     onToggle = { vm.setEnabled(app.pkg, it) },
                     onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: false) },
@@ -231,7 +235,7 @@ private fun WarnCard(msg: String, action: String, onClick: () -> Unit) {
 @Composable
 private fun AppItem(
     app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>, storeError: String?,
-    fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, allowCall: Boolean, onAllowCall: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
+    fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, allowCall: Boolean, onAllowCall: (Boolean) -> Unit, intervene: Boolean, onIntervene: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
     onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit, mapping: MappingState?, onImportMapping: () -> Unit,
     onExport: (Long) -> Unit, sessionMessage: String?, busy: String?, onCancelBusy: () -> Unit,
 ) {
@@ -266,6 +270,12 @@ private fun AppItem(
                 Spacer(Modifier.width(8.dp))
                 Text(ALLOW_CALL_LABEL, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = intervene, onCheckedChange = onIntervene, modifier = Modifier.semantics { contentDescription = "Permitir intervenir en ${app.label}" })
+                Spacer(Modifier.width(8.dp))
+                Text(INTERVENE_LABEL, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            }
+            if (intervene) Text(INTERVENE_WARNING, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(mappingLine(mapping), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 TextButton(
