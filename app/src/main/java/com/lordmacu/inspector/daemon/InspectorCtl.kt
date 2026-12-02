@@ -23,6 +23,7 @@ object InspectorCtl {
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | methods <firma> [inherited] | call [main] [static] <clase> <mÃ©todo> <firma> [on=@k] [timeout=ms] <args> | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
             "  heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
+            "  apps | allow-call <pkg> on|off | trace <pkg> <sesion|live> [--after n] [--limit n] [--since-ms n] [--include p] | events <pkg> <sesion|live> [--category c] [--after n] [--limit n] | net <pkg> <sesion|live> [--url t] [--limit n] | net-get <pkg> <sesion|live> <id> [--max-body n] | get <pkg> <objetivo> | methods <pkg> <Clase> [--inherited] | call <pkg> <Clase.metodo> <args-JSON> [--on #n|Clase@hash] [--on-main] [--timeout s] [--sig firma]: API para la PC (get, call y sus argumentos van en %XX con tools/ctl.ps1). En los argumentos de call, un texto \"#12\" o \"Clase@hash\" es TEXTO para parametros String/Object; para pasar un objeto vivo usa {\"ref\":\"#12\"} o {\"ref\":\"Clase@hash\"}. Nota: el permiso allow-call se lee una vez por pedido (apagarlo a media llamada no la cancela)\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
@@ -47,10 +48,49 @@ object InspectorCtl {
             // Memoria: la validación fina (opciones, rangos) la hace el servidor. Un comando ocupa una conexión hasta 60 s; alloc, además su ventana.
             "heap-histo", "heap", "object", "referrers", "statics", "heap-text", "capture", "captures", "capture-get" ->
                 if (args.size >= 2) query(args.joinToString(" "), 90_000) else usage()
+            // API para la PC (fase 9): apps, allow-call, trace, events, net, net-get, get, methods, call. La validación la hace el servidor.
+            "apps" -> if (args.size == 1) query("apps") else usage()
+            "allow-call" -> if (args.size == 3) query(args.joinToString(" ")) else usage()
+            "trace", "events", "net", "net-get", "methods" -> if (args.size >= 3) query(args.joinToString(" "), 120_000) else usage()
+            // get/call: el texto libre (objetivo, argumentos JSON, --on, --sig) llega codificado %XX desde tools/ctl.ps1; aquí se
+            // decodifica y se pone entre comillas para el socket.
+            "get" -> if (args.size == 3) query(apiLine(args), 120_000) else usage()
+            "call" -> if (args.size >= 3) query(apiLine(args), 180_000) else usage()
             "alloc" -> if (args.size >= 3) query(args.joinToString(" "), 90_000 + (args[2].toIntOrNull()?.coerceIn(1, 60) ?: 60) * 1000) else usage()
             else -> usage()
         }
     }
+
+    /** `%XX` (UTF-8) a texto; sin `%` queda igual. */
+    internal fun pctDecode(s: String): String {
+        if ('%' !in s) return s
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < s.length) {
+            val hex = if (s[i] == '%' && i + 3 <= s.length) s.substring(i + 1, i + 3).takeIf { t -> t.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } } else null
+            if (hex != null) { out.write(hex.toInt(16)); i += 3 }
+            else {
+                val cp = s.codePointAt(i)
+                out.write(String(Character.toChars(cp)).toByteArray(Charsets.UTF_8)); i += Character.charCount(cp)
+            }
+        }
+        return out.toString(Charsets.UTF_8)
+    }
+
+    /** Un argumento de la linea del socket: tal cual si es simple, o entre comillas con escapes de comilla y barra (igual que `quoteArg` del CLI de Node). */
+    internal fun quoteArg(s: String): String {
+        if (s.isNotEmpty() && s.none { it == ' ' || it == '"' || it == '\\' }) return s
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    }
+
+    /** Línea del socket de `get`/`call`: los argumentos (menos la orden y la app) se decodifican y se citan. */
+    internal fun apiLine(a: Array<String>): String =
+        a.mapIndexed { i, t ->
+            if (i < 2) t else pctDecode(t).also { d ->
+                // %0A / %0D cortarían la línea del socket: se rechazan los caracteres de control
+                if (d.any { it < ' ' || it.code == 127 }) { println("err el argumento ${i + 1} lleva caracteres de control"); exitProcess(1) }
+            }.let(::quoteArg)
+        }.joinToString(" ")
 
     /** El agente no cumplió el protocolo de `dump` (p. ej. nunca mandó HELLO). */
     class DumpException(message: String) : RuntimeException(message)

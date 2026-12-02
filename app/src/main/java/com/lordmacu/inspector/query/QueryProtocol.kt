@@ -35,6 +35,18 @@ sealed interface QueryRequest {
     data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long, val before: Long = Long.MAX_VALUE) : MemoryQuery
     data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
 
+    // ---- API para la PC (fase 9): nombres reales; los topes ya vienen recortados ----
+    sealed interface ApiQuery : QueryRequest
+    /** [session] null = la viva; [include] = clases/métodos (cualquiera); [sinceMs] = solo lo de los últimos n ms de la sesión. */
+    data class Trace(val pkg: String, val session: Long?, val after: Long, val limit: Int, val sinceMs: Long?, val include: List<String>) : ApiQuery
+    data class Events(val pkg: String, val session: Long?, val category: String?, val after: Long, val limit: Int) : ApiQuery
+    data class Net(val pkg: String, val session: Long?, val url: String?, val limit: Int) : ApiQuery
+    data class NetGet(val pkg: String, val session: Long?, val id: Long, val maxBody: Int) : ApiQuery
+    data class Get(val pkg: String, val target: String) : ApiQuery
+    data class Methods(val pkg: String, val cls: String, val inherited: Boolean) : ApiQuery
+    /** [args] = el arreglo JSON sin interpretar; [timeoutMs] ya en 1000..60000. */
+    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?) : ApiQuery
+
     object Apps : QueryRequest
     data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
 
@@ -214,6 +226,79 @@ object QueryProtocol {
         else -> null
     }
 
+    private val ON_REF = Regex("^(#[0-9]{1,18}|[A-Za-z0-9_.$\\[;/]{1,300}@[0-9a-fA-F]{1,8})$")
+    private val TARGET_TOKEN = Regex("^[#A-Za-z0-9_.$@]{1,500}$")
+    private val CATEGORY_TOKEN = Regex("^[A-Za-z0-9_.-]{1,40}$")
+
+    private fun noControl(s: String) = s.isNotEmpty() && s.none { it < ' ' || it.code == 127 }
+
+    private fun parseApi(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
+        "trace" -> if (p.size < 3) null else {
+            val (ok, sid) = sessionOf(p[2])
+            var after = 0L; var limit = 200; var since: Long? = null
+            val include = ArrayList<String>()
+            var good = ok && (p[2] == "live" || sid != null)
+            var seen = HashSet<String>()
+            var i = 3
+            while (good && i < p.size) {
+                val k = p[i]; val v = p.getOrNull(i + 1)
+                if (v == null) { good = false; break }
+                when {
+                    k == "--include" -> if (METHOD_TOKEN.matches(v) && include.size < 8) include += v else good = false
+                    !seen.add(k) -> good = false
+                    k == "--after" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { after = it } ?: run { good = false }
+                    k == "--limit" -> num(v, 200, 1, 2000)?.let { limit = it } ?: run { good = false }
+                    k == "--since-ms" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { since = it } ?: run { good = false }
+                    else -> good = false
+                }
+                i += 2
+            }
+            if (good) QueryRequest.Trace(pkg, sid, after, limit, since, include) else null
+        }
+        "events" -> if (p.size < 3) null else {
+            val (ok, sid) = sessionOf(p[2])
+            opts(p, 3, setOf("--category", "--after", "--limit"), emptySet())?.let { o ->
+                val after = if (o["--after"] == null) 0L else o["--after"]!!.toLongOrNull()?.takeIf { it >= 0 }
+                val limit = num(o["--limit"], 200, 1, 2000)
+                val cat = o["--category"]?.takeIf { CATEGORY_TOKEN.matches(it) }
+                if (!ok || after == null || limit == null || (o["--category"] != null && cat == null)) null
+                else QueryRequest.Events(pkg, sid, cat, after, limit)
+            }
+        }
+        "net" -> if (p.size < 3) null else {
+            val (ok, sid) = sessionOf(p[2])
+            opts(p, 3, setOf("--url", "--limit"), emptySet())?.let { o ->
+                val limit = num(o["--limit"], 100, 1, 500)
+                val url = o["--url"]?.takeIf { it.length <= 300 && noControl(it) }
+                if (!ok || limit == null || (o["--url"] != null && url == null)) null else QueryRequest.Net(pkg, sid, url, limit)
+            }
+        }
+        "net-get" -> if (p.size < 4) null else {
+            val (ok, sid) = sessionOf(p[2])
+            val id = p[3].toLongOrNull()?.takeIf { it > 0 }
+            opts(p, 4, setOf("--max-body"), emptySet())?.let { o ->
+                val max = num(o["--max-body"], 8 * 1024, 1, 65536)
+                if (!ok || id == null || max == null) null else QueryRequest.NetGet(pkg, sid, id, max)
+            }
+        }
+        "get" -> if (p.size == 3 && TARGET_TOKEN.matches(p[2])) QueryRequest.Get(pkg, p[2]) else null
+        "methods" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls ->
+            opts(p, 3, emptySet(), setOf("--inherited"))?.let { o -> QueryRequest.Methods(pkg, cls, "--inherited" in o) }
+        }
+        "call" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null else {
+            val hasArgs = p.size > 3 && !p[3].startsWith("--")
+            val args = if (hasArgs) p[3] else "[]"
+            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main"))?.let { o ->
+                val on = o["--on"]?.takeIf { ON_REF.matches(it) }
+                val secs = if (o["--timeout"] == null) 5 else o["--timeout"]!!.toIntOrNull()?.takeIf { it in 1..60 }
+                val sig = o["--sig"]?.takeIf { it.length <= 600 && noControl(it) }
+                if (!args.startsWith("[") || args.length > 3500 || (o["--on"] != null && on == null) || secs == null || (o["--sig"] != null && sig == null)) null
+                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig)
+            }
+        }
+        else -> null
+    }
+
     /**
      * Sin comillas = `split(' ')` exacto. Con `"…"` al inicio de un token admite `\"` y `\\` (igual que `quoteArg` del CLI);
      * null si falta el cierre o algo pega con la comilla de cierre.
@@ -243,7 +328,7 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call")
 
     fun parse(line: String): QueryRequest? {
         val p = tokenize(line) ?: return null
@@ -269,7 +354,7 @@ object QueryProtocol {
             }
             p[0] == "allow-call" && p.size == 3 && (p[2] == "on" || p[2] == "off") -> QueryRequest.AllowCall(pkg, p[2] == "on")
             p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
-            else -> parseMemory(p[0], pkg, p)
+            else -> parseApi(p[0], pkg, p) ?: parseMemory(p[0], pkg, p)
         }
     }
 
