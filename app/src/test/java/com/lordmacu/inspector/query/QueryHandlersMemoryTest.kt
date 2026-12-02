@@ -87,8 +87,4 @@ class QueryHandlersMemoryTest {
         assertTrue(err { run("object com.x 5 --field 0") }.startsWith("No se puede abrir ese campo"))
         assertEquals("Pedido inválido", err { run("object com.x 5") })
     }
-
-    @Test fun capturesNotYetAvailable() {
-        assertTrue(err { run("captures com.x") }.contains("aún no están disponibles"))
-    }
 }

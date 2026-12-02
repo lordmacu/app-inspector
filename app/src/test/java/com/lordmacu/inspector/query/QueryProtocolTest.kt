@@ -193,4 +193,9 @@ class QueryProtocolTest {
         assertTrue(line.length < QueryProtocol.MAX_LINE)
         assertTrue(QueryProtocol.parse(line) is QueryRequest.HeapText)
     }
+
+    @Test fun capturesPagingBefore() {
+        assertEquals(QueryRequest.Captures("com.x", null, null, "tk", 200, 0, 50), QueryProtocol.parse("captures com.x --text tk --limit 999 --before 50"))
+        assertNull(QueryProtocol.parse("captures com.x --before 0"))
+    }
 }

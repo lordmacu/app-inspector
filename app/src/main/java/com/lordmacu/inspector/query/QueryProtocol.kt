@@ -31,7 +31,8 @@ sealed interface QueryRequest {
         val pkg: String, val cls: String, val method: String, val sig: String?, val depth: Int,
         val copyThis: Boolean, val copyArgs: Boolean, val copyRet: Boolean, val rate: Int?, val off: Boolean,
     ) : MemoryQuery
-    data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long) : MemoryQuery
+    /** Sin [text]: ascendente desde [after]; con [text]: más nuevas primero, página siguiente con [before]. */
+    data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long, val before: Long = Long.MAX_VALUE) : MemoryQuery
     data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
 
     /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
@@ -191,14 +192,15 @@ object QueryProtocol {
                 else QueryRequest.Capture(pkg, p[2].substringBeforeLast('.'), p[2].substringAfterLast('.'), sig, depth,
                     "--no-this" !in o, "--no-args" !in o, "--no-ret" !in o, rate, "--off" in o)
             }
-        "captures" -> opts(p, 2, setOf("--session", "--method", "--text", "--limit", "--after"), emptySet())?.let { o ->
+        "captures" -> opts(p, 2, setOf("--session", "--method", "--text", "--limit", "--after", "--before"), emptySet())?.let { o ->
             val (ok, sid) = sessionOf(o["--session"])
             val method = o["--method"]?.takeIf { METHOD_TOKEN.matches(it) }
             val text = o["--text"]?.let { decodeText(it) }
             val limit = num(o["--limit"], 50, 1, 200)
+            val before = if (o["--before"] == null) Long.MAX_VALUE else o["--before"]!!.toLongOrNull()?.takeIf { it > 0 }
             val after = if (o["--after"] == null) 0L else o["--after"]!!.toLongOrNull()?.takeIf { it >= 0 }
-            if (!ok || (o["--method"] != null && method == null) || (o["--text"] != null && text == null) || limit == null || after == null) null
-            else QueryRequest.Captures(pkg, sid, method, text, limit, after)
+            if (!ok || (o["--method"] != null && method == null) || (o["--text"] != null && text == null) || limit == null || after == null || before == null) null
+            else QueryRequest.Captures(pkg, sid, method, text, limit, after, before)
         }
         "capture-get" -> if (p.size < 3) null else p[2].toLongOrNull()?.takeIf { it > 0 }?.let { id ->
             opts(p, 3, setOf("--session"), emptySet())?.let { o -> sessionOf(o["--session"]).let { (ok, sid) -> if (ok) QueryRequest.CaptureGet(pkg, id, sid) else null } }
