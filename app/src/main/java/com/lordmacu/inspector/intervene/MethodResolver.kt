@@ -31,8 +31,7 @@ object MethodResolver {
             else ResolvedMethod(realClass, name, sig)
         }
         return when (cands.size) {
-            0 -> throw InterventionException("No encontré $realOrObf: indica la firma (por ejemplo (I)I)")
-            1 -> cands[0].first
+            0 -> throw InterventionException("No encontré $realOrObf: pasa --sig (por ejemplo (I)I) o lanza la app con --trace para que se vea el método")            1 -> cands[0].first
             else -> throw InterventionException("$realOrObf tiene varias sobrecargas, elige una: " + cands.joinToString(" · ") { "${name}${it.second}" })
         }
     }

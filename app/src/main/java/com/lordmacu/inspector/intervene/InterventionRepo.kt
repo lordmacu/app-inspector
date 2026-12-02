@@ -49,6 +49,13 @@ class InterventionRepo(
         if (caps() and AgentMessage.AgentCaps.INTERVENE == 0) throw InterventionException(RELAUNCH)
     }
 
+    /** Falla con el mensaje en español si la intervención está apagada o la app no la anunció (para esperas que no mandan nada). */
+    fun requireGate() = gate()
+
+    /** Rastro en el dispositivo de que el permiso se cambió desde la PC (`iv allow`). */
+    fun logAllowChange(on: Boolean) =
+        log(IvLogRow(0, now(), 0, InterventionStore.LOG_ALLOW, if (on) 1 else 0, 0, if (on) "permiso encendido desde la PC" else "permiso apagado desde la PC"))
+
     private fun nextId(): Int {
         val id = ids.incrementAndGet()
         if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reinicia la sesión")
@@ -91,7 +98,9 @@ class InterventionRepo(
 
     suspend fun frame(parkId: Int, depth: Int): List<IvLocal> {
         gate()
-        return try { rpc.ivInspect(parkId, depth).locals } catch (e: MemoryException) { throw InterventionException(e.message ?: "El agente no respondió") }
+        return try { rpc.ivInspect(parkId, depth).locals } catch (e: MemoryException) {
+            throw InterventionException(if (e.status == 7) "Ese hilo ya no está en pausa (se reanudó)" else e.message ?: "El agente no respondió")
+        }
     }
 
     suspend fun setLocal(parkId: Int, depth: Int, slot: Int, v: InputValue) {
@@ -170,6 +179,8 @@ class InterventionRepo(
                 db { InterventionStore.addPark(store, sessionId, IvParkRow(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.thisHandle, SpecJson.frames(m.frames), null, null)) }
             }
             is AgentMessage.IvResumed -> {
+                val tid = _state.value.parked[m.parkId]?.tid ?: 0
+                log(IvLogRow(0, now(), tid, InterventionStore.LOG_RESUMED, 0, m.parkId.toLong(), "reanudado (${RESUME_REASONS.getOrElse(m.reason) { "motivo ${m.reason}" }})"))
                 _state.update { snap(it.copy(parked = it.parked - m.parkId)) }
                 db { InterventionStore.resumePark(store, sessionId, m.parkId, m.reason, now()) }
             }
@@ -181,12 +192,13 @@ class InterventionRepo(
 
     private companion object {
         const val MAX_ID = 65534
+        val RESUME_REASONS = listOf("por orden", "tiempo agotado", "deshacer todo", "cliente desconectado")
         const val OFF = "La intervención está apagada para esta app: actívala en Apps"
         const val RELAUNCH = "Relanza la app para intervenir"
         fun flags(once: Boolean, mainOnly: Boolean) = (if (once) 1 else 0) or (if (mainOnly) 2 else 0)
         fun statusText(status: Int, detail: String) = when (status) {
             1 -> "El agente está ocupado: prueba de nuevo"
-            2 -> "Esta app no admite intervenir: relanzala con la intervención activada"
+            2 -> "Esta app no admite intervenir: relánzala con la intervención activada"
             3 -> "Eso ya no existe en la app (se liberó o se reconectó)"
             4 -> "El agente no pudo aplicarlo" + if (detail.isNotEmpty()) ": $detail" else ""
             6 -> detail.ifEmpty { "Pedido inválido" }

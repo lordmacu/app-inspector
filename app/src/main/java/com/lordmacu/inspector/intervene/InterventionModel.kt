@@ -55,9 +55,8 @@ data class ValueRuleSpec(
 data class ParkState(
     val parkId: Int, val bpId: Int, val tid: Int, val threadName: String, val reason: Int, val since: Long, val timeoutMs: Int,
     val frames: List<IvFrameInfo>, val locals: List<IvLocal>, val thisHandle: Long,
-    /** Reloj de pared (ms) al llegar el aviso: `since` es del reloj del agente y no sirve para la cuenta regresiva. */
-    val receivedMs: Long = 0,
-)
+    /** Hora del Inspector (reloj de [InterventionRepo]) en que llegó: el `ts` del agente es de otro reloj. */
+    val receivedMs: Long = 0L,)
 
 data class IvState(
     val allowed: Boolean = false, val caps: Int = 0,

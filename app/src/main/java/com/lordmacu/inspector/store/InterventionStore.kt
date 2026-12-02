@@ -17,6 +17,10 @@ object InterventionStore {
     const val KIND_NET = "net"
     /** `iv_log.kind` propio del Inspector (los del agente son 0..8): deshacer todo. */
     const val LOG_UNDO_ALL = 100
+    /** Un hilo detenido siguió (`objId` = parkId; `detail` dice por qué). */
+    const val LOG_RESUMED = 101
+    /** Permiso cambiado desde la PC (`ruleId` 1 = encendido, 0 = apagado). */
+    const val LOG_ALLOW = 102
 
     fun rules(store: SessionStore, sessionId: Long): List<IvRuleRow> = store.readableDatabase.rawQuery(
         "SELECT id, kind, spec, created_ts, removed_ts FROM iv_rules WHERE session_id=? ORDER BY created_ts, id", arrayOf("$sessionId"),
