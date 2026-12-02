@@ -17,7 +17,7 @@ object SessionArchive {
     /** Tablas con `session_id` que viajan (la fase 5 y siguientes la amplían). `sessions` va primero: su fila define el id. */
     val TABLES: List<String> = listOf(
         "sessions", "methods", "threads", "events", "hook_defs", "hooks", "screens", "ui_marks", "obj_refs", "ui_snapshots",
-    )
+    ) + SessionStore.MEM_TABLES
 
     private fun columns(db: SQLiteDatabase, schema: String, table: String): List<String> =
         db.rawQuery("PRAGMA $schema.table_info($table)", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(1)) } }

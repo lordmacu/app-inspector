@@ -243,7 +243,7 @@ class SessionStoreTest {
             db.version = 3
         }
         val s = SessionStore(ctx, "com.mig3")
-        assertEquals(5, s.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
         val info = s.sessions().single()
         assertEquals(2L, info.eventCount); assertEquals(1L, info.hookCount); assertEquals(2L, info.dropped)
         assertEquals(2, s.events(1, 0, 10).size)
@@ -316,7 +316,7 @@ class SessionStoreTest {
             db.version = 4
         }
         val s = SessionStore(ctx, "com.mig4")
-        assertEquals(5, s.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
         val info = s.sessions().single()
         assertEquals(2L, info.eventCount); assertEquals(1L, info.hookCount); assertEquals(2L, info.dropped)
         assertEquals(null, info.nativeLibs); assertEquals(null, info.importedFrom); assertFalse(info.objIndexed)
@@ -422,6 +422,39 @@ class SessionStoreTest {
     }
 
     /** Guarda para fases futuras: la base migrada desde v4 y la recién creada deben tener el MISMO esquema. */
+    @Test fun migratesV5ToV6WithoutLoss() {
+        val f = ctx.getDatabasePath("com.mig5.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            // El DDL v5 = el vigente sin las tablas de memoria (la fase 5 solo agrega tablas).
+            SessionStore.createSchema(db)
+            for (t in SessionStore.MEM_TABLES) db.execSQL("DROP TABLE $t")
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped,event_count,hook_count) VALUES(1,'a','1.0',10,100,200,2,2,1)")
+            db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
+            db.execSQL("INSERT INTO threads VALUES(1,1,'main')")
+            val p = ValueCodec.encode(WireValue.Void)
+            for (seq in 1..2) db.execSQL("INSERT INTO events VALUES(1,?,1,?,1,0,4,0,?)", arrayOf<Any>(seq, seq, p))
+            db.execSQL("INSERT INTO hook_defs VALUES(1,1,'net','tls.read')")
+            db.execSQL("INSERT INTO hooks VALUES(1,1,1,1,1,0,0,'net',?)", arrayOf<Any>(ValueCodec.encodeList(emptyList())))
+            db.execSQL("INSERT INTO screens VALUES(1,1,'activity','Main',5,NULL,1,NULL,1,NULL)")
+            db.execSQL("INSERT INTO obj_refs VALUES(1,9,0,1,0)")
+            db.version = 5
+        }
+        val s = SessionStore(ctx, "com.mig5").also { it.indexObjects = false }
+        assertEquals(6, s.readableDatabase.version)
+        assertEquals(2, s.events(1, 0, 10).size); assertEquals(1, s.hooks(1, 0, 10, "net").size)
+        assertEquals(1, s.methods(1).size); assertEquals(1, s.screens(1).size)
+        assertEquals(1, s.readableDatabase.rawQuery("SELECT COUNT(*) FROM obj_refs", null).use { it.moveToFirst(); it.getInt(0) })
+        for (t in SessionStore.MEM_TABLES) assertEquals(t, 0, s.readableDatabase.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) })
+        val cols = s.readableDatabase.rawQuery("PRAGMA table_info(heap_objects)", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(1)) } }
+        assertTrue("kind" in cols)
+        // y se puede guardar memoria en la sesión vieja
+        MemoryStore(s).saveHisto(1, com.lordmacu.inspector.memory.HeapHisto(0, 1, 2, 3, 4, emptyList()))
+        assertEquals(1, MemoryStore.histos(s, 1).size)
+        s.delete(1)
+        assertEquals(0, MemoryStore.histos(s, 1).size)
+    }
+
     @Test fun migratedSchemaEqualsFreshSchema() {
         val f = ctx.getDatabasePath("com.parity.db")
         f.parentFile!!.mkdirs()

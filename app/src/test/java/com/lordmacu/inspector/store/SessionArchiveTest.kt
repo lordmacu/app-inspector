@@ -71,6 +71,27 @@ class SessionArchiveTest {
         assertTrue(tmp.listFiles()!!.none { it.name.startsWith("exp") })
     }
 
+    @Test fun v6TablesTravel() {
+        val (src, id, shots) = seeded()
+        MemoryStoreTest.seed(src, id)
+        val w = src.writableDatabase
+        w.execSQL("INSERT INTO captures VALUES(?,1,5,1,1,'Sesion.iniciar','()LToken;',1,0,0,0,?)", arrayOf<Any>(id, byteArrayOf(1, 2, 3)))
+        w.execSQL("INSERT INTO capture_text VALUES(?,1,'valor','tk-7f3a')", arrayOf<Any>(id))
+        val out = ByteArrayOutputStream()
+        SessionArchive.export(src, id, shots, out, tmp)
+        val e = entries(out.toByteArray())
+        assertEquals(6, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
+        val f = File(tmp, "check6.db").also { it.writeBytes(e["session.db"]!!) }
+        val exp = SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY)
+        exp.use { db ->
+            fun count(t: String) = db.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
+            assertEquals(1, count("heap_histos")); assertEquals(2, count("heap_histo_rows"))
+            assertEquals(2, count("heap_objects")); assertEquals(1, count("heap_objects WHERE kind=1"))
+            assertEquals(2, count("alloc_rows")); assertEquals(1, count("heap_text_searches")); assertEquals(1, count("heap_text_hits"))
+            assertEquals(1, count("captures")); assertEquals(1, count("capture_text WHERE text_lc='tk-7f3a'"))
+        }
+    }
+
     @Test fun exportCanBeCancelledAndLeavesNothing() {
         val (src, id, shots) = seeded()
         try {
