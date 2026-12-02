@@ -10,6 +10,7 @@ sealed interface QueryRequest {
     data class Launch(val pkg: String, val trace: Boolean) : QueryRequest
     /** [session] null = la viva (o la última guardada). */
     data class Exceptions(val pkg: String, val session: Long?) : QueryRequest
+    data class Sessions(val pkg: String) : QueryRequest
 }
 
 /** Una línea de texto por pedido; respuesta `ok <n>\n` + n bytes de JSON, o `err <motivo>\n`. Nunca se ejecuta nada. */
@@ -50,6 +51,7 @@ object QueryProtocol {
                 val n = p[3].toLongOrNull()
                 if (v == null || n == null || n <= 0 || n > MAX_MAPPING_BYTES) null else QueryRequest.MappingPut(pkg, v, n)
             }
+            p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
             else -> null
         }
     }

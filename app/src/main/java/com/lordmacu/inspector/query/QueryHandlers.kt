@@ -124,6 +124,16 @@ open class QueryHandlers(
         }
     }
 
+    open fun sessions(pkg: String): ByteArray {
+        val store = SessionStores.tryGet(context, pkg).getOrElse { throw QueryException(it.message ?: "no se pudo abrir la base de $pkg") }
+        return store.sessions().joinToString(",", "[", "]") { s ->
+            "{\"id\":${s.id},\"name\":${Json.quote(s.name)},\"versionName\":${Json.quote(s.versionName)},\"startedAt\":${s.startedAt}," +
+                "\"endedAt\":${s.endedAt ?: "null"},\"events\":${s.eventCount},\"hooks\":${s.hookCount},\"dropped\":${s.dropped}," +
+                "\"nativeLibs\":${s.nativeLibs?.let { Json.quote(it) } ?: "null"}," +
+                "\"importedFrom\":${s.importedFrom?.let { Json.quote(it) } ?: "null"},\"objIndexed\":${s.objIndexed}}"
+        }.toByteArray()
+    }
+
     open fun launch(pkg: String, trace: Boolean): ByteArray {
         // Solo espera al enlace con el servicio: el arranque de la app sigue en el controlador (estado en `screen`/la burbuja).
         val bound = runBlocking { withTimeoutOrNull(5_000) { InspectorConnection.launch(context, pkg, trace); true } }

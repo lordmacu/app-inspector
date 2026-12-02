@@ -37,6 +37,7 @@ object InspectorCtl {
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
             "app-launch" -> if (args.size in 2..3 && (args.size == 2 || args[2] == "--trace")) query("launch ${args[1]} ${if (args.size == 3) 1 else 0}", 120_000) else usage()
             "mapping" -> if (args.size == 4) mappingPut(args[1], args[2], args[3]) else usage()
+            "sessions" -> if (args.size == 2) query("sessions ${args[1]}") else usage()
             else -> usage()
         }
     }

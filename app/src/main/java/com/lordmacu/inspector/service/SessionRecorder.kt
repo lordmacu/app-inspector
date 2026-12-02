@@ -33,6 +33,8 @@ class SessionRecorder(
     private val maxBatch: Int = MAX_BATCH,
     private val maxBatchBytes: Long = MAX_BATCH_BYTES,
     private val budgetBytes: Long = BUDGET_BYTES,
+    /** Tras cerrar la sesión (p. ej. exportarla); no debe bloquear: quien lo da encola. */
+    private val onClosed: (String, Long) -> Unit = { _, _ -> },
     private val now: () -> Long,
 ) {
     suspend fun record(
@@ -134,6 +136,7 @@ class SessionRecorder(
                 runCatching { flush() }
                 state = SessionState.ENDED
                 store.closeSession(sessionId, now(), dropped)
+                runCatching { onClosed(pkg, sessionId) }
                 publish()
             }
         }
