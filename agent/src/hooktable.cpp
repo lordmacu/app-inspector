@@ -9,6 +9,8 @@
 
 namespace insp {
 
+std::atomic<bool> gNativeDirty{false};
+
 namespace {
 
 // --- Red (spec 8a; metodos sondeados en Android 15 / API 35: docs/notes/2026-12-01-ganchos-red-android15.md) ---
@@ -147,6 +149,15 @@ bool checkSteps(const HookSpec& h, const Extract& ex, bool isReturn, const std::
       case StepOp::This:
         if (isReturn) { why = "THIS en onReturn (solo en la entrada)"; return false; }
         break;
+      case StepOp::Copy: {
+        if (std::string_view(h.category) != kCaptureCategory) { why = "COPY solo en la categoria capture"; return false; }
+        if (s.b < 1 || s.b > 8) { why = "COPY: profundidad 1..8"; return false; }
+        CopyFrom from = static_cast<CopyFrom>(s.a);
+        if (from == CopyFrom::Ret ? !isReturn : isReturn) { why = "COPY: this/arg/args solo en la entrada y ret solo en el retorno"; return false; }
+        if (from == CopyFrom::Arg && std::string_view(h.sig) != kAnySig && !param(s.c)) { why = "COPY: arg fuera de rango"; return false; }
+        if (from != CopyFrom::This && from != CopyFrom::Arg && from != CopyFrom::Args && from != CopyFrom::Ret) { why = "COPY: origen invalido"; return false; }
+        break;
+      }
       case StepOp::ThisId:
         if (++thisIds > 1) { why = "THIS_ID repetido"; return false; }
         break;
@@ -277,7 +288,24 @@ bool validateHook(const HookSpec& h, std::string& why) {
   }
   std::vector<std::string> params;
   std::string ret;
-  if (!splitSignature(h.sig, params, ret)) { why = "firma mal formada"; return false; }
+  bool isCapture = std::string_view(h.category) == kCaptureCategory;
+  bool anySig = std::string_view(h.sig) == kAnySig;
+  if (anySig && !isCapture) { why = "la firma * solo vale en la categoria capture"; return false; }
+  if (isCapture != (h.capture != nullptr)) { why = "capture y sus opciones van juntas"; return false; }
+  if (h.capture) {
+    const CaptureOpts& o = *h.capture;
+    if (o.nodes < 1 || o.nodes > 1024 || o.fields < 1 || o.fields > 512 || o.elems < 1 || o.elems > 256 || o.bytes < 1 ||
+        o.bytes > 60000 || o.ms < 1 || o.ms > 20 || o.perSec < 1 || o.perSec > 1000 || o.burst < 1 || o.burst > 1000) {
+      why = "opciones de capture fuera de rango";
+      return false;
+    }
+  }
+  if (isCapture)
+    for (const Extract* ex : {&h.onEntry, &h.onReturn})
+      for (uint8_t i = 0; i < ex->n; i++)
+        if (ex->steps[i].op != StepOp::Copy) { why = "una linea capture solo lleva pasos de copia"; return false; }
+  // Con firma * no hay parametros que validar: argN se resuelve al disparar (la sobrecarga sin ese argumento da UNREADABLE).
+  if (!anySig && !splitSignature(h.sig, params, ret)) { why = "firma mal formada"; return false; }
   if (params.size() > 255) { why = "demasiados parametros"; return false; }
   if (!checkSteps(h, h.onEntry, false, params, ret, why) || !checkSteps(h, h.onReturn, true, params, ret, why)) return false;
   if (!sameId(idStep(h.onEntry), idStep(h.onReturn))) { why = "objId distinto en entrada y retorno"; return false; }
@@ -386,8 +414,11 @@ int findSameHook(const HookSpec* table, size_t n, size_t fixedCount, bool testHo
     const HookSpec& o = table[i];
     if ((o.flags & kHookVirtual) || !o.cls || !o.method || !o.sig) continue;
     if (i < fixedCount && !testHooks && std::strcmp(o.category, kTestCategory) == 0) continue;
-    if (std::strcmp(o.cls, h.cls) == 0 && std::strcmp(o.method, h.method) == 0 && std::strcmp(o.sig, h.sig) == 0)
-      return static_cast<int>(i);
+    if (std::strcmp(o.cls, h.cls) != 0 || std::strcmp(o.method, h.method) != 0 || std::strcmp(o.sig, h.sig) != 0) continue;
+    // Captura (fase 5): identidad (clase, metodo, firma, nombre) y nunca la de un gancho comun del mismo metodo.
+    if ((o.capture != nullptr) != (h.capture != nullptr)) continue;
+    if (h.capture && std::strcmp(o.name, h.name) != 0) continue;
+    return static_cast<int>(i);
   }
   return -1;
 }

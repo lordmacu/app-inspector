@@ -1,0 +1,14 @@
+12c00000-12c21000 rw-p 00000000 00:00 0                                  [anon:dalvik-main space]
+70a1000000-70a1021000 r--p 00000000 fd:05 1234                           /system/lib64/libc.so
+70a1100000-70a1121000 r-xp 00000000 fd:05 1235                           /system/lib64/libssl.so
+70a1200000-70a1221000 r-xp 00000000 fd:05 1236                           /apex/com.android.conscrypt/lib64/libcrypto.so
+70a1300000-70a1321000 r--p 00000000 fd:05 1237                           /vendor/lib64/libssl.so
+70b0000000-70b0021000 r--p 00000000 fd:21 7001                           /data/app/~~aB==/com.example-xy==/lib/arm64/libflutter.so
+70b1000000-70b1021000 r--p 00000000 fd:21 7002                           /data/app/~~aB==/com.example-xy==/lib/arm64/libapp.so
+70b2000000-70b2021000 r-xp 00021000 fd:21 7003                           /data/app/~~aB==/com.example-xy==/lib/arm64/libcronet.119.0.so
+70b2100000-70b2121000 r--p 00000000 fd:21 7003                           /data/app/~~aB==/com.example-xy==/lib/arm64/libcronet.119.0.so
+70b3000000-70b3021000 r-xp 00000000 fd:21 7004                           /data/app/~~aB==/com.example-xy==/lib/arm64/libssl.so
+70b4000000-70b4021000 r-xp 00000000 fd:21 7005                           /data/app/~~aB==/com.example-xy==/lib/arm64/libunity.so
+70b5000000-70b5021000 r-xp 00000000 fd:21 7006                           /data/app/~~cD==/com.google.android.webview-zz==/lib/arm64/libwebviewchromium.so
+70b6000000-70b6021000 r--p 00000000 fd:21 7007                           /data/app/~~aB==/com.example-xy==/base.apk
+70c0000000-70c0021000 r-xp 00000000 fd:08 55                             /system/framework/libapp.so

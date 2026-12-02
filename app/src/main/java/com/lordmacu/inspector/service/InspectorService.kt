@@ -13,9 +13,16 @@ import android.util.Log
 import com.lordmacu.inspector.agent.AgentClient
 import com.lordmacu.inspector.daemon.DaemonClient
 import com.lordmacu.inspector.mapping.MappingStore
+import com.lordmacu.inspector.store.Exporter
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.memory.MemoryRepo
+import com.lordmacu.inspector.store.MemoryStore
+import com.lordmacu.inspector.capture.CaptureConfigStore
+import com.lordmacu.inspector.capture.CaptureRepo
+import com.lordmacu.inspector.ui.NameResolver
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -25,6 +32,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
 
@@ -54,7 +62,9 @@ class InspectorService : Service() {
                         throw it
                     }
                     val orphan = store.sessions().firstOrNull { it.endedAt == null }  // la más reciente abierta
+                    val open = store.sessions().filter { it.endedAt == null }.map { it.id }
                     store.closeOrphans(now)
+                    open.forEach { exportClosed(pkg, it) }
                     // Si la app de esa sesión sigue viva con su agente, se ofrece reconectar sin relanzarla.
                     if (orphan != null && orphan.pid > 0 && probe(orphan.pid)) {
                         controller.adoptOrphan(pkg, orphan.pid, "el Inspector se reinició; la app sigue viva")
@@ -67,7 +77,7 @@ class InspectorService : Service() {
     private val controller by lazy {
         SessionController(
             scope = scope,
-            recorder = SessionRecorder(::storeFor) { System.currentTimeMillis() },
+            recorder = SessionRecorder(::storeFor, onClosed = ::exportClosed) { System.currentTimeMillis() },
             resolve = { pkg ->
                 startup.await()
                 val v = versionOf(pkg)
@@ -78,15 +88,52 @@ class InspectorService : Service() {
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
             probe = ::probe,
             mapping = { pkg, v -> mappings.get(pkg, v) },
+            captureConfigs = ::captureConfigs,
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
 
+    private val exporter by lazy { Exporter(applicationContext) }
+
+    /** Exporta la sesión recién cerrada si el ajuste está activo; en `scope` (no bloquea al grabador) y sin tumbar nada si falla. */
+    private fun exportClosed(pkg: String, sessionId: Long) {
+        scope.launch {
+            runCatching {
+                if (InspectorSettings.getInstance(applicationContext).exportOnClose.first()) exporter.exportToDocuments(pkg, sessionId)
+            }.onFailure { Log.w("Inspector", "exportar $pkg/$sessionId", it) }
+        }
+    }
+
     fun storeFor(pkg: String): SessionStore = SessionStores.get(applicationContext, pkg)
+
+    private val captureDir by lazy { File(filesDir, "capture") }
+
+    /** Configuraciones de captura de objetos de [pkg] (nombres reales, como mucho 32). */
+    fun captureConfigs(pkg: String): List<CaptureConfig> = CaptureConfigStore.load(captureDir, pkg)
+
+    /** Guarda las configuraciones; devuelve cuántas quedaron fuera por el tope de 32 (la UI debe decirlo). Aplican al siguiente lanzamiento o reconexión. */
+    fun saveCaptureConfigs(pkg: String, list: List<CaptureConfig>): Int = CaptureConfigStore.save(captureDir, pkg, list)
+
+    /** Capturas guardadas de una sesión con nombres reales (bloqueante: usar fuera del hilo principal). */
+    fun captureRepo(pkg: String, sessionId: Long, version: String): CaptureRepo {
+        val d = runCatching { mappings.get(pkg, version) }.getOrNull()
+        return CaptureRepo(storeFor(pkg), sessionId, NameResolver.of(d), d)
+    }
+
+    /** Consultas de memoria de la conexión viva de [pkg] con nombres reales y lo visto guardado en la sesión; null sin conexión. Bloqueante (mapping): usar en IO. */
+    fun memoryRepo(pkg: String, sessionId: Long, version: String): MemoryRepo? {
+        val rpc = controller.rpc(pkg) ?: return null
+        val d = runCatching { mappings.get(pkg, version) }.getOrNull()
+        return MemoryRepo(rpc, MemoryStore(storeFor(pkg)), sessionId, NameResolver.of(d), d, System::currentTimeMillis)
+    }
 
     // Para las consultas de la PC (QueryHandlers).
     fun mappingFor(pkg: String, version: String) = mappings.get(pkg, version)
     fun mappingInfo(pkg: String) = mappings.info(pkg)
+    /** Consultas de memoria de la conexión actual de [pkg] (null sin conexión). */
+    fun rpc(pkg: String) = controller.rpc(pkg)
+    /** Manda ya un gancho de captura nuevo (ver [SessionController.addCapture]). */
+    fun addCapture(pkg: String, cfg: CaptureConfig) = controller.addCapture(pkg, cfg)
     fun saveMapping(pkg: String, version: String, input: java.io.InputStream, max: Long) = mappings.save(pkg, version, input, max)
 
     /** Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir). */

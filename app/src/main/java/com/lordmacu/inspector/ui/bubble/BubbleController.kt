@@ -31,13 +31,19 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.lordmacu.inspector.service.ForegroundApp
 import com.lordmacu.inspector.service.InspectorConnection
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.store.SnapshotInfo
+import com.lordmacu.inspector.store.SnapshotStore
 import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.ui.inspect.OverlayHider
+import com.lordmacu.inspector.ui.inspect.ScreenCapturer
+import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiNode
 import com.lordmacu.inspector.ui.inspect.UiSnapshot
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
@@ -68,7 +74,9 @@ fun shouldShowBubble(foreground: String?, enabled: Set<String>, inspectorPkg: St
  * Burbuja overlay (TYPE_APPLICATION_OVERLAY) y su panel. La aloja [com.lordmacu.inspector.service.ForegroundWatcher];
  * todo se ejecuta en el hilo principal.
  */
-class BubbleController(private val context: Context, private val snapshotter: UiSnapshotter? = null) {
+class BubbleController(
+    private val context: Context, private val snapshotter: UiSnapshotter? = null, capturer: ScreenCapturer? = null,
+) : OverlayHider {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val settings = InspectorSettings.getInstance(context)
     // Una excepción de DataStore/SQLite en una corrutina de la burbuja se registra; nunca mata el proceso.
@@ -91,6 +99,7 @@ class BubbleController(private val context: Context, private val snapshotter: Ui
     fun start() {
         owner.start()
         InspectorConnection.bind(context)
+        scope.launch { live.collect { sweepMemStates(it) } }
         scope.launch {
             combine(ForegroundApp.pkg, settings.enabledApps) { fg, en ->
                 fg.takeIf { shouldShowBubble(fg, en, context.packageName) }
@@ -153,6 +162,78 @@ class BubbleController(private val context: Context, private val snapshotter: Ui
         val version = svc.storeFor(pkg).sessions().firstOrNull { it.id == sessionId }?.versionName ?: versionOf(pkg)
         svc.mappingFor(pkg, version)
     }.getOrNull()
+
+    // ---- Memoria y capturas de objetos (todo bloqueante: llamar en IO) ----
+
+    private fun sessionVersion(svc: com.lordmacu.inspector.service.InspectorService, pkg: String, sessionId: Long) =
+        svc.storeFor(pkg).sessions().firstOrNull { it.id == sessionId }?.versionName ?: versionOf(pkg)
+
+    /** Consultas de memoria de la conexión viva; null si no hay. */
+    internal fun memoryEnv(pkg: String, sessionId: Long): MemEnv? {
+        val svc = InspectorConnection.service.value ?: return null
+        val repo = svc.memoryRepo(pkg, sessionId, sessionVersion(svc, pkg, sessionId)) ?: return null
+        val rpc = svc.rpc(pkg) ?: return null
+        val d = deobfuscatorFor(pkg, sessionId)
+        return MemEnv(repo, com.lordmacu.inspector.memory.RepoMemorySource(repo, rpc), NameResolver.of(d), d)
+    }
+
+    private val memStates = HashMap<String, Pair<Long, MemoryUiState>>()
+
+    /** Suelta el estado de Memoria de las sesiones que terminaron o ya no son la actual (cancela grabación y consultas). */
+    private fun sweepMemStates(m: Map<String, LiveSession>) {
+        val it = memStates.entries.iterator()
+        while (it.hasNext()) {
+            val (pkg, v) = it.next()
+            val s = m[pkg]
+            if (s == null || s.sessionId != v.first || s.state == SessionState.ENDED || s.state == SessionState.FAILED) { v.second.dispose(); it.remove() }
+        }
+    }
+
+    /** Estado de la pestaña Memoria de la sesión (vive aquí, no en la composición: replegar el panel no cancela nada). Hilo principal. */
+    internal fun memoryState(pkg: String, sessionId: Long): MemoryUiState {
+        memStates[pkg]?.let { if (it.first == sessionId) return it.second else it.second.dispose() }
+        return MemoryUiState(scope).also { memStates[pkg] = sessionId to it }
+    }
+
+    internal fun captureRepo(pkg: String, sessionId: Long): com.lordmacu.inspector.capture.CaptureRepo? {
+        val svc = InspectorConnection.service.value ?: return null
+        return svc.captureRepo(pkg, sessionId, sessionVersion(svc, pkg, sessionId))
+    }
+
+    fun captureConfigs(pkg: String) = InspectorConnection.service.value?.captureConfigs(pkg) ?: emptyList()
+
+    /** Cuántas configuraciones quedaron fuera por el tope; null si el servicio no está. */
+    fun saveCaptureConfigs(pkg: String, list: List<com.lordmacu.inspector.capture.CaptureConfig>): Int? =
+        InspectorConnection.service.value?.saveCaptureConfigs(pkg, list)
+
+    // ---- Instantánea con captura de pantalla ----
+
+    /** null si el servicio no puede capturar. */
+    val screenshots: ScreenshotTaker? = capturer?.let { ScreenshotTaker(it, this) }
+
+    /** Overlays que no deben salir en la captura; INVISIBLE (no se quitan) para volver al mismo estado. */
+    private fun overlayViews(): List<View> = listOfNotNull(bubble, panel, highlightView, pointer)
+
+    private var hiddenFrom: Map<View, Int>? = null
+
+    override suspend fun hide() = withContext(Dispatchers.Main) {
+        val views = overlayViews()
+        hiddenFrom = views.associateWith { it.visibility }
+        views.forEach { it.visibility = View.INVISIBLE }
+    }
+
+    /** Devuelve a cada vista la visibilidad que tenía antes de [hide]. */
+    override suspend fun restore() = withContext(Dispatchers.Main) {
+        hiddenFrom?.forEach { (v, vis) -> v.visibility = vis }
+        hiddenFrom = null
+    }
+
+    /** Toma y guarda una instantánea de [pkg] con su sesión; el texto del fallo (en español) va en el Result. */
+    internal suspend fun takeSnapshot(pkg: String, live: LiveSession?): Result<SnapshotInfo> = runCatching {
+        val store = withContext(Dispatchers.IO) { SessionStores.get(context, pkg) }
+        // El árbol y el PNG se leen/guardan fuera del hilo principal; ocultar/restaurar se pasan al principal por su cuenta.
+        withContext(Dispatchers.IO) { SnapshotStore.capture(store, pkg, live, snapshotter, screenshots) }
+    }.onFailure { if (it !is IllegalStateException) Log.e(TAG, "instantánea", it) }
 
     // ---- Interfaz: señalar un elemento y resaltarlo ----
 

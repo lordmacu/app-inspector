@@ -8,6 +8,7 @@ import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.WireValue
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -242,7 +243,7 @@ class SessionStoreTest {
             db.version = 3
         }
         val s = SessionStore(ctx, "com.mig3")
-        assertEquals(4, s.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
         val info = s.sessions().single()
         assertEquals(2L, info.eventCount); assertEquals(1L, info.hookCount); assertEquals(2L, info.dropped)
         assertEquals(2, s.events(1, 0, 10).size)
@@ -257,6 +258,81 @@ class SessionStoreTest {
         val again = SessionStore(ctx, "com.mig3")
         assertEquals(1, again.screens(1).size); assertEquals(1, again.hooks(1, 0, 10, "net").size)
     }
+    /** Review Focus 4: base v4 final de la fase 3 armada a mano. */
+    @Test fun migratesV4ToV5WithoutLoss() {
+        val f = ctx.getDatabasePath("com.mig4.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                    "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
+                    "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL(
+                "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "key INTEGER NOT NULL, class_sig TEXT NOT NULL, name TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY(session_id, key))",
+            )
+            db.execSQL(
+                "CREATE TABLE threads(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "tid INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, tid))",
+            )
+            db.execSQL(
+                "CREATE TABLE events(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
+                    "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+            db.execSQL(
+                "CREATE TABLE hook_defs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "hook_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, hook_id))",
+            )
+            db.execSQL(
+                "CREATE TABLE hooks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, " +
+                    "obj_id INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_hooks_session_seq ON hooks(session_id, seq)")
+            db.execSQL("CREATE INDEX idx_hooks_session_hook_seq ON hooks(session_id, hook_id, seq)")
+            db.execSQL("CREATE INDEX idx_hooks_session_cat_seq ON hooks(session_id, category, seq)")
+            db.execSQL("INSERT INTO sessions VALUES(1,'a','1.0',10,100,200,2,2,1)")
+            db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
+            db.execSQL("INSERT INTO threads VALUES(1,1,'main')")
+            val p = ValueCodec.encode(WireValue.Void)
+            for (seq in 1..2) db.execSQL("INSERT INTO events VALUES(1,?,1,?,1,0,4,0,?)", arrayOf<Any>(seq, seq, p))
+            db.execSQL("INSERT INTO hook_defs VALUES(1,1,'net','tls.read')")
+            db.execSQL("INSERT INTO hooks VALUES(1,1,1,1,1,0,0,'net',?)", arrayOf<Any>(ValueCodec.encodeList(emptyList())))
+            db.execSQL(
+                "CREATE TABLE screens(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, obj_id INTEGER NOT NULL, parent_id INTEGER, " +
+                    "start_ts INTEGER NOT NULL, end_ts INTEGER, start_seq INTEGER NOT NULL, end_seq INTEGER, PRIMARY KEY(session_id, id))",
+            )
+            db.execSQL(
+                "CREATE TABLE ui_marks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "seq INTEGER NOT NULL, ts INTEGER NOT NULL, kind INTEGER NOT NULL, cls TEXT NOT NULL, view_id TEXT NOT NULL, " +
+                    "text TEXT NOT NULL, bounds TEXT NOT NULL, trace_seq INTEGER NOT NULL, PRIMARY KEY(session_id, seq))",
+            )
+            db.execSQL("INSERT INTO screens VALUES(1,1,'activity','Main',5,NULL,1,NULL,1,NULL)")
+            db.execSQL("INSERT INTO ui_marks VALUES(1,1,1,1,'Button','id','ok','0,0,1,1',1)")
+            db.version = 4
+        }
+        val s = SessionStore(ctx, "com.mig4")
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
+        val info = s.sessions().single()
+        assertEquals(2L, info.eventCount); assertEquals(1L, info.hookCount); assertEquals(2L, info.dropped)
+        assertEquals(null, info.nativeLibs); assertEquals(null, info.importedFrom); assertFalse(info.objIndexed)
+        assertEquals(2, s.events(1, 0, 10).size)
+        assertEquals(1, s.hooks(1, 0, 10, "net").size)
+        assertEquals(1, s.methods(1).size); assertEquals(1, s.threads(1).size)
+        assertEquals(1, s.screens(1).size); assertEquals(1, s.marks(1, 0, 10).size)
+        // tablas nuevas presentes y la sesión vieja sigue aceptando datos; reabrir no pierde nada
+        s.appendBatch(1, listOf(AgentMessage.Enter(9, 1, 0, 4, listOf(WireValue.Obj("La;", 3)))))
+        s.setNativeLibs(1, "[]")
+        s.close()
+        val again = SessionStore(ctx, "com.mig4")
+        assertEquals(3, again.events(1, 0, 10).size)
+        assertEquals("[]", again.sessions().single().nativeLibs)
+    }
+
 
     @Test fun onOpenCreatesV4TablesWhenMissing() {
         val s = SessionStore(ctx, "com.open4")
@@ -343,5 +419,166 @@ class SessionStoreTest {
     @Test fun invalidPackageRejected() {
         assertThrows(IllegalArgumentException::class.java) { SessionStore(ctx, "../evil") }
         assertThrows(IllegalArgumentException::class.java) { SessionStore(ctx, "nodots") }
+    }
+
+    /** DDL v6 = el vigente sin lo de la v7 (la v7 solo agrega tablas y columnas de `sessions`); v5 = además sin las de memoria. */
+    private fun createV6(db: android.database.sqlite.SQLiteDatabase) {
+        SessionStore.createSchema(db)
+        for (t in SessionStore.ANA_TABLES) db.execSQL("DROP TABLE $t")
+        db.execSQL("DROP TABLE sessions")  // sin claves foráneas activas en esta conexión: las hijas no se tocan
+        db.execSQL(
+            "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
+                "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0, " +
+                "native_libs TEXT, imported_from TEXT, obj_index INTEGER NOT NULL DEFAULT 0, " +
+                "obj_idx_ev INTEGER NOT NULL DEFAULT 0, obj_idx_hk INTEGER NOT NULL DEFAULT 0)",
+        )
+    }
+
+    private fun shape(db: android.database.sqlite.SQLiteDatabase): Set<String> = buildSet {
+        val names = db.rawQuery("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'", null)
+            .use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+        for ((n, t) in names) {
+            add("$t:$n")
+            if (t == "table") db.rawQuery("PRAGMA table_info($n)", null).use { c ->
+                while (c.moveToNext()) add("$n.${c.getString(1)}|${c.getString(2)}|${c.getInt(3)}|${c.getString(4)}|${c.getInt(5)}")
+            }
+        }
+    }
+
+    private fun freshShape(): Set<String> {
+        val fresh = android.database.sqlite.SQLiteDatabase.create(null)
+        SessionStore.createSchema(fresh)
+        return shape(fresh).also { fresh.close() }
+    }
+
+    private fun count(s: SessionStore, t: String) = s.readableDatabase.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
+
+    @Test fun migratesV5ToV7WithoutLoss() {
+        val f = ctx.getDatabasePath("com.mig5.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            createV6(db)
+            for (t in SessionStore.MEM_TABLES) db.execSQL("DROP TABLE $t")
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped,event_count,hook_count) VALUES(1,'a','1.0',10,100,200,2,2,1)")
+            db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
+            db.execSQL("INSERT INTO threads VALUES(1,1,'main')")
+            val p = ValueCodec.encode(WireValue.Void)
+            for (seq in 1..2) db.execSQL("INSERT INTO events VALUES(1,?,1,?,1,0,4,0,?)", arrayOf<Any>(seq, seq, p))
+            db.execSQL("INSERT INTO hook_defs VALUES(1,1,'net','tls.read')")
+            db.execSQL("INSERT INTO hooks VALUES(1,1,1,1,1,0,0,'net',?)", arrayOf<Any>(ValueCodec.encodeList(emptyList())))
+            db.execSQL("INSERT INTO screens VALUES(1,1,'activity','Main',5,NULL,1,NULL,1,NULL)")
+            db.execSQL("INSERT INTO obj_refs VALUES(1,9,0,1,0)")
+            db.version = 5
+        }
+        val s = SessionStore(ctx, "com.mig5").also { it.indexObjects = false }
+        assertEquals(7, s.readableDatabase.version)
+        assertEquals(freshShape(), shape(s.readableDatabase))
+        assertEquals(2, s.events(1, 0, 10).size); assertEquals(1, s.hooks(1, 0, 10, "net").size)
+        assertEquals(1, s.methods(1).size); assertEquals(1, s.screens(1).size)
+        assertEquals(1, count(s, "obj_refs"))
+        for (t in SessionStore.MEM_TABLES + SessionStore.ANA_TABLES) assertEquals(t, 0, count(s, t))
+        val cols = s.readableDatabase.rawQuery("PRAGMA table_info(heap_objects)", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(1)) } }
+        assertTrue("kind" in cols)
+        // y se puede guardar memoria en la sesión vieja
+        MemoryStore(s).saveHisto(1, com.lordmacu.inspector.memory.HeapHisto(0, 1, 2, 3, 4, emptyList()))
+        assertEquals(1, MemoryStore.histos(s, 1).size)
+        s.delete(1)
+        assertEquals(0, MemoryStore.histos(s, 1).size)
+    }
+
+    /** Base v6 de la fase 5 con datos de todas las fases: sube a v7 sin perder nada, se indexa y se borra entera. */
+    @Test fun migratesV6ToV7WithoutLoss() {
+        val f = ctx.getDatabasePath("com.mig6.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            createV6(db)
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped,event_count,hook_count) VALUES(1,'a','1.0',10,100,200,0,3,1)")
+            db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
+            db.execSQL("INSERT INTO threads VALUES(1,1,'main')")
+            val p = ValueCodec.encode(WireValue.Void)
+            for (seq in 1..2) db.execSQL("INSERT INTO events VALUES(1,?,1,?,1,0,4,0,?)", arrayOf<Any>(seq, seq, p))
+            db.execSQL("INSERT INTO events VALUES(1,3,0,3,1,0,4,0,?)", arrayOf<Any>(ValueCodec.encodeList(listOf(WireValue.Str("fx-mig-4242", false)))))
+            db.execSQL("INSERT INTO hook_defs VALUES(1,1,'net','tls.read')")
+            db.execSQL("INSERT INTO hooks VALUES(1,1,1,1,1,0,0,'net',?)", arrayOf<Any>(ValueCodec.encodeList(emptyList())))
+            db.execSQL("INSERT INTO screens VALUES(1,1,'activity','Main',5,NULL,1,NULL,1,NULL)")
+            db.execSQL("INSERT INTO obj_refs VALUES(1,9,0,1,0)")
+            db.execSQL("INSERT INTO heap_histos VALUES(1,1,5,3,10,300,4)")
+            db.execSQL("INSERT INTO heap_histo_rows VALUES(1,1,'La;',1,100)")
+            db.execSQL("INSERT INTO captures(session_id,id,ts,tid,hook_id,name,sig,phase,copies) VALUES(1,1,5,1,1,'Sesion.iniciar','()V',1,?)", arrayOf<Any>(byteArrayOf(1)))
+            db.execSQL("INSERT INTO capture_text VALUES(1,1,'valor','tk-7f3a')")
+            db.version = 6
+        }
+        val s = SessionStore(ctx, "com.mig6").also { it.indexObjects = false }
+        assertEquals(7, s.readableDatabase.version)
+        assertEquals(freshShape(), shape(s.readableDatabase))
+        assertEquals(3, s.events(1, 0, 10).size); assertEquals(1, s.hooks(1, 0, 10, "net").size)
+        assertEquals(1, s.methods(1).size); assertEquals(1, s.threads(1).size); assertEquals(1, s.screens(1).size)
+        assertEquals(1, count(s, "obj_refs")); assertEquals(1, count(s, "heap_histos")); assertEquals(1, count(s, "heap_histo_rows"))
+        assertEquals(1, count(s, "captures")); assertEquals(1, count(s, "capture_text WHERE text_lc='tk-7f3a'"))
+        for (t in SessionStore.ANA_TABLES) assertEquals(t, 0, count(s, t))
+        assertEquals(1, count(s, "sessions WHERE ana_event_seq=0 AND ana_hook_seq=0 AND prof_done=0"))
+        // el indexador de análisis trabaja sobre la sesión migrada
+        kotlinx.coroutines.runBlocking { assertTrue(com.lordmacu.inspector.analysis.AnalysisIndexer(s, 1).catchUp()) }
+        assertEquals(1, count(s, "val_fts_1 WHERE val_fts_1 MATCH '\"fx mig 4242\"'"))
+        s.writableDatabase.execSQL("INSERT INTO async_edges VALUES(1,'msg',7,1,1,2,2,3)")
+        s.writableDatabase.execSQL("INSERT INTO prof_methods VALUES(1,4,1,10,10,10,0)")
+        s.delete(1)
+        for (t in listOf("sessions", "events", "hooks", "obj_refs") + SessionStore.MEM_TABLES + SessionStore.ANA_TABLES) assertEquals(t, 0, count(s, t))
+        assertEquals(0, count(s, "sqlite_master WHERE name='val_fts_1'"))
+    }
+
+    /** Guarda para fases futuras: la base migrada desde v4 y la recién creada deben tener el MISMO esquema. */
+    @Test fun migratedSchemaEqualsFreshSchema() {
+        val f = ctx.getDatabasePath("com.parity.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            db.execSQL(
+                "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version_name TEXT NOT NULL, " +
+                    "pid INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, dropped INTEGER NOT NULL DEFAULT 0, " +
+                    "event_count INTEGER NOT NULL DEFAULT 0, hook_count INTEGER NOT NULL DEFAULT 0)",
+            )
+            db.execSQL(
+                "CREATE TABLE methods(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "key INTEGER NOT NULL, class_sig TEXT NOT NULL, name TEXT NOT NULL, sig TEXT NOT NULL, PRIMARY KEY(session_id, key))",
+            )
+            db.execSQL(
+                "CREATE TABLE threads(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "tid INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, tid))",
+            )
+            db.execSQL(
+                "CREATE TABLE events(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, " +
+                    "threw INTEGER NOT NULL DEFAULT 0, payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_events_session_seq ON events(session_id, seq)")
+            db.execSQL(
+                "CREATE TABLE hook_defs(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "hook_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id, hook_id))",
+            )
+            db.execSQL(
+                "CREATE TABLE hooks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, " +
+                    "ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, phase INTEGER NOT NULL, " +
+                    "obj_id INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL)",
+            )
+            db.execSQL("CREATE UNIQUE INDEX idx_hooks_session_seq ON hooks(session_id, seq)")
+            db.execSQL("CREATE INDEX idx_hooks_session_hook_seq ON hooks(session_id, hook_id, seq)")
+            db.execSQL("CREATE INDEX idx_hooks_session_cat_seq ON hooks(session_id, category, seq)")
+            db.execSQL(
+                "CREATE TABLE screens(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, obj_id INTEGER NOT NULL, parent_id INTEGER, " +
+                    "start_ts INTEGER NOT NULL, end_ts INTEGER, start_seq INTEGER NOT NULL, end_seq INTEGER, PRIMARY KEY(session_id, id))",
+            )
+            db.execSQL(
+                "CREATE TABLE ui_marks(session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, " +
+                    "seq INTEGER NOT NULL, ts INTEGER NOT NULL, kind INTEGER NOT NULL, cls TEXT NOT NULL, view_id TEXT NOT NULL, " +
+                    "text TEXT NOT NULL, bounds TEXT NOT NULL, trace_seq INTEGER NOT NULL, PRIMARY KEY(session_id, seq))",
+            )
+            db.version = 4
+        }
+        val migrated = SessionStore(ctx, "com.parity").also { it.indexObjects = false }
+        val a = shape(migrated.readableDatabase); val b = freshShape()
+        assertEquals("solo migrada: ${a - b}; solo nueva: ${b - a}", b, a)
+        migrated.close()
     }
 }

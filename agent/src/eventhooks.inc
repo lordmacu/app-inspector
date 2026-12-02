@@ -92,8 +92,8 @@ const HookSpec kEventHooks[] = {
     {BDCL, "<init>", "(" STR STR "Ljava/lang/ClassLoader;[Ljava/lang/ClassLoader;[Ljava/lang/ClassLoader;Z)V", "dex", "dex.load",
      {ARG(0)}, {}},
     {BDCL, "<init>", "([Ljava/nio/ByteBuffer;" STR "Ljava/lang/ClassLoader;)V", "dex", "dex.load", {BUFFER_BYTES(0)}, {}},
-    {"java/lang/Runtime", "loadLibrary0", "(Ljava/lang/ClassLoader;Ljava/lang/Class;" STR ")V", "lib", "lib.load", {ARG(2)}, {}},
-    {"java/lang/Runtime", "load0", "(Ljava/lang/Class;" STR ")V", "lib", "lib.load", {ARG(1)}, {}},
+    {"java/lang/Runtime", "loadLibrary0", "(Ljava/lang/ClassLoader;Ljava/lang/Class;" STR ")V", "lib", "lib.load", {ARG(2)}, {}, 0, -1, markNativeDirty},
+    {"java/lang/Runtime", "load0", "(Ljava/lang/Class;" STR ")V", "lib", "lib.load", {ARG(1)}, {}, 0, -1, markNativeDirty},
     // --- excepciones: las emite events.cpp desde los eventos JVMTI Exception/ExceptionCatch (ganchos "virtuales") ---
     {nullptr, nullptr, nullptr, "exception", "exception.throw", {}, {}, kHookVirtual},
     {nullptr, nullptr, nullptr, "exception", "exception.catch", {}, {}, kHookVirtual},

@@ -1,0 +1,8 @@
+# e2e-text (Task 5): un paso por linea. Antes: escenario text (Contacto.ACTUAL con correo y firma).
+text "correo-fx@ejemplo.test" in=s,b
+text "CORREO-FX@EJEMPLO.TEST" ci in=s
+text "CORREO-FX@EJEMPLO.TEST" in=s
+text 636f7272656f2d6678 hex in=b
+text "a" max=5
+find Lcom/lordmacu/fixture/mem/Contacto; max=2
+refs @6

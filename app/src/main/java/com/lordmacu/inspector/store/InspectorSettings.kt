@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -55,6 +56,13 @@ class InspectorSettings private constructor(context: Context) {
     private fun writeEnabledFile(apps: Set<String>) {
         writeAtomically(File(filesDir, "enabled-apps.txt"), apps.sorted().joinToString("") { "$it\n" }.toByteArray())
     }
+
+    private val exportOnCloseKey = booleanPreferencesKey("export_on_close")
+
+    /** Exportar cada sesión a Documents/AppInspector al cerrarla (por defecto NO: el archivo puede incluir tokens y capturas). */
+    val exportOnClose: Flow<Boolean> = store.data.map { it[exportOnCloseKey] ?: false }
+
+    suspend fun setExportOnClose(on: Boolean) { store.edit { it[exportOnCloseKey] = on } }
 
     private fun incKey(pkg: String) = stringPreferencesKey("include:$pkg")
     private fun excKey(pkg: String) = stringPreferencesKey("exclude:$pkg")

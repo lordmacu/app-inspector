@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "com.lordmacu.fixture"
     compileSdk = 36
+    ndkVersion = "26.1.10909125"
 
     defaultConfig {
         applicationId = "com.lordmacu.fixture"
@@ -14,6 +15,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        ndk { abiFilters += listOf("x86_64", "arm64-v8a") }
     }
     buildTypes {
         release {
@@ -27,6 +29,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     buildFeatures { compose = true }
     kotlinOptions { jvmTarget = "17" }
 }

@@ -10,4 +10,7 @@ data class SessionInfo(
     val eventCount: Long,
     val dropped: Long,
     val hookCount: Long = 0,
+    val nativeLibs: String? = null,
+    val importedFrom: String? = null,
+    val objIndexed: Boolean = true,
 )
