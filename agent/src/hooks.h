@@ -66,6 +66,20 @@ void hooksLogStats();
 // true si el gancho ya quedo "(no disponible)" (p. ej. entrada invalida): events.cpp no habilita su evento.
 bool hooksUnavailable(uint16_t id);
 
+// --- Categorias activables (fase 6): "async" arranca apagada; las demas siempre encendidas ---
+// Una entrada de una categoria apagada se arma igual (HOOK_DEF, Armed publicado) pero sin breakpoints.
+// Solo hilo servidor / VMInit, nunca un callback: bajo el lock de armado pone o quita los breakpoints de los armados de
+// la categoria (bpActionFor). Una categoria que no es activable se ignora.
+void hooksSetCategoryEnabled(jvmtiEnv* ti, const char* category, bool on);
+// Atomico por categoria; lo consulta el armado (ClassPrepare, HOOKS_ADD, cfg=). true para las no activables.
+bool hooksCategoryEnabled(const char* category);
+// Logica pura: que hacer con los breakpoints de un gancho segun si esta instalado, si ya los tiene y su categoria.
+enum class BpAction : uint8_t { None, Set, Clear };
+inline BpAction bpActionFor(bool installed, bool hasBreakpoint, bool categoryOn) {
+  if (!installed || hasBreakpoint == categoryOn) return BpAction::None;
+  return categoryOn ? BpAction::Set : BpAction::Clear;
+}
+
 // Topes vigentes de STRING y BYTES (CMD_LIMITS); los provee agent.cpp.
 uint32_t currentMaxStr();
 uint32_t currentMaxBytes();

@@ -16,6 +16,10 @@ ok Lx/A;|m|()V|c|c.n|this.names:[Ljava/lang/String;|
 ok Lx/A;|m|()V|c|c.n|this.a:Lx/B;.b:Lx/C;.c:I|
 ok Lx/A;|m|(IIIIIIIIIIII)V|c_2|c.n_2|arg11|
 ok Lx/A;|m|()V|c|c.n|this,id,this,id,this,id,this,id|id
+ok Lkotlinx/coroutines/DispatchedTask;|run|()V|async|async.co.run|this|id
+ok Lkotlinx/coroutines/scheduling/CoroutineScheduler;|dispatch|(Ljava/lang/Runnable;Lkotlinx/coroutines/scheduling/TaskContext;Z)V|async|async.co.post|arg0|
+ok Lkotlinx/coroutines/scheduling/CoroutineScheduler;|dispatch|(Ljava/lang/Runnable;ZZ)V|async|async.co.post|arg0|
+ok Lkotlinx/coroutines/android/HandlerContext;|dispatch|(Lkotlin/coroutines/CoroutineContext;Ljava/lang/Runnable;)V|async|async.co.post|arg1|
 bad Lx/A;|m|()V|c|c.n||this
 bad Lx/A;|m|(I)V|c|c.n||arg0
 bad Lx/A;|m|()Z|c|c.n||this.a:I

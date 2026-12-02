@@ -3,8 +3,10 @@ package com.lordmacu.inspector.service
 import com.lordmacu.inspector.capture.CaptureConfig
 import com.lordmacu.inspector.capture.CapturePlanner
 import com.lordmacu.inspector.daemon.InspectorDaemon
+import com.lordmacu.inspector.mapping.AsyncHookPlanner
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.FilterTranslator
+import com.lordmacu.inspector.mapping.Plan
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.FilterSet
@@ -142,7 +144,10 @@ class SessionController(
             } catch (e: OutOfMemoryError) {
                 notices += "El mapping de R8 es demasiado grande: se usan los nombres reales"; null
             }
-            val plan = ScreenHookPlanner.plan(d)
+            // Pantallas (androidx) + corrutinas (async, fase 6): mismo archivo de arranque y mismo HOOKS_ADD. El plan de
+            // pantallas se conserva aparte: el resumen "Pantallas: N instalados…" cuenta solo su porción (las async van al final).
+            val screenPlan = ScreenHookPlanner.plan(d)
+            val plan = AsyncHookPlanner.plan(d).let { a -> Plan(screenPlan.lines + a.lines, screenPlan.skipped + a.skipped) }
             // Capturas de objetos (nota: el archivo de arranque cuenta como mucho 256 ganchos en el agente, kLaunchMaxHooks; las que sobren se reponen con el HOOKS_ADD): planAll (real -> ofuscado, nombres únicos); las que no tienen línea quedan visibles con su motivo.
             val capPlans = try { CapturePlanner.planAll(captureConfigs(pkg), d) } catch (e: Exception) {
                 notices += "No se pudieron leer las capturas de objetos (${e.message})"; emptyList()
@@ -257,7 +262,8 @@ class SessionController(
                         outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }
                     }
                     m is AgentMessage.HooksResult && m.reqId == hooksReq -> {
-                        val text = hooksSummary(m, plan.skipped.size)
+                        // Solo la porción de pantallas: las líneas async.co.* van al final del mismo HOOKS_ADD y no son pantallas.
+                        val text = hooksSummary(m.copy(results = m.results.take(screenPlan.lines.size)), screenPlan.skipped.size)
                         update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(screenHooks = text) }
                     }
                     else -> Unit
