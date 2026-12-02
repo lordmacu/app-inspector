@@ -298,7 +298,10 @@ void forEachTagged(jvmtiEnv* ti, JNIEnv* jni, const std::vector<jlong>& tags, Fn
     bool stop = false;
     for (auto& p : v) {
       // Un frame por objeto: lo que crea fn (campos, clases, firmas) se suelta enseguida, no crece con el pedido.
-      if (!stop && jni->PushLocalFrame(32) == JNI_OK) {
+      if (!stop && jni->PushLocalFrame(32) != JNI_OK) {  // sin memoria: no seguir con la OOM pendiente
+        jni->ExceptionClear();
+        stop = true;
+      } else if (!stop) {
         struct Pop { JNIEnv* j; ~Pop() { j->PopLocalFrame(nullptr); } } pop{jni};
         stop = !fn(p.second, p.first);
       }
@@ -513,8 +516,11 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (named.empty()) { rep.status(3, 0, 0, "no existe: ninguna clase cargada con esa firma"); return; }
   ClassRegistry& reg = classRegistry();
   TargetSet targets;
-  for (const auto& p : named)
+  bool untagged = false;  // alguna clase con esa firma quedo sin id (registro lleno): sus instancias no se buscan
+  for (const auto& p : named) {
     if (reg.idForTag(p.second)) targets.set(reg.idForTag(p.second));
+    else untagged = true;
+  }
   if (targets.empty()) { rep.status(5, 0, 0, kRegistryFull); return; }
   if (c.flags & FIND_SUB) {  // subclases e implementaciones: IsAssignableFrom antes del recorrido
     jint n = 0;
@@ -582,6 +588,7 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   });
   uint32_t count = static_cast<uint32_t>(std::min<uint64_t>(total, 0xFFFFFFFFu));
   if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar los objetos: pedi menos (max)");
+  else if (untagged) rep.status(5, count, pause, kRegistryFull);
   else if (more) rep.status(5, count, pause, ctx.aborted ? "tiempo agotado (10 s): hay mas" : "hay mas que el maximo pedido");
   else rep.status(0, count, pause, "ok");
 }
@@ -716,17 +723,17 @@ void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     ti->GetObjectHashCode(ref, &h);
     std::vector<ClassFields> chain;
     uint32_t ifc = 0;
-    bool chainDone = false;
+    int chainKind = -1;  // la cadena depende del tipo: STATIC_FIELD = la propia clase, FIELD = la clase del objeto
     for (size_t i : byTag[t]) {
       hashes[i] = h;
       const Ref& r = refs[i];
       if (r.kind != JVMTI_HEAP_REFERENCE_FIELD && r.kind != JVMTI_HEAP_REFERENCE_STATIC_FIELD) continue;
-      if (!chainDone) {
+      if (chainKind != r.kind) {
         jclass k = r.kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD ? static_cast<jclass>(jni->NewLocalRef(ref)) : jni->GetObjectClass(ref);
         chain = chainFields(ti, jni, k);
         ifc = interfaceFieldCount(ti, jni, k);
         jni->DeleteLocalRef(k);
-        chainDone = true;
+        chainKind = r.kind;
       }
       vias[i] = jvmtiFieldName(chain, ifc, r.index);
     }

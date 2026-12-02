@@ -210,6 +210,20 @@ class AgentRpcTest {
         assertEquals(3, (r2.await().exceptionOrNull() as MemoryException).status)
     }
 
+    @Test fun referrersFromOldAgentWithoutClosingStatusKeepsRefsOnTimeout() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.referrers(1) }
+        runCurrent()
+        f.rpc.onMessage(AgentMessage.HeapRefs(f.req(0), 0, listOf(com.lordmacu.inspector.wire.HeapRef(0, 9, "La;", 1, "[0]"))))
+        advanceTimeBy(AgentRpc.SHORT_MS + 1)
+        val v = r.await()
+        assertEquals(1, v.value.refs.size)
+        assertEquals(0L, v.pauseNs)
+        val none = async { runCatching { f.rpc.referrers(2) } }  // sin nada: el plazo sigue siendo error
+        advanceTimeBy(AgentRpc.SHORT_MS + 1)
+        assertEquals(4, (none.await().exceptionOrNull() as MemoryException).status)
+    }
+
     @Test fun referrersEndsOnReplyStatusWithPause() = runTest {
         val f = Fake(this)
         val r = async { f.rpc.referrers(1) }

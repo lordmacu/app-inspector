@@ -8,8 +8,11 @@
 #  (5) Review Focus 2: memory-leak, find Fuga max=1, sleep mientras el script lanza memory-free, open -> status 3.
 #  (6) escenario statics: Config MODO="prueba" NIVEL=7; Cache.INSTANCIA -> Cache con entradas; ConfigTardia "sin
 #      inicializar" y sin clinit-tardia en logcat (Review Focus 8); open MODO -> status 6. (7) classes Lno/Existe; -> 3.
-# Uso: tools\e2e-heap.ps1 [-Serial <serie>]  (sin -Serial: presta el emulador con emu.ps1) [-Build] [-KeepDevice]
-param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice)
+#  -CheckJni: la fixture corre con CheckJNI (setprop dalvik.vm.checkjni true antes del launch: la VM nueva de app_process
+#      del wrap la lee; los flags de zygote no cruzan el exec) y ademas se corren pedidos grandes (checkjni-steps.txt):
+#      sin abortos de JNI y la app viva. La propiedad vuelve a false en el finally.
+# Uso: tools\e2e-heap.ps1 [-Serial <serie>]  (sin -Serial: presta el emulador con emu.ps1) [-Build] [-KeepDevice] [-CheckJni]
+param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$CheckJni)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -84,7 +87,7 @@ try {
     & $adb -s $Serial push $tmp /data/local/tmp/enabled-apps.txt | Out-Null
     Sh "su 0 mkdir -p /data/data/$insp/files; su 0 cp /data/local/tmp/enabled-apps.txt $allow; su 0 chown ${uid}:${uid} /data/data/$insp/files $allow; su 0 restorecon -R /data/data/$insp/files" | Out-Null
     $res['Allowlist con la fixture'] = ((Sh "su 0 cat $allow") -split "`r?`n" -contains $pkg)
-    foreach ($f in 'heap-steps.txt', 'statics-steps.txt') {
+    foreach ($f in 'heap-steps.txt', 'statics-steps.txt', 'checkjni-steps.txt') {
         & $adb -s $Serial push "$PSScriptRoot\e2e-data\$f" "/data/local/tmp/fx-$f" | Out-Null
         Sh "chmod 644 /data/local/tmp/fx-$f" | Out-Null
     }
@@ -94,6 +97,7 @@ try {
     & $adb -s $Serial push $cfg /data/local/tmp/fx-heap.cfg | Out-Null
     Sh "chmod 644 /data/local/tmp/fx-heap.cfg" | Out-Null
 
+    if ($CheckJni) { Sh "su 0 setprop dalvik.vm.checkjni true" | Out-Null }
     # ---- lanzar con traza desde el arranque ----
     Sh "am force-stop $pkg" | Out-Null
     & $adb -s $Serial logcat -c | Out-Null
@@ -103,6 +107,7 @@ try {
     $res['ctl launch --trace -> ok <pid>'] = ($appPid -ne '')
     if (-not $appPid) { throw 'no se pudo lanzar la fixture con el agente' }
     $res['la fixture arranco (result=)'] = (WaitLog 'result=' 180)
+    if ($CheckJni) { $res['(CheckJNI) CheckJNI is ON en el proceso de la fixture'] = (((& $adb -s $Serial logcat -d "--pid=$appPid") -join "`n") -match 'CheckJNI is ON') }
     $res['escenario memory'] = (Scenario 'memory' 'memory-done')
     $res['escenario memory-leak'] = (Scenario 'memory-leak' 'memory-leak-done total=')
 
@@ -171,6 +176,23 @@ try {
     $res['(7) classes Lno/Existe; -> status 3'] = Has $ls '^\[mem\] status 3 no existe .* req=6 '
     $res['(6-7) la fixture sigue viva'] = Alive $appPid
 
+    if ($CheckJni) {
+        # ---- pedidos grandes bajo CheckJNI: ~50 000 HEAP_OBJECT, estaticos de clases con muchos campos, refs ----
+        $fj = "$env:TEMP\e2e-heap-jni-$Serial.txt"
+        $p = StartCtl "mem $appPid --steps /data/local/tmp/fx-checkjni-steps.txt" $fj
+        if (-not $p.WaitForExit(300000)) { $p.Kill() }
+        $lj = Lines $fj
+        Write-Host "--- mem checkjni-steps (sin las lineas obj) ---`n$(($lj | Where-Object { $_ -notmatch '^\[mem\] obj #' }) -join "`n")`n$((Count $lj '^\[mem\] obj #')) objetos`n----------------------"
+        $res['(CheckJNI) find HashMap$Node max=20000'] = Has $lj '^\[mem\] status [05] .* req=1 '
+        $res['(CheckJNI) find Object sub max=30000'] = Has $lj '^\[mem\] status [05] .* req=2 '
+        $res['(CheckJNI) mas de 45 000 objetos enviados'] = ((Count $lj '^\[mem\] obj #') -gt 45000)
+        $res['(CheckJNI) estaticos de Character'] = Has $lj '^\[mem\] est.ticos Ljava/lang/Character; '
+        $res['(CheckJNI) estaticos de KeyEvent'] = Has $lj '^\[mem\] est.ticos Landroid/view/KeyEvent; '
+        $res['(CheckJNI) refs cierra con REPLY_STATUS'] = Has $lj '^\[mem\] status [05] .* req=6 '
+        $jni = (& $adb -s $Serial logcat -d "--pid=$appPid") -join "`n"
+        $res['(CheckJNI) sin JNI DETECTED ERROR ni abort'] = -not ($jni -match 'JNI DETECTED ERROR|Abort message|Fatal signal')
+        $res['(CheckJNI) la fixture sigue viva'] = Alive $appPid
+    }
     $res["wrap.$pkg vacio"] = ((Sh "getprop wrap.$pkg").Trim() -eq '')
     $all = (& $adb -s $Serial logcat -d) -join "`n"
     $res['Sin FATAL EXCEPTION ni Fatal signal de la fixture'] = (-not (($all -match "Process: $([regex]::Escape($pkg)), PID: $appPid\b") -or ($all -match "Fatal signal .* pid $appPid \(")))
@@ -178,6 +200,7 @@ try {
     $res['sin errores del script'] = $false
     Write-Host $_
 } finally {
+    if ($CheckJni -and $Serial) { & $adb -s $Serial shell "su 0 setprop dalvik.vm.checkjni false" | Out-Null }
     if ($leased -and -not $KeepDevice) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner $owner | Out-Host }
 }
 Write-Host "`n===== RESUMEN e2e-heap ====="

@@ -91,7 +91,7 @@ class AgentRpc(
                 body { ch.receive() }
             }
         } catch (e: TimeoutCancellationException) {
-            throw MemoryException(4, "El agente no respondió a tiempo")
+            throw MemoryException(4, TIMEOUT)
         } finally {
             pending.remove(id)
             ch.close()
@@ -188,8 +188,10 @@ class AgentRpc(
      */
     suspend fun referrers(handle: Long, max: Int = 50): RpcResult<AgentMessage.HeapRefs> {
         need(AgentMessage.AgentCaps.HEAP)
-        return call(SHORT_MS, { Commands.objReferrers(it, handle, max) }) { next ->
-            var refs: AgentMessage.HeapRefs? = null
+        var refs: AgentMessage.HeapRefs? = null
+        // Un agente sin el REPLY_STATUS final (builds intermedios de la fase 5): al vencer el plazo se devuelve el
+        // HEAP_REFS ya recibido, sin pausa, en vez de perderlo.
+        return try { call(SHORT_MS, { Commands.objReferrers(it, handle, max) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.HeapRefs -> {
                     if (m.status != 0 && m.status != 5) throw MemoryException(m.status, statusMessage(m.status, ""))
@@ -203,6 +205,9 @@ class AgentRpc(
                 else -> unexpected()
             }
             @Suppress("UNREACHABLE_CODE") unexpected()
+        } } catch (e: MemoryException) {
+            val got = refs
+            if (e.status == 4 && e.message == TIMEOUT && got != null) RpcResult(got, got.status == 5, 0) else throw e
         }
     }
 
@@ -246,6 +251,7 @@ class AgentRpc(
     companion object {
         const val LONG_MS = 60_000L
         const val SHORT_MS = 10_000L
+        private const val TIMEOUT = "El agente no respondió a tiempo"
         private const val DISCONNECTED = "La app se desconectó"
 
         fun statusMessage(status: Int, detail: String): String = when (status) {
