@@ -9,11 +9,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 data class MappingInfo(val version: String, val classes: Int, val date: Long)
 
-/** `root/<pkg>/<versión>.txt` (+ `.n` con el número de clases). Caché en memoria de una sola app. */
+/** `root/<pkg>/<versión>.txt` (+ `.n` con el número de clases). Caché en memoria de dos mappings (la burbuja y una consulta de la PC). */
 class MappingStore(private val root: File) {
-    private var cachedKey: String? = null
-    private var cachedStamp = 0L
-    private var cached: Deobfuscator? = null
+    // clave -> (sello del archivo, mapping); LRU de 2 entradas, acceso bajo [lock]
+    private val cache = object : LinkedHashMap<String, Pair<Long, Deobfuscator>>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, Deobfuscator>>) = size > CACHE_SIZE
+    }
 
     // un candado por carpeta raíz, compartido entre instancias (el .tmp es común)
     private val lock = LOCKS.getOrPut(root.absoluteFile.normalize().path) { Any() }
@@ -41,7 +42,7 @@ class MappingStore(private val root: File) {
             tmpN.writeText(map.classCount.toString())
             move(tmpN, file(pkg, version, ".n")) // primero .n: info() lista por .txt
             move(tmp, dest)
-            cachedKey = key(pkg, version); cachedStamp = stamp(dest); cached = Deobfuscator(map)
+            cache[key(pkg, version)] = stamp(dest) to Deobfuscator(map)
             map.classCount
         } finally { tmp.delete(); tmpN.delete() }
     }
@@ -50,9 +51,9 @@ class MappingStore(private val root: File) {
         val f = file(pkg, version, ".txt")
         if (!f.isFile) return null
         val k = key(pkg, version)
-        if (k == cachedKey && stamp(f) == cachedStamp) return cached
+        cache[k]?.takeIf { it.first == stamp(f) }?.let { return it.second }
         val d = Deobfuscator(f.bufferedReader().use { R8Mapping.parse(it) })
-        cachedKey = k; cachedStamp = stamp(f); cached = d
+        cache[k] = stamp(f) to d
         d
     }
 
@@ -72,6 +73,7 @@ class MappingStore(private val root: File) {
 
     private companion object {
         val LOCKS = ConcurrentHashMap<String, Any>()
+        const val CACHE_SIZE = 2
 
         /** Reversible y sin colisiones (`a/b` ≠ `a_b`): se conservan `[A-Za-z0-9-]` y `.` (no al inicio); el resto, `_HH` por byte UTF-8. */
         fun enc(s: String): String {

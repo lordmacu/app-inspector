@@ -51,4 +51,14 @@ class QueryServerTest {
         server.leave()
         assertTrue(server.tryEnter())
     }
+
+    @Test fun busyNameIsRetriedUntilStopAndWarnsOnce() {
+        val srv = QueryServer(handlers, ownUid = 10_100, retryMs = 1)
+        var opens = 0; var busy = 0
+        val t = Thread { srv.run({ busy++ }) { if (++opens == 25) srv.stop(); throw java.io.IOException("Address already in use") } }
+        t.start(); t.join(5_000)
+        assertFalse(t.isAlive)
+        assertEquals(25, opens)  // reintenta mientras otro tiene el nombre y se detiene con stop()
+        assertEquals(1, busy)    // un solo aviso, tras ~5 s (10 intentos) ocupado
+    }
 }
