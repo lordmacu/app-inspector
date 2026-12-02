@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "emitter.h"
 #include "memwire.h"
 
 namespace {
@@ -253,13 +254,18 @@ TEST_CASE("CopyWriter: la raiz exacta al tope deja lugar a nNodos o no hay copia
   CHECK(b[1] == 0);
 }
 
-TEST_CASE("writeAllocStats recorta a los topes de u16/u8") {
+TEST_CASE("writeAllocStats recorta a los topes de u8 y a 1 MiB por trama") {
   std::vector<uint8_t> b;
   WireWriter w(b);
-  std::vector<MemRow> rows(70000, MemRow{"A", 1, 1});
   MemSite site{"A", 1, 1, std::vector<MemFrame>(300, MemFrame{"C", "m", 1})};
+  writeAllocStats(w, 1, 0, 0, 64, 0, 0, 0, 0, {}, {site});
+  size_t o = 4 + 1 + 4 + 1 + 8 + 4 + 8 * 4 + 2 + 2 + (4 + 1 + 16);
+  CHECK(b[o] == 255);  // frames recortados al u8
+  b.clear();
+  std::vector<MemRow> rows(70000, MemRow{"A", 1, 1});
   writeAllocStats(w, 1, 0, 0, 64, 0, 0, 0, 0, rows, {site});
-  size_t o = 4 + 1 + 4 + 1 + 8 + 4 + 8 * 4;
-  CHECK((b[o] | b[o + 1] << 8) == 0xFFFF);
-  CHECK(b.size() == 4 + 1 + 4 + 1 + 8 + 4 + 8 * 4 + 2 + 0xFFFF * (4 + 1 + 16) + 2 + (4 + 1 + 16) + 1 + 255 * (4 + 1 + 4 + 1 + 4));
+  CHECK(b.size() <= kMemReplyMaxBytes);
+  size_t n = 4 + 1 + 4 + 1 + 8 + 4 + 8 * 4;
+  CHECK((b[n] | b[n + 1] << 8) < 0xFFFF);
+  CHECK((b[n] | b[n + 1] << 8) > 40000);
 }

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "emitter.h"
+
 namespace insp {
 
 namespace {
@@ -70,15 +72,34 @@ void writeAllocStats(WireWriter& w, uint32_t reqId, uint8_t status, uint64_t dur
                      const std::vector<MemRow>& classes, const std::vector<MemSite>& sites) {
   w.begin(MSG_ALLOC_STATS); w.u32(reqId); w.u8(status); w.u64(durationNs); w.u32(sampleEvery); w.u64(totalCount);
   w.u64(totalBytes); w.u64(sampled); w.u64(lost);
-  size_t nc = std::min<size_t>(classes.size(), 0xFFFF), ns = std::min<size_t>(sites.size(), 0xFFFF);  // tope de los u16/u8
+  // Ademas de los topes de u16/u8, la trama entera cabe en kMemReplyMaxBytes (emitterReply rechaza una mayor).
+  size_t room = kMemReplyMaxBytes - 128;  // cabecera fija + holgura
+  size_t nc = 0, ns = 0;
+  for (; nc < std::min<size_t>(classes.size(), 0xFFFF); nc++) {
+    size_t sz = 4 + classes[nc].sig.size() + 16;
+    if (sz > room) break;
+    room -= sz;
+  }
+  std::vector<size_t> nfs;
+  for (; ns < std::min<size_t>(sites.size(), 0xFFFF); ns++) {
+    size_t sz = 4 + sites[ns].sig.size() + 16 + 1, nf = 0;
+    for (; nf < std::min<size_t>(sites[ns].frames.size(), 0xFF); nf++) {
+      size_t fz = 4 + sites[ns].frames[nf].cls.size() + 4 + sites[ns].frames[nf].method.size() + 4;
+      if (sz + fz > room) break;
+      sz += fz;
+    }
+    if (sz > room) break;
+    room -= sz;
+    nfs.push_back(nf);
+  }
+  ns = nfs.size();
   w.u16(static_cast<uint16_t>(nc));
   for (size_t i = 0; i < nc; i++) { w.str(classes[i].sig); w.u64(classes[i].count); w.u64(classes[i].bytes); }
   w.u16(static_cast<uint16_t>(ns));
   for (size_t i = 0; i < ns; i++) {
     const MemSite& s = sites[i];
-    size_t nf = std::min<size_t>(s.frames.size(), 0xFF);
-    w.str(s.sig); w.u64(s.count); w.u64(s.bytes); w.u8(static_cast<uint8_t>(nf));
-    for (size_t j = 0; j < nf; j++) { w.str(s.frames[j].cls); w.str(s.frames[j].method); w.i32(s.frames[j].line); }
+    w.str(s.sig); w.u64(s.count); w.u64(s.bytes); w.u8(static_cast<uint8_t>(nfs[i]));
+    for (size_t j = 0; j < nfs[i]; j++) { w.str(s.frames[j].cls); w.str(s.frames[j].method); w.i32(s.frames[j].line); }
   }
   w.end();
 }

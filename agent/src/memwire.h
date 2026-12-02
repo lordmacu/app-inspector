@@ -52,7 +52,7 @@ void writeAllocStats(WireWriter&, uint32_t reqId, uint8_t status, uint64_t durat
 // nunca deja mas de `cap` bytes: un campo o nodo que no cabe se quita entero (la copia sigue siendo valida). El value de
 // un campo lo escribe el llamador despues de field(); lo que se corta pone la bandera kCopyCut en finish. El vector tiene
 // que tener reservado cap + el mayor value posible (STRING/BYTES hasta el tope de LIMITS, 64 KiB), una vez por hilo: si no,
-// WireWriter realoca dentro del callback. El value de un campo se pasa del tope como mucho una vez antes de deshacerse; si se pasa del tope, la proxima llamada (o finish) lo deshace.
+// WireWriter realoca dentro del callback. Un value que se pasa del tope se deshace en la proxima llamada (o en finish).
 // Contenido: u8 version(1), u8 banderas, str paso, u16 hijoRaiz (0xFFFF = ninguno), value raiz, u16 nNodos,
 // nodos: str sig, u32 hash, u32 largoArreglo, u16 nCampos, (str nombre, str tipo, u16 hijo, value) x nCampos.
 class CopyWriter {

@@ -572,7 +572,7 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         replies.clear();
         // Contrapresion: con lo pendiente al cliente por encima de este umbral las respuestas se quedan en la cola (con su
         // cupo gastado: emitterReply devuelve false) en vez de empujar `pend` a kPendMax y pasar al envio bloqueante.
-        if (fd < 0 || pend.size() - pendOff <= kPendMax - kMemReplyQueueBytes - kReplyQueueBytes) {
+        if (fd < 0 || pend.size() - pendOff + chunk.size() + gReplySmall + gReplyMem <= kPendMax) {  // solo si cabe de verdad
           replies.swap(gReplies);  // del cliente actual (emitterDetach vacia la cola); sin cliente se descartan abajo
           gReplySmall = gReplyMem = 0;
         }
