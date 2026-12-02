@@ -85,6 +85,62 @@ object Commands {
     /** Tope de `len` (tipo + payload) de un comando en el agente. */
     const val MAX_COMMAND_BYTES = 64 * 1024
 
+    /** Tope de `len` de IV_NET_RULE_SET (0x93): cuerpo de hasta 4 MiB + 64 KiB (kMaxNetBody + kMaxIvCommand del agente). */
+    const val MAX_NET_RULE_COMMAND_BYTES = 4 * 1024 * 1024 + 64 * 1024
+    private const val MAX_NET_BODY = 4 * 1024 * 1024
+    private const val MAX_NET_PATTERN = 512
+    private const val MAX_HTTP_METHOD = 16
+
+    // Comandos de intervención (fase 7, 0x8C-0x95): todos con `u32 reqId != 0` primero. Solo con `allow intervene` y AGENT_CAPS INTERVENE.
+
+    /** [flags]: bit 1 una vez, bit 2 solo hilo principal. [line] -1 = entrada del método. [timeoutMs] 0 = por defecto. */
+    fun ivBpSet(reqId: Int, bpId: Int, classSig: String, method: String, sig: String, line: Int, flags: Int, timeoutMs: Int, cond: String): ByteArray {
+        require(flags in 0..3) { "flags fuera de rango: $flags" }
+        return iv(0x8C, reqId, le(2) { putShort(u16(bpId, "bpId")) } + str(classSig) + str(method) + str(sig) +
+            le(9) { putInt(line); put(flags.toByte()); putInt(timeoutMs) } + str(cond))
+    }
+    fun ivBpClear(reqId: Int, bpId: Int) = iv(0x8D, reqId, le(2) { putShort(u16(bpId, "bpId")) })
+
+    /** [parkId] -1 = todos los hilos detenidos (0xFFFFFFFF). [mode]: 0 continuar, 1 paso dentro, 2 paso por encima, 3 salir del método. */
+    fun ivResume(reqId: Int, parkId: Int, mode: Int): ByteArray {
+        require(mode in 0..3) { "modo fuera de rango: $mode" }
+        return iv(0x8E, reqId, le(5) { putInt(parkId); put(mode.toByte()) })
+    }
+    fun ivInspect(reqId: Int, parkId: Int, depth: Int) = iv(0x8F, reqId, le(6) { putInt(parkId); putShort(u16(depth, "depth")) })
+    fun ivSetLocal(reqId: Int, parkId: Int, depth: Int, slot: Int, v: InputValue) =
+        iv(0x90, reqId, le(8) { putInt(parkId); putShort(u16(depth, "depth")); putShort(u16(slot, "slot")) } + value(v))
+
+    /** [action] 0 devolver [v] sin ejecutar, 1 reemplazar el argumento [argIndex]; [flags] 1 = una vez. */
+    fun ivRuleSet(reqId: Int, ruleId: Int, classSig: String, method: String, sig: String, action: Int, argIndex: Int, v: InputValue, cond: String, flags: Int): ByteArray {
+        require(action in 0..1) { "acción fuera de rango: $action" }
+        require(argIndex in 0..255) { "argIndex fuera de rango: $argIndex" }
+        require(flags in 0..1) { "flags fuera de rango: $flags" }
+        return iv(0x91, reqId, le(2) { putShort(u16(ruleId, "ruleId")) } + str(classSig) + str(method) + str(sig) +
+            byteArrayOf(action.toByte(), argIndex.toByte()) + value(v) + str(cond) + byteArrayOf(flags.toByte()))
+    }
+    fun ivRuleClear(reqId: Int, ruleId: Int) = iv(0x92, reqId, le(2) { putShort(u16(ruleId, "ruleId")) })
+
+    fun ivNetRuleSet(reqId: Int, ruleId: Int, httpMethod: String, pattern: String, flags: Int, response: ByteArray): ByteArray {
+        require(flags in 0..1) { "flags fuera de rango: $flags" }
+        require(httpMethod.toByteArray(Charsets.UTF_8).size <= MAX_HTTP_METHOD) { "método HTTP de más de $MAX_HTTP_METHOD bytes" }
+        require(pattern.toByteArray(Charsets.UTF_8).size <= MAX_NET_PATTERN) { "patrón de más de $MAX_NET_PATTERN bytes" }
+        require(response.size <= MAX_NET_BODY) { "respuesta de ${response.size} bytes: el agente acepta hasta $MAX_NET_BODY" }
+        return iv(0x93, reqId, le(2) { putShort(u16(ruleId, "ruleId")) } + str(httpMethod) + str(pattern) +
+            byteArrayOf(flags.toByte()) + le(4) { putInt(response.size) } + response, MAX_NET_RULE_COMMAND_BYTES)
+    }
+    fun ivNetRuleClear(reqId: Int, ruleId: Int) = iv(0x94, reqId, le(2) { putShort(u16(ruleId, "ruleId")) })
+    fun ivClearAll(reqId: Int) = iv(0x95, reqId, ByteArray(0))
+
+    private fun u16(v: Int, what: String): Short { require(v in 0..0xFFFF) { "$what fuera de rango: $v" }; return v.toShort() }
+    private fun str(s: String) = s.toByteArray(Charsets.UTF_8).let { le(4) { putInt(it.size) } + it }
+    private fun value(v: InputValue) = ByteArrayOutputStream().also { InputValueCodec.encode(v, it) }.toByteArray()
+
+    private fun iv(type: Int, reqId: Int, body: ByteArray, max: Int = MAX_COMMAND_BYTES): ByteArray {
+        require(reqId != 0) { "reqId 0 está reservado" }
+        require(1 + 4 + body.size <= max) { "comando 0x%02X de ${1 + 4 + body.size} bytes: el agente acepta hasta $max".format(type) }
+        return frame(type, le(4) { putInt(reqId) } + body)
+    }
+
     private fun ByteArrayOutputStream.strList(list: List<String>) {
         write(le(2) { putShort(list.size.toShort()) })
         for (s in list) {

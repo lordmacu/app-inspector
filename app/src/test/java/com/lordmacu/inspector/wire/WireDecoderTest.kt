@@ -309,4 +309,48 @@ class WireDecoderTest {
         assertEquals(fffd, msg("ed a0 bd"))                                           // sustituto alto suelto
         assertEquals(fffd, msg("ed b8 80"))                                           // sustituto bajo suelto
     }
+
+    // Intervención (fase 7): los mismos bytes que agent/test/ivwire_test.cpp.
+    @Test fun ivEventGolden() {
+        val m = WireDecoder.decode(hex("14 0100000000000000 02000000 03 0400 0500000000000000 02000000 6f6b"))
+        assertEquals(IvEvent(1, 2, 3, 4, 5, "ok"), m)
+    }
+
+    private fun B.local(name: String, sig: String, slot: Int, handle: Long, v: B.() -> Unit) { str(name); str(sig); u16(slot); u64(handle); v() }
+
+    private val expectedLocals = listOf(
+        IvLocal("n", "I", 1, 0, WireValue.IntV(7)),
+        IvLocal("s", "Ljava/lang/String;", 2, 0, WireValue.Str("hi", false)),
+        IvLocal("o", "La;", 3, 99, WireValue.Obj("La;", 5)),
+    )
+    private fun B.threeLocals() {
+        u16(3)
+        local("n", "I", 1, 0) { u8(2); u32(7) }
+        local("s", "Ljava/lang/String;", 2, 0) { u8(8); u8(0); str("hi") }
+        local("o", "La;", 3, 99) { u8(9); str("La;"); u32(5) }
+    }
+
+    @Test fun ivParkedRoundTrip() {
+        val bytes = B().apply {
+            u8(0x11); u32(1); u16(2); u8(0); u64(3); u32(4); u32(5000); u64(6)
+            u16(2)
+            str("La;"); str("m"); str("()V"); u64(10); u32(-1)
+            str("Lb;"); str("n"); str("(I)I"); u64(11); u32(42)
+            threeLocals()
+        }.bytes()
+        val m = WireDecoder.decode(bytes) as IvParked
+        assertEquals(IvParked(1, 2, 0, 3, 4, 5000, 6, listOf(IvFrameInfo("La;", "m", "()V", 10, -1), IvFrameInfo("Lb;", "n", "(I)I", 11, 42)), expectedLocals), m)
+        for (k in 1 until bytes.size) assertThrows(ProtocolException::class.java) { WireDecoder.decode(bytes.copyOf(k)) }  // cualquier corte
+    }
+
+    @Test fun ivResumedRoundTrip() {
+        assertEquals(IvResumed(9, 1, 2), WireDecoder.decode(hex("12 09000000 01 0200000000000000")))
+    }
+
+    @Test fun ivFrameIsReply() {
+        val m = WireDecoder.decode(B().apply { u8(0x13); u32(7); u32(1); u16(2); threeLocals() }.bytes())
+        assertTrue(m is AgentMessage.Reply)
+        assertEquals(IvFrame(7, 1, 2, expectedLocals), m)
+        assertEquals(7, (m as AgentMessage.Reply).reqId)
+    }
 }
