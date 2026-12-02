@@ -9,7 +9,10 @@ import com.lordmacu.inspector.screens.ScreenSpan
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.service.InspectorService
 import com.lordmacu.inspector.service.SessionState
+import com.lordmacu.inspector.store.ObjectQueries
+import com.lordmacu.inspector.store.SessionDeletedException
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
@@ -99,6 +102,39 @@ open class QueryHandlers(
         return rows.joinToString(",", "[", "]").toByteArray()
     }
 
+    /** Apariciones de un objeto (por hash o por el primer retorno de un método) en toda la sesión: las primeras [MAX_FOLLOW]. */
+    open fun follow(pkg: String, session: Long?, hash: Int?, method: String?): ByteArray {
+        val svc = service()
+        if (pkg !in SessionStores.knownPackages(context) && svc.live.value[pkg] == null) throw QueryException("no hay sesiones de $pkg")
+        val store = svc.storeFor(pkg)
+        val all = store.sessions()
+        val info = (if (session != null) all.firstOrNull { it.id == session }
+            else svc.live.value[pkg]?.takeIf { it.sessionId > 0 }?.let { l -> all.firstOrNull { it.id == l.sessionId } } ?: all.firstOrNull())
+            ?: throw QueryException(if (session != null) "no existe la sesión $session de $pkg" else "no hay sesiones de $pkg")
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        return followJson(store, info.id, names, hash, method)
+    }
+
+    /**
+     * Cuerpo de `follow` sobre una sesión concreta (separado para probarlo sin servicio). `truncated` = hay más apariciones que
+     * las [MAX_FOLLOW] listadas.
+     */
+    internal fun followJson(store: com.lordmacu.inspector.store.SessionStore, sessionId: Long, names: NameResolver, hash: Int?, method: String?): ByteArray {
+        try {
+            runBlocking { store.ensureIndexed(sessionId, store.maxSeq(sessionId, "events")) }
+        } catch (e: SessionDeletedException) {
+            throw QueryException("la sesión $sessionId ya no existe")
+        }
+        val obj = if (method != null) ObjectQueries.firstReturnOf(store, sessionId, method, names)
+            ?: throw QueryException("no se encontró un retorno de objeto de $method en la sesión $sessionId") else null
+        val h = hash ?: obj!!.hash
+        val sig = obj?.classSig
+        val sum = ObjectQueries.summary(store, sessionId, h, sig, names)
+        val occ = ObjectQueries.occurrences(store, sessionId, h, sig, Long.MIN_VALUE, MAX_FOLLOW, names)
+        return ("{\"class\":${Json.quote(names.cls(sum.classSig))},\"hash\":$h,\"count\":${sum.count},\"truncated\":${sum.count > occ.size},\"screens\":[${sum.screens.joinToString(",") { Json.quote(it) }}]," +
+            "\"occurrences\":[${occ.joinToString(",") { "{\"ts\":${it.ts},\"src\":${it.src},\"seq\":${it.seq},\"role\":${it.role},\"label\":${Json.quote(it.label)}}" }}]}").toByteArray()
+    }
+
     /**
      * Lee exactamente [bytes] a un temporal y solo con el archivo completo lo guarda: un corte a medias no pisa el mapping
      * bueno y el candado del MappingStore no espera a la red.
@@ -142,5 +178,5 @@ open class QueryHandlers(
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
     }
 
-    private companion object { const val MAX_EXC = 1000 }
+    private companion object { const val MAX_EXC = 1000; const val MAX_FOLLOW = 500 }
 }

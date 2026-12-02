@@ -59,7 +59,7 @@ internal fun nodeDetail(n: UiNode): List<String> = listOf(
 
 /** Pestaña Interfaz: Señalar, detalle del nodo (ancestros tocables e hijos) y los últimos toques. */
 @Composable
-internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSession) {
+internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSession, onFollow: (Follow) -> Unit = {}) {
     val picked by ctrl.picked.collectAsState()
     val names = rememberNames(ctrl, pkg)
     val data = rememberUiData(ctrl, pkg, live.sessionId)
@@ -81,7 +81,7 @@ internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSessi
         val snap = p?.snapshot
         if (node != null && snap != null) NodeDetail(ctrl, snap, node)
         Section("Últimos toques")
-        TapsList(data, names)
+        TapsList(data, names, onFollow)
     }
 }
 
@@ -130,7 +130,7 @@ private fun NodeRow(n: UiNode, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TapsList(data: UiData?, names: NameResolver) {
+private fun TapsList(data: UiData?, names: NameResolver, onFollow: (Follow) -> Unit) {
     if (data == null) { Text("Leyendo toques…", fontSize = 11.sp, color = Muted); return }
     val rows = remember(data, names) { correlateTaps(data.taps, data.clicks, data.defs, names).asReversed() }
     if (rows.isEmpty()) Text("Sin toques de Views todavía.", fontSize = 11.sp, color = Muted)
@@ -146,6 +146,7 @@ private fun TapsList(data: UiData?, names: NameResolver) {
                     " · " + relativeTime(data.now - m.ts) + (m.bounds.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
                 fontSize = 11.sp, color = Muted,
             )
+            t.view?.let { v -> FollowButtons(listOf(v), names, onFollow) }
         }
     }
     Text(

@@ -11,6 +11,8 @@ sealed interface QueryRequest {
     /** [session] null = la viva (o la última guardada). */
     data class Exceptions(val pkg: String, val session: Long?) : QueryRequest
     data class Sessions(val pkg: String) : QueryRequest
+    /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
+    data class Follow(val pkg: String, val session: Long?, val hash: Int?, val method: String?) : QueryRequest
 }
 
 /** Una línea de texto por pedido; respuesta `ok <n>\n` + n bytes de JSON, o `err <motivo>\n`. Nunca se ejecuta nada. */
@@ -19,6 +21,8 @@ object QueryProtocol {
     const val MAX_LINE = 512
     // la versión viaja codificada con %XX (un versionName puede llevar espacios o '+'); aquí se decodifica
     private val VERSION_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,200}$")
+
+    private val METHOD_TOKEN = Regex("^[A-Za-z0-9_.$]{1,200}$")
 
     private fun decodeVersion(t: String): String? {
         if (!VERSION_TOKEN.matches(t)) return null
@@ -46,6 +50,11 @@ object QueryProtocol {
             p[0] == "launch" && p.size == 3 && (p[2] == "0" || p[2] == "1") -> QueryRequest.Launch(pkg, p[2] == "1")
             p[0] == "exceptions" && p.size == 3 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) ->
                 QueryRequest.Exceptions(pkg, p[2].toLongOrNull())
+            p[0] == "follow" && p.size >= 4 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) -> when {
+                p.size == 4 -> p[3].toIntOrNull()?.let { QueryRequest.Follow(pkg, p[2].toLongOrNull(), it, null) }
+                p.size == 6 && p[3] == "--method" && p[5] == "--ret" && METHOD_TOKEN.matches(p[4]) -> QueryRequest.Follow(pkg, p[2].toLongOrNull(), null, p[4])
+                else -> null
+            }
             p[0] == "mapping" && p.size == 4 -> {
                 val v = decodeVersion(p[2])
                 val n = p[3].toLongOrNull()

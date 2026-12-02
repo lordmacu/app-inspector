@@ -105,7 +105,7 @@ internal fun nowText(open: List<ScreenSpan>, names: NameResolver): String {
 }
 
 /** Un toque de Views con el listener que lo manejó (del gancho `ui.click`), si se pudo correlacionar. */
-internal data class TapRow(val mark: UiMark, val listener: String?, val viewHint: String?)
+internal data class TapRow(val mark: UiMark, val listener: String?, val viewHint: String?, val view: Follow? = null)
 
 /**
  * Correlación marca ↔ gancho: la marca de accesibilidad llega DESPUÉS del listener, así que se toma el ÚLTIMO `ui.click`
@@ -126,7 +126,7 @@ internal fun correlateTaps(
             val v = h.hook.values
             val listener = (v.getOrNull(1) as? WireValue.Obj)?.let { names.cls(it.classSig) }
             val id = (v.getOrNull(2) as? WireValue.IntV)?.v?.takeIf { it != -1 && it != 0 }
-            TapRow(m, listener, id?.let { "id 0x" + Integer.toHexString(it) })
+            TapRow(m, listener, id?.let { "id 0x" + Integer.toHexString(it) }, (v.getOrNull(0) as? WireValue.Obj)?.let { Follow(it.hash, it.classSig) })
         }
     }
 }

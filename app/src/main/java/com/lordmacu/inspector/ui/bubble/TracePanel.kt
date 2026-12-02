@@ -243,7 +243,7 @@ internal fun resolvedDefs(defs: Map<Long, AgentMessage.MethodDef>, names: NameRe
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, filter: TraceFilter? = null, onClearFilter: () -> Unit = {}) {
+internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, filter: TraceFilter? = null, onClearFilter: () -> Unit = {}, onFollow: (Follow) -> Unit = {}) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
     val feed = remember(store, live.sessionId, filter?.range) { TraceFeed(store, live.sessionId, filter?.range) }
     val mapping by produceState<Deobfuscator?>(null, pkg) { value = withContext(Dispatchers.IO) { ctrl.deobfuscatorFor(pkg) } }
@@ -393,6 +393,7 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
                         eventDetail(d, shownDefs, threads).forEach {
                             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp)
                         }
+                        FollowButtons(followTargets(d.message), names, onFollow)
                     }
                 }
             }
