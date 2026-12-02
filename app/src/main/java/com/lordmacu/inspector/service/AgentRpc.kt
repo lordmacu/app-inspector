@@ -253,11 +253,11 @@ class AgentRpc(
      */
     suspend fun call(
         classSig: String, method: String, sig: String, static: Boolean, handle: Long, onMain: Boolean, timeoutMs: Int,
-        args: List<InputValue>,
+        args: List<InputValue>, newInst: Boolean = false,
     ): AgentMessage.CallResult {
         need(AgentMessage.AgentCaps.CALL)
         val agentMs = if (timeoutMs <= 0) DEFAULT_CALL_MS else timeoutMs.toLong().coerceAtMost(Commands.MAX_CALL_TIMEOUT_MS.toLong())
-        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args) }) { next ->
+        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.CallResult -> return@call m
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()

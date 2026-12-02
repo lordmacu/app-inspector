@@ -118,11 +118,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
 
   const actions = [
     def('inspector_call', 'Llamar a un método',
-      'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON; on = #n o Clase@hash para instancia.',
+      'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON; on = #n o Clase@hash para instancia; onNew crea una instancia temporal con el constructor sin argumentos (alternativa a on para métodos de instancia).',
       {
         pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).optional(), on: z.string().optional(),
+        onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
-      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onMain: a.onMain, timeout: a.timeoutSeconds }))),
+      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
     def('inspector_breakpoint', 'Puntos de parada',
       'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id), list, wait (timeoutSeconds?), resume (parkId o "all", step?), frame (parkId, depth). Pausa hilos de la app: se reanudan solos al agotar el tiempo.',
       {

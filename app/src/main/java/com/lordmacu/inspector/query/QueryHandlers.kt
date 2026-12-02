@@ -634,7 +634,7 @@ open class QueryHandlers(
         is QueryRequest.Call -> {
             val (repo, names) = apiRepo(req.pkg)
             ApiJson.call(apiRun(req.timeoutMs + API_TIMEOUT_MS) {
-                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig)
+                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst)
             }, names::cls)
         }
         is QueryRequest.Trace -> trace(req)

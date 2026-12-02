@@ -147,7 +147,7 @@ class ApiRepo(
      * [sig] fija la sobrecarga. Sin permiso o sin capacidad responde sin mandar nada al agente.
      */
     suspend fun call(
-        target: String, args: List<JsonValue>, on: String?, onMain: Boolean = false, timeoutMs: Int = 5_000, sig: String? = null,
+        target: String, args: List<JsonValue>, on: String?, onMain: Boolean = false, timeoutMs: Int = 5_000, sig: String? = null, newInst: Boolean = false,
     ): CallOut {
         if (!allowCall()) throw ApiException(REFUSED)
         if (caps() and AgentMessage.AgentCaps.CALL == 0) throw ApiException(RELAUNCH)
@@ -159,11 +159,15 @@ class ApiRepo(
         if (cands.isEmpty()) throw ApiException("No existe el método $name en $cls (usa methods para ver los que hay)")
         // --sig puede venir con nombres reales (como los muestra methods) o crudos
         val rawSig = sig?.let { s -> cands.firstOrNull { it.sig == s || realSig(it.sig) == s }?.sig ?: s }
-        val c = OverloadPicker.pick(cands, args, on == null, rawSig)
+        val c = OverloadPicker.pick(cands, args, on == null && !newInst, rawSig)
         val resolve: suspend (String) -> Long = { ref -> handleOf(ref) }
-        val receiver = if (c.isStatic) 0L else handleOf(on ?: throw ApiException("${c.realName} es de instancia: indica el objeto con --on"))
+        val receiver = when {
+            c.isStatic -> 0L
+            newInst -> 0L  // el agente usa API_NEW_INST para crear la instancia
+            else -> handleOf(on ?: throw ApiException("${c.realName} es de instancia: indica el objeto con --on (o usa --on-new para crear una instancia temporal)"))
+        }
         val inputs = ArgParser.convert(c.sig, args, resolve)
-        val r = guard { rpc.call(c.classSig, c.name, c.sig, c.isStatic, receiver, onMain, timeoutMs, inputs) }
+        val r = guard { rpc.call(c.classSig, c.name, c.sig, c.isStatic, receiver, onMain, timeoutMs, inputs, newInst) }
         val ms = r.durationNs / 1e6
         return when (r.status) {
             0 -> CallOut("ok", r.value, r.handle, null, null, ms)

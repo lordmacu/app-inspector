@@ -257,6 +257,8 @@ class QueryProtocolTest {
         )
         assertEquals(QueryRequest.Call("com.x", "com.x.Calc.hora", "[]", "com.x.Tok@1a2b", false, 5000, null),
             QueryProtocol.parse("call com.x com.x.Calc.hora --on com.x.Tok@1a2b"))
+        assertEquals(QueryRequest.Call("com.x", "com.x.Calc.nueva", "[]", null, false, 5000, null, true),
+            QueryProtocol.parse("call com.x com.x.Calc.nueva --on-new"))
         assertNull(QueryProtocol.parse("call com.x Calc [1]"))
         assertNull(QueryProtocol.parse("call com.x com.x.Calc.m [1] --timeout 0"))
         assertNull(QueryProtocol.parse("call com.x com.x.Calc.m [1] --timeout 61"))

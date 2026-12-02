@@ -285,10 +285,18 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
 
   jobject recv = nullptr;
   if (!wantStatic) {
-    if (c.handle == 0) { err(6, "", "falta el receptor (handle) de un método de instancia"); return; }
-    recv = objectForTag(ti, jni, (jlong)c.handle);
-    if (!recv) { err(3, "", "el objeto receptor ya no existe"); return; }
-    if (!jni->IsInstanceOf(recv, k)) { err(8, "", "el receptor no es una instancia de la clase"); return; }
+    if (c.flags & API_NEW_INST) {
+      jmethodID ctor = jni->GetMethodID(k, "<init>", "()V");
+      if (jni->ExceptionCheck()) { jni->ExceptionClear(); err(6, "", "la clase no tiene constructor sin argumentos"); return; }
+      recv = jni->NewObject(k, ctor);
+      if (jni->ExceptionCheck() || !recv) { jni->ExceptionClear(); err(6, "", "el constructor falló al crear la instancia"); return; }
+    } else if (c.handle == 0) {
+      err(6, "", "falta el receptor (handle) de un método de instancia"); return;
+    } else {
+      recv = objectForTag(ti, jni, (jlong)c.handle);
+      if (!recv) { err(3, "", "el objeto receptor ya no existe"); return; }
+      if (!jni->IsInstanceOf(recv, k)) { err(8, "", "el receptor no es una instancia de la clase"); return; }
+    }
   }
 
   ParsedSig ps;
