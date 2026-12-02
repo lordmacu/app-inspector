@@ -210,3 +210,58 @@ TEST_CASE("parseHookLineTemp valida sin gastar almacén; internHook interna") {
   tmp.clear();
   CHECK(std::string(cls) == "t4/Temp");  // ya no depende de tmp
 }
+
+TEST_CASE("capture: pasos de copia, firma * y opciones") {
+  HookSpec h{};
+  std::string err;
+  REQUIRE_MESSAGE(parseHookLine("Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,args*3|ret*3|"
+                                "nodos=128,ms=2,porSeg=20",
+                                h, err),
+                  err);
+  CHECK(std::string(h.cls) == "com/lordmacu/fixture/mem/Sesion");
+  CHECK(std::string(h.sig) == "*");
+  CHECK(std::string(h.category) == "capture");
+  REQUIRE(h.onEntry.n == 2);
+  CHECK(h.onEntry.steps[0].op == StepOp::Copy);
+  CHECK(h.onEntry.steps[0].a == static_cast<int8_t>(CopyFrom::This));
+  CHECK(h.onEntry.steps[0].b == 1);
+  CHECK(h.onEntry.steps[1].op == StepOp::Copy);
+  CHECK(h.onEntry.steps[1].a == static_cast<int8_t>(CopyFrom::Args));
+  CHECK(h.onEntry.steps[1].b == 3);
+  REQUIRE(h.onReturn.n == 1);
+  CHECK(h.onReturn.steps[0].op == StepOp::Copy);
+  CHECK(h.onReturn.steps[0].a == static_cast<int8_t>(CopyFrom::Ret));
+  CHECK(h.onReturn.steps[0].b == 3);
+  REQUIRE(h.capture != nullptr);
+  CHECK(h.capture->nodes == 128);
+  CHECK(h.capture->ms == 2);
+  CHECK(h.capture->perSec == 20);
+  CHECK(h.capture->fields == 64);
+  CHECK(h.capture->elems == 32);
+  CHECK(h.capture->bytes == 16384);
+  CHECK(h.capture->burst == 50);
+  CHECK_FALSE(h.capture->off);
+  // argN con su indice; una linea normal no lleva opciones.
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|arg2*4|ret*1|off", h, err), err);
+  CHECK(h.onEntry.steps[0].a == static_cast<int8_t>(CopyFrom::Arg));
+  CHECK(h.onEntry.steps[0].c == 2);
+  CHECK(h.capture->off);
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|()V|c|c.n|this|", h, err), err);
+  CHECK(h.capture == nullptr);
+}
+
+TEST_CASE("dos lineas capture del mismo metodo con otros pasos u opciones tienen la misma identidad (clase, metodo, firma)") {
+  HookSpec a{}, b{};
+  std::string err;
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|this*1|ret*1|nodos=10", a, err), err);
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|args*2||porSeg=5,off", b, err), err);
+  CHECK(std::string(a.cls) == b.cls);
+  CHECK(std::string(a.method) == b.method);
+  CHECK(std::string(a.sig) == b.sig);
+  CHECK(a.capture != b.capture);  // opciones distintas: copias propias
+  HookSpec table[1] = {a};
+  CHECK(findSameHook(table, 1, 0, false, b) == 0);
+  HookSpec c{};
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|this*1|ret*1|nodos=10", c, err), err);
+  CHECK(c.capture == a.capture);  // las mismas opciones no hacen crecer el almacen
+}

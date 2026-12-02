@@ -80,6 +80,8 @@ std::mutex gClientMu;
 // Cola de respuestas (emitterQueueReply). La protege gClientMu: "sin cliente" y el vaciado de emitterDetach van juntos
 // con el cambio de cliente, sin un segundo mutex que ordenar. Nunca se libera (como gHookDefs).
 std::vector<uint8_t>& gReplies = *new std::vector<uint8_t>;
+size_t gReplySmall = 0, gReplyMem = 0;  // bytes de gReplies por presupuesto (HOOKS_RESULT / memoria); bajo gClientMu
+std::atomic<uint32_t> gCaps{0}, gCapsVer{0};
 
 // Despertador del emisor: el ciclo normal drena cada 20 ms; un hilo que emite ganchos grandes (red: 8-64 KiB por
 // evento) llena su ring de 128 KiB antes. Cuando un ring de ganchos pasa de 1/4 lleno, el productor despierta al
@@ -278,12 +280,41 @@ bool emitterQueueReply(const uint8_t* frame, size_t len) noexcept {
   if (!frame || len < 5 || len > kReplyMaxBytes || 4 + static_cast<size_t>(rd32(frame)) != len) return false;
   try {
     std::lock_guard<std::mutex> g(gClientMu);
-    if (gClientFd < 0 || gReplies.size() + len > kReplyQueueBytes) return false;
+    if (gClientFd < 0 || gReplySmall + len > kReplyQueueBytes) return false;
     gReplies.insert(gReplies.end(), frame, frame + len);
+    gReplySmall += len;
     return true;
   } catch (...) {
     return false;
   }
+}
+
+uint64_t emitterClientGen() noexcept {
+  std::lock_guard<std::mutex> g(gClientMu);
+  return gClientGen;
+}
+
+bool emitterReply(uint64_t gen, const uint8_t* frame, size_t n) noexcept {
+  if (!frame || n < 5 || n > kMemReplyMaxBytes || 4 + static_cast<size_t>(rd32(frame)) != n) return false;
+  try {
+    std::lock_guard<std::mutex> g(gClientMu);
+    if (gClientFd < 0 || gen != gClientGen || gReplyMem + n > kMemReplyQueueBytes) return false;
+    gReplies.insert(gReplies.end(), frame, frame + n);
+    gReplyMem += n;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+void emitterSetCaps(uint32_t bits) noexcept {
+  gCaps.store(bits, std::memory_order_release);
+  gCapsVer.fetch_add(1, std::memory_order_release);
+}
+
+void writeAgentCapsFrame(std::vector<uint8_t>& out, uint32_t bits) {
+  WireWriter w(out);
+  w.begin(MSG_AGENT_CAPS); w.u32(bits); w.end();
 }
 
 #ifdef INSPECTOR_TESTING
@@ -458,7 +489,7 @@ void emitterAttach(int fd) {
 
 void emitterDetach(int fd) {
   std::lock_guard<std::mutex> g(gClientMu);
-  if (gClientFd == fd) { gClientFd = -1; gClientGen++; gReplies.clear(); }
+  if (gClientFd == fd) { gClientFd = -1; gClientGen++; gReplies.clear(); gReplySmall = gReplyMem = 0; }
 }
 
 void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* captureOn, BacklogBudget budget) {
@@ -476,6 +507,7 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
   size_t hookDefsSent = 0;  // bytes del registro de HOOK_DEF ya enviados a este cliente
   int fd = -1;  // dup propio del cliente: se usa sin tener gClientMu tomado
   bool needHello = false;
+  uint32_t capsSent = 0;  // gCapsVer ya mandado a este cliente
   uint64_t lastShrink = monoNs();
   for (;;) {
     {
@@ -527,12 +559,14 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
           fd = gClientFd >= 0 ? fcntl(gClientFd, F_DUPFD_CLOEXEC, 0) : -1;
           if (gClientFd >= 0 && fd < 0) shutdown(gClientFd, SHUT_RDWR);  // sin fd propio no se le puede servir
           needHello = fd >= 0;
+          capsSent = 0;
           sent.clear();
           hookDefsSent = 0;
           lastDropped = DropCounts{};
         }
         replies.clear();
         replies.swap(gReplies);  // del cliente actual (emitterDetach vacia la cola); sin cliente se descartan abajo
+        gReplySmall = gReplyMem = 0;
       }
 
       if (fd < 0) {
@@ -542,6 +576,11 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         out.clear();
         bool helloNow = needHello;
         if (helloNow) writeHello(out, pid, process, captureOn->load());
+        // AGENT_CAPS justo despues de HELLO (y otra vez si cambian con el cliente conectado, p. ej. tras VMInit).
+        if (uint32_t v = gCapsVer.load(std::memory_order_acquire); v != capsSent) {
+          capsSent = v;
+          if (uint32_t bits = gCaps.load(std::memory_order_acquire)) writeAgentCapsFrame(out, bits);
+        }
         // Despues de drenar los rings: todo HOOK de esta tanda tiene su HOOK_DEF ya registrado (ver el contrato).
         appendHookDefs(out, hookDefsSent);
         // Tomadas antes que estos HOOK_DEF: todo HOOK_DEF registrado antes de encolar una respuesta ya va delante.

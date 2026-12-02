@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <set>
@@ -15,6 +16,7 @@ namespace {
 // a gStoreCap bytes (cadenas + NUL): 256 ganchos x 7 cadenas caben de sobra.
 std::mutex& gStoreMu = *new std::mutex;
 std::set<std::string, std::less<>>& gStore = *new std::set<std::string, std::less<>>;
+std::deque<CaptureOpts>& gCaptureOpts = *new std::deque<CaptureOpts>;  // direcciones estables, sin duplicados
 size_t gStoreBytes = 0;
 size_t gStoreCap = kHookStoreCap;
 
@@ -81,10 +83,12 @@ bool isCategory(std::string_view s) {
   return true;
 }
 
-bool isHookName(std::string_view s) {
-  if (s.empty() || !lower(s[0])) return false;
+// capture admite mayusculas ([A-Za-z][A-Za-z0-9_.]*: cap.Sesion.iniciar); el resto, solo minusculas.
+bool isHookName(std::string_view s, bool upper = false) {
+  auto lo = [&](char c) { return lower(c) || (upper && c >= 'A' && c <= 'Z'); };
+  if (s.empty() || !lo(s[0])) return false;
   for (char c : s)
-    if (!lower(c) && !digit(c) && c != '_' && c != '.') return false;
+    if (!lo(c) && !digit(c) && c != '_' && c != '.') return false;
   return true;
 }
 
@@ -135,13 +139,75 @@ bool entryStep(std::string_view s, size_t nParams, HookTemp& tmp, Step& out, std
   return true;
 }
 
+// Numero decimal sin signo de hasta 6 digitos.
+bool number(std::string_view s, uint32_t& v) {
+  if (s.empty() || s.size() > 6) return false;
+  v = 0;
+  for (char c : s) {
+    if (!digit(c)) return false;
+    v = v * 10 + static_cast<uint32_t>(c - '0');
+  }
+  return true;
+}
+
+// "<origen>*<n>" de una linea capture. nParams = 128 con firma * (el argN se resuelve al disparar).
+bool captureStep(std::string_view s, bool isReturn, size_t nParams, Step& out, std::string& err) {
+  size_t star = s.find('*');
+  uint32_t depth = 0;
+  if (star == std::string_view::npos || !number(s.substr(star + 1), depth) || depth < 1 || depth > 8) {
+    err = "paso de copia <origen>*n con n de 1 a 8: " + std::string(s);
+    return false;
+  }
+  std::string_view o = s.substr(0, star);
+  int d = static_cast<int>(depth);
+  if (isReturn) {
+    if (o != "ret") { err = "en el retorno de una captura solo ret*n: " + std::string(s); return false; }
+    out = COPY(CopyFrom::Ret, d);
+  } else if (o == "this") {
+    out = COPY(CopyFrom::This, d);
+  } else if (o == "args") {
+    out = COPY(CopyFrom::Args, d);
+  } else {
+    int n = argIndex(o);
+    if (n < 0) { err = "paso de copia de entrada desconocido: " + std::string(s); return false; }
+    if (static_cast<size_t>(n) >= nParams || n > 127) { err = std::string(o) + " fuera de rango"; return false; }
+    out = COPY(CopyFrom::Arg, d, n);
+  }
+  return true;
+}
+
+bool captureOptions(std::string_view col, CaptureOpts& o, std::string& err) {
+  o = CaptureOpts{};
+  if (col.empty()) { err = "8.a columna vacia"; return false; }  // sin opciones, 7 columnas
+  for (std::string_view t : split(col, ',')) {
+    if (t == "off") { o.off = true; continue; }
+    size_t eq = t.find('=');
+    std::string_view k = t.substr(0, eq);
+    uint32_t v = 0;
+    if (eq == std::string_view::npos || !number(t.substr(eq + 1), v)) { err = "opcion de captura invalida: " + std::string(t); return false; }
+    if (k == "bytes") { o.bytes = v; continue; }
+    if (v > 0xFFFF) { err = "opcion de captura fuera de rango: " + std::string(t); return false; }
+    uint16_t u = static_cast<uint16_t>(v);
+    if (k == "nodos") o.nodes = u;
+    else if (k == "campos") o.fields = u;
+    else if (k == "elems") o.elems = u;
+    else if (k == "ms") o.ms = u;
+    else if (k == "porSeg") o.perSec = u;
+    else if (k == "rafaga") o.burst = u;
+    else { err = "opcion de captura desconocida: " + std::string(k); return false; }
+  }
+  return true;
+}
+
 }  // namespace
 
 bool parseHookLineTemp(std::string_view line, HookSpec& out, HookTemp& tmp, std::string& err) {
   for (char c : line)  // NUL cortaria las cadenas internadas; ningun control vale en la gramatica
     if (static_cast<unsigned char>(c) < 0x20) { err = "caracter de control en la linea"; return false; }
   std::vector<std::string_view> f = split(line, '|');
-  if (f.size() != 7) { err = "se esperan 7 campos separados por |"; return false; }
+  if (f.size() != 7 && f.size() != 8) { err = "se esperan 7 campos separados por | (8 en una captura)"; return false; }
+  bool capture = f[3] == kCaptureCategory;
+  if (f.size() == 8 && !capture) { err = "la 8.a columna (opciones) solo vale en la categoria capture"; return false; }
   std::string_view cls = f[0];
   if (cls.size() < 3 || cls.front() != 'L' || cls.back() != ';' || !classBody(cls.substr(1, cls.size() - 2))) {
     err = "clase mal formada (se espera Lpaquete/Clase;)";
@@ -149,19 +215,25 @@ bool parseHookLineTemp(std::string_view line, HookSpec& out, HookTemp& tmp, std:
   }
   if (!isMethodName(f[1])) { err = "nombre de metodo invalido"; return false; }
   if (!isCategory(f[3])) { err = "categoria invalida ([a-z][a-z0-9_]*)"; return false; }
-  if (!isHookName(f[4])) { err = "nombre invalido ([a-z][a-z0-9_.]*)"; return false; }
+  if (!isHookName(f[4], capture)) { err = "nombre invalido ([a-z][a-z0-9_.]*)"; return false; }
   std::string sig(f[2]);
   std::vector<std::string> params;
   std::string ret;
-  if (!splitSignature(sig.c_str(), params, ret)) { err = "firma mal formada"; return false; }
-  for (const std::string& p : params)
-    if (!isType(p)) { err = "firma mal formada"; return false; }
-  if (ret != "V" && !isType(ret)) { err = "firma mal formada"; return false; }
+  bool anySig = capture && sig == kAnySig;
+  if (!anySig) {
+    if (!splitSignature(sig.c_str(), params, ret)) { err = "firma mal formada"; return false; }
+    for (const std::string& p : params)
+      if (!isType(p)) { err = "firma mal formada"; return false; }
+    if (ret != "V" && !isType(ret)) { err = "firma mal formada"; return false; }
+  }
 
   tmp.clear();
+  tmp.opts = CaptureOpts{};
+  if (capture && f.size() == 8 && !captureOptions(f[7], tmp.opts, err)) return false;
   for (std::string_view v : {cls.substr(1, cls.size() - 2), f[1], f[3], f[4]}) tmp.emplace_back(v);
   tmp.push_back(std::move(sig));
   HookSpec h{tmp[0].c_str(), tmp[1].c_str(), tmp[4].c_str(), tmp[2].c_str(), tmp[3].c_str(), {}, {}};
+  if (capture) h.capture = &tmp.opts;
   // `id` no agrega valor (fija el objId): repetido en una fase cuenta para el tope de 8 pero se guarda una vez.
   auto add = [](Extract& ex, const Step& st) {
     if (st.op != StepOp::ThisId || !ex.has(StepOp::ThisId)) ex.steps[ex.n++] = st;
@@ -171,7 +243,7 @@ bool parseHookLineTemp(std::string_view line, HookSpec& out, HookTemp& tmp, std:
     std::vector<std::string_view> steps = split(f[5], ',');
     if (steps.size() > kMaxSteps) { err = "mas de 8 pasos de entrada"; return false; }
     for (std::string_view s : steps) {
-      if (!entryStep(s, params.size(), tmp, st, err)) return false;
+      if (capture ? !captureStep(s, false, anySig ? 128 : params.size(), st, err) : !entryStep(s, params.size(), tmp, st, err)) return false;
       add(h.onEntry, st);
     }
   }
@@ -179,7 +251,8 @@ bool parseHookLineTemp(std::string_view line, HookSpec& out, HookTemp& tmp, std:
     std::vector<std::string_view> steps = split(f[6], ',');
     if (steps.size() > kMaxSteps) { err = "mas de 8 pasos de retorno"; return false; }
     for (std::string_view s : steps) {
-      if (s == "ret") st = RET();
+      if (capture) { if (!captureStep(s, true, 0, st, err)) return false; }
+      else if (s == "ret") st = RET();
       else if (s == "id") st = THIS_ID();
       else { err = "en el retorno solo ret e id: " + std::string(s); return false; }
       add(h.onReturn, st);
@@ -197,6 +270,12 @@ bool internHook(HookSpec& h, std::string& err) {
   for (uint8_t i = 0; i < c.onEntry.n; i++)
     if (c.onEntry.steps[i].field) { ps[n++] = &c.onEntry.steps[i].field; ps[n++] = &c.onEntry.steps[i].fieldSig; }
   if (!internAll(ps, n)) { err = "almacén de ganchos lleno"; return false; }
+  if (c.capture) {  // opciones: una copia estable por valor distinto (reenviar la linea no hace crecer el almacen)
+    std::lock_guard<std::mutex> lock(gStoreMu);
+    auto it = std::find(gCaptureOpts.begin(), gCaptureOpts.end(), *c.capture);
+    if (it == gCaptureOpts.end()) { gCaptureOpts.push_back(*c.capture); it = gCaptureOpts.end() - 1; }
+    c.capture = &*it;
+  }
   h = c;
   return true;
 }
