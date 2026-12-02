@@ -77,7 +77,17 @@ class SessionRecorder(
         )
         fun flush() {
             if (buf.isEmpty()) return
-            store.appendBatch(sessionId, buf.toList())
+            // Las capturas (copias de hasta decenas de KiB) van en transacciones aparte de ~CAPTURE_CHUNK_BYTES: una ráfaga de 1 MiB en una sola
+            // transacción tendría al grabador (y el bloqueo de escritura) ocupado cientos de ms. Primero lo demás (eventos, definiciones, contadores).
+            val (caps, rest) = buf.partition { it is AgentMessage.Hook && hookDefs[it.hookId]?.category == CaptureStore.CATEGORY && it.values.any { v -> v is WireValue.Bytes } }
+            if (rest.isNotEmpty() || caps.isEmpty()) store.appendBatch(sessionId, rest)
+            var chunk = ArrayList<AgentMessage>(); var chunkBytes = 0L
+            for (m in caps) {
+                val sz = MessageSize.of(m)
+                if (chunk.isNotEmpty() && chunkBytes + sz > CAPTURE_CHUNK_BYTES) { store.appendBatch(sessionId, chunk); chunk = ArrayList(); chunkBytes = 0 }
+                chunk.add(m); chunkBytes += sz
+            }
+            if (chunk.isNotEmpty()) store.appendBatch(sessionId, chunk)
             buf.clear()
             release(bufUnits)
             bufUnits = 0
@@ -178,5 +188,6 @@ class SessionRecorder(
         const val MAX_BATCH_BYTES = 4L shl 20
         const val BUDGET_BYTES = 16L shl 20
         const val FLUSH_MS = 250L
+        const val CAPTURE_CHUNK_BYTES = 96L shl 10
     }
 }

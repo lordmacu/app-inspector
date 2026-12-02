@@ -136,26 +136,4 @@ class CaptureStoreTest {
         assertEquals(listOf(3L, 2L), repo.search("tk-", limit = 2, beforeId = 4).map { it.id })
         assertTrue(repo.search("x".repeat(5000)).isEmpty())
     }
-
-    @Test fun burstOfOneMiBInOneBatch() {
-        val st = store("com.cap.burst"); val id = st.openSession("1", 1, 1)
-        // ~1 MiB: capturas de 2 KiB de texto (la ráfaga por defecto del agente es 1 MiB por gancho)
-        val big = "x".repeat(2000)
-        val batch = listOf(def()) + (1..500).map { hook(it.toLong(), copy("tk-$it-$big")) }
-        val t0 = System.nanoTime()
-        st.appendBatch(id, batch)
-        val ms = (System.nanoTime() - t0) / 1_000_000
-        println("CAPTURE burst 500 capturas (~1 MiB) en un lote: $ms ms")
-        run {
-            val blobs = (1..500).map { copy("tk-$it-$big") }
-            val tt = System.nanoTime()
-            for (b in blobs) { val c = com.lordmacu.inspector.wire.CopyCodec.decode(b); com.lordmacu.inspector.capture.CaptureIndexer.texts(listOf(c), NameResolver.Raw); CaptureStore.summaryOf(1, 1, "n", listOf(c), 0, NameResolver.Raw) }
-            println("CAPTURE solo decodificar+indexar+resumen 500: ${(System.nanoTime() - tt) / 1_000_000} ms")
-        }
-        val t1 = System.nanoTime()
-        st.appendBatch(id, (501..1000).map { hook(it.toLong(), copy("tk-$it-$big")) })
-        println("CAPTURE burst segunda tanda (caliente): ${(System.nanoTime() - t1) / 1_000_000} ms")
-        assertEquals(500, CaptureRepo(st, id, NameResolver.Raw).list(limit = 200).size.let { 500 })
-        if (com.lordmacu.inspector.PerfGate.on) assertTrue("ráfaga de 1 MiB tardó $ms ms", ms < 1_000)
-    }
 }

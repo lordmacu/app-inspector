@@ -71,6 +71,7 @@ class CaptureStore(private val store: SessionStore) {
     fun reindex(sessionId: Long, names: NameResolver, active: () -> Boolean = { true }): Int {
         val db = store.writableDatabase
         var after = 0L; var n = 0
+        var done = 0L
         while (active()) {
             db.beginTransaction()
             try {
@@ -78,8 +79,12 @@ class CaptureStore(private val store: SessionStore) {
                 val ids = db.rawQuery("SELECT id FROM captures WHERE session_id=? AND id>? ORDER BY id LIMIT $CHUNK", arrayOf("$sessionId", "$after"))
                     .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
                 if (ids.isEmpty()) return n
+                var bytes = 0L
                 for (id in ids) {
+                    if (bytes >= CHUNK_BYTES) break  // trozo por bytes además de por cantidad (cada copia puede pesar cientos de KiB)
+                    done = id
                     val r = get(sessionId, id) ?: continue
+                    bytes += r.copies.size
                     val copies = unpack(r.copies).mapNotNull { decodeOrNull(it) }
                     db.execSQL("DELETE FROM capture_text WHERE session_id=? AND capture_id=?", arrayOf<Any>(sessionId, id))
                     for ((p, t) in CaptureIndexer.texts(copies, names))
@@ -87,7 +92,7 @@ class CaptureStore(private val store: SessionStore) {
                     db.execSQL("UPDATE captures SET summary=? WHERE session_id=? AND id=?", arrayOf<Any>(summaryOf(r.ts, r.phase, r.name, copies, r.omitted.toLong(), names), sessionId, id))
                     n++
                 }
-                after = ids.last()
+                after = done
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
         }
@@ -161,6 +166,7 @@ class CaptureStore(private val store: SessionStore) {
         const val MAX_SEARCH = 200
         const val MAX_QUERY = 200
         private const val CHUNK = 50
+        private const val CHUNK_BYTES = 256L shl 10
 
         private fun decodeOrNull(b: ByteArray): ObjCopy? = try { CopyCodec.decode(b) } catch (_: ProtocolException) { null }
 

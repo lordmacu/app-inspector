@@ -129,6 +129,7 @@ class SessionController(
         // Un solo emisor por conexión: los HOOKS_ADD (pantallas y luego capturas) salen en el orden en que se encolan.
         val outbox = kotlinx.coroutines.channels.Channel<() -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val sender = scope.launch { for (job in outbox) runCatching(job) }
+        var capTimer: Job? = null
         try {
             prev?.cancelAndJoin()
             val (version, filters) = resolve(pkg)
@@ -204,7 +205,7 @@ class SessionController(
                                 }
                             }
                             // Sin HOOKS_RESULT a tiempo (agente ocupado o conexión caída) el estado no se queda en blanco.
-                            scope.launch { delay(CAP_REPLY_TIMEOUT_MS); capState(onlyPending = true) { CaptureLive(2, note = NO_REPLY) } }
+                            capTimer = scope.launch { delay(CAP_REPLY_TIMEOUT_MS); capState(onlyPending = true) { CaptureLive(2, note = NO_REPLY) } }
                         }
                     } else capState { CaptureLive(2, note = NEEDS_RELAUNCH) }
                 }
@@ -255,7 +256,7 @@ class SessionController(
             fail(gen, pkg, "error: ${e.message}")
         } finally {
             runCatching { link?.close() }
-            outbox.close(); sender.cancel()
+            outbox.close(); sender.cancel(); capTimer?.cancel()
             synchronized(lock) {
                 if (links[pkg] === link) links.remove(pkg)
                 rpcs.remove(pkg)?.onDisconnected()

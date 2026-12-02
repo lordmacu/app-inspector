@@ -355,4 +355,31 @@ class SessionRecorderTest {
         try { st.appendBatch(id, events(2) + capMsgs()); org.junit.Assert.fail() } catch (_: com.lordmacu.inspector.store.SessionDeletedException) {}
         assertEquals(0, st.events(id, 0, 100).size)
     }
+
+    @Test fun burstOfOneMiBIsSplitInShortTransactions() = runBlocking {
+        val calls = java.util.Collections.synchronizedList(ArrayList<Pair<Long, Long>>())  // (bytes de capturas, ms)
+        val st = object : SessionStore(ctx, "com.cap.burst") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                val bytes = batch.filterIsInstance<AgentMessage.Hook>().sumOf { h -> h.values.filterIsInstance<WireValue.Bytes>().sumOf { it.data.size.toLong() } }
+                val t0 = System.nanoTime()
+                super.appendBatch(sessionId, batch)
+                calls.add(bytes to (System.nanoTime() - t0) / 1_000_000)
+            }
+        }
+        val r = SessionRecorder({ st }) { System.currentTimeMillis() }
+        val big = "x".repeat(2000)
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap.burst", true), AgentMessage.HookDef(1, "capture", "cap.Sesion.iniciar")) +
+            (1..500).map { com.lordmacu.inspector.store.CaptureStoreTest.hook(it.toLong(), com.lordmacu.inspector.store.CaptureStoreTest.copy("tk-$it-$big")) } + events(3)
+        r.record("com.cap.burst", "1.0", 5, flow { msgs.forEach { emit(it) } }) {}
+        val id = st.sessions().single().id
+        val repo = com.lordmacu.inspector.capture.CaptureRepo(st, id, com.lordmacu.inspector.ui.NameResolver.Raw)
+        var n = 0; var after = 0L
+        while (true) { val page = repo.list(afterId = after, limit = 200); if (page.isEmpty()) break; n += page.size; after = page.last().id }
+        assertEquals(500, n)
+        val capCalls = calls.filter { it.first > 0 }
+        println("CAPTURE burst ~1 MiB: ${capCalls.size} transacciones de capturas, max ${capCalls.maxOf { it.first } / 1024} KiB, max ${capCalls.maxOf { it.second }} ms por trozo")
+        assertTrue("varias transacciones: ${capCalls.size}", capCalls.size >= 5)
+        assertTrue("trozo > ~100 KiB: ${capCalls.maxOf { it.first }}", capCalls.all { it.first <= 100 * 1024 })
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue("trozo de ${capCalls.maxOf { it.second }} ms", capCalls.all { it.second < 150 })
+    }
 }
