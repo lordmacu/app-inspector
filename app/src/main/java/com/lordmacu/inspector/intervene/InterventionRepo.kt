@@ -49,9 +49,16 @@ class InterventionRepo(
         if (caps() and AgentMessage.AgentCaps.INTERVENE == 0) throw InterventionException(RELAUNCH)
     }
 
+    /** Falla con el mensaje en español si la intervención está apagada o la app no la anunció (para esperas que no mandan nada). */
+    fun requireGate() = gate()
+
+    /** Rastro en el dispositivo de que el permiso se cambió desde la PC (`iv allow`). */
+    fun logAllowChange(on: Boolean) =
+        log(IvLogRow(0, now(), 0, InterventionStore.LOG_ALLOW, if (on) 1 else 0, 0, if (on) "permiso encendido desde la PC" else "permiso apagado desde la PC"))
+
     private fun nextId(): Int {
         val id = ids.incrementAndGet()
-        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reiniciá la sesión")
+        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reinicia la sesión")
         return id
     }
 
@@ -185,12 +192,12 @@ class InterventionRepo(
     private companion object {
         const val MAX_ID = 65534
         val RESUME_REASONS = listOf("por orden", "tiempo agotado", "deshacer todo", "cliente desconectado")
-        const val OFF = "La intervención está apagada para esta app: activala en Apps"
-        const val RELAUNCH = "Relanzá la app para intervenir"
+        const val OFF = "La intervención está apagada para esta app: actívalo en Apps"
+        const val RELAUNCH = "Relanza la app para intervenir"
         fun flags(once: Boolean, mainOnly: Boolean) = (if (once) 1 else 0) or (if (mainOnly) 2 else 0)
         fun statusText(status: Int, detail: String) = when (status) {
-            1 -> "El agente está ocupado: probá de nuevo"
-            2 -> "Esta app no admite intervenir: relanzala con la intervención activada"
+            1 -> "El agente está ocupado: prueba de nuevo"
+            2 -> "Esta app no admite intervenir: relánzala con la intervención activada"
             3 -> "Eso ya no existe en la app (se liberó o se reconectó)"
             4 -> "El agente no pudo aplicarlo" + if (detail.isNotEmpty()) ": $detail" else ""
             6 -> detail.ifEmpty { "Pedido inválido" }

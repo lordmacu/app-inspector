@@ -269,8 +269,9 @@ object QueryProtocol {
         } else null
         "frame" -> if (p.size == 5) parkRef(p[3])?.takeIf { it > 0 }?.let { ref -> p[4].toIntOrNull()?.takeIf { it in 0..255 }?.let { QueryRequest.Bp(pkg, "frame", id = ref, depth = it) } } else null
         "set-local" -> if (p.size == 7) parkRef(p[3])?.takeIf { it > 0 }?.let { ref ->
-            val d = p[4].toIntOrNull()?.takeIf { it in 0..255 }; val slot = p[5].toIntOrNull()?.takeIf { it >= 0 }
-            if (d == null || slot == null) null else withValue(p[6]) { QueryRequest.Bp(pkg, "set-local", id = ref, depth = d, slot = slot, value = it) }
+            val d = p[4].toIntOrNull()?.takeIf { it in 0..255 }; val slot = p[5].toIntOrNull()?.takeIf { it in 0..65535 }
+            if (p[5].toIntOrNull() != null && slot == null) QueryRequest.Invalid("El slot debe estar entre 0 y 65535")
+            else if (d == null || slot == null) null else withValue(p[6]) { QueryRequest.Bp(pkg, "set-local", id = ref, depth = d, slot = slot, value = it) }
         } else null
         "wait" -> opts(p, 3, setOf("--timeout"), emptySet())?.let { o -> num(o["--timeout"], 60, 1, 60)?.let { QueryRequest.Bp(pkg, "wait", timeoutS = it) } }
         else -> null

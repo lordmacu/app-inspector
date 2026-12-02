@@ -464,7 +464,9 @@ open class QueryHandlers(
                 }}}".toByteArray()
             }
             "set-local" -> { iv { repo.setLocal(req.id, req.depth, req.slot, req.value!!) }; "{\"set\":true}".toByteArray() }
-            else -> { // wait: el próximo hilo detenido (o uno que ya lo esté: así no se pierde la carrera con el aviso)
+            else -> { // wait: respeta el permiso (no espera 60 s para negarse)
+                iv { repo.requireGate() }
+                // wait: el próximo hilo detenido (o uno que ya lo esté: así no se pierde la carrera con el aviso)
                 val p = try {
                     runBlocking { withTimeoutOrNull(req.timeoutS * 1000L) { repo.state.first { it.parked.isNotEmpty() }.parked.values.first() } }
                 } catch (e: InterventionException) { throw QueryException(e.message ?: "error de intervención") }
@@ -509,6 +511,7 @@ open class QueryHandlers(
         "allow" -> {
             val svc = service()
             iv { svc.setIntervene(req.pkg, req.on) }
+            svc.interventions(req.pkg)?.logAllowChange(req.on)
             val relaunch = req.on && svc.interventions(req.pkg)?.also { it.refresh() }?.state?.value?.pendingRelaunch == true
             "{\"allowed\":${req.on},\"relaunch\":$relaunch}".toByteArray()
         }

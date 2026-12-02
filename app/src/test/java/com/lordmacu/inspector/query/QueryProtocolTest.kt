@@ -217,6 +217,7 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Bp("com.x", "wait", timeoutS = 60), QueryProtocol.parse("bp com.x wait --timeout 900"))
         assertEquals(QueryRequest.Bp("com.x", "clear", id = 7), QueryProtocol.parse("bp com.x clear 7"))
         assertNull(QueryProtocol.parse("bp com.x clear 0"))
+        assertEquals(QueryRequest.Invalid("El slot debe estar entre 0 y 65535"), QueryProtocol.parse("bp com.x set-local 4 0 70000 1"))
         assertNull(QueryProtocol.parse("bp com.x set tick"))
         assertNull(QueryProtocol.parse("bp com.x set com.x.A.tick --line 0"))
         assertEquals(
