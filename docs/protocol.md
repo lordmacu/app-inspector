@@ -66,6 +66,19 @@ de lo drenado de los rings. Un hilo del agente que responde guarda la generació
 descarta si cambió: nada pasa a la conexión siguiente. Un cliente que no lee hace que la cola quede llena y el productor
 reciba "no cabe" (contrapresión): el agente cierra con `REPLY_STATUS` 5 y no manda más tramas de datos de ese pedido.
 
+**Vista de estáticos** (`HEAP_OBJECT` con `largoArreglo = 0xFFFFFFFE`): `tamaño` lleva **los bits crudos de
+`GetClassStatus`** de JVMTI (1 verificada, 2 preparada, **4 inicializada** = `JVMTI_CLASS_STATUS_INITIALIZED`, 8 error,
+16 arreglo, 32 primitiva). Sin el bit 4 la clase está cargada pero sin inicializar: el agente no lee ningún estático
+(nunca corre su `<clinit>`) y cada campo va `UNREADABLE`. `handle` = tag de la clase (`1<<62 | id`); los campos son
+solo los estáticos declarados en esa clase, en el orden de `GetClassFields`, y `OBJ_OPEN` con ese handle e `índice = i`
+abre el estático `i` (objeto o arreglo; primitivo, `String`, `null` o clase sin inicializar → status 6).
+
+**Handles e índices**: un `HEAP_OBJECT` de objeto lista los campos de instancia de la clase real hacia arriba (cada clase
+en el orden de `GetClassFields`, sin estáticos, tope 512 desde `desde`); un arreglo, una página de 100 elementos desde
+`desde` (`"[i]"`). `OBJ_OPEN.índice` es la posición en esa lista. Los handles de objeto que vio un cliente se borran
+cuando se va; un objeto que ya tenía handle lo conserva. `HEAP_REFS.vía` de un campo se resuelve con la numeración de
+`FollowReferences` (spec de JVMTI); si no se puede, `"campo #n"`.
+
 Orden garantizado por conexión. En cada vuelta (cada 20 ms o antes si un ring se llena) el emisor manda, en este
 orden: **`HELLO`** (solo en la primera vuelta de la conexión) → **`HOOK_DEF`** (en la primera vuelta todo el registro;
 después, los registrados desde la vuelta anterior) → **respuestas** (`HOOKS_RESULT`, v3) → **backlog** acumulado sin

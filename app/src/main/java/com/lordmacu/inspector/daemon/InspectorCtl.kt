@@ -20,6 +20,7 @@ import kotlin.system.exitProcess
 object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo>\n" +
+            "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por línea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
             "  screen <pkg> | ui <pkg> | mapping <pkg> <versión> <mapping.txt> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
@@ -31,6 +32,7 @@ object InspectorCtl {
         when (args.firstOrNull()) {
             "launch" -> if (args.size >= 2) launch(args) else usage()
             "dump" -> if (args.size >= 3) dump(args) else usage()
+            "mem" -> if (args.size == 4 && args[2] == "--steps") mem(args[1], args[3]) else usage()
             "plan" -> if (args.size >= 2) plan(args) else usage()
             "screen" -> if (args.size == 2) query("screen ${args[1]}") else usage()
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
@@ -155,6 +157,173 @@ object InspectorCtl {
             out("[aviso] el agente descartó ${it.total} eventos (ganchos: ${it.hooks}, traza: ${it.trace}); los de ganchos incluyen los topes por segundo de logs, SQL, prefs y excepciones, así que no implican que falte tráfico de red")
         }
         source.close()
+    }
+
+    internal const val MEM_STEP_TIMEOUT_MS = 60_000L
+
+    /** Un paso de `mem --steps` ya parseado: el comando (con `reqId` = número de paso) o una espera. */
+    internal sealed interface MemStep {
+        class Send(
+            val frame: (handles: Map<Int, Long>, lastObj: Map<Long, AgentMessage.HeapObject>) -> ByteArray,
+            val terminal: (AgentMessage.Reply) -> Boolean,
+        ) : MemStep
+        data class Sleep(val ms: Long) : MemStep
+    }
+
+    /** Parsea la línea del paso [k] (1 = primero). Lanza IllegalArgumentException con el motivo en español. */
+    internal fun parseMemStep(k: Int, line: String): MemStep {
+        val t = line.trim().split(Regex("\\s+"))
+        val opts = t.drop(1).filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=') }
+        fun int(name: String, def: Int? = null): Int =
+            opts[name]?.let { it.toIntOrNull() ?: throw IllegalArgumentException("$name no es un número: $it") } ?: def
+                ?: throw IllegalArgumentException("falta $name=")
+        fun ref(): Int = t.getOrNull(1)?.takeIf { it.startsWith("@") }?.drop(1)?.toIntOrNull()
+            ?: throw IllegalArgumentException("se esperaba @k (número de paso)")
+        fun handleOf(h: Map<Int, Long>, r: Int) = h[r] ?: throw IllegalArgumentException("el paso $r no devolvió ningún handle")
+        val status: (AgentMessage.Reply) -> Boolean = { it is AgentMessage.ReplyStatus }
+        return when (t[0]) {
+            "histo" -> MemStep.Send({ _, _ -> Commands.heapHisto(k, int("top", 300)) }) { it is AgentMessage.HeapHistoResult || it is AgentMessage.ReplyStatus }
+            "find" -> {
+                val sig = t.getOrNull(1)?.takeIf { '=' !in it } ?: throw IllegalArgumentException("falta la firma")
+                val hash = opts["hash"]?.let { h ->
+                    (if (h.startsWith("0x")) h.drop(2).toLongOrNull(16) else h.toLongOrNull())?.toInt()
+                        ?: throw IllegalArgumentException("hash inválido: $h")
+                }
+                val max = int("max", 200)
+                val sub = "sub" in t
+                MemStep.Send({ _, _ -> Commands.heapFind(k, sig, max, sub, hash) }, status)
+            }
+            "classes" -> {
+                val sig = t.getOrNull(1) ?: throw IllegalArgumentException("falta la firma")
+                MemStep.Send({ _, _ -> Commands.heapFindClasses(k, sig) }, status)
+            }
+            "open" -> {
+                val r = ref()
+                val field = opts["field"]
+                val from = int("from", 0)
+                MemStep.Send({ h, last ->
+                    val handle = handleOf(h, r)
+                    // Un nombre se resuelve con el último HEAP_OBJECT de ese handle (también en vistas de estáticos).
+                    val index = field?.let { f ->
+                        f.toIntOrNull() ?: last[handle]?.let { o -> o.fields.indexOfFirst { it.name == f }.takeIf { it >= 0 }?.plus(o.from) }
+                            ?: throw IllegalArgumentException("el objeto #$handle no tiene el campo $f")
+                    }
+                    Commands.objOpen(k, handle, index, from)
+                }, status)
+            }
+            "refs" -> {
+                val r = ref()
+                val max = int("max", 100)
+                MemStep.Send({ h, _ -> Commands.objReferrers(k, handleOf(h, r), max) }) { it is AgentMessage.HeapRefs || it is AgentMessage.ReplyStatus }
+            }
+            "alloc-start" -> {
+                val every = int("every", 64)
+                val ms = int("ms", 10_000)
+                MemStep.Send({ _, _ -> Commands.allocStart(k, every, ms) }, status)
+            }
+            "alloc-stop" -> MemStep.Send({ _, _ -> Commands.allocStop(k) }, status)
+            "sleep" -> MemStep.Sleep(t.getOrNull(1)?.toLongOrNull() ?: throw IllegalArgumentException("sleep <ms>"))
+            else -> throw IllegalArgumentException("paso desconocido: ${t[0]}")
+        }
+    }
+
+    private val MEM_STATUS = mapOf(
+        0 to "ok", 1 to "ocupado", 2 to "no soportado", 3 to "no existe", 4 to "error de JVMTI", 5 to "truncado", 6 to "argumento inválido",
+    )
+
+    /** Valor de un campo en `mem`: objetos y arreglos con su firma completa (`Lcom/x/Entrada;@1a2b`). */
+    private fun memValue(v: WireValue): String = when (v) {
+        is WireValue.Obj -> v.classSig + "@" + Integer.toHexString(v.hash)
+        is WireValue.Arr -> v.classSig + "[" + v.length + "]@" + Integer.toHexString(v.hash)
+        is WireValue.Boxed -> memValue(v.value)
+        else -> TextFormat.value(v)
+    }
+
+    private fun memFields(fields: List<com.lordmacu.inspector.wire.HeapField>) = fields.joinToString("") { " ${it.name}=${memValue(it.value)}" }
+
+    /** Texto de una respuesta de memoria (las líneas `[mem] …` que afirman los tools/e2e-*.ps1). */
+    internal fun memLines(m: AgentMessage): List<String> = when (m) {
+        is AgentMessage.ReplyStatus ->
+            listOf("[mem] status ${m.status} ${MEM_STATUS[m.status] ?: "?"} count=${m.count} pausa=${ms(m.pauseNs)} ms req=${m.reqId} ${m.message}")
+        is AgentMessage.HeapHistoResult ->
+            listOf("[mem] histo pausa=${ms(m.pauseNs)} ms objetos=${m.objects} bytes=${m.bytes} clases=${m.rows.size}") +
+                m.rows.map { "[mem]   ${it.classSig} objetos=${it.count} bytes=${it.bytes}" }
+        is AgentMessage.HeapObject -> listOf(
+            when {
+                // size = bits de GetClassStatus; 4 = JVMTI_CLASS_STATUS_INITIALIZED
+                m.statics && (m.size and 4L) == 0L -> "[mem] estáticos ${m.classSig} sin inicializar"
+                m.statics -> "[mem] estáticos ${m.classSig}" + memFields(m.fields)
+                m.arrayLen != null -> "[mem] obj #${m.handle} ${m.classSig} largo=${m.arrayLen} desde=${m.from}" + memFields(m.fields)
+                else -> "[mem] obj #${m.handle} ${m.classSig}" + memFields(m.fields)
+            },
+        )
+        is AgentMessage.HeapRefs -> listOf("[mem] refs status=${m.status} n=${m.refs.size}") +
+            m.refs.map { "[mem]   ref tipo=${it.kind} #${it.handle} ${it.classSig}@${Integer.toHexString(it.hash)} vía=${it.via}" }
+        is AgentMessage.AllocStats ->
+            listOf("[mem] alloc status=${m.status} ms=${ms(m.durationNs)} cadaN=${m.sampleEvery} total=${m.totalCount} bytes=${m.totalBytes} muestreados=${m.sampled} perdidos=${m.lost}") +
+                m.classes.map { "[mem]   ${it.classSig} objetos=${it.count} bytes=${it.bytes}" }
+        is AgentMessage.AgentCaps -> listOf("[mem] caps ${m.bits}")
+        else -> emptyList()
+    }.map(TextFormat::escape)
+
+    private fun ms(ns: Long) = String.format(java.util.Locale.ROOT, "%.1f", ns / 1e6)
+
+    /**
+     * Cuerpo de `mem --steps`: una sola conexión; manda cada paso con `reqId` = su número y espera su respuesta final
+     * (≤ [stepTimeoutMs]) imprimiendo lo que llega. false si algún paso no se pudo mandar o no tuvo respuesta.
+     */
+    internal fun runMem(
+        source: AgentSource, steps: List<String>, out: (String) -> Unit,
+        helloTimeoutMs: Long = HELLO_TIMEOUT_MS, stepTimeoutMs: Long = MEM_STEP_TIMEOUT_MS,
+    ): Boolean {
+        val q = java.util.concurrent.LinkedBlockingQueue<Any>()
+        val end = Any()
+        thread(isDaemon = true) {
+            try { for (m in source.messages()) q.put(m) } catch (_: Exception) { }
+            q.put(end)
+        }
+        val first = q.poll(helloTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (first !is AgentMessage.Hello) {
+            source.close()
+            throw DumpException(
+                if (first == null) "el agente no respondió (sin HELLO) en ${helloTimeoutMs / 1000.0} s; el agente atiende a un solo cliente"
+                else "el agente cerró la conexión antes de enviar HELLO",
+            )
+        }
+        val handles = HashMap<Int, Long>()
+        val lastObj = HashMap<Long, AgentMessage.HeapObject>()
+        var ok = true
+        fun note(m: AgentMessage) {
+            memLines(m).forEach(out)
+            val h = when (m) {
+                is AgentMessage.HeapObject -> { lastObj[m.handle] = m; m.handle }
+                is AgentMessage.HeapRefs -> m.refs.firstOrNull { it.handle != 0L }?.handle
+                else -> null
+            }
+            if (m is AgentMessage.Reply && h != null) handles.putIfAbsent(m.reqId, h)
+        }
+        for ((i, line) in steps.withIndex()) {
+            val k = i + 1
+            val step = try { parseMemStep(k, line) } catch (e: IllegalArgumentException) { out("[mem] paso $k inválido: ${e.message}"); ok = false; continue }
+            if (step is MemStep.Sleep) { out("[mem] paso $k: sleep ${step.ms}"); Thread.sleep(step.ms); continue }
+            step as MemStep.Send
+            val frame = try { step.frame(handles, lastObj) } catch (e: IllegalArgumentException) { out("[mem] paso $k: ${e.message}"); ok = false; continue }
+            out("[mem] paso $k: ${line.trim()}")
+            source.send(frame)
+            val deadline = System.currentTimeMillis() + stepTimeoutMs
+            var closed = false
+            while (true) {
+                val m = q.poll(maxOf(1, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (m == null) { out("[mem] paso $k: sin respuesta en ${stepTimeoutMs / 1000} s"); ok = false; break }
+                if (m === end) { out("[mem] el agente cerró la conexión"); closed = true; break }
+                m as AgentMessage
+                note(m)
+                if (m is AgentMessage.Reply && m.reqId == k && step.terminal(m)) break
+            }
+            if (closed) { ok = false; break }
+        }
+        source.close()
+        return ok
     }
 
     private const val HEX = "0123456789abcdef"
@@ -311,6 +480,15 @@ object InspectorCtl {
         DaemonClient().launch(args[1], trace, include, exc, text)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
+    }
+
+    private fun mem(pidArg: String, stepsPath: String) {
+        val pid = pidArg.toIntOrNull() ?: usage()
+        val steps = java.io.File(stepsPath).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        val client = AgentClient(pid)
+        client.connect()
+        val ok = try { runMem(client, steps, { println(it) }) } catch (e: DumpException) { System.err.println(e.message); exitProcess(1) }
+        if (!ok) exitProcess(1)
     }
 
     private fun dump(args: Array<String>) {

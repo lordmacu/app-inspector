@@ -1,0 +1,14 @@
+# e2e-heap (Task 3): un paso por linea; @k = primer handle de la respuesta del paso k.
+# Antes: escenarios memory y memory-leak. Durante el sleep el script lanza memory-free.
+histo top=2000
+find Lcom/lordmacu/fixture/mem/Entrada; max=10
+find Lcom/lordmacu/fixture/mem/Cache; max=5
+open @3 field=entradas
+open @4 field=elementData
+refs @2
+find Lcom/lordmacu/fixture/mem/Fuga; max=1
+sleep 4000
+open @7
+# Sondeo (nota): retenedores del ArrayList (via "entradas" en Cache) y del Object[] (via "elementData"): el indice de campo de FollowReferences
+refs @4
+refs @5
