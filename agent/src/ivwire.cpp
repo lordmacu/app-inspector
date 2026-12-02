@@ -1,0 +1,140 @@
+#include "ivwire.h"
+
+#include <cstring>
+
+namespace insp {
+namespace {
+
+struct Rd {
+  const uint8_t* p; size_t n; size_t off;
+  bool have(size_t k) const { return n - off >= k; }
+  template <class T> bool num(T& v) {
+    if (!have(sizeof(T))) return false;
+    uint64_t x = 0;
+    for (size_t i = 0; i < sizeof(T); i++) x |= (uint64_t)p[off + i] << (8 * i);
+    off += sizeof(T);
+    v = (T)x;
+    return true;
+  }
+  bool str(std::string& s) {
+    uint32_t len;
+    if (!num(len) || !have(len)) return false;
+    s.assign((const char*)p + off, len);
+    off += len;
+    return true;
+  }
+};
+
+bool readValue(Rd& r, IValue& out, int depth) {
+  uint8_t k;
+  if (!r.num(k)) return false;
+  IValue v;
+  v.kind = k;
+  switch (k) {
+    case IV_NULL: break;
+    case IV_INT: { int32_t x; if (!r.num(x)) return false; v.i = x; break; }
+    case IV_LONG: { int64_t x; if (!r.num(x)) return false; v.i = x; break; }
+    case IV_FLOAT: { uint32_t b; if (!r.num(b)) return false; float f; std::memcpy(&f, &b, 4); v.d = f; break; }
+    case IV_DOUBLE: { uint64_t b; if (!r.num(b)) return false; std::memcpy(&v.d, &b, 8); break; }
+    case IV_BOOL: { uint8_t x; if (!r.num(x) || x > 1) return false; v.i = x; break; }
+    case IV_CHAR: { uint16_t x; if (!r.num(x)) return false; v.i = x; break; }
+    case IV_BYTE: { int8_t x; if (!r.num(x)) return false; v.i = x; break; }
+    case IV_SHORT: { int16_t x; if (!r.num(x)) return false; v.i = x; break; }
+    case IV_STRING: if (!r.str(v.s)) return false; break;
+    case IV_HANDLE: if (!r.num(v.handle)) return false; break;
+    case IV_BOXED: {
+      if (depth >= 1 || !r.str(v.boxSig)) return false;
+      auto in = std::make_unique<IValue>();
+      if (!readValue(r, *in, depth + 1) || in->kind < IV_INT || in->kind > IV_SHORT) return false;  // solo primitivos
+      v.boxed = std::move(in);
+      break;
+    }
+    default: return false;
+  }
+  out = std::move(v);
+  return true;
+}
+
+}  // namespace
+
+bool readIValue(const uint8_t* p, size_t n, size_t& off, IValue& out, int depth) {
+  if (off > n) return false;
+  Rd r{p, n, off};
+  if (!readValue(r, out, depth)) return false;
+  off = r.off;
+  return true;
+}
+
+void writeIValue(WireWriter& w, const IValue& v) {
+  w.u8(v.kind);
+  switch (v.kind) {
+    case IV_INT: w.i32((int32_t)v.i); break;
+    case IV_LONG: w.i64(v.i); break;
+    case IV_FLOAT: w.f32((float)v.d); break;
+    case IV_DOUBLE: w.f64(v.d); break;
+    case IV_BOOL: w.u8(v.i ? 1 : 0); break;
+    case IV_CHAR: w.u16((uint16_t)v.i); break;
+    case IV_BYTE: w.u8((uint8_t)v.i); break;
+    case IV_SHORT: w.u16((uint16_t)v.i); break;
+    case IV_STRING: w.str(v.s); break;
+    case IV_HANDLE: w.u64(v.handle); break;
+    case IV_BOXED: w.str(v.boxSig); if (v.boxed) writeIValue(w, *v.boxed); break;
+    default: break;
+  }
+}
+
+size_t maxCommandBytes(uint8_t type) { return type == CMD_IV_NET_RULE_SET ? kMaxNetBody + kMaxIvCommand : kMaxIvCommand; }
+
+bool parseIvCmd(uint8_t type, const uint8_t* p, size_t n, IvCmd& out) {
+  if (!isIvCommand(type) || n > maxCommandBytes(type)) return false;
+  IvCmd c;
+  c.type = type;
+  Rd r{p, n, 0};
+  if (!r.num(c.reqId) || c.reqId == 0) return false;
+  bool ok = true;
+  switch (type) {
+    case CMD_IV_BP_SET:
+      ok = r.num(c.id) && r.str(c.classSig) && r.str(c.method) && r.str(c.sig) && r.num(c.line) && r.num(c.flags) &&
+           r.num(c.timeoutMs) && r.str(c.cond);
+      break;
+    case CMD_IV_BP_CLEAR: case CMD_IV_RULE_CLEAR: case CMD_IV_NET_RULE_CLEAR: ok = r.num(c.id); break;
+    case CMD_IV_RESUME: ok = r.num(c.parkId) && r.num(c.mode); break;
+    case CMD_IV_INSPECT: ok = r.num(c.parkId) && r.num(c.depth); break;
+    case CMD_IV_SET_LOCAL: ok = r.num(c.parkId) && r.num(c.depth) && r.num(c.slot) && readValue(r, c.value, 0); break;
+    case CMD_IV_RULE_SET:
+      ok = r.num(c.id) && r.str(c.classSig) && r.str(c.method) && r.str(c.sig) && r.num(c.action) && r.num(c.argIndex) &&
+           readValue(r, c.value, 0) && r.str(c.cond) && r.num(c.flags);
+      break;
+    case CMD_IV_NET_RULE_SET: {
+      uint32_t len = 0;
+      ok = r.num(c.id) && r.str(c.httpMethod) && r.str(c.pattern) && r.num(c.flags) && r.num(len) && len <= kMaxNetBody && r.have(len);
+      if (ok) { c.body.assign(p + r.off, p + r.off + len); r.off += len; }
+      break;
+    }
+    case CMD_IV_CLEAR_ALL: break;
+  }
+  if (!ok || r.off != n) return false;
+  out = std::move(c);
+  return true;
+}
+
+void writeIvEvent(WireWriter& w, uint64_t ts, uint32_t tid, uint8_t kind, uint16_t ruleId, uint64_t objId, std::string_view detail) {
+  w.begin(MSG_IV_EVENT); w.u64(ts); w.u32(tid); w.u8(kind); w.u16(ruleId); w.u64(objId); w.str(detail); w.end();
+}
+void writeIvResumed(WireWriter& w, uint32_t parkId, uint8_t reason, uint64_t pauseNs) {
+  w.begin(MSG_IV_RESUMED); w.u32(parkId); w.u8(reason); w.u64(pauseNs); w.end();
+}
+void beginIvParked(WireWriter& w, uint32_t parkId, uint16_t bpId, uint8_t reason, uint64_t ts, uint32_t tid, uint32_t timeoutMs,
+                   uint64_t thisHandle, uint16_t nFrames) {
+  w.begin(MSG_IV_PARKED); w.u32(parkId); w.u16(bpId); w.u8(reason); w.u64(ts); w.u32(tid); w.u32(timeoutMs); w.u64(thisHandle);
+  w.u16(nFrames);
+}
+void writeIvFrameInfo(WireWriter& w, std::string_view cls, std::string_view method, std::string_view sig, int64_t location, int32_t line) {
+  w.str(cls); w.str(method); w.str(sig); w.i64(location); w.i32(line);
+}
+void beginIvFrame(WireWriter& w, uint32_t reqId, uint32_t parkId, uint16_t depth, uint16_t nLocals) {
+  w.begin(MSG_IV_FRAME); w.u32(reqId); w.u32(parkId); w.u16(depth); w.u16(nLocals);
+}
+void writeLocalHead(WireWriter& w, const LocalOut& l) { w.str(l.name); w.str(l.sig); w.u16(l.slot); w.u64(l.handle); }
+
+}  // namespace insp

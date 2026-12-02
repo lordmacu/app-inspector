@@ -1,0 +1,28 @@
+# Casos compartidos de patrones de URL de las reglas de red (C++ urlpattern_test y Kotlin UrlPatternTest).
+# Formato: "ok|no <patron> <url>" (sin espacios dentro). ok = coincide, no = no coincide. '*' = cualquier secuencia
+# (tambien vacia); comparacion completa; el host no distingue mayusculas, el resto si.
+ok * https://127.0.0.1:4430/config
+ok */config https://127.0.0.1:4430/config
+no */config https://127.0.0.1:4430/config2
+no */config https://127.0.0.1:4430/config/
+no */config https://127.0.0.1:4430/config?x=1
+ok */config* https://127.0.0.1:4430/config2
+ok */config?x=1 https://127.0.0.1:4430/config?x=1
+ok https://*.ejemplo.com/* https://api.ejemplo.com/v1/items
+ok https://*.ejemplo.com/* https://a.b.ejemplo.com/
+no https://*.ejemplo.com/* https://ejemplo.com/v1
+no https://*.ejemplo.com/* http://api.ejemplo.com/v1
+ok https://API.Ejemplo.com/x https://api.ejemplo.com/x
+ok https://api.ejemplo.com/x https://API.EJEMPLO.COM/x
+no https://api.ejemplo.com/x https://api.ejemplo.com/X
+no https://api.ejemplo.com/x https://api.ejemplo.com/x/y
+ok https://raw.githubusercontent.com/* https://raw.githubusercontent.com/u/r/main/a.json
+ok https://127.0.0.1:4430/config https://127.0.0.1:4430/config
+no https://127.0.0.1:4430/config https://127.0.0.1:4431/config
+ok http*://x.com/a https://x.com/a
+ok http*://x.com/a http://x.com/a
+ok **/a https://x.com/a
+ok https://x.com/a*b*c https://x.com/aXXbYYc
+no https://x.com/a*b*c https://x.com/aXXbYY
+ok https://x.com/ https://x.com/
+no https://x.com/ https://x.com
