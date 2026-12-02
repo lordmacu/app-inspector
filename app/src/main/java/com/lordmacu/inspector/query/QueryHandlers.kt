@@ -223,17 +223,22 @@ open class QueryHandlers(
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
     }
 
+    // (pkg, sessionId) -> versionName de la sesión: evita una consulta SQL por pedido; el mapping ya lo cachea MappingStore (LRU de 2).
+    private val versions = java.util.concurrent.ConcurrentHashMap<Pair<String, Long>, String>()
+
     /** Repo de memoria de la sesión viva de [pkg] y su id; sobrescribible en pruebas. La persistencia real la conecta 7b (hoy no guarda). */
     open fun memoryRepo(pkg: String): Pair<MemoryRepo, Long> {
         val svc = service()
         val live = svc.live.value[pkg]?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
             ?: throw QueryException("sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando")
         val rpc = svc.rpc(pkg) ?: throw QueryException("sin conexión con el agente de $pkg: lánzala de nuevo con app-launch")
-        val info = svc.storeFor(pkg).sessions().firstOrNull { it.id == live.sessionId }
-        val d = info?.let { runCatching { svc.mappingFor(pkg, it.versionName) }.getOrNull() }
+        val version = versions[pkg to live.sessionId]
+            ?: svc.storeFor(pkg).sessions().firstOrNull { it.id == live.sessionId }?.versionName?.also { versions[pkg to live.sessionId] = it }
+        val d = version?.let { runCatching { svc.mappingFor(pkg, it) }.getOrNull() }
         return MemoryRepo(rpc, NoPersistence, live.sessionId, NameResolver.of(d), d, System::currentTimeMillis) to live.sessionId
     }
 
+    // TODO(fase5-T10/7b): sustituir por la persistencia real (MemoryStore v6) para que las consultas de la PC también guarden histogramas y búsquedas.
     private object NoPersistence : MemoryPersistence {
         override fun saveHisto(sessionId: Long, h: HeapHisto) = 0L
         override fun saveObject(sessionId: Long, o: AgentMessage.HeapObject) = 0L
@@ -245,14 +250,21 @@ open class QueryHandlers(
     private fun <T> mem(timeoutMs: Long = MEM_TIMEOUT_MS, openingField: Boolean = false, f: suspend () -> T): T = try {
         runBlocking { withTimeout(timeoutMs) { f() } }
     } catch (e: MemoryException) {
-        throw QueryException(if (e.status == 6 && openingField) "No se puede abrir ese campo: es primitivo, String o null, o el índice no existe" else e.message ?: "error de memoria")
+        throw QueryException(when {
+            e.status == 6 && openingField -> "No se puede abrir ese campo: es primitivo, String o null, o el índice no existe"
+            e.status == 3 -> GONE
+            else -> e.message ?: "error de memoria"
+        })
     } catch (e: TimeoutCancellationException) {
         throw QueryException("tiempo agotado: la app no respondió a la consulta de memoria")
     } catch (e: IllegalArgumentException) {
-        throw QueryException(e.message ?: "pedido inválido")
+        throw QueryException("Pedido de memoria inválido")
     }
 
-    /** Comandos de memoria de la PC. Los handles valen mientras la sesión viva siga conectada a la app. */
+    /**
+     * Comandos de memoria de la PC. Los handles valen mientras la sesión viva siga conectada a la app. Si la PC cierra el socket
+     * a mitad, la consulta sigue hasta su fin (máx. ~65 s; alloc, su ventana + 65 s) reteniendo la ranura y el agente: no hay cancelación.
+     */
     open fun memory(req: QueryRequest.MemoryQuery): ByteArray = when (req) {
         is QueryRequest.HeapHisto -> {
             val (repo, sid) = memoryRepo(req.pkg)
@@ -273,7 +285,7 @@ open class QueryHandlers(
                 if (req.handle != null) open(req.handle)
                 else {
                     val o = repo.find(req.cls!!, 1, false, req.hash).objects.firstOrNull()
-                        ?: throw QueryException("El objeto ya no existe (lo liberó el recolector) o no es de esa clase")
+                        ?: throw QueryException("No hay un objeto de esa clase con ese hash: puede haberse liberado, o el hash está en decimal (usa el hashHex)")
                     if (req.field == null && req.from == 0) MemoryJson.opened(sid, o, false, 0) else open(o.handle)
                 }
             }
@@ -313,5 +325,5 @@ open class QueryHandlers(
             throw QueryException("las capturas desde la PC aún no están disponibles en esta compilación")
     }.toByteArray()
 
-    private companion object { const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L }
+    private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L }
 }

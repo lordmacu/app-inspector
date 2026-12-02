@@ -153,7 +153,7 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("heap-text com.x %ZZ"))
         assertNull(QueryProtocol.parse("heap-text com.x %0A"))
         assertNull(QueryProtocol.parse("heap-text com.x %FF"))
-        assertNull(QueryProtocol.parse("heap-text com.x"))
+        assertEquals(QueryRequest.Invalid("Escribe qué buscar"), QueryProtocol.parse("heap-text com.x"))
     }
 
     @Test fun captureMethodSplit() {
@@ -161,5 +161,36 @@ class QueryProtocolTest {
         assertEquals("com.x.Sesion", r.cls)
         assertEquals("iniciar", r.method)
         assertNull(QueryProtocol.parse("capture com.x iniciar"))
+    }
+
+    @Test fun arrayClassNamesTravelPercentEncoded() {
+        assertEquals(QueryRequest.Heap("com.x", "[I", 200, false), QueryProtocol.parse("heap com.x %5BI"))
+        assertEquals(QueryRequest.Statics("com.x", "[Ljava/lang/String;", null), QueryProtocol.parse("statics com.x %5BLjava%2Flang%2FString%3B"))
+        assertEquals(QueryRequest.Object("com.x", null, "[Ljava/lang/String;", 0x1a, null, 0), QueryProtocol.parse("object com.x %5BLjava%2Flang%2FString%3B@1a"))
+        assertNull(QueryProtocol.parse("heap com.x %0A"))
+        assertNull(QueryProtocol.parse("heap com.x %00"))
+        assertNull(QueryProtocol.parse("heap com.x %C3%B1"))
+        assertNull(QueryProtocol.parse("heap com.x [I"))
+        assertNull(QueryProtocol.parse("heap com.x %5B"))
+    }
+
+    @Test fun controlCharsInTextRejected() {
+        assertNull(QueryProtocol.parse("heap-text com.x a%00b"))
+        assertNull(QueryProtocol.parse("heap-text com.x a%0Db"))
+        assertNull(QueryProtocol.parse("captures com.x --text a%0Ab"))
+    }
+
+    @Test fun longPatternIsExplained() {
+        assertEquals(QueryRequest.Invalid("Texto demasiado largo (máx. 128)"), QueryProtocol.parse("heap-text com.x " + "a".repeat(129)))
+        assertEquals(QueryRequest.Invalid("Texto demasiado largo (máx. 128)"), QueryProtocol.parse("heap-text com.x " + "6a".repeat(65) + " --hex"))
+        assertTrue(QueryProtocol.parse("heap-text com.x " + "a".repeat(128)) is QueryRequest.HeapText)
+        assertNull(QueryProtocol.parse("heap-text com.x " + "a".repeat(301)))
+    }
+
+    @Test fun lineOver512IsNotParsedByServerReader() {
+        // el tope de 512 lo aplica QueryServer (ver QueryServerTest.overlongLineGetsNoAnswerAndNeverReachesHandlers); aquí, el patrón máximo cabe
+        val line = "heap-text com.x " + "%C3%B1".repeat(50) + " --in s,c,b --max 500"
+        assertTrue(line.length < QueryProtocol.MAX_LINE)
+        assertTrue(QueryProtocol.parse(line) is QueryRequest.HeapText)
     }
 }

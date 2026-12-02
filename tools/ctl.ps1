@@ -21,7 +21,17 @@ if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'snapshot') {
 function ConvertTo-PctText([string]$t) {
     -join ([Text.Encoding]::UTF8.GetBytes($t) | ForEach-Object { if (($_ -ge 48 -and $_ -le 57) -or ($_ -ge 65 -and $_ -le 90) -or ($_ -ge 97 -and $_ -le 122) -or $_ -eq 46 -or $_ -eq 45 -or $_ -eq 95) { [string][char]$_ } else { '%{0:X2}' -f $_ } })
 }
-if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'heap-text') { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }
+if ($CtlArgs.Count -ge 2 -and $CtlArgs[0] -eq 'heap-text') {
+    if ($CtlArgs.Count -lt 3 -or [string]::IsNullOrWhiteSpace($CtlArgs[2])) { Write-Host 'Escribe qué buscar'; exit 2 }
+    if ($CtlArgs[2].Length -gt 128) { Write-Host 'Texto demasiado largo (máx. 128)'; exit 2 }
+    $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2]
+}
+# Clases de arreglo ([I, [Ljava/lang/String;): '[' y ';' no pasan al sh interno (glob y separador de comandos), así que van %XX; el servidor las decodifica.
+if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -in 'heap', 'statics', 'object' -and $CtlArgs[2] -match '[\[;]') {
+    $at = $CtlArgs[2].LastIndexOf('@')
+    if ($at -ge 0) { $CtlArgs[2] = (ConvertTo-PctText $CtlArgs[2].Substring(0, $at)) + $CtlArgs[2].Substring($at) }
+    else { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }
+}
 if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -in 'capture', 'captures') {
     for ($i = 2; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -in '--sig', '--text') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
 }

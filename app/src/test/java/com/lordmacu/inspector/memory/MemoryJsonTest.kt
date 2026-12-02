@@ -95,4 +95,40 @@ class MemoryJsonTest {
         assertTrue(f.getJSONObject("otro").getBoolean("notCopied"))
         assertEquals(22, f.getJSONObject("otro").getInt("hash"))
     }
+
+    @Test fun hashHexAndFloats() {
+        val o = heapObj(1, "com.x.A", -1, 8, HeapField("f", "F", WireValue.FloatV(1.1f)), HeapField("g", "F", WireValue.FloatV(Float.NaN)))
+        val j = JSONObject(MemoryJson.obj(o))
+        assertEquals("ffffffff", j.getString("hashHex"))
+        assertEquals(-1, j.getInt("hash"))
+        assertEquals("1.1", j.getJSONArray("fields").getJSONObject(0).get("value").toString())
+        assertEquals("NaN", j.getJSONArray("fields").getJSONObject(1).getString("value"))
+    }
+
+    @Test fun refsOpenedHistoShapes() {
+        val r = JSONObject(MemoryJson.refs(4, listOf(HeapRef(0, 9, "com.x.A", 0x1a, "campo")), true, 3_000_000))
+        assertEquals(4, r.getLong("sessionId"))
+        assertTrue(r.getBoolean("truncated"))
+        assertEquals("1a", r.getJSONArray("refs").getJSONObject(0).getString("hashHex"))
+        val op = JSONObject(MemoryJson.opened(4, heapObj(2, "[I", 7, 20), false, 0))
+        assertEquals(2, op.getJSONObject("object").getLong("handle"))
+        val h = JSONObject(MemoryJson.histo(4, 5_000_000, 10, 99, listOf(com.lordmacu.inspector.wire.HistoRow("com.x.A", 3, 48))))
+        assertEquals(5.0, h.getDouble("pauseMs"), 0.01)
+        assertEquals(3, h.getJSONArray("classes").getJSONObject(0).getLong("count"))
+    }
+
+    @Test fun copySharedNodeAndNotCopiedArray() {
+        val shared = CopyNode("com.x.S", 5, null, emptyList())
+        val root = CopyNode("com.x.R", 1, null, listOf(
+            CopyField("a", "com.x.S", 1, WireValue.Obj("com.x.S", 5)),
+            CopyField("b", "com.x.S", 1, WireValue.Obj("com.x.S", 5)),
+            CopyField("arr", "[I", null, WireValue.Arr("[I", 3, 9)),
+        ))
+        val j = JSONObject(MemoryJson.copy(ObjCopy("this", 0, WireValue.Obj("com.x.R", 1), 0, listOf(root, shared))))
+        val f = j.getJSONObject("root").getJSONObject("fields")
+        assertEquals("com.x.S", f.getJSONObject("a").getString("class"))
+        assertEquals("this.a", f.getJSONObject("b").getString("\$ref"))
+        assertTrue(f.getJSONObject("arr").getBoolean("notCopied"))
+        assertEquals("9", f.getJSONObject("arr").getString("hashHex"))
+    }
 }

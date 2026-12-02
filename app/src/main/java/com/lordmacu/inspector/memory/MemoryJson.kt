@@ -21,6 +21,8 @@ import java.util.Locale
 object MemoryJson {
     private fun ms(ns: Long) = String.format(Locale.ROOT, "%.1f", ns / 1e6)
     private fun hex(h: Int) = Integer.toHexString(h)
+    /** `"hash":n,"hashHex":"1a2b"`: el hex es lo que acepta `object Clase@hash`. */
+    private fun hashes(h: Int) = "\"hash\":$h,\"hashHex\":\"${hex(h)}\""
     private fun num(d: Double) = if (d.isNaN() || d.isInfinite()) Json.quote(d.toString()) else d.toString()
 
     /** Valor suelto: números y booleanos tal cual, cadenas escapadas, objetos `"Clase@hash"`, arreglos `"Clase[n]@hash"`. */
@@ -28,7 +30,7 @@ object MemoryJson {
         WireValue.Void, WireValue.Null -> "null"
         is WireValue.IntV -> v.v.toString()
         is WireValue.LongV -> v.v.toString()
-        is WireValue.FloatV -> num(v.v.toDouble())
+        is WireValue.FloatV -> if (v.v.isNaN() || v.v.isInfinite()) Json.quote(v.v.toString()) else v.v.toString()
         is WireValue.DoubleV -> num(v.v)
         is WireValue.BoolV -> v.v.toString()
         is WireValue.CharV -> Json.quote(v.v.toString())
@@ -45,7 +47,7 @@ object MemoryJson {
 
     /** `{"handle","class","hash","size","arrayLen"?,"from"?,"fields":[…]}`. */
     fun obj(o: AgentMessage.HeapObject): String =
-        "{\"handle\":${o.handle},\"class\":${Json.quote(o.classSig)},\"hash\":${o.hash},\"size\":${o.size}" +
+        "{\"handle\":${o.handle},\"class\":${Json.quote(o.classSig)},${hashes(o.hash)},\"size\":${o.size}" +
             (o.arrayLen?.let { ",\"arrayLen\":$it,\"from\":${o.from}" } ?: "") + ",\"fields\":${fields(o.fields)}}"
 
     fun histo(sessionId: Long, pauseNs: Long, objects: Long, bytes: Long, rows: List<HistoRow>): String =
@@ -65,7 +67,7 @@ object MemoryJson {
     private val KINDS = listOf("field", "jni-global", "system-class", "thread", "stack-local", "monitor", "other")
 
     private fun ref(r: HeapRef) =
-        "{\"kind\":${Json.quote(KINDS.getOrElse(r.kind) { "other" })},\"handle\":${r.handle},\"class\":${Json.quote(r.classSig)},\"hash\":${r.hash},\"via\":${Json.quote(r.via)}}"
+        "{\"kind\":${Json.quote(KINDS.getOrElse(r.kind) { "other" })},\"handle\":${r.handle},\"class\":${Json.quote(r.classSig)},${hashes(r.hash)},\"via\":${Json.quote(r.via)}}"
 
     fun refs(sessionId: Long, refs: List<HeapRef>, truncated: Boolean, pauseNs: Long): String =
         "{\"sessionId\":$sessionId,\"pauseMs\":${ms(pauseNs)},\"truncated\":$truncated,\"refs\":${refs.joinToString(",", "[", "]") { ref(it) }}}"
@@ -119,8 +121,8 @@ object MemoryJson {
     fun copy(c: ObjCopy, cls: (String) -> String = { it }): String {
         val seen = HashMap<Int, String>()
         fun notCopied(v: WireValue): String? = when (v) {
-            is WireValue.Obj -> "{\"class\":${Json.quote(cls(v.classSig))},\"hash\":${v.hash},\"notCopied\":true}"
-            is WireValue.Arr -> "{\"class\":${Json.quote(cls(v.classSig))},\"hash\":${v.hash},\"notCopied\":true}"
+            is WireValue.Obj -> "{\"class\":${Json.quote(cls(v.classSig))},${hashes(v.hash)},\"notCopied\":true}"
+            is WireValue.Arr -> "{\"class\":${Json.quote(cls(v.classSig))},${hashes(v.hash)},\"notCopied\":true}"
             else -> null
         }
         fun node(i: Int, path: String): String {
@@ -131,7 +133,7 @@ object MemoryJson {
                 val v = f.child?.let { node(it, "$path.${f.name}") } ?: notCopied(f.value) ?: value(f.value) { s -> cls(s) }
                 "${Json.quote(f.name)}:$v"
             }
-            return "{\"class\":${Json.quote(cls(n.classSig))},\"hash\":${n.hash}" +
+            return "{\"class\":${Json.quote(cls(n.classSig))},${hashes(n.hash)}" +
                 (n.arrayLen?.let { ",\"length\":$it" } ?: "") + ",\"fields\":{$fs}}"
         }
         val root = c.rootNode?.let { node(it, c.step) } ?: notCopied(c.root) ?: value(c.root) { s -> cls(s) }

@@ -64,13 +64,38 @@ object QueryProtocol {
         return v.takeIf { it.length in 1..64 && it.none { c -> c < ' ' || c.code == 127 } }
     }
 
-    private val CLASS_TOKEN = Regex("^[A-Za-z0-9_.$]{1,200}$")
-    private val CLASS_AT_HASH = Regex("^([A-Za-z0-9_.$]{1,200})@([0-9a-fA-F]{1,8})$")
+    private val CLASS_RAW = Regex("^[A-Za-z0-9_.$%-]{1,300}$")
+    // nombre ya decodificado: `com.x.Y`, `[I`, `[Ljava/lang/String;`, `[[Lcom.x.Y;`
+    private val CLASS_NAME = Regex("^\\[{0,255}[A-Za-z0-9_.$;/]{1,200}$")
+    private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
+
+    /** Clase en la línea: tal cual, o con %XX (ctl.ps1 codifica `[` y `;`, que el sh interno no puede ver); solo ASCII imprimible. */
+    internal fun decodeClass(t: String): String? {
+        if (!CLASS_RAW.matches(t)) return null
+        val out = StringBuilder()
+        var i = 0
+        while (i < t.length) {
+            if (t[i] == '%') {
+                val h = t.substring(i + 1, minOf(i + 3, t.length))
+                if (h.length != 2 || !h.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+                val b = h.toInt(16)
+                if (b !in 0x21..0x7e) return null
+                out.append(b.toChar()); i += 3
+            } else { out.append(t[i]); i++ }
+        }
+        return out.toString().takeIf { CLASS_NAME.matches(it) }
+    }
     // texto libre (patrón de heap-text, --sig, --text): siempre %XX; ctl.ps1 lo codifica y InspectorCtl lo pasa tal cual
     private val TEXT_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,300}$")
 
     /** Texto UTF-8 con %XX (patrón de `heap-text`, `--sig`, `--text`); null si es inválido, vacío, con controles o de más de 128 caracteres. */
-    internal fun decodeText(t: String): String? {
+    internal fun decodeText(t: String): String? = decodeTextRaw(t)?.takeIf { it.length <= MAX_TEXT }
+
+    private const val MAX_TEXT = 128
+    private const val TOO_LONG = "Texto demasiado largo (máx. 128)"
+
+    /** Igual que [decodeText] pero sin el tope de largo (para poder explicarlo). */
+    private fun decodeTextRaw(t: String): String? {
         if (!TEXT_TOKEN.matches(t)) return null
         val out = java.io.ByteArrayOutputStream()
         var i = 0
@@ -84,7 +109,7 @@ object QueryProtocol {
         val v = try {
             Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
         } catch (_: java.nio.charset.CharacterCodingException) { return null }
-        return v.takeIf { it.length in 1..128 && it.none { c -> c < ' ' || c.code == 127 } }
+        return v.takeIf { it.isNotEmpty() && it.none { c -> c < ' ' || c.code == 127 } }
     }
 
     /** Opciones `--x [valor]` desde [from]; null si hay una desconocida, repetida o sin valor. */
@@ -124,29 +149,34 @@ object QueryProtocol {
 
     private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
-        "heap" -> if (p.size < 3 || !CLASS_TOKEN.matches(p[2])) null
-            else opts(p, 3, setOf("--max"), setOf("--sub"))?.let { o -> num(o["--max"], 200, 1, 1000)?.let { QueryRequest.Heap(pkg, p[2], it, "--sub" in o) } }
+        "heap" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls ->
+            opts(p, 3, setOf("--max"), setOf("--sub"))?.let { o -> num(o["--max"], 200, 1, 1000)?.let { QueryRequest.Heap(pkg, cls, it, "--sub" in o) } }
+        }
         "object" -> if (p.size < 3) null else opts(p, 3, setOf("--field", "--from"), emptySet())?.let { o ->
             val f = o["--field"]?.toIntOrNull()?.takeIf { it >= 0 }
             val from = num(o["--from"], 0, 0, Int.MAX_VALUE)
             if ((o["--field"] != null && f == null) || from == null) null
-            else CLASS_AT_HASH.matchEntire(p[2])?.let { QueryRequest.Object(pkg, null, it.groupValues[1], it.groupValues[2].toLong(16).toInt(), f, from) }
-                ?: p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Object(pkg, it, null, null, f, from) }
+            else p[2].substringBeforeLast('@', "").takeIf { '@' in p[2] }?.let { c ->
+                val h = p[2].substringAfterLast('@')
+                val cls = decodeClass(c)
+                if (cls == null || !HASH_HEX.matches(h)) null else QueryRequest.Object(pkg, null, cls, h.toLong(16).toInt(), f, from)
+            } ?: p[2].takeIf { '@' !in it }?.toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Object(pkg, it, null, null, f, from) }
         }
         "referrers" -> if (p.size == 3) p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Referrers(pkg, it) } else null
         "alloc" -> if (p.size < 3) null else p[2].toIntOrNull()?.takeIf { it >= 1 }?.let { sec ->
             opts(p, 3, setOf("--every"), emptySet())?.let { o -> num(o["--every"], 64, 1, 65536)?.let { QueryRequest.Alloc(pkg, minOf(sec, 60), it) } }
         }
-        "statics" -> if (p.size < 3 || !CLASS_TOKEN.matches(p[2])) null else opts(p, 3, setOf("--field"), emptySet())?.let { o ->
+        "statics" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls -> opts(p, 3, setOf("--field"), emptySet())?.let { o ->
             val f = o["--field"]?.toIntOrNull()?.takeIf { it >= 0 }
-            if (o["--field"] != null && f == null) null else QueryRequest.Statics(pkg, p[2], f)
-        }
-        "heap-text" -> if (p.size < 3) null else opts(p, 3, setOf("--in", "--max"), setOf("--ci", "--hex"))?.let { o ->
-            val pat = decodeText(p[2])
+            if (o["--field"] != null && f == null) null else QueryRequest.Statics(pkg, cls, f)
+        } }
+        "heap-text" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--in", "--max"), setOf("--ci", "--hex"))?.let { o ->
+            val pat = decodeTextRaw(p[2])
             val where = whereBits(o["--in"])
             val max = num(o["--max"], 100, 1, 500)
             when {
                 pat == null || where == null || max == null -> null
+                pat.length > MAX_TEXT -> QueryRequest.Invalid(TOO_LONG)
                 "--hex" in o && !isHex(pat.filterNot { it.isWhitespace() }) ->
                     QueryRequest.Invalid("Hex inválido: usa pares de dígitos (0-9, a-f), por ejemplo 6a7b")
                 else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max)

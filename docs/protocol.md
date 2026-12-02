@@ -335,3 +335,12 @@ conexión). La respuesta es un mensaje agente → Inspector cuyo primer campo es
 del agente (ver el orden garantizado arriba): llegan después de los `HOOK_DEF` que el agente registró antes de
 responder. Los comandos sin respuesta (0x81–0x84) no llevan `reqId`. Con un solo cliente por
 agente, otras herramientas hablan con el agente **a través del servicio del Inspector**, que reescribe los `reqId`.
+
+## Consultas de memoria desde la PC (socket `@inspector.app`, fase 5 Task 10)
+
+`heap-histo|heap|object|referrers|alloc|statics|heap-text` (más `capture|captures|capture-get`, pendientes de 7b/8b) responden `ok <n>` + JSON con `sessionId` y `pauseMs`.
+- Texto libre (patrón de `heap-text`, `--sig`, `--text`) y clases de arreglo (`[I`, `[Ljava/lang/String;`) viajan con `%XX` (UTF-8 / ASCII imprimible); `tools/ctl.ps1` los codifica solo. Patrón máx. 128 caracteres.
+- `object`/`statics --field` devuelven `{"sessionId","pauseMs","truncated","object":{"handle","class","hash","hashHex","size","arrayLen"?,"from"?,"fields":[…]}}` (el objeto va envuelto; es el mismo formato que un elemento de `heap`).
+- Todo `hash` (con signo) trae `hashHex`, que es lo que acepta `object <Clase>@<hashHex>`.
+- Los handles valen mientras dure la conexión con el agente (no se reutilizan entre conexiones); si no, `err El objeto ya no está disponible…`.
+- Si la PC cierra el socket a mitad de una consulta, esta sigue hasta su fin (máx. ~65 s; alloc, su ventana + 65 s) y retiene la ranura y el agente.
