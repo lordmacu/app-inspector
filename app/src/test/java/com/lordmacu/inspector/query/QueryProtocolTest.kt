@@ -204,4 +204,12 @@ class QueryProtocolTest {
         assertTrue((QueryProtocol.parse("captures com.x --before 9") as QueryRequest.Invalid).message.startsWith("--before solo se usa con --text"))
         assertTrue((QueryProtocol.parse("captures com.x --text a --after 9") as QueryRequest.Invalid).message.startsWith("--after no se combina"))
     }
+
+    @Test fun profileAndJankParse() {
+        assertEquals(QueryRequest.Profile("com.x", null, null, 20), QueryProtocol.parse("profile com.x live"))
+        assertEquals(QueryRequest.Profile("com.x", 3, 9, 10), QueryProtocol.parse("profile com.x 3 --tid 9 --top 10"))
+        assertEquals(QueryRequest.Jank("com.x", 3), QueryProtocol.parse("jank com.x 3"))
+        assertEquals(null, QueryProtocol.parse("jank com.x 3 --top 1"))
+        assertEquals(null, QueryProtocol.parse("profile com.x 0"))
+    }
 }
