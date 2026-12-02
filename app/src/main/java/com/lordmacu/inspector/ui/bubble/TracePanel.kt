@@ -228,9 +228,11 @@ internal data class TraceFilter(val range: LongRange, val label: String)
 /** Definiciones con nombres reales, resueltas solo al consultarlas (una traza no pide más que los métodos que muestra). */
 internal fun resolvedDefs(defs: Map<Long, AgentMessage.MethodDef>, names: NameResolver): Map<Long, AgentMessage.MethodDef> {
     if (names === NameResolver.Raw) return defs
-    val cache = HashMap<Long, AgentMessage.MethodDef>()
+    val cache = java.util.concurrent.ConcurrentHashMap<Long, AgentMessage.MethodDef>()  // se usa desde Default y desde main
     return object : AbstractMap<Long, AgentMessage.MethodDef>() {
-        override val entries get() = defs.entries
+        // Iterar y consultar dan lo mismo: nombres reales.
+        override val entries: Set<Map.Entry<Long, AgentMessage.MethodDef>>
+            get() = defs.keys.mapNotNull { k -> get(k)?.let { java.util.AbstractMap.SimpleImmutableEntry(k, it) } }.toSet()
         override fun get(key: Long): AgentMessage.MethodDef? = cache[key] ?: defs[key]?.let { names.def(it).also { r -> cache[key] = r } }
     }
 }
@@ -256,10 +258,13 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
     var detail by remember(feed) { mutableStateOf<EventRow?>(null) }
     val listState = rememberLazyListState()
 
-    val shown = remember(rows, shownDefs, query) {
-        val q = query.trim()
-        val lines = rows.mapNotNull { r -> TextFormat.line(r.message, shownDefs)?.let { r to it } }
-        if (q.isEmpty()) lines else lines.filter { it.second.contains(q, ignoreCase = true) }
+    // Formato (y traducción con el mapping) fuera del hilo principal: con miles de clases y 500+ filas daría tirones.
+    val shown by produceState(emptyList<Pair<EventRow, String>>(), rows, shownDefs, query) {
+        value = withContext(Dispatchers.Default) {
+            val q = query.trim()
+            val lines = rows.mapNotNull { r -> TextFormat.line(r.message, shownDefs)?.let { r to it } }
+            if (q.isEmpty()) lines else lines.filter { it.second.contains(q, ignoreCase = true) }
+        }
     }
 
     // Desplazar hacia arriba con el dedo desactiva "seguir".
@@ -371,7 +376,8 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
                 if (prefix != null) {
                     TextButton(onClick = { ctrl.mute(pkg, prefix); selected = null }, modifier = Modifier.weight(1f)) {
                         Text(
-                            muteLabel(prefix),
+                            // Se muestra el nombre real (el de la lista) pero se silencia el prefijo ofuscado, que es el que compara el agente.
+                            muteLabel(sel?.let { defs[it.message.key] }?.let { classPackagePrefix(names.def(it).classSig) } ?: prefix),
                             fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }

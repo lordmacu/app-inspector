@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,12 +93,16 @@ private fun Section(title: String) {
 @Composable
 private fun NodeDetail(ctrl: BubbleController, snap: UiSnapshot, node: UiNode) {
     Section("Elemento")
+    val eff = remember(snap, node) { effectiveId(snap, node) }
     SelectionContainer {
         Column(Modifier.fillMaxWidth().background(Color(0x22FFFFFF), RoundedCornerShape(6.dp)).padding(6.dp)) {
-            nodeDetail(node).forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp) }
+            (nodeDetail(node) + listOfNotNull(
+                // Sin id propio (típico de un Text dentro de un botón): el del ancestro tocable más cercano.
+                eff?.takeIf { node.viewId.isNullOrEmpty() }?.let { (id, a) -> "Id efectivo: $id (de ${a.cls.substringAfterLast('.')}, ancestro tocable)" },
+            )).forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp) }
         }
     }
-    if (snap.truncated) Text("La lectura de la interfaz se cortó por tamaño o tiempo: puede faltar algo.", fontSize = 10.sp, color = Amber)
+    if (snap.truncated) Text("La lectura de la interfaz se cortó por tamaño o tiempo: puede faltar algo.", fontSize = 11.sp, color = Amber)
     val up = remember(snap, node) { UiTree.ancestors(snap, node.id).filter { it.clickable }.asReversed() }
     Section("Ancestros tocables")
     if (up.isEmpty()) Text("Ninguno.", fontSize = 11.sp, color = Muted)
@@ -106,7 +111,7 @@ private fun NodeDetail(ctrl: BubbleController, snap: UiSnapshot, node: UiNode) {
     Section("Hijos (${kids.size})")
     if (kids.isEmpty()) Text("Ninguno.", fontSize = 11.sp, color = Muted)
     kids.take(MAX_CHILDREN).forEach { NodeRow(it) { ctrl.select(it) } }
-    if (kids.size > MAX_CHILDREN) Text("… y ${kids.size - MAX_CHILDREN} más", fontSize = 10.sp, color = Muted)
+    if (kids.size > MAX_CHILDREN) Text("… y ${kids.size - MAX_CHILDREN} más", fontSize = 11.sp, color = Muted)
 }
 
 @Composable
@@ -118,6 +123,7 @@ private fun NodeRow(n: UiNode, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClickLabel = "Resaltar y ver el detalle", onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(vertical = 5.dp)
             .semantics { contentDescription = "$label. Tocar para ver su detalle" },
     )
@@ -138,12 +144,12 @@ private fun TapsList(data: UiData?, names: NameResolver) {
             Text(
                 (t.listener?.let { "listener $it" } ?: "listener sin identificar") + (t.viewHint?.let { " · $it" } ?: "") +
                     " · " + relativeTime(data.now - m.ts) + (m.bounds.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
-                fontSize = 10.sp, color = Muted,
+                fontSize = 11.sp, color = Muted,
             )
         }
     }
     Text(
-        "Solo se miden clics de Views. Los toques en Compose no aparecen aquí: en Pantallas se infiere si provocaron una navegación.",
-        fontSize = 10.sp, lineHeight = 12.sp, color = Muted, modifier = Modifier.padding(top = 4.dp),
+        "Solo se miden clics de Views. Los toques en Compose no emiten ningún evento utilizable: no aparecen aquí.",
+        fontSize = 11.sp, lineHeight = 12.sp, color = Muted, modifier = Modifier.padding(top = 4.dp),
     )
 }

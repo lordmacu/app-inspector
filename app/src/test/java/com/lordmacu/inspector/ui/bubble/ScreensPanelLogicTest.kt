@@ -62,19 +62,58 @@ class ScreensPanelLogicTest {
         assertEquals("Ahora: sin pantalla abierta", nowText(listOf(span(1, ScreenKind.ACTIVITY, "x", null, 0, 5)), raw))
     }
 
-    @Test fun navigationRightAfterATapIsInferred() {
+    @Test fun noteOnlyAfterAMeasuredClick() {
         val spans = listOf(
             span(1, ScreenKind.NAV, "inicio", null, 0, 5 * S),
             span(2, ScreenKind.NAV, "detalle/{id}", null, 5 * S, null),
             span(3, ScreenKind.NAV, "otra", null, 9 * S, null),
         )
-        val rows = screenRows(spans, raw, 20 * S, tapTimes = listOf(5 * S - 300_000_000L))
-        assertEquals(listOf(false, true, false), rows.map { it.inferredTap })
-        // más allá de 700 ms ya no es el toque
+        val rows = screenRows(spans, raw, 20 * S, clicks = listOf((5 * S - 300_000_000L) to "AbrirDetalle"))
+        assertEquals(listOf(null, "tras clic en AbrirDetalle", null), rows.map { it.tapNote })
+        // sin clic medido (p. ej. un toque de Compose, que no emite evento) no se adivina nada
+        assertEquals(listOf(null, null, null), screenRows(spans, raw, 20 * S).map { it.tapNote })
+        // más allá de 700 ms ya no es el clic
         assertFalse(isTapBefore(0, 701_000_000L))
         assertTrue(isTapBefore(0, 700_000_000L))
-        // un listener que navega dentro de onClick abre el tramo unos ms antes de que llegue la marca
         assertTrue(isTapBefore(100_000_000L, 0))
+    }
+
+    @Test fun windowsAndAccessibilityRowsNeverGetNotes() {
+        val rows = screenRows(
+            listOf(span(1, ScreenKind.WINDOW, "aviso-fx", null, S, null), span(2, ScreenKind.A11Y, "x", null, S, null)),
+            raw, 5 * S, clicks = listOf(S to "X"),
+        )
+        assertEquals(listOf(null, null), rows.map { it.tapNote })
+    }
+
+    @Test fun clickHooksCarrySimpleListenerName() {
+        val defs = mapOf(1 to HookDef(1, "ui", "ui.click"))
+        val h = HookRow(1, Hook(7, 1, 1, 0, 0, listOf(WireValue.Obj("Lx/V;", 1), WireValue.Obj("Lcom/x/AbrirDetalle;", 2), WireValue.IntV(1))))
+        assertEquals(listOf(7L to "AbrirDetalle"), correlateClickHooks(listOf(h), defs, raw))
+    }
+
+    @Test fun effectiveIdComesFromNearestClickableAncestor() {
+        fun n(id: Int, parent: Int, vid: String?, click: Boolean) =
+            com.lordmacu.inspector.ui.inspect.UiNode(id, parent, 0, "android.view.View", vid, null, null, 0, 0, 10, 10, click, true, true, 0)
+        val snap = com.lordmacu.inspector.ui.inspect.UiSnapshot("p", 0, listOf(n(0, -1, "root", false), n(1, 0, "ir_detalle", true), n(2, 1, null, false)), false)
+        assertEquals("ir_detalle", effectiveId(snap, snap.nodes[2])?.first)
+        assertEquals("ir_detalle", effectiveId(snap, snap.nodes[1])?.first)
+        assertNull(effectiveId(snap, n(3, 0, null, false).let { snap.copy(nodes = snap.nodes + it) }.nodes[3]))
+    }
+
+    @Test fun hooksBannerOnlyWarnsOnFailures() {
+        assertFalse(screenHooksWarn("Pantallas: 4 instalados, 2 se armarán al cargar su clase · 2 omitidos: sin equivalente en el mapping"))
+        assertTrue(screenHooksWarn("Pantallas: 4 instalados, 1 no disponible"))
+        assertTrue(screenHooksWarn("Pantallas: el agente rechazó los ganchos (demasiadas líneas)"))
+    }
+
+    @Test fun resolvedDefsIterateAndGetAgree() {
+        val defs = mapOf(1L to com.lordmacu.inspector.wire.AgentMessage.MethodDef(1, "La/a;", "b", "()V"))
+        val r = resolvedDefs(defs, NameResolver.of(deob()))
+        assertEquals("Lcom/example/app/util/Helper;", r.getValue(1).classSig)
+        assertEquals("Lcom/example/app/util/Helper;", r.entries.single().value.classSig)
+        assertEquals(1, r.size)
+        assertEquals(defs, resolvedDefs(defs, NameResolver.Raw))
     }
 
     @Test fun tapUsesLastClickHookAtOrBeforeTheMark() {
@@ -90,5 +129,12 @@ class ScreensPanelLogicTest {
         assertEquals("com.x.AbrirDetalle", rows[0].listener)
         assertEquals("id 0x7f0a0001", rows[0].viewHint)
         assertNull(rows[1].listener)  // sin gancho dentro de 2 s
+    }
+
+    @Test fun eachClickHookCorrelatesOnce() {
+        val defs = mapOf(1 to HookDef(1, "ui", "ui.click"))
+        val h = HookRow(1, Hook(1 * S, 1, 1, 0, 0, listOf(WireValue.Obj("Lx/V;", 1), WireValue.Obj("Lcom/x/AbrirDetalle;", 2), WireValue.IntV(1))))
+        val rows = correlateTaps(listOf(UiMark(1 * S + 1, 1, "B"), UiMark(1 * S + 2, 1, "B")), listOf(h), defs, raw)
+        assertEquals(listOf("com.x.AbrirDetalle", null), rows.map { it.listener })
     }
 }

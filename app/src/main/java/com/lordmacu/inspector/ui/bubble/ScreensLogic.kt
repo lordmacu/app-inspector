@@ -8,10 +8,13 @@ import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.WireValue
 
-/** Una fila de la línea de tiempo de Pantallas. [inferredTap]: un toque cercano antes (no medido: inferido por tiempo). */
+/**
+ * Una fila de la línea de tiempo de Pantallas. [tapNote]: "tras clic en X" (medido: un `ui.click` justo antes) o
+ * null = sin clic medido cerca. No se infiere nada de toques de Compose (ver [screenRows]).
+ */
 internal data class ScreenRow(
     val span: ScreenSpan, val indent: Int, val title: String, val kindLabel: String, val ago: String, val duration: String,
-    val inferredTap: Boolean,
+    val tapNote: String?,
 ) {
     val open get() = span.endTs == null
 }
@@ -21,7 +24,7 @@ private const val NS_MS = 1_000_000L
 /** Ventana de la inferencia "toque → navegación": el cambio ocurre hasta 700 ms después del toque. */
 internal const val TAP_NAV_WINDOW_NS = 700 * NS_MS
 
-/** Un clic de Views cuyo listener hace `navigate` dentro de `onClick` abre el tramo ANTES de que llegue la marca de accesibilidad. */
+/** Un clic de Views cuyo listener hace `navigate` dentro de `onClick`: el tramo abre unos ms ANTES de que el gancho `ui.click` quede escrito. */
 private const val TAP_LATE_NS = 150 * NS_MS
 
 /** "hace 3 s", "hace 2 min", "hace 1 h". */
@@ -51,7 +54,7 @@ internal fun kindLabel(k: ScreenKind) = when (k) {
     ScreenKind.NAV -> "Ruta"
     ScreenKind.DIALOG -> "Diálogo"
     ScreenKind.WINDOW -> "Ventana"
-    ScreenKind.A11Y -> "Accesib."
+    ScreenKind.A11Y -> "Accesibilidad"
 }
 
 /** Nombre completo mostrado: con mapping, el real; rutas, ventanas y accesibilidad ya vienen legibles. */
@@ -66,9 +69,14 @@ internal fun screenTitle(s: ScreenSpan, names: NameResolver): String = screenFul
 
 /**
  * Filas en el orden dado, con sangría por nivel de padre (Fragment/Ruta/Diálogo bajo su Activity), "hace N s" desde el inicio y
- * duración. [now] y las marcas de tiempo van en ns del mismo reloj. [tapTimes]: instantes de toques (marcas y `ui.click`).
+ * duración. [now] y las marcas de tiempo van en ns del mismo reloj. [clicks] = (ts, listener) de `ui.click` medidos: una Activity,
+ * Fragment, diálogo o ruta que abre ≤ 0,7 s después lleva "tras clic en X" (medido). Medido en el emulador (2026-12-01): un
+ * toque real en un botón de Compose solo produce TYPE_WINDOW_CONTENT_CHANGED (igual que cualquier animación), sin
+ * VIEW_CLICKED ni TOUCH_INTERACTION; no hay señal utilizable, así que NO se infiere "toque → navegación" (sería una conjetura).
  */
-internal fun screenRows(spans: List<ScreenSpan>, names: NameResolver, now: Long, tapTimes: List<Long> = emptyList()): List<ScreenRow> {
+internal fun screenRows(
+    spans: List<ScreenSpan>, names: NameResolver, now: Long, clicks: List<Pair<Long, String?>> = emptyList(),
+): List<ScreenRow> {
     val levels = HashMap<Long, Int>()
     return spans.map { s ->
         val level = s.parentId?.let { levels[it] }?.plus(1) ?: 0
@@ -76,7 +84,8 @@ internal fun screenRows(spans: List<ScreenSpan>, names: NameResolver, now: Long,
         ScreenRow(
             s, level, screenTitle(s, names), kindLabel(s.kind), relativeTime(now - s.startTs),
             s.endTs?.let { durationText(it - s.startTs) } ?: "en curso",
-            s.kind != ScreenKind.ACTIVITY && s.kind != ScreenKind.A11Y && s.kind != ScreenKind.WINDOW && tapTimes.any { isTapBefore(it, s.startTs) },
+            if (s.kind == ScreenKind.A11Y || s.kind == ScreenKind.WINDOW) null
+            else clicks.lastOrNull { isTapBefore(it.first, s.startTs) }?.let { "tras clic en ${it.second ?: "una vista"}" },
         )
     }
 }
@@ -122,22 +131,40 @@ internal fun correlateTaps(
     }
 }
 
-/** Lo que leen las pestañas Pantallas e Interfaz de la sesión (acotado: 200 tramos, 20 toques, 100 clics). */
+/** Lo que leen las pestañas Pantallas e Interfaz de la sesión (acotado: 400 tramos, de los que se muestran 200 sin Ventanas, 20 toques, 100 clics). */
 internal class UiData(
     val spans: List<ScreenSpan>, val open: List<ScreenSpan>, val taps: List<UiMark>,
     val clicks: List<HookRow>, val defs: Map<Int, AgentMessage.HookDef>, val now: Long,
 ) {
-    /** Instantes de toques para inferir navegaciones: marcas de accesibilidad y ganchos `ui.click`. */
-    val tapTimes: List<Long> by lazy {
-        taps.map { it.ts } + clicks.filter { defs[it.hook.hookId]?.name?.startsWith("ui.") == true }.map { it.hook.ts }
+    /** Qué cambió respecto a otro sondeo; `now` no cuenta (la lista solo se rehace si hay algo nuevo o pasó mucho tiempo). */
+    val signature: List<Any?> by lazy {
+        listOf(spans.size, spans.lastOrNull()?.id, spans.lastOrNull()?.endTs, open.map { it.id }, taps.size, clicks.lastOrNull()?.seq)
     }
+}
+
+/** `ui.click`/`ui.longclick` medidos: (instante, clase del listener real o null) para [screenRows]. */
+internal fun UiData.clickEvidence(names: NameResolver): List<Pair<Long, String?>> =
+    correlateClickHooks(clicks, defs, names)
+
+internal fun correlateClickHooks(clicks: List<HookRow>, defs: Map<Int, AgentMessage.HookDef>, names: NameResolver): List<Pair<Long, String?>> =
+    clicks.filter { defs[it.hook.hookId]?.name.let { n -> n == "ui.click" || n == "ui.longclick" } }.map { r ->
+        r.hook.ts to (r.hook.values.getOrNull(1) as? WireValue.Obj)?.let { names.cls(it.classSig).substringAfterLast('.') }
+    }
+
+/** Id del nodo o, si no tiene, el del ancestro tocable más cercano (con su nodo): el id que realmente "identifica" el botón. */
+internal fun effectiveId(s: com.lordmacu.inspector.ui.inspect.UiSnapshot, n: com.lordmacu.inspector.ui.inspect.UiNode):
+    Pair<String, com.lordmacu.inspector.ui.inspect.UiNode>? {
+    if (!n.viewId.isNullOrEmpty()) return n.viewId to n
+    val up = com.lordmacu.inspector.ui.inspect.UiTree.ancestors(s, n.id).asReversed()
+    val a = up.firstOrNull { it.clickable && !it.viewId.isNullOrEmpty() } ?: return null
+    return a.viewId!! to a
 }
 
 /** Lectura bloqueante (hilo IO). `now` = uptime en ns, el reloj de las marcas y del agente. */
 internal fun loadUiData(store: com.lordmacu.inspector.store.SessionStore, sessionId: Long): UiData {
     val src = StoreHookSource(store)
     return UiData(
-        store.screens(sessionId, 200), store.openScreens(sessionId), store.recentTaps(sessionId, 20),
+        store.screens(sessionId, 400), store.openScreens(sessionId), store.recentTaps(sessionId, 20),
         src.tail(sessionId, 100, "ui", src.maxSeq(sessionId)), src.defs(sessionId),
         android.os.SystemClock.uptimeMillis() * 1_000_000,
     )

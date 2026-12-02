@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,14 +47,24 @@ internal fun loadSessionsFor(pkgs: Set<String>, storeFor: (String) -> SessionSto
 }
 
 /** Estado del mapping de R8 de una app para su versión instalada. [classes] null = no hay mapping de esa versión. */
-data class MappingState(val version: String, val classes: Int?, val message: String? = null)
+data class MappingState(val version: String, val classes: Int?, val message: String? = null, val ready: Boolean = true)
 
 /** "mapping.txt: 1.2 (3045 clases)" o, sin él, "mapping.txt: ninguno para la versión 1.2". */
 internal fun mappingLine(m: MappingState?): String = when {
-    m == null -> "mapping.txt: leyendo…"
+    m == null -> ""
+    !m.ready -> "mapping.txt: servicio no listo"
+    m.version == "?" -> "mapping.txt: no se pudo leer la versión instalada"
     m.classes == null -> "mapping.txt: ninguno para la versión ${m.version}"
     m.classes < 0 -> "mapping.txt: ${m.version}"
     else -> "mapping.txt: ${m.version} (${m.classes} ${if (m.classes == 1) "clase" else "clases"})"
+}
+
+/** ¿Alguna clase real del mapping empieza por los dos primeros segmentos del paquete de la app (`com.arkiv`)? */
+internal fun mappingMatchesPackage(d: com.lordmacu.inspector.mapping.Deobfuscator, pkg: String): Boolean {
+    val root = pkg.split('.').take(2).joinToString(".") + "."
+    var hit = false
+    d.forEachClass { real, _ -> if (real.startsWith(root)) hit = true }
+    return hit
 }
 
 class AppsViewModel(app: Application) : AndroidViewModel(app) {
@@ -77,33 +88,43 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { ctx.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
 
     private fun loadMappings(pkgs: Set<String>) {
-        val svc = InspectorConnection.service.value ?: return
-        val old = mappings.value
-        mappings.value = old + pkgs.associateWith { pkg ->
+        val svc = InspectorConnection.service.value
+        val fresh = pkgs.associateWith { pkg ->
             val v = versionOf(pkg)
-            val info = runCatching { svc.mappingInfo(pkg).firstOrNull { it.version == v } }.getOrNull()
-            MappingState(v, info?.classes, old[pkg]?.message)
+            val info = runCatching { svc?.mappingInfo(pkg)?.firstOrNull { it.version == v } }.getOrNull()
+            MappingState(v, info?.classes, ready = svc != null)
         }
+        // update{}: el sondeo (IO) y la importación (main) escriben a la vez; el mensaje de importar se conserva.
+        mappings.update { old -> old + fresh.mapValues { (p, m) -> m.copy(message = old[p]?.message) } }
     }
+
+    private var allLoaded = false
 
     /** Importa el `mapping.txt` elegido (OpenDocument) para la versión instalada de [pkg]; el archivo se lee por flujo. */
     fun importMapping(pkg: String, uri: android.net.Uri) {
         viewModelScope.launch {
             val v = versionOf(pkg)
             val msg = withContext(Dispatchers.IO) {
+                if (v == "?") return@withContext "No se pudo leer la versión instalada de la app: no se importa (se guardaría bajo un nombre inválido)."
                 val svc = InspectorConnection.service.value ?: return@withContext "El servicio del Inspector no está listo; reintenta en unos segundos."
                 try {
                     val input = ctx.contentResolver.openInputStream(uri) ?: return@withContext "No se pudo abrir el archivo."
                     val n = input.use { svc.saveMapping(pkg, v, it, com.lordmacu.inspector.query.QueryProtocol.MAX_MAPPING_BYTES) }
-                    "Importado: $n clases."
+                    val d = runCatching { svc.mappingFor(pkg, v) }.getOrNull()
+                    "Importado para la versión $v: $n clases." +
+                        if (d != null && !mappingMatchesPackage(d, pkg)) {
+                            " Ninguna clase coincide con $pkg: verifica que sea el mapping.txt de la versión $v de esta app."
+                        } else ""
                 } catch (e: IllegalArgumentException) {
-                    "Mapping rechazado: ${e.message}"
+                    "El archivo no es un mapping.txt de R8 válido (vacío, sin clases o más grande de lo permitido)."
+                } catch (e: OutOfMemoryError) {
+                    "El mapping.txt es demasiado grande para analizarlo en este teléfono."
                 } catch (e: Exception) {
-                    "No se pudo importar: ${e.message}"
+                    "No se pudo importar el archivo: ${e.message ?: "error de lectura"}."
                 }
             }
             withContext(Dispatchers.IO) { loadMappings(setOf(pkg)) }
-            mappings.value = mappings.value + (pkg to (mappings.value[pkg] ?: MappingState(v, null)).copy(message = msg))
+            mappings.update { it + (pkg to (it[pkg] ?: MappingState(v, null)).copy(message = msg)) }
         }
     }
 
@@ -152,7 +173,12 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         val keep = synchronized(excPending) { excPending.toSet() }
         excDeep.value = stored.filter { it !in keep }.toSet() + excDeep.value.filter { it in keep }
         storeErrors.value = r.errors
-        withContext(Dispatchers.IO) { loadMappings(en) }
+        // Todas las apps listadas una vez (y cada vez que cambia algo del servicio); después solo las habilitadas.
+        withContext(Dispatchers.IO) {
+            val all = !allLoaded && apps.value.isNotEmpty()
+            loadMappings(if (all) en + apps.value.map { it.pkg } else en)
+            if (all && InspectorConnection.service.value != null) allLoaded = true
+        }
     }
 
     /** Reconecta (sin relanzarla) con la app [pkg] cuyo enlace se perdió y que sigue viva. */

@@ -93,6 +93,26 @@ fun AppsScreen(vm: AppsViewModel) {
         if (uri != null && pkg != null) vm.importMapping(pkg, uri)
     }
 
+    var confirmFor by remember { mutableStateOf<String?>(null) }
+    confirmFor?.let { pkg ->
+        val v = mappings[pkg]?.version ?: "?"
+        AlertDialog(
+            onDismissRequest = { confirmFor = null },
+            title = { Text("Importar mapping.txt") },
+            text = {
+                Text(
+                    if (v == "?") "No se pudo leer la versión instalada de la app: no se puede importar."
+                    else "Se guardará para la versión $v instalada de ${apps.firstOrNull { it.pkg == pkg }?.label ?: pkg}. " +
+                        "Elige el mapping.txt de esa misma versión; con otro los nombres saldrían mal.",
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = v != "?", onClick = { confirmFor = null; importFor = pkg; picker.launch(arrayOf("*/*")) }) { Text("Elegir archivo") }
+            },
+            dismissButton = { TextButton(onClick = { confirmFor = null }) { Text("Cancelar") } },
+        )
+    }
+
     Scaffold(topBar = { TopAppBar(title = { Text("App Inspector · Apps") }) }) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
@@ -129,7 +149,7 @@ fun AppsScreen(vm: AppsViewModel) {
                     fromStart = fromStart[app.pkg] ?: false,
                     onFromStart = { fromStart[app.pkg] = it },
                     excDeep = app.pkg in excDeep, onExcDeep = { vm.setExcDeep(app.pkg, it) },
-                    mapping = mappings[app.pkg], onImportMapping = { importFor = app.pkg; picker.launch(arrayOf("*/*")) },
+                    mapping = mappings[app.pkg], onImportMapping = { confirmFor = app.pkg },
                     onToggle = { vm.setEnabled(app.pkg, it) },
                     onLaunch = { vm.launch(app.pkg, fromStart[app.pkg] ?: false) },
                     onReconnect = { vm.reconnect(app.pkg) },

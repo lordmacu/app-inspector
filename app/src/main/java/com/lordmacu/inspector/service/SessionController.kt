@@ -238,11 +238,11 @@ class SessionController(
         if (r.status != 0) return "Pantallas: el agente no admite ganchos dinámicos"
         val by = r.results.groupingBy { it.state }.eachCount()
         val parts = listOf(
-            0 to ("instalado" to "instalados"), 1 to ("pendiente" to "pendientes"),
+            0 to ("instalado" to "instalados"), 1 to ("se armará al cargar su clase" to "se armarán al cargar su clase"),  // estado 1 del agente = la clase aún no se cargó
             2 to ("no disponible" to "no disponibles"), 3 to ("inválido" to "inválidos"),
         ).mapNotNull { (st, w) -> by[st]?.let { "$it ${if (it == 1) w.first else w.second}" } }.toMutableList()
-        if (skipped > 0) parts += "$skipped omitido${if (skipped == 1) "" else "s"} por el mapping"
-        return "Pantallas: " + parts.joinToString(", ").ifEmpty { "sin ganchos" }
+        val base = "Pantallas: " + parts.joinToString(", ").ifEmpty { "sin ganchos" }
+        return if (skipped > 0) "$base · $skipped omitido${if (skipped == 1) "" else "s"}: sin equivalente en el mapping" else base
     }
 
     /** Cancela y espera (acotado) a que cada grabador cierre su sesión. */

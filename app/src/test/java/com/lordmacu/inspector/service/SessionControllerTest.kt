@@ -225,7 +225,7 @@ class SessionControllerTest {
         }
         val c = withMapping(HelloLink(3, sent, res), "com.hr")
         val s = awaitState(c, "com.hr", SessionState.ENDED)
-        assertEquals("Pantallas: 4 instalados, 2 pendientes, 1 no disponible", s.screenHooks)
+        assertEquals("Pantallas: 4 instalados, 2 se armarán al cargar su clase, 1 no disponible", s.screenHooks)
     }
 
     @Test fun launchCfgTravelsWithDaemonLaunchAndNotOnReconnect() = runBlocking {

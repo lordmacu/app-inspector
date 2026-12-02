@@ -12,7 +12,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,8 +65,13 @@ internal fun rememberNames(ctrl: BubbleController, pkg: String): NameResolver {
 internal fun rememberUiData(ctrl: BubbleController, pkg: String, sessionId: Long): UiData? {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
     val data by produceState<UiData?>(null, store, sessionId) {
+        var lastEmit = 0L
         while (true) {
-            runCatching { withContext(Dispatchers.IO) { loadUiData(store, sessionId) } }.onSuccess { value = it }
+            runCatching { withContext(Dispatchers.IO) { loadUiData(store, sessionId) } }.onSuccess {
+                // Solo se emite si hay algo nuevo (o cada 10 s para refrescar los "hace N s"): no recompone en vano.
+                val t = android.os.SystemClock.uptimeMillis()
+                if (value == null || value!!.signature != it.signature || t - lastEmit > 10_000) { value = it; lastEmit = t }
+            }
             delay(1000)
         }
     }
@@ -71,10 +85,15 @@ internal fun ScreensPanel(ctrl: BubbleController, pkg: String, live: LiveSession
     val data = rememberUiData(ctrl, pkg, live.sessionId)
     Column(Modifier.fillMaxSize()) {
         live.screenHooks?.let {
-            Text(
-                it, fontSize = 11.sp, color = Color.Black,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).background(Amber, RoundedCornerShape(6.dp)).padding(6.dp),
-            )
+            // Ámbar solo si algo falló; "se armarán al cargar su clase" y "omitidos" son informativos.
+            if (screenHooksWarn(it)) {
+                Text(
+                    it, fontSize = 12.sp, color = Color.Black,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).background(Amber, RoundedCornerShape(6.dp)).padding(6.dp),
+                )
+            } else {
+                Text(it, fontSize = 11.sp, color = Muted, modifier = Modifier.padding(vertical = 2.dp))
+            }
         }
         if (data == null) {
             Text("Leyendo las pantallas…", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(8.dp))
@@ -84,7 +103,23 @@ internal fun ScreensPanel(ctrl: BubbleController, pkg: String, live: LiveSession
             nowText(data.open, names), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(vertical = 4.dp).semantics { contentDescription = nowText(data.open, names) },
         )
-        val rows = remember(data, names) { screenRows(data.spans, names, data.now, data.tapTimes) }
+        var showWindows by remember { mutableStateOf(false) }
+        var help by remember { mutableStateOf(false) }
+        val follow = remember { mutableStateOf(true) }
+        val rows = remember(data, names, showWindows) {
+            val visible = data.spans.filter { showWindows || it.kind != ScreenKind.WINDOW }.takeLast(200)
+            screenRows(visible, names, data.now, data.clickEvidence(names))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(
+                selected = showWindows, onClick = { showWindows = !showWindows },
+                label = { Text("Ventanas", fontSize = 12.sp) },
+                modifier = Modifier.semantics { contentDescription = if (showWindows) "Ventanas visibles. Tocar para ocultarlas" else "Ventanas ocultas. Tocar para mostrarlas" },
+            )
+            TextButton(onClick = { help = !help }) { Text(if (help) "Ocultar ayuda" else "Ayuda") }
+            if (!follow.value) TextButton(onClick = { follow.value = true }) { Text("Seguir") }
+        }
+        if (help) Text(HELP, fontSize = 11.sp, lineHeight = 14.sp, color = Muted, modifier = Modifier.padding(bottom = 4.dp))
         if (rows.isEmpty()) {
             Text(
                 "Sin pantallas todavía. Se registran con los ganchos de Activity, Fragment, diálogo y navegación; " +
@@ -93,17 +128,28 @@ internal fun ScreensPanel(ctrl: BubbleController, pkg: String, live: LiveSession
             )
         }
         val listState = rememberLazyListState()
-        LaunchedEffect(rows.size) { if (rows.isNotEmpty()) listState.scrollToItem(rows.lastIndex) }
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        // Subir con el dedo pausa el seguimiento, como en Traza; "Seguir" lo reanuda.
+        val stopFollow = remember {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && available.y > 0f) follow.value = false
+                    return Offset.Zero
+                }
+            }
+        }
+        LaunchedEffect(rows.lastOrNull()?.span?.id, follow.value) { if (follow.value && rows.isNotEmpty()) listState.scrollToItem(rows.lastIndex) }
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().nestedScroll(stopFollow), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             items(rows, key = { it.span.id }) { r -> ScreenRowView(r, data, names, live, onOpenTrace) }
         }
-        Text(
-            "Tocar un tramo muestra su traza. “toque → navegación (inferido)” = la pantalla cambió ≤ 0,7 s después de un toque; " +
-                "se deduce por el tiempo, no se midió. Los toques medidos son solo clics de Views.",
-            fontSize = 10.sp, lineHeight = 12.sp, color = Muted, modifier = Modifier.padding(vertical = 2.dp),
-        )
     }
 }
+
+private const val HELP = "Tocar un tramo muestra su traza. “tras clic en X” = un clic de Views (medido) justo antes de que se abriera. " +
+    "Un toque en un botón de Compose no emite ningún evento de accesibilidad utilizable, así que no se puede saber qué toque " +
+    "causó una ruta: no se adivina."
+
+/** Hay algo que falló (no disponible, inválido, rechazado o sin soporte); lo demás del resumen es informativo. */
+internal fun screenHooksWarn(t: String) = listOf("no disponible", "inválido", "rechaz", "no admite").any { t.contains(it) }
 
 @Composable
 private fun ScreenRowView(r: ScreenRow, data: UiData, names: NameResolver, live: LiveSession, onOpenTrace: (TraceFilter) -> Unit) {
@@ -111,11 +157,12 @@ private fun ScreenRowView(r: ScreenRow, data: UiData, names: NameResolver, live:
     // Eventos de traza con seq > startSeq y <= endSeq (los abiertos llegan hasta lo grabado hasta ahora).
     val range = (s.startSeq + 1)..(s.endSeq ?: maxOf(live.eventCount, s.startSeq + 1))
     val full = screenFullName(s, names)
-    val desc = "${r.kindLabel} $full, ${r.ago}, ${r.duration}" + (if (r.inferredTap) ", toque inferido antes" else "") + ". Tocar para ver su traza"
+    val desc = "${r.kindLabel} $full, ${r.ago}, ${r.duration}" + (r.tapNote?.let { ", $it" } ?: "") + ". Tocar para ver su traza"
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable { onOpenTrace(TraceFilter(range, r.title)) }
+            .heightIn(min = 48.dp)
+            .clickable(onClickLabel = "Ver su traza") { onOpenTrace(TraceFilter(range, r.title)) }
             .padding(start = (r.indent * 14).dp, top = 3.dp, bottom = 3.dp)
             .semantics(mergeDescendants = true) { contentDescription = desc },
     ) {
@@ -132,8 +179,8 @@ private fun ScreenRowView(r: ScreenRow, data: UiData, names: NameResolver, live:
         }
         Text(
             r.ago + (if (full != r.title) " · $full" else "") + (if (s.kind != ScreenKind.NAV && s.startSeq > 0) " · traza #${s.startSeq}" else ""),
-            fontSize = 10.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        if (r.inferredTap) Text("toque → navegación (inferido)", fontSize = 10.sp, color = Amber)
+        r.tapNote?.let { Text(it, fontSize = 11.sp, color = Muted) }
     }
 }
