@@ -1,0 +1,60 @@
+# App Inspector
+
+Inspector de apps Android: te deja ver por dentro una app (aunque sea release y esté ofuscada con R8) mientras corre: qué métodos se ejecutan y con qué datos, qué viaja por la red, qué pantalla está activa, qué hay en el heap, y, si lo permites, cambiar valores, parar hilos y servir respuestas de red falsas. Sin Frida y sin tocar ni re-firmar el APK objetivo. Requiere un dispositivo o emulador **con root**.
+
+## Piezas
+
+- **Agente C++ JVMTI** (`libinspector.so`): se carga en la app objetivo al arrancar (vía `wrap.<pkg>`, o inyección sigilosa en teléfonos físicos con Magisk) y expone un socket abstracto `@inspector.<pid>`.
+- **Daemon root `inspectord`**: no es un binario aparte, es la clase `InspectorDaemon` ejecutada con `app_process` desde el APK. Lanza/detiene apps con el agente, mantiene el `wrap` y atiende `launch`, `stop` y `agents`.
+- **App Inspector** (Android, Kotlin/Compose): pantalla *Apps* (qué apps inspeccionar y sus permisos), **burbuja** flotante con panel (Traza, Red, Eventos, Pantallas, Interfaz, Filtros, Memoria, Intervenir) y **servicio de accesibilidad** que detecta la app en primer plano y sirve el socket de consultas `@inspector.app`. Guarda las sesiones en SQLite.
+- **CLI y servidor MCP en la PC**: `tools/ctl.ps1` (CLI que corre `InspectorCtl` como root en el dispositivo) y `tools/inspector-cli/` (CLI de Node y servidor MCP `app-inspector` para que Claude inspeccione y maneje apps).
+
+## Mapa de módulos
+
+| Ruta | Qué es |
+|---|---|
+| `app/` | La app Inspector (UI, burbuja, servicio de accesibilidad, almacenamiento SQLite, servidor de consultas) y el daemon Kotlin `inspectord` + `InspectorCtl`. |
+| `agent/` | El agente C++ JVMTI (`src/`, `include/`, `test/`, `third_party/`; `CMakeLists.txt`). |
+| `fixture/` | App de prueba sobre la que corren los e2e. |
+| `magisk/` | Módulo Magisk para teléfonos físicos (se arma con `tools/build-magisk-module.ps1`). |
+| `tools/` | Scripts PowerShell: `ctl.ps1`, `device.ps1`, `start-daemon.ps1`, `inspector.ps1`, `e2e-*.ps1`, `demo-*.ps1`, benchmarks, etc. |
+| `tools/inspector-cli/` | CLI `inspector` y servidor MCP (Node): `bin/inspector.js`, `bin/mcp.js`, `lib/`, `test/`. |
+| `docs/` | Documentación (índice abajo). |
+
+## Compilar
+
+```
+./gradlew :app:assembleDebug :fixture:assembleRelease
+```
+
+El proyecto Gradle (`AppInspector`) incluye los módulos `:app` y `:fixture`. El agente C++ viaja dentro del APK. Las pruebas del CLI de Node: `npm test` dentro de `tools/inspector-cli/` (Node >= 21).
+
+## Desplegar y usar
+
+No se repite aquí; sigue estos documentos:
+
+- Desplegar en un teléfono físico y depurarlo: [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md).
+- Usar la burbuja y la pantalla Apps en el dispositivo: [`docs/burbuja-guia.md`](docs/burbuja-guia.md).
+- Usar el CLI desde la PC: [`docs/cli-referencia.md`](docs/cli-referencia.md).
+- Usarlo desde Claude (MCP): [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) y `tools/inspector-cli/README.md`.
+
+En resumen: instala el APK, activa el permiso de superposición y el servicio de accesibilidad «App Inspector», levanta el daemon (`tools\start-daemon.ps1`), habilita la app en *Apps* y lánzala con inspector.
+
+## Datos: esquema SQLite unificado v8
+
+Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector (`databases/<paquete>.db`), con las sesiones, eventos, red, pantallas, memoria, capturas y registro de intervención. El esquema actual es la **versión 8** (`SessionStore.SCHEMA_VERSION`): incluye las tablas de análisis (v7) y las de intervención. Al cerrar una sesión puede exportarse un archivo `.inspector` a `Documents/AppInspector/<paquete>/`.
+
+## Índice de documentación
+
+| Documento | Qué contiene |
+|---|---|
+| [`docs/cli-referencia.md`](docs/cli-referencia.md) | Referencia completa de todos los comandos y flags de `ctl`. |
+| [`docs/burbuja-guia.md`](docs/burbuja-guia.md) | Guía de la burbuja, sus pestañas y los interruptores por app. |
+| [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) | Guía del servidor MCP `app-inspector` para agentes. |
+| [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md) | Runbook para desplegar en un teléfono físico (Redmi, Magisk) y sus trampas. |
+| [`docs/protocol.md`](docs/protocol.md) | Protocolo binario agente ↔ Inspector (v3). |
+| [`docs/notes/`](docs/notes) | Notas de sondeo y decisiones técnicas: |
+| | `2026-11-30-sigsys-child.md` causa del hijo que muere con SIGSYS en modo wrap · `2026-12-01-eventos-excepciones.md` eventos `exception.throw`/`exception.catch` · `2026-12-01-ganchos-async-android15.md` ganchos `async.*` · `2026-12-01-ganchos-pantalla-android15.md` ganchos de pantalla e interfaz · `2026-12-01-ganchos-red-android15.md` ganchos de red · `2026-12-01-heap-art-android15.md` heap a pedido en ART · `2026-12-01-intervenir-art-android15.md` intervenir en ART · `2026-12-01-redmi-magisk-selinux.md` Redmi, Magisk y SELinux · `2026-12-01-rendimiento-arranque.md` rendimiento del arranque con el agente. |
+| [`docs/superpowers/specs/`](docs/superpowers/specs) | Spec de diseño: `2026-11-30-app-inspector-design.md` (metas, restricciones, arquitectura). |
+| [`docs/superpowers/plans/`](docs/superpowers/plans) | Planes de implementación por fase: `fase1-base`, `fase2-red-eventos`, `fase3-pantallas-ui`, `fase4-extras`, `fase5-memoria`, `fase6-analisis`, `fase7-intervenir`, `fase8-alcance`, `fase9-api-claude`. |
+| [`tools/inspector-cli/README.md`](tools/inspector-cli/README.md) | CLI de Node y servidor MCP: instalación, opciones, tests. |

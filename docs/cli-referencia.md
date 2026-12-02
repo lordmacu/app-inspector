@@ -1,0 +1,606 @@
+# Referencia del CLI `ctl`
+
+Referencia de todos los comandos de `InspectorCtl` (el CLI que corre como root en el dispositivo) tal como los acepta el código. Para el mismo trabajo desde un agente de IA usa el servidor MCP: [`mcp-app-inspector.md`](mcp-app-inspector.md). Para el formato binario agente ↔ Inspector, [`protocol.md`](protocol.md).
+
+## 1. Cómo se invoca
+
+`InspectorCtl` es la clase `com.lordmacu.inspector.daemon.InspectorCtl`; se ejecuta en el dispositivo con `app_process` tomando el CLASSPATH del APK del Inspector. Desde la PC se usa el envoltorio `tools/ctl.ps1`:
+
+```powershell
+$env:ANDROID_SERIAL = "SERIAL"      # serie del dispositivo (no hay parámetro -Serial)
+tools\ctl.ps1 <comando> <pkg> [argumentos...]
+```
+
+- El dispositivo se elige **solo** con `$env:ANDROID_SERIAL`. Si no está definida, el script usa `emulator-5556`. El `adb` sale de `$env:ANDROID_HOME` (o `%LOCALAPPDATA%\Android\Sdk`).
+- Cada argumento debe cumplir `^[A-Za-z0-9_.:/=,@%+$-]+$`; si no, el script responde `argumento no permitido: ...` y sale con 2. Todo lo demás (espacios, comillas, `#`, `*`, `[`, `;`, `"`) viaja **codificado en `%XX`** (bytes UTF-8 en hexadecimal; `%20` = espacio, `%22` = comilla, `%23` = `#`, `%2A` = `*`).
+- `ctl.ps1` codifica solo estos argumentos (el resto los pones tú ya codificados):
+  - `heap-text <pkg> <texto>`: el texto (máx. 128 caracteres).
+  - `find-value <pkg> <sesión> <texto>`: el texto (máx. 128).
+  - `heap`, `statics`, `object` con una clase de arreglo (`[I`, `[Ljava/lang/String;`): la clase (conservando el `@hash` final).
+  - `capture` y `captures`: el valor de `--sig` y de `--text`.
+  - `get <pkg> <objetivo>`: el objetivo.
+  - `call <pkg> <Clase.método> <args-JSON>`: los argumentos JSON y el valor de `--on` y de `--sig`.
+- Todo lo demás se codifica a mano, por ejemplo: valor de `rule`, patrón/cabeceras/cuerpo de `net-rule`, `--sig` y `--if` de `bp`/`rule`, y `*` de `net-rule` (como `%2A`).
+- Los archivos que reciben `--steps`, `--cfg`, `--hooks-file`, `--mapping`, `--out`, `--body-file` y el `mapping.txt` de `mapping` son **rutas en el dispositivo**, no en la PC (ctl corre allí).
+- `snapshot <pkg> --png <archivo-en-la-PC>`: la ruta de la PC la maneja el script (ctl deja la imagen en un temporal del dispositivo, el script la baja con `adb exec-out` y la borra).
+- `alloc` imprime antes un aviso: mientras se graban asignaciones la app va unas 3 veces más lenta (máx. 60 s).
+- Las respuestas de las consultas son JSON. Un error sale como `err <motivo>` con código de salida 1; un uso incorrecto imprime el `usage` y sale con 2.
+
+### Sesiones: `<sesión|live>`
+
+Muchos comandos piden `<sesión|live>`: un id numérico de sesión (> 0, el de `sessions`) o `live` para la sesión viva de esa app.
+
+### De qué hablan los comandos
+
+| Grupo | Habla con | Necesita |
+|---|---|---|
+| `launch`, `stop`, `agents` | `inspectord` (daemon root) | daemon corriendo (`tools\start-daemon.ps1`) |
+| `dump`, `mem`, `ivs` | el agente de un **pid** directamente (`@inspector.<pid>`) | que ningún otro cliente esté conectado a ese agente (la burbuja, p. ej.) |
+| el resto | la app Inspector (`@inspector.app`) | **servicio de accesibilidad activo**; si no, `err el servicio de accesibilidad del Inspector está apagado: actívalo en Ajustes > Accesibilidad` |
+
+Los comandos que cambian la app (`call`, `bp`, `rule`, `net-rule`, `iv`) exigen además el permiso por app: «Permitir llamar» (`allow-call`) o «Permitir intervenir» (`iv allow`); ver [`burbuja-guia.md`](burbuja-guia.md).
+
+---
+
+## 2. Lanzar y administrar
+
+### `launch`
+Lanza una app con el inspector (la mata y la arranca con el agente cargado). Habla con `inspectord`.
+
+```
+launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>]
+```
+
+- `--trace`: grabar la traza de métodos desde el arranque.
+- `--exc 0|1|2`: excepciones. 0 apagado; 1 solo el lanzamiento (valor por defecto); 2 lanzamiento y dónde se atrapan (más lento). Cualquier otro valor da el `usage`.
+- `--include <prefijo>`: prefijo de clases a trazar; se repite. (El daemon admite hasta 32, con alfabeto `A-Za-z0-9_.$`, máx. 128 caracteres.)
+- `--cfg <archivo>`: archivo de arranque en el dispositivo (líneas `hook <línea>`, `inc <p>`, `exc <p>`; lo escribe `plan`). Máx. 256 KiB, UTF-8 válido, archivo regular.
+- `--procs <p1,p2>`: procesos secundarios de la app a inyectar, separados por coma.
+
+```powershell
+tools\ctl.ps1 launch com.arkiv.player.light --trace --exc 2 --include com.arkiv.
+```
+
+### `app-launch`
+Pide **a la app Inspector** (no al daemon) que lance una app; necesita el servicio de accesibilidad activo.
+
+```
+app-launch <pkg> [--trace]
+```
+
+- `--trace`: traza desde el arranque (internamente `launch <pkg> 1`; sin el flag, `0`).
+- **Próximo:** el flag `--main` (incluir el hilo principal/UI en la traza) llega con la rama `feat-trace-main`; **este código no lo acepta** (dar `--main` produce el `usage`).
+
+```powershell
+tools\ctl.ps1 app-launch com.arkiv.player.light --trace
+```
+
+### `stop`
+Detiene la app y limpia el `wrap` del daemon.
+
+```
+stop <pkg>
+```
+
+Imprime `ok`.
+
+### `agents`
+Lista los procesos de la app (principal y los elegidos con `--procs`) que ya tienen un agente escuchando.
+
+```
+agents <pkg>
+```
+
+Imprime `ok <pid>:<proceso>,<pid>:<proceso>...` (vacío si ninguno).
+
+### `apps`
+Lista las apps habilitadas/conocidas por el Inspector (JSON).
+
+```
+apps
+```
+
+### `allow-call`
+Enciende o apaga el permiso «Permitir llamar métodos» de una app (el mismo interruptor de la pantalla Apps). Se lee una vez por pedido: apagarlo a media llamada no la cancela.
+
+```
+allow-call <pkg> on|off
+```
+
+---
+
+## 3. Traza y consulta de sesiones
+
+### `trace`
+Eventos de la traza de métodos de una sesión.
+
+```
+trace <pkg> <sesión|live> [--after n] [--limit n] [--since-ms n] [--include p]
+```
+
+- `--after n`: solo eventos con seq mayor que `n` (paginación; usa el `next` de la respuesta). Por defecto 0.
+- `--limit n`: cuántos devolver (1 a 2000, por defecto 200).
+- `--since-ms n`: solo los de los últimos `n` ms (≥ 0).
+- `--include p`: prefijo de clase/método (alfabeto `A-Za-z0-9_.$`); se puede repetir hasta 8 veces.
+
+Cada opción se admite una vez (salvo `--include`).
+
+### `events`
+Eventos del sistema (red, UI, logs, SQL, prefs, excepciones...).
+
+```
+events <pkg> <sesión|live> [--category c] [--after n] [--limit n]
+```
+
+- `--category c`: filtra por categoría (hasta 40 caracteres `A-Za-z0-9_.-`; los nombres vienen de los ganchos de la sesión, p. ej. `net`).
+- `--after n` y `--limit n`: como en `trace` (límite 1 a 2000, por defecto 200).
+
+### `net`
+Intercambios de red decodificados (HTTP, WebSocket...).
+
+```
+net <pkg> <sesión|live> [--url t] [--limit n]
+```
+
+- `--url t`: solo los que contienen `t` en la URL (hasta 300 caracteres, sin caracteres de control).
+- `--limit n`: 1 a 500, por defecto 100.
+
+### `net-get`
+Detalle de un intercambio de red.
+
+```
+net-get <pkg> <sesión|live> <id> [--max-body n]
+```
+
+- `--max-body n`: tope de bytes del cuerpo (1 a 65536, por defecto 8192).
+
+### `screen`
+Pantalla activa de la app (Activity/Fragment/destino).
+
+```
+screen <pkg>
+```
+
+### `ui`
+Árbol de interfaz actual de la app (lo lee el servicio de accesibilidad).
+
+```
+ui <pkg>
+```
+
+### `snapshot`
+Instantánea de la interfaz de la app (árbol de nodos) guardada en la sesión.
+
+```
+snapshot <pkg> [--png]
+```
+
+- `--png`: además guarda la captura de pantalla. Con `ctl.ps1`: `snapshot <pkg> --png <archivo-en-la-PC>` y el PNG se baja a esa ruta. Si la pantalla estaba en negro responde `no se guardó imagen (pantalla en negro)`.
+
+```powershell
+tools\ctl.ps1 snapshot com.arkiv.player.light --png C:\temp\shot.png
+```
+
+### `sessions`
+Sesiones guardadas de la app.
+
+```
+sessions <pkg>
+```
+
+### `mapping`
+Sube el `mapping.txt` de R8 de una versión de la app (para desofuscar nombres).
+
+```
+mapping <pkg> <versión> <mapping.txt>
+```
+
+`<mapping.txt>` es una ruta **en el dispositivo** (archivo regular, tope `MAX_MAPPING_BYTES` del servidor). Desde la PC existe `tools\push-mapping.ps1`.
+
+### `exceptions`
+Excepciones de una sesión.
+
+```
+exceptions <pkg> <sesión|live>
+```
+
+### `follow`
+Sigue un objeto por todas sus apariciones en la sesión (las primeras que el servidor limita).
+
+```
+follow <pkg> <sesión|live> <hash>
+follow <pkg> <sesión|live> --method <Clase.método> --ret
+```
+
+- `<hash>`: el hash del objeto, como entero decimal.
+- `--method <Clase.método> --ret`: sigue el **objeto retornado** por ese método.
+
+### `anaperf`
+Retención de escritura del indexado de análisis de la app.
+
+```
+anaperf <pkg>
+```
+
+### `dump`
+Volca la traza/ganchos en texto hablando **directo con el agente de un pid** (sin pasar por la app Inspector). Útil para pruebas e2e.
+
+```
+dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>]
+```
+
+- `<segundos>`: cuánto tiempo escucha antes de cerrar.
+- `--include <prefijo>`: filtro de inclusión (se repite). Sin `--include` se aplica el preset de exclusión de la app (`android.`, `androidx.`, `java.`, `kotlin.`, `com.google.`...).
+- `--limits <n>`: tope de bytes de cadenas.
+- `--no-trace`: no manda START: solo ganchos (siempre activos).
+- `--pretty`: ganchos como `[categoría] nombre #obj valores`.
+- `--bytes`: BYTES completos (`bytes[N] n=K trunc=0|1 "..."`) y líneas `DROPPED`.
+- `--net`: ganchos de red decodificados, una línea por intercambio.
+- `--headers`: implica `--net`; añade las cabeceras (`    > nombre: valor` pedido, `    < nombre: valor` respuesta).
+- `--hooks-file <archivo>`: una línea de la gramática de ganchos por renglón (sin vacías ni `#`), se mandan como HOOKS_ADD (hasta 64 líneas y 64 KiB por lote).
+- `--mapping <mapping.txt>`: planea los ganchos de androidx (Fragment, Navigation), traduce los `--include` y desofusca las clases.
+
+Si el agente no manda HELLO en 10 s falla con un mensaje (el agente atiende a un solo cliente). Si el agente habla un protocolo más nuevo que el de este `InspectorCtl`, también falla.
+
+```powershell
+tools\ctl.ps1 dump 4242 20 --net --headers
+```
+
+### `plan`
+Genera un archivo de arranque con los ganchos de pantalla planeados a partir del `mapping.txt`.
+
+```
+plan <pkg> --mapping <mapping.txt> --out <archivo>
+```
+
+Escribe `<archivo>` (líneas `hook <línea>`) y imprime `ok <n> ganchos -> <archivo>`; úsalo luego con `launch --cfg`. Ambos flags son obligatorios.
+
+---
+
+## 4. Memoria
+
+Estos comandos (`heap-histo`, `heap`, `object`, `referrers`, `statics`, `heap-text`, `capture`, `captures`, `capture-get`, `alloc`) hablan con la app Inspector y exigen una **sesión viva**. Un comando ocupa una conexión hasta 60 s. Las clases se escriben con su nombre; en el sitio de las clases de arreglo se usa `[I`, `[Ljava/lang/String;` (con `ctl.ps1` se codifican solas).
+
+### `heap-histo`
+Histograma del heap: clases con más objetos/bytes.
+
+```
+heap-histo <pkg> [--top n]
+```
+- `--top n`: 1 a 5000, por defecto 100.
+
+### `heap`
+Instancias de una clase.
+
+```
+heap <pkg> <Clase> [--max n] [--sub]
+```
+- `--max n`: 1 a 1000, por defecto 200.
+- `--sub`: incluye subclases.
+
+### `object`
+Abre un objeto por handle o por `Clase@hash`.
+
+```
+object <pkg> <handle|Clase@hash> [--field i] [--from n]
+```
+- `--field i`: abre el campo número `i` (entero ≥ 0).
+- `--from n`: desde el elemento/campo `n` (paginación de arreglos o listas largas; por defecto 0).
+
+### `referrers`
+Quién retiene un objeto.
+
+```
+referrers <pkg> <handle>
+```
+
+### `statics`
+Campos estáticos de una clase.
+
+```
+statics <pkg> <Clase> [--field i]
+```
+
+### `heap-text`
+Busca un texto dentro del heap (String, char[], byte[]).
+
+```
+heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n]
+```
+- `--ci`: ignora mayúsculas.
+- `--hex`: el patrón son bytes en hexadecimal (pares `0-9a-f`, 1 a 256 bytes).
+- `--in s,c,b`: dónde buscar: `s` String, `c` char[], `b` byte[] (por defecto los tres).
+- `--max n`: 1 a 500, por defecto 100.
+
+```powershell
+tools\ctl.ps1 heap-text com.arkiv.player.light "token" --ci --in s
+```
+
+### `capture`
+Configura la captura de objetos de un método (guarda copia de `this`, argumentos y retorno cada vez que se llama).
+
+```
+capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off]
+```
+- `--sig <firma>`: desambigua sobrecargas.
+- `--depth n`: profundidad de la copia, 1 a 8 (por defecto 3).
+- `--no-this`, `--no-args`, `--no-ret`: no copiar `this`, los argumentos o el retorno.
+- `--rate n`: tope de capturas por segundo (1 a 1000; el valor es obligatorio).
+- `--off`: apaga la captura de ese método.
+
+### `captures`
+Lista las capturas hechas.
+
+```
+captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id]
+```
+- `--session id|live`: sesión (por defecto la viva).
+- `--method m`: solo ese método.
+- `--limit n`: 1 a 200, por defecto 50.
+- `--text <t>`: busca texto dentro de las capturas; recorre de las más nuevas a las más viejas, y la página siguiente usa `--before <next>`.
+- `--after id`: paginación **sin** texto (ascendente, con el `next` de la respuesta). No se combina con `--text`; `--before` solo se usa con `--text`.
+
+### `capture-get`
+Una captura completa.
+
+```
+capture-get <pkg> <id> [--session id|live]
+```
+
+### `alloc`
+Graba asignaciones de objetos durante un tiempo (la app va ~3× más lenta).
+
+```
+alloc <pkg> <seg> [--every n]
+```
+- `<seg>`: duración en segundos (se recorta a 60).
+- `--every n`: muestrear 1 de cada `n` asignaciones (1 a 65536, por defecto 64).
+
+### `mem` (pasos directos al agente)
+Ejecuta una serie de consultas de memoria **directamente al agente de un pid**, en una sola conexión, desde un archivo de pasos.
+
+```
+mem <pid> --steps <archivo>
+```
+
+El archivo (en el dispositivo) tiene un paso por línea; se ignoran las vacías y las que empiezan por `#`. `@k` es el primer handle que devolvió el paso `k` (1 = primer paso). Cada paso espera su respuesta hasta 60 s; sale con código 1 si alguno falla.
+
+| Paso | Sintaxis | Significado |
+|---|---|---|
+| `histo` | `histo top=N` | histograma (N por defecto 300) |
+| `find` | `find <firma> max=N [sub] [hash=H]` | instancias de la clase (firma JVM); `max` por defecto 200; `hash` en decimal o `0x..` |
+| `text` | `text "<patrón>" [ci] [hex] [in=s,c,b] [max=N]` | busca texto o bytes (patrón entre comillas; 1 a 256 bytes; `max` 100) |
+| `classes` | `classes <firma>` | clases que coinciden |
+| `open` | `open @k [field=i\|nombre] [from=n]` | abre el objeto del paso `k`; el campo puede ser índice o nombre |
+| `refs` | `refs @k [max=N]` | retenedores (`max` 100) |
+| `alloc-start` | `alloc-start every=N ms=M` | inicia grabación de asignaciones (por defecto 64 y 10000 ms) |
+| `alloc-stop` | `alloc-stop` | la detiene |
+| `methods` | `methods <firma> [inherited]` | métodos de la clase |
+| `call` | `call [main] [static] <clase> <método> <firma> [on=@k] [timeout=ms] <args>` | llama un método; los args se leen según la firma (enteros, `true`/`false`, `null`, `@k` para objetos, texto para String) |
+| `sleep` | `sleep <ms>` | espera, mostrando lo que llegue |
+
+Salida: líneas `[mem] ...`, `[methods] ...`, `[call] ...`.
+
+```text
+# pasos.txt
+find Lcom/arkiv/Sesion; max=5
+open @1 field=token
+```
+```powershell
+tools\ctl.ps1 mem 4242 --steps /data/local/tmp/pasos.txt
+```
+
+---
+
+## 5. Análisis
+
+### `find-value`
+Dónde salió un valor en la sesión (traza, red, capturas).
+
+```
+find-value <pkg> <sesión|live> <texto> [--ci]
+```
+- `--ci`: ignora mayúsculas (las capturas siempre las ignoran). Texto máx. 128 caracteres; con `ctl.ps1` se codifica solo.
+
+### `profile`
+Dónde gasta tiempo la app (métodos por tiempo propio).
+
+```
+profile <pkg> <sesión|live> [--tid t] [--top n] [--app]
+```
+- `--tid t`: solo ese hilo (> 0).
+- `--top n`: cuántos métodos (1 a 200, por defecto 20).
+- `--app`: solo código de la app (paquete = applicationId); con R8 y sin mapping queda vacío. La app va primero.
+
+### `jank`
+Árbol de llamadas, tiempos y tirones del hilo principal.
+
+```
+jank <pkg> <sesión|live>
+```
+
+### `taps`
+Lista de toques y cambios de pantalla de la sesión.
+
+```
+taps <pkg> <sesión|live>
+```
+
+### `tap`
+Qué corrió tras el toque número `n`.
+
+```
+tap <pkg> <sesión|live> <n>
+```
+
+---
+
+## 6. API para la PC: leer y llamar
+
+### `get`
+Lee el valor de un objetivo (campo estático, objeto vivo...).
+
+```
+get <pkg> <objetivo>
+```
+El objetivo (`#n`, `Clase@hash` o un nombre de campo; alfabeto `#A-Za-z0-9_.$@`, hasta 500) se codifica solo con `ctl.ps1`.
+
+### `methods`
+Métodos de una clase.
+
+```
+methods <pkg> <Clase> [--inherited]
+```
+- `--inherited`: incluye los heredados.
+
+### `call`
+Llama a un método de la app dentro de su proceso (exige «Permitir llamar»).
+
+```
+call <pkg> <Clase.método> [<args-JSON>] [--on #n|Clase@hash | --on-new] [--on-main] [--timeout s] [--sig firma]
+```
+- `<args-JSON>`: arreglo JSON de argumentos (empieza por `[`, hasta 3500 caracteres).
+- Receptor del método (uno de tres): **estático** (sin flag) · **instancia existente** (`--on #n` o `--on Clase@hash`, un objeto vivo) · **instancia nueva** (`--on-new`).
+- `--on-new` (llega con un cambio aún sin integrar en esta rama; no está en el código que se leyó para este documento): el agente crea una instancia temporal de la clase con su constructor sin argumentos (`<init>()V`) y llama el método sobre ella. Alternativa a `--on` cuando no tienes un handle vivo. La clase debe tener constructor público sin argumentos; si no lo tiene o falla, error de semántica (status 6: "la clase no tiene constructor sin argumentos" / "el constructor falló al crear la instancia"). No se combina con `--on`; para métodos estáticos no hace falta ninguno.
+- `--on-main`: ejecuta en el hilo principal.
+- `--timeout s`: 1 a 60 s (por defecto 5).
+- `--sig firma`: desambigua sobrecargas (hasta 600 caracteres).
+- En los argumentos, un texto `"#12"` o `"Clase@hash"` es **texto** para parámetros String/Object. Para pasar un objeto vivo usa `{"ref":"#12"}` o `{"ref":"Clase@hash"}`.
+
+```powershell
+tools\ctl.ps1 call com.arkiv.player.light com.arkiv.Cfg.valor '[1,"a",{"ref":"#12"}]' --on-main --timeout 10
+tools\ctl.ps1 call com.arkiv.player.light com.arkiv.Cfg.valor '[]' --on-new
+```
+
+---
+
+## 7. Intervenir
+
+Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv allow on|off` desde la PC se salta el aviso de la burbuja y queda en `iv log`. Los textos van en `%XX`. Los comandos `bp`/`rule`/`iv` esperan hasta 75 s; `net-rule`, 40 s.
+
+### `bp` (puntos de parada)
+
+```
+bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c]
+bp <pkg> list
+bp <pkg> clear <id>
+bp <pkg> resume <parkId|all> [over|into|out]
+bp <pkg> frame <parkId> <n>
+bp <pkg> set-local <parkId> <n> <slot> <valor>
+bp <pkg> wait [--timeout s]
+```
+
+- `set`: crea un punto de parada. `--sig s` desambigua; `--line n` (≥ 1) para parar en una línea (sin él, en la entrada); `--once` se dispara una sola vez; `--main` solo en el hilo principal; `--timeout s` segundos antes de soltarlo solo (0 a 600; 0 = por defecto); `--if c` condición.
+- `list` / `clear <id>`: listar / quitar (`id` 1 a 65534).
+- `resume <parkId|all> [over|into|out]`: continúa un hilo detenido (o todos con `all`). Sin modo continúa; `over` paso por encima, `into` entrar, `out` salir.
+- `frame <parkId> <n>`: variables del marco `n` (0 a 255) de un hilo detenido.
+- `set-local <parkId> <n> <slot> <valor>`: cambia la variable local `slot` (0 a 65535) del marco `n`. `<valor>`: `99`, `1.5`, `true`, `null`, `"texto"` o `#handle` (en `%XX`).
+- `wait [--timeout s]`: espera a que un hilo se detenga (1 a 60 s, por defecto 60).
+
+```powershell
+tools\ctl.ps1 bp com.arkiv.player.light set com.arkiv.Auth.login --once --main
+tools\ctl.ps1 bp com.arkiv.player.light wait --timeout 30
+tools\ctl.ps1 bp com.arkiv.player.light resume all
+```
+
+### `rule` (reglas de valores)
+
+```
+rule <pkg> return <Clase.método> <valor> [--sig s] [--if c] [--once]
+rule <pkg> arg <Clase.método> <n> <valor> [--sig s] [--if c] [--once]
+rule <pkg> list
+rule <pkg> clear <id>
+```
+
+- `return`: hace que el método devuelva `<valor>` sin ejecutarse.
+- `arg <n>`: cambia el argumento `n` (0 a 254) por `<valor>`.
+- `--sig s`, `--if c`, `--once`: como en `bp`.
+- `<valor>`: `99`, `1.5`, `true`, `null`, `"texto"` o `#handle`, siempre en `%XX` (por ejemplo `%22hola%22`, `%2312`).
+
+```powershell
+tools\ctl.ps1 rule com.arkiv.player.light return com.arkiv.Premium.activo true
+```
+
+### `net-rule` (respuestas de red falsas)
+
+```
+net-rule <pkg> <MÉTODO|%2A> <patrón> [--status n] [--header K:%20V]... [--body t | --body-file <ruta>] [--once]
+net-rule <pkg> list
+net-rule <pkg> clear <id>
+```
+
+- `<MÉTODO|%2A>`: método HTTP en mayúsculas (`GET`, `POST`...) o `%2A` (`*`) para cualquiera.
+- `<patrón>`: patrón de la URL, en `%XX`.
+- `--status n`: código (100 a 599, por defecto 200).
+- `--header K:%20V`: cabecera (`nombre: valor` con el espacio codificado); se repite.
+- `--body t`: cuerpo en texto (`%XX`). `--body-file <ruta>`: cuerpo desde un archivo **del dispositivo** (hasta 1 MiB; no cabe en la línea). Son excluyentes.
+- `--once`: se sirve una sola vez.
+
+HTTP/2 se modifica forzando HTTP/1.1 en conexiones nuevas; las conexiones NIO no se pueden modificar.
+
+### `iv` (estado de la intervención)
+
+```
+iv <pkg> status
+iv <pkg> undo-all
+iv <pkg> log [--session id] [--after seq] [--limit n]
+iv <pkg> allow on|off
+```
+
+- `status`: reglas, puntos y hilos detenidos actuales.
+- `undo-all`: quita todo y reanuda los hilos.
+- `log`: registro de intervención (`--session` id o `live`; `--after seq`; `--limit` 1 a 1000, por defecto 200).
+- `allow on|off`: cambia el permiso «Permitir intervenir» de la app.
+
+### `ivs` (pasos directos al agente)
+Igual que `mem`, pero para intervención; **solo funciona si el cfg tiene `allow intervene`**.
+
+```
+ivs <pid> --steps <archivo>
+```
+
+Un paso por línea (sin vacías ni `#`). Cada comando espera su respuesta hasta 30 s; las reglas y puntos se numeran 1, 2, ... por tipo. `<valor>` = `99`, `true`, `null`, `"texto"` (con `%XX` dentro de las comillas) o `#handle`; `@k` = parkId que guardó el `wait-park` del paso `k`.
+
+| Paso | Sintaxis |
+|---|---|
+| `rule-return` | `rule-return <clase> <método> <firma> <valor> [if=<cond>] [once]` |
+| `rule-arg` | `rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once]` (`n` 0 a 255) |
+| `rule-clear` | `rule-clear <id>` |
+| `net-rule` | `net-rule <MÉTODO\|*> <patrón> <archivo> [once]` (`<archivo>` = respuesta HTTP/1.1 completa, en el dispositivo) |
+| `net-rule-clear` | `net-rule-clear <id>` |
+| `bp` | `bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>]` |
+| `bp-clear` | `bp-clear <id>` |
+| `wait-park` | espera el próximo hilo detenido |
+| `resume` | `resume @k\|all\|<parkId> [continue\|into\|over\|out]` |
+| `frame` | `frame @k [depth=<n>]` |
+| `set-local` | `set-local @k slot=<n> [depth=<n>] <valor>` |
+| `clear-all` | quita todo |
+| `sleep` | `sleep <ms>` |
+
+Salida: líneas `[iv] ...` (y `[net] net.iv.read ...` al servirse una respuesta falsa).
+
+```powershell
+tools\ctl.ps1 ivs 4242 --steps /data/local/tmp/iv.txt
+```
+
+---
+
+## 8. Resumen de límites por defecto
+
+| Comando | Opción | Rango | Por defecto |
+|---|---|---|---|
+| `trace`, `events` | `--limit` | 1 a 2000 | 200 |
+| `net` | `--limit` | 1 a 500 | 100 |
+| `net-get` | `--max-body` | 1 a 65536 | 8192 |
+| `heap-histo` | `--top` | 1 a 5000 | 100 |
+| `heap` | `--max` | 1 a 1000 | 200 |
+| `heap-text` | `--max` | 1 a 500 | 100 |
+| `capture` | `--depth` | 1 a 8 | 3 |
+| `capture` | `--rate` | 1 a 1000 | sin tope si no se da |
+| `captures` | `--limit` | 1 a 200 | 50 |
+| `alloc` | `<seg>` / `--every` | 1 a 60 / 1 a 65536 | — / 64 |
+| `profile` | `--top` | 1 a 200 | 20 |
+| `call` | `--timeout` | 1 a 60 s | 5 |
+| `bp set` | `--timeout` | 0 a 600 s | 0 |
+| `bp wait` | `--timeout` | 1 a 60 s | 60 |
+| `iv log` | `--limit` | 1 a 1000 | 200 |
