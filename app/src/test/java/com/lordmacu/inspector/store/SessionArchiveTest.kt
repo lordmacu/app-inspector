@@ -81,7 +81,7 @@ class SessionArchiveTest {
         val out = ByteArrayOutputStream()
         SessionArchive.export(src, id, shots, out, tmp)
         val e = entries(out.toByteArray())
-        assertEquals(6, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
+        assertEquals(SessionStore.SCHEMA_VERSION, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
         val f = File(tmp, "check6.db").also { it.writeBytes(e["session.db"]!!) }
         val exp = SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY)
         exp.use { db ->
@@ -94,6 +94,22 @@ class SessionArchiveTest {
             val fr = db.rawQuery("SELECT frames FROM alloc_rows WHERE frames<>''", null).use { it.moveToFirst(); it.getString(0) }
             assertEquals("""[["Lx;","m",12,7],["Ly;","n",-1,3]]""", fr)
             assertEquals(1, count("captures")); assertEquals(1, count("capture_text WHERE text_lc='tk-7f3a'")); assertEquals(1, count("capture_hooks WHERE omitted=448 AND trimmed=7"))
+        }
+    }
+
+    @Test fun v8TablesTravel() {
+        val (src, id, shots) = seeded()
+        InterventionStore.addRule(src, id, 1, InterventionStore.KIND_NET, "{}", 5)
+        InterventionStore.addLog(src, id, IvLogRow(1, 5, 1, 3, 1, 9, "servida"))
+        InterventionStore.addPark(src, id, IvParkRow(1, 1, 1, "main", 0, 5, 100, 0, "[]", null, null))
+        val out = ByteArrayOutputStream()
+        SessionArchive.export(src, id, shots, out, tmp)
+        val e = entries(out.toByteArray())
+        assertEquals(8, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
+        val f = File(tmp, "check8.db").also { it.writeBytes(e["session.db"]!!) }
+        SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            fun count(t: String) = db.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
+            assertEquals(1, count("iv_rules")); assertEquals(1, count("iv_log WHERE detail='servida'")); assertEquals(1, count("iv_parks"))
         }
     }
 

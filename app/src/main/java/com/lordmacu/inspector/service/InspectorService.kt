@@ -89,6 +89,8 @@ class InspectorService : Service() {
             probe = ::probe,
             mapping = { pkg, v -> mappings.get(pkg, v) },
             captureConfigs = ::captureConfigs,
+            allowIntervene = { pkg -> InspectorSettings.getInstance(applicationContext).intervene(pkg).first() },
+            storeFor = ::storeFor,
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
@@ -132,6 +134,13 @@ class InspectorService : Service() {
     fun mappingInfo(pkg: String) = mappings.info(pkg)
     /** Consultas de memoria de la conexión actual de [pkg] (null sin conexión). */
     fun rpc(pkg: String) = controller.rpc(pkg)
+    /** Intervención de la sesión viva de [pkg] (null sin sesión). */
+    fun interventions(pkg: String) = controller.interventions(pkg)
+    /** Guarda el permiso de intervenir de [pkg] y avisa a la sesión viva (apagarlo deshace todo). */
+    suspend fun setIntervene(pkg: String, on: Boolean) {
+        InspectorSettings.getInstance(applicationContext).setIntervene(pkg, on)
+        controller.setInterveneAllowed(pkg, on)
+    }
     /** Manda ya un gancho de captura nuevo (ver [SessionController.addCapture]). */
     fun addCapture(pkg: String, cfg: CaptureConfig) = controller.addCapture(pkg, cfg)
     fun saveMapping(pkg: String, version: String, input: java.io.InputStream, max: Long) = mappings.save(pkg, version, input, max)

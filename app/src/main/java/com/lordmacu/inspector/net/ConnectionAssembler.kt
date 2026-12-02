@@ -1,5 +1,7 @@
 package com.lordmacu.inspector.net
 
+import com.lordmacu.inspector.intervene.IvMark
+
 /**
  * Reensambla los fragmentos de cada conexión en orden y los decodifica según el protocolo
  * detectado por contenido (HTTP/2, HTTP/1.1 [+WebSocket] o crudo).
@@ -21,9 +23,20 @@ class ConnectionAssembler {
         /** true = la app es el servidor (el primer fragmento entrante trae la petición o el preface). */
         var flip = false
         var lastTs = firstTs
+        /** Llegaron bytes servidos por una regla de red: el próximo HttpExchange lleva la marca. */
+        var served = false
     }
 
     private val conns = HashMap<Long, State>()
+    private val ivRules = HashMap<Long, Int>()
+
+    /** IV_EVENT 3 (respuesta de red servida): la regla [ruleId] atendió la conexión [connId] (= `objId`). Antes de los bytes servidos. */
+    fun onIvServed(connId: Long, ruleId: Int) {
+        if (ivRules.size > 4096) ivRules.clear()
+        ivRules[connId] = ruleId
+    }
+
+    private companion object { const val NOT_READ = "respuesta original no leída" }
 
     private val h2Preface = "PRI * HTTP/2.0".toByteArray()
     private val h1Starts = listOf("GET ", "POST ", "PUT ", "HEAD ", "DELETE ", "OPTIONS ", "PATCH ", "CONNECT ", "TRACE ", "HTTP/1.")
@@ -37,6 +50,19 @@ class ConnectionAssembler {
         if (chunk.bytes.isEmpty()) return emptyList()
         val st = conns.getOrPut(chunk.connId) { State(chunk.tls, chunk.ts) }
         st.lastTs = chunk.ts
+        if (chunk.served) st.served = true
+        return mark(chunk.connId, st, feedInner(chunk, st))
+    }
+
+    /** Pone la marca de intervención al primer HttpExchange completo que sigue a unos bytes servidos. */
+    private fun mark(id: Long, st: State, items: List<NetItem>): List<NetItem> {
+        if (!st.served || items.none { it is HttpExchange }) return items
+        st.served = false
+        var done = false
+        return items.map { if (!done && it is HttpExchange) { done = true; it.copy(modified = IvMark(ivRules[id] ?: 0, NOT_READ)) } else it }
+    }
+
+    private fun feedInner(chunk: NetChunk, st: State): List<NetItem> {
         val trunc = chunk.truncated || chunk.bytes.size < chunk.origLen
         return when (st.mode) {
             Mode.RAW -> listOf(RawChunk(chunk.connId, chunk.outgoing, chunk.bytes, chunk.ts, trunc))
@@ -66,6 +92,7 @@ class ConnectionAssembler {
 
     /** Descarta la conexión y devuelve lo que quedara incompleto, marcado como truncado. */
     fun close(connId: Long): List<NetItem> {
+        ivRules.remove(connId)
         val st = conns.remove(connId) ?: return emptyList()
         if (st.mode == Mode.UNDECIDED) {
             return st.held.map { RawChunk(connId, it.outgoing, it.bytes, it.ts, it.truncated || it.bytes.size < it.origLen) }

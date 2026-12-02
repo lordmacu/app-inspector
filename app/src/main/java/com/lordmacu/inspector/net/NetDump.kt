@@ -41,7 +41,7 @@ class NetDump(private val warn: (String) -> Unit = {}, private val headers: Bool
                 TextFormat.escape("[red] conexión #${hex(it.connId)} → ${it.label ?: "destino desconocido"}" + if (it.tls) " TLS" else ""),
             )
         }
-        val m = HookToNetChunk.map(h, def)
+        val m = HookToNetChunk.map(h, def, peers[h.objId])
         if (m == null) {
             // Un gancho net que el adaptador no entiende se muestra una vez (como línea de gancho normal).
             return if (!HookToNetChunk.recognizes(def) && warned.add(def.hookId)) listOf(TextFormat.hookLine(h, defs)) else emptyList()

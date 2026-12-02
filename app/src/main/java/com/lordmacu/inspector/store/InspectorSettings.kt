@@ -80,6 +80,13 @@ class InspectorSettings private constructor(context: Context) {
         store.edit { p -> p[excModeKey(pkg)] = mode }
     }
 
+    private fun interveneKey(pkg: String) = booleanPreferencesKey("intervene:$pkg")
+
+    /** Permiso de intervenir (puntos de parada, reglas de valores y de red) en [pkg]: apagado por defecto. Aplica al siguiente lanzamiento. */
+    fun intervene(pkg: String): Flow<Boolean> = store.data.map { it[interveneKey(pkg)] ?: false }
+
+    suspend fun setIntervene(pkg: String, on: Boolean) { store.edit { it[interveneKey(pkg)] = on } }
+
     private fun mutedKey(pkg: String, version: String) = stringSetPreferencesKey("muted:$pkg:$version")
 
     private fun split(s: String?): List<String> = s?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
