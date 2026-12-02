@@ -185,12 +185,12 @@ open class QueryHandlers(
     }
 
     /** Perfil (tiempos por método y árbol de llamadas) de la sesión pedida; ver [analyzeSession]. */
-    open fun profile(pkg: String, session: Long?, tid: Int?, top: Int): ByteArray {
+    open fun profile(pkg: String, session: Long?, tid: Int?, top: Int, appOnly: Boolean = false): ByteArray {
         val svc = service()
         val (store, info) = resolveSession(svc, pkg, session)
         val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
         val (p, rep) = analyzeSession(store, info, tid)
-        return ProfileJson.profile(p, store.methods(info.id), store.threads(info.id), names, top, listOfNotNull(ProfileJson.warning(p), rep.warning).joinToString(". ").ifEmpty { null })
+        return ProfileJson.profile(p, store.methods(info.id), store.threads(info.id), names, top, listOfNotNull(ProfileJson.warning(p), rep.warning).joinToString(". ").ifEmpty { null }, pkg, appOnly)
     }
 
     /** Tirones del hilo principal (`Hello.pid` = su tid) de la sesión pedida. */
@@ -208,7 +208,17 @@ open class QueryHandlers(
      */
     internal fun analyzeSession(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, tid: Int?, timeoutMs: Long = FOLLOW_TIMEOUT_MS): Pair<Profile, JankReport> {
         val closed = info.endedAt != null
-        if (closed && tid == null) ProfileStore.load(store, info.id)?.let { (p, j) -> return p to JankReport(j, null) }
+        if (closed && tid == null) return synchronized(saveLocks.getOrPut(info.id) { Any() }) {  // un solo cálculo+guardado por sesión
+            ProfileStore.load(store, info.id)?.let { (p, j) -> p to JankReport(j, "perfil guardado: sin marcas de apertura ni marcos descartados") }
+                ?: compute(store, info, null, timeoutMs, save = true)
+        }
+        return compute(store, info, tid, timeoutMs, save = false)
+    }
+
+    private val saveLocks = java.util.concurrent.ConcurrentHashMap<Long, Any>()
+
+    private fun compute(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, tid: Int?, timeoutMs: Long, save: Boolean): Pair<Profile, JankReport> {
+        val closed = info.endedAt != null
         val r = try {
             runBlocking {
                 withTimeoutOrNull(timeoutMs) {
@@ -223,7 +233,7 @@ open class QueryHandlers(
         } catch (e: com.lordmacu.inspector.analysis.IndexFailedException) {
             throw QueryException("no se pudo indexar la sesión ${info.id}: ${e.message}")
         } ?: throw QueryException("la sesión ${info.id} sigue procesándose: vuelve a intentarlo en un momento")
-        if (closed && tid == null) ProfileStore.save(store, info.id, r.first, r.second.janks)
+        if (save) ProfileStore.save(store, info.id, r.first, r.second.janks)
         return r
     }
 

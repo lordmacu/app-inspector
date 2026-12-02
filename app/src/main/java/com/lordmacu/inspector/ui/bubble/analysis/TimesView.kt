@@ -27,10 +27,10 @@ internal fun jankRow(j: Jank, name: String?): String =
 
 /** Dónde se traba la app: los métodos que más tiempo propio gastan y los tirones del hilo principal. */
 @Composable
-internal fun TimesView(profile: Profile?, janks: List<Jank>, methods: Map<Long, AgentMessage.MethodDef>, names: NameResolver, top: Int = 30) {
+internal fun TimesView(profile: Profile?, janks: List<Jank>, methods: Map<Long, AgentMessage.MethodDef>, names: NameResolver, top: Int = 30, appPkg: String? = null) {
     if (profile == null) { Text("Calculando tiempos…", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp)); return }
     fun name(k: Long) = methods[k]?.let { names.method(it) } ?: "#$k"
-    val rows = profile.methods.values.sortedByDescending { it.selfNs }.take(top)
+    val rows = profile.methods.values.sortedWith(compareByDescending<com.lordmacu.inspector.analysis.MethodStat> { appPkg != null && name(it.key).startsWith("$appPkg.") }.thenByDescending { it.selfNs }).take(top)
     Column(Modifier.fillMaxWidth()) {
         if (janks.isEmpty()) Text("Sin tirones en el hilo principal", fontSize = 12.sp, modifier = Modifier.padding(8.dp))
         LazyColumn(Modifier.fillMaxWidth()) {

@@ -58,6 +58,7 @@ object ProfileJson {
 
     fun profile(
         p: Profile, methods: Map<Long, AgentMessage.MethodDef>, threads: Map<Int, String>, names: NameResolver, top: Int, warning: String?,
+        appPkg: String? = null, appOnly: Boolean = false,
     ): ByteArray {
         fun name(k: Long) = methods[k]?.let { names.method(it) } ?: "#$k"
         val kids = p.nodes.filter { it.parent >= 0 && it.id != p.othersNode }.groupBy { it.parent }
@@ -70,8 +71,11 @@ object ProfileJson {
         val th = roots.entries.sortedByDescending { e -> e.value.sumOf { it.totalNs } }.take(MAX_THREADS).joinToString(",") { (tid, rs) ->
             "{\"tid\":$tid,\"name\":${Json.quote(threads[tid] ?: "")},\"roots\":[${rs.sortedByDescending { it.totalNs }.take(MAX_CHILDREN).joinToString(",") { node(it, 1) }}]}"
         }
-        val topRows = p.methods.values.sortedByDescending { it.selfNs }.take(top).joinToString(",") {
-            "{\"method\":${Json.quote(name(it.key))},\"calls\":${it.calls},\"totalMs\":${ms(it.totalNs)},\"selfMs\":${ms(it.selfNs)},\"maxMs\":${ms(it.maxNs)}}"
+        fun isApp(k: Long) = appPkg != null && name(k).startsWith("$appPkg.")
+        // el código de la app primero (el ruido de librerías ofuscadas lo taparía); dentro de cada grupo, por tiempo propio
+        val topRows = p.methods.values.filter { !appOnly || isApp(it.key) }.sortedWith(compareByDescending<MethodStat> { isApp(it.key) }.thenByDescending { it.selfNs })
+            .take(top).joinToString(",") {
+            "{\"method\":${Json.quote(name(it.key))},\"app\":${isApp(it.key)},\"calls\":${it.calls},\"totalMs\":${ms(it.totalNs)},\"selfMs\":${ms(it.selfNs)},\"maxMs\":${ms(it.maxNs)}}"
         }
         return "{\"warning\":${warning?.let { Json.quote(it) } ?: "null"},\"methods\":[$topRows],\"threads\":[$th]}".toByteArray()
     }
