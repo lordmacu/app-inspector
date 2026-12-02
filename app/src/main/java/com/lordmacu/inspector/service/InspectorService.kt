@@ -18,6 +18,8 @@ import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
 import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.memory.MemoryRepo
+import com.lordmacu.inspector.store.MemoryStore
 import com.lordmacu.inspector.capture.CaptureConfigStore
 import com.lordmacu.inspector.capture.CaptureRepo
 import com.lordmacu.inspector.ui.NameResolver
@@ -116,6 +118,13 @@ class InspectorService : Service() {
     fun captureRepo(pkg: String, sessionId: Long, version: String): CaptureRepo {
         val d = runCatching { mappings.get(pkg, version) }.getOrNull()
         return CaptureRepo(storeFor(pkg), sessionId, NameResolver.of(d), d)
+    }
+
+    /** Consultas de memoria de la conexión viva de [pkg] con nombres reales y lo visto guardado en la sesión; null sin conexión. Bloqueante (mapping): usar en IO. */
+    fun memoryRepo(pkg: String, sessionId: Long, version: String): MemoryRepo? {
+        val rpc = controller.rpc(pkg) ?: return null
+        val d = runCatching { mappings.get(pkg, version) }.getOrNull()
+        return MemoryRepo(rpc, MemoryStore(storeFor(pkg)), sessionId, NameResolver.of(d), d, System::currentTimeMillis)
     }
 
     // Para las consultas de la PC (QueryHandlers).

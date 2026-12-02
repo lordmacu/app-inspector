@@ -5,6 +5,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.capture.CaptureRow
+import com.lordmacu.inspector.service.CaptureLive
 import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.CopyField
@@ -84,6 +87,8 @@ object MemoryLimits {
     const val ARRAY_PAGE = 100
     const val TEXT_HITS = 100
     const val HISTO_PAGE = 100
+    /** Clases que pide el histograma; si llegan tantas, puede haber más fuera. */
+    const val HISTO_TOP = 4000
     const val TIMEOUT_MS = 60_000L
 }
 
@@ -101,7 +106,7 @@ sealed interface MemState<out T> {
 fun statusMessage(status: Int): String = when (status) {
     1 -> "El agente está ocupado con otro pedido; reintenta en un momento"
     2 -> "El agente no soporta esta consulta"
-    3 -> "El objeto ya no existe (el recolector lo liberó)"
+    3 -> "El objeto ya no está disponible (se liberó o la app se reconectó)"
     4 -> "El agente no pudo recorrer la memoria (error del sistema)"
     5 -> "Respuesta cortada por tamaño: se muestra solo lo recibido"
     6 -> "Pedido inválido"
@@ -145,7 +150,7 @@ class MemLoader<T>(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: MemorySourceException) {
-                MemState.Failed(statusMessage(e.status))
+                MemState.Failed(if (e.status == 6 && !e.message.isNullOrBlank()) e.message!! else statusMessage(e.status))
             } catch (e: Exception) {
                 MemState.Failed(GENERIC_ERROR)
             }
@@ -341,4 +346,66 @@ internal fun capturesView(all: List<CaptureEntry>, methodKey: String? = null, li
 internal fun copyNotice(tsMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
     val t = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).apply { timeZone = zone }.format(Date(tsMs))
     return "Copia tomada a las $t; puede no ser atómica si otro hilo la cambiaba"
+}
+
+// ---------- Configuración de capturas ----------
+
+/** Agrega [new] o reemplaza [old] al editar; la misma clave (clase+método+firma) es la misma captura y gana la nueva. */
+internal fun upsertConfig(list: List<CaptureConfig>, old: CaptureConfig?, new: CaptureConfig): List<CaptureConfig> =
+    list.filter { it.key != new.key && (old == null || it.key != old.key) } + new
+
+/** Hora de pared (ms) de un `ts` monotónico del agente (CLOCK_MONOTONIC en ns, el mismo reloj que `System.nanoTime` del Inspector); null si no encaja con la sesión (otro arranque del dispositivo). */
+internal fun wallClockOf(tsNs: Long, nowWallMs: Long, nowMonoNs: Long, startedAtMs: Long): Long? {
+    val ageMs = (nowMonoNs - tsNs) / 1_000_000
+    if (ageMs < -2000) return null  // del futuro de verdad: no es de este arranque
+    // CLOCK_MONOTONIC no avanza en reposo profundo: la hora puede salir más tarde de la real por lo dormido desde la captura.
+    val wall = nowWallMs - ageMs.coerceAtLeast(0)
+    return if (wall >= startedAtMs - 1000) wall else null
+}
+
+/** "14:02:31 · retorno · Token{…} · 3 omitidas"; sin hora de pared, "#id" en su lugar. */
+internal fun captureRowLine(r: CaptureRow, wallMs: Long?, zone: TimeZone = TimeZone.getDefault()): String {
+    val head = if (wallMs != null) SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = zone }.format(Date(wallMs)) else "#${r.id}"
+    val body = if (r.omitted > 0 && !r.summary.contains("omitida")) "${r.summary} · ${r.omitted} " + if (r.omitted == 1) "omitida" else "omitidas" else r.summary
+    return "$head · $body"
+}
+
+/** Aviso de la vista de estáticos: varias clases con el mismo nombre (otro classloader) o respuesta cortada. */
+internal fun staticsNotice(total: Long?, truncated: Boolean): String? = when {
+    (total ?: 0) > 1 -> "Hay $total clases con ese nombre (otro classloader): se muestra la inicializada"
+    truncated -> statusMessage(5)
+    else -> null
+}
+
+/** "≈1000 · 16 KB" (≈ cuando el muestreo escala los conteos). */
+internal fun allocCounts(count: Long, bytes: Long, scaled: Boolean) = (if (scaled) "≈" else "") + count + " · " + formatBytes(bytes)
+
+internal fun reindexMessage(n: Int) = if (n == 1) "Reindexada 1 captura con los nombres de ahora" else "Reindexadas $n capturas con los nombres de ahora"
+
+/** Descriptor de método con las clases reales (`(Lcom/x/Y;I)V` con los nombres de R8 traducidos). */
+internal fun realDescriptor(sig: String, names: NameResolver): String =
+    Regex("L([^;]+);").replace(sig) { m -> "L" + names.cls(m.value).replace('.', '/') + ";" }
+
+/** Borrador de captura de un método de la traza (el [def] ya trae nombres reales si pasó por `names.def`). */
+internal fun captureDraft(def: AgentMessage.MethodDef, names: NameResolver): CaptureConfig {
+    val d = names.def(def)
+    return CaptureConfig(realClass = names.cls(d.classSig), realMethod = d.name, realSig = realDescriptor(d.sig, names))
+}
+
+/** Estado y contadores en vivo de un gancho de captura: "instalada · omitidas 3 · recortadas 1 · guardadas 20". */
+internal fun captureLiveText(c: CaptureLive?): String {
+    val st = when (c?.state) {
+        0 -> "instalada"
+        1 -> "se armará al cargar su clase"
+        2 -> "no disponible" + (c.note?.let { ": $it" } ?: "")
+        3 -> "inválida"
+        else -> "pendiente: aplica al relanzar o reconectar la app"
+    }
+    if (c == null) return st
+    return buildList {
+        add(st)
+        if (c.omitted > 0) add("omitidas ${c.omitted}")
+        if (c.trimmed > 0) add("recortadas ${c.trimmed}")
+        if (c.stored > 0) add("guardadas ${c.stored}")
+    }.joinToString(" · ")
 }

@@ -30,6 +30,9 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList()): List<CaptureRow> =
         db.list(sessionId, listOfNotNull(method) + names, afterId, limit).map(::row)
 
+    /** Las más nuevas primero (hasta [limit], máx. 200), de un gancho ([hook] = nombre `cap.Clase.método`) o de todos. */
+    fun latest(hook: String? = null, limit: Int = 200): List<CaptureRow> = db.latest(sessionId, hook, limit).map(::row)
+
     fun get(id: Long): Capture? = db.get(sessionId, id)?.let { r ->
         Capture(row(r), CaptureStore.unpack(r.copies).mapNotNull { try { CopyCodec.decode(it) } catch (_: ProtocolException) { null } }.map(::real))
     }
@@ -51,8 +54,7 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     private fun row(r: RawCapture) = CaptureRow(r.id, r.ts, r.tid, r.name, realSig(r.sig), r.phase, r.omitted, r.truncated, r.flags, r.summary)
 
     /** Descriptor de método con las clases reales (`(Lcom/x/Y;I)V` con los nombres de R8 traducidos). */
-    private fun realSig(sig: String): String =
-        Regex("L([^;]+);").replace(sig) { m -> "L" + names.cls(m.value).replace('.', '/') + ";" }
+    private fun realSig(sig: String): String = com.lordmacu.inspector.ui.bubble.realDescriptor(sig, names)
 
     private fun realValue(v: WireValue): WireValue = when (v) {
         is WireValue.Obj -> v.copy(classSig = cls(v.classSig))

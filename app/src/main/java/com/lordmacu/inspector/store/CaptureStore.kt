@@ -47,6 +47,13 @@ class CaptureStore(private val store: SessionStore) {
         return rows("SELECT $cols FROM captures WHERE session_id=? AND id>?$clause ORDER BY id LIMIT ?", args)
     }
 
+    /** Las [limit] capturas más nuevas (id descendente), opcionalmente de un solo gancho (incluye sobrecargas con sufijo); sin copias. */
+    fun latest(sessionId: Long, name: String? = null, limit: Int = 200): List<RawCapture> {
+        val (clause, nargs) = nameClause(listOfNotNull(name))
+        val args = (listOf("$sessionId") + nargs + "${limit.coerceIn(1, MAX_SEARCH)}").toTypedArray()
+        return rows("SELECT $cols FROM captures WHERE session_id=?$clause ORDER BY id DESC LIMIT ?", args)
+    }
+
     /** Capturas con algún texto indexado que contenga [textLc] (ya en minúsculas), más nuevas primero; la página siguiente = [beforeId] del último id. [names] filtra en SQL (como [list]). Sin copias. */
     fun search(sessionId: Long, textLc: String, limit: Int = MAX_SEARCH, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList()): List<RawCapture> {
         if (textLc.isEmpty()) return emptyList()

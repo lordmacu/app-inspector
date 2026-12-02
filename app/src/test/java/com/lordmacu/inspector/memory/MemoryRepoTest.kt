@@ -219,4 +219,19 @@ class MemoryRepoTest {
         assertEquals("com.example.app.util.Helper", run.classes[0].classSig)
         assertTrue(run.sites[0].frames.isNotEmpty())
     }
+
+    @Test fun allocFramesWithoutLineRetraceByPc() = runTest {
+        val (repo, rpc) = repo()
+        val r = async { repo.alloc(1, 5, emptyFlow()) }
+        runCurrent()
+        rpc.onMessage(st(req(0), 0, 0))
+        rpc.onMessage(
+            AgentMessage.AllocStats(
+                req(0), 0, 9, 10, 3, 30, 1, 0, listOf(HistoRow("La/a;", 1, 10)),
+                listOf(AllocSite("La/a;", 1, 10, listOf(AllocFrame("La/a;", "b", 0, 6)))),
+            ),
+        )
+        val f = r.await().sites[0].frames
+        assertEquals(listOf("com.example.app.util.Helper" to 62), f.map { it.cls to it.line })
+    }
 }

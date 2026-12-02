@@ -3,6 +3,7 @@ package com.lordmacu.inspector.memory
 import com.lordmacu.inspector.service.AgentRpc
 import com.lordmacu.inspector.ui.bubble.HeapObj
 import com.lordmacu.inspector.ui.bubble.MemReply
+import com.lordmacu.inspector.ui.bubble.MemoryLimits
 import com.lordmacu.inspector.ui.bubble.MemorySource
 import com.lordmacu.inspector.ui.bubble.MemorySourceException
 import com.lordmacu.inspector.ui.bubble.TextHit
@@ -25,8 +26,8 @@ class RepoMemorySource(private val repo: MemoryRepo, private val rpc: AgentRpc) 
         catch (e: IllegalArgumentException) { throw MemorySourceException(6, e.message) }
 
     override suspend fun histogram(): MemReply<List<HistoRow>> = guard {
-        val h = repo.histo()
-        MemReply(h.rows, false, h.pauseNs, h.objects)
+        val h = repo.histo(MemoryLimits.HISTO_TOP)  // todas las clases que quepan: una clase pequeña (3 instancias) no debe quedar fuera
+        MemReply(h.rows, false, h.pauseNs, null)
     }
 
     override suspend fun instances(classSig: String, max: Int): MemReply<List<HeapObj>> = guard {
@@ -37,6 +38,18 @@ class RepoMemorySource(private val repo: MemoryRepo, private val rpc: AgentRpc) 
     override suspend fun open(handle: Long, from: Int, max: Int): MemReply<HeapObj> = guard {
         val r = repo.open(handle, null, from)
         MemReply(r.value, r.truncated, r.pauseNs)
+    }
+
+    /** Abre el campo/elemento [index] de [handle] (null = el propio objeto); [from] pagina. */
+    suspend fun openField(handle: Long, index: Int?, from: Int = 0): MemReply<HeapObj> = guard {
+        val r = repo.open(handle, index, from)
+        MemReply(r.value, r.truncated, r.pauseNs)
+    }
+
+    /** El objeto vivo con ese hash de identidad (null si ya no está). */
+    suspend fun byHash(realClass: String, hash: Int): MemReply<HeapObj?> = guard {
+        val r = repo.find(realClass, 1, false, hash)
+        MemReply(r.objects.firstOrNull(), false, r.pauseNs)
     }
 
     /** Prefiere la vista de una clase inicializada (estado bit 4); con varias copias avisa ([MemReply.truncated], total = cuántas). */

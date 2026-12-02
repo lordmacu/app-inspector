@@ -53,7 +53,7 @@ private fun LiveSession?.isActive() = this != null && (state == SessionState.STA
 
 /** Pestañas del panel, en el orden en que se muestran. */
 internal enum class BubbleTab(val label: String) {
-    TRAZA("Traza"), RED("Red"), EVENTOS("Eventos"), PANTALLAS("Pantallas"), INTERFAZ("Interfaz"), FILTROS("Filtros"),
+    TRAZA("Traza"), RED("Red"), EVENTOS("Eventos"), PANTALLAS("Pantallas"), INTERFAZ("Interfaz"), FILTROS("Filtros"), MEMORIA("Memoria"),
 }
 
 /** Burbuja: punto rojo = capturando, gris = pausado/sin sesión; insignia con los descartes si > 0. */
@@ -112,6 +112,7 @@ fun PanelContent(ctrl: BubbleController) {
             var tab by remember(p) { mutableStateOf(ctrl.pendingTab.also { ctrl.pendingTab = null } ?: BubbleTab.TRAZA) }
             var traceFilter by remember(p) { mutableStateOf<TraceFilter?>(null) }
             var follow by remember(p) { mutableStateOf<Follow?>(null) }
+            var captureDraft by remember(p) { mutableStateOf<com.lordmacu.inspector.capture.CaptureConfig?>(null) }
             Column(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -156,6 +157,7 @@ fun PanelContent(ctrl: BubbleController) {
                     s.state == SessionState.STARTING || s.sessionId == 0L -> Starting()
                     follow != null -> ObjectPanel(ctrl, p, s.sessionId, follow!!, onOpenTrace = { f -> traceFilter = f; tab = BubbleTab.TRAZA; follow = null }) { follow = null }
                     tab == BubbleTab.FILTROS -> FilterEditor(ctrl, p)
+                    tab == BubbleTab.MEMORIA -> MemoryPanel(ctrl, p, s, captureDraft) { captureDraft = null }
                     tab == BubbleTab.PANTALLAS -> ScreensPanel(ctrl, p, s) { f -> traceFilter = f; tab = BubbleTab.TRAZA }
                     tab == BubbleTab.INTERFAZ -> InterfacePanel(ctrl, p, s) { follow = it }
                     tab == BubbleTab.RED || tab == BubbleTab.EVENTOS -> {
@@ -174,7 +176,7 @@ fun PanelContent(ctrl: BubbleController) {
                             else -> EventsPanel(res.getOrThrow().events, names) { follow = it }
                         }
                     }
-                    else -> TracePanel(ctrl, p, s, traceFilter, { traceFilter = null }) { follow = it }
+                    else -> TracePanel(ctrl, p, s, traceFilter, { traceFilter = null }, { follow = it }) { captureDraft = it; tab = BubbleTab.MEMORIA }
                 }
             }
         }

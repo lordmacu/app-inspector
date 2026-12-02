@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +33,7 @@ import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Objeto a seguir: [hash] de 32 bits y, si se conoce, su clase (el hash puede repetirse entre clases). */
@@ -78,6 +80,10 @@ internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, t
     var rows by remember(target, sessionId) { mutableStateOf(emptyList<Occurrence>()) }
     var exhausted by remember(target, sessionId) { mutableStateOf(false) }
     var more by remember(target, sessionId) { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var current by remember(target, sessionId) { mutableStateOf<Pair<MemEnv, ObjectSession>?>(null) }  // "Ver estado actual"
+    var currentMsg by remember(target, sessionId) { mutableStateOf<String?>(null) }
+    var currentBusy by remember(target, sessionId) { mutableStateOf(false) }
 
     LaunchedEffect(target, sessionId, names) {
         try {
@@ -107,6 +113,8 @@ internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, t
         }
     }
 
+    current?.let { (env, os) -> HeapObjectScreen(env, os) { current = null }; return }
+    val liveClass = target.classSig ?: summary?.classSig?.takeIf { it.isNotEmpty() }
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text(if (progress != null && error == null) "Cancelar" else "← Volver") }
@@ -117,6 +125,29 @@ internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, t
             )
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(8.dp)) }
+        if (liveClass != null && error == null) {
+            TextButton(enabled = !currentBusy, onClick = {
+                currentBusy = true; currentMsg = null
+                scope.launch {
+                    try {
+                        val env = withContext(Dispatchers.IO) { ctrl.memoryEnv(pkg, sessionId) }
+                        if (env == null) { currentMsg = "Sin conexión con la app: el objeto solo se puede ver con la sesión viva"; return@launch }
+                        val r = env.source.byHash(env.names.cls(liveClass), target.hash)
+                        val o = r.value
+                        if (o == null) currentMsg = "Ese objeto ya no existe en la app (o la clase no coincide)"
+                        else ObjectSession(scope).also { it.pauseNs = r.pauseNs; it.browser.push(o, null) }.let { current = env to it }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: MemorySourceException) {
+                        currentMsg = if (e.status == 6 && !e.message.isNullOrBlank()) e.message else statusMessage(e.status)
+                    } catch (e: Exception) {
+                        currentMsg = GENERIC_ERROR
+                    } finally { currentBusy = false }
+                }
+            }) { Text(if (currentBusy) "Consultando la app…" else "Ver estado actual") }
+            if (currentBusy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+            currentMsg?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 8.dp)) }
+        }
         progress?.takeIf { error == null }?.let {
             Text("Indexando… ${(it * 100).toInt()}%", fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
             LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth().padding(8.dp))
