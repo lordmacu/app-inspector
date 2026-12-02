@@ -620,7 +620,13 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 createObjTables(db)
             }
             if (oldVersion < 6) createMemTables(db)
-            if (oldVersion < 7) AnalysisSchema.upgrade(db)
+            if (oldVersion < 7) {
+                // Bases v6 de desarrollo (v6 nunca se publicó) pueden carecer de `captures.summary`: sin ella, cada
+                // INSERT de capturas revierte todo el lote del grabador. La PK de `alloc_rows` también cambió en la 7b
+                // pero ALTER no la arregla: en el emulador sigue valiendo `pm clear` para esos datos.
+                if (!hasColumn(db, "captures", "summary")) db.execSQL("ALTER TABLE captures ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
+                AnalysisSchema.upgrade(db)
+            }
         }
 
         /** Esquema completo vigente (bases nuevas, exportación, fixtures). */

@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import com.lordmacu.inspector.store.AnalysisSchema
+import com.lordmacu.inspector.store.SessionDeletedException
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage.Enter
 import com.lordmacu.inspector.wire.AgentMessage.Hook
@@ -106,7 +107,7 @@ class AnalysisIndexerTest {
     @Test fun recorderNotBlocked() {
         com.lordmacu.inspector.PerfGate.require()
         // Mismo montaje en ambos almacenes (precarga + calentamiento); 200 appendBatch pequeños; se compara la latencia MÁXIMA
-        // por lote (la espera por el candado de escritura), mediana de 3 repeticiones. El indexador de objetos (fase 5) corre en
+        // por lote (la espera por el candado de escritura), mediana de 3 repeticiones. El indexador de objetos (fase 4) corre en
         // los dos brazos; GC antes de medir: la basura de la precarga daba pausas de hasta 40 ms aun sin ningún indexador.
         fun small(base: Long) = (1..100).map { enter(base + it, "valor-${base + it}") }
         fun prepare(): Pair<SessionStore, Long> {

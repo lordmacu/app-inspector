@@ -9,6 +9,7 @@ import com.lordmacu.inspector.net.HttpExchange
 import com.lordmacu.inspector.net.NetItem
 import com.lordmacu.inspector.store.AnalysisSchema
 import com.lordmacu.inspector.store.HookRow
+import com.lordmacu.inspector.store.SessionDeletedException
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.ui.bubble.NET_REORDER_NS
 import com.lordmacu.inspector.ui.bubble.looksLikeTlsRecord
@@ -38,7 +39,6 @@ sealed interface IndexResult {
     data class Failed(val error: Throwable) : IndexResult
 }
 
-class SessionDeletedException(val sessionId: Long) : RuntimeException("la sesión $sessionId ya no existe")
 class IndexFailedException(cause: Throwable) : RuntimeException("falló el indexado de análisis: ${cause.message}", cause)
 
 /** Un solo hilo propio con prioridad mínima: el indexado no compite con el grabador ni con la UI (un `yield()` en un pool la perdería). */
