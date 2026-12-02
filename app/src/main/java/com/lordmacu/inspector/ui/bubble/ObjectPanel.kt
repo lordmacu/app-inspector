@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.ui.bubble
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,7 +69,7 @@ private const val MAX_SHOWN = 2_000
 
 /** Panel "Seguir objeto": resumen y todas las apariciones del objeto en la sesión (indexa a pedido; cancelar = Volver). */
 @Composable
-internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, target: Follow, onBack: () -> Unit) {
+internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, target: Follow, onOpenTrace: (TraceFilter) -> Unit = {}, onBack: () -> Unit) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
     val names = rememberNames(ctrl, pkg, sessionId)
     var progress by remember(target, sessionId) { mutableStateOf<Float?>(0f) }  // null = indexado
@@ -135,7 +136,10 @@ internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, t
                     Text(
                         "+${(o.ts - base) / 1_000_000} ms  ${o.label}  #${if (o.src == 0) "t" else "g"}${o.seq}",
                         fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        modifier = Modifier.fillMaxWidth().let {
+                            // Las filas de la traza (src 0) saltan a ese punto; las de ganchos no están en la traza.
+                            if (o.src == 0) it.clickable(onClickLabel = "Ver en la traza") { onOpenTrace(TraceFilter(o.seq..o.seq, "#${o.seq}")) } else it
+                        }.padding(vertical = 2.dp),
                     )
                 }
                 if (!exhausted) item {

@@ -90,7 +90,14 @@ function Scenario([string]$name, [int]$secs = 40) {
     return [bool](WaitLog "scenario-done $name" $secs)
 }
 # Activa el interruptor "Exportar cada sesión a Documents al cerrarla" de la pantalla Apps (toque por el árbol del Inspector).
+# ¿Está encendido "export_on_close"? Se lee del DataStore (preferences_pb: clave + Value{boolean=true} = 12 02 08 01); ctl ui no expone `checked`.
+function ExportIsOn {
+    $key = (('export_on_close'.ToCharArray() | ForEach-Object { '{0:x2}' -f [int]$_ }) -join '')
+    $hex = ((Sh "su 0 sh -c 'od -An -tx1 -v $dsFile'") -join '') -replace '\s', ''
+    return ($hex -match ($key + '12020801'))
+}
 function EnableExport {
+    if (ExportIsOn) { return $true }   # ya encendido (p. ej. corrida anterior cortada): tocar lo apagaría
     Sh "am start -W -n $insp/.MainActivity" | Out-Null
     Start-Sleep -Seconds 2
     $title = $null; $sub = $null
@@ -110,10 +117,12 @@ function EnableExport {
         $x = [int](($sub.r + [int]$Matches[1]) / 2)
     }
     Sh "input tap $x $y" | Out-Null
-    Start-Sleep -Seconds 1
-    return $true
+    for ($t = 0; $t -lt 10 -and -not (ExportIsOn); $t++) { Start-Sleep -Milliseconds 500 }   # el DataStore escribe en segundo plano
+    return (ExportIsOn)
 }
-function ExportFiles { return @((Sh "ls /sdcard/Documents/AppInspector/$Pkg 2>/dev/null") -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like '*.inspector' }) }
+function ListExports { return @((Sh "ls /sdcard/Documents/AppInspector/$Pkg 2>/dev/null") -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like '*.inspector' }) }
+# Solo los .inspector NUEVOS de esta corrida: los que ya existían (exportaciones del usuario) no cuentan ni se tocan.
+function ExportFiles { return @(ListExports | Where-Object { $script:PreExisting -notcontains $_ }) }
 # Cierra la app observada (no el Inspector) y espera la exportación.
 function CloseAndExport {
     Sh "am force-stop $Pkg" | Out-Null
@@ -182,7 +191,8 @@ try {
         $res['push-mapping -> ok <n> clases'] = ($LASTEXITCODE -eq 0)
     }
     Sh "su 0 rm -f /data/data/$insp/databases/no-obj-index" | Out-Null
-    Sh "rm -rf /sdcard/Documents/AppInspector/$Pkg" | Out-Null
+    $script:PreExisting = @(ListExports)
+    Write-Host "Exportaciones previas en Documents/AppInspector/$Pkg (se conservan): $($script:PreExisting.Count)"
 
     if ($isFixture) {
         # ---- 1) grabación con traza + escenarios native y retrace ----
@@ -193,7 +203,7 @@ try {
         Start-Sleep -Seconds 3
         $se = @(Json "sessions $Pkg")
         Write-Host "sessions: $((($se | ConvertTo-Json -Depth 4 -Compress)))"
-        $res['ctl sessions: libcronet_fx.so en nativeLibs'] = (@($se | Where-Object { "$($_.nativeLibs)" -match 'libcronet_fx\.so' }).Count -ge 1)
+        $res['ctl sessions: libcronet_fx.so en nativeLibs'] = (@($se | Where-Object { (($_.nativeLibs | ConvertTo-Json -Compress -Depth 4) -match 'libcronet_fx\.so') }).Count -ge 1)
 
         # ---- 2) Seguir objeto, instantánea y retrace ----
         Write-Host "`n===== 2) follow, snapshot y exceptions ====="
@@ -334,7 +344,7 @@ try {
     try { $res["wrap.$Pkg vacío (final)"] = ((Sh "getprop wrap.$Pkg").Trim() -eq '') } catch { $res["wrap.$Pkg vacío (final)"] = $false }
     try {
         Sh "am force-stop $Pkg" | Out-Null
-        Sh "rm -rf /sdcard/Documents/AppInspector/$Pkg" | Out-Null
+        foreach ($f in @(ExportFiles)) { Sh "rm -f '/sdcard/Documents/AppInspector/$Pkg/$f'" | Out-Null }   # solo lo creado en esta corrida
         Sh "su 0 rm -f /data/data/$insp/databases/no-obj-index" | Out-Null
         # Ajustes del Inspector como estaban (también deja el exportar apagado).
         Sh "am force-stop $insp" | Out-Null

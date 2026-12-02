@@ -61,7 +61,7 @@ class ScreenshotTakerTest {
     @Test fun blackBitmapMeansSecureWindow() = runBlocking {
         val black = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).also { it.eraseColor(Color.BLACK) }
         val r = taker(object : ScreenCapturer { override suspend fun capture() = Result.success(black) }).take()
-        assertEquals("La app bloquea capturas (pantalla segura)", r.exceptionOrNull()?.message)
+        assertEquals("La pantalla está en negro o la app bloquea capturas", r.exceptionOrNull()?.message)
         assertEquals("restore", log.last())
     }
 

@@ -23,6 +23,9 @@ interface OverlayHider {
 /** El sistema rechazó la captura por pedirla muy seguido (ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT). */
 class ScreenshotIntervalException : RuntimeException("intervalo corto entre capturas")
 
+/** La captura salió toda negra: pantalla segura (FLAG_SECURE) o app en negro; el árbol sí se puede guardar. */
+class BlackScreenException : IllegalStateException("La pantalla está en negro o la app bloquea capturas")
+
 /** Ocultar → esperar 1 cuadro → capturar → restaurar (siempre, también si falla). Intervalo corto: un reintento a 1 s. */
 class ScreenshotTaker(
     private val capturer: ScreenCapturer,
@@ -48,7 +51,7 @@ class ScreenshotTaker(
             // FLAG_SECURE: el sistema entrega la capa en negro en vez de fallar.
             if (bmp != null && isBlack(bmp)) {
                 bmp.recycle()
-                return Result.failure(IllegalStateException("La app bloquea capturas (pantalla segura)"))
+                return Result.failure(BlackScreenException())
             }
             return r
         } finally {

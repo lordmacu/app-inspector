@@ -47,6 +47,6 @@ class FollowHandlerTest {
     @Test fun findsByMethodAndReportsCount() {
         val id = setup()
         val j = String(handlers.followJson(store, id, NameResolver.Raw, null, "com.fx.Steps.parse"))
-        assertTrue(j, j.contains("\"count\":1") && j.contains("\"truncated\":false") && j.contains("\"hash\":7"))
+        assertTrue(j, j.startsWith("{\"sessionId\":$id,") && j.contains("\"count\":1") && j.contains("\"truncated\":false") && j.contains("\"hash\":7"))
     }
 }

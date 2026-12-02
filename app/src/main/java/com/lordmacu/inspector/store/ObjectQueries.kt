@@ -117,7 +117,7 @@ object ObjectQueries {
      * Primer retorno con objeto de `Clase.método` (nombre real o crudo: [names] ya traduce con el mapping). Recorre la
      * traza en orden de `seq` por bloques; no carga nada que no sea de ese método.
      */
-    fun firstReturnOf(store: SessionStore, sessionId: Long, realMethod: String, names: NameResolver): WireValue.Obj? {
+    fun firstReturnOf(store: SessionStore, sessionId: Long, realMethod: String, names: NameResolver, cap: Int = FIRST_RETURN_CAP): WireValue.Obj? {
         val keys = store.methods(sessionId).values.filter {
             names.method(it) == realMethod || (it.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + it.name) == realMethod
         }.map { it.key }.take(200)
@@ -125,7 +125,7 @@ object ObjectQueries {
         val db = store.readableDatabase
         var after = 0L
         var scanned = 0
-        while (scanned < FIRST_RETURN_CAP) {  // tope: un método que devuelve null miles de veces no recorre toda la sesión
+        while (scanned < cap) {  // tope: un método que devuelve null miles de veces no recorre toda la sesión
             val seqs = db.rawQuery(
                 "SELECT seq FROM events WHERE session_id=? AND seq>? AND kind=${SessionStore.KIND_EXIT} AND threw=0 AND key IN (${keys.joinToString(",")}) ORDER BY seq LIMIT 50",
                 arrayOf("$sessionId", "$after"),
@@ -138,6 +138,9 @@ object ObjectQueries {
             }
             after = seqs.last(); scanned += seqs.size
         }
-        return null
+        throw FirstReturnCapException(scanned)
     }
 }
+
+/** [ObjectQueries.firstReturnOf] revisó el tope de retornos sin hallar un objeto (distinto de "no hay retornos"). */
+class FirstReturnCapException(val scanned: Int) : RuntimeException("se revisaron $scanned retornos sin objeto")

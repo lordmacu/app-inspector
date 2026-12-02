@@ -37,6 +37,7 @@ import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.InspectorSettings
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.store.SnapshotInfo
 import com.lordmacu.inspector.store.SnapshotStore
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.ui.inspect.OverlayHider
@@ -183,10 +184,10 @@ class BubbleController(
     }
 
     /** Toma y guarda una instantánea de [pkg] con su sesión; el texto del fallo (en español) va en el Result. */
-    internal suspend fun takeSnapshot(pkg: String, live: LiveSession?): Result<Long> = runCatching {
+    internal suspend fun takeSnapshot(pkg: String, live: LiveSession?): Result<SnapshotInfo> = runCatching {
         val store = withContext(Dispatchers.IO) { SessionStores.get(context, pkg) }
         // El árbol y el PNG se leen/guardan fuera del hilo principal; ocultar/restaurar se pasan al principal por su cuenta.
-        withContext(Dispatchers.IO) { SnapshotStore.capture(store, pkg, live, snapshotter, screenshots).id }
+        withContext(Dispatchers.IO) { SnapshotStore.capture(store, pkg, live, snapshotter, screenshots) }
     }.onFailure { if (it !is IllegalStateException) Log.e(TAG, "instantánea", it) }
 
     // ---- Interfaz: señalar un elemento y resaltarlo ----

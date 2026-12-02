@@ -10,6 +10,7 @@ import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.fail
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,6 +83,15 @@ class ObjectQueriesTest {
         val (s, id) = store("com.oq.first", *chain())
         assertEquals(tok(7), ObjectQueries.firstReturnOf(s, id, "com.fx.Steps.parse", NameResolver.Raw))
         assertNull(ObjectQueries.firstReturnOf(s, id, "com.fx.Steps.nope", NameResolver.Raw))
+    }
+
+    @Test fun firstReturnOfReportsCapInsteadOfNotFound() {
+        val s0 = SessionStore(ctx, "com.oq.cap").also { it.indexObjects = false; opened += it }
+        val id = s0.openSession("1", 1, 1)
+        s0.appendBatch(id, listOf(AgentMessage.MethodDef(1, "Lcom/fx/Steps;", "parse", "()Lcom/fx/Token;")) +
+            (1..60).map { AgentMessage.Exit(it.toLong(), 1, 0, 1, false, WireValue.Null) })
+        try { ObjectQueries.firstReturnOf(s0, id, "com.fx.Steps.parse", NameResolver.Raw, cap = 50); fail() }
+        catch (e: FirstReturnCapException) { assertEquals(50, e.scanned) }
     }
 
     @Test fun firstReturnOfTranslatesRealNameWithMapping() {

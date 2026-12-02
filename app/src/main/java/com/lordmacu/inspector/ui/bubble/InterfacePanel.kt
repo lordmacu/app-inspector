@@ -74,14 +74,14 @@ internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSessi
     val data = rememberUiData(ctrl, pkg, live.sessionId)
     val p = picked?.takeIf { it.pkg == pkg }
     var viewing by remember(pkg) { mutableStateOf<Long?>(null) }
-    viewing?.let { SnapshotViewer(ctrl, pkg, it) { viewing = null }; return }
     val scope = rememberCoroutineScope()
-    var shotMsg by remember(pkg) { mutableStateOf<String?>(null) }
+    var shotMsg by remember(pkg) { mutableStateOf<String?>(null) }  // antes del return: no se pierde al volver del visor
     var busy by remember(pkg) { mutableStateOf(false) }
     var shots by remember(pkg, live.sessionId) { mutableStateOf(emptyList<SnapshotInfo>()) }
     LaunchedEffect(pkg, live.sessionId, busy) {
         shots = withContext(Dispatchers.IO) { runCatching { SnapshotStore.list(ctrl.storeFor(pkg), live.sessionId) }.getOrDefault(emptyList()) }
     }
+    viewing?.let { SnapshotViewer(ctrl, pkg, it) { viewing = null }; return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Button(onClick = { ctrl.startPointing() }, modifier = Modifier.semantics { contentDescription = "Señalar un elemento de la app" }) {
@@ -93,7 +93,7 @@ internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSessi
                     busy = true; shotMsg = "Tomando la instantánea…"
                     scope.launch {
                         val res = ctrl.takeSnapshot(pkg, live)
-                        shotMsg = res.exceptionOrNull()?.let { (it.message ?: "No se pudo tomar la instantánea.").replaceFirstChar { c -> c.uppercase() } }
+                        shotMsg = res.exceptionOrNull()?.let { (it.message ?: "No se pudo tomar la instantánea.").replaceFirstChar { c -> c.uppercase() } } ?: res.getOrNull()?.note
                         busy = false
                     }
                 },

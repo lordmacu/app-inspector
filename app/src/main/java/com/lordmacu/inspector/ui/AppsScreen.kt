@@ -143,7 +143,7 @@ fun AppsScreen(vm: AppsViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text("Exportar cada sesión a Documents al cerrarla", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "Las sesiones exportadas quedan en Documents y pueden incluir tokens, cabeceras y capturas. Si el Inspector se cierra a la fuerza, se exporta al volver a abrirse",
+                                "$EXPORT_PRIVACY Si el Inspector se cierra a la fuerza, se exporta al volver a abrirse.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
