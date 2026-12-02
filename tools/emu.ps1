@@ -26,7 +26,7 @@ $A = 'kino_phone'
 $serial = 'emulator-5556'
 $emuArgs = @('-avd', $A, '-port', 5556, '-writable-system', '-no-snapshot-load')
 $turnFile = Join-Path $leaseRoot "$A.turn"
-$StaleTurnMin = 60
+$StaleTurnMin = 30   # un turno dura como máximo 30 min desde que se tomó; repetir `up` no lo alarga
 
 function Write-EmuLog([string]$what) {
     # bitácora para saber quién encendió/apagó el emulador (se investigaron reinicios inesperados)
@@ -94,7 +94,7 @@ function Enter-Turn {
             $age = ((Get-Date) - (Get-Item $turnFile -ErrorAction SilentlyContinue).LastWriteTime).TotalMinutes
             $holderLease = Join-Path (Get-LeaseDir $A) "$holder"
             if ($age -gt $StaleTurnMin -or -not (Test-Path $holderLease)) {
-                # turno abandonado: más de 1 h, o su dueño ya no tiene préstamo
+                # turno vencido (30 min) o abandonado (su dueño ya no tiene préstamo)
                 Remove-Item $turnFile -ErrorAction SilentlyContinue; continue
             }
             if ((Get-Date) -gt $deadline) { throw "No llegó el turno del emulador en $WaitMin min: lo tiene '$holder' desde hace $([int]$age) min" }
