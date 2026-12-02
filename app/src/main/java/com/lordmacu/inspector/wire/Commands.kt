@@ -31,6 +31,42 @@ object Commands {
         return frame(0x85, p.toByteArray())
     }
 
+    // Comandos de memoria (v3, 0x86-0x8B): todos con `u32 reqId != 0` primero. Solo si AGENT_CAPS lo anunció.
+
+    fun heapHisto(reqId: Int, top: Int) = mem(0x86, reqId, le(2) { putShort(top.toShort()) })
+
+    fun heapFind(reqId: Int, classSig: String, max: Int, subclasses: Boolean, hash: Int?) =
+        find(reqId, classSig, max, (if (subclasses) 1 else 0) or (if (hash != null) 2 else 0), hash ?: 0)
+
+    /** HEAP_FIND bandera 8: las clases cargadas cuyo nombre coincide con [classSig] (vista de estáticos). */
+    fun heapFindClasses(reqId: Int, classSig: String) = find(reqId, classSig, 0, 8, 0)
+
+    /** HEAP_FIND bandera 4: texto en todo el heap. [where]: 1 String, 2 char[], 4 byte[]; [mode]: 1 sin mayúsculas, 2 bytes crudos. */
+    fun heapFindText(reqId: Int, pattern: ByteArray, where: Int, mode: Int, max: Int): ByteArray {
+        require(pattern.size in 1..256) { "patrón de ${pattern.size} bytes: debe tener 1 a 256" }
+        val tail = le(6) { put(where.toByte()); put(mode.toByte()); putInt(pattern.size) } + pattern
+        return find(reqId, "", max, 4, 0, tail)
+    }
+
+    /** [index] null = el objeto mismo (0xFFFFFFFF). [handle] de objeto, o de clase (bit 62) para los estáticos. */
+    fun objOpen(reqId: Int, handle: Long, index: Int?, from: Int = 0) =
+        mem(0x88, reqId, le(16) { putLong(handle); putInt(index ?: -1); putInt(from) })
+
+    fun objReferrers(reqId: Int, handle: Long, max: Int) = mem(0x89, reqId, le(10) { putLong(handle); putShort(max.toShort()) })
+    fun allocStart(reqId: Int, sampleEvery: Int, maxMs: Int) = mem(0x8A, reqId, le(8) { putInt(sampleEvery); putInt(maxMs) })
+    fun allocStop(reqId: Int) = mem(0x8B, reqId, ByteArray(0))
+
+    private fun find(reqId: Int, sig: String, max: Int, flags: Int, hash: Int, tail: ByteArray = ByteArray(0)): ByteArray {
+        val s = sig.toByteArray(Charsets.UTF_8)
+        val head = le(4) { putInt(s.size) } + s + le(9) { putInt(max); put(flags.toByte()); putInt(hash) }
+        return mem(0x87, reqId, head + tail)
+    }
+
+    private fun mem(type: Int, reqId: Int, body: ByteArray): ByteArray {
+        require(reqId != 0) { "reqId 0 está reservado" }
+        return frame(type, le(4) { putInt(reqId) } + body)
+    }
+
     /** Tope de `len` (tipo + payload) de un comando en el agente. */
     const val MAX_COMMAND_BYTES = 64 * 1024
 

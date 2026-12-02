@@ -44,6 +44,33 @@ object WireDecoder {
                     val n = u16(b)
                     AgentMessage.HooksResult(reqId, status, List(n) { HookAddResult(u16(b), b.get().toInt() and 0xFF) })
                 }
+                0x0B -> AgentMessage.AgentCaps(b.int)
+                0x0C -> AgentMessage.ReplyStatus(b.int, u8(b), u32(b), b.long, str(b))
+                0x0D -> {
+                    val reqId = b.int; val pause = b.long; val objs = b.long; val bytes = b.long
+                    AgentMessage.HeapHistoResult(reqId, pause, objs, bytes, List(u16(b)) { HistoRow(str(b), b.long, b.long) })
+                }
+                0x0E -> {
+                    val reqId = b.int; val handle = b.long; val sig = str(b); val hash = b.int; val size = b.long
+                    val al = b.int; val from = b.int
+                    val fields = List(u16(b)) { HeapField(str(b), str(b), value(b)) }
+                    AgentMessage.HeapObject(
+                        reqId, handle, sig, hash, size, if (al == -1 || al == -2) null else al, from, fields, statics = al == -2,
+                    )
+                }
+                0x0F -> {
+                    val reqId = b.int; val status = u8(b)
+                    AgentMessage.HeapRefs(reqId, status, List(u16(b)) { HeapRef(u8(b), b.long, str(b), b.int, str(b)) })
+                }
+                0x10 -> {
+                    val reqId = b.int; val status = u8(b); val dur = b.long; val every = b.int
+                    val total = b.long; val tbytes = b.long; val sampled = b.long; val lost = b.long
+                    val classes = List(u16(b)) { HistoRow(str(b), b.long, b.long) }
+                    val sites = List(u16(b)) {
+                        AllocSite(str(b), b.long, b.long, List(u8(b)) { AllocFrame(str(b), str(b), b.int) })
+                    }
+                    AgentMessage.AllocStats(reqId, status, dur, every, total, tbytes, sampled, lost, classes, sites)
+                }
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }
@@ -52,6 +79,8 @@ object WireDecoder {
         }
     }
 
+    private fun u8(b: ByteBuffer) = b.get().toInt() and 0xFF
+    private fun u32(b: ByteBuffer) = b.int.toLong() and 0xFFFFFFFFL
     private fun u16(b: ByteBuffer) = b.short.toInt() and 0xFFFF
 
     internal fun str(b: ByteBuffer): String {

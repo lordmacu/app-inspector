@@ -206,4 +206,53 @@ class WireDecoderTest {
         assertArrayEquals(byteArrayOf(0x81.toByte()), r.next())
         assertNull(r.next())
     }
+
+    // --- Fase 5: mensajes de memoria. Tramas doradas compartidas con agent/test/memwire_test.cpp. ---
+    private fun body(s: String) = hex(s).let { it.copyOfRange(4, it.size) }
+
+    @Test fun replyStatusGolden() {
+        val m = WireDecoder.decode(body("18000000 0c 07000000 00 03000000 1000000000000000 02000000 6f6b"))
+        assertEquals(ReplyStatus(7, 0, 3, 16, "ok"), m)
+    }
+
+    @Test fun agentCapsGolden() {
+        assertEquals(AgentCaps(3), WireDecoder.decode(body("05000000 0b 03000000")))
+    }
+
+    @Test fun heapObjectGolden() {
+        val m = WireDecoder.decode(body("39000000 0e 02000000 0500000000000000 03000000 4c613b 09000000 1000000000000000 ffffffff 00000000 0100 01000000 78 01000000 49 02 07000000"))
+        assertEquals(HeapObject(2, 5, "La;", 9, 16, null, 0, listOf(HeapField("x", "I", WireValue.IntV(7)))), m)
+    }
+
+    @Test fun staticsViewGolden() {
+        val m = WireDecoder.decode(body("54000000 0e 05000000 0300000000000040 03000000 4c613b 09000000 0700000000000000 feffffff 00000000 0100 04000000 4d4f444f 12000000 4c6a6176612f6c616e672f537472696e673b 08 00 06000000 707275656261")) as HeapObject
+        assertTrue(m.statics); assertNull(m.arrayLen)
+        assertEquals((1L shl 62) or 3, m.handle); assertEquals(7L, m.size)
+        assertEquals(HeapField("MODO", "Ljava/lang/String;", WireValue.Str("prueba", false)), m.fields.single())
+    }
+
+    @Test fun allocStatsGolden() {
+        val m = WireDecoder.decode(body("75000000 10 03000000 00 0100000000000000 40000000 0200000000000000 0300000000000000 0400000000000000 0000000000000000 0100 03000000 4c613b 0500000000000000 0600000000000000 0100 03000000 4c613b 0500000000000000 0600000000000000 01 03000000 4c613b 01000000 6d 07000000"))
+        assertEquals(
+            AllocStats(3, 0, 1, 64, 2, 3, 4, 0, listOf(HistoRow("La;", 5, 6)),
+                listOf(AllocSite("La;", 5, 6, listOf(AllocFrame("La;", "m", 7))))),
+            m,
+        )
+    }
+
+    @Test fun heapHistoRoundTrip() {
+        val b = B().u8(0x0d).u32(9).u64(5).u64(100).u64(2000).u16(2).str("La;").u64(1).u64(2).str("Lb;").u64(3).u64(4)
+        assertEquals(
+            HeapHistoResult(9, 5, 100, 2000, listOf(HistoRow("La;", 1, 2), HistoRow("Lb;", 3, 4))),
+            WireDecoder.decode(b.bytes()),
+        )
+    }
+
+    @Test fun heapRefsRoundTrip() {
+        val b = B().u8(0x0f).u32(4).u8(0).u16(2).u8(0).u64(11).str("La;").u32(7).str("campo").u8(6).u64(0).str("").u32(0).str("")
+        assertEquals(
+            HeapRefs(4, 0, listOf(HeapRef(0, 11, "La;", 7, "campo"), HeapRef(6, 0, "", 0, ""))),
+            WireDecoder.decode(b.bytes()),
+        )
+    }
 }
