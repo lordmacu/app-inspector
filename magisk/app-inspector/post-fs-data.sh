@@ -7,10 +7,10 @@
 MODDIR=${0%/*}
 [ -f "$MODDIR/debuggable" ] && resetprop ro.debuggable 1
 
-# Carpeta del agente que las apps SÍ pueden transitar y ejecutar bajo Enforcing: /data/inspector con etiqueta
-# inspector_file (definida en sepolicy.rule, ya aplicada por Magisk a esta altura). El daemon copia aquí el
-# libinspector.so FRESCO en cada launch y lo borra tras el attach (ver InspectorDaemon.stealthLaunch). 0751: otros
-# solo atraviesan (x), no listan (sin r); los .so quedan 0644. Está directo bajo /data, que toda app ya atraviesa.
+# BEST-EFFORT (el daemon NO depende de esto): en MIUI el tipo inspector_file no sobrevive la recarga de política, así
+# que el camino primario monta el agente en la carpeta de libs de la app (ver InspectorDaemon.stealthLaunch). Esta
+# carpeta queda como alternativa documentada para un dispositivo donde el parche de magiskpolicy sí persista. 0751:
+# otros solo atraviesan (x), no listan; los .so quedarían 0644. chcon falla silencioso si el tipo no está en la política.
 mkdir -p /data/inspector
 chmod 0751 /data/inspector
-chcon u:object_r:inspector_file:s0 /data/inspector
+chcon u:object_r:inspector_file:s0 /data/inspector 2>/dev/null

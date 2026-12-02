@@ -1,16 +1,16 @@
-# Reglas SELinux de App Inspector (fase 8) para un dispositivo real en SELinux ENFORCING. NUNCA `setenforce 0`:
-# solo un tipo propio con los permisos justos. Magisk aplica estas reglas (magiskpolicy) en el arranque temprano,
-# ANTES de post-fs-data.sh, así que al correr ese script el tipo `inspector_file` ya existe y se puede etiquetar la
-# carpeta. magiskpolicy parchea la política viva y no valida neverallow, por eso puede conceder `execute`/`map` a
-# untrusted_app sobre un tipo propio (lo que la política base de AOSP prohíbe en build-time).
-
-# CAUSA RAÍZ del bug `err agent-no-socket`: una untrusted_app NO puede mmap/ejecutar un `shell_data_file` ni transitar
-# /data/local/tmp. Solución: la app carga el agente (dlopen) desde /data/inspector, una carpeta propia del daemon
-# etiquetada con este tipo. Está directo bajo /data (system_data_file), que cualquier app ya atraviesa en la política
-# base (para llegar a su /data/data/<pkg>), así que NO hace falta conceder search sobre shell_data_file.
+# Reglas SELinux de App Inspector (fase 8). NUNCA `setenforce 0`.
+#
+# BEST-EFFORT, NO el camino primario. En MIUI/HyperOS (el Redmi del proyecto) la política se recarga tras el arranque y
+# descarta el parche vivo de magiskpolicy: el xattr `inspector_file` queda en la carpeta pero el tipo NO está en la
+# política viva → la app ve `avc: denied { search } tcontext=unlabeled`. Por eso el daemon NO usa esta ruta: monta el
+# agente en la carpeta de libs de la propia app (apk_data_file, un tipo real de la política) y adjunta por un symlink de
+# ruta limpia (ver InspectorDaemon.stealthLaunch). Estas reglas quedan como alternativa documentada para un dispositivo
+# donde el parche de magiskpolicy SÍ sobreviva (p. ej. AOSP). magiskpolicy no valida neverallow, por eso puede conceder
+# execute/map a untrusted_app sobre un tipo propio. La idea: la app cargaría el agente desde /data/inspector, directo
+# bajo /data (system_data_file, ya transitable), sin conceder search sobre shell_data_file.
 type inspector_file file_type data_file_type
 
-# La app objetivo transita /data/inspector y lee/mapea/ejecuta el .so del agente que el daemon dejó ahí (chcon).
+# La app objetivo transitaría /data/inspector y leería/mapearía/ejecutaría el .so (chcon por el daemon).
 # `map` es el permiso de mmap (kernels Android P+); `execute` habilita el mapeo PROT_EXEC del dlopen.
 allow untrusted_app     inspector_file dir  search
 allow untrusted_app     inspector_file file { read open getattr map execute }

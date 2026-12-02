@@ -149,28 +149,27 @@ class InspectorDaemon(
     }
 
     /**
-     * `/data/inspector` con etiqueta `inspector_file` si el módulo Magisk (sepolicy.rule) está activo; si no, null.
-     * `ls -Zd` es auto-validante: si la carpeta falta o no quedó etiquetada (política no aplicada) → fallback.
-     */
-    private fun moduleAgentDir(): String? {
-        val z = shell.run("ls", "-Zd", AGENT_DIR)
-        return if (z.code == 0 && z.out.contains("inspector_file")) AGENT_DIR else null
-    }
-
-    /**
      * Inyección sigilosa para teléfonos reales (fase 8, Task 8): NUNCA `wrap` (la propiedad `wrap.<pkg>` la detecta el
      * anti-tamper). Como el camino `wrap`, primero limpia cualquier `wrap.<pkg>` viejo y hace `force-stop` (evita un
      * doble attach a un proceso ya instrumentado). La app arranca normal; el agente se adjunta con `attach-agent` y su
      * `.so` se borra SOLO tras confirmar que la app ya lo cargó (socket `@inspector.<pid>`), porque `attach-agent` es
      * oneway: el mapeo sigue vivo y `/proc/<pid>/maps` lo muestra como "(deleted)". El Zygote ya trae JVMTI precargado.
      *
-     * Dónde se monta el agente (clave bajo SELinux Enforcing: `untrusted_app` NO puede mmap/ejecutar un `shell_data_file`
-     * ni transitar `/data/local/tmp`):
-     * - RAÍZ (módulo activo): [AGENT_DIR] etiquetado `inspector_file` por la sepolicy.rule; la app lo transita y ejecuta.
-     *   Ruta sin '=' → `attach-agent` no se corta. Se instala una vez (módulo + 1 reinicio) y sirve para todo rebuild.
-     * - FALLBACK (sin módulo, sin reinicio): la carpeta de libs nativas de la propia app ([StealthLaunch.nativeLibDir],
-     *   `apk_data_file`), de donde la app ya carga sus `.so`.
-     * En ambos se copia el `libinspector.so` FRESCO del build actual, se le pone el contexto (chcon) y chmod 644.
+     * Dónde se monta el agente (clave bajo SELinux Enforcing). `untrusted_app` NO puede mmap/ejecutar un `shell_data_file`
+     * (ni transitar `/data/local/tmp`); SÍ puede leer+ejecutar `apk_data_file` (su propia carpeta de libs nativas, de
+     * donde ya carga sus `.so`) y /data está en su `permitted_path` del linker. Un tipo propio (`inspector_file`) NO es
+     * confiable: en MIUI/HyperOS la política se recarga tras el arranque y descarta el parche de `magiskpolicy` (el xattr
+     * queda pero el tipo no está en la política viva → `avc denied search tcontext=unlabeled`). Por eso:
+     * 1. Se resuelve la carpeta de libs de la app ([StealthLaunch.nativeLibDir], `apk_data_file`).
+     * 2. Se copia ahí el `libinspector.so` FRESCO del build con nombre único; `chcon` al contexto de un `.so` hermano
+     *    (`apk_data_file`) y `chmod 644`.
+     * 3. Esa ruta real lleva `==` (`/data/app/~~X==/pkg-Y==/lib/...`) y `attach-agent` corta el arg en el PRIMER `=`, así
+     *    que se adjunta por un **symlink de ruta limpia** `/data/iv_<N>.so` → el `.so` real. No es bind-mount: las apps
+     *    corren en mount namespaces privados y un bind-mount de root en el ns global no se ve dentro de la app; un symlink
+     *    es un objeto de FS visible en todos lados. El linker sigue el symlink; el realpath (bajo /data ⊂ permitted_path,
+     *    tipo `apk_data_file`) lo lee y ejecuta la app.
+     * 4. En `finally` (tras la espera del socket o el timeout) se borran el symlink y el `.so` montado. El truco del
+     *    unlink sigue valiendo: la app ya lo tiene mmapeado → `maps` muestra el realpath como `(deleted)`.
      *
      * `ro.debuggable`: el mecanismo REAL es el módulo Magisk, que lo fija en 1 ANTES del arranque (AMS cachea
      * `Build.IS_DEBUGGABLE`, static final). El toggle de acá es un fallback best-effort SOLO para un dispositivo nuevo
@@ -183,12 +182,12 @@ class InspectorDaemon(
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
         if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
         val agentPath = stageAgent() ?: return "err no-agent-path"
-        val moduleDir = moduleAgentDir()
-        // Módulo activo: carpeta del módulo (ruta limpia). Si no, carpeta de libs de la app (puede fallar → err nativelib-dir).
-        val libDir = moduleDir ?: StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
+        val libDir = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
         val comp = launcher(pkg) ?: return "err no-launcher"
         val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
-        val staged = "$libDir/libinspector_iv_${System.nanoTime()}.so"
+        val n = System.nanoTime()
+        val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
+        val link = "/data/iv_$n.so"                    // ruta limpia (sin '=') bajo /data ⊂ permitted_path del linker
         try {
             if (cfg != null) {
                 writeFile(cfgPath!!, cfg)
@@ -205,10 +204,9 @@ class InspectorDaemon(
                 if (pid == 0) Thread.sleep(500)
             }
             if (shell.run("cp", agentPath, staged).code != 0) return "err cp-agent"
-            // Contexto que la app puede cargar: inspector_file (módulo) o el de un .so hermano del dir de libs (fallback).
-            val ctx = if (moduleDir != null) INSPECTOR_FILE_CTX else StealthLaunch.siblingSoContext(shell, libDir)
-            shell.run("chcon", ctx, staged)
+            shell.run("chcon", StealthLaunch.siblingSoContext(shell, libDir), staged)  // mismo contexto apk_data_file que un hermano
             shell.run("chmod", "644", staged)
+            if (shell.run("ln", "-sf", staged, link).code != 0) return "err symlink"  // ruta limpia para el attach
             val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath).encode()
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
             // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.
@@ -217,7 +215,7 @@ class InspectorDaemon(
                 val toggled = read.code == 0 && read.out.trim() == "0"
                 if (toggled) shell.run("resetprop", "ro.debuggable", "1")
                 try {
-                    shell.run("cmd", "activity", "attach-agent", "$pid", "$staged=$opts")
+                    shell.run("cmd", "activity", "attach-agent", "$pid", "$link=$opts")
                 } finally {
                     if (toggled) shell.run("resetprop", "ro.debuggable", "0")
                 }
@@ -232,7 +230,8 @@ class InspectorDaemon(
             }
         } finally {
             // El unlink va al final (tras la espera del socket o el timeout): el mapeo sigue vivo pero el nombre
-            // desaparece de maps. rm -f es inocuo si el .so nunca se copió (cp falló o se salió antes).
+            // desaparece de maps. rm -f es inocuo si nunca se crearon (cp/ln fallaron o se salió antes).
+            shell.run("rm", "-f", link)
             shell.run("rm", "-f", staged)
             if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
@@ -297,9 +296,6 @@ class InspectorDaemon(
     companion object {
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
-        /** Carpeta del módulo Magisk, etiquetada `inspector_file` (sepolicy.rule): las apps la transitan y ejecutan. */
-        const val AGENT_DIR = "/data/inspector"
-        const val INSPECTOR_FILE_CTX = "u:object_r:inspector_file:s0"
         /** Tope del archivo de arranque (el agente lee a lo sumo esto: agent/src/launchcfg.h kLaunchMaxBytes). */
         const val MAX_CFG_BYTES = 256 * 1024
 

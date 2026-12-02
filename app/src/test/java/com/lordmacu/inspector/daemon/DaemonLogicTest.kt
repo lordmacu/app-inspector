@@ -658,7 +658,6 @@ class DaemonLogicTest {
                 a[0] == "getprop" && a[1] == "ro.product.cpu.abi" -> ShellResult(0, "arm64-v8a\n")
                 // dumpsys con libdir legacy de forma limpia (sin '==': así substringBefore('=') aísla la ruta en los tests).
                 a[0] == "dumpsys" -> ShellResult(0, "legacyNativeLibraryDir=/data/app/com.x-1/lib\nprimaryCpuAbi=$dumpsysAbi secondaryCpuAbi=null\n")
-                a[0] == "ls" && a[1] == "-Zd" -> ShellResult(1, "")            // módulo NO activo por defecto → fallback
                 a[0] == "ls" && a[1] == "-d" -> ShellResult(0, a[2] + "\n")    // la carpeta de libs existe
                 a[0] == "ls" && a[1] == "-Z" -> ShellResult(0, "")             // sin hermano → contexto apk_data_file por defecto
                 a[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
@@ -677,33 +676,13 @@ class DaemonLogicTest {
         assertTrue(sh.cmds.none { it[0] == "dumpsys" })  // en emulador no se consulta ABI: una app solo-x86 lanza igual
     }
 
-    // Nombre único del .so montado (en el dir del módulo o de la app, según el camino).
-    private fun stagedSo(sh: FakeShell) = sh.cmds.first { it.contains("attach-agent") }[4].substringBefore('=')
-
-    /** CAUSA RAÍZ: módulo activo (/data/inspector con label inspector_file). El agente se monta ahí (ruta sin '='). */
-    @Test fun physicalRootCauseStagesAgentInModuleDir() {
-        val sh = physical("1", over = {
-            if (it[0] == "ls" && it[1] == "-Zd" && it[2] == "/data/inspector")
-                ShellResult(0, "u:object_r:inspector_file:s0 /data/inspector\n") else null
-        })
-        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
-        // el .so fresco (copia de stageAgent) se copia a /data/inspector con nombre único
-        val cp = sh.cmds.single { it[0] == "cp" && it[2].startsWith("/data/inspector/") }
-        assertEquals("/data/local/tmp/inspectord/libinspector.so", cp[1])
-        val staged = cp[2]
-        assertTrue(staged, staged.startsWith("/data/inspector/libinspector_iv_") && staged.endsWith(".so"))
-        // chcon a inspector_file + chmod 644 + attach usa esa ruta y las opciones
-        assertTrue(sh.cmds.contains(listOf("chcon", "u:object_r:inspector_file:s0", staged)))
-        assertTrue(sh.cmds.contains(listOf("chmod", "644", staged)))
-        assertEquals("$staged=uid=10213;proc=com.x;trace=1", sh.cmds.single { it.contains("attach-agent") }[4])
-        // con el módulo no se copia a la carpeta de la app ni se usa su contexto hermano
-        assertTrue(sh.cmds.none { it[0] == "cp" && it[2].contains("/data/app/") })
-        // unlink del .so montado DESPUÉS de confirmar el socket
-        assertTrue("orden: ${sh.cmds}", sh.cmds.indexOfLast { it[0] == "cat" } < sh.cmds.indexOfLast { it[0] == "rm" && it[2] == staged })
-    }
-
-    /** FALLBACK (sin módulo): el agente se monta en la carpeta de libs de la app (apk_data_file), con el contexto de un .so hermano. */
-    @Test fun physicalFallbackStagesAgentInTargetNativeLibDir() {
+    /**
+     * Camino físico PRIMARIO: montar el agente en la carpeta de libs de la app (apk_data_file, el único tipo
+     * confiable bajo MIUI) y adjuntar por un symlink de ruta LIMPIA /data/iv_<N>.so (porque la ruta real lleva '==' y
+     * attach-agent corta en el primer '='). Se verifica cp→nativeLibDir + chcon(contexto hermano) + ln -s + attach por
+     * el symlink + rm de ambos tras la espera del socket.
+     */
+    @Test fun physicalStagesInNativeLibDirAndAttachesViaCleanSymlink() {
         val ctx = "u:object_r:apk_data_file:s0"
         val sh = physical("1", over = { if (it[0] == "ls" && it[1] == "-Z") ShellResult(0, "$ctx libmain.so\n") else null })
         assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
@@ -712,15 +691,22 @@ class DaemonLogicTest {
         assertEquals("/data/local/tmp/inspectord/libinspector.so", cp[1])
         val staged = cp[2]
         assertTrue(staged, staged.startsWith("$libDir/libinspector_iv_") && staged.endsWith(".so"))
-        assertTrue(sh.cmds.contains(listOf("chcon", ctx, staged)))       // contexto del hermano, no inspector_file
+        assertTrue(sh.cmds.contains(listOf("chcon", ctx, staged)))   // contexto apk_data_file del hermano
         assertTrue(sh.cmds.contains(listOf("chmod", "644", staged)))
-        assertEquals("$staged=uid=10213;proc=com.x;trace=1", sh.cmds.single { it.contains("attach-agent") }[4])
-        assertTrue(sh.cmds.none { it[0] == "chcon" && it[1] == "u:object_r:inspector_file:s0" })
-        assertTrue("orden: ${sh.cmds}", sh.cmds.indexOfLast { it[0] == "cat" } < sh.cmds.indexOfLast { it[0] == "rm" && it[2] == staged })
+        // symlink de ruta limpia → el .so real; attach usa el symlink (sin '=')
+        val ln = sh.cmds.single { it[0] == "ln" }
+        assertEquals(listOf("ln", "-sf", staged, ln[3]), ln)
+        val link = ln[3]
+        assertTrue(link, link.startsWith("/data/iv_") && link.endsWith(".so") && !link.contains('='))
+        assertEquals("$link=uid=10213;proc=com.x;trace=1", sh.cmds.single { it.contains("attach-agent") }[4])
+        // finally borra el symlink Y el .so montado, ambos DESPUÉS de confirmar el socket
+        val socketCat = sh.cmds.indexOfLast { it[0] == "cat" }
+        assertTrue("orden: ${sh.cmds}", socketCat < sh.cmds.indexOfLast { it == listOf("rm", "-f", link) })
+        assertTrue("orden: ${sh.cmds}", socketCat < sh.cmds.indexOfLast { it == listOf("rm", "-f", staged) })
     }
 
     @Test fun nativelibDirUnresolvedErrors() {
-        // sin módulo y dumpsys sin libdir ni ABI mapeable → err nativelib-dir, sin am start ni attach
+        // dumpsys sin libdir ni ABI mapeable → err nativelib-dir, sin am start ni attach
         val noDir = physical("1", over = { if (it[0] == "dumpsys") ShellResult(0, "primaryCpuAbi=null secondaryCpuAbi=null\n") else null })
         assertEquals("err nativelib-dir", daemon(noDir, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
         assertTrue(noDir.cmds.none { it[0] == "am" && it[1] == "start" })
@@ -738,15 +724,18 @@ class DaemonLogicTest {
         val attachCmd = sh.cmds.first { it.contains("attach-agent") }
         assertEquals("77", attachCmd[3])
         assertTrue(attachCmd[4], attachCmd[4].endsWith("=uid=10213;proc=com.x;trace=1"))
-        val tmp = attachCmd[4].substringBefore('=')
-        // orden: cp del .so < resetprop 1 < attach < resetprop 0 < espera del socket < rm (unlink al final)
-        val cp = sh.cmds.indexOfFirst { it[0] == "cp" && it[2] == tmp }
+        val link = attachCmd[4].substringBefore('=')
+        val staged = sh.cmds.single { it[0] == "cp" && it[2].contains("/lib/") }[2]
+        // orden: cp del .so < ln del symlink < resetprop 1 < attach < resetprop 0 < espera del socket < rm de ambos
+        val cp = sh.cmds.indexOfFirst { it[0] == "cp" && it[2] == staged }
+        val ln = sh.cmds.indexOfFirst { it[0] == "ln" }
         val dbgOn = sh.cmds.indexOfFirst { it[0] == "resetprop" && it[2] == "1" }
         val attach = sh.cmds.indexOfFirst { it.contains("attach-agent") }
         val dbgOff = sh.cmds.indexOfFirst { it[0] == "resetprop" && it[2] == "0" }
         val socketCat = sh.cmds.indexOfLast { it[0] == "cat" }
-        val rm = sh.cmds.indexOfLast { it[0] == "rm" && it[2] == tmp }
-        assertTrue("orden: ${sh.cmds}", cp in 0 until dbgOn && dbgOn < attach && attach < dbgOff && dbgOff < socketCat && socketCat < rm)
+        val rmLink = sh.cmds.indexOfLast { it == listOf("rm", "-f", link) }
+        val rmStaged = sh.cmds.indexOfLast { it == listOf("rm", "-f", staged) }
+        assertTrue("orden: ${sh.cmds}", cp in 0 until ln && ln < dbgOn && dbgOn < attach && attach < dbgOff && dbgOff < socketCat && socketCat < rmLink && socketCat < rmStaged)
     }
 
     @Test fun physicalDoesNotToggleDebuggableWhenAlreadyOn() {
@@ -756,20 +745,31 @@ class DaemonLogicTest {
         assertTrue(sh.cmds.any { it.contains("attach-agent") })
     }
 
-    @Test fun physicalAttachFailureRestoresDebuggableAndRemovesTmp() {
+    @Test fun physicalAttachFailureRestoresDebuggableAndRemovesStaged() {
         val sh = physical("0", over = { if (it.contains("attach-agent")) ShellResult(1, "boom") else null })
         val r = daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213)
         assertTrue(r, r.startsWith("err attach-agent"))
         assertTrue(sh.cmds.contains(listOf("resetprop", "ro.debuggable", "0")))  // restaura aunque falle el attach
-        assertTrue(sh.cmds.contains(listOf("rm", "-f", stagedSo(sh))))
+        val link = sh.cmds.first { it.contains("attach-agent") }[4].substringBefore('=')
+        val staged = sh.cmds.single { it[0] == "cp" && it[2].contains("/lib/") }[2]
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", link)))    // symlink y .so montado borrados
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", staged)))
     }
 
-    @Test fun physicalCpFailureRemovesTmp() {
+    @Test fun physicalCpFailureRemovesStaged() {
         // solo el cp del .so montado (nombre libinspector_iv_*) falla; el de stageAgent (libinspector.so.*.tmp) no
         val sh = physical("0", over = { if (it[0] == "cp" && it[2].substringAfterLast('/').startsWith("libinspector_iv_")) ShellResult(1, "no") else null })
         assertEquals("err cp-agent", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
         assertTrue(sh.cmds.any { it[0] == "rm" && it[1] == "-f" && it[2].substringAfterLast('/').startsWith("libinspector_iv_") })
-        assertTrue(sh.cmds.none { it[0] == "resetprop" })  // ni se llegó al toggle
+        assertTrue(sh.cmds.none { it[0] == "ln" })         // ni se llegó al symlink
+        assertTrue(sh.cmds.none { it[0] == "resetprop" })  // ni al toggle
+    }
+
+    @Test fun physicalSymlinkFailureReported() {
+        val sh = physical("0", over = { if (it[0] == "ln") ShellResult(1, "boom") else null })
+        assertEquals("err symlink", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue(sh.cmds.none { it.contains("attach-agent") })  // no se adjunta si el symlink falló
+        assertTrue(sh.cmds.none { it[0] == "resetprop" })
     }
 
     @Test fun sepolicyRuleGrantsAppAccessToInspectorFile() {
