@@ -538,6 +538,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             ) > 0
         ) Unit
         synchronized(trackers) { trackers.remove(sessionId) }
+        AnalysisSchema.dropValFts(db, sessionId)
         db.delete("sessions", "id=?", arrayOf("$sessionId"))
     }
 
