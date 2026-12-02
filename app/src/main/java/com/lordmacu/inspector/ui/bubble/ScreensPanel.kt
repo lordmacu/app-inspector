@@ -55,8 +55,8 @@ internal val Muted = Color(0xFFB0B7BE)  // sobre el fondo oscuro del panel: >= 7
 
 /** Mapping del app (si lo hay) y el resolvedor de nombres que sale de él; se carga en IO. */
 @Composable
-internal fun rememberNames(ctrl: BubbleController, pkg: String): NameResolver {
-    val d by produceState<Deobfuscator?>(null, pkg) { value = withContext(Dispatchers.IO) { ctrl.deobfuscatorFor(pkg) } }
+internal fun rememberNames(ctrl: BubbleController, pkg: String, sessionId: Long): NameResolver {
+    val d by produceState<Deobfuscator?>(null, pkg, sessionId) { value = withContext(Dispatchers.IO) { ctrl.deobfuscatorFor(pkg, sessionId) } }
     return remember(d) { NameResolver.of(d) }
 }
 
@@ -81,7 +81,7 @@ internal fun rememberUiData(ctrl: BubbleController, pkg: String, sessionId: Long
 /** Pestaña Pantallas: "Ahora" arriba y la línea de tiempo con sangría; tocar un tramo filtra la Traza a sus eventos. */
 @Composable
 internal fun ScreensPanel(ctrl: BubbleController, pkg: String, live: LiveSession, onOpenTrace: (TraceFilter) -> Unit) {
-    val names = rememberNames(ctrl, pkg)
+    val names = rememberNames(ctrl, pkg, live.sessionId)
     val data = rememberUiData(ctrl, pkg, live.sessionId)
     Column(Modifier.fillMaxSize()) {
         live.screenHooks?.let {
