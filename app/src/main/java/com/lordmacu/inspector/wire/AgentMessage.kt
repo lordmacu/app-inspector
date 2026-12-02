@@ -59,6 +59,9 @@ sealed interface AgentMessage {
         val totalBytes: Long, val sampled: Long, val lost: Long, val classes: List<HistoRow>, val sites: List<AllocSite>,
     ) : Reply
 
+    /** Conjunto COMPLETO de librerías nativas de red (protocolo v3, 0x0A); el último reemplaza al anterior. */
+    data class NativeLibs(val libs: List<NativeLib>) : AgentMessage
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -80,3 +83,10 @@ data class HeapField(val name: String, val type: String, val value: WireValue)
 data class HeapRef(val kind: Int, val handle: Long, val classSig: String, val hash: Int, val via: String)
 data class AllocFrame(val cls: String, val method: String, val line: Int, val pc: Int = -1)
 data class AllocSite(val classSig: String, val count: Long, val bytes: Long, val frames: List<AllocFrame>)
+
+/** [kind]: 1 flutter, 2 dart-aot, 3 cronet, 4 ssl-propio, 5 unity, 6 webview; otro (agente más nuevo) = "nativa". */
+data class NativeLib(val kind: Int, val name: String, val path: String) {
+    val kindLabel: String get() = when (kind) {
+        1 -> "flutter"; 2 -> "dart-aot"; 3 -> "cronet"; 4 -> "ssl-propio"; 5 -> "unity"; 6 -> "webview"; else -> "nativa"
+    }
+}

@@ -44,6 +44,10 @@ object WireDecoder {
                     val n = u16(b)
                     AgentMessage.HooksResult(reqId, status, List(n) { HookAddResult(u16(b), b.get().toInt() and 0xFF) })
                 }
+                0x0A -> {
+                    val n = u16(b)
+                    AgentMessage.NativeLibs(List(n) { NativeLib(b.get().toInt() and 0xFF, str(b), str(b)) })
+                }
                 0x0B -> AgentMessage.AgentCaps(b.int)
                 0x0C -> AgentMessage.ReplyStatus(b.int, u8(b), u32(b), b.long, str(b))
                 0x0D -> {

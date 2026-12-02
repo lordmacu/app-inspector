@@ -9,6 +9,8 @@
 
 namespace insp {
 
+std::atomic<bool> gNativeDirty{false};
+
 namespace {
 
 // --- Red (spec 8a; metodos sondeados en Android 15 / API 35: docs/notes/2026-12-01-ganchos-red-android15.md) ---

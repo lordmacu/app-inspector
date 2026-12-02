@@ -4,6 +4,8 @@
 #include <string_view>
 #include <vector>
 
+#include "nativescan.h"
+
 namespace insp {
 
 // Version del protocolo que anuncia HELLO (ver docs/protocol.md).
@@ -19,6 +21,8 @@ constexpr uint8_t MSG_THREAD = 0x06;
 constexpr uint8_t MSG_HOOK_DEF = 0x07;  // u16 hookId, str categoria, str nombre
 constexpr uint8_t MSG_HOOK = 0x08;      // u64 ts, u32 tid, u16 hookId, u8 fase, u64 objId, u8 n, value x n
 constexpr uint8_t MSG_HOOKS_RESULT = 0x09;  // v3, respuesta a HOOKS_ADD: u32 reqId, u8 status, u16 n, (u16 hookId, u8 estado) x n
+
+constexpr uint8_t MSG_NATIVE_LIBS = 0x0A;  // v3, sin subir version: u16 n, (u8 tipo, str nombre, str ruta) x n (conjunto completo)
 
 // Fase 5 (memoria, ver docs/protocol.md): mensajes 0x0B-0x10 y comandos 0x86-0x8B; todos los comandos llevan u32 reqId != 0.
 constexpr uint8_t MSG_AGENT_CAPS = 0x0B;         // u32 bits
@@ -79,6 +83,13 @@ class WireWriter {
   void hooksResult(uint32_t reqId, uint8_t status, const std::vector<HookAddResult>& r) {
     begin(MSG_HOOKS_RESULT); u32(reqId); u8(status); u16(static_cast<uint16_t>(r.size()));
     for (const HookAddResult& x : r) { u16(x.hookId); u8(x.state); }
+    end();
+  }
+
+  // Trama NATIVE_LIBS completa (begin/end incluidos).
+  void nativeLibs(const std::vector<NativeLib>& libs) {
+    begin(MSG_NATIVE_LIBS); u16(static_cast<uint16_t>(libs.size()));
+    for (const NativeLib& l : libs) { u8(static_cast<uint8_t>(l.kind)); str(l.name); str(l.path); }
     end();
   }
 

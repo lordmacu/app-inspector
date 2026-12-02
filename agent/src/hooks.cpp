@@ -1641,6 +1641,7 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
     }
   } stat{a->hook, gStats ? nowNanos() : 0};
   const HookSpec& h = gTable[a->hook];
+  if (loc == 0 && a->entryBp && h.onFire) h.onFire();  // antes de cualquier retorno temprano
   ClearOwnException clear{jni, !jni->ExceptionCheck()};  // nunca tocar una excepcion que no sea nuestra
   LocalFrame lf(jni);
   if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }

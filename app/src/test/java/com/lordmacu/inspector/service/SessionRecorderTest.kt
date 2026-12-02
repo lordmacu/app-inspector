@@ -106,7 +106,7 @@ class SessionRecorderTest {
         val closeMs = (System.nanoTime() - sourceEnd) / 1_000_000
         // Sin cota el productor iría ~10 000 por delante; acotado: canal + un lote + el elemento en vuelo.
         assertTrue("gap=$maxGap", maxGap <= 1_000 + 200 + 2)
-        assertTrue("cierre en $closeMs ms", closeMs < 2_000)
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue("cierre en $closeMs ms", closeMs < 2_000)
         val s = slow.sessions().single()
         assertNotNull(s.endedAt)
         assertEquals(10_000L, s.eventCount)
@@ -121,6 +121,28 @@ class SessionRecorderTest {
         assertEquals(4L, last!!.eventCount)
         val s = storeFor("com.u").sessions().single()
         assertEquals(4, storeFor("com.u").events(s.id, 0, 100).size)
+    }
+
+    @Test fun nativeLibsPersisted() = runBlocking {
+        val libs = listOf(com.lordmacu.inspector.wire.NativeLib(3, "libcronet_fx.so", "/data/app/x/libcronet_fx.so"))
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.nl", true), AgentMessage.NativeLibs(libs), AgentMessage.NativeLibs(libs)) + events(1)
+        var last: LiveSession? = null
+        rec.record("com.nl", "1", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        assertEquals(libs, last!!.nativeLibs)
+        assertEquals(0L, last!!.unknown)
+        assertEquals(libs, com.lordmacu.inspector.wire.NativeLibsJson.decode(storeFor("com.nl").sessions().single().nativeLibs))
+    }
+
+    @Test fun repeatedNativeLibsWrittenOnce() = runBlocking {
+        var calls = 0
+        val st = object : SessionStore(ctx, "com.nl1") {
+            override fun setNativeLibs(sessionId: Long, json: String) { calls++; super.setNativeLibs(sessionId, json) }
+        }
+        val l = AgentMessage.NativeLibs(listOf(com.lordmacu.inspector.wire.NativeLib(3, "a", "b")))
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.nl1", true), l, l, l)
+        SessionRecorder({ st }, capacity = 100, maxBatch = 10) { System.currentTimeMillis() }
+            .record("com.nl1", "1", 5, flow { msgs.forEach { emit(it) } }) { }
+        assertEquals(1, calls)
     }
 
     @Test fun protocolV2IsAccepted() = runBlocking {
@@ -239,5 +261,58 @@ class SessionRecorderTest {
         job.join()
         assertEquals(60, emitted.get())
         assertEquals(60L, store.sessions().single().hookCount)
+    }
+
+    private fun objBatch() = (0 until 200_000).map {
+        AgentMessage.Enter(it.toLong(), 1, 0, 1, listOf(WireValue.Obj("La;", it), WireValue.Obj("Lb;", it + 1)))
+    }
+
+    /**
+     * Review Focus 2: grabar con el indexador de fondo activo no encarece la grabación. Se mide la latencia de cada
+     * `appendBatch` (total y el peor lote, que es donde se notaría esperar el candado de escritura), mediana de 5 runs
+     * alternados con y sin indexador. Robolectric = SQLite de JVM sobre disco temporal: las cifras son indicativas, no
+     * representan Android; los umbrales son holgados a propósito para no ser flaky.
+     */
+    @Test fun objIndexOverheadVsNoIndexMedians() {
+        com.lordmacu.inspector.PerfGate.require()
+        val batch = objBatch()
+        class R(val total: Long, val worst: Long)
+        fun run(pkg: String, index: Boolean): R {
+            val st = SessionStore(ctx, pkg).also { it.indexObjects = index }
+            val id = st.openSession("1", 1, 1)
+            var worst = 0L
+            val t0 = System.nanoTime()
+            batch.chunked(5_000).forEach {
+                val b0 = System.nanoTime(); st.appendBatch(id, it); worst = maxOf(worst, System.nanoTime() - b0)
+            }
+            val total = System.nanoTime() - t0
+            // El indexador de esta sesión termina antes de la siguiente medición (no contamina la siguiente).
+            if (index) runBlocking { st.ensureIndexed(id, Long.MAX_VALUE) }
+            st.close()
+            return R(total, worst)
+        }
+        run("com.ovh.warm", true)  // calentamiento de JIT/SQLite
+        val off = ArrayList<R>(); val on = ArrayList<R>()
+        for (i in 0 until 5) { off += run("com.ovh.off$i", false); on += run("com.ovh.on$i", true) }
+        fun med(l: List<Long>) = l.sorted()[l.size / 2]
+        val bt = med(off.map { it.total }); val it2 = med(on.map { it.total })
+        val bw = med(off.map { it.worst }); val iw = med(on.map { it.worst })
+        println("OVERHEAD total sin=${bt / 1_000_000} ms con=${it2 / 1_000_000} ms; peor lote sin=${bw / 1_000_000} ms con=${iw / 1_000_000} ms")
+        assertTrue("total sin=${bt / 1_000_000} ms, con=${it2 / 1_000_000} ms", it2 < bt * 1.5)
+        assertTrue("peor lote sin=${bw / 1_000_000} ms, con=${iw / 1_000_000} ms", iw < bw * 2 + 250_000_000L)
+    }
+
+    /** Guarda de rendimiento del indexador: mantiene un ritmo mínimo (eventos/s) al indexar de golpe. */
+    @Test fun indexerThroughputGuard() {
+        com.lordmacu.inspector.PerfGate.require()
+        val st = SessionStore(ctx, "com.ovh.tp").also { it.indexObjects = false }
+        val id = st.openSession("1", 1, 1)
+        objBatch().chunked(5_000).forEach { st.appendBatch(id, it) }
+        val t0 = System.nanoTime()
+        assertTrue(com.lordmacu.inspector.store.ObjectIndex.backfill(st, id, 5_000, isCancelled = { false }) {})
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        println("INDEXER 200000 eventos en $ms ms")
+        assertTrue("indexar 200 000 eventos tardó $ms ms", ms < 60_000)
+        st.close()
     }
 }

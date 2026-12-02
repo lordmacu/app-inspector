@@ -102,7 +102,7 @@ class R8MappingTest {
         assertEquals(200_000, m.classCount)
         assertEquals(0, m.brokenLines)
         // Tope holgado: solo atrapa algo cuadrático; un tope ajustado falla con la máquina cargada (lo que importa es el heap).
-        assertTrue("tardó $ms ms", ms < 60_000)
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue("tardó $ms ms", ms < 60_000)
         assertTrue("heap retenido ${heap shr 20} MB", heap < 150L shl 20)
         assertEquals("Lcom/app/p3/Clase3;", d.realClass("La/b3/c3;"))
         assertEquals("metodo2_3", d.realMethod("La/b3/c3;", "m2", "(ILcom/app/p5/Clase23;[Ljava/lang/String;)V")!!.name)

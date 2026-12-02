@@ -17,6 +17,7 @@ object MessageSize {
         is AgentMessage.HookDef -> OBJ + str(m.category) + str(m.name)
         is AgentMessage.Hook -> OBJ + 48 + m.values.sumOf { of(it) }
         is AgentMessage.HooksResult -> OBJ + m.results.size * OBJ
+        is AgentMessage.NativeLibs -> OBJ + m.libs.sumOf { OBJ + str(it.name) + str(it.path) }
         is AgentMessage.AgentCaps -> OBJ
         is AgentMessage.ReplyStatus -> OBJ + str(m.message)
         is AgentMessage.HeapHistoResult -> OBJ + m.rows.sumOf { OBJ + str(it.classSig) }

@@ -166,8 +166,13 @@ struct HookSpec {
   Extract onReturn;
   uint8_t flags = 0;
   int8_t peerArg = -1;
+  void (*onFire)() = nullptr;  // al disparar la entrada (hilo de la app): solo un store atomico, nada mas
   const CaptureOpts* capture = nullptr;  // solo categoria "capture" (nunca nullptr ahi); vive para siempre (hookspec.cpp)
 };
+
+// Marca "hay que reescanear librerias nativas" (la lee el hilo inspector-scan de agent.cpp). Solo un store atomico.
+extern std::atomic<bool> gNativeDirty;
+inline void markNativeDirty() { gNativeDirty.store(true, std::memory_order_relaxed); }
 
 // Nombre del gancho virtual de conexiones (categoria "net").
 constexpr const char* kNetConnName = "net.conn";

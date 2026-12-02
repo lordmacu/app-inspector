@@ -42,6 +42,7 @@ u32 len | u8 type | payload        (len = 1 + tamaño del payload)
 | 0x07 | HOOK_DEF | `u16 hookId`, `str categoría`, `str nombre` (v2; un gancho no disponible en esta versión de Android se anuncia con nombre `"(no disponible) …"`; uno apagado por una opción del agente, p. ej. `exception.catch` con `exc=1`, con `"(desactivado) …"`, que no cambia durante la sesión) |
 | 0x08 | HOOK | `u64 ts`, `u32 tid`, `u16 hookId`, `u8 fase` (0 entrada, 1 retorno), `u64 objId` (identidad del socket/objeto), `u8 n`, `value × n` (v2) |
 | 0x09 | HOOKS_RESULT | v3, respuesta a `HOOKS_ADD`: `u32 reqId`, `u8 status` (0 ok; 1 rechazado: más de 64 líneas, no se instala nada; 2 sin capacidades de breakpoint o con `hooks=0`), `u16 n`, `(u16 hookId, u8 estado) × n` en el orden pedido; estado 0 instalado, 1 pendiente (clase aún no cargada), 2 no disponible, 3 línea inválida (`hookId` = `0xFFFF`); un 2 sin `HOOK_DEF` (tope de 256 dinámicos, almacén de cadenas lleno o registro de `HOOK_DEF` lleno) también lleva `0xFFFF`. Cada `hookId` distinto de `0xFFFF` tiene su `HOOK_DEF`. Un `HOOK_DEF` sin prefijo **no** implica gancho armado: los fijos pendientes no mandan `HOOK_DEF` (sale al armarse), pero los dinámicos sí (uno al quedar pendiente y otro al armarse o quedar "(no disponible)"); el estado real de un dinámico lo da `HOOKS_RESULT`. Los ganchos dinámicos usan ids desde `0x4000` |
+| 0x0A | NATIVE_LIBS | v3 (sin subir la versión): `u16 n`, `(u8 tipo, str nombre, str ruta) × n` — **siempre el conjunto completo** y nunca vacío de librerías de red nativa (1 flutter, 2 dart-aot, 3 cronet, 4 ssl-propio, 5 unity, 6 webview). Sale por el canal de ganchos desde el hilo `inspector-scan` (al arrancar, tras un `lib.load`, cada 30 s y al conectar un cliente; solo si el conjunto cambió o hay cliente nuevo). Una librería cargada por `dlopen` desde código nativo aparece en el respaldo de 30 s o al reconectar. Un Inspector sin soporte lo salta y lo cuenta como cualquier tipo desconocido. Trama dorada `[(3,"a","b")]`: `0e000000 0a 0100 03 01000000 61 01000000 62` |
 
 Mensajes de la fase 5 (memoria):
 
@@ -233,6 +234,14 @@ ni mueve archivos de las carpetas del Inspector. Entre lanzamientos no queda nin
 puede aplicarse a un `launch` posterior (por ejemplo, uno hecho sin el Inspector). La app lo arma en cada lanzamiento
 nuevo (no al reconectar) y `InspectorCtl launch --cfg <archivo>` lo lee del archivo local (sin seguir symlinks, solo
 archivo regular) y lo manda igual.
+
+### Gancho de excepciones (`exception.throw` / `exception.catch`)
+
+`HOOK` con `n` = 5 valores: `[STRING clase, mensaje (STRING u OBJ/NULL), STRING "a.b.c.método", INT línea, INT pc]`. `línea` es -1 si el
+método no tiene LineNumberTable (release de R8). `pc` (5.º valor) es la posición dex en unidades de 16 bits (`location` de JVMTI);
+los agentes antiguos mandan solo 4 valores (sin `pc`). Con R8 sin tabla de líneas los rangos del `mapping.txt` son pcs, así que el
+Inspector usa `pc` únicamente cuando `línea` ≤ 0. Consulta `exceptions <pkg> <sesión|live>`: `{sessionId, exceptions:[{ts, kind, cls, message, frames, raw, pc}]}`,
+con `raw` = `método:línea` (o `método@pc<N>` cuando `línea` ≤ 0 y hay pc) y `pc` = -1 si el agente no lo mandó.
 
 ## Gramática de ganchos (v3)
 
