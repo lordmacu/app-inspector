@@ -12,7 +12,7 @@ private val ES = Locale.forLanguageTag("es")
 /** "850 µs", "12,3 ms", "1,4 s" (coma decimal). */
 internal fun durationText(ns: Long): String = when {
     ns < 1_000_000 -> "${ns / 1_000} µs"
-    ns < 1_000_000_000 -> String.format(ES, "%.1f ms", ns / 1e6)
+    Math.round(ns / 1e5) < 10_000 -> String.format(ES, "%.1f ms", ns / 1e6)  // 999,95 ms ya es "1,0 s"-ish: no mostrar 1000,0 ms
     else -> String.format(ES, "%.1f s", ns / 1e9)
 }
 

@@ -28,11 +28,18 @@ data class Profile(
  * Complejidad: O(1) amortizado por evento (cada marco entra y sale una vez); memoria O([maxNodes] + [maxFrames] +
  * pila viva por hilo). Pasados [maxNodes] nodos distintos, lo nuevo se acumula en un único nodo "otros"
  * ([Profile.othersNode]); los tiempos por método (`methods`) no pierden nada. Solo se guardan como [FrameSpan] los
- * marcos de >= [frameMinNs] (la mitad del umbral de tirón: nada más puede ser responsable de uno), hasta [maxFrames].
+ * marcos de >= [frameMinNs] (la mitad del umbral de tirón: nada más puede ser responsable de uno), hasta [maxFrames];
+ * con [mainTid] solo los de ese hilo (los tirones son del principal: un hilo de fondo ruidoso no agota el cupo).
+ * En el nodo "otros" `totalNs` no suma los anidados dentro de otro "otros" (sin doble conteo); recursión ahí no se descuenta.
+ * Semántica del agente (verificada en agent.cpp): `depth` es 0-based por hilo (Enter lleva el valor previo al incremento,
+ * Exit el posterior al decremento = el del Enter), MethodExit llega también al desenrollar una excepción (`threw`).
  */
 class CallTreeBuilder(
-    private val maxNodes: Int = 50_000, private val frameMinNs: Long = 8_000_000, private val maxFrames: Int = 100_000,
+    private val maxNodes: Int = 50_000, private val frameMinNs: Long = DEFAULT_FRAME_MIN_NS, private val maxFrames: Int = 100_000,
+    private val mainTid: Int? = null,
 ) {
+    init { require(frameMinNs > 0 && maxNodes > 0 && maxFrames >= 0) }
+
     private class Frame(val node: Int, val key: Long, val depth: Int, val start: Long) { var childNs = 0L }
     private class ThreadState { val stack = ArrayList<Frame>(); val active = HashMap<Long, Int>(); var lastTs = Long.MIN_VALUE }
     private class MStat(val key: Long) { var calls = 0L; var total = 0L; var self = 0L; var max = 0L; var threw = 0L }
@@ -94,22 +101,29 @@ class CallTreeBuilder(
         if (left <= 0) t.active.remove(f.key) else t.active[f.key] = left
         val dur = (end - f.start).coerceAtLeast(0)
         val self = (dur - f.childNs).coerceAtLeast(0)
-        t.stack.lastOrNull()?.let { it.childNs += dur }
+        val parent = t.stack.lastOrNull()
+        parent?.let { it.childNs += dur }
         val s = stats.getOrPut(f.key) { MStat(f.key) }
         s.calls++; s.self += self; if (dur > s.max) s.max = dur; if (threw) s.threw++
         if (left <= 0) s.total += dur  // ya no queda otra invocación de este método en la pila
-        nodes[f.node].let { it.calls++; it.totalNs += dur; it.selfNs += self; if (lost) it.open = true }
-        if (dur >= frameMinNs) {
+        val nestedOthers = f.node == others && parent?.node == others
+        nodes[f.node].let { it.calls++; if (!nestedOthers) it.totalNs += dur; it.selfNs += self; if (lost) it.open = true }
+        if (dur >= frameMinNs && (mainTid == null || tid == mainTid)) {
             if (frames.size < maxFrames) frames += FrameSpan(tid, f.key, f.depth, f.start, end) else framesDropped++
         }
     }
 
-    /** Cierra lo abierto con el último `ts` visto de cada hilo (`open = true`). Se puede seguir alimentando después. */
-    fun finish(): Profile {
-        for ((tid, t) in threads) while (t.stack.isNotEmpty()) close(tid, t, t.lastTs, lost = true, threw = false)
+    /**
+     * Cierra lo abierto (`open = true`) en el último `ts` visto de cada hilo, o en [endTs] si es mayor (fin de sesión: un
+     * hilo bloqueado dentro de un marco no queda subestimado). Se puede seguir alimentando después.
+     */
+    fun finish(endTs: Long? = null): Profile {
+        for ((tid, t) in threads) while (t.stack.isNotEmpty()) close(tid, t, maxOf(t.lastTs, endTs ?: Long.MIN_VALUE), lost = true, threw = false)
         return Profile(
             stats.mapValues { (_, s) -> MethodStat(s.key, s.calls, s.total, s.self, s.max, s.threw) },
             nodes.map { it.copy() }, others.takeIf { it >= 0 }, frames.sortedBy { it.startTs }, framesDropped,
         )
     }
+
+    companion object { const val DEFAULT_FRAME_MIN_NS = 8_000_000L }
 }

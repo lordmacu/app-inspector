@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.analysis
 
 import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.AgentMessage.Enter
 import com.lordmacu.inspector.wire.AgentMessage.Exit
 import com.lordmacu.inspector.wire.WireValue
@@ -48,7 +49,8 @@ class ValueOriginTest {
     @Test fun argFirstMeansOutsideTrace() {
         val r = ValueOrigin.analyze("fx-origen-7731", hits(enter(1, 2, "fx-origen-7731"), exit(5, 1, "fx-origen-7731")))
         assertTrue(r.outsideTrace); assertEquals("→ arg0 de Cadena.a", r.first!!.label)
-        assertEquals("← retorno de Origen.token", r.origin!!.label)  // la primera candidata posterior, aparte de outsideTrace
+        assertNull(r.origin)  // un retorno posterior no es el origen
+        assertEquals("← retorno de Origen.token", r.firstCandidate!!.label)
     }
 
     @Test fun noMatchesIsEmpty() {
@@ -87,5 +89,22 @@ class ValueOriginTest {
         assertEquals("\"fx origen 7731*\"", ValueOrigin.ftsQuery("fx-origen-7731"))
         assertEquals("\"a b*\"", ValueOrigin.ftsQuery("a\"b"))
         assertEquals("", ValueOrigin.ftsQuery("--- "))
+    }
+
+    @Test fun hitsAreVerifiedAndTrimmedAroundTheMatch() {
+        val big = "x".repeat(5000) + "fx-origen-7731" + "y".repeat(5000)
+        val h = ValueOrigin.hitsFromEvent(1, exit(1, 1, big), nm, "fx-origen-7731")
+        assertEquals(1, h.size); assertTrue(h[0].value.length <= ValueOrigin.WINDOW + 20); assertTrue(h[0].value.contains("fx-origen-7731"))
+        assertEquals(0, ValueOrigin.hitsFromEvent(1, exit(1, 1, "nada"), nm, "fx-origen-7731").size)
+    }
+
+    @Test fun networkHooksDoNotBeatTheExchange() {
+        val x = HttpExchange(1, "GET", "https://h/token", 200, emptyList(), emptyList(), ByteArray(0), "tok fx-red-5521".toByteArray(), 1, 50, false)
+        val read = AgentMessage.Hook(10, 1, 1, 1, 1, listOf(WireValue.Bytes("tok fx-red-5521".toByteArray(), false, 15)))
+        val def = AgentMessage.HookDef(1, "net", "tls.read")
+        assertEquals(emptyList<ValueHit>(), ValueOrigin.hitsFromHook(1, read, def))
+        val r = ValueOrigin.analyze("fx-red-5521", ValueOrigin.hitsFromHook(1, read, def) + ValueOrigin.hitsFromExchange(2, x))
+        assertEquals(2, r.origin!!.src)
+        assertEquals(1, ValueOrigin.hitsFromHook(1, read, def, skipNet = false).size)
     }
 }

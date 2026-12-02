@@ -66,4 +66,18 @@ class SessionDiffTest {
         assertNull(SessionDiff.diff(inp(v = "1", map = true), inp(v = "2", map = true)).warning)
         assertEquals(SessionDiff.OBFUSCATION_WARNING, SessionDiff.diff(inp(v = "1", map = true), inp(v = "2", map = false)).warning)
     }
+
+    @Test fun countsAreNormalisedByDuration() {
+        val a = inp(m = mapOf("m" to 100L)).copy(durationNs = 10)
+        val b = inp(m = mapOf("m" to 200L)).copy(durationNs = 20)   // el doble de larga, mismo ritmo
+        assertEquals(emptyList<CallChange>(), SessionDiff.diff(a, b).callChanges)
+        assertEquals(1, SessionDiff.diff(a, b.copy(durationNs = 10)).callChanges.size)
+    }
+
+    @Test fun truncationIsFlagged() {
+        val big = (0 until SessionDiff.MAX_ITEMS + 5).associate { "p.C$it.m" to 1L }
+        val d = SessionDiff.diff(inp(m = emptyMap()), inp(m = big))
+        assertEquals(SessionDiff.MAX_ITEMS, d.methodsOnlyB.size); assertEquals(true, d.truncated)
+        assertEquals(false, SessionDiff.diff(inp(), inp()).truncated)
+    }
 }

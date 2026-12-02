@@ -25,4 +25,11 @@ class NetSummarizerTest {
         assertEquals("h.com", NetSummarizer.row(1, 1, x("https://u:p@h.com/a")).host)
         assertEquals("", NetSummarizer.row(1, 1, x("/rel/path")).host)
     }
+
+    @Test fun idsAndHostNormalised() {
+        assertEquals("GET api.x.com/u/{id}/p", NetSummarizer.row(1, 1, x("https://API.X.com/u/3f2504e0-4f89-11d3-9a0c-0305e82c3301/p")).endpoint)
+        assertEquals("GET h/o/{id}", NetSummarizer.endpoint("GET", "h", "/o/deadbeef01"))
+        assertEquals("GET h/o/abcdefgh", NetSummarizer.endpoint("GET", "h", "/o/abcdefgh"))
+        assertEquals("GET h/{id}", NetSummarizer.endpoint("GET", "h", "/aB3dE5gH7jK9mN1pQ3sT"))
+    }
 }

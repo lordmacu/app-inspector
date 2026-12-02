@@ -12,13 +12,16 @@ data class ValDoc(val docid: Long, val text: String)
  * Roles: 0..249 = índice del argumento/valor, [ROLE_RET] retorno, [ROLE_REQ] pedido HTTP, [ROLE_RESP] respuesta HTTP.
  *
  * Reglas: STRING ≥ 3 caracteres, enteros ≥ 3 cifras, BYTES si ≥ 90 % imprimible (ASCII), BOXED desenvuelto.
- * Cada texto se corta a [MAX_TEXT] caracteres (el índice no crece sin tope). Todo es O(tamaño del valor).
+ * Cada texto se corta a [MAX_TEXT] caracteres y cada mensaje aporta como mucho [MAX_MSG_TEXT] en total; el tamaño TOTAL
+ * del índice de una sesión sigue creciendo con el número de eventos (el tope por sesión es cosa del indexador, Task 3).
+ * Los bytes imprimibles se decodifican como UTF-8 (Latin-1 solo si no es UTF-8 válido). Todo es O(tamaño del valor).
  */
 object ValueExtractor {
     const val ROLE_RET = 255
     const val ROLE_REQ = 300
     const val ROLE_RESP = 301
     const val MAX_TEXT = 64 * 1024
+    const val MAX_MSG_TEXT = 256 * 1024
     private const val MAX_ARGS = 250
 
     fun docid(seq: Long, src: Int, role: Int): Long = (seq shl 11) or (src.toLong() shl 9) or role.toLong()
@@ -27,7 +30,7 @@ object ValueExtractor {
     fun decode(docid: Long): Triple<Long, Int, Int> = Triple(docid shr 11, ((docid shr 9) and 3).toInt(), (docid and 0x1FF).toInt())
 
     fun fromEvent(seq: Long, m: AgentMessage): List<ValDoc> = when (m) {
-        is AgentMessage.Enter -> m.args.take(MAX_ARGS).mapIndexedNotNull { i, v -> doc(seq, 0, i, v) }
+        is AgentMessage.Enter -> budget(m.args.take(MAX_ARGS).mapIndexedNotNull { i, v -> doc(seq, 0, i, v) })
         is AgentMessage.Exit -> listOfNotNull(doc(seq, 0, ROLE_RET, m.value))
         else -> emptyList()
     }
@@ -35,7 +38,14 @@ object ValueExtractor {
     /** Entrada: un rol por valor (índice). Retorno: el valor es el rol [ROLE_RET]. */
     fun fromHook(seq: Long, h: AgentMessage.Hook): List<ValDoc> =
         if (h.phase == 1) h.values.take(MAX_ARGS).mapNotNull { doc(seq, 1, ROLE_RET, it) }.take(1)
-        else h.values.take(MAX_ARGS).mapIndexedNotNull { i, v -> doc(seq, 1, i, v) }
+        else budget(h.values.take(MAX_ARGS).mapIndexedNotNull { i, v -> doc(seq, 1, i, v) })
+
+    private fun budget(docs: List<ValDoc>): List<ValDoc> {
+        var left = MAX_MSG_TEXT
+        val out = ArrayList<ValDoc>()
+        for (d in docs) { if (left <= 0) break; out += d.copy(text = d.text.take(left)); left -= out.last().text.length }
+        return out
+    }
 
     fun fromExchange(seq: Long, x: HttpExchange): List<ValDoc> {
         fun head(h: List<Pair<String, String>>) = h.joinToString("\n") { "${it.first}: ${it.second}" }
@@ -62,12 +72,23 @@ object ValueExtractor {
     private fun doc(seq: Long, src: Int, role: Int, v: WireValue): ValDoc? =
         text(v)?.let { ValDoc(docid(seq, src, role), it.take(MAX_TEXT)) }
 
-    /** ASCII imprimible (más tab/CR/LF) ≥ 90 % → texto; si no, null. */
+    /** UTF-8 estricto (se tolera un carácter partido al final por el corte del agente) o, si no, Latin-1; ≥ 90 % imprimible → texto. */
     internal fun printable(b: ByteArray): String? {
         if (b.isEmpty()) return null
         val n = minOf(b.size, MAX_TEXT)
+        var text: String? = null
+        for (cut in 0..3) {
+            if (n - cut <= 0) break
+            try {
+                text = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(b, 0, n - cut)).toString()
+                break
+            } catch (_: java.nio.charset.CharacterCodingException) { /* siguiente corte */ }
+        }
+        val t = text ?: String(b, 0, n, Charsets.ISO_8859_1)
         var ok = 0
-        for (i in 0 until n) { val c = b[i].toInt() and 0xFF; if (c in 0x20..0x7E || c == 9 || c == 10 || c == 13) ok++ }
-        return if (ok * 10 >= n * 9) String(b, 0, n, Charsets.ISO_8859_1) else null
+        for (c in t) if (c == '\t' || c == '\n' || c == '\r' || (c >= ' ' && c != '\u007f' && c !in '\u0080'..'\u009f' && (text != null || c <= '~'))) ok++
+        return if (ok * 10 >= t.length * 9) t else null
     }
 }

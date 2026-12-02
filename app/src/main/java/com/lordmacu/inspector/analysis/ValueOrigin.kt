@@ -9,6 +9,8 @@ data class ValueHit(val ts: Long, val src: Int, val seq: Long, val role: Int, va
 data class OriginResult(
     val query: String, val first: ValueHit?, val origin: ValueHit?, val outsideTrace: Boolean,
     val path: List<ValueHit>, val total: Int, val truncated: Boolean,
+    /** Primera candidata a origen aunque `first` sea un argumento (informativo; NO es el origen si [outsideTrace]). */
+    val firstCandidate: ValueHit? = null,
 )
 
 /**
@@ -17,14 +19,32 @@ data class OriginResult(
  *
  * Origen = la PRIMERA aparición (por `ts`, luego src y seq) que sea retorno (rol 255), valor de gancho (src 1) o
  * respuesta de red (src 2, rol 301). Si la primera de todas no es de esas (es un argumento o un pedido),
- * `outsideTrace = true` ("origen fuera de la traza"); `origin` sigue siendo la primera candidata posterior, si la hay.
+ * `outsideTrace = true` ("origen fuera de la traza") y `origin = null` (un retorno posterior que solo devuelve su argumento
+ * no es el origen); la primera candidata posterior queda en `firstCandidate`.
  * Recorrido = todas las apariciones después de la primera, plegando seguidas iguales (mismo src, rol y etiqueta → "×N").
+ *
+ * MEMORIA: las `hitsFrom*` reciben la consulta y devuelven solo apariciones que la CONTIENEN, con `value` recortado a
+ * una ventana de [WINDOW] caracteres alrededor de la coincidencia; la Task 4 debe poner LIMIT a los candidatos FTS
+ * (un token común en 1M eventos daría cientos de miles) y a cada lectura de ganchos/red.
+ * Los ganchos de red (`net.*`) NO dan apariciones src 1 (`skipNet`): el intercambio HTTP ya cubre esos bytes con el
+ * texto decodificado y su propio rol 301 (si no, un `tls.read` anterior ganaría como "gancho" al origen "respuesta de…").
  *
  * Complejidad de [analyze]: O(n log n) por el orden (n = apariciones candidatas, ya acotadas por el FTS), O(n · |texto|)
  * por verificar "contiene"; el recorrido se corta en `limit` filas (`truncated`).
  */
 object ValueOrigin {
     private const val MAX_TOKENS = 32
+    const val WINDOW = 200
+
+    /** [text] recortado a ~[WINDOW] caracteres alrededor de la primera coincidencia de [q]; null si no la contiene. [q] null = sin filtro. */
+    fun window(text: String, q: String?, caseSensitive: Boolean = true): String? {
+        if (q == null) return text.take(WINDOW)
+        val i = text.indexOf(q, ignoreCase = !caseSensitive)
+        if (i < 0) return null
+        if (text.length <= WINDOW) return text
+        val from = (i - (WINDOW - q.length) / 2).coerceIn(0, text.length - WINDOW).coerceAtMost(i)
+        return text.substring(from, minOf(text.length, maxOf(from + WINDOW, i + q.length)))
+    }
 
     /** Frase FTS: tokens alfanuméricos entre comillas, el último con `*` (prefijo). Texto sin tokens → "". */
     fun ftsQuery(text: String): String {
@@ -40,11 +60,12 @@ object ValueOrigin {
         val found = hits.filter { it.value.contains(query, ignoreCase = !caseSensitive) }
             .sortedWith(compareBy({ it.ts }, { it.src }, { it.seq }, { it.role }))
         val first = found.firstOrNull()
-        val origin = found.firstOrNull(::isOriginCandidate)
+        val cand = found.firstOrNull(::isOriginCandidate)
+        val outside = first != null && !isOriginCandidate(first)
         val folded = fold(found.drop(1))
         return OriginResult(
-            query, first, origin, outsideTrace = first != null && !isOriginCandidate(first),
-            path = folded.take(limit), total = found.size, truncated = folded.size > limit,
+            query, first, if (outside) null else cand, outsideTrace = outside,
+            path = folded.take(limit), total = found.size, truncated = folded.size > limit, firstCandidate = cand,
         )
     }
 
@@ -63,30 +84,43 @@ object ValueOrigin {
 
     // ---- apariciones (etiquetas en español) ----
 
-    fun hitsFromEvent(seq: Long, m: AgentMessage, methodName: (Long) -> String): List<ValueHit> = when (m) {
-        is AgentMessage.Enter -> ValueExtractor.fromEvent(seq, m).map { d ->
+    fun hitsFromEvent(
+        seq: Long, m: AgentMessage, methodName: (Long) -> String, query: String? = null, caseSensitive: Boolean = true,
+    ): List<ValueHit> = when (m) {
+        is AgentMessage.Enter -> ValueExtractor.fromEvent(seq, m).mapNotNull { d ->
             val role = ValueExtractor.decode(d.docid).third
-            ValueHit(m.ts, 0, seq, role, m.tid, "→ arg$role de ${methodName(m.key)}", d.text)
+            window(d.text, query, caseSensitive)?.let { ValueHit(m.ts, 0, seq, role, m.tid, "→ arg$role de ${methodName(m.key)}", it) }
         }
-        is AgentMessage.Exit -> ValueExtractor.fromEvent(seq, m).map { d ->
-            ValueHit(m.ts, 0, seq, ValueExtractor.ROLE_RET, m.tid, "← retorno de ${methodName(m.key)}", d.text)
+        is AgentMessage.Exit -> ValueExtractor.fromEvent(seq, m).mapNotNull { d ->
+            window(d.text, query, caseSensitive)?.let {
+                ValueHit(m.ts, 0, seq, ValueExtractor.ROLE_RET, m.tid, "← retorno de ${methodName(m.key)}", it)
+            }
         }
         else -> emptyList()
     }
 
-    fun hitsFromHook(seq: Long, h: AgentMessage.Hook, def: AgentMessage.HookDef?): List<ValueHit> =
-        ValueExtractor.fromHook(seq, h).map { d ->
-            ValueHit(h.ts, 1, seq, ValueExtractor.decode(d.docid).third, h.tid, "gancho ${def?.name ?: "#" + h.hookId}", d.text)
+    fun hitsFromHook(
+        seq: Long, h: AgentMessage.Hook, def: AgentMessage.HookDef?, query: String? = null, caseSensitive: Boolean = true,
+        skipNet: Boolean = true,
+    ): List<ValueHit> {
+        if (skipNet && def?.category == "net") return emptyList()
+        return ValueExtractor.fromHook(seq, h).mapNotNull { d ->
+            window(d.text, query, caseSensitive)?.let {
+                ValueHit(h.ts, 1, seq, ValueExtractor.decode(d.docid).third, h.tid, "gancho ${def?.name ?: "#" + h.hookId}", it)
+            }
         }
+    }
 
-    fun hitsFromExchange(seq: Long, x: HttpExchange): List<ValueHit> {
+    fun hitsFromExchange(seq: Long, x: HttpExchange, query: String? = null, caseSensitive: Boolean = true): List<ValueHit> {
         val path = NetSummarizer.row(0, seq, x).path
-        return ValueExtractor.fromExchange(seq, x).map { d ->
+        return ValueExtractor.fromExchange(seq, x).mapNotNull { d ->
             val resp = ValueExtractor.decode(d.docid).third == ValueExtractor.ROLE_RESP
-            ValueHit(
-                if (resp) x.endTs else x.startTs, 2, seq, if (resp) ValueExtractor.ROLE_RESP else ValueExtractor.ROLE_REQ,
-                0, (if (resp) "respuesta de " else "pedido de ") + "${x.method} $path", d.text,
-            )
+            window(d.text, query, caseSensitive)?.let {
+                ValueHit(
+                    if (resp) x.endTs else x.startTs, 2, seq, if (resp) ValueExtractor.ROLE_RESP else ValueExtractor.ROLE_REQ,
+                    0, (if (resp) "respuesta de " else "pedido de ") + "${x.method} $path", it,
+                )
+            }
         }
     }
 }

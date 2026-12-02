@@ -46,7 +46,7 @@ class TapCorrelatorTest {
 
     @Test fun eachMarkUsedOnce() {
         val t = taps(listOf(click(1, 1000), click(2, 1100)), listOf(mark(1150, text = "A")))
-        assertEquals(listOf("A", null), t.map { it.text })   // la marca va al primer clic; el segundo queda sin texto
+        assertEquals(listOf(null, "A"), t.map { it.text })   // la marca va al clic más cercano anterior a ella
     }
 
     @Test fun composeNavAnchorFlaggedApprox() {
@@ -129,6 +129,29 @@ class TapCorrelatorTest {
         )
         assertEquals(listOf(55), r.others.map { it.tid })   // 11 tiene traspaso; 66 fuera de ventana; 55 sin relación
         assertEquals(listOf(main, 11), r.slices.map { it.tid })
+    }
+
+    @Test fun longClickMarkNeedsLongClickHook() {
+        assertNull(taps(listOf(click(1, 1000)), listOf(mark(1010, kind = 2)))[0].text)
+    }
+
+    @Test fun secondAbsorbedSpanIsKept() {
+        val t = taps(listOf(click(1, 1000)), s = listOf(span(1, ScreenKind.ACTIVITY, "a", 1100), span(2, ScreenKind.NAV, "b", 1200)))
+        assertEquals(listOf(TapKind.CLICK, TapKind.SCREEN), t.map { it.kind }); assertEquals("b", t[1].screen)
+    }
+
+    @Test fun runEndIsClippedToWindow() {
+        val r = run(listOf(edge("msg", main, 1005, 11, 1010, 99_000)))
+        assertEquals(r.windowEnd, r.slices[1].to)
+    }
+
+    @Test fun postsSearchedInsideContainingMainMsgRun() {
+        val edges = listOf(
+            edge("msg", 5, 900, main, 990, 1100),       // msg run del principal que contiene el toque (1000)
+            edge("exec", main, 1050, 12, 1060),         // dentro del run: sí
+            edge("exec", main, 1500, 13, 1510),         // después del run (otro mensaje): no
+        )
+        assertEquals(listOf(main, 12), run(edges).slices.map { it.tid })
     }
 
     @Test fun sliceCapBoundsFanOut() {

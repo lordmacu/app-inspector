@@ -33,9 +33,38 @@ class JankDetectorTest {
         assertEquals(emptyList<Jank>(), JankDetector.detect(1, other, emptyList()))
     }
 
-    @Test fun shortMsgAndOpenRunAreNotJank() {
-        val open = AsyncEdge("msg", 1, 9, 0, 1, 0, null)
-        assertEquals(emptyList<Jank>(), JankDetector.detect(1, emptyList(), listOf(run(1, 0, 10), open)))
+    @Test fun shortMsgIsNotJank() {
+        assertEquals(emptyList<Jank>(), JankDetector.detect(1, emptyList(), listOf(run(1, 0, 10))))
+    }
+
+    @Test fun unclosedRunCountsUntilLastTs() {
+        val open = AsyncEdge("msg", 1, 9, 0, 1, 100 * ms, null)
+        val j = JankDetector.detect(1, listOf(f(1, 5, 1, 120, 130)), listOf(open), mainLastTs = 500 * ms)
+        assertEquals(1, j.size); assertEquals(500 * ms, j[0].endTs); assertEquals(0, j[0].source)
+        // sin mainLastTs: el último ts conocido del hilo (fin del marco más tardío)
+        assertEquals(190 * ms, JankDetector.detect(1, listOf(f(1, 5, 1, 120, 190)), listOf(open))[0].endTs)
+    }
+
+    @Test fun rootFrameOutsideAnyRunIsStillAJank() {
+        // hay un msg run corto, pero un marco raíz largo fuera de él (mensaje nativo sin gancho) no se pierde
+        val j = JankDetector.detect(1, listOf(f(1, 9, 0, 200, 300)), listOf(run(1, 0, 5)))
+        assertEquals(1, j.size); assertEquals(1, j[0].source); assertEquals(9L, j[0].responsibleKey)
+    }
+
+    @Test fun nestedRunsCountOnceAsOuter() {
+        val j = JankDetector.detect(1, emptyList(), listOf(run(1, 0, 100), run(1, 10, 90)))
+        assertEquals(1, j.size); assertEquals(100 * ms, j[0].endTs)
+    }
+
+    @Test fun startToleranceKeepsRootFrameStartingSlightlyBefore() {
+        val early = FrameSpan(1, 1, 0, -500_000L, 80 * ms)   // el Enter del marco quedó 0,5 ms antes del gancho msg.run
+        assertEquals(1L, JankDetector.detect(1, listOf(early), listOf(run(1, 0, 80)))[0].responsibleKey)
+    }
+
+    @Test fun smallThresholdIsRejected() {
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            JankDetector.detect(1, emptyList(), emptyList(), thresholdNs = 4_000_000)
+        }
     }
 
     @Test fun noCoveringFrameMeansNullResponsible() {

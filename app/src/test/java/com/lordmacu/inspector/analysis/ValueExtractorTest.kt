@@ -60,4 +60,17 @@ class ValueExtractorTest {
         val big = Exit(1, 1, 0, 1, false, WireValue.Str("a".repeat(500_000), true))
         assertEquals(ValueExtractor.MAX_TEXT, ValueExtractor.fromEvent(1, big).single().text.length)
     }
+
+    @Test fun utf8BytesDecodedAndTruncatedTailTolerated() {
+        val t = "{\"n\":\"café olé\"}".toByteArray(Charsets.UTF_8)
+        assertEquals("{\"n\":\"café olé\"}", ValueExtractor.text(WireValue.Bytes(t, false, t.size.toLong())))
+        val cut = "hola mundo cruel café".toByteArray(Charsets.UTF_8).let { it.copyOf(it.size - 1) }  // parte la é
+        assertEquals("hola mundo cruel caf", ValueExtractor.text(WireValue.Bytes(cut, true, 99)))
+    }
+
+    @Test fun perMessageBudgetIsEnforced() {
+        val args = List(10) { WireValue.Str("a".repeat(ValueExtractor.MAX_TEXT), false) }
+        val total = ValueExtractor.fromEvent(1, Enter(1, 1, 0, 1, args)).sumOf { it.text.length }
+        assertEquals(ValueExtractor.MAX_MSG_TEXT, total)
+    }
 }

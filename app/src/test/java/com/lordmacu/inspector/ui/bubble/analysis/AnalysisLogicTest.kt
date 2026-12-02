@@ -13,6 +13,7 @@ class AnalysisLogicTest {
     @Test fun durationsInSpanish() {
         assertEquals("850 µs", durationText(850_000)); assertEquals("12,3 ms", durationText(12_340_000))
         assertEquals("1,4 s", durationText(1_400_000_000)); assertEquals("0 µs", durationText(0))
+        assertEquals("1,0 s", durationText(999_960_000)); assertEquals("999,9 ms", durationText(999_900_000))
     }
 
     @Test fun tapRowFormat() {
