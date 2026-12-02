@@ -51,9 +51,10 @@ class SessionRecorderTest {
         val got = java.util.Collections.synchronizedList(ArrayList<AgentMessage>())
         val msgs = listOf(
             AgentMessage.Hello(3, 5, "com.ctl", true), AgentMessage.HooksResult(1, 0, listOf(HookAddResult(0x4000, 0))),
+            AgentMessage.AgentCaps(3),
         ) + events(2)
         rec.record("com.ctl", "1.0", 5, flow { msgs.forEach { emit(it) } }, { got.add(it) }) {}
-        assertEquals(msgs.take(2), got.toList())
+        assertEquals(msgs.take(3), got.toList()) // AgentCaps es control: llega al callback y no se graba
         val s = storeFor("com.ctl").sessions().single()
         assertEquals(4, storeFor("com.ctl").events(s.id, 0, 10).size)
         assertEquals(0L, s.hookCount)

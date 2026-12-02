@@ -53,4 +53,12 @@ class HookLineTest {
         assertFalse(HookLine.isValid("$base|porSeg=0"))
         assertFalse(HookLine.isValid("$base|"))
     }
+
+    @Test fun captureAlignedWithAgentParser() {  // el parser C++ acepta ceros a la izquierda en n y en opciones, y opciones repetidas
+        assertTrue(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*01||nodos=007,nodos=8"))
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*1|args*2"))
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*1||nodos=0"))
+        assertFalse(HookLine.isValid("Lx/A;|m|*|capture|cap.m|this*1||nodos=+5"))
+        assertFalse(HookLine.isValid("Lx/A;|m|()V|c|c.N|this|"))
+    }
 }

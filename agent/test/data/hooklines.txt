@@ -93,3 +93,8 @@ bad Lx/A;|m|*|capture|cap.m|this*1|ret*3|
 bad Lx/A;|m|*|capture|cap.m|this*1||
 bad Lx/A;|m|()V|c|c.N|this|
 ok Lx/A;|m|*|capture|Cap.M_1.x|this*1|
+bad Lx/A;|m|*|capture|cap.m|this*1|args*2
+bad Lx/A;|m|*|capture|cap.m|this*1|id
+bad Lx/A;|m|*|capture|cap.m|this*1||nodos=0
+bad Lx/A;|m|*|capture|cap.m|this*1||nodos=+5
+ok Lx/A;|m|*|capture|cap.m|this*01||nodos=007,nodos=8

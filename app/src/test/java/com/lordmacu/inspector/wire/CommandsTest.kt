@@ -64,4 +64,15 @@ class CommandsTest {
         )
         for (f in all) assertThrows(IllegalArgumentException::class.java) { f() }
     }
+
+    @Test fun memoryCommandRangesAreValidated() {
+        assertThrows(IllegalArgumentException::class.java) { Commands.heapHisto(1, 0x10000) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.heapHisto(1, -1) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.heapFindText(1, byteArrayOf(1), 0, 1, 1) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.heapFindText(1, byteArrayOf(1), 8, 1, 1) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.heapFindText(1, byteArrayOf(1), 1, 4, 1) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.heapFind(1, "La;", -1, false, null) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.objReferrers(1, 5, 0x10000) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.heapFind(1, "L" + "a".repeat(Commands.MAX_COMMAND_BYTES), 1, false, null) }
+    }
 }

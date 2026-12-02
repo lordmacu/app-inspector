@@ -33,7 +33,10 @@ object Commands {
 
     // Comandos de memoria (v3, 0x86-0x8B): todos con `u32 reqId != 0` primero. Solo si AGENT_CAPS lo anunció.
 
-    fun heapHisto(reqId: Int, top: Int) = mem(0x86, reqId, le(2) { putShort(top.toShort()) })
+    fun heapHisto(reqId: Int, top: Int): ByteArray {
+        require(top in 0..0xFFFF) { "top fuera de rango: $top" }
+        return mem(0x86, reqId, le(2) { putShort(top.toShort()) })
+    }
 
     fun heapFind(reqId: Int, classSig: String, max: Int, subclasses: Boolean, hash: Int?) =
         find(reqId, classSig, max, (if (subclasses) 1 else 0) or (if (hash != null) 2 else 0), hash ?: 0)
@@ -43,6 +46,8 @@ object Commands {
 
     /** HEAP_FIND bandera 4: texto en todo el heap. [where]: 1 String, 2 char[], 4 byte[]; [mode]: 1 sin mayúsculas, 2 bytes crudos. */
     fun heapFindText(reqId: Int, pattern: ByteArray, where: Int, mode: Int, max: Int): ByteArray {
+        require(where in 1..7) { "dónde inválido: $where" }
+        require(mode in 0..3) { "modo inválido: $mode" }
         require(pattern.size in 1..256) { "patrón de ${pattern.size} bytes: debe tener 1 a 256" }
         val tail = le(6) { put(where.toByte()); put(mode.toByte()); putInt(pattern.size) } + pattern
         return find(reqId, "", max, 4, 0, tail)
@@ -52,13 +57,18 @@ object Commands {
     fun objOpen(reqId: Int, handle: Long, index: Int?, from: Int = 0) =
         mem(0x88, reqId, le(16) { putLong(handle); putInt(index ?: -1); putInt(from) })
 
-    fun objReferrers(reqId: Int, handle: Long, max: Int) = mem(0x89, reqId, le(10) { putLong(handle); putShort(max.toShort()) })
+    fun objReferrers(reqId: Int, handle: Long, max: Int): ByteArray {
+        require(max in 0..0xFFFF) { "max fuera de rango: $max" }
+        return mem(0x89, reqId, le(10) { putLong(handle); putShort(max.toShort()) })
+    }
     fun allocStart(reqId: Int, sampleEvery: Int, maxMs: Int) = mem(0x8A, reqId, le(8) { putInt(sampleEvery); putInt(maxMs) })
     fun allocStop(reqId: Int) = mem(0x8B, reqId, ByteArray(0))
 
     private fun find(reqId: Int, sig: String, max: Int, flags: Int, hash: Int, tail: ByteArray = ByteArray(0)): ByteArray {
+        require(max >= 0) { "max negativo: $max" }
         val s = sig.toByteArray(Charsets.UTF_8)
         val head = le(4) { putInt(s.size) } + s + le(9) { putInt(max); put(flags.toByte()); putInt(hash) }
+        require(1 + 4 + head.size + tail.size <= MAX_COMMAND_BYTES) { "HEAP_FIND de más de $MAX_COMMAND_BYTES bytes" }
         return mem(0x87, reqId, head + tail)
     }
 
