@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.net.HookToNetChunk
+import com.lordmacu.inspector.ui.NameResolver
 
 internal fun categoryColor(cat: String): Color = when (cat) {
     "exception" -> Color(0xFFE53935)
@@ -84,7 +85,7 @@ internal fun UnavailableHooksLine(names: List<String>, disabled: List<String> = 
 
 /** Pestaña Eventos: lista con chip de categoría, filtro por categoría y detalle al tocar. */
 @Composable
-internal fun EventsPanel(feed: EventsFeed) {
+internal fun EventsPanel(feed: EventsFeed, names: NameResolver = NameResolver.Raw) {
     val rows by feed.rows.collectAsState()
     val defs by feed.defs.collectAsState()
     val threads by feed.threads.collectAsState()
@@ -139,7 +140,7 @@ internal fun EventsPanel(feed: EventsFeed) {
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                     Text(
-                        " " + NetFormat.eventLine(row.hook, defs),
+                        " " + NetFormat.eventLine(row.hook, defs, names),
                         fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                         color = if (cat == "exception") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -155,7 +156,7 @@ internal fun EventsPanel(feed: EventsFeed) {
                 }
                 SelectionContainer {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        NetFormat.eventDetail(d, defs, threads).forEach {
+                        NetFormat.eventDetail(d, defs, threads, names).forEach {
                             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp)
                         }
                     }

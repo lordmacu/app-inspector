@@ -8,6 +8,8 @@ sealed interface QueryRequest {
     /** Tras la línea siguen [bytes] bytes del mapping.txt. */
     data class MappingPut(val pkg: String, val version: String, val bytes: Long) : QueryRequest
     data class Launch(val pkg: String, val trace: Boolean) : QueryRequest
+    /** [session] null = la viva (o la última guardada). */
+    data class Exceptions(val pkg: String, val session: Long?) : QueryRequest
 }
 
 /** Una línea de texto por pedido; respuesta `ok <n>\n` + n bytes de JSON, o `err <motivo>\n`. Nunca se ejecuta nada. */
@@ -41,6 +43,8 @@ object QueryProtocol {
             p[0] == "screen" && p.size == 2 -> QueryRequest.Screen(pkg)
             p[0] == "ui" && p.size == 2 -> QueryRequest.Ui(pkg)
             p[0] == "launch" && p.size == 3 && (p[2] == "0" || p[2] == "1") -> QueryRequest.Launch(pkg, p[2] == "1")
+            p[0] == "exceptions" && p.size == 3 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) ->
+                QueryRequest.Exceptions(pkg, p[2].toLongOrNull())
             p[0] == "mapping" && p.size == 4 -> {
                 val v = decodeVersion(p[2])
                 val n = p[3].toLongOrNull()

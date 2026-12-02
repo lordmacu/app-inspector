@@ -2,6 +2,8 @@ package com.lordmacu.inspector.query
 
 import android.content.Context
 import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.mapping.Retrace
+import com.lordmacu.inspector.wire.WireValue
 import com.lordmacu.inspector.screens.ScreenKind
 import com.lordmacu.inspector.screens.ScreenSpan
 import com.lordmacu.inspector.service.InspectorConnection
@@ -60,6 +62,43 @@ open class QueryHandlers(
         return sb.toString().toByteArray()
     }
 
+    /** Excepciones de la sesión (throw/catch) con clase y frame reales según el mapping; las últimas [MAX_EXC]. */
+    open fun exceptions(pkg: String, session: Long?): ByteArray {
+        val svc = service()
+        if (pkg !in SessionStores.knownPackages(context) && svc.live.value[pkg] == null) throw QueryException("no hay sesiones de $pkg")
+        val store = svc.storeFor(pkg)
+        val all = store.sessions()
+        val info = (if (session != null) all.firstOrNull { it.id == session }
+            else svc.live.value[pkg]?.takeIf { it.sessionId > 0 }?.let { l -> all.firstOrNull { it.id == l.sessionId } } ?: all.firstOrNull())
+            ?: throw QueryException(if (session != null) "no existe la sesión $session de $pkg" else "no hay sesiones de $pkg")
+        val real: Deobfuscator? = runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull()
+        val defs = store.hookDefs(info.id)
+        val rows = ArrayDeque<String>()
+        var after = 0L
+        while (true) {
+            val page = store.hooks(info.id, after, 500, "exception")
+            if (page.isEmpty()) break
+            for (r in page) {
+                after = r.seq
+                val v = r.hook.values
+                val rawCls = (v.getOrNull(0) as? WireValue.Str)?.text ?: "?"
+                val msg = (v.getOrNull(1) as? WireValue.Str)?.text
+                val method = (v.getOrNull(2) as? WireValue.Str)?.text ?: "?"
+                val line = (v.getOrNull(3) as? WireValue.IntV)?.v ?: -1
+                val kind = if (defs[r.hook.hookId]?.name?.endsWith("catch") == true) "catch" else "throw"
+                val cls = if (real == null) rawCls else real.realClass("L" + rawCls.replace('.', '/') + ";").removePrefix("L").removeSuffix(";").replace('/', '.')
+                val pc = (v.getOrNull(4) as? WireValue.IntV)?.v ?: -1
+                val frames = Retrace.format(Retrace.fromHook(real, method, line, pc))
+                if (rows.size >= MAX_EXC) rows.removeFirst()
+                rows.addLast(
+                    "{\"ts\":${r.hook.ts},\"kind\":${Json.quote(kind)},\"cls\":${Json.quote(cls)},\"message\":${msg?.let { Json.quote(it) } ?: "null"}," +
+                        "\"frames\":[${frames.joinToString(",") { Json.quote(it) }}],\"raw\":${Json.quote(if (line <= 0 && pc >= 0) "$method@pc$pc" else "$method:$line")},\"pc\":$pc}",
+                )
+            }
+        }
+        return rows.joinToString(",", "[", "]").toByteArray()
+    }
+
     /**
      * Lee exactamente [bytes] a un temporal y solo con el archivo completo lo guarda: un corte a medias no pisa el mapping
      * bueno y el candado del MappingStore no espera a la red.
@@ -92,4 +131,6 @@ open class QueryHandlers(
         val state = (InspectorConnection.service.value?.live?.value?.get(pkg)?.state ?: SessionState.STARTING).name.lowercase()
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
     }
+
+    private companion object { const val MAX_EXC = 1000 }
 }

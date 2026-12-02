@@ -85,13 +85,16 @@ void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocatio
   std::vector<uint8_t>& f = hookFrameBuf();
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(hookNowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(id)); w.u8(0);
-  w.u64(static_cast<uint32_t>(hash)); w.u8(4);
+  w.u64(static_cast<uint32_t>(hash)); w.u8(5);
   w.valueString(cls, maxStr);
   jobject msg = gDetailMessage ? jni->GetObjectField(exception, gDetailMessage) : nullptr;
   if (own && jni->ExceptionCheck()) { jni->ExceptionClear(); msg = nullptr; }
   writeObject(ti, jni, msg, w, maxStr);
   w.valueString(methodText(ti, jni, method), maxStr);
   w.valueInt(lineOf(ti, method, location));
+  // R8 sin LineNumberTable (release) mapea por posicion de codigo: el mapping.txt trae "lineas" que son el dex pc, asi que
+  // se manda tambien `location` (el pc) para que el retrace de la app lo use cuando la linea es -1.
+  w.valueInt(static_cast<jint>(location));
   w.end();
   if (!emit(f.data(), f.size(), Channel::Hooks)) hooksNoteDrop(static_cast<uint16_t>(id));
   hookFrameDone();
