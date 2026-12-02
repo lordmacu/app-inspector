@@ -56,7 +56,9 @@ class InspectorService : Service() {
                         throw it
                     }
                     val orphan = store.sessions().firstOrNull { it.endedAt == null }  // la más reciente abierta
+                    val open = store.sessions().filter { it.endedAt == null }.map { it.id }
                     store.closeOrphans(now)
+                    open.forEach { exportClosed(pkg, it) }
                     // Si la app de esa sesión sigue viva con su agente, se ofrece reconectar sin relanzarla.
                     if (orphan != null && orphan.pid > 0 && probe(orphan.pid)) {
                         controller.adoptOrphan(pkg, orphan.pid, "el Inspector se reinició; la app sigue viva")

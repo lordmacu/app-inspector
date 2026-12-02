@@ -8,7 +8,9 @@ import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -20,6 +22,8 @@ class Exporter(context: Context) {
 
     suspend fun exportToDocuments(pkg: String, sessionId: Long): Uri = lock.withLock {
         withContext(Dispatchers.IO) {
+            val job = coroutineContext.job
+            val cancelled = { job.isCancelled }
             val store = SessionStores.get(ctx, pkg)
             val info = store.sessions().firstOrNull { it.id == sessionId } ?: throw IllegalArgumentException("sesión $sessionId inexistente")
             val ver = info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
@@ -34,7 +38,7 @@ class Exporter(context: Context) {
             val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values) ?: error("no se pudo crear el archivo en Documentos")
             try {
                 val out = resolver.openOutputStream(uri) ?: error("no se pudo abrir el archivo en Documentos")
-                out.use { SessionArchive.export(store, sessionId, shotsDir(ctx, pkg, sessionId), it, File(ctx.cacheDir, "export")) }
+                out.use { SessionArchive.export(store, sessionId, shotsDir(ctx, pkg, sessionId), it, File(ctx.cacheDir, "export"), cancelled) }
                 resolver.update(uri, ContentValues().apply { put(MediaStore.Files.FileColumns.IS_PENDING, 0) }, null, null)
             } catch (e: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }

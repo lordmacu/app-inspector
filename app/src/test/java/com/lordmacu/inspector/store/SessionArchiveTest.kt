@@ -59,6 +59,83 @@ class SessionArchiveTest {
         throw AssertionError()
     }
 
+    private fun assertNoWork() = assertTrue(tmp.listFiles()!!.none { it.name.startsWith("imp") || it.name.startsWith("exp") })
+
+    /** session.db con el esquema vigente + [extra] (SQL ya con user_version fijado aparte). */
+    private fun customDb(name: String, extra: (SQLiteDatabase) -> Unit): ByteArray {
+        val f = File(tmp, name).also { it.delete() }
+        SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            SessionStore.createSchema(db)
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at) VALUES(1,'x','1.0',1,1,2)")
+            extra(db)
+            db.version = SessionStore.SCHEMA_VERSION
+        }
+        return f.readBytes()
+    }
+
+    @Test fun triggerRejected() {
+        val db = customDb("trg.db") { it.execSQL("CREATE TRIGGER t AFTER INSERT ON threads BEGIN DELETE FROM threads; END") }
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to db))
+        assertNoWork()
+    }
+
+    @Test fun viewRejected() {
+        val db = customDb("view.db") { it.execSQL("CREATE VIEW v AS SELECT 1") }
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to db))
+    }
+
+    @Test fun unknownTableAndExpressionIndexRejected() {
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to customDb("t1.db") { it.execSQL("CREATE TABLE evil(a)") }))
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to customDb("t2.db") { it.execSQL("CREATE INDEX idx_evil ON threads(name)") }))
+    }
+
+    @Test fun twoSessionsRejected() {
+        val db = customDb("two.db") { it.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at) VALUES(2,'y','1.0',1,1)") }
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to db))
+    }
+
+    @Test fun userVersionMustMatchManifest() {
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(schema = 4), "session.db" to validDb()))
+    }
+
+    @Test fun midCopyFailureRollsBack() {
+        val dst = store("com.dst")
+        val db = customDb("mid.db") {
+            it.execSQL("DROP TABLE events")
+            it.execSQL("CREATE TABLE events(session_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, depth INTEGER NOT NULL, key INTEGER NOT NULL, threw INTEGER NOT NULL DEFAULT 0)")
+            it.execSQL("INSERT INTO events VALUES(1,1,1,1,1,0,4,0)")
+        }
+        assertRejected(dst, zip("manifest.json" to manifest(), "session.db" to db))
+        assertEquals(0, dst.readableDatabase.rawQuery("SELECT COUNT(*) FROM threads", null).use { it.moveToFirst(); it.getInt(0) })
+        assertEquals(0, dst.readableDatabase.rawQuery("SELECT COUNT(*) FROM sessions", null).use { it.moveToFirst(); it.getInt(0) })
+    }
+
+    @Test fun duplicatedAndUnlistedEntriesRejected() {
+        val d = validDb()
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to d, "extra.txt" to byteArrayOf(1)))
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to d, "shots/a.png" to byteArrayOf(1)))
+        assertNoWork()
+    }
+
+    @Test fun totalCapAcrossShotsRejected() {
+        val d = validDb()
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to d, "shots/1.png" to ByteArray(d.size), "shots/2.png" to ByteArray(d.size)), max = d.size * 2L)
+    }
+
+    @Test fun importBlockedWhileRecording() {
+        val dst = store("com.dst")
+        val e = try {
+            SessionArchive.import(ByteArrayInputStream(zip("manifest.json" to manifest(), "session.db" to validDb())), null, tmp, { dst }, ::shotsDir, "x", canImport = { false })
+            null
+        } catch (e: ImportException) { e }
+        assertTrue(e!!.message!!.startsWith("Detén la grabación"))
+        assertEquals(0, dst.sessions().size)
+    }
+
+    @Test fun zipBombRatioRejected() {
+        assertRejected(store("com.dst"), zip("manifest.json" to manifest(), "session.db" to ByteArray(30 shl 20)))
+    }
+
     @Test fun roundTripKeepsEverything() {
         val src = store("com.rt")
         val id = src.openSession("2.5", 7, 1000)
@@ -71,7 +148,7 @@ class SessionArchiveTest {
         w.execSQL("INSERT INTO screens VALUES(?,1,'activity','Main',5,NULL,1,NULL,1,NULL)", arrayOf<Any>(id))
         w.execSQL("INSERT INTO ui_marks VALUES(?,1,1,1,'Button','id','ok','0,0,1,1',1)", arrayOf<Any>(id))
         w.execSQL("INSERT INTO obj_refs VALUES(?,9,0,1,0)", arrayOf<Any>(id))
-        w.execSQL("INSERT INTO ui_snapshots VALUES(?,1,1,1,'Main',NULL,'1.png')", arrayOf<Any>(id))
+        w.execSQL("INSERT INTO ui_snapshots VALUES(?,1,1,1,'Main',NULL,'../../x.db')", arrayOf<Any>(id))
         val shots = shotsDir("com.rt", id).also { it.mkdirs() }
         File(shots, "1.png").writeBytes(byteArrayOf(1, 2, 3))
         val out = ByteArrayOutputStream()
@@ -91,8 +168,10 @@ class SessionArchiveTest {
         fun count(t: String, s: Long) = dst.readableDatabase.rawQuery("SELECT COUNT(*) FROM $t WHERE session_id=?", arrayOf("$s")).use { it.moveToFirst(); it.getInt(0) }
         for (t in listOf("obj_refs", "ui_snapshots", "methods", "threads", "hook_defs")) assertEquals(t, count(t, id), count(t, r.sessionId))
         assertEquals(1, count("obj_refs", r.sessionId))
+        assertEquals("wal", dst.readableDatabase.rawQuery("PRAGMA journal_mode", null).use { it.moveToFirst(); it.getString(0) }.lowercase())
+        assertEquals("${1}.png", dst.readableDatabase.rawQuery("SELECT png FROM ui_snapshots WHERE session_id=?", arrayOf("${r.sessionId}")).use { it.moveToFirst(); it.getString(0) })
         assertEquals(listOf<Byte>(1, 2, 3), File(shotsDir("com.rt", r.sessionId), "1.png").readBytes().toList())
-        assertTrue(tmp.listFiles()!!.none { it.name.startsWith("imp") || it.name.startsWith("exp") })
+        assertNoWork()
     }
 
     @Test fun oldSchemaInsideArchiveIsMigrated() {

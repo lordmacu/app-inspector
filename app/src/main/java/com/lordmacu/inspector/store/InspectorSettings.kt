@@ -66,8 +66,8 @@ class InspectorSettings private constructor(context: Context) {
 
     private val exportOnCloseKey = booleanPreferencesKey("export_on_close")
 
-    /** Exportar cada sesión a Documents/AppInspector al cerrarla (por defecto sí). */
-    val exportOnClose: Flow<Boolean> = store.data.map { it[exportOnCloseKey] ?: true }
+    /** Exportar cada sesión a Documents/AppInspector al cerrarla (por defecto NO: el archivo puede incluir tokens y capturas). */
+    val exportOnClose: Flow<Boolean> = store.data.map { it[exportOnCloseKey] ?: false }
 
     suspend fun setExportOnClose(on: Boolean) { store.edit { it[exportOnCloseKey] = on } }
 

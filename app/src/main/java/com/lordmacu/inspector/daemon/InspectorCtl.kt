@@ -301,7 +301,7 @@ object InspectorCtl {
             }
         } catch (e: Exception) { println("err no es un .inspector válido: ${e.message}"); exitProcess(1) }
         if (!PackageGuard.isValidName(pkg)) { println("err el paquete del archivo no es válido"); exitProcess(1) }
-        query("import $pkg ${f.length()}", 300_000, f)
+        query("import $pkg ${f.length()} ${java.net.URLEncoder.encode(f.name, "UTF-8").replace("*", "%2A").replace("+", "%20")}", 300_000, f)
     }
 
     private fun usage(): Nothing { System.err.println(USAGE); exitProcess(2) }

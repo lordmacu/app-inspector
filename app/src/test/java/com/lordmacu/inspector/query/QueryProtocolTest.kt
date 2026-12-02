@@ -38,6 +38,8 @@ class QueryProtocolTest {
     @Test fun importAndSessionsParse() {
         assertEquals(QueryRequest.ImportArchive("com.x", 10), QueryProtocol.parse("import com.x 10"))
         assertEquals(QueryRequest.Sessions("com.x"), QueryProtocol.parse("sessions com.x"))
+        assertEquals(QueryRequest.ImportArchive("com.x", 10, "a b.inspector"), QueryProtocol.parse("import com.x 10 a%20b.inspector"))
+        assertNull(QueryProtocol.parse("import com.x 10 a%0Ab"))
         assertNull(QueryProtocol.parse("import com.x 0"))
         assertNull(QueryProtocol.parse("import com.x ${(2L shl 30) + 1}"))
         assertNull(QueryProtocol.parse("import com.x"))

@@ -30,11 +30,11 @@ class InspectorSettingsTest {
         assertFalse(File(ctx.filesDir, "enabled-apps.txt.tmp").exists())
     }
 
-    @Test fun exportOnCloseDefaultsTrue() = runBlocking {
+    @Test fun exportOnCloseDefaultsOff() = runBlocking {
         val s = InspectorSettings.getInstance(ctx)
-        assertTrue(s.exportOnClose.first())
-        s.setExportOnClose(false)
         assertFalse(s.exportOnClose.first())
+        s.setExportOnClose(true)
+        assertTrue(s.exportOnClose.first())
     }
 
     @Test fun getInstanceReturnsSameInstance() {
