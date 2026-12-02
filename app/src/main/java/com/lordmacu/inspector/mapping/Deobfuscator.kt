@@ -146,6 +146,27 @@ class Deobfuscator(private val m: R8Mapping) {
         return if (ranged.isNotEmpty()) ranged else plain.toList()
     }
 
+    /** Métodos reales que se ofuscaron a [obfMethod] en la clase (sin línea; incluye callees inlineados), sin repetidos. */
+    fun candidates(obfClassSig: String, obfMethod: String): List<RealFrame> {
+        val c = idx(obfClassSig, byObf); val n = m.pool.lookup(obfMethod)
+        if (c < 0 || n < 0) return emptyList()
+        val first = m.cFirst[c]; val out = LinkedHashSet<RealFrame>()
+        for (i in first until first + m.cCount[c]) {
+            val o = i * STRIDE
+            if (m.members[o + FLAGS] and F_FIELD != 0 || m.members[o + OBF] != n) continue
+            val cls = if (m.members[o + OWNER] >= 0) m.pool.get(m.members[o + OWNER]) else m.cpool.get(m.cReal[c])
+            out.add(RealFrame(cls, m.pool.get(m.members[o + REAL]), 0))
+        }
+        return out.toList()
+    }
+
+    /** `fileName` del mapping (p. ej. `Validador.kt`) de una clase real con puntos, o null. */
+    fun sourceFile(realDotted: String): String? {
+        val id = m.cpool.lookup(realDotted); if (id < 0 || byReal[id] < 0) return null
+        val s = m.cSource[byReal[id]]
+        return if (s < 0) null else m.pool.get(s)
+    }
+
     /** Pares (nombre real, nombre ofuscado), ambos con puntos; para traducir filtros. */
     internal fun forEachClass(f: (real: String, obf: String) -> Unit) {
         for (c in 0 until m.classCount) { val o = m.cpool.get(m.cObf[c]); if (!o.startsWith(REMOVED)) f(m.cpool.get(m.cReal[c]), o) }

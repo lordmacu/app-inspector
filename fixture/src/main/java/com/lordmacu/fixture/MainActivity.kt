@@ -59,6 +59,7 @@ class MainActivity : Activity() {
                         if (n.ws.isEmpty()) Log.e("fixture-net", "ws-error: sin respuesta pong-ws x2")
                     }
                     if (sc == "events" || sc == "all") EventScenario(this).run()
+                    if (sc == "retrace") com.lordmacu.fixture.extra.Validador.probar()
                     if (sc == "bench") com.lordmacu.fixture.events.Bench.run()
                 } catch (t: Throwable) {
                     Log.e("fixture", "scenario-error", t)

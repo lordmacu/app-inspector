@@ -10,6 +10,7 @@ import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.AgentMessage.Hook
 import com.lordmacu.inspector.wire.AgentMessage.HookDef
 import com.lordmacu.inspector.wire.TextFormat
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.WireValue
 
 /** Formateo puro (sin Compose) de la pestaña Red y de Eventos. Todo el texto en español. */
@@ -373,8 +374,23 @@ internal object NetFormat {
 
     private val PRIO = mapOf(2 to "V", 3 to "D", 4 to "I", 5 to "W", 6 to "E", 7 to "A")
 
+    private val CLASS_TOKEN = Regex("[A-Za-z_$][A-Za-z0-9_$]*(?:[.][A-Za-z_$][A-Za-z0-9_$]*)+")
+
+    /** Cambia los nombres de clase ofuscados que aparezcan en [s] por los reales (lo que no sea clase del mapping queda igual). */
+    private fun real(s: String, names: NameResolver): String = if (names === NameResolver.Raw) s else CLASS_TOKEN.replace(s) { names.dotted(it.value) }
+
+    private fun realPlain(v: WireValue, names: NameResolver) = real(plain(v), names)
+
+    /** (clase real, mensaje, frames reales) de una excepción del agente: `[clase, mensaje, "a.b.c.m", línea]`. */
+    private fun excInfo(v: List<WireValue>, names: NameResolver): Triple<String, String, List<String>>? {
+        val cls = (v.getOrNull(0) as? WireValue.Str)?.text ?: return null
+        val m = (v.getOrNull(2) as? WireValue.Str)?.text ?: return null
+        val line = (v.getOrNull(3) as? WireValue.IntV)?.v ?: -1
+        return Triple(names.dotted(cls), plain(v[1]), names.retrace(m, line))
+    }
+
     /** Una línea por evento, con formato propio según la categoría. */
-    fun eventLine(h: Hook, defs: Map<Int, HookDef>): String {
+    fun eventLine(h: Hook, defs: Map<Int, HookDef>, names: NameResolver = NameResolver.Raw): String {
         val d = defs[h.hookId] ?: return TextFormat.hookLine(h, defs)
         val v = h.values
         return when (d.category) {
@@ -385,29 +401,36 @@ internal object NetFormat {
             }
             "sql" -> "SQL " + (TextFormat.special(d, v) ?: (v.firstOrNull()?.let { plain(it) }.orEmpty() +
                 if (v.size > 1) "  args=" + v.drop(1).joinToString(", ") { plain(it) } else ""))
-            "exception" -> d.name + " " + v.joinToString(" · ") { plain(it) }
+            "exception" -> excInfo(v, names)?.let { (c, msg, fr) -> d.name + " " + c + " · " + msg + " · " + fr.joinToString(" ← ") }
+                ?: (d.name + " " + v.joinToString(" · ") { plain(it) })
             "prefs" -> d.name + " " + (TextFormat.special(d, v) ?: v.joinToString(" ") { plain(it) })
-            "intent" -> d.name + " " + v.joinToString(" · ") { plain(it) }
+            "intent" -> d.name + " " + v.joinToString(" · ") { realPlain(it, names) }
             "crypto" -> d.name + " " + v.joinToString(" ") { plain(it) }
-            "dexload" -> d.name + " " + v.joinToString(" ") { plain(it) }
+            "dexload" -> d.name + " " + v.joinToString(" ") { realPlain(it, names) }
             else -> d.name + " " + v.joinToString(" ") { plain(it) }
         }.trimEnd()
     }
 
     /** Detalle completo: cabecera y cada valor completo (bytes en hex). */
-    fun eventDetail(row: com.lordmacu.inspector.store.HookRow, defs: Map<Int, HookDef>, threads: Map<Int, String>): List<String> {
+    fun eventDetail(
+        row: com.lordmacu.inspector.store.HookRow, defs: Map<Int, HookDef>, threads: Map<Int, String>,
+        names: NameResolver = NameResolver.Raw,
+    ): List<String> {
         val h = row.hook
         val d = defs[h.hookId]
         val out = ArrayList<String>()
         out += "#${row.seq} · [${d?.category?.let { categoryLabel(it) } ?: "?"}] ${d?.name ?: "hook#${h.hookId}"}"
         out += "hilo ${threads[h.tid] ?: "?"} (${h.tid}) · fase ${if (h.phase == 0) "entrada" else "retorno"} · t=${h.ts} ns" +
             if (h.objId != 0L) " · objeto #${h.objId}" else ""
+        if (d?.category == "exception") excInfo(h.values, names)?.let { (c, _, fr) ->
+            out += "clase real: $c"; fr.forEach { out += "  en $it" }
+        }
         if (h.values.isEmpty()) out += "(sin valores)"
         h.values.forEachIndexed { i, x ->
             out += when (x) {
                 is WireValue.Bytes -> "valor$i = bytes[${x.totalLen}]" + (if (x.truncated) " (cortado por el agente)" else "") +
                     (if (x.data.size < x.totalLen) " · mostrando ${x.data.size}" else "") + "\n" + hex(x.data)
-                is WireValue.Str -> "valor$i = " + x.text + if (x.truncated) "  (cortado por el agente)" else ""
+                is WireValue.Str -> "valor$i = " + (if (d?.category == "intent" || d?.category == "dexload") real(x.text, names) else x.text) + if (x.truncated) "  (cortado por el agente)" else ""
                 else -> "valor$i = " + TextFormat.value(x)
             }
         }
