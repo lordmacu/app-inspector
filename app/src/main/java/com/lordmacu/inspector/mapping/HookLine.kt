@@ -96,8 +96,8 @@ object HookLine {
     /** `this*n`, `argN*n`, `args*n` (entrada; `argN` se valida contra [params] si hay firma) o `ret*n` (retorno). */
     private fun copyStep(s: String, params: List<String>?, ret: Boolean = false): Boolean {
         val p = s.split('*')
-        // como `number` de hookspec.cpp: hasta 6 dígitos (ceros a la izquierda incluidos), valor 1..8
-        if (p.size != 2 || p[1].isEmpty() || p[1].length > 6 || !p[1].all { it in '0'..'9' } || p[1].toInt() !in 1..8) return false
+        // la profundidad es UN dígito 1..8 (hookspec.cpp; `this*01` es inválido)
+        if (p.size != 2 || p[1].length != 1 || p[1][0] !in '1'..'8') return false
         val o = p[0]
         if (ret) return o == "ret"
         if (o == "this" || o == "args") return true
