@@ -660,6 +660,7 @@ class DaemonLogicTest {
                 a[0] == "dumpsys" -> ShellResult(0, "legacyNativeLibraryDir=/data/app/com.x-1/lib\nprimaryCpuAbi=$dumpsysAbi secondaryCpuAbi=null\n")
                 a[0] == "ls" && a[1] == "-d" -> ShellResult(0, a[2] + "\n")    // la carpeta de libs existe
                 a[0] == "ls" && a[1] == "-Z" -> ShellResult(0, "")             // sin hermano → contexto apk_data_file por defecto
+                a[0] == "stat" && a[1] == "-c" && a[2] == "%C" -> ShellResult(0, "u:object_r:app_data_file:s0:c246,c257,c512,c768\n")
                 a[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
                 else -> happy(a)
             }
@@ -677,13 +678,15 @@ class DaemonLogicTest {
     }
 
     /**
-     * Camino físico PRIMARIO: montar el agente en la carpeta de libs de la app (apk_data_file, el único tipo
-     * confiable bajo MIUI) y adjuntar por un symlink de ruta LIMPIA /data/iv_<N>.so (porque la ruta real lleva '==' y
-     * attach-agent corta en el primer '='). Se verifica cp→nativeLibDir + chcon(contexto hermano) + ln -s + attach por
-     * el symlink + rm de ambos tras la espera del socket.
+     * Camino físico PRIMARIO: montar el agente en la carpeta de libs de la app (apk_data_file, el único tipo confiable
+     * bajo MIUI) y adjuntar por un symlink de ruta LIMPIA en el data dir de la app `/data/data/<pkg>/iv_<N>.so` (la ruta
+     * real lleva '==' y attach-agent corta en el primer '='; el symlink en /data/ heredaría system_data_root_file, que la
+     * app no puede leer). Se verifica cp→nativeLibDir + chcon(contexto hermano) + ln -s en el data dir + chcon -h al
+     * contexto del data dir + attach por el symlink + rm de ambos tras la espera del socket.
      */
     @Test fun physicalStagesInNativeLibDirAndAttachesViaCleanSymlink() {
         val ctx = "u:object_r:apk_data_file:s0"
+        val dataCtx = "u:object_r:app_data_file:s0:c246,c257,c512,c768"
         val sh = physical("1", over = { if (it[0] == "ls" && it[1] == "-Z") ShellResult(0, "$ctx libmain.so\n") else null })
         assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
         val libDir = "/data/app/com.x-1/lib/arm64"  // legacyNativeLibraryDir + isa(arm64-v8a)
@@ -693,11 +696,13 @@ class DaemonLogicTest {
         assertTrue(staged, staged.startsWith("$libDir/libinspector_iv_") && staged.endsWith(".so"))
         assertTrue(sh.cmds.contains(listOf("chcon", ctx, staged)))   // contexto apk_data_file del hermano
         assertTrue(sh.cmds.contains(listOf("chmod", "644", staged)))
-        // symlink de ruta limpia → el .so real; attach usa el symlink (sin '=')
+        // symlink en el data dir de la app → el .so real; attach usa el symlink (sin '=')
         val ln = sh.cmds.single { it[0] == "ln" }
         assertEquals(listOf("ln", "-sf", staged, ln[3]), ln)
         val link = ln[3]
-        assertTrue(link, link.startsWith("/data/iv_") && link.endsWith(".so") && !link.contains('='))
+        assertTrue(link, link.startsWith("/data/data/com.x/iv_") && link.endsWith(".so") && !link.contains('='))
+        // el symlink queda con el contexto del data dir (chcon -h = etiqueta el symlink, no el destino)
+        assertTrue(sh.cmds.contains(listOf("chcon", "-h", dataCtx, link)))
         assertEquals("$link=uid=10213;proc=com.x;trace=1", sh.cmds.single { it.contains("attach-agent") }[4])
         // finally borra el symlink Y el .so montado, ambos DESPUÉS de confirmar el socket
         val socketCat = sh.cmds.indexOfLast { it[0] == "cat" }

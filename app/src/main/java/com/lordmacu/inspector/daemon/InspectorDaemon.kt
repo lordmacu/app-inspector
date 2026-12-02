@@ -164,10 +164,12 @@ class InspectorDaemon(
      * 2. Se copia ahí el `libinspector.so` FRESCO del build con nombre único; `chcon` al contexto de un `.so` hermano
      *    (`apk_data_file`) y `chmod 644`.
      * 3. Esa ruta real lleva `==` (`/data/app/~~X==/pkg-Y==/lib/...`) y `attach-agent` corta el arg en el PRIMER `=`, así
-     *    que se adjunta por un **symlink de ruta limpia** `/data/iv_<N>.so` → el `.so` real. No es bind-mount: las apps
-     *    corren en mount namespaces privados y un bind-mount de root en el ns global no se ve dentro de la app; un symlink
-     *    es un objeto de FS visible en todos lados. El linker sigue el symlink; el realpath (bajo /data ⊂ permitted_path,
-     *    tipo `apk_data_file`) lo lee y ejecuta la app.
+     *    que se adjunta por un **symlink de ruta limpia** `/data/data/<pkg>/iv_<N>.so` → el `.so` real. No es bind-mount:
+     *    las apps corren en mount namespaces privados y un bind-mount de root en el ns global no se ve dentro de la app; un
+     *    symlink es un objeto de FS visible en todos lados. El symlink va en el data dir de la app (no en `/data/`, donde
+     *    heredaría `system_data_root_file` que la app no puede leer → `avc denied read` → "not found") y se le pone con
+     *    `chcon -h` el contexto del data dir (`app_data_file:...categorías`). El linker sigue el symlink; el realpath (bajo
+     *    /data ⊂ permitted_path, tipo `apk_data_file`) lo lee y ejecuta la app.
      * 4. En `finally` (tras la espera del socket o el timeout) se borran el symlink y el `.so` montado. El truco del
      *    unlink sigue valiendo: la app ya lo tiene mmapeado → `maps` muestra el realpath como `(deleted)`.
      *
@@ -187,7 +189,8 @@ class InspectorDaemon(
         val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
         val n = System.nanoTime()
         val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
-        val link = "/data/iv_$n.so"                    // ruta limpia (sin '=') bajo /data ⊂ permitted_path del linker
+        val dataDir = "/data/data/$pkg"                // data dir de la app (app_data_file, que la app sí lee)
+        val link = "$dataDir/iv_$n.so"                 // symlink de ruta limpia (sin '=') que apunta al .so montado
         try {
             if (cfg != null) {
                 writeFile(cfgPath!!, cfg)
@@ -207,6 +210,11 @@ class InspectorDaemon(
             shell.run("chcon", StealthLaunch.siblingSoContext(shell, libDir), staged)  // mismo contexto apk_data_file que un hermano
             shell.run("chmod", "644", staged)
             if (shell.run("ln", "-sf", staged, link).code != 0) return "err symlink"  // ruta limpia para el attach
+            // El symlink debe quedar con el contexto del data dir (app_data_file:...categorías): la app lee su propio
+            // lnk_file. -h etiqueta el symlink, no el destino. (/data/<x>.so heredaba system_data_root_file, que
+            // untrusted_app no puede leer → avc denied read → "not found".)
+            val dataCtx = shell.run("stat", "-c", "%C", dataDir).out.trim()
+            if (dataCtx.isNotEmpty()) shell.run("chcon", "-h", dataCtx, link)
             val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath).encode()
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
             // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.

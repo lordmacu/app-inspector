@@ -702,8 +702,9 @@ bool startAgentThread(JNIEnv* jni, const char* name, jvmtiStartFunction fn, void
 
 uint64_t gLoadNs;  // Agent_OnLoad (CLOCK_MONOTONIC)
 
-void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread mainThread) {
-  if (!active()) return;
+// Lo que requiere una VM viva: socket, hilos del agente, ganchos, eventos, captura. Lo llaman VMInit (camino -agentpath
+// al arrancar) y Agent_OnAttach (camino attach-agent, con la VM ya inicializada). El llamador garantiza active().
+void vmInitSetup(JNIEnv* jni, jthread mainThread) {
   uint64_t t0 = nowNanos();
   initValues(jni);
   bpmuxSetEnv(gTi);  // antes de hooksInit: el motor pone sus breakpoints por bpmux
@@ -780,6 +781,11 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread mainThread) {
        static_cast<unsigned long long>((t1 - t0) / 1000000));
 }
 
+void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread mainThread) {
+  if (!active()) return;
+  vmInitSetup(jni, mainThread);
+}
+
 std::string selfCmdline() {
   char b[256] = {0};
   FILE* f = fopen("/proc/self/cmdline", "re");
@@ -789,19 +795,85 @@ std::string selfCmdline() {
   return std::string(b, strnlen(b, n));  // hasta el primer \0
 }
 
-}  // namespace
+// Pide las capacidades que necesitamos (de las potenciales). OnLoad: todo o nada (si falla, inactivo). Attach ([live]):
+// el Zygote precarga un JVMTI restringido (kArtTiVersion); si el bloque entero no entra, se agregan de a una y se
+// sigue con las que haya (socket, pantallas, traza y memoria básica tienen que andar aun con menos). Devuelve false
+// solo cuando OnLoad no pudo agregar ninguna. Fija [gCanLocals] con lo efectivamente concedido.
+bool addWantedCapabilities(bool live) {
+  jvmtiCapabilities pot{};
+  gTi->GetPotentialCapabilities(&pot);
+  jvmtiCapabilities want{};
+  want.can_generate_method_entry_events = pot.can_generate_method_entry_events;
+  want.can_generate_method_exit_events = pot.can_generate_method_exit_events;
+  want.can_access_local_variables = pot.can_access_local_variables;
+  want.can_tag_objects = pot.can_tag_objects;
+  want.can_generate_breakpoint_events = pot.can_generate_breakpoint_events;  // ganchos (hooks.cpp)
+  want.can_get_bytecodes = pot.can_get_bytecodes;
+  want.can_generate_exception_events = pot.can_generate_exception_events;  // eventos (events.cpp)
+  want.can_get_line_numbers = pot.can_get_line_numbers;
+  want.can_generate_vm_object_alloc_events = pot.can_generate_vm_object_alloc_events;  // alloc.cpp (fase 5)
+  if (gCfg.allowCall) want.can_signal_thread = pot.can_signal_thread;  // CALL: InterruptThread al vencer (fase 9)
+  if (gCfg.allowIntervene) {  // fase 7: solo con permiso (sin permiso, las mismas capacidades que la fase 6)
+    want.can_force_early_return = pot.can_force_early_return;
+    want.can_generate_single_step_events = pot.can_generate_single_step_events;
+    LOGI("intervenir: potenciales devolver=%d pasos=%d", pot.can_force_early_return, pot.can_generate_single_step_events);
+  }
+  jvmtiError capErr = gTi->AddCapabilities(&want);
+  if (capErr != JVMTI_ERROR_NONE && gCfg.allowIntervene) {  // las extra nunca dejan inactivo al agente
+    LOGI("intervenir: AddCapabilities con las extra fallo (%d): sin ellas", capErr);
+    want.can_force_early_return = 0;
+    want.can_generate_single_step_events = 0;
+    capErr = gTi->AddCapabilities(&want);
+  }
+  if (capErr == JVMTI_ERROR_NONE) {
+    gCanEarly = want.can_force_early_return;
+    gCanStep = want.can_generate_single_step_events;
+    gCanLocals = want.can_access_local_variables;
+    gCanTag = want.can_tag_objects;
+    gCanAlloc = want.can_generate_vm_object_alloc_events;
+    allocSetAvailable(gCanTag && gCanAlloc);
+    return true;
+  }
+  if (!live) { LOGI("inactivo: motivo=capacidades"); return false; }
+  // JVMTI restringido del attach: agregar de a una, quedarse con las que entren.
+  LOGI("attach: bloque de capacidades rechazado; se agregan de a una (JVMTI restringido)");
+#define TRY_CAP(field, label) do { \
+    if (want.field) { jvmtiCapabilities c{}; c.field = 1; jvmtiError e = gTi->AddCapabilities(&c); \
+      LOGI("attach cap %s: %s (err=%d)", label, e == JVMTI_ERROR_NONE ? "ok" : "denegada", e); } \
+  } while (0)
+  TRY_CAP(can_generate_method_entry_events, "method_entry");
+  TRY_CAP(can_generate_method_exit_events, "method_exit");
+  TRY_CAP(can_access_local_variables, "access_local_variables");
+  TRY_CAP(can_tag_objects, "tag_objects");
+  TRY_CAP(can_generate_breakpoint_events, "breakpoint");
+  TRY_CAP(can_get_bytecodes, "get_bytecodes");
+  TRY_CAP(can_generate_exception_events, "exception");
+  TRY_CAP(can_get_line_numbers, "get_line_numbers");
+  TRY_CAP(can_generate_vm_object_alloc_events, "vm_object_alloc");
+  TRY_CAP(can_signal_thread, "signal_thread");
+  TRY_CAP(can_force_early_return, "force_early_return");
+  TRY_CAP(can_generate_single_step_events, "single_step");
+#undef TRY_CAP
+  jvmtiCapabilities eff{};
+  gTi->GetCapabilities(&eff);
+  gCanLocals = eff.can_access_local_variables;
+  gCanTag = eff.can_tag_objects;
+  gCanAlloc = eff.can_generate_vm_object_alloc_events;
+  gCanEarly = eff.can_force_early_return;
+  gCanStep = eff.can_generate_single_step_events;
+  allocSetAvailable(gCanTag && gCanAlloc);
+  LOGI("attach capacidades efectivas: entry=%d exit=%d locals=%d tag=%d bp=%d bytecodes=%d exc=%d lines=%d alloc=%d devolver=%d pasos=%d",
+       eff.can_generate_method_entry_events, eff.can_generate_method_exit_events, eff.can_access_local_variables,
+       eff.can_tag_objects, eff.can_generate_breakpoint_events, eff.can_get_bytecodes,
+       eff.can_generate_exception_events, eff.can_get_line_numbers, eff.can_generate_vm_object_alloc_events,
+       eff.can_force_early_return, eff.can_generate_single_step_events);
+  return true;
+}
 
-namespace insp {
-uint32_t currentMaxStr() { return gMaxStr.load(std::memory_order_relaxed); }
-uint32_t currentMaxBytes() { return gMaxBytes.load(std::memory_order_relaxed); }
-// Guardia de reentrada para inspector-call: mientras ejecuta la llamada, su propio hilo no traza ni dispara ganchos
-// (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
-void apiBusyBegin() { tBusy = true; }
-void apiBusyEnd() { tBusy = false; }
-}  // namespace insp
-
-// Nunca devuelve JNI_ERR: abortaria el arranque de la app. Si algo falla, el agente queda inactivo.
-extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*) {
+// Inicialización común de Agent_OnLoad y Agent_OnAttach hasta dejar los callbacks armados. [live]=true en el attach
+// (VM ya inicializada): capacidades defensivas y NO se habilita VM_INIT (ya disparó; el llamador corre vmInitSetup a
+// mano). Devuelve false si el agente debe quedar inactivo (el llamador devuelve JNI_OK, nunca JNI_ERR).
+bool commonInit(JavaVM* vm, char* options, bool live) {
   gLoadNs = nowNanos();
   gOpt = parseOptions(options ? options : "");
   std::string cmd = selfCmdline();
@@ -809,9 +881,9 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   if (gOpt.uid < 0 || gOpt.process.empty() || cmd != gOpt.process) {
     LOGI("inactivo: motivo=%s cmdline=[%s] proc=[%s] uid=%d",
          gOpt.uid < 0 || gOpt.process.empty() ? "opciones" : "cmdline", cmd.c_str(), gOpt.process.c_str(), gOpt.uid);
-    return JNI_OK;
+    return false;
   }
-  if (vm->GetEnv(reinterpret_cast<void**>(&gTi), JVMTI_VERSION_1_2) != JNI_OK || !gTi) { LOGI("inactivo: motivo=jvmti"); return JNI_OK; }
+  if (vm->GetEnv(reinterpret_cast<void**>(&gTi), JVMTI_VERSION_1_2) != JNI_OK || !gTi) { LOGI("inactivo: motivo=jvmti"); return false; }
   gVm = vm;
   if (!gOpt.cfgPath.empty()) {  // fuera de todo callback; un cfg ilegible no impide el arranque
     std::string text;
@@ -830,45 +902,15 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
     }
   }
   gCache = static_cast<CacheEntry*>(calloc(kCacheSize, sizeof(CacheEntry)));
-  if (!gCache) { LOGI("inactivo: motivo=memoria"); return JNI_OK; }
+  if (!gCache) { LOGI("inactivo: motivo=memoria"); return false; }
   try {
     gFilter.store(new Filter(launchFilter()));
   } catch (...) {
     LOGI("inactivo: motivo=memoria");
-    return JNI_OK;
+    return false;
   }
 
-  jvmtiCapabilities pot{}, want{};
-  gTi->GetPotentialCapabilities(&pot);
-  want.can_generate_method_entry_events = pot.can_generate_method_entry_events;
-  want.can_generate_method_exit_events = pot.can_generate_method_exit_events;
-  want.can_access_local_variables = pot.can_access_local_variables;
-  want.can_tag_objects = pot.can_tag_objects;
-  want.can_generate_breakpoint_events = pot.can_generate_breakpoint_events;  // ganchos (hooks.cpp)
-  want.can_get_bytecodes = pot.can_get_bytecodes;
-  want.can_generate_exception_events = pot.can_generate_exception_events;  // eventos (events.cpp)
-  want.can_get_line_numbers = pot.can_get_line_numbers;
-  want.can_generate_vm_object_alloc_events = pot.can_generate_vm_object_alloc_events;  // alloc.cpp
-  if (gCfg.allowCall) want.can_signal_thread = pot.can_signal_thread;  // CALL: InterruptThread al vencer (fase 9)
-  if (gCfg.allowIntervene) {  // fase 7: solo con permiso (sin permiso, las mismas capacidades que la fase 6)
-    want.can_force_early_return = pot.can_force_early_return;
-    want.can_generate_single_step_events = pot.can_generate_single_step_events;
-    LOGI("intervenir: potenciales devolver=%d pasos=%d", pot.can_force_early_return, pot.can_generate_single_step_events);
-  }
-  jvmtiError capErr = gTi->AddCapabilities(&want);
-  if (capErr != JVMTI_ERROR_NONE && gCfg.allowIntervene) {  // las extra nunca dejan inactivo al agente
-    LOGI("intervenir: AddCapabilities con las extra fallo (%d): sin ellas", capErr);
-    want.can_force_early_return = 0;
-    want.can_generate_single_step_events = 0;
-    capErr = gTi->AddCapabilities(&want);
-  }
-  if (capErr != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
-  gCanEarly = want.can_force_early_return;
-  gCanStep = want.can_generate_single_step_events;
-  gCanLocals = want.can_access_local_variables;
-  gCanTag = want.can_tag_objects;
-  gCanAlloc = want.can_generate_vm_object_alloc_events;
-  allocSetAvailable(gCanTag && gCanAlloc);
+  if (!addWantedCapabilities(live)) return false;
 
   jvmtiEventCallbacks cb{};
   cb.VMInit = onVMInit;
@@ -884,9 +926,44 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.VMObjectAlloc = onVMObjectAlloc;  // habilitado solo durante una corrida (alloc.cpp)
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
-  gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);
+  if (!live) gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);  // en attach ya disparó
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_THREAD_START, nullptr);
-  LOGI("activo pid=%d proc=%s uid=%d trace=%d locals=%d include=%zu", gActivePid, gOpt.process.c_str(), gOpt.uid,
-       gOpt.traceFromStart, gCanLocals, gOpt.include.size());
+  LOGI("activo pid=%d proc=%s uid=%d trace=%d locals=%d include=%zu via=%s", gActivePid, gOpt.process.c_str(), gOpt.uid,
+       gOpt.traceFromStart, gCanLocals, gOpt.include.size(), live ? "attach" : "onload");
+  return true;
+}
+
+}  // namespace
+
+namespace insp {
+uint32_t currentMaxStr() { return gMaxStr.load(std::memory_order_relaxed); }
+uint32_t currentMaxBytes() { return gMaxBytes.load(std::memory_order_relaxed); }
+// Guardia de reentrada para inspector-call: mientras ejecuta la llamada, su propio hilo no traza ni dispara ganchos
+// (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
+void apiBusyBegin() { tBusy = true; }
+void apiBusyEnd() { tBusy = false; }
+}  // namespace insp
+
+// Camino -agentpath (wrap, al arrancar): el resto del arranque (socket, hilos, ganchos) lo hace onVMInit cuando la VM
+// termine de inicializar. Nunca devuelve JNI_ERR: abortaria el arranque de la app. Si algo falla, el agente queda inactivo.
+extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*) {
+  commonInit(vm, options, /*live=*/false);
+  return JNI_OK;
+}
+
+// Camino attach-agent (sigiloso, app ya viva): ART llama aqui con la VM inicializada y busca este simbolo; sin el deja
+// "No Agent_OnAttach callback found". VMInit ya disparo, asi que tras la init comun corremos vmInitSetup a mano (socket,
+// hilos, ganchos, eventos, captura) con un JNIEnv del hilo del attach. Nunca devuelve JNI_ERR.
+extern "C" JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM* vm, char* options, void*) {
+  if (!commonInit(vm, options, /*live=*/true)) return JNI_OK;
+  JNIEnv* jni = nullptr;
+  if (gVm->GetEnv(reinterpret_cast<void**>(&jni), JNI_VERSION_1_6) != JNI_OK || !jni) {
+    LOGI("inactivo: motivo=jnienv-attach");
+    return JNI_OK;
+  }
+  // En el attach (VM ya viva) no hay jthread de VM_INIT: el hilo del attach sirve de referencia para ivBreakInit.
+  jthread cur = nullptr;
+  gTi->GetCurrentThread(&cur);
+  vmInitSetup(jni, cur);
   return JNI_OK;
 }
