@@ -34,9 +34,9 @@ object MemScenario {
     }
 
     /** Devuelve el valor que ve quien llama tras mutar el token. */
-    fun capturaUna(sesion: Sesion = Sesion(), valor: String = "tk-usado"): String {
+    fun capturaUna(sesion: Sesion = Sesion()): String {
         val token = sesion.iniciar(usuario())
-        token.valor = valor
+        token.valor = "tk-usado"
         return token.valor
     }
 
@@ -48,7 +48,7 @@ object MemScenario {
 
     fun burst(log: (String) -> Unit) {
         val t0 = System.nanoTime()
-        for (i in 0 until 500) capturaUna(valor = "tk-b$i")
+        for (i in 0 until 500) capturaUna(Sesion().also { it.siguiente = "tk-b$i" })
         log("capture-burst-done ms=${(System.nanoTime() - t0) / 1_000_000}")
     }
 

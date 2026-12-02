@@ -48,7 +48,8 @@ class MemScenarioTest {
         val logs = ArrayList<String>()
         MemScenario.burst { logs.add(it) }
         assertTrue(logs[0], logs[0].startsWith("capture-burst-done ms="))
-        assertEquals("tk-b499", MemScenario.capturaUna(valor = "tk-b499"))
+        val s = Sesion().also { it.siguiente = "tk-b499" }
+        assertEquals("tk-b499", s.iniciar(MemScenario.usuario()).valor)
     }
 
     @Test fun correoBuiltAtRuntime() {
