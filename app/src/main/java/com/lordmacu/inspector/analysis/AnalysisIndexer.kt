@@ -1,0 +1,343 @@
+package com.lordmacu.inspector.analysis
+
+import android.database.sqlite.SQLiteDatabase
+import android.util.Log
+import com.lordmacu.inspector.net.ChunkReorder
+import com.lordmacu.inspector.net.ConnectionAssembler
+import com.lordmacu.inspector.net.HookToNetChunk
+import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.net.NetItem
+import com.lordmacu.inspector.store.AnalysisSchema
+import com.lordmacu.inspector.store.HookRow
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.ui.bubble.NET_REORDER_NS
+import com.lordmacu.inspector.ui.bubble.looksLikeTlsRecord
+import com.lordmacu.inspector.wire.AgentMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock as lockWith
+
+/** Avance del indexador: eventos y ganchos indexados frente a los grabados (`events.seq` y `hooks.seq` van aparte). */
+data class IndexState(val eventsIndexed: Long = 0, val eventsTotal: Long = 0, val hooksIndexed: Long = 0, val hooksTotal: Long = 0) {
+    val upToDate get() = eventsIndexed >= eventsTotal && hooksIndexed >= hooksTotal
+}
+
+/** Resultado tipado de una pasada del indexador. */
+sealed interface IndexResult {
+    data object UpToDate : IndexResult
+    data object Cancelled : IndexResult
+    data object SessionDeleted : IndexResult
+    data class Failed(val error: Throwable) : IndexResult
+}
+
+class SessionDeletedException(val sessionId: Long) : RuntimeException("la sesión $sessionId ya no existe")
+class IndexFailedException(cause: Throwable) : RuntimeException("falló el indexado de análisis: ${cause.message}", cause)
+
+/** Un solo hilo propio con prioridad mínima: el indexado no compite con el grabador ni con la UI (un `yield()` en un pool la perdería). */
+internal object AnalysisDispatcher {
+    val dispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "inspector-analysis").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }
+    }.asCoroutineDispatcher()
+}
+
+/**
+ * Indexador de análisis de una sesión: por sublotes, desde dos marcas de agua (`sessions.ana_event_seq`/`ana_hook_seq`),
+ * llena el FTS de valores, `net_x` y `async_edges`. Cada sublote (≤ [chunk] eventos y ≤ [chunk] ganchos, y unos
+ * [MAX_BATCH_TEXT] caracteres de texto) se calcula FUERA de la transacción y se escribe en una propia y corta
+ * (documentos + filas + marcas de agua juntos: un corte no deja nada a medias), en un hilo propio de prioridad mínima y
+ * cediendo el turno entre sublotes.
+ *
+ * Estado en memoria (ensamblador de red, reordenado, [AsyncPairer]): se conserva entre llamadas de la MISMA instancia.
+ * Toda instancia nueva, o una que falló, reconstruye desde cero (borra lo suyo y reindexa) salvo que la sesión esté
+ * cerrada y las marcas ya al final. El último sublote de una sesión CERRADA vacía reordenado y ensamblador y cierra el
+ * [AsyncPairer] (`finish`) en la MISMA transacción (documentos mezclados por docid: sin choques); en una viva solo `drain`.
+ * shortcut: una instancia NUEVA sobre una sesión cerrada con las marcas ya al final da por hecho el cierre; si la anterior
+ * (viva) dejó conexiones abiertas sin vaciar, esas filas faltan hasta reindexar (borrar `ana_*` o `AnalysisSchema` reset).
+ * Convención de cierre: los intercambios que salen del vaciado final llevan un `seq` de cierre PROPIO (> el mayor `hooks.seq`) en su docid
+ * y en `net_x.last_seq`; quien consuma `net_x` o esos docids NO debe tratarlo como el `seq` de un gancho real.
+ * Los ganchos `net` no entran al FTS como valores (los cubre el intercambio ya decodificado).
+ * `SessionStore.delete`/`close` llaman a [stop]; la fila de la sesión se revisa dentro de cada transacción de escritura.
+ */
+class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, private val chunk: Int = 100) {
+    private val mutex = Mutex()
+    private val ioLock = ReentrantLock()
+    @Volatile private var stopped = false
+    @Volatile private var stoppedByDelete = false
+    private val _state = MutableStateFlow(IndexState())
+    val state: StateFlow<IndexState> = _state
+
+    private var started = false
+    private var finished = false
+    private var assembler = ConnectionAssembler()
+    private var reorder = newReorder()
+    private val conns = LinkedHashMap<Long, Boolean>(16, 0.75f, true)   // connId -> cifrada (se omite)
+    private var pairer = AsyncPairer()
+    private var nextNetId = 1L
+    private var lastHookSeq = 0L
+    private var closeSeq = -1L   // >= 0 solo durante el vaciado final
+
+    private val docs = LinkedHashMap<Long, String>()
+    private var docBytes = 0
+    private val netRows = ArrayList<NetRow>()
+    private val edges = ArrayList<AsyncEdge>()
+
+    init { store.indexers.add(this) }
+
+    private fun newReorder() = ChunkReorder<HookToNetChunk.Mapped>(NET_REORDER_NS, { it.chunk.ts }, { it.chunk.connId })
+
+    /** Detiene el indexador (sesión borrada o base cerrada): espera a la escritura en curso y no deja otra. */
+    fun stop(deleted: Boolean = false) {
+        stoppedByDelete = stoppedByDelete || deleted
+        stopped = true
+        ioLock.lockWith { }
+    }
+
+    /** true = al día; false = cancelado, sesión borrada o fallo (ver [index] para distinguirlos). */
+    suspend fun catchUp(isCancelled: () -> Boolean = { false }, progress: (Float) -> Unit = {}): Boolean =
+        index(isCancelled, progress) == IndexResult.UpToDate
+
+    /**
+     * Para consumidores (valor, toques, perfil...): deja indexado hasta los `seq` pedidos (por defecto, todo lo grabado).
+     * Cancelable con la corrutina o con [isCancelled] (lanza `CancellationException`); [SessionDeletedException] si la
+     * sesión se borró; [IndexFailedException] si falló de verdad (ya queda en el log).
+     */
+    suspend fun ensureIndexed(
+        uptoEventSeq: Long = Long.MAX_VALUE, uptoHookSeq: Long = Long.MAX_VALUE,
+        isCancelled: () -> Boolean = { false }, progress: (Float) -> Unit = {},
+    ) {
+        when (val r = index(isCancelled, progress, uptoEventSeq, uptoHookSeq)) {
+            IndexResult.UpToDate -> Unit
+            IndexResult.Cancelled -> throw CancellationException("indexado cancelado")
+            IndexResult.SessionDeleted -> throw SessionDeletedException(sessionId)
+            is IndexResult.Failed -> throw IndexFailedException(r.error)
+        }
+    }
+
+    suspend fun index(
+        isCancelled: () -> Boolean = { false }, progress: (Float) -> Unit = {},
+        uptoEventSeq: Long = Long.MAX_VALUE, uptoHookSeq: Long = Long.MAX_VALUE,
+    ): IndexResult = mutex.withLock {
+        withContext(AnalysisDispatcher.dispatcher) { run(isCancelled, progress, uptoEventSeq, uptoHookSeq) }
+    }
+
+    private class Row(val ended: Boolean, val eventTotal: Long, val hookTotal: Long, val eventMark: Long, val hookMark: Long)
+    private fun stopResult(): IndexResult = if (stoppedByDelete) IndexResult.SessionDeleted else IndexResult.Cancelled
+    private class Gone : RuntimeException()
+    private class Stopped : RuntimeException()
+
+    private fun row(db: SQLiteDatabase): Row? = db.rawQuery(
+        "SELECT ended_at IS NOT NULL, event_count, hook_count, ana_event_seq, ana_hook_seq FROM sessions WHERE id=?", arrayOf("$sessionId"),
+    ).use { c -> if (c.moveToFirst()) Row(c.getInt(0) != 0, c.getLong(1), c.getLong(2), c.getLong(3), c.getLong(4)) else null }
+
+    private suspend fun run(isCancelled: () -> Boolean, progress: (Float) -> Unit, uptoE: Long, uptoH: Long): IndexResult {
+        if (stopped) return stopResult()
+        val db = store.writableDatabase
+        try {
+            if (!started) {
+                AnalysisSchema.upgrade(db)
+                val r = row(db) ?: return IndexResult.SessionDeleted
+                val complete = r.ended && r.eventMark >= r.eventTotal && r.hookMark >= r.hookTotal
+                resetMemory()  // siempre: una instancia nueva o fallida no confía en su memoria
+                if (complete) {
+                    finished = true
+                    inWrite(db) { AnalysisSchema.ensureValFts(db, sessionId) }
+                } else {
+                    reset(db)
+                }
+                started = true
+            }
+            while (true) {
+                if (stopped) return stopResult()
+                if (isCancelled()) return IndexResult.Cancelled
+                val r = row(db) ?: return IndexResult.SessionDeleted
+                _state.value = IndexState(r.eventMark, r.eventTotal, r.hookMark, r.hookTotal)
+                progress(((r.eventMark + r.hookMark).toFloat() / (r.eventTotal + r.hookTotal).coerceAtLeast(1)).coerceIn(0f, 1f))
+                val wantE = r.eventMark < minOf(uptoE, r.eventTotal)
+                val wantH = r.hookMark < minOf(uptoH, r.hookTotal)
+                val bounded = uptoE != Long.MAX_VALUE || uptoH != Long.MAX_VALUE
+                val needsFinish = r.ended && !finished && !bounded
+                if (!wantE && !wantH && !needsFinish) return IndexResult.UpToDate
+                val evs = if (wantE) store.events(sessionId, r.eventMark, chunk) else emptyList()
+                val hks = ArrayList<HookRow>()
+                var after = r.hookMark
+                while (wantH && hks.size < chunk) {
+                    val page = store.hooks(sessionId, after, minOf(chunk - hks.size, SessionStore.MAX_HOOK_PAGE))
+                    if (page.isEmpty()) break
+                    hks += page; after = page.last().seq
+                }
+                if (evs.isEmpty() && hks.isEmpty() && !needsFinish) return IndexResult.UpToDate  // contadores por delante de las filas
+                var eMark = r.eventMark
+                for (e in evs) {
+                    if (docBytes > MAX_BATCH_TEXT) break
+                    ValueExtractor.fromEvent(e.seq, e.message).forEach(::addDoc); eMark = e.seq
+                }
+                var defs = store.hookDefs(sessionId)
+                var reloaded = false
+                var hMark = r.hookMark
+                var maxTs = Long.MIN_VALUE
+                for (h in hks) {
+                    if (docBytes > MAX_BATCH_TEXT) break
+                    if (h.hook.hookId !in defs && !reloaded) { defs = store.hookDefs(sessionId); reloaded = true }  // un reintento por lote
+                    index(defs[h.hook.hookId], h)
+                    lastHookSeq = h.seq; hMark = h.seq
+                    if (h.hook.ts > maxTs) maxTs = h.hook.ts
+                }
+                if (maxTs != Long.MIN_VALUE) edges += pairer.drain(maxTs)
+                // Último sublote de una sesión cerrada: se vacía todo en esta misma transacción.
+                // (sin datos nuevos también cierra: contadores por delante de las filas no pueden dejarlo girando)
+                val last = needsFinish && ((evs.isEmpty() && hks.isEmpty()) || (eMark >= r.eventTotal && hMark >= r.hookTotal))
+                if (last) closeAll(maxOf(lastHookSeq, r.hookTotal))
+                write(db, eMark, hMark, last)
+                yield()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Gone) {
+            clearBatch()
+            return IndexResult.SessionDeleted
+        } catch (e: Stopped) {
+            clearBatch()
+            return stopResult()
+        } catch (e: Exception) {
+            started = false  // lo calculado en memoria pudo quedar por delante de la base: la próxima vez se reconstruye
+            clearBatch()
+            Log.w("Inspector", "análisis: falló el indexado de la sesión $sessionId", e)
+            return IndexResult.Failed(e)
+        }
+    }
+
+    private fun index(def: AgentMessage.HookDef?, r: HookRow) {
+        when (def?.category) {
+            "async" -> edges += pairer.feed(def, r.hook)
+            HookToNetChunk.CATEGORY -> {
+                if (HookToNetChunk.conn(r.hook, def) != null) return
+                val m = try { HookToNetChunk.map(r.hook, def) } catch (e: Exception) { null } ?: return
+                for (x in reorder.offer(m)) assemble(x, r.seq)
+            }
+            else -> ValueExtractor.fromHook(r.seq, r.hook).forEach(::addDoc)
+        }
+    }
+
+    private fun assemble(m: HookToNetChunk.Mapped, seq: Long) {
+        val c = m.chunk
+        val encrypted = conns.getOrPut(c.connId) { !c.tls && !m.datagram && looksLikeTlsRecord(c.bytes) }
+        if (conns.size > MAX_CONNS) closeConn(conns.keys.first(), seq)
+        if (encrypted) return
+        try {
+            for (item in assembler.feed(c)) emit(item, seq)
+        } catch (e: Exception) {
+            runCatching { assembler.close(c.connId) }
+            conns.remove(c.connId)
+        }
+    }
+
+    private fun closeConn(id: Long, seq: Long) {
+        val enc = conns.remove(id)
+        if (enc == false) try { for (item in assembler.close(id)) emit(item, seq) } catch (e: Exception) { /* conexión rota */ }
+    }
+
+    private fun emit(item: NetItem, seq: Long) {
+        if (item !is HttpExchange) return
+        val s = if (closeSeq >= 0) ++closeSeq else seq
+        netRows += NetSummarizer.row(nextNetId++, s, item)
+        ValueExtractor.fromExchange(s, item).forEach(::addDoc)
+    }
+
+    /**
+     * Vaciado final. Los intercambios que salen aquí no los completó ningún gancho concreto: cada uno recibe su PROPIO
+     * `seq` de cierre (> el mayor `hooks.seq`, correlativo), así su docid y su `net_x.last_seq` no pueden chocar con
+     * nada ya escrito (ni entre sí) sea cual sea el sublote o el momento del cierre. Esos `seq` no son de ningún gancho.
+     */
+    private fun closeAll(maxHookSeq: Long) {
+        closeSeq = maxHookSeq
+        try {
+            for (m in reorder.flush()) assemble(m, maxHookSeq)
+            for (id in conns.keys.toList()) closeConn(id, maxHookSeq)
+        } finally {
+            closeSeq = -1
+        }
+        edges += pairer.finish()
+    }
+
+    private fun addDoc(d: ValDoc) {
+        docBytes += d.text.length
+        docs.merge(d.docid, d.text) { a, b -> a + "\n" + b }
+    }
+
+    /** Escritura con la sesión revisada DENTRO de la transacción (si se borró, nada se recrea) y bajo el candado de [stop]. */
+    private fun inWrite(db: SQLiteDatabase, body: () -> Unit) = ioLock.lockWith {
+        if (stopped) throw Stopped()
+        db.beginTransaction()
+        try {
+            val alive = db.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() }
+            if (!alive) throw Gone()
+            body()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Una transacción corta: documentos, filas, traspasos y marcas de agua. */
+    private fun write(db: SQLiteDatabase, eventMark: Long, hookMark: Long, last: Boolean) {
+        val fts = AnalysisSchema.valFts(sessionId)
+        inWrite(db) {
+            db.compileStatement("INSERT INTO $fts(docid, v) VALUES(?,?)").use { st ->
+                for ((id, text) in docs) { st.clearBindings(); st.bindLong(1, id); st.bindString(2, text); st.executeInsert() }
+            }
+            db.compileStatement("INSERT INTO net_x VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").use { st ->
+                for (n in netRows) {
+                    st.clearBindings(); st.bindLong(1, sessionId); st.bindLong(2, n.id); st.bindLong(3, n.connId)
+                    st.bindString(4, n.method); st.bindString(5, n.url); st.bindString(6, n.host); st.bindString(7, n.path)
+                    st.bindString(8, n.endpoint); st.bindLong(9, n.status.toLong()); st.bindLong(10, n.reqBytes)
+                    st.bindLong(11, n.respBytes); st.bindLong(12, n.startTs); st.bindLong(13, n.endTs); st.bindLong(14, n.lastSeq)
+                    st.executeInsert()
+                }
+            }
+            db.compileStatement("INSERT INTO async_edges VALUES(?,?,?,?,?,?,?,?)").use { st ->
+                for (e in edges) {
+                    st.clearBindings(); st.bindLong(1, sessionId); st.bindString(2, e.kind); st.bindLong(3, e.key)
+                    st.bindLong(4, e.postTid.toLong()); st.bindLong(5, e.postTs); st.bindLong(6, e.runTid.toLong())
+                    st.bindLong(7, e.runStart); if (e.runEnd == null) st.bindNull(8) else st.bindLong(8, e.runEnd)
+                    st.executeInsert()
+                }
+            }
+            db.execSQL("UPDATE sessions SET ana_event_seq=?, ana_hook_seq=? WHERE id=?", arrayOf<Any>(eventMark, hookMark, sessionId))
+        }
+        if (last) finished = true
+        clearBatch()
+    }
+
+    private fun clearBatch() { docs.clear(); docBytes = 0; netRows.clear(); edges.clear() }
+
+    private fun resetMemory() {
+        assembler = ConnectionAssembler(); reorder = newReorder(); conns.clear(); pairer = AsyncPairer()
+        nextNetId = 1; lastHookSeq = 0; closeSeq = -1; finished = false
+        clearBatch()
+    }
+
+    /** Vuelve a cero lo de esta sesión (base y memoria). */
+    private fun reset(db: SQLiteDatabase) {
+        inWrite(db) {
+            AnalysisSchema.dropValFts(db, sessionId)
+            db.execSQL("DELETE FROM net_x WHERE session_id=?", arrayOf<Any>(sessionId))
+            db.execSQL("DELETE FROM async_edges WHERE session_id=?", arrayOf<Any>(sessionId))
+            db.execSQL("UPDATE sessions SET ana_event_seq=0, ana_hook_seq=0 WHERE id=?", arrayOf<Any>(sessionId))
+            AnalysisSchema.ensureValFts(db, sessionId)
+        }
+        resetMemory()
+    }
+
+    companion object {
+        const val MAX_CONNS = 256
+        const val MAX_BATCH_TEXT = 4_000_000
+    }
+}

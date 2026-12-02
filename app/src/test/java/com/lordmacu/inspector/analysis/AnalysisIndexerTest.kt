@@ -1,0 +1,286 @@
+package com.lordmacu.inspector.analysis
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import com.lordmacu.inspector.store.AnalysisSchema
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.wire.AgentMessage.Enter
+import com.lordmacu.inspector.wire.AgentMessage.Hook
+import com.lordmacu.inspector.wire.AgentMessage.HookDef
+import com.lordmacu.inspector.wire.WireValue
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import kotlin.concurrent.thread
+
+@RunWith(RobolectricTestRunner::class)
+class AnalysisIndexerTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private var n = 0
+    private fun store() = SessionStore(ctx, "com.test.ix${n++}")
+    private fun enter(ts: Long, v: String) = Enter(ts, 1, 0, 1, listOf(WireValue.Str(v, false)))
+    private fun count(db: SQLiteDatabase, sql: String) = db.rawQuery(sql, null).use { it.moveToFirst(); it.getLong(0) }
+    private fun ftsSql(db: SQLiteDatabase, id: Long) =
+        db.rawQuery("SELECT sql FROM sqlite_master WHERE name='val_fts_$id'", null).use { if (it.moveToFirst()) it.getString(0) else null }
+
+    @After fun reset() { AnalysisSchema.failTokenizerForTest = null }
+
+    @Test fun indexesAndMatches() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(enter(1, "hola"), enter(2, "fx-origen-7731")))
+        assertTrue(AnalysisIndexer(s, id).catchUp())
+        val hit = s.readableDatabase.rawQuery("SELECT docid FROM val_fts_$id WHERE val_fts_$id MATCH ?", arrayOf("\"fx origen 7731\"")).use {
+            buildList { while (it.moveToNext()) add(it.getLong(0)) }
+        }
+        assertEquals(listOf(ValueExtractor.docid(2, 0, 0)), hit)
+    }
+
+    @Test fun netAndAsyncRowsIndexed() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        val req = "GET /items/42 HTTP/1.1\r\nHost: h.test\r\n\r\n".toByteArray()
+        val body = "{\"t\":\"fx-red-5521\"}"
+        val resp = "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n$body".toByteArray()
+        fun b(x: ByteArray) = WireValue.Bytes(x, false, x.size.toLong())
+        s.appendBatch(
+            id,
+            listOf(
+                HookDef(1, "net", "tls.write"), HookDef(2, "net", "tls.read"),
+                HookDef(3, "async", "async.msg.post"), HookDef(4, "async", "async.msg.run"),
+                Hook(10, 1, 1, 0, 5, listOf(b(req))), Hook(20, 1, 2, 1, 5, listOf(b(resp))),
+                Hook(30, 1, 3, 0, 0, listOf(WireValue.Obj("Lm;", 7))), Hook(40, 2, 4, 0, 0, listOf(WireValue.Obj("Lm;", 7))),
+                Hook(50, 2, 4, 1, 0, emptyList()),
+            ),
+        )
+        s.closeSession(id, 100, 0)
+        assertTrue(AnalysisIndexer(s, id).catchUp())
+        val db = s.readableDatabase
+        assertEquals("GET h.test/items/{n}", db.rawQuery("SELECT endpoint FROM net_x", null).use { it.moveToFirst(); it.getString(0) })
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx red 5521\"'"))
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM async_edges WHERE post_tid=1 AND run_tid=2 AND run_end=50"))
+    }
+
+    @Test fun cancelResumeNoDuplicates() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, (1..1000).map { enter(it.toLong(), "valor-$it") })
+        val ix = AnalysisIndexer(s, id, chunk = 100)
+        var calls = 0
+        assertFalse(ix.catchUp({ ++calls > 3 }))
+        val mid = count(s.readableDatabase, "SELECT ana_event_seq FROM sessions")
+        assertTrue(mid in 1..999)
+        assertTrue(ix.catchUp())
+        val db = s.readableDatabase
+        assertEquals(1000, count(db, "SELECT COUNT(*) FROM val_fts_${id}_docsize"))
+        assertEquals(1000, count(db, "SELECT ana_event_seq FROM sessions"))
+        assertTrue(ix.state.value.upToDate)
+        // una instancia nueva (sesión viva, marcas a medias) reconstruye sin duplicar
+        s.appendBatch(id, listOf(enter(2000, "mas-datos")))
+        assertTrue(AnalysisIndexer(s, id).catchUp())
+        assertEquals(1001, count(db, "SELECT COUNT(*) FROM val_fts_${id}_docsize"))
+    }
+
+    @Test fun deleteSessionDropsFtsTable() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(enter(1, "abcdef")))
+        AnalysisIndexer(s, id).catchUp()
+        assertTrue(ftsSql(s.readableDatabase, id) != null)
+        s.delete(id)
+        assertNull(ftsSql(s.readableDatabase, id))
+    }
+
+    @Test fun tokenizerFallbackToSimple() = runBlocking {
+        AnalysisSchema.failTokenizerForTest = "unicode61"
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(enter(1, "abcdef")))
+        assertTrue(AnalysisIndexer(s, id).catchUp())
+        assertTrue(ftsSql(s.readableDatabase, id)!!.contains("simple"))
+    }
+
+    /** Opt-in (-Dinspector.perf=true): el grabador no espera al indexador. */
+    @Test fun recorderNotBlocked() {
+        assumeTrue(System.getProperty("inspector.perf") == "true")
+        // Mismo montaje en ambos almacenes (precarga + calentamiento); 200 appendBatch pequeños; se compara la latencia MÁXIMA
+        // por lote (la espera por el candado de escritura), mediana de 3 repeticiones.
+        fun small(base: Long) = (1..100).map { enter(base + it, "valor-${base + it}") }
+        fun prepare(): Pair<SessionStore, Long> {
+            val s = store(); val id = s.openSession("1", 1, 1)
+            for (k in 0 until 10) s.appendBatch(id, (1..20_000).map { enter(k * 20_000L + it, "precarga-${k * 20_000L + it}") })
+            for (k in 0 until 30) s.appendBatch(id, small(1_000_000L + k * 100))
+            return s to id
+        }
+        fun loop(s: SessionStore, id: Long): List<Long> = (0 until 200).map { k ->
+            Thread.sleep(10)  // cadencia del grabador; no cuenta en la latencia
+            val t = System.nanoTime(); s.appendBatch(id, small(2_000_000L + k * 100)); System.nanoTime() - t
+        }
+        val maxWithout = ArrayList<Long>(); val maxWith = ArrayList<Long>()
+        repeat(3) {
+            val (a, ida) = prepare()
+            maxWithout += loop(a, ida).max()
+            val (b, idb) = prepare()
+            val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+            val th = thread { runBlocking { AnalysisIndexer(b, idb).catchUp({ cancel.get() }) } }
+            val lat = loop(b, idb)
+            val mark = count(b.readableDatabase, "SELECT ana_event_seq FROM sessions WHERE id=$idb")
+            val total = count(b.readableDatabase, "SELECT event_count FROM sessions WHERE id=$idb")
+            cancel.set(true); th.join()
+            assertTrue("el indexador no avanzó durante el bucle (marca $mark)", mark > 0)
+            assertTrue("el indexador ya había terminado ($mark de $total): sin solapamiento", mark < total)
+            maxWith += lat.max()
+        }
+        val mWithout = maxWithout.sorted()[1]; val mWith = maxWith.sorted()[1]
+        System.err.println("PERF recorderNotBlocked: max por lote con indexador ${mWith / 1_000_000.0} ms (${maxWith.map { it / 1_000_000 }}), sin ${mWithout / 1_000_000.0} ms (${maxWithout.map { it / 1_000_000 }})")
+        assertTrue("max con $mWith ns vs sin $mWithout ns", mWith <= maxOf(mWithout * 3, 15_000_000L))
+    }
+
+    private fun b(x: ByteArray) = WireValue.Bytes(x, false, x.size.toLong())
+    private fun req(path: String) = "GET $path HTTP/1.1\r\nHost: h.test\r\n\r\n".toByteArray()
+    private fun resp(body: String) = "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n$body".toByteArray()
+    private val netDefs = listOf(HookDef(1, "net", "tls.write"), HookDef(2, "net", "tls.read"), HookDef(3, "net", "socket.write"))
+
+    @Test fun closeFlushDoesNotCollideWithLastHookExchange() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        // conexión 6: respuesta incompleta (se vacía al cerrar); conexión 5: el ÚLTIMO gancho completa un intercambio
+        s.appendBatch(
+            id,
+            netDefs + listOf(
+                Hook(10, 1, 1, 0, 6, listOf(b(req("/lento")))),
+                Hook(11, 1, 2, 1, 6, listOf(b("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nparcial".toByteArray()))),
+                Hook(20, 1, 1, 0, 5, listOf(b(req("/ok")))),
+                Hook(21, 1, 2, 1, 5, listOf(b(resp("{\"t\":\"fx-final-9911\"}")))),
+            ),
+        )
+        s.closeSession(id, 100, 0)
+        val ix = AnalysisIndexer(s, id)
+        assertEquals(IndexResult.UpToDate, ix.index())
+        val db = s.readableDatabase
+        assertTrue(count(db, "SELECT COUNT(*) FROM net_x") >= 1)
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx final 9911\"'"))
+        assertEquals(IndexResult.UpToDate, AnalysisIndexer(s, id).index())  // reanudar una sesión completa no hace nada
+    }
+
+    @Test fun tlsRecordConnectionSkipped() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        val rec = byteArrayOf(0x17, 3, 3, 0, 5, 1, 2, 3, 4, 5)
+        s.appendBatch(id, netDefs + Hook(10, 1, 3, 0, 9, listOf(b(rec))) + Hook(11, 1, 3, 0, 9, listOf(b(req("/x")))))
+        s.closeSession(id, 100, 0)
+        assertEquals(IndexResult.UpToDate, AnalysisIndexer(s, id).index())
+        assertEquals(0, count(s.readableDatabase, "SELECT COUNT(*) FROM net_x"))
+    }
+
+    @Test fun manyOpenConnectionsAreBounded() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        val n = AnalysisIndexer.MAX_CONNS + 44
+        val hooks = ArrayList<com.lordmacu.inspector.wire.AgentMessage>(netDefs)
+        // n conexiones con pedido y sin respuesta (se desalojan las más viejas) y, al final, un intercambio completo
+        for (c in 1..n) hooks += Hook(10L + c, 1, 1, 0, c.toLong(), listOf(b(req("/c$c"))))
+        hooks += Hook(5000, 1, 1, 0, 9999, listOf(b(req("/final"))))
+        hooks += Hook(5001, 1, 2, 1, 9999, listOf(b(resp("{\"v\":\"fx-tras-evict-4417\"}"))))
+        s.appendBatch(id, hooks)
+        s.closeSession(id, 6000, 0)
+        assertEquals(IndexResult.UpToDate, AnalysisIndexer(s, id, chunk = 100).index())
+        val db = s.readableDatabase
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM net_x WHERE path='/final' AND status=200"))
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx tras evict 4417\"'"))
+        assertEquals(count(db, "SELECT COUNT(*) FROM net_x"), count(db, "SELECT COUNT(DISTINCT last_seq) FROM net_x"))
+    }
+
+    private val partial = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nparcial".toByteArray()
+
+    @Test fun liveIndexedThenClosedFlushDoesNotCollide() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(
+            id,
+            netDefs + listOf(
+                Hook(10, 1, 1, 0, 6, listOf(b(req("/lento")))), Hook(11, 1, 2, 1, 6, listOf(b(partial))),
+                Hook(20, 1, 1, 0, 5, listOf(b(req("/ok")))), Hook(21, 1, 2, 1, 5, listOf(b(resp("{\"t\":\"fx-viva-3302\"}")))),
+            ),
+        )
+        val ix = AnalysisIndexer(s, id, chunk = 2)
+        assertEquals(IndexResult.UpToDate, ix.index())  // sesión viva: marcas al día, sin vaciar
+        s.closeSession(id, 100, 0)
+        assertEquals(IndexResult.UpToDate, ix.index())  // cierre: vacía con seq propios
+        val db = s.readableDatabase
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx viva 3302\"'"))
+        assertEquals(count(db, "SELECT COUNT(*) FROM net_x"), count(db, "SELECT COUNT(DISTINCT last_seq) FROM net_x"))
+        assertTrue(count(db, "SELECT COUNT(*) FROM net_x") >= 1)
+    }
+
+    @Test fun tailEventsOnlyBatchFlushDoesNotCollide() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(
+            id,
+            netDefs + listOf(
+                Hook(10, 1, 1, 0, 6, listOf(b(req("/lento")))), Hook(11, 1, 2, 1, 6, listOf(b(partial))),
+                Hook(20, 1, 1, 0, 5, listOf(b(req("/ok")))), Hook(21, 1, 2, 1, 5, listOf(b(resp("{\"t\":\"fx-cola-5518\"}")))),
+            ) + (1..10).map { enter(100L + it, "evento-$it") },
+        )
+        s.closeSession(id, 1000, 0)
+        assertEquals(IndexResult.UpToDate, AnalysisIndexer(s, id, chunk = 2).index())
+        val db = s.readableDatabase
+        assertEquals(1, count(db, "SELECT COUNT(*) FROM val_fts_$id WHERE val_fts_$id MATCH '\"fx cola 5518\"'"))
+        assertEquals(10, count(db, "SELECT ana_event_seq FROM sessions"))
+        assertEquals(count(db, "SELECT COUNT(*) FROM net_x"), count(db, "SELECT COUNT(DISTINCT last_seq) FROM net_x"))
+    }
+
+    @Test fun retryAfterInBatchFailureRebuilds() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(enter(1, "primero")))
+        val ix = AnalysisIndexer(s, id)
+        assertTrue(ix.catchUp())
+        s.writableDatabase.execSQL("DROP TABLE val_fts_$id")  // el siguiente lote falla al insertar
+        s.appendBatch(id, listOf(enter(2, "segundo")))
+        assertTrue(ix.index() is IndexResult.Failed)
+        assertEquals(IndexResult.UpToDate, ix.index())
+        assertEquals(2, count(s.readableDatabase, "SELECT COUNT(*) FROM val_fts_${id}_docsize"))
+    }
+
+    @Test fun asyncRunStillOpenAtFinalBatch() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(
+            id,
+            listOf(
+                HookDef(1, "async", "async.msg.post"), HookDef(2, "async", "async.msg.run"),
+                Hook(10, 1, 1, 0, 0, listOf(WireValue.Obj("Lm;", 7))), Hook(20, 2, 2, 0, 0, listOf(WireValue.Obj("Lm;", 7))),
+            ),
+        )
+        s.closeSession(id, 100, 0)
+        assertEquals(IndexResult.UpToDate, AnalysisIndexer(s, id).index())
+        assertEquals(1, count(s.readableDatabase, "SELECT COUNT(*) FROM async_edges WHERE post_tid=1 AND run_tid=2 AND run_end IS NULL"))
+    }
+
+    @Test fun deletedSessionTypedAndNoOrphanTable() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(enter(1, "abcdef")))
+        val live = AnalysisIndexer(s, id)
+        assertTrue(live.catchUp())
+        s.delete(id)
+        assertEquals(IndexResult.SessionDeleted, live.index())  // `delete` lo detuvo y guardó el motivo
+        var thrownLive = false
+        try { live.ensureIndexed() } catch (e: SessionDeletedException) { thrownLive = true }
+        assertTrue(thrownLive)
+        val fresh = AnalysisIndexer(s, id)
+        assertEquals(IndexResult.SessionDeleted, fresh.index())
+        var thrown = false
+        try { fresh.ensureIndexed() } catch (e: SessionDeletedException) { thrown = true }
+        assertTrue(thrown)
+        assertNull(ftsSql(s.readableDatabase, id))
+    }
+
+    @Test fun ensureIndexedUpToSeqStopsEarly() = runBlocking {
+        val s = store(); val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, (1..50).map { enter(it.toLong(), "valor-$it") })
+        val ix = AnalysisIndexer(s, id, chunk = 10)
+        ix.ensureIndexed(uptoEventSeq = 20)
+        val mark = count(s.readableDatabase, "SELECT ana_event_seq FROM sessions")
+        assertTrue("marca $mark", mark in 20..49)
+        ix.ensureIndexed()
+        assertEquals(50, count(s.readableDatabase, "SELECT ana_event_seq FROM sessions"))
+    }
+}
