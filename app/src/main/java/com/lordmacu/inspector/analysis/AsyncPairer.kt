@@ -21,7 +21,7 @@ data class AsyncEdge(val kind: String, val key: Long, val postTid: Int, val post
  * Cierre de `async.msg.run`/`async.co.run` (retorno) por hilo con una pila (no por hash; anidados bien); `exec.run` abre y
  * `exec.done` cierra en el mismo hilo (si llega otro `run` sin `done`, el anterior sale con `runEnd = null`);
  * `thread.begin/end` por hash del hilo.
- * Los pares salen al CERRAR; [flush] vacía la ventana y emite lo abierto con `runEnd = null`.
+ * Los pares salen al CERRAR; [finish] vacía la ventana y emite lo abierto con `runEnd = null`.
  *
  * Memoria acotada: [MAX_HELD] eventos en la ventana, [MAX_PENDING_PER_KEY] publicaciones por clave, [MAX_KEYS] claves
  * (al pasarlo se descarta lo pendiente; colisiones de hash: FIFO por clave), [MAX_OPEN] ejecuciones abiertas por hilo (más
@@ -53,8 +53,26 @@ class AsyncPairer {
         return out
     }
 
-    /** Vacía la ventana y devuelve lo que sigue abierto (sin cierre visto), con `runEnd = null`. */
-    fun flush(): List<AsyncEdge> {
+    /**
+     * Seguro tras CADA lote del indexador incremental: procesa los eventos retenidos con `ts < untilTs - REORDER_NS` (nada
+     * más viejo puede llegar ya, dado el desorden máximo) y devuelve sus pares cerrados. Conserva pilas y ejecuciones abiertas.
+     * `untilTs` = mayor `ts` visto en la lectura (o el reloj actual en una sesión viva).
+     */
+    fun drain(untilTs: Long): List<AsyncEdge> {
+        val out = ArrayList<AsyncEdge>()
+        while (heap.isNotEmpty() && heap.peek().h.ts < untilTs - REORDER_NS) {
+            val e = heap.poll()
+            process(e.def, e.h, out)
+        }
+        return out
+    }
+
+    /**
+     * FIN DE SESIÓN (llamar UNA vez, no por lote): vacía la ventana, cierra lo abierto con `runEnd = null` y limpia pilas.
+     * Con el indexador incremental: `feed` por gancho, `drain` por lote, `finish` solo al cerrar la sesión; los pares pueden
+     * llegar con hasta [REORDER_NS] de retraso respecto al gancho que los cierra.
+     */
+    fun finish(): List<AsyncEdge> {
         val out = ArrayList<AsyncEdge>()
         while (heap.isNotEmpty()) {
             val e = heap.poll()
@@ -102,7 +120,7 @@ class AsyncPairer {
     private fun take(kind: String, key: Long, runTs: Long): Post {
         val q = pending[kind to key]
         if (q != null) {
-            while (q.isNotEmpty() && runTs - q.first().ts > MAX_POST_AGE_NS) q.removeFirst()
+            if (kind != "msg") while (q.isNotEmpty() && runTs - q.first().ts > MAX_POST_AGE_NS) q.removeFirst()
             if (q.isNotEmpty() && q.first().ts <= runTs) {
                 val p = q.removeFirst()
                 if (q.isEmpty()) pending.remove(kind to key)

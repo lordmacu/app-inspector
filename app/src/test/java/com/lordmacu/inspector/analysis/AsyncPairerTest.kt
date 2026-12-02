@@ -22,7 +22,7 @@ class AsyncPairerTest {
         val d = defs.getValue(name)
         out += p.feed(d, Hook(ts, tid, d.hookId, phase, obj, if (hash == null) emptyList() else listOf(WireValue.Obj("Lx;", hash))))
     }
-    private fun all(): List<AsyncEdge> { out += p.flush(); return out.sortedBy { it.runStart } }
+    private fun all(): List<AsyncEdge> { out += p.finish(); return out.sortedBy { it.runStart } }
     private val s = 1_000_000_000L
 
     @Test fun msgPostThenRun() {
@@ -84,7 +84,7 @@ class AsyncPairerTest {
     @Test fun missingReturnFlushedOpen() {
         h("async.msg.post", 1, 1, hash = 1); h("async.msg.run", 2, 2, hash = 1)
         assertNull(all().single().runEnd)
-        assertEquals(emptyList<AsyncEdge>(), p.flush())
+        assertEquals(emptyList<AsyncEdge>(), p.finish())
     }
 
     @Test fun hashCollisionPairsFifoPerKey() {  // dos Runnables distintos con el mismo hash: por orden
@@ -110,5 +110,20 @@ class AsyncPairerTest {
         for (i in 0 until 100) h("async.exec.post", 1, i.toLong(), hash = 5)
         h("async.exec.run", 2, 1000, hash = 5); h("async.exec.done", 2, 1001)
         assertEquals(84L, all().single().postTs)
+    }
+
+    @Test fun drainEmitsOldPairsAndKeepsOpenRuns() {
+        h("async.msg.post", 1, 10, hash = 7); h("async.msg.run", 2, 20, hash = 7); h("async.msg.run", 2, 30, phase = 1)
+        h("async.msg.run", 3, 40, hash = 8)  // abierto
+        assertEquals(emptyList<AsyncEdge>(), p.drain(30))  // dentro de la ventana de reorden: aún no
+        out += p.drain(40 + AsyncPairer.REORDER_NS + 1)
+        assertEquals(1, out.size); assertEquals(30L, out[0].runEnd)
+        h("async.msg.run", 3, 50, phase = 1)  // la pila abierta sobrevivió al drain
+        assertEquals(listOf(30L, 50L), all().map { it.runEnd })
+    }
+
+    @Test fun delayedMsgPostIsNotDroppedByAge() {
+        h("async.msg.post", 1, 0, hash = 7); h("async.msg.run", 2, 40 * s, hash = 7); h("async.msg.run", 2, 41 * s, phase = 1)
+        assertEquals(1, all().single().postTid)
     }
 }

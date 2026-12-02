@@ -61,10 +61,16 @@ class JankDetectorTest {
         assertEquals(1L, JankDetector.detect(1, listOf(early), listOf(run(1, 0, 80)))[0].responsibleKey)
     }
 
-    @Test fun smallThresholdIsRejected() {
-        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
-            JankDetector.detect(1, emptyList(), emptyList(), thresholdNs = 4_000_000)
-        }
+    @Test fun smallThresholdWarnsInsteadOfThrowing() {
+        val r = JankDetector.analyze(1, emptyList(), emptyList(), thresholdNs = 4_000_000)
+        assertEquals(true, r.warning != null); assertNull(JankDetector.analyze(1, emptyList(), emptyList()).warning)
+    }
+
+    @Test fun unclosedRunMidSessionEndsAtNextRunAndIsFlagged() {
+        val open = AsyncEdge("msg", 1, 9, 0, 1, 100 * ms, null)
+        val j = JankDetector.detect(1, emptyList(), listOf(open, run(1, 300, 305), run(1, 400, 405)), mainLastTs = 10_000 * ms)
+        assertEquals(1, j.size); assertEquals(305 * ms, j[0].endTs); assertEquals(true, j[0].unclosed)
+        assertEquals(false, JankDetector.detect(1, emptyList(), listOf(run(1, 0, 80)))[0].unclosed)
     }
 
     @Test fun noCoveringFrameMeansNullResponsible() {
