@@ -1,13 +1,14 @@
 package com.lordmacu.inspector.store
 
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 
 /** Tablas v7 del análisis (índice de valores, red, traspasos, perfil). Solo crea: idempotente y sin tocar nada existente. */
 object AnalysisSchema {
     private const val FK = "session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE"
 
-    /** Prueba: fuerza el fallo de `unicode61` para ejercitar el respaldo `simple`. */
-    @Volatile internal var failUnicode61 = false
+    /** SOLO PRUEBAS: el tokenizador con este nombre falla como si no existiera (ejercita el respaldo `simple`). */
+    @Volatile internal var failTokenizerForTest: String? = null
 
     fun upgrade(db: SQLiteDatabase) {
         db.execSQL(
@@ -42,11 +43,15 @@ object AnalysisSchema {
     /** Nombre de la tabla FTS4 sin contenido de la sesión (se crea si falta; `simple` si `unicode61` no está). */
     fun ensureValFts(db: SQLiteDatabase, sessionId: Long): String {
         val name = valFts(sessionId)
-        try {
-            check(!failUnicode61) { "unicode61 forzado a fallar" }
-            db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS $name USING fts4(content=\"\", v, tokenize=unicode61)")
-        } catch (e: Exception) {
-            db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS $name USING fts4(content=\"\", v, tokenize=simple)")
+        for (tk in listOf("unicode61", "simple")) {
+            try {
+                if (failTokenizerForTest == tk) throw SQLiteException("unknown tokenizer: $tk")
+                db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS $name USING fts4(content=\"\", v, tokenize=$tk)")
+                return name
+            } catch (e: SQLiteException) {
+                // solo el tokenizador ausente justifica el respaldo; cualquier otro error (disco lleno...) sube
+                if (tk == "simple" || e.message?.contains("tokenizer", ignoreCase = true) != true) throw e
+            }
         }
         return name
     }

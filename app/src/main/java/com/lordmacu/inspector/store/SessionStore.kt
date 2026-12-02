@@ -528,6 +528,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
 
     /** Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. */
     fun delete(sessionId: Long) {
+        stopIndexers(sessionId)
         val db = writableDatabase
         while (db.delete(
                 "hooks", "rowid IN (SELECT rowid FROM hooks WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
@@ -538,8 +539,29 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             ) > 0
         ) Unit
         synchronized(trackers) { trackers.remove(sessionId) }
-        AnalysisSchema.dropValFts(db, sessionId)
-        db.delete("sessions", "id=?", arrayOf("$sessionId"))
+        // Fila y tabla FTS juntas: el indexador revisa la fila dentro de su propia transacción de escritura.
+        db.beginTransaction()
+        try {
+            db.delete("sessions", "id=?", arrayOf("$sessionId"))
+            AnalysisSchema.dropValFts(db, sessionId)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Indexadores de análisis vivos de esta base (débiles): `delete` y `close` los detienen antes de tocar nada. */
+    internal val indexers: MutableSet<com.lordmacu.inspector.analysis.AnalysisIndexer> =
+        java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(java.util.WeakHashMap()))
+
+    internal fun stopIndexers(sessionId: Long?) {
+        val l = synchronized(indexers) { indexers.filter { sessionId == null || it.sessionId == sessionId } }
+        l.forEach { it.stop() }
+    }
+
+    override fun close() {
+        stopIndexers(null)
+        super.close()
     }
 
     companion object {
