@@ -255,4 +255,42 @@ class WireDecoderTest {
             WireDecoder.decode(b.bytes()),
         )
     }
+
+    @Test fun modifiedUtf8FromJni() {  // GetStringUTFRegion: NUL = C0 80, emoji = dos sustitutos de 3 bytes
+        val b = B().u8(0x0c).u32(1).u8(0).u32(0).u64(0).u32(10).raw(hex("61 c0 80 ed a0 bd ed b8 80 62"))
+        val emoji = String(Character.toChars(0x1F600))
+        assertEquals("a\u0000" + emoji + "b", (WireDecoder.decode(b.bytes()) as ReplyStatus).message)
+        val std = B().u8(0x0c).u32(1).u8(0).u32(0).u64(0).u32(4).raw(hex("f0 9f 98 80"))   // UTF-8 estándar
+        assertEquals(emoji, (WireDecoder.decode(std.bytes()) as ReplyStatus).message)
+    }
+
+    @Test fun invalidArrayLenAndHostileListsAreRejected() {
+        assertThrows(ProtocolException::class.java) {
+            WireDecoder.decode(B().u8(0x0e).u32(1).u64(1).str("La;").u32(0).u64(0).u32(-5).u32(0).u16(0).bytes())
+        }
+        assertThrows(ProtocolException::class.java) { WireDecoder.decode(B().u8(0x0d).u32(1).u64(0).u64(0).u64(0).u16(65535).bytes()) }
+        assertThrows(ProtocolException::class.java) { WireDecoder.decode(B().u8(0x0c).u32(1).u8(0).u32(0).u64(0).u32(-1).bytes()) }
+    }
+
+    @Test fun messageSizeCoversNewTypes() {
+        val msgs = listOf(
+            AgentCaps(1), ReplyStatus(1, 0, 0, 0, "ok"), HeapHistoResult(1, 0, 0, 0, listOf(HistoRow("La;", 1, 1))),
+            HeapObject(1, 1, "La;", 1, 1, null, 0, listOf(HeapField("x", "I", WireValue.IntV(1)))),
+            HeapRefs(1, 0, listOf(HeapRef(0, 1, "La;", 1, "x"))),
+            AllocStats(1, 0, 1, 1, 1, 1, 1, 0, listOf(HistoRow("La;", 1, 1)), listOf(AllocSite("La;", 1, 1, listOf(AllocFrame("La;", "m", 1))))),
+        )
+        for (m in msgs) assertTrue(m.toString(), MessageSize.of(m) > 0)
+        assertTrue(MessageSize.of(msgs[3]) > MessageSize.of(msgs[0]))
+    }
+
+    @Test fun mutf8RejectsOverlongAndLoneSurrogates() {
+        fun msg(h: String) = (WireDecoder.decode(B().u8(0x0c).u32(1).u8(0).u32(0).u64(0).u32(hex(h).size).raw(hex(h)).bytes()) as ReplyStatus).message
+        val fffd = "\uFFFD"
+        assertEquals(fffd + fffd, msg("c1 81").let { if (it.length == 2) it else "x" })   // C1 81 sobrelargo (dos bytes inválidos)
+        assertEquals("\u0000", msg("c0 80"))                                          // NUL de JNI sigue válido
+        assertTrue(msg("c0 81").all { it == '\uFFFD' })                               // otro C0 es sobrelargo
+        assertEquals(fffd, msg("e0 80 80"))                                           // 3 bytes que codifican 0: sobrelargo
+        assertEquals(fffd, msg("ed a0 bd"))                                           // sustituto alto suelto
+        assertEquals(fffd, msg("ed b8 80"))                                           // sustituto bajo suelto
+    }
 }

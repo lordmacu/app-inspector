@@ -55,4 +55,45 @@ class CopyCodecTest {
         // Sin el último nodo, el hijo del nodo 1 (nodo 2) falta.
         assertNull(CopyCodec.decode(full.copyOf(full.size - 1)).nodes[1].fields[1].child)
     }
+
+    @Test fun goldenFieldDetails() {
+        val c = CopyCodec.decode(golden)
+        val n = c.nodes.single()
+        assertEquals(1, n.hash)
+        assertEquals(listOf("I", "Ljava/lang/String;", "La;"), n.fields.map { it.type })
+        assertNull(n.fields[1].child)
+        assertEquals(1, c.declaredNodes); assertFalse(c.truncated)
+    }
+
+    @Test fun truncatedFlagAndHeaderKeepsStep() {
+        val c = CopyCodec.decode(golden.copyOf(golden.size - 1))
+        assertTrue(c.truncated); assertEquals(1, c.declaredNodes); assertEquals(0, c.nodes.size); assertEquals("ret", c.step)
+        val h = CopyCodec.decode(golden.copyOf(12))  // corta dentro de la cabecera, ya leído el paso
+        assertTrue(h.truncated); assertEquals("ret", h.step)
+        assertTrue(CopyCodec.decode(ByteArray(0)).truncated)
+        val extra = CopyCodec.decode(golden + byteArrayOf(0, 0))  // bytes de sobra: se toleran, no es un corte
+        assertFalse(extra.truncated); assertEquals(2, extra.extraBytes)
+    }
+
+    @Test fun versionMismatchThrows() {
+        assertThrows(ProtocolException::class.java) { CopyCodec.decode(golden.copyOf().also { it[0] = 2 }) }
+    }
+
+    @Test fun corruptionThrowsInsteadOfTruncating() {
+        // El tag del value de x (INT = 2) va justo después de `ffff`, tras el tipo "I".
+        val at = golden.indices.first { golden[it] == 0x49.toByte() && golden[it + 1] == 0xFF.toByte() } + 3
+        assertEquals(2, golden[at].toInt())
+        assertThrows(ProtocolException::class.java) { CopyCodec.decode(golden.copyOf().also { it[at] = 99 }) }
+    }
+
+    @Test fun hostileBodiesDoNotAllocateOrThrow() {
+        val header = byteArrayOf(1, 0) + s("r") + byteArrayOf(-1, -1, 1)   // raíz null
+        val huge = CopyCodec.decode(header + byteArrayOf(-1, -1))            // declared = 65535, cuerpo vacío
+        assertEquals(65535, huge.declaredNodes); assertTrue(huge.truncated); assertEquals(0, huge.nodes.size)
+        val bigStr = CopyCodec.decode(header + byteArrayOf(1, 0) + u32(0x7FFFFFFF))  // largo gigante = corte
+        assertTrue(bigStr.truncated)
+        val manyFields = CopyCodec.decode(header + byteArrayOf(1, 0) + s("La;") + u32(1) + u32(-1) + byteArrayOf(-1, -1))
+        assertTrue(manyFields.truncated); assertEquals(0, manyFields.nodes.size)
+        assertThrows(ProtocolException::class.java) { CopyCodec.decode(header + byteArrayOf(1, 0) + u32(-7)) }
+    }
 }
