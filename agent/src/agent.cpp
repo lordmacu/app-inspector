@@ -478,9 +478,14 @@ void JNICALL serverThread(jvmtiEnv*, JNIEnv*, void* arg) {
   serverLoop(static_cast<int>(reinterpret_cast<intptr_t>(arg)), gOpt.uid, hooks);
 }
 
+// Corre con el lock del loader tomado: sin excepciones hacia libc y pocas asignaciones (solo nombres con ".so"; el
+// clasificador los vuelve a mirar por nombre de archivo).
 int dlCollect(dl_phdr_info* info, size_t, void* arg) {
-  if (info->dlpi_name && info->dlpi_name[0] == '/') static_cast<std::vector<std::string>*>(arg)->emplace_back(info->dlpi_name);
-  return 0;
+  try {
+    const char* n = info->dlpi_name;
+    if (n && n[0] == '/' && std::strstr(n, ".so")) static_cast<std::vector<std::string>*>(arg)->emplace_back(n);
+    return 0;
+  } catch (...) { return 1; }
 }
 
 // /proc/self/maps (los .so sueltos) + dl_iterate_phdr (los de dentro del APK: maps solo muestra base.apk).
@@ -489,10 +494,11 @@ std::vector<NativeLib> scanNativeNow() {
   if (FILE* f = fopen("/proc/self/maps", "r")) {
     char buf[8192];
     size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) maps.append(buf, n);
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && maps.size() < (8u << 20)) maps.append(buf, n);
     fclose(f);
   }
   std::vector<std::string> paths = pathsFromMaps(maps);
+  paths.reserve(paths.size() + 512);
   dl_iterate_phdr(dlCollect, &paths);
   return scanPaths(paths);
 }
@@ -515,7 +521,7 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
       lastScan = now;
       try {
         std::vector<NativeLib> cur = scanNativeNow();
-        bool changed = first ? !cur.empty() : cur.size() != last.size();
+        bool changed = !cur.empty() && (first || cur.size() != last.size());
         for (size_t i = 0; !changed && i < cur.size(); i++)
           changed = cur[i].kind != last[i].kind || cur[i].path != last[i].path;
         if (changed || (client && !cur.empty())) {
@@ -529,7 +535,10 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
         first = false;
       } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
     }
-    struct timespec ts{0, 200'000'000};
+    // 200 ms solo mientras hay marcas recientes; en reposo 1 s. Ventana de carga: una .so cargada por dlopen desde
+    // codigo nativo (sin Runtime.loadLibrary0, p. ej. libapp.so de Flutter o WebView) no marca nada: aparece en el
+    // respaldo de 30 s o al reconectar.
+    struct timespec ts{follow > 0 ? 0 : 1, follow > 0 ? 200'000'000 : 0};
     nanosleep(&ts, nullptr);
   }
 }

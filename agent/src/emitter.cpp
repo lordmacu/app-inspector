@@ -248,7 +248,7 @@ DropCounts countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes) {
     if (n < 5 || p + n > b.size()) break;
     uint8_t type = b[p + 4];
     if (p + n > sentBytes && type != MSG_HELLO && type != MSG_METHOD_DEF && type != MSG_DROPPED && type != MSG_HOOK_DEF &&
-        type != MSG_HOOKS_RESULT && type != kMsgIndirect)
+        type != MSG_HOOKS_RESULT && type != MSG_NATIVE_LIBS && type != kMsgIndirect)
       lost.add(channelOf(type));
     p += n;
   }

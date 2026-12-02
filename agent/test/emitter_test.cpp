@@ -148,6 +148,7 @@ TEST_CASE("v2: DROPPED lleva total, traza y ganchos") {
 TEST_CASE("v2: canal de cada trama por su tipo") {
   CHECK(insp::channelOf(insp::MSG_HOOK) == insp::Channel::Hooks);
   CHECK(insp::channelOf(insp::MSG_HOOK_DEF) == insp::Channel::Hooks);
+  CHECK(insp::channelOf(insp::MSG_NATIVE_LIBS) == insp::Channel::Hooks);
   CHECK(insp::channelOf(insp::MSG_ENTER) == insp::Channel::Trace);
   CHECK(insp::channelOf(insp::MSG_THREAD) == insp::Channel::Trace);
 }

@@ -18,7 +18,7 @@ int classify(std::string_view path, std::string_view f) {
   if (f == "libunity.so") return static_cast<int>(NativeKind::Unity);
   if ((f == "libwebviewchromium.so" || (starts(f, "libmonochrome") && hasSo(f)))) return static_cast<int>(NativeKind::WebView);
   if ((starts(f, "libssl") || starts(f, "libcrypto")) && hasSo(f)) {
-    for (const char* sys : {"/system/", "/system_ext/", "/apex/", "/vendor/", "/product/"})
+    for (const char* sys : {"/system/", "/system_ext/", "/apex/", "/vendor/", "/product/", "/odm/"})
       if (starts(path, sys)) return 0;  // el del sistema (Conscrypt/BoringSSL de la plataforma) lo cubren los ganchos Java
     return static_cast<int>(NativeKind::OwnSsl);
   }
@@ -43,6 +43,8 @@ std::vector<std::string> pathsFromMaps(std::string_view maps) {
     }
     std::string_view p = line.substr(std::min(i, line.size()));
     while (!p.empty() && (p.back() == '\r' || p.back() == ' ')) p.remove_suffix(1);
+    constexpr std::string_view kDel = " (deleted)";
+    if (p.size() > kDel.size() && p.substr(p.size() - kDel.size()) == kDel) p.remove_suffix(kDel.size());
     if (p.empty() || p[0] != '/') continue;
     if (seen.insert(std::string(p)).second) out.emplace_back(p);
   }

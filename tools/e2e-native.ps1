@@ -42,10 +42,10 @@ function Dump-Native([string]$procId) {
 
 try {
     if (-not $Serial) {
+        $leased = $true  # antes de `up`: si falla tras tomar el turno, el finally lo suelta
         $o = @(& "$PSScriptRoot\emu.ps1" up -Avd inspector_2 -Owner "e2e-native-$PID")
         $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
         if (-not $Serial) { throw "emu.ps1 up no devolvio un serial: $($o -join ' ')" }
-        $leased = $true
     }
     $env:ANDROID_SERIAL = $Serial
 
@@ -97,6 +97,7 @@ try {
     $res['dump 1: [native] cronet libcronet_fx.so'] = (@($d1 | Where-Object { $_ -match '^\[native\] cronet libcronet_fx\.so' }).Count -ge 1)
     # Review Focus 1: conexion nueva -> el aviso vuelve a llegar.
     $d2 = @(Dump-Native $appPid)
+    if ($d2.Count -eq 0) { Start-Sleep -Seconds 2; $d2 = @(Dump-Native $appPid) }  # el cierre del cliente anterior puede tardar
     $res['dump 2 (conexion nueva): vuelve a mostrar [native] cronet libcronet_fx.so'] = (@($d2 | Where-Object { $_ -match '^\[native\] cronet libcronet_fx\.so' }).Count -ge 1)
 
     $res['Fixture sigue viva (mismo pid)'] = ((Sh "pidof $pkg").Trim() -split '\s+') -contains $appPid
@@ -109,6 +110,9 @@ try {
     $res['sin errores del script'] = $false
     Write-Host $_
 } finally {
+    if ($Serial) {  # limpieza siempre: sin wrap ni fixture colgados aunque el script falle
+        try { Sh "setprop wrap.$pkg ''; am force-stop $pkg" | Out-Null } catch { }
+    }
     if ($leased -and -not $KeepDevice) { & "$PSScriptRoot\emu.ps1" down -Avd inspector_2 -Owner "e2e-native-$PID" | Out-Host }
 }
 Write-Host "`n===== RESUMEN e2e-native ====="
