@@ -11,6 +11,7 @@ import com.lordmacu.inspector.store.AnalysisSchema
 import com.lordmacu.inspector.store.HookRow
 import com.lordmacu.inspector.store.SessionDeletedException
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.store.WriteHold
 import com.lordmacu.inspector.ui.bubble.NET_REORDER_NS
 import com.lordmacu.inspector.ui.bubble.looksLikeTlsRecord
 import com.lordmacu.inspector.wire.AgentMessage
@@ -88,8 +89,6 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     private var docBytes = 0
     private val netRows = ArrayList<NetRow>()
     private val edges = ArrayList<AsyncEdge>()
-
-    init { store.indexers.add(this) }
 
     private fun newReorder() = ChunkReorder<HookToNetChunk.Mapped>(NET_REORDER_NS, { it.chunk.ts }, { it.chunk.connId })
 
@@ -274,14 +273,16 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     /** Escritura con la sesión revisada DENTRO de la transacción (si se borró, nada se recrea) y bajo el candado de [stop]. */
     private fun inWrite(db: SQLiteDatabase, body: () -> Unit) = ioLock.lockWith {
         if (stopped) throw Stopped()
-        db.beginTransaction()
-        try {
-            val alive = db.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() }
-            if (!alive) throw Gone()
-            body()
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+        WriteHold.measured {
+            db.beginTransaction()
+            try {
+                val alive = db.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() }
+                if (!alive) throw Gone()
+                body()
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
         }
     }
 
@@ -323,20 +324,26 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
         clearBatch()
     }
 
-    /** Vuelve a cero lo de esta sesión (base y memoria). */
+    /**
+     * Vuelve a cero lo de esta sesión (base y memoria) sin retener la escritura (I1). `net_x`/`async_edges` por lotes
+     * ANTES de poner las marcas en 0: si se corta a mitad, una instancia nueva reinicia desde 0 igual (siempre `reset`
+     * para una sesión incompleta) y no quedan filas duplicadas. La transacción del medio (renombrar la FTS a
+     * `val_fts_gone_<id>`, marcas=0 y crear la FTS fresca) es atómica. El vaciado de la FTS vieja va en [sweepGone].
+     */
     private fun reset(db: SQLiteDatabase) {
+        store.deleteAnalysisRowsBatched(sessionId)
         inWrite(db) {
-            AnalysisSchema.dropValFts(db, sessionId)
-            db.execSQL("DELETE FROM net_x WHERE session_id=?", arrayOf<Any>(sessionId))
-            db.execSQL("DELETE FROM async_edges WHERE session_id=?", arrayOf<Any>(sessionId))
+            AnalysisSchema.renameValFtsToGone(db, sessionId)
             db.execSQL("UPDATE sessions SET ana_event_seq=0, ana_hook_seq=0 WHERE id=?", arrayOf<Any>(sessionId))
             AnalysisSchema.ensureValFts(db, sessionId)
         }
+        AnalysisSchema.sweepGone(db)
         resetMemory()
     }
 
     companion object {
         const val MAX_CONNS = 256
-        const val MAX_BATCH_TEXT = 4_000_000
+        // Texto por sublote tokenizado dentro de UNA transacción (I3): 256 KiB acota el tiempo con el bloqueo tomado.
+        const val MAX_BATCH_TEXT = 256_000
     }
 }

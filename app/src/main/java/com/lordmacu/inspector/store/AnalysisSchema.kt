@@ -40,13 +40,18 @@ object AnalysisSchema {
         }
     }
 
-    /** Nombre de la tabla FTS4 sin contenido de la sesión (se crea si falta; `simple` si `unicode61` no está). */
+    /**
+     * Nombre de la tabla FTS4 sin contenido de la sesión (se crea si falta; `simple` si `unicode61` no está).
+     * `automerge=8`: FTS4 fusiona de a 8 segmentos de forma incremental en inserts posteriores, en vez de hacer la
+     * fusión completa de un nivel (16 segmentos) DENTRO de un INSERT (el pico de ~190 ms que medía la fase 5). Ver I3.
+     */
     fun ensureValFts(db: SQLiteDatabase, sessionId: Long): String {
         val name = valFts(sessionId)
         for (tk in listOf("unicode61", "simple")) {
             try {
                 if (failTokenizerForTest == tk) throw SQLiteException("unknown tokenizer: $tk")
                 db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS $name USING fts4(content=\"\", v, tokenize=$tk)")
+                db.execSQL("INSERT INTO $name($name) VALUES('automerge=8')")
                 return name
             } catch (e: SQLiteException) {
                 // solo el tokenizador ausente justifica el respaldo; cualquier otro error (disco lleno...) sube
@@ -57,6 +62,49 @@ object AnalysisSchema {
     }
 
     fun dropValFts(db: SQLiteDatabase, sessionId: Long) = db.execSQL("DROP TABLE IF EXISTS ${valFts(sessionId)}")
+
+    /**
+     * Renombra `val_fts_<id>` (y sus tablas sombra FTS4) a `val_fts_gone_<id>`, barato (no libera páginas). El `DROP`
+     * de una FTS de decenas o cientos de MB libera cada página al WAL (Android compila con SQLITE_SECURE_DELETE), lo
+     * que retiene el bloqueo de escritura cientos de ms o segundos. El vaciado real queda para [sweepGone] por lotes.
+     * No-op si la tabla no existe. Un `val_fts_gone_<id>` anterior sin barrer (raro: [sweepGone] corre tras cada uso y
+     * en `onOpen`) se descarta primero; ya estará casi vacío.
+     */
+    fun renameValFtsToGone(db: SQLiteDatabase, sessionId: Long) {
+        val name = valFts(sessionId)
+        if (!tableExists(db, name)) return
+        val gone = "val_fts_gone_$sessionId"
+        db.execSQL("DROP TABLE IF EXISTS $gone")
+        db.execSQL("ALTER TABLE $name RENAME TO $gone")
+    }
+
+    /**
+     * Barre las FTS renombradas por [renameValFtsToGone] (borrado interrumpido, `reset` o `delete`): vacía cada
+     * `_segments` por lotes de [SEG_BATCH] filas (cada lote en su propia transacción corta, medida en [WriteHold]) y
+     * recién entonces hace `DROP` de la tabla virtual (ya barato). Como `sweepShots`, corre en `onOpen`.
+     */
+    fun sweepGone(db: SQLiteDatabase) {
+        val names = db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'val\\_fts\\_gone\\_%' ESCAPE '\\' " +
+                "AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+            null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+        for (name in names) runCatching {  // otro borrado (sesión distinta) pudo soltar esta tabla entre el SELECT y aquí
+            val seg = "${name}_segments"
+            while (true) {
+                val removed = WriteHold.measured {
+                    db.delete(seg, "blockid IN (SELECT blockid FROM $seg LIMIT $SEG_BATCH)", null)
+                }
+                if (removed == 0) break
+            }
+            db.execSQL("DROP TABLE IF EXISTS $name")  // los segmentos ya están vacíos: barato
+        }
+    }
+
+    private fun tableExists(db: SQLiteDatabase, name: String): Boolean =
+        db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", arrayOf(name)).use { it.moveToFirst() }
+
+    const val SEG_BATCH = 500
 
     fun valFts(sessionId: Long) = "val_fts_$sessionId"
 
