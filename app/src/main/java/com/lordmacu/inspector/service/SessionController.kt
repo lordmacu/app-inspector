@@ -206,7 +206,8 @@ class SessionController(
                 val queued = outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }.isSuccess
                 // Sin envío o sin HOOKS_RESULT en 10 s (como la tanda inicial) la captura no queda "pendiente" para siempre.
                 val failNames = {
-                    if (extraCaps.remove(req) != null) { lateCaps[req] = names; update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
+                    lateCaps[req] = names  // antes del remove: una respuesta intermedia no se pierde
+                    if (extraCaps.remove(req) == null) lateCaps.remove(req) else { update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
                         c.copy(captures = c.captures + names.associateWith { n -> c.captures[n]?.takeIf { it.state != null } ?: CaptureLive(2, note = NO_REPLY) })
                     } } }
                 }
@@ -267,9 +268,9 @@ class SessionController(
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
                     runCatching { l.send(Commands.stop()) }
-                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
                 } else {
-                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
                 }
             }
             // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.

@@ -438,4 +438,19 @@ class SessionControllerTest {
         assertTrue(sawNoReply)
         assertEquals(0, s.captures.getValue("cap.Otra.m").state)
     }
+
+    @Test fun helloVersionSurvivesRecorderPublishAndPicksOldAgentMessage() = runBlocking {
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) {}
+            override fun messages(): Flow<AgentMessage> = flow { emit(AgentMessage.Hello(2, 5, "com.c", false)); delay(300) }
+            override fun close() {}
+        }
+        val c = capController(link, "com.oldagent")
+        val s = awaitState(c, "com.oldagent", SessionState.ENDED)
+        assertEquals(2, s.helloVersion)
+        assertEquals(com.lordmacu.inspector.ui.bubble.MemUnavailable.OLD_AGENT, com.lordmacu.inspector.ui.bubble.memUnavailableKind(SessionState.RECORDING, s.helloVersion))
+        assertEquals(com.lordmacu.inspector.ui.bubble.MemUnavailable.NOT_READY, com.lordmacu.inspector.ui.bubble.memUnavailableKind(SessionState.RECORDING, 0))
+        assertEquals(com.lordmacu.inspector.ui.bubble.MemUnavailable.ENDED, com.lordmacu.inspector.ui.bubble.memUnavailableKind(SessionState.FAILED, 2))
+        assertEquals(com.lordmacu.inspector.ui.bubble.MemUnavailable.DISCONNECTED, com.lordmacu.inspector.ui.bubble.memUnavailableKind(SessionState.DISCONNECTED, 2))
+    }
 }
