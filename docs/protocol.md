@@ -296,7 +296,7 @@ que el agente no puede atender (sin hook, p. ej. antes de que exista la ejecuci�
 | type | nombre | payload |
 |---|---|---|
 | 0x16 | CALL_RESULT | `u32 reqId`, `u8 status`, `u64 duraciónNs`, `u64 handle` (objeto devuelto, 0 si no), `value`, `str excClase`, `str excMensaje`. `status`: 0 ok, 11 la app lanzó (clase y mensaje en `exc*`), 12 venció el tiempo, 10 firma ambigua, 3 no existe, 8 tipo incompatible, 9 no permitido, 1 ocupado, 6 argumento inválido. Es un `Reply` |
-| 0x17 | METHODS | `u32 reqId`, `u8 status` (0 ok, 3 la clase no existe, 10 ambigua), `u16 n`, `(str clase, str nombre, str firma, u32 modificadores) × n`. Es un `Reply` |
+| 0x17 | METHODS | `u32 reqId`, `u8 status` (0 ok, 3 la clase no existe, **5 lista truncada**: no cupo en la trama de 64 KiB y se cortó, 10 ambigua), `u16 n`, `(str clase, str nombre, str firma, u32 modificadores) × n`. Es un `Reply` |
 
 ### Comandos Inspector → agente
 

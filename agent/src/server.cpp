@@ -123,6 +123,7 @@ void readCommands(int fd, const ServerHooks& h) {
       case CMD_CALL: {
         ApiCmd cmd;
         if (!parseApiCmd(b[0], b.data() + 1, len - 1, cmd)) return;
+        cmd.gen = emitterClientGen();
         if (h.call) h.call(cmd); else replyUnsupported(cmd.reqId);
         break;
       }

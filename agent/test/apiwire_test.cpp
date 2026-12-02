@@ -61,6 +61,29 @@ TEST_CASE("METHODS deja fuera lo que no cabe") {
   CHECK(o.size() <= 16 + 3 * 23);
 }
 
+TEST_CASE("METHODS al tope real de la cola: cabe en 64 KiB y avisa truncado") {
+  std::vector<MethodOut> m(5000, MethodOut{"Lcom/example/Clase;", "metodo", "(ILjava/lang/String;)V", 1});
+  std::vector<uint8_t> o; WireWriter w(o);
+  size_t n = writeMethods(w, 1, 0, m);
+  CHECK(n < m.size());
+  CHECK(o.size() <= kApiReplyMaxBytes);
+  CHECK(o[9] == 5);   // status: truncado
+  std::vector<uint8_t> o2; WireWriter w2(o2);
+  CHECK(writeMethods(w2, 1, 0, {m[0]}) == 1);
+  CHECK(o2[9] == 0);
+}
+
+TEST_CASE("cortada en cada byte: trama con boxed y varios argumentos") {
+  // CALL reqId 1, flags 0, "La;" "m" "()V", handle 7, timeout 5, 4 args: null, int 9, String "hi", Boxed Integer(3).
+  auto f = hex("00000000 97 01000000 00 03000000 4c613b 01000000 6d 03000000 282956 0700000000000000 05000000 04 "
+               "00 01 09000000 09 02000000 6869 0b 13000000 4c6a6176612f6c616e672f496e74656765723b 01 03000000");
+  ApiCmd c;
+  REQUIRE(parseApiCmd(f[4], f.data() + 5, f.size() - 5, c));
+  CHECK(c.args.size() == 4);
+  CHECK(c.args[3].kind == IV_BOXED);
+  cutEveryByte(f);
+}
+
 TEST_CASE("cortada en cada byte se rechaza") {
   cutEveryByte(hex(kCall));
   cutEveryByte(hex(kMeth));
@@ -87,7 +110,7 @@ TEST_CASE("sobrantes, banderas, timeout y UTF-8 invalidos se rechazan") {
   f = hex(kCall); f[9] = 4;
   CHECK_FALSE(parseFrame(f, c));                                   // flag desconocida
   f = hex(kCall); f[5 + 4 + 1 + 4 + 3 + 4 + 1 + 4 + 5 + 8 + 2] = 0xff;
-  CHECK_FALSE(parseFrame(f, c));                                   // timeout 0xFF000000 > 60000
+  CHECK_FALSE(parseFrame(f, c));                                   // timeout 0x00FF0000 > 60000
   f = hex(kCall); f[5 + 4 + 1 + 4] = 0xff;
   CHECK_FALSE(parseFrame(f, c));                                   // classSig no UTF-8
   f = hex(kCall); f[5 + 4 + 1 + 4] = 0;

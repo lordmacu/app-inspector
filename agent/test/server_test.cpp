@@ -1,11 +1,17 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <poll.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "doctest.h"
+#include "emitter.h"
 #include "server.h"
 
 namespace {
@@ -192,4 +198,33 @@ TEST_CASE("0x97/0x98 sin hook no cortan; mal formado y tope por tipo si") {
   gIvN = 0;
   feed(big, h);
   CHECK(gIvN == 0);
+}
+
+TEST_CASE("0x97 sin hook contesta REPLY_STATUS 2 con su reqId") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  feed(hex(kCallHex), h);
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  std::vector<uint8_t> in;
+  const auto want = hex("22000000 0c 03000000 02 00000000 0000000000000000 0c000000 6e6f20736f706f727461646f");
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::search(in.begin(), in.end(), want.begin(), want.end()) == in.end() && std::chrono::steady_clock::now() < until) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(sv[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+  }
+  CHECK(std::search(in.begin(), in.end(), want.begin(), want.end()) != in.end());
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  close(sv[0]);
+  close(sv[1]);
 }

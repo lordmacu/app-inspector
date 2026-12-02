@@ -132,7 +132,7 @@ class CommandsTest {
         ).map { it[4].toInt() and 0xFF }
         assertEquals(frames.size, frames.toSet().size)
         assertEquals((0x8C..0x95).toList(), frames.filter { it in 0x8C..0x95 })
-        assertEquals(listOf(0x97, 0x98), frames.filter { it >= 0x96 && it !in 0x8C..0x95 })  // fase 9; 0x96 (GET) reservado sin uso  // fase 7 ocupa exactamente 0x8C-0x95; 0x96-0x98 son de la fase 9
+        assertEquals(listOf(0x97, 0x98), frames.filter { it >= 0x96 && it !in 0x8C..0x95 })  // fase 9 usa 0x97-0x98; 0x96 (GET) reservado sin uso
     }
 
     @Test fun callGolden() {

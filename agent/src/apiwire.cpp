@@ -87,7 +87,7 @@ size_t writeMethods(WireWriter& w, uint32_t reqId, uint8_t status, const std::ve
     if (sz > room) break;
     room -= sz;
   }
-  w.begin(MSG_METHODS); w.u32(reqId); w.u8(status); w.u16((uint16_t)n);
+  w.begin(MSG_METHODS); w.u32(reqId); w.u8(status == 0 && n < m.size() ? 5 : status); w.u16((uint16_t)n);
   for (size_t i = 0; i < n; i++) { w.str(m[i].cls); w.str(m[i].name); w.str(m[i].sig); w.u32(m[i].mods); }
   w.end();
   return n;

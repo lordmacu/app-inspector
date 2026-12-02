@@ -40,7 +40,7 @@ constexpr uint8_t CMD_ALLOC_STOP = 0x8B;    // u32 reqId
 // Bits de AGENT_CAPS (4/8/16 son de la fase 7 y 32 de la fase 9).
 constexpr uint32_t CAP_HEAP = 1, CAP_ALLOC = 2, CAP_CAPTURE = 64, CAP_HEAP_TEXT = 128;
 
-// Fase 7 (intervencion, ver docs/protocol.md): mensajes 0x11-0x14 y comandos 0x8C-0x95 (fase 9 reserva 0x15-0x17 / 0x96-0x98).
+// Fase 7 (intervencion, ver docs/protocol.md): mensajes 0x11-0x14 y comandos 0x8C-0x95 (la fase 9 usa 0x16-0x17 / 0x97-0x98; 0x15 y 0x96 sin uso).
 constexpr uint8_t MSG_IV_PARKED = 0x11;
 constexpr uint8_t MSG_IV_RESUMED = 0x12;
 constexpr uint8_t MSG_IV_FRAME = 0x13;

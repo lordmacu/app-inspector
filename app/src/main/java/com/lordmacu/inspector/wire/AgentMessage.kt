@@ -92,7 +92,7 @@ sealed interface AgentMessage {
         val excClass: String, val excMessage: String,
     ) : Reply
 
-    /** METHODS (0x17): respuesta a CLASS_METHODS. [status]: 0 ok, 3 la clase no existe, 10 firma ambigua. */
+    /** METHODS (0x17): respuesta a CLASS_METHODS. [status]: 0 ok, 3 la clase no existe, 5 lista truncada (no cupo en 64 KiB), 10 firma ambigua. */
     data class Methods(override val reqId: Int, val status: Int, val methods: List<MethodInfo>) : Reply
 
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */

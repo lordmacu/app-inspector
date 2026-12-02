@@ -14,6 +14,7 @@ namespace insp {
 // CALL_RESULT (0x16) y METHODS (0x17). Los argumentos usan el `ivalue` de la fase 7 (ivwire.h). 0x96 / 0x15 (GET) reservados.
 constexpr size_t kMaxApiCommand = 64 * 1024, kMaxApiName = 4096, kMaxApiArgs = 32;
 constexpr uint32_t kMaxCallTimeoutMs = 60000;
+constexpr size_t kApiReplyMaxBytes = 64 * 1024;  // = kReplyMaxBytes de emitter.h: emitterReply descarta tramas mayores
 // ApiCmd.flags de CALL: bit 1 en el hilo principal, bit 2 estatico. De CLASS_METHODS: bit 1 con heredados.
 enum : uint8_t { API_ON_MAIN = 1, API_STATIC = 2, API_INHERITED = 1 };
 
@@ -25,6 +26,7 @@ struct ApiCmd {
   uint64_t handle = 0;
   uint32_t timeoutMs = 0;
   std::vector<IValue> args;
+  uint64_t gen = 0;  // emitterClientGen() al recibirlo (lo pone server.cpp, como MemCmd.gen)
 };
 
 // p/n = payload (sin el byte de tipo). false: mal formado, reqId 0, bytes sobrantes, > 32 args, cadena > 4096 bytes o UTF-8
@@ -43,7 +45,8 @@ struct MethodOut { std::string cls, name, sig; uint32_t mods; };
 
 // Cabecera de CALL_RESULT (sin end()): luego el value (WireWriter::value*), str excClase, str excMensaje y end().
 void writeCallResultHead(WireWriter&, uint32_t reqId, uint8_t status, uint64_t durNs, uint64_t handle);
-// Trama METHODS completa. Deja fuera lo que no cabe en `maxFrame` bytes (o en u16); devuelve cuantos escribio.
-size_t writeMethods(WireWriter&, uint32_t reqId, uint8_t status, const std::vector<MethodOut>& m, size_t maxFrame = 1 << 20);
+// Trama METHODS completa. Deja fuera lo que no cabe en `maxFrame` bytes (o en u16) y entonces un status 0 sale como 5
+// (truncado); devuelve cuantos escribio.
+size_t writeMethods(WireWriter&, uint32_t reqId, uint8_t status, const std::vector<MethodOut>& m, size_t maxFrame = kApiReplyMaxBytes);
 
 }  // namespace insp
