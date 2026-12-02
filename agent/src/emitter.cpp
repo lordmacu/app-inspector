@@ -250,7 +250,7 @@ DropCounts countLostFrames(const std::vector<uint8_t>& b, size_t sentBytes) {
     if (n < 5 || p + n > b.size()) break;
     uint8_t type = b[p + 4];
     if (p + n > sentBytes && type != MSG_HELLO && type != MSG_METHOD_DEF && type != MSG_DROPPED && type != MSG_HOOK_DEF &&
-        type != MSG_HOOKS_RESULT && type != kMsgIndirect)
+        type != MSG_HOOKS_RESULT && type != kMsgIndirect && (type < MSG_AGENT_CAPS || type > MSG_ALLOC_STATS))
       lost.add(channelOf(type));
     p += n;
   }
@@ -298,7 +298,8 @@ bool emitterReply(uint64_t gen, const uint8_t* frame, size_t n) noexcept {
   if (!frame || n < 5 || n > kMemReplyMaxBytes || 4 + static_cast<size_t>(rd32(frame)) != n) return false;
   try {
     std::lock_guard<std::mutex> g(gClientMu);
-    if (gClientFd < 0 || gen != gClientGen || gReplyMem + n > kMemReplyQueueBytes) return false;
+    size_t room = kMemReplyQueueBytes - (frame[4] == MSG_REPLY_STATUS ? 0 : kMemStatusReserve);  // reserva solo para el cierre
+    if (gClientFd < 0 || gen != gClientGen || gReplyMem + n > room) return false;
     gReplies.insert(gReplies.end(), frame, frame + n);
     gReplyMem += n;
     return true;
@@ -306,6 +307,10 @@ bool emitterReply(uint64_t gen, const uint8_t* frame, size_t n) noexcept {
     return false;
   }
 }
+
+#ifdef INSPECTOR_TESTING
+void emitterResetCapsForTest() { gCaps.store(0); gCapsVer.store(0); }
+#endif
 
 void emitterSetCaps(uint32_t bits) noexcept {
   gCaps.store(bits, std::memory_order_release);
@@ -565,8 +570,12 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
           lastDropped = DropCounts{};
         }
         replies.clear();
-        replies.swap(gReplies);  // del cliente actual (emitterDetach vacia la cola); sin cliente se descartan abajo
-        gReplySmall = gReplyMem = 0;
+        // Contrapresion: con lo pendiente al cliente por encima de este umbral las respuestas se quedan en la cola (con su
+        // cupo gastado: emitterReply devuelve false) en vez de empujar `pend` a kPendMax y pasar al envio bloqueante.
+        if (fd < 0 || pend.size() - pendOff <= kPendMax - kMemReplyQueueBytes - kReplyQueueBytes) {
+          replies.swap(gReplies);  // del cliente actual (emitterDetach vacia la cola); sin cliente se descartan abajo
+          gReplySmall = gReplyMem = 0;
+        }
       }
 
       if (fd < 0) {
@@ -579,7 +588,7 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         // AGENT_CAPS justo despues de HELLO (y otra vez si cambian con el cliente conectado, p. ej. tras VMInit).
         if (uint32_t v = gCapsVer.load(std::memory_order_acquire); v != capsSent) {
           capsSent = v;
-          if (uint32_t bits = gCaps.load(std::memory_order_acquire)) writeAgentCapsFrame(out, bits);
+          writeAgentCapsFrame(out, gCaps.load(std::memory_order_acquire));
         }
         // Despues de drenar los rings: todo HOOK de esta tanda tiene su HOOK_DEF ya registrado (ver el contrato).
         appendHookDefs(out, hookDefsSent);

@@ -43,6 +43,29 @@ u32 len | u8 type | payload        (len = 1 + tamaño del payload)
 | 0x08 | HOOK | `u64 ts`, `u32 tid`, `u16 hookId`, `u8 fase` (0 entrada, 1 retorno), `u64 objId` (identidad del socket/objeto), `u8 n`, `value × n` (v2) |
 | 0x09 | HOOKS_RESULT | v3, respuesta a `HOOKS_ADD`: `u32 reqId`, `u8 status` (0 ok; 1 rechazado: más de 64 líneas, no se instala nada; 2 sin capacidades de breakpoint o con `hooks=0`), `u16 n`, `(u16 hookId, u8 estado) × n` en el orden pedido; estado 0 instalado, 1 pendiente (clase aún no cargada), 2 no disponible, 3 línea inválida (`hookId` = `0xFFFF`); un 2 sin `HOOK_DEF` (tope de 256 dinámicos, almacén de cadenas lleno o registro de `HOOK_DEF` lleno) también lleva `0xFFFF`. Cada `hookId` distinto de `0xFFFF` tiene su `HOOK_DEF`. Un `HOOK_DEF` sin prefijo **no** implica gancho armado: los fijos pendientes no mandan `HOOK_DEF` (sale al armarse), pero los dinámicos sí (uno al quedar pendiente y otro al armarse o quedar "(no disponible)"); el estado real de un dinámico lo da `HOOKS_RESULT`. Los ganchos dinámicos usan ids desde `0x4000` |
 
+Mensajes de la fase 5 (memoria):
+
+| type | nombre | payload |
+|---|---|---|
+| 0x0B | AGENT_CAPS | v3 (fase 5): `u32 bits`. Se manda justo después de `HELLO` en **cada** conexión (y otra vez si cambian). Bits: 1 heap (histograma, instancias, objetos, retenido por, estáticos), 2 asignaciones, **64 capturas** (el agente entiende la categoría `capture`), **128 búsqueda de texto** (4/8/16 son de la fase 7 y 32 de la fase 9). Un agente sin este mensaje es viejo: el Inspector no manda comandos de memoria. **`AGENT_CAPS` habilita los comandos de memoria**: solo se mandan los del bit anunciado |
+| 0x0C | REPLY_STATUS | `u32 reqId`, `u8 status`, `u32 count`, `u64 pausaNs`, `str mensaje`. `status`: 0 ok, 1 ocupado, 2 no soportado, 3 no existe (handle vencido), 4 error de JVMTI (`mensaje` con el código), 5 truncado (límite, presupuesto de tiempo o de la cola de respuestas), 6 argumento inválido |
+| 0x0D | HEAP_HISTO_RESULT | `u32 reqId`, `u64 pausaNs`, `u64 objetos`, `u64 bytes`, `u16 n`, `(str classSig, u64 count, u64 bytes) × n` |
+| 0x0E | HEAP_OBJECT | `u32 reqId`, `u64 handle`, `str classSig`, `u32 hash`, `u64 tamaño`, `u32 largoArreglo` (`0xFFFFFFFF` no es arreglo; **`0xFFFFFFFE` vista de estáticos** de una clase, con `tamaño` = estado de la clase y `handle` de clase = `1<<62 \| id`), `u32 desde`, `u16 n`, `(str nombre, str tipo, value) × n` |
+| 0x0F | HEAP_REFS | `u32 reqId`, `u8 status`, `u16 n`, `(u8 tipo, u64 handle, str classSig, u32 hash, str vía) × n`. `tipo`: 0 campo de objeto (`vía` = nombre o `[i]`), 1 raíz JNI global, 2 clase del sistema, 3 hilo, 4 local de pila, 5 monitor, 6 otra raíz (`handle` 0) |
+| 0x10 | ALLOC_STATS | `u32 reqId`, `u8 status`, `u64 duraciónNs`, `u32 cadaN`, `u64 totalObjetos`, `u64 totalBytes`, `u64 muestreados`, `u64 perdidos`, `u16 nc`, `(str classSig, u64 count, u64 bytes) × nc`, `u16 ns`, `(str classSig, u64 count, u64 bytes, u8 nf, (str clase, str método, i32 línea) × nf) × ns` |
+
+Tramas doradas (`memwire_test` y `WireDecoderTest`): `REPLY_STATUS` (reqId 7, status 0, count 3, pausa 16, `"ok"`) =
+`18000000 0c 07000000 00 03000000 1000000000000000 02000000 6f6b`; `AGENT_CAPS` (bits 3) = `05000000 0b 03000000`;
+`HEAP_OBJECT` (reqId 2, handle 5, `"La;"`, hash 9, tamaño 16, no arreglo, desde 0, campo `x:I = 7`) =
+`39000000 0e 02000000 0500000000000000 03000000 4c613b 09000000 1000000000000000 ffffffff 00000000 0100 01000000 78 01000000 49 02 07000000`.
+
+**Camino de respuestas (v3, fase 5)**: las respuestas de memoria no pasan por los rings: van a la misma cola del cliente
+actual que `HOOKS_RESULT`, con su propio presupuesto (trama ≤ 1 MiB, cola ≤ 4 MiB, de los cuales 64 KiB son solo para
+`REPLY_STATUS`; los 256 KiB de `HOOKS_RESULT` no se tocan). Salen después de `HELLO`, `AGENT_CAPS` y los `HOOK_DEF`, antes
+de lo drenado de los rings. Un hilo del agente que responde guarda la generación del cliente al recibir el comando y se
+descarta si cambió: nada pasa a la conexión siguiente. Un cliente que no lee hace que la cola quede llena y el productor
+reciba "no cabe" (contrapresión): el agente cierra con `REPLY_STATUS` 5 y no manda más tramas de datos de ese pedido.
+
 Orden garantizado por conexión. En cada vuelta (cada 20 ms o antes si un ring se llena) el emisor manda, en este
 orden: **`HELLO`** (solo en la primera vuelta de la conexión) → **`HOOK_DEF`** (en la primera vuelta todo el registro;
 después, los registrados desde la vuelta anterior) → **respuestas** (`HOOKS_RESULT`, v3) → **backlog** acumulado sin
@@ -112,6 +135,22 @@ Trama dorada de `HOOKS_ADD` (reqId=1, líneas=`["a"]`):
 0c000000 85 01000000 0100 01000000 61
 ```
 
+Comandos de la fase 5 (memoria):
+
+| type | nombre | payload |
+|---|---|---|
+| 0x86 | HEAP_HISTO | fase 5: `u32 reqId`, `u16 top`. Respuesta: `HEAP_HISTO_RESULT` (o `REPLY_STATUS` si falla) |
+| 0x87 | HEAP_FIND | `u32 reqId`, `str classSig`, `u32 max`, `u8 flags` (1 subclases, 2 filtrar por hash, **4 texto**, **8 clases**), `u32 hash`; **solo con la bandera 4** siguen `u8 dónde` (1 `String`, 2 `char[]`, 4 `byte[]`), `u8 modo` (1 sin distinguir mayúsculas, 2 patrón en bytes crudos), `u32 n` (1–256), `n` bytes de patrón. 4 y 8 son excluyentes entre sí y con 1/2 (si no, status 6) y con 4 la `classSig` va vacía. Un `HEAP_OBJECT` por objeto y al final `REPLY_STATUS` (count = total; 5 si había más que `max`). Con la bandera 4 cada coincidencia llega como **un par** del mismo `reqId`: `HEAP_OBJECT` y `HEAP_REFS` de quién la retiene. Con la 8, un `HEAP_OBJECT` "vista de clase" (`largoArreglo = 0xFFFFFFFE`) por clase cargada con esa firma |
+| 0x88 | OBJ_OPEN | `u32 reqId`, `u64 handle` (de objeto, o **de clase** con el bit 62: estáticos), `u32 índice` (`0xFFFFFFFF` = el propio objeto o la vista de la clase), `u32 desde`. Termina en `REPLY_STATUS` |
+| 0x89 | OBJ_REFERRERS | `u32 reqId`, `u64 handle`, `u16 max`. Respuesta: `HEAP_REFS` |
+| 0x8A | ALLOC_START | `u32 reqId`, `u32 cadaN`, `u32 maxMs`. `REPLY_STATUS` al empezar y `ALLOC_STATS` al terminar, ambos con su `reqId` |
+| 0x8B | ALLOC_STOP | `u32 reqId`. Termina en `REPLY_STATUS` |
+
+Trama dorada de `HEAP_FIND` (reqId 1, `"La;"`, max 200, flags 3, hash 42): `15000000 87 01000000 03000000 4c613b c8000000 03 2a000000`;
+de texto (reqId 4, `""`, max 100, flags 4, hash 0, dónde 7, modo 1, patrón `"fx"`):
+`1a000000 87 04000000 00000000 64000000 04 00000000 07 01 02000000 6678`. Todos los comandos de memoria llevan `reqId ≠ 0`
+y uno mal formado (o con `reqId` 0) corta la conexión.
+
 El agente **ignora** los comandos que no conoce (tipo desconocido = no-op); una trama mal formada de un tipo
 conocido corta la conexión.
 
@@ -152,11 +191,42 @@ Una línea de texto por gancho; la usan el archivo de arranque del agente (`cfg=
     de 1 a 3 saltos; `tipo` es un descriptor JVM (`I`, `Ljava/lang/String;`, `[Ljava/lang/String;`).
   - retorno: solo `ret` (valor) e `id`. `this`, `argN` y sus campos solo en la entrada; `ret.<campo>` no existe.
 - Un salto intermedio `null` → `NULL`; un campo que no existe → `UNREADABLE`.
-- Siempre 7 campos separados por `|` (los de pasos pueden ir vacíos).
+- Siempre 7 campos separados por `|` (los de pasos pueden ir vacíos); 8 solo en una línea `capture`.
 
 ```
 Landroid/view/View;|performClick|()Z|ui|ui.click|this,this.mListenerInfo:Landroid/view/View$ListenerInfo;.mOnClickListener:Landroid/view/View$OnClickListener;,this.mID:I|
 Lx/A;|m|(I[J)Z|c|c.n|arg1|ret,id
+```
+
+### Categoría `capture` (fase 5)
+
+```
+<clase>|<método>|<firma o *>|capture|<nombre>|<pasos de entrada>|<pasos de retorno>[|<opciones>]
+Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,args*3|ret*3|nodos=128,ms=2,porSeg=20
+```
+
+- Solo pasos de copia profunda `<origen>*<n>` con `n` de 1 a 8 (un solo dígito): `this*n`, `argN*n` y `args*n` (todos los
+  argumentos) en la entrada (se copian en el instante de la llamada) y `ret*n` en el retorno. Sin pasos comunes (`id`, `argN`
+  sin `*n`, campos).
+- Firma `*` (solo en `capture`): todas las sobrecargas del nombre con el mismo `hookId`. Un `argN` que una sobrecarga no tiene
+  → `UNREADABLE`. El `nombre` de una captura admite mayúsculas (`[A-Za-z][A-Za-z0-9_.]*`).
+- 8.ª columna opcional (nunca vacía; si no hay opciones, 7 columnas), separadas por coma: `nodos=` (128, máx. 1024), `campos=`
+  (64/512), `elems=` (32/256), `bytes=` (16 384/60 000), `ms=` (2/20), `porSeg=` (20/1000), `rafaga=` (50/1000) y `off` (pausada).
+  Cada una ≥ 1. Opción desconocida o fuera de rango → línea inválida.
+- Un `HOOK` de captura lleva como valores `INT omitidas`, `INT recortadas`, `STRING firma` y `BYTES copia…`; el resumen por
+  segundo lleva solo los dos `INT`. La copia es el formato siguiente.
+
+**Copia** (contenido del `BYTES`): `u8 versión` (=1), `u8 banderas` (2 = se cortó algo por el tope de bytes; las demás las pone
+el agente según lo recortado), `str paso` (`"ret"`, `"this"`…), `u16 hijoRaíz` (índice de nodo de la raíz; `0xFFFF` = ninguno),
+`value raíz`, `u16 nNodos`, y por cada nodo: `str classSig`, `u32 hash`, `u32 largoArreglo` (`0xFFFFFFFF` no es arreglo),
+`u16 nCampos`, `(str nombre, str tipo, u16 hijo, value) × nCampos` (`hijo` = índice de nodo, `0xFFFF` = no copiado; un índice
+≥ `nNodos` también es "no copiado"). Cualquier prefijo es decodificable: los nodos incompletos se descartan. Trama dorada
+(paso `"ret"`, raíz `La;@1` → nodo 0 con `x:I = 7`, `s:Ljava/lang/String; = "k"` y `yo:La;` → nodo 0, el ciclo; 122 bytes):
+
+```
+01 00 03000000 726574 0000 09 03000000 4c613b 01000000 0100 03000000 4c613b 01000000 ffffffff 0300
+01000000 78 01000000 49 ffff 02 07000000 01000000 73 12000000 4c6a6176612f6c616e672f537472696e673b ffff 08 00 01000000 6b
+02000000 796f 03000000 4c613b 0000 09 03000000 4c613b 01000000
 ```
 
 Casos válidos (`ok <línea>`) e inválidos (`bad <línea>`) compartidos por los tests de C++ y de Kotlin:

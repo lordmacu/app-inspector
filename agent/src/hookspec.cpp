@@ -154,7 +154,7 @@ bool number(std::string_view s, uint32_t& v) {
 bool captureStep(std::string_view s, bool isReturn, size_t nParams, Step& out, std::string& err) {
   size_t star = s.find('*');
   uint32_t depth = 0;
-  if (star == std::string_view::npos || !number(s.substr(star + 1), depth) || depth < 1 || depth > 8) {
+  if (star == std::string_view::npos || s.size() != star + 2 || !number(s.substr(star + 1), depth) || depth < 1 || depth > 8) {
     err = "paso de copia <origen>*n con n de 1 a 8: " + std::string(s);
     return false;
   }
@@ -271,10 +271,20 @@ bool internHook(HookSpec& h, std::string& err) {
     if (c.onEntry.steps[i].field) { ps[n++] = &c.onEntry.steps[i].field; ps[n++] = &c.onEntry.steps[i].fieldSig; }
   if (!internAll(ps, n)) { err = "almacén de ganchos lleno"; return false; }
   if (c.capture) {  // opciones: una copia estable por valor distinto (reenviar la linea no hace crecer el almacen)
-    std::lock_guard<std::mutex> lock(gStoreMu);
-    auto it = std::find(gCaptureOpts.begin(), gCaptureOpts.end(), *c.capture);
-    if (it == gCaptureOpts.end()) { gCaptureOpts.push_back(*c.capture); it = gCaptureOpts.end() - 1; }
-    c.capture = &*it;
+    try {
+      std::lock_guard<std::mutex> lock(gStoreMu);
+      auto it = std::find(gCaptureOpts.begin(), gCaptureOpts.end(), *c.capture);
+      if (it == gCaptureOpts.end()) {
+        if (sizeof(CaptureOpts) > gStoreCap - std::min(gStoreBytes, gStoreCap)) { err = "almacén de ganchos lleno"; return false; }
+        gCaptureOpts.push_back(*c.capture);  // cuenta en el tope del almacen
+        gStoreBytes += sizeof(CaptureOpts);
+        it = gCaptureOpts.end() - 1;
+      }
+      c.capture = &*it;
+    } catch (...) {
+      err = "sin memoria";
+      return false;
+    }
   }
   h = c;
   return true;

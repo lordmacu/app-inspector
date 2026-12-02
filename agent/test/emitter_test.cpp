@@ -501,7 +501,7 @@ TEST_CASE("trama de 1 MiB llega entera tras HELLO y AGENT_CAPS") {
   insp::emitterDetach(sv[0]);
   insp::emitterStopForTest();
   loop.join();
-  insp::emitterSetCaps(0);
+  insp::emitterResetCapsForTest();
   close(sv[0]);
   close(sv[1]);
 }
@@ -530,10 +530,15 @@ TEST_CASE("cupo de 4 MiB: la que no cabe devuelve false y los 256 KiB de HOOKS_R
   insp::emitterAttach(sv[0]);
   uint64_t gen = insp::emitterClientGen();
   auto f = memFrame(insp::kMemReplyMaxBytes);
-  for (int i = 0; i < 4; i++) CHECK(insp::emitterReply(gen, f.data(), f.size()));
-  CHECK(!insp::emitterReply(gen, f.data(), f.size()));  // quinta: sin cupo
+  for (int i = 0; i < 3; i++) CHECK(insp::emitterReply(gen, f.data(), f.size()));
+  auto part = memFrame(insp::kMemReplyMaxBytes - insp::kMemStatusReserve);  // lo que queda para datos: justo
+  CHECK(insp::emitterReply(gen, part.data(), part.size()));
   auto small = memFrame(64);
-  CHECK(!insp::emitterReply(gen, small.data(), small.size()));  // el cupo esta lleno hasta el ultimo byte
+  CHECK(!insp::emitterReply(gen, small.data(), small.size()));  // los datos ya no entran: el resto es del REPLY_STATUS
+  std::vector<uint8_t> st;
+  insp::WireWriter sw(st);
+  sw.begin(insp::MSG_REPLY_STATUS); sw.u32(1); sw.u8(5); sw.u32(0); sw.u64(0); sw.str("truncado"); sw.end();
+  CHECK(insp::emitterReply(gen, st.data(), st.size()));  // el cierre siempre cabe
   // El presupuesto de HOOKS_RESULT es otro: sus 256 KiB siguen enteros.
   auto full = reply(3, insp::kReplyMaxBytes);
   for (int i = 0; i < 4; i++) CHECK(insp::emitterQueueReply(full.data(), full.size()));
@@ -583,4 +588,85 @@ TEST_CASE("emitterQueueReply de la fase 3 sigue igual") {
   insp::emitterDetach(sv[0]);
   close(sv[0]);
   close(sv[1]);
+}
+
+TEST_CASE("cliente que no lee: pend no pasa de kPendMax por respuestas y emitterReply termina en false") {
+  insp::emitterResetHookDefsForTest();
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  std::atomic<bool> capture{false}, stop{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  uint64_t gen = insp::emitterClientGen();
+  auto f = memFrame(256 * 1024);
+  std::atomic<int> okN{0}, falseN{0};
+  std::vector<std::thread> prod;
+  for (int t = 0; t < 3; t++)
+    prod.emplace_back([&] {
+      while (!stop.load()) {
+        if (insp::emitterReply(gen, f.data(), f.size())) okN++; else { falseN++; std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+      }
+    });
+  size_t maxPend = 0;
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < until) {
+    maxPend = std::max(maxPend, insp::emitterPendBytes());
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  stop = true;
+  for (auto& t : prod) t.join();
+  CHECK(maxPend <= (8u << 20));  // kPendMax: mas alla el emisor pasaria a envio bloqueante y dejaria de drenar los rings
+  CHECK(falseN.load() > 0);      // la contrapresion llego al productor
+  CHECK(okN.load() >= 4);
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  close(sv[0]);
+  close(sv[1]);
+  insp::emitterResetHookDefsForTest();
+}
+
+TEST_CASE("gen vieja con el emisor corriendo: nada llega al cliente siguiente") {
+  insp::emitterResetHookDefsForTest();
+  int a[2], b[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, a) == 0);
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, b) == 0);
+  insp::emitterAttach(a[0]);
+  uint64_t old = insp::emitterClientGen();
+  auto f = memFrame(128);
+  CHECK(insp::emitterReply(old, f.data(), f.size()));
+  insp::emitterDetach(a[0]);  // vacia la cola
+  insp::emitterAttach(b[0]);
+  CHECK(!insp::emitterReply(old, f.data(), f.size()));
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  std::vector<uint8_t> in;
+  auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+  while (std::chrono::steady_clock::now() < until) {
+    pollfd pf{b[1], POLLIN, 0};
+    if (poll(&pf, 1, 50) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(b[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+  }
+  auto t = types(in);
+  CHECK(std::find(t.begin(), t.end(), insp::MSG_HEAP_OBJECT) == t.end());
+  CHECK(std::find(t.begin(), t.end(), insp::MSG_HELLO) != t.end());
+  shutdown(b[0], SHUT_RDWR);
+  insp::emitterDetach(b[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  for (int fd : {a[0], a[1], b[0], b[1]}) close(fd);
+  insp::emitterResetHookDefsForTest();
+}
+
+TEST_CASE("AGENT_CAPS con 0 bits tambien se manda en cada conexion y las tramas 0x0B-0x10 perdidas no cuentan como traza") {
+  std::vector<uint8_t> pend;
+  insp::writeAgentCapsFrame(pend, 0);
+  auto f = memFrame(32);
+  pend.insert(pend.end(), f.begin(), f.end());
+  CHECK(insp::countLostFrames(pend, 0).total() == 0);
+  CHECK(types(pend) == std::vector<int>{insp::MSG_AGENT_CAPS, insp::MSG_HEAP_OBJECT});
 }

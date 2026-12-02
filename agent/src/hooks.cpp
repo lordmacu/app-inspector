@@ -404,6 +404,7 @@ void resolveClass(jvmtiEnv* ti, jclass k, const std::vector<uint16_t>& ids) {
     jmethodID found = nullptr;
     for (jint i = 0; i < n && !found; i++) {
       const auto& ns = names[static_cast<size_t>(i)];
+      // TODO(fase5-T6): la firma "*" (capture) no coincide nunca con una concreta; instalar todas las sobrecargas del nombre.
       if (ns.first == gTable[id].method && ns.second == gTable[id].sig) found = ms[i];
     }
     if (found) arm(ti, k, id, found);
@@ -1467,6 +1468,7 @@ static int slotForLine(const std::string& line, bool& added, AddState& forced) {
     return -1;
   }
   const size_t slots = slotCount();
+  // TODO(fase5-T6): identidad de capture (clase, metodo, firma, nombre); al repetir la linea hay que actualizar pasos/opciones.
   if (int same = findSameHook(gTable, slots, gCount, gTestHooks, h); same >= 0) {
     if (static_cast<size_t>(same) < gCount || !gDefRejected[same - gCount]) return same;
     forced = AddState::Unavailable;  // sin HOOK_DEF: no se entrega su id
