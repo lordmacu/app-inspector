@@ -23,6 +23,7 @@
 #include "events.h"
 #include "hooks.h"
 #include "hooktable.h"
+#include "ivnet.h"
 #include "ivrules.h"
 #include "ivstate.h"
 #include "ivvalue.h"
@@ -517,8 +518,10 @@ void cmdIv(const IvCmd& c) {
         switch (c.type) {
           case CMD_IV_RULE_SET: r = ivRulesSet(gTi, jni, c); break;
           case CMD_IV_RULE_CLEAR: r = ivRulesClear(gTi, jni, c.id); break;
+          case CMD_IV_NET_RULE_SET: r.status = ivnetRuleSet(c, r.msg); r.count = r.status == 0 ? 1 : 0; break;
+          case CMD_IV_NET_RULE_CLEAR: { bool had = ivnetRuleClear(c.id); r.count = had ? 1 : 0; if (!had) { r.status = 3; r.msg = "no existe esa regla de red"; } break; }
           case CMD_IV_CLEAR_ALL: clearAllIv(kIvReasonClearAll); r.msg = "todo deshecho"; break;
-          default: r.status = 2; r.msg = "no soportado todavía"; break;  // puntos de parada (Task 4) y red (Task 5)
+          default: r.status = 2; r.msg = "no soportado todavía"; break;  // puntos de parada (Task 4)
         }
       } catch (...) {  // sin memoria: el estado nunca queda a medias (las altas publican al final)
         r = IvReply{4, 0, "error interno"};
@@ -660,6 +663,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
       if (std::strcmp(t[i].name, "exception.catch") == 0) gExcCatchHook = static_cast<int>(i);
     }
     if (gOpt.hooks) {
+      hooksSetIntervene(gCfg.allowIntervene && gCanEarly);  // ALPN (fase 7): solo con permiso y ForceEarlyReturn
       try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
       try { hooksInitDynamic(gTi, jni, gCfg.hooks); } catch (...) { LOGI("cfg: error al instalar los ganchos"); }
       std::vector<std::string>().swap(gCfg.hooks);
@@ -676,7 +680,10 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     // Intervencion (fase 7): solo con allow intervene y con breakpoints; el bit 8 (pasos) lo usa la Task 4.
     if (gCfg.allowIntervene && gOpt.hooks && hooksDynamicState() == 2 && ivValueInit(jni)) {
       ivRulesInit(gVm, gCanEarly, gCanLocals);
+      ivnetSetCanForceReturn(gCanEarly);
       ivRegisterPart(IvPartKind::Rules, IvPart{ivRulesCount, ivRulesClearAll});
+      ivRegisterPart(IvPartKind::NetRules, IvPart{ivnetRuleCount, [](jvmtiEnv*, uint8_t) { ivnetClearAll(); }});
+      ivRegisterPart(IvPartKind::Alpn, IvPart{[]() -> size_t { return ivnetAlpnDegrading() ? 1 : 0; }, [](jvmtiEnv*, uint8_t) {}});
       gCaps |= CAP_INTERVENE | (gCanEarly ? CAP_EARLY_RETURN : 0) | (gCanStep ? CAP_STEP : 0);
       gIvState.store(2);
       LOGI("intervenir: permitido (devolver=%d pasos=%d)", gCanEarly, gCanStep);

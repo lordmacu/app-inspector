@@ -22,7 +22,7 @@ object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
-            "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; las reglas se numeran 1, 2, ... en el orden del archivo)\n" +
+            "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | net-rule <MÉTODO|*> <patrón> <archivo> [once] | net-rule-clear <id> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; <archivo> = respuesta HTTP/1.1 completa; las reglas (de valores y de red) se numeran 1, 2, ... en el orden del archivo)\n" +
             "  heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
@@ -431,6 +431,14 @@ object InspectorCtl {
                 IvsStep.Send(Commands.ivRuleSet(k, nextRule(), pos[1], pos[2], pos[3], 1, n, v, cond, once))
             }
             "rule-clear" -> IvsStep.Send(Commands.ivRuleClear(k, pos.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("rule-clear <id>")))
+            "net-rule" -> {
+                if (pos.size != 4) throw IllegalArgumentException("net-rule <MÉTODO|*> <patrón> <archivo> [once]")
+                val method = if (pos[1] == "*") "" else pos[1]
+                val file = java.io.File(pos[3])
+                if (!file.isFile) throw IllegalArgumentException("no existe el archivo de respuesta: ${pos[3]}")
+                IvsStep.Send(Commands.ivNetRuleSet(k, nextRule(), method, pos[2], once, file.readBytes()))
+            }
+            "net-rule-clear" -> IvsStep.Send(Commands.ivNetRuleClear(k, pos.getOrNull(1)?.toIntOrNull() ?: throw IllegalArgumentException("net-rule-clear <id>")))
             "clear-all" -> IvsStep.Send(Commands.ivClearAll(k))
             "sleep" -> IvsStep.Sleep(pos.getOrNull(1)?.toLongOrNull() ?: throw IllegalArgumentException("sleep <ms>"))
             else -> throw IllegalArgumentException("paso desconocido: ${t[0]}")
@@ -442,11 +450,20 @@ object InspectorCtl {
         6 to "argumento inválido", 7 to "no está en pausa", 8 to "tipo incompatible", 9 to "no permitido",
     )
 
-    /** Texto de un mensaje en `ivs` (las líneas `[iv] …` que afirman los tools/e2e-iv-*.ps1). */
-    internal fun ivsLines(m: AgentMessage): List<String> = when (m) {
+    /**
+     * Texto de un mensaje en `ivs` (las líneas `[iv] …` que afirman los tools/e2e-iv-*.ps1). [defs] acumula los
+     * HOOK_DEF: así un HOOK sintético `net.iv.read` (fase 7, Task 5: un trozo de respuesta falsa servida) sale como
+     * `[net] net.iv.read <bytes>`. El resto de los HOOK no se muestran (la intervención va por IV_EVENT).
+     */
+    internal fun ivsLines(m: AgentMessage, defs: MutableMap<Int, AgentMessage.HookDef> = HashMap()): List<String> = when (m) {
         is AgentMessage.ReplyStatus -> listOf("[iv] status ${m.status} count ${m.count} req=${m.reqId} ${IV_STATUS[m.status] ?: "?"}: ${m.message}")
         is AgentMessage.IvEvent -> listOf("[iv] evento ${m.kind} regla ${m.ruleId} ${m.detail}")
         is AgentMessage.AgentCaps -> listOf("[iv] caps ${m.bits}")
+        is AgentMessage.HookDef -> { defs[m.hookId] = m; emptyList() }
+        is AgentMessage.Hook -> if (defs[m.hookId]?.name == "net.iv.read") {
+            val b = m.values.firstOrNull { it is WireValue.Bytes } as WireValue.Bytes?
+            if (b != null) listOf("[net] net.iv.read ${String(b.data, Charsets.ISO_8859_1)}") else emptyList()
+        } else emptyList()
         else -> emptyList()
     }.map(TextFormat::escape)
 
@@ -475,6 +492,7 @@ object InspectorCtl {
         var ok = true
         var rules = 0
         var closed = false
+        val defs = HashMap<Int, AgentMessage.HookDef>()
         // Imprime lo que llega hasta `deadline` o hasta que `stop` lo acepte (true).
         fun drainUntil(deadline: Long, stop: (AgentMessage) -> Boolean): Boolean {
             while (true) {
@@ -482,7 +500,7 @@ object InspectorCtl {
                 val m = (if (left > 0) q.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS) else q.poll()) ?: return false
                 if (m === end) { out("[iv] el agente cerró la conexión"); closed = true; return false }
                 m as AgentMessage
-                ivsLines(m).forEach(out)
+                ivsLines(m, defs).forEach(out)
                 if (stop(m)) return true
             }
         }

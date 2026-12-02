@@ -1,0 +1,15 @@
+# tools/e2e-iv-net.ps1 (fixture con allow intervene, escenario intervene). Reglas numeradas 1, 2, ... en orden del archivo.
+# Paso 1: /config falso (h2 de la otra ruta se degrada: el patron sin esquema puede coincidir con cualquier host).
+net-rule GET */config /data/local/tmp/config-falso.http
+sleep 6000
+# Paso 2: /config2 falso sobre http/1.1 (ALPN degradado: evento 4).
+net-rule GET */config2 /data/local/tmp/config-falso.http
+sleep 6000
+# Paso 3: una sola vez -> una respuesta falsa y despues modo=real.
+net-rule-clear 1
+net-rule-clear 2
+net-rule GET */config /data/local/tmp/config-falso.http once
+sleep 7000
+# Paso 4 (Review Focus 4): deshacer todo -> real y h2 de nuevo.
+clear-all
+sleep 7000
