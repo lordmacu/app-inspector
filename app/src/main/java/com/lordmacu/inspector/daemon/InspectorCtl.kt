@@ -295,6 +295,7 @@ object InspectorCtl {
         var json = ""
         query("snapshot $pkg", 60_000, sink = { json = String(it, Charsets.UTF_8); println(json) })
         val id = Regex("\"id\":([0-9]+)").find(json)?.groupValues?.get(1) ?: exitProcess(1)
+        if (Regex("\"png\":0[,}]").containsMatchIn(json)) { println("no se guardó imagen (pantalla en negro)"); return }
         val f = java.io.File("/data/local/tmp/inspector-shot-${java.util.UUID.randomUUID()}.png")
         query("shot $pkg $id", 60_000, sink = {
             java.nio.file.Files.createFile(

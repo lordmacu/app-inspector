@@ -122,7 +122,8 @@ function EnableExport {
 }
 function ListExports { return @((Sh "ls /sdcard/Documents/AppInspector/$Pkg 2>/dev/null") -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like '*.inspector' }) }
 # Solo los .inspector NUEVOS de esta corrida: los que ya existían (exportaciones del usuario) no cuentan ni se tocan.
-function ExportFiles { return @(ListExports | Where-Object { $script:PreExisting -notcontains $_ }) }
+# Sin lista previa capturada ($null: falló algo antes, Ctrl+C...) no hay "nuevos": nunca se cuenta ni se borra nada.
+function ExportFiles { if ($null -eq $script:PreExisting) { return @() }; return @(ListExports | Where-Object { $script:PreExisting -notcontains $_ }) }
 # Cierra la app observada (no el Inspector) y espera la exportación.
 function CloseAndExport {
     Sh "am force-stop $Pkg" | Out-Null
@@ -146,6 +147,7 @@ function BenchRun([bool]$index) {
 }
 function Median($v) { $s = @($v | Sort-Object); if ($s.Count -eq 0) { return $null }; return $s[[int][Math]::Floor(($s.Count - 1) / 2)] }
 
+$script:PreExisting = $null
 try {
     # ---- dispositivo ----
     if (-not $Serial) {

@@ -65,7 +65,7 @@ internal fun SnapshotViewer(ctrl: BubbleController, pkg: String, id: Long, onBac
         when {
             res == null -> Text("Abriendo la instantánea…", fontSize = 12.sp, color = Muted)
             l == null -> Text("No se pudo abrir la instantánea.", fontSize = 12.sp, color = Amber)
-            l.bmp == null -> Text("La imagen de esta instantánea ya no está.", fontSize = 12.sp, color = Amber)
+            l.bmp == null -> Text("Sin imagen: la pantalla estaba en negro, la app bloquea capturas o el archivo ya no está.", fontSize = 12.sp, color = Amber)
             else -> {
                 // Los límites van en píxeles de pantalla y la imagen se estira al ancho de la vista: factor = ancho de la vista / ancho de pantalla.
                 // Los límites van en píxeles de la pantalla capturada (guardados con el árbol), no de la pantalla de ahora.
