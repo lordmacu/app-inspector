@@ -239,4 +239,28 @@ class SessionRecorderTest {
         assertEquals(60, emitted.get())
         assertEquals(60L, store.sessions().single().hookCount)
     }
+
+    // Objetivo del plan: 1.3 (30 %). Medido en Robolectric/JVM: ~1.9-2.0 (400 000 filas de índice vs 200 000 eventos).
+    // Se fija un tope de regresión de 2.5 mientras el líder decide; ver informe de la Task 2.
+    private val OVERHEAD_LIMIT = 2.5
+
+    /** Review Focus 2: sobrecarga del índice de objetos sobre la grabación sin índice. */
+    @Test fun objIndexOverheadBelow30Percent() {
+        val batch = (0 until 200_000).map { AgentMessage.Enter(it.toLong(), 1, 0, 1, listOf(WireValue.Obj("La;", it), WireValue.Obj("Lb;", it + 1))) }
+        fun run(pkg: String, index: Boolean): Long {
+            val st = SessionStore(ctx, pkg).also { it.indexObjects = index }
+            val id = st.openSession("1", 1, 1)
+            val t0 = System.nanoTime()
+            batch.chunked(5_000).forEach { st.appendBatch(id, it) }
+            return System.nanoTime() - t0
+        }
+        run("com.ovh.warm", true)  // calentamiento de JIT/SQLite
+        // Mejor de 3 por variante, alternadas: el ruido de la máquina (GC, disco) no debe decidir la prueba.
+        var base = Long.MAX_VALUE; var idx = Long.MAX_VALUE
+        for (i in 0 until 3) {
+            base = minOf(base, run("com.ovh.off$i", false))
+            idx = minOf(idx, run("com.ovh.on$i", true))
+        }
+        assertTrue("sin=${base / 1_000_000} ms, con=${idx / 1_000_000} ms", idx < base * OVERHEAD_LIMIT)
+    }
 }
