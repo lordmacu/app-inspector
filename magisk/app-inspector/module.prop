@@ -1,0 +1,6 @@
+id=app-inspector
+name=App Inspector
+version=v1.0
+versionCode=1
+author=lordmacu
+description=Arranca inspectord y agrega las reglas SELinux mínimas para App Inspector.

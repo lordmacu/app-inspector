@@ -1,8 +1,8 @@
 # Arranca inspectord como root en el dispositivo (idempotente: no lanza un segundo si @inspectord ya existe).
 param([string]$Serial = 'emulator-5556', [switch]$Force)
 $ErrorActionPreference = 'Stop'
-$sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
-$adb = "$sdk\platform-tools\adb.exe"
+. "$PSScriptRoot\device.ps1"
+$adb = Get-AdbPath
 
 function Test-Daemon {
     $u = (& $adb -s $Serial shell cat /proc/net/unix) -join "`n"
@@ -10,11 +10,12 @@ function Test-Daemon {
 }
 
 if ((Test-Daemon) -and -not $Force) { Write-Host 'inspectord ya esta en ejecucion'; exit 0 }
-if ($Force) { & $adb -s $Serial shell su 0 pkill -f com.lordmacu.inspector.daemon.InspectorDaemon | Out-Null; Start-Sleep -Seconds 1 }
+if ($Force) { Invoke-Root $Serial 'pkill -f com.lordmacu.inspector.daemon.InspectorDaemon' | Out-Null; Start-Sleep -Seconds 1 }
 
-& $adb -s $Serial shell su 0 mkdir -p /data/local/tmp/inspectord | Out-Null
+Invoke-Root $Serial 'mkdir -p /data/local/tmp/inspectord' | Out-Null
 $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) setsid app_process /system/bin com.lordmacu.inspector.daemon.InspectorDaemon >/data/local/tmp/inspectord/log 2>&1 &'
-& $adb -s $Serial shell "su 0 sh -c '$inner'" | Out-Null
+# avd: idéntico a antes (su 0 sh -c). magisk: como script temporal (el & y el $(...) rompen con su -c inline).
+Invoke-RootScript $Serial $inner 'inspector-start.sh' | Out-Null
 for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Milliseconds 500
     if (Test-Daemon) { Write-Host 'inspectord iniciado'; exit 0 }

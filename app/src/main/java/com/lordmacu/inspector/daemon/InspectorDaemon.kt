@@ -84,6 +84,10 @@ class InspectorDaemon(
         val plan = ProcPlan.plan(pkg, procs, scriptDir).getOrElse { return "err ${it.message}" }
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
+        // El agente solo existe para arm64/x86_64: una app resuelta a 32 bits no se puede inspeccionar.
+        if (StealthLaunch.is32BitApp(shell, pkg)) return "err abi"
+        // Teléfono real: camino sigiloso (attach-agent + .so borrado). El emulador sigue con `wrap` tal cual.
+        if (!StealthLaunch.isEmulator(shell)) return stealthLaunch(pkg, trace, include, exc, cfg)
         clearPackageWraps(pkg)  // nada armado por un lanzamiento previo (p. ej. un :remoto que ya no se pidió)
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val main = plan[0]
@@ -138,6 +142,58 @@ class InspectorDaemon(
             clearWrap(main.prop)
             // Si el lanzamiento falló, los secundarios no deben quedar armados hasta que venzan.
             if (!success) synchronized(lock) { plan.drop(1).forEach { clearWrap(it.prop) } }
+            if (cfgPath != null) shell.run("rm", "-f", cfgPath)
+        }
+    }
+
+    /**
+     * Inyección sigilosa para teléfonos reales (fase 8, Task 8): NUNCA `wrap` (la propiedad `wrap.<pkg>` la detecta el
+     * anti-tamper). La app arranca normal; el agente se adjunta con `attach-agent` y su `.so` se borra en el acto, así
+     * `/proc/<pid>/maps` lo muestra como "(deleted)" (invisible al barrido). El Zygote ya trae JVMTI precargado (módulo
+     * Magisk). `ro.debuggable` se enciende de forma transitoria SOLO si estaba en 0 y se restaura; si el dispositivo ya
+     * lo trae en 1 (caso del Redmi), no se toca. Solo el proceso principal: `procs=` secundarios quedan para una fase
+     * con dispositivo (en físico no se usa `wrap`).
+     */
+    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?): String {
+        val agentPath = stageAgent() ?: return "err no-agent-path"
+        val comp = launcher(pkg) ?: return "err no-launcher"
+        val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
+        try {
+            if (cfg != null) {
+                writeFile(cfgPath!!, cfg)
+                if (shell.run("chmod", "644", cfgPath).code != 0) return "err cfg-chmod"
+            }
+            val st = shell.run("am", "start", "-n", comp)
+            if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
+            val deadline = System.currentTimeMillis() + agentWaitMs
+            var pid = 0
+            while (pid == 0) {
+                pid = pids(pkg).firstOrNull() ?: 0
+                if (pid == 0 && System.currentTimeMillis() >= deadline) return "err agent-timeout"
+                if (pid == 0) Thread.sleep(500)
+            }
+            // cp a un nombre efímero, adjuntar, borrar: el mapeo sigue vivo pero el nombre desaparece de maps.
+            val tmp = "$scriptDir/a${System.nanoTime()}"
+            try {
+                if (shell.run("cp", agentPath, tmp).code != 0) return "err cp-agent"
+                shell.run("chmod", "755", tmp)
+                val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath).encode()
+                // En builds user (ro.debuggable=0) AMS bloquea attach-agent aun para root: encender solo durante el attach.
+                val wasDebuggable = shell.run("getprop", "ro.debuggable").out.trim() == "1"
+                if (!wasDebuggable) shell.run("resetprop", "ro.debuggable", "1")
+                val attach = shell.run("cmd", "activity", "attach-agent", "$pid", "$tmp=$opts")
+                if (!wasDebuggable) shell.run("resetprop", "ro.debuggable", "0")
+                if (attach.code != 0 || attach.out.contains("Error")) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
+            } finally {
+                shell.run("rm", "-f", tmp)  // unlink: maps muestra "(deleted)"
+            }
+            val deadline2 = System.currentTimeMillis() + agentWaitMs
+            while (true) {
+                if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
+                if (System.currentTimeMillis() >= deadline2) return "err agent-no-socket $pid"
+                Thread.sleep(500)
+            }
+        } finally {
             if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
     }

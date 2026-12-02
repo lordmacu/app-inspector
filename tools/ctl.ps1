@@ -4,6 +4,7 @@
 # `snapshot <pkg> --png <archivo-en-la-PC>`: ctl deja la imagen en un temporal privado del dispositivo; aquí se baja y se borra.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$CtlArgs)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\device.ps1"
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
 $adb = "$sdk\platform-tools\adb.exe"
 $serial = if ($env:ANDROID_SERIAL) { $env:ANDROID_SERIAL } else { 'emulator-5556' }
@@ -54,11 +55,12 @@ if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'call') {
 foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,@%+$-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
 # '$' (p. ej. a.b$C.m en --method) se escapa para que el sh interno no lo expanda; el sh externo lo lee entre comillas simples.
 $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + (($CtlArgs | ForEach-Object { $_.Replace('$', '\$') }) -join ' ')
+# avd: idéntico a antes (su 0 sh -c). magisk (teléfono físico): como script temporal para esquivar el quoting de su -c.
 if (-not $pcPng) {
-    & $adb -s $serial shell "su 0 sh -c '$inner'"
+    Invoke-RootScript $serial $inner 'inspector-ctl.sh'
     exit $LASTEXITCODE
 }
-$out = @(& $adb -s $serial shell "su 0 sh -c '$inner'")
+$out = @(Invoke-RootScript $serial $inner 'inspector-ctl.sh')
 $code = $LASTEXITCODE
 $devRe = '^png (/data/local/tmp/inspector-shot-[0-9a-f-]+\.png)$'
 $out | Where-Object { $_ -notmatch $devRe }

@@ -12,7 +12,7 @@ class ProcDaemonTest {
 
     private fun happy(argv: List<String>): ShellResult = when (argv[0]) {
         "pm" -> ShellResult(0, "package:/data/app/~~x/${argv[2]}-y/base.apk\n")
-        "getprop" -> ShellResult(0, "x86_64\n")
+        "getprop" -> ShellResult(0, if (argv.getOrNull(1) == "ro.boot.qemu") "1\n" else "x86_64\n")  // emulador
         "cmd" -> ShellResult(0, "priority=0\ncom.x/.Main\n")
         else -> ShellResult(0, "")
     }

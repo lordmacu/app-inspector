@@ -1,0 +1,15 @@
+# Reglas SELinux mínimas para App Inspector en un dispositivo real con SELinux Enforcing.
+# PUNTO DE PARTIDA: cada regla se confirma/ajusta con el sondeo del Redmi (ver docs/notes/2026-12-01-redmi-magisk-selinux.md,
+# denegaciones de `dmesg | grep avc`). NUNCA se usa `setenforce 0`: solo un tipo propio con los permisos justos.
+
+# Tipo propio para los archivos que el daemon deja en /data/local/tmp/inspectord (agente efímero, wrap scripts, cfg).
+type inspector_file file_type data_file_type
+
+# La app objetivo (untrusted_app) necesita atravesar shell_data_file y leer/ejecutar/mapear el agente.
+allow untrusted_app_all shell_data_file dir search
+allow untrusted_app_all inspector_file file { read open getattr execute execute_no_trans map }
+
+# Puente connect <pid> (FUERA DE ALCANCE en esta tarea; requiere el dispositivo). Descomentar solo si el sondeo prueba
+# que el Inspector no puede abrir @inspector.<pid> directo y hay que pasar el descriptor por el daemon:
+# allow untrusted_app_all magisk fd use
+# allow untrusted_app_all untrusted_app_all unix_stream_socket { read write getattr }

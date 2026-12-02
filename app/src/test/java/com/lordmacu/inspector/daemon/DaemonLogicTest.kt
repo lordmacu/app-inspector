@@ -15,7 +15,7 @@ class DaemonLogicTest {
 
     private fun happy(argv: List<String>): ShellResult = when (argv[0]) {
         "pm" -> ShellResult(0, "package:/data/app/~~x/${argv[2]}-y/base.apk\n")
-        "getprop" -> ShellResult(0, "x86_64\n")
+        "getprop" -> ShellResult(0, if (argv.getOrNull(1) == "ro.boot.qemu") "1\n" else "x86_64\n")  // emulador
         "cmd" -> ShellResult(0, "priority=0\ncom.x/.Main\n")
         else -> ShellResult(0, "")
     }
@@ -633,5 +633,76 @@ class DaemonLogicTest {
             ),
             out,
         )
+    }
+
+    // --- Fase 8 Task 8: selección de estrategia y camino sigiloso para teléfonos reales ---
+
+    /** Teléfono real: no qemu/ranchu; [debuggable] lo que devuelve `getprop ro.debuggable`. */
+    private fun physical(debuggable: String): FakeShell {
+        val p = pidof("77\n", "77\n")
+        return FakeShell { a ->
+            p(a) ?: when {
+                a[0] == "getprop" && a[1] == "ro.boot.qemu" -> ShellResult(0, "\n")
+                a[0] == "getprop" && a[1] == "ro.kernel.qemu" -> ShellResult(0, "\n")
+                a[0] == "getprop" && a[1] == "ro.hardware" -> ShellResult(0, "qcom\n")
+                a[0] == "getprop" && a[1] == "ro.debuggable" -> ShellResult(0, "$debuggable\n")
+                a[0] == "getprop" && a[1] == "ro.product.cpu.abi" -> ShellResult(0, "arm64-v8a\n")
+                a[0] == "dumpsys" -> ShellResult(0, "primaryCpuAbi=arm64-v8a secondaryCpuAbi=null\n")
+                a[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
+                else -> happy(a)
+            }
+        }
+    }
+
+    @Test fun emulatorUsesWrapNotAttachAgent() {
+        val p = pidof("", "77\n")
+        val sh = FakeShell { p(it) ?: if (it[0] == "cat") ShellResult(0, "0: 00 @inspector.77\n") else happy(it) }
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue(sh.setprops().any { it[1] == "wrap.com.x" && it[2].isNotEmpty() })
+        assertTrue(sh.cmds.none { it[0] == "resetprop" })
+        assertTrue(sh.cmds.none { it.contains("attach-agent") })
+    }
+
+    @Test fun physicalUsesStealthAttachAgent() {
+        val sh = physical("0")
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        // sigiloso: nunca se puso wrap.<pkg>
+        assertTrue(sh.setprops().toString(), sh.setprops().none { it[1].startsWith("wrap.") && it[2].isNotEmpty() })
+        val cp = sh.cmds.indexOfFirst { it[0] == "cp" }
+        val dbgOn = sh.cmds.indexOfFirst { it[0] == "resetprop" && it[2] == "1" }
+        val attach = sh.cmds.indexOfFirst { it.contains("attach-agent") }
+        val dbgOff = sh.cmds.indexOfFirst { it[0] == "resetprop" && it[2] == "0" }
+        val rm = sh.cmds.indexOfLast { it[0] == "rm" }
+        assertTrue("orden cp<on<attach<off<rm: ${sh.cmds}", cp in 0 until dbgOn && dbgOn < attach && attach < dbgOff && dbgOff < rm)
+        val attachCmd = sh.cmds.first { it.contains("attach-agent") }
+        assertEquals("77", attachCmd[3])
+        assertTrue(attachCmd[4], attachCmd[4].startsWith("/data/local/tmp/inspectord/a") && attachCmd[4].endsWith("=uid=10213;proc=com.x;trace=1"))
+        // el .so efímero que se adjunta es el que se copió a ese nombre y el que se borra tras adjuntar
+        val tmp = attachCmd[4].substringBefore('=')
+        assertTrue(sh.cmds.toString(), sh.cmds.any { it[0] == "cp" && it[2] == tmp })
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", tmp)))
+    }
+
+    @Test fun physicalDoesNotToggleDebuggableWhenAlreadyOn() {
+        val sh = physical("1")
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue(sh.cmds.none { it[0] == "resetprop" })  // ya viene en 1 (Redmi): no se toca
+        assertTrue(sh.cmds.any { it.contains("attach-agent") })
+    }
+
+    @Test fun abi32Rejected() {
+        val sh = FakeShell { if (it[0] == "dumpsys") ShellResult(0, "primaryCpuAbi=armeabi-v7a\n") else happy(it) }
+        assertEquals("err abi", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue(sh.setprops().isEmpty())
+        assertTrue(sh.cmds.none { it[0] == "am" })
+        assertTrue(StealthLaunch.is32BitApp(sh, "com.x"))
+        assertFalse(StealthLaunch.is32BitApp(FakeShell { ShellResult(0, "primaryCpuAbi=arm64-v8a\n") }, "com.x"))
+        assertFalse(StealthLaunch.is32BitApp(FakeShell { ShellResult(0, "primaryCpuAbi=null\n") }, "com.x"))
+    }
+
+    @Test fun emulatorDetectionProps() {
+        assertTrue(StealthLaunch.isEmulator(FakeShell { if (it[1] == "ro.boot.qemu") ShellResult(0, "1\n") else ShellResult(0, "") }))
+        assertTrue(StealthLaunch.isEmulator(FakeShell { if (it[1] == "ro.hardware") ShellResult(0, "ranchu\n") else ShellResult(0, "") }))
+        assertFalse(StealthLaunch.isEmulator(FakeShell { if (it[1] == "ro.hardware") ShellResult(0, "qcom\n") else ShellResult(0, "") }))
     }
 }
