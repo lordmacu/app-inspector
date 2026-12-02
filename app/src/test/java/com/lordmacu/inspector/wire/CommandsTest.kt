@@ -75,4 +75,11 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.objReferrers(1, 5, 0x10000) }
         assertThrows(IllegalArgumentException::class.java) { Commands.heapFind(1, "L" + "a".repeat(Commands.MAX_COMMAND_BYTES), 1, false, null) }
     }
+
+    @Test fun classSigAndAllocLimits() {
+        Commands.heapFind(1, "L" + "a".repeat(4095), 1, false, null) // 4096 bytes: cabe
+        assertThrows(IllegalArgumentException::class.java) { Commands.heapFind(1, "L" + "a".repeat(4096), 1, false, null) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.allocStart(1, 0, 10) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.allocStart(1, 1, -1) }
+    }
 }

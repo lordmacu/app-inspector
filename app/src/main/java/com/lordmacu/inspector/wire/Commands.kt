@@ -61,12 +61,17 @@ object Commands {
         require(max in 0..0xFFFF) { "max fuera de rango: $max" }
         return mem(0x89, reqId, le(10) { putLong(handle); putShort(max.toShort()) })
     }
-    fun allocStart(reqId: Int, sampleEvery: Int, maxMs: Int) = mem(0x8A, reqId, le(8) { putInt(sampleEvery); putInt(maxMs) })
+    fun allocStart(reqId: Int, sampleEvery: Int, maxMs: Int): ByteArray {
+        require(sampleEvery >= 1) { "cadaN debe ser >= 1: $sampleEvery" }
+        require(maxMs >= 0) { "maxMs negativo: $maxMs" }
+        return mem(0x8A, reqId, le(8) { putInt(sampleEvery); putInt(maxMs) })
+    }
     fun allocStop(reqId: Int) = mem(0x8B, reqId, ByteArray(0))
 
     private fun find(reqId: Int, sig: String, max: Int, flags: Int, hash: Int, tail: ByteArray = ByteArray(0)): ByteArray {
         require(max >= 0) { "max negativo: $max" }
         val s = sig.toByteArray(Charsets.UTF_8)
+        require(s.size <= 4096) { "classSig de ${s.size} bytes: el agente acepta hasta 4096" } // kMaxSig de memwire.cpp
         val head = le(4) { putInt(s.size) } + s + le(9) { putInt(max); put(flags.toByte()); putInt(hash) }
         require(1 + 4 + head.size + tail.size <= MAX_COMMAND_BYTES) { "HEAP_FIND de más de $MAX_COMMAND_BYTES bytes" }
         return mem(0x87, reqId, head + tail)

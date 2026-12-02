@@ -71,7 +71,8 @@ class CopyCodecTest {
         val h = CopyCodec.decode(golden.copyOf(12))  // corta dentro de la cabecera, ya leído el paso
         assertTrue(h.truncated); assertEquals("ret", h.step)
         assertTrue(CopyCodec.decode(ByteArray(0)).truncated)
-        assertTrue(CopyCodec.decode(golden + byteArrayOf(0)).truncated)  // bytes de sobra
+        val extra = CopyCodec.decode(golden + byteArrayOf(0, 0))  // bytes de sobra: se toleran, no es un corte
+        assertFalse(extra.truncated); assertEquals(2, extra.extraBytes)
     }
 
     @Test fun versionMismatchThrows() {

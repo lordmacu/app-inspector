@@ -106,9 +106,11 @@ object WireDecoder {
             val c = a[i].toInt() and 0xFF
             when {
                 c < 0x80 -> { sb.append(c.toChar()); i++ }
-                c in 0xC0..0xDF && cont(i + 1) -> { sb.append((((c and 0x1F) shl 6) or (a[i + 1].toInt() and 0x3F)).toChar()); i += 2 }
+                (c in 0xC2..0xDF || c == 0xC0 && i + 1 < a.size && a[i + 1].toInt() and 0xFF == 0x80) && cont(i + 1) -> { sb.append((((c and 0x1F) shl 6) or (a[i + 1].toInt() and 0x3F)).toChar()); i += 2 }
                 c in 0xE0..0xEF && cont(i + 1) && cont(i + 2) -> {
-                    sb.append((((c and 0x0F) shl 12) or ((a[i + 1].toInt() and 0x3F) shl 6) or (a[i + 2].toInt() and 0x3F)).toChar()); i += 3
+                    val u = ((c and 0x0F) shl 12) or ((a[i + 1].toInt() and 0x3F) shl 6) or (a[i + 2].toInt() and 0x3F)
+                    sb.append(if (u < 0x800) '�' else u.toChar()) // forma larga (overlong) = inválida
+                    i += 3
                 }
                 c in 0xF0..0xF4 && cont(i + 1) && cont(i + 2) && cont(i + 3) -> {
                     val cp = ((c and 0x07) shl 18) or ((a[i + 1].toInt() and 0x3F) shl 12) or ((a[i + 2].toInt() and 0x3F) shl 6) or (a[i + 3].toInt() and 0x3F)
@@ -116,6 +118,12 @@ object WireDecoder {
                 }
                 else -> { sb.append('�'); i++ }
             }
+        }
+        // Sustitutos sueltos (sin su par) son inválidos.
+        for (k in 0 until sb.length) {
+            val ch = sb[k]
+            if (Character.isHighSurrogate(ch) && !(k + 1 < sb.length && Character.isLowSurrogate(sb[k + 1])) ||
+                Character.isLowSurrogate(ch) && !(k > 0 && Character.isHighSurrogate(sb[k - 1]))) sb.setCharAt(k, '�')
         }
         return sb.toString()
     }

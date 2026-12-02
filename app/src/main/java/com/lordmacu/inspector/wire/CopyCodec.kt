@@ -12,8 +12,10 @@ data class ObjCopy(
     val step: String, val flags: Int, val root: WireValue, val rootNode: Int?, val nodes: List<CopyNode>,
     /** Nodos que anuncia la cabecera. */
     val declaredNodes: Int = nodes.size,
-    /** true si la copia llegó cortada: cabecera incompleta, menos nodos que [declaredNodes] o bytes de sobra. */
+    /** true si la copia llegó cortada: cabecera incompleta o menos nodos que [declaredNodes]. */
     val truncated: Boolean = false,
+    /** Bytes de sobra tras el último nodo (se toleran, como en los mensajes: un agente nuevo puede añadir campos). */
+    val extraBytes: Int = 0,
 )
 data class CopyNode(val classSig: String, val hash: Int, val arrayLen: Int?, val fields: List<CopyField>)
 /** [child] null = hijo no copiado (recortado o fuera del prefijo). */
@@ -51,7 +53,7 @@ object CopyCodec {
         val nodes = raw.map { (node, children) ->
             node.copy(fields = node.fields.mapIndexed { i, f -> f.copy(child = ok(children[i])) })
         }
-        return ObjCopy(step, flags, root, ok(rootChild), nodes, declared, truncated = n < declared || b.hasRemaining())
+        return ObjCopy(step, flags, root, ok(rootChild), nodes, declared, truncated = n < declared, extraBytes = if (n == declared) b.remaining() else 0)
     }
 
     private fun node(b: ByteBuffer): Pair<CopyNode, List<Int>> {

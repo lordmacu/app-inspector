@@ -282,4 +282,15 @@ class WireDecoderTest {
         for (m in msgs) assertTrue(m.toString(), MessageSize.of(m) > 0)
         assertTrue(MessageSize.of(msgs[3]) > MessageSize.of(msgs[0]))
     }
+
+    @Test fun mutf8RejectsOverlongAndLoneSurrogates() {
+        fun msg(h: String) = (WireDecoder.decode(B().u8(0x0c).u32(1).u8(0).u32(0).u64(0).u32(hex(h).size).raw(hex(h)).bytes()) as ReplyStatus).message
+        val fffd = "\uFFFD"
+        assertEquals(fffd + fffd, msg("c1 81").let { if (it.length == 2) it else "x" })   // C1 81 sobrelargo (dos bytes inválidos)
+        assertEquals("\u0000", msg("c0 80"))                                          // NUL de JNI sigue válido
+        assertTrue(msg("c0 81").all { it == '\uFFFD' })                               // otro C0 es sobrelargo
+        assertEquals(fffd, msg("e0 80 80"))                                           // 3 bytes que codifican 0: sobrelargo
+        assertEquals(fffd, msg("ed a0 bd"))                                           // sustituto alto suelto
+        assertEquals(fffd, msg("ed b8 80"))                                           // sustituto bajo suelto
+    }
 }
