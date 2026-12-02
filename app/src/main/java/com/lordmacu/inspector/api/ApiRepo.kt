@@ -93,11 +93,11 @@ class ApiRepo(
         for (k in ordered.take(MAX_STATIC_TRIES)) {
             val cls = segs.take(k).joinToString(".")
             val views = try { memory.statics(cls) } catch (e: MemoryException) {
-                if (e.status == 3) { lastErr = ApiException("La clase $cls no está cargada en la app (escríbela completa, con su paquete)"); continue }
+                if (e.status == 3) { if (lastErr == null) lastErr = ApiException("La clase $cls no está cargada en la app (escríbela completa, con su paquete)"); continue }
                 throw ApiException(e.message ?: "Error de la API")
             }
             val view = views.objects.firstOrNull { it.size and 4L != 0L } ?: views.objects.firstOrNull() ?: continue
-            if (view.fields.none { it.name == segs[k] }) { lastErr = noField(segs[k], cls); continue }
+            if (view.fields.none { it.name == segs[k] }) { if (lastErr == null) lastErr = noField(segs[k], cls); continue }
             return guard { walk(view, segs.drop(k), cls) }
         }
         throw lastErr ?: ApiException("La clase ${segs.dropLast(1).joinToString(".")} no está cargada en la app (escríbela completa, con su paquete)")
