@@ -1,0 +1,71 @@
+#include "handles.h"
+
+#include <algorithm>
+#include <atomic>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "classreg.h"
+
+namespace insp {
+
+namespace {
+std::atomic<jlong> gNext{1};
+std::vector<std::pair<jlong, uint64_t>> gNoted;  // (handle, generacion); solo inspector-mem
+}  // namespace
+
+jlong handleNext() noexcept { return gNext.fetch_add(1, std::memory_order_relaxed); }
+
+size_t handlesRoom() { return gNoted.size() >= kMaxHandles ? 0 : kMaxHandles - gNoted.size(); }
+
+void handlesNote(jlong handle, uint64_t gen) { gNoted.emplace_back(handle, gen); }
+
+jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen) {
+  jlong t = 0;
+  if (!o || ti->GetTag(o, &t) != JVMTI_ERROR_NONE) return 0;
+  if (t) return t;
+  jclass cc = jni->FindClass("java/lang/Class");
+  bool isClass = cc && jni->IsInstanceOf(o, cc);
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  if (cc) jni->DeleteLocalRef(cc);
+  if (isClass) {  // una clase lleva su tag de clase (bit 62): asi su handle abre la vista de estaticos
+    char* sig = nullptr;
+    if (ti->GetClassSignature(static_cast<jclass>(o), &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return 0;
+    std::string s(sig);
+    ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
+    uint32_t id = classRegistry().add(std::move(s));
+    if (!id) return 0;
+    t = classRegistry().tagFor(id);
+    return ti->SetTag(o, t) == JVMTI_ERROR_NONE ? t : 0;
+  }
+  if (!handlesRoom()) return 0;
+  t = handleNext();
+  if (ti->SetTag(o, t) != JVMTI_ERROR_NONE) return 0;
+  handlesNote(t, gen);
+  return t;
+}
+
+void handlesClearOld(jvmtiEnv* ti, JNIEnv* jni, uint64_t curGen) {
+  std::vector<jlong> old;
+  for (const auto& e : gNoted)
+    if (e.second != curGen) old.push_back(e.first);
+  if (old.empty()) return;
+  constexpr size_t kChunk = 1024;  // acota las referencias locales vivas
+  for (size_t i = 0; i < old.size(); i += kChunk) {
+    jint n = static_cast<jint>(std::min(kChunk, old.size() - i)), found = 0;
+    jobject* objs = nullptr;
+    jlong* tags = nullptr;
+    if (ti->GetObjectsWithTags(n, old.data() + i, &found, &objs, &tags) != JVMTI_ERROR_NONE) continue;
+    for (jint k = 0; k < found; k++) {
+      ti->SetTag(objs[k], 0);
+      jni->DeleteLocalRef(objs[k]);
+    }
+    ti->Deallocate(reinterpret_cast<unsigned char*>(objs));
+    ti->Deallocate(reinterpret_cast<unsigned char*>(tags));
+  }
+  gNoted.erase(std::remove_if(gNoted.begin(), gNoted.end(), [&](const auto& e) { return e.second != curGen; }),
+               gNoted.end());
+}
+
+}  // namespace insp
