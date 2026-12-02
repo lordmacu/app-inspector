@@ -64,7 +64,12 @@ enum class StepOp : uint8_t {
   Packet,             // PACKET(i): DatagramPacket i -> BYTES buf[offset..offset+length] (campos). En onReturn usa el
                       // paquete guardado en la entrada (el largo ya es el recibido).
   This,               // THIS(): SOLO onEntry. this como valor (OBJECT con la clase real del objeto, como ARG de un objeto)
+  Copy,               // COPY(origen, prof, arg): SOLO categoria "capture". Copia profunda (prof 1..8) de this/argN/args en
+                      // onEntry o de ret en onReturn; no guarda estado entre la entrada y el retorno. a = CopyFrom, b = prof, c = N de argN
 };
+
+// Origen de un paso Copy: This y Args/Arg solo en onEntry, Ret solo en onReturn.
+enum class CopyFrom : int8_t { This = 0, Arg = 1, Args = 2, Ret = 3 };
 
 struct Step {
   StepOp op = StepOp::End;
@@ -86,6 +91,9 @@ constexpr Step FIELD(int argIdx, const char* name, const char* sig) {
   return Step{StepOp::Field, static_cast<int8_t>(argIdx), 0, 0, name, sig};
 }
 constexpr Step THIS() { return Step{StepOp::This, 0, 0, 0, nullptr, nullptr}; }
+constexpr Step COPY(CopyFrom from, int depth, int arg = 0) {
+  return Step{StepOp::Copy, static_cast<int8_t>(from), static_cast<int8_t>(depth), static_cast<int8_t>(arg), nullptr, nullptr};
+}
 constexpr Step THIS_ID() { return Step{StepOp::ThisId, 0, 0, 0, nullptr, nullptr}; }
 constexpr Step ID_FIELD(const char* name, const char* sig) { return Step{StepOp::IdField, -1, 0, 0, name, sig}; }
 constexpr Step BUF_FROM_ENTRY(int i) { return Step{StepOp::BufFromEntry, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
@@ -131,6 +139,21 @@ enum : uint8_t {
                      // events.cpp (exception.throw/catch). No depende de la capacidad de breakpoints.
 };
 
+// Opciones de una linea de categoria "capture" (8.a columna; maximos en validateHook). Valores por defecto = los de la spec.
+struct CaptureOpts {
+  uint16_t nodes = 128, fields = 64, elems = 32;
+  uint32_t bytes = 16384;
+  uint16_t ms = 2, perSec = 20, burst = 50;
+  bool off = false;
+  bool operator==(const CaptureOpts& o) const {
+    return nodes == o.nodes && fields == o.fields && elems == o.elems && bytes == o.bytes && ms == o.ms &&
+           perSec == o.perSec && burst == o.burst && off == o.off;
+  }
+};
+// Categoria de las capturas y firma "todas las sobrecargas" (solo en esa categoria).
+constexpr const char* kCaptureCategory = "capture";
+constexpr const char* kAnySig = "*";
+
 // Una entrada de la tabla. cls en formato interno JNI ("java/net/Socket"); sig = descriptor JNI del metodo.
 // peerArg: indice del argumento con el destino (DatagramPacket o SocketAddress) para net.conn; -1 = ninguno.
 struct HookSpec {
@@ -143,6 +166,7 @@ struct HookSpec {
   Extract onReturn;
   uint8_t flags = 0;
   int8_t peerArg = -1;
+  const CaptureOpts* capture = nullptr;  // solo categoria "capture" (nunca nullptr ahi); vive para siempre (hookspec.cpp)
 };
 
 // Nombre del gancho virtual de conexiones (categoria "net").

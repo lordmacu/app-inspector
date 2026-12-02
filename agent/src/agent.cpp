@@ -517,6 +517,8 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     } else {
       LOGI("ganchos: desactivados (hooks=0)");
     }
+    // AGENT_CAPS (fase 5): las capturas solo si el motor de ganchos dinamicos esta listo; las Tasks 3-5 suman sus bits aqui.
+    emitterSetCaps(gOpt.hooks && hooksDynamicState() == 2 ? CAP_CAPTURE : 0);
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
     emitterSetTick(emitterTick);

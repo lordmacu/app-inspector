@@ -445,3 +445,142 @@ TEST_CASE("respuesta encolada sale tras los HOOK_DEF y antes de los rings") {
   close(sv[1]);
   insp::emitterResetHookDefsForTest();
 }
+
+// --- Respuestas de memoria (fase 5) ---
+
+namespace {
+// Trama de memoria de `total` bytes (u32 len | HEAP_OBJECT | ceros).
+std::vector<uint8_t> memFrame(size_t total) {
+  std::vector<uint8_t> f(total, 0);
+  uint32_t n = static_cast<uint32_t>(total - 4);
+  for (int i = 0; i < 4; i++) f[i] = static_cast<uint8_t>(n >> (8 * i));
+  f[4] = insp::MSG_HEAP_OBJECT;
+  return f;
+}
+}  // namespace
+
+TEST_CASE("trama de 1 MiB llega entera tras HELLO y AGENT_CAPS") {
+  insp::emitterResetHookDefsForTest();
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  insp::emitterSetCaps(insp::CAP_HEAP | insp::CAP_ALLOC);
+  auto f = memFrame(insp::kMemReplyMaxBytes);
+  CHECK(insp::emitterReply(insp::emitterClientGen(), f.data(), f.size()));
+  auto big = memFrame(insp::kMemReplyMaxBytes + 1);
+  CHECK(!insp::emitterReply(insp::emitterClientGen(), big.data(), big.size()));  // pasa de 1 MiB
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  std::vector<uint8_t> in;
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  auto complete = [&] {  // la trama HEAP_OBJECT ya llego entera
+    for (size_t p = 0; p + 5 <= in.size();) {
+      size_t len = in[p] | in[p + 1] << 8 | in[p + 2] << 16 | static_cast<size_t>(in[p + 3]) << 24;
+      if (in[p + 4] == insp::MSG_HEAP_OBJECT) return p + 4 + len <= in.size();
+      p += 4 + len;
+    }
+    return false;
+  };
+  while (!complete() && std::chrono::steady_clock::now() < until) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    static uint8_t buf[1 << 16];
+    ssize_t k = read(sv[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+  }
+  auto t = types(in);
+  t.erase(std::remove(t.begin(), t.end(), insp::MSG_DROPPED), t.end());
+  CHECK(t == std::vector<int>{insp::MSG_HELLO, insp::MSG_AGENT_CAPS, insp::MSG_HEAP_OBJECT});
+  size_t p = 0;
+  for (int i = 0; i < 2 && p + 4 <= in.size(); i++) p += 4 + (in[p] | in[p + 1] << 8 | in[p + 2] << 16 | static_cast<size_t>(in[p + 3]) << 24);
+  // Tras HELLO y AGENT_CAPS: la trama de 1 MiB entera (DROPPED, si hay, va despues).
+  CHECK(in.size() >= p + insp::kMemReplyMaxBytes);
+  CHECK(std::equal(f.begin(), f.end(), in.begin() + static_cast<long>(p)));
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  insp::emitterSetCaps(0);
+  close(sv[0]);
+  close(sv[1]);
+}
+
+TEST_CASE("sin cliente la respuesta se descarta y no bloquea") {
+  auto f = memFrame(64);
+  uint64_t gen = insp::emitterClientGen();
+  CHECK(!insp::emitterReply(gen, f.data(), f.size()));
+  CHECK(!insp::emitterReply(gen, nullptr, 0));
+  auto bad = f;
+  bad[0] = 1;  // largo que no cuadra
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  CHECK(!insp::emitterReply(insp::emitterClientGen(), bad.data(), bad.size()));
+  CHECK(insp::emitterReply(insp::emitterClientGen(), f.data(), f.size()));
+  insp::emitterDetach(sv[0]);
+  CHECK(!insp::emitterReply(insp::emitterClientGen(), f.data(), f.size()));  // se fue el cliente
+  close(sv[0]);
+  close(sv[1]);
+}
+
+TEST_CASE("cupo de 4 MiB: la que no cabe devuelve false y los 256 KiB de HOOKS_RESULT no se tocan") {
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  uint64_t gen = insp::emitterClientGen();
+  auto f = memFrame(insp::kMemReplyMaxBytes);
+  for (int i = 0; i < 4; i++) CHECK(insp::emitterReply(gen, f.data(), f.size()));
+  CHECK(!insp::emitterReply(gen, f.data(), f.size()));  // quinta: sin cupo
+  auto small = memFrame(64);
+  CHECK(!insp::emitterReply(gen, small.data(), small.size()));  // el cupo esta lleno hasta el ultimo byte
+  // El presupuesto de HOOKS_RESULT es otro: sus 256 KiB siguen enteros.
+  auto full = reply(3, insp::kReplyMaxBytes);
+  for (int i = 0; i < 4; i++) CHECK(insp::emitterQueueReply(full.data(), full.size()));
+  CHECK(!insp::emitterQueueReply(full.data(), full.size()));
+  insp::emitterDetach(sv[0]);
+  insp::emitterAttach(sv[0]);  // cola vacia y presupuestos repuestos
+  gen = insp::emitterClientGen();
+  CHECK(insp::emitterReply(gen, f.data(), f.size()));
+  CHECK(insp::emitterQueueReply(full.data(), full.size()));
+  insp::emitterDetach(sv[0]);
+  close(sv[0]);
+  close(sv[1]);
+}
+
+TEST_CASE("gen vieja: la respuesta se descarta y no pasa a la conexion siguiente") {
+  int sv[2], sw[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sw) == 0);
+  insp::emitterAttach(sv[0]);
+  uint64_t old = insp::emitterClientGen();
+  auto f = memFrame(64);
+  insp::emitterDetach(sv[0]);
+  insp::emitterAttach(sw[0]);  // cliente nuevo
+  CHECK(insp::emitterClientGen() != old);
+  CHECK(!insp::emitterReply(old, f.data(), f.size()));
+  CHECK(insp::emitterReply(insp::emitterClientGen(), f.data(), f.size()));
+  insp::emitterDetach(sw[0]);
+  for (int fd : {sv[0], sv[1], sw[0], sw[1]}) close(fd);
+}
+
+TEST_CASE("emitterQueueReply de la fase 3 sigue igual") {
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  auto r = reply(1, 4 + 1 + 7 + 3);
+  CHECK(!insp::emitterQueueReply(r.data(), r.size()));  // sin cliente
+  insp::emitterAttach(sv[0]);
+  CHECK(insp::emitterQueueReply(r.data(), r.size()));
+  auto big = reply(2, insp::kReplyMaxBytes + 3);
+  CHECK(!insp::emitterQueueReply(big.data(), big.size()));  // 64 KiB por trama
+  // Una trama de memoria no gasta el presupuesto de 256 KiB.
+  auto f = memFrame(insp::kMemReplyMaxBytes);
+  CHECK(insp::emitterReply(insp::emitterClientGen(), f.data(), f.size()));
+  auto full = reply(3, insp::kReplyMaxBytes);
+  int ok = 0;
+  for (int i = 0; i < 5; i++) ok += insp::emitterQueueReply(full.data(), full.size()) ? 1 : 0;
+  CHECK(ok == 3);  // 256 KiB - la primera de 12 bytes: 3 de 64 KiB y la cuarta ya no cabe
+  insp::emitterDetach(sv[0]);
+  close(sv[0]);
+  close(sv[1]);
+}

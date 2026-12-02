@@ -121,6 +121,19 @@ constexpr size_t kReplyQueueBytes = 256 * 1024;  // cola entera
 // la generacion del cliente (gClientGen), que hoy no se expone.
 bool emitterQueueReply(const uint8_t* frame, size_t len) noexcept;
 
+// Respuestas de memoria (fase 5): van por la misma cola, con su trama maxima y presupuesto propios (la cola de
+// 256 KiB de HOOKS_RESULT no se toca). emitterClientGen() la lee el hilo servidor al recibir el comando (viaja en
+// MemCmd.gen); emitterReply la llama cualquier hilo del agente y descarta si gen ya no es el cliente actual, asi nada
+// pasa a la conexion siguiente. Nunca bloquea. false: gen vieja, sin cliente, trama mal formada o sin cupo.
+constexpr size_t kMemReplyMaxBytes = 1 << 20, kMemReplyQueueBytes = 4 << 20;
+uint64_t emitterClientGen() noexcept;
+bool emitterReply(uint64_t gen, const uint8_t* frame, size_t n) noexcept;
+// Bits de AGENT_CAPS (wire.h CAP_*). El emisor manda AGENT_CAPS justo despues de cada HELLO y de nuevo si cambian con
+// el cliente conectado. 0 (por defecto) = no se manda.
+void emitterSetCaps(uint32_t bits) noexcept;
+// Agrega a out la trama AGENT_CAPS.
+void writeAgentCapsFrame(std::vector<uint8_t>& out, uint32_t bits);
+
 #ifdef INSPECTOR_TESTING
 // Solo tests: vacia el registro de HOOK_DEF (es global y solo crece), asi los tests no dependen del orden.
 void emitterResetHookDefsForTest();
