@@ -60,6 +60,9 @@ constexpr int kMaxProbe = 64;
 // Tras un THREAD descartado (ring lleno), el hilo deja pasar N eventos antes de reintentarlo: no rehacer
 // GetThreadInfo en cada callback justo cuando la app ya va cargada.
 constexpr uint32_t kThreadNameRetryEvents = 1024;
+// JVMTI limitado que el Zygote ofrece a apps release (android:debuggable=false): GetEnv(JVMTI_VERSION_1_2 = 0x30010200)
+// falla ("runtime is not debuggable") y solo entra este best-effort. Solo lo usa el camino attach (ver commonInit).
+constexpr jint kArtTiVersion = 0x70010200;
 
 jvmtiEnv* gTi;
 JavaVM* gVm;
@@ -883,7 +886,15 @@ bool commonInit(JavaVM* vm, char* options, bool live) {
          gOpt.uid < 0 || gOpt.process.empty() ? "opciones" : "cmdline", cmd.c_str(), gOpt.process.c_str(), gOpt.uid);
     return false;
   }
-  if (vm->GetEnv(reinterpret_cast<void**>(&gTi), JVMTI_VERSION_1_2) != JNI_OK || !gTi) { LOGI("inactivo: motivo=jvmti"); return false; }
+  // OnLoad/wrap: runtime debuggable → versión completa. Attach a una app release: el runtime NO es debuggable, la
+  // completa falla y solo entra kArtTiVersion (limitado); se reintenta con esa y se sigue (caps defensivas abajo).
+  jint tiVer = JVMTI_VERSION_1_2;
+  if (vm->GetEnv(reinterpret_cast<void**>(&gTi), tiVer) != JNI_OK || !gTi) {
+    if (!live) { LOGI("inactivo: motivo=jvmti"); return false; }
+    tiVer = kArtTiVersion;
+    if (vm->GetEnv(reinterpret_cast<void**>(&gTi), tiVer) != JNI_OK || !gTi) { LOGI("inactivo: motivo=jvmti"); return false; }
+  }
+  LOGI("jvmti env version=0x%x via=%s", tiVer, live ? "attach" : "onload");
   gVm = vm;
   if (!gOpt.cfgPath.empty()) {  // fuera de todo callback; un cfg ilegible no impide el arranque
     std::string text;
