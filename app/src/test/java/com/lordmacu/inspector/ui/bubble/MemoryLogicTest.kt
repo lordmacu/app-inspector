@@ -5,6 +5,8 @@ import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.CopyField
 import com.lordmacu.inspector.wire.CopyNode
 import com.lordmacu.inspector.wire.HeapField
+import com.lordmacu.inspector.wire.HeapRef
+import com.lordmacu.inspector.wire.HistoRow
 import com.lordmacu.inspector.wire.ObjCopy
 import com.lordmacu.inspector.wire.WireValue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -108,9 +110,9 @@ class MemoryLogicTest {
         val utc = TimeZone.getTimeZone("UTC")
         val t = (14 * 3600 + 2 * 60 + 31) * 1000L
         assertEquals("14:02:31 · retorno · Token{valor=\"tk-7f3a\", a=1, …} · 3 omitidas",
-            captureSummary(CaptureRow(t, true, "m", c, omitted = 3), zone = utc))
+            captureSummary(CaptureEntry(t, true, "m", c, omitted = 3), zone = utc))
         assertEquals("14:02:31 · entrada · Token{valor=\"tk-7f3a\", a=1, …} · 1 recortada",
-            captureSummary(CaptureRow(t, false, "m", c, trimmed = 1), zone = utc))
+            captureSummary(CaptureEntry(t, false, "m", c, trimmed = 1), zone = utc))
     }
 
     @Test fun unsupportedAndStatus() {
@@ -130,5 +132,35 @@ class MemoryLogicTest {
         assertEquals(MemState.Failed(statusMessage(3)), seen.last()); seen.clear()
         l.start { delay(500); MemReply(listOf(1), truncated = true) }; l.start { MemReply(listOf(2)) }; runCurrent()
         assertEquals(MemState.Data(listOf(2)), seen.last())
+    }
+
+    @Test fun loaderIgnoresSupersededAndGenericFailure() = runTest {
+        val seen = ArrayList<MemState<List<Int>>>()
+        val l = MemLoader<List<Int>>(this, 10_000) { seen.add(it) }
+        l.start { delay(100); MemReply(listOf(1)) }
+        l.start { delay(200); MemReply(listOf(2)) }
+        advanceTimeBy(1000); runCurrent()
+        assertEquals(listOf(MemState.Loading, MemState.Loading, MemState.Data(listOf(2))), seen); seen.clear()
+        l.start { error("boom") }; runCurrent()
+        assertEquals(MemState.Failed(GENERIC_ERROR), seen.last()); seen.clear()
+        l.start { MemReply(listOf(1), truncated = true) }; runCurrent()
+        assertEquals(MemState.Data(listOf(1), statusMessage(5)), seen.last()); seen.clear()
+        l.start { MemReply(listOf(1), total = 5) }; runCurrent()
+        assertEquals(MemState.Data(listOf(1), "recortado: hay 5"), seen.last())
+    }
+
+    @Test fun listsAndOptions() {
+        val rows = listOf(HistoRow("Lcom/x/A;", 1, 10), HistoRow("Lcom/x/Big;", 2, 5000))
+        assertEquals(listOf("com.x.Big", "com.x.A"), histoRows(rows, N).map { it.name })
+        assertEquals(listOf("com.x.A"), histoRows(rows, N, "a", 1).map { it.name }.filter { it == "com.x.A" })
+        assertEquals(1, histoRows(rows, N, limit = 1).size)
+        assertEquals("Hilo", refLine(HeapRef(3, 0, "", 0, ""), N))
+        assertEquals("Cache.entradas", refLine(HeapRef(0, 5, "Lcom/x/Cache;", 1, "entradas"), N))
+        assertEquals("0", pageOf(0, 0).label); assertEquals(1, pageOf(5, 0, 0).to)
+        assertEquals(7, TextOptions("a", inString = true, inChars = true, inBytes = true).where)
+        assertEquals(5, TextOptions("a", inChars = false).where)
+        assertFalse(TextOptions("a", inString = false, inChars = false, inBytes = false).valid)
+        assertTrue(TextOptions("de ad", hex = true).valid); assertFalse(TextOptions("abc", hex = true).valid)
+        assertFalse(TextOptions("zz", hex = true).valid)
     }
 }

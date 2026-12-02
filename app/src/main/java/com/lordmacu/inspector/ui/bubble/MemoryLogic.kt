@@ -35,7 +35,10 @@ typealias HeapObj = AgentMessage.HeapObject
 /** Respuesta con lo que hay que avisar: [truncated] = el agente cortó por tamaño (status 5), [total] = cuántos había. */
 data class MemReply<T>(val value: T, val truncated: Boolean = false, val pauseNs: Long = 0, val total: Long? = null)
 
-/** Fallo del agente con su `REPLY_STATUS` (1 ocupado … 6 argumento inválido). */
+/**
+ * Fallo del agente con su `REPLY_STATUS` (1 ocupado … 6 argumento inválido). El status 5 (truncado) NO se lanza:
+ * llega como datos parciales en [MemReply.truncated]; lanzarlo descartaría lo recibido.
+ */
 class MemorySourceException(val status: Int, message: String? = null) : Exception(message)
 
 data class TextOptions(
@@ -44,7 +47,9 @@ data class TextOptions(
 ) {
     /** Bits de `dónde` del cable: 1 String, 2 char[], 4 byte[]. */
     val where get() = (if (inString) 1 else 0) or (if (inChars) 2 else 0) or (if (inBytes) 4 else 0)
-    val valid get() = pattern.isNotEmpty() && where != 0
+    val valid get() = where != 0 && pattern.isNotEmpty() && (!hex || pattern.filterNot { it.isWhitespace() }.let { h ->
+        h.isNotEmpty() && h.length % 2 == 0 && h.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    })
 }
 
 /** Coincidencia de texto: [text] es el extracto crudo, [start]..[end] la coincidencia dentro de él (sin los "…"). */
@@ -53,7 +58,7 @@ data class TextHit(
     val obj: HeapObj, val retainers: List<HeapRef>,
 )
 
-data class CaptureRow(
+data class CaptureEntry(
     val tsMs: Long, val isReturn: Boolean, val methodKey: String, val copy: ObjCopy,
     val omitted: Long = 0, val trimmed: Long = 0,
 )
@@ -101,12 +106,13 @@ fun statusMessage(status: Int): String = when (status) {
     else -> "Error del agente (estado $status)"
 }
 
+const val GENERIC_ERROR = "No se pudo consultar la memoria; vuelve a intentarlo"
 const val TIMEOUT_MESSAGE = "Tiempo agotado: la app no respondió a tiempo"
 
 /** Aviso cuando falta el bit [bit] de AGENT_CAPS; null si está. */
 fun unsupportedMessage(caps: Int, bit: Int): String? = when {
     caps and bit != 0 -> null
-    caps == 0 -> "El agente no soporta memoria: relanza la app con el Inspector actualizado"
+    caps == 0 -> "El agente no soporta memoria: vuelve a lanzar la app con el Inspector actualizado"
     else -> "El agente no soporta esta función"
 }
 
@@ -120,15 +126,18 @@ class MemLoader<T>(
     private val onState: (MemState<T>) -> Unit,
 ) {
     private var job: Job? = null
+    private var seq = 0 // un resultado de un pedido reemplazado se descarta, sin depender del dispatcher
 
     fun start(isEmpty: (T) -> Boolean = { false }, call: suspend () -> MemReply<T>) {
         job?.cancel()
+        val mine = ++seq
         onState(MemState.Loading)
         job = scope.launch {
             val st: MemState<T> = try {
                 val r = withTimeout(timeoutMs) { call() }
                 if (isEmpty(r.value)) MemState.Empty
-                else MemState.Data(r.value, if (r.truncated) statusMessage(5) else null, r.pauseNs)
+                else MemState.Data(r.value, (r.value as? List<*>)?.let { trimmedNotice(it.size, r.total) }
+                    ?: if (r.truncated) statusMessage(5) else null, r.pauseNs)
             } catch (e: TimeoutCancellationException) {
                 MemState.Failed(TIMEOUT_MESSAGE)
             } catch (e: CancellationException) {
@@ -136,13 +145,13 @@ class MemLoader<T>(
             } catch (e: MemorySourceException) {
                 MemState.Failed(statusMessage(e.status))
             } catch (e: Exception) {
-                MemState.Failed(e.message ?: "Error al consultar la memoria")
+                MemState.Failed(GENERIC_ERROR)
             }
-            onState(st)
+            if (mine == seq) onState(st)
         }
     }
 
-    fun cancel() { job?.cancel(); job = null; onState(MemState.Idle) }
+    fun cancel() { seq++; job?.cancel(); job = null; onState(MemState.Idle) }
 }
 
 // ---------- Formato ----------
@@ -212,7 +221,7 @@ internal fun excerpt(hit: TextHit): AnnotatedString = buildAnnotatedString {
     addStyle(SpanStyle(fontWeight = FontWeight.Bold, background = Color(0x66FFEB3B)), s, e)
 }
 
-internal fun captureSummary(c: CaptureRow, names: NameResolver = NameResolver.Raw, zone: TimeZone = TimeZone.getDefault()): String {
+internal fun captureSummary(c: CaptureEntry, names: NameResolver = NameResolver.Raw, zone: TimeZone = TimeZone.getDefault()): String {
     val time = SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = zone }.format(Date(c.tsMs))
     val kind = if (c.isReturn) "retorno" else "entrada"
     val root = c.copy.rootNode?.let { c.copy.nodes.getOrNull(it) }
@@ -290,18 +299,19 @@ data class Page(val from: Int, val to: Int, val total: Int) {
 }
 
 fun pageOf(total: Int, page: Int, size: Int = MemoryLimits.ARRAY_PAGE): Page {
-    val p = page.coerceIn(0, maxOf(0, (total - 1) / size))
-    return Page(p * size, minOf(total, p * size + size), total)
+    val sz = size.coerceAtLeast(1)
+    val p = page.coerceIn(0, maxOf(0, (total - 1) / sz))
+    return Page(p * sz, minOf(total, p * sz + sz), total)
 }
 
 data class HistoItem(val classSig: String, val name: String, val count: Long, val bytes: Long, val text: String)
 
 /** Histograma con nombres reales y filtro por texto; más grandes primero (la vista lo pagina con [pageOf]). */
-internal fun histoRows(rows: List<HistoRow>, names: NameResolver, query: String = ""): List<HistoItem> {
+internal fun histoRows(rows: List<HistoRow>, names: NameResolver, query: String = "", limit: Int = MemoryLimits.HISTO_PAGE): List<HistoItem> {
     val q = query.trim()
     return rows.map { HistoItem(it.classSig, names.cls(it.classSig), it.count, it.bytes, "${it.count} · ${formatBytes(it.bytes)}") }
         .filter { q.isEmpty() || it.name.contains(q, ignoreCase = true) }
-        .sortedByDescending { it.bytes }
+        .sortedByDescending { it.bytes }.take(limit)
 }
 
 /** "recortado: hay N" cuando el agente devolvió menos de las que existen; null si no. */
@@ -323,7 +333,7 @@ internal fun refLine(r: HeapRef, names: NameResolver): String {
 }
 
 /** Capturas de la sesión: más nuevas primero y filtro opcional por método. */
-internal fun capturesView(all: List<CaptureRow>, methodKey: String? = null, limit: Int = 200): List<CaptureRow> =
+internal fun capturesView(all: List<CaptureEntry>, methodKey: String? = null, limit: Int = 200): List<CaptureEntry> =
     all.filter { methodKey == null || it.methodKey == methodKey }.sortedByDescending { it.tsMs }.take(limit)
 
 internal fun copyNotice(tsMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
