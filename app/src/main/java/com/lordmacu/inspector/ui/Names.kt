@@ -19,7 +19,7 @@ interface NameResolver {
     fun dotted(name: String): String = cls("L" + name.replace('.', '/') + ";")
 
     /** Frames reales (`clase.método(Archivo.kt:línea)`) de un punto de excepción `a.b.c.m` + línea; sin mapping, el texto tal cual. */
-    fun retrace(methodText: String, line: Int): List<String>
+    fun retrace(methodText: String, line: Int, pc: Int = -1): List<String>
 
     companion object {
         val Raw: NameResolver = Mapped(null)
@@ -29,7 +29,7 @@ interface NameResolver {
     private class Mapped(private val d: Deobfuscator?) : NameResolver {
         private fun plain(sig: String) = sig.removePrefix("L").removeSuffix(";").replace('/', '.')
 
-        override fun retrace(methodText: String, line: Int): List<String> = Retrace.format(Retrace.fromHook(d, methodText, line))
+        override fun retrace(methodText: String, line: Int, pc: Int): List<String> = Retrace.format(Retrace.fromHook(d, methodText, line, pc))
 
         override fun cls(sig: String): String = plain(d?.realClass(sig) ?: sig)
 

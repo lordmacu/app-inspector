@@ -40,7 +40,7 @@ com.x.Outer${'$'}Inner -> a.t:
 
     @Test fun noLineInfoMarksAmbiguous() {
         val f = Retrace.fromHook(d, "a.a.b", 0)
-        assertEquals(listOf("com.example.app.util.Other.helper(Other) (ambiguo)", "com.example.app.util.Helper.work(Helper) (ambiguo)"), Retrace.format(f))
+        assertEquals(listOf("com.example.app.util.Other.helper(Other) | com.example.app.util.Helper.work(Helper) (ambiguo)"), Retrace.format(f))
         // un solo candidato real (calc se repite con otra firma) no es ambiguo
         assertTrue(Retrace.frames(d, "La/a;", "a", null).single().let { !it.ambiguous && it.method == "calc" })
     }
@@ -87,5 +87,12 @@ com.x.Outer${'$'}Inner -> a.t:
 
     @Test fun lineZeroWithZeroRangeMapping() {
         assertEquals(listOf("com.x.Foo.zero(Foo.kt)"), Retrace.format(Retrace.fromHook(d, "a.q.a", 0)))
+    }
+
+    @Test fun dexPcIsUsedWhenLineIsMissing() {
+        // R8 sin LineNumberTable: el rango del mapping es el pc (aquí 1:2 de `b` en a.q) y el frame sale resuelto.
+        assertEquals(listOf("com.x.Lib.inl(Lib.java:20)", "com.x.Foo.viaFoo(Foo.kt:10)"), Retrace.format(Retrace.fromHook(d, "a.q.b", -1, 1)))
+        // un método sin rangos no se resuelve con el pc (no hay línea que inventar)
+        assertEquals(listOf("com.x.Foo.zero(Foo.kt)"), Retrace.format(Retrace.fromHook(d, "a.q.a", -1, 77)).map { it.replace(":77", "") })
     }
 }

@@ -87,11 +87,12 @@ open class QueryHandlers(
                 val line = (v.getOrNull(3) as? WireValue.IntV)?.v ?: -1
                 val kind = if (defs[r.hook.hookId]?.name?.endsWith("catch") == true) "catch" else "throw"
                 val cls = if (real == null) rawCls else real.realClass("L" + rawCls.replace('.', '/') + ";").removePrefix("L").removeSuffix(";").replace('/', '.')
-                val frames = Retrace.format(Retrace.fromHook(real, method, line))
+                val pc = (v.getOrNull(4) as? WireValue.IntV)?.v ?: -1
+                val frames = Retrace.format(Retrace.fromHook(real, method, line, pc))
                 if (rows.size >= MAX_EXC) rows.removeFirst()
                 rows.addLast(
                     "{\"ts\":${r.hook.ts},\"kind\":${Json.quote(kind)},\"cls\":${Json.quote(cls)},\"message\":${msg?.let { Json.quote(it) } ?: "null"}," +
-                        "\"frames\":[${frames.joinToString(",") { Json.quote(it) }}],\"raw\":${Json.quote("$method:$line")}}",
+                        "\"frames\":[${frames.joinToString(",") { Json.quote(it) }}],\"raw\":${Json.quote("$method:$line")},\"pc\":$pc}",
                 )
             }
         }

@@ -23,16 +23,22 @@ object Retrace {
     }
 
     /** [methodText] = `a.b.c.m` (la clase termina en el último '.'); [line] ≤ 0 = sin línea. */
-    fun fromHook(d: Deobfuscator?, methodText: String, line: Int): List<RetracedFrame> {
+    fun fromHook(d: Deobfuscator?, methodText: String, line: Int, pc: Int = -1): List<RetracedFrame> {
         val dot = methodText.lastIndexOf('.')
         val cls = if (dot < 0) "" else methodText.substring(0, dot)
         val m = methodText.substring(dot + 1)
         if (d == null || cls.isEmpty()) return listOf(frame(null, cls, m, line.takeIf { it > 0 }, false))
-        return frames(d, "L" + cls.replace('.', '/') + ";", m, line)
+        val sig = "L" + cls.replace('.', '/') + ";"
+        // Sin tabla de líneas (R8 release) el mapping indexa por dex pc: se prueba con el pc si la línea no sirve.
+        if (line <= 0 && pc >= 0) d.frames(sig, m, pc, rangedOnly = true).takeIf { it.isNotEmpty() }
+            ?.let { r -> return r.map { frame(d, it.className, it.method, it.line, false) } }
+        return frames(d, sig, m, line)
     }
 
-    fun format(frames: List<RetracedFrame>): List<String> = frames.map {
-        val head = "${it.cls}.${it.method}"
-        if (it.ambiguous) "$head(${it.file}) (ambiguo)" else "$head(${it.file}${it.line?.let { l -> ":$l" } ?: ""})"
+    /** Un renglón por frame; los candidatos ambiguos son alternativas de UN frame: `a(A) | b(B) (ambiguo)`. */
+    fun format(frames: List<RetracedFrame>): List<String> {
+        val (amb, ok) = frames.partition { it.ambiguous }
+        val out = ok.map { "${it.cls}.${it.method}(${it.file}${it.line?.let { l -> ":$l" } ?: ""})" }
+        return if (amb.isEmpty()) out else out + amb.joinToString(" | ", postfix = " (ambiguo)") { "${it.cls}.${it.method}(${it.file})" }
     }
 }

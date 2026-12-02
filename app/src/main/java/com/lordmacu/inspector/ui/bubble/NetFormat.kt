@@ -387,7 +387,7 @@ internal object NetFormat {
         val cls = (v.getOrNull(0) as? WireValue.Str)?.text ?: return null
         val m = (v.getOrNull(2) as? WireValue.Str)?.text ?: return null
         val line = (v.getOrNull(3) as? WireValue.IntV)?.v ?: -1
-        return Triple(names.dotted(cls), plain(v[1]), names.retrace(m, line))
+        return Triple(names.dotted(cls), plain(v[1]), names.retrace(m, line, (v.getOrNull(4) as? WireValue.IntV)?.v ?: -1))
     }
 
     /** Una línea por evento, con formato propio según la categoría. */
@@ -402,7 +402,7 @@ internal object NetFormat {
             }
             "sql" -> "SQL " + (TextFormat.special(d, v) ?: (v.firstOrNull()?.let { plain(it) }.orEmpty() +
                 if (v.size > 1) "  args=" + v.drop(1).joinToString(", ") { plain(it) } else ""))
-            "exception" -> excInfo(v, names)?.let { (c, msg, fr) -> d.name + " " + c + " · " + msg + " · " + fr.joinToString(if (fr.any { it.endsWith("(ambiguo)") }) " | " else " ← ") }
+            "exception" -> excInfo(v, names)?.let { (c, msg, fr) -> d.name + " " + c + " · " + msg + " · " + fr.joinToString(" ← ") }
                 ?: (d.name + " " + v.joinToString(" · ") { plain(it) })
             "prefs" -> d.name + " " + (TextFormat.special(d, v) ?: v.joinToString(" ") { plain(it) })
             "intent" -> d.name + " " + v.joinToString(" · ") { realPlain(it, names) }
