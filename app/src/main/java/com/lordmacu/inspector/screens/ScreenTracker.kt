@@ -29,13 +29,6 @@ class ScreenTracker(startId: Long = 1) {
 
     fun onDef(def: AgentMessage.HookDef) { names[def.hookId] = def.name }
 
-    fun current(): List<ScreenSpan> {
-        val act = currentActivity()
-        val inAct = open.values.filter { act != null && it.parentId == act.id }
-        val main = inAct.lastOrNull { it.kind == ScreenKind.NAV } ?: inAct.lastOrNull { it.kind == ScreenKind.FRAGMENT } ?: act
-        return listOfNotNull(main, open.values.lastOrNull { it.kind == ScreenKind.DIALOG })
-    }
-
     fun closeAll(ts: Long, traceSeq: Long): List<ScreenChange> {
         val out = open.keys.map { ScreenChange.Close(it, ts, traceSeq) }
         open.clear(); navStacks.clear()
@@ -90,7 +83,9 @@ class ScreenTracker(startId: Long = 1) {
             // shortcut: un addView que luego lanza (BadTokenException) deja el tramo abierto hasta destroy/closeAll; raro y acotado.
             "window.add" -> if (cls != null && find(ScreenKind.WINDOW, obj) == null) {
                 val title = (v.getOrNull(2) as? WireValue.Str)?.text.orEmpty()
-                open(ScreenKind.WINDOW, title.ifEmpty { cls }, obj, currentActivity()?.id)
+                // mTitle se lee a la entrada de addView y casi siempre llega vacío: el tipo distingue las ventanas sin título.
+                val type = (v.getOrNull(1) as? WireValue.IntV)?.v
+                open(ScreenKind.WINDOW, title.ifEmpty { if (type == null) cls else "$cls (tipo $type)" }, obj, currentActivity()?.id)
             }
             "window.remove" -> find(ScreenKind.WINDOW, obj)?.let { close(it) }
             "nav.push" -> {

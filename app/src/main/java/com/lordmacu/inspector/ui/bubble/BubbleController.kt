@@ -144,9 +144,15 @@ class BubbleController(private val context: Context, private val snapshotter: Ui
         }
     }
 
-    /** Mapping de R8 de la versión instalada de [pkg] (lee y analiza el archivo: llamar en IO); null si no hay. */
-    fun deobfuscatorFor(pkg: String): Deobfuscator? =
-        runCatching { InspectorConnection.service.value?.mappingFor(pkg, versionOf(pkg)) }.getOrNull()
+    /**
+     * Mapping de R8 de la versión con la que se grabó la sesión [sessionId] (como `ctl screen`); la instalada solo si la sesión
+     * aún no tiene fila (arrancando). Lee y analiza el archivo: llamar en IO; null si no hay.
+     */
+    fun deobfuscatorFor(pkg: String, sessionId: Long): Deobfuscator? = runCatching {
+        val svc = InspectorConnection.service.value ?: return null
+        val version = svc.storeFor(pkg).sessions().firstOrNull { it.id == sessionId }?.versionName ?: versionOf(pkg)
+        svc.mappingFor(pkg, version)
+    }.getOrNull()
 
     // ---- Interfaz: señalar un elemento y resaltarlo ----
 

@@ -242,7 +242,7 @@ internal fun resolvedDefs(defs: Map<Long, AgentMessage.MethodDef>, names: NameRe
 internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, filter: TraceFilter? = null, onClearFilter: () -> Unit = {}) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
     val feed = remember(store, live.sessionId, filter?.range) { TraceFeed(store, live.sessionId, filter?.range) }
-    val mapping by produceState<Deobfuscator?>(null, pkg) { value = withContext(Dispatchers.IO) { ctrl.deobfuscatorFor(pkg) } }
+    val mapping by produceState<Deobfuscator?>(null, pkg, live.sessionId) { value = withContext(Dispatchers.IO) { ctrl.deobfuscatorFor(pkg, live.sessionId) } }
     var real by remember { mutableStateOf(true) }
     val names = remember(mapping, real) { if (real) NameResolver.of(mapping) else NameResolver.Raw }
     val currentLive by rememberUpdatedState(live)

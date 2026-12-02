@@ -1,13 +1,13 @@
 package com.lordmacu.inspector.query
 
 import android.content.Context
-import com.lordmacu.inspector.mapping.Deobfuscator
-import com.lordmacu.inspector.screens.ScreenKind
 import com.lordmacu.inspector.screens.ScreenSpan
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.service.InspectorService
 import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.SessionStores
+import com.lordmacu.inspector.ui.NameResolver
+import com.lordmacu.inspector.ui.bubble.screenFullName
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
@@ -41,12 +41,10 @@ open class QueryHandlers(
         // sesión viva con id válido, o la última guardada (p. ej. entrada STARTING/FAILED sin sesión)
         val info = store.sessions().let { all -> live?.let { l -> all.firstOrNull { it.id == l.sessionId } } ?: all.firstOrNull() }
             ?: throw QueryException("no hay sesiones de $pkg")
-        val real: Deobfuscator? = runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull()
-        fun realName(kind: ScreenKind, name: String): String =
-            if (real == null || kind == ScreenKind.NAV || kind == ScreenKind.A11Y) name
-            else real.realClass("L" + name.replace('.', '/') + ";").removePrefix("L").removeSuffix(";").replace('/', '.')
+        // mapping de la versión de la sesión (no de la instalada) y la misma regla de nombres que la burbuja
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
         fun span(s: ScreenSpan) =
-            "\"kind\":${Json.quote(s.kind.name.lowercase())},\"name\":${Json.quote(s.name)},\"realName\":${Json.quote(realName(s.kind, s.name))}"
+            "\"kind\":${Json.quote(s.kind.name.lowercase())},\"name\":${Json.quote(s.name)},\"realName\":${Json.quote(screenFullName(s, names))}"
         val sb = StringBuilder("{\"pkg\":").append(Json.quote(pkg)).append(",\"sessionId\":").append(info.id)
         sb.append(",\"droppedMarks\":").append(droppedMarks())
         sb.append(",\"current\":[").append(store.openScreens(info.id).joinToString(",") { "{${span(it)},\"since\":${it.startTs}}" })
