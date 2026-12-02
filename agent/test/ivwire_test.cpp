@@ -1,0 +1,180 @@
+#include <string>
+
+#include "doctest.h"
+#include "ivwire.h"
+
+using namespace insp;
+
+namespace {
+std::vector<uint8_t> hex(std::string s) {
+  std::vector<uint8_t> o;
+  std::string h;
+  for (char c : s) if (c != ' ') h += c;
+  for (size_t i = 0; i + 1 < h.size(); i += 2) o.push_back((uint8_t)std::stoi(h.substr(i, 2), nullptr, 16));
+  return o;
+}
+// Payload (sin len ni tipo) de una trama completa.
+bool parseFrame(const std::vector<uint8_t>& f, IvCmd& c) { return parseIvCmd(f[4], f.data() + 5, f.size() - 5, c); }
+}  // namespace
+
+TEST_CASE("IV_EVENT dorado") {
+  std::vector<uint8_t> o; WireWriter w(o);
+  writeIvEvent(w, 1, 2, 3, 4, 5, "ok");
+  CHECK(o == hex("1e000000 14 0100000000000000 02000000 03 0400 0500000000000000 02000000 6f6b"));
+}
+
+TEST_CASE("IV_RESUMED y cabecera de IV_PARKED") {
+  std::vector<uint8_t> o; WireWriter w(o);
+  writeIvResumed(w, 9, 1, 2);
+  CHECK(o == hex("0e000000 12 09000000 01 0200000000000000"));
+  o.clear(); WireWriter w2(o);
+  beginIvParked(w2, 1, 2, 0, 3, 4, 5, 6, 0); w2.u16(0); w2.end();
+  CHECK(o.size() == 4 + 1 + 4 + 2 + 1 + 8 + 4 + 4 + 8 + 2 + 2);
+  CHECK(o[4] == MSG_IV_PARKED);
+}
+
+TEST_CASE("IV_RESUME parsea, todos = 0xFFFFFFFF") {
+  IvCmd c;
+  REQUIRE(parseFrame(hex("0a000000 8e 07000000 ffffffff 00"), c));
+  CHECK(c.reqId == 7); CHECK(c.parkId == 0xFFFFFFFFu); CHECK(c.mode == 0);
+}
+
+TEST_CASE("IV_RULE_SET dorado parsea") {
+  IvCmd c;
+  REQUIRE(parseFrame(hex("26000000 91 01000000 0200 03000000 4c613b 01000000 6d 03000000 282949 00 00 01 63000000 00000000 00"), c));
+  CHECK(c.reqId == 1); CHECK(c.id == 2); CHECK(c.classSig == "La;"); CHECK(c.method == "m"); CHECK(c.sig == "()I");
+  CHECK(c.action == 0); CHECK(c.argIndex == 0); CHECK(c.value.kind == IV_INT); CHECK(c.value.i == 99);
+  CHECK(c.cond.empty()); CHECK(c.flags == 0);
+}
+
+TEST_CASE("ivalue: cada tipo ida y vuelta") {
+  auto rt = [](const IValue& v) {
+    std::vector<uint8_t> o; WireWriter w(o); REQUIRE(writeIValue(w, v));
+    IValue back; size_t off = 0;
+    REQUIRE(readIValue(o.data(), o.size(), off, back));
+    CHECK(off == o.size());
+    std::vector<uint8_t> o2; WireWriter w2(o2); REQUIRE(writeIValue(w2, back));
+    CHECK(o == o2);
+    return o;
+  };
+  IValue s; s.kind = IV_STRING; s.s = "hi";
+  CHECK(rt(s) == hex("09 02000000 6869"));
+  IValue i; i.kind = IV_INT; i.i = 42;
+  CHECK(rt(i) == hex("01 2a000000"));
+  IValue h; h.kind = IV_HANDLE; h.handle = 5;
+  CHECK(rt(h) == hex("0a 0500000000000000"));
+  IValue b; b.kind = IV_BOXED; b.boxSig = "Ljava/lang/Integer;"; b.boxed = std::make_unique<IValue>(); b.boxed->kind = IV_INT; b.boxed->i = 7;
+  rt(b);
+  for (uint8_t k : {IV_NULL, IV_LONG, IV_FLOAT, IV_DOUBLE, IV_BOOL, IV_CHAR, IV_BYTE, IV_SHORT}) {
+    IValue v; v.kind = k; v.i = (k == IV_BOOL ? 1 : -3); v.d = 1.5;
+    rt(v);
+  }
+}
+
+TEST_CASE("boxed anidado en boxed se rechaza") {
+  // boxed("A") -> boxed("B") -> int
+  auto f = hex("0b 01000000 41 0b 01000000 42 01 07000000");
+  IValue v; size_t off = 0;
+  CHECK_FALSE(readIValue(f.data(), f.size(), off, v));
+  // boxed con String adentro tampoco
+  auto g = hex("0b 01000000 41 09 00000000");
+  off = 0;
+  CHECK_FALSE(readIValue(g.data(), g.size(), off, v));
+  // tipo desconocido y corto
+  auto h = hex("0c"); off = 0;
+  CHECK_FALSE(readIValue(h.data(), h.size(), off, v));
+  auto k = hex("01 2a"); off = 0;
+  CHECK_FALSE(readIValue(k.data(), k.size(), off, v));
+}
+
+TEST_CASE("reqId 0 o trama corta se rechazan") {
+  IvCmd c;
+  CHECK_FALSE(parseFrame(hex("0a000000 8e 00000000 ffffffff 00"), c));
+  CHECK_FALSE(parseFrame(hex("09000000 8e 07000000 ffffffff"), c));
+  CHECK_FALSE(parseFrame(hex("0b000000 8e 07000000 ffffffff 00 00"), c));  // bytes de mas
+  CHECK_FALSE(parseIvCmd(0x8B, nullptr, 0, c));                           // no es de intervencion
+}
+
+// Dorados armados a mano desde la tabla de la spec (no con WireWriter).
+TEST_CASE("IV_BP_SET, SET_LOCAL, INSPECT, NET_RULE_SET parsean") {
+  IvCmd c;
+  auto bp = hex("01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31");
+  REQUIRE(parseIvCmd(CMD_IV_BP_SET, bp.data(), bp.size(), c));
+  CHECK(c.reqId == 1); CHECK(c.id == 2); CHECK(c.classSig == "La;"); CHECK(c.method == "m"); CHECK(c.sig == "()V");
+  CHECK(c.line == -1); CHECK(c.flags == 1); CHECK(c.timeoutMs == 5000); CHECK(c.cond == "arg0==1");
+  auto in = hex("01000000 02000000 0300");
+  REQUIRE(parseIvCmd(CMD_IV_INSPECT, in.data(), in.size(), c));
+  CHECK(c.parkId == 2); CHECK(c.depth == 3);
+  auto sl = hex("01000000 02000000 0300 0400 01 05000000");
+  REQUIRE(parseIvCmd(CMD_IV_SET_LOCAL, sl.data(), sl.size(), c));
+  CHECK(c.parkId == 2); CHECK(c.depth == 3); CHECK(c.slot == 4); CHECK(c.value.i == 5);
+  auto nr = hex("01000000 0200 03000000 474554 03000000 2a2f63 01 02000000 6162");
+  REQUIRE(parseIvCmd(CMD_IV_NET_RULE_SET, nr.data(), nr.size(), c));
+  CHECK(c.httpMethod == "GET"); CHECK(c.pattern == "*/c"); CHECK(c.flags == 1); CHECK(c.body == hex("6162"));
+}
+
+TEST_CASE("rangos: modo, accion y flags fuera de rango se rechazan") {
+  IvCmd c;
+  auto r4 = hex("01000000 ffffffff 04"); CHECK_FALSE(parseIvCmd(CMD_IV_RESUME, r4.data(), r4.size(), c));
+  auto r3 = hex("01000000 ffffffff 03"); CHECK(parseIvCmd(CMD_IV_RESUME, r3.data(), r3.size(), c));
+  auto bp = hex("01000000 0200 01000000 61 01000000 6d 03000000 282956 ffffffff 04 00000000 00000000");
+  CHECK_FALSE(parseIvCmd(CMD_IV_BP_SET, bp.data(), bp.size(), c));         // flags 4
+  auto rule = hex("01000000 0200 01000000 61 01000000 6d 03000000 282949 02 00 01 63000000 00000000 00");
+  CHECK_FALSE(parseIvCmd(CMD_IV_RULE_SET, rule.data(), rule.size(), c));   // accion 2
+  auto rf = hex("01000000 0200 01000000 61 01000000 6d 03000000 282949 00 00 01 63000000 00000000 02");
+  CHECK_FALSE(parseIvCmd(CMD_IV_RULE_SET, rf.data(), rf.size(), c));       // flags 2
+  auto nf = hex("01000000 0200 03000000 474554 03000000 2a2f63 02 00000000");
+  CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, nf.data(), nf.size(), c));   // flags 2
+}
+
+TEST_CASE("boxed: la clase tiene que cuadrar con el primitivo; sin interior no se escribe") {
+  auto g = hex("0b 13000000 4c6a6176612f6c616e672f496e74656765723b 02 0700000000000000");   // Integer con long
+  IValue v; size_t off = 0;
+  CHECK_FALSE(readIValue(g.data(), g.size(), off, v));
+  auto h = hex("0b 01000000 41 01 07000000"); off = 0;                                       // clase desconocida
+  CHECK_FALSE(readIValue(h.data(), h.size(), off, v));
+  IValue b; b.kind = IV_BOXED; b.boxSig = "Ljava/lang/Integer;";
+  std::vector<uint8_t> o; WireWriter w(o);
+  CHECK_FALSE(writeIValue(w, b));
+  CHECK(o.empty());
+}
+
+TEST_CASE("IV_NET_RULE_SET: patron > 512 bytes y metodo > 16 bytes se rechazan") {
+  auto build = [](size_t patLen, size_t methLen) {
+    std::vector<uint8_t> o; WireWriter w(o);
+    w.u32(1); w.u16(1); w.str(std::string(methLen, 'G')); w.str(std::string(patLen, '*')); w.u8(0); w.u32(0);
+    return o;
+  };
+  IvCmd c;
+  auto ok = build(kMaxNetPattern, kMaxHttpMethod);
+  CHECK(parseIvCmd(CMD_IV_NET_RULE_SET, ok.data(), ok.size(), c));
+  auto p = build(kMaxNetPattern + 1, 3); CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, p.data(), p.size(), c));
+  auto m = build(3, kMaxHttpMethod + 1); CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, m.data(), m.size(), c));
+}
+
+TEST_CASE("IV_NET_RULE_SET con 4 MiB se acepta y con 4 MiB + 1 no") {
+  auto build = [](size_t bodyLen) {
+    std::vector<uint8_t> o; WireWriter w(o);
+    w.u32(1); w.u16(1); w.str("GET"); w.str("*/config"); w.u8(0); w.u32((uint32_t)bodyLen);
+    o.insert(o.end(), bodyLen, 'x');
+    return o;
+  };
+  IvCmd c;
+  auto ok = build(kMaxNetBody);
+  REQUIRE(parseIvCmd(CMD_IV_NET_RULE_SET, ok.data(), ok.size(), c));
+  CHECK(c.body.size() == kMaxNetBody); CHECK(c.httpMethod == "GET"); CHECK(c.pattern == "*/config");
+  auto big = build(kMaxNetBody + 1);
+  CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, big.data(), big.size(), c));
+  CHECK(maxCommandBytes(CMD_IV_NET_RULE_SET) == kMaxNetBody + kMaxIvCommand);
+  CHECK(maxCommandBytes(CMD_IV_BP_SET) == kMaxIvCommand);
+  // cuerpo declarado mas largo que lo que hay
+  auto cut = build(10); cut.resize(cut.size() - 1);
+  CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, cut.data(), cut.size(), c));
+}
+
+TEST_CASE("writeIValue rechaza un kind desconocido sin escribir") {
+  IValue v; v.kind = 12;
+  std::vector<uint8_t> o; WireWriter w(o);
+  CHECK_FALSE(writeIValue(w, v));
+  CHECK(o.empty());
+}
