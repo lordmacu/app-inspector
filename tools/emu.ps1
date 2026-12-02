@@ -37,6 +37,13 @@ function Get-LeaseDir([string]$a) { $d = Join-Path $leaseRoot $a; New-Item -Item
 function Get-Leases([string]$a) { @(Get-ChildItem (Get-LeaseDir $a) -File -ErrorAction SilentlyContinue) }
 function Read-Turn { if (Test-Path $turnFile) { (Get-Content $turnFile -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -First 1) } }
 
+function Start-Detached([string]$commandLine) {
+    # Win32_Process.Create crea el proceso fuera del job del llamador (su padre es WmiPrvSE)
+    $hidden = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "cmd.exe /c $commandLine"; ProcessStartupInformation = $hidden }
+    if ($r.ReturnValue -ne 0) { throw "No se pudo lanzar (WMI $($r.ReturnValue)): $commandLine" }
+}
+
 function Test-EmuProcess {
     # ya hay un qemu de este AVD (arrancando o encendido): no lanzar otro (FATAL "multiple emulators with the same AVD")
     @(Get-CimInstance Win32_Process -Filter "Name LIKE 'qemu-system%'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match "-avd\s+$A(\s|$)" }).Count -gt 0
@@ -53,7 +60,9 @@ function Start-Emu {
         catch [IO.IOException] { if (((Get-Date) - (Get-Item $startLock).LastWriteTime).TotalMinutes -gt 6) { Remove-Item $startLock -ErrorAction SilentlyContinue } }
         if ($mine -and -not (Test-EmuProcess)) {
             Write-EmuLog "arranca el emulador"
-            Start-Process -FilePath $emulator -ArgumentList $emuArgs -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" | Out-Null
+            # Lanzado vía WMI para que NO sea hijo de quien lo pide: si el comando del agente termina o
+            # se corta, el árbol de procesos muere y con Start-Process el emulador moría con él.
+            Start-Detached "`"$emulator`" $($emuArgs -join ' ') > `"$log`" 2> `"$log.err`""
         }
         Wait-Boot $log
     } finally { if ($mine) { Remove-Item $startLock -ErrorAction SilentlyContinue } }
@@ -112,7 +121,7 @@ switch ($Cmd) {
         if ((Get-Leases 'inspector_2').Count -eq 0 -and (Test-Online 'emulator-5558')) { & $adb -s emulator-5558 emu kill 2>$null | Out-Null }
         $left = Get-Leases $A
         if ($left.Count -eq 0) {
-            Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, 'reap', '-AfterSec', '300') | Out-Null
+            Start-Detached "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" reap -AfterSec 300 -Owner reap-diferido"
             "Sin préstamos: $A se apagará en 5 min si nadie lo pide"
         } else { "Sigue encendido ${A}: lo usan $($left.Name -join ', ')" }
     }
