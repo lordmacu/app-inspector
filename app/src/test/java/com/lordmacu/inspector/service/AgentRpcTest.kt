@@ -314,4 +314,53 @@ class AgentRpcTest {
         assertEquals(5, r.await().totalCount)
         assertEquals(1, f.sent.size)  // sin ALLOC_STOP: terminó solo
     }
+
+    @Test fun concurrentCallersDistinctReqIds() = runTest {
+        val f = Fake(this)
+        val results = ArrayList<kotlinx.coroutines.Deferred<Long>>()
+        for (c in 0 until 10) for (j in 0 until 10) results += async { f.rpc.open(1000L + c * 10 + j).value.handle }
+        runCurrent()
+        assertEquals(100, f.sent.size)
+        val ids = f.sent.indices.map { f.req(it) }
+        assertEquals(100, ids.toSet().size)
+        // llegan eventos de traza mezclados con las respuestas (en orden inverso): cada una va a su llamador
+        for (i in f.sent.indices.reversed()) {
+            f.rpc.onMessage(AgentMessage.Enter(1, 1, 0, 7, emptyList()))
+            val h = ByteBuffer.wrap(f.sent[i], 9, 8).order(ByteOrder.LITTLE_ENDIAN).long
+            f.rpc.onMessage(AgentMessage.HeapObject(f.req(i), h, "La;", 1, 16, null, 0, emptyList()))
+            f.rpc.onMessage(status(f.req(i), 0))
+        }
+        runCurrent()
+        assertEquals((0 until 100).map { 1000L + it }, results.map { it.await() })
+    }
+
+    @Test fun callWaitsRequestTimeoutPlusFiveSeconds() = runTest {
+        val f = Fake(this)
+        val r = async { runCatching { f.rpc.call("La;", "m", "()V", true, 0, false, 1000, emptyList()) } }
+        runCurrent()
+        advanceTimeBy(5_900)
+        assertFalse(r.isCompleted)
+        advanceTimeBy(200)
+        assertEquals("El agente no respondió a tiempo", (r.await().exceptionOrNull() as MemoryException).message)
+    }
+
+    @Test fun callReturnsResultWithStatus() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.call("La;", "m", "()I", true, 0, false, 0, emptyList()) }
+        runCurrent()
+        assertEquals(0x97, f.type(0))
+        f.rpc.onMessage(AgentMessage.CallResult(f.req(0), 11, 5, 0, com.lordmacu.inspector.wire.WireValue.Void, "Ljava/lang/X;", "boom"))
+        val c = r.await()
+        assertEquals(11, c.status)
+        assertEquals("boom", c.excMessage)
+    }
+
+    @Test fun methodsReturnsList() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.methods("La;", true) }
+        runCurrent()
+        assertEquals(0x98, f.type(0))
+        f.rpc.onMessage(AgentMessage.Methods(f.req(0), 0, listOf(com.lordmacu.inspector.wire.MethodInfo("La;", "s", "(II)I", 9))))
+        assertEquals("s", r.await().methods.single().name)
+    }
 }

@@ -237,4 +237,41 @@ class QueryProtocolTest {
         assertEquals(4096, QueryProtocol.MAX_LINE)
         assertEquals(QueryRequest.Apps, QueryProtocol.parse("apps"))
     }
+
+    @Test fun parsesCallWithJsonArgs() {
+        assertEquals(
+            QueryRequest.Call("com.x", "com.x.Calc.sumar", "[2,3]", null, false, 5000, null),
+            QueryProtocol.parse("call com.x com.x.Calc.sumar [2,3]"),
+        )
+        assertEquals(
+            QueryRequest.Call("com.x", "com.x.Calc.dec", "[\"a b\",true]", "#12", true, 9000, "(Ljava/lang/String;Z)V"),
+            QueryProtocol.parse("call com.x com.x.Calc.dec \"[\\\"a b\\\",true]\" --on #12 --on-main --timeout 9 --sig \"(Ljava/lang/String;Z)V\""),
+        )
+        assertEquals(QueryRequest.Call("com.x", "com.x.Calc.hora", "[]", "com.x.Tok@1a2b", false, 5000, null),
+            QueryProtocol.parse("call com.x com.x.Calc.hora --on com.x.Tok@1a2b"))
+        assertNull(QueryProtocol.parse("call com.x Calc [1]"))
+        assertNull(QueryProtocol.parse("call com.x com.x.Calc.m [1] --timeout 0"))
+        assertNull(QueryProtocol.parse("call com.x com.x.Calc.m [1] --timeout 61"))
+        assertNull(QueryProtocol.parse("call com.x com.x.Calc.m [1] --on nada"))
+        assertNull(QueryProtocol.parse("call com.x com.x.Calc.m [1] --raro"))
+        assertEquals(QueryRequest.Get("com.x", "com.x.Config.MODO"), QueryProtocol.parse("get com.x com.x.Config.MODO"))
+        assertEquals(QueryRequest.Get("com.x", "#12.valor.x"), QueryProtocol.parse("get com.x #12.valor.x"))
+        assertNull(QueryProtocol.parse("get com.x a b"))
+        assertEquals(QueryRequest.Methods("com.x", "com.x.Calc", true), QueryProtocol.parse("methods com.x com.x.Calc --inherited"))
+    }
+
+    @Test fun parsesTraceOptions() {
+        assertEquals(QueryRequest.Trace("com.x", null, 0, 200, null, emptyList()), QueryProtocol.parse("trace com.x live"))
+        assertEquals(
+            QueryRequest.Trace("com.x", 4, 10, 2000, 500, listOf("com.a", "com.b.C")),
+            QueryProtocol.parse("trace com.x 4 --after 10 --limit 99999 --since-ms 500 --include com.a --include com.b.C"),
+        )
+        assertNull(QueryProtocol.parse("trace com.x 0"))
+        assertNull(QueryProtocol.parse("trace com.x live --after"))
+        assertNull(QueryProtocol.parse("trace com.x live --after 1 --after 2"))
+        assertEquals(QueryRequest.Events("com.x", null, "log", 5, 3), QueryProtocol.parse("events com.x live --category log --after 5 --limit 3"))
+        assertEquals(QueryRequest.Net("com.x", 2, "hello", 100), QueryProtocol.parse("net com.x 2 --url hello"))
+        assertEquals(QueryRequest.NetGet("com.x", null, 7, 8192), QueryProtocol.parse("net-get com.x live 7"))
+        assertNull(QueryProtocol.parse("net-get com.x live 0"))
+    }
 }

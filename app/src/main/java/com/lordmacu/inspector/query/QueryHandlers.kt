@@ -21,6 +21,17 @@ import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
 import com.lordmacu.inspector.memory.MemoryException
+import com.lordmacu.inspector.api.ApiException
+import com.lordmacu.inspector.api.ApiJson
+import com.lordmacu.inspector.api.ApiRepo
+import com.lordmacu.inspector.api.JsonArgs
+import com.lordmacu.inspector.net.HookToNetChunk
+import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.store.TraceQuery
+import com.lordmacu.inspector.store.TraceSearch
+import com.lordmacu.inspector.ui.bubble.NetState
+import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.TextFormat
 import com.lordmacu.inspector.memory.MemoryJson
 import com.lordmacu.inspector.memory.MemoryRepo
 import com.lordmacu.inspector.store.MemoryStore
@@ -436,5 +447,150 @@ open class QueryHandlers(
         }
     }.toByteArray()
 
-    private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L }
+    // ------------------------------------------------------------------ API para la PC (fase 9)
+
+    /** Repo de la API de la sesión viva de [pkg] con sus nombres reales; sobrescribible en pruebas. */
+    open fun apiRepo(pkg: String): Pair<ApiRepo, NameResolver> {
+        val svc = service()
+        val (mem, sid) = memoryRepo(pkg)
+        val rpc = svc.rpc(pkg) ?: throw QueryException("sin conexión con el agente de $pkg: lánzala de nuevo con app-launch")
+        val d = versions[pkg to sid]?.let { runCatching { svc.mappingFor(pkg, it) }.getOrNull() }
+        val names = NameResolver.of(d)
+        // el permiso se lee aquí (fuera de la corrutina) y vale para este pedido
+        val allowed = runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).allowCall(pkg).first() }
+        return ApiRepo(rpc, names, d, mem, { allowed }, { rpc.caps }) to names
+    }
+
+    private fun <T> apiRun(timeoutMs: Long, f: suspend () -> T): T = try {
+        runBlocking { withTimeout(timeoutMs) { f() } }
+    } catch (e: ApiException) {
+        throw QueryException(e.message ?: "error de la API")
+    } catch (e: MemoryException) {
+        throw QueryException(e.message ?: "error de memoria")
+    } catch (e: TimeoutCancellationException) {
+        throw QueryException("tiempo agotado: la app no respondió")
+    }
+
+    /** `trace`, `events`, `net`, `net-get`, `get`, `methods` y `call`: JSON con claves en inglés y mensajes en español. */
+    open fun api(req: QueryRequest.ApiQuery): ByteArray = when (req) {
+        is QueryRequest.Get -> {
+            val (repo, names) = apiRepo(req.pkg)
+            ApiJson.get(apiRun(API_TIMEOUT_MS) { repo.get(req.target) }, names::cls)
+        }
+        is QueryRequest.Methods -> {
+            val (repo, _) = apiRepo(req.pkg)
+            ApiJson.methods(apiRun(API_TIMEOUT_MS) { repo.methods(req.cls, req.inherited) })
+        }
+        is QueryRequest.Call -> {
+            val (repo, names) = apiRepo(req.pkg)
+            ApiJson.call(apiRun(req.timeoutMs + API_TIMEOUT_MS) {
+                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig)
+            }, names::cls)
+        }
+        is QueryRequest.Trace -> trace(req)
+        is QueryRequest.Events -> events(req)
+        is QueryRequest.Net -> {
+            val (store, info) = resolveSession(service(), req.pkg, req.session)
+            val rows = netExchanges(store, info.id).filter { req.url == null || it.second.url.contains(req.url, ignoreCase = true) }
+            val page = rows.takeLast(req.limit)
+            ApiJson.nets(page.map { ApiJson.netRow(it.first, it.second) }, page.lastOrNull()?.first ?: 0L)
+        }
+        is QueryRequest.NetGet -> {
+            val (store, info) = resolveSession(service(), req.pkg, req.session)
+            val e = netExchanges(store, info.id).firstOrNull { it.first == req.id }
+                ?: throw QueryException("no existe la petición ${req.id} en la sesión ${info.id} (usa net para ver los ids)")
+            ApiJson.netGet(e.first, e.second, req.maxBody)
+        }
+    }.toByteArray()
+
+    private fun trace(req: QueryRequest.Trace): String {
+        val svc = service()
+        val (store, info) = resolveSession(svc, req.pkg, req.session)
+        val sid = info.id
+        val d: Deobfuscator? = runCatching { svc.mappingFor(req.pkg, info.versionName) }.getOrNull()
+        val names = NameResolver.of(d)
+        val keys: Set<Long>? = if (req.include.isEmpty()) null else runBlocking {
+            req.include.flatMapTo(HashSet()) { TraceSearch.keysMatching(store, sid, TraceQuery(text = it), d).orEmpty() }
+        }
+        var after = req.after
+        if (req.sinceMs != null) {
+            val db = store.readableDatabase
+            val maxTs = db.rawQuery("SELECT MAX(ts) FROM events WHERE session_id=?", arrayOf("$sid")).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else 0L }
+            val first = db.rawQuery("SELECT MIN(seq) FROM events WHERE session_id=? AND ts>=?", arrayOf("$sid", "${maxTs - req.sinceMs * 1_000_000L}"))
+                .use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else Long.MAX_VALUE - 1 }
+            after = maxOf(after, first - 1)
+        }
+        val rows = ArrayList<com.lordmacu.inspector.store.EventRow>()
+        var scanned = after
+        var done = false
+        val end = System.currentTimeMillis() + API_SCAN_MS
+        runBlocking {
+            while (rows.size < req.limit && !done && System.currentTimeMillis() < end) {
+                val page = TraceSearch.page(store, sid, TraceQuery(), keys, scanned, req.limit - rows.size)
+                rows += page.rows; scanned = page.scannedUpTo; done = page.done
+            }
+        }
+        val defs = store.methods(sid)
+        val threads = store.threads(sid)
+        val json = rows.mapNotNull { r ->
+            when (val m = r.message) {
+                is AgentMessage.Enter -> ApiJson.traceRow(
+                    r.seq, m.ts, m.tid, threads[m.tid] ?: "", "enter", m.depth, methodName(defs[m.key], names),
+                    m.args.map { TextFormat.value(it, names::cls) }, null, false,
+                )
+                is AgentMessage.Exit -> ApiJson.traceRow(
+                    r.seq, m.ts, m.tid, threads[m.tid] ?: "", "exit", m.depth, methodName(defs[m.key], names),
+                    null, TextFormat.value(m.value, names::cls), m.threw,
+                )
+                else -> null
+            }
+        }
+        return ApiJson.trace(json, scanned, !done)
+    }
+
+    private fun methodName(def: AgentMessage.MethodDef?, names: NameResolver) = def?.let { names.method(it) } ?: "?"
+
+    private fun events(req: QueryRequest.Events): String {
+        val svc = service()
+        val (store, info) = resolveSession(svc, req.pkg, req.session)
+        val sid = info.id
+        val names = NameResolver.of(runCatching { svc.mappingFor(req.pkg, info.versionName) }.getOrNull())
+        val defs = store.hookDefs(sid)
+        val out = ArrayList<String>()
+        var cursor = req.after
+        val end = System.currentTimeMillis() + API_SCAN_MS
+        while (out.size < req.limit && System.currentTimeMillis() < end) {
+            val page = store.hooks(sid, cursor, minOf(200, req.limit), req.category)
+            if (page.isEmpty()) break
+            for (r in page) {
+                cursor = r.seq
+                val def = defs[r.hook.hookId]
+                if (req.category == null && def?.category == HookToNetChunk.CATEGORY) continue
+                val h = r.hook
+                val text = TextFormat.special(def, h.values) ?: h.values.joinToString(" ") { TextFormat.value(it, names::cls) }
+                out += ApiJson.eventRow(r.seq, h.ts, h.tid, def?.category ?: "?", def?.name ?: "hook#${h.hookId}", TextFormat.escape(text))
+                if (out.size >= req.limit) break
+            }
+        }
+        return ApiJson.events(out, cursor)
+    }
+
+    /** Intercambios HTTP de la sesión (se rearman desde los ganchos `net`); el id es la posición en el reensamblado, estable entre llamadas. */
+    private fun netExchanges(store: com.lordmacu.inspector.store.SessionStore, sid: Long): List<Pair<Long, HttpExchange>> {
+        val defs = store.hookDefs(sid)
+        val state = NetState(window = NET_API_WINDOW)
+        var after = 0L
+        val end = System.currentTimeMillis() + NET_SCAN_MS
+        while (System.currentTimeMillis() < end) {
+            val page = store.hooks(sid, after, 500, HookToNetChunk.CATEGORY)
+            if (page.isEmpty()) break
+            state.ingest(page, defs)
+            after = page.last().seq
+        }
+        state.flushIdle()
+        return state.entries.mapNotNull { (it.item as? HttpExchange)?.let { x -> it.id to x } }
+    }
+
+    private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+        const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000 }
 }

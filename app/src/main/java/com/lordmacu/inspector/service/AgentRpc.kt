@@ -4,6 +4,7 @@ import com.lordmacu.inspector.memory.FindResult
 import com.lordmacu.inspector.memory.MemoryException
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
+import com.lordmacu.inspector.wire.InputValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -245,11 +246,47 @@ class AgentRpc(
         }
     }
 
+    /**
+     * CALL: espera el `CALL_RESULT`; el plazo del pedido es el del agente ([timeoutMs], 0 = 30 s) más [CALL_MARGIN_MS] para que
+     * el agente alcance a responder su propio `status` 12. Los estados de la llamada (9, 11, 12…) vienen DENTRO del resultado;
+     * un `REPLY_STATUS` de error (agente ocupado o sin soporte) sale como [MemoryException].
+     */
+    suspend fun call(
+        classSig: String, method: String, sig: String, static: Boolean, handle: Long, onMain: Boolean, timeoutMs: Int,
+        args: List<InputValue>,
+    ): AgentMessage.CallResult {
+        need(AgentMessage.AgentCaps.CALL)
+        val agentMs = if (timeoutMs <= 0) DEFAULT_CALL_MS else timeoutMs.toLong().coerceAtMost(Commands.MAX_CALL_TIMEOUT_MS.toLong())
+        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.CallResult -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** CLASS_METHODS: no pide `allow call`, solo el hilo de memoria. */
+    suspend fun methods(classSig: String, inherited: Boolean): AgentMessage.Methods {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.classMethods(it, classSig, inherited) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.Methods -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     private suspend fun stopAlloc() { runCatching { withContext(io) { send(Commands.allocStop(nextReqId())) } } }
 
     companion object {
         const val LONG_MS = 60_000L
         const val SHORT_MS = 10_000L
+        const val CALL_MARGIN_MS = 5_000L
+        const val DEFAULT_CALL_MS = 30_000L
         private const val TIMEOUT = "El agente no respondió a tiempo"
         private const val DISCONNECTED = "La app se desconectó"
 
