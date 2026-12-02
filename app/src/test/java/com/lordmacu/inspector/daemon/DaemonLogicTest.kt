@@ -149,7 +149,7 @@ class DaemonLogicTest {
         assertTrue(path, Regex("^/s/launch-com\\.x\\.\\d+\\.cfg$").matches(path))
         assertEquals(cfg, files[path])
         assertTrue(sh.cmds.contains(listOf("chmod", "644", path)))
-        assertTrue(files["/s/wrap-com.x.sh"]!!, files["/s/wrap-com.x.sh"]!!.contains("=uid=10213;proc=com.x;trace=1;cfg=$path'"))
+        assertTrue(files["/s/wrap-com.x-0.sh"]!!, files["/s/wrap-com.x-0.sh"]!!.contains("=uid=10213;proc=com.x;trace=1;cfg=$path'"))
         assertTrue(sh.cmds.indexOf(listOf("rm", "-f", path)) > sh.cmds.indexOfFirst { it[0] == "am" && it[1] == "start" })
         // nada de las carpetas del Inspector ni copias/movidas/borrados recursivos como root
         assertTrue(sh.cmds.toString(), sh.cmds.none { c -> c.any { it.contains(InspectorDaemon.DATA_DIR) } })
@@ -308,10 +308,10 @@ class DaemonLogicTest {
     }
 
     @Test fun cleanupKeepsPackageWhenSetpropFails() {
-        val reg = registry().also { it.add("com.a"); it.add("com.b") }
+        val reg = registry().also { it.add("wrap.com.a", null); it.add("wrap.com.b", null) }
         val sh = FakeShell { if (it[0] == "setprop" && it[1] == "wrap.com.a") ShellResult(1, "") else ShellResult(0, "") }
         daemon(sh, reg, emptySet()).cleanupStale()
-        assertEquals(setOf("com.a"), reg.all())  // se reintenta en el próximo arranque
+        assertEquals(setOf("wrap.com.a"), reg.all().keys)  // se reintenta en el próximo arranque
     }
 
     @Test fun agentStagedToPathWithoutEquals() {
@@ -447,7 +447,7 @@ class DaemonLogicTest {
     }
 
     @Test fun cleanupStale() {
-        val reg = registry().also { it.add("com.a"); it.add("com.b") }
+        val reg = registry().also { it.add("wrap.com.a", null); it.add("wrap.com.b", null) }
         val sh = FakeShell()
         daemon(sh, reg, emptySet()).cleanupStale()
         assertTrue(sh.setprops().contains(listOf("setprop", "wrap.com.a", "")))
@@ -469,7 +469,7 @@ class DaemonLogicTest {
     @Test fun registryIgnoresInvalidEntries() {
         val f = File.createTempFile("wraps", ".txt")
         f.writeText("com.a\n../evil\n; rm -rf /\n")
-        assertEquals(setOf("com.a"), WrapRegistry(f).all())
+        assertEquals(setOf("wrap.com.a"), WrapRegistry(f).all().keys)
         val sh = FakeShell()
         daemon(sh, WrapRegistry(f), emptySet()).cleanupStale()
         assertEquals(1, sh.setprops().size)

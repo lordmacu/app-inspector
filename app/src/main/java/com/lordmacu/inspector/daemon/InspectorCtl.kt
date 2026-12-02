@@ -20,7 +20,7 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
+        "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] | agents <pkg> | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | methods <firma> [inherited] | call [main] [static] <clase> <mÃ©todo> <firma> [on=@k] [timeout=ms] <args> | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
             "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | net-rule <MÉTODO|*> <patrón> <archivo> [once] | net-rule-clear <id> | bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>] | bp-clear <id> | wait-park | resume @k|all|<parkId> [into|over|out] | frame @k [depth=<n>] | set-local @k slot=<n> [depth=<n>] <valor> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; @k = parkId que guardó el wait-park del paso k; <archivo> = respuesta HTTP/1.1 completa; reglas (de valores y de red) y puntos se numeran 1, 2, ... por su tipo)\n" +
             "  bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c] | list | clear <id> | resume <parkId|all> [over|into|out] | frame <parkId> <n> | set-local <parkId> <n> <slot> <valor> | wait [--timeout s]; rule <pkg> return <Clase.método> <valor> | arg <Clase.método> <n> <valor> [--sig s] [--if c] [--once] | list | clear <id>; net-rule <pkg> <MÉTODO|%2A> <patrón> [--status n] [--header K:%20V]... [--body t | --body-file <ruta>] [--once] | list | clear <id>; iv <pkg> status | undo-all | log [--session id] [--after seq] [--limit n] | allow on|off (cambiarlo desde la PC se salta el aviso de la burbuja y queda en iv log; el texto va con %XX; necesita «Permitir intervenir» de esa app)\n" +
@@ -36,6 +36,7 @@ object InspectorCtl {
     fun main(args: Array<String>) {
         when (args.firstOrNull()) {
             "launch" -> if (args.size >= 2) launch(args) else usage()
+            "agents" -> if (args.size == 2) DaemonClient().agents(args[1]).onSuccess { println("ok $it") }.onFailure { println(it.message); exitProcess(1) } else usage()
             "dump" -> if (args.size >= 3) dump(args) else usage()
             "mem" -> if (args.size == 4 && args[2] == "--steps") mem(args[1], args[3]) else usage()
             "ivs" -> if (args.size == 4 && args[2] == "--steps") ivs(args[1], args[3]) else usage()
@@ -880,6 +881,7 @@ object InspectorCtl {
         val include = mutableListOf<String>()
         var exc = AgentOptions.DEFAULT_EXC
         var cfg: String? = null
+        var procs = emptyList<String>()
         var i = 2
         while (i < args.size) {
             when (args[i]) {
@@ -887,6 +889,7 @@ object InspectorCtl {
                 "--include" -> include += args.getOrNull(++i) ?: usage()
                 "--exc" -> exc = AgentOptions.parseExc(args.getOrNull(++i)) ?: usage()
                 "--cfg" -> cfg = args.getOrNull(++i) ?: usage()
+                "--procs" -> procs = (args.getOrNull(++i) ?: usage()).split(',').filter { it.isNotEmpty() }
                 else -> usage()
             }
             i++
@@ -894,7 +897,7 @@ object InspectorCtl {
         val text = cfg?.let { p ->
             try { readLocalCfg(java.nio.file.Paths.get(p)) } catch (e: Exception) { println("err cfg: ${e.message}"); exitProcess(1) }
         }
-        DaemonClient().launch(args[1], trace, include, exc, text)
+        DaemonClient().launch(args[1], trace, include, exc, text, procs)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
     }

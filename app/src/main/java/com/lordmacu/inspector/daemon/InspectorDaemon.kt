@@ -12,7 +12,12 @@ class InspectorDaemon(
     private val agentWaitMs: Long = 90_000,
     private val scriptDir: String = SCRIPT_DIR,
     private val writeFile: (path: String, text: String) -> Unit = ::writeNew,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val secondaryTtlMs: Long = 600_000,
 ) {
+    /** Procesos elegidos por paquete en el último `launch` (para `agents`; se pierde al reiniciar el daemon). */
+    private val chosen = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
     /** [body]: contenido del archivo de arranque si la línea trae `cfg=<n>` (ver [readRequest]). */
     fun handle(line: String, peerUid: Int, body: ByteArray? = null): String {
         if (peerUid != inspectorUid && peerUid != 0) return "err denied"
@@ -25,6 +30,8 @@ class InspectorDaemon(
                     var k = 3
                     val excTok = a.getOrNull(k)?.takeIf { it.startsWith("exc=") }?.also { k++ }
                     val exc = if (excTok == null) AgentOptions.DEFAULT_EXC else excTok.removePrefix("exc=").toIntOrNull() ?: -1
+                    val procsTok = a.getOrNull(k)?.takeIf { it.startsWith("procs=") }?.also { k++ }
+                    val procs = procsTok?.removePrefix("procs=")?.split(',')?.filter { it.isNotEmpty() } ?: emptyList()
                     val cfgTok = a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.also { k++ }
                     val include = a.drop(k)
                     val cfg = cfgTok?.let { decodeCfg(it.removePrefix("cfg=").toIntOrNull(), body) }
@@ -32,11 +39,12 @@ class InspectorDaemon(
                         !AgentOptions.validExc(exc) -> "err bad-exc"
                         cfgTok != null && cfg == null -> "err bad-cfg"
                         !AgentOptions.validInclude(include) -> "err bad-include"
-                        else -> launch(a[1], a[2] == "1", include, exc, cfg)
+                        else -> launch(a[1], a[2] == "1", include, exc, cfg, procs)
                     }
                 }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
-                a[0] == "status" && a.size == 1 -> "ok " + registry.all().sorted().joinToString(",")
+                a[0] == "agents" && a.size == 2 -> agents(a[1])
+                a[0] == "status" && a.size == 1 -> "ok " + registry.all().keys.map { it.removePrefix(WrapRegistry.PREFIX) }.sorted().joinToString(",")
                 else -> "err bad-command"
             }
         } catch (e: Exception) {
@@ -46,11 +54,13 @@ class InspectorDaemon(
 
     fun cleanupStale() = cleanupStale(shell, registry, scriptDir)
 
-    private fun clearWrap(pkg: String) = clearWrap(shell, registry, pkg)
+    private fun clearWrap(prop: String) = clearWrap(shell, registry, prop)
 
     private fun stop(pkg: String): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
-        clearWrap(pkg)
+        clearWrap("wrap.$pkg")
+        registry.all().keys.filter { it.startsWith("wrap.$pkg:") }.forEach { clearWrap(it) }
+        chosen.remove(pkg)
         shell.run("am", "force-stop", pkg)
         return "ok"
     }
@@ -60,23 +70,34 @@ class InspectorDaemon(
      * en su carpeta de root y la borra al terminar: nunca lee ni mueve archivos de las carpetas del Inspector, y entre
      * lanzamientos no queda ninguno en disco (un cfg viejo no puede aplicarse a un `launch` posterior).
      */
-    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null): String {
+    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null, procs: List<String> = emptyList()): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
+        val plan = ProcPlan.plan(pkg, procs, scriptDir).getOrElse { return "err ${it.message}" }
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
         val agentPath = stageAgent() ?: return "err no-agent-path"
-        val script = "$scriptDir/wrap-$pkg.sh"
+        val main = plan[0]
+        var success = false
         val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
         try {
             if (cfg != null) {
                 writeFile(cfgPath!!, cfg)
                 if (shell.run("chmod", "644", cfgPath).code != 0) return "err cfg-chmod"
             }
-            writeFile(script, WrapScript.build(agentPath, AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath)))
-            shell.run("chmod", "755", script)
-            registry.add(pkg)
+            // Secundarios sin cfg (se borra al abrir el principal): inc= en el script; el Inspector manda filtros/ganchos al conectar.
+            for (w in plan) {
+                writeFile(w.script, WrapScript.build(agentPath, AgentOptions(inspectorUid, w.process, trace, include, exc, if (w === main) cfgPath else null)))
+                shell.run("chmod", "755", w.script)
+            }
+            registry.add(main.prop, null)
             // setprop falla p. ej. si el valor pasa de 91 caracteres (PROP_VALUE_MAX): sin wrap no hay agente.
-            if (shell.run("setprop", "wrap.$pkg", script).code != 0) return "err setprop"
+            if (shell.run("setprop", main.prop, main.script).code != 0) return "err setprop"
+            val warn = mutableListOf<String>()
+            for (w in plan.drop(1)) {
+                registry.add(w.prop, nowMs() + secondaryTtlMs)
+                if (shell.run("setprop", w.prop, w.script).code != 0) { warn += w.process; clearWrap(w.prop) }
+            }
+            chosen[pkg] = procs
             val previous = pids(pkg)  // un pid viejo que sigue vivo un instante tras force-stop no cuenta
             shell.run("am", "force-stop", pkg)
             val comp = launcher(pkg) ?: return "err no-launcher"
@@ -87,7 +108,10 @@ class InspectorDaemon(
             while (true) {
                 val pid = pids(pkg).firstOrNull { it !in previous } ?: 0
                 if (pid > 0) {
-                    if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
+                    if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) {
+                        success = true
+                        return "ok $pid" + warn.joinToString("") { " warn=$it" }
+                    }
                     // El agente deja "inactivo: motivo=..." en logcat cuando no se activa (cmdline, jvmti, ...).
                     if (round % 4 == 0) inactiveReason(pid)?.let { return "err agent-inactive $pid $it" }
                 }
@@ -96,8 +120,32 @@ class InspectorDaemon(
                 Thread.sleep(500)
             }
         } finally {
-            clearWrap(pkg)
+            clearWrap(main.prop)
+            // Si el lanzamiento falló, los secundarios no deben quedar armados hasta que venzan.
+            if (!success) plan.drop(1).forEach { clearWrap(it.prop) }
             if (cfgPath != null) shell.run("rm", "-f", cfgPath)
+        }
+    }
+
+    /** `ok <pid>:<proceso>,…` de los procesos del paquete (principal y elegidos) que ya tienen `@inspector.<pid>`. */
+    private fun agents(pkg: String): String {
+        if (!PackageGuard.isValidName(pkg)) return "err bad-package"
+        val names = (listOf(pkg) + (chosen[pkg] ?: emptyList()) + registry.all().keys.map { it.removePrefix(WrapRegistry.PREFIX) }
+            .filter { it.startsWith("$pkg:") }).distinct()
+        val unix = shell.run("cat", "/proc/net/unix").out
+        val found = names.flatMap { n -> pids(n).filter { hasAgentSocket(unix, it) }.map { "$it:$n" } }
+        return "ok " + found.joinToString(",")
+    }
+
+    /** Limpia los wrap secundarios vencidos o cuyo proceso ya abrió su agente (se llama cada 5 s). */
+    fun sweep() {
+        val secondary = registry.all().filter { it.value != null }
+        if (secondary.isEmpty()) return
+        val now = nowMs()
+        val unix = shell.run("cat", "/proc/net/unix").out
+        for ((prop, exp) in secondary) {
+            val process = prop.removePrefix(WrapRegistry.PREFIX)
+            if (exp!! <= now || pids(process).any { hasAgentSocket(unix, it) }) clearWrap(prop)
         }
     }
 
@@ -153,7 +201,9 @@ class InspectorDaemon(
         fun cfgLength(line: String): Int? {
             val a = line.trim().split(Regex("\\s+"))
             if (a.firstOrNull() != "launch") return null
-            val k = if (a.getOrNull(3)?.startsWith("exc=") == true) 4 else 3  // mismo orden que handle
+            var k = 3  // mismo orden que handle: exc=, procs=, cfg=
+            if (a.getOrNull(k)?.startsWith("exc=") == true) k++
+            if (a.getOrNull(k)?.startsWith("procs=") == true) k++
             return a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.removePrefix("cfg=")?.toIntOrNull()
         }
 
@@ -241,14 +291,14 @@ class InspectorDaemon(
          * `launch-*.cfg` de [scriptDir] (carpeta de root: nadie más puede plantar ahí). No depende de nada más del daemon.
          */
         fun cleanupStale(shell: Shell, registry: WrapRegistry, scriptDir: String = SCRIPT_DIR) {
-            for (pkg in registry.all()) if (PackageGuard.isValidName(pkg)) clearWrap(shell, registry, pkg)
+            for (prop in registry.all().keys) clearWrap(shell, registry, prop)
             File(scriptDir).listFiles { f -> f.isFile && f.name.startsWith("launch-") && f.name.endsWith(".cfg") }
                 ?.forEach { it.delete() }
         }
 
         /** Solo se olvida el paquete si setprop funcionó: si no, el próximo arranque lo vuelve a intentar. */
-        private fun clearWrap(shell: Shell, registry: WrapRegistry, pkg: String) {
-            if (shell.run("setprop", "wrap.$pkg", "").code == 0) registry.remove(pkg)
+        private fun clearWrap(shell: Shell, registry: WrapRegistry, prop: String) {
+            if (shell.run("setprop", prop, "").code == 0) registry.remove(prop)
         }
 
         /** Borra y crea con CREATE_NEW: no sigue symlinks plantados. */
@@ -290,6 +340,7 @@ class InspectorDaemon(
                 ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
             val allow = { readAllowlist(java.nio.file.Paths.get("$DATA_DIR/files/enabled-apps.txt")) }
             val d = InspectorDaemon(RealShell, registry, allow, uid)
+            thread(isDaemon = true) { while (true) { runCatching { d.sweep() }; runCatching { Thread.sleep(5_000) } } }
             val server = LocalServerSocket("inspectord")
             val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
             while (true) {
