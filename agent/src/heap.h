@@ -15,6 +15,8 @@ void objOpen(jvmtiEnv*, JNIEnv*, const MemCmd&);       // HEAP_OBJECT + REPLY_ST
 void objReferrers(jvmtiEnv*, JNIEnv*, const MemCmd&);  // HEAP_REFS (REPLY_STATUS si falla antes de empezar)
 // Una vista de estaticos por clase cargada con esa firma (una por classloader); GetClassStatus; GetStatic<Tipo>Field
 // con los jfieldID de GetClassFields (nunca GetStaticFieldID) y solo si la clase esta INITIALIZED.
+// HEAP_FIND bandera 4: HEAP_OBJECT (extracto + posicion) y HEAP_REFS por coincidencia, y REPLY_STATUS con total y pausa.
+void heapTextSearch(jvmtiEnv*, JNIEnv*, const MemCmd&);
 void classViews(jvmtiEnv*, JNIEnv*, const MemCmd&);
 
 }  // namespace insp

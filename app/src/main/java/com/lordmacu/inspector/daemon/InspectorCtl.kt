@@ -172,7 +172,16 @@ object InspectorCtl {
 
     /** Parsea la línea del paso [k] (1 = primero). Lanza IllegalArgumentException con el motivo en español. */
     internal fun parseMemStep(k: Int, line: String): MemStep {
-        val t = line.trim().split(Regex("\\s+"))
+        // `text "<patrón>" [ci] [hex] [in=s,c,b] [max=N]`: el patrón entre comillas puede llevar espacios y `=`; se saca antes de partir.
+        var textPattern: String? = null
+        var rest = line.trim()
+        if (rest.startsWith("text ")) {
+            val m = Regex("^text\\s+\"([^\"]*)\"(.*)$").matchEntire(rest)
+                ?: Regex("^text\\s+(\\S+)(.*)$").matchEntire(rest) ?: throw IllegalArgumentException("text \"<patrón>\" [ci] [hex] [in=s,c,b] [max=N]")
+            textPattern = m.groupValues[1]
+            rest = "text" + m.groupValues[2]
+        }
+        val t = rest.split(Regex("\\s+"))
         val opts = t.drop(1).filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=') }
         fun int(name: String, def: Int? = null): Int =
             opts[name]?.let { it.toIntOrNull() ?: throw IllegalArgumentException("$name no es un número: $it") } ?: def
@@ -192,6 +201,25 @@ object InspectorCtl {
                 val max = int("max", 200)
                 val sub = "sub" in t
                 MemStep.Send({ _, _ -> Commands.heapFind(k, sig, max, sub, hash) }, status)
+            }
+            "text" -> {
+                val hex = "hex" in t
+                val pattern = textPattern ?: throw IllegalArgumentException("falta el patrón")
+                val bytes = if (hex) {
+                    val h = pattern.filter { !it.isWhitespace() }
+                    if (h.isEmpty() || h.length % 2 != 0 || !h.all { it in "0123456789abcdefABCDEF" }) throw IllegalArgumentException("hex inválido: $pattern")
+                    ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+                } else pattern.toByteArray(Charsets.UTF_8)
+                if (bytes.isEmpty() || bytes.size > 256) throw IllegalArgumentException("el patrón debe tener 1 a 256 bytes")
+                val where = (opts["in"] ?: "s,c,b").split(',').fold(0) { acc, p ->
+                    acc or when (p.trim()) {
+                        "s" -> 1; "c" -> 2; "b" -> 4
+                        else -> throw IllegalArgumentException("in= solo admite s, c y b: $p")
+                    }
+                }
+                val mode = if (hex) 2 else if ("ci" in t) 1 else 0
+                val max = int("max", 100)
+                MemStep.Send({ _, _ -> Commands.heapFindText(k, bytes, where, mode, max) }, status)
             }
             "classes" -> {
                 val sig = t.getOrNull(1) ?: throw IllegalArgumentException("falta la firma")

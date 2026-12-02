@@ -76,4 +76,18 @@ class InspectorCtlMemTest {
         assertTrue(out.toString(), out.any { it.contains("no devolvió ningún handle") })
         assertTrue(out.toString(), out.any { it.contains("paso desconocido: volar") })
     }
+
+    @Test fun textStepBuildsHeapFindTextFrames() {
+        fun frame(line: String) = (InspectorCtl.parseMemStep(3, line) as InspectorCtl.MemStep.Send).frame(emptyMap(), emptyMap())
+        val tail = { f: ByteArray -> f.copyOfRange(f.size - 2, f.size).toList() }
+        // "a b=c" con espacio y '='; ci -> modo 1; in=s -> dónde 1; max=5
+        val f = frame("text \"a b=c\" ci in=s max=5")
+        assertEquals(com.lordmacu.inspector.wire.Commands.heapFindText(3, "a b=c".toByteArray(), 1, 1, 5).toList(), f.toList())
+        // hex -> modo 2 (crudo), bytes decodificados
+        assertEquals(com.lordmacu.inspector.wire.Commands.heapFindText(3, byteArrayOf(0x63, 0x6f, 0x72), 4, 2, 100).toList(),
+            frame("text 636f72 hex in=b").toList())
+        assertEquals(listOf<Byte>(0x78, 0x79), tail(frame("text xy")))
+        assertTrue(runCatching { frame("text \"x\" in=z") }.isFailure)
+        assertTrue(runCatching { frame("text zz hex") }.isFailure)
+    }
 }
