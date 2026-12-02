@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "alloc.h"
+#include "apicall.h"
+#include "apiwire.h"
 #include "emitter.h"
 #include "filter.h"
 #include "budget.h"
@@ -339,6 +341,7 @@ void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jl
   if (tBusy || threadExiting()) { countDropped(Channel::Hooks, DropWhy::Busy); return; }  // disparo perdido: contado
   BusyGuard busy;
   try {
+    if (apiCallOnBreakpoint(ti, jni, th, m, loc)) return;  // CALL --on-main: corre la llamada en el hilo principal
     announceThread(ti, jni, th);  // el THREAD (canal de traza) antes del HOOK: nada de [tid] sin nombre
     hooksOnBreakpoint(ti, jni, th, m, loc);
   } catch (...) {
@@ -470,6 +473,19 @@ void cmdMem(const MemCmd& c) {
   // servidor no se queda colgado de un cliente que no lee) mientras siga el mismo cliente.
   for (int i = 0; i < 50 && !emitterReply(c.gen, f.data(), f.size()) && emitterClientGen() == c.gen; i++) usleep(10 * 1000);
 }
+// CALL (fase 9): el permiso `allow call` NO lo controla el servidor (no hay compuerta CAP_CALL), lo decide este hook.
+// Sin el permiso, CALL_RESULT status 9 (no permitido). Con el, va al casillero de inspector-call (apiCallPost).
+void cmdCall(const ApiCmd& c) {
+  if (!gCfg.allowCall) {
+    std::vector<uint8_t> f;
+    WireWriter w(f);
+    writeCallResultHead(w, c.reqId, 9, 0, 0);
+    w.valueVoid(); w.str(""); w.str(""); w.end();
+    for (int i = 0; i < 50 && !emitterReply(c.gen, f.data(), f.size()) && emitterClientGen() == c.gen; i++) usleep(10 * 1000);
+    return;
+  }
+  apiCallPost(c);
+}
 void cmdLimits(uint32_t maxStr, bool hasMaxBytes, uint32_t maxBytes) {
   gMaxStr.store(std::min(maxStr, kMaxMaxStr));
   if (hasMaxBytes) gMaxBytes.store(std::min(maxBytes, kMaxMaxBytes));
@@ -493,7 +509,7 @@ void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
 }
 
 void JNICALL serverThread(jvmtiEnv*, JNIEnv*, void* arg) {
-  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd, cmdMem, nullptr};
+  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd, cmdMem, nullptr, cmdCall};
   serverLoop(static_cast<int>(reinterpret_cast<intptr_t>(arg)), gOpt.uid, hooks);
 }
 
@@ -613,6 +629,13 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT;  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
     else LOGI("memoria: no disponible (tags=%d)", gCanTag);
     if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
+    // CALL (fase 9): solo con `allow call`. Dos hilos del agente: inspector-call ejecuta, inspector-callwd vigila el tiempo.
+    if (gCfg.allowCall) {
+      bool c1 = startAgentThread(jni, "inspector-call", apiCallThreadMain, nullptr);
+      bool c2 = c1 && startAgentThread(jni, "inspector-callwd", apiCallWatchdogMain, nullptr);
+      if (c1 && c2) gCaps |= CAP_CALL;
+      else LOGI("call: no se pudieron arrancar los hilos de CALL");
+    }
     emitterSetCaps(gCaps);
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
@@ -638,6 +661,10 @@ std::string selfCmdline() {
 namespace insp {
 uint32_t currentMaxStr() { return gMaxStr.load(std::memory_order_relaxed); }
 uint32_t currentMaxBytes() { return gMaxBytes.load(std::memory_order_relaxed); }
+// Guardia de reentrada para inspector-call: mientras ejecuta la llamada, su propio hilo no traza ni dispara ganchos
+// (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
+void apiBusyBegin() { tBusy = true; }
+void apiBusyEnd() { tBusy = false; }
 }  // namespace insp
 
 // Nunca devuelve JNI_ERR: abortaria el arranque de la app. Si algo falla, el agente queda inactivo.
@@ -689,6 +716,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   want.can_generate_exception_events = pot.can_generate_exception_events;  // eventos (events.cpp)
   want.can_get_line_numbers = pot.can_get_line_numbers;
   want.can_generate_vm_object_alloc_events = pot.can_generate_vm_object_alloc_events;  // alloc.cpp
+  if (gCfg.allowCall) want.can_signal_thread = pot.can_signal_thread;  // CALL: InterruptThread al vencer (fase 9)
   if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
   gCanLocals = want.can_access_local_variables;
   gCanTag = want.can_tag_objects;

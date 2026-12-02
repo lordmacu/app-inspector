@@ -1,0 +1,18 @@
+# CALL (fase 9, Task 4): la fixture, escenario api, con allow call (call.cfg).
+# 1-2: estáticos con retorno int/long.
+call static Lcom/lordmacu/fixture/api/Calculadora; sumar (II)I 2 3
+call static Lcom/lordmacu/fixture/api/Calculadora; sumar (JJ)J 2 3
+# 3-6: receptor de instancia por handle (Contador.INSTANCIA), incrementar y releer valor.
+classes Lcom/lordmacu/fixture/api/Contador;
+open @3 field=INSTANCIA
+call Lcom/lordmacu/fixture/api/Contador; incrementar ()I on=@4
+open @4
+# 7: la app lanza -> status 11 con clase y mensaje.
+call static Lcom/lordmacu/fixture/api/Falla; lanzar ()V
+# 8: vence el tiempo -> status 12 en ~1 s (el sueño se interrumpe).
+call static Lcom/lordmacu/fixture/api/Lento; dormir (J)Ljava/lang/String; timeout=1000 10000
+# 9: el siguiente responde enseguida (el sueño se interrumpió); además llega IV_EVENT 7 "terminó tras".
+call static Lcom/lordmacu/fixture/api/Calculadora; sumar (II)I 2 3
+# 10-11: en el hilo principal -> "main"; en el hilo dedicado -> "inspector-call".
+call main static Lcom/lordmacu/fixture/api/Hilo; nombre ()Ljava/lang/String;
+call static Lcom/lordmacu/fixture/api/Hilo; nombre ()Ljava/lang/String;

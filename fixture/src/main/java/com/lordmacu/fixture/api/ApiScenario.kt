@@ -15,6 +15,8 @@ import java.net.InetAddress
 object ApiScenario {
     fun run(port: Int = 9444, seconds: Int = 120) {
         Contador.INSTANCIA.valor = 10
+        // Carga las clases que consultan CLASS_METHODS / CALL: GetLoadedClasses solo ve las ya cargadas.
+        arrayOf(Calculadora::class.java, Falla::class.java, Lento::class.java, Hilo::class.java).forEach { Log.i("fixture", "api-cls ${it.name}") }
         Log.i("fixture", "api-ready")
         val cert = HeldCertificate.Builder().commonName("localhost")
             .addSubjectAlternativeName("localhost").addSubjectAlternativeName("127.0.0.1").build()

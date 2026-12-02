@@ -15,6 +15,7 @@ constexpr size_t kLaunchMaxBytes = 256 * 1024;
 
 struct LaunchConfig {
   std::vector<std::string> hooks, include, exclude;
+  bool allowCall = false;  // linea "allow call": habilita CALL (ejecutar codigo de la app), ver fase 9
   int badLines = 0;
 };
 
