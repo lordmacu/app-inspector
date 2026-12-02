@@ -412,8 +412,11 @@ int findSameHook(const HookSpec* table, size_t n, size_t fixedCount, bool testHo
     const HookSpec& o = table[i];
     if ((o.flags & kHookVirtual) || !o.cls || !o.method || !o.sig) continue;
     if (i < fixedCount && !testHooks && std::strcmp(o.category, kTestCategory) == 0) continue;
-    if (std::strcmp(o.cls, h.cls) == 0 && std::strcmp(o.method, h.method) == 0 && std::strcmp(o.sig, h.sig) == 0)
-      return static_cast<int>(i);
+    if (std::strcmp(o.cls, h.cls) != 0 || std::strcmp(o.method, h.method) != 0 || std::strcmp(o.sig, h.sig) != 0) continue;
+    // Captura (fase 5): identidad (clase, metodo, firma, nombre) y nunca la de un gancho comun del mismo metodo.
+    if ((o.capture != nullptr) != (h.capture != nullptr)) continue;
+    if (h.capture && std::strcmp(o.name, h.name) != 0) continue;
+    return static_cast<int>(i);
   }
   return -1;
 }

@@ -38,6 +38,7 @@ std::atomic<int> gSlotCount{0};
 std::atomic<uint64_t> gNoRingDropped[2];  // por canal (indice = Channel)
 std::atomic<uint64_t> gDropWhy[static_cast<int>(DropWhy::Count)];
 std::atomic<void (*)()> gTick{nullptr};
+std::atomic<void (*)(std::vector<uint8_t>&)> gCaptureSummaries{nullptr};
 
 thread_local bool tDead;  // trivial: sigue valido despues de los destructores del hilo
 
@@ -458,6 +459,9 @@ uint64_t ringFullDropped(Channel ch) noexcept {
 }
 
 void emitterSetTick(void (*fn)()) noexcept { gTick.store(fn, std::memory_order_release); }
+void emitterSetCaptureSummaries(void (*fn)(std::vector<uint8_t>& out)) noexcept {
+  gCaptureSummaries.store(fn, std::memory_order_release);
+}
 
 bool emit(const uint8_t* frame, size_t n, Channel ch) noexcept {
   if (tDead) { countDropped(ch, DropWhy::NoRing); return false; }
@@ -552,6 +556,9 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
           s->state.store(kFree, std::memory_order_release);
         }
       }
+
+      // Resumenes de las capturas (a lo sumo uno por segundo y gancho), detras de lo drenado de los rings.
+      if (auto fn = gCaptureSummaries.load(std::memory_order_acquire)) fn(chunk);
 
       {
         std::lock_guard<std::mutex> g(gClientMu);

@@ -265,3 +265,18 @@ TEST_CASE("dos lineas capture del mismo metodo con otros pasos u opciones tienen
   REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|this*1|ret*1|nodos=10", c, err), err);
   CHECK(c.capture == a.capture);  // las mismas opciones no hacen crecer el almacen
 }
+
+TEST_CASE("capture: la identidad lleva el nombre y no coincide con un gancho comun del mismo metodo") {
+  HookSpec a{}, other{}, common{}, cap{};
+  std::string err;
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|this*1|", a, err), err);
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.otro|this*1|", other, err), err);
+  HookSpec table[1] = {a};
+  CHECK(findSameHook(table, 1, 0, false, other) == -1);
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|()V|c|c.m|this|", common, err), err);
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|()V|capture|cap.m|this*1|", cap, err), err);
+  HookSpec t2[1] = {common};
+  CHECK(findSameHook(t2, 1, 0, false, cap) == -1);
+  HookSpec t3[1] = {cap};
+  CHECK(findSameHook(t3, 1, 0, false, common) == -1);
+}

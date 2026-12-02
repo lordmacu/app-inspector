@@ -1,0 +1,72 @@
+#include <time.h>
+
+#include <atomic>
+#include <thread>
+#include <vector>
+
+#include "doctest.h"
+#include "ratelimit.h"
+
+using namespace insp;
+
+namespace {
+constexpr uint64_t kSec = 1000000000ull;
+uint64_t mono() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return static_cast<uint64_t>(t.tv_sec) * kSec + static_cast<uint64_t>(t.tv_nsec);
+}
+int takeAll(TokenBucket& b, uint64_t now, int tries) {
+  int n = 0;
+  for (int i = 0; i < tries; i++) n += b.take(now);
+  return n;
+}
+}  // namespace
+
+TEST_CASE("rafaga 50 y 20/s: 50 enseguida y luego 20 por segundo (reloj falso)") {
+  TokenBucket b;
+  uint64_t t = 1000 * kSec;
+  b.configure(20, 50, t);
+  CHECK(takeAll(b, t, 100) == 50);
+  CHECK(takeAll(b, t + kSec, 100) == 20);
+  CHECK(takeAll(b, t + kSec + kSec / 2, 100) == 10);
+  // 10 s pidiendo cada 1 ms (vacia desde t + 1.5 s): 20 por segundo, 10.5 s -> 210
+  int n = 0;
+  for (uint64_t ms = 0; ms < 10000; ms++) n += b.take(t + 2 * kSec + ms * 1000000ull);
+  CHECK(n >= 208);
+  CHECK(n <= 211);
+  // quieta mucho tiempo: vuelve a llenarse, pero no mas que la rafaga
+  CHECK(takeAll(b, t + 1000 * kSec, 100) == 50);
+}
+
+TEST_CASE("8 hilos x 10 000 intentos: tomadas + rechazadas = intentos") {
+  TokenBucket b;
+  uint64_t t0 = mono();
+  b.configure(1000, 100, t0);
+  std::atomic<int> taken{0}, rejected{0};
+  std::vector<std::thread> ts;
+  for (int k = 0; k < 8; k++)
+    ts.emplace_back([&] {
+      for (int i = 0; i < 10000; i++) (b.take(mono()) ? taken : rejected).fetch_add(1);
+    });
+  for (auto& th : ts) th.join();
+  uint64_t el = mono() - t0;
+  CHECK(taken + rejected == 80000);
+  CHECK(taken >= 100);
+  CHECK(static_cast<uint64_t>(taken.load()) <= 100 + 1000 * el / kSec + 1);
+}
+
+TEST_CASE("reconfigurar en caliente no pierde ni inventa fichas") {
+  TokenBucket b;
+  uint64_t t = 5000 * kSec;
+  b.configure(20, 50, t);
+  CHECK(takeAll(b, t, 30) == 30);  // quedan 20
+  b.configure(100, 100, t);        // ritmo y rafaga mayores: siguen siendo 20 (no se inventan)
+  CHECK(takeAll(b, t, 100) == 20);
+  b.configure(20, 50, t + 10 * kSec);  // llena tras 10 s
+  CHECK(takeAll(b, t + 10 * kSec, 10) == 10);  // quedan 40
+  b.configure(20, 10, t + 10 * kSec);          // rafaga menor: se recorta a 10
+  CHECK(takeAll(b, t + 10 * kSec, 100) == 10);
+  b.configure(20, 10, t + 10 * kSec);  // misma configuracion: sigue vacia
+  CHECK(takeAll(b, t + 10 * kSec, 100) == 0);
+}
