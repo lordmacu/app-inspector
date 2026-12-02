@@ -12,11 +12,15 @@ class InspectorDaemon(
     private val agentWaitMs: Long = 90_000,
     private val scriptDir: String = SCRIPT_DIR,
     private val writeFile: (path: String, text: String) -> Unit = ::writeNew,
-    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },  // monótono: el TTL no depende del reloj de pared
     private val secondaryTtlMs: Long = 600_000,
 ) {
     /** Procesos elegidos por paquete en el último `launch` (para `agents`; se pierde al reiniciar el daemon). */
     private val chosen = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    /** pids de cada secundario que ya tenían socket de agente al registrar su wrap (sobrevivientes de otro lanzamiento): sweep no los cuenta. */
+    private val ignoredPids = java.util.concurrent.ConcurrentHashMap<String, Set<Int>>()
+    /** Serializa "registrar+setprop" de launch con "foto+limpieza" de sweep/stop. */
+    private val lock = Any()
 
     /** [body]: contenido del archivo de arranque si la línea trae `cfg=<n>` (ver [readRequest]). */
     fun handle(line: String, peerUid: Int, body: ByteArray? = null): String {
@@ -31,7 +35,7 @@ class InspectorDaemon(
                     val excTok = a.getOrNull(k)?.takeIf { it.startsWith("exc=") }?.also { k++ }
                     val exc = if (excTok == null) AgentOptions.DEFAULT_EXC else excTok.removePrefix("exc=").toIntOrNull() ?: -1
                     val procsTok = a.getOrNull(k)?.takeIf { it.startsWith("procs=") }?.also { k++ }
-                    val procs = procsTok?.removePrefix("procs=")?.split(',')?.filter { it.isNotEmpty() } ?: emptyList()
+                    val procs = procsTok?.removePrefix("procs=")?.split(',') ?: emptyList()  // un nombre vacío (procs= o a,,b) lo rechaza ProcPlan
                     val cfgTok = a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.also { k++ }
                     val include = a.drop(k)
                     val cfg = cfgTok?.let { decodeCfg(it.removePrefix("cfg=").toIntOrNull(), body) }
@@ -58,11 +62,16 @@ class InspectorDaemon(
 
     private fun stop(pkg: String): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
-        clearWrap("wrap.$pkg")
-        registry.all().keys.filter { it.startsWith("wrap.$pkg:") }.forEach { clearWrap(it) }
-        chosen.remove(pkg)
+        clearPackageWraps(pkg)
         shell.run("am", "force-stop", pkg)
         return "ok"
+    }
+
+    /** Limpia `wrap.<pkg>`, `wrap.<pkg>:*` y los de los procesos elegidos antes. */
+    private fun clearPackageWraps(pkg: String) = synchronized(lock) {
+        clearWrap("wrap.$pkg")
+        val props = registry.all().keys.filter { it.startsWith("wrap.$pkg:") } + (chosen.remove(pkg) ?: emptyList()).map { "wrap.$it" }
+        props.distinct().forEach { clearWrap(it) }
     }
 
     /**
@@ -75,6 +84,7 @@ class InspectorDaemon(
         val plan = ProcPlan.plan(pkg, procs, scriptDir).getOrElse { return "err ${it.message}" }
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
+        clearPackageWraps(pkg)  // nada armado por un lanzamiento previo (p. ej. un :remoto que ya no se pidió)
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val main = plan[0]
         var success = false
@@ -92,14 +102,19 @@ class InspectorDaemon(
             registry.add(main.prop, null)
             // setprop falla p. ej. si el valor pasa de 91 caracteres (PROP_VALUE_MAX): sin wrap no hay agente.
             if (shell.run("setprop", main.prop, main.script).code != 0) return "err setprop"
-            val warn = mutableListOf<String>()
-            for (w in plan.drop(1)) {
-                registry.add(w.prop, nowMs() + secondaryTtlMs)
-                if (shell.run("setprop", w.prop, w.script).code != 0) { warn += w.process; clearWrap(w.prop) }
-            }
-            chosen[pkg] = procs
             val previous = pids(pkg)  // un pid viejo que sigue vivo un instante tras force-stop no cuenta
             shell.run("am", "force-stop", pkg)
+            // Secundarios después del force-stop: sweep no puede confundir el socket del proceso viejo con el nuevo.
+            val warn = mutableListOf<String>()
+            synchronized(lock) {
+                chosen[pkg] = procs
+                val unix = if (plan.size > 1) shell.run("cat", "/proc/net/unix").out else ""
+                for (w in plan.drop(1)) {
+                    ignoredPids[w.prop] = pids(w.process).filter { hasAgentSocket(unix, it) }.toSet()
+                    registry.add(w.prop, nowMs() + secondaryTtlMs)
+                    if (shell.run("setprop", w.prop, w.script).code != 0) { warn += w.process; clearWrap(w.prop) }
+                }
+            }
             val comp = launcher(pkg) ?: return "err no-launcher"
             val st = shell.run("am", "start", "-n", comp)
             if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
@@ -122,7 +137,7 @@ class InspectorDaemon(
         } finally {
             clearWrap(main.prop)
             // Si el lanzamiento falló, los secundarios no deben quedar armados hasta que venzan.
-            if (!success) plan.drop(1).forEach { clearWrap(it.prop) }
+            if (!success) synchronized(lock) { plan.drop(1).forEach { clearWrap(it.prop) } }
             if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
     }
@@ -138,14 +153,16 @@ class InspectorDaemon(
     }
 
     /** Limpia los wrap secundarios vencidos o cuyo proceso ya abrió su agente (se llama cada 5 s). */
-    fun sweep() {
+    fun sweep() = synchronized(lock) {
         val secondary = registry.all().filter { it.value != null }
-        if (secondary.isEmpty()) return
-        val now = nowMs()
+        if (secondary.isEmpty()) return@synchronized
+        val expired = registry.expired(nowMs()).toSet()
         val unix = shell.run("cat", "/proc/net/unix").out
-        for ((prop, exp) in secondary) {
-            val process = prop.removePrefix(WrapRegistry.PREFIX)
-            if (exp!! <= now || pids(process).any { hasAgentSocket(unix, it) }) clearWrap(prop)
+        for (prop in secondary.keys) {
+            val old = ignoredPids[prop] ?: emptySet()
+            if (prop in expired || pids(prop.removePrefix(WrapRegistry.PREFIX)).any { it !in old && hasAgentSocket(unix, it) }) {
+                clearWrap(prop); ignoredPids.remove(prop)
+            }
         }
     }
 
@@ -340,7 +357,7 @@ class InspectorDaemon(
                 ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
             val allow = { readAllowlist(java.nio.file.Paths.get("$DATA_DIR/files/enabled-apps.txt")) }
             val d = InspectorDaemon(RealShell, registry, allow, uid)
-            thread(isDaemon = true) { while (true) { runCatching { d.sweep() }; runCatching { Thread.sleep(5_000) } } }
+            thread(isDaemon = true) { while (true) { runCatching { d.sweep() }.onFailure { System.err.println("sweep: $it") }; runCatching { Thread.sleep(5_000) } } }
             val server = LocalServerSocket("inspectord")
             val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
             while (true) {

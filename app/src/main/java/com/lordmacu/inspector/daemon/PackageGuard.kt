@@ -5,9 +5,9 @@ object PackageGuard {
     private val SUFFIX = Regex("^[A-Za-z0-9_]+$")
     fun isValidName(pkg: String): Boolean = RE.matches(pkg)
 
-    /** Proceso de [pkg]: el paquete, `pkg:sufijo` o un nombre de paquete válido (android:process absoluto); ≤ 127. */
+    /** Proceso de [pkg]: el paquete, `pkg:sufijo` o `pkg.<algo>` (proceso global de la misma app; otro nombre absoluto podría inyectar en otra app fuera de la allowlist); ≤ 127. */
     fun isValidProcessName(pkg: String, name: String): Boolean =
-        name.length <= 127 && (isValidName(name) ||
+        name.length <= 127 && (name == pkg || (name.startsWith("$pkg.") && isValidName(name)) ||
             (name.startsWith("$pkg:") && SUFFIX.matches(name.substring(pkg.length + 1))))
 
     /** Nombre de proceso sin conocer el paquete (para leer el registro). */

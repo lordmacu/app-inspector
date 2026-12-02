@@ -22,7 +22,7 @@ $results = [ordered]@{}
 try {
     foreach ($mode in @('sin-agente', 'exc=0', 'exc=1', 'exc=2')) {
         if ($mode -ne 'sin-agente') {
-            # El launch del daemon escribe wrap-<pkg>.sh con ese exc= (y limpia el wrap); luego se relanza a mano con
+            # El launch del daemon escribe wrap-<pkg>-<i>.sh con ese exc= (y limpia el wrap); luego se relanza a mano con
             # el extra del escenario.
             $out = (& "$PSScriptRoot\ctl.ps1" launch $pkg --exc ($mode -replace 'exc=', '')) -join "`n"
             Write-Host "ctl launch --exc ($mode, preparacion) -> $out"
