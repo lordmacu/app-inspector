@@ -45,6 +45,9 @@ void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
 void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+// Tras un ForceEarlyReturn en la entrada de m (reglas de intervencion, fase 7): suelta la entrada guardada de ese marco
+// (su return* no va a disparar); se cuenta como descarte. Desde el mismo Breakpoint.
+void hooksForgetFrame(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m);
 // ThreadEnd: suelta los estados guardados en la entrada por este hilo (global refs de arreglos/objetos).
 void hooksOnThreadEnd(JNIEnv* jni);
 

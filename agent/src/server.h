@@ -21,7 +21,8 @@ struct ServerHooks {
   void (*hooksAdd)(uint32_t reqId, std::vector<std::string> lines);
   // Memoria (fase 5, 0x86-0x8B): ya parseado, con cmd.gen = emitterClientGen(). nullptr = se ignora. Mal formado corta la conexion.
   void (*mem)(const MemCmd&);
-  // Intervencion (fase 7, 0x8C-0x95): ya parseado (0x93 admite hasta 4 MiB + 64 KiB, el resto 64 KiB). nullptr = se ignora. Mal formado corta.
+  // Intervencion (fase 7, 0x8C-0x95): ya parseado (0x93 admite hasta 4 MiB + 64 KiB, el resto 64 KiB). Mal formado corta.
+  // nullptr = REPLY_STATUS 2 (no soportado) por emitterQueueReply. Si no, el que lo atiende contesta siempre.
   void (*iv)(const IvCmd&);
 };
 
