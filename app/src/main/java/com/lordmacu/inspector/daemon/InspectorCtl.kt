@@ -20,7 +20,7 @@ import kotlin.system.exitProcess
 object InspectorCtl {
     private const val USAGE =
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesión|live>\n" +
-            "  screen <pkg> | ui <pkg> | mapping <pkg> <versión> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
+            "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versión> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
             "  --net: red decodificada (HTTP, WebSocket...) en una línea por intercambio; --headers (implica --net): además las " +
@@ -37,6 +37,7 @@ object InspectorCtl {
             "follow" -> if (args.size == 4 || (args.size == 6 && args[3] == "--method" && args[5] == "--ret")) query(args.joinToString(" "), 120_000) else usage()
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
             "app-launch" -> if (args.size in 2..3 && (args.size == 2 || args[2] == "--trace")) query("launch ${args[1]} ${if (args.size == 3) 1 else 0}", 120_000) else usage()
+            "snapshot" -> if (args.size == 2 || (args.size == 3 && args[2] == "--png")) snapshot(args[1], args.size == 3) else usage()
             "mapping" -> if (args.size == 4) mappingPut(args[1], args[2], args[3]) else usage()
             "sessions" -> if (args.size == 2) query("sessions ${args[1]}") else usage()
             else -> usage()
@@ -254,7 +255,7 @@ object InspectorCtl {
         if (agentVersion >= 2) Commands.limits(maxStringBytes, Commands.DEFAULT_MAX_BYTES) else Commands.limitsV1(maxStringBytes)
 
     /** Pide una consulta a `@inspector.app`; imprime el JSON (o `err ...` con salida 1). Sin servicio de accesibilidad el connect falla al instante. */
-    private fun query(line: String, timeoutMs: Int = 30_000, body: java.io.File? = null) {
+    private fun query(line: String, timeoutMs: Int = 30_000, body: java.io.File? = null, sink: (ByteArray) -> Unit = { println(String(it, Charsets.UTF_8)) }) {
         val s = android.net.LocalSocket()
         try {
             try { s.connect(android.net.LocalSocketAddress(com.lordmacu.inspector.query.QueryServer.NAME, android.net.LocalSocketAddress.Namespace.ABSTRACT)) }
@@ -278,10 +279,30 @@ object InspectorCtl {
             if (!head.startsWith("ok ") || n == null) { println(if (head.isEmpty()) "err sin respuesta del Inspector" else head); exitProcess(1) }
             val buf = ByteArray(n)
             try { java.io.DataInputStream(inp).readFully(buf) } catch (_: java.io.EOFException) { println("err respuesta incompleta"); exitProcess(1) }
-            println(String(buf, Charsets.UTF_8))
+            sink(buf)
         } catch (e: java.net.SocketTimeoutException) { println("err tiempo de espera agotado"); exitProcess(1) }
         catch (e: java.io.IOException) { println("err de comunicación con el Inspector: ${e.message}"); exitProcess(1) }
         finally { runCatching { s.close() } }
+    }
+
+    /**
+     * Instantánea de la app (JSON por la salida). Con `--png` pide además la imagen por el socket y la deja en un temporal privado
+     * del dispositivo (`/data/local/tmp/inspector-shot-<uuid>.png`, 0600, nunca en almacenamiento compartido) e imprime `png <ruta>`;
+     * `tools/ctl.ps1` la baja a la PC y la borra.
+     */
+    private fun snapshot(pkg: String, png: Boolean) {
+        if (!png) { query("snapshot $pkg", 60_000); return }
+        var json = ""
+        query("snapshot $pkg", 60_000, sink = { json = String(it, Charsets.UTF_8); println(json) })
+        val id = Regex("\"id\":([0-9]+)").find(json)?.groupValues?.get(1) ?: exitProcess(1)
+        val f = java.io.File("/data/local/tmp/inspector-shot-${java.util.UUID.randomUUID()}.png")
+        query("shot $pkg $id", 60_000, sink = {
+            java.nio.file.Files.createFile(
+                f.toPath(), java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")),
+            )
+            f.writeBytes(it)
+        })
+        println("png ${f.path}")
     }
 
     private fun mappingPut(pkg: String, version: String, path: String) {

@@ -38,4 +38,19 @@ class UiTreeTest {
         assertEquals(emptyList<UiNode>(), UiTree.ancestors(s, 0))
         assertEquals(listOf(1), UiTree.children(s, 0).map { it.id })
     }
+
+    @Test fun jsonRoundTrip() {
+        val a = UiNode(0, -1, 0, "android.widget.Button", "com.x:id/ir", "Ir \"a\"\n\\ ñ", null, 1, 2, 30, 40, true, false, true, 3)
+        val s = UiSnapshot("com.x", 123456789012L, listOf(a, n(1, 0, 1, 0, 0, 5, 5)), true, 1080, 2400)
+        assertEquals(s, UiTree.fromJson(UiTree.toJson(s)))
+    }
+
+    @Test fun jsonNullsAndMissingScreenSize() {
+        val s = UiSnapshot("com.x", 1, listOf(n(0, -1, 0, 0, 0, 5, 5)), false)
+        val back = UiTree.fromJson(UiTree.toJson(s))
+        assertEquals(s, back)
+        assertNull(back.nodes[0].viewId)
+        // árbol guardado por una versión sin screenW/screenH
+        assertEquals(0, UiTree.fromJson("{\"pkg\":\"p.q\",\"ts\":1,\"truncated\":false,\"nodes\":[]}").screenW)
+    }
 }

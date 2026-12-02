@@ -18,7 +18,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import com.lordmacu.inspector.store.SnapshotInfo
+import com.lordmacu.inspector.store.SnapshotStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -64,11 +73,32 @@ internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSessi
     val names = rememberNames(ctrl, pkg, live.sessionId)
     val data = rememberUiData(ctrl, pkg, live.sessionId)
     val p = picked?.takeIf { it.pkg == pkg }
+    var viewing by remember(pkg) { mutableStateOf<Long?>(null) }
+    viewing?.let { SnapshotViewer(ctrl, pkg, it) { viewing = null }; return }
+    val scope = rememberCoroutineScope()
+    var shotMsg by remember(pkg) { mutableStateOf<String?>(null) }
+    var busy by remember(pkg) { mutableStateOf(false) }
+    var shots by remember(pkg, live.sessionId) { mutableStateOf(emptyList<SnapshotInfo>()) }
+    LaunchedEffect(pkg, live.sessionId, busy) {
+        shots = withContext(Dispatchers.IO) { runCatching { SnapshotStore.list(ctrl.storeFor(pkg), live.sessionId) }.getOrDefault(emptyList()) }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Button(onClick = { ctrl.startPointing() }, modifier = Modifier.semantics { contentDescription = "Señalar un elemento de la app" }) {
                 Text("Señalar")
             }
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true; shotMsg = "Tomando la instantánea…"
+                    scope.launch {
+                        val res = ctrl.takeSnapshot(pkg, live)
+                        shotMsg = res.exceptionOrNull()?.let { (it.message ?: "No se pudo tomar la instantánea.").replaceFirstChar { c -> c.uppercase() } }
+                        busy = false
+                    }
+                },
+                modifier = Modifier.padding(start = 8.dp).semantics { contentDescription = "Tomar una instantánea de la interfaz con captura de pantalla" },
+            ) { Text("Instantánea") }
             if (p?.node != null) TextButton(onClick = { ctrl.clearHighlight() }) { Text("Quitar resalte") }
         }
         Text(
@@ -80,6 +110,21 @@ internal fun InterfacePanel(ctrl: BubbleController, pkg: String, live: LiveSessi
         val node = p?.node
         val snap = p?.snapshot
         if (node != null && snap != null) NodeDetail(ctrl, snap, node)
+        shotMsg?.let { Text(it, color = Amber, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp)) }
+        Text(
+            "La instantánea guarda el árbol y una captura de la pantalla (puede mostrar datos sensibles) dentro de la sesión; se borra con ella.",
+            fontSize = 11.sp, lineHeight = 13.sp, color = Muted,
+        )
+        if (shots.isNotEmpty()) Section("Instantáneas (${shots.size})")
+        shots.asReversed().forEach { sh ->
+            Text(
+                "#${sh.id} · ${sh.screen?.substringAfterLast('.') ?: "sin pantalla"}",
+                fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Abrir la instantánea") { viewing = sh.id }
+                    .heightIn(min = 48.dp).padding(vertical = 5.dp)
+                    .semantics { contentDescription = "Instantánea ${sh.id}. Toca para abrirla" },
+            )
+        }
         Section("Últimos toques")
         TapsList(data, names, onFollow)
     }

@@ -5,6 +5,8 @@ import com.lordmacu.inspector.daemon.PackageGuard
 sealed interface QueryRequest {
     data class Screen(val pkg: String) : QueryRequest
     data class Ui(val pkg: String) : QueryRequest
+    data class Snapshot(val pkg: String) : QueryRequest
+    data class Shot(val pkg: String, val id: Long) : QueryRequest
     /** Tras la línea siguen [bytes] bytes del mapping.txt. */
     data class MappingPut(val pkg: String, val version: String, val bytes: Long) : QueryRequest
     data class Launch(val pkg: String, val trace: Boolean) : QueryRequest
@@ -47,6 +49,8 @@ object QueryProtocol {
         return when {
             p[0] == "screen" && p.size == 2 -> QueryRequest.Screen(pkg)
             p[0] == "ui" && p.size == 2 -> QueryRequest.Ui(pkg)
+            p[0] == "snapshot" && p.size == 2 -> QueryRequest.Snapshot(pkg)
+            p[0] == "shot" && p.size == 3 -> p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Shot(pkg, it) }
             p[0] == "launch" && p.size == 3 && (p[2] == "0" || p[2] == "1") -> QueryRequest.Launch(pkg, p[2] == "1")
             p[0] == "exceptions" && p.size == 3 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) ->
                 QueryRequest.Exceptions(pkg, p[2].toLongOrNull())

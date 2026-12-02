@@ -18,6 +18,19 @@ class QueryServerTest {
     private val handlers = object : QueryHandlers(ctx, snapshotter = { null }) {
         override fun screen(pkg: String): ByteArray { calls += "screen $pkg"; return "{}".toByteArray() }
         override fun ui(pkg: String): ByteArray = throw QueryException("la app $pkg no está en pantalla")
+        override fun snapshot(pkg: String): ByteArray = throw QueryException("no hay sesión grabando de $pkg")
+        override fun shot(pkg: String, id: Long): ByteArray { calls += "shot $pkg $id"; return byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 0) }
+    }
+
+    @Test fun snapshotAndShotAreDispatched() {
+        assertEquals("err no hay sesión grabando de com.x\n", run(0, "snapshot com.x\n").first)
+        val out = ByteArrayOutputStream()
+        server.handle(0, ByteArrayInputStream("shot com.x 7\n".toByteArray()), out)
+        val b = out.toByteArray()
+        assertEquals("ok 3\n", String(b, 0, 5))
+        assertEquals(listOf<Byte>(0x89.toByte(), 'P'.code.toByte(), 0), b.drop(5))  // bytes tal cual, sin pasar por texto
+        assertEquals(listOf("shot com.x 7"), calls)
+        assertEquals("err pedido no válido\n", run(0, "shot com.x abc\n").first)
     }
     private val server = QueryServer(handlers, ownUid = 10_100)
 

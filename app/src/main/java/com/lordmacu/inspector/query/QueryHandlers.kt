@@ -14,6 +14,8 @@ import com.lordmacu.inspector.store.SessionDeletedException
 import com.lordmacu.inspector.store.SessionStores
 import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.ui.bubble.screenFullName
+import com.lordmacu.inspector.store.SnapshotStore
+import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
@@ -28,6 +30,7 @@ class QueryException(message: String) : RuntimeException(message)
 open class QueryHandlers(
     private val context: Context,
     private val droppedMarks: () -> Long = { 0L },
+    private val screenshotter: () -> ScreenshotTaker? = { null },
     private val snapshotter: () -> UiSnapshotter?,
 ) {
     private fun service(): InspectorService =
@@ -37,6 +40,28 @@ open class QueryHandlers(
         val snap = (snapshotter() ?: throw QueryException("el servicio de accesibilidad no está listo")).take(pkg)
             ?: throw QueryException("la app $pkg no está en pantalla")
         return UiTree.toJson(snap).toByteArray()
+    }
+
+    /** Árbol + PNG de la app, guardados en la sesión que graba. `{"id","ts","screen","png":<bytes>,"truncated","nodes":[…]}`. */
+    open fun snapshot(pkg: String): ByteArray {
+        val svc = service()
+        val live = svc.live.value[pkg]
+        val store = svc.storeFor(pkg)
+        val info = try {
+            runBlocking { SnapshotStore.capture(store, pkg, live, snapshotter(), screenshotter()) }
+        } catch (e: IllegalStateException) { throw QueryException(e.message ?: "no se pudo tomar la instantánea") }
+        val id = info.id
+        val (snap, file) = SnapshotStore.load(store, id)
+        return ("{\"id\":$id,\"ts\":${info.ts},\"screen\":${Json.quote(info.screen)},\"png\":${file.length()},\"truncated\":${snap.truncated},\"nodes\":" +
+            UiTree.toJson(snap).substringAfter("\"nodes\":")).toByteArray()
+    }
+
+    /** Bytes del PNG de una instantánea: `files/` de la app no se baja con `adb pull`, así que va por el socket. */
+    open fun shot(pkg: String, id: Long): ByteArray {
+        val store = service().storeFor(pkg)
+        val file = runCatching { SnapshotStore.load(store, id).second }.getOrNull()?.takeIf { it.isFile }
+            ?: throw QueryException("no existe la instantánea $id de $pkg")
+        return file.readBytes()
     }
 
     open fun screen(pkg: String): ByteArray {

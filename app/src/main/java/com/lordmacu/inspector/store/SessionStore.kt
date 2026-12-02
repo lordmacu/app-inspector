@@ -55,6 +55,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     private val pkgName = pkg
+    private val shotsRoot = java.io.File((context.applicationContext ?: context).filesDir, "shots/$pkg")
+
+    /** Carpeta de las capturas de una sesión (`files/shots/<pkg>/<sesión>/`); solo privada del Inspector. */
+    fun shotsDir(sessionId: Long): java.io.File = java.io.File(shotsRoot, "$sessionId")
 
     /** Una base más nueva se rechaza con un error legible (SQLiteOpenHelper lanzaría una SQLiteException genérica). */
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -73,10 +77,18 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     override fun onOpen(db: SQLiteDatabase) {
         if (!db.isReadOnly) {
             createHookTables(db); createScreenTables(db); createObjTables(db)
+            sweepShots(db)
             // Sesiones cerradas sin indexar (migradas, proceso muerto): se ponen al día en segundo plano.
             if (indexObjects) db.rawQuery("SELECT id FROM sessions WHERE obj_index=0 AND ended_at IS NOT NULL", null)
                 .use { c -> while (c.moveToNext()) indexer.kick(c.getLong(0)) }
         }
+    }
+
+    /** Borra las carpetas de capturas cuya sesión ya no existe (borrado interrumpido, base restaurada). */
+    private fun sweepShots(db: SQLiteDatabase) {
+        val dirs = shotsRoot.listFiles { f -> f.isDirectory } ?: return
+        val live = db.rawQuery("SELECT id FROM sessions", null).use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0).toString()) } }
+        dirs.filter { it.name !in live }.forEach { it.deleteRecursively() }
     }
 
     // SQLiteOpenHelper envuelve onUpgrade en una transacción: si algo falla se revierte todo y la versión no sube.
@@ -525,6 +537,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             ) Unit
             synchronized(trackers) { trackers.remove(sessionId) }
             db.delete("sessions", "id=?", arrayOf("$sessionId"))
+            shotsDir(sessionId).deleteRecursively()
         }
         indexLocks.remove(sessionId)
     }
