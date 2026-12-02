@@ -608,14 +608,18 @@ TEST_CASE("cliente que no lee: pend no pasa de kPendMax por respuestas y emitter
       }
     });
   size_t maxPend = 0;
+  uint64_t maxLag = 0;
   auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
   while (std::chrono::steady_clock::now() < until) {
     maxPend = std::max(maxPend, insp::emitterPendBytes());
+    maxLag = std::max(maxLag, insp::emitterLagNs());
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   stop = true;
   for (auto& t : prod) t.join();
   CHECK(maxPend <= (8u << 20));  // kPendMax: mas alla el emisor pasaria a envio bloqueante y dejaria de drenar los rings
+  // Discrimina: sin la contrapresion el emisor queda en envio bloqueante y deja de dar vueltas (el lag crece sin tope).
+  CHECK(maxLag < 1500000000ull);  // bloqueado en sendAll el lag llegaria a ~3 s (dura el bucle)
   CHECK(falseN.load() > 0);      // la contrapresion llego al productor
   CHECK(okN.load() >= 4);
   shutdown(sv[0], SHUT_RDWR);
@@ -659,6 +663,39 @@ TEST_CASE("gen vieja con el emisor corriendo: nada llega al cliente siguiente") 
   insp::emitterStopForTest();
   loop.join();
   for (int fd : {a[0], a[1], b[0], b[1]}) close(fd);
+  insp::emitterResetHookDefsForTest();
+}
+
+TEST_CASE("AGENT_CAPS con 0 bits: el emisor real manda {HELLO, AGENT_CAPS}") {
+  insp::emitterResetHookDefsForTest();
+  insp::emitterSetCaps(0);
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  std::vector<uint8_t> in;
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (types(in).size() < 2 && std::chrono::steady_clock::now() < until) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(sv[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+  }
+  auto t = types(in);
+  t.erase(std::remove(t.begin(), t.end(), insp::MSG_DROPPED), t.end());
+  REQUIRE(t.size() >= 2);
+  CHECK(t[0] == insp::MSG_HELLO);
+  CHECK(t[1] == insp::MSG_AGENT_CAPS);
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  insp::emitterResetCapsForTest();
+  close(sv[0]);
+  close(sv[1]);
   insp::emitterResetHookDefsForTest();
 }
 

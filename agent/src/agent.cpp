@@ -494,6 +494,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   if (!active()) return;
   uint64_t t0 = nowNanos();
   initValues(jni);
+  emitterSetCaps(0);  // antes del servidor: un cliente temprano recibe AGENT_CAPS (0 bits) justo despues de HELLO
   int lfd = serverListen(gActivePid);
   if (lfd < 0) { LOGI("inactivo: motivo=socket @inspector.%d", gActivePid); return; }
   bool ok = startAgentThread(jni, "inspector-emitter", emitterThread, nullptr) &&
