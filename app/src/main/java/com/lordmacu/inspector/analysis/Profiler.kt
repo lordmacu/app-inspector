@@ -71,7 +71,10 @@ object ProfileJson {
         val th = roots.entries.sortedByDescending { e -> e.value.sumOf { it.totalNs } }.take(MAX_THREADS).joinToString(",") { (tid, rs) ->
             "{\"tid\":$tid,\"name\":${Json.quote(threads[tid] ?: "")},\"roots\":[${rs.sortedByDescending { it.totalNs }.take(MAX_CHILDREN).joinToString(",") { node(it, 1) }}]}"
         }
-        fun isApp(k: Long) = appPkg != null && name(k).startsWith("$appPkg.")
+        // Heurística: asume applicationId == paquete del código (sufijo debug, namespace distinto o módulos de librería quedan fuera).
+        // Con R8 y sin mapping el código de la app sigue ofuscado: no cuenta como app y `--app` devuelve vacío.
+        val appKeys: Set<Long> = if (appPkg == null) emptySet() else p.methods.keys.filter { name(it).startsWith("$appPkg.") }.toSet()
+        fun isApp(k: Long) = k in appKeys
         // el código de la app primero (el ruido de librerías ofuscadas lo taparía); dentro de cada grupo, por tiempo propio
         val topRows = p.methods.values.filter { !appOnly || isApp(it.key) }.sortedWith(compareByDescending<MethodStat> { isApp(it.key) }.thenByDescending { it.selfNs })
             .take(top).joinToString(",") {

@@ -70,4 +70,50 @@ class ProfileStoreTest {
         assertEquals(1, rep.janks.size)
         assertEquals(2L, rep.janks[0].responsibleKey)
     }
+
+    private fun appTrace(s: SessionStore, id: Long) = s.appendBatch(
+        id,
+        listOf(
+            MethodDef(1, "Lcom/app/Ui;", "draw", "()V"), MethodDef(2, "Landroid/os/Heavy;", "work", "()V"),
+            enter(0, 0, 2), exit(100, 0, 2), enter(110, 0, 1), exit(120, 0, 1),
+        ),
+    )
+
+    private fun profileJson(s: SessionStore, id: Long, appOnly: Boolean): JSONObject {
+        val p = Profiler.let { kotlinx.coroutines.runBlocking { it.forSession(s, id, mainTid = 7) } }
+        return JSONObject(String(ProfileJson.profile(p, s.methods(id), s.threads(id), NameResolver.Raw, 10, null, "com.app", appOnly)))
+    }
+
+    @Test fun appMethodsRankFirstAndCarryFlag() {
+        val s = store(); val id = s.openSession("1", 7, 1); appTrace(s, id)
+        val rows = profileJson(s, id, false).getJSONArray("methods")
+        assertEquals(2, rows.length())
+        assertEquals("com.app.Ui.draw", rows.getJSONObject(0).getString("method"))   // 10 ms, pero es de la app
+        assertTrue(rows.getJSONObject(0).getBoolean("app"))
+        assertEquals("android.os.Heavy.work", rows.getJSONObject(1).getString("method"))
+        assertEquals(false, rows.getJSONObject(1).getBoolean("app"))
+    }
+
+    @Test fun appOnlyFiltersFrameworkRows() {
+        val s = store(); val id = s.openSession("1", 7, 1); appTrace(s, id)
+        val rows = profileJson(s, id, true).getJSONArray("methods")
+        assertEquals(1, rows.length())
+        assertEquals("com.app.Ui.draw", rows.getJSONObject(0).getString("method"))
+    }
+
+    @Test fun concurrentClosedQueriesSaveOnce() {
+        val s = store(); val id = s.openSession("1", 7, 1); trace(s, id); s.closeSession(id, 2, 0)
+        val closed = s.sessions().first { it.id == id }
+        val h = QueryHandlers(ctx, snapshotter = { null })
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val rs = (1..4).map { pool.submit<Pair<Profile, JankReport>> { h.analyzeSession(s, closed, null) } }.map { it.get() }
+            rs.forEach { assertEquals(65 * ms, it.first.methods[2]!!.selfNs) }
+        } finally { pool.shutdown() }
+        val saved = ProfileStore.load(s, id)!!
+        assertEquals(65 * ms, saved.first.methods[2]!!.selfNs)
+        assertEquals(1, saved.second.size)
+        val again = h.analyzeSession(s, closed, null)                        // ya guardado: se carga, sin recalcular
+        assertEquals(saved.first.nodes, again.first.nodes)
+    }
 }

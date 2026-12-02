@@ -208,16 +208,27 @@ open class QueryHandlers(
      */
     internal fun analyzeSession(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, tid: Int?, timeoutMs: Long = FOLLOW_TIMEOUT_MS): Pair<Profile, JankReport> {
         val closed = info.endedAt != null
-        if (closed && tid == null) return synchronized(saveLocks.getOrPut(info.id) { Any() }) {  // un solo cálculo+guardado por sesión
-            ProfileStore.load(store, info.id)?.let { (p, j) -> p to JankReport(j, "perfil guardado: sin marcas de apertura ni marcos descartados") }
-                ?: compute(store, info, null, timeoutMs, save = true)
+        if (!closed || tid != null) return compute(store, info, tid, timeoutMs)
+        fun saved() = ProfileStore.load(store, info.id)?.let { (p, j) -> p to JankReport(j, "perfil guardado: sin marcas de apertura ni marcos descartados") }
+        saved()?.let { return it }
+        // el cálculo (con su timeout) va FUERA del candado: otra consulta de la misma sesión no espera por él
+        val r = compute(store, info, null, timeoutMs)
+        val lock = saveLocks.getOrPut(info.id) { Any() }
+        try {
+            // solo el guardado va bajo el candado y solo una vez (prof_done): quien llega tarde descarta lo suyo y usa lo guardado
+            synchronized(lock) {
+                saved()?.let { return it }
+                ProfileStore.save(store, info.id, r.first, r.second.janks)
+            }
+        } finally {
+            saveLocks.remove(info.id, lock)
         }
-        return compute(store, info, tid, timeoutMs, save = false)
+        return r
     }
 
     private val saveLocks = java.util.concurrent.ConcurrentHashMap<Long, Any>()
 
-    private fun compute(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, tid: Int?, timeoutMs: Long, save: Boolean): Pair<Profile, JankReport> {
+    private fun compute(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, tid: Int?, timeoutMs: Long): Pair<Profile, JankReport> {
         val closed = info.endedAt != null
         val r = try {
             runBlocking {
@@ -233,7 +244,6 @@ open class QueryHandlers(
         } catch (e: com.lordmacu.inspector.analysis.IndexFailedException) {
             throw QueryException("no se pudo indexar la sesión ${info.id}: ${e.message}")
         } ?: throw QueryException("la sesión ${info.id} sigue procesándose: vuelve a intentarlo en un momento")
-        if (save) ProfileStore.save(store, info.id, r.first, r.second.janks)
         return r
     }
 
