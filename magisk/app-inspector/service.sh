@@ -9,8 +9,12 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done
 until pm path com.lordmacu.inspector >/dev/null 2>&1; do sleep 2; done
 
 # Relanzar si muere (espera 10 s entre intentos). setsid: el daemon sobrevive a la sesión que lo arrancó.
+# Si ya hay un @inspectord (p. ej. lo arrancó start-daemon.ps1) no lanzar otro: solo esperar. El log se trunca en
+# cada (re)arranque para no crecer sin fin cuando un intento falla con el socket ya tomado.
 (
   while true; do
+    if grep -q '@inspectord' /proc/net/unix 2>/dev/null; then sleep 10; continue; fi
+    : > "$LOG"
     CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) setsid app_process /system/bin \
       com.lordmacu.inspector.daemon.InspectorDaemon >>"$LOG" 2>&1
     sleep 10

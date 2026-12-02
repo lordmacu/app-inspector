@@ -252,11 +252,15 @@ class DaemonLogicTest {
 
     @Test fun cleanupStaleRemovesLeftoverLaunchCfgs() {
         val dir = java.nio.file.Files.createTempDirectory("insp").toFile()
-        val stale = File(dir, "launch-com.x.123.cfg").also { it.writeText("hook x\n") }
-        val keep = listOf(File(dir, "wrap-com.x.sh"), File(dir, "libinspector.so"), File(dir, "launch-notes.txt"))
+        val stale = listOf(
+            File(dir, "launch-com.x.123.cfg"),       // cfg huérfano
+            File(dir, "a123456789"),                 // temporal del camino sigiloso
+            File(dir, "libinspector.so.999.tmp"),    // agente a medio copiar (stageAgent)
+        ).onEach { it.writeText("x") }
+        val keep = listOf(File(dir, "wrap-com.x.sh"), File(dir, "libinspector.so"), File(dir, "launch-notes.txt"), File(dir, "ab.txt"))
         keep.forEach { it.writeText("x") }
         InspectorDaemon.cleanupStale(FakeShell(), registry(), dir.path)
-        assertFalse(stale.exists())
+        assertTrue(stale.none { it.exists() })
         assertTrue(keep.all { it.exists() })
     }
 
@@ -637,17 +641,22 @@ class DaemonLogicTest {
 
     // --- Fase 8 Task 8: selección de estrategia y camino sigiloso para teléfonos reales ---
 
-    /** Teléfono real: no qemu/ranchu; [debuggable] lo que devuelve `getprop ro.debuggable`. */
-    private fun physical(debuggable: String): FakeShell {
-        val p = pidof("77\n", "77\n")
+    /**
+     * Teléfono real: no qemu/ranchu. [debuggable] = `getprop ro.debuggable`; [dumpsysAbi] = `primaryCpuAbi`.
+     * `pidof`: las 2 primeras llamadas (chequeo de proceso vivo y `previous`) vacías → sin force-stop y previous vacío;
+     * luego devuelve el pid nuevo 77. [over] intercepta comandos puntuales (fallos de attach/cp) antes del resto.
+     */
+    private fun physical(debuggable: String = "0", dumpsysAbi: String = "arm64-v8a", over: (List<String>) -> ShellResult? = { null }): FakeShell {
+        var pidCalls = 0
         return FakeShell { a ->
-            p(a) ?: when {
+            over(a) ?: when {
+                a[0] == "pidof" -> ShellResult(0, if (pidCalls++ < 2) "" else "77\n")
                 a[0] == "getprop" && a[1] == "ro.boot.qemu" -> ShellResult(0, "\n")
                 a[0] == "getprop" && a[1] == "ro.kernel.qemu" -> ShellResult(0, "\n")
                 a[0] == "getprop" && a[1] == "ro.hardware" -> ShellResult(0, "qcom\n")
                 a[0] == "getprop" && a[1] == "ro.debuggable" -> ShellResult(0, "$debuggable\n")
                 a[0] == "getprop" && a[1] == "ro.product.cpu.abi" -> ShellResult(0, "arm64-v8a\n")
-                a[0] == "dumpsys" -> ShellResult(0, "primaryCpuAbi=arm64-v8a secondaryCpuAbi=null\n")
+                a[0] == "dumpsys" -> ShellResult(0, "primaryCpuAbi=$dumpsysAbi secondaryCpuAbi=null\n")
                 a[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n")
                 else -> happy(a)
             }
@@ -661,26 +670,26 @@ class DaemonLogicTest {
         assertTrue(sh.setprops().any { it[1] == "wrap.com.x" && it[2].isNotEmpty() })
         assertTrue(sh.cmds.none { it[0] == "resetprop" })
         assertTrue(sh.cmds.none { it.contains("attach-agent") })
+        assertTrue(sh.cmds.none { it[0] == "dumpsys" })  // en emulador no se consulta ABI: una app solo-x86 lanza igual
     }
 
     @Test fun physicalUsesStealthAttachAgent() {
         val sh = physical("0")
         assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
-        // sigiloso: nunca se puso wrap.<pkg>
+        // sigiloso: nunca se dejó un wrap.<pkg> con valor (clearPackageWraps lo pone en "")
         assertTrue(sh.setprops().toString(), sh.setprops().none { it[1].startsWith("wrap.") && it[2].isNotEmpty() })
-        val cp = sh.cmds.indexOfFirst { it[0] == "cp" }
-        val dbgOn = sh.cmds.indexOfFirst { it[0] == "resetprop" && it[2] == "1" }
-        val attach = sh.cmds.indexOfFirst { it.contains("attach-agent") }
-        val dbgOff = sh.cmds.indexOfFirst { it[0] == "resetprop" && it[2] == "0" }
-        val rm = sh.cmds.indexOfLast { it[0] == "rm" }
-        assertTrue("orden cp<on<attach<off<rm: ${sh.cmds}", cp in 0 until dbgOn && dbgOn < attach && attach < dbgOff && dbgOff < rm)
         val attachCmd = sh.cmds.first { it.contains("attach-agent") }
         assertEquals("77", attachCmd[3])
         assertTrue(attachCmd[4], attachCmd[4].startsWith("/data/local/tmp/inspectord/a") && attachCmd[4].endsWith("=uid=10213;proc=com.x;trace=1"))
-        // el .so efímero que se adjunta es el que se copió a ese nombre y el que se borra tras adjuntar
         val tmp = attachCmd[4].substringBefore('=')
-        assertTrue(sh.cmds.toString(), sh.cmds.any { it[0] == "cp" && it[2] == tmp })
-        assertTrue(sh.cmds.contains(listOf("rm", "-f", tmp)))
+        // orden: cp del .so efímero < resetprop 1 < attach < resetprop 0 < espera del socket < rm (unlink al final)
+        val cp = sh.cmds.indexOfFirst { it[0] == "cp" && it[2] == tmp }
+        val dbgOn = sh.cmds.indexOfFirst { it[0] == "resetprop" && it[2] == "1" }
+        val attach = sh.cmds.indexOfFirst { it.contains("attach-agent") }
+        val dbgOff = sh.cmds.indexOfFirst { it[0] == "resetprop" && it[2] == "0" }
+        val socketCat = sh.cmds.indexOfLast { it[0] == "cat" }
+        val rm = sh.cmds.indexOfLast { it[0] == "rm" && it[2] == tmp }
+        assertTrue("orden: ${sh.cmds}", cp in 0 until dbgOn && dbgOn < attach && attach < dbgOff && dbgOff < socketCat && socketCat < rm)
     }
 
     @Test fun physicalDoesNotToggleDebuggableWhenAlreadyOn() {
@@ -690,12 +699,35 @@ class DaemonLogicTest {
         assertTrue(sh.cmds.any { it.contains("attach-agent") })
     }
 
+    @Test fun physicalAttachFailureRestoresDebuggableAndRemovesTmp() {
+        val sh = physical("0", over = { if (it.contains("attach-agent")) ShellResult(1, "boom") else null })
+        val r = daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213)
+        assertTrue(r, r.startsWith("err attach-agent"))
+        assertTrue(sh.cmds.contains(listOf("resetprop", "ro.debuggable", "0")))  // restaura aunque falle el attach
+        val tmp = sh.cmds.first { it.contains("attach-agent") }[4].substringBefore('=')
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", tmp)))
+    }
+
+    @Test fun physicalCpFailureRemovesTmp() {
+        // solo el cp del .so efímero (destino a<nanos>) falla; el de stageAgent (libinspector.so.*.tmp) no
+        val sh = physical("0", over = { if (it[0] == "cp" && it[2].substringAfterLast('/').startsWith("a")) ShellResult(1, "no") else null })
+        assertEquals("err cp-agent", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue(sh.cmds.any { it[0] == "rm" && it[1] == "-f" && it[2].substringAfterLast('/').startsWith("a") })
+        assertTrue(sh.cmds.none { it[0] == "resetprop" })  // ni se llegó al toggle
+    }
+
+    @Test fun physicalProcsUnsupported() {
+        val sh = physical("0")
+        assertEquals("err procs-unsupported", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1 procs=com.x:remoto", 10213))
+        assertTrue(sh.cmds.none { it[0] == "am" && it[1] == "start" })
+    }
+
     @Test fun abi32Rejected() {
-        val sh = FakeShell { if (it[0] == "dumpsys") ShellResult(0, "primaryCpuAbi=armeabi-v7a\n") else happy(it) }
+        val sh = physical(dumpsysAbi = "armeabi-v7a")
         assertEquals("err abi", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
         assertTrue(sh.setprops().isEmpty())
         assertTrue(sh.cmds.none { it[0] == "am" })
-        assertTrue(StealthLaunch.is32BitApp(sh, "com.x"))
+        assertTrue(StealthLaunch.is32BitApp(FakeShell { ShellResult(0, "primaryCpuAbi=armeabi-v7a\n") }, "com.x"))
         assertFalse(StealthLaunch.is32BitApp(FakeShell { ShellResult(0, "primaryCpuAbi=arm64-v8a\n") }, "com.x"))
         assertFalse(StealthLaunch.is32BitApp(FakeShell { ShellResult(0, "primaryCpuAbi=null\n") }, "com.x"))
     }

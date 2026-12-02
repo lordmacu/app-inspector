@@ -19,7 +19,10 @@ object StealthLaunch {
         return hw.contains("ranchu") || hw.contains("goldfish")
     }
 
-    /** true si la app resuelve a un ABI de 32 bits (`primaryCpuAbi` de `dumpsys package`): no hay agente para ella. */
+    /**
+     * true si la app resuelve a un ABI de 32 bits (`primaryCpuAbi` de `dumpsys package`): no hay agente para ella.
+     * `primaryCpuAbi=null` (app sin libs nativas) → false: se acepta y `agentPath` usa el arm64 del dispositivo.
+     */
     fun is32BitApp(shell: Shell, pkg: String): Boolean {
         val abi = PRIMARY_ABI.find(shell.run("dumpsys", "package", pkg).out)?.groupValues?.get(1)
         return abi != null && abi in ABI_32

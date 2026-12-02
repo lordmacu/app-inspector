@@ -73,8 +73,10 @@ function Invoke-RootScript([string]$Serial, [string]$Inner, [string]$Name = 'ins
     $adb = Get-AdbPath
     $local = Join-Path ([IO.Path]::GetTempPath()) $Name
     [IO.File]::WriteAllText($local, ("#!/system/bin/sh`n$Inner`n" -replace "`r`n", "`n"))
-    $staged = "/data/local/tmp/$Name"
-    $final = "/data/local/tmp/inspectord/$Name"
+    # Nombre único en /data/local/tmp (world-writable): evita que otro proceso shell plante un symlink con ese nombre.
+    $rand = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $staged = "/data/local/tmp/$Name.$rand"
+    $final = "/data/local/tmp/inspectord/$Name"   # carpeta de root: mover ahí antes de ejecutar
     & $adb -s $Serial push $local $staged | Out-Null
     & $adb -s $Serial shell "su -c 'mkdir -p /data/local/tmp/inspectord && mv $staged $final && chmod 755 $final && $final'"
 }

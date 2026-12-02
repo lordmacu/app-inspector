@@ -6,8 +6,10 @@ Prepara un teléfono real con Magisk para inspeccionar apps sin debilitar el sis
   relanza si muere. Log en `/data/local/tmp/inspectord/log`.
 - **`sepolicy.rule`** agrega las reglas SELinux mínimas (un tipo propio `inspector_file`); **nunca** `setenforce 0`.
   Es un punto de partida que se ajusta con el sondeo del dispositivo (ver `docs/notes/2026-12-01-redmi-magisk-selinux.md`).
-- **`post-fs-data.sh`** fija `ro.debuggable=1` **solo si existe el archivo `debuggable` del módulo**. Muchos
-  dispositivos ya lo traen en 1 y no hace falta: no se crea esa bandera salvo que el sondeo lo exija.
+- **`post-fs-data.sh`** fija `ro.debuggable=1` **antes del arranque** (mecanismo REAL: AMS cachea `Build.IS_DEBUGGABLE`
+  en el boot), **solo si existe el archivo `debuggable` del módulo**. Muchos dispositivos ya lo traen en 1 y no hace
+  falta: no se crea esa bandera salvo que el sondeo lo exija. El toggle transitorio del daemon durante el attach es
+  solo un fallback best-effort para un dispositivo nuevo con el global en 0 (puede no funcionar en builds `user`).
 
 Zygote con JVMTI (`persist.dalvik.vm.extra-opts=-Xplugin:libopenjdkjvmti.so`) no lo pone este módulo: lo deja el
 módulo `debuggable-enabler`/`system.prop` del dispositivo o se agrega aparte. El camino sigiloso del daemon asume que

@@ -84,10 +84,12 @@ class InspectorDaemon(
         val plan = ProcPlan.plan(pkg, procs, scriptDir).getOrElse { return "err ${it.message}" }
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
         if (pkg !in allowlist()) return "err not-enabled"
-        // El agente solo existe para arm64/x86_64: una app resuelta a 32 bits no se puede inspeccionar.
-        if (StealthLaunch.is32BitApp(shell, pkg)) return "err abi"
-        // Teléfono real: camino sigiloso (attach-agent + .so borrado). El emulador sigue con `wrap` tal cual.
-        if (!StealthLaunch.isEmulator(shell)) return stealthLaunch(pkg, trace, include, exc, cfg)
+        // Teléfono real: camino sigiloso (attach-agent + .so borrado). El emulador sigue con `wrap` tal cual, sin
+        // chequear ABI (una app solo-x86 corre en el AVD; el chequeo de 32 bits es solo del camino físico).
+        if (!StealthLaunch.isEmulator(shell)) {
+            if (StealthLaunch.is32BitApp(shell, pkg)) return "err abi"  // el agente solo existe para arm64/x86_64
+            return stealthLaunch(pkg, trace, include, exc, cfg, procs)
+        }
         clearPackageWraps(pkg)  // nada armado por un lanzamiento previo (p. ej. un :remoto que ya no se pidió)
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val main = plan[0]
@@ -148,45 +150,57 @@ class InspectorDaemon(
 
     /**
      * Inyección sigilosa para teléfonos reales (fase 8, Task 8): NUNCA `wrap` (la propiedad `wrap.<pkg>` la detecta el
-     * anti-tamper). La app arranca normal; el agente se adjunta con `attach-agent` y su `.so` se borra en el acto, así
-     * `/proc/<pid>/maps` lo muestra como "(deleted)" (invisible al barrido). El Zygote ya trae JVMTI precargado (módulo
-     * Magisk). `ro.debuggable` se enciende de forma transitoria SOLO si estaba en 0 y se restaura; si el dispositivo ya
-     * lo trae en 1 (caso del Redmi), no se toca. Solo el proceso principal: `procs=` secundarios quedan para una fase
-     * con dispositivo (en físico no se usa `wrap`).
+     * anti-tamper). Como el camino `wrap`, primero limpia cualquier `wrap.<pkg>` viejo y hace `force-stop` (evita un
+     * doble attach a un proceso ya instrumentado). La app arranca normal; el agente se adjunta con `attach-agent` y su
+     * `.so` se borra SOLO tras confirmar que la app ya lo cargó (socket `@inspector.<pid>`), porque `attach-agent` es
+     * oneway: el mapeo sigue vivo y `/proc/<pid>/maps` lo muestra como "(deleted)". El Zygote ya trae JVMTI precargado.
+     *
+     * `ro.debuggable`: el mecanismo REAL es el módulo Magisk, que lo fija en 1 ANTES del arranque (AMS cachea
+     * `Build.IS_DEBUGGABLE`, static final). El toggle de acá es un fallback best-effort SOLO para un dispositivo nuevo
+     * cuyo global venga en 0 (en builds `user` puede no surtir efecto); se restaura en `finally` al valor leído y, si la
+     * lectura falla, no se toca. Si ya viene en 1 (caso del Redmi), no se toca. Solo el proceso principal: `procs=`
+     * secundarios en físico quedan para una fase con dispositivo.
      */
-    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?): String {
+    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>): String {
+        if (procs.isNotEmpty()) return "err procs-unsupported"  // varios procesos en físico: pendiente de dispositivo
+        clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
+        if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val comp = launcher(pkg) ?: return "err no-launcher"
         val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
+        val tmp = "$scriptDir/a${System.nanoTime()}"
         try {
             if (cfg != null) {
                 writeFile(cfgPath!!, cfg)
                 if (shell.run("chmod", "644", cfgPath).code != 0) return "err cfg-chmod"
             }
+            val previous = pids(pkg)  // un pid viejo que sobrevive un instante al force-stop no cuenta
             val st = shell.run("am", "start", "-n", comp)
             if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
             val deadline = System.currentTimeMillis() + agentWaitMs
             var pid = 0
             while (pid == 0) {
-                pid = pids(pkg).firstOrNull() ?: 0
+                pid = pids(pkg).firstOrNull { it !in previous } ?: 0
                 if (pid == 0 && System.currentTimeMillis() >= deadline) return "err agent-timeout"
                 if (pid == 0) Thread.sleep(500)
             }
-            // cp a un nombre efímero, adjuntar, borrar: el mapeo sigue vivo pero el nombre desaparece de maps.
-            val tmp = "$scriptDir/a${System.nanoTime()}"
-            try {
-                if (shell.run("cp", agentPath, tmp).code != 0) return "err cp-agent"
-                shell.run("chmod", "755", tmp)
-                val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath).encode()
-                // En builds user (ro.debuggable=0) AMS bloquea attach-agent aun para root: encender solo durante el attach.
-                val wasDebuggable = shell.run("getprop", "ro.debuggable").out.trim() == "1"
-                if (!wasDebuggable) shell.run("resetprop", "ro.debuggable", "1")
-                val attach = shell.run("cmd", "activity", "attach-agent", "$pid", "$tmp=$opts")
-                if (!wasDebuggable) shell.run("resetprop", "ro.debuggable", "0")
-                if (attach.code != 0 || attach.out.contains("Error")) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
-            } finally {
-                shell.run("rm", "-f", tmp)  // unlink: maps muestra "(deleted)"
+            if (shell.run("cp", agentPath, tmp).code != 0) return "err cp-agent"
+            shell.run("chmod", "755", tmp)
+            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath).encode()
+            // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
+            // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.
+            val attach = synchronized(lock) {
+                val read = shell.run("getprop", "ro.debuggable")
+                val toggled = read.code == 0 && read.out.trim() == "0"
+                if (toggled) shell.run("resetprop", "ro.debuggable", "1")
+                try {
+                    shell.run("cmd", "activity", "attach-agent", "$pid", "$tmp=$opts")
+                } finally {
+                    if (toggled) shell.run("resetprop", "ro.debuggable", "0")
+                }
             }
+            if (attach.code != 0 || attach.out.contains("Error")) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
+            // attach-agent es oneway: esperar a que la app haga dlopen (socket) ANTES de borrar el .so (ver finally).
             val deadline2 = System.currentTimeMillis() + agentWaitMs
             while (true) {
                 if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
@@ -194,6 +208,9 @@ class InspectorDaemon(
                 Thread.sleep(500)
             }
         } finally {
+            // El unlink va al final (tras la espera del socket o el timeout): el mapeo sigue vivo pero el nombre
+            // desaparece de maps. rm -f es inocuo si el tmp nunca se creó (cp falló o se salió antes).
+            shell.run("rm", "-f", tmp)
             if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
     }
@@ -365,9 +382,17 @@ class InspectorDaemon(
          */
         fun cleanupStale(shell: Shell, registry: WrapRegistry, scriptDir: String = SCRIPT_DIR) {
             for (prop in registry.all().keys) clearWrap(shell, registry, prop)
-            File(scriptDir).listFiles { f -> f.isFile && f.name.startsWith("launch-") && f.name.endsWith(".cfg") }
-                ?.forEach { it.delete() }
+            File(scriptDir).listFiles { f ->
+                f.isFile && (
+                    (f.name.startsWith("launch-") && f.name.endsWith(".cfg")) ||
+                        STEALTH_TMP.matches(f.name) ||            // temporal efímero del camino sigiloso (a<nanos>)
+                        STAGE_TMP.matches(f.name)                 // agente a medio copiar (libinspector.so.<nanos>.tmp)
+                )
+            }?.forEach { it.delete() }
         }
+
+        private val STEALTH_TMP = Regex("^a\\d+$")
+        private val STAGE_TMP = Regex("^libinspector\\.so\\..*\\.tmp$")
 
         /** Solo se olvida el paquete si setprop funcionó: si no, el próximo arranque lo vuelve a intentar. */
         private fun clearWrap(shell: Shell, registry: WrapRegistry, prop: String) {
