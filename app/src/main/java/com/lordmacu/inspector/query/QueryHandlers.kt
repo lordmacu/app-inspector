@@ -92,7 +92,7 @@ open class QueryHandlers(
                 if (rows.size >= MAX_EXC) rows.removeFirst()
                 rows.addLast(
                     "{\"ts\":${r.hook.ts},\"kind\":${Json.quote(kind)},\"cls\":${Json.quote(cls)},\"message\":${msg?.let { Json.quote(it) } ?: "null"}," +
-                        "\"frames\":[${frames.joinToString(",") { Json.quote(it) }}],\"raw\":${Json.quote("$method:$line")},\"pc\":$pc}",
+                        "\"frames\":[${frames.joinToString(",") { Json.quote(it) }}],\"raw\":${Json.quote(if (line <= 0 && pc >= 0) "$method@pc$pc" else "$method:$line")},\"pc\":$pc}",
                 )
             }
         }

@@ -93,6 +93,22 @@ com.x.Outer${'$'}Inner -> a.t:
         // R8 sin LineNumberTable: el rango del mapping es el pc (aquí 1:2 de `b` en a.q) y el frame sale resuelto.
         assertEquals(listOf("com.x.Lib.inl(Lib.java:20)", "com.x.Foo.viaFoo(Foo.kt:10)"), Retrace.format(Retrace.fromHook(d, "a.q.b", -1, 1)))
         // un método sin rangos no se resuelve con el pc (no hay línea que inventar)
-        assertEquals(listOf("com.x.Foo.zero(Foo.kt)"), Retrace.format(Retrace.fromHook(d, "a.q.a", -1, 77)).map { it.replace(":77", "") })
+        assertEquals(listOf("com.x.Foo.zero(Foo.kt)"), Retrace.format(Retrace.fromHook(d, "a.q.a", -1, 77)))
+    }
+
+    @Test fun lineWinsOverPc() {
+        assertEquals(listOf("com.x.Lib.inl(Lib.java:21)", "com.x.Foo.viaFoo(Foo.kt:11)"), Retrace.format(Retrace.fromHook(d, "a.q.b", 2, 99999)))
+    }
+
+    @Test fun pcOutsideRangesGivesCandidates() {
+        assertEquals(listOf("com.x.Lib.inl(Lib.java) | com.x.Foo.viaFoo(Foo.kt) (ambiguo)"), Retrace.format(Retrace.fromHook(d, "a.q.b", -1, 99)))
+    }
+
+    @Test fun lineZeroOmitsLineAndMixKeepsStackOrder() {
+        fun f(m: String, line: Int?, amb: Boolean = false) = RetracedFrame("a.B", m, "B.kt", line, amb)
+        assertEquals(
+            listOf("a.B.m1(B.kt)", "a.B.m2(B.kt:3)", "a.B.m3(B.kt) | a.B.m4(B.kt) (ambiguo)", "a.B.m5(B.kt:4)"),
+            Retrace.format(listOf(f("m1", 0), f("m2", 3), f("m3", null, true), f("m4", null, true), f("m5", 4))),
+        )
     }
 }

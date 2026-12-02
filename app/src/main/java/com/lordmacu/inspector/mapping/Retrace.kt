@@ -37,8 +37,16 @@ object Retrace {
 
     /** Un renglón por frame; los candidatos ambiguos son alternativas de UN frame: `a(A) | b(B) (ambiguo)`. */
     fun format(frames: List<RetracedFrame>): List<String> {
-        val (amb, ok) = frames.partition { it.ambiguous }
-        val out = ok.map { "${it.cls}.${it.method}(${it.file}${it.line?.let { l -> ":$l" } ?: ""})" }
-        return if (amb.isEmpty()) out else out + amb.joinToString(" | ", postfix = " (ambiguo)") { "${it.cls}.${it.method}(${it.file})" }
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < frames.size) {
+            val f = frames[i]
+            if (!f.ambiguous) { out += "${f.cls}.${f.method}(${f.file}${f.line?.takeIf { it > 0 }?.let { l -> ":$l" } ?: ""})"; i++; continue }
+            var j = i
+            while (j < frames.size && frames[j].ambiguous) j++
+            out += frames.subList(i, j).joinToString(" | ", postfix = " (ambiguo)") { "${it.cls}.${it.method}(${it.file})" }
+            i = j // los candidatos consecutivos son alternativas de UN frame; el orden de la pila se conserva
+        }
+        return out
     }
 }
