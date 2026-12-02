@@ -280,16 +280,41 @@ Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,ar
 - Firma `*` (solo en `capture`): todas las sobrecargas del nombre con el mismo `hookId`. Un `argN` que una sobrecarga no tiene
   → `UNREADABLE`. El `nombre` de una captura admite mayúsculas (`[A-Za-z][A-Za-z0-9_.]*`).
 - 8.ª columna opcional (nunca vacía; si no hay opciones, 7 columnas), separadas por coma: `nodos=` (128, máx. 1024), `campos=`
-  (64/512), `elems=` (32/256), `bytes=` (16 384/60 000), `ms=` (2/20), `porSeg=` (20/1000), `rafaga=` (50/1000) y `off` (pausada).
-  Cada una ≥ 1. Opción desconocida o fuera de rango → línea inválida.
+  (64/512), `elems=` (32/256), `bytes=` (16 384/60 000, por copia), `ms=` (2/20, por disparo: todas las copias de una
+  llamada comparten ese tiempo; de la raíz de cada copia salen siempre la cabecera y sus primeros 32 campos/elementos), `porSeg=` (1000/1000), `rafaga=` (1000/1000) y `off`
+  (pausada). Cada una ≥ 1. Opción desconocida o fuera de rango → línea inválida. `porSeg`/`rafaga` son solo un freno por
+  llamadas (un método caliente de copias vacías); el límite real es el **presupuesto de bytes** de cada gancho capture,
+  fijo en el agente: 32 KiB/s sostenidos y 1 MiB de ráfaga (se cobra el tamaño real de cada `HOOK`). El tiempo de preparar
+  una clase nueva (registro y layout de campos, una vez por clase) no cuenta para `ms`.
 - Un `HOOK` de captura lleva como valores `INT omitidas`, `INT recortadas`, `STRING firma` y `BYTES copia…`; el resumen por
   segundo lleva solo los dos `INT`. La copia es el formato siguiente.
+- Identidad de una línea `capture`: (clase, método, firma, nombre). Repetirla (archivo de arranque o `HOOKS_ADD`) con otros
+  pasos u opciones **actualiza** el gancho (mismo `hookId`; el agente publica la especificación nueva, tope 1024 distintas
+  por proceso); con otro nombre es otra captura. Una captura nunca coincide con un gancho común del mismo método: los dos
+  disparan. Si la actualización no se puede aplicar (tope de 1024 especificaciones o almacén lleno), esa línea responde
+  estado 2 (no disponible) con `hookId` 0xFFFF, pero la captura **sigue activa con la especificación anterior**.
+- En el agente, por disparo con pasos: presupuesto de bytes, una ficha de la cubeta (`porSeg`/`rafaga`) y lugar para la trama
+  (32 KiB de reserva en el ring de ganchos del hilo, o a lo sumo 2 MiB pendientes fuera del ring); sin presupuesto, sin ficha,
+  sin lugar, con una excepción Java ajena pendiente o con la trama descartada → `omitidas` +1 (acumulado por gancho, nunca en
+  silencio); una copia con banderas → `recortadas` +1. Firma `*`: no se arman las sobrecargas nativas, abstractas ni los
+  puentes/sintéticos. Un
+  `BYTES` por objeto copiado, en el orden de los pasos: pasos `"this"`, `"arg0"`… (`args*n` = uno por argumento de la
+  sobrecarga que corrió, hasta 8) y `"ret"`; un primitivo es una copia sin nodos con la raíz por valor; un `argN` que la
+  sobrecarga no tiene, o `this` de un método estático, es una raíz `UNREADABLE`. `HOOK.objId` = 0. El resumen sale
+  (fase 0, `objId` 0) a lo sumo una vez por segundo y gancho, solo si los contadores cambiaron desde el último `HOOK` de
+  ese gancho.
 
 **Copia** (contenido del `BYTES`): `u8 versión` (=1), `u8 banderas` (2 = se cortó algo por el tope de bytes; las demás las pone
 el agente según lo recortado), `str paso` (`"ret"`, `"this"`…), `u16 hijoRaíz` (índice de nodo de la raíz; `0xFFFF` = ninguno),
 `value raíz`, `u16 nNodos`, y por cada nodo: `str classSig`, `u32 hash`, `u32 largoArreglo` (`0xFFFFFFFF` no es arreglo),
 `u16 nCampos`, `(str nombre, str tipo, u16 hijo, value) × nCampos` (`hijo` = índice de nodo, `0xFFFF` = no copiado; un índice
-≥ `nNodos` también es "no copiado"). Cualquier prefijo es decodificable: los nodos incompletos se descartan. Trama dorada
+≥ `nNodos` también es "no copiado"). Cualquier prefijo es decodificable: los nodos incompletos se descartan. Banderas: 1 tiempo
+(`ms`), 2 bytes (`bytes`), 4 nodos (`nodos`), 8 campos/elementos (`campos`/`elems`), 16 error JNI (excepción limpiada o clase sin
+layout). Profundidad `n`: la raíz es el nivel 1 y se copian nodos hasta el nivel `n` (más abajo el campo sale con su `value`
+`OBJECT`/`ARRAY` y `hijo` 0xFFFF). Campos de un objeto: los de instancia de la clase real hacia arriba (el orden de
+`OBJ_OPEN`; un campo sombreado repite el nombre, sin la clase que lo declara); `tipo` = descriptor declarado. Elementos de un
+arreglo: nombre `"[i]"` y `tipo` = descriptor del componente. `String` y `char[]` → `STRING` (UTF-8 modificado), `byte[]` →
+`BYTES`, boxed → `BOXED` (todos sin nodo); los demás arreglos primitivos son nodos con hasta `elems` elementos. Trama dorada
 (paso `"ret"`, raíz `La;@1` → nodo 0 con `x:I = 7`, `s:Ljava/lang/String; = "k"` y `yo:La;` → nodo 0, el ciclo; 122 bytes):
 
 ```

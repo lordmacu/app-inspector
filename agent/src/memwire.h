@@ -65,6 +65,7 @@ class CopyWriter {
   void endNode(uint16_t written);                             // parchea nCampos con los que quedaron (ignora `written`)
   size_t finish(uint8_t flags, uint16_t nNodes);              // parchea banderas y nNodos reales; devuelve el largo (0 si no hay copia)
   bool fits(size_t extra) const { return out_.size() - base_ + extra <= cap_; }
+  bool cut() const { return cut_; }  // se corto algo por el tope (lo que finish marca con kCopyCut)
 
  private:
   void settle();  // deshace el ultimo campo/raiz si se paso del tope
