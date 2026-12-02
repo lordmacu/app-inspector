@@ -33,8 +33,8 @@ function Write-EmuLog([string]$what) {
     try { Add-Content -Path (Join-Path $leaseRoot 'emu.log') -Value "$(Get-Date -Format o) [$Owner] pid=$PID $what" -Encoding utf8 } catch {}
 }
 function Test-Online([string]$s) { ((& $adb devices) -match "^$s\s+device$").Count -gt 0 }
-function Get-LeaseDir([string]$a) { $d = Join-Path $leaseRoot $a; New-Item -ItemType Directory -Force $d | Out-Null; $d }
-function Get-Leases([string]$a) { @(Get-ChildItem (Get-LeaseDir $a) -File -ErrorAction SilentlyContinue) }
+function Get-LeaseDir([string]$name) { $d = Join-Path $leaseRoot $name; New-Item -ItemType Directory -Force $d | Out-Null; $d }
+function Get-Leases([string]$name) { @(Get-ChildItem (Get-LeaseDir $name) -File -ErrorAction SilentlyContinue) }
 function Read-Turn { if (Test-Path $turnFile) { (Get-Content $turnFile -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -First 1) } }
 
 function Start-Detached([string]$commandLine) {
@@ -115,7 +115,7 @@ switch ($Cmd) {
     }
     'down' {
         Write-EmuLog 'down'
-        foreach ($a in @($A, 'inspector_2')) { Remove-Item (Join-Path (Get-LeaseDir $a) $Owner) -ErrorAction SilentlyContinue }
+        foreach ($avdName in @($A, 'inspector_2')) { Remove-Item (Join-Path (Get-LeaseDir $avdName) $Owner) -ErrorAction SilentlyContinue }
         if ((Read-Turn) -eq $Owner) { Remove-Item $turnFile -ErrorAction SilentlyContinue }
         # inspector_2 (legado): apagarlo cuando ya nadie lo use
         if ((Get-Leases 'inspector_2').Count -eq 0 -and (Test-Online 'emulator-5558')) { & $adb -s emulator-5558 emu kill 2>$null | Out-Null }
@@ -133,8 +133,8 @@ switch ($Cmd) {
     }
     'reap' {
         if ($AfterSec -gt 0) { Start-Sleep -Seconds $AfterSec }
-        foreach ($a in @($A, 'inspector_2')) {
-            Get-Leases $a | Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-6) } | Remove-Item
+        foreach ($avdName in @($A, 'inspector_2')) {
+            Get-Leases $avdName | Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-6) } | Remove-Item
         }
         if ((Get-Leases $A).Count -eq 0) {
             Remove-Item $turnFile -ErrorAction SilentlyContinue
