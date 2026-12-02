@@ -46,7 +46,7 @@ object InspectorCtl {
             // Memoria: la validación fina (opciones, rangos) la hace el servidor. Un comando ocupa una conexión hasta 60 s; alloc, además su ventana.
             "heap-histo", "heap", "object", "referrers", "statics", "heap-text", "capture", "captures", "capture-get" ->
                 if (args.size >= 2) query(args.joinToString(" "), 90_000) else usage()
-            "alloc" -> if (args.size >= 3) { System.err.println("Aviso: mientras se graban asignaciones la app va unas 3× más lenta (máx. 60 s)."); query(args.joinToString(" "), 90_000 + (args[2].toIntOrNull()?.coerceIn(1, 60) ?: 60) * 1000) } else usage()
+            "alloc" -> if (args.size >= 3) query(args.joinToString(" "), 90_000 + (args[2].toIntOrNull()?.coerceIn(1, 60) ?: 60) * 1000) else usage()
             else -> usage()
         }
     }
