@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "bpmux.h"
 #include "budget.h"
 #include "dexscan.h"
 #include "fieldcache.h"
@@ -406,10 +407,10 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
 
   std::vector<jlocation> set;  // los que puso este armado (para deshacerlos si falla alguno)
   bool ok = true;
+  // Por bpmux (cuenta de referencias): una regla de intervencion que se va nunca le quita el breakpoint a un gancho.
   auto put = [&](jlocation loc) {
-    jvmtiError e = ti->SetBreakpoint(m, loc);
-    if (e == JVMTI_ERROR_NONE) set.push_back(loc);
-    else if (e != JVMTI_ERROR_DUPLICATE) ok = false;
+    if (bpmux().add(m, loc, BpListener{BpKind::Hook, id})) set.push_back(loc);
+    else ok = false;
   };
   if (pub->entryBp) put(0);
   for (const ReturnSite& s : pub->sites)
@@ -417,7 +418,7 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   if (!ok) {
     // Fallo parcial: se deshace todo (un HOOK nunca sale con medio armado) y se despublica (sin liberar: un callback
     // puede estar leyendolo). "No disponible" solo si el gancho no quedo armado en otra clase.
-    for (jlocation loc : set) ti->ClearBreakpoint(m, loc);
+    for (jlocation loc : set) bpmux().remove(m, loc, BpListener{BpKind::Hook, id});
     gArmed[idx].store(nullptr, std::memory_order_release);
     if (!armedElsewhere(id)) setStatus(id, kHookUnavailable, "SetBreakpoint", true);
     else HLOG("gancho %u: SetBreakpoint fallo en una clase; sigue armado en otra", id);
@@ -2112,6 +2113,16 @@ void hooksMarkDisabled(uint16_t id, const char* why) {
 
 std::vector<uint8_t>& hookFrameBuf() { return hookFrame(); }
 void hookFrameDone() { releaseHookFrameIfBig(); }
+
+void hooksForgetFrame(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID) {
+  jint depth = 0;
+  if (ti->GetFrameCount(th, &depth) != JVMTI_ERROR_NONE) return;
+  // El marco actual (y lo de mas arriba, ya inexistente) no pasara por su return*: su retorno no sale (descarte contado).
+  tSaved.popFrom(depth, [&](Saved& e) {
+    releaseSaved(jni, e);
+    countDropped(Channel::Hooks, DropWhy::Other);
+  });
+}
 
 void hooksOnThreadEnd(JNIEnv* jni) {
   tSaved.clear([&](Saved& e) { releaseSaved(jni, e); });
