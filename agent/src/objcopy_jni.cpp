@@ -1,6 +1,9 @@
 #include "objcopy_jni.h"
 
 #include <time.h>
+#if defined(__x86_64__)
+#include <x86intrin.h>
+#endif
 
 #include <algorithm>
 #include <new>
@@ -23,6 +26,23 @@ uint64_t monoNs() {
   timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
+}
+
+// Reloj de los cortes por tiempo (`ms`). En el emulador x86_64 el reloj del sistema es HPET: cada lectura cuesta 10-30 us,
+// mas que copiar un nodo chico. Ahi se reutiliza la ultima lectura mientras el TSC diga que pasaron menos de kTscFresh
+// ciclos (25-100 us a 1-4 GHz); si el TSC retrocede, se lee. El corte por tiempo llega a lo sumo eso tarde.
+thread_local uint64_t tLastNs;
+#if defined(__x86_64__)
+constexpr uint64_t kTscFresh = 100000;
+thread_local uint64_t tLastTsc;
+#endif
+uint64_t clockNs() {
+#if defined(__x86_64__)
+  uint64_t tsc = __rdtsc();
+  if (tLastNs && tsc - tLastTsc < kTscFresh) return tLastNs;
+  tLastTsc = tsc;
+#endif
+  return tLastNs = monoNs();
 }
 
 struct JniAccess {
@@ -161,7 +181,7 @@ struct JniAccess {
     return ok() ? r : nullptr;
   }
   void drop(Ref r) { if (r) jni->DeleteLocalRef(r); }
-  uint64_t nowNs() { return monoNs() - tColdNs; }
+  uint64_t nowNs() { return clockNs() - tColdNs; }
   bool takeError() { bool e = err; err = false; return e; }
   CopyScratch<jobject>* scratch() {
     if (!tScratch) tScratch = new (std::nothrow) CopyScratch<jobject>;
@@ -188,7 +208,13 @@ uint8_t copyObjectJni(jvmtiEnv* ti, JNIEnv* jni, jobject root, std::string_view 
   return flags;
 }
 
-void copyFireStart() noexcept { tColdNs = 0; }
+void copyFireStart(uint64_t nowNs) noexcept {
+  tColdNs = 0;
+  tLastNs = nowNs;
+#if defined(__x86_64__)
+  tLastTsc = __rdtsc();
+#endif
+}
 
 void copyThreadEnd() noexcept {
   delete tScratch;

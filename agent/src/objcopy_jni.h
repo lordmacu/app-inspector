@@ -19,9 +19,9 @@ namespace insp {
 // se escribe siempre.
 uint8_t copyObjectJni(jvmtiEnv* ti, JNIEnv* jni, jobject root, std::string_view step, uint8_t depth, const CaptureOpts& o,
                       size_t maxStr, size_t maxBytes, std::vector<uint8_t>& f, size_t cap, uint64_t deadlineNs);
-// Al empezar un disparo: el tiempo de preparar clases nuevas (registro + layout, una vez por clase) no cuenta para el
-// tiempo del disparo; copyObjectJni lo descuenta de su reloj desde aqui.
-void copyFireStart() noexcept;
+// Al empezar un disparo (nowNs = su lectura de CLOCK_MONOTONIC): el tiempo de preparar clases nuevas (registro + layout,
+// una vez por clase) no cuenta para el tiempo del disparo; copyObjectJni lo descuenta de su reloj desde aqui.
+void copyFireStart(uint64_t nowNs) noexcept;
 // ThreadEnd: libera la memoria del recorrido de este hilo.
 void copyThreadEnd() noexcept;
 

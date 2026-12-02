@@ -1416,7 +1416,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     cnt.omitted.fetch_add(1, std::memory_order_relaxed);
     return;
   }
-  copyFireStart();
+  copyFireStart(now);
   uint64_t deadline = now + static_cast<uint64_t>(o.ms) * 1000000ull;  // por disparo, no por copia
   c.maxStr = std::min<size_t>(c.maxStr, o.bytes);
   c.maxBytes = std::min<size_t>(c.maxBytes, o.bytes);
