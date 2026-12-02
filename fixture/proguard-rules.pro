@@ -1,6 +1,7 @@
 -keep class com.lordmacu.fixture.flow.** { *; }
 -keep class com.lordmacu.fixture.net.** { *; }
 -keep class com.lordmacu.fixture.events.** { *; }
+-keep class com.lordmacu.fixture.api.** { *; }
 -dontwarn org.junit.**
 -dontwarn org.slf4j.**
 -dontwarn java.lang.management.**

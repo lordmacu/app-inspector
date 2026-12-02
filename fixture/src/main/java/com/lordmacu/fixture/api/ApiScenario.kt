@@ -1,0 +1,41 @@
+package com.lordmacu.fixture.api
+
+import android.util.Log
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import java.net.InetAddress
+
+/** Escenario api: valores conocidos para CLASS_METHODS / CALL; hilo fx-api 120 s con tic y GET /hello. */
+object ApiScenario {
+    fun run(port: Int = 9444, seconds: Int = 120) {
+        Contador.INSTANCIA.valor = 10
+        Log.i("fixture", "api-ready")
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setBody("{\"msg\":\"hola-http1\"}")
+        }
+        server.start(InetAddress.getByName("127.0.0.1"), port)
+        Thread({
+            val client = OkHttpClient()
+            try {
+                for (n in 1..seconds) {
+                    Log.i("fixture", "api tic=${Reloj.tic(n)}")
+                    if (n % 2 == 1) {
+                        val body = client.newCall(Request.Builder().url("http://127.0.0.1:$port/hello").build())
+                            .execute().use { it.body!!.string() }
+                        Log.i("fixture", "api net=$body")
+                    }
+                    Thread.sleep(1000)
+                }
+            } catch (t: Throwable) {
+                Log.e("fixture", "api-error", t)
+            } finally {
+                server.shutdown()
+            }
+        }, "fx-api").start()
+    }
+}
