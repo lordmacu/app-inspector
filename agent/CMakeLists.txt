@@ -14,8 +14,10 @@ target_compile_options(inspector PRIVATE -O2)
 if(INSPECTOR_TESTS)
   add_executable(agent_tests test/test_main.cpp test/sig_test.cpp test/filter_test.cpp test/wire_test.cpp test/ring_test.cpp
     test/options_test.cpp test/emitter_test.cpp test/preset_test.cpp test/dexscan_test.cpp test/hooktable_test.cpp test/budget_test.cpp test/hookstate_test.cpp test/fieldcache_test.cpp test/server_test.cpp test/hookspec_test.cpp test/launchcfg_test.cpp
+    test/ivwire_test.cpp test/ivcond_test.cpp test/urlpattern_test.cpp test/httpsniff_test.cpp test/netserve_test.cpp test/steps_test.cpp test/park_test.cpp
     src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/emitter.cpp src/server.cpp
-    src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp)
+    src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp
+    src/ivwire.cpp src/ivcond.cpp src/urlpattern.cpp src/httpsniff.cpp src/netserve.cpp src/steps.cpp src/park.cpp)
   target_include_directories(agent_tests PRIVATE src third_party)
   target_compile_definitions(agent_tests PRIVATE INSPECTOR_TESTING=1)
 endif()

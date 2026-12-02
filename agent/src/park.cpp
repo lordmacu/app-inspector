@@ -1,0 +1,94 @@
+#include "park.h"
+
+#include <atomic>
+#include <chrono>
+
+namespace insp {
+
+void ParkSlot::enter() {
+  std::lock_guard<std::mutex> g(m_);
+  in_ = true; exitOrder_ = ParkOrder::None; cmds_.clear();
+}
+
+bool ParkSlot::parked() const { std::lock_guard<std::mutex> g(m_); return in_; }
+
+bool ParkSlot::post(ParkOrder o, const IvCmd* c) {
+  std::lock_guard<std::mutex> g(m_);
+  if (!in_ || o == ParkOrder::None) return false;
+  if (o == ParkOrder::Inspect || o == ParkOrder::SetLocal) {
+    if (!c) return false;
+    cmds_.push_back(*c);
+  } else if (exitOrder_ == ParkOrder::None) {   // la primera orden de salida gana
+    exitOrder_ = o;
+    exitReason_ = o == ParkOrder::ResumeAll ? ResumeReason::Disconnected : ResumeReason::Order;
+  }
+  cv_.notify_all();
+  return true;
+}
+
+bool ParkSlot::postResumeAll(ResumeReason why) {
+  std::lock_guard<std::mutex> g(m_);
+  if (!in_) return false;
+  if (exitOrder_ == ParkOrder::None) { exitOrder_ = ParkOrder::ResumeAll; exitReason_ = why; }
+  cv_.notify_all();
+  return true;
+}
+
+ResumeReason ParkSlot::run(uint32_t timeoutMs, const std::function<void(const IvCmd&)>& serve,
+                           const std::function<uint64_t()>& nowMs, const std::function<void()>& every1s) {
+  std::unique_lock<std::mutex> lk(m_);
+  in_ = true;
+  uint64_t start = nowMs(), lastTick = start;
+  ResumeReason why;
+  for (;;) {
+    if (!cmds_.empty()) {   // Inspect/SetLocal primero: siguen en pausa
+      IvCmd c = std::move(cmds_.front());
+      cmds_.pop_front();
+      lk.unlock();
+      serve(c);
+      lk.lock();
+      continue;
+    }
+    if (exitOrder_ != ParkOrder::None) {
+      why = exitReason_;
+      mode_ = (exitOrder_ == ParkOrder::StepInto || exitOrder_ == ParkOrder::StepOver || exitOrder_ == ParkOrder::StepOut)
+                  ? exitOrder_ : ParkOrder::Continue;
+      break;
+    }
+    uint64_t now = nowMs();
+    if (now - start >= timeoutMs) { why = ResumeReason::Timeout; mode_ = ParkOrder::Continue; break; }
+    if (now - lastTick >= 1000) {
+      lastTick += 1000;
+      lk.unlock();
+      every1s();
+      lk.lock();
+      continue;
+    }
+    cv_.wait_for(lk, std::chrono::milliseconds(pollMs_));
+  }
+  in_ = false; exitOrder_ = ParkOrder::None; cmds_.clear();
+  return why;
+}
+
+ParkOrder ParkSlot::resumeMode() const { std::lock_guard<std::mutex> g(m_); return mode_; }
+
+namespace {
+std::atomic<int> gActive{0};
+std::atomic<uint32_t> gNextId{1};
+}  // namespace
+
+bool parkTryAcquire(uint32_t& parkId) {
+  int cur = gActive.load();
+  do {
+    if (cur >= kMaxParked) return false;
+  } while (!gActive.compare_exchange_weak(cur, cur + 1));
+  parkId = gNextId.fetch_add(1);
+  return true;
+}
+void parkRelease() { int cur = gActive.load(); while (cur > 0 && !gActive.compare_exchange_weak(cur, cur - 1)) {} }
+int parkActive() { return gActive.load(); }
+#ifdef INSPECTOR_TESTING
+void parkResetForTest() { gActive = 0; gNextId = 1; }
+#endif
+
+}  // namespace insp

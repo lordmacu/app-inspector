@@ -21,7 +21,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $adb -s $serial push "$build\agent_tests" $remote/agent_tests
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $adb -s $serial shell "rm -rf $remote/agent_test_data; mkdir -p $remote/agent_test_data"
-foreach ($f in 'preset.txt', 'hooklines.txt') {
+foreach ($f in 'preset.txt', 'hooklines.txt', 'urlpatterns.txt', 'conditions.txt') {
   & $adb -s $serial push "$root/agent/test/data/$f" $remote/agent_test_data/$f
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
