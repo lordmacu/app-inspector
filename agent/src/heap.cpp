@@ -31,7 +31,6 @@ constexpr uint32_t kArrayPage = 100, kMaxFields = 512;
 // Se dejan de escribir campos al pasar esto: el ultimo value (STRING <= 64 KiB) aun cabe en kMemReplyMaxBytes.
 constexpr size_t kFrameRoom = kMemReplyMaxBytes - 128 * 1024;
 constexpr jint kAccStatic = 0x0008;
-constexpr size_t kBytesCap = 64 * 1024;  // tope de BYTES del extracto
 constexpr size_t kChunk = 256;  // objetos por GetObjectsWithTags: acota las referencias locales vivas
 
 uint64_t nowNs() {
@@ -478,12 +477,15 @@ bool textTick(TextCtx* c) {
 // ART llama a heap_iteration_callback sin comprobar que no sea nulo (SIGSEGV, probado en Android 15): hace falta uno,
 // aunque solo sirva de reloj. Se llama por cada objeto; los de texto se miran en los callbacks de primitivos.
 jint JNICALL textObjCb(jlong, jlong, jlong*, jint, void* ud) {
-  return textTick(static_cast<TextCtx*>(ud)) ? JVMTI_VISIT_ABORT : 0;
+  auto* c = static_cast<TextCtx*>(ud);
+  if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
+  return textTick(c) ? JVMTI_VISIT_ABORT : 0;
 }
 
 jint JNICALL textStringCb(jlong, jlong, jlong* tagPtr, const jchar* v, jint n, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
   int32_t p = findInChars(*c->needle, v, static_cast<size_t>(n));
+  if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
   return p < 0 ? 0 : textRecord(c, tagPtr, 0, p, static_cast<int32_t>(c->needle->u16.size()), kEncUtf16);
 }
 
@@ -491,14 +493,14 @@ jint JNICALL textArrayCb(jlong, jlong, jlong* tagPtr, jint n, jvmtiPrimitiveType
   auto* c = static_cast<TextCtx*>(ud);
   if (type == JVMTI_PRIMITIVE_TYPE_CHAR && (c->needle->where & WHERE_CHARS)) {
     int32_t p = findInChars(*c->needle, static_cast<const uint16_t*>(el), static_cast<size_t>(n));
+    if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
     return p < 0 ? 0 : textRecord(c, tagPtr, 1, p, static_cast<int32_t>(c->needle->u16.size()), kEncUtf16);
   }
   if (type == JVMTI_PRIMITIVE_TYPE_BYTE && (c->needle->where & WHERE_BYTES)) {
-    // shortcut: el reloj se mira entre objetos; un byte[]/char[] de varios MB con ci o un patron patologico cuesta
-    // O(n*m) sin corte (con datos reales es lineal). Mejorar: trocear el arreglo en ventanas de 64 KiB y mirar el reloj.
     uint8_t enc;
     int32_t len;
     int32_t p = findInBytesEnc(*c->needle, static_cast<const uint8_t*>(el), static_cast<size_t>(n), &enc, &len);
+    if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
     return p < 0 ? 0 : textRecord(c, tagPtr, 2, p, len, enc);
   }
   return 0;
@@ -808,6 +810,7 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (nd.where & (WHERE_CHARS | WHERE_BYTES)) cb.array_primitive_value_callback = textArrayCb;
   uint64_t t0 = nowNs();
   ctx.deadline = t0 + kWalkBudgetNs;
+  nd.deadlineNs = ctx.deadline;  // tambien dentro de los arreglos grandes (lazos ci y findInChars)
   jvmtiError e = ti->IterateThroughHeap(0, nullptr, &cb, &ctx);
   uint64_t pause = nowNs() - t0;
   for (jlong t : fresh) handlesNote(t, c.gen);
@@ -902,8 +905,8 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   });
   if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar las coincidencias: pedi menos (max)");
   else if (cutWalk) rep.status(5, count, pause, cutMsg);
-  else if (refsFailed) rep.status(5, count, pause, jvmtiErr("FollowReferences", e) + ": coincidencias sin retenedores");
-  else if (rctx.aborted) rep.status(5, count, pause, "tiempo agotado (5 s) buscando retenedores: pueden faltar");
+  else if (refsFailed) rep.status(0, count, pause, jvmtiErr("FollowReferences", e) + ": coincidencias sin retenedores (cada HEAP_REFS lleva 5)");
+  else if (rctx.aborted) rep.status(0, count, pause, "tiempo agotado (5 s) buscando retenedores: pueden faltar (cada HEAP_REFS lleva 5)");
   else rep.status(0, count, pause, "ok");
 }
 

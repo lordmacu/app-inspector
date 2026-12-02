@@ -166,3 +166,29 @@ TEST_CASE("byte[]: ci sobre UTF-16, Latin-1 ci en LE y coincidencia al final del
   auto shortb = bytes("a");
   CHECK(findInBytes(e, shortb.data(), shortb.size()) == -1);
 }
+
+TEST_CASE("UTF-16BE seguido de otro caracter: posicion par y codificacion BE (no LE+1)") {
+  Needle n = need("co");
+  std::vector<uint8_t> be = {0, 'c', 0, 'o', 0, 'x'};  // "cox" en BE: LE coincidiria en 1
+  uint8_t enc = 9;
+  int32_t len = 0;
+  CHECK(findInBytesEnc(n, be.data(), be.size(), &enc, &len) == 0);
+  CHECK(enc == kEncUtf16be);
+  std::vector<uint8_t> le = {'m', 0, 'c', 0, 'o', 0, 'x', 0};  // "mcox" en LE: BE coincidiria en 1
+  CHECK(findInBytesEnc(n, le.data(), le.size(), &enc, &len) == 2);
+  CHECK(enc == kEncUtf16le);
+}
+
+TEST_CASE("tope de reloj dentro de un arreglo grande: vence, devuelve -1 y marca expired") {
+  Needle n = need("aaaaaaaaab", 7, MODE_CI);
+  n.deadlineNs = 1;  // ya vencido
+  std::vector<uint16_t> big(300000, u'a');
+  CHECK(findInChars(n, big.data(), big.size()) == -1);
+  CHECK(n.expired);
+  auto p = bytes("ab");
+  CHECK(findInBytes(n, p.data(), p.size()) == -1);  // ya vencido: nada mas se busca
+  Needle ok = need("ab", 7, MODE_CI);
+  ok.deadlineNs = ~0ull;
+  CHECK(findInChars(ok, big.data(), big.size()) == -1);
+  CHECK_FALSE(ok.expired);
+}

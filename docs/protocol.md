@@ -110,7 +110,7 @@ lleva cuatro campos sintéticos, en este orden:
 |---|---|---|
 | `(texto)` (String y `char[]`) o `(bytes)` (`byte[]`) | `Ljava/lang/String;` / `[B` | el **extracto**: ventana de hasta 400 unidades que arranca 48 antes de la coincidencia; `desde` = su inicio. El `STRING` va en UTF-8 modificado; marca `truncated` si el extracto no llega al final del texto o se pasa de `LIMITS`. El `BYTES` lleva `totalLen` = lo que queda del arreglo desde `desde` (`truncated` si hay más que el extracto) |
 | `(posición)` | `I` | dónde coincidió, en el texto entero: unidades UTF-16 (String, `char[]`) o **bytes** (`byte[]`). El índice dentro del extracto es `posición - desde` |
-| `(codificación)` | `Ljava/lang/String;` | `utf8`, `utf16le`, `utf16be` o `raw` (`byte[]`: la que coincidió; LE gana si coinciden LE y BE) o `utf16` (String y `char[]`) |
+| `(codificación)` | `Ljava/lang/String;` | `utf8`, `utf16le`, `utf16be` o `raw` (`byte[]`: la que coincidió; si UTF-16LE y BE caen a un byte de distancia es el mismo texto desalineado y se queda la posición par, si no la menor) o `utf16` (String y `char[]`) |
 | `(largo)` | `I` | largo de la coincidencia en las mismas unidades que `(posición)` (en `byte[]` UTF-16 son 2 bytes por carácter) |
 
 Los arreglos llevan `largoArreglo` real; el String, `0xFFFFFFFF`. Topes: `max` ≤ 1000 coincidencias (por defecto 100) y
@@ -119,7 +119,7 @@ retenedores; su `status` es 5 si hubo más de 8, si se agotaron los 5 s de `Foll
 sin retenedores): solo marca los retenedores de **esa** coincidencia, no recorta la búsqueda. Las raíces de pila y JNI
 local llevan como `vía` el método. `REPLY_STATUS.count` = coincidencias halladas (puede ser mayor que los pares enviados si el
 recolector liberó alguna antes del envío); `pausaNs` = recorrido del heap + `FollowReferences`; status 5 si había más que
-`max`, 10 s agotados o la cola se llenó (con la cola llena no salen más pares y el objeto sin su `HEAP_REFS` se descarta).
+`max`, 10 s agotados (el tope se mide entre objetos y también dentro de los arreglos grandes cada 64 Ki posiciones) o la cola se llenó. Que `FollowReferences` falle o agote sus 5 s **no** pone 5 aquí (cada `HEAP_REFS` ya lo dice). `ci` pliega ASCII y Latin-1 (`A-Z`, `À-Þ` salvo `×`) en String, `char[]` y UTF-16 dentro de `byte[]`; en `byte[]` UTF-8 solo ASCII (con la cola llena no salen más pares y el objeto sin su `HEAP_REFS` se descarta).
 
 **Sin cancelación**: no hay comando para cancelar un recorrido. Un pedido ya tomado por el hilo de memoria sigue hasta
 terminar o agotar su tiempo (10 s / 5 s); mientras tanto cualquier otro comando de memoria recibe `REPLY_STATUS` 1

@@ -71,9 +71,10 @@ class MemoryRepo(
         d?.frames(f.cls, f.method, f.line)?.takeIf { it.isNotEmpty() }?.map { AllocFrame(it.className, it.method, it.line) } ?: listOf(f)
 
     /**
-     * El extracto viene en el campo sintético "(texto)" o "(bytes)"; "(posición)" es dónde está la coincidencia en el
-     * texto entero y [AgentMessage.HeapObject.from] dónde empieza el extracto. Sin "(posición)" se busca el patrón; si
-     * tampoco está, no se marca nada (start = end = 0).
+     * El extracto viene en el campo sintético "(texto)" o "(bytes)". "(posición)" es dónde está la coincidencia en el texto
+     * entero (unidades UTF-16 en String/char[], bytes en byte[]), "(codificación)" cuál coincidió y "(largo)" cuánto mide
+     * (mismas unidades) y [AgentMessage.HeapObject.from] dónde empieza el extracto. En String sin "(posición)" se busca el
+     * patrón; en byte[] sin ella no se marca nada (start = end = 0).
      */
     private fun textHit(o: AgentMessage.HeapObject, refs: List<HeapRef>, pat: ByteArray, ignoreCase: Boolean, partial: Boolean = false): TextHit {
         val v = o.fields.firstOrNull { it.name == "(texto)" || it.name == "(bytes)" }?.value

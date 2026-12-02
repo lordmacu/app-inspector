@@ -19,6 +19,10 @@ struct Needle {
   std::string u8, u16le, u16be, raw;
   bool ci = false;
   uint8_t where = 0;  // WHERE_* que aplican a este patron
+  // Tope de reloj (CLOCK_MONOTONIC, ns; 0 = sin tope): los lazos ci y findInChars lo miran cada 64 Ki posiciones. Al vencer,
+  // expired = true y todo findIn* devuelve -1 (el llamador aborta el recorrido).
+  uint64_t deadlineNs = 0;
+  mutable bool expired = false;
 };
 
 // false (con el motivo en `err`): vacio, > 256 bytes, UTF-8 invalido o crudo sin byte[].

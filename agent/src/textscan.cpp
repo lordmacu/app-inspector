@@ -1,12 +1,22 @@
 #include "textscan.h"
 
 #include <string.h>
+#include <time.h>
 
 #include <algorithm>
 
 namespace insp {
 
 namespace {
+
+// Cada 64 Ki posiciones de un lazo O(n*m): true si ya paso el tope del patron.
+inline bool clockExpired(const Needle& nd, size_t i) noexcept {
+  if (!nd.deadlineNs || (i & 0xFFFF) != 0 || i == 0) return false;
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  if (static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec) > nd.deadlineNs) nd.expired = true;
+  return nd.expired;
+}
 
 inline uint16_t fold(uint16_t c) noexcept {
   if (c < 0x80) return (c >= 'A' && c <= 'Z') ? static_cast<uint16_t>(c + 32) : c;
@@ -54,6 +64,7 @@ int32_t findUnits(const Needle& nd, const uint8_t* b, size_t n, bool be) noexcep
     return r ? static_cast<int32_t>(r - b) : -1;
   }
   for (size_t i = 0; i + m <= n; i++) {
+    if (clockExpired(nd, i)) return -1;
     size_t j = 0;
     for (; j < nd.u16.size(); j++) {
       uint16_t u = be ? static_cast<uint16_t>(b[i + 2 * j] << 8 | b[i + 2 * j + 1])
@@ -95,9 +106,10 @@ bool prepareNeedle(const MemCmd& c, Needle& out, std::string& err) {
 
 int32_t findInChars(const Needle& nd, const uint16_t* s, size_t n) noexcept {
   size_t m = nd.u16.size();
-  if (m == 0 || n < m) return -1;
+  if (m == 0 || n < m || nd.expired) return -1;
   const uint16_t first = nd.u16[0];
   for (size_t i = 0; i + m <= n; i++) {
+    if (clockExpired(nd, i)) return -1;
     if ((nd.ci ? fold(s[i]) : s[i]) != first) continue;
     size_t j = 1;
     for (; j < m; j++) if ((nd.ci ? fold(s[i + j]) : s[i + j]) != nd.u16[j]) break;
@@ -107,6 +119,9 @@ int32_t findInChars(const Needle& nd, const uint16_t* s, size_t n) noexcept {
 }
 
 int32_t findInBytesEnc(const Needle& nd, const uint8_t* b, size_t n, uint8_t* enc, int32_t* len) noexcept {
+  *enc = kEncUtf8;
+  *len = 0;
+  if (nd.expired) return -1;
   if (!nd.raw.empty()) {
     *enc = kEncRaw;
     *len = static_cast<int32_t>(nd.raw.size());
@@ -124,17 +139,20 @@ int32_t findInBytesEnc(const Needle& nd, const uint8_t* b, size_t n, uint8_t* en
       if (r) best = static_cast<int32_t>(r - b);
     } else {  // shortcut: en UTF-8 solo se pliega ASCII; el Latin-1 se pliega en String/char[] y en UTF-16
       for (size_t i = 0; i + m <= n; i++) {
+        if (clockExpired(nd, i)) break;
         size_t j = 0;
         for (; j < m; j++) if (foldA(b[i + j]) != foldA(static_cast<uint8_t>(nd.u8[j]))) break;
         if (j == m) { best = static_cast<int32_t>(i); break; }
       }
     }
   }
-  // LE primero: un patron BE (00 63 00 6f ..) tambien cae un byte antes de un texto LE (el 0 alto del caracter previo),
-  // asi que BE solo cuenta si LE no coincide en ninguna parte.
-  int32_t u = findUnits(nd, b, n, false);
+  // LE y BE: un patron BE (00 63 00 6f ..) tambien cae un byte antes de un texto LE y uno LE un byte despues de un texto BE.
+  // Si estan a un byte de distancia es el mismo texto visto desalineado: gana la posicion par (los textos suelen
+  // empezar en offset par); si no, la menor.
+  int32_t le = findUnits(nd, b, n, false), be = findUnits(nd, b, n, true);
+  int32_t u = le;
   uint8_t ue = kEncUtf16le;
-  if (u < 0) { u = findUnits(nd, b, n, true); ue = kEncUtf16be; }
+  if (le < 0 || (be >= 0 && (be - le == 1 || le - be == 1 ? (be % 2 == 0) : be < le))) { u = be; ue = kEncUtf16be; }
   if (u >= 0 && (best < 0 || u < best)) {
     best = u;
     *enc = ue;
