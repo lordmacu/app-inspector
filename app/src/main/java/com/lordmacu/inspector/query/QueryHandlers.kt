@@ -1,13 +1,22 @@
 package com.lordmacu.inspector.query
 
 import android.content.Context
+import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.mapping.Retrace
+import com.lordmacu.inspector.wire.WireValue
+import com.lordmacu.inspector.screens.ScreenKind
 import com.lordmacu.inspector.screens.ScreenSpan
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.service.InspectorService
 import com.lordmacu.inspector.service.SessionState
+import com.lordmacu.inspector.store.FirstReturnCapException
+import com.lordmacu.inspector.store.ObjectQueries
+import com.lordmacu.inspector.store.SessionDeletedException
 import com.lordmacu.inspector.store.SessionStores
 import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.ui.bubble.screenFullName
+import com.lordmacu.inspector.store.SnapshotStore
+import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
@@ -22,6 +31,7 @@ class QueryException(message: String) : RuntimeException(message)
 open class QueryHandlers(
     private val context: Context,
     private val droppedMarks: () -> Long = { 0L },
+    private val screenshotter: () -> ScreenshotTaker? = { null },
     private val snapshotter: () -> UiSnapshotter?,
 ) {
     private fun service(): InspectorService =
@@ -31,6 +41,29 @@ open class QueryHandlers(
         val snap = (snapshotter() ?: throw QueryException("el servicio de accesibilidad no está listo")).take(pkg)
             ?: throw QueryException("la app $pkg no está en pantalla")
         return UiTree.toJson(snap).toByteArray()
+    }
+
+    /** Árbol + PNG de la app, guardados en la sesión que graba. `{"id","ts","screen","png":<bytes>,"truncated","nodes":[…]}`. */
+    open fun snapshot(pkg: String): ByteArray {
+        val svc = service()
+        val live = svc.live.value[pkg]
+        val store = svc.storeFor(pkg)
+        val info = try {
+            runBlocking { SnapshotStore.capture(store, pkg, live, snapshotter(), screenshotter()) }
+        } catch (e: IllegalStateException) { throw QueryException(e.message ?: "no se pudo tomar la instantánea") }
+        val id = info.id
+        val (snap, file) = SnapshotStore.load(store, id)
+        return ("{\"id\":$id,\"ts\":${info.ts},\"screen\":${Json.quote(info.screen)},\"png\":${file.length()},\"truncated\":${snap.truncated},${info.note?.let { "\"note\":${Json.quote(it)}," } ?: ""}\"nodes\":" +
+            UiTree.toJson(snap).substringAfter("\"nodes\":")).toByteArray()
+    }
+
+    /** Bytes del PNG de una instantánea: `files/` de la app no se baja con `adb pull`, así que va por el socket. */
+    open fun shot(pkg: String, id: Long): ByteArray {
+        if (pkg !in SessionStores.knownPackages(context)) throw QueryException("no hay sesiones de $pkg")
+        val store = service().storeFor(pkg)
+        val file = runCatching { SnapshotStore.load(store, id).second }.getOrNull()?.takeIf { it.isFile }
+            ?: throw QueryException("no existe la instantánea $id de $pkg")
+        return file.readBytes()
     }
 
     open fun screen(pkg: String): ByteArray {
@@ -58,6 +91,82 @@ open class QueryHandlers(
         return sb.toString().toByteArray()
     }
 
+    /** Sesión pedida (o la viva / la última guardada si [session] es null) y su store. */
+    private fun resolveSession(svc: InspectorService, pkg: String, session: Long?): Pair<com.lordmacu.inspector.store.SessionStore, com.lordmacu.inspector.store.SessionInfo> {
+        if (pkg !in SessionStores.knownPackages(context) && svc.live.value[pkg] == null) throw QueryException("no hay sesiones de $pkg")
+        val store = svc.storeFor(pkg)
+        val all = store.sessions()
+        val info = (if (session != null) all.firstOrNull { it.id == session }
+            else svc.live.value[pkg]?.takeIf { it.sessionId > 0 }?.let { l -> all.firstOrNull { it.id == l.sessionId } } ?: all.firstOrNull())
+            ?: throw QueryException(if (session != null) "no existe la sesión $session de $pkg" else "no hay sesiones de $pkg")
+        return store to info
+    }
+
+    /** Excepciones de la sesión (throw/catch) con clase y frame reales según el mapping; las últimas [MAX_EXC]. */
+    open fun exceptions(pkg: String, session: Long?): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val real: Deobfuscator? = runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull()
+        val defs = store.hookDefs(info.id)
+        val rows = ArrayDeque<String>()
+        var after = 0L
+        while (true) {
+            val page = store.hooks(info.id, after, 500, "exception")
+            if (page.isEmpty()) break
+            for (r in page) {
+                after = r.seq
+                val v = r.hook.values
+                val rawCls = (v.getOrNull(0) as? WireValue.Str)?.text ?: "?"
+                val msg = (v.getOrNull(1) as? WireValue.Str)?.text
+                val method = (v.getOrNull(2) as? WireValue.Str)?.text ?: "?"
+                val line = (v.getOrNull(3) as? WireValue.IntV)?.v ?: -1
+                val kind = if (defs[r.hook.hookId]?.name?.endsWith("catch") == true) "catch" else "throw"
+                val cls = if (real == null) rawCls else real.realClass("L" + rawCls.replace('.', '/') + ";").removePrefix("L").removeSuffix(";").replace('/', '.')
+                val pc = (v.getOrNull(4) as? WireValue.IntV)?.v ?: -1
+                val frames = Retrace.format(Retrace.fromHook(real, method, line, pc))
+                if (rows.size >= MAX_EXC) rows.removeFirst()
+                rows.addLast(
+                    "{\"ts\":${r.hook.ts},\"kind\":${Json.quote(kind)},\"cls\":${Json.quote(cls)},\"message\":${msg?.let { Json.quote(it) } ?: "null"}," +
+                        "\"frames\":[${frames.joinToString(",") { Json.quote(it) }}],\"raw\":${Json.quote(if (line <= 0 && pc >= 0) "$method@pc$pc" else "$method:$line")},\"pc\":$pc}",
+                )
+            }
+        }
+        return rows.joinToString(",", "{\"sessionId\":${info.id},\"exceptions\":[", "]}").toByteArray()
+    }
+
+    /** Apariciones de un objeto (por hash o por el primer retorno de un método) en toda la sesión: las primeras [MAX_FOLLOW]. */
+    open fun follow(pkg: String, session: Long?, hash: Int?, method: String?): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        return followJson(store, info.id, names, hash, method)
+    }
+
+    /**
+     * Cuerpo de `follow` sobre una sesión concreta (separado para probarlo sin servicio). `truncated` = hay más apariciones que
+     * las [MAX_FOLLOW] listadas.
+     */
+    internal fun followJson(store: com.lordmacu.inspector.store.SessionStore, sessionId: Long, names: NameResolver, hash: Int?, method: String?, timeoutMs: Long = FOLLOW_TIMEOUT_MS): ByteArray {
+        val done = try {
+            runBlocking { withTimeoutOrNull(timeoutMs) { store.ensureIndexed(sessionId, store.maxSeq(sessionId, "events")); true } }
+        } catch (e: SessionDeletedException) {
+            throw QueryException("la sesión $sessionId ya no existe")
+        }
+        if (done == null) throw QueryException("la sesión $sessionId sigue indexándose: vuelve a intentarlo en un momento")
+        val obj = if (method != null) try {
+            ObjectQueries.firstReturnOf(store, sessionId, method, names)
+                ?: throw QueryException("no se encontró un retorno de objeto de $method en la sesión $sessionId")
+        } catch (e: FirstReturnCapException) {
+            throw QueryException("se revisaron ${e.scanned} retornos de $method sin objeto: usa follow <sesión> <hash>")
+        } else null
+        val h = hash ?: obj!!.hash
+        val sig = obj?.classSig
+        val sum = ObjectQueries.summary(store, sessionId, h, sig, names)
+        val occ = ObjectQueries.occurrences(store, sessionId, h, sig, Long.MIN_VALUE, MAX_FOLLOW, names)
+        return ("{\"sessionId\":$sessionId,\"class\":${Json.quote(names.cls(sum.classSig))},\"hash\":$h,\"count\":${sum.count},\"truncated\":${sum.count > occ.size},\"screens\":[${sum.screens.joinToString(",") { Json.quote(it) }}]," +
+            "\"occurrences\":[${occ.joinToString(",") { "{\"ts\":${it.ts},\"src\":${it.src},\"seq\":${it.seq},\"role\":${it.role},\"label\":${Json.quote(it.label)}}" }}]}").toByteArray()
+    }
+
     /**
      * Lee exactamente [bytes] a un temporal y solo con el archivo completo lo guarda: un corte a medias no pisa el mapping
      * bueno y el candado del MappingStore no espera a la red.
@@ -83,6 +192,17 @@ open class QueryHandlers(
         }
     }
 
+    open fun sessions(pkg: String): ByteArray {
+        if (pkg !in SessionStores.knownPackages(context)) return "[]".toByteArray()  // sin base: no se crea una vacía
+        val store = SessionStores.tryGet(context, pkg).getOrElse { throw QueryException(it.message ?: "no se pudo abrir la base de $pkg") }
+        return store.sessions().joinToString(",", "[", "]") { s ->
+            "{\"id\":${s.id},\"name\":${Json.quote(s.name)},\"versionName\":${Json.quote(s.versionName)},\"startedAt\":${s.startedAt}," +
+                "\"endedAt\":${s.endedAt ?: "null"},\"events\":${s.eventCount},\"hooks\":${s.hookCount},\"dropped\":${s.dropped}," +
+                "\"nativeLibs\":${s.nativeLibs?.takeIf { it.startsWith("[") } ?: "null"}," +
+                "\"importedFrom\":${s.importedFrom?.let { Json.quote(it) } ?: "null"},\"objIndexed\":${s.objIndexed}}"
+        }.toByteArray()
+    }
+
     open fun launch(pkg: String, trace: Boolean): ByteArray {
         // Solo espera al enlace con el servicio: el arranque de la app sigue en el controlador (estado en `screen`/la burbuja).
         val bound = runBlocking { withTimeoutOrNull(5_000) { InspectorConnection.launch(context, pkg, trace); true } }
@@ -90,4 +210,6 @@ open class QueryHandlers(
         val state = (InspectorConnection.service.value?.live?.value?.get(pkg)?.state ?: SessionState.STARTING).name.lowercase()
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
     }
+
+    private companion object { const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L }
 }

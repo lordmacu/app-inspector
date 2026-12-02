@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import com.lordmacu.inspector.service.LiveSession
 import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.store.SessionInfo
+import com.lordmacu.inspector.ui.bubble.nativeWarning
+import com.lordmacu.inspector.wire.NativeLibsJson
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -93,6 +95,9 @@ fun AppsScreen(vm: AppsViewModel) {
         if (uri != null && pkg != null) vm.importMapping(pkg, uri)
     }
 
+    val sessionMessage by vm.sessionMessage.collectAsState()
+    val sessionBusy by vm.sessionBusy.collectAsState()
+    val exportOnClose by vm.exportOnClose.collectAsState()
     var confirmFor by remember { mutableStateOf<String?>(null) }
     confirmFor?.let { pkg ->
         val v = mappings[pkg]?.version ?: "?"
@@ -134,6 +139,16 @@ fun AppsScreen(vm: AppsViewModel) {
                     ) {
                         ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Exportar cada sesión a Documents al cerrarla", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "$EXPORT_PRIVACY Si el Inspector se cierra a la fuerza, se exporta al volver a abrirse.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(checked = exportOnClose, onCheckedChange = { vm.setExportOnClose(it) })
+                    }
                     OutlinedTextField(
                         value = query, onValueChange = { query = it }, singleLine = true,
                         label = { Text("Buscar app") }, modifier = Modifier.fillMaxWidth(),
@@ -156,6 +171,8 @@ fun AppsScreen(vm: AppsViewModel) {
                     onReconnect = { vm.reconnect(app.pkg) },
                     onRename = { id, name -> vm.rename(app.pkg, id, name) },
                     onDelete = { id -> vm.delete(app.pkg, id) },
+                    onExport = { id -> vm.exportSession(app.pkg, id) },
+                    sessionMessage = sessionMessage[app.pkg], busy = sessionBusy[app.pkg], onCancelBusy = { vm.cancelSessionJob(app.pkg) },
                 )
             }
         }
@@ -197,6 +214,7 @@ private fun AppItem(
     app: AppEntry, enabled: Boolean, live: LiveSession?, sessions: List<SessionInfo>, storeError: String?,
     fromStart: Boolean, onFromStart: (Boolean) -> Unit, excDeep: Boolean, onExcDeep: (Boolean) -> Unit, onToggle: (Boolean) -> Unit, onLaunch: () -> Unit, onReconnect: () -> Unit,
     onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit, mapping: MappingState?, onImportMapping: () -> Unit,
+    onExport: (Long) -> Unit, sessionMessage: String?, busy: String?, onCancelBusy: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Column(Modifier.padding(12.dp)) {
@@ -246,27 +264,36 @@ private fun AppItem(
             storeError?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             if (sessions.isEmpty()) Text("Sin sesiones guardadas", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(busy ?: sessionMessage ?: "", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                if (busy != null) TextButton(onClick = onCancelBusy) { Text("Cancelar") }
+            }
             val liveId = live
                 ?.takeIf { it.state == SessionState.STARTING || it.state == SessionState.RECORDING }
                 ?.sessionId
-            sessions.forEach { s -> SessionItem(s, isLive = s.id == liveId, onRename = onRename, onDelete = onDelete) }
+            sessions.forEach { s -> SessionItem(s, isLive = s.id == liveId, onRename = onRename, onDelete = onDelete, onExport = onExport, canExport = busy == null) }
         }
     }
 }
 
 @Composable
-private fun SessionItem(s: SessionInfo, isLive: Boolean, onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit) {
+private fun SessionItem(s: SessionInfo, isLive: Boolean, onRename: (Long, String) -> Unit, onDelete: (Long) -> Unit, onExport: (Long) -> Unit, canExport: Boolean) {
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(s.name, style = MaterialTheme.typography.bodyMedium)
+            remember(s.nativeLibs) { NativeLibsJson.decode(s.nativeLibs) }.takeIf { it.isNotEmpty() }?.let {
+                Text(nativeWarning(it),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             Text(
                 dateFmt.format(Date(s.startedAt)) + " · versión ${s.versionName} · ${s.eventCount} eventos · " +
                     "${s.dropped} descartes" + (if (s.endedAt == null) " · abierta" else " · cerrada"),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+        TextButton(onClick = { onExport(s.id) }, enabled = !isLive && canExport) { Text("Exportar") }
         TextButton(onClick = { renaming = true }) { Text("Renombrar") }
         // La sesión que se está grabando no se borra: el grabador fallaría al insertar.
         TextButton(onClick = { deleting = true }, enabled = !isLive) { Text("Borrar") }
