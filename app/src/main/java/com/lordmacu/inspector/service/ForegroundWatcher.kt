@@ -43,10 +43,16 @@ class ForegroundWatcher : AccessibilityService() {
         marks = writer
         val server = QueryServer(QueryHandlers(applicationContext, { writer.dropped.value }) { snapshotter }, android.os.Process.myUid())
         query = server
-        if (!server.start()) {
-            // El nombre abstracto lo ocupa otro proceso (o quedó tomado): sin esto el fallo solo estaría en el log.
-            Toast.makeText(this, "El Inspector no pudo abrir @inspector.app (otro proceso lo ocupa): las consultas desde la PC no funcionarán", Toast.LENGTH_LONG).show()
+        current = this
+        server.start {
+            // El nombre lo sigue ocupando otro proceso tras ~5 s de reintentos: sin esto el fallo solo estaría en el log.
+            android.os.Handler(mainLooper).post {
+                Toast.makeText(this, "El Inspector no pudo abrir @inspector.app (otro proceso lo ocupa): las consultas desde la PC no funcionarán", Toast.LENGTH_LONG).show()
+            }
         }
+        // Tras un reenganche la app de primer plano no cambió (no llega WINDOW_STATE_CHANGED): se siembra para que vuelva la burbuja.
+        runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+            ?.takeIf { it !in ignored && it != packageName }?.let(ForegroundApp::update)
     }
 
     /**
@@ -114,7 +120,10 @@ class ForegroundWatcher : AccessibilityService() {
         scope.cancel()
         bubble?.stop()
         bubble = null
-        ForegroundApp.update(null)
+        // Una instancia vieja que muere después de conectarse la nueva no le borra el estado.
+        if (current === this) { current = null; ForegroundApp.update(null) }
         super.onDestroy()
     }
+
+    private companion object { @Volatile var current: ForegroundWatcher? = null }
 }
