@@ -10,13 +10,14 @@ $env:ANDROID_SERIAL = $Serial
 if (-not (Test-Path $Mapping)) { Write-Host "no existe $Mapping"; exit 1 }
 if ($Pkg -notmatch '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$') { Write-Host "paquete no válido: $Pkg"; exit 2 }
 if (-not $Version) {
-    $m = (& $adb -s $Serial shell "dumpsys package $Pkg") | Select-String -Pattern 'versionName=(\S+)' | Select-Object -First 1
+    $m = (& $adb -s $Serial shell "dumpsys package $Pkg") | Select-String -Pattern 'versionName=(.+)$' | Select-Object -First 1
     if (-not $m) { Write-Host "no pude leer la versión de $Pkg (¿instalada?); pásala con -Version"; exit 1 }
-    $Version = $m.Matches[0].Groups[1].Value
+    $Version = $m.Matches[0].Groups[1].Value.Trim()   # versionName puede llevar espacios
 }
 if ($Version.Length -lt 1 -or $Version.Length -gt 64 -or $Version -match '[\x00-\x1f]') { Write-Host "versión no válida: $Version"; exit 2 }
 # la versión viaja codificada con %XX (espacios, '+'...): el Inspector la decodifica
-$VersionEnc = [uri]::EscapeDataString($Version)
+# ('~' no lo escapa EscapeDataString y ni ctl.ps1 ni el Inspector lo aceptan crudo)
+$VersionEnc = [uri]::EscapeDataString($Version).Replace('~', '%7E')
 $remote = "/data/local/tmp/mapping-$Pkg.txt"
 try {
     & $adb -s $Serial push $Mapping $remote | Out-Null

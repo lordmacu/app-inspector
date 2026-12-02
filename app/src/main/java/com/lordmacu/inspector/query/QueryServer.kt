@@ -12,16 +12,34 @@ import kotlin.concurrent.thread
  * Socket abstracto `@inspector.app` para consultas desde la PC (`InspectorCtl`). Solo uid 0 y el uid propio, comprobado con
  * SO_PEERCRED ANTES de leer; pedido de una línea acotada, tiempo por lectura acotado, y nunca se ejecuta un shell.
  */
-class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int) {
+class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, private val retryMs: Long = 500) {
     @Volatile private var server: LocalServerSocket? = null
+    @Volatile private var stopped = false
+    private var loop: Thread? = null
     private val active = AtomicInteger(0)
 
-    /** false si no se pudo abrir el nombre (otro proceso lo ocupa o quedó tomado por una instancia anterior). */
-    @Synchronized fun start(): Boolean {
-        if (server != null) return true
-        val s = try { LocalServerSocket(NAME) } catch (e: Exception) { Log.e("Inspector", "no pude abrir @$NAME", e); return false }
-        server = s
-        thread(isDaemon = true, name = "inspector-query") {
+    /**
+     * Abre @inspector.app en un hilo y reintenta cada [retryMs] mientras otro lo tenga (instancia o proceso anterior que aún
+     * muere); [onBusy] se llama una vez tras ~5 s de fallos seguidos. Si `accept` falla, cierra y vuelve a abrir el nombre.
+     */
+    @Synchronized fun start(onBusy: () -> Unit = {}) {
+        if (loop != null) return
+        stopped = false
+        loop = thread(isDaemon = true, name = "inspector-query") { run(onBusy) { LocalServerSocket(NAME) } }
+    }
+
+    /** Bucle de abrir/aceptar; [open] separado para probarlo en la JVM. */
+    internal fun run(onBusy: () -> Unit, open: () -> LocalServerSocket) {
+        var fails = 0
+        while (!stopped) {
+            val s = try { open() } catch (e: Exception) {
+                if (++fails == BUSY_AFTER) { Log.e("Inspector", "no pude abrir @$NAME", e); runCatching(onBusy) }
+                try { Thread.sleep(retryMs) } catch (_: InterruptedException) { }
+                continue
+            }
+            synchronized(this) { if (stopped) { runCatching { s.close() }; return }; server = s }
+            if (fails > 0) Log.i("Inspector", "@$NAME abierto tras $fails intentos ocupado")
+            fails = 0
             while (true) {
                 val c = try { s.accept() } catch (_: Exception) { break }
                 if (!tryEnter()) {
@@ -30,8 +48,9 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int) 
                 }
                 thread(isDaemon = true, name = "inspector-query-conn") { try { serve(c) } finally { leave() } }
             }
+            synchronized(this) { if (server === s) { runCatching { s.close() }; server = null } }
+            if (!stopped) try { Thread.sleep(retryMs) } catch (_: InterruptedException) { }  // accept falló solo: sin bucle apretado
         }
-        return true
     }
 
     internal fun tryEnter(): Boolean {
@@ -42,8 +61,13 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int) 
     internal fun leave() { active.decrementAndGet() }
 
     @Synchronized fun stop() {
-        runCatching { server?.close() }
-        server = null
+        stopped = true
+        server?.let { s ->
+            // close() no despierta un accept() bloqueado: el hilo retendría el socket y el nombre abstracto seguiría tomado.
+            runCatching { android.system.Os.shutdown(s.fileDescriptor, android.system.OsConstants.SHUT_RDWR) }
+            runCatching { s.close() }
+        }
+        server = null; loop = null
     }
 
     private fun serve(c: LocalSocket) = c.use {
@@ -91,5 +115,6 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int) 
         const val NAME = "inspector.app"
         private const val READ_TIMEOUT_MS = 10_000
         private const val MAX_CONNECTIONS = 4
+        private const val BUSY_AFTER = 10  // ~5 s ocupado con reintentos de 500 ms: ya no es la carrera de un reinicio
     }
 }

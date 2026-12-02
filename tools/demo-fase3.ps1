@@ -27,6 +27,7 @@ $shots = 'C:\dev\app-inspector\.superpowers\sdd\2026-12-01-fase3-pantallas-ui'
 $res = [ordered]@{}
 $warn = [ordered]@{}   # valor $true = visto, $false = AVISO
 $p = $null
+$a11yPrev = $null
 $prevSerial = $env:ANDROID_SERIAL   # se restaura al final: no dejar la consola apuntando a un emulador apagado
 $leased = $false
 $owner = "demo-fase3-$PID"
@@ -49,20 +50,20 @@ function WaitLog([string]$pattern, [int]$secs, [string]$tag = 'fixture:I') {
     return $false
 }
 function Shot([string]$name) { cmd /c "`"$adb`" -s $script:Serial exec-out screencap -p > `"$shots\$name`"" }
-# Busca en la jerarquia (uiautomator) un nodo por content-desc o texto; devuelve su centro "x y" o ''.
-function FindNode([string]$pattern) {
-    try {
-        Sh 'uiautomator dump /data/local/tmp/d3.xml' | Out-Null
-        [xml]$x = Sh 'cat /data/local/tmp/d3.xml'
-        foreach ($n in $x.SelectNodes('//node')) {
-            if (($n.'content-desc' -match $pattern -or $n.text -match $pattern) -and $n.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
-                return "$([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) $([int](([int]$Matches[2] + [int]$Matches[4]) / 2))"
-            }
-        }
-    } catch { }
+# Busca un nodo de la burbuja con el arbol del propio Inspector (`ctl ui`): uiautomator suspenderia el servicio de
+# accesibilidad y la burbuja con el. Devuelve el centro "x y" del primer nodo cuyo desc o texto casa, o ''.
+function FindInsp([string]$pattern) {
+    $u = Json "ui $insp"
+    $n = @($u.nodes | Where-Object { ($_.desc -match $pattern -or $_.text -match $pattern) -and $_.r -gt $_.l }) | Select-Object -First 1
+    if ($n) { return "$([int](($n.l + $n.r) / 2)) $([int](($n.t + $n.b) / 2))" }
     return ''
 }
-function TapNode([string]$pattern) { $c = FindNode $pattern; if ($c) { Sh "input tap $c" | Out-Null; return $true }; return $false }
+# Toca el nodo de la burbuja; si no sale en el arbol, toca $fallback ("x y" calculado con wm size/density) si se da.
+function TapInsp([string]$pattern, [string]$fallback = '') {
+    $c = FindInsp $pattern
+    if (-not $c) { if (-not $fallback) { return $false }; Write-Host "(no se hallo '$pattern' en ctl ui $insp; posicion fija $fallback)"; $c = $fallback }
+    Sh "input tap $c" | Out-Null; return $true
+}
 function ScreenNames($j) { return @(@($j.spans) + @($j.current) | Where-Object { $_ } | ForEach-Object { "$($_.kind):$($_.realName)" }) }
 function Has($names, [string]$pattern) { return @($names | Where-Object { $_ -match $pattern }).Count -ge 1 }
 # Relanza la app con el Inspector (sin cfg: lo manda el daemon) y, en la fixture, dispara el escenario screens.
@@ -96,6 +97,10 @@ try {
     }
     $env:ANDROID_SERIAL = $Serial
     Write-Host "Dispositivo: $Serial"
+    # Lista de servicios de accesibilidad del dispositivo: demo-tarea9 le agrega el nuestro (sin pisar los demas) y al final
+    # se deja como estaba.
+    $a11yPrev = (Sh 'settings get secure enabled_accessibility_services').Trim()
+    $a11yOnPrev = (Sh 'settings get secure accessibility_enabled').Trim()
     # Recien arrancado, 'package' puede tardar en existir aunque boot_completed ya sea 1.
     $end = (Get-Date).AddSeconds(180)
     while ((Get-Date) -lt $end) { try { if ((Sh 'pm path android') -match 'package:') { break } } catch { }; Start-Sleep -Seconds 3 }
@@ -115,22 +120,24 @@ try {
     & "$PSScriptRoot\demo-tarea9.ps1" -Pkg $Pkg -Serial $Serial -NoBuild | Out-Host
     $res['Preparar el Inspector (demo-tarea9: permisos, daemon, accesibilidad)'] = ($LASTEXITCODE -eq 0)
     $env:ANDROID_SERIAL = $Serial
-    # Tras instalar con el servicio activo, dos instancias del servicio de accesibilidad se pisan: la vieja atiende @inspector.app
-    # unos segundos y al morir no queda nadie (la nueva no pudo abrir el nombre). Se hace un ciclo limpio: se mata el
-    # Inspector, se espera a que muera y se reactiva el servicio una sola vez; luego se comprueba dos veces, con pausa.
-    $a11y = "$insp/$insp.service.ForegroundWatcher"
+    # Tras instalar con el servicio activo el sistema reengancha el servicio de accesibilidad: el nuevo vuelve a abrir
+    # @inspector.app en cuanto el viejo lo suelta. Basta con esperar a que responda.
+    # `ctl ui com.lordmacu.inspector` solo devuelve nodos con una ventana del Inspector en pantalla.
+    Sh "am start -W -n $insp/.MainActivity" | Out-Null
     $stable = $false
-    for ($t = 0; $t -lt 3 -and -not $stable; $t++) {
-        Sh "am force-stop $insp" | Out-Null
-        Start-Sleep -Seconds 6
-        Sh "settings put secure enabled_accessibility_services $a11y" | Out-Null
-        Sh 'settings put secure accessibility_enabled 1' | Out-Null
-        Start-Sleep -Seconds 10
-        $stable = ((Ctl "ui $Pkg") -notmatch 'apagado')
-        if ($stable) { Start-Sleep -Seconds 15; $stable = ((Ctl "ui $Pkg") -notmatch 'apagado') }
-        if (-not $stable) { Write-Host "El servicio de accesibilidad no atiende @inspector.app (intento $($t + 1)): se repite el ciclo" }
+    for ($t = 0; $t -lt 30 -and -not $stable; $t++) {
+        $stable = ((Ctl "ui $insp") -match '"nodes"')
+        if (-not $stable) { Start-Sleep -Seconds 1 }
     }
     $res['Servicio de accesibilidad atiende consultas (@inspector.app)'] = $stable
+    # uiautomator suspende y reengancha el servicio de accesibilidad: @inspector.app debe seguir respondiendo (nombre liberado).
+    Sh 'uiautomator dump /data/local/tmp/d3.xml' | Out-Null
+    Start-Sleep -Seconds 3
+    $r3 = Ctl "ui $insp"
+    Start-Sleep -Seconds 17
+    $r20 = Ctl "ui $insp"
+    Write-Host "tras uiautomator dump: ctl ui a los 3 s -> $($r3.Substring(0, [Math]::Min(60, $r3.Length))); a los 20 s -> $($r20.Substring(0, [Math]::Min(60, $r20.Length)))"
+    $res['Tras uiautomator dump, ctl ui responde a los 3 s y a los 20 s'] = ($r3 -match '"nodes"') -and ($r20 -match '"nodes"')
 
     if ($isFixture) {
         # ---- 1) sin mapping ----
@@ -181,25 +188,34 @@ try {
             $warn['Los toques de Compose no emiten TYPE_VIEW_CLICKED: no salen en taps (solo los clics de Views, con "tras clic en <listener>")'] = $false
         }
 
-        # ---- capturas de la burbuja (Pantallas e Interfaz): uiautomator reengancha el servicio de accesibilidad, por eso va al final ----
+        # ---- capturas de la burbuja (Pantallas e Interfaz): las pestanas se buscan con `ctl ui com.lordmacu.inspector` ----
         $wm = (Sh 'wm size') -split "`n" | Select-Object -Last 1
         $dn = (Sh 'wm density') -split "`n" | Select-Object -Last 1
         if ($wm -match '(\d+)x(\d+)' -and $dn -match '(\d+)') {
-            $w = [int]$Matches[1]; $h = [int]$Matches[2]
             $wm -match '(\d+)x(\d+)' | Out-Null; $w = [int]$Matches[1]; $h = [int]$Matches[2]
             $dn -match '(\d+)' | Out-Null; $d = [int]$Matches[1] / 160.0
             Sh 'input keyevent 3' | Out-Null; Start-Sleep -Seconds 1
             Sh "am start -f 0x20000000 -n $Pkg/.MainActivity --es scenario screens --ez auto false" | Out-Null; Start-Sleep -Seconds 4
-            Sh ("input tap {0} {1}" -f ($w - [int](28 * $d)), ([int]($h / 3) + [int](28 * $d))) | Out-Null   # burbuja: borde derecho, h/3
+            # Respaldo si las ventanas superpuestas no salen en getWindows (posiciones de BubbleController/PanelContent):
+            # burbuja en el borde derecho a h/3; panel abajo con 55 % del alto; asa 22 dp, cabecera ~48 dp, pestanas ~48 dp.
+            # shortcut: anchos de pestana estimados (Traza 72, Red 64, Eventos 86, Pantallas 98, Interfaz 88 dp); si cambian las pestanas, recalcular.
+            $tabsY = [int]($h * 0.45 + (22 + 48 + 24) * $d)
+            $fbBubble = "{0} {1}" -f ($w - [int](28 * $d)), ([int]($h / 3) + [int](28 * $d))
+            $fbPantallas = "{0} {1}" -f [int]((8 + 72 + 64 + 86 + 49) * $d), $tabsY
+            $fbInterfaz = "{0} {1}" -f [int]((8 + 72 + 64 + 86 + 98 + 44) * $d), $tabsY
+            $bub = @((Json "ui $insp").nodes | Where-Object { $_.clickable -and ($_.r - $_.l) -le 60 * $d -and ($_.b - $_.t) -le 60 * $d }) | Select-Object -First 1
+            $bubXY = if ($bub) { "$([int](($bub.l + $bub.r) / 2)) $([int](($bub.t + $bub.b) / 2))" } else { $fbBubble }
+            Write-Host "burbuja: $bubXY $(if ($bub) { '(ctl ui)' } else { '(posicion fija)' })"
+            Sh "input tap $bubXY" | Out-Null
             Start-Sleep -Seconds 2
-            if (TapNode 'Abrir la pestaña Pantallas') {
+            $res['Burbuja: la pestana Pantallas sale en ctl ui com.lordmacu.inspector'] = [bool](FindInsp 'Abrir la pesta.a Pantallas')
+            if (TapInsp 'Abrir la pesta.a Pantallas' $fbPantallas) {
                 Start-Sleep -Seconds 3; Shot 'demo3-pantallas.png'
-                if (TapNode 'Abrir la pestaña Interfaz') { Start-Sleep -Seconds 3; Shot 'demo3-interfaz.png' }
-                else { $warn['No se encontro la pestaña Interfaz para la captura'] = $false }
-                TapNode '^Cerrar$' | Out-Null; Start-Sleep -Seconds 1
-            } else {
-                Shot 'demo3-burbuja.png'
-                $warn['No se abrio el panel de la burbuja (¿cambio de posicion?): captura demo3-burbuja.png; mirala a mano'] = $false
+                $res['Burbuja: pestana Pantallas abierta (captura demo3-pantallas.png)'] = [bool](FindInsp 'Pesta.a Pantallas, abierta')
+                TapInsp 'Abrir la pesta.a Interfaz' $fbInterfaz | Out-Null
+                Start-Sleep -Seconds 3; Shot 'demo3-interfaz.png'
+                $res['Burbuja: pestana Interfaz abierta (captura demo3-interfaz.png)'] = [bool](FindInsp 'Pesta.a Interfaz, abierta')
+                TapInsp '^Cerrar$' | Out-Null; Start-Sleep -Seconds 1
             }
         } else { $warn['No se pudo leer wm size/density: sin capturas'] = $false }
 
@@ -264,6 +280,15 @@ try {
     # Sin propiedades wrap.* colgadas.
     try { $w = (Sh "getprop wrap.$Pkg").Trim(); if ($w) { Sh "su 0 setprop wrap.$Pkg ''" | Out-Null } } catch { }
     try { $res["wrap.$Pkg vacio"] = ((Sh "getprop wrap.$Pkg").Trim() -eq '') } catch { $res["wrap.$Pkg vacio"] = $false }
+    try { Sh 'rm -f /data/local/tmp/d3.xml /data/local/tmp/t9.xml /data/local/tmp/fx-mapping.txt' | Out-Null } catch { }
+    # Servicios de accesibilidad como estaban antes del demo.
+    try {
+        if ($null -ne $a11yPrev) {
+            if ($a11yPrev -and $a11yPrev -ne 'null') { Sh "settings put secure enabled_accessibility_services '$a11yPrev'" | Out-Null }
+            else { Sh 'settings delete secure enabled_accessibility_services' | Out-Null }
+            if ($a11yOnPrev -match '^[01]$') { Sh "settings put secure accessibility_enabled $a11yOnPrev" | Out-Null }
+        }
+    } catch { }
     $env:ANDROID_SERIAL = $prevSerial
     if ($leased -and -not $KeepDevice) { & "$PSScriptRoot\emu.ps1" down -Avd kino_phone -Owner $owner | Out-Host }
 }
