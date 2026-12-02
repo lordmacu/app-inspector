@@ -51,7 +51,7 @@ class InterventionRepo(
 
     private fun nextId(): Int {
         val id = ids.incrementAndGet()
-        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reiniciá la sesión")
+        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reinicia la sesión")
         return id
     }
 
@@ -59,9 +59,10 @@ class InterventionRepo(
         if (!ConditionText.isValid(cond)) throw InterventionException("La condición no es válida: «$cond»")
     }
 
-    private suspend fun send(cmd: (Int) -> ByteArray) {
+    private suspend fun send(cmd: (Int) -> ByteArray): AgentMessage.ReplyStatus {
         val st = try { rpc.ivCommand(cmd) } catch (e: MemoryException) { throw InterventionException(e.message ?: "El agente no respondió") }
         if (st.status != 0) throw InterventionException(statusText(st.status, st.message))
+        return st
     }
 
     private fun db(block: () -> Unit) { runCatching(block) }  // el registro no debe tumbar la intervención ni al grabador
@@ -69,8 +70,8 @@ class InterventionRepo(
     suspend fun addBreakpoint(b: BreakpointSpec): Int {
         gate(); checkCond(b.cond)
         val id = nextId()
-        send { Commands.ivBpSet(it, id, b.classSig, b.method, b.sig, b.line, flags(b.once, b.mainOnly), b.timeoutMs, b.cond) }
-        _state.update { it.copy(breakpoints = it.breakpoints + (id to b)) }
+        val st = send { Commands.ivBpSet(it, id, b.classSig, b.method, b.sig, b.line, flags(b.once, b.mainOnly), b.timeoutMs, b.cond) }
+        _state.update { it.copy(breakpoints = it.breakpoints + (id to b), bpPending = if (st.count == 0L) it.bpPending + id else it.bpPending) }
         db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_BP, SpecJson.of(b), now()) }
         return id
     }
@@ -78,7 +79,7 @@ class InterventionRepo(
     suspend fun removeBreakpoint(id: Int) {
         gate()
         send { Commands.ivBpClear(it, id) }
-        _state.update { it.copy(breakpoints = it.breakpoints - id) }
+        _state.update { it.copy(breakpoints = it.breakpoints - id, bpPending = it.bpPending - id) }
         db { InterventionStore.removeRule(store, sessionId, id, now()) }
     }
 
@@ -143,7 +144,7 @@ class InterventionRepo(
         else try { send { Commands.ivClearAll(it) } } catch (e: CancellationException) { throw e } catch (e: Exception) {
             note += " (el agente no confirmó: ${e.message})"
         }
-        _state.update { snap(it.copy(breakpoints = emptyMap(), rules = emptyMap(), netRules = emptyMap(), parked = emptyMap())) }
+        _state.update { snap(it.copy(breakpoints = emptyMap(), bpPending = emptySet(), rules = emptyMap(), netRules = emptyMap(), parked = emptyMap())) }
         val t = now()
         db { InterventionStore.removeRule(store, sessionId, null, t); InterventionStore.resumePark(store, sessionId, null, 2, t) }
         log(IvLogRow(0, t, 0, InterventionStore.LOG_UNDO_ALL, 0, 0, note))
@@ -164,7 +165,7 @@ class InterventionRepo(
             is AgentMessage.IvParked -> {
                 val name = runCatching { InterventionStore.threadName(store, sessionId, m.tid) }.getOrDefault("")
                 _state.update {
-                    snap(it.copy(parked = it.parked + (m.parkId to ParkState(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.frames, m.locals, m.thisHandle))))
+                    snap(it.copy(parked = it.parked + (m.parkId to ParkState(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.frames, m.locals, m.thisHandle, now()))))
                 }
                 db { InterventionStore.addPark(store, sessionId, IvParkRow(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.thisHandle, SpecJson.frames(m.frames), null, null)) }
             }
@@ -172,7 +173,7 @@ class InterventionRepo(
                 _state.update { snap(it.copy(parked = it.parked - m.parkId)) }
                 db { InterventionStore.resumePark(store, sessionId, m.parkId, m.reason, now()) }
             }
-            is AgentMessage.IvEvent -> log(IvLogRow(0, m.ts, m.tid, m.kind, m.ruleId, m.objId, m.detail))
+            is AgentMessage.IvEvent -> log(IvLogRow(0, now(), m.tid, m.kind, m.ruleId, m.objId, m.detail))
             else -> return false
         }
         return true
@@ -180,11 +181,11 @@ class InterventionRepo(
 
     private companion object {
         const val MAX_ID = 65534
-        const val OFF = "La intervención está apagada para esta app: activala en Apps"
-        const val RELAUNCH = "Relanzá la app para intervenir"
+        const val OFF = "La intervención está apagada para esta app: actívala en Apps"
+        const val RELAUNCH = "Relanza la app para intervenir"
         fun flags(once: Boolean, mainOnly: Boolean) = (if (once) 1 else 0) or (if (mainOnly) 2 else 0)
         fun statusText(status: Int, detail: String) = when (status) {
-            1 -> "El agente está ocupado: probá de nuevo"
+            1 -> "El agente está ocupado: prueba de nuevo"
             2 -> "Esta app no admite intervenir: relanzala con la intervención activada"
             3 -> "Eso ya no existe en la app (se liberó o se reconectó)"
             4 -> "El agente no pudo aplicarlo" + if (detail.isNotEmpty()) ": $detail" else ""

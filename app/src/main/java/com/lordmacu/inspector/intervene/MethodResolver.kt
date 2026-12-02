@@ -15,7 +15,7 @@ object MethodResolver {
      */
     fun resolve(realOrObf: String, sig: String?, d: Deobfuscator?, seen: List<MethodRow>): ResolvedMethod {
         val dot = realOrObf.lastIndexOf('.')
-        if (dot <= 0 || dot == realOrObf.length - 1) throw InterventionException("Escribí el método como paquete.Clase.método")
+        if (dot <= 0 || dot == realOrObf.length - 1) throw InterventionException("Escribe el método como paquete.Clase.método")
         val realClass = "L" + realOrObf.substring(0, dot).replace('.', '/') + ";"
         val name = realOrObf.substring(dot + 1)
         // (resuelto, firma real para mostrar)
@@ -31,9 +31,9 @@ object MethodResolver {
             else ResolvedMethod(realClass, name, sig)
         }
         return when (cands.size) {
-            0 -> throw InterventionException("No encontré $realOrObf: indicá la firma (por ejemplo (I)I)")
+            0 -> throw InterventionException("No encontré $realOrObf: indica la firma (por ejemplo (I)I)")
             1 -> cands[0].first
-            else -> throw InterventionException("$realOrObf tiene varias sobrecargas, elegí una: " + cands.joinToString(" · ") { "${name}${it.second}" })
+            else -> throw InterventionException("$realOrObf tiene varias sobrecargas, elige una: " + cands.joinToString(" · ") { "${name}${it.second}" })
         }
     }
 }

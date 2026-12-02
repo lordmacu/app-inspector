@@ -68,7 +68,7 @@ import kotlinx.coroutines.withContext
 
 /** Pestaña Red: lista de ítems decodificados (tocar copia, mantener/▸ abre el detalle). El feed vive en el BubbleController. */
 @Composable
-internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0, nativeLibs: List<NativeLib> = emptyList()) {
+internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0, nativeLibs: List<NativeLib> = emptyList(), onModify: ((NetEntry) -> Unit)? = null) {
     val entries by feed.entries.collectAsState()
     val follow by feed.follow.collectAsState()
     val showEnc by feed.showEncrypted.collectAsState()
@@ -117,7 +117,7 @@ internal fun NetPanel(feed: NetFeed, hookDropped: Long = 0, nativeLibs: List<Nat
     Box(Modifier.fillMaxSize()) {
         val d = detail
         if (d != null) {
-            NetDetail(d, onBack = { feed.detail.value = null }, onCopy = { curl -> copy(d, curl) })
+            NetDetail(d, onBack = { feed.detail.value = null }, onCopy = { curl -> copy(d, curl) }, onModify = onModify?.let { m -> { m(d) } })
         } else {
             NetList(feed, shown, listState, stopFollow, follow, showEnc, hidden, hookDropped, nativeLibs, onCopy = { copy(it, false) })
         }
@@ -250,6 +250,7 @@ private fun NetRow(e: NetEntry, modifier: Modifier) {
                     ).joinToString(" · ")
                     Text(info, fontSize = 10.sp, color = gray, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (e.cut || item.truncated) Chip("TRUNCADO", tone(Tone.ORANGE))
+                    if (item.modified != null) Chip("modificada", tone(Tone.ORANGE))
                 }
                 item is WsMessage -> {
                     Chip("WS", tone(Tone.BLUE))

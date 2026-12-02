@@ -32,6 +32,10 @@ internal fun headersText(h: Headers): String =
 
 private const val WS_SHOWN = 200
 
+/** "modificada · regla #3 · original no leída" (regla 0 = no se supo cuál). */
+internal fun ivBadge(m: com.lordmacu.inspector.intervene.IvMark): String =
+    "modificada" + (if (m.ruleId > 0) " · regla #${m.ruleId}" else "") + " · original no leída"
+
 /** Texto de la lista de mensajes WebSocket (últimos [WS_SHOWN], cada uno acotado). */
 internal fun wsListText(msgs: List<WsMessage>): String {
     val shown = msgs.takeLast(WS_SHOWN)
@@ -43,7 +47,7 @@ internal fun wsListText(msgs: List<WsMessage>): String {
 
 /** Detalle de una fila de red. El formateo de cuerpos se hace fuera del hilo principal. */
 @Composable
-internal fun NetDetail(entry: NetEntry, onBack: () -> Unit, onCopy: (curl: Boolean) -> Unit = {}) {
+internal fun NetDetail(entry: NetEntry, onBack: () -> Unit, onCopy: (curl: Boolean) -> Unit = {}, onModify: (() -> Unit)? = null) {
     val item = entry.item
     var tab by remember(entry.id) { mutableStateOf(1) }
     // La lista de mensajes WebSocket se arma fuera del hilo principal.
@@ -56,6 +60,9 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit, onCopy: (curl: Boole
             TextButton(onClick = onBack) { Text("← Volver") }
             TextButton(onClick = { onCopy(false) }) { Text("Copiar") }
             if (item is HttpExchange) TextButton(onClick = { onCopy(true) }) { Text("Copiar como cURL (bash)") }
+            if (item is HttpExchange && onModify != null && !item.truncated && item.status > 0 && item.modified == null) {
+                TextButton(onClick = onModify) { Text("Modificar esta respuesta") }
+            }
             if (item is HttpExchange) {
                 TextButton(onClick = { tab = 0 }, enabled = tab != 0) { Text("Petición") }
                 TextButton(onClick = { tab = 1 }, enabled = tab != 1) { Text("Respuesta") }
@@ -76,6 +83,7 @@ internal fun NetDetail(entry: NetEntry, onBack: () -> Unit, onCopy: (curl: Boole
                                 else NetFormat.bodyText(item.respHeaders, item.respBody, item.respDecoded)
                             }
                         }
+                        item.modified?.let { mono(ivBadge(it)) }
                         mono((if (entry.tls) NetFormat.LOCK + " " else "") + (if (entry.ws) "[WS] " else "") +
                             item.method + " " + item.url + "  (" + item.protocol + ")")
                         if (tab == 0) {

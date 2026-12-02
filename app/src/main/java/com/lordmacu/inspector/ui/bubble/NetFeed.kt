@@ -10,6 +10,7 @@ import com.lordmacu.inspector.net.NetItem
 import com.lordmacu.inspector.net.RawChunk
 import com.lordmacu.inspector.net.WsMessage
 import com.lordmacu.inspector.store.HookRow
+import com.lordmacu.inspector.store.IvLogRow
 import com.lordmacu.inspector.wire.AgentMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ internal const val NET_REORDER_NS = 50_000_000L
 private const val NET_REORDER_IDLE_MS = 100L
 private const val NET_PAGE = 100
 private const val NET_POLL_MS = 300L
+private const val IV_PAGE = 200
 
 /**
  * Fila inmutable de la lista Red. [ws]/[tls]/[encrypted] van horneados (nada se lee del estado vivo). Una conexión
@@ -66,12 +68,15 @@ internal class NetEntry(
 internal interface NetAssembler {
     fun feed(chunk: NetChunk): List<NetItem>
     fun close(connId: Long): List<NetItem>
+    /** IV_EVENT 3: la regla [ruleId] sirvió la conexión [connId] (marca "modificada" de la próxima respuesta). */
+    fun onIvServed(connId: Long, ruleId: Int) {}
 }
 
 internal class RealAssembler : NetAssembler {
     private val a = ConnectionAssembler()
     override fun feed(chunk: NetChunk) = a.feed(chunk)
     override fun close(connId: Long) = a.close(connId)
+    override fun onIvServed(connId: Long, ruleId: Int) = a.onIvServed(connId, ruleId)
 }
 
 /** ¿Los bytes empiezan con una cabecera de registro TLS (tipos 0x14-0x17, versión 3.0-3.4)? */
@@ -122,6 +127,9 @@ internal class NetState(
         private set
 
     val openConnections get() = conns.size
+
+    /** Respuesta falsa servida por una regla de red (IV_EVENT 3): hay que llamarlo antes de ingerir los bytes servidos. */
+    fun ivServed(connId: Long, ruleId: Int) = assembler.onIvServed(connId, ruleId)
 
     /** Procesa [rows]; devuelve true si cambió la lista. Nunca lanza: un fallo de decodificación cierra esa conexión. */
     fun ingest(rows: List<HookRow>, defs: Map<Int, AgentMessage.HookDef>): Boolean {
@@ -256,7 +264,22 @@ internal class NetState(
 internal class NetFeed(
     private val src: HookSource, private val sessionId: Long, private val state: NetState = NetState(),
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Eventos de intervención con `seq` > el cursor (kind 3 = respuesta servida); null = sin intervención. */
+    private val ivLog: ((Long) -> List<IvLogRow>)? = null,
 ) {
+    private var ivSeq = 0L
+
+    private fun pollIvServed() {
+        val f = ivLog ?: return
+        while (true) {
+            val page = f(ivSeq)
+            for (r in page) if (r.kind == 3 && r.objId != 0L) state.ivServed(r.objId, r.ruleId)
+            if (page.isEmpty()) return
+            ivSeq = page.last().seq
+            if (page.size < IV_PAGE) return
+        }
+    }
+
     private val throttle = DefsThrottle(clock)
     private var lastSeq = 0L
     private var lastDataAt = 0L
@@ -305,6 +328,8 @@ internal class NetFeed(
         while (true) {
             val fetch = defs.values.filter { it.category == HookToNetChunk.CATEGORY }.map { it.hookId }.toSet()
             val page = src.scan(sessionId, lastSeq, NET_PAGE, fetch, defs.keys)
+            // Después del scan: si los bytes servidos ya son visibles, su IV_EVENT 3 anterior también (así el ruleId se resuelve).
+            pollIvServed()
             if (page.scanned == 0) {
                 if (state.held > 0 && clock() - lastDataAt >= NET_REORDER_IDLE_MS && state.flushIdle()) entries.value = state.entries
                 return

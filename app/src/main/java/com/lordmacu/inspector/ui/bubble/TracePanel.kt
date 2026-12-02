@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.ui.bubble.intervene.IvDraft
 import com.lordmacu.inspector.store.EventRow
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.TraceQuery
@@ -243,7 +244,7 @@ internal fun resolvedDefs(defs: Map<Long, AgentMessage.MethodDef>, names: NameRe
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, filter: TraceFilter? = null, onClearFilter: () -> Unit = {}, onFollow: (Follow) -> Unit = {}, onCapture: (com.lordmacu.inspector.capture.CaptureConfig) -> Unit = {}) {
+internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, filter: TraceFilter? = null, onClearFilter: () -> Unit = {}, onFollow: (Follow) -> Unit = {}, onIntervene: ((IvDraft) -> Unit)? = null, onCapture: (com.lordmacu.inspector.capture.CaptureConfig) -> Unit = {}) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
     val feed = remember(store, live.sessionId, filter?.range) { TraceFeed(store, live.sessionId, filter?.range) }
     val mapping by produceState<Deobfuscator?>(null, pkg, live.sessionId) { value = withContext(Dispatchers.IO) { ctrl.deobfuscatorFor(pkg, live.sessionId) } }
@@ -395,6 +396,11 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
                         }
                         FollowButtons(followTargets(d.message), names, onFollow)
                         defs[d.message.key]?.let { def ->
+                            if (onIntervene != null) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                TextButton(onClick = { onIntervene(IvDraft.Bp(def.classSig, def.name, def.sig)) }) { Text("Parar aquí", fontSize = 12.sp) }
+                                TextButton(onClick = { onIntervene(IvDraft.Rule(def.classSig, def.name, def.sig, 0)) }) { Text("Hacer que devuelva…", fontSize = 12.sp) }
+                                TextButton(onClick = { onIntervene(IvDraft.Rule(def.classSig, def.name, def.sig, 1)) }) { Text("Cambiar argumento…", fontSize = 12.sp) }
+                            }
                             TextButton(onClick = { onCapture(captureDraft(def, NameResolver.of(mapping))) }) {
                                 Text("Capturar objetos de este método", fontSize = 12.sp)
                             }

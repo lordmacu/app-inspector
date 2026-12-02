@@ -55,6 +55,8 @@ data class ValueRuleSpec(
 data class ParkState(
     val parkId: Int, val bpId: Int, val tid: Int, val threadName: String, val reason: Int, val since: Long, val timeoutMs: Int,
     val frames: List<IvFrameInfo>, val locals: List<IvLocal>, val thisHandle: Long,
+    /** Reloj de pared (ms) al llegar el aviso: `since` es del reloj del agente y no sirve para la cuenta regresiva. */
+    val receivedMs: Long = 0,
 )
 
 data class IvState(
@@ -63,6 +65,8 @@ data class IvState(
     val netRules: Map<Int, NetRuleSpec> = emptyMap(), val parked: Map<Int, ParkState> = emptyMap(),
     /** El permiso está dado pero el agente de esta conexión no anunció INTERVENE: hay que relanzar la app. */
     val pendingRelaunch: Boolean = false,
+    /** Puntos de parada aceptados pero aún sin instalar (la clase o el método no están cargados: `ReplyStatus.count` 0). */
+    val bpPending: Set<Int> = emptySet(),
 )
 
 /** Error de intervención con mensaje listo para mostrar (en español). */
