@@ -13,6 +13,7 @@ namespace insp {
 struct SniffedRequest {
   std::string method, path, host, url;   // url = esquema://host + ruta (esquema por `tls`)
   bool expectContinue = false;
+  bool tunnelOrUpgrade = false;   // CONNECT o cabecera Upgrade: jamas se sirve una respuesta falsa (IV_EVENT 8)
 };
 
 class HttpReqSniffer {
@@ -21,8 +22,10 @@ class HttpReqSniffer {
 
   void feedWrite(const uint8_t* p, size_t n, bool tls);           // acumula hasta \r\n\r\n (tope 32 KiB: si no, se rinde)
   std::optional<SniffedRequest> takeRequest();                    // una por peticion completa de cabeceras
-  void noteResponseStarted();                                     // la primera lectura de la conexion tras una peticion
-  bool pipelined() const { return outstanding_ > 1; }             // mas de una peticion sin respuesta
+  // Se puede llamar en CADA lectura: solo la primera tras una peticion cuenta (lo controla el propio sniffer).
+  void noteResponseStarted();
+  // Mas de una peticion sin respuesta. Pegajoso: si alguna vez hubo pipelining ya no se sabe cuando termina.
+  bool pipelined() const { return pipelinedEver_ || outstanding_ > 1; }
   bool gaveUp() const { return gaveUp_; }                         // no es HTTP/1.x o cabeceras enormes: no se mira mas
 
  private:
@@ -36,6 +39,8 @@ class HttpReqSniffer {
   bool chunked_ = false;
   bool gaveUp_ = false;
   int outstanding_ = 0;
+  bool awaiting_ = false;      // llego una peticion y aun no se vio la primera lectura
+  bool pipelinedEver_ = false;
   std::deque<SniffedRequest> pending_;
 };
 

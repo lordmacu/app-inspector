@@ -40,7 +40,7 @@ TEST_CASE("dos peticiones sin respuesta -> pipelined") {
   CHECK(s.takeRequest()->path == "/a");
   CHECK(s.takeRequest()->path == "/b");
   s.noteResponseStarted();
-  CHECK_FALSE(s.pipelined());
+  CHECK(s.pipelined());   // pegajoso tras un pipelining
   // keep-alive normal: peticion, respuesta, otra peticion
   HttpReqSniffer k;
   feed(k, "GET /a HTTP/1.1\r\nHost: h\r\n\r\n");
@@ -95,4 +95,69 @@ TEST_CASE("no HTTP -> se rinde") {
   feed(s, "\x16\x03\x01 basura que no es http\r\n\r\n");
   CHECK(s.gaveUp());
   CHECK_FALSE(s.takeRequest());
+}
+
+TEST_CASE("noteResponseStarted en cada lectura: solo la primera tras la peticion cuenta") {
+  HttpReqSniffer s;
+  feed(s, "GET /a HTTP/1.1\r\nHost: h\r\n\r\n");
+  s.noteResponseStarted(); s.noteResponseStarted(); s.noteResponseStarted();
+  feed(s, "GET /b HTTP/1.1\r\nHost: h\r\n\r\n");
+  CHECK_FALSE(s.pipelined());
+}
+
+TEST_CASE("Content-Length y Transfer-Encoding a la vez: gana chunked") {
+  HttpReqSniffer s;
+  feed(s, "POST /c HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n");
+  feed(s, "3\r\nabc\r\n0\r\n\r\nGET /otra HTTP/1.1\r\nHost: h\r\n\r\n");
+  CHECK(s.takeRequest()->path == "/c");
+  CHECK(s.takeRequest()->path == "/otra");
+  CHECK_FALSE(s.gaveUp());
+}
+
+TEST_CASE("linea de tamano de chunk partida entre escrituras") {
+  HttpReqSniffer s;
+  feed(s, "POST /c HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n1");
+  feed(s, "C");
+  feed(s, "\r");
+  feed(s, "\nGET /falsa HTTP/1.1\r\nH: \r\n\r\n\r\n0\r\n\r\nGET /otra HTTP/1.1\r\nHost: h\r\n\r\n");
+  CHECK(s.takeRequest()->path == "/c");
+  CHECK(s.takeRequest()->path == "/otra");
+  CHECK_FALSE(s.takeRequest());
+}
+
+TEST_CASE("trailers no vacios se saltan") {
+  HttpReqSniffer s;
+  feed(s, "POST /c HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\nX-T: 1\r\nY-T: 2\r\n\r\n");
+  feed(s, "GET /otra HTTP/1.1\r\nHost: h\r\n\r\n");
+  CHECK(s.takeRequest()->path == "/c");
+  CHECK(s.takeRequest()->path == "/otra");
+  CHECK_FALSE(s.gaveUp());
+}
+
+TEST_CASE("Content-Length repetido: igual se acepta, distinto se rinde") {
+  HttpReqSniffer a;
+  feed(a, "POST /c HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nabGET /otra HTTP/1.1\r\nHost: h\r\n\r\n");
+  CHECK(a.takeRequest()->path == "/c");
+  CHECK(a.takeRequest()->path == "/otra");
+  HttpReqSniffer b;
+  feed(b, "POST /c HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\nab");
+  CHECK(b.gaveUp());
+  CHECK_FALSE(b.takeRequest());
+}
+
+TEST_CASE("CONNECT y Upgrade se marcan y cortan el seguimiento") {
+  HttpReqSniffer a;
+  feed(a, "CONNECT x.com:443 HTTP/1.1\r\nHost: x.com:443\r\n\r\n\x16\x03\x01 tunel");
+  auto r = a.takeRequest();
+  REQUIRE(r);
+  CHECK(r->tunnelOrUpgrade);
+  CHECK(a.gaveUp());
+  HttpReqSniffer b;
+  feed(b, "GET /ws HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
+  r = b.takeRequest();
+  REQUIRE(r);
+  CHECK(r->tunnelOrUpgrade);
+  HttpReqSniffer c;
+  feed(c, "GET /a HTTP/1.1\r\nHost: h\r\n\r\n");
+  CHECK_FALSE(c.takeRequest()->tunnelOrUpgrade);
 }

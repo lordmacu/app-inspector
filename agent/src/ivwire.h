@@ -31,7 +31,12 @@ constexpr uint32_t CAP_INTERVENE = 4, CAP_STEP = 8, CAP_EARLY_RETURN = 16;
 
 constexpr size_t kMaxIvCommand = 64 * 1024;
 constexpr size_t kMaxNetBody = 4 * 1024 * 1024;
+constexpr size_t kMaxNetPattern = 2048, kMaxHttpMethod = 16;   // IV_NET_RULE_SET: el glob corre en el hilo de la app
 constexpr uint32_t kParkAll = 0xFFFFFFFFu;
+// TODO(fase7-T1): server.cpp debe compartir UNA definicion del tope por tipo con maxCommandBytes (aqui el tope es del
+// payload; el servidor compara la trama completa, con el byte de tipo).
+// TODO(fase7-T3): los String hacia Java se crean con NewString (UTF-16), no NewStringUTF (Modified UTF-8: un emoji o un NUL
+// romperian con CheckJNI); lo mismo al comparar condiciones de texto.
 
 // `kind` de ivalue: espacio propio (no son los tags de valor de HOOK).
 enum IvKind : uint8_t { IV_NULL = 0, IV_INT = 1, IV_LONG = 2, IV_FLOAT = 3, IV_DOUBLE = 4, IV_BOOL = 5, IV_CHAR = 6,
@@ -56,7 +61,8 @@ struct IValue {
 
 // false: mal formado (tipo desconocido, corto, boxed anidado o no primitivo). `off` avanza solo si devuelve true.
 bool readIValue(const uint8_t* p, size_t n, size_t& off, IValue& out, int depth = 0);
-void writeIValue(WireWriter& w, const IValue& v);
+// false (sin escribir nada) si el valor no se puede codificar: IV_BOXED sin interior o con interior no primitivo.
+bool writeIValue(WireWriter& w, const IValue& v);
 
 struct IvCmd {
   uint8_t type = 0;
@@ -71,7 +77,8 @@ struct IvCmd {
   std::vector<uint8_t> body;
 };
 
-// p/n = payload (sin el byte de tipo). false: mal formado, reqId 0, bytes sobrantes o cuerpo > 4 MiB.
+// p/n = payload (sin el byte de tipo). false: mal formado, reqId 0, bytes sobrantes, cuerpo > 4 MiB, patron > 2 KiB, metodo
+// HTTP > 16 bytes, o `mode` (0..3), `action` (0..1) o `flags` (BP 0..3, regla 0..1) fuera de rango.
 bool parseIvCmd(uint8_t type, const uint8_t* p, size_t n, IvCmd& out);
 inline bool isIvCommand(uint8_t type) { return type >= CMD_IV_BP_SET && type <= CMD_IV_CLEAR_ALL; }
 // 0x93 -> 4 MiB + 64 KiB; resto 64 KiB.

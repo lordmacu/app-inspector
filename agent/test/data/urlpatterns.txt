@@ -26,3 +26,12 @@ ok https://x.com/a*b*c https://x.com/aXXbYYc
 no https://x.com/a*b*c https://x.com/aXXbYY
 ok https://x.com/ https://x.com/
 no https://x.com/ https://x.com
+no https://*.ejemplo.com/* https://evil.com/a.ejemplo.com/b
+no https://*.ejemplo.com/* https://evil.com/?h=a.ejemplo.com/b
+no https://*/config https://evil.com/a/config
+ok https://*/config https://x.com/config
+ok https://* https://x.com/a/b?q=1
+no http*://x.com/a https://evil.com/q://x.com/a
+ok https://[::1]:443/x https://[::1]:443/x
+no https://[::1]:443/x https://[::1]:444/x
+ok https://*.ejemplo.com* https://api.ejemplo.com/x

@@ -21,11 +21,14 @@ class ParkSlot {
 
   void enter();                                                   // marca el casillero "en pausa"
   // Hilo servidor. false si el casillero no esta en pausa. Inspect/SetLocal se encolan (copia de *c) y se atienden en el hilo
-  // en pausa, que sigue en pausa; el resto es una orden de salida (ResumeAll = motivo Disconnected).
+  // en pausa, que sigue en pausa; el resto es una orden de salida. Con una orden de salida ya
+  // puesta, Inspect/SetLocal devuelven false (el servidor contesta status 7). ResumeAll NO va por aqui: false; usar postResumeAll.
   bool post(ParkOrder o, const IvCmd* c = nullptr);
   bool postResumeAll(ResumeReason why);                           // ClearAll (2) o Disconnected (3)
   // Bucle del hilo en pausa: espera de a pollMs; atiende Inspect/SetLocal con `serve` en el propio hilo; sale con el motivo.
-  // nowMs: reloj en ms. every1s: una vez por cada segundo cumplido.
+  // nowMs: reloj en ms, MONOTONICO (steady_clock; con otro, un salto hacia atras rompe el vencimiento). every1s: una vez por
+  // cada segundo cumplido. timeoutMs == 0 vence al instante: el cableado traduce "0 = por defecto" (20 s principal / 120 s otros,
+  // topes 60 / 600 s) ANTES de llamar.
   ResumeReason run(uint32_t timeoutMs, const std::function<void(const IvCmd&)>& serve, const std::function<uint64_t()>& nowMs,
                    const std::function<void()>& every1s);
   ParkOrder resumeMode() const;                                   // Continue / Step* tras salir de run
@@ -42,6 +45,8 @@ class ParkSlot {
   std::deque<IvCmd> cmds_;
 };
 
+// TODO(fase7-T4): el registro parkId -> ParkSlot* necesita su propio lock (el servidor hace post con el lock tomado), borrar
+// la entrada ANTES de destruir el casillero (vive en la pila del hilo en pausa) y no reusar un parkId viejo.
 // Tope de hilos en pausa a la vez (4) y ids de pausa correlativos (desde 1). false = tope (IV_EVENT 6).
 constexpr int kMaxParked = 4;
 bool parkTryAcquire(uint32_t& parkId);

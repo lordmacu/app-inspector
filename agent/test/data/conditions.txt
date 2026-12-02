@@ -74,3 +74,15 @@ bad arg0==9223372036854775808
 bad arg0==0x10
 bad this.1a:I==1
 bad this.a b:I==1
+ok arg007==1
+ok arg0==007
+ok arg0==-0
+ok arg0	==	1
+ok 	arg0==1	
+ok arg0=="ñ"
+ok this.nombre:Ljava/lang/String;.x:I==1
+bad this.x:[==1
+bad this.x:[L;==1
+bad arg0==1 2
+bad arg0==0x
+bad arg0==-

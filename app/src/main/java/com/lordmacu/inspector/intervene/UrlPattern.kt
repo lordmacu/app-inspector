@@ -2,15 +2,37 @@ package com.lordmacu.inspector.intervene
 
 /** Espejo línea a línea de agent/src/urlpattern.cpp (el contrato es C++; casos en agent/test/data/urlpatterns.txt). */
 object UrlPattern {
+    private fun authEnd(s: String, from: Int) = s.indexOfAny(charArrayOf('/', '?', '#'), from).let { if (it < 0) s.length else it }
+
+    /** ":puerto" numérico al final (tras el ']' de un IPv6, si lo hay). */
+    private fun hasPort(h: String): Boolean {
+        val c = h.lastIndexOf(':')
+        if (c < 0 || c + 1 >= h.length) return false
+        if (h.lastIndexOf(']') > c) return false
+        return (c + 1 until h.length).all { h[it] in '0'..'9' }
+    }
+
+    private fun stripPort(h: String) = if (hasPort(h)) h.substring(0, h.lastIndexOf(':')) else h
+
+    /** Con "://" en el patrón, el `*` de la autoridad (hasta '/', '?' o '#') no cruza a la ruta: se compara por separado. */
     fun matches(pattern: String, url: String): Boolean {
+        val sch = pattern.indexOf("://")
         val hs = url.indexOf("://")
-        var from = 0
-        var to = 0
-        if (hs >= 0) {
-            from = hs + 3
-            to = url.indexOfAny(charArrayOf('/', '?', '#'), from).let { if (it < 0) url.length else it }
+        if (sch < 0) {
+            var from = 0
+            var to = 0
+            if (hs >= 0) { from = hs + 3; to = authEnd(url, from) }
+            return glob(pattern, url, from, to)
         }
-        return glob(pattern, url, from, to)
+        if (hs < 0 || !glob(pattern.substring(0, sch), url.substring(0, hs), 0, 0)) return false
+        val pa = sch + 3
+        val pe = authEnd(pattern, pa)
+        val ua = hs + 3
+        val ue = authEnd(url, ua)
+        val uauth = url.substring(ua, ue)
+        if (!glob(pattern.substring(pa, pe), uauth, 0, uauth.length)) return false
+        if (pe == pattern.length && pe > pa && pattern[pe - 1] == '*') return true // "https://*": el último '*' también toma la ruta
+        return glob(pattern.substring(pe), url.substring(ue), 0, 0)
     }
 
     private fun lower(c: Char) = if (c in 'A'..'Z') c + 32 else c
@@ -32,10 +54,11 @@ object UrlPattern {
         return p == pat.length
     }
 
+    /** Exacto en la autoridad; si falta el puerto en un lado se compara solo el host. */
     fun mayMatchHost(pattern: String, hostPort: String): Boolean {
-        val star = pattern.indexOf('*')
         val sch = pattern.indexOf("://")
-        if (sch < 0 || (star >= 0 && star < sch)) {
+        if (sch < 0) {
+            val star = pattern.indexOf('*')
             if (star < 0) return false
             val lit = pattern.substring(0, star)
             for (s in arrayOf("https://", "http://")) {
@@ -43,9 +66,11 @@ object UrlPattern {
             }
             return false
         }
-        val rest = pattern.substring(sch + 3)
-        val auth = rest.substring(0, rest.indexOf('/').let { if (it < 0) rest.length else it })
-        val host = hostPort.substring(0, hostPort.lastIndexOf(':').let { if (it < 0) hostPort.length else it })
-        return glob(auth, hostPort, 0, hostPort.length) || glob(auth, host, 0, host.length)
+        val sc = pattern.substring(0, sch)
+        if (!glob(sc, "https", 0, 0) && !glob(sc, "http", 0, 0)) return false
+        val auth = pattern.substring(sch + 3, authEnd(pattern, sch + 3))
+        fun m(a: String, h: String) = glob(a, h, 0, h.length)
+        if (hasPort(auth) && hasPort(hostPort)) return m(auth, hostPort)
+        return m(stripPort(auth), stripPort(hostPort)) || m(auth, hostPort)
     }
 }

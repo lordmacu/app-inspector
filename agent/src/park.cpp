@@ -14,13 +14,13 @@ bool ParkSlot::parked() const { std::lock_guard<std::mutex> g(m_); return in_; }
 
 bool ParkSlot::post(ParkOrder o, const IvCmd* c) {
   std::lock_guard<std::mutex> g(m_);
-  if (!in_ || o == ParkOrder::None) return false;
+  if (!in_ || o == ParkOrder::None || o == ParkOrder::ResumeAll) return false;   // ResumeAll: solo postResumeAll(why)
   if (o == ParkOrder::Inspect || o == ParkOrder::SetLocal) {
-    if (!c) return false;
+    if (!c || exitOrder_ != ParkOrder::None) return false;   // ya hay orden de salida: el servidor contesta status 7
     cmds_.push_back(*c);
   } else if (exitOrder_ == ParkOrder::None) {   // la primera orden de salida gana
     exitOrder_ = o;
-    exitReason_ = o == ParkOrder::ResumeAll ? ResumeReason::Disconnected : ResumeReason::Order;
+    exitReason_ = ResumeReason::Order;
   }
   cv_.notify_all();
   return true;
@@ -41,6 +41,9 @@ ResumeReason ParkSlot::run(uint32_t timeoutMs, const std::function<void(const Iv
   uint64_t start = nowMs(), lastTick = start;
   ResumeReason why;
   for (;;) {
+    uint64_t now = nowMs();
+    // El vencimiento se mira antes de atender: un torrente de Inspect no puede alargar la pausa.
+    if (exitOrder_ == ParkOrder::None && now - start >= timeoutMs) { why = ResumeReason::Timeout; mode_ = ParkOrder::Continue; break; }
     if (!cmds_.empty()) {   // Inspect/SetLocal primero: siguen en pausa
       IvCmd c = std::move(cmds_.front());
       cmds_.pop_front();
@@ -55,8 +58,6 @@ ResumeReason ParkSlot::run(uint32_t timeoutMs, const std::function<void(const Iv
                   ? exitOrder_ : ParkOrder::Continue;
       break;
     }
-    uint64_t now = nowMs();
-    if (now - start >= timeoutMs) { why = ResumeReason::Timeout; mode_ = ParkOrder::Continue; break; }
     if (now - lastTick >= 1000) {
       lastTick += 1000;
       lk.unlock();

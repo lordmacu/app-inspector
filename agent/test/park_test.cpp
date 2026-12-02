@@ -51,7 +51,8 @@ TEST_CASE("desconexion reanuda todos con motivo 3") {
   Runner a, b;
   a.start(); b.start();
   waitFor([&] { return a.slot.parked() && b.slot.parked(); });
-  CHECK(a.slot.post(ParkOrder::ResumeAll));
+  CHECK_FALSE(a.slot.post(ParkOrder::ResumeAll));   // ResumeAll solo por postResumeAll(why)
+  CHECK(a.slot.postResumeAll(ResumeReason::Disconnected));
   CHECK(b.slot.postResumeAll(ResumeReason::Disconnected));
   a.t.join(); b.t.join();
   CHECK(a.reason == (int)ResumeReason::Disconnected);
@@ -139,4 +140,34 @@ TEST_CASE("every1s se llama una vez por segundo") {
   int ticks = 0;
   s.run(3500, noServe, [&] { return t += 100; }, [&] { ticks++; });
   CHECK(ticks == 3);
+}
+
+TEST_CASE("Inspect/SetLocal tras una orden de salida se rechazan") {
+  ParkSlot s(1);
+  s.enter();
+  IvCmd c;
+  CHECK(s.post(ParkOrder::Continue));
+  CHECK_FALSE(s.post(ParkOrder::Inspect, &c));
+  CHECK_FALSE(s.post(ParkOrder::SetLocal, &c));
+  uint64_t t = 0;
+  CHECK(s.run(60000, noServe, [&] { return t += 1; }, noTick) == ResumeReason::Order);
+}
+
+TEST_CASE("un torrente de Inspect no alarga la pausa: vence igual") {
+  ParkSlot s(1);
+  s.enter();
+  IvCmd c;
+  for (int i = 0; i < 1000; i++) s.post(ParkOrder::Inspect, &c);
+  uint64_t t = 0;
+  int served = 0;
+  auto r = s.run(100, [&](const IvCmd&) { served++; }, [&] { return t += 1; }, noTick);   // 1 ms por consulta del reloj
+  CHECK(r == ResumeReason::Timeout);
+  CHECK(served < 1000);
+}
+
+TEST_CASE("timeoutMs 0 vence al instante (el cableado traduce 0 = por defecto)") {
+  ParkSlot s(1);
+  s.enter();
+  uint64_t t = 0;
+  CHECK(s.run(0, noServe, [&] { return t; }, noTick) == ResumeReason::Timeout);
 }

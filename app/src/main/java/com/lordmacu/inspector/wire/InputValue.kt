@@ -25,6 +25,19 @@ object InputValueCodec {
     private fun isPrimitive(v: InputValue) = v is InputValue.I || v is InputValue.J || v is InputValue.F ||
         v is InputValue.D || v is InputValue.Z || v is InputValue.C || v is InputValue.B || v is InputValue.S
 
+    /** Clase boxed de java.lang <-> primitivo interior (igual que boxMatches de ivwire.cpp). */
+    private fun boxMatches(sig: String, inner: InputValue) = when (sig) {
+        "Ljava/lang/Integer;" -> inner is InputValue.I
+        "Ljava/lang/Long;" -> inner is InputValue.J
+        "Ljava/lang/Float;" -> inner is InputValue.F
+        "Ljava/lang/Double;" -> inner is InputValue.D
+        "Ljava/lang/Boolean;" -> inner is InputValue.Z
+        "Ljava/lang/Character;" -> inner is InputValue.C
+        "Ljava/lang/Byte;" -> inner is InputValue.B
+        "Ljava/lang/Short;" -> inner is InputValue.S
+        else -> false
+    }
+
     fun encode(v: InputValue, out: ByteArrayOutputStream) {
         val b = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN)
         fun put(kind: Int, f: ByteBuffer.() -> Unit) {
@@ -43,7 +56,7 @@ object InputValueCodec {
             is InputValue.Str -> { put(9) {}; str(v.v, out) }
             is InputValue.Handle -> put(10) { putLong(v.h) }
             is InputValue.Boxed -> {
-                require(isPrimitive(v.inner)) { "boxed solo admite un primitivo adentro" }
+                require(isPrimitive(v.inner) && boxMatches(v.classSig, v.inner)) { "boxed: la clase ${v.classSig} no cuadra con ${v.inner}" }
                 put(11) {}; str(v.classSig, out); encode(v.inner, out)
             }
         }
@@ -64,7 +77,7 @@ object InputValueCodec {
             2 -> InputValue.J(b.long)
             3 -> InputValue.F(b.float)
             4 -> InputValue.D(b.double)
-            5 -> InputValue.Z(b.get().toInt() != 0)
+            5 -> InputValue.Z(when (b.get().toInt()) { 0 -> false; 1 -> true; else -> throw ProtocolException("boolean inválido") })
             6 -> InputValue.C((b.short.toInt() and 0xFFFF).toChar())
             7 -> InputValue.B(b.get())
             8 -> InputValue.S(b.short)
@@ -74,7 +87,7 @@ object InputValueCodec {
                 if (depth > 0) throw ProtocolException("boxed anidado")
                 val sig = WireDecoder.str(b)
                 val inner = decode(b, depth + 1)
-                if (!isPrimitive(inner)) throw ProtocolException("boxed con valor no primitivo")
+                if (!isPrimitive(inner) || !boxMatches(sig, inner)) throw ProtocolException("boxed: clase y primitivo no cuadran")
                 InputValue.Boxed(sig, inner)
             }
             else -> throw ProtocolException("tipo de ivalue desconocido: $k")

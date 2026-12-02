@@ -25,6 +25,16 @@ struct Rd {
   }
 };
 
+// Clase boxed de java.lang <-> tipo primitivo interior.
+bool boxMatches(const std::string& sig, uint8_t k) {
+  static const struct { const char* sig; uint8_t kind; } kBox[] = {
+      {"Ljava/lang/Integer;", IV_INT}, {"Ljava/lang/Long;", IV_LONG}, {"Ljava/lang/Float;", IV_FLOAT},
+      {"Ljava/lang/Double;", IV_DOUBLE}, {"Ljava/lang/Boolean;", IV_BOOL}, {"Ljava/lang/Character;", IV_CHAR},
+      {"Ljava/lang/Byte;", IV_BYTE}, {"Ljava/lang/Short;", IV_SHORT}};
+  for (const auto& b : kBox) if (sig == b.sig) return b.kind == k;
+  return false;
+}
+
 bool readValue(Rd& r, IValue& out, int depth) {
   uint8_t k;
   if (!r.num(k)) return false;
@@ -46,6 +56,7 @@ bool readValue(Rd& r, IValue& out, int depth) {
       if (depth >= 1 || !r.str(v.boxSig)) return false;
       auto in = std::make_unique<IValue>();
       if (!readValue(r, *in, depth + 1) || in->kind < IV_INT || in->kind > IV_SHORT) return false;  // solo primitivos
+      if (!boxMatches(v.boxSig, in->kind)) return false;       // la clase tiene que cuadrar con el primitivo
       v.boxed = std::move(in);
       break;
     }
@@ -65,7 +76,8 @@ bool readIValue(const uint8_t* p, size_t n, size_t& off, IValue& out, int depth)
   return true;
 }
 
-void writeIValue(WireWriter& w, const IValue& v) {
+bool writeIValue(WireWriter& w, const IValue& v) {
+  if (v.kind == IV_BOXED && (!v.boxed || v.boxed->kind < IV_INT || v.boxed->kind > IV_SHORT || !boxMatches(v.boxSig, v.boxed->kind))) return false;
   w.u8(v.kind);
   switch (v.kind) {
     case IV_INT: w.i32((int32_t)v.i); break;
@@ -78,9 +90,10 @@ void writeIValue(WireWriter& w, const IValue& v) {
     case IV_SHORT: w.u16((uint16_t)v.i); break;
     case IV_STRING: w.str(v.s); break;
     case IV_HANDLE: w.u64(v.handle); break;
-    case IV_BOXED: w.str(v.boxSig); if (v.boxed) writeIValue(w, *v.boxed); break;
+    case IV_BOXED: w.str(v.boxSig); return writeIValue(w, *v.boxed);
     default: break;
   }
+  return true;
 }
 
 size_t maxCommandBytes(uint8_t type) { return type == CMD_IV_NET_RULE_SET ? kMaxNetBody + kMaxIvCommand : kMaxIvCommand; }
@@ -95,19 +108,20 @@ bool parseIvCmd(uint8_t type, const uint8_t* p, size_t n, IvCmd& out) {
   switch (type) {
     case CMD_IV_BP_SET:
       ok = r.num(c.id) && r.str(c.classSig) && r.str(c.method) && r.str(c.sig) && r.num(c.line) && r.num(c.flags) &&
-           r.num(c.timeoutMs) && r.str(c.cond);
+           r.num(c.timeoutMs) && r.str(c.cond) && c.flags <= 3;
       break;
     case CMD_IV_BP_CLEAR: case CMD_IV_RULE_CLEAR: case CMD_IV_NET_RULE_CLEAR: ok = r.num(c.id); break;
-    case CMD_IV_RESUME: ok = r.num(c.parkId) && r.num(c.mode); break;
+    case CMD_IV_RESUME: ok = r.num(c.parkId) && r.num(c.mode) && c.mode <= 3; break;
     case CMD_IV_INSPECT: ok = r.num(c.parkId) && r.num(c.depth); break;
     case CMD_IV_SET_LOCAL: ok = r.num(c.parkId) && r.num(c.depth) && r.num(c.slot) && readValue(r, c.value, 0); break;
     case CMD_IV_RULE_SET:
       ok = r.num(c.id) && r.str(c.classSig) && r.str(c.method) && r.str(c.sig) && r.num(c.action) && r.num(c.argIndex) &&
-           readValue(r, c.value, 0) && r.str(c.cond) && r.num(c.flags);
+           readValue(r, c.value, 0) && r.str(c.cond) && r.num(c.flags) && c.action <= 1 && c.flags <= 1;
       break;
     case CMD_IV_NET_RULE_SET: {
       uint32_t len = 0;
-      ok = r.num(c.id) && r.str(c.httpMethod) && r.str(c.pattern) && r.num(c.flags) && r.num(len) && len <= kMaxNetBody && r.have(len);
+      ok = r.num(c.id) && r.str(c.httpMethod) && r.str(c.pattern) && r.num(c.flags) && c.flags <= 1 && r.num(len)
+           && c.httpMethod.size() <= kMaxHttpMethod && c.pattern.size() <= kMaxNetPattern && len <= kMaxNetBody && r.have(len);
       if (ok) { c.body.assign(p + r.off, p + r.off + len); r.off += len; }
       break;
     }

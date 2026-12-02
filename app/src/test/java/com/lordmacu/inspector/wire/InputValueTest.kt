@@ -45,7 +45,7 @@ class InputValueTest {
     @Test
     fun nestedBoxedRejected() {
         val inner = ByteArrayOutputStream()
-        InputValueCodec.encode(InputValue.Boxed("La;", InputValue.I(1)), inner)
+        InputValueCodec.encode(InputValue.Boxed("Ljava/lang/Integer;", InputValue.I(1)), inner)
         val raw = hex("0b 02000000 4c62") + inner.toByteArray() // boxed dentro de boxed
         try { dec(raw); fail() } catch (_: ProtocolException) {}
         try { InputValueCodec.encode(InputValue.Boxed("La;", InputValue.Boxed("Lb;", InputValue.I(1))), ByteArrayOutputStream()); fail() } catch (_: IllegalArgumentException) {}

@@ -4,13 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class UrlPatternTest {
     @Test
     fun sharedCases() {
         // Archivo compartido con urlpattern_test.cpp (los tests corren en app/).
-        val lines = File("../agent/test/data/urlpatterns.txt").readLines().filter { it.startsWith("ok ") || it.startsWith("no ") }
+        val lines = SharedData.file("urlpatterns.txt").readLines().filter { it.startsWith("ok ") || it.startsWith("no ") }
         assertTrue(lines.size > 10)
         for (l in lines) {
             val (verdict, pattern, url) = l.split(' ', limit = 3)

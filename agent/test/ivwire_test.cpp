@@ -95,17 +95,61 @@ TEST_CASE("reqId 0 o trama corta se rechazan") {
   CHECK_FALSE(parseIvCmd(0x8B, nullptr, 0, c));                           // no es de intervencion
 }
 
-TEST_CASE("IV_BP_SET, SET_LOCAL, INSPECT parsean") {
-  std::vector<uint8_t> o; WireWriter w(o);
-  w.u32(3); w.u16(7); w.str("La;"); w.str("m"); w.str("()V"); w.i32(-1); w.u8(3); w.u32(3000); w.str("arg0==1");
+// Dorados armados a mano desde la tabla de la spec (no con WireWriter).
+TEST_CASE("IV_BP_SET, SET_LOCAL, INSPECT, NET_RULE_SET parsean") {
   IvCmd c;
-  REQUIRE(parseIvCmd(CMD_IV_BP_SET, o.data(), o.size(), c));
-  CHECK(c.id == 7); CHECK(c.line == -1); CHECK(c.flags == 3); CHECK(c.timeoutMs == 3000); CHECK(c.cond == "arg0==1");
-  REQUIRE(parseIvCmd(CMD_IV_INSPECT, hex("01000000 02000000 0300").data(), 10, c));
+  auto bp = hex("01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31");
+  REQUIRE(parseIvCmd(CMD_IV_BP_SET, bp.data(), bp.size(), c));
+  CHECK(c.reqId == 1); CHECK(c.id == 2); CHECK(c.classSig == "La;"); CHECK(c.method == "m"); CHECK(c.sig == "()V");
+  CHECK(c.line == -1); CHECK(c.flags == 1); CHECK(c.timeoutMs == 5000); CHECK(c.cond == "arg0==1");
+  auto in = hex("01000000 02000000 0300");
+  REQUIRE(parseIvCmd(CMD_IV_INSPECT, in.data(), in.size(), c));
   CHECK(c.parkId == 2); CHECK(c.depth == 3);
   auto sl = hex("01000000 02000000 0300 0400 01 05000000");
   REQUIRE(parseIvCmd(CMD_IV_SET_LOCAL, sl.data(), sl.size(), c));
-  CHECK(c.slot == 4); CHECK(c.value.i == 5);
+  CHECK(c.parkId == 2); CHECK(c.depth == 3); CHECK(c.slot == 4); CHECK(c.value.i == 5);
+  auto nr = hex("01000000 0200 03000000 474554 03000000 2a2f63 01 02000000 6162");
+  REQUIRE(parseIvCmd(CMD_IV_NET_RULE_SET, nr.data(), nr.size(), c));
+  CHECK(c.httpMethod == "GET"); CHECK(c.pattern == "*/c"); CHECK(c.flags == 1); CHECK(c.body == hex("6162"));
+}
+
+TEST_CASE("rangos: modo, accion y flags fuera de rango se rechazan") {
+  IvCmd c;
+  auto r4 = hex("01000000 ffffffff 04"); CHECK_FALSE(parseIvCmd(CMD_IV_RESUME, r4.data(), r4.size(), c));
+  auto r3 = hex("01000000 ffffffff 03"); CHECK(parseIvCmd(CMD_IV_RESUME, r3.data(), r3.size(), c));
+  auto bp = hex("01000000 0200 01000000 61 01000000 6d 03000000 282956 ffffffff 04 00000000 00000000");
+  CHECK_FALSE(parseIvCmd(CMD_IV_BP_SET, bp.data(), bp.size(), c));         // flags 4
+  auto rule = hex("01000000 0200 01000000 61 01000000 6d 03000000 282949 02 00 01 63000000 00000000 00");
+  CHECK_FALSE(parseIvCmd(CMD_IV_RULE_SET, rule.data(), rule.size(), c));   // accion 2
+  auto rf = hex("01000000 0200 01000000 61 01000000 6d 03000000 282949 00 00 01 63000000 00000000 02");
+  CHECK_FALSE(parseIvCmd(CMD_IV_RULE_SET, rf.data(), rf.size(), c));       // flags 2
+  auto nf = hex("01000000 0200 03000000 474554 03000000 2a2f63 02 00000000");
+  CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, nf.data(), nf.size(), c));   // flags 2
+}
+
+TEST_CASE("boxed: la clase tiene que cuadrar con el primitivo; sin interior no se escribe") {
+  auto g = hex("0b 13000000 4c6a6176612f6c616e672f496e74656765723b 02 0700000000000000");   // Integer con long
+  IValue v; size_t off = 0;
+  CHECK_FALSE(readIValue(g.data(), g.size(), off, v));
+  auto h = hex("0b 01000000 41 01 07000000"); off = 0;                                       // clase desconocida
+  CHECK_FALSE(readIValue(h.data(), h.size(), off, v));
+  IValue b; b.kind = IV_BOXED; b.boxSig = "Ljava/lang/Integer;";
+  std::vector<uint8_t> o; WireWriter w(o);
+  CHECK_FALSE(writeIValue(w, b));
+  CHECK(o.empty());
+}
+
+TEST_CASE("IV_NET_RULE_SET: patron > 2 KiB y metodo > 16 bytes se rechazan") {
+  auto build = [](size_t patLen, size_t methLen) {
+    std::vector<uint8_t> o; WireWriter w(o);
+    w.u32(1); w.u16(1); w.str(std::string(methLen, 'G')); w.str(std::string(patLen, '*')); w.u8(0); w.u32(0);
+    return o;
+  };
+  IvCmd c;
+  auto ok = build(kMaxNetPattern, kMaxHttpMethod);
+  CHECK(parseIvCmd(CMD_IV_NET_RULE_SET, ok.data(), ok.size(), c));
+  auto p = build(kMaxNetPattern + 1, 3); CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, p.data(), p.size(), c));
+  auto m = build(3, kMaxHttpMethod + 1); CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, m.data(), m.size(), c));
 }
 
 TEST_CASE("IV_NET_RULE_SET con 4 MiB se acepta y con 4 MiB + 1 no") {

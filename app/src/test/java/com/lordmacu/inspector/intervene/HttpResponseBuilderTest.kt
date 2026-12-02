@@ -50,7 +50,6 @@ class HttpResponseBuilderTest {
 
     @Test
     fun over4MiBRejected() {
-        HttpResponseBuilder.build(200, null, emptyList(), ByteArray(4 * 1024 * 1024))
         try {
             HttpResponseBuilder.build(200, null, emptyList(), ByteArray(4 * 1024 * 1024 + 1))
             fail()

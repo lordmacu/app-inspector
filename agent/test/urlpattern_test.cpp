@@ -40,3 +40,20 @@ TEST_CASE("patternMayMatchHost") {
   CHECK_FALSE(patternMayMatchHost("ftp*", "x.com:21"));
   CHECK_FALSE(patternMayMatchHost("sin-comodin", "x.com:443"));
 }
+
+TEST_CASE("patron vacio, autoridad que no cruza la ruta y sin puerto") {
+  CHECK_FALSE(urlMatches("", "https://x.com/a"));
+  CHECK(urlMatches("", ""));
+  CHECK(urlMatches("https://*", "https://x.com/a/b?q=1"));
+  CHECK_FALSE(urlMatches("https://*/config", "https://evil.com/a/config"));
+  CHECK_FALSE(patternMayMatchHost("", "x.com:443"));
+  // sin puerto en un lado se compara solo el host
+  CHECK(patternMayMatchHost("https://127.0.0.1:4430/config", "127.0.0.1"));
+  CHECK(patternMayMatchHost("https://api.ejemplo.com/*", "api.ejemplo.com"));
+  CHECK(patternMayMatchHost("https://api.ejemplo.com/*", "api.ejemplo.com:8443"));
+  CHECK_FALSE(patternMayMatchHost("https://api.ejemplo.com/*", "evil.com"));
+  CHECK_FALSE(patternMayMatchHost("https://*.ejemplo.com/*", "evil.com:443"));
+  CHECK(patternMayMatchHost("https://*", "cualquiera.com:443"));
+  CHECK(patternMayMatchHost("https://[::1]:443/x", "[::1]:443"));
+  CHECK(patternMayMatchHost("https://[::1]/x", "[::1]"));
+}

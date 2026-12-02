@@ -43,3 +43,14 @@ TEST_CASE("len 0 no avanza") {
   CHECK(r.next(&c, 0) == 0);
   CHECK(r.next(&c, 5) == 1);
 }
+
+TEST_CASE("len 0 con la respuesta agotada o vacia devuelve 0, no -1") {
+  ServedResponse r({'x'});
+  uint8_t c = 0;
+  CHECK(r.next(&c, 1) == 1);
+  CHECK(r.next(&c, 0) == 0);
+  CHECK(r.next(&c, -3) == 0);
+  CHECK(r.next(&c, 1) == -1);
+  ServedResponse e({});
+  CHECK(e.next(&c, 0) == 0);
+}

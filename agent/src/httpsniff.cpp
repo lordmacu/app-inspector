@@ -31,7 +31,7 @@ bool HttpReqSniffer::parseHeaders(size_t end, bool tls) {
   r.path = std::string(trim(line.substr(s1 + 1, s2 - s1 - 1)));
   if (r.method.empty() || r.path.empty()) return false;
   uint64_t len = 0;
-  bool chunked = false;
+  bool chunked = false, haveLen = false;
   while (eol != std::string_view::npos && eol + 2 <= h.size()) {
     size_t from = eol + 2;
     eol = h.find("\r\n", from);
@@ -44,14 +44,22 @@ bool HttpReqSniffer::parseHeaders(size_t end, bool tls) {
     else if (name == "expect") r.expectContinue = lowerStr(val) == "100-continue";
     else if (name == "content-length") {
       if (val.empty() || val.size() > 18) return false;
-      len = 0;
-      for (char d : val) { if (d < '0' || d > '9') return false; len = len * 10 + (uint64_t)(d - '0'); }
+      uint64_t v = 0;
+      for (char d : val) { if (d < '0' || d > '9') return false; v = v * 10 + (uint64_t)(d - '0'); }
+      if (haveLen && v != len) return false;   // Content-Length distintos: RFC 9112 6.3, se rinde
+      len = v; haveLen = true;
     } else if (name == "transfer-encoding") chunked = lowerStr(val).find("chunked") != std::string::npos;
+    else if (name == "upgrade") r.tunnelOrUpgrade = true;
   }
   r.url = (r.path.rfind("http://", 0) == 0 || r.path.rfind("https://", 0) == 0)
               ? r.path : std::string(tls ? "https://" : "http://") + r.host + r.path;
+  bool tunnel = r.method == "CONNECT" || r.tunnelOrUpgrade;
+  if (r.method == "CONNECT") r.tunnelOrUpgrade = true;
   pending_.push_back(std::move(r));
   outstanding_++;
+  awaiting_ = true;
+  if (outstanding_ > 1) pipelinedEver_ = true;
+  if (tunnel) { gaveUp_ = true; return true; }   // lo que sigue ya no es HTTP/1.1 (tunel o protocolo nuevo): no se mira mas
   chunked_ = chunked;
   remaining_ = chunked ? 0 : len;
   st_ = chunked ? St::ChunkSize : (len ? St::Body : St::Headers);
@@ -127,6 +135,10 @@ std::optional<SniffedRequest> HttpReqSniffer::takeRequest() {
   return r;
 }
 
-void HttpReqSniffer::noteResponseStarted() { if (outstanding_ > 0) outstanding_--; }
+void HttpReqSniffer::noteResponseStarted() {
+  if (!awaiting_) return;
+  awaiting_ = false;
+  if (outstanding_ > 0) outstanding_--;
+}
 
 }  // namespace insp
