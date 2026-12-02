@@ -54,8 +54,7 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     private fun row(r: RawCapture) = CaptureRow(r.id, r.ts, r.tid, r.name, realSig(r.sig), r.phase, r.omitted, r.truncated, r.flags, r.summary)
 
     /** Descriptor de método con las clases reales (`(Lcom/x/Y;I)V` con los nombres de R8 traducidos). */
-    private fun realSig(sig: String): String =
-        Regex("L([^;]+);").replace(sig) { m -> "L" + names.cls(m.value).replace('.', '/') + ";" }
+    private fun realSig(sig: String): String = com.lordmacu.inspector.ui.bubble.realDescriptor(sig, names)
 
     private fun realValue(v: WireValue): WireValue = when (v) {
         is WireValue.Obj -> v.copy(classSig = cls(v.classSig))

@@ -172,7 +172,16 @@ class BubbleController(
         val svc = InspectorConnection.service.value ?: return null
         val repo = svc.memoryRepo(pkg, sessionId, sessionVersion(svc, pkg, sessionId)) ?: return null
         val rpc = svc.rpc(pkg) ?: return null
-        return MemEnv(repo, com.lordmacu.inspector.memory.RepoMemorySource(repo, rpc), deobfuscatorFor(pkg, sessionId).let { NameResolver.of(it) })
+        val d = deobfuscatorFor(pkg, sessionId)
+        return MemEnv(repo, com.lordmacu.inspector.memory.RepoMemorySource(repo, rpc), NameResolver.of(d), d)
+    }
+
+    private val memStates = HashMap<String, Pair<Long, MemoryUiState>>()
+
+    /** Estado de la pestaña Memoria de la sesión (vive aquí, no en la composición: replegar el panel no cancela nada). Hilo principal. */
+    internal fun memoryState(pkg: String, sessionId: Long): MemoryUiState {
+        memStates[pkg]?.let { if (it.first == sessionId) return it.second else it.second.dispose() }
+        return MemoryUiState(scope).also { memStates[pkg] = sessionId to it }
     }
 
     internal fun captureRepo(pkg: String, sessionId: Long): com.lordmacu.inspector.capture.CaptureRepo? {

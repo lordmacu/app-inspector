@@ -50,6 +50,9 @@ internal class ObjectSession(scope: CoroutineScope) {
     val step = Slot<HeapObj>(scope)
     val refs = Slot<List<HeapRef>>(scope)
     var stepVia: String? = null
+    /** Aviso y pausa de la carga inicial (estáticos con varias copias, "Ver estado actual"). */
+    var notice by mutableStateOf<String?>(null)
+    var pauseNs by mutableStateOf(0L)
     var stepPage = false
 
     fun openField(src: RepoMemorySource, o: HeapObj, index: Int, via: String) {
@@ -81,9 +84,9 @@ internal fun MemoryObjectView(env: MemEnv, st: MemoryUiState) {
         st.loadedFor = req
         when (req) {
             is ObjReq.Instances -> st.inst.loader.start({ it.isEmpty() }) { env.source.instances(req.classSig) }
-            is ObjReq.Statics -> st.first.loader.start { env.source.statics(req.classSig) }
-            is ObjReq.Handle -> st.first.loader.start { env.source.open(req.handle) }
-            is ObjReq.Obj -> st.browser.push(req.obj, null)
+            is ObjReq.Statics -> st.first.loader.start { env.source.statics(req.classSig).also { r -> st.os.notice = staticsNotice(r.total, r.truncated); st.os.pauseNs = r.pauseNs } }
+            is ObjReq.Handle -> st.first.loader.start { env.source.open(req.handle).also { r -> st.os.pauseNs = r.pauseNs } }
+            is ObjReq.Obj -> { st.os.pauseNs = req.pauseNs; st.browser.push(req.obj, null) }
         }
     }
     // La carga inicial (estáticos / handle) entra a la pila al llegar.
@@ -143,6 +146,8 @@ internal fun HeapObjectScreen(env: MemEnv, os: ObjectSession, onExit: () -> Unit
             else "${typeName(o.classSig, names)}@${Integer.toHexString(o.hash)} · ${formatBytes(o.size)}" + (o.arrayLen?.let { " · $it elementos" } ?: ""),
             fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp),
         )
+        os.notice?.let { Notice(it) }
+        if (os.pauseNs > 0) Notice("pausa de la app: ${(os.pauseNs + 500_000) / 1_000_000} ms")
         if (!o.statics) {
             Row {
                 Button(onClick = { os.refs.loader.start({ it.isEmpty() }) { env.source.referrers(o.handle) } }, enabled = os.refs.state != MemState.Loading) { Text("Retenido por") }

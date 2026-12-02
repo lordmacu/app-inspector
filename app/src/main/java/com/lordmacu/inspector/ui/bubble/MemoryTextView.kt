@@ -4,7 +4,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -25,8 +28,14 @@ import com.lordmacu.inspector.wire.WireValue
 
 @Composable
 private fun Opt(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Checkbox(checked = on, onCheckedChange = onChange)
-    Text(label, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
+    // Toda la fila conmuta y TalkBack lee la etiqueta junto al estado.
+    Row(
+        Modifier.heightIn(min = 48.dp).toggleable(value = on, role = Role.Checkbox, onValueChange = onChange).padding(end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = on, onCheckedChange = null)
+        Text(label, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
+    }
 }
 
 /** Texto: busca una cadena (o bytes en hex) en todo el heap; cada coincidencia muestra su extracto, su clase y quién la retiene. */
@@ -58,7 +67,7 @@ internal fun MemoryTextView(env: MemEnv, st: MemoryUiState) {
             st.text.loader.start({ it.isEmpty() }) { env.source.findText(q).also { r -> st.textLastPauseNs = r.pauseNs } }
         }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Buscar") }
         StateView(st.text.state, { st.text.loader.cancel() }, "Sin coincidencias en la memoria de la app") { hits, info ->
-            info?.let { Notice(it + if (hits.size >= MemoryLimits.TEXT_HITS) " · hay más: afina la búsqueda" else "") }
+            listOfNotNull(info, "hay más: afina la búsqueda".takeIf { hits.size >= MemoryLimits.TEXT_HITS }).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { Notice(it) }
             LazyColumn(Modifier.fillMaxWidth()) {
                 itemsIndexed(hits) { _, h ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {

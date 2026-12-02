@@ -132,9 +132,10 @@ internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, t
                     try {
                         val env = withContext(Dispatchers.IO) { ctrl.memoryEnv(pkg, sessionId) }
                         if (env == null) { currentMsg = "Sin conexión con la app: el objeto solo se puede ver con la sesión viva"; return@launch }
-                        val o = env.source.byHash(names.cls(liveClass), target.hash).value
+                        val r = env.source.byHash(env.names.cls(liveClass), target.hash)
+                        val o = r.value
                         if (o == null) currentMsg = "Ese objeto ya no existe en la app (o la clase no coincide)"
-                        else ObjectSession(scope).also { it.browser.push(o, null) }.let { current = env to it }
+                        else ObjectSession(scope).also { it.pauseNs = r.pauseNs; it.browser.push(o, null) }.let { current = env to it }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: MemorySourceException) {
@@ -143,7 +144,8 @@ internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, t
                         currentMsg = GENERIC_ERROR
                     } finally { currentBusy = false }
                 }
-            }) { Text("Ver estado actual") }
+            }) { Text(if (currentBusy) "Consultando la app…" else "Ver estado actual") }
+            if (currentBusy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 8.dp))
             currentMsg?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 8.dp)) }
         }
         progress?.takeIf { error == null }?.let {

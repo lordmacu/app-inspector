@@ -3,13 +3,16 @@ package com.lordmacu.inspector.ui.bubble
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,47 +42,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Lo que necesitan las vistas de Memoria: consultas con nombres reales y el resolutor para formatear. */
-internal class MemEnv(val repo: MemoryRepo, val source: RepoMemorySource, val names: NameResolver)
-
-/** Un pedido a la vez con su estado observable. */
-internal class Slot<T>(scope: CoroutineScope) {
-    var state by mutableStateOf<MemState<T>>(MemState.Idle)
-    val loader = MemLoader<T>(scope) { state = it }
-}
-
-/** Qué mostrar en la subvista Objetos. */
-internal sealed interface ObjReq {
-    data class Instances(val classSig: String) : ObjReq
-    data class Statics(val classSig: String) : ObjReq
-    data class Handle(val handle: Long, val label: String) : ObjReq
-    data class Obj(val obj: HeapObj) : ObjReq
-}
-
-internal enum class MemSub(val label: String) { CLASES("Clases"), OBJETOS("Objetos"), TEXTO("Texto"), CAPTURAS("Capturas"), ASIGNACIONES("Asignaciones") }
-
-/** Estado de la pestaña: sobrevive al cambio de subvista (histograma, búsqueda y navegación no se pierden). */
-internal class MemoryUiState(scope: CoroutineScope) {
-    var sub by mutableStateOf(MemSub.CLASES)
-    var objReq by mutableStateOf<ObjReq?>(null)
-    val histo = Slot<List<HistoRow>>(scope)
-    var rows by mutableStateOf<List<HistoRow>?>(null)
-    var prevRows by mutableStateOf<List<HistoRow>?>(null)
-    var lastPauseNs by mutableStateOf<Long?>(null)
-    var showGrowth by mutableStateOf(false)
-    val text = Slot<List<TextHit>>(scope)
-    var textOpts by mutableStateOf(TextOptions(""))
-    var textLastPauseNs by mutableStateOf<Long?>(null)
-    val os = ObjectSession(scope)
-    val browser get() = os.browser
-    val inst = Slot<List<HeapObj>>(scope)
-    val first = Slot<HeapObj>(scope)   // carga inicial de estáticos / handle
-    var loadedFor by mutableStateOf<ObjReq?>(null)
-    var allocResult by mutableStateOf<com.lordmacu.inspector.memory.AllocRun?>(null)
-
-    fun openObject(req: ObjReq) { objReq = req; loadedFor = null; browser.reset(); sub = MemSub.OBJETOS }
-}
-
 @Composable
 internal fun MemoryPanel(ctrl: BubbleController, pkg: String, live: LiveSession, draft: CaptureConfig?, onDraftUsed: () -> Unit) {
     if (live.memCaps == 0) {
@@ -90,8 +52,7 @@ internal fun MemoryPanel(ctrl: BubbleController, pkg: String, live: LiveSession,
         }
         return
     }
-    val scope = rememberCoroutineScope()
-    val st = remember(pkg, live.sessionId) { MemoryUiState(scope) }
+    val st = remember(pkg, live.sessionId) { ctrl.memoryState(pkg, live.sessionId) }
     // La conexión puede cambiar (reconexión): el pid y las capacidades invalidan el repositorio.
     val env by produceState<MemEnv?>(null, pkg, live.sessionId, live.pid, live.memCaps) {
         value = withContext(Dispatchers.IO) { runCatching { ctrl.memoryEnv(pkg, live.sessionId) }.getOrNull() }
@@ -100,12 +61,13 @@ internal fun MemoryPanel(ctrl: BubbleController, pkg: String, live: LiveSession,
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             MemSub.entries.forEach { t ->
-                TextButton(
-                    onClick = { st.sub = t }, enabled = st.sub != t,
-                    modifier = Modifier.semantics { contentDescription = if (st.sub == t) "Memoria: ${t.label}, abierta" else "Memoria: abrir ${t.label}" },
-                ) { Text(t.label, fontSize = 13.sp) }
+                FilterChip(
+                    selected = st.sub == t, onClick = { st.sub = t }, label = { Text(t.label, fontSize = 13.sp) },
+                    modifier = Modifier.padding(end = 4.dp).semantics { contentDescription = if (st.sub == t) "Memoria: ${t.label}, abierta" else "Memoria: abrir ${t.label}" },
+                )
             }
         }
+        if (st.allocRunning && st.sub != MemSub.ASIGNACIONES) Notice("Grabando asignaciones… (${st.allocLeft} s)")
         val e = env
         if (e == null && st.sub != MemSub.CAPTURAS) {
             Text("Sin conexión con el agente de la app. Si se reconectó, vuelve a abrir la pestaña.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(8.dp))
@@ -168,10 +130,9 @@ internal fun PagerRow(p: Page, onPage: (Int) -> Unit, page: Int) {
 
 @Composable
 internal fun ClickRow(text: androidx.compose.ui.text.AnnotatedString, onClick: () -> Unit, fontSize: Int = 12) {
-    Text(
-        text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = fontSize.sp, lineHeight = (fontSize + 3).sp,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 5.dp),
-    )
+    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 5.dp), contentAlignment = Alignment.CenterStart) {
+        Text(text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = fontSize.sp, lineHeight = (fontSize + 3).sp)
+    }
 }
 
 @Composable

@@ -6,6 +6,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.capture.CaptureRow
 import com.lordmacu.inspector.service.CaptureLive
 import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
@@ -86,6 +87,8 @@ object MemoryLimits {
     const val ARRAY_PAGE = 100
     const val TEXT_HITS = 100
     const val HISTO_PAGE = 100
+    /** Clases que pide el histograma; si llegan tantas, puede haber más fuera. */
+    const val HISTO_TOP = 4000
     const val TIMEOUT_MS = 60_000L
 }
 
@@ -350,6 +353,33 @@ internal fun copyNotice(tsMs: Long, zone: TimeZone = TimeZone.getDefault()): Str
 /** Agrega [new] o reemplaza [old] al editar; la misma clave (clase+método+firma) es la misma captura y gana la nueva. */
 internal fun upsertConfig(list: List<CaptureConfig>, old: CaptureConfig?, new: CaptureConfig): List<CaptureConfig> =
     list.filter { it.key != new.key && (old == null || it.key != old.key) } + new
+
+/** Hora de pared (ms) de un `ts` monotónico del agente (CLOCK_MONOTONIC en ns, el mismo reloj que `System.nanoTime` del Inspector); null si no encaja con la sesión (otro arranque del dispositivo). */
+internal fun wallClockOf(tsNs: Long, nowWallMs: Long, nowMonoNs: Long, startedAtMs: Long): Long? {
+    val ageMs = (nowMonoNs - tsNs) / 1_000_000
+    if (ageMs < 0) return null
+    val wall = nowWallMs - ageMs
+    return if (wall >= startedAtMs - 1000) wall else null
+}
+
+/** "14:02:31 · retorno · Token{…} · 3 omitidas"; sin hora de pared, "#id" en su lugar. */
+internal fun captureRowLine(r: CaptureRow, wallMs: Long?, zone: TimeZone = TimeZone.getDefault()): String {
+    val head = if (wallMs != null) SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = zone }.format(Date(wallMs)) else "#${r.id}"
+    val body = if (r.omitted > 0 && !r.summary.contains("omitida")) "${r.summary} · ${r.omitted} " + if (r.omitted == 1) "omitida" else "omitidas" else r.summary
+    return "$head · $body"
+}
+
+/** Aviso de la vista de estáticos: varias clases con el mismo nombre (otro classloader) o respuesta cortada. */
+internal fun staticsNotice(total: Long?, truncated: Boolean): String? = when {
+    (total ?: 0) > 1 -> "Hay $total clases con ese nombre (otro classloader): se muestra la inicializada"
+    truncated -> statusMessage(5)
+    else -> null
+}
+
+/** "≈1000 · 16 KB" (≈ cuando el muestreo escala los conteos). */
+internal fun allocCounts(count: Long, bytes: Long, scaled: Boolean) = (if (scaled) "≈" else "") + count + " · " + formatBytes(bytes)
+
+internal fun reindexMessage(n: Int) = if (n == 1) "Reindexada 1 captura con los nombres de ahora" else "Reindexadas $n capturas con los nombres de ahora"
 
 /** Descriptor de método con las clases reales (`(Lcom/x/Y;I)V` con los nombres de R8 traducidos). */
 internal fun realDescriptor(sig: String, names: NameResolver): String =

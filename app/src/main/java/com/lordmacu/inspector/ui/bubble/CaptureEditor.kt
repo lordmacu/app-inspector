@@ -6,7 +6,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -31,6 +40,14 @@ import androidx.compose.ui.unit.sp
 import com.lordmacu.inspector.capture.CaptureConfig
 
 @Composable
+private fun Check(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.heightIn(min = 48.dp).toggleable(value = on, role = Role.Checkbox, onValueChange = onChange).padding(end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) { Checkbox(checked = on, onCheckedChange = null); Text(label, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp)) }
+}
+
+@Composable
 private fun Field(label: String, value: String, onChange: (String) -> Unit, hint: String) {
     OutlinedTextField(
         value = value, onValueChange = onChange, singleLine = true, modifier = Modifier.fillMaxWidth(),
@@ -41,10 +58,10 @@ private fun Field(label: String, value: String, onChange: (String) -> Unit, hint
 
 /**
  * Editor de una captura: clase y método con nombre real, sobrecarga opcional, qué copiar, profundidad 1–8 y ritmo.
- * [classHints] = clases del último histograma (autocompletan la clase). [onSave] recibe la configuración ya corregida a rangos.
+ * [suggest] = clases que autocompletan (último histograma y mapping); corre fuera del hilo principal. [onSave] recibe la configuración ya corregida a rangos.
  */
 @Composable
-internal fun CaptureEditor(initial: CaptureConfig, classHints: List<String>, onSave: (CaptureConfig) -> Unit, onCancel: () -> Unit) {
+internal fun CaptureEditor(initial: CaptureConfig, suggest: (String) -> List<String>, onSave: (CaptureConfig) -> Unit, onCancel: () -> Unit) {
     var cls by remember(initial) { mutableStateOf(initial.realClass) }
     var method by remember(initial) { mutableStateOf(initial.realMethod) }
     var sig by remember(initial) { mutableStateOf(initial.realSig ?: "") }
@@ -58,26 +75,28 @@ internal fun CaptureEditor(initial: CaptureConfig, classHints: List<String>, onS
         copyThis = copyThis, copyArgs = copyArgs, copyRet = copyRet, depth = depth, perSec = rate, burst = rate,
     ).clamped()
     val error = cfg.error()
+    val hints by produceState(emptyList<String>(), cls) {
+        delay(200)
+        value = withContext(Dispatchers.Default) { suggest(cls.trim()).take(3) }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Capturar objetos de un método", fontSize = 13.sp)
         Text("Guarda una copia de this, los argumentos y el retorno cada vez que se llama, para ver valores que pasan rápido.", fontSize = 11.sp, color = Color.Gray)
         Field("Clase (nombre real)", cls, { cls = it }, "com.miapp.Sesion")
-        if (cls.length >= 2) classHints.filter { it.contains(cls, ignoreCase = true) && it != cls }.take(3).forEach { h ->
-            ClickRow(h, { cls = h }, 11)
-        }
+        hints.forEach { h -> ClickRow(h, { cls = h }, 11) }
         Field("Método (nombre real)", method, { method = it }, "iniciar")
         Field("Sobrecarga (opcional, descriptor)", sig, { sig = it }, "(Ljava/lang/String;)V — vacío = todas")
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             Text("Copiar:", fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
-            Checkbox(copyThis, { copyThis = it }); Text("this", fontSize = 12.sp)
-            Checkbox(copyArgs, { copyArgs = it }); Text("argumentos", fontSize = 12.sp)
-            Checkbox(copyRet, { copyRet = it }); Text("retorno", fontSize = 12.sp)
+            Check("this", copyThis) { copyThis = it }
+            Check("argumentos", copyArgs) { copyArgs = it }
+            Check("retorno", copyRet) { copyRet = it }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Profundidad: $depth", fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
-            TextButton(onClick = { depth = (depth - 1).coerceAtLeast(1) }, enabled = depth > 1) { Text("−") }
-            TextButton(onClick = { depth = (depth + 1).coerceAtMost(8) }, enabled = depth < 8) { Text("+") }
+            TextButton(onClick = { depth = (depth - 1).coerceAtLeast(1) }, enabled = depth > 1, modifier = Modifier.semantics { contentDescription = "Disminuir profundidad" }) { Text("−") }
+            TextButton(onClick = { depth = (depth + 1).coerceAtMost(8) }, enabled = depth < 8, modifier = Modifier.semantics { contentDescription = "Aumentar profundidad" }) { Text("+") }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             Text("Ritmo máx.:", fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, end = 4.dp))

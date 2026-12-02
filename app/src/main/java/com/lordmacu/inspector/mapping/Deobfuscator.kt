@@ -31,6 +31,17 @@ class Deobfuscator(private val m: R8Mapping) {
 
     val classCount get() = m.classCount
 
+    /** Nombres reales de clase que contienen [q] (sin distinguir mayúsculas), hasta [limit]; recorre todo el mapping: llamar fuera del hilo principal. */
+    fun realClassNames(q: String, limit: Int = 8): List<String> {
+        if (q.isBlank()) return emptyList()
+        val out = ArrayList<String>()
+        for (c in 0 until m.classCount) {
+            val n = m.cpool.get(m.cReal[c])
+            if (n.contains(q, ignoreCase = true)) { out += n; if (out.size >= limit) break }
+        }
+        return out
+    }
+
     private fun dotted(sig: String): String? =
         if (sig.length > 2 && sig[0] == 'L' && sig.endsWith(";")) sig.substring(1, sig.length - 1).replace('/', '.') else null
 
