@@ -1,0 +1,114 @@
+package com.lordmacu.inspector.query
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.capture.CaptureRepo
+import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.service.CaptureLive
+import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.service.SessionState
+import com.lordmacu.inspector.store.CaptureHookCounts
+import com.lordmacu.inspector.store.CaptureStoreTest
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.ui.NameResolver
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class QueryHandlersCaptureTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val saved = ArrayList<CaptureConfig>()
+    private var live: LiveSession? = null
+    private var accept = true
+    private val added = ArrayList<CaptureConfig>()
+    private val store = SessionStore(ctx, "com.cap.h").also { it.indexObjects = false }
+    private val sid = store.openSession("1", 1, 1)
+
+    private val host = object : QueryHandlers.CaptureHost {
+        override fun configs(pkg: String) = saved.toList()
+        override fun save(pkg: String, list: List<CaptureConfig>): Int { saved.clear(); saved.addAll(list); return 0 }
+        override fun live(pkg: String) = live
+        override fun mapping(pkg: String, sessionId: Long): Deobfuscator? = null
+        override fun hookCounts(pkg: String, sessionId: Long) = listOf(CaptureHookCounts(1, "cap.Sesion.iniciar", 4, 2))
+        override fun addCapture(pkg: String, cfg: CaptureConfig): Boolean {
+            added += cfg
+            if (accept) live = live!!.copy(captures = live!!.captures + (cfg.hookName() to CaptureLive(0)))
+            return accept
+        }
+    }
+
+    private val handlers = object : QueryHandlers(ctx, snapshotter = { null }) {
+        override fun captureHost() = host
+        override fun captureRepo(pkg: String, session: Long?) = CaptureRepo(store, sid, NameResolver.Raw) to sid
+    }
+
+    private fun run(line: String) = handlers.memory(QueryProtocol.parse(line) as QueryRequest.MemoryQuery).toString(Charsets.UTF_8)
+    private fun err(line: String): String = try { run(line); fail("debía fallar"); "" } catch (e: QueryException) { e.message!! }
+    private fun liveOn() { live = LiveSession("com.x", 7, 0, 0, true, SessionState.RECORDING) }
+
+    @Test fun captureReplacesWholeConfigAndEchoesOptions() {
+        saved += CaptureConfig("com.x.Sesion", "iniciar", depth = 6, perSec = 99, nodes = 512)
+        val j = JSONObject(run("capture com.x com.x.Sesion.iniciar --depth 2 --no-ret"))
+        val c = saved.single()
+        assertEquals(2, c.depth); assertFalse(c.copyRet); assertEquals(20, c.perSec); assertEquals(128, c.nodes)  // reemplazo, no mezcla
+        assertEquals(2, j.getInt("depth")); assertFalse(j.getBoolean("ret")); assertEquals(20, j.getInt("rate"))
+        assertEquals("relaunch", j.getString("applied"))
+        assertTrue(added.isEmpty())  // no era nuevo: no se manda en vivo
+        assertTrue(j.getString("state").startsWith("guardada (se aplica al relanzar"))
+    }
+
+    @Test fun newHookIsSentLiveAndReportedActive() {
+        liveOn()
+        val j = JSONObject(run("capture com.x com.x.Sesion.iniciar"))
+        assertEquals("now", j.getString("applied"))
+        assertEquals(1, added.size)
+        assertEquals("instalada", j.getString("state"))
+        live = live!!.copy(captures = mapOf("cap.Sesion.iniciar" to CaptureLive(0, stored = 3)))
+        val k = JSONObject(run("capture com.x com.x.Sesion.iniciar --depth 4"))  // ya existe: solo se guarda
+        assertEquals("relaunch", k.getString("applied"))
+        assertEquals("activa", k.getJSONArray("hooks").getJSONObject(0).getString("state"))
+        assertEquals(4, k.getJSONArray("hooks").getJSONObject(0).getInt("omitted"))  // contador de capture_hooks
+        assertEquals(1, added.size)
+    }
+
+    @Test fun offAndRejectedSendAreSavedOnly() {
+        liveOn()
+        assertEquals("relaunch", JSONObject(run("capture com.x com.x.A.m --off")).getString("applied"))
+        assertTrue(added.isEmpty())
+        accept = false
+        val j = JSONObject(run("capture com.x com.x.B.n"))
+        assertEquals("relaunch", j.getString("applied"))
+        assertEquals("guardada (se aplica al relanzar la app)", j.getString("state"))
+        assertEquals(2, saved.size)
+    }
+
+    @Test fun capturesFilterByMethodIncludingOverloadSuffix() {
+        saved += CaptureConfig("com.x.Sesion", "iniciar", "(I)V"); saved += CaptureConfig("com.x.Sesion", "iniciar", "()V")
+        val n1 = saved[0].hookName(); val n2 = saved[1].hookName()
+        store.appendBatch(sid, listOf(
+            CaptureStoreTest.def(1, n1), CaptureStoreTest.def(2, n2), CaptureStoreTest.def(3, "cap.Otra.m"),
+            CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-1"), id = 1), CaptureStoreTest.hook(2, CaptureStoreTest.copy("tk-2"), id = 2),
+            CaptureStoreTest.hook(3, CaptureStoreTest.copy("tk-3"), id = 3),
+        ))
+        val j = JSONObject(run("captures com.x --method com.x.Sesion.iniciar"))
+        assertEquals(2, j.getInt("count"))
+        assertEquals(1, JSONObject(run("captures com.x --method com.x.Sesion.iniciar --text tk-2 --limit 1")).getInt("count"))
+        assertEquals(1, JSONObject(run("captures com.x --text tk- --method com.x.Otra.m")).getInt("count"))
+        assertEquals(3, JSONObject(run("captures com.x")).getInt("count"))
+    }
+
+    @Test fun captureGetUnknownIdAndClosedSession() {
+        store.appendBatch(sid, listOf(CaptureStoreTest.def(), CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-7f3a"))))
+        store.closeSession(sid, 10, 0)  // sesión cerrada: las capturas se consultan igual
+        assertTrue(err("capture-get com.x 99").contains("no existe la captura 99"))
+        assertTrue(run("capture-get com.x 1").contains("tk-7f3a"))
+        assertEquals(1, JSONObject(run("captures com.x --text tk-7f3a")).getInt("count"))
+    }
+}

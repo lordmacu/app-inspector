@@ -199,7 +199,9 @@ object QueryProtocol {
             val limit = num(o["--limit"], 50, 1, 200)
             val before = if (o["--before"] == null) Long.MAX_VALUE else o["--before"]!!.toLongOrNull()?.takeIf { it > 0 }
             val after = if (o["--after"] == null) 0L else o["--after"]!!.toLongOrNull()?.takeIf { it >= 0 }
-            if (!ok || (o["--method"] != null && method == null) || (o["--text"] != null && text == null) || limit == null || after == null || before == null) null
+            if (o["--before"] != null && o["--text"] == null) QueryRequest.Invalid("--before solo se usa con --text (más nuevas primero); sin texto pagina con --after")
+            else if (o["--after"] != null && o["--text"] != null) QueryRequest.Invalid("--after no se combina con --text; con texto pagina con --before")
+            else if (!ok || (o["--method"] != null && method == null) || (o["--text"] != null && text == null) || limit == null || after == null || before == null) null
             else QueryRequest.Captures(pkg, sid, method, text, limit, after, before)
         }
         "capture-get" -> if (p.size < 3) null else p[2].toLongOrNull()?.takeIf { it > 0 }?.let { id ->

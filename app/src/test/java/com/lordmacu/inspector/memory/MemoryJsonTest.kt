@@ -137,6 +137,7 @@ class MemoryJsonTest {
         val j = JSONObject(MemoryJson.captures(3, listOf(row), 1))
         assertEquals(3, j.getLong("sessionId"))
         assertTrue(j.getBoolean("truncated"))
+        assertEquals(1, j.getInt("count"))
         assertEquals(7, j.getLong("next"))
         assertEquals("return", j.getJSONArray("captures").getJSONObject(0).getString("phase"))
         assertTrue(JSONObject(MemoryJson.captures(3, listOf(row), 50)).isNull("next"))

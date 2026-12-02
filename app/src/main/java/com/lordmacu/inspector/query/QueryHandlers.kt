@@ -244,36 +244,80 @@ open class QueryHandlers(
         return svc.captureRepo(pkg, info.id, info.versionName) to info.id
     }
 
-    /** Guarda la configuración de captura (se aplica al lanzar o reconectar la app) y cuenta el estado de sus ganchos en la sesión viva. */
-    private fun capture(req: QueryRequest.Capture): String {
+    /** Nombres de gancho de las configuraciones de [method] (`Clase.método` reales; todas las sobrecargas); sin configuración, el nombre por defecto. */
+    open fun captureHookNames(pkg: String, sessionId: Long, method: String): List<String> {
+        val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
+        val host = captureHost()
+        val names = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
+            .filter { it.first.realClass == cls && it.first.realMethod == m }
+            .flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
+        return names.ifEmpty { listOf(CaptureConfig(cls, m).hookName()) }
+    }
+
+    /** Lo que `capture` necesita del servicio; separado para probarlo sin él. */
+    interface CaptureHost {
+        fun configs(pkg: String): List<CaptureConfig>
+        fun save(pkg: String, list: List<CaptureConfig>): Int
+        fun live(pkg: String): com.lordmacu.inspector.service.LiveSession?
+        fun mapping(pkg: String, sessionId: Long): com.lordmacu.inspector.mapping.Deobfuscator?
+        fun hookCounts(pkg: String, sessionId: Long): List<com.lordmacu.inspector.store.CaptureHookCounts>
+        fun addCapture(pkg: String, cfg: CaptureConfig): Boolean
+    }
+
+    open fun captureHost(): CaptureHost {
         val svc = service()
-        val base = CaptureConfig(req.cls, req.method, req.sig, req.depth, req.copyThis, req.copyArgs, req.copyRet, req.rate ?: 20, on = !req.off)
-        base.error()?.let { throw QueryException(it) }
-        val all = svc.captureConfigs(req.pkg)
-        val old = all.firstOrNull { it.key == base.key }
-        val cfg = (old?.copy(depth = req.depth, copyThis = req.copyThis, copyArgs = req.copyArgs, copyRet = req.copyRet, perSec = req.rate ?: old.perSec, on = !req.off) ?: base).clamped()
-        val dropped = svc.saveCaptureConfigs(req.pkg, all.filter { it.key != cfg.key } + cfg)
-        val live = svc.live.value[req.pkg]?.takeIf { it.sessionId > 0 }
-        val info = live?.let { l -> svc.storeFor(req.pkg).sessions().firstOrNull { it.id == l.sessionId } }
-        val d = info?.let { runCatching { svc.mappingFor(req.pkg, it.versionName) }.getOrNull() }
-        val plan = CapturePlanner.plan(cfg, d)
-        val counts = info?.let { svc.captureRepo(req.pkg, it.id, it.versionName).hookCounts() }.orEmpty().associateBy { it.name }
+        return object : CaptureHost {
+            private fun info(pkg: String, sid: Long) = svc.storeFor(pkg).sessions().firstOrNull { it.id == sid }
+            override fun configs(pkg: String) = svc.captureConfigs(pkg)
+            override fun save(pkg: String, list: List<CaptureConfig>) = svc.saveCaptureConfigs(pkg, list)
+            override fun live(pkg: String) = svc.live.value[pkg]
+            override fun mapping(pkg: String, sessionId: Long) = info(pkg, sessionId)?.let { runCatching { svc.mappingFor(pkg, it.versionName) }.getOrNull() }
+            override fun hookCounts(pkg: String, sessionId: Long) = info(pkg, sessionId)?.let { svc.captureRepo(pkg, it.id, it.versionName).hookCounts() }.orEmpty()
+            override fun addCapture(pkg: String, cfg: CaptureConfig) = svc.addCapture(pkg, cfg)
+        }
+    }
+
+    /**
+     * `capture` REEMPLAZA la configuración guardada de ese método (solo se conserva la clave clase+método+firma) y repite las opciones
+     * efectivas. Un gancho NUEVO y encendido se manda ya a la app conectada; un cambio o `--off` se aplica al relanzarla.
+     */
+    internal fun capture(req: QueryRequest.Capture): String {
+        val host = captureHost()
+        val cfg = CaptureConfig(req.cls, req.method, req.sig, req.depth, req.copyThis, req.copyArgs, req.copyRet, req.rate ?: 20, on = !req.off).clamped()
+        cfg.error()?.let { throw QueryException(it) }
+        val all = host.configs(req.pkg)
+        val isNew = all.none { it.key == cfg.key }
+        val dropped = host.save(req.pkg, all.filter { it.key != cfg.key } + cfg)
+        val live = host.live(req.pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
+        val sent = isNew && cfg.on && live != null && host.addCapture(req.pkg, cfg)
+        val plan = CapturePlanner.plan(cfg, live?.let { host.mapping(req.pkg, it.sessionId) })
         val name = cfg.hookName()
-        val hooks = live?.captures.orEmpty().filterKeys { it == name || it.startsWith(name + "_") }
-        fun stateName(st: Int?) = when (st) { 0 -> "instalada"; 1 -> "se armará al cargar su clase"; 2 -> "no disponible"; 3 -> "inválida"; else -> "pendiente (sin respuesta del agente)" }
+        fun current() = host.live(req.pkg)?.captures.orEmpty().filterKeys { it == name || it.startsWith(name + "_") }
+        if (sent) { // el HOOKS_RESULT llega en milisegundos: se espera un poco para devolver el estado real
+            val end = System.currentTimeMillis() + 2_000
+            while (System.currentTimeMillis() < end && current().let { it.isEmpty() || it.values.any { c -> c.state == null } }) Thread.sleep(50)
+        }
+        val hooks = current()
+        val counts = if (live != null) host.hookCounts(req.pkg, live.sessionId).associateBy { it.name } else emptyMap()
+        // "activa" = ya guardó capturas (el agente no repite el estado: se deduce aquí)
+        fun stateName(c: com.lordmacu.inspector.service.CaptureLive) = when {
+            c.stored > 0 -> "activa"
+            else -> when (c.state) { 0 -> "instalada"; 1 -> "se armará al cargar su clase"; 2 -> "no disponible"; 3 -> "inválida"; else -> "pendiente (sin respuesta del agente)" }
+        }
         val hooksJson = hooks.entries.joinToString(",", "[", "]") { (n, c) ->
             val k = counts[n]
-            "{\"name\":${Json.quote(n)},\"state\":${Json.quote(stateName(c.state))},\"omitted\":${maxOf(c.omitted, k?.omitted ?: 0)},\"trimmed\":${maxOf(c.trimmed, k?.trimmed ?: 0)}," +
+            "{\"name\":${Json.quote(n)},\"state\":${Json.quote(stateName(c))},\"omitted\":${maxOf(c.omitted, k?.omitted ?: 0)},\"trimmed\":${maxOf(c.trimmed, k?.trimmed ?: 0)}," +
                 "\"stored\":${c.stored},\"note\":${Json.quote(c.note)}}"
         }
         val state = when {
-            !cfg.on -> "apagada (se aplica al relanzar la app)"
-            hooks.isEmpty() -> "guardada (se aplica al lanzar la app con app-launch)"
-            else -> stateName(hooks.values.mapNotNull { it.state }.maxOrNull())
+            !cfg.on -> "guardada, apagada (se aplica al relanzar la app)"
+            sent -> hooks.values.firstOrNull()?.let { stateName(it) } ?: "pendiente (sin respuesta del agente)"
+            else -> "guardada (se aplica al relanzar la app)"
         }
-        return "{\"sessionId\":${live?.sessionId ?: "null"},\"method\":${Json.quote(cfg.realClass + "." + cfg.realMethod)},\"on\":${cfg.on}," +
-            "\"lines\":${plan.lines.joinToString(",", "[", "]") { Json.quote(it) }},\"reason\":${Json.quote(plan.reason)},\"outOfLimit\":$dropped," +
-            "\"state\":${Json.quote(state)},\"hooks\":$hooksJson}"
+        return "{\"sessionId\":${live?.sessionId ?: "null"},\"method\":${Json.quote(cfg.realClass + "." + cfg.realMethod)},\"sig\":${Json.quote(cfg.realSig)}," +
+            "\"on\":${cfg.on},\"depth\":${cfg.depth},\"this\":${cfg.copyThis},\"args\":${cfg.copyArgs},\"ret\":${cfg.copyRet},\"rate\":${cfg.perSec}," +
+            "\"applied\":${Json.quote(if (sent) "now" else "relaunch")},\"lines\":${plan.lines.joinToString(",", "[", "]") { Json.quote(it) }},\"reason\":${Json.quote(plan.reason)}," +
+            "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson}"
     }
 
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
@@ -353,9 +397,8 @@ open class QueryHandlers(
         is QueryRequest.Capture -> capture(req)
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
-            val hook = req.method?.let { CaptureConfig(it.substringBeforeLast('.'), it.substringAfterLast('.')).hookName() }
-            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before).filter { hook == null || it.name == hook || it.name.startsWith("${hook}_") }
-                else repo.list(hook, req.after, req.limit)
+            val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()
+            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names) else repo.list(null, req.after, req.limit, names)
             MemoryJson.captures(sid, rows, req.limit)
         }
         is QueryRequest.CaptureGet -> {

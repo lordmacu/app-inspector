@@ -148,9 +148,9 @@ object MemoryJson {
         "{\"id\":${r.id},\"ts\":${r.ts},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)},\"phase\":${Json.quote(phaseName(r.phase))}," +
             "\"omitted\":${r.omitted},\"truncated\":${r.truncated},\"summary\":${Json.quote(r.summary)}}"
 
-    /** [next] = id con el que pedir la página siguiente (null si ya no hay más); truncated = la página llegó llena. */
+    /** `count` = filas de ESTA página. [next] = id con el que pedir la página siguiente (null si ya no hay más); truncated = la página llegó llena. */
     fun captures(sessionId: Long, rows: List<CaptureRow>, limit: Int): String =
-        "{\"sessionId\":$sessionId,\"total\":${rows.size},\"truncated\":${rows.size >= limit},\"next\":${if (rows.size >= limit) rows.last().id else "null"}," +
+        "{\"sessionId\":$sessionId,\"count\":${rows.size},\"truncated\":${rows.size >= limit},\"next\":${if (rows.size >= limit) rows.last().id else "null"}," +
             "\"captures\":${rows.joinToString(",", "[", "]") { captureRow(it) }}}"
 
     /** Una captura con sus copias (nombres ya reales). */

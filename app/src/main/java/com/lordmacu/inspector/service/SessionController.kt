@@ -65,6 +65,8 @@ class SessionController(
     private val brakes = HashMap<String, AutoBrake>()
     private val pids = HashMap<String, Int>()
     private val rpcs = HashMap<String, AgentRpc>()
+    // por conexión: manda un gancho de captura NUEVO al agente ya conectado (true = enviado)
+    private val capAdders = HashMap<String, (CaptureConfig) -> Boolean>()
     private val _live = MutableStateFlow<Map<String, LiveSession>>(emptyMap())
     val live: StateFlow<Map<String, LiveSession>> = _live
 
@@ -187,6 +189,23 @@ class SessionController(
             // Un AgentRpc por conexión; comparte el contador de reqId con HOOKS_ADD.
             val rpc = AgentRpc({ l.send(it) }, scope, { reqIds.incrementAndGet().let { if (it == 0) reqIds.incrementAndGet() else it } })
             synchronized(lock) { rpcs[pkg] = rpc }
+            var helloVer = 0
+            val extraCaps = java.util.concurrent.ConcurrentHashMap<Int, List<String>>()
+            val adder: (CaptureConfig) -> Boolean = add@{ cfg ->
+                if (helloVer < 3 || rpc.caps and AgentMessage.AgentCaps.CAPTURE == 0) return@add false
+                val plan = CapturePlanner.planAll(captureConfigs(pkg), d).firstOrNull { it.first.key == cfg.key }?.second ?: return@add false
+                val names = plan.lines.map { it.split('|').getOrElse(4) { "" } }.distinct()
+                if (plan.lines.isEmpty()) {
+                    update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c -> c.copy(captures = c.captures + (cfg.hookName() to CaptureLive(2, note = plan.reason))) } }
+                    return@add false
+                }
+                val req = reqIds.incrementAndGet()
+                extraCaps[req] = names
+                update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c -> c.copy(captures = c.captures + names.associateWith { CaptureLive(null) }) } }
+                outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }
+                true
+            }
+            synchronized(lock) { capAdders[pkg] = adder }
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }
             val onControl: (AgentMessage) -> Unit = { m ->
@@ -209,7 +228,15 @@ class SessionController(
                         }
                     } else capState { CaptureLive(2, note = NEEDS_RELAUNCH) }
                 }
+                if (m is AgentMessage.Hello) helloVer = m.version
                 when {
+                    m is AgentMessage.HooksResult && extraCaps.containsKey(m.reqId) -> {
+                        val names = extraCaps.remove(m.reqId).orEmpty()
+                        val st = captureStates(m, names)
+                        update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
+                            c.copy(captures = c.captures + names.associateWith { n -> CaptureLive(st[n] ?: 2, c.captures[n]?.omitted ?: 0, c.captures[n]?.trimmed ?: 0, c.captures[n]?.stored ?: 0) })
+                        } }
+                    }
                     m is AgentMessage.Hello && m.version < 3 && capLines.isNotEmpty() -> capState { CaptureLive(2, note = NEEDS_RELAUNCH) }
                     m is AgentMessage.HooksResult && capReq != 0 && m.reqId == capReq -> {
                         val st = captureStates(m, capNames)
@@ -260,6 +287,7 @@ class SessionController(
             synchronized(lock) {
                 if (links[pkg] === link) links.remove(pkg)
                 rpcs.remove(pkg)?.onDisconnected()
+                capAdders.remove(pkg)
             }
         }
     }
@@ -273,6 +301,12 @@ class SessionController(
 
     /** Consultas de memoria de la conexión actual de [pkg] (null sin conexión). */
     fun rpc(pkg: String): AgentRpc? = synchronized(lock) { rpcs[pkg] }
+
+    /**
+     * Manda ya al agente conectado el gancho de captura NUEVO [cfg] (que ya debe estar guardado en las configuraciones). false = no se pudo
+     * mandar (sin conexión, agente sin v3 o sin el bit CAPTURE, o sin línea para el mapping): queda guardado y aplica al relanzar.
+     */
+    fun addCapture(pkg: String, cfg: CaptureConfig): Boolean = synchronized(lock) { capAdders[pkg] }?.invoke(cfg) ?: false
 
     fun setCapturing(pkg: String, on: Boolean) {
         val l = synchronized(lock) { links[pkg] } ?: return

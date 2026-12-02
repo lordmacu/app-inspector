@@ -133,8 +133,8 @@ class QueryProtocolTest {
         )
         assertEquals(QueryRequest.Captures("com.x", null, null, null, 50, 0), QueryProtocol.parse("captures com.x"))
         assertEquals(
-            QueryRequest.Captures("com.x", 3, "com.x.S.m", "tk-7f3a", 10, 99),
-            QueryProtocol.parse("captures com.x --session 3 --method com.x.S.m --text tk-7f3a --limit 10 --after 99"),
+            QueryRequest.Captures("com.x", 3, "com.x.S.m", "tk-7f3a", 10, 0, 99),
+            QueryProtocol.parse("captures com.x --session 3 --method com.x.S.m --text tk-7f3a --limit 10 --before 99"),
         )
         assertNull(QueryProtocol.parse("captures com.x --session 0"))
         assertEquals(QueryRequest.CaptureGet("com.x", 8, null), QueryProtocol.parse("capture-get com.x 8 --session live"))
@@ -196,6 +196,12 @@ class QueryProtocolTest {
 
     @Test fun capturesPagingBefore() {
         assertEquals(QueryRequest.Captures("com.x", null, null, "tk", 200, 0, 50), QueryProtocol.parse("captures com.x --text tk --limit 999 --before 50"))
-        assertNull(QueryProtocol.parse("captures com.x --before 0"))
+        assertNull(QueryProtocol.parse("captures com.x --text a --before 0"))
+    }
+
+    @Test fun capturesAfterAndBeforeAreNotInterchangeable() {
+        assertEquals(QueryRequest.Captures("com.x", null, null, null, 50, 9), QueryProtocol.parse("captures com.x --after 9"))
+        assertTrue((QueryProtocol.parse("captures com.x --before 9") as QueryRequest.Invalid).message.startsWith("--before solo se usa con --text"))
+        assertTrue((QueryProtocol.parse("captures com.x --text a --after 9") as QueryRequest.Invalid).message.startsWith("--after no se combina"))
     }
 }

@@ -369,6 +369,34 @@ class SessionControllerTest {
         assertTrue(adds[1].toString(Charsets.ISO_8859_1).contains("|capture|"))
     }
 
+    @Test fun addCaptureSendsNewHookToConnectedAgentAndTracksResult() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val configs = java.util.concurrent.CopyOnWriteArrayList<CaptureConfig>()
+        fun isCapAdd(f: ByteArray) = f.size > 4 && f[4] == 0x85.toByte() && String(f, Charsets.ISO_8859_1).contains("|capture|")
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { sent.add(frame) }
+            override fun messages(): Flow<AgentMessage> = flow {
+                emit(AgentMessage.Hello(3, 5, "com.c", false)); emit(AgentMessage.AgentCaps(64))
+                withTimeoutOrNull(5_000) { while (sent.count(::isCapAdd) < 1) delay(5) }
+                withTimeoutOrNull(5_000) { while (sent.count(::isCapAdd) < 2) delay(5) }
+                val req = java.nio.ByteBuffer.wrap(sent.filter(::isCapAdd)[1], 5, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+                emit(AgentMessage.HooksResult(req, 0, listOf(HookAddResult(1, 0))))
+                delay(200)
+            }
+            override fun close() {}
+        }
+        val c = SessionController(scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _ -> Result.success(5) }, { link }, captureConfigs = { configs })
+        assertEquals(false, c.addCapture("com.addcap", CaptureConfig("com.x.Otra", "m")))  // sin conexión
+        configs.add(CaptureConfig("com.x.Sesion", "iniciar"))
+        c.launch("com.addcap", false)
+        withTimeout(5_000) { while (sent.count(::isCapAdd) < 1) delay(5) }
+        val nuevo = CaptureConfig("com.x.Otra", "m"); configs.add(nuevo)
+        assertEquals(true, c.addCapture("com.addcap", nuevo))
+        val s = awaitState(c, "com.addcap", SessionState.ENDED)
+        assertEquals(0, s.captures.getValue("cap.Otra.m").state)
+        assertTrue(sent.filter(::isCapAdd)[1].toString(Charsets.ISO_8859_1).contains("cap.Otra.m"))
+    }
+
     @Test fun hooksAddFailureShownAsNote() = runBlocking {
         val link = object : AgentLink {
             override fun send(frame: ByteArray) { if (frame.size > 4 && frame[4] == 0x85.toByte() && String(frame, Charsets.ISO_8859_1).contains("|capture|")) throw java.io.IOException("roto") }

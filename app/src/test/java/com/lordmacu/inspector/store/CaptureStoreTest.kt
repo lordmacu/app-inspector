@@ -136,4 +136,16 @@ class CaptureStoreTest {
         assertEquals(listOf(3L, 2L), repo.search("tk-", limit = 2, beforeId = 4).map { it.id })
         assertTrue(repo.search("x".repeat(5000)).isEmpty())
     }
+
+    @Test fun nameFilterIsInSqlWithSuffixAndEscapes() {
+        val st = store("com.cap.names"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(def(1, "cap.A.a"), def(2, "cap.A.a_1b2c3d"), def(3, "cap.A.ab"), def(4, "cap.A_a")) +
+            (1..4).map { hook(it.toLong(), copy("tk-$it"), id = it) })
+        val repo = CaptureRepo(st, id, NameResolver.Raw)
+        assertEquals(listOf(1L, 2L), repo.list(names = listOf("cap.A.a")).map { it.id })  // exacto o con sufijo _hash, no cap.A.ab ni cap.A_a
+        assertEquals(listOf(2L, 1L), repo.search("tk-", names = listOf("cap.A.a")).map { it.id })
+        // el filtro va en SQL: la página y el siguiente salen correctos
+        assertEquals(listOf(2L), repo.search("tk-", limit = 1, names = listOf("cap.A.a")).map { it.id })
+        assertEquals(listOf(1L), repo.search("tk-", limit = 1, beforeId = 2, names = listOf("cap.A.a")).map { it.id })
+    }
 }
