@@ -35,6 +35,18 @@ namespace insp {
 //   entrada (descarte contado) y su retorno sale con UNREADABLE en lo capturado; nunca datos de otra llamada.
 // - byte[] -> BYTES (tope LIMITS y presupuesto por trama, hookValueCap). Toda operacion de arreglo se hace solo sobre
 //   instancias reales de [B (si no, UNREADABLE).
+// - Categoria "capture" (fase 5; gramatica en hookspec.h): solo pasos COPY. this/argN/args en onEntry y ret en onReturn,
+//   profundidad 1..8 (1 = solo el objeto). Sin estado entre entrada y retorno: arm pone breakpoint de entrada y en todos
+//   los return* y el callback (captureFire, hooks.cpp) usa la especificacion VIGENTE: repetir una linea con el mismo
+//   (clase, metodo, firma, nombre) publica pasos y opciones nuevos por puntero atomico (tope 1024 distintas) y conserva
+//   el hookId. Firma "*": todas las sobrecargas del nombre (salvo nativas/abstractas) con el mismo hookId; el HOOK lleva
+//   la firma de la que corrio. Por disparo: presupuesto de bytes del gancho (32 KiB/s, 1 MiB de rafaga; constantes) ->
+//   ficha de la cubeta (porSeg/rafaga, por defecto 1000/1000: solo freno) -> lugar (32 KiB de reserva en el ring o
+//   <= 2 MiB fuera del ring) -> copias acotadas (nodos, campos, elems, bytes por copia; `ms` por disparo; objcopy.h) ->
+//   HOOK [INT omitidas, INT recortadas, STRING firma, BYTES copia...] (pasos "this", "argN", "ret"). Sin presupuesto,
+//   sin ficha, sin lugar, excepcion ajena pendiente o trama descartada -> omitidas++; copia con banderas ->
+//   recortadas++. Cada segundo el emisor manda un HOOK de resumen [omitidas, recortadas] si cambiaron sin captura.
+//   Una captura convive con el gancho comun del mismo metodo (los dos disparan).
 
 // Pasos de extraccion de un gancho. Solo lectura con JNI/JVMTI: nunca se ejecuta codigo Java de la app.
 // Indices de argumento: 0-based sobre los parametros de la firma (sin this); -1 = this (solo en FIELD).
@@ -64,7 +76,12 @@ enum class StepOp : uint8_t {
   Packet,             // PACKET(i): DatagramPacket i -> BYTES buf[offset..offset+length] (campos). En onReturn usa el
                       // paquete guardado en la entrada (el largo ya es el recibido).
   This,               // THIS(): SOLO onEntry. this como valor (OBJECT con la clase real del objeto, como ARG de un objeto)
+  Copy,               // COPY(origen, prof, arg): SOLO categoria "capture". Copia profunda (prof 1..8) de this/argN/args en
+                      // onEntry o de ret en onReturn; no guarda estado entre la entrada y el retorno. a = CopyFrom, b = prof, c = N de argN
 };
+
+// Origen de un paso Copy: This y Args/Arg solo en onEntry, Ret solo en onReturn.
+enum class CopyFrom : int8_t { This = 0, Arg = 1, Args = 2, Ret = 3 };
 
 struct Step {
   StepOp op = StepOp::End;
@@ -86,6 +103,9 @@ constexpr Step FIELD(int argIdx, const char* name, const char* sig) {
   return Step{StepOp::Field, static_cast<int8_t>(argIdx), 0, 0, name, sig};
 }
 constexpr Step THIS() { return Step{StepOp::This, 0, 0, 0, nullptr, nullptr}; }
+constexpr Step COPY(CopyFrom from, int depth, int arg = 0) {
+  return Step{StepOp::Copy, static_cast<int8_t>(from), static_cast<int8_t>(depth), static_cast<int8_t>(arg), nullptr, nullptr};
+}
 constexpr Step THIS_ID() { return Step{StepOp::ThisId, 0, 0, 0, nullptr, nullptr}; }
 constexpr Step ID_FIELD(const char* name, const char* sig) { return Step{StepOp::IdField, -1, 0, 0, name, sig}; }
 constexpr Step BUF_FROM_ENTRY(int i) { return Step{StepOp::BufFromEntry, static_cast<int8_t>(i), 0, 0, nullptr, nullptr}; }
@@ -131,6 +151,21 @@ enum : uint8_t {
                      // events.cpp (exception.throw/catch). No depende de la capacidad de breakpoints.
 };
 
+// Opciones de una linea de categoria "capture" (8.a columna; maximos en validateHook). Valores por defecto = los de la spec.
+struct CaptureOpts {
+  uint16_t nodes = 128, fields = 64, elems = 32;
+  uint32_t bytes = 16384;
+  uint16_t ms = 2, perSec = 1000, burst = 1000;  // porSeg/rafaga: solo freno de un metodo caliente; el limite real es ByteBudget (ratelimit.h)
+  bool off = false;
+  bool operator==(const CaptureOpts& o) const {
+    return nodes == o.nodes && fields == o.fields && elems == o.elems && bytes == o.bytes && ms == o.ms &&
+           perSec == o.perSec && burst == o.burst && off == o.off;
+  }
+};
+// Categoria de las capturas y firma "todas las sobrecargas" (solo en esa categoria).
+constexpr const char* kCaptureCategory = "capture";
+constexpr const char* kAnySig = "*";
+
 // Una entrada de la tabla. cls en formato interno JNI ("java/net/Socket"); sig = descriptor JNI del metodo.
 // peerArg: indice del argumento con el destino (DatagramPacket o SocketAddress) para net.conn; -1 = ninguno.
 struct HookSpec {
@@ -144,6 +179,7 @@ struct HookSpec {
   uint8_t flags = 0;
   int8_t peerArg = -1;
   void (*onFire)() = nullptr;  // al disparar la entrada (hilo de la app): solo un store atomico, nada mas
+  const CaptureOpts* capture = nullptr;  // solo categoria "capture" (nunca nullptr ahi); vive para siempre (hookspec.cpp)
 };
 
 // Marca "hay que reescanear librerias nativas" (la lee el hilo inspector-scan de agent.cpp). Solo un store atomico.
@@ -230,6 +266,8 @@ bool validateHook(const HookSpec& h, std::string& why);
 // validateHook(table[i]) + que (clase, metodo, firma) no aparezca antes en la tabla ("duplicado del gancho N").
 bool validateHook(const HookSpec* table, size_t i, std::string& why);
 // Ganchos dinamicos (idempotencia): indice de la entrada de table[0, n) con el mismo (clase, metodo, firma) que h, o -1.
+// Una linea capture solo coincide con otra capture del mismo (clase, metodo, firma, nombre) (hooks.cpp le actualiza
+// pasos y opciones); un gancho comun nunca coincide con una captura.
 // Las fijas de categoria "prueba" de [0, fixedCount) solo cuentan si testHooks (fuera de la fixture no se arman: una
 // linea igual tiene que ocupar su propia ranura, no devolver un gancho que nunca se arma).
 int findSameHook(const HookSpec* table, size_t n, size_t fixedCount, bool testHooks, const HookSpec& h);

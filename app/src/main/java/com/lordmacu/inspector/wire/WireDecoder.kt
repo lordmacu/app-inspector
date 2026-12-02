@@ -48,6 +48,33 @@ object WireDecoder {
                     val n = u16(b)
                     AgentMessage.NativeLibs(List(n) { NativeLib(b.get().toInt() and 0xFF, str(b), str(b)) })
                 }
+                0x0B -> AgentMessage.AgentCaps(b.int)
+                0x0C -> AgentMessage.ReplyStatus(b.int, u8(b), u32(b), b.long, str(b))
+                0x0D -> {
+                    val reqId = b.int; val pause = b.long; val objs = b.long; val bytes = b.long
+                    AgentMessage.HeapHistoResult(reqId, pause, objs, bytes, list(b) { HistoRow(str(b), b.long, b.long) })
+                }
+                0x0E -> {
+                    val reqId = b.int; val handle = b.long; val sig = str(b); val hash = b.int; val size = b.long
+                    val al = b.int; val from = b.int
+                    val fields = list(b) { HeapField(str(b), str(b), value(b)) }
+                    AgentMessage.HeapObject(
+                        reqId, handle, sig, hash, size, if (al >= 0) al else if (al == -1 || al == -2) null else throw ProtocolException("largoArreglo inválido: $al"), from, fields, statics = al == -2,
+                    )
+                }
+                0x0F -> {
+                    val reqId = b.int; val status = u8(b)
+                    AgentMessage.HeapRefs(reqId, status, list(b) { HeapRef(u8(b), b.long, str(b), b.int, str(b)) })
+                }
+                0x10 -> {
+                    val reqId = b.int; val status = u8(b); val dur = b.long; val every = b.int
+                    val total = b.long; val tbytes = b.long; val sampled = b.long; val lost = b.long
+                    val classes = list(b) { HistoRow(str(b), b.long, b.long) }
+                    val sites = list(b) {
+                        AllocSite(str(b), b.long, b.long, buildList { repeat(u8(b)) { add(AllocFrame(str(b), str(b), b.int, b.int)) } })
+                    }
+                    AgentMessage.AllocStats(reqId, status, dur, every, total, tbytes, sampled, lost, classes, sites)
+                }
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }
@@ -56,12 +83,53 @@ object WireDecoder {
         }
     }
 
+    /** `u16 n` seguido de n elementos; sin reservar n por adelantado (un cuerpo hostil anuncia 65535 y trae 0). */
+    private inline fun <T> list(b: ByteBuffer, f: () -> T): List<T> = buildList { repeat(u16(b)) { add(f()) } }
+
+    private fun u8(b: ByteBuffer) = b.get().toInt() and 0xFF
+    private fun u32(b: ByteBuffer) = b.int.toLong() and 0xFFFFFFFFL
     private fun u16(b: ByteBuffer) = b.short.toInt() and 0xFFFF
 
     internal fun str(b: ByteBuffer): String {
         val n = b.int
-        if (n < 0 || n > b.remaining()) throw ProtocolException("longitud de cadena inválida: $n")
-        return String(ByteArray(n).also { b.get(it) }, Charsets.UTF_8)
+        if (n < 0) throw ProtocolException("longitud de cadena inválida: $n")
+        if (n > b.remaining()) throw BufferUnderflowException() // corte, no corrupción (ver CopyCodec)
+        return mutf8(ByteArray(n).also { b.get(it) })
+    }
+
+    /**
+     * El agente manda cadenas con `GetStringUTFRegion` (UTF-8 modificado de JNI: NUL = C0 80, suplementarios como dos
+     * sustitutos de 3 bytes); también se aceptan los 4 bytes del UTF-8 estándar. Lo inválido pasa a U+FFFD.
+     */
+    internal fun mutf8(a: ByteArray): String {
+        if (a.all { it >= 0 }) return String(a, Charsets.ISO_8859_1) // solo ASCII
+        val sb = StringBuilder(a.size)
+        var i = 0
+        fun cont(k: Int) = k < a.size && (a[k].toInt() and 0xC0) == 0x80
+        while (i < a.size) {
+            val c = a[i].toInt() and 0xFF
+            when {
+                c < 0x80 -> { sb.append(c.toChar()); i++ }
+                (c in 0xC2..0xDF || c == 0xC0 && i + 1 < a.size && a[i + 1].toInt() and 0xFF == 0x80) && cont(i + 1) -> { sb.append((((c and 0x1F) shl 6) or (a[i + 1].toInt() and 0x3F)).toChar()); i += 2 }
+                c in 0xE0..0xEF && cont(i + 1) && cont(i + 2) -> {
+                    val u = ((c and 0x0F) shl 12) or ((a[i + 1].toInt() and 0x3F) shl 6) or (a[i + 2].toInt() and 0x3F)
+                    sb.append(if (u < 0x800) '�' else u.toChar()) // forma larga (overlong) = inválida
+                    i += 3
+                }
+                c in 0xF0..0xF4 && cont(i + 1) && cont(i + 2) && cont(i + 3) -> {
+                    val cp = ((c and 0x07) shl 18) or ((a[i + 1].toInt() and 0x3F) shl 12) or ((a[i + 2].toInt() and 0x3F) shl 6) or (a[i + 3].toInt() and 0x3F)
+                    if (cp in 0x10000..0x10FFFF) sb.appendCodePoint(cp) else sb.append('�'); i += 4
+                }
+                else -> { sb.append('�'); i++ }
+            }
+        }
+        // Sustitutos sueltos (sin su par) son inválidos.
+        for (k in 0 until sb.length) {
+            val ch = sb[k]
+            if (Character.isHighSurrogate(ch) && !(k + 1 < sb.length && Character.isLowSurrogate(sb[k + 1])) ||
+                Character.isLowSurrogate(ch) && !(k > 0 && Character.isHighSurrogate(sb[k - 1]))) sb.setCharAt(k, '�')
+        }
+        return sb.toString()
     }
 
     internal fun value(b: ByteBuffer, depth: Int = 0): WireValue = when (val tag = b.get().toInt() and 0xFF) {
@@ -85,7 +153,8 @@ object WireDecoder {
             val t = b.get().toInt() != 0
             val total = b.int.toLong() and 0xFFFFFFFFL
             val n = b.int
-            if (n < 0 || n > b.remaining() || n > total) throw ProtocolException("longitud de bytes inválida: $n de $total")
+            if (n < 0 || n > total) throw ProtocolException("longitud de bytes inválida: $n de $total")
+            if (n > b.remaining()) throw BufferUnderflowException()
             WireValue.Bytes(ByteArray(n).also { b.get(it) }, t, total)
         }
         else -> throw ProtocolException("tag de valor desconocido $tag")

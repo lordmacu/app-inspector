@@ -46,6 +46,7 @@ class MainActivity : Activity() {
                 .putExtra("auto", intent.getBooleanExtra("auto", false)))
             return
         }
+        if (com.lordmacu.fixture.mem.MemScenario.run(sc) { Log.i("fixture", it) }) return
         run {
             Thread {
                 try {

@@ -1,6 +1,9 @@
 package com.lordmacu.inspector.service
 
+import com.lordmacu.inspector.store.CaptureStore
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.ui.NameResolver
+import com.lordmacu.inspector.wire.WireValue
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.MessageSize
 import com.lordmacu.inspector.wire.NativeLib
@@ -44,6 +47,8 @@ class SessionRecorder(
         messages: Flow<AgentMessage>,
         /** Recibe Hello y Reply (no se guardan). No debe bloquear al grabador: quien manda comandos usa su propio scope. */
         onControl: (AgentMessage) -> Unit = {},
+        /** Nombres reales para indexar y resumir las capturas: ya resuelto (parsear un mapping dentro de la transacción de escritura frenaría al grabador). */
+        names: NameResolver = NameResolver.Raw,
         onState: (LiveSession) -> Unit,
     ) {
         val store = storeFor(pkg)
@@ -53,6 +58,9 @@ class SessionRecorder(
         var unknown = 0L
         var hooks = 0L
         var hookDropped = 0L
+        val hookDefs = HashMap<Int, AgentMessage.HookDef>()
+        val caps = HashMap<String, CaptureLive>()  // por nombre de gancho; el estado (HOOKS_RESULT) lo pone el controlador
+        store.captureNames[sessionId] = names
         var nativeLibs = emptyList<NativeLib>()
         var state = SessionState.RECORDING
         val buf = ArrayList<AgentMessage>(minOf(maxBatch, 1024))
@@ -65,11 +73,21 @@ class SessionRecorder(
         var bufBytes = 0L
 
         fun publish() = onState(
-            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped, nativeLibs = nativeLibs),
+            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped, nativeLibs = nativeLibs, captures = caps.toMap()),
         )
         fun flush() {
             if (buf.isEmpty()) return
-            store.appendBatch(sessionId, buf.toList())
+            // Las capturas (copias de hasta decenas de KiB) van en transacciones aparte de ~CAPTURE_CHUNK_BYTES: una ráfaga de 1 MiB en una sola
+            // transacción tendría al grabador (y el bloqueo de escritura) ocupado cientos de ms. Primero lo demás (eventos, definiciones, contadores).
+            val (caps, rest) = buf.partition { it is AgentMessage.Hook && hookDefs[it.hookId]?.category == CaptureStore.CATEGORY && it.values.any { v -> v is WireValue.Bytes } }
+            if (rest.isNotEmpty() || caps.isEmpty()) store.appendBatch(sessionId, rest)
+            var chunk = ArrayList<AgentMessage>(); var chunkBytes = 0L
+            for (m in caps) {
+                val sz = MessageSize.of(m)
+                if (chunk.isNotEmpty() && chunkBytes + sz > CAPTURE_CHUNK_BYTES) { store.appendBatch(sessionId, chunk); chunk = ArrayList(); chunkBytes = 0 }
+                chunk.add(m); chunkBytes += sz
+            }
+            if (chunk.isNotEmpty()) store.appendBatch(sessionId, chunk)
             buf.clear()
             release(bufUnits)
             bufUnits = 0
@@ -115,7 +133,7 @@ class SessionRecorder(
                                 runCatching { onControl(m) }
                                 publish()
                             }
-                            is AgentMessage.Reply -> { release(u); runCatching { onControl(m) } }  // respuesta a un comando: no se graba
+                            is AgentMessage.Reply, is AgentMessage.AgentCaps -> { release(u); runCatching { onControl(m) } }
                             is AgentMessage.Dropped -> { release(u); dropped = m.total; hookDropped = m.hooks; publish() }
                             is AgentMessage.NativeLibs -> {  // el último conjunto reemplaza (puede repetirse); no pasa por appendBatch
                                 release(u)
@@ -124,7 +142,21 @@ class SessionRecorder(
                             }
                             is AgentMessage.Unknown -> { release(u); unknown++ }  // mensaje de un agente más nuevo
                             else -> {
-                                if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++ else if (m is AgentMessage.Hook) hooks++
+                                if (m is AgentMessage.Enter || m is AgentMessage.Exit) events++
+                                else if (m is AgentMessage.HookDef) hookDefs[m.hookId] = m
+                                else if (m is AgentMessage.Hook) {
+                                    val def = hookDefs[m.hookId]
+                                    if (def?.category == CaptureStore.CATEGORY) {
+                                        // Una captura (con copias) o el resumen por segundo (solo contadores): en ambos casos suben los contadores en vivo.
+                                        val cur = caps[def.name] ?: CaptureLive()
+                                        val stored = if (m.values.any { it is WireValue.Bytes }) 1 else 0
+                                        caps[def.name] = cur.copy(
+                                            omitted = (m.values.getOrNull(0) as? WireValue.IntV)?.v?.toLong() ?: cur.omitted,
+                                            trimmed = (m.values.getOrNull(1) as? WireValue.IntV)?.v?.toLong() ?: cur.trimmed,
+                                            stored = cur.stored + stored,
+                                        )
+                                    } else hooks++
+                                }
                                 buf.add(m)
                                 bufUnits += u
                                 bufBytes += MessageSize.of(m)
@@ -141,6 +173,7 @@ class SessionRecorder(
             // Siempre cerrar: fin normal, excepción o cancelación.
             withContext(NonCancellable) {
                 runCatching { flush() }
+                store.captureNames.remove(sessionId)
                 state = SessionState.ENDED
                 store.closeSession(sessionId, now(), dropped)
                 runCatching { onClosed(pkg, sessionId) }
@@ -155,5 +188,6 @@ class SessionRecorder(
         const val MAX_BATCH_BYTES = 4L shl 20
         const val BUDGET_BYTES = 16L shl 20
         const val FLUSH_MS = 250L
+        const val CAPTURE_CHUNK_BYTES = 96L shl 10
     }
 }

@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "alloc.h"
 #include "emitter.h"
 #include "filter.h"
 #include "budget.h"
@@ -23,6 +24,7 @@
 #include "hooktable.h"
 #include "jvmti.h"
 #include "launchcfg.h"
+#include "memthread.h"
 #include "nativescan.h"
 #include "options.h"
 #include "server.h"
@@ -59,6 +61,10 @@ Options gOpt;
 LaunchConfig gCfg;
 pid_t gActivePid = -1;
 bool gCanLocals;
+bool gCanTag;
+bool gCanAlloc;
+std::atomic<bool> gMemOn{false};  // hilo inspector-mem en marcha
+uint32_t gCaps;  // bits de AGENT_CAPS (VMInit)
 std::atomic<bool> gCapture{false};
 std::atomic<uint32_t> gEpoch{0};  // cambia con START y FILTERS: los hilos reinician su profundidad
 std::atomic<uint32_t> gMaxStr{kDefaultMaxStr};
@@ -452,6 +458,18 @@ void cmdHooksAdd(uint32_t reqId, std::vector<std::string> lines) {
   WireWriter(f).hooksResult(reqId, status, r);
   if (!emitterQueueReply(f.data(), f.size())) LOGI("HOOKS_ADD %u: respuesta descartada (sin cliente o cola llena)", reqId);
 }
+// Memoria (fase 5): el hilo servidor solo deposita en el casillero; todo el trabajo es de inspector-mem.
+void cmdMem(const MemCmd& c) {
+  if (c.type == CMD_ALLOC_STOP && allocStopRequest(c.gen, c.reqId)) return;  // la corrida contesta; no pasa por el casillero
+  if (gMemOn.load() && memPost(c)) return;
+  uint8_t st = gMemOn.load() ? 1 : 2;
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  writeReplyStatus(w, c.reqId, st, 0, 0, st == 1 ? "ocupado: hay otra consulta de memoria en curso" : "no soportado");
+  // Cada pedido rechazado recibe su respuesta: con la cola llena se reintenta un rato corto (hasta 0,5 s: el hilo
+  // servidor no se queda colgado de un cliente que no lee) mientras siga el mismo cliente.
+  for (int i = 0; i < 50 && !emitterReply(c.gen, f.data(), f.size()) && emitterClientGen() == c.gen; i++) usleep(10 * 1000);
+}
 void cmdLimits(uint32_t maxStr, bool hasMaxBytes, uint32_t maxBytes) {
   gMaxStr.store(std::min(maxStr, kMaxMaxStr));
   if (hasMaxBytes) gMaxBytes.store(std::min(maxBytes, kMaxMaxBytes));
@@ -462,6 +480,7 @@ void cmdDisconnected() {
   gMaxStr.store(kDefaultMaxStr);
   gMaxBytes.store(kDefaultMaxBytes);
   setFilter(launchFilter());
+  memRequestClear();  // los handles de objeto de este cliente se borran en inspector-mem
 }
 
 // Hilo emisor, al final de cada vuelta: diagnosticos al log (nunca desde un callback de la app).
@@ -474,7 +493,7 @@ void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
 }
 
 void JNICALL serverThread(jvmtiEnv*, JNIEnv*, void* arg) {
-  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd};
+  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd, cmdMem};
   serverLoop(static_cast<int>(reinterpret_cast<intptr_t>(arg)), gOpt.uid, hooks);
 }
 
@@ -562,6 +581,7 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
   if (!active()) return;
   uint64_t t0 = nowNanos();
   initValues(jni);
+  emitterSetCaps(0);  // antes del servidor: un cliente temprano recibe AGENT_CAPS (0 bits) justo despues de HELLO
   int lfd = serverListen(gActivePid);
   if (lfd < 0) { LOGI("inactivo: motivo=socket @inspector.%d", gActivePid); return; }
   bool ok = startAgentThread(jni, "inspector-emitter", emitterThread, nullptr) &&
@@ -586,6 +606,14 @@ void JNICALL onVMInit(jvmtiEnv*, JNIEnv* jni, jthread) {
     } else {
       LOGI("ganchos: desactivados (hooks=0)");
     }
+    // AGENT_CAPS (fase 5): las capturas solo si el motor de ganchos dinamicos esta listo; las Tasks 3-5 suman sus bits aqui.
+    gCaps = gOpt.hooks && hooksDynamicState() == 2 ? CAP_CAPTURE : 0;
+    // Heap (Task 3): hilo inspector-mem propio; necesita can_tag_objects.
+    if (gCanTag) gMemOn.store(startAgentThread(jni, "inspector-mem", memThreadMain, nullptr));
+    if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT;  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
+    else LOGI("memoria: no disponible (tags=%d)", gCanTag);
+    if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
+    emitterSetCaps(gCaps);
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
     emitterSetTick(emitterTick);
@@ -660,8 +688,12 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   want.can_get_bytecodes = pot.can_get_bytecodes;
   want.can_generate_exception_events = pot.can_generate_exception_events;  // eventos (events.cpp)
   want.can_get_line_numbers = pot.can_get_line_numbers;
+  want.can_generate_vm_object_alloc_events = pot.can_generate_vm_object_alloc_events;  // alloc.cpp
   if (gTi->AddCapabilities(&want) != JVMTI_ERROR_NONE) { LOGI("inactivo: motivo=capacidades"); return JNI_OK; }
   gCanLocals = want.can_access_local_variables;
+  gCanTag = want.can_tag_objects;
+  gCanAlloc = want.can_generate_vm_object_alloc_events;
+  allocSetAvailable(gCanTag && gCanAlloc);
 
   jvmtiEventCallbacks cb{};
   cb.VMInit = onVMInit;
@@ -673,6 +705,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void*)
   cb.Exception = onException;
   cb.ExceptionCatch = onExceptionCatch;
   cb.ThreadEnd = onThreadEnd;
+  cb.VMObjectAlloc = onVMObjectAlloc;  // habilitado solo durante una corrida (alloc.cpp)
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);

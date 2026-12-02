@@ -71,6 +71,32 @@ class SessionArchiveTest {
         assertTrue(tmp.listFiles()!!.none { it.name.startsWith("exp") })
     }
 
+    @Test fun v6TablesTravel() {
+        val (src, id, shots) = seeded()
+        MemoryStoreTest.seed(src, id)
+        val w = src.writableDatabase
+        w.execSQL("INSERT INTO captures(session_id,id,ts,tid,hook_id,name,sig,phase,omitted,truncated,flags,summary,copies) VALUES(?,1,5,1,1,'Sesion.iniciar','()LToken;',1,0,0,0,'s',?)", arrayOf<Any>(id, byteArrayOf(1, 2, 3)))
+        w.execSQL("INSERT INTO capture_hooks VALUES(?,1,'cap.Sesion.iniciar',448,7)", arrayOf<Any>(id))
+        w.execSQL("INSERT INTO capture_text VALUES(?,1,'valor','tk-7f3a')", arrayOf<Any>(id))
+        val out = ByteArrayOutputStream()
+        SessionArchive.export(src, id, shots, out, tmp)
+        val e = entries(out.toByteArray())
+        assertEquals(6, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
+        val f = File(tmp, "check6.db").also { it.writeBytes(e["session.db"]!!) }
+        val exp = SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY)
+        exp.use { db ->
+            fun count(t: String) = db.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
+            assertEquals(1, count("heap_histos")); assertEquals(2, count("heap_histo_rows"))
+            assertEquals(2, count("heap_objects")); assertEquals(1, count("heap_objects WHERE kind=1"))
+            assertEquals(2, count("alloc_rows")); assertEquals(1, count("heap_text_searches")); assertEquals(1, count("heap_text_hits"))
+            val hit = db.rawQuery("SELECT class_sig,start_off,end_off,retainers FROM heap_text_hits", null).use { it.moveToFirst(); listOf(it.getString(0), it.getInt(1), it.getInt(2), it.getString(3)) }
+            assertEquals("La/b;", hit[0]); assertEquals(1, hit[1]); assertEquals(8, hit[2]); assertTrue((hit[3] as String).contains("campo e"))
+            val fr = db.rawQuery("SELECT frames FROM alloc_rows WHERE frames<>''", null).use { it.moveToFirst(); it.getString(0) }
+            assertEquals("""[["Lx;","m",12,7],["Ly;","n",-1,3]]""", fr)
+            assertEquals(1, count("captures")); assertEquals(1, count("capture_text WHERE text_lc='tk-7f3a'")); assertEquals(1, count("capture_hooks WHERE omitted=448 AND trimmed=7"))
+        }
+    }
+
     @Test fun exportCanBeCancelledAndLeavesNothing() {
         val (src, id, shots) = seeded()
         try {

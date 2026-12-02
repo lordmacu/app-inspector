@@ -31,6 +31,17 @@ class Deobfuscator(private val m: R8Mapping) {
 
     val classCount get() = m.classCount
 
+    /** Nombres reales de clase que contienen [q] (sin distinguir mayúsculas), hasta [limit]; recorre todo el mapping: llamar fuera del hilo principal. */
+    fun realClassNames(q: String, limit: Int = 8): List<String> {
+        if (q.isBlank()) return emptyList()
+        val out = ArrayList<String>()
+        for (c in 0 until m.classCount) {
+            val n = m.cpool.get(m.cReal[c])
+            if (n.contains(q, ignoreCase = true)) { out += n; if (out.size >= limit) break }
+        }
+        return out
+    }
+
     private fun dotted(sig: String): String? =
         if (sig.length > 2 && sig[0] == 'L' && sig.endsWith(";")) sig.substring(1, sig.length - 1).replace('/', '.') else null
 
@@ -106,6 +117,18 @@ class Deobfuscator(private val m: R8Mapping) {
         return if (o < 0) null else RealMethod(m.pool.get(m.members[o + REAL]), m.pool.get(m.members[o + SIG]))
     }
 
+    /** Métodos reales que R8 dejó con el mismo nombre ofuscado en la clase (sobrecargas y métodos ajenos). */
+    fun realMethodsNamed(obfClassSig: String, obfName: String): List<RealMethod> {
+        val c = idx(obfClassSig, byObf); val n = m.pool.lookup(obfName)
+        if (c < 0 || n < 0) return emptyList()
+        val first = m.cFirst[c]; val out = ArrayList<RealMethod>()
+        for (i in first until first + m.cCount[c]) {
+            val o = i * STRIDE
+            if (isMethod(o) && m.members[o + OBF] == n) out.add(RealMethod(m.pool.get(m.members[o + REAL]), m.pool.get(m.members[o + SIG])))
+        }
+        return out
+    }
+
     fun realField(obfClassSig: String, obfName: String): String? {
         val c = idx(obfClassSig, byObf); val n = m.pool.lookup(obfName)
         if (c < 0 || n < 0) return null
@@ -126,6 +149,18 @@ class Deobfuscator(private val m: R8Mapping) {
         if (c < 0 || n < 0 || t < 0) return null
         val o = mem(c) { isField(it) && m.members[it + REAL] == n && m.members[it + SIG] == t }
         return if (o < 0) null else ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o))
+    }
+
+    /** Todas las sobrecargas del método real [realName] (cada una con su nombre y firma ofuscados). */
+    fun obfMethods(realClassSig: String, realName: String): List<ObfMethod> {
+        val c = idx(realClassSig, byReal); val n = m.pool.lookup(realName)
+        if (c < 0 || n < 0) return emptyList()
+        val first = m.cFirst[c]; val out = ArrayList<ObfMethod>()
+        for (i in first until first + m.cCount[c]) {
+            val o = i * STRIDE
+            if (isMethod(o) && m.members[o + REAL] == n) out.add(ObfMethod(sigOf(m.cpool.get(m.cObf[c])), m.pool.get(m.members[o + OBF]), obfSigOf(o)))
+        }
+        return out
     }
 
     /** Marcos reales de una línea ofuscada ([rangedOnly]: solo con rango de línea; sirve para posiciones dex pc): varios si R8 inlineó (orden del archivo: callee primero). */

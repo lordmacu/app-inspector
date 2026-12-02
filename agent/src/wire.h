@@ -24,6 +24,22 @@ constexpr uint8_t MSG_HOOKS_RESULT = 0x09;  // v3, respuesta a HOOKS_ADD: u32 re
 
 constexpr uint8_t MSG_NATIVE_LIBS = 0x0A;  // v3, sin subir version: u16 n, (u8 tipo, str nombre, str ruta) x n (conjunto completo)
 
+// Fase 5 (memoria, ver docs/protocol.md): mensajes 0x0B-0x10 y comandos 0x86-0x8B; todos los comandos llevan u32 reqId != 0.
+constexpr uint8_t MSG_AGENT_CAPS = 0x0B;         // u32 bits
+constexpr uint8_t MSG_REPLY_STATUS = 0x0C;       // u32 reqId, u8 status, u32 count, u64 pausaNs, str mensaje
+constexpr uint8_t MSG_HEAP_HISTO_RESULT = 0x0D;
+constexpr uint8_t MSG_HEAP_OBJECT = 0x0E;
+constexpr uint8_t MSG_HEAP_REFS = 0x0F;
+constexpr uint8_t MSG_ALLOC_STATS = 0x10;
+constexpr uint8_t CMD_HEAP_HISTO = 0x86;    // u32 reqId, u16 top
+constexpr uint8_t CMD_HEAP_FIND = 0x87;     // u32 reqId, str classSig, u32 max, u8 flags, u32 hash [, u8 donde, u8 modo, u32 n, bytes]
+constexpr uint8_t CMD_OBJ_OPEN = 0x88;      // u32 reqId, u64 handle, u32 indice, u32 desde
+constexpr uint8_t CMD_OBJ_REFERRERS = 0x89; // u32 reqId, u64 handle, u16 max
+constexpr uint8_t CMD_ALLOC_START = 0x8A;   // u32 reqId, u32 cadaN, u32 maxMs
+constexpr uint8_t CMD_ALLOC_STOP = 0x8B;    // u32 reqId
+// Bits de AGENT_CAPS (4/8/16 son de la fase 7 y 32 de la fase 9).
+constexpr uint32_t CAP_HEAP = 1, CAP_ALLOC = 2, CAP_CAPTURE = 64, CAP_HEAP_TEXT = 128;
+
 // Estado de una linea de HOOKS_ADD en HOOKS_RESULT (ver docs/protocol.md).
 struct HookAddResult {
   uint16_t hookId;  // 0xFFFF si la linea es invalida

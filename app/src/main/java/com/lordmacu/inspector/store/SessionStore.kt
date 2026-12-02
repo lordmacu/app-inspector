@@ -9,6 +9,7 @@ import com.lordmacu.inspector.screens.ScreenKind
 import com.lordmacu.inspector.screens.ScreenSpan
 import com.lordmacu.inspector.screens.ScreenTracker
 import com.lordmacu.inspector.screens.UiMark
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 
 private val PKG_RE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
@@ -104,6 +105,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         return writableDatabase.insertOrThrow("sessions", null, cv)
     }
 
+    /** Resolutor de nombres reales por sesión en grabación (lo pone el grabador; sin él, los textos de captura se indexan con nombres crudos). */
+    val captureNames = java.util.concurrent.ConcurrentHashMap<Long, NameResolver>()
+
     /** Un lote por transacción con sentencias compiladas reutilizadas (mucho más rápido que ContentValues). */
     open fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
         val db = writableDatabase
@@ -117,6 +121,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             var hseq = firstHook
             val categories = HashMap<Int, String>()  // categoría por hook_id (el HOOK_DEF puede venir en un lote anterior)
             val tracker by lazy { trackerFor(db, sessionId) }
+            var captureWriter: CaptureStore.Writer? = null
             val unknown = HashSet<Int>()  // hook_id sin HOOK_DEF aún: sin categoría (''), no se consulta en cada fila
             val ev = db.compileStatement(
                 "INSERT INTO events(session_id,seq,kind,ts,tid,depth,key,threw,payload) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -131,6 +136,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 for (m in batch) when (m) {
                     is AgentMessage.HookDef -> hd.run {
                         categories[m.hookId] = m.category
+                        captureWriter?.onDef(m)
                         if (m.category == SCREEN_CATEGORY) tracker.onDef(m)
                         unknown.remove(m.hookId)
                         clearBindings(); bindLong(1, sessionId); bindLong(2, m.hookId.toLong()); bindString(3, m.category)
@@ -141,15 +147,20 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                             arrayOf<Any>(m.category, sessionId, m.hookId),
                         )
                     }
-                    is AgentMessage.Hook -> hk.run {
-                        clearBindings(); bindLong(1, sessionId); bindLong(2, ++hseq); bindLong(3, m.ts); bindLong(4, m.tid.toLong())
-                        bindLong(5, m.hookId.toLong()); bindLong(6, m.phase.toLong()); bindLong(7, m.objId)
+                    is AgentMessage.Hook -> {
                         val cat = categories[m.hookId] ?: if (m.hookId in unknown) "" else categoryOf(db, sessionId, m.hookId).also {
                             if (it.isEmpty()) unknown += m.hookId else categories[m.hookId] = it
                         }
-                        bindString(8, cat)
-                        bindBlob(9, ValueCodec.encodeList(m.values)); executeInsert()
-                        if (cat == SCREEN_CATEGORY) applyScreen(db, sessionId, tracker.feed(m, seq))
+                        if (cat == CaptureStore.CATEGORY) {
+                            // Las capturas van a `captures`/`capture_text` en esta misma transacción; el resumen por segundo no se guarda.
+                            (captureWriter ?: CaptureStore.Writer(db, sessionId, captureNames[sessionId] ?: NameResolver.Raw).also { captureWriter = it }).add(m)
+                        } else hk.run {
+                            clearBindings(); bindLong(1, sessionId); bindLong(2, ++hseq); bindLong(3, m.ts); bindLong(4, m.tid.toLong())
+                            bindLong(5, m.hookId.toLong()); bindLong(6, m.phase.toLong()); bindLong(7, m.objId)
+                            bindString(8, cat)
+                            bindBlob(9, ValueCodec.encodeList(m.values)); executeInsert()
+                            if (cat == SCREEN_CATEGORY) applyScreen(db, sessionId, tracker.feed(m, seq))
+                        }
                     }
                     is AgentMessage.MethodDef -> me.run {
                         clearBindings(); bindLong(1, sessionId); bindLong(2, m.key); bindString(3, m.classSig)
@@ -171,8 +182,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                     }
                     else -> {}
                 }
+                captureWriter?.flushCounts()
             } finally {
-                ev.close(); me.close(); th.close(); hd.close(); hk.close()
+                ev.close(); me.close(); th.close(); hd.close(); hk.close(); captureWriter?.close()
             }
             if (seq != first) {
                 db.compileStatement("UPDATE sessions SET event_count=? WHERE id=?").use {
@@ -187,6 +199,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             db.setTransactionSuccessful()
         } catch (e: Throwable) {
             synchronized(trackers) { trackers.remove(sessionId) }  // la transacción se revierte: el tracker quedó adelantado
+            // Sesión borrada mientras se grababa: error tipado (la clave foránea falla en la primera fila).
+            // (runCatching: el diagnóstico no debe tapar la excepción original)
+            if (e is android.database.sqlite.SQLiteConstraintException &&
+                runCatching { !db.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() } }.getOrDefault(false)) throw SessionDeletedException(sessionId)
             throw e
         } finally {
             db.endTransaction()
@@ -533,9 +549,11 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     fun delete(sessionId: Long) {
         val db = writableDatabase
         synchronized(indexLock(sessionId)) {
-            for (table in listOf("hooks", "events")) {
+            for (table in listOf("hooks", "events") + MEM_TABLES) {
+                // Las capturas llevan copias de hasta 60 KB: lotes chicos para no retener el bloqueo de escritura.
+                val batch = if (table == "captures" || table == "capture_text") DELETE_BATCH_CAPTURES else DELETE_BATCH
                 while (db.delete(
-                        table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $DELETE_BATCH)", arrayOf("$sessionId"),
+                        table, "rowid IN (SELECT rowid FROM $table WHERE session_id=? LIMIT $batch)", arrayOf("$sessionId"),
                     ) > 0
                 ) Unit
             }
@@ -582,6 +600,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 if (!hasColumn(db, "sessions", "obj_idx_hk")) db.execSQL("ALTER TABLE sessions ADD COLUMN obj_idx_hk INTEGER NOT NULL DEFAULT 0")
                 createObjTables(db)
             }
+            if (oldVersion < 6) createMemTables(db)
         }
 
         /** Esquema completo vigente (bases nuevas, exportación, fixtures). */
@@ -610,6 +629,48 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             createHookTables(db)
             createScreenTables(db)
             createObjTables(db)
+            createMemTables(db)
+        }
+
+        /** Tablas de memoria y capturas (v6). Solo crea: idempotente. Las de `captures` las llena la Task 8b. */
+        private fun createMemTables(db: SQLiteDatabase) {
+            val fk = "session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE"
+            for (sql in listOf(
+                "heap_histos($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, trace_seq INTEGER NOT NULL, objects INTEGER NOT NULL, " +
+                    "bytes INTEGER NOT NULL, pause_ns INTEGER NOT NULL, PRIMARY KEY(session_id, id))",
+                "heap_histo_rows($fk, histo_id INTEGER NOT NULL, class_sig TEXT NOT NULL, count INTEGER NOT NULL, " +
+                    "bytes INTEGER NOT NULL, PRIMARY KEY(session_id, histo_id, class_sig))",
+                // kind 0 objeto, 1 vista de estáticos; `fields` = ValueCodec.encodeList, `meta` = JSON {n:[nombres],t:[tipos]}
+                "heap_objects($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, handle INTEGER NOT NULL, class_sig TEXT NOT NULL, " +
+                    "hash INTEGER NOT NULL, size INTEGER NOT NULL, kind INTEGER NOT NULL DEFAULT 0, array_len INTEGER, " +
+                    "from_idx INTEGER NOT NULL DEFAULT 0, fields BLOB NOT NULL, meta TEXT NOT NULL, PRIMARY KEY(session_id, id))",
+                "alloc_runs($fk, id INTEGER NOT NULL, start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, duration_ns INTEGER NOT NULL, " +
+                    "sample_every INTEGER NOT NULL, total_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL, " +
+                    "sampled INTEGER NOT NULL, lost INTEGER NOT NULL, PRIMARY KEY(session_id, id))",
+                // frames = '' en las filas por clase; JSON [[cls,método,línea,pc],…] en las de sitio
+                "alloc_rows($fk, run_id INTEGER NOT NULL, idx INTEGER NOT NULL, class_sig TEXT NOT NULL, frames TEXT NOT NULL, " +
+                    "count INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(session_id, run_id, idx))",
+                // mode: 0 exacto, 1 ignora mayúsculas, 2 hex
+                "heap_text_searches($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, pattern TEXT NOT NULL, where_mask INTEGER NOT NULL, " +
+                    "mode INTEGER NOT NULL, pause_ns INTEGER NOT NULL, total INTEGER NOT NULL, truncated INTEGER NOT NULL, " +
+                    "PRIMARY KEY(session_id, id))",
+                // kind = banderas: 1 corte antes, 2 corte después, 4 retenedores parciales; start_off/end_off = coincidencia en el extracto
+                "heap_text_hits($fk, search_id INTEGER NOT NULL, idx INTEGER NOT NULL, handle INTEGER NOT NULL, class_sig TEXT NOT NULL, " +
+                    "hash INTEGER NOT NULL, size INTEGER NOT NULL, array_len INTEGER, from_idx INTEGER NOT NULL DEFAULT 0, " +
+                    "kind INTEGER NOT NULL, start_off INTEGER NOT NULL, end_off INTEGER NOT NULL, excerpt BLOB NOT NULL, " +
+                    "retainers TEXT NOT NULL, PRIMARY KEY(session_id, search_id, idx))",
+                "captures($fk, id INTEGER NOT NULL, ts INTEGER NOT NULL, tid INTEGER NOT NULL, hook_id INTEGER NOT NULL, " +
+                    "name TEXT NOT NULL, sig TEXT NOT NULL, phase INTEGER NOT NULL, omitted INTEGER NOT NULL DEFAULT 0, " +
+                    "truncated INTEGER NOT NULL DEFAULT 0, flags INTEGER NOT NULL DEFAULT 0, copies BLOB NOT NULL, summary TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_id, id))",
+                // omitidas/recortadas ACUMULADAS por gancho de captura (las manda el agente en cada HOOK y en el resumen de 1 s)
+                "capture_hooks($fk, hook_id INTEGER NOT NULL, name TEXT NOT NULL, omitted INTEGER NOT NULL, trimmed INTEGER NOT NULL, " +
+                    "PRIMARY KEY(session_id, hook_id))",
+                "capture_text($fk, capture_id INTEGER NOT NULL, path TEXT NOT NULL, text_lc TEXT NOT NULL, " +
+                    "PRIMARY KEY(session_id, capture_id, path))",
+            )) db.execSQL("CREATE TABLE IF NOT EXISTS $sql")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_heap_objects_class ON heap_objects(session_id, class_sig)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_heap_text_hits_class ON heap_text_hits(session_id, class_sig)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_captures_name ON captures(session_id, name, id)")
         }
 
         /** Tablas de pantallas (v4). Solo crea: una migración desde v3 no toca nada existente. */
@@ -674,12 +735,18 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             )
         }
 
-        const val SCHEMA_VERSION = 5
+        const val SCHEMA_VERSION = 6
         const val SCREEN_CATEGORY = "screen"
         const val KIND_ENTER = 0
         const val KIND_EXIT = 1
         const val MAX_HOOK_PAGE = 500
         const val HOOK_PAGE_BYTES = 1_500_000L
         const val DELETE_BATCH = 50_000
+        const val DELETE_BATCH_CAPTURES = 500
+        /** Tablas v6 con rowid: se vacían por lotes al borrar la sesión. */
+        val MEM_TABLES = listOf(
+            "heap_histo_rows", "heap_histos", "heap_objects", "alloc_rows", "alloc_runs", "heap_text_hits", "heap_text_searches",
+            "capture_text", "captures", "capture_hooks",
+        )
     }
 }

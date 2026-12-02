@@ -51,9 +51,10 @@ class SessionRecorderTest {
         val got = java.util.Collections.synchronizedList(ArrayList<AgentMessage>())
         val msgs = listOf(
             AgentMessage.Hello(3, 5, "com.ctl", true), AgentMessage.HooksResult(1, 0, listOf(HookAddResult(0x4000, 0))),
+            AgentMessage.AgentCaps(3),
         ) + events(2)
         rec.record("com.ctl", "1.0", 5, flow { msgs.forEach { emit(it) } }, { got.add(it) }) {}
-        assertEquals(msgs.take(2), got.toList())
+        assertEquals(msgs.take(3), got.toList()) // AgentCaps es control: llega al callback y no se graba
         val s = storeFor("com.ctl").sessions().single()
         assertEquals(4, storeFor("com.ctl").events(s.id, 0, 10).size)
         assertEquals(0L, s.hookCount)
@@ -313,5 +314,72 @@ class SessionRecorderTest {
         println("INDEXER 200000 eventos en $ms ms")
         assertTrue("indexar 200 000 eventos tardó $ms ms", ms < 60_000)
         st.close()
+    }
+
+    private fun capMsgs() = listOf(
+        AgentMessage.HookDef(1, "capture", "cap.Sesion.iniciar"),
+        com.lordmacu.inspector.store.CaptureStoreTest.hook(1, com.lordmacu.inspector.store.CaptureStoreTest.copy("tk-1"), omitted = 3),
+    )
+
+    @Test fun captureHooksGoToCapturesNotHooks() = runBlocking {
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap1", true)) + capMsgs() + events(1)
+        var last: LiveSession? = null
+        rec.record("com.cap1", "1.0", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        val st = storeFor("com.cap1"); val s = st.sessions().single()
+        assertEquals(0L, s.hookCount)
+        assertEquals(0, st.hooks(s.id, 0, 100).size)
+        val rows = com.lordmacu.inspector.capture.CaptureRepo(st, s.id, com.lordmacu.inspector.ui.NameResolver.Raw).list()
+        assertEquals(1, rows.size); assertEquals("cap.Sesion.iniciar", rows[0].name); assertEquals(3, rows[0].omitted)
+        assertEquals(0L, last!!.hooks)
+        assertEquals(1L, last!!.captures.getValue("cap.Sesion.iniciar").stored)
+    }
+
+    @Test fun summaryHookUpdatesCountersOnly() = runBlocking {
+        val summary = AgentMessage.Hook(9, 1, 1, 0, 0, listOf(WireValue.IntV(448), WireValue.IntV(7)))
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap2", true)) + capMsgs() + summary
+        var last: LiveSession? = null
+        rec.record("com.cap2", "1.0", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        val st = storeFor("com.cap2"); val s = st.sessions().single()
+        assertEquals(1, com.lordmacu.inspector.capture.CaptureRepo(st, s.id, com.lordmacu.inspector.ui.NameResolver.Raw).list().size)
+        val live = last!!.captures.getValue("cap.Sesion.iniciar")
+        assertEquals(448L, live.omitted); assertEquals(7L, live.trimmed); assertEquals(1L, live.stored)
+    }
+
+    @Test fun captureAndEventsSameTransaction() {
+        val st = storeFor("com.cap3"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, events(2) + capMsgs())
+        assertEquals(4, st.events(id, 0, 100).size)
+        assertEquals(1, com.lordmacu.inspector.capture.CaptureRepo(st, id, com.lordmacu.inspector.ui.NameResolver.Raw).list().size)
+        // sesión borrada: el lote entero falla tipado y no deja nada
+        st.delete(id)
+        try { st.appendBatch(id, events(2) + capMsgs()); org.junit.Assert.fail() } catch (_: com.lordmacu.inspector.store.SessionDeletedException) {}
+        assertEquals(0, st.events(id, 0, 100).size)
+    }
+
+    @Test fun burstOfOneMiBIsSplitInShortTransactions() = runBlocking {
+        val calls = java.util.Collections.synchronizedList(ArrayList<Pair<Long, Long>>())  // (bytes de capturas, ms)
+        val st = object : SessionStore(ctx, "com.cap.burst") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                val bytes = batch.filterIsInstance<AgentMessage.Hook>().sumOf { h -> h.values.filterIsInstance<WireValue.Bytes>().sumOf { it.data.size.toLong() } }
+                val t0 = System.nanoTime()
+                super.appendBatch(sessionId, batch)
+                calls.add(bytes to (System.nanoTime() - t0) / 1_000_000)
+            }
+        }
+        val r = SessionRecorder({ st }) { System.currentTimeMillis() }
+        val big = "x".repeat(2000)
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap.burst", true), AgentMessage.HookDef(1, "capture", "cap.Sesion.iniciar")) +
+            (1..500).map { com.lordmacu.inspector.store.CaptureStoreTest.hook(it.toLong(), com.lordmacu.inspector.store.CaptureStoreTest.copy("tk-$it-$big")) } + events(3)
+        r.record("com.cap.burst", "1.0", 5, flow { msgs.forEach { emit(it) } }) {}
+        val id = st.sessions().single().id
+        val repo = com.lordmacu.inspector.capture.CaptureRepo(st, id, com.lordmacu.inspector.ui.NameResolver.Raw)
+        var n = 0; var after = 0L
+        while (true) { val page = repo.list(afterId = after, limit = 200); if (page.isEmpty()) break; n += page.size; after = page.last().id }
+        assertEquals(500, n)
+        val capCalls = calls.filter { it.first > 0 }
+        println("CAPTURE burst ~1 MiB: ${capCalls.size} transacciones de capturas, max ${capCalls.maxOf { it.first } / 1024} KiB, max ${capCalls.maxOf { it.second }} ms por trozo")
+        assertTrue("varias transacciones: ${capCalls.size}", capCalls.size >= 5)
+        assertTrue("trozo > ~100 KiB: ${capCalls.maxOf { it.first }}", capCalls.all { it.first <= 100 * 1024 })
+        if (com.lordmacu.inspector.PerfGate.on) assertTrue("trozo de ${capCalls.maxOf { it.second }} ms", capCalls.all { it.second < 150 })
     }
 }

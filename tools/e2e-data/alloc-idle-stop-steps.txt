@@ -1,0 +1,2 @@
+# e2e-alloc: ALLOC_STOP sin corrida de esta conexion -> status 3 y nada se detiene.
+alloc-stop

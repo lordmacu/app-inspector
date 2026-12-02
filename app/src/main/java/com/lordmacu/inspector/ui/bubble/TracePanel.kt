@@ -243,7 +243,7 @@ internal fun resolvedDefs(defs: Map<Long, AgentMessage.MethodDef>, names: NameRe
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, filter: TraceFilter? = null, onClearFilter: () -> Unit = {}, onFollow: (Follow) -> Unit = {}) {
+internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, filter: TraceFilter? = null, onClearFilter: () -> Unit = {}, onFollow: (Follow) -> Unit = {}, onCapture: (com.lordmacu.inspector.capture.CaptureConfig) -> Unit = {}) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
     val feed = remember(store, live.sessionId, filter?.range) { TraceFeed(store, live.sessionId, filter?.range) }
     val mapping by produceState<Deobfuscator?>(null, pkg, live.sessionId) { value = withContext(Dispatchers.IO) { ctrl.deobfuscatorFor(pkg, live.sessionId) } }
@@ -394,6 +394,11 @@ internal fun TracePanel(ctrl: BubbleController, pkg: String, live: LiveSession, 
                             Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp)
                         }
                         FollowButtons(followTargets(d.message), names, onFollow)
+                        defs[d.message.key]?.let { def ->
+                            TextButton(onClick = { onCapture(captureDraft(def, NameResolver.of(mapping))) }) {
+                                Text("Capturar objetos de este método", fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }

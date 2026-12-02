@@ -1,4 +1,5 @@
 #include "events.h"
+#include "lines.h"
 
 #include <android/log.h>
 #include <time.h>
@@ -55,18 +56,7 @@ std::string methodText(jvmtiEnv* ti, JNIEnv* jni, jmethodID m) {
   return out;
 }
 
-// Linea de `location` (la entrada con el mayor start_location <= location); -1 si no hay tabla.
-int lineOf(jvmtiEnv* ti, jmethodID m, jlocation location) {
-  jint n = 0;
-  jvmtiLineNumberEntry* tab = nullptr;
-  if (ti->GetLineNumberTable(m, &n, &tab) != JVMTI_ERROR_NONE || !tab) return -1;
-  int line = -1;
-  jlocation best = -1;
-  for (jint i = 0; i < n; i++)
-    if (tab[i].start_location <= location && tab[i].start_location >= best) { best = tab[i].start_location; line = tab[i].line_number; }
-  dealloc(ti, tab);
-  return line;
-}
+int lineOf(jvmtiEnv* ti, jmethodID m, jlocation location) { return lineOfLocation(ti, m, location); }
 
 void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocation location, jobject exception) {
   if (id < 0 || !exception) return;  // el tope ya lo cobro el callback

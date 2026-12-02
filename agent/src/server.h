@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "memwire.h"
+
 namespace insp {
 
 struct ServerHooks {
@@ -16,12 +18,14 @@ struct ServerHooks {
   void (*connected)();  // despues de emitterAttach: cliente nuevo autenticado
   // HOOKS_ADD (v3): contesta con un HOOKS_RESULT del mismo reqId por emitterQueueReply.
   void (*hooksAdd)(uint32_t reqId, std::vector<std::string> lines);
+  // Memoria (fase 5, 0x86-0x8B): ya parseado, con cmd.gen = emitterClientGen(). nullptr = se ignora. Mal formado corta la conexion.
+  void (*mem)(const MemCmd&);
 };
 
 // Abre el socket abstracto @inspector.<pid> (CLOEXEC). -1 si falla.
 int serverListen(int pid);
 
-// Un cliente a la vez: SO_PEERCRED uid == allowedUid o 0 (si no, cierra); lee comandos 0x81-0x85. No retorna.
+// Un cliente a la vez: SO_PEERCRED uid == allowedUid o 0 (si no, cierra); lee comandos 0x81-0x8B. No retorna.
 void serverLoop(int listenFd, int allowedUid, const ServerHooks& h);
 
 // Payload de CMD_FILTERS: u16 n, str x n (include), u16 m, str x m (exclude). false si esta mal formado.
@@ -33,5 +37,10 @@ bool parseLimits(const uint8_t* p, size_t n, uint32_t& maxStringBytes, bool& has
 // Payload de CMD_HOOKS_ADD: u32 reqId, u16 n, str x n (lineas de la gramatica de ganchos). false si esta mal formado;
 // n > 64 se acepta aqui (el agente responde status 1).
 bool parseHooksAdd(const uint8_t* p, size_t n, uint32_t& reqId, std::vector<std::string>& lines);
+
+#ifdef INSPECTOR_TESTING
+// Solo tests: lee comandos de fd hasta EOF o trama invalida (el cuerpo de serverLoop sin socket de escucha).
+void serverReadCommandsForTest(int fd, const ServerHooks& h);
+#endif
 
 }  // namespace insp

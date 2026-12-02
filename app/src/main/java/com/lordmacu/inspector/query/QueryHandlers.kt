@@ -20,6 +20,17 @@ import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
+import com.lordmacu.inspector.memory.MemoryException
+import com.lordmacu.inspector.memory.MemoryJson
+import com.lordmacu.inspector.memory.MemoryRepo
+import com.lordmacu.inspector.store.MemoryStore
+import com.lordmacu.inspector.capture.CaptureConfig
+import com.lordmacu.inspector.capture.CapturePlanner
+import com.lordmacu.inspector.capture.CaptureRepo
+import com.lordmacu.inspector.memory.TextTarget
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -211,5 +222,190 @@ open class QueryHandlers(
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
     }
 
-    private companion object { const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L }
+    // (pkg, sessionId) -> versionName de la sesión: evita una consulta SQL por pedido; el mapping ya lo cachea MappingStore (LRU de 2).
+    private val versions = java.util.concurrent.ConcurrentHashMap<Pair<String, Long>, String>()
+
+    /** Repo de memoria de la sesión viva de [pkg] y su id; sobrescribible en pruebas. La persistencia real la conecta 7b (hoy no guarda). */
+    open fun memoryRepo(pkg: String): Pair<MemoryRepo, Long> {
+        val svc = service()
+        val live = svc.live.value[pkg]?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
+            ?: throw QueryException("sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando")
+        val rpc = svc.rpc(pkg) ?: throw QueryException("sin conexión con el agente de $pkg: lánzala de nuevo con app-launch")
+        val version = versions[pkg to live.sessionId]
+            ?: svc.storeFor(pkg).sessions().firstOrNull { it.id == live.sessionId }?.versionName?.also { versions[pkg to live.sessionId] = it }
+        val d = version?.let { runCatching { svc.mappingFor(pkg, it) }.getOrNull() }
+        return MemoryRepo(rpc, MemoryStore(svc.storeFor(pkg)), live.sessionId, NameResolver.of(d), d, System::currentTimeMillis) to live.sessionId
+    }
+
+    /** Capturas guardadas de la sesión pedida (viva, última o por id); sirven también con la sesión cerrada. Sobrescribible en pruebas. */
+    open fun captureRepo(pkg: String, session: Long?): Pair<CaptureRepo, Long> {
+        val svc = service()
+        val (_, info) = resolveSession(svc, pkg, session)
+        return svc.captureRepo(pkg, info.id, info.versionName) to info.id
+    }
+
+    /** Nombres de gancho de las configuraciones de [method] (`Clase.método` reales; todas las sobrecargas); sin configuración, el nombre por defecto. */
+    open fun captureHookNames(pkg: String, sessionId: Long, method: String): List<String> {
+        val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
+        val host = captureHost()
+        val names = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
+            .filter { it.first.realClass == cls && it.first.realMethod == m }
+            .flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
+        return names.ifEmpty { listOf(CaptureConfig(cls, m).hookName()) }
+    }
+
+    /** Lo que `capture` necesita del servicio; separado para probarlo sin él. */
+    interface CaptureHost {
+        fun configs(pkg: String): List<CaptureConfig>
+        fun save(pkg: String, list: List<CaptureConfig>): Int
+        fun live(pkg: String): com.lordmacu.inspector.service.LiveSession?
+        fun mapping(pkg: String, sessionId: Long): com.lordmacu.inspector.mapping.Deobfuscator?
+        fun hookCounts(pkg: String, sessionId: Long): List<com.lordmacu.inspector.store.CaptureHookCounts>
+        fun addCapture(pkg: String, cfg: CaptureConfig): Boolean
+    }
+
+    open fun captureHost(): CaptureHost {
+        val svc = service()
+        return object : CaptureHost {
+            private fun info(pkg: String, sid: Long) = svc.storeFor(pkg).sessions().firstOrNull { it.id == sid }
+            override fun configs(pkg: String) = svc.captureConfigs(pkg)
+            override fun save(pkg: String, list: List<CaptureConfig>) = svc.saveCaptureConfigs(pkg, list)
+            override fun live(pkg: String) = svc.live.value[pkg]
+            override fun mapping(pkg: String, sessionId: Long) = info(pkg, sessionId)?.let { runCatching { svc.mappingFor(pkg, it.versionName) }.getOrNull() }
+            override fun hookCounts(pkg: String, sessionId: Long) = info(pkg, sessionId)?.let { svc.captureRepo(pkg, it.id, it.versionName).hookCounts() }.orEmpty()
+            override fun addCapture(pkg: String, cfg: CaptureConfig) = svc.addCapture(pkg, cfg)
+        }
+    }
+
+    /**
+     * `capture` REEMPLAZA la configuración guardada de ese método (solo se conserva la clave clase+método+firma) y repite las opciones
+     * efectivas. Un gancho NUEVO y encendido se manda ya a la app conectada; un cambio o `--off` se aplica al relanzarla.
+     */
+    internal fun capture(req: QueryRequest.Capture): String {
+        val host = captureHost()
+        val cfg = CaptureConfig(req.cls, req.method, req.sig, req.depth, req.copyThis, req.copyArgs, req.copyRet, req.rate ?: 20, on = !req.off).clamped()
+        cfg.error()?.let { throw QueryException(it) }
+        val all = host.configs(req.pkg)
+        val isNew = all.none { it.key == cfg.key }
+        val dropped = host.save(req.pkg, all.filter { it.key != cfg.key } + cfg)
+        val live = host.live(req.pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
+        val sent = isNew && cfg.on && live != null && host.addCapture(req.pkg, cfg)
+        val plan = CapturePlanner.plan(cfg, live?.let { host.mapping(req.pkg, it.sessionId) })
+        val name = cfg.hookName()
+        fun current() = host.live(req.pkg)?.captures.orEmpty().filterKeys { it == name || it.startsWith(name + "_") }
+        if (sent) { // el HOOKS_RESULT llega en milisegundos: se espera un poco para devolver el estado real
+            val end = System.currentTimeMillis() + 2_000
+            while (System.currentTimeMillis() < end && current().let { it.isEmpty() || it.values.any { c -> c.state == null } }) Thread.sleep(50)
+        }
+        val hooks = current()
+        val counts = if (live != null) host.hookCounts(req.pkg, live.sessionId).associateBy { it.name } else emptyMap()
+        // "activa" = ya guardó capturas (el agente no repite el estado: se deduce aquí)
+        fun stateName(c: com.lordmacu.inspector.service.CaptureLive) = when {
+            c.stored > 0 -> "activa"
+            else -> when (c.state) { 0 -> "instalada"; 1 -> "se armará al cargar su clase"; 2 -> "no disponible"; 3 -> "inválida"; else -> "pendiente (sin respuesta del agente)" }
+        }
+        val hooksJson = hooks.entries.joinToString(",", "[", "]") { (n, c) ->
+            val k = counts[n]
+            "{\"name\":${Json.quote(n)},\"state\":${Json.quote(stateName(c))},\"omitted\":${maxOf(c.omitted, k?.omitted ?: 0)},\"trimmed\":${maxOf(c.trimmed, k?.trimmed ?: 0)}," +
+                "\"stored\":${c.stored},\"note\":${Json.quote(c.note)}}"
+        }
+        val state = when {
+            !cfg.on -> "guardada, apagada (se aplica al relanzar la app)"
+            sent -> hooks.values.firstOrNull()?.let { stateName(it) } ?: "pendiente (sin respuesta del agente)"
+            else -> "guardada (se aplica al relanzar la app)"
+        }
+        return "{\"sessionId\":${live?.sessionId ?: "null"},\"method\":${Json.quote(cfg.realClass + "." + cfg.realMethod)},\"sig\":${Json.quote(cfg.realSig)}," +
+            "\"on\":${cfg.on},\"depth\":${cfg.depth},\"this\":${cfg.copyThis},\"args\":${cfg.copyArgs},\"ret\":${cfg.copyRet},\"rate\":${cfg.perSec}," +
+            "\"applied\":${Json.quote(if (sent) "now" else "relaunch")},\"lines\":${plan.lines.joinToString(",", "[", "]") { Json.quote(it) }},\"reason\":${Json.quote(plan.reason)}," +
+            "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson}"
+    }
+
+    /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
+    private fun <T> mem(timeoutMs: Long = MEM_TIMEOUT_MS, openingField: Boolean = false, f: suspend () -> T): T = try {
+        runBlocking { withTimeout(timeoutMs) { f() } }
+    } catch (e: MemoryException) {
+        throw QueryException(when {
+            e.status == 6 && openingField -> "No se puede abrir ese campo: es primitivo, String o null, o el índice no existe"
+            e.status == 3 -> GONE
+            else -> e.message ?: "error de memoria"
+        })
+    } catch (e: TimeoutCancellationException) {
+        throw QueryException("tiempo agotado: la app no respondió a la consulta de memoria")
+    } catch (e: IllegalArgumentException) {
+        throw QueryException("Pedido de memoria inválido")
+    }
+
+    /**
+     * Comandos de memoria de la PC. Los handles valen mientras la sesión viva siga conectada a la app. Si la PC cierra el socket
+     * a mitad, la consulta sigue hasta su fin (máx. ~65 s; alloc, su ventana + 65 s) reteniendo la ranura y el agente: no hay cancelación.
+     */
+    open fun memory(req: QueryRequest.MemoryQuery): ByteArray = when (req) {
+        is QueryRequest.HeapHisto -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val h = mem { repo.histo(req.top) }
+            MemoryJson.histo(sid, h.pauseNs, h.objects, h.bytes, h.rows)
+        }
+        is QueryRequest.Heap -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            MemoryJson.heap(sid, req.cls, mem {
+                try { repo.find(req.cls, req.max, req.sub) }
+                catch (e: MemoryException) { if (e.status == 3) throw QueryException("La clase ${req.cls} no está cargada en la app (escríbela completa, con su paquete)") else throw e }
+            })
+        }
+        is QueryRequest.Object -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            mem(openingField = req.field != null) {
+                suspend fun open(h: Long) = repo.open(h, req.field, req.from).let { MemoryJson.opened(sid, it.value, it.truncated, it.pauseNs) }
+                if (req.handle != null) open(req.handle)
+                else {
+                    val o = repo.find(req.cls!!, 1, false, req.hash).objects.firstOrNull()
+                        ?: throw QueryException("No hay un objeto de esa clase con ese hash: puede haberse liberado, o el hash está en decimal (usa el hashHex)")
+                    if (req.field == null && req.from == 0) MemoryJson.opened(sid, o, false, 0) else open(o.handle)
+                }
+            }
+        }
+        is QueryRequest.Referrers -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            mem { repo.referrers(req.handle) }.let { MemoryJson.refs(sid, it.value, it.truncated, it.pauseNs) }
+        }
+        is QueryRequest.Alloc -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            MemoryJson.alloc(sid, mem(req.seconds * 1000L + MEM_TIMEOUT_MS) { repo.alloc(req.seconds, req.every, emptyFlow()) })
+        }
+        is QueryRequest.Statics -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            mem(openingField = req.field != null) {
+                val r = repo.statics(req.cls)
+                // una vista por classloader: con --field se abre la inicializada (o la primera)
+                if (req.field == null) MemoryJson.statics(sid, r.objects, r.truncated, r.pauseNs)
+                else {
+                    val v = r.objects.firstOrNull { it.size and 4L != 0L } ?: r.objects.firstOrNull()
+                        ?: throw QueryException("La clase ${req.cls} no está cargada en la app")
+                    repo.open(v.handle, req.field).let { MemoryJson.opened(sid, it.value, it.truncated, it.pauseNs) }
+                }
+            }
+        }
+        is QueryRequest.HeapText -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val where = buildSet {
+                if (req.where and 1 != 0) add(TextTarget.STRING)
+                if (req.where and 2 != 0) add(TextTarget.CHARS)
+                if (req.where and 4 != 0) add(TextTarget.BYTES)
+            }
+            MemoryJson.text(sid, mem { repo.searchText(req.pattern, req.hex, req.ignoreCase, where, req.max) })
+        }
+        is QueryRequest.Capture -> capture(req)
+        is QueryRequest.Captures -> {
+            val (repo, sid) = captureRepo(req.pkg, req.session)
+            val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()
+            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names) else repo.list(null, req.after, req.limit, names)
+            MemoryJson.captures(sid, rows, req.limit)
+        }
+        is QueryRequest.CaptureGet -> {
+            val (repo, sid) = captureRepo(req.pkg, req.session)
+            MemoryJson.captureGet(sid, repo.get(req.id) ?: throw QueryException("no existe la captura ${req.id} en la sesión $sid"))
+        }
+    }.toByteArray()
+
+    private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L }
 }

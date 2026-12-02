@@ -44,6 +44,91 @@ u32 len | u8 type | payload        (len = 1 + tamaño del payload)
 | 0x09 | HOOKS_RESULT | v3, respuesta a `HOOKS_ADD`: `u32 reqId`, `u8 status` (0 ok; 1 rechazado: más de 64 líneas, no se instala nada; 2 sin capacidades de breakpoint o con `hooks=0`), `u16 n`, `(u16 hookId, u8 estado) × n` en el orden pedido; estado 0 instalado, 1 pendiente (clase aún no cargada), 2 no disponible, 3 línea inválida (`hookId` = `0xFFFF`); un 2 sin `HOOK_DEF` (tope de 256 dinámicos, almacén de cadenas lleno o registro de `HOOK_DEF` lleno) también lleva `0xFFFF`. Cada `hookId` distinto de `0xFFFF` tiene su `HOOK_DEF`. Un `HOOK_DEF` sin prefijo **no** implica gancho armado: los fijos pendientes no mandan `HOOK_DEF` (sale al armarse), pero los dinámicos sí (uno al quedar pendiente y otro al armarse o quedar "(no disponible)"); el estado real de un dinámico lo da `HOOKS_RESULT`. Los ganchos dinámicos usan ids desde `0x4000` |
 | 0x0A | NATIVE_LIBS | v3 (sin subir la versión): `u16 n`, `(u8 tipo, str nombre, str ruta) × n` — **siempre el conjunto completo** y nunca vacío de librerías de red nativa (1 flutter, 2 dart-aot, 3 cronet, 4 ssl-propio, 5 unity, 6 webview). Sale por el canal de ganchos desde el hilo `inspector-scan` (al arrancar, tras un `lib.load`, cada 30 s y al conectar un cliente; solo si el conjunto cambió o hay cliente nuevo). Una librería cargada por `dlopen` desde código nativo aparece en el respaldo de 30 s o al reconectar. Un Inspector sin soporte lo salta y lo cuenta como cualquier tipo desconocido. Trama dorada `[(3,"a","b")]`: `0e000000 0a 0100 03 01000000 61 01000000 62` |
 
+Mensajes de la fase 5 (memoria):
+
+| type | nombre | payload |
+|---|---|---|
+| 0x0B | AGENT_CAPS | v3 (fase 5): `u32 bits`. Se manda justo después de `HELLO` en **cada** conexión (y otra vez si cambian). Bits: 1 heap (histograma, instancias, objetos, retenido por, estáticos), 2 asignaciones, **64 capturas** (el agente entiende la categoría `capture`), **128 búsqueda de texto** (4/8/16 son de la fase 7 y 32 de la fase 9). Un agente sin este mensaje es viejo: el Inspector no manda comandos de memoria. **`AGENT_CAPS` habilita los comandos de memoria**: solo se mandan los del bit anunciado |
+| 0x0C | REPLY_STATUS | `u32 reqId`, `u8 status`, `u32 count`, `u64 pausaNs`, `str mensaje`. `status`: 0 ok, 1 ocupado, 2 no soportado, 3 no existe (handle vencido), 4 error de JVMTI (`mensaje` con el código), 5 truncado (límite, presupuesto de tiempo o de la cola de respuestas), 6 argumento inválido |
+| 0x0D | HEAP_HISTO_RESULT | `u32 reqId`, `u64 pausaNs`, `u64 objetos`, `u64 bytes`, `u16 n`, `(str classSig, u64 count, u64 bytes) × n` |
+| 0x0E | HEAP_OBJECT | `u32 reqId`, `u64 handle`, `str classSig`, `u32 hash`, `u64 tamaño`, `u32 largoArreglo` (`0xFFFFFFFF` no es arreglo; **`0xFFFFFFFE` vista de estáticos** de una clase, con `tamaño` = estado de la clase y `handle` de clase = `1<<62 \| id`), `u32 desde`, `u16 n`, `(str nombre, str tipo, value) × n` |
+| 0x0F | HEAP_REFS | `u32 reqId`, `u8 status`, `u16 n`, `(u8 tipo, u64 handle, str classSig, u32 hash, str vía) × n`. `tipo`: 0 campo de objeto (`vía` = nombre o `[i]`), 1 raíz JNI global, 2 clase del sistema, 3 hilo, 4 local de pila, 5 monitor, 6 otra raíz (`handle` 0) |
+| 0x10 | ALLOC_STATS | `u32 reqId`, `u8 status`, `u64 duraciónNs`, `u32 cadaN`, `u64 totalObjetos`, `u64 totalBytes`, `u64 muestreados`, `u64 perdidos`, `u16 nc`, `(str classSig, u64 count, u64 bytes) × nc`, `u16 ns`, `(str classSig, u64 count, u64 bytes, u8 nf, (str clase, str método, i32 línea, i32 pc) × nf) × ns`. `pc` = `jlocation` del marco (índice de código en unidades de 16 bits, igual que el pc de las excepciones); `-1` en nativos o si se desconoce. Con `línea ≤ 0` (APK release sin tabla de líneas) el Inspector la recupera con los rangos de pc de R8 |
+
+Tramas doradas (`memwire_test` y `WireDecoderTest`): `REPLY_STATUS` (reqId 7, status 0, count 3, pausa 16, `"ok"`) =
+`18000000 0c 07000000 00 03000000 1000000000000000 02000000 6f6b`; `AGENT_CAPS` (bits 3) = `05000000 0b 03000000`;
+`HEAP_OBJECT` (reqId 2, handle 5, `"La;"`, hash 9, tamaño 16, no arreglo, desde 0, campo `x:I = 7`) =
+`39000000 0e 02000000 0500000000000000 03000000 4c613b 09000000 1000000000000000 ffffffff 00000000 0100 01000000 78 01000000 49 02 07000000`.
+
+**Camino de respuestas (v3, fase 5)**: las respuestas de memoria no pasan por los rings: van a la misma cola del cliente
+actual que `HOOKS_RESULT`, con su propio presupuesto (trama ≤ 1 MiB, cola ≤ 4 MiB, de los cuales 64 KiB son solo para
+`REPLY_STATUS`; los 256 KiB de `HOOKS_RESULT` no se tocan). Salen después de `HELLO`, `AGENT_CAPS` y los `HOOK_DEF`, antes
+de lo drenado de los rings. Un hilo del agente que responde guarda la generación del cliente al recibir el comando y se
+descarta si cambió: nada pasa a la conexión siguiente. Un cliente que no lee hace que la cola quede llena y el productor
+reciba "no cabe" (contrapresión): el agente cierra con `REPLY_STATUS` 5 y no manda más tramas de datos de ese pedido.
+
+**Vista de estáticos** (`HEAP_OBJECT` con `largoArreglo = 0xFFFFFFFE`): `tamaño` lleva **los bits crudos de
+`GetClassStatus`** de JVMTI (1 verificada, 2 preparada, **4 inicializada** = `JVMTI_CLASS_STATUS_INITIALIZED`, 8 error,
+16 arreglo, 32 primitiva). Sin el bit 4 la clase está cargada pero sin inicializar: el agente no lee ningún estático
+(nunca corre su `<clinit>`) y cada campo va `UNREADABLE`. `handle` = tag de la clase (`1<<62 | id`); los campos son
+solo los estáticos declarados en esa clase, en el orden de `GetClassFields`, y `OBJ_OPEN` con ese handle e `índice = i`
+abre el estático `i` (objeto o arreglo; primitivo, `String`, `null` o clase sin inicializar → status 6). La vista se
+pagina como un objeto: tope 512 estáticos desde `desde` (`OBJ_OPEN` con `índice = 0xFFFFFFFF` y `desde = n`); si
+quedaron sin mandar, el `REPLY_STATUS` final es 5 ("hay más estáticos").
+
+**Handles e índices**: un `HEAP_OBJECT` de objeto lista los campos de instancia de la clase real hacia arriba (cada clase
+en el orden de `GetClassFields`, sin estáticos, tope 512 desde `desde`); un arreglo, una página de 100 elementos desde
+`desde` (`"[i]"`). `OBJ_OPEN.índice` es la posición en esa lista. Los handles de objeto que vio un cliente se borran
+cuando se va (antes de atender el primer pedido del cliente siguiente); un objeto que ya tenía handle lo conserva. Tope:
+100 000 handles por conexión, sin LRU; al llegar, todo lo que etiquetaría objetos nuevos contesta 5 con "tope de 100 000
+handles en esta conexión: cerrá y volvé a abrir la sesión". Un objeto con más de 512 campos desde `desde` (o que no
+cabe en la trama) cierra con `REPLY_STATUS` 5. `HEAP_REFS.vía` de un campo se resuelve con la numeración de
+`FollowReferences` (spec de JVMTI); si no se puede, `"campo #n"`.
+
+**Efecto lateral**: el `hash` de cada `HEAP_OBJECT`/`HEAP_REFS` sale de `GetObjectHashCode`, que **instala** el hash de
+identidad del objeto si todavía no lo tenía (en ART puede inflar el lock word de un objeto bloqueado a un monitor). No
+cambia el comportamiento de la app, pero es lo único que la consulta escribe en un objeto además de su tag de JVMTI.
+
+**Códigos de estado** (iguales en `REPLY_STATUS.status` y `HEAP_REFS.status`): 0 ok; 1 ocupado (otra consulta de
+memoria en curso; lo contesta el hilo servidor al instante); 2 no soportado (agente sin la capacidad o función de otra
+tarea, p. ej. texto o asignaciones en un agente que no las anuncia); 3 no existe (handle vencido: el recolector liberó el
+objeto; o ninguna clase cargada con esa firma); 4 error de JVMTI (`mensaje` con el código); 5 truncado (había más que
+`max`, se agotó el tiempo —10 s por recorrido del heap, 5 s para retenidos— o la cola de respuestas se llenó); 6
+argumento inválido (banderas incompatibles, índice fuera de rango, abrir un primitivo, `String`, `null` o un estático de
+una clase sin inicializar). El registro de clases lleno (64 Ki) también da 5, con su mensaje.
+
+**`REPLY_STATUS` con la cola llena**: `inspector-mem` reintenta mandarlo cada 10 ms mientras el mismo cliente siga conectado sin leer (sin límite de tiempo; una respuesta de otra generación se descarta). Un cliente que no lee deja ese hilo girando durante toda la conexión.
+
+**`OBJ_REFERRERS` termina siempre en `REPLY_STATUS`**: `HEAP_REFS` (status 0, o 5 si se cortó por `max`, por tiempo o
+por el tope de la trama) y enseguida `REPLY_STATUS` con el mismo status, `count` = referentes enviados y `pausaNs` =
+lo que duró `FollowReferences` (para avisar la pausa). Handle vencido → solo `REPLY_STATUS` 3, sin `HEAP_REFS`. Handle
+de clase → solo `REPLY_STATUS` 6 ("retenido por de una clase: no disponible": ART no informa quién referencia un objeto
+`Class`). Si el `HEAP_REFS` no entró en la cola, llega solo el `REPLY_STATUS` 5.
+
+**Búsqueda de texto (`HEAP_FIND` bandera 4)**: por cada coincidencia, un `HEAP_OBJECT` y enseguida su `HEAP_REFS` (mismo
+`reqId`), en orden de handle; después `REPLY_STATUS`. El `HEAP_OBJECT` es el String, `char[]` o `byte[]` que coincidió y
+lleva cuatro campos sintéticos, en este orden:
+
+| campo | tipo | valor |
+|---|---|---|
+| `(texto)` (String y `char[]`) o `(bytes)` (`byte[]`) | `Ljava/lang/String;` / `[B` | el **extracto**: ventana de hasta 400 unidades que arranca 48 antes de la coincidencia; `desde` = su inicio. El `STRING` va en UTF-8 modificado; marca `truncated` si el extracto no llega al final del texto o se pasa de `LIMITS`. El `BYTES` lleva `totalLen` = lo que queda del arreglo desde `desde` (`truncated` si hay más que el extracto) |
+| `(posición)` | `I` | dónde coincidió, en el texto entero: unidades UTF-16 (String, `char[]`) o **bytes** (`byte[]`). El índice dentro del extracto es `posición - desde` |
+| `(codificación)` | `Ljava/lang/String;` | `utf8`, `utf16le`, `utf16be` o `raw` (`byte[]`: la que coincidió; si UTF-16LE y BE caen a un byte de distancia es el mismo texto desalineado y se queda la posición par, si no la menor) o `utf16` (String y `char[]`) |
+| `(largo)` | `I` | largo de la coincidencia en las mismas unidades que `(posición)` (en `byte[]` UTF-16 son 2 bytes por carácter) |
+
+Los arreglos llevan `largoArreglo` real; el String, `0xFFFFFFFF`. Topes: `max` ≤ 1000 coincidencias (por defecto 100) y
+además `handles libres / 9` (cada coincidencia puede etiquetar hasta 8 retenedores). Cada `HEAP_REFS` trae hasta 8
+retenedores; su `status` es 5 si hubo más de 8, si se agotaron los 5 s de `FollowReferences` o si éste falló (en ese caso
+sin retenedores): solo marca los retenedores de **esa** coincidencia, no recorta la búsqueda. Las raíces de pila y JNI
+local llevan como `vía` el método. `REPLY_STATUS.count` = coincidencias halladas (puede ser mayor que los pares enviados si el
+recolector liberó alguna antes del envío); `pausaNs` = recorrido del heap + `FollowReferences`; status 5 si había más que
+`max`, 10 s agotados (el tope se mide entre objetos y también dentro de los arreglos grandes cada 64 Ki posiciones) o la cola se llenó. Que `FollowReferences` falle o agote sus 5 s **no** pone 5 aquí (cada `HEAP_REFS` ya lo dice). `ci` pliega ASCII y Latin-1 (`A-Z`, `À-Þ` salvo `×`) en String, `char[]` y UTF-16 dentro de `byte[]`; en `byte[]` UTF-8 solo ASCII (con la cola llena no salen más pares y el objeto sin su `HEAP_REFS` se descarta).
+
+**Sin cancelación**: no hay comando para cancelar un recorrido. Un pedido ya tomado por el hilo de memoria sigue hasta
+terminar o agotar su tiempo (10 s / 5 s); mientras tanto cualquier otro comando de memoria recibe `REPLY_STATUS` 1
+(ocupado). Si el cliente se va, lo que ese pedido conteste se descarta (generación del cliente), un pedido todavía no
+tomado se salta sin ejecutarse, y al quedar libre el hilo borra los handles de objeto de ese cliente.
+
 Orden garantizado por conexión. En cada vuelta (cada 20 ms o antes si un ring se llena) el emisor manda, en este
 orden: **`HELLO`** (solo en la primera vuelta de la conexión) → **`HOOK_DEF`** (en la primera vuelta todo el registro;
 después, los registrados desde la vuelta anterior) → **respuestas** (`HOOKS_RESULT`, v3) → **backlog** acumulado sin
@@ -113,6 +198,22 @@ Trama dorada de `HOOKS_ADD` (reqId=1, líneas=`["a"]`):
 0c000000 85 01000000 0100 01000000 61
 ```
 
+Comandos de la fase 5 (memoria):
+
+| type | nombre | payload |
+|---|---|---|
+| 0x86 | HEAP_HISTO | fase 5: `u32 reqId`, `u16 top`. Respuesta: `HEAP_HISTO_RESULT` (o `REPLY_STATUS` si falla) |
+| 0x87 | HEAP_FIND | `u32 reqId`, `str classSig`, `u32 max`, `u8 flags` (1 subclases, 2 filtrar por hash, **4 texto**, **8 clases**), `u32 hash`; **solo con la bandera 4** siguen `u8 dónde` (1 `String`, 2 `char[]`, 4 `byte[]`), `u8 modo` (1 sin distinguir mayúsculas, 2 patrón en bytes crudos), `u32 n` (1–256), `n` bytes de patrón. 4 y 8 son excluyentes entre sí y con 1/2 (si no, status 6) y con 4 la `classSig` va vacía. Un `HEAP_OBJECT` por objeto y al final `REPLY_STATUS` (count = total; 5 si había más que `max`). Con la bandera 4 cada coincidencia llega como **un par** del mismo `reqId`: `HEAP_OBJECT` y `HEAP_REFS` de quién la retiene. Con la 8, un `HEAP_OBJECT` "vista de clase" (`largoArreglo = 0xFFFFFFFE`) por clase cargada con esa firma |
+| 0x88 | OBJ_OPEN | `u32 reqId`, `u64 handle` (de objeto, o **de clase** con el bit 62: estáticos), `u32 índice` (`0xFFFFFFFF` = el propio objeto o la vista de la clase), `u32 desde`. Termina en `REPLY_STATUS` |
+| 0x89 | OBJ_REFERRERS | `u32 reqId`, `u64 handle`, `u16 max`. Respuesta: `HEAP_REFS` y después siempre `REPLY_STATUS` (con `pausaNs`); handle vencido → solo `REPLY_STATUS` 3; handle de clase → solo `REPLY_STATUS` 6 |
+| 0x8A | ALLOC_START | `u32 reqId`, `u32 cadaN`, `u32 maxMs`. `REPLY_STATUS` al empezar y `ALLOC_STATS` al terminar, ambos con su `reqId` |
+| 0x8B | ALLOC_STOP | `u32 reqId`. Termina en `REPLY_STATUS` |
+
+Trama dorada de `HEAP_FIND` (reqId 1, `"La;"`, max 200, flags 3, hash 42): `15000000 87 01000000 03000000 4c613b c8000000 03 2a000000`;
+de texto (reqId 4, `""`, max 100, flags 4, hash 0, dónde 7, modo 1, patrón `"fx"`):
+`1a000000 87 04000000 00000000 64000000 04 00000000 07 01 02000000 6678`. Todos los comandos de memoria llevan `reqId ≠ 0`
+y uno mal formado (o con `reqId` 0) corta la conexión.
+
 El agente **ignora** los comandos que no conoce (tipo desconocido = no-op); una trama mal formada de un tipo
 conocido corta la conexión.
 
@@ -161,11 +262,67 @@ Una línea de texto por gancho; la usan el archivo de arranque del agente (`cfg=
     de 1 a 3 saltos; `tipo` es un descriptor JVM (`I`, `Ljava/lang/String;`, `[Ljava/lang/String;`).
   - retorno: solo `ret` (valor) e `id`. `this`, `argN` y sus campos solo en la entrada; `ret.<campo>` no existe.
 - Un salto intermedio `null` → `NULL`; un campo que no existe → `UNREADABLE`.
-- Siempre 7 campos separados por `|` (los de pasos pueden ir vacíos).
+- Siempre 7 campos separados por `|` (los de pasos pueden ir vacíos); 8 solo en una línea `capture`.
 
 ```
 Landroid/view/View;|performClick|()Z|ui|ui.click|this,this.mListenerInfo:Landroid/view/View$ListenerInfo;.mOnClickListener:Landroid/view/View$OnClickListener;,this.mID:I|
 Lx/A;|m|(I[J)Z|c|c.n|arg1|ret,id
+```
+
+### Categoría `capture` (fase 5)
+
+```
+<clase>|<método>|<firma o *>|capture|<nombre>|<pasos de entrada>|<pasos de retorno>[|<opciones>]
+Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*1,args*3|ret*3|nodos=128,ms=2,porSeg=20
+```
+
+- Solo pasos de copia profunda `<origen>*<n>` con `n` de 1 a 8 (un solo dígito): `this*n`, `argN*n` y `args*n` (todos los
+  argumentos) en la entrada (se copian en el instante de la llamada) y `ret*n` en el retorno. Sin pasos comunes (`id`, `argN`
+  sin `*n`, campos).
+- Firma `*` (solo en `capture`): todas las sobrecargas del nombre con el mismo `hookId`. Un `argN` que una sobrecarga no tiene
+  → `UNREADABLE`. El `nombre` de una captura admite mayúsculas (`[A-Za-z][A-Za-z0-9_.]*`).
+- 8.ª columna opcional (nunca vacía; si no hay opciones, 7 columnas), separadas por coma: `nodos=` (128, máx. 1024), `campos=`
+  (64/512), `elems=` (32/256), `bytes=` (16 384/60 000, por copia), `ms=` (2/20, por disparo: todas las copias de una
+  llamada comparten ese tiempo; de la raíz de cada copia salen siempre la cabecera y sus primeros 32 campos/elementos), `porSeg=` (1000/1000), `rafaga=` (1000/1000) y `off`
+  (pausada). Cada una ≥ 1. Opción desconocida o fuera de rango → línea inválida. `porSeg`/`rafaga` son solo un freno por
+  llamadas (un método caliente de copias vacías); el límite real es el **presupuesto de bytes** de cada gancho capture,
+  fijo en el agente: 32 KiB/s sostenidos y 1 MiB de ráfaga (se cobra el tamaño real de cada `HOOK`). El tiempo de preparar
+  una clase nueva (registro y layout de campos, una vez por clase) no cuenta para `ms`.
+- Un `HOOK` de captura lleva como valores `INT omitidas`, `INT recortadas`, `STRING firma` y `BYTES copia…`; el resumen por
+  segundo lleva solo los dos `INT`. La copia es el formato siguiente.
+- Identidad de una línea `capture`: (clase, método, firma, nombre). Repetirla (archivo de arranque o `HOOKS_ADD`) con otros
+  pasos u opciones **actualiza** el gancho (mismo `hookId`; el agente publica la especificación nueva, tope 1024 distintas
+  por proceso); con otro nombre es otra captura. Una captura nunca coincide con un gancho común del mismo método: los dos
+  disparan. Si la actualización no se puede aplicar (tope de 1024 especificaciones o almacén lleno), esa línea responde
+  estado 2 (no disponible) con `hookId` 0xFFFF, pero la captura **sigue activa con la especificación anterior**.
+- En el agente, por disparo con pasos: presupuesto de bytes, una ficha de la cubeta (`porSeg`/`rafaga`) y lugar para la trama
+  (32 KiB de reserva en el ring de ganchos del hilo, o a lo sumo 2 MiB pendientes fuera del ring); sin presupuesto, sin ficha,
+  sin lugar, con una excepción Java ajena pendiente o con la trama descartada → `omitidas` +1 (acumulado por gancho, nunca en
+  silencio); una copia con banderas → `recortadas` +1. Firma `*`: no se arman las sobrecargas nativas, abstractas ni los
+  puentes/sintéticos. Un
+  `BYTES` por objeto copiado, en el orden de los pasos: pasos `"this"`, `"arg0"`… (`args*n` = uno por argumento de la
+  sobrecarga que corrió, hasta 8) y `"ret"`; un primitivo es una copia sin nodos con la raíz por valor; un `argN` que la
+  sobrecarga no tiene, o `this` de un método estático, es una raíz `UNREADABLE`. `HOOK.objId` = 0. El resumen sale
+  (fase 0, `objId` 0) a lo sumo una vez por segundo y gancho, solo si los contadores cambiaron desde el último `HOOK` de
+  ese gancho.
+
+**Copia** (contenido del `BYTES`): `u8 versión` (=1), `u8 banderas` (2 = se cortó algo por el tope de bytes; las demás las pone
+el agente según lo recortado), `str paso` (`"ret"`, `"this"`…), `u16 hijoRaíz` (índice de nodo de la raíz; `0xFFFF` = ninguno),
+`value raíz`, `u16 nNodos`, y por cada nodo: `str classSig`, `u32 hash`, `u32 largoArreglo` (`0xFFFFFFFF` no es arreglo),
+`u16 nCampos`, `(str nombre, str tipo, u16 hijo, value) × nCampos` (`hijo` = índice de nodo, `0xFFFF` = no copiado; un índice
+≥ `nNodos` también es "no copiado"). Cualquier prefijo es decodificable: los nodos incompletos se descartan. Banderas: 1 tiempo
+(`ms`), 2 bytes (`bytes`), 4 nodos (`nodos`), 8 campos/elementos (`campos`/`elems`), 16 error JNI (excepción limpiada o clase sin
+layout). Profundidad `n`: la raíz es el nivel 1 y se copian nodos hasta el nivel `n` (más abajo el campo sale con su `value`
+`OBJECT`/`ARRAY` y `hijo` 0xFFFF). Campos de un objeto: los de instancia de la clase real hacia arriba (el orden de
+`OBJ_OPEN`; un campo sombreado repite el nombre, sin la clase que lo declara); `tipo` = descriptor declarado. Elementos de un
+arreglo: nombre `"[i]"` y `tipo` = descriptor del componente. `String` y `char[]` → `STRING` (UTF-8 modificado), `byte[]` →
+`BYTES`, boxed → `BOXED` (todos sin nodo); los demás arreglos primitivos son nodos con hasta `elems` elementos. Trama dorada
+(paso `"ret"`, raíz `La;@1` → nodo 0 con `x:I = 7`, `s:Ljava/lang/String; = "k"` y `yo:La;` → nodo 0, el ciclo; 122 bytes):
+
+```
+01 00 03000000 726574 0000 09 03000000 4c613b 01000000 0100 03000000 4c613b 01000000 ffffffff 0300
+01000000 78 01000000 49 ffff 02 07000000 01000000 73 12000000 4c6a6176612f6c616e672f537472696e673b ffff 08 00 01000000 6b
+02000000 796f 03000000 4c613b 0000 09 03000000 4c613b 01000000
 ```
 
 Casos válidos (`ok <línea>`) e inválidos (`bad <línea>`) compartidos por los tests de C++ y de Kotlin:
@@ -205,3 +362,12 @@ conexión). La respuesta es un mensaje agente → Inspector cuyo primer campo es
 del agente (ver el orden garantizado arriba): llegan después de los `HOOK_DEF` que el agente registró antes de
 responder. Los comandos sin respuesta (0x81–0x84) no llevan `reqId`. Con un solo cliente por
 agente, otras herramientas hablan con el agente **a través del servicio del Inspector**, que reescribe los `reqId`.
+
+## Consultas de memoria desde la PC (socket `@inspector.app`, fase 5 Task 10)
+
+`heap-histo|heap|object|referrers|alloc|statics|heap-text` (más `capture|captures|capture-get`, pendientes de 7b/8b) responden `ok <n>` + JSON con `sessionId` y `pauseMs`.
+- Texto libre (patrón de `heap-text`, `--sig`, `--text`) y clases de arreglo (`[I`, `[Ljava/lang/String;`) viajan con `%XX` (UTF-8 / ASCII imprimible); `tools/ctl.ps1` los codifica solo. Patrón máx. 128 caracteres.
+- `object`/`statics --field` devuelven `{"sessionId","pauseMs","truncated","object":{"handle","class","hash","hashHex","size","arrayLen"?,"from"?,"fields":[…]}}` (el objeto va envuelto; es el mismo formato que un elemento de `heap`).
+- Todo `hash` (con signo) trae `hashHex`, que es lo que acepta `object <Clase>@<hashHex>`.
+- Los handles valen mientras dure la conexión con el agente (no se reutilizan entre conexiones); si no, `err El objeto ya no está disponible…`.
+- Si la PC cierra el socket a mitad de una consulta, esta sigue hasta su fin (máx. ~65 s; alloc, su ventana + 65 s) y retiene la ranura y el agente.
