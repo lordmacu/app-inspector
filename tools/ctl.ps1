@@ -30,6 +30,11 @@ if ($CtlArgs.Count -ge 2 -and $CtlArgs[0] -eq 'heap-text') {
     if ($CtlArgs[2].Length -gt 128) { Write-Host 'Texto demasiado largo (máx. 128)'; exit 2 }
     $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2]
 }
+if ($CtlArgs.Count -ge 4 -and $CtlArgs[0] -eq 'find-value') {
+    if ([string]::IsNullOrWhiteSpace($CtlArgs[3])) { Write-Host 'Escribe qué buscar'; exit 2 }
+    if ($CtlArgs[3].Length -gt 128) { Write-Host 'Texto demasiado largo (máx. 128)'; exit 2 }
+    $CtlArgs[3] = ConvertTo-PctText $CtlArgs[3]
+}
 # Clases de arreglo ([I, [Ljava/lang/String;): '[' y ';' no pasan al sh interno (glob y separador de comandos), así que van %XX; el servidor las decodifica.
 if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -in 'heap', 'statics', 'object' -and $CtlArgs[2] -match '[\[;]') {
     $at = $CtlArgs[2].LastIndexOf('@')

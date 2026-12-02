@@ -15,6 +15,8 @@ sealed interface QueryRequest {
     data class Sessions(val pkg: String) : QueryRequest
     /** Contador de retención de escritura (I3): `maxMs`/`p99Ms`/`over15ms`/`count`. Proceso-global; [pkg] solo valida la línea. */
     data class AnalysisPerf(val pkg: String) : QueryRequest
+    /** ¿De dónde salió [text] (ya decodificado)? [session] null = live. */
+    data class FindValue(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean) : QueryRequest
     /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
     data class Follow(val pkg: String, val session: Long?, val hash: Int?, val method: String?) : QueryRequest
 
@@ -228,6 +230,8 @@ object QueryProtocol {
                 p.size == 6 && p[3] == "--method" && p[5] == "--ret" && METHOD_TOKEN.matches(p[4]) -> QueryRequest.Follow(pkg, p[2].toLongOrNull(), null, p[4])
                 else -> null
             }
+            p[0] == "find-value" && (p.size == 4 || (p.size == 5 && p[4] == "--ci")) && sessionOf(p[2]).first ->
+                decodeText(p[3])?.let { QueryRequest.FindValue(pkg, sessionOf(p[2]).second, it, p.size == 5) }
             p[0] == "mapping" && p.size == 4 -> {
                 val v = decodeVersion(p[2])
                 val n = p[3].toLongOrNull()

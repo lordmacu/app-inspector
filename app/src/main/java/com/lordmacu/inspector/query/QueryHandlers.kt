@@ -153,6 +153,28 @@ open class QueryHandlers(
         return followJson(store, info.id, names, hash, method)
     }
 
+    /** Dónde apareció [text]: origen (primera aparición como retorno/gancho/red/captura) y recorrido posterior. */
+    open fun findValue(pkg: String, session: Long?, text: String, ignoreCase: Boolean): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        return findValueJson(store, info.id, names, text, ignoreCase)
+    }
+
+    internal fun findValueJson(store: com.lordmacu.inspector.store.SessionStore, sessionId: Long, names: NameResolver, text: String, ignoreCase: Boolean, timeoutMs: Long = FOLLOW_TIMEOUT_MS): ByteArray {
+        val r = try {
+            runBlocking { withTimeoutOrNull(timeoutMs) { com.lordmacu.inspector.analysis.ValueOrigin.find(store, sessionId, text, names, !ignoreCase) } }
+        } catch (e: SessionDeletedException) {
+            throw QueryException("la sesión $sessionId ya no existe")
+        } catch (e: com.lordmacu.inspector.analysis.IndexFailedException) {
+            throw QueryException("no se pudo indexar la sesión $sessionId: ${e.message}")
+        } ?: throw QueryException("la sesión $sessionId sigue indexándose: vuelve a intentarlo en un momento")
+        fun hit(h: com.lordmacu.inspector.analysis.ValueHit?) = if (h == null) "null" else
+            "{\"ts\":${h.ts},\"src\":${h.src},\"seq\":${h.seq},\"role\":${h.role},\"tid\":${h.tid},\"label\":${Json.quote(h.label)},\"value\":${Json.quote(h.value)}}"
+        return ("{\"query\":${Json.quote(r.query)},\"first\":${hit(r.first)},\"origin\":${hit(r.origin)},\"outsideTrace\":${r.outsideTrace}," +
+            "\"path\":[${r.path.joinToString(",") { hit(it) }}],\"total\":${r.total},\"truncated\":${r.truncated}}").toByteArray()
+    }
+
     /**
      * Cuerpo de `follow` sobre una sesión concreta (separado para probarlo sin servicio). `truncated` = hay más apariciones que
      * las [MAX_FOLLOW] listadas.
