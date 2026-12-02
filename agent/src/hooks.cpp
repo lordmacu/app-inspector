@@ -67,12 +67,20 @@ struct Armed {
   jweak cls = nullptr;         // captura: clase que declara el metodo; si se descargo, el jmethodID pudo reutilizarse
   bool wantId = false;         // THIS_ID o ID_FIELD en alguna fase (el objId se fija en la entrada)
   jfieldID idField = nullptr;  // ID_FIELD resuelto en la clase del metodo (nullptr: el objId es el de this)
+  // Breakpoints puestos de verdad (fase 6): false si su categoria estaba apagada al armar o se apago despues. Lo cambian
+  // arm() y hooksSetCategoryEnabled con gArmMu; el callback lo lee para ignorar un disparo de un armado apagado.
+  std::atomic<bool> bpOn{false};
 };
+
+// Tope por segundo de cada gancho async (por metodo armado): medido en Kino, ver
+// docs/notes/2026-12-01-ganchos-async-android15.md. Lo que excede se cuenta como descarte (HotCap) y su retorno no sale.
+constexpr int kAsyncCap = 0;
 
 // Ganchos que una app puede disparar miles de veces por segundo.
 int hotCap(const HookSpec& h) {
   std::string_view cat(h.category), name(h.name);
   if (cat == "log" || cat == "sql" || name == "prefs.get") return 300;
+  if (cat == "async") return kAsyncCap;
   return 0;
 }
 
@@ -403,6 +411,12 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   Armed* pub = a.release();
   gArmed[idx].store(pub, std::memory_order_release);
   gArmedN.store(idx + 1, std::memory_order_release);
+  // Categoria apagada (async sin captura): queda publicado sin breakpoints; hooksSetCategoryEnabled los pone despues.
+  if (!hooksCategoryEnabled(h.category)) {
+    HLOG("gancho %u armado sin breakpoints (categoria %s apagada)", hookWireId(id, gCount), h.category);
+    return;
+  }
+  pub->bpOn.store(true, std::memory_order_release);  // antes del primero: ningun disparo se ignora
 
   std::vector<jlocation> set;  // los que puso este armado (para deshacerlos si falla alguno)
   bool ok = true;
@@ -1332,6 +1346,8 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
     have = tSaved.popMatch(depth, c.a, saved, [&](Saved& e) { releaseDropped(c, e, depth + 1); });
   SavedGuard guard{c.jni, have ? &saved : nullptr};  // se suelta aunque emitHook lance
   if (!have && c.a->cap && c.a->saveEntry) return;  // su entrada se descarto por el tope (ya contado)
+  // async: un retorno sin su entrada (categoria encendida a mitad de la llamada) desalinearia la pila de AsyncPairer.
+  if (!have && c.a->saveEntry && std::strcmp(h.category, "async") == 0) return;
   if ((have && saved.skip) || (!have && (h.flags & kHookInner))) return;  // callado (o sin su entrada: no se sabe)
   bool usable = have && !saved.ambiguous;
   for (uint8_t i = 0; i < h.onReturn.n; i++)
@@ -1911,6 +1927,7 @@ static void fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
       gHitNs[id].fetch_add(nowNanos() - t0, std::memory_order_relaxed);
     }
   } stat{a->hook, gStats ? nowNanos() : 0};
+  if (!a->bpOn.load(std::memory_order_acquire)) return;  // categoria apagada (breakpoint ajeno compartido o en vuelo)
   const HookSpec& h = gTable[a->hook];
   if (loc == 0 && a->entryBp && h.onFire) h.onFire();  // antes de cualquier retorno temprano
   if (a->capture) {  // sin estado entre la entrada y el retorno: cada disparo copia lo suyo
@@ -2116,6 +2133,89 @@ void hookFrameDone() { releaseHookFrameIfBig(); }
 void hooksOnThreadEnd(JNIEnv* jni) {
   tSaved.clear([&](Saved& e) { releaseSaved(jni, e); });
   copyThreadEnd();
+}
+
+// --- Categorias activables (fase 6) ---
+
+namespace {
+struct Toggle {
+  const char* name;
+  std::atomic<bool> on;
+};
+Toggle gToggles[] = {{"async", {false}}};  // las demas categorias no se apagan
+
+Toggle* toggleFor(const char* category) {
+  for (Toggle& t : gToggles)
+    if (category && std::strcmp(t.name, category) == 0) return &t;
+  return nullptr;
+}
+
+// Lugares con breakpoint de un armado: la entrada (location 0) y los return* (como arm()).
+std::vector<jlocation> bpLocations(const Armed& a) {
+  std::vector<jlocation> v;
+  if (a.entryBp) v.push_back(0);
+  for (const ReturnSite& s : a.sites)
+    if (!(s.location == 0 && a.entryBp)) v.push_back(s.location);
+  return v;
+}
+
+// Otro armado encendido del mismo metodo usa esa location (p. ej. una captura): no se le quita el breakpoint.
+bool locationShared(const Armed* self, jlocation loc) {
+  for (int i = 0; i < std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed); i++) {
+    const Armed* o = gArmed[i].load(std::memory_order_acquire);
+    if (!o || o == self || o->m != self->m || !o->bpOn.load(std::memory_order_acquire)) continue;
+    for (jlocation l : bpLocations(*o))
+      if (l == loc) return true;
+  }
+  return false;
+}
+}  // namespace
+
+bool hooksCategoryEnabled(const char* category) {
+  const Toggle* t = toggleFor(category);
+  return !t || t->on.load(std::memory_order_acquire);
+}
+
+void hooksSetCategoryEnabled(jvmtiEnv* ti, const char* category, bool on) {
+  Toggle* t = toggleFor(category);
+  if (!t) return;
+  std::lock_guard<std::mutex> g(gArmMu);  // contra arm(): o ve la categoria nueva o su Armed ya esta en gArmed
+  t->on.store(on, std::memory_order_release);
+  if (!gTable) return;
+  int set = 0, cleared = 0, failed = 0;
+  for (int i = 0; i < std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed); i++) {
+    Armed* a = gArmed[i].load(std::memory_order_acquire);
+    if (!a || std::strcmp(gTable[a->hook].category, t->name) != 0) continue;
+    switch (bpActionFor(true, a->bpOn.load(std::memory_order_acquire), on)) {
+      case BpAction::None: break;
+      case BpAction::Set: {
+        a->bpOn.store(true, std::memory_order_release);  // antes del primero, como arm()
+        std::vector<jlocation> done;
+        bool ok = true;
+        for (jlocation loc : bpLocations(*a)) {
+          jvmtiError e = ti->SetBreakpoint(a->m, loc);
+          if (e == JVMTI_ERROR_NONE) done.push_back(loc);
+          else if (e != JVMTI_ERROR_DUPLICATE) { ok = false; break; }
+        }
+        if (ok) { set++; break; }
+        // Fallo parcial: nada a medias; el armado sigue publicado y apagado (se reintenta al volver a encender).
+        a->bpOn.store(false, std::memory_order_release);
+        for (jlocation loc : done)
+          if (!locationShared(a, loc)) ti->ClearBreakpoint(a->m, loc);
+        failed++;
+        HLOG("gancho %u: SetBreakpoint fallo al encender la categoria %s", hookWireId(a->hook, gCount), t->name);
+        break;
+      }
+      case BpAction::Clear:
+        a->bpOn.store(false, std::memory_order_release);  // un disparo en vuelo ya no emite
+        for (jlocation loc : bpLocations(*a))
+          if (!locationShared(a, loc)) ti->ClearBreakpoint(a->m, loc);
+        cleared++;
+        break;
+    }
+  }
+  HLOG("categoria %s %s: %d metodos con breakpoints, %d sin, %d fallidos", t->name, on ? "encendida" : "apagada", set,
+       cleared, failed);
 }
 
 }  // namespace insp

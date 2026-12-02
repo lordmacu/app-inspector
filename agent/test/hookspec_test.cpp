@@ -280,3 +280,27 @@ TEST_CASE("capture: la identidad lleva el nombre y no coincide con un gancho com
   HookSpec t3[1] = {cap};
   CHECK(findSameHook(t3, 1, 0, false, common) == -1);
 }
+
+TEST_CASE("lineas dinamicas de corrutinas (AsyncHookPlanner): parsean con categoria async") {
+  const char* lines[] = {
+      "Lkotlinx/coroutines/DispatchedTask;|run|()V|async|async.co.run|this|id",
+      "Lkotlinx/coroutines/scheduling/CoroutineScheduler;|dispatch|(Ljava/lang/Runnable;Lkotlinx/coroutines/scheduling/"
+      "TaskContext;Z)V|async|async.co.post|arg0|",
+      "Lkotlinx/coroutines/scheduling/CoroutineScheduler;|dispatch|(Ljava/lang/Runnable;ZZ)V|async|async.co.post|arg0|",
+      "Lkotlinx/coroutines/android/HandlerContext;|dispatch|(Lkotlin/coroutines/CoroutineContext;Ljava/lang/Runnable;)V|"
+      "async|async.co.post|arg1|",
+  };
+  for (const char* l : lines) {
+    HookSpec h{};
+    std::string err;
+    REQUIRE_MESSAGE(parseHookLine(l, h, err), l << " -> " << err);
+    CHECK(std::string(h.category) == "async");
+    REQUIRE(h.onEntry.n == 1);  // el objeto traspasado, primer valor
+    CHECK((h.onEntry.steps[0].op == StepOp::This || h.onEntry.steps[0].op == StepOp::Arg));
+  }
+  HookSpec run{};
+  std::string err;
+  REQUIRE(parseHookLine(lines[0], run, err));
+  REQUIRE(run.onReturn.n == 1);
+  CHECK(run.onReturn.steps[0].op == StepOp::ThisId);
+}

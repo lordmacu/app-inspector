@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.lordmacu.inspector.capture.CaptureConfig
 import com.lordmacu.inspector.capture.CapturePlanner
+import com.lordmacu.inspector.mapping.AsyncHookPlanner
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.mapping.deob
 import com.lordmacu.inspector.store.FilterSet
@@ -207,7 +208,7 @@ class SessionControllerTest {
         val c = withMapping(HelloLink(3, sent), "com.h3")
         awaitState(c, "com.h3", SessionState.ENDED)
         assertTrue(sent.any { it.contentEquals(Commands.filters(listOf("com.real.", "x."), emptyList())) })
-        assertTrue(sent.any { it.contentEquals(Commands.hooksAdd(1, ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines)) })
+        assertTrue(sent.any { it.contentEquals(Commands.hooksAdd(1, ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines + AsyncHookPlanner.plan(null).lines)) })
     }
 
     @Test fun helloV2SendsNoHooksAdd() = runBlocking {
@@ -240,7 +241,7 @@ class SessionControllerTest {
         c.launch("com.cf", false)
         awaitState(c, "com.cf", SessionState.DISCONNECTED)
         assertEquals(1, cfgs.size)
-        val lines = ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines
+        val lines = ScreenHookPlanner.plan(deob("com.real.A -> x.y.a:\n")).lines + AsyncHookPlanner.plan(null).lines
         assertEquals(lines.joinToString("") { "hook $it\n" } + "inc com.real.\ninc x.\n", cfgs[0])
         c.reconnect("com.cf")
         awaitState(c, "com.cf", SessionState.DISCONNECTED)

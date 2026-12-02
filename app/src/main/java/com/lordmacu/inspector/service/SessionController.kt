@@ -3,8 +3,10 @@ package com.lordmacu.inspector.service
 import com.lordmacu.inspector.capture.CaptureConfig
 import com.lordmacu.inspector.capture.CapturePlanner
 import com.lordmacu.inspector.daemon.InspectorDaemon
+import com.lordmacu.inspector.mapping.AsyncHookPlanner
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.FilterTranslator
+import com.lordmacu.inspector.mapping.Plan
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.FilterSet
@@ -142,7 +144,8 @@ class SessionController(
             } catch (e: OutOfMemoryError) {
                 notices += "El mapping de R8 es demasiado grande: se usan los nombres reales"; null
             }
-            val plan = ScreenHookPlanner.plan(d)
+            // Pantallas (androidx) + corrutinas (async, fase 6): mismo archivo de arranque y mismo HOOKS_ADD.
+            val plan = ScreenHookPlanner.plan(d).let { s -> AsyncHookPlanner.plan(d).let { a -> Plan(s.lines + a.lines, s.skipped + a.skipped) } }
             // Capturas de objetos (nota: el archivo de arranque cuenta como mucho 256 ganchos en el agente, kLaunchMaxHooks; las que sobren se reponen con el HOOKS_ADD): planAll (real -> ofuscado, nombres únicos); las que no tienen línea quedan visibles con su motivo.
             val capPlans = try { CapturePlanner.planAll(captureConfigs(pkg), d) } catch (e: Exception) {
                 notices += "No se pudieron leer las capturas de objetos (${e.message})"; emptyList()

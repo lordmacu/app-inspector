@@ -93,6 +93,7 @@ const HookSpec kHooks[] = {
 
 #include "eventhooks.inc"
 #include "screenhooks.inc"
+#include "asynchooks.inc"
 
 // Descriptor de un tipo de campo bien formado (una sola entrada).
 bool isFieldDesc(std::string_view d) {
@@ -227,11 +228,13 @@ bool sameId(const Step* a, const Step* b) {
 
 const HookSpec* hookTable(size_t* count) {
   // Tabla unica = ganchos de prueba/red (kHooks) + eventos (kEventHooks, eventhooks.inc) + pantalla e interfaz
-  // (kScreenHooks, screenhooks.inc, al final: no mueve los hookId de antes); hookId = indice aqui.
+  // (kScreenHooks, screenhooks.inc) + traspasos entre hilos (kAsyncHooks, asynchooks.inc, al final: ninguna seccion
+  // nueva mueve los hookId de antes); hookId = indice aqui.
   static const std::vector<HookSpec> all = [] {
     std::vector<HookSpec> v(std::begin(kHooks), std::end(kHooks));
     v.insert(v.end(), std::begin(kEventHooks), std::end(kEventHooks));
     v.insert(v.end(), std::begin(kScreenHooks), std::end(kScreenHooks));
+    v.insert(v.end(), std::begin(kAsyncHooks), std::end(kAsyncHooks));
     return v;
   }();
   if (count) *count = all.size();
