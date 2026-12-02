@@ -70,7 +70,7 @@ private const val MAX_SHOWN = 2_000
 @Composable
 internal fun ObjectPanel(ctrl: BubbleController, pkg: String, sessionId: Long, target: Follow, onBack: () -> Unit) {
     val store = remember(pkg) { ctrl.storeFor(pkg) }
-    val names = rememberNames(ctrl, pkg)
+    val names = rememberNames(ctrl, pkg, sessionId)
     var progress by remember(target, sessionId) { mutableStateOf<Float?>(0f) }  // null = indexado
     var error by remember(target, sessionId) { mutableStateOf<String?>(null) }
     var summary by remember(target, sessionId) { mutableStateOf<ObjectSummary?>(null) }

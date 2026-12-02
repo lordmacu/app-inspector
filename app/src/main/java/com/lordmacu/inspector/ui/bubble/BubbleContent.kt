@@ -163,7 +163,7 @@ fun PanelContent(ctrl: BubbleController) {
                             value = ctrl.feedsResult(p, s.sessionId)
                         }
                         val res = r
-                        val names = rememberNames(ctrl, p)
+                        val names = rememberNames(ctrl, p, s.sessionId)
                         when {
                             res == null -> Starting()
                             res.isFailure -> Text(
