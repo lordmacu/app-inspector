@@ -6,6 +6,7 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <vector>
 
 #include "emitter.h"
 #include "hooks.h"
@@ -65,8 +66,11 @@ ValueRule* allocRule() {
   return r;
 }
 
-// Ya despublicada: espera a que ningun disparo la use (son microsegundos) y suelta su objeto. Si no se suelta en 1 s
-// (un hilo suspendido a mitad de un disparo), se deja tal cual: nunca se borra algo en uso.
+// Una regla despublicada a la espera de retiro.
+struct Retiring { ValueRule* r; bool releaseObj; };
+
+// Cascaron recien creado o pendiente (users == 0 garantizado: nunca se fijo con pin): la espera es instantanea, asi que
+// retire() se puede llamar con gMu tomado (lo usa resolveIn). Para reglas INSTALADAS ver dropSlot/retireAll.
 void retire(JNIEnv* jni, ValueRule* r, bool releaseObj) {
   for (int i = 0; i < 1000 && r->users.load(std::memory_order_seq_cst) != 0; i++) usleep(1000);
   if (r->users.load(std::memory_order_seq_cst) != 0) {
@@ -78,6 +82,26 @@ void retire(JNIEnv* jni, ValueRule* r, bool releaseObj) {
   try { gFree.push_back(r); } catch (...) {}
 }
 
+// Sin gMu (fase 7, Task 4): espera a que ningun disparo use cada regla (hasta 1 s c/u) y la suelta. La espera va FUERA de
+// gMu porque ahora un hilo puede quedar fijado en un disparo mientras esta en pausa dentro de un callback; esperarlo con
+// gMu tomado colgaria todas las altas/bajas hasta 1 s por regla. gFree se toca bajo gMu (como allocRule). Si no se suelta
+// en 1 s, se deja tal cual: nunca se borra algo en uso.
+void retireAll(JNIEnv* jni, std::vector<Retiring>& items) {
+  for (Retiring& it : items) {
+    ValueRule* r = it.r;
+    for (int i = 0; i < 1000 && r->users.load(std::memory_order_seq_cst) != 0; i++) usleep(1000);
+    if (r->users.load(std::memory_order_seq_cst) != 0) {
+      RLOG("intervenir: regla %u en uso al quitarla; se deja sin liberar", r->id);
+      continue;
+    }
+    if (it.releaseObj && r->obj && jni) jni->DeleteGlobalRef(r->obj);
+    r->obj = nullptr;
+    std::lock_guard<std::mutex> g(gMu);
+    try { gFree.push_back(r); } catch (...) {}
+  }
+  items.clear();  // reusable: el llamador puede volver a recolectar en el mismo vector
+}
+
 int slotOf(uint16_t id) {  // con gMu
   for (size_t i = 0; i < kMaxRules; i++) {
     ValueRule* r = gSlots[i].load(std::memory_order_relaxed);
@@ -86,14 +110,14 @@ int slotOf(uint16_t id) {  // con gMu
   return -1;
 }
 
-// Con gMu: despublica la ranura i y suelta su regla (y su breakpoint).
-void dropSlot(JNIEnv* jni, size_t i) {
+// Con gMu: despublica la ranura i y quita su breakpoint; encola la regla para retiro FUERA de gMu (ver retireAll).
+void dropSlot(size_t i, std::vector<Retiring>& out) {
   ValueRule* r = gSlots[i].load(std::memory_order_relaxed);
   if (!r) return;
   gSlots[i].store(nullptr, std::memory_order_seq_cst);
   if (r->m) bpmux().remove(r->m, 0, BpListener{BpKind::Rule, r->id});
   else gPending.fetch_sub(1);
-  retire(jni, r, true);
+  try { out.push_back({r, true}); } catch (...) {}
 }
 
 std::string valueDetail(const ValueRule& r) {
@@ -250,10 +274,11 @@ IvReply ivRulesSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
     return fail(8, "el objeto no es un " + desc);
   }
   size_t slot = kMaxRules;
+  std::vector<Retiring> retiring;
   {
     std::lock_guard<std::mutex> g(gMu);
     int old = slotOf(c.id);
-    if (old >= 0) dropSlot(jni, static_cast<size_t>(old));
+    if (old >= 0) dropSlot(static_cast<size_t>(old), retiring);
     for (size_t i = 0; i < kMaxRules && slot == kMaxRules; i++)
       if (!gSlots[i].load(std::memory_order_relaxed)) slot = i;
     ValueRule* r = slot < kMaxRules ? allocRule() : nullptr;
@@ -270,6 +295,7 @@ IvReply ivRulesSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
     gPending.fetch_add(1);
     gSlots[slot].store(r, std::memory_order_seq_cst);  // pendiente: ClassPrepare ya la puede resolver
   }
+  retireAll(jni, retiring);  // la regla vieja reemplazada: su espera va fuera de gMu
   // Clase ya cargada: se busca sin el lock (GetLoadedClasses tarda) y se resuelve con el lock.
   jint n = 0;
   jclass* ks = nullptr;
@@ -288,7 +314,7 @@ IvReply ivRulesSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
           st = resolveIn(ti, jni, ks[i], slot, why);
           if (st != 0) {
             ValueRule* r = gSlots[slot].load(std::memory_order_relaxed);
-            if (r) dropSlot(jni, slot);  // pendiente o instalada a medias: fuera, con su objeto
+            if (r) dropSlot(slot, retiring);  // pendiente o instalada a medias: fuera, con su objeto
           }
         }
         done = true;
@@ -298,6 +324,7 @@ IvReply ivRulesSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
     }
     dealloc(ti, ks);
   }
+  retireAll(jni, retiring);
   if (st != 0) return fail(st, why);
   std::lock_guard<std::mutex> g(gMu);
   ValueRule* r = gSlots[slot].load(std::memory_order_relaxed);
@@ -308,9 +335,14 @@ IvReply ivRulesSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
 
 IvReply ivRulesClear(jvmtiEnv*, JNIEnv* jni, uint16_t id) {
   IvReply rep;
-  std::lock_guard<std::mutex> g(gMu);
-  int i = slotOf(id);
-  if (i >= 0) dropSlot(jni, static_cast<size_t>(i));
+  std::vector<Retiring> retiring;
+  int i;
+  {
+    std::lock_guard<std::mutex> g(gMu);
+    i = slotOf(id);
+    if (i >= 0) dropSlot(static_cast<size_t>(i), retiring);
+  }
+  retireAll(jni, retiring);
   rep.count = i >= 0 ? 1 : 0;
   rep.msg = i >= 0 ? "quitada" : "no había regla con ese id";
   return rep;
@@ -325,24 +357,32 @@ size_t ivRulesCount() {
 void ivRulesClearAll(jvmtiEnv*, uint8_t) {
   JNIEnv* jni = nullptr;
   if (gVm) gVm->GetEnv(reinterpret_cast<void**>(&jni), JNI_VERSION_1_6);
-  std::lock_guard<std::mutex> g(gMu);
-  for (size_t i = 0; i < kMaxRules; i++) dropSlot(jni, i);
+  std::vector<Retiring> retiring;
+  {
+    std::lock_guard<std::mutex> g(gMu);
+    for (size_t i = 0; i < kMaxRules; i++) dropSlot(i, retiring);
+  }
+  retireAll(jni, retiring);
 }
 
 void ivRulesOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
   if (gPending.load(std::memory_order_acquire) <= 0) return;
   char* sig = nullptr;
   if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) { dealloc(ti, sig); return; }
-  std::lock_guard<std::mutex> g(gMu);
-  for (size_t i = 0; i < kMaxRules; i++) {
-    ValueRule* p = gSlots[i].load(std::memory_order_relaxed);
-    if (!p || p->m || p->classSig != sig) continue;
-    std::string why;
-    if (resolveIn(ti, jni, k, i, why) != 0) {
-      if (ValueRule* r = gSlots[i].load(std::memory_order_relaxed)) eventFor(8, *r, "no se pudo instalar (" + why + ")");
-      dropSlot(jni, i);
+  std::vector<Retiring> retiring;
+  {
+    std::lock_guard<std::mutex> g(gMu);
+    for (size_t i = 0; i < kMaxRules; i++) {
+      ValueRule* p = gSlots[i].load(std::memory_order_relaxed);
+      if (!p || p->m || p->classSig != sig) continue;
+      std::string why;
+      if (resolveIn(ti, jni, k, i, why) != 0) {
+        if (ValueRule* r = gSlots[i].load(std::memory_order_relaxed)) eventFor(8, *r, "no se pudo instalar (" + why + ")");
+        dropSlot(i, retiring);
+      }
     }
   }
+  retireAll(jni, retiring);
   dealloc(ti, sig);
 }
 
