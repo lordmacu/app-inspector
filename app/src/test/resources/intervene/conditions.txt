@@ -1,0 +1,38 @@
+# ok|bad <condición>  (copia de agent/test/data/conditions.txt; el controlador unifica al unir)
+ok arg0 == 21
+ok arg0==21
+ok arg1 != -5
+ok arg0 == true
+ok arg0 == false
+ok arg2 == null
+ok arg0 != null
+ok arg0 == "hola"
+ok arg0 == "con \"comillas\""
+ok arg0 == "a == b"
+ok this.nombre:Ljava/lang/String; != "x"
+ok this.mItems:Ljava/util/List;.size:I == 0
+ok arg1.id:J == 9000000000
+ok arg0.a:La/B;.b:Lc/D;.e:Z == true
+ok this.arr:[I != null
+ok this.x:I == 3
+bad arg0
+bad arg0 =
+bad arg0 = 21
+bad arg0 === 21
+bad arg == 21
+bad argx == 21
+bad arg0 ==
+bad arg0 == abc
+bad arg0 == 1.5
+bad arg0 == "sin cerrar
+bad arg0 == 21 extra
+bad this == 1
+bad this.nombre == "x"
+bad this.nombre: == "x"
+bad this.nombre:Q == "x"
+bad this.:I == 1
+bad this.x:I.y:I == 1
+bad this.a:La;.b:La;.c:La;.d:I == 1
+bad foo.bar:I == 1
+bad arg0 && arg1 == 1
+bad 21 == arg0
