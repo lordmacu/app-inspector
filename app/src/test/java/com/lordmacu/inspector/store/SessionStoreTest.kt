@@ -440,7 +440,7 @@ class SessionStoreTest {
             db.version = 5
         }
         val s = SessionStore(ctx, "com.mig5").also { it.indexObjects = false }
-        assertEquals(6, s.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
         assertEquals(2, s.events(1, 0, 10).size); assertEquals(1, s.hooks(1, 0, 10, "net").size)
         assertEquals(1, s.methods(1).size); assertEquals(1, s.screens(1).size)
         assertEquals(1, s.readableDatabase.rawQuery("SELECT COUNT(*) FROM obj_refs", null).use { it.moveToFirst(); it.getInt(0) })
@@ -452,6 +452,43 @@ class SessionStoreTest {
         assertEquals(1, MemoryStore.histos(s, 1).size)
         s.delete(1)
         assertEquals(0, MemoryStore.histos(s, 1).size)
+    }
+
+    @Test fun migratesV7ToV8WithoutLoss() {
+        val f = ctx.getDatabasePath("com.mig7.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            // El DDL v7 = el vigente sin las tablas de intervención (v8 solo agrega tablas).
+            SessionStore.createSchema(db)
+            for (t in listOf("iv_rules", "iv_log", "iv_parks")) db.execSQL("DROP TABLE $t")
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped,event_count,hook_count) VALUES(1,'a','1.0',10,100,200,2,2,1)")
+            db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
+            val p = ValueCodec.encode(WireValue.Void)
+            for (seq in 1..2) db.execSQL("INSERT INTO events VALUES(1,?,1,?,1,0,4,0,?)", arrayOf<Any>(seq, seq, p))
+            db.execSQL("INSERT INTO hook_defs VALUES(1,1,'net','tls.read')")
+            db.execSQL("INSERT INTO hooks VALUES(1,1,1,1,1,0,0,'net',?)", arrayOf<Any>(ValueCodec.encodeList(emptyList())))
+            db.execSQL("INSERT INTO screens VALUES(1,1,'activity','Main',5,NULL,1,NULL,1,NULL)")
+            db.execSQL("INSERT INTO obj_refs VALUES(1,9,0,1,0)")
+            db.execSQL("INSERT INTO heap_histos VALUES(1,1,5,1,10,100,7)")
+            db.execSQL("CREATE TABLE val_fts_1(t TEXT)")  // tabla de la fase 6: la migración no la toca
+            db.execSQL("INSERT INTO val_fts_1(t) VALUES('hola')")
+            db.version = 7
+        }
+        val s = SessionStore(ctx, "com.mig7").also { it.indexObjects = false }
+        assertEquals(8, s.readableDatabase.version)
+        assertEquals(2, s.events(1, 0, 10).size); assertEquals(1, s.hooks(1, 0, 10, "net").size)
+        assertEquals(1, s.methods(1).size); assertEquals(1, s.screens(1).size)
+        fun count(t: String) = s.readableDatabase.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }
+        assertEquals(1, count("obj_refs")); assertEquals(1, count("heap_histos")); assertEquals(1, count("val_fts_1"))
+        for (t in listOf("iv_rules", "iv_log", "iv_parks")) assertEquals(t, 0, count(t))
+        // y se puede registrar intervención en la sesión vieja; borrarla limpia todo
+        InterventionStore.addLog(s, 1, IvLogRow(1, 1, 1, 1, 1, 1, "x"))
+        assertEquals(1, InterventionStore.log(s, 1, 0, 10).size)
+        s.delete(1)
+        assertEquals(0, count("iv_log"))
+        s.close()
+        // idempotente: reabrir no falla ni duplica
+        SessionStore(ctx, "com.mig7").also { it.indexObjects = false }.readableDatabase.close()
     }
 
     /** Guarda para fases futuras: la base migrada desde v4 y la recién creada deben tener el MISMO esquema. */

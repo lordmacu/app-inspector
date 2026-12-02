@@ -11,6 +11,12 @@ class LaunchConfigWriterTest {
         assertEquals("hook La;|m|()V|screen|a.b|this|\ninc com.x.\nexc a.b.\n", t)
     }
 
+    @Test fun allowInterveneIsALineAndNeverNull() {
+        assertEquals("allow intervene\n", LaunchConfigWriter.text(emptyList(), null, true))
+        assertEquals("allow intervene\nhook La;|m\n", LaunchConfigWriter.text(listOf("La;|m"), null, true))
+        assertNull(LaunchConfigWriter.text(emptyList(), null, false))
+    }
+
     @Test fun nothingToSayIsNull() {
         assertNull(LaunchConfigWriter.text(emptyList(), FilterSet(emptyList(), emptyList())))
         assertNull(LaunchConfigWriter.text(emptyList(), null))

@@ -22,6 +22,8 @@ object HookToNetChunk {
     private val IN_OPS = setOf("read", "recv", "receive", "unwrap")
     private val OUT_OPS = setOf("write", "send", "wrap")
     const val CONN = "net.conn"
+    /** HOOK sintético del agente: un trozo de respuesta falsa servido como lectura entrante (mismo `objId` que la conexión). */
+    const val IV_READ = "net.iv.read"
 
     /** Destino de una conexión (HOOK `net.conn`: host STRING, port INT, tls BOOL). [host] vacío = desconocido. */
     class Conn(val connId: Long, val host: String, val port: Int, val tls: Boolean) {
@@ -51,6 +53,7 @@ object HookToNetChunk {
     private class Parsed(val layer: String, val incoming: Boolean, val tls: Boolean)
 
     private fun parse(name: String): Parsed? {
+        if (name == IV_READ) return Parsed("net", true, false)  // el `tls` real sale de su net.conn (ver map)
         val lower = name.lowercase()
         val layer = lower.substringBefore('.')
         var op = lower.substringAfterLast('.').trim()
@@ -70,17 +73,18 @@ object HookToNetChunk {
         def.category == CATEGORY && (def.name == CONN || parse(def.name) != null)
 
     /** null si no es un gancho de red reconocido o no trae bytes (la fase no importa: cada gancho trae uno solo). */
-    fun map(h: AgentMessage.Hook, def: AgentMessage.HookDef?): Mapped? {
+    fun map(h: AgentMessage.Hook, def: AgentMessage.HookDef?, conn: Conn? = null): Mapped? {
         if (def == null || def.category != CATEGORY) return null
         val p = parse(def.name) ?: return null
         val b = h.values.firstOrNull { it is WireValue.Bytes } as WireValue.Bytes? ?: return null
         if (b.data.isEmpty()) return null
         val truncated = b.truncated || b.totalLen > b.data.size
         val origLen = b.totalLen.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val served = def.name == IV_READ
         return Mapped(
             NetChunk(
-                connId = h.objId, outgoing = !p.incoming, bytes = b.data, ts = h.ts, tls = p.tls,
-                truncated = truncated, origLen = origLen,
+                connId = h.objId, outgoing = !p.incoming, bytes = b.data, ts = h.ts, tls = if (served) conn?.tls ?: false else p.tls,
+                truncated = truncated, origLen = origLen, served = served,
             ),
             truncated = truncated,
             origLen = origLen,

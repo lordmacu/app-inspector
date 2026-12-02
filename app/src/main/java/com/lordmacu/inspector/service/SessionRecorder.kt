@@ -134,6 +134,7 @@ class SessionRecorder(
                                 publish()
                             }
                             is AgentMessage.Reply, is AgentMessage.AgentCaps -> { release(u); runCatching { onControl(m) } }
+                            is AgentMessage.IvParked, is AgentMessage.IvResumed, is AgentMessage.IvEvent -> { release(u); runCatching { onControl(m) } }
                             is AgentMessage.Dropped -> { release(u); dropped = m.total; hookDropped = m.hooks; publish() }
                             is AgentMessage.NativeLibs -> {  // el último conjunto reemplaza (puede repetirse); no pasa por appendBatch
                                 release(u)

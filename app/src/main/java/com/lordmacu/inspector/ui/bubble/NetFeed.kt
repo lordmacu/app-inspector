@@ -132,7 +132,7 @@ internal class NetState(
                 warn("red: gancho net no reconocido '${def.name}' (#${def.hookId}); se ignora")
             }
             HookToNetChunk.conn(r.hook, def)?.let { peers[it.connId] = it; continue }
-            val m = try { HookToNetChunk.map(r.hook, def) } catch (e: Exception) { null } ?: continue
+            val m = try { HookToNetChunk.map(r.hook, def, peers[r.hook.objId]) } catch (e: Exception) { null } ?: continue
             for (x in reorder.offer(m)) changed = process(x) or changed
         }
         changed = expire() or changed
