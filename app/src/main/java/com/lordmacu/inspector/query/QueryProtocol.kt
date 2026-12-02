@@ -123,7 +123,7 @@ object QueryProtocol {
     }
 
     private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
-        "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 1000)?.let { QueryRequest.HeapHisto(pkg, it) } }
+        "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
         "heap" -> if (p.size < 3 || !CLASS_TOKEN.matches(p[2])) null
             else opts(p, 3, setOf("--max"), setOf("--sub"))?.let { o -> num(o["--max"], 200, 1, 1000)?.let { QueryRequest.Heap(pkg, p[2], it, "--sub" in o) } }
         "object" -> if (p.size < 3) null else opts(p, 3, setOf("--field", "--from"), emptySet())?.let { o ->

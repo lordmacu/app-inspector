@@ -242,10 +242,10 @@ open class QueryHandlers(
     }
 
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
-    private fun <T> mem(timeoutMs: Long = MEM_TIMEOUT_MS, f: suspend () -> T): T = try {
+    private fun <T> mem(timeoutMs: Long = MEM_TIMEOUT_MS, openingField: Boolean = false, f: suspend () -> T): T = try {
         runBlocking { withTimeout(timeoutMs) { f() } }
     } catch (e: MemoryException) {
-        throw QueryException(e.message ?: "error de memoria")
+        throw QueryException(if (e.status == 6 && openingField) "No se puede abrir ese campo: es primitivo, String o null, o el índice no existe" else e.message ?: "error de memoria")
     } catch (e: TimeoutCancellationException) {
         throw QueryException("tiempo agotado: la app no respondió a la consulta de memoria")
     } catch (e: IllegalArgumentException) {
@@ -256,16 +256,19 @@ open class QueryHandlers(
     open fun memory(req: QueryRequest.MemoryQuery): ByteArray = when (req) {
         is QueryRequest.HeapHisto -> {
             val (repo, sid) = memoryRepo(req.pkg)
-            val h = mem { repo.histo() }
-            MemoryJson.histo(sid, h.pauseNs, h.objects, h.bytes, h.rows.take(req.top))
+            val h = mem { repo.histo(req.top) }
+            MemoryJson.histo(sid, h.pauseNs, h.objects, h.bytes, h.rows)
         }
         is QueryRequest.Heap -> {
             val (repo, sid) = memoryRepo(req.pkg)
-            MemoryJson.heap(sid, req.cls, mem { repo.find(req.cls, req.max, req.sub) })
+            MemoryJson.heap(sid, req.cls, mem {
+                try { repo.find(req.cls, req.max, req.sub) }
+                catch (e: MemoryException) { if (e.status == 3) throw QueryException("La clase ${req.cls} no está cargada en la app (escríbela completa, con su paquete)") else throw e }
+            })
         }
         is QueryRequest.Object -> {
             val (repo, sid) = memoryRepo(req.pkg)
-            mem {
+            mem(openingField = req.field != null) {
                 suspend fun open(h: Long) = repo.open(h, req.field, req.from).let { MemoryJson.opened(sid, it.value, it.truncated, it.pauseNs) }
                 if (req.handle != null) open(req.handle)
                 else {
@@ -285,7 +288,7 @@ open class QueryHandlers(
         }
         is QueryRequest.Statics -> {
             val (repo, sid) = memoryRepo(req.pkg)
-            mem {
+            mem(openingField = req.field != null) {
                 val r = repo.statics(req.cls)
                 // una vista por classloader: con --field se abre la inicializada (o la primera)
                 if (req.field == null) MemoryJson.statics(sid, r.objects, r.truncated, r.pauseNs)
