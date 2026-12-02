@@ -101,7 +101,7 @@ sealed interface MemState<out T> {
 fun statusMessage(status: Int): String = when (status) {
     1 -> "El agente está ocupado con otro pedido; reintenta en un momento"
     2 -> "El agente no soporta esta consulta"
-    3 -> "El objeto ya no existe (el recolector lo liberó)"
+    3 -> "El objeto ya no está disponible (se liberó o la app se reconectó)"
     4 -> "El agente no pudo recorrer la memoria (error del sistema)"
     5 -> "Respuesta cortada por tamaño: se muestra solo lo recibido"
     6 -> "Pedido inválido"
@@ -145,7 +145,7 @@ class MemLoader<T>(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: MemorySourceException) {
-                MemState.Failed(statusMessage(e.status))
+                MemState.Failed(if (e.status == 6 && !e.message.isNullOrBlank()) e.message!! else statusMessage(e.status))
             } catch (e: Exception) {
                 MemState.Failed(GENERIC_ERROR)
             }

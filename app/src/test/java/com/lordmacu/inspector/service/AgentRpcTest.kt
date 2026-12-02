@@ -71,7 +71,7 @@ class AgentRpcTest {
 
     @Test fun statusMapsToSpanishMessages() {
         assertEquals("La app está ocupada con otra consulta de memoria", AgentRpc.statusMessage(1, ""))
-        assertEquals("El objeto ya no existe (lo liberó el recolector)", AgentRpc.statusMessage(3, ""))
+        assertEquals("El objeto ya no está disponible (se liberó o la app se reconectó)", AgentRpc.statusMessage(3, ""))
         assertEquals("Resultado recortado", AgentRpc.statusMessage(5, ""))
         assertEquals("Pedido inválido", AgentRpc.statusMessage(6, ""))
     }
@@ -83,7 +83,7 @@ class AgentRpcTest {
         f.rpc.onMessage(status(f.req(0), 3))
         val e = r.await().exceptionOrNull() as MemoryException
         assertEquals(3, e.status)
-        assertEquals("El objeto ya no existe (lo liberó el recolector)", e.message)
+        assertEquals("El objeto ya no está disponible (se liberó o la app se reconectó)", e.message)
     }
 
     @Test fun timeoutGivesSpanishError() = runTest {

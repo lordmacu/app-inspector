@@ -68,7 +68,8 @@ class MemoryRepo(
     private fun realRows(rows: List<HistoRow>) = rows.map { it.copy(classSig = names.cls(it.classSig)) }
 
     private fun realFrame(f: AllocFrame): List<AllocFrame> =
-        d?.frames(f.cls, f.method, f.line)?.takeIf { it.isNotEmpty() }?.map { AllocFrame(it.className, it.method, it.line) } ?: listOf(f)
+        // Sin línea (release) el marco trae el pc dex: se retraza por pc (solo entradas con rango).
+        (if (f.line <= 0 && f.pc >= 0) d?.frames(f.cls, f.method, f.pc, rangedOnly = true) else d?.frames(f.cls, f.method, f.line))?.takeIf { it.isNotEmpty() }?.map { AllocFrame(it.className, it.method, it.line) } ?: listOf(f)
 
     /**
      * El extracto viene en el campo sintético "(texto)" o "(bytes)". "(posición)" es dónde está la coincidencia en el texto

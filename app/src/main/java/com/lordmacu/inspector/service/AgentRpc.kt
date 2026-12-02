@@ -256,7 +256,7 @@ class AgentRpc(
         fun statusMessage(status: Int, detail: String): String = when (status) {
             1 -> "La app está ocupada con otra consulta de memoria"
             2 -> "Esta app no admite esa consulta de memoria"
-            3 -> "El objeto ya no existe (lo liberó el recolector)"
+            3 -> "El objeto ya no está disponible (se liberó o la app se reconectó)"
             4 -> "El agente no pudo leer la memoria" + if (detail.isNotEmpty()) ": $detail" else ""
             5 -> "Resultado recortado"
             6 -> "Pedido inválido"

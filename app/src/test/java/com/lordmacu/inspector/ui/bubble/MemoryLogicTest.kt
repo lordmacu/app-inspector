@@ -130,6 +130,8 @@ class MemoryLogicTest {
         assertEquals(MemState.Failed(TIMEOUT_MESSAGE), seen.last()); seen.clear()
         l.start { throw MemorySourceException(3) }; runCurrent()
         assertEquals(MemState.Failed(statusMessage(3)), seen.last()); seen.clear()
+        l.start { throw MemorySourceException(6, "La clase no está cargada en la app") }; runCurrent()
+        assertEquals(MemState.Failed("La clase no está cargada en la app"), seen.last()); seen.clear()
         l.start { delay(500); MemReply(listOf(1), truncated = true) }; l.start { MemReply(listOf(2)) }; runCurrent()
         assertEquals(MemState.Data(listOf(2)), seen.last())
     }
