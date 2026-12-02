@@ -14,10 +14,10 @@ import java.util.zip.ZipOutputStream
 object SessionArchive {
     const val FORMAT = 1
 
-    /** Tablas con `session_id` que viajan (la fase 5 y siguientes la amplían). `sessions` va primero: su fila define el id. */
+    /** Tablas con `session_id` que viajan (v6 de memoria y v7 de análisis incluidas; `val_fts_<id>` no). `sessions` va primero: su fila define el id. */
     val TABLES: List<String> = listOf(
         "sessions", "methods", "threads", "events", "hook_defs", "hooks", "screens", "ui_marks", "obj_refs", "ui_snapshots",
-    ) + SessionStore.MEM_TABLES
+    ) + SessionStore.MEM_TABLES + SessionStore.ANA_TABLES
 
     private fun columns(db: SQLiteDatabase, schema: String, table: String): List<String> =
         db.rawQuery("PRAGMA $schema.table_info($table)", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(1)) } }
@@ -50,6 +50,8 @@ object SessionArchive {
                     dst.beginTransaction()
                     try {
                         for (t in TABLES) { check(); copyTable(dst, t, sessionId) }
+                        // la FTS de valores (val_fts_<id>) no viaja: sin marcas de agua, quien abra la copia reindexa desde cero
+                        dst.execSQL("UPDATE main.sessions SET ana_event_seq=0, ana_hook_seq=0")
                         // los ids de capturas salen de la misma foto coherente que la base exportada
                         shotIds = dst.rawQuery("SELECT id FROM ui_snapshots", null).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
                         dst.setTransactionSuccessful()

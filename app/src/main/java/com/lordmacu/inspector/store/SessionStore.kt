@@ -551,7 +551,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         stopIndexers(sessionId)
         val db = writableDatabase
         synchronized(indexLock(sessionId)) {
-            for (table in listOf("hooks", "events") + MEM_TABLES) {
+            for (table in listOf("hooks", "events") + MEM_TABLES + ANA_TABLES) {
                 // Las capturas llevan copias de hasta 60 KB: lotes chicos para no retener el bloqueo de escritura.
                 val batch = if (table == "captures" || table == "capture_text") DELETE_BATCH_CAPTURES else DELETE_BATCH
                 while (db.delete(
@@ -620,6 +620,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 createObjTables(db)
             }
             if (oldVersion < 6) createMemTables(db)
+            if (oldVersion < 7) AnalysisSchema.upgrade(db)
         }
 
         /** Esquema completo vigente (bases nuevas, exportación, fixtures). */
@@ -649,6 +650,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             createScreenTables(db)
             createObjTables(db)
             createMemTables(db)
+            AnalysisSchema.upgrade(db)
         }
 
         /** Tablas de memoria y capturas (v6). Solo crea: idempotente. Las de `captures` las llena la Task 8b. */
@@ -754,7 +756,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             )
         }
 
-        const val SCHEMA_VERSION = 6
+        const val SCHEMA_VERSION = 7
         const val SCREEN_CATEGORY = "screen"
         const val KIND_ENTER = 0
         const val KIND_EXIT = 1
@@ -767,5 +769,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             "heap_histo_rows", "heap_histos", "heap_objects", "alloc_rows", "alloc_runs", "heap_text_hits", "heap_text_searches",
             "capture_text", "captures", "capture_hooks",
         )
+        /** Tablas v7 del análisis (todas con rowid): igual, por lotes. La FTS `val_fts_<id>` se borra con DROP TABLE. */
+        val ANA_TABLES = listOf("net_x", "async_edges", "prof_methods", "prof_nodes", "prof_jank")
     }
 }

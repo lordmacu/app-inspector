@@ -14,7 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** La base es la v4 vigente (SCHEMA_VERSION no se sube en este carril): se le aplica `upgrade` a mano. */
+/** `upgrade` es idempotente: aplicarlo de nuevo sobre una base v7 no pierde ni duplica nada. */
 @RunWith(RobolectricTestRunner::class)
 class AnalysisSchemaTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()

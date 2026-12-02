@@ -142,7 +142,6 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
         val db = store.writableDatabase
         try {
             if (!started) {
-                AnalysisSchema.upgrade(db)
                 val r = row(db) ?: return IndexResult.SessionDeleted
                 val complete = r.ended && r.eventMark >= r.eventTotal && r.hookMark >= r.hookTotal
                 resetMemory()  // siempre: una instancia nueva o fallida no confía en su memoria

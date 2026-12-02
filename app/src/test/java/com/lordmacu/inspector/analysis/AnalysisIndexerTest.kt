@@ -15,7 +15,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -105,7 +104,7 @@ class AnalysisIndexerTest {
 
     /** Opt-in (-Dinspector.perf=true): el grabador no espera al indexador. */
     @Test fun recorderNotBlocked() {
-        assumeTrue(System.getProperty("inspector.perf") == "true")
+        com.lordmacu.inspector.PerfGate.require()
         // Mismo montaje en ambos almacenes (precarga + calentamiento); 200 appendBatch pequeños; se compara la latencia MÁXIMA
         // por lote (la espera por el candado de escritura), mediana de 3 repeticiones.
         fun small(base: Long) = (1..100).map { enter(base + it, "valor-${base + it}") }
