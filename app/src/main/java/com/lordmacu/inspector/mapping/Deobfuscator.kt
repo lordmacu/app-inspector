@@ -125,6 +125,18 @@ class Deobfuscator(private val m: R8Mapping) {
         return if (o < 0) null else ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o))
     }
 
+    /** Todas las sobrecargas del método real [realName] (cada una con su nombre y firma ofuscados). */
+    fun obfMethods(realClassSig: String, realName: String): List<ObfMethod> {
+        val c = idx(realClassSig, byReal); val n = m.pool.lookup(realName)
+        if (c < 0 || n < 0) return emptyList()
+        val first = m.cFirst[c]; val out = ArrayList<ObfMethod>()
+        for (i in first until first + m.cCount[c]) {
+            val o = i * STRIDE
+            if (isMethod(o) && m.members[o + REAL] == n) out.add(ObfMethod(sigOf(m.cpool.get(m.cObf[c])), m.pool.get(m.members[o + OBF]), obfSigOf(o)))
+        }
+        return out
+    }
+
     /** Marcos reales de una línea ofuscada: varios si R8 inlineó (orden del archivo: callee primero). */
     fun frames(obfClassSig: String, obfMethod: String, line: Int): List<RealFrame> {
         val c = idx(obfClassSig, byObf); val n = m.pool.lookup(obfMethod)
