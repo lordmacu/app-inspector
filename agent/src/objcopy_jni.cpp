@@ -208,11 +208,21 @@ uint8_t copyObjectJni(jvmtiEnv* ti, JNIEnv* jni, jobject root, std::string_view 
   return flags;
 }
 
-void copyFireStart(uint64_t nowNs) noexcept {
+void copyFireStart(uint64_t nowNs, uint64_t tsc) noexcept {
   tColdNs = 0;
   tLastNs = nowNs;
 #if defined(__x86_64__)
-  tLastTsc = __rdtsc();
+  tLastTsc = tsc;
+#else
+  (void)tsc;
+#endif
+}
+
+uint64_t copyTsc() noexcept {
+#if defined(__x86_64__)
+  return __rdtsc();
+#else
+  return 0;
 #endif
 }
 

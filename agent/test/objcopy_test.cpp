@@ -53,8 +53,10 @@ struct FakeAccess {
   uint64_t clock = 0, tick = 0;
   std::unique_ptr<CopyScratch<int>> s{new CopyScratch<int>};
   int dropped = 0;
+  std::vector<int> infoOf;  // objetos por los que se llamo info(), en orden
 
   bool info(Ref r, CopyObj& out) {
+    infoOf.push_back(r);
     const std::string& sig = g.objs[r].sig;
     auto it = g.ids.emplace(sig, static_cast<uint32_t>(g.ids.size() + 1)).first;
     out = CopyObj{sig, it->second, copyKindOf(sig)};
@@ -384,6 +386,38 @@ TEST_CASE("raiz null y String: sin nodos") {
   c = decode(out);
   CHECK(c.root.s == "hola");
   CHECK(c.nodes.empty());
+}
+
+TEST_CASE("tipo declarado final: sin info(); Object/Number con String/Integer: con info(); Integer null: null") {
+  Graph g;
+  g.cls("Lf;", {{"s", "Ljava/lang/String;"}, {"i", "Ljava/lang/Integer;"}, {"a", "[I"}, {"o", "Ljava/lang/Object;"},
+                {"n", "Ljava/lang/Number;"}, {"z", "Ljava/lang/Integer;"}});
+  FObj ints{"[I"};
+  ints.ints = {4, 5};
+  int s = g.str("hola"), i = g.add(FObj{"Ljava/lang/Integer;", 0, "7"}), a = g.add(ints);
+  int o = g.str("chau"), n = g.add(FObj{"Ljava/lang/Integer;", 0, "9"});
+  int root = g.obj("Lf;", {s, i, a, o, n, 0});
+  FakeAccess acc{g};
+  std::vector<uint8_t> out;
+  out.reserve(1 << 16);
+  CopyWriter cw(out, 16384);
+  CHECK(copyGraph(acc, root, "arg0", 3, opts(), 1024, 1024, cw) == 0);
+  CHECK(acc.infoOf == std::vector<int>{root, o, n});  // la raiz y los dos de tipo no final; nunca s, i ni a
+  Copy c = decode(out);
+  REQUIRE(c.nodes.size() == 2);
+  const auto& f = c.nodes[0].fields;
+  REQUIRE(f.size() == 6);
+  CHECK(f[0].v.s == "hola");
+  CHECK(f[1].v.s == "7");
+  CHECK(f[2].v.tag == 10);
+  CHECK(f[2].v.sig == "[I");
+  CHECK(f[2].child == 1);
+  CHECK(f[3].v.s == "chau");
+  CHECK(f[4].v.s == "9");
+  CHECK(f[5].v.tag == 1);  // Integer null
+  CHECK(c.nodes[1].sig == "[I");
+  REQUIRE(c.nodes[1].fields.size() == 2);
+  CHECK(c.nodes[1].fields[1].v.i == 5);
 }
 
 TEST_CASE("tiempo del disparo ya vencido: la raiz se copia igual, el resto no (bandera 1)") {

@@ -132,7 +132,8 @@ std::atomic<uint64_t>* gHitNs;
 std::atomic<uint64_t>* gHookDrops;
 std::atomic<uint64_t> gPrepareN{0}, gPrepareNs{0};
 // stats=1: llamadas y tiempo de las piezas caras de un disparo (GetLocal*, GetFrameCount, armar+encolar la trama) y,
-// en las capturas, el disparo entero, la copia del grafo y el cobro+emit.
+// en las capturas, el disparo entero (kCostCapture, que contiene a los otros tres: los GetLocal* de this/args/ret cuentan
+// en kCostLocal y tambien dentro de kCostCapture), la copia del grafo y kCostCapEmit = cobro + emit + releaseHookFrameIfBig.
 enum { kCostLocal = 0, kCostFrameCount, kCostEmit, kCostCapture, kCostCopy, kCostCapEmit, kCostKinds };
 std::atomic<uint64_t> gCostN[kCostKinds], gCostNs[kCostKinds];
 uint64_t nowNanos();
@@ -1400,7 +1401,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   const Extract& ex = entry ? sp->onEntry : sp->onReturn;
   const CaptureOpts& o = *sp->opts;
   CaptureCounters& cnt = gCapCount[d];
-  uint64_t now = nowNanos();
+  uint64_t now = nowNanos(), tsc = copyTsc();  // el TSC junto a `now`: la ventana de reutilizacion del reloj empieza aqui
   // sin presupuesto no se gasta ficha; el presupuesto se cobra despues, con el tamano real
   if (!gCapBudget[d].admit(now) || !gCapBucket[d].take(now)) { cnt.omitted.fetch_add(1, std::memory_order_relaxed); return; }
   size_t copies = 0;
@@ -1416,7 +1417,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     cnt.omitted.fetch_add(1, std::memory_order_relaxed);
     return;
   }
-  copyFireStart(now);
+  copyFireStart(now, tsc);
   uint64_t deadline = now + static_cast<uint64_t>(o.ms) * 1000000ull;  // por disparo, no por copia
   c.maxStr = std::min<size_t>(c.maxStr, o.bytes);
   c.maxBytes = std::min<size_t>(c.maxBytes, o.bytes);
