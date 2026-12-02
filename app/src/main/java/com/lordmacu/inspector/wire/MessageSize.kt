@@ -17,6 +17,13 @@ object MessageSize {
         is AgentMessage.HookDef -> OBJ + str(m.category) + str(m.name)
         is AgentMessage.Hook -> OBJ + 48 + m.values.sumOf { of(it) }
         is AgentMessage.HooksResult -> OBJ + m.results.size * OBJ
+        is AgentMessage.AgentCaps -> OBJ
+        is AgentMessage.ReplyStatus -> OBJ + str(m.message)
+        is AgentMessage.HeapHistoResult -> OBJ + m.rows.sumOf { OBJ + str(it.classSig) }
+        is AgentMessage.HeapObject -> OBJ + str(m.classSig) + m.fields.sumOf { OBJ + str(it.name) + str(it.type) + of(it.value) }
+        is AgentMessage.HeapRefs -> OBJ + m.refs.sumOf { OBJ + str(it.classSig) + str(it.via) }
+        is AgentMessage.AllocStats -> OBJ + m.classes.sumOf { OBJ + str(it.classSig) } +
+            m.sites.sumOf { s -> OBJ + str(s.classSig) + s.frames.sumOf { OBJ + str(it.cls) + str(it.method) } }
         is AgentMessage.Unknown -> OBJ + m.payload.size
     }
 
