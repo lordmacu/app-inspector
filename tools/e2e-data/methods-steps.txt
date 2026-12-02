@@ -1,0 +1,4 @@
+# CLASS_METHODS (fase 9, Task 3): la fixture, escenario api, sin allow call.
+methods Lcom/lordmacu/fixture/api/Calculadora;
+methods Lcom/lordmacu/fixture/api/Calculadora; inherited
+methods Lno/Existe;
