@@ -17,6 +17,10 @@ sealed interface QueryRequest {
     data class AnalysisPerf(val pkg: String) : QueryRequest
     /** ¿De dónde salió [text] (ya decodificado)? [session] null = live. */
     data class FindValue(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean) : QueryRequest
+    /** Lista de toques y cambios de pantalla de la sesión. [session] null = live. */
+    data class Taps(val pkg: String, val session: Long?) : QueryRequest
+    /** Qué corrió tras el toque [index] (el de la lista `taps`). */
+    data class Tap(val pkg: String, val session: Long?, val index: Int) : QueryRequest
     /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
     data class Follow(val pkg: String, val session: Long?, val hash: Int?, val method: String?) : QueryRequest
 
@@ -232,6 +236,8 @@ object QueryProtocol {
             }
             p[0] == "find-value" && (p.size == 4 || (p.size == 5 && p[4] == "--ci")) && sessionOf(p[2]).first ->
                 decodeText(p[3])?.let { QueryRequest.FindValue(pkg, sessionOf(p[2]).second, it, p.size == 5) }
+            p[0] == "taps" && p.size == 3 && sessionOf(p[2]).first -> QueryRequest.Taps(pkg, sessionOf(p[2]).second)
+            p[0] == "tap" && p.size == 4 && sessionOf(p[2]).first -> p[3].toIntOrNull()?.takeIf { it >= 0 }?.let { QueryRequest.Tap(pkg, sessionOf(p[2]).second, it) }
             p[0] == "mapping" && p.size == 4 -> {
                 val v = decodeVersion(p[2])
                 val n = p[3].toLongOrNull()

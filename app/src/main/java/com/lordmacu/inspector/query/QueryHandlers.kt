@@ -153,6 +153,49 @@ open class QueryHandlers(
         return followJson(store, info.id, names, hash, method)
     }
 
+    /** Toques (clic/clic largo de Views) y cambios de pantalla de la sesión; estos últimos con `kind` = `screen` (ancla aproximada). */
+    open fun taps(pkg: String, session: Long?): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        return tapsJson(store, info.id, names)
+    }
+
+    internal fun tapsJson(store: com.lordmacu.inspector.store.SessionStore, sessionId: Long, names: NameResolver): ByteArray {
+        val taps = runBlocking { com.lordmacu.inspector.analysis.TapQueries.taps(store, sessionId) }
+        return taps.joinToString(",", "{\"taps\":[", "]}") { t ->
+            val kind = when (t.kind) { com.lordmacu.inspector.analysis.TapKind.CLICK -> "click"; com.lordmacu.inspector.analysis.TapKind.LONG_CLICK -> "longclick"; else -> "screen" }
+            "{\"index\":${t.index},\"kind\":\"$kind\",\"ts\":${t.ts},\"text\":${t.text?.let { Json.quote(it) } ?: "null"},\"viewId\":${t.viewId?.let { Json.quote(it) } ?: "null"}," +
+                "\"listener\":${t.listener?.let { Json.quote(names.dotted(it)) } ?: "null"},\"screen\":${t.screen?.let { Json.quote(names.dotted(it)) } ?: "null"}}"
+        }.toByteArray()
+    }
+
+    /** Hilos que corrieron tras el toque [index] (principal y disparados por Handler/Executor/Thread/corrutina) y los hilos solo concurrentes. */
+    open fun tap(pkg: String, session: Long?, index: Int): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val names = NameResolver.of(runCatching { svc.mappingFor(pkg, info.versionName) }.getOrNull())
+        return tapJson(store, info.id, index, names)
+    }
+
+    internal fun tapJson(store: com.lordmacu.inspector.store.SessionStore, sessionId: Long, index: Int, names: NameResolver, timeoutMs: Long = FOLLOW_TIMEOUT_MS): ByteArray {
+        val d = try {
+            runBlocking { withTimeoutOrNull(timeoutMs) { com.lordmacu.inspector.analysis.TapQueries.run(store, sessionId, index, names) } }
+        } catch (e: SessionDeletedException) {
+            throw QueryException("la sesión $sessionId ya no existe")
+        } catch (e: com.lordmacu.inspector.analysis.IndexFailedException) {
+            throw QueryException("no se pudo indexar la sesión $sessionId: ${e.message}")
+        } catch (e: NoSuchElementException) {
+            throw QueryException(e.message ?: "no existe el toque $index")
+        } ?: throw QueryException("la sesión $sessionId sigue indexándose: vuelve a intentarlo en un momento")
+        val threads = d.threads.joinToString(",") { t ->
+            "{\"tid\":${t.tid},\"name\":${Json.quote(t.name)},\"via\":${t.via?.let { Json.quote(it) } ?: "null"},\"hop\":${t.hop},\"methods\":[" +
+                t.methods.joinToString(",") { m -> "{\"name\":${Json.quote(m.name)},\"calls\":${m.calls},\"totalNs\":${m.totalNs}}" } + "]}"
+        }
+        val others = d.others.joinToString(",") { "{\"tid\":${it.tid},\"name\":${Json.quote(it.name)},\"events\":${it.events}}" }
+        return ("{\"tap\":${d.tap.index},\"approximate\":${d.run.approximate},\"truncated\":${d.truncated},\"threads\":[$threads],\"others\":[$others]}").toByteArray()
+    }
+
     /** Dónde apareció [text]: origen (primera aparición como retorno/gancho/red/captura) y recorrido posterior. */
     open fun findValue(pkg: String, session: Long?, text: String, ignoreCase: Boolean): ByteArray {
         val svc = service()

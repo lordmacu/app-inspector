@@ -212,4 +212,11 @@ class QueryProtocolTest {
         assertTrue((QueryProtocol.parse("captures com.x --before 9") as QueryRequest.Invalid).message.startsWith("--before solo se usa con --text"))
         assertTrue((QueryProtocol.parse("captures com.x --text a --after 9") as QueryRequest.Invalid).message.startsWith("--after no se combina"))
     }
+
+    @Test fun parsesTaps() {
+        assertEquals(QueryRequest.Taps("com.x", null), QueryProtocol.parse("taps com.x live"))
+        assertEquals(QueryRequest.Tap("com.x", 7, 0), QueryProtocol.parse("tap com.x 7 0"))
+        assertNull(QueryProtocol.parse("tap com.x live -1"))
+        assertNull(QueryProtocol.parse("tap com.x live"))
+    }
 }
