@@ -146,7 +146,7 @@ class AgentRpcTest {
 
     @Test fun capsGateCommands() = runTest {
         val none = Fake(this, 0)
-        assertEquals("Relanzá la app para usar Memoria", runCatching { none.rpc.heapHisto() }.exceptionOrNull()!!.message)
+        assertEquals("Relanza la app para usar Memoria", runCatching { none.rpc.heapHisto() }.exceptionOrNull()!!.message)
         val noText = Fake(this, 1)
         assertEquals("Esta app no permite buscar texto en la memoria", runCatching { noText.rpc.textSearch(byteArrayOf(1), 1, 0) }.exceptionOrNull()!!.message)
         assertTrue(noText.sent.isEmpty())

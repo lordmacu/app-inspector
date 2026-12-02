@@ -12,7 +12,7 @@ object TextQuery {
             }
             ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         } else query.toByteArray(Charsets.UTF_8)
-        require(b.isNotEmpty()) { "Escribí qué buscar" }
+        require(b.isNotEmpty()) { "Escribe qué buscar" }
         require(b.size <= MAX_BYTES) { "La búsqueda es demasiado larga (máximo $MAX_BYTES bytes)" }
         return b
     }

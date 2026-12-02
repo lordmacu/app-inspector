@@ -27,11 +27,11 @@ import kotlin.coroutines.EmptyCoroutineContext
 class MemoryRepoTest {
     private class Mem : MemoryPersistence {
         val histos = ArrayList<HeapHisto>()
-        val objs = ArrayList<HeapObj>()
+        val objs = ArrayList<AgentMessage.HeapObject>()
         val texts = ArrayList<TextSearch>()
         val runs = ArrayList<AllocRun>()
         override fun saveHisto(sessionId: Long, h: HeapHisto): Long { histos += h; return histos.size.toLong() }
-        override fun saveObject(sessionId: Long, o: HeapObj): Long { objs += o; return objs.size.toLong() }
+        override fun saveObject(sessionId: Long, o: AgentMessage.HeapObject): Long { objs += o; return objs.size.toLong() }
         override fun saveTextSearch(sessionId: Long, s: TextSearch): Long { texts += s; return texts.size.toLong() }
         override fun saveAllocRun(sessionId: Long, r: AllocRun): Long { runs += r; return runs.size.toLong() }
     }
@@ -93,7 +93,7 @@ class MemoryRepoTest {
         rpc.onMessage(st(req(0)))
         r.await()
         assertEquals(listOf(5L), store.objs.map { it.handle })
-        assertEquals(0, store.objs[0].kind)
+        assertEquals(false, store.objs[0].statics)
     }
 
     @Test fun staticsTranslatesClassAndPersistsKind1() = runTest {
@@ -103,20 +103,21 @@ class MemoryRepoTest {
         assertEquals("La/a;", sigIn(0))
         rpc.onMessage(obj(req(0), 1L shl 62, statics = true))
         rpc.onMessage(st(req(0)))
-        assertEquals(1, r.await().single().kind)
-        assertEquals(1, store.objs.single().kind)
+        assertEquals(true, r.await().single().statics)
+        assertEquals(true, store.objs.single().statics)
     }
 
     @Test fun searchTextPersistsHitsAndRetainers() = runTest {
         val (repo, rpc) = repo()
         val r = async { repo.searchText("fx", false, true, setOf(TextTarget.STRING, TextTarget.BYTES)) }
         runCurrent()
-        rpc.onMessage(obj(req(0), 8, "Ljava/lang/String;"))
+        rpc.onMessage(obj(req(0), 8, "Ljava/lang/String;", listOf(HeapField("(texto)", "Ljava/lang/String;", WireValue.Str("ab FX cd", false)))))
         rpc.onMessage(AgentMessage.HeapRefs(req(0), 0, listOf(HeapRef(0, 9, "La/a;", 1, "a"))))
         rpc.onMessage(st(req(0), 0, 1))
         val s = r.await()
         assertEquals("name", s.hits.single().retainers.single().via)
         assertEquals("com.example.app.util.Helper", s.hits.single().retainers.single().classSig)
+        assertEquals(3 to 5, s.hits.single().start to s.hits.single().end)
         assertEquals(1, store.texts.size)
         assertEquals(1L, s.id)
     }

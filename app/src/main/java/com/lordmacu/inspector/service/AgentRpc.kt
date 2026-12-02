@@ -60,7 +60,7 @@ class AgentRpc(
 
     private fun need(bit: Int) {
         if (closed) throw MemoryException(2, DISCONNECTED)
-        if (caps == 0) throw MemoryException(2, "Relanzá la app para usar Memoria")
+        if (caps == 0) throw MemoryException(2, "Relanza la app para usar Memoria")
         if (caps and bit == 0) {
             throw MemoryException(2, if (bit == AgentMessage.AgentCaps.HEAP_TEXT) "Esta app no permite buscar texto en la memoria" else "Esta app no permite esa consulta de memoria")
         }

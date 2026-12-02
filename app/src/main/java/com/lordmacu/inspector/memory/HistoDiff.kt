@@ -1,5 +1,7 @@
 package com.lordmacu.inspector.memory
 
+import com.lordmacu.inspector.ui.bubble.Growth
+
 object HistoDiff {
     /** Cambios de [new] respecto a [old] por clase, de más a menos bytes; las clases sin cambio no salen. */
     fun diff(old: HeapHisto, new: HeapHisto): List<Growth> {
