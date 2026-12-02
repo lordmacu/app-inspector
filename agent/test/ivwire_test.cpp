@@ -49,11 +49,11 @@ TEST_CASE("IV_RULE_SET dorado parsea") {
 
 TEST_CASE("ivalue: cada tipo ida y vuelta") {
   auto rt = [](const IValue& v) {
-    std::vector<uint8_t> o; WireWriter w(o); writeIValue(w, v);
+    std::vector<uint8_t> o; WireWriter w(o); REQUIRE(writeIValue(w, v));
     IValue back; size_t off = 0;
     REQUIRE(readIValue(o.data(), o.size(), off, back));
     CHECK(off == o.size());
-    std::vector<uint8_t> o2; WireWriter w2(o2); writeIValue(w2, back);
+    std::vector<uint8_t> o2; WireWriter w2(o2); REQUIRE(writeIValue(w2, back));
     CHECK(o == o2);
     return o;
   };
@@ -139,7 +139,7 @@ TEST_CASE("boxed: la clase tiene que cuadrar con el primitivo; sin interior no s
   CHECK(o.empty());
 }
 
-TEST_CASE("IV_NET_RULE_SET: patron > 2 KiB y metodo > 16 bytes se rechazan") {
+TEST_CASE("IV_NET_RULE_SET: patron > 512 bytes y metodo > 16 bytes se rechazan") {
   auto build = [](size_t patLen, size_t methLen) {
     std::vector<uint8_t> o; WireWriter w(o);
     w.u32(1); w.u16(1); w.str(std::string(methLen, 'G')); w.str(std::string(patLen, '*')); w.u8(0); w.u32(0);
@@ -170,4 +170,11 @@ TEST_CASE("IV_NET_RULE_SET con 4 MiB se acepta y con 4 MiB + 1 no") {
   // cuerpo declarado mas largo que lo que hay
   auto cut = build(10); cut.resize(cut.size() - 1);
   CHECK_FALSE(parseIvCmd(CMD_IV_NET_RULE_SET, cut.data(), cut.size(), c));
+}
+
+TEST_CASE("writeIValue rechaza un kind desconocido sin escribir") {
+  IValue v; v.kind = 12;
+  std::vector<uint8_t> o; WireWriter w(o);
+  CHECK_FALSE(writeIValue(w, v));
+  CHECK(o.empty());
 }

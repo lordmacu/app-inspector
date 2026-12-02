@@ -2,6 +2,9 @@ package com.lordmacu.inspector.intervene
 
 /** Espejo línea a línea de agent/src/urlpattern.cpp (el contrato es C++; casos en agent/test/data/urlpatterns.txt). */
 object UrlPattern {
+    /** Una URL más larga no coincide con nada (kMaxMatchUrl de urlpattern.h). Excepción: una autoridad final que termina en asterisco toma también la ruta. */
+    const val MAX_MATCH_URL = 8 * 1024
+
     private fun authEnd(s: String, from: Int) = s.indexOfAny(charArrayOf('/', '?', '#'), from).let { if (it < 0) s.length else it }
 
     /** ":puerto" numérico al final (tras el ']' de un IPv6, si lo hay). */
@@ -16,6 +19,7 @@ object UrlPattern {
 
     /** Con "://" en el patrón, el `*` de la autoridad (hasta '/', '?' o '#') no cruza a la ruta: se compara por separado. */
     fun matches(pattern: String, url: String): Boolean {
+        if (url.length > MAX_MATCH_URL) return false // acota el costo del glob: jamás una respuesta falsa por una URL enorme
         val sch = pattern.indexOf("://")
         val hs = url.indexOf("://")
         if (sch < 0) {

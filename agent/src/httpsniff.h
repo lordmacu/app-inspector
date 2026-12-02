@@ -13,6 +13,8 @@ namespace insp {
 struct SniffedRequest {
   std::string method, path, host, url;   // url = esquema://host + ruta (esquema por `tls`)
   bool expectContinue = false;
+  // Cualquier cabecera Upgrade (incluso un h2c que el servidor rechace) o CONNECT: el sniffer deja de seguir esa conexion, asi que
+  // no se interviene mas en ella (seguro: nunca se sirve algo falso por esto).
   bool tunnelOrUpgrade = false;   // CONNECT o cabecera Upgrade: jamas se sirve una respuesta falsa (IV_EVENT 8)
 };
 

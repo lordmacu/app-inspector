@@ -52,8 +52,8 @@ class HttpResponseBuilderMoreTest {
         assertEquals(a.hashCode(), b.hashCode())
         assertNotEquals(a, a.copy(body = byteArrayOf(1, 3)))
         assertFalse(a == a.copy(once = true))
-        rejects { NetRuleSpec("GET", "*".repeat(2049), 200, emptyList(), ByteArray(0)) }
+        rejects { NetRuleSpec("GET", "*".repeat(513), 200, emptyList(), ByteArray(0)) }
         rejects { NetRuleSpec("G".repeat(17), "*", 200, emptyList(), ByteArray(0)) }
-        NetRuleSpec("G".repeat(16), "*".repeat(2048), 200, emptyList(), ByteArray(0))
+        NetRuleSpec("G".repeat(16), "*".repeat(512), 200, emptyList(), ByteArray(0))
     }
 }

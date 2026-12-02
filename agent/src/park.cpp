@@ -35,7 +35,8 @@ bool ParkSlot::postResumeAll(ResumeReason why) {
 }
 
 ResumeReason ParkSlot::run(uint32_t timeoutMs, const std::function<void(const IvCmd&)>& serve,
-                           const std::function<uint64_t()>& nowMs, const std::function<void()>& every1s) {
+                           const std::function<uint64_t()>& nowMs, const std::function<void()>& every1s,
+                           const std::function<void(const IvCmd&)>& reject) {
   std::unique_lock<std::mutex> lk(m_);
   in_ = true;
   uint64_t start = nowMs(), lastTick = start;
@@ -67,7 +68,13 @@ ResumeReason ParkSlot::run(uint32_t timeoutMs, const std::function<void(const Iv
     }
     cv_.wait_for(lk, std::chrono::milliseconds(pollMs_));
   }
-  in_ = false; exitOrder_ = ParkOrder::None; cmds_.clear();
+  std::deque<IvCmd> dropped;
+  dropped.swap(cmds_);   // lo que quedo sin atender (solo si vencio la pausa)
+  in_ = false; exitOrder_ = ParkOrder::None;
+  if (reject && !dropped.empty()) {
+    lk.unlock();
+    for (const IvCmd& c : dropped) reject(c);
+  }
   return why;
 }
 

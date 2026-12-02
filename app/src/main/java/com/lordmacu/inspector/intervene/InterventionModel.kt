@@ -29,7 +29,7 @@ class NetRuleSpec(
     override fun toString() = "NetRuleSpec($method $pattern -> $status, ${body.size} bytes, once=$once)"
 
     companion object {
-        const val MAX_PATTERN_BYTES = 2048
+        const val MAX_PATTERN_BYTES = 512
         const val MAX_METHOD_BYTES = 16
     }
 }

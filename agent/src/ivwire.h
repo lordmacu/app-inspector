@@ -31,7 +31,7 @@ constexpr uint32_t CAP_INTERVENE = 4, CAP_STEP = 8, CAP_EARLY_RETURN = 16;
 
 constexpr size_t kMaxIvCommand = 64 * 1024;
 constexpr size_t kMaxNetBody = 4 * 1024 * 1024;
-constexpr size_t kMaxNetPattern = 2048, kMaxHttpMethod = 16;   // IV_NET_RULE_SET: el glob corre en el hilo de la app
+constexpr size_t kMaxNetPattern = 512, kMaxHttpMethod = 16;   // IV_NET_RULE_SET: el glob corre en el hilo de la app (costo ~ patron x URL; ver kMaxMatchUrl en urlpattern.h)
 constexpr uint32_t kParkAll = 0xFFFFFFFFu;
 // TODO(fase7-T1): server.cpp debe compartir UNA definicion del tope por tipo con maxCommandBytes (aqui el tope es del
 // payload; el servidor compara la trama completa, con el byte de tipo).
@@ -61,8 +61,8 @@ struct IValue {
 
 // false: mal formado (tipo desconocido, corto, boxed anidado o no primitivo). `off` avanza solo si devuelve true.
 bool readIValue(const uint8_t* p, size_t n, size_t& off, IValue& out, int depth = 0);
-// false (sin escribir nada) si el valor no se puede codificar: IV_BOXED sin interior o con interior no primitivo.
-bool writeIValue(WireWriter& w, const IValue& v);
+// false (sin escribir nada) si el valor no se puede codificar: kind desconocido, IV_BOXED sin interior o con interior no primitivo.
+[[nodiscard]] bool writeIValue(WireWriter& w, const IValue& v);
 
 struct IvCmd {
   uint8_t type = 0;
@@ -77,7 +77,7 @@ struct IvCmd {
   std::vector<uint8_t> body;
 };
 
-// p/n = payload (sin el byte de tipo). false: mal formado, reqId 0, bytes sobrantes, cuerpo > 4 MiB, patron > 2 KiB, metodo
+// p/n = payload (sin el byte de tipo). false: mal formado, reqId 0, bytes sobrantes, cuerpo > 4 MiB, patron > 512 bytes, metodo
 // HTTP > 16 bytes, o `mode` (0..3), `action` (0..1) o `flags` (BP 0..3, regla 0..1) fuera de rango.
 bool parseIvCmd(uint8_t type, const uint8_t* p, size_t n, IvCmd& out);
 inline bool isIvCommand(uint8_t type) { return type >= CMD_IV_BP_SET && type <= CMD_IV_CLEAR_ALL; }

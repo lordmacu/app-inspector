@@ -28,3 +28,13 @@ class UrlPatternMoreTest {
         assertFalse(UrlPattern.matches("https://*/config", "https://evil.com/a/config"))
     }
 }
+
+class UrlPatternLongUrlTest {
+    @org.junit.Test
+    fun urlOver8KiBMatchesNothing() {
+        val big = "https://x.com/" + "a".repeat(9000)
+        org.junit.Assert.assertFalse(UrlPattern.matches("*", big))
+        org.junit.Assert.assertFalse(UrlPattern.matches("https://x.com/*", big))
+        org.junit.Assert.assertTrue(UrlPattern.matches("https://x.com/*", "https://x.com/" + "a".repeat(100)))
+    }
+}

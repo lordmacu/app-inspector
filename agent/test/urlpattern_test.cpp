@@ -57,3 +57,10 @@ TEST_CASE("patron vacio, autoridad que no cruza la ruta y sin puerto") {
   CHECK(patternMayMatchHost("https://[::1]:443/x", "[::1]:443"));
   CHECK(patternMayMatchHost("https://[::1]/x", "[::1]"));
 }
+
+TEST_CASE("una URL de mas de 8 KiB no coincide con nada") {
+  std::string big = "https://x.com/" + std::string(9000, 'a');
+  CHECK_FALSE(urlMatches("*", big));
+  CHECK_FALSE(urlMatches("https://x.com/*", big));
+  CHECK(urlMatches("https://x.com/*", "https://x.com/" + std::string(100, 'a')));
+}

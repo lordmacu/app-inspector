@@ -29,8 +29,10 @@ class ParkSlot {
   // nowMs: reloj en ms, MONOTONICO (steady_clock; con otro, un salto hacia atras rompe el vencimiento). every1s: una vez por
   // cada segundo cumplido. timeoutMs == 0 vence al instante: el cableado traduce "0 = por defecto" (20 s principal / 120 s otros,
   // topes 60 / 600 s) ANTES de llamar.
+  // reject (opcional): al vencer la pausa, recibe cada Inspect/SetLocal ya aceptado por post() que no se llego a atender, para
+  // que el servidor conteste status 7 (si no, ese reqId queda sin respuesta). Se llama en el hilo en pausa, antes de volver.
   ResumeReason run(uint32_t timeoutMs, const std::function<void(const IvCmd&)>& serve, const std::function<uint64_t()>& nowMs,
-                   const std::function<void()>& every1s);
+                   const std::function<void()>& every1s, const std::function<void(const IvCmd&)>& reject = nullptr);
   ParkOrder resumeMode() const;                                   // Continue / Step* tras salir de run
   bool parked() const;
 

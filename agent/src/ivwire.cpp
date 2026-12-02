@@ -77,6 +77,7 @@ bool readIValue(const uint8_t* p, size_t n, size_t& off, IValue& out, int depth)
 }
 
 bool writeIValue(WireWriter& w, const IValue& v) {
+  if (v.kind > IV_BOXED) return false;
   if (v.kind == IV_BOXED && (!v.boxed || v.boxed->kind < IV_INT || v.boxed->kind > IV_SHORT || !boxMatches(v.boxSig, v.boxed->kind))) return false;
   w.u8(v.kind);
   switch (v.kind) {

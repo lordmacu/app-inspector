@@ -171,3 +171,20 @@ TEST_CASE("timeoutMs 0 vence al instante (el cableado traduce 0 = por defecto)")
   uint64_t t = 0;
   CHECK(s.run(0, noServe, [&] { return t; }, noTick) == ResumeReason::Timeout);
 }
+
+TEST_CASE("al vencer, los comandos aceptados sin atender se devuelven por reject") {
+  ParkSlot s(1);
+  s.enter();
+  IvCmd c;
+  c.reqId = 7;
+  CHECK(s.post(ParkOrder::Inspect, &c));
+  c.reqId = 8;
+  CHECK(s.post(ParkOrder::SetLocal, &c));
+  uint64_t t = 1000;
+  std::vector<uint32_t> rejected;
+  int served = 0;
+  auto r = s.run(0, [&](const IvCmd&) { served++; }, [&] { return t; }, noTick, [&](const IvCmd& d) { rejected.push_back(d.reqId); });
+  CHECK(r == ResumeReason::Timeout);
+  CHECK(served == 0);
+  CHECK(rejected == std::vector<uint32_t>{7, 8});
+}

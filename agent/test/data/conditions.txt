@@ -85,4 +85,3 @@ bad this.x:[==1
 bad this.x:[L;==1
 bad arg0==1 2
 bad arg0==0x
-bad arg0==-

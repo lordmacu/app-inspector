@@ -43,6 +43,7 @@ std::string_view stripPort(std::string_view h) { return hasPort(h) ? h.substr(0,
 
 // Con "://" en el patron, el '*' de la autoridad (hasta '/', '?' o '#') no cruza a la ruta: se compara por separado.
 bool urlMatches(std::string_view pattern, std::string_view url) {
+  if (url.size() > kMaxMatchUrl) return false;   // acota el costo del glob: jamas una respuesta falsa por una URL enorme
   size_t sch = pattern.find("://");
   size_t hs = url.find("://");
   if (sch == std::string_view::npos) {

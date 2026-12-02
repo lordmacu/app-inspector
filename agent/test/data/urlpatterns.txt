@@ -1,6 +1,7 @@
 # Casos compartidos de patrones de URL de las reglas de red (C++ urlpattern_test y Kotlin UrlPatternTest).
 # Formato: "ok|no <patron> <url>" (sin espacios dentro). ok = coincide, no = no coincide. '*' = cualquier secuencia
-# (tambien vacia); comparacion completa; el host no distingue mayusculas, el resto si.
+# (tambien vacia); comparacion completa; el host no distingue mayusculas, el resto si. Con "://" en el patron la autoridad se
+# compara aparte (un * ahi no cruza a la ruta), salvo que sea lo ultimo del patron y termine en * ("https://*" toma tambien la ruta).
 ok * https://127.0.0.1:4430/config
 ok */config https://127.0.0.1:4430/config
 no */config https://127.0.0.1:4430/config2
