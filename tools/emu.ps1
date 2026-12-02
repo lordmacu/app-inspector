@@ -1,84 +1,111 @@
-﻿# Emuladores bajo demanda: se encienden cuando un agente los pide y se apagan cuando nadie los usa.
+﻿# Un solo emulador compartido por turnos (pedido del dueño, 2026-12-01): kino_phone -> emulator-5556.
 #
-#   emu.ps1 up     -Avd inspector_2 -Owner t4   -> enciende si hace falta, toma un "préstamo" y escribe el serial
-#   emu.ps1 down   -Avd inspector_2 -Owner t4   -> suelta el préstamo; si no queda ninguno, apaga el emulador
-#   emu.ps1 status                              -> qué está encendido y quién lo usa
-#   emu.ps1 reap                                -> apaga los emuladores sin préstamos (y borra préstamos de >6 h)
+#   emu.ps1 up     -Owner t4 [-Shared]  -> enciende si hace falta, espera SU TURNO y escribe el serial
+#                                          (-Shared: sin turno, solo para pruebas nativas que no instalan ni lanzan apps)
+#   emu.ps1 down   -Owner t4            -> suelta préstamo y turno; si nadie lo usa, se apaga tras 5 min sin uso
+#   emu.ps1 status                      -> qué está encendido, de quién es el turno y quién espera
+#   emu.ps1 reap   [-AfterSec N]        -> (tras N s) apaga si no hay préstamos; borra préstamos de >6 h
 #
-# AVDs conocidos (puerto fijo para que el serial no cambie):
-#   kino_phone  -> emulator-5556 (con ventana, -writable-system)
-#   inspector_2 -> emulator-5558 (sin ventana, 3 GB)
+# -Avd se acepta por compatibilidad: cualquier valor usa kino_phone. inspector_2 ya no se enciende.
 # Tras encender: espera sys.boot_completed y pone SELinux en Permissive (lo necesita el script de wrap).
+# Al recibir el turno: reinstala lo tuyo y no supongas estado de otro carril (otra app de prueba, otro Inspector).
 param(
     [Parameter(Position = 0, Mandatory)][ValidateSet('up', 'down', 'status', 'reap')][string]$Cmd,
-    [ValidateSet('kino_phone', 'inspector_2')][string]$Avd = 'inspector_2',
-    [string]$Owner = $env:USERNAME
+    [string]$Avd = 'kino_phone',
+    [string]$Owner = $env:USERNAME,
+    [switch]$Shared,
+    [int]$AfterSec = 0,
+    [int]$WaitMin = 45
 )
 $ErrorActionPreference = 'Stop'
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
 $adb = "$sdk\platform-tools\adb.exe"
 $emulator = "$sdk\emulator\emulator.exe"
 $leaseRoot = Join-Path $env:LOCALAPPDATA 'emu-leases'
-$cfg = @{
-    kino_phone  = @{ Port = 5556; Args = @('-writable-system', '-no-snapshot-load') }
-    inspector_2 = @{ Port = 5558; Args = @('-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot') }
-}
+$A = 'kino_phone'
+$serial = 'emulator-5556'
+$emuArgs = @('-avd', $A, '-port', 5556, '-writable-system', '-no-snapshot-load')
+$turnFile = Join-Path $leaseRoot "$A.turn"
+$StaleTurnMin = 60
 
-function Get-Serial([string]$a) { "emulator-$($cfg[$a].Port)" }
-function Test-Online([string]$serial) {
-    ((& $adb devices) -match "^$serial\s+device$").Count -gt 0
-}
+function Test-Online([string]$s) { ((& $adb devices) -match "^$s\s+device$").Count -gt 0 }
 function Get-LeaseDir([string]$a) { $d = Join-Path $leaseRoot $a; New-Item -ItemType Directory -Force $d | Out-Null; $d }
-function Get-Leases([string]$a) { Get-ChildItem (Get-LeaseDir $a) -File -ErrorAction SilentlyContinue }
+function Get-Leases([string]$a) { @(Get-ChildItem (Get-LeaseDir $a) -File -ErrorAction SilentlyContinue) }
+function Read-Turn { if (Test-Path $turnFile) { (Get-Content $turnFile -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -First 1) } }
 
-function Start-Emu([string]$a) {
-    $serial = Get-Serial $a
-    if (Test-Online $serial) { return $serial }
-    $log = Join-Path $env:TEMP "emu-$a.log"
-    $argList = @('-avd', $a, '-port', $cfg[$a].Port) + $cfg[$a].Args
-    Start-Process -FilePath $emulator -ArgumentList $argList -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" | Out-Null
+function Start-Emu {
+    if (Test-Online $serial) { return }
+    $log = Join-Path $env:TEMP "emu-$A.log"
+    Start-Process -FilePath $emulator -ArgumentList $emuArgs -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" | Out-Null
     $deadline = (Get-Date).AddMinutes(4)
     while ((Get-Date) -lt $deadline) {
         if (Test-Online $serial) {
             $boot = (& $adb -s $serial shell getprop sys.boot_completed 2>$null) -join ''
-            if ($boot.Trim() -eq '1') {
-                & $adb -s $serial shell su 0 setenforce 0 2>$null | Out-Null
-                return $serial
-            }
+            if ($boot.Trim() -eq '1') { & $adb -s $serial shell su 0 setenforce 0 2>$null | Out-Null; return }
         }
         Start-Sleep -Seconds 3
     }
-    throw "El emulador $a no terminó de arrancar en 4 minutos (ver $log)"
+    throw "El emulador $A no terminó de arrancar en 4 minutos (ver $log)"
 }
 
-function Stop-Emu([string]$a) {
-    $serial = Get-Serial $a
-    if (Test-Online $serial) { & $adb -s $serial emu kill 2>$null | Out-Null }
+function Enter-Turn {
+    $deadline = (Get-Date).AddMinutes($WaitMin)
+    $said = $false
+    while ($true) {
+        try {
+            $fs = [IO.File]::Open($turnFile, 'CreateNew', 'Write', 'None')
+            $b = [Text.Encoding]::UTF8.GetBytes("$Owner`n$(Get-Date -Format o)")
+            $fs.Write($b, 0, $b.Length); $fs.Close(); return
+        } catch [IO.IOException] {
+            $holder = Read-Turn
+            if ($holder -eq $Owner) { return }   # ya es mío (up repetido)
+            $age = ((Get-Date) - (Get-Item $turnFile -ErrorAction SilentlyContinue).LastWriteTime).TotalMinutes
+            $holderLease = Join-Path (Get-LeaseDir $A) "$holder"
+            if ($age -gt $StaleTurnMin -or -not (Test-Path $holderLease)) {
+                # turno abandonado: más de 1 h, o su dueño ya no tiene préstamo
+                Remove-Item $turnFile -ErrorAction SilentlyContinue; continue
+            }
+            if ((Get-Date) -gt $deadline) { throw "No llegó el turno del emulador en $WaitMin min: lo tiene '$holder' desde hace $([int]$age) min" }
+            if (-not $said) { Write-Host "Esperando turno del emulador (lo tiene '$holder')..."; $said = $true }
+            Start-Sleep -Seconds 10
+        }
+    }
 }
 
 switch ($Cmd) {
     'up' {
-        $serial = Start-Emu $Avd
-        Set-Content -Path (Join-Path (Get-LeaseDir $Avd) $Owner) -Value (Get-Date -Format o) -Encoding utf8
+        if ($Avd -ne $A) { Write-Host "Aviso: se usa $A (un solo emulador compartido), no $Avd." }
+        Set-Content -Path (Join-Path (Get-LeaseDir $A) $Owner) -Value (Get-Date -Format o) -Encoding utf8
+        if (-not $Shared) { Enter-Turn }
+        Start-Emu
         Write-Output $serial
     }
     'down' {
-        Remove-Item (Join-Path (Get-LeaseDir $Avd) $Owner) -ErrorAction SilentlyContinue
-        $left = @(Get-Leases $Avd)
-        if ($left.Count -eq 0) { Stop-Emu $Avd; "Apagado $Avd (sin préstamos)" }
-        else { "Sigue encendido ${Avd}: lo usan $($left.Name -join ', ')" }
+        foreach ($a in @($A, 'inspector_2')) { Remove-Item (Join-Path (Get-LeaseDir $a) $Owner) -ErrorAction SilentlyContinue }
+        if ((Read-Turn) -eq $Owner) { Remove-Item $turnFile -ErrorAction SilentlyContinue }
+        # inspector_2 (legado): apagarlo cuando ya nadie lo use
+        if ((Get-Leases 'inspector_2').Count -eq 0 -and (Test-Online 'emulator-5558')) { & $adb -s emulator-5558 emu kill 2>$null | Out-Null }
+        $left = Get-Leases $A
+        if ($left.Count -eq 0) {
+            Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, 'reap', '-AfterSec', '300') | Out-Null
+            "Sin préstamos: $A se apagará en 5 min si nadie lo pide"
+        } else { "Sigue encendido ${A}: lo usan $($left.Name -join ', ')" }
     }
     'status' {
-        foreach ($a in $cfg.Keys) {
-            $on = Test-Online (Get-Serial $a)
-            $who = @(Get-Leases $a).Name -join ', '
-            '{0,-12} {1,-15} {2,-10} préstamos: {3}' -f $a, (Get-Serial $a), ($(if ($on) { 'encendido' } else { 'apagado' })), ($(if ($who) { $who } else { '-' }))
-        }
+        $on = if (Test-Online $serial) { 'encendido' } else { 'apagado' }
+        $who = (Get-Leases $A).Name -join ', '
+        '{0,-12} {1,-15} {2,-10} turno: {3}  préstamos: {4}' -f $A, $serial, $on, ($(if (Read-Turn) { Read-Turn } else { '-' })), ($(if ($who) { $who } else { '-' }))
+        if (Test-Online 'emulator-5558') { "inspector_2  emulator-5558   encendido (legado; se apaga al soltarlo: $((Get-Leases 'inspector_2').Name -join ', '))" }
     }
     'reap' {
-        foreach ($a in $cfg.Keys) {
+        if ($AfterSec -gt 0) { Start-Sleep -Seconds $AfterSec }
+        foreach ($a in @($A, 'inspector_2')) {
             Get-Leases $a | Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-6) } | Remove-Item
-            if (@(Get-Leases $a).Count -eq 0 -and (Test-Online (Get-Serial $a))) { Stop-Emu $a; "Apagado $a (sin préstamos)" }
         }
+        if ((Get-Leases $A).Count -eq 0) {
+            Remove-Item $turnFile -ErrorAction SilentlyContinue
+            if (Test-Online $serial) { & $adb -s $serial emu kill 2>$null | Out-Null; "Apagado $A (sin préstamos)" }
+        }
+        if ((Get-Leases 'inspector_2').Count -eq 0 -and (Test-Online 'emulator-5558')) { & $adb -s emulator-5558 emu kill 2>$null | Out-Null; "Apagado inspector_2 (legado)" }
     }
 }
