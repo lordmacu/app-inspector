@@ -13,3 +13,12 @@ CLI `inspector` (y base del servidor MCP) sobre el socket de consultas del Inspe
 - `find-value` con un texto que empieza por `--`: `inspector find-value <pkg> -- "--texto"`.
 - El cuerpo de `mapping` (hasta 200 MB) se carga entero en memoria antes de enviarse.
 - Un `ECONNRESET` nunca se reenvía (un comando que modifica podría ejecutarse dos veces); solo `ECONNREFUSED` reintenta con un forward nuevo.
+
+## Servidor MCP (`bin/mcp.js`)
+
+`node tools/inspector-cli/bin/mcp.js --serial emulator-5556 [--read-only] [--no-verify-peer]` (stdio). Copia `mcp.example.json` como `.mcp.json` en la raíz del repo.
+
+- Por defecto expone 18 herramientas: 13 de solo lectura (`readOnlyHint: true`), `inspector_launch` y 4 de acción (`inspector_call`, `inspector_breakpoint`, `inspector_rule`, `inspector_undo_all`); estas últimas llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
+- `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`) quita las 4 de acción: quedan 14.
+- Las respuestas se recortan a 24 KB (`lib/compact.js`); `next` sirve de `after` para la página siguiente.
+- Comandos que el Inspector conectado no conoce → `isError` "esta versión del Inspector no soporta `<comando>`".
