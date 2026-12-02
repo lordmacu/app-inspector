@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.query
 
 import com.lordmacu.inspector.daemon.PackageGuard
+import com.lordmacu.inspector.intervene.InterventionJson
 
 sealed interface QueryRequest {
     data class Screen(val pkg: String) : QueryRequest
@@ -34,6 +35,30 @@ sealed interface QueryRequest {
     /** Sin [text]: ascendente desde [after]; con [text]: más nuevas primero, página siguiente con [before]. */
     data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long, val before: Long = Long.MAX_VALUE) : MemoryQuery
     data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
+
+    // ---- Intervenir (fase 7): textos ya decodificados (%XX); los ids de punto/regla van en 1..65534 ----
+    sealed interface IvQuery : QueryRequest
+    /**
+     * [op]: set | list | clear | resume | frame | set-local | wait. [method] = `Clase.método`. En clear [id] es el punto; en resume/frame/set-local
+     * es el parkId (-1 = todos); [mode] de resume: 0 seguir, 1 into, 2 over, 3 out. [timeoutS] = tope de la pausa (set) o de la espera (wait).
+     */
+    data class Bp(
+        val pkg: String, val op: String, val method: String = "", val sig: String? = null, val line: Int = -1, val once: Boolean = false,
+        val main: Boolean = false, val timeoutS: Int = 0, val cond: String = "", val id: Int = 0, val mode: Int = 0, val depth: Int = 0,
+        val slot: Int = 0, val value: com.lordmacu.inspector.wire.InputValue? = null,
+    ) : IvQuery
+    /** [op]: return | arg | list | clear. [argIndex] solo en arg. */
+    data class Rule(
+        val pkg: String, val op: String, val method: String = "", val sig: String? = null, val argIndex: Int = 0,
+        val value: com.lordmacu.inspector.wire.InputValue? = null, val cond: String = "", val once: Boolean = false, val id: Int = 0,
+    ) : IvQuery
+    /** [op]: add | list | clear. [method] "" = cualquiera. El cuerpo: [body] en la línea, o [bodyLen] bytes tras ella. */
+    data class NetRule(
+        val pkg: String, val op: String, val method: String = "", val pattern: String = "", val status: Int = 200,
+        val headers: List<String> = emptyList(), val body: String? = null, val bodyLen: Long = 0, val once: Boolean = false, val id: Int = 0,
+    ) : IvQuery
+    /** [op]: status | undo-all | log | allow. */
+    data class Iv(val pkg: String, val op: String, val session: Long? = null, val after: Long = 0, val limit: Int = 200, val on: Boolean = false) : IvQuery
 
     /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
     data class Invalid(val message: String) : QueryRequest
@@ -87,6 +112,8 @@ object QueryProtocol {
         return out.toString().takeIf { CLASS_NAME.matches(it) }
     }
     // texto libre (patrón de heap-text, --sig, --text): siempre %XX; ctl.ps1 lo codifica y InspectorCtl lo pasa tal cual
+    // intervenir: lo que deja pasar tools/ctl.ps1 (patrones de URL llevan / : = , @), siempre con %XX para el resto
+    private val IV_TOKEN = Regex("^[A-Za-z0-9._+%:/=,@$-]{1,300}$")
     private val TEXT_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,300}$")
 
     /** Texto UTF-8 con %XX (patrón de `heap-text`, `--sig`, `--text`); null si es inválido, vacío, con controles o de más de 128 caracteres. */
@@ -96,8 +123,8 @@ object QueryProtocol {
     private const val TOO_LONG = "Texto demasiado largo (máx. 128)"
 
     /** Igual que [decodeText] pero sin el tope de largo (para poder explicarlo). */
-    private fun decodeTextRaw(t: String): String? {
-        if (!TEXT_TOKEN.matches(t)) return null
+    private fun decodeTextRaw(t: String, wide: Boolean = false): String? {
+        if (!(if (wide) IV_TOKEN else TEXT_TOKEN).matches(t)) return null
         val out = java.io.ByteArrayOutputStream()
         var i = 0
         while (i < t.length) {
@@ -210,6 +237,101 @@ object QueryProtocol {
         else -> null
     }
 
+    private const val MAX_NET_BODY = 1L shl 20
+
+    private fun ivId(s: String?) = s?.toIntOrNull()?.takeIf { it in 1..65534 }
+
+    /** parkId o `all` (-1). */
+    private fun parkRef(s: String?) = if (s == "all") -1 else s?.toIntOrNull()?.takeIf { it > 0 }
+
+    /** `<valor>` con %XX decodificado y leído; si no vale, `err` con el motivo. */
+    private fun withValue(t: String?, f: (com.lordmacu.inspector.wire.InputValue) -> QueryRequest?): QueryRequest? {
+        val txt = t?.let { decodeTextRaw(it, true) } ?: return QueryRequest.Invalid("Valor inválido: escríbelo con %XX (por ejemplo %22hola%22)")
+        val v = try { InterventionJson.parseValue(txt) } catch (e: IllegalArgumentException) { return QueryRequest.Invalid(e.message ?: "Valor inválido") }
+        return f(v)
+    }
+
+    private fun parseBp(pkg: String, p: List<String>): QueryRequest? = when (p.getOrNull(2)) {
+        "set" -> if (p.size < 4 || !METHOD_TOKEN.matches(p[3]) || '.' !in p[3]) null
+            else opts(p, 4, setOf("--sig", "--line", "--timeout", "--if"), setOf("--once", "--main"))?.let { o ->
+                val sig = o["--sig"]?.let { decodeTextRaw(it, true) }
+                val cond = o["--if"]?.let { decodeTextRaw(it, true) }
+                val line = if (o["--line"] == null) -1 else o["--line"]!!.toIntOrNull()?.takeIf { it >= 1 }
+                val to = num(o["--timeout"], 0, 0, 600)
+                if ((o["--sig"] != null && sig == null) || (o["--if"] != null && cond == null) || line == null || to == null) null
+                else QueryRequest.Bp(pkg, "set", p[3], sig, line, "--once" in o, "--main" in o, to, cond ?: "")
+            }
+        "list" -> if (p.size == 3) QueryRequest.Bp(pkg, "list") else null
+        "clear" -> if (p.size == 4) ivId(p[3])?.let { QueryRequest.Bp(pkg, "clear", id = it) } else null
+        "resume" -> if (p.size in 4..5) parkRef(p[3])?.let { ref ->
+            val mode = when (p.getOrNull(4)) { null -> 0; "into" -> 1; "over" -> 2; "out" -> 3; else -> -1 }
+            if (mode < 0) null else QueryRequest.Bp(pkg, "resume", id = ref, mode = mode)
+        } else null
+        "frame" -> if (p.size == 5) parkRef(p[3])?.takeIf { it > 0 }?.let { ref -> p[4].toIntOrNull()?.takeIf { it in 0..255 }?.let { QueryRequest.Bp(pkg, "frame", id = ref, depth = it) } } else null
+        "set-local" -> if (p.size == 7) parkRef(p[3])?.takeIf { it > 0 }?.let { ref ->
+            val d = p[4].toIntOrNull()?.takeIf { it in 0..255 }; val slot = p[5].toIntOrNull()?.takeIf { it >= 0 }
+            if (d == null || slot == null) null else withValue(p[6]) { QueryRequest.Bp(pkg, "set-local", id = ref, depth = d, slot = slot, value = it) }
+        } else null
+        "wait" -> opts(p, 3, setOf("--timeout"), emptySet())?.let { o -> num(o["--timeout"], 60, 1, 60)?.let { QueryRequest.Bp(pkg, "wait", timeoutS = it) } }
+        else -> null
+    }
+
+    private fun parseRule(pkg: String, p: List<String>): QueryRequest? = when (p.getOrNull(2)) {
+        "return", "arg" -> {
+            val arg = p[2] == "arg"
+            val at = if (arg) 5 else 4  // [3]=método; arg: [4]=n; después el valor
+            if (p.size <= at || !METHOD_TOKEN.matches(p[3]) || '.' !in p[3]) null
+            else opts(p, at + 1, setOf("--sig", "--if"), setOf("--once"))?.let { o ->
+                val sig = o["--sig"]?.let { decodeTextRaw(it, true) }
+                val cond = o["--if"]?.let { decodeTextRaw(it, true) }
+                val n = if (arg) p[4].toIntOrNull()?.takeIf { it in 0..254 } else 0
+                if ((o["--sig"] != null && sig == null) || (o["--if"] != null && cond == null) || n == null) null
+                else withValue(p[at]) { QueryRequest.Rule(pkg, p[2], p[3], sig, n, it, cond ?: "", "--once" in o) }
+            }
+        }
+        "list" -> if (p.size == 3) QueryRequest.Rule(pkg, "list") else null
+        "clear" -> if (p.size == 4) ivId(p[3])?.let { QueryRequest.Rule(pkg, "clear", id = it) } else null
+        else -> null
+    }
+
+    private fun parseNetRule(pkg: String, p: List<String>): QueryRequest? = when (p.getOrNull(2)) {
+        "list" -> if (p.size == 3) QueryRequest.NetRule(pkg, "list") else null
+        "clear" -> if (p.size == 4) ivId(p[3])?.let { QueryRequest.NetRule(pkg, "clear", id = it) } else null
+        null -> null
+        else -> if (p.size < 4) null else {
+            // Método HTTP (o `*`, que viaja como %2A) y patrón; las cabeceras se repiten, así que se leen a mano.
+            val method = if (p[2] == "*" || p[2] == "%2A") "" else p[2].takeIf { it.length <= 16 && it.all { c -> c in 'A'..'Z' } }
+            val pattern = decodeTextRaw(p[3], true)
+            var status = 200; var body: String? = null; var bodyLen = 0L; var once = false; var bad = method == null || pattern == null
+            val headers = ArrayList<String>()
+            var i = 4
+            while (!bad && i < p.size) {
+                val v = p.getOrNull(i + 1)
+                when {
+                    p[i] == "--once" -> { once = true; i++ }
+                    p[i] == "--status" && v != null -> { status = v.toIntOrNull()?.takeIf { it in 100..599 } ?: 0; if (status == 0) bad = true; i += 2 }
+                    p[i] == "--header" && v != null -> { val h = decodeTextRaw(v, true); if (h == null || ": " !in h) bad = true else headers += h; i += 2 }
+                    p[i] == "--body" && v != null && body == null && bodyLen == 0L -> { body = decodeTextRaw(v, true); if (body == null) bad = true; i += 2 }
+                    p[i] == "--body-len" && v != null && body == null && bodyLen == 0L -> { bodyLen = v.toLongOrNull()?.takeIf { it in 1..MAX_NET_BODY } ?: 0L; if (bodyLen == 0L) bad = true; i += 2 }
+                    else -> bad = true
+                }
+            }
+            if (bad) null else QueryRequest.NetRule(pkg, "add", method!!, pattern!!, status, headers, body, bodyLen, once)
+        }
+    }
+
+    private fun parseIv(pkg: String, p: List<String>): QueryRequest? = when (p.getOrNull(2)) {
+        "status", "undo-all" -> if (p.size == 3) QueryRequest.Iv(pkg, p[2]) else null
+        "allow" -> if (p.size == 4 && (p[3] == "on" || p[3] == "off")) QueryRequest.Iv(pkg, "allow", on = p[3] == "on") else null
+        "log" -> opts(p, 3, setOf("--session", "--after", "--limit"), emptySet())?.let { o ->
+            val (ok, sid) = sessionOf(o["--session"])
+            val after = if (o["--after"] == null) 0L else o["--after"]!!.toLongOrNull()?.takeIf { it >= 0 }
+            val limit = num(o["--limit"], 200, 1, 1000)
+            if (!ok || after == null || limit == null) null else QueryRequest.Iv(pkg, "log", sid, after, limit)
+        }
+        else -> null
+    }
+
     fun parse(line: String): QueryRequest? {
         val p = line.trim().split(' ')
         val pkg = p.getOrNull(1)?.takeIf { PackageGuard.isValidName(it) } ?: return null
@@ -232,6 +354,10 @@ object QueryProtocol {
                 if (v == null || n == null || n <= 0 || n > MAX_MAPPING_BYTES) null else QueryRequest.MappingPut(pkg, v, n)
             }
             p[0] == "sessions" && p.size == 2 -> QueryRequest.Sessions(pkg)
+            p[0] == "bp" -> parseBp(pkg, p)
+            p[0] == "rule" -> parseRule(pkg, p)
+            p[0] == "net-rule" -> parseNetRule(pkg, p)
+            p[0] == "iv" -> parseIv(pkg, p)
             else -> parseMemory(p[0], pkg, p)
         }
     }

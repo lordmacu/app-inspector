@@ -23,6 +23,7 @@ object InspectorCtl {
         "uso: launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
             "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | net-rule <MÉTODO|*> <patrón> <archivo> [once] | net-rule-clear <id> | bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>] | bp-clear <id> | wait-park | resume @k|all|<parkId> [into|over|out] | frame @k [depth=<n>] | set-local @k slot=<n> [depth=<n>] <valor> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; @k = parkId que guardó el wait-park del paso k; <archivo> = respuesta HTTP/1.1 completa; reglas (de valores y de red) y puntos se numeran 1, 2, ... por su tipo)\n" +
+            "  bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c] | list | clear <id> | resume <parkId|all> [over|into|out] | frame <parkId> <n> | set-local <parkId> <n> <slot> <valor> | wait [--timeout s]; rule <pkg> return <Clase.método> <valor> | arg <Clase.método> <n> <valor> [--sig s] [--if c] [--once] | list | clear <id>; net-rule <pkg> <MÉTODO|%2A> <patrón> [--status n] [--header K:%20V]... [--body t | --body-file <ruta>] [--once] | list | clear <id>; iv <pkg> status | undo-all | log [--session id] [--after seq] [--limit n] | allow on|off (el texto va con %XX; necesita «Permitir intervenir» de esa app)\n" +
             "  heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | app-launch <pkg> [--trace]: consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
@@ -49,6 +50,9 @@ object InspectorCtl {
             // Memoria: la validación fina (opciones, rangos) la hace el servidor. Un comando ocupa una conexión hasta 60 s; alloc, además su ventana.
             "heap-histo", "heap", "object", "referrers", "statics", "heap-text", "capture", "captures", "capture-get" ->
                 if (args.size >= 2) query(args.joinToString(" "), 90_000) else usage()
+            // Intervenir: la validación la hace el servidor; `bp wait` puede esperar hasta 60 s.
+            "bp", "rule", "iv" -> if (args.size >= 3) query(args.joinToString(" "), 75_000) else usage()
+            "net-rule" -> if (args.size >= 3) netRule(args.drop(1)) else usage()
             "alloc" -> if (args.size >= 3) query(args.joinToString(" "), 90_000 + (args[2].toIntOrNull()?.coerceIn(1, 60) ?: 60) * 1000) else usage()
             else -> usage()
         }
@@ -723,6 +727,15 @@ object InspectorCtl {
             f.writeBytes(it)
         })
         println("png ${f.path}")
+    }
+
+    /** `net-rule`: `--body-file <ruta en el dispositivo>` se manda como `--body-len n` + los bytes tras la línea (no cabe en 512 caracteres). */
+    private fun netRule(a: List<String>) {
+        val i = a.indexOf("--body-file")
+        if (i < 0) return query("net-rule " + a.joinToString(" "), 40_000)
+        val f = a.getOrNull(i + 1)?.let { java.io.File(it) }
+        if (f == null || !f.isFile) { println("err no existe el archivo del cuerpo"); exitProcess(1) }
+        query("net-rule " + (a.take(i) + listOf("--body-len", "${f.length()}") + a.drop(i + 2)).joinToString(" "), 40_000, f)
     }
 
     private fun mappingPut(pkg: String, version: String, path: String) {

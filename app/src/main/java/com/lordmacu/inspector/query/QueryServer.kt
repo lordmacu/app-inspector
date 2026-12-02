@@ -93,6 +93,10 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Sessions -> QueryProtocol.ok(handlers.sessions(req.pkg))
                 is QueryRequest.Invalid -> QueryProtocol.err(req.message)
                 is QueryRequest.MemoryQuery -> QueryProtocol.ok(handlers.memory(req))
+                is QueryRequest.Bp -> QueryProtocol.ok(handlers.bp(req))
+                is QueryRequest.Rule -> QueryProtocol.ok(handlers.rule(req))
+                is QueryRequest.NetRule -> QueryProtocol.ok(handlers.netRule(req, input))
+                is QueryRequest.Iv -> QueryProtocol.ok(handlers.iv(req))
                 is QueryRequest.MappingPut -> QueryProtocol.ok(handlers.mappingPut(req.pkg, req.version, input, req.bytes))
             }
         } catch (e: QueryException) {

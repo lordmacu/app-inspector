@@ -90,7 +90,9 @@ class InterventionRepo(
 
     suspend fun frame(parkId: Int, depth: Int): List<IvLocal> {
         gate()
-        return try { rpc.ivInspect(parkId, depth).locals } catch (e: MemoryException) { throw InterventionException(e.message ?: "El agente no respondió") }
+        return try { rpc.ivInspect(parkId, depth).locals } catch (e: MemoryException) {
+            throw InterventionException(if (e.status == 7) "Ese hilo ya no está en pausa (se reanudó)" else e.message ?: "El agente no respondió")
+        }
     }
 
     suspend fun setLocal(parkId: Int, depth: Int, slot: Int, v: InputValue) {
@@ -164,11 +166,13 @@ class InterventionRepo(
             is AgentMessage.IvParked -> {
                 val name = runCatching { InterventionStore.threadName(store, sessionId, m.tid) }.getOrDefault("")
                 _state.update {
-                    snap(it.copy(parked = it.parked + (m.parkId to ParkState(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.frames, m.locals, m.thisHandle))))
+                    snap(it.copy(parked = it.parked + (m.parkId to ParkState(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.frames, m.locals, m.thisHandle, now()))))
                 }
                 db { InterventionStore.addPark(store, sessionId, IvParkRow(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.thisHandle, SpecJson.frames(m.frames), null, null)) }
             }
             is AgentMessage.IvResumed -> {
+                val tid = _state.value.parked[m.parkId]?.tid ?: 0
+                log(IvLogRow(0, now(), tid, InterventionStore.LOG_RESUMED, 0, m.parkId.toLong(), "reanudado (${RESUME_REASONS.getOrElse(m.reason) { "motivo ${m.reason}" }})"))
                 _state.update { snap(it.copy(parked = it.parked - m.parkId)) }
                 db { InterventionStore.resumePark(store, sessionId, m.parkId, m.reason, now()) }
             }
@@ -180,6 +184,7 @@ class InterventionRepo(
 
     private companion object {
         const val MAX_ID = 65534
+        val RESUME_REASONS = listOf("por orden", "tiempo agotado", "deshacer todo", "cliente desconectado")
         const val OFF = "La intervención está apagada para esta app: activala en Apps"
         const val RELAUNCH = "Relanzá la app para intervenir"
         fun flags(once: Boolean, mainOnly: Boolean) = (if (once) 1 else 0) or (if (mainOnly) 2 else 0)
