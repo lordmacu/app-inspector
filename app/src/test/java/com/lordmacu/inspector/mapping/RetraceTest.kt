@@ -6,11 +6,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RetraceTest {
-    private val validador = "com.lordmacu.fixture.extra.Validador -> a.z:\n" +
-        "# {\"id\":\"sourceFile\",\"fileName\":\"Validador.kt\"}\n" +
-        "    5:5:void validar(int):42:42 -> a\n"
-    private val d = deob(sample() + validadorTail())
-    private fun validadorTail() = validador
+    private val tail = """
+com.lordmacu.fixture.extra.Validador -> a.z:
+# {"id":"sourceFile","fileName":"Validador.kt"}
+    5:5:void validar(int):42:42 -> a
+com.x.Foo -> a.q:
+    # {"id":"com.android.tools.r8.synthesized"}
+# {"id":"sourceFile","fileName":"Foo.kt"}
+    0:0:void zero():5:5 -> a
+    1:2:void com.x.Lib.inl():20:21 -> b
+    1:2:void viaFoo():10:11 -> b
+com.x.FooKt -> a.r:
+# {"id":"sourceFile","fileName":"Foo.kt"}
+    void top() -> a
+com.x.Lib -> a.s:
+# {"id":"sourceFile","fileName":"Lib.java"}
+com.x.Outer${'$'}Inner -> a.t:
+    void m() -> a
+"""
+    private val d = deob(sample() + tail)
 
     @Test fun inlinedFrameExpandsToTwo() {
         val f = Retrace.frames(d, "La/a;", "b", 2)
@@ -52,5 +66,26 @@ class RetraceTest {
     @Test fun withoutSourceFileFallsBackToSimpleName() {
         assertNull(d.sourceFile("com.example.app.util.Helper"))
         assertEquals("Validador.kt", d.sourceFile("com.lordmacu.fixture.extra.Validador"))
+    }
+
+    @Test fun methodMissingKeepsSourceFile() {
+        assertEquals(listOf("com.lordmacu.fixture.extra.Validador.nope(Validador.kt:3)"),
+            Retrace.format(Retrace.frames(d, "La/z;", "nope", 3)))
+    }
+
+    @Test fun nestedWithoutSourceFileUsesOuterName() {
+        assertEquals(listOf("com.x.Outer${'$'}Inner.m(Outer)"), Retrace.format(Retrace.fromHook(d, "a.t.a", 0)))
+    }
+
+    @Test fun kotlinFacadeUsesMappingFile() {
+        assertEquals(listOf("com.x.FooKt.top(Foo.kt)"), Retrace.format(Retrace.fromHook(d, "a.r.a", 0)))
+    }
+
+    @Test fun inlinedCalleeKeepsItsOwnFile() {
+        assertEquals(listOf("com.x.Lib.inl(Lib.java:20)", "com.x.Foo.viaFoo(Foo.kt:10)"), Retrace.format(Retrace.fromHook(d, "a.q.b", 1)))
+    }
+
+    @Test fun lineZeroWithZeroRangeMapping() {
+        assertEquals(listOf("com.x.Foo.zero(Foo.kt)"), Retrace.format(Retrace.fromHook(d, "a.q.a", 0)))
     }
 }

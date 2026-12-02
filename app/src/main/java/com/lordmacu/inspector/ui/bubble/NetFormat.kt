@@ -379,7 +379,8 @@ internal object NetFormat {
     /** Cambia los nombres de clase ofuscados que aparezcan en [s] por los reales (lo que no sea clase del mapping queda igual). */
     private fun real(s: String, names: NameResolver): String = if (names === NameResolver.Raw) s else CLASS_TOKEN.replace(s) { names.dotted(it.value) }
 
-    private fun realPlain(v: WireValue, names: NameResolver) = real(plain(v), names)
+    private fun realPlain(v: WireValue, names: NameResolver) =
+        if (v is WireValue.Obj) names.cls(v.classSig) + "@" + Integer.toHexString(v.hash) else real(plain(v), names)
 
     /** (clase real, mensaje, frames reales) de una excepción del agente: `[clase, mensaje, "a.b.c.m", línea]`. */
     private fun excInfo(v: List<WireValue>, names: NameResolver): Triple<String, String, List<String>>? {
@@ -401,7 +402,7 @@ internal object NetFormat {
             }
             "sql" -> "SQL " + (TextFormat.special(d, v) ?: (v.firstOrNull()?.let { plain(it) }.orEmpty() +
                 if (v.size > 1) "  args=" + v.drop(1).joinToString(", ") { plain(it) } else ""))
-            "exception" -> excInfo(v, names)?.let { (c, msg, fr) -> d.name + " " + c + " · " + msg + " · " + fr.joinToString(" ← ") }
+            "exception" -> excInfo(v, names)?.let { (c, msg, fr) -> d.name + " " + c + " · " + msg + " · " + fr.joinToString(if (fr.any { it.endsWith("(ambiguo)") }) " | " else " ← ") }
                 ?: (d.name + " " + v.joinToString(" · ") { plain(it) })
             "prefs" -> d.name + " " + (TextFormat.special(d, v) ?: v.joinToString(" ") { plain(it) })
             "intent" -> d.name + " " + v.joinToString(" · ") { realPlain(it, names) }

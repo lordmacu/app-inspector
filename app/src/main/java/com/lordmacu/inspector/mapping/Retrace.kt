@@ -17,7 +17,7 @@ object Retrace {
         val c = d.candidates(obfClassSig, obfMethod)
         if (c.isEmpty()) { // clase o método fuera del mapping: se devuelve tal cual
             val cls = d.realClass(obfClassSig).removePrefix("L").removeSuffix(";").replace('/', '.')
-            return listOf(frame(null, cls, obfMethod, line?.takeIf { it > 0 }, false))
+            return listOf(frame(d, cls, obfMethod, line?.takeIf { it > 0 }, false))
         }
         return c.map { frame(d, it.className, it.method, null, c.size > 1) }
     }
