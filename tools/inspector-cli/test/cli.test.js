@@ -13,7 +13,6 @@ before(async () => {
 after(() => srv.close());
 
 let n = 0;
-// serie distinta por corrida: forwardPort cachea por serie
 async function run(...argv) {
   const out = [];
   const code = await main(['--serial', `cli-${n++}`, ...argv], (s) => out.push(s));
@@ -31,14 +30,28 @@ test('call separa nombre y argumentos JSON', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c "[\\"x y\\", 1]" --on #12 --on-main --timeout 3`);
 });
 
-test('break set arma la línea bp', async () => {
-  const r = await run(NV, 'break', PKG, 'set', 'com.lordmacu.fixture.Main.onCreate');
-  assert.equal(r.code, 0);
-  assert.equal(srv.lines.at(-1), `bp ${PKG} set com.lordmacu.fixture.Main.onCreate`);
+test('get, methods y launch arman su línea', async () => {
+  await run(NV, 'get', PKG, 'com.x.Config.MODO');
+  assert.equal(srv.lines.at(-1), `get ${PKG} com.x.Config.MODO`);
+  await run(NV, 'methods', PKG, 'com.x.Calc', '--inherited');
+  assert.equal(srv.lines.at(-1), `methods ${PKG} com.x.Calc --inherited`);
+  assert.equal((await run(NV, 'launch', PKG, '--trace')).code, 0);
+  assert.equal(srv.lines.at(-1), `launch ${PKG} 1`);
+});
+
+test('raw manda el pedido tal cual, sin interpretar opciones', async () => {
+  const r = await run(NV, 'raw', PKG, 'break-algo', 'set', '--x', '1');
+  assert.equal(r.code, 4); // el fake no conoce ese comando → "no soporta o no acepta"
+  assert.match(JSON.parse(r.out).error, /no soporta o no acepta break-algo/);
+  assert.equal(srv.lines.at(-1), `break-algo ${PKG} set --x 1`);
+  assert.equal((await run(NV, 'raw', PKG, 'bp', 'set', '--x', '1')).code, 0);
+  assert.equal(srv.lines.at(-1), `bp ${PKG} set --x 1`);
 });
 
 test('error de uso sale con 2', async () => {
-  for (const argv of [[], ['nada'], ['screen'], ['screen', 'no-es-paquete'], ['call', PKG, 'sinparentesis'], ['call', PKG, 'a.B.c(1,']]) {
+  const casos = [[], ['nada'], ['screen'], ['screen', 'no-es-paquete'], ['call', PKG, 'sinparentesis'], ['call', PKG, 'a.B.c(1,'],
+    ['launch', PKG, '--include', 'x'], ['screen', PKG, '--typo'], ['call', PKG, 'a.B.c()', '--timeout', 'abc'], ['raw', PKG]];
+  for (const argv of casos) {
     const r = await run(NV, ...argv);
     assert.equal(r.code, 2, argv.join(' '));
     assert.ok(JSON.parse(r.out).error);
@@ -58,52 +71,69 @@ test('--human imprime texto', async () => {
   assert.match(r.out, /^current:\n {2}0:\n {4}kind: activity$/m);
 });
 
-test('comando que el Inspector aún no soporta: mensaje claro', async () => {
-  srv.unsupported.add('summary');
+test('comando que el Inspector no soporta o no acepta: mensaje claro', async () => {
+  srv.unsupported.add('get');
   try {
-    const r = await run(NV, 'summary', PKG);
+    const r = await run(NV, 'get', PKG, 'a.B.c');
     assert.equal(r.code, 4);
-    assert.equal(JSON.parse(r.out).error, 'esta versión del Inspector no soporta summary');
-  } finally { srv.unsupported.delete('summary'); }
+    assert.equal(JSON.parse(r.out).error, 'esta versión del Inspector no soporta o no acepta get');
+  } finally { srv.unsupported.delete('get'); }
 });
 
-test('find-value por defecto busca en origen, heap y capturas', async () => {
-  const r = await run(NV, 'find-value', PKG, 'hola mundo');
-  assert.deepEqual(Object.keys(JSON.parse(r.out)), ['origin', 'heap', 'captures']);
-  assert.deepEqual(srv.lines.slice(-3), [`find-value ${PKG} "hola mundo"`, `heap-text ${PKG} "hola mundo"`, `captures ${PKG} --text "hola mundo"`]);
-  srv.unsupported.add('heap-text');
+test('find-value por defecto da origin, heap y captures; lo no soportado es unavailable', async () => {
+  let r = JSON.parse((await run(NV, 'find-value', PKG, 'hola mundo')).out);
+  assert.deepEqual(Object.keys(r), ['origin', 'heap', 'captures']);
+  srv.unsupported.add('heap-text'); srv.unsupported.add('captures');
   try {
-    const u = JSON.parse((await run(NV, 'find-value', PKG, 'x')).out);
-    assert.match(u.heap.unavailable, /no soporta heap-text/);
-    assert.ok(u.origin.matches);
-  } finally { srv.unsupported.delete('heap-text'); }
+    r = JSON.parse((await run(NV, 'find-value', PKG, 'x')).out);
+    assert.match(r.heap.unavailable, /no soporta o no acepta heap-text/);
+    assert.match(r.captures.unavailable, /captures/);
+    assert.ok(r.origin.matches);
+  } finally { srv.unsupported.delete('heap-text'); srv.unsupported.delete('captures'); }
 });
 
-test('trace, launch y net arman sus líneas', async () => {
-  await run(NV, 'trace', PKG, '--limit', '5', '--after', '9', '--include', 'com.a', '--since', '2');
-  assert.equal(srv.lines.at(-1), `trace ${PKG} live --after 9 --limit 5 --since-ms 2000 --include com.a`);
-  await run(NV, 'launch', PKG, '--trace');
-  assert.equal(srv.lines.at(-1), `launch ${PKG} 1`);
-  await run(NV, 'net', PKG, '--url', '/hello');
-  assert.equal(srv.lines.at(-1), `net ${PKG} live --url /hello`);
-});
-
-test('verificación del par: coincide, no coincide (3) y --no-verify-peer', async () => {
+test('verificación del par: coincide; no coincide (3) sin mandar el pedido real; --no-verify-peer', async () => {
   let r = await run('apps');
   assert.equal(r.code, 0);
   assert.equal(JSON.parse(r.out).inspectorUid, 10123);
   process.env.FAKE_UID = '2000';
   try {
+    const antes = srv.lines.length;
     r = await run('screen', PKG);
     assert.equal(r.code, 3);
     assert.match(JSON.parse(r.out).error, /no pertenece al Inspector/);
-    r = await run(NV, 'screen', PKG);
-    assert.equal(r.code, 0);
+    assert.deepEqual(srv.lines.slice(antes), ['apps'], 'solo apps llegó al socket');
+    assert.equal((await run(NV, 'screen', PKG)).code, 0);
   } finally { delete process.env.FAKE_UID; }
 });
 
+test('el uid se obtiene con cmd package y, si falla, con pm', async () => {
+  process.env.FAKE_NO_CMD = '1';
+  try { assert.equal((await run('screen', PKG)).code, 0); } finally { delete process.env.FAKE_NO_CMD; }
+  const l = adb.log().filter((x) => x.includes('list packages'));
+  assert.ok(l.some((x) => x.includes('shell cmd package list packages -U com.lordmacu.inspector')));
+  assert.ok(l.some((x) => x.includes('shell pm list packages -U com.lordmacu.inspector')));
+});
+
+test('Inspector sin apps: aviso y se sigue sin verificar', async () => {
+  srv.unsupported.add('apps');
+  try {
+    const r = await run('screen', PKG);
+    assert.equal(r.code, 0);
+    assert.equal(srv.lines.at(-1), `screen ${PKG}`);
+  } finally { srv.unsupported.delete('apps'); }
+});
+
+test('el CLI quita su adb forward al terminar', async () => {
+  const serie = 'cli-quita';
+  await main(['--serial', serie, NV, 'apps'], () => {});
+  const l = adb.log().filter((x) => x.startsWith(`-s ${serie} forward`));
+  assert.equal(l.length, 2);
+  assert.equal(l[1], `-s ${serie} forward --remove tcp:${srv.port}`);
+});
+
 test('sin dispositivo (adb falla) sale con 3', async () => {
-  process.env.FAKE_NODEV = "1";
+  process.env.FAKE_NODEV = '1';
   try {
     const r = await run(NV, 'apps');
     assert.equal(r.code, 3);

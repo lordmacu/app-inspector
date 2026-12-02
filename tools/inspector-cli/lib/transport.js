@@ -26,7 +26,7 @@ export async function adbPath() {
 
 export async function runAdb(args) {
   const adb = await adbPath();
-  // un .js (adb falso de los tests) se ejecuta con node: un .cmd no se puede lanzar sin shell
+  // SOLO PARA TESTS: un ADB_PATH acabado en .js (adb falso) se ejecuta con node: un .cmd no se puede lanzar sin shell
   const [file, argv] = adb.endsWith('.js') ? [process.execPath, [adb, ...args]] : [adb, args];
   return new Promise((resolve, reject) => {
     execFile(file, argv, { timeout: 30_000, windowsHide: true }, (err, stdout, stderr) => {
@@ -36,11 +36,17 @@ export async function runAdb(args) {
   });
 }
 
+
+// ---- forward por serie: cacheado; el CLI lo quita al salir, un proceso largo (MCP) al cerrar ----
 const ports = new Map();
+const verified = new Map();
+
 export function forwardPort(serial) {
   if (!ports.has(serial)) {
     const p = runAdb(['-s', serial, 'forward', 'tcp:0', 'localabstract:inspector.app']).then((out) => {
-      const port = parseInt(out.trim(), 10);
+      // adb puede escribir "* daemon started" antes: vale la última línea no vacía
+      const last = out.split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
+      const port = /^\d+$/.test(last ?? '') ? Number(last) : 0;
       if (!(port > 0)) throw new InspectorError(`adb no devolvió un puerto para ${serial}`, 3);
       return port;
     });
@@ -50,6 +56,19 @@ export function forwardPort(serial) {
   return ports.get(serial);
 }
 
+async function dropForward(serial) {
+  const p = ports.get(serial);
+  ports.delete(serial);
+  if (!p) return;
+  try { await runAdb(['-s', serial, 'forward', '--remove', `tcp:${await p}`]); } catch { /* mejor esfuerzo */ }
+}
+
+/** Quita todos los forward creados por este proceso y olvida las verificaciones. */
+export async function close() {
+  verified.clear();
+  await Promise.all([...ports.keys()].map(dropForward));
+}
+
 function once(port, line, body, timeoutMs) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -57,13 +76,16 @@ function once(port, line, body, timeoutMs) {
     const finish = (fn, v) => { if (!done) { done = true; clearTimeout(timer); sock.destroy(); fn(v); } };
     const sock = net.connect({ host: '127.0.0.1', port });
     const timer = setTimeout(() => finish(reject, new InspectorError('tiempo de espera agotado esperando al Inspector', 3)), timeoutMs);
-    sock.on('connect', () => {
-      sock.write(line + '\n');
-      if (body && typeof body.pipe === 'function') body.pipe(sock, { end: false });
-      else if (body) sock.write(body);
-    });
+    sock.on('connect', () => { sock.write(line + '\n'); if (body) sock.write(body); });
     sock.on('data', (d) => chunks.push(d));
-    sock.on('error', (e) => finish(reject, new InspectorError(`no se pudo hablar con el Inspector (${e.code ?? e.message})`, 3)));
+    sock.on('error', (e) => {
+      // el servidor pudo contestar y cerrar mientras aún escribíamos el cuerpo: lo recibido vale
+      if (chunks.length) return finish(resolve, Buffer.concat(chunks));
+      const err = new InspectorError(`no se pudo hablar con el Inspector (${e.code ?? e.message})`, 3);
+      err.stale = e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET';
+      err.reset = e.code === 'ECONNRESET';
+      finish(reject, err);
+    });
     sock.on('close', () => finish(resolve, Buffer.concat(chunks)));
   });
 }
@@ -83,15 +105,80 @@ function parse(buf) {
   catch { throw new InspectorError('el Inspector devolvió un JSON no válido', 4); }
 }
 
+async function toBuffer(body) {
+  if (!body || Buffer.isBuffer(body)) return body;
+  const parts = [];
+  for await (const c of body) parts.push(Buffer.from(c));
+  return Buffer.concat(parts); // un stream se lee entero: así el reintento por "ocupado" puede reenviarlo
+}
+
+/** timeoutMs es el plazo TOTAL (incluye reintentos y esperas). */
 export async function query(line, { serial = process.env.ANDROID_SERIAL || DEFAULT_SERIAL, body, timeoutMs = 30_000, port } = {}) {
   if (Buffer.byteLength(line) >= MAX_LINE) throw new InspectorError(`el pedido es demasiado largo (máx. ${MAX_LINE - 1} bytes)`, 2);
-  port ??= await forwardPort(serial);
-  for (let intento = 0; ; intento++) {
-    const buf = await once(port, line, body, timeoutMs);
-    if (buf.subarray(0, 4).toString() === 'err ' && buf.toString('utf8').startsWith('err ocupado')) {
-      if (intento < 3) { await new Promise((r) => setTimeout(r, 200)); continue; }
+  const deadline = Date.now() + timeoutMs;
+  const left = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw new InspectorError('tiempo de espera agotado esperando al Inspector', 3);
+    return ms;
+  };
+  body = await toBuffer(body);
+  const cached = port === undefined;
+  let fresh = false, busy = 0;
+  for (;;) {
+    const p = cached ? await forwardPort(serial) : port;
+    let buf;
+    try { buf = await once(p, line, body, left()); }
+    catch (e) {
+      // puerto cacheado muerto (adb reiniciado): se descarta y se reintenta una vez con un forward nuevo
+      if (e.stale && cached && !fresh) { fresh = true; await dropForward(serial); continue; }
+      // reset sin bytes también tras el forward nuevo: el servidor cierra sin responder (uid no admitido, accesibilidad apagada)
+      if (e.reset) throw new InspectorError(EOF_MSG, 3);
+      throw e;
+    }
+    if (buf.toString('utf8', 0, 12) === 'err ocupado:') {
+      if (busy++ < 3) { await new Promise((r) => setTimeout(r, Math.min(200, left()))); continue; }
       throw new InspectorError(buf.toString('utf8').trim().slice(4), 3);
     }
     return parse(buf);
   }
+}
+
+/** uid de un paquete como lo ve `adb shell` (sirve sin root, a diferencia de stat en /data/data). */
+async function packageUid(serial, pkg) {
+  let lastErr;
+  for (const cmd of [['cmd', 'package'], ['pm']]) {
+    try {
+      const out = await runAdb(['-s', serial, 'shell', ...cmd, 'list', 'packages', '-U', pkg]);
+      const m = out.split('\n').map((l) => l.trim()).find((l) => l.startsWith(`package:${pkg} `))?.match(/uid:(\d+)/);
+      if (m) return m[1];
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr ?? new InspectorError(`no se pudo averiguar el uid de ${pkg}`, 3);
+}
+
+/**
+ * Pide `apps` y compara su `inspectorUid` con el del paquete instalado ANTES de mandar nada más. Una vez por serie y proceso.
+ * Riesgo residual: un impostor en @inspector.app que conteste `apps` con el uid real pasa la comprobación.
+ * Devuelve el JSON de `apps` (o null si el Inspector no soporta `apps`: se avisa por stderr y no se verifica).
+ */
+export function verifyPeer(serial, warn = (m) => process.stderr.write(m + '\n')) {
+  if (!verified.has(serial)) {
+    const p = (async () => {
+      let apps;
+      try { apps = await query('apps', { serial }); }
+      catch (e) {
+        if (e.code === 4 && e.message === 'pedido no válido') { warn('aviso: este Inspector no soporta apps; no se verifica el uid del socket'); return null; }
+        throw e;
+      }
+      if (apps.inspectorUid === undefined) return apps; // anterior a Task 5a: no declara su uid
+      const real = await packageUid(serial, 'com.lordmacu.inspector');
+      if (String(apps.inspectorUid) !== real) {
+        throw new InspectorError(`el socket inspector.app no pertenece al Inspector (uid ${apps.inspectorUid}, esperado ${real}); usa --no-verify-peer para omitir la comprobación`, 3);
+      }
+      return apps;
+    })();
+    verified.set(serial, p);
+    p.catch(() => verified.delete(serial));
+  }
+  return verified.get(serial);
 }

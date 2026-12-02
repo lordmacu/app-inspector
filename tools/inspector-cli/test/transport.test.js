@@ -2,7 +2,8 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { startFakeServer, makeFakeAdb } from './fake-server.js';
-import { query, forwardPort, InspectorError } from '../lib/transport.js';
+import { Readable } from 'node:stream';
+import { query, forwardPort, close, InspectorError } from '../lib/transport.js';
 
 let srv, adb;
 before(async () => {
@@ -63,11 +64,61 @@ test('tiempo máximo cierra y da código 3', async () => {
 });
 
 test('forwardPort cachea por serie', async () => {
-  const antes = adb.log().filter((l) => l.includes('forward')).length;
+  const antes = adb.log().filter((l) => l.includes('forward') && !l.includes('--remove')).length;
   assert.equal(await forwardPort('serie-a'), srv.port);
   assert.equal(await forwardPort('serie-a'), srv.port);
   await forwardPort('serie-b');
-  const l = adb.log().filter((x) => x.includes('forward'));
+  const l = adb.log().filter((x) => x.includes('forward') && !x.includes('--remove'));
   assert.equal(l.length - antes, 2);
   assert.ok(l.includes('-s serie-a forward tcp:0 localabstract:inspector.app'));
+});
+
+test('puerto cacheado muerto: se descarta y se reintenta una vez con un forward nuevo', async () => {
+  const viejo = await startFakeServer();
+  const adbViejo = makeFakeAdb(viejo.port);
+  const prev = process.env.ADB_PATH;
+  process.env.ADB_PATH = adbViejo.path;
+  assert.equal(await forwardPort('stale'), viejo.port);
+  await viejo.close();
+  process.env.ADB_PATH = prev;
+  const r = await query('screen com.lordmacu.fixture', { serial: 'stale' });
+  assert.equal(r.pkg, 'com.lordmacu.fixture');
+  assert.equal(await forwardPort('stale'), srv.port);
+});
+
+test('adb que escribe ruido antes del puerto: vale la última línea', async () => {
+  process.env.FAKE_NOISE = '1';
+  try { assert.equal(await forwardPort('ruido'), srv.port); } finally { delete process.env.FAKE_NOISE; }
+});
+
+test('close() quita los forward de este proceso', async () => {
+  await forwardPort('para-cerrar');
+  await close();
+  assert.ok(adb.log().includes(`-s para-cerrar forward --remove tcp:${srv.port}`));
+});
+
+test('línea de 600 bytes: hoy el servidor la cierra sin responder (código 3)', async () => {
+  const n = srv.lines.length;
+  await fails(q('screen ' + 'a'.repeat(600)), 3, /accesibilidad/);
+  assert.equal(srv.lines.length, n);
+});
+
+test('timeoutMs es un plazo total, también con reintentos por ocupado', async () => {
+  const held = await Promise.all([1, 2, 3, 4].map(() => new Promise((res) => { const s = net.connect(srv.port, '127.0.0.1', () => res(s)); })));
+  for (let i = 0; i < 50 && srv.active < 4; i++) await new Promise((r) => setTimeout(r, 20));
+  const t0 = Date.now();
+  try { await fails(q('apps', { timeoutMs: 350 }), 3, /tiempo/); assert.ok(Date.now() - t0 < 560); }
+  finally { held.forEach((s) => s.destroy()); await new Promise((r) => setTimeout(r, 50)); }
+});
+
+test('cuerpo como stream se lee entero y llega completo', async () => {
+  const body = Buffer.from('x'.repeat(3000));
+  const r = await q(`mapping com.lordmacu.fixture 1.0%2B2 ${body.length}`, { body: Readable.from([body.subarray(0, 1000), body.subarray(1000)]) });
+  assert.equal(r.version, '1.0');
+  assert.deepEqual(srv.bodies.at(-1), body);
+});
+
+test('uid no admitido: cierre sin bytes (código 3)', async () => {
+  srv.peerUid = 10999;
+  try { await fails(q('apps'), 3, /accesibilidad/); } finally { srv.peerUid = 2000; }
 });
