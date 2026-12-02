@@ -1,13 +1,24 @@
-# Reglas SELinux mínimas para App Inspector en un dispositivo real con SELinux Enforcing.
-# PUNTO DE PARTIDA: cada regla se confirma/ajusta con el sondeo del Redmi (ver docs/notes/2026-12-01-redmi-magisk-selinux.md,
-# denegaciones de `dmesg | grep avc`). NUNCA se usa `setenforce 0`: solo un tipo propio con los permisos justos.
+# Reglas SELinux de App Inspector (fase 8) para un dispositivo real en SELinux ENFORCING. NUNCA `setenforce 0`:
+# solo un tipo propio con los permisos justos. Magisk aplica estas reglas (magiskpolicy) en el arranque temprano,
+# ANTES de post-fs-data.sh, así que al correr ese script el tipo `inspector_file` ya existe y se puede etiquetar la
+# carpeta. magiskpolicy parchea la política viva y no valida neverallow, por eso puede conceder `execute`/`map` a
+# untrusted_app sobre un tipo propio (lo que la política base de AOSP prohíbe en build-time).
 
-# Tipo propio para los archivos que el daemon deja en /data/local/tmp/inspectord (agente efímero, wrap scripts, cfg).
+# CAUSA RAÍZ del bug `err agent-no-socket`: una untrusted_app NO puede mmap/ejecutar un `shell_data_file` ni transitar
+# /data/local/tmp. Solución: la app carga el agente (dlopen) desde /data/inspector, una carpeta propia del daemon
+# etiquetada con este tipo. Está directo bajo /data (system_data_file), que cualquier app ya atraviesa en la política
+# base (para llegar a su /data/data/<pkg>), así que NO hace falta conceder search sobre shell_data_file.
 type inspector_file file_type data_file_type
 
-# La app objetivo (untrusted_app) necesita atravesar shell_data_file y leer/ejecutar/mapear el agente.
-allow untrusted_app_all shell_data_file dir search
-allow untrusted_app_all inspector_file file { read open getattr execute execute_no_trans map }
+# La app objetivo transita /data/inspector y lee/mapea/ejecuta el .so del agente que el daemon dejó ahí (chcon).
+# `map` es el permiso de mmap (kernels Android P+); `execute` habilita el mapeo PROT_EXEC del dlopen.
+allow untrusted_app     inspector_file dir  search
+allow untrusted_app     inspector_file file { read open getattr map execute }
+allow untrusted_app_all inspector_file dir  search
+allow untrusted_app_all inspector_file file { read open getattr map execute }
+# isolated_app: muy restringido, pero por si una app instrumentada carga el agente en un proceso aislado.
+allow isolated_app      inspector_file dir  search
+allow isolated_app      inspector_file file { read open getattr map execute }
 
 # Puente connect <pid> (FUERA DE ALCANCE en esta tarea; requiere el dispositivo). Descomentar solo si el sondeo prueba
 # que el Inspector no puede abrir @inspector.<pid> directo y hay que pasar el descriptor por el daemon:

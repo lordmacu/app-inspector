@@ -27,4 +27,39 @@ object StealthLaunch {
         val abi = PRIMARY_ABI.find(shell.run("dumpsys", "package", pkg).out)?.groupValues?.get(1)
         return abi != null && abi in ABI_32
     }
+
+    /** ABI → subcarpeta de instrucción dentro de `.../lib` (la carpeta NO se llama como el ABI: `arm64-v8a`→`arm64`). */
+    private val ABI_TO_ISA = mapOf(
+        "arm64-v8a" to "arm64", "x86_64" to "x86_64",
+        "armeabi-v7a" to "arm", "armeabi" to "arm", "x86" to "x86",
+    )
+
+    private val NATIVE_LIB_DIR = Regex("nativeLibraryDir=(\\S+)")
+    private val LEGACY_LIB_DIR = Regex("legacyNativeLibraryDir=(\\S+)")
+
+    /**
+     * Carpeta de libs nativas de la app objetivo (fallback sin módulo): etiqueta `apk_data_file`, transitable y
+     * ejecutable por la propia app (de ahí carga sus `.so`). Se saca de `dumpsys package <pkg>`: `nativeLibraryDir=`
+     * directo si aparece, si no `<legacyNativeLibraryDir>/<isa>` (la subcarpeta es la instrucción —arm64—, no el ABI
+     * —arm64-v8a—; apps de 32 bits ya se rechazaron con `err abi`). null si no se resuelve o la carpeta no existe
+     * (`err nativelib-dir`). Se valida ruta absoluta bajo /data/app o `.../lib`.
+     */
+    fun nativeLibDir(shell: Shell, pkg: String): String? {
+        val out = shell.run("dumpsys", "package", pkg).out
+        val dir = NATIVE_LIB_DIR.find(out)?.groupValues?.get(1) ?: run {
+            val legacy = LEGACY_LIB_DIR.find(out)?.groupValues?.get(1) ?: return null
+            val isa = ABI_TO_ISA[PRIMARY_ABI.find(out)?.groupValues?.get(1)] ?: return null
+            "$legacy/$isa"
+        }
+        if (!dir.startsWith("/data/app/") && !(dir.startsWith("/data/") && dir.contains("/lib"))) return null
+        if (shell.run("ls", "-d", dir).code != 0) return null
+        return dir
+    }
+
+    /** Contexto SELinux de un `.so` hermano en [dir] (lo lee `ls -Z`); si no hay, `u:object_r:apk_data_file:s0`. */
+    fun siblingSoContext(shell: Shell, dir: String): String =
+        shell.run("ls", "-Z", dir).out.lines().map { it.trim() }
+            .firstOrNull { it.endsWith(".so") }
+            ?.split(Regex("\\s+"))?.firstOrNull { it.startsWith("u:") }
+            ?: "u:object_r:apk_data_file:s0"
 }
