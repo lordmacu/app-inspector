@@ -178,3 +178,21 @@ TEST_CASE("writeIValue rechaza un kind desconocido sin escribir") {
   CHECK_FALSE(writeIValue(w, v));
   CHECK(o.empty());
 }
+
+TEST_CASE("ningun par de constantes de mensaje o comando choca (fases 1-9)") {
+  // Mensajes agente->Inspector y comandos Inspector->agente son espacios distintos; dentro de cada uno, sin repetidos.
+  std::vector<uint8_t> msgs{MSG_HELLO, MSG_METHOD_DEF, MSG_ENTER, MSG_EXIT, MSG_DROPPED, MSG_THREAD, MSG_HOOK_DEF, MSG_HOOK,
+                            MSG_HOOKS_RESULT, MSG_NATIVE_LIBS, MSG_AGENT_CAPS, MSG_REPLY_STATUS, MSG_HEAP_HISTO_RESULT,
+                            MSG_HEAP_OBJECT, MSG_HEAP_REFS, MSG_ALLOC_STATS, MSG_IV_PARKED, MSG_IV_RESUMED, MSG_IV_FRAME, MSG_IV_EVENT};
+  std::vector<uint8_t> cmds{0x81, 0x82, 0x83, 0x84, 0x85, CMD_HEAP_HISTO, CMD_HEAP_FIND, CMD_OBJ_OPEN, CMD_OBJ_REFERRERS,
+                            CMD_ALLOC_START, CMD_ALLOC_STOP, CMD_IV_BP_SET, CMD_IV_BP_CLEAR, CMD_IV_RESUME, CMD_IV_INSPECT,
+                            CMD_IV_SET_LOCAL, CMD_IV_RULE_SET, CMD_IV_RULE_CLEAR, CMD_IV_NET_RULE_SET, CMD_IV_NET_RULE_CLEAR,
+                            CMD_IV_CLEAR_ALL};
+  for (auto* v : {&msgs, &cmds}) {
+    for (size_t a = 0; a < v->size(); a++)
+      for (size_t b = a + 1; b < v->size(); b++) CHECK((*v)[a] != (*v)[b]);
+  }
+  // Rangos de la fase 7 y huecos reservados a la fase 9 (0x15-0x17 / 0x96-0x98).
+  CHECK(MSG_IV_PARKED == 0x11); CHECK(MSG_IV_EVENT == 0x14); CHECK(CMD_IV_BP_SET == 0x8C); CHECK(CMD_IV_CLEAR_ALL == 0x95);
+  CHECK(CAP_INTERVENE == 4); CHECK(CAP_STEP == 8); CHECK(CAP_EARLY_RETURN == 16);
+}

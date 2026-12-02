@@ -51,9 +51,14 @@ void readCommands(int fd, const ServerHooks& h) {
     uint8_t hdr[4];
     if (!readFull(fd, hdr, 4)) return;
     uint32_t len = rd32(hdr);
-    if (len < 1 || len > kMaxCommand) return;
+    if (len < 1) return;
+    uint8_t type;
+    if (!readFull(fd, &type, 1)) return;
+    // Tope por tipo: hay que conocer el tipo antes de decidir cuanto se lee.
+    if (len > (isIvCommand(type) ? maxCommandBytes(type) + 1 : kMaxCommand)) return;
     b.resize(len);
-    if (!readFull(fd, b.data(), len)) return;
+    b[0] = type;
+    if (len > 1 && !readFull(fd, b.data() + 1, len - 1)) return;
     switch (b[0]) {
       case 0x81: h.start(); break;
       case 0x82: h.stop(); break;
@@ -85,8 +90,17 @@ void readCommands(int fd, const ServerHooks& h) {
         if (h.mem) h.mem(cmd);
         break;
       }
+      case CMD_IV_BP_SET: case CMD_IV_BP_CLEAR: case CMD_IV_RESUME: case CMD_IV_INSPECT: case CMD_IV_SET_LOCAL:
+      case CMD_IV_RULE_SET: case CMD_IV_RULE_CLEAR: case CMD_IV_NET_RULE_SET: case CMD_IV_NET_RULE_CLEAR:
+      case CMD_IV_CLEAR_ALL: {
+        IvCmd cmd;
+        if (!parseIvCmd(b[0], b.data() + 1, len - 1, cmd)) return;
+        if (h.iv) h.iv(cmd);
+        break;
+      }
       default: break;  // comando desconocido: se ignora
     }
+    if (b.capacity() > kMaxCommand) std::vector<uint8_t>().swap(b);  // no retener los 4 MiB de un 0x93
   }
 }
 

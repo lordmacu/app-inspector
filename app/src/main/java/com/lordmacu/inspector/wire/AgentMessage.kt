@@ -34,7 +34,9 @@ sealed interface AgentMessage {
 
     /** Capacidades del agente (protocolo v3, 0x0B): HEAP = 1, ALLOC = 2, CAPTURE = 64, HEAP_TEXT = 128. Control, no se graba. */
     data class AgentCaps(val bits: Int) : AgentMessage {
-        companion object { const val HEAP = 1; const val ALLOC = 2; const val CAPTURE = 64; const val HEAP_TEXT = 128 }
+        companion object { const val HEAP = 1; const val ALLOC = 2; const val CAPTURE = 64; const val HEAP_TEXT = 128
+            const val INTERVENE = 4; const val STEP = 8; const val EARLY_RETURN = 16
+        }
     }
 
     /** REPLY_STATUS (0x0C). [status]: 0 ok, 1 ocupado, 2 no soportado, 3 no existe, 4 error JVMTI, 5 truncado, 6 argumento inválido. */
@@ -62,6 +64,23 @@ sealed interface AgentMessage {
     /** Conjunto COMPLETO de librerías nativas de red (protocolo v3, 0x0A); el último reemplaza al anterior. */
     data class NativeLibs(val libs: List<NativeLib>) : AgentMessage
 
+    // Intervención (fase 7, 0x11-0x14; docs/protocol.md). Solo si AGENT_CAPS anunció INTERVENE.
+
+    /** IV_PARKED: un hilo quedó detenido en el punto de parada [bpId]. [reason]: 0 punto de parada, 1 paso. [thisHandle] 0 = sin this. */
+    data class IvParked(
+        val parkId: Int, val bpId: Int, val reason: Int, val ts: Long, val tid: Int, val timeoutMs: Int, val thisHandle: Long,
+        val frames: List<IvFrameInfo>, val locals: List<IvLocal>,
+    ) : AgentMessage
+
+    /** IV_RESUMED: el hilo [parkId] siguió. [reason]: 0 orden, 1 tiempo agotado, 2 deshacer todo, 3 cliente desconectado. */
+    data class IvResumed(val parkId: Int, val reason: Int, val pauseNs: Long) : AgentMessage
+
+    /** IV_FRAME: locales del marco [depth] de un hilo detenido (respuesta a IV_INSPECT). */
+    data class IvFrame(override val reqId: Int, val parkId: Int, val depth: Int, val locals: List<IvLocal>) : Reply
+
+    /** IV_EVENT: algo que el agente hizo o rechazó ([kind], ver docs/protocol.md). Canal de ganchos. */
+    data class IvEvent(val ts: Long, val tid: Int, val kind: Int, val ruleId: Int, val objId: Long, val detail: String) : AgentMessage
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -72,6 +91,9 @@ sealed interface AgentMessage {
         const val PROTOCOL_VERSION = 3
     }
 }
+
+data class IvFrameInfo(val cls: String, val method: String, val sig: String, val location: Long, val line: Int)
+data class IvLocal(val name: String, val sig: String, val slot: Int, val handle: Long, val value: WireValue)
 
 /** Una línea de HOOKS_ADD. [state]: 0 instalado, 1 pendiente, 2 no disponible, 3 línea inválida (`hookId` 0xFFFF). */
 data class HookAddResult(val hookId: Int, val state: Int)

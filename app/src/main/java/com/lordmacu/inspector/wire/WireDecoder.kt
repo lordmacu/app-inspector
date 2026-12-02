@@ -75,6 +75,15 @@ object WireDecoder {
                     }
                     AgentMessage.AllocStats(reqId, status, dur, every, total, tbytes, sampled, lost, classes, sites)
                 }
+                0x11 -> {
+                    val parkId = b.int; val bpId = u16(b); val reason = u8(b); val ts = b.long; val tid = b.int
+                    val timeout = b.int; val thisH = b.long
+                    val frames = list(b) { IvFrameInfo(str(b), str(b), str(b), b.long, b.int) }
+                    AgentMessage.IvParked(parkId, bpId, reason, ts, tid, timeout, thisH, frames, locals(b))
+                }
+                0x12 -> AgentMessage.IvResumed(b.int, u8(b), b.long)
+                0x13 -> AgentMessage.IvFrame(b.int, b.int, u16(b), locals(b))
+                0x14 -> AgentMessage.IvEvent(b.long, b.int, u8(b), u16(b), b.long, str(b))
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }
@@ -85,6 +94,8 @@ object WireDecoder {
 
     /** `u16 n` seguido de n elementos; sin reservar n por adelantado (un cuerpo hostil anuncia 65535 y trae 0). */
     private inline fun <T> list(b: ByteBuffer, f: () -> T): List<T> = buildList { repeat(u16(b)) { add(f()) } }
+
+    private fun locals(b: ByteBuffer) = list(b) { IvLocal(str(b), str(b), u16(b), b.long, value(b)) }
 
     private fun u8(b: ByteBuffer) = b.get().toInt() and 0xFF
     private fun u32(b: ByteBuffer) = b.int.toLong() and 0xFFFFFFFFL

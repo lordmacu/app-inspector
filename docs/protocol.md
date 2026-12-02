@@ -48,8 +48,8 @@ Mensajes de la fase 5 (memoria):
 
 | type | nombre | payload |
 |---|---|---|
-| 0x0B | AGENT_CAPS | v3 (fase 5): `u32 bits`. Se manda justo después de `HELLO` en **cada** conexión (y otra vez si cambian). Bits: 1 heap (histograma, instancias, objetos, retenido por, estáticos), 2 asignaciones, **64 capturas** (el agente entiende la categoría `capture`), **128 búsqueda de texto** (4/8/16 son de la fase 7 y 32 de la fase 9). Un agente sin este mensaje es viejo: el Inspector no manda comandos de memoria. **`AGENT_CAPS` habilita los comandos de memoria**: solo se mandan los del bit anunciado |
-| 0x0C | REPLY_STATUS | `u32 reqId`, `u8 status`, `u32 count`, `u64 pausaNs`, `str mensaje`. `status`: 0 ok, 1 ocupado, 2 no soportado, 3 no existe (handle vencido), 4 error de JVMTI (`mensaje` con el código), 5 truncado (límite, presupuesto de tiempo o de la cola de respuestas), 6 argumento inválido |
+| 0x0B | AGENT_CAPS | v3 (fase 5): `u32 bits`. Se manda justo después de `HELLO` en **cada** conexión (y otra vez si cambian). Bits: 1 heap (histograma, instancias, objetos, retenido por, estáticos), 2 asignaciones, **64 capturas** (el agente entiende la categoría `capture`), **128 búsqueda de texto**, **4 intervención**, **8 pasos**, **16 devolver antes** (los tres de la fase 7: solo con `allow intervene`, ver *Intervención*; el 32 es de la fase 9). Un agente sin este mensaje es viejo: el Inspector no manda comandos de memoria. **`AGENT_CAPS` habilita los comandos de memoria**: solo se mandan los del bit anunciado |
+| 0x0C | REPLY_STATUS | `u32 reqId`, `u8 status`, `u32 count`, `u64 pausaNs`, `str mensaje`. `status`: 0 ok, 1 ocupado, 2 no soportado, 3 no existe (handle vencido), 4 error de JVMTI (`mensaje` con el código), 5 truncado (límite, presupuesto de tiempo o de la cola de respuestas), 6 argumento inválido, **7 no está en pausa**, **8 tipo incompatible**, **9 no permitido** (fase 7, ver *Intervención*) |
 | 0x0D | HEAP_HISTO_RESULT | `u32 reqId`, `u64 pausaNs`, `u64 objetos`, `u64 bytes`, `u16 n`, `(str classSig, u64 count, u64 bytes) × n` |
 | 0x0E | HEAP_OBJECT | `u32 reqId`, `u64 handle`, `str classSig`, `u32 hash`, `u64 tamaño`, `u32 largoArreglo` (`0xFFFFFFFF` no es arreglo; **`0xFFFFFFFE` vista de estáticos** de una clase, con `tamaño` = estado de la clase y `handle` de clase = `1<<62 \| id`), `u32 desde`, `u16 n`, `(str nombre, str tipo, value) × n` |
 | 0x0F | HEAP_REFS | `u32 reqId`, `u8 status`, `u16 n`, `(u8 tipo, u64 handle, str classSig, u32 hash, str vía) × n`. `tipo`: 0 campo de objeto (`vía` = nombre o `[i]`), 1 raíz JNI global, 2 clase del sistema, 3 hilo, 4 local de pila, 5 monitor, 6 otra raíz (`handle` 0) |
@@ -216,6 +216,70 @@ y uno mal formado (o con `reqId` 0) corta la conexión.
 
 El agente **ignora** los comandos que no conoce (tipo desconocido = no-op); una trama mal formada de un tipo
 conocido corta la conexión.
+
+## Intervención (fase 7)
+
+La versión del protocolo **sigue en 3**. Mensajes `0x11-0x14` y comandos `0x8C-0x95`, los siguientes libres tras los de la
+fase 5 (la fase 9 reserva `0x15-0x17` y `0x96-0x98`; hay pruebas en C++ y Kotlin que fallan si dos constantes chocan).
+**Los comandos de intervención solo se aceptan con `allow intervene`** en el archivo de arranque (`cfg=`): sin esa línea el
+agente contesta `REPLY_STATUS` 9 "no permitido", no pide las capacidades extra y `AGENT_CAPS` no anuncia los bits 4/8/16.
+El Inspector tampoco manda nada de esto sin el ajuste de la app. Todos los comandos llevan `u32 reqId ≠ 0`; uno mal formado
+(reqId 0, bytes de sobra, valor fuera de rango) corta la conexión, como los de memoria.
+
+### `ivalue` (valor de entrada)
+
+`u8 kind` + datos. **Los `kind` son un espacio propio: no son los tags de valor de `HOOK`.** 0 null, 1 int (`i32`), 2 long
+(`i64`), 3 float (`f32`), 4 double (`f64`), 5 boolean (`u8` 0/1), 6 char (`u16`), 7 byte (`i8`), 8 short (`i16`), 9 String
+(`str`), 10 handle (`u64`, objeto ya etiquetado), 11 boxed (`str classSig` + un `ivalue` **primitivo** de un solo nivel; la
+clase tiene que ser la `java.lang` que corresponde: `Integer` con int, etc.). Un boxed dentro de otro boxed, o con interior
+no primitivo o que no cuadra, está mal formado. Tramas doradas: String `"hi"` = `09 02000000 6869`, int 42 = `01 2a000000`,
+handle 5 = `0a 0500000000000000`.
+
+`local` = `str nombre`, `str firma`, `u16 slot`, `u64 handle` (0 si no es objeto o es null), `value` (el de `HOOK`).
+
+### Mensajes agente → Inspector
+
+| type | nombre | payload |
+|---|---|---|
+| 0x11 | IV_PARKED | `u32 parkId`, `u16 bpId`, `u8 motivo` (0 punto, 1 paso), `u64 ts`, `u32 tid`, `u32 timeoutMs`, `u64 thisHandle` (0 si estático), `u16 nf`, `(str clase, str método, str firma, i64 location, i32 línea) × nf`, `u16 nl`, `local × nl` (marco 0) |
+| 0x12 | IV_RESUMED | `u32 parkId`, `u8 motivo` (0 orden, 1 tiempo agotado, 2 deshacer todo, 3 cliente desconectado), `u64 pausaNs` |
+| 0x13 | IV_FRAME | `u32 reqId`, `u32 parkId`, `u16 depth`, `u16 nl`, `local × nl` — respuesta de `IV_INSPECT` (es un `Reply`) |
+| 0x14 | IV_EVENT | `u64 ts`, `u32 tid`, `u8 tipo`, `u16 ruleId`, `u64 objId`, `str detalle` |
+
+`IV_EVENT.tipo`: 0 devolvió, 1 argumento cambiado, 2 local cambiado, 3 respuesta de red servida, 4 ALPN degradado, 5 hilo
+principal bloqueado por un hilo en pausa, 6 disparo sin pausa (límite de 4 hilos en pausa), 7 llamada externa (fase 9),
+8 regla no aplicada (`detalle` = motivo; también "conexión ambigua" si dos conexiones vivas comparten `objId`).
+
+Caminos de salida: `IV_PARKED`, `IV_RESUMED` e `IV_FRAME` salen por la cola de respuestas (`emitterReply(gen, …)`, también
+desde el hilo en pausa; si el cliente que lo pausó ya se fue, se descartan). `IV_EVENT` sale por los rings, **canal de
+ganchos** (`channelOf(0x14) = Hooks`; los descartes se cuentan). Una trama de respuesta cabe en 64 KiB.
+
+Trama dorada de `IV_EVENT` (ts 1, tid 2, tipo 3, ruleId 4, objId 5, `"ok"`):
+`1e000000 14 0100000000000000 02000000 03 0400 0500000000000000 02000000 6f6b`.
+
+### Comandos Inspector → agente
+
+| type | nombre | payload |
+|---|---|---|
+| 0x8C | IV_BP_SET | `u32 reqId`, `u16 bpId`, `str classSig`, `str método`, `str firma`, `i32 línea` (−1 = entrada), `u8 flags` (1 una vez, 2 solo hilo principal; 0..3), `u32 timeoutMs` (0 = por defecto), `str condición`. `count` = 1 instalado / 0 pendiente |
+| 0x8D | IV_BP_CLEAR | `u32 reqId`, `u16 bpId` |
+| 0x8E | IV_RESUME | `u32 reqId`, `u32 parkId` (`0xFFFFFFFF` = todos), `u8 modo` (0 continuar, 1 paso dentro, 2 paso por encima, 3 salir del método) |
+| 0x8F | IV_INSPECT | `u32 reqId`, `u32 parkId`, `u16 depth`. Responde `IV_FRAME` |
+| 0x90 | IV_SET_LOCAL | `u32 reqId`, `u32 parkId`, `u16 depth`, `u16 slot`, `ivalue` |
+| 0x91 | IV_RULE_SET | `u32 reqId`, `u16 ruleId`, `str classSig`, `str método`, `str firma`, `u8 acción` (0 devolver, 1 argumento), `u8 argIndex`, `ivalue`, `str condición`, `u8 flags` (1 una vez) |
+| 0x92 | IV_RULE_CLEAR | `u32 reqId`, `u16 ruleId` |
+| 0x93 | IV_NET_RULE_SET | `u32 reqId`, `u16 ruleId`, `str método` (≤ 16 bytes; vacío = cualquiera), `str patrón` (≤ 512 bytes), `u8 flags` (1 una vez), `u32 n`, `n` bytes (respuesta HTTP/1.1 completa, ≤ 4 MiB) |
+| 0x94 | IV_NET_RULE_CLEAR | `u32 reqId`, `u16 ruleId` |
+| 0x95 | IV_CLEAR_ALL | `u32 reqId` |
+
+Todos terminan en un `REPLY_STATUS` salvo `IV_INSPECT` (`IV_FRAME`). **Tope propio de `0x93`**: el agente compara el largo
+de la trama contra un tope por tipo (lee primero el byte de tipo): `0x93` admite hasta 4 MiB + 64 KiB, el resto de los
+comandos 64 KiB (`kMaxCommand`), y pasarse corta la conexión. En el Inspector, `Commands.MAX_COMMAND_BYTES` sigue en
+64 KiB y `Commands.MAX_NET_RULE_COMMAND_BYTES` (4 MiB + 64 KiB) vale solo para `ivNetRuleSet`.
+
+Tramas doradas: `IV_RESUME` (reqId 7, todos, continuar) = `0a000000 8e 07000000 ffffffff 00`; `IV_RULE_SET` (reqId 1, regla 2,
+`"La;"`, `"m"`, `"()I"`, devolver, arg 0, int 99, sin condición, flags 0) =
+`26000000 91 01000000 0200 03000000 4c613b 01000000 6d 03000000 282949 00 00 01 63000000 00000000 00`.
 
 ## Archivo de arranque (`cfg=`) e `inspectord`
 

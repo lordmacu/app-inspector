@@ -82,4 +82,54 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.allocStart(1, 0, 10) }
         assertThrows(IllegalArgumentException::class.java) { Commands.allocStart(1, 1, -1) }
     }
+
+    // Intervención (fase 7): los mismos bytes que agent/test/ivwire_test.cpp.
+    @Test fun ivRuleSetGolden() {
+        assertArrayEquals(
+            hex("26000000 91 01000000 0200 03000000 4c613b 01000000 6d 03000000 282949 00 00 01 63000000 00000000 00"),
+            Commands.ivRuleSet(1, 2, "La;", "m", "()I", 0, 0, InputValue.I(99), "", 0),
+        )
+    }
+
+    @Test fun ivResumeAllUsesFFFFFFFF() {
+        assertArrayEquals(hex("0a000000 8e 07000000 ffffffff 00"), Commands.ivResume(7, -1, 0))
+    }
+
+    @Test fun ivNetRuleSetCarriesBody() {
+        assertArrayEquals(hex("1c000000 93 01000000 0200 03000000 474554 03000000 2a2f63 01 02000000 6162"),
+            Commands.ivNetRuleSet(1, 2, "GET", "*/c", 1, byteArrayOf(0x61, 0x62)))
+        val big = Commands.ivNetRuleSet(1, 2, "GET", "*/c", 0, ByteArray(4 * 1024 * 1024))
+        assertTrue(big.size - 4 <= Commands.MAX_NET_RULE_COMMAND_BYTES)
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivNetRuleSet(1, 2, "GET", "*/c", 0, ByteArray(4 * 1024 * 1024 + 1)) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivNetRuleSet(1, 2, "GET", "a".repeat(513), 0, ByteArray(0)) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivNetRuleSet(1, 2, "A".repeat(17), "*", 0, ByteArray(0)) }
+    }
+
+    @Test fun ivOtherCommandsGoldenAndRanges() {
+        assertArrayEquals(hex("07000000 8d 01000000 0200"), Commands.ivBpClear(1, 2))
+        assertArrayEquals(hex("0b000000 8f 01000000 02000000 0300"), Commands.ivInspect(1, 2, 3))
+        assertArrayEquals(hex("05000000 95 01000000"), Commands.ivClearAll(1))
+        assertArrayEquals(
+            hex("2e000000 8c 01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31"),
+            Commands.ivBpSet(1, 2, "La;", "m", "()V", -1, 1, 5000, "arg0==1"),
+        )
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivClearAll(0) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivResume(1, 1, 4) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivBpSet(1, 1, "La;", "m", "()V", -1, 4, 0, "") }
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivBpSet(1, 1, "La;", "m", "()V", -1, 0, 0, "x".repeat(70000)) }
+        assertArrayEquals(hex("12000000 90 01000000 02000000 0300 0400 01 05000000"), Commands.ivSetLocal(1, 2, 3, 4, InputValue.I(5)))
+    }
+
+    @Test fun noCommandOpcodeCollides() {
+        val frames = listOf(
+            Commands.start(), Commands.stop(), Commands.filters(emptyList(), emptyList()), Commands.limits(1), Commands.hooksAdd(1, emptyList()),
+            Commands.heapHisto(1, 1), Commands.heapFind(1, "La;", 1, false, null), Commands.objOpen(1, 1, null), Commands.objReferrers(1, 1, 1),
+            Commands.allocStart(1, 1, 1), Commands.allocStop(1),
+            Commands.ivBpSet(1, 1, "a", "b", "c", -1, 0, 0, ""), Commands.ivBpClear(1, 1), Commands.ivResume(1, 1, 0), Commands.ivInspect(1, 1, 0),
+            Commands.ivSetLocal(1, 1, 0, 0, InputValue.Null), Commands.ivRuleSet(1, 1, "a", "b", "c", 0, 0, InputValue.Null, "", 0),
+            Commands.ivRuleClear(1, 1), Commands.ivNetRuleSet(1, 1, "GET", "*", 0, ByteArray(0)), Commands.ivNetRuleClear(1, 1), Commands.ivClearAll(1),
+        ).map { it[4].toInt() and 0xFF }
+        assertEquals(frames.size, frames.toSet().size)
+        assertEquals((0x8C..0x95).toList(), frames.filter { it in 0x8C..0x95 })  // fase 7 ocupa exactamente 0x8C-0x95; 0x96-0x98 son de la fase 9
+    }
 }

@@ -25,8 +25,14 @@ object MessageSize {
         is AgentMessage.HeapRefs -> OBJ + m.refs.sumOf { OBJ + str(it.classSig) + str(it.via) }
         is AgentMessage.AllocStats -> OBJ + m.classes.sumOf { OBJ + str(it.classSig) } +
             m.sites.sumOf { s -> OBJ + str(s.classSig) + s.frames.sumOf { OBJ + str(it.cls) + str(it.method) } }
+        is AgentMessage.IvParked -> OBJ + m.frames.sumOf { OBJ + str(it.cls) + str(it.method) + str(it.sig) } + m.locals.sumOf { of(it) }
+        is AgentMessage.IvResumed -> OBJ
+        is AgentMessage.IvFrame -> OBJ + m.locals.sumOf { of(it) }
+        is AgentMessage.IvEvent -> OBJ + str(m.detail)
         is AgentMessage.Unknown -> OBJ + m.payload.size
     }
+
+    private fun of(l: IvLocal) = OBJ + str(l.name) + str(l.sig) + of(l.value)
 
     fun of(v: WireValue): Long = when (v) {
         is WireValue.Str -> OBJ + str(v.text)

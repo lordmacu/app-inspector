@@ -40,6 +40,24 @@ constexpr uint8_t CMD_ALLOC_STOP = 0x8B;    // u32 reqId
 // Bits de AGENT_CAPS (4/8/16 son de la fase 7 y 32 de la fase 9).
 constexpr uint32_t CAP_HEAP = 1, CAP_ALLOC = 2, CAP_CAPTURE = 64, CAP_HEAP_TEXT = 128;
 
+// Fase 7 (intervencion, ver docs/protocol.md): mensajes 0x11-0x14 y comandos 0x8C-0x95 (fase 9 reserva 0x15-0x17 / 0x96-0x98).
+constexpr uint8_t MSG_IV_PARKED = 0x11;
+constexpr uint8_t MSG_IV_RESUMED = 0x12;
+constexpr uint8_t MSG_IV_FRAME = 0x13;
+constexpr uint8_t MSG_IV_EVENT = 0x14;
+constexpr uint8_t CMD_IV_BP_SET = 0x8C;
+constexpr uint8_t CMD_IV_BP_CLEAR = 0x8D;
+constexpr uint8_t CMD_IV_RESUME = 0x8E;
+constexpr uint8_t CMD_IV_INSPECT = 0x8F;
+constexpr uint8_t CMD_IV_SET_LOCAL = 0x90;
+constexpr uint8_t CMD_IV_RULE_SET = 0x91;
+constexpr uint8_t CMD_IV_RULE_CLEAR = 0x92;
+constexpr uint8_t CMD_IV_NET_RULE_SET = 0x93;
+constexpr uint8_t CMD_IV_NET_RULE_CLEAR = 0x94;
+constexpr uint8_t CMD_IV_CLEAR_ALL = 0x95;
+constexpr uint32_t CAP_INTERVENE = 4, CAP_STEP = 8, CAP_EARLY_RETURN = 16;
+
+
 // Estado de una linea de HOOKS_ADD en HOOKS_RESULT (ver docs/protocol.md).
 struct HookAddResult {
   uint16_t hookId;  // 0xFFFF si la linea es invalida

@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ivwire.h"
 #include "memwire.h"
 
 namespace insp {
@@ -20,6 +21,8 @@ struct ServerHooks {
   void (*hooksAdd)(uint32_t reqId, std::vector<std::string> lines);
   // Memoria (fase 5, 0x86-0x8B): ya parseado, con cmd.gen = emitterClientGen(). nullptr = se ignora. Mal formado corta la conexion.
   void (*mem)(const MemCmd&);
+  // Intervencion (fase 7, 0x8C-0x95): ya parseado (0x93 admite hasta 4 MiB + 64 KiB, el resto 64 KiB). nullptr = se ignora. Mal formado corta.
+  void (*iv)(const IvCmd&);
 };
 
 // Abre el socket abstracto @inspector.<pid> (CLOEXEC). -1 si falla.
