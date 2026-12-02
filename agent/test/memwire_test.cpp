@@ -192,7 +192,7 @@ TEST_CASE("CopyWriter con tope de 64 bytes: no pasa, endNode parchea y la copia 
   CHECK(n == 59);
   R r{b, 0};
   CHECK(b[0] == 1);
-  CHECK(b[1] == 1);  // banderas parcheadas
+  CHECK(b[1] == (1 | kCopyCut));  // banderas parcheadas + corte
   r.o = 2;
   CHECK(r.str() == "ret");
   CHECK(r.u16() == 0);
@@ -236,6 +236,30 @@ TEST_CASE("CopyWriter: el value que se pasa del tope se deshace y la copia sigue
   CHECK_FALSE(cw.node("Lbbbbbbbbbbbbbbbbbbbbbbbbbbb;", 2, kArrayLenNone, 1));
   CHECK(cw.finish(1, 1) == 59);
   CHECK(b.size() == 59);
+  CHECK(b[1] == (1 | kCopyCut));
   R r{b, 2 + 7 + 2 + 12 + 2 + 7 + 8};
   CHECK(r.u16() == 1);  // solo x
+}
+
+TEST_CASE("CopyWriter: la raiz exacta al tope deja lugar a nNodos o no hay copia") {
+  std::vector<uint8_t> b;
+  CopyWriter cw(b, 20);  // cabecera 11 + STRING "abc" 9 = 20: nNodos (2) ya no cabe
+  cw.root("ret", 0xFFFF)->valueString("abc", 100);
+  CHECK(cw.finish(0, 0) == 0);
+  CHECK(b.empty());
+  CopyWriter ok(b, 22);
+  ok.root("ret", 0xFFFF)->valueString("abc", 100);
+  CHECK(ok.finish(0, 0) == 22);
+  CHECK(b[1] == 0);
+}
+
+TEST_CASE("writeAllocStats recorta a los topes de u16/u8") {
+  std::vector<uint8_t> b;
+  WireWriter w(b);
+  std::vector<MemRow> rows(70000, MemRow{"A", 1, 1});
+  MemSite site{"A", 1, 1, std::vector<MemFrame>(300, MemFrame{"C", "m", 1})};
+  writeAllocStats(w, 1, 0, 0, 64, 0, 0, 0, 0, rows, {site});
+  size_t o = 4 + 1 + 4 + 1 + 8 + 4 + 8 * 4;
+  CHECK((b[o] | b[o + 1] << 8) == 0xFFFF);
+  CHECK(b.size() == 4 + 1 + 4 + 1 + 8 + 4 + 8 * 4 + 2 + 0xFFFF * (4 + 1 + 16) + 2 + (4 + 1 + 16) + 1 + 255 * (4 + 1 + 4 + 1 + 4));
 }

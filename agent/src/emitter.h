@@ -125,11 +125,21 @@ bool emitterQueueReply(const uint8_t* frame, size_t len) noexcept;
 // 256 KiB de HOOKS_RESULT no se toca). emitterClientGen() la lee el hilo servidor al recibir el comando (viaja en
 // MemCmd.gen); emitterReply la llama cualquier hilo del agente y descarta si gen ya no es el cliente actual, asi nada
 // pasa a la conexion siguiente. Nunca bloquea. false: gen vieja, sin cliente, trama mal formada o sin cupo.
-constexpr size_t kMemReplyMaxBytes = 1 << 20, kMemReplyQueueBytes = 4 << 20;
+//
+// Contrato del hilo de memoria (la contrapresion es el false de emitterReply):
+// - El emisor solo toma la cola mientras lo pendiente hacia el cliente deja lugar (pend <= kPendMax - cupos); si el cliente
+//   no lee, la cola queda llena, el cupo no se repone y emitterReply devuelve false. Los rings nunca se bloquean por esto.
+// - Una trama de datos (HEAP_OBJECT, HEAP_REFS, HEAP_HISTO_RESULT...) solo entra si cabe en kMemReplyQueueBytes -
+//   kMemStatusReserve. Esa reserva es SOLO para REPLY_STATUS (tipo 0x0C), asi que el cierre del pedido casi siempre cabe.
+// - Al primer false de un pedido el hilo de memoria deja de mandar datos de ESE pedido (flag "fallo" por pedido: ninguna
+//   trama posterior, aunque sea mas chica, entra detras de una rechazada; asi los pares HEAP_OBJECT + HEAP_REFS no se
+//   desparejan) y cierra con REPLY_STATUS 5 (truncado). Reintenta ese REPLY_STATUS con esperas cortas (el hilo es del
+//   agente y puede esperar; emitterReply nunca bloquea) hasta que entra o emitterClientGen() != gen (cliente nuevo/ido).
+constexpr size_t kMemReplyMaxBytes = 1 << 20, kMemReplyQueueBytes = 4 << 20, kMemStatusReserve = 64 << 10;
 uint64_t emitterClientGen() noexcept;
 bool emitterReply(uint64_t gen, const uint8_t* frame, size_t n) noexcept;
 // Bits de AGENT_CAPS (wire.h CAP_*). El emisor manda AGENT_CAPS justo despues de cada HELLO y de nuevo si cambian con
-// el cliente conectado. 0 (por defecto) = no se manda.
+// el cliente conectado. Una vez llamada (aunque sea con 0) se manda en CADA conexion: su ausencia significa "agente viejo".
 void emitterSetCaps(uint32_t bits) noexcept;
 // Agrega a out la trama AGENT_CAPS.
 void writeAgentCapsFrame(std::vector<uint8_t>& out, uint32_t bits);
@@ -137,6 +147,8 @@ void writeAgentCapsFrame(std::vector<uint8_t>& out, uint32_t bits);
 #ifdef INSPECTOR_TESTING
 // Solo tests: vacia el registro de HOOK_DEF (es global y solo crece), asi los tests no dependen del orden.
 void emitterResetHookDefsForTest();
+// Solo tests: vuelve al estado inicial (nunca se llamo emitterSetCaps).
+void emitterResetCapsForTest();
 // Solo tests: pide a emitterLoop que retorne al empezar su proxima vuelta (cierra su dup del cliente), para hacer join.
 void emitterStopForTest();
 #endif

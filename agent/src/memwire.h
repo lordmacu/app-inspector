@@ -16,6 +16,7 @@ enum : uint8_t { MODE_CI = 1, MODE_RAW = 2 };
 constexpr uint32_t kArrayLenNone = 0xFFFFFFFF, kArrayLenStatics = 0xFFFFFFFE;
 constexpr uint32_t kIndexSelf = 0xFFFFFFFF;  // OBJ_OPEN: el propio objeto
 constexpr size_t kMaxTextPattern = 256;
+constexpr uint8_t kCopyCut = 2;  // bandera de la copia: se corto algo por el tope de bytes (finish la suma sola)
 
 struct MemCmd {
   uint8_t type = 0;
@@ -49,7 +50,9 @@ void writeAllocStats(WireWriter&, uint32_t reqId, uint8_t status, uint64_t durat
 
 // Copia (contenido del BYTES de un HOOK capture, docs/protocol.md "copia"). Sobre un vector reservado una vez por hilo;
 // nunca deja mas de `cap` bytes: un campo o nodo que no cabe se quita entero (la copia sigue siendo valida). El value de
-// un campo lo escribe el llamador despues de field(); si se pasa del tope, la proxima llamada (o finish) lo deshace.
+// un campo lo escribe el llamador despues de field(); lo que se corta pone la bandera kCopyCut en finish. El vector tiene
+// que tener reservado cap + el mayor value posible (STRING/BYTES hasta el tope de LIMITS, 64 KiB), una vez por hilo: si no,
+// WireWriter realoca dentro del callback. El value de un campo se pasa del tope como mucho una vez antes de deshacerse; si se pasa del tope, la proxima llamada (o finish) lo deshace.
 // Contenido: u8 version(1), u8 banderas, str paso, u16 hijoRaiz (0xFFFF = ninguno), value raiz, u16 nNodos,
 // nodos: str sig, u32 hash, u32 largoArreglo, u16 nCampos, (str nombre, str tipo, u16 hijo, value) x nCampos.
 class CopyWriter {
@@ -69,7 +72,7 @@ class CopyWriter {
   size_t cap_, base_;
   WireWriter w_;
   size_t nodesAt_ = 0, fieldsAt_ = 0, fieldMark_ = SIZE_MAX;
-  bool rootOpen_ = false, rootBad_ = false, inNode_ = false;
+  bool cut_ = false, rootOpen_ = false, rootBad_ = false, inNode_ = false;
   uint16_t nodes_ = 0, fields_ = 0;
 };
 

@@ -97,4 +97,6 @@ bad Lx/A;|m|*|capture|cap.m|this*1|args*2
 bad Lx/A;|m|*|capture|cap.m|this*1|id
 bad Lx/A;|m|*|capture|cap.m|this*1||nodos=0
 bad Lx/A;|m|*|capture|cap.m|this*1||nodos=+5
-ok Lx/A;|m|*|capture|cap.m|this*01||nodos=007,nodos=8
+ok Lx/A;|m|*|capture|cap.m|this*1||nodos=007,nodos=8
+bad Lx/A;|m|*|capture|cap.m|this*01|
+bad Lx/A;|m|*|capture|cap.m|this*008|

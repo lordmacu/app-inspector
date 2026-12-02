@@ -1,5 +1,7 @@
 #include "memwire.h"
 
+#include <algorithm>
+
 namespace insp {
 
 namespace {
@@ -68,12 +70,15 @@ void writeAllocStats(WireWriter& w, uint32_t reqId, uint8_t status, uint64_t dur
                      const std::vector<MemRow>& classes, const std::vector<MemSite>& sites) {
   w.begin(MSG_ALLOC_STATS); w.u32(reqId); w.u8(status); w.u64(durationNs); w.u32(sampleEvery); w.u64(totalCount);
   w.u64(totalBytes); w.u64(sampled); w.u64(lost);
-  w.u16(static_cast<uint16_t>(classes.size()));
-  for (const MemRow& c : classes) { w.str(c.sig); w.u64(c.count); w.u64(c.bytes); }
-  w.u16(static_cast<uint16_t>(sites.size()));
-  for (const MemSite& s : sites) {
-    w.str(s.sig); w.u64(s.count); w.u64(s.bytes); w.u8(static_cast<uint8_t>(s.frames.size()));
-    for (const MemFrame& f : s.frames) { w.str(f.cls); w.str(f.method); w.i32(f.line); }
+  size_t nc = std::min<size_t>(classes.size(), 0xFFFF), ns = std::min<size_t>(sites.size(), 0xFFFF);  // tope de los u16/u8
+  w.u16(static_cast<uint16_t>(nc));
+  for (size_t i = 0; i < nc; i++) { w.str(classes[i].sig); w.u64(classes[i].count); w.u64(classes[i].bytes); }
+  w.u16(static_cast<uint16_t>(ns));
+  for (size_t i = 0; i < ns; i++) {
+    const MemSite& s = sites[i];
+    size_t nf = std::min<size_t>(s.frames.size(), 0xFF);
+    w.str(s.sig); w.u64(s.count); w.u64(s.bytes); w.u8(static_cast<uint8_t>(nf));
+    for (size_t j = 0; j < nf; j++) { w.str(s.frames[j].cls); w.str(s.frames[j].method); w.i32(s.frames[j].line); }
   }
   w.end();
 }
@@ -85,10 +90,10 @@ CopyWriter::CopyWriter(std::vector<uint8_t>& out, size_t cap) : out_(out), cap_(
 void CopyWriter::settle() {
   if (rootOpen_) {  // el value raiz ya esta escrito: si se paso del tope no hay copia
     rootOpen_ = false;
-    if (out_.size() - base_ > cap_) rootBad_ = true;
+    if (out_.size() - base_ + 2 > cap_) rootBad_ = true;  // +2: nNodos
   }
   if (fieldMark_ != SIZE_MAX) {
-    if (out_.size() - base_ > cap_) { out_.resize(fieldMark_); fields_--; }
+    if (out_.size() - base_ > cap_) { out_.resize(fieldMark_); fields_--; cut_ = true; }
     fieldMark_ = SIZE_MAX;
   }
 }
@@ -109,7 +114,7 @@ void CopyWriter::beginNodes() {
 bool CopyWriter::node(std::string_view sig, uint32_t hash, uint32_t arrayLen, uint16_t nFields) {
   settle();
   if (inNode_) endNode(fields_);
-  if (rootBad_ || !nodesAt_ || nodes_ == 0xFFFF || !fits(4 + sig.size() + 4 + 4 + 2)) return false;
+  if (rootBad_ || !nodesAt_ || nodes_ == 0xFFFF || !fits(4 + sig.size() + 4 + 4 + 2)) { cut_ = true; return false; }
   w_.str(sig); w_.u32(hash); w_.u32(arrayLen);
   fieldsAt_ = out_.size();
   w_.u16(nFields);
@@ -121,7 +126,8 @@ bool CopyWriter::node(std::string_view sig, uint32_t hash, uint32_t arrayLen, ui
 
 WireWriter* CopyWriter::field(std::string_view name, std::string_view type, uint16_t child) {
   settle();
-  if (!inNode_ || !fits(4 + name.size() + 4 + type.size() + 2 + 1)) return nullptr;
+  if (!inNode_) return nullptr;
+  if (!fits(4 + name.size() + 4 + type.size() + 2 + 1)) { cut_ = true; return nullptr; }
   fieldMark_ = out_.size();
   w_.str(name); w_.str(type); w_.u16(child);
   fields_++;
@@ -141,7 +147,7 @@ size_t CopyWriter::finish(uint8_t flags, uint16_t) {
   if (inNode_) endNode(fields_);
   if (!nodesAt_ && !rootBad_ && out_.size() > base_) beginNodes();  // copia sin nodos (raiz primitiva)
   if (rootBad_ || !nodesAt_) { out_.resize(base_); return 0; }
-  out_[base_ + 1] = flags;
+  out_[base_ + 1] = flags | (cut_ ? kCopyCut : 0);
   out_[nodesAt_] = static_cast<uint8_t>(nodes_);
   out_[nodesAt_ + 1] = static_cast<uint8_t>(nodes_ >> 8);
   return out_.size() - base_;
