@@ -60,6 +60,7 @@ class MainActivity : Activity() {
                     }
                     if (sc == "events" || sc == "all") EventScenario(this).run()
                     if (sc == "bench") com.lordmacu.fixture.events.Bench.run()
+                    if (sc == "native") System.loadLibrary("cronet_fx")
                 } catch (t: Throwable) {
                     Log.e("fixture", "scenario-error", t)
                 }

@@ -1643,6 +1643,7 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
   LocalFrame lf(jni);
   if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return; }
   if (loc == 0 && a->entryBp) {
+    if (h.onFire) h.onFire();
     if (a->cap && !a->rate.take(nowNanos())) {  // gancho caliente: el exceso se cuenta y no se procesa
       countDropped(Channel::Hooks, DropWhy::HotCap);
       if (a->track) {
