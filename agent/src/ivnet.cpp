@@ -1,5 +1,6 @@
 #include "ivnet.h"
 
+#include <android/log.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -365,6 +366,8 @@ void ivnetOnAlpnEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jobject socket, int
   uint64_t objId = ti->GetObjectHashCode(socket, &h) == JVMTI_ERROR_NONE ? static_cast<uint32_t>(h) : 0;
   size_t colon = hostPort.rfind(':');
   std::string host = colon != std::string::npos && hostPort.back() != ']' ? hostPort.substr(0, colon) : hostPort;
+  static const char* const kWhat[] = {"setSSLParameters", "setApplicationProtocols", "setAlpnProtocols"};
+  __android_log_print(ANDROID_LOG_INFO, "inspector", "red: ALPN sin h2 en %s (%s)", hostPort.c_str(), kWhat[variant == 0 ? 0 : variant == 1 ? 1 : 2]);
   emitEvent(4, 0, objId, host);
 }
 
