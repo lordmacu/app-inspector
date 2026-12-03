@@ -68,6 +68,8 @@ bool hookOne(const char* sym, void* fake, std::atomic<SslIoFn>* orig) {
 }  // namespace
 
 bool sslHookTry() {
+  static std::once_flag defs;
+  std::call_once(defs, [] { nativeTlsInit(); });
   static std::mutex mu;  // escaneo y VMInit pueden coincidir; fuera de los hooks
   std::lock_guard<std::mutex> g(mu);
   bool w = hookOne("SSL_write", reinterpret_cast<void*>(fakeWrite), &gOrigWrite);
