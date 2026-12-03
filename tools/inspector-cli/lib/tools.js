@@ -33,10 +33,16 @@ const send = (ctx, r) => ctx.ask(r);
 const cdpSessions = new Map();
 const cdpErr = (m) => new InspectorError(m, 3);
 
+/** Cierra una entrada de la caché y la quita del Map (solo si sigue siendo la vigente). */
+async function evict(entry) {
+  if (cdpSessions.get(entry.key) === entry) cdpSessions.delete(entry.key);
+  await entry.s.close().catch(() => {});
+}
+
 /** Cierra todas las sesiones CDP cacheadas (al apagar el MCP o en tests). */
 export async function closeWebviewSessions() {
   const all = [...cdpSessions.values()]; cdpSessions.clear();
-  await Promise.all(all.map((s) => s.close().catch(() => {})));
+  await Promise.all(all.map((e) => e.s.close().catch(() => {})));
 }
 
 async function webviewPid(a, ctx) {
@@ -63,20 +69,27 @@ async function webviewSession(a, ctx) {
   const list = await listTargets(ctx.serial, pid, opts); // lanza InspectorError claro si no hay depurado
   const t = pickTarget(list, a.target);
   const key = `${ctx.serial}|${pid}|${t.id}`;
-  let s = cdpSessions.get(key);
-  if (!s || s.closed || s.sock?.destroyed) {
-    await s?.close().catch(() => {});
-    s = new CdpSession(ctx.serial, pid, t.webSocketDebuggerUrl, opts);
-    await s.connect();
-    cdpSessions.set(key, s);
+  let entry = cdpSessions.get(key);
+  if (entry && (entry.s.closed || entry.s.sock?.destroyed)) { await evict(entry); entry = undefined; }
+  if (!entry) {
+    // se guarda ya, con la promesa de conexión: las llamadas concurrentes esperan la misma y no abren una 2ª sesión
+    entry = { key, pkg: a.pkg, pid, s: new CdpSession(ctx.serial, pid, t.webSocketDebuggerUrl, opts), netRefs: 0 };
+    const e = entry;
+    e.ready = e.s.connect().catch(async (err) => { await evict(e); throw err; });
+    cdpSessions.set(key, e);
   }
-  return { s, target: t, key };
+  await entry.ready;
+  return { entry, target: t };
 }
 
-/** Un fallo del socket (WebView cerrado) descarta la sesión cacheada y sale claro. */
+/** Un fallo o vencimiento del send, o un socket caído, evicciona la sesión: el próximo intento reconecta de una. */
 async function cdpSend(sess, method, params) {
-  try { return await sess.s.send(method, params); } catch (e) {
-    if (sess.s.closed) { cdpSessions.delete(sess.key); throw cdpErr(`sesión CDP perdida (${e.message}): ¿se cerró el WebView? reintenta`); }
+  const { entry } = sess;
+  try { return await entry.s.send(method, params); } catch (e) {
+    if (entry.s.closed || /sin respuesta/.test(e.message)) {
+      await evict(entry);
+      throw cdpErr(`sesión CDP perdida (${e.message}): ¿se cerró el WebView? reintenta`);
+    }
     throw cdpErr(e.message);
   }
 }
@@ -89,13 +102,16 @@ async function collectNetwork(sess, seconds) {
     'Network.responseReceived': (p) => Object.assign(get(p.requestId), { url: get(p.requestId).url ?? p.response?.url, status: p.response?.status, mimeType: p.response?.mimeType }),
     'Network.loadingFinished': (p) => Object.assign(get(p.requestId), { finished: true, encodedDataLength: p.encodedDataLength }),
   };
-  for (const [e, h] of Object.entries(hs)) sess.s.on(e, h);
+  const { entry } = sess;
+  for (const [e, h] of Object.entries(hs)) entry.s.on(e, h);
+  // ref-count: Network.enable al pasar 0→1 y Network.disable solo al volver a 0 (varias ventanas pueden solaparse)
+  if (entry.netRefs++ === 0) entry.netOn = cdpSend(sess, 'Network.enable');
   try {
-    await cdpSend(sess, 'Network.enable');
+    await entry.netOn;
     await new Promise((r) => setTimeout(r, seconds * 1000));
   } finally {
-    for (const [e, h] of Object.entries(hs)) sess.s.off(e, h);
-    await sess.s.send('Network.disable').catch(() => {});
+    for (const [e, h] of Object.entries(hs)) entry.s.off(e, h);
+    if (--entry.netRefs === 0 && !entry.s.closed) await entry.s.send('Network.disable').catch(() => {});
   }
   return { target: sess.target.url, count: ex.size, exchanges: [...ex.values()] };
 }
@@ -103,8 +119,8 @@ async function collectNetwork(sess, seconds) {
 async function webviewRun(a, ctx) {
   if (a.action === 'enable') return send(ctx, ops.call(a.pkg, 'android.webkit.WebView.setWebContentsDebuggingEnabled', JSON.stringify([true])));
   if (a.action === 'close') {
-    const mine = [...cdpSessions].filter(([k]) => k.startsWith(`${ctx.serial}|`));
-    for (const [k, s] of mine) { cdpSessions.delete(k); await s.close().catch(() => {}); }
+    const mine = [...cdpSessions.values()].filter((e) => e.key.startsWith(`${ctx.serial}|`) && e.pkg === a.pkg && (!a.pid || e.pid === a.pid));
+    for (const e of mine) await evict(e);
     return { closed: mine.length };
   }
   if (a.action === 'targets') return { targets: await listTargets(ctx.serial, await webviewPid(a, ctx), { procName: a.pkg }) };
@@ -248,12 +264,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
       }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
-      'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-60, por defecto 3: captura los intercambios {requestId, url, method, status, mimeType} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas). target = id o url (parcial) de la página; sin él, la última. Sesión CDP reutilizada entre llamadas.',
+      'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, status, mimeType} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la última. Sesión CDP reutilizada entre llamadas.',
       {
         pkg, action: z.enum(['enable', 'targets', 'eval', 'network', 'navigate', 'reload', 'close']),
         pid: z.number().int().positive().optional().describe('pid del proceso del WebView; por defecto el pid vivo de pkg'),
         target: z.string().optional().describe('id o url de la página; por defecto la última'),
-        expression: z.string().optional(), seconds: z.number().min(1).max(60).optional(), url: z.string().optional(),
+        expression: z.string().optional(), seconds: z.number().min(1).max(50).optional(), url: z.string().optional(),
       },
       DEST, webviewRun),
     def('inspector_breakpoint', 'Puntos de parada',

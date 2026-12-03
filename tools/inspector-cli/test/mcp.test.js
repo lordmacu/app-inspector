@@ -7,6 +7,8 @@ import { createServer } from '../bin/mcp.js';
 import { closeWebviewSessions } from '../lib/tools.js';
 import { close } from '../lib/transport.js';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import crypto from 'node:crypto';
 
 let srv, n = 0;
 before(async () => {
@@ -249,15 +251,13 @@ test('inspector_native_hook arma las líneas set/list/clear y valida los argumen
 });
 
 // --- inspector_webview por CDP contra un DevTools falso (http /json/list + WebSocket) ---
-import http from 'node:http';
-import crypto from 'node:crypto';
-import { makeFakeAdb as fakeAdb } from './fake-server.js';
 
 const wsOut = (o) => { const p = Buffer.from(JSON.stringify(o)); return Buffer.concat([p.length < 126 ? Buffer.from([0x81, p.length]) : Buffer.from([0x81, 126, p.length >> 8, p.length & 255]), p]); };
+const wsFrames = (b) => { const out = []; while (b.length) { let len = b[1] & 0x7f, o = 2; if (len === 126) { len = b.readUInt16BE(2); o = 4; } out.push(wsIn(b.subarray(0, o + 4 + len))); b = b.subarray(o + 4 + len); } return out; };
 const wsIn = (b) => { let len = b[1] & 0x7f, o = 2; if (len === 126) { len = b.readUInt16BE(2); o = 4; } const k = b.subarray(o, o + 4), d = Buffer.from(b.subarray(o + 4, o + 4 + len)); for (let i = 0; i < d.length; i++) d[i] ^= k[i % 4]; return JSON.parse(d.toString()); };
 
 async function withDevtools(targets, fn) {
-  const state = { paths: [], conns: 0, socks: new Set() };
+  const state = { paths: [], conns: 0, socks: new Set(), msgs: [] };
   const s = http.createServer((req, res) => {
     if (req.url !== '/json/list') { res.statusCode = 404; return res.end(); }
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(targets));
@@ -266,8 +266,8 @@ async function withDevtools(targets, fn) {
     state.paths.push(req.url); state.conns++; state.socks.add(sock); sock.on('error', () => {});
     const acc = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n`);
-    sock.on('data', (b) => {
-      const m = wsIn(b);
+    sock.on('data', (buf) => { for (const m of wsFrames(buf)) {
+      state.msgs.push({ method: m.method, params: m.params });
       if (m.method === 'Runtime.evaluate') sock.write(wsOut({ id: m.id, result: { result: { type: 'string', value: 'https://ex.com/p' } } }));
       else if (m.method === 'Network.enable') {
         sock.write(wsOut({ id: m.id, result: {} }));
@@ -275,11 +275,11 @@ async function withDevtools(targets, fn) {
         sock.write(wsOut({ method: 'Network.responseReceived', params: { requestId: 'R1', response: { url: 'https://ex.com/api', status: 201, mimeType: 'application/json' } } }));
         sock.write(wsOut({ method: 'Network.loadingFinished', params: { requestId: 'R1', encodedDataLength: 42 } }));
       } else sock.write(wsOut({ id: m.id, result: { frameId: 'F' } }));
-    });
+    } });
   });
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
   const prev = process.env.ADB_PATH;
-  process.env.ADB_PATH = fakeAdb(s.address().port).path;
+  process.env.ADB_PATH = makeFakeAdb(s.address().port).path;
   try { await fn(state); } finally { process.env.ADB_PATH = prev; s.close(); s.closeAllConnections?.(); }
 }
 const T = (id, url) => ({ id, type: 'page', url, title: id, webSocketDebuggerUrl: `ws://localhost/devtools/page/${id}` });
@@ -323,10 +323,12 @@ test('webview network: junta los intercambios durante seconds', async () => {
 });
 
 test('webview navigate/reload funcionan; sin páginas o sin url → error claro', async () => {
-  await withDevtools([T('A', 'https://ex.com/a')], async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
     const c = await connect();
     assert.ok(!(await wv(c, { action: 'navigate', url: 'https://x.y/' })).isError);
     assert.ok(!(await wv(c, { action: 'reload' })).isError);
+    assert.deepEqual(st.msgs.find((m) => m.method === 'Page.navigate').params, { url: 'https://x.y/' });
+    assert.ok(st.msgs.some((m) => m.method === 'Page.reload'));
     const bad = await wv(c, { action: 'navigate' });
     assert.equal(bad.isError, true); assert.match(text(bad), /necesita url/);
     const bad2 = await wv(c, { action: 'eval', expression: '1', target: 'nada' });
@@ -336,4 +338,49 @@ test('webview navigate/reload funcionan; sin páginas o sin url → error claro'
     const r = await wv(await connect(), { action: 'eval', expression: '1' });
     assert.equal(r.isError, true); assert.match(text(r), /no tiene páginas/);
   });
+});
+
+test('webview: dos evals concurrentes al mismo target abren UNA sola sesión', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
+    const c = await connect();
+    const [r1, r2] = await Promise.all([wv(c, { action: 'eval', expression: '1' }), wv(c, { action: 'eval', expression: '2' })]);
+    assert.ok(!r1.isError && !r2.isError, text(r1) + text(r2));
+    assert.equal(st.conns, 1);
+  });
+});
+
+test('webview network concurrente: ref-count, un solo enable y disable solo al terminar la última ventana', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
+    const c = await connect();
+    const long = wv(c, { action: 'network', seconds: 2 });
+    await new Promise((r) => setTimeout(r, 300));
+    const short = await wv(c, { action: 'network', seconds: 1 });
+    // la corta empezó con la captura ya activa (no emite eventos propios), la larga no se apagó a mitad
+    assert.ok(!short.isError, text(short));
+    assert.equal(st.msgs.filter((m) => m.method === 'Network.disable').length, 0, 'no se apagó mientras la larga seguía');
+    const l = JSON.parse(text(await long));
+    assert.equal(l.exchanges.length, 1);
+    assert.equal(st.msgs.filter((m) => m.method === 'Network.enable').length, 1);
+    assert.equal(st.msgs.filter((m) => m.method === 'Network.disable').length, 1);
+  });
+});
+
+test('webview: un send que vence evicciona la sesión y la siguiente llamada reconecta; close filtra por pkg', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
+    const c = await connect();
+    assert.ok(!(await wv(c, { action: 'eval', expression: '1' })).isError);
+    for (const s of st.socks) s.destroy();
+    await new Promise((r) => setTimeout(r, 50));
+    const r = await wv(c, { action: 'eval', expression: '1' });
+    assert.ok(!r.isError, text(r));
+    assert.equal(st.conns, 2);
+    const other = await c.callTool({ name: 'inspector_webview', arguments: { pkg: 'com.otra.app', pid: 4321, action: 'close' } });
+    assert.equal(JSON.parse(text(other)).closed, 0);
+    assert.equal(JSON.parse(text(await wv(c, { action: 'close' }))).closed, 1);
+  });
+});
+
+test('webview network: seconds > 50 se rechaza', async () => {
+  const r = await wv(await connect(), { action: 'network', seconds: 51 });
+  assert.equal(r.isError, true);
 });
