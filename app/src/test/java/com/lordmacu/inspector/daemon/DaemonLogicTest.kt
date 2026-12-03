@@ -31,6 +31,10 @@ class DaemonLogicTest {
     private fun daemon(shell: Shell, reg: WrapRegistry, allow: Set<String>) =
         InspectorDaemon(shell, reg, { allow }, 10213, agentWaitMs = 50, writeFile = { _, _ -> })
 
+    /** Watcher de `procs=` físico inline (sin hilo real): determinista para probar el attach del hijo. */
+    private fun daemonSyncProcs(shell: Shell, reg: WrapRegistry, allow: Set<String>) =
+        InspectorDaemon(shell, reg, { allow }, 10213, agentWaitMs = 50, childWaitMs = 50, writeFile = { _, _ -> }, runAsync = { it() })
+
     @Test fun packageNames() {
         assertTrue(PackageGuard.isValidName("com.x.y"))
         assertFalse(PackageGuard.isValidName("com.x;rm -rf /"))
@@ -837,10 +841,71 @@ class DaemonLogicTest {
         assertEquals(base, TrustSnapshot.read(sh))
     }
 
-    @Test fun physicalProcsUnsupported() {
-        val sh = physical("0")
-        assertEquals("err procs-unsupported", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1 procs=com.x:remoto", 10213))
-        assertTrue(sh.cmds.none { it[0] == "am" && it[1] == "start" })
+    /**
+     * `procs=` en físico (Task 2b): el principal se adjunta igual que siempre y el proceso hijo
+     * (`com.x:streaming`) se adjunta por su propio watcher, reusando la misma secuencia de attach, con sus
+     * propias opts (`proc=com.x:streaming`, mismo `webviewdbg=1`) y sin doble attach si ya tiene socket.
+     */
+    @Test fun physicalAttachesToChildProcess() {
+        var childAttached = false
+        var mainPidCalls = 0
+        val sh = FakeShell { a ->
+            when {
+                a[0] == "pidof" && a[1] == "com.x" -> ShellResult(0, if (mainPidCalls++ < 2) "" else "77\n")
+                a[0] == "pidof" && a[1] == "com.x:streaming" -> ShellResult(0, "99\n")
+                a[0] == "getprop" && a[1] == "ro.boot.qemu" -> ShellResult(0, "\n")
+                a[0] == "getprop" && a[1] == "ro.kernel.qemu" -> ShellResult(0, "\n")
+                a[0] == "getprop" && a[1] == "ro.hardware" -> ShellResult(0, "qcom\n")
+                a[0] == "getprop" && a[1] == "ro.debuggable" -> ShellResult(0, "0\n")
+                a[0] == "getprop" && a[1] == "ro.product.cpu.abi" -> ShellResult(0, "arm64-v8a\n")
+                a[0] == "getprop" && a[1].startsWith("wrap.") -> ShellResult(0, "\n")
+                a[0] == "dumpsys" -> ShellResult(0, "legacyNativeLibraryDir=/data/app/com.x-1/lib\nprimaryCpuAbi=arm64-v8a secondaryCpuAbi=null\n")
+                a[0] == "ls" && a[1] == "-d" -> ShellResult(0, a[2] + "\n")
+                a[0] == "ls" && a[1] == "-Z" -> ShellResult(0, "")
+                a[0] == "stat" && a[1] == "-c" && a[2] == "%C" -> ShellResult(0, "u:object_r:app_data_file:s0:c246,c257,c512,c768\n")
+                a[0] == "cmd" && a.size >= 4 && a[1] == "activity" && a[2] == "attach-agent" && a[3] == "99" -> { childAttached = true; ShellResult(0, "") }
+                a[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n" + if (childAttached) "1: 00 @inspector.99\n" else "")
+                else -> happy(a)
+            }
+        }
+        val d = daemonSyncProcs(sh, registry(), setOf("com.x"))
+        assertEquals("ok 77", d.handle("launch com.x 1 procs=com.x:streaming webviewdbg=1", 10213))
+        val attachMain = sh.cmds.first { it.contains("attach-agent") && it[3] == "77" }
+        assertTrue(attachMain[4], attachMain[4].endsWith("=uid=10213;proc=com.x;trace=1;webviewdbg=1"))
+        val attachChild = sh.cmds.first { it.contains("attach-agent") && it[3] == "99" }
+        assertTrue(attachChild[4], attachChild[4].endsWith("=uid=10213;proc=com.x:streaming;trace=1;webviewdbg=1"))
+        assertFalse(attachChild[4], attachChild[4].contains("cfg="))  // el hijo no lleva cfg, como los secundarios de wrap
+        // el hijo usa su propio .so/symlink (único por pid), no el del principal
+        val linkMain = attachMain[4].substringBefore('=')
+        val linkChild = attachChild[4].substringBefore('=')
+        assertTrue(linkMain != linkChild)
+        assertTrue(sh.cmds.contains(listOf("rm", "-f", linkChild)))
+    }
+
+    @Test fun physicalChildAlreadyAttachedSkipsReinject() {
+        var mainPidCalls = 0
+        val sh = FakeShell { a ->
+            when {
+                a[0] == "pidof" && a[1] == "com.x" -> ShellResult(0, if (mainPidCalls++ < 2) "" else "77\n")
+                a[0] == "pidof" && a[1] == "com.x:streaming" -> ShellResult(0, "99\n")
+                a[0] == "getprop" && a[1] == "ro.boot.qemu" -> ShellResult(0, "\n")
+                a[0] == "getprop" && a[1] == "ro.kernel.qemu" -> ShellResult(0, "\n")
+                a[0] == "getprop" && a[1] == "ro.hardware" -> ShellResult(0, "qcom\n")
+                a[0] == "getprop" && a[1] == "ro.debuggable" -> ShellResult(0, "0\n")
+                a[0] == "getprop" && a[1] == "ro.product.cpu.abi" -> ShellResult(0, "arm64-v8a\n")
+                a[0] == "getprop" && a[1].startsWith("wrap.") -> ShellResult(0, "\n")
+                a[0] == "dumpsys" -> ShellResult(0, "legacyNativeLibraryDir=/data/app/com.x-1/lib\nprimaryCpuAbi=arm64-v8a secondaryCpuAbi=null\n")
+                a[0] == "ls" && a[1] == "-d" -> ShellResult(0, a[2] + "\n")
+                a[0] == "ls" && a[1] == "-Z" -> ShellResult(0, "")
+                a[0] == "stat" && a[1] == "-c" && a[2] == "%C" -> ShellResult(0, "u:object_r:app_data_file:s0:c246,c257,c512,c768\n")
+                // el hijo ya tiene agente (de un lanzamiento previo): no debe reinyectarse
+                a[0] == "cat" -> ShellResult(0, "0: 00 @inspector.77\n1: 00 @inspector.99\n")
+                else -> happy(a)
+            }
+        }
+        val d = daemonSyncProcs(sh, registry(), setOf("com.x"))
+        assertEquals("ok 77", d.handle("launch com.x 1 procs=com.x:streaming", 10213))
+        assertTrue(sh.cmds.none { it.contains("attach-agent") && it[3] == "99" })
     }
 
     @Test fun abi32Rejected() {
