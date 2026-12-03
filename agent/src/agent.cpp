@@ -327,13 +327,13 @@ void methodExit(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jboolean thr
 
 // Los callbacks nunca dejan escapar una excepcion C++ (std::terminate tumbaria la app): se descarta y se cuenta.
 void JNICALL onMethodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
-  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
+  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active() || insp::shouldSkipThread(gOpt.traceMain, tid(), static_cast<uint32_t>(getpid()))) return;
   BusyGuard busy;
   try { methodEntry(ti, jni, th, m); } catch (...) { countDropped(Channel::Trace, DropWhy::CppException); }
 }
 
 void JNICALL onMethodExit(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jboolean threw, jvalue rv) {
-  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active()) return;
+  if (tBusy || threadExiting() || !gCapture.load(std::memory_order_relaxed) || !active() || insp::shouldSkipThread(gOpt.traceMain, tid(), static_cast<uint32_t>(getpid()))) return;
   BusyGuard busy;
   try { methodExit(ti, jni, th, m, threw, rv); } catch (...) { countDropped(Channel::Trace, DropWhy::CppException); }
 }
@@ -943,8 +943,8 @@ bool commonInit(JavaVM* vm, char* options, bool live) {
   gActivePid = getpid();
   if (!live) gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);  // en attach ya disparó
   gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_THREAD_START, nullptr);
-  LOGI("activo pid=%d proc=%s uid=%d trace=%d locals=%d include=%zu via=%s", gActivePid, gOpt.process.c_str(), gOpt.uid,
-       gOpt.traceFromStart, gCanLocals, gOpt.include.size(), live ? "attach" : "onload");
+  LOGI("activo pid=%d proc=%s uid=%d trace=%d main=%d locals=%d include=%zu via=%s", gActivePid, gOpt.process.c_str(), gOpt.uid,
+       gOpt.traceFromStart, gOpt.traceMain, gCanLocals, gOpt.include.size(), live ? "attach" : "onload");
   return true;
 }
 

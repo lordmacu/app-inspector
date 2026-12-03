@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ops } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, DEFAULT_SERIAL } from '../lib/transport.js';
 
-const BOOL = new Set(['trace', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls']);
 const VALUE = new Set(['serial', 'where', 'on', 'timeout']);
 const usage = (m) => new InspectorError(m, 2);
 
@@ -31,7 +31,7 @@ function plan(cmd, a, rawRest) {
   const need = (n, what) => { if (a.pos.length < n) throw usage(`uso: inspector ${cmd} ${what}`); };
   switch (cmd) {
     case 'apps': return ops.apps();
-    case 'launch': need(1, '<pkg> [--trace] [--native-tls]'); return ops.launch(pkg, { trace: a.flags.has('trace'), nativeTls: a.flags.has('native-tls') });
+    case 'launch': need(1, '<pkg> [--trace] [--main] [--native-tls]'); return ops.launch(pkg, { trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
     case 'reconnect': need(2, '<pkg> <pid>'); return ops.reconnect(pkg, Number(rest[0]));
     case 'screen': need(1, '<pkg>'); return ops.screen(pkg);
     case 'ui': need(1, '<pkg>'); return ops.ui(pkg);

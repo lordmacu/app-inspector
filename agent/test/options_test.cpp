@@ -73,3 +73,10 @@ TEST_CASE("nativetls apagado por defecto") {
   CHECK(insp::parseOptions("uid=1;proc=a.b;nativetls=1").nativeTls);
   CHECK_FALSE(insp::parseOptions("uid=1;proc=a.b;nativetls=2").nativeTls);
 }
+TEST_CASE("main=1 incluye el hilo principal; compuerta por hilo") {
+  CHECK(insp::parseOptions("uid=0;proc=x;trace=1;main=1").traceMain);
+  CHECK_FALSE(insp::parseOptions("uid=0;proc=x;trace=1").traceMain);
+  CHECK(insp::shouldSkipThread(false, 100, 100));
+  CHECK_FALSE(insp::shouldSkipThread(false, 101, 100));
+  CHECK_FALSE(insp::shouldSkipThread(true, 100, 100));
+}

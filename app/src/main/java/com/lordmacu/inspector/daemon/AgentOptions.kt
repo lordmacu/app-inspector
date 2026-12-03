@@ -11,12 +11,15 @@ data class AgentOptions(
     val cfg: String? = null,
     /** Captura TLS nativa (`nativetls=1`, solo logcat por ahora). */
     val nativeTls: Boolean = false,
+    /** Incluir el hilo principal (UI) en la traza (`main=1`); por defecto no: trazarlo satura la UI y dispara ANR. */
+    val traceMain: Boolean = false,
 ) {
     fun encode(): String = "uid=$uid;proc=$process;trace=${if (traceFromStart) 1 else 0}" +
         (if (exc == DEFAULT_EXC) "" else ";exc=$exc") +
         (if (include.isEmpty()) "" else ";inc=" + include.joinToString(",")) +
         (if (cfg == null) "" else ";cfg=$cfg") +
-        (if (nativeTls) ";nativetls=1" else "")
+        (if (nativeTls) ";nativetls=1" else "") +
+        (if (traceMain) ";main=1" else "")
 
     companion object {
         const val MAX_INCLUDE = 32

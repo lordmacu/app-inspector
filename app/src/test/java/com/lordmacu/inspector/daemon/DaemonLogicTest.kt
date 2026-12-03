@@ -358,6 +358,8 @@ class DaemonLogicTest {
         assertEquals("launch com.x 1", DaemonClient.launchLine("com.x", true, emptyList(), 1))
         assertEquals("launch com.x 0 exc=2 a. b.", DaemonClient.launchLine("com.x", false, listOf("a.", "b."), 2))
         assertEquals("uid=1;proc=a.b;trace=0;exc=2", AgentOptions(1, "a.b", false, exc = 2).encode())
+        assertEquals("uid=1;proc=a.b;trace=1;main=1", AgentOptions(1, "a.b", true, traceMain = true).encode())
+        assertEquals("launch com.x 1 main=1", DaemonClient.launchLine("com.x", true, emptyList(), 1, traceMain = true))
         assertEquals("uid=1;proc=a.b;trace=1;exc=0;inc=a.", AgentOptions(1, "a.b", true, listOf("a."), 0).encode())
         val p = pidof("", "77\n")
         val sh = FakeShell { p(it) ?: if (it[0] == "cat") ShellResult(0, "0: 00 @inspector.77\n") else happy(it) }
