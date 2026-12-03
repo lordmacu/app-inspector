@@ -247,8 +247,10 @@ int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, 
     err = std::string("perf_event_open falló: ") + strerror(lastErr);
     if (lastErr == EACCES || lastErr == EPERM)
       err += " (comprueba /proc/sys/kernel/perf_event_paranoid: debe ser -1 [o <=1 con permisos]; SELinux también puede bloquear perf_event_open)";
-    else if (lastErr == ENOSPC || lastErr == ENOENT || lastErr == EOPNOTSUPP)
-      err += " (el kernel/CPU no tiene breakpoints de hardware libres o no los soporta)";
+    else if (lastErr == ENOSPC)
+      err += " (se agotaron los breakpoints de hardware: el CPU permite ~6 a la vez; quita alguno con native-hook clear)";
+    else if (lastErr == ENOENT || lastErr == EOPNOTSUPP)
+      err += " (el kernel/CPU no soporta breakpoints de hardware)";
     return -1;
   }
   s.used = true;

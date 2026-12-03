@@ -74,6 +74,19 @@ MCP: inspector_native_hook({..., hw:true})
 - **Requisito:** `perf_event_paranoid` bajo; el daemon (root) lo baja a `-1` al arrancar.
 - **Hilos:** el breakpoint es **por hilo**; se rescanean hilos nuevos cada ~250 ms, así que un hilo recién creado puede perder sus primeros instantes.
 - **Solo observa:** no reemplaza la función (no hay «orig») ni altera el flujo.
+- **Límite de hardware:** el CPU arm64 permite **~6 breakpoints de hardware a la vez** (el 7º `set --hw` falla con ese aviso); quita alguno con `native-hook clear`.
+
+### Traza nativa ordenada (orden de ejecución de funciones de un `.so`)
+
+No hay un «Stalker» (recompilación dinámica), pero con `--hw` se obtiene el **orden exacto de hasta ~6 funciones** sin tocar `.text`: pon un gancho `--hw` en la entrada de cada función que te interese (hasta 6) y lee los eventos — cada disparo `nhook` trae **timestamp en ns**, así que ordenándolos por tiempo sale la secuencia real de llamadas (+ sus args x0–x30).
+
+```
+ctl native-hook <pkg> set libprotection.so <funcA> --hw
+ctl native-hook <pkg> set libprotection.so <funcB> --hw   # hasta 6
+ctl events <pkg> live --category nhook    # ordena por ts → orden de ejecución
+```
+
+Para una vista amplia y aproximada de todo el `.so` (sin el límite de 6) haría falta un perfilador por muestreo (`perf` con callchains); no está implementado.
 
 ## Trampas (validadas en dispositivo, caso example/libprotection)
 - **Engancha la ENTRADA de la función, no a mitad.** Un patrón que casa a mitad de función suele caer junto a un salto relativo (`b.eq`/`b.ne`); al reubicar esas instrucciones el inline-hook corrompe el control de flujo → la función produce basura y la app **crashea** al usar el resultado. Usa un patrón que empiece en el prólogo (`stp x29,x30,…`) para que el match sea la entrada; ahí los registros de argumentos siguen intactos.
