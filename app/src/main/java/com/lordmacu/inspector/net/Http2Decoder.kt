@@ -221,6 +221,20 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         streams.remove(s.id)
         closed.add(s.id)
         if (closed.size > 4096) closed.remove(closed.first())
+        build(s, truncated, out)
+    }
+
+    private fun isGrpc(s: Stream) =
+        (s.respHeaders.header("content-type") ?: s.reqHeaders.header("content-type"))?.lowercase()?.startsWith("application/grpc") == true
+
+    /** Instantánea truncada de los streams gRPC abiertos, sin cerrarlos (h2 normal y el resto no se tocan). */
+    override fun flushOpenGrpc(): List<NetItem> {
+        val out = ArrayList<NetItem>()
+        for (s in streams.values) if (isGrpc(s)) build(s, true, out)
+        return out
+    }
+
+    private fun build(s: Stream, truncated: Boolean, out: MutableList<NetItem>) {
         if (s.reqHeaders.isEmpty() && s.respHeaders.isEmpty()) return
         val method = s.reqHeaders.header(":method") ?: ""
         val path = s.reqHeaders.header(":path") ?: ""
