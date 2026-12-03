@@ -36,6 +36,7 @@ No se repite aquí; sigue estos documentos:
 - Desplegar en un teléfono físico y depurarlo: [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md).
 - Usar la burbuja y la pantalla Apps en el dispositivo: [`docs/burbuja-guia.md`](docs/burbuja-guia.md).
 - Usar el CLI desde la PC: [`docs/cli-referencia.md`](docs/cli-referencia.md).
+- Capturar TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven: [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md).
 - Instalar el MCP en Claude (Code/Desktop): [`docs/instalar-mcp.md`](docs/instalar-mcp.md).
 - Usarlo desde Claude (MCP): [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) y `tools/inspector-cli/README.md`.
 
@@ -53,6 +54,7 @@ Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector 
 | [`docs/burbuja-guia.md`](docs/burbuja-guia.md) | Guía de la burbuja, sus pestañas y los interruptores por app. |
 | [`docs/instalar-mcp.md`](docs/instalar-mcp.md) | Cómo instalar el MCP en Claude Code/Desktop y verificarlo. |
 | [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) | Guía del servidor MCP `app-inspector` para agentes. |
+| [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md) | Capturar TLS nativo (BoringSSL/Cronet) con el flag `--native-tls`. |
 | [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md) | Runbook para desplegar en un teléfono físico (Redmi, Magisk) y sus trampas. |
 | [`docs/protocol.md`](docs/protocol.md) | Protocolo binario agente ↔ Inspector (v3). |
 | [`docs/notes/`](docs/notes) | Notas de sondeo y decisiones técnicas: |

@@ -65,10 +65,11 @@ tools\ctl.ps1 launch com.arkiv.player.light --trace --exc 2 --include com.arkiv.
 Pide **a la app Inspector** (no al daemon) que lance una app; necesita el servicio de accesibilidad activo.
 
 ```
-app-launch <pkg> [--trace]
+app-launch <pkg> [--trace] [--native-tls]
 ```
 
 - `--trace`: traza desde el arranque (internamente `launch <pkg> 1`; sin el flag, `0`).
+- `--native-tls`: captura el TLS **nativo** (BoringSSL/Cronet) que los ganchos Java no ven; apagada por defecto. Úsala **sin** `--trace` (modo liviano). Ver [`captura-tls-nativa.md`](captura-tls-nativa.md).
 - **Próximo:** el flag `--main` (incluir el hilo principal/UI en la traza) llega con la rama `feat-trace-main`; **este código no lo acepta** (dar `--main` produce el `usage`).
 
 ```powershell
