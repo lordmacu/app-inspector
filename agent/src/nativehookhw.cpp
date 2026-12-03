@@ -1,0 +1,285 @@
+#include "nativehookhw.h"
+
+#include <android/log.h>
+#include <dirent.h>
+#include <linux/hw_breakpoint.h>
+#include <linux/perf_event.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+#include "emitter.h"
+#include "hooks.h"
+#include "nativehook.h"
+#include "nativehookhw_spec.h"
+#include "wire.h"
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
+
+namespace insp {
+
+namespace {
+
+constexpr uint64_t kRegMask = (1ULL << 33) - 1;  // x0..x30, sp, pc
+constexpr uint64_t kSampleType = kPerfSampleIp | kPerfSampleTid | kPerfSampleRegsUser;
+constexpr size_t kDataPages = 8;  // potencia de 2
+constexpr size_t kDumpCap = 16 * 1024;
+constexpr int kRescanMs = 250;  // shortcut: hilos nuevos se enganchan con hasta 250 ms de retraso; si hace falta instantaneo, enganchar pthread_create
+
+struct ThreadBp {
+  int tid;
+  int fd;
+  void* mm;
+  size_t mmLen;
+};
+
+struct Slot {
+  bool used = false;
+  uint64_t addr = 0;
+  uint16_t wireId = 0;
+  std::vector<DumpReg> dump;
+  std::string desc;
+  std::atomic<uint64_t> hits{0};
+  std::vector<ThreadBp> threads;
+};
+
+Slot gSlots[kNhookSlots];
+std::mutex gMu;  // protege ranuras y su lista de hilos; el lector lo toma al drenar
+std::atomic<int> gInstalled{0};
+int gWakeFd = -1;
+std::atomic<int> gReaderTid{0};
+bool gReaderStarted = false;
+
+long perfOpen(perf_event_attr* a, pid_t tid) { return syscall(__NR_perf_event_open, a, tid, -1, -1, 0UL); }
+
+std::vector<int> listTids() {
+  std::vector<int> t;
+  if (DIR* d = opendir("/proc/self/task")) {
+    while (dirent* e = readdir(d))
+      if (e->d_name[0] >= '0' && e->d_name[0] <= '9') t.push_back(atoi(e->d_name));
+    closedir(d);
+  }
+  return t;
+}
+
+// Abre bp + ring para un tid. errno queda en el fallo.
+bool openBp(Slot& s, int tid) {
+  perf_event_attr attr;
+  std::memset(&attr, 0, sizeof attr);
+  attr.size = sizeof attr;
+  attr.type = PERF_TYPE_BREAKPOINT;
+  attr.bp_type = HW_BREAKPOINT_X;
+  attr.bp_addr = s.addr;
+  attr.bp_len = HW_BREAKPOINT_LEN_4;
+  attr.sample_period = 1;
+  attr.sample_type = kSampleType;
+  attr.sample_regs_user = kRegMask;
+  attr.wakeup_events = 1;
+  attr.disabled = 1;
+  attr.exclude_kernel = 1;
+  attr.exclude_hv = 1;
+  int fd = static_cast<int>(perfOpen(&attr, tid));
+  if (fd < 0) return false;
+  size_t len = (1 + kDataPages) * static_cast<size_t>(getpagesize());
+  void* mm = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (mm == MAP_FAILED) { int e = errno; close(fd); errno = e; return false; }
+  ioctl(fd, PERF_EVENT_IOC_RESET, 0);
+  ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
+  s.threads.push_back({tid, fd, mm, len});
+  return true;
+}
+
+void closeBp(ThreadBp& t) {
+  ioctl(t.fd, PERF_EVENT_IOC_DISABLE, 0);
+  munmap(t.mm, t.mmLen);
+  close(t.fd);
+}
+
+void wake() {
+  if (gWakeFd >= 0) { uint64_t one = 1; (void)!write(gWakeFd, &one, sizeof one); }
+}
+
+size_t safeRead(uint64_t addr, uint8_t* out, size_t n) {
+  if (n == 0) return 0;
+  iovec local{out, n};
+  iovec remote{reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), n};
+  ssize_t r = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+  return r > 0 ? static_cast<size_t>(r) : 0;
+}
+
+void appendHex(std::string& s, const uint8_t* p, size_t n) {
+  static const char* h = "0123456789abcdef";
+  for (size_t i = 0; i < n; i++) { s.push_back(h[p[i] >> 4]); s.push_back(h[p[i] & 0xF]); }
+}
+
+// Mismo formato que nativehook.cpp::emitHit; los registros vienen del sample (regs[0..32]).
+void emitSample(Slot& s, const ParsedSample& ps) {
+  if (!nativeHookActive() || !ps.regs) return;
+  try {
+    s.hits.fetch_add(1, std::memory_order_relaxed);
+    std::string dump;
+    uint8_t buf[kNhookMaxDeref];
+    for (const DumpReg& dr : s.dump) {
+      if (dr.reg > 32) continue;
+      uint64_t v = ps.regs[dr.reg];
+      if (!dump.empty()) dump.push_back(' ');
+      char reg[24];
+      std::snprintf(reg, sizeof reg, "x%u=0x%llx", dr.reg, static_cast<unsigned long long>(v));
+      dump += reg;
+      if (dr.bytes > 0) {
+        size_t got = safeRead(v, buf, std::min<size_t>(dr.bytes, sizeof buf));
+        dump += got ? "=[" : "=[?";
+        appendHex(dump, buf, got);
+        dump.push_back(']');
+      }
+    }
+    LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>(s.wireId - kNativeHookWireBase), s.desc.c_str(), dump.c_str());
+    std::vector<uint8_t>& f = hookFrameBuf();
+    WireWriter w(f);
+    w.begin(MSG_HOOK);
+    w.u64(hookNowNanos());
+    w.u32(ps.tid);
+    w.u16(s.wireId);
+    w.u8(0);
+    w.u64(s.addr);
+    w.u8(1);
+    w.valueString(dump, kDumpCap);
+    w.end();
+    if (!emit(f.data(), f.size(), Channel::Hooks)) hooksNoteDrop(s.wireId);
+    hookFrameDone();
+  } catch (...) {
+  }
+}
+
+void drain(Slot& s, ThreadBp& t) {
+  auto* meta = static_cast<perf_event_mmap_page*>(t.mm);
+  const uint8_t* data = static_cast<const uint8_t*>(t.mm) + getpagesize();
+  const uint64_t dsz = static_cast<uint64_t>(kDataPages) * getpagesize();
+  uint64_t head = __atomic_load_n(&meta->data_head, __ATOMIC_ACQUIRE);
+  uint64_t tail = meta->data_tail;
+  if (head - tail > dsz) tail = head;  // el kernel piso datos sin leer: se descarta
+  uint64_t nt = tail;
+  readRing(data, dsz, tail, head,
+           [&](uint32_t type, const uint8_t* body, size_t n) {
+             ParsedSample ps;
+             if (type == PERF_RECORD_SAMPLE && parseSampleRecord(body, n, kSampleType, kRegMask, ps)) emitSample(s, ps);
+           },
+           &nt);
+  __atomic_store_n(&meta->data_tail, nt, __ATOMIC_RELEASE);
+}
+
+// Rescaneo: anade bp a hilos nuevos y suelta los muertos. Llamar con gMu tomado.
+void rescan(Slot& s, const std::vector<int>& cur) {
+  std::vector<int> known;
+  for (auto& t : s.threads) known.push_back(t.tid);
+  for (int tid : diffTids(known, cur))
+    if (tid != gReaderTid.load()) openBp(s, tid);  // un hilo que muere entre medias falla con ESRCH: se ignora
+  for (size_t i = 0; i < s.threads.size();) {
+    if (std::find(cur.begin(), cur.end(), s.threads[i].tid) == cur.end()) {
+      drain(s, s.threads[i]);
+      closeBp(s.threads[i]);
+      s.threads.erase(s.threads.begin() + i);
+    } else {
+      i++;
+    }
+  }
+}
+
+void readerLoop() {
+  gReaderTid.store(static_cast<int>(gettid()));
+  for (;;) {
+    std::vector<pollfd> pfds;
+    pfds.push_back({gWakeFd, POLLIN, 0});
+    {
+      std::lock_guard<std::mutex> g(gMu);
+      for (auto& s : gSlots)
+        if (s.used) for (auto& t : s.threads) pfds.push_back({t.fd, POLLIN, 0});
+    }
+    poll(pfds.data(), pfds.size(), kRescanMs);
+    if (pfds[0].revents & POLLIN) { uint64_t v; (void)!read(gWakeFd, &v, sizeof v); }
+    std::vector<int> cur = listTids();
+    std::lock_guard<std::mutex> g(gMu);
+    for (auto& s : gSlots) {
+      if (!s.used) continue;
+      for (auto& t : s.threads) drain(s, t);
+      rescan(s, cur);
+    }
+  }
+}
+
+}  // namespace
+
+int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc, std::string& err) {
+  std::lock_guard<std::mutex> g(gMu);
+  int slot = -1;
+  for (int i = 0; i < static_cast<int>(kNhookSlots); i++) {
+    if (gSlots[i].used && gSlots[i].addr == addr) { err = "esa dirección ya tiene un breakpoint de hardware (#" + std::to_string(i) + ")"; return -1; }
+    if (!gSlots[i].used && slot < 0) slot = i;
+  }
+  if (slot < 0) { err = "no hay ranuras libres: ya hay 8 ganchos de hardware"; return -1; }
+  if (gWakeFd < 0) gWakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (gWakeFd < 0) { err = std::string("eventfd falló: ") + strerror(errno); return -1; }
+  Slot& s = gSlots[slot];
+  s.addr = addr;
+  s.wireId = wireId;
+  s.dump = dump;
+  s.desc = desc;
+  s.hits.store(0, std::memory_order_relaxed);
+  s.threads.clear();
+  int ok = 0, lastErr = 0;
+  for (int tid : listTids()) {
+    if (tid == gReaderTid.load()) continue;
+    if (openBp(s, tid)) ok++; else lastErr = errno;
+  }
+  if (ok == 0) {
+    err = std::string("perf_event_open falló: ") + strerror(lastErr);
+    if (lastErr == EACCES || lastErr == EPERM)
+      err += " (comprueba /proc/sys/kernel/perf_event_paranoid: debe ser -1 [o <=1 con permisos]; SELinux también puede bloquear perf_event_open)";
+    else if (lastErr == ENOSPC || lastErr == ENOENT || lastErr == EOPNOTSUPP)
+      err += " (el kernel/CPU no tiene breakpoints de hardware libres o no los soporta)";
+    return -1;
+  }
+  s.used = true;
+  gInstalled.fetch_add(1, std::memory_order_acq_rel);
+  if (!gReaderStarted) { gReaderStarted = true; std::thread(readerLoop).detach(); }
+  wake();
+  LOGI("nhook-hw#%d enganchado %s (%d hilos)", slot, desc.c_str(), ok);
+  return slot;
+}
+
+bool hwHookClear(int slot) {
+  std::lock_guard<std::mutex> g(gMu);
+  if (slot < 0 || slot >= static_cast<int>(kNhookSlots) || !gSlots[slot].used) return false;
+  Slot& s = gSlots[slot];
+  for (auto& t : s.threads) closeBp(t);
+  s.threads.clear();
+  s.used = false;
+  gInstalled.fetch_sub(1, std::memory_order_acq_rel);
+  wake();
+  LOGI("nhook-hw#%d: desenganchado (%s)", slot, s.desc.c_str());
+  return true;
+}
+
+void hwHookList(std::vector<HwHookInfo>& out) {
+  std::lock_guard<std::mutex> g(gMu);
+  for (int i = 0; i < static_cast<int>(kNhookSlots); i++) {
+    Slot& s = gSlots[i];
+    if (s.used) out.push_back({i, s.addr, s.wireId, s.desc, s.dump, s.hits.load(std::memory_order_relaxed), s.threads.size()});
+  }
+}
+
+size_t hwHookInstalled() noexcept { return static_cast<size_t>(gInstalled.load(std::memory_order_acquire)); }
+
+}  // namespace insp

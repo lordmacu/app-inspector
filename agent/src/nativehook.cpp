@@ -18,6 +18,7 @@
 #include "emitter.h"
 #include "hooks.h"
 #include "memthread.h"
+#include "nativehookhw.h"
 #include "nativehookspec.h"
 #include "wire.h"
 
@@ -348,6 +349,6 @@ void nativeHookList(const MemCmd& c) {
   rep.final(f);
 }
 
-size_t nativeHookInstalled() noexcept { return static_cast<size_t>(gInstalled.load(std::memory_order_acquire)); }
+size_t nativeHookInstalled() noexcept { return static_cast<size_t>(gInstalled.load(std::memory_order_acquire)) + hwHookInstalled(); }  // incluye los de hardware (compuerta de emision)
 
 }  // namespace insp
