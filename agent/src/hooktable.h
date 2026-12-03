@@ -190,6 +190,9 @@ inline void markNativeDirty() { gNativeDirty.store(true, std::memory_order_relax
 constexpr const char* kNetConnName = "net.conn";
 // Gancho virtual de los trozos de una respuesta falsa servida (fase 7; categoria "net": lectura entrante).
 constexpr const char* kNetIvReadName = "net.iv.read";
+// TLS nativo (BoringSSL, sslhook.cpp): virtuales; el claro de SSL_write / SSL_read, objId = SSL*. Los emite nettls.cpp.
+constexpr const char* kNetTlsNativeWriteName = "tls.native.write";
+constexpr const char* kNetTlsNativeReadName = "tls.native.read";
 // Categoria de los ganchos de intervencion (ALPN): solo se arman con `allow intervene` (hooksSetIntervene).
 constexpr const char* kIvCategory = "iv";
 

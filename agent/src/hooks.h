@@ -89,5 +89,7 @@ inline BpAction bpActionFor(bool installed, bool hasBreakpoint, bool categoryOn)
 // Topes vigentes de STRING y BYTES (CMD_LIMITS); los provee agent.cpp.
 uint32_t currentMaxStr();
 uint32_t currentMaxBytes();
+// Captura encendida, proceso activo y el hilo no esta terminando (lo provee agent.cpp). Para productores que no son callbacks.
+bool captureActive();
 
 }  // namespace insp

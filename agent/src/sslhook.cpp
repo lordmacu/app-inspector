@@ -7,6 +7,7 @@
 #include <cstdint>
 #include "dobby.h"
 #include "elfsym.h"
+#include "nettls.h"
 #include "sslpreview.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
@@ -31,6 +32,7 @@ SslIoFn waitOrig(std::atomic<SslIoFn>& a) {
 // Sin estado compartido: copia a la pila y loguea. len siempre acota la lectura de buf.
 void logPlain(void* ssl, const char* dir, const void* buf, int len) {
   if (!buf || len <= 0) return;
+  nativeTlsEmit(ssl, dir[0] == 'w', buf, static_cast<size_t>(len));  // pipeline de red (no-op sin captura)
   char pv[kPreviewCap + 1];
   sslPreview(pv, kPreviewCap, buf, static_cast<size_t>(len));
   LOGI("ssl=%p dir=%s len=%d %s", ssl, dir, len, pv);

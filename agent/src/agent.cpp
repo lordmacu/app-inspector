@@ -953,6 +953,7 @@ bool commonInit(JavaVM* vm, char* options, bool live) {
 namespace insp {
 uint32_t currentMaxStr() { return gMaxStr.load(std::memory_order_relaxed); }
 uint32_t currentMaxBytes() { return gMaxBytes.load(std::memory_order_relaxed); }
+bool captureActive() { return !threadExiting() && gCapture.load(std::memory_order_relaxed) && active(); }
 // Guardia de reentrada para inspector-call: mientras ejecuta la llamada, su propio hilo no traza ni dispara ganchos
 // (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
 void apiBusyBegin() { tBusy = true; }

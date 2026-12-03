@@ -219,7 +219,7 @@ TEST_CASE("red: un solo net.conn virtual y nombres <capa>.<op> conocidos") {
     std::string name = h.name;
     INFO(name << " " << (h.cls ? h.cls : "") << "." << (h.method ? h.method : ""));
     if (h.flags & kHookVirtual) {
-      CHECK((name == kNetConnName || name == kNetIvReadName));
+      CHECK((name == kNetConnName || name == kNetIvReadName || name == kNetTlsNativeWriteName || name == kNetTlsNativeReadName));
       if (name == kNetConnName) conns++;
       continue;
     }

@@ -106,6 +106,9 @@ const HookSpec kIvHooks[] = {
     INSP_ALPN2("com/android/org/conscrypt"),
     INSP_ALPN2("org/conscrypt"),
     INSP_ALPN2("com/google/android/gms/org/conscrypt"),
+    // TLS nativo: al FINAL del todo (no mueve ids). El PC los lee como capa "tls": op write = saliente, read = entrante.
+    {nullptr, nullptr, nullptr, "net", kNetTlsNativeWriteName, {}, {}, kHookVirtual},
+    {nullptr, nullptr, nullptr, "net", kNetTlsNativeReadName, {}, {}, kHookVirtual},
 };
 #undef INSP_ALPN2
 #undef INSP_ALPN
