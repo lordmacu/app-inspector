@@ -499,6 +499,10 @@ tools\ctl.ps1 call com.arkiv.player.light com.arkiv.Cfg.valor '[]' --on-new
 
 ---
 
+### WebView por CDP (`inspector_webview`, solo MCP)
+
+No es un comando de `ctl`: lo ofrece la herramienta MCP `inspector_webview` (ver [mcp-app-inspector.md](mcp-app-inspector.md)). Sirve para **cualquier app con WebView**, parametrizada por `pkg` o por `pid` (el del proceso del WebView, que puede no ser el principal): hace `adb forward` al socket DevTools (`webview_devtools_remote_<pid>`, o `<proceso>_devtools_remote`) y habla CDP. **Requiere el depurado del WebView habilitado** (`action=enable`, que usa `call`, o que la app ya lo active). Acciones: `enable`, `targets`, `eval`, `network`, `navigate`, `reload`, `close`.
+
 ## 7. Intervenir
 
 Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv allow off` desde la PC es inmediato; `iv allow on` queda pendiente (`"pending":true`) hasta que se acepte el aviso «La PC pide permitir intervenir en <app>» en el teléfono (vence a los 2 min; `apps` muestra `interveneAllowPending`). Al activarse queda en `iv log`. Los textos van en `%XX`. Los comandos `bp`/`rule`/`iv` esperan hasta 75 s; `net-rule`, 40 s.

@@ -3,7 +3,7 @@ import { realpathSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { toolDefinitions } from '../lib/tools.js';
+import { toolDefinitions, closeWebviewSessions } from '../lib/tools.js';
 import { compact } from '../lib/compact.js';
 import { query, verifyPeer, close, InspectorError, DEFAULT_SERIAL } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
@@ -71,7 +71,7 @@ if (isMain()) {
       process.stderr.write(`panel web: http://127.0.0.1:${web.port}\n`);
     } catch (e) { process.stderr.write(`panel web: ${e.message}\n`); }
   }
-  const bye = () => Promise.resolve(web?.close()).catch(() => {}).finally(() => close().finally(() => process.exit(0)));
+  const bye = () => Promise.resolve(web?.close()).catch(() => {}).finally(() => closeWebviewSessions().then(() => close()).finally(() => process.exit(0)));
   process.once('SIGINT', bye);
   process.once('SIGTERM', bye);
   process.stdin.once('end', bye);

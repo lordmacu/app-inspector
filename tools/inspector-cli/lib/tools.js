@@ -3,6 +3,7 @@ import { z } from 'zod';
 z.config(z.locales.es()); // mensajes de validación en español
 import { ops, encIv } from './ops.js';
 import { InspectorError } from './transport.js';
+import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
 
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
@@ -27,6 +28,114 @@ const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false 
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (e.unsupported si el comando no existe en esta versión)
 const send = (ctx, r) => ctx.ask(r);
+
+// --- WebView por CDP: sesiones cacheadas por (serial, pid, target) en el proceso MCP ---
+const cdpSessions = new Map();
+const cdpErr = (m) => new InspectorError(m, 3);
+
+/** Cierra una entrada de la caché y la quita del Map (solo si sigue siendo la vigente). */
+async function evict(entry) {
+  if (cdpSessions.get(entry.key) === entry) cdpSessions.delete(entry.key);
+  await entry.s.close().catch(() => {});
+}
+
+/** Cierra todas las sesiones CDP cacheadas (al apagar el MCP o en tests). */
+export async function closeWebviewSessions() {
+  const all = [...cdpSessions.values()]; cdpSessions.clear();
+  await Promise.all(all.map((e) => e.s.close().catch(() => {})));
+}
+
+async function webviewPid(a, ctx) {
+  if (a.pid) return a.pid;
+  const r = await send(ctx, ops.apps());
+  const pid = (r.apps ?? []).find((x) => x.pkg === a.pkg)?.pid;
+  if (!pid) throw cdpErr(`${a.pkg} no tiene proceso vivo: pasa pid (el del proceso del WebView) o lanza la app`);
+  return pid;
+}
+
+/** Elige la página: por id/url si se da target; si no, la primera de /json/list (DevTools lista la más reciente primero). */
+function pickTarget(list, want) {
+  const pages = list.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  if (!pages.length) throw cdpErr('el WebView no tiene páginas abiertas (¿cerrado o sin depuración habilitada? prueba action=enable y recarga la página)');
+  if (!want) return pages[0];
+  const t = pages.findLast((x) => x.id === want || x.url === want) ?? pages.findLast((x) => x.url?.includes(want));
+  if (!t) throw cdpErr(`no hay ninguna página con id o url "${want}"; páginas: ${pages.map((x) => x.url).join(', ')}`);
+  return t;
+}
+
+async function webviewSession(a, ctx) {
+  const pid = await webviewPid(a, ctx);
+  const opts = { procName: a.pkg };
+  const list = await listTargets(ctx.serial, pid, opts); // lanza InspectorError claro si no hay depurado
+  const t = pickTarget(list, a.target);
+  const key = `${ctx.serial}|${pid}|${t.id}`;
+  let entry = cdpSessions.get(key);
+  if (entry && (entry.s.closed || entry.s.sock?.destroyed)) { await evict(entry); entry = undefined; }
+  if (!entry) {
+    // se guarda ya, con la promesa de conexión: las llamadas concurrentes esperan la misma y no abren una 2ª sesión
+    entry = { key, pkg: a.pkg, pid, s: new CdpSession(ctx.serial, pid, t.webSocketDebuggerUrl, opts), netRefs: 0 };
+    const e = entry;
+    e.ready = e.s.connect().catch(async (err) => { await evict(e); throw err; });
+    cdpSessions.set(key, e);
+  }
+  await entry.ready;
+  return { entry, target: t };
+}
+
+/** Un fallo o vencimiento del send, o un socket caído, evicciona la sesión: el próximo intento reconecta de una. */
+async function cdpSend(sess, method, params) {
+  const { entry } = sess;
+  try { return await entry.s.send(method, params); } catch (e) {
+    if (entry.s.closed || /sin respuesta/.test(e.message)) {
+      await evict(entry);
+      throw cdpErr(`sesión CDP perdida (${e.message}): ¿se cerró el WebView? reintenta`);
+    }
+    throw cdpErr(e.message);
+  }
+}
+
+async function collectNetwork(sess, seconds) {
+  const ex = new Map();
+  const get = (id) => ex.get(id) ?? ex.set(id, { requestId: id }).get(id);
+  const hs = {
+    'Network.requestWillBeSent': (p) => Object.assign(get(p.requestId), { url: p.request?.url, method: p.request?.method, type: p.type, timestamp: p.timestamp }),
+    'Network.responseReceived': (p) => Object.assign(get(p.requestId), { url: get(p.requestId).url ?? p.response?.url, status: p.response?.status, mimeType: p.response?.mimeType }),
+    'Network.loadingFinished': (p) => Object.assign(get(p.requestId), { finished: true, encodedDataLength: p.encodedDataLength }),
+  };
+  const { entry } = sess;
+  for (const [e, h] of Object.entries(hs)) entry.s.on(e, h);
+  // ref-count: Network.enable al pasar 0→1 y Network.disable solo al volver a 0 (varias ventanas pueden solaparse)
+  if (entry.netRefs++ === 0) entry.netOn = cdpSend(sess, 'Network.enable');
+  try {
+    await entry.netOn;
+    await new Promise((r) => setTimeout(r, seconds * 1000));
+  } finally {
+    for (const [e, h] of Object.entries(hs)) entry.s.off(e, h);
+    if (--entry.netRefs === 0 && !entry.s.closed) await entry.s.send('Network.disable').catch(() => {});
+  }
+  return { target: sess.target.url, count: ex.size, exchanges: [...ex.values()] };
+}
+
+async function webviewRun(a, ctx) {
+  if (a.action === 'enable') return send(ctx, ops.call(a.pkg, 'android.webkit.WebView.setWebContentsDebuggingEnabled', JSON.stringify([true])));
+  if (a.action === 'close') {
+    const mine = [...cdpSessions.values()].filter((e) => e.key.startsWith(`${ctx.serial}|`) && e.pkg === a.pkg && (!a.pid || e.pid === a.pid));
+    for (const e of mine) await evict(e);
+    return { closed: mine.length };
+  }
+  if (a.action === 'targets') return { targets: await listTargets(ctx.serial, await webviewPid(a, ctx), { procName: a.pkg }) };
+  const need = (k) => { if (a[k] === undefined || a[k] === '') throw usage(`webview ${a.action} necesita ${k}`); return a[k]; };
+  if (a.action === 'eval') need('expression'); else if (a.action === 'navigate') need('url');
+  const sess = await webviewSession(a, ctx);
+  if (a.action === 'eval') {
+    const r = await cdpSend(sess, 'Runtime.evaluate', { expression: a.expression, returnByValue: true });
+    if (r.exceptionDetails) throw cdpErr(`la expresión lanzó: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+    return r.result;
+  }
+  if (a.action === 'network') return collectNetwork(sess, a.seconds ?? 3);
+  if (a.action === 'navigate') return { target: sess.target.url, ...(await cdpSend(sess, 'Page.navigate', { url: a.url })) };
+  return { target: sess.target.url, ...(await cdpSend(sess, 'Page.reload')) }; // reload
+}
 
 /** Por defecto incluye las herramientas de acción (annotations honestas: Claude Code pide permiso en cada llamada); readOnly las quita. */
 export function toolDefinitions({ readOnly = false } = {}) {
@@ -154,6 +263,15 @@ export function toolDefinitions({ readOnly = false } = {}) {
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
       }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
+    def('inspector_webview', 'WebView: depuración, red y JS',
+      'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
+      {
+        pkg, action: z.enum(['enable', 'targets', 'eval', 'network', 'navigate', 'reload', 'close']),
+        pid: z.number().int().positive().optional().describe('pid del proceso del WebView; por defecto el pid vivo de pkg'),
+        target: z.string().optional().describe('id o url de la página; por defecto la última'),
+        expression: z.string().optional(), seconds: z.number().min(1).max(50).optional(), url: z.string().optional(),
+      },
+      DEST, webviewRun),
     def('inspector_breakpoint', 'Puntos de parada',
       'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id), list, wait (timeoutSeconds?), resume (parkId o "all", step?), frame (parkId, depth). Pausa hilos de la app: se reanudan solos al agotar el tiempo.',
       {
