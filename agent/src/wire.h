@@ -63,6 +63,11 @@ constexpr uint8_t MSG_METHODS = 0x17;
 constexpr uint8_t CMD_CALL = 0x97;
 constexpr uint8_t CMD_CLASS_METHODS = 0x98;
 constexpr uint32_t CAP_CALL = 32;
+// Memoria nativa (solo lectura): MSG_MODULES / MSG_NATIVE_BYTES y comandos 0x99-0x9A, llegan al hilo de memoria.
+constexpr uint8_t MSG_MODULES = 0x18;       // u32 reqId, u16 n, (str nombre, str ruta, u64 base, u64 tam) x n
+constexpr uint8_t MSG_NATIVE_BYTES = 0x19;  // u32 reqId, u64 addr, u32 n, n bytes
+constexpr uint8_t CMD_MODULES = 0x99;       // u32 reqId
+constexpr uint8_t CMD_NATIVE_READ = 0x9A;   // u32 reqId, u64 addr, u32 len (<= kNativeReadMax)
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
 constexpr uint8_t ST_AMBIGUOUS = 10, ST_EXCEPTION = 11, ST_TIMEOUT = 12;
 

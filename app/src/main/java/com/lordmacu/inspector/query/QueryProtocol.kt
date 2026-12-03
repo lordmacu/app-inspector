@@ -39,6 +39,10 @@ sealed interface QueryRequest {
     /** Por [handle] o por [cls]+[hash] (hexadecimal en la línea, aquí con signo); [field] = índice a abrir, [from] = desde dónde (arreglos). */
     data class Object(val pkg: String, val handle: Long?, val cls: String?, val hash: Int?, val field: Int?, val from: Int) : MemoryQuery
     data class Referrers(val pkg: String, val handle: Long) : MemoryQuery
+    /** Módulos nativos cargados. */
+    data class Modules(val pkg: String) : MemoryQuery
+    /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536. */
+    data class NativeRead(val pkg: String, val spec: String, val len: Int) : MemoryQuery
     data class Alloc(val pkg: String, val seconds: Int, val every: Int) : MemoryQuery
     data class Statics(val pkg: String, val cls: String, val field: Int?) : MemoryQuery
     /** [pattern] ya decodificado (texto, o dígitos hex si [hex]); [where] = bits 1 String, 2 char[], 4 byte[]. */
@@ -124,6 +128,7 @@ object QueryProtocol {
     private val CLASS_RAW = Regex("^[A-Za-z0-9_.$%-]{1,300}$")
     // nombre ya decodificado: `com.x.Y`, `[I`, `[Ljava/lang/String;`, `[[Lcom.x.Y;`
     private val CLASS_NAME = Regex("^\\[{0,255}[A-Za-z0-9_.$;/]{1,200}$")
+    private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
     private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
 
     /** Clase en la línea: tal cual, o con %XX (ctl.ps1 codifica `[` y `;`, que el sh interno no puede ver); solo ASCII imprimible. */
@@ -207,6 +212,8 @@ object QueryProtocol {
     }
 
     private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
+        "modules" -> if (p.size == 2) QueryRequest.Modules(pkg) else null
+        "native-read" -> if (p.size == 4 && NATIVE_SPEC.matches(p[2])) p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it) } else null
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
         "heap" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls ->
             opts(p, 3, setOf("--max"), setOf("--sub"))?.let { o -> num(o["--max"], 200, 1, 1000)?.let { QueryRequest.Heap(pkg, cls, it, "--sub" in o) } }

@@ -366,6 +366,14 @@ class WireDecoderTest {
         assertEquals(Methods(2, 0, listOf(MethodInfo("La;", "s", "(II)I", 9))), WireDecoder.decode(hex(methodsHex)))
     }
 
+    @Test fun nativeModulesAndBytes() {
+        val m = B().u8(0x18).u32(5).u16(1).str("libx.so").str("/data/app/x/lib/arm64/libx.so").u64(0x7000).u64(0x2000)
+        assertEquals(Modules(5, listOf(NativeModule("libx.so", "/data/app/x/lib/arm64/libx.so", 0x7000, 0x2000))), WireDecoder.decode(m.bytes()))
+        val d = WireDecoder.decode(B().u8(0x19).u32(6).u64(0x7000).u32(2).raw(byteArrayOf(1, -2)).bytes()) as NativeBytes
+        assertEquals(6, d.reqId); assertEquals(0x7000L, d.address); assertArrayEquals(byteArrayOf(1, -2), d.data)
+        assertThrows(ProtocolException::class.java) { WireDecoder.decode(B().u8(0x19).u32(6).u64(0x7000).u32(9).raw(byteArrayOf(1)).bytes()) }
+    }
+
     @Test fun callResultWithException() {
         val b = B().u8(0x16).u32(4).u8(11).u64(7).u64(0).u8(0).str("Ljava/lang/IllegalStateException;").str("fx-call-boom")
         assertEquals(

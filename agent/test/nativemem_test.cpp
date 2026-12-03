@@ -1,0 +1,46 @@
+#include "doctest.h"
+#include "nativemem.h"
+
+using namespace insp;
+
+static const char* kMaps =
+    "1000-2000 r-xp 00000000 00:00 0 /a.so\n"
+    "2000-3000 r--p 00001000 00:00 0 /a.so\n"
+    "3000-4000 -w-p 00000000 00:00 0\n"
+    "4000-5000 ---p 00000000 00:00 0\n"
+    "7ffffffff000-800000000000 r--p 00000000 00:00 0 [stack]\n";
+
+TEST_CASE("rangeReadable: dentro de una region r") {
+  CHECK(rangeReadable(kMaps, 0x1000, 0x1000));
+  CHECK(rangeReadable(kMaps, 0x1800, 1));
+  CHECK(rangeReadable(kMaps, 0x2fff, 1));
+}
+TEST_CASE("rangeReadable: cruza dos regiones (aunque contiguas y legibles) = no") {
+  CHECK_FALSE(rangeReadable(kMaps, 0x1fff, 2));
+  CHECK_FALSE(rangeReadable(kMaps, 0x1000, 0x2000));
+}
+TEST_CASE("rangeReadable: region sin r = no") {
+  CHECK_FALSE(rangeReadable(kMaps, 0x3000, 1));
+  CHECK_FALSE(rangeReadable(kMaps, 0x4000, 1));
+}
+TEST_CASE("rangeReadable: no mapeado, len 0, desbordes") {
+  CHECK_FALSE(rangeReadable(kMaps, 0x9000, 1));
+  CHECK_FALSE(rangeReadable(kMaps, 0x1000, 0));
+  CHECK_FALSE(rangeReadable(kMaps, 0x1000, 0x1001));
+  CHECK_FALSE(rangeReadable(kMaps, UINT64_MAX, 2));
+  CHECK_FALSE(rangeReadable(kMaps, 0x1000, UINT64_MAX));
+  CHECK(rangeReadable(kMaps, 0x7ffffffff000ULL, 0x1000));
+  CHECK_FALSE(rangeReadable("", 0x1000, 1));
+}
+TEST_CASE("writeNativeBytes / writeModules: formato") {
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  const uint8_t d[2] = {0xAA, 0xBB};
+  writeNativeBytes(w, 7, 0x1122, d, 2);
+  CHECK(f[4] == MSG_NATIVE_BYTES);
+  CHECK(f.size() == 4 + 1 + 4 + 8 + 4 + 2);
+  CHECK(f.back() == 0xBB);
+  f.clear();
+  writeModules(w, 7, {{"a.so", "/x/a.so", 0x1000, 0x2000}}, 1 << 20);
+  CHECK(f[4] == MSG_MODULES);
+}

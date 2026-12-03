@@ -50,6 +50,8 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     case CMD_OBJ_REFERRERS: { uint16_t m = 0; ok = r.u64(out.handle) && r.u16(m); out.max = m; break; }
     case CMD_ALLOC_START: ok = r.u32(out.sampleEvery) && r.u32(out.maxMs); break;
     case CMD_ALLOC_STOP: ok = true; break;
+    case CMD_MODULES: ok = true; break;
+    case CMD_NATIVE_READ: ok = r.u64(out.handle) && r.u32(out.max); break;  // handle = direccion, max = largo
     default: break;
   }
   return ok && r.off == n;

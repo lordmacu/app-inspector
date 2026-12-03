@@ -107,6 +107,20 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_methods', 'Métodos de una clase',
       'Lista los métodos de una clase ({name, sig, static, real}); inherited=true incluye los heredados.',
       { pkg, class: z.string().min(1), inherited: z.boolean().optional() }, RO, (a, ctx) => send(ctx, ops.methods(a.pkg, a.class, { inherited: a.inherited }))),
+    def('inspector_modules', 'Módulos nativos cargados',
+      'Lista los módulos nativos (.so) cargados en el proceso: {name, base, size, path}. Solo lectura. Sirve para resolver módulo+offset de inspector_native_read.',
+      { pkg }, RO, (a, ctx) => send(ctx, ops.modules(a.pkg))),
+    def('inspector_native_read', 'Leer memoria nativa',
+      'Lee bytes crudos (solo lectura, 1..65536) de la memoria nativa del proceso, por address (0xADDR) o por module + offset (hex, p. ej. "0x1a2c"). Devuelve {address, module, hex, ascii}. El agente solo lee si todo el rango está en una región mapeada legible; si no, error.',
+      {
+        pkg, address: z.string().regex(/^0x[0-9a-fA-F]{1,16}$/).optional().describe('Dirección absoluta, p. ej. 0x7f12345000'),
+        module: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/).optional().describe('Nombre de archivo del módulo, p. ej. libfoo.so'),
+        offset: z.string().regex(/^0x[0-9a-fA-F]{1,16}$/).optional().describe('Offset hex dentro del módulo'),
+        length: z.number().int().min(1).max(65536),
+      }, RO, (a, ctx) => {
+        if (a.address ? (a.module || a.offset) : !(a.module && a.offset)) throw usage('indica address, o bien module y offset');
+        return send(ctx, ops.nativeRead(a.pkg, a.address ?? `${a.module}+${a.offset}`, a.length));
+      }),
     def('inspector_summary', 'Resumen de la sesión',
       'Devuelve el resumen de una sesión: qué pasó, hilos, red y excepciones.',
       { pkg, session }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'summary', sess(a.session)))),

@@ -269,3 +269,14 @@ TEST_CASE("writeAllocStats recorta a los topes de u8 y a 1 MiB por trama") {
   CHECK((b[n] | b[n + 1] << 8) < 0xFFFF);
   CHECK((b[n] | b[n + 1] << 8) > 40000);
 }
+
+TEST_CASE("parseMemCmd: MODULES y NATIVE_READ") {
+  MemCmd c;
+  uint8_t m[4] = {1, 0, 0, 0};
+  CHECK(parseMemCmd(CMD_MODULES, m, 4, c));
+  uint8_t r[16] = {1, 0, 0, 0, 0x34, 0x12, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0};
+  REQUIRE(parseMemCmd(CMD_NATIVE_READ, r, 16, c));
+  CHECK(c.handle == 0x1234);
+  CHECK(c.max == 16);
+  CHECK_FALSE(parseMemCmd(CMD_NATIVE_READ, r, 15, c));
+}

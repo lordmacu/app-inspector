@@ -21,6 +21,9 @@ export const ops = {
   ui: (pkg) => line('ui', pkg),
   get: (pkg, target) => line('get', pkg, target),
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),
+  modules: (pkg) => line('modules', pkg),
+  // `target` = `0xADDR` o `módulo+0xOFF`; len 1..65536 (el servidor lo valida de nuevo)
+  nativeRead: (pkg, target, len) => line('native-read', pkg, target, String(len)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
     ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s

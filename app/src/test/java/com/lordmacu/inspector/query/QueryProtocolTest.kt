@@ -87,6 +87,17 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("snapshot com.x extra"))
     }
 
+    @Test fun parsesNativeMemoryCommands() {
+        assertEquals(QueryRequest.Modules("com.x"), QueryProtocol.parse("modules com.x"))
+        assertEquals(QueryRequest.NativeRead("com.x", "libp.so+0x1a2c", 64), QueryProtocol.parse("native-read com.x libp.so+0x1a2c 64"))
+        assertEquals(QueryRequest.NativeRead("com.x", "0x7f001000", 1), QueryProtocol.parse("native-read com.x 0x7f001000 1"))
+        assertNull(QueryProtocol.parse("native-read com.x 0x7f001000 0"))
+        assertNull(QueryProtocol.parse("native-read com.x 0x7f001000 65537"))
+        assertNull(QueryProtocol.parse("native-read com.x libp.so 8"))
+        assertNull(QueryProtocol.parse("native-read com.x 0xzz 8"))
+        assertNull(QueryProtocol.parse("modules com.x extra"))
+    }
+
     // ---- memoria (fase 5) ----
     @Test fun parsesMemoryCommands() {
         assertEquals(QueryRequest.HeapHisto("com.x", 100), QueryProtocol.parse("heap-histo com.x"))

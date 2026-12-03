@@ -95,6 +95,12 @@ sealed interface AgentMessage {
     /** METHODS (0x17): respuesta a CLASS_METHODS. [status]: 0 ok, 3 la clase no existe, 5 lista truncada (no cupo en 64 KiB), 10 firma ambigua. */
     data class Methods(override val reqId: Int, val status: Int, val methods: List<MethodInfo>) : Reply
 
+    /** MODULES (0x18): módulos nativos cargados (`dl_iterate_phdr`). */
+    data class Modules(override val reqId: Int, val modules: List<NativeModule>) : Reply
+
+    /** NATIVE_BYTES (0x19): bytes crudos leídos de [address]. Un error llega como REPLY_STATUS. */
+    class NativeBytes(override val reqId: Int, val address: Long, val data: ByteArray) : Reply
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -105,6 +111,9 @@ sealed interface AgentMessage {
         const val PROTOCOL_VERSION = 3
     }
 }
+
+/** Un módulo de MODULES: [name] = nombre de archivo, [path] = dlpi_name, [base] = dirección de carga, [size] = extensión de los PT_LOAD. */
+data class NativeModule(val name: String, val path: String, val base: Long, val size: Long)
 
 /** Un método de METHODS: [modifiers] = `GetMethodModifiers` (0x8 estático). */
 data class MethodInfo(val cls: String, val name: String, val sig: String, val modifiers: Int)

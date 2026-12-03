@@ -39,6 +39,7 @@ import com.lordmacu.inspector.ui.bubble.NetState
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
 import com.lordmacu.inspector.memory.MemoryJson
+import com.lordmacu.inspector.memory.NativeMem
 import com.lordmacu.inspector.memory.MemoryRepo
 import com.lordmacu.inspector.store.MemoryStore
 import com.lordmacu.inspector.capture.CaptureConfig
@@ -540,6 +541,19 @@ open class QueryHandlers(
             val (repo, sid) = memoryRepo(req.pkg)
             val h = mem { repo.histo(req.top) }
             MemoryJson.histo(sid, h.pauseNs, h.objects, h.bytes, h.rows)
+        }
+        is QueryRequest.Modules -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            NativeMem.modulesJson(sid, mem { repo.modules() })
+        }
+        is QueryRequest.NativeRead -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val (addr, data, mods) = mem {
+                val mods = repo.modules()
+                val addr = try { NativeMem.resolve(req.spec) { mods } } catch (e: IllegalArgumentException) { throw QueryException(e.message ?: "dirección inválida") }
+                Triple(addr, repo.nativeRead(addr, req.len), mods)
+            }
+            NativeMem.readJson(sid, addr, data, NativeMem.locate(addr, mods))
         }
         is QueryRequest.Heap -> {
             val (repo, sid) = memoryRepo(req.pkg)

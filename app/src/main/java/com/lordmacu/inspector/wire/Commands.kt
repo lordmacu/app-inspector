@@ -38,6 +38,15 @@ object Commands {
         return mem(0x86, reqId, le(2) { putShort(top.toShort()) })
     }
 
+    /** MODULES (0x99): lista los módulos nativos cargados. */
+    fun modules(reqId: Int) = mem(0x99, reqId, ByteArray(0))
+
+    /** NATIVE_READ (0x9A): [len] bytes (1..65536) desde la dirección absoluta [addr]. */
+    fun nativeRead(reqId: Int, addr: Long, len: Int): ByteArray {
+        require(len in 1..65536) { "largo fuera de rango: $len" }
+        return mem(0x9A, reqId, le(12) { putLong(addr); putInt(len) })
+    }
+
     fun heapFind(reqId: Int, classSig: String, max: Int, subclasses: Boolean, hash: Int?) =
         find(reqId, classSig, max, (if (subclasses) 1 else 0) or (if (hash != null) 2 else 0), hash ?: 0)
 

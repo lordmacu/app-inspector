@@ -56,6 +56,14 @@ class CommandsTest {
         assertArrayEquals(hex("05000000 8b 01000000"), Commands.allocStop(1))
     }
 
+    @Test fun nativeCommands() {
+        assertArrayEquals(hex("05000000 99 01000000"), Commands.modules(1))
+        assertArrayEquals(hex("11000000 9a 01000000 3412000000000000 10000000"), Commands.nativeRead(1, 0x1234, 16))
+        assertThrows(IllegalArgumentException::class.java) { Commands.nativeRead(1, 0, 0) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.nativeRead(1, 0, 65537) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.modules(0) }
+    }
+
     @Test fun reqIdZeroRejected() {
         val all = listOf<() -> Any>(
             { Commands.heapHisto(0, 1) }, { Commands.heapFind(0, "La;", 1, false, null) }, { Commands.heapFindClasses(0, "La;") },

@@ -1,0 +1,34 @@
+package com.lordmacu.inspector.memory
+
+import com.lordmacu.inspector.wire.NativeModule
+import org.junit.Assert.*
+import org.junit.Test
+
+class NativeMemTest {
+    private val mods = listOf(
+        NativeModule("libp.so", "/a/libp.so", 0x7000, 0x2000),
+        NativeModule("libq.so", "/a/libq.so", 0x10000, 0x100),
+    )
+
+    @Test fun resolvesModuleOffsetAndAbsolute() {
+        assertEquals(0x7010L, NativeMem.resolve("libp.so+0x10") { mods })
+        assertEquals(0x1234L, NativeMem.resolve("0x1234") { error("no debe pedir módulos") })
+        assertThrows(IllegalArgumentException::class.java) { NativeMem.resolve("nada.so+0x1") { mods } }
+        assertThrows(IllegalArgumentException::class.java) { NativeMem.resolve("0xzz") { mods } }
+    }
+
+    @Test fun locatesAddress() {
+        val (m, off) = NativeMem.locate(0x7abc, mods)!!
+        assertEquals("libp.so", m.name); assertEquals(0xabcL, off)
+        assertNull(NativeMem.locate(0x9000, mods))
+        assertNull(NativeMem.locate(0x6fff, mods))
+    }
+
+    @Test fun formatsHexAndAscii() {
+        val d = byteArrayOf(0x41, 0x00, 0x7f, 0xff.toByte())
+        assertEquals("41 00 7f ff", NativeMem.hexDump(d))
+        assertEquals("A...", NativeMem.ascii(d))
+        val j = NativeMem.readJson(3, 0x7010, d, NativeMem.locate(0x7010, mods))
+        assertTrue(j, j.contains("\"module\":\"libp.so+0x10\"") && j.contains("\"hex\":\"41 00 7f ff\"") && j.contains("\"address\":\"0x7010\""))
+    }
+}

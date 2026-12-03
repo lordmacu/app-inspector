@@ -117,6 +117,10 @@ class MemoryRepo(
 
     private suspend fun <T> persist(f: () -> T): T = withContext(io) { f() }
 
+    suspend fun modules() = rpc.modules()
+
+    suspend fun nativeRead(addr: Long, len: Int) = rpc.nativeRead(addr, len)
+
     suspend fun histo(top: Int = 300): HeapHisto {
         val h = rpc.heapHisto(top)
         val raw = HeapHisto(0, now(), h.pauseNs, h.objects, h.bytes, h.rows)

@@ -31,6 +31,8 @@ object MessageSize {
         is AgentMessage.IvEvent -> OBJ + str(m.detail)
         is AgentMessage.CallResult -> OBJ + of(m.value) + str(m.excClass) + str(m.excMessage)
         is AgentMessage.Methods -> OBJ + m.methods.sumOf { OBJ + str(it.cls) + str(it.name) + str(it.sig) }
+        is AgentMessage.Modules -> OBJ + m.modules.sumOf { OBJ + 16 + str(it.name) + str(it.path) }
+        is AgentMessage.NativeBytes -> OBJ + 16 + m.data.size
         is AgentMessage.Unknown -> OBJ + m.payload.size
     }
 

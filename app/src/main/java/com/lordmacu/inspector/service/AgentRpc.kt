@@ -5,6 +5,7 @@ import com.lordmacu.inspector.memory.MemoryException
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.InputValue
+import com.lordmacu.inspector.wire.NativeModule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -294,6 +295,32 @@ class AgentRpc(
         return call(SHORT_MS, { Commands.classMethods(it, classSig, inherited) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.Methods -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** MODULES: no usa el heap de Java, pero llega por el hilo de memoria (mismo requisito de capacidades). */
+    suspend fun modules(): List<NativeModule> {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.modules(it) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.Modules -> return@call m.modules
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** NATIVE_READ de solo lectura; el agente valida que todo el rango caiga en una región legible (si no, MemoryException status 6). */
+    suspend fun nativeRead(addr: Long, len: Int): ByteArray {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.nativeRead(it, addr, len) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.NativeBytes -> return@call m.data
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
                 else -> unexpected()
             }

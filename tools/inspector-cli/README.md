@@ -2,7 +2,7 @@
 
 CLI `inspector` (y base del servidor MCP) sobre el socket de consultas del Inspector (`adb forward tcp:0 localabstract:inspector.app`).
 
-- Comandos con gramática fijada: `apps`, `launch <pkg> [--trace]`, `screen`, `ui`, `get`, `methods [--inherited]`, `call '<Clase.método>(<args JSON>)'`, `find-value`.
+- Comandos con gramática fijada: `apps`, `launch <pkg> [--trace]`, `screen`, `ui`, `get`, `methods [--inherited]`, `modules`, `native-read <módulo+0xOFF|0xADDR> <len>`, `call '<Clase.método>(<args JSON>)'`, `find-value`.
 - Todo lo demás (`sessions`, `trace`, `events`, `net`, `heap`, `bp`, `summary`…): `inspector raw <pkg> <cmd> [args…]`, pedido directo sin interpretar opciones.
 - Fase 4: `raw <pkg> exceptions <live|id>` responde `{sessionId, exceptions:[…]}`; `raw <pkg> follow <live|id> <hash>` (o `--method <m> --ret`) incluye `sessionId`. El CLI no reinterpreta la respuesta: se imprime tal cual.
 - El CLI crea un `adb forward` por invocación y lo quita al salir (también con SIGINT/SIGTERM). Un proceso largo (MCP) lo mantiene cacheado y llama a `close()` al terminar.

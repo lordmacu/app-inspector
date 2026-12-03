@@ -469,3 +469,16 @@ agente, otras herramientas hablan con el agente **a través del servicio del Ins
 - Todo `hash` (con signo) trae `hashHex`, que es lo que acepta `object <Clase>@<hashHex>`.
 - Los handles valen mientras dure la conexión con el agente (no se reutilizan entre conexiones); si no, `err El objeto ya no está disponible…`.
 - Si la PC cierra el socket a mitad de una consulta, esta sigue hasta su fin (máx. ~65 s; alloc, su ventana + 65 s) y retiene la ranura y el agente.
+
+## Memoria nativa (solo lectura)
+
+Sin subir la versión (sigue en 3). Comandos `0x99-0x9A` (llegan al hilo de memoria, mismo `reqId != 0` y las mismas capacidades que el heap) y mensajes `0x18-0x19`.
+
+| Tipo | Nombre | Payload |
+|---|---|---|
+| 0x99 | MODULES | `u32 reqId` |
+| 0x9A | NATIVE_READ | `u32 reqId`, `u64 dirección`, `u32 largo` (1..65536) |
+| 0x18 | MODULES (respuesta) | `u32 reqId`, `u16 n`, `(str nombre, str ruta, u64 base, u64 tamaño) × n` (`dl_iterate_phdr`; tamaño = extensión de los PT_LOAD). Es un `Reply` |
+| 0x19 | NATIVE_BYTES | `u32 reqId`, `u64 dirección`, `u32 n`, `n` bytes. Es un `Reply`; un error llega como `REPLY_STATUS` 6 |
+
+`NATIVE_READ` solo copia si TODO `[dirección, dirección+largo)` cae dentro de UNA región de `/proc/self/maps` con permiso `r` (`rangeReadable`); si no, `REPLY_STATUS` 6 sin leer. La resolución `módulo+offset` -> dirección la hace la PC con `MODULES`.
