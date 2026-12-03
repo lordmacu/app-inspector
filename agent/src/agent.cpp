@@ -33,6 +33,7 @@
 #include "jvmti.h"
 #include "launchcfg.h"
 #include "memthread.h"
+#include "nativehook.h"
 #include "nativescan.h"
 #include "options.h"
 #include "server.h"
@@ -526,6 +527,14 @@ void cmdHooksAdd(uint32_t reqId, std::vector<std::string> lines) {
 // Memoria (fase 5): el hilo servidor solo deposita en el casillero; todo el trabajo es de inspector-mem.
 void cmdMem(const MemCmd& c) {
   if (c.type == CMD_ALLOC_STOP && allocStopRequest(c.gen, c.reqId)) return;  // la corrida contesta; no pasa por el casillero
+  // NATIVE_HOOK_SET parchea codigo de la app (intervencion): solo con allow intervene (misma compuerta que la fase 7).
+  if (c.type == CMD_NATIVE_HOOK_SET && !gCfg.allowIntervene) {
+    std::vector<uint8_t> f;
+    WireWriter w(f);
+    writeReplyStatus(w, c.reqId, 9, 0, 0, "no permitido: la app no tiene permiso de intervenir (allow intervene)");
+    for (int i = 0; i < 50 && !emitterReply(c.gen, f.data(), f.size()) && emitterClientGen() == c.gen; i++) usleep(10 * 1000);
+    return;
+  }
   if (gMemOn.load() && memPost(c)) return;
   uint8_t st = gMemOn.load() ? 1 : 2;
   std::vector<uint8_t> f;
@@ -957,6 +966,7 @@ bool captureActive() { return !threadExiting() && gCapture.load(std::memory_orde
 // TLS nativo: independiente de la traza de metodos (gCapture se apaga por contrapresion). Sin cliente los HOOK van al backlog
 // acotado del emisor, asi no se pierde el preface de las conexiones abiertas antes de que el Inspector se conecte.
 bool nativeTlsActive() { return gOpt.nativeTls && !threadExiting() && active(); }
+bool nativeHookActive() { return !threadExiting() && active() && nativeHookInstalled() > 0; }
 // Guardia de reentrada para inspector-call: mientras ejecuta la llamada, su propio hilo no traza ni dispara ganchos
 // (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
 void apiBusyBegin() { tBusy = true; }

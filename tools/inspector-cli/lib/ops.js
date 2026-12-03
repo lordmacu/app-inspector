@@ -24,6 +24,11 @@ export const ops = {
   modules: (pkg) => line('modules', pkg),
   // `target` = `0xADDR` o `módulo+0xOFF`; len 1..65536 (el servidor lo valida de nuevo)
   nativeRead: (pkg, target, len) => line('native-read', pkg, target, String(len)),
+  // Ganchos nativos: `loc` = patrón hex, `0xADDR` o `+0xOFF`; dump = `x0:32,...`. SET necesita «Permitir intervenir».
+  nativeHookSet: (pkg, module, loc, { maxHits, dump } = {}) =>
+    line('native-hook', pkg, 'set', module, loc, opt('max-hits', maxHits), opt('dump', dump)),
+  nativeHookList: (pkg) => line('native-hook', pkg, 'list'),
+  nativeHookClear: (pkg, id) => line('native-hook', pkg, 'clear', String(id)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
     ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s

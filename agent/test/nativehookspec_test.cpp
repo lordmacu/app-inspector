@@ -1,0 +1,116 @@
+#include "doctest.h"
+#include "nativehookspec.h"
+
+using namespace insp;
+
+TEST_CASE("parseHexPattern: válido, espacios, impar, no-hex, tope") {
+  std::vector<uint8_t> out;
+  CHECK(parseHexPattern("deadbeef", out));
+  CHECK(out == std::vector<uint8_t>{0xde, 0xad, 0xbe, 0xef});
+  CHECK(parseHexPattern("de ad be ef", out));
+  CHECK(out.size() == 4);
+  CHECK(parseHexPattern("00", out));
+  CHECK_FALSE(parseHexPattern("", out));
+  CHECK_FALSE(parseHexPattern("abc", out));   // impar
+  CHECK_FALSE(parseHexPattern("gg", out));     // no hex
+  CHECK_FALSE(parseHexPattern("0xff", out));   // la 'x' no es hex
+  std::string long129(130, 'a');               // 65 bytes > 64
+  CHECK_FALSE(parseHexPattern(long129, out));
+  std::string max128(128, 'a');                // 64 bytes = tope
+  CHECK(parseHexPattern(max128, out));
+  CHECK(out.size() == 64);
+}
+
+TEST_CASE("parseDumpSpec: vacío = x0..x7, lista, deref, errores") {
+  std::vector<DumpReg> out;
+  std::string err;
+  CHECK(parseDumpSpec("", out, err));
+  CHECK(out.size() == 8);
+  CHECK(out[0].reg == 0);
+  CHECK(out[7].reg == 7);
+  CHECK(out[0].bytes == 0);
+
+  CHECK(parseDumpSpec("x0:32,x1:16", out, err));
+  CHECK(out.size() == 2);
+  CHECK(out[0].reg == 0);
+  CHECK(out[0].bytes == 32);
+  CHECK(out[1].reg == 1);
+  CHECK(out[1].bytes == 16);
+
+  CHECK(parseDumpSpec("x3", out, err));  // sin deref
+  CHECK(out.size() == 1);
+  CHECK(out[0].reg == 3);
+  CHECK(out[0].bytes == 0);
+
+  CHECK(parseDumpSpec("x0:256", out, err));  // tope de deref
+  CHECK(out[0].bytes == 256);
+
+  CHECK_FALSE(parseDumpSpec("x8:16", out, err));   // registro fuera de rango
+  CHECK_FALSE(parseDumpSpec("y0:16", out, err));   // no es xN
+  CHECK_FALSE(parseDumpSpec("x0:257", out, err));  // deref > 256
+  CHECK_FALSE(parseDumpSpec("x0:", out, err));     // deref vacío
+}
+
+TEST_CASE("parseLoc: patrón, absoluta, módulo+offset") {
+  NhookLoc p = parseLoc("deadbeef");
+  CHECK(p.ok);
+  CHECK(p.kind == NhookLocKind::Pattern);
+  CHECK(p.pattern.size() == 4);
+
+  NhookLoc a = parseLoc("0x7f12340000");
+  CHECK(a.ok);
+  CHECK(a.kind == NhookLocKind::Absolute);
+  CHECK(a.value == 0x7f12340000ULL);
+
+  NhookLoc o = parseLoc("+0x1a2c");
+  CHECK(o.ok);
+  CHECK(o.kind == NhookLocKind::ModuleOffset);
+  CHECK(o.value == 0x1a2c);
+
+  CHECK_FALSE(parseLoc("0xzz").ok);
+  CHECK_FALSE(parseLoc("abc").ok);  // patrón impar
+}
+
+static const char* kMaps =
+    "1000-2000 r-xp 00000000 00:00 0 /data/app/libfoo.so\n"
+    "2000-3000 r--p 00001000 00:00 0 /data/app/libfoo.so\n"
+    "3000-4000 r-xp 00002000 00:00 0 /data/app/libfoo.so\n"
+    "5000-6000 r-xp 00000000 00:00 0 /system/lib64/libbar.so\n"
+    "6000-7000 rw-p 00000000 00:00 0 [anon]\n";
+
+TEST_CASE("execRegionsForModule: solo las 'x' del módulo") {
+  auto r = execRegionsForModule(kMaps, "libfoo.so");
+  REQUIRE(r.size() == 2);
+  CHECK(r[0].first == 0x1000);
+  CHECK(r[0].second == 0x2000);
+  CHECK(r[1].first == 0x3000);
+  CHECK(execRegionsForModule(kMaps, "libbar.so").size() == 1);
+  CHECK(execRegionsForModule(kMaps, "noexiste.so").empty());
+}
+
+TEST_CASE("moduleBase: la región más baja del módulo") {
+  CHECK(moduleBase(kMaps, "libfoo.so") == 0x1000);
+  CHECK(moduleBase(kMaps, "libbar.so") == 0x5000);
+  CHECK(moduleBase(kMaps, "noexiste.so") == 0);
+}
+
+TEST_CASE("rangeExecutable: cae en una región 'x'") {
+  CHECK(rangeExecutable(kMaps, 0x1000, 4));
+  CHECK(rangeExecutable(kMaps, 0x3500, 1));
+  CHECK_FALSE(rangeExecutable(kMaps, 0x2000, 1));   // r-- no es ejecutable
+  CHECK_FALSE(rangeExecutable(kMaps, 0x1fff, 2));   // cruza dos regiones
+  CHECK_FALSE(rangeExecutable(kMaps, 0x9000, 1));   // no mapeado
+  CHECK_FALSE(rangeExecutable(kMaps, 0x1000, 0));   // len 0
+}
+
+TEST_CASE("findPattern: offsets de las coincidencias") {
+  const uint8_t buf[] = {0x11, 0x04, 0x00, 0x1e, 0x04, 0x00, 0x1e, 0x99};
+  const uint8_t pat[] = {0x04, 0x00, 0x1e};
+  auto hits = findPattern(buf, sizeof buf, pat, sizeof pat);
+  REQUIRE(hits.size() == 2);
+  CHECK(hits[0] == 1);
+  CHECK(hits[1] == 4);
+  CHECK(findPattern(buf, sizeof buf, pat, 0).empty());
+  const uint8_t none[] = {0xaa, 0xbb};
+  CHECK(findPattern(buf, sizeof buf, none, sizeof none).empty());
+}

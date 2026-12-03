@@ -29,6 +29,7 @@ struct MemCmd {
   uint8_t flags = 0;
   uint8_t where = 0, mode = 0;  // solo HEAP_FIND con FIND_TEXT
   std::string pattern;
+  std::string dumpSpec;  // solo NATIVE_HOOK_SET (classSig = modulo, pattern = loc, top = maxHits)
 };
 
 // false si esta mal formado (largo que no cuadra, tipo que no es 0x86-0x8B, patron de texto vacio o > 256) o reqId == 0.

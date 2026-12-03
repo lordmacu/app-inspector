@@ -374,6 +374,19 @@ class WireDecoderTest {
         assertThrows(ProtocolException::class.java) { WireDecoder.decode(B().u8(0x19).u32(6).u64(0x7000).u32(9).raw(byteArrayOf(1)).bytes()) }
     }
 
+    @Test fun nativeHookListGolden() {
+        val m = B().u8(0x1A).u32(7).u16(2)
+            .u16(0).u64(0x7f1000).str("libcrypto.so+0x1234").str("x0:32").u64(5)
+            .u16(3).u64(0x7f2000).str("libfoo.so+0x10").str("x0:0,x1:16").u64(0)
+        assertEquals(
+            NativeHookList(7, listOf(
+                NativeHook(0, 0x7f1000, "libcrypto.so+0x1234", "x0:32", 5),
+                NativeHook(3, 0x7f2000, "libfoo.so+0x10", "x0:0,x1:16", 0),
+            )),
+            WireDecoder.decode(m.bytes()),
+        )
+    }
+
     @Test fun callResultWithException() {
         val b = B().u8(0x16).u32(4).u8(11).u64(7).u64(0).u8(0).str("Ljava/lang/IllegalStateException;").str("fx-call-boom")
         assertEquals(

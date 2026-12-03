@@ -33,6 +33,7 @@ object MessageSize {
         is AgentMessage.Methods -> OBJ + m.methods.sumOf { OBJ + str(it.cls) + str(it.name) + str(it.sig) }
         is AgentMessage.Modules -> OBJ + m.modules.sumOf { OBJ + 16 + str(it.name) + str(it.path) }
         is AgentMessage.NativeBytes -> OBJ + 16 + m.data.size
+        is AgentMessage.NativeHookList -> OBJ + m.hooks.sumOf { OBJ + 24 + str(it.desc) + str(it.dump) }
         is AgentMessage.Unknown -> OBJ + m.payload.size
     }
 

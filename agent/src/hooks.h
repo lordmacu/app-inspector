@@ -93,5 +93,7 @@ uint32_t currentMaxBytes();
 bool captureActive();
 // Captura TLS nativa (nativetls=1), proceso activo, hilo no terminando; NO depende de la traza de metodos ni del cliente.
 bool nativeTlsActive();
+// Ganchos nativos: hay al menos uno instalado, proceso activo y el hilo no esta terminando. Para los fakes de nativehook.
+bool nativeHookActive();
 
 }  // namespace insp

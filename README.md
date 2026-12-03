@@ -37,6 +37,7 @@ No se repite aquí; sigue estos documentos:
 - Usar la burbuja y la pantalla Apps en el dispositivo: [`docs/burbuja-guia.md`](docs/burbuja-guia.md).
 - Usar el CLI desde la PC: [`docs/cli-referencia.md`](docs/cli-referencia.md).
 - Capturar TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven: [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md).
+- Enganchar cualquier función nativa de un `.so` por patrón de bytes o dirección y volcar registros + memoria: [`docs/hooks-nativos.md`](docs/hooks-nativos.md).
 - Instalar el MCP en Claude (Code/Desktop): [`docs/instalar-mcp.md`](docs/instalar-mcp.md).
 - Usarlo desde Claude (MCP): [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) y `tools/inspector-cli/README.md`.
 
@@ -56,6 +57,7 @@ Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector 
 | [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) | Guía del servidor MCP `app-inspector` para agentes. |
 | [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md) | Capturar TLS nativo (BoringSSL/Cronet) con el flag `--native-tls`. |
 | [`docs/memoria-nativa.md`](docs/memoria-nativa.md) | Leer memoria de un `.so` (`modules`, `native-read`). |
+| [`docs/hooks-nativos.md`](docs/hooks-nativos.md) | Enganchar funciones nativas por patrón/dirección y volcar registros + memoria (`native-hook`). |
 | [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md) | Runbook para desplegar en un teléfono físico (Redmi, Magisk) y sus trampas. |
 | [`docs/protocol.md`](docs/protocol.md) | Protocolo binario agente ↔ Inspector (v3). |
 | [`docs/notes/`](docs/notes) | Notas de sondeo y decisiones técnicas: |

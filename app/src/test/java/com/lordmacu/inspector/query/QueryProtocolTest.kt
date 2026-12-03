@@ -98,6 +98,29 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("modules com.x extra"))
     }
 
+    @Test fun parsesNativeHookCommands() {
+        assertEquals(QueryRequest.NativeHookList("com.x"), QueryProtocol.parse("native-hook com.x list"))
+        assertEquals(QueryRequest.NativeHookClear("com.x", -1), QueryProtocol.parse("native-hook com.x clear all"))
+        assertEquals(QueryRequest.NativeHookClear("com.x", 3), QueryProtocol.parse("native-hook com.x clear 3"))
+        assertEquals(
+            QueryRequest.NativeHookSet("com.x", "libcrypto.so", "0400001e", 1, ""),
+            QueryProtocol.parse("native-hook com.x set libcrypto.so 0400001e"),
+        )
+        assertEquals(
+            QueryRequest.NativeHookSet("com.x", "libcrypto.so", "0x7f10", 2, "x0:32,x1:16"),
+            QueryProtocol.parse("native-hook com.x set libcrypto.so 0x7f10 --dump x0:32,x1:16 --max-hits 2"),
+        )
+        assertEquals(
+            QueryRequest.NativeHookSet("com.x", "libfoo.so", "+0x1a2c", 1, ""),
+            QueryProtocol.parse("native-hook com.x set libfoo.so +0x1a2c"),
+        )
+        assertNull(QueryProtocol.parse("native-hook com.x clear 8"))     // ranura fuera de rango
+        assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so"))  // falta loc
+        assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so 0xzz"))  // loc inválida
+        assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so 00 --dump y9"))  // dump inválido
+        assertNull(QueryProtocol.parse("native-hook com.x bogus"))
+    }
+
     // ---- memoria (fase 5) ----
     @Test fun parsesMemoryCommands() {
         assertEquals(QueryRequest.HeapHisto("com.x", 100), QueryProtocol.parse("heap-histo com.x"))

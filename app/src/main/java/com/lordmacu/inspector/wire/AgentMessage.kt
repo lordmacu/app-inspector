@@ -101,6 +101,9 @@ sealed interface AgentMessage {
     /** NATIVE_BYTES (0x19): bytes crudos leídos de [address]. Un error llega como REPLY_STATUS. */
     class NativeBytes(override val reqId: Int, val address: Long, val data: ByteArray) : Reply
 
+    /** NATIVE_HOOK_LIST (0x1A): ganchos nativos instalados. */
+    data class NativeHookList(override val reqId: Int, val hooks: List<NativeHook>) : Reply
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -114,6 +117,9 @@ sealed interface AgentMessage {
 
 /** Un módulo de MODULES: [name] = nombre de archivo, [path] = dlpi_name, [base] = dirección de carga, [size] = extensión de los PT_LOAD. */
 data class NativeModule(val name: String, val path: String, val base: Long, val size: Long)
+
+/** Un gancho nativo de NATIVE_HOOK_LIST: [id] = ranura 0..7, [desc] = `módulo+0xoff`, [dump] = `x0:32,...`, [hits] = disparos. */
+data class NativeHook(val id: Int, val addr: Long, val desc: String, val dump: String, val hits: Long)
 
 /** Un método de METHODS: [modifiers] = `GetMethodModifiers` (0x8 estático). */
 data class MethodInfo(val cls: String, val name: String, val sig: String, val modifiers: Int)

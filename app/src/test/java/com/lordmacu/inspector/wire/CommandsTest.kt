@@ -64,6 +64,20 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.modules(0) }
     }
 
+    @Test fun nativeHookCommands() {
+        // SET: u32 reqId, str modulo, str loc, u16 maxHits, str dumpSpec
+        assertArrayEquals(
+            hex("20000000 9c 01000000 04000000 6c696263 04000000 30783130 0100 05000000 78303a3332"),
+            Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32"),
+        )
+        assertArrayEquals(hex("07000000 9d 01000000 ffff"), Commands.nativeHookClear(1, 0xFFFF))
+        assertArrayEquals(hex("07000000 9d 01000000 0300"), Commands.nativeHookClear(1, 3))
+        assertArrayEquals(hex("05000000 9e 01000000"), Commands.nativeHookList(1))
+        assertThrows(IllegalArgumentException::class.java) { Commands.nativeHookSet(1, "libc", "0x10", 0, "") }
+        assertThrows(IllegalArgumentException::class.java) { Commands.nativeHookClear(1, 0x10000) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.nativeHookList(0) }
+    }
+
     @Test fun reqIdZeroRejected() {
         val all = listOf<() -> Any>(
             { Commands.heapHisto(0, 1) }, { Commands.heapFind(0, "La;", 1, false, null) }, { Commands.heapFindClasses(0, "La;") },
