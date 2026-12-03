@@ -55,6 +55,7 @@ Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector 
 | [`docs/instalar-mcp.md`](docs/instalar-mcp.md) | Cómo instalar el MCP en Claude Code/Desktop y verificarlo. |
 | [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) | Guía del servidor MCP `app-inspector` para agentes. |
 | [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md) | Capturar TLS nativo (BoringSSL/Cronet) con el flag `--native-tls`. |
+| [`docs/memoria-nativa.md`](docs/memoria-nativa.md) | Leer memoria de un `.so` (`modules`, `native-read`). |
 | [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md) | Runbook para desplegar en un teléfono físico (Redmi, Magisk) y sus trampas. |
 | [`docs/protocol.md`](docs/protocol.md) | Protocolo binario agente ↔ Inspector (v3). |
 | [`docs/notes/`](docs/notes) | Notas de sondeo y decisiones técnicas: |
