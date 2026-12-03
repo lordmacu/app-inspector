@@ -68,6 +68,8 @@ internal class NetEntry(
 internal interface NetAssembler {
     fun feed(chunk: NetChunk): List<NetItem>
     fun close(connId: Long): List<NetItem>
+    /** Streams gRPC aún abiertos como truncados (solo API de consulta). */
+    fun flushOpenGrpc(): List<NetItem> = emptyList()
     /** IV_EVENT 3: la regla [ruleId] sirvió la conexión [connId] (marca "modificada" de la próxima respuesta). */
     fun onIvServed(connId: Long, ruleId: Int) {}
 }
@@ -76,6 +78,7 @@ internal class RealAssembler : NetAssembler {
     private val a = ConnectionAssembler()
     override fun feed(chunk: NetChunk) = a.feed(chunk)
     override fun close(connId: Long) = a.close(connId)
+    override fun flushOpenGrpc() = a.flushOpenGrpc()
     override fun onIvServed(connId: Long, ruleId: Int) = a.onIvServed(connId, ruleId)
 }
 
@@ -127,6 +130,13 @@ internal class NetState(
         private set
 
     val openConnections get() = conns.size
+
+    /** Añade al final los streams gRPC aún abiertos (cut); solo la llamada la API `net`, no el feed de la burbuja. */
+    fun flushOpenGrpc() {
+        val items = try { assembler.flushOpenGrpc() } catch (e: Exception) { emptyList() }
+        for (i in items) addItems(listOf(i), conns[i.connId]?.tls ?: false, cut = true)
+        if (items.isNotEmpty()) { evict(); entries = list.toList() }
+    }
 
     /** Respuesta falsa servida por una regla de red (IV_EVENT 3): hay que llamarlo antes de ingerir los bytes servidos. */
     fun ivServed(connId: Long, ruleId: Int) = assembler.onIvServed(connId, ruleId)

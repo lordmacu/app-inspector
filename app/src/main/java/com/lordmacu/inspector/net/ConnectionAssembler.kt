@@ -104,6 +104,12 @@ class ConnectionAssembler {
         return if (st.flip) out.map(::unflip) else out
     }
 
+    /** Streams gRPC abiertos de todas las conexiones, como truncados y sin cerrar nada (solo para la API de consulta). */
+    fun flushOpenGrpc(): List<NetItem> = conns.values.flatMap { st ->
+        val out = try { st.decoder?.flushOpenGrpc() ?: emptyList() } catch (_: Exception) { emptyList() }
+        if (st.flip) out.map(::unflip) else out
+    }
+
     private inline fun decode(id: Long, st: State, block: (ConnDecoder) -> List<NetItem>): List<NetItem> {
         val d = st.decoder ?: return emptyList()
         val out = ArrayList<NetItem>()

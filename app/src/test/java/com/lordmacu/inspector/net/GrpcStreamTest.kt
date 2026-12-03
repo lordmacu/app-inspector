@@ -100,4 +100,27 @@ class GrpcStreamTest {
         assertTrue(e.truncated)
         check(e)
     }
+
+    @Test fun `flushOpenGrpc vuelca el gRPC abierto con todos los mensajes sin cerrarlo ni duplicar`() {
+        val a = ConnectionAssembler()
+        a.feed(NetChunk(1, true, client(false), 1, true))
+        a.feed(NetChunk(1, false, serverData(), 2, true))
+        val e = a.flushOpenGrpc().single() as HttpExchange
+        assertTrue(e.truncated)
+        check(e)
+        assertEquals(1, a.flushOpenGrpc().size) // no destructivo: una nueva consulta (NetState nuevo) ve lo mismo, una sola vez
+        val done = a.feed(NetChunk(1, false, h2Frame(1, 5, 3, trailer), 3, true)).single() as HttpExchange
+        assertTrue(!done.truncated)
+        assertEquals(0, a.flushOpenGrpc().size) // ya completado: no sale otra vez
+    }
+
+    @Test fun `flushOpenGrpc ignora h2 normal abierto y h1 a medio completar`() {
+        val a = ConnectionAssembler()
+        val rq = hpackLiterals(listOf(":method" to "POST", ":scheme" to "https", ":path" to "/x", ":authority" to "ex.com", "content-type" to "text/plain"))
+        val rs = hpackLiterals(listOf(":status" to "200", "content-type" to "text/plain"))
+        a.feed(NetChunk(1, true, cat(preface, h2Frame(4, 0, 0, ByteArray(0)), h2Frame(1, 4, 3, rq), h2Frame(0, 0, 3, "a".toByteArray())), 1, true))
+        a.feed(NetChunk(1, false, cat(h2Frame(1, 4, 3, rs), h2Frame(0, 0, 3, "ok".toByteArray())), 2, true))
+        a.feed(NetChunk(2, true, "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc".toByteArray(), 1, false))
+        assertEquals(0, a.flushOpenGrpc().size)
+    }
 }

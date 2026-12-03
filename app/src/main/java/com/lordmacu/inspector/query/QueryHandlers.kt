@@ -795,6 +795,7 @@ open class QueryHandlers(
             after = page.last().seq
         }
         state.flushIdle()
+        state.flushOpenGrpc()
         return state.entries.mapNotNull { (it.item as? HttpExchange)?.let { x -> it.id to x } }
     }
 
