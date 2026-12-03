@@ -201,7 +201,11 @@ class DaemonLogicTest {
         assertEquals(12, InspectorDaemon.cfgLength("launch com.x 1 cfg=12 a."))
         assertEquals(null, InspectorDaemon.cfgLength("launch com.x 1 a. cfg=12")) // solo tras trace/exc
         // main=1 (traza del hilo UI) va entre exc= y procs=: antes cfgLength no lo saltaba y el launch daba bad-cfg
-        assertEquals(7, InspectorDaemon.cfgLength("launch com.x 1 exc=2 main=1 procs=com.x:a nativetls=1 cfg=7 p."))
+        assertEquals(7, InspectorDaemon.cfgLength("launch com.x 1 exc=2 main=1 procs=com.x:a nativetls=1 webviewdbg=1 cfg=7 p."))
+        assertTrue(AgentOptions(1, "p", true, webviewDbg = true).encode().contains(";webviewdbg=1"))
+        assertFalse(AgentOptions(1, "p", true).encode().contains("webviewdbg"))
+        assertTrue(DaemonClient.launchLine("com.x", true, emptyList(), 1, webviewDbg = true).split(" ").contains("webviewdbg=1"))
+        assertFalse(DaemonClient.launchLine("com.x", true, emptyList(), 1).contains("webviewdbg"))
         assertEquals(7, InspectorDaemon.cfgLength(DaemonClient.launchLine("com.x", true, listOf("p."), 0, cfgBytes = 7, traceMain = true)))
     }
 
