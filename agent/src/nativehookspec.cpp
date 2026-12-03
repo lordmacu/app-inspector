@@ -82,7 +82,7 @@ bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out) {
   return true;
 }
 
-bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err) {
+bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg) {
   out.clear();
   err.clear();
   if (s.empty()) {  // sin --dump: todos los registros de argumentos, sin deref
@@ -94,12 +94,21 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     size_t comma = s.find(',', pos);
     std::string_view tok = s.substr(pos, (comma == std::string_view::npos ? s.size() : comma) - pos);
     pos = (comma == std::string_view::npos ? s.size() : comma) + 1;
-    if (tok.empty() || (tok[0] != 'x' && tok[0] != 'X')) { err = "registro inválido (usa x0..x7)"; return false; }
-    tok.remove_prefix(1);
     size_t colon = tok.find(':');
     std::string_view regS = tok.substr(0, colon);
-    if (regS.size() != 1 || regS[0] < '0' || regS[0] > '7') { err = "registro fuera de rango (x0..x7)"; return false; }
-    uint8_t reg = static_cast<uint8_t>(regS[0] - '0');
+    const char* rangeMsg = maxReg > kNhookMaxReg ? "registro fuera de rango (x0..x30, sp, pc)" : "registro fuera de rango (x0..x7)";
+    uint8_t reg = 0;
+    if (maxReg >= 32 && (regS == "sp" || regS == "SP")) reg = 31;
+    else if (maxReg >= 32 && (regS == "pc" || regS == "PC")) reg = 32;
+    else {
+      if (regS.size() < 2 || (regS[0] != 'x' && regS[0] != 'X')) { err = maxReg > kNhookMaxReg ? "registro inválido (usa x0..x30, sp, pc)" : "registro inválido (usa x0..x7)"; return false; }
+      regS.remove_prefix(1);
+      if (regS.size() > 2) { err = rangeMsg; return false; }
+      unsigned v = 0;
+      for (char ch : regS) { if (ch < '0' || ch > '9') { err = rangeMsg; return false; } v = v * 10 + (ch - '0'); }
+      if (v > maxReg || v > 30) { err = rangeMsg; return false; }
+      reg = static_cast<uint8_t>(v);
+    }
     uint16_t bytes = 0;
     if (colon != std::string_view::npos) {
       std::string_view bS = tok.substr(colon + 1);

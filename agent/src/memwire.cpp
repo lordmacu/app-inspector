@@ -61,6 +61,7 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     case CMD_NATIVE_HOOK_SET: {  // classSig = modulo, pattern = loc, top = maxHits, dumpSpec
       uint16_t mh = 0;
       ok = r.str(out.classSig, kMaxSig) && r.str(out.pattern, kMaxSig) && r.u16(mh) && r.str(out.dumpSpec, kMaxSig);
+      if (ok && r.off < n) ok = r.u8(out.hw);  // byte final opcional (--hw); ausente = 0 = inline (cliente viejo)
       out.top = mh;
       break;
     }

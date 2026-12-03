@@ -32,8 +32,13 @@ namespace {
 // Cubre casi toda funcion; x8..x30 NO se capturan (requeririan un trampolin en ensamblador). Ver docs/hooks-nativos.md.
 using Fn8 = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 
+enum class SlotKind : uint8_t { Inline, Hw };
+
+// Ocho ranuras logicas: cada una es inline (Dobby) o hardware (nativehookhw). En las Hw solo se usan used/addr/wireId/dump/desc/hwSlot.
 struct Slot {
   std::atomic<bool> used{false};
+  SlotKind kind = SlotKind::Inline;
+  int hwSlot = -1;  // indice en el motor de hardware (su propio reparto de ranuras)
   void* addr = nullptr;
   std::atomic<Fn8> orig{nullptr};  // DobbyHook lo escribe DESPUES de activar el parche: se espera a que aparezca
   uint16_t wireId = 0;
@@ -224,6 +229,13 @@ int findFreeSlot() {
 bool clearSlot(int i) {
   Slot& s = gSlots[i];
   if (!s.used.load(std::memory_order_acquire)) return false;
+  if (s.kind == SlotKind::Hw) {
+    bool ok = hwHookClear(s.hwSlot);
+    s.used.store(false, std::memory_order_release);
+    s.kind = SlotKind::Inline;
+    s.hwSlot = -1;
+    return ok;
+  }
   DobbyDestroy(s.addr);  // restaura el codigo original; sin nuevas entradas al fake tras esto
   s.used.store(false, std::memory_order_release);
   s.orig.store(nullptr, std::memory_order_release);
@@ -238,7 +250,7 @@ void nativeHookSet(const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
   std::vector<DumpReg> dump;
   std::string err;
-  if (!parseDumpSpec(c.dumpSpec, dump, err)) { rep.status(6, 0, 0, "dump inválido: " + err); return; }
+  if (!parseDumpSpec(c.dumpSpec, dump, err, c.hw ? kNhookMaxRegHw : kNhookMaxReg)) { rep.status(6, 0, 0, "dump inválido: " + err); return; }
   NhookLoc loc = parseLoc(c.pattern);
   if (!loc.ok) { rep.status(6, 0, 0, loc.err); return; }
   std::string maps = readMaps();
@@ -287,6 +299,20 @@ void nativeHookSet(const MemCmd& c) {
   s.wireId = static_cast<uint16_t>(kNativeHookWireBase + slot);
   s.dump = std::move(dump);
   s.desc = descOf(addr, maps, c.classSig);
+  if (c.hw) {
+    registerDef(s.wireId, slot, s.desc);
+    std::string herr;
+    int hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr);
+    if (hs < 0) { rep.status(2, 0, 0, herr); return; }
+    s.kind = SlotKind::Hw;
+    s.hwSlot = hs;
+    s.hits.store(0, std::memory_order_relaxed);
+    s.used.store(true, std::memory_order_release);
+    LOGI("nhook#%d (hw) enganchado %s en %s", slot, s.desc.c_str(), addrHex);
+    rep.status(0, static_cast<uint32_t>(slot), 0, std::string(addrHex) + " " + s.desc + " [hw]");
+    return;
+  }
+  s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
   s.orig.store(nullptr, std::memory_order_release);
   registerDef(s.wireId, slot, s.desc);  // antes del hook: el primer HOOK nunca llega sin definicion
@@ -325,6 +351,8 @@ void nativeHookList(const MemCmd& c) {
   WireWriter w(f);
   w.begin(MSG_NATIVE_HOOK_LIST);
   w.u32(c.reqId);
+  std::vector<HwHookInfo> hw;
+  hwHookList(hw);
   uint16_t n = 0;
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++)
     if (gSlots[i].used.load(std::memory_order_acquire)) n++;
@@ -339,11 +367,16 @@ void nativeHookList(const MemCmd& c) {
     for (const DumpReg& dr : s.dump) {
       if (!dump.empty()) dump.push_back(',');
       char b[16];
-      std::snprintf(b, sizeof b, "x%u:%u", dr.reg, dr.bytes);
+      if (dr.reg == 31) std::snprintf(b, sizeof b, "sp:%u", dr.bytes);
+      else if (dr.reg == 32) std::snprintf(b, sizeof b, "pc:%u", dr.bytes);
+      else std::snprintf(b, sizeof b, "x%u:%u", dr.reg, dr.bytes);
       dump += b;
     }
     w.str(dump);
-    w.u64(s.hits.load(std::memory_order_relaxed));
+    uint64_t hits = s.hits.load(std::memory_order_relaxed);
+    if (s.kind == SlotKind::Hw)
+      for (const HwHookInfo& h : hw) if (h.slot == s.hwSlot) hits = h.hits;
+    w.u64(hits);
   }
   w.end();
   rep.final(f);

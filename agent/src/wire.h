@@ -74,7 +74,7 @@ constexpr uint8_t CMD_NATIVE_FIND = 0x9B;   // u32 reqId, u16 max, str modulo ("
 // y vuelca registros x0..x7 + memoria apuntada al canal de ganchos (categoria "nhook"). SET requiere allow intervene.
 // MSG_NATIVE_HOOK_LIST usa 0x1B (0x1A lo tomo MSG_NATIVE_HITS de native-find).
 constexpr uint8_t MSG_NATIVE_HOOK_LIST = 0x1B;  // u32 reqId, u16 n, (u16 id, u64 addr, str desc, str dump, u64 hits) x n
-constexpr uint8_t CMD_NATIVE_HOOK_SET = 0x9C;   // u32 reqId, str modulo, str loc, u16 maxHits, str dumpSpec
+constexpr uint8_t CMD_NATIVE_HOOK_SET = 0x9C;   // u32 reqId, str modulo, str loc, u16 maxHits, str dumpSpec[, u8 hw]
 constexpr uint8_t CMD_NATIVE_HOOK_CLEAR = 0x9D; // u32 reqId, u16 id (0xFFFF = todos)
 constexpr uint8_t CMD_NATIVE_HOOK_LIST = 0x9E;  // u32 reqId
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.

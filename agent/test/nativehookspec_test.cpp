@@ -111,3 +111,17 @@ TEST_CASE("findPattern: offsets de las coincidencias") {
   const uint8_t none[] = {0xaa, 0xbb};
   CHECK(findPattern(buf, sizeof buf, none, sizeof none).empty());
 }
+
+TEST_CASE("parseDumpSpec modo hardware: x0..x30, sp, pc") {
+  std::vector<DumpReg> out;
+  std::string err;
+  CHECK(parseDumpSpec("x8:16,x30,sp:32,pc", out, err, kNhookMaxRegHw));
+  REQUIRE(out.size() == 4);
+  CHECK(out[0].reg == 8);
+  CHECK(out[1].reg == 30);
+  CHECK(out[2].reg == 31);
+  CHECK(out[3].reg == 32);
+  CHECK_FALSE(parseDumpSpec("x31", out, err, kNhookMaxRegHw));
+  CHECK_FALSE(parseDumpSpec("sp", out, err));  // inline no admite sp
+  CHECK_FALSE(parseDumpSpec("x10", out, err));
+}
