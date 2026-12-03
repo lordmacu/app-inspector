@@ -3,8 +3,10 @@
 #include <dlfcn.h>
 #include <sched.h>
 #include <atomic>
+#include <mutex>
 #include <cstdint>
 #include "dobby.h"
+#include "elfsym.h"
 #include "sslpreview.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
@@ -45,31 +47,30 @@ int fakeRead(void* ssl, void* buf, int num) {
   return ret;
 }
 
-void* resolve(const char* sym) {
-  if (void* a = dlsym(RTLD_DEFAULT, sym)) return a;  // libssl visible a la app o .so propio que exporta
-  // libssl del sistema ya cargado, si el namespace del linker deja abrirlo (suele no dejar en Android 7+).
-  void* h = dlopen("libssl.so", RTLD_NOW | RTLD_NOLOAD);
-  return h ? dlsym(h, sym) : nullptr;
-}
-
+// Una sola vez por simbolo: busca en los libssl*/libcrypto* ya mapeados (tabla .dynsym en memoria, ignora el namespace
+// del linker, p. ej. /apex/com.android.conscrypt/lib64/libssl.so). Primera copia que lo exporte.
 bool hookOne(const char* sym, void* fake, std::atomic<SslIoFn>* orig) {
-  void* addr = resolve(sym);
-  if (!addr) { LOGI("nativetls: %s no resuelto", sym); return false; }
+  if (orig->load(std::memory_order_acquire)) return true;
+  char path[256];
+  void* addr = elfFindLoaded("libssl", sym, path);
+  if (!addr) addr = elfFindLoaded("libcrypto", sym, path);
+  if (!addr) return false;  // aun no cargada: se reintenta tras la proxima carga de librerias
   void* o = nullptr;
   int rc = DobbyHook(addr, fake, &o);
-  if (rc != 0 || !o) { LOGI("nativetls: DobbyHook %s fallo rc=%d", sym, rc); return false; }
+  if (rc != 0 || !o) { LOGI("nativetls: DobbyHook %s fallo rc=%d (%s)", sym, rc, path); return false; }
   orig->store(reinterpret_cast<SslIoFn>(o), std::memory_order_release);
-  LOGI("nativetls: %s enganchado en %p", sym, addr);
+  LOGI("nativetls: %s enganchado en %s @%p", sym, path, addr);
   return true;
 }
 
 }  // namespace
 
-void sslHookInstall() {
-  static std::atomic<bool> done{false};
-  if (done.exchange(true)) return;
-  hookOne("SSL_write", reinterpret_cast<void*>(fakeWrite), &gOrigWrite);
-  hookOne("SSL_read", reinterpret_cast<void*>(fakeRead), &gOrigRead);
+bool sslHookTry() {
+  static std::mutex mu;  // escaneo y VMInit pueden coincidir; fuera de los hooks
+  std::lock_guard<std::mutex> g(mu);
+  bool w = hookOne("SSL_write", reinterpret_cast<void*>(fakeWrite), &gOrigWrite);
+  bool r = hookOne("SSL_read", reinterpret_cast<void*>(fakeRead), &gOrigRead);
+  return w && r;
 }
 
 }  // namespace insp

@@ -657,6 +657,7 @@ std::vector<NativeLib> scanNativeNow() {
 void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
   std::vector<NativeLib> last;
   bool first = true;
+  bool nativeTlsDone = false;
   int follow = 0;
   uint64_t lastScan = 0;
   for (;;) {
@@ -669,6 +670,7 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
       lastScan = now;
       try {
         std::vector<NativeLib> cur = scanNativeNow();
+        if (gOpt.nativeTls && !nativeTlsDone) nativeTlsDone = sslHookTry();  // libs recien cargadas
         bool changed = !cur.empty() && (first || cur.size() != last.size());
         for (size_t i = 0; !changed && i < cur.size(); i++)
           changed = cur[i].kind != last[i].kind || cur[i].path != last[i].path;
@@ -779,7 +781,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
     emitterSetTick(emitterTick);
   }
-  if (gOpt.nativeTls) { try { sslHookInstall(); } catch (...) { LOGI("nativetls: error al iniciar"); } }
+  if (gOpt.nativeTls) { try { sslHookTry(); } catch (...) { LOGI("nativetls: error al iniciar"); } }
   if (ok && gOpt.traceFromStart) setCapture(true);
   uint64_t t1 = nowNanos();
   LOGI("tiempos: OnLoad->VMInit %llu ms, VMInit %llu ms", static_cast<unsigned long long>((t0 - gLoadNs) / 1000000),
