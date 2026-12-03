@@ -28,10 +28,6 @@ namespace insp {
 
 namespace {
 
-// El fake recibe x0..x7 por convencion AAPCS (truco sin asm): 8 uintptr_t = los 8 registros de argumentos de ARM64.
-// Cubre casi toda funcion; x8..x30 NO se capturan (requeririan un trampolin en ensamblador). Ver docs/hooks-nativos.md.
-using Fn8 = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-
 enum class SlotKind : uint8_t { Inline, Hw };
 
 // Ocho ranuras logicas: cada una es inline (Dobby) o hardware (nativehookhw). En las Hw solo se usan used/addr/wireId/dump/desc/hwSlot.
@@ -40,12 +36,12 @@ struct Slot {
   SlotKind kind = SlotKind::Inline;
   int hwSlot = -1;  // indice en el motor de hardware (su propio reparto de ranuras)
   void* addr = nullptr;
-  std::atomic<Fn8> orig{nullptr};  // DobbyHook lo escribe DESPUES de activar el parche: se espera a que aparezca
+  std::atomic<uintptr_t> liveAddr{0};  // inline: direccion enganchada (0 = no activa); el pre-handler busca la ranura por ella
   uint16_t wireId = 0;
   std::vector<DumpReg> dump;
   std::string desc;
   std::atomic<uint64_t> hits{0};
-  std::atomic<int> inflight{0};  // hilos entre la entrada al fake y la llamada al original (leen orig/dump/desc)
+  std::atomic<int> inflight{0};  // hilos dentro del pre-handler (leen dump/desc)
 };
 
 Slot gSlots[kNhookSlots];
@@ -80,26 +76,34 @@ void appendHex(std::string& s, const uint8_t* p, size_t n) {
   for (size_t i = 0; i < n; i++) { s.push_back(h[p[i] >> 4]); s.push_back(h[p[i] & 0xF]); }
 }
 
-Fn8 waitOrig(Slot& s) {
-  Fn8 f;
-  while (!(f = s.orig.load(std::memory_order_acquire))) sched_yield();  // ventana minima: solo al instalar
-  return f;
+// Valor del registro `r` del contexto de Dobby: x0..x28, 29 = fp, 30 = lr, 31 = sp, 32 = pc (la direccion enganchada).
+uint64_t ctxReg(const DobbyRegisterContext* ctx, uint8_t r, uintptr_t pc) {
+#if defined(__aarch64__)
+  if (r <= 28) return ctx->general.x[r];
+  if (r == 29) return ctx->fp;
+  if (r == 30) return ctx->lr;
+  if (r == 31) return ctx->sp;
+#else
+  (void)ctx;  // shortcut: x86_64 solo compila (el contexto de Dobby es otro); los registros se ven como 0 salvo pc
+#endif
+  return r == 32 ? pc : 0;
 }
 
 // Un evento por llamada: categoria "nhook", valor STRING con los registros pedidos (hex) y los bytes derefeados (hex).
-void emitHit(Slot& s, const uintptr_t* a) {
+void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
   if (!nativeHookActive()) return;
   try {
     s.hits.fetch_add(1, std::memory_order_relaxed);
     std::string dump;
     uint8_t buf[kNhookMaxDeref];
     for (const DumpReg& dr : s.dump) {
+      uint64_t v = ctxReg(ctx, dr.reg, reinterpret_cast<uintptr_t>(s.addr));
       if (!dump.empty()) dump.push_back(' ');
       char reg[24];
-      std::snprintf(reg, sizeof reg, "x%u=0x%llx", dr.reg, static_cast<unsigned long long>(a[dr.reg]));
+      std::snprintf(reg, sizeof reg, "x%u=0x%llx", dr.reg, static_cast<unsigned long long>(v));
       dump += reg;
       if (dr.bytes > 0) {
-        size_t got = safeRead(a[dr.reg], buf, dr.bytes);
+        size_t got = safeRead(v, buf, dr.bytes);
         dump += got ? "=[" : "=[?";
         appendHex(dump, buf, got);
         dump.push_back(']');
@@ -123,38 +127,23 @@ void emitHit(Slot& s, const uintptr_t* a) {
   }
 }
 
-// Despacho comun de los 8 fakes: emite el evento y llama al original con x0..x7 (truco AAPCS: los extra que la funcion
-// real no use se ignoran; no hay argumentos en pila que limpiar para x0..x7).
-uintptr_t dispatch(int slot, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5,
-                   uintptr_t a6, uintptr_t a7) {
+// Pre-handler de DobbyInstrument (comun a las 8 ranuras): emite el evento y Dobby reanuda la funcion ORIGINAL intacta
+// (registros, x8, v0..v7 y pila sin tocar). Busca la ranura por la direccion enganchada (lectura sin lock).
+void instrumentHandler(void* address, DobbyRegisterContext* ctx) {
   static thread_local bool tInHit;  // reentrada: el gancho sobre malloc/write/memcpy lo dispara el propio emitHit
-  Slot& s = gSlots[slot];
-  s.inflight.fetch_add(1, std::memory_order_acq_rel);
-  Fn8 orig = waitOrig(s);
-  if (!tInHit) {
-    tInHit = true;
-    const uintptr_t a[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
-    emitHit(s, a);
-    tInHit = false;
+  const uintptr_t a = reinterpret_cast<uintptr_t>(address);
+  for (Slot& s : gSlots) {
+    if (s.liveAddr.load(std::memory_order_acquire) != a) continue;
+    s.inflight.fetch_add(1, std::memory_order_acq_rel);
+    if (!tInHit && s.liveAddr.load(std::memory_order_acquire) == a) {  // recomprueba: clear pudo ganar la carrera
+      tInHit = true;
+      emitHit(s, ctx);
+      tInHit = false;
+    }
+    s.inflight.fetch_sub(1, std::memory_order_acq_rel);
+    return;
   }
-  s.inflight.fetch_sub(1, std::memory_order_acq_rel);
-  return orig(a0, a1, a2, a3, a4, a5, a6, a7);
 }
-
-#define NHOOK_FAKE(n)                                                                                                \
-  uintptr_t fake_##n(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5,             \
-                     uintptr_t a6, uintptr_t a7) {                                                                   \
-    return dispatch(n, a0, a1, a2, a3, a4, a5, a6, a7);                                                              \
-  }
-NHOOK_FAKE(0) NHOOK_FAKE(1) NHOOK_FAKE(2) NHOOK_FAKE(3)
-NHOOK_FAKE(4) NHOOK_FAKE(5) NHOOK_FAKE(6) NHOOK_FAKE(7)
-#undef NHOOK_FAKE
-
-void* const gFakes[kNhookSlots] = {
-    reinterpret_cast<void*>(fake_0), reinterpret_cast<void*>(fake_1), reinterpret_cast<void*>(fake_2),
-    reinterpret_cast<void*>(fake_3), reinterpret_cast<void*>(fake_4), reinterpret_cast<void*>(fake_5),
-    reinterpret_cast<void*>(fake_6), reinterpret_cast<void*>(fake_7),
-};
 
 using Range = std::pair<uint64_t, uint64_t>;
 
@@ -244,9 +233,9 @@ bool clearSlot(int i) {
     s.hwSlot = -1;
     return ok;
   }
-  DobbyDestroy(s.addr);  // restaura el codigo original; sin nuevas entradas al fake tras esto
-  // Los que ya entraron siguen usando orig/dump/desc: se espera a que salgan antes de liberar la ranura (reuso).
-  // orig NO se anula: Dobby nunca libera el trampolin y un rezagado debe poder llamar al original correcto.
+  DobbyDestroy(s.addr);  // restaura el codigo original; sin nuevas entradas al pre-handler tras esto
+  s.liveAddr.store(0, std::memory_order_release);
+  // Los que ya entraron siguen usando dump/desc: se espera a que salgan antes de liberar la ranura (reuso).
   for (int spins = 0; s.inflight.load(std::memory_order_acquire) > 0 && spins < 20000; spins++) sched_yield();
   s.used.store(false, std::memory_order_release);
   gInstalled.fetch_sub(1, std::memory_order_acq_rel);
@@ -260,7 +249,7 @@ void nativeHookSet(const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
   std::vector<DumpReg> dump;
   std::string err;
-  if (!parseDumpSpec(c.dumpSpec, dump, err, c.hw ? kNhookMaxRegHw : kNhookMaxReg)) { rep.status(6, 0, 0, "dump inválido: " + err); return; }
+  if (!parseDumpSpec(c.dumpSpec, dump, err, kNhookMaxRegHw)) { rep.status(6, 0, 0, "dump inválido: " + err); return; }
   NhookLoc loc = parseLoc(c.pattern);
   if (!loc.ok) { rep.status(6, 0, 0, loc.err); return; }
   std::string maps = readMaps();
@@ -324,15 +313,14 @@ void nativeHookSet(const MemCmd& c) {
   }
   s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
-  s.orig.store(nullptr, std::memory_order_release);
   registerDef(s.wireId, slot, s.desc);  // antes del hook: el primer HOOK nunca llega sin definicion
-  void* orig = nullptr;
-  int rc = DobbyHook(s.addr, gFakes[slot], &orig);
-  if (rc != 0 || !orig) {
+  s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
+  int rc = DobbyInstrument(s.addr, instrumentHandler);
+  if (rc != 0) {
+    s.liveAddr.store(0, std::memory_order_release);
     rep.status(2, 0, 0, "el inline-hook falló (rc=" + std::to_string(rc) + ")");
     return;
   }
-  s.orig.store(reinterpret_cast<Fn8>(orig), std::memory_order_release);
   s.used.store(true, std::memory_order_release);
   gInstalled.fetch_add(1, std::memory_order_acq_rel);
   LOGI("nhook#%d enganchado %s en %s", slot, s.desc.c_str(), addrHex);

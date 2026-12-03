@@ -570,7 +570,7 @@ native-hook <pkg> list
 native-hook <pkg> clear <id|all>
 ```
 
-- `--dump`: registros a volcar (`reg:bytes`, deref ≤256). Inline: `x0..x7`. Con `--hw`: `x0..x30`, `sp`, `pc`.
+- `--dump`: registros a volcar (`reg:bytes`, deref ≤256). `x0..x30`, `sp`, `pc` (inline y `--hw`).
 - `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper; máx. ~6 a la vez). Sin él, inline-hook (rápido pero detectable).
 - Máx. 8 ganchos en total. Varios `--hw` (≤6) + `events --category nhook` por timestamp = traza nativa ordenada.
 
