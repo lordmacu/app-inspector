@@ -565,6 +565,22 @@ open class QueryHandlers(
             }
             NativeMem.findJson(sid, r, mods)
         }
+        is QueryRequest.NativeHookSet -> {
+            // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
+            if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
+                throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
+            val (repo, sid) = memoryRepo(req.pkg)
+            val r = mem { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump) }
+            NativeMem.hookSetJson(sid, r.id, r.address, r.desc)
+        }
+        is QueryRequest.NativeHookClear -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            NativeMem.hookClearJson(sid, mem { repo.nativeHookClear(if (req.id < 0) 0xFFFF else req.id) })
+        }
+        is QueryRequest.NativeHookList -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            NativeMem.hookListJson(sid, mem { repo.nativeHookList() })
+        }
         is QueryRequest.Heap -> {
             val (repo, sid) = memoryRepo(req.pkg)
             MemoryJson.heap(sid, req.cls, mem {

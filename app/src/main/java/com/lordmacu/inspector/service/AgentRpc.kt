@@ -5,6 +5,7 @@ import com.lordmacu.inspector.memory.MemoryException
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.InputValue
+import com.lordmacu.inspector.wire.NativeHook
 import com.lordmacu.inspector.wire.NativeModule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 
 data class TextHitResult(val obj: AgentMessage.HeapObject, val refs: AgentMessage.HeapRefs)
+/** Resultado de un `native-hook set`: [id] = ranura 0..7, [address] = `0x...`, [desc] = `módulo+0xoff`. */
+data class NativeHookSetResult(val id: Int, val address: String, val desc: String)
 /** Resultado con lo que hay que avisar: [truncated] = status 5 (se cortó; [value] es lo recibido). */
 data class RpcResult<T>(val value: T, val truncated: Boolean = false, val pauseNs: Long = 0, val total: Long? = null)
 data class TextSearchResult(val pauseNs: Long, val total: Long, val truncated: Boolean, val hits: List<TextHitResult>)
@@ -334,6 +337,48 @@ class AgentRpc(
         return call(LONG_MS, { Commands.nativeFind(it, pattern, module, max) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.NativeHits -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** NATIVE_HOOK_SET: engancha y devuelve la ranura + dirección. El permiso (allow intervene) lo enfuerza el agente (status 9). */
+    suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String): NativeHookSetResult {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.nativeHookSet(it, module, loc, maxHits, dump) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> {
+                    if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })
+                    // message = "0xADDR módulo+0xoff"
+                    val addr = m.message.substringBefore(' ')
+                    return@call NativeHookSetResult(m.count.toInt(), addr, m.message.substringAfter(' ', ""))
+                }
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** NATIVE_HOOK_CLEAR: quita el gancho [id] (0..7) o todos ([id] = 0xFFFF). Devuelve cuántos se quitaron. */
+    suspend fun nativeHookClear(id: Int): Int {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.nativeHookClear(it, id) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> { if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") }); return@call m.count.toInt() }
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** NATIVE_HOOK_LIST: ganchos nativos instalados. */
+    suspend fun nativeHookList(): List<NativeHook> {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.nativeHookList(it) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.NativeHookList -> return@call m.hooks
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
                 else -> unexpected()
             }

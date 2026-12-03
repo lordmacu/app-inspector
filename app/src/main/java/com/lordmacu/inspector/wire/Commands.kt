@@ -54,6 +54,19 @@ object Commands {
         return mem(0x9B, reqId, le(2) { putShort(max.toShort()) } + str(module ?: "") + le(2) { putShort(pattern.size.toShort()) } + pattern)
     }
 
+    /** NATIVE_HOOK_SET (0x9C): engancha una función de [module] por [loc] (patrón hex, `0xADDR` o `+0xOFF`), volcando [dump]. */
+    fun nativeHookSet(reqId: Int, module: String, loc: String, maxHits: Int, dump: String): ByteArray {
+        require(maxHits in 1..65535) { "maxHits fuera de rango: $maxHits" }
+        return mem(0x9C, reqId, str(module) + str(loc) + le(2) { putShort(maxHits.toShort()) } + str(dump))
+    }
+
+    /** NATIVE_HOOK_CLEAR (0x9D): quita el gancho nativo [id] (0..7), o todos con [id] = 0xFFFF. */
+    fun nativeHookClear(reqId: Int, id: Int) = mem(0x9D, reqId, le(2) { putShort(u16(id, "id")) })
+
+    /** NATIVE_HOOK_LIST (0x9E): lista los ganchos nativos instalados. */
+    fun nativeHookList(reqId: Int) = mem(0x9E, reqId, ByteArray(0))
+
+
     fun heapFind(reqId: Int, classSig: String, max: Int, subclasses: Boolean, hash: Int?) =
         find(reqId, classSig, max, (if (subclasses) 1 else 0) or (if (hash != null) 2 else 0), hash ?: 0)
 

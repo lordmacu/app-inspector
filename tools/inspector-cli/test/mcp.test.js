@@ -25,7 +25,7 @@ async function connect(opts = {}) {
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
   'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find'];
-const ACTIONS = ['inspector_call', 'inspector_breakpoint', 'inspector_rule', 'inspector_undo_all'];
+const ACTIONS = ['inspector_call', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all'];
 
 test('--read-only lista 18 herramientas: 16 con readOnlyHint, inspector_launch e inspector_reconnect sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
@@ -44,7 +44,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 23);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -190,7 +190,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 22);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 23);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -210,4 +210,20 @@ test('inspector_native_find arma la línea native-find (hex o texto, módulo, ma
   assert.equal(srv.lines.at(-1), `native-find ${PKG} deadbeef --module libp.so --max 5`);
   await c.callTool({ name: 'inspector_native_find', arguments: { pkg: PKG, pattern: 'a b', text: true } });
   assert.equal(srv.lines.at(-1), `native-find ${PKG} a%20b --text`);
+});
+
+test('inspector_native_hook arma las líneas set/list/clear y valida los argumentos', async () => {
+  const c = await connect();
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libcrypto.so', pattern: '0400001e', dump: 'x0:32', maxHits: 2 } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libcrypto.so 0400001e --max-hits 2 --dump x0:32`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '0x7f12340000' } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so 0x7f12340000`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'list' } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} list`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'clear', id: 'all' } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} clear all`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'clear', id: 3 } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} clear 3`);
+  const bad = await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so' } });
+  assert.equal(bad.isError, true);
 });

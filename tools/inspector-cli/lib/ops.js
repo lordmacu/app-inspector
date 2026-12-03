@@ -26,6 +26,11 @@ export const ops = {
   nativeRead: (pkg, target, len) => line('native-read', pkg, target, String(len)),
   // `pattern` ya va como hex, o como texto %XX si text; module opcional (acota el escaneo)
   nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max)),
+  // Ganchos nativos: `loc` = patrón hex, `0xADDR` o `+0xOFF`; dump = `x0:32,...`. SET necesita «Permitir intervenir».
+  nativeHookSet: (pkg, module, loc, { maxHits, dump } = {}) =>
+    line('native-hook', pkg, 'set', module, loc, opt('max-hits', maxHits), opt('dump', dump)),
+  nativeHookList: (pkg) => line('native-hook', pkg, 'list'),
+  nativeHookClear: (pkg, id) => line('native-hook', pkg, 'clear', String(id)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
     ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s

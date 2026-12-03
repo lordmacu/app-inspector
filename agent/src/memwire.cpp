@@ -58,6 +58,14 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
       if (ok) { out.max = m; out.pattern.assign(reinterpret_cast<const char*>(p + r.off), len); r.off += len; }
       break;
     }
+    case CMD_NATIVE_HOOK_SET: {  // classSig = modulo, pattern = loc, top = maxHits, dumpSpec
+      uint16_t mh = 0;
+      ok = r.str(out.classSig, kMaxSig) && r.str(out.pattern, kMaxSig) && r.u16(mh) && r.str(out.dumpSpec, kMaxSig);
+      out.top = mh;
+      break;
+    }
+    case CMD_NATIVE_HOOK_CLEAR: ok = r.u16(out.top); break;  // top = id (0xFFFF = todos)
+    case CMD_NATIVE_HOOK_LIST: ok = true; break;
     default: break;
   }
   return ok && r.off == n;

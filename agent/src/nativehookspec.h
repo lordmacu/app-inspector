@@ -1,0 +1,56 @@
+#pragma once
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace insp {
+
+// Piezas PURAS (sin Dobby/JVMTI/android) del enganche nativo arbitrario, con tests en agent_tests.
+
+constexpr size_t kNhookMaxPattern = 64;   // bytes del patron (1..64)
+constexpr uint16_t kNhookMaxDeref = 256;  // bytes derefeados por registro (tope)
+constexpr uint8_t kNhookMaxReg = 7;       // solo x0..x7 (el truco AAPCS no captura x8..x30)
+constexpr size_t kNhookSlots = 8;         // ganchos nativos concurrentes
+
+// Un registro a volcar: `reg` en 0..7 (x0..x7), `bytes` en 0..256 (0 = solo el valor del registro).
+struct DumpReg {
+  uint8_t reg;
+  uint16_t bytes;
+};
+
+// Patron de bytes hexadecimales ("deadbeef" o con espacios "de ad be ef"); 1..64 bytes. false si vacio, impar,
+// con un caracter que no es hex, o de mas de 64 bytes. No admite el prefijo "0x".
+bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out);
+
+// "x0:32,x1:16" -> [{0,32},{1,16}]; "x0" (sin :n) = solo el valor del registro (bytes 0). Vacio = x0..x7 sin deref.
+// false (con el motivo en `err`) si un registro no es x0..x7, un deref pasa de 256, o la sintaxis no cuadra.
+bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err);
+
+enum class NhookLocKind : uint8_t { Pattern, Absolute, ModuleOffset };
+struct NhookLoc {
+  NhookLocKind kind = NhookLocKind::Pattern;
+  std::vector<uint8_t> pattern;  // kind == Pattern
+  uint64_t value = 0;            // kind == Absolute (direccion) o ModuleOffset (offset)
+  bool ok = false;
+  std::string err;
+};
+
+// Localizacion pedida: "0xADDR" = Absolute, "+0xOFF" = ModuleOffset (sobre la base del modulo), si no = patron de bytes.
+NhookLoc parseLoc(std::string_view loc);
+
+// Regiones EJECUTABLES ('x') de /proc/self/maps cuyo nombre de archivo (tras el ultimo '/') es `moduleName`.
+// Devuelve pares [lo, hi). Puro.
+std::vector<std::pair<uint64_t, uint64_t>> execRegionsForModule(std::string_view maps, std::string_view moduleName);
+
+// Direccion base (la region mapeada mas baja) del modulo `moduleName`, o 0 si no esta mapeado. Puro.
+uint64_t moduleBase(std::string_view maps, std::string_view moduleName);
+
+// Offsets de `buf` (0-based) donde empieza el patron. Puro.
+std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat, size_t plen);
+
+// true si `addr` (de `len` bytes) cae entero en una region ejecutable de /proc/self/maps. Puro.
+bool rangeExecutable(std::string_view maps, uint64_t addr, uint64_t len);
+
+}  // namespace insp

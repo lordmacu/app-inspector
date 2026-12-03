@@ -96,7 +96,8 @@ void readCommands(int fd, const ServerHooks& h) {
         break;
       }
       case CMD_HEAP_HISTO: case CMD_HEAP_FIND: case CMD_OBJ_OPEN: case CMD_OBJ_REFERRERS: case CMD_ALLOC_START:
-      case CMD_ALLOC_STOP: case CMD_MODULES: case CMD_NATIVE_READ: case CMD_NATIVE_FIND: {
+      case CMD_ALLOC_STOP: case CMD_MODULES: case CMD_NATIVE_READ: case CMD_NATIVE_FIND:
+      case CMD_NATIVE_HOOK_SET: case CMD_NATIVE_HOOK_CLEAR: case CMD_NATIVE_HOOK_LIST: {
         MemCmd cmd;
         if (!parseMemCmd(b[0], b.data() + 1, len - 1, cmd)) return;
         cmd.gen = emitterClientGen();

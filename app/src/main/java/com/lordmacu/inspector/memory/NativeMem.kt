@@ -55,4 +55,15 @@ object NativeMem {
         "{\"sessionId\":$sessionId,\"address\":\"${hex(addr)}\",\"length\":${data.size}," +
             "\"module\":${at?.let { Json.quote(it.first.name + "+" + hex(it.second)) } ?: "null"}," +
             "\"hex\":\"${hexDump(data)}\",\"ascii\":${Json.quote(ascii(data))}}"
+
+    /** Resultado de `native-hook set`: la ranura, la dirección y dónde quedó; los disparos salen por `events --category nhook`. */
+    fun hookSetJson(sessionId: Long, id: Int, address: String, where: String) =
+        "{\"sessionId\":$sessionId,\"id\":$id,\"address\":${Json.quote(address)},\"where\":${Json.quote(where)},\"category\":\"nhook\"}"
+
+    fun hookListJson(sessionId: Long, hooks: List<com.lordmacu.inspector.wire.NativeHook>) =
+        "{\"sessionId\":$sessionId,\"hooks\":" + hooks.joinToString(",", "[", "]") {
+            "{\"id\":${it.id},\"address\":\"${hex(it.addr)}\",\"where\":${Json.quote(it.desc)},\"dump\":${Json.quote(it.dump)},\"hits\":${it.hits}}"
+        } + "}"
+
+    fun hookClearJson(sessionId: Long, cleared: Int) = "{\"sessionId\":$sessionId,\"cleared\":$cleared}"
 }

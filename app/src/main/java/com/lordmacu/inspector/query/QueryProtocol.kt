@@ -45,6 +45,11 @@ sealed interface QueryRequest {
     data class NativeRead(val pkg: String, val spec: String, val len: Int) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int) : MemoryQuery
+    /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
+    data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String) : MemoryQuery
+    /** [id] = ranura 0..7, o -1 = todos. */
+    data class NativeHookClear(val pkg: String, val id: Int) : MemoryQuery
+    data class NativeHookList(val pkg: String) : MemoryQuery
     data class Alloc(val pkg: String, val seconds: Int, val every: Int) : MemoryQuery
     data class Statics(val pkg: String, val cls: String, val field: Int?) : MemoryQuery
     /** [pattern] ya decodificado (texto, o dígitos hex si [hex]); [where] = bits 1 String, 2 char[], 4 byte[]. */
@@ -133,6 +138,10 @@ object QueryProtocol {
     private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+-]{1,128}$")
     private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
     private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
+    private val MODULE_NAME = Regex("^[A-Za-z0-9_.+-]{1,128}$")
+    // loc del gancho nativo: patrón hex (par, 1..64 bytes), dirección absoluta 0xADDR, u offset +0xOFF (hex implícito ok).
+    private val HOOK_LOC = Regex("^(0x[0-9a-fA-F]{1,16}|[+]0x[0-9a-fA-F]{1,16}|[+][0-9a-fA-F]{1,16}|[0-9a-fA-F]{2,128})$")
+    private val DUMP_SPEC = Regex("^x[0-7](:[0-9]{1,3})?(,x[0-7](:[0-9]{1,3})?)*$")
 
     /** Clase en la línea: tal cual, o con %XX (ctl.ps1 codifica `[` y `;`, que el sh interno no puede ver); solo ASCII imprimible. */
     internal fun decodeClass(t: String): String? {
@@ -448,6 +457,19 @@ object QueryProtocol {
         }
     }
 
+    private fun parseNativeHook(pkg: String, p: List<String>): QueryRequest? = when (p.getOrNull(2)) {
+        "list" -> if (p.size == 3) QueryRequest.NativeHookList(pkg) else null
+        "clear" -> if (p.size == 4) (if (p[3] == "all") -1 else p[3].toIntOrNull()?.takeIf { it in 0..7 })?.let { QueryRequest.NativeHookClear(pkg, it) } else null
+        "set" -> if (p.size < 5 || !MODULE_NAME.matches(p[3]) || !HOOK_LOC.matches(p[4])) null
+            else opts(p, 5, setOf("--dump", "--max-hits"), emptySet())?.let { o ->
+                val dump = o["--dump"]
+                val maxHits = num(o["--max-hits"], 1, 1, 65535)
+                if ((dump != null && !DUMP_SPEC.matches(dump)) || maxHits == null) null
+                else QueryRequest.NativeHookSet(pkg, p[3], p[4], maxHits, dump ?: "")
+            }
+        else -> null
+    }
+
     private fun parseIv(pkg: String, p: List<String>): QueryRequest? = when (p.getOrNull(2)) {
         "status", "undo-all" -> if (p.size == 3) QueryRequest.Iv(pkg, p[2]) else null
         "allow" -> if (p.size == 4 && (p[3] == "on" || p[3] == "off")) QueryRequest.Iv(pkg, "allow", on = p[3] == "on") else null
@@ -541,6 +563,7 @@ object QueryProtocol {
             p[0] == "bp" -> parseBp(pkg, p)
             p[0] == "rule" -> parseRule(pkg, p)
             p[0] == "net-rule" -> parseNetRule(pkg, p)
+            p[0] == "native-hook" -> parseNativeHook(pkg, p)
             p[0] == "iv" -> parseIv(pkg, p)
             else -> parseApi(p[0], pkg, p) ?: parseMemory(p[0], pkg, p)
         }
