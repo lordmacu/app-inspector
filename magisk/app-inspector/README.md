@@ -18,8 +18,20 @@ el Zygote ya trae JVMTI precargado.
 ## Construir e instalar
 
 ```powershell
-tools\build-magisk-module.ps1          # -> build\magisk\app-inspector.zip
+.\gradlew.bat :app:assembleDebug
+tools\build-magisk-module.ps1                                       # usa app\build\outputs\apk\debug\app-debug.apk
+tools\build-magisk-module.ps1 -Apk C:\ruta\inspector-release.apk    # -> build\magisk\app-inspector.zip
 ```
+
+**Huella de confianza.** El daemon corre como root, así que el módulo fija la huella SHA-256 del certificado de firma
+del Inspector (`cert.sha256`, sacada con `apksigner`) y trae el APK como `verifier.apk` (su dex contiene
+`ApkCert`). `service.sh`, antes de cada (re)arranque, copia el APK instalado a `/data/adb/inspectord/inspector.apk`
+(dir 700, de root), verifica ESA copia contra `cert.sha256` y ejecuta el daemon desde la copia (nunca desde la ruta de
+`pm path`); el `libinspector.so` que se inyecta sale también de esa copia. Si la firma no coincide el daemon no
+arranca y lo deja en `/data/local/tmp/inspectord/log`. El daemon además se cierra solo (y `service.sh` re-verifica y
+relanza) si el uid del Inspector o su APK instalado cambian.
+
+**Si cambia la llave de firma del Inspector, hay que reconstruir y reinstalar el módulo** (y reiniciar).
 
 Instalar en un dispositivo **nuevo** (con permiso del dueño; reinicia el teléfono):
 

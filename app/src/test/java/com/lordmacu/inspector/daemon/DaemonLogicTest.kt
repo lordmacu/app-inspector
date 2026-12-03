@@ -802,6 +802,37 @@ class DaemonLogicTest {
         assertTrue(t, t.contains("isolated_app") && t.contains("inspector_file file"))
     }
 
+    @Test fun physicalCfgGoesToAppDataDirWithItsContextAndIsRemoved() {
+        val files = mutableMapOf<String, String>()
+        val sh = physical("1")
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, writeFile = { p, t -> files[p] = t })
+        val body = "allow call\n".toByteArray()
+        assertEquals("ok 77", d.handle("launch com.x 1 cfg=${body.size}", 10213, body))
+        val path = files.keys.single()
+        assertTrue(path, Regex("^/data/data/com\\.x/iv_\\d+\\.cfg$").matches(path))  // data dir de la app, no /data/local/tmp
+        val attach = sh.cmds.first { it.contains("attach-agent") }[4]
+        assertTrue(attach, attach.contains(";cfg=$path"))
+        val chcon = sh.cmds.indexOfFirst { it[0] == "chcon" && it.last() == path }
+        assertTrue(sh.cmds.toString(), chcon > 0 && sh.cmds[chcon][1] == "u:object_r:app_data_file:s0:c246,c257,c512,c768")
+        assertTrue(chcon < sh.cmds.indexOfFirst { it.contains("attach-agent") })
+        assertTrue(sh.cmds.indexOfLast { it == listOf("rm", "-f", path) } > sh.cmds.indexOfLast { it[0] == "cat" })  // borrado tras el socket
+    }
+
+    @Test fun trustSnapshotDetectsUidApkAndUninstall() {
+        val base = TrustSnapshot(10200, "/data/app/a/base.apk", 100)
+        assertTrue(base.stillTrusted(base))
+        assertFalse(TrustSnapshot(10201, "/data/app/a/base.apk", 100).stillTrusted(base))  // uid reusado
+        assertFalse(TrustSnapshot(10200, "/data/app/b/base.apk", 100).stillTrusted(base))
+        assertFalse(TrustSnapshot(10200, "/data/app/a/base.apk", 101).stillTrusted(base))
+        assertFalse(TrustSnapshot(null, null, null).stillTrusted(base))
+        val sh = FakeShell { a -> when {
+            a[0] == "pm" -> ShellResult(0, "package:/data/app/a/base.apk\n")
+            a[2] == "%u" -> ShellResult(0, "10200\n")
+            else -> ShellResult(0, "100\n")
+        } }
+        assertEquals(base, TrustSnapshot.read(sh))
+    }
+
     @Test fun physicalProcsUnsupported() {
         val sh = physical("0")
         assertEquals("err procs-unsupported", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1 procs=com.x:remoto", 10213))

@@ -3,6 +3,7 @@ package com.lordmacu.inspector.daemon
 import android.net.LocalServerSocket
 import java.io.File
 import kotlin.concurrent.thread
+import kotlin.system.exitProcess
 
 class InspectorDaemon(
     private val shell: Shell,
@@ -14,6 +15,8 @@ class InspectorDaemon(
     private val writeFile: (path: String, text: String) -> Unit = ::writeNew,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },  // monótono: el TTL no depende del reloj de pared
     private val secondaryTtlMs: Long = 600_000,
+    /** `libinspector.so` extraído de la copia verificada del APK (root-only); null = el del APK instalado (tests/emulador sin módulo). */
+    private val verifiedAgent: String? = null,
 ) {
     /** Procesos elegidos por paquete en el último `launch` (para `agents`; se pierde al reiniciar el daemon). */
     private val chosen = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
@@ -191,15 +194,18 @@ class InspectorDaemon(
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val libDir = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
         val comp = launcher(pkg) ?: return "err no-launcher"
-        val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
         val n = System.nanoTime()
         val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
         val dataDir = "/data/data/$pkg"                // data dir de la app (app_data_file, que la app sí lee)
+        // El cfg vive en el data dir de la app: untrusted_app no puede leer /data/local/tmp (shell_data_file).
+        val cfgPath = cfg?.let { "$dataDir/iv_$n.cfg" }
         val link = "$dataDir/iv_$n.so"                 // symlink de ruta limpia (sin '=') que apunta al .so montado
         try {
             if (cfg != null) {
                 writeFile(cfgPath!!, cfg)
                 if (shell.run("chmod", "644", cfgPath).code != 0) return "err cfg-chmod"
+                val ctx = shell.run("stat", "-c", "%C", dataDir).out.trim()  // mismo contexto SELinux que el data dir
+                if (ctx.isNotEmpty()) shell.run("chcon", ctx, cfgPath)
             }
             val previous = pids(pkg)  // un pid viejo que sobrevive un instante al force-stop no cuenta
             val st = shell.run("am", "start", "-n", comp)
@@ -288,6 +294,7 @@ class InspectorDaemon(
     }
 
     private fun agentPath(): String? {
+        if (verifiedAgent != null) return verifiedAgent
         val apk = shell.run("pm", "path", "com.lordmacu.inspector").out.trim().removePrefix("package:")
         if (!apk.startsWith("/")) return null
         val abi = shell.run("getprop", "ro.product.cpu.abi").out.trim()
@@ -455,6 +462,24 @@ class InspectorDaemon(
             }
         }
 
+        /** Copia root-only del APK ya verificada (la crea service.sh). */
+        const val TRUSTED_APK = "/data/adb/inspectord/inspector.apk"
+
+        /** Extrae lib/<abi>/libinspector.so de [TRUSTED_APK] a su carpeta root-only (tmp + mv). */
+        private fun extractAgent(): String {
+            val abi = RealShell.run("getprop", "ro.product.cpu.abi").out.trim()
+            val dst = File(File(TRUSTED_APK).parentFile, "libinspector.so")
+            val tmp = File(dst.path + ".tmp")
+            java.util.zip.ZipFile(TRUSTED_APK).use { z ->
+                val e = z.getEntry("lib/" + (if (abi.startsWith("arm64")) "arm64-v8a" else "x86_64") + "/libinspector.so")
+                    ?: error("la copia verificada no trae libinspector.so")
+                z.getInputStream(e).use { i -> tmp.outputStream().use { i.copyTo(it) } }
+            }
+            check(tmp.renameTo(dst)) { "no pude mover el agente" }
+            dst.setReadable(true, false)
+            return dst.path
+        }
+
         /** El estado root no puede vivir en un directorio controlado por shell: symlink fuera, dueño root, 0755. */
         private fun secureDir() {
             val d = File(SCRIPT_DIR)
@@ -473,17 +498,23 @@ class InspectorDaemon(
             runCatching { File("/proc/sys/kernel/perf_event_paranoid").writeText("-1") }
             val registry = WrapRegistry(File("$SCRIPT_DIR/wraps.txt"))
             cleanupStale(RealShell, registry)  // antes de todo lo que puede fallar (stat del uid, socket)
-            val uid = RealShell.run("stat", "-c", "%u", DATA_DIR).out.trim().toIntOrNull()
-                ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
+            val base = TrustSnapshot.read(RealShell)
+            val uid = base.uid ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
+            // Agente de la copia verificada (service.sh nos ejecuta desde TRUSTED_APK); sin ella (arranque manual) usa el instalado.
+            val agent = if (System.getenv("CLASSPATH") == TRUSTED_APK) extractAgent() else null
+            // Si el Inspector se desinstaló/reinstaló/cambió de uid, cerrar: service.sh re-verifica y relanza.
+            val trust = { if (!TrustSnapshot.read(RealShell).stillTrusted(base)) { System.err.println("Inspector cambió: cierro para re-verificar"); exitProcess(3) } }
             val allow = { readAllowlist(java.nio.file.Paths.get("$DATA_DIR/files/enabled-apps.txt")) }
-            val d = InspectorDaemon(RealShell, registry, allow, uid)
+            val d = InspectorDaemon(RealShell, registry, allow, uid, verifiedAgent = agent)
             thread(isDaemon = true) { while (true) { runCatching { d.sweep() }.onFailure { System.err.println("sweep: $it") }; runCatching { Thread.sleep(5_000) } } }
+            thread(isDaemon = true) { while (true) { runCatching { Thread.sleep(10_000) }; runCatching { trust() } } }
             val server = LocalServerSocket("inspectord")
             val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
             while (true) {
                 // Un error de accept (o sin memoria) no mata el daemon: se reintenta.
                 val s = try { server.accept() } catch (_: Throwable) { runCatching { Thread.sleep(100) }; continue }
                 try {
+                    trust()
                     val peer = s.peerCredentials.uid
                     if (peer != uid && peer != 0) { s.close(); continue }
                     if (!admit(slots, s.outputStream)) { s.close(); continue }
