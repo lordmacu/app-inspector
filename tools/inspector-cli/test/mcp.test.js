@@ -25,7 +25,7 @@ async function connect(opts = {}) {
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
   'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find'];
-const ACTIONS = ['inspector_call', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all'];
+const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all'];
 
 test('--read-only lista 18 herramientas: 16 con readOnlyHint, inspector_launch e inspector_reconnect sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
@@ -44,7 +44,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 24);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -92,6 +92,12 @@ test('find_value: una parte no soportada sale como unavailable, no como error', 
     assert.ok(j.heap && j.captures && !j.heap.unavailable);
     assert.ok(srv.lines.includes(`heap-text ${PKG} a%20b --max 50`));
   } finally { srv.unsupported.delete('find-value'); }
+});
+
+test('webview enable: llama setWebContentsDebuggingEnabled estático, sin on ni on-main', async () => {
+  const c = await connect();
+  await c.callTool({ name: 'inspector_webview', arguments: { pkg: PKG, action: 'enable' } });
+  assert.equal(srv.lines.at(-1), `call ${PKG} android.webkit.WebView.setWebContentsDebuggingEnabled [true]`);
 });
 
 test('acciones: call y breakpoint arman la línea del protocolo', async () => {
@@ -197,7 +203,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 23);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 24);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {

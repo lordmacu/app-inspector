@@ -154,6 +154,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
       }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
+    def('inspector_webview', 'WebView: depuración, red y JS',
+      'Opera sobre los WebView de la app (requiere "Permitir llamar"). action: enable (activa WebView.setWebContentsDebuggingEnabled(true), bandera global estática; devuelve el resultado del call).',
+      { pkg, action: z.enum(['enable']) },
+      DEST, (a, ctx) => send(ctx, ops.call(a.pkg, 'android.webkit.WebView.setWebContentsDebuggingEnabled', JSON.stringify([true])))),
     def('inspector_breakpoint', 'Puntos de parada',
       'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id), list, wait (timeoutSeconds?), resume (parkId o "all", step?), frame (parkId, depth). Pausa hilos de la app: se reanudan solos al agotar el tiempo.',
       {
