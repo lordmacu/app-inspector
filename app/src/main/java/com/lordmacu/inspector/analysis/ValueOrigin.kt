@@ -170,12 +170,13 @@ object ValueOrigin {
             for ((seq, src, role) in all.distinctBy { if (it.second == 2) it else Triple(it.first, it.second, 0) }) when (src) {
                 0 -> store.events(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let { hits += hitsFromEvent(seq, it.message, mname, text, caseSensitive) }
                 1 -> store.hooks(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let { hits += hitsFromHook(seq, it.hook, defs[it.hook.hookId], text, caseSensitive) }
-                2 -> db.rawQuery("SELECT method, path, start_ts, end_ts FROM net_x WHERE session_id=? AND last_seq=?", arrayOf("$sessionId", "$seq")).use { c ->
+                // Para src 2 el "seq" del docid es el id de net_x (un intercambio); el seq del hit sigue siendo last_seq.
+                2 -> db.rawQuery("SELECT method, path, start_ts, end_ts, last_seq FROM net_x WHERE session_id=? AND id=?", arrayOf("$sessionId", "$seq")).use { c ->
                     while (c.moveToNext()) {
                         val resp = role == ValueExtractor.ROLE_RESP
                         val ok = ValueExtractor.docid(seq, 2, role) in exact
                         hits += ValueHit(
-                            if (resp) c.getLong(3) else c.getLong(2), 2, seq, if (resp) ValueExtractor.ROLE_RESP else ValueExtractor.ROLE_REQ, 0,
+                            if (resp) c.getLong(3) else c.getLong(2), 2, c.getLong(4), if (resp) ValueExtractor.ROLE_RESP else ValueExtractor.ROLE_REQ, 0,
                             (if (resp) "respuesta de " else "pedido de ") + "${c.getString(0)} ${c.getString(1)}" + (if (ok) "" else " (aproximada)"), text, approx = !ok,
                         )
                     }

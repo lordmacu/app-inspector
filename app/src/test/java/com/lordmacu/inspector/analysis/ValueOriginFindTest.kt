@@ -77,6 +77,25 @@ class ValueOriginFindTest {
         assertEquals(1L, r.origin!!.seq); assertEquals(250, r.total)
     }
 
+    @Test fun oneHookCompletingTwoExchangesOnlyReportsTheOneWithTheValue() = runBlocking {
+        val st = store(); val id = st.openSession("1", 1, 1)
+        fun b(x: String) = x.toByteArray().let { WireValue.Bytes(it, false, it.size.toLong()) }
+        fun resp(body: String) = "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n$body"
+        st.appendBatch(id, listOf(
+            AgentMessage.HookDef(1, "net", "tls.write"), AgentMessage.HookDef(2, "net", "tls.read"),
+            AgentMessage.Hook(10, 1, 1, 0, 5, listOf(b("GET /a HTTP/1.1\r\nHost: h.test\r\n\r\nGET /b HTTP/1.1\r\nHost: h.test\r\n\r\n"))),
+            // una sola lectura cierra las dos respuestas (mismo seq de gancho); el valor solo está en la de /b
+            AgentMessage.Hook(20, 1, 2, 1, 5, listOf(b(resp("{\"t\":\"nada\"}") + resp("{\"t\":\"tokenzz9\"}")))),
+        ))
+        st.closeSession(id, 100, 0)
+        ValueOrigin.find(st, id, "tokenzz9", NameResolver.Raw)  // indexa
+        val db = st.writableDatabase
+        db.execSQL("UPDATE net_x SET last_seq=4")  // ambos intercambios con el mismo seq de gancho
+        assertEquals(2, db.rawQuery("SELECT COUNT(*) FROM net_x", null).use { it.moveToFirst(); it.getLong(0) })
+        val r = ValueOrigin.find(st, id, "tokenzz9", NameResolver.Raw)
+        assertEquals("respuesta de GET /b", r.origin!!.label); assertEquals(1, r.total)
+    }
+
     @Test fun netPrefixOnlyIsNeverOrigin() = runBlocking {
         val st = store(); val id = st.openSession("1", 1, 1)
         fun b(x: String) = x.toByteArray().let { WireValue.Bytes(it, false, it.size.toLong()) }

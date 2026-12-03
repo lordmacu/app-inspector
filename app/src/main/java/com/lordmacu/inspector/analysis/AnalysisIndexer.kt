@@ -256,8 +256,10 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     private fun emit(item: NetItem, seq: Long) {
         if (item !is HttpExchange) return
         val s = if (closeSeq >= 0) ++closeSeq else seq
-        netRows += NetSummarizer.row(nextNetId++, s, item)
-        ValueExtractor.fromExchange(s, item).forEach(::addDoc)
+        // El docid de red lleva el id de net_x (único por intercambio), no el seq: un gancho puede completar varios intercambios.
+        val id = nextNetId++
+        netRows += NetSummarizer.row(id, s, item)
+        ValueExtractor.fromExchange(id, item).forEach(::addDoc)
     }
 
     /**
