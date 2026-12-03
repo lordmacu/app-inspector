@@ -29,7 +29,8 @@ FLUJO:
 REGLAS DURAS:
 - Las acciones (launch/call/breakpoint/rule/native_hook) relanzan o alteran la app: úsalas con intención.
 - Los permisos por app (allow-call, allow-intervene) y "App habilitada" se activan en el Inspector del
-  dispositivo o con ctl (allow-call <pkg> on, iv <pkg> allow on); ninguna herramienta MCP los cambia.
+  dispositivo o con ctl (allow-call <pkg> on, iv <pkg> allow on); ninguna herramienta MCP los cambia. Desde
+  ctl, encender queda PENDIENTE hasta que el usuario confirme en el teléfono (apagar es inmediato).
 - native_hook por INLINE modifica .text y una lib ANTI-TAMPER lo detecta (degrada la app). Contra una
   lib que chequea su propio código usa hw:true (breakpoint de hardware: no toca .text, captura x0–x30).
   Máx. ~6 ganchos hw a la vez (límite del CPU) y 8 ganchos en total.

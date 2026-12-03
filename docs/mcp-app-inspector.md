@@ -53,7 +53,7 @@ Cada app tiene sus propias puertas en el Inspector:
 | "Permitir intervenir" (`allow-intervene`) | **apagada** | `inspector_breakpoint`, `inspector_rule`. |
 
 - `inspector_apps` devuelve por app `intervene` y `allowCall` (los permisos de intervenir/llamar).
-- Ninguna herramienta MCP cambia estas puertas: se activan desde el Inspector en el dispositivo (pantalla de Apps) o con su herramienta de línea de comandos (`ctl allow-call <pkg> on|off`, `ctl iv … allow on`). Según el plan de la fase 9, activarlas desde el PC evita el aviso en el dispositivo; no lo he podido comprobar en el código de esta rama, así que no lo des por hecho.
+- Ninguna herramienta MCP cambia estas puertas: se activan desde el Inspector en el dispositivo (pantalla de Apps) o con su herramienta de línea de comandos (`ctl allow-call <pkg> on|off`, `ctl iv … allow on`). Apagarlas desde la PC es inmediato; encenderlas queda pendiente (`"pending":true`) hasta que el usuario pulse Permitir en el aviso del teléfono (vence a los 2 min).
 - Si falta el permiso, el Inspector devuelve un error (p. ej. "Llamar métodos está apagado…") y la herramienta responde `isError`.
 - `inspector_get` y `inspector_methods` son solo lectura y funcionan aunque `allow-call` esté apagado.
 

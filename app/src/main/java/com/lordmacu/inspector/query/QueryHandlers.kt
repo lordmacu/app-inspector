@@ -366,6 +366,7 @@ open class QueryHandlers(
         val (enabled, allow) = runBlocking { settings.enabledApps.first() to settings.allowCallApps() }
         val live = InspectorConnection.service.value?.live?.value.orEmpty()
         val pm = context.packageManager
+        val gate = GrantGates.get(context)
         val rows = (enabled + allow + live.keys).sorted().joinToString(",") { p ->
             val l = live[p]
             val v = runCatching { pm.getPackageInfo(p, 0).versionName }.getOrNull()
@@ -375,15 +376,22 @@ open class QueryHandlers(
         return "{\"inspectorUid\":$inspectorUid,\"apps\":[$rows]}".toByteArray()
     }
 
-    /** Solo cambia el ajuste; con `on` y la app abierta hay que relanzarla para que el agente lo lea. */
-    open fun allowCall(pkg: String, on: Boolean): ByteArray {
+    /** Respuesta al encender desde la PC: queda pendiente de confirmar en el teléfono (o no hay cómo avisar). */
+    private fun pendingReply(out: GrantGate.Outcome): ByteArray {
+        if (out == GrantGate.Outcome.NO_NOTIFICATIONS) throw QueryException("activa las notificaciones del Inspector o hazlo en la app")
+        return "{\"relaunch\":false,\"pending\":true,\"message\":\"confirma en el teléfono\"}".toByteArray()
+    }
+
+    /** Solo cambia el ajuste (desde la PC, encender pide confirmar en el teléfono); con `on` y la app abierta hay que relanzarla para que el agente lo lea. */
+    open fun allowCall(pkg: String, on: Boolean, fromPc: Boolean = false): ByteArray {
         val settings = com.lordmacu.inspector.store.InspectorSettings.getInstance(context)
         // solo apps que existen: si no, cualquier nombre con forma válida ensuciaría el almacén
         val known = pkg.length <= 255 && (runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess ||
             pkg in SessionStores.knownPackages(context) ||
             runBlocking { pkg in settings.enabledApps.first() || (!on && pkg in settings.allowCallApps()) })  // apagar uno ya guardado siempre se puede
         if (!known) throw QueryException("app no instalada: $pkg")
-        runBlocking { settings.setAllowCall(pkg, on) }
+        val out = runBlocking { GrantGates.get(context).set(pkg, GrantKind.CALL, on, fromPc) }
+        if (out != GrantGate.Outcome.APPLIED) return pendingReply(out)
         val live = InspectorConnection.service.value?.live?.value?.get(pkg) != null
         return "{\"relaunch\":${on && live}}".toByteArray()
     }
@@ -877,15 +885,16 @@ open class QueryHandlers(
         }
     }
 
-    open fun iv(req: QueryRequest.Iv): ByteArray = when (req.op) {
+    open fun iv(req: QueryRequest.Iv, fromPc: Boolean = false): ByteArray = when (req.op) {
         "status" -> InterventionJson.state(ivRepo(req.pkg).also { it.refresh() }.state.value, nowMs()).toByteArray()
         "undo-all" -> { val r = ivRepo(req.pkg); iv { r.undoAll() }; "{\"undone\":true}".toByteArray() }  // siempre, con el permiso apagado también
         "allow" -> {
             val svc = service()
-            iv { svc.setIntervene(req.pkg, req.on) }
-            svc.interventions(req.pkg)?.logAllowChange(req.on)
-            val relaunch = req.on && svc.interventions(req.pkg)?.also { it.refresh() }?.state?.value?.pendingRelaunch == true
-            "{\"allowed\":${req.on},\"relaunch\":$relaunch}".toByteArray()
+            val out = iv { GrantGates.get(context).set(req.pkg, GrantKind.INTERVENE, req.on, fromPc) }
+            if (out != GrantGate.Outcome.APPLIED) pendingReply(out) else {
+                val relaunch = req.on && svc.interventions(req.pkg)?.also { it.refresh() }?.state?.value?.pendingRelaunch == true
+                "{\"allowed\":${req.on},\"relaunch\":$relaunch}".toByteArray()
+            }
         }
         else -> {
             val svc = service()

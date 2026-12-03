@@ -99,7 +99,7 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Reconnect -> QueryProtocol.ok(handlers.reconnect(req.pkg, req.pid))
                 is QueryRequest.Sessions -> QueryProtocol.ok(handlers.sessions(req.pkg))
                 is QueryRequest.Apps -> QueryProtocol.ok(handlers.apps(ownUid))
-                is QueryRequest.AllowCall -> QueryProtocol.ok(handlers.allowCall(req.pkg, req.on))
+                is QueryRequest.AllowCall -> QueryProtocol.ok(handlers.allowCall(req.pkg, req.on, fromPc = uid != ownUid))
                 is QueryRequest.AnalysisPerf -> QueryProtocol.ok(handlers.analysisPerf())
                 is QueryRequest.Invalid -> QueryProtocol.err(req.message)
                 is QueryRequest.MemoryQuery -> QueryProtocol.ok(handlers.memory(req))
@@ -107,7 +107,7 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Bp -> QueryProtocol.ok(handlers.bp(req))
                 is QueryRequest.Rule -> QueryProtocol.ok(handlers.rule(req))
                 is QueryRequest.NetRule -> QueryProtocol.ok(handlers.netRule(req, input))
-                is QueryRequest.Iv -> QueryProtocol.ok(handlers.iv(req))
+                is QueryRequest.Iv -> QueryProtocol.ok(handlers.iv(req, fromPc = uid != ownUid))
                 is QueryRequest.MappingPut -> QueryProtocol.ok(handlers.mappingPut(req.pkg, req.version, input, req.bytes))
             }
         } catch (e: QueryException) {
