@@ -17,6 +17,7 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="app-inspector-tracing" />
         </service>
+        <receiver android:name=".query.GrantReceiver" android:exported="false" />
         <service android:name=".service.ForegroundWatcher" android:exported="true"
             android:label="App Inspector: burbuja sobre apps habilitadas"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

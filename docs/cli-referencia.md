@@ -117,6 +117,8 @@ apps
 ### `allow-call`
 Enciende o apaga el permiso «Permitir llamar métodos» de una app (el mismo interruptor de la pantalla Apps). Se lee una vez por pedido: apagarlo a media llamada no la cancela.
 
+**Apagar** (`off`) es inmediato. **Encender** (`on`) desde la PC NO lo activa: queda una solicitud pendiente (2 min, repetir la renueva) y el teléfono muestra el aviso «La PC pide permitir llamar en <app>» con Permitir / Rechazar. La respuesta lleva `"pending":true` y `"message":"confirma en el teléfono"`; `apps` muestra `allowCallPending`. Si el Inspector no tiene permiso de notificaciones responde «activa las notificaciones del Inspector o hazlo en la app».
+
 ```
 allow-call <pkg> on|off
 ```
@@ -499,7 +501,7 @@ tools\ctl.ps1 call com.arkiv.player.light com.arkiv.Cfg.valor '[]' --on-new
 
 ## 7. Intervenir
 
-Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv allow on|off` desde la PC se salta el aviso de la burbuja y queda en `iv log`. Los textos van en `%XX`. Los comandos `bp`/`rule`/`iv` esperan hasta 75 s; `net-rule`, 40 s.
+Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv allow off` desde la PC es inmediato; `iv allow on` queda pendiente (`"pending":true`) hasta que se acepte el aviso «La PC pide permitir intervenir en <app>» en el teléfono (vence a los 2 min; `apps` muestra `interveneAllowPending`). Al activarse queda en `iv log`. Los textos van en `%XX`. Los comandos `bp`/`rule`/`iv` esperan hasta 75 s; `net-rule`, 40 s.
 
 ### `bp` (puntos de parada)
 
