@@ -588,10 +588,6 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     /**
-     * Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. Toma el
-     * candado del indexador de la sesión: ningún lote del indexador entra entre los borrados.
-     */
-    /**
      * Poda: conserva las [keep] sesiones cerradas más recientes; borra (vía [delete]) las más viejas salvo las
      * renombradas por el usuario (nombre distinto del de [openSession]) y las importadas. La viva (ended_at NULL) nunca entra.
      * Llamar fuera del hilo de grabación. Devuelve cuántas borró.
@@ -612,6 +608,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         return n
     }
 
+    /**
+     * Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. Toma el
+     * candado del indexador de la sesión: ningún lote del indexador entra entre los borrados.
+     */
     fun delete(sessionId: Long) {
         captureNames.remove(sessionId)
         stopIndexers(sessionId)
