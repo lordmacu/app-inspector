@@ -141,7 +141,9 @@ object QueryProtocol {
     private val MODULE_NAME = Regex("^[A-Za-z0-9_.+-]{1,128}$")
     // loc del gancho nativo: patrón hex (par, 1..64 bytes), dirección absoluta 0xADDR, u offset +0xOFF (hex implícito ok).
     private val HOOK_LOC = Regex("^(0x[0-9a-fA-F]{1,16}|[+]0x[0-9a-fA-F]{1,16}|[+][0-9a-fA-F]{1,16}|[0-9a-fA-F]{2,128})$")
-    private val DUMP_SPEC = Regex("^x[0-7](:[0-9]{1,3})?(,x[0-7](:[0-9]{1,3})?)*$")
+    // x0..x30 | sp | pc; el agente aplica el tope real (x0..x7 inline, x0..x30/sp/pc con --hw).
+    private val DUMP_REG = "(x([0-9]|[12][0-9]|30)|sp|pc)"
+    private val DUMP_SPEC = Regex("^$DUMP_REG(:[0-9]{1,3})?(,$DUMP_REG(:[0-9]{1,3})?)*$")
 
     /** Clase en la línea: tal cual, o con %XX (ctl.ps1 codifica `[` y `;`, que el sh interno no puede ver); solo ASCII imprimible. */
     internal fun decodeClass(t: String): String? {
