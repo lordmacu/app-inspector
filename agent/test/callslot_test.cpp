@@ -45,8 +45,21 @@ TEST_CASE("ocupado mientras sigue corriendo") {
 TEST_CASE("finish de un reqId que no es el actual no libera") {
   CallSlot s;
   REQUIRE(s.tryBegin(5, 1000));
-  CHECK(s.finish(6) == CallSlot::Finish::Reply);  // reqId ajeno: informa Reply pero no cierra
+  CHECK(s.finish(6) == CallSlot::Finish::LateDiscard);  // reqId ajeno: no responde ni cierra
   CHECK_FALSE(s.tryBegin(7, 1000));
   CHECK(s.finish(5) == CallSlot::Finish::Reply);
   CHECK(s.tryBegin(7, 1000));
+}
+
+TEST_CASE("c1 vencida, c2 empieza, c1 termina: no responde ni libera a c2") {
+  CallSlot s;
+  REQUIRE(s.tryBegin(1, 1000));
+  uint32_t id = 0;
+  REQUIRE(s.expireIfDue(1500, id));
+  CHECK_FALSE(s.tryBegin(2, 3000));  // c1 sigue en el main: c2 se rechaza (ocupado)
+  CHECK(s.finish(1) == CallSlot::Finish::LateDiscard);
+  REQUIRE(s.tryBegin(2, 3000));
+  CHECK(s.finish(1) == CallSlot::Finish::LateDiscard);  // c1 de nuevo (tardia): no cierra a c2
+  CHECK_FALSE(s.tryBegin(3, 3000));
+  CHECK(s.finish(2) == CallSlot::Finish::Reply);
 }
