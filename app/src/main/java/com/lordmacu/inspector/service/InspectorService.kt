@@ -87,6 +87,11 @@ class InspectorService : Service() {
             excMode = { pkg -> InspectorSettings.getInstance(applicationContext).excMode(pkg).first() },
             allowCall = { pkg -> InspectorSettings.getInstance(applicationContext).allowCall(pkg).first() },
             connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
+            connectApp = { pkg, pid ->
+                val uid = try { packageManager.getApplicationInfo(pkg, 0).uid }
+                catch (e: android.content.pm.PackageManager.NameNotFoundException) { throw java.io.IOException("$pkg no está instalada") }
+                SocketLink(AgentClient(pid, uid, pkg).also { it.connect() })
+            },
             probe = ::probe,
             mapping = { pkg, v -> mappings.get(pkg, v) },
             captureConfigs = ::captureConfigs,

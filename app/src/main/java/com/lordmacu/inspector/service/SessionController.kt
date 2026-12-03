@@ -48,6 +48,8 @@ class SessionController(
     /** (pkg, trace, include, exc, archivo de arranque o null). */
     private val daemonLaunch: (String, Boolean, List<String>, Int, String?, Boolean, Boolean) -> Result<Int>,
     private val connect: (Int) -> AgentLink,
+    /** Si viene, sustituye a [connect] y recibe también el paquete (para verificar el uid del socket). */
+    private val connectApp: ((String, Int) -> AgentLink)? = null,
     /** Modo de excepciones del agente para esa app (0/1/2). */
     private val excMode: suspend (String) -> Int = { 1 },
     /** ¿La app permite llamar métodos desde la PC? Va como `allow call` en el archivo de arranque. */
@@ -179,7 +181,7 @@ class SessionController(
                 pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls, traceMain).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
-            val l = try { connect(pid) } catch (e: IOException) {
+            val l = try { connectApp?.invoke(pkg, pid) ?: connect(pid) } catch (e: IOException) {
                 throw LaunchFailure(if (reconnectPid != null) "reconectar: la app ya no está viva (${e.message})" else "connect: ${e.message}")
             }
             link = l

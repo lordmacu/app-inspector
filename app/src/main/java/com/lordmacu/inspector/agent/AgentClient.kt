@@ -15,8 +15,10 @@ interface AgentSource {
     fun close()
 }
 
+class PeerMismatchException(msg: String) : IOException(msg)
+
 /** Fino a propósito: la lógica vive en FrameReader/WireDecoder (testeables en JVM). */
-class AgentClient(private val pid: Int) : AgentSource {
+class AgentClient(private val pid: Int, private val expectedUid: Int? = null, private val pkg: String = "?") : AgentSource {
     private var socket: LocalSocket? = null
 
     fun connect(timeoutMs: Long = 10_000) {
@@ -25,14 +27,28 @@ class AgentClient(private val pid: Int) : AgentSource {
             val s = LocalSocket()
             try {
                 s.connect(LocalSocketAddress("inspector.$pid", LocalSocketAddress.Namespace.ABSTRACT))
+                if (expectedUid != null) {
+                    val actual = s.peerCredentials.uid
+                    if (!peerMatches(expectedUid, actual)) {
+                        s.close()
+                        // Sin reintento: otra app tomó el nombre; reintentar no lo arregla.
+                        throw PeerMismatchException("el socket @inspector.$pid no pertenece a $pkg (uid $actual, esperado $expectedUid)")
+                    }
+                }
                 socket = s
                 return
+            } catch (e: PeerMismatchException) {
+                throw e
             } catch (e: IOException) {
                 s.close()
                 if (System.currentTimeMillis() >= deadline) throw e
                 Thread.sleep(200)
             }
         }
+    }
+
+    companion object {
+        fun peerMatches(expected: Int, actual: Int) = expected == actual
     }
 
     @Synchronized override fun send(frame: ByteArray) {
