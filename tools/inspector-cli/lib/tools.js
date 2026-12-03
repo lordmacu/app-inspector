@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops } from './ops.js';
+import { ops, encIv } from './ops.js';
 import { InspectorError } from './transport.js';
 import { LIMITS } from './compact.js';
 
@@ -165,7 +165,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`bp ${a.action} necesita ${k}`); return a[k]; };
         const rest = {
-          set: () => ['set', need('method'), ...val('sig', a.sig), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', a.condition)],
+          set: () => ['set', need('method'), ...val('sig', encIv(a.sig)), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', encIv(a.condition))],
           clear: () => ['clear', need('id')], list: () => ['list'], wait: () => ['wait', ...val('timeout', a.timeoutSeconds)],
           resume: () => ['resume', need('parkId'), ...(a.step ? [a.step] : [])], frame: () => ['frame', need('parkId'), need('depth')],
         }[a.action]();
@@ -187,9 +187,9 @@ export function toolDefinitions({ readOnly = false } = {}) {
         let rest;
         if (a.action === 'list') rest = ['list'];
         else if (a.action === 'clear') rest = ['clear', need('id')];
-        else if (a.kind === 'net') rest = [need('httpMethod'), need('pattern'), ...val('status', a.status), ...(a.headers ?? []).flatMap((h) => ['--header', h]), '--body', need('body'), ...flag('once', a.once)];
-        else if (need('valueKind') === 'return') rest = ['return', need('method'), need('value'), ...val('sig', a.sig), ...val('if', a.condition), ...flag('once', a.once)];
-        else rest = ['arg', need('method'), need('argIndex'), need('value'), ...val('sig', a.sig), ...val('if', a.condition), ...flag('once', a.once)];
+        else if (a.kind === 'net') rest = [need('httpMethod'), encIv(need('pattern')), ...val('status', a.status), ...(a.headers ?? []).flatMap((h) => ['--header', encIv(h)]), ...(need('body') === '' ? [] : ['--body', encIv(a.body)]), ...flag('once', a.once)];
+        else if (need('valueKind') === 'return') rest = ['return', need('method'), encIv(need('value')), ...val('sig', encIv(a.sig)), ...val('if', encIv(a.condition)), ...flag('once', a.once)];
+        else rest = ['arg', need('method'), need('argIndex'), encIv(need('value')), ...val('sig', encIv(a.sig)), ...val('if', encIv(a.condition)), ...flag('once', a.once)];
         return send(ctx, ops.raw(a.pkg, cmd, ...rest));
       }),
     def('inspector_native_hook', 'Ganchos nativos arbitrarios',

@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { ops } from './ops.js';
+import { ops, encIv } from './ops.js';
 import { LIMITS } from './compact.js';
 import { query, verifyPeer, InspectorError } from './transport.js';
 
@@ -67,18 +67,18 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
     if (P && ['rule', 'netrule', 'bp'].includes(r[0])) {
       if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
       const need = (k) => { const v = p.get(k); if (!v) throw new InspectorError(`falta ${k}`, 2); return v; };
-      const opt = (fl, k) => { const v = p.get(k); return v ? [fl, v] : []; };
+      const opt = (fl, k) => { const v = p.get(k); return v ? [fl, encIv(v)] : []; };
       const once = () => (p.get('once') === '1' ? ['--once'] : []);
       if (r[0] === 'rule' && r[1] === 'add') {
         const common = [...opt('--sig', 'sig'), ...opt('--if', 'condition'), ...once()];
-        if (p.get('valueKind') === 'arg') return one(ops.raw(pkg, 'rule', 'arg', need('method'), need('argIndex'), need('value'), ...common));
-        return one(ops.raw(pkg, 'rule', 'return', need('method'), need('value'), ...common));
+        if (p.get('valueKind') === 'arg') return one(ops.raw(pkg, 'rule', 'arg', need('method'), need('argIndex'), encIv(need('value')), ...common));
+        return one(ops.raw(pkg, 'rule', 'return', need('method'), encIv(need('value')), ...common));
       }
       if (r[0] === 'rule' && r[1] === 'clear') return one(ops.raw(pkg, 'rule', 'clear', need('id')));
       if (r[0] === 'netrule' && r[1] === 'add') {
         const headers = (p.get('headers') || '').split('\n').map((h) => h.trim()).filter(Boolean);
-        return one(ops.raw(pkg, 'net-rule', need('httpMethod'), need('pattern'), ...opt('--status', 'status'),
-          ...headers.flatMap((h) => ['--header', h]), '--body', p.get('body') || '', ...once()));
+        return one(ops.raw(pkg, 'net-rule', need('httpMethod'), encIv(need('pattern')), ...opt('--status', 'status'),
+          ...headers.flatMap((h) => ['--header', encIv(h)]), ...(p.get('body') ? ['--body', encIv(p.get('body'))] : []), ...once()));
       }
       if (r[0] === 'netrule' && r[1] === 'clear') return one(ops.raw(pkg, 'net-rule', 'clear', need('id')));
       if (r[0] === 'bp' && r[1] === 'set') {

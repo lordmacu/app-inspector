@@ -12,6 +12,11 @@ const req = (pkg) => {
 };
 const line = (cmd, pkg, ...rest) => ({ line: build(cmd, req(pkg), ...rest) });
 
+// Firma, condición, valor, patrón, cabecera y cuerpo de bp/rule/net-rule: el Inspector los lee con %XX (IV_TOKEN de
+// QueryProtocol.kt); un byte UTF-8 fuera de ese alfabeto (o `%`) sin codificar da "pedido no válido".
+export const encIv = (s) => (s === undefined || s === null ? s : [...Buffer.from(String(s), 'utf8')]
+  .map((b) => (/[A-Za-z0-9._+:\/=,@$-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join(''));
+
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
 export const ops = {
   apps: () => ({ line: 'apps' }),
