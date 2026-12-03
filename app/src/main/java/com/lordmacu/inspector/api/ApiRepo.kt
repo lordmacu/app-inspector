@@ -155,8 +155,11 @@ class ApiRepo(
         val name = target.substringAfterLast('.')
         if (cls.isEmpty() || name.isEmpty()) throw ApiException("Indica Clase.método, por ejemplo com.x.Calculadora.sumar")
         if (args.size > Commands.MAX_CALL_ARGS) throw ApiException("Demasiados argumentos (máx. ${Commands.MAX_CALL_ARGS})")
-        val cands = methods(cls, true).filter { it.realName == name || it.name == name }
-        if (cands.isEmpty()) throw ApiException("No existe el método $name en $cls (usa methods para ver los que hay)")
+        // Declarados primero: la lista heredada puede truncarse (p. ej. WebView >500) y perder un método PROPIO como
+        // setWebContentsDebuggingEnabled; solo si no está declarado se cae a la heredada.
+        val byName = { c: Candidate -> c.realName == name || c.name == name }
+        val cands = methods(cls, false).filter(byName).ifEmpty { methods(cls, true).filter(byName) }
+        if (cands.isEmpty()) throw ApiException("No existe el método $name en $cls (usa methods para ver los que hay; si la clase tiene muchos métodos heredados, pasa --sig)")
         // --sig puede venir con nombres reales (como los muestra methods) o crudos
         val rawSig = sig?.let { s -> cands.firstOrNull { it.sig == s || realSig(it.sig) == s }?.sig ?: s }
         val c = OverloadPicker.pick(cands, args, on == null && !newInst, rawSig)

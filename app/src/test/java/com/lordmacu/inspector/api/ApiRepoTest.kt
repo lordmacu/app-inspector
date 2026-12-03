@@ -198,6 +198,28 @@ class ApiRepoTest {
         }
     }
 
+    @Test fun callResolvesFromDeclaredNotTruncatedInherited() = runTest {
+        // Regresión: la lista heredada se trunca (WebView >500) y pierde un método PROPIO; call debe resolver con la declarada.
+        val f = fx()
+        val r = async { f.repo.call("com.fx.Calc.s", emptyList(), null) }
+        answerMethods(f, 0, method("()V"))        // primera consulta = declarada (inherited=false): trae el método
+        f.rpc.onMessage(result(f.req(1), 0, WireValue.IntV(5)))  // si no lo hubiera resuelto, no llegaría a este req
+        val out = r.await()
+        assertEquals("ok", out.status)
+        assertEquals(WireValue.IntV(5), out.value)
+    }
+
+    @Test fun callFallsBackToInheritedWhenNotDeclared() = runTest {
+        val f = fx()
+        val r = async { f.repo.call("com.fx.Calc.s", emptyList(), null) }
+        answerMethods(f, 0)                        // declarada vacía
+        answerMethods(f, 1, method("()V"))         // cae a la heredada, que sí lo trae
+        f.rpc.onMessage(result(f.req(2), 0, WireValue.IntV(7)))
+        val out = r.await()
+        assertEquals("ok", out.status)
+        assertEquals(WireValue.IntV(7), out.value)
+    }
+
     @Test fun methodsListHasRealNames() = runTest {
         val f = fx()
         val r = async { f.repo.methods("com.example.app.util.Helper", true) }
