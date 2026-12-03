@@ -81,6 +81,7 @@ Comando CLI `ctl` → herramienta MCP. 🔒 = acción (altera/relanza la app; pi
 
 ### Llamar e intervenir — [cli-referencia §6-7](cli-referencia.md) · requiere permiso
 - `call` → `inspector_call` 🔒 — ejecutar un método (estático, sobre instancia `#n`/`Clase@hash`, o `--on-new`).
+- `inspector_webview` 🔒 (solo MCP) — WebView de cualquier app por `pkg`/`pid` vía CDP (requiere depurado del WebView habilitado): `enable`, `targets`, `eval`, `network`, `navigate`, `reload`, `close`. [mcp-app-inspector.md](mcp-app-inspector.md)
 - `bp` → `inspector_breakpoint` 🔒 — puntos de parada: `set`/`list`/`clear`/`wait`/`resume`/`frame`/`set-local`.
 - `rule` → `inspector_rule` (kind=value) 🔒 — forzar el retorno o un argumento de un método.
 - `net-rule` → `inspector_rule` (kind=net) 🔒 — respuestas de red falsas (status/headers/body).
