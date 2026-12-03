@@ -211,6 +211,7 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
     private fun endStream(s: Stream, outgoing: Boolean, ts: Long, out: MutableList<NetItem>) {
         s.endTs = ts
         if (outgoing) s.reqEnded = true else s.respEnded = true
+        // Aceptable con truncated=false: el trailer grpc-status marca la llamada como completa (la mitad del cliente ya no aporta nada).
         // gRPC: el trailer del servidor cierra la llamada aunque el cliente no haya cerrado su mitad (streams largos como Firestore Listen)
         if (!outgoing && !s.reqEnded && s.respHeaders.header("content-type")?.lowercase()?.startsWith("application/grpc") == true) s.reqEnded = true
         if (s.reqEnded && s.respEnded) emit(s, false, out)

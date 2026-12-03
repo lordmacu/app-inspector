@@ -123,12 +123,6 @@ internal class NetState(
         return changed
     }
 
-    /** Fin de la reconstrucción (API): vuelca como cortado lo abierto (streams largos sin cerrar). */
-    fun closeAll() {
-        for (id in conns.keys.toList()) closeConn(id)
-        evict(); entries = list.toList()
-    }
-
     @Volatile var entries: List<NetEntry> = emptyList()
         private set
 
