@@ -193,18 +193,19 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, ops.raw(a.pkg, cmd, ...rest));
       }),
     def('inspector_native_hook', 'Ganchos nativos arbitrarios',
-      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca los registros x0..x7 y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), o una dirección 0xADDR, o un offset del módulo +0xOFF. Límite: x8..x30 no se capturan; máx. 8 ganchos a la vez.',
+      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca los registros x0..x7 y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), o una dirección 0xADDR, o un offset del módulo +0xOFF. Límite: x8..x30 no se capturan (salvo con hw:true, que los captura y no toca .text); máx. 8 ganchos a la vez.',
       {
         pkg, action: z.enum(['set', 'list', 'clear']),
         module: z.string().regex(/^[A-Za-z0-9_.+-]{1,128}$/).optional().describe('nombre de archivo del .so, p. ej. libcrypto.so'),
         pattern: z.string().optional().describe('patrón de bytes hex (p. ej. 0400001e), dirección 0xADDR, o offset +0xOFF'),
         dump: z.string().regex(/^x[0-7](:[0-9]{1,3})?(,x[0-7](:[0-9]{1,3})?)*$/).optional().describe('registros a volcar, p. ej. x0:32,x1:16 (reg:bytes, deref máx. 256); por defecto x0..x7 sin deref'),
         maxHits: z.number().int().min(1).max(65535).optional().describe('si el patrón casa en más de maxHits sitios, NO engancha (por defecto 1)'),
+        hw: z.boolean().optional().describe('solo set: usa breakpoint de hardware (perf) en vez de inline-hook; no modifica .text, para libs anti-tamper; captura x0–x30'),
         id: z.union([z.number().int().min(0).max(7), z.literal('all')]).optional().describe('ranura a quitar (clear): 0..7 o "all"'),
       }, DEST, (a, ctx) => {
         if (a.action === 'set') {
           if (!a.module || !a.pattern) throw usage('native-hook set necesita module y pattern');
-          return send(ctx, ops.nativeHookSet(a.pkg, a.module, a.pattern, { maxHits: a.maxHits, dump: a.dump }));
+          return send(ctx, ops.nativeHookSet(a.pkg, a.module, a.pattern, { maxHits: a.maxHits, dump: a.dump, hw: a.hw }));
         }
         if (a.action === 'clear') {
           if (a.id === undefined) throw usage('native-hook clear necesita id (0..7 o "all")');

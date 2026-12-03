@@ -218,6 +218,10 @@ test('inspector_native_hook arma las líneas set/list/clear y valida los argumen
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libcrypto.so 0400001e --max-hits 2 --dump x0:32`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '0x7f12340000' } });
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so 0x7f12340000`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', hw: true } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10 --hw`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', hw: false } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'list' } });
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} list`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'clear', id: 'all' } });
