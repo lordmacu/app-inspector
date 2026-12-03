@@ -56,6 +56,15 @@ export function forwardPort(serial) {
   return ports.get(serial);
 }
 
+/** Forward efímero a un socket abstracto arbitrario (sin caché; quien lo pide lo quita con `forward --remove`). */
+export async function forwardTo(serial, localName) {
+  const out = await runAdb(['-s', serial, 'forward', 'tcp:0', `localabstract:${localName}`]);
+  const last = out.split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
+  const port = /^\d+$/.test(last ?? '') ? Number(last) : 0;
+  if (!(port > 0)) throw new InspectorError(`adb no devolvió un puerto para ${serial}`, 3);
+  return port;
+}
+
 async function dropForward(serial) {
   const p = ports.get(serial);
   ports.delete(serial);
