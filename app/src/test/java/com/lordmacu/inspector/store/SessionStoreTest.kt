@@ -363,6 +363,25 @@ class SessionStoreTest {
         assertEquals(listOf(1L, 2L), s.screens(id).map { it.id })
     }
 
+    @Test fun pruneKeepsNewest20RespectsRenamedLiveAndOtherApps() {
+        val s = SessionStore(ctx, "com.prune")
+        val other = SessionStore(ctx, "com.prune.other")
+        val ids = (1..25).map { i -> s.openSession("1", i, i.toLong()).also { s.closeSession(it, 100, 0) } }
+        s.rename(ids[0], "importante")  // la más vieja, renombrada: sobrevive
+        val live = s.openSession("1", 99, 99)
+        val oid = (1..25).map { i -> other.openSession("1", i, i.toLong()).also { other.closeSession(it, 100, 0) } }
+        ids.forEach { s.shotsDir(it).apply { mkdirs(); java.io.File(this, "a.png").writeText("x") } }
+        s.captureNames[ids[1]] = com.lordmacu.inspector.ui.NameResolver.Raw
+
+        assertEquals(4, s.pruneOldSessions())  // 25 cerradas: 5 por encima de 20, una renombrada
+        val left = s.sessions().map { it.id }.toSet()
+        assertEquals(setOf(ids[0]) + ids.drop(5) + live, left)
+        assertFalse(s.shotsDir(ids[1]).exists()); assertTrue(s.shotsDir(ids[0]).exists())
+        assertFalse(s.captureNames.containsKey(ids[1]))
+        assertEquals(25, other.sessions().size)
+        assertEquals(oid.toSet(), other.sessions().map { it.id }.toSet())
+    }
+
     @Test fun closeSessionClosesOpenSpans() {
         val s = SessionStore(ctx, "com.scr2")
         val id = s.openSession("1", 1, 1)

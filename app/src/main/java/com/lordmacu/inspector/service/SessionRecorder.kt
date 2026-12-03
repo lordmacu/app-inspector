@@ -179,6 +179,8 @@ class SessionRecorder(
                 store.closeSession(sessionId, now(), dropped)
                 runCatching { onClosed(pkg, sessionId) }
                 publish()
+                // Poda de sesiones viejas de esta app, en IO y tras publicar: no retrasa el cierre.
+                runCatching { withContext(kotlinx.coroutines.Dispatchers.IO) { store.pruneOldSessions() } }
             }
         }
     }
