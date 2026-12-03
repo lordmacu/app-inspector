@@ -123,6 +123,10 @@ class QueryProtocolTest {
             QueryRequest.NativeHookSet("com.x", "libfoo.so", "+0x1a2c", 1, ""),
             QueryProtocol.parse("native-hook com.x set libfoo.so +0x1a2c"),
         )
+        assertEquals(
+            QueryRequest.NativeHookSet("com.x", "libfoo.so", "+0x10", 1, "", hw = true),
+            QueryProtocol.parse("native-hook com.x set libfoo.so +0x10 --hw"),
+        )
         assertNull(QueryProtocol.parse("native-hook com.x clear 8"))     // ranura fuera de rango
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so"))  // falta loc
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so 0xzz"))  // loc inválida

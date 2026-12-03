@@ -570,7 +570,7 @@ open class QueryHandlers(
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
             val (repo, sid) = memoryRepo(req.pkg)
-            val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump) }
+            val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw) }
             NativeMem.hookSetJson(sid, r.id, r.address, r.desc)
         }
         is QueryRequest.NativeHookClear -> {

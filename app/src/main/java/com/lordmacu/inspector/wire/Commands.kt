@@ -55,9 +55,10 @@ object Commands {
     }
 
     /** NATIVE_HOOK_SET (0x9C): engancha una función de [module] por [loc] (patrón hex, `0xADDR` o `+0xOFF`), volcando [dump]. */
-    fun nativeHookSet(reqId: Int, module: String, loc: String, maxHits: Int, dump: String): ByteArray {
+    fun nativeHookSet(reqId: Int, module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false): ByteArray {
         require(maxHits in 1..65535) { "maxHits fuera de rango: $maxHits" }
-        return mem(0x9C, reqId, str(module) + str(loc) + le(2) { putShort(maxHits.toShort()) } + str(dump))
+        // u8 final opcional: 1 = breakpoint de hardware; ausente = inline (frame viejo)
+        return mem(0x9C, reqId, str(module) + str(loc) + le(2) { putShort(maxHits.toShort()) } + str(dump) + (if (hw) byteArrayOf(1) else ByteArray(0)))
     }
 
     /** NATIVE_HOOK_CLEAR (0x9D): quita el gancho nativo [id] (0..7), o todos con [id] = 0xFFFF. */

@@ -46,7 +46,7 @@ sealed interface QueryRequest {
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int) : MemoryQuery
     /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
-    data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String) : MemoryQuery
+    data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String, val hw: Boolean = false) : MemoryQuery
     /** [id] = ranura 0..7, o -1 = todos. */
     data class NativeHookClear(val pkg: String, val id: Int) : MemoryQuery
     data class NativeHookList(val pkg: String) : MemoryQuery
@@ -461,11 +461,11 @@ object QueryProtocol {
         "list" -> if (p.size == 3) QueryRequest.NativeHookList(pkg) else null
         "clear" -> if (p.size == 4) (if (p[3] == "all") -1 else p[3].toIntOrNull()?.takeIf { it in 0..7 })?.let { QueryRequest.NativeHookClear(pkg, it) } else null
         "set" -> if (p.size < 5 || !MODULE_NAME.matches(p[3]) || !HOOK_LOC.matches(p[4])) null
-            else opts(p, 5, setOf("--dump", "--max-hits"), emptySet())?.let { o ->
+            else opts(p, 5, setOf("--dump", "--max-hits"), setOf("--hw"))?.let { o ->
                 val dump = o["--dump"]
                 val maxHits = num(o["--max-hits"], 1, 1, 65535)
                 if ((dump != null && !DUMP_SPEC.matches(dump)) || maxHits == null) null
-                else QueryRequest.NativeHookSet(pkg, p[3], p[4], maxHits, dump ?: "")
+                else QueryRequest.NativeHookSet(pkg, p[3], p[4], maxHits, dump ?: "", "--hw" in o)
             }
         else -> null
     }

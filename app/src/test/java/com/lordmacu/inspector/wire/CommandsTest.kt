@@ -72,6 +72,12 @@ class CommandsTest {
             hex("20000000 9c 01000000 04000000 6c696263 04000000 30783130 0100 05000000 78303a3332"),
             Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32"),
         )
+        // hw=true añade un u8 final; hw=false conserva el frame viejo
+        assertArrayEquals(
+            hex("21000000 9c 01000000 04000000 6c696263 04000000 30783130 0100 05000000 78303a3332 01"),
+            Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32", hw = true),
+        )
+        assertArrayEquals(Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32"), Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32", hw = false))
         assertArrayEquals(hex("07000000 9d 01000000 ffff"), Commands.nativeHookClear(1, 0xFFFF))
         assertArrayEquals(hex("07000000 9d 01000000 0300"), Commands.nativeHookClear(1, 3))
         assertArrayEquals(hex("05000000 9e 01000000"), Commands.nativeHookList(1))
