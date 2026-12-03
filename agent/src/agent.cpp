@@ -996,6 +996,7 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM* vm, char* options, void
   // En el attach (VM ya viva) no hay jthread de VM_INIT: el hilo del attach sirve de referencia para ivBreakInit.
   jthread cur = nullptr;
   gTi->GetCurrentThread(&cur);
+  hooksSetAttached(true);  // las clases de la app ya estan cargadas: hooksInit las arma sin esperar ClassPrepare
   vmInitSetup(jni, cur);
   return JNI_OK;
 }

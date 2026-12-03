@@ -89,3 +89,22 @@ TEST_CASE("altas desde 1 hilo y lecturas desde 8 hilos: nunca un oyente a medias
   CHECK(gSets == 1);
   CHECK(gClears == 0);
 }
+
+TEST_CASE("dos dueños en la misma location: quitar uno no quita el breakpoint real (STOP vs regla / bpmux Main)") {
+  gSets = gClears = 0;
+  BpMux mux(fakeSet, fakeClear);
+  REQUIRE(mux.add(M(0x2000), 0, {BpKind::Hook, 5}));   // gancho async (categoria)
+  REQUIRE(mux.add(M(0x2000), 0, {BpKind::Rule, 2}));   // regla del usuario en el mismo metodo
+  REQUIRE(mux.add(M(0x2000), 0, {BpKind::Main, 0}));   // CALL --on-main
+  CHECK(gSets == 1);
+  mux.remove(M(0x2000), 0, {BpKind::Hook, 5});         // STOP de la captura
+  mux.remove(M(0x2000), 0, {BpKind::Main, 0});         // fin de la llamada
+  CHECK(gClears == 0);
+  BpListener out[BpMux::kPerSite];
+  REQUIRE(mux.listeners(M(0x2000), 0, out, BpMux::kPerSite) == 1);
+  CHECK(out[0].kind == BpKind::Rule);
+  mux.remove(M(0x2000), 0, {BpKind::Rule, 2});
+  CHECK(gClears == 1);
+  REQUIRE(mux.add(M(0x2000), 0, {BpKind::Hook, 5}));   // re-encender: vuelve a ponerlo
+  CHECK(gSets == 2);
+}
