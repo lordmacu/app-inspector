@@ -13,6 +13,7 @@ namespace {
 // Oyente unico (una llamada --on-main a la vez): dispatchMessage@0 tambien lo usan async.msg.run y las reglas, asi que
 // el breakpoint real solo se quita por bpmux cuando no queda nadie mas.
 constexpr BpListener kMainListener{BpKind::Main, 0};
+constexpr BpListener kOnceListener{BpKind::Main, 1};  // one-shot propio (B0b): no toca gPending/gOnMain de CALL --on-main
 
 jobject gHandler = nullptr;      // Handler(Looper.getMainLooper()), global ref
 jobject gMainThread = nullptr;   // el hilo principal, global ref
@@ -21,6 +22,7 @@ jmethodID gSendEmpty = nullptr;  // Handler.sendEmptyMessage(I)Z
 jmethodID gRemove = nullptr;     // Handler.removeMessages(I)V
 std::atomic<uint32_t> gPending{0};
 std::atomic<bool> gReady{false};
+std::atomic<void (*)(JNIEnv*)> gOnce{nullptr};
 void (*gOnMain)(jvmtiEnv*, JNIEnv*, uint32_t) = nullptr;
 
 }  // namespace
@@ -80,10 +82,29 @@ void mainRunCancel(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
   }
 }
 
+bool mainRunOnce(jvmtiEnv* ti, JNIEnv* jni, void (*fn)(JNIEnv*)) {
+  if (!mainRunInit(ti, jni)) return false;
+  gOnce.store(fn);
+  bpmux().remove(gDispatch, 0, kOnceListener);
+  if (!bpmux().add(gDispatch, 0, kOnceListener)) { gOnce.store(nullptr); return false; }
+  jni->CallBooleanMethod(gHandler, gSendEmpty, static_cast<jint>(0));
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  return true;
+}
+
 bool mainRunOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation) {
   if (m != gDispatch) return false;
+  bool ran = false;
+  if (gOnce.load() && jni->IsSameObject(th, gMainThread)) {
+    if (auto fn = gOnce.exchange(nullptr)) {
+      bpmux().remove(gDispatch, 0, kOnceListener);
+      fn(jni);
+      ran = true;
+    }
+  }
+  if (gPending.load() == 0) return ran;
   uint32_t id = gPending.load();
-  if (id == 0 || !jni->IsSameObject(th, gMainThread)) return false;  // otra cola / otro hilo
+  if (id == 0 || !jni->IsSameObject(th, gMainThread)) return ran;  // otra cola / otro hilo
   gPending.store(0);
   bpmux().remove(gDispatch, 0, kMainListener);  // una sola corrida; solo SU oyente, antes de ejecutar
   if (gOnMain) gOnMain(ti, jni, id);

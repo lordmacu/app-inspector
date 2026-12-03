@@ -35,6 +35,7 @@
 #include "memthread.h"
 #include "nativehook.h"
 #include "nativescan.h"
+#include "mainrun.h"
 #include "options.h"
 #include "server.h"
 #include "sig.h"
@@ -435,8 +436,43 @@ void JNICALL onExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m
   } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
 
+// webviewdbg=1 (B0b): habilita el debugging del WebView en el hilo UI de ESTE proceso. Una sola vez (flag atomico).
+std::atomic<bool> gWvPosted{false};
+void webviewEnableOnUi(JNIEnv* jni) {
+  jclass c = jni->FindClass("android/webkit/WebView");
+  jmethodID m = c ? jni->GetStaticMethodID(c, "setWebContentsDebuggingEnabled", "(Z)V") : nullptr;
+  if (c && m) jni->CallStaticVoidMethod(c, m, JNI_TRUE);
+  bool err = jni->ExceptionCheck();
+  if (err) jni->ExceptionClear();
+  if (c) jni->DeleteLocalRef(c);
+  LOGI("webviewdbg: setWebContentsDebuggingEnabled(true) %s", c && m && !err ? "ok" : "fallo");
+}
+void webviewPost(jvmtiEnv* ti, JNIEnv* jni) {
+  if (gWvPosted.exchange(true)) return;
+  bool ok = false;
+  try { ok = mainRunOnce(ti, jni, webviewEnableOnUi); } catch (...) {}
+  if (!ok) { gWvPosted.store(false); LOGI("webviewdbg: no se pudo encolar al hilo UI (se reintenta con la proxima clase)"); }
+}
+void webviewOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
+  if (!gOpt.webviewDbg || gWvPosted.load()) return;
+  char* sig = nullptr;
+  if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return;
+  bool hit = std::strcmp(sig, "Landroid/webkit/WebView;") == 0;
+  ti->Deallocate(reinterpret_cast<unsigned char*>(sig));
+  if (hit) webviewPost(ti, jni);
+}
+void webviewScanLoaded(jvmtiEnv* ti, JNIEnv* jni) {
+  ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, nullptr);  // idempotente; sin hooks=1 nadie mas lo habilita
+  jint n = 0; jclass* cs = nullptr;
+  if (ti->GetLoadedClasses(&n, &cs) != JVMTI_ERROR_NONE) return;
+  for (jint i = 0; i < n && !gWvPosted.load(); i++) webviewOnClassPrepare(ti, jni, cs[i]);
+  for (jint i = 0; i < n; i++) jni->DeleteLocalRef(cs[i]);
+  ti->Deallocate(reinterpret_cast<unsigned char*>(cs));
+}
+
 void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
   if (!active()) return;
+  if (gOpt.webviewDbg) webviewOnClassPrepare(ti, jni, k);  // antes de las guardias: no depende de ganchos
   if (tBusy || threadExiting()) {  // no se arma aqui, pero tampoco se pierde: se difiere (y se loguea)
     try { hooksDeferClass(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
     return;
@@ -793,6 +829,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
     emitterSetTick(emitterTick);
   }
+  if (gOpt.webviewDbg) webviewScanLoaded(gTi, jni);
   if (gOpt.nativeTls) { try { sslHookTry(); } catch (...) { LOGI("nativetls: error al iniciar"); } }
   if (ok && gOpt.traceFromStart) setCapture(true);
   uint64_t t1 = nowNanos();

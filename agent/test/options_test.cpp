@@ -68,6 +68,12 @@ TEST_CASE("cfg=") {
   CHECK(insp::parseOptions("uid=1;proc=a.b").cfgPath.empty());
 }
 
+TEST_CASE("webviewdbg apagado por defecto") {
+  CHECK_FALSE(insp::parseOptions("uid=1;proc=a.b").webviewDbg);
+  CHECK(insp::parseOptions("uid=1;proc=a.b;webviewdbg=1").webviewDbg);
+  CHECK_FALSE(insp::parseOptions("uid=1;proc=a.b;webviewdbg=0").webviewDbg);
+}
+
 TEST_CASE("nativetls apagado por defecto") {
   CHECK_FALSE(insp::parseOptions("uid=1;proc=a.b").nativeTls);
   CHECK(insp::parseOptions("uid=1;proc=a.b;nativetls=1").nativeTls);

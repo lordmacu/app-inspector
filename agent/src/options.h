@@ -21,6 +21,8 @@ struct Options {
   bool stats = false;
   // Captura TLS nativa (sslhook.h): engancha SSL_read/SSL_write y vuelca el claro a logcat. Opcion `nativetls=1`; apagada por defecto.
   bool nativeTls = false;
+  // Auto-habilita WebView.setWebContentsDebugging en el hilo UI de este proceso (CDP sin que la app lo haga). Opcion `webviewdbg=1`.
+  bool webviewDbg = false;
   // Prefijos con puntos desde el launch; vacio = preset "app". El daemon solo recibe include: el filtro de arranque
   // es include + exclusiones del preset (gana el prefijo mas largo); los exclude del usuario llegan al conectar
   // el Inspector, con CMD_FILTERS (ver docs/protocol.md).
