@@ -121,6 +121,8 @@ class MemoryRepo(
 
     suspend fun nativeRead(addr: Long, len: Int) = rpc.nativeRead(addr, len)
 
+    suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int) = rpc.nativeFind(pattern, module, max)
+
     suspend fun histo(top: Int = 300): HeapHisto {
         val h = rpc.heapHisto(top)
         val raw = HeapHisto(0, now(), h.pauseNs, h.objects, h.bytes, h.rows)

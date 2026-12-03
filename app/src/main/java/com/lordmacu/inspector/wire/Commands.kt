@@ -47,6 +47,13 @@ object Commands {
         return mem(0x9A, reqId, le(12) { putLong(addr); putInt(len) })
     }
 
+    /** NATIVE_FIND (0x9B): busca [pattern] (1..256 bytes) en las regiones legibles; [module] null = todo el proceso; [max] 1..200. */
+    fun nativeFind(reqId: Int, pattern: ByteArray, module: String?, max: Int): ByteArray {
+        require(pattern.size in 1..256) { "patrón de ${pattern.size} bytes: debe tener 1 a 256" }
+        require(max in 1..200) { "max fuera de rango: $max" }
+        return mem(0x9B, reqId, le(2) { putShort(max.toShort()) } + str(module ?: "") + le(2) { putShort(pattern.size.toShort()) } + pattern)
+    }
+
     fun heapFind(reqId: Int, classSig: String, max: Int, subclasses: Boolean, hash: Int?) =
         find(reqId, classSig, max, (if (subclasses) 1 else 0) or (if (hash != null) 2 else 0), hash ?: 0)
 

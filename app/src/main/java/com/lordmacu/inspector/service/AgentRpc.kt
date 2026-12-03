@@ -328,6 +328,19 @@ class AgentRpc(
         }
     }
 
+    /** NATIVE_FIND: el escaneo puede tardar (tope de 15 s en el agente), de ahí [LONG_MS]. */
+    suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int): AgentMessage.NativeHits {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(LONG_MS, { Commands.nativeFind(it, pattern, module, max) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.NativeHits -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     private suspend fun stopAlloc() { runCatching { withContext(io) { send(Commands.allocStop(nextReqId())) } } }
 
     companion object {

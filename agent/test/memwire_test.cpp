@@ -280,3 +280,16 @@ TEST_CASE("parseMemCmd: MODULES y NATIVE_READ") {
   CHECK(c.max == 16);
   CHECK_FALSE(parseMemCmd(CMD_NATIVE_READ, r, 15, c));
 }
+
+TEST_CASE("parseMemCmd: NATIVE_FIND") {
+  MemCmd c;
+  // reqId 1, max 5, modulo "lib" (u32 3), patron de 2 bytes
+  uint8_t ok[] = {1, 0, 0, 0, 5, 0, 3, 0, 0, 0, 'l', 'i', 'b', 2, 0, 0xAA, 0xBB};
+  REQUIRE(parseMemCmd(CMD_NATIVE_FIND, ok, sizeof ok, c));
+  CHECK(c.max == 5);
+  CHECK(c.classSig == "lib");
+  CHECK(c.pattern == std::string("\xAA\xBB", 2));
+  CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, ok, sizeof ok - 1, c));
+  uint8_t empty[] = {1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0};  // patron de largo 0
+  CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, empty, sizeof empty, c));
+}

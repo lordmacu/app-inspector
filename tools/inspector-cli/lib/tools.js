@@ -121,6 +121,17 @@ export function toolDefinitions({ readOnly = false } = {}) {
         if (a.address ? (a.module || a.offset) : !(a.module && a.offset)) throw usage('indica address, o bien module y offset');
         return send(ctx, ops.nativeRead(a.pkg, a.address ?? `${a.module}+${a.offset}`, a.length));
       }),
+    def('inspector_native_find', 'Buscar bytes/texto en memoria nativa',
+      'Busca un patrón (hex, p. ej. "deadbeef", o texto con text=true) en las regiones legibles de la memoria nativa. Acota con module (nombre del .so; mucho más rápido). Devuelve {truncated, scannedBytes, hits:[{module, address, patternOffset, hex, ascii}]} con ~16 B de contexto. Solo lectura; límites: patrón 1..256 B, 512 MiB escaneados, 15 s, max hits 1..200 (truncated=true si se alcanza alguno).',
+      {
+        pkg, pattern: z.string().min(1).max(600).describe('Hex (con o sin 0x) o, con text=true, texto'),
+        text: z.boolean().optional().describe('el patrón es texto UTF-8 (máx. 128 caracteres)'),
+        module: z.string().regex(/^[A-Za-z0-9_.+-]{1,128}$/).optional().describe('Nombre de archivo del módulo, p. ej. libfoo.so'),
+        max: z.number().int().min(1).max(200).optional(),
+      }, RO, (a, ctx) => {
+        if (a.text && encText(a.pattern).length > 300) throw usage('el texto es demasiado largo una vez codificado');
+        return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max }), timeoutMs: 40_000 });
+      }),
     def('inspector_summary', 'Resumen de la sesión',
       'Devuelve el resumen de una sesión: qué pasó, hilos, red y excepciones.',
       { pkg, session }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'summary', sess(a.session)))),

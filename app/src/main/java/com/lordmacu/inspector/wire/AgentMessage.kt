@@ -101,6 +101,9 @@ sealed interface AgentMessage {
     /** NATIVE_BYTES (0x19): bytes crudos leídos de [address]. Un error llega como REPLY_STATUS. */
     class NativeBytes(override val reqId: Int, val address: Long, val data: ByteArray) : Reply
 
+    /** NATIVE_HITS (0x1A): coincidencias de NATIVE_FIND; [truncated] = se alcanzó un tope (hits, bytes o tiempo); [scanned] = bytes escaneados. */
+    class NativeHits(override val reqId: Int, val truncated: Boolean, val scanned: Long, val hits: List<NativeHit>) : Reply
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -111,6 +114,9 @@ sealed interface AgentMessage {
         const val PROTOCOL_VERSION = 3
     }
 }
+
+/** Un hit de NATIVE_FIND: [ctx] = bytes alrededor, el patrón empieza en [ctx] `[patOff]`. */
+class NativeHit(val address: Long, val patOff: Int, val ctx: ByteArray)
 
 /** Un módulo de MODULES: [name] = nombre de archivo, [path] = dlpi_name, [base] = dirección de carga, [size] = extensión de los PT_LOAD. */
 data class NativeModule(val name: String, val path: String, val base: Long, val size: Long)

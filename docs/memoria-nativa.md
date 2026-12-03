@@ -37,7 +37,12 @@ ctl native-read com.example.app1 libprotection.so+0xC795 64
 - Ventana mínima de carrera si un módulo se descarga justo entre la validación y el `memcpy` (aceptable para lectura).
 - Si dos módulos comparten nombre, `módulo+offset` usa el de **menor base** (usa `0xADDR` para desambiguar).
 
+### `native-find` — buscar bytes/texto
+- **CLI:** `tools/ctl.ps1 native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n]`. Patrón = hex (`0xdeadbeef` / `aabbcc`) o, con `--text`, texto (codificado %XX). 1..256 bytes. `--max` 1..200 (def. 100).
+- **MCP:** `inspector_native_find({ pkg, pattern, text?, module?, max? })` (solo lectura).
+- Recorre las regiones legibles de `/proc/self/maps`, en trozos de 1 MiB sin cruzar el final de la región (lee con `process_vm_readv`: si la región desaparece, se abandona solo ella). Con `--module` solo las regiones dentro de los PT_LOAD de ese módulo (mucho más rápido). Topes: 512 MiB escaneados, 15 s, `--max` hits; si se alcanza uno, `truncated: true`.
+- Salida: `{truncated, scannedBytes, hits:[{module, address, patternOffset, hex, ascii}]}`, con hasta 16 B de contexto a cada lado. La propia copia del patrón del agente se descarta, pero otras copias transitorias del patrón en el proceso (buffers de recepción) pueden aparecer como hits.
+
 ## Qué NO hace (pasos aparte)
-- **No busca** en memoria (`native-find`/scan) — pendiente.
 - **No engancha** funciones nativas para capturar valores en runtime — eso es el inline-hook (ver `captura-tls-nativa.md` para el precedente con AES/BoringSSL).
 - **Dato ofuscado en reposo**: `native-read` devuelve lo que hay en memoria tal cual. Si una lib guarda un secreto ofuscado/cifrado (p. ej. la clave de example), verás los bytes ofuscados; para el valor *usable* hay que leer el buffer ya descifrado en runtime (ubicarlo con `native-find` cuando exista) o enganchar la primitiva que lo procesa.

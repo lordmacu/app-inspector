@@ -479,6 +479,7 @@ Sin subir la versión (sigue en 3). Comandos `0x99-0x9A` (llegan al hilo de memo
 | 0x99 | MODULES | `u32 reqId` |
 | 0x9A | NATIVE_READ | `u32 reqId`, `u64 dirección`, `u32 largo` (1..65536) |
 | 0x18 | MODULES (respuesta) | `u32 reqId`, `u16 n`, `(str nombre, str ruta, u64 base, u64 tamaño) × n` (`dl_iterate_phdr`; tamaño = extensión de los PT_LOAD). Es un `Reply` |
+| 0x1A | NATIVE_HITS | `u32 reqId`, `u8 truncated`, `u64 escaneados`, `u16 n`, n x (`u64 dirección`, `u8 offsetPatrón`, `u8 nCtx`, `nCtx` bytes). Respuesta de NATIVE_FIND (0x9B: `u32 reqId`, `u16 max`, `str módulo` ("" = todo), `u16 largo` 1..256, bytes) |
 | 0x19 | NATIVE_BYTES | `u32 reqId`, `u64 dirección`, `u32 n`, `n` bytes. Es un `Reply`; un error llega como `REPLY_STATUS` 6 |
 
 `NATIVE_READ` solo copia si TODO `[dirección, dirección+largo)` cae dentro de UNA región de `/proc/self/maps` con permiso `r` (`rangeReadable`); si no, `REPLY_STATUS` 6 sin leer. La resolución `módulo+offset` -> dirección la hace la PC con `MODULES`.

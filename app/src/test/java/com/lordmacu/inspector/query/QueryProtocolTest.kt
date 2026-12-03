@@ -95,6 +95,11 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("native-read com.x 0x7f001000 65537"))
         assertNull(QueryProtocol.parse("native-read com.x libp.so 8"))
         assertNull(QueryProtocol.parse("native-read com.x 0xzz 8"))
+        assertEquals(QueryRequest.NativeFind("com.x", "deadbeef", null, 100), QueryProtocol.parse("native-find com.x 0xDEADBEEF"))
+        assertEquals(QueryRequest.NativeFind("com.x", "6120", "libp.so", 5), QueryProtocol.parse("native-find com.x a%20 --text --module libp.so --max 5"))
+        assertTrue(QueryProtocol.parse("native-find com.x xyz") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("native-find com.x aa --max x"))
+        assertNull(QueryProtocol.parse("native-find com.x aa --module a/b"))
         assertNull(QueryProtocol.parse("modules com.x extra"))
     }
 

@@ -44,3 +44,15 @@ TEST_CASE("writeNativeBytes / writeModules: formato") {
   writeModules(w, 7, {{"a.so", "/x/a.so", 0x1000, 0x2000}}, 1 << 20);
   CHECK(f[4] == MSG_MODULES);
 }
+
+using Offs = std::vector<size_t>;
+TEST_CASE("findInBuffer") {
+  CHECK(findInBuffer("abcdef", "abc") == Offs{0});          // al inicio
+  CHECK(findInBuffer("abcdef", "def") == Offs{3});          // al final
+  CHECK(findInBuffer("abXabYab", "ab") == Offs{0, 3, 6});   // varios
+  CHECK(findInBuffer("aaaa", "aa") == Offs{0, 1, 2});       // solapados
+  CHECK(findInBuffer("abcdef", "xyz").empty());
+  CHECK(findInBuffer("ab", "abc").empty());                 // patron mayor que el buffer
+  CHECK(findInBuffer("abc", "").empty());
+  CHECK(findInBuffer(std::string_view("a\0b\0", 4), std::string_view("\0b", 2)) == Offs{1});  // bytes nulos
+}
