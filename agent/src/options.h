@@ -18,6 +18,8 @@ struct Options {
   // stats=1 cuenta disparos y tiempo por gancho y lo resume en el log cada segundo (desde el hilo emisor).
   bool hooks = true;
   bool stats = false;
+  // Captura TLS nativa (sslhook.h): engancha SSL_read/SSL_write y vuelca el claro a logcat. Opcion `nativetls=1`; apagada por defecto.
+  bool nativeTls = false;
   // Prefijos con puntos desde el launch; vacio = preset "app". El daemon solo recibe include: el filtro de arranque
   // es include + exclusiones del preset (gana el prefijo mas largo); los exclude del usuario llegan al conectar
   // el Inspector, con CMD_FILTERS (ver docs/protocol.md).

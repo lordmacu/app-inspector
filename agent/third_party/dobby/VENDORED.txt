@@ -1,0 +1,1 @@
+vendored from jmpews/Dobby @ dd496a9 (2023-02-24; HEAD upstream 5dfc854 no compila con NDK 26), sin .git/docs/examples/tests/scripts. Sin parches locales.

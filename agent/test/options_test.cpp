@@ -67,3 +67,9 @@ TEST_CASE("cfg=") {
   CHECK(o.include == std::vector<std::string>{"a."});
   CHECK(insp::parseOptions("uid=1;proc=a.b").cfgPath.empty());
 }
+
+TEST_CASE("nativetls apagado por defecto") {
+  CHECK_FALSE(insp::parseOptions("uid=1;proc=a.b").nativeTls);
+  CHECK(insp::parseOptions("uid=1;proc=a.b;nativetls=1").nativeTls);
+  CHECK_FALSE(insp::parseOptions("uid=1;proc=a.b;nativetls=2").nativeTls);
+}

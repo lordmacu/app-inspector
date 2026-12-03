@@ -37,6 +37,7 @@
 #include "options.h"
 #include "server.h"
 #include "sig.h"
+#include "sslhook.h"
 #include "values.h"
 #include "wire.h"
 
@@ -778,6 +779,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
     emitterSetTick(emitterTick);
   }
+  if (gOpt.nativeTls) { try { sslHookInstall(); } catch (...) { LOGI("nativetls: error al iniciar"); } }
   if (ok && gOpt.traceFromStart) setCapture(true);
   uint64_t t1 = nowNanos();
   LOGI("tiempos: OnLoad->VMInit %llu ms, VMInit %llu ms", static_cast<unsigned long long>((t0 - gLoadNs) / 1000000),
