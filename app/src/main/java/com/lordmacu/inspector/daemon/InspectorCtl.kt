@@ -916,10 +916,18 @@ object InspectorCtl {
             .onFailure { println(it.message); exitProcess(1) }
     }
 
+    /** Cliente con el uid del dueño de /proc/<pid> como esperado: rechaza un socket @inspector.<pid> tomado por otra app. */
+    private fun ctlClient(pid: Int): AgentClient {
+        val uid = try { android.system.Os.stat("/proc/$pid").st_uid } catch (e: Exception) {
+            System.err.println("err no existe el proceso $pid"); exitProcess(1)
+        }
+        return AgentClient(pid, uid, "pid $pid")
+    }
+
     private fun mem(pidArg: String, stepsPath: String) {
         val pid = pidArg.toIntOrNull() ?: usage()
         val steps = java.io.File(stepsPath).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
-        val client = AgentClient(pid)
+        val client = ctlClient(pid)
         try { client.connect() } catch (e: java.io.IOException) {
             System.err.println("err no se pudo conectar al agente de $pid (@inspector.$pid): ¿la app corre con el inspector y no hay otro cliente conectado? (${e.message})")
             exitProcess(1)
@@ -931,7 +939,7 @@ object InspectorCtl {
     private fun ivs(pidArg: String, stepsPath: String) {
         val pid = pidArg.toIntOrNull() ?: usage()
         val steps = java.io.File(stepsPath).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
-        val client = AgentClient(pid)
+        val client = ctlClient(pid)
         try { client.connect() } catch (e: java.io.IOException) {
             System.err.println("err no se pudo conectar al agente de $pid (@inspector.$pid): ¿la app corre con el inspector y no hay otro cliente conectado (p. ej. la sesión del Inspector)? (${e.message})")
             exitProcess(1)
@@ -982,7 +990,7 @@ object InspectorCtl {
             filters = t.filters
             classNames = { d.realClass(it) }
         }
-        val client = AgentClient(pid)
+        val client = ctlClient(pid)
         client.connect()
         // --bytes: salida con buffer (las lineas de red son largas; un flush por linea frena al cliente y al agente).
         val ps = if (bytes || net) java.io.PrintStream(java.io.BufferedOutputStream(java.io.FileOutputStream(java.io.FileDescriptor.out), 1 shl 20), false)
