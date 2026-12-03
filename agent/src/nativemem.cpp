@@ -36,6 +36,22 @@ bool rangeReadable(std::string_view maps, uint64_t addr, uint64_t len) {
   return false;
 }
 
+std::vector<size_t> findInBuffer(std::string_view hay, std::string_view needle) {
+  std::vector<size_t> out;
+  if (needle.empty() || needle.size() > hay.size()) return out;
+  for (size_t pos = 0; (pos = hay.find(needle, pos)) != std::string_view::npos; pos++) out.push_back(pos);
+  return out;
+}
+
+void writeNativeHits(WireWriter& w, uint32_t reqId, bool truncated, uint64_t scanned, const std::vector<NativeHit>& h) {
+  w.begin(MSG_NATIVE_HITS); w.u32(reqId); w.u8(truncated ? 1 : 0); w.u64(scanned); w.u16(static_cast<uint16_t>(h.size()));
+  for (const NativeHit& x : h) {
+    w.u64(x.addr); w.u8(x.patOff); w.u8(static_cast<uint8_t>(x.ctx.size()));
+    for (uint8_t b : x.ctx) w.u8(b);
+  }
+  w.end();
+}
+
 void writeModules(WireWriter& w, uint32_t reqId, const std::vector<NativeModule>& m, size_t maxFrame) {
   size_t room = maxFrame > 64 ? maxFrame - 64 : 0, n = 0;
   for (; n < std::min<size_t>(m.size(), 0xFFFF); n++) {

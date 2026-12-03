@@ -33,6 +33,19 @@ object NativeMem {
     fun hexDump(d: ByteArray) = d.joinToString(" ") { "%02x".format(Locale.ROOT, it) }
     fun ascii(d: ByteArray) = String(CharArray(d.size) { val c = d[it].toInt() and 0xFF; if (c in 0x20..0x7e) c.toChar() else '.' })
 
+    /** Patrón en hex (`0x` opcional, espacios ignorados): bytes, o null si no son pares de dígitos hex. */
+    fun parseHex(s: String): ByteArray? {
+        val h = s.removePrefix("0x").filterNot { it.isWhitespace() }
+        if (h.isEmpty() || h.length % 2 != 0 || h.any { Character.digit(it, 16) < 0 }) return null
+        return ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+
+    fun findJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.NativeHits, mods: List<NativeModule>) =
+        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"hits\":" + r.hits.joinToString(",", "[", "]") {
+            "{\"module\":${locate(it.address, mods)?.let { m -> Json.quote(m.first.name + "+" + hex(m.second)) } ?: "null"}," +
+                "\"address\":\"${hex(it.address)}\",\"patternOffset\":${it.patOff},\"hex\":\"${hexDump(it.ctx)}\",\"ascii\":${Json.quote(ascii(it.ctx))}}"
+        } + "}"
+
     fun modulesJson(sessionId: Long, mods: List<NativeModule>) =
         "{\"sessionId\":$sessionId,\"modules\":" + mods.joinToString(",", "[", "]") {
             "{\"name\":${Json.quote(it.name)},\"base\":\"${hex(it.base)}\",\"size\":${it.size},\"path\":${Json.quote(it.path)}}"

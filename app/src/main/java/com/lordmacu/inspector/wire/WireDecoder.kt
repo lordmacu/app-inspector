@@ -88,6 +88,9 @@ object WireDecoder {
                 0x17 -> AgentMessage.Methods(b.int, u8(b), list(b) { MethodInfo(str(b), str(b), str(b), b.int) })
                 0x18 -> AgentMessage.Modules(b.int, list(b) { NativeModule(str(b), str(b), b.long, b.long) })
                 0x19 -> AgentMessage.NativeBytes(b.int, b.long, ByteArray(b.int.also { if (it < 0 || it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
+                0x1A -> AgentMessage.NativeHits(b.int, u8(b) != 0, b.long, list(b) {
+                    NativeHit(b.long, u8(b), ByteArray(u8(b).also { if (it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
+                })
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }

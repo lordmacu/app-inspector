@@ -555,6 +555,16 @@ open class QueryHandlers(
             }
             NativeMem.readJson(sid, addr, data, NativeMem.locate(addr, mods))
         }
+        is QueryRequest.NativeFind -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val pattern = NativeMem.parseHex(req.hex)!!
+            val (r, mods) = mem {
+                val r = try { repo.nativeFind(pattern, req.module, req.max) }
+                    catch (e: MemoryException) { if (e.status == 6) throw QueryException(e.message ?: "búsqueda inválida") else throw e }
+                r to repo.modules()
+            }
+            NativeMem.findJson(sid, r, mods)
+        }
         is QueryRequest.Heap -> {
             val (repo, sid) = memoryRepo(req.pkg)
             MemoryJson.heap(sid, req.cls, mem {

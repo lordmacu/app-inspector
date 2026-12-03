@@ -4,6 +4,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <sys/uio.h>
+#include <unistd.h>
 
 #include "emitter.h"
 #include "memthread.h"
@@ -38,6 +41,38 @@ std::string readMaps() {
   }
   return maps;
 }
+
+struct Region { uint64_t lo, hi; };
+
+// Regiones 'r' de maps (sin parsear permisos de otra forma que rangeReadable): lo-hi perms.
+std::vector<Region> readableRegions(const std::string& maps) {
+  std::vector<Region> out;
+  size_t pos = 0;
+  while (pos < maps.size()) {
+    size_t eol = maps.find('\n', pos);
+    if (eol == std::string::npos) eol = maps.size();
+    unsigned long long lo = 0, hi = 0;
+    char perms[8] = {0};
+    if (sscanf(maps.c_str() + pos, "%llx-%llx %7s", &lo, &hi, perms) == 3 && perms[0] == 'r' && hi > lo) out.push_back({lo, hi});
+    pos = eol + 1;
+  }
+  return out;
+}
+
+// Copia segura: process_vm_readv devuelve error (no SIGSEGV) si la memoria desaparecio a mitad.
+bool safeRead(uint64_t addr, void* dst, size_t n) {
+  iovec l{dst, n}, r{reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), n};
+  return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == static_cast<ssize_t>(n);
+}
+
+uint64_t nowMs() {
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
+
+constexpr uint64_t kFindMaxBytes = 512ull << 20, kFindMaxMs = 15000;
+constexpr size_t kFindChunk = 1 << 20, kFindCtx = 16;
 }  // namespace
 
 void nativeModules(const MemCmd& c) {
@@ -62,6 +97,55 @@ void nativeRead(const MemCmd& c) {
   f.reserve(c.max + 32);
   WireWriter w(f);
   writeNativeBytes(w, c.reqId, addr, buf.data(), c.max);
+  rep.final(f);
+}
+
+void nativeFind(const MemCmd& c) {
+  MemReply rep(c.gen, c.reqId);
+  const std::string& pat = c.pattern;
+  if (pat.empty() || pat.size() > 256) { rep.status(6, 0, 0, "patrón fuera de rango (1..256 bytes)"); return; }
+  uint32_t maxHits = std::min<uint32_t>(c.max ? c.max : 100, kNativeFindMaxHits);
+
+  std::vector<Region> regions = readableRegions(readMaps());
+  if (!c.classSig.empty()) {  // acotar a las regiones que caen dentro de los PT_LOAD del modulo
+    std::vector<NativeModule> mods, mine;
+    dl_iterate_phdr(collect, &mods);
+    for (const NativeModule& m : mods) if (m.name == c.classSig) mine.push_back(m);
+    if (mine.empty()) { rep.status(6, 0, 0, "módulo no cargado: " + c.classSig); return; }
+    std::vector<Region> in;
+    for (const Region& r : regions)
+      for (const NativeModule& m : mine) if (r.lo >= m.base && r.lo < m.base + m.size) { in.push_back(r); break; }
+    regions.swap(in);
+  }
+
+  std::vector<NativeHit> hits;
+  uint64_t scanned = 0, t0 = nowMs();
+  bool truncated = false;
+  std::vector<char> buf;
+  for (const Region& r : regions) {
+    for (uint64_t at = r.lo; at < r.hi && !truncated;) {
+      if (scanned >= kFindMaxBytes || nowMs() - t0 > kFindMaxMs) { truncated = true; break; }
+      size_t n = static_cast<size_t>(std::min<uint64_t>(kFindChunk, r.hi - at));  // nunca cruza el final de la region
+      buf.resize(n);
+      if (!safeRead(at, buf.data(), n)) break;  // la region desaparecio o no se deja leer: se abandona solo esa region
+      scanned += n;
+      for (size_t off : findInBuffer(std::string_view(buf.data(), n), pat)) {
+        uint64_t a = at + off;
+        if (a == reinterpret_cast<uintptr_t>(pat.data())) continue;  // la propia copia del patron
+        if (hits.size() >= maxHits) { truncated = true; break; }
+        uint64_t lo = std::max<uint64_t>(r.lo, a >= kFindCtx ? a - kFindCtx : 0), hi = std::min<uint64_t>(r.hi, a + pat.size() + kFindCtx);
+        NativeHit h{a, static_cast<uint8_t>(a - lo), std::vector<uint8_t>(hi - lo)};
+        if (!safeRead(lo, h.ctx.data(), h.ctx.size())) { h.ctx.clear(); h.patOff = 0; }
+        hits.push_back(std::move(h));
+      }
+      if (n == r.hi - at) break;
+      at += n - (pat.size() - 1);  // solapa pat-1 bytes para no perder un patron partido entre trozos
+    }
+    if (truncated) break;
+  }
+  std::vector<uint8_t> f;
+  WireWriter w(f);
+  writeNativeHits(w, c.reqId, truncated, scanned, hits);
   rep.final(f);
 }
 

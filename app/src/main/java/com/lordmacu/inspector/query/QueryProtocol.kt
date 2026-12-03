@@ -43,6 +43,8 @@ sealed interface QueryRequest {
     data class Modules(val pkg: String) : MemoryQuery
     /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536. */
     data class NativeRead(val pkg: String, val spec: String, val len: Int) : MemoryQuery
+    /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
+    data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int) : MemoryQuery
     data class Alloc(val pkg: String, val seconds: Int, val every: Int) : MemoryQuery
     data class Statics(val pkg: String, val cls: String, val field: Int?) : MemoryQuery
     /** [pattern] ya decodificado (texto, o dígitos hex si [hex]); [where] = bits 1 String, 2 char[], 4 byte[]. */
@@ -128,6 +130,7 @@ object QueryProtocol {
     private val CLASS_RAW = Regex("^[A-Za-z0-9_.$%-]{1,300}$")
     // nombre ya decodificado: `com.x.Y`, `[I`, `[Ljava/lang/String;`, `[[Lcom.x.Y;`
     private val CLASS_NAME = Regex("^\\[{0,255}[A-Za-z0-9_.$;/]{1,200}$")
+    private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+-]{1,128}$")
     private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
     private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
 
@@ -214,6 +217,18 @@ object QueryProtocol {
     private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
         "modules" -> if (p.size == 2) QueryRequest.Modules(pkg) else null
         "native-read" -> if (p.size == 4 && NATIVE_SPEC.matches(p[2])) p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it) } else null
+        // native-find <pkg> <patrón> [--text] [--module <lib>] [--max n]: patrón = hex (0x.. o aabbcc) o, con --text, texto %XX
+        "native-find" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--module", "--max"), setOf("--text"))?.let { o ->
+            val max = num(o["--max"], 100, 1, 200)
+            val mod = o["--module"]
+            val hex = if ("--text" in o) decodeText(p[2])?.toByteArray(Charsets.UTF_8)?.joinToString("") { "%02x".format(it) }
+                else com.lordmacu.inspector.memory.NativeMem.parseHex(p[2])?.joinToString("") { "%02x".format(it) }
+            when {
+                max == null || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
+                hex == null || hex.length > 512 -> QueryRequest.Invalid("Patrón inválido: hex en pares de dígitos (1..256 bytes) o --text con texto %XX")
+                else -> QueryRequest.NativeFind(pkg, hex, mod, max)
+            }
+        }
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
         "heap" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls ->
             opts(p, 3, setOf("--max"), setOf("--sub"))?.let { o -> num(o["--max"], 200, 1, 1000)?.let { QueryRequest.Heap(pkg, cls, it, "--sub" in o) } }

@@ -19,6 +19,17 @@ struct NativeModule {
   uint64_t base, size;
 };
 
+// Puro: offsets (en orden, solapados incluidos) donde aparece needle en hay. needle vacio o mas largo que hay = ninguno.
+std::vector<size_t> findInBuffer(std::string_view hay, std::string_view needle);
+
+struct NativeHit {
+  uint64_t addr;
+  uint8_t patOff;            // posicion del patron dentro de ctx
+  std::vector<uint8_t> ctx;  // bytes alrededor del hit (hasta 16 antes y despues)
+};
+constexpr uint32_t kNativeFindMaxHits = 200;
+void writeNativeHits(WireWriter&, uint32_t reqId, bool truncated, uint64_t scanned, const std::vector<NativeHit>&);
+
 // Tramas completas MSG_MODULES / MSG_NATIVE_BYTES. La lista se corta para caber en maxFrame.
 void writeModules(WireWriter&, uint32_t reqId, const std::vector<NativeModule>&, size_t maxFrame);
 void writeNativeBytes(WireWriter&, uint32_t reqId, uint64_t addr, const uint8_t* p, size_t n);

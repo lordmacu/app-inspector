@@ -68,6 +68,8 @@ constexpr uint8_t MSG_MODULES = 0x18;       // u32 reqId, u16 n, (str nombre, st
 constexpr uint8_t MSG_NATIVE_BYTES = 0x19;  // u32 reqId, u64 addr, u32 n, n bytes
 constexpr uint8_t CMD_MODULES = 0x99;       // u32 reqId
 constexpr uint8_t CMD_NATIVE_READ = 0x9A;   // u32 reqId, u64 addr, u32 len (<= kNativeReadMax)
+constexpr uint8_t MSG_NATIVE_HITS = 0x1A;   // u32 reqId, u8 truncated, u64 escaneados, u16 n, (u64 addr, u8 offPatron, u8 nCtx, nCtx bytes) x n
+constexpr uint8_t CMD_NATIVE_FIND = 0x9B;   // u32 reqId, u16 max, str modulo ("" = todo), u16 len (1..256), len bytes de patron
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
 constexpr uint8_t ST_AMBIGUOUS = 10, ST_EXCEPTION = 11, ST_TIMEOUT = 12;
 
