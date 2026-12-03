@@ -95,7 +95,7 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Ui -> QueryProtocol.ok(handlers.ui(req.pkg))
                 is QueryRequest.Snapshot -> QueryProtocol.ok(handlers.snapshot(req.pkg))
                 is QueryRequest.Shot -> QueryProtocol.ok(handlers.shot(req.pkg, req.id))
-                is QueryRequest.Launch -> QueryProtocol.ok(handlers.launch(req.pkg, req.trace))
+                is QueryRequest.Launch -> QueryProtocol.ok(handlers.launch(req.pkg, req.trace, req.nativeTls))
                 is QueryRequest.Reconnect -> QueryProtocol.ok(handlers.reconnect(req.pkg, req.pid))
                 is QueryRequest.Sessions ->QueryProtocol.ok(handlers.sessions(req.pkg))
                 is QueryRequest.Apps -> QueryProtocol.ok(handlers.apps(ownUid))

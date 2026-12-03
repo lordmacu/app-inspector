@@ -10,7 +10,7 @@ sealed interface QueryRequest {
     data class Shot(val pkg: String, val id: Long) : QueryRequest
     /** Tras la línea siguen [bytes] bytes del mapping.txt. */
     data class MappingPut(val pkg: String, val version: String, val bytes: Long) : QueryRequest
-    data class Launch(val pkg: String, val trace: Boolean) : QueryRequest
+    data class Launch(val pkg: String, val trace: Boolean, val nativeTls: Boolean = false) : QueryRequest
     /** Adopta el agente ya inyectado en [pid] (sin relanzar la app). */
     data class Reconnect(val pkg: String, val pid: Int) : QueryRequest
     /** [session] null = la viva (o la última guardada). */
@@ -478,7 +478,8 @@ object QueryProtocol {
             p[0] == "ui" && p.size == 2 -> QueryRequest.Ui(pkg)
             p[0] == "snapshot" && p.size == 2 -> QueryRequest.Snapshot(pkg)
             p[0] == "shot" && p.size == 3 -> p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Shot(pkg, it) }
-            p[0] == "launch" && p.size == 3 && (p[2] == "0" || p[2] == "1") -> QueryRequest.Launch(pkg, p[2] == "1")
+            p[0] == "launch" && (p.size == 3 || (p.size == 4 && p[3] == "nativetls=1")) && (p[2] == "0" || p[2] == "1") ->
+                QueryRequest.Launch(pkg, p[2] == "1", p.size == 4)
             p[0] == "reconnect" && p.size == 3 -> p[2].toIntOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Reconnect(pkg, it) }
             p[0] == "exceptions" && p.size == 3 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) ->
                 QueryRequest.Exceptions(pkg, p[2].toLongOrNull())

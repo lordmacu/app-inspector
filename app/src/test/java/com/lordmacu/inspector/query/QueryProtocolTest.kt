@@ -12,6 +12,8 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Ui("com.x"), QueryProtocol.parse("ui com.x"))
         assertEquals(QueryRequest.MappingPut("com.x", "1.0", 10), QueryProtocol.parse("mapping com.x 1.0 10"))
         assertEquals(QueryRequest.Launch("com.x", true), QueryProtocol.parse("launch com.x 1"))
+        assertEquals(QueryRequest.Launch("com.x", true, true), QueryProtocol.parse("launch com.x 1 nativetls=1"))
+        assertEquals(null, QueryProtocol.parse("launch com.x 1 nativetls=0"))
         assertNull(QueryProtocol.parse("sh -c ls"))
         assertNull(QueryProtocol.parse("screen"))
     }

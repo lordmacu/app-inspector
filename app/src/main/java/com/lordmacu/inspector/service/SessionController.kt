@@ -46,7 +46,7 @@ class SessionController(
     private val recorder: SessionRecorder,
     private val resolve: suspend (String) -> Pair<String, FilterSet>,
     /** (pkg, trace, include, exc, archivo de arranque o null). */
-    private val daemonLaunch: (String, Boolean, List<String>, Int, String?) -> Result<Int>,
+    private val daemonLaunch: (String, Boolean, List<String>, Int, String?, Boolean) -> Result<Int>,
     private val connect: (Int) -> AgentLink,
     /** Modo de excepciones del agente para esa app (0/1/2). */
     private val excMode: suspend (String) -> Int = { 1 },
@@ -95,7 +95,7 @@ class SessionController(
     }
 
     /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
-    fun launch(pkg: String, traceFromStart: Boolean) = start(pkg, traceFromStart, reconnectPid = null)
+    fun launch(pkg: String, traceFromStart: Boolean, nativeTls: Boolean = false) = start(pkg, traceFromStart, reconnectPid = null, nativeTls = nativeTls)
 
     /**
      * Tras reiniciarse el Inspector (su proceso murió con apps grabando): si [pkg] no tiene sesión en este
@@ -118,14 +118,14 @@ class SessionController(
         start(pkg, false, reconnectPid = p)
     }
 
-    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?) {
+    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?, nativeTls: Boolean = false) {
         val job: Job
         synchronized(lock) {
             val gen = (gens[pkg] ?: 0) + 1
             gens[pkg] = gen
             val prev = jobs[pkg]
             _live.update { it + (pkg to LiveSession(pkg, 0, 0, 0, trace, SessionState.STARTING, pid = reconnectPid ?: 0)) }
-            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid) }
+            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid, nativeTls) }
             jobs[pkg] = job
         }
         job.start()
@@ -137,7 +137,7 @@ class SessionController(
         if (pid > 0 && runCatching { probe(pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, msg) else fail(gen, pkg, msg)
     }
 
-    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?) {
+    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?, nativeTls: Boolean = false) {
         var link: AgentLink? = null
         var pid = reconnectPid ?: 0
         // Un solo emisor por conexión: los HOOKS_ADD (pantallas y luego capturas) salen en el orden en que se encolan.
@@ -176,7 +176,7 @@ class SessionController(
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }
                 }
-                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
+                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
             val l = try { connect(pid) } catch (e: IOException) {

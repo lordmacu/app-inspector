@@ -404,9 +404,9 @@ open class QueryHandlers(
         return ("{\"maxMs\":${s.maxMs},\"p99Ms\":${s.p99Ms},\"over15ms\":${s.over15},\"count\":${s.count}}").toByteArray()
     }
 
-    open fun launch(pkg: String, trace: Boolean): ByteArray {
+    open fun launch(pkg: String, trace: Boolean, nativeTls: Boolean = false): ByteArray {
         // Solo espera al enlace con el servicio: el arranque de la app sigue en el controlador (estado en `screen`/la burbuja).
-        val bound = runBlocking { withTimeoutOrNull(5_000) { InspectorConnection.launch(context, pkg, trace); true } }
+        val bound = runBlocking { withTimeoutOrNull(5_000) { InspectorConnection.launch(context, pkg, trace, nativeTls); true } }
             ?: throw QueryException("el servicio del Inspector no respondió en 5 s")
         val state = (InspectorConnection.service.value?.live?.value?.get(pkg)?.state ?: SessionState.STARTING).name.lowercase()
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
