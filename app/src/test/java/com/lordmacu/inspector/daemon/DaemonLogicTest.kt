@@ -200,6 +200,9 @@ class DaemonLogicTest {
         assertEquals(null, InspectorDaemon.cfgLength("status cfg=3"))
         assertEquals(12, InspectorDaemon.cfgLength("launch com.x 1 cfg=12 a."))
         assertEquals(null, InspectorDaemon.cfgLength("launch com.x 1 a. cfg=12")) // solo tras trace/exc
+        // main=1 (traza del hilo UI) va entre exc= y procs=: antes cfgLength no lo saltaba y el launch daba bad-cfg
+        assertEquals(7, InspectorDaemon.cfgLength("launch com.x 1 exc=2 main=1 procs=com.x:a nativetls=1 cfg=7 p."))
+        assertEquals(7, InspectorDaemon.cfgLength(DaemonClient.launchLine("com.x", true, listOf("p."), 0, cfgBytes = 7, traceMain = true)))
     }
 
     @Test fun ctlReadsLocalCfgWithoutFollowingLinks() {
@@ -658,6 +661,7 @@ class DaemonLogicTest {
                 a[0] == "getprop" && a[1] == "ro.hardware" -> ShellResult(0, "qcom\n")
                 a[0] == "getprop" && a[1] == "ro.debuggable" -> ShellResult(0, "$debuggable\n")
                 a[0] == "getprop" && a[1] == "ro.product.cpu.abi" -> ShellResult(0, "arm64-v8a\n")
+                a[0] == "getprop" && a[1].startsWith("wrap.") -> ShellResult(0, "\n")  // teléfono: nunca hubo wrap
                 // dumpsys con libdir legacy de forma limpia (sin '==': así substringBefore('=') aísla la ruta en los tests).
                 a[0] == "dumpsys" -> ShellResult(0, "legacyNativeLibraryDir=/data/app/com.x-1/lib\nprimaryCpuAbi=$dumpsysAbi secondaryCpuAbi=null\n")
                 a[0] == "ls" && a[1] == "-d" -> ShellResult(0, a[2] + "\n")    // la carpeta de libs existe
@@ -726,8 +730,8 @@ class DaemonLogicTest {
     @Test fun physicalUsesStealthAttachAgent() {
         val sh = physical("0")
         assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
-        // sigiloso: nunca se dejó un wrap.<pkg> con valor (clearPackageWraps lo pone en "")
-        assertTrue(sh.setprops().toString(), sh.setprops().none { it[1].startsWith("wrap.") && it[2].isNotEmpty() })
+        // sigiloso: ni un setprop wrap.* (con "" también: crearía la propiedad vacía, detectable)
+        assertTrue(sh.setprops().toString(), sh.setprops().none { it[1].startsWith("wrap.") })
         val attachCmd = sh.cmds.first { it.contains("attach-agent") }
         assertEquals("77", attachCmd[3])
         assertTrue(attachCmd[4], attachCmd[4].endsWith("=uid=10213;proc=com.x;trace=1"))

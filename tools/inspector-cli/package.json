@@ -7,7 +7,8 @@
   },
   "bin": {
     "inspector": "bin/inspector.js",
-    "app-inspector-mcp": "bin/mcp.js"
+    "app-inspector-mcp": "bin/mcp.js",
+    "inspector-web": "bin/web.js"
   },
   "scripts": {
     "test": "node --test test/*.test.js"

@@ -22,3 +22,11 @@ CLI `inspector` (y base del servidor MCP) sobre el socket de consultas del Inspe
 - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`) quita las 4 de acción: quedan 14.
 - Las respuestas se recortan a 24 KB (`lib/compact.js`); `next` sirve de `after` para la página siguiente.
 - Comandos que el Inspector conectado no conoce → `isError` "esta versión del Inspector no soporta `<comando>`".
+
+## Panel web (`bin/web.js`)
+
+`node tools/inspector-cli/bin/web.js --serial emulator-5556 [--port n] [--read-only] [--no-verify-peer]` (o `mcp.js --web [puerto]`, que lo abre en el mismo proceso del MCP y escribe la URL por stderr).
+
+- Página única (`public/index.html`) que consulta `/api/*`; cada ruta se traduce a la misma línea del socket que usa el CLI (`lib/webserver.js`, `routeReq`).
+- Solo escucha en `127.0.0.1`. Rechaza con 403 las peticiones cuyo `Host` no sea `127.0.0.1:<puerto>`/`localhost:<puerto>` (DNS rebinding) y los POST sin la cabecera `x-inspector: 1` (CSRF desde otras webs abiertas).
+- `--read-only` rechaza las acciones (reglas, puntos de parada, `undo-all`) con 403.

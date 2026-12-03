@@ -6,6 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { toolDefinitions } from '../lib/tools.js';
 import { compact } from '../lib/compact.js';
 import { query, verifyPeer, close, InspectorError, DEFAULT_SERIAL } from '../lib/transport.js';
+import { startWeb } from '../lib/webserver.js';
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
 
@@ -41,13 +42,16 @@ export function createServer({ serial = process.env.ANDROID_SERIAL || DEFAULT_SE
 }
 
 function parseArgs(argv, env = process.env) {
-  const o = { readOnly: env.APP_INSPECTOR_READ_ONLY === '1', verify: true };
+  const o = { readOnly: env.APP_INSPECTOR_READ_ONLY === '1', verify: true,
+    web: env.APP_INSPECTOR_WEB === '1', webPort: env.APP_INSPECTOR_WEB_PORT ? Number(env.APP_INSPECTOR_WEB_PORT) : 0 };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--serial') { o.serial = argv[++i]; if (!o.serial) throw new Error('falta el valor de --serial'); }
     else if (argv[i] === '--read-only') o.readOnly = true;
     else if (argv[i] === '--no-verify-peer') o.verify = false;
+    else if (argv[i] === '--web') { o.web = true; if (/^\d+$/.test(argv[i + 1] ?? '')) o.webPort = Number(argv[++i]); }
     else throw new Error(`opción desconocida: ${argv[i]}`);
   }
+  if (!Number.isInteger(o.webPort) || o.webPort < 0 || o.webPort > 65535) throw new Error('puerto del panel web no válido');
   return o;
 }
 
@@ -56,9 +60,18 @@ function isMain() {
 }
 if (isMain()) {
   let opts;
-  try { opts = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\nuso: mcp.js [--serial s] [--read-only] [--no-verify-peer]\n`); process.exit(2); }
+  try { opts = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\nuso: mcp.js [--serial s] [--read-only] [--no-verify-peer] [--web [puerto]]\n`); process.exit(2); }
   const server = createServer(opts);
-  const bye = () => close().finally(() => process.exit(0));
+  let web;
+  if (opts.web) {
+    // el panel comparte proceso, forward y verificación con el MCP; la URL va por stderr (stdout es el canal MCP)
+    // si el panel no abre (p. ej. puerto ocupado) el MCP sigue; solo se avisa por stderr
+    try {
+      web = await startWeb({ serial: opts.serial ?? (process.env.ANDROID_SERIAL || DEFAULT_SERIAL), readOnly: opts.readOnly, verify: opts.verify, port: opts.webPort });
+      process.stderr.write(`panel web: http://127.0.0.1:${web.port}\n`);
+    } catch (e) { process.stderr.write(`panel web: ${e.message}\n`); }
+  }
+  const bye = () => Promise.resolve(web?.close()).catch(() => {}).finally(() => close().finally(() => process.exit(0)));
   process.once('SIGINT', bye);
   process.once('SIGTERM', bye);
   process.stdin.once('end', bye);

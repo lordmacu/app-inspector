@@ -40,6 +40,15 @@ El *fake* de cada ranura se declara como `uintptr_t fake(uintptr_t a0, …, uint
 
 **Límite:** solo se capturan **x0..x7** (los registros de argumentos; cubren los args de casi toda función). `x8..x30` **no** se capturan: harían falta un trampolín en ensamblador. El truco es correcto en **arm64** (el dispositivo); en x86_64 el agente compila pero esta función solo se valida en arm64.
 
+**Qué funciones NO se deben enganchar en modo inline** (el original recibe solo `x0..x7` reconstruidos, y el registro del evento pisa todo lo demás antes de llamarlo):
+- las que devuelven una **estructura grande** por `x8` (p. ej. C++ que devuelve `std::string` o un struct > 16 bytes): el original escribe en una dirección basura → **SIGSEGV**;
+- las que reciben **`float`/`double`** (`v0..v7`, típico en Unity/juegos): reciben basura;
+- las que tienen **más de 8 argumentos enteros** (el 9.º va en la pila y la pila del fake es otra).
+
+Para esas usa **`--hw`**: el breakpoint de hardware no reemplaza la función, así que no altera nada de lo anterior.
+
+Los fakes no se reenganchan a sí mismos: un gancho sobre `malloc`/`write`/`memcpy` que el propio registro dispara no vuelve a emitir (guardia por hilo), y tampoco emite en un hilo que el agente está usando (`inspector_call`, armado de un evento). `clear` espera a que salgan los hilos que ya estaban dentro del fake antes de liberar la ranura.
+
 ## Localización por patrón
 
 `native-hook set` con un patrón: se leen las regiones **ejecutables** del módulo de `/proc/self/maps` (vía `process_vm_readv`, que no provoca `SIGSEGV`) y se busca la secuencia de bytes en cada una. El match debe estar en región ejecutable. Si hay más de `--max-hits` coincidencias no engancha (ambiguo). La lógica de localización (parse de patrón/dirección, regiones ejecutables del módulo, búsqueda del patrón, deref-spec) es pura y está cubierta por `agent/test/nativehookspec_test.cpp`.

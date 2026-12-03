@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>App Inspector — panel</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #0e1116; color: #d6dae0; }
+  a { color: #6cb6ff; }
+  header { position: sticky; top: 0; z-index: 2; background: #151a21; border-bottom: 1px solid #262c36; padding: 8px 12px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  .bar b { color: #fff; }
+  .muted { color: #8b949e; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #d9534f; }
+  .dot.ok { background: #3fb950; }
+  select, input, textarea, button { font: inherit; background: #0e1116; color: #d6dae0; border: 1px solid #30363d; border-radius: 6px; padding: 3px 7px; }
+  textarea { resize: vertical; }
+  button { cursor: pointer; }
+  button:hover { border-color: #6cb6ff; }
+  nav { display: flex; gap: 2px; margin-top: 8px; flex-wrap: wrap; }
+  nav button { border: 1px solid transparent; background: transparent; color: #8b949e; padding: 5px 11px; border-radius: 6px 6px 0 0; }
+  nav button.on { color: #fff; background: #0e1116; border-color: #262c36; border-bottom-color: #0e1116; }
+  main { padding: 12px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #1c222b; white-space: nowrap; vertical-align: top; }
+  th { color: #8b949e; font-weight: 600; position: sticky; top: 0; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td { background: #161b22; }
+  tr.sel td { background: #1f2630; }
+  .tag { border-radius: 4px; padding: 0 6px; font-size: 11px; }
+  .s2 { color: #3fb950; } .s3 { color: #6cb6ff; } .s4 { color: #e3b341; } .s5 { color: #f85149; }
+  .mod { color: #e3b341; }
+  .threw { color: #f85149; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #0b0e13; border: 1px solid #1c222b; border-radius: 6px; padding: 10px; margin: 6px 0; max-height: 44vh; overflow: auto; }
+  .trace .ln { white-space: pre; font-size: 12px; padding: 1px 0; }
+  .trace .en { color: #8b949e; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .scroll { max-height: 72vh; overflow: auto; border: 1px solid #1c222b; border-radius: 6px; }
+  .err { color: #f85149; }
+  .controls { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  h3 { margin: 12px 0 4px; color: #fff; font-size: 13px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .card { border: 1px solid #262c36; border-radius: 8px; padding: 12px; background: #11161d; }
+  .card h4 { margin: 0 0 10px; color: #fff; font-size: 13px; }
+  .field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+  .field > label { color: #8b949e; font-size: 11px; }
+  .field input, .field select, .field textarea { width: 100%; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .checks { display: flex; gap: 16px; margin: 2px 0 10px; color: #8b949e; }
+  .card > button { width: 100%; padding: 7px; margin-top: 2px; }
+  .hint { font-size: 11px; color: #8b949e; margin: 0 0 10px; }
+  .shot { position: relative; border: 1px solid #262c36; border-radius: 6px; overflow: hidden; background: #0b0e13; }
+  .shot img { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .boxes { position: absolute; inset: 0; }
+  .boxes > div { position: absolute; border: 1px solid rgba(108,182,255,.30); box-sizing: border-box; }
+  .boxes > div.hot { border-color: #e3b341; background: rgba(227,179,65,.18); }
+  .boxes > div.sel { border-color: #f85149; background: rgba(248,81,73,.22); }
+  .boxes > div.dim { display: none; }
+  tr.node { cursor: pointer; }
+  tr.node.hidden { display: none; }
+  tr.node.sel td { background: #1f2630; }
+  tr.node.hot td { background: #161b22; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <span><span id="dot" class="dot"></span> <b id="conn">conectando…</b></span>
+    <span class="muted">app</span>
+    <select id="pkg"></select>
+    <span class="muted">sesión</span>
+    <select id="sess"></select>
+    <span id="meta" class="muted"></span>
+    <span id="perms" class="muted"></span>
+    <span id="msg" class="err"></span>
+  </div>
+  <nav id="nav"></nav>
+</header>
+<main id="view"></main>
+
+<script>
+const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Pantalla', 'Vistas', 'Heap', 'Reglas'];
+const S = { pkg: '', sess: 'live', tab: 'Resumen', apps: [], net: [], netSel: null, netDetail: null,
+  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', heap: null, object: null, busy: false };
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const view = document.getElementById('view');
+const setMsg = (m) => { document.getElementById('msg').textContent = m || ''; };
+
+async function api(path) {
+  const r = await fetch(path);
+  const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+const q = (extra = '') => `pkg=${encodeURIComponent(S.pkg)}&session=${encodeURIComponent(S.sess)}${extra}`;
+
+// ---- barra superior ----
+async function pollTop() {
+  try {
+    const j = await api('/api/apps');
+    S.apps = j.apps || [];
+    document.getElementById('dot').classList.add('ok');
+    document.getElementById('conn').textContent = 'conectado';
+    const sel = document.getElementById('pkg');
+    if (sel.options.length !== S.apps.length || !S.apps.some((a) => a.pkg === S.pkg)) {
+      sel.innerHTML = S.apps.map((a) => `<option value="${esc(a.pkg)}">${esc(a.pkg)}${a.live ? ' ●' : ''}</option>`).join('');
+      if (!S.apps.some((a) => a.pkg === S.pkg)) { S.pkg = (S.apps.find((a) => a.live) || S.apps[0] || {}).pkg || ''; loadSessions(); }
+      sel.value = S.pkg;
+    }
+    const a = S.apps.find((x) => x.pkg === S.pkg) || {};
+    document.getElementById('meta').textContent = a.pkg ? `pid ${a.pid ?? '—'} · v${a.versionName ?? '?'} · ${a.live ? 'viva' : 'detenida'}` : '';
+    document.getElementById('perms').textContent = a.pkg ? `intervenir ${a.intervene ? '✓' : '✗'} · llamar ${a.allowCall ? '✓' : '✗'}` : '';
+  } catch (e) {
+    document.getElementById('dot').classList.remove('ok');
+    document.getElementById('conn').textContent = 'sin conexión';
+    setMsg(e.message);
+  }
+}
+async function loadSessions() {
+  const sel = document.getElementById('sess');
+  sel.innerHTML = '<option value="live">live</option>';
+  if (!S.pkg) return;
+  try {
+    const j = await api(`/api/sessions?pkg=${encodeURIComponent(S.pkg)}`);
+    const list = Array.isArray(j) ? j : (j.sessions || []); // el Inspector devuelve un array plano
+    for (const s of list) {
+      if (s.live || s.endedAt == null) continue; // la viva ya está como 'live'
+      const o = document.createElement('option'); o.value = String(s.id); o.textContent = `#${s.id}`; sel.appendChild(o);
+    }
+  } catch { /* la barra ya muestra el error */ }
+  sel.value = S.sess;
+}
+
+// ---- pestañas ----
+function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.heap = null; S.object = null; }
+function renderNav() {
+  document.getElementById('nav').innerHTML = TABS.map((t) => `<button class="${t === S.tab ? 'on' : ''}" data-t="${t}">${t}</button>`).join('');
+  document.querySelectorAll('nav button').forEach((b) => b.onclick = () => { S.tab = b.dataset.t; renderNav(); view.innerHTML = ''; pollTab(); });
+}
+
+async function pollTab() {
+  if (S.busy || !S.pkg) return;
+  S.busy = true;
+  const fresh = S.rendered !== S.tab; // primera vez en esta pestaña: se construye el esqueleto
+  // en un refresco (no fresh) preserva el scroll; si estabas al fondo (logs), te mantiene al fondo
+  let keep = null;
+  if (fresh) { view.innerHTML = ''; S.rendered = S.tab; }
+  else { const sc = view.querySelector('.scroll'); keep = sc ? { top: sc.scrollTop, bottom: sc.scrollHeight - sc.clientHeight - sc.scrollTop < 4 } : null; }
+  try {
+    await RENDER[S.tab](fresh);
+    setMsg('');
+    if (!fresh) { const sc2 = view.querySelector('.scroll'); if (sc2 && keep) sc2.scrollTop = keep.bottom ? sc2.scrollHeight : keep.top; }
+  }
+  catch (e) { setMsg(e.message); }
+  finally { S.busy = false; }
+}
+
+const RENDER = {
+  async Resumen(fresh) {
+    if (!fresh) return; // instantánea; se agrega en el navegador (el Inspector no trae el comando summary)
+    let list = [];
+    try { const sj = await api(`/api/sessions?pkg=${encodeURIComponent(S.pkg)}`); list = Array.isArray(sj) ? sj : (sj.sessions || []); }
+    catch (e) { view.innerHTML = `<h3>Resumen</h3><p class="err">${esc(e.message)}</p>`; return; }
+    const sess = list.find((s) => s.endedAt == null) || list[0] || {};
+    let reqs = [];
+    try { const nj = await api(`/api/net?${q()}`); reqs = nj.requests || nj.rows || []; } catch { /* la red puede no estar */ }
+    const app = S.apps.find((a) => a.pkg === S.pkg) || {};
+    const ms = sess.startedAt ? Date.now() - sess.startedAt : null;
+    const dur = ms == null ? '—' : ms < 60000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60000)} min`;
+    const started = sess.startedAt ? new Date(sess.startedAt).toLocaleString() : '—';
+    const byMethod = {};
+    for (const r of reqs) byMethod[r.method] = (byMethod[r.method] || 0) + 1;
+    const methods = Object.entries(byMethod).map(([m, n]) => `${esc(m)} ${n}`).join(' · ') || '—';
+    const errs = reqs.filter((r) => (r.status || 0) >= 400).length;
+    const libs = (sess.nativeLibs || []).map((l) => esc(l.name)).join(', ') || '—';
+    const row = (k, v) => `<tr><td class="muted">${k}</td><td>${v}</td></tr>`;
+    view.innerHTML = `<div class="controls"><button id="sref">refrescar</button></div>
+      <h3>Resumen — ${esc(S.pkg)}</h3>
+      <table>
+        ${row('estado', app.live ? 'viva' : 'detenida')}
+        ${row('pid', esc(sess.pid ?? app.pid ?? '—'))}
+        ${row('versión', esc(sess.versionName ?? app.versionName ?? '—'))}
+        ${row('sesión viva', sess.id ? '#' + sess.id : '—')}
+        ${row('inició', `${esc(started)} (${dur})`)}
+        ${row('eventos capturados', esc(sess.events ?? '—'))}
+        ${row('hooks instalados', esc(sess.hooks ?? '—'))}
+        ${row('eventos descartados', esc(sess.dropped ?? '—'))}
+        ${row('peticiones de red', `${reqs.length}${errs ? ` (${errs} con error ≥400)` : ''}`)}
+        ${row('métodos HTTP', methods)}
+        ${row('libs nativas', libs)}
+        ${row('sesiones totales', list.length)}
+      </table>
+      <p class="muted">Agregado en el panel desde la sesión viva y la red (esta versión del Inspector no implementa <code>summary</code>).</p>`;
+    document.getElementById('sref').onclick = () => { S.rendered = null; pollTab(); };
+  },
+
+  async Red(fresh) {
+    // el detalle (#netd) se construye una vez y SOLO cambia al pulsar una fila: el poll nunca lo recrea, así no se te reinicia el scroll
+    if (fresh) view.innerHTML = `<div class="split"><div id="netlist"></div>
+      <div id="netd">${S.netDetail ? detailHtml(S.netDetail) : '<span class="muted">elige una petición</span>'}</div></div>`;
+    const j = await api(`/api/net?${q()}`);
+    S.net = j.requests || j.rows || [];
+    const sc = (st) => `s${String(st || 0).charAt(0) || 0}`;
+    const rows = S.net.map((r) => `<tr class="row ${r.id === S.netSel ? 'sel' : ''}" data-id="${r.id}">
+      <td>${r.id}</td><td>${esc(r.method)}</td><td>${esc(r.url)}</td>
+      <td class="${sc(r.status)}">${r.status ?? '—'}</td><td>${r.ms ?? ''}</td><td>${r.modified ? '<span class="mod">✎</span>' : ''}</td></tr>`).join('');
+    document.getElementById('netlist').innerHTML = `<div class="scroll"><table>
+      <tr><th>#</th><th>método</th><th>URL</th><th>estado</th><th>ms</th><th>mod</th></tr>${rows || '<tr><td colspan=6 class=muted>sin peticiones</td></tr>'}</table></div>`;
+    document.querySelectorAll('#netlist tr.row').forEach((tr) => tr.onclick = async () => {
+      S.netSel = Number(tr.dataset.id);
+      document.querySelectorAll('#netlist tr.row').forEach((x) => x.classList.toggle('sel', Number(x.dataset.id) === S.netSel));
+      try { S.netDetail = await api(`/api/net/${S.netSel}?${q()}`); } catch (e) { S.netDetail = { error: e.message }; }
+      document.getElementById('netd').innerHTML = detailHtml(S.netDetail);
+    });
+    function detailHtml(d) { return `<h3>Petición #${esc(d.id ?? S.netSel)}</h3><pre>${esc(JSON.stringify(d, null, 2))}</pre>`; }
+  },
+
+  async Traza() {
+    const j = await api(`/api/trace?${q(`&after=${S.traceSeq}&limit=200`)}`);
+    for (const e of j.events || []) S.trace.push(e);
+    if (typeof j.next === 'number') S.traceSeq = j.next;
+    if (S.trace.length > 800) S.trace = S.trace.slice(-800);
+    const lines = S.trace.map((e) => {
+      const pad = '  '.repeat(Math.min(e.depth || 0, 30));
+      const sig = e.kind === 'exit' ? `← ${esc(e.method)}${e.ret ? ' = ' + esc(e.ret) : ''}` : `${esc(e.method)}(${esc(e.args)})`;
+      return `<div class="ln ${e.threw ? 'threw' : ''}"><span class="en">${e.seq} ${esc(e.thread || e.tid)} </span>${pad}${e.kind === 'enter' ? '→ ' : e.kind === 'exit' ? '' : '· '}${sig}${e.threw ? '  ⚠ threw' : ''}</div>`;
+    }).join('');
+    view.innerHTML = `<h3>Traza de métodos <span class="muted">(${S.trace.length} eventos, se autodesplaza)</span></h3><div class="scroll trace" id="tl">${lines || '<span class="muted">sin eventos de traza (¿lanzaste con --trace?)</span>'}</div>`;
+    const tl = document.getElementById('tl'); if (tl) tl.scrollTop = tl.scrollHeight;
+  },
+
+  async Eventos(fresh) {
+    if (fresh) { // controles e input: una sola vez, así no pierdes el foco ni el texto en cada poll
+      view.innerHTML = `<div class="controls">categoría <input id="cat" value="${esc(S.eventCat)}" placeholder="todas (p. ej. net)"> <button id="cg">filtrar</button></div>
+        <div class="scroll" id="el"></div>`;
+      document.getElementById('cg').onclick = () => { S.eventCat = document.getElementById('cat').value.trim(); S.events = []; S.eventSeq = 0; pollTab(); };
+    }
+    const j = await api(`/api/events?${q(`&after=${S.eventSeq}&limit=200${S.eventCat ? `&category=${encodeURIComponent(S.eventCat)}` : ''}`)}`);
+    for (const e of j.events || []) S.events.push(e);
+    if (typeof j.next === 'number') S.eventSeq = j.next;
+    if (S.events.length > 800) S.events = S.events.slice(-800);
+    const rows = S.events.map((e) => `<tr><td>${e.seq}</td><td class="muted">${esc(e.category)}</td><td>${esc(e.name)}</td><td>${esc(e.text)}</td></tr>`).join('');
+    document.getElementById('el').innerHTML = `<table><tr><th>#</th><th>cat</th><th>nombre</th><th>texto</th></tr>${rows || '<tr><td colspan=4 class=muted>sin eventos</td></tr>'}</table>`;
+  },
+
+  async Pantalla() {
+    const j = await api(`/api/screen?pkg=${encodeURIComponent(S.pkg)}`);
+    const cur = (j.current || []).map((c) => `<tr><td>${esc(c.kind)}</td><td>${esc(c.realName || c.name)}</td><td class="muted">${c.since ?? ''}</td></tr>`).join('');
+    const taps = (j.taps || []).map((t) => `<tr><td>${esc(JSON.stringify(t))}</td></tr>`).join('');
+    view.innerHTML = `<h3>Pantalla actual <span class="muted">(marcas perdidas: ${j.droppedMarks ?? 0})</span></h3>
+      <table><tr><th>tipo</th><th>nombre</th><th>desde</th></tr>${cur || '<tr><td colspan=3 class=muted>—</td></tr>'}</table>
+      <h3>Toques (${(j.taps || []).length})</h3><div class="scroll"><table>${taps || '<tr><td class=muted>sin toques</td></tr>'}</table></div>
+      <h3>Spans (${(j.spans || []).length})</h3><pre>${esc(JSON.stringify(j.spans || [], null, 2))}</pre>`;
+  },
+
+  async Vistas(fresh) {
+    if (!fresh) return; // instantánea: no se re-renderiza en cada poll; usa "refrescar"
+    const enc = encodeURIComponent(S.pkg);
+    let j;
+    try { j = await api(`/api/snapshot?${q()}`); }
+    catch { try { j = await api(`/api/ui?pkg=${enc}`); } catch (e2) { view.innerHTML = `<h3>Árbol de vistas</h3><p class="err">${esc(e2.message)}</p>`; return; } }
+    const nodes = j.nodes || [];
+    const root = nodes.find((n) => n.parent === -1) || nodes[0] || {};
+    const W = root.r || 1080, H = root.b || 2400;
+    const hasShot = !!(j.id && j.png);
+    const boxes = nodes.map((n, i) => `<div id="b${i}" style="left:${(n.l / W * 100).toFixed(3)}%;top:${(n.t / H * 100).toFixed(3)}%;width:${((n.r - n.l) / W * 100).toFixed(3)}%;height:${((n.b - n.t) / H * 100).toFixed(3)}%"></div>`).join('');
+    const rows = nodes.map((n, i) => `<tr class="node" id="r${i}">
+      <td style="padding-left:${6 + (n.depth || 0) * 12}px">${esc((n.cls || '').replace(/^.*\./, ''))}</td>
+      <td>${esc(n.viewId || '')}</td><td>${esc(n.text || n.desc || '')}</td></tr>`).join('');
+    const w = 300, h = Math.round(w * H / W);
+    const shot = `<div class="shot" style="width:${w}px;height:${h}px">${hasShot ? `<img src="/api/shot?pkg=${enc}&id=${j.id}" onerror="this.remove()">` : ''}<div class="boxes">${boxes}</div></div>${hasShot ? '' : '<p class="muted">sin captura de pantalla</p>'}`;
+    view.innerHTML = `<div class="controls"><button id="uiref">refrescar</button>
+        <input id="uif" placeholder="filtrar clase / id / texto" size="26">
+        <label><input type="checkbox" id="uivis"> solo visibles</label>
+        <span class="muted">${nodes.length} nodos${j.truncated ? ' · recortado' : ''}${hasShot ? '' : ' · sin captura'}</span></div>
+      <div class="split" style="grid-template-columns:${w + 4}px 1fr">
+        <div>${shot}</div>
+        <div class="scroll" style="max-height:76vh"><table><tr><th>clase</th><th>id</th><th>texto</th></tr>${rows || '<tr><td colspan=3 class=muted>sin nodos</td></tr>'}</table></div>
+      </div>`;
+    document.getElementById('uiref').onclick = () => { S.rendered = null; pollTab(); };
+    const byId = (p, i) => document.getElementById(p + i);
+    const select = (i) => {
+      view.querySelectorAll('.boxes .sel, tr.node.sel').forEach((e) => e.classList.remove('sel'));
+      byId('r', i)?.classList.add('sel'); byId('b', i)?.classList.add('sel'); byId('r', i)?.scrollIntoView({ block: 'nearest' });
+    };
+    nodes.forEach((n, i) => {
+      const row = byId('r', i), box = byId('b', i);
+      const hot = (on) => { row.classList.toggle('hot', on); box?.classList.toggle('hot', on); };
+      row.onmouseenter = () => hot(true); row.onmouseleave = () => hot(false); row.onclick = () => select(i);
+      if (box) { box.onmouseenter = () => { hot(true); row.scrollIntoView({ block: 'nearest' }); }; box.onmouseleave = () => hot(false); box.onclick = () => select(i); }
+    });
+    const applyFilter = () => {
+      const f = document.getElementById('uif').value.trim().toLowerCase(), vis = document.getElementById('uivis').checked;
+      nodes.forEach((n, i) => {
+        const hay = `${n.cls || ''} ${n.viewId || ''} ${n.text || ''} ${n.desc || ''}`.toLowerCase();
+        const show = (!f || hay.includes(f)) && (!vis || n.visible !== false);
+        byId('r', i).classList.toggle('hidden', !show); byId('b', i)?.classList.toggle('dim', !show);
+      });
+    };
+    document.getElementById('uif').oninput = applyFilter;
+    document.getElementById('uivis').onchange = applyFilter;
+  },
+
+  async Heap(fresh) {
+    if (!fresh) return; // no es un stream: se consulta con el botón, no en cada poll (si no, se borraría lo que escribes)
+    view.innerHTML = `<div class="controls">clase <input id="hc" value="${esc(S.heapCls || '')}" placeholder="p. ej. java.lang.String" size="40"> <button id="hb">buscar</button></div>
+      <div class="split"><div id="hl">${S.heap ? heapHtml(S.heap) : '<span class="muted">busca instancias de una clase</span>'}</div>
+      <div id="ol">${S.object ? objHtml(S.object) : ''}</div></div>`;
+    document.getElementById('hb').onclick = async () => {
+      S.heapCls = document.getElementById('hc').value.trim();
+      if (!S.heapCls) return;
+      try { S.heap = await api(`/api/heap?pkg=${encodeURIComponent(S.pkg)}&class=${encodeURIComponent(S.heapCls)}`); }
+      catch (e) { S.heap = { error: e.message }; }
+      S.object = null; renderHeap();
+    };
+    bindHeap();
+    function heapHtml(h) {
+      if (h.error) return `<span class="err">${esc(h.error)}</span>`;
+      const objs = h.objects || [];
+      const rows = objs.map((o) => `<tr class="row" data-ref="${esc(o.handle)}"><td>${esc(o.handle)}</td><td>${esc(o.class || o.cls || '')}</td><td class="muted">${esc(o.size ?? '')}</td><td class="muted">${o.hashHex ? '@' + esc(o.hashHex) : ''}</td></tr>`).join('');
+      return `<h3>Instancias <span class="muted">(${h.total ?? objs.length}${h.truncated ? ', recortado' : ''})</span></h3><div class="scroll"><table><tr><th>handle</th><th>clase</th><th>tam</th><th>hash</th></tr>${rows || '<tr><td colspan=4 class=muted>ninguna</td></tr>'}</table></div>`;
+    }
+    function objHtml(o) { return `<h3>Objeto</h3><pre>${esc(JSON.stringify(o, null, 2))}</pre>`; }
+    function renderHeap() { document.getElementById('hl').innerHTML = heapHtml(S.heap); document.getElementById('ol').innerHTML = S.object ? objHtml(S.object) : ''; bindHeap(); }
+    function bindHeap() {
+      document.querySelectorAll('#hl tr.row').forEach((tr) => tr.onclick = async () => {
+        try { S.object = await api(`/api/object?pkg=${encodeURIComponent(S.pkg)}&ref=${encodeURIComponent(tr.dataset.ref)}`); }
+        catch (e) { S.object = { error: e.message }; }
+        document.getElementById('ol').innerHTML = objHtml(S.object);
+      });
+    }
+  },
+
+  async Reglas(fresh) {
+    if (!fresh) return; // tiene formularios: no se re-renderiza en cada poll (perderías lo escrito)
+    const el = (id) => document.getElementById(id);
+    const v = (id) => el(id).value.trim();
+    view.innerHTML = `
+      <p class="hint">Requiere <b>"Permitir intervenir"</b> activado en el Inspector. Las reglas cambian la app hasta pulsar "deshacer todo".</p>
+      <div class="cards">
+        <div class="card">
+          <h4>Regla de valor</h4>
+          <div class="field"><label>Tipo</label><select id="rvk"><option value="return">return (valor de retorno)</option><option value="arg">arg (argumento)</option></select></div>
+          <div class="field"><label>Método</label><input id="rmethod" placeholder="Clase.método"></div>
+          <div class="row2">
+            <div class="field"><label>Índice de arg</label><input id="rarg" placeholder="solo para arg"></div>
+            <div class="field"><label>Valor</label><input id="rvalue" placeholder="true · 42 · texto"></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label>Firma (opc)</label><input id="rsig" placeholder="descriptor"></div>
+            <div class="field"><label>Condición (opc)</label><input id="rif"></div>
+          </div>
+          <div class="checks"><label><input type="checkbox" id="ronce"> una vez</label></div>
+          <button id="raddb">Añadir regla de valor</button>
+        </div>
+        <div class="card">
+          <h4>Regla de red</h4>
+          <div class="field"><label>Método HTTP</label><input id="nmethod" placeholder="GET · POST · *"></div>
+          <div class="field"><label>Patrón de URL</label><input id="npattern" placeholder="p. ej. /api/login"></div>
+          <div class="field"><label>Status (opc)</label><input id="nstatus" placeholder="p. ej. 500"></div>
+          <div class="field"><label>Cuerpo de respuesta (opc)</label><textarea id="nbody" rows="3" placeholder="lo que devolverá la app"></textarea></div>
+          <div class="checks"><label><input type="checkbox" id="nonce"> una vez</label></div>
+          <button id="naddb">Añadir regla de red</button>
+        </div>
+        <div class="card">
+          <h4>Punto de parada</h4>
+          <div class="field"><label>Método</label><input id="bmethod" placeholder="Clase.método"></div>
+          <div class="row2">
+            <div class="field"><label>Firma (opc)</label><input id="bsig"></div>
+            <div class="field"><label>Línea (opc)</label><input id="bline"></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label>Timeout s (opc)</label><input id="btimeout"></div>
+            <div class="field"><label>Condición (opc)</label><input id="bif"></div>
+          </div>
+          <div class="checks"><label><input type="checkbox" id="bonce"> una vez</label><label><input type="checkbox" id="bmain"> hilo main</label></div>
+          <button id="baddb">Añadir punto de parada</button>
+        </div>
+      </div>
+      <div class="controls"><button id="ivref">actualizar lista</button> <button id="undo">deshacer todo</button> <span id="ur" class="muted"></span></div>
+      <div id="ivlist"></div>`;
+
+    const post = async (path, params) => {
+      const ur = el('ur');
+      const qs = new URLSearchParams({ pkg: S.pkg, ...params });
+      try {
+        const r = await fetch(`${path}?${qs}`, { method: 'POST', headers: { 'x-inspector': '1' } });
+        const d = await r.json().catch(() => ({}));
+        ur.textContent = r.ok ? 'ok' : (d.error || `HTTP ${r.status}`); ur.className = r.ok ? 'muted' : 'err';
+      } catch (e) { ur.textContent = e.message; ur.className = 'err'; }
+      loadList();
+    };
+    el('raddb').onclick = () => {
+      const p = { valueKind: el('rvk').value, method: v('rmethod'), value: v('rvalue') };
+      if (el('rvk').value === 'arg') p.argIndex = v('rarg');
+      if (v('rsig')) p.sig = v('rsig');
+      if (v('rif')) p.condition = v('rif');
+      if (el('ronce').checked) p.once = '1';
+      post('/api/rule/add', p);
+    };
+    el('naddb').onclick = () => {
+      const p = { httpMethod: v('nmethod'), pattern: v('npattern'), body: v('nbody') };
+      if (v('nstatus')) p.status = v('nstatus');
+      if (el('nonce').checked) p.once = '1';
+      post('/api/netrule/add', p);
+    };
+    el('baddb').onclick = () => {
+      const p = { method: v('bmethod') };
+      if (v('bsig')) p.sig = v('bsig');
+      if (v('bline')) p.line = v('bline');
+      if (v('btimeout')) p.timeoutSeconds = v('btimeout');
+      if (v('bif')) p.condition = v('bif');
+      if (el('bonce').checked) p.once = '1';
+      if (el('bmain').checked) p.main = '1';
+      post('/api/bp/set', p);
+    };
+    el('undo').onclick = () => post('/api/undo-all', {});
+    el('ivref').onclick = () => loadList();
+    await loadList();
+
+    async function loadList() {
+      let j;
+      try { j = await api(`/api/intervene?pkg=${encodeURIComponent(S.pkg)}`); }
+      catch (e) { el('ivlist').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+      const arr = (x, key) => Array.isArray(x) ? x : (x && x[key]) || [];
+      const errOf = (x) => x && x.error ? `<p class="err">${esc(x.error)}</p>` : '';
+      const sec = (title, items, kind) => {
+        const rows = items.map((it) => `<tr><td>${esc(it.id ?? '')}</td><td>${esc(JSON.stringify(it))}</td><td>${it.id != null ? `<button class="del" data-kind="${kind}" data-id="${it.id}">borrar</button>` : ''}</td></tr>`).join('');
+        return `<h3>${title} (${items.length})</h3><div class="scroll"><table>${rows || '<tr><td class="muted">ninguna</td></tr>'}</table></div>`;
+      };
+      el('ivlist').innerHTML =
+        errOf(j.rules) + sec('Reglas de valor', arr(j.rules, 'rules'), 'rule') +
+        errOf(j.netRules) + sec('Reglas de red', arr(j.netRules, 'netRules'), 'netrule') +
+        errOf(j.bp) + sec('Puntos de parada', arr(j.bp, 'breakpoints'), 'bp') +
+        (arr(j.bp, 'parked').length ? `<h3>Hilos pausados (${arr(j.bp, 'parked').length})</h3><pre>${esc(JSON.stringify(arr(j.bp, 'parked'), null, 2))}</pre>` : '');
+      el('ivlist').querySelectorAll('button.del').forEach((b) => b.onclick = () => post(`/api/${b.dataset.kind}/clear`, { id: b.dataset.id }));
+    }
+  },
+};
+
+// ---- arranque ----
+document.getElementById('pkg').onchange = (e) => { S.pkg = e.target.value; S.sess = 'live'; resetStreams(); loadSessions(); view.innerHTML = ''; pollTab(); };
+document.getElementById('sess').onchange = (e) => { S.sess = e.target.value; resetStreams(); view.innerHTML = ''; pollTab(); };
+renderNav();
+pollTop();
+setInterval(pollTop, 2500);
+setInterval(pollTab, 1500);
+</script>
+</body>
+</html>

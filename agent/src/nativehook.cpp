@@ -45,6 +45,7 @@ struct Slot {
   std::vector<DumpReg> dump;
   std::string desc;
   std::atomic<uint64_t> hits{0};
+  std::atomic<int> inflight{0};  // hilos entre la entrada al fake y la llamada al original (leen orig/dump/desc)
 };
 
 Slot gSlots[kNhookSlots];
@@ -126,10 +127,17 @@ void emitHit(Slot& s, const uintptr_t* a) {
 // real no use se ignoran; no hay argumentos en pila que limpiar para x0..x7).
 uintptr_t dispatch(int slot, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5,
                    uintptr_t a6, uintptr_t a7) {
+  static thread_local bool tInHit;  // reentrada: el gancho sobre malloc/write/memcpy lo dispara el propio emitHit
   Slot& s = gSlots[slot];
+  s.inflight.fetch_add(1, std::memory_order_acq_rel);
   Fn8 orig = waitOrig(s);
-  const uintptr_t a[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
-  emitHit(s, a);
+  if (!tInHit) {
+    tInHit = true;
+    const uintptr_t a[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    emitHit(s, a);
+    tInHit = false;
+  }
+  s.inflight.fetch_sub(1, std::memory_order_acq_rel);
   return orig(a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
@@ -237,8 +245,10 @@ bool clearSlot(int i) {
     return ok;
   }
   DobbyDestroy(s.addr);  // restaura el codigo original; sin nuevas entradas al fake tras esto
+  // Los que ya entraron siguen usando orig/dump/desc: se espera a que salgan antes de liberar la ranura (reuso).
+  // orig NO se anula: Dobby nunca libera el trampolin y un rezagado debe poder llamar al original correcto.
+  for (int spins = 0; s.inflight.load(std::memory_order_acquire) > 0 && spins < 20000; spins++) sched_yield();
   s.used.store(false, std::memory_order_release);
-  s.orig.store(nullptr, std::memory_order_release);
   gInstalled.fetch_sub(1, std::memory_order_acq_rel);
   LOGI("nhook#%d: desenganchado (%s)", i, s.desc.c_str());
   return true;
@@ -380,6 +390,14 @@ void nativeHookList(const MemCmd& c) {
   }
   w.end();
   rep.final(f);
+}
+
+size_t nativeHookClearAll() {
+  std::lock_guard<std::mutex> g(gMu);
+  size_t n = 0;
+  for (int i = 0; i < static_cast<int>(kNhookSlots); i++)
+    if (clearSlot(i)) n++;
+  return n;
 }
 
 size_t nativeHookInstalled() noexcept { return static_cast<size_t>(gInstalled.load(std::memory_order_acquire)) + hwHookInstalled(); }  // incluye los de hardware (compuerta de emision)

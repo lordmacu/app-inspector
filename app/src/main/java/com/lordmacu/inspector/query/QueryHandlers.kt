@@ -414,6 +414,9 @@ open class QueryHandlers(
     }
 
     open fun reconnect(pkg: String, pid: Int): ByteArray {
+        // como launch (el daemon da not-enabled): sin esto una app deshabilitada con agente vivo seguía inspeccionable
+        val settings = com.lordmacu.inspector.store.InspectorSettings.getInstance(context)
+        if (pkg !in runBlocking { settings.enabledApps.first() }) throw QueryException("$pkg no está habilitada en el Inspector")
         val svc = service()
         svc.reconnect(pkg, pid)
         return "{\"pkg\":${Json.quote(pkg)},\"pid\":$pid,\"started\":true}".toByteArray()

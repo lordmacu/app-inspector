@@ -18,4 +18,7 @@ void nativeHookList(const MemCmd& c);
 // Ranuras ocupadas (compuerta de emision: no se emiten HOOK si no hay ganchos instalados).
 size_t nativeHookInstalled() noexcept;
 
+// Quita todos (inline y hw); parte NativeHooks de "deshacer todo" (iv undo-all, permiso apagado, desconexion).
+size_t nativeHookClearAll();
+
 }  // namespace insp

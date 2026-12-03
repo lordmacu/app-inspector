@@ -90,7 +90,7 @@ function once(port, line, body, timeoutMs) {
   });
 }
 
-function parse(buf) {
+function parse(buf, raw = false) {
   if (buf.length === 0) throw new InspectorError(EOF_MSG, 3);
   const nl = buf.indexOf(10);
   if (nl < 0 || nl > 300) throw new InspectorError('respuesta incompleta del Inspector', 3);
@@ -101,6 +101,7 @@ function parse(buf) {
   const n = Number(m[1]);
   const payload = buf.subarray(nl + 1);
   if (payload.length < n) throw new InspectorError('respuesta incompleta del Inspector', 3);
+  if (raw) return payload.subarray(0, n); // bytes crudos (p. ej. PNG de `shot`): no se parsea JSON
   try { return JSON.parse(payload.subarray(0, n).toString('utf8')); }
   catch { throw new InspectorError('el Inspector devolvió un JSON no válido', 4); }
 }
@@ -113,7 +114,7 @@ async function toBuffer(body) {
 }
 
 /** timeoutMs es el plazo TOTAL (incluye reintentos y esperas). */
-export async function query(line, { serial = process.env.ANDROID_SERIAL || DEFAULT_SERIAL, body, timeoutMs = 30_000, port } = {}) {
+export async function query(line, { serial = process.env.ANDROID_SERIAL || DEFAULT_SERIAL, body, timeoutMs = 30_000, port, raw = false } = {}) {
   if (Buffer.byteLength(line) >= MAX_LINE) throw new InspectorError(`el pedido es demasiado largo (máx. ${MAX_LINE - 1} bytes)`, 2);
   const deadline = Date.now() + timeoutMs;
   const left = () => {
@@ -139,7 +140,7 @@ export async function query(line, { serial = process.env.ANDROID_SERIAL || DEFAU
       if (busy++ < 3) { await new Promise((r) => setTimeout(r, Math.min(200, left()))); continue; }
       throw new InspectorError(buf.toString('utf8').trim().slice(4), 3);
     }
-    return parse(buf);
+    return parse(buf, raw);
   }
 }
 

@@ -463,6 +463,9 @@ void clearInterrupt(JNIEnv* jni) {
 }
 
 void runOne(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c) {
+  // Todo el comando bajo la guardia: clearInterrupt, sendEmptyMessage y removeMessages tambien corren Java en este hilo
+  // y un punto de parada del usuario en enqueueMessage aparcaria a inspector-call (y bloquearia todos los CALL).
+  struct Busy { Busy() { apiBusyBegin(); } ~Busy() { apiBusyEnd(); } } busy;
   bool main = (c.flags & API_ON_MAIN) != 0;
   uint64_t timeout = c.timeoutMs ? c.timeoutMs : kDefaultTimeoutMs;
   gCurGen.store(c.gen);
@@ -491,10 +494,8 @@ void runOne(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c) {
       gExpire.finish(c.reqId);
     }
   } else {
-    apiBusyBegin();
     CallOut out;
     invoke(ti, jni, c, out);
-    apiBusyEnd();
     complete(c, out);
   }
   gIsMain.store(false);

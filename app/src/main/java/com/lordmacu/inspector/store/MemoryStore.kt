@@ -50,6 +50,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
             st.bindLong(1, sessionId); st.bindLong(2, id); st.bindString(3, r.classSig); st.bindLong(4, r.count); st.bindLong(5, r.bytes)
             st.executeInsert()
         }
+        st.close()  // compileStatement no se cierra solo
         id
     }
 
@@ -84,6 +85,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
             st.bindString(14, retainersJson(h.retainers))
             st.executeInsert()
         }
+        st.close()  // compileStatement no se cierra solo
         id
     }
 
@@ -101,6 +103,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
         }
         r.classes.forEach { row(it.classSig, "", it.count, it.bytes) }
         r.sites.forEach { s -> row(s.classSig, framesJson(s.frames), s.count, s.bytes) }
+        st.close()  // compileStatement no se cierra solo
         id
     }
 

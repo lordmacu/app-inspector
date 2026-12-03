@@ -1,0 +1,91 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { routeReq, startWeb, trusted } from '../lib/webserver.js';
+import { close } from '../lib/transport.js';
+import { startFakeServer, makeFakeAdb } from './fake-server.js';
+
+const PKG = 'com.lordmacu.fixture';
+const q = (s = '') => new URLSearchParams(s);
+const line = (routed) => routed.ops[0].req.line;
+
+test('routeReq: lectura mapea a la operación correcta', () => {
+  assert.equal(line(routeReq('GET', '/api/apps', q())), 'apps');
+  assert.equal(line(routeReq('GET', '/api/sessions', q(`pkg=${PKG}`))), `sessions ${PKG}`);
+  assert.equal(line(routeReq('GET', '/api/net', q(`pkg=${PKG}`))), `net ${PKG} live`);
+  assert.equal(line(routeReq('GET', '/api/net', q(`pkg=${PKG}&url=api`))), `net ${PKG} live --url api`);
+  assert.equal(line(routeReq('GET', '/api/net/13', q(`pkg=${PKG}`))), `net-get ${PKG} live 13 --max-body 8192`);
+  assert.equal(line(routeReq('GET', '/api/trace', q(`pkg=${PKG}&after=5`))), `trace ${PKG} live --after 5 --limit 200`);
+  assert.equal(line(routeReq('GET', '/api/events', q(`pkg=${PKG}&category=net`))), `events ${PKG} live --category net --limit 200`);
+  assert.equal(line(routeReq('GET', '/api/screen', q(`pkg=${PKG}`))), `screen ${PKG}`);
+  assert.equal(line(routeReq('GET', '/api/ui', q(`pkg=${PKG}`))), `ui ${PKG}`);
+  assert.equal(line(routeReq('GET', '/api/heap', q(`pkg=${PKG}&class=a.B`))), `heap ${PKG} a.B --max 50`);
+  assert.equal(line(routeReq('GET', '/api/object', q(`pkg=${PKG}&ref=1`))), `object ${PKG} 1`);
+});
+
+test('routeReq: sesión explícita, intervene combina tres, y validaciones', () => {
+  assert.equal(line(routeReq('GET', '/api/summary', q(`pkg=${PKG}&session=7`))), `summary ${PKG} 7`);
+  const iv = routeReq('GET', '/api/intervene', q(`pkg=${PKG}`));
+  assert.deepEqual(iv.ops.map((o) => o.key), ['bp', 'rules', 'netRules']);
+  assert.equal(iv.ops[2].req.line, `net-rule ${PKG} list`);
+  assert.equal(routeReq('GET', '/api/net/0', q(`pkg=${PKG}`)).status, 400);
+  assert.equal(routeReq('GET', '/api/heap', q(`pkg=${PKG}`)).error, 'falta class');
+  assert.equal(routeReq('GET', '/api/nope', q()).status, 404);
+  assert.equal(routeReq('GET', '/api/sessions', q()).status, 400); // sin pkg: ops valida
+});
+
+test('routeReq: undo-all respeta solo lectura', () => {
+  assert.equal(routeReq('POST', '/api/undo-all', q(`pkg=${PKG}`), { readOnly: true }).status, 403);
+  assert.equal(line(routeReq('POST', '/api/undo-all', q(`pkg=${PKG}`))), `iv ${PKG} undo-all`);
+});
+
+test('routeReq: acciones de intervención construyen la línea y respetan solo lectura', () => {
+  const PR = (path, extra) => routeReq('POST', path, q(`pkg=${PKG}&${extra}`));
+  assert.equal(line(PR('/api/rule/add', 'valueKind=return&method=a.B.c&value=5')), `rule ${PKG} return a.B.c 5`);
+  assert.equal(line(PR('/api/rule/add', 'valueKind=arg&method=a.B.c&argIndex=0&value=5&once=1')), `rule ${PKG} arg a.B.c 0 5 --once`);
+  assert.equal(line(PR('/api/netrule/add', 'httpMethod=GET&pattern=api&status=500&body=hi')), `net-rule ${PKG} GET api --status 500 --body hi`);
+  assert.equal(line(PR('/api/bp/set', 'method=a.B.c&line=10&main=1')), `bp ${PKG} set a.B.c --line 10 --main`);
+  assert.equal(line(PR('/api/bp/clear', 'id=2')), `bp ${PKG} clear 2`);
+  assert.equal(routeReq('POST', '/api/rule/add', q(`pkg=${PKG}&valueKind=return&method=a.B.c&value=5`), { readOnly: true }).status, 403);
+  assert.equal(PR('/api/bp/set', 'line=10').status, 400); // falta method
+});
+
+test('startWeb sirve la página y responde /api por el socket', async () => {
+  const fake = await startFakeServer();
+  const adb = makeFakeAdb(fake.port);
+  const prev = { ADB_PATH: process.env.ADB_PATH, SERIAL: process.env.ANDROID_SERIAL };
+  process.env.ADB_PATH = adb.path;
+  process.env.ANDROID_SERIAL = 'emulator-5556';
+  const web = await startWeb({ serial: 'emulator-5556', verify: false });
+  try {
+    const page = await fetch(`http://127.0.0.1:${web.port}/`);
+    assert.match(page.headers.get('content-type'), /text\/html/);
+    const apps = await (await fetch(`http://127.0.0.1:${web.port}/api/apps`)).json();
+    assert.equal(apps.apps[0].pkg, PKG);
+    const net = await (await fetch(`http://127.0.0.1:${web.port}/api/net?pkg=${PKG}`)).json();
+    assert.equal(net.rows[0].method, 'GET');
+  } finally {
+    await web.close();
+    await close();
+    await fake.close();
+    process.env.ADB_PATH = prev.ADB_PATH ?? '';
+    process.env.ANDROID_SERIAL = prev.SERIAL ?? '';
+  }
+});
+
+test('trusted: exige Host propio y x-inspector en POST (anti CSRF / DNS rebinding)', () => {
+  assert.equal(trusted('GET', { host: '127.0.0.1:5000' }, 5000), true);
+  assert.equal(trusted('GET', { host: 'localhost:5000' }, 5000), true);
+  assert.equal(trusted('GET', { host: 'evil.com:5000' }, 5000), false);
+  assert.equal(trusted('GET', {}, 5000), false);
+  assert.equal(trusted('POST', { host: '127.0.0.1:5000' }, 5000), false);
+  assert.equal(trusted('POST', { host: '127.0.0.1:5000', 'x-inspector': '1' }, 5000), true);
+});
+
+test('startWeb: POST sin x-inspector da 403 y puerto ocupado rechaza', async () => {
+  const web = await startWeb({ serial: 'x', verify: false });
+  try {
+    const r = await fetch(`http://127.0.0.1:${web.port}/api/undo-all?pkg=${PKG}`, { method: 'POST' });
+    assert.equal(r.status, 403);
+    await assert.rejects(startWeb({ serial: 'x', port: web.port }), /ya está en uso/);
+  } finally { await web.close(); }
+});

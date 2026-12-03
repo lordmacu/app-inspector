@@ -73,7 +73,8 @@ class InspectorDaemon(
 
     /** Limpia `wrap.<pkg>`, `wrap.<pkg>:*` y los de los procesos elegidos antes. */
     private fun clearPackageWraps(pkg: String) = synchronized(lock) {
-        clearWrap("wrap.$pkg")
+        // setprop con "" CREA la propiedad si no existía: en un teléfono eso deja un wrap.<pkg> vacío visible al anti-tamper
+        if ("wrap.$pkg" in registry.all() || shell.run("getprop", "wrap.$pkg").out.isNotBlank()) clearWrap("wrap.$pkg")
         val props = registry.all().keys.filter { it.startsWith("wrap.$pkg:") } + (chosen.remove(pkg) ?: emptyList()).map { "wrap.$it" }
         props.distinct().forEach { clearWrap(it) }
     }
@@ -325,8 +326,9 @@ class InspectorDaemon(
         fun cfgLength(line: String): Int? {
             val a = line.trim().split(Regex("\\s+"))
             if (a.firstOrNull() != "launch") return null
-            var k = 3  // mismo orden que handle: exc=, procs=, cfg=
+            var k = 3  // mismo orden que handle: exc=, main=1, procs=, nativetls=1, cfg=
             if (a.getOrNull(k)?.startsWith("exc=") == true) k++
+            if (a.getOrNull(k) == "main=1") k++
             if (a.getOrNull(k)?.startsWith("procs=") == true) k++
             if (a.getOrNull(k) == "nativetls=1") k++
             return a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.removePrefix("cfg=")?.toIntOrNull()

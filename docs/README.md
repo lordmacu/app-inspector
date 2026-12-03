@@ -96,4 +96,33 @@ Comando CLI `ctl` → herramienta MCP. 🔒 = acción (altera/relanza la app; pi
 - [instalar-mcp.md](instalar-mcp.md) · [burbuja-guia.md](burbuja-guia.md) — instalar el MCP; la burbuja/permisos en el dispositivo.
 - [captura-tls-nativa.md](captura-tls-nativa.md) · [hooks-nativos.md](hooks-nativos.md) · [memoria-nativa.md](memoria-nativa.md) — lo nativo en detalle.
 - [traza-sin-hilo-principal.md](traza-sin-hilo-principal.md) — por qué la traza excluye el hilo UI por defecto.
-- `notes/` — notas de sesión fechadas (incl. el caso example y los cambios del modo `--hw`). `superpowers/` — specs y planes por fase.
+- [caso-example-capa2-y-requisito-webview.md](caso-example-capa2-y-requisito-webview.md) — caso la app Animes: descifrado y el requisito de inspeccionar JS en WebView.
+
+### Panel web (PC)
+- `node tools/inspector-cli/bin/web.js [--serial s] [--port n] [--read-only]`, o `mcp.js --web [puerto]` para abrirlo junto al MCP. Solo escucha en `127.0.0.1`; ver [`tools/inspector-cli/README.md`](../tools/inspector-cli/README.md).
+
+### Notas de sesión (`notes/`)
+- [2026-11-30-sigsys-child.md](notes/2026-11-30-sigsys-child.md) — Causa del hijo que muere con SIGSYS en modo wrap
+- [2026-12-01-eventos-excepciones.md](notes/2026-12-01-eventos-excepciones.md) — Eventos de excepciones (exception.throw / exception.catch)
+- [2026-12-01-ganchos-async-android15.md](notes/2026-12-01-ganchos-async-android15.md) — Ganchos de traspaso entre hilos (`async.*`) en Android 15 (API 35)
+- [2026-12-01-ganchos-pantalla-android15.md](notes/2026-12-01-ganchos-pantalla-android15.md) — Ganchos de pantalla e interfaz en Android 15 (API 35) — métodos y campos reales
+- [2026-12-01-ganchos-red-android15.md](notes/2026-12-01-ganchos-red-android15.md) — Ganchos de red en Android 15 (API 35) — métodos reales y convención
+- [2026-12-01-heap-art-android15.md](notes/2026-12-01-heap-art-android15.md) — Heap a pedido en ART (Android 15) — sondeo de la Task 3, fase 5
+- [2026-12-01-intervenir-art-android15.md](notes/2026-12-01-intervenir-art-android15.md) — Intervenir en ART (Android 15, runtime depurable por el plugin) — fase 7
+- [2026-12-01-redmi-magisk-selinux.md](notes/2026-12-01-redmi-magisk-selinux.md) — Redmi con Magisk — módulo, SELinux e inyección sigilosa (punto de partida)
+- [2026-12-01-rendimiento-arranque.md](notes/2026-12-01-rendimiento-arranque.md) — Rendimiento del arranque con el agente (Task 10, fase 2)
+- [2026-12-02-cambios-antitamper-hw.md](notes/2026-12-02-cambios-antitamper-hw.md) — Cambios para evadir el anti-tamper: modo `--hw` de native-hook (2026-12-02)
+- [2026-12-02-native-hook-validacion-example.md](notes/2026-12-02-native-hook-validacion-example.md) — native-hook: validación en dispositivo + caso example (2026-12-02)
+
+### Diseño y planes (`superpowers/`)
+- [2026-11-30-app-inspector-design.md](superpowers/specs/2026-11-30-app-inspector-design.md) — diseño
+- [2026-11-30-fase1-base.md](superpowers/plans/2026-11-30-fase1-base.md) — Fase 1: base de punta a punta
+- [2026-12-01-fase2-red-eventos.md](superpowers/plans/2026-12-01-fase2-red-eventos.md) — Fase 2: Red y eventos
+- [2026-12-01-fase3-pantallas-ui.md](superpowers/plans/2026-12-01-fase3-pantallas-ui.md) — Fase 3: Pantallas, interfaz y mapping
+- [2026-12-01-fase4-extras.md](superpowers/plans/2026-12-01-fase4-extras.md) — Fase 4: Extras
+- [2026-12-01-fase5-memoria.md](superpowers/plans/2026-12-01-fase5-memoria.md) — Fase 5: Memoria
+- [2026-12-01-fase6-analisis.md](superpowers/plans/2026-12-01-fase6-analisis.md) — Fase 6: Análisis
+- [2026-12-01-fase7-intervenir.md](superpowers/plans/2026-12-01-fase7-intervenir.md) — Fase 7: Intervenir la app
+- [2026-12-01-fase8-alcance.md](superpowers/plans/2026-12-01-fase8-alcance.md) — Fase 8: Alcance y comodidad
+- [2026-12-01-fase9-api-claude.md](superpowers/plans/2026-12-01-fase9-api-claude.md) — Fase 9: API para Claude (CLI + servidor MCP)
+- [2026-12-02-native-hook-hardware-breakpoint.md](superpowers/plans/2026-12-02-native-hook-hardware-breakpoint.md) — native-hook: modo breakpoint de hardware

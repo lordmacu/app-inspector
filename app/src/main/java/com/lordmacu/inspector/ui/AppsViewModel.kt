@@ -254,7 +254,8 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun rename(pkg: String, id: Long, name: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { storeFor(pkg).rename(id, name) }
+            // un error de la BD (bloqueada, disco) no debe tumbar la app
+            runCatching { withContext(Dispatchers.IO) { storeFor(pkg).rename(id, name) } }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; android.util.Log.e("AppsViewModel", "rename falló", it) }
             refreshSessions()
         }
     }
@@ -299,7 +300,8 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun delete(pkg: String, id: Long) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { storeFor(pkg).delete(id) }
+            // un error de la BD (bloqueada, disco) no debe tumbar la app
+            runCatching { withContext(Dispatchers.IO) { storeFor(pkg).delete(id) } }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; android.util.Log.e("AppsViewModel", "delete falló", it) }
             refreshSessions()
         }
     }

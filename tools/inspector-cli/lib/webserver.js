@@ -1,0 +1,165 @@
+import http from 'node:http';
+import { readFileSync } from 'node:fs';
+import { ops } from './ops.js';
+import { LIMITS } from './compact.js';
+import { query, verifyPeer, InspectorError } from './transport.js';
+
+const PAGE = readFileSync(new URL('../public/index.html', import.meta.url)); // una sola página, cargada una vez
+
+const one = (req) => ({ ops: [{ key: null, req }] });
+
+/**
+ * Mapea método + ruta + query a operaciones del Inspector (reusa lib/ops.js). Función pura: no habla con el socket.
+ * Devuelve { ops: [{key, req}] } (key null = respuesta directa; varias keys = objeto combinado) o { status, error }.
+ */
+export function routeReq(method, pathname, p, { readOnly = false } = {}) {
+  const pkg = p.get('pkg');
+  const sess = p.get('session') || 'live';
+  const r = pathname.split('/').filter(Boolean).slice(1); // tras 'api'
+  const G = method === 'GET', P = method === 'POST';
+  try {
+    if (G && r[0] === 'apps' && r.length === 1) return one(ops.apps());
+    if (G && r[0] === 'sessions' && r.length === 1) return one(ops.raw(pkg, 'sessions'));
+    if (G && r[0] === 'summary' && r.length === 1) return one(ops.raw(pkg, 'summary', sess));
+    if (G && r[0] === 'net' && r.length === 1) {
+      const url = p.get('url');
+      return one(ops.raw(pkg, 'net', sess, ...(url ? ['--url', url] : [])));
+    }
+    if (G && r[0] === 'net' && r.length === 2) {
+      const id = Number(r[1]);
+      if (!Number.isInteger(id) || id <= 0) return { status: 400, error: 'id no válido' };
+      return one(ops.raw(pkg, 'net-get', sess, String(id), '--max-body', String(LIMITS.maxBody)));
+    }
+    if (G && r[0] === 'trace' && r.length === 1) {
+      const after = p.get('after'), limit = p.get('limit');
+      return one(ops.raw(pkg, 'trace', sess, ...(after ? ['--after', after] : []), '--limit', String(limit || LIMITS.traceDefault)));
+    }
+    if (G && r[0] === 'events' && r.length === 1) {
+      const after = p.get('after'), cat = p.get('category'), limit = p.get('limit');
+      return one(ops.raw(pkg, 'events', sess, ...(cat ? ['--category', cat] : []), ...(after ? ['--after', after] : []), '--limit', String(limit || LIMITS.traceDefault)));
+    }
+    if (G && r[0] === 'screen' && r.length === 1) return one(ops.screen(pkg));
+    if (G && r[0] === 'ui' && r.length === 1) return one(ops.ui(pkg));
+    if (G && r[0] === 'snapshot' && r.length === 1) return one({ ...ops.raw(pkg, 'snapshot'), timeoutMs: 60_000 }); // captura árbol + PNG
+    if (G && r[0] === 'heap' && r.length === 1) {
+      const cls = p.get('class');
+      if (!cls) return { status: 400, error: 'falta class' };
+      return one(ops.raw(pkg, 'heap', cls, '--max', String(p.get('max') || LIMITS.heapObjects)));
+    }
+    if (G && r[0] === 'object' && r.length === 1) {
+      const ref = p.get('ref');
+      if (!ref) return { status: 400, error: 'falta ref' };
+      const field = p.get('field');
+      return one(ops.raw(pkg, 'object', ref, ...(field ? ['--field', field] : [])));
+    }
+    if (G && r[0] === 'intervene' && r.length === 1) {
+      return { ops: [
+        { key: 'bp', req: ops.raw(pkg, 'bp', 'list') },
+        { key: 'rules', req: ops.raw(pkg, 'rule', 'list') },
+        { key: 'netRules', req: ops.raw(pkg, 'net-rule', 'list') },
+      ] };
+    }
+    if (P && r[0] === 'undo-all' && r.length === 1) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      return one(ops.raw(pkg, 'iv', 'undo-all'));
+    }
+    // acciones de intervención: crear/borrar reglas de valor, de red y puntos de parada (mismas líneas que tools.js)
+    if (P && ['rule', 'netrule', 'bp'].includes(r[0])) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      const need = (k) => { const v = p.get(k); if (!v) throw new InspectorError(`falta ${k}`, 2); return v; };
+      const opt = (fl, k) => { const v = p.get(k); return v ? [fl, v] : []; };
+      const once = () => (p.get('once') === '1' ? ['--once'] : []);
+      if (r[0] === 'rule' && r[1] === 'add') {
+        const common = [...opt('--sig', 'sig'), ...opt('--if', 'condition'), ...once()];
+        if (p.get('valueKind') === 'arg') return one(ops.raw(pkg, 'rule', 'arg', need('method'), need('argIndex'), need('value'), ...common));
+        return one(ops.raw(pkg, 'rule', 'return', need('method'), need('value'), ...common));
+      }
+      if (r[0] === 'rule' && r[1] === 'clear') return one(ops.raw(pkg, 'rule', 'clear', need('id')));
+      if (r[0] === 'netrule' && r[1] === 'add') {
+        const headers = (p.get('headers') || '').split('\n').map((h) => h.trim()).filter(Boolean);
+        return one(ops.raw(pkg, 'net-rule', need('httpMethod'), need('pattern'), ...opt('--status', 'status'),
+          ...headers.flatMap((h) => ['--header', h]), '--body', p.get('body') || '', ...once()));
+      }
+      if (r[0] === 'netrule' && r[1] === 'clear') return one(ops.raw(pkg, 'net-rule', 'clear', need('id')));
+      if (r[0] === 'bp' && r[1] === 'set') {
+        return one(ops.raw(pkg, 'bp', 'set', need('method'), ...opt('--sig', 'sig'), ...opt('--line', 'line'),
+          ...once(), ...(p.get('main') === '1' ? ['--main'] : []), ...opt('--timeout', 'timeoutSeconds'), ...opt('--if', 'condition')));
+      }
+      if (r[0] === 'bp' && r[1] === 'clear') return one(ops.raw(pkg, 'bp', 'clear', need('id')));
+    }
+    return { status: 404, error: 'ruta desconocida' };
+  } catch (e) {
+    if (e instanceof InspectorError) return { status: e.code === 2 ? 400 : 502, error: e.message };
+    throw e;
+  }
+}
+
+function json(rs, status, body) {
+  const b = Buffer.from(JSON.stringify(body));
+  rs.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': b.length });
+  rs.end(b);
+}
+
+async function ask(serial, verify, req) {
+  if (verify) await verifyPeer(serial);
+  return query(req.line, { serial, timeoutMs: req.timeoutMs });
+}
+
+/**
+ * Levanta el panel web sobre el mismo socket del Inspector. El navegador hace polling de /api/*;
+ * no guarda estado entre peticiones, así que refleja el socket tal cual (incluido el reintento por "ocupado").
+ * Solo escucha en 127.0.0.1 y, con readOnly, rechaza las acciones (undo-all) con 403.
+ */
+/**
+ * Defensa contra webs ajenas abiertas en el mismo navegador: Host debe ser el nuestro (frena DNS rebinding)
+ * y los POST deben traer x-inspector (una web ajena no puede mandarla sin preflight CORS, que nunca aprobamos).
+ */
+export function trusted(method, headers, port) {
+  if (!new Set([`127.0.0.1:${port}`, `localhost:${port}`]).has(headers.host)) return false;
+  return method === 'GET' || headers['x-inspector'] === '1';
+}
+
+export function startWeb({ serial, readOnly = false, verify = true, port = 0, host = '127.0.0.1' } = {}) {
+  const server = http.createServer(async (rq, rs) => {
+    try {
+      if (!trusted(rq.method, rq.headers, server.address().port)) return json(rs, 403, { error: 'origen no permitido' });
+      const u = new URL(rq.url, 'http://127.0.0.1');
+      if (rq.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) {
+        rs.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': PAGE.length });
+        return rs.end(PAGE);
+      }
+      if (rq.method === 'GET' && u.pathname === '/api/shot') { // PNG binario de una instantánea (no es JSON)
+        const id = u.searchParams.get('id');
+        if (!/^[1-9][0-9]*$/.test(id || '')) return json(rs, 400, { error: 'id no válido' });
+        const req = ops.raw(u.searchParams.get('pkg'), 'shot', id); // valida pkg
+        if (verify) await verifyPeer(serial);
+        const png = await query(req.line, { serial, timeoutMs: 20_000, raw: true });
+        rs.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'no-store' });
+        return rs.end(png);
+      }
+      if (u.pathname.startsWith('/api/')) {
+        const routed = routeReq(rq.method, u.pathname, u.searchParams, { readOnly });
+        if (routed.error) return json(rs, routed.status, { error: routed.error });
+        if (routed.ops.length === 1 && routed.ops[0].key === null) return json(rs, 200, await ask(serial, verify, routed.ops[0].req));
+        const out = {};
+        for (const { key, req } of routed.ops) {
+          try { out[key] = await ask(serial, verify, req); }
+          catch (e) { out[key] = { error: e instanceof InspectorError ? e.message : String(e?.message ?? e) }; }
+        }
+        return json(rs, 200, out);
+      }
+      json(rs, 404, { error: 'no encontrado' });
+    } catch (e) {
+      const status = e instanceof InspectorError ? (e.code === 2 ? 400 : 502) : 500;
+      json(rs, status, { error: e instanceof InspectorError ? e.message : `error interno: ${e?.message ?? e}` });
+    }
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', (e) => reject(new Error(e.code === 'EADDRINUSE' ? `el puerto ${port} ya está en uso` : `no se pudo abrir el panel: ${e.message}`)));
+    server.listen(port, host, () => resolve({
+      server,
+      port: server.address().port,
+      close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }),
+    }));
+  });
+}

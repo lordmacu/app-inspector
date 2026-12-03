@@ -770,6 +770,9 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
       else LOGI("call: no se pudieron arrancar los hilos de CALL");
     }
     // Intervencion (fase 7): solo con allow intervene y con breakpoints; el bit 8 (pasos) lo usa la Task 4.
+    // native-hook set solo pide allow intervene (no los hooks de Java): su limpieza se registra aparte
+    if (gCfg.allowIntervene)
+      ivRegisterPart(IvPartKind::NativeHooks, IvPart{[]() -> size_t { return nativeHookInstalled(); }, [](jvmtiEnv*, uint8_t) { nativeHookClearAll(); }});
     if (gCfg.allowIntervene && gOpt.hooks && hooksDynamicState() == 2 && ivValueInit(jni)) {
       ivRulesInit(gVm, gCanEarly, gCanLocals);
       ivnetSetCanForceReturn(gCanEarly);
@@ -966,7 +969,7 @@ bool captureActive() { return !threadExiting() && gCapture.load(std::memory_orde
 // TLS nativo: independiente de la traza de metodos (gCapture se apaga por contrapresion). Sin cliente los HOOK van al backlog
 // acotado del emisor, asi no se pierde el preface de las conexiones abiertas antes de que el Inspector se conecte.
 bool nativeTlsActive() { return gOpt.nativeTls && !threadExiting() && active(); }
-bool nativeHookActive() { return !threadExiting() && active() && nativeHookInstalled() > 0; }
+bool nativeHookActive() { return !tBusy && !threadExiting() && active() && nativeHookInstalled() > 0; }  // tBusy: el hilo arma su propio frame
 // Guardia de reentrada para inspector-call: mientras ejecuta la llamada, su propio hilo no traza ni dispara ganchos
 // (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
 void apiBusyBegin() { tBusy = true; }

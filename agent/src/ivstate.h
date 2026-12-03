@@ -9,7 +9,7 @@ namespace insp {
 // Registro de todo lo que la intervencion tiene activo (fase 7, Task 3) y "deshacer todo". Cada parte (reglas de
 // valores, puntos de parada, reglas de red, hilos en pausa, ALPN degradado, pasos) se registra con su cuenta y su
 // limpieza; asi clearAll se prueba con partes falsas. Solo desde el hilo servidor (IV_CLEAR_ALL y la desconexion).
-enum class IvPartKind : uint8_t { Rules, Breakpoints, NetRules, Alpn, Steps, Parked, Count };
+enum class IvPartKind : uint8_t { Rules, Breakpoints, NetRules, Alpn, Steps, NativeHooks, Parked, Count };
 struct IvPart {
   size_t (*count)() = nullptr;                       // activos ahora (Alpn: > 0 = degradando)
   void (*clear)(jvmtiEnv*, uint8_t reason) = nullptr;  // Parked: reanuda todos con ese motivo
