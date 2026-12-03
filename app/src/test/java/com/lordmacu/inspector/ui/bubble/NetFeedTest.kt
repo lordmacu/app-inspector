@@ -38,6 +38,8 @@ private val DEFS = mapOf(
     15 to HookDef(15, "net", "net.conn"),
     16 to HookDef(16, "net", "engine.wrap"),
     17 to HookDef(17, "net", "tcp.write"),
+    135 to HookDef(135, "net", "tls.native.write"),
+    136 to HookDef(136, "net", "tls.native.read"),
 )
 
 private fun bytes(s: String, trunc: Boolean = false, total: Int = s.length) = WireValue.Bytes(s.toByteArray(), trunc, total.toLong())
@@ -53,6 +55,18 @@ class NetFeedTest {
         assertTrue(w.chunk.outgoing); assertTrue(w.chunk.tls); assertEquals(77L, w.chunk.connId)
         val r = HookToNetChunk.map(hook(2, 1, 77, bytes("HTTP/1.1 200 OK")), defs[2])!!
         assertFalse(r.chunk.outgoing); assertTrue(r.chunk.tls)
+    }
+
+    @Test fun `TLS nativo (BoringSSL) sale como peticion HTTP sin net conn`() {
+        val w = HookToNetChunk.map(hook(135, 0, 0x7f00, bytes("GET /x HTTP/1.1\r\nHost: h\r\n\r\n")), defs[135])!!
+        assertTrue(w.chunk.outgoing); assertTrue(w.chunk.tls)
+        val s = NetState(reorderNs = 0)
+        s.ingest(listOf(
+            HookRow(1, hook(135, 0, 0x7f00, bytes("GET /x HTTP/1.1\r\nHost: h\r\n\r\n"), ts = 1)),
+            HookRow(2, hook(136, 1, 0x7f00, bytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"), ts = 2)),
+        ), defs)
+        val ex = s.entries.map { it.item }.filterIsInstance<HttpExchange>()
+        assertEquals(1, ex.size); assertTrue(ex[0].url.endsWith("/x")); assertTrue(s.entries[0].tls)
     }
 
     @Test fun `socket plano no es tls y los bytes se toman de la fase que los traiga`() {

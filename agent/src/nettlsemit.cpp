@@ -39,7 +39,13 @@ void nativeTlsInit() noexcept {
 }
 
 void nativeTlsEmit(const void* ssl, bool outgoing, const void* p, size_t n) noexcept {
-  if (!p || n == 0 || !captureActive()) return;
+  if (!p || n == 0) return;
+  static std::atomic<uint64_t> gSkipped{0}, gEmitted{0}, gDropped{0};  // diagnostico: log en potencias de dos
+  auto pow2 = [](uint64_t v) { return v && !(v & (v - 1)); };
+  if (!captureActive()) {
+    if (pow2(gSkipped.fetch_add(1, std::memory_order_relaxed) + 1)) LOGI("nativetls: claro ignorado, captura apagada (ignorados=%llu)", static_cast<unsigned long long>(gSkipped.load()));
+    return;
+  }
   try {
     static const int ids[2] = {findVirtual(kNetTlsNativeReadName), findVirtual(kNetTlsNativeWriteName)};
     int id = ids[outgoing ? 1 : 0];
@@ -50,9 +56,9 @@ void nativeTlsEmit(const void* ssl, bool outgoing, const void* p, size_t n) noex
                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ssl)), static_cast<const uint8_t*>(p), n, cap);
     bool ok = emit(f.data(), f.size(), Channel::Hooks);
     if (!ok) hooksNoteDrop(static_cast<uint16_t>(id));
-    static std::atomic<bool> firstOk{false}, firstDrop{false};  // diagnostico: una linea por resultado
-    if (ok ? !firstOk.exchange(true) : !firstDrop.exchange(true))
-      LOGI("nativetls: primer claro %s al canal de red (hookId=%d, %zu bytes)", ok ? "emitido" : "DESCARTADO", id, n);
+    uint64_t cnt = (ok ? gEmitted : gDropped).fetch_add(1, std::memory_order_relaxed) + 1;
+    if (pow2(cnt)) LOGI("nativetls: claros emitidos=%llu descartados=%llu (hookId=%d, ultimo %zu bytes)",
+                        static_cast<unsigned long long>(gEmitted.load()), static_cast<unsigned long long>(gDropped.load()), id, n);
     hookFrameDone();
   } catch (...) {
   }
