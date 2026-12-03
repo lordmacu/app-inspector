@@ -11,13 +11,25 @@ class InspectorDaemon(
     private val allowlist: () -> Set<String>,
     private val inspectorUid: Int,
     private val agentWaitMs: Long = 90_000,
+    /** Ventana para que aparezca el pid de un proceso hijo (`procs=` en físico): puede spawnear mucho después del principal (p. ej. al dar Play). */
+    private val childWaitMs: Long = 180_000,
     private val scriptDir: String = SCRIPT_DIR,
     private val writeFile: (path: String, text: String) -> Unit = ::writeNew,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },  // monótono: el TTL no depende del reloj de pared
     private val secondaryTtlMs: Long = 600_000,
     /** `libinspector.so` extraído de la copia verificada del APK (root-only); null = el del APK instalado (tests/emulador sin módulo). */
     private val verifiedAgent: String? = null,
+    /** Cómo correr el watcher de cada proceso hijo (`procs=` en físico): hilo real en producción, inline en tests (determinista). */
+    private val runAsync: (() -> Unit) -> Unit = { thread(isDaemon = true) { it() } },
+    /** Intervalo de sondeo del pid del hijo (inyectable para no dormir en tests). */
+    private val childPollMs: Long = 500,
 ) {
+    /** pkg -> generación: cada stealthLaunch/stop la incrementa; un watcher de generación vieja no adjunta. */
+    private val generation = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private fun bumpGeneration(pkg: String): Int = generation.merge(pkg, 1, Int::plus)!!
+    /** Serializa check `@inspector.<pid>` + attach de los hijos (dos watchers no adjuntan el mismo pid). Separado de [lock]: el attach espera hasta agentWaitMs. */
+    private val childLock = Any()
+
     /** Procesos elegidos por paquete en el último `launch` (para `agents`; se pierde al reiniciar el daemon). */
     private val chosen = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     /** pids de cada secundario que ya tenían socket de agente al registrar su wrap (sobrevivientes de otro lanzamiento): sweep no los cuenta. */
@@ -72,6 +84,7 @@ class InspectorDaemon(
     private fun stop(pkg: String): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         clearPackageWraps(pkg)
+        bumpGeneration(pkg)  // los watchers de hijos pendientes de este pkg quedan obsoletos
         shell.run("am", "force-stop", pkg)
         return "ok"
     }
@@ -186,22 +199,25 @@ class InspectorDaemon(
      * `ro.debuggable`: el mecanismo REAL es el módulo Magisk, que lo fija en 1 ANTES del arranque (AMS cachea
      * `Build.IS_DEBUGGABLE`, static final). El toggle de acá es un fallback best-effort SOLO para un dispositivo nuevo
      * cuyo global venga en 0 (en builds `user` puede no surtir efecto); se restaura en `finally` al valor leído y, si la
-     * lectura falla, no se toca. Si ya viene en 1 (caso del Redmi), no se toca. Solo el proceso principal: `procs=`
-     * secundarios en físico quedan para una fase con dispositivo.
+     * lectura falla, no se toca. Si ya viene en 1 (caso del Redmi), no se toca.
+     *
+     * `procs=` en físico (Task 2b): tras adjuntar al principal, cada proceso pedido (p. ej. `:streaming`) se vigila
+     * en un watcher propio ([watchAndAttachChild]) que espera su pid (puede spawnear mucho después, al dar Play) y
+     * reusa la misma secuencia de attach ([attachAgentToPid]). No bloquea el `ok` del principal.
      */
     private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false): String {
-        if (procs.isNotEmpty()) return "err procs-unsupported"  // varios procesos en físico: pendiente de dispositivo
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
+        val gen = bumpGeneration(pkg)  // invalida watchers de un launch anterior del mismo pkg
         if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
+        // pids previos de cada hijo (como `previous` del principal): un pid viejo que sobrevive al force-stop no cuenta.
+        val childPrevious = procs.associateWith { pids(it).toSet() }
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val libDir = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
         val comp = launcher(pkg) ?: return "err no-launcher"
-        val n = System.nanoTime()
-        val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
         val dataDir = "/data/data/$pkg"                // data dir de la app (app_data_file, que la app sí lee)
         // El cfg vive en el data dir de la app: untrusted_app no puede leer /data/local/tmp (shell_data_file).
+        val n = System.nanoTime()
         val cfgPath = cfg?.let { "$dataDir/iv_$n.cfg" }
-        val link = "$dataDir/iv_$n.so"                 // symlink de ruta limpia (sin '=') que apunta al .so montado
         try {
             if (cfg != null) {
                 writeFile(cfgPath!!, cfg)
@@ -219,6 +235,29 @@ class InspectorDaemon(
                 if (pid == 0 && System.currentTimeMillis() >= deadline) return "err agent-timeout"
                 if (pid == 0) Thread.sleep(500)
             }
+            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg).encode()
+            val result = attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
+            if (result.startsWith("ok")) {
+                // Procesos hijos (p. ej. ":streaming"): pueden spawnear mucho después (al dar Play). No bloquea el
+                // retorno del principal: cada uno se adjunta en su propio watcher acotado a childWaitMs.
+                for (proc in procs) watchAndAttachChild(pkg, gen, proc, childPrevious[proc] ?: emptySet(), libDir, agentPath, dataDir, trace, include, exc, nativeTls, traceMain, webviewDbg)
+            }
+            return result
+        } finally {
+            if (cfgPath != null) shell.run("rm", "-f", cfgPath)
+        }
+    }
+
+    /**
+     * Secuencia por-pid de la inyección sigilosa (stage del `.so` → symlink de ruta limpia → `attach-agent` →
+     * espera de `@inspector.<pid>` → limpieza), reutilizada para el proceso principal y para cada hijo de `procs=`.
+     * Usa un `.so`/symlink únicos por pid (`System.nanoTime()`) para no pisar el de otro proceso en paralelo.
+     */
+    private fun attachAgentToPid(pid: Int, opts: String, libDir: String, agentPath: String, dataDir: String): String {
+        val n = System.nanoTime()
+        val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
+        val link = "$dataDir/iv_$n.so"                 // symlink de ruta limpia (sin '=') que apunta al .so montado
+        try {
             if (shell.run("cp", agentPath, staged).code != 0) return "err cp-agent"
             shell.run("chcon", StealthLaunch.siblingSoContext(shell, libDir), staged)  // mismo contexto apk_data_file que un hermano
             shell.run("chmod", "644", staged)
@@ -228,7 +267,6 @@ class InspectorDaemon(
             // untrusted_app no puede leer → avc denied read → "not found".)
             val dataCtx = shell.run("stat", "-c", "%C", dataDir).out.trim()
             if (dataCtx.isNotEmpty()) shell.run("chcon", "-h", dataCtx, link)
-            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg).encode()
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
             // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.
             val attach = synchronized(lock) {
@@ -254,8 +292,43 @@ class InspectorDaemon(
             // desaparece de maps. rm -f es inocuo si nunca se crearon (cp/ln fallaron o se salió antes).
             shell.run("rm", "-f", link)
             shell.run("rm", "-f", staged)
-            if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
+    }
+
+    /**
+     * Watcher acotado (Task 2b) para un proceso hijo de `procs=` en físico (p. ej. `com.example.app2:streaming`): el
+     * proceso puede spawnear mucho después del principal (al dar Play), así que espera su pid hasta [childWaitMs]
+     * en un hilo propio ([runAsync]) sin bloquear el `ok` del principal. Sin `cfg` (solo el principal lo recibe,
+     * igual que los secundarios del camino `wrap` de emulador) y sin doble attach si ya tiene `@inspector.<pid>`.
+     */
+    private fun watchAndAttachChild(
+        pkg: String, gen: Int, proc: String, previous: Set<Int>, libDir: String, agentPath: String, dataDir: String,
+        trace: Boolean, include: List<String>, exc: Int, nativeTls: Boolean, traceMain: Boolean, webviewDbg: Boolean,
+    ) = runAsync {
+        // Sin try/catch el hilo moriría en silencio y se perdería el attach.
+        runCatching {
+            val current = { generation[pkg] == gen }
+            val deadline = System.currentTimeMillis() + childWaitMs
+            var pid = 0
+            while (pid == 0) {
+                if (!current()) { System.err.println("procs: watcher de $proc obsoleto (relanzado/detenido)"); return@runCatching }
+                pid = pids(proc).firstOrNull { it !in previous } ?: 0
+                if (pid == 0) {
+                    if (System.currentTimeMillis() >= deadline) { System.err.println("procs: $proc no apareció en ${childWaitMs}ms"); return@runCatching }
+                    Thread.sleep(childPollMs)
+                }
+            }
+            val opts = AgentOptions(inspectorUid, proc, trace, include, exc, null, nativeTls, traceMain, webviewDbg).encode()
+            // Check + attach atómicos respecto a otros watchers; la generación se re-chequea ya dentro.
+            val msg = synchronized(childLock) {
+                when {
+                    !current() -> "watcher de $proc obsoleto (relanzado/detenido)"
+                    hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid) -> "$proc ($pid) ya tenía agente"
+                    else -> "${attachAgentToPid(pid, opts, libDir, agentPath, dataDir)} ($proc)"
+                }
+            }
+            System.err.println("procs: $msg")
+        }.onFailure { System.err.println("procs: error en watcher de $proc: ${it.message}") }
     }
 
     /** `ok <pid>:<proceso>,…` de los procesos del paquete (principal y elegidos) que ya tienen `@inspector.<pid>`. */
