@@ -73,6 +73,12 @@ Para que lo maneje **Claude por el MCP**: ver `docs/mcp-app-inspector.md`. Confi
 - **`sleep` en foreground bloqueado / Bash agota timeout en loops de `ctl`:** cada `ctl` lanza PowerShell (lento). Usar un script con `run_in_background` o pocas iteraciones.
 - **La app objetivo arranca y se cae (SIGSEGV, anti-tamper):** en físico NUNCA usar el `wrap.<pkg>` (lo detecta el anti-tamper); el camino sigiloso (attach-agent + unlink) ya lo evita. Si aun así cae, revisar logcat de la app por el anti-tamper.
 
+## 6b. Módulo Magisk y confianza del daemon
+- El módulo (`magisk/app-inspector`) fija la huella del certificado de firma del Inspector (`cert.sha256`) y `service.sh` solo arranca el daemon desde una copia verificada del APK (`/data/adb/inspectord/inspector.apk`). Construir: `.\gradlew.bat :app:assembleDebug` y luego `tools\build-magisk-module.ps1 -Apk <apk firmado>` (sin `-Apk` usa el debug) → `build\magisk\app-inspector.zip`.
+- **Si cambia la llave de firma del Inspector hay que reconstruir y reinstalar el módulo** (y reiniciar); si no, el daemon no arranca y el motivo queda en `/data/local/tmp/inspectord/log` ("firma NO coincide").
+- El daemon se cierra solo si el Inspector se reinstala/cambia de uid; `service.sh` lo re-verifica y relanza en ≤ ~20 s.
+- Camino sigiloso: el cfg de arranque va en `/data/data/<pkg>/iv_<n>.cfg` (contexto del data dir) y se borra tras confirmar el socket.
+
 ## 7. Al terminar
 - Soltar el turno: borrar `C:/Users/User/.claude/redmi-SERIAL.lock`.
 - SELinux quedó permisivo si se usó `setenforce 0` (se revierte al reiniciar; para seguir usándolo, volver a correrlo).
