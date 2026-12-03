@@ -1,4 +1,4 @@
-export const LIMITS = { maxResponseBytes: 24 * 1024, maxText: 512, maxBody: 8 * 1024, traceDefault: 200, traceMax: 2000, uiNodes: 300, heapObjects: 50 };
+export const LIMITS = { maxResponseBytes: 24 * 1024, maxText: 512, maxHeader: 4096, maxBody: 8 * 1024, traceDefault: 200, traceMax: 2000, uiNodes: 300, heapObjects: 50 };
 export const MARK = '…[recortado]';
 
 const size = (v) => Buffer.byteLength(JSON.stringify(v));
@@ -6,7 +6,8 @@ const size = (v) => Buffer.byteLength(JSON.stringify(v));
 // Recorta cada texto (maxBody si la clave habla de un cuerpo) y devuelve el valor nuevo; st.cut = algo se recortó.
 function trim(v, key, st) {
   if (typeof v === 'string') {
-    const max = /body/i.test(key) ? LIMITS.maxBody : LIMITS.maxText;
+    // `value` (valor de cabecera en net/net-get, y de get/object/call) cabe hasta maxHeader: una cabecera entera (token, SPKI) no se clipa a 512
+    const max = /body/i.test(key) ? LIMITS.maxBody : key === 'value' ? LIMITS.maxHeader : LIMITS.maxText;
     if (v.length <= max) return v;
     st.cut = true;
     return v.slice(0, max) + MARK;
