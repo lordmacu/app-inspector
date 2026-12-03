@@ -60,6 +60,11 @@ ctl events <pkg> live --category nhook
   → nhook#0 libcrypto.so+0x..: x0=0x7f... =[<32 bytes de la clave en hex>]
 ```
 
+## Trampas (validadas en dispositivo, caso example/libprotection)
+- **Engancha la ENTRADA de la función, no a mitad.** Un patrón que casa a mitad de función suele caer junto a un salto relativo (`b.eq`/`b.ne`); al reubicar esas instrucciones el inline-hook corrompe el control de flujo → la función produce basura y la app **crashea** al usar el resultado. Usa un patrón que empiece en el prólogo (`stp x29,x30,…`) para que el match sea la entrada; ahí los registros de argumentos siguen intactos.
+- **Enganchar una lib anti-tamper se detecta.** Si el `.so` comprueba la integridad de su propio código (p. ej. `libprotection.so`), el parche se nota y la app **degrada** (en example: "servidores no disponibles"). El hook igual **lee** los registros (la clave sale), pero la app deja de funcionar mientras esté puesto; `native-hook clear` + relanzar la restaura.
+- **La clave capturada puede ser por-arranque, no la maestra.** En example, `set_encrypt_key` se llama con una clave de sesión **constante dentro de un arranque pero distinta entre arranques** (derivada al inicio), no la maestra fija embebida. Captura en ≥2 arranques para distinguir clave de sesión de constante global.
+
 ## Requisitos
 - App **habilitada** en el Inspector, **sesión viva** y «Permitir intervenir» activado antes de lanzarla.
 - La lib objetivo debe estar **cargada** (aparece en `modules`).
