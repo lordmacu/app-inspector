@@ -3,6 +3,7 @@
 #include <android/log.h>
 
 #include <atomic>
+#include <mutex>
 
 #include "bpmux.h"
 
@@ -30,6 +31,9 @@ void (*gOnMain)(jvmtiEnv*, JNIEnv*, uint32_t) = nullptr;
 void mainRunSetHandler(void (*fn)(jvmtiEnv*, JNIEnv*, uint32_t)) { gOnMain = fn; }
 
 bool mainRunInit(jvmtiEnv* ti, JNIEnv* jni) {
+  if (gReady.load()) return true;
+  static std::mutex initMu;  // ClassPrepare (webviewdbg) e inspector-call pueden llegar a la vez: sin esto se duplican las global refs
+  std::lock_guard<std::mutex> lk(initMu);
   if (gReady.load()) return true;
   jclass looperCls = jni->FindClass("android/os/Looper");
   jclass handlerCls = jni->FindClass("android/os/Handler");
@@ -94,17 +98,15 @@ bool mainRunOnce(jvmtiEnv* ti, JNIEnv* jni, void (*fn)(JNIEnv*)) {
 
 bool mainRunOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation) {
   if (m != gDispatch) return false;
-  bool ran = false;
   if (gOnce.load() && jni->IsSameObject(th, gMainThread)) {
     if (auto fn = gOnce.exchange(nullptr)) {
       bpmux().remove(gDispatch, 0, kOnceListener);
-      fn(jni);
-      ran = true;
+      fn(jni);  // no se devuelve true: este dispatchMessage puede ser de otro mensaje y debe seguir por los demas oyentes
     }
   }
-  if (gPending.load() == 0) return ran;
+  if (gPending.load() == 0) return false;
   uint32_t id = gPending.load();
-  if (id == 0 || !jni->IsSameObject(th, gMainThread)) return ran;  // otra cola / otro hilo
+  if (id == 0 || !jni->IsSameObject(th, gMainThread)) return false;  // otra cola / otro hilo
   gPending.store(0);
   bpmux().remove(gDispatch, 0, kMainListener);  // una sola corrida; solo SU oyente, antes de ejecutar
   if (gOnMain) gOnMain(ti, jni, id);

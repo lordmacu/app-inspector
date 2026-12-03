@@ -437,7 +437,11 @@ void JNICALL onExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m
 }
 
 // webviewdbg=1 (B0b): habilita el debugging del WebView en el hilo UI de ESTE proceso. Una sola vez (flag atomico).
-std::atomic<bool> gWvPosted{false};
+std::atomic<bool> gWvPosted{false};  // true solo cuando el one-shot quedo ENCOLADO (una sola habilitacion efectiva)
+std::atomic<bool> gWvWant{false};    // WebView vista pero el encolado fallo (Looper aun no listo): reintentar
+std::atomic<int> gWvTries{0};
+constexpr int kWvMaxTries = 300;     // reintentos acotados (uno por ClassPrepare)
+std::mutex gWvMu;
 void webviewEnableOnUi(JNIEnv* jni) {
   jclass c = jni->FindClass("android/webkit/WebView");
   jmethodID m = c ? jni->GetStaticMethodID(c, "setWebContentsDebuggingEnabled", "(Z)V") : nullptr;
@@ -448,13 +452,19 @@ void webviewEnableOnUi(JNIEnv* jni) {
   LOGI("webviewdbg: setWebContentsDebuggingEnabled(true) %s", c && m && !err ? "ok" : "fallo");
 }
 void webviewPost(jvmtiEnv* ti, JNIEnv* jni) {
-  if (gWvPosted.exchange(true)) return;
+  std::unique_lock<std::mutex> lk(gWvMu, std::try_to_lock);
+  if (!lk.owns_lock() || gWvPosted.load()) return;
   bool ok = false;
   try { ok = mainRunOnce(ti, jni, webviewEnableOnUi); } catch (...) {}
-  if (!ok) { gWvPosted.store(false); LOGI("webviewdbg: no se pudo encolar al hilo UI (se reintenta con la proxima clase)"); }
+  if (ok) { gWvPosted.store(true); gWvWant.store(false); return; }
+  gWvWant.store(true);
+  int n = gWvTries.fetch_add(1) + 1;
+  if (n == kWvMaxTries) { gWvWant.store(false); LOGI("webviewdbg: no se pudo habilitar (Looper no disponible)"); }
 }
 void webviewOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
   if (!gOpt.webviewDbg || gWvPosted.load()) return;
+  if (gWvWant.load()) { webviewPost(ti, jni); return; }  // reintento en cualquier clase
+  if (gWvTries.load() >= kWvMaxTries) return;
   char* sig = nullptr;
   if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) return;
   bool hit = std::strcmp(sig, "Landroid/webkit/WebView;") == 0;
