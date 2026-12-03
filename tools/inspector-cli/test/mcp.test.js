@@ -222,6 +222,8 @@ test('inspector_native_hook arma las líneas set/list/clear y valida los argumen
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10 --hw`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', hw: false } });
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', hw: true, dump: 'x24:32' } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10 --dump x24:32 --hw`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'list' } });
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} list`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'clear', id: 'all' } });

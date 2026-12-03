@@ -36,8 +36,8 @@ Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`. Cualqui
 
 - **Dispositivo**: `--serial`, o la variable `ANDROID_SERIAL`; si no hay ninguno, `emulator-5556`. Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
 - **Dos modos** (decisión del dueño: las acciones van **activadas por defecto**):
-  - Por defecto: 18 herramientas (14 de lectura/lanzar + 4 de acción).
-  - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 4 de acción; quedan 14. Por eso el ejemplo declara dos servidores.
+  - Por defecto: 23 herramientas (18 de lectura/lanzar + 5 de acción).
+  - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 5 de acción; quedan 18. Por eso el ejemplo declara dos servidores.
   - Las herramientas de acción llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
 - **Verificación del par**: antes del primer pedido se compara el uid de `@inspector.app` con el de `com.lordmacu.inspector`. `--no-verify-peer` la omite.
 - **Debe estar corriendo en el dispositivo**: el Inspector con su servicio de accesibilidad activo (Ajustes > Accesibilidad); sin él el socket no acepta conexiones y las herramientas devuelven "el servicio de accesibilidad del Inspector está apagado o no acepta esta conexión". Además la app a inspeccionar debe estar habilitada en el Inspector. `inspector_screen` e `inspector_ui_tree` dependen de la accesibilidad (y de que la app esté en pantalla). El resto de la infraestructura (daemon `inspectord`, agente) la gestiona el Inspector; `inspector_launch` arranca la app con traza.
@@ -77,17 +77,21 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, p. ej. `com.lordmacu
 | `inspector_object` | Campos de un objeto del heap por handle (`n` o `#n`) o `Clase@hash`. | `ref`, `field` (índice) |
 | `inspector_get` | Lee un valor (campo estático, handle…) y devuelve `{type, value, handle}`. No ejecuta código de la app. | `target` (p. ej. `Clase.campo`) |
 | `inspector_methods` | Métodos de una clase (`{name, sig, static, real}`). | `class`, `inherited` |
+| `inspector_modules` | Módulos nativos (`.so`) cargados en el proceso: `{name, base, size, path}`. Resuelve la base para `native_read`. | `pkg` |
+| `inspector_native_read` | Lee bytes crudos (1-65536) de la memoria nativa por `address` (`0xADDR`) o `module`+`offset`. Solo si todo el rango es legible. | `address` o `module`+`offset`, `length` |
+| `inspector_native_find` | Busca un patrón (hex, o texto con `text:true`) en la memoria legible; acota con `module`. Devuelve hits con ~16 B de contexto. Topes: patrón 1-256 B, 512 MiB, 15 s. | `pattern`, `text`, `module`, `max` |
 | `inspector_summary` | Resumen de una sesión: qué pasó, hilos, red y excepciones. | `session` |
 
 ### Acción
 
 | Herramienta | Qué hace | Args principales | Anotaciones |
 |---|---|---|---|
-| `inspector_launch` | **Relanza** la app (la cierra y la abre); con `trace=true` arranca con traza; con `nativeTls=true` captura el TLS nativo (BoringSSL/Cronet, ver `captura-tls-nativa.md`). Devuelve `{pkg, trace, started, state}`. | `trace`, `nativeTls` | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
+| `inspector_launch` | **Relanza** la app (la cierra y la abre); con `trace=true` arranca con traza; con `nativeTls=true` captura el TLS nativo (BoringSSL/Cronet, ver `captura-tls-nativa.md`); con `main=true` incluye el hilo UI en la traza. Devuelve `{pkg, trace, started, state}`. | `trace`, `main`, `nativeTls` | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
 | `inspector_reconnect` | **Reconecta** a un agente ya inyectado en `pid` **sin relanzar** la app: recupera una sesión que se cayó. Devuelve `{pkg, pid, started}`. | `pid` (de `inspector_sessions`/`inspector_apps`) | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
 | `inspector_call` | **Ejecuta** un método de la app y devuelve `{status, value, handle, exception, ms}`. Requiere "Permitir llamar". | `method` (`Clase.método`), `args` (arreglo JSON), `on` (`#n` o `Clase@hash` para instancia existente), `onNew` (crea una instancia temporal con el constructor sin argumentos; alternativa a `on`), `onMain`, `timeoutSeconds` (1-60) | **destructiva** |
 | `inspector_breakpoint` | Puntos de parada. Requiere "Permitir intervenir". Pausa hilos de la app; se reanudan solos al agotar el tiempo. | `action`: `set` (`method`, `sig?`, `line?`, `once?`, `main?`, `timeoutSeconds?`, `condition?`), `clear` (`id`), `list`, `wait` (`timeoutSeconds?`), `resume` (`parkId` o `"all"`, `step?` = `over`/`into`/`out`), `frame` (`parkId`, `depth`) | **destructiva** |
 | `inspector_rule` | Reglas que cambian el comportamiento de la app hasta `inspector_undo_all`. `kind=value`: `add` con `valueKind` `return` (`method`, `value`) o `arg` (`method`, `argIndex`, `value`), opcionales `sig`, `condition`, `once`. `kind=net`: `add` con `httpMethod` (o `*`), `pattern`, `body`, `status?`, `headers?`, `once?`. `clear` (`id`) y `list` para ambos. | `kind`, `action` (`add`/`clear`/`list`) y lo anterior | **destructiva** |
+| `inspector_native_hook` | Engancha **cualquier** función nativa de un `.so` y en cada llamada vuelca registros + memoria apuntada; los disparos salen por `inspector_events` con `category="nhook"`. Requiere "Permitir intervenir". `action`: `set` (`module`, `pattern`, `dump?`, `maxHits?`, `hw?`), `list`, `clear` (`id` 0-7 o `"all"`). `pattern` = bytes hex, `0xADDR` o `+0xOFF`. **`hw:true`** = breakpoint de hardware (no toca `.text`, invisible al anti-tamper, captura x0–x30/sp/pc; máx. ~6). Ver [`hooks-nativos.md`](hooks-nativos.md). | `module`, `pattern`, `dump`, `maxHits`, `hw`, `id` | **destructiva** |
 | `inspector_undo_all` | Quita todas las reglas, puntos de parada y pausas activas y reanuda los hilos. Devuelve el estado. | `pkg` | acción no destructiva |
 
 Si falta un argumento obligatorio de `breakpoint` o `rule` (p. ej. `set` sin `method`), la herramienta responde `isError` con un mensaje de uso en español.
@@ -98,7 +102,8 @@ Si falta un argumento obligatorio de `breakpoint` o `rule` (p. ej. `set` sin `me
 2. **Lanzar con traza**: `inspector_launch {pkg, trace: true}` (cierra y reabre la app).
 3. **Observar**: `inspector_screen`, `inspector_ui_tree`, `inspector_sessions` (para obtener ids), `inspector_trace`, `inspector_events`, `inspector_network`, `inspector_find_value`, `inspector_heap_find`, `inspector_summary`.
 4. **Leer / llamar**: `inspector_methods`, `inspector_get` (solo lectura) y, si hay permiso, `inspector_call`.
-5. **Intervenir**: `inspector_breakpoint`, `inspector_rule`.
+   - **Memoria nativa** (`.so`): `inspector_modules` → `inspector_native_read` / `inspector_native_find`.
+5. **Intervenir**: `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook` (usa `hw:true` contra libs anti-tamper).
 6. **Limpiar**: `inspector_undo_all` al terminar (o ante cualquier duda).
 
 Ejemplos (app de prueba `com.lordmacu.fixture`; los nombres de clase y método son ilustrativos, usa `inspector_methods` para ver los reales):

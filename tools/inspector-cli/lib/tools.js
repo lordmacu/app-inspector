@@ -198,7 +198,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         pkg, action: z.enum(['set', 'list', 'clear']),
         module: z.string().regex(/^[A-Za-z0-9_.+-]{1,128}$/).optional().describe('nombre de archivo del .so, p. ej. libcrypto.so'),
         pattern: z.string().optional().describe('patrón de bytes hex (p. ej. 0400001e), dirección 0xADDR, o offset +0xOFF'),
-        dump: z.string().regex(/^x[0-7](:[0-9]{1,3})?(,x[0-7](:[0-9]{1,3})?)*$/).optional().describe('registros a volcar, p. ej. x0:32,x1:16 (reg:bytes, deref máx. 256); por defecto x0..x7 sin deref'),
+        dump: z.string().regex(/^(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?(,(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?)*$/).optional().describe('registros a volcar, p. ej. x0:32,x1:16 (reg:bytes, deref máx. 256); por defecto x0..x7 sin deref. x8..x30/sp/pc solo con hw:true'),
         maxHits: z.number().int().min(1).max(65535).optional().describe('si el patrón casa en más de maxHits sitios, NO engancha (por defecto 1)'),
         hw: z.boolean().optional().describe('solo set: usa breakpoint de hardware (perf) en vez de inline-hook; no modifica .text, para libs anti-tamper; captura x0–x30'),
         id: z.union([z.number().int().min(0).max(7), z.literal('all')]).optional().describe('ranura a quitar (clear): 0..7 o "all"'),

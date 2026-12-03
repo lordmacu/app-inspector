@@ -404,6 +404,15 @@ open @1 field=token
 tools\ctl.ps1 mem 4242 --steps /data/local/tmp/pasos.txt
 ```
 
+### Memoria nativa: `modules`, `native-read`, `native-find`
+Leer y buscar en la memoria de cualquier `.so` del proceso (solo lectura). Detalle y ejemplos en [`memoria-nativa.md`](memoria-nativa.md).
+
+```
+modules <pkg>                                              # .so cargados: name, base, size, path
+native-read <pkg> <módulo+0xOFF | 0xADDR> <len>            # leer bytes (len 1..65536)
+native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n]   # buscar hex/texto (1..256 B)
+```
+
 ---
 
 ## 5. Análisis
@@ -551,6 +560,19 @@ net-rule <pkg> clear <id>
 - `--once`: se sirve una sola vez.
 
 HTTP/2 se modifica forzando HTTP/1.1 en conexiones nuevas; las conexiones NIO no se pueden modificar.
+
+### `native-hook` (ganchos nativos arbitrarios)
+Engancha **cualquier** función nativa de un `.so` y vuelca sus registros en cada llamada (salen por `events --category nhook`). Detalle, patrones y trampas en [`hooks-nativos.md`](hooks-nativos.md).
+
+```
+native-hook <pkg> set <módulo> <patrón|0xADDR|+0xOFF> [--dump x0:32,...] [--max-hits n] [--hw]
+native-hook <pkg> list
+native-hook <pkg> clear <id|all>
+```
+
+- `--dump`: registros a volcar (`reg:bytes`, deref ≤256). Inline: `x0..x7`. Con `--hw`: `x0..x30`, `sp`, `pc`.
+- `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper; máx. ~6 a la vez). Sin él, inline-hook (rápido pero detectable).
+- Máx. 8 ganchos en total. Varios `--hw` (≤6) + `events --category nhook` por timestamp = traza nativa ordenada.
 
 ### `iv` (estado de la intervención)
 
