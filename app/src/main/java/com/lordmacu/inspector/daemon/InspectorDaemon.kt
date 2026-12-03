@@ -21,7 +21,15 @@ class InspectorDaemon(
     private val verifiedAgent: String? = null,
     /** Cómo correr el watcher de cada proceso hijo (`procs=` en físico): hilo real en producción, inline en tests (determinista). */
     private val runAsync: (() -> Unit) -> Unit = { thread(isDaemon = true) { it() } },
+    /** Intervalo de sondeo del pid del hijo (inyectable para no dormir en tests). */
+    private val childPollMs: Long = 500,
 ) {
+    /** pkg -> generación: cada stealthLaunch/stop la incrementa; un watcher de generación vieja no adjunta. */
+    private val generation = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private fun bumpGeneration(pkg: String): Int = generation.merge(pkg, 1, Int::plus)!!
+    /** Serializa check `@inspector.<pid>` + attach de los hijos (dos watchers no adjuntan el mismo pid). Separado de [lock]: el attach espera hasta agentWaitMs. */
+    private val childLock = Any()
+
     /** Procesos elegidos por paquete en el último `launch` (para `agents`; se pierde al reiniciar el daemon). */
     private val chosen = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     /** pids de cada secundario que ya tenían socket de agente al registrar su wrap (sobrevivientes de otro lanzamiento): sweep no los cuenta. */
@@ -76,6 +84,7 @@ class InspectorDaemon(
     private fun stop(pkg: String): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         clearPackageWraps(pkg)
+        bumpGeneration(pkg)  // los watchers de hijos pendientes de este pkg quedan obsoletos
         shell.run("am", "force-stop", pkg)
         return "ok"
     }
@@ -198,7 +207,10 @@ class InspectorDaemon(
      */
     private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false): String {
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
+        val gen = bumpGeneration(pkg)  // invalida watchers de un launch anterior del mismo pkg
         if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
+        // pids previos de cada hijo (como `previous` del principal): un pid viejo que sobrevive al force-stop no cuenta.
+        val childPrevious = procs.associateWith { pids(it).toSet() }
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val libDir = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
         val comp = launcher(pkg) ?: return "err no-launcher"
@@ -228,7 +240,7 @@ class InspectorDaemon(
             if (result.startsWith("ok")) {
                 // Procesos hijos (p. ej. ":streaming"): pueden spawnear mucho después (al dar Play). No bloquea el
                 // retorno del principal: cada uno se adjunta en su propio watcher acotado a childWaitMs.
-                for (proc in procs) watchAndAttachChild(proc, libDir, agentPath, dataDir, trace, include, exc, nativeTls, traceMain, webviewDbg)
+                for (proc in procs) watchAndAttachChild(pkg, gen, proc, childPrevious[proc] ?: emptySet(), libDir, agentPath, dataDir, trace, include, exc, nativeTls, traceMain, webviewDbg)
             }
             return result
         } finally {
@@ -290,21 +302,33 @@ class InspectorDaemon(
      * igual que los secundarios del camino `wrap` de emulador) y sin doble attach si ya tiene `@inspector.<pid>`.
      */
     private fun watchAndAttachChild(
-        proc: String, libDir: String, agentPath: String, dataDir: String,
+        pkg: String, gen: Int, proc: String, previous: Set<Int>, libDir: String, agentPath: String, dataDir: String,
         trace: Boolean, include: List<String>, exc: Int, nativeTls: Boolean, traceMain: Boolean, webviewDbg: Boolean,
     ) = runAsync {
-        val deadline = System.currentTimeMillis() + childWaitMs
-        var pid = 0
-        while (pid == 0) {
-            pid = pids(proc).firstOrNull() ?: 0
-            if (pid == 0) {
-                if (System.currentTimeMillis() >= deadline) { System.err.println("procs: $proc no apareció en ${childWaitMs}ms"); return@runAsync }
-                Thread.sleep(500)
+        // Sin try/catch el hilo moriría en silencio y se perdería el attach.
+        runCatching {
+            val current = { generation[pkg] == gen }
+            val deadline = System.currentTimeMillis() + childWaitMs
+            var pid = 0
+            while (pid == 0) {
+                if (!current()) { System.err.println("procs: watcher de $proc obsoleto (relanzado/detenido)"); return@runCatching }
+                pid = pids(proc).firstOrNull { it !in previous } ?: 0
+                if (pid == 0) {
+                    if (System.currentTimeMillis() >= deadline) { System.err.println("procs: $proc no apareció en ${childWaitMs}ms"); return@runCatching }
+                    Thread.sleep(childPollMs)
+                }
             }
-        }
-        if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) { System.err.println("procs: $proc ($pid) ya tenía agente"); return@runAsync }
-        val opts = AgentOptions(inspectorUid, proc, trace, include, exc, null, nativeTls, traceMain, webviewDbg).encode()
-        System.err.println("procs: ${attachAgentToPid(pid, opts, libDir, agentPath, dataDir)} ($proc)")
+            val opts = AgentOptions(inspectorUid, proc, trace, include, exc, null, nativeTls, traceMain, webviewDbg).encode()
+            // Check + attach atómicos respecto a otros watchers; la generación se re-chequea ya dentro.
+            val msg = synchronized(childLock) {
+                when {
+                    !current() -> "watcher de $proc obsoleto (relanzado/detenido)"
+                    hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid) -> "$proc ($pid) ya tenía agente"
+                    else -> "${attachAgentToPid(pid, opts, libDir, agentPath, dataDir)} ($proc)"
+                }
+            }
+            System.err.println("procs: $msg")
+        }.onFailure { System.err.println("procs: error en watcher de $proc: ${it.message}") }
     }
 
     /** `ok <pid>:<proceso>,…` de los procesos del paquete (principal y elegidos) que ya tienen `@inspector.<pid>`. */
