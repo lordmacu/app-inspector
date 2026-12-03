@@ -515,7 +515,7 @@ bp <pkg> set-local <parkId> <n> <slot> <valor>
 bp <pkg> wait [--timeout s]
 ```
 
-- `set`: crea un punto de parada. `--sig s` desambigua; `--line n` (≥ 1) para parar en una línea (sin él, en la entrada); `--once` se dispara una sola vez; `--main` solo en el hilo principal; `--timeout s` segundos antes de soltarlo solo (0 a 600; 0 = por defecto); `--if c` condición.
+- `set`: crea un punto de parada. `--sig s` desambigua; `--line n` (≥ 1) para parar en una línea (sin él, en la entrada); `--once` se dispara una sola vez; `--main` solo en el hilo principal; `--timeout s` segundos antes de soltarlo solo (0 a 600; 0 = por defecto); `--if c` condición (ver [Condiciones](#condiciones---if-de-bp-y-rule)).
 - `list` / `clear <id>`: listar / quitar (`id` 1 a 65534).
 - `resume <parkId|all> [over|into|out]`: continúa un hilo detenido (o todos con `all`). Sin modo continúa; `over` paso por encima, `into` entrar, `out` salir.
 - `frame <parkId> <n>`: variables del marco `n` (0 a 255) de un hilo detenido.
@@ -541,6 +541,46 @@ rule <pkg> clear <id>
 - `arg <n>`: cambia el argumento `n` (0 a 254) por `<valor>`.
 - `--sig s`, `--if c`, `--once`: como en `bp`.
 - `<valor>`: `99`, `1.5`, `true`, `null`, `"texto"` o `#handle`, siempre en `%XX` (por ejemplo `%22hola%22`, `%2312`).
+
+### Condiciones (`--if`) de `bp` y `rule`
+
+Una sola comparación, evaluada en cada disparo **antes** de parar o aplicar la regla. Si no se cumple, el disparo se ignora.
+
+```
+<origen> (==|!=) <literal>
+origen  = argN                                   parámetro N del método, desde 0 (sin contar this)
+        | argN.<campo>:<tipo>[.<campo>:<tipo>…]   campo de un parámetro objeto (1 a 3 saltos)
+        | this.<campo>:<tipo>[.<campo>:<tipo>…]   campo de la instancia (1 a 3 saltos; no vale en métodos static)
+literal = entero (int/long) | true | false | null | "texto" (escapes \" \ 
+ 	)
+```
+
+- **Leer campos del objeto:** `this.x` o `argN.x` siempre llevan el **descriptor JNI** del campo (`:I`, `:J`, `:Z`, `:Ljava/lang/String;`, `:[I`, `:La/B$C;`…). El campo se busca por nombre **y** descriptor en la clase real del objeto y sus superclases, y solo entre los campos de instancia (no estáticos). Los saltos intermedios deben ser objetos: `this.mItems:Ljava/util/List;.size:I==0`.
+- **Nombres ofuscados:** el campo se busca con el nombre que tiene en el dex. En una app con R8 usa el nombre ofuscado (`this.a:I`), no el del `mapping.txt`. Para ver los nombres reales usa `inspector_object`/`object` sobre una instancia, o `statics`.
+- **Cómo compara:**
+  - Entero contra `int/long/short/byte/char` (el `char` como su código) o contra `float/double` (por valor).
+  - `true`/`false` solo contra `boolean`.
+  - `"texto"` contra un `java.lang.String` (por contenido; contra `null` da falso).
+  - `null` contra cualquier objeto o String.
+- **Ilegible = no se cumple, también con `!=`.** Cuenta como ilegible un salto sobre `null`, un campo que no existe con ese nombre y descriptor, `this` en un método static, o tipos que no se comparan (un objeto contra `"texto"`, un `boolean` contra un entero).
+- **No existen** `&&`, `||`, `<`, `>`, decimales (`1.5`) ni hexadecimal (`0x10`). Mayúsculas y minúsculas importan (`TRUE` no es un literal).
+- `argN` fuera de rango se rechaza al dar de alta: "condición: el método no tiene el argumento N".
+- **Con `--line n`:** `argN` lee el registro del parámetro tal como está en esa línea. Si el método lo reasignó, o el compilador reutilizó ese registro para otra variable, se lee eso (o resulta ilegible). Para condiciones fiables usa la entrada del método (sin `--line`).
+- **En el CLI** la condición va en `%XX` (espacios → `%20`, `"` → `%22`, `;` → `%3B`, `(` → `%28`, `[` → `%5B`). El MCP (`condition`) y el panel web la codifican solos.
+- **Costo:** los campos se buscan con JVMTI en cada disparo, sin caché. En métodos muy calientes, una condición sobre campos cuesta más que una sobre `argN`.
+
+Ejemplos (sin codificar):
+
+```
+arg0 == 21
+arg1 != null
+arg0 == "user@x.com"
+this.token:Ljava/lang/String; != null
+this.mState:I == 3
+arg0.headers:Lokhttp3/Headers;.namesAndValues:[Ljava/lang/String; != null
+```
+
+Casos válidos e inválidos completos (compartidos por las pruebas de C++ y Kotlin): `agent/test/data/conditions.txt`.
 
 ```powershell
 tools\ctl.ps1 rule com.arkiv.player.light return com.arkiv.Premium.activo true

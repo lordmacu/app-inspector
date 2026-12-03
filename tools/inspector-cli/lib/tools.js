@@ -159,7 +159,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       {
         pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'frame']), method: z.string().optional(), sig: z.string().optional(),
         line: z.number().int().positive().max(MAXI).optional(), once: z.boolean().optional(), main: z.boolean().optional(),
-        timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional(),
+        timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'),
         id: z.number().int().positive().optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
         step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).max(10000).optional(),
       }, DEST, (a, ctx) => {
@@ -178,7 +178,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       {
         pkg, kind: z.enum(['value', 'net']), action: z.enum(['add', 'clear', 'list']),
         valueKind: z.enum(['return', 'arg']).optional(), method: z.string().optional(), argIndex: z.number().int().min(0).max(255).optional(), value: z.string().optional(),
-        sig: z.string().optional(), condition: z.string().optional(), once: z.boolean().optional(), id: z.number().int().positive().optional(),
+        sig: z.string().optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'), once: z.boolean().optional(), id: z.number().int().positive().optional(),
         httpMethod: z.string().optional(), pattern: z.string().optional(), status: z.number().int().min(100).max(599).optional(),
         headers: z.array(z.string()).optional(), body: z.string().optional(),
       }, DEST, (a, ctx) => {
