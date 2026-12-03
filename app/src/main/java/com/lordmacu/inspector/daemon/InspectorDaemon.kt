@@ -43,6 +43,8 @@ class InspectorDaemon(
                     val procs = procsTok?.removePrefix("procs=")?.split(',') ?: emptyList()  // un nombre vacío (procs= o a,,b) lo rechaza ProcPlan
                     val nativeTls = a.getOrNull(k) == "nativetls=1"
                     if (nativeTls) k++
+                    val webviewDbg = a.getOrNull(k) == "webviewdbg=1"
+                    if (webviewDbg) k++
                     val cfgTok = a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.also { k++ }
                     val include = a.drop(k)
                     val cfg = cfgTok?.let { decodeCfg(it.removePrefix("cfg=").toIntOrNull(), body) }
@@ -50,7 +52,7 @@ class InspectorDaemon(
                         !AgentOptions.validExc(exc) -> "err bad-exc"
                         cfgTok != null && cfg == null -> "err bad-cfg"
                         !AgentOptions.validInclude(include) -> "err bad-include"
-                        else -> launch(a[1], a[2] == "1", include, exc, cfg, procs, nativeTls, traceMain)
+                        else -> launch(a[1], a[2] == "1", include, exc, cfg, procs, nativeTls, traceMain, webviewDbg)
                     }
                 }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
@@ -87,7 +89,7 @@ class InspectorDaemon(
      * en su carpeta de root y la borra al terminar: nunca lee ni mueve archivos de las carpetas del Inspector, y entre
      * lanzamientos no queda ninguno en disco (un cfg viejo no puede aplicarse a un `launch` posterior).
      */
-    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null, procs: List<String> = emptyList(), nativeTls: Boolean = false, traceMain: Boolean = false): String {
+    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null, procs: List<String> = emptyList(), nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         val plan = ProcPlan.plan(pkg, procs, scriptDir).getOrElse { return "err ${it.message}" }
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
@@ -96,7 +98,7 @@ class InspectorDaemon(
         // chequear ABI (una app solo-x86 corre en el AVD; el chequeo de 32 bits es solo del camino físico).
         if (!StealthLaunch.isEmulator(shell)) {
             if (StealthLaunch.is32BitApp(shell, pkg)) return "err abi"  // el agente solo existe para arm64/x86_64
-            return stealthLaunch(pkg, trace, include, exc, cfg, procs, nativeTls, traceMain)
+            return stealthLaunch(pkg, trace, include, exc, cfg, procs, nativeTls, traceMain, webviewDbg)
         }
         clearPackageWraps(pkg)  // nada armado por un lanzamiento previo (p. ej. un :remoto que ya no se pidió)
         val agentPath = stageAgent() ?: return "err no-agent-path"
@@ -110,7 +112,7 @@ class InspectorDaemon(
             }
             // Secundarios sin cfg (se borra al abrir el principal): inc= en el script; el Inspector manda filtros/ganchos al conectar.
             for (w in plan) {
-                writeFile(w.script, WrapScript.build(agentPath, AgentOptions(inspectorUid, w.process, trace, include, exc, if (w === main) cfgPath else null, nativeTls, traceMain)))
+                writeFile(w.script, WrapScript.build(agentPath, AgentOptions(inspectorUid, w.process, trace, include, exc, if (w === main) cfgPath else null, nativeTls, traceMain, webviewDbg)))
                 shell.run("chmod", "755", w.script)
             }
             registry.add(main.prop, null)
@@ -187,7 +189,7 @@ class InspectorDaemon(
      * lectura falla, no se toca. Si ya viene en 1 (caso del Redmi), no se toca. Solo el proceso principal: `procs=`
      * secundarios en físico quedan para una fase con dispositivo.
      */
-    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false): String {
+    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false): String {
         if (procs.isNotEmpty()) return "err procs-unsupported"  // varios procesos en físico: pendiente de dispositivo
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
         if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
@@ -226,7 +228,7 @@ class InspectorDaemon(
             // untrusted_app no puede leer → avc denied read → "not found".)
             val dataCtx = shell.run("stat", "-c", "%C", dataDir).out.trim()
             if (dataCtx.isNotEmpty()) shell.run("chcon", "-h", dataCtx, link)
-            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain).encode()
+            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg).encode()
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
             // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.
             val attach = synchronized(lock) {
@@ -338,6 +340,7 @@ class InspectorDaemon(
             if (a.getOrNull(k) == "main=1") k++
             if (a.getOrNull(k)?.startsWith("procs=") == true) k++
             if (a.getOrNull(k) == "nativetls=1") k++
+            if (a.getOrNull(k) == "webviewdbg=1") k++
             return a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.removePrefix("cfg=")?.toIntOrNull()
         }
 

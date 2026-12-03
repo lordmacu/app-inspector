@@ -13,13 +13,16 @@ data class AgentOptions(
     val nativeTls: Boolean = false,
     /** Incluir el hilo principal (UI) en la traza (`main=1`); por defecto no: trazarlo satura la UI y dispara ANR. */
     val traceMain: Boolean = false,
+    /** Abre el depurador del WebView en el proceso (`webviewdbg=1`). */
+    val webviewDbg: Boolean = false,
 ) {
     fun encode(): String = "uid=$uid;proc=$process;trace=${if (traceFromStart) 1 else 0}" +
         (if (exc == DEFAULT_EXC) "" else ";exc=$exc") +
         (if (include.isEmpty()) "" else ";inc=" + include.joinToString(",")) +
         (if (cfg == null) "" else ";cfg=$cfg") +
         (if (nativeTls) ";nativetls=1" else "") +
-        (if (traceMain) ";main=1" else "")
+        (if (traceMain) ";main=1" else "") +
+        (if (webviewDbg) ";webviewdbg=1" else "")
 
     companion object {
         const val MAX_INCLUDE = 32
