@@ -142,31 +142,19 @@ NhookLoc parseLoc(std::string_view loc) {
   return r;
 }
 
-std::vector<std::pair<uint64_t, uint64_t>> execRegionsForModule(std::string_view maps, std::string_view moduleName) {
+std::vector<std::pair<uint64_t, uint64_t>> execRegionsInRanges(std::string_view maps,
+                                                               const std::vector<std::pair<uint64_t, uint64_t>>& ranges) {
   std::vector<std::pair<uint64_t, uint64_t>> out;
   forEachLine(maps, [&](std::string_view l) {
     uint64_t lo, hi;
     bool exec;
     if (!parseRange(l, lo, hi, exec) || !exec) return;
-    std::string_view p = mapsPath(l);
-    if (p.empty() || basename(p) != moduleName) return;
-    out.emplace_back(lo, hi);
+    for (auto [rlo, rhi] : ranges) {
+      uint64_t a = lo > rlo ? lo : rlo, b = hi < rhi ? hi : rhi;
+      if (a < b) out.emplace_back(a, b);
+    }
   });
   return out;
-}
-
-uint64_t moduleBase(std::string_view maps, std::string_view moduleName) {
-  uint64_t base = 0;
-  bool any = false;
-  forEachLine(maps, [&](std::string_view l) {
-    uint64_t lo, hi;
-    bool exec;
-    if (!parseRange(l, lo, hi, exec)) return;
-    std::string_view p = mapsPath(l);
-    if (p.empty() || basename(p) != moduleName) return;
-    if (!any || lo < base) { base = lo; any = true; }
-  });
-  return any ? base : 0;
 }
 
 std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat, size_t plen) {

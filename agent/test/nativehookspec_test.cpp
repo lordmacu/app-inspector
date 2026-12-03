@@ -78,20 +78,17 @@ static const char* kMaps =
     "5000-6000 r-xp 00000000 00:00 0 /system/lib64/libbar.so\n"
     "6000-7000 rw-p 00000000 00:00 0 [anon]\n";
 
-TEST_CASE("execRegionsForModule: solo las 'x' del módulo") {
-  auto r = execRegionsForModule(kMaps, "libfoo.so");
+TEST_CASE("execRegionsInRanges: solo las 'x' dentro del rango del módulo, recortadas") {
+  auto r = execRegionsInRanges(kMaps, {{0x1000, 0x4000}});
   REQUIRE(r.size() == 2);
-  CHECK(r[0].first == 0x1000);
-  CHECK(r[0].second == 0x2000);
-  CHECK(r[1].first == 0x3000);
-  CHECK(execRegionsForModule(kMaps, "libbar.so").size() == 1);
-  CHECK(execRegionsForModule(kMaps, "noexiste.so").empty());
-}
-
-TEST_CASE("moduleBase: la región más baja del módulo") {
-  CHECK(moduleBase(kMaps, "libfoo.so") == 0x1000);
-  CHECK(moduleBase(kMaps, "libbar.so") == 0x5000);
-  CHECK(moduleBase(kMaps, "noexiste.so") == 0);
+  CHECK(r[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x2000));
+  CHECK(r[1] == std::make_pair<uint64_t, uint64_t>(0x3000, 0x4000));
+  auto c = execRegionsInRanges(kMaps, {{0x1800, 0x3800}});  // recorta los extremos
+  REQUIRE(c.size() == 2);
+  CHECK(c[0].first == 0x1800);
+  CHECK(c[1].second == 0x3800);
+  CHECK(execRegionsInRanges(kMaps, {{0x9000, 0xa000}}).empty());
+  CHECK(execRegionsInRanges(kMaps, {}).empty());
 }
 
 TEST_CASE("rangeExecutable: cae en una región 'x'") {

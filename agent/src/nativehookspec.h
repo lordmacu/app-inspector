@@ -40,12 +40,10 @@ struct NhookLoc {
 // Localizacion pedida: "0xADDR" = Absolute, "+0xOFF" = ModuleOffset (sobre la base del modulo), si no = patron de bytes.
 NhookLoc parseLoc(std::string_view loc);
 
-// Regiones EJECUTABLES ('x') de /proc/self/maps cuyo nombre de archivo (tras el ultimo '/') es `moduleName`.
-// Devuelve pares [lo, hi). Puro.
-std::vector<std::pair<uint64_t, uint64_t>> execRegionsForModule(std::string_view maps, std::string_view moduleName);
-
-// Direccion base (la region mapeada mas baja) del modulo `moduleName`, o 0 si no esta mapeado. Puro.
-uint64_t moduleBase(std::string_view maps, std::string_view moduleName);
+// Regiones EJECUTABLES ('x') de /proc/self/maps recortadas a la interseccion con `ranges` (rangos [lo,hi) del modulo
+// segun dl_iterate_phdr; maps no sirve para emparejar por nombre: una lib dentro del APK aparece como base.apk). Puro.
+std::vector<std::pair<uint64_t, uint64_t>> execRegionsInRanges(std::string_view maps,
+                                                               const std::vector<std::pair<uint64_t, uint64_t>>& ranges);
 
 // Offsets de `buf` (0-based) donde empieza el patron. Puro.
 std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat, size_t plen);

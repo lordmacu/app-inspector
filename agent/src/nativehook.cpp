@@ -1,10 +1,12 @@
 #include "nativehook.h"
 
 #include <android/log.h>
+#include <link.h>
 #include <sched.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -140,10 +142,42 @@ void* const gFakes[kNhookSlots] = {
     reinterpret_cast<void*>(fake_6), reinterpret_cast<void*>(fake_7),
 };
 
+using Range = std::pair<uint64_t, uint64_t>;
+
+// Rangos [lo,hi) de los PT_LOAD del modulo (por basename de dlpi_name, igual que native-find): maps no vale para
+// libs dentro del APK (aparecen como base.apk).
+std::vector<Range> moduleRanges(const std::string& module) {
+  struct Ctx { const std::string* name; std::vector<Range> out; } ctx{&module, {}};
+  dl_iterate_phdr(
+      [](dl_phdr_info* info, size_t, void* arg) -> int {
+        auto* c = static_cast<Ctx*>(arg);
+        std::string path = info->dlpi_name ? info->dlpi_name : "";
+        size_t s = path.rfind('/');
+        if ((s == std::string::npos ? path : path.substr(s + 1)) != *c->name) return 0;
+        uint64_t lo = UINT64_MAX, hi = 0;
+        for (int i = 0; i < info->dlpi_phnum; i++) {
+          const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+          if (ph.p_type != PT_LOAD) continue;
+          lo = std::min<uint64_t>(lo, ph.p_vaddr);
+          hi = std::max<uint64_t>(hi, ph.p_vaddr + ph.p_memsz);
+        }
+        if (lo != UINT64_MAX) c->out.emplace_back(info->dlpi_addr + lo, info->dlpi_addr + hi);
+        return 0;
+      },
+      &ctx);
+  return ctx.out;
+}
+
+uint64_t rangesBase(const std::vector<Range>& r) {
+  uint64_t b = 0;
+  for (auto& x : r) if (!b || x.first < b) b = x.first;
+  return b;
+}
+
 // Direcciones donde casa el patron, escaneando cada region ejecutable del modulo.
 std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& module, const std::vector<uint8_t>& pat) {
   std::vector<uint64_t> hits;
-  auto regions = execRegionsForModule(maps, module);
+  auto regions = execRegionsInRanges(maps, moduleRanges(module));
   std::vector<uint8_t> buf;
   for (auto [lo, hi] : regions) {
     size_t len = static_cast<size_t>(hi - lo);
@@ -157,7 +191,8 @@ std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& mo
 }
 
 std::string descOf(uint64_t addr, const std::string& maps, const std::string& module) {
-  uint64_t base = moduleBase(maps, module);
+  (void)maps;
+  uint64_t base = rangesBase(moduleRanges(module));
   char d[320];
   if (base && addr >= base)
     std::snprintf(d, sizeof d, "%s+0x%llx", module.c_str(), static_cast<unsigned long long>(addr - base));
@@ -211,7 +246,7 @@ void nativeHookSet(const MemCmd& c) {
   uint64_t addr = 0;
   if (loc.kind == NhookLocKind::Pattern) {
     if (c.classSig.empty()) { rep.status(6, 0, 0, "indica el módulo para buscar el patrón"); return; }
-    if (execRegionsForModule(maps, c.classSig).empty()) {
+    if (execRegionsInRanges(maps, moduleRanges(c.classSig)).empty()) {
       rep.status(3, 0, 0, "el módulo " + c.classSig + " no tiene regiones ejecutables mapeadas (¿no está cargado?)");
       return;
     }
@@ -224,7 +259,7 @@ void nativeHookSet(const MemCmd& c) {
     }
     addr = hits.front();
   } else if (loc.kind == NhookLocKind::ModuleOffset) {
-    uint64_t base = moduleBase(maps, c.classSig);
+    uint64_t base = rangesBase(moduleRanges(c.classSig));
     if (!base) { rep.status(3, 0, 0, "el módulo " + c.classSig + " no está cargado"); return; }
     addr = base + loc.value;
   } else {  // Absolute

@@ -518,12 +518,12 @@ open class QueryHandlers(
     }
 
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
-    private fun <T> mem(timeoutMs: Long = MEM_TIMEOUT_MS, openingField: Boolean = false, f: suspend () -> T): T = try {
+    private fun <T> mem(timeoutMs: Long = MEM_TIMEOUT_MS, openingField: Boolean = false, agentMsg: Boolean = false, f: suspend () -> T): T = try {
         runBlocking { withTimeout(timeoutMs) { f() } }
     } catch (e: MemoryException) {
         throw QueryException(when {
             e.status == 6 && openingField -> "No se puede abrir ese campo: es primitivo, String o null, o el índice no existe"
-            e.status == 3 -> GONE
+            e.status == 3 && !agentMsg -> GONE  // native-hook: el mensaje del agente ("el patrón no aparece…") es el útil
             else -> e.message ?: "error de memoria"
         })
     } catch (e: TimeoutCancellationException) {
@@ -570,12 +570,12 @@ open class QueryHandlers(
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
             val (repo, sid) = memoryRepo(req.pkg)
-            val r = mem { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump) }
+            val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump) }
             NativeMem.hookSetJson(sid, r.id, r.address, r.desc)
         }
         is QueryRequest.NativeHookClear -> {
             val (repo, sid) = memoryRepo(req.pkg)
-            NativeMem.hookClearJson(sid, mem { repo.nativeHookClear(if (req.id < 0) 0xFFFF else req.id) })
+            NativeMem.hookClearJson(sid, mem(agentMsg = true) { repo.nativeHookClear(if (req.id < 0) 0xFFFF else req.id) })
         }
         is QueryRequest.NativeHookList -> {
             val (repo, sid) = memoryRepo(req.pkg)
