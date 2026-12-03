@@ -248,7 +248,11 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             anaExecLazy.value.execute {
                 anaPending.remove(sessionId)  // un aviso durante la pasada programa otra
                 // La instancia la comparte el registro con las consultas; su mutex serializa. Base cerrada/borrada: se abandona sin ruido.
-                runCatching { kotlinx.coroutines.runBlocking { analysisIndexer(sessionId).catchUp() } }
+                // Sesión ya borrada: no se registra un indexador que nadie liberaría.
+                runCatching {
+                    val exists = readableDatabase.rawQuery("SELECT 1 FROM sessions WHERE id=?", arrayOf("$sessionId")).use { it.moveToFirst() }
+                    if (exists) kotlinx.coroutines.runBlocking { analysisIndexer(sessionId).catchUp() }
+                }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             anaPending.remove(sessionId)  // store cerrado
@@ -587,7 +591,29 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
      * Borra los eventos por lotes (una transacción cada uno) para que el grabador pueda intercalar escrituras. Toma el
      * candado del indexador de la sesión: ningún lote del indexador entra entre los borrados.
      */
+    /**
+     * Poda: conserva las [keep] sesiones cerradas más recientes; borra (vía [delete]) las más viejas salvo las
+     * renombradas por el usuario (nombre distinto del de [openSession]) y las importadas. La viva (ended_at NULL) nunca entra.
+     * Llamar fuera del hilo de grabación. Devuelve cuántas borró.
+     */
+    fun pruneOldSessions(keep: Int = MAX_SESSIONS_PER_APP): Int {
+        val ids = readableDatabase.rawQuery(
+            "SELECT id FROM sessions WHERE ended_at IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ? ",
+            arrayOf("$keep"),
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+        var n = 0
+        for (id in ids) {
+            val auto = readableDatabase.rawQuery(
+                "SELECT 1 FROM sessions WHERE id=? AND imported_from IS NULL AND name = 'Sesión ' || version_name || ' · pid ' || pid",
+                arrayOf("$id"),
+            ).use { it.moveToFirst() }
+            if (auto) { delete(id); n++ }
+        }
+        return n
+    }
+
     fun delete(sessionId: Long) {
+        captureNames.remove(sessionId)
         stopIndexers(sessionId)
         val db = writableDatabase
         synchronized(indexLock(sessionId)) {
@@ -855,6 +881,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
 
         const val SCHEMA_VERSION = 8
+        /** Sesiones cerradas que se conservan por app; las renombradas/importadas no cuentan para borrar. */
+        const val MAX_SESSIONS_PER_APP = 20
         const val SCREEN_CATEGORY = "screen"
         const val KIND_ENTER = 0
         const val KIND_EXIT = 1
