@@ -467,6 +467,8 @@ class InspectorDaemon(
         @JvmStatic
         fun main(args: Array<String>) {
             secureDir()
+            // El modo --hw (perf_event_open) necesita paranoid bajo; algunos kernels no tienen el archivo → se ignora.
+            runCatching { File("/proc/sys/kernel/perf_event_paranoid").writeText("-1") }
             val registry = WrapRegistry(File("$SCRIPT_DIR/wraps.txt"))
             cleanupStale(RealShell, registry)  // antes de todo lo que puede fallar (stat del uid, socket)
             val uid = RealShell.run("stat", "-c", "%u", DATA_DIR).out.trim().toIntOrNull()
