@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "jvmti.h"
@@ -35,6 +37,16 @@ int hooksDynamicState();
 // recorre GetLoadedClasses solo si hubo alguna linea nueva y arma. Una linea mal escrita sale Invalid (0xFFFF) sola;
 // sin ranura (tope o almacen lleno) sale Unavailable con 0xFFFF.
 void hooksAddDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines, std::vector<HookAddResult>& out);
+// Logica pura: ids de gancho de una clase cargada (sig JNI "Lpkg/C;"). fullSig: las claves del mapa son "Lpkg/C;"; si no,
+// "pkg/C". nullptr si la clase no esta en la tabla.
+inline const std::vector<uint16_t>* hookIdsForLoadedSig(
+    const std::unordered_map<std::string_view, std::vector<uint16_t>>& m, std::string_view sig, bool fullSig) {
+  if (sig.size() < 3) return nullptr;
+  auto it = m.find(fullSig ? sig : sig.substr(1, sig.size() - 2));
+  return it == m.end() ? nullptr : &it->second;
+}
+// Antes de hooksInit en un attach (VM viva): hooksInit/hooksInitDynamic tambien arman las clases ya cargadas.
+void hooksSetAttached(bool on);
 // VMInit, tras hooksInit: las lineas del cfg. Las clases de arranque por FindClass; las demas quedan pendientes hasta
 // ClassPrepare (sin GetLoadedClasses: lo de androidx todavia no esta cargado).
 void hooksInitDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines);

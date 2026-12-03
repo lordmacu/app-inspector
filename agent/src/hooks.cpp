@@ -1656,6 +1656,45 @@ void initNetFields(JNIEnv* jni) {
 
 }  // namespace
 
+// Recorre las clases YA cargadas y arma las que estan en `want` (clave = nombre interno, con L...; si fullSig). Para
+// attach: ClassPrepare ya paso para ellas. arm() deduplica si luego llega ClassPrepare. Devuelve las coincidencias.
+static int armLoadedClasses(jvmtiEnv* ti, JNIEnv* jni,
+                            const std::unordered_map<std::string_view, std::vector<uint16_t>>& want, bool fullSig) {
+  int hit = 0;
+  jint n = 0;
+  jclass* ks = nullptr;
+  if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return 0;
+  for (jint i = 0; i < n; i++) {
+    jint st = 0;
+    char* sig = nullptr;
+    if (ti->GetClassStatus(ks[i], &st) == JVMTI_ERROR_NONE && (st & JVMTI_CLASS_STATUS_PREPARED) &&
+        ti->GetClassSignature(ks[i], &sig, nullptr) == JVMTI_ERROR_NONE && sig) {
+      if (const std::vector<uint16_t>* ids = hookIdsForLoadedSig(want, sig, fullSig)) {
+        hit++;
+        resolveClass(ti, jni, ks[i], *ids);
+      }
+    }
+    dealloc(ti, sig);
+    jni->DeleteLocalRef(ks[i]);  // hilo servidor / VMInit: las refs locales no se sueltan solas
+  }
+  dealloc(ti, ks);
+  return hit;
+}
+
+// Los pendientes que no son del boot classpath (los unicos que dependen de ClassPrepare).
+template <class Map>
+static std::unordered_map<std::string_view, std::vector<uint16_t>> pendingNonBoot(const Map& m) {
+  std::unordered_map<std::string_view, std::vector<uint16_t>> out;
+  for (const auto& e : m) {
+    uint16_t id = e.second.front();
+    if (gStatus[id].load(std::memory_order_acquire) == kHookPending && !isBootClass(gTable[id].cls)) out.emplace(e.first, e.second);
+  }
+  return out;
+}
+
+static bool gAttached = false;  // el agente se cargo con la app viva: sus clases ya estan cargadas (no habra ClassPrepare)
+void hooksSetAttached(bool on) { gAttached = on; }
+
 void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
   uint64_t t0 = nowNanos();
   struct Done {  // en toda salida: el hilo servidor espera esto antes de atender un HOOKS_ADD
@@ -1754,6 +1793,8 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
     resolveClass(ti, jni, k, e.second);
     jni->DeleteLocalRef(k);
   }
+  // Attach: lo que no es del boot classpath ya esta cargado y ClassPrepare no volvera a pasar por ello.
+  if (gAttached && prepare) armLoadedClasses(ti, jni, pendingNonBoot(*gByClass), true);
   uint64_t t2 = nowNanos();
   gInitState.store(2, std::memory_order_release);
   HLOG("ganchos: %zu en la tabla, %d metodos armados; hooksInit %llu ms (tabla %llu, FindClass+armado %d clases %llu)",
@@ -1892,28 +1933,8 @@ void hooksAddDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& 
   // mapa ya esta publicado: una clase preparada durante el recorrido la arma ClassPrepare (arm deduplica).
   if (!fresh.empty()) {
     uint64_t t0 = nowNanos();
-    jint n = 0;
-    jclass* ks = nullptr;
-    int hit = 0;
-    if (ti->GetLoadedClasses(&n, &ks) == JVMTI_ERROR_NONE && ks) {
-      for (jint i = 0; i < n; i++) {
-        jint st = 0;
-        char* sig = nullptr;
-        if (ti->GetClassStatus(ks[i], &st) == JVMTI_ERROR_NONE && (st & JVMTI_CLASS_STATUS_PREPARED) &&
-            ti->GetClassSignature(ks[i], &sig, nullptr) == JVMTI_ERROR_NONE && sig) {
-          std::string_view s(sig);
-          auto it = s.size() > 2 ? fresh.find(s.substr(1, s.size() - 2)) : fresh.end();
-          if (it != fresh.end()) {
-            hit++;
-            resolveClass(ti, jni, ks[i], it->second);
-          }
-        }
-        dealloc(ti, sig);
-        jni->DeleteLocalRef(ks[i]);  // hilo servidor: nunca vuelve a Java, las refs locales no se sueltan solas
-      }
-      dealloc(ti, ks);
-    }
-    HLOG("ganchos dinamicos: %zu nuevos, GetLoadedClasses %d clases (%d con ganchos) en %llu ms", fresh.size(), n, hit,
+    int hit = armLoadedClasses(ti, jni, fresh, false);
+    HLOG("ganchos dinamicos: %zu nuevos, GetLoadedClasses (%d con ganchos) en %llu ms", fresh.size(), hit,
          static_cast<unsigned long long>((nowNanos() - t0) / 1000000));
     if (!gPrepareOk)  // lo que no estaba cargado nunca llegaria por ClassPrepare
       for (const auto& e : fresh)
@@ -1960,6 +1981,7 @@ void hooksInitDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>&
     resolveClass(ti, jni, k, e.second);
     jni->DeleteLocalRef(k);
   }
+  if (gAttached && gPrepareOk) armLoadedClasses(ti, jni, pendingNonBoot(fresh), false);  // attach: ya cargadas
   int bad = 0;
   for (size_t i = 0; i < lines.size(); i++) bad += slots[i] < 0;
   HLOG("cfg: %zu lineas, %zu clases nuevas (%d de arranque), %d rechazadas", lines.size(), fresh.size(), boot, bad);
@@ -2259,16 +2281,6 @@ std::vector<jlocation> bpLocations(const Armed& a) {
   return v;
 }
 
-// Otro armado encendido del mismo metodo usa esa location (p. ej. una captura): no se le quita el breakpoint.
-bool locationShared(const Armed* self, jlocation loc) {
-  for (int i = 0; i < std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed); i++) {
-    const Armed* o = gArmed[i].load(std::memory_order_acquire);
-    if (!o || o == self || o->m != self->m || !o->bpOn.load(std::memory_order_acquire)) continue;
-    for (jlocation l : bpLocations(*o))
-      if (l == loc) return true;
-  }
-  return false;
-}
 }  // namespace
 
 bool hooksCategoryEnabled(const char* category) {
@@ -2293,23 +2305,21 @@ void hooksSetCategoryEnabled(jvmtiEnv* ti, const char* category, bool on) {
         std::vector<jlocation> done;
         bool ok = true;
         for (jlocation loc : bpLocations(*a)) {
-          jvmtiError e = ti->SetBreakpoint(a->m, loc);
-          if (e == JVMTI_ERROR_NONE) done.push_back(loc);
-          else if (e != JVMTI_ERROR_DUPLICATE) { ok = false; break; }
+          // Por bpmux: cada dueño pone/quita SU oyente; el breakpoint real solo se va con el ultimo.
+          if (bpmux().add(a->m, loc, BpListener{BpKind::Hook, a->hook})) done.push_back(loc);
+          else { ok = false; break; }
         }
         if (ok) { set++; break; }
         // Fallo parcial: nada a medias; el armado sigue publicado y apagado (se reintenta al volver a encender).
         a->bpOn.store(false, std::memory_order_release);
-        for (jlocation loc : done)
-          if (!locationShared(a, loc)) ti->ClearBreakpoint(a->m, loc);
+        for (jlocation loc : done) bpmux().remove(a->m, loc, BpListener{BpKind::Hook, a->hook});
         failed++;
         HLOG("gancho %u: SetBreakpoint fallo al encender la categoria %s", hookWireId(a->hook, gCount), t->name);
         break;
       }
       case BpAction::Clear:
         a->bpOn.store(false, std::memory_order_release);  // un disparo en vuelo ya no emite
-        for (jlocation loc : bpLocations(*a))
-          if (!locationShared(a, loc)) ti->ClearBreakpoint(a->m, loc);
+        for (jlocation loc : bpLocations(*a)) bpmux().remove(a->m, loc, BpListener{BpKind::Hook, a->hook});
         cleared++;
         break;
     }

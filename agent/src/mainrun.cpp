@@ -4,9 +4,15 @@
 
 #include <atomic>
 
+#include "bpmux.h"
+
 namespace insp {
 
 namespace {
+
+// Oyente unico (una llamada --on-main a la vez): dispatchMessage@0 tambien lo usan async.msg.run y las reglas, asi que
+// el breakpoint real solo se quita por bpmux cuando no queda nadie mas.
+constexpr BpListener kMainListener{BpKind::Main, 0};
 
 jobject gHandler = nullptr;      // Handler(Looper.getMainLooper()), global ref
 jobject gMainThread = nullptr;   // el hilo principal, global ref
@@ -58,7 +64,8 @@ bool mainRunInit(jvmtiEnv* ti, JNIEnv* jni) {
 bool mainRunPost(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
   if (!gReady.load()) return false;
   gPending.store(callId);
-  ti->SetBreakpoint(gDispatch, 0);  // location 0 = entrada; DUPLICATE imposible (una llamada a la vez)
+  bpmux().remove(gDispatch, 0, kMainListener);  // por si quedo uno de una llamada anterior (add no deduplica)
+  if (!bpmux().add(gDispatch, 0, kMainListener)) { gPending.store(0); return false; }
   jni->CallBooleanMethod(gHandler, gSendEmpty, static_cast<jint>(callId));
   if (jni->ExceptionCheck()) jni->ExceptionClear();
   return true;
@@ -67,7 +74,7 @@ bool mainRunPost(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
 void mainRunCancel(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
   gPending.store(0);
   if (gReady.load()) {
-    ti->ClearBreakpoint(gDispatch, 0);  // NOT_FOUND si ya se quito: se ignora
+    bpmux().remove(gDispatch, 0, kMainListener);  // no esta si ya se quito: no hace nada
     jni->CallVoidMethod(gHandler, gRemove, static_cast<jint>(callId));
     if (jni->ExceptionCheck()) jni->ExceptionClear();
   }
@@ -78,7 +85,7 @@ bool mainRunOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlo
   uint32_t id = gPending.load();
   if (id == 0 || !jni->IsSameObject(th, gMainThread)) return false;  // otra cola / otro hilo
   gPending.store(0);
-  ti->ClearBreakpoint(gDispatch, 0);  // una sola corrida; quita el breakpoint antes de ejecutar
+  bpmux().remove(gDispatch, 0, kMainListener);  // una sola corrida; solo SU oyente, antes de ejecutar
   if (gOnMain) gOnMain(ti, jni, id);
   return true;
 }
