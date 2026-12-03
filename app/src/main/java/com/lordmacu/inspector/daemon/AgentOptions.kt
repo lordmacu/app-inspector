@@ -9,11 +9,14 @@ data class AgentOptions(
     val exc: Int = DEFAULT_EXC,
     /** Archivo de arranque que copió inspectord (`cfg=`; la ruta no lleva `;`): ganchos e inc/exc ya traducidos. */
     val cfg: String? = null,
+    /** Captura TLS nativa (`nativetls=1`, solo logcat por ahora). */
+    val nativeTls: Boolean = false,
 ) {
     fun encode(): String = "uid=$uid;proc=$process;trace=${if (traceFromStart) 1 else 0}" +
         (if (exc == DEFAULT_EXC) "" else ";exc=$exc") +
         (if (include.isEmpty()) "" else ";inc=" + include.joinToString(",")) +
-        (if (cfg == null) "" else ";cfg=$cfg")
+        (if (cfg == null) "" else ";cfg=$cfg") +
+        (if (nativeTls) ";nativetls=1" else "")
 
     companion object {
         const val MAX_INCLUDE = 32
