@@ -17,19 +17,25 @@ class ApkCertTest {
     private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
 
     /** Zip mínimo: relleno + [APK Signing Block con un par id→valor] + directorio central vacío + EOCD. */
-    private fun apk(id: Int?, cert: ByteArray): File {
+    private fun apk(id: Int?, cert: ByteArray): File = apk(if (id == null) emptyList() else listOf(id to cert))
+
+    private fun apk(blocks: List<Pair<Int, ByteArray>>): File {
         val out = ByteArrayOutputStream()
         out.write("PADDING".toByteArray())
-        if (id != null) {
-            val signedData = lp(lp(ByteArray(0))) + lp(lp(cert))  // digests vacío + certificados [cert]
-            val value = lp(lp(lp(signedData) + lp(ByteArray(0)) + lp(ByteArray(0))))  // signers[ signer(signedData, sigs, pubkey) ]
-            val pair = le(4L + value.size, 8) + le(id.toLong(), 4) + value
+        if (blocks.isNotEmpty()) {
+            val pair = blocks.map { (id, cert) -> pairOf(id, cert) }.reduce { a, b -> a + b }
             val size = pair.size + 8L + 16
             out.write(le(size, 8)); out.write(pair); out.write(le(size, 8)); out.write("APK Sig Block 42".toByteArray())
         }
         val cd = out.size()
         out.write(le(0x06054b50, 4)); out.write(ByteArray(12)); out.write(le(cd.toLong(), 4)); out.write(ByteArray(2))
         return File.createTempFile("apk", ".apk").also { it.deleteOnExit(); it.writeBytes(out.toByteArray()) }
+    }
+
+    private fun pairOf(id: Int, cert: ByteArray): ByteArray {
+        val signedData = lp(lp(ByteArray(0))) + lp(lp(cert))  // digests vacío + certificados [cert]
+        val value = lp(lp(lp(signedData) + lp(ByteArray(0)) + lp(ByteArray(0))))  // signers[ signer(signedData, sigs, pubkey) ]
+        return le(4L + value.size, 8) + le(id.toLong(), 4) + value
     }
 
     private val cert = "certificado-der".toByteArray()
@@ -40,6 +46,19 @@ class ApkCertTest {
             assertEquals(sha(cert), ApkCert.certSha256(f))
             assertTrue(ApkCert.matches(f, sha(cert).uppercase()))
         }
+    }
+
+    private val other = "otro-cert".toByteArray()
+    private val v2 = 0x7109871a
+    private val v3 = 0xf05368c0.toInt()
+    private val v31 = 0x1b93ad61
+
+    @Test fun everyPresentBlockMustMatch() {
+        assertFalse(ApkCert.matches(apk(listOf(v31 to other, v3 to cert)), sha(cert)))  // v3.1 ajeno + v3 nuestro
+        assertTrue(ApkCert.matches(apk(listOf(v2 to cert, v3 to cert)), sha(cert)))
+        assertFalse(ApkCert.matches(apk(listOf(v2 to cert, v3 to other)), sha(cert)))
+        assertTrue(ApkCert.matches(apk(listOf(v31 to cert)), sha(cert)))
+        assertEquals(sha(other), ApkCert.certSha256(apk(listOf(v2 to cert, v31 to other))))  // preferido: v3.1
     }
 
     @Test fun differentCertDoesNotMatch() {

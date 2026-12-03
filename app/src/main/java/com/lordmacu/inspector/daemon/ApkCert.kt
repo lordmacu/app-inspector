@@ -14,13 +14,17 @@ import kotlin.system.exitProcess
 object ApkCert {
     private const val ID_V2 = 0x7109871a
     private const val ID_V3 = 0xf05368c0.toInt()
+    private const val ID_V31 = 0x1b93ad61
     private val MAGIC = "APK Sig Block 42".toByteArray()
     private const val MAX_BLOCK = 16L * 1024 * 1024
 
-    /** SHA-256 (hex minúsculas) del primer certificado del primer firmante, o null si no hay bloque/formato válido. */
-    fun certSha256(apk: File): String? = try { RandomAccessFile(apk, "r").use { certSha256(it) } } catch (_: Exception) { null }
+    /** Huella del bloque preferido (v3.1 > v3 > v2), para mensajes; null si no hay bloque o no se parsea. */
+    fun certSha256(apk: File): String? = allCerts(apk)?.firstOrNull()
 
-    private fun certSha256(f: RandomAccessFile): String? {
+    /** Huellas de TODOS los bloques presentes en orden v3.1, v3, v2; un bloque ilegible aparece como "" (nunca coincide). null: sin bloque de firma. */
+    private fun allCerts(apk: File): List<String>? = try { RandomAccessFile(apk, "r").use { allCerts(it) } } catch (_: Exception) { null }
+
+    private fun allCerts(f: RandomAccessFile): List<String>? {
         val len = f.length()
         val tailLen = minOf(len, 65_557L).toInt()
         val tail = ByteArray(tailLen).also { f.seek(len - tailLen); f.readFully(it) }
@@ -42,7 +46,13 @@ object ApkCert {
             val id = b.int
             pairs[id] = slice(b, (n - 4).toInt())
         }
-        val v = pairs[ID_V3] ?: pairs[ID_V2] ?: return null
+        val present = listOf(ID_V31, ID_V3, ID_V2).mapNotNull { pairs[it] }
+        if (present.isEmpty()) return null
+        // Android puede verificar cualquiera (p. ej. v3.1 en 13+): hay que exigir la huella en todos los presentes.
+        return present.map { firstCertSha(it) ?: "" }
+    }
+
+    private fun firstCertSha(v: ByteBuffer): String? {
         val signers = lp(v) ?: return null
         val signer = lp(signers) ?: return null          // primer firmante
         val signed = lp(signer) ?: return null           // signed data
@@ -66,8 +76,9 @@ object ApkCert {
         return if (n < 0 || n > b.remaining()) null else slice(b, n)
     }
 
-    /** exit 0 si la huella del APK == [expected] (hex, sin distinguir mayúsculas), 1 si no. */
-    fun matches(apk: File, expected: String): Boolean = certSha256(apk).let { it != null && it.equals(expected.trim(), ignoreCase = true) }
+    /** exit 0 si hay algún bloque y TODOS los presentes (v2/v3/v3.1) dan la huella [expected] (hex, sin distinguir mayúsculas), 1 si no. */
+    fun matches(apk: File, expected: String): Boolean =
+        allCerts(apk).let { l -> l != null && l.all { it.equals(expected.trim(), ignoreCase = true) } }
 
     @JvmStatic
     fun main(args: Array<String>) {
