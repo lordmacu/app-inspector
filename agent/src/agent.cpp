@@ -954,6 +954,9 @@ namespace insp {
 uint32_t currentMaxStr() { return gMaxStr.load(std::memory_order_relaxed); }
 uint32_t currentMaxBytes() { return gMaxBytes.load(std::memory_order_relaxed); }
 bool captureActive() { return !threadExiting() && gCapture.load(std::memory_order_relaxed) && active(); }
+// TLS nativo: independiente de la traza de metodos (gCapture se apaga por contrapresion). Sin cliente los HOOK van al backlog
+// acotado del emisor, asi no se pierde el preface de las conexiones abiertas antes de que el Inspector se conecte.
+bool nativeTlsActive() { return gOpt.nativeTls && !threadExiting() && active(); }
 // Guardia de reentrada para inspector-call: mientras ejecuta la llamada, su propio hilo no traza ni dispara ganchos
 // (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
 void apiBusyBegin() { tBusy = true; }

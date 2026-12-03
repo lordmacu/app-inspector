@@ -42,8 +42,8 @@ void nativeTlsEmit(const void* ssl, bool outgoing, const void* p, size_t n) noex
   if (!p || n == 0) return;
   static std::atomic<uint64_t> gSkipped{0}, gEmitted{0}, gDropped{0};  // diagnostico: log en potencias de dos
   auto pow2 = [](uint64_t v) { return v && !(v & (v - 1)); };
-  if (!captureActive()) {
-    if (pow2(gSkipped.fetch_add(1, std::memory_order_relaxed) + 1)) LOGI("nativetls: claro ignorado, captura apagada (ignorados=%llu)", static_cast<unsigned long long>(gSkipped.load()));
+  if (!nativeTlsActive()) {
+    if (pow2(gSkipped.fetch_add(1, std::memory_order_relaxed) + 1)) LOGI("nativetls: claro ignorado, nativetls inactivo (ignorados=%llu)", static_cast<unsigned long long>(gSkipped.load()));
     return;
   }
   try {

@@ -91,5 +91,7 @@ uint32_t currentMaxStr();
 uint32_t currentMaxBytes();
 // Captura encendida, proceso activo y el hilo no esta terminando (lo provee agent.cpp). Para productores que no son callbacks.
 bool captureActive();
+// Captura TLS nativa (nativetls=1), proceso activo, hilo no terminando; NO depende de la traza de metodos ni del cliente.
+bool nativeTlsActive();
 
 }  // namespace insp
