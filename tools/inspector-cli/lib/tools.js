@@ -53,11 +53,11 @@ async function webviewPid(a, ctx) {
   return pid;
 }
 
-/** Elige la página: por id/url si se da target; si no, la última página (la más reciente). */
+/** Elige la página: por id/url si se da target; si no, la primera de /json/list (DevTools lista la más reciente primero). */
 function pickTarget(list, want) {
   const pages = list.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
   if (!pages.length) throw cdpErr('el WebView no tiene páginas abiertas (¿cerrado o sin depuración habilitada? prueba action=enable y recarga la página)');
-  if (!want) return pages.at(-1);
+  if (!want) return pages[0];
   const t = pages.findLast((x) => x.id === want || x.url === want) ?? pages.findLast((x) => x.url?.includes(want));
   if (!t) throw cdpErr(`no hay ninguna página con id o url "${want}"; páginas: ${pages.map((x) => x.url).join(', ')}`);
   return t;
@@ -264,7 +264,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
       }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
-      'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, status, mimeType} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la última. Sesión CDP reutilizada entre llamadas.',
+      'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
       {
         pkg, action: z.enum(['enable', 'targets', 'eval', 'network', 'navigate', 'reload', 'close']),
         pid: z.number().int().positive().optional().describe('pid del proceso del WebView; por defecto el pid vivo de pkg'),

@@ -301,9 +301,9 @@ test('webview eval: devuelve el valor, elige la última página o la pedida, y r
     assert.equal(JSON.parse(text(r)).value, 'https://ex.com/p');
     await wv(c, { action: 'eval', expression: '1' });
     assert.equal(st.conns, 1, 'sesión reusada');
-    assert.deepEqual(st.paths, ['/devtools/page/B']);
-    await wv(c, { action: 'eval', expression: '1', target: 'ex.com/a' });
-    assert.equal(st.paths.at(-1), '/devtools/page/A');
+    assert.deepEqual(st.paths, ['/devtools/page/A'], 'sin target: la más reciente = la primera de /json/list');
+    await wv(c, { action: 'eval', expression: '1', target: 'ex.com/b' });
+    assert.equal(st.paths.at(-1), '/devtools/page/B');
     // sesión muerta: reconecta
     for (const s of st.socks) s.destroy();
     await new Promise((r2) => setTimeout(r2, 50));
