@@ -97,10 +97,10 @@ test('find_value: una parte no soportada sale como unavailable, no como error', 
   } finally { srv.unsupported.delete('find-value'); }
 });
 
-test('webview enable: llama setWebContentsDebuggingEnabled estático, sin on ni on-main', async () => {
+test('webview enable: llama setWebContentsDebuggingEnabled estático en el hilo UI (--on-main)', async () => {
   const c = await connect();
   await c.callTool({ name: 'inspector_webview', arguments: { pkg: PKG, action: 'enable' } });
-  assert.equal(srv.lines.at(-1), `call ${PKG} android.webkit.WebView.setWebContentsDebuggingEnabled [true]`);
+  assert.equal(srv.lines.at(-1), `call ${PKG} android.webkit.WebView.setWebContentsDebuggingEnabled [true] --on-main`);
 });
 
 test('acciones: call y breakpoint arman la línea del protocolo', async () => {

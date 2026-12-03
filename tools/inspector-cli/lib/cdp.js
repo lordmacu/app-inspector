@@ -13,11 +13,22 @@ function httpGet(port, path, timeoutMs) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     const sock = net.connect({ host: '127.0.0.1', port });
-    const timer = setTimeout(() => sock.destroy(new Error('tiempo de espera agotado')), timeoutMs);
+    let done = false;
+    const finish = (fn, v) => { if (!done) { done = true; clearTimeout(timer); sock.destroy(); fn(v); } };
+    const timer = setTimeout(() => finish(reject, new Error('tiempo de espera agotado')), timeoutMs);
     sock.on('connect', () => sock.write(`GET ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`));
-    sock.on('data', (d) => chunks.push(d));
-    sock.on('error', (e) => { clearTimeout(timer); reject(e); });
-    sock.on('close', () => { clearTimeout(timer); resolve(Buffer.concat(chunks)); });
+    sock.on('data', (d) => {
+      chunks.push(d);
+      // El DevTools de Android IGNORA Connection: close y deja la conexión viva: hay que resolver por Content-Length,
+      // no esperar el cierre del socket (que no llega). shortcut: sin Transfer-Encoding: chunked (DevTools usa Content-Length).
+      const buf = Buffer.concat(chunks);
+      const h = buf.indexOf('\r\n\r\n');
+      if (h < 0) return;
+      const len = /content-length:\s*(\d+)/i.exec(buf.toString('latin1', 0, h))?.[1];
+      if (len != null && buf.length - (h + 4) >= Number(len)) finish(resolve, buf);
+    });
+    sock.on('error', (e) => finish(reject, e));
+    sock.on('close', () => finish(resolve, Buffer.concat(chunks)));  // respaldo si cerrara sin Content-Length
   });
 }
 

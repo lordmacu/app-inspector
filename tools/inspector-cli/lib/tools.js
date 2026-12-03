@@ -117,7 +117,8 @@ async function collectNetwork(sess, seconds) {
 }
 
 async function webviewRun(a, ctx) {
-  if (a.action === 'enable') return send(ctx, ops.call(a.pkg, 'android.webkit.WebView.setWebContentsDebuggingEnabled', JSON.stringify([true])));
+  // onMain: setWebContentsDebuggingEnabled DEBE correr en el hilo UI ("Toggling ... must be done on the UI thread")
+  if (a.action === 'enable') return send(ctx, ops.call(a.pkg, 'android.webkit.WebView.setWebContentsDebuggingEnabled', JSON.stringify([true]), { onMain: true }));
   if (a.action === 'close') {
     const mine = [...cdpSessions.values()].filter((e) => e.key.startsWith(`${ctx.serial}|`) && e.pkg === a.pkg && (!a.pid || e.pid === a.pid));
     for (const e of mine) await evict(e);

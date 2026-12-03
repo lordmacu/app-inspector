@@ -35,6 +35,25 @@ test('listTargets: un string de socket se usa tal cual', async () => {
   assert.ok(adb.log().some((l) => l.includes('localabstract:mi_sock')));
 });
 
+import net from 'node:net';
+test('listTargets: resuelve por Content-Length aunque el servidor NO cierre (DevTools de Android ignora Connection: close)', async () => {
+  // Servidor crudo que responde con Content-Length y deja la conexión ABIERTA, como el DevTools real de Android.
+  const keep = net.createServer((s) => {
+    s.on('data', () => {
+      const body = JSON.stringify([T]);
+      s.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      // a propósito NO se cierra el socket
+    });
+  });
+  await new Promise((r) => keep.listen(0, '127.0.0.1', r));
+  const prev = process.env.ADB_PATH;
+  process.env.ADB_PATH = makeFakeAdb(keep.address().port).path;
+  try {
+    const r = await listTargets('cdp-keepalive', 4321, { timeoutMs: 2000 });  // si esperara el cierre, vencería
+    assert.equal(r[0].id, 'A1');
+  } finally { process.env.ADB_PATH = prev; keep.close(); keep.closeAllConnections?.(); }
+});
+
 // --- CdpSession contra un WebSocket falso ---
 import crypto from 'node:crypto';
 import { CdpSession } from '../lib/cdp.js';
