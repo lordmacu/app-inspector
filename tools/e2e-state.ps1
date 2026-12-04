@@ -46,6 +46,15 @@ function Obj($j, [string]$id) {
     return @($w.objects) | Sort-Object { [long]$_.lastTs } -Descending | Select-Object -First 1
 }
 function Live { return (Json (Ctl @('state', $pkg, 'live'))) }
+# Fase 3: la vigilancia nativa se agrega en vivo tras lanzar (no va en el cfg), asi que se espera su watchId antes del escenario.
+function WaitWatchesInstalled([int]$n, [int]$secs = 60) {
+    for ($t = 0; $t -lt $secs; $t++) {
+        $l = Json (Ctl @('state', $pkg, 'list'))
+        if ($null -ne $l -and $l.live -and @($l.watches | Where-Object { $null -ne $_.watchId }).Count -ge $n) { return $true }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
 function StartScenario([string]$extra) {
     & $adb -s $script:Serial logcat -c | Out-Null
     Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado $extra" | Out-Null
