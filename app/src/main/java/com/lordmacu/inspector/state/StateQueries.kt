@@ -43,68 +43,120 @@ object StateQueries {
             if (v.truncated || v.data.size > HEX_MAX) "$hex…" else hex
         } else TextFormat.value(v) { d?.realClass(it) ?: it }
 
-    /** Escaneo de todos los eventos `state` de la sesión en orden; `true` = el plazo cortó antes de terminar. */
-    fun events(store: SessionStore, sid: Long, d: Deobfuscator?, deadlineMs: Long = SCAN_MS): Pair<List<Event>, Boolean> {
+    private const val PAGE = 100
+    private const val LOOKBACK_SEQS = 50_000L
+
+    private class Dec(val e: Event, val raw: String?)
+
+    private class Ctx(val store: SessionStore, val sid: Long, val d: Deobfuscator?) {
         val defs = store.hookDefs(sid)
+        private val writers = HashMap<String, String>()
+        private val ids = HashMap<Int, String>()
+        fun id(hookId: Int) = ids.getOrPut(hookId) { defs[hookId]?.let { watchId(it, d) } ?: "hook#$hookId" }
+
+        fun decode(r: com.lordmacu.inspector.store.HookRow): Dec? {
+            val h = r.hook
+            val v = h.values
+            if (v.size < 3) return null
+            val grouped = (v.last() as? WireValue.IntV)?.v ?: 0
+            val rawWriter = (v[v.size - 2] as? WireValue.Str)?.text.orEmpty()
+            val mid = v.subList(1, v.size - 2)
+            val rawField = mid.firstNotNullOfOrNull { it as? WireValue.Str }?.text
+            val owner = mid.firstNotNullOfOrNull { it as? WireValue.Obj }
+            val writer = writers.getOrPut(rawWriter) {
+                if (rawWriter.isEmpty()) "" else Retrace.format(Retrace.fromHook(d, rawWriter, -1, -1)).firstOrNull() ?: rawWriter
+            }
+            return Dec(
+                Event(
+                    r.seq, h.ts, h.tid, id(h.hookId), h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
+                    rawField?.let { realField(defs[h.hookId], it, d) }, valueText(v[0], d), null, writer, grouped, h.phase == 0,
+                ),
+                rawField,
+            )
+        }
+    }
+
+    private class Acc(val last: Event) { var changes = 0L }
+
+    /** Del más nuevo al más viejo: el último valor por (vigilancia, objeto, campo) es exacto aunque el plazo corte; solo `changes` queda como cota inferior (y `truncated`). */
+    fun currentJson(store: SessionStore, sid: Long, d: Deobfuscator?, deadlineMs: Long = SCAN_MS, page: Int = PAGE): String {
+        val ctx = Ctx(store, sid, d)
         val end = System.nanoTime() + deadlineMs * 1_000_000
-        val last = HashMap<Triple<Int, Long, String?>, String>() // (hook, objeto, campo) -> último valor
-        val writers = HashMap<String, String>()
-        val ids = HashMap<Int, String>()
-        val out = ArrayList<Event>()
-        var after = 0L
+        val acc = HashMap<Triple<Int, Long, String?>, Acc>()
+        var before = Long.MAX_VALUE
+        var cut = false
+        val size = minOf(page, 128)
         while (true) {
-            if (System.nanoTime() > end) return out to true
-            val page = store.hooks(sid, after, 500, "state")
-            if (page.isEmpty()) return out to false
-            for (r in page) {
-                after = r.seq
-                val h = r.hook
-                val v = h.values
-                if (v.size < 3) continue
-                val def = defs[h.hookId]
-                val grouped = (v.last() as? WireValue.IntV)?.v ?: 0
-                val rawWriter = (v[v.size - 2] as? WireValue.Str)?.text.orEmpty()
-                val mid = v.subList(1, v.size - 2)
-                val rawField = mid.firstNotNullOfOrNull { it as? WireValue.Str }?.text
-                val owner = mid.firstNotNullOfOrNull { it as? WireValue.Obj }
-                val value = valueText(v[0], d)
-                val prev = last.put(Triple(h.hookId, h.objId, rawField), value)
-                val writer = writers.getOrPut(rawWriter) {
-                    if (rawWriter.isEmpty()) "" else Retrace.format(Retrace.fromHook(d, rawWriter, -1, -1)).firstOrNull() ?: rawWriter
-                }
-                val id = ids.getOrPut(h.hookId) { def?.let { watchId(it, d) } ?: "hook#${h.hookId}" }
-                out += Event(
-                    r.seq, h.ts, h.tid, id, h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
-                    rawField?.let { realField(def, it, d) }, value, prev, writer, grouped, h.phase == 0,
-                )
+            val rows = store.hooksBefore(sid, before, 0, size, "state")
+            for (r in rows) {
+                before = r.seq
+                val dec = ctx.decode(r) ?: continue
+                val a = acc.getOrPut(Triple(dec.e.hookId, dec.e.obj, dec.raw)) { Acc(dec.e) }
+                if (!dec.e.initial) a.changes += 1L + dec.e.grouped
             }
+            if (rows.size < size) break
+            if (System.nanoTime() > end) { cut = true; break }
         }
-    }
-
-    fun currentJson(store: SessionStore, sid: Long, d: Deobfuscator?): String {
-        val (evs, truncated) = events(store, sid, d)
-        val byWatch = evs.groupBy { it.hookId }
-        val watches = store.hookDefs(sid).values.filter { it.category == "state" }.sortedBy { it.hookId }.joinToString(",") { def ->
-            val objs = (byWatch[def.hookId] ?: emptyList()).groupBy { Triple(it.obj, it.owner, it.field) }.values.joinToString(",") { g ->
-                val e = g.last()
-                val changes = g.filter { !it.initial }.sumOf { 1L + it.grouped }
+        val byWatch = acc.values.groupBy { it.last.hookId }
+        val watches = ctx.defs.values.filter { it.category == "state" }.sortedBy { it.hookId }.joinToString(",") { def ->
+            val objs = (byWatch[def.hookId] ?: emptyList()).sortedWith(compareBy({ it.last.obj }, { it.last.field })).joinToString(",") { a ->
+                val e = a.last
                 "{\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)},\"value\":${Json.quote(e.value)}," +
-                    "\"changes\":$changes,\"lastTs\":${e.ts},\"writer\":${Json.quote(e.writer)},\"tid\":${e.tid}}"
+                    "\"changes\":${a.changes},\"lastTs\":${e.ts},\"writer\":${Json.quote(e.writer)},\"tid\":${e.tid}}"
             }
-            "{\"id\":${Json.quote(watchId(def, d))},\"hookId\":${def.hookId},\"objects\":[$objs]}"
+            "{\"id\":${Json.quote(ctx.id(def.hookId))},\"hookId\":${def.hookId},\"objects\":[$objs]}"
         }
-        return "{\"sessionId\":$sid,\"watches\":[$watches],\"truncated\":$truncated}"
+        return "{\"sessionId\":$sid,\"watches\":[$watches],\"truncated\":$cut}"
     }
 
-    fun historyJson(store: SessionStore, sid: Long, d: Deobfuscator?, id: String, obj: Long?, after: Long, limit: Int): String {
-        val (evs, truncated) = events(store, sid, d)
-        val all = evs.filter { it.id == id && (obj == null || it.obj == obj) && it.seq > after }
-        val rows = all.take(limit.coerceAtLeast(0))
+    /** Valor anterior de la clave: último evento anterior de ese (gancho, objeto, campo), con ventana acotada; no hay = null. */
+    private fun lookback(ctx: Ctx, hookId: Int, obj: Long, raw: String?, beforeSeq: Long): String? {
+        val min = maxOf(0L, beforeSeq - LOOKBACK_SEQS)
+        var b = beforeSeq
+        while (true) {
+            val rows = ctx.store.hooksBefore(ctx.sid, b, min, 64, "state", hookId, obj)
+            for (r in rows) {
+                b = r.seq
+                val dec = ctx.decode(r) ?: continue
+                if (dec.raw == raw) return dec.e.value
+            }
+            if (rows.size < 64) return null
+        }
+    }
+
+    fun historyJson(
+        store: SessionStore, sid: Long, d: Deobfuscator?, id: String, obj: Long?, after: Long, limit: Int,
+        deadlineMs: Long = SCAN_MS, page: Int = PAGE,
+    ): String {
+        val ctx = Ctx(store, sid, d)
+        val hookIds = ctx.defs.values.filter { it.category == "state" && ctx.id(it.hookId) == id }.map { it.hookId }.toSet()
+        val max = limit.coerceAtLeast(1)
+        val end = System.nanoTime() + deadlineMs * 1_000_000
+        val rows = ArrayList<Event>()
+        val seen = HashMap<Triple<Int, Long, String?>, String>()
+        var cursor = after
+        var truncated = false
+        var next: Long? = null
+        scan@ while (hookIds.isNotEmpty()) {
+            val pg = store.hooks(sid, cursor, page, "state")
+            if (pg.isEmpty()) break
+            for (r in pg) {
+                if (r.hook.hookId !in hookIds || (obj != null && r.hook.objId != obj)) { cursor = r.seq; continue }
+                if (rows.size == max) { truncated = true; next = rows.last().seq; break@scan }
+                cursor = r.seq
+                val dec = ctx.decode(r) ?: continue
+                val key = Triple(dec.e.hookId, dec.e.obj, dec.raw)
+                val prev = seen[key] ?: lookback(ctx, dec.e.hookId, dec.e.obj, dec.raw, r.seq)
+                seen[key] = dec.e.value
+                rows += dec.e.copy(prev = prev)
+            }
+            if (System.nanoTime() > end) { truncated = true; break }
+        }
         val body = rows.joinToString(",") { e ->
             "{\"seq\":${e.seq},\"ts\":${e.ts},\"tid\":${e.tid},\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)}," +
                 "\"prev\":${Json.quote(e.prev)},\"value\":${Json.quote(e.value)},\"grouped\":${e.grouped},\"initial\":${e.initial}," +
                 "\"writer\":${Json.quote(e.writer)}}"
         }
-        return "{\"sessionId\":$sid,\"id\":${Json.quote(id)},\"rows\":[$body],\"next\":${rows.lastOrNull()?.seq ?: after},\"truncated\":${truncated || all.size > rows.size}}"
+        return "{\"sessionId\":$sid,\"id\":${Json.quote(id)},\"rows\":[$body],\"next\":${next ?: cursor},\"truncated\":$truncated}"
     }
 }

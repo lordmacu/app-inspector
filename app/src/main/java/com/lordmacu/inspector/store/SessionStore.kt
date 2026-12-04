@@ -568,6 +568,30 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
     }
 
+    /**
+     * Ganchos de [category] con `minSeq <= seq < beforeSeq` del más nuevo al más viejo, como máximo [limit] (<= 128:
+     * un CursorWindow son ~2 MB); [hookId]/[objId] filtran por gancho y objeto. Para leer "lo último" sin cargar la sesión.
+     */
+    fun hooksBefore(sessionId: Long, beforeSeq: Long, minSeq: Long, limit: Int, category: String, hookId: Int? = null, objId: Long? = null): List<HookRow> {
+        val n = limit.coerceIn(0, 128)
+        if (n == 0) return emptyList()
+        val args = arrayListOf("$sessionId", category, "$minSeq", "$beforeSeq")
+        var extra = ""
+        if (hookId != null) { extra += " AND hook_id=?"; args += "$hookId" }
+        if (objId != null) { extra += " AND obj_id=?"; args += "$objId" }
+        return readableDatabase.rawQuery(
+            "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM ${hooksFrom(category)} " +
+                "WHERE session_id=? AND category=? AND seq>=? AND seq<?$extra ORDER BY seq DESC LIMIT $n",
+            args.toTypedArray(),
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(HookRow(c.getLong(0), AgentMessage.Hook(c.getLong(1), c.getInt(2), c.getInt(3), c.getInt(4), c.getLong(5), ValueCodec.decodeList(c.getBlob(6)))))
+                }
+            }
+        }
+    }
+
     /** Fija el plan del filtro por categoría al índice (session_id, category, seq): sin TEMP B-TREE ni escaneo. */
     internal fun hooksFrom(category: String?) = if (category != null) "hooks INDEXED BY idx_hooks_session_cat_seq" else "hooks"
 
