@@ -389,6 +389,9 @@ size_t nativeHookClearAll() {
   return n;
 }
 
+uint64_t nativeModuleBase(const std::string& module) { return rangesBase(moduleRanges(module)); }
+std::string nativeSelfMaps() { return readMaps(); }
+
 size_t nativeHookInstalled() noexcept { return static_cast<size_t>(gInstalled.load(std::memory_order_acquire)) + hwHookInstalled(); }  // incluye los de hardware (compuerta de emision)
 
 }  // namespace insp

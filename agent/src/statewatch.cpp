@@ -10,6 +10,7 @@
 
 #include "emitter.h"
 #include "statecore.h"
+#include "statenative.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -44,7 +45,7 @@ uint64_t nowNs() {
 }
 
 void flushHook(std::vector<uint8_t>& out) {
-  if (gActive.load(std::memory_order_acquire) == 0) return;
+  if (gActive.load(std::memory_order_acquire) == 0 && !stateNativeActive()) return;
   stateCoalescer().flush(nowNs(), [&out](const uint8_t* f, size_t n) { out.insert(out.end(), f, f + n); return true; });
 }
 
@@ -126,6 +127,7 @@ bool stateReady() { return gReady.load(std::memory_order_acquire); }
 bool stateFieldsAvailable() { return gCan.load(); }
 
 StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
+  if (c.known && (c.kind == STATE_KIND_NATIVE_HW || c.kind == STATE_KIND_NATIVE_POLL)) return stateNativeWatch(c);
   if (!c.known || c.kind != STATE_KIND_FIELD) return stateReplyUnknownKind();
   if (!gCan.load()) return stateReplyNoCap();
   if (!gVm.load()) { JavaVM* vm = nullptr; if (jni->GetJavaVM(&vm) == JNI_OK) gVm.store(vm); }
@@ -166,6 +168,7 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
 }
 
 StateReply stateUnwatch(jvmtiEnv* ti, JNIEnv* jni, uint16_t watchId) {
+  if (watchId >= kStateNativeWireBase) return stateNativeUnwatch(watchId);
   std::lock_guard<std::mutex> g(gStateMu);
   if (!gTable.active(watchId)) return stateReplyNoWatch();
   Rt& rt = gRt[watchId - kStateWireBase];
