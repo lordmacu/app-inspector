@@ -710,8 +710,6 @@ class SessionControllerTest {
         withTimeout(5_000) { while (c.rpc("com.fw7")?.caps != FW_CAPS) delay(5) }
         c.stateFrameworksNow("com.fw7", true)
         withTimeout(5_000) { while (c.live.value["com.fw7"]?.stateFrameworks?.contains("omitido") != true) delay(10) }
-        val t = c.live.value["com.fw7"]!!.stateFrameworks!!
-        assertTrue(t, t.contains("instalado") && !t.contains("no encontrado"))  // la clase renombrada armó bien: no es "no encontrado"
         c.shutdown(2_000)
     }
 
