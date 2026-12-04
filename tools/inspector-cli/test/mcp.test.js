@@ -28,7 +28,7 @@ async function connect(opts = {}) {
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
   'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
-const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all'];
+const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all', 'inspector_permission'];
 
 test('--read-only lista 20 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect e inspector_device sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
@@ -47,7 +47,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 26);
+  assert.equal(tools.length, 27);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -137,6 +137,8 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_rule', { kind: 'net', action: 'add', httpMethod: 'POST', pattern: 'api/x?y=1', headers: ['X-A: 1'], body: '' }),
     `net-rule ${PKG} POST api/x%3Fy=1 --header X-A:%201`);
   assert.equal(await call('inspector_undo_all', {}), `iv ${PKG} undo-all`);
+  assert.equal(await call('inspector_permission', { permission: 'call', on: true }), `allow-call ${PKG} on`);
+  assert.equal(await call('inspector_permission', { permission: 'intervene', on: false }), `iv ${PKG} allow off`);
 });
 
 test('pkg inválido y salto de línea en un argumento → isError', async () => {
@@ -206,7 +208,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 26);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 27);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {

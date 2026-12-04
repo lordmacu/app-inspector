@@ -28,7 +28,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|get|methods|call|find-value|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|get|methods|call|find-value|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
 
@@ -51,6 +51,11 @@ function plan(cmd, a, rawRest) {
       const args = `[${m[2]}]`;
       try { JSON.parse(args); } catch { throw usage(`los argumentos no son JSON válido: ${m[2]}`); }
       return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), timeout: a.o.timeout });
+    }
+    case 'permission': {
+      need(3, '<pkg> <call|intervene> <on|off>');
+      if (!['call', 'intervene'].includes(rest[0]) || !['on', 'off'].includes(rest[1])) throw usage('uso: inspector permission <pkg> <call|intervene> <on|off>');
+      return rest[0] === 'call' ? ops.raw(pkg, 'allow-call', rest[1]) : ops.raw(pkg, 'iv', 'allow', rest[1]);
     }
     case 'raw':
       if (rawRest.length < 2) throw usage('uso: inspector raw <pkg> <cmd> [args…]');

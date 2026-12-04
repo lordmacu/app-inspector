@@ -374,6 +374,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
         return send(ctx, ops.nativeHookList(a.pkg));
       }),
+    def('inspector_permission', 'Permisos de la app',
+      'Enciende o apaga una puerta por app del Inspector: permission=call ("Permitir llamar") o intervene ("Permitir intervenir"). Se aplica al instante, sin confirmar en el teléfono, y queda en el log de intervenciones (origen PC). La app debe estar habilitada antes de permitir llamar. Tras encender, relanza la app si la respuesta trae relaunch=true.',
+      { pkg, permission: z.enum(['call', 'intervene']), on: z.boolean() }, ACT,
+      (a, ctx) => send(ctx, a.permission === 'call' ? ops.raw(a.pkg, 'allow-call', a.on ? 'on' : 'off') : ops.raw(a.pkg, 'iv', 'allow', a.on ? 'on' : 'off'))),
     def('inspector_undo_all', 'Deshacer todo',
       'Quita todas las reglas, puntos de parada y pausas activas y reanuda los hilos. Devuelve el estado.',
       { pkg }, ACT, (a, ctx) => send(ctx, ops.raw(a.pkg, 'iv', 'undo-all'))),

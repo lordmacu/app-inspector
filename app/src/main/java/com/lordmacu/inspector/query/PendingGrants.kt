@@ -21,8 +21,8 @@ class PendingGrants(private val now: () -> Long = System::currentTimeMillis, pri
 }
 
 /**
- * Regla de los permisos por app: apagar es siempre inmediato; encender desde el propio Inspector también; encender desde la PC
- * ([fromPc]) solo deja una solicitud pendiente y avisa en el teléfono ([notify] devuelve false si no puede mostrar el aviso).
+ * Permisos por app: encender y apagar se aplican siempre de inmediato, también desde la PC (decisión del dueño). La ruta de
+ * solicitud pendiente con aviso en el teléfono ([confirm], [notify]) queda sin uso desde [set]; se conserva el receptor del aviso.
  */
 class GrantGate(
     private val grants: PendingGrants,
@@ -31,12 +31,9 @@ class GrantGate(
 ) {
     enum class Outcome { APPLIED, PENDING, NO_NOTIFICATIONS }
 
+    @Suppress("UNUSED_PARAMETER")
     suspend fun set(pkg: String, kind: GrantKind, on: Boolean, fromPc: Boolean): Outcome {
-        if (!on) { grants.reject(pkg, kind); apply(pkg, kind, false); return Outcome.APPLIED }
-        if (!fromPc) { grants.reject(pkg, kind); apply(pkg, kind, true); return Outcome.APPLIED }
-        grants.request(pkg, kind)
-        if (!notify(pkg, kind)) { grants.reject(pkg, kind); return Outcome.NO_NOTIFICATIONS }
-        return Outcome.PENDING
+        grants.reject(pkg, kind); apply(pkg, kind, on); return Outcome.APPLIED
     }
 
     /** El usuario pulsó Permitir: activa si la solicitud sigue vigente. */

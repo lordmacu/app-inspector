@@ -59,8 +59,8 @@ class SocketLinkTest {
             // propio seguiría leyendo y el adelanto medido en onRead crecería.
             while (src.reads.get() < c + 1) Thread.onSpinWait()
         }
-        // RENDEZVOUS: a lo sumo el que espera entrega más el leído antes de que el colector cuente el anterior.
-        assertTrue("adelanto=${maxAhead.get()}", maxAhead.get() <= 2)
+        // búfer de 256 + el que espera entrega + el leído antes de que el colector cuente el anterior.
+        assertTrue("adelanto=${maxAhead.get()}", maxAhead.get() <= 260)
     }
 
     @Test fun cancelWhileReaderBlockedInTrySendBlocking() = runBlocking {

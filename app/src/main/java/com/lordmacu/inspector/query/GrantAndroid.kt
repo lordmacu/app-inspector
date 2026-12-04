@@ -27,11 +27,14 @@ object GrantGates {
     private suspend fun applyGrant(ctx: Context, pkg: String, kind: GrantKind, on: Boolean) {
         val settings = InspectorSettings.getInstance(ctx)
         when (kind) {
-            GrantKind.CALL -> settings.setAllowCall(pkg, on)
+            GrantKind.CALL -> {
+                settings.setAllowCall(pkg, on)
+                InspectorConnection.service.value?.interventions(pkg)?.logAllowChange(on, "llamar")
+            }
             GrantKind.INTERVENE -> {
                 val svc = InspectorConnection.service.value
                 svc?.setIntervene(pkg, on) ?: settings.setIntervene(pkg, on)
-                svc?.interventions(pkg)?.logAllowChange(on)
+                svc?.interventions(pkg)?.logAllowChange(on, "intervenir")
             }
         }
     }

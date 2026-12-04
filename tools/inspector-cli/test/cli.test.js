@@ -37,6 +37,14 @@ test('reconnect manda pkg y pid', async () => {
   assert.equal(srv.lines.at(-1), `reconnect ${PKG} 5848`);
 });
 
+test('permission arma la línea allow-call / iv allow', async () => {
+  assert.equal((await run(NV, 'permission', PKG, 'call', 'on')).code, 0);
+  assert.equal(srv.lines.at(-1), `allow-call ${PKG} on`);
+  assert.equal((await run(NV, 'permission', PKG, 'intervene', 'off')).code, 0);
+  assert.equal(srv.lines.at(-1), `iv ${PKG} allow off`);
+  assert.notEqual((await run(NV, 'permission', PKG, 'x', 'on')).code, 0);
+});
+
 test('get, methods y launch arman su línea', async () => {
   await run(NV, 'get', PKG, 'com.x.Config.MODO');
   assert.equal(srv.lines.at(-1), `get ${PKG} com.x.Config.MODO`);
