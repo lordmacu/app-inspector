@@ -91,7 +91,7 @@ function Fase3 {
     $h = Json (Show 'state-history' (Ctl @('state-history', $pkg, 'live', $script:NativeId)))
     $rows = @($h.rows)
     $res['(3) filas con diff'] = ($rows.Count -ge 40 -and @($rows | Where-Object { $_.diff }).Count -ge 40)
-    if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+$' }).Count -ge 40) }
+    if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+(\(.*\))?$' }).Count -ge 40) }
 }
 
 try {
