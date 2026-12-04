@@ -85,10 +85,11 @@ object FromView {
         return Result(recs.size, out, list)
     }
 
-    fun json(r: Result, watched: List<String>, frameworks: String?, hint: String?): String =
+    fun json(r: Result, watched: List<String>, skipped: List<Pair<String, String>>, frameworks: String?, hint: String?): String =
         "{\"recyclers\":${r.recyclers},\"listAdapter\":${r.listAdapter},\"candidates\":" + r.candidates.joinToString(",", "[", "]") {
             "{\"recycler\":${Json.quote(it.recycler)},\"adapter\":${Json.quote(it.adapter)},\"field\":${Json.quote(it.field)},\"tipo\":${Json.quote(it.tipo)}," +
                 "\"size\":${it.size ?: "null"},\"elemento\":${Json.quote(it.elemento)}}"
         } + ",\"watched\":" + watched.joinToString(",", "[", "]") { Json.quote(it) } +
+            ",\"skipped\":" + skipped.joinToString(",", "[", "]") { "{\"id\":${Json.quote(it.first)},\"reason\":${Json.quote(it.second)}}" } +
             ",\"frameworks\":${Json.quote(frameworks)},\"hint\":${Json.quote(hint)}}"
 }

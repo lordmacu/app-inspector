@@ -1006,6 +1006,16 @@ open class QueryHandlers(
 
     // ---- state from-view (Task E): qué vigilar desde un RecyclerView vivo ----
 
+    /** Vigila cada id; lo que el tope o la validación rechazan, o el agente no instaló, va a `skipped` con su motivo. */
+    internal fun armCandidates(host: StateHost, pkg: String, ids: List<String>): Pair<List<String>, List<Pair<String, String>>> {
+        val ok = ArrayList<String>(); val skipped = ArrayList<Pair<String, String>>()
+        for (id in ids) try {
+            val j = org.json.JSONObject(addWatch(host, pkg, StateWatch(id)))
+            if (j.optString("applied") == "error") skipped += id to j.optString("status") else ok += id
+        } catch (e: QueryException) { skipped += id to (e.message ?: "rechazada") }
+        return ok to skipped
+    }
+
     private fun fromView(req: QueryRequest.StateFromView): ByteArray {
         val cls = req.cls?.let { if (it.contains('.')) it else "androidx.recyclerview.widget.$it" } ?: FromView.RECYCLER
         val (repo, _) = memoryRepo(req.pkg)
@@ -1018,18 +1028,17 @@ open class QueryHandlers(
             }, cls)
         }
         val host = stateHost()
-        val watched = ArrayList<String>()
+        var watched = emptyList<String>()
+        var skipped = emptyList<Pair<String, String>>()
         var fw: String? = null
         if (req.watch) {
-            for (id in r.candidates.map { it.field }.distinct()) {
-                runCatching { addWatch(host, req.pkg, StateWatch(id)) }.onSuccess { watched += id }
-            }
+            armCandidates(host, req.pkg, r.candidates.map { it.field }.distinct()).let { watched = it.first; skipped = it.second }
             if (r.listAdapter && !host.config(req.pkg).frameworks) {
                 fw = String(state(QueryRequest.StateFrameworks(req.pkg, true)))
             }
         }
         val hint = if (r.recyclers == 0) "no hay ningún $cls vivo: abre la pantalla con la lista y repite"
             else if (r.candidates.isEmpty()) "los adapters no tienen colecciones legibles sin llamar código: usa inspector_heap_find o inspector_object sobre el adapter" else null
-        return FromView.json(r, watched, fw, hint).toByteArray()
+        return FromView.json(r, watched, skipped, fw, hint).toByteArray()
     }
 }
