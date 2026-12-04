@@ -103,11 +103,11 @@ object Commands {
     fun objOpen(reqId: Int, handle: Long, index: Int?, from: Int = 0) =
         mem(0x88, reqId, le(16) { putLong(handle); putInt(index ?: -1); putInt(from) })
 
-    /** HANDLE_READ (0xA2): trozo [offset, offset+len) de un String/byte[]/char[]/arreglo primitivo; len 1..16384. */
+    /** HANDLE_READ (0xA3; 0xA2 lo tomó PIN de Task G): trozo [offset, offset+len) de un String/byte[]/char[]/arreglo primitivo; len 1..16384. */
     fun handleRead(reqId: Int, handle: Long, offset: Long, len: Int): ByteArray {
         require(offset in 0..0xFFFFFFFFL) { "offset fuera de rango: $offset" }
         require(len in 1..16384) { "largo fuera de rango: $len" }
-        return mem(0xA2, reqId, le(16) { putLong(handle); putInt(offset.toInt()); putInt(len) })
+        return mem(0xA3, reqId, le(16) { putLong(handle); putInt(offset.toInt()); putInt(len) })
     }
 
     fun objReferrers(reqId: Int, handle: Long, max: Int): ByteArray {

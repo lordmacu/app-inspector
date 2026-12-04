@@ -1034,14 +1034,18 @@ void handleRead(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   uint64_t off = c.from;
   if (isString(jni, o)) {
     auto s = static_cast<jstring>(o);
-    auto total = static_cast<uint64_t>(static_cast<uint32_t>(jni->GetStringUTFLength(s)));
+    jsize n16 = jni->GetStringLength(s);
+    const jchar* u = jni->GetStringChars(s, nullptr);  // UTF-16; re-codificamos a UTF-8 estandar (no el modificado de GetStringUTFChars)
+    if (!u) { rep.status(4, 0, 0, "no se pudo leer la cadena"); return; }
+    std::string utf8;
+    utf8.reserve(static_cast<size_t>(n16));
+    appendUtf8Std(utf8, reinterpret_cast<const uint16_t*>(u), static_cast<size_t>(n16));
+    jni->ReleaseStringChars(s, u);
+    auto total = static_cast<uint64_t>(utf8.size());
     std::vector<uint8_t> out;
     if (off < total) {
-      const char* u = jni->GetStringUTFChars(s, nullptr);
-      if (!u) { rep.status(4, 0, 0, "no se pudo leer la cadena"); return; }
       size_t n = static_cast<size_t>(std::min<uint64_t>(len, total - off));
-      out.assign(reinterpret_cast<const uint8_t*>(u) + off, reinterpret_cast<const uint8_t*>(u) + off + n);
-      jni->ReleaseStringUTFChars(s, u);
+      out.assign(reinterpret_cast<const uint8_t*>(utf8.data()) + off, reinterpret_cast<const uint8_t*>(utf8.data()) + off + n);
     }
     writeHandleBytes(rep, c.reqId, 0, total, off, out);
     return;

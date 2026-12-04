@@ -139,7 +139,11 @@ export const ops = {
  */
 export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = {}) {
   if (!outPath) throw new InspectorError('read --out necesita la ruta del archivo', 2);
-  const resolved = path.resolve(outPath);
+  // Defensa en profundidad: solo una ruta relativa dentro del directorio actual (sin absolutas ni `..` que se escapen).
+  if (path.isAbsolute(outPath)) throw new InspectorError('read --out: usa una ruta relativa dentro del directorio actual, no una absoluta', 2);
+  const cwd = path.resolve(process.cwd());
+  const resolved = path.resolve(cwd, outPath);
+  if (resolved !== cwd && !resolved.startsWith(cwd + path.sep)) throw new InspectorError(`read --out: la ruta se sale del directorio actual (${outPath})`, 2);
   const hash = createHash('sha256');
   const fd = await open(resolved, 'w');
   try {

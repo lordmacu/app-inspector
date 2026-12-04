@@ -132,6 +132,20 @@ TEST_CASE("appendMutf8: NUL, 2 y 3 bytes") {
   CHECK(s == "a\xC0\x80\xC3\xA1\xE2\x82\xAC");
 }
 
+TEST_CASE("appendUtf8Std: NUL de un byte y emoji (par suplente) de 4 bytes, no CESU-8") {
+  std::string s;
+  // "a", NUL, á (U+00E1), € (U+20AC), 😀 (U+1F600 = par suplente D83D DE00)
+  uint16_t u[] = {'a', 0, 0xE1, 0x20AC, 0xD83D, 0xDE00};
+  appendUtf8Std(s, u, 6);
+  CHECK(s == std::string("a\x00\xC3\xA1\xE2\x82\xAC\xF0\x9F\x98\x80", 11));  // total = 11 bytes de UTF-8 estandar
+  // "total" y los trozos cuadran con UTF-8 estandar: NUL = 1 byte (no C0 80), emoji = 4 bytes (no 2x3 de CESU-8)
+  CHECK(s.size() == 11);
+  // un trozo que cruza el borde del emoji (offset 8, en medio de sus 4 bytes) se reensambla correcto
+  std::string a = s.substr(0, 9), b = s.substr(9);  // 9 + 2
+  CHECK(a + b == s);
+  CHECK(static_cast<unsigned char>(s[7]) == 0xF0);  // el emoji empieza en el byte 7
+}
+
 TEST_CASE("byte[] UTF-16LE con prefijo ASCII: la posicion no se corre un byte (BE solo si LE no coincide)") {
   Needle n = need("co");
   std::vector<uint8_t> le = {'m', 0, ' ', 0, 'c', 0, 'o', 0};  // "m co" en LE

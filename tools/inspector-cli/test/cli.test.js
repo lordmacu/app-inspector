@@ -346,7 +346,6 @@ test('read arma la línea con offset/len/enc', async () => {
 test('read --out vuelca por trozos y devuelve path/total/sha256 sin bytes', async () => {
   const { createHash } = await import('node:crypto');
   const { readFileSync, rmSync } = await import('node:fs');
-  const os = await import('node:os');
   const path = await import('node:path');
   const bytes = Buffer.from([1, 2, 3, 4, 5, 6]);
   srv.dyn = (cmd) => {
@@ -356,14 +355,22 @@ test('read --out vuelca por trozos y devuelve path/total/sha256 sin bytes', asyn
     const slice = bytes.subarray(off, Math.min(off + 4, bytes.length));  // el servidor trocea de a 4, menos que el len pedido
     return JSON.stringify({ sessionId: 7, handle: 5, total: bytes.length, offset: off, len: slice.length, kind: 'bytes', encoding: 'base64', chunk: slice.toString('base64'), more: off + slice.length < bytes.length });
   };
-  const tmp = path.join(os.tmpdir(), `read-out-${Date.now()}.bin`);
+  const rel = `read-out-${Date.now()}.bin`;  // ruta relativa al cwd (el volcado rechaza absolutas y ..)
   try {
-    const r = await run(NV, 'read', PKG, '5', '--out', tmp);
+    const r = await run(NV, 'read', PKG, '5', '--out', rel);
     const out = JSON.parse(r.out);
     assert.equal(out.total, 6);
     assert.equal(out.sha256, createHash('sha256').update(bytes).digest('hex'));
     assert.equal(out.chunk, undefined);  // sin bytes en la respuesta
-    assert.deepEqual([...readFileSync(tmp)], [1, 2, 3, 4, 5, 6]);
+    assert.equal(out.path, path.resolve(process.cwd(), rel));
+    assert.deepEqual([...readFileSync(path.resolve(process.cwd(), rel))], [1, 2, 3, 4, 5, 6]);
     assert.ok(srv.lines.filter((l) => l.startsWith(`read ${PKG} 5`)).length >= 2);  // varios trozos
-  } finally { srv.dyn = undefined; rmSync(tmp, { force: true }); }
+  } finally { srv.dyn = undefined; rmSync(path.resolve(process.cwd(), rel), { force: true }); }
+});
+
+test('read --out rechaza rutas absolutas y escapes con ..', async () => {
+  const abs = process.platform === 'win32' ? 'C:\\tmp\\x.bin' : '/tmp/x.bin';
+  assert.equal((await run(NV, 'read', PKG, '5', '--out', abs)).code, 2);
+  assert.equal((await run(NV, 'read', PKG, '5', '--out', '../fuera.bin')).code, 2);
+  assert.equal((await run(NV, 'read', PKG, '5', '--out', 'sub/../../fuera.bin')).code, 2);
 });
