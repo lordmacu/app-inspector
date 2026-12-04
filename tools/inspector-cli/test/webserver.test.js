@@ -89,3 +89,19 @@ test('startWeb: POST sin x-inspector da 403 y puerto ocupado rechaza', async () 
     await assert.rejects(startWeb({ serial: 'x', port: web.port }), /ya está en uso/);
   } finally { await web.close(); }
 });
+
+test('startWeb sigue el serial que devuelve getSerial en cada petición', async () => {
+  const fake = await startFakeServer();
+  const adb = makeFakeAdb(fake.port);
+  const prev = process.env.ADB_PATH;
+  process.env.ADB_PATH = adb.path;
+  let cur = 'wsa';
+  const web = await startWeb({ getSerial: async () => cur, verify: false });
+  try {
+    await (await fetch(`http://127.0.0.1:${web.port}/api/apps`)).json();
+    cur = 'wsb';
+    await (await fetch(`http://127.0.0.1:${web.port}/api/apps`)).json();
+    const log = adb.log();
+    assert.ok(log.some((l) => l.startsWith('-s wsa forward')) && log.some((l) => l.startsWith('-s wsb forward')), log.join('\n'));
+  } finally { await web.close(); await close(); await fake.close(); process.env.ADB_PATH = prev; }
+});

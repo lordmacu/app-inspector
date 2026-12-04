@@ -32,7 +32,7 @@ const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 
 
 test('--read-only lista 18 herramientas: 16 con readOnlyHint, inspector_launch e inspector_reconnect sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 18);
+  assert.equal(tools.length, 19);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -47,7 +47,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 24);
+  assert.equal(tools.length, 25);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -206,7 +206,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 24);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 25);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -383,4 +383,87 @@ test('webview: un send que vence evicciona la sesión y la siguiente llamada rec
 test('webview network: seconds > 50 se rechaza', async () => {
   const r = await wv(await connect(), { action: 'network', seconds: 51 });
   assert.equal(r.isError, true);
+});
+
+// ---- inspector_device: cambiar de dispositivo en caliente ----
+async function withAdb(devices, fn) {
+  const prev = { ADB_PATH: process.env.ADB_PATH, FAKE_DEVICES: process.env.FAKE_DEVICES, ANDROID_SERIAL: process.env.ANDROID_SERIAL };
+  const fa = makeFakeAdb(srv.port);
+  process.env.ADB_PATH = fa.path;
+  process.env.FAKE_DEVICES = devices;
+  delete process.env.ANDROID_SERIAL;
+  try { await fn(fa); } finally {
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+const dev = (c, args) => c.callTool({ name: 'inspector_device', arguments: args });
+
+test('inspector_device use cambia el serial de los pedidos siguientes', async () => {
+  await withAdb('dva device X;dvb device Y', async (fa) => {
+    const c = await connect({ serial: 'dva', verify: false });
+    const r = await dev(c, { action: 'use', serial: 'dvb' });
+    assert.ok(!r.isError, text(r));
+    assert.equal(JSON.parse(text(r)).active, 'dvb');
+    assert.ok(!(await c.callTool({ name: 'inspector_apps', arguments: {} })).isError);
+    assert.ok(fa.log().some((l) => l.startsWith('-s dvb forward')), fa.log().join('\n'));
+  });
+});
+
+test('inspector_device use rechaza un serial no conectado y uno unauthorized', async () => {
+  await withAdb('dvc device X;dvd unauthorized', async () => {
+    const c = await connect({ serial: 'dvc', verify: false });
+    const r1 = await dev(c, { action: 'use', serial: 'nope' });
+    assert.ok(r1.isError);
+    assert.match(text(r1), /nope no está conectado/);
+    const r2 = await dev(c, { action: 'use', serial: 'dvd' });
+    assert.ok(r2.isError);
+    assert.match(text(r2), /dvd está unauthorized/);
+  });
+});
+
+test('inspector_device list marca el activo y lista los dispositivos', async () => {
+  await withAdb('dve device X;dvf device Y', async () => {
+    const c = await connect({ serial: 'dvf', verify: false });
+    const j = JSON.parse(text(await dev(c, { action: 'list' })));
+    assert.equal(j.active, 'dvf');
+    assert.deepEqual(j.devices.map((d) => d.serial), ['dve', 'dvf']);
+  });
+});
+
+test('sin --serial y con un solo dispositivo, el primer pedido lo autodetecta', async () => {
+  await withAdb('dvsolo device Z', async (fa) => {
+    const c = await connect({ serial: undefined, verify: false });
+    assert.ok(!(await c.callTool({ name: 'inspector_apps', arguments: {} })).isError);
+    assert.ok(fa.log().some((l) => l.startsWith('-s dvsolo forward')), fa.log().join('\n'));
+  });
+});
+
+test('inspector_device list sin adb devuelve error legible', async () => {
+  await withAdb('x device X', async () => {
+    process.env.FAKE_NODEV = '1';
+    try {
+      const r = await dev(await connect({ serial: undefined, verify: false }), { action: 'list' });
+      assert.ok(r.isError);
+      assert.match(text(r), /^no se pudo ejecutar adb/);
+    } finally { delete process.env.FAKE_NODEV; }
+  });
+});
+
+test('inspector_device está también en --read-only', async () => {
+  const names = (await (await connect({ readOnly: true })).listTools()).tools.map((t) => t.name);
+  assert.ok(names.includes('inspector_device'));
+});
+
+test('cambiar de dispositivo no reutiliza ni cierra la sesión WebView del anterior', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async () => {
+    const prev = process.env.FAKE_DEVICES;
+    const c = await connect({ verify: false });
+    try {
+      assert.ok(!(await wv(c, { action: 'eval', expression: 'location.href' })).isError);
+      process.env.FAKE_DEVICES = 'wvotro device Q';
+      assert.ok(!(await dev(c, { action: 'use', serial: 'wvotro' })).isError);
+      const rc = await wv(c, { action: 'close' });
+      assert.equal(JSON.parse(text(rc)).closed, 0);
+    } finally { if (prev === undefined) delete process.env.FAKE_DEVICES; else process.env.FAKE_DEVICES = prev; await closeWebviewSessions(); }
+  });
 });

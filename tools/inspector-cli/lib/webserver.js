@@ -119,11 +119,12 @@ export function trusted(method, headers, port) {
   return method === 'GET' || headers['x-inspector'] === '1';
 }
 
-export function startWeb({ serial, readOnly = false, verify = true, port = 0, host = '127.0.0.1' } = {}) {
+export function startWeb({ serial, getSerial = async () => serial, readOnly = false, verify = true, port = 0, host = '127.0.0.1' } = {}) {
   const server = http.createServer(async (rq, rs) => {
     try {
       if (!trusted(rq.method, rq.headers, server.address().port)) return json(rs, 403, { error: 'origen no permitido' });
       const u = new URL(rq.url, 'http://127.0.0.1');
+      const serial = await getSerial(); // el MCP puede cambiar de dispositivo entre peticiones
       if (rq.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) {
         rs.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': PAGE.length });
         return rs.end(PAGE);
