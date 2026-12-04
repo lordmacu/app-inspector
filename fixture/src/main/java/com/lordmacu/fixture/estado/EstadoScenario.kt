@@ -13,6 +13,9 @@ object Config { @JvmStatic @Volatile var modo: String = "" }
 object Tardia { @JvmStatic @Volatile var valor: Int = 0 }  // solo la carga este escenario
 
 object EstadoScenario {
+    // Los contenedores quedan retenidos aqui para que "¿quien lo tiene?" (referrers) tenga un referente real.
+    @JvmStatic @Volatile var retenidos: List<Any> = emptyList()
+
     fun run(n: Int = 10_000, log: (String) -> Unit) {
         val s = Sesion()
         repeat(3) { i -> s.token = "tok-$i"; log("estado token=${s.token}"); Thread.sleep(100) }
@@ -35,6 +38,7 @@ object EstadoScenario {
         log("estado livedata=${lv.value}")
         val st = mutableStateOf(0); st.value = 5
         log("estado compose=${st.value}")
-        log("estado contenedores listo")
+        retenidos = listOf(flow, lv, st)
+        log("estado retenidos=${retenidos.size}"); log("estado contenedores listo")
     }
 }

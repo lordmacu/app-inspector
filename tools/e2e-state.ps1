@@ -1,12 +1,13 @@
-# E2E Task 15 (Estado en vivo, Fase 1): vigilar campos Java de punta a punta (ctl -> app Inspector -> agente) con la fixture ofuscada y su mapping.
+﻿# E2E Task 15 (Estado en vivo, Fase 1): vigilar campos Java de punta a punta (ctl -> app Inspector -> agente) con la fixture ofuscada y su mapping.
 #  (1) watch de Sesion.token, Sesion.contador, Config.modo y Tardia.valor (clase que solo carga el escenario) antes de lanzar -> applied relaunch.
 #  (2) app-launch + escenario estado -> state live: token "tok-2" con 3 cambios, contador 10000 con changes 10000, modo, Tardia.valor 7, nombres reales.
 #  (3) state-history Sesion.token (prev null, tok-0, tok-1) y state-search tok-1.
 #  (2b) escritura temprana de Application.onCreate (Config.modo="fx-app") capturada sin esperar a nada.
 #  (4) reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva (contador 20, token 3); la vieja conserva 10000 y 3; sin cortes a mitad de corrida (ver comentario).
 #  (5) state list: todas activas.
+#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> escenario estado-contenedores -> state.flow 4 cambios con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
-# Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
+# Uso: toolse2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
@@ -16,7 +17,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $insp = 'com.lordmacu.inspector'
 $pkg = 'com.lordmacu.fixture'
 $E = 'com.lordmacu.fixture.estado'
-$owner = if ($Fase -eq 3) { 't24' } else { 't15' }
+$owner = switch ($Fase) { 2 { 't19' } 3 { 't24' } default { 't15' } }
 $res = [ordered]@{}
 $leased = $false
 $script:NativeId = $null
@@ -45,6 +46,12 @@ function Obj($j, [string]$id) {
     if ($null -eq $w) { return $null }
     return @($w.objects) | Sort-Object { [long]$_.lastTs } -Descending | Select-Object -First 1
 }
+# Fase 2: el objeto de un nombre cuyo valor es $v (Compose/lifecycle de la app tambien escriben StateFlow: se elige por valor).
+function ObjVal($j, [string]$id, [string]$v) {
+    $w = @($j.watches) | Where-Object { $_.id -eq $id } | Select-Object -First 1
+    if ($null -eq $w) { return $null }
+    return @($w.objects) | Where-Object { $_.value -eq $v } | Select-Object -First 1
+}
 function Live { return (Json (Ctl @('state', $pkg, 'live'))) }
 # Fase 3: la vigilancia nativa se agrega en vivo tras lanzar (no va en el cfg), asi que se espera su watchId antes del escenario.
 function WaitWatchesInstalled([int]$n, [int]$secs = 60) {
@@ -55,10 +62,19 @@ function WaitWatchesInstalled([int]$n, [int]$secs = 60) {
     }
     return $false
 }
-function StartScenario([string]$extra) {
+function StartScenario([string]$extra, [string]$sc = 'estado', [string]$done = 'estado listo') {
     & $adb -s $script:Serial logcat -c | Out-Null
-    Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado $extra" | Out-Null
-    return (WaitLog 'estado listo' 120)
+    Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario $sc $extra" | Out-Null
+    return (WaitLog $done 120)
+}
+# Fase 2: el agente responde al 0xA1 y al HOOKS_ADD; `state list` da el resumen (frameworksStatus) cuando responde. Las clases aun no cargadas quedan pendientes y arman al cargar.
+function WaitFrameworks([int]$secs = 60) {
+    for ($t = 0; $t -lt $secs; $t++) {
+        $l = Json (Ctl @('state', $pkg, 'list'))
+        if ($null -ne $l -and $l.live -and "$($l.frameworksStatus)" -match '^Contenedores:' -and "$($l.frameworksStatus)" -notmatch 'apagados') { return $true }
+        Start-Sleep -Seconds 1
+    }
+    return $false
 }
 
 # Fase 3: memoria nativa. Primera corrida: carga la lib y loguea la direccion; se vigila; segunda corrida escribe 1..50 con la vigilancia armada.
@@ -126,7 +142,43 @@ try {
     # (1) vigilar antes de lanzar (nombres reales; el agente recibe los ofuscados)
     Sh "am force-stop $pkg" | Out-Null
     $ids = @()
-    if ($Fase -eq 3) { Fase3 } else {
+    if ($Fase -eq 3) { Fase3 }
+    elseif ($Fase -eq 2) {
+        $ids = @()
+        Sh "am force-stop $pkg" | Out-Null
+        $r = Show 'state frameworks on' (Ctl @('state', $pkg, 'frameworks', 'on'))
+        $res['(1) frameworks on antes de lanzar -> relaunch'] = ($r -match '"frameworks":true' -and $r -match '"applied":"relaunch"')
+        $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
+        $res['(2) app-launch'] = ($r -match '"started":true')
+        $res['(2) ganchos de contenedores instalados (resumen en state list)'] = (WaitFrameworks)
+        $res['(2) escenario estado-contenedores'] = (StartScenario '' 'estado-contenedores' 'estado contenedores listo')
+        $fl = $null
+        for ($t = 0; $t -lt 20; $t++) {
+            $live = Live; $fl = ObjVal $live 'state.flow' '4'; $cm = ObjVal $live 'state.compose' '5'
+            if ($null -ne $fl -and [long]$fl.changes -ge 4 -and $null -ne $cm) { break }
+            Start-Sleep -Seconds 1
+        }
+        $lp = ObjVal $live 'state.livedata.post' '"lv-1"'; $lv = ObjVal $live 'state.livedata' '"lv-2"'
+        Write-Host ("live: flow=$($fl | ConvertTo-Json -Compress) post=$($lp | ConvertTo-Json -Compress) lv=$($lv | ConvertTo-Json -Compress) compose=$($cm | ConvertTo-Json -Compress)")
+        $res['(3) state.flow vale 4 con 4 cambios'] = ($null -ne $fl -and $fl.value -eq '4' -and [long]$fl.changes -eq 4)
+        $res['(3) escritor de state.flow incluye EstadoScenario.runContenedores (llamador real; con mapping puede venir como lista (ambiguo))'] = ($null -ne $fl -and "$($fl.writer)" -like "*$E.EstadoScenario.runContenedores*")
+        $res['(3) state.livedata.post vale "lv-1"'] = ($null -ne $lp -and $lp.value -eq '"lv-1"')
+        $res['(3) state.livedata vale "lv-2"'] = ($null -ne $lv -and $lv.value -eq '"lv-2"')
+        $res['(3) state.compose vale 5'] = ($null -ne $cm -and $cm.value -eq '5')
+
+        # (4) quien lo tiene: referrers del objeto del flow (memoria)
+        $r = Show 'referrers del state.flow' (Ctl @('referrers', $pkg, "$($fl.obj)"))
+        $res['(4) owner de state.flow devuelve referentes'] = ($r -notmatch '^err' -and $null -ne (Json $r) -and @((Json $r).refs).Count -ge 1)
+
+        # (5) apagar en vivo y repetir el escenario: sin cambios nuevos
+        $r = Show 'state frameworks off' (Ctl @('state', $pkg, 'frameworks', 'off'))
+        $res['(5) frameworks off en vivo -> applied now'] = ($r -match '"frameworks":false' -and $r -match '"applied":"now"')
+        $res['(5) escenario otra vez'] = (StartScenario '' 'estado-contenedores' 'estado contenedores listo')
+        Start-Sleep -Seconds 2
+        $live3 = Live; $fl3 = ObjVal $live3 'state.flow' '4'
+        $res['(5) state.flow sigue con 4 cambios'] = ($null -ne $fl3 -and [long]$fl3.changes -eq 4)
+    }
+    else {
     $ids = @("$E.Sesion.token", "$E.Sesion.contador", "$E.Config.modo", "$E.Tardia.valor")
     $applied = $true
     foreach ($id in $ids) { $r = Show "state watch $id" (Ctl @('state', $pkg, 'watch', $id)); if ($r -notmatch '"applied":"relaunch"') { $applied = $false } }

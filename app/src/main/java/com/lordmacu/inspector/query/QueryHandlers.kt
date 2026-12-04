@@ -540,7 +540,7 @@ open class QueryHandlers(
                     val status = if (hit) "activa" else if (live != null && l != null) l.note ?: "instalada" else "guardada"
                     "{\"id\":${q(w.target)},\"initial\":${w.initial},\"watchId\":${l?.watchId ?: "null"},\"status\":${q(status)}}"
                 }
-                "{\"live\":${rec != null},\"sessionId\":${rec?.sessionId ?: "null"},\"frameworks\":${host.config(req.pkg).frameworks},\"watches\":[$items]}"
+                "{\"live\":${rec != null},\"sessionId\":${rec?.sessionId ?: "null"},\"frameworks\":${host.config(req.pkg).frameworks},\"frameworksStatus\":${live?.stateFrameworks?.let { q(it) } ?: "null"},\"watches\":[$items]}"
             }
         }
         return text.toByteArray()

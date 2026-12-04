@@ -67,6 +67,29 @@ inspector find-value <pkg> "<texto>" [--where all|trace|heap|captures|state]
 - **Nativo**: hw = 1/2/4/8 bytes alineados, ~4 ranuras, escrituras de hilos nuevos en sus primeros ~250 ms pueden perderse; poll = región <= 4 KiB, mínimo 20 ms, pierde escrituras intermedias.
 - **Identidad**: etiqueta JVMTI; tras reconectar un objeto puede cambiar de id.
 
+## 6. Contenedores estándar
+
+```
+inspector state <pkg> frameworks on|off
+```
+
+- `frameworks on` vigila cinco puntos de las librerías estándar, con estos nombres de vigilancia: `state.flow` (`StateFlow`: `setValue` y `compareAndSet`, así también se ve `update {}`), `state.livedata` (`MutableLiveData.setValue`), `state.livedata.post` (`postValue`) y `state.compose` (`mutableStateOf`). Vienen **apagados por defecto**: el interruptor es por app y se guarda.
+- Con la app ya corriendo, `on`/`off` se aplica **al instante** (sin relanzar); si no hay sesión viva responde `applied: relaunch` y se aplica al abrir la app. `state list` trae `frameworksStatus`: el resumen del agente ("Contenedores: 5 instalados", o cuáles faltan).
+- Cada fila lleva el valor nuevo y el **escritor real**: el llamador del contenedor en el código de la app (marco 1 de la pila), no el interior de la librería. Ejemplo medido: `state.flow` termina en `4` con 4 cambios y escritor `…EstadoScenario.runContenedores`.
+- Se agrega **por nombre de vigilancia**: varios objetos del mismo tipo salen como filas distintas (`obj`). `postValue` y `setValue` de un mismo `LiveData` comparten objeto: el valor publicado aparece bajo `state.livedata.post` y, cuando el principal lo aplica, bajo `state.livedata`.
+- Con mapping, el Inspector traduce los presets a los nombres ofuscados. Si R8 inlineó o quitó el método, el resumen dice "no encontrado (sin mapping o la app no lo usa)" y el resto sigue funcionando; para `LiveData` se prueba además la clase base.
+- Las escrituras que no pasan por esos métodos (por ejemplo `Unsafe`) no se ven.
+- **R8**: en una app release, R8 puede inlinear o fusionar `StateFlowImpl.setValue/compareAndSet`, `MutableLiveData.setValue/postValue` o `SnapshotMutableStateImpl.setValue`; entonces el resumen los marca "omitidos" o "no encontrados" y ese contenedor no emite. Solución: reglas `-keep,allowobfuscation` sobre esos métodos (ejemplo en `fixture/proguard-rules.pro`). Con mapping, el escritor puede salir como una lista de candidatos marcada `(ambiguo)` si varios métodos ofuscados comparten nombre; incluye el real.
+
+## 7. ¿Quién lo tiene?
+
+```
+inspector state <pkg> owner <obj>
+```
+
+- El dueño no viaja en cada evento (sería caro): se pide **bajo demanda** con el `obj` de una fila de `current`/`history`. Usa `referrers` de memoria y devuelve quién retiene el objeto, p. ej. el `ViewModel` o el *holder* que guarda el `StateFlow`.
+- Necesita la memoria del agente (sesión viva); la identidad es la etiqueta JVMTI, así que tras reconectar el `obj` puede ser otro.
+
 ## 8. Memoria nativa
 
 ```

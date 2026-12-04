@@ -13,3 +13,8 @@
 -dontwarn org.slf4j.**
 -dontwarn java.lang.management.**
 -dontwarn javax.annotation.**
+
+# Contenedores estandar (Task 19): R8 inlinea/fusiona estos metodos; se conservan (ofuscados) para que el preset los encuentre con el mapping.
+-keep,allowobfuscation class kotlinx.coroutines.flow.StateFlowImpl { void setValue(java.lang.Object); boolean compareAndSet(java.lang.Object,java.lang.Object); }
+-keep,allowobfuscation class androidx.compose.runtime.SnapshotMutableStateImpl { void setValue(java.lang.Object); }
+-keep,allowobfuscation class androidx.lifecycle.MutableLiveData { void setValue(java.lang.Object); void postValue(java.lang.Object); }
