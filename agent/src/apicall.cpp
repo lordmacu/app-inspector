@@ -392,7 +392,13 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
         ti->GetObjectHashCode(robj, &hash);
         if (rc) jni->DeleteLocalRef(rc);
         jlong h = handleFor(ti, jni, robj, c.gen, nullptr);
-        done(0, (uint64_t)h, [&](WireWriter& w) { w.valueObject(sig, (uint32_t)hash); }, "", "");
+        std::string pinNote;  // la llamada ya corrio: un pin fallido no la tira, se avisa en el mensaje (status 0)
+        if (h && (c.flags & API_PIN) && c.gen == emitterClientGen()) {  // no fijar para un cliente que ya se fue
+          int pr = handlePin(ti, jni, h, c.gen);
+          if (pr == 5) pinNote = kPinFull;
+          else if (pr) pinNote = "no se pudo fijar el resultado";
+        }
+        done(0, (uint64_t)h, [&](WireWriter& w) { w.valueObject(sig, (uint32_t)hash); }, "", pinNote);
         out.detail = base + " → " + sig;
       }
       break;

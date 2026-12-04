@@ -711,6 +711,11 @@ open class QueryHandlers(
             val (repo, sid) = memoryRepo(req.pkg)
             mem { repo.referrers(req.handle) }.let { MemoryJson.refs(sid, it.value, it.truncated, it.pauseNs) }
         }
+        is QueryRequest.Pin -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val n = mem { repo.pin(if (req.on) 1 else if (req.handle == 0L) 3 else 2, req.handle) }
+            "{\"sessionId\":$sid,\"pinned\":${req.on},\"handle\":${if (req.handle == 0L) "null" else req.handle.toString()},\"count\":$n}"
+        }
         is QueryRequest.Alloc -> {
             val (repo, sid) = memoryRepo(req.pkg)
             MemoryJson.alloc(sid, mem(req.seconds * 1000L + MEM_TIMEOUT_MS) { repo.alloc(req.seconds, req.every, emptyFlow()) })
@@ -787,7 +792,7 @@ open class QueryHandlers(
         is QueryRequest.Call -> {
             val (repo, names) = apiRepo(req.pkg)
             ApiJson.call(apiRun(req.timeoutMs + API_TIMEOUT_MS) {
-                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst)
+                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin)
             }, names::cls)
         }
         is QueryRequest.Trace -> trace(req)
@@ -1003,7 +1008,7 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val IV_TIMEOUT_MS = 40_000L }
 }

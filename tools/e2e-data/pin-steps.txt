@@ -1,0 +1,23 @@
+# pin (Task G): fijar el resultado de un CALL, forzar GC y leerlo; el no fijado muere.
+# 1: Long.valueOf(99999) fuera de la cache de enteros = objeto nuevo; --pin lo fija al devolverlo.
+call static Ljava/lang/Long; valueOf (J)Ljava/lang/Long; 99999 pin=1
+# 2: otro objeto nuevo sin fijar.
+call static Ljava/lang/Long; valueOf (J)Ljava/lang/Long; 88888
+# 3: otro objeto nuevo, que se fija a mano con pin @3 (paso 4).
+call static Ljava/lang/Long; valueOf (J)Ljava/lang/Long; 77777
+pin @3
+# 5-6: dos GC completos.
+call static Ljava/lang/System; gc ()V
+call static Ljava/lang/System; gc ()V
+# 7: el fijado con --pin sigue vivo; 8: el fijado con pin tambien; 9: el no fijado ya no existe (GC).
+open @1
+open @3
+open @2
+# 10-12: soltar el 1, GC, leerlo -> ya no existe; el 3 sigue fijado hasta unpin all.
+unpin @1
+call static Ljava/lang/System; gc ()V
+open @1
+# 13-15: unpin all suelta el resto; GC; el 3 muere.
+unpin all
+call static Ljava/lang/System; gc ()V
+open @3

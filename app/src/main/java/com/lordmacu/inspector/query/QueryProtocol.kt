@@ -40,6 +40,8 @@ sealed interface QueryRequest {
     /** Por [handle] o por [cls]+[hash] (hexadecimal en la línea, aquí con signo); [field] = índice a abrir, [from] = desde dónde (arreglos). */
     data class Object(val pkg: String, val handle: Long?, val cls: String?, val hash: Int?, val field: Int?, val from: Int) : MemoryQuery
     data class Referrers(val pkg: String, val handle: Long) : MemoryQuery
+    /** `pin` ([on]) fija el [handle] para que el GC no lo recolecte; `unpin` lo suelta, con [handle] 0 = todos. */
+    data class Pin(val pkg: String, val handle: Long, val on: Boolean) : MemoryQuery
     /** Módulos nativos cargados. */
     data class Modules(val pkg: String) : MemoryQuery
     /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536. */
@@ -73,7 +75,7 @@ sealed interface QueryRequest {
     data class Get(val pkg: String, val target: String) : ApiQuery
     data class Methods(val pkg: String, val cls: String, val inherited: Boolean) : ApiQuery
     /** [args] = el arreglo JSON sin interpretar; [timeoutMs] ya en 1000..60000. */
-    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false) : ApiQuery
+    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false, val pin: Boolean = false) : ApiQuery
 
     object Apps : QueryRequest
     data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
@@ -269,6 +271,8 @@ object QueryProtocol {
             } ?: p[2].takeIf { '@' !in it }?.toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Object(pkg, it, null, null, f, from) }
         }
         "referrers" -> if (p.size == 3) p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Referrers(pkg, it) } else null
+        "pin" -> if (p.size == 3) p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Pin(pkg, it, true) } else null
+        "unpin" -> if (p.size == 3) (if (p[2] == "all") 0L else p[2].toLongOrNull()?.takeIf { it > 0 })?.let { QueryRequest.Pin(pkg, it, false) } else null
         "alloc" -> if (p.size < 3) null else p[2].toIntOrNull()?.takeIf { it >= 1 }?.let { sec ->
             opts(p, 3, setOf("--every"), emptySet())?.let { o -> num(o["--every"], 64, 1, 65536)?.let { QueryRequest.Alloc(pkg, minOf(sec, 60), it) } }
         }
@@ -377,13 +381,13 @@ object QueryProtocol {
         "call" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null else {
             val hasArgs = p.size > 3 && !p[3].startsWith("--")
             val args = if (hasArgs) p[3] else "[]"
-            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new"))?.let { o ->
+            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new", "--pin"))?.let { o ->
                 val on = o["--on"]?.takeIf { ON_REF.matches(it) }
                 val secs = if (o["--timeout"] == null) 5 else o["--timeout"]!!.toIntOrNull()?.takeIf { it in 1..60 }
                 val sig = o["--sig"]?.takeIf { it.length <= 600 && noControl(it) }
                 val newInst = "--on-new" in o
                 if (!args.startsWith("[") || args.length > 3500 || (o["--on"] != null && on == null) || secs == null || (o["--sig"] != null && sig == null)) null
-                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst)
+                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst, "--pin" in o)
             }
         }
         else -> null

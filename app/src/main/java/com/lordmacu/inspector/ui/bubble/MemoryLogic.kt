@@ -106,7 +106,7 @@ sealed interface MemState<out T> {
 fun statusMessage(status: Int): String = when (status) {
     1 -> "El agente está ocupado con otro pedido; reintenta en un momento"
     2 -> "El agente no soporta esta consulta"
-    3 -> "El objeto ya no está disponible (se liberó o la app se reconectó)"
+    3 -> "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"
     4 -> "El agente no pudo recorrer la memoria (error del sistema)"
     5 -> "Respuesta cortada por tamaño: se muestra solo lo recibido"
     6 -> "Pedido inválido"

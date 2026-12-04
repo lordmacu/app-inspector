@@ -56,6 +56,12 @@ class CommandsTest {
         assertArrayEquals(hex("05000000 8b 01000000"), Commands.allocStop(1))
     }
 
+    @Test fun pinCommand() {
+        assertArrayEquals(hex("0e000000 a2 01000000 01 0500000000000000"), Commands.pin(1, 1, 5))
+        assertArrayEquals(hex("0e000000 a2 01000000 03 0000000000000000"), Commands.pin(1, 3, 0))
+        assertThrows(IllegalArgumentException::class.java) { Commands.pin(1, 4, 5) }
+    }
+
     @Test fun nativeCommands() {
         assertArrayEquals(hex("05000000 99 01000000"), Commands.modules(1))
         assertArrayEquals(hex("11000000 9a 01000000 3412000000000000 10000000"), Commands.nativeRead(1, 0x1234, 16))

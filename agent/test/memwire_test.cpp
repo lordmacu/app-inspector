@@ -306,3 +306,23 @@ TEST_CASE("parseMemCmd: NATIVE_FIND") {
   uint8_t empty[] = {1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0};  // patron de largo 0
   CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, empty, sizeof empty, c));
 }
+
+TEST_CASE("parseMemCmd: PIN (modo 1 fijar, 2 soltar, 3 soltar todos)") {
+  MemCmd c;
+  uint8_t p[] = {1, 0, 0, 0, 1, 0x34, 0x12, 0, 0, 0, 0, 0, 0};
+  REQUIRE(parseMemCmd(CMD_PIN, p, sizeof p, c));
+  CHECK(c.flags == 1);
+  CHECK(c.handle == 0x1234);
+  p[4] = 3;
+  CHECK(parseMemCmd(CMD_PIN, p, sizeof p, c));
+  p[4] = 4;
+  CHECK_FALSE(parseMemCmd(CMD_PIN, p, sizeof p, c));
+  uint8_t z[] = {1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0};
+  CHECK_FALSE(parseMemCmd(CMD_PIN, z, sizeof z, c));  // unpin con handle 0 no vale: solo el modo 3 suelta todos
+  z[4] = 1;
+  CHECK_FALSE(parseMemCmd(CMD_PIN, z, sizeof z, c));
+  z[4] = 3;
+  CHECK(parseMemCmd(CMD_PIN, z, sizeof z, c));
+  p[4] = 1;
+  CHECK_FALSE(parseMemCmd(CMD_PIN, p, sizeof p - 1, c));
+}

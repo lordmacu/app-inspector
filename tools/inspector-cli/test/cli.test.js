@@ -42,6 +42,18 @@ test('call --sig llega al socket', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [1] --sig (I)V`);
 });
 
+test('pin, unpin y call --pin arman la línea', async () => {
+  await run(NV, 'pin', PKG, '12');
+  assert.equal(srv.lines.at(-1), `pin ${PKG} 12`);
+  await run(NV, 'unpin', PKG, '12');
+  assert.equal(srv.lines.at(-1), `unpin ${PKG} 12`);
+  await run(NV, 'unpin', PKG, 'all');
+  assert.equal(srv.lines.at(-1), `unpin ${PKG} all`);
+  assert.notEqual((await run(NV, 'pin', PKG, 'all')).code, 0);
+  await run(NV, 'call', PKG, 'a.B.nueva()', '--on-new', '--pin');
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.nueva [] --on-new --pin`);
+});
+
 test('reconnect manda pkg y pid', async () => {
   await run(NV, 'reconnect', PKG, '5848');
   assert.equal(srv.lines.at(-1), `reconnect ${PKG} 5848`);

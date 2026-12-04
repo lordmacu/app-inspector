@@ -312,6 +312,23 @@ Quién retiene un objeto.
 referrers <pkg> <handle>
 ```
 
+### `pin` y `unpin`
+Fijan un handle para que el GC no lo recolecte entre llamadas. Un handle **sin fijar** puede dejar de existir tras un GC: leerlo da `El objeto ya no existe (GC): fíjalo con pin o con call --pin`.
+
+```
+pin <pkg> <handle>
+unpin <pkg> <handle|all>
+```
+- El agente guarda una referencia global del objeto; no cambia la app, solo evita que se recolecte. Tope de **256 fijados por app** (error claro al pasarlo: suelta alguno con `unpin`).
+- Todo se suelta con `unpin <pkg> all` y solo al cerrar la sesión del cliente (cuando el cliente se va, el agente borra sus handles y sus fijados).
+- Una clase no se fija (no se recolecta mientras la app la use). Fijar un handle ya fijado no hace nada.
+- `call … --pin` fija el objeto devuelto al devolverlo. MCP: `inspector_call` con `pin: true`; `inspector_pin` {action `pin`|`unpin`, ref (o `all`)}, que no existe en `--read-only`.
+
+```powershell
+tools\ctl.ps1 call com.x com.x.Cfg.crear '[]' --pin     # devuelve handle 12, fijado
+tools\ctl.ps1 unpin com.x 12
+```
+
 ### `statics`
 Campos estáticos de una clase.
 
@@ -484,12 +501,13 @@ methods <pkg> <Clase> [--inherited]
 Llama a un método de la app dentro de su proceso (exige «Permitir llamar»).
 
 ```
-call <pkg> <Clase.método> [<args-JSON>] [--on #n|Clase@hash | --on-new] [--on-main] [--timeout s] [--sig firma]
+call <pkg> <Clase.método> [<args-JSON>] [--on #n|Clase@hash | --on-new] [--on-main] [--pin] [--timeout s] [--sig firma]
 ```
 - `<args-JSON>`: arreglo JSON de argumentos (empieza por `[`, hasta 3500 caracteres).
 - Receptor del método (uno de tres): **estático** (sin flag) · **instancia existente** (`--on #n` o `--on Clase@hash`, un objeto vivo) · **instancia nueva** (`--on-new`).
 - `--on-new`: el agente crea una instancia temporal de la clase con su constructor sin argumentos (`<init>()V`) y llama el método sobre ella. Alternativa a `--on` cuando no tienes un handle vivo. La clase debe tener constructor público sin argumentos; si no lo tiene o falla, error de semántica (status 6: "la clase no tiene constructor sin argumentos" / "el constructor falló al crear la instancia"). No se combina con `--on`; para métodos estáticos no hace falta ninguno.
 - `--on-main`: ejecuta en el hilo principal.
+- `--pin`: fija el objeto devuelto (su handle sobrevive a los GC hasta `unpin` o hasta cerrar la sesión; ver `pin`). Si no se puede fijar (tope de 256), la llamada igual corre y la respuesta trae `note`.
 - `--timeout s`: 1 a 60 s (por defecto 5).
 - `--sig firma`: desambigua sobrecargas (hasta 600 caracteres).
 - En los argumentos, un texto `"#12"` o `"Clase@hash"` es **texto** para parámetros String/Object. Para pasar un objeto vivo usa `{"ref":"#12"}` o `{"ref":"Clase@hash"}`.

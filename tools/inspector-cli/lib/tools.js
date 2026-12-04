@@ -295,7 +295,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       { pkg, class: z.string().min(1).describe('Nombre completo de la clase'), max: z.number().int().min(1).max(1000).optional() }, RO,
       (a, ctx) => send(ctx, ops.raw(a.pkg, 'heap', encClass(a.class), '--max', a.max ?? LIMITS.heapObjects))),
     def('inspector_object', 'Inspeccionar un objeto',
-      'Muestra los campos de un objeto del heap por handle numérico o Clase@hash; field = índice de un campo.',
+      'Muestra los campos de un objeto del heap por handle numérico o Clase@hash; field = índice de un campo. Un handle sin fijar puede dejar de existir tras un GC ("ya no existe (GC)"): fíjalo con inspector_pin.',
       { pkg, ref: z.string().min(1).describe('Handle (n o #n) o Clase@hash'), field: z.number().int().min(0).optional() }, RO,
       (a, ctx) => send(ctx, ops.raw(a.pkg, 'object', encRef(a.ref.replace(/^#/, '')), ...val('field', a.field)))),
     def('inspector_get', 'Leer un valor',
@@ -353,7 +353,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
         sig: z.string().max(600).optional().describe('firma JNI para elegir una sobrecarga, p. ej. ([BII)[B; si hay varias y no se da, el error lista las candidatas'),
-      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds, sig: a.sig }))),
+        pin: z.boolean().optional().describe('fija el objeto devuelto (su handle) para que el GC no lo recolecte entre llamadas; se suelta con inspector_pin unpin'),
+      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, pin: a.pin, timeout: a.timeoutSeconds, sig: a.sig }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
       'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
       {
@@ -426,6 +427,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
         return send(ctx, ops.nativeHookList(a.pkg));
       }),
+    def('inspector_pin', 'Fijar o soltar un handle',
+      'Fija (pin) un handle de Memoria/API para que el GC no lo recolecte entre llamadas, o lo suelta (unpin; ref=all suelta todos). MANTIENE VIVOS hasta 256 objetos de la app (puede aumentar su memoria): suelta al terminar; se sueltan solos al cerrar la sesión. Sin fijar, un handle puede dejar de existir tras un GC ("ya no existe (GC)").',
+      { pkg, action: z.enum(['pin', 'unpin']), ref: z.string().min(1).describe('Handle (n o #n); con unpin también all') }, ACT,
+      (a, ctx) => send(ctx, ops.pin(a.pkg, a.ref, a.action === 'pin'))),
     def('inspector_permission', 'Permisos de la app',
       'Enciende o apaga una puerta por app del Inspector: permission=call ("Permitir llamar") o intervene ("Permitir intervenir"). Se aplica al instante, sin confirmar en el teléfono, y queda en el log de intervenciones (origen PC). La app debe estar habilitada antes de permitir llamar. Tras encender, relanza la app si la respuesta trae relaunch=true.',
       { pkg, permission: z.enum(['call', 'intervene']), on: z.boolean() }, ACT,

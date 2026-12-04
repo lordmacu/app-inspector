@@ -303,6 +303,17 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Apps, QueryProtocol.parse("apps"))
     }
 
+    @Test fun parsesPinUnpinAndCallPin() {
+        assertEquals(QueryRequest.Pin("com.x", 7, true), QueryProtocol.parse("pin com.x 7"))
+        assertEquals(QueryRequest.Pin("com.x", 7, false), QueryProtocol.parse("unpin com.x 7"))
+        assertEquals(QueryRequest.Pin("com.x", 0, false), QueryProtocol.parse("unpin com.x all"))
+        assertNull(QueryProtocol.parse("pin com.x all"))
+        assertNull(QueryProtocol.parse("pin com.x 0"))
+        assertNull(QueryProtocol.parse("pin com.x"))
+        assertEquals(QueryRequest.Call("com.x", "com.x.Calc.nueva", "[]", null, false, 5000, null, false, true),
+            QueryProtocol.parse("call com.x com.x.Calc.nueva --pin"))
+    }
+
     @Test fun parsesCallWithJsonArgs() {
         assertEquals(
             QueryRequest.Call("com.x", "com.x.Calc.sumar", "[2,3]", null, false, 5000, null),

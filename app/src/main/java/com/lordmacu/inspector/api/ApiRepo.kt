@@ -147,7 +147,7 @@ class ApiRepo(
      * [sig] fija la sobrecarga. Sin permiso o sin capacidad responde sin mandar nada al agente.
      */
     suspend fun call(
-        target: String, args: List<JsonValue>, on: String?, onMain: Boolean = false, timeoutMs: Int = 5_000, sig: String? = null, newInst: Boolean = false,
+        target: String, args: List<JsonValue>, on: String?, onMain: Boolean = false, timeoutMs: Int = 5_000, sig: String? = null, newInst: Boolean = false, pin: Boolean = false,
     ): CallOut {
         if (!allowCall()) throw ApiException(REFUSED)
         if (caps() and AgentMessage.AgentCaps.CALL == 0) throw ApiException(RELAUNCH)
@@ -173,10 +173,10 @@ class ApiRepo(
             else -> handleOf(on ?: throw ApiException("${c.realName} es de instancia: indica el objeto con --on (o usa --on-new para crear una instancia temporal)"))
         }
         val inputs = ArgParser.convert(c.sig, args, resolve)
-        val r = guard { rpc.call(c.classSig, c.name, c.sig, c.isStatic, receiver, onMain, timeoutMs, inputs, newInst) }
+        val r = guard { rpc.call(c.classSig, c.name, c.sig, c.isStatic, receiver, onMain, timeoutMs, inputs, newInst, pin) }
         val ms = r.durationNs / 1e6
         return when (r.status) {
-            0 -> CallOut("ok", r.value, r.handle, null, null, ms)
+            0 -> CallOut("ok", r.value, r.handle, null, null, ms, r.excMessage.takeIf { it.isNotBlank() })  // el agente avisa aquí si no pudo fijar
             11 -> CallOut("exception", WireValue.Void, 0, realExc(r.excClass), r.excMessage, ms)
             12 -> CallOut("timeout", WireValue.Void, 0, null, null, ms, "La llamada venció a los $timeoutMs ms; puede seguir corriendo en la app")
             else -> throw ApiException(callError(r.status, r.excMessage))
@@ -205,7 +205,7 @@ class ApiRepo(
     private fun callError(status: Int, detail: String) = when (status) {
         1 -> "La app está ocupada con otra llamada; reintenta en un momento"
         2 -> "Esta app no admite llamar métodos: relánzala con «Permitir llamar» activo"
-        3 -> "El método o el objeto ya no existe en la app (puede haberse liberado; vuelve a buscarlo)"
+        3 -> "El método o el objeto ya no existe en la app (GC: fija el objeto con pin o con call --pin; o vuelve a buscarlo)"
         6 -> "Argumentos incoherentes con el método (estático o de instancia, o un valor que no corresponde)" + detailOf(detail)
         8 -> "Un argumento no es del tipo que pide el método" + detailOf(detail)
         9 -> "La app no permite llamar métodos: actívalo en Apps y relánzala"
@@ -219,7 +219,7 @@ class ApiRepo(
         const val MAX_HOPS = 8
         private const val MAX_STATIC_TRIES = 6
         private const val STATIC = 0x8
-        private const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"
+        private const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"
         private val HEX = Regex("^[0-9a-fA-F]{1,8}$")
     }
 }
