@@ -44,4 +44,6 @@ data class LiveSession(
     val captures: Map<String, CaptureLive> = emptyMap(),
     /** Vigilancias de campo por [com.lordmacu.inspector.state.StateWatch.key]. */
     val stateWatches: Map<String, StateLive> = emptyMap(),
+    /** Resumen de los contenedores estándar pedidos ("Contenedores: 3 instalados…"); null = interruptor apagado o sin respuesta aún. */
+    val stateFrameworks: String? = null,
 )

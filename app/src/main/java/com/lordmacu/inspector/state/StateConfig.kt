@@ -17,7 +17,8 @@ data class StateWatch(val target: String, val initial: Boolean = false) {
         else null
 }
 
-data class StateConfig(val watches: List<StateWatch> = emptyList())
+/** [frameworks]: vigilar los contenedores estándar (StateFlow/LiveData/Compose); apagado por defecto. */
+data class StateConfig(val watches: List<StateWatch> = emptyList(), val frameworks: Boolean = false)
 
 /** Vigilancias por app: un archivo `state-<pkg>.txt`, una por línea (`field\t<target>\t<initial>`). */
 object StateConfigStore {
@@ -27,7 +28,8 @@ object StateConfigStore {
 
     fun load(dir: File, pkg: String): StateConfig {
         val f = file(dir, pkg).takeIf { it.isFile } ?: return StateConfig()
-        return StateConfig(f.readLines().mapNotNull { parse(it) }.associateBy { it.key }.values.take(MAX))
+        val lines = f.readLines()
+        return StateConfig(lines.mapNotNull { parse(it) }.associateBy { it.key }.values.take(MAX), lines.any { it == "frameworks\ttrue" })
     }
 
     /** Guarda como mucho [MAX] (sin repetir, gana la última); devuelve cuántas quedaron fuera por el tope. */
@@ -36,7 +38,7 @@ object StateConfigStore {
         dir.mkdirs()
         val uniq = c.watches.associateBy { it.key }.values.toList()
         val f = file(dir, pkg); val tmp = File.createTempFile(f.name, ".tmp", dir)
-        tmp.writeText(uniq.take(MAX).joinToString("") { "field\t${esc(it.target)}\t${it.initial}\n" })
+        tmp.writeText((if (c.frameworks) "frameworks\ttrue\n" else "") + uniq.take(MAX).joinToString("") { "field\t${esc(it.target)}\t${it.initial}\n" })
         try { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
         catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING) }
         return (uniq.size - MAX).coerceAtLeast(0)

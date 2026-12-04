@@ -163,6 +163,7 @@ class InspectorService : Service() {
     /** Arma/quita ya una vigilancia en la sesión viva (ver [SessionController.stateWatchNow]). */
     suspend fun stateWatchNow(pkg: String, w: com.lordmacu.inspector.state.StateWatch) = controller.stateWatchNow(pkg, w)
     suspend fun stateUnwatchNow(pkg: String, key: String) = controller.stateUnwatchNow(pkg, key)
+    suspend fun stateFrameworksNow(pkg: String, on: Boolean) = controller.stateFrameworksNow(pkg, on)
     fun saveMapping(pkg: String, version: String, input: java.io.InputStream, max: Long) = mappings.save(pkg, version, input, max)
 
     /** Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir). */
