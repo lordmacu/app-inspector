@@ -48,7 +48,7 @@ Los comandos que cambian la app (`call`, `bp`, `rule`, `net-rule`, `iv`) exigen 
 Lanza una app con el inspector (la mata y la arranca con el agente cargado). Habla con `inspectord`.
 
 ```
-launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>]
+launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] [--memcap <módulo>]
 ```
 
 - `--trace`: grabar la traza de métodos desde el arranque.
@@ -56,6 +56,7 @@ launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] 
 - `--include <prefijo>`: prefijo de clases a trazar; se repite. (El daemon admite hasta 32, con alfabeto `A-Za-z0-9_.$`, máx. 128 caracteres.)
 - `--cfg <archivo>`: archivo de arranque en el dispositivo (líneas `hook <línea>`, `inc <p>`, `exc <p>`; lo escribe `plan`). Máx. 256 KiB, UTF-8 válido, archivo regular.
 - `--procs <p1,p2>`: procesos secundarios de la app a inyectar, separados por coma.
+- `--memcap <módulo>`: captura el claro HTTP de un cliente **nativo que cifra en su propia lib** (Cronet/BoringSSL sin símbolos, donde `--native-tls` no llega). Engancha por GOT `memcpy`/`memmove` **de ese módulo** (p. ej. `libapp2_.so`) y emite los buffers que parecen HTTP/JSON como eventos **`events --category memcap`** (no van a `net`). Para que se graben usa **`app-launch --memcap`**, no `launch` directo. Nombre de `.so` con alfabeto `A-Za-z0-9_.+-`, máx. 128. Validado en dispositivo. Ver [`captura-tls-nativa.md`](captura-tls-nativa.md).
 
 ```powershell
 tools\ctl.ps1 launch com.arkiv.player.light --trace --exc 2 --include com.arkiv.
@@ -65,11 +66,12 @@ tools\ctl.ps1 launch com.arkiv.player.light --trace --exc 2 --include com.arkiv.
 Pide **a la app Inspector** (no al daemon) que lance una app; necesita el servicio de accesibilidad activo.
 
 ```
-app-launch <pkg> [--trace] [--native-tls]
+app-launch <pkg> [--trace] [--native-tls] [--memcap <módulo>]
 ```
 
 - `--trace`: traza desde el arranque (internamente `launch <pkg> 1`; sin el flag, `0`).
 - `--native-tls`: captura el TLS **nativo** (BoringSSL/Cronet) que los ganchos Java no ven; apagada por defecto. Úsala **sin** `--trace` (modo liviano). Ver [`captura-tls-nativa.md`](captura-tls-nativa.md).
+- `--memcap <módulo>`: captura el claro de un cliente nativo que cifra en su propia lib (GOT hook de `memcpy`), como eventos `events --category memcap`. Ver [`captura-tls-nativa.md`](captura-tls-nativa.md). Esta es la ruta que **graba** (el `launch` directo no).
 - **Próximo:** el flag `--main` (incluir el hilo principal/UI en la traza) llega con la rama `feat-trace-main`; **este código no lo acepta** (dar `--main` produce el `usage`).
 
 ```powershell
