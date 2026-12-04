@@ -11,7 +11,6 @@
 #include <unordered_map>
 
 #include "emitter.h"
-#include "handles.h"
 #include "hooks.h"
 #include "hooktable.h"
 #include "statecore.h"
@@ -52,11 +51,9 @@ uint64_t nowNs() {
   return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
 }
 
-// Solo el hilo emisor. Los contenedores, una vez encendidos, siguen drenando: sus pendientes no se pierden al apagarlos.
+// Solo el hilo emisor. Vacia mientras quede alguna clave, aunque ya no haya vigilancias ni contenedores encendidos.
 void flushHook(std::vector<uint8_t>& out) {
-  static bool containers = false;
-  if (!containers) containers = hooksCategoryEnabled(kStateCategory);
-  if (gActive.load(std::memory_order_acquire) == 0 && !containers && !stateNativeActive()) return;
+  if (stateCoalescer().empty()) return;
   stateCoalescer().flush(nowNs(), [&out](const uint8_t* f, size_t n) { out.insert(out.end(), f, f + n); return true; });
 }
 
@@ -153,18 +150,8 @@ void offerTo(uint16_t watchId, uint64_t obj, jfieldID fid, uint64_t now, std::ve
     countDropped(Channel::Hooks, DropWhy::HotCap);
 }
 
-constexpr jint kInitialMax = 256;  // instancias leidas por clase en la lectura inicial
 // Valores de una lectura inicial: cada uno ocupa un lugar del agrupador ~2 s; deja la mayor parte para las escrituras vivas.
 constexpr size_t kInitialValues = kStateKeys / 4;
-
-struct InitCtx { jlong tags[kInitialMax]; jint n = 0; };
-// Callback de heap: sin JNI ni JVMTI; etiqueta (persistente, como stateTag) sobre el arreglo preasignado.
-jint JNICALL initialCb(jlong, jlong, jlong* tagPtr, jint, void* ud) {
-  auto* c = static_cast<InitCtx*>(ud);
-  if (!*tagPtr) *tagPtr = handleNext();
-  c->tags[c->n++] = *tagPtr;
-  return c->n >= kInitialMax ? JVMTI_VISIT_ABORT : 0;
-}
 
 jvalue readField(JNIEnv* jni, jclass k, jobject o, jfieldID f, char t) {
   jvalue v{};
@@ -196,7 +183,7 @@ bool emitInitial(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, jclass k, jobject o, jf
 }
 
 // Hilo servidor, sin gStateMu. fs: campos armados de la vigilancia (referencias locales de sus clases). Estaticos de una
-// clase inicializada y hasta kInitialMax instancias por clase.
+// clase inicializada y hasta kStateInitialMax instancias por clase.
 void initialRead(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Armed>& fs) {
   struct F { jclass cls; jfieldID fid; std::string name; char type; bool isStatic; };
   std::vector<F> fields;
@@ -224,9 +211,9 @@ void initialRead(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Armed
     for (jclass k : walked) seen = seen || jni->IsSameObject(k, x.cls);
     if (seen) continue;
     walked.push_back(x.cls);  // un recorrido del heap por clase, para todos sus campos de instancia
-    InitCtx ctx;
+    StateInitCtx ctx;
     jvmtiHeapCallbacks cb{};
-    cb.heap_iteration_callback = initialCb;
+    cb.heap_iteration_callback = stateInitialCb;
     if (ti->IterateThroughHeap(0, x.cls, &cb, &ctx) != JVMTI_ERROR_NONE || ctx.n == 0) continue;
     jint n = 0;
     jobject* objs = nullptr;
@@ -341,12 +328,8 @@ StateReply stateUnwatch(jvmtiEnv* ti, JNIEnv* jni, uint16_t watchId) {
 }
 
 void stateWatchCfg(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines) {
-  for (const std::string& l : lines) {
-    StateCmd c;
-    if (!parseWatchLine(l, c)) { LOGI("estado: cfg watch %s: linea invalida", l.c_str()); continue; }
-    StateReply r = stateWatch(ti, jni, c);
-    if (r.status != 0) LOGI("estado: cfg watch %s: %s", l.c_str(), r.msg.c_str());
-  }
+  for (const std::string& l : stateApplyCfgWatches(lines, [&](const StateCmd& c) { return stateWatch(ti, jni, c); }))
+    LOGI("%s", l.c_str());
 }
 
 void stateOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
@@ -385,18 +368,18 @@ std::string stateMethodText(jvmtiEnv* ti, jmethodID m) {
   return out;
 }
 
-std::string stateCallerText(jvmtiEnv* ti, jthread th) {
-  jmethodID m = nullptr;
-  jlocation loc = 0;
-  return ti->GetFrameLocation(th, 1, &m, &loc) == JVMTI_ERROR_NONE && m ? stateMethodText(ti, m) : std::string();
-}
-
-jlong stateTag(jvmtiEnv* ti, jobject o) {
-  jlong t = 0;
-  if (!o || ti->GetTag(o, &t) != JVMTI_ERROR_NONE) return 0;
-  if (t) return t;
-  t = handleNext();
-  return ti->SetTag(o, t) == JVMTI_ERROR_NONE ? t : 0;
+std::string stateWriterText(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID hooked) {
+  jvmtiFrameInfo fr[kStateWriterFrames];
+  jint n = 0;
+  jclass own = nullptr;
+  if (ti->GetStackTrace(th, 1, kStateWriterFrames, fr, &n) != JVMTI_ERROR_NONE ||
+      ti->GetMethodDeclaringClass(hooked, &own) != JVMTI_ERROR_NONE)
+    return std::string();
+  int i = stateWriterIndex(n, [&](int k) {  // sin clase legible cuenta como la misma: se sigue buscando
+    jclass c = nullptr;
+    return ti->GetMethodDeclaringClass(fr[k].method, &c) != JVMTI_ERROR_NONE || jni->IsSameObject(c, own);
+  });
+  return i < 0 ? std::string() : stateMethodText(ti, fr[i].method);
 }
 
 void stateOnFieldModification(jvmtiEnv* ti, JNIEnv* jni, jmethodID m, jlocation, jclass, jobject o, jfieldID fid,
@@ -415,9 +398,12 @@ void stateOnFieldModification(jvmtiEnv* ti, JNIEnv* jni, jmethodID m, jlocation,
   uint64_t now = nowNs();
   std::vector<uint8_t>& f = hookFrameBuf();
   uint64_t obj = buildFrame(ti, jni, f, now, refs[0].watchId, 1, o, type, v, refs[0].name, stateMethodText(ti, m));
-  for (size_t i = 1; i < refs.size(); i++) {  // offer agrega el agrupado a la trama: una copia por vigilancia extra
-    std::vector<uint8_t> c(f);
-    offerTo(refs[i].watchId, obj, fid, now, c);
+  if (refs.size() > 1) {  // offer agrega el agrupado a la trama: una copia (un solo bufer) por vigilancia extra
+    std::vector<uint8_t> c;
+    for (size_t i = 1; i < refs.size(); i++) {
+      c.assign(f.begin(), f.end());
+      offerTo(refs[i].watchId, obj, fid, now, c);
+    }
   }
   offerTo(refs[0].watchId, obj, fid, now, f);
   jni->PopLocalFrame(nullptr);
