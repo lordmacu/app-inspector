@@ -116,6 +116,17 @@ Lista las apps habilitadas/conocidas por el Inspector (JSON).
 apps
 ```
 
+### `prefs` y `read-file`
+Solo lectura del data dir de **una app habilitada** (el daemon, que es root, lee; el servidor de consultas no toca esos archivos). Nada fuera de `/data/data/<pkg>/`: se rechazan `..`, rutas absolutas ajenas y symlinks que salgan (se compara la ruta real). No escriben nada. Pueden contener secretos: pide solo el rango que necesites.
+
+```
+prefs <pkg> [<nombre>]
+read-file <pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]
+```
+
+- `prefs` sin nombre: `{"files":["main_prefs",...]}` (los XML de `shared_prefs/`). Con nombre: `{"name","values":{clave: valor}}` (string, número, boolean; los `set` salen como arreglo). Un XML con DOCTYPE/ENTITY se rechaza.
+- `read-file`: `<ruta>` relativa al data dir (`files/x.json`, `databases/a.db`, `shared_prefs/p.xml`). `--len` 1..65536 (por defecto 4096). Respuesta: `{"pkg","path","offset","len","total","enc","data"}`; `total` = tamaño del archivo, para seguir con `--offset`. MCP: `inspector_prefs` e `inspector_file` (ambas `readOnlyHint:true`).
+
 ### `allow-call`
 Enciende o apaga el permiso «Permitir llamar métodos» de una app (el mismo interruptor de la pantalla Apps). Se lee una vez por pedido: apagarlo a media llamada no la cancela.
 

@@ -49,6 +49,14 @@ class DaemonClient {
     fun perf(on: Boolean): Result<Unit> =
         runCatching { call(if (on) "perf on" else "perf off") }.fold({ parse(it).map { } }, { Result.failure(it) })
 
+    /** `ok <json>` de [DataDirReader.prefs]. */
+    fun prefs(pkg: String, name: String?): Result<String> =
+        runCatching { call("prefs $pkg" + (name?.let { " $it" } ?: ""), 10_000) }.fold({ parse(it) }, { Result.failure(it) })
+
+    /** `ok <total> <base64>`; la ruta viaja en hex. */
+    fun fread(pkg: String, path: String, offset: Long, len: Int): Result<String> =
+        runCatching { call("fread $pkg $offset $len ${DataDirReader.stringToHex(path)}", 10_000) }.fold({ parse(it) }, { Result.failure(it) })
+
     fun stop(pkg: String): Result<Unit> =
         runCatching { call("stop $pkg") }.fold({ parse(it).map { } }, { Result.failure(it) })
 

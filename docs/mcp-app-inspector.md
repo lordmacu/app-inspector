@@ -78,6 +78,8 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, p. ej. `com.lordmacu
 | `inspector_object` | Campos de un objeto del heap por handle (`n` o `#n`) o `Clase@hash`. | `ref`, `field` (índice) |
 | `inspector_get` | Lee un valor (campo estático, handle…) y devuelve `{type, value, handle}`. No ejecuta código de la app. | `target` (p. ej. `Clase.campo`) |
 | `inspector_methods` | Métodos de una clase (`{name, sig, static, real}`). | `class`, `inherited` |
+| `inspector_prefs` | SharedPreferences de la app (solo lectura): sin `name` lista los XML; con `name` devuelve `{clave: valor}` parseado. | `pkg`, `name` |
+| `inspector_file` | Lee bytes de un archivo dentro del data dir de la app (solo lectura, por rango, máx. 64 KiB; `total` en la respuesta). | `path`, `offset`, `len`, `enc` (`text`/`hex`/`base64`) |
 | `inspector_modules` | Módulos nativos (`.so`) cargados en el proceso: `{name, base, size, path}`. Resuelve la base para `native_read`. | `pkg` |
 | `inspector_native_read` | Lee bytes crudos (1-65536) de la memoria nativa por `address` (`0xADDR`) o `module`+`offset`. Solo si todo el rango es legible. | `address` o `module`+`offset`, `length` |
 | `inspector_native_find` | Busca un patrón (hex, o texto con `text:true`) en la memoria legible; acota con `module`. Devuelve hits con ~16 B de contexto. Topes: patrón 1-256 B, 512 MiB, 15 s. | `pattern`, `text`, `module`, `max` |

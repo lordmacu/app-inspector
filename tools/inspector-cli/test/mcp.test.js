@@ -27,12 +27,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
+  'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 23 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
+test('--read-only lista 25 herramientas: 19 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 25);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -47,7 +47,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 31);
+  assert.equal(tools.length, 33);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -224,7 +224,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 31);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 33);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -707,4 +707,12 @@ test('state search sin coincidencias añade hint hacia el heap; con coincidencia
   assert.match((await search({ matches: [], first: [], total: 0, truncated: false })).hint, /inspector_find_value where=heap/);
   assert.equal((await search({ matches: [], first: [], total: 0, truncated: true, scannedTo: 5 })).hint, undefined);
   assert.equal((await search({ matches: [{}], first: [], total: 1, truncated: false })).hint, undefined);
+});
+
+test('inspector_prefs e inspector_file arman sus líneas y son de solo lectura', async () => {
+  const c = await connect({ readOnly: true });
+  await c.callTool({ name: 'inspector_prefs', arguments: { pkg: PKG, name: 'p.xml' } });
+  assert.equal(srv.lines.at(-1), `prefs ${PKG} p.xml`);
+  await c.callTool({ name: 'inspector_file', arguments: { pkg: PKG, path: 'files/c.json', offset: 10, len: 64, enc: 'base64' } });
+  assert.equal(srv.lines.at(-1), `read-file ${PKG} files/c.json --offset 10 --len 64 --enc base64`);
 });
