@@ -220,6 +220,29 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
         return out;
       }),
+    def('inspector_state', 'Estado en vivo',
+      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500). watch/unwatch cambian qué se vigila: no están en modo solo lectura.',
+      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'history', 'search']),
+        target: z.string().min(1).max(300).optional().describe('watch: Clase.campo o Clase.*; unwatch/history: id de la vigilancia (el de list/current)'),
+        initial: z.boolean().optional(), session, obj: z.number().int().positive().optional(),
+        after: z.number().int().min(0).max(MAXI).optional(),
+        limit: z.number().int().min(1).max(2000).optional().describe('history: 1..2000; search: 1..500'),
+        text: z.string().min(1).max(128).optional(), ci: z.boolean().optional() }, ACT,
+      (a, ctx) => {
+        if (ctx.readOnly && (a.action === 'watch' || a.action === 'unwatch')) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
+        const need = (v, what) => { if (v === undefined) throw usage(`state ${a.action} necesita ${what}`); return v; };
+        const s = sess(a.session);
+        switch (a.action) {
+          case 'current': return send(ctx, ops.stateCurrent(a.pkg, s));
+          case 'list': return send(ctx, ops.stateList(a.pkg));
+          case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial }));
+          case 'unwatch': return send(ctx, ops.stateUnwatch(a.pkg, need(a.target, 'target')));
+          case 'history': return send(ctx, ops.stateHistory(a.pkg, need(a.target, 'target'), { session: s, obj: a.obj, after: a.after, limit: a.limit }));
+          default:
+            if (a.limit > 500) throw usage('state search: limit máximo 500');
+            return send(ctx, ops.stateSearch(a.pkg, need(a.text, 'text'), { session: s, ci: a.ci, limit: a.limit }));
+        }
+      }),
     def('inspector_screen', 'Pantalla actual',
       'Devuelve la pantalla/actividad actual de la app, los spans recientes y los toques.', { pkg }, RO, (a, ctx) => send(ctx, ops.screen(a.pkg))),
     def('inspector_ui_tree', 'Árbol de vistas',
