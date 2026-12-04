@@ -46,7 +46,7 @@ class QueryHandlersMemoryTest {
                 when (mode) {
                     "gone" -> rpc.onMessage(AgentMessage.ReplyStatus(req, 3, 0, 0, ""))
                     "bad" -> rpc.onMessage(AgentMessage.ReplyStatus(req, 6, 0, 0, ""))
-                    else -> {
+                    else -> if (f[4] == 0xA2.toByte()) rpc.onMessage(AgentMessage.ReplyStatus(req, 0, 1, 0, "")) else {
                         val o = AgentMessage.HeapObject(req, 5, "Lcom/x/Token;", 0x1a2b, 16, null, 0, listOf(HeapField("text", "I", WireValue.IntV(1))))
                         rpc.onMessage(o)
                         rpc.onMessage(AgentMessage.ReplyStatus(req, 0, 1, 0, ""))
@@ -78,8 +78,20 @@ class QueryHandlersMemoryTest {
 
     @Test fun goneMapsToClearMessage() {
         mode = "gone"
-        assertTrue(err { run("object com.x 5") }.startsWith("El objeto ya no está disponible (se liberó o la app se reconectó)"))
+        assertTrue(err { run("object com.x 5") }.startsWith("El objeto ya no existe (GC)"))
         assertTrue(err { run("heap com.x com.x.Nada") }.contains("no está cargada"))
+    }
+
+    @Test fun pinAndUnpinSendTheModeAndMapErrors() {
+        assertTrue(run("pin com.x 5").contains("\"pinned\":true"))
+        assertEquals(0xA2, sent.last()[4].toInt() and 0xFF)
+        assertEquals(1, sent.last()[9].toInt())
+        assertTrue(run("unpin com.x all").contains("\"pinned\":false"))
+        assertEquals(3, sent.last()[9].toInt())
+        mode = "gone"
+        assertTrue(err { run("pin com.x 5") }.startsWith("El objeto ya no existe (GC)"))
+        mode = "bad"
+        assertEquals("Pedido inválido", err { run("pin com.x 5") })
     }
 
     @Test fun invalidFieldGetsOwnMessageOnlyWithField() {

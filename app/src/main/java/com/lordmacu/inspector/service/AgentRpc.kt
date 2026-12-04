@@ -188,6 +188,18 @@ class AgentRpc(
         }
     }
 
+    /** PIN: [mode] 1 fija, 2 suelta, 3 suelta todos. Devuelve cuántos objetos quedaron afectados (0 al soltar uno que no estaba fijado). */
+    suspend fun pin(mode: Int, handle: Long): Int {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.pin(it, mode, handle) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> { if (m.status != 0) fail(m); return@call m.count.toInt() }
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     /**
      * `OBJ_REFERRERS` termina siempre en `REPLY_STATUS` (con la pausa de FollowReferences), después del `HEAP_REFS`.
      * Handle vencido → `REPLY_STATUS` 3 sin `HEAP_REFS`; handle de clase → 6. Un `HEAP_REFS` que no entró en la cola
@@ -260,11 +272,11 @@ class AgentRpc(
      */
     suspend fun call(
         classSig: String, method: String, sig: String, static: Boolean, handle: Long, onMain: Boolean, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false,
     ): AgentMessage.CallResult {
         need(AgentMessage.AgentCaps.CALL)
         val agentMs = if (timeoutMs <= 0) DEFAULT_CALL_MS else timeoutMs.toLong().coerceAtMost(Commands.MAX_CALL_TIMEOUT_MS.toLong())
-        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst) }) { next ->
+        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst, pin) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.CallResult -> return@call m
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
@@ -474,7 +486,7 @@ class AgentRpc(
         fun statusMessage(status: Int, detail: String): String = when (status) {
             1 -> "La app está ocupada con otra consulta de memoria"
             2 -> "Esta app no admite esa consulta de memoria"
-            3 -> "El objeto ya no está disponible (se liberó o la app se reconectó)"
+            3 -> "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"
             4 -> "El agente no pudo leer la memoria" + if (detail.isNotEmpty()) ": $detail" else ""
             5 -> detail.ifEmpty { "Resultado recortado" }
             6 -> detail.ifEmpty { "Pedido inválido" }

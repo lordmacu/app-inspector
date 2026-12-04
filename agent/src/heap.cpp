@@ -942,7 +942,7 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
   auto handle = static_cast<jlong>(c.handle);
   jobject o = objectForTag(ti, jni, handle);
-  if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo liberó"); return; }
+  if (!o) { rep.status(3, 0, 0, "el objeto ya no existe (GC): fíjalo con pin o con call --pin"); return; }
   bool cls = isClassHandle(c.handle);
   auto close = [&](bool more) {
     if (more) rep.status(5, 1, 0, "hay más campos: pide desde un índice mayor");

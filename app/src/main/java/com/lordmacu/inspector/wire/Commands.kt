@@ -103,6 +103,12 @@ object Commands {
     fun objOpen(reqId: Int, handle: Long, index: Int?, from: Int = 0) =
         mem(0x88, reqId, le(16) { putLong(handle); putInt(index ?: -1); putInt(from) })
 
+    /** PIN (0xA2): [mode] 1 fija el [handle] (el GC no lo recolecta), 2 lo suelta, 3 suelta todos ([handle] se ignora). */
+    fun pin(reqId: Int, mode: Int, handle: Long): ByteArray {
+        require(mode in 1..3) { "modo de pin inválido: $mode" }
+        return mem(0xA2, reqId, le(9) { put(mode.toByte()); putLong(handle) })
+    }
+
     fun objReferrers(reqId: Int, handle: Long, max: Int): ByteArray {
         require(max in 0..0xFFFF) { "max fuera de rango: $max" }
         return mem(0x89, reqId, le(10) { putLong(handle); putShort(max.toShort()) })
@@ -187,10 +193,10 @@ object Commands {
     /** CALL: [timeoutMs] se recorta a 0..60000 (0 = el del agente). [handle] = receptor (0 si [static]). */
     fun call(
         reqId: Int, onMain: Boolean, static: Boolean, classSig: String, method: String, sig: String, handle: Long, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false,
     ): ByteArray {
         require(args.size <= MAX_CALL_ARGS) { "demasiados argumentos: ${args.size}" }
-        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0)
+        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0) or (if (pin) 8 else 0)
         val vals = ByteArrayOutputStream().also { o -> args.forEach { InputValueCodec.encode(it, o) } }.toByteArray()
         return api(0x97, reqId, byteArrayOf(flags.toByte()) + apiStr(classSig) + apiStr(method) + apiStr(sig) +
             le(12) { putLong(handle); putInt(timeoutMs.coerceIn(0, MAX_CALL_TIMEOUT_MS)) } + byteArrayOf(args.size.toByte()) + vals)

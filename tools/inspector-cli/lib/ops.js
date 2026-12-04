@@ -72,6 +72,13 @@ export const ops = {
   },
   stateUnwatch: (pkg, id) => line('state', pkg, 'unwatch', encStateId(id)),
   stateFrameworks: (pkg, on) => line('state', pkg, 'frameworks', on ? 'on' : 'off'),
+  // Fija (pin) o suelta (unpin) un handle de Memoria/API para que el GC no lo recolecte; `all` solo al soltar.
+  pin: (pkg, ref, on = true) => {
+    const n = String(ref).replace(/^#/, '');
+    if (!on && n === 'all') return line('unpin', pkg, 'all');
+    if (!/^[1-9]\d*$/.test(n)) throw new InspectorError(`${on ? 'pin' : 'unpin'}: el handle debe ser un número${on ? '' : ' o all'} (recibí ${ref})`, 2);
+    return line(on ? 'pin' : 'unpin', pkg, encIv(n));
+  },
   stateOwner: (pkg, obj) => {
     const n = String(obj).replace(/^#/, '');
     if (!/^\d+$/.test(n)) throw new InspectorError(`owner: obj debe ser el número del objeto (recibí ${obj})`, 2);
@@ -94,7 +101,7 @@ export const ops = {
   },
   captureGet: (pkg, id, session = 'live') => line('capture-get', pkg, String(id), '--session', String(session)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
-    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
+    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', o.pin && '--pin', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s
   }),
   // `all` = origen + texto en el heap + capturas + estado (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable

@@ -107,6 +107,8 @@ test('acciones: call y breakpoint arman la línea del protocolo', async () => {
   const c = await connect();
   await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', args: [2, 3] } });
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [2,3]`);
+  await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', onNew: true, pin: true } });
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [] --on-new --pin`);
   await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', once: true, timeoutSeconds: 3 } });
   assert.equal(srv.lines.at(-1), `bp ${PKG} set a.B.c --once --timeout 3`);
   const r = await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'clear' } });
@@ -125,6 +127,8 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_heap_find', { class: '[Ljava.lang.String;', max: 10 }), `heap ${PKG} %5BLjava.lang.String%3B --max 10`);
   assert.equal(await call('inspector_object', { ref: '#12', field: 2 }), `object ${PKG} 12 --field 2`);
   assert.equal(await call('inspector_object', { ref: 'a.B$C@1f' }), `object ${PKG} a.B$C@1f`);
+  assert.equal(await call('inspector_object', { ref: '#12', pin: 'on' }), `pin ${PKG} 12`);
+  assert.equal(await call('inspector_object', { ref: 'all', pin: 'off' }), `unpin ${PKG} all`);
   assert.equal(await call('inspector_rule', { kind: 'value', action: 'add', valueKind: 'return', method: 'a.B.c', value: '99', once: true }), `rule ${PKG} return a.B.c 99 --once`);
   assert.equal(await call('inspector_rule', { kind: 'net', action: 'add', httpMethod: 'GET', pattern: '*/config', status: 200, body: 'x' }), `net-rule ${PKG} GET %2A/config --status 200 --body x`);
   assert.equal(await call('inspector_rule', { kind: 'net', action: 'list' }), `net-rule ${PKG} list`);

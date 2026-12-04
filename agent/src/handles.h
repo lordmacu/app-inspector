@@ -27,4 +27,13 @@ jobject objectForTag(jvmtiEnv* ti, JNIEnv* jni, jlong tag);
 // Borra los tags de los handles anotados con una generacion distinta de curGen (clientes que ya se fueron).
 void handlesClearOld(jvmtiEnv* ti, JNIEnv* jni, uint64_t curGen);
 
+
+// Fijar (pin): una global ref mantiene vivo el objeto del handle hasta unpin, `unpin all` o que el cliente se vaya
+// (handlesClearOld). Tope PinTable::kMax por app. Devuelve 0 ok (tambien si ya estaba fijado), 3 el objeto ya no existe (GC),
+// 5 tope alcanzado, 6 una clase no se fija (no se recolecta mientras la app la use).
+int handlePin(jvmtiEnv* ti, JNIEnv* jni, jlong handle, uint64_t gen);
+// Devuelve cuantos soltó: handle 0 = todos.
+size_t handleUnpin(JNIEnv* jni, jlong handle);
+constexpr const char* kPinFull = "tope de 256 objetos fijados en esta app: suelta alguno con unpin";
+
 }  // namespace insp

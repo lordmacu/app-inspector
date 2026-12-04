@@ -68,7 +68,7 @@ object InspectorCtl {
             "sessions" -> if (args.size == 2) query("sessions ${args[1]}") else usage()
             "anaperf" -> if (args.size == 2) query("anaperf ${args[1]}") else usage()
             // Memoria: la validación fina (opciones, rangos) la hace el servidor. Un comando ocupa una conexión hasta 60 s; alloc, además su ventana.
-            "modules", "native-read", "native-find", "heap-histo", "heap", "object", "referrers", "statics", "heap-text", "capture", "captures", "capture-get" ->
+            "modules", "native-read", "native-find", "heap-histo", "heap", "object", "referrers", "pin", "unpin", "statics", "heap-text", "capture", "captures", "capture-get" ->
                 if (args.size >= 2) query(args.joinToString(" "), 90_000) else usage()
             // Ganchos nativos (inline-hook): set engancha por patrón/dirección, list y clear gestionan las ranuras. SET necesita «Permitir intervenir».
             "native-hook" -> if (args.size >= 3) query(args.joinToString(" "), 90_000) else usage()
@@ -329,6 +329,10 @@ object InspectorCtl {
                 val ms = int("ms", 10_000)
                 MemStep.Send({ _, _ -> Commands.allocStart(k, every, ms) }, status)
             }
+            // `pin @k` fija el handle del paso k (el GC no lo recolecta); `unpin @k|all` lo suelta.
+            "pin" -> { val r = ref(); MemStep.Send({ h, _ -> Commands.pin(k, 1, handleOf(h, r)) }, status) }
+            "unpin" -> if (t.getOrNull(1) == "all") MemStep.Send({ _, _ -> Commands.pin(k, 3, 0) }, status)
+                else { val r = ref(); MemStep.Send({ h, _ -> Commands.pin(k, 2, handleOf(h, r)) }, status) }
             "alloc-stop" -> MemStep.Send({ _, _ -> Commands.allocStop(k) }, status)
             // CLASS_METHODS (fase 9): `methods <firma> [inherited]`.
             "methods" -> {
@@ -389,13 +393,14 @@ object InspectorCtl {
         val rest = t.drop(i)
         val onRef = rest.firstOrNull { it.startsWith("on=") }?.removePrefix("on=")?.removePrefix("@")?.toIntOrNull()
         val timeout = rest.firstOrNull { it.startsWith("timeout=") }?.removePrefix("timeout=")?.toIntOrNull() ?: 0
-        val argTokens = rest.filterNot { it.startsWith("on=") || it.startsWith("timeout=") }
+        val pin = "pin=1" in rest
+        val argTokens = rest.filterNot { it.startsWith("on=") || it.startsWith("timeout=") || it == "pin=1" }
         val params = paramDescriptors(sig)
         if (argTokens.size != params.size) throw IllegalArgumentException("la firma pide ${params.size} argumento(s) y se dieron ${argTokens.size}")
         return MemStep.Send({ h, _ ->
             val handle = onRef?.let { h[it] ?: throw IllegalArgumentException("el paso $it no devolvió handle") } ?: 0L
             val args = params.mapIndexed { idx, d -> parseArg(d, argTokens[idx], h) }
-            Commands.call(k, onMain, static, clazz, method, sig, handle, timeout, args)
+            Commands.call(k, onMain, static, clazz, method, sig, handle, timeout, args, pin = pin)
         }) { it is AgentMessage.CallResult }
     }
 
