@@ -136,3 +136,25 @@ TEST_CASE("linea watch del cfg") {
   CHECK_FALSE(parseWatchLine("Lcom.x.Y;|t||", c)); CHECK_FALSE(parseWatchLine("Lx;|<init>||", c));
   CHECK(parseWatchLine("Lx;|\xc3\xb1|I|", c));  // unicode
 }
+
+TEST_CASE("STATE_WATCH bordes: hw len 0 y 16 se rechazan, 1 y 2 valen; modulo de 128 vale; UNWATCH con bytes de mas corta; firma de mas de 4096") {
+  StateCmd c;
+  auto hw = [](uint8_t len) { auto v = hex("01000000 01 00000000 0000000000000000"); for (uint8_t x : {len, uint8_t(0), uint8_t(0), uint8_t(0), uint8_t(0), uint8_t(0), uint8_t(0), uint8_t(0)}) v.push_back(x); return v; };
+  for (uint8_t len : {0, 16}) CHECK(why(hw(len)) == "un watchpoint de hardware vigila 1, 2, 4 u 8 bytes");
+  for (uint8_t len : {1, 2}) CHECK(why(hw(len)).empty());
+  std::vector<uint8_t> m{1, 0, 0, 0, STATE_KIND_NATIVE_POLL, 128, 0, 0, 0};  // modulo de exactamente 128 bytes
+  m.insert(m.end(), 128, 'm');
+  for (uint8_t b : {0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 100, 0, 0, 0}) m.push_back(b);
+  CHECK(why(m).empty());
+  CHECK(why(hex("02000000 0070 00"), CMD_STATE_UNWATCH) == "<corta>");  // un byte de mas
+  CHECK(why(hex("02000000 0070"), CMD_STATE_UNWATCH).empty());
+  auto sigOf = [](size_t n) {
+    std::vector<uint8_t> v{1, 0, 0, 0, STATE_KIND_FIELD, 3, 0, 0, 0, 'L', 'a', ';', 1, 0, 0, 0, 'x'};
+    for (int i = 0; i < 4; i++) v.push_back(static_cast<uint8_t>(n >> (8 * i)));
+    v.insert(v.end(), n, 'I');
+    v.push_back(0);
+    return v;
+  };
+  CHECK(why(sigOf(4096)).empty());
+  CHECK(why(sigOf(4097)) == "firma inválida");
+}
