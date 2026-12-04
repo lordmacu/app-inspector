@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ops, launchAndWait } from '../lib/ops.js';
+import { ops, launchAndWait, unavailableOf } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
 
-const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -28,7 +28,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|get|methods|call|find-value|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|get|methods|call|find-value|state|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
 
@@ -43,7 +43,28 @@ function plan(cmd, a, rawRest) {
     case 'ui': need(1, '<pkg>'); return ops.ui(pkg);
     case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
-    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures]'); return ops.findValue(pkg, rest[0], a.o.where);
+    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state]'); return ops.findValue(pkg, rest[0], a.o.where);
+    case 'state': {
+      const SUB = '<pkg> <current|list|watch|watch-native|unwatch|frameworks|owner|history|search> …';
+      need(2, SUB);
+      const [sub, x] = rest, sess = a.o.session;
+      const arg = (what) => { if (x === undefined) throw usage(`uso: inspector state <pkg> ${sub} ${what}`); return x; };
+      switch (sub) {
+        case 'current': return ops.stateCurrent(pkg, sess);
+        case 'list': return ops.stateList(pkg);
+        case 'watch': return ops.stateWatch(pkg, arg('<clase.campo|patrón> [--initial]'), { initial: a.flags.has('initial') });
+        case 'watch-native': {
+          const len = rest[2]; if (len === undefined) throw usage('uso: inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]');
+          return ops.stateWatchNative(pkg, arg('<mód+0xOFF|0xADDR> <len>'), len, { hw: a.flags.has('hw'), poll: a.o.poll });
+        }
+        case 'unwatch': return ops.stateUnwatch(pkg, arg('<id>'));
+        case 'frameworks': if (x !== 'on' && x !== 'off') throw usage('uso: inspector state <pkg> frameworks on|off'); return ops.stateFrameworks(pkg, x === 'on');
+        case 'owner': return ops.stateOwner(pkg, arg('<obj>'));
+        case 'history': return ops.stateHistory(pkg, arg('<id> [--session s] [--obj n] [--after n] [--limit n]'), { session: sess, obj: a.o.obj, after: a.o.after, limit: a.o.limit });
+        case 'search': return ops.stateSearch(pkg, arg('"<texto>" [--session s] [--ci] [--limit n]'), { session: sess, ci: a.flags.has('ci'), limit: a.o.limit });
+        default: throw usage(`uso: inspector state ${SUB}`);
+      }
+    }
     case 'call': {
       need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--timeout s]");
       const m = /^([^()\s]+)\((.*)\)$/s.exec(rest[0]);
@@ -121,7 +142,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
       result = {};
       for (const [k, pr] of Object.entries(r.parts)) {
         try { result[k] = await ask(pr, serial); }
-        catch (e) { if (e.code === 4 && /no soporta o no acepta/.test(e.message)) result[k] = { unavailable: e.message }; else throw e; }
+        catch (e) { const u = unavailableOf(e, pr.line); if (u) result[k] = u; else throw e; }
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
     else result = await ask(r, serial);

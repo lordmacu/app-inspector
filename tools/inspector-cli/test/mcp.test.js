@@ -30,9 +30,9 @@ const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspec
   'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all', 'inspector_permission'];
 
-test('--read-only lista 20 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect e inspector_device sin él', async () => {
+test('--read-only lista 21 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device e inspector_state sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 20);
+  assert.equal(tools.length, 21);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -47,7 +47,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 27);
+  assert.equal(tools.length, 28);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -208,7 +208,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 27);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 28);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -565,4 +565,66 @@ test('inspector_launch wait=true espera la sesión nueva; waitSeconds corto da e
     const tools = (await c.listTools()).tools;
     assert.match(tools.find((t) => t.name === 'inspector_launch').description, /wait/);
   } finally { srv.dyn = undefined; }
+});
+
+test('inspector_state arma las líneas de cada acción', async () => {
+  const c = await connect();
+  const call = (arguments_) => c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, ...arguments_ } });
+  await call({ action: 'current' });
+  assert.equal(srv.lines.at(-1), `state ${PKG} live`);
+  await call({ action: 'watch', target: 'com.x.S.*', initial: true });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.S.%2A --initial`);
+  await call({ action: 'history', target: 'com.x.S.f', obj: 3, after: 5, limit: 10 });
+  assert.equal(srv.lines.at(-1), `state-history ${PKG} live com.x.S.f --obj 3 --after 5 --limit 10`);
+  await call({ action: 'search', text: 'a b', ci: true });
+  assert.equal(srv.lines.at(-1), `state-search ${PKG} live a%20b --ci`);
+  await call({ action: 'watch-native', target: 'libx.so+0x10', len: 4, hw: true });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
+  await call({ action: 'watch-native', target: '0x7f12', len: 64, poll: 50 });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch-native 0x7f12 64 --poll 50`);
+  assert.equal((await call({ action: 'watch-native', target: 'libx.so+0x10', len: 4, hw: true, poll: 20 })).isError, true);
+  assert.equal((await call({ action: 'watch-native', target: 'libx.so+0x10' })).isError, true);
+  const bad = await call({ action: 'watch' });
+  assert.equal(bad.isError, true);
+  assert.match(text(bad), /state watch necesita target/);
+});
+
+test('inspector_state frameworks y owner arman sus líneas; frameworks en solo lectura da isError', async () => {
+  const c = await connect();
+  const call = (a) => c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, ...a } });
+  await call({ action: 'frameworks', on: true });  assert.equal(srv.lines.at(-1), `state ${PKG} frameworks on`);
+  await call({ action: 'frameworks', on: false }); assert.equal(srv.lines.at(-1), `state ${PKG} frameworks off`);
+  await call({ action: 'owner', obj: 12 });        assert.equal(srv.lines.at(-1), `referrers ${PKG} 12`);
+  assert.equal((await call({ action: 'frameworks' })).isError, true);
+  assert.equal((await call({ action: 'owner' })).isError, true);
+  const ro = await connect({ readOnly: true });
+  const before = srv.lines.length;
+  assert.equal((await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'frameworks', on: true } })).isError, true);
+  assert.equal(srv.lines.length, before);
+});
+
+test('inspector_state watch en solo lectura da isError y no manda nada', async () => {
+  const c = await connect({ readOnly: true });
+  const before = srv.lines.length;
+  const r = await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'watch', target: 'a.B.c' } });
+  assert.equal(r.isError, true);
+  assert.match(text(r), /no está disponible en modo solo lectura/);
+  assert.equal(srv.lines.length, before);
+});
+
+test('inspector_state watch-native en solo lectura da isError y no manda nada', async () => {
+  const c = await connect({ readOnly: true });
+  const before = srv.lines.length;
+  const r = await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'watch-native', target: '0x7f12', len: 4 } });
+  assert.equal(r.isError, true);
+  assert.equal(srv.lines.length, before);
+});
+
+test('find_value: la parte state viaja y una versión vieja la da como unavailable', async () => {
+  srv.unsupported.add('state-search');
+  try {
+    const r = await (await connect()).callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'a b', where: 'state' } });
+    assert.ok(!r.isError);
+    assert.match(JSON.parse(text(r)).state.unavailable, /no soporta/);
+  } finally { srv.unsupported.delete('state-search'); }
 });

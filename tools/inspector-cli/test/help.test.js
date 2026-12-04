@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TOPICS, readTopic, helpIndex, toolsCatalog } from '../lib/help.js';
+import { TOPICS, readTopic, helpIndex, toolsCatalog, INSTRUCTIONS } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
 import { InspectorError } from '../lib/transport.js';
 
@@ -36,4 +36,10 @@ test('tema desconocido da código 2 con la lista de temas', async () => {
 test('una sección inexistente da código 4 nombrando archivo y sección', async () => {
   const alt = { roto: { summary: 'x', file: 'mcp-app-inspector.md', section: '9. No existe' } };
   await fails(readTopic('roto', alt), 4, /docs\/mcp-app-inspector\.md § 9\. No existe/);
+});
+
+test('el tema estado-en-vivo existe, resuelve y las instrucciones nombran inspector_state', async () => {
+  assert.ok(TOPICS['estado-en-vivo']);
+  assert.match(await readTopic('estado-en-vivo'), /Vigilar campos/);
+  assert.match(INSTRUCTIONS, /inspector_state/); assert.match(INSTRUCTIONS, /estado-en-vivo/);
 });
