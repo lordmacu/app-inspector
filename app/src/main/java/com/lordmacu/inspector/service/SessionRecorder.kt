@@ -80,18 +80,22 @@ class SessionRecorder(
             // Las capturas (copias de hasta decenas de KiB) van en transacciones aparte de ~CAPTURE_CHUNK_BYTES: una ráfaga de 1 MiB en una sola
             // transacción tendría al grabador (y el bloqueo de escritura) ocupado cientos de ms. Primero lo demás (eventos, definiciones, contadores).
             val (caps, rest) = buf.partition { it is AgentMessage.Hook && hookDefs[it.hookId]?.category == CaptureStore.CATEGORY && it.values.any { v -> v is WireValue.Bytes } }
-            if (rest.isNotEmpty() || caps.isEmpty()) store.appendBatch(sessionId, rest)
-            var chunk = ArrayList<AgentMessage>(); var chunkBytes = 0L
-            for (m in caps) {
-                val sz = MessageSize.of(m)
-                if (chunk.isNotEmpty() && chunkBytes + sz > CAPTURE_CHUNK_BYTES) { store.appendBatch(sessionId, chunk); chunk = ArrayList(); chunkBytes = 0 }
-                chunk.add(m); chunkBytes += sz
+            try {
+                if (rest.isNotEmpty() || caps.isEmpty()) store.appendBatch(sessionId, rest)
+                var chunk = ArrayList<AgentMessage>(); var chunkBytes = 0L
+                for (m in caps) {
+                    val sz = MessageSize.of(m)
+                    if (chunk.isNotEmpty() && chunkBytes + sz > CAPTURE_CHUNK_BYTES) { store.appendBatch(sessionId, chunk); chunk = ArrayList(); chunkBytes = 0 }
+                    chunk.add(m); chunkBytes += sz
+                }
+                if (chunk.isNotEmpty()) store.appendBatch(sessionId, chunk)
+            } finally {
+                // Aunque falle un lote: sin vaciar, el flush final del finally reinsertaría lo ya guardado (duplicados) y no devolvería el presupuesto.
+                buf.clear()
+                release(bufUnits)
+                bufUnits = 0
+                bufBytes = 0
             }
-            if (chunk.isNotEmpty()) store.appendBatch(sessionId, chunk)
-            buf.clear()
-            release(bufUnits)
-            bufUnits = 0
-            bufBytes = 0
             publish()
         }
 

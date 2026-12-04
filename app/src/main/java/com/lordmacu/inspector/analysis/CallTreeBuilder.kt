@@ -53,8 +53,7 @@ class CallTreeBuilder(
     private var framesDropped = 0
     private var others = -1
 
-    @Suppress("UNUSED_PARAMETER")
-    fun feed(seq: Long, m: AgentMessage) {
+    fun feed(m: AgentMessage) {
         when (m) {
             is AgentMessage.Enter -> enter(m)
             is AgentMessage.Exit -> exit(m)

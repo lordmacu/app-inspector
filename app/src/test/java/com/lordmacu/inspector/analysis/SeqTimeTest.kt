@@ -60,9 +60,6 @@ class SeqTimeTest {
         // 100 eventos hasta 1 s y solo 10 ganchos, en otro rango de ts
         st.appendBatch(id, (1..100).map { AgentMessage.Enter(it * 10 * ms, 1, 0, 1, emptyList()) })
         st.appendBatch(id, (1..10).map { AgentMessage.Hook(5_000 * ms + it * ms, 1, 1, 0, 0, emptyList()) })
-        assertEquals(10L, SeqTime.hookSeqAtOrAfter(st, id, 6_000 * ms))
-        assertEquals(1L, SeqTime.hookSeqAtOrBefore(st, id, 5_000 * ms, 0))
         assertEquals(100L, SeqTime.eventSeqAtOrAfter(st, id, 6_000 * ms))
-        assertEquals(0L, SeqTime.hookSeqAtOrBefore(st, id + 1, 0))   // otra sesión: vacía
     }
 }

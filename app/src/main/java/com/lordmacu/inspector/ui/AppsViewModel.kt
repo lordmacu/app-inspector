@@ -145,9 +145,14 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
 
     val allowCall = MutableStateFlow<Set<String>>(emptySet())
 
+    private val allowPending = java.util.Collections.synchronizedSet(HashSet<String>())
+
     fun setAllowCall(pkg: String, on: Boolean) {
+        allowPending += pkg
         allowCall.value = if (on) allowCall.value + pkg else allowCall.value - pkg
-        viewModelScope.launch(Dispatchers.IO) { settings.setAllowCall(pkg, on) }
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { settings.setAllowCall(pkg, on) } } finally { allowPending -= pkg }
+        }
     }
 
     /** Apps con el permiso de intervenir (ajuste `intervene:<pkg>`); como [excDeep], con escritura en curso protegida. */
@@ -201,7 +206,9 @@ class AppsViewModel(app: Application) : AndroidViewModel(app) {
         val ivKeep = synchronized(ivPending) { ivPending.toSet() }
         interveneOn.value = ivStored.filter { it !in ivKeep }.toSet() + interveneOn.value.filter { it in ivKeep }
         storeErrors.value = r.errors
-        allowCall.value = withContext(Dispatchers.IO) { runCatching { settings.allowCallApps() }.getOrDefault(allowCall.value) }
+        val allowStored = withContext(Dispatchers.IO) { runCatching { settings.allowCallApps() }.getOrDefault(allowCall.value) }
+        val allowKeep = synchronized(allowPending) { allowPending.toSet() }
+        allowCall.value = allowStored.filter { it !in allowKeep }.toSet() + allowCall.value.filter { it in allowKeep }
         // Todas las apps listadas una vez (y cada vez que cambia algo del servicio); después solo las habilitadas.
         withContext(Dispatchers.IO) {
             // La lista de apps cambió (instalación/desinstalación): se vuelve a leer el mapping de todas.

@@ -366,7 +366,6 @@ open class QueryHandlers(
         val (enabled, allow) = runBlocking { settings.enabledApps.first() to settings.allowCallApps() }
         val live = InspectorConnection.service.value?.live?.value.orEmpty()
         val pm = context.packageManager
-        val gate = GrantGates.get(context)
         val rows = (enabled + allow + live.keys).sorted().joinToString(",") { p ->
             val l = live[p]
             val v = runCatching { pm.getPackageInfo(p, 0).versionName }.getOrNull()
@@ -413,9 +412,9 @@ open class QueryHandlers(
         return ("{\"maxMs\":${s.maxMs},\"p99Ms\":${s.p99Ms},\"over15ms\":${s.over15},\"count\":${s.count}}").toByteArray()
     }
 
-    open fun launch(pkg: String, trace: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false): ByteArray {
+    open fun launch(pkg: String, trace: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = ""): ByteArray {
         // Solo espera al enlace con el servicio: el arranque de la app sigue en el controlador (estado en `screen`/la burbuja).
-        val bound = runBlocking { withTimeoutOrNull(5_000) { InspectorConnection.launch(context, pkg, trace, traceMain, nativeTls); true } }
+        val bound = runBlocking { withTimeoutOrNull(5_000) { InspectorConnection.launch(context, pkg, trace, traceMain, nativeTls, memCap); true } }
             ?: throw QueryException("el servicio del Inspector no respondió en 5 s")
         val state = (InspectorConnection.service.value?.live?.value?.get(pkg)?.state ?: SessionState.STARTING).name.lowercase()
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
@@ -580,6 +579,7 @@ open class QueryHandlers(
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
+            if (req.hw) com.lordmacu.inspector.daemon.DaemonClient().perf(true) // --hw necesita paranoid bajo; el daemon lo restaura al salir
             val (repo, sid) = memoryRepo(req.pkg)
             val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw) }
             NativeMem.hookSetJson(sid, r.id, r.address, r.desc)

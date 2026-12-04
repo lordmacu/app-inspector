@@ -382,4 +382,19 @@ class SessionRecorderTest {
         assertTrue("trozo > ~100 KiB: ${capCalls.maxOf { it.first }}", capCalls.all { it.first <= 100 * 1024 })
         if (com.lordmacu.inspector.PerfGate.on) assertTrue("trozo de ${capCalls.maxOf { it.second }} ms", capCalls.all { it.second < 150 })
     }
+
+    @Test fun failedCaptureBatchDoesNotDuplicateOnFinalFlush() = runBlocking {
+        val st = object : SessionStore(ctx, "com.cap.fail") {
+            override fun appendBatch(sessionId: Long, batch: List<AgentMessage>) {
+                if (batch.any { it is AgentMessage.Hook }) throw IOException("disco lleno")
+                super.appendBatch(sessionId, batch)
+            }
+        }
+        val r = SessionRecorder({ st }) { System.currentTimeMillis() }
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap.fail", true)) + capMsgs() + events(2)
+        try { r.record("com.cap.fail", "1.0", 5, flow { msgs.forEach { emit(it) } }) {} } catch (_: IOException) {}
+        val s = st.sessions().single()
+        assertNotNull(s.endedAt)
+        assertEquals(4, st.events(s.id, 0, 100).size) // sin el try/finally el flush final reinserta lo ya guardado
+    }
 }

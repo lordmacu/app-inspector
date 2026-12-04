@@ -2,6 +2,7 @@ package com.lordmacu.inspector.store
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -28,6 +29,23 @@ class InspectorSettingsTest {
         s.setEnabled("com.a", false)
         assertEquals("com.0\n", f.readText())
         assertFalse(File(ctx.filesDir, "enabled-apps.txt.tmp").exists())
+    }
+
+    @Test fun concurrentTogglesLeaveFileEqualToStore() = runBlocking {
+        val s = InspectorSettings.getInstance(ctx)
+        // Hilos reales + barrera: las corrutinas no se intercalan lo bastante para exponer la carrera edit/escritura.
+        val n = 16
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(n)
+        try {
+            repeat(300) { round ->
+                val start = java.util.concurrent.CountDownLatch(1)
+                val fs = List(n) { i -> pool.submit { start.await(); runBlocking { s.setEnabled("com.race.$i", (i + round) % 3 != 0) } } }
+                start.countDown()
+                fs.forEach { it.get() }
+                val onDisk = File(ctx.filesDir, "enabled-apps.txt").readText().lines().filter { it.isNotEmpty() }.toSet()
+                assertEquals("ronda $round", s.enabledApps.first(), onDisk)
+            }
+        } finally { pool.shutdown() }
     }
 
     @Test fun interveneDefaultsOffPerApp() = runBlocking {

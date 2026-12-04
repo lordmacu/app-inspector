@@ -32,6 +32,49 @@ class DaemonLogicTest {
         InspectorDaemon(shell, reg, { allow }, 10213, agentWaitMs = 50, writeFile = { _, _ -> })
 
 
+    @Test fun perfOnRemembersOriginalAndOffRestoresIt() {
+        var paranoid = "2"; val writes = mutableListOf<String>()
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> },
+            readPerf = { paranoid }, writePerf = { paranoid = it; writes += it })
+        assertEquals("2", paranoid)                       // arrancar el daemon no toca el kernel
+        assertEquals("ok", d.handle("perf on", 10213))
+        assertEquals("ok", d.handle("perf on", 10213))    // idempotente: no pisa el original con -1
+        assertEquals("-1", paranoid)
+        assertEquals("ok", d.handle("perf off", 10213))
+        assertEquals("2", paranoid)
+        assertEquals(listOf("-1", "2"), writes)
+        assertEquals("ok", d.handle("perf off", 10213))   // sin nada que restaurar
+        assertEquals(2, writes.size)
+        assertEquals("err denied", d.handle("perf on", 99999))
+    }
+
+    @Test fun daemonKilledWithParanoidLoweredIsRestoredByTheNextOne() {
+        // app_process no corre el shutdown hook con SIGTERM (pkill de start-daemon -Force) ni con SIGKILL: el original
+        // queda en el directorio privado y el siguiente daemon lo devuelve al arrancar.
+        val dir = java.nio.file.Files.createTempDirectory("perf").toFile()
+        var paranoid = "2"
+        val first = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
+            readPerf = { paranoid }, writePerf = { paranoid = it })
+        assertEquals("ok", first.handle("perf on", 10213))
+        assertEquals("-1", paranoid)
+        // muere sin restorePerf(); arranca otro
+        val second = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
+            readPerf = { paranoid }, writePerf = { paranoid = it })
+        second.recoverPerf()
+        assertEquals("2", paranoid)
+        second.recoverPerf()                       // ya no queda nada guardado: no vuelve a escribir
+        assertEquals("2", paranoid)
+    }
+
+    @Test fun restorePerfOnExitOnlyIfChanged() {
+        var paranoid = "1"
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> },
+            readPerf = { paranoid }, writePerf = { paranoid = it })
+        d.restorePerf(); assertEquals("1", paranoid)
+        d.handle("perf on", 0); assertEquals("-1", paranoid)
+        d.restorePerf(); assertEquals("1", paranoid)
+    }
+
     @Test fun packageNames() {
         assertTrue(PackageGuard.isValidName("com.x.y"))
         assertFalse(PackageGuard.isValidName("com.x;rm -rf /"))
@@ -818,7 +861,10 @@ class DaemonLogicTest {
         val attach = sh.cmds.first { it.contains("attach-agent") }[4]
         assertTrue(attach, attach.contains(";cfg=$path"))
         val chcon = sh.cmds.indexOfFirst { it[0] == "chcon" && it.last() == path }
-        assertTrue(sh.cmds.toString(), chcon > 0 && sh.cmds[chcon][1] == "u:object_r:app_data_file:s0:c246,c257,c512,c768")
+        // -h: si la app cambia el cfg por un symlink, root etiqueta el symlink y no su destino; y sin chmod por ruta (sigue
+        // symlinks): el modo 644 lo pone writeNew sobre el archivo recién creado, sin seguir enlaces.
+        assertTrue(sh.cmds.toString(), chcon > 0 && sh.cmds[chcon].subList(1, 3) == listOf("-h", "u:object_r:app_data_file:s0:c246,c257,c512,c768"))
+        assertTrue(sh.cmds.toString(), sh.cmds.none { it[0] == "chmod" && it.last() == path })
         assertTrue(chcon < sh.cmds.indexOfFirst { it.contains("attach-agent") })
         assertTrue(sh.cmds.indexOfLast { it == listOf("rm", "-f", path) } > sh.cmds.indexOfLast { it[0] == "cat" })  // borrado tras el socket
     }

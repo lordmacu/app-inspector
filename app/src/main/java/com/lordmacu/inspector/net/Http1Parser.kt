@@ -91,6 +91,11 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
                 s.remaining -= missing
                 if (s.remaining == 0L) { finish(s, ts, out, true); process(s, ts, out) }
             }
+            s.st == St.CHUNK_DATA && s.remaining >= missing -> {
+                s.cut = true
+                s.remaining -= missing
+                if (s.remaining == 0L) s.st = St.CHUNK_CRLF
+            }
             else -> return false
         }
         return true

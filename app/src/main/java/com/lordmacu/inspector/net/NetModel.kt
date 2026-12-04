@@ -80,7 +80,7 @@ internal object NetLimits {
 
 /** Salida acotada: sigue contando lo que descarta (`overflow`). */
 internal class CappedOut(private val cap: Int) {
-    private val o = ByteArrayOutputStream()
+    private var o = ByteArrayOutputStream()
     var overflow = false
         private set
 
@@ -92,7 +92,8 @@ internal class CappedOut(private val cap: Int) {
         }
     }
 
-    fun reset() { o.reset(); overflow = false }
+    // Stream nuevo: ByteArrayOutputStream.reset() conserva el array crecido (hasta el tope por conexión keep-alive).
+    fun reset() { o = ByteArrayOutputStream(); overflow = false }
     fun toByteArray(): ByteArray = o.toByteArray()
 }
 

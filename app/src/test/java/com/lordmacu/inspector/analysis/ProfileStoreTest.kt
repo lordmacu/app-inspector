@@ -38,7 +38,7 @@ class ProfileStoreTest {
     @Test fun saveLoadRoundTrip() {
         val s = store(); val id = s.openSession("1", 7, 1)
         val b = CallTreeBuilder()
-        listOf(enter(0, 0, 1), enter(10, 1, 2), exit(75, 1, 2), exit(80, 0, 1)).forEachIndexed { i, m -> b.feed(i + 1L, m) }
+        listOf(enter(0, 0, 1), enter(10, 1, 2), exit(75, 1, 2), exit(80, 0, 1)).forEach { m -> b.feed(m) }
         val p = b.finish()
         val j = listOf(Jank(7, 0, 80 * ms, 2L, 0), Jank(7, 90 * ms, 120 * ms, null, 1))
         assertNull(ProfileStore.load(s, id))

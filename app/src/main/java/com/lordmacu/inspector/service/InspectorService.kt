@@ -66,7 +66,7 @@ class InspectorService : Service() {
                     store.closeOrphans(now)
                     open.forEach { exportClosed(pkg, it) }
                     // Si la app de esa sesión sigue viva con su agente, se ofrece reconectar sin relanzarla.
-                    if (orphan != null && orphan.pid > 0 && probe(orphan.pid)) {
+                    if (orphan != null && orphan.pid > 0 && probe(pkg, orphan.pid)) {
                         controller.adoptOrphan(pkg, orphan.pid, "el Inspector se reinició; la app sigue viva")
                     }
                 }.onFailure { Log.e("Inspector", "huérfanas $pkg", it) }
@@ -83,10 +83,10 @@ class InspectorService : Service() {
                 val v = versionOf(pkg)
                 v to InspectorSettings.getInstance(applicationContext).effective(pkg, v).first()
             },
-            daemonLaunch = { pkg, trace, include, exc, cfg, nativeTls, traceMain -> daemon.launch(pkg, trace, include, exc, cfg, nativeTls = nativeTls, traceMain = traceMain) },
+            daemonLaunch = { pkg, trace, include, exc, cfg, nativeTls, traceMain, memCap -> daemon.launch(pkg, trace, include, exc, cfg, nativeTls = nativeTls, traceMain = traceMain, memCap = memCap) },
             excMode = { pkg -> InspectorSettings.getInstance(applicationContext).excMode(pkg).first() },
             allowCall = { pkg -> InspectorSettings.getInstance(applicationContext).allowCall(pkg).first() },
-            connect = { pid -> SocketLink(AgentClient(pid).also { it.connect() }) },
+            connect = { throw java.io.IOException("sin verificación de uid: se usa connectApp") },  // connectApp siempre está presente; sin uid esperado un impostor se haría pasar por el agente
             connectApp = { pkg, pid ->
                 val uid = try { packageManager.getApplicationInfo(pkg, 0).uid }
                 catch (e: android.content.pm.PackageManager.NameNotFoundException) { throw java.io.IOException("$pkg no está instalada") }
@@ -154,7 +154,10 @@ class InspectorService : Service() {
     fun saveMapping(pkg: String, version: String, input: java.io.InputStream, max: Long) = mappings.save(pkg, version, input, max)
 
     /** Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir). */
-    private fun probe(pid: Int): Boolean = runCatching { AgentClient(pid).also { it.connect(timeoutMs = 0) }.close() }.isSuccess
+    private fun probe(pkg: String, pid: Int): Boolean = runCatching {
+        val uid = packageManager.getApplicationInfo(pkg, 0).uid
+        AgentClient(pid, uid, pkg).also { it.connect(timeoutMs = 0) }.close()
+    }.isSuccess
 
     override fun onCreate() {
         super.onCreate()
@@ -186,7 +189,7 @@ class InspectorService : Service() {
     private fun versionOf(pkg: String): String =
         runCatching { packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull() ?: "?"
 
-    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false) = controller.launch(pkg, traceFromStart, traceMain, nativeTls)
+    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "") = controller.launch(pkg, traceFromStart, traceMain, nativeTls, memCap)
     fun setCapturing(pkg: String, on: Boolean) = controller.setCapturing(pkg, on)
     fun pushFilters(pkg: String) = controller.pushFilters(pkg)
     fun reconnect(pkg: String, pid: Int? = null) = controller.reconnect(pkg, pid)

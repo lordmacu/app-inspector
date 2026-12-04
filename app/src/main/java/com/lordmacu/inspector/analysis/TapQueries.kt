@@ -112,10 +112,10 @@ object TapQueries {
         val threadNames = store.threads(sessionId)
         val methods = store.methods(sessionId)
         fun tname(t: Int) = threadNames[t] ?: "tid $t"
+        val byTid = inWindow.groupBy(::tidOf)  // una vez: antes cada tajada recorría toda la ventana (hasta 500 x 300k)
         val details = run.slices.map { s ->
             val b = CallTreeBuilder()
-            var seq = 0L
-            for (m in inWindow) if (tidOf(m) == s.tid && tsOf(m) in s.from..s.to) b.feed(seq++, m)
+            for (m in byTid[s.tid].orEmpty()) if (tsOf(m) in s.from..s.to) b.feed(m)
             val prof = b.finish(s.to)
             val lines = prof.methods.values.sortedByDescending { it.totalNs }.take(TOP_METHODS).map {
                 MethodLine(methods[it.key]?.let { d -> names.method(d) } ?: ("0x" + java.lang.Long.toHexString(it.key)), it.calls, it.totalNs)

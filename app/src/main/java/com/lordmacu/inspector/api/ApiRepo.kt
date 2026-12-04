@@ -157,8 +157,11 @@ class ApiRepo(
         if (args.size > Commands.MAX_CALL_ARGS) throw ApiException("Demasiados argumentos (máx. ${Commands.MAX_CALL_ARGS})")
         // Declarados primero: la lista heredada puede truncarse (p. ej. WebView >500) y perder un método PROPIO como
         // setWebContentsDebuggingEnabled; solo si no está declarado se cae a la heredada.
-        val byName = { c: Candidate -> c.realName == name || c.name == name }
-        val cands = methods(cls, false).filter(byName).ifEmpty { methods(cls, true).filter(byName) }
+        // El nombre real gana: llamar al real `b` no debe invocar otro método que R8 ofuscó a `b`; lo ofuscado solo si no hay real.
+        val byReal = { c: Candidate -> c.realName == name }
+        val byObf = { c: Candidate -> c.name == name }
+        val cands = methods(cls, false).filter(byReal).ifEmpty { methods(cls, true).filter(byReal) }
+            .ifEmpty { methods(cls, false).filter(byObf) }.ifEmpty { methods(cls, true).filter(byObf) }
         if (cands.isEmpty()) throw ApiException("No existe el método $name en $cls (usa methods para ver los que hay; si la clase tiene muchos métodos heredados, pasa --sig)")
         // --sig puede venir con nombres reales (como los muestra methods) o crudos
         val rawSig = sig?.let { s -> cands.firstOrNull { it.sig == s || realSig(it.sig) == s }?.sig ?: s }

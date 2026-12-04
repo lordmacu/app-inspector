@@ -241,6 +241,24 @@ class NetFeedTest {
         override fun close(connId: Long): List<NetItem> { closed += connId; return emptyList() }
     }
 
+    @Test fun `el id de un stream gRPC abierto no cambia cuando termina otra peticion`() {
+        val listen = HttpExchange(7, "POST", "https://fs/Listen", 200, emptyList(), emptyList(), ByteArray(0), ByteArray(0), 500, 0, true)
+        val asm = object : NetAssembler {
+            override fun feed(chunk: NetChunk): List<NetItem> = listOf(RawChunk(chunk.connId, chunk.outgoing, chunk.bytes, chunk.ts))
+            override fun close(connId: Long): List<NetItem> = emptyList()
+            override fun flushOpenGrpc(): List<NetItem> = listOf(listen)
+        }
+        fun openId(done: Int): Long {  // como netExchanges: estado nuevo por llamada, ingesta y luego lo abierto
+            val s = NetState(asm, warn = {}, reorderNs = 0)
+            s.ingest((1..done).map { HookRow(it.toLong(), hb(3, 0, it.toLong(), "x".toByteArray(), ts = it * 10L)) }, defs)
+            s.flushOpenGrpc()
+            return s.entries.single { it.item === listen }.id
+        }
+        val before = openId(1)
+        assertEquals(before, openId(2))            // net-get <id> sigue dando el Listen
+        assertTrue(before > 2)                      // y no choca con los ids de lo ya terminado
+    }
+
     @Test fun `una excepcion del decodificador cierra esa conexion y el feed sigue`() {
         val a = FakeAsm(throwOn = 1)
         val s = NetState(a, warn = {}, reorderNs = 0)

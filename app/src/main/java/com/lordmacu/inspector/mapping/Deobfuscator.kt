@@ -20,9 +20,6 @@ data class ObfField(val name: String, val type: String)
 /** [line] = línea real (o la ofuscada si el mapping no trae líneas para ese marco). */
 data class RealFrame(val className: String, val method: String, val line: Int)
 
-/** Clases (firma ofuscada) y métodos (firma de clase ofuscada, nombre ofuscado) cuyo nombre real contiene un texto. */
-class ObfCandidates(val classSigs: Set<String>, val methods: Set<Pair<String, String>>)
-
 class Deobfuscator(private val m: R8Mapping) {
     private val byReal = IntArray(m.cpool.count) { -1 }
     private val byObf = IntArray(m.cpool.count) { -1 }
@@ -86,6 +83,9 @@ class Deobfuscator(private val m: R8Mapping) {
     /** Cuerpo propio del método: ni campo, ni marco calificado de otra clase, ni callee inlineado en otro método. */
     private fun isMethod(o: Int) = m.members[o + FLAGS] and (F_FIELD or F_INLINED) == 0 && m.members[o + OWNER] < 0
 
+    /** Como [isMethod] pero también el calificado sin rango (R8 fusionó la clase: el método vive en la ofuscada con otro dueño real). Solo dirección ofuscado→real. */
+    private fun isHostedMethod(o: Int) = m.members[o + FLAGS] and (F_FIELD or F_INLINED) == 0 && (m.members[o + OWNER] < 0 || m.members[o + OB_S] < 0)
+
     private fun isField(o: Int) = m.members[o + FLAGS] and F_FIELD != 0 && m.members[o + OWNER] < 0
 
     /** Firma/tipo ofuscado real: la residual si R8 la dio, si no la traducción de la real. */
@@ -113,7 +113,7 @@ class Deobfuscator(private val m: R8Mapping) {
     fun realMethod(obfClassSig: String, obfName: String, obfSig: String): RealMethod? {
         val c = idx(obfClassSig, byObf); val n = m.pool.lookup(obfName)
         if (c < 0 || n < 0) return null
-        val o = mem(c) { isMethod(it) && m.members[it + OBF] == n && obfSigOf(it) == obfSig }
+        val o = mem(c) { isHostedMethod(it) && m.members[it + OBF] == n && obfSigOf(it) == obfSig }
         return if (o < 0) null else RealMethod(m.pool.get(m.members[o + REAL]), m.pool.get(m.members[o + SIG]))
     }
 
@@ -124,7 +124,7 @@ class Deobfuscator(private val m: R8Mapping) {
         val first = m.cFirst[c]; val out = ArrayList<RealMethod>()
         for (i in first until first + m.cCount[c]) {
             val o = i * STRIDE
-            if (isMethod(o) && m.members[o + OBF] == n) out.add(RealMethod(m.pool.get(m.members[o + REAL]), m.pool.get(m.members[o + SIG])))
+            if (isHostedMethod(o) && m.members[o + OBF] == n) out.add(RealMethod(m.pool.get(m.members[o + REAL]), m.pool.get(m.members[o + SIG])))
         }
         return out
     }
@@ -205,23 +205,6 @@ class Deobfuscator(private val m: R8Mapping) {
         return if (s < 0) null else m.pool.get(s)
     }
 
-    /** Clases y métodos ofuscados cuyo nombre real contiene [text] (sin distinguir mayúsculas). */
-    fun obfCandidates(text: String): ObfCandidates {
-        val classes = HashSet<String>(); val methods = HashSet<Pair<String, String>>()
-        if (text.isEmpty()) return ObfCandidates(classes, methods)
-        for (c in 0 until m.classCount) {
-            val obf = m.cpool.get(m.cObf[c]); if (obf.startsWith(REMOVED)) continue
-            val sig = sigOf(obf)
-            if (m.cpool.get(m.cReal[c]).contains(text, ignoreCase = true)) classes.add(sig)
-            val first = m.cFirst[c]
-            for (i in first until first + m.cCount[c]) {
-                val o = i * STRIDE
-                if (m.members[o + FLAGS] and F_FIELD == 0 && m.members[o + OWNER] < 0 && m.pool.get(m.members[o + REAL]).contains(text, ignoreCase = true)) methods.add(sig to m.pool.get(m.members[o + OBF]))
-            }
-        }
-        return ObfCandidates(classes, methods)
-    }
-
     /**
      * ¿El método ofuscado (clase, nombre) tiene un nombre real (su clase, su método, o el de un callee inlineado y su
      * clase dueña) que contiene [text]? Se consulta por cada método de la sesión: no recorre todo el mapping.
@@ -243,11 +226,6 @@ class Deobfuscator(private val m: R8Mapping) {
     /** Pares (nombre real, nombre ofuscado), ambos con puntos; para traducir filtros. */
     internal fun forEachClass(f: (real: String, obf: String) -> Unit) {
         for (c in 0 until m.classCount) { val o = m.cpool.get(m.cObf[c]); if (!o.startsWith(REMOVED)) f(m.cpool.get(m.cReal[c]), o) }
-    }
-
-    internal fun classByReal(dotted: String): String? {
-        val id = m.cpool.lookup(dotted); if (id < 0 || byReal[id] < 0) return null
-        return m.cpool.get(m.cObf[byReal[id]]).takeUnless { it.startsWith(REMOVED) }
     }
 
     /** Clases por paquete ofuscado y todos sus ancestros ("a.b" cuenta también a "a.b.c.X"); se calcula una vez. */

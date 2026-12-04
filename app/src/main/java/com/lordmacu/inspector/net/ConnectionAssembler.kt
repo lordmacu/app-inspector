@@ -17,7 +17,7 @@ class ConnectionAssembler {
         var decoder: ConnDecoder? = null
         val held = ArrayList<NetChunk>()
         var heldBytes = 0
-        val probe = Buf()
+        var probe = Buf()
         var probeDir: Boolean? = null
         var probeSwitched = false
         /** true = la app es el servidor (el primer fragmento entrante trae la petición o el preface). */
@@ -48,10 +48,13 @@ class ConnectionAssembler {
 
     fun feed(chunk: NetChunk): List<NetItem> {
         if (chunk.bytes.isEmpty()) return emptyList()
+        // El SSL* nativo se reutiliza (malloc) sin evento de cierre: un preface h2 en una conexión h2 ya decidida es una conexión nueva.
+        val reused = conns[chunk.connId]?.takeIf { it.mode == Mode.H2 && chunk.bytes.size >= h2Preface.size && h2Preface.indices.all { i -> chunk.bytes[i] == h2Preface[i] } }
+        val prev = if (reused != null) close(chunk.connId) else emptyList()
         val st = conns.getOrPut(chunk.connId) { State(chunk.tls, chunk.ts) }
         st.lastTs = chunk.ts
         if (chunk.served) st.served = true
-        return mark(chunk.connId, st, feedInner(chunk, st))
+        return prev + mark(chunk.connId, st, feedInner(chunk, st))
     }
 
     /** Pone la marca de intervención al primer HttpExchange completo que sigue a unos bytes servidos. */
@@ -141,6 +144,7 @@ class ConnectionAssembler {
         val held = st.held.toList()
         st.held.clear()
         st.heldBytes = 0
+        st.probe = Buf() // ya decidido: suelta el buffer de detección
         if (mode == Mode.RAW) {
             return held.map { RawChunk(id, it.outgoing, it.bytes, it.ts, it.truncated || it.bytes.size < it.origLen) }
         }

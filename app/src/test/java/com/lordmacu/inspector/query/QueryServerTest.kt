@@ -22,7 +22,7 @@ class QueryServerTest {
         override fun follow(pkg: String, session: Long?, hash: Int?, method: String?): ByteArray { calls += "follow $pkg $session $hash $method"; return "{}".toByteArray() }
         override fun sessions(pkg: String): ByteArray { calls += "sessions $pkg"; return "[]".toByteArray() }
         override fun exceptions(pkg: String, session: Long?): ByteArray { calls += "exceptions $pkg $session"; return "{}".toByteArray() }
-        override fun launch(pkg: String, trace: Boolean, traceMain: Boolean, nativeTls: Boolean): ByteArray { calls += "launch $pkg $trace"; return "{}".toByteArray() }
+        override fun launch(pkg: String, trace: Boolean, traceMain: Boolean, nativeTls: Boolean, memCap: String): ByteArray { calls += "launch $pkg $trace"; return "{}".toByteArray() }
         override fun memory(req: QueryRequest.MemoryQuery): ByteArray { calls += "memory $req"; return "{}".toByteArray() }
         override fun shot(pkg: String, id: Long): ByteArray { calls += "shot $pkg $id"; return byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 0) }
     }
@@ -73,7 +73,7 @@ class QueryServerTest {
     }
 
     @Test fun overlongLineGetsNoAnswerAndNeverReachesHandlers() {
-        assertEquals("", run(0, "screen " + "a".repeat(600) + "\n").first)
+        assertEquals("err pedido demasiado largo (máx. 512)\n", run(0, "screen " + "a".repeat(600) + "\n").first)
         assertEquals("", run(0, "x".repeat(QueryProtocol.MAX_LINE) + "\n").first)  // 512 sin salto: ya pasa del tope
         assertTrue(calls.isEmpty())
         assertEquals("err pedido no válido\n", run(0, "rm -rf /\n").first)
@@ -106,7 +106,7 @@ class QueryServerTest {
     }
 
     @Test fun legacyLinesStay512ButNewCommandsTake4096() {
-        assertEquals("", run(0, "screen com." + "a".repeat(520) + "\n").first)
+        assertEquals("err pedido demasiado largo (máx. 512)\n", run(0, "screen com." + "a".repeat(520) + "\n").first)
         // pasa de 512 y aun así llega al parser (tope 4096): responde, no se corta en silencio
         assertEquals("err pedido no válido\n", run(0, "allow-call com.x on " + "a".repeat(600) + "\n").first)
     }

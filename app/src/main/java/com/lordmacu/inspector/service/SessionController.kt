@@ -46,7 +46,7 @@ class SessionController(
     private val recorder: SessionRecorder,
     private val resolve: suspend (String) -> Pair<String, FilterSet>,
     /** (pkg, trace, include, exc, archivo de arranque o null). */
-    private val daemonLaunch: (String, Boolean, List<String>, Int, String?, Boolean, Boolean) -> Result<Int>,
+    private val daemonLaunch: (String, Boolean, List<String>, Int, String?, Boolean, Boolean, String) -> Result<Int>,
     private val connect: (Int) -> AgentLink,
     /** Si viene, sustituye a [connect] y recibe también el paquete (para verificar el uid del socket). */
     private val connectApp: ((String, Int) -> AgentLink)? = null,
@@ -57,7 +57,8 @@ class SessionController(
     private val clock: () -> Long = System::currentTimeMillis,
     private val newBrake: () -> AutoBrake = { AutoBrake() },
     /** true si la app sigue viva y su @inspector.<pid> acepta conexiones (bloqueante, corto). */
-    private val probe: (Int) -> Boolean = { false },
+    /** (paquete, pid): el paquete permite verificar el uid del socket (un impostor en @inspector.<pid> no debe simular que la app vive). */
+    private val probe: (String, Int) -> Boolean = { _, _ -> false },
     /** mapping.txt de R8 de esa versión (null = sin mapping). Puede lanzar: se avisa y se sigue con nombres reales. */
     private val mapping: (String, String) -> Deobfuscator? = { _, _ -> null },
     /** Configuraciones de captura de objetos de esa app (nombres reales). */
@@ -97,7 +98,7 @@ class SessionController(
     }
 
     /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
-    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false) = start(pkg, traceFromStart, reconnectPid = null, traceMain = traceMain, nativeTls = nativeTls)
+    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "") = start(pkg, traceFromStart, reconnectPid = null, traceMain = traceMain, nativeTls = nativeTls, memCap = memCap)
 
     /**
      * Tras reiniciarse el Inspector (su proceso murió con apps grabando): si [pkg] no tiene sesión en este
@@ -120,14 +121,14 @@ class SessionController(
         start(pkg, false, reconnectPid = p)
     }
 
-    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false) {
+    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "") {
         val job: Job
         synchronized(lock) {
             val gen = (gens[pkg] ?: 0) + 1
             gens[pkg] = gen
             val prev = jobs[pkg]
             _live.update { it + (pkg to LiveSession(pkg, 0, 0, 0, trace, SessionState.STARTING, pid = reconnectPid ?: 0)) }
-            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid, traceMain, nativeTls) }
+            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid, traceMain, nativeTls, memCap) }
             jobs[pkg] = job
         }
         job.start()
@@ -136,10 +137,10 @@ class SessionController(
     /** Enlace perdido: si la app sigue viva queda DISCONNECTED (se puede reconectar); si no, FAILED. */
     private fun lost(gen: Int, pkg: String, pid: Int, link: AgentLink?, msg: String) {
         runCatching { link?.close() }
-        if (pid > 0 && runCatching { probe(pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, msg) else fail(gen, pkg, msg)
+        if (pid > 0 && runCatching { probe(pkg, pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, msg) else fail(gen, pkg, msg)
     }
 
-    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false) {
+    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "") {
         var link: AgentLink? = null
         var pid = reconnectPid ?: 0
         // Un solo emisor por conexión: los HOOKS_ADD (pantallas y luego capturas) salen en el orden en que se encolan.
@@ -178,7 +179,7 @@ class SessionController(
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }
                 }
-                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls, traceMain).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
+                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls, traceMain, memCap).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
             val l = try { connectApp?.invoke(pkg, pid) ?: connect(pid) } catch (e: IOException) {
@@ -276,7 +277,12 @@ class SessionController(
                     // HOOKS_ADD solo a agentes v3+ (los anteriores no lo entienden y cortarían la conexión).
                     m is AgentMessage.Hello && m.version >= 3 && plan.lines.isNotEmpty() -> {
                         val req = reqIds.incrementAndGet().also { hooksReq = it }
-                        outbox.trySend { l.send(Commands.hooksAdd(req, plan.lines)) }
+                        outbox.trySend {
+                            // hooksAdd lanza IllegalArgumentException si el lote pasa de 64 KiB: sin HOOKS_RESULT, screenHooks quedaría vacío sin aviso.
+                            try { l.send(Commands.hooksAdd(req, plan.lines)) } catch (e: Exception) {
+                                update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(screenHooks = "No se pudieron mandar los ganchos de pantalla: ${e.message}") }
+                            }
+                        }
                     }
                     m is AgentMessage.HooksResult && m.reqId == hooksReq -> {
                         // Solo la porción de pantallas: las líneas async.co.* van al final del mismo HOOKS_ADD y no son pantallas.
@@ -306,7 +312,7 @@ class SessionController(
             }
             // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.
             runCatching { l.close() }
-            if (runCatching { probe(pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, "el agente cerró la conexión")
+            if (runCatching { probe(pkg, pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, "el agente cerró la conexión")
         } catch (e: CancellationException) {
             throw e
         } catch (e: LaunchFailure) {

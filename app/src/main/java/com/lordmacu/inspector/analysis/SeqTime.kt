@@ -41,12 +41,6 @@ object SeqTime {
     fun eventSeqAtOrAfter(store: SessionStore, sessionId: Long, ts: Long, slackNs: Long = DEFAULT_SLACK_NS): Long =
         after(store, sessionId, "events", "", ts, slackNs)
 
-    fun hookSeqAtOrBefore(store: SessionStore, sessionId: Long, ts: Long, slackNs: Long = DEFAULT_SLACK_NS): Long =
-        before(store, sessionId, "hooks", " INDEXED BY idx_hooks_session_seq", ts, slackNs)
-
-    fun hookSeqAtOrAfter(store: SessionStore, sessionId: Long, ts: Long, slackNs: Long = DEFAULT_SLACK_NS): Long =
-        after(store, sessionId, "hooks", " INDEXED BY idx_hooks_session_seq", ts, slackNs)
-
     /** Cotas sobre una secuencia ya leída (para pruebas y para ventanas en memoria): mismas reglas que las del almacén. */
     fun boundBefore(minSeq: Long, maxSeq: Long, probe: Probe, ts: Long, slackNs: Long): Long =
         if (maxSeq < minSeq) 0 else minOf(firstSeq(minSeq, maxSeq, probe) { it >= ts - slackNs }, maxSeq)

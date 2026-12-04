@@ -119,19 +119,6 @@ object ValueOrigin {
         }
     }
 
-    fun hitsFromExchange(seq: Long, x: HttpExchange, query: String? = null, caseSensitive: Boolean = true): List<ValueHit> {
-        val path = NetSummarizer.row(0, seq, x).path
-        return ValueExtractor.fromExchange(seq, x).mapNotNull { d ->
-            val resp = ValueExtractor.decode(d.docid).third == ValueExtractor.ROLE_RESP
-            window(d.text, query, caseSensitive)?.let {
-                ValueHit(
-                    if (resp) x.endTs else x.startTs, 2, seq, if (resp) ValueExtractor.ROLE_RESP else ValueExtractor.ROLE_REQ,
-                    0, (if (resp) "respuesta de " else "pedido de ") + "${x.method} $path", it,
-                )
-            }
-        }
-    }
-
     // ---- con el almacén (Task 4) ----
 
     /** Tope de candidatos del FTS (un token común en 1M eventos daría cientos de miles). shortcut: van por docid (≈ seq), no por ts; sube el tope si hace falta. */

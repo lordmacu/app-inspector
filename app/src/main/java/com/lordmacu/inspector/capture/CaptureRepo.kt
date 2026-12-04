@@ -22,9 +22,9 @@ data class Capture(val row: CaptureRow, val copies: List<ObjCopy>)
 
 /**
  * Lee las capturas de una sesión (bloqueante: llamar fuera del hilo principal). Lo guardado va CRUDO; aquí se traduce a los nombres
- * reales al devolver. [d] no se usa para nada más que [names] (se deja por simetría con MemoryRepo).
+ * reales al devolver. [d] traduce además los nombres de campo (contra la clase en tiempo de ejecución, como MemoryRepo).
  */
-class CaptureRepo(store: SessionStore, private val sessionId: Long, private val names: NameResolver, d: Deobfuscator? = null) {
+class CaptureRepo(store: SessionStore, private val sessionId: Long, private val names: NameResolver, private val d: Deobfuscator? = null) {
     private val db = CaptureStore(store)
 
     fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList()): List<CaptureRow> =
@@ -68,7 +68,7 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     private fun real(c: ObjCopy) = c.copy(
         root = realValue(c.root),
         nodes = c.nodes.map { n ->
-            CopyNode(cls(n.classSig), n.hash, n.arrayLen, n.fields.map { f -> CopyField(f.name, cls(f.type), f.child, realValue(f.value)) })
+            CopyNode(cls(n.classSig), n.hash, n.arrayLen, n.fields.map { f -> CopyField(d?.realField(n.classSig, f.name) ?: f.name, cls(f.type), f.child, realValue(f.value)) })
         },
     )
 }

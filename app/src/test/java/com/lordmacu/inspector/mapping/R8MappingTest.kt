@@ -43,6 +43,14 @@ class R8MappingTest {
             d.frames("La/a;", "e", 10))
     }
 
+    @Test fun qualifiedMethodWithoutRangeIsRealMethodOfTheObfClass() {
+        // Forma real de la fixture (fusion de clases): `E.c` aloja `PersistentList.add` calificado y sin rango de inlining.
+        val m = deob("a.AbstractList -> E.c:\n    a.PersistentList a.PersistentList.add(int,java.lang.Object) -> b\n    a.PersistentList a.PersistentList.add(java.lang.Object) -> b\n")
+        assertEquals(RealFrame("a.PersistentList", "add", 0), m.candidates("LE/c;", "b").first())
+        assertEquals("add", m.realMethod("LE/c;", "b", "(ILjava/lang/Object;)La/PersistentList;")?.name)
+        assertEquals(2, m.realMethodsNamed("LE/c;", "b").size)
+    }
+
     @Test fun residualSignatureHonored() {
         val m = ObfMethod("La/a;", "f", "(La/d;)V")
         assertEquals(m, d.obfMethod("Lcom/example/app/util/Helper;", "resid", "(Lcom/example/app/util/Other;I)V"))

@@ -53,8 +53,12 @@ object InspectorCtl {
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
             "app-launch" -> {
                 val flags = args.drop(2)
-                if (args.size >= 2 && flags.all { it == "--trace" || it == "--main" || it == "--native-tls" })
-                    query("launch ${args[1]} ${if ("--trace" in flags) 1 else 0} ${if ("--main" in flags) 1 else 0}${if ("--native-tls" in flags) " nativetls=1" else ""}", 120_000)
+                val mi = flags.indexOf("--memcap")                              // --memcap <mod>: saca el par antes de validar el resto
+                val memCap = if (mi >= 0) flags.getOrNull(mi + 1) ?: "" else ""
+                val rest = if (mi >= 0) flags.filterIndexed { i, _ -> i != mi && i != mi + 1 } else flags
+                if (args.size >= 2 && (mi < 0 || AgentOptions.validMemCap(memCap) && memCap.isNotEmpty() && !memCap.startsWith("--")) &&
+                    rest.all { it == "--trace" || it == "--main" || it == "--native-tls" })
+                    query("launch ${args[1]} ${if ("--trace" in rest) 1 else 0} ${if ("--main" in rest) 1 else 0}${if ("--native-tls" in rest) " nativetls=1" else ""}${if (memCap.isNotEmpty()) " memcap=$memCap" else ""}", 120_000)
                 else usage()
             }
             "app-reconnect" -> if (args.size == 3) query("reconnect ${args[1]} ${args[2]}", 120_000) else usage()
@@ -895,6 +899,7 @@ object InspectorCtl {
         var procs = emptyList<String>()
         var nativeTls = false
         var webviewDbg = false
+        var memCap = ""
         var i = 2
         while (i < args.size) {
             when (args[i]) {
@@ -906,6 +911,7 @@ object InspectorCtl {
                 "--procs" -> procs = (args.getOrNull(++i) ?: usage()).split(',').filter { it.isNotEmpty() }
                 "--native-tls" -> nativeTls = true
                 "--webview-dbg" -> webviewDbg = true
+                "--memcap" -> memCap = (args.getOrNull(++i) ?: usage()).takeIf { AgentOptions.validMemCap(it) && !it.startsWith("--") } ?: usage()  // "--memcap --trace" no se come el flag
                 else -> usage()
             }
             i++
@@ -913,7 +919,7 @@ object InspectorCtl {
         val text = cfg?.let { p ->
             try { readLocalCfg(java.nio.file.Paths.get(p)) } catch (e: Exception) { println("err cfg: ${e.message}"); exitProcess(1) }
         }
-        DaemonClient().launch(args[1], trace, include, exc, text, procs, nativeTls, traceMain, webviewDbg)
+        DaemonClient().launch(args[1], trace, include, exc, text, procs, nativeTls, traceMain, webviewDbg, memCap)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
     }

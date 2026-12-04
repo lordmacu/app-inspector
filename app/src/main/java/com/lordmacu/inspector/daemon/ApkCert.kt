@@ -78,7 +78,7 @@ object ApkCert {
 
     /** exit 0 si hay algún bloque y TODOS los presentes (v2/v3/v3.1) dan la huella [expected] (hex, sin distinguir mayúsculas), 1 si no. */
     fun matches(apk: File, expected: String): Boolean =
-        allCerts(apk).let { l -> l != null && l.all { it.equals(expected.trim(), ignoreCase = true) } }
+        expected.isNotBlank() && allCerts(apk).let { l -> l != null && l.all { it.equals(expected.trim(), ignoreCase = true) } }
 
     @JvmStatic
     fun main(args: Array<String>) {

@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.query
 
+import com.lordmacu.inspector.daemon.AgentOptions
 import com.lordmacu.inspector.daemon.PackageGuard
 import com.lordmacu.inspector.intervene.InterventionJson
 
@@ -10,7 +11,7 @@ sealed interface QueryRequest {
     data class Shot(val pkg: String, val id: Long) : QueryRequest
     /** Tras la línea siguen [bytes] bytes del mapping.txt. */
     data class MappingPut(val pkg: String, val version: String, val bytes: Long) : QueryRequest
-    data class Launch(val pkg: String, val trace: Boolean, val traceMain: Boolean = false, val nativeTls: Boolean = false) : QueryRequest
+    data class Launch(val pkg: String, val trace: Boolean, val traceMain: Boolean = false, val nativeTls: Boolean = false, val memCap: String = "") : QueryRequest
     /** Adopta el agente ya inyectado en [pid] (sin relanzar la app). */
     data class Reconnect(val pkg: String, val pid: Int) : QueryRequest
     /** [session] null = la viva (o la última guardada). */
@@ -110,6 +111,8 @@ object QueryProtocol {
     const val MAX_MAPPING_BYTES = 200L shl 20
     const val MAX_LINE = 4096  // los comandos de la fase 3 siguen limitados a 512 en parse()
     internal const val MAX_LINE_LEGACY = 512
+    /** Tope de --since-ms: el handler lo pasa a ns (x 1_000_000) y 1e12 ms x 1e6 aún cabe en Long. */
+    internal const val MAX_SINCE_MS = 1_000_000_000_000L
     // la versión viaja codificada con %XX (un versionName puede llevar espacios o '+'); aquí se decodifica
     private val VERSION_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,200}$")
 
@@ -323,7 +326,7 @@ object QueryProtocol {
                     !seen.add(k) -> good = false
                     k == "--after" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { after = it } ?: run { good = false }
                     k == "--limit" -> num(v, 200, 1, 2000)?.let { limit = it } ?: run { good = false }
-                    k == "--since-ms" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { since = it } ?: run { good = false }
+                    k == "--since-ms" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { since = minOf(it, MAX_SINCE_MS) } ?: run { good = false }
                     else -> good = false
                 }
                 i += 2
@@ -524,13 +527,16 @@ object QueryProtocol {
             p[0] == "ui" && p.size == 2 -> QueryRequest.Ui(pkg)
             p[0] == "snapshot" && p.size == 2 -> QueryRequest.Snapshot(pkg)
             p[0] == "shot" && p.size == 3 -> p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Shot(pkg, it) }
-            p[0] == "launch" && (p[2] == "0" || p[2] == "1") -> {
-                // tokens opcionales tras trace: main posicional (0|1) y/o nativetls=1, en cualquier orden.
+            p[0] == "launch" && p.size >= 3 && (p[2] == "0" || p[2] == "1") -> {
+                // tokens opcionales tras trace: main posicional (0|1), nativetls=1 y/o memcap=<mod>, en cualquier orden.
                 val rest = p.drop(3)
                 val tls = rest.count { it == "nativetls=1" }
                 val mains = rest.filter { it == "0" || it == "1" }
-                if (tls <= 1 && mains.size <= 1 && rest.size == tls + mains.size)
-                    QueryRequest.Launch(pkg, p[2] == "1", mains.firstOrNull() == "1", tls == 1)
+                val memcaps = rest.filter { it.startsWith("memcap=") }
+                val memCap = memcaps.firstOrNull()?.removePrefix("memcap=") ?: ""
+                if (tls <= 1 && mains.size <= 1 && memcaps.size <= 1 && rest.size == tls + mains.size + memcaps.size &&
+                    AgentOptions.validMemCap(memCap) && memcaps.all { it.length > "memcap=".length })
+                    QueryRequest.Launch(pkg, p[2] == "1", mains.firstOrNull() == "1", tls == 1, memCap)
                 else null
             }
             p[0] == "reconnect" && p.size == 3 -> p[2].toIntOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Reconnect(pkg, it) }

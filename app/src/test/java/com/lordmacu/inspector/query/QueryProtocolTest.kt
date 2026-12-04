@@ -15,6 +15,9 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Launch("com.x", true, traceMain = true), QueryProtocol.parse("launch com.x 1 1"))
         assertEquals(QueryRequest.Launch("com.x", false, traceMain = false), QueryProtocol.parse("launch com.x 0 0"))
         assertNull(QueryProtocol.parse("launch com.x 1 2"))
+        assertNull(QueryProtocol.parse("launch com.x"))           // sin token de traza: antes IndexOutOfBounds
+        assertNull(QueryProtocol.parse("launch com.x 1 memcap=")) // valor vacío
+        assertEquals(1_000_000_000_000L, (QueryProtocol.parse("trace com.x live --since-ms 9223372036854775807") as QueryRequest.Trace).sinceMs)
         assertEquals(QueryRequest.Launch("com.x", true, nativeTls = true), QueryProtocol.parse("launch com.x 1 nativetls=1"))
         assertEquals(null, QueryProtocol.parse("launch com.x 1 nativetls=0"))
         assertEquals(QueryRequest.Launch("com.x", true, traceMain = true, nativeTls = true), QueryProtocol.parse("launch com.x 1 1 nativetls=1"))
