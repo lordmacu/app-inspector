@@ -4,8 +4,8 @@
 #  (3) state-history Sesion.token (prev null, tok-0, tok-1) y state-search tok-1.
 #  (4) corte y reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva sin duplicar vigilancias; la vieja conserva su historia.
 #  (5) state list: todas activas.
-# Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
-param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice)
+# Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
+param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -43,6 +43,15 @@ function Obj($j, [string]$id) {
     return @($w.objects) | Sort-Object { [long]$_.lastTs } -Descending | Select-Object -First 1
 }
 function Live { return (Json (Ctl @('state', $pkg, 'live'))) }
+# El agente instala las vigilancias ~1 s despues de lanzar (en un telefono real el escenario dura menos): se espera a que todas tengan watchId.
+function WaitWatchesInstalled([int]$n, [int]$secs = 60) {
+    for ($t = 0; $t -lt $secs; $t++) {
+        $l = Json (Ctl @('state', $pkg, 'list'))
+        if ($null -ne $l -and $l.live -and @($l.watches | Where-Object { $null -ne $_.watchId }).Count -ge $n) { return $true }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
 function StartScenario([string]$extra) {
     & $adb -s $script:Serial logcat -c | Out-Null
     Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado $extra" | Out-Null
@@ -66,10 +75,12 @@ try {
     }
     & $adb -s $Serial install -r "$root\fixture\build\outputs\apk\release\fixture-release.apk" | Out-Null
     $res['Instalar la fixture'] = ($LASTEXITCODE -eq 0)
-    Sh "am force-stop $insp" | Out-Null
-    Sh "pm clear $insp" | Out-Null
-    & "$PSScriptRoot\demo-tarea9.ps1" -Pkg $pkg -Serial $Serial -NoBuild | Out-Host
-    $res['Preparar el Inspector (permisos, daemon, accesibilidad)'] = ($LASTEXITCODE -eq 0)
+    if (-not $NoPrepare) {   # -NoPrepare: el Inspector ya esta instalado y con la app habilitada (la UI del Redmi falla al buscar la app)
+        Sh "am force-stop $insp" | Out-Null
+        Sh "pm clear $insp" | Out-Null
+        & "$PSScriptRoot\demo-tarea9.ps1" -Pkg $pkg -Serial $Serial -NoBuild | Out-Host
+        $res['Preparar el Inspector (permisos, daemon, accesibilidad)'] = ($LASTEXITCODE -eq 0)
+    }
     $env:ANDROID_SERIAL = $Serial
     Sh "am start -W -n $insp/.MainActivity" | Out-Null
     $res['Servicio de accesibilidad atiende consultas'] = (WaitA11y 40)
@@ -85,6 +96,7 @@ try {
     # (2) lanzar y correr el escenario
     $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
     $res['(2) app-launch'] = ($r -match '"started":true')
+    $res['(2) vigilancias instaladas en el agente'] = (WaitWatchesInstalled 4)
     $res['(2) escenario estado'] = (StartScenario '')
     $c = $null
     for ($t = 0; $t -lt 25; $t++) {   # la ultima escritura de contador sale al cerrar su ventana de 1 s
