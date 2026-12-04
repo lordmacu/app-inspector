@@ -3,10 +3,18 @@
 #include <android/log.h>
 
 #include <atomic>
+#include <mutex>
+
+#include "bpmux.h"
 
 namespace insp {
 
 namespace {
+
+// Oyente unico (una llamada --on-main a la vez): dispatchMessage@0 tambien lo usan async.msg.run y las reglas, asi que
+// el breakpoint real solo se quita por bpmux cuando no queda nadie mas.
+constexpr BpListener kMainListener{BpKind::Main, 0};
+constexpr BpListener kOnceListener{BpKind::Main, 1};  // one-shot propio (B0b): no toca gPending/gOnMain de CALL --on-main
 
 jobject gHandler = nullptr;      // Handler(Looper.getMainLooper()), global ref
 jobject gMainThread = nullptr;   // el hilo principal, global ref
@@ -15,6 +23,7 @@ jmethodID gSendEmpty = nullptr;  // Handler.sendEmptyMessage(I)Z
 jmethodID gRemove = nullptr;     // Handler.removeMessages(I)V
 std::atomic<uint32_t> gPending{0};
 std::atomic<bool> gReady{false};
+std::atomic<void (*)(JNIEnv*)> gOnce{nullptr};
 void (*gOnMain)(jvmtiEnv*, JNIEnv*, uint32_t) = nullptr;
 
 }  // namespace
@@ -22,6 +31,9 @@ void (*gOnMain)(jvmtiEnv*, JNIEnv*, uint32_t) = nullptr;
 void mainRunSetHandler(void (*fn)(jvmtiEnv*, JNIEnv*, uint32_t)) { gOnMain = fn; }
 
 bool mainRunInit(jvmtiEnv* ti, JNIEnv* jni) {
+  if (gReady.load()) return true;
+  static std::mutex initMu;  // ClassPrepare (webviewdbg) e inspector-call pueden llegar a la vez: sin esto se duplican las global refs
+  std::lock_guard<std::mutex> lk(initMu);
   if (gReady.load()) return true;
   jclass looperCls = jni->FindClass("android/os/Looper");
   jclass handlerCls = jni->FindClass("android/os/Handler");
@@ -58,27 +70,46 @@ bool mainRunInit(jvmtiEnv* ti, JNIEnv* jni) {
 bool mainRunPost(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
   if (!gReady.load()) return false;
   gPending.store(callId);
-  ti->SetBreakpoint(gDispatch, 0);  // location 0 = entrada; DUPLICATE imposible (una llamada a la vez)
+  bpmux().remove(gDispatch, 0, kMainListener);  // por si quedo uno de una llamada anterior (add no deduplica)
+  if (!bpmux().add(gDispatch, 0, kMainListener)) { gPending.store(0); return false; }
   jni->CallBooleanMethod(gHandler, gSendEmpty, static_cast<jint>(callId));
   if (jni->ExceptionCheck()) jni->ExceptionClear();
   return true;
 }
 
 void mainRunCancel(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
-  gPending.store(0);
+  uint32_t mine = callId;
+  bool own = gPending.compare_exchange_strong(mine, 0);  // solo la pendiente propia: no pisa la de una llamada posterior
   if (gReady.load()) {
-    ti->ClearBreakpoint(gDispatch, 0);  // NOT_FOUND si ya se quito: se ignora
+    if (own) bpmux().remove(gDispatch, 0, kMainListener);  // si no era la propia, el oyente es de otra llamada (o ya se quito)
     jni->CallVoidMethod(gHandler, gRemove, static_cast<jint>(callId));
     if (jni->ExceptionCheck()) jni->ExceptionClear();
   }
 }
 
+bool mainRunOnce(jvmtiEnv* ti, JNIEnv* jni, void (*fn)(JNIEnv*)) {
+  if (!mainRunInit(ti, jni)) return false;
+  gOnce.store(fn);
+  bpmux().remove(gDispatch, 0, kOnceListener);
+  if (!bpmux().add(gDispatch, 0, kOnceListener)) { gOnce.store(nullptr); return false; }
+  jni->CallBooleanMethod(gHandler, gSendEmpty, static_cast<jint>(0));
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  return true;
+}
+
 bool mainRunOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation) {
   if (m != gDispatch) return false;
+  if (gOnce.load() && jni->IsSameObject(th, gMainThread)) {
+    if (auto fn = gOnce.exchange(nullptr)) {
+      bpmux().remove(gDispatch, 0, kOnceListener);
+      fn(jni);  // no se devuelve true: este dispatchMessage puede ser de otro mensaje y debe seguir por los demas oyentes
+    }
+  }
+  if (!jni->IsSameObject(th, gMainThread)) return false;  // otra cola / otro hilo
   uint32_t id = gPending.load();
-  if (id == 0 || !jni->IsSameObject(th, gMainThread)) return false;  // otra cola / otro hilo
-  gPending.store(0);
-  ti->ClearBreakpoint(gDispatch, 0);  // una sola corrida; quita el breakpoint antes de ejecutar
+  // CAS y no store(0): si mainRunCancel (vencimiento) o un nuevo post ganaron la carrera, esta llamada ya no es nuestra.
+  if (id == 0 || !gPending.compare_exchange_strong(id, 0)) return false;
+  bpmux().remove(gDispatch, 0, kMainListener);  // una sola corrida; solo SU oyente, antes de ejecutar
   if (gOnMain) gOnMain(ti, jni, id);
   return true;
 }

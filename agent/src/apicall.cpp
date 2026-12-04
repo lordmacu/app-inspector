@@ -81,17 +81,6 @@ jstring newString(JNIEnv* jni, const std::string& s) {
   return jni->NewString(u.data(), (jsize)u.size());
 }
 
-jobject objectForTag(jvmtiEnv* ti, JNIEnv* jni, jlong tag) {
-  if (!tag) return nullptr;
-  jint n = 0;
-  jobject* objs = nullptr;
-  if (ti->GetObjectsWithTags(1, &tag, &n, &objs, nullptr) != JVMTI_ERROR_NONE) return nullptr;
-  jobject o = n > 0 ? objs[0] : nullptr;
-  for (jint i = 1; i < n; i++) jni->DeleteLocalRef(objs[i]);
-  dealloc(ti, objs);
-  return o;
-}
-
 // Descriptores de cada parametro de una firma "(...)R".
 std::vector<std::string> paramDescriptors(const std::string& sig) {
   std::vector<std::string> out;
@@ -405,7 +394,8 @@ struct MainWork {
   std::mutex mu;
   std::condition_variable cv;
   ApiCmd cmd;
-  bool done = false;
+  uint64_t doneId = ~0ull;    // reqId de la llamada que ya termino en el hilo principal
+  uint64_t runningId = ~0ull; // reqId de la que esta corriendo (o corrio) en el hilo principal
 } gMain;
 
 void sendRaw(uint64_t gen, const std::vector<uint8_t>& f) {
@@ -433,8 +423,8 @@ void emitEvent(const std::string& detail) {
 // Cierra una llamada ya ejecutada: responde el resultado si llego a tiempo, o solo avisa si vencio.
 void complete(const ApiCmd& c, CallOut& out) {
   CallSlot::Finish f = gExpire.finish(c.reqId);
-  gPost.done();  // libera el casillero ANTES de responder: el cliente puede mandar la siguiente sin recibir "ocupado"
   if (f == CallSlot::Finish::Reply) {
+    gPost.done();  // libera el casillero ANTES de responder: el cliente puede mandar la siguiente sin recibir "ocupado"
     sendRaw(c.gen, out.frame);
     emitEvent(out.detail);
   } else {
@@ -443,13 +433,18 @@ void complete(const ApiCmd& c, CallOut& out) {
 }
 
 // En el hilo principal (mainrun lo llama desde onBreakpoint; la guardia de reentrada ya esta puesta).
-void onMain(jvmtiEnv* ti, JNIEnv* jni, uint32_t) {
+void onMain(jvmtiEnv* ti, JNIEnv* jni, uint32_t id) {
   ApiCmd c;
-  { std::lock_guard<std::mutex> g(gMain.mu); c = gMain.cmd; }
+  {
+    std::lock_guard<std::mutex> g(gMain.mu);
+    if (gMain.cmd.reqId != id) return;  // otra llamada reemplazo a la vencida: no se corre dos veces
+    c = gMain.cmd;
+    gMain.runningId = c.reqId;
+  }
   CallOut out;
   invoke(ti, jni, c, out);
   complete(c, out);
-  { std::lock_guard<std::mutex> g(gMain.mu); gMain.done = true; }
+  { std::lock_guard<std::mutex> g(gMain.mu); gMain.doneId = c.reqId; }
   gMain.cv.notify_all();
 }
 
@@ -463,11 +458,15 @@ void clearInterrupt(JNIEnv* jni) {
 }
 
 void runOne(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c) {
+  // Todo el comando bajo la guardia: clearInterrupt, sendEmptyMessage y removeMessages tambien corren Java en este hilo
+  // y un punto de parada del usuario en enqueueMessage aparcaria a inspector-call (y bloquearia todos los CALL).
+  struct Busy { Busy() { apiBusyBegin(); } ~Busy() { apiBusyEnd(); } } busy;
   bool main = (c.flags & API_ON_MAIN) != 0;
   uint64_t timeout = c.timeoutMs ? c.timeoutMs : kDefaultTimeoutMs;
+  // Ocupado tambien si una on-main vencida sigue corriendo en el hilo principal (su casillero sigue Expired).
+  if (!gExpire.tryBegin(c.reqId, nowMs() + timeout)) { sendStatus(c.gen, c.reqId, 1); return; }
   gCurGen.store(c.gen);
   gIsMain.store(main);
-  gExpire.tryBegin(c.reqId, nowMs() + timeout);
   clearInterrupt(jni);
 
   if (main) {
@@ -476,25 +475,25 @@ void runOne(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c) {
       gIsMain.store(false);
       return;
     }
-    { std::lock_guard<std::mutex> g(gMain.mu); gMain.cmd = c; gMain.done = false; }
+    { std::lock_guard<std::mutex> g(gMain.mu); gMain.cmd = c; gMain.runningId = ~0ull; }
     mainRunPost(ti, jni, c.reqId);
-    bool done;
+    bool done, running;
     {
       std::unique_lock<std::mutex> lk(gMain.mu);
-      gMain.cv.wait_for(lk, std::chrono::milliseconds(timeout + 2000), [&] { return gMain.done; });
-      done = gMain.done;
+      gMain.cv.wait_for(lk, std::chrono::milliseconds(timeout + 2000), [&] { return gMain.doneId == c.reqId; });
+      done = gMain.doneId == c.reqId;
+      running = gMain.runningId == c.reqId;
     }
     if (!done) {  // el hilo principal no la corrio a tiempo (el vigia no toca el main): se vence aqui
       uint32_t id;
       if (gExpire.expireIfDue(nowMs(), id)) sendStatus(c.gen, c.reqId, ST_TIMEOUT);
       mainRunCancel(ti, jni, c.reqId);  // que no corra tarde: nada que escribir a un casillero reusado
-      gExpire.finish(c.reqId);
+      // Si ya corre en el main, el casillero sigue ocupado hasta que onMain->complete() lo cierre (no se acepta otra).
+      if (!running) gExpire.finish(c.reqId);
     }
   } else {
-    apiBusyBegin();
     CallOut out;
     invoke(ti, jni, c, out);
-    apiBusyEnd();
     complete(c, out);
   }
   gIsMain.store(false);

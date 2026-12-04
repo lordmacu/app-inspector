@@ -710,3 +710,157 @@ TEST_CASE("AGENT_CAPS con 0 bits tambien se manda en cada conexion y las tramas 
   CHECK(insp::countLostFrames(pend, 0).total() == 0);
   CHECK(types(pend) == std::vector<int>{insp::MSG_AGENT_CAPS, insp::MSG_HEAP_OBJECT});
 }
+
+// --- Cliente vivo pero lento: el emisor no bloquea y las respuestas adelantan a la traza encolada ---
+
+namespace {
+// Productor de tramas HOOK de `size` bytes en un hilo propio (su ring); se detiene con stop.
+struct HookFlood {
+  std::atomic<bool> stop{false};
+  std::thread th;
+  // withDefs: intercala METHOD_DEF como la traza real (cada metodo nuevo define su id entre los eventos).
+  explicit HookFlood(size_t size, bool withDefs = false) {
+    th = std::thread([this, size, withDefs] {
+      auto f = memFrame(size);
+      for (unsigned i = 0; !stop.load(); i++) {
+        f[4] = withDefs && i % 2 ? insp::MSG_METHOD_DEF : insp::MSG_HOOK;
+        if (!insp::emit(f.data(), f.size(), insp::Channel::Hooks)) std::this_thread::sleep_for(std::chrono::microseconds(200));
+      }
+    });
+  }
+  void join() { stop = true; th.join(); }
+};
+
+bool waitPend(size_t atLeast, int ms) {
+  auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  while (std::chrono::steady_clock::now() < until) {
+    if (insp::emitterPendBytes() >= atLeast || insp::emitterLagNs() > 300000000ull) return true;  // lag: envio bloqueante
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return false;
+}
+
+void drainQuiet(int fd) {  // lee hasta 300 ms sin datos
+  static uint8_t buf[1 << 16];
+  for (;;) {
+    pollfd pf{fd, POLLIN, 0};
+    if (poll(&pf, 1, 300) <= 0) return;
+    if (read(fd, buf, sizeof buf) <= 0) return;
+  }
+}
+}  // namespace
+
+TEST_CASE("cliente lento: una respuesta adelanta a la traza encolada y detras de las de control, sin envio bloqueante") {
+  insp::emitterResetHookDefsForTest();
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  int small = 64 * 1024;  // buffer de socket chico: lo que va delante de B en el kernel es poco
+  setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof small);
+  setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+  insp::emitterAttach(sv[0]);
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  uint64_t gen = insp::emitterClientGen();
+  auto a = memFrame(64), b = memFrame(100);
+  CHECK(insp::emitterReply(gen, a.data(), a.size()));  // control ya encolada: B no puede pasarle delante
+  HookFlood flood(16 * 1024, true);
+  REQUIRE(waitPend(7u << 20, 10000));  // el cliente aun no lee: pend llega al tope
+  std::atomic<bool> stopReader{false};
+  std::vector<int> got;
+  std::atomic<long> bAtMs{-1};
+  auto t0 = std::chrono::steady_clock::now();
+  std::thread reader([&] {
+    std::vector<uint8_t> in;
+    static uint8_t buf[1 << 16];
+    size_t p = 0;
+    while (!stopReader.load()) {
+      pollfd pf{sv[1], POLLIN, 0};
+      if (poll(&pf, 1, 20) <= 0) continue;
+      ssize_t k = read(sv[1], buf, sizeof buf);
+      if (k <= 0) break;
+      in.insert(in.end(), buf, buf + k);
+      for (; p + 5 <= in.size();) {
+        size_t len = in[p] | in[p + 1] << 8 | in[p + 2] << 16 | static_cast<size_t>(in[p + 3]) << 24;
+        if (p + 4 + len > in.size()) break;
+        bool myDef = in[p + 4] == insp::MSG_HOOK_DEF && (in[p + 5] | in[p + 6] << 8) == 0x6123;
+        got.push_back(in[p + 4] == insp::MSG_HEAP_OBJECT ? (len == 60 ? 1000 : 1001) : myDef ? 2000 : in[p + 4]);  // 1000 = A, 1001 = B, 2000 = HOOK_DEF nuevo
+        if (len == 96 && bAtMs < 0)
+          bAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        p += 4 + len;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));  // ~3 MB/s
+    }
+  });
+  {  // como native-hook set: registra un HOOK_DEF nuevo justo antes de su respuesta; no debe mandarla al final de pend
+    std::vector<uint8_t> d;
+    insp::WireWriter w(d);
+    w.begin(insp::MSG_HOOK_DEF); w.u16(0x6123); w.str("nhook"); w.str("x"); w.end();
+    CHECK(insp::emitterRegisterHookDef(d.data(), d.size()));
+  }
+  CHECK(insp::emitterReply(gen, b.data(), b.size()));
+  for (int i = 0; i < 100 && bAtMs < 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(bAtMs >= 0);
+  INFO("bAtMs=" << bAtMs);
+  CHECK((bAtMs >= 0 && bAtMs < 1000));  // sin el arreglo espera detras de ~8 MiB (varios segundos a este ritmo)
+  flood.join();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  stopReader = true;
+  reader.join();
+  auto ia = std::find(got.begin(), got.end(), 1000), ib = std::find(got.begin(), got.end(), 1001);
+  CHECK(ia != got.end());
+  CHECK(ia < ib);  // A (control) no se reordena detras de B
+  auto idef = std::find(got.begin(), got.end(), 2000);
+  CHECK(idef != got.end());
+  CHECK(idef < ib);  // la definicion registrada antes de la respuesta llega antes que ella
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  close(sv[0]);
+  close(sv[1]);
+  insp::emitterResetHookDefsForTest();
+}
+
+TEST_CASE("cliente que no acepta ni un byte durante el plazo se da por muerto sin bloquear al emisor") {
+  insp::emitterResetHookDefsForTest();
+  insp::emitterSetStallNsForTest(500000000ull);
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  HookFlood flood(16 * 1024);
+  REQUIRE(waitPend(7u << 20, 10000));
+  uint64_t maxLag = 0;
+  auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500);
+  while (std::chrono::steady_clock::now() < until) {
+    maxLag = std::max(maxLag, insp::emitterLagNs());
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(maxLag < 1000000000ull);  // nunca atascado en un envio bloqueante
+  // El emisor cerro al cliente: tras lo ya en el buffer del socket, EOF.
+  bool eof = false;
+  static uint8_t buf[1 << 16];
+  for (int i = 0; i < 100 && !eof; i++) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    if (read(sv[1], buf, sizeof buf) <= 0) eof = true;
+  }
+  CHECK(eof);
+  flood.join();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  insp::emitterSetStallNsForTest(10000000000ull);
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  // Cliente siguiente: recibe (y descarta) el backlog que dejo el flood, para no contaminar otros tests.
+  int sw[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sw) == 0);
+  insp::emitterAttach(sw[0]);
+  drainQuiet(sw[1]);
+  shutdown(sw[0], SHUT_RDWR);
+  insp::emitterDetach(sw[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  for (int fd : {sv[0], sv[1], sw[0], sw[1]}) close(fd);
+  insp::emitterResetHookDefsForTest();
+}

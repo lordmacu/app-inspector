@@ -189,3 +189,18 @@ TEST_CASE("hookWireId: estáticos igual, dinámicos desde 0x4000") {
   CHECK(hookWireId(108 + 255, 108) == 0x40FF);
   CHECK(hookWireId(5, 0) == 0x4005);
 }
+
+#include "hooks.h"
+
+TEST_CASE("hookIdsForLoadedSig: filtra las firmas cargadas contra la tabla") {
+  std::unordered_map<std::string_view, std::vector<uint16_t>> full{{"Lorg/conscrypt/Foo;", {3, 4}}};
+  std::unordered_map<std::string_view, std::vector<uint16_t>> bare{{"org/conscrypt/Foo", {7}}};
+  const auto* a = hookIdsForLoadedSig(full, "Lorg/conscrypt/Foo;", true);
+  REQUIRE(a);
+  CHECK(a->size() == 2);
+  CHECK(hookIdsForLoadedSig(full, "Lorg/conscrypt/Bar;", true) == nullptr);
+  const auto* b = hookIdsForLoadedSig(bare, "Lorg/conscrypt/Foo;", false);
+  REQUIRE(b);
+  CHECK((*b)[0] == 7);
+  CHECK(hookIdsForLoadedSig(bare, "I", false) == nullptr);
+}

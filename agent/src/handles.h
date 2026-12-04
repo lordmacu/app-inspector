@@ -22,6 +22,8 @@ constexpr const char* kHandlesFull =
 // Tag del objeto (lo etiqueta si no tenia): una clase recibe su tag de clase del registro; otro objeto, un handle nuevo
 // anotado con gen. 0 si no hay lugar o JVMTI falla; *why (si no es nullptr) dice por que.
 jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen, const char** why = nullptr);
+// Objeto vivo con ese tag (referencia local nueva) o nullptr (tag 0, ya no existe o JVMTI falla).
+jobject objectForTag(jvmtiEnv* ti, JNIEnv* jni, jlong tag);
 // Borra los tags de los handles anotados con una generacion distinta de curGen (clientes que ya se fueron).
 void handlesClearOld(jvmtiEnv* ti, JNIEnv* jni, uint64_t curGen);
 

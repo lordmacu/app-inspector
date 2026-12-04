@@ -53,19 +53,9 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
                     d.prefaceDone = true
                 }
             }
-            while (!broken && d.buf.size >= 9) {
-                val len = ((d.buf[0].toInt() and 0xff) shl 16) or ((d.buf[1].toInt() and 0xff) shl 8) or (d.buf[2].toInt() and 0xff)
-                if (len > d.maxFrame) { broken = true; break }
-                if (d.buf.size < 9 + len) break
-                val type = d.buf[3].toInt() and 0xff
-                val flags = d.buf[4].toInt() and 0xff
-                val sid = ((d.buf[5].toInt() and 0x7f) shl 24) or ((d.buf[6].toInt() and 0xff) shl 16) or
-                    ((d.buf[7].toInt() and 0xff) shl 8) or (d.buf[8].toInt() and 0xff)
-                val hdr = d.buf.take(9)
-                val payload = d.buf.take(len)
-                curFrame = outgoing to (hdr + payload)
-                frame(d, outgoing, type, flags, sid, payload, ts, out)
-                curFrame = null
+            pump(d, outgoing, ts, out)
+            if (truncated && !broken) {
+                if (fillCut(d, missing)) pump(d, outgoing, ts, out) else broken = true // hueco: sin sincronía de frames ni de HPACK
             }
         } catch (e: HpackException) {
             broken = true
@@ -76,9 +66,38 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
             for ((i, dd) in dirs.withIndex()) dd.contBlock?.let { lost += (i == 1) to it.toByteArray() }
             for (dd in dirs) dd.contBlock = null
         }
-        if (truncated) broken = true // hueco: no se puede seguir la sincronía de frames ni de HPACK
         return out
     }
+
+    private fun pump(d: Dir, outgoing: Boolean, ts: Long, out: MutableList<NetItem>) {
+        while (!broken && d.buf.size >= 9) {
+            val len = ((d.buf[0].toInt() and 0xff) shl 16) or ((d.buf[1].toInt() and 0xff) shl 8) or (d.buf[2].toInt() and 0xff)
+            if (len > d.maxFrame) { broken = true; break }
+            if (d.buf.size < 9 + len) break
+            val type = d.buf[3].toInt() and 0xff
+            val flags = d.buf[4].toInt() and 0xff
+            val sid = ((d.buf[5].toInt() and 0x7f) shl 24) or ((d.buf[6].toInt() and 0xff) shl 16) or
+                ((d.buf[7].toInt() and 0xff) shl 8) or (d.buf[8].toInt() and 0xff)
+            val hdr = d.buf.take(9)
+            val payload = d.buf.take(len)
+            curFrame = outgoing to (hdr + payload)
+            frame(d, outgoing, type, flags, sid, payload, ts, out)
+            curFrame = null
+        }
+    }
+
+    /** El recorte cae dentro del payload de un DATA (HPACK no se ve afectado): se rellena con ceros y el stream sale truncado. */
+    private fun fillCut(d: Dir, missing: Long): Boolean {
+        if (missing <= 0 || d.buf.size < 9 || d.buf[3].toInt() != 0) return false
+        val len = ((d.buf[0].toInt() and 0xff) shl 16) or ((d.buf[1].toInt() and 0xff) shl 8) or (d.buf[2].toInt() and 0xff)
+        if (missing > 9L + len - d.buf.size) return false
+        cutStreams += ((d.buf[5].toInt() and 0x7f) shl 24) or ((d.buf[6].toInt() and 0xff) shl 16) or
+            ((d.buf[7].toInt() and 0xff) shl 8) or (d.buf[8].toInt() and 0xff)
+        d.buf.append(ByteArray(missing.toInt()))
+        return true
+    }
+
+    private val cutStreams = HashSet<Int>()
 
     private fun frame(d: Dir, outgoing: Boolean, type: Int, flags: Int, sid: Int, p: ByteArray, ts: Long, out: MutableList<NetItem>) {
         frames++
@@ -211,6 +230,9 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
     private fun endStream(s: Stream, outgoing: Boolean, ts: Long, out: MutableList<NetItem>) {
         s.endTs = ts
         if (outgoing) s.reqEnded = true else s.respEnded = true
+        // Aceptable con truncated=false: el trailer grpc-status marca la llamada como completa (la mitad del cliente ya no aporta nada).
+        // gRPC: el trailer del servidor cierra la llamada aunque el cliente no haya cerrado su mitad (streams largos como Firestore Listen)
+        if (!outgoing && !s.reqEnded && s.respHeaders.header("content-type")?.lowercase()?.startsWith("application/grpc") == true) s.reqEnded = true
         if (s.reqEnded && s.respEnded) emit(s, false, out)
     }
 
@@ -218,6 +240,20 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         streams.remove(s.id)
         closed.add(s.id)
         if (closed.size > 4096) closed.remove(closed.first())
+        build(s, truncated, out)
+    }
+
+    private fun isGrpc(s: Stream) =
+        (s.respHeaders.header("content-type") ?: s.reqHeaders.header("content-type"))?.lowercase()?.startsWith("application/grpc") == true
+
+    /** Instantánea truncada de los streams gRPC abiertos, sin cerrarlos (h2 normal y el resto no se tocan). */
+    override fun flushOpenGrpc(): List<NetItem> {
+        val out = ArrayList<NetItem>()
+        for (s in streams.values) if (isGrpc(s)) build(s, true, out)
+        return out
+    }
+
+    private fun build(s: Stream, truncated: Boolean, out: MutableList<NetItem>) {
         if (s.reqHeaders.isEmpty() && s.respHeaders.isEmpty()) return
         val method = s.reqHeaders.header(":method") ?: ""
         val path = s.reqHeaders.header(":path") ?: ""
@@ -229,7 +265,7 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         out += HttpExchange(
             connId, method, url, s.respHeaders.header(":status")?.toIntOrNull() ?: 0,
             s.reqHeaders, s.respHeaders, q.body, p.body, s.startTs, s.endTs,
-            truncated || !s.respEnded || !s.reqEnded || s.reqBody.overflow || s.respBody.overflow || q.truncated || p.truncated,
+            truncated || s.id in cutStreams || !s.respEnded || !s.reqEnded || s.reqBody.overflow || s.respBody.overflow || q.truncated || p.truncated,
             "h2", q.decoded, p.decoded,
         )
     }

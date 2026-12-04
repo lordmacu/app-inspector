@@ -1,6 +1,6 @@
 # Ganchos nativos arbitrarios (`native-hook`)
 
-Enganchar **cualquier** función nativa de cualquier `.so` del proceso objetivo —localizada por **patrón de bytes** o por dirección— y, en cada llamada, **volcar los registros de argumentos (x0..x7) y la memoria que apuntan**. General y reutilizable: no es específico de ninguna app. El AES de BoringSSL es solo el patrón de ejemplo.
+Enganchar **cualquier** función nativa de cualquier `.so` del proceso objetivo —localizada por **patrón de bytes** o por dirección— y, en cada llamada, **volcar registros (x0..x30, sp, pc) y la memoria que apuntan**. General y reutilizable: no es específico de ninguna app. El AES de BoringSSL es solo el patrón de ejemplo.
 
 Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (el mismo que usa la captura de TLS nativa) y el camino de emisión nativa pura (sin JNI, thread-safe) del canal de ganchos.
 
@@ -34,11 +34,15 @@ Cada llamada a una función enganchada emite un evento de sesión de categoría 
 
 Además cada disparo va a `logcat` (`LOGI`, etiqueta `inspector`, `nhook#<id> ...`).
 
-## El truco del trampolín (sin ensamblador) y su límite
+## Cómo engancha el modo inline (DobbyInstrument)
 
-El *fake* de cada ranura se declara como `uintptr_t fake(uintptr_t a0, …, uintptr_t a7)`. Por la convención de llamada de ARM64 (AAPCS), esos 8 parámetros **son** los registros `x0..x7` tal cual los pasó el llamador: no hace falta ensamblador para capturarlos. El fake (a) emite el evento con los registros pedidos y el deref opcional y (b) llama al original `orig(a0..a7)` y devuelve su valor (los registros que la función real no use se ignoran; para `x0..x7` no hay argumentos en pila que limpiar).
+El modo inline usa `DobbyInstrument(address, pre_handler)`: Dobby parchea el prólogo de la función con un salto a un puente que guarda el **contexto completo de registros**, llama a nuestro pre-handler (que emite el evento) y luego **reanuda la función ORIGINAL intacta** (instrucciones reubicadas). No hay *fake* ni llamada a un `orig`: la función corre con los registros (incluido `x8`, el retorno de structs grandes), `v0..v7` (float/double) y la pila de argumentos exactamente como los dejó el llamador. Por eso ya sirve para funciones que devuelven `std::string`/structs, reciben `float`/`double` o tienen más de 8 argumentos.
 
-**Límite:** solo se capturan **x0..x7** (los registros de argumentos; cubren los args de casi toda función). `x8..x30` **no** se capturan: harían falta un trampolín en ensamblador. El truco es correcto en **arm64** (el dispositivo); en x86_64 el agente compila pero esta función solo se valida en arm64.
+**Registros disponibles** (mismo formato que `--hw`): `x0..x28`, `x29` (fp), `x30` (lr), `x31` = `sp` y `x32` = `pc` (la dirección enganchada). Se vuelcan como `xN=0x…`. El pre-handler solo **lee** el contexto (no modifica registros ni retorno). Los registros de coma flotante `v0..v7` no se vuelcan. En x86_64 el agente compila pero esta función solo se valida en arm64.
+
+**Anti-tamper:** el modo inline sigue **modificando `.text`** de la función; un chequeo de integridad del código lo detecta. Para código que se auto-verifica usa **`--hw`** (breakpoint de hardware, no toca el código).
+
+El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `malloc`/`write`/`memcpy` que el propio registro dispara no vuelve a emitir (guardia por hilo), y tampoco emite en un hilo que el agente está usando (`inspector_call`, armado de un evento). `clear` restaura el código (`DobbyDestroy`) y espera a que salgan los hilos que ya estaban dentro del pre-handler antes de liberar la ranura.
 
 ## Localización por patrón
 
@@ -46,7 +50,7 @@ El *fake* de cada ranura se declara como `uintptr_t fake(uintptr_t a0, …, uint
 
 ## Ranuras y permiso
 
-- Hasta **8** ganchos nativos a la vez (ranuras estáticas `fake_0..fake_7`; Dobby necesita un fake distinto por dirección). *shortcut: máx 8 hooks nativos a la vez; subir `kNhookSlots` si hace falta.*
+- Hasta **8** ganchos nativos a la vez (ranuras estáticas). *shortcut: máx 8 hooks nativos a la vez; subir `kNhookSlots` si hace falta.*
 - `set` está detrás del permiso **«Permitir intervenir»** del paquete (reusa la compuerta de la fase 7: parchea código de la app → es intervención). Actívalo con `iv <pkg> allow on` **y relanza la app** (el permiso se escribe en el arranque). `list`/`clear` no requieren el permiso. El agente lo re-enfuerza (responde "no permitido" sin el permiso), no solo la PC.
 - Validaciones: patrón 1..64 B, deref ≤ 256 B por registro, ≤ 8 ranuras, la dirección debe caer en una región ejecutable.
 

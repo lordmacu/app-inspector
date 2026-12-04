@@ -11,8 +11,8 @@ namespace insp {
 
 constexpr size_t kNhookMaxPattern = 64;   // bytes del patron (1..64)
 constexpr uint16_t kNhookMaxDeref = 256;  // bytes derefeados por registro (tope)
-constexpr uint8_t kNhookMaxReg = 7;       // solo x0..x7 (el truco AAPCS no captura x8..x30)
-constexpr uint8_t kNhookMaxRegHw = 32;  // modo hardware: x0..x30, sp=31, pc=32
+constexpr uint8_t kNhookMaxReg = 7;       // registros por defecto (sin --dump) y tope del parser si no se indica otro: x0..x7
+constexpr uint8_t kNhookMaxRegHw = 32;  // tope real de inline (DobbyInstrument) y hw: x0..x30, sp=31, pc=32
 constexpr size_t kNhookSlots = 8;         // ganchos nativos concurrentes
 
 // Un registro a volcar: `reg` en 0..7 (x0..x7), `bytes` en 0..256 (0 = solo el valor del registro).
@@ -27,7 +27,7 @@ bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out);
 
 // "x0:32,x1:16" -> [{0,32},{1,16}]; "x0" (sin :n) = solo el valor del registro (bytes 0). Vacio = x0..x7 sin deref.
 // false (con el motivo en `err`) si un registro no es x0..x7, un deref pasa de 256, o la sintaxis no cuadra.
-// `maxReg` = mayor registro admitido (kNhookMaxReg inline; kNhookMaxRegHw acepta tambien xN hasta 30, sp y pc).
+// `maxReg` = mayor registro admitido (kNhookMaxReg = x0..x7; kNhookMaxRegHw acepta xN hasta 30, sp y pc: lo usan inline y hw).
 bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg = kNhookMaxReg);
 
 enum class NhookLocKind : uint8_t { Pattern, Absolute, ModuleOffset };
@@ -52,5 +52,18 @@ std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat
 
 // true si `addr` (de `len` bytes) cae entero en una region ejecutable de /proc/self/maps. Puro.
 bool rangeExecutable(std::string_view maps, uint64_t addr, uint64_t len);
+
+// arm64: instrucciones de 4 bytes; enganchar a mitad de una rompe el codigo (SIGILL/SIGSEGV). En x86_64 la longitud
+// es variable y no se puede comprobar aqui (1).
+#if defined(__aarch64__)
+constexpr uint64_t kNhookInsnAlign = 4;
+#else
+constexpr uint64_t kNhookInsnAlign = 1;
+#endif
+constexpr uint64_t kNhookPatchBytes = 16;  // lo que DobbyInstrument reescribe como mucho en el inicio del gancho
+
+// "" si `addr` se puede enganchar (alineada y con el tramo que se toca ejecutable: 16 B inline, una instruccion hw);
+// si no, el motivo para el usuario. Puro.
+std::string nhookAddrProblem(std::string_view maps, uint64_t addr, bool hw, uint64_t align = kNhookInsnAlign);
 
 }  // namespace insp

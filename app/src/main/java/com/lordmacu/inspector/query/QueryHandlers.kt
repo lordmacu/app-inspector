@@ -375,15 +375,22 @@ open class QueryHandlers(
         return "{\"inspectorUid\":$inspectorUid,\"apps\":[$rows]}".toByteArray()
     }
 
-    /** Solo cambia el ajuste; con `on` y la app abierta hay que relanzarla para que el agente lo lea. */
-    open fun allowCall(pkg: String, on: Boolean): ByteArray {
+    /** Respuesta al encender desde la PC: queda pendiente de confirmar en el teléfono (o no hay cómo avisar). */
+    private fun pendingReply(out: GrantGate.Outcome): ByteArray {
+        if (out == GrantGate.Outcome.NO_NOTIFICATIONS) throw QueryException("activa las notificaciones del Inspector o hazlo en la app")
+        return "{\"relaunch\":false,\"pending\":true,\"message\":\"confirma en el teléfono\"}".toByteArray()
+    }
+
+    /** Solo cambia el ajuste (desde la PC, encender pide confirmar en el teléfono); con `on` y la app abierta hay que relanzarla para que el agente lo lea. */
+    open fun allowCall(pkg: String, on: Boolean, fromPc: Boolean = false): ByteArray {
         val settings = com.lordmacu.inspector.store.InspectorSettings.getInstance(context)
         // solo apps que existen: si no, cualquier nombre con forma válida ensuciaría el almacén
         val known = pkg.length <= 255 && (runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess ||
             pkg in SessionStores.knownPackages(context) ||
             runBlocking { pkg in settings.enabledApps.first() || (!on && pkg in settings.allowCallApps()) })  // apagar uno ya guardado siempre se puede
         if (!known) throw QueryException("app no instalada: $pkg")
-        runBlocking { settings.setAllowCall(pkg, on) }
+        val out = runBlocking { GrantGates.get(context).set(pkg, GrantKind.CALL, on, fromPc) }
+        if (out != GrantGate.Outcome.APPLIED) return pendingReply(out)
         val live = InspectorConnection.service.value?.live?.value?.get(pkg) != null
         return "{\"relaunch\":${on && live}}".toByteArray()
     }
@@ -405,15 +412,18 @@ open class QueryHandlers(
         return ("{\"maxMs\":${s.maxMs},\"p99Ms\":${s.p99Ms},\"over15ms\":${s.over15},\"count\":${s.count}}").toByteArray()
     }
 
-    open fun launch(pkg: String, trace: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false): ByteArray {
+    open fun launch(pkg: String, trace: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = ""): ByteArray {
         // Solo espera al enlace con el servicio: el arranque de la app sigue en el controlador (estado en `screen`/la burbuja).
-        val bound = runBlocking { withTimeoutOrNull(5_000) { InspectorConnection.launch(context, pkg, trace, traceMain, nativeTls); true } }
+        val bound = runBlocking { withTimeoutOrNull(5_000) { InspectorConnection.launch(context, pkg, trace, traceMain, nativeTls, memCap); true } }
             ?: throw QueryException("el servicio del Inspector no respondió en 5 s")
         val state = (InspectorConnection.service.value?.live?.value?.get(pkg)?.state ?: SessionState.STARTING).name.lowercase()
         return "{\"pkg\":${Json.quote(pkg)},\"trace\":$trace,\"started\":$bound,\"state\":${Json.quote(state)}}".toByteArray()
     }
 
     open fun reconnect(pkg: String, pid: Int): ByteArray {
+        // como launch (el daemon da not-enabled): sin esto una app deshabilitada con agente vivo seguía inspeccionable
+        val settings = com.lordmacu.inspector.store.InspectorSettings.getInstance(context)
+        if (pkg !in runBlocking { settings.enabledApps.first() }) throw QueryException("$pkg no está habilitada en el Inspector")
         val svc = service()
         svc.reconnect(pkg, pid)
         return "{\"pkg\":${Json.quote(pkg)},\"pid\":$pid,\"started\":true}".toByteArray()
@@ -569,6 +579,7 @@ open class QueryHandlers(
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
+            if (req.hw) com.lordmacu.inspector.daemon.DaemonClient().perf(true) // --hw necesita paranoid bajo; el daemon lo restaura al salir
             val (repo, sid) = memoryRepo(req.pkg)
             val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw) }
             NativeMem.hookSetJson(sid, r.id, r.address, r.desc)
@@ -784,6 +795,7 @@ open class QueryHandlers(
             after = page.last().seq
         }
         state.flushIdle()
+        state.flushOpenGrpc()
         return state.entries.mapNotNull { (it.item as? HttpExchange)?.let { x -> it.id to x } }
     }
 
@@ -874,15 +886,16 @@ open class QueryHandlers(
         }
     }
 
-    open fun iv(req: QueryRequest.Iv): ByteArray = when (req.op) {
+    open fun iv(req: QueryRequest.Iv, fromPc: Boolean = false): ByteArray = when (req.op) {
         "status" -> InterventionJson.state(ivRepo(req.pkg).also { it.refresh() }.state.value, nowMs()).toByteArray()
         "undo-all" -> { val r = ivRepo(req.pkg); iv { r.undoAll() }; "{\"undone\":true}".toByteArray() }  // siempre, con el permiso apagado también
         "allow" -> {
             val svc = service()
-            iv { svc.setIntervene(req.pkg, req.on) }
-            svc.interventions(req.pkg)?.logAllowChange(req.on)
-            val relaunch = req.on && svc.interventions(req.pkg)?.also { it.refresh() }?.state?.value?.pendingRelaunch == true
-            "{\"allowed\":${req.on},\"relaunch\":$relaunch}".toByteArray()
+            val out = iv { GrantGates.get(context).set(req.pkg, GrantKind.INTERVENE, req.on, fromPc) }
+            if (out != GrantGate.Outcome.APPLIED) pendingReply(out) else {
+                val relaunch = req.on && svc.interventions(req.pkg)?.also { it.refresh() }?.state?.value?.pendingRelaunch == true
+                "{\"allowed\":${req.on},\"relaunch\":$relaunch}".toByteArray()
+            }
         }
         else -> {
             val svc = service()

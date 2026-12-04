@@ -7,6 +7,8 @@ internal interface ConnDecoder {
     fun feed(outgoing: Boolean, bytes: ByteArray, ts: Long, truncated: Boolean, missing: Long = 0): List<NetItem>
     /** Emite lo que quede abierto como truncado y libera recursos. */
     fun close(): List<NetItem>
+    /** Copia (sin cerrar) de los streams gRPC aún abiertos, como truncados; solo h2 la implementa. */
+    fun flushOpenGrpc(): List<NetItem> = emptyList()
     /** Bytes recibidos que no llegaron a decodificarse (para volcarlos como crudos). */
     fun leftover(): List<Pair<Boolean, ByteArray>>
 }
@@ -88,6 +90,11 @@ internal class Http1Parser(private val connId: Long, private val tls: Boolean) :
                 s.cut = true
                 s.remaining -= missing
                 if (s.remaining == 0L) { finish(s, ts, out, true); process(s, ts, out) }
+            }
+            s.st == St.CHUNK_DATA && s.remaining >= missing -> {
+                s.cut = true
+                s.remaining -= missing
+                if (s.remaining == 0L) s.st = St.CHUNK_CRLF
             }
             else -> return false
         }

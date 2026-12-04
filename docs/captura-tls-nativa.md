@@ -36,8 +36,26 @@ GET  https://image.tmdb.org/t/p/w342/....jpg                   200 h2
 ```
 Funcionó pese al namespace del linker (libssl del apex) y pese al anti-tamper de la app (`libprotection.so`), porque se engancha la `libssl` **del sistema/compartida**, no las libs propias de la app.
 
+## Cliente nativo que cifra en su propia lib (`--memcap`, experimental)
+
+Algunas apps (p. ej. con Cronet propio) cifran dentro de **su** `.so` con un BoringSSL **stripped** (sin exportar `SSL_read`/`SSL_write`): el gancho por símbolo de `--native-tls` no lo encuentra, y ese tráfico sale invisible. Pero esa lib **mueve el claro con `memcpy`/`memmove` de libc**. `--memcap <módulo>` se cuelga de ahí:
+
+- Reescribe por **GOT** (acotado a ese módulo, no a todo el proceso) las entradas de `memcpy`/`memmove`/`__memcpy_chk` de la lib (`agent/src/elfgot.*`, `agent/src/memcap.*`).
+- Los buffers que **parecen HTTP o JSON en claro** (heurística genérica en una ventana de 512 B: línea `GET/POST… HTTP/1.x`, `HTTP/1.x …`, o apertura de JSON `{"`/`[{`; `agent/src/memcapfilter.*`) se emiten como **eventos sueltos de categoría `memcap`** (nombre `copy`), con los bytes como valor. **No** van a la tubería `net`: son fragmentos de `memcpy` sin identidad de conexión, así que el reensamblador HTTP de `net` los descartaría. Se ven con `events <pkg> live --category memcap` y se buscan con `find-value`.
+- No depende de símbolos ni de offsets de la app; solo de que use `memcpy` de libc. Se reintenta en cada carga de librerías (la lib puede aparecer tarde, al dar Play).
+
+Uso — **con `app-launch`** (crea la sesión que graba el canal; `ctl launch` directo inyecta pero **no** graba):
+```
+tools/ctl.ps1 app-launch com.x --native-tls --memcap libapp2_.so
+tools/ctl.ps1 events com.x live --category memcap    # los buffers en claro
+tools/ctl.ps1 find-value com.x live <algún-valor>    # dónde salió
+```
+Es **general** (cualquier cliente nativo con este patrón). **Validado** en Redmi (Android 12, arm64) contra `com.example.app2` (Cronet stripped): capturó enteras las peticiones firmadas `POST /v3/client/playback` y `POST /v3/client/movie-variants` con su cuerpo JSON (los cuerpos chicos caben en un solo `memcpy`; respuestas grandes salen fragmentadas en varios eventos).
+
+Límite de alcance: el flag `--memcap` está cableado por CLI (`app-launch`); la tool MCP (`inspector_launch`) y la UI web **no** lo exponen todavía. Para capturar también un proceso hijo (`:streaming`) hace falta que el hijo cargue la lib y sea enganchado; `app-launch` no pasa `--procs` (se reintenta por carga de librerías).
+
 ## Límites
-- **BoringSSL estático con símbolos ocultos**: si la app enlaza su propio BoringSSL stripped (sin exportar `SSL_read`/`SSL_write`), la resolución por símbolo no lo encuentra. Pendiente (requiere resolver por patrón/offset). Las apps que usan el BoringSSL del sistema/apex (Cronet, NDK) sí entran.
+- **BoringSSL estático con símbolos ocultos**: si la app enlaza su propio BoringSSL stripped (sin exportar `SSL_read`/`SSL_write`), la resolución por símbolo no lo encuentra. Alternativa: `--memcap <módulo>` (arriba), que se cuelga de las copias `memcpy`/`memmove` de esa lib en vez de BoringSSL. Las apps que usan el BoringSSL del sistema/apex (Cronet, NDK) ya entran por símbolo.
 - Solo se engancha la **primera copia** resuelta de cada símbolo.
 - `SSL_read_ex`/`SSL_write_ex`/`SSL_peek`/BIO no se enganchan (BoringSSL usa `SSL_read`/`SSL_write`).
 - El *inline hook* modifica el `.text` de la `libssl` del sistema (parche por-proceso con CoW). Un anti-tamper que vigile **sus propias** libs no lo detecta; uno que calcule checksum de la `libssl` del sistema sí podría.

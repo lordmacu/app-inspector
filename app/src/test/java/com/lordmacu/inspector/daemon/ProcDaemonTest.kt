@@ -50,6 +50,15 @@ class ProcDaemonTest {
         assertEquals(listOf("setprop", "wrap.com.x", ""), sh.setprops().last())
     }
 
+    @Test fun webviewdbgReachesEveryProcess() {
+        val sh = procShell(mapOf("com.x" to "77\n"), "0: @inspector.77\n", launchBefore = "")
+        val files = HashMap<String, String>()
+        assertEquals("ok 77", dm(sh, registry(), Clock(), files).handle("launch com.x 1 procs=com.x:remoto webviewdbg=1", 10213))
+        assertEquals(2, files.values.count { it.contains(";webviewdbg=1") })
+        assertTrue(files.values.any { it.contains("proc=com.x;") })
+        assertTrue(files.values.any { it.contains("proc=com.x:remoto;") })
+    }
+
     @Test fun badProcessRejected() {
         val many = (1..9).joinToString(",") { "com.x:p$it" }
         for (p in listOf("com.x:../a", "otro.pkg:x", "otro.pkg", "com.x:", "", "com.x:a,,com.x:b", "com.x", "com.x:a,com.x:a", many)) {

@@ -21,6 +21,16 @@ std::vector<std::pair<jlong, uint64_t>> gNoted;  // (handle, generacion)
 
 jlong handleNext() noexcept { return gNext.fetch_add(1, std::memory_order_relaxed); }
 
+jobject objectForTag(jvmtiEnv* ti, JNIEnv* jni, jlong tag) {
+  jint n = 0;
+  jobject* objs = nullptr;
+  if (tag == 0 || ti->GetObjectsWithTags(1, &tag, &n, &objs, nullptr) != JVMTI_ERROR_NONE) return nullptr;
+  jobject o = n > 0 ? objs[0] : nullptr;
+  for (jint i = 1; i < n; i++) jni->DeleteLocalRef(objs[i]);
+  if (objs) ti->Deallocate(reinterpret_cast<unsigned char*>(objs));
+  return o;
+}
+
 size_t handlesRoom() { std::lock_guard<std::mutex> g(gNotedMu); return gNoted.size() >= kMaxHandles ? 0 : kMaxHandles - gNoted.size(); }
 
 void handlesNote(jlong handle, uint64_t gen) { std::lock_guard<std::mutex> g(gNotedMu); gNoted.emplace_back(handle, gen); }

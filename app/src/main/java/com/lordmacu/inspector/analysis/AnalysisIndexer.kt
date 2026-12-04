@@ -127,7 +127,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
         withContext(AnalysisDispatcher.dispatcher) { run(isCancelled, progress, uptoEventSeq, uptoHookSeq) }
     }
 
-    private class Row(val ended: Boolean, val eventTotal: Long, val hookTotal: Long, val eventMark: Long, val hookMark: Long)
+    private class Row(val ended: Boolean, val eventTotal: Long, val hookTotal: Long, val eventMark: Long, val hookMark: Long, val fmt: Long = 0)
     private fun stopResult(): IndexResult = if (stoppedByDelete) IndexResult.SessionDeleted else IndexResult.Cancelled
 
     /**
@@ -144,8 +144,8 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     private class Stopped : RuntimeException()
 
     private fun row(db: SQLiteDatabase): Row? = db.rawQuery(
-        "SELECT ended_at IS NOT NULL, event_count, hook_count, ana_event_seq, ana_hook_seq FROM sessions WHERE id=?", arrayOf("$sessionId"),
-    ).use { c -> if (c.moveToFirst()) Row(c.getInt(0) != 0, c.getLong(1), c.getLong(2), c.getLong(3), c.getLong(4)) else null }
+        "SELECT ended_at IS NOT NULL, event_count, hook_count, ana_event_seq, ana_hook_seq, ana_fmt FROM sessions WHERE id=?", arrayOf("$sessionId"),
+    ).use { c -> if (c.moveToFirst()) Row(c.getInt(0) != 0, c.getLong(1), c.getLong(2), c.getLong(3), c.getLong(4), c.getLong(5)) else null }
 
     private suspend fun run(isCancelled: () -> Boolean, progress: (Float) -> Unit, uptoE: Long, uptoH: Long): IndexResult {
         if (stopped) return stopResult()
@@ -153,7 +153,8 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
         try {
             if (!started) {
                 val r = row(db) ?: return IndexResult.SessionDeleted
-                val complete = r.ended && r.eventMark >= r.eventTotal && r.hookMark >= r.hookTotal
+                // formato viejo (o sin versión): el índice de red usaba otro docid; se reconstruye entero, nunca se mezclan formatos
+                val complete = r.ended && r.eventMark >= r.eventTotal && r.hookMark >= r.hookTotal && r.fmt == INDEX_FORMAT
                 resetMemory()  // siempre: una instancia nueva o fallida no confía en su memoria
                 if (complete) {
                     finished = true
@@ -256,8 +257,10 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
     private fun emit(item: NetItem, seq: Long) {
         if (item !is HttpExchange) return
         val s = if (closeSeq >= 0) ++closeSeq else seq
-        netRows += NetSummarizer.row(nextNetId++, s, item)
-        ValueExtractor.fromExchange(s, item).forEach(::addDoc)
+        // El docid de red lleva el id de net_x (único por intercambio), no el seq: un gancho puede completar varios intercambios.
+        val id = nextNetId++
+        netRows += NetSummarizer.row(id, s, item)
+        ValueExtractor.fromExchange(id, item).forEach(::addDoc)
     }
 
     /**
@@ -382,7 +385,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
         store.deleteAnalysisRowsBatched(sessionId)
         inWrite(db) {
             AnalysisSchema.renameValFtsToGone(db, sessionId)
-            db.execSQL("UPDATE sessions SET ana_event_seq=0, ana_hook_seq=0 WHERE id=?", arrayOf<Any>(sessionId))
+            db.execSQL("UPDATE sessions SET ana_event_seq=0, ana_hook_seq=0, ana_fmt=? WHERE id=?", arrayOf<Any>(INDEX_FORMAT, sessionId))
             AnalysisSchema.ensureValFts(db, sessionId)
         }
         AnalysisSchema.sweepGone(db)
@@ -391,6 +394,8 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
 
     companion object {
         const val MAX_CONNS = 256
+        /** 2 = docid de red por id de net_x (1/0 = por seq de gancho). Súbelo si cambia el formato de docid. */
+        const val INDEX_FORMAT = 2L
         // Tope de texto por transacción del FTS (I3): [writeDocsAndMarks] trocea para que NINGÚN INSERT pase de esto,
         // incluso un cuerpo HTTP grande o el vaciado de closeAll. Medido ~1.5 ms/KiB → 8 KiB ≈ ≤12 ms de trabajo de
         // inserción por transacción. shortcut: el TIEMPO total con el bloqueo puede superar 15 ms por el autocheckpoint

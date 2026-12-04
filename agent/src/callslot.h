@@ -32,8 +32,10 @@ class CallSlot {
   // Cierra la llamada reqId: Reply si llego a tiempo; LateDiscard si el vigia ya respondio status 12.
   Finish finish(uint32_t reqId) {
     std::lock_guard<std::mutex> g(mu_);
+    // reqId ajeno (llamada vencida y ya reemplazada): no responde ni toca el casillero de la otra.
+    if (state_ == Idle || reqId != reqId_) return Finish::LateDiscard;
     Finish r = (state_ == Expired) ? Finish::LateDiscard : Finish::Reply;
-    if (state_ != Idle && reqId == reqId_) state_ = Idle;
+    state_ = Idle;
     return r;
   }
 

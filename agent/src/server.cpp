@@ -5,6 +5,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -137,6 +138,7 @@ void readCommands(int fd, const ServerHooks& h) {
       }
       default: break;  // comando desconocido: se ignora
     }
+    std::fill(b.begin(), b.end(), 0);  // el patron de un native-find no debe quedar en la memoria que el propio comando escanea
     if (b.capacity() > kMaxCommand) std::vector<uint8_t>().swap(b);  // no retener los 4 MiB de un 0x93
   }
 }

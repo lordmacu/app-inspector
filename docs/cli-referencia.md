@@ -48,7 +48,7 @@ Los comandos que cambian la app (`call`, `bp`, `rule`, `net-rule`, `iv`) exigen 
 Lanza una app con el inspector (la mata y la arranca con el agente cargado). Habla con `inspectord`.
 
 ```
-launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>]
+launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] [--memcap <módulo>]
 ```
 
 - `--trace`: grabar la traza de métodos desde el arranque.
@@ -56,6 +56,7 @@ launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] 
 - `--include <prefijo>`: prefijo de clases a trazar; se repite. (El daemon admite hasta 32, con alfabeto `A-Za-z0-9_.$`, máx. 128 caracteres.)
 - `--cfg <archivo>`: archivo de arranque en el dispositivo (líneas `hook <línea>`, `inc <p>`, `exc <p>`; lo escribe `plan`). Máx. 256 KiB, UTF-8 válido, archivo regular.
 - `--procs <p1,p2>`: procesos secundarios de la app a inyectar, separados por coma.
+- `--memcap <módulo>`: captura el claro HTTP de un cliente **nativo que cifra en su propia lib** (Cronet/BoringSSL sin símbolos, donde `--native-tls` no llega). Engancha por GOT `memcpy`/`memmove` **de ese módulo** (p. ej. `libapp2_.so`) y emite los buffers que parecen HTTP/JSON como eventos **`events --category memcap`** (no van a `net`). Para que se graben usa **`app-launch --memcap`**, no `launch` directo. Nombre de `.so` con alfabeto `A-Za-z0-9_.+-`, máx. 128. Validado en dispositivo. Ver [`captura-tls-nativa.md`](captura-tls-nativa.md).
 
 ```powershell
 tools\ctl.ps1 launch com.arkiv.player.light --trace --exc 2 --include com.arkiv.
@@ -65,11 +66,12 @@ tools\ctl.ps1 launch com.arkiv.player.light --trace --exc 2 --include com.arkiv.
 Pide **a la app Inspector** (no al daemon) que lance una app; necesita el servicio de accesibilidad activo.
 
 ```
-app-launch <pkg> [--trace] [--native-tls]
+app-launch <pkg> [--trace] [--native-tls] [--memcap <módulo>]
 ```
 
 - `--trace`: traza desde el arranque (internamente `launch <pkg> 1`; sin el flag, `0`).
 - `--native-tls`: captura el TLS **nativo** (BoringSSL/Cronet) que los ganchos Java no ven; apagada por defecto. Úsala **sin** `--trace` (modo liviano). Ver [`captura-tls-nativa.md`](captura-tls-nativa.md).
+- `--memcap <módulo>`: captura el claro de un cliente nativo que cifra en su propia lib (GOT hook de `memcpy`), como eventos `events --category memcap`. Ver [`captura-tls-nativa.md`](captura-tls-nativa.md). Esta es la ruta que **graba** (el `launch` directo no).
 - **Próximo:** el flag `--main` (incluir el hilo principal/UI en la traza) llega con la rama `feat-trace-main`; **este código no lo acepta** (dar `--main` produce el `usage`).
 
 ```powershell
@@ -116,6 +118,8 @@ apps
 
 ### `allow-call`
 Enciende o apaga el permiso «Permitir llamar métodos» de una app (el mismo interruptor de la pantalla Apps). Se lee una vez por pedido: apagarlo a media llamada no la cancela.
+
+**Apagar** (`off`) es inmediato. **Encender** (`on`) desde la PC NO lo activa: queda una solicitud pendiente (2 min, repetir la renueva) y el teléfono muestra el aviso «La PC pide permitir llamar en <app>» con Permitir / Rechazar. La respuesta lleva `"pending":true` y `"message":"confirma en el teléfono"`; `apps` muestra `allowCallPending`. Si el Inspector no tiene permiso de notificaciones responde «activa las notificaciones del Inspector o hazlo en la app».
 
 ```
 allow-call <pkg> on|off
@@ -497,9 +501,13 @@ tools\ctl.ps1 call com.arkiv.player.light com.arkiv.Cfg.valor '[]' --on-new
 
 ---
 
+### WebView por CDP (`inspector_webview`, solo MCP)
+
+No es un comando de `ctl`: lo ofrece la herramienta MCP `inspector_webview` (ver [mcp-app-inspector.md](mcp-app-inspector.md)). Sirve para **cualquier app con WebView**, parametrizada por `pkg` o por `pid` (el del proceso del WebView, que puede no ser el principal): hace `adb forward` al socket DevTools (`webview_devtools_remote_<pid>`, o `<proceso>_devtools_remote`) y habla CDP. **Requiere el depurado del WebView habilitado** (`action=enable`, que usa `call`, o que la app ya lo active). Acciones: `enable`, `targets`, `eval`, `network`, `navigate`, `reload`, `close`.
+
 ## 7. Intervenir
 
-Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv allow on|off` desde la PC se salta el aviso de la burbuja y queda en `iv log`. Los textos van en `%XX`. Los comandos `bp`/`rule`/`iv` esperan hasta 75 s; `net-rule`, 40 s.
+Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv allow off` desde la PC es inmediato; `iv allow on` queda pendiente (`"pending":true`) hasta que se acepte el aviso «La PC pide permitir intervenir en <app>» en el teléfono (vence a los 2 min; `apps` muestra `interveneAllowPending`). Al activarse queda en `iv log`. Los textos van en `%XX`. Los comandos `bp`/`rule`/`iv` esperan hasta 75 s; `net-rule`, 40 s.
 
 ### `bp` (puntos de parada)
 
@@ -513,7 +521,7 @@ bp <pkg> set-local <parkId> <n> <slot> <valor>
 bp <pkg> wait [--timeout s]
 ```
 
-- `set`: crea un punto de parada. `--sig s` desambigua; `--line n` (≥ 1) para parar en una línea (sin él, en la entrada); `--once` se dispara una sola vez; `--main` solo en el hilo principal; `--timeout s` segundos antes de soltarlo solo (0 a 600; 0 = por defecto); `--if c` condición.
+- `set`: crea un punto de parada. `--sig s` desambigua; `--line n` (≥ 1) para parar en una línea (sin él, en la entrada); `--once` se dispara una sola vez; `--main` solo en el hilo principal; `--timeout s` segundos antes de soltarlo solo (0 a 600; 0 = por defecto); `--if c` condición (ver [Condiciones](#condiciones---if-de-bp-y-rule)).
 - `list` / `clear <id>`: listar / quitar (`id` 1 a 65534).
 - `resume <parkId|all> [over|into|out]`: continúa un hilo detenido (o todos con `all`). Sin modo continúa; `over` paso por encima, `into` entrar, `out` salir.
 - `frame <parkId> <n>`: variables del marco `n` (0 a 255) de un hilo detenido.
@@ -539,6 +547,46 @@ rule <pkg> clear <id>
 - `arg <n>`: cambia el argumento `n` (0 a 254) por `<valor>`.
 - `--sig s`, `--if c`, `--once`: como en `bp`.
 - `<valor>`: `99`, `1.5`, `true`, `null`, `"texto"` o `#handle`, siempre en `%XX` (por ejemplo `%22hola%22`, `%2312`).
+
+### Condiciones (`--if`) de `bp` y `rule`
+
+Una sola comparación, evaluada en cada disparo **antes** de parar o aplicar la regla. Si no se cumple, el disparo se ignora.
+
+```
+<origen> (==|!=) <literal>
+origen  = argN                                   parámetro N del método, desde 0 (sin contar this)
+        | argN.<campo>:<tipo>[.<campo>:<tipo>…]   campo de un parámetro objeto (1 a 3 saltos)
+        | this.<campo>:<tipo>[.<campo>:<tipo>…]   campo de la instancia (1 a 3 saltos; no vale en métodos static)
+literal = entero (int/long) | true | false | null | "texto" (escapes \" \ 
+ 	)
+```
+
+- **Leer campos del objeto:** `this.x` o `argN.x` siempre llevan el **descriptor JNI** del campo (`:I`, `:J`, `:Z`, `:Ljava/lang/String;`, `:[I`, `:La/B$C;`…). El campo se busca por nombre **y** descriptor en la clase real del objeto y sus superclases, y solo entre los campos de instancia (no estáticos). Los saltos intermedios deben ser objetos: `this.mItems:Ljava/util/List;.size:I==0`.
+- **Nombres ofuscados:** el campo se busca con el nombre que tiene en el dex. En una app con R8 usa el nombre ofuscado (`this.a:I`), no el del `mapping.txt`. Para ver los nombres reales usa `inspector_object`/`object` sobre una instancia, o `statics`.
+- **Cómo compara:**
+  - Entero contra `int/long/short/byte/char` (el `char` como su código) o contra `float/double` (por valor).
+  - `true`/`false` solo contra `boolean`.
+  - `"texto"` contra un `java.lang.String` (por contenido; contra `null` da falso).
+  - `null` contra cualquier objeto o String.
+- **Ilegible = no se cumple, también con `!=`.** Cuenta como ilegible un salto sobre `null`, un campo que no existe con ese nombre y descriptor, `this` en un método static, o tipos que no se comparan (un objeto contra `"texto"`, un `boolean` contra un entero).
+- **No existen** `&&`, `||`, `<`, `>`, decimales (`1.5`) ni hexadecimal (`0x10`). Mayúsculas y minúsculas importan (`TRUE` no es un literal).
+- `argN` fuera de rango se rechaza al dar de alta: "condición: el método no tiene el argumento N".
+- **Con `--line n`:** `argN` lee el registro del parámetro tal como está en esa línea. Si el método lo reasignó, o el compilador reutilizó ese registro para otra variable, se lee eso (o resulta ilegible). Para condiciones fiables usa la entrada del método (sin `--line`).
+- **En el CLI** la condición va en `%XX` (espacios → `%20`, `"` → `%22`, `;` → `%3B`, `(` → `%28`, `[` → `%5B`). El MCP (`condition`) y el panel web la codifican solos.
+- **Costo:** los campos se buscan con JVMTI en cada disparo, sin caché. En métodos muy calientes, una condición sobre campos cuesta más que una sobre `argN`.
+
+Ejemplos (sin codificar):
+
+```
+arg0 == 21
+arg1 != null
+arg0 == "user@x.com"
+this.token:Ljava/lang/String; != null
+this.mState:I == 3
+arg0.headers:Lokhttp3/Headers;.namesAndValues:[Ljava/lang/String; != null
+```
+
+Casos válidos e inválidos completos (compartidos por las pruebas de C++ y Kotlin): `agent/test/data/conditions.txt`.
 
 ```powershell
 tools\ctl.ps1 rule com.arkiv.player.light return com.arkiv.Premium.activo true
@@ -570,7 +618,7 @@ native-hook <pkg> list
 native-hook <pkg> clear <id|all>
 ```
 
-- `--dump`: registros a volcar (`reg:bytes`, deref ≤256). Inline: `x0..x7`. Con `--hw`: `x0..x30`, `sp`, `pc`.
+- `--dump`: registros a volcar (`reg:bytes`, deref ≤256). `x0..x30`, `sp`, `pc` (inline y `--hw`).
 - `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper; máx. ~6 a la vez). Sin él, inline-hook (rápido pero detectable).
 - Máx. 8 ganchos en total. Varios `--hw` (≤6) + `events --category nhook` por timestamp = traza nativa ordenada.
 

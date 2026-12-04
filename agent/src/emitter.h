@@ -155,6 +155,8 @@ void emitterResetHookDefsForTest();
 void emitterResetCapsForTest();
 // Solo tests: pide a emitterLoop que retorne al empezar su proxima vuelta (cierra su dup del cliente), para hacer join.
 void emitterStopForTest();
+// Solo tests: nanosegundos sin que el cliente acepte un solo byte (con envio pendiente) para darlo por muerto (10 s por defecto).
+void emitterSetStallNsForTest(uint64_t ns);
 #endif
 
 // true cuando el hilo ya corrio sus destructores thread_local (ART puede ejecutar Java despues, al desadjuntarlo):

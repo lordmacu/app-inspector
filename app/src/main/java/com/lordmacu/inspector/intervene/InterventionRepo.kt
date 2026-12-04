@@ -11,6 +11,8 @@ import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.InputValue
 import com.lordmacu.inspector.wire.IvLocal
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -66,10 +68,20 @@ class InterventionRepo(
         if (!ConditionText.isValid(cond)) throw InterventionException("La condición no es válida: «$cond»")
     }
 
-    private suspend fun send(cmd: (Int) -> ByteArray): AgentMessage.ReplyStatus {
-        val st = try { rpc.ivCommand(cmd) } catch (e: MemoryException) { throw InterventionException(e.message ?: "El agente no respondió") }
+    /**
+     * [undo]: borra lo recién puesto. Si el pedido se cancela (panel cerrado) o expira sin respuesta, el agente pudo haberlo
+     * aplicado igual: sin esto la regla seguiría activa pero invisible para la pantalla. Un estado distinto de 0 no lo aplicó.
+     */
+    private suspend fun send(undo: ((Int) -> ByteArray)? = null, cmd: (Int) -> ByteArray): AgentMessage.ReplyStatus {
+        val st = try { rpc.ivCommand(cmd) }
+        catch (e: CancellationException) { rollback(undo); throw e }
+        catch (e: MemoryException) { if (e.status == 4) rollback(undo); throw InterventionException(e.message ?: "El agente no respondió") }
         if (st.status != 0) throw InterventionException(statusText(st.status, st.message))
         return st
+    }
+
+    private suspend fun rollback(undo: ((Int) -> ByteArray)?) {
+        if (undo != null) withContext(NonCancellable) { runCatching { rpc.ivCommand(undo) } }
     }
 
     private fun db(block: () -> Unit) { runCatching(block) }  // el registro no debe tumbar la intervención ni al grabador
@@ -77,7 +89,7 @@ class InterventionRepo(
     suspend fun addBreakpoint(b: BreakpointSpec): Int {
         gate(); checkCond(b.cond)
         val id = nextId()
-        val st = send { Commands.ivBpSet(it, id, b.classSig, b.method, b.sig, b.line, flags(b.once, b.mainOnly), b.timeoutMs, b.cond) }
+        val st = send({ Commands.ivBpClear(it, id) }) { Commands.ivBpSet(it, id, b.classSig, b.method, b.sig, b.line, flags(b.once, b.mainOnly), b.timeoutMs, b.cond) }
         _state.update { it.copy(breakpoints = it.breakpoints + (id to b), bpPending = if (st.count == 0L) it.bpPending + id else it.bpPending) }
         db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_BP, SpecJson.of(b), now()) }
         return id
@@ -111,7 +123,7 @@ class InterventionRepo(
     suspend fun addRule(r: ValueRuleSpec): Int {
         gate(); checkCond(r.cond)
         val id = nextId()
-        send { Commands.ivRuleSet(it, id, r.classSig, r.method, r.sig, r.action, r.argIndex, r.value, r.cond, if (r.once) 1 else 0) }
+        send({ Commands.ivRuleClear(it, id) }) { Commands.ivRuleSet(it, id, r.classSig, r.method, r.sig, r.action, r.argIndex, r.value, r.cond, if (r.once) 1 else 0) }
         _state.update { it.copy(rules = it.rules + (id to r)) }
         db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_RULE, SpecJson.of(r), now()) }
         return id
@@ -130,7 +142,7 @@ class InterventionRepo(
             throw InterventionException(e.message ?: "La respuesta no es válida")
         }
         val id = nextId()
-        send { Commands.ivNetRuleSet(it, id, r.method, r.pattern, if (r.once) 1 else 0, response) }
+        send({ Commands.ivNetRuleClear(it, id) }) { Commands.ivNetRuleSet(it, id, r.method, r.pattern, if (r.once) 1 else 0, response) }
         _state.update { it.copy(netRules = it.netRules + (id to r)) }
         db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_NET, SpecJson.of(r), now()) }
         return id

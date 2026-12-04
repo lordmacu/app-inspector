@@ -22,7 +22,7 @@ class CallTreeBuilderTest {
     }
 
     private fun run(b: CallTreeBuilder = CallTreeBuilder(), msgs: Array<com.lordmacu.inspector.wire.AgentMessage>): Profile {
-        msgs.forEachIndexed { i, e -> b.feed(i.toLong(), e) }
+        msgs.forEach { e -> b.feed(e) }
         return b.finish()
     }
 
@@ -92,7 +92,7 @@ class CallTreeBuilderTest {
     @Test fun millionEventsStayLinear() {
         val b = CallTreeBuilder()
         val t0 = System.nanoTime()
-        for (i in 0 until 500_000) { b.feed(0, en(i.toLong(), 0, (i % 50).toLong())); b.feed(0, ex(i.toLong(), 0, (i % 50).toLong())) }
+        for (i in 0 until 500_000) { b.feed(en(i.toLong(), 0, (i % 50).toLong())); b.feed(ex(i.toLong(), 0, (i % 50).toLong())) }
         b.finish()
         assertTrue(System.nanoTime() - t0 < 10_000_000_000L)
     }
@@ -118,7 +118,7 @@ class CallTreeBuilderTest {
 
     @Test fun finishWithEndTsClosesBlockedFrames() {
         val b = CallTreeBuilder()
-        b.feed(0, en(0, 0, 1)); b.feed(1, en(1, 1, 2))
+        b.feed(en(0, 0, 1)); b.feed(en(1, 1, 2))
         assertEquals(100 * ms, b.finish(100 * ms).methods[1]!!.totalNs)
     }
 
@@ -129,8 +129,8 @@ class CallTreeBuilderTest {
 
     @Test fun onlyMainThreadFramesKeptWhenAsked() {
         val b = CallTreeBuilder(frameMinNs = 1 * ms, maxFrames = 2, mainTid = 1)
-        for (i in 0 until 50) { b.feed(0, en(i * 10L, 0, 9, tid = 2)); b.feed(0, ex(i * 10L + 5, 0, 9, tid = 2)) }
-        b.feed(0, en(1000, 0, 7, tid = 1)); b.feed(0, ex(1020, 0, 7, tid = 1))
+        for (i in 0 until 50) { b.feed(en(i * 10L, 0, 9, tid = 2)); b.feed(ex(i * 10L + 5, 0, 9, tid = 2)) }
+        b.feed(en(1000, 0, 7, tid = 1)); b.feed(ex(1020, 0, 7, tid = 1))
         val p = b.finish()
         assertEquals(listOf(7L), p.frames.map { it.key }); assertEquals(0, p.framesDropped)
     }
@@ -142,8 +142,8 @@ class CallTreeBuilderTest {
         val t0 = System.nanoTime()
         var ts = 0L
         repeat(100) { r ->  // 100 ciclos de bajar 2 500 niveles y subir: 1M de eventos con pila profunda
-            for (d in 0 until 2_500) b.feed(0, Enter(ts++, 1, d, (d % 40).toLong() + r % 3, emptyList()))
-            for (d in 2_499 downTo 0) b.feed(0, Exit(ts++, 1, d, (d % 40).toLong() + r % 3, false, WireValue.Void))
+            for (d in 0 until 2_500) b.feed(Enter(ts++, 1, d, (d % 40).toLong() + r % 3, emptyList()))
+            for (d in 2_499 downTo 0) b.feed(Exit(ts++, 1, d, (d % 40).toLong() + r % 3, false, WireValue.Void))
         }
         val p = b.finish()
         System.gc(); val after = rt.totalMemory() - rt.freeMemory()

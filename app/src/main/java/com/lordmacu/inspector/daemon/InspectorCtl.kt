@@ -20,7 +20,7 @@ import kotlin.system.exitProcess
 
 object InspectorCtl {
     private const val USAGE =
-        "uso: launch <pkg> [--trace] [--main] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] [--native-tls] | agents <pkg> | stop <pkg> | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
+        "uso: launch <pkg> [--trace] [--main] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] [--native-tls] [--webview-dbg] | agents <pkg> | stop <pkg> | dump <pid> <segundos> [--include <prefijo>]... [--limits <n>] [--no-trace] [--pretty] [--bytes] [--net] [--headers] [--hooks-file <archivo>] [--mapping <mapping.txt>] | plan <pkg> --mapping <mapping.txt> --out <archivo> | exceptions <pkg> <sesiÃ³n|live> | follow <pkg> <sesiÃ³n|live> <hash> | follow <pkg> <sesiÃ³n|live> --method <Clase.mÃ©todo> --ret\n" +
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | methods <firma> [inherited] | call [main] [static] <clase> <mÃ©todo> <firma> [on=@k] [timeout=ms] <args> | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
             "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | net-rule <MÉTODO|*> <patrón> <archivo> [once] | net-rule-clear <id> | bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>] | bp-clear <id> | wait-park | resume @k|all|<parkId> [into|over|out] | frame @k [depth=<n>] | set-local @k slot=<n> [depth=<n>] <valor> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; @k = parkId que guardó el wait-park del paso k; <archivo> = respuesta HTTP/1.1 completa; reglas (de valores y de red) y puntos se numeran 1, 2, ... por su tipo)\n" +
             "  bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c] | list | clear <id> | resume <parkId|all> [over|into|out] | frame <parkId> <n> | set-local <parkId> <n> <slot> <valor> | wait [--timeout s]; rule <pkg> return <Clase.método> <valor> | arg <Clase.método> <n> <valor> [--sig s] [--if c] [--once] | list | clear <id>; net-rule <pkg> <MÉTODO|%2A> <patrón> [--status n] [--header K:%20V]... [--body t | --body-file <ruta>] [--once] | list | clear <id>; iv <pkg> status | undo-all | log [--session id] [--after seq] [--limit n] | allow on|off (cambiarlo desde la PC se salta el aviso de la burbuja y queda en iv log; el texto va con %XX; necesita «Permitir intervenir» de esa app)\n" +
@@ -53,8 +53,12 @@ object InspectorCtl {
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
             "app-launch" -> {
                 val flags = args.drop(2)
-                if (args.size >= 2 && flags.all { it == "--trace" || it == "--main" || it == "--native-tls" })
-                    query("launch ${args[1]} ${if ("--trace" in flags) 1 else 0} ${if ("--main" in flags) 1 else 0}${if ("--native-tls" in flags) " nativetls=1" else ""}", 120_000)
+                val mi = flags.indexOf("--memcap")                              // --memcap <mod>: saca el par antes de validar el resto
+                val memCap = if (mi >= 0) flags.getOrNull(mi + 1) ?: "" else ""
+                val rest = if (mi >= 0) flags.filterIndexed { i, _ -> i != mi && i != mi + 1 } else flags
+                if (args.size >= 2 && (mi < 0 || AgentOptions.validMemCap(memCap) && memCap.isNotEmpty() && !memCap.startsWith("--")) &&
+                    rest.all { it == "--trace" || it == "--main" || it == "--native-tls" })
+                    query("launch ${args[1]} ${if ("--trace" in rest) 1 else 0} ${if ("--main" in rest) 1 else 0}${if ("--native-tls" in rest) " nativetls=1" else ""}${if (memCap.isNotEmpty()) " memcap=$memCap" else ""}", 120_000)
                 else usage()
             }
             "app-reconnect" -> if (args.size == 3) query("reconnect ${args[1]} ${args[2]}", 120_000) else usage()
@@ -894,6 +898,8 @@ object InspectorCtl {
         var cfg: String? = null
         var procs = emptyList<String>()
         var nativeTls = false
+        var webviewDbg = false
+        var memCap = ""
         var i = 2
         while (i < args.size) {
             when (args[i]) {
@@ -904,6 +910,8 @@ object InspectorCtl {
                 "--cfg" -> cfg = args.getOrNull(++i) ?: usage()
                 "--procs" -> procs = (args.getOrNull(++i) ?: usage()).split(',').filter { it.isNotEmpty() }
                 "--native-tls" -> nativeTls = true
+                "--webview-dbg" -> webviewDbg = true
+                "--memcap" -> memCap = (args.getOrNull(++i) ?: usage()).takeIf { AgentOptions.validMemCap(it) && !it.startsWith("--") } ?: usage()  // "--memcap --trace" no se come el flag
                 else -> usage()
             }
             i++
@@ -911,15 +919,23 @@ object InspectorCtl {
         val text = cfg?.let { p ->
             try { readLocalCfg(java.nio.file.Paths.get(p)) } catch (e: Exception) { println("err cfg: ${e.message}"); exitProcess(1) }
         }
-        DaemonClient().launch(args[1], trace, include, exc, text, procs, nativeTls, traceMain)
+        DaemonClient().launch(args[1], trace, include, exc, text, procs, nativeTls, traceMain, webviewDbg, memCap)
             .onSuccess { println("ok $it") }
             .onFailure { println(it.message); exitProcess(1) }
+    }
+
+    /** Cliente con el uid del dueño de /proc/<pid> como esperado: rechaza un socket @inspector.<pid> tomado por otra app. */
+    private fun ctlClient(pid: Int): AgentClient {
+        val uid = try { android.system.Os.stat("/proc/$pid").st_uid } catch (e: Exception) {
+            System.err.println("err no existe el proceso $pid"); exitProcess(1)
+        }
+        return AgentClient(pid, uid, "pid $pid")
     }
 
     private fun mem(pidArg: String, stepsPath: String) {
         val pid = pidArg.toIntOrNull() ?: usage()
         val steps = java.io.File(stepsPath).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
-        val client = AgentClient(pid)
+        val client = ctlClient(pid)
         try { client.connect() } catch (e: java.io.IOException) {
             System.err.println("err no se pudo conectar al agente de $pid (@inspector.$pid): ¿la app corre con el inspector y no hay otro cliente conectado? (${e.message})")
             exitProcess(1)
@@ -931,7 +947,7 @@ object InspectorCtl {
     private fun ivs(pidArg: String, stepsPath: String) {
         val pid = pidArg.toIntOrNull() ?: usage()
         val steps = java.io.File(stepsPath).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
-        val client = AgentClient(pid)
+        val client = ctlClient(pid)
         try { client.connect() } catch (e: java.io.IOException) {
             System.err.println("err no se pudo conectar al agente de $pid (@inspector.$pid): ¿la app corre con el inspector y no hay otro cliente conectado (p. ej. la sesión del Inspector)? (${e.message})")
             exitProcess(1)
@@ -982,7 +998,7 @@ object InspectorCtl {
             filters = t.filters
             classNames = { d.realClass(it) }
         }
-        val client = AgentClient(pid)
+        val client = ctlClient(pid)
         client.connect()
         // --bytes: salida con buffer (las lineas de red son largas; un flush por linea frena al cliente y al agente).
         val ps = if (bytes || net) java.io.PrintStream(java.io.BufferedOutputStream(java.io.FileOutputStream(java.io.FileDescriptor.out), 1 shl 20), false)

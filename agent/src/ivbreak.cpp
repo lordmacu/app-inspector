@@ -162,8 +162,8 @@ void planLocals(jvmtiEnv* ti, jmethodID m, jlocation loc, std::vector<LocalPlan>
   jint n = 0;
   jvmtiLocalVariableEntry* tab = nullptr;
   if (ti->GetLocalVariableTable(m, &n, &tab) == JVMTI_ERROR_NONE && tab) {
-    for (jint i = 0; i < n && out.size() < kMaxLocals; i++) {
-      if (tab[i].start_location <= loc && loc < tab[i].start_location + tab[i].length)
+    for (jint i = 0; i < n; i++) {  // recorre TODAS: cada entrada trae strings JVMTI que hay que soltar
+      if (out.size() < kMaxLocals && tab[i].start_location <= loc && loc < tab[i].start_location + tab[i].length)
         out.push_back({tab[i].name ? tab[i].name : "?", tab[i].signature ? tab[i].signature : "", static_cast<uint16_t>(tab[i].slot), tab[i].signature != nullptr});
       dealloc(ti, tab[i].name);
       dealloc(ti, tab[i].signature);
@@ -367,6 +367,11 @@ void setupStep(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc
 // Pausa el hilo actual (ya decidido pausar): instantanea, IV_PARKED, bucle con tiempo maximo, IV_RESUMED, y si venia un
 // modo paso, enciende SINGLE_STEP. reason: 0 punto de parada, 1 paso.
 void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, uint16_t bpId, uint32_t reqTimeoutMs, uint8_t reason) {
+  if (tlStepping) {  // un breakpoint ajeno al paso: este hilo deja de pasear (si no, seguiria tras Continue o se registraria dos veces)
+    ti->SetEventNotificationMode(JVMTI_DISABLE, JVMTI_EVENT_SINGLE_STEP, th);
+    tlStepping = false;
+    unregisterStepThread(jni);
+  }
   uint32_t parkId = 0;
   if (!parkTryAcquire(parkId)) { ivEmitEvent(kEvParkFull, bpId, 0, "tope de 4 hilos en pausa"); return; }
   bool isMain = static_cast<uint32_t>(gettid()) == static_cast<uint32_t>(getpid());
@@ -515,12 +520,13 @@ IvReply ivBreakSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
   b->timeoutMs = c.timeoutMs; b->cond = std::move(cond); b->isStatic = (mods & 0x0008) != 0;
   b->params = std::move(params); b->slots = std::move(slots);
   b->classSig = c.classSig; b->method = c.method; b->sig = c.sig;
-  b->on.store(true); b->users.store(0);
+  b->on.store(true);  // users NO se toca: un hilo con un puntero viejo pudo fijar el cascaron reusado (el store(0) desbordaria su unpin)
   gBpIds[slot].store(c.id, std::memory_order_release);
   gBpSlots[slot].store(b, std::memory_order_seq_cst);
   if (!bpmux().add(m, loc, BpListener{BpKind::Break, c.id})) {
     gBpSlots[slot].store(nullptr, std::memory_order_seq_cst);
-    try { gBpFree.push_back(b); } catch (...) {}
+    for (int k = 0; k < 1000 && b->users.load(std::memory_order_seq_cst) != 0; k++) usleep(1000);  // como dropBp
+    if (b->users.load(std::memory_order_seq_cst) == 0) { try { gBpFree.push_back(b); } catch (...) {} }
     return fail(4, "no se pudo poner el breakpoint");
   }
   BLOG("intervenir: punto %u en %s.%s%s loc=%lld", c.id, c.classSig.c_str(), c.method.c_str(), c.sig.c_str(), static_cast<long long>(loc));

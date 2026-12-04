@@ -40,8 +40,11 @@ object ApiJson {
 
     fun nets(rows: List<String>, next: Long): String = "{\"requests\":${rows.joinToString(",", "[", "]")},\"next\":$next}"
 
+    // Valor hasta MAX_HEADER (4096), no MAX_TEXT (512): una cabecera entera (token, SPKI) no debe quedar clipada a 512.
+    private fun headerText(s: String?): String = if (s == null) "null" else Json.quote(Compact.text(s, Compact.MAX_HEADER).first)
+
     private fun headers(h: List<Pair<String, String>>) =
-        h.take(100).joinToString(",", "[", "]") { "{\"name\":${Json.quote(it.first)},\"value\":${text(it.second)}}" }
+        h.take(100).joinToString(",", "[", "]") { "{\"name\":${Json.quote(it.first)},\"value\":${headerText(it.second)}}" }
 
     /** Cuerpo acotado a [max] bytes: texto UTF-8, o base64 si parece binario. Devuelve (JSON de los campos, ¿recortado?). */
     internal fun body(bytes: ByteArray, decoded: String?, max: Int): Pair<String, Boolean> {

@@ -31,6 +31,50 @@ class DaemonLogicTest {
     private fun daemon(shell: Shell, reg: WrapRegistry, allow: Set<String>) =
         InspectorDaemon(shell, reg, { allow }, 10213, agentWaitMs = 50, writeFile = { _, _ -> })
 
+
+    @Test fun perfOnRemembersOriginalAndOffRestoresIt() {
+        var paranoid = "2"; val writes = mutableListOf<String>()
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> },
+            readPerf = { paranoid }, writePerf = { paranoid = it; writes += it })
+        assertEquals("2", paranoid)                       // arrancar el daemon no toca el kernel
+        assertEquals("ok", d.handle("perf on", 10213))
+        assertEquals("ok", d.handle("perf on", 10213))    // idempotente: no pisa el original con -1
+        assertEquals("-1", paranoid)
+        assertEquals("ok", d.handle("perf off", 10213))
+        assertEquals("2", paranoid)
+        assertEquals(listOf("-1", "2"), writes)
+        assertEquals("ok", d.handle("perf off", 10213))   // sin nada que restaurar
+        assertEquals(2, writes.size)
+        assertEquals("err denied", d.handle("perf on", 99999))
+    }
+
+    @Test fun daemonKilledWithParanoidLoweredIsRestoredByTheNextOne() {
+        // app_process no corre el shutdown hook con SIGTERM (pkill de start-daemon -Force) ni con SIGKILL: el original
+        // queda en el directorio privado y el siguiente daemon lo devuelve al arrancar.
+        val dir = java.nio.file.Files.createTempDirectory("perf").toFile()
+        var paranoid = "2"
+        val first = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
+            readPerf = { paranoid }, writePerf = { paranoid = it })
+        assertEquals("ok", first.handle("perf on", 10213))
+        assertEquals("-1", paranoid)
+        // muere sin restorePerf(); arranca otro
+        val second = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
+            readPerf = { paranoid }, writePerf = { paranoid = it })
+        second.recoverPerf()
+        assertEquals("2", paranoid)
+        second.recoverPerf()                       // ya no queda nada guardado: no vuelve a escribir
+        assertEquals("2", paranoid)
+    }
+
+    @Test fun restorePerfOnExitOnlyIfChanged() {
+        var paranoid = "1"
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> },
+            readPerf = { paranoid }, writePerf = { paranoid = it })
+        d.restorePerf(); assertEquals("1", paranoid)
+        d.handle("perf on", 0); assertEquals("-1", paranoid)
+        d.restorePerf(); assertEquals("1", paranoid)
+    }
+
     @Test fun packageNames() {
         assertTrue(PackageGuard.isValidName("com.x.y"))
         assertFalse(PackageGuard.isValidName("com.x;rm -rf /"))
@@ -200,6 +244,13 @@ class DaemonLogicTest {
         assertEquals(null, InspectorDaemon.cfgLength("status cfg=3"))
         assertEquals(12, InspectorDaemon.cfgLength("launch com.x 1 cfg=12 a."))
         assertEquals(null, InspectorDaemon.cfgLength("launch com.x 1 a. cfg=12")) // solo tras trace/exc
+        // main=1 (traza del hilo UI) va entre exc= y procs=: antes cfgLength no lo saltaba y el launch daba bad-cfg
+        assertEquals(7, InspectorDaemon.cfgLength("launch com.x 1 exc=2 main=1 procs=com.x:a nativetls=1 webviewdbg=1 cfg=7 p."))
+        assertTrue(AgentOptions(1, "p", true, webviewDbg = true).encode().contains(";webviewdbg=1"))
+        assertFalse(AgentOptions(1, "p", true).encode().contains("webviewdbg"))
+        assertTrue(DaemonClient.launchLine("com.x", true, emptyList(), 1, webviewDbg = true).split(" ").contains("webviewdbg=1"))
+        assertFalse(DaemonClient.launchLine("com.x", true, emptyList(), 1).contains("webviewdbg"))
+        assertEquals(7, InspectorDaemon.cfgLength(DaemonClient.launchLine("com.x", true, listOf("p."), 0, cfgBytes = 7, traceMain = true)))
     }
 
     @Test fun ctlReadsLocalCfgWithoutFollowingLinks() {
@@ -658,6 +709,7 @@ class DaemonLogicTest {
                 a[0] == "getprop" && a[1] == "ro.hardware" -> ShellResult(0, "qcom\n")
                 a[0] == "getprop" && a[1] == "ro.debuggable" -> ShellResult(0, "$debuggable\n")
                 a[0] == "getprop" && a[1] == "ro.product.cpu.abi" -> ShellResult(0, "arm64-v8a\n")
+                a[0] == "getprop" && a[1].startsWith("wrap.") -> ShellResult(0, "\n")  // teléfono: nunca hubo wrap
                 // dumpsys con libdir legacy de forma limpia (sin '==': así substringBefore('=') aísla la ruta en los tests).
                 a[0] == "dumpsys" -> ShellResult(0, "legacyNativeLibraryDir=/data/app/com.x-1/lib\nprimaryCpuAbi=$dumpsysAbi secondaryCpuAbi=null\n")
                 a[0] == "ls" && a[1] == "-d" -> ShellResult(0, a[2] + "\n")    // la carpeta de libs existe
@@ -726,8 +778,8 @@ class DaemonLogicTest {
     @Test fun physicalUsesStealthAttachAgent() {
         val sh = physical("0")
         assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
-        // sigiloso: nunca se dejó un wrap.<pkg> con valor (clearPackageWraps lo pone en "")
-        assertTrue(sh.setprops().toString(), sh.setprops().none { it[1].startsWith("wrap.") && it[2].isNotEmpty() })
+        // sigiloso: ni un setprop wrap.* (con "" también: crearía la propiedad vacía, detectable)
+        assertTrue(sh.setprops().toString(), sh.setprops().none { it[1].startsWith("wrap.") })
         val attachCmd = sh.cmds.first { it.contains("attach-agent") }
         assertEquals("77", attachCmd[3])
         assertTrue(attachCmd[4], attachCmd[4].endsWith("=uid=10213;proc=com.x;trace=1"))
@@ -798,10 +850,174 @@ class DaemonLogicTest {
         assertTrue(t, t.contains("isolated_app") && t.contains("inspector_file file"))
     }
 
-    @Test fun physicalProcsUnsupported() {
-        val sh = physical("0")
-        assertEquals("err procs-unsupported", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1 procs=com.x:remoto", 10213))
-        assertTrue(sh.cmds.none { it[0] == "am" && it[1] == "start" })
+    @Test fun physicalCfgGoesToAppDataDirWithItsContextAndIsRemoved() {
+        val files = mutableMapOf<String, String>()
+        val sh = physical("1")
+        val d = InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, writeFile = { p, t -> files[p] = t })
+        val body = "allow call\n".toByteArray()
+        assertEquals("ok 77", d.handle("launch com.x 1 cfg=${body.size}", 10213, body))
+        val path = files.keys.single()
+        assertTrue(path, Regex("^/data/data/com\\.x/iv_\\d+\\.cfg$").matches(path))  // data dir de la app, no /data/local/tmp
+        val attach = sh.cmds.first { it.contains("attach-agent") }[4]
+        assertTrue(attach, attach.contains(";cfg=$path"))
+        val chcon = sh.cmds.indexOfFirst { it[0] == "chcon" && it.last() == path }
+        // -h: si la app cambia el cfg por un symlink, root etiqueta el symlink y no su destino; y sin chmod por ruta (sigue
+        // symlinks): el modo 644 lo pone writeNew sobre el archivo recién creado, sin seguir enlaces.
+        assertTrue(sh.cmds.toString(), chcon > 0 && sh.cmds[chcon].subList(1, 3) == listOf("-h", "u:object_r:app_data_file:s0:c246,c257,c512,c768"))
+        assertTrue(sh.cmds.toString(), sh.cmds.none { it[0] == "chmod" && it.last() == path })
+        assertTrue(chcon < sh.cmds.indexOfFirst { it.contains("attach-agent") })
+        assertTrue(sh.cmds.indexOfLast { it == listOf("rm", "-f", path) } > sh.cmds.indexOfLast { it[0] == "cat" })  // borrado tras el socket
+    }
+
+    @Test fun trustSnapshotDetectsUidApkAndUninstall() {
+        val base = TrustSnapshot(10200, "/data/app/a/base.apk", 100)
+        assertTrue(base.stillTrusted(base))
+        assertFalse(TrustSnapshot(10201, "/data/app/a/base.apk", 100).stillTrusted(base))  // uid reusado
+        assertFalse(TrustSnapshot(10200, "/data/app/b/base.apk", 100).stillTrusted(base))
+        assertFalse(TrustSnapshot(10200, "/data/app/a/base.apk", 101).stillTrusted(base))
+        assertFalse(TrustSnapshot(null, null, null).stillTrusted(base))
+        val sh = FakeShell { a -> when {
+            a[0] == "pm" -> ShellResult(0, "package:/data/app/a/base.apk\n")
+            a[2] == "%u" -> ShellResult(0, "10200\n")
+            else -> ShellResult(0, "100\n")
+        } }
+        assertEquals(base, TrustSnapshot.read(sh))
+    }
+
+    /**
+     * `procs=` en físico (Task 2b): el principal se adjunta igual que siempre y el proceso hijo
+     * (`com.x:streaming`) se adjunta por su propio watcher, reusando la misma secuencia de attach, con sus
+     * propias opts (`proc=com.x:streaming`, mismo `webviewdbg=1`) y sin doble attach si ya tiene socket.
+     */
+    /** Teléfono con hijos: pid del principal = 76+n (n = cantidad de `am start`); [child] da el pid de cada hijo por llamada (""=no existe). */
+    private inner class ChildPhone(val child: (proc: String, call: Int) -> String, val preAttached: Set<Int> = emptySet(), val attachFails: Set<Int> = emptySet()) {
+        var starts = 0
+        val sockets = preAttached.toMutableSet()
+        private val calls = HashMap<String, Int>()
+        val shell = FakeShell { a ->
+            when {
+                a[0] == "pidof" && a[1] == "com.x" -> ShellResult(0, if (starts == 0) "" else "${76 + starts}\n")
+                a[0] == "pidof" -> ShellResult(0, child(a[1], calls.merge(a[1], 1, Int::plus)!! - 1))
+                a[0] == "am" && a[1] == "start" -> { starts++; ShellResult(0, "") }
+                a[0] == "getprop" && a[1] == "ro.hardware" -> ShellResult(0, "qcom\n")
+                a[0] == "getprop" && a[1] == "ro.debuggable" -> ShellResult(0, "1\n")
+                a[0] == "getprop" && a[1] == "ro.product.cpu.abi" -> ShellResult(0, "arm64-v8a\n")
+                a[0] == "getprop" && (a[1] == "ro.boot.qemu" || a[1] == "ro.kernel.qemu" || a[1].startsWith("wrap.")) -> ShellResult(0, "\n")
+                a[0] == "dumpsys" -> ShellResult(0, "legacyNativeLibraryDir=/data/app/com.x-1/lib\nprimaryCpuAbi=arm64-v8a secondaryCpuAbi=null\n")
+                a[0] == "ls" && a[1] == "-d" -> ShellResult(0, a[2] + "\n")
+                a[0] == "ls" && a[1] == "-Z" -> ShellResult(0, "")
+                a[0] == "stat" && a[1] == "-c" && a[2] == "%C" -> ShellResult(0, "u:object_r:app_data_file:s0:c246\n")
+                a[0] == "cmd" && a.getOrNull(2) == "attach-agent" -> {
+                    val pid = a[3].toInt()
+                    if (pid in attachFails) ShellResult(1, "boom") else { sockets += pid; ShellResult(0, "") }
+                }
+                a[0] == "cat" -> ShellResult(0, (sockets + (76 + starts)).joinToString("") { "0: 00 @inspector.$it\n" })
+                else -> happy(a)
+            }
+        }
+        fun attachesOf(pid: Int) = shell.cmds.filter { it.contains("attach-agent") && it[3] == "$pid" }
+    }
+
+    private fun childDaemon(sh: Shell, async: (() -> Unit) -> Unit = { it() }) =
+        InspectorDaemon(sh, registry(), { setOf("com.x") }, 10213, agentWaitMs = 50, childWaitMs = 20, childPollMs = 1,
+            writeFile = { _, _ -> }, runAsync = async)
+
+    @Test fun physicalAttachesToChildProcess() {
+        val ph = ChildPhone({ _, n -> if (n == 0) "" else "99\n" })  // 1ª llamada = pids previos
+        assertEquals("ok 77", childDaemon(ph.shell).handle("launch com.x 1 procs=com.x:streaming webviewdbg=1", 10213))
+        val main = ph.attachesOf(77).single()
+        assertTrue(main[4], main[4].endsWith("=uid=10213;proc=com.x;trace=1;webviewdbg=1"))
+        val child = ph.attachesOf(99).single()
+        assertTrue(child[4], child[4].endsWith("=uid=10213;proc=com.x:streaming;trace=1;webviewdbg=1"))
+        assertFalse(child[4], child[4].contains("cfg="))
+        val linkChild = child[4].substringBefore('=')
+        assertTrue(main[4].substringBefore('=') != linkChild)
+        // limpieza del hijo: symlink Y .so staged, después de confirmar el socket
+        val stagedChild = ph.shell.cmds.filter { it[0] == "cp" && it[2].contains("/lib/") }[1][2]
+        assertTrue(ph.shell.cmds.contains(listOf("ln", "-sf", stagedChild, linkChild)))
+        val socketCat = ph.shell.cmds.indexOfLast { it[0] == "cat" }
+        assertTrue(socketCat < ph.shell.cmds.indexOfLast { it == listOf("rm", "-f", linkChild) })
+        assertTrue(socketCat < ph.shell.cmds.indexOfLast { it == listOf("rm", "-f", stagedChild) })
+    }
+
+    @Test fun physicalChildAlreadyAttachedSkipsReinject() {
+        val ph = ChildPhone({ _, n -> if (n == 0) "" else "99\n" }, preAttached = setOf(99))
+        assertEquals("ok 77", childDaemon(ph.shell).handle("launch com.x 1 procs=com.x:streaming", 10213))
+        assertTrue(ph.attachesOf(99).isEmpty())
+    }
+
+    @Test fun physicalMainReturnsOkAndChildThatNeverAppearsIsNotInjected() {
+        val ph = ChildPhone({ _, _ -> "" })
+        assertEquals("ok 77", childDaemon(ph.shell).handle("launch com.x 1 procs=com.x:streaming", 10213))
+        assertEquals(1, ph.shell.cmds.count { it.contains("attach-agent") })  // solo el principal
+        assertEquals(1, ph.shell.cmds.count { it[0] == "cp" && it[2].contains("/lib/") })
+        assertEquals(1, ph.shell.cmds.count { it[0] == "ln" })
+    }
+
+    @Test fun physicalMainReturnsBeforeChildWatcherRuns() {
+        val ph = ChildPhone({ _, n -> if (n == 0) "" else "99\n" })
+        val tasks = mutableListOf<() -> Unit>()
+        assertEquals("ok 77", childDaemon(ph.shell) { tasks += it }.handle("launch com.x 1 procs=com.x:streaming", 10213))
+        assertEquals(1, tasks.size)
+        assertTrue(ph.attachesOf(99).isEmpty())  // el watcher aún no corrió
+        tasks.single()()
+        assertEquals(1, ph.attachesOf(99).size)
+    }
+
+    @Test fun physicalSeveralProcsEachAttachWithOwnProcName() {
+        val ph = ChildPhone({ p, n -> if (n == 0) "" else if (p.endsWith(":a")) "98\n" else "99\n" })
+        val tasks = mutableListOf<() -> Unit>()
+        assertEquals("ok 77", childDaemon(ph.shell) { tasks += it }.handle("launch com.x 1 procs=com.x:a,com.x:b", 10213))
+        assertEquals(2, tasks.size)
+        tasks.forEach { it() }
+        assertTrue(ph.attachesOf(98).single()[4].contains(";proc=com.x:a;"))
+        assertTrue(ph.attachesOf(99).single()[4].contains(";proc=com.x:b;"))
+    }
+
+    @Test fun physicalRelaunchInvalidatesOldChildWatcher() {
+        val ph = ChildPhone({ _, n -> if (n < 2) "" else "99\n" })
+        val tasks = mutableListOf<() -> Unit>()
+        val d = childDaemon(ph.shell) { tasks += it }
+        assertEquals("ok 77", d.handle("launch com.x 1 procs=com.x:streaming", 10213))
+        assertEquals("ok 78", d.handle("launch com.x 1 procs=com.x:streaming", 10213))
+        assertEquals(2, tasks.size)
+        tasks[0]()  // watcher viejo: generación obsoleta
+        assertTrue(ph.attachesOf(99).isEmpty())
+        tasks[1]()
+        assertEquals(1, ph.attachesOf(99).size)
+    }
+
+    @Test fun physicalStopInvalidatesChildWatcher() {
+        val ph = ChildPhone({ _, n -> if (n == 0) "" else "99\n" })
+        val tasks = mutableListOf<() -> Unit>()
+        val d = childDaemon(ph.shell) { tasks += it }
+        d.handle("launch com.x 1 procs=com.x:streaming", 10213)
+        d.handle("stop com.x", 10213)
+        tasks.single()()
+        assertTrue(ph.attachesOf(99).isEmpty())
+    }
+
+    @Test fun physicalChildPreviousPidIsExcluded() {
+        // el hijo viejo (55) sobrevive al force-stop: no es el nuevo; el nuevo es 99
+        val ph = ChildPhone({ _, n -> if (n < 2) "55\n" else "55 99\n" })
+        assertEquals("ok 77", childDaemon(ph.shell).handle("launch com.x 1 procs=com.x:streaming", 10213))
+        assertTrue(ph.attachesOf(55).isEmpty())
+        assertEquals(1, ph.attachesOf(99).size)
+    }
+
+    @Test fun physicalChildWatcherErrorIsContainedAndMainStaysOk() {
+        val ph = ChildPhone({ _, n -> if (n == 0) "" else throw IllegalStateException("boom") })
+        assertEquals("ok 77", childDaemon(ph.shell).handle("launch com.x 1 procs=com.x:streaming", 10213))
+        assertTrue(ph.attachesOf(99).isEmpty())
+    }
+
+    @Test fun physicalTwoWatchersSamePidAttachOnlyOnce() {
+        // dos watchers (p.ej. de procs repetidos entre launches con la misma generación) sobre el mismo pid: el 2º ve el socket
+        val ph = ChildPhone({ _, n -> if (n == 0) "" else "99\n" })
+        val tasks = mutableListOf<() -> Unit>()
+        childDaemon(ph.shell) { tasks += it }.handle("launch com.x 1 procs=com.x:a,com.x:b", 10213)
+        tasks.forEach { it() }  // a y b resuelven al mismo pid 99
+        assertEquals(1, ph.attachesOf(99).size)
     }
 
     @Test fun abi32Rejected() {

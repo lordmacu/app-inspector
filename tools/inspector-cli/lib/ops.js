@@ -12,6 +12,15 @@ const req = (pkg) => {
 };
 const line = (cmd, pkg, ...rest) => ({ line: build(cmd, req(pkg), ...rest) });
 
+// Firma, condición, valor, patrón, cabecera y cuerpo de bp/rule/net-rule: el Inspector los lee con %XX (IV_TOKEN de
+// QueryProtocol.kt); un byte UTF-8 fuera de ese alfabeto (o `%`) sin codificar da "pedido no válido".
+export const encIv = (s) => (s === undefined || s === null ? s : [...Buffer.from(String(s), 'utf8')]
+  .map((b) => (/[A-Za-z0-9._+:\/=,@$-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join(''));
+
+// Texto libre (find-value, heap-text, captures --text): el servidor solo acepta [A-Za-z0-9._+-] y %XX (TEXT_TOKEN).
+export const encText = (s) => [...Buffer.from(String(s), 'utf8')]
+  .map((b) => (/[A-Za-z0-9._+-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join('');
+
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
 export const ops = {
   apps: () => ({ line: 'apps' }),
@@ -36,9 +45,16 @@ export const ops = {
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s
   }),
   // `all` = origen + texto en el heap + capturas (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable
-  findValue: (pkg, text, where = 'all') => {
+  // Única fuente de la gramática de find-value (CLI, MCP y panel): sesión explícita y texto %XX (TEXT_TOKEN del servidor).
+  findValue: (pkg, text, where = 'all', { session = 'live', heapMax = 50, captureLimit = 20 } = {}) => {
     if (!['all', 'trace', 'heap', 'captures'].includes(where)) throw new InspectorError(`--where no válido: ${where}`, 2);
-    const parts = { origin: line('find-value', pkg, text), heap: line('heap-text', pkg, text), captures: line('captures', pkg, '--text', text) };
+    const t = encText(text);
+    if (t.length > 300) throw new InspectorError('el texto es demasiado largo una vez codificado (máx. 300 caracteres codificados; con acentos o símbolos usa un texto más corto)', 2);
+    const parts = {
+      origin: line('find-value', pkg, String(session), t),
+      heap: line('heap-text', pkg, t, '--max', String(heapMax)),
+      captures: line('captures', pkg, '--session', String(session), '--text', t, '--limit', String(captureLimit)),
+    };
     if (where === 'all') return { parts };
     const k = where === 'trace' ? 'origin' : where;
     return { parts: { [k]: parts[k] } };

@@ -26,6 +26,8 @@ internal const val NET_MAX_CONNS = 200
 /** Inactividad (en tiempo de ganchos) tras la que se cierra una conexión: >= 10 min para no destruir HTTP/2 vivo. */
 internal const val NET_IDLE_NS = 600_000_000_000L
 internal const val WS_MAX_MESSAGES = 500
+/** Base de los ids de streams gRPC abiertos (API `net`): lejos de la secuencia normal. */
+internal const val OPEN_ID_BASE = 1L shl 50
 /** Ventana de reordenado por `ts` del agente (HEADERS/DATA de h2 escritos desde hilos distintos). */
 internal const val NET_REORDER_NS = 50_000_000L
 /** Inactividad (reloj de pared) tras la que se suelta lo retenido por el reordenado. */
@@ -68,6 +70,8 @@ internal class NetEntry(
 internal interface NetAssembler {
     fun feed(chunk: NetChunk): List<NetItem>
     fun close(connId: Long): List<NetItem>
+    /** Streams gRPC aún abiertos como truncados (solo API de consulta). */
+    fun flushOpenGrpc(): List<NetItem> = emptyList()
     /** IV_EVENT 3: la regla [ruleId] sirvió la conexión [connId] (marca "modificada" de la próxima respuesta). */
     fun onIvServed(connId: Long, ruleId: Int) {}
 }
@@ -76,6 +80,7 @@ internal class RealAssembler : NetAssembler {
     private val a = ConnectionAssembler()
     override fun feed(chunk: NetChunk) = a.feed(chunk)
     override fun close(connId: Long) = a.close(connId)
+    override fun flushOpenGrpc() = a.flushOpenGrpc()
     override fun onIvServed(connId: Long, ruleId: Int) = a.onIvServed(connId, ruleId)
 }
 
@@ -127,6 +132,19 @@ internal class NetState(
         private set
 
     val openConnections get() = conns.size
+
+    /** Añade al final los streams gRPC aún abiertos (cut); solo la llamada la API `net`, no el feed de la burbuja. */
+    fun flushOpenGrpc() {
+        val items = try { assembler.flushOpenGrpc() } catch (e: Exception) { emptyList() }
+        for (i in items) {
+            if (i !is HttpExchange) { addItems(listOf(i), conns[i.connId]?.tls ?: false, cut = true); continue }
+            // id estable por stream (conexión + inicio), fuera de la secuencia: si no, el siguiente intercambio que termine
+            // le quita el id y `net-get <id>` devuelve otra petición. Positivo y < 2^53 (la API y el MCP solo aceptan > 0).
+            val id = OPEN_ID_BASE + Math.floorMod(i.connId * 1_000_003L + i.startTs, OPEN_ID_BASE)
+            list += NetEntry(id, i.connId, i, conns[i.connId]?.tls ?: false, cut = true, peer = peer(i.connId))
+        }
+        if (items.isNotEmpty()) { evict(); entries = list.toList() }
+    }
 
     /** Respuesta falsa servida por una regla de red (IV_EVENT 3): hay que llamarlo antes de ingerir los bytes servidos. */
     fun ivServed(connId: Long, ruleId: Int) = assembler.onIvServed(connId, ruleId)

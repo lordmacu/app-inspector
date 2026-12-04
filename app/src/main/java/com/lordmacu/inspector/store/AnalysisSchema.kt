@@ -35,7 +35,7 @@ object AnalysisSchema {
             "CREATE TABLE IF NOT EXISTS prof_jank($FK, id INTEGER NOT NULL, tid INTEGER NOT NULL, start_ts INTEGER NOT NULL, " +
                 "end_ts INTEGER NOT NULL, key INTEGER NOT NULL, source INTEGER NOT NULL, PRIMARY KEY(session_id, id))",
         )
-        for (c in listOf("ana_event_seq", "ana_hook_seq", "prof_done")) {
+        for (c in listOf("ana_event_seq", "ana_hook_seq", "prof_done", "ana_fmt")) {
             if (!hasColumn(db, "sessions", c)) db.execSQL("ALTER TABLE sessions ADD COLUMN $c INTEGER NOT NULL DEFAULT 0")
         }
     }

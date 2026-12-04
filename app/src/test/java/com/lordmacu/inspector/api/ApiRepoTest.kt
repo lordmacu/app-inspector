@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.api
 
+import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.deob
 import com.lordmacu.inspector.memory.AllocRun
 import com.lordmacu.inspector.memory.HeapHisto
@@ -42,7 +43,7 @@ class ApiRepoTest {
 
     private val d = deob()
 
-    private fun TestScope.fx(allow: Boolean = true, caps: Int = 0xFF): Fx {
+    private fun TestScope.fx(allow: Boolean = true, caps: Int = 0xFF, d: Deobfuscator = this@ApiRepoTest.d): Fx {
         val sent = ArrayList<ByteArray>()
         val rpc = AgentRpc({ sent += it }, this, io = EmptyCoroutineContext)
         rpc.onMessage(AgentMessage.AgentCaps(caps))
@@ -196,6 +197,41 @@ class ApiRepoTest {
             val e = r.await().exceptionOrNull() as ApiException
             assertTrue("${e.message}", e.message!!.contains(text))
         }
+    }
+
+    @Test fun callResolvesFromDeclaredNotTruncatedInherited() = runTest {
+        // Regresión: la lista heredada se trunca (WebView >500) y pierde un método PROPIO; call debe resolver con la declarada.
+        val f = fx()
+        val r = async { f.repo.call("com.fx.Calc.s", emptyList(), null) }
+        answerMethods(f, 0, method("()V"))        // primera consulta = declarada (inherited=false): trae el método
+        f.rpc.onMessage(result(f.req(1), 0, WireValue.IntV(5)))  // si no lo hubiera resuelto, no llegaría a este req
+        val out = r.await()
+        assertEquals("ok", out.status)
+        assertEquals(WireValue.IntV(5), out.value)
+    }
+
+    @Test fun callFallsBackToInheritedWhenNotDeclared() = runTest {
+        val f = fx()
+        val r = async { f.repo.call("com.fx.Calc.s", emptyList(), null) }
+        answerMethods(f, 0)                        // declarada vacía
+        answerMethods(f, 1, method("()V"))         // cae a la heredada, que sí lo trae
+        f.rpc.onMessage(result(f.req(2), 0, WireValue.IntV(7)))
+        val out = r.await()
+        assertEquals("ok", out.status)
+        assertEquals(WireValue.IntV(7), out.value)
+    }
+
+    @Test fun callPrefersRealNameOverMethodObfuscatedToSameName() = runTest {
+        // sumar -> b y b -> c: llamar al real `b` no debe invocar a `sumar` (ofuscado a `b`).
+        val f = fx(d = deob("com.fx.Calc -> a.a:\n    int sumar(int) -> b\n    int b(int) -> c\n"))
+        val r = async { f.repo.call("com.fx.Calc.b", listOf(JsonValue.JInt(1)), null) }
+        answerMethods(f, 0, method("(I)I", "b", 9, "La/a;"), method("(I)I", "c", 9, "La/a;"))
+        var off = 10
+        off += 4 + ByteBuffer.wrap(f.sent[1], off, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val n = ByteBuffer.wrap(f.sent[1], off, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        assertEquals("c", String(f.sent[1], off + 4, n))
+        f.rpc.onMessage(result(f.req(1), 0, WireValue.IntV(1)))
+        assertEquals("ok", r.await().status)
     }
 
     @Test fun methodsListHasRealNames() = runTest {

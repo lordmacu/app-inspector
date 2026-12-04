@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class InspectorSettings private constructor(context: Context) {
@@ -39,7 +40,10 @@ class InspectorSettings private constructor(context: Context) {
 
     val enabledApps: Flow<Set<String>> = store.data.map { it[enabledKey] ?: emptySet() }
 
-    suspend fun setEnabled(pkg: String, on: Boolean) {
+    // Edit + escritura del archivo en bloque: dos cambios rápidos podían dejar en disco el conjunto viejo (el daemon diría "no habilitada").
+    private val enabledLock = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun setEnabled(pkg: String, on: Boolean) = enabledLock.withLock {
         val updated = store.edit { p ->
             val cur = p[enabledKey] ?: emptySet()
             p[enabledKey] = if (on) cur + pkg else cur - pkg
@@ -48,7 +52,7 @@ class InspectorSettings private constructor(context: Context) {
     }
 
     /** Reescribe enabled-apps.txt desde DataStore (fuente de verdad): al arrancar, por si quedó desfasado. */
-    suspend fun syncEnabledFile() {
+    suspend fun syncEnabledFile() = enabledLock.withLock {
         writeEnabledFile(enabledApps.first())
     }
 

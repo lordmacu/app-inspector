@@ -10,6 +10,9 @@ import com.lordmacu.inspector.wire.InputValue
 import com.lordmacu.inspector.wire.IvFrameInfo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import com.lordmacu.inspector.wire.Commands
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -79,6 +82,31 @@ class InterventionRepoTest {
         assertArrayEquals(hex("26000000 91 01000000 0200 03000000 4c613b 01000000 6d 03000000 282949 00 00 01 63000000 00000000 00"), f.sent[1])
         assertEquals(setOf(2), r.state.value.rules.keys)
         assertEquals(1, InterventionStore.rules(f.store, f.sid).count { it.kind == "rule" })
+    }
+
+    @Test fun cancelledAddRuleClearsWhatAgentMayHaveApplied() = runTest {
+        val f = Fx(this, reply = false); val r = f.repo()
+        val job = launch { r.addRule(rule()) }
+        runCurrent()
+        assertEquals(1, f.sent.size)
+        job.cancel()
+        runCurrent()
+        assertEquals(2, f.sent.size)
+        assertEquals(Commands.ivRuleClear(99, 1)[4], f.sent[1][4])
+        assertTrue(r.state.value.rules.isEmpty())
+        advanceUntilIdle()
+    }
+
+    @Test fun timedOutAddBreakpointClearsIt() = runTest {
+        val f = Fx(this, reply = false); val r = f.repo()
+        val job = async { runCatching { r.addBreakpoint(bp()) } }
+        runCurrent()
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertEquals(2, f.sent.size)
+        assertEquals(Commands.ivBpClear(99, 1)[4], f.sent[1][4])
+        advanceUntilIdle()
+        assertTrue(job.await().exceptionOrNull() is InterventionException)
     }
 
     @Test fun invalidConditionRejectedBeforeSending() = runTest {

@@ -12,6 +12,7 @@
 #include "emitter.h"
 #include "hooks.h"
 #include "hooktable.h"
+#include "ivvalue.h"
 #include "netcore.h"
 #include "wire.h"
 
@@ -36,6 +37,14 @@ void purge(JNIEnv* jni) {
   for (void* t : gCore.released())
     if (t != &gNoRef) jni->DeleteWeakGlobalRef(static_cast<jweak>(t));
   gCore.released().clear();
+}
+
+JavaVM* gVm = nullptr;
+
+// Con gMu, desde el hilo servidor (clear): igual que ivRulesClearAll, el JNIEnv sale de GetEnv; si no hay, queda para despues.
+void purgeServer() {
+  JNIEnv* jni = nullptr;
+  if (gVm && gVm->GetEnv(reinterpret_cast<void**>(&jni), JNI_VERSION_1_6) == JNI_OK && jni) purge(jni);
 }
 
 // Con gMu: true si objId esta seguido y es este objeto. Si no esta y `create` (escritura con reglas), lo empieza a seguir.
@@ -170,15 +179,6 @@ bool peerOf(jvmtiEnv* ti, JNIEnv* jni, jobject socket, std::string& out) {
   out = host.find(':') != std::string::npos && host[0] != '[' ? "[" + host + "]" : host;   // IPv6 entre corchetes
   if (port > 0) out += ":" + std::to_string(port);
   return true;
-}
-
-jclass globalClass(JNIEnv* jni, const char* name) {
-  jclass k = jni->FindClass(name);
-  if (!k) { clearExc(jni); return nullptr; }
-  auto g = static_cast<jclass>(jni->NewGlobalRef(k));
-  jni->DeleteLocalRef(k);
-  clearExc(jni);
-  return g;
 }
 
 struct AlpnClasses { jclass string, stringArr, bytes, params; jfieldID protocols; };
@@ -387,9 +387,12 @@ uint8_t ivnetRuleSet(const IvCmd& cmd, std::string& msg) {
   return st;
 }
 
+void ivnetSetVm(JavaVM* vm) { gVm = vm; }
+
 bool ivnetRuleClear(uint16_t id) {
   std::lock_guard<std::mutex> g(gMu);
   bool ok = gCore.clearRule(id);
+  purgeServer();
   publish();
   return ok;
 }
@@ -397,6 +400,7 @@ bool ivnetRuleClear(uint16_t id) {
 void ivnetClearAll() {
   std::lock_guard<std::mutex> g(gMu);
   gCore.clearAll();
+  purgeServer();  // sin reglas los ganchos salen antes de purge(): nadie mas soltaria estas weak refs
   publish();
 }
 

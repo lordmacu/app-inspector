@@ -7,4 +7,6 @@ void nativeModules(const MemCmd& c);
 void nativeRead(const MemCmd& c);
 // NATIVE_FIND (0x9B): c.pattern = patron, c.classSig = modulo ("" = todo), c.max = tope de hits. Escaneo acotado (bytes y tiempo).
 void nativeFind(const MemCmd& c);
+class MemReply;
+void nativeFindInto(const MemCmd& c, MemReply& rep);  // cuerpo de nativeFind con la respuesta inyectable (tests)
 }  // namespace insp

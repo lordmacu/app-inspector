@@ -1,4 +1,5 @@
 #include "values.h"
+#include "ivvalue.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -22,14 +23,6 @@ Boxed gBoxed[] = {
     {"java/lang/Byte", "Ljava/lang/Byte;", 'B', nullptr, nullptr},
 };
 jclass gString;
-
-jclass globalClass(JNIEnv* jni, const char* name) {
-  jclass l = jni->FindClass(name);
-  if (!l) { jni->ExceptionClear(); return nullptr; }
-  auto g = static_cast<jclass>(jni->NewGlobalRef(l));
-  jni->DeleteLocalRef(l);
-  return g;
-}
 
 void writeBoxedValue(JNIEnv* jni, jobject o, const Boxed& b, WireWriter& w) {
   switch (b.kind) {

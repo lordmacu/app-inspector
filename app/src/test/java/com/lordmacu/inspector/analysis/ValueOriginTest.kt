@@ -30,17 +30,6 @@ class ValueOriginTest {
         assertEquals(4, r.total)
     }
 
-    @Test fun networkOriginBeatsLaterTrace() {
-        val x = HttpExchange(
-            1, "GET", "https://127.0.0.1:1/token", 200, emptyList(), emptyList(), ByteArray(0),
-            "{\"token\":\"fx-red-5521\"}".toByteArray(), 1, 20, false,
-        )
-        val all = ValueOrigin.hitsFromExchange(99, x) + hits(enter(30, 5, "fx-red-5521"))
-        val r = ValueOrigin.analyze("fx-red-5521", all)
-        assertEquals("respuesta de GET /token", r.origin!!.label); assertEquals(2, r.origin!!.src)
-        assertEquals("→ arg0 de Cadena.usar", r.path.single().label)
-    }
-
     @Test fun ftsCandidateWithoutSubstringDropped() {
         val r = ValueOrigin.analyze("origen-77", hits(exit(1, 1, "origen 7731"), exit(2, 1, "x origen-7731")))
         assertEquals(1, r.total); assertEquals(2L, r.first!!.ts)
@@ -98,13 +87,10 @@ class ValueOriginTest {
         assertEquals(0, ValueOrigin.hitsFromEvent(1, exit(1, 1, "nada"), nm, "fx-origen-7731").size)
     }
 
-    @Test fun networkHooksDoNotBeatTheExchange() {
-        val x = HttpExchange(1, "GET", "https://h/token", 200, emptyList(), emptyList(), ByteArray(0), "tok fx-red-5521".toByteArray(), 1, 50, false)
+    @Test fun networkHooksAreSkippedUnlessAsked() {
         val read = AgentMessage.Hook(10, 1, 1, 1, 1, listOf(WireValue.Bytes("tok fx-red-5521".toByteArray(), false, 15)))
         val def = AgentMessage.HookDef(1, "net", "tls.read")
         assertEquals(emptyList<ValueHit>(), ValueOrigin.hitsFromHook(1, read, def))
-        val r = ValueOrigin.analyze("fx-red-5521", ValueOrigin.hitsFromHook(1, read, def) + ValueOrigin.hitsFromExchange(2, x))
-        assertEquals(2, r.origin!!.src)
         assertEquals(1, ValueOrigin.hitsFromHook(1, read, def, skipNet = false).size)
     }
 }

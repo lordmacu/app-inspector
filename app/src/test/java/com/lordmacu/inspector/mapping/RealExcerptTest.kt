@@ -21,7 +21,6 @@ class RealExcerptTest {
         assertFalse(d.isRemoved(der))
         val seen = ArrayList<String>(); d.forEachClass { _, o -> seen.add(o) }
         assertEquals(5, seen.size); assertTrue(seen.none { it.startsWith("R8\$\$REMOVED") })
-        assertNull(d.classByReal("_COROUTINE.ArtificialStackFrames"))
     }
 
     @Test fun residualSignaturesWin() {

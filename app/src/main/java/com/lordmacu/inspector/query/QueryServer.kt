@@ -81,7 +81,10 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
         if (uid != 0 && uid != 2000 && uid != ownUid) return  // 2000 = adb shell (la PC)
         val reply = try {
             val line = readLine(input) ?: return
-            if (line.length >= QueryProtocol.MAX_LINE_LEGACY && line.substringBefore(' ') !in QueryProtocol.NEW_COMMANDS) return
+            if (line.length >= QueryProtocol.MAX_LINE_LEGACY && line.substringBefore(' ') !in QueryProtocol.NEW_COMMANDS) {
+                runCatching { out.write(QueryProtocol.err("pedido demasiado largo (máx. ${QueryProtocol.MAX_LINE_LEGACY})")); out.flush() }
+                return
+            }
             when (val req = QueryProtocol.parse(line)) {
                 null -> QueryProtocol.err("pedido no válido")
                 is QueryRequest.Screen -> QueryProtocol.ok(handlers.screen(req.pkg))
@@ -95,11 +98,11 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Ui -> QueryProtocol.ok(handlers.ui(req.pkg))
                 is QueryRequest.Snapshot -> QueryProtocol.ok(handlers.snapshot(req.pkg))
                 is QueryRequest.Shot -> QueryProtocol.ok(handlers.shot(req.pkg, req.id))
-                is QueryRequest.Launch -> QueryProtocol.ok(handlers.launch(req.pkg, req.trace, req.traceMain, req.nativeTls))
+                is QueryRequest.Launch -> QueryProtocol.ok(handlers.launch(req.pkg, req.trace, req.traceMain, req.nativeTls, req.memCap))
                 is QueryRequest.Reconnect -> QueryProtocol.ok(handlers.reconnect(req.pkg, req.pid))
                 is QueryRequest.Sessions -> QueryProtocol.ok(handlers.sessions(req.pkg))
                 is QueryRequest.Apps -> QueryProtocol.ok(handlers.apps(ownUid))
-                is QueryRequest.AllowCall -> QueryProtocol.ok(handlers.allowCall(req.pkg, req.on))
+                is QueryRequest.AllowCall -> QueryProtocol.ok(handlers.allowCall(req.pkg, req.on, fromPc = uid != ownUid))
                 is QueryRequest.AnalysisPerf -> QueryProtocol.ok(handlers.analysisPerf())
                 is QueryRequest.Invalid -> QueryProtocol.err(req.message)
                 is QueryRequest.MemoryQuery -> QueryProtocol.ok(handlers.memory(req))
@@ -107,7 +110,7 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Bp -> QueryProtocol.ok(handlers.bp(req))
                 is QueryRequest.Rule -> QueryProtocol.ok(handlers.rule(req))
                 is QueryRequest.NetRule -> QueryProtocol.ok(handlers.netRule(req, input))
-                is QueryRequest.Iv -> QueryProtocol.ok(handlers.iv(req))
+                is QueryRequest.Iv -> QueryProtocol.ok(handlers.iv(req, fromPc = uid != ownUid))
                 is QueryRequest.MappingPut -> QueryProtocol.ok(handlers.mappingPut(req.pkg, req.version, input, req.bytes))
             }
         } catch (e: QueryException) {

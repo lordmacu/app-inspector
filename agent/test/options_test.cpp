@@ -51,6 +51,11 @@ TEST_CASE("opcion exc: por defecto 1; 0, 1 y 2 validos; otros valores se ignoran
   CHECK(insp::parseOptions("uid=1;proc=a;exc=x;trace=1").exc == 1);
 }
 
+TEST_CASE("opcion memcap: vacia por defecto; guarda el nombre del modulo") {
+  CHECK(insp::parseOptions("uid=1;proc=a;trace=0").memCapModule.empty());
+  CHECK(insp::parseOptions("uid=1;proc=a;memcap=libapp2_.so").memCapModule == "libapp2_.so");
+}
+
 TEST_CASE("opciones de medicion hooks= y stats=: por defecto ganchos si, estadisticas no") {
   auto d = insp::parseOptions("uid=1;proc=a;trace=0");
   CHECK(d.hooks);
@@ -66,6 +71,12 @@ TEST_CASE("cfg=") {
   CHECK(o.cfgPath == "/data/local/tmp/inspectord/launch-a.b.cfg");
   CHECK(o.include == std::vector<std::string>{"a."});
   CHECK(insp::parseOptions("uid=1;proc=a.b").cfgPath.empty());
+}
+
+TEST_CASE("webviewdbg apagado por defecto") {
+  CHECK_FALSE(insp::parseOptions("uid=1;proc=a.b").webviewDbg);
+  CHECK(insp::parseOptions("uid=1;proc=a.b;webviewdbg=1").webviewDbg);
+  CHECK_FALSE(insp::parseOptions("uid=1;proc=a.b;webviewdbg=0").webviewDbg);
 }
 
 TEST_CASE("nativetls apagado por defecto") {

@@ -22,6 +22,10 @@ struct NativeModule {
 // Puro: offsets (en orden, solapados incluidos) donde aparece needle en hay. needle vacio o mas largo que hay = ninguno.
 std::vector<size_t> findInBuffer(std::string_view hay, std::string_view needle);
 
+// Puro: `a` es la propia copia del patron (pat) o cae dentro del bufer de escaneo [buf, buf+n), que contiene lo que se
+// acaba de leer: ninguno es un hallazgo.
+bool isScanSelfHit(uint64_t a, const void* pat, const void* buf, size_t n);
+
 struct NativeHit {
   uint64_t addr;
   uint8_t patOff;            // posicion del patron dentro de ctx

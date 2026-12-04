@@ -13,37 +13,6 @@ bool validUtf8(std::string_view s) {
   return utf8ToUtf16(s, tmp);
 }
 
-bool utf8ToUtf16(std::string_view s, std::u16string& out) {
-  out.clear();
-  out.reserve(s.size());
-  for (size_t i = 0; i < s.size();) {
-    auto b = static_cast<uint8_t>(s[i]);
-    uint32_t cp;
-    size_t n;
-    if (b < 0x80) { cp = b; n = 1; }
-    else if (b >= 0xC2 && b <= 0xDF) { cp = b & 0x1F; n = 2; }
-    else if (b >= 0xE0 && b <= 0xEF) { cp = b & 0x0F; n = 3; }
-    else if (b >= 0xF0 && b <= 0xF4) { cp = b & 0x07; n = 4; }
-    else return false;
-    if (i + n > s.size()) return false;
-    for (size_t k = 1; k < n; k++) {
-      auto c = static_cast<uint8_t>(s[i + k]);
-      if ((c & 0xC0) != 0x80) return false;
-      cp = cp << 6 | (c & 0x3F);
-    }
-    if ((n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF)) || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
-    if (cp >= 0x10000) {
-      cp -= 0x10000;
-      out.push_back(static_cast<char16_t>(0xD800 + (cp >> 10)));
-      out.push_back(static_cast<char16_t>(0xDC00 + (cp & 0x3FF)));
-    } else {
-      out.push_back(static_cast<char16_t>(cp));
-    }
-    i += n;
-  }
-  return true;
-}
-
 void utf16ToUtf8(const jchar* p, size_t n, std::string& out) {
   out.clear();
   for (size_t i = 0; i < n; i++) {
@@ -135,6 +104,15 @@ jvalue ivPrimitive(char d, const IValue& v) {
 
 // --- JNI/JVMTI ---
 
+jclass globalClass(JNIEnv* jni, const char* name) {
+  jclass k = jni->FindClass(name);
+  if (!k) { jni->ExceptionClear(); return nullptr; }
+  auto g = static_cast<jclass>(jni->NewGlobalRef(k));
+  jni->DeleteLocalRef(k);
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  return g;
+}
+
 namespace {
 jclass gStr;
 struct Box { const char* sig; const char* name; const char* field; jclass k; jfieldID f; };
@@ -148,14 +126,6 @@ Box gBox[] = {
     {"Ljava/lang/Byte;", "java/lang/Byte", "B", nullptr, nullptr},
     {"Ljava/lang/Short;", "java/lang/Short", "S", nullptr, nullptr},
 };
-
-jclass globalClass(JNIEnv* jni, const char* name) {
-  jclass l = jni->FindClass(name);
-  if (!l) { jni->ExceptionClear(); return nullptr; }
-  auto g = static_cast<jclass>(jni->NewGlobalRef(l));
-  jni->DeleteLocalRef(l);
-  return g;
-}
 
 void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 

@@ -45,11 +45,12 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
         val seq = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", arrayOf("$sessionId"))
             .use { it.moveToFirst(); it.getLong(0) }
         db.execSQL("INSERT INTO heap_histos(session_id,id,ts,trace_seq,objects,bytes,pause_ns) VALUES(?,?,?,?,?,?,?)", arrayOf<Any>(sessionId, id, h.takenAt, seq, h.objects, h.bytes, h.pauseNs))
-        val st = db.compileStatement("INSERT OR REPLACE INTO heap_histo_rows(session_id,histo_id,class_sig,count,bytes) VALUES(?,?,?,?,?)")
+        db.compileStatement("INSERT OR REPLACE INTO heap_histo_rows(session_id,histo_id,class_sig,count,bytes) VALUES(?,?,?,?,?)").use { st ->
         for (r in h.rows) {
             st.bindLong(1, sessionId); st.bindLong(2, id); st.bindString(3, r.classSig); st.bindLong(4, r.count); st.bindLong(5, r.bytes)
             st.executeInsert()
         }
+        }  // use{}: se cierra también si un bind/insert lanza
         id
     }
 
@@ -72,7 +73,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
             "INSERT INTO heap_text_searches(session_id,id,ts,pattern,where_mask,mode,pause_ns,total,truncated) VALUES(?,?,?,?,?,?,?,?,?)",
             arrayOf<Any>(sessionId, id, s.takenAt, s.query, s.where.sumOf { it.bit }, mode, s.pauseNs, s.total, if (s.truncated) 1 else 0),
         )
-        val st = db.compileStatement("INSERT INTO heap_text_hits(session_id,search_id,idx,handle,class_sig,hash,size,array_len,from_idx,kind,start_off,end_off,excerpt,retainers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        db.compileStatement("INSERT INTO heap_text_hits(session_id,search_id,idx,handle,class_sig,hash,size,array_len,from_idx,kind,start_off,end_off,excerpt,retainers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").use { st ->
         s.hits.forEachIndexed { i, h ->
             st.bindLong(1, sessionId); st.bindLong(2, id); st.bindLong(3, i.toLong()); st.bindLong(4, h.obj.handle)
             st.bindString(5, h.obj.classSig); st.bindLong(6, h.obj.hash.toLong()); st.bindLong(7, h.obj.size)
@@ -84,6 +85,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
             st.bindString(14, retainersJson(h.retainers))
             st.executeInsert()
         }
+        }  // use{}: se cierra también si un bind/insert lanza
         id
     }
 
@@ -93,7 +95,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
             "INSERT INTO alloc_runs(session_id,id,start_ts,end_ts,duration_ns,sample_every,total_count,total_bytes,sampled,lost) VALUES(?,?,?,?,?,?,?,?,?,?)",
             arrayOf<Any>(sessionId, id, r.startedAt, r.startedAt + r.durationNs / 1_000_000, r.durationNs, r.sampleEvery, r.totalCount, r.totalBytes, r.sampled, r.lost),
         )
-        val st = db.compileStatement("INSERT INTO alloc_rows(session_id,run_id,idx,class_sig,frames,count,bytes) VALUES(?,?,?,?,?,?,?)")
+        db.compileStatement("INSERT INTO alloc_rows(session_id,run_id,idx,class_sig,frames,count,bytes) VALUES(?,?,?,?,?,?,?)").use { st ->
         var idx = 0L
         fun row(cls: String, frames: String, count: Long, bytes: Long) {
             st.bindLong(1, sessionId); st.bindLong(2, id); st.bindLong(3, idx++); st.bindString(4, cls); st.bindString(5, frames)
@@ -101,6 +103,7 @@ class MemoryStore(private val store: SessionStore, private val now: () -> Long =
         }
         r.classes.forEach { row(it.classSig, "", it.count, it.bytes) }
         r.sites.forEach { s -> row(s.classSig, framesJson(s.frames), s.count, s.bytes) }
+        }  // use{}: se cierra también si un bind/insert lanza
         id
     }
 

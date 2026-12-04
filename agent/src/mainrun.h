@@ -22,6 +22,8 @@ void mainRunSetHandler(void (*fn)(jvmtiEnv*, JNIEnv*, uint32_t callId));
 bool mainRunPost(jvmtiEnv*, JNIEnv*, uint32_t callId);
 // Desarma: removeMessages(callId) + quita el breakpoint y la marca de pendiente.
 void mainRunCancel(jvmtiEnv*, JNIEnv*, uint32_t callId);
+// One-shot en el hilo principal (B0b, webviewdbg): corre fn(jni) una vez en el proximo dispatchMessage del main, sin tocar el camino de CALL.
+bool mainRunOnce(jvmtiEnv*, JNIEnv*, void (*fn)(JNIEnv*));
 // Desde onBreakpoint. true si era nuestro dispatchMessage en el hilo principal con una llamada pendiente (ya la corrio).
 bool mainRunOnBreakpoint(jvmtiEnv*, JNIEnv*, jthread, jmethodID, jlocation);
 

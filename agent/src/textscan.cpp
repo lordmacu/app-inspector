@@ -24,35 +24,6 @@ inline uint16_t fold(uint16_t c) noexcept {
 }
 inline uint8_t foldA(uint8_t c) noexcept { return (c >= 'A' && c <= 'Z') ? static_cast<uint8_t>(c + 32) : c; }
 
-// UTF-8 estricto -> UTF-16. false si es invalido (truncado, sobrelargo, sustituto o > U+10FFFF).
-bool decodeUtf8(const std::string& s, std::u16string& out) {
-  for (size_t i = 0; i < s.size();) {
-    auto b = static_cast<uint8_t>(s[i]);
-    uint32_t cp;
-    size_t n;
-    if (b < 0x80) { cp = b; n = 1; }
-    else if (b >= 0xC2 && b <= 0xDF) { cp = b & 0x1F; n = 2; }
-    else if (b >= 0xE0 && b <= 0xEF) { cp = b & 0x0F; n = 3; }
-    else if (b >= 0xF0 && b <= 0xF4) { cp = b & 0x07; n = 4; }
-    else return false;
-    if (i + n > s.size()) return false;
-    for (size_t k = 1; k < n; k++) {
-      auto c = static_cast<uint8_t>(s[i + k]);
-      if ((c & 0xC0) != 0x80) return false;
-      cp = (cp << 6) | (c & 0x3F);
-    }
-    if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
-    if (cp >= 0x10000) {
-      cp -= 0x10000;
-      out.push_back(static_cast<char16_t>(0xD800 + (cp >> 10)));
-      out.push_back(static_cast<char16_t>(0xDC00 + (cp & 0x3FF)));
-    } else {
-      out.push_back(static_cast<char16_t>(cp));
-    }
-    i += n;
-  }
-  return true;
-}
 
 // Busca el patron como unidades de 16 bits (big/little endian) sobre bytes, en cualquier desplazamiento.
 int32_t findUnits(const Needle& nd, const uint8_t* b, size_t n, bool be) noexcept {
@@ -78,6 +49,38 @@ int32_t findUnits(const Needle& nd, const uint8_t* b, size_t n, bool be) noexcep
 
 }  // namespace
 
+// UTF-8 estricto -> UTF-16. false si es invalido (truncado, sobrelargo, sustituto o > U+10FFFF).
+bool utf8ToUtf16(std::string_view s, std::u16string& out) {
+  out.clear();
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    auto b = static_cast<uint8_t>(s[i]);
+    uint32_t cp;
+    size_t n;
+    if (b < 0x80) { cp = b; n = 1; }
+    else if (b >= 0xC2 && b <= 0xDF) { cp = b & 0x1F; n = 2; }
+    else if (b >= 0xE0 && b <= 0xEF) { cp = b & 0x0F; n = 3; }
+    else if (b >= 0xF0 && b <= 0xF4) { cp = b & 0x07; n = 4; }
+    else return false;
+    if (i + n > s.size()) return false;
+    for (size_t k = 1; k < n; k++) {
+      auto c = static_cast<uint8_t>(s[i + k]);
+      if ((c & 0xC0) != 0x80) return false;
+      cp = cp << 6 | (c & 0x3F);
+    }
+    if ((n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF)) || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+    if (cp >= 0x10000) {
+      cp -= 0x10000;
+      out.push_back(static_cast<char16_t>(0xD800 + (cp >> 10)));
+      out.push_back(static_cast<char16_t>(0xDC00 + (cp & 0x3FF)));
+    } else {
+      out.push_back(static_cast<char16_t>(cp));
+    }
+    i += n;
+  }
+  return true;
+}
+
 bool prepareNeedle(const MemCmd& c, Needle& out, std::string& err) {
   const std::string& p = c.pattern;
   if (p.empty()) { err = "patrón vacío"; return false; }
@@ -91,7 +94,7 @@ bool prepareNeedle(const MemCmd& c, Needle& out, std::string& err) {
   }
   out.where = c.where & (WHERE_STRING | WHERE_CHARS | WHERE_BYTES);
   if (!out.where) { err = "falta dónde buscar"; return false; }
-  if (!decodeUtf8(p, out.u16)) { err = "el patrón no es UTF-8 válido"; return false; }
+  if (!utf8ToUtf16(p, out.u16)) { err = "el patrón no es UTF-8 válido"; return false; }
   out.u8 = p;
   for (char16_t u : out.u16) {
     out.u16le.push_back(static_cast<char>(u & 0xFF));

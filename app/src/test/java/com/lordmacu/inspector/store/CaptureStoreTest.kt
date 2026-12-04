@@ -59,6 +59,14 @@ class CaptureStoreTest {
         assertEquals("com.x.Token", repo.get(1)!!.copies.single().nodes.single().classSig)
     }
 
+    @Test fun captureFieldNamesAreTranslatedToReal() {
+        val st = store("com.cap.fname"); val id = st.openSession("1", 1, 1)
+        val d = deob("com.x.Token -> a.b:\n    java.lang.String token -> valor\n")
+        st.appendBatch(id, listOf(def(), hook(1, copy("zzz", cls = "La/b;"))))
+        val repo = CaptureRepo(st, id, NameResolver.of(d), d)
+        assertEquals("token", repo.get(1)!!.copies.single().nodes.single().fields.single().name)
+    }
+
     @Test fun listByMethodPaged() {
         val st = store("com.cap.list"); val id = st.openSession("1", 1, 1)
         st.appendBatch(id, listOf(def(1, "cap.A.a"), def(2, "cap.B.b")) + (1..5).map { hook(it.toLong(), copy("v$it"), id = if (it % 2 == 0) 2 else 1) })

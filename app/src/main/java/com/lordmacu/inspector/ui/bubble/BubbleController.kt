@@ -458,7 +458,8 @@ class BubbleController(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun openPanel() {
-        if (current.value == null || !Settings.canDrawOverlays(context)) return
+        // ya abierto (p. ej. onPointed vuelve tras un snapshot lento y el usuario ya lo abrió): un segundo addView quedaría huérfano
+        if (panel != null || current.value == null || !Settings.canDrawOverlays(context)) return
         val b = wm.currentWindowMetrics.bounds
         val p = overlayParams(
             ViewGroup.LayoutParams.MATCH_PARENT, panelHeight ?: (b.height() * 0.55).toInt(),

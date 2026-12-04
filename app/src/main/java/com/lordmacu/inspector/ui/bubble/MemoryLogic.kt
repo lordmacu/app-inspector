@@ -116,13 +116,6 @@ fun statusMessage(status: Int): String = when (status) {
 const val GENERIC_ERROR = "No se pudo consultar la memoria; vuelve a intentarlo"
 const val TIMEOUT_MESSAGE = "Tiempo agotado: la app no respondió a tiempo"
 
-/** Aviso cuando falta el bit [bit] de AGENT_CAPS; null si está. */
-fun unsupportedMessage(caps: Int, bit: Int): String? = when {
-    caps and bit != 0 -> null
-    caps == 0 -> "El agente no soporta memoria: vuelve a lanzar la app con el Inspector actualizado"
-    else -> "El agente no soporta esta función"
-}
-
 /**
  * Ejecuta un pedido a la vez: [start] cancela el anterior. Emite Loading, luego Data/Empty/Failed.
  * Nunca traga la cancelación; el tiempo vencido es un estado, no una excepción.
@@ -338,10 +331,6 @@ internal fun refLine(r: HeapRef, names: NameResolver): String {
         else -> "$kind · $cls"
     }
 }
-
-/** Capturas de la sesión: más nuevas primero y filtro opcional por método. */
-internal fun capturesView(all: List<CaptureEntry>, methodKey: String? = null, limit: Int = 200): List<CaptureEntry> =
-    all.filter { methodKey == null || it.methodKey == methodKey }.sortedByDescending { it.tsMs }.take(limit)
 
 internal fun copyNotice(tsMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
     val t = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).apply { timeZone = zone }.format(Date(tsMs))

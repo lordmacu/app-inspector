@@ -2,6 +2,7 @@
 
 #include <link.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -92,7 +93,8 @@ void nativeRead(const MemCmd& c) {
   // Se valida contra maps JUSTO antes de copiar; un rango no mapeado/legible nunca se toca.
   if (!rangeReadable(readMaps(), addr, c.max)) { rep.status(6, 0, 0, "rango no legible: no cae entero en una región mapeada con permiso de lectura"); return; }
   std::vector<uint8_t> buf(c.max);
-  std::memcpy(buf.data(), reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), c.max);
+  // process_vm_readv y no memcpy: maps puede cambiar tras el chequeo, un mmap de archivo pasado el EOF da SIGBUS y MTE falla por tag
+  if (!safeRead(addr, buf.data(), c.max)) { rep.status(6, 0, 0, "rango no legible: la lectura falló (¿se desmapeó o es un archivo más corto?)"); return; }
   std::vector<uint8_t> f;
   f.reserve(c.max + 32);
   WireWriter w(f);
@@ -102,6 +104,10 @@ void nativeRead(const MemCmd& c) {
 
 void nativeFind(const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
+  nativeFindInto(c, rep);
+}
+
+void nativeFindInto(const MemCmd& c, MemReply& rep) {
   const std::string& pat = c.pattern;
   if (pat.empty() || pat.size() > 256) { rep.status(6, 0, 0, "patrón fuera de rango (1..256 bytes)"); return; }
   uint32_t maxHits = std::min<uint32_t>(c.max ? c.max : 100, kNativeFindMaxHits);
@@ -131,9 +137,9 @@ void nativeFind(const MemCmd& c) {
       scanned += n;
       for (size_t off : findInBuffer(std::string_view(buf.data(), n), pat)) {
         uint64_t a = at + off;
-        if (a == reinterpret_cast<uintptr_t>(pat.data())) continue;  // la propia copia del patron
+        if (isScanSelfHit(a, pat.data(), buf.data(), buf.size())) continue;  // copia del patron o del bufer de escaneo
         if (hits.size() >= maxHits) { truncated = true; break; }
-        uint64_t lo = std::max<uint64_t>(r.lo, a >= kFindCtx ? a - kFindCtx : 0), hi = std::min<uint64_t>(r.hi, a + pat.size() + kFindCtx);
+        uint64_t lo = std::max<uint64_t>(r.lo, a >= kFindCtx ? a - kFindCtx : 0), hi = std::min<uint64_t>({r.hi, a + pat.size() + kFindCtx, lo + 255});  // el largo viaja como u8
         NativeHit h{a, static_cast<uint8_t>(a - lo), std::vector<uint8_t>(hi - lo)};
         if (!safeRead(lo, h.ctx.data(), h.ctx.size())) { h.ctx.clear(); h.patOff = 0; }
         hits.push_back(std::move(h));

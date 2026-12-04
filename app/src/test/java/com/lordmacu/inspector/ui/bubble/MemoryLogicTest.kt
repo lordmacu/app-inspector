@@ -117,7 +117,7 @@ class MemoryLogicTest {
     }
 
     @Test fun unsupportedAndStatus() {
-        assertNotNull(unsupportedMessage(0, 1)); assertNull(unsupportedMessage(1, 1)); assertTrue(statusMessage(5).contains("cortada"))
+        assertTrue(statusMessage(5).contains("cortada"))
         assertEquals("301–350 de 350", pageOf(350, 9).label)
         assertEquals("recortado: hay 350", trimmedNotice(200, 350)); assertNull(trimmedNotice(3, 3))
     }

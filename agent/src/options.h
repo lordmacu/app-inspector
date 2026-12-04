@@ -21,6 +21,11 @@ struct Options {
   bool stats = false;
   // Captura TLS nativa (sslhook.h): engancha SSL_read/SSL_write y vuelca el claro a logcat. Opcion `nativetls=1`; apagada por defecto.
   bool nativeTls = false;
+  // Auto-habilita WebView.setWebContentsDebugging en el hilo UI de este proceso (CDP sin que la app lo haga). Opcion `webviewdbg=1`.
+  bool webviewDbg = false;
+  // Captura de claro por GOT (memcap.h): engancha memcpy/memmove de ESTE modulo y manda a `net` los buffers que
+  // parecen HTTP. Para clientes nativos que cifran en su propia lib sin exportar SSL_*. Vacio = apagado. Opcion `memcap=<modulo>`.
+  std::string memCapModule;
   // Prefijos con puntos desde el launch; vacio = preset "app". El daemon solo recibe include: el filtro de arranque
   // es include + exclusiones del preset (gana el prefijo mas largo); los exclude del usuario llegan al conectar
   // el Inspector, con CMD_FILTERS (ver docs/protocol.md).

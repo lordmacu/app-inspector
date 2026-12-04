@@ -42,6 +42,8 @@ uint8_t ivnetRuleSet(const IvCmd& cmd, std::string& msg);
 bool ivnetRuleClear(uint16_t id);
 // Deshacer todo / desconexion: reglas y conexiones fuera; una respuesta a medias vuelve a lecturas reales.
 void ivnetClearAll();
+// JavaVM para soltar las weak refs desde el hilo servidor (clear/clear-all); sin el, se sueltan en el siguiente gancho.
+void ivnetSetVm(JavaVM* vm);
 size_t ivnetRuleCount();
 bool ivnetAlpnDegrading();   // hay reglas: el gancho ALPN puede degradar
 

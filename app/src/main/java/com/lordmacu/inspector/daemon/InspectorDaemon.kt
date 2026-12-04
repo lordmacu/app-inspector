@@ -3,6 +3,7 @@ package com.lordmacu.inspector.daemon
 import android.net.LocalServerSocket
 import java.io.File
 import kotlin.concurrent.thread
+import kotlin.system.exitProcess
 
 class InspectorDaemon(
     private val shell: Shell,
@@ -10,11 +11,28 @@ class InspectorDaemon(
     private val allowlist: () -> Set<String>,
     private val inspectorUid: Int,
     private val agentWaitMs: Long = 90_000,
+    /** Ventana para que aparezca el pid de un proceso hijo (`procs=` en físico): puede spawnear mucho después del principal (p. ej. al dar Play). */
+    private val childWaitMs: Long = 180_000,
     private val scriptDir: String = SCRIPT_DIR,
     private val writeFile: (path: String, text: String) -> Unit = ::writeNew,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },  // monótono: el TTL no depende del reloj de pared
     private val secondaryTtlMs: Long = 600_000,
+    /** `libinspector.so` extraído de la copia verificada del APK (root-only); null = el del APK instalado (tests/emulador sin módulo). */
+    private val verifiedAgent: String? = null,
+    /** Cómo correr el watcher de cada proceso hijo (`procs=` en físico): hilo real en producción, inline en tests (determinista). */
+    private val runAsync: (() -> Unit) -> Unit = { thread(isDaemon = true) { it() } },
+    /** Intervalo de sondeo del pid del hijo (inyectable para no dormir en tests). */
+    private val childPollMs: Long = 500,
+    /** perf_event_paranoid del kernel (null = el archivo no existe); inyectables para probar sin /proc. */
+    private val readPerf: () -> String? = { runCatching { File(PERF_FILE).readText().trim() }.getOrNull() },
+    private val writePerf: (String) -> Unit = { v -> runCatching { File(PERF_FILE).writeText(v) } },
 ) {
+    /** pkg -> generación: cada stealthLaunch/stop la incrementa; un watcher de generación vieja no adjunta. */
+    private val generation = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private fun bumpGeneration(pkg: String): Int = generation.merge(pkg, 1, Int::plus)!!
+    /** Serializa check `@inspector.<pid>` + attach de los hijos (dos watchers no adjuntan el mismo pid). Separado de [lock]: el attach espera hasta agentWaitMs. */
+    private val childLock = Any()
+
     /** Procesos elegidos por paquete en el último `launch` (para `agents`; se pierde al reiniciar el daemon). */
     private val chosen = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     /** pids de cada secundario que ya tenían socket de agente al registrar su wrap (sobrevivientes de otro lanzamiento): sweep no los cuenta. */
@@ -40,17 +58,24 @@ class InspectorDaemon(
                     val procs = procsTok?.removePrefix("procs=")?.split(',') ?: emptyList()  // un nombre vacío (procs= o a,,b) lo rechaza ProcPlan
                     val nativeTls = a.getOrNull(k) == "nativetls=1"
                     if (nativeTls) k++
+                    val webviewDbg = a.getOrNull(k) == "webviewdbg=1"
+                    if (webviewDbg) k++
+                    val memCapTok = a.getOrNull(k)?.takeIf { it.startsWith("memcap=") }?.also { k++ }
+                    val memCap = memCapTok?.removePrefix("memcap=") ?: ""
                     val cfgTok = a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.also { k++ }
                     val include = a.drop(k)
                     val cfg = cfgTok?.let { decodeCfg(it.removePrefix("cfg=").toIntOrNull(), body) }
                     when {
                         !AgentOptions.validExc(exc) -> "err bad-exc"
+                        !AgentOptions.validMemCap(memCap) -> "err bad-memcap"
                         cfgTok != null && cfg == null -> "err bad-cfg"
                         !AgentOptions.validInclude(include) -> "err bad-include"
-                        else -> launch(a[1], a[2] == "1", include, exc, cfg, procs, nativeTls, traceMain)
+                        else -> launch(a[1], a[2] == "1", include, exc, cfg, procs, nativeTls, traceMain, webviewDbg, memCap)
                     }
                 }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
+                a[0] == "perf" && a.size == 2 && a[1] == "on" -> perfOn()
+                a[0] == "perf" && a.size == 2 && a[1] == "off" -> { restorePerf(); "ok" }
                 a[0] == "agents" && a.size == 2 -> agents(a[1])
                 a[0] == "status" && a.size == 1 -> "ok " + registry.all().keys.map { it.removePrefix(WrapRegistry.PREFIX) }.sorted().joinToString(",")
                 else -> "err bad-command"
@@ -60,6 +85,36 @@ class InspectorDaemon(
         }
     }
 
+    /** Valor original de perf_event_paranoid mientras lo tenemos en -1 (null = no lo tocamos). */
+    private var perfOriginal: String? = null
+    private val perfLock = Any()
+
+    /** Baja paranoid a -1 solo cuando un gancho nativo `--hw` lo pide; se recuerda el original para [restorePerf]. */
+    private fun perfOn(): String = synchronized(perfLock) {
+        if (perfOriginal == null) {
+            val cur = readPerf() ?: return "ok"  // kernel sin el archivo: nada que hacer
+            if (cur != "-1") {
+                perfOriginal = cur
+                runCatching { perfOrigFile.writeText(cur) }  // antes de bajarlo: un daemon muerto lo deja para el siguiente
+                writePerf("-1")
+            }
+        }
+        "ok"
+    }
+
+    // app_process no corre el shutdown hook con SIGTERM/SIGKILL: el original también queda en el directorio privado (root 700).
+    private val perfOrigFile get() = File("$scriptDir/perf.orig")
+
+    /** Devuelve paranoid al valor original (`perf off`, salida del daemon). */
+    fun restorePerf() { synchronized(perfLock) { perfOriginal?.let { writePerf(it); perfOriginal = null; runCatching { perfOrigFile.delete() } } } }
+
+    /** Al arrancar: si el daemon anterior murió con paranoid bajado, devuelve el original que dejó guardado. */
+    fun recoverPerf() = synchronized(perfLock) {
+        val v = runCatching { perfOrigFile.readText().trim() }.getOrNull() ?: return@synchronized
+        if (v.isNotEmpty() && v != "-1") writePerf(v)
+        runCatching { perfOrigFile.delete() }
+    }
+
     fun cleanupStale() = cleanupStale(shell, registry, scriptDir)
 
     private fun clearWrap(prop: String) = clearWrap(shell, registry, prop)
@@ -67,13 +122,15 @@ class InspectorDaemon(
     private fun stop(pkg: String): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         clearPackageWraps(pkg)
+        bumpGeneration(pkg)  // los watchers de hijos pendientes de este pkg quedan obsoletos
         shell.run("am", "force-stop", pkg)
         return "ok"
     }
 
     /** Limpia `wrap.<pkg>`, `wrap.<pkg>:*` y los de los procesos elegidos antes. */
     private fun clearPackageWraps(pkg: String) = synchronized(lock) {
-        clearWrap("wrap.$pkg")
+        // setprop con "" CREA la propiedad si no existía: en un teléfono eso deja un wrap.<pkg> vacío visible al anti-tamper
+        if ("wrap.$pkg" in registry.all() || shell.run("getprop", "wrap.$pkg").out.isNotBlank()) clearWrap("wrap.$pkg")
         val props = registry.all().keys.filter { it.startsWith("wrap.$pkg:") } + (chosen.remove(pkg) ?: emptyList()).map { "wrap.$it" }
         props.distinct().forEach { clearWrap(it) }
     }
@@ -83,7 +140,7 @@ class InspectorDaemon(
      * en su carpeta de root y la borra al terminar: nunca lee ni mueve archivos de las carpetas del Inspector, y entre
      * lanzamientos no queda ninguno en disco (un cfg viejo no puede aplicarse a un `launch` posterior).
      */
-    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null, procs: List<String> = emptyList(), nativeTls: Boolean = false, traceMain: Boolean = false): String {
+    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null, procs: List<String> = emptyList(), nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = ""): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         val plan = ProcPlan.plan(pkg, procs, scriptDir).getOrElse { return "err ${it.message}" }
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
@@ -92,7 +149,7 @@ class InspectorDaemon(
         // chequear ABI (una app solo-x86 corre en el AVD; el chequeo de 32 bits es solo del camino físico).
         if (!StealthLaunch.isEmulator(shell)) {
             if (StealthLaunch.is32BitApp(shell, pkg)) return "err abi"  // el agente solo existe para arm64/x86_64
-            return stealthLaunch(pkg, trace, include, exc, cfg, procs, nativeTls, traceMain)
+            return stealthLaunch(pkg, trace, include, exc, cfg, procs, nativeTls, traceMain, webviewDbg, memCap)
         }
         clearPackageWraps(pkg)  // nada armado por un lanzamiento previo (p. ej. un :remoto que ya no se pidió)
         val agentPath = stageAgent() ?: return "err no-agent-path"
@@ -106,7 +163,7 @@ class InspectorDaemon(
             }
             // Secundarios sin cfg (se borra al abrir el principal): inc= en el script; el Inspector manda filtros/ganchos al conectar.
             for (w in plan) {
-                writeFile(w.script, WrapScript.build(agentPath, AgentOptions(inspectorUid, w.process, trace, include, exc, if (w === main) cfgPath else null, nativeTls, traceMain)))
+                writeFile(w.script, WrapScript.build(agentPath, AgentOptions(inspectorUid, w.process, trace, include, exc, if (w === main) cfgPath else null, nativeTls, traceMain, webviewDbg, memCap)))
                 shell.run("chmod", "755", w.script)
             }
             registry.add(main.prop, null)
@@ -180,25 +237,32 @@ class InspectorDaemon(
      * `ro.debuggable`: el mecanismo REAL es el módulo Magisk, que lo fija en 1 ANTES del arranque (AMS cachea
      * `Build.IS_DEBUGGABLE`, static final). El toggle de acá es un fallback best-effort SOLO para un dispositivo nuevo
      * cuyo global venga en 0 (en builds `user` puede no surtir efecto); se restaura en `finally` al valor leído y, si la
-     * lectura falla, no se toca. Si ya viene en 1 (caso del Redmi), no se toca. Solo el proceso principal: `procs=`
-     * secundarios en físico quedan para una fase con dispositivo.
+     * lectura falla, no se toca. Si ya viene en 1 (caso del Redmi), no se toca.
+     *
+     * `procs=` en físico (Task 2b): tras adjuntar al principal, cada proceso pedido (p. ej. `:streaming`) se vigila
+     * en un watcher propio ([watchAndAttachChild]) que espera su pid (puede spawnear mucho después, al dar Play) y
+     * reusa la misma secuencia de attach ([attachAgentToPid]). No bloquea el `ok` del principal.
      */
-    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false): String {
-        if (procs.isNotEmpty()) return "err procs-unsupported"  // varios procesos en físico: pendiente de dispositivo
+    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = ""): String {
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
+        val gen = bumpGeneration(pkg)  // invalida watchers de un launch anterior del mismo pkg
         if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
+        // pids previos de cada hijo (como `previous` del principal): un pid viejo que sobrevive al force-stop no cuenta.
+        val childPrevious = procs.associateWith { pids(it).toSet() }
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val libDir = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
         val comp = launcher(pkg) ?: return "err no-launcher"
-        val cfgPath = cfg?.let { "$scriptDir/launch-$pkg.${System.nanoTime()}.cfg" }
-        val n = System.nanoTime()
-        val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
         val dataDir = "/data/data/$pkg"                // data dir de la app (app_data_file, que la app sí lee)
-        val link = "$dataDir/iv_$n.so"                 // symlink de ruta limpia (sin '=') que apunta al .so montado
+        // El cfg vive en el data dir de la app: untrusted_app no puede leer /data/local/tmp (shell_data_file).
+        val n = System.nanoTime()
+        val cfgPath = cfg?.let { "$dataDir/iv_$n.cfg" }
         try {
             if (cfg != null) {
+                // El data dir es de la app: entre crear y etiquetar puede cambiar el cfg por un symlink a otro archivo.
+                // Nada por ruta sigue enlaces: el 644 lo pone writeNew sin seguirlos y chcon -h etiqueta el enlace mismo.
                 writeFile(cfgPath!!, cfg)
-                if (shell.run("chmod", "644", cfgPath).code != 0) return "err cfg-chmod"
+                val ctx = shell.run("stat", "-c", "%C", dataDir).out.trim()  // mismo contexto SELinux que el data dir
+                if (ctx.isNotEmpty()) shell.run("chcon", "-h", ctx, cfgPath)
             }
             val previous = pids(pkg)  // un pid viejo que sobrevive un instante al force-stop no cuenta
             val st = shell.run("am", "start", "-n", comp)
@@ -210,6 +274,29 @@ class InspectorDaemon(
                 if (pid == 0 && System.currentTimeMillis() >= deadline) return "err agent-timeout"
                 if (pid == 0) Thread.sleep(500)
             }
+            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg, memCap).encode()
+            val result = attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
+            if (result.startsWith("ok")) {
+                // Procesos hijos (p. ej. ":streaming"): pueden spawnear mucho después (al dar Play). No bloquea el
+                // retorno del principal: cada uno se adjunta en su propio watcher acotado a childWaitMs.
+                for (proc in procs) watchAndAttachChild(pkg, gen, proc, childPrevious[proc] ?: emptySet(), libDir, agentPath, dataDir, trace, include, exc, nativeTls, traceMain, webviewDbg, memCap)
+            }
+            return result
+        } finally {
+            if (cfgPath != null) shell.run("rm", "-f", cfgPath)
+        }
+    }
+
+    /**
+     * Secuencia por-pid de la inyección sigilosa (stage del `.so` → symlink de ruta limpia → `attach-agent` →
+     * espera de `@inspector.<pid>` → limpieza), reutilizada para el proceso principal y para cada hijo de `procs=`.
+     * Usa un `.so`/symlink únicos por pid (`System.nanoTime()`) para no pisar el de otro proceso en paralelo.
+     */
+    private fun attachAgentToPid(pid: Int, opts: String, libDir: String, agentPath: String, dataDir: String): String {
+        val n = System.nanoTime()
+        val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
+        val link = "$dataDir/iv_$n.so"                 // symlink de ruta limpia (sin '=') que apunta al .so montado
+        try {
             if (shell.run("cp", agentPath, staged).code != 0) return "err cp-agent"
             shell.run("chcon", StealthLaunch.siblingSoContext(shell, libDir), staged)  // mismo contexto apk_data_file que un hermano
             shell.run("chmod", "644", staged)
@@ -219,7 +306,6 @@ class InspectorDaemon(
             // untrusted_app no puede leer → avc denied read → "not found".)
             val dataCtx = shell.run("stat", "-c", "%C", dataDir).out.trim()
             if (dataCtx.isNotEmpty()) shell.run("chcon", "-h", dataCtx, link)
-            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain).encode()
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
             // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.
             val attach = synchronized(lock) {
@@ -245,8 +331,43 @@ class InspectorDaemon(
             // desaparece de maps. rm -f es inocuo si nunca se crearon (cp/ln fallaron o se salió antes).
             shell.run("rm", "-f", link)
             shell.run("rm", "-f", staged)
-            if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
+    }
+
+    /**
+     * Watcher acotado (Task 2b) para un proceso hijo de `procs=` en físico (p. ej. `com.example.app2:streaming`): el
+     * proceso puede spawnear mucho después del principal (al dar Play), así que espera su pid hasta [childWaitMs]
+     * en un hilo propio ([runAsync]) sin bloquear el `ok` del principal. Sin `cfg` (solo el principal lo recibe,
+     * igual que los secundarios del camino `wrap` de emulador) y sin doble attach si ya tiene `@inspector.<pid>`.
+     */
+    private fun watchAndAttachChild(
+        pkg: String, gen: Int, proc: String, previous: Set<Int>, libDir: String, agentPath: String, dataDir: String,
+        trace: Boolean, include: List<String>, exc: Int, nativeTls: Boolean, traceMain: Boolean, webviewDbg: Boolean, memCap: String = "",
+    ) = runAsync {
+        // Sin try/catch el hilo moriría en silencio y se perdería el attach.
+        runCatching {
+            val current = { generation[pkg] == gen }
+            val deadline = System.currentTimeMillis() + childWaitMs
+            var pid = 0
+            while (pid == 0) {
+                if (!current()) { System.err.println("procs: watcher de $proc obsoleto (relanzado/detenido)"); return@runCatching }
+                pid = pids(proc).firstOrNull { it !in previous } ?: 0
+                if (pid == 0) {
+                    if (System.currentTimeMillis() >= deadline) { System.err.println("procs: $proc no apareció en ${childWaitMs}ms"); return@runCatching }
+                    Thread.sleep(childPollMs)
+                }
+            }
+            val opts = AgentOptions(inspectorUid, proc, trace, include, exc, null, nativeTls, traceMain, webviewDbg, memCap).encode()
+            // Check + attach atómicos respecto a otros watchers; la generación se re-chequea ya dentro.
+            val msg = synchronized(childLock) {
+                when {
+                    !current() -> "watcher de $proc obsoleto (relanzado/detenido)"
+                    hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid) -> "$proc ($pid) ya tenía agente"
+                    else -> "${attachAgentToPid(pid, opts, libDir, agentPath, dataDir)} ($proc)"
+                }
+            }
+            System.err.println("procs: $msg")
+        }.onFailure { System.err.println("procs: error en watcher de $proc: ${it.message}") }
     }
 
     /** `ok <pid>:<proceso>,…` de los procesos del paquete (principal y elegidos) que ya tienen `@inspector.<pid>`. */
@@ -287,6 +408,7 @@ class InspectorDaemon(
     }
 
     private fun agentPath(): String? {
+        if (verifiedAgent != null) return verifiedAgent
         val apk = shell.run("pm", "path", "com.lordmacu.inspector").out.trim().removePrefix("package:")
         if (!apk.startsWith("/")) return null
         val abi = shell.run("getprop", "ro.product.cpu.abi").out.trim()
@@ -308,6 +430,7 @@ class InspectorDaemon(
     companion object {
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
+        const val PERF_FILE = "/proc/sys/kernel/perf_event_paranoid"
         /** Tope del archivo de arranque (el agente lee a lo sumo esto: agent/src/launchcfg.h kLaunchMaxBytes). */
         const val MAX_CFG_BYTES = 256 * 1024
 
@@ -325,10 +448,13 @@ class InspectorDaemon(
         fun cfgLength(line: String): Int? {
             val a = line.trim().split(Regex("\\s+"))
             if (a.firstOrNull() != "launch") return null
-            var k = 3  // mismo orden que handle: exc=, procs=, cfg=
+            var k = 3  // mismo orden que handle: exc=, main=1, procs=, nativetls=1, cfg=
             if (a.getOrNull(k)?.startsWith("exc=") == true) k++
+            if (a.getOrNull(k) == "main=1") k++
             if (a.getOrNull(k)?.startsWith("procs=") == true) k++
             if (a.getOrNull(k) == "nativetls=1") k++
+            if (a.getOrNull(k) == "webviewdbg=1") k++
+            if (a.getOrNull(k)?.startsWith("memcap=") == true) k++
             return a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.removePrefix("cfg=")?.toIntOrNull()
         }
 
@@ -434,11 +560,13 @@ class InspectorDaemon(
             if (shell.run("setprop", prop, "").code == 0) registry.remove(prop)
         }
 
-        /** Borra y crea con CREATE_NEW: no sigue symlinks plantados. */
+        /** Borra y crea con CREATE_NEW: no sigue symlinks plantados. Queda 644 (lo lee la app/el wrap) sin seguir enlaces. */
         fun writeNew(path: String, text: String) {
             val p = java.nio.file.Paths.get(path)
             java.nio.file.Files.deleteIfExists(p)
             java.nio.file.Files.newOutputStream(p, java.nio.file.StandardOpenOption.CREATE_NEW).use { it.write(text.toByteArray()) }
+            java.nio.file.Files.getFileAttributeView(p, java.nio.file.attribute.PosixFileAttributeView::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                ?.setPermissions(java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"))  // null en Windows (tests)
         }
 
         /** Una línea de a lo sumo max bytes; null si se excede o hay EOF sin datos. */
@@ -451,6 +579,24 @@ class InspectorDaemon(
                 if (buf.size() >= max) return null
                 buf.write(b)
             }
+        }
+
+        /** Copia root-only del APK ya verificada (la crea service.sh). */
+        const val TRUSTED_APK = "/data/adb/inspectord/inspector.apk"
+
+        /** Extrae lib/<abi>/libinspector.so de [TRUSTED_APK] a su carpeta root-only (tmp + mv). */
+        private fun extractAgent(): String {
+            val abi = RealShell.run("getprop", "ro.product.cpu.abi").out.trim()
+            val dst = File(File(TRUSTED_APK).parentFile, "libinspector.so")
+            val tmp = File(dst.path + ".tmp")
+            java.util.zip.ZipFile(TRUSTED_APK).use { z ->
+                val e = z.getEntry("lib/" + (if (abi.startsWith("arm64")) "arm64-v8a" else "x86_64") + "/libinspector.so")
+                    ?: error("la copia verificada no trae libinspector.so")
+                z.getInputStream(e).use { i -> tmp.outputStream().use { i.copyTo(it) } }
+            }
+            check(tmp.renameTo(dst)) { "no pude mover el agente" }
+            dst.setReadable(true, false)
+            return dst.path
         }
 
         /** El estado root no puede vivir en un directorio controlado por shell: symlink fuera, dueño root, 0755. */
@@ -467,21 +613,28 @@ class InspectorDaemon(
         @JvmStatic
         fun main(args: Array<String>) {
             secureDir()
-            // El modo --hw (perf_event_open) necesita paranoid bajo; algunos kernels no tienen el archivo → se ignora.
-            runCatching { File("/proc/sys/kernel/perf_event_paranoid").writeText("-1") }
             val registry = WrapRegistry(File("$SCRIPT_DIR/wraps.txt"))
             cleanupStale(RealShell, registry)  // antes de todo lo que puede fallar (stat del uid, socket)
-            val uid = RealShell.run("stat", "-c", "%u", DATA_DIR).out.trim().toIntOrNull()
-                ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
+            val base = TrustSnapshot.read(RealShell)
+            val uid = base.uid ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
+            // Agente de la copia verificada (service.sh nos ejecuta desde TRUSTED_APK); sin ella (arranque manual) usa el instalado.
+            val agent = if (System.getenv("CLASSPATH") == TRUSTED_APK) extractAgent() else null
+            // Si el Inspector se desinstaló/reinstaló/cambió de uid, cerrar: service.sh re-verifica y relanza.
+            val trust = { if (!TrustSnapshot.read(RealShell).stillTrusted(base)) { System.err.println("Inspector cambió: cierro para re-verificar"); exitProcess(3) } }
             val allow = { readAllowlist(java.nio.file.Paths.get("$DATA_DIR/files/enabled-apps.txt")) }
-            val d = InspectorDaemon(RealShell, registry, allow, uid)
+            val d = InspectorDaemon(RealShell, registry, allow, uid, verifiedAgent = agent)
+            // --hw (perf_event_open) baja paranoid bajo demanda (`perf on`); al salir se restaura, y si el daemon muere sin salir (SIGTERM/SIGKILL) lo restaura el siguiente con recoverPerf.
+            d.recoverPerf()  // lo que dejó bajado un daemon anterior muerto con SIGTERM/SIGKILL
+            Runtime.getRuntime().addShutdownHook(Thread { d.restorePerf() })
             thread(isDaemon = true) { while (true) { runCatching { d.sweep() }.onFailure { System.err.println("sweep: $it") }; runCatching { Thread.sleep(5_000) } } }
+            thread(isDaemon = true) { while (true) { runCatching { Thread.sleep(10_000) }; runCatching { trust() } } }
             val server = LocalServerSocket("inspectord")
             val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
             while (true) {
                 // Un error de accept (o sin memoria) no mata el daemon: se reintenta.
                 val s = try { server.accept() } catch (_: Throwable) { runCatching { Thread.sleep(100) }; continue }
                 try {
+                    trust()
                     val peer = s.peerCredentials.uid
                     if (peer != uid && peer != 0) { s.close(); continue }
                     if (!admit(slots, s.outputStream)) { s.close(); continue }

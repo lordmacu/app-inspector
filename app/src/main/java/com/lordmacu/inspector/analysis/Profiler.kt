@@ -32,7 +32,7 @@ object Profiler {
             for (e in page) {
                 if (e.seq > last) break@loop
                 val m = e.message
-                if (tid == null || (m is AgentMessage.Enter && m.tid == tid) || (m is AgentMessage.Exit && m.tid == tid)) b.feed(e.seq, m)
+                if (tid == null || (m is AgentMessage.Enter && m.tid == tid) || (m is AgentMessage.Exit && m.tid == tid)) b.feed(m)
             }
             after = page.last().seq
             progress((after.toFloat() / total).coerceIn(0f, 1f))

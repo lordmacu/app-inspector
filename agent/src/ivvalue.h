@@ -9,6 +9,7 @@
 #include "ivcond.h"
 #include "ivwire.h"
 #include "jvmti.h"
+#include "textscan.h"  // utf8ToUtf16
 
 namespace insp {
 
@@ -19,7 +20,6 @@ namespace insp {
 // UTF-8 estricto (sin sobrelargos, sin sustitutos, <= U+10FFFF). Todo texto que llega del Inspector y va a la VM pasa por
 // aqui: nunca NewStringUTF con bytes sin validar (UTF-8 modificado: un NUL o un emoji abortan con CheckJNI).
 bool validUtf8(std::string_view s);
-bool utf8ToUtf16(std::string_view s, std::u16string& out);   // false si no es UTF-8 valido
 void utf16ToUtf8(const jchar* p, size_t n, std::string& out);  // sustituto suelto -> U+FFFD
 // El valor cabe en una variable/retorno con ese descriptor ("V", "I", "Ljava/lang/String;", ...). HANDLE se acepta en
 // cualquier objeto o arreglo (la clase real se mira con ivAssignable al dar de alta). "V" solo con null.
@@ -27,6 +27,8 @@ bool ivFitsType(std::string_view desc, const IValue& v);
 std::string ivValueText(const IValue& v);  // 99, true, null, "mundo", #5, Ljava/lang/Integer;(7)
 
 // --- JNI/JVMTI (hilo servidor salvo donde se indica) ---
+// FindClass + referencia global (nullptr y excepcion limpiada si no existe). Unica definicion; la usan values/ivnet/ivvalue.
+jclass globalClass(JNIEnv* jni, const char* name);
 // Clases de java.lang que usan las reglas (String y los boxed). En VMInit (o el primer comando), una vez.
 bool ivValueInit(JNIEnv* jni);
 // Objeto de un IValue STRING / BOXED / HANDLE como global ref en *out (nullptr para null y primitivos). 0 ok; 3 handle que ya no

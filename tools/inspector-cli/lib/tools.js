@@ -1,8 +1,9 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops } from './ops.js';
+import { ops, encIv } from './ops.js';
 import { InspectorError } from './transport.js';
+import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
 
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
@@ -28,6 +29,115 @@ const def = (name, title, description, inputSchema, annotations, run) => ({ name
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (e.unsupported si el comando no existe en esta versión)
 const send = (ctx, r) => ctx.ask(r);
 
+// --- WebView por CDP: sesiones cacheadas por (serial, pid, target) en el proceso MCP ---
+const cdpSessions = new Map();
+const cdpErr = (m) => new InspectorError(m, 3);
+
+/** Cierra una entrada de la caché y la quita del Map (solo si sigue siendo la vigente). */
+async function evict(entry) {
+  if (cdpSessions.get(entry.key) === entry) cdpSessions.delete(entry.key);
+  await entry.s.close().catch(() => {});
+}
+
+/** Cierra todas las sesiones CDP cacheadas (al apagar el MCP o en tests). */
+export async function closeWebviewSessions() {
+  const all = [...cdpSessions.values()]; cdpSessions.clear();
+  await Promise.all(all.map((e) => e.s.close().catch(() => {})));
+}
+
+async function webviewPid(a, ctx) {
+  if (a.pid) return a.pid;
+  const r = await send(ctx, ops.apps());
+  const pid = (r.apps ?? []).find((x) => x.pkg === a.pkg)?.pid;
+  if (!pid) throw cdpErr(`${a.pkg} no tiene proceso vivo: pasa pid (el del proceso del WebView) o lanza la app`);
+  return pid;
+}
+
+/** Elige la página: por id/url si se da target; si no, la primera de /json/list (DevTools lista la más reciente primero). */
+function pickTarget(list, want) {
+  const pages = list.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  if (!pages.length) throw cdpErr('el WebView no tiene páginas abiertas (¿cerrado o sin depuración habilitada? prueba action=enable y recarga la página)');
+  if (!want) return pages[0];
+  const t = pages.findLast((x) => x.id === want || x.url === want) ?? pages.findLast((x) => x.url?.includes(want));
+  if (!t) throw cdpErr(`no hay ninguna página con id o url "${want}"; páginas: ${pages.map((x) => x.url).join(', ')}`);
+  return t;
+}
+
+async function webviewSession(a, ctx) {
+  const pid = await webviewPid(a, ctx);
+  const opts = { procName: a.pkg };
+  const list = await listTargets(ctx.serial, pid, opts); // lanza InspectorError claro si no hay depurado
+  const t = pickTarget(list, a.target);
+  const key = `${ctx.serial}|${pid}|${t.id}`;
+  let entry = cdpSessions.get(key);
+  if (entry && (entry.s.closed || entry.s.sock?.destroyed)) { await evict(entry); entry = undefined; }
+  if (!entry) {
+    // se guarda ya, con la promesa de conexión: las llamadas concurrentes esperan la misma y no abren una 2ª sesión
+    entry = { key, pkg: a.pkg, pid, s: new CdpSession(ctx.serial, pid, t.webSocketDebuggerUrl, opts), netRefs: 0 };
+    const e = entry;
+    e.ready = e.s.connect().catch(async (err) => { await evict(e); throw err; });
+    cdpSessions.set(key, e);
+  }
+  await entry.ready;
+  return { entry, target: t };
+}
+
+/** Un fallo o vencimiento del send, o un socket caído, evicciona la sesión: el próximo intento reconecta de una. */
+async function cdpSend(sess, method, params) {
+  const { entry } = sess;
+  try { return await entry.s.send(method, params); } catch (e) {
+    if (entry.s.closed || /sin respuesta/.test(e.message)) {
+      await evict(entry);
+      throw cdpErr(`sesión CDP perdida (${e.message}): ¿se cerró el WebView? reintenta`);
+    }
+    throw cdpErr(e.message);
+  }
+}
+
+async function collectNetwork(sess, seconds) {
+  const ex = new Map();
+  const get = (id) => ex.get(id) ?? ex.set(id, { requestId: id }).get(id);
+  const hs = {
+    'Network.requestWillBeSent': (p) => Object.assign(get(p.requestId), { url: p.request?.url, method: p.request?.method, type: p.type, timestamp: p.timestamp }),
+    'Network.responseReceived': (p) => Object.assign(get(p.requestId), { url: get(p.requestId).url ?? p.response?.url, status: p.response?.status, mimeType: p.response?.mimeType }),
+    'Network.loadingFinished': (p) => Object.assign(get(p.requestId), { finished: true, encodedDataLength: p.encodedDataLength }),
+  };
+  const { entry } = sess;
+  for (const [e, h] of Object.entries(hs)) entry.s.on(e, h);
+  // ref-count: Network.enable al pasar 0→1 y Network.disable solo al volver a 0 (varias ventanas pueden solaparse)
+  if (entry.netRefs++ === 0) entry.netOn = cdpSend(sess, 'Network.enable');
+  try {
+    await entry.netOn;
+    await new Promise((r) => setTimeout(r, seconds * 1000));
+  } finally {
+    for (const [e, h] of Object.entries(hs)) entry.s.off(e, h);
+    if (--entry.netRefs === 0 && !entry.s.closed) await entry.s.send('Network.disable').catch(() => {});
+  }
+  return { target: sess.target.url, count: ex.size, exchanges: [...ex.values()] };
+}
+
+async function webviewRun(a, ctx) {
+  // onMain: setWebContentsDebuggingEnabled DEBE correr en el hilo UI ("Toggling ... must be done on the UI thread")
+  if (a.action === 'enable') return send(ctx, ops.call(a.pkg, 'android.webkit.WebView.setWebContentsDebuggingEnabled', JSON.stringify([true]), { onMain: true }));
+  if (a.action === 'close') {
+    const mine = [...cdpSessions.values()].filter((e) => e.key.startsWith(`${ctx.serial}|`) && e.pkg === a.pkg && (!a.pid || e.pid === a.pid));
+    for (const e of mine) await evict(e);
+    return { closed: mine.length };
+  }
+  if (a.action === 'targets') return { targets: await listTargets(ctx.serial, await webviewPid(a, ctx), { procName: a.pkg }) };
+  const need = (k) => { if (a[k] === undefined || a[k] === '') throw usage(`webview ${a.action} necesita ${k}`); return a[k]; };
+  if (a.action === 'eval') need('expression'); else if (a.action === 'navigate') need('url');
+  const sess = await webviewSession(a, ctx);
+  if (a.action === 'eval') {
+    const r = await cdpSend(sess, 'Runtime.evaluate', { expression: a.expression, returnByValue: true });
+    if (r.exceptionDetails) throw cdpErr(`la expresión lanzó: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+    return r.result;
+  }
+  if (a.action === 'network') return collectNetwork(sess, a.seconds ?? 3);
+  if (a.action === 'navigate') return { target: sess.target.url, ...(await cdpSend(sess, 'Page.navigate', { url: a.url })) };
+  return { target: sess.target.url, ...(await cdpSend(sess, 'Page.reload')) }; // reload
+}
+
 /** Por defecto incluye las herramientas de acción (annotations honestas: Claude Code pide permiso en cada llamada); readOnly las quita. */
 export function toolDefinitions({ readOnly = false } = {}) {
   const read = [
@@ -43,7 +153,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         pkg, session,
         limit: z.number().int().min(1).max(LIMITS.traceMax).optional().describe(`Eventos por página (por defecto ${LIMITS.traceDefault})`),
         after: z.number().int().min(0).max(MAXI).optional().describe('Devuelve eventos con seq posterior (usa el next de la respuesta anterior)'),
-        include: z.array(z.string()).optional().describe('Prefijos de paquete/clase a incluir'),
+        include: z.array(z.string().regex(/^[A-Za-z0-9_.$]{1,200}$/)).max(8).optional().describe('Prefijos de paquete/clase a incluir (máx. 8)'),
         sinceSeconds: z.number().int().min(0).max(86400).optional().describe('Solo los últimos N segundos'),
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'trace', sess(a.session), ...val('after', a.after),
         ...val('limit', a.limit ?? LIMITS.traceDefault),
@@ -60,14 +170,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'Busca un texto y devuelve { origin, heap, captures }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
       { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures']).optional() },
       RO, async (a, ctx) => {
-        if (encText(a.text).length > 300) throw usage('el texto es demasiado largo una vez codificado (máx. 300 caracteres codificados; con acentos o símbolos usa un texto más corto)');
-        const where = a.where ?? 'all';
-        const parts = {
-          origin: ops.raw(a.pkg, 'find-value', sess(a.session), a.text),
-          heap: ops.raw(a.pkg, 'heap-text', encText(a.text), '--max', LIMITS.heapObjects),
-          captures: ops.raw(a.pkg, 'captures', ...val('session', a.session === undefined ? undefined : sess(a.session)), '--text', encText(a.text), '--limit', 20),
-        };
-        const keys = where === 'all' ? Object.keys(parts) : [where === 'trace' ? 'origin' : where];
+        const { parts } = ops.findValue(a.pkg, a.text, a.where ?? 'all', { session: sess(a.session), heapMax: LIMITS.heapObjects });
+        const keys = Object.keys(parts);
         const out = {};
         for (const k of keys) {
           try { out[k] = await send(ctx, parts[k]); } catch (e) {
@@ -150,22 +254,31 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_call', 'Llamar a un método',
       'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON; on = #n o Clase@hash para instancia; onNew crea una instancia temporal con el constructor sin argumentos (alternativa a on para métodos de instancia).',
       {
-        pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).optional(), on: z.string().optional(),
+        pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).refine((x) => JSON.stringify(x).length <= 3500, 'args: máx. 3500 caracteres en JSON').optional(), on: z.string().optional(),
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
       }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
+    def('inspector_webview', 'WebView: depuración, red y JS',
+      'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
+      {
+        pkg, action: z.enum(['enable', 'targets', 'eval', 'network', 'navigate', 'reload', 'close']),
+        pid: z.number().int().positive().optional().describe('pid del proceso del WebView; por defecto el pid vivo de pkg'),
+        target: z.string().optional().describe('id o url de la página; por defecto la última'),
+        expression: z.string().optional(), seconds: z.number().min(1).max(50).optional(), url: z.string().optional(),
+      },
+      DEST, webviewRun),
     def('inspector_breakpoint', 'Puntos de parada',
       'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id), list, wait (timeoutSeconds?), resume (parkId o "all", step?), frame (parkId, depth). Pausa hilos de la app: se reanudan solos al agotar el tiempo.',
       {
         pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'frame']), method: z.string().optional(), sig: z.string().optional(),
         line: z.number().int().positive().max(MAXI).optional(), once: z.boolean().optional(), main: z.boolean().optional(),
-        timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional(),
-        id: z.number().int().positive().optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
-        step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).max(10000).optional(),
+        timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'),
+        id: z.number().int().min(1).max(65534).optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
+        step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).max(255).optional(),
       }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`bp ${a.action} necesita ${k}`); return a[k]; };
         const rest = {
-          set: () => ['set', need('method'), ...val('sig', a.sig), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', a.condition)],
+          set: () => ['set', need('method'), ...val('sig', encIv(a.sig)), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', encIv(a.condition))],
           clear: () => ['clear', need('id')], list: () => ['list'], wait: () => ['wait', ...val('timeout', a.timeoutSeconds)],
           resume: () => ['resume', need('parkId'), ...(a.step ? [a.step] : [])], frame: () => ['frame', need('parkId'), need('depth')],
         }[a.action]();
@@ -178,19 +291,23 @@ export function toolDefinitions({ readOnly = false } = {}) {
       {
         pkg, kind: z.enum(['value', 'net']), action: z.enum(['add', 'clear', 'list']),
         valueKind: z.enum(['return', 'arg']).optional(), method: z.string().optional(), argIndex: z.number().int().min(0).max(255).optional(), value: z.string().optional(),
-        sig: z.string().optional(), condition: z.string().optional(), once: z.boolean().optional(), id: z.number().int().positive().optional(),
+        sig: z.string().optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'), once: z.boolean().optional(), id: z.number().int().min(1).max(65534).optional(),
         httpMethod: z.string().optional(), pattern: z.string().optional(), status: z.number().int().min(100).max(599).optional(),
         headers: z.array(z.string()).optional(), body: z.string().optional(),
       }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`rule ${a.kind} ${a.action} necesita ${k}`); return a[k]; };
         const cmd = a.kind === 'net' ? 'net-rule' : 'rule';
         let rest;
+        // el token --body del servidor topa en 300 caracteres codificados: más largo va crudo tras la línea (--body-len)
+        const bigBody = a.kind === 'net' && a.body !== undefined && encIv(a.body).length > 300;
         if (a.action === 'list') rest = ['list'];
         else if (a.action === 'clear') rest = ['clear', need('id')];
-        else if (a.kind === 'net') rest = [need('httpMethod'), need('pattern'), ...val('status', a.status), ...(a.headers ?? []).flatMap((h) => ['--header', h]), '--body', need('body'), ...flag('once', a.once)];
-        else if (need('valueKind') === 'return') rest = ['return', need('method'), need('value'), ...val('sig', a.sig), ...val('if', a.condition), ...flag('once', a.once)];
-        else rest = ['arg', need('method'), need('argIndex'), need('value'), ...val('sig', a.sig), ...val('if', a.condition), ...flag('once', a.once)];
-        return send(ctx, ops.raw(a.pkg, cmd, ...rest));
+        else if (a.kind === 'net') rest = [need('httpMethod'), encIv(need('pattern')), ...val('status', a.status), ...(a.headers ?? []).flatMap((h) => ['--header', encIv(h)]), ...(need('body') === '' ? [] : bigBody ? ['--body-len', Buffer.byteLength(a.body)] : ['--body', encIv(a.body)]), ...flag('once', a.once)];
+        else if (need('valueKind') === 'return') rest = ['return', need('method'), encIv(need('value')), ...val('sig', encIv(a.sig)), ...val('if', encIv(a.condition)), ...flag('once', a.once)];
+        else rest = ['arg', need('method'), need('argIndex'), encIv(need('value')), ...val('sig', encIv(a.sig)), ...val('if', encIv(a.condition)), ...flag('once', a.once)];
+        const req = ops.raw(a.pkg, cmd, ...rest);
+        if (bigBody) req.body = Buffer.from(a.body, 'utf8');
+        return send(ctx, req);
       }),
     def('inspector_native_hook', 'Ganchos nativos arbitrarios',
       'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca los registros x0..x7 y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), o una dirección 0xADDR, o un offset del módulo +0xOFF. Límite: x8..x30 no se capturan (salvo con hw:true, que los captura y no toca .text); máx. 8 ganchos a la vez.',
@@ -198,7 +315,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         pkg, action: z.enum(['set', 'list', 'clear']),
         module: z.string().regex(/^[A-Za-z0-9_.+-]{1,128}$/).optional().describe('nombre de archivo del .so, p. ej. libcrypto.so'),
         pattern: z.string().optional().describe('patrón de bytes hex (p. ej. 0400001e), dirección 0xADDR, o offset +0xOFF'),
-        dump: z.string().regex(/^(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?(,(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?)*$/).optional().describe('registros a volcar, p. ej. x0:32,x1:16 (reg:bytes, deref máx. 256); por defecto x0..x7 sin deref. x8..x30/sp/pc solo con hw:true'),
+        dump: z.string().regex(/^(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?(,(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?)*$/).optional().describe('registros a volcar, p. ej. x0:32,x1:16 (reg:bytes, deref máx. 256); por defecto x0..x7 sin deref. también x8..x30/sp/pc'),
         maxHits: z.number().int().min(1).max(65535).optional().describe('si el patrón casa en más de maxHits sitios, NO engancha (por defecto 1)'),
         hw: z.boolean().optional().describe('solo set: usa breakpoint de hardware (perf) en vez de inline-hook; no modifica .text, para libs anti-tamper; captura x0–x30'),
         id: z.union([z.number().int().min(0).max(7), z.literal('all')]).optional().describe('ranura a quitar (clear): 0..7 o "all"'),

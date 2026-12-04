@@ -4,15 +4,18 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startFakeServer, makeFakeAdb } from './fake-server.js';
 import { createServer } from '../bin/mcp.js';
+import { closeWebviewSessions } from '../lib/tools.js';
 import { close } from '../lib/transport.js';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import crypto from 'node:crypto';
 
 let srv, n = 0;
 before(async () => {
   srv = await startFakeServer();
   process.env.ADB_PATH = makeFakeAdb(srv.port).path;
 });
-after(async () => { await close(); await srv.close(); });
+after(async () => { await closeWebviewSessions(); await close(); await srv.close(); });
 
 const PKG = 'com.lordmacu.fixture';
 async function connect(opts = {}) {
@@ -25,7 +28,7 @@ async function connect(opts = {}) {
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
   'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find'];
-const ACTIONS = ['inspector_call', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all'];
+const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all'];
 
 test('--read-only lista 18 herramientas: 16 con readOnlyHint, inspector_launch e inspector_reconnect sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
@@ -44,7 +47,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 24);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -94,6 +97,12 @@ test('find_value: una parte no soportada sale como unavailable, no como error', 
   } finally { srv.unsupported.delete('find-value'); }
 });
 
+test('webview enable: llama setWebContentsDebuggingEnabled estático en el hilo UI (--on-main)', async () => {
+  const c = await connect();
+  await c.callTool({ name: 'inspector_webview', arguments: { pkg: PKG, action: 'enable' } });
+  assert.equal(srv.lines.at(-1), `call ${PKG} android.webkit.WebView.setWebContentsDebuggingEnabled [true] --on-main`);
+});
+
 test('acciones: call y breakpoint arman la línea del protocolo', async () => {
   const c = await connect();
   await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', args: [2, 3] } });
@@ -117,9 +126,16 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_object', { ref: '#12', field: 2 }), `object ${PKG} 12 --field 2`);
   assert.equal(await call('inspector_object', { ref: 'a.B$C@1f' }), `object ${PKG} a.B$C@1f`);
   assert.equal(await call('inspector_rule', { kind: 'value', action: 'add', valueKind: 'return', method: 'a.B.c', value: '99', once: true }), `rule ${PKG} return a.B.c 99 --once`);
-  assert.equal(await call('inspector_rule', { kind: 'net', action: 'add', httpMethod: 'GET', pattern: '*/config', status: 200, body: 'x' }), `net-rule ${PKG} GET */config --status 200 --body x`);
+  assert.equal(await call('inspector_rule', { kind: 'net', action: 'add', httpMethod: 'GET', pattern: '*/config', status: 200, body: 'x' }), `net-rule ${PKG} GET %2A/config --status 200 --body x`);
   assert.equal(await call('inspector_rule', { kind: 'net', action: 'list' }), `net-rule ${PKG} list`);
   assert.equal(await call('inspector_breakpoint', { action: 'wait', timeoutSeconds: 3 }), `bp ${PKG} wait --timeout 3`);
+  // firma, condición y valor viajan con %XX (sin eso el Inspector responde "pedido no válido" y el MCP decía "no soporta bp")
+  assert.equal(await call('inspector_breakpoint', { action: 'set', method: 'a.B.c', sig: '(Ljava/lang/String;[I)V', condition: 'arg0 == 1', once: true }),
+    `bp ${PKG} set a.B.c --sig %28Ljava/lang/String%3B%5BI%29V --once --if arg0%20==%201`);
+  assert.equal(await call('inspector_rule', { kind: 'value', action: 'add', valueKind: 'return', method: 'a.B.c', value: '"hola ñ"', sig: '()Ljava/lang/String;' }),
+    `rule ${PKG} return a.B.c %22hola%20%C3%B1%22 --sig %28%29Ljava/lang/String%3B`);
+  assert.equal(await call('inspector_rule', { kind: 'net', action: 'add', httpMethod: 'POST', pattern: 'api/x?y=1', headers: ['X-A: 1'], body: '' }),
+    `net-rule ${PKG} POST api/x%3Fy=1 --header X-A:%201`);
   assert.equal(await call('inspector_undo_all', {}), `iv ${PKG} undo-all`);
 });
 
@@ -190,7 +206,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 23);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 24);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -232,4 +248,164 @@ test('inspector_native_hook arma las líneas set/list/clear y valida los argumen
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} clear 3`);
   const bad = await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so' } });
   assert.equal(bad.isError, true);
+});
+
+// --- inspector_webview por CDP contra un DevTools falso (http /json/list + WebSocket) ---
+
+const wsOut = (o) => { const p = Buffer.from(JSON.stringify(o)); return Buffer.concat([p.length < 126 ? Buffer.from([0x81, p.length]) : Buffer.from([0x81, 126, p.length >> 8, p.length & 255]), p]); };
+const wsFrames = (b) => { const out = []; while (b.length) { let len = b[1] & 0x7f, o = 2; if (len === 126) { len = b.readUInt16BE(2); o = 4; } out.push(wsIn(b.subarray(0, o + 4 + len))); b = b.subarray(o + 4 + len); } return out; };
+const wsIn = (b) => { let len = b[1] & 0x7f, o = 2; if (len === 126) { len = b.readUInt16BE(2); o = 4; } const k = b.subarray(o, o + 4), d = Buffer.from(b.subarray(o + 4, o + 4 + len)); for (let i = 0; i < d.length; i++) d[i] ^= k[i % 4]; return JSON.parse(d.toString()); };
+
+async function withDevtools(targets, fn) {
+  const state = { paths: [], conns: 0, socks: new Set(), msgs: [] };
+  const s = http.createServer((req, res) => {
+    if (req.url !== '/json/list') { res.statusCode = 404; return res.end(); }
+    res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(targets));
+  });
+  s.on('upgrade', (req, sock) => {
+    state.paths.push(req.url); state.conns++; state.socks.add(sock); sock.on('error', () => {});
+    const acc = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n`);
+    sock.on('data', (buf) => { for (const m of wsFrames(buf)) {
+      state.msgs.push({ method: m.method, params: m.params });
+      if (m.method === 'Runtime.evaluate') sock.write(wsOut({ id: m.id, result: { result: { type: 'string', value: 'https://ex.com/p' } } }));
+      else if (m.method === 'Network.enable') {
+        sock.write(wsOut({ id: m.id, result: {} }));
+        sock.write(wsOut({ method: 'Network.requestWillBeSent', params: { requestId: 'R1', request: { url: 'https://ex.com/api', method: 'POST' } } }));
+        sock.write(wsOut({ method: 'Network.responseReceived', params: { requestId: 'R1', response: { url: 'https://ex.com/api', status: 201, mimeType: 'application/json' } } }));
+        sock.write(wsOut({ method: 'Network.loadingFinished', params: { requestId: 'R1', encodedDataLength: 42 } }));
+      } else sock.write(wsOut({ id: m.id, result: { frameId: 'F' } }));
+    } });
+  });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  const prev = process.env.ADB_PATH;
+  process.env.ADB_PATH = makeFakeAdb(s.address().port).path;
+  try { await fn(state); } finally { process.env.ADB_PATH = prev; s.close(); s.closeAllConnections?.(); }
+}
+const T = (id, url) => ({ id, type: 'page', url, title: id, webSocketDebuggerUrl: `ws://localhost/devtools/page/${id}` });
+const wv = (c, args) => c.callTool({ name: 'inspector_webview', arguments: { pkg: PKG, pid: 4321, ...args } });
+
+test('webview targets: lista las páginas del pid dado', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async () => {
+    const r = await wv(await connect(), { action: 'targets' });
+    assert.ok(!r.isError, text(r));
+    assert.deepEqual(JSON.parse(text(r)).targets.map((t) => t.id), ['A']);
+  });
+});
+
+test('webview eval: devuelve el valor, elige la última página o la pedida, y reusa la sesión', async () => {
+  await withDevtools([T('A', 'https://ex.com/a'), T('B', 'https://ex.com/b')], async (st) => {
+    const c = await connect();
+    const r = await wv(c, { action: 'eval', expression: 'location.href' });
+    assert.ok(!r.isError, text(r));
+    assert.equal(JSON.parse(text(r)).value, 'https://ex.com/p');
+    await wv(c, { action: 'eval', expression: '1' });
+    assert.equal(st.conns, 1, 'sesión reusada');
+    assert.deepEqual(st.paths, ['/devtools/page/A'], 'sin target: la más reciente = la primera de /json/list');
+    await wv(c, { action: 'eval', expression: '1', target: 'ex.com/b' });
+    assert.equal(st.paths.at(-1), '/devtools/page/B');
+    // sesión muerta: reconecta
+    for (const s of st.socks) s.destroy();
+    await new Promise((r2) => setTimeout(r2, 50));
+    const r3 = await wv(c, { action: 'eval', expression: '1' });
+    assert.ok(!r3.isError, text(r3));
+    assert.equal((await wv(c, { action: 'close' })).isError, undefined);
+  });
+});
+
+test('webview network: junta los intercambios durante seconds', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async () => {
+    const r = await wv(await connect(), { action: 'network', seconds: 1 });
+    assert.ok(!r.isError, text(r));
+    const j = JSON.parse(text(r));
+    assert.deepEqual(j.exchanges, [{ requestId: 'R1', url: 'https://ex.com/api', method: 'POST', status: 201, mimeType: 'application/json', finished: true, encodedDataLength: 42 }]);
+  });
+});
+
+test('webview navigate/reload funcionan; sin páginas o sin url → error claro', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
+    const c = await connect();
+    assert.ok(!(await wv(c, { action: 'navigate', url: 'https://x.y/' })).isError);
+    assert.ok(!(await wv(c, { action: 'reload' })).isError);
+    assert.deepEqual(st.msgs.find((m) => m.method === 'Page.navigate').params, { url: 'https://x.y/' });
+    assert.ok(st.msgs.some((m) => m.method === 'Page.reload'));
+    const bad = await wv(c, { action: 'navigate' });
+    assert.equal(bad.isError, true); assert.match(text(bad), /necesita url/);
+    const bad2 = await wv(c, { action: 'eval', expression: '1', target: 'nada' });
+    assert.match(text(bad2), /no hay ninguna página/);
+  });
+  await withDevtools([], async () => {
+    const r = await wv(await connect(), { action: 'eval', expression: '1' });
+    assert.equal(r.isError, true); assert.match(text(r), /no tiene páginas/);
+  });
+});
+
+test('webview: dos evals concurrentes al mismo target abren UNA sola sesión', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
+    const c = await connect();
+    const [r1, r2] = await Promise.all([wv(c, { action: 'eval', expression: '1' }), wv(c, { action: 'eval', expression: '2' })]);
+    assert.ok(!r1.isError && !r2.isError, text(r1) + text(r2));
+    assert.equal(st.conns, 1);
+  });
+});
+
+test('webview network concurrente: ref-count, un solo enable y disable solo al terminar la última ventana', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
+    const c = await connect();
+    const long = wv(c, { action: 'network', seconds: 2 });
+    await new Promise((r) => setTimeout(r, 300));
+    const short = await wv(c, { action: 'network', seconds: 1 });
+    // la corta empezó con la captura ya activa (no emite eventos propios), la larga no se apagó a mitad
+    assert.ok(!short.isError, text(short));
+    assert.equal(st.msgs.filter((m) => m.method === 'Network.disable').length, 0, 'no se apagó mientras la larga seguía');
+    const l = JSON.parse(text(await long));
+    assert.equal(l.exchanges.length, 1);
+    assert.equal(st.msgs.filter((m) => m.method === 'Network.enable').length, 1);
+    assert.equal(st.msgs.filter((m) => m.method === 'Network.disable').length, 1);
+  });
+});
+
+test('webview: un send que vence evicciona la sesión y la siguiente llamada reconecta; close filtra por pkg', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
+    const c = await connect();
+    assert.ok(!(await wv(c, { action: 'eval', expression: '1' })).isError);
+    for (const s of st.socks) s.destroy();
+    await new Promise((r) => setTimeout(r, 50));
+    const r = await wv(c, { action: 'eval', expression: '1' });
+    assert.ok(!r.isError, text(r));
+    assert.equal(st.conns, 2);
+    const other = await c.callTool({ name: 'inspector_webview', arguments: { pkg: 'com.otra.app', pid: 4321, action: 'close' } });
+    assert.equal(JSON.parse(text(other)).closed, 0);
+    assert.equal(JSON.parse(text(await wv(c, { action: 'close' }))).closed, 1);
+  });
+});
+
+test('webview network: seconds > 50 se rechaza', async () => {
+  const r = await wv(await connect(), { action: 'network', seconds: 51 });
+  assert.equal(r.isError, true);
+});
+
+test('find_value codifica el texto también en origin (find-value)', async () => {
+  await (await connect()).callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'a@b c', where: 'trace' } });
+  assert.equal(srv.lines.at(-1), `find-value ${PKG} live a%40b%20c`);
+});
+
+test('net-rule con cuerpo largo: --body-len y el cuerpo crudo tras la línea (el token --body topa en 300)', async () => {
+  const c = await connect();
+  const body = 'ñ{"k":"' + 'v'.repeat(500) + '"}';
+  const r = await c.callTool({ name: 'inspector_rule', arguments: { pkg: PKG, kind: 'net', action: 'add', httpMethod: 'GET', pattern: 'cfg', body } });
+  assert.ok(!r.isError, text(r));
+  assert.equal(srv.lines.at(-1), `net-rule ${PKG} GET cfg --body-len ${Buffer.byteLength(body)}`);
+  assert.equal(srv.bodies.at(-1).toString('utf8'), body);
+});
+
+test('esquemas zod con los límites del servidor: bp depth, ids, trace include, call args', async () => {
+  const c = await connect();
+  const bad = async (name, args) => { let r; try { r = await c.callTool({ name, arguments: { pkg: PKG, ...args } }); } catch { return true; } return r.isError === true; };
+  assert.ok(await bad('inspector_breakpoint', { action: 'frame', parkId: 1, depth: 256 }));
+  assert.ok(await bad('inspector_breakpoint', { action: 'clear', id: 65535 }));
+  assert.ok(await bad('inspector_rule', { kind: 'value', action: 'clear', id: 65535 }));
+  assert.ok(await bad('inspector_trace', { session: 1, include: Array(9).fill('a.b') }));
+  assert.ok(await bad('inspector_trace', { session: 1, include: ['a b'] }));
+  assert.ok(await bad('inspector_call', { method: 'a.B.c', args: ['x'.repeat(3600)] }));
 });
