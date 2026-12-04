@@ -494,13 +494,20 @@ open class QueryHandlers(
         if (all.none { it.key == w.key } && all.size >= StateConfigStore.MAX)
             throw QueryException("Ya hay ${StateConfigStore.MAX} vigilancias (máx. 32 por app): quita alguna con state $pkg unwatch <id>")
         val old = all.firstOrNull { it.key == w.key }
-        val dropped = host.save(pkg, host.config(pkg).copy(watches = all.filter { it.key != w.key } + w))
+        host.save(pkg, host.config(pkg).copy(watches = all.filter { it.key != w.key } + w))
         val live = stateRecording(host, pkg) != null
         // I4: la misma ubicación con otro largo o modo es otra vigilancia en el agente: se quita antes la vieja (libera su ranura hw).
         if (live && old != null && old.native && (old.kind != w.kind || old.len != w.len)) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.unwatchNow(pkg, w.key) } }
         val r = if (live) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.watchNow(pkg, w) } } else null
-        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(if (r != null) "now" else "relaunch")},\"watchId\":${r?.watchId ?: "null"}," +
-            "\"status\":${Json.quote(if (r != null) r.note ?: "instalada" else "guardada (se aplica al relanzar la app)")},\"outOfLimit\":$dropped}"
+        // Sin watchId el agente (o el plan) rechazó la vigilancia: queda guardada, pero no está instalada ahora.
+        val failed = r != null && r.watchId == null
+        val applied = if (failed) "error" else if (r != null) "now" else "relaunch"
+        val status = when {
+            r != null -> r.note ?: "instalada"
+            live -> "guardada; el agente no respondió a tiempo (se aplica al relanzar la app)"
+            else -> "guardada (se aplica al relanzar la app)"
+        }
+        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(applied)},\"watchId\":${r?.watchId ?: "null"},\"status\":${Json.quote(status)}}"
     }
 
     open fun state(req: QueryRequest.StateQuery): ByteArray {

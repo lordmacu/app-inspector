@@ -527,7 +527,7 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call", "state", "state-history", "state-search")
 
     private val STATE_ID = Regex("^[A-Za-z0-9._$%+-]{1,300}$")
 
@@ -557,7 +557,7 @@ object QueryProtocol {
             "state-history" -> if (p.size < 4 || !sessionOf(sess).first) null else decodeStateId(p[3])?.let { id ->
                 opts(p, 4, setOf("--obj", "--after", "--limit"), emptySet())?.let { o ->
                     val obj = o["--obj"]?.toLongOrNull(); val after = o["--after"]?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } } ?: if (o["--after"] == null) 0L else null
-                    val limit = num(o["--limit"], 200, 1, 2000)
+                    val limit = if (o["--limit"]?.toIntOrNull() == 0) null else num(o["--limit"], 200, 1, 2000)
                     if ((o["--obj"] != null && obj == null) || after == null || limit == null) null
                     else QueryRequest.StateHistory(pkg, sessionOf(sess).second, id, obj, after, limit)
                 }
@@ -565,7 +565,7 @@ object QueryProtocol {
             else -> if (p.size < 4 || !sessionOf(sess).first) null else decodeText(p[3])?.let { text ->
                 opts(p, 4, setOf("--after", "--limit"), setOf("--ci"))?.let { o ->
                     val after = o["--after"]?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } } ?: if (o["--after"] == null) 0L else null
-                    val limit = num(o["--limit"], 50, 1, 500)
+                    val limit = if (o["--limit"]?.toIntOrNull() == 0) null else num(o["--limit"], 50, 1, 500)
                     if (after == null || limit == null) null
                     else QueryRequest.StateSearch(pkg, sessionOf(sess).second, text, "--ci" in o, limit, after)
                 }

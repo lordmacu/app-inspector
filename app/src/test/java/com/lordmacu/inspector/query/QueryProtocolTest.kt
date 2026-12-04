@@ -447,7 +447,8 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.StateSearch("com.x", null, "t", false, 50, 9), QueryProtocol.parse("state-search com.x live t --after 9"))
         // límites fuera de rango: se recortan, no fallan
         assertEquals(2000, (QueryProtocol.parse("state-history com.x live a.b --limit 99999") as QueryRequest.StateHistory).limit)
-        assertEquals(1, (QueryProtocol.parse("state-history com.x live a.b --limit 0") as QueryRequest.StateHistory).limit)
+        assertNull(QueryProtocol.parse("state-history com.x live a.b --limit 0")); assertNull(QueryProtocol.parse("state-search com.x live t --limit 0"))
+        assertTrue(listOf("state", "state-history", "state-search").all { it in QueryProtocol.NEW_COMMANDS })
         assertEquals(500, (QueryProtocol.parse("state-search com.x live t --limit 2000") as QueryRequest.StateSearch).limit)
         for (bad in listOf("state com.x", "state com.x watch", "state com.x watch a.b --x", "state-history com.x live",
             "state-search com.x live " + "a".repeat(129), "state-search com.x live"))
