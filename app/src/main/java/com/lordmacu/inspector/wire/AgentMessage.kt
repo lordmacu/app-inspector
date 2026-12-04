@@ -43,6 +43,8 @@ sealed interface AgentMessage {
     /** REPLY_STATUS (0x0C). [status]: 0 ok, 1 ocupado, 2 no soportado, 3 no existe, 4 error JVMTI, 5 truncado, 6 argumento inválido. */
     data class ReplyStatus(
         override val reqId: Int, val status: Int, val count: Long, val pauseNs: Long, val message: String,
+        /** Cola opcional (agente nuevo): hasta dónde llegó un recorrido recortado del heap (`scannedTo`); 0 = no viene. */
+        val cursor: Long = 0,
     ) : Reply
 
     data class HeapHistoResult(

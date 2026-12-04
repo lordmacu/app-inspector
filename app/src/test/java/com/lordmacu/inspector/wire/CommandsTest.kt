@@ -36,6 +36,11 @@ class CommandsTest {
             hex("1a000000 87 04000000 00000000 64000000 04 00000000 07 01 02000000 6678"),
             Commands.heapFindText(4, "fx".toByteArray(), 7, 1, 100),
         )
+        // after (reanudar el recorrido) viaja en el campo hash, antes sin uso con la bandera 4
+        assertArrayEquals(
+            hex("1a000000 87 04000000 00000000 64000000 04 e8030000 07 01 02000000 6678"),
+            Commands.heapFindText(4, "fx".toByteArray(), 7, 1, 100, after = 1000),
+        )
         assertThrows(IllegalArgumentException::class.java) { Commands.heapFindText(4, ByteArray(0), 7, 1, 100) }
         assertThrows(IllegalArgumentException::class.java) { Commands.heapFindText(4, ByteArray(257), 7, 1, 100) }
     }

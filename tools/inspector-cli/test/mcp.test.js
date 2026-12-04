@@ -97,6 +97,39 @@ test('find_value: una parte no soportada sale como unavailable, no como error', 
   } finally { srv.unsupported.delete('find-value'); }
 });
 
+test('find_value where=heap: un heap grande se recorre en páginas con after = scannedTo y hay pista; sin coincidencias no cuelga', async () => {
+  const TOTAL = 10_000, PAGE = 3_000, LATE = 8_500;  // heap simulado: el agente recorre PAGE objetos por plazo
+  const asked = [];
+  srv.dyn = (cmd, t) => {
+    if (cmd !== 'heap-text') return undefined;
+    const after = t.includes('--after') ? Number(t[t.indexOf('--after') + 1]) : 0;
+    asked.push(after);
+    const to = Math.min(after + PAGE, TOTAL);
+    const hits = t[2] === 'tardio' && LATE > after && LATE <= to ? [{ handle: 7 }] : [];
+    return JSON.stringify({ total: hits.length, truncated: to < TOTAL, hits, ...(to < TOTAL ? { scannedTo: to } : {}) });
+  };
+  try {
+    const c = await connect();
+    const find = async (text, after) => JSON.parse(text_(await c.callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text, where: 'heap', after } }))).heap;
+    const text_ = (r) => r.content[0].text;
+    let h = await find('tardio'), pages = 1;
+    assert.equal(h.total, 0); assert.equal(h.truncated, true); assert.equal(h.scannedTo, PAGE); assert.match(h.hint, /after=3000/);
+    while (h.truncated && h.total === 0) { h = await find('tardio', h.scannedTo); pages++; }
+    assert.equal(h.total, 1);  // la coincidencia tardía sale al continuar
+    assert.equal(pages, 3);
+    assert.deepEqual(asked, [0, 3000, 6000]);
+    h = await find('nada'); while (h.truncated) h = await find('nada', h.scannedTo);
+    assert.equal(h.total, 0); assert.equal(h.truncated, false); assert.equal(h.hint, undefined);  // termina: no cuelga
+    // sin progreso (truncated y scannedTo no pasa de after): no invita a repetir el mismo after
+    srv.dyn = (cmd) => (cmd === 'heap-text' ? JSON.stringify({ total: 0, truncated: true, hits: [] }) : undefined);
+    const st = await find('tardio', 5000);
+    assert.equal(st.noProgress, true); assert.match(st.hint, /no se pudo avanzar/); assert.doesNotMatch(st.hint, /sigue con after/);
+    srv.dyn = (cmd) => (cmd === 'heap-text' ? JSON.stringify({ total: 0, truncated: true, hits: [], scannedTo: 5000 }) : undefined);
+    assert.equal((await find('tardio', 5000)).noProgress, true);
+    await assert.rejects(c.callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'x', where: 'heap', after: -1 } }).then((r) => { if (r.isError) throw new Error('x'); }));
+  } finally { srv.dyn = undefined; }
+});
+
 test('webview enable: llama setWebContentsDebuggingEnabled estático en el hilo UI (--on-main)', async () => {
   const c = await connect();
   await c.callTool({ name: 'inspector_webview', arguments: { pkg: PKG, action: 'enable' } });

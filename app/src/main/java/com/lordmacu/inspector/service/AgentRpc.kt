@@ -32,7 +32,7 @@ data class NativeHookSetResult(val id: Int, val address: String, val desc: Strin
 data class StateWatchReply(val watchId: Int, val pending: Boolean, val message: String)
 /** Resultado con lo que hay que avisar: [truncated] = status 5 (se cortó; [value] es lo recibido). */
 data class RpcResult<T>(val value: T, val truncated: Boolean = false, val pauseNs: Long = 0, val total: Long? = null)
-data class TextSearchResult(val pauseNs: Long, val total: Long, val truncated: Boolean, val hits: List<TextHitResult>)
+data class TextSearchResult(val pauseNs: Long, val total: Long, val truncated: Boolean, val hits: List<TextHitResult>, val scannedTo: Long = 0)
 
 /**
  * Pedidos de memoria al agente: correlaciona por `reqId` los `Reply` de UNA conexión (una instancia por conexión:
@@ -146,9 +146,9 @@ class AgentRpc(
             @Suppress("UNREACHABLE_CODE") unexpected()
         }
 
-    suspend fun textSearch(pattern: ByteArray, where: Int, mode: Int, max: Int = 100): TextSearchResult {
+    suspend fun textSearch(pattern: ByteArray, where: Int, mode: Int, max: Int = 100, after: Int = 0): TextSearchResult {
         need(AgentMessage.AgentCaps.HEAP_TEXT)
-        return call(LONG_MS, { Commands.heapFindText(it, pattern, where, mode, max) }) { next ->
+        return call(LONG_MS, { Commands.heapFindText(it, pattern, where, mode, max, after) }) { next ->
             val hits = ArrayList<TextHitResult>()
             var last: AgentMessage.HeapObject? = null
             while (true) when (val m = next()) {
@@ -162,7 +162,7 @@ class AgentRpc(
                     if (m.status != 0 && m.status != 5) fail(m)
                     // Contrapresión: entró el objeto y no su HEAP_REFS; con status 5 se descarta, con 0 es un error.
                     if (last != null && m.status == 0) unexpected()
-                    return@call TextSearchResult(m.pauseNs, m.count, m.status == 5, hits)
+                    return@call TextSearchResult(m.pauseNs, m.count, m.status == 5, hits, m.cursor)
                 }
                 else -> unexpected()
             }

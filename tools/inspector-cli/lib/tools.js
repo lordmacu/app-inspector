@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops, enc, encText, encIv, unavailableOf, withSearchHint, launchAndWait } from './ops.js';
+import { ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait } from './ops.js';
 import { InspectorError, listDevices } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
@@ -211,13 +211,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
         ...val('after', a.after), ...val('limit', a.limit ?? LIMITS.traceDefault)))),
     def('inspector_find_value', 'Buscar un valor',
       'Busca un texto y devuelve { origin, heap, captures, state }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen, state = campos de estado en vivo que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
-      { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures', 'state']).optional() },
+      { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures', 'state']).optional(),
+        after: z.number().int().min(0).max(MAXI).optional().describe('Si heap vino truncated con scannedTo, repite con after = scannedTo para seguir el recorrido del heap') },
       RO, async (a, ctx) => {
-        const { parts } = ops.findValue(a.pkg, a.text, a.where ?? 'all', { session: sess(a.session), heapMax: LIMITS.heapObjects });
+        const { parts } = ops.findValue(a.pkg, a.text, a.where ?? 'all', { session: sess(a.session), heapMax: LIMITS.heapObjects, heapAfter: a.after });
         const keys = Object.keys(parts);
         const out = {};
         for (const k of keys) {
-          try { out[k] = await send(ctx, parts[k]); } catch (e) {
+          try { out[k] = await send(ctx, parts[k]); if (k === 'heap') out[k] = withHeapHint(out[k], a.after); } catch (e) {
             if (!(e instanceof InspectorError)) throw e;
             out[k] = unavailableOf(e, parts[k].line) ?? { error: e.message };
           }

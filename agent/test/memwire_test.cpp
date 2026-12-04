@@ -326,3 +326,11 @@ TEST_CASE("parseMemCmd: PIN (modo 1 fijar, 2 soltar, 3 soltar todos)") {
   p[4] = 1;
   CHECK_FALSE(parseMemCmd(CMD_PIN, p, sizeof p - 1, c));
 }
+
+TEST_CASE("REPLY_STATUS: cursor opcional como cola u32 (scannedTo); sin cursor la trama de siempre") {
+  std::vector<uint8_t> a, b;
+  { insp::WireWriter w(a); insp::writeReplyStatus(w, 7, 5, 0, 16, "ok"); }
+  { insp::WireWriter w(b); insp::writeReplyStatus(w, 7, 5, 0, 16, "ok", 4000); }
+  CHECK(a == hex("18000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b"));
+  CHECK(b == hex("1c000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b a00f0000"));
+}

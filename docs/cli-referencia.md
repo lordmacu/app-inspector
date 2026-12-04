@@ -351,12 +351,13 @@ statics <pkg> <Clase> [--field i]
 Busca un texto dentro del heap (String, char[], byte[]).
 
 ```
-heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n]
+heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] [--after n]
 ```
 - `--ci`: ignora mayúsculas.
 - `--hex`: el patrón son bytes en hexadecimal (pares `0-9a-f`, 1 a 256 bytes).
 - `--in s,c,b`: dónde buscar: `s` String, `c` char[], `b` byte[] (por defecto los tres).
 - `--max n`: 1 a 500, por defecto 100.
+- `--after n`: sigue un recorrido recortado. El heap se recorre por páginas de unos 8 s: si la respuesta trae `truncated: true` y `scannedTo`, repite el pedido con `--after <scannedTo>` hasta que `truncated` sea `false` (sin `scannedTo`, la página llegó al máximo `--max` o falló al enviar). El orden del heap es estable entre pedidos seguidos; un GC que mueva objetos puede repetir o saltarse alguno.
 
 ```powershell
 tools\ctl.ps1 heap-text com.arkiv.player.light "token" --ci --in s

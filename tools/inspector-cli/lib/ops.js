@@ -35,6 +35,14 @@ const searchText = (text) => {
 export const withSearchHint = (req, r) => (req.line.startsWith('state-search ') && r?.total === 0 && r.truncated === false
   ? { ...r, hint: 'no está en lo vigilado: busca en el heap con inspector_find_value where=heap (o inspector_heap_find)' } : r);
 
+/** Parte heap recortada por plazo/máximo: cómo seguir (misma convención que state search: after = scannedTo). */
+export const withHeapHint = (r, after = 0) => {
+  if (r?.truncated !== true) return r;
+  if (r.scannedTo > Number(after)) return { ...r, hint: `recorrido parcial del heap: sigue con after=${r.scannedTo} (inspector_find_value where=heap)` };
+  // sin progreso: la página no pasó de after; repetir el mismo after volvería a dar lo mismo, así que se avisa en vez de invitar al bucle
+  return { ...r, noProgress: true, hint: `no se pudo avanzar en el heap desde after=${after}: no repitas el mismo after (el recorrido no progresó); busca con un texto más específico` };
+};
+
 /** Única detección de «esta versión no soporta/rechazó el pedido» (cruda `pedido no válido`, o ya traducida por CLI/MCP): {unavailable: motivo} o null. */
 export const unavailableOf = (e, line = '') => {
   if (!(e instanceof InspectorError) || e.code !== 4) return null;
@@ -110,12 +118,14 @@ export const ops = {
   }),
   // `all` = origen + texto en el heap + capturas + estado (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable
   // Única fuente de la gramática de find-value (CLI, MCP y panel): sesión explícita y texto %XX (TEXT_TOKEN del servidor).
-  findValue: (pkg, text, where = 'all', { session = 'live', heapMax = 50, captureLimit = 20, stateLimit = 20 } = {}) => {
+  // heapAfter = heap.scannedTo de una respuesta recortada: la parte heap sigue desde ahí
+  findValue: (pkg, text, where = 'all', { session = 'live', heapMax = 50, heapAfter, captureLimit = 20, stateLimit = 20 } = {}) => {
     if (!['all', 'trace', 'heap', 'captures', 'state'].includes(where)) throw new InspectorError(`--where no válido: ${where}`, 2);
+    if (heapAfter !== undefined && !/^\d+$/.test(String(heapAfter))) throw new InspectorError(`after no válido: ${heapAfter}`, 2);
     const t = searchText(text);
     const parts = {
       origin: line('find-value', pkg, String(session), t),
-      heap: line('heap-text', pkg, t, '--max', String(heapMax)),
+      heap: line('heap-text', pkg, t, '--max', String(heapMax), ...opt('after', heapAfter)),
       captures: line('captures', pkg, '--session', String(session), '--text', t, '--limit', String(captureLimit)),
       state: line('state-search', pkg, String(session), t, '--limit', String(stateLimit)),
     };

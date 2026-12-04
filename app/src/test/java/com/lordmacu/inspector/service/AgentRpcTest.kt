@@ -139,6 +139,19 @@ class AgentRpcTest {
         assertEquals(2, v.total)
     }
 
+    @Test fun textSearchCarriesAfterAndScannedTo() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.textSearch("fx".toByteArray(), 7, 1, after = 1000) }
+        runCurrent()
+        val id = f.req(0)
+        f.rpc.onMessage(AgentMessage.ReplyStatus(id, 5, 0, 5, "tiempo agotado", 4000))
+        val v = r.await()
+        assertTrue(v.truncated)
+        assertEquals(4000L, v.scannedTo)
+        // el pedido llevaba after = 1000 (e8030000) en el campo hash
+        assertEquals(1000, java.nio.ByteBuffer.wrap(f.sent[0]).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(4 + 1 + 4 + 4 + 4 + 1))
+    }
+
     @Test fun textRefsWithoutObjectFails() = runTest {
         val f = Fake(this)
         val r = async { runCatching { f.rpc.textSearch("fx".toByteArray(), 7, 1) } }
