@@ -89,6 +89,14 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
       return one(ops.stateUnwatch(pkg, id));
     }
+    if (P && r[0] === 'state' && r[1] === 'frameworks') {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      return one(ops.stateFrameworks(pkg, p.get('on') === '1'));
+    }
+    if (G && r[0] === 'referrers' && r.length === 1) {
+      const ref = p.get('ref'); if (!ref) return { status: 400, error: 'falta ref' };
+      return one(ops.stateOwner(pkg, ref));
+    }
     if (G && r[0] === 'intervene' && r.length === 1) {
       return { ops: [
         { key: 'bp', req: ops.raw(pkg, 'bp', 'list') },

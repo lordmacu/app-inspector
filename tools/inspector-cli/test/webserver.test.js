@@ -170,6 +170,11 @@ test('routeReq: estado (current+list, history, search) y alta/baja con guardia d
   assert.equal(line(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`))), `state ${PKG} unwatch com.x.S.t`);
   assert.equal(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`), { readOnly: true }).status, 403);
   assert.equal(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=a.B.c`), { readOnly: true }).status, 403);
+  assert.equal(line(routeReq('POST', '/api/state/frameworks', q(`pkg=${PKG}&on=1`))), `state ${PKG} frameworks on`);
+  assert.equal(line(routeReq('POST', '/api/state/frameworks', q(`pkg=${PKG}&on=0`))), `state ${PKG} frameworks off`);
+  assert.equal(routeReq('POST', '/api/state/frameworks', q(`pkg=${PKG}&on=1`), { readOnly: true }).status, 403);
+  assert.equal(line(routeReq('GET', '/api/referrers', q(`pkg=${PKG}&ref=12`))), `referrers ${PKG} 12`);
+  assert.equal(routeReq('GET', '/api/referrers', q(`pkg=${PKG}`)).status, 400);
 });
 
 test('pestaña Estado: stateRows filtra por id, campo, valor y escritor, y el render escapa lo capturado', () => {
@@ -187,11 +192,12 @@ test('pestaña Estado: stateRows filtra por id, campo, valor y escritor, y el re
 });
 
 // Ejecuta de verdad el script de la página en node:vm con un DOM mínimo (captura la clase de bug "se rompe al primer poll").
-async function pageRender(stateReply) {
+let lastEls;
+async function pageRender(stateReply, filter) {
   const vm = await import('node:vm');
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
-  const els = {};
+  const els = lastEls = {};
   const el = (id) => els[id] ??= { id, innerHTML: '', value: '', style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     appendChild() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, scrollTo() {} };
   const document = { getElementById: el, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => el('_c'), body: el('_b') };
@@ -199,6 +205,7 @@ async function pageRender(stateReply) {
   const ctx = vm.createContext({ document, fetch, localStorage: { getItem: () => null, setItem() {} }, setInterval() {}, setTimeout() {}, console, URLSearchParams, encodeURIComponent, Date });
   vm.runInContext(`${script}\n;globalThis.__R = RENDER; globalThis.__S = S;`, ctx);
   ctx.__S.pkg = 'com.x';
+  if (filter) ctx.__S.stFilter = filter;
   await ctx.__R.Estado(true);
   return els.stl.innerHTML;
 }
@@ -219,4 +226,23 @@ test('pestaña Estado: una vigilancia pendiente (solo en list, sin objetos) se v
   assert.match(out, /se armará al cargar su clase/);
   assert.match(out, /data-id="com\.x\.Tardia\.v"/);
   assert.equal((out.match(/class="stu"/g) || []).length, 2);
+});
+
+test('pestaña Estado: filtro de dos palabras funciona también en vigilancias pendientes', async () => {
+  const list = { watches: [{ id: 'com.x.Tardia.v', status: 'se armará al cargar su clase' }, { id: 'com.x.Otra.w', status: 'activa' }] };
+  const out = await pageRender({ current: { watches: [] }, list }, 'tardia armará');
+  assert.match(out, /com\.x\.Tardia\.v/);
+  assert.ok(!out.includes('com.x.Otra.w'));
+});
+
+test('pestaña Estado: interruptor de contenedores estándar refleja list.frameworks y cada fila ofrece "¿quién lo tiene?"', async () => {
+  const cur = { watches: [{ id: 'state.flow', objects: [{ obj: 7, owner: 'com.x.<b>', field: null, value: '1', changes: 1, lastTs: 1, writer: 'w' }] }] };
+  const out = await pageRender({ current: cur, list: { watches: [], frameworks: true } });
+  assert.match(out, /class="sto" data-obj="7"/);
+  assert.match(lastEls.stfw.innerHTML, /contenedores estándar/);
+  assert.match(lastEls.stfw.innerHTML, /checked/);
+  await pageRender({ current: cur, list: { watches: [], frameworks: false } });
+  assert.ok(!/checked/.test(lastEls.stfw.innerHTML));
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('esc(x.class)') && html.includes('esc(x.via)'), 'referentes sin esc()');
 });

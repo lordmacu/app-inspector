@@ -45,7 +45,7 @@ function plan(cmd, a, rawRest) {
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
     case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state]'); return ops.findValue(pkg, rest[0], a.o.where);
     case 'state': {
-      const SUB = '<pkg> <current|list|watch|unwatch|history|search> …';
+      const SUB = '<pkg> <current|list|watch|unwatch|frameworks|owner|history|search> …';
       need(2, SUB);
       const [sub, x] = rest, sess = a.o.session;
       const arg = (what) => { if (x === undefined) throw usage(`uso: inspector state <pkg> ${sub} ${what}`); return x; };
@@ -54,6 +54,8 @@ function plan(cmd, a, rawRest) {
         case 'list': return ops.stateList(pkg);
         case 'watch': return ops.stateWatch(pkg, arg('<clase.campo|patrón> [--initial]'), { initial: a.flags.has('initial') });
         case 'unwatch': return ops.stateUnwatch(pkg, arg('<id>'));
+        case 'frameworks': if (x !== 'on' && x !== 'off') throw usage('uso: inspector state <pkg> frameworks on|off'); return ops.stateFrameworks(pkg, x === 'on');
+        case 'owner': return ops.stateOwner(pkg, arg('<obj>'));
         case 'history': return ops.stateHistory(pkg, arg('<id> [--session s] [--obj n] [--after n] [--limit n]'), { session: sess, obj: a.o.obj, after: a.o.after, limit: a.o.limit });
         case 'search': return ops.stateSearch(pkg, arg('"<texto>" [--session s] [--ci] [--limit n]'), { session: sess, ci: a.flags.has('ci'), limit: a.o.limit });
         default: throw usage(`uso: inspector state ${SUB}`);

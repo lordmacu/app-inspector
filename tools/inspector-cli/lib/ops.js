@@ -61,6 +61,8 @@ export const ops = {
   stateList: (pkg) => line('state', pkg, 'list'),
   stateWatch: (pkg, target, { initial } = {}) => line('state', pkg, 'watch', encStateId(target), initial && '--initial'),
   stateUnwatch: (pkg, id) => line('state', pkg, 'unwatch', encStateId(id)),
+  stateFrameworks: (pkg, on) => line('state', pkg, 'frameworks', on ? 'on' : 'off'),
+  stateOwner: (pkg, obj) => line('referrers', pkg, encIv(String(obj).replace(/^#/, ''))),
   stateHistory: (pkg, id, { session = 'live', obj, after, limit } = {}) =>
     line('state-history', pkg, String(session), encStateId(id), opt('obj', obj), opt('after', after), opt('limit', limit)),
   stateSearch: (pkg, text, { session = 'live', ci, limit } = {}) =>

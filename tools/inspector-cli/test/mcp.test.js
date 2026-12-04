@@ -583,6 +583,20 @@ test('inspector_state arma las líneas de cada acción', async () => {
   assert.match(text(bad), /state watch necesita target/);
 });
 
+test('inspector_state frameworks y owner arman sus líneas; frameworks en solo lectura da isError', async () => {
+  const c = await connect();
+  const call = (a) => c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, ...a } });
+  await call({ action: 'frameworks', on: true });  assert.equal(srv.lines.at(-1), `state ${PKG} frameworks on`);
+  await call({ action: 'frameworks', on: false }); assert.equal(srv.lines.at(-1), `state ${PKG} frameworks off`);
+  await call({ action: 'owner', obj: 12 });        assert.equal(srv.lines.at(-1), `referrers ${PKG} 12`);
+  assert.equal((await call({ action: 'frameworks' })).isError, true);
+  assert.equal((await call({ action: 'owner' })).isError, true);
+  const ro = await connect({ readOnly: true });
+  const before = srv.lines.length;
+  assert.equal((await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'frameworks', on: true } })).isError, true);
+  assert.equal(srv.lines.length, before);
+});
+
 test('inspector_state watch en solo lectura da isError y no manda nada', async () => {
   const c = await connect({ readOnly: true });
   const before = srv.lines.length;

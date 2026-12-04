@@ -100,7 +100,7 @@
 <script>
 const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Excepciones', 'Pantalla', 'Vistas', 'Heap', 'Consola', 'Reglas', 'Estado'];
 const S = { pkg: '', sess: 'live', tab: 'Resumen', apps: [], device: { foreground: '', alive: {} }, _appsKey: '', net: [], netSel: null, netDetail: null, netFilter: '', netClear: 0, netDomain: '', _domKey: '', netValTerm: '', netValIds: null, netValChecked: new Set(), detailCache: {}, netType: '', netGroup: false, netRespOnly: false, netSort: { key: 'id', dir: 'desc' }, netSeen: {}, netKnown: new Set(), netPolled: false,
-  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false, stOpen: {}, stHist: {}, stFilter: '', stHl: '', stSearch: null };
+  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false, stOpen: {}, stHist: {}, stOwn: {}, stFilter: '', stHl: '', stSearch: null };
 
 // preferencias en el navegador: se leen al abrir y se guardan en cada poll (pestaña, app, sesión y filtros)
 const PREFS = ['pkg', 'sess', 'tab', 'netFilter', 'netType', 'netGroup', 'netRespOnly', 'eventCat', 'eventFilter', 'excFilter', 'stFilter'];
@@ -710,7 +710,8 @@ const RENDER = {
         <input id="stf" placeholder="filtrar (id, campo, dueño, valor, escritor)" size="30" value="${esc(S.stFilter)}">
         <button id="stsb">buscar en todo el historial</button>
         <input id="stw" placeholder="Clase.campo o Clase.*" size="26"> <label><input type="checkbox" id="sti"> lectura inicial</label>
-        <button id="stwb"${ro ? ' disabled title="solo lectura"' : ''}>vigilar</button></div>
+        <button id="stwb"${ro ? ' disabled title="solo lectura"' : ''}>vigilar</button>
+        <span id="stfw"></span></div>
         <div id="stsr"></div><div class="scroll" id="stl"></div>`;
       document.getElementById('stf').oninput = (e) => { S.stFilter = e.target.value.trim(); paintState(); };
       document.getElementById('stsb').onclick = async () => {
@@ -733,6 +734,12 @@ const RENDER = {
       S.stOpen[k] = true;
       try { S.stHist[k] = await api(`/api/state/history?${q(`&id=${encodeURIComponent(id)}&obj=${encodeURIComponent(obj)}&limit=100${after != null ? `&after=${after}` : ''}`)}`); }
       catch (e) { S.stHist[k] = { error: e.message }; }
+      paintState();
+    }
+    async function openOwner(k, obj) { // quién retiene la instancia (referrers), bajo demanda
+      S.stOwn[k] = { loading: true }; paintState();
+      try { S.stOwn[k] = await api(`/api/referrers?${q(`&ref=${encodeURIComponent(obj)}`)}`); }
+      catch (e) { S.stOwn[k] = { error: e.message }; }
       paintState();
     }
     function paintSearch() {
@@ -759,11 +766,21 @@ const RENDER = {
             : (h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(new Date(e.ts).toLocaleTimeString())}</span> ${esc(e.prev)} → <b>${esc(e.value)}</b> <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 1 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>';
           tl = `<tr><td colspan=7>${body}</td></tr>`;
         }
-        return `<tr class="stt${S.stHl === k ? ' sel' : ''}" data-k="${esc(k)}" data-id="${esc(r.id)}" data-obj="${esc(r.obj)}" style="cursor:pointer"><td>${open ? '▾' : '▸'} ${esc(r.id)}</td><td class="muted">#${esc(r.obj)}</td><td>${esc(r.value)}</td><td>${esc(r.changes)}</td><td class="muted">${r.lastTs ? esc(new Date(r.lastTs).toLocaleTimeString()) : ''}</td><td class="muted">${esc(r.writer)}</td><td><button class="stu" data-id="${esc(r.id)}"${ro ? ' disabled' : ''}>quitar</button></td></tr>${tl}`;
+        const ow = S.stOwn[k];
+        const owBody = !ow ? '' : ow.loading ? '<span class="muted">buscando quién lo tiene…</span>' : ow.unavailable ? `<span class="muted">${esc(ow.unavailable)}</span>` : ow.error ? `<span class="err">${esc(ow.error)}</span>`
+          : (ow.refs || []).map((x) => `<div>${esc(x.class)} <span class="muted">#${esc(x.handle)} · ${esc(x.kind)} · ${esc(x.via)}</span></div>`).join('') || '<span class="muted">sin referentes</span>';
+        if (ow) tl += `<tr><td colspan=7>${owBody}</td></tr>`;
+        return `<tr class="stt${S.stHl === k ? ' sel' : ''}" data-k="${esc(k)}" data-id="${esc(r.id)}" data-obj="${esc(r.obj)}" style="cursor:pointer"><td>${open ? '▾' : '▸'} ${esc(r.id)}</td><td class="muted">#${esc(r.obj)}</td><td>${esc(r.value)}</td><td>${esc(r.changes)}</td><td class="muted">${r.lastTs ? esc(new Date(r.lastTs).toLocaleTimeString()) : ''}</td><td class="muted">${esc(r.writer)}</td><td><button class="sto" data-obj="${esc(r.obj)}" data-k="${esc(k)}">¿quién lo tiene?</button> <button class="stu" data-id="${esc(r.id)}"${ro ? ' disabled' : ''}>quitar</button></td></tr>${tl}`;
       }).join('');
       const l = st.list;
+      const fw = document.getElementById('stfw');
+      if (fw) {
+        fw.innerHTML = `<label title="StateFlow, LiveData y Compose State de la app"><input type="checkbox" id="stfwc"${l && l.frameworks ? ' checked' : ''}${ro ? ' disabled' : ''}> contenedores estándar</label>`;
+        const c = document.getElementById('stfwc');
+        if (c) c.onchange = async () => { try { await postAct('/api/state/frameworks', { on: c.checked ? '1' : '0' }); pollTab(); } catch (e) { setMsg(e.message); } };
+      }
       const seen = new Set(stateRows(st.current, '').map((r) => r.id));
-      const terms = String(S.stFilter || '').toLowerCase().split(/s+/).filter(Boolean);
+      const terms = String(S.stFilter || '').toLowerCase().split(/\s+/).filter(Boolean);
       const pend = ((l && l.watches) || []).filter((w) => !seen.has(w.id) && terms.every((t) => `${w.id} ${w.status}`.toLowerCase().includes(t)))
         .map((w) => `<tr><td>${esc(w.id)}</td><td colspan=5 class="muted">${esc(w.status || 'pendiente')}</td><td><button class="stu" data-id="${esc(w.id)}"${ro ? ' disabled' : ''}>quitar</button></td></tr>`).join('');
       const note = l && l.unavailable ? `<p class="muted">${esc(l.unavailable)}</p>` : l && l.error ? `<p class="err">${esc(l.error)}</p>` : '';
@@ -773,6 +790,7 @@ const RENDER = {
         const k = tr.dataset.k;
         if (S.stOpen[k]) { delete S.stOpen[k]; paintState(); } else openTl(tr.dataset.id, tr.dataset.obj);
       }; });
+      el.querySelectorAll('button.sto').forEach((b) => { b.onclick = () => openOwner(b.dataset.k, b.dataset.obj); });
       el.querySelectorAll('button.stu').forEach((b) => { b.onclick = async () => { try { await postAct('/api/state/unwatch', { id: b.dataset.id }); pollTab(); } catch (e) { setMsg(e.message); } }; });
     }
   },

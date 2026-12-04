@@ -221,15 +221,16 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return out;
       }),
     def('inspector_state', 'Estado en vivo',
-      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500). watch/unwatch cambian qué se vigila: no están en modo solo lectura.',
-      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'history', 'search']),
+      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
+      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search']),
+        on: z.boolean().optional().describe('frameworks: true activa los contenedores estándar (StateFlow/LiveData/Compose) de la app, false los apaga'),
         target: z.string().min(1).max(300).optional().describe('watch: Clase.campo o Clase.*; unwatch/history: id de la vigilancia (el de list/current)'),
         initial: z.boolean().optional(), session, obj: z.number().int().positive().optional(),
         after: z.number().int().min(0).max(MAXI).optional(),
         limit: z.number().int().min(1).max(2000).optional().describe('history: 1..2000; search: 1..500'),
         text: z.string().min(1).max(128).optional(), ci: z.boolean().optional() }, ACT,
       (a, ctx) => {
-        if (ctx.readOnly && (a.action === 'watch' || a.action === 'unwatch')) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
+        if (ctx.readOnly && (a.action === 'watch' || a.action === 'unwatch' || a.action === 'frameworks')) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
         const need = (v, what) => { if (v === undefined) throw usage(`state ${a.action} necesita ${what}`); return v; };
         const s = sess(a.session);
         switch (a.action) {
@@ -237,6 +238,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
           case 'list': return send(ctx, ops.stateList(a.pkg));
           case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial }));
           case 'unwatch': return send(ctx, ops.stateUnwatch(a.pkg, need(a.target, 'target')));
+          case 'frameworks': return send(ctx, ops.stateFrameworks(a.pkg, need(a.on, 'on')));
+          case 'owner': return send(ctx, ops.stateOwner(a.pkg, need(a.obj, 'obj')));
           case 'history': return send(ctx, ops.stateHistory(a.pkg, need(a.target, 'target'), { session: s, obj: a.obj, after: a.after, limit: a.limit }));
           default:
             if (a.limit > 500) throw usage('state search: limit máximo 500');
