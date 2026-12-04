@@ -837,6 +837,25 @@ class DaemonLogicTest {
         assertEquals("77", bad.cmds.single { it.contains("attach-agent") }[3])
     }
 
+    private val ECHO = "Starting: Intent { cmp=com.x/.ErrorActivity }"
+
+    /** Un launcher llamado ErrorActivity: el eco exitoso de `am start` no es un rechazo (emulador/wrap, am start sin bind, attach-agent). */
+    @Test fun emulatorAmStartEchoWithErrorComponentIsNotRefused() {
+        val p = pidof("", "77\n")
+        val sh = FakeShell { p(it) ?: if (it[0] == "cat") ShellResult(0, "0: 00 @inspector.77\n") else if (it[0] == "am") ShellResult(0, ECHO) else happy(it) }
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
+    @Test fun physicalLateAttachAmStartEchoWithErrorComponentIsNotRefused() {
+        val sh = physical("0", over = { if (it[0] == "am") ShellResult(0, ECHO) else null })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
+    @Test fun physicalAttachAgentEchoWithErrorComponentIsNotRefused() {
+        val sh = physical("0", over = { if (it.contains("attach-agent")) ShellResult(0, ECHO) else null })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
     @Test fun nativelibDirUnresolvedErrors() {
         // dumpsys sin libdir ni ABI mapeable → err nativelib-dir, sin am start ni attach
         val noDir = physical("1", over = { if (it[0] == "dumpsys") ShellResult(0, "primaryCpuAbi=null secondaryCpuAbi=null\n") else null })

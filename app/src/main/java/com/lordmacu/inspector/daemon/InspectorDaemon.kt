@@ -184,7 +184,7 @@ class InspectorDaemon(
             }
             val comp = launcher(pkg) ?: return "err no-launcher"
             val st = shell.run("am", "start", "-n", comp)
-            if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
+            if (st.code != 0 || StealthLaunch.amRefused(st.out)) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
             val deadline = System.currentTimeMillis() + agentWaitMs
             var round = 0
             while (true) {
@@ -271,7 +271,7 @@ class InspectorDaemon(
             val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg, memCap).encode()
             fun lateAttach(): String {
                 val st = shell.run("am", "start", "-n", comp)
-                if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
+                if (st.code != 0 || StealthLaunch.amRefused(st.out)) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
                 val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
                 return attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
             }
@@ -367,7 +367,7 @@ class InspectorDaemon(
                     if (toggled) shell.run("resetprop", "ro.debuggable", "0")
                 }
             }
-            if (attach.code != 0 || attach.out.contains("Error")) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
+            if (attach.code != 0 || StealthLaunch.amRefused(attach.out)) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
             return waitSocket(pid)  // antes de borrar el .so (ver finally)
         } finally {
             // El unlink va al final (tras la espera del socket o el timeout): el mapeo sigue vivo pero el nombre

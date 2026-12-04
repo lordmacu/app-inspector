@@ -473,7 +473,7 @@ class SessionControllerTest {
     }
 
     /** Hello v3 + AGENT_CAPS; contesta cada STATE_WATCH (0x9F) con un id estable por (clase, campo), como la tabla idempotente del agente. */
-    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>) : AgentLink {
+    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>, val firstHookState: Int = 1) : AgentLink {
         private val ids = java.util.concurrent.ConcurrentHashMap<String, Int>()
         override fun send(frame: ByteArray) { sent.add(frame) }
         override fun messages(): Flow<AgentMessage> = flow {
@@ -488,7 +488,7 @@ class SessionControllerTest {
                     if (f.size >= 10 && f[4] == 0xA1.toByte()) { emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 0, f[9].toLong(), 0, "")); continue }
                     if (f.size > 10 && f[4] == 0x85.toByte() && String(f, Charsets.ISO_8859_1).contains("state.flow")) {
                         val bb = java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                        emit(AgentMessage.HooksResult(bb.getInt(5), 0, List(bb.getShort(9).toInt()) { HookAddResult(0x4000 + it, if (it == 0) 1 else 0) })); continue
+                        emit(AgentMessage.HooksResult(bb.getInt(5), 0, List(bb.getShort(9).toInt()) { HookAddResult(0x4000 + it, if (it == 0) firstHookState else 0) })); continue
                     }
                     if (f.size < 14 || f[4] != 0x9F.toByte()) continue
                     val bb = java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -700,7 +700,7 @@ class SessionControllerTest {
     @Test fun liveOnSummaryCountsSkippedFromCurrentPlanEvenIfOffAtLaunch() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = SessionController(
-            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _ -> Result.success(5) }, { ReplyingLink(FW_CAPS, sent) },
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _ -> Result.success(5) }, { ReplyingLink(FW_CAPS, sent, firstHookState = 0) },
             mapping = { _, _ -> deob("kotlinx.coroutines.flow.StateFlowImpl -> a.b:\n    void setValue(java.lang.Object) -> c\n") },
             stateConfig = { StateConfig() },
         )
@@ -708,6 +708,8 @@ class SessionControllerTest {
         withTimeout(5_000) { while (c.rpc("com.fw7")?.caps != FW_CAPS) delay(5) }
         c.stateFrameworksNow("com.fw7", true)
         withTimeout(5_000) { while (c.live.value["com.fw7"]?.stateFrameworks?.contains("omitido") != true) delay(10) }
+        val t = c.live.value["com.fw7"]!!.stateFrameworks!!
+        assertTrue(t, t.contains("instalado") && !t.contains("no encontrado"))  // la clase renombrada armó bien: no es "no encontrado"
         c.shutdown(2_000)
     }
 
