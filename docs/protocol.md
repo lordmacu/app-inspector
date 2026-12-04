@@ -48,7 +48,7 @@ Mensajes de la fase 5 (memoria):
 
 | type | nombre | payload |
 |---|---|---|
-| 0x0B | AGENT_CAPS | v3 (fase 5): `u32 bits`. Se manda justo después de `HELLO` en **cada** conexión (y otra vez si cambian). Bits: 1 heap (histograma, instancias, objetos, retenido por, estáticos), 2 asignaciones, **64 capturas** (el agente entiende la categoría `capture`), **128 búsqueda de texto**, **4 intervención**, **8 pasos**, **16 devolver antes** (los tres de la fase 7: solo con `allow intervene`, ver *Intervención*; el 32 es de la fase 9). Un agente sin este mensaje es viejo: el Inspector no manda comandos de memoria. **`AGENT_CAPS` habilita los comandos de memoria**: solo se mandan los del bit anunciado |
+| 0x0B | AGENT_CAPS | v3 (fase 5): `u32 bits`. Se manda justo después de `HELLO` en **cada** conexión (y otra vez si cambian). Bits: 1 heap (histograma, instancias, objetos, retenido por, estáticos), 2 asignaciones, **64 capturas** (el agente entiende la categoría `capture`), **128 búsqueda de texto**, **4 intervención**, **8 pasos**, **16 devolver antes** (los tres de la fase 7: solo con `allow intervene`, ver *Intervención*; el 32 es de la fase 9), **256 estado en vivo** (el agente vigila campos con `can_generate_field_modification_events`; solo se anuncia si el dispositivo da la capacidad), **512 comandos de estado** (acepta `STATE_WATCH`/`STATE_UNWATCH`, ver *Estado en vivo*). Un agente sin este mensaje es viejo: el Inspector no manda comandos de memoria. **`AGENT_CAPS` habilita los comandos de memoria**: solo se mandan los del bit anunciado |
 | 0x0C | REPLY_STATUS | `u32 reqId`, `u8 status`, `u32 count`, `u64 pausaNs`, `str mensaje`. `status`: 0 ok, 1 ocupado, 2 no soportado, 3 no existe (handle vencido), 4 error de JVMTI (`mensaje` con el código), 5 truncado (límite, presupuesto de tiempo o de la cola de respuestas), 6 argumento inválido, **7 no está en pausa**, **8 tipo incompatible**, **9 no permitido** (fase 7, ver *Intervención*), **10 firma de clase ambigua**, **11 la app lanzó una excepción**, **12 venció el tiempo** (fase 9, ver *API*) |
 | 0x0D | HEAP_HISTO_RESULT | `u32 reqId`, `u64 pausaNs`, `u64 objetos`, `u64 bytes`, `u16 n`, `(str classSig, u64 count, u64 bytes) × n` |
 | 0x0E | HEAP_OBJECT | `u32 reqId`, `u64 handle`, `str classSig`, `u32 hash`, `u64 tamaño`, `u32 largoArreglo` (`0xFFFFFFFF` no es arreglo; **`0xFFFFFFFE` vista de estáticos** de una clase, con `tamaño` = estado de la clase y `handle` de clase = `1<<62 \| id`), `u32 desde`, `u16 n`, `(str nombre, str tipo, value) × n` |
@@ -323,7 +323,7 @@ handle 0, timeout 0, int 2 e int 3) =
 
 ## Archivo de arranque (`cfg=`) e `inspectord`
 
-El archivo de arranque (`hook <línea>`, `inc <prefijo>`, `exc <prefijo>`, `#` comentario; ≤ 256 KiB, UTF-8) **viaja
+El archivo de arranque (`hook <línea>`, `watch <línea>` (ver *Estado en vivo*), `inc <prefijo>`, `exc <prefijo>`, `#` comentario; ≤ 256 KiB, UTF-8) **viaja
 dentro del pedido** a `inspectord` (socket abstracto `@inspectord`, solo uid del Inspector o 0 por `SO_PEERCRED`):
 
 ```
@@ -489,3 +489,19 @@ Sin subir la versión (sigue en 3). Comandos `0x99-0x9A` (llegan al hilo de memo
 | 0x19 | NATIVE_BYTES | `u32 reqId`, `u64 dirección`, `u32 n`, `n` bytes. Es un `Reply`; un error llega como `REPLY_STATUS` 6 |
 
 `NATIVE_READ` solo copia si TODO `[dirección, dirección+largo)` cae dentro de UNA región de `/proc/self/maps` con permiso `r` (`rangeReadable`); si no, `REPLY_STATUS` 6 sin leer. La resolución `módulo+offset` -> dirección la hace la PC con `MODULES`.
+
+## Estado en vivo
+
+Sin subir la versión (sigue en 3). Comandos `0x9F-0xA0` y los bits `256`/`512` de `AGENT_CAPS`. Vigilar no exige `allow intervene`. Un agente viejo ignora el comando; el Inspector solo lo manda si vio el bit 512.
+
+| Tipo | Nombre | Payload |
+|---|---|---|
+| 0x9F | STATE_WATCH | `u32 reqId` (≠ 0), `u8 tipo`; tipo 0 (campo): `str clase` (`L…;`, ≤ 4096), `str campo` (1..256, identificador o `*` = todos), `str firma` (≤ 4096; `""` = cualquiera), `u8 flags` (0, o 1 = leer el valor actual de los objetos vivos al armar). Sin bytes de sobra |
+| 0xA0 | STATE_UNWATCH | `u32 reqId` (≠ 0), `u16 watchId` |
+
+- Los ids de vigilancia empiezan en `0x7000` (`kStateWireBase`); tope de 256 vigilancias (`kStateMaxWatches`).
+- Un `tipo` que el agente no conoce se acepta sin leer el resto y se contesta `REPLY_STATUS` 2 (no soportado). Un `reqId` 0 o una trama mal formada (clase sin `L…;`, campo vacío o con carácter inválido, `flags` > 1, bytes de sobra o faltantes) corta la conexión.
+- Idempotente: la misma (clase, campo, firma) devuelve el mismo id, no una vigilancia nueva. Los eventos de un mismo campo y objeto por encima de 50/s se agrupan (`agrupados=N`; el valor actual sigue exacto).
+- Las vigilancias sobreviven a la desconexión del cliente: sus eventos van al backlog y, al reconectar, no se duplica ninguna.
+- Tramas doradas: `STATE_WATCH` campo `("La;", "x", "", flags 1)` = `17000000 9f 01000000 00 03000000 4c613b 01000000 78 00000000 01`; `STATE_UNWATCH` (reqId 2, id `0x7000`) = `07000000 a0 02000000 0070`.
+- Línea `watch` del cfg (una por línea, tope 256; lo que sobra cuenta como línea mala): `watch Lcls;|campo|firma|`, siempre con 3 barras y la última columna vacía. Ejemplos: `watch Lcom/x/Y;|token||` (cualquier firma), `watch Lcom/x/Y;|*||` (todos los campos), `watch Lx;|a|I|`. Las líneas inválidas no frenan el arranque. El cfg no pide lectura inicial.

@@ -1,0 +1,65 @@
+#include <string>
+#include <vector>
+
+#include "doctest.h"
+#include "statewire.h"
+
+using namespace insp;
+
+namespace {
+std::vector<uint8_t> hex(const char* s) {
+  std::vector<uint8_t> v; int hi = -1;
+  for (; *s; ++s) {
+    if (*s == ' ') continue;
+    int d = (*s <= '9') ? *s - '0' : (*s | 0x20) - 'a' + 10;
+    if (hi < 0) hi = d; else { v.push_back((uint8_t)(hi * 16 + d)); hi = -1; }
+  }
+  return v;
+}
+bool parseWatch(const char* payload, StateCmd& c) {
+  auto p = hex(payload);
+  return parseStateCmd(CMD_STATE_WATCH, p.data(), p.size(), c);
+}
+}  // namespace
+
+TEST_CASE("STATE_WATCH campo: trama dorada") {  // = protocol.md
+  auto f = hex("17000000 9f 01000000 00 03000000 4c613b 01000000 78 00000000 01");
+  StateCmd c; REQUIRE(parseStateCmd(f[4], f.data() + 5, f.size() - 5, c));
+  CHECK(c.reqId == 1); CHECK(c.kind == STATE_KIND_FIELD); CHECK(c.known);
+  CHECK(c.cls == "La;"); CHECK(c.field == "x"); CHECK(c.sig.empty()); CHECK(c.flags == STATE_FLAG_INITIAL);
+}
+
+TEST_CASE("STATE_WATCH mal formado: reqId 0, clase sin L..;, campo vacio o con '|', flags 2, bytes de sobra") {
+  StateCmd c;
+  CHECK_FALSE(parseWatch("00000000 00 03000000 4c613b 01000000 78 00000000 01", c));  // reqId 0
+  CHECK_FALSE(parseWatch("01000000 00 01000000 61 01000000 78 00000000 01", c));      // clase "a"
+  CHECK_FALSE(parseWatch("01000000 00 03000000 4c613b 00000000 00000000 01", c));      // campo vacio
+  CHECK_FALSE(parseWatch("01000000 00 03000000 4c613b 01000000 7c 00000000 01", c));   // campo "|"
+  CHECK_FALSE(parseWatch("01000000 00 03000000 4c613b 01000000 78 00000000 02", c));   // flags 2
+  CHECK_FALSE(parseWatch("01000000 00 03000000 4c613b 01000000 78 00000000 01 00", c));  // bytes de sobra
+  CHECK_FALSE(parseWatch("01000000 00 03000000 4c613b 01000000 78 00000000", c));      // cortada
+}
+
+TEST_CASE("STATE_WATCH tipo desconocido: se acepta sin leer el resto (known=false)") {
+  auto p = hex("01000000 09 deadbeef"); StateCmd c;
+  REQUIRE(parseStateCmd(CMD_STATE_WATCH, p.data(), p.size(), c)); CHECK_FALSE(c.known);
+  CHECK(c.reqId == 1);
+}
+
+TEST_CASE("STATE_UNWATCH: trama dorada") {
+  auto f = hex("07000000 a0 02000000 0070"); StateCmd c;
+  REQUIRE(parseStateCmd(f[4], f.data() + 5, f.size() - 5, c));
+  CHECK(c.reqId == 2); CHECK(c.watchId == 0x7000);
+  CHECK_FALSE(parseStateCmd(CMD_STATE_UNWATCH, f.data() + 5, f.size() - 6, c));
+}
+
+TEST_CASE("linea watch del cfg") {
+  StateCmd c;
+  REQUIRE(parseWatchLine("Lcom/x/Y;|token||", c));
+  CHECK(c.cls == "Lcom/x/Y;"); CHECK(c.field == "token"); CHECK(c.sig.empty()); CHECK(c.flags == 0); CHECK(c.known);
+  REQUIRE(parseWatchLine("Lcom/x/Y;|*||", c)); CHECK(c.field == "*");
+  REQUIRE(parseWatchLine("Lx;|a|I|", c)); CHECK(c.sig == "I");
+  CHECK_FALSE(parseWatchLine("com.x.Y|t||", c)); CHECK_FALSE(parseWatchLine("Lx;|t|", c));
+  CHECK_FALSE(parseWatchLine("Lx;|t||i", c));  // no hay 4.a columna
+  CHECK_FALSE(parseWatchLine("Lx;||I|", c));
+}

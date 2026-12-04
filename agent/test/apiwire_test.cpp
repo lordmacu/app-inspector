@@ -1,6 +1,7 @@
 #include <string>
 
 #include "apiwire.h"
+#include "statewire.h"
 #include "doctest.h"
 
 using namespace insp;
@@ -151,15 +152,17 @@ TEST_CASE("ningun par de constantes choca (fases 1-9)") {
   std::vector<uint8_t> cmds{0x81, 0x82, 0x83, 0x84, 0x85, CMD_HEAP_HISTO, CMD_HEAP_FIND, CMD_OBJ_OPEN, CMD_OBJ_REFERRERS,
                             CMD_ALLOC_START, CMD_ALLOC_STOP, CMD_IV_BP_SET, CMD_IV_BP_CLEAR, CMD_IV_RESUME, CMD_IV_INSPECT,
                             CMD_IV_SET_LOCAL, CMD_IV_RULE_SET, CMD_IV_RULE_CLEAR, CMD_IV_NET_RULE_SET, CMD_IV_NET_RULE_CLEAR,
-                            CMD_IV_CLEAR_ALL, CMD_CALL, CMD_CLASS_METHODS};
+                            CMD_IV_CLEAR_ALL, CMD_CALL, CMD_CLASS_METHODS, CMD_MODULES, CMD_NATIVE_READ, CMD_NATIVE_FIND,
+                            CMD_NATIVE_HOOK_SET, CMD_NATIVE_HOOK_CLEAR, CMD_NATIVE_HOOK_LIST, CMD_STATE_WATCH, CMD_STATE_UNWATCH};
   for (auto* v : {&msgs, &cmds})
     for (size_t a = 0; a < v->size(); a++)
       for (size_t b = a + 1; b < v->size(); b++) CHECK((*v)[a] != (*v)[b]);
   for (uint8_t t : msgs) CHECK(t != 0x15);   // reservados sin uso
   for (uint8_t t : cmds) CHECK(t != 0x96);
-  uint32_t caps[] = {CAP_HEAP, CAP_ALLOC, CAP_INTERVENE, CAP_STEP, CAP_EARLY_RETURN, CAP_CALL, CAP_CAPTURE, CAP_HEAP_TEXT};
+  uint32_t caps[] = {CAP_HEAP, CAP_ALLOC, CAP_INTERVENE, CAP_STEP, CAP_EARLY_RETURN, CAP_CALL, CAP_CAPTURE, CAP_HEAP_TEXT, CAP_STATE, CAP_STATE_CMDS};
   uint32_t seen = 0;
   for (uint32_t c : caps) { CHECK((seen & c) == 0); seen |= c; }
   CHECK(CMD_CALL == 0x97); CHECK(CMD_CLASS_METHODS == 0x98); CHECK(MSG_CALL_RESULT == 0x16); CHECK(MSG_METHODS == 0x17);
+  CHECK(CMD_STATE_WATCH == 0x9F); CHECK(CMD_STATE_UNWATCH == 0xA0); CHECK(CAP_STATE == 256); CHECK(CAP_STATE_CMDS == 512);
   CHECK(CAP_CALL == 32); CHECK(ST_AMBIGUOUS == 10); CHECK(ST_EXCEPTION == 11); CHECK(ST_TIMEOUT == 12);
 }

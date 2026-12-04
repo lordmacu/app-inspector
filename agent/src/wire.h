@@ -77,6 +77,9 @@ constexpr uint8_t MSG_NATIVE_HOOK_LIST = 0x1B;  // u32 reqId, u16 n, (u16 id, u6
 constexpr uint8_t CMD_NATIVE_HOOK_SET = 0x9C;   // u32 reqId, str modulo, str loc, u16 maxHits, str dumpSpec[, u8 hw]
 constexpr uint8_t CMD_NATIVE_HOOK_CLEAR = 0x9D; // u32 reqId, u16 id (0xFFFF = todos)
 constexpr uint8_t CMD_NATIVE_HOOK_LIST = 0x9E;  // u32 reqId
+// Estado en vivo (docs/protocol.md): STATE_WATCH u32 reqId, u8 tipo, ... ; STATE_UNWATCH u32 reqId, u16 watchId.
+constexpr uint8_t CMD_STATE_WATCH = 0x9F, CMD_STATE_UNWATCH = 0xA0;
+constexpr uint32_t CAP_STATE = 256, CAP_STATE_CMDS = 512;  // 256 = vigila campos, 512 = acepta los comandos
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
 constexpr uint8_t ST_AMBIGUOUS = 10, ST_EXCEPTION = 11, ST_TIMEOUT = 12;
 

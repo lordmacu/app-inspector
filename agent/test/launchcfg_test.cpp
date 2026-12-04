@@ -64,3 +64,13 @@ TEST_CASE("allow intervene se lee; allow otra cosa cuenta como línea mala") {
   CHECK(c.badLines == 3);
   CHECK_FALSE(parseLaunchConfig("allow todo\n").allowIntervene);
 }
+
+TEST_CASE("watch: se guarda la linea, sin valor es mala, y hay tope") {
+  auto c = insp::parseLaunchConfig("watch Lx/Y;|t||\nwatch\n");
+  CHECK(c.watches == std::vector<std::string>{"Lx/Y;|t||"});
+  CHECK(c.badLines == 1);
+  std::string big;
+  for (size_t i = 0; i < insp::kLaunchMaxWatches + 3; i++) big += "watch Lx;|a||\n";
+  c = insp::parseLaunchConfig(big);
+  CHECK(c.watches.size() == insp::kLaunchMaxWatches); CHECK(c.badLines == 3);
+}
