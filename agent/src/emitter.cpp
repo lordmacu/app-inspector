@@ -643,9 +643,10 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         appendHookDefs(out, hookDefsSent);
         // Tomadas antes que estos HOOK_DEF: todo HOOK_DEF registrado antes de encolar una respuesta ya va delante. Con datos
         // sin enviar en `pend`, lo de control de esta vuelta (CAPS, HOOK_DEF nuevos; p. ej. el de native-hook set) adelanta
-        // JUNTO con las respuestas: una definicion solo debe ir antes de sus HOOK (que vienen despues); si se quedara al final
-        // de pend, la respuesta (y todas las siguientes, que no pasan delante de un control) esperarian detras de ~8 MiB.
-        if (!replies.empty() && !helloNow && pend.size() > pendOff) {
+        // JUNTO con las respuestas (y tambien SIN ellas): una definicion solo debe ir antes de sus HOOK (que vienen despues, ya
+        // fuera de `out`); si se quedara al final de pend, toda respuesta posterior (que no pasa delante de un control)
+        // esperaria detras de ~8 MiB. La traza vieja encolada nunca referencia una definicion registrada despues.
+        if ((!out.empty() || !replies.empty()) && !helloNow && pend.size() > pendOff) {  // con o sin respuesta: un control nuevo no espera detras de la traza
           out.insert(out.end(), replies.begin(), replies.end());
           pend.insert(pend.begin() + static_cast<std::ptrdiff_t>(scan.insertAt), out.begin(), out.end());
           out.clear();
