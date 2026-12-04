@@ -3,6 +3,7 @@ package com.lordmacu.inspector.service
 import com.lordmacu.inspector.store.FilterSet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LaunchConfigWriterTest {
@@ -24,5 +25,12 @@ class LaunchConfigWriterTest {
 
     @Test fun allowCallLine() {
         assertEquals("allow call\n",LaunchConfigWriter.text(emptyList(), null, allowCall = true))
+    }
+}
+
+class LaunchConfigWriterWatchTest {
+    @Test fun watchLinesAreWritten() {
+        val t = LaunchConfigWriter.text(emptyList(), null, watches = listOf("La;|x||"))
+        assertTrue(t!!, t.contains("watch La;|x||\n"))
     }
 }

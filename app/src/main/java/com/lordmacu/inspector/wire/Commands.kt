@@ -67,6 +67,13 @@ object Commands {
     /** NATIVE_HOOK_LIST (0x9E): lista los ganchos nativos instalados. */
     fun nativeHookList(reqId: Int) = mem(0x9E, reqId, ByteArray(0))
 
+    /** STATE_WATCH (0x9F): vigila el campo [field] (firma [sig], vacía = cualquiera) de [classSig]; [initial] pide el valor actual. */
+    fun stateWatch(reqId: Int, classSig: String, field: String, sig: String, initial: Boolean) =
+        mem(0x9F, reqId, byteArrayOf(0) + str(classSig) + str(field) + str(sig) + byteArrayOf(if (initial) 1 else 0))
+
+    /** STATE_UNWATCH (0xA0): quita la vigilancia [watchId]. */
+    fun stateUnwatch(reqId: Int, watchId: Int) = mem(0xA0, reqId, le(2) { putShort(u16(watchId, "watchId")) })
+
 
     fun heapFind(reqId: Int, classSig: String, max: Int, subclasses: Boolean, hash: Int?) =
         find(reqId, classSig, max, (if (subclasses) 1 else 0) or (if (hash != null) 2 else 0), hash ?: 0)

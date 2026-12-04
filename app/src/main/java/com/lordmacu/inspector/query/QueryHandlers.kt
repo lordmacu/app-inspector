@@ -26,6 +26,10 @@ import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
+import com.lordmacu.inspector.state.StateConfig
+import com.lordmacu.inspector.state.StateConfigStore
+import com.lordmacu.inspector.state.StateQueries
+import com.lordmacu.inspector.state.StateWatch
 import com.lordmacu.inspector.memory.MemoryException
 import com.lordmacu.inspector.api.ApiException
 import com.lordmacu.inspector.api.ApiJson
@@ -452,6 +456,82 @@ open class QueryHandlers(
             .filter { it.first.realClass == cls && it.first.realMethod == m }
             .flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
         return names.ifEmpty { listOf(CaptureConfig(cls, m).hookName()) }
+    }
+
+    interface StateHost {
+        fun config(pkg: String): StateConfig
+        fun save(pkg: String, c: StateConfig): Int
+        fun live(pkg: String): com.lordmacu.inspector.service.LiveSession?
+        fun mapping(pkg: String, sessionId: Long): com.lordmacu.inspector.mapping.Deobfuscator?
+        suspend fun watchNow(pkg: String, w: StateWatch): com.lordmacu.inspector.service.StateLive?
+        suspend fun unwatchNow(pkg: String, key: String): Boolean
+    }
+
+    open fun stateHost(): StateHost {
+        val svc = service()
+        return object : StateHost {
+            override fun config(pkg: String) = svc.stateConfig(pkg)
+            override fun save(pkg: String, c: StateConfig) = svc.saveStateConfig(pkg, c)
+            override fun live(pkg: String) = svc.live.value[pkg]
+            override fun mapping(pkg: String, sessionId: Long) =
+                svc.storeFor(pkg).sessions().firstOrNull { it.id == sessionId }?.let { runCatching { svc.mappingFor(pkg, it.versionName) }.getOrNull() }
+            override suspend fun watchNow(pkg: String, w: StateWatch) = svc.stateWatchNow(pkg, w)
+            override suspend fun unwatchNow(pkg: String, key: String) = svc.stateUnwatchNow(pkg, key)
+        }
+    }
+
+    /** Sesión pedida (viva, última o por id) y su store; sobrescribible en pruebas. */
+    open fun stateSession(pkg: String, session: Long?) = resolveSession(service(), pkg, session)
+
+    private fun stateRecording(host: StateHost, pkg: String) = host.live(pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
+
+    open fun state(req: QueryRequest.StateQuery): ByteArray {
+        val host = stateHost()
+        fun q(s: String) = Json.quote(s)
+        val text: String = when (req) {
+            is QueryRequest.State -> { val (st, i) = stateSession(req.pkg, req.session); StateQueries.currentJson(st, i.id, host.mapping(req.pkg, i.id)) }
+            is QueryRequest.StateHistory -> { val (st, i) = stateSession(req.pkg, req.session)
+                StateQueries.historyJson(st, i.id, host.mapping(req.pkg, i.id), req.id, req.obj, req.after, req.limit) }
+            is QueryRequest.StateSearch -> { val (st, i) = stateSession(req.pkg, req.session)
+                StateQueries.searchJson(st, i.id, host.mapping(req.pkg, i.id), req.text, req.ignoreCase, req.limit, after = req.after) }
+            is QueryRequest.StateAdd -> {
+                val w = StateWatch(req.target, req.initial)
+                w.error()?.let { throw QueryException(it) }
+                val all = host.config(req.pkg).watches
+                if (all.none { it.key == w.key } && all.size >= StateConfigStore.MAX)
+                    throw QueryException("Ya hay ${StateConfigStore.MAX} vigilancias (máx. 32 por app): quita alguna con state ${req.pkg} unwatch <id>")
+                val dropped = host.save(req.pkg, StateConfig(all.filter { it.key != w.key } + w))
+                val r = if (stateRecording(host, req.pkg) != null) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.watchNow(req.pkg, w) } } else null
+                "{\"id\":${q(req.target)},\"applied\":${q(if (r != null) "now" else "relaunch")},\"watchId\":${r?.watchId ?: "null"}," +
+                    "\"status\":${q(if (r != null) r.note ?: "instalada" else "guardada (se aplica al relanzar la app)")},\"outOfLimit\":$dropped}"
+            }
+            is QueryRequest.StateRemove -> {
+                val all = host.config(req.pkg).watches
+                if (all.none { it.key == req.target }) throw QueryException("No hay ninguna vigilancia ${req.target}")
+                host.save(req.pkg, StateConfig(all.filter { it.key != req.target }))
+                val now = stateRecording(host, req.pkg) != null && runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.unwatchNow(req.pkg, req.target) } } == true
+                "{\"id\":${q(req.target)},\"removed\":true,\"applied\":${q(if (now) "now" else "relaunch")}}"
+            }
+            is QueryRequest.StateList -> {
+                val live = host.live(req.pkg)
+                val rec = stateRecording(host, req.pkg)
+                // ids con eventos en la sesión viva (el comodín Clase.* cubre todos los campos de la clase)
+                val active: Set<String> = if (rec == null) emptySet() else runCatching {
+                    val (st, i) = stateSession(req.pkg, rec.sessionId)
+                    val d = host.mapping(req.pkg, i.id)
+                    st.hookDefs(i.id).values.filter { it.category == "state" && st.hooksBefore(i.id, Long.MAX_VALUE, 0, 1, "state", it.hookId).isNotEmpty() }
+                        .map { StateQueries.watchId(it, d) }.toSet()
+                }.getOrDefault(emptySet())
+                val items = host.config(req.pkg).watches.joinToString(",") { w ->
+                    val l = live?.stateWatches?.get(w.key)
+                    val hit = active.any { it == w.target || (w.field == "*" && it.startsWith(w.realClass + ".")) }
+                    val status = if (hit) "activa" else if (live != null && l != null) l.note ?: "instalada" else "guardada"
+                    "{\"id\":${q(w.target)},\"initial\":${w.initial},\"watchId\":${l?.watchId ?: "null"},\"status\":${q(status)}}"
+                }
+                "{\"live\":${rec != null},\"sessionId\":${rec?.sessionId ?: "null"},\"watches\":[$items]}"
+            }
+        }
+        return text.toByteArray()
     }
 
     /** Lo que `capture` necesita del servicio; separado para probarlo sin él. */
@@ -895,7 +975,7 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val IV_TIMEOUT_MS = 40_000L }
 }

@@ -1,0 +1,160 @@
+package com.lordmacu.inspector.state
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.lordmacu.inspector.mapping.deob
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.wire.AgentMessage.Hook
+import com.lordmacu.inspector.wire.AgentMessage.HookDef
+import com.lordmacu.inspector.wire.WireValue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class StateQueriesTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private var n = 0
+    private fun s(v: String) = WireValue.Str(v, false)
+    private fun hook(id: Long, obj: Long, phase: Int, value: String, grouped: Int = 0, field: String = "a", writer: String = "x.W.m") =
+        Hook(id, 1, 0x7000, phase, obj, listOf(s(value), s(field), WireValue.Null, s(writer), WireValue.IntV(grouped)))
+
+    private fun setup(name: String = "La/b;.a", hooks: List<Hook>): Pair<SessionStore, Long> {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", name)) + hooks)
+        return st to id
+    }
+
+    private fun q(x: String) = com.lordmacu.inspector.util.Json.quote("\"$x\"")
+
+    private fun rows(json: String) = Regex("\"seq\":(\\d+).*?\"prev\":(null|\"(?:[^\"\\\\]|\\\\.)*\")").findAll(json).map { it.groupValues[2] }.toList()
+
+    @Test fun historyReconstructsPreviousPerObjectAndField() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "a1"), hook(2, 2, 1, "b1"), hook(3, 1, 1, "a2"), hook(4, 2, 1, "b2")))
+        assertEquals(listOf("null", "null", q("a1"), q("b1")), rows(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)))
+    }
+
+    @Test fun currentSumsGroupedChangesAndKeepsLastValue() {
+        fun num(seq: Long, v: Int, g: Int) = Hook(seq, 1, 0x7000, 1, 1, listOf(WireValue.IntV(v), s("a"), WireValue.Null, s("w"), WireValue.IntV(g)))
+        val hs = (1..50).map { num(it.toLong(), it, 0) } + num(51, 10000, 9949)
+        val (st, id) = setup(hooks = hs)
+        val j = StateQueries.currentJson(st, id, null)
+        assertTrue(j, j.contains("\"changes\":10000") && j.contains("\"value\":\"10000\""))
+    }
+
+    @Test fun initialEventIsPreviousButNotAChange() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 0, "a"), hook(2, 1, 1, "b")))
+        assertEquals(q("a"), rows(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10))[1])
+        assertTrue(StateQueries.currentJson(st, id, null).contains("\"changes\":1"))
+    }
+
+    private fun seqs(json: String) = Regex("\"seq\":([0-9]+)").findAll(json).map { it.groupValues[1].toLong() }.toList()
+
+    @Test fun historyShowsRealNamesWithMapping() {
+        val d = deob("com.x.Sesion -> a.b:\n    java.lang.String token -> a\n    void ok() -> c\n")
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "t", writer = "a.b.c")))
+        assertEquals("com.x.Sesion.token", StateQueries.watchId(HookDef(1, "state", "La/b;.a"), d))
+        val j = StateQueries.historyJson(st, id, d, "com.x.Sesion.token", null, 0, 10)
+        assertTrue(j, j.contains("\"field\":\"token\"") && j.contains("com.x.Sesion.ok"))
+    }
+
+    @Test fun historyPagesAfterSeqWithPrevFromEarlierRows() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "v1"), hook(2, 1, 1, "v2"), hook(3, 1, 1, "v3")))
+        val all = seqs(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10))
+        val j = StateQueries.historyJson(st, id, null, "a.b.a", null, all[1], 10)
+        assertEquals(listOf(q("v2")), rows(j))
+    }
+
+    @Test fun currentIsExactNewestValueEvenWhenDeadlineCutsTheScan() {
+        fun num(seq: Long, v: Int) = Hook(seq, 1, 0x7000, 1, 1, listOf(WireValue.IntV(v), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = (1..1000).map { num(it.toLong(), it) })
+        val j = StateQueries.currentJson(st, id, null, deadlineMs = 0, page = 10)
+        assertTrue(j, j.contains("\"value\":\"1000\"") && j.contains("\"truncated\":true"))
+        assertTrue(j, j.contains("\"changes\":10}") || j.contains("\"changes\":10,"))
+    }
+
+    @Test fun historyAdvancesAcrossPagesWithPrevAcrossBoundaries() {
+        val (st, id) = setup(hooks = (1..30).map { hook(it.toLong(), 1, 1, "v$it") })
+        val seen = ArrayList<Long>(); val prevs = ArrayList<String>(); var after = 0L
+        repeat(20) {
+            val j = StateQueries.historyJson(st, id, null, "a.b.a", null, after, 7, page = 3)
+            val s7 = seqs(j); if (s7.isEmpty()) return@repeat
+            seen += s7; prevs += rows(j)
+            after = Regex("\"next\":([0-9]+)").find(j)!!.groupValues[1].toLong()
+        }
+        assertEquals(30, seen.size); assertEquals(seen.sorted(), seen)
+        assertEquals("null", prevs[0]); assertEquals(q("v7"), prevs[7]); assertEquals(q("v14"), prevs[14])
+        val last = StateQueries.historyJson(st, id, null, "a.b.a", null, seen[22], 7, page = 3)
+        assertTrue(last, last.contains("\"truncated\":false"))
+    }
+
+    @Test fun historyTruncatedOnlyWhenMoreRowsAndStalledScanStillAdvances() {
+        val (st, id) = setup(hooks = (1..10).map { hook(it.toLong(), 1, 1, "v$it") })
+        val full = StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)
+        assertTrue(full, full.contains("\"truncated\":false"))
+        val cut = StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 100, deadlineMs = 0, page = 3)
+        assertTrue(cut, cut.contains("\"truncated\":true") && !cut.contains("\"next\":0,"))
+    }
+
+    private fun wheres(j: String) = Regex("\"where\":\"(\\w+)\"").findAll(j).map { it.groupValues[1] }.toList()
+
+    @Test fun searchFindsInNewPrevAndNamesWithFirstPerWatch() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "x"), hook(2, 1, 1, "y"), hook(3, 1, 1, "hit"), hook(5, 1, 1, "z")))
+        val j = StateQueries.searchJson(st, id, null, "hit", false, 10)
+        assertEquals(j, listOf(3L, 4L), seqs(j.substringBefore("\"first\"")))
+        assertEquals(j, listOf("nuevo", "anterior"), wheres(j.substringBefore("\"first\"")))
+        assertEquals(j, listOf(3L), seqs(j.substringAfter("\"first\"").substringBefore("\"total\"")))
+        assertTrue(j, j.contains("\"total\":2") && j.contains("\"truncated\":false"))
+    }
+
+    @Test fun searchCaseInsensitive() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "tok-1")))
+        assertTrue(StateQueries.searchJson(st, id, null, "TOK", true, 10).contains("\"total\":1"))
+        assertTrue(StateQueries.searchJson(st, id, null, "TOK", false, 10).contains("\"total\":0"))
+    }
+
+    @Test fun searchMatchesRealFieldAndWriterNames() {
+        val d = deob("com.x.Sesion -> a.b:\n    java.lang.String token -> a\n    void ok() -> c\n")
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "v", writer = "a.b.c")))
+        assertEquals(listOf("nombre"), wheres(StateQueries.searchJson(st, id, d, "token", false, 10)))
+        assertEquals(listOf("nombre"), wheres(StateQueries.searchJson(st, id, d, "Sesion.ok", false, 10)))
+    }
+
+    @Test fun searchLimitAndTotal() {
+        val (st, id) = setup(hooks = (1..5).map { hook(it.toLong(), 1, 1, "m$it") })
+        val j = StateQueries.searchJson(st, id, null, "m", false, 2)
+        assertEquals(j, listOf(1L, 2L), seqs(j.substringBefore("\"first\"")))
+        assertTrue(j, j.contains("\"total\":5"))
+    }
+
+    @Test fun searchDeadlineSetsTruncated() {
+        val (st, id) = setup(hooks = (1..30).map { hook(it.toLong(), 1, 1, "m$it") })
+        assertTrue(StateQueries.searchJson(st, id, null, "m", false, 5, deadlineMs = 0, page = 10).contains("\"truncated\":true"))
+    }
+
+    private fun scannedTo(j: String) = Regex("\"scannedTo\":([0-9]+)").find(j)!!.groupValues[1].toLong()
+
+    @Test fun searchTruncatedReportsScannedToAndResumesWithAfter() {
+        val (st, id) = setup(hooks = (1..30).map { hook(it.toLong(), 1, 1, "v$it") })
+        val cut = StateQueries.searchJson(st, id, null, "v30", false, 5, deadlineMs = 0, page = 10)
+        assertTrue(cut, cut.contains("\"truncated\":true") && scannedTo(cut) == 10L && cut.contains("\"total\":0"))
+        val rest = StateQueries.searchJson(st, id, null, "v30", false, 5, after = scannedTo(cut))
+        assertTrue(rest, rest.contains("\"total\":1") && rest.contains("\"prev\":\"\\\"v29\\\"\""))
+    }
+
+    @Test fun searchPrevStaysExactForEvictedKey() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "zz"), hook(2, 2, 1, "bb"), hook(3, 1, 1, "qq"), hook(4, 2, 1, "cc")))
+        val j = StateQueries.searchJson(st, id, null, "zz", false, 5, seenCap = 1)
+        assertTrue(j, j.contains("\"where\":\"anterior\"") && j.contains("\"prev\":\"\\\"zz\\\"\""))
+    }
+
+    @Test fun searchMatchesTextInsideNativeBytes() {
+        val b = Hook(1, 1, 0x7000, 1, 1, listOf(WireValue.Bytes("xabcx".toByteArray(), false, 5), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = listOf(b))
+        val j = StateQueries.searchJson(st, id, null, "abc", false, 5)
+        assertTrue(j, j.contains("\"total\":1") && j.contains("\"where\":\"nuevo\""))
+    }
+}

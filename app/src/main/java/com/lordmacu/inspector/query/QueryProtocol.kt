@@ -102,6 +102,15 @@ sealed interface QueryRequest {
     /** [op]: status | undo-all | log | allow. */
     data class Iv(val pkg: String, val op: String, val session: Long? = null, val after: Long = 0, val limit: Int = 200, val on: Boolean = false) : IvQuery
 
+    /** Estado en vivo: valor actual, historial, búsqueda y alta/baja de vigilancias. */
+    sealed interface StateQuery : QueryRequest
+    data class State(val pkg: String, val session: Long?) : StateQuery
+    data class StateList(val pkg: String) : StateQuery
+    data class StateAdd(val pkg: String, val target: String, val initial: Boolean) : StateQuery
+    data class StateRemove(val pkg: String, val target: String) : StateQuery
+    data class StateHistory(val pkg: String, val session: Long?, val id: String, val obj: Long?, val after: Long, val limit: Int) : StateQuery
+    data class StateSearch(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean, val limit: Int, val after: Long = 0) : StateQuery
+
     /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
     data class Invalid(val message: String) : QueryRequest
 }
@@ -518,6 +527,41 @@ object QueryProtocol {
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
     internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call")
 
+    private val STATE_ID = Regex("^[A-Za-z0-9._$%+-]{1,300}$")
+
+    /** Id de vigilancia (`Clase.campo` o `Clase.*`): `$` tal cual, el resto con %XX (UTF-8); sin controles. */
+    internal fun decodeStateId(t: String): String? = if (STATE_ID.matches(t)) decodeTextRaw(t, true) else null
+
+    private fun parseState(pkg: String, p: List<String>): QueryRequest? {
+        val sess = p.getOrNull(2)
+        return when (p[0]) {
+            "state" -> when {
+                p.size == 3 && sess == "list" -> QueryRequest.StateList(pkg)
+                p.size == 3 && sessionOf(sess).first -> QueryRequest.State(pkg, sessionOf(sess).second)
+                (p.size == 4 || (p.size == 5 && p[4] == "--initial")) && sess == "watch" ->
+                    decodeStateId(p[3])?.let { QueryRequest.StateAdd(pkg, it, p.size == 5) }
+                p.size == 4 && sess == "unwatch" -> decodeStateId(p[3])?.let { QueryRequest.StateRemove(pkg, it) }
+                else -> null
+            }
+            "state-history" -> if (p.size < 4 || !sessionOf(sess).first) null else decodeStateId(p[3])?.let { id ->
+                opts(p, 4, setOf("--obj", "--after", "--limit"), emptySet())?.let { o ->
+                    val obj = o["--obj"]?.toLongOrNull(); val after = o["--after"]?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } } ?: if (o["--after"] == null) 0L else null
+                    val limit = num(o["--limit"], 200, 1, 2000)
+                    if ((o["--obj"] != null && obj == null) || after == null || limit == null) null
+                    else QueryRequest.StateHistory(pkg, sessionOf(sess).second, id, obj, after, limit)
+                }
+            }
+            else -> if (p.size < 4 || !sessionOf(sess).first) null else decodeText(p[3])?.let { text ->
+                opts(p, 4, setOf("--after", "--limit"), setOf("--ci"))?.let { o ->
+                    val after = o["--after"]?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } } ?: if (o["--after"] == null) 0L else null
+                    val limit = num(o["--limit"], 50, 1, 500)
+                    if (after == null || limit == null) null
+                    else QueryRequest.StateSearch(pkg, sessionOf(sess).second, text, "--ci" in o, limit, after)
+                }
+            }
+        }
+    }
+
     fun parse(line: String): QueryRequest? {
         val p = tokenize(line) ?: return null
         if (p[0] == "apps") return if (p.size == 1) QueryRequest.Apps else null
@@ -573,6 +617,7 @@ object QueryProtocol {
             p[0] == "net-rule" -> parseNetRule(pkg, p)
             p[0] == "native-hook" -> parseNativeHook(pkg, p)
             p[0] == "iv" -> parseIv(pkg, p)
+            p[0] == "state" || p[0] == "state-history" || p[0] == "state-search" -> parseState(pkg, p)
             else -> parseApi(p[0], pkg, p) ?: parseMemory(p[0], pkg, p)
         }
     }

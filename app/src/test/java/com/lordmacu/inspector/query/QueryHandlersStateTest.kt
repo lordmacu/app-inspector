@@ -1,0 +1,107 @@
+package com.lordmacu.inspector.query
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.service.SessionState
+import com.lordmacu.inspector.service.StateLive
+import com.lordmacu.inspector.state.StateConfig
+import com.lordmacu.inspector.state.StateWatch
+import com.lordmacu.inspector.store.SessionInfo
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.wire.AgentMessage.Hook
+import com.lordmacu.inspector.wire.AgentMessage.HookDef
+import com.lordmacu.inspector.wire.WireValue
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class QueryHandlersStateTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private val store = SessionStore(ctx, "com.state.h").also { it.indexObjects = false }
+    private val sid = store.openSession("1", 1, 1)
+    private var cfg = StateConfig()
+    private var live: LiveSession? = null
+    private var now: StateLive? = StateLive(0x7000, "instalada")
+    private var unwatched = ArrayList<String>()
+    private var limit = 32
+
+    private val host = object : QueryHandlers.StateHost {
+        override fun config(pkg: String) = cfg
+        override fun save(pkg: String, c: StateConfig): Int { cfg = c; return 0 }
+        override fun live(pkg: String) = live
+        override fun mapping(pkg: String, sessionId: Long): Deobfuscator? = null
+        override suspend fun watchNow(pkg: String, w: StateWatch) = now
+        override suspend fun unwatchNow(pkg: String, key: String): Boolean { unwatched += key; return true }
+    }
+
+    private val handlers = object : QueryHandlers(ctx, snapshotter = { null }) {
+        override fun stateHost() = host
+        override fun stateSession(pkg: String, session: Long?) = store to store.sessions().first { it.id == sid }
+    }
+
+    private fun run(line: String) = JSONObject(handlers.state(QueryProtocol.parse(line) as QueryRequest.StateQuery).toString(Charsets.UTF_8))
+    private fun liveOn(states: Map<String, StateLive> = emptyMap()) {
+        live = LiveSession("com.x", sid, 0, 0, true, SessionState.RECORDING, stateWatches = states)
+    }
+    private fun hook(seq: Long, v: String) = Hook(seq, 1, 0x7000, 1, 1, listOf(WireValue.Str(v, false), WireValue.Str("token", false), WireValue.Null, WireValue.Str("x.W.m", false), WireValue.IntV(0)))
+
+    @Test fun watchSavesAndAppliesNowWhenRecording() {
+        liveOn()
+        val j = run("state com.x watch com.x.Sesion.token --initial")
+        assertEquals("now", j.getString("applied")); assertEquals(0x7000, j.getInt("watchId"))
+        assertEquals("instalada", j.getString("status")); assertEquals(0, j.getInt("outOfLimit"))
+        assertEquals(listOf(StateWatch("com.x.Sesion.token", true)), cfg.watches)
+    }
+
+    @Test fun watchWithoutLiveIsSavedForRelaunch() {
+        val j = run("state com.x watch com.x.Sesion.token")
+        assertEquals("relaunch", j.getString("applied")); assertTrue(j.isNull("watchId"))
+        assertEquals("guardada (se aplica al relanzar la app)", j.getString("status"))
+        assertEquals(1, cfg.watches.size)
+    }
+
+    @Test fun watchOverTheLimitFailsInSpanish() {
+        cfg = StateConfig((1..32).map { StateWatch("com.x.C.f$it") })
+        try { run("state com.x watch com.x.C.nuevo"); fail("debía fallar") }
+        catch (e: QueryException) { assertTrue(e.message, e.message!!.contains("máx. 32 por app")) }
+        assertEquals(32, cfg.watches.size)
+    }
+
+    @Test fun unwatchRemovesConfigAndCallsLive() {
+        liveOn(); cfg = StateConfig(listOf(StateWatch("com.x.Sesion.token")))
+        val j = run("state com.x unwatch com.x.Sesion.token")
+        assertTrue(j.getBoolean("removed")); assertEquals("now", j.getString("applied"))
+        assertTrue(cfg.watches.isEmpty()); assertEquals(listOf("com.x.Sesion.token"), unwatched)
+        try { run("state com.x unwatch com.x.Sesion.token"); fail("debía fallar") }
+        catch (e: QueryException) { assertEquals("No hay ninguna vigilancia com.x.Sesion.token", e.message) }
+    }
+
+    @Test fun listMarksPendingWatchActiveOnceEventsArrive() {
+        cfg = StateConfig(listOf(StateWatch("a.b.a", true)))
+        assertEquals("guardada", run("state com.x list").getJSONArray("watches").getJSONObject(0).getString("status"))
+        liveOn(mapOf("a.b.a" to StateLive(null, "se armará al cargar su clase")))
+        store.appendBatch(sid, listOf(HookDef(0x7000, "state", "La/b;.a")))
+        fun w() = run("state com.x list").getJSONArray("watches").getJSONObject(0)
+        assertEquals("se armará al cargar su clase", w().getString("status"))
+        store.appendBatch(sid, listOf(hook(1, "v")))
+        val j = run("state com.x list")
+        assertEquals("activa", w().getString("status")); assertTrue(w().getBoolean("initial"))
+        assertTrue(j.getBoolean("live")); assertEquals(sid, j.getLong("sessionId"))
+    }
+
+    @Test fun historyAndSearchUseSession() {
+        store.appendBatch(sid, listOf(HookDef(0x7000, "state", "La/b;.a"), hook(1, "uno"), hook(2, "dos")))
+        assertEquals(2, run("state-history com.x live a.b.a").getJSONArray("rows").length())
+        assertEquals(1, run("state-history com.x live a.b.a --limit 1").getJSONArray("rows").length())
+        assertEquals(1, run("state-search com.x live dos").getJSONArray("matches").length())
+        assertEquals("a.b.a", run("state com.x live").getJSONArray("watches").getJSONObject(0).getString("id"))
+    }
+}

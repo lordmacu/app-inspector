@@ -363,4 +363,28 @@ class AgentRpcTest {
         f.rpc.onMessage(AgentMessage.Methods(f.req(0), 0, listOf(com.lordmacu.inspector.wire.MethodInfo("La;", "s", "(II)I", 9))))
         assertEquals("s", r.await().methods.single().name)
     }
+
+    @Test fun stateWatchReturnsIdAndPending() = runTest {
+        val f = Fake(this, 256 or 512)
+        val r = async { f.rpc.stateWatch("La;", "x", "", true) }
+        runCurrent()
+        assertEquals(0x9F, f.type(0))
+        f.rpc.onMessage(AgentMessage.ReplyStatus(f.req(0), 0, 0x7000, 0, "pendiente: la clase aún no se cargó"))
+        val v = r.await()
+        assertEquals(0x7000, v.watchId)
+        assertTrue(v.pending)
+    }
+
+    @Test fun stateWatchWithoutFieldCapSaysDeviceCannot() = runTest {
+        val f = Fake(this, 512)
+        val e = try { f.rpc.stateWatch("La;", "x", "", true); null } catch (e: MemoryException) { e }!!
+        assertEquals(AgentRpc.NO_FIELD_CAP, e.message)
+        assertTrue(f.sent.isEmpty())
+    }
+
+    @Test fun stateWatchOldAgentSaysRelaunch() = runTest {
+        val f = Fake(this, 1)
+        val e = try { f.rpc.stateWatch("La;", "x", "", true); null } catch (e: MemoryException) { e }!!
+        assertTrue(e.message!!.startsWith("Relanza la app"))
+    }
 }

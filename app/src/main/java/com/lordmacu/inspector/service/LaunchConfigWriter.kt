@@ -8,12 +8,14 @@ import com.lordmacu.inspector.store.FilterSet
  * disco entre lanzamientos. `allow intervene` (permiso por app, apagado por defecto) también cuenta como algo que decir. null = nada que decir (se lanza sin `cfg=`).
  */
 object LaunchConfigWriter {
-    fun text(lines: List<String>, filters: FilterSet?, allowIntervene: Boolean = false, allowCall: Boolean = false): String? {
+    fun text(lines: List<String>, filters: FilterSet?, allowIntervene: Boolean = false, allowCall: Boolean = false,
+        watches: List<String> = emptyList()): String? {
         // Una línea es un registro: se descartan las que traen saltos (no deberían existir).
         fun ok(s: String) = '\n' !in s && '\r' !in s
         val out = listOf("allow call").filter { allowCall } +
             (if (allowIntervene) listOf("allow intervene") else emptyList()) + lines.filter(::ok).map { "hook $it" } +
-            filters?.include.orEmpty().filter(::ok).map { "inc $it" } + filters?.exclude.orEmpty().filter(::ok).map { "exc $it" }
+            filters?.include.orEmpty().filter(::ok).map { "inc $it" } + filters?.exclude.orEmpty().filter(::ok).map { "exc $it" } +
+            watches.filter(::ok).map { "watch $it" }
         return if (out.isEmpty()) null else out.joinToString("\n", postfix = "\n")
     }
 }
