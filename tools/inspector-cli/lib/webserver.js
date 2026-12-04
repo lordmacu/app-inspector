@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { ops, encIv } from './ops.js';
+import { ops, encIv, unavailableOf } from './ops.js';
 import { LIMITS } from './compact.js';
 import { query, verifyPeer, runAdb, InspectorError } from './transport.js';
 
@@ -191,7 +191,7 @@ export function startWeb({ serial, getSerial = async () => serial, readOnly = fa
         const out = {};
         for (const { key, req } of routed.ops) {
           try { out[key] = await ask(serial, verify, req); }
-          catch (e) { out[key] = { error: e instanceof InspectorError ? e.message : String(e?.message ?? e) }; }
+          catch (e) { out[key] = (e instanceof InspectorError && unavailableOf(e, req.line)) || { error: e instanceof InspectorError ? e.message : String(e?.message ?? e) }; }
         }
         return json(rs, 200, out);
       }

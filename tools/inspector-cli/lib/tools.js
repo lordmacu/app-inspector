@@ -215,7 +215,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         for (const k of keys) {
           try { out[k] = await send(ctx, parts[k]); } catch (e) {
             if (!(e instanceof InspectorError)) throw e;
-            out[k] = unavailableOf(e) ?? { error: e.message };
+            out[k] = unavailableOf(e, parts[k].line) ?? { error: e.message };
           }
         }
         return out;

@@ -281,3 +281,11 @@ test('find-value incluye la parte state y una versión vieja la da como unavaila
   finally { srv.unsupported.delete('state-search'); }
   await run(NV, 'find-value', PKG, 'tok', '--where', 'state'); assert.equal(srv.lines.at(-1), `state-search ${PKG} live tok --limit 20`);
 });
+
+test('unavailableOf: solo el rechazo del Inspector, no cualquier mensaje con "no soporta"', async () => {
+  const { unavailableOf } = await import('../lib/ops.js');
+  const { InspectorError } = await import('../lib/transport.js');
+  assert.match(unavailableOf(new InspectorError('pedido no válido', 4), 'state-search x').unavailable, /no acepta state-search/);
+  assert.equal(unavailableOf(new InspectorError('el dispositivo no soporta TLS', 4)), null);
+  assert.equal(unavailableOf(new Error('pedido no válido')), null);
+});

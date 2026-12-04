@@ -1,1 +1,1 @@
-{"sessionId":7,"fields":[{"id":"com.x.Sesion.token","cls":"com.x.Sesion","name":"token","type":"java.lang.String","value":"abc","changes":1}],"watches":[]}
+{"sessionId":7,"watches":[{"id":"com.x.Sesion.token","hookId":3,"objects":[{"obj":12,"owner":"com.x.Sesion","field":"token","value":"\"abc\"","changes":1,"lastTs":1700000000000,"writer":"com.x.Sesion.login","tid":1}]}],"truncated":false}

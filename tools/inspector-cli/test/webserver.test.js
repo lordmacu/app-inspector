@@ -145,3 +145,16 @@ test('la página del panel carga aunque todavía no haya dispositivo resuelto', 
     assert.equal(r.status, 200);
   } finally { await web.close(); }
 });
+
+test('/api/find: una parte que el agente viejo rechaza sale como unavailable, no error', async () => {
+  const fake = await startFakeServer({ unsupported: ['state-search'] });
+  const adb = makeFakeAdb(fake.port);
+  const prev = process.env.ADB_PATH;
+  process.env.ADB_PATH = adb.path;
+  const web = await startWeb({ serial: 'emulator-5557', verify: false });
+  try {
+    const j = await (await fetch(`http://127.0.0.1:${web.port}/api/find?pkg=${PKG}&text=tok`)).json();
+    assert.match(j.state.unavailable, /no soporta o no acepta state-search/);
+    assert.ok(!j.heap.error && !j.heap.unavailable);
+  } finally { await web.close(); await close(); await fake.close(); process.env.ADB_PATH = prev ?? ''; }
+});

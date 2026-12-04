@@ -31,8 +31,12 @@ const searchText = (text) => {
   return t;
 };
 
-/** Única detección de «esta versión no soporta/rechazó el pedido»: {unavailable: motivo} o null si es otro error (CLI, MCP y panel la comparten). */
-export const unavailableOf = (e) => (e instanceof InspectorError && e.code === 4 && (e.unsupported || /no soporta/.test(e.message)) ? { unavailable: e.message } : null);
+/** Única detección de «esta versión no soporta/rechazó el pedido» (cruda `pedido no válido`, o ya traducida por CLI/MCP): {unavailable: motivo} o null. */
+export const unavailableOf = (e, line = '') => {
+  if (!(e instanceof InspectorError) || e.code !== 4) return null;
+  if (e.message === 'pedido no válido') return { unavailable: `esta versión del Inspector no soporta o no acepta ${line.split(' ')[0]}` };
+  return e.unsupported || /^esta versión del Inspector no soporta o no acepta /.test(e.message) ? { unavailable: e.message } : null;
+};
 
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
 export const ops = {

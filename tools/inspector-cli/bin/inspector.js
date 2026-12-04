@@ -136,7 +136,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
       result = {};
       for (const [k, pr] of Object.entries(r.parts)) {
         try { result[k] = await ask(pr, serial); }
-        catch (e) { const u = unavailableOf(e); if (u) result[k] = u; else throw e; }
+        catch (e) { const u = unavailableOf(e, pr.line); if (u) result[k] = u; else throw e; }
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
     else result = await ask(r, serial);
