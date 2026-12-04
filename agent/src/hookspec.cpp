@@ -247,6 +247,7 @@ bool parseHookLineTemp(std::string_view line, HookSpec& out, HookTemp& tmp, std:
       add(h.onEntry, st);
     }
   }
+  if (!f[6].empty() && f[3] == kStateCategory) { err = "la categoria state solo admite pasos de entrada"; return false; }
   if (!f[6].empty()) {
     std::vector<std::string_view> steps = split(f[6], ',');
     if (steps.size() > kMaxSteps) { err = "mas de 8 pasos de retorno"; return false; }

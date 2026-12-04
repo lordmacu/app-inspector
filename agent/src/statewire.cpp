@@ -39,6 +39,7 @@ bool parseStateCmd(uint8_t type, const uint8_t* p, size_t n, StateCmd& out) {
   Rd r{p, n};
   if (!r.u32(out.reqId) || out.reqId == 0) return false;
   if (type == CMD_STATE_UNWATCH) return r.u16(out.watchId) && r.off == n;
+  if (type == CMD_STATE_FRAMEWORKS) return r.u8(out.on) && out.on <= 1 && r.off == n;
   if (type != CMD_STATE_WATCH || !r.u8(out.kind)) return false;
   if (out.kind != STATE_KIND_FIELD) { out.known = false; return true; }  // el resto no se lee
   if (!r.str(out.cls, kMaxSig) || !r.str(out.field, kMaxField) || !r.str(out.sig, kMaxSig) || !r.u8(out.flags)) return false;

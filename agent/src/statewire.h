@@ -8,7 +8,7 @@
 
 namespace insp {
 
-// Estado en vivo (ver docs/protocol.md "Estado en vivo"): comandos 0x9F-0xA0.
+// Estado en vivo (ver docs/protocol.md "Estado en vivo"): comandos 0x9F-0xA1.
 enum : uint8_t { STATE_KIND_FIELD = 0 };  // la fase 3 agrega 1 (hw) y 2 (sondeo)
 enum : uint8_t { STATE_FLAG_INITIAL = 1 };
 constexpr uint16_t kStateWireBase = 0x7000;
@@ -22,6 +22,7 @@ struct StateCmd {
   std::string cls, field, sig;  // tipo 0: "Lx/Y;", nombre o "*", descriptor o ""
   uint8_t flags = 0;
   uint16_t watchId = 0;  // STATE_UNWATCH
+  uint8_t on = 0;        // STATE_FRAMEWORKS: 0 | 1
 };
 
 // false = trama mal formada (reqId 0 incluido): el servidor corta la conexion.

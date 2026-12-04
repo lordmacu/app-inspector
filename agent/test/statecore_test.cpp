@@ -245,3 +245,17 @@ TEST_CASE("estado: la lectura inicial solo con flag 1, alta nueva o reactivada y
   CHECK_FALSE(stateWantsInitial(STATE_FLAG_INITIAL, false, 1));  // ya existia: no se relee
   CHECK_FALSE(stateWantsInitial(STATE_FLAG_INITIAL, true, 0));   // clase sin cargar: no hay que leer
 }
+
+TEST_CASE("estado: gancho de contenedor = la entrada (fase 0) sale como cambio (fase 1) con escritor y agrupados") {
+  std::vector<uint8_t> f; WireWriter w(f);
+  w.begin(MSG_HOOK); w.u64(1); w.u32(2); w.u16(0x4000); w.u8(0); w.u64(9); w.u8(2);
+  w.valueInt(3);            // arg0: el valor nuevo
+  w.valueObject("La;", 1);  // this: el contenedor dueño
+  w.end();
+  stateContainerFrame(f, "a.B.c");
+  StateCoalescer co; Grab g;
+  REQUIRE(co.offer(0x4000, 9, 100, f, g.sink()));
+  REQUIRE(g.out.size() == 1);
+  CHECK(g.out[0] == hex("3a000000 08 0100000000000000 02000000 0040 01 0900000000000000 04 02 03000000"
+                        " 09 03000000 4c613b 01000000 08 00 05000000 612e422e63 02 00000000"));
+}

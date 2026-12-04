@@ -18,6 +18,9 @@ constexpr uint32_t kStateMaxStr = 4096;  // tope de STRING/BYTES de un valor de 
 // HOOK completo: n++ (offset 28) y largo corregido.
 void hookFrameAppendInt(std::vector<uint8_t>& f, int32_t v);
 void hookFrameAppendString(std::vector<uint8_t>& f, std::string_view s);
+// HOOK de entrada de un gancho de contenedor (categoria state): fase 1 (cambio; la 0 es solo la lectura inicial) y el
+// escritor al final. Queda [valores de los pasos, STRING escritor]; el INT agrupados lo agrega StateCoalescer::offer.
+void stateContainerFrame(std::vector<uint8_t>& f, std::string_view writer);
 
 struct WatchKey { std::string a, b, c; };  // campo: (clase, campo, firma); nativo: (modulo, valor, modo)
 

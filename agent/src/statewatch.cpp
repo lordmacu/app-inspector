@@ -13,6 +13,7 @@
 #include "emitter.h"
 #include "handles.h"
 #include "hooks.h"
+#include "hooktable.h"
 #include "statecore.h"
 #include "values.h"
 
@@ -48,8 +49,11 @@ uint64_t nowNs() {
   return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
 }
 
+// Solo el hilo emisor. Los contenedores, una vez encendidos, siguen drenando: sus pendientes no se pierden al apagarlos.
 void flushHook(std::vector<uint8_t>& out) {
-  if (gActive.load(std::memory_order_acquire) == 0) return;
+  static bool containers = false;
+  if (!containers) containers = hooksCategoryEnabled(kStateCategory);
+  if (gActive.load(std::memory_order_acquire) == 0 && !containers) return;
   stateCoalescer().flush(nowNs(), [&out](const uint8_t* f, size_t n) { out.insert(out.end(), f, f + n); return true; });
 }
 
@@ -374,6 +378,12 @@ std::string stateMethodText(jvmtiEnv* ti, jmethodID m) {
   JavaVM* vm = gVm.load();
   if (k && vm && vm->GetEnv(reinterpret_cast<void**>(&jni), JNI_VERSION_1_6) == JNI_OK && jni) jni->DeleteLocalRef(k);
   return out;
+}
+
+std::string stateCallerText(jvmtiEnv* ti, jthread th) {
+  jmethodID m = nullptr;
+  jlocation loc = 0;
+  return ti->GetFrameLocation(th, 1, &m, &loc) == JVMTI_ERROR_NONE && m ? stateMethodText(ti, m) : std::string();
 }
 
 jlong stateTag(jvmtiEnv* ti, jobject o) {

@@ -85,7 +85,7 @@ void hooksLogStats();
 // true si el gancho ya quedo "(no disponible)" (p. ej. entrada invalida): events.cpp no habilita su evento.
 bool hooksUnavailable(uint16_t id);
 
-// --- Categorias activables (fase 6): "async" arranca apagada; las demas siempre encendidas ---
+// --- Categorias activables (fase 6): "async" y "state" (STATE_FRAMEWORKS) arrancan apagadas; las demas siempre encendidas ---
 // Una entrada de una categoria apagada se arma igual (HOOK_DEF, Armed publicado) pero sin breakpoints.
 // Solo hilo servidor / VMInit, nunca un callback: bajo el lock de armado pone o quita los breakpoints de los armados de
 // la categoria (bpActionFor). Una categoria que no es activable se ignora.

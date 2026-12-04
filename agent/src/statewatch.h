@@ -56,6 +56,8 @@ StateReply stateUnwatch(jvmtiEnv* ti, JNIEnv* jni, uint16_t watchId);
 void stateWatchCfg(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines);
 void stateOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 std::string stateMethodText(jvmtiEnv* ti, jmethodID m);  // "a.b.C.m" (escritor)
+// Escritor de un contenedor: el llamador real, marco 1 de la pila de th (el 0 es el setter enganchado). "" si no hay.
+std::string stateCallerText(jvmtiEnv* ti, jthread th);
 // Etiqueta JVMTI del objeto; si no tenia, una nueva que NO se anota en handles (no se borra al irse el cliente). 0 si falla.
 jlong stateTag(jvmtiEnv* ti, jobject o);
 // Callback FieldModification (hilo de la app, ya con BusyGuard): un HOOK fase 1 por vigilancia que mira ese campo.

@@ -588,3 +588,13 @@ TEST_CASE("intervencion: net.iv.read virtual y alpn de las tres variantes al fin
   }
   CHECK(alpn == 18);   // 3 metodos x 2 sockets x 3 variantes
 }
+
+TEST_CASE("state: ganchos con el mismo nombre comparten la clave del agrupador (setValue y compareAndSet de un flow)") {
+  HookSpec t[4] = {};
+  const char* cats[] = {"net", "state", "state", "state"};
+  const char* names[] = {"state.flow", "state.flow", "state.livedata", "state.flow"};
+  for (int i = 0; i < 4; i++) { t[i].category = cats[i]; t[i].name = names[i]; }
+  CHECK(stateKeySlot(t, 4, 3) == 1);  // el primero state con ese nombre (el net del mismo nombre no cuenta)
+  CHECK(stateKeySlot(t, 4, 1) == 1);
+  CHECK(stateKeySlot(t, 4, 2) == 2);
+}

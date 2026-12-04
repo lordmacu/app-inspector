@@ -164,6 +164,9 @@ struct CaptureOpts {
 };
 // Categoria de las capturas y firma "todas las sobrecargas" (solo en esa categoria).
 constexpr const char* kCaptureCategory = "capture";
+// Contenedores estandar (estado en vivo): solo pasos de entrada; el HOOK sale como cambio (fase 1) con el escritor (marco 1)
+// y por el agrupador de estado. Categoria activable, apagada por defecto (STATE_FRAMEWORKS).
+constexpr const char* kStateCategory = "state";
 constexpr const char* kAnySig = "*";
 
 // Una entrada de la tabla. cls en formato interno JNI ("java/net/Socket"); sig = descriptor JNI del metodo.
@@ -278,5 +281,12 @@ bool validateHook(const HookSpec* table, size_t i, std::string& why);
 // Las fijas de categoria "prueba" de [0, fixedCount) solo cuentan si testHooks (fuera de la fixture no se arman: una
 // linea igual tiene que ocupar su propia ranura, no devolver un gancho que nunca se arma).
 int findSameHook(const HookSpec* table, size_t n, size_t fixedCount, bool testHooks, const HookSpec& h);
+// Clave del agrupador de un gancho state: la primera entrada state con su mismo nombre. Asi setValue y compareAndSet de
+// un StateFlow (ambos "state.flow") comparten tope y "ultima escritura" por objeto.
+inline size_t stateKeySlot(const HookSpec* table, size_t n, size_t slot) {
+  for (size_t i = 0; i < n; i++)
+    if (std::strcmp(table[i].category, kStateCategory) == 0 && std::strcmp(table[i].name, table[slot].name) == 0) return i;
+  return slot;
+}
 
 }  // namespace insp

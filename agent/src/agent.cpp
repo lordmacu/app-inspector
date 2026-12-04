@@ -675,7 +675,7 @@ void cmdIv(const IvCmd& c) {
   if (!emitterQueueReply(f.data(), f.size())) LOGI("intervenir %u: respuesta descartada (sin cliente o cola llena)", c.reqId);
 }
 
-// Estado en vivo (0x9F-0xA0): hilo servidor, durante el comando; siempre termina en un REPLY_STATUS. No mira allow intervene.
+// Estado en vivo (0x9F-0xA1): hilo servidor, durante el comando; siempre termina en un REPLY_STATUS. No mira allow intervene.
 void cmdState(const StateCmd& c) {
   for (int i = 0; !stateReady() && i < 500; i++) usleep(10 * 1000);  // VMInit todavia armando (acotado)
   StateReply r;
@@ -684,7 +684,12 @@ void cmdState(const StateCmd& c) {
     r = {2, 0, "el agente todavía está arrancando"};
   } else {
     try {
-      r = c.type == CMD_STATE_UNWATCH ? stateUnwatch(gTi, jni, c.watchId) : stateWatch(gTi, jni, c);
+      if (c.type == CMD_STATE_FRAMEWORKS) {  // contenedores estandar: pone o quita los breakpoints de la categoria state
+        hooksSetCategoryEnabled(gTi, kStateCategory, c.on != 0);
+        r = {0, c.on, c.on ? "contenedores encendidos" : "contenedores apagados"};
+      } else {
+        r = c.type == CMD_STATE_UNWATCH ? stateUnwatch(gTi, jni, c.watchId) : stateWatch(gTi, jni, c);
+      }
     } catch (...) {
       r = {4, 0, "error interno"};
     }
@@ -884,6 +889,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     // Estado en vivo: los comandos se aceptan siempre; CAP_STATE solo con la capacidad de modificacion de campos.
     stateInit(gTi, gCanFieldMod);
     gCaps |= CAP_STATE_CMDS | (gCanFieldMod ? CAP_STATE : 0);
+    if (gOpt.hooks && hooksDynamicState() == 2) gCaps |= CAP_STATE_FW;  // contenedores: ganchos dinamicos de categoria state
     emitterSetCaps(gCaps);
     try { stateWatchCfg(gTi, jni, gCfg.watches); } catch (...) { LOGI("estado: error al instalar las vigilancias del cfg"); }
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }

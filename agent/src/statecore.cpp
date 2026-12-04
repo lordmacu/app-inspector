@@ -39,6 +39,13 @@ void hookFrameAppendString(std::vector<uint8_t>& f, std::string_view s) {
   fix(f);
 }
 
+void stateContainerFrame(std::vector<uint8_t>& f, std::string_view writer) {
+  constexpr size_t kPhaseOff = 19;  // u32 len | type | ts 8 | tid 4 | hookId 2 | fase
+  if (f.size() <= kNOff) return;
+  f[kPhaseOff] = 1;
+  hookFrameAppendString(f, writer);
+}
+
 bool stateEmitHooks(const uint8_t* frame, size_t n) {
   if (auto fn = gEmitOverride.load(std::memory_order_acquire)) return fn(frame, n);
   return emit(frame, n, Channel::Hooks);

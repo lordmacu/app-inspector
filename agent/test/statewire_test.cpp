@@ -53,6 +53,19 @@ TEST_CASE("STATE_UNWATCH: trama dorada") {
   CHECK_FALSE(parseStateCmd(CMD_STATE_UNWATCH, f.data() + 5, f.size() - 6, c));
 }
 
+TEST_CASE("STATE_FRAMEWORKS: trama dorada") {
+  auto f = hex("06000000 a1 03000000 01"); StateCmd c;
+  REQUIRE(parseStateCmd(f[4], f.data() + 5, f.size() - 5, c));
+  CHECK(c.reqId == 3); CHECK(c.on == 1);
+  auto off = hex("03000000 00");
+  REQUIRE(parseStateCmd(CMD_STATE_FRAMEWORKS, off.data(), off.size(), c)); CHECK(c.on == 0);
+  auto two = hex("03000000 02");
+  CHECK_FALSE(parseStateCmd(CMD_STATE_FRAMEWORKS, two.data(), two.size(), c));       // on 2
+  CHECK_FALSE(parseStateCmd(CMD_STATE_FRAMEWORKS, f.data() + 5, f.size() - 6, c));  // cortada
+  auto extra = hex("03000000 01 00");
+  CHECK_FALSE(parseStateCmd(CMD_STATE_FRAMEWORKS, extra.data(), extra.size(), c));  // bytes de sobra
+}
+
 TEST_CASE("linea watch del cfg") {
   StateCmd c;
   REQUIRE(parseWatchLine("Lcom/x/Y;|token||", c));

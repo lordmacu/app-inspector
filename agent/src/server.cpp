@@ -136,7 +136,7 @@ void readCommands(int fd, const ServerHooks& h) {
         if (h.call) h.call(cmd); else replyUnsupported(cmd.reqId);
         break;
       }
-      case CMD_STATE_WATCH: case CMD_STATE_UNWATCH: {
+      case CMD_STATE_WATCH: case CMD_STATE_UNWATCH: case CMD_STATE_FRAMEWORKS: {
         StateCmd c;
         if (!parseStateCmd(b[0], b.data() + 1, len - 1, c)) return;
         if (h.state) h.state(c); else replyUnsupported(c.reqId);
