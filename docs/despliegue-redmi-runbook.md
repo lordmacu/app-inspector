@@ -69,7 +69,7 @@ Para que lo maneje **Claude por el MCP**: ver `docs/mcp-app-inspector.md`. Confi
 - **Tras reinstalar el APK no hay socket `@inspector.app` / las consultas fallan:** la reinstalación apagó el servicio de accesibilidad. → reactivarlo (§2 paso 3).
 - **El daemon "no está" (`ps -A | grep inspector.daemon` vacío) pero `@inspectord` sí existe:** el daemon corre como `app_process` (comm no coincide con el grep). Está vivo. Para su PID real, buscar por cmdline en `/proc/*/cmdline`.
 - **Crash `IOException: Address already in use` en `InspectorDaemon.main`:** arranque duplicado (otro daemon ya tiene `@inspectord`). Inofensivo; el real sigue vivo. `start-daemon.ps1 -Force` mata el viejo antes.
-- **ctl usa `emulator-5556` aunque pasé `-Serial`:** `ctl.ps1` toma el serial de `$env:ANDROID_SERIAL`, no de `-Serial`. → `$env:ANDROID_SERIAL="SERIAL"` antes de llamarlo.
+- **ctl con varios dispositivos conectados falla ("hay varios dispositivos"):** `ctl.ps1` no tiene `-Serial`; toma `$env:ANDROID_SERIAL` o, sin ella, el único conectado. → `$env:ANDROID_SERIAL="SERIAL"` antes de llamarlo.
 - **`sleep` en foreground bloqueado / Bash agota timeout en loops de `ctl`:** cada `ctl` lanza PowerShell (lento). Usar un script con `run_in_background` o pocas iteraciones.
 - **La app objetivo arranca y se cae (SIGSEGV, anti-tamper):** en físico NUNCA usar el `wrap.<pkg>` (lo detecta el anti-tamper); el camino sigiloso (attach-agent + unlink) ya lo evita. Si aun así cae, revisar logcat de la app por el anti-tamper.
 

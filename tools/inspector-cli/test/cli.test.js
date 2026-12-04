@@ -185,3 +185,27 @@ test('find-value manda la gramática del servidor: sesión y texto %XX en las tr
     `captures ${PKG} --session live --text hola%20mundo%40x --limit 20`,
   ]);
 });
+
+test('inspector devices devuelve la lista sin verificar el par', async () => {
+  const prev = process.env.FAKE_DEVICES;
+  process.env.FAKE_DEVICES = 'a device X;b offline';
+  try {
+    const before = adb.log().length;
+    const out = [];
+    const code = await main(['devices'], (s) => out.push(s));
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(out.join('')).devices.map((d) => [d.serial, d.state]), [['a', 'device'], ['b', 'offline']]);
+    assert.ok(!adb.log().slice(before).some((l) => l.includes('packages')));
+  } finally { if (prev === undefined) delete process.env.FAKE_DEVICES; else process.env.FAKE_DEVICES = prev; }
+});
+
+test('inspector help: índice sin tema, sección con tema, error con tema desconocido', async () => {
+  const run1 = async (...argv) => { const out = []; const code = await main(argv, (s) => out.push(s)); return { code, out: out.join('\n') }; };
+  const idx = await run1('help');
+  assert.equal(idx.code, 0);
+  assert.match(JSON.parse(idx.out).index, /- flujo: /);
+  assert.match(JSON.parse((await run1('help', 'permisos')).out).text, /^## 3\. Permisos/);
+  const bad = await run1('help', 'nada');
+  assert.equal(bad.code, 2);
+  assert.match(JSON.parse(bad.out).error, /tema desconocido/);
+});

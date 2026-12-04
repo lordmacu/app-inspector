@@ -153,7 +153,7 @@ export function trusted(method, headers, port) {
   return method === 'GET' || headers['x-inspector'] === '1';
 }
 
-export function startWeb({ serial, readOnly = false, verify = true, port = 0, host = '127.0.0.1' } = {}) {
+export function startWeb({ serial, getSerial = async () => serial, readOnly = false, verify = true, port = 0, host = '127.0.0.1' } = {}) {
   const server = http.createServer(async (rq, rs) => {
     try {
       if (!trusted(rq.method, rq.headers, server.address().port)) return json(rs, 403, { error: 'origen no permitido' });
@@ -162,6 +162,7 @@ export function startWeb({ serial, readOnly = false, verify = true, port = 0, ho
         rs.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': PAGE.length });
         return rs.end(PAGE);
       }
+      const serial = await getSerial(); // el MCP puede cambiar de dispositivo entre peticiones (la página no lo necesita)
       if (rq.method === 'GET' && u.pathname === '/api/shot') { // PNG binario de una instantánea (no es JSON)
         const id = u.searchParams.get('id');
         if (!/^[1-9][0-9]*$/.test(id || '')) return json(rs, 400, { error: 'id no válido' });

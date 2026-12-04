@@ -15,11 +15,11 @@ Copia `tools/inspector-cli/mcp.example.json` como `.mcp.json` en la raíz del re
   "mcpServers": {
     "app-inspector": {
       "command": "node",
-      "args": ["tools/inspector-cli/bin/mcp.js", "--serial", "emulator-5556"]
+      "args": ["tools/inspector-cli/bin/mcp.js"]
     },
     "app-inspector-lectura": {
       "command": "node",
-      "args": ["tools/inspector-cli/bin/mcp.js", "--serial", "emulator-5556", "--read-only"]
+      "args": ["tools/inspector-cli/bin/mcp.js", "--read-only"]
     }
   }
 }
@@ -28,16 +28,16 @@ Copia `tools/inspector-cli/mcp.example.json` como `.mcp.json` en la raíz del re
 O con la CLI de Claude Code:
 
 ```
-claude mcp add app-inspector -- node tools/inspector-cli/bin/mcp.js --serial emulator-5556
-claude mcp add app-inspector-lectura -- node tools/inspector-cli/bin/mcp.js --serial emulator-5556 --read-only
+claude mcp add app-inspector -- node tools/inspector-cli/bin/mcp.js
+claude mcp add app-inspector-lectura -- node tools/inspector-cli/bin/mcp.js --read-only
 ```
 
 Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`. Cualquier otra opción da error (código 2).
 
-- **Dispositivo**: `--serial`, o la variable `ANDROID_SERIAL`; si no hay ninguno, `emulator-5556`. Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
+- **Dispositivo**: `--serial`, o la variable `ANDROID_SERIAL`; sin ninguno, el único dispositivo listo de `adb devices` (con varios, error con la lista). En caliente: `inspector_device list` / `inspector_device use <serial>` (la elección es de esa sesión MCP y también la sigue el panel `--web`). Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
 - **Dos modos** (decisión del dueño: las acciones van **activadas por defecto**):
-  - Por defecto: 24 herramientas (18 de lectura/lanzar + 6 de acción).
-  - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 6 de acción; quedan 18. Por eso el ejemplo declara dos servidores.
+  - Por defecto: 26 herramientas (20 de lectura/lanzar/dispositivo/ayuda + 6 de acción).
+  - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 6 de acción; quedan 20. Por eso el ejemplo declara dos servidores.
   - Las herramientas de acción llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
 - **Verificación del par**: antes del primer pedido se compara el uid de `@inspector.app` con el de `com.lordmacu.inspector`. `--no-verify-peer` la omite.
 - **Debe estar corriendo en el dispositivo**: el Inspector con su servicio de accesibilidad activo (Ajustes > Accesibilidad); sin él el socket no acepta conexiones y las herramientas devuelven "el servicio de accesibilidad del Inspector está apagado o no acepta esta conexión". Además la app a inspeccionar debe estar habilitada en el Inspector. `inspector_screen` e `inspector_ui_tree` dependen de la accesibilidad (y de que la app esté en pantalla). El resto de la infraestructura (daemon `inspectord`, agente) la gestiona el Inspector; `inspector_launch` arranca la app con traza.
@@ -65,6 +65,7 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, p. ej. `com.lordmacu
 
 | Herramienta | Qué hace | Args principales |
 |---|---|---|
+| `inspector_help` | Qué puede y qué no puede hacer App Inspector: sin `topic`, el índice; `estado`, la situación actual (dispositivo, solo lectura, apps y permisos); `herramientas`, este catálogo generado del código; el resto, secciones de estos docs. El servidor además manda un resumen como instrucciones al conectar. | `topic` |
 | `inspector_apps` | Lista apps conocidas: paquete, activa/viva, pid, versión, permisos de intervenir/llamar. | (ninguno) |
 | `inspector_sessions` | Sesiones de captura (la viva y las guardadas) con su id. | `pkg` |
 | `inspector_trace` | Eventos de la traza de métodos (seq, ts, hilo, kind, profundidad, método, args, ret, threw) más `next` y `truncated`. | `session`, `limit` (1-2000, por defecto 200), `after`, `include` (prefijos), `sinceSeconds` |
@@ -86,6 +87,7 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, p. ej. `com.lordmacu
 
 | Herramienta | Qué hace | Args principales | Anotaciones |
 |---|---|---|---|
+| `inspector_device` | `list`: dispositivos de adb (serial, estado, modelo, emulador/físico) y el activo. `use`: cambia el dispositivo de esta sesión en caliente (debe estar en estado `device`). No toca ninguna app. | `action`, `serial` | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
 | `inspector_launch` | **Relanza** la app (la cierra y la abre); con `trace=true` arranca con traza; con `nativeTls=true` captura el TLS nativo (BoringSSL/Cronet, ver `captura-tls-nativa.md`); con `main=true` incluye el hilo UI en la traza. Devuelve `{pkg, trace, started, state}`. | `trace`, `main`, `nativeTls` | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
 | `inspector_reconnect` | **Reconecta** a un agente ya inyectado en `pid` **sin relanzar** la app: recupera una sesión que se cayó. Devuelve `{pkg, pid, started}`. | `pid` (de `inspector_sessions`/`inspector_apps`) | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
 | `inspector_call` | **Ejecuta** un método de la app y devuelve `{status, value, handle, exception, ms}`. Requiere "Permitir llamar". | `method` (`Clase.método`), `args` (arreglo JSON), `on` (`#n` o `Clase@hash` para instancia existente), `onNew` (crea una instancia temporal con el constructor sin argumentos; alternativa a `on`), `onMain`, `timeoutSeconds` (1-60) | **destructiva** |

@@ -11,7 +11,7 @@ $env:ANDROID_SERIAL = "SERIAL"      # serie del dispositivo (no hay parámetro -
 tools\ctl.ps1 <comando> <pkg> [argumentos...]
 ```
 
-- El dispositivo se elige **solo** con `$env:ANDROID_SERIAL`. Si no está definida, el script usa `emulator-5556`. El `adb` sale de `$env:ANDROID_HOME` (o `%LOCALAPPDATA%\Android\Sdk`).
+- El dispositivo se elige con `$env:ANDROID_SERIAL`. Si no está definida, el script usa el único dispositivo listo de `adb devices`; con varios conectados falla y los nombra (`Resolve-DeviceSerial` en `tools/device.ps1`, misma regla que el CLI de Node y `start-daemon.ps1 [-Serial s]`). El `adb` sale de `$env:ANDROID_HOME` (o `%LOCALAPPDATA%\Android\Sdk`).
 - Cada argumento debe cumplir `^[A-Za-z0-9_.:/=,@%+$-]+$`; si no, el script responde `argumento no permitido: ...` y sale con 2. Todo lo demás (espacios, comillas, `#`, `*`, `[`, `;`, `"`) viaja **codificado en `%XX`** (bytes UTF-8 en hexadecimal; `%20` = espacio, `%22` = comilla, `%23` = `#`, `%2A` = `*`).
 - `ctl.ps1` codifica solo estos argumentos (el resto los pones tú ya codificados):
   - `heap-text <pkg> <texto>`: el texto (máx. 128 caracteres).

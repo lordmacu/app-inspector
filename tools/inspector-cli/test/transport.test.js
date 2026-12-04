@@ -124,3 +124,47 @@ test('cuerpo como stream se lee entero y llega completo', async () => {
   assert.equal(r.version, '1.0');
   assert.deepEqual(srv.bodies.at(-1), body);
 });
+
+// ---- dispositivos: listDevices / resolveSerial (adb falso con FAKE_DEVICES) ----
+async function withEnv(vars, fn) {
+  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  try { return await fn(); } finally { for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+}
+
+test('listDevices parsea adb devices -l', async () => {
+  const { listDevices } = await import('../lib/transport.js');
+  const d = await withEnv({ FAKE_DEVICES: 'SERIAL device M2101K7AG;emulator-5556 device sdk_gphone64' }, () => listDevices());
+  assert.deepEqual(d, [
+    { serial: 'SERIAL', state: 'device', model: 'M2101K7AG', kind: 'físico' },
+    { serial: 'emulator-5556', state: 'device', model: 'sdk_gphone64', kind: 'emulador' },
+  ]);
+});
+
+test('resolveSerial usa el explícito sin llamar a adb', async () => {
+  const { resolveSerial } = await import('../lib/transport.js');
+  const before = adb.log().length;
+  assert.equal(await withEnv({ FAKE_DEVICES: 'a device X;b device Y' }, () => resolveSerial('zz')), 'zz');
+  assert.equal(adb.log().length, before);
+});
+
+test('resolveSerial usa ANDROID_SERIAL', async () => {
+  const { resolveSerial } = await import('../lib/transport.js');
+  assert.equal(await withEnv({ ANDROID_SERIAL: 'env-1', FAKE_DEVICES: 'a device X;b device Y' }, () => resolveSerial()), 'env-1');
+});
+
+test('resolveSerial elige el único conectado (ignora unauthorized)', async () => {
+  const { resolveSerial } = await import('../lib/transport.js');
+  assert.equal(await withEnv({ ANDROID_SERIAL: undefined, FAKE_DEVICES: 'a device X;b unauthorized' }, () => resolveSerial()), 'a');
+});
+
+test('resolveSerial con varios lanza código 2 nombrando ambos', async () => {
+  const { resolveSerial } = await import('../lib/transport.js');
+  await withEnv({ ANDROID_SERIAL: undefined, FAKE_DEVICES: 'a device X;b device Y' },
+    () => fails(resolveSerial(), 2, /a \(X\).*b \(Y\)/));
+});
+
+test('resolveSerial sin dispositivos lanza código 3', async () => {
+  const { resolveSerial } = await import('../lib/transport.js');
+  await withEnv({ ANDROID_SERIAL: undefined, FAKE_DEVICES: '' }, () => fails(resolveSerial(), 3, /no hay ningún dispositivo/));
+});

@@ -5,14 +5,17 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { toolDefinitions, closeWebviewSessions } from '../lib/tools.js';
 import { compact } from '../lib/compact.js';
-import { query, verifyPeer, close, InspectorError, DEFAULT_SERIAL } from '../lib/transport.js';
+import { query, verifyPeer, close, InspectorError, resolveSerial } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
+import { INSTRUCTIONS } from '../lib/help.js';
 
+const MCP_HINT = 'inspector_device use <serial> (inspector_device list los muestra)';
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
 
 /** Pide una línea al Inspector; un comando que esta versión no conoce sale como InspectorError con `unsupported`. */
-function makeAsk({ serial, verify }) {
+function makeAsk({ getSerial, verify }) {
   return async (r) => {
+    const serial = await getSerial();
     if (verify) await verifyPeer(serial);
     try { return await query(r.line, { serial, timeoutMs: r.timeoutMs, body: r.body }); } catch (e) {
       if (e.code === 4 && e.message === 'pedido no válido') {
@@ -25,9 +28,11 @@ function makeAsk({ serial, verify }) {
   };
 }
 
-export function createServer({ serial = process.env.ANDROID_SERIAL || DEFAULT_SERIAL, readOnly = false, verify = true } = {}) {
-  const server = new McpServer({ name: 'app-inspector', version });
-  const ctx = { serial, ask: makeAsk({ serial, verify }) };
+/** device: {serial} mutable de este proceso (inspector_device use lo cambia); sin serial se autodetecta en el primer uso. */
+export function createServer({ serial, readOnly = false, verify = true, device = { serial: serial ?? null } } = {}) {
+  const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
+  const getSerial = async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT));
+  const ctx = { device, getSerial, readOnly, verify, ask: makeAsk({ getSerial, verify }) };
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
       try {
@@ -61,13 +66,14 @@ function isMain() {
 if (isMain()) {
   let opts;
   try { opts = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\nuso: mcp.js [--serial s] [--read-only] [--no-verify-peer] [--web [puerto]]\n`); process.exit(2); }
-  const server = createServer(opts);
+  const device = { serial: opts.serial ?? null };
+  const server = createServer({ ...opts, device });
   let web;
   if (opts.web) {
     // el panel comparte proceso, forward y verificación con el MCP; la URL va por stderr (stdout es el canal MCP)
     // si el panel no abre (p. ej. puerto ocupado) el MCP sigue; solo se avisa por stderr
     try {
-      web = await startWeb({ serial: opts.serial ?? (process.env.ANDROID_SERIAL || DEFAULT_SERIAL), readOnly: opts.readOnly, verify: opts.verify, port: opts.webPort });
+      web = await startWeb({ getSerial: async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT)), readOnly: opts.readOnly, verify: opts.verify, port: opts.webPort });
       process.stderr.write(`panel web: http://127.0.0.1:${web.port}\n`);
     } catch (e) { process.stderr.write(`panel web: ${e.message}\n`); }
   }

@@ -8,7 +8,6 @@ export class InspectorError extends Error {
   constructor(message, code) { super(message); this.name = 'InspectorError'; this.code = code; }
 }
 
-export const DEFAULT_SERIAL = 'emulator-5556';
 const MAX_LINE = 4096;
 const EOF_MSG = 'el servicio de accesibilidad del Inspector está apagado o no acepta esta conexión: actívalo en Ajustes > Accesibilidad';
 
@@ -36,6 +35,26 @@ export async function runAdb(args) {
   });
 }
 
+
+/** Dispositivos de `adb devices -l`: serial, estado (device/unauthorized/offline…), modelo y tipo. */
+export async function listDevices() {
+  const out = await runAdb(['devices', '-l']);
+  return out.split(/\r?\n/).slice(1).map((l) => l.trim()).filter(Boolean).map((l) => {
+    const [serial, state] = l.split(/\s+/);
+    const model = /\bmodel:(\S+)/.exec(l)?.[1] ?? null;
+    return { serial, state, model, kind: serial.startsWith('emulator-') ? 'emulador' : 'físico' };
+  });
+}
+
+/** Serial a usar: el explícito, ANDROID_SERIAL o el único dispositivo listo; si no hay o hay varios, error que los nombra. */
+export async function resolveSerial(explicit, hint = '--serial o ANDROID_SERIAL') {
+  if (explicit) return explicit;
+  if (process.env.ANDROID_SERIAL) return process.env.ANDROID_SERIAL;
+  const ready = (await listDevices()).filter((d) => d.state === 'device');
+  if (ready.length === 1) return ready[0].serial;
+  if (ready.length === 0) throw new InspectorError('no hay ningún dispositivo conectado (adb devices)', 3);
+  throw new InspectorError(`hay varios dispositivos conectados: ${ready.map((d) => `${d.serial} (${d.model ?? '?'})`).join(', ')}; elige uno con ${hint}`, 2);
+}
 
 // ---- forward por serie: cacheado; el CLI lo quita al salir, un proceso largo (MCP) al cerrar ----
 const ports = new Map();
@@ -117,7 +136,7 @@ async function toBuffer(body) {
 }
 
 /** timeoutMs es el plazo TOTAL (incluye reintentos y esperas). */
-export async function query(line, { serial = process.env.ANDROID_SERIAL || DEFAULT_SERIAL, body, timeoutMs = 30_000, port, raw = false } = {}) {
+export async function query(line, { serial = process.env.ANDROID_SERIAL, body, timeoutMs = 30_000, port, raw = false } = {}) {
   if (Buffer.byteLength(line) >= MAX_LINE) throw new InspectorError(`el pedido es demasiado largo (máx. ${MAX_LINE - 1} bytes)`, 2);
   const deadline = Date.now() + timeoutMs;
   const left = () => {
@@ -127,6 +146,7 @@ export async function query(line, { serial = process.env.ANDROID_SERIAL || DEFAU
   };
   body = await toBuffer(body); // el cuerpo (mapping, hasta 200 MB) se carga entero en memoria
   const cached = port === undefined;
+  if (cached && !serial) throw new InspectorError('falta el serial del dispositivo', 2);
   let fresh = false, busy = 0;
   for (;;) {
     const p = cached ? await forwardPort(serial) : port;

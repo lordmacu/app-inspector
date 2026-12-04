@@ -1,7 +1,8 @@
 # Arranca inspectord como root en el dispositivo (idempotente: no lanza un segundo si @inspectord ya existe).
-param([string]$Serial = 'emulator-5556', [switch]$Force)
+param([string]$Serial, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\device.ps1"
+$Serial = Resolve-DeviceSerial $Serial
 $adb = Get-AdbPath
 
 function Test-Daemon {

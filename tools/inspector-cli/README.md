@@ -2,6 +2,8 @@
 
 CLI `inspector` (y base del servidor MCP) sobre el socket de consultas del Inspector (`adb forward tcp:0 localabstract:inspector.app`).
 
+- Dispositivo: `--serial`, `ANDROID_SERIAL` o, sin ninguno, el único conectado en `adb devices` (con varios, error con la lista). `inspector devices` los lista.
+- Ayuda: `inspector help [tema]` (sin tema, el índice; `estado`: dispositivos y apps del Inspector). Es la misma que `inspector_help` del MCP.
 - Comandos con gramática fijada: `apps`, `launch <pkg> [--trace]`, `screen`, `ui`, `get`, `methods [--inherited]`, `modules`, `native-read <módulo+0xOFF|0xADDR> <len>`, `call '<Clase.método>(<args JSON>)'`, `find-value`.
 - Todo lo demás (`sessions`, `trace`, `events`, `net`, `heap`, `bp`, `summary`…): `inspector raw <pkg> <cmd> [args…]`, pedido directo sin interpretar opciones.
 - Fase 4: `raw <pkg> exceptions <live|id>` responde `{sessionId, exceptions:[…]}`; `raw <pkg> follow <live|id> <hash>` (o `--method <m> --ret`) incluye `sessionId`. El CLI no reinterpreta la respuesta: se imprime tal cual.
@@ -16,16 +18,18 @@ CLI `inspector` (y base del servidor MCP) sobre el socket de consultas del Inspe
 
 ## Servidor MCP (`bin/mcp.js`)
 
-`node tools/inspector-cli/bin/mcp.js --serial emulator-5556 [--read-only] [--no-verify-peer]` (stdio). Copia `mcp.example.json` como `.mcp.json` en la raíz del repo.
+`node tools/inspector-cli/bin/mcp.js [--serial s] [--read-only] [--no-verify-peer]` (stdio). Sin `--serial` autodetecta el dispositivo en el primer pedido. Copia `mcp.example.json` como `.mcp.json` en la raíz del repo.
 
-- Por defecto expone 24 herramientas: 16 de solo lectura (`readOnlyHint: true`: `inspector_apps`, `sessions`, `trace`, `events`, `find_value`, `screen`, `ui_tree`, `network`, `heap_find`, `object`, `get`, `methods`, `modules`, `native_read`, `native_find`, `summary`), `inspector_launch`, `inspector_reconnect` y 6 de acción (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_undo_all`); estas últimas llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
-- `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`) quita las 6 de acción: quedan 18.
+- Por defecto expone 26 herramientas: 17 de solo lectura (`readOnlyHint: true`, incluida `inspector_help`), `inspector_launch`, `inspector_reconnect`, `inspector_device` y 6 de acción (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_undo_all`); las de acción llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
+- `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`) quita las 6 de acción: quedan 20.
+- `inspector_device` (`list` / `use <serial>`) cambia de dispositivo en caliente, también el panel `--web` del mismo proceso. La elección es de ese proceso: otra sesión MCP no se entera.
+- Instrucciones del servidor: el cliente recibe al conectar un resumen de qué puede y qué no puede hacer (`lib/help.js`, `INSTRUCTIONS`); `inspector_help <tema>` da el detalle desde `docs/*.md` y el catálogo se genera desde `lib/tools.js`.
 - Las respuestas se recortan a 24 KB (`lib/compact.js`); `next` sirve de `after` para la página siguiente.
 - Comandos que el Inspector conectado no conoce → `isError` "esta versión del Inspector no soporta `<comando>`".
 
 ## Panel web (`bin/web.js`)
 
-`node tools/inspector-cli/bin/web.js --serial emulator-5556 [--port n] [--read-only] [--no-verify-peer]` (o `mcp.js --web [puerto]`, que lo abre en el mismo proceso del MCP y escribe la URL por stderr).
+`node tools/inspector-cli/bin/web.js [--serial s] [--port n] [--read-only] [--no-verify-peer]` (o `mcp.js --web [puerto]`, que lo abre en el mismo proceso del MCP y escribe la URL por stderr).
 
 - Página única (`public/index.html`) que consulta `/api/*`; cada ruta se traduce a la misma línea del socket que usa el CLI (`lib/webserver.js`, `routeReq`).
 - Solo escucha en `127.0.0.1`. Rechaza con 403 las peticiones cuyo `Host` no sea `127.0.0.1:<puerto>`/`localhost:<puerto>` (DNS rebinding) y los POST sin la cabecera `x-inspector: 1` (CSRF desde otras webs abiertas).

@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
 import { ops, encIv } from './ops.js';
-import { InspectorError } from './transport.js';
+import { InspectorError, listDevices } from './transport.js';
+import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
 
@@ -66,14 +67,15 @@ function pickTarget(list, want) {
 async function webviewSession(a, ctx) {
   const pid = await webviewPid(a, ctx);
   const opts = { procName: a.pkg };
-  const list = await listTargets(ctx.serial, pid, opts); // lanza InspectorError claro si no hay depurado
+  const serial = await ctx.getSerial();
+  const list = await listTargets(serial, pid, opts); // lanza InspectorError claro si no hay depurado
   const t = pickTarget(list, a.target);
-  const key = `${ctx.serial}|${pid}|${t.id}`;
+  const key = `${serial}|${pid}|${t.id}`;
   let entry = cdpSessions.get(key);
   if (entry && (entry.s.closed || entry.s.sock?.destroyed)) { await evict(entry); entry = undefined; }
   if (!entry) {
     // se guarda ya, con la promesa de conexión: las llamadas concurrentes esperan la misma y no abren una 2ª sesión
-    entry = { key, pkg: a.pkg, pid, s: new CdpSession(ctx.serial, pid, t.webSocketDebuggerUrl, opts), netRefs: 0 };
+    entry = { key, pkg: a.pkg, pid, s: new CdpSession(serial, pid, t.webSocketDebuggerUrl, opts), netRefs: 0 };
     const e = entry;
     e.ready = e.s.connect().catch(async (err) => { await evict(e); throw err; });
     cdpSessions.set(key, e);
@@ -120,11 +122,12 @@ async function webviewRun(a, ctx) {
   // onMain: setWebContentsDebuggingEnabled DEBE correr en el hilo UI ("Toggling ... must be done on the UI thread")
   if (a.action === 'enable') return send(ctx, ops.call(a.pkg, 'android.webkit.WebView.setWebContentsDebuggingEnabled', JSON.stringify([true]), { onMain: true }));
   if (a.action === 'close') {
-    const mine = [...cdpSessions.values()].filter((e) => e.key.startsWith(`${ctx.serial}|`) && e.pkg === a.pkg && (!a.pid || e.pid === a.pid));
+    const prefix = `${await ctx.getSerial()}|`;
+    const mine = [...cdpSessions.values()].filter((e) => e.key.startsWith(prefix) && e.pkg === a.pkg && (!a.pid || e.pid === a.pid));
     for (const e of mine) await evict(e);
     return { closed: mine.length };
   }
-  if (a.action === 'targets') return { targets: await listTargets(ctx.serial, await webviewPid(a, ctx), { procName: a.pkg }) };
+  if (a.action === 'targets') return { targets: await listTargets(await ctx.getSerial(), await webviewPid(a, ctx), { procName: a.pkg }) };
   const need = (k) => { if (a[k] === undefined || a[k] === '') throw usage(`webview ${a.action} necesita ${k}`); return a[k]; };
   if (a.action === 'eval') need('expression'); else if (a.action === 'navigate') need('url');
   const sess = await webviewSession(a, ctx);
@@ -138,9 +141,48 @@ async function webviewRun(a, ctx) {
   return { target: sess.target.url, ...(await cdpSend(sess, 'Page.reload')) }; // reload
 }
 
+async function deviceRun(a, ctx) {
+  const devices = await listDevices();
+  if (a.action === 'list') {
+    let active = ctx.device.serial, note;
+    if (!active) { try { active = await ctx.getSerial(); } catch (e) { active = null; note = e.message; } }  // con uno solo, queda elegido
+    return { active, devices, ...(note ? { note } : {}) };
+  }
+  if (!a.serial) throw usage('inspector_device use necesita serial');
+  const d = devices.find((x) => x.serial === a.serial);
+  if (!d) throw usage(`el dispositivo ${a.serial} no está conectado (adb devices)`);
+  if (d.state !== 'device') throw usage(`el dispositivo ${a.serial} está ${d.state}`);
+  ctx.device.serial = a.serial;
+  return { active: a.serial };
+}
+
+/** Situación actual; cada parte que falla sale como {error} en vez de tumbar la respuesta entera. */
+async function stateReport(ctx) {
+  const tryOr = async (f) => { try { return await f(); } catch (e) { return { error: e.message }; } };
+  const devices = await tryOr(listDevices);
+  const resolved = ctx.device.serial ?? await tryOr(ctx.getSerial);
+  const active = typeof resolved === 'string' ? resolved : null;
+  const kind = Array.isArray(devices) ? devices.find((d) => d.serial === active)?.kind ?? null : null;
+  return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, inspector: await tryOr(() => send(ctx, ops.apps())) };
+}
+
+async function helpRun(a, ctx) {
+  if (!a.topic) return { index: helpIndex() };
+  if (a.topic === 'herramientas') return { topic: a.topic, text: toolsCatalog(toolDefinitions({ readOnly: ctx.readOnly })) };
+  if (a.topic === 'estado') return stateReport(ctx);
+  return { topic: a.topic, text: await readTopic(a.topic) };
+}
+
 /** Por defecto incluye las herramientas de acción (annotations honestas: Claude Code pide permiso en cada llamada); readOnly las quita. */
 export function toolDefinitions({ readOnly = false } = {}) {
   const read = [
+    def('inspector_device', 'Dispositivo activo',
+      'Lista los dispositivos de adb (serial, estado, modelo, emulador/físico) y cuál usa esta sesión (list), o cambia de dispositivo en caliente (use + serial). No toca ninguna app.',
+      { action: z.enum(['list', 'use']), serial: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/, 'serial no válido').optional().describe('Serial de adb (de action=list), para use') },
+      { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, (a, ctx) => deviceRun(a, ctx)),
+    def('inspector_help', 'Ayuda de App Inspector',
+      `Qué puede y qué no puede hacer App Inspector. Sin topic: índice. topic "estado": situación actual (dispositivo, solo lectura, apps y permisos). Temas: ${Object.keys(TOPICS).join(', ')}.`,
+      { topic: z.string().optional().describe('Tema de la ayuda (sin él, el índice)') }, RO, (a, ctx) => helpRun(a, ctx)),
     def('inspector_apps', 'Apps inspeccionables',
       'Lista las apps que el Inspector conoce: paquete, si está activa/viva, pid, versión y permisos de intervenir/llamar. Sin parámetros.',
       {}, RO, (a, ctx) => send(ctx, ops.apps())),
