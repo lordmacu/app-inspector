@@ -328,12 +328,8 @@ StateReply stateUnwatch(jvmtiEnv* ti, JNIEnv* jni, uint16_t watchId) {
 }
 
 void stateWatchCfg(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines) {
-  for (const std::string& l : lines) {
-    StateCmd c;
-    if (!parseWatchLine(l, c)) { LOGI("estado: cfg watch %s: linea invalida", l.c_str()); continue; }
-    StateReply r = stateWatch(ti, jni, c);
-    if (r.status != 0) LOGI("estado: cfg watch %s: %s", l.c_str(), r.msg.c_str());
-  }
+  for (const std::string& l : stateApplyCfgWatches(lines, [&](const StateCmd& c) { return stateWatch(ti, jni, c); }))
+    LOGI("%s", l.c_str());
 }
 
 void stateOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {

@@ -101,6 +101,18 @@ std::string stateMethodTextFromSig(std::string_view classSig, std::string_view m
   return s;
 }
 
+std::vector<std::string> stateApplyCfgWatches(const std::vector<std::string>& lines,
+                                              const std::function<StateReply(const StateCmd&)>& watch) {
+  std::vector<std::string> log;
+  for (const std::string& l : lines) {
+    StateCmd c;
+    if (!parseWatchLine(l, c)) { log.push_back("estado: cfg watch " + l + ": linea invalida"); continue; }
+    StateReply r = watch(c);
+    if (r.status != 0) log.push_back("estado: cfg watch " + l + ": " + r.msg);
+  }
+  return log;
+}
+
 // shortcut: el candado solo ordena a stateTag entre si; handleFor (inspector-mem) etiqueta sin el. Compartirlo si aparece.
 jlong stateTag(jvmtiEnv* ti, jobject o) {
   jlong t = 0;

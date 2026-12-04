@@ -4,6 +4,7 @@
 
 #include "doctest.h"
 #include "jvmti.h"
+#include "launchcfg.h"
 #include "statecore.h"
 #include "statewatch.h"
 
@@ -443,3 +444,21 @@ TEST_CASE("lectura inicial: el callback de heap no pasa del tope aunque la VM lo
   CHECK(fresh != 0); CHECK(d.tags[0] == fresh);  // un objeto sin etiqueta recibe una (persistente, como stateTag)
 }
 
+TEST_CASE("cfg: las lineas watch de un cfg real llegan a stateWatch; invalidas y rechazadas quedan en el log") {
+  LaunchConfig cfg = parseLaunchConfig(
+      "hook Lcom/x/Y;|go|()V|demo|x.go||\nwatch Lcom/x/Y;|token|Ljava/lang/String;|\nwatch Lcom/x/Z;|*||\nwatch roto\nframeworks on\n");
+  REQUIRE(cfg.watches.size() == 3);
+  std::vector<StateCmd> seen;
+  std::vector<std::string> log = stateApplyCfgWatches(cfg.watches, [&](const StateCmd& c) {
+    seen.push_back(c);
+    return c.field == "*" ? stateReplyNoField(c) : stateReplyOk(0x7000, true);
+  });
+  REQUIRE(seen.size() == 2);
+  CHECK(seen[0].type == CMD_STATE_WATCH); CHECK(seen[0].kind == STATE_KIND_FIELD); CHECK(seen[0].known);
+  CHECK(seen[0].cls == "Lcom/x/Y;"); CHECK(seen[0].field == "token"); CHECK(seen[0].sig == "Ljava/lang/String;");
+  CHECK(seen[0].flags == 0);
+  CHECK(seen[1].cls == "Lcom/x/Z;"); CHECK(seen[1].field == "*"); CHECK(seen[1].sig.empty());
+  CHECK(log == std::vector<std::string>{
+                   "estado: cfg watch Lcom/x/Z;|*||: el campo * no está declarado en Lcom/x/Z; (¿lo declara una superclase?)",
+                   "estado: cfg watch roto: linea invalida"});
+}

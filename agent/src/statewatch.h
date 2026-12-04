@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,9 @@ void stateHookSetWatch(std::vector<uint8_t>& f, uint16_t watchId);  // copia por
 inline bool stateWantsInitial(uint8_t flags, bool newWatch, size_t armedCount) {
   return (flags & STATE_FLAG_INITIAL) && newWatch && armedCount > 0;
 }
+// Lineas `watch` del cfg: cada una valida va a watch (stateWatch). Devuelve las lineas de log: invalidas y rechazadas.
+std::vector<std::string> stateApplyCfgWatches(const std::vector<std::string>& lines,
+                                              const std::function<StateReply(const StateCmd&)>& watch);
 // Lectura inicial: callback de IterateThroughHeap (sin JNI ni JVMTI) que etiqueta (persistente, como stateTag) hasta
 // kStateInitialMax instancias de la clase sobre el arreglo preasignado; tras el ABORT no escribe mas aunque lo llamen.
 constexpr jint kStateInitialMax = 256;
