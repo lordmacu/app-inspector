@@ -110,6 +110,7 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Bp -> QueryProtocol.ok(handlers.bp(req))
                 is QueryRequest.Rule -> QueryProtocol.ok(handlers.rule(req))
                 is QueryRequest.NetRule -> QueryProtocol.ok(handlers.netRule(req, input))
+                is QueryRequest.StateQuery -> QueryProtocol.ok(handlers.state(req))
                 is QueryRequest.Iv -> QueryProtocol.ok(handlers.iv(req, fromPc = uid != ownUid))
                 is QueryRequest.MappingPut -> QueryProtocol.ok(handlers.mappingPut(req.pkg, req.version, input, req.bytes))
             }

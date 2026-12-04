@@ -427,4 +427,26 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("tap com.x live -1"))
         assertNull(QueryProtocol.parse("tap com.x live"))
     }
+
+    @Test fun stateParsing() {
+        assertEquals(QueryRequest.State("com.x", null), QueryProtocol.parse("state com.x live"))
+        assertEquals(QueryRequest.State("com.x", 7), QueryProtocol.parse("state com.x 7"))
+        assertEquals(QueryRequest.StateList("com.x"), QueryProtocol.parse("state com.x list"))
+        assertEquals(QueryRequest.StateAdd("com.x", "com.x.Sesion.token", true), QueryProtocol.parse("state com.x watch com.x.Sesion.token --initial"))
+        assertEquals(QueryRequest.StateAdd("com.x", "com.x.A\$B.*", false), QueryProtocol.parse("state com.x watch com.x.A%24B.%2A"))
+        assertEquals(QueryRequest.StateAdd("com.x", "com.x.A\$B.f", false), QueryProtocol.parse("state com.x watch com.x.A\$B.f"))
+        assertEquals(QueryRequest.StateRemove("com.x", "com.x.Sesion.token"), QueryProtocol.parse("state com.x unwatch com.x.Sesion.token"))
+        assertEquals(QueryRequest.StateHistory("com.x", null, "com.x.Sesion.token", 12, 5, 10),
+            QueryProtocol.parse("state-history com.x live com.x.Sesion.token --obj 12 --after 5 --limit 10"))
+        assertEquals(QueryRequest.StateHistory("com.x", 3, "a.b", null, 0, 200), QueryProtocol.parse("state-history com.x 3 a.b"))
+        assertEquals(QueryRequest.StateSearch("com.x", null, "tok-1", true, 3), QueryProtocol.parse("state-search com.x live tok%2D1 --ci --limit 3"))
+        assertEquals(QueryRequest.StateSearch("com.x", null, "t", false, 50, 9), QueryProtocol.parse("state-search com.x live t --after 9"))
+        // límites fuera de rango: se recortan, no fallan
+        assertEquals(2000, (QueryProtocol.parse("state-history com.x live a.b --limit 99999") as QueryRequest.StateHistory).limit)
+        assertEquals(1, (QueryProtocol.parse("state-history com.x live a.b --limit 0") as QueryRequest.StateHistory).limit)
+        assertEquals(500, (QueryProtocol.parse("state-search com.x live t --limit 2000") as QueryRequest.StateSearch).limit)
+        for (bad in listOf("state com.x", "state com.x watch", "state com.x watch a.b --x", "state-history com.x live",
+            "state-search com.x live " + "a".repeat(129), "state-search com.x live"))
+            assertNull(bad, QueryProtocol.parse(bad))
+    }
 }

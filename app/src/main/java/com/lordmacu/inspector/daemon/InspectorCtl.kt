@@ -48,6 +48,7 @@ object InspectorCtl {
             "follow" -> if (args.size == 4 || (args.size == 6 && args[3] == "--method" && args[5] == "--ret")) query(args.joinToString(" "), 120_000) else usage()
             "find-value" -> if (args.size == 4 || (args.size == 5 && args[4] == "--ci")) query(args.joinToString(" "), 120_000) else usage()
             "profile", "jank" -> if (args.size >= 3) query(args.joinToString(" "), 120_000) else usage()
+            "state", "state-history", "state-search" -> if (args.size >= 3) query(args.joinToString(" "), 120_000) else usage()
             "taps" -> if (args.size == 3) query(args.joinToString(" "), 120_000) else usage()
             "tap" -> if (args.size == 4) query(args.joinToString(" "), 120_000) else usage()
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
