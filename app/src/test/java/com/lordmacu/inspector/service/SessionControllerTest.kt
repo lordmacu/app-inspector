@@ -7,6 +7,8 @@ import com.lordmacu.inspector.capture.CapturePlanner
 import com.lordmacu.inspector.mapping.AsyncHookPlanner
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.mapping.deob
+import com.lordmacu.inspector.state.StateConfig
+import com.lordmacu.inspector.state.StateWatch
 import com.lordmacu.inspector.store.FilterSet
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.wire.AgentMessage
@@ -466,5 +468,116 @@ class SessionControllerTest {
         assertEquals(com.lordmacu.inspector.ui.bubble.MemUnavailable.NOT_READY, com.lordmacu.inspector.ui.bubble.memUnavailableKind(SessionState.RECORDING, 0))
         assertEquals(com.lordmacu.inspector.ui.bubble.MemUnavailable.ENDED, com.lordmacu.inspector.ui.bubble.memUnavailableKind(SessionState.FAILED, 2))
         assertEquals(com.lordmacu.inspector.ui.bubble.MemUnavailable.DISCONNECTED, com.lordmacu.inspector.ui.bubble.memUnavailableKind(SessionState.DISCONNECTED, 2))
+    }
+
+    /** Hello v3 + AGENT_CAPS; contesta cada STATE_WATCH (0x9F) con un id estable por (clase, campo), como la tabla idempotente del agente. */
+    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>) : AgentLink {
+        private val ids = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        override fun send(frame: ByteArray) { sent.add(frame) }
+        override fun messages(): Flow<AgentMessage> = flow {
+            emit(AgentMessage.Hello(3, 5, "com.s", false))
+            emit(AgentMessage.AgentCaps(caps))
+            var seen = sent.size
+            while (true) {
+                val n = sent.size
+                while (seen < n) {
+                    val f = sent[seen++]
+                    if (f.size >= 9 && f[4] == 0xA0.toByte()) { emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 0, 0, 0, "")); continue }
+                    if (f.size < 14 || f[4] != 0x9F.toByte()) continue
+                    val bb = java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    val req = bb.getInt(5)
+                    var o = 10
+                    val parts = (0..1).map { val len = bb.getInt(o); o += 4; String(f, o, len, Charsets.UTF_8).also { o += len } }
+                    val id = ids.getOrPut(parts.joinToString("|")) { 0x7000 + ids.size }
+                    emit(AgentMessage.ReplyStatus(req, 0, id.toLong(), 0, "instalada"))
+                }
+                delay(5)
+            }
+        }
+        override fun close() {}
+    }
+
+    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false) = SessionController(
+        scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { link },
+        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches) },
+    )
+
+    private fun stateFrames(sent: List<ByteArray>) = sent.filter { it.size > 4 && it[4] == 0x9F.toByte() }
+    private val twoWatches = listOf(StateWatch("com.x.Sesion.token"), StateWatch("com.x.Sesion.*"))
+
+    private suspend fun awaitWatches(c: SessionController, pkg: String, n: Int): Map<String, StateLive> = withTimeout(5_000) {
+        while ((c.live.value[pkg]?.stateWatches?.values?.count { it.note != null } ?: 0) < n) delay(10)
+        c.live.value[pkg]!!.stateWatches
+    }
+
+    @Test fun stateWatchesSentOnConnectAndKeptInLive() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), twoWatches)
+        c.launch("com.st1", false)
+        val w = awaitWatches(c, "com.st1", 2)
+        assertEquals(2, stateFrames(sent).size)
+        assertEquals(mapOf("com.x.Sesion.token" to StateLive(0x7000, "instalada"), "com.x.Sesion.*" to StateLive(0x7001, "instalada")), w)
+        c.shutdown(2_000)
+    }
+
+    @Test fun stateWatchesResentOnReconnectKeepSameIds() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), twoWatches)
+        c.launch("com.st2", false)
+        val before = awaitWatches(c, "com.st2", 2)
+        c.reconnect("com.st2")
+        withTimeout(5_000) { while (stateFrames(sent).size < 4) delay(10) }
+        val after = awaitWatches(c, "com.st2", 2)
+        assertEquals(4, stateFrames(sent).size)
+        assertEquals(2, after.values.map { it.watchId }.distinct().size)
+        assertEquals(before, after)
+        c.shutdown(2_000)
+    }
+
+    @Test fun noFieldCapMarksWatchesWithSpanishNoteAndKeepsMemory() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1 or 512, sent), twoWatches)
+        c.launch("com.st3", false)
+        val w = awaitWatches(c, "com.st3", 2)
+        assertTrue(stateFrames(sent).isEmpty())
+        assertTrue(w.values.all { it.note == AgentRpc.NO_FIELD_CAP })
+        assertTrue(c.live.value["com.st3"]!!.memCaps and 1 != 0)
+        c.shutdown(2_000)
+    }
+
+    @Test fun unresolvedPlanIsSkippedWithNoticeInsteadOfSent() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _ -> Result.success(5) }, { ReplyingLink(1 or 256 or 512, sent) },
+            mapping = { _, _ -> deob("com.x.Sesion -> a.b:\n    java.lang.String otro -> a\n") },
+            stateConfig = { StateConfig(listOf(StateWatch("com.x.Sesion.token"))) },
+        )
+        c.launch("com.st4", false)
+        val w = awaitWatches(c, "com.st4", 1)
+        assertTrue(stateFrames(sent).isEmpty())
+        assertEquals("Campo no encontrado en el mapping", w.getValue("com.x.Sesion.token").note)
+        c.shutdown(2_000)
+    }
+
+    @Test fun launchCfgCarriesWatchLines() = runBlocking {
+        val cfgs = Collections.synchronizedList(ArrayList<String?>())
+        val c = stateController(FakeLink(emptyList()), listOf(StateWatch("com.x.Sesion.token")), cfgs, probe = true)
+        c.launch("com.st5", false)
+        awaitState(c, "com.st5", SessionState.DISCONNECTED)
+        assertTrue(cfgs[0]!!, cfgs[0]!!.contains("watch Lcom/x/Sesion;|token||\n"))
+    }
+
+    @Test fun liveStateWatchNowReturnsStatus() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), emptyList())
+        c.launch("com.st6", false)
+        withTimeout(5_000) { while (c.rpc("com.st6")?.caps != (1 or 256 or 512)) delay(5) }
+        val r = c.stateWatchNow("com.st6", StateWatch("com.x.Sesion.token", initial = true))
+        assertEquals(StateLive(0x7000, "instalada"), r)
+        assertEquals(1.toByte(), stateFrames(sent).single().last())
+        assertEquals(r, c.live.value["com.st6"]!!.stateWatches["com.x.Sesion.token"])
+        assertTrue(c.stateUnwatchNow("com.st6", "com.x.Sesion.token"))
+        assertEquals(null, c.live.value["com.st6"]!!.stateWatches["com.x.Sesion.token"])
+        c.shutdown(2_000)
     }
 }

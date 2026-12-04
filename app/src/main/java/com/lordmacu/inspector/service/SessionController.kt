@@ -9,6 +9,9 @@ import com.lordmacu.inspector.mapping.FilterTranslator
 import com.lordmacu.inspector.mapping.Plan
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.intervene.InterventionRepo
+import com.lordmacu.inspector.state.StateConfig
+import com.lordmacu.inspector.state.StatePlanner
+import com.lordmacu.inspector.state.StateWatch
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStoreTooNewException
 import com.lordmacu.inspector.store.FilterSet
@@ -67,6 +70,8 @@ class SessionController(
     private val allowIntervene: suspend (String) -> Boolean = { false },
     /** Almacén de sesiones de esa app (para el registro de intervención); null = sin repositorio de intervención. */
     private val storeFor: ((String) -> SessionStore)? = null,
+    /** Vigilancias de estado de esa app (nombres reales). */
+    private val stateConfig: (String) -> StateConfig = { StateConfig() },
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -82,6 +87,9 @@ class SessionController(
     private val ivRepos = HashMap<String, InterventionRepo>()
     // por conexión: manda un gancho de captura NUEVO al agente ya conectado (true = enviado)
     private val capAdders = HashMap<String, (CaptureConfig) -> Boolean>()
+    // por conexión: agrega/quita vigilancias de estado en vivo (null/false = sin conexión grabando)
+    private val stateAdders = HashMap<String, suspend (StateWatch) -> StateLive?>()
+    private val stateRemovers = HashMap<String, suspend (String) -> Boolean>()
     private val _live = MutableStateFlow<Map<String, LiveSession>>(emptyMap())
     val live: StateFlow<Map<String, LiveSession>> = _live
 
@@ -90,11 +98,11 @@ class SessionController(
     }
 
     private fun fail(gen: Int, pkg: String, msg: String) = update(gen, pkg) {
-        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.FAILED, error = msg, memCaps = 0, ivCaps = 0)
+        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.FAILED, error = msg, memCaps = 0, ivCaps = 0, stateWatches = emptyMap())
     }
 
     private fun disconnected(gen: Int, pkg: String, pid: Int, msg: String) = update(gen, pkg) {
-        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.DISCONNECTED, error = msg, capturing = false, pid = pid, memCaps = 0, ivCaps = 0)
+        (it ?: LiveSession(pkg, 0, 0, 0, false)).copy(state = SessionState.DISCONNECTED, error = msg, capturing = false, pid = pid, memCaps = 0, ivCaps = 0, stateWatches = emptyMap())
     }
 
     /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
@@ -168,13 +176,19 @@ class SessionController(
             val capLines = capPlans.flatMap { it.second.lines }
             val capNames = capLines.map { it.split('|').getOrElse(4) { "" } }
             val capInit = capPlans.filter { it.second.lines.isEmpty() }.associate { (c, p) -> c.hookName() to CaptureLive(state = 2, note = p.reason) }
+            // Vigilancias de estado (real -> ofuscado). Los planes sin destino no se mandan: quedan visibles con su motivo.
+            val statePlans = try { stateConfig(pkg).watches.map { it to StatePlanner.plan(it, d) } } catch (e: Exception) {
+                notices += "No se pudieron leer las vigilancias de estado (${e.message})"; emptyList()
+            }
+            val stateInit = statePlans.filter { it.second.target == null }.associate { (w, p) -> w.key to StateLive(note = p.reason) }
+            val stateLines = statePlans.mapNotNull { it.second.target?.let(StatePlanner::cfgLine) }
             val tr = FilterTranslator.toAgent(filters, d)
             if (tr.collapsed) notices += "Filtros resumidos por tamaño"
             val ivOn = runCatching { allowIntervene(pkg) }.getOrDefault(false)
             synchronized(lock) { ivAllow[pkg] = ivOn }
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
-                val cfg = LaunchConfigWriter.text(plan.lines + capLines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg))?.takeIf {
+                val cfg = LaunchConfigWriter.text(plan.lines + capLines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines)?.takeIf {
                     (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }
@@ -191,7 +205,7 @@ class SessionController(
             if (trace) l.send(Commands.start())
             update(gen, pkg) {
                 (it ?: LiveSession(pkg, 0, 0, 0, trace)).copy(
-                    state = SessionState.RECORDING, pid = pid, notice = notices.joinToString(" · ").ifEmpty { null }, captures = capInit,
+                    state = SessionState.RECORDING, pid = pid, notice = notices.joinToString(" · ").ifEmpty { null }, captures = capInit, stateWatches = stateInit,
                 )
             }
             var hooksReq = 0
@@ -235,6 +249,30 @@ class SessionController(
                 queued
             }
             synchronized(lock) { capAdders[pkg] = adder }
+            // Una vigilancia: el STATE_WATCH del agente es idempotente (misma clase/campo/firma = mismo id), reenviarla es seguro.
+            suspend fun watchOne(w: StateWatch, p: com.lordmacu.inspector.state.StatePlan): StateLive {
+                val t = p.target ?: return StateLive(note = p.reason)
+                return try {
+                    val r = rpc.stateWatch(t.classSig, t.field, t.sig, w.initial)
+                    StateLive(r.watchId, if (r.pending) "se armará al cargar su clase" else "instalada")
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
+            }
+            fun setState(k: String, v: StateLive?) = update(gen, pkg) { cur ->
+                (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c -> c.copy(stateWatches = if (v == null) c.stateWatches - k else c.stateWatches + (k to v)) }
+            }
+            val stateAdd: suspend (StateWatch) -> StateLive? = add@{ w ->
+                if (synchronized(lock) { gens[pkg] } != gen) return@add null
+                watchOne(w, StatePlanner.plan(w, d)).also { setState(w.key, it) }
+            }
+            val stateRemove: suspend (String) -> Boolean = rm@{ key ->
+                if (synchronized(lock) { gens[pkg] } != gen) return@rm false
+                val id = _live.value[pkg]?.stateWatches?.get(key)?.watchId
+                if (id != null) try { rpc.stateUnwatch(id) } catch (e: CancellationException) { throw e } catch (e: Exception) { return@rm false }
+                setState(key, null)
+                true
+            }
+            synchronized(lock) { stateAdders[pkg] = stateAdd; stateRemovers[pkg] = stateRemove }
+            var stateSent = false  // AGENT_CAPS puede repetirse: las vigilancias se mandan una vez por conexión
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }
             var ivSession = 0L
@@ -244,6 +282,13 @@ class SessionController(
                 if (rpc.onMessage(m) && m is AgentMessage.AgentCaps) {
                     update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(memCaps = m.bits, ivCaps = m.bits and IV_CAPS_MASK) }
                     synchronized(lock) { ivRepos[pkg] }?.refresh()
+                }
+                if (m is AgentMessage.AgentCaps && !stateSent) {
+                    stateSent = true
+                    // En orden y con el rpc de esta conexión; sin bits 256/512 el rpc responde con la nota en español sin mandar nada.
+                    if (statePlans.any { it.second.target != null }) scope.launch {
+                        for ((w, p) in statePlans) if (p.target != null) setState(w.key, watchOne(w, p))
+                    }
                 }
                 if (m is AgentMessage.AgentCaps && capLines.isNotEmpty()) {
                     // Las capturas se mandan tras las de pantalla, solo si el agente anunció el bit 64 (si no, hay que relanzar la app).
@@ -305,9 +350,9 @@ class SessionController(
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
                     runCatching { l.send(Commands.stop()) }
-                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, ivCaps = cur?.ivCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = false, error = null, notice = AutoBrake.notice(rate), screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, ivCaps = cur?.ivCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures), stateWatches = cur?.stateWatches ?: emptyMap()) }
                 } else {
-                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, ivCaps = cur?.ivCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures)) }
+                    update(gen, pkg) { cur -> s.copy(capturing = cur?.capturing ?: trace, error = null, notice = cur?.notice, screenHooks = cur?.screenHooks, memCaps = cur?.memCaps ?: 0, helloVersion = cur?.helloVersion ?: 0, ivCaps = cur?.ivCaps ?: 0, captures = mergeCaps(cur?.captures, s.captures), stateWatches = cur?.stateWatches ?: emptyMap()) }
                 }
             }
             // Fin limpio del flujo: si la app sigue viva (el agente cortó al cliente), se puede reconectar.
@@ -335,6 +380,7 @@ class SessionController(
                 rpcs.remove(pkg)?.onDisconnected()
                 ivRepos.remove(pkg)
                 capAdders.remove(pkg)
+                if (gens[pkg] == gen) { stateAdders.remove(pkg); stateRemovers.remove(pkg) }
             }
         }
     }
@@ -366,6 +412,12 @@ class SessionController(
      * mandar (sin conexión, agente sin v3 o sin el bit CAPTURE, o sin línea para el mapping): queda guardado y aplica al relanzar.
      */
     fun addCapture(pkg: String, cfg: CaptureConfig): Boolean = synchronized(lock) { capAdders[pkg] }?.invoke(cfg) ?: false
+
+    /** Arma ya [w] en el agente conectado (ya debe estar guardada). null = sin conexión grabando: queda guardada y aplica al relanzar. */
+    suspend fun stateWatchNow(pkg: String, w: StateWatch): StateLive? = synchronized(lock) { stateAdders[pkg] }?.invoke(w)
+
+    /** Quita ya la vigilancia [key] del agente conectado; false = sin conexión o el agente no pudo quitarla. */
+    suspend fun stateUnwatchNow(pkg: String, key: String): Boolean = synchronized(lock) { stateRemovers[pkg] }?.invoke(key) ?: false
 
     fun setCapturing(pkg: String, on: Boolean) {
         val l = synchronized(lock) { links[pkg] } ?: return
