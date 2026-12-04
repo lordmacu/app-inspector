@@ -53,6 +53,7 @@ struct Slot {
   std::string desc;
   std::atomic<uint64_t> hits{0};
   std::vector<ThreadBp> threads;
+  std::vector<int> failed;  // tids cuyo perf_event_open fallo (ENOSPC/EACCES...): no se reintentan cada rescaneo mientras vivan
 };
 
 Slot gSlots[kNhookSlots];
@@ -184,8 +185,13 @@ void drain(Slot& s, ThreadBp& t) {
 void rescan(Slot& s, const std::vector<int>& cur) {
   std::vector<int> known;
   for (auto& t : s.threads) known.push_back(t.tid);
+  // Los que fallaron cuentan como conocidos (si no, se reintentan cada 250 ms para siempre); se olvidan al morir el hilo.
+  s.failed.erase(std::remove_if(s.failed.begin(), s.failed.end(),
+                                [&](int t) { return std::find(cur.begin(), cur.end(), t) == cur.end(); }),
+                 s.failed.end());
+  known.insert(known.end(), s.failed.begin(), s.failed.end());
   for (int tid : diffTids(known, cur))
-    if (tid != gReaderTid.load()) openBp(s, tid);  // un hilo que muere entre medias falla con ESRCH: se ignora
+    if (tid != gReaderTid.load() && !openBp(s, tid)) s.failed.push_back(tid);  // si muere entre medias: ESRCH, se poda al rescanear
   for (size_t i = 0; i < s.threads.size();) {
     if (std::find(cur.begin(), cur.end(), s.threads[i].tid) == cur.end()) {
       drain(s, s.threads[i]);
@@ -238,10 +244,11 @@ int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, 
   s.desc = desc;
   s.hits.store(0, std::memory_order_relaxed);
   s.threads.clear();
+  s.failed.clear();
   int ok = 0, lastErr = 0;
   for (int tid : listTids()) {
     if (tid == gReaderTid.load()) continue;
-    if (openBp(s, tid)) ok++; else lastErr = errno;
+    if (openBp(s, tid)) ok++; else { lastErr = errno; s.failed.push_back(tid); }
   }
   if (ok == 0) {
     err = std::string("perf_event_open falló: ") + strerror(lastErr);

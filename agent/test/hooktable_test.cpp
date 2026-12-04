@@ -445,7 +445,8 @@ TEST_CASE("la tabla trae los ganchos de pantalla e interfaz") {
   // async (fase 6) y por la seccion de intervencion de la fase 7 (net.iv.read y alpn).
   bool tail = false;
   for (size_t i = 0; i < n; i++) {
-    bool iv = std::strcmp(t[i].category, kIvCategory) == 0 || std::strcmp(t[i].name, kNetIvReadName) == 0;
+    bool iv = std::strcmp(t[i].category, kIvCategory) == 0 || std::strcmp(t[i].name, kNetIvReadName) == 0 ||
+              std::strncmp(t[i].name, "tls.native.", 11) == 0;  // TLS nativo: al final del todo
     bool mine = std::strcmp(t[i].category, "screen") == 0 || std::strcmp(t[i].category, "ui") == 0 ||
                 std::strcmp(t[i].category, "async") == 0 || iv;
     INFO("gancho " << i << " " << t[i].name);
@@ -514,8 +515,14 @@ TEST_CASE("async es el último sufijo de la tabla y todas sus entradas validan")
   for (size_t i = 0; i < n; i++) {
     INFO("gancho " << i << " " << t[i].name);
     bool async = std::strcmp(t[i].category, "async") == 0;
-    CHECK(async == (static_cast<long>(i) >= first));
-    if (!async) continue;
+    // Tras async solo queda la cola de intervencion (net.iv.read, alpn) y tls.native.*: no son async.
+    if (static_cast<long>(i) < first) CHECK_FALSE(async);
+    if (!async) {
+      if (static_cast<long>(i) > first)
+        CHECK((std::strcmp(t[i].category, insp::kIvCategory) == 0 || std::strcmp(t[i].name, insp::kNetIvReadName) == 0 ||
+               std::strncmp(t[i].name, "tls.native.", 11) == 0));
+      continue;
+    }
     std::string why;
     CHECK_MESSAGE(insp::validateHook(t, i, why), why);
   }
@@ -576,7 +583,8 @@ TEST_CASE("intervencion: net.iv.read virtual y alpn de las tres variantes al fin
       CHECK(t[i].onEntry.n == 0);
       CHECK(t[i].onReturn.n == 0);
     }
-    if (i > first) CHECK((iv || std::strcmp(t[i].name, insp::kNetIvReadName) == 0));
+    if (i > first)
+      CHECK((iv || std::strcmp(t[i].name, insp::kNetIvReadName) == 0 || std::strncmp(t[i].name, "tls.native.", 11) == 0));
   }
   CHECK(alpn == 18);   // 3 metodos x 2 sockets x 3 variantes
 }

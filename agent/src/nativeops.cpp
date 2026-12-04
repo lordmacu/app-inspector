@@ -104,6 +104,10 @@ void nativeRead(const MemCmd& c) {
 
 void nativeFind(const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
+  nativeFindInto(c, rep);
+}
+
+void nativeFindInto(const MemCmd& c, MemReply& rep) {
   const std::string& pat = c.pattern;
   if (pat.empty() || pat.size() > 256) { rep.status(6, 0, 0, "patrón fuera de rango (1..256 bytes)"); return; }
   uint32_t maxHits = std::min<uint32_t>(c.max ? c.max : 100, kNativeFindMaxHits);
@@ -133,7 +137,7 @@ void nativeFind(const MemCmd& c) {
       scanned += n;
       for (size_t off : findInBuffer(std::string_view(buf.data(), n), pat)) {
         uint64_t a = at + off;
-        if (a == reinterpret_cast<uintptr_t>(pat.data())) continue;  // la propia copia del patron
+        if (isScanSelfHit(a, pat.data(), buf.data(), buf.size())) continue;  // copia del patron o del bufer de escaneo
         if (hits.size() >= maxHits) { truncated = true; break; }
         uint64_t lo = std::max<uint64_t>(r.lo, a >= kFindCtx ? a - kFindCtx : 0), hi = std::min<uint64_t>({r.hi, a + pat.size() + kFindCtx, lo + 255});  // el largo viaja como u8
         NativeHit h{a, static_cast<uint8_t>(a - lo), std::vector<uint8_t>(hi - lo)};

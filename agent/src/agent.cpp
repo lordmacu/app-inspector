@@ -40,6 +40,7 @@
 #include "server.h"
 #include "sig.h"
 #include "sslhook.h"
+#include "memcap.h"
 #include "values.h"
 #include "wire.h"
 
@@ -379,9 +380,10 @@ void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jl
   try {
     if (apiCallOnBreakpoint(ti, jni, th, m, loc)) return;  // CALL --on-main: corre la llamada en el hilo principal
     announceThread(ti, jni, th);  // el THREAD (canal de traza) antes del HOOK: nada de [tid] sin nombre
-    hooksOnBreakpoint(ti, jni, th, m, loc);
-    // Intervencion: despues de los ganchos (findArmed), los oyentes de bpmux. Un ForceEarlyReturn corta el disparo.
-    if (gIvState.load(std::memory_order_acquire) == 2) {
+    bool forced = hooksOnBreakpoint(ti, jni, th, m, loc);
+    // Intervencion: despues de los ganchos (findArmed), los oyentes de bpmux. Un ForceEarlyReturn corta el disparo: si un
+    // gancho ya sirvio una lectura falsa, un segundo ForceEarlyReturn en el mismo sitio fallaria.
+    if (!forced && gIvState.load(std::memory_order_acquire) == 2) {
       BpListener ls[BpMux::kPerSite];
       size_t n = bpmux().listeners(m, loc, ls, BpMux::kPerSite);
       if (n && ls[n - 1].kind != BpKind::Hook) {
@@ -665,6 +667,7 @@ void cmdDisconnected() {
   setFilter(launchFilter());
   memRequestClear();  // los handles de objeto de este cliente se borran en inspector-mem
   if (gIvState.load() == 2) clearAllIv(kIvReasonDisconnected);  // cliente que se va: la app vuelve a lo normal
+  else if (gCfg.allowIntervene) nativeHookClearAll();           // hooks=0: native-hook solo pide allow intervene
 }
 
 // Hilo emisor, al final de cada vuelta: diagnosticos al log (nunca desde un callback de la app).
@@ -713,37 +716,44 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
   std::vector<NativeLib> last;
   bool first = true;
   bool nativeTlsDone = false;
+  bool memCapDone = false;
   int follow = 0;
   uint64_t lastScan = 0;
   for (;;) {
-    bool dirty = gNativeDirty.exchange(false);
-    if (dirty) follow = 10;
+    bool fresh = gNativeDirty.exchange(false);
+    bool dirty = fresh;
+    if (fresh) follow = 200;  // tras loadLibrary: sondea ~2 s en saltos de 10 ms, para enganchar la .so apenas se mapee (captura la llamada temprana antes de que corra)
     else if (follow > 0) { dirty = true; follow--; }
     bool client = gScanNewClient.exchange(false);
     uint64_t now = nowNanos();
-    if (first || dirty || client || now - lastScan >= 30'000'000'000ull) {
-      lastScan = now;
+    // El escaneo completo (maps + dl_iterate_phdr) mantiene el ritmo viejo de 200 ms; solo los intentos baratos van a 10 ms.
+    bool full = first || fresh || client || now - lastScan >= (dirty ? 200'000'000ull : 30'000'000'000ull);
+    if (full || dirty) {
       try {
-        std::vector<NativeLib> cur = scanNativeNow();
         if (gOpt.nativeTls && !nativeTlsDone) nativeTlsDone = sslHookTry();  // libs recien cargadas
-        bool changed = !cur.empty() && (first || cur.size() != last.size());
-        for (size_t i = 0; !changed && i < cur.size(); i++)
-          changed = cur[i].kind != last[i].kind || cur[i].path != last[i].path;
-        if (changed || (client && !cur.empty())) {
-          std::vector<uint8_t> f;
-          WireWriter w(f);
-          w.nativeLibs(cur);
-          emit(f.data(), f.size(), Channel::Hooks);
-          LOGI("nativas: %zu librerias (nuevo=%d)", cur.size(), client ? 1 : 0);
+        if (!gOpt.memCapModule.empty() && !memCapDone) memCapDone = memCapTry(gOpt.memCapModule.c_str());  // idem para la captura por GOT
+        if (full) {
+          lastScan = now;
+          std::vector<NativeLib> cur = scanNativeNow();
+          bool changed = !cur.empty() && (first || cur.size() != last.size());
+          for (size_t i = 0; !changed && i < cur.size(); i++)
+            changed = cur[i].kind != last[i].kind || cur[i].path != last[i].path;
+          if (changed || (client && !cur.empty())) {
+            std::vector<uint8_t> f;
+            WireWriter w(f);
+            w.nativeLibs(cur);
+            emit(f.data(), f.size(), Channel::Hooks);
+            LOGI("nativas: %zu librerias (nuevo=%d)", cur.size(), client ? 1 : 0);
+          }
+          last = std::move(cur);
+          first = false;
         }
-        last = std::move(cur);
-        first = false;
       } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
     }
     // 200 ms solo mientras hay marcas recientes; en reposo 1 s. Ventana de carga: una .so cargada por dlopen desde
     // codigo nativo (sin Runtime.loadLibrary0, p. ej. libapp.so de Flutter o WebView) no marca nada: aparece en el
     // respaldo de 30 s o al reconectar.
-    struct timespec ts{follow > 0 ? 0 : 1, follow > 0 ? 200'000'000 : 0};
+    struct timespec ts{follow > 0 ? 0 : 1, follow > 0 ? 10'000'000 : 0};
     nanosleep(&ts, nullptr);
   }
 }
@@ -822,6 +832,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     if (gCfg.allowIntervene && gOpt.hooks && hooksDynamicState() == 2 && ivValueInit(jni)) {
       ivRulesInit(gVm, gCanEarly, gCanLocals);
       ivnetSetCanForceReturn(gCanEarly);
+      ivnetSetVm(gVm);
       ivRegisterPart(IvPartKind::Rules, IvPart{ivRulesCount, ivRulesClearAll});
       ivRegisterPart(IvPartKind::NetRules, IvPart{ivnetRuleCount, [](jvmtiEnv*, uint8_t) { ivnetClearAll(); }});
       ivRegisterPart(IvPartKind::Alpn, IvPart{[]() -> size_t { return ivnetAlpnDegrading() ? 1 : 0; }, [](jvmtiEnv*, uint8_t) {}});
@@ -841,6 +852,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
   }
   if (gOpt.webviewDbg) webviewScanLoaded(gTi, jni);
   if (gOpt.nativeTls) { try { sslHookTry(); } catch (...) { LOGI("nativetls: error al iniciar"); } }
+  if (!gOpt.memCapModule.empty()) { try { memCapTry(gOpt.memCapModule.c_str()); } catch (...) { LOGI("memcap: error al iniciar"); } }
   if (ok && gOpt.traceFromStart) setCapture(true);
   uint64_t t1 = nowNanos();
   LOGI("tiempos: OnLoad->VMInit %llu ms, VMInit %llu ms", static_cast<unsigned long long>((t0 - gLoadNs) / 1000000),
@@ -1015,8 +1027,13 @@ uint32_t currentMaxBytes() { return gMaxBytes.load(std::memory_order_relaxed); }
 bool captureActive() { return !threadExiting() && gCapture.load(std::memory_order_relaxed) && active(); }
 // TLS nativo: independiente de la traza de metodos (gCapture se apaga por contrapresion). Sin cliente los HOOK van al backlog
 // acotado del emisor, asi no se pierde el preface de las conexiones abiertas antes de que el Inspector se conecte.
-bool nativeTlsActive() { return gOpt.nativeTls && !threadExiting() && active(); }
-bool nativeHookActive() { return !tBusy && !threadExiting() && active() && nativeHookInstalled() > 0; }  // tBusy: el hilo arma su propio frame
+bool nativeTlsActive() { return (gOpt.nativeTls || !gOpt.memCapModule.empty()) && !threadExiting() && active(); }
+bool nativeHookActive() {
+  if (tBusy || threadExiting() || !active() || nativeHookInstalled() == 0) return false;  // tBusy: el hilo arma su propio frame
+  // Un memcpy enganchado dentro de emitHook: reentrar reescribiria tHookFrame a medio armar. Disparo perdido, contado.
+  if (hookFrameBusy()) { countDropped(Channel::Hooks, DropWhy::Busy); return false; }
+  return true;
+}
 // Guardia de reentrada para inspector-call: mientras ejecuta la llamada, su propio hilo no traza ni dispara ganchos
 // (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
 void apiBusyBegin() { tBusy = true; }

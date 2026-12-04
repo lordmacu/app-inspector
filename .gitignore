@@ -9,3 +9,4 @@ local.properties
 build-alt/
 
 tools/inspector-cli/node_modules/
+__pycache__/

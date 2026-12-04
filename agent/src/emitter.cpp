@@ -174,6 +174,31 @@ void compactSent(std::vector<uint8_t>& pend, size_t& off) {
   off -= b;
 }
 
+// Recorre `pend` por tramas. insertAt = primer borde de trama en lo no enviado (nunca dentro de la trama a medio enviar),
+// o justo despues de la ultima trama de control no enviada si la hay: solo las tramas de datos comunes (ENTER, EXIT, THREAD,
+// HOOK, METHOD_DEF: una respuesta no depende de ellas) y DROPPED (se emite en cada vuelta con descartes, si no las respuestas nunca adelantarian) se pueden adelantar; HELLO, HOOK_DEF, otras respuestas... conservan su lugar. ctlBytes = bytes pendientes
+// que no son de datos (la trama a medio enviar cuenta entera como control).
+struct PendScan { size_t insertAt, ctlBytes; };
+PendScan scanPend(const std::vector<uint8_t>& pend, size_t off) {
+  PendScan r{pend.size(), 0};
+  bool found = false;
+  for (size_t b = 0; b + 5 <= pend.size();) {
+    size_t n = 4 + static_cast<size_t>(rd32(&pend[b]));
+    if (n < 5 || b + n > pend.size()) break;
+    uint8_t t = pend[b + 4];
+    bool data = t == MSG_ENTER || t == MSG_EXIT || t == MSG_THREAD || t == MSG_HOOK || t == MSG_DROPPED ||  // DROPPED: contadores acumulados, el ultimo manda
+                t == MSG_METHOD_DEF;  // la traza define metodos todo el rato: si frenara, la respuesta volveria al final de pend
+    if (b >= off) {
+      if (!found) { found = true; r.insertAt = b; }
+      if (!data) { r.insertAt = b + n; r.ctlBytes += n; }
+    } else if (b + n > off) {
+      r.ctlBytes += b + n - off;
+    }
+    b += n;
+  }
+  return r;
+}
+
 void closeClient(int& fd) {
   if (fd < 0) return;
   shutdown(fd, SHUT_RDWR);  // el servidor ve EOF en su lectura y libera la conexion
@@ -323,7 +348,9 @@ void writeAgentCapsFrame(std::vector<uint8_t>& out, uint32_t bits) {
   w.begin(MSG_AGENT_CAPS); w.u32(bits); w.end();
 }
 
+static std::atomic<uint64_t> gStallNs{10000000000ull};  // cliente vivo pero sin aceptar un byte durante esto = muerto
 #ifdef INSPECTOR_TESTING
+void emitterSetStallNsForTest(uint64_t ns) { gStallNs.store(ns); }
 static std::atomic<bool> gStopForTest{false};
 void emitterStopForTest() {
   gStopForTest.store(true);
@@ -506,7 +533,7 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
   std::vector<uint8_t> hooksTmp;  // ring de ganchos drenado, con marcadores de tramas fuera del ring
   std::vector<uint8_t> pend;  // enviado en parte al cliente actual (ver sendSome)
   size_t pendOff = 0;
-  // Por encima de esto (cliente que no lee) se vuelve al envio bloqueante: los rings descartan como antes.
+  // Por encima de esto (cliente que no lee) no se agrega mas traza a `pend` (se cuenta como descartada); nunca se bloquea.
   constexpr size_t kPendMax = 8u << 20;
   Backlog backlog;
   std::unordered_set<uint64_t> sent;
@@ -518,6 +545,7 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
   bool needHello = false;
   uint32_t capsSent = 0;  // gCapsVer ya mandado a este cliente
   uint64_t lastShrink = monoNs();
+  uint64_t lastProgress = lastShrink;  // ultima vez que el cliente acepto bytes (o no habia nada pendiente)
   for (;;) {
     {
       std::unique_lock<std::mutex> lk(gWakeMu);
@@ -560,6 +588,12 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
       // Resumenes de las capturas (a lo sumo uno por segundo y gancho), detras de lo drenado de los rings.
       if (auto fn = gCaptureSummaries.load(std::memory_order_acquire)) fn(chunk);
 
+      // Cliente lento: con lo pendiente por encima del tope no se agrega mas traza (se cuenta como descartada) y las respuestas
+      // adelantan a los datos encolados. El envio nunca bloquea.
+      size_t backlogNow = pend.size() - pendOff;
+      bool overCap = backlogNow > kPendMax;
+      PendScan scan{pend.size(), 0};
+      if (fd >= 0 && backlogNow > 0) scan = scanPend(pend, pendOff);
       {
         std::lock_guard<std::mutex> g(gClientMu);
         if (gClientGen != curGen) {  // cliente nuevo o desconectado
@@ -578,8 +612,9 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         }
         replies.clear();
         // Contrapresion: con lo pendiente al cliente por encima de este umbral las respuestas se quedan en la cola (con su
-        // cupo gastado: emitterReply devuelve false) en vez de empujar `pend` a kPendMax y pasar al envio bloqueante.
-        if (fd < 0 || pend.size() - pendOff + chunk.size() + gReplySmall + gReplyMem <= kPendMax) {  // solo si cabe de verdad
+        // cupo gastado: emitterReply devuelve false). Los datos de traza pendientes no cuentan (las respuestas los adelantan).
+        size_t held = scan.ctlBytes + (overCap ? 0 : chunk.size());
+        if (fd < 0 || held + gReplySmall + gReplyMem <= kPendMax) {  // solo si cabe de verdad
           replies.swap(gReplies);  // del cliente actual (emitterDetach vacia la cola); sin cliente se descartan abajo
           gReplySmall = gReplyMem = 0;
         }
@@ -589,6 +624,10 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         lost += appendBounded(backlog, chunk, budget);
         chunk.clear();  // ya quedo en el backlog o contada: el camino de error no la vuelve a contar
       } else {
+        if (overCap) {  // cliente vivo pero lento: esta tanda de los rings se pierde (contada), no se bloquea
+          lost += countLostFrames(chunk, 0);
+          chunk.clear();
+        }
         out.clear();
         bool helloNow = needHello;
         if (helloNow) writeHello(out, pid, process, captureOn->load());
@@ -599,8 +638,17 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
         }
         // Despues de drenar los rings: todo HOOK de esta tanda tiene su HOOK_DEF ya registrado (ver el contrato).
         appendHookDefs(out, hookDefsSent);
-        // Tomadas antes que estos HOOK_DEF: todo HOOK_DEF registrado antes de encolar una respuesta ya va delante.
-        out.insert(out.end(), replies.begin(), replies.end());
+        // Tomadas antes que estos HOOK_DEF: todo HOOK_DEF registrado antes de encolar una respuesta ya va delante. Con datos
+        // sin enviar en `pend`, lo de control de esta vuelta (CAPS, HOOK_DEF nuevos; p. ej. el de native-hook set) adelanta
+        // JUNTO con las respuestas: una definicion solo debe ir antes de sus HOOK (que vienen despues); si se quedara al final
+        // de pend, la respuesta (y todas las siguientes, que no pasan delante de un control) esperarian detras de ~8 MiB.
+        if (!replies.empty() && !helloNow && pend.size() > pendOff) {
+          out.insert(out.end(), replies.begin(), replies.end());
+          pend.insert(pend.begin() + static_cast<std::ptrdiff_t>(scan.insertAt), out.begin(), out.end());
+          out.clear();
+        } else {
+          out.insert(out.end(), replies.begin(), replies.end());
+        }
         if (helloNow) {
           appendWithDefs(out, backlog.bytes, sent);
           needHello = false;
@@ -612,12 +660,14 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
           lastDropped = dropped;
         }
         if (!out.empty() || !pend.empty()) {
+          uint64_t t = monoNs();
+          if (pend.size() == pendOff) lastProgress = t;  // nada pendiente: el reloj del plazo empieza ahora
           pend.insert(pend.end(), out.begin(), out.end());
+          size_t before = pendOff;
           bool alive = sendSome(fd, pend, pendOff);
-          if (alive && pend.size() - pendOff > kPendMax) {  // cliente que no lee: envio bloqueante (como antes)
-            pendOff += sendAll(fd, pend.data() + pendOff, pend.size() - pendOff);
-            alive = pendOff == pend.size();
-          }
+          if (pendOff != before || pend.size() == pendOff) lastProgress = t;
+          // Ni un byte aceptado durante el plazo con envio pendiente: cliente muerto (un vivo pero lento sigue avanzando).
+          if (alive && t - lastProgress > gStallNs.load(std::memory_order_relaxed)) alive = false;
           if (!alive) {  // cliente caido: lo que no llego entero se cuenta
             lost += countLostFrames(pend, pendOff);
             pend.clear();

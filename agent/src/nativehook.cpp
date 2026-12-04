@@ -187,7 +187,8 @@ std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& mo
     if (len == 0 || len > (64u << 20)) continue;  // una region descomunal no se escanea entera
     buf.resize(len);
     size_t got = safeRead(lo, buf.data(), len);
-    for (size_t off : findPattern(buf.data(), got, pat.data(), pat.size())) hits.push_back(lo + off);
+    for (size_t off : findPattern(buf.data(), got, pat.data(), pat.size()))
+      if ((lo + off) % kNhookInsnAlign == 0) hits.push_back(lo + off);
     if (hits.size() > 1024) break;  // patron muy generico: el llamador lo rechaza por ambiguo
   }
   return hits;
@@ -219,7 +220,9 @@ void registerDef(uint16_t wireId, int id, const std::string& desc) {
 
 int findFreeSlot() {
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++)
-    if (!gSlots[i].used.load(std::memory_order_acquire)) return i;
+    // inflight: clearSlot se rinde tras 20000 yields aunque un handler siga dentro leyendo dump/desc; reusar esa
+    // ranura los liberaria bajo sus pies (use-after-free). Se reusa solo cuando ya salio.
+    if (!gSlots[i].used.load(std::memory_order_acquire) && gSlots[i].inflight.load(std::memory_order_acquire) == 0) return i;
   return -1;
 }
 
@@ -279,10 +282,8 @@ void nativeHookSet(const MemCmd& c) {
   }
   char addrHex[20];
   std::snprintf(addrHex, sizeof addrHex, "0x%llx", static_cast<unsigned long long>(addr));
-  if (!rangeExecutable(maps, addr, 1)) {
-    rep.status(6, 0, 0, "la dirección " + std::string(addrHex) + " no cae en una región ejecutable");
-    return;
-  }
+  std::string why = nhookAddrProblem(maps, addr, c.hw);
+  if (!why.empty()) { rep.status(6, 0, 0, why); return; }
 
   std::lock_guard<std::mutex> g(gMu);
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++)

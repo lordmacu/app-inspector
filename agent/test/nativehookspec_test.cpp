@@ -125,3 +125,13 @@ TEST_CASE("parseDumpSpec modo hardware: x0..x30, sp, pc") {
   CHECK_FALSE(parseDumpSpec("sp", out, err));  // inline no admite sp
   CHECK_FALSE(parseDumpSpec("x10", out, err));
 }
+
+TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecutable") {
+  CHECK(nhookAddrProblem(kMaps, 0x1000, false, 4).empty());
+  CHECK(nhookAddrProblem(kMaps, 0x1001, false, 4).find("alineada") != std::string::npos);  // a mitad de instrucción arm64
+  CHECK(nhookAddrProblem(kMaps, 0x1002, true, 4).find("alineada") != std::string::npos);   // hw tampoco: redondearía
+  CHECK_FALSE(nhookAddrProblem(kMaps, 0x1ff8, false, 4).empty());  // inline reescribe 16 B: cruza a la región r--
+  CHECK(nhookAddrProblem(kMaps, 0x1ffc, true, 4).empty());         // hw no reescribe: basta la instrucción
+  CHECK_FALSE(nhookAddrProblem(kMaps, 0x2000, true, 4).empty());   // no ejecutable
+  CHECK(nhookAddrProblem(kMaps, 0x1001, false, 1).empty());        // x86_64: longitud variable, no se puede exigir
+}

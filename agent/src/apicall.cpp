@@ -81,17 +81,6 @@ jstring newString(JNIEnv* jni, const std::string& s) {
   return jni->NewString(u.data(), (jsize)u.size());
 }
 
-jobject objectForTag(jvmtiEnv* ti, JNIEnv* jni, jlong tag) {
-  if (!tag) return nullptr;
-  jint n = 0;
-  jobject* objs = nullptr;
-  if (ti->GetObjectsWithTags(1, &tag, &n, &objs, nullptr) != JVMTI_ERROR_NONE) return nullptr;
-  jobject o = n > 0 ? objs[0] : nullptr;
-  for (jint i = 1; i < n; i++) jni->DeleteLocalRef(objs[i]);
-  dealloc(ti, objs);
-  return o;
-}
-
 // Descriptores de cada parametro de una firma "(...)R".
 std::vector<std::string> paramDescriptors(const std::string& sig) {
   std::vector<std::string> out;
@@ -444,9 +433,14 @@ void complete(const ApiCmd& c, CallOut& out) {
 }
 
 // En el hilo principal (mainrun lo llama desde onBreakpoint; la guardia de reentrada ya esta puesta).
-void onMain(jvmtiEnv* ti, JNIEnv* jni, uint32_t) {
+void onMain(jvmtiEnv* ti, JNIEnv* jni, uint32_t id) {
   ApiCmd c;
-  { std::lock_guard<std::mutex> g(gMain.mu); c = gMain.cmd; gMain.runningId = c.reqId; }
+  {
+    std::lock_guard<std::mutex> g(gMain.mu);
+    if (gMain.cmd.reqId != id) return;  // otra llamada reemplazo a la vencida: no se corre dos veces
+    c = gMain.cmd;
+    gMain.runningId = c.reqId;
+  }
   CallOut out;
   invoke(ti, jni, c, out);
   complete(c, out);

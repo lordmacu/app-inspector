@@ -107,7 +107,7 @@ TEST_CASE("sobrantes, banderas, timeout y UTF-8 invalidos se rechazan") {
   ApiCmd c;
   auto f = hex(kCall); f.push_back(0);
   CHECK_FALSE(parseFrame(f, c));                                   // byte de mas
-  f = hex(kCall); f[9] = 4;
+  f = hex(kCall); f[9] = 8;
   CHECK_FALSE(parseFrame(f, c));                                   // flag desconocida
   f = hex(kCall); f[5 + 4 + 1 + 4 + 3 + 4 + 1 + 4 + 5 + 8 + 2] = 0xff;
   CHECK_FALSE(parseFrame(f, c));                                   // timeout 0x00FF0000 > 60000

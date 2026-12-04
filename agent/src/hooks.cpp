@@ -228,6 +228,13 @@ struct SavedGuard {
 thread_local FrameStack<Saved, kMaxSaved> tSaved;
 
 thread_local std::vector<uint8_t> tHookFrame;
+// Este hilo esta armando tHookFrame: un gancho nativo sobre memcpy/memmove (el vector lo llama) NO debe reentrar y
+// reescribir el mismo bufer. Trivial: sin destructor thread_local.
+thread_local bool tFrameBusy;
+struct FrameBusy {
+  FrameBusy() { tFrameBusy = true; }
+  ~FrameBusy() { tFrameBusy = false; }
+};
 
 // Mismo invariante que frameBuf() en agent.cpp: tRing se construye justo despues de tHookFrame.
 std::vector<uint8_t>& hookFrame() {
@@ -1093,6 +1100,7 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   c.maxBytes = hookValueCap(c.maxBytes, c.a->nVar[phase], kHookRingBytes);
   size_t cap = std::max(c.maxStr, c.maxBytes);
   std::vector<uint8_t>& f = hookFrame();
+  FrameBusy frameBusy;
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount)); w.u8(phase);
   w.u64(objId); w.u8(static_cast<uint8_t>(nv));
@@ -1268,6 +1276,7 @@ void maybeConn(Ctx& c, const HookSpec& h, uint8_t phase, uint64_t objId, jobject
   if (c.jni->ExceptionCheck()) c.jni->ExceptionClear();
   if (ci.host.empty() && !final) return;
   std::vector<uint8_t>& f = hookFrame();
+  FrameBusy frameBusy;
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(gConnHook));
   w.u8(phase); w.u64(objId); w.u8(3);
@@ -1510,6 +1519,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   c.maxStr = std::min<size_t>(c.maxStr, o.bytes);
   c.maxBytes = std::min<size_t>(c.maxBytes, o.bytes);
   std::vector<uint8_t>& f = hookFrame();
+  FrameBusy frameBusy;
   // Una reserva por disparo (el bufer del hilo se reutiliza): las copias llenas + el mayor value que se escribe antes de
   // deshacerse (a lo sumo uno a la vez). Asi WireWriter no realoca en medio del recorrido.
   f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes));
@@ -2097,12 +2107,12 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
   return false;
 }
 
-void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
-  if (!gTable) return;
+bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
+  if (!gTable) return false;
   if (gByClass) drainDeferred(ti, jni);
   if (!gAnyCapture.load(std::memory_order_acquire)) {
-    if (const Armed* a = findArmed(m)) fireArmed(ti, jni, th, a, loc);
-    return;
+    if (const Armed* a = findArmed(m)) return fireArmed(ti, jni, th, a, loc);
+    return false;
   }
   // Con capturas, un metodo puede tener ademas de su gancho comun (el armado mas nuevo gana, como siempre) una o varias
   // capturas: cada una dispara por su cuenta, despues del comun.
@@ -2131,7 +2141,8 @@ void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
     nh++;
   }
   for (int j = 0; j < nh; j++)
-    if (fireArmed(ti, jni, th, hits[j], loc)) break;   // respuesta falsa servida: el metodo ya volvio
+    if (fireArmed(ti, jni, th, hits[j], loc)) return true;   // respuesta falsa servida: el metodo ya volvio
+  return false;
 }
 
 uint64_t hookNowNanos() { return nowNanos(); }
@@ -2241,6 +2252,7 @@ void hooksMarkDisabled(uint16_t id, const char* why) {
 
 std::vector<uint8_t>& hookFrameBuf() { return hookFrame(); }
 void hookFrameDone() { releaseHookFrameIfBig(); }
+bool hookFrameBusy() { return tFrameBusy; }
 
 void hooksForgetFrame(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID) {
   jint depth = 0;

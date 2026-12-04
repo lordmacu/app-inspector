@@ -78,9 +78,10 @@ bool mainRunPost(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
 }
 
 void mainRunCancel(jvmtiEnv* ti, JNIEnv* jni, uint32_t callId) {
-  gPending.store(0);
+  uint32_t mine = callId;
+  bool own = gPending.compare_exchange_strong(mine, 0);  // solo la pendiente propia: no pisa la de una llamada posterior
   if (gReady.load()) {
-    bpmux().remove(gDispatch, 0, kMainListener);  // no esta si ya se quito: no hace nada
+    if (own) bpmux().remove(gDispatch, 0, kMainListener);  // si no era la propia, el oyente es de otra llamada (o ya se quito)
     jni->CallVoidMethod(gHandler, gRemove, static_cast<jint>(callId));
     if (jni->ExceptionCheck()) jni->ExceptionClear();
   }
@@ -104,10 +105,10 @@ bool mainRunOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlo
       fn(jni);  // no se devuelve true: este dispatchMessage puede ser de otro mensaje y debe seguir por los demas oyentes
     }
   }
-  if (gPending.load() == 0) return false;
+  if (!jni->IsSameObject(th, gMainThread)) return false;  // otra cola / otro hilo
   uint32_t id = gPending.load();
-  if (id == 0 || !jni->IsSameObject(th, gMainThread)) return false;  // otra cola / otro hilo
-  gPending.store(0);
+  // CAS y no store(0): si mainRunCancel (vencimiento) o un nuevo post ganaron la carrera, esta llamada ya no es nuestra.
+  if (id == 0 || !gPending.compare_exchange_strong(id, 0)) return false;
   bpmux().remove(gDispatch, 0, kMainListener);  // una sola corrida; solo SU oyente, antes de ejecutar
   if (gOnMain) gOnMain(ti, jni, id);
   return true;

@@ -53,4 +53,17 @@ std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat
 // true si `addr` (de `len` bytes) cae entero en una region ejecutable de /proc/self/maps. Puro.
 bool rangeExecutable(std::string_view maps, uint64_t addr, uint64_t len);
 
+// arm64: instrucciones de 4 bytes; enganchar a mitad de una rompe el codigo (SIGILL/SIGSEGV). En x86_64 la longitud
+// es variable y no se puede comprobar aqui (1).
+#if defined(__aarch64__)
+constexpr uint64_t kNhookInsnAlign = 4;
+#else
+constexpr uint64_t kNhookInsnAlign = 1;
+#endif
+constexpr uint64_t kNhookPatchBytes = 16;  // lo que DobbyInstrument reescribe como mucho en el inicio del gancho
+
+// "" si `addr` se puede enganchar (alineada y con el tramo que se toca ejecutable: 16 B inline, una instruccion hw);
+// si no, el motivo para el usuario. Puro.
+std::string nhookAddrProblem(std::string_view maps, uint64_t addr, bool hw, uint64_t align = kNhookInsnAlign);
+
 }  // namespace insp

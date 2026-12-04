@@ -43,8 +43,8 @@ TEST_CASE("allow call se lee") {
   CHECK(c.badLines == 0);
   CHECK(c.include == std::vector<std::string>{"com.x."});
   CHECK_FALSE(parseLaunchConfig("inc com.x.\n").allowCall);      // sin la linea: apagado
-  CHECK_FALSE(parseLaunchConfig("allow intervene\n").allowCall);  // otra cosa no la enciende
-  CHECK(parseLaunchConfig("allow intervene\n").badLines == 1);    // y se cuenta como desconocida
+  CHECK_FALSE(parseLaunchConfig("allow bogus\n").allowCall);  // otra cosa no la enciende
+  CHECK(parseLaunchConfig("allow bogus\n").badLines == 1);    // y se cuenta como desconocida
   CHECK(parseLaunchConfig("allow\n").badLines == 1);               // "allow" sin valor: linea invalida
 }
 

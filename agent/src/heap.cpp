@@ -273,16 +273,6 @@ bool sendClassView(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jclass k, jlong tag
   return rep.data(f);
 }
 
-jobject objectForTag(jvmtiEnv* ti, JNIEnv* jni, jlong tag) {
-  jint n = 0;
-  jobject* objs = nullptr;
-  if (tag == 0 || ti->GetObjectsWithTags(1, &tag, &n, &objs, nullptr) != JVMTI_ERROR_NONE) return nullptr;
-  jobject o = n > 0 ? objs[0] : nullptr;
-  for (jint i = 1; i < n; i++) jni->DeleteLocalRef(objs[i]);
-  dealloc(ti, objs);
-  return o;
-}
-
 // fn(objeto, tag) para cada tag que sigue vivo, de a kChunk, en orden de tag; las referencias se sueltan despues.
 template <class Fn>
 void forEachTagged(jvmtiEnv* ti, JNIEnv* jni, const std::vector<jlong>& tags, Fn&& fn) {

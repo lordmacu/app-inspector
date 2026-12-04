@@ -56,7 +56,8 @@ void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // guarda y se arma en el siguiente callback de ganchos (ClassPrepare o Breakpoint) de cualquier hilo.
 void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
-void hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+// true si un gancho sirvio una respuesta falsa (ForceEarlyReturn): el metodo ya volvio y no deben correr mas oyentes iv.
+bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
 // Tras un ForceEarlyReturn en la entrada de m (reglas de intervencion, fase 7): suelta la entrada guardada de ese marco
 // (su return* no va a disparar); se cuenta como descarte. Desde el mismo Breakpoint.
 void hooksForgetFrame(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m);
@@ -107,5 +108,7 @@ bool captureActive();
 bool nativeTlsActive();
 // Ganchos nativos: hay al menos uno instalado, proceso activo y el hilo no esta terminando. Para los fakes de nativehook.
 bool nativeHookActive();
+// El hilo esta armando su trama HOOK de ganchos Java (tHookFrame): los ganchos nativos no deben tocar ese bufer.
+bool hookFrameBusy();
 
 }  // namespace insp

@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "jvmti.h"
@@ -24,6 +25,9 @@ struct Needle {
   uint64_t deadlineNs = 0;
   mutable bool expired = false;
 };
+
+// UTF-8 estricto (sin sobrelargos, sin sustitutos, <= U+10FFFF) -> UTF-16. false si no es UTF-8 valido.
+bool utf8ToUtf16(std::string_view s, std::u16string& out);
 
 // false (con el motivo en `err`): vacio, > 256 bytes, UTF-8 invalido o crudo sin byte[].
 bool prepareNeedle(const MemCmd&, Needle& out, std::string& err);

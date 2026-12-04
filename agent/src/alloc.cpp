@@ -161,7 +161,8 @@ void JNICALL onVMObjectAlloc(jvmtiEnv* ti, JNIEnv*, jthread, jobject, jclass kla
       if (!k.classId && tag == 0) {  // clase nunca vista: se registra y se etiqueta una vez
         char* sig = nullptr;
         if (ti->GetClassSignature(klass, &sig, nullptr) == JVMTI_ERROR_NONE && sig) {
-          uint32_t id = reg.add(sig);
+          uint32_t id = 0;
+          try { id = reg.add(sig); } catch (...) {}  // bad_alloc: igual se suelta sig abajo
           if (id && ti->SetTag(klass, reg.tagFor(id)) == JVMTI_ERROR_NONE) k.classId = id;
         }
         if (sig) ti->Deallocate(reinterpret_cast<unsigned char*>(sig));

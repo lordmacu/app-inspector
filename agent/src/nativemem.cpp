@@ -43,6 +43,11 @@ std::vector<size_t> findInBuffer(std::string_view hay, std::string_view needle) 
   return out;
 }
 
+bool isScanSelfHit(uint64_t a, const void* pat, const void* buf, size_t n) {
+  const uintptr_t sb = reinterpret_cast<uintptr_t>(buf);
+  return a == reinterpret_cast<uintptr_t>(pat) || (a >= sb && a < sb + n);
+}
+
 void writeNativeHits(WireWriter& w, uint32_t reqId, bool truncated, uint64_t scanned, const std::vector<NativeHit>& h) {
   w.begin(MSG_NATIVE_HITS); w.u32(reqId); w.u8(truncated ? 1 : 0); w.u64(scanned); w.u16(static_cast<uint16_t>(h.size()));
   for (const NativeHit& x : h) {
