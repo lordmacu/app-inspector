@@ -263,6 +263,10 @@ test('state arma las líneas de cada subcomando', async () => {
   await run(NV, 'state', PKG, 'watch', 'com.x.Sesion.*', '--initial');
   assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.Sesion.%2A --initial`);
   await run(NV, 'state', PKG, 'unwatch', 'com.x.Sesion.token');  assert.equal(srv.lines.at(-1), `state ${PKG} unwatch com.x.Sesion.token`);
+  await run(NV, 'state', PKG, 'watch-native', 'libx.so+0x10', '4', '--hw'); assert.equal(srv.lines.at(-1), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
+  await run(NV, 'state', PKG, 'watch-native', '0x7f12', '64', '--poll', '50'); assert.equal(srv.lines.at(-1), `state ${PKG} watch-native 0x7f12 64 --poll 50`);
+  assert.equal((await run(NV, 'state', PKG, 'watch-native', 'libx.so+0x10', '4', '--hw', '--poll', '20')).code, 2);
+  assert.equal((await run(NV, 'state', PKG, 'watch-native', 'libx.so+0x10')).code, 2);
   await run(NV, 'state', PKG, 'list');                           assert.equal(srv.lines.at(-1), `state ${PKG} list`);
   await run(NV, 'state', PKG, 'current', '--session', '7');      assert.equal(srv.lines.at(-1), `state ${PKG} 7`);
   await run(NV, 'state', PKG, 'history', 'com.x.S.t', '--obj', '12', '--limit', '5');

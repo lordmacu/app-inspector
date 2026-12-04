@@ -221,8 +221,11 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return out;
       }),
     def('inspector_state', 'Estado en vivo',
-      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
-      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search']),
+      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
+      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native']),
+        len: z.number().int().min(1).max(4096).optional().describe('watch-native: bytes a vigilar (1..4096; con hw solo 1/2/4/8 alineado)'),
+        hw: z.boolean().optional().describe('watch-native: watchpoint de hardware (con escritor); excluyente con poll'),
+        poll: z.number().int().min(20).max(60000).optional().describe('watch-native: sondeo cada N ms (por defecto 100)'),
         on: z.boolean().optional().describe('frameworks: true activa los contenedores estándar (StateFlow/LiveData/Compose) de la app, false los apaga'),
         target: z.string().min(1).max(300).optional().describe('watch: Clase.campo o Clase.*; unwatch/history: id de la vigilancia (el de list/current)'),
         initial: z.boolean().optional(), session, obj: z.number().int().positive().optional(),
@@ -230,13 +233,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
         limit: z.number().int().min(1).max(2000).optional().describe('history: 1..2000; search: 1..500'),
         text: z.string().min(1).max(128).optional(), ci: z.boolean().optional() }, ACT,
       (a, ctx) => {
-        if (ctx.readOnly && (a.action === 'watch' || a.action === 'unwatch' || a.action === 'frameworks')) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
+        if (ctx.readOnly && (a.action === 'watch' || a.action === 'watch-native' || a.action === 'unwatch' || a.action === 'frameworks')) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
         const need = (v, what) => { if (v === undefined) throw usage(`state ${a.action} necesita ${what}`); return v; };
         const s = sess(a.session);
         switch (a.action) {
           case 'current': return send(ctx, ops.stateCurrent(a.pkg, s));
           case 'list': return send(ctx, ops.stateList(a.pkg));
           case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial }));
+          case 'watch-native': return send(ctx, ops.stateWatchNative(a.pkg, need(a.target, 'target'), need(a.len, 'len'), { hw: a.hw, poll: a.poll }));
           case 'unwatch': return send(ctx, ops.stateUnwatch(a.pkg, need(a.target, 'target')));
           case 'frameworks': return send(ctx, ops.stateFrameworks(a.pkg, need(a.on, 'on')));
           case 'owner': return send(ctx, ops.stateOwner(a.pkg, need(a.obj, 'obj')));

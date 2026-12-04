@@ -60,6 +60,12 @@ export const ops = {
   stateCurrent: (pkg, session = 'live') => line('state', pkg, String(session)),
   stateList: (pkg) => line('state', pkg, 'list'),
   stateWatch: (pkg, target, { initial } = {}) => line('state', pkg, 'watch', encStateId(target), initial && '--initial'),
+  // hw (1/2/4/8 alineado) y poll (>=20 ms, por defecto 100 en el Inspector) son excluyentes; el rango lo valida quien lo recibe.
+  stateWatchNative: (pkg, target, len, { hw, poll } = {}) => {
+    if (hw && poll !== undefined && poll !== null) throw new InspectorError('--hw y --poll son excluyentes', 2);
+    if (!/^[1-9][0-9]*$/.test(String(len ?? ''))) throw new InspectorError('watch-native necesita <len> (bytes)', 2);
+    return line('state', pkg, 'watch-native', target, String(len), hw && '--hw', opt('poll', poll));
+  },
   stateUnwatch: (pkg, id) => line('state', pkg, 'unwatch', encStateId(id)),
   stateFrameworks: (pkg, on) => line('state', pkg, 'frameworks', on ? 'on' : 'off'),
   stateOwner: (pkg, obj) => line('referrers', pkg, encIv(String(obj).replace(/^#/, ''))),

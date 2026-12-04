@@ -89,6 +89,11 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
       return one(ops.stateUnwatch(pkg, id));
     }
+    if (P && r[0] === 'state' && r[1] === 'watch-native') {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      const t = p.get('target'), len = p.get('len'); if (!t || !len) return { status: 400, error: 'falta target o len' };
+      return one(ops.stateWatchNative(pkg, t, len, { hw: p.get('hw') === '1', poll: p.get('poll') || undefined }));
+    }
     if (P && r[0] === 'state' && r[1] === 'frameworks') {
       if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
       return one(ops.stateFrameworks(pkg, p.get('on') === '1'));

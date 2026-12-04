@@ -223,6 +223,12 @@ function stateRows(cur, q) {
   return rows;
 }
 
+// Tramos cambiados de una fila nativa: +0xOFF viejo → nuevo (hex)
+function diffHtml(diff) {
+  if (!diff || !diff.length) return '';
+  return diff.map((d) => `<span class="muted">+0x${esc(Number(d.off).toString(16))}</span> ${esc(d.old)} → <b>${esc(d.new)}</b>`).join(' · ');
+}
+
 const RENDER = {
   async Consola(fresh) {
     if (!fresh) return; // interactivo: se construye una vez; los botones mandan
@@ -711,7 +717,10 @@ const RENDER = {
         <button id="stsb">buscar en todo el historial</button>
         <input id="stw" placeholder="Clase.campo o Clase.*" size="26"> <label><input type="checkbox" id="sti"> lectura inicial</label>
         <button id="stwb"${ro ? ' disabled title="solo lectura"' : ''}>vigilar</button>
-        <span id="stfw"></span></div>
+        <span id="stfw"></span>
+        <input id="stnt" placeholder="mód+0xOFF o 0xDIR (nativo)" size="24"> <input id="stnl" placeholder="bytes" size="4">
+        <select id="stnm"><option value="poll">sondeo</option><option value="hw">hardware</option></select> <input id="stnp" placeholder="ms (100)" size="5">
+        <button id="stnw"${ro ? ' disabled title="solo lectura"' : ''}>vigilar memoria</button></div>
         <div id="stsr"></div><div class="scroll" id="stl"></div>`;
       document.getElementById('stf').oninput = (e) => { S.stFilter = e.target.value.trim(); paintState(); };
       document.getElementById('stsb').onclick = async () => {
@@ -723,6 +732,13 @@ const RENDER = {
       document.getElementById('stwb').onclick = async () => {
         const t = document.getElementById('stw').value.trim(); if (!t) return;
         try { await postAct('/api/state/watch', { target: t, initial: document.getElementById('sti').checked ? '1' : '0' }); document.getElementById('stw').value = ''; pollTab(); }
+        catch (e) { setMsg(e.message); }
+      };
+      document.getElementById('stnw').onclick = async () => {
+        const t = document.getElementById('stnt').value.trim(), len = document.getElementById('stnl').value.trim(); if (!t || !len) return;
+        const hw = document.getElementById('stnm').value === 'hw', ms = document.getElementById('stnp').value.trim();
+        const body = { target: t, len }; if (hw) body.hw = '1'; else if (ms) body.poll = ms;
+        try { await postAct('/api/state/watch-native', body); document.getElementById('stnt').value = ''; pollTab(); }
         catch (e) { setMsg(e.message); }
       };
     }
@@ -763,7 +779,7 @@ const RENDER = {
         if (open) {
           const h = S.stHist[k];
           const body = !h ? '<span class="muted">cargando…</span>' : h.error ? `<span class="err">${esc(h.error)}</span>`
-            : (h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(new Date(e.ts).toLocaleTimeString())}</span> ${esc(e.prev)} → <b>${esc(e.value)}</b> <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 1 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>';
+            : (h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(new Date(e.ts).toLocaleTimeString())}</span> ${esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span>[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 1 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>';
           tl = `<tr><td colspan=7>${body}</td></tr>`;
         }
         const ow = S.stOwn[k];

@@ -578,6 +578,12 @@ test('inspector_state arma las líneas de cada acción', async () => {
   assert.equal(srv.lines.at(-1), `state-history ${PKG} live com.x.S.f --obj 3 --after 5 --limit 10`);
   await call({ action: 'search', text: 'a b', ci: true });
   assert.equal(srv.lines.at(-1), `state-search ${PKG} live a%20b --ci`);
+  await call({ action: 'watch-native', target: 'libx.so+0x10', len: 4, hw: true });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
+  await call({ action: 'watch-native', target: '0x7f12', len: 64, poll: 50 });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch-native 0x7f12 64 --poll 50`);
+  assert.equal((await call({ action: 'watch-native', target: 'libx.so+0x10', len: 4, hw: true, poll: 20 })).isError, true);
+  assert.equal((await call({ action: 'watch-native', target: 'libx.so+0x10' })).isError, true);
   const bad = await call({ action: 'watch' });
   assert.equal(bad.isError, true);
   assert.match(text(bad), /state watch necesita target/);
@@ -603,6 +609,14 @@ test('inspector_state watch en solo lectura da isError y no manda nada', async (
   const r = await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'watch', target: 'a.B.c' } });
   assert.equal(r.isError, true);
   assert.match(text(r), /no está disponible en modo solo lectura/);
+  assert.equal(srv.lines.length, before);
+});
+
+test('inspector_state watch-native en solo lectura da isError y no manda nada', async () => {
+  const c = await connect({ readOnly: true });
+  const before = srv.lines.length;
+  const r = await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'watch-native', target: '0x7f12', len: 4 } });
+  assert.equal(r.isError, true);
   assert.equal(srv.lines.length, before);
 });
 

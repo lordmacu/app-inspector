@@ -6,8 +6,8 @@ import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } 
 import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
 
-const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -45,7 +45,7 @@ function plan(cmd, a, rawRest) {
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
     case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state]'); return ops.findValue(pkg, rest[0], a.o.where);
     case 'state': {
-      const SUB = '<pkg> <current|list|watch|unwatch|frameworks|owner|history|search> …';
+      const SUB = '<pkg> <current|list|watch|watch-native|unwatch|frameworks|owner|history|search> …';
       need(2, SUB);
       const [sub, x] = rest, sess = a.o.session;
       const arg = (what) => { if (x === undefined) throw usage(`uso: inspector state <pkg> ${sub} ${what}`); return x; };
@@ -53,6 +53,10 @@ function plan(cmd, a, rawRest) {
         case 'current': return ops.stateCurrent(pkg, sess);
         case 'list': return ops.stateList(pkg);
         case 'watch': return ops.stateWatch(pkg, arg('<clase.campo|patrón> [--initial]'), { initial: a.flags.has('initial') });
+        case 'watch-native': {
+          const len = rest[2]; if (len === undefined) throw usage('uso: inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]');
+          return ops.stateWatchNative(pkg, arg('<mód+0xOFF|0xADDR> <len>'), len, { hw: a.flags.has('hw'), poll: a.o.poll });
+        }
         case 'unwatch': return ops.stateUnwatch(pkg, arg('<id>'));
         case 'frameworks': if (x !== 'on' && x !== 'off') throw usage('uso: inspector state <pkg> frameworks on|off'); return ops.stateFrameworks(pkg, x === 'on');
         case 'owner': return ops.stateOwner(pkg, arg('<obj>'));

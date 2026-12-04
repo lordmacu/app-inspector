@@ -168,6 +168,10 @@ test('routeReq: estado (current+list, history, search) y alta/baja con guardia d
   assert.equal(routeReq('GET', '/api/state/history', q(`pkg=${PKG}`)).status, 400);
   assert.equal(line(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=com.x.S.*&initial=1`))), `state ${PKG} watch com.x.S.%2A --initial`);
   assert.equal(line(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`))), `state ${PKG} unwatch com.x.S.t`);
+  assert.equal(line(routeReq('POST', '/api/state/watch-native', q(`pkg=${PKG}&target=libx.so%2B0x10&len=4&hw=1`))), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
+  assert.equal(line(routeReq('POST', '/api/state/watch-native', q(`pkg=${PKG}&target=0x7f12&len=64&poll=50`))), `state ${PKG} watch-native 0x7f12 64 --poll 50`);
+  assert.equal(routeReq('POST', '/api/state/watch-native', q(`pkg=${PKG}&target=0x7f12`)).status, 400);
+  assert.equal(routeReq('POST', '/api/state/watch-native', q(`pkg=${PKG}&target=0x7f12&len=4`), { readOnly: true }).status, 403);
   assert.equal(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`), { readOnly: true }).status, 403);
   assert.equal(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=a.B.c`), { readOnly: true }).status, 403);
   assert.equal(line(routeReq('POST', '/api/state/frameworks', q(`pkg=${PKG}&on=1`))), `state ${PKG} frameworks on`);
@@ -216,6 +220,23 @@ test('pestaña Estado: el primer poll con filas pinta la tabla (sin ReferenceErr
   assert.match(out, /com\.x\.S\.t/);
   assert.match(out, /&lt;img src=x onerror=1&gt;/);
   assert.ok(!out.includes('<img'));
+});
+
+test('pestaña Estado: tramos cambiados nativos (diffHtml) escapan; el formulario nativo existe y la fila nativa se pinta', async () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(html.includes('id="stnw"') && html.includes('/api/state/watch-native'));
+  const src = /function diffHtml\(diff\) \{[\s\S]*?\n\}/.exec(html)[0];
+  const diffHtml = new Function('esc', `${src}; return diffHtml;`)((x) => String(x).replace(/</g, '&lt;'));
+  const out = diffHtml([{ off: 0, old: '00', new: '01' }, { off: 16, old: '00', new: '<i>' }]);
+  assert.match(out, /\+0x0.*00.*01/);
+  assert.match(out, /\+0x10/);
+  assert.ok(!out.includes('<i>'));
+  assert.equal(diffHtml(undefined), '');
+  const cur = { watches: [{ id: 'libx.so+0x10', objects: [{ obj: 0, owner: null, field: 'libx.so+0x10', value: '<b>0a</b>', changes: 2, lastTs: 1, writer: 'libw.so+0x4' }] }] };
+  const page = await pageRender({ current: cur, list: { watches: [] } });
+  assert.match(page, /libx\.so\+0x10/);
+  assert.match(page, /libw\.so\+0x4/);
+  assert.ok(!page.includes('<b>0a'));
 });
 
 test('pestaña Estado: una vigilancia pendiente (solo en list, sin objetos) se ve con su estado y "quitar"', async () => {
