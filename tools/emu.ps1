@@ -125,7 +125,7 @@ function Stop-IfIdle($slot) {
 
 switch ($Cmd) {
     'up' {
-        $cands = if ($Avd) { @($Slots | Where-Object { $_.Name -eq $Avd }) } else { $Slots }
+        $cands = @(if ($Avd) { $Slots | Where-Object { $_.Name -eq $Avd } } else { $Slots })  # @(...) fuera: un if devuelve un solo puesto desenrollado (hashtable), y $cands[0] seria $null
         if ($cands.Count -eq 0) { throw "AVD desconocido: $Avd (usa kino_phone o inspector_2)" }
         Write-EmuLog "up$(if ($Shared) {' -Shared'})$(if ($Avd) {" -Avd $Avd"})"
         if ($Shared) {

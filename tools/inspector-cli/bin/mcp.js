@@ -14,7 +14,7 @@ const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 function makeAsk({ serial, verify }) {
   return async (r) => {
     if (verify) await verifyPeer(serial);
-    try { return await query(r.line, { serial, timeoutMs: r.timeoutMs }); } catch (e) {
+    try { return await query(r.line, { serial, timeoutMs: r.timeoutMs, body: r.body }); } catch (e) {
       if (e.code === 4 && e.message === 'pedido no válido') {
         const err = new InspectorError(`esta versión del Inspector no soporta \`${r.line.split(' ')[0]}\` o rechazó los argumentos (revisa pkg, sesión y texto)`, 4);
         err.unsupported = true;

@@ -157,7 +157,7 @@ test('raw valida el comando y -- termina las opciones', async () => {
   assert.equal((await run(NV, 'raw', PKG, 'BP;x')).code, 2);
   const r = await run(NV, 'find-value', PKG, '--', '--texto');
   assert.equal(r.code, 0);
-  assert.equal(srv.lines.at(-3), `find-value ${PKG} --texto`);
+  assert.equal(srv.lines.at(-3), `find-value ${PKG} live --texto`);
 });
 
 test('exceptions y follow (fase 4): línea real y respuesta con sessionId', async () => {
@@ -174,4 +174,14 @@ test('exceptions y follow (fase 4): línea real y respuesta con sessionId', asyn
   const h = await run('--human', NV, 'raw', PKG, 'exceptions', '7');
   assert.match(h.out, /sessionId: 7/);
   assert.match(h.out, /kind: throw/);
+});
+
+test('find-value manda la gramática del servidor: sesión y texto %XX en las tres partes', async () => {
+  await run(NV, 'find-value', PKG, 'hola mundo@x');
+  const l = srv.lines.slice(-3);
+  assert.deepEqual(l, [
+    `find-value ${PKG} live hola%20mundo%40x`,
+    `heap-text ${PKG} hola%20mundo%40x --max 50`,
+    `captures ${PKG} --session live --text hola%20mundo%40x --limit 20`,
+  ]);
 });

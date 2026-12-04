@@ -68,9 +68,9 @@ $dev = @($out | Where-Object { $_ -match $devRe } | ForEach-Object { $Matches[1]
 if ($code -eq 0 -and $dev) {
     $full = [IO.Path]::GetFullPath($pcPng)
     # exec-out es binario-seguro solo si no pasa por la tubería de PowerShell: se redirige con cmd.
-    cmd /c "`"$adb`" -s $serial exec-out su 0 cat $dev > `"$full`""
+    cmd /c "`"$adb`" -s $serial exec-out $(Get-RootCommand (Get-DeviceProfile $serial) "cat $dev") > `"$full`""
     $code = $LASTEXITCODE
     if ($code -eq 0) { Write-Host "png -> $full ($((Get-Item $full).Length) bytes)" }
 }
-if ($dev) { & $adb -s $serial shell "su 0 rm -f $dev" | Out-Null }
+if ($dev) { Invoke-Root $serial "rm -f $dev" | Out-Null }
 exit $code

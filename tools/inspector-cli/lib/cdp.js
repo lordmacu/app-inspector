@@ -64,7 +64,7 @@ export class CdpSession {
     this.timeoutMs = timeoutMs; this.maxPayload = maxPayload;
     this.path = new URL(wsUrl).pathname;
     this.nextId = 1; this.pending = new Map(); this.handlers = new Map();
-    this.closed = false; this.buf = Buffer.alloc(0); this.frag = null;
+    this.closed = false; this.buf = Buffer.alloc(0); this.frag = null; this.chunks = []; this.have = 0; this.need = 0;
   }
 
   async connect() {
@@ -87,7 +87,7 @@ export class CdpSession {
   }
 
   async #open(name) {
-    this.closed = false; this.buf = Buffer.alloc(0); this.frag = null;
+    this.closed = false; this.buf = Buffer.alloc(0); this.frag = null; this.chunks = []; this.have = 0; this.need = 0;
     this.port = await forwardTo(this.serial, name);
     const key = crypto.randomBytes(16).toString('base64');
     const sock = this.sock = net.connect({ host: '127.0.0.1', port: this.port });
@@ -124,7 +124,11 @@ export class CdpSession {
 
   #onData(chunk) {
     if (this.closed) return;
-    this.buf = Buffer.concat([this.buf, chunk]);
+    // trozos pendientes + longitud: se une solo cuando el frame en curso puede estar completo (evita O(n²) con frames grandes)
+    this.chunks.push(chunk); this.have += chunk.length;
+    if (this.have < this.need) return;
+    this.buf = Buffer.concat([this.buf, ...this.chunks]); this.chunks = [];
+    this.have = this.buf.length; this.need = 0;
     while (!this.closed) {
       const b = this.buf;
       if (b.length < 2) return;
@@ -140,9 +144,9 @@ export class CdpSession {
       }
       if (len > this.maxPayload) return this.#protoError('payload demasiado grande');
       if (op >= 0x8 && (!fin || len > 125)) return this.#protoError('frame de control inválido');
-      if (b.length < o + len) return;
+      if (b.length < o + len) { this.need = o + len; return; }
       const payload = b.subarray(o, o + len);
-      this.buf = b.subarray(o + len);
+      this.buf = b.subarray(o + len); this.have = this.buf.length;
       if (op === 0x8) {
         try { this.#write(0x8, payload.subarray(0, 2)); } catch { /* ya caído */ }
         this.#fail(new Error('conexión cerrada por el WebView'));

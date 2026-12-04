@@ -153,7 +153,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         pkg, session,
         limit: z.number().int().min(1).max(LIMITS.traceMax).optional().describe(`Eventos por página (por defecto ${LIMITS.traceDefault})`),
         after: z.number().int().min(0).max(MAXI).optional().describe('Devuelve eventos con seq posterior (usa el next de la respuesta anterior)'),
-        include: z.array(z.string()).optional().describe('Prefijos de paquete/clase a incluir'),
+        include: z.array(z.string().regex(/^[A-Za-z0-9_.$]{1,200}$/)).max(8).optional().describe('Prefijos de paquete/clase a incluir (máx. 8)'),
         sinceSeconds: z.number().int().min(0).max(86400).optional().describe('Solo los últimos N segundos'),
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'trace', sess(a.session), ...val('after', a.after),
         ...val('limit', a.limit ?? LIMITS.traceDefault),
@@ -170,14 +170,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'Busca un texto y devuelve { origin, heap, captures }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
       { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures']).optional() },
       RO, async (a, ctx) => {
-        if (encText(a.text).length > 300) throw usage('el texto es demasiado largo una vez codificado (máx. 300 caracteres codificados; con acentos o símbolos usa un texto más corto)');
-        const where = a.where ?? 'all';
-        const parts = {
-          origin: ops.raw(a.pkg, 'find-value', sess(a.session), a.text),
-          heap: ops.raw(a.pkg, 'heap-text', encText(a.text), '--max', LIMITS.heapObjects),
-          captures: ops.raw(a.pkg, 'captures', ...val('session', a.session === undefined ? undefined : sess(a.session)), '--text', encText(a.text), '--limit', 20),
-        };
-        const keys = where === 'all' ? Object.keys(parts) : [where === 'trace' ? 'origin' : where];
+        const { parts } = ops.findValue(a.pkg, a.text, a.where ?? 'all', { session: sess(a.session), heapMax: LIMITS.heapObjects });
+        const keys = Object.keys(parts);
         const out = {};
         for (const k of keys) {
           try { out[k] = await send(ctx, parts[k]); } catch (e) {
@@ -260,7 +254,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_call', 'Llamar a un método',
       'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON; on = #n o Clase@hash para instancia; onNew crea una instancia temporal con el constructor sin argumentos (alternativa a on para métodos de instancia).',
       {
-        pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).optional(), on: z.string().optional(),
+        pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).refine((x) => JSON.stringify(x).length <= 3500, 'args: máx. 3500 caracteres en JSON').optional(), on: z.string().optional(),
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
       }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
@@ -279,8 +273,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
         pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'frame']), method: z.string().optional(), sig: z.string().optional(),
         line: z.number().int().positive().max(MAXI).optional(), once: z.boolean().optional(), main: z.boolean().optional(),
         timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'),
-        id: z.number().int().positive().optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
-        step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).max(10000).optional(),
+        id: z.number().int().min(1).max(65534).optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
+        step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).max(255).optional(),
       }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`bp ${a.action} necesita ${k}`); return a[k]; };
         const rest = {
@@ -297,19 +291,23 @@ export function toolDefinitions({ readOnly = false } = {}) {
       {
         pkg, kind: z.enum(['value', 'net']), action: z.enum(['add', 'clear', 'list']),
         valueKind: z.enum(['return', 'arg']).optional(), method: z.string().optional(), argIndex: z.number().int().min(0).max(255).optional(), value: z.string().optional(),
-        sig: z.string().optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'), once: z.boolean().optional(), id: z.number().int().positive().optional(),
+        sig: z.string().optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'), once: z.boolean().optional(), id: z.number().int().min(1).max(65534).optional(),
         httpMethod: z.string().optional(), pattern: z.string().optional(), status: z.number().int().min(100).max(599).optional(),
         headers: z.array(z.string()).optional(), body: z.string().optional(),
       }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`rule ${a.kind} ${a.action} necesita ${k}`); return a[k]; };
         const cmd = a.kind === 'net' ? 'net-rule' : 'rule';
         let rest;
+        // el token --body del servidor topa en 300 caracteres codificados: más largo va crudo tras la línea (--body-len)
+        const bigBody = a.kind === 'net' && a.body !== undefined && encIv(a.body).length > 300;
         if (a.action === 'list') rest = ['list'];
         else if (a.action === 'clear') rest = ['clear', need('id')];
-        else if (a.kind === 'net') rest = [need('httpMethod'), encIv(need('pattern')), ...val('status', a.status), ...(a.headers ?? []).flatMap((h) => ['--header', encIv(h)]), ...(need('body') === '' ? [] : ['--body', encIv(a.body)]), ...flag('once', a.once)];
+        else if (a.kind === 'net') rest = [need('httpMethod'), encIv(need('pattern')), ...val('status', a.status), ...(a.headers ?? []).flatMap((h) => ['--header', encIv(h)]), ...(need('body') === '' ? [] : bigBody ? ['--body-len', Buffer.byteLength(a.body)] : ['--body', encIv(a.body)]), ...flag('once', a.once)];
         else if (need('valueKind') === 'return') rest = ['return', need('method'), encIv(need('value')), ...val('sig', encIv(a.sig)), ...val('if', encIv(a.condition)), ...flag('once', a.once)];
         else rest = ['arg', need('method'), need('argIndex'), encIv(need('value')), ...val('sig', encIv(a.sig)), ...val('if', encIv(a.condition)), ...flag('once', a.once)];
-        return send(ctx, ops.raw(a.pkg, cmd, ...rest));
+        const req = ops.raw(a.pkg, cmd, ...rest);
+        if (bigBody) req.body = Buffer.from(a.body, 'utf8');
+        return send(ctx, req);
       }),
     def('inspector_native_hook', 'Ganchos nativos arbitrarios',
       'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca los registros x0..x7 y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), o una dirección 0xADDR, o un offset del módulo +0xOFF. Límite: x8..x30 no se capturan (salvo con hw:true, que los captura y no toca .text); máx. 8 ganchos a la vez.',

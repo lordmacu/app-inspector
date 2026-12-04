@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { ops, encIv } from './ops.js';
 import { LIMITS } from './compact.js';
-import { query, verifyPeer, InspectorError } from './transport.js';
+import { query, verifyPeer, runAdb, InspectorError } from './transport.js';
 
 const PAGE = readFileSync(new URL('../public/index.html', import.meta.url)); // una sola página, cargada una vez
 
@@ -23,7 +23,8 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
     if (G && r[0] === 'summary' && r.length === 1) return one(ops.raw(pkg, 'summary', sess));
     if (G && r[0] === 'net' && r.length === 1) {
       const url = p.get('url');
-      return one(ops.raw(pkg, 'net', sess, ...(url ? ['--url', url] : [])));
+      const limit = Math.min(500, Math.max(1, Number(p.get('limit')) || 500)); // el panel pedía sin límite (topaba en 100); 500 = máximo del Inspector
+      return one(ops.raw(pkg, 'net', sess, ...(url ? ['--url', url] : []), '--limit', String(limit)));
     }
     if (G && r[0] === 'net' && r.length === 2) {
       const id = Number(r[1]);
@@ -38,6 +39,7 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       const after = p.get('after'), cat = p.get('category'), limit = p.get('limit');
       return one(ops.raw(pkg, 'events', sess, ...(cat ? ['--category', cat] : []), ...(after ? ['--after', after] : []), '--limit', String(limit || LIMITS.traceDefault)));
     }
+    if (G && r[0] === 'exceptions' && r.length === 1) return one(ops.raw(pkg, 'exceptions', sess));
     if (G && r[0] === 'screen' && r.length === 1) return one(ops.screen(pkg));
     if (G && r[0] === 'ui' && r.length === 1) return one(ops.ui(pkg));
     if (G && r[0] === 'snapshot' && r.length === 1) return one({ ...ops.raw(pkg, 'snapshot'), timeoutMs: 60_000 }); // captura árbol + PNG
@@ -50,7 +52,27 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       const ref = p.get('ref');
       if (!ref) return { status: 400, error: 'falta ref' };
       const field = p.get('field');
-      return one(ops.raw(pkg, 'object', ref, ...(field ? ['--field', field] : [])));
+      return one(ops.raw(pkg, 'object', encIv(ref.replace(/^#/, '')), ...(field ? ['--field', field] : [])));
+    }
+    if (G && r[0] === 'get' && r.length === 1) {
+      const target = p.get('target'); if (!target) return { status: 400, error: 'falta target' };
+      return one(ops.get(pkg, target));
+    }
+    if (G && r[0] === 'methods' && r.length === 1) {
+      const cls = p.get('class'); if (!cls) return { status: 400, error: 'falta class' };
+      return one(ops.methods(pkg, cls, { inherited: p.get('inherited') === '1' }));
+    }
+    if (G && r[0] === 'modules' && r.length === 1) return one(ops.modules(pkg));
+    if (G && r[0] === 'native' && r.length === 1) {
+      const target = p.get('target'); if (!target) return { status: 400, error: 'falta target' };
+      const len = Number(p.get('len'));
+      if (!Number.isInteger(len) || len < 1 || len > 65536) return { status: 400, error: 'len fuera de rango (1..65536)' };
+      return one(ops.nativeRead(pkg, target, len));
+    }
+    if (G && r[0] === 'find' && r.length === 1) { // find-value combinado: origin (traza/red) + heap + capturas (como el MCP)
+      const text = p.get('text'); if (!text) return { status: 400, error: 'falta text' };
+      const { parts } = ops.findValue(pkg, text, 'all', { session: sess, heapMax: LIMITS.heapObjects });
+      return { ops: Object.entries(parts).map(([key, req]) => ({ key, req })) };
     }
     if (G && r[0] === 'intervene' && r.length === 1) {
       return { ops: [
@@ -62,6 +84,18 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
     if (P && r[0] === 'undo-all' && r.length === 1) {
       if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
       return one(ops.raw(pkg, 'iv', 'undo-all'));
+    }
+    // acciones que ejecutan/relanzan (ACT): solo si el panel NO es solo lectura
+    if (P && ['call', 'launch', 'reconnect'].includes(r[0]) && r.length === 1) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      if (r[0] === 'call') {
+        const method = p.get('method'); if (!method) return { status: 400, error: 'falta method' };
+        return one(ops.call(pkg, method, p.get('args') || '[]',
+          { on: p.get('on') || undefined, onNew: p.get('onNew') === '1', onMain: p.get('onMain') === '1', timeout: p.get('timeout') || undefined }));
+      }
+      if (r[0] === 'launch') return one(ops.launch(pkg, { trace: p.get('trace') === '1', main: p.get('main') === '1', nativeTls: p.get('nativeTls') === '1' }));
+      const pid = p.get('pid'); if (!pid) return { status: 400, error: 'falta pid' };
+      return one(ops.reconnect(pkg, Number(pid)));
     }
     // acciones de intervención: crear/borrar reglas de valor, de red y puntos de parada (mismas líneas que tools.js)
     if (P && ['rule', 'netrule', 'bp'].includes(r[0])) {
@@ -136,6 +170,18 @@ export function startWeb({ serial, readOnly = false, verify = true, port = 0, ho
         const png = await query(req.line, { serial, timeoutMs: 20_000, raw: true });
         rs.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'no-store' });
         return rs.end(png);
+      }
+      if (rq.method === 'GET' && u.pathname === '/api/config') return json(rs, 200, { readOnly });
+      if (rq.method === 'GET' && u.pathname === '/api/device') { // foreground + procesos vivos vía adb (el flag `live` del Inspector queda obsoleto)
+        const pkgs = (u.searchParams.get('pkgs') || '').split(',').map((s) => s.trim()).filter((s) => /^[\w.]+$/.test(s)).slice(0, 20);
+        const out = { foreground: '', alive: {} };
+        try {
+          const fg = await runAdb(['-s', serial, 'shell', 'dumpsys', 'activity', 'activities']);
+          const m = fg.match(/m?ResumedActivity.*?\s([\w.]+)\/[\w.$]+/);
+          out.foreground = m ? m[1] : '';
+        } catch { /* sin foreground: se deja vacío */ }
+        for (const pk of pkgs) { try { out.alive[pk] = /\d/.test(await runAdb(['-s', serial, 'shell', 'pidof', pk])); } catch { out.alive[pk] = false; } }
+        return json(rs, 200, out);
       }
       if (u.pathname.startsWith('/api/')) {
         const routed = routeReq(rq.method, u.pathname, u.searchParams, { readOnly });

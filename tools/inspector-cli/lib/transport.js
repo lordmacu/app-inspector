@@ -43,13 +43,7 @@ const verified = new Map();
 
 export function forwardPort(serial) {
   if (!ports.has(serial)) {
-    const p = runAdb(['-s', serial, 'forward', 'tcp:0', 'localabstract:inspector.app']).then((out) => {
-      // adb puede escribir "* daemon started" antes: vale la última línea no vacía
-      const last = out.split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
-      const port = /^\d+$/.test(last ?? '') ? Number(last) : 0;
-      if (!(port > 0)) throw new InspectorError(`adb no devolvió un puerto para ${serial}`, 3);
-      return port;
-    });
+    const p = forwardTo(serial, 'inspector.app');
     ports.set(serial, p);
     p.catch(() => ports.delete(serial));
   }

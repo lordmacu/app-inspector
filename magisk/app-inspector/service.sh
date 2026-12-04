@@ -21,13 +21,17 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done
 until pm path com.lordmacu.inspector >/dev/null 2>&1; do sleep 2; done
 
 # Relanzar si muere (espera 10 s entre intentos). setsid: el daemon sobrevive a la sesión que lo arrancó.
-# Si ya hay un @inspectord (p. ej. lo arrancó start-daemon.ps1) no lanzar otro: solo esperar. El log se trunca en
+# Si ya hay un @inspectord (p. ej. lo arrancó start-daemon.ps1) no lanzar otro: solo esperar. El log se rota (log.1) en
 # cada (re)arranque para no crecer sin fin cuando un intento falla con el socket ya tomado.
 (
   while true; do
     if grep -q '@inspectord' /proc/net/unix 2>/dev/null; then sleep 10; continue; fi
+    # Cada vuelta re-valida el directorio (shell puede plantar un symlink después del arranque) y rota el log en vez de
+    # truncarlo: así la salida del fallo anterior sobrevive (log.1) a los 10 s de espera.
+    [ -L "$LOGDIR" ] && rm -f "$LOGDIR"
+    mkdir -p "$LOGDIR" && chown 0:0 "$LOGDIR" && chmod 700 "$LOGDIR"
     [ -L "$LOG" ] && rm -f "$LOG"
-    : > "$LOG"
+    mv -f "$LOG" "$LOG.1" 2>/dev/null
     SRC=$(pm path com.lordmacu.inspector | head -n1 | cut -d: -f2)
     if [ -n "$SRC" ] && cp "$SRC" "$APKCOPY.new" && chmod 600 "$APKCOPY.new" && mv -f "$APKCOPY.new" "$APKCOPY" &&
        CLASSPATH=$MODDIR/verifier.apk app_process / com.lordmacu.inspector.daemon.ApkCert "$APKCOPY" "$(cat "$MODDIR/cert.sha256")" >>"$LOG" 2>&1; then

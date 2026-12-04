@@ -71,7 +71,8 @@ function Invoke-Root([string]$Serial, [string]$Inner) {
 function Invoke-RootScript([string]$Serial, [string]$Inner, [string]$Name = 'inspector-cmd.sh') {
     if ((Get-DeviceProfile $Serial) -ne 'magisk') { return Invoke-Root $Serial $Inner }
     $adb = Get-AdbPath
-    $local = Join-Path ([IO.Path]::GetTempPath()) $Name
+    $localSuffix = [guid]::NewGuid().ToString('N').Substring(0, 8)   # dos ctl.ps1 en paralelo no se pisan el script
+    $local = Join-Path ([IO.Path]::GetTempPath()) "$Name.$localSuffix"
     [IO.File]::WriteAllText($local, ("#!/system/bin/sh`n$Inner`n" -replace "`r`n", "`n"))
     # Nombre único en /data/local/tmp (world-writable): evita que otro proceso shell plante un symlink con ese nombre.
     $rand = [guid]::NewGuid().ToString('N').Substring(0, 8)

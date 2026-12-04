@@ -74,7 +74,7 @@ export async function startFakeServer(opts = {}) {
     const release = () => { if (!released) { released = true; server.active--; clearTimeout(timer); } };
     sock.on('close', release);
     const drop = () => { release(); sock.destroy(); };
-    let buf = Buffer.alloc(0), handled = false, need = -1, head = null;
+    let buf = Buffer.alloc(0), handled = false, need = -1, head = null, bodyCmd = 'mapping';
     const timer = setTimeout(() => { if (!handled) { handled = true; sock.end('err tiempo de espera agotado\n'); } }, readTimeoutMs);
     // uid no admitido: cierra sin escribir nada (como el servidor real)
     if (!server.allowedUids.has(server.peerUid)) { drop(); return; }
@@ -106,12 +106,14 @@ export async function startFakeServer(opts = {}) {
           || (cmd === 'mapping' && !(t.length === 4 && versionOk(t[2]) && Number(t[3]) > 0 && Number(t[3]) <= 200 * 1024 * 1024));
         if (bad) { sock.end('err pedido no válido\n'); return; }
         if (t[1] === 'com.lordmacu.ausente' && cmd !== 'apps') { sock.end('err no hay sesiones de com.lordmacu.ausente\n'); return; }
+        const bl = cmd === 'net-rule' ? t.indexOf('--body-len') : -1; // el cuerpo de la regla viaja tras la línea
         if (cmd === 'mapping') need = Number(t[3]);
+        else if (bl > 0) { need = Number(t[bl + 1]); bodyCmd = cmd; }
         else { finish(ok(reply(cmd))); return; }
       }
       if (need >= 0 && buf.length >= need) {
         server.bodies.push(buf.subarray(0, need));
-        finish(ok(reply('mapping')));
+        finish(ok(reply(bodyCmd)));
         need = -1;
       }
     }

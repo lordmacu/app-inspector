@@ -25,7 +25,12 @@
   main { padding: 12px; }
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #1c222b; white-space: nowrap; vertical-align: top; }
-  th { color: #8b949e; font-weight: 600; position: sticky; top: 0; }
+  th { color: #8b949e; font-weight: 600; position: sticky; top: 0; background: #0e1116; z-index: 2; border-bottom: 1px solid #30363d; }
+  th.sort { cursor: pointer; user-select: none; }
+  th.sort:hover { color: #d6dae0; }
+  td.url { white-space: normal; word-break: break-all; max-width: 560px; }
+  h4 { margin: 12px 0 4px; font-size: 12px; color: #8b949e; text-transform: uppercase; letter-spacing: .03em; }
+  .dpane[hidden] { display: none; }
   tr.row { cursor: pointer; }
   tr.row:hover td { background: #161b22; }
   tr.sel td { background: #1f2630; }
@@ -51,6 +56,15 @@
   .checks { display: flex; gap: 16px; margin: 2px 0 10px; color: #8b949e; }
   .card > button { width: 100%; padding: 7px; margin-top: 2px; }
   .hint { font-size: 11px; color: #8b949e; margin: 0 0 10px; }
+  .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid #30363d; border-top-color: #6cb6ff; border-radius: 50%; animation: sp .7s linear infinite; vertical-align: -1px; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  .chip { padding: 2px 9px; margin: 0 3px 3px 0; font-size: 12px; border-radius: 10px; }
+  .chip.on { background: #1f6feb; color: #fff; border-color: #1f6feb; }
+  tr.grp td { background: #161b22; font-weight: 600; color: #8b949e; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 20; }
+  .modal.hidden { display: none; }
+  .modalbox { position: relative; background: #11161d; border: 1px solid #30363d; border-radius: 10px; padding: 16px 16px 8px; width: min(900px, 92%); max-height: 85vh; overflow: auto; }
+  .modalx { position: absolute; top: 8px; right: 8px; padding: 2px 8px; }
   .shot { position: relative; border: 1px solid #262c36; border-radius: 6px; overflow: hidden; background: #0b0e13; }
   .shot img { position: absolute; inset: 0; width: 100%; height: 100%; }
   .boxes { position: absolute; inset: 0; }
@@ -74,20 +88,41 @@
     <select id="sess"></select>
     <span id="meta" class="muted"></span>
     <span id="perms" class="muted"></span>
+    <button id="relaunch" title="relanza la app con TLS nativo">relanzar</button>
+    <button id="reconnect" title="reconecta al pid actual sin relanzar">reconectar</button>
     <span id="msg" class="err"></span>
   </div>
   <nav id="nav"></nav>
 </header>
 <main id="view"></main>
+<div id="modal" class="modal hidden"><div class="modalbox"><button id="modalx" class="modalx" title="cerrar (Esc)">✕</button><div id="modalbody"></div></div></div>
 
 <script>
-const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Pantalla', 'Vistas', 'Heap', 'Reglas'];
-const S = { pkg: '', sess: 'live', tab: 'Resumen', apps: [], net: [], netSel: null, netDetail: null,
-  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', heap: null, object: null, busy: false };
+const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Excepciones', 'Pantalla', 'Vistas', 'Heap', 'Consola', 'Reglas'];
+const S = { pkg: '', sess: 'live', tab: 'Resumen', apps: [], device: { foreground: '', alive: {} }, _appsKey: '', net: [], netSel: null, netDetail: null, netFilter: '', netClear: 0, netDomain: '', _domKey: '', netValTerm: '', netValIds: null, netValChecked: new Set(), detailCache: {}, netType: '', netGroup: false, netRespOnly: false, netSort: { key: 'id', dir: 'desc' }, netSeen: {}, netKnown: new Set(), netPolled: false,
+  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false };
+
+// preferencias en el navegador: se leen al abrir y se guardan en cada poll (pestaña, app, sesión y filtros)
+const PREFS = ['pkg', 'sess', 'tab', 'netFilter', 'netType', 'netGroup', 'netRespOnly', 'eventCat', 'eventFilter', 'excFilter'];
+const savePrefs = () => { try { localStorage.setItem('inspPrefs', JSON.stringify(Object.fromEntries(PREFS.map((k) => [k, S[k]])))); } catch { /* sin localStorage */ } };
+try { const p = JSON.parse(localStorage.getItem('inspPrefs') || '{}'); for (const k of PREFS) if (p[k] != null) S[k] = p[k]; } catch { /* ignora prefs corruptas */ }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const view = document.getElementById('view');
 const setMsg = (m) => { document.getElementById('msg').textContent = m || ''; };
+
+const modal = document.getElementById('modal');
+const openModal = (html) => { document.getElementById('modalbody').innerHTML = html; modal.classList.remove('hidden'); };
+const closeModal = () => { modal.classList.add('hidden'); document.getElementById('modalbody').innerHTML = ''; };
+const modalOpen = () => !modal.classList.contains('hidden');
+document.getElementById('modalx').onclick = closeModal;
+modal.onclick = (e) => { if (e.target === modal) closeModal(); };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+async function copyText(t, btn) {
+  try { await navigator.clipboard.writeText(t); }
+  catch { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch { /* nada */ } ta.remove(); }
+  if (btn) { const o = btn.textContent; btn.textContent = '✓ copiado'; setTimeout(() => { btn.textContent = o; }, 1200); }
+}
 
 async function api(path) {
   const r = await fetch(path);
@@ -96,22 +131,37 @@ async function api(path) {
   return j;
 }
 const q = (extra = '') => `pkg=${encodeURIComponent(S.pkg)}&session=${encodeURIComponent(S.sess)}${extra}`;
+async function postAct(path, params) { // POST con la cabecera anti-CSRF; lanza con el error del servidor
+  const qs = new URLSearchParams({ pkg: S.pkg, ...params });
+  const r = await fetch(`${path}?${qs}`, { method: 'POST', headers: { 'x-inspector': '1' } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
 
 // ---- barra superior ----
 async function pollTop() {
   try {
     const j = await api('/api/apps');
     S.apps = j.apps || [];
+    // el flag `live` del Inspector queda obsoleto (marca vivas apps muertas): la verdad la da adb
+    try { S.device = await api(`/api/device?pkgs=${encodeURIComponent(S.apps.map((a) => a.pkg).join(','))}`); } catch { S.device = { foreground: '', alive: {} }; }
+    const liveOf = (a) => (a.pkg in S.device.alive ? S.device.alive[a.pkg] : a.live);
     document.getElementById('dot').classList.add('ok');
     document.getElementById('conn').textContent = 'conectado';
     const sel = document.getElementById('pkg');
-    if (sel.options.length !== S.apps.length || !S.apps.some((a) => a.pkg === S.pkg)) {
-      sel.innerHTML = S.apps.map((a) => `<option value="${esc(a.pkg)}">${esc(a.pkg)}${a.live ? ' ●' : ''}</option>`).join('');
-      if (!S.apps.some((a) => a.pkg === S.pkg)) { S.pkg = (S.apps.find((a) => a.live) || S.apps[0] || {}).pkg || ''; loadSessions(); }
+    const key = S.apps.map((a) => `${a.pkg}:${liveOf(a) ? 1 : 0}:${a.pkg === S.device.foreground ? 1 : 0}`).join(',');
+    if (key !== S._appsKey) { // reconstruye el desplegable solo si cambió lo visible (viva/muerta/primer plano)
+      S._appsKey = key;
+      sel.innerHTML = S.apps.map((a) => `<option value="${esc(a.pkg)}">${esc(a.pkg)}${a.pkg === S.device.foreground ? ' ★' : ''}${liveOf(a) ? ' ●' : ' ·muerta'}</option>`).join('');
+      if (!S.apps.some((a) => a.pkg === S.pkg)) { // autoselección: primero la de primer plano, luego cualquiera viva
+        S.pkg = (S.device.foreground && S.apps.some((a) => a.pkg === S.device.foreground) ? S.device.foreground : (S.apps.find((a) => liveOf(a)) || S.apps[0] || {}).pkg) || '';
+        loadSessions();
+      }
       sel.value = S.pkg;
     }
     const a = S.apps.find((x) => x.pkg === S.pkg) || {};
-    document.getElementById('meta').textContent = a.pkg ? `pid ${a.pid ?? '—'} · v${a.versionName ?? '?'} · ${a.live ? 'viva' : 'detenida'}` : '';
+    document.getElementById('meta').textContent = a.pkg ? `pid ${a.pid ?? '—'} · v${a.versionName ?? '?'} · ${liveOf(a) ? 'viva' : 'detenida (proceso muerto)'}${a.pkg === S.device.foreground ? ' · primer plano' : ''}` : '';
     document.getElementById('perms').textContent = a.pkg ? `intervenir ${a.intervene ? '✓' : '✗'} · llamar ${a.allowCall ? '✓' : '✗'}` : '';
   } catch (e) {
     document.getElementById('dot').classList.remove('ok');
@@ -135,7 +185,7 @@ async function loadSessions() {
 }
 
 // ---- pestañas ----
-function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.heap = null; S.object = null; }
+function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; }
 function renderNav() {
   document.getElementById('nav').innerHTML = TABS.map((t) => `<button class="${t === S.tab ? 'on' : ''}" data-t="${t}">${t}</button>`).join('');
   document.querySelectorAll('nav button').forEach((b) => b.onclick = () => { S.tab = b.dataset.t; renderNav(); view.innerHTML = ''; pollTab(); });
@@ -144,6 +194,7 @@ function renderNav() {
 async function pollTab() {
   if (S.busy || !S.pkg) return;
   S.busy = true;
+  savePrefs();
   const fresh = S.rendered !== S.tab; // primera vez en esta pestaña: se construye el esqueleto
   // en un refresco (no fresh) preserva el scroll; si estabas al fondo (logs), te mantiene al fondo
   let keep = null;
@@ -159,6 +210,112 @@ async function pollTab() {
 }
 
 const RENDER = {
+  async Consola(fresh) {
+    if (!fresh) return; // interactivo: se construye una vez; los botones mandan
+    const ro = S.readOnly;
+    view.innerHTML = `
+      <div class="cards">
+        <div class="card">
+          <h3>Buscar un valor (find-value)</h3>
+          <div class="hint">¿De dónde sale? Busca en traza/red (origin), heap y capturas.</div>
+          <div class="field"><input id="fvt" placeholder="texto a buscar" size="30"></div>
+          <button id="fvb">buscar</button>
+          <pre id="fvo" class="muted">—</pre>
+        </div>
+        <div class="card">
+          <h3>Leer un valor (get)</h3>
+          <div class="hint">Campo estático o handle. No ejecuta código de la app.</div>
+          <div class="field"><input id="gt" placeholder="p. ej. com.foo.Bar.CAMPO" size="30"></div>
+          <button id="gb">leer</button>
+          <pre id="go" class="muted">—</pre>
+        </div>
+        <div class="card">
+          <h3>Métodos de una clase (methods)</h3>
+          <div class="field"><input id="mt" placeholder="nombre completo de la clase" size="30"></div>
+          <div class="checks"><label><input type="checkbox" id="mi"> incluir heredados</label></div>
+          <button id="mb">listar</button>
+          <pre id="mo" class="muted">—</pre>
+        </div>
+        <div class="card">
+          <h3>Inspeccionar objeto (object)</h3>
+          <div class="field"><input id="ot" placeholder="handle (n) o Clase@hash" size="22"> <input id="of" placeholder="campo #" size="6"></div>
+          <button id="ob">ver</button>
+          <pre id="oo" class="muted">—</pre>
+        </div>
+        <div class="card">
+          <h3>Módulos nativos (modules)</h3>
+          <div class="hint">.so cargados: {name, base, size, path}. Útil para resolver módulo+offset.</div>
+          <button id="mdb">listar</button>
+          <pre id="mdo" class="muted">—</pre>
+        </div>
+        <div class="card">
+          <h3>Leer memoria nativa (native-read)</h3>
+          <div class="hint">address 0x… o módulo+offset (p. ej. libfoo.so+0x1a2c). len 1..65536. Solo lectura.</div>
+          <div class="field"><input id="nrt" placeholder="0x7f… o libfoo.so+0x1a2c" size="26"> <input id="nrl" placeholder="len" size="6" value="64"></div>
+          <button id="nrb">leer</button>
+          <pre id="nro" class="muted">—</pre>
+        </div>
+        <div class="card">
+          <h3>Llamar un método (call)${ro ? ' · solo lectura' : ''}</h3>
+          <div class="hint">EJECUTA código de la app. args en JSON, p. ej. [1,"hola"].</div>
+          <div class="field"><input id="ct" placeholder="com.foo.Bar.metodo" size="30"></div>
+          <div class="field"><input id="ca" placeholder="[]" size="30" value="[]"></div>
+          <div class="field"><input id="con" placeholder="on: handle (opcional)" size="18"> <input id="ctm" placeholder="timeout s" size="8"></div>
+          <div class="checks"><label><input type="checkbox" id="cnew"> on-new</label><label><input type="checkbox" id="cmain"> on-main</label></div>
+          <button id="cb" ${ro ? 'disabled title="panel en solo lectura"' : ''}>llamar</button>
+          <pre id="co" class="muted">—</pre>
+        </div>
+      </div>`;
+    const el = (id) => document.getElementById(id);
+    const v = (id) => el(id).value.trim();
+    const run = async (outId, fn) => {
+      const o = el(outId); o.textContent = '⏳…'; o.className = 'muted';
+      try { o.textContent = JSON.stringify(await fn(), null, 2); o.className = ''; } catch (e) { o.textContent = e.message; o.className = 'err'; }
+    };
+    el('fvb').onclick = () => { if (v('fvt')) run('fvo', () => api(`/api/find?${q('&text=' + encodeURIComponent(v('fvt')))}`)); };
+    el('gb').onclick = () => { if (v('gt')) run('go', () => api(`/api/get?${q('&target=' + encodeURIComponent(v('gt')))}`)); };
+    el('mb').onclick = () => { if (v('mt')) run('mo', () => api(`/api/methods?${q('&class=' + encodeURIComponent(v('mt')) + (el('mi').checked ? '&inherited=1' : ''))}`)); };
+    el('ob').onclick = () => { if (v('ot')) run('oo', () => api(`/api/object?${q('&ref=' + encodeURIComponent(v('ot')) + (v('of') ? '&field=' + encodeURIComponent(v('of')) : ''))}`)); };
+    el('mdb').onclick = () => run('mdo', () => api(`/api/modules?${q()}`));
+    el('nrb').onclick = () => { if (v('nrt') && v('nrl')) run('nro', () => api(`/api/native?${q('&target=' + encodeURIComponent(v('nrt')) + '&len=' + encodeURIComponent(v('nrl')))}`)); };
+    if (!ro) el('cb').onclick = () => {
+      if (!v('ct')) return;
+      const params = { method: v('ct'), args: v('ca') || '[]' };
+      if (v('con')) params.on = v('con');
+      if (v('ctm')) params.timeout = v('ctm');
+      if (el('cnew').checked) params.onNew = '1';
+      if (el('cmain').checked) params.onMain = '1';
+      run('co', () => postAct('/api/call', params));
+    };
+  },
+  async Excepciones(fresh) {
+    if (fresh) view.innerHTML = `
+      <div class="controls"><input id="xfil" placeholder="filtrar (palabras)" size="26" value="${esc(S.excFilter || '')}"><span id="xcount" class="muted"></span></div>
+      <div class="scroll" id="xsc"><table id="xtb"></table></div>`;
+    const j = await api(`/api/exceptions?${q()}`);
+    S.exc = (j && j.exceptions) || [];
+    paintExc();
+    if (fresh) document.getElementById('xfil').oninput = (e) => { S.excFilter = e.target.value.trim(); paintExc(); };
+
+    function paintExc() {
+      const terms = (S.excFilter || '').toLowerCase().split(/\s+/).filter(Boolean); // todas las palabras deben aparecer
+      const rows = S.exc.map((x, idx) => ({ x, idx })).filter(({ x }) => {
+        const hay = `${x.kind} ${x.cls} ${x.message || ''} ${(x.frames || []).join(' ')}`.toLowerCase();
+        return terms.every((t) => hay.includes(t));
+      });
+      const tb = document.getElementById('xtb'); if (!tb) return; // #xsc persiste: no se reinicia el scroll
+      tb.innerHTML = `<tr><th>#</th><th>tipo</th><th>clase</th><th>mensaje</th></tr>` + (rows.map(({ x, idx }, i) =>
+        `<tr class="row" data-i="${idx}"><td>${i + 1}</td><td>${esc(x.kind)}</td><td>${esc(x.cls)}</td><td>${esc(x.message || '')}</td></tr>`).join('')
+        || '<tr><td colspan=4 class=muted>sin excepciones</td></tr>');
+      tb.querySelectorAll('tr.row').forEach((tr) => tr.onclick = () => openModal(excHtml(S.exc[Number(tr.dataset.i)])));
+      const c = document.getElementById('xcount'); if (c) c.textContent = `${rows.length}/${S.exc.length}`;
+    }
+    function excHtml(x) {
+      return `<h3 style="margin-top:0">${esc(x.kind)} · ${esc(x.cls)}</h3>
+        <div class="muted" style="margin-bottom:8px">${esc(x.message || '(sin mensaje)')}</div>
+        <pre>${esc((x.frames || []).join('\n') || x.raw || '')}</pre>`;
+    }
+  },
   async Resumen(fresh) {
     if (!fresh) return; // instantánea; se agrega en el navegador (el Inspector no trae el comando summary)
     let list = [];
@@ -198,24 +355,239 @@ const RENDER = {
   },
 
   async Red(fresh) {
-    // el detalle (#netd) se construye una vez y SOLO cambia al pulsar una fila: el poll nunca lo recrea, así no se te reinicia el scroll
-    if (fresh) view.innerHTML = `<div class="split"><div id="netlist"></div>
-      <div id="netd">${S.netDetail ? detailHtml(S.netDetail) : '<span class="muted">elige una petición</span>'}</div></div>`;
+    // controles y detalle (#netd) se construyen una vez; el poll solo repinta la lista, así no se reinicia el scroll ni el foco
+    if (fresh) view.innerHTML = `
+      <div class="controls">
+        <select id="ndom"><option value="">todos los dominios</option></select>
+        <input id="nfil" placeholder="filtrar por URL o método" size="22" value="${esc(S.netFilter || '')}">
+        <input id="nval" placeholder="buscar en cabeceras/cuerpo" size="24" value="${esc(S.netValTerm || '')}">
+        <button id="nvalb">buscar</button>
+        <button id="nexp">exportar</button>
+        <button id="nclr" title="oculta lo actual; sigue mostrando lo nuevo">limpiar</button>
+        <label class="muted"><input type="checkbox" id="ngrp"${S.netGroup ? ' checked' : ''}> agrupar por dominio</label>
+        <label class="muted" title="muchas respuestas h2 no se capturan en el dispositivo"><input type="checkbox" id="nresp"${S.netRespOnly ? ' checked' : ''}> solo con respuesta</label>
+        <span id="ncount" class="muted"></span>
+        <span id="nload" class="muted"></span>
+      </div>
+      <div class="controls" id="ntypes"></div>
+      <div class="scroll" id="nsc"><table id="ntb"></table></div>`;
+    const load0 = document.getElementById('nload'); if (load0) load0.innerHTML = '<span class="spin"></span> cargando…';
     const j = await api(`/api/net?${q()}`);
     S.net = j.requests || j.rows || [];
-    const sc = (st) => `s${String(st || 0).charAt(0) || 0}`;
-    const rows = S.net.map((r) => `<tr class="row ${r.id === S.netSel ? 'sel' : ''}" data-id="${r.id}">
-      <td>${r.id}</td><td>${esc(r.method)}</td><td>${esc(r.url)}</td>
-      <td class="${sc(r.status)}">${r.status ?? '—'}</td><td>${r.ms ?? ''}</td><td>${r.modified ? '<span class="mod">✎</span>' : ''}</td></tr>`).join('');
-    document.getElementById('netlist').innerHTML = `<div class="scroll"><table>
-      <tr><th>#</th><th>método</th><th>URL</th><th>estado</th><th>ms</th><th>mod</th></tr>${rows || '<tr><td colspan=6 class=muted>sin peticiones</td></tr>'}</table></div>`;
-    document.querySelectorAll('#netlist tr.row').forEach((tr) => tr.onclick = async () => {
-      S.netSel = Number(tr.dataset.id);
-      document.querySelectorAll('#netlist tr.row').forEach((x) => x.classList.toggle('sel', Number(x.dataset.id) === S.netSel));
-      try { S.netDetail = await api(`/api/net/${S.netSel}?${q()}`); } catch (e) { S.netDetail = { error: e.message }; }
-      document.getElementById('netd').innerHTML = detailHtml(S.netDetail);
-    });
-    function detailHtml(d) { return `<h3>Petición #${esc(d.id ?? S.netSel)}</h3><pre>${esc(JSON.stringify(d, null, 2))}</pre>`; }
+    // hora de ejecución aproximada: cuando el panel ve el id por primera vez (las que ya estaban al abrir quedan sin hora)
+    for (const r of S.net) { if (!S.netKnown.has(r.id)) { if (S.netPolled) S.netSeen[r.id] = Date.now(); S.netKnown.add(r.id); } }
+    S.netPolled = true;
+    if (load0) load0.textContent = '';
+    paintNet();
+    if (S.netValTerm) { // búsqueda viva: revisa solo las peticiones nuevas y añade las que coincidan
+      const nuevas = S.net.filter((r) => (r.id || 0) > S.netClear && !S.netValChecked.has(r.id)).map((r) => r.id);
+      if (nuevas.length) { await searchIds(nuevas); paintNet(); }
+    }
+    if (fresh) {
+      document.getElementById('nfil').oninput = (e) => { S.netFilter = e.target.value.trim(); paintNet(); };
+      document.getElementById('ndom').onchange = (e) => { S.netDomain = e.target.value; paintNet(); };
+      document.getElementById('nclr').onclick = () => { S.netClear = S.net.reduce((m, r) => Math.max(m, r.id || 0), S.netClear); paintNet(); };
+      document.getElementById('nexp').onclick = exportNet;
+      document.getElementById('ngrp').onchange = (e) => { S.netGroup = e.target.checked; paintNet(); };
+      document.getElementById('nresp').onchange = (e) => { S.netRespOnly = e.target.checked; paintNet(); };
+      document.getElementById('nvalb').onclick = deepSearch;
+      document.getElementById('nval').onkeydown = (e) => { if (e.key === 'Enter') deepSearch(); };
+    }
+
+    function host(u) { try { return new URL(u).hostname.toLowerCase(); } catch { return ''; } }
+    function baseDomain(h) { // dominio registrable aprox.: last-2, o last-3 si el penúltimo es un SLD común (co.uk, com.br…)
+      const p = h.split('.'); if (p.length <= 2) return h;
+      return ['co', 'com', 'org', 'net', 'gov', 'edu', 'ac'].includes(p[p.length - 2]) ? p.slice(-3).join('.') : p.slice(-2).join('.');
+    }
+    function refreshDomains() {
+      const counts = {};
+      for (const r of S.net) { const d = baseDomain(host(r.url)); if (d) counts[d] = (counts[d] || 0) + 1; }
+      const doms = Object.keys(counts).sort();
+      const key = doms.join(',');
+      if (key === S._domKey) return; // sin cambios: no reconstruir el <select> (no perder la selección abierta)
+      S._domKey = key;
+      const sel = document.getElementById('ndom'); if (!sel) return;
+      sel.innerHTML = '<option value="">todos los dominios</option>' + doms.map((d) => `<option value="${esc(d)}">${esc(d)} (${counts[d]})</option>`).join('');
+      sel.value = S.netDomain; // conserva la selección; si ese dominio ya no está, el <select> cae a ""
+      S.netDomain = sel.value;
+    }
+
+    function typeOf(u) { // tipo inferido de la URL, estilo DevTools (no hay content-type en la lista)
+      let path = u; try { path = new URL(u).pathname; } catch { /* usa la url entera */ }
+      const ext = (path.toLowerCase().match(/\.([a-z0-9]+)(?:$|[?#])/) || [])[1] || '';
+      if (/^(png|jpe?g|gif|webp|svg|ico|bmp|avif)$/.test(ext)) return 'Img';
+      if (/^(mp4|m3u8|ts|webm|mkv|mov|mp3|aac|m4a|m4s|ogg|wav|flac)$/.test(ext)) return 'Media';
+      if (/^(js|mjs)$/.test(ext)) return 'JS';
+      if (ext === 'css') return 'CSS';
+      if (/^(woff2?|ttf|otf|eot)$/.test(ext)) return 'Font';
+      if (/^(html?|xhtml)$/.test(ext)) return 'Doc';
+      return (!ext || ext === 'json') ? 'Fetch/XHR' : 'Otros';
+    }
+    function passBase(r) { // todos los filtros menos el de tipo (para contar los chips sobre el mismo contexto)
+      if ((r.id || 0) <= S.netClear) return false;
+      if (S.netRespOnly && !((r.respBytes || 0) > 0 || (r.status || 0) > 0)) return false; // solo las que tienen respuesta capturada
+      if (S.netValIds && !S.netValIds.has(r.id)) return false; // búsqueda profunda por valor (cabeceras/cuerpo)
+      const dom = S.netDomain;
+      if (dom) { const h = host(r.url); if (h !== dom && !h.endsWith('.' + dom)) return false; } // dominio + subdominios
+      const terms = (S.netFilter || '').toLowerCase().split(/\s+/).filter(Boolean); // cada palabra debe aparecer
+      return terms.every((t) => `${r.method} ${r.url}`.toLowerCase().includes(t));
+    }
+    function visible() { return S.net.filter((r) => passBase(r) && (!S.netType || typeOf(r.url) === S.netType)); }
+    function sortRows(arr) { // id = orden de ejecución (secuencial); no hay timestamp absoluto en la lista
+      const { key, dir } = S.netSort, s = dir === 'asc' ? 1 : -1;
+      const val = (r) => key === 'type' ? typeOf(r.url) : key === 'id' ? (r.id || 0) : key === 'status' ? (r.status || 0) : key === 'ms' ? (r.ms || 0) : key === 'seen' ? (S.netSeen[r.id] || 0) : (r[key] || '');
+      return [...arr].sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * s; });
+    }
+    async function getDetail(id) { // caché: el detalle de una petición no cambia
+      if (S.detailCache[id]) return S.detailCache[id];
+      const d = await api(`/api/net/${id}?${q()}`);
+      S.detailCache[id] = d; return d;
+    }
+    async function searchIds(ids) { // baja detalles (con caché), marca revisados y añade coincidencias al conjunto
+      const term = S.netValTerm; if (!term || !ids.length) return;
+      const load = document.getElementById('nload');
+      let i = 0, done = 0;
+      const worker = async () => {
+        while (i < ids.length) {
+          const id = ids[i++]; S.netValChecked.add(id);
+          try { if (JSON.stringify(await getDetail(id)).toLowerCase().includes(term)) S.netValIds.add(id); } catch { /* una que falle no corta */ }
+          if (load) load.innerHTML = `<span class="spin"></span> buscando ${++done}/${ids.length}`;
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker)); // el socket es de a uno; 4 en vuelo con reintentos
+      if (load) load.textContent = '';
+    }
+    async function deepSearch() {
+      const term = document.getElementById('nval').value.trim().toLowerCase();
+      if (!term) { S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); paintNet(); return; }
+      S.netValTerm = term; S.netValIds = new Set(); S.netValChecked = new Set();
+      const status = document.getElementById('ncount'); if (status) status.textContent = 'buscando…';
+      await searchIds(S.net.filter((r) => (r.id || 0) > S.netClear).map((r) => r.id));
+      paintNet();
+    }
+    function renderTypes(base) { // chips de tipo con su conteo (estilo pestañas de DevTools)
+      const cont = document.getElementById('ntypes'); if (!cont) return;
+      const counts = {}; for (const r of base) { const t = typeOf(r.url); counts[t] = (counts[t] || 0) + 1; }
+      const chips = ['Todos', 'Fetch/XHR', 'Img', 'Media', 'JS', 'CSS', 'Font', 'Doc', 'Otros'];
+      cont.innerHTML = chips.map((c) => {
+        const val = c === 'Todos' ? '' : c, n = c === 'Todos' ? base.length : (counts[c] || 0);
+        return `<button class="chip${(S.netType || '') === val ? ' on' : ''}" data-type="${esc(val)}">${esc(c)}${n ? ` (${n})` : ''}</button>`;
+      }).join('');
+      cont.querySelectorAll('button.chip').forEach((b) => b.onclick = () => { S.netType = b.dataset.type; paintNet(); });
+    }
+    function paintNet() {
+      refreshDomains();
+      const base = S.net.filter(passBase);
+      renderTypes(base);
+      const rows = sortRows(base.filter((r) => !S.netType || typeOf(r.url) === S.netType));
+      const sc = (st) => `s${String(st || 0).charAt(0) || 0}`;
+      const arrow = (k) => S.netSort.key === k ? (S.netSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
+      const thh = (k, label) => `<th class="sort" data-sort="${k}">${label}${arrow(k)}</th>`;
+      const header = `<tr>${thh('id', '#')}${thh('method', 'método')}${thh('type', 'tipo')}${thh('status', 'estado')}${thh('ms', 'ms')}${thh('seen', 'hora')}${thh('url', 'URL')}</tr>`;
+      const fmtTime = (id) => S.netSeen[id] ? new Date(S.netSeen[id]).toLocaleTimeString() : '—';
+      const rowHtml = (r) => `<tr class="row ${r.id === S.netSel ? 'sel' : ''}" data-id="${r.id}">
+        <td>${r.id}</td><td>${esc(r.method)}</td><td>${esc(typeOf(r.url))}</td>
+        <td class="${sc(r.status)}">${r.status ? r.status : '<span class="muted" title="sin respuesta capturada">—</span>'}</td><td>${r.ms ?? ''}</td><td class="muted">${fmtTime(r.id)}</td>
+        <td class="url">${esc(r.url)}</td></tr>`;
+      let body;
+      if (S.netGroup) { // agrupa por dominio con una fila de cabecera por grupo
+        const groups = {};
+        for (const r of rows) { const d = baseDomain(host(r.url)) || '(sin dominio)'; (groups[d] = groups[d] || []).push(r); }
+        body = Object.keys(groups).sort().map((d) => `<tr class="grp"><td colspan="7">${esc(d)} (${groups[d].length})</td></tr>` + groups[d].map(rowHtml).join('')).join('');
+      } else body = rows.map(rowHtml).join('');
+      const tb = document.getElementById('ntb'); // solo se reemplaza el interior de la tabla; #nsc (el que scrollea) no se recrea
+      if (!tb) return;
+      tb.innerHTML = `${header}${body || '<tr><td colspan=7 class=muted>sin peticiones</td></tr>'}`;
+      tb.querySelectorAll('th.sort').forEach((th) => th.onclick = () => {
+        const k = th.dataset.sort;
+        if (S.netSort.key === k) S.netSort.dir = S.netSort.dir === 'asc' ? 'desc' : 'asc';
+        else S.netSort = { key: k, dir: (k === 'ms' || k === 'status') ? 'desc' : 'asc' };
+        paintNet();
+      });
+      tb.querySelectorAll('tr.row').forEach((tr) => tr.onclick = async () => {
+        const id = Number(tr.dataset.id); S.netSel = id;
+        tb.querySelectorAll('tr.row').forEach((x) => x.classList.toggle('sel', Number(x.dataset.id) === id));
+        openModal(`<div class="muted"><span class="spin"></span> cargando petición #${id}…</div>`);
+        let d; try { d = await getDetail(id); } catch (e) { d = { error: e.message }; }
+        if (!modalOpen() || S.netSel !== id) return; // cerraste el modal o elegiste otra fila: no pisar
+        S.netDetail = d; openModal(detailHtml(d)); bindDetail(d);
+      });
+      const c = document.getElementById('ncount'); if (c) c.textContent = `${rows.length}/${S.net.length}${S.netClear ? ' · limpiado' : ''}${S.netValIds ? ` · valor "${S.netValTerm}"` : ''}`;
+    }
+    function exportNet() {
+      const blob = new Blob([JSON.stringify(visible(), null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = `red-${S.pkg}-${Date.now()}.json`;
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    function hdrTable(list) {
+      if (!list || !list.length) return '<span class="muted">(sin cabeceras)</span>';
+      return `<table>${list.map((h) => `<tr><td class="muted" style="white-space:nowrap;vertical-align:top">${esc(h.name)}</td><td class="url">${esc(h.value)}</td></tr>`).join('')}</table>`;
+    }
+    function bodyBlock(part) {
+      const b = part && part.body;
+      if (b == null || b === '') return '<span class="muted">(sin cuerpo)</span>';
+      let text = b; try { text = JSON.stringify(JSON.parse(b), null, 2); } catch { /* no es JSON: se muestra tal cual */ }
+      const meta = [];
+      if (part.bodyBytes != null) meta.push(part.bodyBytes + ' B');
+      if (part.encoding) meta.push(esc(part.encoding));
+      if (part.truncated) meta.push('recortado');
+      return `${meta.length ? `<div class="muted" style="margin-bottom:4px">${meta.join(' · ')}</div>` : ''}<pre>${esc(text)}</pre>`;
+    }
+    function detailHtml(d) {
+      if (d && d.error) return `<h3 style="margin-top:0">Petición #${esc(S.netSel)}</h3><p class="err">${esc(d.error)}</p>`;
+      const sc = `s${String(d.status || 0).charAt(0) || 0}`, req = d.request || {}, res = d.response || {};
+      const general = `<table>
+        <tr><td class="muted" style="white-space:nowrap">URL</td><td class="url">${esc(d.url || '')}</td></tr>
+        <tr><td class="muted">método</td><td>${esc(d.method || '')}</td></tr>
+        <tr><td class="muted">estado</td><td class="${sc}">${d.status ?? '—'}</td></tr>
+        <tr><td class="muted">protocolo</td><td>${esc(d.protocol || '')}</td></tr>
+        <tr><td class="muted">duración</td><td>${d.ms != null ? d.ms + ' ms' : '—'}</td></tr></table>`;
+      return `
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+          <b>${esc(d.method || '')}</b> <span class="${sc}">${d.status ?? ''}</span>
+          <button id="copyAll">copiar JSON</button><button id="copyCurl">cURL</button><button id="copyNode">Node</button>
+        </div>
+        <div class="controls" id="dsub">
+          <button class="chip on" data-p="h">Cabeceras</button>
+          <button class="chip" data-p="q">Petición</button>
+          <button class="chip" data-p="r">Respuesta</button>
+        </div>
+        <div class="dpane" data-p="h">
+          <h4>General</h4>${general}
+          <h4>Cabeceras de la petición</h4>${hdrTable(req.headers)}
+          <h4>Cabeceras de la respuesta</h4>${hdrTable(res.headers)}
+        </div>
+        <div class="dpane" data-p="q" hidden><div class="controls"><button id="cpQ">copiar cuerpo</button></div>${bodyBlock(req)}</div>
+        <div class="dpane" data-p="r" hidden><div class="controls"><button id="cpR">copiar cuerpo</button></div>${bodyBlock(res)}</div>`;
+    }
+    function toCurl(d) { // best-effort: refleja las cabeceras/cuerpo capturados tal cual
+      const qq = (s) => `'` + String(s).replace(/'/g, `'\\''`) + `'`;
+      let c = `curl -X ${qq(d.method || 'GET')} ${qq(d.url || '')}`;
+      for (const h of (d.request && d.request.headers) || []) c += ` \\\n  -H ${qq(h.name + ': ' + h.value)}`;
+      if (d.request && d.request.body) c += ` \\\n  --data-raw ${qq(d.request.body)}`;
+      return c;
+    }
+    function toNode(d) {
+      const headers = {};
+      for (const h of (d.request && d.request.headers) || []) headers[h.name] = h.value;
+      const opts = { method: d.method || 'GET', headers };
+      if (d.request && d.request.body) opts.body = d.request.body;
+      return `const res = await fetch(${JSON.stringify(d.url || '')}, ${JSON.stringify(opts, null, 2)});\nconst text = await res.text();\nconsole.log(res.status, text);`;
+    }
+    function bindCopy(d) {
+      const b = (id, text) => { const el = document.getElementById(id); if (el) el.onclick = () => copyText(text, el); };
+      b('copyAll', JSON.stringify(d, null, 2)); b('copyCurl', toCurl(d)); b('copyNode', toNode(d));
+    }
+    function bindDetail(d) {
+      bindCopy(d);
+      document.querySelectorAll('#dsub .chip').forEach((btn) => btn.onclick = () => { // cambia de subpestaña (Cabeceras/Petición/Respuesta)
+        document.querySelectorAll('#dsub .chip').forEach((x) => x.classList.toggle('on', x === btn));
+        document.querySelectorAll('.dpane').forEach((p) => { p.hidden = p.dataset.p !== btn.dataset.p; });
+      });
+      const cp = (id, body) => { const el = document.getElementById(id); if (el) el.onclick = () => copyText(body || '', el); };
+      cp('cpQ', d.request && d.request.body); cp('cpR', d.response && d.response.body);
+    }
   },
 
   async Traza() {
@@ -234,16 +606,27 @@ const RENDER = {
 
   async Eventos(fresh) {
     if (fresh) { // controles e input: una sola vez, así no pierdes el foco ni el texto en cada poll
-      view.innerHTML = `<div class="controls">categoría <input id="cat" value="${esc(S.eventCat)}" placeholder="todas (p. ej. net)"> <button id="cg">filtrar</button></div>
+      view.innerHTML = `<div class="controls">categoría <input id="cat" value="${esc(S.eventCat)}" placeholder="todas (p. ej. net)"> <button id="cg">aplicar</button>
+        <input id="efil" placeholder="filtrar texto" size="22" value="${esc(S.eventFilter || '')}"></div>
         <div class="scroll" id="el"></div>`;
       document.getElementById('cg').onclick = () => { S.eventCat = document.getElementById('cat').value.trim(); S.events = []; S.eventSeq = 0; pollTab(); };
+      document.getElementById('efil').oninput = (e) => { S.eventFilter = e.target.value.trim(); paintEvents(); };
     }
     const j = await api(`/api/events?${q(`&after=${S.eventSeq}&limit=200${S.eventCat ? `&category=${encodeURIComponent(S.eventCat)}` : ''}`)}`);
     for (const e of j.events || []) S.events.push(e);
     if (typeof j.next === 'number') S.eventSeq = j.next;
     if (S.events.length > 800) S.events = S.events.slice(-800);
-    const rows = S.events.map((e) => `<tr><td>${e.seq}</td><td class="muted">${esc(e.category)}</td><td>${esc(e.name)}</td><td>${esc(e.text)}</td></tr>`).join('');
-    document.getElementById('el').innerHTML = `<table><tr><th>#</th><th>cat</th><th>nombre</th><th>texto</th></tr>${rows || '<tr><td colspan=4 class=muted>sin eventos</td></tr>'}</table>`;
+    paintEvents();
+
+    function paintEvents() {
+      const terms = (S.eventFilter || '').toLowerCase().split(/\s+/).filter(Boolean); // cada palabra debe aparecer (orden libre)
+      const rows = S.events.filter((e) => {
+        const hay = `${e.category || ''} ${e.name || ''} ${e.text || ''}`.toLowerCase();
+        return terms.every((t) => hay.includes(t));
+      }).map((e) => `<tr><td>${e.seq}</td><td class="muted">${esc(e.category)}</td><td>${esc(e.name)}</td><td>${esc(e.text)}</td></tr>`).join('');
+      const el = document.getElementById('el');
+      if (el) el.innerHTML = `<table><tr><th>#</th><th>cat</th><th>nombre</th><th>texto</th></tr>${rows || '<tr><td colspan=4 class=muted>sin eventos</td></tr>'}</table>`;
+    }
   },
 
   async Pantalla() {
@@ -293,10 +676,11 @@ const RENDER = {
       if (box) { box.onmouseenter = () => { hot(true); row.scrollIntoView({ block: 'nearest' }); }; box.onmouseleave = () => hot(false); box.onclick = () => select(i); }
     });
     const applyFilter = () => {
-      const f = document.getElementById('uif').value.trim().toLowerCase(), vis = document.getElementById('uivis').checked;
+      const terms = document.getElementById('uif').value.trim().toLowerCase().split(/\s+/).filter(Boolean); // cada palabra debe aparecer
+      const vis = document.getElementById('uivis').checked;
       nodes.forEach((n, i) => {
         const hay = `${n.cls || ''} ${n.viewId || ''} ${n.text || ''} ${n.desc || ''}`.toLowerCase();
-        const show = (!f || hay.includes(f)) && (!vis || n.visible !== false);
+        const show = terms.every((t) => hay.includes(t)) && (!vis || n.visible !== false);
         byId('r', i).classList.toggle('hidden', !show); byId('b', i)?.classList.toggle('dim', !show);
       });
     };
@@ -444,6 +828,21 @@ const RENDER = {
 // ---- arranque ----
 document.getElementById('pkg').onchange = (e) => { S.pkg = e.target.value; S.sess = 'live'; resetStreams(); loadSessions(); view.innerHTML = ''; pollTab(); };
 document.getElementById('sess').onchange = (e) => { S.sess = e.target.value; resetStreams(); view.innerHTML = ''; pollTab(); };
+// modo solo lectura: deshabilita relanzar/reconectar/llamar (el servidor igual los rechaza con 403)
+api('/api/config').then((c) => { S.readOnly = !!c.readOnly; if (S.readOnly) { document.getElementById('relaunch').disabled = document.getElementById('reconnect').disabled = true; } }).catch(() => {});
+document.getElementById('relaunch').onclick = async () => {
+  if (S.readOnly || !S.pkg) return;
+  if (!confirm(`¿Relanzar ${S.pkg} con TLS nativo? Se cierra y se abre de nuevo.`)) return;
+  setMsg('relanzando…');
+  try { await postAct('/api/launch', { nativeTls: '1' }); setMsg('relanzada'); resetStreams(); view.innerHTML = ''; S.rendered = null; } catch (e) { setMsg(e.message); }
+};
+document.getElementById('reconnect').onclick = async () => {
+  if (S.readOnly || !S.pkg) return;
+  const a = S.apps.find((x) => x.pkg === S.pkg) || {};
+  if (!a.pid) { setMsg('sin pid para reconectar'); return; }
+  setMsg('reconectando…');
+  try { await postAct('/api/reconnect', { pid: String(a.pid) }); setMsg('reconectada'); } catch (e) { setMsg(e.message); }
+};
 renderNav();
 pollTop();
 setInterval(pollTop, 2500);

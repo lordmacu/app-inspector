@@ -384,3 +384,28 @@ test('webview network: seconds > 50 se rechaza', async () => {
   const r = await wv(await connect(), { action: 'network', seconds: 51 });
   assert.equal(r.isError, true);
 });
+
+test('find_value codifica el texto también en origin (find-value)', async () => {
+  await (await connect()).callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'a@b c', where: 'trace' } });
+  assert.equal(srv.lines.at(-1), `find-value ${PKG} live a%40b%20c`);
+});
+
+test('net-rule con cuerpo largo: --body-len y el cuerpo crudo tras la línea (el token --body topa en 300)', async () => {
+  const c = await connect();
+  const body = 'ñ{"k":"' + 'v'.repeat(500) + '"}';
+  const r = await c.callTool({ name: 'inspector_rule', arguments: { pkg: PKG, kind: 'net', action: 'add', httpMethod: 'GET', pattern: 'cfg', body } });
+  assert.ok(!r.isError, text(r));
+  assert.equal(srv.lines.at(-1), `net-rule ${PKG} GET cfg --body-len ${Buffer.byteLength(body)}`);
+  assert.equal(srv.bodies.at(-1).toString('utf8'), body);
+});
+
+test('esquemas zod con los límites del servidor: bp depth, ids, trace include, call args', async () => {
+  const c = await connect();
+  const bad = async (name, args) => { let r; try { r = await c.callTool({ name, arguments: { pkg: PKG, ...args } }); } catch { return true; } return r.isError === true; };
+  assert.ok(await bad('inspector_breakpoint', { action: 'frame', parkId: 1, depth: 256 }));
+  assert.ok(await bad('inspector_breakpoint', { action: 'clear', id: 65535 }));
+  assert.ok(await bad('inspector_rule', { kind: 'value', action: 'clear', id: 65535 }));
+  assert.ok(await bad('inspector_trace', { session: 1, include: Array(9).fill('a.b') }));
+  assert.ok(await bad('inspector_trace', { session: 1, include: ['a b'] }));
+  assert.ok(await bad('inspector_call', { method: 'a.B.c', args: ['x'.repeat(3600)] }));
+});
