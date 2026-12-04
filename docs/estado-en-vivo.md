@@ -2,6 +2,8 @@
 
 Vigilar el estado de una app Android mientras corre: qué valor tiene ahora, qué lo cambió, cuál era el anterior y dónde nació un valor. Cubre campos Java, contenedores estándar (StateFlow, LiveData, Compose) y memoria nativa. Sirve igual desde el CLI (`inspector state`), el MCP (`inspector_state`) y la pestaña "Estado" del panel web.
 
+Contenido: [0 Receta para agentes](#0-receta-para-agentes) · [1 Qué hace](#1-qué-hace) · [2 Vigilar campos](#2-vigilar-campos) · [3 Historial](#3-historial-valor-anterior-y-agrupados) · [4 Búsqueda](#4-búsqueda) · [5 Límites](#5-límites) · [6 Contenedores](#6-contenedores-estándar) · [7 ¿Quién lo tiene?](#7-quién-lo-tiene) · [8 Memoria nativa](#8-memoria-nativa) · [9 Cómo funciona por dentro](#9-cómo-funciona-por-dentro) · [10 Panel web](#10-panel-web-pestaña-estado)
+
 ## 0. Receta para agentes
 
 Qué hacer, en orden, según lo que pida el usuario. Los ejemplos son llamadas MCP; el CLI equivalente es `inspector state <pkg> <acción> …` (secciones 2-8).
@@ -201,3 +203,143 @@ inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
 - Ejemplo con la fixture: el escenario `estado-nativo` loguea `estado-nativo dir=0x…` (la dirección de `fx_estado` en `libcronet_fx.so`) y escribe 1..50 cada 100 ms; `tools\e2e-state.ps1 -Fase 3` lo valida con sondeo (y con `-Hw` en un teléfono real).
 - Medido en el Redmi: `--hw` sobre `fx_estado` da valor final `32000000`, 50 cambios y escritor `libcronet_fx.so+0x1774`; con 4 vigilancias `--hw` armadas la quinta responde "sin ranura de depuración libre…"; el hilo `insp-statepoll` con `--poll 100` queda en ~0 % de CPU en `top -H`. `perf_event_paranoid` vuelve a su valor al arrancar el siguiente daemon si el anterior murió sin salir (SIGTERM).
 - Si el daemon se mata (SIGTERM), `perf_event_paranoid` queda en -1 hasta el próximo arranque del daemon: vuelve a arrancarlo (o reinicia el teléfono) para restaurarlo.
+
+## 9. Cómo funciona por dentro
+
+Esta sección explica el camino de un cambio, de la app a tu pantalla. No hace falta para usar la función; sirve para entender las respuestas raras. Los números salen del código (`agent/src/state*.cpp`, `app/.../state/*.kt`).
+
+### 9.1 El camino de un dato
+
+```
+ PROCESO DE LA APP (agente, C++)
+ ┌────────────────────────────────────────────────────────────────────┐
+ │ campos Java      JVMTI FieldModification (solo campos vigilados)   │
+ │ contenedores     ganchos dinámicos de categoría "state"            │
+ │ memoria nativa   watchpoint perf (hw)  o  hilo insp-statepoll      │
+ │          │                                                         │
+ │          ▼                                                         │
+ │ AGRUPADOR: máx. 50 eventos/s por (vigilancia, objeto, campo);      │
+ │ lo que sobra se cuenta ("grouped") y la última escritura sale      │
+ │ siempre al cerrar la ventana de 1 s                                │
+ │          │  trama HOOK (categoría state)                           │
+ └──────────┼─────────────────────────────────────────────────────────┘
+            ▼   ids de vigilancia: 0x4000+ contenedores
+ APP INSPECTOR                      0x7000+ campos, 0x7100+ nativas
+ guarda cada HOOK en la base de la sesión (tabla `hooks`, categoría state)
+            │
+            ▼   socket de consultas: state · state-history · state-search
+ CLI (`inspector state`) · MCP (`inspector_state`) · panel web (pestaña Estado)
+```
+
+- Lo que ves es **lo que quedó en la base de la sesión**. Las consultas no hablan con la app: leen esa base. Por eso `current`, `history` y `search` también sirven con la app muerta (con una sesión pasada: `--session`). Alta y baja de vigilancias sí van a la app (9.2).
+- Cada trama HOOK lleva: hora del agente, hilo, id de vigilancia, fase (0 = valor leído sin que nadie escribiera, 1 = cambio), objeto, y los valores. En campos: valor nuevo, nombre del campo, clase del dueño y escritor. En nativo: los bytes, la ubicación y el escritor. Al final, siempre, el contador de agrupados.
+- Los ids de cable: `0x4000+` son los contenedores (ganchos dinámicos), `0x7000+` los campos (tope del agente: 256) y `0x7100+` las nativas (tope: 32). El tope por app que pone el Inspector es 32 (§1).
+
+### 9.2 Vida de una vigilancia
+
+1. **Se guarda por app.** `watch` (CLI, MCP o panel) la escribe en un archivo del Inspector (`state-<pkg>.txt`). Máx. **32** por app; repetir la misma clave la reemplaza. Lo mismo el interruptor `frameworks`.
+2. **Viaja en el arranque.** Al lanzar la app con el Inspector, las vigilancias de campo van en el archivo de arranque (líneas `watch clase|campo|firma|`, con nombres ofuscados si hay mapping) y también `frameworks on` si está encendido. Las nativas **no** van en ese archivo: se mandan por comando al conectar.
+3. **Se arma al cargar el agente.** El agente lee esas líneas dentro de `VMInit`, antes de `Application.onCreate`. En un teléfono real el agente entra durante `bindApplication` (`am start --attach-agent-bind`) solo si la API es >= 28 **y** `ro.debuggable=1`. Si no, el daemon cae al attach tardío: la app ya corre y las escrituras tempranas (`<clinit>`, `Application.onCreate`) no se ven. En el emulador entra con `wrap`.
+4. **Clase aún no cargada = pendiente.** El agente escanea las clases cargadas. Si la clase no está, deja la vigilancia como pendiente y la arma cuando JVMTI avisa `ClassPrepare` de esa clase. Si la clase está pero no tiene ese campo, responde error ("el campo … no está declarado en …").
+5. **Se agrega y se quita en vivo.** Con la app corriendo, `state watch` / `unwatch` / `frameworks` se aplican al instante. Sin sesión viva queda guardado y se aplica al relanzar.
+6. **Al reconectar se reenvían, sin duplicar.** Cada vez que el Inspector se conecta al agente (AGENT_CAPS), manda de nuevo todas las vigilancias guardadas. El agente identifica una vigilancia por (clase, campo, firma) o por (módulo, valor, modo y largo), así que reenviar la misma da el mismo id.
+7. **Una baja no libera el id.** Una vigilancia quitada queda inactiva y su id no se vuelve a dar a otra, porque ya pudo emitir eventos y la historia los usa. (La única excepción: un alta que falló antes de emitir.)
+
+Qué significan `applied` y `status` en la respuesta de `watch`:
+
+| `applied` | `status` | Qué pasó |
+|---|---|---|
+| `now` | `instalada` | El agente la armó ya. Los eventos empiezan a llegar. |
+| `now` | `se armará al cargar su clase` | Aceptada, pero la clase no está cargada: queda pendiente (paso 4). |
+| `now` | un mensaje de error | El agente la rechazó (campo inexistente, sin ranura de hardware, módulo no cargado…). Sigue guardada, y se reintenta al relanzar o reconectar. |
+| `relaunch` | `guardada (se aplica al relanzar la app)` | No hay sesión viva (o el agente no contestó a tiempo). Se aplicará en el próximo arranque o conexión. |
+
+En `state list`, el `status` de cada vigilancia pasa por: `guardada` (sin sesión) → `instalada` o `se armará al cargar su clase` (la app la tiene) → `activa` (ya llegó al menos un evento de ese campo). Una vigilancia `Clase.*` se marca `activa` con el primer evento de cualquier campo de la clase.
+
+### 9.3 Identidad y valores
+
+- **Objeto (`obj`)**: es una **etiqueta JVMTI** que el agente le pone a la instancia la primera vez que la ve. No es el hash. Es estable mientras la app siga viva y conectada; tras reconectar, la misma instancia puede salir con otro número (§7). Un campo estático sale con `obj` 0.
+- **Valor**: texto ya formateado. Cadenas entre comillas (con `…` si se cortaron; el tope es 4096 bytes), números tal cual, caracteres entre apóstrofes, objetos como `Clase@hash` (nombre simple de la clase, con el nombre real si hay mapping, y el hash en hex), arreglos como `Clase[largo]@hash`.
+- **Nativo**: el valor son los bytes en el orden de la memoria (little-endian) como hex, hasta 4096 bytes (`…` si hay más). Un `uint32` 50 es `32000000`. Una región que no se pudo leer sale como no legible.
+- **Valor anterior (`prev`)**: el agente **no** lo manda. El Inspector lo reconstruye: usa el último valor visto de esa (vigilancia, objeto, campo) dentro de la consulta y, si es el primer evento de la página, lo busca hacia atrás en la base (hasta 50 000 eventos antes y dentro del plazo). Si no encuentra nada, `prev` es `null` (el panel muestra `—`).
+- **`changes`** (en `current`) = suma de (1 + agrupados) de todos los eventos que no son lectura inicial. Cuenta también lo que el agrupador resumió. El **valor actual** es siempre el del último evento, exacto, aunque se hayan agrupado los intermedios.
+- **Hora**: el agente usa su reloj monotónico (`CLOCK_MONOTONIC`). Al consultar, el Inspector lo convierte a hora de pared (ms) con el mismo reloj de su lado. Dos límites: ese reloj no avanza en reposo profundo (la hora puede salir más tarde que la real), y un evento de otro arranque del dispositivo no tiene hora válida (`ts: null`).
+- **Escritor**: el método (campo Java: el que hizo el `putfield`; contenedor: el llamador, ver §6; nativo hw: `lib.so+0xOFF`; nativo sondeo: vacío). Con mapping sale con nombres reales; si varios métodos ofuscados comparten nombre sale una lista `(ambiguo)`.
+
+### 9.4 Contenedores por dentro
+
+- Son **ganchos dinámicos** (los mismos de `hooks`) de categoría `state`, no vigilancias de campo. Los métodos que se enganchan están listados en §6; la lista puede cambiar entre versiones.
+- Cada gancho emite solo el evento de **entrada** del método (fase 1 = cambio) con el valor que recibe, el objeto `this` y el escritor. No emiten la lectura inicial.
+- El **escritor** es el método que llamó al contenedor, tomado de la pila de la app en el momento (detalle en §6).
+- **Agregación por nombre**: varios ganchos distintos (por ejemplo `setValue` y `compareAndSet` de un `StateFlow`) comparten un mismo nombre de vigilancia (`state.flow`). El agrupador del agente los cuenta juntos (mismo tope de 50/s por nombre y objeto) y el Inspector los junta bajo el primer id. Objetos distintos del mismo tipo son filas distintas.
+- **Interruptor por app**, apagado por defecto. Al encenderlo el Inspector manda `frameworks on` al agente y la lista de ganchos (`HOOKS_ADD`). Con la app ya corriendo se aplica al instante; apagarlo deja de emitir, pero lo que ya estaba pendiente en el agrupador se termina de enviar.
+- **Mapping (R8)**: los ganchos del preset se traducen a los nombres ofuscados antes de mandarlos. Se prueba, en orden: el método traducido; el método "hospedado" (R8 fusionó la clase en otra y el método sigue ahí); y, para `LiveData`, la clase base. Lo que no se puede enganchar queda en el resumen `frameworksStatus` de `state list` ("omitidos…" o "no encontrados…").
+- **Qué pierde una app release**: lo que R8 inlineó o quitó no existe como método y no se puede enganchar; ese contenedor no emite. El detalle de qué sobrevive y qué no está en §6.
+- Necesitan que el agente pueda leer `this` (capacidad de variables locales de JVMTI). Si el dispositivo no la da, el Inspector avisa que los contenedores no están disponibles y el resto sigue.
+
+### 9.5 Nativo por dentro
+
+- **`--hw`**: un watchpoint de hardware (`perf_event_open`, `HW_BREAKPOINT_W`) en cada hilo del proceso. Los hilos nuevos se enganchan al revisar cada ~250 ms. Al llegar una muestra, el agente lee los bytes **en ese momento** (puede ser un valor posterior si hubo varias escrituras seguidas; el valor final es exacto) y busca el módulo del `pc` para formar `lib.so+0xOFF`. Límites: 1, 2, 4 u 8 bytes alineados. La CPU da ~4 watchpoints en total, compartidos con `native-hook --hw` (la tabla propia del agente tiene 8 entradas, pero la CPU se acaba antes). Si no queda ranura, el error lo dice.
+- **`--poll ms`** (el modo por omisión): **un solo hilo** del agente, `insp-statepoll`, lee todas las regiones con `process_vm_readv` cada `ms` (por defecto 100, entre 20 y 60 000). La primera lectura sale como línea base (fase 0) para que el primer cambio real traiga su diff. Después solo emite cuando los bytes cambian. No ve escrituras intermedias entre dos lecturas y no conoce al escritor. Si la región deja de leerse, a la 50ª lectura fallida seguida lo anota en el log del agente.
+- Alta: el agente comprueba que el rango esté mapeado y sea legible (y que la dirección esté alineada, en hw) antes de aceptarla; si no, error en español. Una misma ubicación con otro largo o modo es **otra** vigilancia.
+- Ids `0x7100 + i`; no se reutilizan dentro de una sesión (§9.2, punto 7).
+
+### 9.6 Costos y límites
+
+- **Campos Java**: mientras haya alguna vigilancia de campo armada, el agente tiene encendido el evento `FIELD_MODIFICATION` de JVMTI y ART desoptimiza la app (más lenta, posible jank). Cuando quitas la última, el evento se apaga. Mide el jank en §5.
+- **Agrupador**: sigue como máximo 4096 claves (vigilancia, objeto, campo) a la vez. Si se llena, los eventos que no caben se cuentan como descartados (no hay error visible).
+- **Lectura inicial** (`--initial`): hasta 256 instancias por clase y 1024 valores en total por lectura; lo que pasa de ahí se omite (queda en el log del agente).
+- **Consultas** (siempre del lado del Inspector, con memoria acotada):
+  - `current`: lee la base en páginas de 100 (máx. 128). Guarda lo ya sumado de hasta 8 sesiones, para que cada llamada lea solo lo nuevo.
+  - `history`: páginas de 100 filas de la base; `--limit` 1..2000 (por omisión 200). `next` dice desde dónde seguir.
+  - `search`: recorre hacia adelante sin cargar la sesión entera; guarda como mucho unos 4 millones de caracteres de "último valor por clave" para dar el `prev`; `--limit` 1..500 (por omisión 50).
+  - **Plazo de 5 s por llamada** en las tres. Si se vence, la respuesta sale con `truncated: true`: en `history`, sigue con `--after <next>`; en `search`, con `--after <scannedTo>`; en `current`, repite la llamada (cada una avanza y los `changes` son una cota inferior hasta que termina).
+- El resto de límites (32 vigilancias, 50/s, 4 KiB de sondeo…) están en §5.
+
+## 10. Panel web: pestaña "Estado"
+
+El panel es la misma información en el navegador, para mirar sin escribir comandos.
+
+### 10.1 Abrirlo
+
+- Solo: `node tools/inspector-cli/bin/web.js [--serial s] [--port n] [--read-only]`. Imprime `Panel del Inspector: http://127.0.0.1:<puerto>`. Sin `--port`, elige uno libre.
+- Con el servidor MCP: `mcp.js --web [puerto]` (o `APP_INSPECTOR_WEB=1`); la URL sale por stderr como `panel web: …`.
+- Solo escucha en `127.0.0.1`. Es el mismo panel de todas las pestañas: arriba eliges **app** y **sesión** (`live` o una pasada) y abres la pestaña **Estado**. Se actualiza solo cada ~1,5 s.
+- **Modo solo lectura** (`--read-only`, o `APP_INSPECTOR_READ_ONLY=1`, o el `--read-only` del MCP): el servidor rechaza con 403 las acciones, y el panel deja desactivados los botones **vigilar**, **vigilar memoria**, **quitar** y el interruptor de contenedores. Seguir mirando, buscar, abrir líneas de tiempo y **¿quién lo tiene?** funcionan.
+
+### 10.2 Recorrido de la pestaña
+
+De arriba abajo:
+
+1. **Filtro** ("filtrar (id, campo, dueño, valor, escritor)"): filtra la tabla mientras escribes. Varias palabras = todas deben aparecer. No toca la base ni busca nada nuevo.
+2. **buscar en todo el historial**: usa el texto del mismo cuadro. Ver 10.4.
+3. **Vigilar un campo**: cuadro `Clase.campo o Clase.*` (nombre completo, p. ej. `com.app.Sesion.token`), casilla **lectura inicial** (emite además el valor actual de las instancias existentes; ver `--initial` en §2) y botón **vigilar**. Un error (tope, nombre inválido…) sale en rojo arriba a la derecha.
+4. **contenedores estándar**: casilla que enciende o apaga StateFlow, LiveData y Compose para esa app (§6). El panel **no** muestra el resumen de contenedores (el "5 instalados" o los que faltan): ese texto está en `inspector state <pkg> list` (campo `frameworksStatus`).
+5. **Vigilar memoria nativa**: `mód+0xOFF o 0xDIR` (destino), `bytes` (largo), lista **sondeo / hardware** y `ms` (periodo del sondeo, por omisión 100; en hardware no se usa), botón **vigilar memoria**. Reglas de §8.
+6. **La tabla**, una fila por (vigilancia, objeto, campo):
+
+   | Columna | Qué es |
+   |---|---|
+   | vigilado | El id (`Clase.campo`, `state.flow`, `lib.so+0x10`…). El triángulo dice si la línea de tiempo está abierta. |
+   | obj | `#` y la etiqueta del objeto (§9.3). |
+   | valor actual | El último valor visto, exacto. En nativo, hex. |
+   | cambios | `changes`: cuántas escrituras hubo, contando las agrupadas. |
+   | última | Hora del último cambio (`—` si no hay hora válida). |
+   | escritor | Quién hizo el último cambio. |
+   | (botones) | **¿quién lo tiene?** y **quitar**. |
+
+   Las vigilancias que todavía no tienen ningún evento aparecen igual, abajo, con su estado en vez de datos ("se armará al cargar su clase", "guardada"…) y solo el botón **quitar**.
+7. **Línea de tiempo**: haz clic en una fila para abrirla (otro clic la cierra). Cada línea: `#seq`, hora, `anterior → nuevo`, hilo, escritor y, si hubo, `(N cambios agrupados)`. Si el valor anterior no se conoce, sale `—`. En nativo, además, `[+0xOFF viejo → nuevo]` con los tramos que cambiaron. Se cargan 200 por página; si hay más, aparece el botón **más**. Mientras la línea esté abierta y al día, cada refresco suma lo nuevo al final (guarda las últimas 2000 filas).
+8. **¿quién lo tiene?**: pide el dueño del objeto (`owner`, §7) y lo muestra bajo la fila: clase, handle, tipo de referencia y camino. Necesita sesión viva. "sin referentes" = nadie lo retiene (o ya se liberó).
+
+### 10.3 Quitar y cambiar de app o sesión
+
+**quitar** hace lo mismo que `state <pkg> unwatch <id>`: borra la vigilancia de lo guardado y, si hay sesión viva, del agente. Al cambiar de app o de sesión las líneas de tiempo abiertas se cierran.
+
+### 10.4 Buscar en todo el historial
+
+- Escribe en el cuadro del filtro y pulsa **buscar en todo el historial**. Busca sin distinguir mayúsculas, hasta 50 coincidencias, en los valores nuevos, los anteriores y los nombres (id, campo, dueño, escritor) de toda la sesión, no solo lo visible en la tabla.
+- Aparece el bloque **Coincidencias en el historial (N)**: `seq`, vigilancia, objeto, `anterior → nuevo`, escritor y **dónde** coincidió (`nuevo`, `anterior` o `nombre`). `N` es el total, aunque solo se listen 50.
+- Haz clic en una coincidencia: el panel resalta la fila de esa vigilancia y objeto y abre su línea de tiempo empezando justo en ese evento.
+- Si el título dice "recortado", la búsqueda se quedó sin plazo (§9.6): aparece **seguir buscando**, que continúa desde `scannedTo` y suma las coincidencias nuevas a la lista.
+- Si esta versión del Inspector no soporta la búsqueda, el bloque muestra el motivo en gris en vez de resultados.
