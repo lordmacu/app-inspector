@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
 import { ops, encIv } from './ops.js';
-import { InspectorError, listDevices, resolveSerial } from './transport.js';
+import { InspectorError, listDevices } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
@@ -145,7 +145,7 @@ async function deviceRun(a, ctx) {
   const devices = await listDevices();
   if (a.action === 'list') {
     let active = ctx.device.serial, note;
-    if (!active) { try { active = await resolveSerial(); } catch (e) { active = null; note = e.message; } }
+    if (!active) { try { active = await ctx.getSerial(); } catch (e) { active = null; note = e.message; } }  // con uno solo, queda elegido
     return { active, devices, ...(note ? { note } : {}) };
   }
   if (!a.serial) throw usage('inspector_device use necesita serial');

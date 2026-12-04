@@ -512,3 +512,11 @@ test('inspector_help estado incluye el tipo del dispositivo activo', async () =>
     assert.equal(j.device.kind, 'emulador');
   });
 });
+
+test('inspector_device list con varios y ninguno elegido sugiere inspector_device use', async () => {
+  await withAdb('nla device X;nlb device Y', async () => {
+    const j = JSON.parse(text(await dev(await connect({ serial: undefined, verify: false }), { action: 'list' })));
+    assert.equal(j.active, null);
+    assert.match(j.note, /inspector_device use/);
+  });
+});
