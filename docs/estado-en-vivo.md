@@ -36,7 +36,7 @@ Qué hacer, en orden, según lo que pida el usuario. Los ejemplos son llamadas M
 4. Línea de tiempo: `{"tool":"inspector_state","pkg":"com.app","action":"history","target":"com.app.Sesion.token"}`. Pagina pasando `next` como `after`, y filtra un objeto con `obj`.
 5. Al terminar, `unwatch` con `target` = el id. Con vigilancias de campo armadas, ART desoptimiza la app y la hace más lenta.
 
-**Variante con la app ya abierta**: `watch` con `initial:true` responde `applied:"now"` y emite el valor actual de las instancias que ya existen. No hay historia anterior a ese momento. Si la clase aún no se cargó, el estado es "se armará al cargar su clase" o "pendiente: la clase aún no se cargó", y se arma sola cuando la app la usa.
+**Variante con la app ya abierta**: `watch` con `initial:true` responde `applied:"now"` y emite el valor actual de las instancias que ya existen. No hay historia anterior a ese momento. Si la clase aún no se cargó, el estado es "se armará al cargar su clase", y se arma sola cuando la app la usa.
 
 ### 0.4 Receta B: contenedores estándar (StateFlow, LiveData, Compose)
 
@@ -64,7 +64,7 @@ Lo que no se ve:
 
 - `applied`: `"now"` = armada en la sesión viva; `"relaunch"` = guardada, se aplica al próximo arranque con el Inspector.
 - `status`:
-  - en `watch`: "instalada", "pendiente: la clase aún no se cargó" o "guardada (se aplica al relanzar la app)";
+  - en `watch`: "instalada", "se armará al cargar su clase" o "guardada (se aplica al relanzar la app)";
   - en `list`: "activa" = ya llegaron eventos.
 - `changes`: total de escrituras, contadas las agrupadas. Por encima de 50 cambios/s por objeto y campo, `history` muestra una fila con `grouped` = N en vez de N filas. **`value` siempre es el valor actual exacto.**
 - `prev → value`: valor anterior y nuevo. `prev` es `null` en el primer cambio.
@@ -259,9 +259,9 @@ En `state list`, el `status` de cada vigilancia pasa por: `guardada` (sin sesió
 ### 9.3 Identidad y valores
 
 - **Objeto (`obj`)**: es una **etiqueta JVMTI** que el agente le pone a la instancia la primera vez que la ve. No es el hash. Es estable mientras la app siga viva y conectada; tras reconectar, la misma instancia puede salir con otro número (§7). Un campo estático sale con `obj` 0.
-- **Valor**: texto ya formateado. Cadenas entre comillas (con `…` si se cortaron; el tope es 4096 bytes), números tal cual, caracteres entre apóstrofes, objetos como `Clase@hash` (nombre simple de la clase, con el nombre real si hay mapping, y el hash en hex), arreglos como `Clase[largo]@hash`.
-- **Nativo**: el valor son los bytes en el orden de la memoria (little-endian) como hex, hasta 4096 bytes (`…` si hay más). Un `uint32` 50 es `32000000`. Una región que no se pudo leer sale como no legible.
-- **Valor anterior (`prev`)**: el agente **no** lo manda. El Inspector lo reconstruye: usa el último valor visto de esa (vigilancia, objeto, campo) dentro de la consulta y, si es el primer evento de la página, lo busca hacia atrás en la base (hasta 50 000 eventos antes y dentro del plazo). Si no encuentra nada, `prev` es `null` (el panel muestra `—`).
+- **Valor**: texto ya formateado. Cadenas entre comillas (con `…` si se cortaron; el tope es el menor entre el límite vigente de cadenas y 4096 bytes), números tal cual, caracteres entre apóstrofes, objetos como `Clase@hash` (nombre simple de la clase, con el nombre real si hay mapping, y el hash en hex), arreglos como `Clase[largo]@hash`.
+- **Nativo**: el valor son los bytes en el orden de la memoria (little-endian) como hex, hasta 4096 bytes (`…` si hay más; en realidad min(límite vigente, 4096)). Un `uint32` 50 es `32000000`. Una región que no se pudo leer sale como no legible.
+- **Valor anterior (`prev`)**: el agente **no** lo manda. El Inspector lo reconstruye: usa el último valor visto de esa (vigilancia, objeto, campo) dentro de la consulta y, si es el primer evento de la página, lo busca hacia atrás en la base (hasta 50 000 filas (`seq`) de la tabla de ganchos hacia atrás y dentro del plazo). Si no encuentra nada, `prev` es `null` (el panel muestra `—`).
 - **`changes`** (en `current`) = suma de (1 + agrupados) de todos los eventos que no son lectura inicial. Cuenta también lo que el agrupador resumió. El **valor actual** es siempre el del último evento, exacto, aunque se hayan agrupado los intermedios.
 - **Hora**: el agente usa su reloj monotónico (`CLOCK_MONOTONIC`). Al consultar, el Inspector lo convierte a hora de pared (ms) con el mismo reloj de su lado. Dos límites: ese reloj no avanza en reposo profundo (la hora puede salir más tarde que la real), y un evento de otro arranque del dispositivo no tiene hora válida (`ts: null`).
 - **Escritor**: el método (campo Java: el que hizo el `putfield`; contenedor: el llamador, ver §6; nativo hw: `lib.so+0xOFF`; nativo sondeo: vacío). Con mapping sale con nombres reales; si varios métodos ofuscados comparten nombre sale una lista `(ambiguo)`.
@@ -275,7 +275,7 @@ En `state list`, el `status` de cada vigilancia pasa por: `guardada` (sin sesió
 - **Interruptor por app**, apagado por defecto. Al encenderlo el Inspector manda `frameworks on` al agente y la lista de ganchos (`HOOKS_ADD`). Con la app ya corriendo se aplica al instante; apagarlo deja de emitir, pero lo que ya estaba pendiente en el agrupador se termina de enviar.
 - **Mapping (R8)**: los ganchos del preset se traducen a los nombres ofuscados antes de mandarlos. Se prueba, en orden: el método traducido; el método "hospedado" (R8 fusionó la clase en otra y el método sigue ahí); y, para `LiveData`, la clase base. Lo que no se puede enganchar queda en el resumen `frameworksStatus` de `state list` ("omitidos…" o "no encontrados…").
 - **Qué pierde una app release**: lo que R8 inlineó o quitó no existe como método y no se puede enganchar; ese contenedor no emite. El detalle de qué sobrevive y qué no está en §6.
-- Necesitan que el agente pueda leer `this` (capacidad de variables locales de JVMTI). Si el dispositivo no la da, el Inspector avisa que los contenedores no están disponibles y el resto sigue.
+- Necesitan que el agente pueda leer `this` (capacidad de variables locales de JVMTI). Si el dispositivo no la da, el agente solo lo anota en su log y no anuncia la capacidad de contenedores (bit 1024). Con un agente actual (anuncia los comandos de estado, bit 512, pero no el 1024) el Inspector responde "Este dispositivo no permite vigilar contenedores…"; "Relanza la app para vigilar contenedores" sale solo con un agente más viejo. El resto sigue funcionando.
 
 ### 9.5 Nativo por dentro
 
