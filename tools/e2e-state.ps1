@@ -5,8 +5,9 @@
 #  (2b) escritura temprana de Application.onCreate (Config.modo="fx-app") capturada sin esperar a nada.
 #  (4) reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva (contador 20, token 3); la vieja conserva 10000 y 3; sin cortes a mitad de corrida (ver comentario).
 #  (5) state list: todas activas.
-# Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
-param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare)
+#  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
+# Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
+param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -15,9 +16,10 @@ $adb = "$sdk\platform-tools\adb.exe"
 $insp = 'com.lordmacu.inspector'
 $pkg = 'com.lordmacu.fixture'
 $E = 'com.lordmacu.fixture.estado'
-$owner = 't15'
+$owner = if ($Fase -eq 3) { 't24' } else { 't15' }
 $res = [ordered]@{}
 $leased = $false
+$script:NativeId = $null
 $a11yPrev = $null
 $script:Serial = $Serial
 
@@ -50,6 +52,40 @@ function StartScenario([string]$extra) {
     return (WaitLog 'estado listo' 120)
 }
 
+# Fase 3: memoria nativa. Primera corrida: carga la lib y loguea la direccion; se vigila; segunda corrida escribe 1..50 con la vigilancia armada.
+function Fase3 {
+    $hw = $Hw
+    $mode = if ($hw) { '--hw' } else { '--poll 20' }
+    Sh "am force-stop $pkg" | Out-Null
+    $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
+    $res['(0) app-launch'] = ($r -match '"started":true')
+    & $adb -s $script:Serial logcat -c | Out-Null
+    Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado-nativo" | Out-Null
+    $res['(1) escenario estado-nativo (1a corrida)'] = (WaitLog 'scenario-done estado-nativo' 60)
+    $log = ((& $adb -s $script:Serial logcat -d -s fixture:I) -join "`n")
+    $dir = if ($log -match 'estado-nativo dir=(0x[0-9a-f]+)') { $Matches[1] } else { $null }
+    Write-Host "dir de fx_estado: $dir"
+    $res['(1) direccion de fx_estado logueada'] = ($null -ne $dir)
+    $r = Show "state watch-native $dir 4 $mode" (Ctl (@('state', $pkg, 'watch-native', $dir, '4') + $mode.Split(' ')))
+    $res['(2) watch-native aceptado'] = ($r -notmatch '^err' -and $r -match '"status":"instalada"')
+    $res['(2) vigilancia nativa armada'] = (WaitWatchesInstalled 1 30)
+    & $adb -s $script:Serial logcat -c | Out-Null
+    Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado-nativo" | Out-Null
+    $res['(3) escenario estado-nativo (2a corrida)'] = (WaitLog 'scenario-done estado-nativo' 60)
+    Start-Sleep -Seconds 2
+    $live = Live
+    $wl = @($live.watches) | Select-Object -First 1
+    $o = if ($wl) { @($wl.objects) | Select-Object -First 1 } else { $null }
+    Write-Host ("live: " + ($o | ConvertTo-Json -Compress))
+    $script:NativeId = if ($wl) { $wl.id } else { $null }
+    $res['(3) valor final 32000000 (50 en LE)'] = ($null -ne $o -and "$($o.value)".Trim('"') -eq '32000000')
+    $res['(3) cambios >= 40'] = ($null -ne $o -and [long]$o.changes -ge 40)
+    $h = Json (Show 'state-history' (Ctl @('state-history', $pkg, 'live', $script:NativeId)))
+    $rows = @($h.rows)
+    $res['(3) filas con diff'] = ($rows.Count -ge 40 -and @($rows | Where-Object { $_.diff }).Count -ge 40)
+    if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+$' }).Count -ge 40) }
+}
+
 try {
     if (-not $Serial) {
         $leased = $true
@@ -80,6 +116,8 @@ try {
 
     # (1) vigilar antes de lanzar (nombres reales; el agente recibe los ofuscados)
     Sh "am force-stop $pkg" | Out-Null
+    $ids = @()
+    if ($Fase -eq 3) { Fase3 } else {
     $ids = @("$E.Sesion.token", "$E.Sesion.contador", "$E.Config.modo", "$E.Tardia.valor")
     $applied = $true
     foreach ($id in $ids) { $r = Show "state watch $id" (Ctl @('state', $pkg, 'watch', $id)); if ($r -notmatch '"applied":"relaunch"') { $applied = $false } }
@@ -150,9 +188,11 @@ try {
     $w = @($l.watches)
     $res['(5) state list: 4 vigilancias, un watchId distinto cada una'] = ($w.Count -eq 4 -and @($w.watchId | Sort-Object -Unique).Count -eq 4)
     $res['(5) todas activas'] = ($w.Count -gt 0 -and @($w | Where-Object { $_.status -ne 'activa' }).Count -eq 0)
+    }
 }
 catch { Write-Host "ERROR: $_"; $res['Sin errores del script'] = $false }
 finally {
+    try { if ($script:NativeId) { [void](Ctl @('state', $pkg, 'unwatch', $script:NativeId)) } } catch { }
     try { foreach ($id in $ids) { [void](Ctl @('state', $pkg, 'unwatch', $id)) } } catch { }
     try {
         if ($null -ne $a11yPrev) {

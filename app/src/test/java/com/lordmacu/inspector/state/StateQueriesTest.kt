@@ -199,4 +199,14 @@ class StateQueriesTest {
         assertTrue(j, j.contains("\"diff\":[{\"off\":1,\"old\":\"02\",\"new\":\"09\"}]"))
         assertTrue(j, j.contains("\"diff\":[]"))
     }
+
+    @Test fun nativeWriterKeepsAgentTextWithoutRetrace() {
+        val h = Hook(1, 1, 0x7100, 1, 0, listOf(WireValue.Bytes(byteArrayOf(1, 2, 3, 4), false, 4), s("lib.so+0x10"), s("libx.so+0x1774"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7100, "state", "libx.so+0x10"), h))
+        val j = StateQueries.historyJson(st, id, null, "libx.so+0x10", null, 0, 10)
+        assertTrue(j, j.contains("\"writer\":\"libx.so+0x1774\""))
+        val c = StateQueries.currentJson(st, id, null)
+        assertTrue(c, c.contains("\"writer\":\"libx.so+0x1774\""))
+    }
 }
