@@ -70,6 +70,21 @@ PollClock::time_point stateNativePollRound(std::vector<NativePoll>& polls, PollC
   return next;
 }
 
+StateReply stateNativeAddSequence(bool& defReg, const NativeAddOps& o) {
+  std::string err = o.arm();
+  if (!err.empty()) { o.undo(); return {4, 0, err}; }
+  if (!defReg) {  // una reactivada que ya registro su definicion (mismo id, mismo nombre) no la repite
+    if (!o.registerDef()) {
+      o.disarm();
+      o.undo();
+      return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
+    }
+    defReg = true;
+  }
+  o.activate();
+  return {};
+}
+
 void stateNativeHookFrame(std::vector<uint8_t>& out, uint64_t ts, uint32_t tid, uint16_t wireId, uint64_t addr,
                           const uint8_t* p, size_t n, std::string_view loc, std::string_view writer, uint8_t phase) {
   WireWriter w(out);

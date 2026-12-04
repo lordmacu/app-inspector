@@ -154,3 +154,56 @@ TEST_CASE("sondeo: una vuelta del hilo sondea solo lo vencido y devuelve el prox
   CHECK(ran == std::vector<int>{2});
   CHECK(next == t0 + std::chrono::milliseconds(50));
 }
+
+namespace {
+// Registro de lo que hizo la secuencia de alta, con el resultado de cada paso configurable.
+struct AddRun {
+  std::string armErr; bool regOk = true;
+  std::vector<std::string> log;
+  NativeAddOps ops() {
+    NativeAddOps o;
+    o.arm = [this] { log.push_back("arm"); return armErr; };
+    o.registerDef = [this] { log.push_back("reg"); return regOk; };
+    o.disarm = [this] { log.push_back("disarm"); };
+    o.undo = [this] { log.push_back("undo"); };
+    o.activate = [this] { log.push_back("activate"); };
+    return o;
+  }
+};
+using L = std::vector<std::string>;
+}  // namespace
+
+TEST_CASE("alta nativa: un arm fallido no registra la definicion y devuelve el id") {
+  AddRun r; r.armErr = "sin ranura"; bool def = false;
+  StateReply s = stateNativeAddSequence(def, r.ops());
+  CHECK(s.status == 4); CHECK(s.msg == "sin ranura");
+  CHECK(r.log == L{"arm", "undo"});
+  CHECK_FALSE(def);
+}
+
+TEST_CASE("alta nativa: un registro fallido desarma y devuelve el id") {
+  AddRun r; r.regOk = false; bool def = false;
+  StateReply s = stateNativeAddSequence(def, r.ops());
+  CHECK(s.status == 4); CHECK(s.msg.find("registro de definiciones lleno") != std::string::npos);
+  CHECK(r.log == L{"arm", "reg", "disarm", "undo"});
+  CHECK_FALSE(def);
+}
+
+TEST_CASE("alta nativa: arm, registro, activar; una reactivada no registra dos veces") {
+  AddRun r; bool def = false;
+  CHECK(stateNativeAddSequence(def, r.ops()).status == 0);
+  CHECK(r.log == L{"arm", "reg", "activate"});
+  CHECK(def);
+  r.log.clear();  // baja y alta de la misma clave (Reactivated): misma definicion
+  CHECK(stateNativeAddSequence(def, r.ops()).status == 0);
+  CHECK(r.log == L{"arm", "activate"});
+}
+
+TEST_CASE("alta nativa: un id que fallo al armar y vuelve como reactivado si registra su definicion") {
+  AddRun r; r.armErr = "x"; bool def = false;  // el id quedo desactivado (no era el ultimo: no se pudo devolver) sin definicion
+  CHECK(stateNativeAddSequence(def, r.ops()).status == 4);
+  r.log.clear(); r.armErr.clear();
+  CHECK(stateNativeAddSequence(def, r.ops()).status == 0);
+  CHECK(r.log == L{"arm", "reg", "activate"});
+  CHECK(def);
+}

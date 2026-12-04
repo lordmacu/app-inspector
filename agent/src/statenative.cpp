@@ -133,28 +133,27 @@ StateReply stateNativeWatch(const StateCmd& c) {
   rt.loc = stateNativeLoc(c.module, c.value);
   rt.poll = poll;
   // Primero se arma (sin emitir: live = false): si falla, no queda ninguna definicion registrada y el id se devuelve.
-  if (poll) {
-    StateReply pr = pollStart(id, addr, c);
-    if (pr.status != 0) { undo(a, id); return pr; }
-  } else {
+  NativeAddOps ops;
+  ops.arm = [&]() -> std::string {
+    if (poll) { StateReply pr = pollStart(id, addr, c); return pr.status ? (pr.msg.empty() ? "error" : pr.msg) : ""; }
     std::string err;
     rt.hwSlot = hwWatchSet(addr, static_cast<uint8_t>(c.len), id, rt.loc, err);
-    if (rt.hwSlot < 0) { undo(a, id); return {4, 0, err}; }
-  }
-  if (!rt.defReg) {  // una reactivada conserva su definicion (mismo id, mismo nombre)
+    return rt.hwSlot < 0 ? (err.empty() ? "error" : err) : "";
+  };
+  ops.registerDef = [&] {
     std::vector<uint8_t> f;
     stateHookDefFrame(f, id, rt.loc);
-    if (!emitterRegisterHookDef(f.data(), f.size())) {
-      if (poll) pollStop(id); else hwHookClear(rt.hwSlot);
-      rt.hwSlot = -1;
-      undo(a, id);
-      return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
-    }
-    rt.defReg = true;
-  }
-  rt.live.store(true, std::memory_order_release);
-  if (poll) pollKick(id);
-  gActive.fetch_add(1, std::memory_order_acq_rel);
+    return emitterRegisterHookDef(f.data(), f.size());
+  };
+  ops.disarm = [&] { if (poll) pollStop(id); else hwHookClear(rt.hwSlot); rt.hwSlot = -1; };
+  ops.undo = [&] { undo(a, id); };
+  ops.activate = [&] {
+    rt.live.store(true, std::memory_order_release);
+    if (poll) pollKick(id);
+    gActive.fetch_add(1, std::memory_order_acq_rel);
+  };
+  StateReply sr = stateNativeAddSequence(rt.defReg, ops);
+  if (sr.status != 0) return sr;
   LOGI("estado: vigilancia 0x%x %s instalada (%s de %u B en 0x%llx)", id, rt.loc.c_str(), poll ? "sondeo" : "watchpoint", c.len,
        static_cast<unsigned long long>(addr));
   return stateReplyOk(id, false);
