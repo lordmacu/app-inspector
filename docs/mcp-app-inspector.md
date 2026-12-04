@@ -70,7 +70,7 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, p. ej. `com.lordmacu
 | `inspector_sessions` | Sesiones de captura (la viva y las guardadas) con su id. | `pkg` |
 | `inspector_trace` | Eventos de la traza de métodos (seq, ts, hilo, kind, profundidad, método, args, ret, threw) más `next` y `truncated`. | `session`, `limit` (1-2000, por defecto 200), `after`, `include` (prefijos), `sinceSeconds` |
 | `inspector_events` | Eventos de sistema (red, UI, logs…) con seq, ts, categoría, nombre y texto, más `next`. | `session`, `category` (p. ej. `net`), `limit`, `after` |
-| `inspector_find_value` | Busca un texto: `{origin, heap, captures}` (origen en traza/red, hasta 50 coincidencias en el heap vivo, capturas guardadas). Una parte no disponible sale como `{"unavailable": motivo}`. | `text` (1-128 car.), `session`, `where` (`all`/`trace`/`heap`/`captures`) |
+| `inspector_find_value` | Busca un texto: `{origin, heap, captures, state}` (origen en traza/red, hasta 50 coincidencias en el heap vivo, capturas guardadas, campos de estado en vivo). Una parte no disponible sale como `{"unavailable": motivo}`. | `text` (1-128 car.), `session`, `where` (`all`/`trace`/`heap`/`captures`/`state`) |
 | `inspector_screen` | Pantalla/actividad actual, spans recientes y toques. | `pkg` |
 | `inspector_ui_tree` | Árbol de vistas accesible (cls, viewId, text, bounds, clickable). | `maxNodes` (1-2000, por defecto 300) |
 | `inspector_network` | Sin `id`: lista peticiones (id, método, URL, estado, ms, modified). Con `id`: detalle con headers y cuerpos (cada cuerpo se recorta a 8 KB). | `session`, `url` (patrón), `id` |
@@ -97,6 +97,7 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, p. ej. `com.lordmacu
 
 `condition` (en `inspector_breakpoint` e `inspector_rule` de valores) es **una** comparación `<origen> (==|!=) <literal>`. El origen es `argN` (parámetro N desde 0), `this.campo:Descriptor` o `argN.campo:Descriptor` (1 a 3 saltos, el descriptor JNI es obligatorio, p. ej. `this.token:Ljava/lang/String;`). El literal es un entero, `true`, `false`, `null` o `"texto"`. Si el origen es ilegible, la condición no se cumple. Gramática completa en [cli-referencia.md → Condiciones](cli-referencia.md#condiciones---if-de-bp-y-rule). Se manda sin codificar: el MCP la pasa a `%XX`.
 | `inspector_native_hook` | Engancha **cualquier** función nativa de un `.so` y en cada llamada vuelca registros + memoria apuntada; los disparos salen por `inspector_events` con `category="nhook"`. Requiere "Permitir intervenir". `action`: `set` (`module`, `pattern`, `dump?`, `maxHits?`, `hw?`), `list`, `clear` (`id` 0-7 o `"all"`). `pattern` = bytes hex, `0xADDR` o `+0xOFF`. **`hw:true`** = breakpoint de hardware (no toca `.text`, invisible al anti-tamper, captura x0–x30/sp/pc; máx. ~6). Ver [`hooks-nativos.md`](hooks-nativos.md). | `module`, `pattern`, `dump`, `maxHits`, `hw`, `id` | **destructiva** |
+| `inspector_state` | Estado en vivo (detalle en [`estado-en-vivo.md`](estado-en-vivo.md)). `action`: `current` (valores actuales), `list`, `history` (`target` = id; `obj`/`after`/`limit` 1..2000), `search` (`text`, `ci`, `limit` 1..500), `owner` (`obj`; quién lo retiene), y los que cambian qué se vigila: `watch` (`target` = `Clase.campo` o `Clase.*`, `initial`), `unwatch` (`target` = id), `frameworks` (`on`: contenedores estándar), `watch-native` (`target` = `módulo+0xOFF` o `0xADDR`, `len`, `hw` o `poll`). No exige "Permitir intervenir"; máx. 32 vigilancias por app. | `action`, `target`, `len`, `hw`, `poll`, `on`, `initial`, `obj`, `text`, `ci`, `after`, `limit`, `session` | acción no destructiva. `watch`/`watch-native`/`unwatch`/`frameworks` no están en `--read-only` |
 | `inspector_undo_all` | Quita todas las reglas, puntos de parada y pausas activas y reanuda los hilos. Devuelve el estado. | `pkg` | acción no destructiva |
 
 Si falta un argumento obligatorio de `breakpoint` o `rule` (p. ej. `set` sin `method`), la herramienta responde `isError` con un mensaje de uso en español.
@@ -108,8 +109,9 @@ Si falta un argumento obligatorio de `breakpoint` o `rule` (p. ej. `set` sin `me
 3. **Observar**: `inspector_screen`, `inspector_ui_tree`, `inspector_sessions` (para obtener ids), `inspector_trace`, `inspector_events`, `inspector_network`, `inspector_find_value`, `inspector_heap_find`, `inspector_summary`.
 4. **Leer / llamar**: `inspector_methods`, `inspector_get` (solo lectura) y, si hay permiso, `inspector_call`.
    - **Memoria nativa** (`.so`): `inspector_modules` → `inspector_native_read` / `inspector_native_find`.
-5. **Intervenir**: `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook` (usa `hw:true` contra libs anti-tamper).
-6. **Limpiar**: `inspector_undo_all` al terminar (o ante cualquier duda).
+5. **Vigilar estado**: `inspector_state` (`watch Clase.campo` → `current`/`history`/`search`; `frameworks on` para StateFlow/LiveData/Compose; `watch-native` para memoria nativa). No necesita permisos.
+6. **Intervenir**: `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook` (usa `hw:true` contra libs anti-tamper).
+7. **Limpiar**: `inspector_undo_all` al terminar (o ante cualquier duda).
 
 Ejemplos (app de prueba `com.lordmacu.fixture`; los nombres de clase y método son ilustrativos, usa `inspector_methods` para ver los reales):
 
