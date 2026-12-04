@@ -19,6 +19,9 @@ object StealthLaunch {
         return hw.contains("ranchu") || hw.contains("goldfish")
     }
 
+    /** `am start --attach-agent-bind` existe desde API 28: adjuntar en bindApplication, antes del código de la app. */
+    fun bindAttach(shell: Shell): Boolean = (shell.run("getprop", "ro.build.version.sdk").out.trim().toIntOrNull() ?: 0) >= 28
+
     /**
      * true si la app resuelve a un ABI de 32 bits (`primaryCpuAbi` de `dumpsys package`): no hay agente para ella.
      * `primaryCpuAbi=null` (app sin libs nativas) → false: se acepta y `agentPath` usa el arm64 del dispositivo.

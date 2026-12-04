@@ -265,17 +265,14 @@ class InspectorDaemon(
                 if (ctx.isNotEmpty()) shell.run("chcon", "-h", ctx, cfgPath)
             }
             val previous = pids(pkg)  // un pid viejo que sobrevive un instante al force-stop no cuenta
-            val st = shell.run("am", "start", "-n", comp)
-            if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
-            val deadline = System.currentTimeMillis() + agentWaitMs
-            var pid = 0
-            while (pid == 0) {
-                pid = pids(pkg).firstOrNull { it !in previous } ?: 0
-                if (pid == 0 && System.currentTimeMillis() >= deadline) return "err agent-timeout"
-                if (pid == 0) Thread.sleep(500)
-            }
             val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg, memCap).encode()
-            val result = attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
+            fun lateAttach(): String {
+                val st = shell.run("am", "start", "-n", comp)
+                if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
+                val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
+                return attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
+            }
+            val result = (if (StealthLaunch.bindAttach(shell)) bindLaunch(pkg, comp, opts, libDir, agentPath, dataDir, previous) else null) ?: lateAttach()
             if (result.startsWith("ok")) {
                 // Procesos hijos (p. ej. ":streaming"): pueden spawnear mucho después (al dar Play). No bloquea el
                 // retorno del principal: cada uno se adjunta en su propio watcher acotado a childWaitMs.
@@ -292,20 +289,69 @@ class InspectorDaemon(
      * espera de `@inspector.<pid>` → limpieza), reutilizada para el proceso principal y para cada hijo de `procs=`.
      * Usa un `.so`/symlink únicos por pid (`System.nanoTime()`) para no pisar el de otro proceso en paralelo.
      */
+    /** Primer pid de [pkg] que no estaba en [previous], esperando hasta [agentWaitMs]; null si no aparece. */
+    private fun waitNewPid(pkg: String, previous: List<Int>): Int? {
+        val deadline = System.currentTimeMillis() + agentWaitMs
+        while (true) {
+            pids(pkg).firstOrNull { it !in previous }?.let { return it }
+            if (System.currentTimeMillis() >= deadline) return null
+            Thread.sleep(500)
+        }
+    }
+
+    /** Monta el `.so` en la carpeta de libs de la app ([staged]) y su symlink de ruta limpia ([link]); "" = listo, si no el error. */
+    private fun stageLink(staged: String, link: String, libDir: String, agentPath: String, dataDir: String): String {
+        if (shell.run("cp", agentPath, staged).code != 0) return "err cp-agent"
+        shell.run("chcon", StealthLaunch.siblingSoContext(shell, libDir), staged)  // mismo contexto apk_data_file que un hermano
+        shell.run("chmod", "644", staged)
+        if (shell.run("ln", "-sf", staged, link).code != 0) return "err symlink"  // ruta limpia para el attach
+        // El symlink debe quedar con el contexto del data dir (app_data_file:...categorías): la app lee su propio
+        // lnk_file. -h etiqueta el symlink, no el destino. (/data/<x>.so heredaba system_data_root_file, que
+        // untrusted_app no puede leer → avc denied read → "not found".)
+        val dataCtx = shell.run("stat", "-c", "%C", dataDir).out.trim()
+        if (dataCtx.isNotEmpty()) shell.run("chcon", "-h", dataCtx, link)
+        return ""
+    }
+
+    /** `attach-agent` es oneway: espera a que la app haga dlopen (socket `@inspector.<pid>`) ANTES de borrar el .so. */
+    private fun waitSocket(pid: Int): String {
+        val deadline = System.currentTimeMillis() + agentWaitMs
+        while (true) {
+            if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
+            if (System.currentTimeMillis() >= deadline) return "err agent-no-socket $pid"
+            Thread.sleep(500)
+        }
+    }
+
+    /**
+     * Adjunta durante bindApplication (`am start --attach-agent-bind`, API 28+): el agente entra antes de `Application.onCreate` y de
+     * cargar las clases de la app, así las vigilancias y los contenedores del cfg ven las escrituras tempranas (con `attach-agent` a
+     * un pid ya vivo entraba ~0,7 s tarde en el Redmi). Mismo `.so` montado y symlink que [attachAgentToPid], borrados tras el socket.
+     * ART lo carga dos veces (una antes del bind con cmdline `<pre-initialized>`, que el agente descarta como "inactivo"; otra en el
+     * bind, la buena). null = `am start` rechazó la opción o no se pudo montar: el llamador sigue con el attach tardío.
+     */
+    private fun bindLaunch(pkg: String, comp: String, opts: String, libDir: String, agentPath: String, dataDir: String, previous: List<Int>): String? {
+        val n = System.nanoTime()
+        val staged = "$libDir/libinspector_iv_$n.so"
+        val link = "$dataDir/iv_$n.so"
+        try {
+            if (stageLink(staged, link, libDir, agentPath, dataDir).isNotEmpty()) return null
+            val st = shell.run("am", "start", "--attach-agent-bind", "$link=$opts", "-n", comp)
+            if (st.code != 0 || st.out.contains("Error") || st.out.contains("Exception")) return null
+            val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
+            return waitSocket(pid)
+        } finally {
+            shell.run("rm", "-f", link)
+            shell.run("rm", "-f", staged)
+        }
+    }
+
     private fun attachAgentToPid(pid: Int, opts: String, libDir: String, agentPath: String, dataDir: String): String {
         val n = System.nanoTime()
         val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
         val link = "$dataDir/iv_$n.so"                 // symlink de ruta limpia (sin '=') que apunta al .so montado
         try {
-            if (shell.run("cp", agentPath, staged).code != 0) return "err cp-agent"
-            shell.run("chcon", StealthLaunch.siblingSoContext(shell, libDir), staged)  // mismo contexto apk_data_file que un hermano
-            shell.run("chmod", "644", staged)
-            if (shell.run("ln", "-sf", staged, link).code != 0) return "err symlink"  // ruta limpia para el attach
-            // El symlink debe quedar con el contexto del data dir (app_data_file:...categorías): la app lee su propio
-            // lnk_file. -h etiqueta el symlink, no el destino. (/data/<x>.so heredaba system_data_root_file, que
-            // untrusted_app no puede leer → avc denied read → "not found".)
-            val dataCtx = shell.run("stat", "-c", "%C", dataDir).out.trim()
-            if (dataCtx.isNotEmpty()) shell.run("chcon", "-h", dataCtx, link)
+            stageLink(staged, link, libDir, agentPath, dataDir).let { if (it.isNotEmpty()) return it }
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
             // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.
             val attach = synchronized(lock) {
@@ -319,13 +365,7 @@ class InspectorDaemon(
                 }
             }
             if (attach.code != 0 || attach.out.contains("Error")) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
-            // attach-agent es oneway: esperar a que la app haga dlopen (socket) ANTES de borrar el .so (ver finally).
-            val deadline2 = System.currentTimeMillis() + agentWaitMs
-            while (true) {
-                if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
-                if (System.currentTimeMillis() >= deadline2) return "err agent-no-socket $pid"
-                Thread.sleep(500)
-            }
+            return waitSocket(pid)  // antes de borrar el .so (ver finally)
         } finally {
             // El unlink va al final (tras la espera del socket o el timeout): el mapeo sigue vivo pero el nombre
             // desaparece de maps. rm -f es inocuo si nunca se crearon (cp/ln fallaron o se salió antes).

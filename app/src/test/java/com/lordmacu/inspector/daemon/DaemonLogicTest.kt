@@ -764,6 +764,41 @@ class DaemonLogicTest {
         assertTrue("orden: ${sh.cmds}", socketCat < sh.cmds.indexOfLast { it == listOf("rm", "-f", staged) })
     }
 
+    /**
+     * Redmi (verificación final): con `attach-agent` tardío el agente entraba ~0,7 s después de arrancar la app y se perdían los
+     * `<clinit>` y `Application.onCreate`. Con API >= 28 se adjunta durante bindApplication (`am start --attach-agent-bind`),
+     * antes del código de la app; mismo `.so` montado y symlink, borrados tras el socket; sin `attach-agent`.
+     */
+    @Test fun physicalAttachesDuringBindApplicationOnApi28Plus() {
+        val sh = physical("1", over = { if (it[0] == "getprop" && it[1] == "ro.build.version.sdk") ShellResult(0, "31\n") else null })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        val start = sh.cmds.single { it[0] == "am" && it[1] == "start" }
+        assertEquals("--attach-agent-bind", start[2])
+        val link = start[3].substringBefore('=')
+        assertEquals("$link=uid=10213;proc=com.x;trace=1", start[3]); assertEquals(listOf("-n", "com.x/.Main"), start.subList(4, 6))
+        assertTrue(link, link.startsWith("/data/data/com.x/iv_") && link.endsWith(".so"))
+        val staged = sh.cmds.single { it[0] == "cp" && it[2].contains("/lib/") }[2]
+        assertEquals(listOf("ln", "-sf", staged, link), sh.cmds.single { it[0] == "ln" })
+        assertTrue(sh.cmds.indexOf(sh.cmds.single { it[0] == "ln" }) < sh.cmds.indexOf(start))
+        assertTrue(sh.cmds.none { it.contains("attach-agent") })
+        val socketCat = sh.cmds.indexOfLast { it[0] == "cat" }
+        assertTrue("orden: ${sh.cmds}", socketCat < sh.cmds.indexOfLast { it == listOf("rm", "-f", link) } && socketCat < sh.cmds.indexOfLast { it == listOf("rm", "-f", staged) })
+    }
+
+    /** Si `am start --attach-agent-bind` falla (opción desconocida o proceso no depurable), sigue el attach tardío de siempre. */
+    @Test fun physicalBindFailureFallsBackToLateAttach() {
+        val sh = physical("1", over = {
+            when {
+                it[0] == "getprop" && it[1] == "ro.build.version.sdk" -> ShellResult(0, "31\n")
+                it[0] == "am" && it.getOrNull(2) == "--attach-agent-bind" -> ShellResult(0, "Error: Unknown option: --attach-agent-bind")
+                else -> null
+            }
+        })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue(sh.cmds.contains(listOf("am", "start", "-n", "com.x/.Main")))
+        assertEquals("77", sh.cmds.single { it.contains("attach-agent") }[3])
+    }
+
     @Test fun nativelibDirUnresolvedErrors() {
         // dumpsys sin libdir ni ABI mapeable → err nativelib-dir, sin am start ni attach
         val noDir = physical("1", over = { if (it[0] == "dumpsys") ShellResult(0, "primaryCpuAbi=null secondaryCpuAbi=null\n") else null })
