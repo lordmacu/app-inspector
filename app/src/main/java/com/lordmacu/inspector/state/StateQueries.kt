@@ -44,6 +44,7 @@ object StateQueries {
         } else TextFormat.value(v) { d?.realClass(it) ?: it }
 
     private const val PAGE = 100
+    private const val SEEN_CHARS = 4 shl 20
     private const val LOOKBACK_SEQS = 50_000L
 
     private class Dec(val e: Event, val raw: String?)
@@ -162,19 +163,27 @@ object StateQueries {
 
     private class Hit(val e: Event, val where: String)
 
-    /** Recorre el historial en páginas hacia adelante (el anterior sale del último valor visto por clave, sin cargar la sesión); `matches` se corta en `limit`, `total` cuenta todas. */
+    /**
+     * Recorre el historial en páginas hacia adelante desde `after` (sin cargar la sesión); `matches` se corta en `limit`, `total` cuenta todas.
+     * `first` y `total` valen solo para el rango escaneado (`after`..`scannedTo`); con `truncated` se reanuda con `after = scannedTo`.
+     * El anterior sale del último valor visto por clave (acotado a `seenCap` caracteres) o, si falta, de la búsqueda hacia atrás acotada.
+     * En filas nativas (bytes) también coincide la codificación hex del UTF-8 del texto.
+     */
     fun searchJson(
         store: SessionStore, sid: Long, d: Deobfuscator?, text: String, ignoreCase: Boolean, limit: Int,
-        deadlineMs: Long = SCAN_MS, page: Int = PAGE,
+        deadlineMs: Long = SCAN_MS, page: Int = PAGE, after: Long = 0, seenCap: Int = SEEN_CHARS,
     ): String {
         val ctx = Ctx(store, sid, d)
         val max = limit.coerceAtLeast(1)
         val end = System.nanoTime() + deadlineMs * 1_000_000
         val matches = ArrayList<Hit>()
         val first = LinkedHashMap<String, Event>()
-        val seen = HashMap<Triple<Int, Long, String?>, String>()
+        val seen = LinkedHashMap<Triple<Int, Long, String?>, String>()
+        var seenChars = 0
+        var evicted = false
+        val hex = text.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
         var total = 0
-        var cursor = 0L
+        var cursor = after
         var truncated = false
         fun has(s: String?) = s != null && s.contains(text, ignoreCase)
         while (true) {
@@ -183,11 +192,18 @@ object StateQueries {
             for (r in pg) {
                 cursor = r.seq
                 val dec = ctx.decode(r) ?: continue
-                val key = Triple(dec.e.hookId, dec.e.obj, dec.raw)
-                val e = dec.e.copy(prev = seen[key])
+                val e0 = dec.e
+                val key = Triple(e0.hookId, e0.obj, dec.raw)
+                val prev = seen.remove(key)?.also { seenChars -= it.length }
+                    ?: if (after > 0 || evicted) lookback(ctx, e0.hookId, e0.obj, dec.raw, r.seq) else null
+                val e = e0.copy(prev = prev)
                 seen[key] = e.value
+                seenChars += e.value.length
+                while (seenChars > seenCap && seen.isNotEmpty()) {
+                    val it = seen.entries.iterator(); seenChars -= it.next().value.length; it.remove(); evicted = true
+                }
                 val where = when {
-                    has(e.value) -> "nuevo"
+                    has(e.value) || (r.hook.values[0] is WireValue.Bytes && e.value.contains(hex, true)) -> "nuevo"
                     has(e.prev) -> "anterior"
                     has(e.id) || has(e.owner) || has(e.field) || has(e.writer) -> "nombre"
                     else -> continue
@@ -207,6 +223,6 @@ object StateQueries {
             "{\"id\":${Json.quote(e.id)},\"seq\":${e.seq},\"ts\":${e.ts},\"obj\":${e.obj},\"field\":${Json.quote(e.field)}," +
                 "\"value\":${Json.quote(e.value)},\"writer\":${Json.quote(e.writer)},\"where\":\"nuevo\"}"
         }
-        return "{\"sessionId\":$sid,\"query\":${Json.quote(text)},\"matches\":[$m],\"first\":[$f],\"total\":$total,\"truncated\":$truncated}"
+        return "{\"sessionId\":$sid,\"query\":${Json.quote(text)},\"matches\":[$m],\"first\":[$f],\"total\":$total,\"truncated\":$truncated,\"scannedTo\":$cursor}"
     }
 }

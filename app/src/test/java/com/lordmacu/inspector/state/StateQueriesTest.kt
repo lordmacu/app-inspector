@@ -134,4 +134,27 @@ class StateQueriesTest {
         val (st, id) = setup(hooks = (1..30).map { hook(it.toLong(), 1, 1, "m$it") })
         assertTrue(StateQueries.searchJson(st, id, null, "m", false, 5, deadlineMs = 0, page = 10).contains("\"truncated\":true"))
     }
+
+    private fun scannedTo(j: String) = Regex("\"scannedTo\":([0-9]+)").find(j)!!.groupValues[1].toLong()
+
+    @Test fun searchTruncatedReportsScannedToAndResumesWithAfter() {
+        val (st, id) = setup(hooks = (1..30).map { hook(it.toLong(), 1, 1, "v$it") })
+        val cut = StateQueries.searchJson(st, id, null, "v30", false, 5, deadlineMs = 0, page = 10)
+        assertTrue(cut, cut.contains("\"truncated\":true") && scannedTo(cut) == 10L && cut.contains("\"total\":0"))
+        val rest = StateQueries.searchJson(st, id, null, "v30", false, 5, after = scannedTo(cut))
+        assertTrue(rest, rest.contains("\"total\":1") && rest.contains("\"prev\":\"\\\"v29\\\"\""))
+    }
+
+    @Test fun searchPrevStaysExactForEvictedKey() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "zz"), hook(2, 2, 1, "bb"), hook(3, 1, 1, "qq"), hook(4, 2, 1, "cc")))
+        val j = StateQueries.searchJson(st, id, null, "zz", false, 5, seenCap = 1)
+        assertTrue(j, j.contains("\"where\":\"anterior\"") && j.contains("\"prev\":\"\\\"zz\\\"\""))
+    }
+
+    @Test fun searchMatchesTextInsideNativeBytes() {
+        val b = Hook(1, 1, 0x7000, 1, 1, listOf(WireValue.Bytes("xabcx".toByteArray(), false, 5), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = listOf(b))
+        val j = StateQueries.searchJson(st, id, null, "abc", false, 5)
+        assertTrue(j, j.contains("\"total\":1") && j.contains("\"where\":\"nuevo\""))
+    }
 }
