@@ -7,7 +7,7 @@
 #  (5) state list: todas activas.
 #  -Fase 2 (Task 19): contenedores estandar: frameworks on -> escenario estado-contenedores -> state.flow 4 cambios con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
-# Uso: toolse2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
+# Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
