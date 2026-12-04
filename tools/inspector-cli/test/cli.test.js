@@ -103,7 +103,7 @@ test('comando que el Inspector no soporta o no acepta: mensaje claro', async () 
 
 test('find-value por defecto da origin, heap y captures; lo no soportado es unavailable', async () => {
   let r = JSON.parse((await run(NV, 'find-value', PKG, 'hola mundo')).out);
-  assert.deepEqual(Object.keys(r), ['origin', 'heap', 'captures']);
+  assert.deepEqual(Object.keys(r), ['origin', 'heap', 'captures', 'state']);
   srv.unsupported.add('heap-text'); srv.unsupported.add('captures');
   try {
     r = JSON.parse((await run(NV, 'find-value', PKG, 'x')).out);
@@ -165,7 +165,7 @@ test('raw valida el comando y -- termina las opciones', async () => {
   assert.equal((await run(NV, 'raw', PKG, 'BP;x')).code, 2);
   const r = await run(NV, 'find-value', PKG, '--', '--texto');
   assert.equal(r.code, 0);
-  assert.equal(srv.lines.at(-3), `find-value ${PKG} live --texto`);
+  assert.equal(srv.lines.at(-4), `find-value ${PKG} live --texto`);
 });
 
 test('exceptions y follow (fase 4): línea real y respuesta con sessionId', async () => {
@@ -184,13 +184,14 @@ test('exceptions y follow (fase 4): línea real y respuesta con sessionId', asyn
   assert.match(h.out, /kind: throw/);
 });
 
-test('find-value manda la gramática del servidor: sesión y texto %XX en las tres partes', async () => {
+test('find-value manda la gramática del servidor: sesión y texto %XX en las cuatro partes', async () => {
   await run(NV, 'find-value', PKG, 'hola mundo@x');
-  const l = srv.lines.slice(-3);
+  const l = srv.lines.slice(-4);
   assert.deepEqual(l, [
     `find-value ${PKG} live hola%20mundo%40x`,
     `heap-text ${PKG} hola%20mundo%40x --max 50`,
     `captures ${PKG} --session live --text hola%20mundo%40x --limit 20`,
+    `state-search ${PKG} live hola%20mundo%40x --limit 20`,
   ]);
 });
 
@@ -256,4 +257,27 @@ test('launch --wait falla con mensaje claro si no queda grabando', async () => {
 test('launch sin --wait no consulta sesiones', async () => {
   await run(NV, 'launch', PKG);
   assert.notEqual(srv.lines.at(-1), `sessions ${PKG}`);
+});
+
+test('state arma las líneas de cada subcomando', async () => {
+  await run(NV, 'state', PKG, 'watch', 'com.x.Sesion.*', '--initial');
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.Sesion.%2A --initial`);
+  await run(NV, 'state', PKG, 'unwatch', 'com.x.Sesion.token');  assert.equal(srv.lines.at(-1), `state ${PKG} unwatch com.x.Sesion.token`);
+  await run(NV, 'state', PKG, 'list');                           assert.equal(srv.lines.at(-1), `state ${PKG} list`);
+  await run(NV, 'state', PKG, 'current', '--session', '7');      assert.equal(srv.lines.at(-1), `state ${PKG} 7`);
+  await run(NV, 'state', PKG, 'history', 'com.x.S.t', '--obj', '12', '--limit', '5');
+  assert.equal(srv.lines.at(-1), `state-history ${PKG} live com.x.S.t --obj 12 --limit 5`);
+  await run(NV, 'state', PKG, 'search', 'a b', '--ci');           assert.equal(srv.lines.at(-1), `state-search ${PKG} live a%20b --ci`);
+});
+test('state sin subcomando, desconocido o texto largo: uso y código 2', async () => {
+  for (const args of [[], ['nada'], ['search', 'é'.repeat(100)]]) {
+    const r = await run(NV, 'state', PKG, ...args); assert.equal(r.code, 2, args.join(' '));
+  }
+  assert.match((await run(NV, 'state', PKG)).out, /uso: inspector state/);
+});
+test('find-value incluye la parte state y una versión vieja la da como unavailable', async () => {
+  srv.unsupported.add('state-search');
+  try { const j = JSON.parse((await run(NV, 'find-value', PKG, 'tok')).out); assert.match(j.state.unavailable, /no soporta/); assert.ok(j.origin && j.heap); }
+  finally { srv.unsupported.delete('state-search'); }
+  await run(NV, 'find-value', PKG, 'tok', '--where', 'state'); assert.equal(srv.lines.at(-1), `state-search ${PKG} live tok --limit 20`);
 });

@@ -54,7 +54,7 @@ test('routeReq: consola (get/methods/modules/find) y acciones ACT con guardia', 
   assert.equal(line(routeReq('GET', '/api/methods', q(`pkg=${PKG}&class=a.B&inherited=1`))), `methods ${PKG} a.B --inherited`);
   assert.equal(line(routeReq('GET', '/api/modules', q(`pkg=${PKG}`))), `modules ${PKG}`);
   const fv = routeReq('GET', '/api/find', q(`pkg=${PKG}&text=hola`));
-  assert.deepEqual(fv.ops.map((o) => o.key), ['origin', 'heap', 'captures']);
+  assert.deepEqual(fv.ops.map((o) => o.key), ['origin', 'heap', 'captures', 'state']);
   assert.equal(fv.ops[0].req.line, `find-value ${PKG} live hola`);
   assert.equal(routeReq('GET', '/api/find', q(`pkg=${PKG}`)).status, 400); // falta text
   assert.equal(line(routeReq('POST', '/api/call', q(`pkg=${PKG}&method=a.B.c&args=[1]`))), `call ${PKG} a.B.c [1]`);
@@ -110,6 +110,7 @@ test('el panel arma find-value con la misma gramática que el CLI', () => {
     `find-value ${PKG} live a%20b%3Ac`,
     `heap-text ${PKG} a%20b%3Ac --max 50`,
     `captures ${PKG} --session live --text a%20b%3Ac --limit 20`,
+    `state-search ${PKG} live a%20b%3Ac --limit 20`,
   ]);
 });
 

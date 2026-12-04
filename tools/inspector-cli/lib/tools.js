@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops, encIv, launchAndWait } from './ops.js';
+import { ops, enc, encText, encIv, unavailableOf, launchAndWait } from './ops.js';
 import { InspectorError, listDevices } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
@@ -14,9 +14,6 @@ const sess = (s) => String(s ?? 'live');
 const usage = (m) => new InspectorError(m, 2);
 
 // Texto libre y clases viajan con %XX en los comandos de memoria : los bytes UTF-8 fuera de `keep` se codifican.
-const enc = (s, keep) => [...Buffer.from(String(s), 'utf8')]
-  .map((b) => (keep.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join('');
-const encText = (s) => enc(s, /[A-Za-z0-9._+-]/);
 const encClass = (s) => enc(s, /[A-Za-z0-9_.$-]/);
 const encRef = (r) => (r.includes('@') ? `${encClass(r.slice(0, r.lastIndexOf('@')))}@${r.slice(r.lastIndexOf('@') + 1)}` : r);
 const MAXI = 2147483647;
@@ -209,8 +206,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'events', sess(a.session), ...val('category', a.category),
         ...val('after', a.after), ...val('limit', a.limit ?? LIMITS.traceDefault)))),
     def('inspector_find_value', 'Buscar un valor',
-      'Busca un texto y devuelve { origin, heap, captures }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
-      { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures']).optional() },
+      'Busca un texto y devuelve { origin, heap, captures, state }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen, state = campos de estado en vivo que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
+      { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures', 'state']).optional() },
       RO, async (a, ctx) => {
         const { parts } = ops.findValue(a.pkg, a.text, a.where ?? 'all', { session: sess(a.session), heapMax: LIMITS.heapObjects });
         const keys = Object.keys(parts);
@@ -218,7 +215,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         for (const k of keys) {
           try { out[k] = await send(ctx, parts[k]); } catch (e) {
             if (!(e instanceof InspectorError)) throw e;
-            out[k] = e.unsupported ? { unavailable: e.message } : { error: e.message };
+            out[k] = unavailableOf(e) ?? { error: e.message };
           }
         }
         return out;
