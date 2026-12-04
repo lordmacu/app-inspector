@@ -29,7 +29,9 @@ object StateReturnPlanner {
         // Sin firma: el mapping debe resolver una única sobrecarga.
         val obfClass = d?.obfClass(real)
             ?: return ReturnPlan(null, "Da la firma con --sig (p. ej. (I)Ljava/lang/String;): sin mapping no se conoce la firma de $method")
-        val ms = d.obfMethods(real, method)
+        // distinct(): R8 escribe un método con cuerpo inlineado en varias líneas de rango iguales (misma clase/nombre/firma);
+        // son la misma sobrecarga, no varias. Solo firmas realmente distintas piden --sig.
+        val ms = d.obfMethods(real, method).distinct()
         return when (ms.size) {
             1 -> line(ms[0].classSig, ms[0].name, ms[0].sig)
             0 -> ReturnPlan(null, "Método no encontrado en el mapping: ${w.returnClass}.$method (¿lo define una superclase o lo quitó R8?)")

@@ -122,6 +122,9 @@ function Fase3 {
 # Repo.leerBytes devuelve byte[]; el escenario los llama N=20 veces desde RetornoScenario.correr (el escritor real).
 function Fase4 {
     Sh "am force-stop $pkg" | Out-Null
+    # La sesión viva puede tardar un instante en darse por caída tras el force-stop: espera a que `list` deje de estar viva
+    # para que el `watch` previo al lanzamiento se guarde (applied relaunch) en vez de intentarse contra una conexión muerta.
+    for ($t = 0; $t -lt 15; $t++) { $l = Json (Ctl @('state', $pkg, 'list')); if ($null -eq $l -or -not $l.live) { break }; Start-Sleep -Seconds 1 }
     $ids = @("$E.Repo.cargar@return", "$E.Repo.leerBytes@return")
     $applied = $true
     foreach ($id in $ids) { $r = Show "state watch $id" (Ctl @('state', $pkg, 'watch', $id)); if ($r -notmatch '"applied":"relaunch"') { $applied = $false } }

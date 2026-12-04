@@ -42,6 +42,14 @@ class StateReturnPlannerTest {
         assertNull(StateReturnPlanner.plan(rw("com.x.Repo.otro@return"), d).line)
     }
 
+    @Test fun duplicateRangedLinesOfSameMethodCollapse() {
+        // R8 escribe un método con cuerpo inlineado en varias líneas de rango iguales: la misma sobrecarga, no varias.
+        // Caso real de la fixture (Repo.cargar en 3 rangos).
+        val d = deob("com.x.Repo -> i1.c:\n    0:6:java.lang.String cargar(int):9:9 -> a\n    7:9:java.lang.String cargar(int):10:10 -> a\n    10:19:java.lang.String cargar(int):11:11 -> a\n")
+        val p = StateReturnPlanner.plan(rw("com.x.Repo.cargar@return"), d)
+        assertEquals("Li1/c;|a|(I)Ljava/lang/String;|stateret|com.x.Repo.cargar@return||ret", p.line)
+    }
+
     @Test fun invalidTargetSurfacesWatchError() =
         assertEquals(StateWatch("com.x.Repo.cargar", kind = "return").error(), StateReturnPlanner.plan(rw("com.x.Repo.cargar"), null).reason)
 }
