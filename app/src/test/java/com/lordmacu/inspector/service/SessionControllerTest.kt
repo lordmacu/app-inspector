@@ -680,6 +680,8 @@ class SessionControllerTest {
         stateController(FakeLink(emptyList()), emptyList(), off, probe = true).also { it.launch("com.fw5", false); awaitState(it, "com.fw5", SessionState.DISCONNECTED) }
         assertTrue(on[0]!!, on[0]!!.contains("hook Lkotlinx/coroutines/flow/StateFlowImpl;|setValue|(Ljava/lang/Object;)V|state|state.flow|arg0,this|\n"))
         assertTrue(off[0] == null || !off[0]!!.contains("state.flow"))
+        assertTrue(on[0]!!, on[0]!!.contains("frameworks on\n"))  // I1: la categoría nace encendida en VMInit
+        assertTrue(off[0] == null || !off[0]!!.contains("frameworks"))
     }
 
     @Test fun liveFrameworksNowTogglesWithoutRelaunch() = runBlocking {

@@ -142,4 +142,25 @@ class QueryHandlersStateTest {
         assertEquals(listOf(StateWatch("LibX.so+0x10", kind = "hw", len = 4)), cfg.watches)
         try { run("state com.x watch-native 0x7f12 3 --hw"); fail("debía fallar") } catch (e: QueryException) { assertTrue(e.message, e.message!!.contains("1, 2, 4 u 8")) }
     }
+
+    /** I4: la misma ubicación con otro largo o modo quita antes la vieja (libera su ranura hw); solo otro periodo de sondeo, no. */
+    @Test fun reAddingNativeWithOtherLenOrModeUnwatchesTheOldFirst() {
+        liveOn(); cfg = StateConfig(listOf(StateWatch("libx.so+0x10", kind = "hw", len = 4)))
+        run("state com.x watch-native libx.so+0x10 64 --poll 50")
+        assertEquals(listOf("libx.so+0x10"), unwatched)
+        assertEquals(listOf(StateWatch("libx.so+0x10", kind = "poll", len = 64, periodMs = 50)), cfg.watches)
+        run("state com.x watch-native libx.so+0x10 64 --poll 100")
+        run("state com.x watch-native libx.so+0x10 64 --poll 100")
+        assertEquals(listOf("libx.so+0x10"), unwatched)
+    }
+
+    /** C1: lo que el agente rechazaría (y antes cortaba la conexión en cada arranque) se rechaza aquí, antes de guardar. */
+    @Test fun watchRejectsWhatTheAgentWouldBeforeSaving() {
+        liveOn()
+        for (line in listOf("state com.x watch-native libx.so+0x10 4 --poll 120000",
+                "state com.x watch com.app.Sesion.token%3ALjava%2Flang%2FString%3B", "state com.x watch com.app.Sesion.%3Cinit%3E")) {
+            try { run(line); fail("debía fallar: $line") } catch (e: QueryException) { assertTrue(e.message, e.message!!.isNotBlank()) }
+        }
+        assertTrue(cfg.watches.isEmpty())
+    }
 }

@@ -27,13 +27,18 @@ object StatePresets {
         val skipped = ArrayList<String>()
         if (d != null) for (c in CANDIDATES) {
             val f = c.split('|')
-            if (d.isRemoved(f[0])) { skipped.add("${f[4]}: ${f[0]} quitada por R8"); continue }
-            if (d.obfClass(f[0]) == null) { // fuera del mapping: no renombrada (vale la real) o fusionada por R8 en otra clase (método hospedado)
-                lines.add(hosted(f, d) ?: c); continue
+            val removed = d.isRemoved(f[0])
+            val obf = when {
+                removed -> hosted(f, d)  // R8$$REMOVED: su método puede seguir hospedado en la clase en que se fusionó (T19)
+                d.obfClass(f[0]) == null -> hosted(f, d) ?: c  // fuera del mapping: no renombrada (vale la real) o fusionada (método hospedado)
+                else -> translate(f, d) ?: hosted(f, d)
             }
-            val obf = translate(f, d) ?: hosted(f, d)
             if (obf != null) { lines.add(obf); continue }
-            skipped.add("${f[4]}: ${f[0]}.${f[1]} " + if (d.isInlined(f[0], f[1], f[2])) "inlineado por R8" else "no está en el mapping")
+            skipped.add("${f[4]}: " + when {
+                removed -> "${f[0]} quitada por R8"
+                d.isInlined(f[0], f[1], f[2]) -> "${f[0]}.${f[1]} inlineado por R8"
+                else -> "${f[0]}.${f[1]} no está en el mapping"
+            })
             val fb = FALLBACK[f[4]]?.split('|') ?: continue
             (if (d.obfClass(fb[0]) == null) (hosted(fb, d) ?: fb.joinToString("|")) else translate(fb, d) ?: hosted(fb, d))?.let { lines.add(it) }
         }

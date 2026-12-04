@@ -200,7 +200,7 @@ class SessionController(
             synchronized(lock) { ivAllow[pkg] = ivOn }
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
-                val cfg = LaunchConfigWriter.text(plan.lines + capLines + fwPlan.lines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines)?.takeIf {
+                val cfg = LaunchConfigWriter.text(plan.lines + capLines + fwPlan.lines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines, frameworks = stCfg.frameworks)?.takeIf {
                     (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }

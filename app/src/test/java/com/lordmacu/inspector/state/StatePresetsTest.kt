@@ -58,6 +58,27 @@ class StatePresetsTest {
         assertTrue(p.lines.toString(), p.lines.contains("Lkotlinx/coroutines/flow/M;|c|(Ljava/lang/Object;)V|state|state.flow|arg0,this|"))
     }
 
+    /** T19: la línea de la propia clase falta (R8 la fusionó): el método se busca por su dueño original en la clase destino. */
+    @Test fun classLineMissingFindsMethodByOriginalOwner() {
+        val p = StatePresets.plan(deob("androidx.compose.runtime.ParcelableSnapshotMutableState -> A.k0:\n" +
+            "    0:1:void androidx.compose.runtime.SnapshotMutableStateImpl.setValue(java.lang.Object):136:136 -> setValue\n"))
+        assertTrue(p.lines.toString(), p.lines.contains("LA/k0;|setValue|(Ljava/lang/Object;)V|state|state.compose|arg0,this|"))
+    }
+
+    /** T19: clase marcada R8$$REMOVED cuyo método quedó hospedado en otra, o con la clase base viva: se prueban antes de darla por perdida. */
+    @Test fun removedClassStillTriesHostedThenBaseFallback() {
+        val p = StatePresets.plan(deob(
+            "androidx.compose.runtime.SnapshotMutableStateImpl -> R8\$\$REMOVED\$\$CLASS\$\$2:\n" +
+                "androidx.compose.runtime.ParcelableSnapshotMutableState -> A.k0:\n" +
+                "    0:1:void androidx.compose.runtime.SnapshotMutableStateImpl.setValue(java.lang.Object):136:136 -> setValue\n" +
+                "androidx.lifecycle.MutableLiveData -> R8\$\$REMOVED\$\$CLASS\$\$3:\n" +
+                "androidx.lifecycle.LiveData -> a.a:\n    void setValue(java.lang.Object) -> j\n    void postValue(java.lang.Object) -> k\n"))
+        assertTrue(p.lines.toString(), p.lines.contains("LA/k0;|setValue|(Ljava/lang/Object;)V|state|state.compose|arg0,this|"))
+        assertTrue(p.lines.toString(), p.lines.contains("La/a;|j|(Ljava/lang/Object;)V|state|state.livedata|arg0,this|"))
+        assertTrue(p.lines.toString(), p.lines.contains("La/a;|k|(Ljava/lang/Object;)V|state|state.livedata.post|arg0,this|"))
+        assertTrue(p.skipped.toString(), p.skipped.any { it.startsWith("state.livedata:") && it.contains("quitada por R8") })
+    }
+
     @Test fun baseClassFallbackFindsHostedMethodInMergedClass() {
         // LiveData fusionada en MutableLiveData: postValue de MutableLiveData no existe, pero el de LiveData vive (hospedado) en la clase destino.
         val p = StatePresets.plan(deob(

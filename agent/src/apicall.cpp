@@ -27,6 +27,9 @@ namespace insp {
 // Guardia de reentrada del hilo actual (definida en agent.cpp): apaga traza y ganchos mientras corre la llamada.
 void apiBusyBegin();
 void apiBusyEnd();
+// Mientras corre el metodo pedido: las escrituras de estado (campos vigilados, ganchos `state`) si se emiten.
+void apiInCallBegin();
+void apiInCallEnd();
 
 namespace {
 
@@ -304,6 +307,8 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
 
   jvalue r{};
   jobject robj = nullptr;
+  {
+  struct InCall { InCall() { apiInCallBegin(); } ~InCall() { apiInCallEnd(); } } inCall;
   switch (ps.ret) {
     case JType::Void: if (wantStatic) jni->CallStaticVoidMethodA(k, m, a); else jni->CallVoidMethodA(recv, m, a); break;
     case JType::Bool: r.z = wantStatic ? jni->CallStaticBooleanMethodA(k, m, a) : jni->CallBooleanMethodA(recv, m, a); break;
@@ -315,6 +320,7 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
     case JType::Float: r.f = wantStatic ? jni->CallStaticFloatMethodA(k, m, a) : jni->CallFloatMethodA(recv, m, a); break;
     case JType::Double: r.d = wantStatic ? jni->CallStaticDoubleMethodA(k, m, a) : jni->CallDoubleMethodA(recv, m, a); break;
     default: robj = wantStatic ? jni->CallStaticObjectMethodA(k, m, a) : jni->CallObjectMethodA(recv, m, a); break;
+  }
   }
   std::string ec, em;
   if (readException(ti, jni, ec, em)) { err(ST_EXCEPTION, ec, em); return; }

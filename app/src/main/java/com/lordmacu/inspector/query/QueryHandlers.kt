@@ -493,8 +493,12 @@ open class QueryHandlers(
         val all = host.config(pkg).watches
         if (all.none { it.key == w.key } && all.size >= StateConfigStore.MAX)
             throw QueryException("Ya hay ${StateConfigStore.MAX} vigilancias (máx. 32 por app): quita alguna con state $pkg unwatch <id>")
+        val old = all.firstOrNull { it.key == w.key }
         val dropped = host.save(pkg, host.config(pkg).copy(watches = all.filter { it.key != w.key } + w))
-        val r = if (stateRecording(host, pkg) != null) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.watchNow(pkg, w) } } else null
+        val live = stateRecording(host, pkg) != null
+        // I4: la misma ubicación con otro largo o modo es otra vigilancia en el agente: se quita antes la vieja (libera su ranura hw).
+        if (live && old != null && old.native && (old.kind != w.kind || old.len != w.len)) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.unwatchNow(pkg, w.key) } }
+        val r = if (live) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.watchNow(pkg, w) } } else null
         return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(if (r != null) "now" else "relaunch")},\"watchId\":${r?.watchId ?: "null"}," +
             "\"status\":${Json.quote(if (r != null) r.note ?: "instalada" else "guardada (se aplica al relanzar la app)")},\"outOfLimit\":$dropped}"
     }
@@ -531,8 +535,8 @@ open class QueryHandlers(
                 val active: Set<String> = if (rec == null) emptySet() else runCatching {
                     val (st, i) = stateSession(req.pkg, rec.sessionId)
                     val d = host.mapping(req.pkg, i.id)
-                    st.hookDefs(i.id).values.filter { it.category == "state" && st.hooksBefore(i.id, Long.MAX_VALUE, 0, 1, "state", it.hookId).isNotEmpty() }
-                        .map { StateQueries.watchId(it, d) }.toSet()
+                    val withEvents = st.hookIdsWithEvents(i.id, "state")  // una consulta, no una por definición (I5)
+                    st.hookDefs(i.id).values.filter { it.category == "state" && it.hookId in withEvents }.map { StateQueries.watchId(it, d) }.toSet()
                 }.getOrDefault(emptySet())
                 val items = host.config(req.pkg).watches.joinToString(",") { w ->
                     val l = live?.stateWatches?.get(w.key)

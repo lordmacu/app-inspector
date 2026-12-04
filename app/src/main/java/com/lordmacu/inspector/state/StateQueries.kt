@@ -3,6 +3,7 @@ package com.lordmacu.inspector.state
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.Retrace
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.ui.bubble.wallClockOf
 import com.lordmacu.inspector.util.Json
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
@@ -13,8 +14,9 @@ object StateQueries {
     const val SCAN_MS = 5_000L
     private const val HEX_MAX = 4096
 
+    /** [ts]: hora de pared en ms (null si el `ts` del agente no es de este arranque del dispositivo). */
     data class Event(
-        val seq: Long, val ts: Long, val tid: Int, val id: String, val hookId: Int, val obj: Long, val owner: String?,
+        val seq: Long, val ts: Long?, val tid: Int, val id: String, val hookId: Int, val obj: Long, val owner: String?,
         val field: String?, val value: String, val prev: String?, val writer: String, val grouped: Int, val initial: Boolean, val bytes: Boolean = false,
     )
 
@@ -63,7 +65,10 @@ object StateQueries {
             if (v.truncated || v.data.size > HEX_MAX) "$hex…" else hex
         } else TextFormat.value(v) { d?.realClass(it) ?: it }
 
+    /** Filas que `current` leyó del store (para las pruebas: cada poll debe leer solo lo nuevo). */
+    @Volatile internal var rowsRead = 0L
     private const val PAGE = 100
+    private const val WATCH_BASE = 0x7000  // kStateWireBase del agente: desde aquí, vigilancias de campo y nativas
     private const val SEEN_CHARS = 4 shl 20
     private const val LOOKBACK_SEQS = 50_000L
 
@@ -71,14 +76,25 @@ object StateQueries {
 
     private class Ctx(val store: SessionStore, val sid: Long, val d: Deobfuscator?) {
         val defs = store.hookDefs(sid)
+        private val nowWall = System.currentTimeMillis()
+        private val nowMono = System.nanoTime()
+        /**
+         * `ts` del agente (CLOCK_MONOTONIC, ns) -> ms de pared con el mismo ancla que las capturas ([wallClockOf]). Sin cota por el
+         * inicio de la sesión (0): el backlog de una reconexión y las escrituras de antes de conectar son legítimamente anteriores a ella.
+         */
+        fun wall(ts: Long): Long? = wallClockOf(ts, nowWall, nowMono, 0)
         private val writers = HashMap<String, String>()
         private val ids = HashMap<Int, String>()
         fun id(hookId: Int) = ids.getOrPut(hookId) { defs[hookId]?.let { watchId(it, d) } ?: "hook#$hookId" }
 
-        /** Contenedores estándar: varios ganchos (setValue, compareAndSet…) llevan el mismo nombre; se agregan bajo el primer hookId. */
-        private val canonOf: Map<String, Int> by lazy { defs.values.filter { it.category == "state" }.sortedBy { it.hookId }.groupBy { id(it.hookId) }.mapValues { it.value.first().hookId } }
-        fun canon(hookId: Int) = canonOf[id(hookId)] ?: hookId
-        fun hookIds(hookId: Int) = defs.values.filter { it.category == "state" && id(it.hookId) == id(hookId) }.map { it.hookId }
+        /**
+         * Contenedores estándar (ids < 0x7000): varios ganchos (setValue, compareAndSet…) llevan el mismo nombre; se agregan bajo el primer
+         * hookId. Campos (0x7000+) y nativas (0x7100+) van por hookId: la misma ubicación con otro largo o modo es otra vigilancia.
+         */
+        private val canonOf: Map<String, Int> by lazy { containers().sortedBy { it.hookId }.groupBy { id(it.hookId) }.mapValues { it.value.first().hookId } }
+        private fun containers() = defs.values.filter { it.category == "state" && it.hookId < WATCH_BASE }
+        fun canon(hookId: Int) = if (hookId >= WATCH_BASE) hookId else canonOf[id(hookId)] ?: hookId
+        fun hookIds(hookId: Int) = if (hookId >= WATCH_BASE) listOf(hookId) else containers().filter { id(it.hookId) == id(hookId) }.map { it.hookId }
 
         fun decode(r: com.lordmacu.inspector.store.HookRow): Dec? {
             val h = r.hook
@@ -94,7 +110,7 @@ object StateQueries {
             }
             return Dec(
                 Event(
-                    r.seq, h.ts, h.tid, id(h.hookId), h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
+                    r.seq, wall(h.ts), h.tid, id(h.hookId), h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
                     rawField?.let { realField(defs[h.hookId], it, d) }, valueText(v[0], d), null, writer, grouped, h.phase == 0, v[0] is WireValue.Bytes,
                 ),
                 rawField,
@@ -102,41 +118,74 @@ object StateQueries {
         }
     }
 
-    private class Acc(val last: Event) { var changes = 0L }
+    private class Acc(var last: Event) { var changes = 0L }
 
-    /** Del más nuevo al más viejo: el último valor por (vigilancia, objeto, campo) es exacto aunque el plazo corte; solo `changes` queda como cota inferior (y `truncated`). */
+    /**
+     * Lo ya sumado de `current` por sesión (I5): el store solo agrega filas, así cada llamada lee las nuevas (seq > [top]) y, si la primera
+     * pasada (del más nuevo al más viejo) se cortó por el plazo, sigue desde [older] hasta el principio. [d] distinto = se rehace.
+     */
+    private class Cur(val d: Deobfuscator?) {
+        val acc = HashMap<Triple<Int, Long, String?>, Acc>()
+        var top = 0L                 // mayor seq sumado
+        var older = Long.MAX_VALUE   // lo que falta está por debajo
+        var started = false          // ya hubo una primera pasada: lo nuevo se lee hacia adelante desde top
+        var done = false             // la pasada hacia atrás llegó al principio
+    }
+    private val curCache = object : LinkedHashMap<Pair<SessionStore, Long>, Cur>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<SessionStore, Long>, Cur>) = size > 8
+    }
+
+    /**
+     * Último valor por (vigilancia, objeto, campo), exacto: la primera vez del más nuevo al más viejo; después solo las filas nuevas, en
+     * orden (gana la más nueva). Si el plazo corta, `changes` queda como cota inferior (`truncated`) y las llamadas siguientes completan.
+     */
     fun currentJson(store: SessionStore, sid: Long, d: Deobfuscator?, deadlineMs: Long = SCAN_MS, page: Int = PAGE): String {
+        val key = store to sid
+        val c0 = synchronized(curCache) { curCache[key]?.takeIf { it.d === d } ?: Cur(d).also { curCache[key] = it } }
         val ctx = Ctx(store, sid, d)
         val end = System.nanoTime() + deadlineMs * 1_000_000
-        val acc = HashMap<Triple<Int, Long, String?>, Acc>()
-        var before = Long.MAX_VALUE
-        var cut = false
         val size = minOf(page, 128)
-        while (true) {
-            val rows = store.hooksBefore(sid, before, 0, size, "state")
-            for (r in rows) {
-                before = r.seq
-                val dec = ctx.decode(r) ?: continue
-                val a = acc.getOrPut(Triple(ctx.canon(dec.e.hookId), dec.e.obj, dec.raw)) { Acc(dec.e) }
-                if (!dec.e.initial) a.changes += 1L + dec.e.grouped
-            }
-            if (rows.size < size) break
-            if (System.nanoTime() > end) { cut = true; break }
+        fun add(c: Cur, r: com.lordmacu.inspector.store.HookRow, newer: Boolean) {
+            rowsRead++
+            val dec = ctx.decode(r) ?: return
+            val a = c.acc.getOrPut(Triple(ctx.canon(dec.e.hookId), dec.e.obj, dec.raw)) { Acc(dec.e) }
+            if (newer) a.last = dec.e
+            if (!dec.e.initial) a.changes += 1L + dec.e.grouped
         }
-        val byWatch = acc.values.groupBy { ctx.canon(it.last.hookId) }
-        val watches = ctx.defs.values.filter { it.category == "state" && ctx.canon(it.hookId) == it.hookId }.sortedBy { it.hookId }.joinToString(",") { def ->
-            val objs = (byWatch[def.hookId] ?: emptyList()).sortedWith(compareBy({ it.last.obj }, { it.last.field })).joinToString(",") { a ->
-                val e = a.last
-                "{\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)},\"value\":${Json.quote(e.value)}," +
-                    "\"changes\":${a.changes},\"lastTs\":${e.ts},\"writer\":${Json.quote(e.writer)},\"tid\":${e.tid}}"
+        // Lo nuevo desde la última llamada, en orden. Exacto o nada: false si no cupo en medio plazo (se rehace desde el más nuevo).
+        fun forward(c: Cur): Boolean {
+            val half = System.nanoTime() + deadlineMs * 500_000
+            while (true) {
+                val rows = store.hooks(sid, c.top, size, "state")
+                if (rows.isEmpty()) return true
+                for (r in rows) { c.top = r.seq; add(c, r, true) }
+                if (System.nanoTime() > half) return false
             }
-            "{\"id\":${Json.quote(ctx.id(def.hookId))},\"hookId\":${def.hookId},\"objects\":[$objs]}"
         }
-        return "{\"sessionId\":$sid,\"watches\":[$watches],\"truncated\":$cut}"
+        val c = synchronized(c0) { if (c0.started && !forward(c0)) Cur(d).also { synchronized(curCache) { curCache[key] = it } } else c0 }
+        synchronized(c) {
+            c.started = true
+            while (!c.done) {  // del más nuevo al más viejo, desde donde quedó
+                val rows = store.hooksBefore(sid, c.older, 0, size, "state")
+                for (r in rows) { if (c.top == 0L) c.top = r.seq; c.older = r.seq; add(c, r, false) }
+                if (rows.size < size) c.done = true
+                if (System.nanoTime() > end) break
+            }
+            val byWatch = c.acc.values.groupBy { ctx.canon(it.last.hookId) }
+            val watches = ctx.defs.values.filter { it.category == "state" && ctx.canon(it.hookId) == it.hookId }.sortedBy { it.hookId }.joinToString(",") { def ->
+                val objs = (byWatch[def.hookId] ?: emptyList()).sortedWith(compareBy({ it.last.obj }, { it.last.field })).joinToString(",") { a ->
+                    val e = a.last
+                    "{\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)},\"value\":${Json.quote(e.value)}," +
+                        "\"changes\":${a.changes},\"lastTs\":${e.ts},\"writer\":${Json.quote(e.writer)},\"tid\":${e.tid}}"
+                }
+                "{\"id\":${Json.quote(ctx.id(def.hookId))},\"hookId\":${def.hookId},\"objects\":[$objs]}"
+            }
+            return "{\"sessionId\":$sid,\"watches\":[$watches],\"truncated\":${!c.done}}"
+        }
     }
 
     /** Valor anterior de la clave: último evento anterior de ese (gancho, objeto, campo), con ventana acotada; no hay = null. */
-    private fun lookback(ctx: Ctx, hookId: Int, obj: Long, raw: String?, beforeSeq: Long): String? {
+    private fun lookback(ctx: Ctx, hookId: Int, obj: Long, raw: String?, beforeSeq: Long, end: Long): String? {
         val min = maxOf(0L, beforeSeq - LOOKBACK_SEQS)
         // Un nombre puede tener varios hookId (contenedores): gana el más reciente de todos.
         return ctx.hookIds(hookId).mapNotNull { h ->
@@ -149,7 +198,7 @@ object StateQueries {
                     val dec = ctx.decode(r) ?: continue
                     if (dec.raw == raw) { found = r.seq to dec.e.value; break }
                 }
-                if (rows.size < 64) break
+                if (rows.size < 64 || System.nanoTime() > end) break  // con el plazo vencido: lo encontrado hasta aquí
             }
             found
         }.maxByOrNull { it.first }?.second
@@ -177,7 +226,7 @@ object StateQueries {
                 cursor = r.seq
                 val dec = ctx.decode(r) ?: continue
                 val key = Triple(ctx.canon(dec.e.hookId), dec.e.obj, dec.raw)
-                val prev = seen[key] ?: lookback(ctx, dec.e.hookId, dec.e.obj, dec.raw, r.seq)
+                val prev = seen[key] ?: lookback(ctx, dec.e.hookId, dec.e.obj, dec.raw, r.seq, end)
                 seen[key] = dec.e.value
                 rows += dec.e.copy(prev = prev)
             }
@@ -227,7 +276,7 @@ object StateQueries {
                 val e0 = dec.e
                 val key = Triple(ctx.canon(e0.hookId), e0.obj, dec.raw)
                 val prev = seen.remove(key)?.also { seenChars -= it.length }
-                    ?: if (after > 0 || evicted) lookback(ctx, e0.hookId, e0.obj, dec.raw, r.seq) else null
+                    ?: if (after > 0 || evicted) lookback(ctx, e0.hookId, e0.obj, dec.raw, r.seq, end) else null
                 val e = e0.copy(prev = prev)
                 seen[key] = e.value
                 seenChars += e.value.length

@@ -58,6 +58,9 @@ void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
 // true si un gancho sirvio una respuesta falsa (ForceEarlyReturn): el metodo ya volvio y no deben correr mas oyentes iv.
 bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+// Breakpoint en el hilo de CALL mientras corre el metodo pedido: solo dispara un gancho de categoria `state`
+// (contenedores; nunca capturas, intervencion ni otros). false = no habia ninguno (el disparo se cuenta como perdido).
+bool hooksOnStateBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
 // Tras un ForceEarlyReturn en la entrada de m (reglas de intervencion, fase 7): suelta la entrada guardada de ese marco
 // (su return* no va a disparar); se cuenta como descarte. Desde el mismo Breakpoint.
 void hooksForgetFrame(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m);

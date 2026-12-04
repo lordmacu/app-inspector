@@ -5,7 +5,8 @@
 #  (2b) escritura temprana de Application.onCreate (Config.modo="fx-app") capturada sin esperar a nada.
 #  (4) reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva (contador 20, token 3); la vieja conserva 10000 y 3; sin cortes a mitad de corrida (ver comentario).
 #  (5) state list: todas activas.
-#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> escenario estado-contenedores -> state.flow 4 cambios con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
+#  (6) inspector call Config.fijar (hilo inspector-call y --on-main): modo nuevo con escritor Config.fijar (I6).
+#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.flow 4 cambios con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
 # Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
@@ -154,9 +155,16 @@ try {
         Sh "am force-stop $pkg" | Out-Null
         $r = Show 'state frameworks on' (Ctl @('state', $pkg, 'frameworks', 'on'))
         $res['(1) frameworks on antes de lanzar -> relaunch'] = ($r -match '"frameworks":true' -and $r -match '"applied":"relaunch"')
+        $res['(1) allow-call on antes de lanzar (paso 6)'] = ((Ctl @('allow-call', $pkg, 'on')) -notmatch '^err')
         $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
         $res['(2) app-launch'] = ($r -match '"started":true')
         $res['(2) ganchos de contenedores instalados (resumen en state list)'] = (WaitFrameworks)
+        # (2b) I1: FixtureApp.onCreate escribe un StateFlow ("fx-app") antes de que conecte la PC; con `frameworks on` en el cfg
+        # la categoria state nace encendida en VMInit, asi que esa escritura temprana tambien esta.
+        $early = $null
+        for ($t = 0; $t -lt 15 -and $null -eq $early; $t++) { $early = ObjVal (Live) 'state.flow' '"fx-app"'; if ($null -eq $early) { Start-Sleep -Seconds 1 } }
+        Write-Host ("temprano: " + ($early | ConvertTo-Json -Compress))
+        $res['(2b) escritura temprana de un StateFlow en Application.onCreate capturada'] = ($null -ne $early)
         $res['(2) escenario estado-contenedores'] = (StartScenario '' 'estado-contenedores' 'estado contenedores listo')
         $fl = $null
         for ($t = 0; $t -lt 20; $t++) {
@@ -185,9 +193,19 @@ try {
         $live3 = Live; $sum1 = SumChanges $live3 'state.flow'
         Write-Host "state.flow cambios totales: antes=$sum0 despues=$sum1"
         $res['(5) cambios totales de state.flow (todos los objetos) no crecen tras off'] = ($sum0 -ge 4 -and $sum1 -eq $sum0)
+
+        # (6) I6: con frameworks on otra vez, un StateFlow escrito por `inspector call` sale con el metodo llamado como escritor.
+        $r = Show 'state frameworks on (en vivo)' (Ctl @('state', $pkg, 'frameworks', 'on'))
+        $r = Show 'call Config.fijar fx-call' (Ctl @('call', $pkg, "$E.Config.fijar", '["fx-call"]'))
+        $f6 = $null
+        for ($t = 0; $t -lt 10 -and $null -eq $f6; $t++) { $f6 = ObjVal (Live) 'state.flow' '"fx-call"'; if ($null -eq $f6) { Start-Sleep -Seconds 1 } }
+        Write-Host ("flow tras call: " + ($f6 | ConvertTo-Json -Compress))
+        $res['(6) call Config.fijar("fx-call") -> state.flow "fx-call" con escritor Config.fijar'] = ($r -notmatch '^err' -and $null -ne $f6 -and "$($f6.writer)" -like '*Config.fijar*')
+        [void](Ctl @('state', $pkg, 'frameworks', 'off'))  # se deja como estaba: contenedores apagados
     }
     else {
     $ids = @("$E.Sesion.token", "$E.Sesion.contador", "$E.Config.modo", "$E.Tardia.valor")
+    $res['(1) allow-call on antes de lanzar (paso 6)'] = ((Ctl @('allow-call', $pkg, 'on')) -notmatch '^err')
     $applied = $true
     foreach ($id in $ids) { $r = Show "state watch $id" (Ctl @('state', $pkg, 'watch', $id)); if ($r -notmatch '"applied":"relaunch"') { $applied = $false } }
     $res['(1) watch de 4 campos -> applied relaunch'] = $applied
@@ -257,12 +275,23 @@ try {
     $w = @($l.watches)
     $res['(5) state list: 4 vigilancias, un watchId distinto cada una'] = ($w.Count -eq 4 -and @($w.watchId | Sort-Object -Unique).Count -eq 4)
     $res['(5) todas activas'] = ($w.Count -gt 0 -and @($w | Where-Object { $_.status -ne 'activa' }).Count -eq 0)
+
+    # (6) I6: lo que escribe `inspector call` (hilo inspector-call y --on-main) se ve en el valor actual, con el metodo como escritor.
+    foreach ($v in 'fx-call', 'fx-main') {
+        $extra = if ($v -eq 'fx-main') { @('--on-main') } else { @() }
+        $r = Show "call Config.fijar $v $extra" (Ctl (@('call', $pkg, "$E.Config.fijar", "[`"$v`"]") + $extra))
+        $m6 = $null
+        for ($t = 0; $t -lt 10 -and $null -eq $m6; $t++) { $m = Obj (Live) "$E.Config.modo"; if ($null -ne $m -and $m.value -eq "`"$v`"") { $m6 = $m } else { Start-Sleep -Seconds 1 } }
+        Write-Host ("modo tras call: " + ($m6 | ConvertTo-Json -Compress))
+        $res["(6) call Config.fijar(`"$v`") $extra -> modo = `"$v`" con escritor Config.fijar"] = ($r -notmatch '^err' -and $null -ne $m6 -and "$($m6.writer)" -like '*Config.fijar*')
+    }
     }
 }
 catch { Write-Host "ERROR: $_"; $res['Sin errores del script'] = $false }
 finally {
     try { if ($script:NativeId) { [void](Ctl @('state', $pkg, 'unwatch', $script:NativeId)) } } catch { }
     try { foreach ($id in $ids) { [void](Ctl @('state', $pkg, 'unwatch', $id)) } } catch { }
+    try { if ($Fase -ne 3) { [void](Ctl @('allow-call', $pkg, 'off')) } } catch { }
     try {
         if ($null -ne $a11yPrev) {
             if ($a11yPrev -and $a11yPrev -ne 'null') { Sh "settings put secure enabled_accessibility_services '$a11yPrev'" | Out-Null }

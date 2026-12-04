@@ -74,3 +74,12 @@ TEST_CASE("watch: se guarda la linea, sin valor es mala, y hay tope") {
   c = insp::parseLaunchConfig(big);
   CHECK(c.watches.size() == insp::kLaunchMaxWatches); CHECK(c.badLines == 3);
 }
+
+TEST_CASE("frameworks on enciende los contenedores desde el arranque") {
+  LaunchConfig c = parseLaunchConfig("hook La/B;|m|()V|state|state.flow|arg0,this|\nframeworks on\n");
+  CHECK(c.frameworks);
+  CHECK(c.badLines == 0);
+  CHECK_FALSE(parseLaunchConfig("hook La/B;|m|()V|state|state.flow|arg0,this|\n").frameworks);  // sin la linea: apagado
+  CHECK_FALSE(parseLaunchConfig("frameworks off\n").frameworks);
+  CHECK(parseLaunchConfig("frameworks off\n").badLines == 1);  // otra cosa no la enciende y se cuenta
+}

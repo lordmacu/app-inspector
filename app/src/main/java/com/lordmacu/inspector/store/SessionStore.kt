@@ -580,7 +580,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         if (hookId != null) { extra += " AND hook_id=?"; args += "$hookId" }
         if (objId != null) { extra += " AND obj_id=?"; args += "$objId" }
         return readableDatabase.rawQuery(
-            "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM ${hooksFrom(category)} " +
+            // Con hookId, por (session_id, hook_id, seq): un gancho sin eventos recientes no recorre toda la categoría (I5).
+            "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM ${if (hookId != null) "hooks INDEXED BY idx_hooks_session_hook_seq" else hooksFrom(category)} " +
                 "WHERE session_id=? AND category=? AND seq>=? AND seq<?$extra ORDER BY seq DESC LIMIT $n",
             args.toTypedArray(),
         ).use { c ->
@@ -591,6 +592,13 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             }
         }
     }
+
+    /** Ids de [category] con al menos un evento: una sola consulta, un EXISTS por definición sobre (session_id, hook_id, seq). */
+    fun hookIdsWithEvents(sessionId: Long, category: String): Set<Int> = readableDatabase.rawQuery(
+        "SELECT d.hook_id FROM hook_defs d WHERE d.session_id=? AND d.category=? AND EXISTS " +
+            "(SELECT 1 FROM hooks h INDEXED BY idx_hooks_session_hook_seq WHERE h.session_id=d.session_id AND h.hook_id=d.hook_id)",
+        arrayOf("$sessionId", category),
+    ).use { c -> buildSet { while (c.moveToNext()) add(c.getInt(0)) } }
 
     /** Fija el plan del filtro por categoría al índice (session_id, category, seq): sin TEMP B-TREE ni escaneo. */
     internal fun hooksFrom(category: String?) = if (category != null) "hooks INDEXED BY idx_hooks_session_cat_seq" else "hooks"

@@ -32,6 +32,19 @@ class StateQueriesTest {
 
     private fun rows(json: String) = Regex("\"seq\":(\\d+).*?\"prev\":(null|\"(?:[^\"\\\\]|\\\\.)*\")").findAll(json).map { it.groupValues[2] }.toList()
 
+    /** I2: el `ts` del agente es CLOCK_MONOTONIC en ns; la consulta lo da en ms de pared (mismo ancla que las capturas). */
+    @Test fun timesAreWallClockMillis() {
+        val mono = System.nanoTime() - 5_000_000_000L  // hace 5 s
+        val h = Hook(mono, 1, 0x7000, 1, 1, listOf(s("v"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = listOf(h))
+        val now = System.currentTimeMillis()
+        fun near(t: Long) = assertTrue("$t vs $now", t in now - 7_000..now - 3_000)
+        near(org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0).getLong("lastTs"))
+        near(org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("ts"))
+        val sj = org.json.JSONObject(StateQueries.searchJson(st, id, null, "v", false, 10))
+        near(sj.getJSONArray("matches").getJSONObject(0).getLong("ts")); near(sj.getJSONArray("first").getJSONObject(0).getLong("ts"))
+    }
+
     @Test fun historyReconstructsPreviousPerObjectAndField() {
         val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "a1"), hook(2, 2, 1, "b1"), hook(3, 1, 1, "a2"), hook(4, 2, 1, "b2")))
         assertEquals(listOf("null", "null", q("a1"), q("b1")), rows(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)))
@@ -101,6 +114,37 @@ class StateQueriesTest {
         val j = StateQueries.currentJson(st, id, null, deadlineMs = 0, page = 10)
         assertTrue(j, j.contains("\"value\":\"1000\"") && j.contains("\"truncated\":true"))
         assertTrue(j, j.contains("\"changes\":10}") || j.contains("\"changes\":10,"))
+    }
+
+    /** I5: con la pestaña abierta cada poll pide `current`; tras la primera, solo se leen las filas nuevas (y el valor sigue exacto). */
+    @Test fun currentReadsOnlyNewRowsOnLaterCalls() {
+        fun num(seq: Long, v: Int) = Hook(seq, 1, 0x7000, 1, 1, listOf(WireValue.IntV(v), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = (1..300).map { num(it.toLong(), it) })
+        StateQueries.currentJson(st, id, null)
+        val r0 = StateQueries.rowsRead
+        st.appendBatch(id, listOf(num(301, 301), num(302, 302)))
+        val j = StateQueries.currentJson(st, id, null)
+        assertEquals(2L, StateQueries.rowsRead - r0)
+        assertTrue(j, j.contains("\"value\":\"302\"") && j.contains("\"changes\":302") && j.contains("\"truncated\":false"))
+        StateQueries.currentJson(st, id, null)
+        assertEquals(2L, StateQueries.rowsRead - r0)
+    }
+
+    /** I5: una primera pasada cortada por el plazo se completa en las llamadas siguientes: `changes` deja de ser cota inferior. */
+    @Test fun currentBackfillsACutScanOnLaterCalls() {
+        fun num(seq: Long, v: Int) = Hook(seq, 1, 0x7000, 1, 1, listOf(WireValue.IntV(v), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = (1..1000).map { num(it.toLong(), it) })
+        assertTrue(StateQueries.currentJson(st, id, null, deadlineMs = 0, page = 10).contains("\"truncated\":true"))
+        st.appendBatch(id, listOf(num(1001, 1001)))
+        val j = StateQueries.currentJson(st, id, null)
+        assertTrue(j, j.contains("\"value\":\"1001\"") && j.contains("\"changes\":1001") && j.contains("\"truncated\":false"))
+    }
+
+    /** I5/T10: `state list` pregunta en una sola consulta qué vigilancias tienen eventos. */
+    @Test fun hookIdsWithEventsListsOnlyDefsThatHaveRows() {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), HookDef(0x7001, "state", "La/b;.c"), HookDef(0x10, "screen", "x"), hook(1, 1, 1, "v")))
+        assertEquals(setOf(0x7000), st.hookIdsWithEvents(id, "state"))
     }
 
     @Test fun historyAdvancesAcrossPagesWithPrevAcrossBoundaries() {
@@ -198,6 +242,21 @@ class StateQueriesTest {
         val j = StateQueries.historyJson(st, id, null, "libx.so+0x10", null, 0, 10)
         assertTrue(j, j.contains("\"diff\":[{\"off\":1,\"old\":\"02\",\"new\":\"09\"}]"))
         assertTrue(j, j.contains("\"diff\":[]"))
+    }
+
+    /** I4: la misma ubicación vigilada con otro largo es otra vigilancia (otro hookId): no se mezclan valor, cambios ni "anterior". */
+    @Test fun nativeWatchesOfOneLocationKeyByHookId() {
+        fun nh(seq: Long, hookId: Int, b: ByteArray) = Hook(seq, 1, hookId, 1, 0x1000, listOf(WireValue.Bytes(b, false, b.size.toLong()), s("libx.so+0x10"), s("w"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7100, "state", "libx.so+0x10"), HookDef(0x7101, "state", "libx.so+0x10"),
+            nh(1, 0x7100, byteArrayOf(1)), nh(2, 0x7101, byteArrayOf(2, 2)), nh(3, 0x7100, byteArrayOf(3)), nh(4, 0x7101, byteArrayOf(4, 4))))
+        val ws = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches")
+        assertEquals(2, ws.length())
+        val byHook = (0 until ws.length()).associate { ws.getJSONObject(it).getInt("hookId") to ws.getJSONObject(it).getJSONArray("objects").getJSONObject(0) }
+        assertEquals("03", byHook.getValue(0x7100).getString("value")); assertEquals(2, byHook.getValue(0x7100).getInt("changes"))
+        assertEquals("0404", byHook.getValue(0x7101).getString("value")); assertEquals(2, byHook.getValue(0x7101).getInt("changes"))
+        val rows = org.json.JSONObject(StateQueries.historyJson(st, id, null, "libx.so+0x10", null, 0, 10)).getJSONArray("rows")
+        assertEquals(listOf("null", "null", "01", "0202"), (0 until rows.length()).map { rows.getJSONObject(it).opt("prev").toString() })
     }
 
     @Test fun nativeWriterKeepsAgentTextWithoutRetrace() {
