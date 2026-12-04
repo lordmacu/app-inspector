@@ -556,8 +556,20 @@ const RENDER = {
       if (part.truncated) meta.push('recortado');
       return `${meta.length ? `<div class="muted" style="margin-bottom:4px">${meta.join(' · ')}</div>` : ''}<pre>${esc(text)}</pre>`;
     }
+    function decodedBlock(d) {
+      const meta = [`receta: ${esc(d.decoder)}`];
+      if (d.decodedTotal != null) meta.push(d.decodedTotal + ' B');
+      if (d.decoded != null && d.decodedTotal != null && d.decodedTotal > d.decoded.length) meta.push('recortado');
+      let body = '';
+      if (d.decoded != null) { let t = d.decoded; try { t = JSON.stringify(JSON.parse(d.decoded), null, 2); } catch { /* no es JSON */ } body = `<pre>${esc(t)}</pre>`; }
+      else body = '<span class="muted">(no se descifró)</span>';
+      const err = d.error ? `<p class="err">${esc(d.error)}</p>` : '';
+      const note = d.decodeNote ? `<p class="muted">${esc(d.decodeNote)}</p>` : '';
+      return `<div class="muted" style="margin-bottom:4px">${meta.join(' · ')}</div>${err}${note}${body}`;
+    }
     function detailHtml(d) {
-      if (d && d.error) return `<h3 style="margin-top:0">Petición #${esc(S.netSel)}</h3><p class="err">${esc(d.error)}</p>`;
+      // error de transporte (sin respuesta) = fatal; un error de descifrado trae respuesta y se muestra en su pestaña
+      if (d && d.error && !d.response && !d.request) return `<h3 style="margin-top:0">Petición #${esc(S.netSel)}</h3><p class="err">${esc(d.error)}</p>`;
       const sc = `s${String(d.status || 0).charAt(0) || 0}`, req = d.request || {}, res = d.response || {};
       const general = `<table>
         <tr><td class="muted" style="white-space:nowrap">URL</td><td class="url">${esc(d.url || '')}</td></tr>
@@ -574,6 +586,7 @@ const RENDER = {
           <button class="chip on" data-p="h">Cabeceras</button>
           <button class="chip" data-p="q">Petición</button>
           <button class="chip" data-p="r">Respuesta</button>
+          ${d.decoder ? '<button class="chip" data-p="d">Descifrado</button>' : ''}
         </div>
         <div class="dpane" data-p="h">
           <h4>General</h4>${general}
@@ -581,7 +594,8 @@ const RENDER = {
           <h4>Cabeceras de la respuesta</h4>${hdrTable(res.headers)}
         </div>
         <div class="dpane" data-p="q" hidden><div class="controls"><button id="cpQ">copiar cuerpo</button></div>${bodyBlock(req)}</div>
-        <div class="dpane" data-p="r" hidden><div class="controls"><button id="cpR">copiar cuerpo</button></div>${bodyBlock(res)}</div>`;
+        <div class="dpane" data-p="r" hidden><div class="controls"><button id="cpR">copiar cuerpo</button></div>${bodyBlock(res)}</div>
+        ${d.decoder ? `<div class="dpane" data-p="d" hidden><div class="controls"><button id="cpD">copiar descifrado</button></div>${decodedBlock(d)}</div>` : ''}`;
     }
     function toCurl(d) { // best-effort: refleja las cabeceras/cuerpo capturados tal cual
       const qq = (s) => `'` + String(s).replace(/'/g, `'\\''`) + `'`;
@@ -608,7 +622,7 @@ const RENDER = {
         document.querySelectorAll('.dpane').forEach((p) => { p.hidden = p.dataset.p !== btn.dataset.p; });
       });
       const cp = (id, body) => { const el = document.getElementById(id); if (el) el.onclick = () => copyText(body || '', el); };
-      cp('cpQ', d.request && d.request.body); cp('cpR', d.response && d.response.body);
+      cp('cpQ', d.request && d.request.body); cp('cpR', d.response && d.response.body); cp('cpD', d.decoded);
     }
   },
 

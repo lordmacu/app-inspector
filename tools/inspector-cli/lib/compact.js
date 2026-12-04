@@ -7,7 +7,8 @@ const size = (v) => Buffer.byteLength(JSON.stringify(v));
 function trim(v, key, st) {
   if (typeof v === 'string') {
     // `value` (valor de cabecera en net/net-get, y de get/object/call) cabe hasta maxHeader: una cabecera entera (token, SPKI) no se clipa a 512
-    const max = /body/i.test(key) ? LIMITS.maxBody : key === 'value' ? LIMITS.maxHeader : LIMITS.maxText;
+    // `decoded` (cuerpo descifrado de net-get) se trata como un cuerpo (maxBody), no como texto suelto
+    const max = (/body/i.test(key) || key === 'decoded') ? LIMITS.maxBody : key === 'value' ? LIMITS.maxHeader : LIMITS.maxText;
     if (v.length <= max) return v;
     st.cut = true;
     return v.slice(0, max) + MARK;

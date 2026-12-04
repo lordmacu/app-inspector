@@ -6,6 +6,7 @@ import { InspectorError, listDevices } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
+import { applyDecoder } from './decoders.js';
 
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
 const session = z.union([z.literal('live'), z.number().int().positive(), z.string().regex(/^[1-9][0-9]{0,17}$/, 'id de sesión no válido')]).optional()
@@ -285,11 +286,15 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return r;
       }),
     def('inspector_network', 'Red',
-      `Sin id: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB).`,
+      `Sin id: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB). Si hay decodificadores (--decoders o ~/.inspector/decoders.json) y uno casa la URL, añade decoded, decoder y, si un paso falla, error.`,
       { pkg, session, url: z.string().optional().describe('Patrón de URL'), id: z.number().int().positive().optional() }, RO,
-      (a, ctx) => send(ctx, a.id !== undefined
-        ? ops.raw(a.pkg, 'net-get', sess(a.session), a.id, '--max-body', LIMITS.maxBody)
-        : ops.raw(a.pkg, 'net', sess(a.session), ...val('url', a.url)))),
+      async (a, ctx) => {
+        if (a.id === undefined) return send(ctx, ops.raw(a.pkg, 'net', sess(a.session), ...val('url', a.url)));
+        const recipes = ctx.recipes; // con receta pedimos el cuerpo completo (64 KB) para no romper descompresión/descifrado
+        const maxBody = recipes?.length ? 65536 : LIMITS.maxBody;
+        const r = await send(ctx, ops.raw(a.pkg, 'net-get', sess(a.session), a.id, '--max-body', maxBody));
+        return recipes?.length ? applyDecoder(r, recipes) : r;
+      }),
     def('inspector_heap_find', 'Instancias en el heap',
       `Busca instancias vivas de una clase en el heap: devuelve handles y resumen, hasta max (por defecto ${LIMITS.heapObjects}, tope 1000).`,
       { pkg, class: z.string().min(1).describe('Nombre completo de la clase'), max: z.number().int().min(1).max(1000).optional() }, RO,
