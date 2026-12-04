@@ -128,7 +128,9 @@ StateWatchTable::Add StateWatchTable::add(const WatchKey& k, uint16_t& wireId) {
 }
 
 void StateWatchTable::drop(uint16_t id) {
-  if (!e_.empty() && id == base_ + e_.size() - 1) e_.pop_back();
+  if (e_.empty()) return;
+  if (id == base_ + e_.size() - 1) e_.pop_back();  // nunca emitio: el id se reutiliza
+  else remove(id);                                  // otro alta quedo detras: el id queda consumido
 }
 
 bool StateWatchTable::remove(uint16_t id) {

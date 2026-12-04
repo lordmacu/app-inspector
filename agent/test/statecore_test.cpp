@@ -72,6 +72,16 @@ TEST_CASE("StateWatchTable: un alta fallida (drop) no consume id, aunque se repi
   CHECK(t.add({"", "ok", "hw4"}, id) == StateWatchTable::Add::Added); CHECK(id == 0x7100);
 }
 
+TEST_CASE("StateWatchTable: drop de un id que ya no es el ultimo lo desactiva") {
+  StateWatchTable t(0x7200, 4); uint16_t a, b, c;
+  t.add({"", "A", "hw4"}, a); t.add({"", "B", "hw4"}, b);
+  t.drop(a);
+  CHECK_FALSE(t.active(a));
+  REQUIRE(t.add({"", "C", "hw4"}, c) == StateWatchTable::Add::Added);
+  CHECK(c != a); CHECK(c != b);
+  CHECK(t.active(b));
+}
+
 TEST_CASE("StateWatchTable: una baja real no libera el id (ya emitio): tabla llena = Full") {
   StateWatchTable t(0x7100, 2); uint16_t a, b, c;
   t.add({"", "1", "hw4"}, a); t.add({"", "2", "hw4"}, b);
