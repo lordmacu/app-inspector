@@ -65,7 +65,10 @@ TEST_CASE("STATE_WATCH bien enmarcado con contenido invalido: REPLY 6 con motivo
   for (const std::string& k : {std::string("a"), std::string("Lcom.app.X;"), std::string("L;"), std::string("La//b;"),
                                std::string("L/a;"), std::string("La/;"), std::string("La b;"), std::string("La|b;")})
     CHECK_MESSAGE(field(k, "x").find("clase inválida") == 0, k);
-  CHECK(field("La;", "x", 2) == "opciones de vigilancia desconocidas");
+  CHECK(field("La;", "x", 1) == "");  // INITIAL
+  CHECK(field("La;", "x", 2) == "");  // FULL
+  CHECK(field("La;", "x", 3) == "");  // INITIAL | FULL
+  CHECK(field("La;", "x", 4) == "opciones de vigilancia desconocidas");  // bit no definido
 }
 
 TEST_CASE("STATE_WATCH tipo desconocido: se acepta sin leer el resto (known=false)") {
@@ -131,7 +134,8 @@ TEST_CASE("linea watch del cfg") {
   REQUIRE(parseWatchLine("Lcom/x/Y;|*||", c)); CHECK(c.field == "*");
   REQUIRE(parseWatchLine("Lx;|a|I|", c)); CHECK(c.sig == "I");
   CHECK_FALSE(parseWatchLine("com.x.Y|t||", c)); CHECK_FALSE(parseWatchLine("Lx;|t|", c));
-  CHECK_FALSE(parseWatchLine("Lx;|t||i", c));  // no hay 4.a columna
+  CHECK_FALSE(parseWatchLine("Lx;|t||i", c));  // 4.a columna: solo vacia o "full"
+  REQUIRE(parseWatchLine("Lcom/x/Y;|token||full", c)); CHECK((c.flags & STATE_FLAG_FULL) != 0);  // --full en el cfg
   CHECK_FALSE(parseWatchLine("Lx;||I|", c));
   CHECK_FALSE(parseWatchLine("Lcom.x.Y;|t||", c)); CHECK_FALSE(parseWatchLine("Lx;|<init>||", c));
   CHECK(parseWatchLine("Lx;|\xc3\xb1|I|", c));  // unicode
