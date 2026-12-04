@@ -27,6 +27,9 @@ import kotlin.coroutines.CoroutineContext
 data class TextHitResult(val obj: AgentMessage.HeapObject, val refs: AgentMessage.HeapRefs)
 /** Resultado de un `native-hook set`: [id] = ranura 0..7, [address] = `0x...`, [desc] = `módulo+0xoff`. */
 data class NativeHookSetResult(val id: Int, val address: String, val desc: String)
+
+/** Respuesta a STATE_WATCH: [pending] = la clase aún no está cargada, la vigilancia se armará al cargarla. */
+data class StateWatchReply(val watchId: Int, val pending: Boolean, val message: String)
 /** Resultado con lo que hay que avisar: [truncated] = status 5 (se cortó; [value] es lo recibido). */
 data class RpcResult<T>(val value: T, val truncated: Boolean = false, val pauseNs: Long = 0, val total: Long? = null)
 data class TextSearchResult(val pauseNs: Long, val total: Long, val truncated: Boolean, val hits: List<TextHitResult>)
@@ -386,6 +389,42 @@ class AgentRpc(
         }
     }
 
+    /** STATE_WATCH: arma una vigilancia de campo; devuelve su id (count del REPLY_STATUS). */
+    suspend fun stateWatch(classSig: String, field: String, sig: String, initial: Boolean): StateWatchReply {
+        needState(fields = true)
+        return call(SHORT_MS, { Commands.stateWatch(it, classSig, field, sig, initial) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> {
+                    if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })
+                    return@call StateWatchReply(m.count.toInt(), m.message.startsWith("pendiente"), m.message)
+                }
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** STATE_UNWATCH: quita la vigilancia [watchId]. */
+    suspend fun stateUnwatch(watchId: Int) {
+        needState(fields = false)
+        call(SHORT_MS, { Commands.stateUnwatch(it, watchId) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> {
+                    if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })
+                    return@call
+                }
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    private fun needState(fields: Boolean) {
+        if (closed) throw MemoryException(2, DISCONNECTED)
+        if (caps and AgentMessage.AgentCaps.STATE_CMDS == 0) throw MemoryException(2, "Relanza la app para vigilar estado (agente anterior)")
+        if (fields && caps and AgentMessage.AgentCaps.STATE == 0) throw MemoryException(2, NO_FIELD_CAP)
+    }
+
     private suspend fun stopAlloc() { runCatching { withContext(io) { send(Commands.allocStop(nextReqId())) } } }
 
     companion object {
@@ -395,6 +434,7 @@ class AgentRpc(
         const val DEFAULT_CALL_MS = 30_000L
         private const val TIMEOUT = "El agente no respondió a tiempo"
         private const val DISCONNECTED = "La app se desconectó"
+        const val NO_FIELD_CAP = "Este dispositivo no permite vigilar campos (el ROM no da can_generate_field_modification_events)"
 
         fun statusMessage(status: Int, detail: String): String = when (status) {
             1 -> "La app está ocupada con otra consulta de memoria"

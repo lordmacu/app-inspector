@@ -66,6 +66,14 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.modules(0) }
     }
 
+    @Test fun stateWatchGolden() {
+        assertArrayEquals(hex("170000009f010000000003000000" + "4c613b" + "0100000078" + "00000000" + "01"), Commands.stateWatch(1, "La;", "x", "", true))
+    }
+
+    @Test fun stateUnwatchGolden() {
+        assertArrayEquals(hex("07000000a0020000000070"), Commands.stateUnwatch(2, 0x7000))
+    }
+
     @Test fun nativeHookCommands() {
         // SET: u32 reqId, str modulo, str loc, u16 maxHits, str dumpSpec
         assertArrayEquals(
