@@ -201,6 +201,7 @@ try {
         for ($t = 0; $t -lt 10 -and $null -eq $f6; $t++) { $f6 = ObjVal (Live) 'state.flow' '"fx-call"'; if ($null -eq $f6) { Start-Sleep -Seconds 1 } }
         Write-Host ("flow tras call: " + ($f6 | ConvertTo-Json -Compress))
         $res['(6) call Config.fijar("fx-call") -> state.flow "fx-call" con escritor Config.fijar'] = ($r -notmatch '^err' -and $null -ne $f6 -and "$($f6.writer)" -like '*Config.fijar*')
+        [void](Ctl @('state', $pkg, 'frameworks', 'off'))  # se deja como estaba: contenedores apagados
     }
     else {
     $ids = @("$E.Sesion.token", "$E.Sesion.contador", "$E.Config.modo", "$E.Tardia.valor")
