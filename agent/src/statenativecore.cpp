@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -37,6 +38,36 @@ std::string stateNativeWriter(const char* fname, uint64_t fbase, uint64_t pc) {
   if (!fname || !*fname || fbase > pc) return hexOf(pc);
   const char* s = std::strrchr(fname, '/');
   return std::string(s ? s + 1 : fname) + "+" + hexOf(pc - fbase);
+}
+
+PollStep stateNativePollStep(NativePoll& p, const PollRead& rd) {
+  p.scratch.resize(p.len);
+  if (!rd(p.addr, p.scratch.data(), p.len)) {  // incompleta: se salta
+    if (++p.fails == 50 && !p.warned) { p.warned = true; return PollStep::Warn; }
+    return PollStep::Unreadable;
+  }
+  p.fails = 0;
+  p.warned = false;
+  bool base = !p.have;
+  if (!base && p.scratch == p.last) return PollStep::Same;
+  p.have = true;
+  p.last.swap(p.scratch);
+  return base ? PollStep::Base : PollStep::Change;
+}
+
+void stateNativePollRetime(NativePoll& p, uint32_t periodMs, PollClock::time_point now) {
+  p.periodMs = periodMs;
+  p.due = std::min(p.due, now + std::chrono::milliseconds(periodMs));
+}
+
+PollClock::time_point stateNativePollRound(std::vector<NativePoll>& polls, PollClock::time_point now,
+                                           const std::function<void(NativePoll&)>& one) {
+  auto next = PollClock::time_point::max();
+  for (NativePoll& p : polls) {
+    if (p.due <= now) { one(p); p.due = now + std::chrono::milliseconds(p.periodMs); }
+    next = std::min(next, p.due);
+  }
+  return next;
 }
 
 void stateNativeHookFrame(std::vector<uint8_t>& out, uint64_t ts, uint32_t tid, uint16_t wireId, uint64_t addr,

@@ -25,7 +25,9 @@ namespace insp {
 
 namespace {
 
-struct NRt { std::string loc; int hwSlot = -1; bool poll = false; };
+// live: la definicion ya esta registrada; hasta entonces el sondeo y el lector de perf no emiten (un HOOK nunca llega sin su
+// definicion y una alta fallida no deja una definicion huerfana). defReg: ya se registro (el registro solo crece).
+struct NRt { std::string loc; int hwSlot = -1; bool poll = false; bool defReg = false; std::atomic<bool> live{false}; };
 
 std::mutex gMu;  // altas y bajas (hilo servidor). Orden: gMu -> candado de nativehookhw -> agrupador; el lector no toma gMu.
 StateWatchTable gTable{kStateNativeWireBase, kStateMaxNative};
@@ -39,37 +41,27 @@ std::atomic<int> gActive{0};
 bool sink(const uint8_t* f, size_t n) { return stateEmitHooks(f, n); }
 
 // ---- Sondeo de regiones: un solo hilo para todas. Orden de candados: gMu -> gPollMu -> agrupador (el hilo solo toma gPollMu).
-using Clock = std::chrono::steady_clock;
-struct Poll {
-  uint16_t id; uint64_t addr; uint32_t len, periodMs; Clock::time_point due;
-  std::vector<uint8_t> last; bool have = false, warned = false; int fails = 0;
-};
+using Clock = PollClock;
 std::mutex gPollMu;
 std::condition_variable gPollCv;
-std::vector<Poll> gPolls;
+std::vector<NativePoll> gPolls;
 bool gPollThread = false;  // bajo gPollMu
 
-void pollOne(Poll& p) {
-  std::vector<uint8_t> cur(p.len);
-  iovec l{cur.data(), p.len}, r{reinterpret_cast<void*>(static_cast<uintptr_t>(p.addr)), p.len};
-  if (process_vm_readv(getpid(), &l, 1, &r, 1, 0) != static_cast<ssize_t>(p.len)) {  // incompleta: se salta
-    if (++p.fails == 50 && !p.warned) {
-      p.warned = true;
-      LOGI("estado: región 0x%llx ya no legible", static_cast<unsigned long long>(p.addr));
-    }
-    return;
-  }
-  p.fails = 0;
-  p.warned = false;
-  bool base = !p.have;
-  if (!base && cur == p.last) return;
-  p.have = true;
-  p.last = cur;
+bool selfRead(uint64_t addr, uint8_t* out, uint32_t len) {
+  iovec l{out, len}, r{reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), len};
+  return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == static_cast<ssize_t>(len);
+}
+
+void pollOne(NativePoll& p) {
+  if (!gRt[p.id - kStateNativeWireBase].live.load(std::memory_order_acquire)) return;  // sin leer: la lectura base no se pierde
+  PollStep st = stateNativePollStep(p, selfRead);
+  if (st == PollStep::Warn) LOGI("estado: región 0x%llx ya no legible", static_cast<unsigned long long>(p.addr));
+  if (st != PollStep::Base && st != PollStep::Change) return;
   uint64_t now = hookNowNanos();
   std::vector<uint8_t> f;
   // base (fase 0): fija el "antes" para que el primer cambio real traiga su diff. Escritor "" = no se conoce.
-  stateNativeHookFrame(f, now, static_cast<uint32_t>(gettid()), p.id, p.addr, cur.data(), cur.size(),
-                       gRt[p.id - kStateNativeWireBase].loc, "", base ? 0 : 1);
+  stateNativeHookFrame(f, now, static_cast<uint32_t>(gettid()), p.id, p.addr, p.last.data(), p.last.size(),
+                       gRt[p.id - kStateNativeWireBase].loc, "", st == PollStep::Base ? 0 : 1);
   if (!stateCoalescer().offer(p.id, p.addr, now, f, sink)) countDropped(Channel::Hooks, DropWhy::HotCap);
 }
 
@@ -77,11 +69,7 @@ void pollLoop() {
   pthread_setname_np(pthread_self(), "insp-statepoll");
   std::unique_lock<std::mutex> lk(gPollMu);
   for (;;) {
-    auto next = Clock::time_point::max();
-    for (Poll& p : gPolls) {
-      if (p.due <= Clock::now()) { pollOne(p); p.due = Clock::now() + std::chrono::milliseconds(p.periodMs); }
-      next = std::min(next, p.due);
-    }
+    auto next = stateNativePollRound(gPolls, Clock::now(), pollOne);
     if (gPolls.empty()) gPollCv.wait(lk);
     else gPollCv.wait_until(lk, std::max(next, Clock::now() + std::chrono::milliseconds(5)));
   }
@@ -94,9 +82,17 @@ StateReply pollStart(uint16_t id, uint64_t addr, const StateCmd& c) {
     try { std::thread(pollLoop).detach(); } catch (...) { return {4, 0, "no se pudo crear el hilo de sondeo"}; }
     gPollThread = true;
   }
-  gPolls.push_back({id, addr, c.len, ms, Clock::now(), {}});
+  NativePoll np;
+  np.id = id; np.addr = addr; np.len = c.len; np.periodMs = ms; np.due = Clock::now();
+  gPolls.push_back(std::move(np));
   gPollCv.notify_one();
   return {};
+}
+
+void pollKick(uint16_t id) {  // la vigilancia acaba de quedar viva: la lectura base ya, no al cumplirse el periodo
+  std::lock_guard<std::mutex> g(gPollMu);
+  for (NativePoll& p : gPolls) if (p.id == id) p.due = Clock::now();
+  gPollCv.notify_one();
 }
 
 void pollStop(uint16_t id) {
@@ -127,19 +123,16 @@ StateReply stateNativeWatch(const StateCmd& c) {
   if (a == StateWatchTable::Add::Existing) {
     if (poll) {  // misma region: solo cambia el periodo
       std::lock_guard<std::mutex> pg(gPollMu);
-      for (Poll& p : gPolls) if (p.id == id) p.periodMs = std::max<uint32_t>(c.periodMs ? c.periodMs : 100, 20);
+      for (NativePoll& p : gPolls)
+        if (p.id == id) stateNativePollRetime(p, std::max<uint32_t>(c.periodMs ? c.periodMs : 100, 20), Clock::now());
+      gPollCv.notify_one();  // el hilo puede estar durmiendo hasta el vencimiento anterior
     }
     return stateReplyOk(id, false);
   }
   NRt& rt = gRt[id - kStateNativeWireBase];
   rt.loc = stateNativeLoc(c.module, c.value);
-  std::vector<uint8_t> f;
-  stateHookDefFrame(f, id, rt.loc);  // antes de armar: un HOOK nunca llega sin su definicion
-  if (!emitterRegisterHookDef(f.data(), f.size())) {
-    undo(a, id);
-    return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
-  }
   rt.poll = poll;
+  // Primero se arma (sin emitir: live = false): si falla, no queda ninguna definicion registrada y el id se devuelve.
   if (poll) {
     StateReply pr = pollStart(id, addr, c);
     if (pr.status != 0) { undo(a, id); return pr; }
@@ -148,6 +141,19 @@ StateReply stateNativeWatch(const StateCmd& c) {
     rt.hwSlot = hwWatchSet(addr, static_cast<uint8_t>(c.len), id, rt.loc, err);
     if (rt.hwSlot < 0) { undo(a, id); return {4, 0, err}; }
   }
+  if (!rt.defReg) {  // una reactivada conserva su definicion (mismo id, mismo nombre)
+    std::vector<uint8_t> f;
+    stateHookDefFrame(f, id, rt.loc);
+    if (!emitterRegisterHookDef(f.data(), f.size())) {
+      if (poll) pollStop(id); else hwHookClear(rt.hwSlot);
+      rt.hwSlot = -1;
+      undo(a, id);
+      return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
+    }
+    rt.defReg = true;
+  }
+  rt.live.store(true, std::memory_order_release);
+  if (poll) pollKick(id);
   gActive.fetch_add(1, std::memory_order_acq_rel);
   LOGI("estado: vigilancia 0x%x %s instalada (%s de %u B en 0x%llx)", id, rt.loc.c_str(), poll ? "sondeo" : "watchpoint", c.len,
        static_cast<unsigned long long>(addr));
@@ -158,6 +164,7 @@ StateReply stateNativeUnwatch(uint16_t watchId) {
   std::lock_guard<std::mutex> g(gMu);
   if (!gTable.active(watchId)) return stateReplyNoWatch();
   NRt& rt = gRt[watchId - kStateNativeWireBase];
+  rt.live.store(false, std::memory_order_release);
   if (rt.poll) pollStop(watchId); else hwHookClear(rt.hwSlot);  // al volver, el lector ya no esta ni entrara en stateHwHit con este id
   rt.hwSlot = -1;
   stateCoalescer().flushWatch(watchId, sink);
@@ -169,6 +176,7 @@ StateReply stateNativeUnwatch(uint16_t watchId) {
 
 void stateHwHit(uint16_t wireId, uint64_t addr, uint8_t len, uint32_t tid, uint64_t pc) {
   if (wireId < kStateNativeWireBase || size_t(wireId - kStateNativeWireBase) >= kStateMaxNative || len > 8) return;
+  if (!gRt[wireId - kStateNativeWireBase].live.load(std::memory_order_acquire)) return;
   try {
     // Se lee al drenar, no en la escritura: si hubo varias seguidas puede verse una posterior (el valor final es exacto).
     uint8_t v[8];
