@@ -39,8 +39,8 @@ claude mcp add app-inspector -- node /ruta/abs/tools/inspector-cli/bin/mcp.js --
 Edita el JSON de configuración de Claude Desktop (Ajustes → Desarrollador → Editar config) y agrega el MISMO bloque `mcpServers`, pero con **rutas absolutas** en `args` (Desktop no tiene cwd de proyecto). Reinicia Desktop.
 
 ## Flags del servidor
-- `--serial <s>` — el dispositivo (o la variable `ANDROID_SERIAL`). Por defecto `emulator-5556`.
-- `--read-only` — quita las herramientas de **acción** (`inspector_call`, `inspector_breakpoint`, `inspector_rule`, `inspector_undo_all`); quedan 14 de solo lectura. (También con `APP_INSPECTOR_READ_ONLY=1`.) **Las acciones vienen activadas por defecto** (sin este flag).
+- `--serial <s>` — el dispositivo inicial (o la variable `ANDROID_SERIAL`). Sin ninguno, el único conectado en `adb devices`; con varios, cada herramienta pide elegir con `inspector_device use <serial>`. En caliente: `inspector_device list` / `use`.
+- `--read-only` — quita las 6 herramientas de **acción** (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_undo_all`); quedan 20 (de 26). (También con `APP_INSPECTOR_READ_ONLY=1`.) **Las acciones vienen activadas por defecto** (sin este flag).
 - `--no-verify-peer` — salta la verificación del socket (no usar salvo depuración).
 
 ## Verificar que quedó instalado

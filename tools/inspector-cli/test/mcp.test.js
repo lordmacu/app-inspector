@@ -497,3 +497,18 @@ test('inspector_help estado con el Inspector caído devuelve dispositivo, readOn
     } finally { delete process.env.FAKE_NODEV; }
   });
 });
+
+test('con varios dispositivos y sin serial, el error indica inspector_device use', async () => {
+  await withAdb('mva device X;mvb device Y', async () => {
+    const r = await (await connect({ serial: undefined, verify: false })).callTool({ name: 'inspector_apps', arguments: {} });
+    assert.ok(r.isError);
+    assert.match(text(r), /mva \(X\).*mvb \(Y\).*inspector_device use/);
+  });
+});
+
+test('inspector_help estado incluye el tipo del dispositivo activo', async () => {
+  await withAdb('emulator-5560 device sdk', async () => {
+    const j = JSON.parse(text(await (await connect({ serial: 'emulator-5560', verify: false })).callTool({ name: 'inspector_help', arguments: { topic: 'estado' } })));
+    assert.equal(j.device.kind, 'emulador');
+  });
+});

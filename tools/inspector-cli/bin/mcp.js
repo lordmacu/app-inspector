@@ -9,6 +9,7 @@ import { query, verifyPeer, close, InspectorError, resolveSerial } from '../lib/
 import { startWeb } from '../lib/webserver.js';
 import { INSTRUCTIONS } from '../lib/help.js';
 
+const MCP_HINT = 'inspector_device use <serial> (inspector_device list los muestra)';
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
 
 /** Pide una línea al Inspector; un comando que esta versión no conoce sale como InspectorError con `unsupported`. */
@@ -30,7 +31,7 @@ function makeAsk({ getSerial, verify }) {
 /** device: {serial} mutable de este proceso (inspector_device use lo cambia); sin serial se autodetecta en el primer uso. */
 export function createServer({ serial, readOnly = false, verify = true, device = { serial: serial ?? null } } = {}) {
   const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
-  const getSerial = async () => (device.serial ??= await resolveSerial());
+  const getSerial = async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT));
   const ctx = { device, getSerial, readOnly, verify, ask: makeAsk({ getSerial, verify }) };
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
@@ -72,7 +73,7 @@ if (isMain()) {
     // el panel comparte proceso, forward y verificación con el MCP; la URL va por stderr (stdout es el canal MCP)
     // si el panel no abre (p. ej. puerto ocupado) el MCP sigue; solo se avisa por stderr
     try {
-      web = await startWeb({ getSerial: async () => (device.serial ??= await resolveSerial()), readOnly: opts.readOnly, verify: opts.verify, port: opts.webPort });
+      web = await startWeb({ getSerial: async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT)), readOnly: opts.readOnly, verify: opts.verify, port: opts.webPort });
       process.stderr.write(`panel web: http://127.0.0.1:${web.port}\n`);
     } catch (e) { process.stderr.write(`panel web: ${e.message}\n`); }
   }

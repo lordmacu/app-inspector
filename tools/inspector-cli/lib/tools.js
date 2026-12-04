@@ -162,7 +162,8 @@ async function stateReport(ctx) {
   const devices = await tryOr(listDevices);
   const resolved = ctx.device.serial ?? await tryOr(ctx.getSerial);
   const active = typeof resolved === 'string' ? resolved : null;
-  return { device: { active, devices }, readOnly: ctx.readOnly, verify: ctx.verify, inspector: await tryOr(() => send(ctx, ops.apps())) };
+  const kind = Array.isArray(devices) ? devices.find((d) => d.serial === active)?.kind ?? null : null;
+  return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, inspector: await tryOr(() => send(ctx, ops.apps())) };
 }
 
 async function helpRun(a, ctx) {

@@ -47,13 +47,13 @@ export async function listDevices() {
 }
 
 /** Serial a usar: el explícito, ANDROID_SERIAL o el único dispositivo listo; si no hay o hay varios, error que los nombra. */
-export async function resolveSerial(explicit) {
+export async function resolveSerial(explicit, hint = '--serial o ANDROID_SERIAL') {
   if (explicit) return explicit;
   if (process.env.ANDROID_SERIAL) return process.env.ANDROID_SERIAL;
   const ready = (await listDevices()).filter((d) => d.state === 'device');
   if (ready.length === 1) return ready[0].serial;
   if (ready.length === 0) throw new InspectorError('no hay ningún dispositivo conectado (adb devices)', 3);
-  throw new InspectorError(`hay varios dispositivos conectados: ${ready.map((d) => `${d.serial} (${d.model ?? '?'})`).join(', ')}; elige uno con --serial o ANDROID_SERIAL`, 2);
+  throw new InspectorError(`hay varios dispositivos conectados: ${ready.map((d) => `${d.serial} (${d.model ?? '?'})`).join(', ')}; elige uno con ${hint}`, 2);
 }
 
 // ---- forward por serie: cacheado; el CLI lo quita al salir, un proceso largo (MCP) al cerrar ----

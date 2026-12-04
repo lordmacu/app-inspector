@@ -28,7 +28,7 @@ function Resolve-DeviceSerial([string]$Serial) {
     $ready = @(& (Get-AdbPath) devices | Select-Object -Skip 1 | ForEach-Object { if ($_ -match '^(\S+)\s+device\s*$') { $Matches[1] } })
     if ($ready.Count -eq 1) { return $ready[0] }
     if ($ready.Count -eq 0) { throw 'no hay ningún dispositivo conectado (adb devices)' }
-    throw "hay varios dispositivos conectados: $($ready -join ', '); usa -Serial o `$env:ANDROID_SERIAL"
+    throw "hay varios dispositivos conectados: $($ready -join ', '); usa `$env:ANDROID_SERIAL (o -Serial en start-daemon.ps1)"
 }
 
 function Get-DeviceProfile([string]$Serial) {

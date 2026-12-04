@@ -105,3 +105,11 @@ test('startWeb sigue el serial que devuelve getSerial en cada petición', async 
     assert.ok(log.some((l) => l.startsWith('-s wsa forward')) && log.some((l) => l.startsWith('-s wsb forward')), log.join('\n'));
   } finally { await web.close(); await close(); await fake.close(); process.env.ADB_PATH = prev; }
 });
+
+test('la página del panel carga aunque todavía no haya dispositivo resuelto', async () => {
+  const web = await startWeb({ getSerial: async () => { throw new Error('hay varios dispositivos'); }, verify: false });
+  try {
+    const r = await fetch(`http://127.0.0.1:${web.port}/`);
+    assert.equal(r.status, 200);
+  } finally { await web.close(); }
+});
