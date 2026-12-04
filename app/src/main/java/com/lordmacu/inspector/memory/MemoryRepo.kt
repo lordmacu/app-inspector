@@ -145,12 +145,12 @@ class MemoryRepo(
         return FindResult(r.value.map { real(it) }, r.total ?: r.value.size.toLong(), r.truncated, r.pauseNs)
     }
 
-    suspend fun searchText(query: String, hex: Boolean, ignoreCase: Boolean, where: Set<TextTarget>, max: Int = 100): TextSearch {
+    suspend fun searchText(query: String, hex: Boolean, ignoreCase: Boolean, where: Set<TextTarget>, max: Int = 100, after: Int = 0): TextSearch {
         require(where.isNotEmpty()) { "Elige dónde buscar" }
         val pat = TextQuery.pattern(query, hex)
-        val r = rpc.textSearch(pat, where.sumOf { it.bit }, if (hex) 2 else if (ignoreCase) 1 else 0, max)
+        val r = rpc.textSearch(pat, where.sumOf { it.bit }, if (hex) 2 else if (ignoreCase) 1 else 0, max, after)
         val hits = r.hits.map { textHit(it.obj, it.refs.refs, pat, ignoreCase, it.refs.status == 5) }
-        val raw = TextSearch(0, now(), query, hex, ignoreCase, where, r.pauseNs, r.total, r.truncated, hits)
+        val raw = TextSearch(0, now(), query, hex, ignoreCase, where, r.pauseNs, r.total, r.truncated, hits, r.scannedTo)
         val id = persist { store.saveTextSearch(sessionId, raw) }
         return raw.copy(id = id, hits = hits.map { it.copy(obj = real(it.obj), retainers = it.retainers.map(::real)) })
     }

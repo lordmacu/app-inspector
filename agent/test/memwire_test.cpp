@@ -306,3 +306,11 @@ TEST_CASE("parseMemCmd: NATIVE_FIND") {
   uint8_t empty[] = {1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0};  // patron de largo 0
   CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, empty, sizeof empty, c));
 }
+
+TEST_CASE("REPLY_STATUS: cursor opcional como cola u32 (scannedTo); sin cursor la trama de siempre") {
+  std::vector<uint8_t> a, b;
+  { insp::WireWriter w(a); insp::writeReplyStatus(w, 7, 5, 0, 16, "ok"); }
+  { insp::WireWriter w(b); insp::writeReplyStatus(w, 7, 5, 0, 16, "ok", 4000); }
+  CHECK(a == hex("18000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b"));
+  CHECK(b == hex("1c000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b a00f0000"));
+}

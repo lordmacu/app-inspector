@@ -735,7 +735,7 @@ open class QueryHandlers(
                 if (req.where and 2 != 0) add(TextTarget.CHARS)
                 if (req.where and 4 != 0) add(TextTarget.BYTES)
             }
-            MemoryJson.text(sid, mem { repo.searchText(req.pattern, req.hex, req.ignoreCase, where, req.max) })
+            MemoryJson.text(sid, mem { repo.searchText(req.pattern, req.hex, req.ignoreCase, where, req.max, req.after) })
         }
         is QueryRequest.Capture -> capture(req)
         is QueryRequest.Captures -> {

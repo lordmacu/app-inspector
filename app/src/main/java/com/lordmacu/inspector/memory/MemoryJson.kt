@@ -114,6 +114,7 @@ object MemoryJson {
 
     fun text(sessionId: Long, s: TextSearch): String =
         "{\"sessionId\":$sessionId,\"pauseMs\":${ms(s.pauseNs)},\"total\":${s.total},\"truncated\":${s.truncated}," +
+            (if (s.truncated && s.scannedTo > 0) "\"scannedTo\":${s.scannedTo}," else "") +
             "\"hits\":${s.hits.joinToString(",", "[", "]") { textHit(it) }}}"
 
     /**

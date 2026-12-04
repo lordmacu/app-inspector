@@ -62,7 +62,7 @@ export async function startFakeServer(opts = {}) {
     peerUid: opts.peerUid ?? 2000, allowedUids: new Set(opts.allowedUids ?? [0, 2000, 10123]),
   };
   const readTimeoutMs = opts.readTimeoutMs ?? 10_000;
-  const reply = (cmd) => server.dyn?.(cmd) ?? server.replies?.[cmd] ?? readFileSync(path.join(here, 'data', 'replies', `${cmd}.json`), 'utf8');
+  const reply = (cmd, t) => server.dyn?.(cmd, t) ?? server.replies?.[cmd] ?? readFileSync(path.join(here, 'data', 'replies', `${cmd}.json`), 'utf8');
   const ok = (j) => `ok ${Buffer.byteLength(j)}\n${j}`;
 
   const srv = net.createServer((sock) => {
@@ -109,7 +109,7 @@ export async function startFakeServer(opts = {}) {
         const bl = cmd === 'net-rule' ? t.indexOf('--body-len') : -1; // el cuerpo de la regla viaja tras la línea
         if (cmd === 'mapping') need = Number(t[3]);
         else if (bl > 0) { need = Number(t[bl + 1]); bodyCmd = cmd; }
-        else { finish(ok(reply(cmd))); return; }
+        else { finish(ok(reply(cmd, t))); return; }
       }
       if (need >= 0 && buf.length >= need) {
         server.bodies.push(buf.subarray(0, need));

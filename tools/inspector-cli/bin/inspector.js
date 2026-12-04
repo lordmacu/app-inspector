@@ -43,7 +43,7 @@ function plan(cmd, a, rawRest) {
     case 'ui': need(1, '<pkg>'); return ops.ui(pkg);
     case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
-    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state]'); return ops.findValue(pkg, rest[0], a.o.where);
+    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after });
     case 'state': {
       const SUB = '<pkg> <current|list|watch|watch-native|unwatch|frameworks|owner|history|search> …';
       need(2, SUB);

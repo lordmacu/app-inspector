@@ -22,6 +22,9 @@ namespace insp {
 namespace {
 
 constexpr uint64_t kWalkBudgetNs = 10'000'000'000ull;  // IterateThroughHeap (histograma, instancias)
+// Texto: una pagina del recorrido. Corta para que recorrido + retenedores (5 s) + envio quepan en el plazo del cliente
+// (30 s); lo que falte se pide con after = scannedTo.
+constexpr uint64_t kTextWalkBudgetNs = 8'000'000'000ull;
 constexpr uint64_t kRefsBudgetNs = 5'000'000'000ull;   // FollowReferences (retenido por)
 constexpr uint64_t kSendBudgetNs = 20'000'000'000ull;  // envio de los HEAP_OBJECT de un find (fuera de la pausa)
 constexpr const char* kRegistryFull = "registro de clases lleno (64 Ki clases): esta clase no se puede etiquetar";
@@ -457,6 +460,7 @@ struct TextCtx {
   HitTable* hits;
   std::vector<jlong>* fresh;  // capacidad reservada = la de la tabla
   uint64_t deadline, seen = 0;
+  WalkCursor cur;  // after: se saltan los objetos de paginas anteriores; scannedTo para continuar
   bool timedOut = false, full = false;
 };
 
@@ -484,12 +488,14 @@ bool textTick(TextCtx* c) {
 // aunque solo sirva de reloj. Se llama por cada objeto; los de texto se miran en los callbacks de primitivos.
 jint JNICALL textObjCb(jlong, jlong, jlong*, jint, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
+  c->cur.onObject();
   if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
   return textTick(c) ? JVMTI_VISIT_ABORT : 0;
 }
 
 jint JNICALL textStringCb(jlong, jlong, jlong* tagPtr, const jchar* v, jint n, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
+  if (c->cur.skipping()) return 0;
   int32_t p = findInChars(*c->needle, v, static_cast<size_t>(n));
   if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
   return p < 0 ? 0 : textRecord(c, tagPtr, 0, p, static_cast<int32_t>(c->needle->u16.size()), kEncUtf16);
@@ -497,6 +503,7 @@ jint JNICALL textStringCb(jlong, jlong, jlong* tagPtr, const jchar* v, jint n, v
 
 jint JNICALL textArrayCb(jlong, jlong, jlong* tagPtr, jint n, jvmtiPrimitiveType type, const void* el, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
+  if (c->cur.skipping()) return 0;
   if (type == JVMTI_PRIMITIVE_TYPE_CHAR && (c->needle->where & WHERE_CHARS)) {
     int32_t p = findInChars(*c->needle, static_cast<const uint16_t*>(el), static_cast<size_t>(n));
     if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
@@ -810,12 +817,13 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   std::vector<jlong> fresh;
   fresh.reserve(maxHits);
   TextCtx ctx{&nd, &hits, &fresh};
+  ctx.cur.from = c.hash;  // HEAP_FIND texto: el campo hash (sin uso con la bandera 4) lleva `after`
   jvmtiHeapCallbacks cb{};
   cb.heap_iteration_callback = textObjCb;
   if (nd.where & WHERE_STRING) cb.string_primitive_value_callback = textStringCb;
   if (nd.where & (WHERE_CHARS | WHERE_BYTES)) cb.array_primitive_value_callback = textArrayCb;
   uint64_t t0 = nowNs();
-  ctx.deadline = t0 + kWalkBudgetNs;
+  ctx.deadline = t0 + kTextWalkBudgetNs;
   nd.deadlineNs = ctx.deadline;  // tambien dentro de los arreglos grandes (lazos ci y findInChars)
   jvmtiError e = ti->IterateThroughHeap(0, nullptr, &cb, &ctx);
   uint64_t pause = nowNs() - t0;
@@ -823,9 +831,11 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
   auto count = static_cast<uint32_t>(hits.size());
   bool cutWalk = ctx.timedOut || ctx.full;
-  const char* cutMsg = ctx.timedOut ? "tiempo agotado (10 s): puede haber más coincidencias" : "hay más coincidencias que el máximo pedido";
+  const char* cutMsg = ctx.timedOut ? "tiempo agotado (8 s): sigue con after = scannedTo" : "hay más coincidencias que el máximo pedido: sigue con after = scannedTo";
+  // scannedTo solo si el recorrido se cortó (plazo o tabla llena); un recorrido completo no lleva cola
+  uint32_t cursor = cutWalk ? static_cast<uint32_t>(std::min<uint64_t>(ctx.cur.scannedTo(), 0xFFFFFFFFu)) : 0;
   if (hits.size() == 0) {
-    if (cutWalk) rep.status(5, 0, pause, cutMsg); else rep.status(0, 0, pause, "ok");
+    if (cutWalk) rep.status(5, 0, pause, cutMsg, cursor); else rep.status(0, 0, pause, "ok");
     return;
   }
   hits.sortByTag();
@@ -910,7 +920,7 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     return sendTextHit(ti, jni, rep, o, hits.at(hi), refs, hi, outs, rctx.aborted || refsFailed);
   });
   if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar las coincidencias: pide menos (max)");
-  else if (cutWalk) rep.status(5, count, pause, cutMsg);
+  else if (cutWalk) rep.status(5, count, pause, cutMsg, cursor);
   else if (refsFailed) rep.status(0, count, pause, jvmtiErr("FollowReferences", e) + ": coincidencias sin retenedores (cada HEAP_REFS lleva 5)");
   else if (rctx.aborted) rep.status(0, count, pause, "tiempo agotado (5 s) buscando retenedores: pueden faltar (cada HEAP_REFS lleva 5)");
   else rep.status(0, count, pause, "ok");

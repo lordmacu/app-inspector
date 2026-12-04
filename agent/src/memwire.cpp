@@ -72,8 +72,10 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
   return ok && r.off == n;
 }
 
-void writeReplyStatus(WireWriter& w, uint32_t reqId, uint8_t status, uint32_t count, uint64_t pauseNs, std::string_view msg) {
-  w.begin(MSG_REPLY_STATUS); w.u32(reqId); w.u8(status); w.u32(count); w.u64(pauseNs); w.str(msg); w.end();
+void writeReplyStatus(WireWriter& w, uint32_t reqId, uint8_t status, uint32_t count, uint64_t pauseNs, std::string_view msg, uint32_t cursor) {
+  w.begin(MSG_REPLY_STATUS); w.u32(reqId); w.u8(status); w.u32(count); w.u64(pauseNs); w.str(msg);
+  if (cursor) w.u32(cursor);
+  w.end();
 }
 
 void writeAgentCaps(WireWriter& w, uint32_t bits) { w.begin(MSG_AGENT_CAPS); w.u32(bits); w.end(); }

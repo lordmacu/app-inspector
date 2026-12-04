@@ -210,6 +210,8 @@ class QueryProtocolTest {
     @Test fun heapTextFlags() {
         assertEquals(QueryRequest.HeapText("com.x", "https://", false, false, 7, 100), QueryProtocol.parse("heap-text com.x https%3A%2F%2F"))
         assertEquals(QueryRequest.HeapText("com.x", "a b", true, false, 5, 20), QueryProtocol.parse("heap-text com.x a%20b --ci --in s,b --max 20"))
+        assertEquals(QueryRequest.HeapText("com.x", "a", false, false, 7, 50, 1234), QueryProtocol.parse("heap-text com.x a --max 50 --after 1234"))
+        assertTrue(QueryProtocol.parse("heap-text com.x a --after -1") !is QueryRequest.HeapText)
         assertEquals(QueryRequest.HeapText("com.x", "ñ", false, false, 7, 100), QueryProtocol.parse("heap-text com.x %C3%B1"))
         assertEquals(QueryRequest.HeapText("com.x", "6a7b", false, true, 7, 100), QueryProtocol.parse("heap-text com.x 6a7b --hex"))
         val bad = QueryProtocol.parse("heap-text com.x 6g --hex") as QueryRequest.Invalid

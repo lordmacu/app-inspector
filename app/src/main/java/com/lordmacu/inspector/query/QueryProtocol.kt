@@ -54,7 +54,7 @@ sealed interface QueryRequest {
     data class Alloc(val pkg: String, val seconds: Int, val every: Int) : MemoryQuery
     data class Statics(val pkg: String, val cls: String, val field: Int?) : MemoryQuery
     /** [pattern] ya decodificado (texto, o dígitos hex si [hex]); [where] = bits 1 String, 2 char[], 4 byte[]. */
-    data class HeapText(val pkg: String, val pattern: String, val ignoreCase: Boolean, val hex: Boolean, val where: Int, val max: Int) : MemoryQuery
+    data class HeapText(val pkg: String, val pattern: String, val ignoreCase: Boolean, val hex: Boolean, val where: Int, val max: Int, val after: Int = 0) : MemoryQuery
     data class Capture(
         val pkg: String, val cls: String, val method: String, val sig: String?, val depth: Int,
         val copyThis: Boolean, val copyArgs: Boolean, val copyRet: Boolean, val rate: Int?, val off: Boolean,
@@ -276,16 +276,17 @@ object QueryProtocol {
             val f = o["--field"]?.toIntOrNull()?.takeIf { it >= 0 }
             if (o["--field"] != null && f == null) null else QueryRequest.Statics(pkg, cls, f)
         } }
-        "heap-text" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--in", "--max"), setOf("--ci", "--hex"))?.let { o ->
+        "heap-text" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--in", "--max", "--after"), setOf("--ci", "--hex"))?.let { o ->
             val pat = decodeTextRaw(p[2])
+            val after = num(o["--after"], 0, 0, Int.MAX_VALUE)
             val where = whereBits(o["--in"])
             val max = num(o["--max"], 100, 1, 500)
             when {
-                pat == null || where == null || max == null -> null
+                pat == null || where == null || max == null || after == null -> null
                 pat.length > MAX_TEXT -> QueryRequest.Invalid(TOO_LONG)
                 "--hex" in o && !isHex(pat.filterNot { it.isWhitespace() }) ->
                     QueryRequest.Invalid("Hex inválido: usa pares de dígitos (0-9, a-f), por ejemplo 6a7b")
-                else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max)
+                else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max, after)
             }
         }
         "capture" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null

@@ -192,3 +192,64 @@ TEST_CASE("tope de reloj dentro de un arreglo grande: vence, devuelve -1 y marca
   CHECK(findInChars(ok, big.data(), big.size()) == -1);
   CHECK_FALSE(ok.expired);
 }
+
+// Heap simulado de 1 M de objetos: cada pagina recorre como mucho 300 k (el "plazo") y la coincidencia esta en el 800 000.
+// Replica el uso de textObjCb: onObject() por objeto, saltar si skipping(), abortar al vencer el plazo.
+namespace {
+struct Page { uint64_t scannedTo; bool cut; int64_t hit; };
+Page walkPage(uint64_t from, uint64_t total, uint64_t budget, int64_t matchAt) {
+  WalkCursor cur;
+  cur.from = from;
+  uint64_t ticks = 0;
+  int64_t hit = -1;
+  bool cut = false;
+  for (uint64_t i = 1; i <= total; i++) {  // objeto i (1-based)
+    cur.onObject();
+    if (cur.skipping()) continue;  // lo ya visto casi no cuesta: no gasta plazo
+    if (++ticks > budget) { cut = true; break; }  // plazo vencido al llegar al objeto i (sin procesarlo)
+    if (static_cast<int64_t>(i) == matchAt) hit = static_cast<int64_t>(i);
+  }
+  return {cur.scannedTo(), cut, hit};
+}
+}  // namespace
+
+TEST_CASE("WalkCursor: heap grande en paginas, la coincidencia tardia sale al continuar") {
+  uint64_t after = 0;
+  int pages = 0;
+  int64_t found = -1;
+  for (;;) {
+    Page p = walkPage(after, 1'000'000, 300'000, 800'000);
+    pages++;
+    if (p.hit >= 0) found = p.hit;
+    if (!p.cut) break;
+    CHECK(p.scannedTo > after);  // cada pagina avanza: nunca cuelga
+    after = p.scannedTo;
+    REQUIRE(pages < 20);
+  }
+  CHECK(found == 800'000);
+  CHECK(pages == 4);  // 300k de plazo por pagina
+}
+
+TEST_CASE("WalkCursor: sin coincidencias termina y el recorrido completo no deja cursor pendiente") {
+  uint64_t after = 0;
+  int pages = 0;
+  for (;;) {
+    Page p = walkPage(after, 500'000, 200'000, -1);
+    pages++;
+    REQUIRE(pages < 20);
+    if (!p.cut) { CHECK(p.hit == -1); break; }
+    after = p.scannedTo;
+  }
+  CHECK(pages == 3);
+}
+
+TEST_CASE("WalkCursor: abortar en el objeto k deja scannedTo = k-1 (se repite), nunca por debajo de from") {
+  WalkCursor c;
+  c.from = 10;
+  for (int i = 0; i < 3; i++) c.onObject();  // vence durante el salto: sin progreso, pero sin retroceder
+  CHECK(c.scannedTo() == 10);
+  WalkCursor d;
+  for (int i = 0; i < 5; i++) d.onObject();  // objeto 5 en curso (tabla llena) -> 4 enteros
+  CHECK(d.scannedTo() == 4);
+  CHECK_FALSE(d.skipping());
+}

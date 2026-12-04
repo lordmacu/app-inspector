@@ -68,6 +68,17 @@ class HitTable {
   std::vector<TextHit> v_;
 };
 
+// Cursor de un recorrido reanudable de IterateThroughHeap: `from` objetos ya recorridos en paginas anteriores (se saltan) y
+// `visited` los que lleva esta vuelta (el que esta en curso incluido). El orden del heap es estable entre llamadas seguidas;
+// un GC que mueva objetos entre dos paginas puede repetir o saltarse algunos (best effort, como state search).
+struct WalkCursor {
+  uint64_t from = 0, visited = 0;
+  bool onObject() noexcept { return ++visited <= from; }  // true = ya visto en otra pagina: no se mira
+  bool skipping() const noexcept { return visited <= from; }
+  // Objetos enteramente recorridos: el que estaba en curso al abortar (plazo o tabla llena) se repite en la pagina siguiente.
+  uint64_t scannedTo() const noexcept { uint64_t d = visited ? visited - 1 : 0; return d > from ? d : from; }
+};
+
 struct HitRef {
   jlong referrer;  // tag del referente (0 = raiz)
   int32_t index;   // campo / elemento / -1

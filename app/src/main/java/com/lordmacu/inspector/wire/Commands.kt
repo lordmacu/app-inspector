@@ -90,13 +90,14 @@ object Commands {
     /** HEAP_FIND bandera 8: las clases cargadas cuyo nombre coincide con [classSig] (vista de estáticos). */
     fun heapFindClasses(reqId: Int, classSig: String) = find(reqId, classSig, 0, 8, 0)
 
-    /** HEAP_FIND bandera 4: texto en todo el heap. [where]: 1 String, 2 char[], 4 byte[]; [mode]: 1 sin mayúsculas, 2 bytes crudos. */
-    fun heapFindText(reqId: Int, pattern: ByteArray, where: Int, mode: Int, max: Int): ByteArray {
+    /** HEAP_FIND bandera 4: texto en todo el heap; [after] reanuda un recorrido recortado. [where]: 1 String, 2 char[], 4 byte[]; [mode]: 1 sin mayúsculas, 2 bytes crudos. */
+    fun heapFindText(reqId: Int, pattern: ByteArray, where: Int, mode: Int, max: Int, after: Int = 0): ByteArray {
+        require(after >= 0) { "after negativo: $after" }
         require(where in 1..7) { "dónde inválido: $where" }
         require(mode in 0..3) { "modo inválido: $mode" }
         require(pattern.size in 1..256) { "patrón de ${pattern.size} bytes: debe tener 1 a 256" }
         val tail = le(6) { put(where.toByte()); put(mode.toByte()); putInt(pattern.size) } + pattern
-        return find(reqId, "", max, 4, 0, tail)
+        return find(reqId, "", max, 4, after, tail)  // after = objetos ya recorridos (scannedTo): viaja en el campo hash
     }
 
     /** [index] null = el objeto mismo (0xFFFFFFFF). [handle] de objeto, o de clase (bit 62) para los estáticos. */

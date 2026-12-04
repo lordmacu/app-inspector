@@ -21,6 +21,8 @@ enum class TextTarget(val bit: Int) { STRING(1), CHARS(2), BYTES(4) }
 data class TextSearch(
     val id: Long, val takenAt: Long, val query: String, val hex: Boolean, val ignoreCase: Boolean, val where: Set<TextTarget>,
     val pauseNs: Long, val total: Long, val truncated: Boolean, val hits: List<TextHit>,
+    /** Objetos del heap ya recorridos cuando [truncated] (0 = el agente no lo dio); la búsqueda sigue con `after = scannedTo`. No se persiste. */
+    val scannedTo: Long = 0,
 )
 
 data class AllocSiteReal(val classSig: String, val count: Long, val bytes: Long, val frames: List<AllocFrame>)
