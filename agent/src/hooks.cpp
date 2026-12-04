@@ -2170,6 +2170,14 @@ bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
   return false;
 }
 
+bool hooksOnStateBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
+  if (!gTable) return false;
+  const Armed* a = findArmed(m);
+  if (!a || !a->state) return false;
+  fireArmed(ti, jni, th, a, loc);  // la categoria state solo admite pasos de entrada: nunca devuelve antes
+  return true;
+}
+
 uint64_t hookNowNanos() { return nowNanos(); }
 
 void hooksSetIntervene(bool on) { gIntervene = on; }

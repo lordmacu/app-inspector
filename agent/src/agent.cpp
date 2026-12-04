@@ -107,6 +107,10 @@ struct CacheEntry {
 CacheEntry* gCache;
 
 thread_local bool tBusy;
+// I6: el hilo corre codigo de la app pedido por CALL (inspector-call o --on-main). tBusy sigue puesto (sin traza ni
+// ganchos), pero las escrituras de estado (campos vigilados y ganchos `state`) si salen. Dentro de un callback del agente
+// (BusyGuard) vuelve a false: lo que el propio agente ejecuta (lectura inicial, recorridos del heap) nunca reentra.
+thread_local bool tInCall;
 thread_local int tDepth;
 thread_local uint32_t tEpoch;
 thread_local uint32_t tTid;
@@ -132,9 +136,10 @@ void releaseFrameIfBig() {
   if (tFrame.capacity() > kRingBytes) std::vector<uint8_t>().swap(tFrame);
 }
 
-struct BusyGuard {
-  BusyGuard() { tBusy = true; }
-  ~BusyGuard() { tBusy = false; }
+struct BusyGuard {  // restaura lo anterior: un callback anidado en una llamada de CALL (tInCall) no apaga su guardia
+  bool prevBusy = tBusy, prevCall = tInCall;
+  BusyGuard() { tBusy = true; tInCall = false; }
+  ~BusyGuard() { tBusy = prevBusy; tInCall = prevCall; }
 };
 // Limpia al salir (tambien por excepcion C++) una excepcion Java que hayamos provocado nosotros.
 struct ClearOwnException {
@@ -377,6 +382,14 @@ void JNICALL onThreadStart(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
 // Ganchos (hooks.cpp): siempre activos, no dependen de la captura. Mismas guardias que la traza.
 void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
   if (!active()) return;
+  if (tBusy && tInCall && !threadExiting()) {  // CALL corriendo codigo de la app: solo los ganchos `state` (I6)
+    BusyGuard busy;
+    try {
+      announceThread(ti, jni, th);
+      if (!hooksOnStateBreakpoint(ti, jni, th, m, loc)) countDropped(Channel::Hooks, DropWhy::Busy);
+    } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
+    return;
+  }
   if (tBusy || threadExiting()) { countDropped(Channel::Hooks, DropWhy::Busy); return; }  // disparo perdido: contado
   BusyGuard busy;
   try {
@@ -422,7 +435,7 @@ int gExcThrowHook = -1, gExcCatchHook = -1;
 void JNICALL onFieldModification(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jclass fk, jobject o,
                                  jfieldID f, char type, jvalue v) {
   if (!active()) return;
-  if (tBusy || threadExiting()) { countDropped(Channel::Hooks, DropWhy::Busy); return; }
+  if ((tBusy && !tInCall) || threadExiting()) { countDropped(Channel::Hooks, DropWhy::Busy); return; }  // CALL: si (I6)
   BusyGuard busy;
   try {
     announceThread(ti, jni, th);
@@ -1104,6 +1117,9 @@ bool nativeHookActive() {
 // (los callbacks ven tBusy). En el hilo principal la pone onBreakpoint (BusyGuard).
 void apiBusyBegin() { tBusy = true; }
 void apiBusyEnd() { tBusy = false; }
+// Solo alrededor de la llamada JNI al metodo pedido: sus escrituras de estado salen (I6); el resto de CALL sigue con tBusy.
+void apiInCallBegin() { tInCall = true; }
+void apiInCallEnd() { tInCall = false; }
 }  // namespace insp
 
 // Camino -agentpath (wrap, al arrancar): el resto del arranque (socket, hilos, ganchos) lo hace onVMInit cuando la VM

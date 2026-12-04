@@ -9,7 +9,12 @@ import kotlinx.coroutines.flow.update
 
 // R8 elimina o inlinea estas clases si nadie las lee: se conservan (ofuscadas) con las reglas de fixture/proguard-rules.pro. token nace null: el constructor no cuenta como cambio.
 class Sesion { @Volatile var token: String? = null; @Volatile var contador: Int = 0 }
-object Config { @JvmStatic @Volatile var modo: String = "" }
+object Config {
+    @JvmStatic @Volatile var modo: String = ""
+    @JvmStatic val flujo = MutableStateFlow("")  // el constructor no cuenta como cambio
+    // e2e (I6): la llama `inspector call`; sus escrituras deben verse en Estado con este método como escritor.
+    @JvmStatic fun fijar(v: String) { modo = v; flujo.value = v }
+}
 object Tardia { @JvmStatic @Volatile var valor: Int = 0 }  // solo la carga este escenario
 
 object EstadoScenario {
