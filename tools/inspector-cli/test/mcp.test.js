@@ -30,9 +30,9 @@ const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspec
   'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all', 'inspector_permission'];
 
-test('--read-only lista 22 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state e inspector_panel sin él', async () => {
+test('--read-only lista 23 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 23);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -47,7 +47,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 29);
+  assert.equal(tools.length, 30);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -208,7 +208,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 29);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 30);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -652,4 +652,43 @@ test('inspector_panel: open da una URL 127.0.0.1 que sirve el panel, es idempote
     assert.equal((await call('inspector_panel', { action: 'status' })).url, o.url);
     assert.equal((await call('inspector_help', { topic: 'estado' })).panel, o.url);
   } finally { await server.panel.close(); }
+});
+
+test('inspector_capture arma capture, captures y capture-get; set en solo lectura y combinaciones inválidas dan isError', async () => {
+  const c = await connect();
+  const call = (a) => c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, ...a } });
+  await call({ action: 'set', method: 'com.x.S.login' });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} com.x.S.login`);
+  await call({ action: 'set', method: 'com.x.S.login', sig: '(Ljava/lang/String;)V', depth: 5, this: false, args: false, ret: false, rate: 10 });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} com.x.S.login --sig %28Ljava%2Flang%2FString%3B%29V --depth 5 --no-this --no-args --no-ret --rate 10`);
+  await call({ action: 'set', method: 'com.x.S.login', off: true });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} com.x.S.login --off`);
+  await call({ action: 'list' });
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session live`);
+  await call({ action: 'list', session: 7, method: 'com.x.S.login', limit: 5, text: 'a b', before: 9 });
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session 7 --method com.x.S.login --limit 5 --text a%20b --before 9`);
+  await call({ action: 'list', after: 3 });
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session live --after 3`);
+  await call({ action: 'get', id: 12, session: 7 });
+  assert.equal(srv.lines.at(-1), `capture-get ${PKG} 12 --session 7`);
+  for (const bad of [{ action: 'set' }, { action: 'get' }, { action: 'list', before: 1 }, { action: 'list', text: 'x', after: 1 }, { action: 'list', limit: 201 }]) {
+    assert.equal((await call(bad)).isError, true, JSON.stringify(bad));
+  }
+  const ro = await connect({ readOnly: true });
+  const before = srv.lines.length;
+  assert.equal((await ro.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'a.B.c' } })).isError, true);
+  assert.equal(srv.lines.length, before);
+  await ro.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'list' } });
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session live`);
+});
+
+test('state search sin coincidencias añade hint hacia el heap; con coincidencias o recortada no', async () => {
+  const c = await connect();
+  const search = async (reply) => {
+    srv.dyn = (cmd) => (cmd === 'state-search' ? JSON.stringify(reply) : undefined);
+    try { return JSON.parse(text(await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'search', text: 'zzz' } }))); } finally { srv.dyn = undefined; }
+  };
+  assert.match((await search({ matches: [], first: [], total: 0, truncated: false })).hint, /inspector_find_value where=heap/);
+  assert.equal((await search({ matches: [], first: [], total: 0, truncated: true, scannedTo: 5 })).hint, undefined);
+  assert.equal((await search({ matches: [{}], first: [], total: 1, truncated: false })).hint, undefined);
 });

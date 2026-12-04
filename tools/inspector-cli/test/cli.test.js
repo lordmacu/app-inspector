@@ -301,3 +301,11 @@ test('unavailableOf: solo el rechazo del Inspector, no cualquier mensaje con "no
   assert.equal(unavailableOf(new InspectorError('el dispositivo no soporta TLS', 4)), null);
   assert.equal(unavailableOf(new Error('pedido no válido')), null);
 });
+
+test('state search sin coincidencias añade hint en la CLI', async () => {
+  srv.dyn = (cmd) => (cmd === 'state-search' ? '{"matches":[],"first":[],"total":0,"truncated":false}' : undefined);
+  try {
+    const r = await run(NV, 'state', PKG, 'search', 'zzz');
+    assert.match(JSON.parse(r.out).hint, /inspector_find_value where=heap/);
+  } finally { srv.dyn = undefined; }
+});

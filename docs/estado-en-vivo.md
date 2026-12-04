@@ -21,6 +21,8 @@ Qué hacer, en orden, según lo que pida el usuario. Los ejemplos son llamadas M
 | todos los campos de una clase | `watch` con `paquete.Clase.*` (solo los declarados en esa clase, no los heredados) |
 | el estado de un ViewModel con `StateFlow`/`LiveData`/Compose | `frameworks` con `on:true` |
 | saber de dónde salió un valor o cuándo apareció | `search` con `text` (y `inspector_find_value`, que incluye la parte `state`) |
+| no sé en qué campo está un valor | `inspector_find_value` con `where=heap`, luego vigila el campo que aparezca (un `search` sin coincidencias ya trae un `hint` que lo dice) |
+| quiero lo que devuelve un método | `inspector_capture` (`set` con `method`, luego `list`/`get`; no pide "Permitir intervenir") |
 | saber quién retiene un objeto | `owner` con el `obj` de una fila |
 | vigilar bytes de un `.so` | `watch-native`: `hw:true` si hace falta saber **quién escribe** (1/2/4/8 bytes alineados); `poll` para regiones más grandes |
 

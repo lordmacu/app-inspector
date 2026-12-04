@@ -31,6 +31,10 @@ const searchText = (text) => {
   return t;
 };
 
+/** `state search` sin coincidencias (y no recortada): apunta al heap, donde sí puede estar el valor. */
+export const withSearchHint = (req, r) => (req.line.startsWith('state-search ') && r?.total === 0 && r.truncated === false
+  ? { ...r, hint: 'no está en lo vigilado: busca en el heap con inspector_find_value where=heap (o inspector_heap_find)' } : r);
+
 /** Única detección de «esta versión no soporta/rechazó el pedido» (cruda `pedido no válido`, o ya traducida por CLI/MCP): {unavailable: motivo} o null. */
 export const unavailableOf = (e, line = '') => {
   if (!(e instanceof InspectorError) || e.code !== 4) return null;
@@ -80,6 +84,15 @@ export const ops = {
     if (Number(limit) > 500) throw new InspectorError('state search: limit máximo 500', 2);
     return line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit));
   },
+  // Capturas: set = `capture` (REEMPLAZA la config de ese método); list = `captures`; get = `capture-get`. Misma gramática que QueryProtocol.kt.
+  captureSet: (pkg, method, { sig, depth, this: t = true, args = true, ret = true, rate, off } = {}) =>
+    line('capture', pkg, method, opt('sig', sig === undefined ? sig : encText(sig)), opt('depth', depth), !t && '--no-this', !args && '--no-args', !ret && '--no-ret', opt('rate', rate), off && '--off'),
+  captureList: (pkg, { session = 'live', method, limit, text, before, after } = {}) => {
+    if (before !== undefined && text === undefined) throw new InspectorError('captures: before solo se usa con text; sin texto pagina con after', 2);
+    if (after !== undefined && text !== undefined) throw new InspectorError('captures: after no se combina con text; con texto pagina con before', 2);
+    return line('captures', pkg, '--session', String(session), opt('method', method), opt('limit', limit), opt('text', text === undefined ? text : searchText(text)), opt('before', before), opt('after', after));
+  },
+  captureGet: (pkg, id, session = 'live') => line('capture-get', pkg, String(id), '--session', String(session)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
     ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s

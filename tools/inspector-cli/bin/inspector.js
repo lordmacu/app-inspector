@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ops, launchAndWait, unavailableOf } from '../lib/ops.js';
+import { ops, launchAndWait, unavailableOf, withSearchHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
@@ -145,7 +145,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
         catch (e) { const u = unavailableOf(e, pr.line); if (u) result[k] = u; else throw e; }
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
-    else result = await ask(r, serial);
+    else result = withSearchHint(r, await ask(r, serial));
     out(hum ? human(result) : JSON.stringify(result));
     return 0;
   } catch (e) {
