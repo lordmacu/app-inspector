@@ -855,7 +855,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
       hooksSetIntervene(gCfg.allowIntervene && gCanEarly);  // ALPN (fase 7): solo con permiso y ForceEarlyReturn
       // `frameworks on` (I1): la categoria state nace encendida y los presets del cfg se arman ya con breakpoints, antes de
       // Application.onCreate; si no, las escrituras hasta que conecta la PC (~1 s) se perdian.
-      if (gCfg.frameworks) hooksSetCategoryEnabled(gTi, kStateCategory, true);
+      if (gCfg.frameworks && gCanLocals) hooksSetCategoryEnabled(gTi, kStateCategory, true);  // sin locals: ver CAP_STATE_FW
       try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
       try { hooksInitDynamic(gTi, jni, gCfg.hooks); } catch (...) { LOGI("cfg: error al instalar los ganchos"); }
       // Despues de hooksInit (sus HOOK_DEF ya salieron): un START temprano no emite un HOOK sin definicion.
@@ -905,7 +905,10 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     // Estado en vivo: los comandos se aceptan siempre; CAP_STATE solo con la capacidad de modificacion de campos.
     stateInit(gTi, gCanFieldMod);
     gCaps |= CAP_STATE_CMDS | (gCanFieldMod ? CAP_STATE : 0);
-    if (gOpt.hooks && hooksDynamicState() == 2) gCaps |= CAP_STATE_FW;  // contenedores: ganchos dinamicos de categoria state
+    // Contenedores: ganchos dinamicos de categoria state. Sin can_access_local_variables no se lee `this` y todo contenedor
+    // saldria con objId 0 (una sola fila): no se anuncia y el Inspector dice que no estan disponibles (T16).
+    if (gOpt.hooks && hooksDynamicState() == 2 && gCanLocals) gCaps |= CAP_STATE_FW;
+    else if (gOpt.hooks) LOGI("estado: contenedores no disponibles (dinamicos=%d locals=%d)", hooksDynamicState(), gCanLocals);
     emitterSetCaps(gCaps);
     try { stateWatchCfg(gTi, jni, gCfg.watches); } catch (...) { LOGI("estado: error al instalar las vigilancias del cfg"); }
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
