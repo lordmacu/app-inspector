@@ -385,10 +385,18 @@ std::string stateMethodText(jvmtiEnv* ti, jmethodID m) {
   return out;
 }
 
-std::string stateCallerText(jvmtiEnv* ti, jthread th) {
-  jmethodID m = nullptr;
-  jlocation loc = 0;
-  return ti->GetFrameLocation(th, 1, &m, &loc) == JVMTI_ERROR_NONE && m ? stateMethodText(ti, m) : std::string();
+std::string stateWriterText(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID hooked) {
+  jvmtiFrameInfo fr[kStateWriterFrames];
+  jint n = 0;
+  jclass own = nullptr;
+  if (ti->GetStackTrace(th, 1, kStateWriterFrames, fr, &n) != JVMTI_ERROR_NONE ||
+      ti->GetMethodDeclaringClass(hooked, &own) != JVMTI_ERROR_NONE)
+    return std::string();
+  int i = stateWriterIndex(n, [&](int k) {  // sin clase legible cuenta como la misma: se sigue buscando
+    jclass c = nullptr;
+    return ti->GetMethodDeclaringClass(fr[k].method, &c) != JVMTI_ERROR_NONE || jni->IsSameObject(c, own);
+  });
+  return i < 0 ? std::string() : stateMethodText(ti, fr[i].method);
 }
 
 jlong stateTag(jvmtiEnv* ti, jobject o) {

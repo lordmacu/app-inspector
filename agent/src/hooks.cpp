@@ -1126,8 +1126,8 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   w.end();
   if (c.a->state && phase == 0) {  // contenedor: sale como cambio, con el llamador real, y solo por el agrupador de estado
     {
-      LocalFrame lf(c.jni);  // la clase del llamador (stateMethodText) se suelta enseguida
-      stateContainerFrame(f, stateCallerText(c.ti, c.th));
+      LocalFrame lf(c.jni);  // las clases de los llamadores (stateWriterText) se sueltan enseguida
+      stateContainerFrame(f, stateWriterText(c.ti, c.jni, c.th, c.a->m));
     }
     if (!stateCoalescer().offer(hookWireId(c.a->stateKey, gCount), objId, nowNanos(), f, stateEmitHooks))
       countDropped(Channel::Hooks, DropWhy::HotCap);

@@ -46,6 +46,14 @@ void stateHookSetWatch(std::vector<uint8_t>& f, uint16_t watchId);  // copia por
 inline bool stateWantsInitial(uint8_t flags, bool newWatch, size_t armedCount) {
   return (flags & STATE_FLAG_INITIAL) && newWatch && armedCount > 0;
 }
+constexpr int kStateWriterFrames = 8;  // llamadores leidos para hallar el escritor de un contenedor
+// Escritor de un gancho state: indice (0 = marco 1) del primer llamador cuya clase no es la del metodo enganchado; si
+// todos lo son, el ultimo leido; -1 sin llamadores. same(i) se pregunta en orden y solo hasta decidir.
+template <class Same> int stateWriterIndex(int n, Same same) {
+  for (int i = 0; i < n; i++)
+    if (!same(i)) return i;
+  return n - 1;
+}
 
 // ---- JVMTI (solo en la lib `inspector`) ----
 void stateInit(jvmtiEnv* ti, bool canFieldMod);  // VMInit: registra el flush en el emisor; habilita ClassPrepare
@@ -56,8 +64,9 @@ StateReply stateUnwatch(jvmtiEnv* ti, JNIEnv* jni, uint16_t watchId);
 void stateWatchCfg(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines);
 void stateOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 std::string stateMethodText(jvmtiEnv* ti, jmethodID m);  // "a.b.C.m" (escritor)
-// Escritor de un contenedor: el llamador real, marco 1 de la pila de th (el 0 es el setter enganchado). "" si no hay.
-std::string stateCallerText(jvmtiEnv* ti, jthread th);
+// Escritor de un contenedor: de los kStateWriterFrames llamadores de `hooked` (marco 0 de th), el que elige
+// stateWriterIndex. Solo JVMTI (sin Java). "" si no hay. Deja referencias locales: el llamador abre un LocalFrame.
+std::string stateWriterText(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID hooked);
 // Etiqueta JVMTI del objeto; si no tenia, una nueva que NO se anota en handles (no se borra al irse el cliente). 0 si falla.
 jlong stateTag(jvmtiEnv* ti, jobject o);
 // Callback FieldModification (hilo de la app, ya con BusyGuard): un HOOK fase 1 por vigilancia que mira ese campo.

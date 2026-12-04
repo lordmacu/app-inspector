@@ -284,3 +284,15 @@ TEST_CASE("estado: gancho de contenedor = la entrada (fase 0) sale como cambio (
   CHECK(g.out[0] == hex("3a000000 08 0100000000000000 02000000 0040 01 0900000000000000 04 02 03000000"
                         " 09 03000000 4c613b 01000000 08 00 05000000 612e422e63 02 00000000"));
 }
+TEST_CASE("estado: escritor de un contenedor = primer llamador de otra clase; si no hay, el ultimo leido") {
+  auto pick = [](std::vector<bool> v) { return stateWriterIndex(int(v.size()), [&](int i) { return bool(v[i]); }); };
+  CHECK(pick({false}) == 0);                // la app llama directo al metodo enganchado
+  CHECK(pick({true, false, false}) == 1);   // setValue -> updateState: se salta el marco de StateFlowImpl
+  CHECK(pick({true, true, false}) == 2);
+  CHECK(pick({true, true, true}) == 2);     // todos de la misma clase: el ultimo leido
+  CHECK(pick({}) == -1);                    // sin llamadores
+  int asked = 0;
+  CHECK(stateWriterIndex(kStateWriterFrames, [&](int i) { asked++; return i < 2; }) == 2);
+  CHECK(asked == 3);  // pregunta en orden y solo hasta decidir
+}
+
