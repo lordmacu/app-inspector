@@ -84,6 +84,29 @@ class R8MappingTest {
         assertEquals("f", Deobfuscator(m).realField("La;", "b"))
     }
 
+    @Test fun hostedSkipsInlinedFrameEvenWithTwoPositionCaller() {
+        // El llamador escribe su posición como `:20:20` (dos posiciones): el parser no marca el callee como inlineado.
+        val inl = "a.Otra -> a.c:\n    1:3:void a.Fusion.poner(int):136:137 -> m\n    1:3:void foo():20:20 -> m\n"
+        assertNull(deob(inl).obfMethodHosted("La/Fusion;", "poner", "(I)V"))
+        assertEquals(ObfMethod("La/d;", "p", "(I)V"),
+            deob(inl + "a.Destino -> a.d:\n    0:4:void a.Fusion.poner(int):136:137 -> p\n").obfMethodHosted("La/Fusion;", "poner", "(I)V"))
+    }
+
+    @Test fun mentionedSeesListedInlinedAndHostedLinesOnly() {
+        val m = deob("a.B -> x.y:\n    void uno() -> a\n    1:2:void dos():5 -> b\n    1:2:void tres():9 -> b\n" +
+            "a.C -> x.z:\n    1:2:void a.B.cuatro():7 -> c\n    1:2:void cinco():8 -> c\n")
+        for (n in listOf("uno", "dos", "tres", "cuatro")) assertTrue(n, m.mentioned("La/B;", n, "()V"))
+        assertFalse(m.mentioned("La/B;", "seis", "()V"))
+        assertFalse(m.mentioned("La/B;", "uno", "(I)V"))
+    }
+
+    @Test fun obfFieldsNamedListsEverySameNameField() {
+        val m = deob("a.B -> x.y:\n    int valor -> a\n    java.lang.String valor -> b\n    long otro -> c\n")
+        assertEquals(listOf(ObfField("a", "I"), ObfField("b", "Ljava/lang/String;")), m.obfFieldsNamed("La/B;", "valor"))
+        assertEquals(listOf(ObfField("c", "J")), m.obfFieldsNamed("La/B;", "otro"))
+        assertEquals(emptyList<ObfField>(), m.obfFieldsNamed("La/B;", "nada"))
+    }
+
     @Test fun synthetic200kClasses() {
         val rt = Runtime.getRuntime()
         // nombres y firmas variados (pool realista): ~1 M de firmas y nombres distintos

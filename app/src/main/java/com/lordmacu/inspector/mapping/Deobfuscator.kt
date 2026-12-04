@@ -157,11 +157,39 @@ class Deobfuscator(private val m: R8Mapping) {
             val first = m.cFirst[c]
             for (i in first until first + m.cCount[c]) {
                 val o = i * STRIDE
-                if (m.members[o + FLAGS] and (F_FIELD or F_INLINED) == 0 && m.members[o + OWNER] == ow && m.members[o + REAL] == n && m.members[o + SIG] == s)
+                if (m.members[o + FLAGS] and F_FIELD == 0 && m.members[o + OWNER] == ow && m.members[o + REAL] == n && m.members[o + SIG] == s && !inlinedAt(c, i))
                     return ObfMethod(sigOf(m.cpool.get(m.cObf[c])), m.pool.get(m.members[o + OBF]), obfSigOf(o))
             }
         }
         return null
+    }
+
+    /** Callee inlineado: marcado por el parser, o la línea siguiente repite rango y nombre (llamador escrito `:N:N`, que el parser no marca). */
+    private fun inlinedAt(c: Int, i: Int): Boolean {
+        val o = i * STRIDE
+        if (m.members[o + FLAGS] and F_INLINED != 0) return true
+        if (m.members[o + OB_S] < 0 || i + 1 >= m.cFirst[c] + m.cCount[c]) return false
+        val p = o + STRIDE
+        return m.members[p + FLAGS] and F_FIELD == 0 && m.members[p + OB_S] == m.members[o + OB_S] &&
+            m.members[p + OB_E] == m.members[o + OB_E] && m.members[p + OBF] == m.members[o + OBF]
+    }
+
+    /** ¿Alguna línea nombra el método (cuerpo propio, inlineado u hospedado, en cualquier clase)? Si no, R8 no lo tocó por nombre. Recorre todo el mapping. */
+    fun mentioned(realClassSig: String, realName: String, realSig: String): Boolean {
+        val owner = dotted(realClassSig) ?: return false
+        val ow = m.pool.lookup(owner); val n = m.pool.lookup(realName); val s = m.pool.lookup(realSig)
+        if (n < 0 || s < 0) return false
+        val own = idx(realClassSig, byReal)
+        for (c in 0 until m.classCount) {
+            val first = m.cFirst[c]
+            for (i in first until first + m.cCount[c]) {
+                val o = i * STRIDE
+                if (m.members[o + FLAGS] and F_FIELD != 0 || m.members[o + REAL] != n || m.members[o + SIG] != s) continue
+                val mo = m.members[o + OWNER]
+                if (if (mo < 0) c == own else mo == ow) return true
+            }
+        }
+        return false
     }
 
     fun obfField(realClassSig: String, realName: String, realType: String): ObfField? {
@@ -171,12 +199,16 @@ class Deobfuscator(private val m: R8Mapping) {
         return if (o < 0) null else ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o))
     }
 
-    /** Campo de la clase real llamado [realName], sea cual sea su tipo (miembro: ve los privados del mapping). */
-    fun obfFieldNamed(realClassSig: String, realName: String): ObfField? {
+    /** Campos de la clase real llamados [realName], de cualquier tipo (miembro: ve los privados del mapping); más de uno = ambiguo. */
+    fun obfFieldsNamed(realClassSig: String, realName: String): List<ObfField> {
         val c = idx(realClassSig, byReal); val n = m.pool.lookup(realName)
-        if (c < 0 || n < 0) return null
-        val o = mem(c) { isField(it) && m.members[it + REAL] == n }
-        return if (o < 0) null else ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o))
+        if (c < 0 || n < 0) return emptyList()
+        val first = m.cFirst[c]; val out = ArrayList<ObfField>()
+        for (i in first until first + m.cCount[c]) {
+            val o = i * STRIDE
+            if (isField(o) && m.members[o + REAL] == n) out.add(ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o)))
+        }
+        return out
     }
 
     /** Todas las sobrecargas del método real [realName] (cada una con su nombre y firma ofuscados). */
