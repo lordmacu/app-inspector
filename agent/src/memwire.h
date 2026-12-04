@@ -42,6 +42,9 @@ void writeAgentCaps(WireWriter&, uint32_t bits);
 // HEAP_OBJECT: begin + cabecera; cada campo = nombre, tipo y luego el value con el escritor de siempre; end() al final.
 void beginHeapObject(WireWriter&, uint32_t reqId, uint64_t handle, std::string_view sig, uint32_t hash, uint64_t size,
                      uint32_t arrayLen, uint32_t from, uint16_t nFields);
+// Cola opcional de HEAP_OBJECT (antes de end()): clase que declara cada campo, en el mismo orden que los n campos:
+// `u16 k, str clase x k (distintas), u16 indice x n`. Un decodificador viejo ignora los bytes de sobra.
+void writeFieldOwners(WireWriter&, const std::vector<std::string>& ownerPerField);
 
 struct MemRow { std::string_view sig; uint64_t count, bytes; };
 struct MemFrame { std::string_view cls, method; int32_t line; int32_t pc = -1; };  // pc = jlocation (unidades de 16 bits); -1 nativo/desconocido

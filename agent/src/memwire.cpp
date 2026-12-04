@@ -84,6 +84,19 @@ void beginHeapObject(WireWriter& w, uint32_t reqId, uint64_t handle, std::string
   w.u32(from); w.u16(nFields);
 }
 
+void writeFieldOwners(WireWriter& w, const std::vector<std::string>& ownerPerField) {
+  std::vector<std::string> table;
+  std::vector<uint16_t> idx;
+  for (const std::string& o : ownerPerField) {
+    size_t i = std::find(table.begin(), table.end(), o) - table.begin();
+    if (i == table.size()) table.push_back(o);
+    idx.push_back(static_cast<uint16_t>(i));
+  }
+  w.u16(static_cast<uint16_t>(table.size()));
+  for (const std::string& s : table) w.str(s);
+  for (uint16_t i : idx) w.u16(i);
+}
+
 void writeAllocStats(WireWriter& w, uint32_t reqId, uint8_t status, uint64_t durationNs, uint32_t sampleEvery,
                      uint64_t totalCount, uint64_t totalBytes, uint64_t sampled, uint64_t lost,
                      const std::vector<MemRow>& classes, const std::vector<MemSite>& sites) {

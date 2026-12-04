@@ -137,7 +137,8 @@ data class IvLocal(val name: String, val sig: String, val slot: Int, val handle:
 data class HookAddResult(val hookId: Int, val state: Int)
 
 data class HistoRow(val classSig: String, val count: Long, val bytes: Long)
-data class HeapField(val name: String, val type: String, val value: WireValue)
+/** [owner] = clase que declara el campo (firma del agente); null = agente viejo, se asume la clase real del objeto. */
+data class HeapField(val name: String, val type: String, val value: WireValue, val owner: String? = null)
 
 /** [kind]: 0 campo de objeto, 1 raíz JNI global, 2 clase del sistema, 3 hilo, 4 local de pila, 5 monitor, 6 otra raíz. */
 data class HeapRef(val kind: Int, val handle: Long, val classSig: String, val hash: Int, val via: String)

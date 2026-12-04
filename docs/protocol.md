@@ -76,6 +76,12 @@ abre el estático `i` (objeto o arreglo; primitivo, `String`, `null` o clase sin
 pagina como un objeto: tope 512 estáticos desde `desde` (`OBJ_OPEN` con `índice = 0xFFFFFFFF` y `desde = n`); si
 quedaron sin mandar, el `REPLY_STATUS` final es 5 ("hay más estáticos").
 
+**Cola de dueños (opcional, sin subir la versión)**: un `HEAP_OBJECT` de objeto (no arreglo, no estáticos, no extracto de texto)
+puede terminar con `u16 k`, `str clase × k` (firmas distintas) y `u16 índice × n` (una por campo, en orden): la clase que
+**declara** cada campo, necesaria porque el mapping de R8 lista un campo renombrado solo bajo su clase declarante. Un
+Inspector viejo ignora los bytes de sobra; un agente viejo no la manda y el Inspector traduce contra la clase real
+(`HeapField.owner = null`). Las copias de `capture` (`CopyCodec`) aún no la llevan.
+
 **Handles e índices**: un `HEAP_OBJECT` de objeto lista los campos de instancia de la clase real hacia arriba (cada clase
 en el orden de `GetClassFields`, sin estáticos, tope 512 desde `desde`); un arreglo, una página de 100 elementos desde
 `desde` (`"[i]"`). `OBJ_OPEN.índice` es la posición en esa lista. Los handles de objeto que vio un cliente se borran

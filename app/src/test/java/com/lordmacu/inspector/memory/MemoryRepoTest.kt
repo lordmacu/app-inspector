@@ -89,6 +89,20 @@ class MemoryRepoTest {
         assertEquals("La/a;", store.objs[0].classSig)
     }
 
+    @Test fun inheritedFieldIsTranslatedAgainstItsOwner() = runTest {
+        val dd = deob("com.x.Base -> b.B:\n    int lifecycle -> d\ncom.x.Sub -> s.S:\n")
+        val rpc = AgentRpc({ sent += it }, this, io = EmptyCoroutineContext).also { it.onMessage(AgentMessage.AgentCaps(0xFF)) }
+        val repo = MemoryRepo(rpc, store, 9, NameResolver.of(dd), dd, { 1000 }, EmptyCoroutineContext)
+        val o = async { repo.open(5, null) }
+        runCurrent()
+        rpc.onMessage(obj(req(0), sig = "Ls/S;", fields = listOf(
+            HeapField("d", "I", WireValue.IntV(1), owner = "Lb/B;"), HeapField("d", "I", WireValue.IntV(2)))))
+        rpc.onMessage(st(req(0)))
+        val f = o.await().value.fields
+        assertEquals("lifecycle", f[0].name)
+        assertEquals("d", f[1].name)  // agente viejo (sin dueño): se traduce contra la clase real, como antes
+    }
+
     @Test fun arrayDescriptorsGoBackToObfuscated() = runTest {
         val (repo, rpc) = repo()
         val r = async { repo.find("[Lcom.example.app.util.Helper", 10, false) }

@@ -68,7 +68,7 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     private fun real(c: ObjCopy) = c.copy(
         root = realValue(c.root),
         nodes = c.nodes.map { n ->
-            CopyNode(cls(n.classSig), n.hash, n.arrayLen, n.fields.map { f -> CopyField(d?.realField(n.classSig, f.name) ?: f.name, cls(f.type), f.child, realValue(f.value)) })
+            CopyNode(cls(n.classSig), n.hash, n.arrayLen, n.fields.map { f -> CopyField(d?.realField(f.owner ?: n.classSig, f.name) ?: f.name, cls(f.type), f.child, realValue(f.value)) })
         },
     )
 }
