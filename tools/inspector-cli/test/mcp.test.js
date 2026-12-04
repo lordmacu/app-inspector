@@ -599,6 +599,7 @@ test('inspector_state frameworks y owner arman sus líneas; frameworks en solo l
   await call({ action: 'owner', obj: 12 });        assert.equal(srv.lines.at(-1), `referrers ${PKG} 12`);
   assert.equal((await call({ action: 'frameworks' })).isError, true);
   assert.equal((await call({ action: 'owner' })).isError, true);
+  assert.equal((await call({ action: 'owner', obj: 'abc' })).isError, true);
   const ro = await connect({ readOnly: true });
   const before = srv.lines.length;
   assert.equal((await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'frameworks', on: true } })).isError, true);

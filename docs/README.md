@@ -33,7 +33,7 @@ REGLAS DURAS:
   ctl, encender queda PENDIENTE hasta que el usuario confirme en el teléfono (apagar es inmediato).
 - native_hook por INLINE modifica .text y una lib ANTI-TAMPER lo detecta (degrada la app). Contra una
   lib que chequea su propio código usa hw:true (breakpoint de hardware: no toca .text, captura x0–x30).
-  Máx. ~6 ganchos hw a la vez (límite del CPU) y 8 ganchos en total.
+  Máx. 8 ganchos en total; los hw están limitados por el CPU (~4 ranuras de depuración, compartidas con `state --hw`).
 - En dispositivo FÍSICO: SELinux permisivo y servicio de accesibilidad del Inspector encendido, o el
   socket no acepta la conexión. Relanzar/reinstalar rompe la sesión (ver despliegue-redmi-runbook.md).
 - Respuestas recortadas a ~24 KB; pagina trace/events con el campo next → after.
@@ -87,7 +87,7 @@ Comando CLI `ctl` → herramienta MCP. 🔒 = acción (altera/relanza la app; pi
 - `net-rule` → `inspector_rule` (kind=net) 🔒 — respuestas de red falsas (status/headers/body).
 - `native-hook` → `inspector_native_hook` 🔒 — enganchar CUALQUIER función nativa y volcar registros. [hooks-nativos.md](hooks-nativos.md)
   - **inline** (modifica `.text`, x0–x7): rápido, pero una lib **anti-tamper** lo detecta.
-  - **`--hw` / `hw:true`** (breakpoint de hardware, x0–x30+sp/pc): no toca `.text`, invisible al chequeo de integridad; máx. ~6 a la vez.
+  - **`--hw` / `hw:true`** (breakpoint de hardware, x0–x30+sp/pc): no toca `.text`, invisible al chequeo de integridad; ~4 ranuras de CPU a la vez (compartidas con `state --hw`).
   - **traza nativa ordenada**: varios ganchos `--hw` (≤6) + `events --category nhook` ordenados por timestamp = orden real de llamadas.
 - `iv status|log|undo-all` → `inspector_undo_all` 🔒 — estado de la intervención, registro, y **deshacer todo** (límpialo siempre al final).
 

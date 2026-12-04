@@ -78,11 +78,11 @@ MCP: inspector_native_hook({..., hw:true})
 - **Requisito:** `perf_event_paranoid` bajo; el daemon (root) lo baja a `-1` al arrancar.
 - **Hilos:** el breakpoint es **por hilo**; se rescanean hilos nuevos cada ~250 ms, así que un hilo recién creado puede perder sus primeros instantes.
 - **Solo observa:** no reemplaza la función (no hay «orig») ni altera el flujo.
-- **Límite de hardware:** el CPU arm64 permite **~6 breakpoints de hardware a la vez** (el 7º `set --hw` falla con ese aviso); quita alguno con `native-hook clear`.
+- **Límite de hardware:** hay como máximo **8 ganchos hw** a la vez (las 8 ranuras del agente; el 9º falla con «ya hay 8 ganchos de hardware») y además el límite del CPU (los breakpoints suelen ser ~6 en arm64; los watchpoints de `state --hw` son ~4 y comparten ranura con estos). Si el CPU se queda sin ranura el aviso lo dice; quita alguno con `native-hook clear`.
 
 ### Traza nativa ordenada (orden de ejecución de funciones de un `.so`)
 
-No hay un «Stalker» (recompilación dinámica), pero con `--hw` se obtiene el **orden exacto de hasta ~6 funciones** sin tocar `.text`: pon un gancho `--hw` en la entrada de cada función que te interese (hasta 6) y lee los eventos — cada disparo `nhook` trae **timestamp en ns**, así que ordenándolos por tiempo sale la secuencia real de llamadas (+ sus args x0–x30).
+No hay un «Stalker» (recompilación dinámica), pero con `--hw` se obtiene el **orden exacto de unas ~6 funciones** sin tocar `.text`: pon un gancho `--hw` en la entrada de cada función que te interese (unas 6, según el CPU) y lee los eventos — cada disparo `nhook` trae **timestamp en ns**, así que ordenándolos por tiempo sale la secuencia real de llamadas (+ sus args x0–x30).
 
 ```
 ctl native-hook <pkg> set libprotection.so <funcA> --hw

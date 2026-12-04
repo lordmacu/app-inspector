@@ -186,7 +186,7 @@ async function loadSessions() {
 }
 
 // ---- pestañas ----
-function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; S.stOpen = {}; S.stHist = {}; S.stHl = ''; S.stSearch = null; }
+function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; S.stOpen = {}; S.stHist = {}; S.stOwn = {}; S.stHl = ''; S.stSearch = null; }
 function renderNav() {
   document.getElementById('nav').innerHTML = TABS.map((t) => `<button class="${t === S.tab ? 'on' : ''}" data-t="${t}">${t}</button>`).join('');
   document.querySelectorAll('nav button').forEach((b) => b.onclick = () => { S.tab = b.dataset.t; renderNav(); view.innerHTML = ''; pollTab(); });
@@ -802,7 +802,7 @@ const RENDER = {
         if (open) {
           const h = S.stHist[k];
           const body = !h ? '<span class="muted">cargando…</span>' : h.error ? `<span class="err">${esc(h.error)}</span>`
-            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span>[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
+            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span class="stdiff">[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
               + (h.truncated ? ` <button class="stmore" data-k="${esc(k)}">más</button>` : '');
           tl = `<tr><td colspan=7>${body}</td></tr>`;
         }

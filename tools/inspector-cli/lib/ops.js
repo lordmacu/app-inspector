@@ -35,7 +35,7 @@ const searchText = (text) => {
 export const unavailableOf = (e, line = '') => {
   if (!(e instanceof InspectorError) || e.code !== 4) return null;
   if (e.message === 'pedido no válido') return { unavailable: `esta versión del Inspector no soporta o no acepta ${line.split(' ')[0]}` };
-  return e.unsupported || /^esta versión del Inspector no soporta o no acepta /.test(e.message) ? { unavailable: e.message } : null;
+  return /^esta versión del Inspector no soporta /.test(e.message) ? { unavailable: e.message } : null;
 };
 
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
@@ -68,12 +68,18 @@ export const ops = {
   },
   stateUnwatch: (pkg, id) => line('state', pkg, 'unwatch', encStateId(id)),
   stateFrameworks: (pkg, on) => line('state', pkg, 'frameworks', on ? 'on' : 'off'),
-  stateOwner: (pkg, obj) => line('referrers', pkg, encIv(String(obj).replace(/^#/, ''))),
+  stateOwner: (pkg, obj) => {
+    const n = String(obj).replace(/^#/, '');
+    if (!/^\d+$/.test(n)) throw new InspectorError(`owner: obj debe ser el número del objeto (recibí ${obj})`, 2);
+    return line('referrers', pkg, encIv(n));
+  },
   stateHistory: (pkg, id, { session = 'live', obj, after, limit } = {}) =>
     line('state-history', pkg, String(session), encStateId(id), opt('obj', obj), opt('after', after), opt('limit', limit)),
   // after = scannedTo de una respuesta recortada: sigue la búsqueda desde ahí
-  stateSearch: (pkg, text, { session = 'live', ci, after, limit } = {}) =>
-    line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit)),
+  stateSearch: (pkg, text, { session = 'live', ci, after, limit } = {}) => {
+    if (Number(limit) > 500) throw new InspectorError('state search: limit máximo 500', 2);
+    return line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit));
+  },
   call: (pkg, method, argsJson = '[]', o = {}) => ({
     ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s

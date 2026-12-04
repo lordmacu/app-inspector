@@ -12,16 +12,14 @@ import { INSTRUCTIONS } from '../lib/help.js';
 const MCP_HINT = 'inspector_device use <serial> (inspector_device list los muestra)';
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
 
-/** Pide una línea al Inspector; un comando que esta versión no conoce sale como InspectorError con `unsupported`. */
+/** Pide una línea al Inspector; un comando que esta versión no conoce sale como InspectorError que `unavailableOf` (lib/ops.js) reconoce. */
 function makeAsk({ getSerial, verify }) {
   return async (r) => {
     const serial = await getSerial();
     if (verify) await verifyPeer(serial);
     try { return await query(r.line, { serial, timeoutMs: r.timeoutMs, body: r.body }); } catch (e) {
       if (e.code === 4 && e.message === 'pedido no válido') {
-        const err = new InspectorError(`esta versión del Inspector no soporta \`${r.line.split(' ')[0]}\` o rechazó los argumentos (revisa pkg, sesión y texto)`, 4);
-        err.unsupported = true;
-        throw err;
+        throw new InspectorError(`esta versión del Inspector no soporta \`${r.line.split(' ')[0]}\` o rechazó los argumentos (revisa pkg, sesión y texto)`, 4);
       }
       throw e;
     }
