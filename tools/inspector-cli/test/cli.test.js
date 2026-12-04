@@ -272,6 +272,8 @@ test('state arma las líneas de cada subcomando', async () => {
   await run(NV, 'state', PKG, 'history', 'com.x.S.t', '--obj', '12', '--limit', '5');
   assert.equal(srv.lines.at(-1), `state-history ${PKG} live com.x.S.t --obj 12 --limit 5`);
   await run(NV, 'state', PKG, 'search', 'a b', '--ci');           assert.equal(srv.lines.at(-1), `state-search ${PKG} live a%20b --ci`);
+  // seguir una búsqueda recortada: --after = scannedTo de la respuesta anterior
+  await run(NV, 'state', PKG, 'search', 'tok', '--after', '42');  assert.equal(srv.lines.at(-1), `state-search ${PKG} live tok --after 42`);
 });
 test('state frameworks y owner arman su línea; frameworks con valor raro da código 2', async () => {
   await run(NV, 'state', PKG, 'frameworks', 'on');  assert.equal(srv.lines.at(-1), `state ${PKG} frameworks on`);

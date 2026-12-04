@@ -165,6 +165,7 @@ test('routeReq: estado (current+list, history, search) y alta/baja con guardia d
   assert.deepEqual(st.ops.map((o) => [o.key, o.req.line]), [['current', `state ${PKG} 7`], ['list', `state ${PKG} list`]]);
   assert.equal(line(routeReq('GET', '/api/state/history', q(`pkg=${PKG}&id=com.x.S.t&obj=12`))), `state-history ${PKG} live com.x.S.t --obj 12`);
   assert.equal(line(routeReq('GET', '/api/state/search', q(`pkg=${PKG}&text=a b&ci=1`))), `state-search ${PKG} live a%20b --ci`);
+  assert.equal(line(routeReq('GET', '/api/state/search', q(`pkg=${PKG}&text=tok&after=42`))), `state-search ${PKG} live tok --after 42`);
   assert.equal(routeReq('GET', '/api/state/history', q(`pkg=${PKG}`)).status, 400);
   assert.equal(line(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=com.x.S.*&initial=1`))), `state ${PKG} watch com.x.S.%2A --initial`);
   assert.equal(line(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`))), `state ${PKG} unwatch com.x.S.t`);

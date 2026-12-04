@@ -726,7 +726,8 @@ const RENDER = {
       document.getElementById('stsb').onclick = async () => {
         const text = document.getElementById('stf').value.trim();
         if (!text) { setMsg('escribe un texto para buscar'); return; }
-        try { S.stSearch = await api(`/api/state/search?${q(`&text=${encodeURIComponent(text)}&ci=1&limit=50`)}`); } catch (e) { S.stSearch = { error: e.message }; }
+        S.stSearchText = text;
+        try { S.stSearch = await api(searchUrl(text)); } catch (e) { S.stSearch = { error: e.message }; }
         paintSearch();
       };
       document.getElementById('stwb').onclick = async () => {
@@ -758,6 +759,7 @@ const RENDER = {
       catch (e) { S.stOwn[k] = { error: e.message }; }
       paintState();
     }
+    const searchUrl = (text, after) => `/api/state/search?${q(`&text=${encodeURIComponent(text)}&ci=1&limit=50${after ? `&after=${after}` : ''}`)}`;
     function paintSearch() {
       const el = document.getElementById('stsr'); if (!el) return;
       const s = S.stSearch;
@@ -765,8 +767,18 @@ const RENDER = {
       if (s.unavailable) { el.innerHTML = `<p class="muted">${esc(s.unavailable)}</p>`; return; }
       if (s.error) { el.innerHTML = `<p class="err">${esc(s.error)}</p>`; return; }
       const rows = (s.matches || []).map((m, i) => `<tr class="stm" data-i="${i}" style="cursor:pointer"><td>${esc(m.seq)}</td><td>${esc(m.id)}</td><td class="muted">#${esc(m.obj)}</td><td>${esc(m.prev)} → ${esc(m.value)}</td><td class="muted">${esc(m.writer)}</td><td class="muted">${esc(m.where)}</td></tr>`).join('');
-      el.innerHTML = `<h3>Coincidencias en el historial (${esc(s.total ?? (s.matches || []).length)}${s.truncated ? ', recortado' : ''})</h3><div class="scroll" style="max-height:30vh"><table>${rows || '<tr><td class=muted>sin coincidencias</td></tr>'}</table></div>`;
+      // recortado por tiempo: se sigue desde scannedTo y se suman las coincidencias nuevas
+      const more = s.truncated && s.scannedTo ? ` <button id="stsm">seguir buscando</button>` : '';
+      el.innerHTML = `<h3>Coincidencias en el historial (${esc(s.total ?? (s.matches || []).length)}${s.truncated ? ', recortado' : ''})${more}</h3><div class="scroll" style="max-height:30vh"><table>${rows || '<tr><td class=muted>sin coincidencias</td></tr>'}</table></div>`;
       el.querySelectorAll('tr.stm').forEach((tr) => { tr.onclick = () => { const m = s.matches[+tr.dataset.i]; S.stHl = key(m.id, m.obj); openTl(m.id, m.obj, Math.max(0, m.seq - 1)); }; });
+      const mb = document.getElementById('stsm');
+      if (mb) mb.onclick = async () => {
+        try {
+          const n = await api(searchUrl(S.stSearchText, s.scannedTo));
+          S.stSearch = { ...n, matches: [...(s.matches || []), ...(n.matches || [])], first: [...(s.first || []), ...(n.first || []).filter((f) => !(s.first || []).some((o) => o.id === f.id))], total: (s.total || 0) + (n.total || 0) };
+        } catch (e) { setMsg(e.message); }
+        paintSearch();
+      };
     }
     function paintState() {
       const el = document.getElementById('stl'); if (!el) return;

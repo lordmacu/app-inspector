@@ -74,7 +74,7 @@ Lo que no se ve:
   Con mapping, el escritor puede ser una lista de candidatos marcada `(ambiguo)`; el real está en ella. Las escrituras hechas con `inspector_call` también salen, con el método llamado como escritor.
 - `obj`: identidad del objeto (etiqueta JVMTI). **Cambia tras reconectar**: no compares `obj` entre sesiones.
 - `ts`/`lastTs`: hora del reloj en milisegundos (epoch).
-- `search` devuelve `matches`, `first` (primera aparición por vigilancia), `total`, `truncated` y `scannedTo`. Si `truncated` es `true`, el CLI y el MCP aún no permiten continuar desde `scannedTo`: afina el texto o pide otra `session`.
+- `search` devuelve `matches`, `first` (primera aparición por vigilancia), `total`, `truncated` y `scannedTo`. Si `truncated` es `true`, la búsqueda se cortó por tiempo: repítela con `after` = `scannedTo` para seguir desde ahí (y así hasta que `truncated` sea `false`). `first` y `total` cuentan solo el tramo de cada llamada.
 
 ### 0.7 Errores y qué hacer
 
@@ -139,11 +139,12 @@ inspector state <pkg> history <id> [--session s] [--obj n] [--after n] [--limit 
 ## 4. Búsqueda
 
 ```
-inspector state <pkg> search "<texto>" [--session s] [--ci] [--limit n]
+inspector state <pkg> search "<texto>" [--session s] [--ci] [--after n] [--limit n]
 inspector find-value <pkg> "<texto>" [--where all|trace|heap|captures|state]
 ```
 
 - `state search` busca un texto en los valores vistos de todas las vigilancias: dónde nació un valor y cuándo cambió. `--ci` no distingue mayúsculas; `--limit` 1..500.
+- La búsqueda tiene un plazo: en una sesión muy larga puede volver con `truncated: true` y `scannedTo` (el último evento recorrido). Repite con `--after <scannedTo>` (MCP: `after`) para seguir desde ahí; `first` y `total` cuentan solo el tramo recorrido en cada llamada. En el panel, el botón "seguir buscando" hace lo mismo y suma las coincidencias.
 - `find-value` suma la parte `state` (campos de estado en vivo que contienen el texto) junto a `origin`, `heap` y `captures`; `--where state` la pide sola.
 
 ## 5. Límites

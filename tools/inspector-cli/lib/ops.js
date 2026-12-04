@@ -71,8 +71,9 @@ export const ops = {
   stateOwner: (pkg, obj) => line('referrers', pkg, encIv(String(obj).replace(/^#/, ''))),
   stateHistory: (pkg, id, { session = 'live', obj, after, limit } = {}) =>
     line('state-history', pkg, String(session), encStateId(id), opt('obj', obj), opt('after', after), opt('limit', limit)),
-  stateSearch: (pkg, text, { session = 'live', ci, limit } = {}) =>
-    line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('limit', limit)),
+  // after = scannedTo de una respuesta recortada: sigue la búsqueda desde ahí
+  stateSearch: (pkg, text, { session = 'live', ci, after, limit } = {}) =>
+    line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
     ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s

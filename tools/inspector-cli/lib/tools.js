@@ -221,7 +221,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return out;
       }),
     def('inspector_state', 'Estado en vivo',
-      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
+      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
       { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native']),
         len: z.number().int().min(1).max(4096).optional().describe('watch-native: bytes a vigilar (1..4096; con hw solo 1/2/4/8 alineado)'),
         hw: z.boolean().optional().describe('watch-native: watchpoint de hardware (con escritor); excluyente con poll'),
@@ -247,7 +247,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
           case 'history': return send(ctx, ops.stateHistory(a.pkg, need(a.target, 'target'), { session: s, obj: a.obj, after: a.after, limit: a.limit }));
           default:
             if (a.limit > 500) throw usage('state search: limit máximo 500');
-            return send(ctx, ops.stateSearch(a.pkg, need(a.text, 'text'), { session: s, ci: a.ci, limit: a.limit }));
+            return send(ctx, ops.stateSearch(a.pkg, need(a.text, 'text'), { session: s, ci: a.ci, after: a.after, limit: a.limit }));
         }
       }),
     def('inspector_screen', 'Pantalla actual',

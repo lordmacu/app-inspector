@@ -578,6 +578,8 @@ test('inspector_state arma las líneas de cada acción', async () => {
   assert.equal(srv.lines.at(-1), `state-history ${PKG} live com.x.S.f --obj 3 --after 5 --limit 10`);
   await call({ action: 'search', text: 'a b', ci: true });
   assert.equal(srv.lines.at(-1), `state-search ${PKG} live a%20b --ci`);
+  await call({ action: 'search', text: 'tok', after: 42 });   // seguir desde scannedTo
+  assert.equal(srv.lines.at(-1), `state-search ${PKG} live tok --after 42`);
   await call({ action: 'watch-native', target: 'libx.so+0x10', len: 4, hw: true });
   assert.equal(srv.lines.at(-1), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
   await call({ action: 'watch-native', target: '0x7f12', len: 64, poll: 50 });

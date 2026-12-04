@@ -61,7 +61,7 @@ function plan(cmd, a, rawRest) {
         case 'frameworks': if (x !== 'on' && x !== 'off') throw usage('uso: inspector state <pkg> frameworks on|off'); return ops.stateFrameworks(pkg, x === 'on');
         case 'owner': return ops.stateOwner(pkg, arg('<obj>'));
         case 'history': return ops.stateHistory(pkg, arg('<id> [--session s] [--obj n] [--after n] [--limit n]'), { session: sess, obj: a.o.obj, after: a.o.after, limit: a.o.limit });
-        case 'search': return ops.stateSearch(pkg, arg('"<texto>" [--session s] [--ci] [--limit n]'), { session: sess, ci: a.flags.has('ci'), limit: a.o.limit });
+        case 'search': return ops.stateSearch(pkg, arg('"<texto>" [--session s] [--ci] [--after n] [--limit n]'), { session: sess, ci: a.flags.has('ci'), after: a.o.after, limit: a.o.limit });
         default: throw usage(`uso: inspector state ${SUB}`);
       }
     }

@@ -81,7 +81,7 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
     }
     if (G && r[0] === 'state' && r[1] === 'search') {
       const text = p.get('text'); if (!text) return { status: 400, error: 'falta text' };
-      return one(ops.stateSearch(pkg, text, { session: sess, ci: p.get('ci') === '1', limit: p.get('limit') || undefined }));
+      return one(ops.stateSearch(pkg, text, { session: sess, ci: p.get('ci') === '1', after: p.get('after') || undefined, limit: p.get('limit') || undefined }));
     }
     if (P && r[0] === 'state' && (r[1] === 'watch' || r[1] === 'unwatch')) {
       if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
