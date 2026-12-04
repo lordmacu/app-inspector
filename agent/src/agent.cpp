@@ -40,6 +40,7 @@
 #include "server.h"
 #include "sig.h"
 #include "sslhook.h"
+#include "statewatch.h"
 #include "memcap.h"
 #include "values.h"
 #include "wire.h"
@@ -80,6 +81,7 @@ bool gCanTag;
 bool gCanAlloc;
 bool gCanEarly;  // can_force_early_return (solo con allow intervene)
 bool gCanStep;   // can_generate_single_step_events (solo con allow intervene)
+bool gCanFieldMod;  // can_generate_field_modification_events (capacidad aparte: sin ella no se anuncia CAP_STATE)
 // Intervencion (fase 7): 0 = VMInit aun no decidio, 1 = no disponible (sin permiso o sin breakpoints), 2 = lista.
 std::atomic<int> gIvState{0};
 std::atomic<bool> gMemOn{false};  // hilo inspector-mem en marcha
@@ -494,6 +496,8 @@ void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
   // shortcut: una regla pendiente cuya clase se prepara con el hilo ocupado (arriba) no se instala; diferirla como los ganchos si aparece.
   if (gIvState.load(std::memory_order_acquire) == 2)
     try { ivRulesOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
+  // shortcut: una vigilancia de campo cuya clase se prepara con el hilo ocupado (arriba) no se arma; si pasa, se arma al reiniciar la vigilancia (STATE_WATCH idempotente).
+  try { stateOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
 
 // Sin guardia de tBusy/threadExiting: solo toca el estado trivial de ganchos del hilo (tSaved) y suelta global refs.
@@ -659,6 +663,26 @@ void cmdIv(const IvCmd& c) {
   if (!emitterQueueReply(f.data(), f.size())) LOGI("intervenir %u: respuesta descartada (sin cliente o cola llena)", c.reqId);
 }
 
+// Estado en vivo (0x9F-0xA0): hilo servidor, durante el comando; siempre termina en un REPLY_STATUS. No mira allow intervene.
+void cmdState(const StateCmd& c) {
+  for (int i = 0; !stateReady() && i < 500; i++) usleep(10 * 1000);  // VMInit todavia armando (acotado)
+  StateReply r;
+  JNIEnv* jni = nullptr;
+  if (!stateReady() || gVm->GetEnv(reinterpret_cast<void**>(&jni), JNI_VERSION_1_6) != JNI_OK || !jni) {
+    r = {2, 0, "el agente todavía está arrancando"};
+  } else {
+    try {
+      r = c.type == CMD_STATE_UNWATCH ? stateUnwatch(gTi, jni, c.watchId) : stateWatch(gTi, jni, c);
+    } catch (...) {
+      r = {4, 0, "error interno"};
+    }
+    if (jni->ExceptionCheck()) jni->ExceptionClear();
+  }
+  std::vector<uint8_t> f;
+  stateReplyFrame(f, c.reqId, r);
+  if (!emitterQueueReply(f.data(), f.size())) LOGI("estado %u: respuesta descartada (sin cliente o cola llena)", c.reqId);
+}
+
 // La configuracion es por conexion: al irse el cliente se apaga la captura y vuelven los valores por defecto.
 void cmdDisconnected() {
   setCapture(false);
@@ -680,7 +704,7 @@ void JNICALL emitterThread(jvmtiEnv*, JNIEnv*, void*) {
 }
 
 void JNICALL serverThread(jvmtiEnv*, JNIEnv*, void* arg) {
-  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd, cmdMem, cmdIv, cmdCall};
+  static const ServerHooks hooks{cmdStart, cmdStop, cmdFilters, cmdLimits, cmdDisconnected, cmdConnected, cmdHooksAdd, cmdMem, cmdIv, cmdCall, cmdState};
   serverLoop(static_cast<int>(reinterpret_cast<intptr_t>(arg)), gOpt.uid, hooks);
 }
 
@@ -845,7 +869,11 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
       gIvState.store(1);
       if (gCfg.allowIntervene) LOGI("intervenir: no disponible (hooks=%d estado=%d)", gOpt.hooks, hooksDynamicState());
     }
+    // Estado en vivo: los comandos se aceptan siempre; CAP_STATE solo con la capacidad de modificacion de campos.
+    stateInit(gTi, gCanFieldMod);
+    gCaps |= CAP_STATE_CMDS | (gCanFieldMod ? CAP_STATE : 0);
     emitterSetCaps(gCaps);
+    try { stateWatchCfg(gTi, jni, gCfg.watches); } catch (...) { LOGI("estado: error al instalar las vigilancias del cfg"); }
     try { eventsInit(gTi, jni, gOpt.hooks ? gOpt.exc : 0); } catch (...) { LOGI("eventos: error al iniciar"); }
     // Recien ahora el tick del emisor: lee el estado de hooksInit (publicado por el store release de emitterSetTick).
     emitterSetTick(emitterTick);
@@ -948,6 +976,21 @@ bool addWantedCapabilities(bool live) {
   return true;
 }
 
+// Capacidad aparte (fuera del bloque obligatorio): un ROM sin ella deja el agente activo, solo sin vigilar campos.
+bool addFieldModCapability() {
+  jvmtiCapabilities pot{};
+  gTi->GetPotentialCapabilities(&pot);
+  if (!pot.can_generate_field_modification_events) {
+    LOGI("estado: el ROM no ofrece can_generate_field_modification_events");
+    return false;
+  }
+  jvmtiCapabilities c{};
+  c.can_generate_field_modification_events = 1;
+  jvmtiError e = gTi->AddCapabilities(&c);
+  LOGI("estado: vigilar campos %s (err=%d)", e == JVMTI_ERROR_NONE ? "disponible" : "denegado", e);
+  return e == JVMTI_ERROR_NONE;
+}
+
 // Inicialización común de Agent_OnLoad y Agent_OnAttach hasta dejar los callbacks armados. [live]=true en el attach
 // (VM ya inicializada): capacidades defensivas y NO se habilita VM_INIT (ya disparó; el llamador corre vmInitSetup a
 // mano). Devuelve false si el agente debe quedar inactivo (el llamador devuelve JNI_OK, nunca JNI_ERR).
@@ -997,6 +1040,7 @@ bool commonInit(JavaVM* vm, char* options, bool live) {
   }
 
   if (!addWantedCapabilities(live)) return false;
+  gCanFieldMod = addFieldModCapability();
 
   jvmtiEventCallbacks cb{};
   cb.VMInit = onVMInit;

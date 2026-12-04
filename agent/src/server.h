@@ -7,6 +7,7 @@
 #include "apiwire.h"
 #include "ivwire.h"
 #include "memwire.h"
+#include "statewire.h"
 
 namespace insp {
 
@@ -28,6 +29,8 @@ struct ServerHooks {
   // API (fase 9): CALL (0x97) ya parseado (<= 64 KiB). nullptr = el servidor contesta REPLY_STATUS 2 (no soportado). Mal formado corta.
   // CLASS_METHODS (0x98) llega por `mem` como MemCmd{type 0x98, reqId, gen, classSig, flags = ApiCmd.flags}; sin `mem`, status 2.
   void (*call)(const ApiCmd&);
+  // Estado en vivo (0x9F-0xA0): ya parseado. nullptr = el servidor contesta REPLY_STATUS 2 (no soportado). Mal formado corta.
+  void (*state)(const StateCmd&);
 };
 
 // Abre el socket abstracto @inspector.<pid> (CLOEXEC). -1 si falla.

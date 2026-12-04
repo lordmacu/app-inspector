@@ -1,10 +1,13 @@
 #include "statecore.h"
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 
 #include "emitter.h"
+#include "memwire.h"
 #include "statewatch.h"
+#include "wire.h"
 
 namespace insp {
 
@@ -41,6 +44,47 @@ bool stateEmitHooks(const uint8_t* frame, size_t n) {
   return emit(frame, n, Channel::Hooks);
 }
 void stateSetEmitHooksForTest(bool (*fn)(const uint8_t*, size_t)) { gEmitOverride.store(fn, std::memory_order_release); }
+
+std::string stateHookName(const StateCmd& c) { return c.cls + "." + c.field + (c.sig.empty() ? "" : ":" + c.sig); }
+
+bool stateFieldMatches(const StateCmd& c, std::string_view name, std::string_view sig) {
+  return (c.field == "*" || c.field == name) && (c.sig.empty() || c.sig == sig);
+}
+
+StateReply stateReplyOk(uint16_t wireId, bool pending) {
+  return {0, wireId, pending ? "pendiente: la clase aún no se cargó" : "instalada"};
+}
+StateReply stateReplyNoCap() { return {2, 0, "este dispositivo no permite vigilar campos"}; }
+StateReply stateReplyUnknownKind() { return {2, 0, "tipo de vigilancia no soportado por este agente"}; }
+StateReply stateReplyNoField(const StateCmd& c) {
+  return {3, 0, "el campo " + c.field + " no está declarado en " + c.cls + " (¿lo declara una superclase?)"};
+}
+StateReply stateReplyNoWatch() { return {3, 0, "no existe esa vigilancia"}; }
+StateReply stateReplyJvmti(int err) { return {4, 0, "error de JVMTI (" + std::to_string(err) + ")"}; }
+StateReply stateReplyFull() { return {5, 0, "tope de 256 vigilancias"}; }
+
+void stateReplyFrame(std::vector<uint8_t>& out, uint32_t reqId, const StateReply& r) {
+  WireWriter w(out);
+  writeReplyStatus(w, reqId, r.status, r.count, 0, r.msg);
+}
+
+void stateHookDefFrame(std::vector<uint8_t>& out, uint16_t wireId, const std::string& name) {
+  WireWriter w(out);
+  w.begin(MSG_HOOK_DEF); w.u16(wireId); w.str("state"); w.str(name); w.end();
+}
+
+std::string stateWatchLogLine(uint16_t wireId, const std::string& name, const char* what, size_t nFields) {
+  char b[40];
+  snprintf(b, sizeof b, "0x%x", wireId);
+  return std::string("estado: vigilancia ") + b + " " + name + " " + what + " (" + std::to_string(nFields) + " campos)";
+}
+
+std::string stateMethodTextFromSig(std::string_view classSig, std::string_view method) {
+  std::string s(classSig);
+  if (s.size() >= 2 && s.front() == 'L' && s.back() == ';') s = s.substr(1, s.size() - 2);
+  for (char& ch : s) if (ch == '/') ch = '.';
+  return s + "." + std::string(method);
+}
 
 StateWatchTable::Add StateWatchTable::add(const WatchKey& k, uint16_t& wireId) {
   for (size_t i = 0; i < e_.size(); i++) {

@@ -130,3 +130,39 @@ TEST_CASE("coalescer: un now que retrocede se trata como dentro de la ventana") 
   co.flush(400, sink);       // el reloj del emisor tambien va atrasado
   CHECK(out.size() == 50);
 }
+
+TEST_CASE("estado: nombre del gancho, coincidencia de campos y respuestas") {
+  StateCmd c; REQUIRE(parseWatchLine("Lcom/x/Y;|tok|I|", c));
+  CHECK(stateHookName(c) == "Lcom/x/Y;.tok:I");
+  CHECK(stateFieldMatches(c, "tok", "I"));
+  CHECK_FALSE(stateFieldMatches(c, "tok", "J"));
+  CHECK_FALSE(stateFieldMatches(c, "otro", "I"));
+  REQUIRE(parseWatchLine("Lcom/x/Y;|*||", c));
+  CHECK(stateHookName(c) == "Lcom/x/Y;.*");
+  CHECK(stateFieldMatches(c, "cualquiera", "J"));
+  CHECK(stateReplyOk(0x7000, false).msg == "instalada");
+  CHECK(stateReplyOk(0x7001, true).msg == "pendiente: la clase aún no se cargó");
+  CHECK(stateReplyOk(0x7001, true).count == 0x7001);
+  CHECK(stateReplyNoCap().status == 2);
+  CHECK(stateReplyUnknownKind().msg == "tipo de vigilancia no soportado por este agente");
+  CHECK(stateReplyNoField(c).msg == "el campo * no está declarado en Lcom/x/Y; (¿lo declara una superclase?)");
+  CHECK(stateReplyNoWatch().status == 3);
+  CHECK(stateReplyJvmti(99).msg == "error de JVMTI (99)");
+  CHECK(stateReplyFull().status == 5);
+}
+
+TEST_CASE("estado: tramas REPLY_STATUS y HOOK_DEF de una vigilancia") {
+  std::vector<uint8_t> f;
+  stateReplyFrame(f, 1, stateReplyNoWatch());
+  CHECK(f == hex("2e000000 0c 01000000 03 00000000 0000000000000000 18000000 6e6f206578697374652065736120766967696c616e636961"));
+  f.clear();
+  stateHookDefFrame(f, 0x7000, "La;.x");
+  CHECK(f == hex("15000000 07 0070 05000000 7374617465 05000000 4c613b2e78"));
+}
+
+TEST_CASE("estado: linea de log de alta, pendiente y baja; texto del metodo") {
+  CHECK(stateWatchLogLine(0x7000, "La;.x", "instalada", 2) == "estado: vigilancia 0x7000 La;.x instalada (2 campos)");
+  CHECK(stateWatchLogLine(0x7001, "Lb;.y", "pendiente hasta ClassPrepare", 0) ==
+        "estado: vigilancia 0x7001 Lb;.y pendiente hasta ClassPrepare (0 campos)");
+  CHECK(stateMethodTextFromSig("Lcom/x/Y;", "set") == "com.x.Y.set");
+}

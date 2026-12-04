@@ -136,6 +136,12 @@ void readCommands(int fd, const ServerHooks& h) {
         if (h.call) h.call(cmd); else replyUnsupported(cmd.reqId);
         break;
       }
+      case CMD_STATE_WATCH: case CMD_STATE_UNWATCH: {
+        StateCmd c;
+        if (!parseStateCmd(b[0], b.data() + 1, len - 1, c)) return;
+        if (h.state) h.state(c); else replyUnsupported(c.reqId);
+        break;
+      }
       default: break;  // comando desconocido: se ignora
     }
     std::fill(b.begin(), b.end(), 0);  // el patron de un native-find no debe quedar en la memoria que el propio comando escanea
