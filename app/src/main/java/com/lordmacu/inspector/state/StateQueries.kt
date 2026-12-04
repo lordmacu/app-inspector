@@ -66,6 +66,7 @@ object StateQueries {
         } else TextFormat.value(v) { d?.realClass(it) ?: it }
 
     private const val PAGE = 100
+    private const val WATCH_BASE = 0x7000  // kStateWireBase del agente: desde aquí, vigilancias de campo y nativas
     private const val SEEN_CHARS = 4 shl 20
     private const val LOOKBACK_SEQS = 50_000L
 
@@ -84,10 +85,14 @@ object StateQueries {
         private val ids = HashMap<Int, String>()
         fun id(hookId: Int) = ids.getOrPut(hookId) { defs[hookId]?.let { watchId(it, d) } ?: "hook#$hookId" }
 
-        /** Contenedores estándar: varios ganchos (setValue, compareAndSet…) llevan el mismo nombre; se agregan bajo el primer hookId. */
-        private val canonOf: Map<String, Int> by lazy { defs.values.filter { it.category == "state" }.sortedBy { it.hookId }.groupBy { id(it.hookId) }.mapValues { it.value.first().hookId } }
-        fun canon(hookId: Int) = canonOf[id(hookId)] ?: hookId
-        fun hookIds(hookId: Int) = defs.values.filter { it.category == "state" && id(it.hookId) == id(hookId) }.map { it.hookId }
+        /**
+         * Contenedores estándar (ids < 0x7000): varios ganchos (setValue, compareAndSet…) llevan el mismo nombre; se agregan bajo el primer
+         * hookId. Campos (0x7000+) y nativas (0x7100+) van por hookId: la misma ubicación con otro largo o modo es otra vigilancia.
+         */
+        private val canonOf: Map<String, Int> by lazy { containers().sortedBy { it.hookId }.groupBy { id(it.hookId) }.mapValues { it.value.first().hookId } }
+        private fun containers() = defs.values.filter { it.category == "state" && it.hookId < WATCH_BASE }
+        fun canon(hookId: Int) = if (hookId >= WATCH_BASE) hookId else canonOf[id(hookId)] ?: hookId
+        fun hookIds(hookId: Int) = if (hookId >= WATCH_BASE) listOf(hookId) else containers().filter { id(it.hookId) == id(hookId) }.map { it.hookId }
 
         fun decode(r: com.lordmacu.inspector.store.HookRow): Dec? {
             val h = r.hook

@@ -213,6 +213,21 @@ class StateQueriesTest {
         assertTrue(j, j.contains("\"diff\":[]"))
     }
 
+    /** I4: la misma ubicación vigilada con otro largo es otra vigilancia (otro hookId): no se mezclan valor, cambios ni "anterior". */
+    @Test fun nativeWatchesOfOneLocationKeyByHookId() {
+        fun nh(seq: Long, hookId: Int, b: ByteArray) = Hook(seq, 1, hookId, 1, 0x1000, listOf(WireValue.Bytes(b, false, b.size.toLong()), s("libx.so+0x10"), s("w"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7100, "state", "libx.so+0x10"), HookDef(0x7101, "state", "libx.so+0x10"),
+            nh(1, 0x7100, byteArrayOf(1)), nh(2, 0x7101, byteArrayOf(2, 2)), nh(3, 0x7100, byteArrayOf(3)), nh(4, 0x7101, byteArrayOf(4, 4))))
+        val ws = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches")
+        assertEquals(2, ws.length())
+        val byHook = (0 until ws.length()).associate { ws.getJSONObject(it).getInt("hookId") to ws.getJSONObject(it).getJSONArray("objects").getJSONObject(0) }
+        assertEquals("03", byHook.getValue(0x7100).getString("value")); assertEquals(2, byHook.getValue(0x7100).getInt("changes"))
+        assertEquals("0404", byHook.getValue(0x7101).getString("value")); assertEquals(2, byHook.getValue(0x7101).getInt("changes"))
+        val rows = org.json.JSONObject(StateQueries.historyJson(st, id, null, "libx.so+0x10", null, 0, 10)).getJSONArray("rows")
+        assertEquals(listOf("null", "null", "01", "0202"), (0 until rows.length()).map { rows.getJSONObject(it).opt("prev").toString() })
+    }
+
     @Test fun nativeWriterKeepsAgentTextWithoutRetrace() {
         val h = Hook(1, 1, 0x7100, 1, 0, listOf(WireValue.Bytes(byteArrayOf(1, 2, 3, 4), false, 4), s("lib.so+0x10"), s("libx.so+0x1774"), WireValue.IntV(0)))
         val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
