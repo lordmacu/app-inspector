@@ -154,7 +154,18 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
   }
   jvmtiError err = JVMTI_ERROR_NONE;
   size_t fresh = arm(ti, jni, id, cands, err);
-  if (fresh == 0 && rt.armed.empty() && !cands.empty() && err != JVMTI_ERROR_NONE) {  // nada armado: se deshace el alta
+  bool hadCands = !cands.empty();
+  if (stateNeedsRescan(rt.armed.size())) {
+    // Ya contada y con el candado tomado: una clase preparada durante el primer escaneo se escapo de el y su ClassPrepare no
+    // nos veia; las que se preparen desde ahora esperan el candado y nos ven. Armar ignora los campos repetidos.
+    std::vector<jclass> keep2;
+    std::vector<Cand> cands2;
+    struct Drop2 { JNIEnv* j; std::vector<jclass>& v; ~Drop2() { for (jclass k : v) j->DeleteLocalRef(k); } } drop2{jni, keep2};
+    scanLoaded(ti, jni, c, keep2, cands2);
+    fresh += arm(ti, jni, id, cands2, err);
+    hadCands = hadCands || !cands2.empty();
+  }
+  if (fresh == 0 && rt.armed.empty() && hadCands && err != JVMTI_ERROR_NONE) {  // nada armado: se deshace el alta
     if (a != StateWatchTable::Add::Existing) { gTable.remove(id); gActive.fetch_sub(1, std::memory_order_acq_rel); }
     return stateReplyJvmti(err);
   }

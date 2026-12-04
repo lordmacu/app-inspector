@@ -23,6 +23,8 @@ struct StateReply { uint8_t status = 0; uint32_t count = 0; std::string msg; };
 std::string stateHookName(const StateCmd& c);  // cls + "." + campo + (firma vacia ? "" : ":" + firma)
 // "*" = todos; si la vigilancia trae firma, debe coincidir con la del campo.
 bool stateFieldMatches(const StateCmd& c, std::string_view name, std::string_view sig);
+// Tras contar la vigilancia: sigue pendiente (nada armado) = hay que volver a escanear las clases cargadas (carrera con ClassPrepare).
+inline bool stateNeedsRescan(size_t armedCount) { return armedCount == 0; }
 StateReply stateReplyOk(uint16_t wireId, bool pending);
 StateReply stateReplyNoCap();
 StateReply stateReplyUnknownKind();

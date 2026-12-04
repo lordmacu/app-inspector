@@ -166,3 +166,13 @@ TEST_CASE("estado: linea de log de alta, pendiente y baja; texto del metodo") {
         "estado: vigilancia 0x7001 Lb;.y pendiente hasta ClassPrepare (0 campos)");
   CHECK(stateMethodTextFromSig("Lcom/x/Y;", "set") == "com.x.Y.set");
 }
+
+TEST_CASE("estado: una vigilancia pendiente tras contarla se reescanea (carrera con ClassPrepare)") {
+  CHECK(stateNeedsRescan(0));
+  CHECK_FALSE(stateNeedsRescan(1));
+}
+
+TEST_CASE("estado: una vigilancia pendiente tras contarla se reescanea (carrera con ClassPrepare)") {
+  CHECK(stateNeedsRescan(0));
+  CHECK_FALSE(stateNeedsRescan(1));
+}
