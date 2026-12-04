@@ -86,7 +86,8 @@ Lo que no se ve:
 | "Este dispositivo no permite vigilar campos…" | el ROM no lo permite: usa `frameworks`, `inspector_get` o `inspector_heap_find`/`inspector_object` |
 | "Relanza la app para vigilar estado (agente anterior)" / "…contenedores" | `inspector_launch` |
 | "tope de 32 vigilancias nativas" | relanza la app (los ids nativos no se reutilizan en la sesión) |
-| "sin ranura de depuración libre…" | quita un `hw` (`unwatch` o `inspector_native_hook` clear) o usa `poll` |
+| "las 8 ranuras de hardware del agente están ocupadas…" | quita una vigilancia `--hw` (`unwatch`) o un `native-hook --hw` (`inspector_native_hook` clear) |
+| "el CPU no tiene más watchpoints libres (~4)…" | quita una vigilancia `--hw` o usa `--poll` (los native-hook `--hw` usan otro banco del CPU) |
 | "perf_event_open denegado…" | el Inspector lo pide solo; si sigue, el usuario ejecuta `tools\start-daemon.ps1 -Force` |
 | "el módulo X no está cargado" | espera a que la app cargue la lib (revisa con `inspector_modules`) |
 | "un watchpoint de hardware vigila 1, 2, 4 u 8 bytes" / "el sondeo vigila de 1 a 4096 bytes" / "el periodo del sondeo va de 20 a 60000 ms" | corrige `len` o `poll` |
@@ -199,5 +200,5 @@ inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
 - Los ids son `0x7100 + i` y no se reutilizan en una sesión; tope de 32 vigilancias nativas.
 - `state live` muestra el valor actual en hex (little-endian: un `uint32` 50 es `32000000`); `state history` agrega `diff`: los tramos que cambiaron (`off`, `old`, `new`). La vigilancia sobrevive a cortar el cliente: los cambios del corte llegan al reconectar.
 - Ejemplo con la fixture: el escenario `estado-nativo` loguea `estado-nativo dir=0x…` (la dirección de `fx_estado` en `libcronet_fx.so`) y escribe 1..50 cada 100 ms; `tools\e2e-state.ps1 -Fase 3` lo valida con sondeo (y con `-Hw` en un teléfono real).
-- Medido en el Redmi: `--hw` sobre `fx_estado` da valor final `32000000`, 50 cambios y escritor `libcronet_fx.so+0x1774`; con 4 vigilancias `--hw` armadas la quinta responde "sin ranura de depuración libre…"; el hilo `insp-statepoll` con `--poll 100` queda en ~0 % de CPU en `top -H`. `perf_event_paranoid` vuelve a su valor al arrancar el siguiente daemon si el anterior murió sin salir (SIGTERM).
+- Medido en el Redmi: `--hw` sobre `fx_estado` da valor final `32000000`, 50 cambios y escritor `libcronet_fx.so+0x1774`; con 4 vigilancias `--hw` armadas la quinta responde "el CPU no tiene más watchpoints libres (~4)…"; el hilo `insp-statepoll` con `--poll 100` queda en ~0 % de CPU en `top -H`. `perf_event_paranoid` vuelve a su valor al arrancar el siguiente daemon si el anterior murió sin salir (SIGTERM).
 - Si el daemon se mata (SIGTERM), `perf_event_paranoid` queda en -1 hasta el próximo arranque del daemon: vuelve a arrancarlo (o reinicia el teléfono) para restaurarlo.

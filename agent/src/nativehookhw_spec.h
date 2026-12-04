@@ -12,6 +12,17 @@ constexpr uint64_t kPerfSampleIp = 1ULL << 0;
 constexpr uint64_t kPerfSampleTid = 1ULL << 1;
 constexpr uint64_t kPerfSampleRegsUser = 1ULL << 12;
 
+// PERF_RECORD_LOST (type 2): cuerpo {u64 id, u64 lost}. Devuelve las muestras perdidas (0 si el cuerpo es corto).
+constexpr uint32_t kPerfRecordLost = 2;
+uint64_t parseLostRecord(const uint8_t* body, size_t n);
+
+// Posicion del registro `reg` (0..32) entre los pedidos por `mask` (el kernel los entrega en orden de bit creciente).
+size_t regIndexInMask(uint64_t mask, unsigned reg);
+
+// Causa real de un rechazo al armar un watchpoint o gancho de hardware (mensaje en espanol con el remedio).
+enum class HwRefusal { TableFull, CpuWatchpoints, CpuBreakpoints };
+const char* hwRefusalMessage(HwRefusal why, bool watch);
+
 // Tids de `current` que no estan en `known` (los hilos nuevos), en el orden de `current`.
 std::vector<int> diffTids(const std::vector<int>& known, const std::vector<int>& current);
 

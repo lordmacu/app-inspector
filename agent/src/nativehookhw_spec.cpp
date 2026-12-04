@@ -33,4 +33,26 @@ bool parseSampleRecord(const uint8_t* rec, size_t recSize, uint64_t sampleType, 
   return true;
 }
 
+uint64_t parseLostRecord(const uint8_t* body, size_t n) {
+  if (n < 16) return 0;
+  uint64_t lost;
+  std::memcpy(&lost, body + 8, 8);
+  return lost;
+}
+
+size_t regIndexInMask(uint64_t mask, unsigned reg) { return sampleRegCount(mask & ((1ULL << reg) - 1)); }
+
+const char* hwRefusalMessage(HwRefusal why, bool watch) {
+  switch (why) {
+    case HwRefusal::TableFull:
+      return watch ? "las 8 ranuras de hardware del agente están ocupadas: quita alguna vigilancia --hw o native-hook --hw"
+                   : "las 8 ranuras de hardware del agente están ocupadas: quita algún native-hook --hw o vigilancia --hw";
+    case HwRefusal::CpuWatchpoints:
+      return "el CPU no tiene más watchpoints libres (~4): quita alguna vigilancia --hw o usa --poll";
+    case HwRefusal::CpuBreakpoints:
+      return "el CPU no tiene más breakpoints de ejecución libres (~6): quita algún native-hook --hw";
+  }
+  return "";
+}
+
 }  // namespace insp

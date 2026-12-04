@@ -1,4 +1,5 @@
 #include <cstring>
+#include <string>
 #include "doctest.h"
 #include "nativehookhw_spec.h"
 
@@ -83,4 +84,29 @@ TEST_CASE("readRing: 3 registros, uno cruza el final") {
   CHECK(got[2].first == 1);
   CHECK(got[2].second[7] == 27);
   CHECK(newTail == p);
+}
+
+TEST_CASE("parseLostRecord: u64 id, u64 lost; cuerpo corto = 0") {
+  uint64_t b[2] = {7, 42};
+  CHECK(parseLostRecord(reinterpret_cast<const uint8_t*>(b), 16) == 42);
+  CHECK(parseLostRecord(reinterpret_cast<const uint8_t*>(b), 15) == 0);
+  CHECK(kPerfRecordLost == 2);
+}
+
+TEST_CASE("regIndexInMask: posicion entre los registros pedidos (orden de bit)") {
+  uint64_t mask = (1ULL << 0) | (1ULL << 5) | (1ULL << 32);
+  CHECK(regIndexInMask(mask, 0) == 0);
+  CHECK(regIndexInMask(mask, 5) == 1);
+  CHECK(regIndexInMask(mask, 32) == 2);
+  CHECK(regIndexInMask(1ULL << 32, 32) == 0);  // watch: solo el pc
+}
+
+TEST_CASE("hwRefusalMessage: cada causa dice su remedio") {
+  std::string full = hwRefusalMessage(HwRefusal::TableFull, true), cpu = hwRefusalMessage(HwRefusal::CpuWatchpoints, true);
+  CHECK(full.find("8 ranuras") != std::string::npos);
+  CHECK(full.find("vigilancia --hw o native-hook --hw") != std::string::npos);
+  CHECK(full.find("CPU") == std::string::npos);
+  CHECK(cpu == "el CPU no tiene más watchpoints libres (~4): quita alguna vigilancia --hw o usa --poll");
+  CHECK(std::string(hwRefusalMessage(HwRefusal::TableFull, false)).find("native-hook --hw") != std::string::npos);
+  CHECK(std::string(hwRefusalMessage(HwRefusal::CpuBreakpoints, false)).find("breakpoints de ejecución") != std::string::npos);
 }
