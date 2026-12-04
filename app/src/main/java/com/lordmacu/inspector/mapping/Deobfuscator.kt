@@ -28,6 +28,24 @@ class Deobfuscator(private val m: R8Mapping) {
 
     val classCount get() = m.classCount
 
+    /** Veces que se armó [methodIndex] (los tests comprueban que es una sola pasada por instancia). */
+    internal var methodIndexBuilds = 0; private set
+
+    // Una pasada perezosa: las líneas de método encadenadas por nombre real (en orden de archivo) con su clase. mentioned y
+    // obfMethodHosted recorren solo las líneas de ese nombre, no todo el mapping (un plan de presets hace ~20 consultas).
+    private class MethodIndex(val head: IntArray, val next: IntArray, val cls: IntArray)
+    private val methodIndex by lazy {
+        methodIndexBuilds++
+        val head = IntArray(m.pool.count) { -1 }; val next = IntArray(m.members.size / STRIDE); val cls = IntArray(next.size)
+        for (c in m.classCount - 1 downTo 0) for (i in m.cFirst[c] + m.cCount[c] - 1 downTo m.cFirst[c]) {  // de atrás adelante: cadenas en orden de archivo
+            val o = i * STRIDE
+            if (m.members[o + FLAGS] and F_FIELD != 0) continue
+            next[i] = head[m.members[o + REAL]]; head[m.members[o + REAL]] = i; cls[i] = c
+        }
+        MethodIndex(head, next, cls)
+    }
+    private val removed by lazy { BooleanArray(m.classCount) { m.cpool.get(m.cObf[it]).startsWith(REMOVED) } }
+
     /** Nombres reales de clase que contienen [q] (sin distinguir mayúsculas), hasta [limit]; recorre todo el mapping: llamar fuera del hilo principal. */
     fun realClassNames(q: String, limit: Int = 8): List<String> {
         if (q.isBlank()) return emptyList()
@@ -107,7 +125,7 @@ class Deobfuscator(private val m: R8Mapping) {
     /** R8 quitó la clase (`R8$$REMOVED$$CLASS$$N`): no existe en el dex. */
     fun isRemoved(realClassSig: String): Boolean {
         val c = idx(realClassSig, byReal)
-        return c >= 0 && m.cpool.get(m.cObf[c]).startsWith(REMOVED)
+        return c >= 0 && removed[c]
     }
 
     fun realMethod(obfClassSig: String, obfName: String, obfSig: String): RealMethod? {
@@ -152,14 +170,13 @@ class Deobfuscator(private val m: R8Mapping) {
         val owner = dotted(realClassSig) ?: return null
         val ow = m.pool.lookup(owner); val n = m.pool.lookup(realName); val s = m.pool.lookup(realSig)
         if (ow < 0 || n < 0 || s < 0) return null
-        for (c in 0 until m.classCount) {
-            if (m.cpool.get(m.cObf[c]).startsWith(REMOVED)) continue
-            val first = m.cFirst[c]
-            for (i in first until first + m.cCount[c]) {
-                val o = i * STRIDE
-                if (m.members[o + FLAGS] and F_FIELD == 0 && m.members[o + OWNER] == ow && m.members[o + REAL] == n && m.members[o + SIG] == s && !inlinedAt(c, i))
-                    return ObfMethod(sigOf(m.cpool.get(m.cObf[c])), m.pool.get(m.members[o + OBF]), obfSigOf(o))
-            }
+        val x = methodIndex
+        var i = x.head[n]
+        while (i >= 0) {
+            val o = i * STRIDE; val c = x.cls[i]
+            if (!removed[c] && m.members[o + OWNER] == ow && m.members[o + SIG] == s && !inlinedAt(c, i))
+                return ObfMethod(sigOf(m.cpool.get(m.cObf[c])), m.pool.get(m.members[o + OBF]), obfSigOf(o))
+            i = x.next[i]
         }
         return null
     }
@@ -174,20 +191,17 @@ class Deobfuscator(private val m: R8Mapping) {
             m.members[p + OB_E] == m.members[o + OB_E] && m.members[p + OBF] == m.members[o + OBF]
     }
 
-    /** ¿Alguna línea nombra el método (cuerpo propio, inlineado u hospedado, en cualquier clase)? Si no, R8 no lo tocó por nombre. Recorre todo el mapping. */
+    /** ¿Alguna línea nombra el método (cuerpo propio, inlineado u hospedado, en cualquier clase)? Si no, R8 no lo tocó por nombre. */
     fun mentioned(realClassSig: String, realName: String, realSig: String): Boolean {
         val owner = dotted(realClassSig) ?: return false
         val ow = m.pool.lookup(owner); val n = m.pool.lookup(realName); val s = m.pool.lookup(realSig)
         if (n < 0 || s < 0) return false
-        val own = idx(realClassSig, byReal)
-        for (c in 0 until m.classCount) {
-            val first = m.cFirst[c]
-            for (i in first until first + m.cCount[c]) {
-                val o = i * STRIDE
-                if (m.members[o + FLAGS] and F_FIELD != 0 || m.members[o + REAL] != n || m.members[o + SIG] != s) continue
-                val mo = m.members[o + OWNER]
-                if (if (mo < 0) c == own else mo == ow) return true
-            }
+        val own = idx(realClassSig, byReal); val x = methodIndex
+        var i = x.head[n]
+        while (i >= 0) {
+            val o = i * STRIDE; val mo = m.members[o + OWNER]
+            if (m.members[o + SIG] == s && (if (mo < 0) x.cls[i] == own else mo == ow)) return true
+            i = x.next[i]
         }
         return false
     }

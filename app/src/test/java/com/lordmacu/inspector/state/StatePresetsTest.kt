@@ -76,7 +76,8 @@ class StatePresetsTest {
             "androidx.lifecycle.MutableLiveData -> a.b:\n    1:2:void setValue(java.lang.Object):10:11 -> x\n    1:2:void postValue(java.lang.Object):5 -> x\n" +
                 "androidx.lifecycle.LiveData -> a.a:\n    void setValue(java.lang.Object) -> j\n    void postValue(java.lang.Object) -> k\n"))
         assertTrue(p.lines.toString(), p.lines.contains("La/a;|j|(Ljava/lang/Object;)V|state|state.livedata|arg0,this|"))
-        assertTrue(p.skipped.single().contains("inlineado por R8"))
+        // la clase base engancha en su lugar: el setValue inlineado no cuenta como omitido
+        assertTrue(p.skipped.toString(), p.skipped.isEmpty())
     }
 
     @Test fun allCandidatesAreValidHookLines() {
@@ -110,6 +111,13 @@ class StatePresetsTest {
         assertTrue(p.skipped.toString(), p.skipped.any { it.startsWith("state.livedata.post") && it.contains("inlineado por R8") })
     }
 
+    @Test fun planOverRealMappingBuildsTheMethodIndexOnce() {
+        // Antes: un recorrido de todo el mapping por cada hospedado/mentioned (~20 por plan); ahora una pasada perezosa por Deobfuscator.
+        val d = deob(javaClass.getResource("/state-presets-release-mapping.txt")!!.readText())
+        StatePresets.plan(d); StatePresets.plan(d)
+        assertEquals(1, d.methodIndexBuilds)
+    }
+
     @Test fun releaseStateFlowUsesOnlyUpdateState() {
         // compareAndSet (update {}) y varios setValue están inlineados en la app: todos llegan a updateState.
         val p = StatePresets.plan(release)
@@ -135,7 +143,8 @@ class StatePresetsTest {
         assertTrue(p.lines.toString(), p.lines.contains("LA/k0;|setValue|(Ljava/lang/Object;)V|state|state.compose|arg0,this|"))
         assertTrue(p.lines.toString(), p.lines.contains("La/a;|j|(Ljava/lang/Object;)V|state|state.livedata|arg0,this|"))
         assertTrue(p.lines.toString(), p.lines.contains("La/a;|k|(Ljava/lang/Object;)V|state|state.livedata.post|arg0,this|"))
-        assertTrue(p.skipped.toString(), p.skipped.any { it.startsWith("state.livedata:") && it.contains("quitada por R8") })
+        // MutableLiveData quitada pero LiveData engancha: nada omitido
+        assertTrue(p.skipped.toString(), p.skipped.isEmpty())
     }
 
     @Test fun baseClassFallbackFindsHostedMethodInMergedClass() {

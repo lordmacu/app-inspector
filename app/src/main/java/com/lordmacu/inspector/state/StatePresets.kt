@@ -45,9 +45,9 @@ object StatePresets {
             }
             // La clase base antes que suponer el nombre real: con LiveData fusionada, MutableLiveData.postValue ya no existe (no sale en el mapping).
             val fb = FALLBACK[f[4]]?.let { resolve(it.split('|'), d, realIfAbsent = false) }
-            if (fb == null) keptName(f, d)?.let { lines.add(it); continue }
+            if (fb != null) { lines.add(fb); continue }  // la clase base engancha en su lugar: no es un omitido
+            keptName(f, d)?.let { lines.add(it); continue }
             skipped.add(reason(f, d))
-            fb?.let { lines.add(it) }
         }
         return Plan(lines.toList(), skipped)
     }
