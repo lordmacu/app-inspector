@@ -90,7 +90,7 @@ object StateQueries {
             val rawField = mid.firstNotNullOfOrNull { it as? WireValue.Str }?.text
             val owner = mid.firstNotNullOfOrNull { it as? WireValue.Obj }
             val writer = writers.getOrPut(rawWriter) {
-                if (rawWriter.isEmpty()) "" else Retrace.format(Retrace.fromHook(d, rawWriter, -1, -1)).firstOrNull() ?: rawWriter
+                if (rawWriter.isEmpty() || v[0] is WireValue.Bytes) rawWriter else Retrace.format(Retrace.fromHook(d, rawWriter, -1, -1)).firstOrNull() ?: rawWriter
             }
             return Dec(
                 Event(

@@ -6,7 +6,7 @@
 #  (5) state list: todas activas.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
 # Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
-param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [int]$Fase = 1, [switch]$Hw)
+param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -75,7 +75,7 @@ function Fase3 {
     Write-Host "dir de fx_estado: $dir"
     $res['(1) direccion de fx_estado logueada'] = ($null -ne $dir)
     $r = Show "state watch-native $dir 4 $mode" (Ctl (@('state', $pkg, 'watch-native', $dir, '4') + $mode.Split(' ')))
-    $res['(2) watch-native aceptado'] = ($r -notmatch '^err' -and $r -match 'watchId|applied|id')
+    $res['(2) watch-native aceptado'] = ($r -notmatch '^err' -and $r -match '"status":"instalada"')
     $res['(2) vigilancia nativa armada'] = (WaitWatchesInstalled 1 30)
     & $adb -s $script:Serial logcat -c | Out-Null
     Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado-nativo" | Out-Null
@@ -91,7 +91,7 @@ function Fase3 {
     $h = Json (Show 'state-history' (Ctl @('state-history', $pkg, 'live', $script:NativeId)))
     $rows = @($h.rows)
     $res['(3) filas con diff'] = ($rows.Count -ge 40 -and @($rows | Where-Object { $_.diff }).Count -ge 40)
-    if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+(\(.*\))?$' }).Count -ge 40) }
+    if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+$' }).Count -ge 40) }
 }
 
 try {
