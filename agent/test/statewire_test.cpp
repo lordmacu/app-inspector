@@ -46,6 +46,33 @@ TEST_CASE("STATE_WATCH tipo desconocido: se acepta sin leer el resto (known=fals
   CHECK(c.reqId == 1);
 }
 
+TEST_CASE("STATE_WATCH hw: trama dorada") {
+  auto f = hex("21000000 9f 01000000 01 07000000 6c6962782e736f 1000000000000000 04000000 00000000");
+  StateCmd c; REQUIRE(parseStateCmd(f[4], f.data() + 5, f.size() - 5, c));
+  CHECK(c.reqId == 1); CHECK(c.kind == STATE_KIND_NATIVE_HW); CHECK(c.known);
+  CHECK(c.module == "libx.so"); CHECK(c.value == 0x10); CHECK(c.len == 4); CHECK(c.periodMs == 0);
+}
+
+TEST_CASE("STATE_WATCH sondeo: trama dorada") {
+  auto f = hex("1a000000 9f 02000000 02 00000000 00100000f7ffffff 40000000 64000000");
+  StateCmd c; REQUIRE(parseStateCmd(f[4], f.data() + 5, f.size() - 5, c));
+  CHECK(c.kind == STATE_KIND_NATIVE_POLL); CHECK(c.module.empty()); CHECK(c.value == 0xfffffff700001000ull); CHECK(c.len == 64); CHECK(c.periodMs == 100);
+}
+
+TEST_CASE("STATE_WATCH sondeo: largo 4096 y 20 ms valen; 4097, 19 ms, hw de 3 bytes y hw con periodo no") {
+  StateCmd c;
+  CHECK(parseWatch("01000000 02 00000000 0000000000000000 00100000 14000000", c));  // 4096, 20
+  CHECK(parseWatch("01000000 02 00000000 0000000000000000 01000000 60ea0000", c));  // 1, 60000
+  CHECK_FALSE(parseWatch("01000000 02 00000000 0000000000000000 01100000 14000000", c));  // 4097
+  CHECK_FALSE(parseWatch("01000000 02 00000000 0000000000000000 00100000 13000000", c));  // 19 ms
+  CHECK_FALSE(parseWatch("01000000 02 00000000 0000000000000000 00100000 61ea0000", c));  // 60001
+  CHECK_FALSE(parseWatch("01000000 02 00000000 0000000000000000 00000000 64000000", c));  // largo 0
+  CHECK_FALSE(parseWatch("01000000 01 00000000 0000000000000000 03000000 00000000", c));  // hw 3 bytes
+  CHECK_FALSE(parseWatch("01000000 01 00000000 0000000000000000 04000000 64000000", c));  // hw con periodo
+  CHECK(parseWatch("01000000 01 00000000 0000000000000000 08000000 00000000", c));
+  CHECK_FALSE(parseWatch("01000000 01 00000000 0000000000000000 08000000 00000000 00", c));  // sobra
+}
+
 TEST_CASE("STATE_UNWATCH: trama dorada") {
   auto f = hex("07000000 a0 02000000 0070"); StateCmd c;
   REQUIRE(parseStateCmd(f[4], f.data() + 5, f.size() - 5, c));

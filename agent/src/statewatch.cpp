@@ -15,6 +15,7 @@
 #include "hooks.h"
 #include "hooktable.h"
 #include "statecore.h"
+#include "statenative.h"
 #include "values.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
@@ -31,6 +32,8 @@ struct Rt { StateCmd c; std::string name; std::vector<Armed> armed; };
 
 std::mutex gStateMu;
 StateWatchTable gTable{kStateWireBase, kStateMaxWatches};
+// Deshace un alta fallida: un id nuevo que nunca emitio se devuelve; uno reactivado (ya emitio) solo se desactiva.
+void undo(StateWatchTable::Add a, uint16_t id) { if (a == StateWatchTable::Add::Added) gTable.drop(id); else gTable.remove(id); }
 std::deque<Rt> gRt;  // indice = wireId - kStateWireBase
 FieldMap gMaster;    // bajo gStateMu
 // El callback de FieldModification (Task 4) lee el mapa publicado sin candados. Los mapas viejos no se liberan (un
@@ -53,7 +56,7 @@ uint64_t nowNs() {
 void flushHook(std::vector<uint8_t>& out) {
   static bool containers = false;
   if (!containers) containers = hooksCategoryEnabled(kStateCategory);
-  if (gActive.load(std::memory_order_acquire) == 0 && !containers) return;
+  if (gActive.load(std::memory_order_acquire) == 0 && !containers && !stateNativeActive()) return;
   stateCoalescer().flush(nowNs(), [&out](const uint8_t* f, size_t n) { out.insert(out.end(), f, f + n); return true; });
 }
 
@@ -250,6 +253,7 @@ bool stateReady() { return gReady.load(std::memory_order_acquire); }
 bool stateFieldsAvailable() { return gCan.load(); }
 
 StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
+  if (c.known && (c.kind == STATE_KIND_NATIVE_HW || c.kind == STATE_KIND_NATIVE_POLL)) return stateNativeWatch(c);
   if (!c.known || c.kind != STATE_KIND_FIELD) return stateReplyUnknownKind();
   if (!gCan.load()) return stateReplyNoCap();
   if (!gVm.load()) { JavaVM* vm = nullptr; if (jni->GetJavaVM(&vm) == JNI_OK) gVm.store(vm); }
@@ -271,7 +275,7 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
     std::vector<uint8_t> f;
     stateHookDefFrame(f, id, name);  // antes de cualquier SetFieldModificationWatch: un HOOK nunca llega sin su definicion
     if (!emitterRegisterHookDef(f.data(), f.size())) {
-      gTable.remove(id);
+      undo(a, id);
       return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
     }
     gActive.fetch_add(1, std::memory_order_acq_rel);
@@ -295,7 +299,7 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
   }
   Rt& rt = gRt[idx];
   if (fresh == 0 && rt.armed.empty() && hadCands && err != JVMTI_ERROR_NONE) {  // nada armado: se deshace el alta
-    if (a != StateWatchTable::Add::Existing) { gTable.remove(id); gActive.fetch_sub(1, std::memory_order_acq_rel); }
+    if (a != StateWatchTable::Add::Existing) { undo(a, id); gActive.fetch_sub(1, std::memory_order_acq_rel); }
     return stateReplyJvmti(err);
   }
   if (fresh) publish(ti);
@@ -313,6 +317,7 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
 }
 
 StateReply stateUnwatch(jvmtiEnv* ti, JNIEnv* jni, uint16_t watchId) {
+  if (watchId >= kStateNativeWireBase) return stateNativeUnwatch(watchId);
   std::lock_guard<std::mutex> g(gStateMu);
   if (!gTable.active(watchId)) return stateReplyNoWatch();
   Rt& rt = gRt[watchId - kStateWireBase];

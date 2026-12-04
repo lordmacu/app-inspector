@@ -14,6 +14,12 @@ struct Rd {
     off += 4;
     return true;
   }
+  bool u64(uint64_t& v) {
+    uint32_t lo, hi;
+    if (!u32(lo) || !u32(hi)) return false;
+    v = lo | static_cast<uint64_t>(hi) << 32;
+    return true;
+  }
   bool str(std::string& s, size_t max) {
     uint32_t len;
     if (!u32(len) || len > max || len > n - off) return false;
@@ -41,6 +47,11 @@ bool parseStateCmd(uint8_t type, const uint8_t* p, size_t n, StateCmd& out) {
   if (type == CMD_STATE_UNWATCH) return r.u16(out.watchId) && r.off == n;
   if (type == CMD_STATE_FRAMEWORKS) return r.u8(out.on) && out.on <= 1 && r.off == n;
   if (type != CMD_STATE_WATCH || !r.u8(out.kind)) return false;
+  if (out.kind == STATE_KIND_NATIVE_HW || out.kind == STATE_KIND_NATIVE_POLL) {
+    if (!r.str(out.module, 128) || !r.u64(out.value) || !r.u32(out.len) || !r.u32(out.periodMs) || r.off != n) return false;
+    if (out.kind == STATE_KIND_NATIVE_HW) return (out.len == 1 || out.len == 2 || out.len == 4 || out.len == 8) && out.periodMs == 0;
+    return out.len >= 1 && out.len <= 4096 && out.periodMs >= 20 && out.periodMs <= 60000;
+  }
   if (out.kind != STATE_KIND_FIELD) { out.known = false; return true; }  // el resto no se lee
   if (!r.str(out.cls, kMaxSig) || !r.str(out.field, kMaxField) || !r.str(out.sig, kMaxSig) || !r.u8(out.flags)) return false;
   return r.off == n && validCls(out.cls) && validField(out.field) && out.sig.find('|') == std::string::npos && out.flags <= STATE_FLAG_INITIAL;

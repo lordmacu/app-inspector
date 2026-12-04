@@ -24,6 +24,7 @@
 #include "hooks.h"
 #include "nativehook.h"
 #include "nativehookhw_spec.h"
+#include "statenative.h"
 #include "wire.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
@@ -47,6 +48,8 @@ struct ThreadBp {
 
 struct Slot {
   bool used = false;
+  bool watch = false;  // watchpoint de escritura (vigilancia de estado) en vez de breakpoint de ejecucion
+  uint8_t len = 4;     // watch: 1, 2, 4 u 8 bytes
   uint64_t addr = 0;
   uint16_t wireId = 0;
   std::vector<DumpReg> dump;
@@ -62,8 +65,14 @@ std::atomic<int> gInstalled{0};
 int gWakeFd = -1;
 std::atomic<int> gReaderTid{0};
 bool gReaderStarted = false;
+struct WatchHit { uint16_t wireId; uint64_t addr; uint8_t len; uint32_t tid; uint64_t pc; };
+std::vector<WatchHit> gWatchHits;  // hilo lector, bajo gMu: muestras de watchpoints de esta vuelta
+// En arm64 la muestra se publica ANTES de que la escritura se ejecute (el kernel la hace en un paso aparte): leer al
+// drenar daba el valor anterior. shortcut: se espera 2 ms por vuelta antes de leer; un escritor desalojado mas tiempo
+// puede verse con el valor anterior (decodificar el store desde los registros si hiciera falta exacto).
+constexpr useconds_t kWatchSettleUs = 2000;
 
-long perfOpen(perf_event_attr* a, pid_t tid) { return syscall(__NR_perf_event_open, a, tid, -1, -1, 0UL); }
+long perfOpen(perf_event_attr* a, pid_t tid) { return syscall(__NR_perf_event_open, a, tid, -1, -1, PERF_FLAG_FD_CLOEXEC); }
 
 std::vector<int> listTids() {
   std::vector<int> t;
@@ -81,9 +90,9 @@ bool openBp(Slot& s, int tid) {
   std::memset(&attr, 0, sizeof attr);
   attr.size = sizeof attr;
   attr.type = PERF_TYPE_BREAKPOINT;
-  attr.bp_type = HW_BREAKPOINT_X;
+  attr.bp_type = s.watch ? HW_BREAKPOINT_W : HW_BREAKPOINT_X;
   attr.bp_addr = s.addr;
-  attr.bp_len = HW_BREAKPOINT_LEN_4;
+  attr.bp_len = s.watch ? s.len : HW_BREAKPOINT_LEN_4;  // HW_BREAKPOINT_LEN_n == n
   attr.sample_period = 1;
   attr.sample_type = kSampleType;
   attr.sample_regs_user = kRegMask;
@@ -127,6 +136,11 @@ void appendHex(std::string& s, const uint8_t* p, size_t n) {
 
 // Mismo formato que nativehook.cpp::emitHit; los registros vienen del sample (regs[0..32]).
 void emitSample(Slot& s, const ParsedSample& ps) {
+  if (s.watch) {  // sin la compuerta de native-hook: la vigilancia no depende de que haya ganchos
+    s.hits.fetch_add(1, std::memory_order_relaxed);
+    gWatchHits.push_back({s.wireId, s.addr, s.len, ps.tid, ps.ip});
+    return;
+  }
   if (!nativeHookActive() || !ps.regs) return;
   try {
     s.hits.fetch_add(1, std::memory_order_relaxed);
@@ -222,22 +236,32 @@ void readerLoop() {
       for (auto& t : s.threads) drain(s, t);
       rescan(s, cur);
     }
+    if (!gWatchHits.empty()) {  // aun bajo gMu: despues de hwHookClear no sale ningun stateHwHit de esa ranura
+      usleep(kWatchSettleUs);
+      for (const WatchHit& h : gWatchHits) stateHwHit(h.wireId, h.addr, h.len, h.tid, h.pc);
+      gWatchHits.clear();
+    }
   }
 }
 
-}  // namespace
+const char* kWatchNoSlot =
+    "sin ranura de depuración libre (el CPU tiene ~4 watchpoints, compartidos con native-hook --hw): quita alguna con state "
+    "unwatch o native-hook clear";
 
-int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc, std::string& err) {
+int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc,
+            std::string& err) {
   std::lock_guard<std::mutex> g(gMu);
   int slot = -1;
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++) {
     if (gSlots[i].used && gSlots[i].addr == addr) { err = "esa dirección ya tiene un breakpoint de hardware (#" + std::to_string(i) + ")"; return -1; }
     if (!gSlots[i].used && slot < 0) slot = i;
   }
-  if (slot < 0) { err = "no hay ranuras libres: ya hay 8 ganchos de hardware"; return -1; }
+  if (slot < 0) { err = watch ? kWatchNoSlot : "no hay ranuras libres: ya hay 8 ganchos de hardware"; return -1; }
   if (gWakeFd < 0) gWakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   if (gWakeFd < 0) { err = std::string("eventfd falló: ") + strerror(errno); return -1; }
   Slot& s = gSlots[slot];
+  s.watch = watch;
+  s.len = len;
   s.addr = addr;
   s.wireId = wireId;
   s.dump = dump;
@@ -250,6 +274,11 @@ int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, 
     if (tid == gReaderTid.load()) continue;
     if (openBp(s, tid)) ok++; else { lastErr = errno; s.failed.push_back(tid); }
   }
+  if (ok == 0 && watch && lastErr == ENOSPC) { err = kWatchNoSlot; return -1; }
+  if (ok == 0 && watch && (lastErr == EACCES || lastErr == EPERM)) {
+    err = "perf_event_open denegado: activa perf (el Inspector lo pide solo; si sigue, tools/start-daemon.ps1 -Force)";
+    return -1;
+  }
   if (ok == 0) {
     err = std::string("perf_event_open falló: ") + strerror(lastErr);
     if (lastErr == EACCES || lastErr == EPERM)
@@ -261,11 +290,21 @@ int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, 
     return -1;
   }
   s.used = true;
-  gInstalled.fetch_add(1, std::memory_order_acq_rel);
+  if (!watch) gInstalled.fetch_add(1, std::memory_order_acq_rel);  // compuerta de native-hook: los watchpoints no cuentan
   if (!gReaderStarted) { gReaderStarted = true; std::thread(readerLoop).detach(); }
   wake();
-  LOGI("nhook-hw#%d enganchado %s (%d hilos)", slot, desc.c_str(), ok);
+  LOGI("nhook-hw#%d enganchado %s%s (%d hilos)", slot, watch ? "watchpoint " : "", desc.c_str(), ok);
   return slot;
+}
+
+}  // namespace
+
+int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc, std::string& err) {
+  return setSlot(addr, false, 4, dump, wireId, desc, err);
+}
+
+int hwWatchSet(uint64_t addr, uint8_t len, uint16_t wireId, const std::string& desc, std::string& err) {
+  return setSlot(addr, true, len, {}, wireId, desc, err);
 }
 
 bool hwHookClear(int slot) {
@@ -275,7 +314,7 @@ bool hwHookClear(int slot) {
   for (auto& t : s.threads) closeBp(t);
   s.threads.clear();
   s.used = false;
-  gInstalled.fetch_sub(1, std::memory_order_acq_rel);
+  if (!s.watch) gInstalled.fetch_sub(1, std::memory_order_acq_rel);
   wake();
   LOGI("nhook-hw#%d: desenganchado (%s)", slot, s.desc.c_str());
   return true;

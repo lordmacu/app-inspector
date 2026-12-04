@@ -121,10 +121,14 @@ StateWatchTable::Add StateWatchTable::add(const WatchKey& k, uint16_t& wireId) {
       return Add::Reactivated;
     }
   }
-  if (e_.size() >= max_) return Add::Full;
+  if (e_.size() >= max_) return Add::Full;  // una baja real no libera su id: ya pudo emitir y el historial lo usa
   e_.push_back({k, true});
   wireId = uint16_t(base_ + e_.size() - 1);
   return Add::Added;
+}
+
+void StateWatchTable::drop(uint16_t id) {
+  if (!e_.empty() && id == base_ + e_.size() - 1) e_.pop_back();
 }
 
 bool StateWatchTable::remove(uint16_t id) {

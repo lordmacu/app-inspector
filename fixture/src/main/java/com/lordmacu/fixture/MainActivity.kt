@@ -56,6 +56,7 @@ class MainActivity : Activity() {
             Thread({ com.lordmacu.fixture.iv.IvScenario(secs).run() }, "fx-iv").start()
             return
         }
+        if (sc == "estado-nativo") { Thread({ com.lordmacu.fixture.estado.EstadoNativo.run { Log.i("fixture", it) } }, "fx-estado-nativo").start(); return }
         if (com.lordmacu.fixture.mem.MemScenario.run(sc) { Log.i("fixture", it) }) return
         run {
             Thread {
