@@ -104,3 +104,8 @@ bad Lx/A;|m|*|capture|cap.m|this*1||nodos=+5
 ok Lx/A;|m|*|capture|cap.m|this*1||nodos=007,nodos=8
 bad Lx/A;|m|*|capture|cap.m|this*01|
 bad Lx/A;|m|*|capture|cap.m|this*008|
+# Estado en vivo: categoria state (contenedores estandar), solo pasos de entrada.
+ok Lkotlinx/coroutines/flow/StateFlowImpl;|setValue|(Ljava/lang/Object;)V|state|state.flow|arg0,this|
+ok Lkotlinx/coroutines/flow/StateFlowImpl;|compareAndSet|(Ljava/lang/Object;Ljava/lang/Object;)Z|state|state.flow|arg1,this|
+bad Lx/A;|m|()I|state|state.x|this|ret
+bad Lx/A;|m|()I|state|state.x||id

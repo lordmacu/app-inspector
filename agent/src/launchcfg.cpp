@@ -30,6 +30,9 @@ LaunchConfig parseLaunchConfig(std::string_view text) {
     if (key == "hook") {
       if (c.hooks.size() < kLaunchMaxHooks) c.hooks.emplace_back(v);
       else c.badLines++;
+    } else if (key == "watch") {
+      if (c.watches.size() < kLaunchMaxWatches) c.watches.emplace_back(v);
+      else c.badLines++;
     } else if (key == "inc") {
       c.include.emplace_back(v);
     } else if (key == "exc") {
@@ -38,6 +41,8 @@ LaunchConfig parseLaunchConfig(std::string_view text) {
       c.allowCall = true;
     } else if (key == "allow" && v == "intervene") {
       c.allowIntervene = true;
+    } else if (key == "frameworks" && v == "on") {
+      c.frameworks = true;
     } else {
       c.badLines++;
     }

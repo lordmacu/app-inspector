@@ -18,6 +18,7 @@ export const TOPICS = {
   'tls-nativo': { summary: 'capturar TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven', file: 'captura-tls-nativa.md' },
   'hooks-nativos': { summary: 'enganchar funciones de un .so por patrón o dirección y volcar registros', file: 'hooks-nativos.md' },
   'memoria-nativa': { summary: 'listar .so cargados y leer/buscar bytes en su memoria', file: 'memoria-nativa.md' },
+  'estado-en-vivo': { summary: 'vigilar campos, contenedores y memoria nativa: valor actual, historial con valor anterior y búsqueda', file: 'estado-en-vivo.md' },
   memcap: { summary: 'capturar el claro de un cliente HTTP nativo que cifra en su propia lib (memcpy por GOT)', file: 'manual-memcap.md' },
 };
 
@@ -47,4 +48,5 @@ Permisos: cada app tiene puertas en el teléfono (habilitada, "Permitir llamar",
 No puede: trabajar sin root; ver TLS nativo (Cronet/BoringSSL) sin lanzar con nativeTls; garantizar traza/heap/llamadas completas en apps release de teléfonos físicos (JVMTI limitado).
 Respuestas: recortadas a ~24 KB (truncated:true); trace/events paginan con next → after.
 Dispositivo: esta sesión habla con un solo dispositivo a la vez. inspector_device list muestra los conectados y el activo; inspector_device use <serial> cambia en caliente.
-Ayuda: inspector_help sin tema da el índice; inspector_help estado da la situación actual (dispositivo, solo lectura, apps y permisos); inspector_help <tema> (flujo, permisos, limites, herramientas, red, memoria, api, intervenir, tls-nativo, hooks-nativos, memoria-nativa, memcap) da el detalle.`;
+Estado en vivo: inspector_state vigila campos (watch Clase.campo), contenedores (frameworks on: StateFlow/LiveData/Compose) y memoria nativa (watch-native) sin "Permitir intervenir"; current/history/search muestran valor actual, anterior → nuevo y dónde nació un valor. Para ver el arranque, vigila ANTES de inspector_launch. Antes de usarlo lee la receta: inspector_help estado-en-vivo, sección 0 (qué acción usar, cómo leer la respuesta y qué hacer ante cada error).
+Ayuda: inspector_help sin tema da el índice; inspector_help estado da la situación actual (dispositivo, solo lectura, apps y permisos); inspector_help <tema> (flujo, permisos, limites, herramientas, red, memoria, api, intervenir, tls-nativo, hooks-nativos, memoria-nativa, memcap, estado-en-vivo) da el detalle.`;

@@ -144,10 +144,38 @@ class Deobfuscator(private val m: R8Mapping) {
         return ObfMethod(sigOf(m.cpool.get(m.cObf[c])), m.pool.get(m.members[o + OBF]), obfSigOf(o))
     }
 
+    /**
+     * Método de una clase que R8 fusionó en otra (la clase real ya no tiene entrada propia): el mapping lo escribe como
+     * `Dueño.método(...) -> x` bajo la clase destino. Devuelve el de la clase destino; solo cuerpos propios (no callees inlineados).
+     */
+    fun obfMethodHosted(realClassSig: String, realName: String, realSig: String): ObfMethod? {
+        val owner = dotted(realClassSig) ?: return null
+        val ow = m.pool.lookup(owner); val n = m.pool.lookup(realName); val s = m.pool.lookup(realSig)
+        if (ow < 0 || n < 0 || s < 0) return null
+        for (c in 0 until m.classCount) {
+            if (m.cpool.get(m.cObf[c]).startsWith(REMOVED)) continue
+            val first = m.cFirst[c]
+            for (i in first until first + m.cCount[c]) {
+                val o = i * STRIDE
+                if (m.members[o + FLAGS] and (F_FIELD or F_INLINED) == 0 && m.members[o + OWNER] == ow && m.members[o + REAL] == n && m.members[o + SIG] == s)
+                    return ObfMethod(sigOf(m.cpool.get(m.cObf[c])), m.pool.get(m.members[o + OBF]), obfSigOf(o))
+            }
+        }
+        return null
+    }
+
     fun obfField(realClassSig: String, realName: String, realType: String): ObfField? {
         val c = idx(realClassSig, byReal); val n = m.pool.lookup(realName); val t = m.pool.lookup(realType)
         if (c < 0 || n < 0 || t < 0) return null
         val o = mem(c) { isField(it) && m.members[it + REAL] == n && m.members[it + SIG] == t }
+        return if (o < 0) null else ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o))
+    }
+
+    /** Campo de la clase real llamado [realName], sea cual sea su tipo (miembro: ve los privados del mapping). */
+    fun obfFieldNamed(realClassSig: String, realName: String): ObfField? {
+        val c = idx(realClassSig, byReal); val n = m.pool.lookup(realName)
+        if (c < 0 || n < 0) return null
+        val o = mem(c) { isField(it) && m.members[it + REAL] == n }
         return if (o < 0) null else ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o))
     }
 

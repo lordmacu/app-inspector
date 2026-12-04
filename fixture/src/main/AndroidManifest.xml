@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="Fixture" android:allowBackup="false">
+    <application android:name="com.lordmacu.fixture.estado.FixtureApp" android:label="Fixture" android:allowBackup="false">
         <activity android:name="com.lordmacu.fixture.MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

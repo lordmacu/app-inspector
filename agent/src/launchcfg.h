@@ -7,16 +7,20 @@
 namespace insp {
 
 // Archivo de arranque (opcion cfg=, spec 8e.3): lo escribe el Inspector y lo copia inspectord. Una entrada por linea:
-//   hook <linea de la gramatica de ganchos>   inc <prefijo>   exc <prefijo>   allow intervene   # comentario
+//   hook <linea de la gramatica de ganchos>   watch <Lx/Y;|campo|firma|>   inc <prefijo>   exc <prefijo>   allow intervene
+//   frameworks on   # comentario
 // Cada linea y su valor se recortan (espacios, TAB); clave y valor van separados por espacio o TAB. Lineas vacias y comentarios se ignoran; lo desconocido (o sin valor) y los hooks pasados de kLaunchMaxHooks se
 // cuentan en badLines. CRLF tolerado.
 constexpr size_t kLaunchMaxHooks = 256;
+constexpr size_t kLaunchMaxWatches = 256;
 constexpr size_t kLaunchMaxBytes = 256 * 1024;
 
 struct LaunchConfig {
   std::vector<std::string> hooks, include, exclude;
+  std::vector<std::string> watches;  // lineas "watch Lx/Y;|campo|firma|" (se validan con parseWatchLine)
   bool allowCall = false;  // linea "allow call": habilita CALL (ejecutar codigo de la app), ver fase 9
   bool allowIntervene = false;  // fase 7: capacidades extra y comandos 0x8C-0x95 (si no, REPLY_STATUS 9)
+  bool frameworks = false;  // linea "frameworks on": la categoria state (contenedores) nace encendida, antes de armar los hooks
   int badLines = 0;
 };
 

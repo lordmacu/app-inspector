@@ -6,6 +6,7 @@ package com.lordmacu.inspector.mapping
  * Entrada: `this`, `id`, `argN`, `(this|argN)(.campo:tipo){1,3}`. Retorno: solo `ret` e `id`.
  * Categoría `capture`: firma `*` o descriptor, pasos `this*n`, `argN*n`, `args*n` (entrada) y `ret*n` (retorno), n 1-8,
  * y una 8.ª columna opcional de opciones (`nodos=`, `campos=`, `elems=`, `bytes=`, `ms=`, `porSeg=`, `rafaga=`, `off`).
+ * Categoría `state` (contenedores estándar): solo pasos de entrada (la 7.ª columna vacía).
  */
 object HookLine {
     private const val MAX_STEPS = 8
@@ -44,6 +45,7 @@ object HookLine {
         val capture = f[3] == "capture"
         if (!(if (capture) CAPTURE_NAME else NAME).matches(f[4])) return false
         if (capture) return captureValid(f)
+        if (f[3] == "state" && f[6].isNotEmpty()) return false
         val params = params(f[2]) ?: return false
         if (params.size > MAX_PARAMS) return false
         val entry = if (f[5].isEmpty()) emptyList() else f[5].split(',')

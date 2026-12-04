@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { routeReq, startWeb, trusted } from '../lib/webserver.js';
 import { close } from '../lib/transport.js';
 import { startFakeServer, makeFakeAdb } from './fake-server.js';
@@ -54,7 +55,7 @@ test('routeReq: consola (get/methods/modules/find) y acciones ACT con guardia', 
   assert.equal(line(routeReq('GET', '/api/methods', q(`pkg=${PKG}&class=a.B&inherited=1`))), `methods ${PKG} a.B --inherited`);
   assert.equal(line(routeReq('GET', '/api/modules', q(`pkg=${PKG}`))), `modules ${PKG}`);
   const fv = routeReq('GET', '/api/find', q(`pkg=${PKG}&text=hola`));
-  assert.deepEqual(fv.ops.map((o) => o.key), ['origin', 'heap', 'captures']);
+  assert.deepEqual(fv.ops.map((o) => o.key), ['origin', 'heap', 'captures', 'state']);
   assert.equal(fv.ops[0].req.line, `find-value ${PKG} live hola`);
   assert.equal(routeReq('GET', '/api/find', q(`pkg=${PKG}`)).status, 400); // falta text
   assert.equal(line(routeReq('POST', '/api/call', q(`pkg=${PKG}&method=a.B.c&args=[1]`))), `call ${PKG} a.B.c [1]`);
@@ -110,6 +111,7 @@ test('el panel arma find-value con la misma gramática que el CLI', () => {
     `find-value ${PKG} live a%20b%3Ac`,
     `heap-text ${PKG} a%20b%3Ac --max 50`,
     `captures ${PKG} --session live --text a%20b%3Ac --limit 20`,
+    `state-search ${PKG} live a%20b%3Ac --limit 20`,
   ]);
 });
 
@@ -143,4 +145,166 @@ test('la página del panel carga aunque todavía no haya dispositivo resuelto', 
     const r = await fetch(`http://127.0.0.1:${web.port}/`);
     assert.equal(r.status, 200);
   } finally { await web.close(); }
+});
+
+test('/api/find: una parte que el agente viejo rechaza sale como unavailable, no error', async () => {
+  const fake = await startFakeServer({ unsupported: ['state-search'] });
+  const adb = makeFakeAdb(fake.port);
+  const prev = process.env.ADB_PATH;
+  process.env.ADB_PATH = adb.path;
+  const web = await startWeb({ serial: 'emulator-5557', verify: false });
+  try {
+    const j = await (await fetch(`http://127.0.0.1:${web.port}/api/find?pkg=${PKG}&text=tok`)).json();
+    assert.match(j.state.unavailable, /no soporta o no acepta state-search/);
+    assert.ok(!j.heap.error && !j.heap.unavailable);
+  } finally { await web.close(); await close(); await fake.close(); process.env.ADB_PATH = prev ?? ''; }
+});
+
+test('routeReq: estado (current+list, history, search) y alta/baja con guardia de solo lectura', () => {
+  const st = routeReq('GET', '/api/state', q(`pkg=${PKG}&session=7`));
+  assert.deepEqual(st.ops.map((o) => [o.key, o.req.line]), [['current', `state ${PKG} 7`], ['list', `state ${PKG} list`]]);
+  assert.equal(line(routeReq('GET', '/api/state/history', q(`pkg=${PKG}&id=com.x.S.t&obj=12`))), `state-history ${PKG} live com.x.S.t --obj 12`);
+  assert.equal(line(routeReq('GET', '/api/state/search', q(`pkg=${PKG}&text=a b&ci=1`))), `state-search ${PKG} live a%20b --ci`);
+  assert.equal(line(routeReq('GET', '/api/state/search', q(`pkg=${PKG}&text=tok&after=42`))), `state-search ${PKG} live tok --after 42`);
+  assert.equal(routeReq('GET', '/api/state/history', q(`pkg=${PKG}`)).status, 400);
+  assert.equal(line(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=com.x.S.*&initial=1`))), `state ${PKG} watch com.x.S.%2A --initial`);
+  assert.equal(line(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`))), `state ${PKG} unwatch com.x.S.t`);
+  assert.equal(line(routeReq('POST', '/api/state/watch-native', q(`pkg=${PKG}&target=libx.so%2B0x10&len=4&hw=1`))), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
+  assert.equal(line(routeReq('POST', '/api/state/watch-native', q(`pkg=${PKG}&target=0x7f12&len=64&poll=50`))), `state ${PKG} watch-native 0x7f12 64 --poll 50`);
+  assert.equal(routeReq('POST', '/api/state/watch-native', q(`pkg=${PKG}&target=0x7f12`)).status, 400);
+  assert.equal(routeReq('POST', '/api/state/watch-native', q(`pkg=${PKG}&target=0x7f12&len=4`), { readOnly: true }).status, 403);
+  assert.equal(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`), { readOnly: true }).status, 403);
+  assert.equal(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=a.B.c`), { readOnly: true }).status, 403);
+  assert.equal(line(routeReq('POST', '/api/state/frameworks', q(`pkg=${PKG}&on=1`))), `state ${PKG} frameworks on`);
+  assert.equal(line(routeReq('POST', '/api/state/frameworks', q(`pkg=${PKG}&on=0`))), `state ${PKG} frameworks off`);
+  assert.equal(routeReq('POST', '/api/state/frameworks', q(`pkg=${PKG}&on=1`), { readOnly: true }).status, 403);
+  assert.equal(line(routeReq('GET', '/api/referrers', q(`pkg=${PKG}&ref=12`))), `referrers ${PKG} 12`);
+  assert.equal(routeReq('GET', '/api/referrers', q(`pkg=${PKG}`)).status, 400);
+});
+
+test('pestaña Estado: stateRows filtra por id, campo, valor y escritor, y el render escapa lo capturado', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n'); // checkout con CRLF en Windows
+  assert.match(html, /const TABS = \[[^\]]*'Estado'/);
+  assert.match(html, /async Estado\(fresh\)/);
+  const src = /function stateRows\(cur, q\) \{[\s\S]*?\n\}/.exec(html)[0];
+  const stateRows = new Function(`${src}; return stateRows;`)();
+  const cur = { watches: [{ id: 'com.x.S.token', objects: [{ obj: 1, field: 'token', value: '"TOK-1"', writer: 'com.x.L.ok' }] }] };
+  assert.equal(stateRows(cur, 'tok-1').length, 1);
+  assert.equal(stateRows(cur, 'L.ok').length, 1);
+  assert.equal(stateRows(cur, 'zzz').length, 0);
+  const body = /async Estado\(fresh\) \{[\s\S]*?\n  \},\n/.exec(html)[0];
+  for (const f of ['r.value', 'r.writer', 'r.id', 'e.prev', 'e.value', 'e.writer', 'm.value', 'm.id']) assert.ok(body.includes(`esc(${f})`), `${f} sin esc()`);
+});
+
+// Ejecuta de verdad el script de la página en node:vm con un DOM mínimo (captura la clase de bug "se rompe al primer poll").
+let lastEls;
+async function pageRender(stateReply, filter) {
+  const vm = await import('node:vm');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+  const els = lastEls = {};
+  const el = (id) => els[id] ??= { id, innerHTML: '', value: '', style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    appendChild() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, scrollTo() {} };
+  const document = { getElementById: el, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => el('_c'), body: el('_b') };
+  const fetch = async (u) => ({ ok: true, status: 200, json: async () => (String(u).startsWith('/api/state?') ? stateReply : {}) });
+  const ctx = vm.createContext({ document, fetch, localStorage: { getItem: () => null, setItem() {} }, setInterval() {}, setTimeout() {}, console, URLSearchParams, encodeURIComponent, Date });
+  vm.runInContext(`${script}\n;globalThis.__R = RENDER; globalThis.__S = S;`, ctx);
+  ctx.__S.pkg = 'com.x';
+  if (filter) ctx.__S.stFilter = filter;
+  await ctx.__R.Estado(true);
+  return els.stl.innerHTML;
+}
+
+test('pestaña Estado: el primer poll con filas pinta la tabla (sin ReferenceError) y escapa lo capturado', async () => {
+  const cur = { watches: [{ id: 'com.x.S.t', objects: [{ obj: 1, owner: 'com.x.S', field: 't', value: '<img src=x onerror=1>', changes: 2, lastTs: 1, writer: 'a.B.c' }] }] };
+  const out = await pageRender({ current: cur, list: { watches: [] } });
+  assert.match(out, /com\.x\.S\.t/);
+  assert.match(out, /&lt;img src=x onerror=1&gt;/);
+  assert.ok(!out.includes('<img'));
+});
+
+test('pestaña Estado: tramos cambiados nativos (diffHtml) escapan; el formulario nativo existe y la fila nativa se pinta', async () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(html.includes('id="stnw"') && html.includes('/api/state/watch-native'));
+  const src = /function diffHtml\(diff\) \{[\s\S]*?\n\}/.exec(html)[0];
+  const diffHtml = new Function('esc', `${src}; return diffHtml;`)((x) => String(x).replace(/</g, '&lt;'));
+  const out = diffHtml([{ off: 0, old: '00', new: '01' }, { off: 16, old: '00', new: '<i>' }]);
+  assert.match(out, /\+0x0.*00.*01/);
+  assert.match(out, /\+0x10/);
+  assert.ok(!out.includes('<i>'));
+  assert.equal(diffHtml(undefined), '');
+  const cur = { watches: [{ id: 'libx.so+0x10', objects: [{ obj: 0, owner: null, field: 'libx.so+0x10', value: '<b>0a</b>', changes: 2, lastTs: 1, writer: 'libw.so+0x4' }] }] };
+  const page = await pageRender({ current: cur, list: { watches: [] } });
+  assert.match(page, /libx\.so\+0x10/);
+  assert.match(page, /libw\.so\+0x4/);
+  assert.ok(!page.includes('<b>0a'));
+});
+
+test('pestaña Estado: una vigilancia pendiente (solo en list, sin objetos) se ve con su estado y "quitar"', async () => {
+  const cur = { watches: [{ id: 'com.x.S.t', objects: [{ obj: 1, owner: 'com.x.S', field: 't', value: '1', changes: 1, lastTs: 1, writer: 'w' }] }] };
+  const list = { watches: [{ id: 'com.x.S.t', status: 'activa' }, { id: 'com.x.Tardia.v', status: 'se armará al cargar su clase' }] };
+  const out = await pageRender({ current: cur, list });
+  assert.match(out, /com\.x\.Tardia\.v/);
+  assert.match(out, /se armará al cargar su clase/);
+  assert.match(out, /data-id="com\.x\.Tardia\.v"/);
+  assert.equal((out.match(/class="stu"/g) || []).length, 2);
+});
+
+test('pestaña Estado: filtro de dos palabras funciona también en vigilancias pendientes', async () => {
+  const list = { watches: [{ id: 'com.x.Tardia.v', status: 'se armará al cargar su clase' }, { id: 'com.x.Otra.w', status: 'activa' }] };
+  const out = await pageRender({ current: { watches: [] }, list }, 'tardia armará');
+  assert.match(out, /com\.x\.Tardia\.v/);
+  assert.ok(!out.includes('com.x.Otra.w'));
+});
+
+test('pestaña Estado: interruptor de contenedores estándar refleja list.frameworks y cada fila ofrece "¿quién lo tiene?"', async () => {
+  const cur = { watches: [{ id: 'state.flow', objects: [{ obj: 7, owner: 'com.x.<b>', field: null, value: '1', changes: 1, lastTs: 1, writer: 'w' }] }] };
+  const out = await pageRender({ current: cur, list: { watches: [], frameworks: true } });
+  assert.match(out, /class="sto" data-obj="7"/);
+  assert.match(lastEls.stfw.innerHTML, /contenedores estándar/);
+  assert.match(lastEls.stfw.innerHTML, /checked/);
+  await pageRender({ current: cur, list: { watches: [], frameworks: false } });
+  assert.ok(!/checked/.test(lastEls.stfw.innerHTML));
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('esc(x.class)') && html.includes('esc(x.via)'), 'referentes sin esc()');
+});
+
+// I3: la línea de tiempo abierta pagina con `next` ("más") y, si ya está al día, se refresca en cada poll con lo nuevo.
+async function pagePoll(stateReply, pre, hist) {
+  const vm = await import('node:vm');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+  const els = {};
+  const el = (id) => els[id] ??= { id, innerHTML: '', value: '', style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    appendChild() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, scrollTo() {} };
+  const document = { getElementById: el, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => el('_c'), body: el('_b') };
+  const urls = [];
+  const fetch = async (u) => { urls.push(String(u)); return { ok: true, status: 200, json: async () => (String(u).startsWith('/api/state?') ? stateReply : String(u).startsWith('/api/state/history?') ? hist : {}) }; };
+  const ctx = vm.createContext({ document, fetch, localStorage: { getItem: () => null, setItem() {} }, setInterval() {}, setTimeout() {}, console, URLSearchParams, encodeURIComponent, Date });
+  vm.runInContext(`${script}\n;globalThis.__R = RENDER; globalThis.__S = S;`, ctx);
+  ctx.__S.pkg = 'com.x';
+  await ctx.__R.Estado(true);
+  pre(ctx.__S);
+  await ctx.__R.Estado(false);
+  return { out: els.stl.innerHTML, urls, S: ctx.__S };
+}
+
+test('pestaña Estado: la línea de tiempo abierta y al día se refresca en el poll desde `next`; anterior null se pinta "—"', async () => {
+  const cur = { watches: [{ id: 'com.x.S.t', objects: [{ obj: 1, field: 't', value: '"b"', changes: 2, lastTs: 1, writer: 'w' }] }] };
+  const first = [{ seq: 5, ts: null, tid: 1, prev: null, value: '"a"', grouped: 0, writer: 'w' }];
+  const hist = { rows: [{ seq: 9, ts: 1, tid: 1, prev: '"a"', value: '"b"', grouped: 1, writer: 'w' }], next: 9, truncated: false };
+  const r = await pagePoll({ current: cur, list: { watches: [] } }, (S) => { S.stOpen['com.x.S.t|1'] = { id: 'com.x.S.t', obj: 1 }; S.stHist['com.x.S.t|1'] = { rows: first, next: 5, truncated: false }; }, hist);
+  assert.ok(r.urls.some((u) => u.startsWith('/api/state/history?') && u.includes('after=5')), r.urls.join('\n'));
+  assert.deepEqual(r.S.stHist['com.x.S.t|1'].rows.map((e) => e.seq), [5, 9]);
+  assert.match(r.out, /#5 .*— → <b>&quot;a&quot;<\/b>/);
+  assert.match(r.out, /\(1 cambios agrupados\)/);
+});
+
+test('pestaña Estado: con más páginas pendientes no se refresca solo y ofrece "más"', async () => {
+  const cur = { watches: [{ id: 'com.x.S.t', objects: [{ obj: 1, field: 't', value: '"b"', changes: 500, lastTs: 1, writer: 'w' }] }] };
+  const r = await pagePoll({ current: cur, list: { watches: [] } }, (S) => {
+    S.stOpen['com.x.S.t|1'] = { id: 'com.x.S.t', obj: 1 }; S.stHist['com.x.S.t|1'] = { rows: [{ seq: 5, ts: 1, tid: 1, prev: null, value: '"a"', grouped: 0, writer: 'w' }], next: 300, truncated: true };
+  }, { rows: [], next: 0, truncated: false });
+  assert.ok(!r.urls.some((u) => u.startsWith('/api/state/history?')), r.urls.join('\n'));
+  assert.match(r.out, /class="stmore" data-k="com\.x\.S\.t\|1"/);
 });

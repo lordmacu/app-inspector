@@ -98,16 +98,17 @@
 <div id="modal" class="modal hidden"><div class="modalbox"><button id="modalx" class="modalx" title="cerrar (Esc)">✕</button><div id="modalbody"></div></div></div>
 
 <script>
-const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Excepciones', 'Pantalla', 'Vistas', 'Heap', 'Consola', 'Reglas'];
+const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Excepciones', 'Pantalla', 'Vistas', 'Heap', 'Consola', 'Reglas', 'Estado'];
 const S = { pkg: '', sess: 'live', tab: 'Resumen', apps: [], device: { foreground: '', alive: {} }, _appsKey: '', net: [], netSel: null, netDetail: null, netFilter: '', netClear: 0, netDomain: '', _domKey: '', netValTerm: '', netValIds: null, netValChecked: new Set(), detailCache: {}, netType: '', netGroup: false, netRespOnly: false, netSort: { key: 'id', dir: 'desc' }, netSeen: {}, netKnown: new Set(), netPolled: false,
-  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false };
+  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false, stOpen: {}, stHist: {}, stOwn: {}, stFilter: '', stHl: '', stSearch: null };
 
 // preferencias en el navegador: se leen al abrir y se guardan en cada poll (pestaña, app, sesión y filtros)
-const PREFS = ['pkg', 'sess', 'tab', 'netFilter', 'netType', 'netGroup', 'netRespOnly', 'eventCat', 'eventFilter', 'excFilter'];
+const PREFS = ['pkg', 'sess', 'tab', 'netFilter', 'netType', 'netGroup', 'netRespOnly', 'eventCat', 'eventFilter', 'excFilter', 'stFilter'];
 const savePrefs = () => { try { localStorage.setItem('inspPrefs', JSON.stringify(Object.fromEntries(PREFS.map((k) => [k, S[k]])))); } catch { /* sin localStorage */ } };
 try { const p = JSON.parse(localStorage.getItem('inspPrefs') || '{}'); for (const k of PREFS) if (p[k] != null) S[k] = p[k]; } catch { /* ignora prefs corruptas */ }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const hora = (ms) => ms != null ? new Date(ms).toLocaleTimeString() : '—'; // Estado ts/lastTs: ms de pared (null = otro arranque)
 const view = document.getElementById('view');
 const setMsg = (m) => { document.getElementById('msg').textContent = m || ''; };
 
@@ -185,7 +186,7 @@ async function loadSessions() {
 }
 
 // ---- pestañas ----
-function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; }
+function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; S.stOpen = {}; S.stHist = {}; S.stHl = ''; S.stSearch = null; }
 function renderNav() {
   document.getElementById('nav').innerHTML = TABS.map((t) => `<button class="${t === S.tab ? 'on' : ''}" data-t="${t}">${t}</button>`).join('');
   document.querySelectorAll('nav button').forEach((b) => b.onclick = () => { S.tab = b.dataset.t; renderNav(); view.innerHTML = ''; pollTab(); });
@@ -207,6 +208,26 @@ async function pollTab() {
   }
   catch (e) { setMsg(e.message); }
   finally { S.busy = false; }
+}
+
+// Filas planas {id,obj,owner,field,value,changes,lastTs,writer} de /api/state (current); q = palabras que deben aparecer (sin mayúsculas)
+function stateRows(cur, q) {
+  const terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = [];
+  for (const w of (cur && cur.watches) || []) {
+    for (const o of w.objects || []) {
+      const r = { id: w.id, obj: o.obj, owner: o.owner, field: o.field, value: o.value, changes: o.changes, lastTs: o.lastTs, writer: o.writer };
+      const hay = `${r.id} ${r.field} ${r.owner} ${r.value} ${r.writer}`.toLowerCase();
+      if (terms.every((t) => hay.includes(t))) rows.push(r);
+    }
+  }
+  return rows;
+}
+
+// Tramos cambiados de una fila nativa: +0xOFF viejo → nuevo (hex)
+function diffHtml(diff) {
+  if (!diff || !diff.length) return '';
+  return diff.map((d) => `<span class="muted">+0x${esc(Number(d.off).toString(16))}</span> ${esc(d.old)} → <b>${esc(d.new)}</b>`).join(' · ');
 }
 
 const RENDER = {
@@ -686,6 +707,133 @@ const RENDER = {
     };
     document.getElementById('uif').oninput = applyFilter;
     document.getElementById('uivis').onchange = applyFilter;
+  },
+
+  async Estado(fresh) {
+    const ro = S.readOnly;
+    const key = (id, obj) => `${id}|${obj}`;
+    if (fresh) {
+      view.innerHTML = `<div class="controls">
+        <input id="stf" placeholder="filtrar (id, campo, dueño, valor, escritor)" size="30" value="${esc(S.stFilter)}">
+        <button id="stsb">buscar en todo el historial</button>
+        <input id="stw" placeholder="Clase.campo o Clase.*" size="26"> <label><input type="checkbox" id="sti"> lectura inicial</label>
+        <button id="stwb"${ro ? ' disabled title="solo lectura"' : ''}>vigilar</button>
+        <span id="stfw"></span>
+        <input id="stnt" placeholder="mód+0xOFF o 0xDIR (nativo)" size="24"> <input id="stnl" placeholder="bytes" size="4">
+        <select id="stnm"><option value="poll">sondeo</option><option value="hw">hardware</option></select> <input id="stnp" placeholder="ms (100)" size="5">
+        <button id="stnw"${ro ? ' disabled title="solo lectura"' : ''}>vigilar memoria</button></div>
+        <div id="stsr"></div><div class="scroll" id="stl"></div>`;
+      document.getElementById('stf').oninput = (e) => { S.stFilter = e.target.value.trim(); paintState(); };
+      document.getElementById('stsb').onclick = async () => {
+        const text = document.getElementById('stf').value.trim();
+        if (!text) { setMsg('escribe un texto para buscar'); return; }
+        S.stSearchText = text;
+        try { S.stSearch = await api(searchUrl(text)); } catch (e) { S.stSearch = { error: e.message }; }
+        paintSearch();
+      };
+      document.getElementById('stwb').onclick = async () => {
+        const t = document.getElementById('stw').value.trim(); if (!t) return;
+        try { await postAct('/api/state/watch', { target: t, initial: document.getElementById('sti').checked ? '1' : '0' }); document.getElementById('stw').value = ''; pollTab(); }
+        catch (e) { setMsg(e.message); }
+      };
+      document.getElementById('stnw').onclick = async () => {
+        const t = document.getElementById('stnt').value.trim(), len = document.getElementById('stnl').value.trim(); if (!t || !len) return;
+        const hw = document.getElementById('stnm').value === 'hw', ms = document.getElementById('stnp').value.trim();
+        const body = { target: t, len }; if (hw) body.hw = '1'; else if (ms) body.poll = ms;
+        try { await postAct('/api/state/watch-native', body); document.getElementById('stnt').value = ''; pollTab(); }
+        catch (e) { setMsg(e.message); }
+      };
+    }
+    S.st = await api(`/api/state?${q()}`);
+    // Líneas de tiempo abiertas y ya al día: en cada poll se suma lo nuevo desde `next` (con páginas pendientes, el botón "más").
+    for (const k of Object.keys(S.stOpen)) { const h = S.stHist[k]; if (h && !h.error && !h.truncated) await moreTl(k, h.next, false); }
+    paintState();
+
+    async function openTl(id, obj, after) { // abre la línea de tiempo de (id,obj); after = desde qué seq
+      const k = key(id, obj);
+      S.stOpen[k] = { id, obj };
+      S.stHist[k] = null;
+      await moreTl(k, after ?? 0, true);
+    }
+    async function moreTl(k, after, paint) { // página siguiente desde `after`, al final; se guardan las últimas 2000 filas
+      const o = S.stOpen[k]; if (!o) return;
+      try {
+        const h = await api(`/api/state/history?${q(`&id=${encodeURIComponent(o.id)}&obj=${encodeURIComponent(o.obj)}&limit=200&after=${after}`)}`);
+        const old = S.stHist[k] && !S.stHist[k].error ? S.stHist[k].rows : [];
+        S.stHist[k] = { rows: old.concat(h.rows || []).slice(-2000), next: h.next, truncated: h.truncated };
+      } catch (e) { S.stHist[k] = { error: e.message }; }
+      if (paint) paintState();
+    }
+    async function openOwner(k, obj) { // quién retiene la instancia (referrers), bajo demanda
+      S.stOwn[k] = { loading: true }; paintState();
+      try { S.stOwn[k] = await api(`/api/referrers?${q(`&ref=${encodeURIComponent(obj)}`)}`); }
+      catch (e) { S.stOwn[k] = { error: e.message }; }
+      paintState();
+    }
+    const searchUrl = (text, after) => `/api/state/search?${q(`&text=${encodeURIComponent(text)}&ci=1&limit=50${after ? `&after=${after}` : ''}`)}`;
+    function paintSearch() {
+      const el = document.getElementById('stsr'); if (!el) return;
+      const s = S.stSearch;
+      if (!s) { el.innerHTML = ''; return; }
+      if (s.unavailable) { el.innerHTML = `<p class="muted">${esc(s.unavailable)}</p>`; return; }
+      if (s.error) { el.innerHTML = `<p class="err">${esc(s.error)}</p>`; return; }
+      const rows = (s.matches || []).map((m, i) => `<tr class="stm" data-i="${i}" style="cursor:pointer"><td>${esc(m.seq)}</td><td>${esc(m.id)}</td><td class="muted">#${esc(m.obj)}</td><td>${esc(m.prev)} → ${esc(m.value)}</td><td class="muted">${esc(m.writer)}</td><td class="muted">${esc(m.where)}</td></tr>`).join('');
+      // recortado por tiempo: se sigue desde scannedTo y se suman las coincidencias nuevas
+      const more = s.truncated && s.scannedTo ? ` <button id="stsm">seguir buscando</button>` : '';
+      el.innerHTML = `<h3>Coincidencias en el historial (${esc(s.total ?? (s.matches || []).length)}${s.truncated ? ', recortado' : ''})${more}</h3><div class="scroll" style="max-height:30vh"><table>${rows || '<tr><td class=muted>sin coincidencias</td></tr>'}</table></div>`;
+      el.querySelectorAll('tr.stm').forEach((tr) => { tr.onclick = () => { const m = s.matches[+tr.dataset.i]; S.stHl = key(m.id, m.obj); openTl(m.id, m.obj, Math.max(0, m.seq - 1)); }; });
+      const mb = document.getElementById('stsm');
+      if (mb) mb.onclick = async () => {
+        try {
+          const n = await api(searchUrl(S.stSearchText, s.scannedTo));
+          S.stSearch = { ...n, matches: [...(s.matches || []), ...(n.matches || [])], first: [...(s.first || []), ...(n.first || []).filter((f) => !(s.first || []).some((o) => o.id === f.id))], total: (s.total || 0) + (n.total || 0) };
+        } catch (e) { setMsg(e.message); }
+        paintSearch();
+      };
+    }
+    function paintState() {
+      const el = document.getElementById('stl'); if (!el) return;
+      const st = S.st || {};
+      if (st.current && st.current.unavailable) { el.innerHTML = `<p class="muted">${esc(st.current.unavailable)}</p>`; return; }
+      if (st.current && st.current.error) { el.innerHTML = `<p class="err">${esc(st.current.error)}</p>`; return; }
+      const rows = stateRows(st.current, S.stFilter).map((r) => {
+        const k = key(r.id, r.obj), open = !!S.stOpen[k];
+        let tl = '';
+        if (open) {
+          const h = S.stHist[k];
+          const body = !h ? '<span class="muted">cargando…</span>' : h.error ? `<span class="err">${esc(h.error)}</span>`
+            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span>[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
+              + (h.truncated ? ` <button class="stmore" data-k="${esc(k)}">más</button>` : '');
+          tl = `<tr><td colspan=7>${body}</td></tr>`;
+        }
+        const ow = S.stOwn[k];
+        const owBody = !ow ? '' : ow.loading ? '<span class="muted">buscando quién lo tiene…</span>' : ow.unavailable ? `<span class="muted">${esc(ow.unavailable)}</span>` : ow.error ? `<span class="err">${esc(ow.error)}</span>`
+          : (ow.refs || []).map((x) => `<div>${esc(x.class)} <span class="muted">#${esc(x.handle)} · ${esc(x.kind)} · ${esc(x.via)}</span></div>`).join('') || '<span class="muted">sin referentes</span>';
+        if (ow) tl += `<tr><td colspan=7>${owBody}</td></tr>`;
+        return `<tr class="stt${S.stHl === k ? ' sel' : ''}" data-k="${esc(k)}" data-id="${esc(r.id)}" data-obj="${esc(r.obj)}" style="cursor:pointer"><td>${open ? '▾' : '▸'} ${esc(r.id)}</td><td class="muted">#${esc(r.obj)}</td><td>${esc(r.value)}</td><td>${esc(r.changes)}</td><td class="muted">${esc(hora(r.lastTs))}</td><td class="muted">${esc(r.writer)}</td><td><button class="sto" data-obj="${esc(r.obj)}" data-k="${esc(k)}">¿quién lo tiene?</button> <button class="stu" data-id="${esc(r.id)}"${ro ? ' disabled' : ''}>quitar</button></td></tr>${tl}`;
+      }).join('');
+      const l = st.list;
+      const fw = document.getElementById('stfw');
+      if (fw) {
+        fw.innerHTML = `<label title="StateFlow, LiveData y Compose State de la app"><input type="checkbox" id="stfwc"${l && l.frameworks ? ' checked' : ''}${ro ? ' disabled' : ''}> contenedores estándar</label>`;
+        const c = document.getElementById('stfwc');
+        if (c) c.onchange = async () => { try { await postAct('/api/state/frameworks', { on: c.checked ? '1' : '0' }); pollTab(); } catch (e) { setMsg(e.message); } };
+      }
+      const seen = new Set(stateRows(st.current, '').map((r) => r.id));
+      const terms = String(S.stFilter || '').toLowerCase().split(/\s+/).filter(Boolean);
+      const pend = ((l && l.watches) || []).filter((w) => !seen.has(w.id) && terms.every((t) => `${w.id} ${w.status}`.toLowerCase().includes(t)))
+        .map((w) => `<tr><td>${esc(w.id)}</td><td colspan=5 class="muted">${esc(w.status || 'pendiente')}</td><td><button class="stu" data-id="${esc(w.id)}"${ro ? ' disabled' : ''}>quitar</button></td></tr>`).join('');
+      const note = l && l.unavailable ? `<p class="muted">${esc(l.unavailable)}</p>` : l && l.error ? `<p class="err">${esc(l.error)}</p>` : '';
+      el.innerHTML = `${note}<table><tr><th>vigilado</th><th>obj</th><th>valor actual</th><th>cambios</th><th>última</th><th>escritor</th><th></th></tr>${rows}${pend}${rows || pend ? '' : '<tr><td colspan=7 class=muted>sin vigilancias (o nada coincide con el filtro)</td></tr>'}</table>`;
+      el.querySelectorAll('tr.stt').forEach((tr) => { tr.onclick = (ev) => {
+        if (ev.target.closest('button')) return;
+        const k = tr.dataset.k;
+        if (S.stOpen[k]) { delete S.stOpen[k]; paintState(); } else openTl(tr.dataset.id, tr.dataset.obj);
+      }; });
+      el.querySelectorAll('button.sto').forEach((b) => { b.onclick = () => openOwner(b.dataset.k, b.dataset.obj); });
+      el.querySelectorAll('button.stmore').forEach((b) => { b.onclick = () => { const h = S.stHist[b.dataset.k]; if (h) moreTl(b.dataset.k, h.next, true); }; });
+      el.querySelectorAll('button.stu').forEach((b) => { b.onclick = async () => { try { await postAct('/api/state/unwatch', { id: b.dataset.id }); pollTab(); } catch (e) { setMsg(e.message); } }; });
+    }
   },
 
   async Heap(fresh) {

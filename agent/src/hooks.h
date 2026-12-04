@@ -58,6 +58,9 @@ void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
 // true si un gancho sirvio una respuesta falsa (ForceEarlyReturn): el metodo ya volvio y no deben correr mas oyentes iv.
 bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+// Breakpoint en el hilo de CALL mientras corre el metodo pedido: solo dispara un gancho de categoria `state`
+// (contenedores; nunca capturas, intervencion ni otros). false = no habia ninguno (el disparo se cuenta como perdido).
+bool hooksOnStateBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
 // Tras un ForceEarlyReturn en la entrada de m (reglas de intervencion, fase 7): suelta la entrada guardada de ese marco
 // (su return* no va a disparar); se cuenta como descarte. Desde el mismo Breakpoint.
 void hooksForgetFrame(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m);
@@ -85,7 +88,7 @@ void hooksLogStats();
 // true si el gancho ya quedo "(no disponible)" (p. ej. entrada invalida): events.cpp no habilita su evento.
 bool hooksUnavailable(uint16_t id);
 
-// --- Categorias activables (fase 6): "async" arranca apagada; las demas siempre encendidas ---
+// --- Categorias activables (fase 6): "async" y "state" (STATE_FRAMEWORKS) arrancan apagadas; las demas siempre encendidas ---
 // Una entrada de una categoria apagada se arma igual (HOOK_DEF, Armed publicado) pero sin breakpoints.
 // Solo hilo servidor / VMInit, nunca un callback: bajo el lock de armado pone o quita los breakpoints de los armados de
 // la categoria (bpActionFor). Una categoria que no es activable se ignora.

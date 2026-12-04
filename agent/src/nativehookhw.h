@@ -24,6 +24,9 @@ struct HwHookInfo {
 
 // Devuelve la ranura (0..kNhookSlots-1) o -1 con `err` en espanol.
 int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc, std::string& err);
+// Watchpoint de ESCRITURA de `len` (1, 2, 4 u 8) bytes en las mismas ranuras y con el mismo lector; cada muestra va a
+// stateHwHit. No cuenta en hwHookInstalled (no es un gancho: nativeHookClearAll no lo quita). Ranura o -1 con `err`.
+int hwWatchSet(uint64_t addr, uint8_t len, uint16_t wireId, const std::string& desc, std::string& err);
 bool hwHookClear(int slot);
 void hwHookList(std::vector<HwHookInfo>& out);
 size_t hwHookInstalled() noexcept;

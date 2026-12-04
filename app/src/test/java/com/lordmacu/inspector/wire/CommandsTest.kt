@@ -66,6 +66,19 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.modules(0) }
     }
 
+    @Test fun stateWatchGolden() {
+        assertArrayEquals(hex("170000009f010000000003000000" + "4c613b" + "0100000078" + "00000000" + "01"), Commands.stateWatch(1, "La;", "x", "", true))
+    }
+
+    @Test fun stateFrameworksGolden() {
+        assertArrayEquals(hex("06000000a10300000001"), Commands.stateFrameworks(3, true))
+        assertArrayEquals(hex("06000000a10300000000"), Commands.stateFrameworks(3, false))
+    }
+
+    @Test fun stateUnwatchGolden() {
+        assertArrayEquals(hex("07000000a0020000000070"), Commands.stateUnwatch(2, 0x7000))
+    }
+
     @Test fun nativeHookCommands() {
         // SET: u32 reqId, str modulo, str loc, u16 maxHits, str dumpSpec
         assertArrayEquals(
@@ -189,5 +202,12 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.call(1, false, false, "L" + "a".repeat(4096), "m", "()V", 0, 0, emptyList()) }
         assertThrows(IllegalArgumentException::class.java) { Commands.classMethods(0, "La;", false) }
         assertThrows(IllegalArgumentException::class.java) { Commands.classMethods(1, "a".repeat(4097), false) }
+    }
+
+    @Test fun stateWatchNativeGolden() {
+        assertArrayEquals(hex("21000000 9f 01000000 01 07000000 6c6962782e736f 1000000000000000 04000000 00000000"),
+            Commands.stateWatchNative(1, "libx.so", 0x10, 4, true, 0))
+        assertArrayEquals(hex("1a000000 9f 02000000 02 00000000 00100000f7ffffff 40000000 64000000"),
+            Commands.stateWatchNative(2, "", -0x8FFFFF000L, 64, false, 100))
     }
 }

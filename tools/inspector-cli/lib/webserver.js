@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { ops, encIv } from './ops.js';
+import { ops, encIv, unavailableOf } from './ops.js';
 import { LIMITS } from './compact.js';
 import { query, verifyPeer, runAdb, InspectorError } from './transport.js';
 
@@ -73,6 +73,34 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       const text = p.get('text'); if (!text) return { status: 400, error: 'falta text' };
       const { parts } = ops.findValue(pkg, text, 'all', { session: sess, heapMax: LIMITS.heapObjects });
       return { ops: Object.entries(parts).map(([key, req]) => ({ key, req })) };
+    }
+    if (G && r[0] === 'state' && r.length === 1) return { ops: [{ key: 'current', req: ops.stateCurrent(pkg, sess) }, { key: 'list', req: ops.stateList(pkg) }] };
+    if (G && r[0] === 'state' && r[1] === 'history') {
+      const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
+      return one(ops.stateHistory(pkg, id, { session: sess, obj: p.get('obj') || undefined, after: p.get('after') || undefined, limit: p.get('limit') || undefined }));
+    }
+    if (G && r[0] === 'state' && r[1] === 'search') {
+      const text = p.get('text'); if (!text) return { status: 400, error: 'falta text' };
+      return one(ops.stateSearch(pkg, text, { session: sess, ci: p.get('ci') === '1', after: p.get('after') || undefined, limit: p.get('limit') || undefined }));
+    }
+    if (P && r[0] === 'state' && (r[1] === 'watch' || r[1] === 'unwatch')) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      if (r[1] === 'watch') { const t = p.get('target'); if (!t) return { status: 400, error: 'falta target' }; return one(ops.stateWatch(pkg, t, { initial: p.get('initial') === '1' })); }
+      const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
+      return one(ops.stateUnwatch(pkg, id));
+    }
+    if (P && r[0] === 'state' && r[1] === 'watch-native') {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      const t = p.get('target'), len = p.get('len'); if (!t || !len) return { status: 400, error: 'falta target o len' };
+      return one(ops.stateWatchNative(pkg, t, len, { hw: p.get('hw') === '1', poll: p.get('poll') || undefined }));
+    }
+    if (P && r[0] === 'state' && r[1] === 'frameworks') {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      return one(ops.stateFrameworks(pkg, p.get('on') === '1'));
+    }
+    if (G && r[0] === 'referrers' && r.length === 1) {
+      const ref = p.get('ref'); if (!ref) return { status: 400, error: 'falta ref' };
+      return one(ops.stateOwner(pkg, ref));
     }
     if (G && r[0] === 'intervene' && r.length === 1) {
       return { ops: [
@@ -191,7 +219,7 @@ export function startWeb({ serial, getSerial = async () => serial, readOnly = fa
         const out = {};
         for (const { key, req } of routed.ops) {
           try { out[key] = await ask(serial, verify, req); }
-          catch (e) { out[key] = { error: e instanceof InspectorError ? e.message : String(e?.message ?? e) }; }
+          catch (e) { out[key] = (e instanceof InspectorError && unavailableOf(e, req.line)) || { error: e instanceof InspectorError ? e.message : String(e?.message ?? e) }; }
         }
         return json(rs, 200, out);
       }

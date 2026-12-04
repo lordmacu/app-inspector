@@ -266,3 +266,92 @@ TEST_CASE("sin hooks.iv cada comando de intervencion contesta REPLY_STATUS 2") {
   close(cli[0]);
   close(cli[1]);
 }
+
+namespace {
+insp::StateCmd gState;
+int gStateN = 0;
+void onState(const insp::StateCmd& c) { gState = c; gStateN++; }
+}  // namespace
+
+TEST_CASE("0x9F/0xA0 llegan a hooks.state; mal formado corta") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.state = onState;
+  std::vector<uint8_t> f = hex("17000000 9f 01000000 00 03000000 4c613b 01000000 78 00000000 01");  // = protocol.md
+  for (const char* x : {"07000000 a0 02000000 0070", "07000000 a0 00000000 0070", "07000000 a0 03000000 0070"}) {
+    auto v = hex(x);  // el de reqId 0 corta: el ultimo no se lee
+    f.insert(f.end(), v.begin(), v.end());
+  }
+  gStateN = 0;
+  feed(f, h);
+  CHECK(gStateN == 2);
+  CHECK(gState.type == insp::CMD_STATE_UNWATCH);
+  CHECK(gState.reqId == 2);
+  CHECK(gState.watchId == 0x7000);
+}
+
+TEST_CASE("STATE_WATCH bien enmarcado con campo invalido: REPLY_STATUS 6 y la conexion sigue") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.state = onState;
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  // campo "a.b" (reqId 5), luego un STATE_UNWATCH valido (reqId 6) que debe llegar a hooks.state
+  auto f = hex("19000000 9f 05000000 00 03000000 4c613b 03000000 612e62 00000000 00");
+  auto u = hex("07000000 a0 06000000 0070");
+  f.insert(f.end(), u.begin(), u.end());
+  gStateN = 0;
+  feed(f, h);
+  CHECK(gStateN == 1);
+  CHECK(gState.reqId == 6);
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  std::vector<uint8_t> in;
+  const auto want = hex("0c 05000000 06");  // REPLY_STATUS: reqId 5, estado 6
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::search(in.begin(), in.end(), want.begin(), want.end()) == in.end() && std::chrono::steady_clock::now() < until) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(sv[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+  }
+  CHECK(std::search(in.begin(), in.end(), want.begin(), want.end()) != in.end());
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  close(sv[0]);
+  close(sv[1]);
+}
+
+TEST_CASE("sin hooks.state STATE_WATCH contesta REPLY_STATUS 2 con su reqId") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  feed(hex("17000000 9f 01000000 00 03000000 4c613b 01000000 78 00000000 01"), h);
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  std::vector<uint8_t> in;
+  const auto want = hex("22000000 0c 01000000 02 00000000 0000000000000000 0c000000 6e6f20736f706f727461646f");
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::search(in.begin(), in.end(), want.begin(), want.end()) == in.end() && std::chrono::steady_clock::now() < until) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(sv[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+  }
+  CHECK(std::search(in.begin(), in.end(), want.begin(), want.end()) != in.end());
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  close(sv[0]);
+  close(sv[1]);
+}

@@ -568,6 +568,38 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         }
     }
 
+    /**
+     * Ganchos de [category] con `minSeq <= seq < beforeSeq` del más nuevo al más viejo, como máximo [limit] (<= 128:
+     * un CursorWindow son ~2 MB); [hookId]/[objId] filtran por gancho y objeto. Para leer "lo último" sin cargar la sesión.
+     */
+    fun hooksBefore(sessionId: Long, beforeSeq: Long, minSeq: Long, limit: Int, category: String, hookId: Int? = null, objId: Long? = null): List<HookRow> {
+        val n = limit.coerceIn(0, 128)
+        if (n == 0) return emptyList()
+        val args = arrayListOf("$sessionId", category, "$minSeq", "$beforeSeq")
+        var extra = ""
+        if (hookId != null) { extra += " AND hook_id=?"; args += "$hookId" }
+        if (objId != null) { extra += " AND obj_id=?"; args += "$objId" }
+        return readableDatabase.rawQuery(
+            // Con hookId, por (session_id, hook_id, seq): un gancho sin eventos recientes no recorre toda la categoría (I5).
+            "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM ${if (hookId != null) "hooks INDEXED BY idx_hooks_session_hook_seq" else hooksFrom(category)} " +
+                "WHERE session_id=? AND category=? AND seq>=? AND seq<?$extra ORDER BY seq DESC LIMIT $n",
+            args.toTypedArray(),
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(HookRow(c.getLong(0), AgentMessage.Hook(c.getLong(1), c.getInt(2), c.getInt(3), c.getInt(4), c.getLong(5), ValueCodec.decodeList(c.getBlob(6)))))
+                }
+            }
+        }
+    }
+
+    /** Ids de [category] con al menos un evento: una sola consulta, un EXISTS por definición sobre (session_id, hook_id, seq). */
+    fun hookIdsWithEvents(sessionId: Long, category: String): Set<Int> = readableDatabase.rawQuery(
+        "SELECT d.hook_id FROM hook_defs d WHERE d.session_id=? AND d.category=? AND EXISTS " +
+            "(SELECT 1 FROM hooks h INDEXED BY idx_hooks_session_hook_seq WHERE h.session_id=d.session_id AND h.hook_id=d.hook_id)",
+        arrayOf("$sessionId", category),
+    ).use { c -> buildSet { while (c.moveToNext()) add(c.getInt(0)) } }
+
     /** Fija el plan del filtro por categoría al índice (session_id, category, seq): sin TEMP B-TREE ni escaneo. */
     internal fun hooksFrom(category: String?) = if (category != null) "hooks INDEXED BY idx_hooks_session_cat_seq" else "hooks"
 

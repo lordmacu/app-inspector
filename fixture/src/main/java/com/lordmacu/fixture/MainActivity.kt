@@ -56,6 +56,9 @@ class MainActivity : Activity() {
             Thread({ com.lordmacu.fixture.iv.IvScenario(secs).run() }, "fx-iv").start()
             return
         }
+        if (sc == "estado") { val n = intent.getIntExtra("n", 10_000); Thread({ com.lordmacu.fixture.estado.EstadoScenario.run(n) { Log.i("fixture", it) } }, "fx-estado").start(); return }
+        if (sc == "estado-contenedores") { Thread({ com.lordmacu.fixture.estado.EstadoScenario.runContenedores { Log.i("fixture", it) } }, "fx-estado-cont").start(); return }
+        if (sc == "estado-nativo") { Thread({ com.lordmacu.fixture.estado.EstadoNativo.run { Log.i("fixture", it) } }, "fx-estado-nativo").start(); return }
         if (com.lordmacu.fixture.mem.MemScenario.run(sc) { Log.i("fixture", it) }) return
         run {
             Thread {

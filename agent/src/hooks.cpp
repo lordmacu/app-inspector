@@ -31,6 +31,8 @@
 #include "objcopy_jni.h"
 #include "ratelimit.h"
 #include "sig.h"
+#include "statecore.h"
+#include "statewatch.h"
 #include "values.h"
 #include "wire.h"
 
@@ -74,6 +76,8 @@ struct Armed {
   std::atomic<bool> bpOn{false};
   uint8_t iv = 0;              // papel en las reglas de red (fase 7, ivRole): solo ganchos fijos
   uint8_t alpn = 0;            // kIvAlpn: 0 setSSLParameters, 1 setApplicationProtocols, 2 setAlpnProtocols
+  bool state = false;          // categoria state (contenedor): objId = etiqueta de this, escritor y agrupador de estado
+  uint16_t stateKey = 0;       // ranura cuya id es la clave del agrupador (stateKeySlot: misma para el mismo nombre)
 };
 
 // Tope por segundo de cada gancho async (por metodo armado): medido en Kino, ver
@@ -418,6 +422,8 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   a->wantId = h.onEntry.has(StepOp::ThisId) || h.onEntry.has(StepOp::IdField) || h.onReturn.has(StepOp::ThisId) ||
               h.onReturn.has(StepOp::IdField);
   if (id < gCount) a->iv = ivRole(h);
+  a->state = std::strcmp(h.category, kStateCategory) == 0;
+  if (a->state) a->stateKey = static_cast<uint16_t>(stateKeySlot(gTable, slotCount(), id));
   if (a->iv == kIvAlpn) a->alpn = std::strcmp(h.method, "setSSLParameters") == 0 ? 0 : std::strcmp(h.method, "setApplicationProtocols") == 0 ? 1 : 2;
   const Step* idf = findStep(h.onEntry, StepOp::IdField);
   if (!idf) idf = findStep(h.onReturn, StepOp::IdField);
@@ -1096,6 +1102,10 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   Cost cost(kCostEmit);
   int nv = 0;
   for (uint8_t i = 0; i < ex.n; i++) if (!isIdStep(ex.steps[i].op)) nv++;
+  if (c.a->state) {  // como los campos: el agrupador guarda una copia por objeto
+    c.maxStr = std::min<size_t>(c.maxStr, kStateMaxStr);
+    c.maxBytes = std::min<size_t>(c.maxBytes, kStateMaxStr);
+  }
   c.maxStr = hookValueCap(c.maxStr, c.a->nVar[phase], kHookRingBytes);
   c.maxBytes = hookValueCap(c.maxBytes, c.a->nVar[phase], kHookRingBytes);
   size_t cap = std::max(c.maxStr, c.maxBytes);
@@ -1114,6 +1124,16 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
     else writeReturnStep(c, w, f, i, s, *site, saved);
   }
   w.end();
+  if (c.a->state && phase == 0) {  // contenedor: sale como cambio, con el llamador real, y solo por el agrupador de estado
+    {
+      LocalFrame lf(c.jni);  // la clase del llamador (stateMethodText) se suelta enseguida
+      stateContainerFrame(f, stateCallerText(c.ti, c.th));
+    }
+    if (!stateCoalescer().offer(hookWireId(c.a->stateKey, gCount), objId, nowNanos(), f, stateEmitHooks))
+      countDropped(Channel::Hooks, DropWhy::HotCap);
+    releaseHookFrameIfBig();
+    return;
+  }
   bool net = (gTable[c.a->hook].flags & kHookConn) != 0;
   // Red: una lectura/escritura sin bytes (EOF, handshake del SSLEngine, 0 consumidos) no es trafico: no se emite.
   if (net && c.bytesTotal == 0) { releaseHookFrameIfBig(); return; }
@@ -1401,6 +1421,11 @@ void onEntry(Ctx& c, const HookSpec& h) {
     }
   }
   if (served) { c.forced = true; return; }
+  if (c.a->state && !skip) {  // la misma identidad (etiqueta JVMTI) que las vigilancias de campos; 0 si es estatico
+    LocalFrame lf(c.jni);
+    jobject self = nullptr;
+    if (lf.ok && thisObject(c, self)) objId = static_cast<uint64_t>(stateTag(c.ti, self));
+  }
   if (tracked) {
     Saved s{};
     s.depth = depth;
@@ -2145,6 +2170,14 @@ bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
   return false;
 }
 
+bool hooksOnStateBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
+  if (!gTable) return false;
+  const Armed* a = findArmed(m);
+  if (!a || !a->state) return false;
+  fireArmed(ti, jni, th, a, loc);  // la categoria state solo admite pasos de entrada: nunca devuelve antes
+  return true;
+}
+
 uint64_t hookNowNanos() { return nowNanos(); }
 
 void hooksSetIntervene(bool on) { gIntervene = on; }
@@ -2276,7 +2309,7 @@ struct Toggle {
   const char* name;
   std::atomic<bool> on;
 };
-Toggle gToggles[] = {{"async", {false}}};  // las demas categorias no se apagan
+Toggle gToggles[] = {{"async", {false}}, {"state", {false}}};  // las demas categorias no se apagan
 
 Toggle* toggleFor(const char* category) {
   for (Toggle& t : gToggles)

@@ -18,8 +18,25 @@ export const encIv = (s) => (s === undefined || s === null ? s : [...Buffer.from
   .map((b) => (/[A-Za-z0-9._+:\/=,@$-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join(''));
 
 // Texto libre (find-value, heap-text, captures --text): el servidor solo acepta [A-Za-z0-9._+-] y %XX (TEXT_TOKEN).
-export const encText = (s) => [...Buffer.from(String(s), 'utf8')]
-  .map((b) => (/[A-Za-z0-9._+-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join('');
+export const enc = (s, keep) => [...Buffer.from(String(s), 'utf8')]
+  .map((b) => (keep.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join('');
+export const encText = (s) => enc(s, /[A-Za-z0-9._+-]/);
+// Ids de estado (clase.campo, con `*` y `:` codificados): igual que decodeStateId del Inspector.
+export const encStateId = (s) => enc(s, /[A-Za-z0-9._$+-]/);
+
+// Texto de búsqueda ya codificado; un tope común para find-value y state search.
+const searchText = (text) => {
+  const t = encText(text);
+  if (t.length > 300) throw new InspectorError('el texto es demasiado largo una vez codificado (máx. 300 caracteres codificados; con acentos o símbolos usa un texto más corto)', 2);
+  return t;
+};
+
+/** Única detección de «esta versión no soporta/rechazó el pedido» (cruda `pedido no válido`, o ya traducida por CLI/MCP): {unavailable: motivo} o null. */
+export const unavailableOf = (e, line = '') => {
+  if (!(e instanceof InspectorError) || e.code !== 4) return null;
+  if (e.message === 'pedido no válido') return { unavailable: `esta versión del Inspector no soporta o no acepta ${line.split(' ')[0]}` };
+  return e.unsupported || /^esta versión del Inspector no soporta o no acepta /.test(e.message) ? { unavailable: e.message } : null;
+};
 
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
 export const ops = {
@@ -40,20 +57,37 @@ export const ops = {
     line('native-hook', pkg, 'set', module, loc, opt('max-hits', maxHits), opt('dump', dump), hw && '--hw'),
   nativeHookList: (pkg) => line('native-hook', pkg, 'list'),
   nativeHookClear: (pkg, id) => line('native-hook', pkg, 'clear', String(id)),
+  stateCurrent: (pkg, session = 'live') => line('state', pkg, String(session)),
+  stateList: (pkg) => line('state', pkg, 'list'),
+  stateWatch: (pkg, target, { initial } = {}) => line('state', pkg, 'watch', encStateId(target), initial && '--initial'),
+  // hw (1/2/4/8 alineado) y poll (>=20 ms, por defecto 100 en el Inspector) son excluyentes; el rango lo valida quien lo recibe.
+  stateWatchNative: (pkg, target, len, { hw, poll } = {}) => {
+    if (hw && poll !== undefined && poll !== null) throw new InspectorError('--hw y --poll son excluyentes', 2);
+    if (!/^[1-9][0-9]*$/.test(String(len ?? ''))) throw new InspectorError('watch-native necesita <len> (bytes)', 2);
+    return line('state', pkg, 'watch-native', target, String(len), hw && '--hw', opt('poll', poll));
+  },
+  stateUnwatch: (pkg, id) => line('state', pkg, 'unwatch', encStateId(id)),
+  stateFrameworks: (pkg, on) => line('state', pkg, 'frameworks', on ? 'on' : 'off'),
+  stateOwner: (pkg, obj) => line('referrers', pkg, encIv(String(obj).replace(/^#/, ''))),
+  stateHistory: (pkg, id, { session = 'live', obj, after, limit } = {}) =>
+    line('state-history', pkg, String(session), encStateId(id), opt('obj', obj), opt('after', after), opt('limit', limit)),
+  // after = scannedTo de una respuesta recortada: sigue la búsqueda desde ahí
+  stateSearch: (pkg, text, { session = 'live', ci, after, limit } = {}) =>
+    line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
     ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s
   }),
-  // `all` = origen + texto en el heap + capturas (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable
+  // `all` = origen + texto en el heap + capturas + estado (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable
   // Única fuente de la gramática de find-value (CLI, MCP y panel): sesión explícita y texto %XX (TEXT_TOKEN del servidor).
-  findValue: (pkg, text, where = 'all', { session = 'live', heapMax = 50, captureLimit = 20 } = {}) => {
-    if (!['all', 'trace', 'heap', 'captures'].includes(where)) throw new InspectorError(`--where no válido: ${where}`, 2);
-    const t = encText(text);
-    if (t.length > 300) throw new InspectorError('el texto es demasiado largo una vez codificado (máx. 300 caracteres codificados; con acentos o símbolos usa un texto más corto)', 2);
+  findValue: (pkg, text, where = 'all', { session = 'live', heapMax = 50, captureLimit = 20, stateLimit = 20 } = {}) => {
+    if (!['all', 'trace', 'heap', 'captures', 'state'].includes(where)) throw new InspectorError(`--where no válido: ${where}`, 2);
+    const t = searchText(text);
     const parts = {
       origin: line('find-value', pkg, String(session), t),
       heap: line('heap-text', pkg, t, '--max', String(heapMax)),
       captures: line('captures', pkg, '--session', String(session), '--text', t, '--limit', String(captureLimit)),
+      state: line('state-search', pkg, String(session), t, '--limit', String(stateLimit)),
     };
     if (where === 'all') return { parts };
     const k = where === 'trace' ? 'origin' : where;

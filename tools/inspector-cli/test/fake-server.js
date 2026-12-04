@@ -8,7 +8,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const PKG = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const KNOWN = ['screen', 'ui', 'launch', 'mapping', 'apps', 'trace', 'events', 'net', 'net-get', 'get', 'methods', 'call', 'allow-call',
   'sessions', 'find-value', 'heap-text', 'captures', 'capture-get', 'heap', 'object', 'statics', 'referrers', 'bp', 'rule', 'net-rule', 'iv',
-  'summary', 'bookmarks', 'taps', 'profile', 'jank', 'diff', 'exceptions', 'follow'];
+  'summary', 'bookmarks', 'taps', 'profile', 'jank', 'diff', 'exceptions', 'follow', 'state', 'state-history', 'state-search'];
 const REAL_PHASE3 = ['screen', 'ui', 'launch', 'mapping']; // el servidor real solo hace split(' ') con estos
 const VERSION_TOKEN = /^[A-Za-z0-9._+%-]{1,200}$/;
 

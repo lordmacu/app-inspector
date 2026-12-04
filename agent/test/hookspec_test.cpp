@@ -304,3 +304,14 @@ TEST_CASE("lineas dinamicas de corrutinas (AsyncHookPlanner): parsean con catego
   REQUIRE(run.onReturn.n == 1);
   CHECK(run.onReturn.steps[0].op == StepOp::ThisId);
 }
+
+TEST_CASE("categoria state: solo pasos de entrada (los presets de contenedores parsean)") {
+  HookSpec h{};
+  std::string err;
+  REQUIRE_MESSAGE(parseHookLine("Lkotlinx/coroutines/flow/StateFlowImpl;|setValue|(Ljava/lang/Object;)V|state|state.flow|arg0,this|",
+                                h, err), err);
+  CHECK(std::string(h.category) == kStateCategory);
+  CHECK(h.onEntry.n == 2);
+  CHECK_FALSE(parseHookLine("Lx/A;|m|()I|state|state.x|this|ret", h, err));
+  CHECK(err == "la categoria state solo admite pasos de entrada");
+}

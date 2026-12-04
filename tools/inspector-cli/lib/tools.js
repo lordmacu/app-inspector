@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops, encIv, launchAndWait } from './ops.js';
+import { ops, enc, encText, encIv, unavailableOf, launchAndWait } from './ops.js';
 import { InspectorError, listDevices } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
@@ -14,9 +14,6 @@ const sess = (s) => String(s ?? 'live');
 const usage = (m) => new InspectorError(m, 2);
 
 // Texto libre y clases viajan con %XX en los comandos de memoria : los bytes UTF-8 fuera de `keep` se codifican.
-const enc = (s, keep) => [...Buffer.from(String(s), 'utf8')]
-  .map((b) => (keep.test(String.fromCharCode(b)) ? String.fromCharCode(b) : '%' + b.toString(16).toUpperCase().padStart(2, '0'))).join('');
-const encText = (s) => enc(s, /[A-Za-z0-9._+-]/);
 const encClass = (s) => enc(s, /[A-Za-z0-9_.$-]/);
 const encRef = (r) => (r.includes('@') ? `${encClass(r.slice(0, r.lastIndexOf('@')))}@${r.slice(r.lastIndexOf('@') + 1)}` : r);
 const MAXI = 2147483647;
@@ -209,8 +206,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'events', sess(a.session), ...val('category', a.category),
         ...val('after', a.after), ...val('limit', a.limit ?? LIMITS.traceDefault)))),
     def('inspector_find_value', 'Buscar un valor',
-      'Busca un texto y devuelve { origin, heap, captures }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
-      { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures']).optional() },
+      'Busca un texto y devuelve { origin, heap, captures, state }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen, state = campos de estado en vivo que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
+      { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures', 'state']).optional() },
       RO, async (a, ctx) => {
         const { parts } = ops.findValue(a.pkg, a.text, a.where ?? 'all', { session: sess(a.session), heapMax: LIMITS.heapObjects });
         const keys = Object.keys(parts);
@@ -218,10 +215,40 @@ export function toolDefinitions({ readOnly = false } = {}) {
         for (const k of keys) {
           try { out[k] = await send(ctx, parts[k]); } catch (e) {
             if (!(e instanceof InspectorError)) throw e;
-            out[k] = e.unsupported ? { unavailable: e.message } : { error: e.message };
+            out[k] = unavailableOf(e, parts[k].line) ?? { error: e.message };
           }
         }
         return out;
+      }),
+    def('inspector_state', 'Estado en vivo',
+      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
+      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native']),
+        len: z.number().int().min(1).max(4096).optional().describe('watch-native: bytes a vigilar (1..4096; con hw solo 1/2/4/8 alineado)'),
+        hw: z.boolean().optional().describe('watch-native: watchpoint de hardware (con escritor); excluyente con poll'),
+        poll: z.number().int().min(20).max(60000).optional().describe('watch-native: sondeo cada N ms (por defecto 100)'),
+        on: z.boolean().optional().describe('frameworks: true activa los contenedores estándar (StateFlow/LiveData/Compose) de la app, false los apaga'),
+        target: z.string().min(1).max(300).optional().describe('watch: Clase.campo o Clase.*; unwatch/history: id de la vigilancia (el de list/current)'),
+        initial: z.boolean().optional(), session, obj: z.number().int().positive().optional(),
+        after: z.number().int().min(0).max(MAXI).optional(),
+        limit: z.number().int().min(1).max(2000).optional().describe('history: 1..2000; search: 1..500'),
+        text: z.string().min(1).max(128).optional(), ci: z.boolean().optional() }, ACT,
+      (a, ctx) => {
+        if (ctx.readOnly && (a.action === 'watch' || a.action === 'watch-native' || a.action === 'unwatch' || a.action === 'frameworks')) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
+        const need = (v, what) => { if (v === undefined) throw usage(`state ${a.action} necesita ${what}`); return v; };
+        const s = sess(a.session);
+        switch (a.action) {
+          case 'current': return send(ctx, ops.stateCurrent(a.pkg, s));
+          case 'list': return send(ctx, ops.stateList(a.pkg));
+          case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial }));
+          case 'watch-native': return send(ctx, ops.stateWatchNative(a.pkg, need(a.target, 'target'), need(a.len, 'len'), { hw: a.hw, poll: a.poll }));
+          case 'unwatch': return send(ctx, ops.stateUnwatch(a.pkg, need(a.target, 'target')));
+          case 'frameworks': return send(ctx, ops.stateFrameworks(a.pkg, need(a.on, 'on')));
+          case 'owner': return send(ctx, ops.stateOwner(a.pkg, need(a.obj, 'obj')));
+          case 'history': return send(ctx, ops.stateHistory(a.pkg, need(a.target, 'target'), { session: s, obj: a.obj, after: a.after, limit: a.limit }));
+          default:
+            if (a.limit > 500) throw usage('state search: limit máximo 500');
+            return send(ctx, ops.stateSearch(a.pkg, need(a.text, 'text'), { session: s, ci: a.ci, after: a.after, limit: a.limit }));
+        }
       }),
     def('inspector_screen', 'Pantalla actual',
       'Devuelve la pantalla/actividad actual de la app, los spans recientes y los toques.', { pkg }, RO, (a, ctx) => send(ctx, ops.screen(a.pkg))),

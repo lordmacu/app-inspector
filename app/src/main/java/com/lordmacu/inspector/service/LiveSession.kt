@@ -9,6 +9,9 @@ enum class SessionState { STARTING, RECORDING, ENDED, FAILED, DISCONNECTED }
  */
 data class CaptureLive(val state: Int? = null, val omitted: Long = 0, val trimmed: Long = 0, val stored: Long = 0, val note: String? = null)
 
+/** Estado de una vigilancia de campo en la conexión actual. [note]: "instalada", "se armará al cargar su clase" o el error. */
+data class StateLive(val watchId: Int? = null, val note: String? = null)
+
 data class LiveSession(
     val pkg: String,
     val sessionId: Long,
@@ -39,4 +42,8 @@ data class LiveSession(
     val nativeLibs: List<com.lordmacu.inspector.wire.NativeLib> = emptyList(),
     /** Capturas de objetos por nombre de gancho: estado, omitidas y recortadas (visibles para el usuario). */
     val captures: Map<String, CaptureLive> = emptyMap(),
+    /** Vigilancias de campo por [com.lordmacu.inspector.state.StateWatch.key]. */
+    val stateWatches: Map<String, StateLive> = emptyMap(),
+    /** Resumen de los contenedores estándar pedidos ("Contenedores: 3 instalados…"); null = interruptor apagado o sin respuesta aún. */
+    val stateFrameworks: String? = null,
 )

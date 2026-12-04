@@ -97,6 +97,8 @@ class InspectorService : Service() {
             captureConfigs = ::captureConfigs,
             allowIntervene = { pkg -> InspectorSettings.getInstance(applicationContext).intervene(pkg).first() },
             storeFor = ::storeFor,
+            stateConfig = ::stateConfig,
+            perfOn = { com.lordmacu.inspector.daemon.DaemonClient().perf(true) },
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live
@@ -123,6 +125,14 @@ class InspectorService : Service() {
 
     /** Guarda las configuraciones; devuelve cuántas quedaron fuera por el tope de 32 (la UI debe decirlo). Aplican al siguiente lanzamiento o reconexión. */
     fun saveCaptureConfigs(pkg: String, list: List<CaptureConfig>): Int = CaptureConfigStore.save(captureDir, pkg, list)
+
+    private val stateDir by lazy { File(filesDir, "state") }
+
+    /** Vigilancias de estado de [pkg] (nombres reales, como mucho 32). */
+    fun stateConfig(pkg: String): com.lordmacu.inspector.state.StateConfig = com.lordmacu.inspector.state.StateConfigStore.load(stateDir, pkg)
+
+    /** Guarda las vigilancias; devuelve cuántas quedaron fuera por el tope de 32. Aplican al siguiente lanzamiento o reconexión (o ya, con [stateWatchNow]). */
+    fun saveStateConfig(pkg: String, c: com.lordmacu.inspector.state.StateConfig): Int = com.lordmacu.inspector.state.StateConfigStore.save(stateDir, pkg, c)
 
     /** Capturas guardadas de una sesión con nombres reales (bloqueante: usar fuera del hilo principal). */
     fun captureRepo(pkg: String, sessionId: Long, version: String): CaptureRepo {
@@ -151,6 +161,10 @@ class InspectorService : Service() {
     }
     /** Manda ya un gancho de captura nuevo (ver [SessionController.addCapture]). */
     fun addCapture(pkg: String, cfg: CaptureConfig) = controller.addCapture(pkg, cfg)
+    /** Arma/quita ya una vigilancia en la sesión viva (ver [SessionController.stateWatchNow]). */
+    suspend fun stateWatchNow(pkg: String, w: com.lordmacu.inspector.state.StateWatch) = controller.stateWatchNow(pkg, w)
+    suspend fun stateUnwatchNow(pkg: String, key: String) = controller.stateUnwatchNow(pkg, key)
+    suspend fun stateFrameworksNow(pkg: String, on: Boolean) = controller.stateFrameworksNow(pkg, on)
     fun saveMapping(pkg: String, version: String, input: java.io.InputStream, max: Long) = mappings.save(pkg, version, input, max)
 
     /** Un solo intento: si el socket abstracto existe, la app sigue viva (el agente lo cierra al morir). */

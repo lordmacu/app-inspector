@@ -95,6 +95,8 @@ void emitterSetTick(void (*fn)()) noexcept;
 // HOOK de resumen [INT omitidas, INT recortadas] de los ganchos capture cuyos contadores cambiaron sin captura nueva
 // (ella misma se limita a una vez por segundo). La registra el motor de ganchos. nullptr = nada.
 void emitterSetCaptureSummaries(void (*fn)(std::vector<uint8_t>& out)) noexcept;
+// Estado en vivo: igual, para vaciar el agrupador de estado (agrupados=N) en cada vuelta. nullptr = nada.
+void emitterSetStateFlush(void (*fn)(std::vector<uint8_t>& out)) noexcept;
 
 // Cota del registro de HOOK_DEF (suma de los largos de las tramas registradas).
 constexpr size_t kHookDefRegistryBytes = 1u << 20;
