@@ -119,3 +119,14 @@ TEST_CASE("stateEmitHooks usa el destino inyectado") {
   stateSetEmitHooksForTest(nullptr);
   CHECK(out.size() == 1);
 }
+
+TEST_CASE("coalescer: un now que retrocede se trata como dentro de la ventana") {
+  StateCoalescer co; std::vector<std::vector<uint8_t>> out;
+  StateSink sink = [&](const uint8_t* p, size_t n) { out.emplace_back(p, p + n); return true; };
+  for (int i = 1; i <= 50; i++) { auto f = hookWithInt(0x7000, 1, i); co.offer(0x7000, 1, 1000000000ull + i, f, sink); }
+  CHECK(out.size() == 50);
+  auto f = hookWithInt(0x7000, 1, 51); co.offer(0x7000, 1, 500, f, sink);  // reloj leido antes, llega tarde
+  CHECK(out.size() == 50);  // no abre ventana nueva
+  co.flush(400, sink);       // el reloj del emisor tambien va atrasado
+  CHECK(out.size() == 50);
+}

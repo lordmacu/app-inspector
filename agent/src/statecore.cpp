@@ -17,6 +17,8 @@ void fix(std::vector<uint8_t>& f) {
   uint32_t len = uint32_t(f.size() - 4);
   for (int i = 0; i < 4; i++) f[i] = uint8_t(len >> (8 * i));
 }
+// un now leido antes de tomar el candado puede llegar atrasado: no envuelve, cuenta como dentro de la ventana
+uint64_t elapsed(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 std::atomic<bool (*)(const uint8_t*, size_t)> gEmitOverride{nullptr};
 }  // namespace
 
@@ -85,7 +87,7 @@ bool StateCoalescer::offer(uint16_t watch, uint64_t obj, uint64_t now, std::vect
   std::lock_guard<std::mutex> g(mu_);
   Slot* s = find(watch, obj, now);
   if (!s) return false;
-  if (now - s->winStart >= kStateWindowNs) {  // ventana nueva: antes, la pendiente de la anterior
+  if (elapsed(now, s->winStart) >= kStateWindowNs) {  // ventana nueva: antes, la pendiente de la anterior
     if (s->pendN) {
       hookFrameAppendInt(s->pending, int32_t(s->pendN - 1));
       sink(s->pending.data(), s->pending.size());
@@ -94,7 +96,7 @@ bool StateCoalescer::offer(uint16_t watch, uint64_t obj, uint64_t now, std::vect
     s->winStart = now;
     s->count = 0;
   }
-  s->lastNs = now;
+  if (now > s->lastNs) s->lastNs = now;
   if (s->count < kStatePerSec) {
     s->count++;
     hookFrameAppendInt(f, 0);
@@ -109,11 +111,11 @@ void StateCoalescer::flush(uint64_t now, const StateSink& sink) {
   std::lock_guard<std::mutex> g(mu_);
   for (Slot& s : slots_) {
     if (!s.used) continue;
-    if (s.pendN && now - s.winStart >= kStateWindowNs) {
+    if (s.pendN && elapsed(now, s.winStart) >= kStateWindowNs) {
       hookFrameAppendInt(s.pending, int32_t(s.pendN - 1));
       sink(s.pending.data(), s.pending.size());
       s.pendN = 0; s.winStart = now; s.count = 1;
-    } else if (!s.pendN && now - s.lastNs >= 2 * kStateWindowNs) s.used = false;
+    } else if (!s.pendN && elapsed(now, s.lastNs) >= 2 * kStateWindowNs) s.used = false;
   }
 }
 
