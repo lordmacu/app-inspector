@@ -9,7 +9,7 @@
 #  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.flow 4 cambios (updateState, sin keep) con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5 y mutableIntStateOf 7; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
 # Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
-param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
+param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3,4)][int]$Fase = 1, [switch]$Hw)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -18,7 +18,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $insp = 'com.lordmacu.inspector'
 $pkg = 'com.lordmacu.fixture'
 $E = 'com.lordmacu.fixture.estado'
-$owner = switch ($Fase) { 2 { 't19' } 3 { 't24' } default { 't15' } }
+$owner = switch ($Fase) { 2 { 't19' } 3 { 't24' } 4 { 'r2b' } default { 't15' } }
 $res = [ordered]@{}
 $leased = $false
 $script:NativeId = $null
@@ -118,6 +118,39 @@ function Fase3 {
     if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+$' }).Count -ge 40) }
 }
 
+# Fase 4 (Task B): vigilar el valor que DEVUELVE un método (watch Clase.método@return). Repo.cargar devuelve String y
+# Repo.leerBytes devuelve byte[]; el escenario los llama N=20 veces desde RetornoScenario.correr (el escritor real).
+function Fase4 {
+    Sh "am force-stop $pkg" | Out-Null
+    $ids = @("$E.Repo.cargar@return", "$E.Repo.leerBytes@return")
+    $applied = $true
+    foreach ($id in $ids) { $r = Show "state watch $id" (Ctl @('state', $pkg, 'watch', $id)); if ($r -notmatch '"applied":"relaunch"') { $applied = $false } }
+    $res['(1) watch de 2 retornos antes de lanzar -> applied relaunch'] = $applied
+    $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
+    $res['(2) app-launch'] = ($r -match '"started":true')
+    $res['(2) escenario estado-retorno'] = (StartScenario '--ei n 20' 'estado-retorno' 'estado retorno listo')
+    $cg = $null; $lb = $null
+    for ($t = 0; $t -lt 25; $t++) {
+        $live = Live; $cg = Obj $live "$E.Repo.cargar@return"; $lb = Obj $live "$E.Repo.leerBytes@return"
+        if ($null -ne $cg -and [long]$cg.changes -ge 20 -and $null -ne $lb -and [long]$lb.changes -ge 20) { break }
+        Start-Sleep -Seconds 1
+    }
+    Write-Host ("live: cargar=$($cg | ConvertTo-Json -Compress) leerBytes=$($lb | ConvertTo-Json -Compress)")
+    $res['(2) cargar@return vale "ret-19" con 20 cambios (String devuelto)'] = ($null -ne $cg -and $cg.value -eq '"ret-19"' -and [long]$cg.changes -eq 20)
+    $res['(2) leerBytes@return vale 13000000 con 20 cambios (byte[] devuelto en hex)'] = ($null -ne $lb -and "$($lb.value)".Trim('"') -eq '13000000' -and [long]$lb.changes -eq 20)
+    # El escritor es el llamador real (RetornoScenario.correr), no la propia clase Repo (regla de la Task 1). Con mapping puede venir como lista (ambiguo).
+    $res['(2) escritor de cargar@return incluye RetornoScenario.correr [Task 1]'] = ($null -ne $cg -and "$($cg.writer)" -like "*$E.RetornoScenario.correr*")
+    $h = Json (Show 'state-history cargar@return' (Ctl @('state-history', $pkg, 'live', "$E.Repo.cargar@return")))
+    $res['(3) historial de cargar@return: 20 filas, última "ret-19"'] = ($null -ne $h -and @($h.rows).Count -ge 1 -and $h.rows[-1].value -eq '"ret-19"')
+    $s = Json (Show 'state-search ret-1' (Ctl @('state-search', $pkg, 'live', 'ret-1')))
+    $res['(3) search ret-1 -> alguna coincidencia en cargar@return'] = ($null -ne $s -and @($s.matches).Count -ge 1)
+    $l = Json (Show 'state list' (Ctl @('state', $pkg, 'list')))
+    $res['(5) state list: 2 vigilancias de retorno, todas activas'] = (@($l.watches | Where-Object { $_.id -like '*@return' }).Count -eq 2 -and @($l.watches | Where-Object { $_.id -like '*@return' -and $_.status -ne 'activa' }).Count -eq 0)
+    # Alta en vivo (HOOKS_ADD): vigilar un tercer retorno ya conectado -> applied now.
+    $r = Show 'state watch leerBytes@return en vivo (otra vez)' (Ctl @('state', $pkg, 'watch', "$E.Repo.leerBytes@return"))
+    $res['(6) alta en vivo de un retorno -> applied now (HOOKS_ADD)'] = ($r -match '"applied":"now"')
+}
+
 try {
     if (-not $Serial) {
         $leased = $true
@@ -149,7 +182,8 @@ try {
     # (1) vigilar antes de lanzar (nombres reales; el agente recibe los ofuscados)
     Sh "am force-stop $pkg" | Out-Null
     $ids = @()
-    if ($Fase -eq 3) { Fase3 }
+    if ($Fase -eq 4) { Fase4 }
+    elseif ($Fase -eq 3) { Fase3 }
     elseif ($Fase -eq 2) {
         $ids = @()
         Sh "am force-stop $pkg" | Out-Null
