@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 
 class DataDirReaderTest {
     private val tmp = Files.createTempDirectory("dd").toFile()
@@ -54,12 +55,80 @@ mundo</string><int name="n" value="-3" /><long name="l" value="9999999999" /><fl
     }
 
     @Test fun readsByRange() {
-        val f = File(data, "files/a.txt").also { it.writeText("0123456789") }
-        val c = DataDirReader.read(f, 3, 4)
+        File(data, "files/a.txt").writeText("0123456789")
+        fun rd(o: Long, n: Int) = DataDirReader.readFile(data, "com.x.app", "files/a.txt", o, n)
+        val c = rd(3, 4)
         assertEquals(10L, c.total); assertEquals("3456", String(c.bytes))
-        assertEquals(0, DataDirReader.read(f, 50, 4).bytes.size)
-        assertEquals("789", String(DataDirReader.read(f, 7, 999999).bytes))
+        assertEquals(0, rd(50, 4).bytes.size)
+        assertEquals("789", String(rd(7, 999999).bytes))
         assertEquals("3334", DataDirReader.encode("34".toByteArray(), "hex"))
         assertEquals("MzQ=", DataDirReader.encode("34".toByteArray(), "base64"))
+    }
+}
+
+class DataDirToctouTest {
+    private val tmp = Files.createTempDirectory("tt").toFile()
+    private val data = File(tmp, "com.x.app").also { File(it, "files/sub").mkdirs(); File(it, "shared_prefs").mkdirs() }
+    private val outside = File(tmp, "outside").also { it.mkdirs(); File(it, "secret.txt").writeText("s3cr3t") }
+
+    private fun link(l: File, target: File): Boolean = try { Files.createSymbolicLink(l.toPath(), target.toPath()); true } catch (e: Exception) { false }
+
+    @Test fun finalSymlinkSwappedAfterCheckIsRefused() {
+        val f = File(data, "files/a.txt").also { it.writeText("ok") }
+        var swapped = false
+        val r = runCatching {
+            DataDirReader.readFile(data, "com.x.app", "files/a.txt", 0, 100) { f.delete(); swapped = link(f, File(outside, "secret.txt")) }
+        }
+        if (swapped) { assertTrue(r.isFailure); assertTrue(r.exceptionOrNull() is IllegalArgumentException) }
+    }
+
+    @Test fun intermediateSymlinkSwappedAfterCheckIsRefused() {
+        File(data, "files/sub/a.txt").writeText("ok")
+        var swapped = false
+        val r = runCatching {
+            DataDirReader.readFile(data, "com.x.app", "files/sub/a.txt", 0, 100) {
+                File(data, "files/sub/a.txt").delete(); File(data, "files/sub").delete()
+                swapped = link(File(data, "files/sub"), outside); if (swapped) File(outside, "a.txt").writeText("LEAK")
+            }
+        }
+        if (swapped) { assertTrue(r.isFailure); assertTrue(r.exceptionOrNull() is IllegalArgumentException) }
+    }
+
+    @Test fun directoryIsNotReadable() {
+        assertTrue(runCatching { DataDirReader.readFile(data, "com.x.app", "files", 0, 10) }.isFailure)
+    }
+
+    @Test fun floatsAreNeverRawInJson() {
+        val j = DataDirReader.prefsXmlToJson("<map><float name=\"a\" value=\".5\"/><double name=\"b\" value=\"1d\"/><float name=\"c\" value=\"+1\"/><float name=\"d\" value=\"NaN\"/><float name=\"e\" value=\"1.1\"/></map>")
+        assertEquals("""{"a":0.5,"b":1.0,"c":1.0,"d":"NaN","e":1.1}""", j)
+    }
+}
+
+class DataDirGateTest {
+    private val root = Files.createTempDirectory("gt").toFile()
+    private fun pkgDir(p: String) = File(root, p).also { File(it, "files").mkdirs(); File(it, "shared_prefs").mkdirs() }
+    private fun d(allow: Set<String>) = InspectorDaemon(DaemonLogicTest.FakeShell(), WrapRegistry(File.createTempFile("wrap", ".txt").also { it.delete() }), { allow }, 10213, dataRoot = root.path)
+    private fun hex(s: String) = DataDirReader.stringToHex(s)
+
+    @Test fun gateAndIsolation() {
+        File(pkgDir("com.x.a"), "files/a.txt").writeText("0123456789")
+        File(pkgDir("com.y.b"), "files/s.txt").writeText("secret")
+        val d = d(setOf("com.x.a"))
+        assertEquals("ok 10 MzQ1Ng==", d.handle("fread com.x.a 3 4 ${hex("files/a.txt")}", 10213))
+        assertEquals("err not-enabled", d.handle("fread com.y.b 0 9 ${hex("files/s.txt")}", 10213))
+        assertEquals("err not-enabled", d.handle("prefs com.y.b", 10213))
+        assertEquals("err bad-package", d.handle("fread ../x 0 9 ${hex("a")}", 10213))
+        assertEquals("err bad-package", d.handle("prefs a/b.c", 10213))
+        assertEquals("err no-file", d.handle("fread com.x.a 0 9 ${hex("../com.y.b/files/s.txt")}", 10213))
+        assertEquals("err no-file", d.handle("fread com.x.a 0 9 ${hex("/data/data/com.y.b/files/s.txt")}", 10213))
+        assertEquals("err denied", d.handle("fread com.x.a 0 9 ${hex("files/a.txt")}", 10999))
+        assertEquals("err bad-args", d.handle("fread com.x.a 0 99999999 ${hex("files/a.txt")}", 10213))
+    }
+
+    @Test fun prefsListAndParse() {
+        File(pkgDir("com.x.a"), "shared_prefs/p.xml").writeText("<map><boolean name=\"b\" value=\"true\"/></map>")
+        val d = d(setOf("com.x.a"))
+        assertEquals("""ok {"files":["p"]}""", d.handle("prefs com.x.a", 10213))
+        assertEquals("""ok {"name":"p","values":{"b":true}}""", d.handle("prefs com.x.a p", 10213))
     }
 }

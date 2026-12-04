@@ -25,16 +25,78 @@ object DataDirReader {
         return f.takeIf { it.toPath().startsWith(base.toPath()) && it != base }
     }
 
-    fun read(f: File, offset: Long, len: Int): Chunk {
-        require(f.isFile) { "no es un archivo" }
-        RandomAccessFile(f, "r").use { raf ->
-            val total = raf.length()
-            val n = if (offset >= total) 0 else minOf(len.coerceIn(0, MAX_LEN).toLong(), total - offset).toInt()
-            val buf = ByteArray(n)
-            if (n > 0) { raf.seek(offset); raf.readFully(buf) }
-            return Chunk(total, buf)
+    /** Archivo abierto y ya validado (regular, dentro del data dir); [pread] lee sin volver a resolver ningún nombre. */
+    internal interface Opened : AutoCloseable { val total: Long; fun pread(off: Long, n: Int): ByteArray }
+
+    private class NioOpened(private val ch: java.nio.channels.FileChannel) : Opened {
+        override val total get() = ch.size()
+        override fun pread(off: Long, n: Int): ByteArray {
+            val buf = java.nio.ByteBuffer.allocate(n); var pos = off
+            while (buf.hasRemaining()) { val r = ch.read(buf, pos); if (r < 0) break; pos += r }
+            return buf.array().copyOf(buf.position())
         }
+        override fun close() = ch.close()
     }
+
+    /** Teléfono: open con O_NOFOLLOW|O_NONBLOCK, fstat regular y readlink de /proc/self/fd/N contra el data dir real (sobre el FD, no el nombre). */
+    private class FdOpened(private val fd: java.io.FileDescriptor, override val total: Long) : Opened {
+        override fun pread(off: Long, n: Int): ByteArray {
+            val buf = ByteArray(n); var got = 0
+            while (got < n) { val r = android.system.Os.pread(fd, buf, got, n - got, off + got); if (r <= 0) break; got += r }
+            return buf.copyOf(got)
+        }
+        override fun close() = android.system.Os.close(fd)
+    }
+
+    private fun openAndroid(file: java.nio.file.Path, base: java.nio.file.Path): Opened {
+        val fd = android.system.Os.open(file.toString(),
+            android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_NOFOLLOW or android.system.OsConstants.O_NONBLOCK or android.system.OsConstants.O_CLOEXEC, 0)
+        try {
+            val st = android.system.Os.fstat(fd)
+            require(android.system.OsConstants.S_ISREG(st.st_mode)) { "no-file" }
+            val pfd = android.os.ParcelFileDescriptor.dup(fd)
+            val real = try { java.nio.file.Paths.get(android.system.Os.readlink("/proc/self/fd/${pfd.fd}")) } finally { pfd.close() }
+            require(real.startsWith(base)) { "no-file" }
+            return FdOpened(fd, st.st_size)
+        } catch (e: Throwable) { runCatching { android.system.Os.close(fd) }; throw e }
+    }
+
+    /**
+     * Abre [rel] sin volver a resolverlo por nombre después de validarlo: sin symlinks en NINGÚN componente (O_NOFOLLOW en el
+     * último y chequeo componente a componente), solo archivo regular, y en el teléfono contención verificada sobre el FD.
+     * [beforeOpen]: solo para tests (simula al app cambiando el árbol entre el chequeo y el open).
+     */
+    internal fun open(dataDir: File, pkg: String, rel: String, beforeOpen: () -> Unit = {}): Opened {
+        val bad = { IllegalArgumentException("no-file") }
+        val file = resolve(dataDir, pkg, rel) ?: throw bad()
+        val base = dataDir.toPath().toRealPath()
+        beforeOpen()
+        var cur = base
+        val parts = base.relativize(file.toPath()).toList()
+        for ((i, c) in parts.withIndex()) {
+            cur = cur.resolve(c)
+            val a = try { java.nio.file.Files.readAttributes(cur, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS) } catch (e: java.io.IOException) { throw bad() }
+            if (a.isSymbolicLink || (i < parts.size - 1 && !a.isDirectory) || (i == parts.size - 1 && !a.isRegularFile)) throw bad()
+        }
+        return try {
+            if (android.os.Build.VERSION.SDK_INT > 0) openAndroid(cur, base)
+            else NioOpened(java.nio.channels.FileChannel.open(cur, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        } catch (e: IllegalArgumentException) { throw e } catch (e: Exception) { throw bad() }
+    }
+
+    fun readFile(dataDir: File, pkg: String, rel: String, offset: Long, len: Int, beforeOpen: () -> Unit = {}): Chunk =
+        open(dataDir, pkg, rel, beforeOpen).use { o ->
+            val total = o.total
+            val n = if (offset >= total) 0 else minOf(len.coerceIn(0, MAX_LEN).toLong(), total - offset).toInt()
+            Chunk(total, if (n > 0) o.pread(offset, n) else ByteArray(0))
+        }
+
+    /** Archivo entero (≤ [max]) por la misma vía segura. */
+    private fun readAll(dataDir: File, pkg: String, rel: String, max: Int): String =
+        open(dataDir, pkg, rel).use { o ->
+            require(o.total <= max) { "demasiado grande" }
+            String(o.pread(0, o.total.toInt()), Charsets.UTF_8)
+        }
 
     /** `{"files":[...]}` con los XML de shared_prefs/, o `{"name":..,"values":{..}}` con el archivo parseado. */
     fun prefs(dataDir: File, pkg: String, name: String?): String {
@@ -45,16 +107,19 @@ object DataDirReader {
         }
         val n = name.removeSuffix(".xml")
         if (!PREFS_NAME.matches(n)) throw IllegalArgumentException("nombre de prefs inválido")
-        val f = resolve(dataDir, pkg, "shared_prefs/$n.xml") ?: throw IllegalArgumentException("ruta fuera del data dir")
-        if (!f.isFile) throw IllegalArgumentException("no existe shared_prefs/$n.xml")
-        if (f.length() > MAX_PREFS_BYTES) throw IllegalArgumentException("prefs demasiado grande")
-        return "{\"name\":${Json.quote(n)},\"values\":${prefsXmlToJson(f.readText())}}"
+        return "{\"name\":${Json.quote(n)},\"values\":${prefsXmlToJson(readAll(dataDir, pkg, "shared_prefs/$n.xml", MAX_PREFS_BYTES.toInt()))}}"
     }
 
     /** `<map>` de SharedPreferences → objeto JSON; `<set>` → arreglo. Rechaza DOCTYPE/ENTITY (XXE: el daemon es root). */
     fun prefsXmlToJson(xml: String): String {
         require(!xml.contains("<!DOCTYPE", true) && !xml.contains("<!ENTITY", true)) { "XML con DOCTYPE no admitido" }
-        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        val f = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        // defensa en profundidad (algunas features no existen en Android: el precheck de arriba sigue valiendo)
+        for ((k, v) in listOf("http://apache.org/xml/features/disallow-doctype-decl" to true, javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING to true,
+            "http://xml.org/sax/features/external-general-entities" to false, "http://xml.org/sax/features/external-parameter-entities" to false,
+            "http://apache.org/xml/features/nonvalidating/load-external-dtd" to false)) runCatching { f.setFeature(k, v) }
+        runCatching { f.isXIncludeAware = false; f.isExpandEntityReferences = false }
+        val doc = f.newDocumentBuilder()
             .parse(org.xml.sax.InputSource(java.io.StringReader(xml)))
         val kids = doc.documentElement.childNodes
         val out = ArrayList<String>()
@@ -65,7 +130,9 @@ object DataDirReader {
             val json = when (e.tagName) {
                 "string" -> Json.quote(e.textContent)
                 "int", "long" -> v.toLongOrNull()?.toString() ?: Json.quote(v)
-                "float", "double" -> v.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { v } ?: Json.quote(v)
+                // nunca el texto crudo (".5", "1d", "+1", "0x1p3" no son JSON): el valor ya parseado
+                "float" -> v.toFloatOrNull()?.takeIf { it.isFinite() }?.toString() ?: Json.quote(v)
+                "double" -> v.toDoubleOrNull()?.takeIf { it.isFinite() }?.toString() ?: Json.quote(v)
                 "boolean" -> if (v == "true") "true" else "false"
                 "set" -> (0 until e.childNodes.length).mapNotNull { e.childNodes.item(it) as? org.w3c.dom.Element }
                     .joinToString(",", "[", "]") { Json.quote(it.textContent) }

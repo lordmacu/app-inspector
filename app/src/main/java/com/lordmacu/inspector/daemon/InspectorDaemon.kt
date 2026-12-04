@@ -85,10 +85,7 @@ class InspectorDaemon(
                     val off = a[2].toLongOrNull()?.takeIf { it >= 0 }; val len = a[3].toIntOrNull()?.takeIf { it in 0..DataDirReader.MAX_LEN }
                     val rel = DataDirReader.hexToString(a[4])
                     if (off == null || len == null || rel == null) "err bad-args"
-                    else DataDirReader.resolve(dir, a[1], rel)?.takeIf { it.isFile }?.let {
-                        val c = DataDirReader.read(it, off, len)
-                        "ok ${c.total} ${DataDirReader.encode(c.bytes, "base64")}"
-                    } ?: "err no-file"
+                    else DataDirReader.readFile(dir, a[1], rel, off, len).let { "ok ${it.total} ${DataDirReader.encode(it.bytes, "base64")}" }
                 }
                 a[0] == "status" && a.size == 1 -> "ok " + registry.all().keys.map { it.removePrefix(WrapRegistry.PREFIX) }.sorted().joinToString(",")
                 else -> "err bad-command"
