@@ -32,6 +32,19 @@ class StateQueriesTest {
 
     private fun rows(json: String) = Regex("\"seq\":(\\d+).*?\"prev\":(null|\"(?:[^\"\\\\]|\\\\.)*\")").findAll(json).map { it.groupValues[2] }.toList()
 
+    /** I2: el `ts` del agente es CLOCK_MONOTONIC en ns; la consulta lo da en ms de pared (mismo ancla que las capturas). */
+    @Test fun timesAreWallClockMillis() {
+        val mono = System.nanoTime() - 5_000_000_000L  // hace 5 s
+        val h = Hook(mono, 1, 0x7000, 1, 1, listOf(s("v"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = listOf(h))
+        val now = System.currentTimeMillis()
+        fun near(t: Long) = assertTrue("$t vs $now", t in now - 7_000..now - 3_000)
+        near(org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0).getLong("lastTs"))
+        near(org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("ts"))
+        val sj = org.json.JSONObject(StateQueries.searchJson(st, id, null, "v", false, 10))
+        near(sj.getJSONArray("matches").getJSONObject(0).getLong("ts")); near(sj.getJSONArray("first").getJSONObject(0).getLong("ts"))
+    }
+
     @Test fun historyReconstructsPreviousPerObjectAndField() {
         val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "a1"), hook(2, 2, 1, "b1"), hook(3, 1, 1, "a2"), hook(4, 2, 1, "b2")))
         assertEquals(listOf("null", "null", q("a1"), q("b1")), rows(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)))

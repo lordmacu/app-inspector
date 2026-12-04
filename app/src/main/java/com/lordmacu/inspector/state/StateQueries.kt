@@ -3,6 +3,7 @@ package com.lordmacu.inspector.state
 import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.Retrace
 import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.ui.bubble.wallClockOf
 import com.lordmacu.inspector.util.Json
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
@@ -13,8 +14,9 @@ object StateQueries {
     const val SCAN_MS = 5_000L
     private const val HEX_MAX = 4096
 
+    /** [ts]: hora de pared en ms (null si el `ts` del agente no es de este arranque del dispositivo). */
     data class Event(
-        val seq: Long, val ts: Long, val tid: Int, val id: String, val hookId: Int, val obj: Long, val owner: String?,
+        val seq: Long, val ts: Long?, val tid: Int, val id: String, val hookId: Int, val obj: Long, val owner: String?,
         val field: String?, val value: String, val prev: String?, val writer: String, val grouped: Int, val initial: Boolean, val bytes: Boolean = false,
     )
 
@@ -71,6 +73,13 @@ object StateQueries {
 
     private class Ctx(val store: SessionStore, val sid: Long, val d: Deobfuscator?) {
         val defs = store.hookDefs(sid)
+        private val nowWall = System.currentTimeMillis()
+        private val nowMono = System.nanoTime()
+        /**
+         * `ts` del agente (CLOCK_MONOTONIC, ns) -> ms de pared con el mismo ancla que las capturas ([wallClockOf]). Sin cota por el
+         * inicio de la sesión (0): el backlog de una reconexión y las escrituras de antes de conectar son legítimamente anteriores a ella.
+         */
+        fun wall(ts: Long): Long? = wallClockOf(ts, nowWall, nowMono, 0)
         private val writers = HashMap<String, String>()
         private val ids = HashMap<Int, String>()
         fun id(hookId: Int) = ids.getOrPut(hookId) { defs[hookId]?.let { watchId(it, d) } ?: "hook#$hookId" }
@@ -94,7 +103,7 @@ object StateQueries {
             }
             return Dec(
                 Event(
-                    r.seq, h.ts, h.tid, id(h.hookId), h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
+                    r.seq, wall(h.ts), h.tid, id(h.hookId), h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
                     rawField?.let { realField(defs[h.hookId], it, d) }, valueText(v[0], d), null, writer, grouped, h.phase == 0, v[0] is WireValue.Bytes,
                 ),
                 rawField,
