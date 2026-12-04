@@ -47,7 +47,7 @@ class QueryHandlersMemoryTest {
                 when {
                     mode == "gone" -> rpc.onMessage(AgentMessage.ReplyStatus(req, 3, 0, 0, ""))
                     mode == "bad" -> rpc.onMessage(AgentMessage.ReplyStatus(req, 6, 0, 0, ""))
-                    type == 0xA2 -> rpc.onMessage(AgentMessage.HandleBytes(req, 1, 10L, 0L, byteArrayOf(1, 2, 3, 4)))
+                    type == 0xA3 -> rpc.onMessage(AgentMessage.HandleBytes(req, 1, 10L, 0L, byteArrayOf(1, 2, 3, 4)))  // CMD_HANDLE_READ (0xA2 lo tomó PIN)
                     else -> {
                         val o = AgentMessage.HeapObject(req, 5, "Lcom/x/Token;", 0x1a2b, 16, null, 0, listOf(HeapField("text", "I", WireValue.IntV(1))))
                         rpc.onMessage(o)
