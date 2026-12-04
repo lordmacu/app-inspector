@@ -116,6 +116,37 @@ class StateQueriesTest {
         assertTrue(j, j.contains("\"changes\":10}") || j.contains("\"changes\":10,"))
     }
 
+    /** I5: con la pestaña abierta cada poll pide `current`; tras la primera, solo se leen las filas nuevas (y el valor sigue exacto). */
+    @Test fun currentReadsOnlyNewRowsOnLaterCalls() {
+        fun num(seq: Long, v: Int) = Hook(seq, 1, 0x7000, 1, 1, listOf(WireValue.IntV(v), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = (1..300).map { num(it.toLong(), it) })
+        StateQueries.currentJson(st, id, null)
+        val r0 = StateQueries.rowsRead
+        st.appendBatch(id, listOf(num(301, 301), num(302, 302)))
+        val j = StateQueries.currentJson(st, id, null)
+        assertEquals(2L, StateQueries.rowsRead - r0)
+        assertTrue(j, j.contains("\"value\":\"302\"") && j.contains("\"changes\":302") && j.contains("\"truncated\":false"))
+        StateQueries.currentJson(st, id, null)
+        assertEquals(2L, StateQueries.rowsRead - r0)
+    }
+
+    /** I5: una primera pasada cortada por el plazo se completa en las llamadas siguientes: `changes` deja de ser cota inferior. */
+    @Test fun currentBackfillsACutScanOnLaterCalls() {
+        fun num(seq: Long, v: Int) = Hook(seq, 1, 0x7000, 1, 1, listOf(WireValue.IntV(v), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = (1..1000).map { num(it.toLong(), it) })
+        assertTrue(StateQueries.currentJson(st, id, null, deadlineMs = 0, page = 10).contains("\"truncated\":true"))
+        st.appendBatch(id, listOf(num(1001, 1001)))
+        val j = StateQueries.currentJson(st, id, null)
+        assertTrue(j, j.contains("\"value\":\"1001\"") && j.contains("\"changes\":1001") && j.contains("\"truncated\":false"))
+    }
+
+    /** I5/T10: `state list` pregunta en una sola consulta qué vigilancias tienen eventos. */
+    @Test fun hookIdsWithEventsListsOnlyDefsThatHaveRows() {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), HookDef(0x7001, "state", "La/b;.c"), HookDef(0x10, "screen", "x"), hook(1, 1, 1, "v")))
+        assertEquals(setOf(0x7000), st.hookIdsWithEvents(id, "state"))
+    }
+
     @Test fun historyAdvancesAcrossPagesWithPrevAcrossBoundaries() {
         val (st, id) = setup(hooks = (1..30).map { hook(it.toLong(), 1, 1, "v$it") })
         val seen = ArrayList<Long>(); val prevs = ArrayList<String>(); var after = 0L

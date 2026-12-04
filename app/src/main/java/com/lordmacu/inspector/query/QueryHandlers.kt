@@ -535,8 +535,8 @@ open class QueryHandlers(
                 val active: Set<String> = if (rec == null) emptySet() else runCatching {
                     val (st, i) = stateSession(req.pkg, rec.sessionId)
                     val d = host.mapping(req.pkg, i.id)
-                    st.hookDefs(i.id).values.filter { it.category == "state" && st.hooksBefore(i.id, Long.MAX_VALUE, 0, 1, "state", it.hookId).isNotEmpty() }
-                        .map { StateQueries.watchId(it, d) }.toSet()
+                    val withEvents = st.hookIdsWithEvents(i.id, "state")  // una consulta, no una por definición (I5)
+                    st.hookDefs(i.id).values.filter { it.category == "state" && it.hookId in withEvents }.map { StateQueries.watchId(it, d) }.toSet()
                 }.getOrDefault(emptySet())
                 val items = host.config(req.pkg).watches.joinToString(",") { w ->
                     val l = live?.stateWatches?.get(w.key)
