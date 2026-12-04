@@ -704,6 +704,7 @@ const RENDER = {
 
   async Estado(fresh) {
     const ro = S.readOnly;
+    const key = (id, obj) => `${id}|${obj}`;
     if (fresh) {
       view.innerHTML = `<div class="controls">
         <input id="stf" placeholder="filtrar (id, campo, dueño, valor, escritor)" size="30" value="${esc(S.stFilter)}">
@@ -727,7 +728,6 @@ const RENDER = {
     S.st = await api(`/api/state?${q()}`);
     paintState();
 
-    const key = (id, obj) => `${id}|${obj}`;
     async function openTl(id, obj, after) { // abre la línea de tiempo de (id,obj); after = desde qué seq
       const k = key(id, obj);
       S.stOpen[k] = true;
@@ -762,8 +762,12 @@ const RENDER = {
         return `<tr class="stt${S.stHl === k ? ' sel' : ''}" data-k="${esc(k)}" data-id="${esc(r.id)}" data-obj="${esc(r.obj)}" style="cursor:pointer"><td>${open ? '▾' : '▸'} ${esc(r.id)}</td><td class="muted">#${esc(r.obj)}</td><td>${esc(r.value)}</td><td>${esc(r.changes)}</td><td class="muted">${r.lastTs ? esc(new Date(r.lastTs).toLocaleTimeString()) : ''}</td><td class="muted">${esc(r.writer)}</td><td><button class="stu" data-id="${esc(r.id)}"${ro ? ' disabled' : ''}>quitar</button></td></tr>${tl}`;
       }).join('');
       const l = st.list;
+      const seen = new Set(stateRows(st.current, '').map((r) => r.id));
+      const terms = String(S.stFilter || '').toLowerCase().split(/s+/).filter(Boolean);
+      const pend = ((l && l.watches) || []).filter((w) => !seen.has(w.id) && terms.every((t) => `${w.id} ${w.status}`.toLowerCase().includes(t)))
+        .map((w) => `<tr><td>${esc(w.id)}</td><td colspan=5 class="muted">${esc(w.status || 'pendiente')}</td><td><button class="stu" data-id="${esc(w.id)}"${ro ? ' disabled' : ''}>quitar</button></td></tr>`).join('');
       const note = l && l.unavailable ? `<p class="muted">${esc(l.unavailable)}</p>` : l && l.error ? `<p class="err">${esc(l.error)}</p>` : '';
-      el.innerHTML = `${note}<table><tr><th>vigilado</th><th>obj</th><th>valor actual</th><th>cambios</th><th>última</th><th>escritor</th><th></th></tr>${rows || '<tr><td colspan=7 class=muted>sin vigilancias (o nada coincide con el filtro)</td></tr>'}</table>`;
+      el.innerHTML = `${note}<table><tr><th>vigilado</th><th>obj</th><th>valor actual</th><th>cambios</th><th>última</th><th>escritor</th><th></th></tr>${rows}${pend}${rows || pend ? '' : '<tr><td colspan=7 class=muted>sin vigilancias (o nada coincide con el filtro)</td></tr>'}</table>`;
       el.querySelectorAll('tr.stt').forEach((tr) => { tr.onclick = (ev) => {
         if (ev.target.closest('button')) return;
         const k = tr.dataset.k;

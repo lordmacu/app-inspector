@@ -185,3 +185,38 @@ test('pestaña Estado: stateRows filtra por id, campo, valor y escritor, y el re
   const body = /async Estado\(fresh\) \{[\s\S]*?\n  \},\n/.exec(html)[0];
   for (const f of ['r.value', 'r.writer', 'r.id', 'e.prev', 'e.value', 'e.writer', 'm.value', 'm.id']) assert.ok(body.includes(`esc(${f})`), `${f} sin esc()`);
 });
+
+// Ejecuta de verdad el script de la página en node:vm con un DOM mínimo (captura la clase de bug "se rompe al primer poll").
+async function pageRender(stateReply) {
+  const vm = await import('node:vm');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+  const els = {};
+  const el = (id) => els[id] ??= { id, innerHTML: '', value: '', style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    appendChild() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, scrollTo() {} };
+  const document = { getElementById: el, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => el('_c'), body: el('_b') };
+  const fetch = async (u) => ({ ok: true, status: 200, json: async () => (String(u).startsWith('/api/state?') ? stateReply : {}) });
+  const ctx = vm.createContext({ document, fetch, localStorage: { getItem: () => null, setItem() {} }, setInterval() {}, setTimeout() {}, console, URLSearchParams, encodeURIComponent, Date });
+  vm.runInContext(`${script}\n;globalThis.__R = RENDER; globalThis.__S = S;`, ctx);
+  ctx.__S.pkg = 'com.x';
+  await ctx.__R.Estado(true);
+  return els.stl.innerHTML;
+}
+
+test('pestaña Estado: el primer poll con filas pinta la tabla (sin ReferenceError) y escapa lo capturado', async () => {
+  const cur = { watches: [{ id: 'com.x.S.t', objects: [{ obj: 1, owner: 'com.x.S', field: 't', value: '<img src=x onerror=1>', changes: 2, lastTs: 1, writer: 'a.B.c' }] }] };
+  const out = await pageRender({ current: cur, list: { watches: [] } });
+  assert.match(out, /com\.x\.S\.t/);
+  assert.match(out, /&lt;img src=x onerror=1&gt;/);
+  assert.ok(!out.includes('<img'));
+});
+
+test('pestaña Estado: una vigilancia pendiente (solo en list, sin objetos) se ve con su estado y "quitar"', async () => {
+  const cur = { watches: [{ id: 'com.x.S.t', objects: [{ obj: 1, owner: 'com.x.S', field: 't', value: '1', changes: 1, lastTs: 1, writer: 'w' }] }] };
+  const list = { watches: [{ id: 'com.x.S.t', status: 'activa' }, { id: 'com.x.Tardia.v', status: 'se armará al cargar su clase' }] };
+  const out = await pageRender({ current: cur, list });
+  assert.match(out, /com\.x\.Tardia\.v/);
+  assert.match(out, /se armará al cargar su clase/);
+  assert.match(out, /data-id="com\.x\.Tardia\.v"/);
+  assert.equal((out.match(/class="stu"/g) || []).length, 2);
+});
