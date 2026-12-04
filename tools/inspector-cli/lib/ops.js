@@ -82,6 +82,7 @@ export const ops = {
     if (!/^[1-9]\d*$/.test(n)) throw new InspectorError(`${on ? 'pin' : 'unpin'}: el handle debe ser un número${on ? '' : ' o all'} (recibí ${ref})`, 2);
     return line(on ? 'pin' : 'unpin', pkg, encIv(n));
   },
+  stateFromView: (pkg, { cls, watch } = {}) => line('state', pkg, 'from-view', opt('class', cls && encStateId(cls)), watch && '--watch'),
   stateOwner: (pkg, obj) => {
     const n = String(obj).replace(/^#/, '');
     if (!/^\d+$/.test(n)) throw new InspectorError(`owner: obj debe ser el número del objeto (recibí ${obj})`, 2);

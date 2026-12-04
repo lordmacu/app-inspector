@@ -32,6 +32,7 @@ import com.lordmacu.inspector.state.StateConfigStore
 import com.lordmacu.inspector.state.StateQueries
 import com.lordmacu.inspector.state.StateWatch
 import com.lordmacu.inspector.memory.MemoryException
+import com.lordmacu.inspector.state.FromView
 import com.lordmacu.inspector.api.ApiException
 import com.lordmacu.inspector.api.ApiJson
 import com.lordmacu.inspector.api.ApiRepo
@@ -555,6 +556,7 @@ open class QueryHandlers(
                 val r = if (stateRecording(host, req.pkg) != null) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.frameworksNow(req.pkg, req.on) } } else null
                 "{\"frameworks\":${req.on},\"applied\":${q(if (r != null) "now" else "relaunch")},\"status\":${q(r ?: "guardado (se aplica al relanzar la app)")}}"
             }
+            is QueryRequest.StateFromView -> return fromView(req)
             is QueryRequest.StateList -> {
                 val live = host.live(req.pkg)
                 val rec = stateRecording(host, req.pkg)
@@ -1031,4 +1033,42 @@ open class QueryHandlers(
     private companion object { const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val IV_TIMEOUT_MS = 40_000L }
+
+    // ---- state from-view (Task E): qué vigilar desde un RecyclerView vivo ----
+
+    /** Vigila cada id; lo que el tope o la validación rechazan, o el agente no instaló, va a `skipped` con su motivo. */
+    internal fun armCandidates(host: StateHost, pkg: String, ids: List<String>): Pair<List<String>, List<Pair<String, String>>> {
+        val ok = ArrayList<String>(); val skipped = ArrayList<Pair<String, String>>()
+        for (id in ids) try {
+            val j = org.json.JSONObject(addWatch(host, pkg, StateWatch(id)))
+            if (j.optString("applied") == "error") skipped += id to j.optString("status") else ok += id
+        } catch (e: QueryException) { skipped += id to (e.message ?: "rechazada") }
+        return ok to skipped
+    }
+
+    private fun fromView(req: QueryRequest.StateFromView): ByteArray {
+        val cls = req.cls?.let { if (it.contains('.')) it else "androidx.recyclerview.widget.$it" } ?: FromView.RECYCLER
+        val (repo, _) = memoryRepo(req.pkg)
+        val r = mem {
+            FromView.run(object : FromView.HeapSource {
+                override suspend fun find(realClass: String, max: Int) =
+                    try { repo.find(realClass, max, true).objects }
+                    catch (e: MemoryException) { if (e.status == 3) throw QueryException("La clase $realClass no está cargada en la app (escríbela completa, con su paquete)") else throw e }
+                override suspend fun open(handle: Long, index: Int?) = repo.open(handle, index).value
+            }, cls)
+        }
+        val host = stateHost()
+        var watched = emptyList<String>()
+        var skipped = emptyList<Pair<String, String>>()
+        var fw: String? = null
+        if (req.watch) {
+            armCandidates(host, req.pkg, r.candidates.map { it.field }.distinct()).let { watched = it.first; skipped = it.second }
+            if (r.listAdapter && !host.config(req.pkg).frameworks) {
+                fw = String(state(QueryRequest.StateFrameworks(req.pkg, true)))
+            }
+        }
+        val hint = if (r.recyclers == 0) "no hay ningún $cls vivo: abre la pantalla con la lista y repite"
+            else if (r.candidates.isEmpty()) "los adapters no tienen colecciones legibles sin llamar código: usa inspector_heap_find o inspector_object sobre el adapter" else null
+        return FromView.json(r, watched, skipped, fw, hint).toByteArray()
+    }
 }

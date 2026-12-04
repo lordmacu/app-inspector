@@ -716,3 +716,15 @@ test('inspector_prefs e inspector_file arman sus líneas y son de solo lectura',
   await c.callTool({ name: 'inspector_file', arguments: { pkg: PKG, path: 'files/c.json', offset: 10, len: 64, enc: 'base64' } });
   assert.equal(srv.lines.at(-1), `read-file ${PKG} files/c.json --offset 10 --len 64 --enc base64`);
 });
+
+test('inspector_state from-view arma su línea; con watch en solo lectura da isError y sin watch pasa', async () => {
+  const c = await connect();
+  await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view' } });
+  assert.equal(srv.lines.at(-1), `state ${PKG} from-view`);
+  await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view', class: 'com.x.Lista', watch: true } });
+  assert.equal(srv.lines.at(-1), `state ${PKG} from-view --class com.x.Lista --watch`);
+  const ro = await connect({ readOnly: true });
+  assert.equal((await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view', watch: true } })).isError, true);
+  await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view' } });
+  assert.equal(srv.lines.at(-1), `state ${PKG} from-view`);
+});
