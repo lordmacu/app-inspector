@@ -131,6 +131,9 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_rule', { kind: 'net', action: 'add', httpMethod: 'GET', pattern: '*/config', status: 200, body: 'x' }), `net-rule ${PKG} GET %2A/config --status 200 --body x`);
   assert.equal(await call('inspector_rule', { kind: 'net', action: 'list' }), `net-rule ${PKG} list`);
   assert.equal(await call('inspector_breakpoint', { action: 'wait', timeoutSeconds: 3 }), `bp ${PKG} wait --timeout 3`);
+  assert.equal(await call('inspector_breakpoint', { action: 'clear', all: true }), `bp ${PKG} clear all`);
+  assert.equal(await call('inspector_breakpoint', { action: 'hold', parkId: 'all' }), `bp ${PKG} hold all`);
+  assert.equal(await call('inspector_breakpoint', { action: 'hold', parkId: 4 }), `bp ${PKG} hold 4`);
   // firma, condición y valor viajan con %XX (sin eso el Inspector responde "pedido no válido" y el MCP decía "no soporta bp")
   assert.equal(await call('inspector_breakpoint', { action: 'set', method: 'a.B.c', sig: '(Ljava/lang/String;[I)V', condition: 'arg0 == 1', once: true }),
     `bp ${PKG} set a.B.c --sig %28Ljava/lang/String%3B%5BI%29V --once --if arg0%20==%201`);

@@ -346,3 +346,10 @@ De arriba abajo:
 - Haz clic en una coincidencia: el panel resalta la fila de esa vigilancia y objeto y abre su línea de tiempo empezando justo en ese evento.
 - Si el título dice "recortado", la búsqueda se quedó sin plazo (§9.6): aparece **seguir buscando**, que continúa desde `scannedTo` y suma las coincidencias nuevas a la lista.
 - Si esta versión del Inspector no soporta la búsqueda, el bloque muestra el motivo en gris en vez de resultados.
+
+## Breakpoints: plazo de la pausa, `hold`, `once` y `clear all`
+
+- El plazo de una pausa (`timeoutSeconds` del `set`) cuenta **desde que el hilo se detiene**, no desde el `set`.
+- `bp <pkg> hold <parkId|all>` (acción `hold` del MCP) renueva el plazo de un hilo detenido sin reanudarlo; `wait` y `frame` lo renuevan solos. Tope duro: 5 min desde la parada. Un agente sin soporte (sin el bit `HOLD`) responde que hay que actualizar el Inspector; `wait`/`frame` siguen sin renovar.
+- Un breakpoint `once` deja de figurar en cuanto dispara, aunque el cliente no reanude.
+- `bp <pkg> clear all` (MCP: `clear` con `all:true`) quita todos los breakpoints.

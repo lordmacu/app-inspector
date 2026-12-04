@@ -12,6 +12,7 @@ import com.lordmacu.inspector.wire.InputValue
 import com.lordmacu.inspector.wire.IvLocal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,7 @@ class InterventionRepo(
     private val now: () -> Long,
 ) {
     private val ids = AtomicInteger(0)
+    private val onceDone = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
     private val logSeq = AtomicLong(runCatching { InterventionStore.maxLogSeq(store, sessionId) }.getOrDefault(0))
     private val _state = MutableStateFlow(snap(IvState()))
     val state: StateFlow<IvState> = _state
@@ -105,7 +107,43 @@ class InterventionRepo(
     /** [parkId] -1 = todos los hilos detenidos. [mode]: 0 continuar, 1 paso dentro, 2 paso por encima, 3 salir del método. */
     suspend fun resume(parkId: Int, mode: Int = 0) {
         gate()
+        reapOnce()
         send { Commands.ivResume(it, parkId, mode) }  // el estado lo baja IV_RESUMED
+    }
+
+    /** Renueva el plazo del hilo detenido (-1 = todos) sin reanudarlo; el agente aplica un tope duro de 5 min. */
+    suspend fun hold(parkId: Int) {
+        gate()
+        if (!canHold()) throw InterventionException(NO_HOLD)
+        send { Commands.ivResume(it, parkId, 4) }
+        val t = now()
+        _state.update { s -> s.copy(parked = s.parked.mapValues { (k, p) -> if (parkId < 0 || k == parkId) p.copy(renewedMs = t) else p }) }
+    }
+
+    fun canHold() = caps() and AgentMessage.AgentCaps.HOLD != 0
+
+    /** Renovación sin esperar (wait/frame): un agente lento o viejo nunca frena la respuesta; sin soporte no hace nada. */
+    fun holdQuiet(parkId: Int, scope: kotlinx.coroutines.CoroutineScope) {
+        if (!allowed() || !canHold()) return
+        scope.launch { runCatching { hold(parkId) } }
+    }
+
+    /** Quita de verdad en el agente los `once` que ya dispararon (ya no figuran en el estado); un fallo no importa: el agente los tiene apagados. */
+    suspend fun reapOnce() {
+        if (!allowed()) return
+        for (id in onceDone.toList()) {
+            if (!onceDone.remove(id)) continue
+            runCatching { send { Commands.ivBpClear(it, id) } }
+            db { InterventionStore.removeRule(store, sessionId, id, now()) }
+        }
+    }
+
+    /** `clear all`: quita todos los puntos (y los `once` ya disparados). Devuelve cuántos. */
+    suspend fun clearBreakpoints(): Int {
+        gate()
+        val ids = _state.value.breakpoints.keys + onceDone
+        for (id in ids) { onceDone.remove(id); removeBreakpoint(id) }
+        return ids.size
     }
 
     suspend fun frame(parkId: Int, depth: Int): List<IvLocal> {
@@ -185,6 +223,9 @@ class InterventionRepo(
         when (m) {
             is AgentMessage.IvParked -> {
                 val name = runCatching { InterventionStore.threadName(store, sessionId, m.tid) }.getOrDefault("")
+                // `once`: ya disparó, deja de figurar aunque el cliente no reanude (el agente lo tiene apagado; reapOnce lo quita de verdad)
+                val fired = m.reason == 0 && _state.value.breakpoints[m.bpId]?.once == true
+                if (fired) { onceDone.add(m.bpId); _state.update { it.copy(breakpoints = it.breakpoints - m.bpId, bpPending = it.bpPending - m.bpId) } }
                 _state.update {
                     snap(it.copy(parked = it.parked + (m.parkId to ParkState(m.parkId, m.bpId, m.tid, name, m.reason, m.ts, m.timeoutMs, m.frames, m.locals, m.thisHandle, now()))))
                 }
@@ -205,6 +246,7 @@ class InterventionRepo(
     private companion object {
         const val MAX_ID = 65534
         val RESUME_REASONS = listOf("por orden", "tiempo agotado", "deshacer todo", "cliente desconectado")
+        const val NO_HOLD = "Este agente no soporta mantener la pausa (hold): actualiza el Inspector y relanza la app"
         const val OFF = "La intervención está apagada para esta app: actívala en Apps"
         const val RELAUNCH = "Relanza la app para intervenir"
         fun flags(once: Boolean, mainOnly: Boolean) = (if (once) 1 else 0) or (if (mainOnly) 2 else 0)

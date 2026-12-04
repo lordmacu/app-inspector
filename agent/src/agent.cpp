@@ -894,7 +894,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
       ivRegisterPart(IvPartKind::NetRules, IvPart{ivnetRuleCount, [](jvmtiEnv*, uint8_t) { ivnetClearAll(); }});
       ivRegisterPart(IvPartKind::Alpn, IvPart{[]() -> size_t { return ivnetAlpnDegrading() ? 1 : 0; }, [](jvmtiEnv*, uint8_t) {}});
       ivBreakInit(gVm, gTi, gCanStep, mainThread);  // registra las partes Breakpoints, Steps y Parked
-      gCaps |= CAP_INTERVENE | (gCanEarly ? CAP_EARLY_RETURN : 0) | (gCanStep ? CAP_STEP : 0);
+      gCaps |= CAP_INTERVENE | CAP_HOLD | (gCanEarly ? CAP_EARLY_RETURN : 0) | (gCanStep ? CAP_STEP : 0);
       gIvState.store(2);
       LOGI("intervenir: permitido (devolver=%d pasos=%d)", gCanEarly, gCanStep);
     } else {

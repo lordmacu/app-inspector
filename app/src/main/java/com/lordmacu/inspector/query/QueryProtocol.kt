@@ -81,7 +81,7 @@ sealed interface QueryRequest {
     // ---- Intervenir (fase 7): textos ya decodificados (%XX); los ids de punto/regla van en 1..65534 ----
     sealed interface IvQuery : QueryRequest
     /**
-     * [op]: set | list | clear | resume | frame | set-local | wait. [method] = `Clase.método`. En clear [id] es el punto; en resume/frame/set-local
+     * [op]: set | list | clear | resume | frame | set-local | wait. [method] = `Clase.método`. En clear [id] es el punto (-1 = todos, `clear all`); hold renueva el plazo del parkId; en resume/frame/set-local
      * es el parkId (-1 = todos); [mode] de resume: 0 seguir, 1 into, 2 over, 3 out. [timeoutS] = tope de la pausa (set) o de la espera (wait).
      */
     data class Bp(
@@ -414,7 +414,8 @@ object QueryProtocol {
                 else QueryRequest.Bp(pkg, "set", p[3], sig, line, "--once" in o, "--main" in o, to, cond ?: "")
             }
         "list" -> if (p.size == 3) QueryRequest.Bp(pkg, "list") else null
-        "clear" -> if (p.size == 4) ivId(p[3])?.let { QueryRequest.Bp(pkg, "clear", id = it) } else null
+        "clear" -> if (p.size == 4) (if (p[3] == "all") -1 else ivId(p[3]))?.let { QueryRequest.Bp(pkg, "clear", id = it) } else null
+        "hold" -> if (p.size == 4) parkRef(p[3])?.let { QueryRequest.Bp(pkg, "hold", id = it) } else null
         "resume" -> if (p.size in 4..5) parkRef(p[3])?.let { ref ->
             val mode = when (p.getOrNull(4)) { null -> 0; "into" -> 1; "over" -> 2; "out" -> 3; else -> -1 }
             if (mode < 0) null else QueryRequest.Bp(pkg, "resume", id = ref, mode = mode)

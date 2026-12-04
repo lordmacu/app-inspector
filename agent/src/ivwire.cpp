@@ -146,7 +146,7 @@ bool parseIvCmd(uint8_t type, const uint8_t* p, size_t n, IvCmd& out) {
            r.num(c.timeoutMs) && r.str(c.cond) && c.flags <= 3;
       break;
     case CMD_IV_BP_CLEAR: case CMD_IV_RULE_CLEAR: case CMD_IV_NET_RULE_CLEAR: ok = r.num(c.id); break;
-    case CMD_IV_RESUME: ok = r.num(c.parkId) && r.num(c.mode) && c.mode <= 3; break;
+    case CMD_IV_RESUME: ok = r.num(c.parkId) && r.num(c.mode) && c.mode <= 4; break;
     case CMD_IV_INSPECT: ok = r.num(c.parkId) && r.num(c.depth); break;
     case CMD_IV_SET_LOCAL: ok = r.num(c.parkId) && r.num(c.depth) && r.num(c.slot) && readValue(r, c.value, 0); break;
     case CMD_IV_RULE_SET:

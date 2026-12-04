@@ -364,9 +364,9 @@ export function toolDefinitions({ readOnly = false } = {}) {
       },
       DEST, webviewRun),
     def('inspector_breakpoint', 'Puntos de parada',
-      'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id), list, wait (timeoutSeconds?), resume (parkId o "all", step?), frame (parkId, depth). Pausa hilos de la app: se reanudan solos al agotar el tiempo.',
+      'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id, o all:true para quitar todos), list, wait (timeoutSeconds?), resume (parkId o "all", step?), hold (parkId o "all": renueva el plazo de un hilo detenido), frame (parkId, depth). Pausa hilos de la app: el plazo (timeoutSeconds del set) cuenta desde que el hilo se detiene, no desde el set; wait, frame y hold lo renuevan (tope duro 5 min); si no, se reanudan solos al agotarse. Un breakpoint once desaparece al dispararse.',
       {
-        pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'frame']), method: z.string().optional(), sig: z.string().optional(),
+        pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'hold', 'frame']), all: z.boolean().optional(), method: z.string().optional(), sig: z.string().optional(),
         line: z.number().int().positive().max(MAXI).optional(), once: z.boolean().optional(), main: z.boolean().optional(),
         timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'),
         id: z.number().int().min(1).max(65534).optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
@@ -375,7 +375,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         const need = (k) => { if (a[k] === undefined) throw usage(`bp ${a.action} necesita ${k}`); return a[k]; };
         const rest = {
           set: () => ['set', need('method'), ...val('sig', encIv(a.sig)), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', encIv(a.condition))],
-          clear: () => ['clear', need('id')], list: () => ['list'], wait: () => ['wait', ...val('timeout', a.timeoutSeconds)],
+          clear: () => ['clear', a.all ? 'all' : need('id')], hold: () => ['hold', need('parkId')], list: () => ['list'], wait: () => ['wait', ...val('timeout', a.timeoutSeconds)],
           resume: () => ['resume', need('parkId'), ...(a.step ? [a.step] : [])], frame: () => ['frame', need('parkId'), need('depth')],
         }[a.action]();
         const r = ops.raw(a.pkg, 'bp', ...rest);

@@ -51,6 +51,13 @@ class InterventionJsonTest {
         assertEquals(0L, JSONObject(InterventionJson.parkedOne(park, 99_999L)).getLong("remainingMs"))
     }
 
+    @Test fun holdRenewsRemainingButNotPastHardCap() {
+        val held = park.copy(renewedMs = 1400L)   // park.receivedMs = 1000, timeout 3000
+        assertEquals(2900, JSONObject(InterventionJson.parkedOne(held, 1500L)).getInt("remainingMs"))
+        // tope duro: 300 s desde que llego
+        assertEquals(1000, JSONObject(InterventionJson.parkedOne(held.copy(renewedMs = 299_500L), 300_000L)).getInt("remainingMs"))
+    }
+
     @Test fun logRows() {
         val j = JSONObject(
             InterventionJson.log(5, listOf(IvLogRow(7, 10, 1, 0, 2, 0, "doble=99"), IvLogRow(8, 11, 0, InterventionStore.LOG_UNDO_ALL, 0, 0, "deshacer todo"))),

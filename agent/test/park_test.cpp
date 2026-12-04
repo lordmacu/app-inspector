@@ -188,3 +188,39 @@ TEST_CASE("al vencer, los comandos aceptados sin atender se devuelven por reject
   CHECK(served == 0);
   CHECK(rejected == std::vector<uint32_t>{7, 8});
 }
+
+TEST_CASE("el plazo cuenta desde que arranca la pausa (el hit), no desde el reloj en cero") {
+  ParkSlot s(1);
+  s.enter();
+  uint64_t t = 5000000;   // el breakpoint se puso hace mucho: lo que cuenta es el momento de run()
+  auto r = s.run(20000, noServe, [&] { return t += 1000; }, noTick);
+  CHECK(r == ResumeReason::Timeout);
+  CHECK(t >= 5020000);
+  CHECK(t < 5030000);
+}
+
+TEST_CASE("Hold renueva el plazo y no sale de la pausa") {
+  ParkSlot s(1);
+  s.enter();
+  uint64_t t = 0;
+  int holds = 0;
+  // every1s corre sin el candado: ahi se postea el Hold (a ~1 s); el reloj avanza 100 ms por consulta
+  auto r = s.run(3000, noServe, [&] { return t += 100; }, [&] { if (holds++ == 0) CHECK(s.post(ParkOrder::Hold)); });
+  CHECK(r == ResumeReason::Timeout);
+  CHECK(t >= 4000);   // sin Hold habria vencido a ~3000
+}
+
+TEST_CASE("Hold no alarga mas alla del tope duro") {
+  ParkSlot s(1);
+  s.enter();
+  uint64_t t = 0;
+  auto r = s.run(3000, noServe, [&] { return t += 100; }, [&] { s.post(ParkOrder::Hold); });   // renovacion constante
+  CHECK(r == ResumeReason::Timeout);
+  CHECK(t <= 300000 + 1000);
+  CHECK(t >= 299000);
+}
+
+TEST_CASE("Hold a un casillero que no esta en pausa -> false") {
+  ParkSlot s(1);
+  CHECK_FALSE(s.post(ParkOrder::Hold));
+}

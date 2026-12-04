@@ -115,7 +115,8 @@ TEST_CASE("IV_BP_SET, SET_LOCAL, INSPECT, NET_RULE_SET parsean") {
 
 TEST_CASE("rangos: modo, accion y flags fuera de rango se rechazan") {
   IvCmd c;
-  auto r4 = hex("01000000 ffffffff 04"); CHECK_FALSE(parseIvCmd(CMD_IV_RESUME, r4.data(), r4.size(), c));
+  auto r4 = hex("01000000 ffffffff 04"); CHECK(parseIvCmd(CMD_IV_RESUME, r4.data(), r4.size(), c));   // 4 = hold
+  auto r5 = hex("01000000 ffffffff 05"); CHECK_FALSE(parseIvCmd(CMD_IV_RESUME, r5.data(), r5.size(), c));
   auto r3 = hex("01000000 ffffffff 03"); CHECK(parseIvCmd(CMD_IV_RESUME, r3.data(), r3.size(), c));
   auto bp = hex("01000000 0200 01000000 61 01000000 6d 03000000 282956 ffffffff 04 00000000 00000000");
   CHECK_FALSE(parseIvCmd(CMD_IV_BP_SET, bp.data(), bp.size(), c));         // flags 4

@@ -72,7 +72,14 @@ object InterventionJson {
             "\"locals\":${p.locals.joinToString(",", "[", "]") { "{\"name\":${Json.quote(it.name)},\"type\":${Json.quote(it.sig)},\"slot\":${it.slot},\"value\":${MemoryJson.value(it.value)},\"handle\":${it.handle}}" }}}"
     }
 
-    private fun remaining(p: ParkState, now: Long) = if (p.timeoutMs <= 0) 0L else maxOf(0L, p.timeoutMs - (now - p.receivedMs))
+    /** El plazo cuenta desde el disparo (receivedMs) o desde la última renovación; tope duro max(timeout, 5 min) desde el disparo (igual que el agente). */
+    private fun remaining(p: ParkState, now: Long): Long {
+        if (p.timeoutMs <= 0) return 0L
+        val soft = p.timeoutMs.toLong() - (now - maxOf(p.receivedMs, p.renewedMs))
+        val hard = maxOf(p.timeoutMs.toLong(), HOLD_CAP_MS) - (now - p.receivedMs)
+        return maxOf(0L, minOf(soft, hard))
+    }
+    const val HOLD_CAP_MS = 300_000L
 
     fun parkedList(s: IvState, now: Long) = s.parked.values.joinToString(",", "[", "]") { parked(it, remaining(it, now)) }
 
