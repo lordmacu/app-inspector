@@ -104,4 +104,13 @@ class QueryHandlersStateTest {
         assertEquals(1, run("state-search com.x live dos").getJSONArray("matches").length())
         assertEquals("a.b.a", run("state com.x live").getJSONArray("watches").getJSONObject(0).getString("id"))
     }
+
+    @Test fun watchNativeSavesNormalizedKey() {
+        liveOn()
+        val j = run("state com.x watch-native LibX.so+0x0010 4 --hw")
+        assertEquals("now", j.getString("applied"))
+        assertEquals("LibX.so+0x10", j.getString("id"))
+        assertEquals(listOf(StateWatch("LibX.so+0x10", kind = "hw", len = 4)), cfg.watches)
+        try { run("state com.x watch-native 0x7f12 3 --hw"); fail("debía fallar") } catch (e: QueryException) { assertTrue(e.message, e.message!!.contains("1, 2, 4 u 8")) }
+    }
 }

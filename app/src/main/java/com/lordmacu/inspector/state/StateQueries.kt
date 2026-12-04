@@ -15,8 +15,28 @@ object StateQueries {
 
     data class Event(
         val seq: Long, val ts: Long, val tid: Int, val id: String, val hookId: Int, val obj: Long, val owner: String?,
-        val field: String?, val value: String, val prev: String?, val writer: String, val grouped: Int, val initial: Boolean,
+        val field: String?, val value: String, val prev: String?, val writer: String, val grouped: Int, val initial: Boolean, val bytes: Boolean = false,
     )
+
+    data class ByteRun(val off: Int, val old: String, val new: String)
+
+    private fun hex(b: ByteArray, r: IntRange) = r.filter { it < b.size }.joinToString("") { "%02x".format(b[it]) }
+
+    /** Tramos cambiados entre dos lecturas; une los separados por menos de [gap] bytes iguales. Sin lectura previa = sin tramos. */
+    fun byteRuns(old: ByteArray?, new: ByteArray, gap: Int = 8): List<ByteRun> {
+        if (old == null) return emptyList()
+        val n = maxOf(old.size, new.size); val out = ArrayList<IntRange>(); var i = 0
+        fun same(k: Int) = k < old.size && k < new.size && old[k] == new[k]
+        while (i < n) {
+            if (same(i)) { i++; continue }
+            var end = i; var j = i + 1
+            while (j < n && j - end <= gap) { if (!same(j)) end = j; j++ }
+            out += i..end; i = end + 1
+        }
+        return out.map { r -> ByteRun(r.first, hex(old, r), hex(new, r)) }
+    }
+
+    private fun unhex(s: String?): ByteArray? = s?.removeSuffix("…")?.takeIf { it.length % 2 == 0 }?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray()
 
     private fun dotted(sig: String) = sig.removePrefix("L").removeSuffix(";").replace('/', '.')
 
@@ -70,7 +90,7 @@ object StateQueries {
             return Dec(
                 Event(
                     r.seq, h.ts, h.tid, id(h.hookId), h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
-                    rawField?.let { realField(defs[h.hookId], it, d) }, valueText(v[0], d), null, writer, grouped, h.phase == 0,
+                    rawField?.let { realField(defs[h.hookId], it, d) }, valueText(v[0], d), null, writer, grouped, h.phase == 0, v[0] is WireValue.Bytes,
                 ),
                 rawField,
             )
@@ -156,7 +176,9 @@ object StateQueries {
         val body = rows.joinToString(",") { e ->
             "{\"seq\":${e.seq},\"ts\":${e.ts},\"tid\":${e.tid},\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)}," +
                 "\"prev\":${Json.quote(e.prev)},\"value\":${Json.quote(e.value)},\"grouped\":${e.grouped},\"initial\":${e.initial}," +
-                "\"writer\":${Json.quote(e.writer)}}"
+                "\"writer\":${Json.quote(e.writer)}" +
+                (if (e.bytes) ",\"diff\":[" + byteRuns(unhex(e.prev), unhex(e.value) ?: ByteArray(0)).joinToString(",") {
+                    "{\"off\":${it.off},\"old\":\"${it.old}\",\"new\":\"${it.new}\"}" } + "]" else "") + "}"
         }
         return "{\"sessionId\":$sid,\"id\":${Json.quote(id)},\"rows\":[$body],\"next\":${next ?: cursor},\"truncated\":$truncated}"
     }

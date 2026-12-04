@@ -71,6 +71,12 @@ object Commands {
     fun stateWatch(reqId: Int, classSig: String, field: String, sig: String, initial: Boolean) =
         mem(0x9F, reqId, byteArrayOf(0) + str(classSig) + str(field) + str(sig) + byteArrayOf(if (initial) 1 else 0))
 
+    /** STATE_WATCH nativo (0x9F, tipo 1 = hw, 2 = poll): [value] = offset en [module] o, con módulo vacío, dirección absoluta. */
+    fun stateWatchNative(reqId: Int, module: String, value: Long, len: Int, hw: Boolean, periodMs: Int): ByteArray {
+        require(len > 0 && periodMs >= 0) { "len/periodMs fuera de rango" }
+        return mem(0x9F, reqId, byteArrayOf(if (hw) 1 else 2) + str(module) + le(16) { putLong(value); putInt(len); putInt(periodMs) })
+    }
+
     /** STATE_UNWATCH (0xA0): quita la vigilancia [watchId]. */
     fun stateUnwatch(reqId: Int, watchId: Int) = mem(0xA0, reqId, le(2) { putShort(u16(watchId, "watchId")) })
 

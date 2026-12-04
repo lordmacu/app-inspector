@@ -98,6 +98,7 @@ class InspectorService : Service() {
             allowIntervene = { pkg -> InspectorSettings.getInstance(applicationContext).intervene(pkg).first() },
             storeFor = ::storeFor,
             stateConfig = ::stateConfig,
+            perfOn = { com.lordmacu.inspector.daemon.DaemonClient().perf(true) },
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live

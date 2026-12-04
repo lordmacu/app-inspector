@@ -26,6 +26,7 @@ import com.lordmacu.inspector.ui.inspect.ScreenshotTaker
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import com.lordmacu.inspector.ui.inspect.UiTree
 import com.lordmacu.inspector.util.Json
+import com.lordmacu.inspector.state.NativeSpec
 import com.lordmacu.inspector.state.StateConfig
 import com.lordmacu.inspector.state.StateConfigStore
 import com.lordmacu.inspector.state.StateQueries
@@ -485,6 +486,17 @@ open class QueryHandlers(
 
     private fun stateRecording(host: StateHost, pkg: String) = host.live(pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
 
+    private fun addWatch(host: StateHost, pkg: String, w: StateWatch): String {
+        w.error()?.let { throw QueryException(it) }
+        val all = host.config(pkg).watches
+        if (all.none { it.key == w.key } && all.size >= StateConfigStore.MAX)
+            throw QueryException("Ya hay ${StateConfigStore.MAX} vigilancias (máx. 32 por app): quita alguna con state $pkg unwatch <id>")
+        val dropped = host.save(pkg, StateConfig(all.filter { it.key != w.key } + w))
+        val r = if (stateRecording(host, pkg) != null) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.watchNow(pkg, w) } } else null
+        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(if (r != null) "now" else "relaunch")},\"watchId\":${r?.watchId ?: "null"}," +
+            "\"status\":${Json.quote(if (r != null) r.note ?: "instalada" else "guardada (se aplica al relanzar la app)")},\"outOfLimit\":$dropped}"
+    }
+
     open fun state(req: QueryRequest.StateQuery): ByteArray {
         val host = stateHost()
         fun q(s: String) = Json.quote(s)
@@ -494,17 +506,10 @@ open class QueryHandlers(
                 StateQueries.historyJson(st, i.id, host.mapping(req.pkg, i.id), req.id, req.obj, req.after, req.limit) }
             is QueryRequest.StateSearch -> { val (st, i) = stateSession(req.pkg, req.session)
                 StateQueries.searchJson(st, i.id, host.mapping(req.pkg, i.id), req.text, req.ignoreCase, req.limit, after = req.after) }
-            is QueryRequest.StateAdd -> {
-                val w = StateWatch(req.target, req.initial)
-                w.error()?.let { throw QueryException(it) }
-                val all = host.config(req.pkg).watches
-                if (all.none { it.key == w.key } && all.size >= StateConfigStore.MAX)
-                    throw QueryException("Ya hay ${StateConfigStore.MAX} vigilancias (máx. 32 por app): quita alguna con state ${req.pkg} unwatch <id>")
-                val dropped = host.save(req.pkg, StateConfig(all.filter { it.key != w.key } + w))
-                val r = if (stateRecording(host, req.pkg) != null) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.watchNow(req.pkg, w) } } else null
-                "{\"id\":${q(req.target)},\"applied\":${q(if (r != null) "now" else "relaunch")},\"watchId\":${r?.watchId ?: "null"}," +
-                    "\"status\":${q(if (r != null) r.note ?: "instalada" else "guardada (se aplica al relanzar la app)")},\"outOfLimit\":$dropped}"
-            }
+            is QueryRequest.StateAdd -> addWatch(host, req.pkg, StateWatch(req.target, req.initial))
+            is QueryRequest.StateAddNative -> addWatch(host, req.pkg, StateWatch(
+                NativeSpec.key(req.spec) ?: throw QueryException("Escribe modulo.so+0xOFFSET o 0xDIRECCION"),
+                kind = if (req.hw) "hw" else "poll", len = req.len, periodMs = req.periodMs))
             is QueryRequest.StateRemove -> {
                 val all = host.config(req.pkg).watches
                 if (all.none { it.key == req.target }) throw QueryException("No hay ninguna vigilancia ${req.target}")

@@ -10,6 +10,8 @@ import com.lordmacu.inspector.mapping.Plan
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
 import com.lordmacu.inspector.intervene.InterventionRepo
 import com.lordmacu.inspector.state.StateConfig
+import com.lordmacu.inspector.state.NativeSpec
+import com.lordmacu.inspector.state.StatePlan
 import com.lordmacu.inspector.state.StatePlanner
 import com.lordmacu.inspector.state.StateWatch
 import com.lordmacu.inspector.store.SessionStore
@@ -22,6 +24,8 @@ import com.lordmacu.inspector.wire.ProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -72,6 +76,8 @@ class SessionController(
     private val storeFor: ((String) -> SessionStore)? = null,
     /** Vigilancias de estado de esa app (nombres reales). */
     private val stateConfig: (String) -> StateConfig = { StateConfig() },
+    /** `perf on` del daemon: baja perf_event_paranoid; hace falta antes de un watchpoint de hardware nativo. */
+    private val perfOn: () -> Unit = {},
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -177,10 +183,10 @@ class SessionController(
             val capNames = capLines.map { it.split('|').getOrElse(4) { "" } }
             val capInit = capPlans.filter { it.second.lines.isEmpty() }.associate { (c, p) -> c.hookName() to CaptureLive(state = 2, note = p.reason) }
             // Vigilancias de estado (real -> ofuscado). Los planes sin destino no se mandan: quedan visibles con su motivo.
-            val statePlans = try { stateConfig(pkg).watches.map { it to StatePlanner.plan(it, d) } } catch (e: Exception) {
+            val statePlans = try { stateConfig(pkg).watches.map { it to (if (it.native) StatePlan(null) else StatePlanner.plan(it, d)) } } catch (e: Exception) {
                 notices += "No se pudieron leer las vigilancias de estado (${e.message})"; emptyList()
             }
-            val stateInit = statePlans.filter { it.second.target == null }.associate { (w, p) -> w.key to StateLive(note = p.reason) }
+            val stateInit = statePlans.filter { !it.first.native && it.second.target == null }.associate { (w, p) -> w.key to StateLive(note = p.reason) }
             val stateLines = statePlans.mapNotNull { it.second.target?.let(StatePlanner::cfgLine) }
             val tr = FilterTranslator.toAgent(filters, d)
             if (tr.collapsed) notices += "Filtros resumidos por tamaño"
@@ -250,7 +256,15 @@ class SessionController(
             }
             synchronized(lock) { capAdders[pkg] = adder }
             // Una vigilancia: el STATE_WATCH del agente es idempotente (misma clase/campo/firma = mismo id), reenviarla es seguro.
-            suspend fun watchOne(w: StateWatch, p: com.lordmacu.inspector.state.StatePlan): StateLive {
+            var perfDone = false
+            suspend fun watchNative(w: StateWatch): StateLive = try {
+                val (mod, v) = NativeSpec.parse(w.target) ?: throw IllegalArgumentException("Especificación nativa inválida: ${w.target}")
+                if (w.kind == "hw" && !perfDone) { perfDone = true; withContext(Dispatchers.IO) { perfOn() } }
+                val r = rpc.stateWatchNative(mod, v, w.len, w.kind == "hw", w.periodMs)
+                StateLive(r.watchId, "instalada")
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
+            suspend fun watchOne(w: StateWatch, p: StatePlan): StateLive {
+                if (w.native) return watchNative(w)
                 val t = p.target ?: return StateLive(note = p.reason)
                 return try {
                     val r = rpc.stateWatch(t.classSig, t.field, t.sig, w.initial)
@@ -262,7 +276,7 @@ class SessionController(
             }
             val stateAdd: suspend (StateWatch) -> StateLive? = add@{ w ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@add null
-                watchOne(w, StatePlanner.plan(w, d)).also { setState(w.key, it) }
+                watchOne(w, if (w.native) StatePlan(null) else StatePlanner.plan(w, d)).also { setState(w.key, it) }
             }
             val stateRemove: suspend (String) -> Boolean = rm@{ key ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@rm false
@@ -286,8 +300,8 @@ class SessionController(
                 if (m is AgentMessage.AgentCaps && !stateSent) {
                     stateSent = true
                     // En orden y con el rpc de esta conexión; sin bits 256/512 el rpc responde con la nota en español sin mandar nada.
-                    if (statePlans.any { it.second.target != null }) scope.launch {
-                        for ((w, p) in statePlans) if (p.target != null) setState(w.key, watchOne(w, p))
+                    if (statePlans.any { it.first.native || it.second.target != null }) scope.launch {
+                        for ((w, p) in statePlans) if (w.native || p.target != null) setState(w.key, watchOne(w, p))
                     }
                 }
                 if (m is AgentMessage.AgentCaps && capLines.isNotEmpty()) {

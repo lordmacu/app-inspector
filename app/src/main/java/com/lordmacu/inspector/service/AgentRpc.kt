@@ -404,6 +404,22 @@ class AgentRpc(
         }
     }
 
+    /** STATE_WATCH nativo: hw (watchpoint) o sondeo de región; el agente que no lo conoce contesta 2. */
+    suspend fun stateWatchNative(module: String, value: Long, len: Int, hw: Boolean, periodMs: Int): StateWatchReply {
+        needState(fields = false)
+        return call(SHORT_MS, { Commands.stateWatchNative(it, module, value, len, hw, periodMs) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> {
+                    if (m.status == 2 && m.message.isEmpty()) throw MemoryException(2, "Relanza la app para vigilar memoria nativa")
+                    if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })
+                    return@call StateWatchReply(m.count.toInt(), false, m.message)
+                }
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     /** STATE_UNWATCH: quita la vigilancia [watchId]. */
     suspend fun stateUnwatch(watchId: Int) {
         needState(fields = false)

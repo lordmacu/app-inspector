@@ -107,6 +107,7 @@ sealed interface QueryRequest {
     data class State(val pkg: String, val session: Long?) : StateQuery
     data class StateList(val pkg: String) : StateQuery
     data class StateAdd(val pkg: String, val target: String, val initial: Boolean) : StateQuery
+    data class StateAddNative(val pkg: String, val spec: String, val len: Int, val hw: Boolean, val periodMs: Int) : StateQuery
     data class StateRemove(val pkg: String, val target: String) : StateQuery
     data class StateHistory(val pkg: String, val session: Long?, val id: String, val obj: Long?, val after: Long, val limit: Int) : StateQuery
     data class StateSearch(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean, val limit: Int, val after: Long = 0) : StateQuery
@@ -540,6 +541,14 @@ object QueryProtocol {
                 p.size == 3 && sessionOf(sess).first -> QueryRequest.State(pkg, sessionOf(sess).second)
                 (p.size == 4 || (p.size == 5 && p[4] == "--initial")) && sess == "watch" ->
                     decodeStateId(p[3])?.let { QueryRequest.StateAdd(pkg, it, p.size == 5) }
+                sess == "watch-native" && p.size in 5..7 && NATIVE_SPEC.matches(p[3]) -> p[4].toIntOrNull()?.takeIf { it in 1..4096 }?.let { len ->
+                    when {
+                        p.size == 5 -> QueryRequest.StateAddNative(pkg, p[3], len, false, 100)
+                        p.size == 6 && p[5] == "--hw" -> QueryRequest.StateAddNative(pkg, p[3], len, true, 0)
+                        p.size == 7 && p[5] == "--poll" -> p[6].toIntOrNull()?.takeIf { it >= 20 }?.let { QueryRequest.StateAddNative(pkg, p[3], len, false, it) }
+                        else -> null
+                    }
+                }
                 p.size == 4 && sess == "unwatch" -> decodeStateId(p[3])?.let { QueryRequest.StateRemove(pkg, it) }
                 else -> null
             }

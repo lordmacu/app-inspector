@@ -449,4 +449,14 @@ class QueryProtocolTest {
             "state-search com.x live " + "a".repeat(129), "state-search com.x live"))
             assertNull(bad, QueryProtocol.parse(bad))
     }
+
+    @Test fun stateWatchNativeParsing() {
+        assertEquals(QueryRequest.StateAddNative("com.x", "libx.so+0x10", 4, true, 0), QueryProtocol.parse("state com.x watch-native libx.so+0x10 4 --hw"))
+        assertEquals(QueryRequest.StateAddNative("com.x", "libx.so+0x10", 64, false, 20), QueryProtocol.parse("state com.x watch-native libx.so+0x10 64 --poll 20"))
+        assertEquals(QueryRequest.StateAddNative("com.x", "0x7f12", 8, false, 100), QueryProtocol.parse("state com.x watch-native 0x7f12 8"))
+        assertNull(QueryProtocol.parse("state com.x watch-native libx.so+0x10 4 --hw --poll 20"))
+        assertNull(QueryProtocol.parse("state com.x watch-native libx.so+0x10 4 --poll 10"))
+        assertNull(QueryProtocol.parse("state com.x watch-native libx.so 4"))
+        assertNull(QueryProtocol.parse("state com.x watch-native 0x7f12 0"))
+    }
 }

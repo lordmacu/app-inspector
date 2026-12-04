@@ -24,4 +24,25 @@ class StateConfigTest {
         assertNull(StateWatch("com.x.A\$B.*").error())
         assertNull(StateWatch("com.x.Sesion.token").error())
     }
+
+    @Test fun nativeSpecKeyNormalizes() {
+        assertEquals("LibX.so+0x10", NativeSpec.key("LibX.so+0x0010"))
+        assertEquals("0x7f12", NativeSpec.key("0x00007f12"))
+        assertNull(NativeSpec.key("libx.so"))
+        assertNull(NativeSpec.key("0xzz"))
+        assertEquals("libx.so" to 0x10L, NativeSpec.parse("libx.so+0x10"))
+        assertEquals("" to -0x8FFFFF000L, NativeSpec.parse("0xfffffff700001000"))
+    }
+
+    @Test fun nativeWatchesRoundTripAndValidate() {
+        val l = listOf(StateWatch("libx.so+0x10", kind = "hw", len = 4), StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100), StateWatch("com.x.S.f"))
+        StateConfigStore.save(tmp.root, "com.n", StateConfig(l))
+        assertEquals(l, StateConfigStore.load(tmp.root, "com.n").watches)
+        assertTrue(java.io.File(tmp.root, "state-com.n.txt").readLines().contains("native	0x7f12	64	poll	100"))
+        assertNull(l[0].error()); assertNull(l[1].error())
+        assertNotNull(StateWatch("libx.so+0x10", kind = "hw", len = 3).error())
+        assertNotNull(StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 10).error())
+        assertNotNull(StateWatch("0x7f12", kind = "poll", len = 5000, periodMs = 100).error())
+        assertNotNull(StateWatch("nada", kind = "poll", len = 4, periodMs = 100).error())
+    }
 }

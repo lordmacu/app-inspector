@@ -486,6 +486,10 @@ class SessionControllerTest {
                     if (f.size < 14 || f[4] != 0x9F.toByte()) continue
                     val bb = java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     val req = bb.getInt(5)
+                    if (f[9] != 0.toByte()) { // nativa: misma id para la misma trama (idempotente)
+                        val k = "n" + f.drop(9).joinToString("") { "%02x".format(it) }
+                        emit(AgentMessage.ReplyStatus(req, 0, ids.getOrPut(k) { 0x7100 + ids.size }.toLong(), 0, "instalada")); continue
+                    }
                     var o = 10
                     val parts = (0..1).map { val len = bb.getInt(o); o += 4; String(f, o, len, Charsets.UTF_8).also { o += len } }
                     val id = ids.getOrPut(parts.joinToString("|")) { 0x7000 + ids.size }
@@ -497,9 +501,9 @@ class SessionControllerTest {
         override fun close() {}
     }
 
-    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false) = SessionController(
+    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Unit = {}) = SessionController(
         scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { link },
-        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches) },
+        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches) }, perfOn = perfOn,
     )
 
     private fun stateFrames(sent: List<ByteArray>) = sent.filter { it.size > 4 && it[4] == 0x9F.toByte() }
@@ -578,6 +582,37 @@ class SessionControllerTest {
         assertEquals(r, c.live.value["com.st6"]!!.stateWatches["com.x.Sesion.token"])
         assertTrue(c.stateUnwatchNow("com.st6", "com.x.Sesion.token"))
         assertEquals(null, c.live.value["com.st6"]!!.stateWatches["com.x.Sesion.token"])
+        c.shutdown(2_000)
+    }
+
+    @Test fun nativeHwWatchCallsPerfOnThenSends() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val order = Collections.synchronizedList(ArrayList<String>())
+        val hw = StateWatch("libx.so+0x10", kind = "hw", len = 4)
+        val poll = StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100)
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw, poll), perfOn = { order += "perf:" + stateFrames(sent).size })
+        c.launch("com.nat1", false)
+        val w = awaitWatches(c, "com.nat1", 2)
+        assertEquals(listOf("perf:0"), order)  // una vez, antes de mandar ninguna
+        assertEquals(2, stateFrames(sent).size)
+        assertEquals(setOf("libx.so+0x10", "0x7f12"), w.keys)
+        assertTrue(w.values.all { it.note == "instalada" })
+        c.shutdown(2_000)
+    }
+
+    @Test fun nativeWatchOnAgentAnswering2LeavesRelaunchNote() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { sent.add(frame) }
+            override fun messages(): Flow<AgentMessage> = flow {
+                emit(AgentMessage.Hello(3, 5, "com.s", false)); emit(AgentMessage.AgentCaps(1 or 256 or 512))
+                while (true) { stateFrames(sent).firstOrNull()?.let { emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(it).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 2, 0, 0, "")) }; delay(500) }
+            }
+            override fun close() {}
+        }
+        val c = stateController(link, listOf(StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100)))
+        c.launch("com.nat2", false)
+        assertEquals("Relanza la app para vigilar memoria nativa", awaitWatches(c, "com.nat2", 1).getValue("0x7f12").note)
         c.shutdown(2_000)
     }
 }

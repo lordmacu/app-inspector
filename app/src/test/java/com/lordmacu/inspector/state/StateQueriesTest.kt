@@ -157,4 +157,19 @@ class StateQueriesTest {
         val j = StateQueries.searchJson(st, id, null, "abc", false, 5)
         assertTrue(j, j.contains("\"total\":1") && j.contains("\"where\":\"nuevo\""))
     }
+
+    @Test fun byteRunsMergesCloseChangesAndKeepsFarApart() {
+        val old = ByteArray(48); val new = old.copyOf(); new[1] = 1; new[3] = 2; new[40] = 9
+        assertEquals(listOf(StateQueries.ByteRun(1, "000000", "010002"), StateQueries.ByteRun(40, "00", "09")), StateQueries.byteRuns(old, new))
+        assertTrue(StateQueries.byteRuns(null, new).isEmpty())
+    }
+
+    @Test fun historyNativeRowsCarryDiff() {
+        fun nh(seq: Long, ph: Int, b: ByteArray) = Hook(seq, 1, 0x7100, ph, 0, listOf(WireValue.Bytes(b, false, b.size.toLong()), s("lib.so+0x10"), s("lib.so+0x44"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7100, "state", "libx.so+0x10"), nh(1, 0, byteArrayOf(1, 2, 3, 4)), nh(2, 1, byteArrayOf(1, 9, 3, 4))))
+        val j = StateQueries.historyJson(st, id, null, "libx.so+0x10", null, 0, 10)
+        assertTrue(j, j.contains("\"diff\":[{\"off\":1,\"old\":\"02\",\"new\":\"09\"}]"))
+        assertTrue(j, j.contains("\"diff\":[]"))
+    }
 }

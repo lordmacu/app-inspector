@@ -198,4 +198,11 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.classMethods(0, "La;", false) }
         assertThrows(IllegalArgumentException::class.java) { Commands.classMethods(1, "a".repeat(4097), false) }
     }
+
+    @Test fun stateWatchNativeGolden() {
+        assertArrayEquals(hex("21000000 9f 01000000 01 07000000 6c6962782e736f 1000000000000000 04000000 00000000"),
+            Commands.stateWatchNative(1, "libx.so", 0x10, 4, true, 0))
+        assertArrayEquals(hex("1a000000 9f 02000000 02 00000000 00100000f7ffffff 40000000 64000000"),
+            Commands.stateWatchNative(2, "", -0x8FFFFF000L, 64, false, 100))
+    }
 }
