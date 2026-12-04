@@ -12,6 +12,7 @@ import com.lordmacu.inspector.wire.InputValue
 import com.lordmacu.inspector.wire.IvLocal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,9 +114,18 @@ class InterventionRepo(
     /** Renueva el plazo del hilo detenido (-1 = todos) sin reanudarlo; el agente aplica un tope duro de 5 min. */
     suspend fun hold(parkId: Int) {
         gate()
+        if (!canHold()) throw InterventionException(NO_HOLD)
         send { Commands.ivResume(it, parkId, 4) }
         val t = now()
         _state.update { s -> s.copy(parked = s.parked.mapValues { (k, p) -> if (parkId < 0 || k == parkId) p.copy(renewedMs = t) else p }) }
+    }
+
+    fun canHold() = caps() and AgentMessage.AgentCaps.HOLD != 0
+
+    /** Renovación sin esperar (wait/frame): un agente lento o viejo nunca frena la respuesta; sin soporte no hace nada. */
+    fun holdQuiet(parkId: Int, scope: kotlinx.coroutines.CoroutineScope) {
+        if (!allowed() || !canHold()) return
+        scope.launch { runCatching { hold(parkId) } }
     }
 
     /** Quita de verdad en el agente los `once` que ya dispararon (ya no figuran en el estado); un fallo no importa: el agente los tiene apagados. */
@@ -236,6 +246,7 @@ class InterventionRepo(
     private companion object {
         const val MAX_ID = 65534
         val RESUME_REASONS = listOf("por orden", "tiempo agotado", "deshacer todo", "cliente desconectado")
+        const val NO_HOLD = "Este agente no soporta mantener la pausa (hold): actualiza el Inspector y relanza la app"
         const val OFF = "La intervención está apagada para esta app: actívala en Apps"
         const val RELAUNCH = "Relanza la app para intervenir"
         fun flags(once: Boolean, mainOnly: Boolean) = (if (once) 1 else 0) or (if (mainOnly) 2 else 0)

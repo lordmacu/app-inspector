@@ -924,6 +924,8 @@ open class QueryHandlers(
     private fun id(n: Int) = "{\"id\":$n}".toByteArray()
     private val cleared = { n: Int -> "{\"cleared\":$n}".toByteArray() }
 
+    private val holdScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
     open fun bp(req: QueryRequest.Bp): ByteArray {
         val repo = ivRepo(req.pkg)
         return when (req.op) {
@@ -936,7 +938,7 @@ open class QueryHandlers(
             "hold" -> { iv { repo.hold(req.id) }; "{\"held\":${if (req.id < 0) "\"all\"" else req.id.toString()}}".toByteArray() }
             "resume" -> { iv { repo.resume(req.id, req.mode) }; "{\"resumed\":${if (req.id < 0) "\"all\"" else req.id.toString()}}".toByteArray() }
             "frame" -> {
-                runCatching { iv { repo.hold(req.id) } }   // inspeccionar renueva el plazo del hilo
+                repo.holdQuiet(req.id, holdScope)   // inspeccionar renueva el plazo del hilo (sin esperar)
                 val ls = iv { repo.frame(req.id, req.depth) }
                 "{\"parkId\":${req.id},\"depth\":${req.depth},\"locals\":${ls.joinToString(",", "[", "]") {
                     "{\"name\":${Json.quote(it.name)},\"type\":${Json.quote(it.sig)},\"slot\":${it.slot},\"value\":${MemoryJson.value(it.value)},\"handle\":${it.handle}}"
@@ -949,7 +951,7 @@ open class QueryHandlers(
                 val p = try {
                     runBlocking { withTimeoutOrNull(req.timeoutS * 1000L) { repo.state.first { it.parked.isNotEmpty() }.parked.values.first() } }
                 } catch (e: InterventionException) { throw QueryException(e.message ?: "error de intervención") }
-                if (p != null) runCatching { iv { repo.hold(p.parkId) } }   // el que espera lo está mirando: renueva
+                if (p != null) repo.holdQuiet(p.parkId, holdScope)   // el que espera lo está mirando: renueva (sin esperar)
                 if (p == null) "{\"parked\":null,\"timedOut\":true}".toByteArray() else "{\"parked\":${InterventionJson.parkedOne(p, nowMs())}}".toByteArray()
             }
         }

@@ -557,7 +557,7 @@ IvReply ivBreakResume(jvmtiEnv*, const IvCmd& c) {
     if ((c.parkId == kParkAll || e.parkId == c.parkId) && e.slot->post(order)) n++;
   rep.count = n;
   if (n == 0) { rep.status = 7; rep.msg = "no está en pausa"; }
-  else rep.msg = "reanudado";
+  else rep.msg = c.mode == 4 ? "retenido" : "reanudado";
   return rep;
 }
 
