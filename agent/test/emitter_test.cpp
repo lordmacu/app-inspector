@@ -748,6 +748,17 @@ void drainQuiet(int fd) {  // lee hasta 300 ms sin datos
     if (read(fd, buf, sizeof buf) <= 0) return;
   }
 }
+
+// Congela el hilo emisor entre vueltas (su tick se ejecuta en el hilo del emisor) para que un HOOK_DEF y su respuesta
+// entren en la MISMA vuelta, como en native-hook set; sin esto una vuelta intermedia puede llevarse el HOOK_DEF solo al
+// final de pend y la respuesta (que no adelanta a un control) quedaria detras de el: depende del planificador.
+std::atomic<bool> gHoldLoop{false}, gLoopHeld{false};
+void holdTick() {
+  if (!gHoldLoop.load()) return;
+  gLoopHeld = true;
+  while (gHoldLoop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  gLoopHeld = false;
+}
 }  // namespace
 
 TEST_CASE("cliente lento: una respuesta adelanta a la traza encolada y detras de las de control, sin envio bloqueante") {
@@ -767,8 +778,7 @@ TEST_CASE("cliente lento: una respuesta adelanta a la traza encolada y detras de
   REQUIRE(waitPend(7u << 20, 10000));  // el cliente aun no lee: pend llega al tope
   std::atomic<bool> stopReader{false};
   std::vector<int> got;
-  std::atomic<long> bAtMs{-1};
-  auto t0 = std::chrono::steady_clock::now();
+  std::atomic<long> bAtBytes{-1};  // bytes que el cliente leyo ANTES de B: no depende de cuanto tarde el lector en CPU
   std::thread reader([&] {
     std::vector<uint8_t> in;
     static uint8_t buf[1 << 16];
@@ -784,13 +794,16 @@ TEST_CASE("cliente lento: una respuesta adelanta a la traza encolada y detras de
         if (p + 4 + len > in.size()) break;
         bool myDef = in[p + 4] == insp::MSG_HOOK_DEF && (in[p + 5] | in[p + 6] << 8) == 0x6123;
         got.push_back(in[p + 4] == insp::MSG_HEAP_OBJECT ? (len == 60 ? 1000 : 1001) : myDef ? 2000 : in[p + 4]);  // 1000 = A, 1001 = B, 2000 = HOOK_DEF nuevo
-        if (len == 96 && bAtMs < 0)
-          bAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        if (len == 96 && bAtBytes < 0) bAtBytes = static_cast<long>(p);
         p += 4 + len;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(20));  // ~3 MB/s
     }
   });
+  gHoldLoop = true;
+  insp::emitterSetTick(holdTick);
+  for (int i = 0; i < 2000 && !gLoopHeld; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  REQUIRE(gLoopHeld.load());
   {  // como native-hook set: registra un HOOK_DEF nuevo justo antes de su respuesta; no debe mandarla al final de pend
     std::vector<uint8_t> d;
     insp::WireWriter w(d);
@@ -798,10 +811,13 @@ TEST_CASE("cliente lento: una respuesta adelanta a la traza encolada y detras de
     CHECK(insp::emitterRegisterHookDef(d.data(), d.size()));
   }
   CHECK(insp::emitterReply(gen, b.data(), b.size()));
-  for (int i = 0; i < 100 && bAtMs < 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  CHECK(bAtMs >= 0);
-  INFO("bAtMs=" << bAtMs);
-  CHECK((bAtMs >= 0 && bAtMs < 1000));  // sin el arreglo espera detras de ~8 MiB (varios segundos a este ritmo)
+  gHoldLoop = false;  // HOOK_DEF y B ya esperan juntos: la siguiente vuelta los adelanta a la traza
+  for (int i = 0; i < 600 && bAtBytes < 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  insp::emitterSetTick(nullptr);
+  CHECK(bAtBytes >= 0);
+  INFO("bytes antes de B=" << bAtBytes.load());
+  // Con el arreglo B va tras lo ya enviado al socket (unos cientos de KB); sin el, detras de los >= 7 MiB de pend.
+  CHECK((bAtBytes >= 0 && bAtBytes < (4 << 20)));
   flood.join();
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   stopReader = true;
