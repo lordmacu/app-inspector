@@ -5,6 +5,9 @@ import android.os.Looper
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.MutableLiveData
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
@@ -15,6 +18,14 @@ object Config {
     @JvmStatic val flujo = MutableStateFlow("")  // el constructor no cuenta como cambio
     // e2e (I6): la llama `inspector call`; sus escrituras deben verse en Estado con este método como escritor.
     @JvmStatic fun fijar(v: String) { modo = v; flujo.value = v }
+}
+// Adaptador sin RecyclerView adjunto: submitList solo necesita el AsyncListDiffer. Sin keep: R8 puede inlinear los delegados de ListAdapter.
+class ListaAdapter : ListAdapter<String, RecyclerView.ViewHolder>(object : DiffUtil.ItemCallback<String>() {
+    override fun areItemsTheSame(a: String, b: String) = a == b
+    override fun areContentsTheSame(a: String, b: String) = a == b
+}) {
+    override fun onCreateViewHolder(p: android.view.ViewGroup, t: Int): RecyclerView.ViewHolder = throw UnsupportedOperationException()
+    override fun onBindViewHolder(h: RecyclerView.ViewHolder, i: Int) {}
 }
 object Tardia { @JvmStatic @Volatile var valor: Int = 0 }  // solo la carga este escenario
 
@@ -48,7 +59,12 @@ object EstadoScenario {
         log("estado compose=${st.value}")
         val ni = mutableIntStateOf(0); ni.intValue = 7  // holder primitivo: su propia clase (SnapshotMutableIntStateImpl)
         log("estado compose int=${ni.intValue}")
-        retenidos = listOf(flow, lv, st, ni)
+        val ad = ListaAdapter()
+        ad.submitList(ArrayList(listOf("a")))
+        ad.submitList(ArrayList(listOf("a", "b", "c")))
+        ad.submitList(ArrayList(listOf("a", "b", "c", "d", "e")))  // tamaños 1, 3, 5
+        log("estado lista adapter=${ad.itemCount}")
+        retenidos = listOf(flow, lv, st, ni, ad)
         log("estado retenidos=${retenidos.size}"); log("estado contenedores listo")
     }
 }

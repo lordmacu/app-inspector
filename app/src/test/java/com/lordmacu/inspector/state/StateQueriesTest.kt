@@ -76,6 +76,18 @@ class StateQueriesTest {
         assertTrue(o.getString("owner"), o.getString("owner").contains("StateFlowImpl")); assertTrue(o.isNull("field")); assertEquals("3", o.getString("value"))
     }
 
+    @Test fun listRowShowsSizeAndTheListObject() {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        fun sub(seq: Long, size: WireValue) = Hook(seq, 1, 0x4000, 1, 7, listOf(WireValue.Obj("Ljava/util/ArrayList;", 0xabc), WireValue.Obj("Landroidx/recyclerview/widget/ListAdapter;", 1), size, s("a.B.c"), WireValue.IntV(0)))
+        st.appendBatch(id, listOf(HookDef(0x4000, "state", "state.list"), sub(1, WireValue.IntV(3)), sub(2, WireValue.IntV(5))))
+        val o = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0)
+        assertEquals("List(size=5) java.util.ArrayList@abc", o.getString("value")); assertEquals(2, o.getInt("changes"))
+        // tamaño ilegible (lista inmutable sin campo size): solo el objeto
+        st.appendBatch(id, listOf(sub(3, WireValue.Unreadable)))
+        val o2 = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0)
+        assertEquals("java.util.ArrayList@abc", o2.getString("value"))
+    }
+
     @Test fun containerChangesSumAcrossHookIdsOfOneName() {
         val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
         st.appendBatch(id, listOf(HookDef(0x4000, "state", "state.flow"), HookDef(0x4001, "state", "state.flow"),

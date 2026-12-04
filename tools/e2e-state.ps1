@@ -6,7 +6,7 @@
 #  (4) reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva (contador 20, token 3); la vieja conserva 10000 y 3; sin cortes a mitad de corrida (ver comentario).
 #  (5) state list: todas activas.
 #  (6) inspector call Config.fijar (hilo inspector-call y --on-main): modo nuevo con escritor Config.fijar (I6).
-#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.flow 4 cambios (updateState, sin keep) con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5 y mutableIntStateOf 7; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
+#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.list (ListAdapter.submitList x3: tamanos 1, 3, 5), state.flow 4 cambios (updateState, sin keep) con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5 y mutableIntStateOf 7; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
 # Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
@@ -183,6 +183,16 @@ try {
         $res['(3) state.livedata vale "lv-2"'] = ($null -ne $lv -and $lv.value -eq '"lv-2"')
         $res['(3) state.compose vale 5'] = ($null -ne $cm -and $cm.value -eq '5')
         $res['(3) state.compose de mutableIntStateOf vale 7 (holder primitivo)'] = ($null -ne $ci -and $ci.value -eq '7')
+        # (3b) Task D: ListAdapter.submitList 3 veces con listas de 1, 3 y 5 elementos -> 3 cambios con esos tamanos y el objeto lista
+        $lh = $null
+        for ($t = 0; $t -lt 15; $t++) { $lh = Json (Ctl @('state', $pkg, 'history', 'state.list')); if ($null -ne $lh -and @($lh.rows).Count -ge 3) { break }; Start-Sleep -Seconds 1 }
+        $lrows = @($lh.rows)
+        Write-Host ("state.list historial: " + (($lrows | ForEach-Object { "$($_.value) [$($_.writer)]" }) -join ' | '))
+        $res['(3b) state.list: 3 cambios con tamanos 1, 3, 5 (List(size=N) + ArrayList@hash)'] = ($lrows.Count -eq 3 -and (($lrows | ForEach-Object { "$($_.value)" }) -join '|') -match '^List\(size=1\) .*ArrayList@\w+\|List\(size=3\) .*\|List\(size=5\) ')
+        $res['(3b) escritor de state.list = EstadoScenario.runContenedores (app, no androidx)'] = ($lrows.Count -ge 1 -and "$($lrows[0].writer)" -like "*$E.EstadoScenario.runContenedores*")
+        $lobj = if ($lrows.Count -ge 3) { "$($lrows[2].value)" -replace '^List\(size=\d+\) ', '' } else { '' }
+        $r = Show 'object de la lista (--from 0)' (Ctl @('object', $pkg, $lobj, '--from', '0'))
+        $res['(3b) object <lista> abre sus elementos'] = ($r -notmatch '^err' -and $r -match '"e"')
 
         # (4) quien lo tiene: referrers del objeto del flow (memoria)
         $r = Show 'referrers del state.flow' (Ctl @('referrers', $pkg, "$($fl.obj)"))

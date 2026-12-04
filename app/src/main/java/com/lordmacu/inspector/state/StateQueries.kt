@@ -71,6 +71,13 @@ object StateQueries {
             if (v.truncated || v.data.size > HEX_MAX) "$hex…" else hex
         } else TextFormat.value(v) { d?.realClass(it) ?: it }
 
+    /** Fila de `state.list`: la lista como `paquete.Clase@hash` (lo que acepta `object`) y, si el agente leyó su campo `size` (un entero suelto entre `this` y el escritor), `List(size=N)` delante. */
+    private fun listText(v: WireValue, mid: List<WireValue>, d: Deobfuscator?): String {
+        if (v !is WireValue.Obj) return valueText(v, d)
+        val size = (mid.firstOrNull { it is WireValue.IntV } as? WireValue.IntV)?.v
+        return (if (size != null) "List(size=$size) " else "") + dotted(d?.realClass(v.classSig) ?: v.classSig) + "@" + Integer.toHexString(v.hash)
+    }
+
     /** Filas que `current` leyó del store (para las pruebas: cada poll debe leer solo lo nuevo). */
     @Volatile internal var rowsRead = 0L
     private const val PAGE = 100
@@ -128,7 +135,7 @@ object StateQueries {
             return Dec(
                 Event(
                     r.seq, wall(h.ts), h.tid, id(h.hookId), h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
-                    rawField?.let { realField(defs[h.hookId], it, d) }, valueText(v[0], d), null, writer, grouped, h.phase == 0, native,
+                    rawField?.let { realField(defs[h.hookId], it, d) }, listText(v[0], mid, d), null, writer, grouped, h.phase == 0, native,
                 ),
                 rawField,
             )

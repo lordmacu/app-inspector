@@ -13,6 +13,17 @@ object StatePresets {
         "Lkotlinx/coroutines/flow/StateFlowImpl;|compareAndSet|(Ljava/lang/Object;Ljava/lang/Object;)Z|state|state.flow|arg1,this|",
     )
 
+    // Listas de RecyclerView: valor = la lista + `arg0.size:I` (campo `size` de ArrayList por JVMTI/JNI, sin llamar List.size()).
+    // ListAdapter delega en AsyncListDiffer: se engancha uno solo de los dos niveles (si no, cada submitList contaría dos veces y el
+    // escritor de AsyncListDiffer sería ListAdapter). ListAdapter da al app como escritor; si R8 inlineó sus delegados, AsyncListDiffer.
+    private const val LIST = "state.list"
+    private const val LIST_STEPS = "arg0,this,arg0.size:I|"
+    private val LIST_ADAPTER = listOf(
+        "Landroidx/recyclerview/widget/ListAdapter;|submitList|(Ljava/util/List;)V|state|$LIST|$LIST_STEPS",
+        "Landroidx/recyclerview/widget/ListAdapter;|submitList|(Ljava/util/List;Ljava/lang/Runnable;)V|state|$LIST|$LIST_STEPS",
+    )
+    private const val LIST_DIFFER = "Landroidx/recyclerview/widget/AsyncListDiffer;|submitList|(Ljava/util/List;Ljava/lang/Runnable;)V|state|$LIST|$LIST_STEPS"
+
     val CANDIDATES: List<String> = listOf(
         UPDATE_STATE,
         "Landroidx/lifecycle/MutableLiveData;|setValue|(Ljava/lang/Object;)V|state|state.livedata|arg0,this|",
@@ -23,7 +34,7 @@ object StatePresets {
         "Landroidx/compose/runtime/SnapshotMutableLongStateImpl;|setLongValue|(J)V|state|state.compose|arg0,this|",
         "Landroidx/compose/runtime/SnapshotMutableFloatStateImpl;|setFloatValue|(F)V|state|state.compose|arg0,this|",
         "Landroidx/compose/runtime/SnapshotMutableDoubleStateImpl;|setDoubleValue|(D)V|state|state.compose|arg0,this|",
-    )
+    ) + LIST_ADAPTER
 
     // Si R8 inlineó el override de MutableLiveData, el método vive en LiveData (mismo nombre de gancho).
     private val FALLBACK = mapOf(
@@ -38,6 +49,7 @@ object StatePresets {
         val lines = LinkedHashSet<String>(); val skipped = ArrayList<String>()
         for (c in CANDIDATES) {
             val f = c.split('|')
+            if (f[4] == LIST) continue  // se resuelve aparte (listPlan)
             resolve(f, d)?.let { lines.add(it); continue }
             if (c == UPDATE_STATE) {  // inlineado o quitado: no se cuenta como omitido, sí lo que falte de sus llamadores
                 for (p in FLOW_PUBLIC) { val g = p.split('|'); (resolve(g, d) ?: keptName(g, d))?.let { lines.add(it) } ?: skipped.add(reason(g, d)) }
@@ -49,7 +61,16 @@ object StatePresets {
             keptName(f, d)?.let { lines.add(it); continue }
             skipped.add(reason(f, d))
         }
+        listPlan(d, lines, skipped)
         return Plan(lines.toList(), skipped)
+    }
+
+    // Todo ListAdapter o nada (mezclar sus dos sobrecargas con AsyncListDiffer contaría doble); si falta alguna, AsyncListDiffer.
+    private fun listPlan(d: Deobfuscator, lines: MutableCollection<String>, skipped: MutableList<String>) {
+        val la = LIST_ADAPTER.map { resolve(it.split('|'), d, realIfAbsent = false) }  // clase ausente del mapping = la app no la usa
+        if (la.all { it != null }) { lines.addAll(la.filterNotNull()); return }
+        val f = LIST_DIFFER.split('|')
+        (resolve(f, d) ?: keptName(f, d))?.let { lines.add(it) } ?: skipped.add(reason(f, d))
     }
 
     private fun resolve(f: List<String>, d: Deobfuscator, realIfAbsent: Boolean = true): String? = when {

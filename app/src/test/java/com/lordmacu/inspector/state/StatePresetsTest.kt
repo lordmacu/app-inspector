@@ -80,9 +80,31 @@ class StatePresetsTest {
         assertTrue(p.skipped.toString(), p.skipped.isEmpty())
     }
 
+    private fun list(p: com.lordmacu.inspector.mapping.Plan) = p.lines.filter { it.split('|')[4] == "state.list" }
+    private val LA1 = "Landroidx/recyclerview/widget/ListAdapter;|submitList|(Ljava/util/List;)V|state|state.list|arg0,this,arg0.size:I|"
+    private val LA2 = "Landroidx/recyclerview/widget/ListAdapter;|submitList|(Ljava/util/List;Ljava/lang/Runnable;)V|state|state.list|arg0,this,arg0.size:I|"
+
+    // AsyncListDiffer no va aparte: ListAdapter lo llama y contaría dos veces.
+    @Test fun noMappingHooksListAdapterOnly() = assertEquals(listOf(LA1, LA2), list(StatePresets.plan(null)))
+
+    @Test fun mappedListAdapterTranslatesBothOverloads() {
+        val p = StatePresets.plan(deob("androidx.recyclerview.widget.ListAdapter -> a.b:\n    void submitList(java.util.List) -> c\n    void submitList(java.util.List,java.lang.Runnable) -> d\n"))
+        assertEquals(listOf("La/b;|c|(Ljava/util/List;)V|state|state.list|arg0,this,arg0.size:I|", "La/b;|d|(Ljava/util/List;Ljava/lang/Runnable;)V|state|state.list|arg0,this,arg0.size:I|"), list(p))
+        assertTrue(p.skipped.toString(), p.skipped.isEmpty())
+    }
+
+    @Test fun inlinedListAdapterFallsBackToAsyncListDiffer() {
+        // R8 inlinó los delegados de ListAdapter en la app: se engancha AsyncListDiffer (un solo nivel; nunca los dos juntos).
+        val p = StatePresets.plan(deob("androidx.recyclerview.widget.ListAdapter -> a.b:\n    void submitList(java.util.List) -> c\n" +
+            "a.Otra -> a.z:\n    1:2:void androidx.recyclerview.widget.ListAdapter.submitList(java.util.List,java.lang.Runnable):9:10 -> m\n    1:2:void foo():20:20 -> m\n" +
+            "androidx.recyclerview.widget.AsyncListDiffer -> a.d:\n    void submitList(java.util.List,java.lang.Runnable) -> e\n"))
+        assertEquals(listOf("La/d;|e|(Ljava/util/List;Ljava/lang/Runnable;)V|state|state.list|arg0,this,arg0.size:I|"), list(p))
+        assertTrue(p.skipped.toString(), p.skipped.none { it.startsWith("state.list") })
+    }
+
     @Test fun allCandidatesAreValidHookLines() {
         for (l in StatePresets.CANDIDATES) assertTrue(l, HookLine.isValid(l))
-        assertEquals(setOf("state.flow", "state.livedata", "state.livedata.post", "state.compose"), StatePresets.CANDIDATES.map { it.split('|')[4] }.toSet())
+        assertEquals(setOf("state.flow", "state.livedata", "state.livedata.post", "state.compose", "state.list"), StatePresets.CANDIDATES.map { it.split('|')[4] }.toSet())
     }
 
     // Extracto real de la fixture release sin keep: Compose y sus holders primitivos fusionados en ParcelableSnapshotMutable*, LiveData quitada,
