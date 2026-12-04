@@ -65,3 +65,16 @@ inspector find-value <pkg> "<texto>" [--where all|trace|heap|captures|state]
 - **Contenedores** apagados por defecto; el escritor es el llamador real, no el interior de la librería.
 - **Nativo**: hw = 1/2/4/8 bytes alineados, ~4 ranuras, escrituras de hilos nuevos en sus primeros ~250 ms pueden perderse; poll = región <= 4 KiB, mínimo 20 ms, pierde escrituras intermedias.
 - **Identidad**: etiqueta JVMTI; tras reconectar un objeto puede cambiar de id.
+
+## 8. Memoria nativa
+
+```
+inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
+```
+
+- `target`: `libx.so+0x10` (módulo + desplazamiento) o `0xDIRECCION` absoluta. `len` es posicional. `--hw` y `--poll` son excluyentes; sin ninguno, sondeo cada 100 ms.
+- **`--hw`**: watchpoint de hardware (`perf_event`, escritura). 1, 2, 4 u 8 bytes alineados. Cada cambio trae el **escritor** como `libx.so+0xOFF` (módulo y desplazamiento del código que escribió). Las ranuras de depuración de la CPU (~4) se comparten con `native-hook --hw`: si no queda ninguna libre, el error lo dice en español. El daemon activa `perf` al armar y lo restaura al salir.
+- **`--poll ms`**: un solo hilo del agente (`inspector-statepoll`) lee todas las regiones (<= 4 KiB, mínimo 20 ms). Sin escritor (`""`); las escrituras intermedias entre dos lecturas no se ven. El primer valor leído (fase 0) es la línea base.
+- Los ids son `0x7100 + i` y no se reutilizan en una sesión; tope de 32 vigilancias nativas.
+- `state live` muestra el valor actual en hex (little-endian: un `uint32` 50 es `32000000`); `state history` agrega `diff`: los tramos que cambiaron (`off`, `old`, `new`). La vigilancia sobrevive a cortar el cliente: los cambios del corte llegan al reconectar.
+- Ejemplo con la fixture: el escenario `estado-nativo` loguea `estado-nativo dir=0x…` (la dirección de `fx_estado` en `libcronet_fx.so`) y escribe 1..50 cada 100 ms; `tools\e2e-state.ps1 -Fase 3` lo valida con sondeo (y con `-Hw` en un teléfono real).
