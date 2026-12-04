@@ -111,6 +111,7 @@ sealed interface QueryRequest {
     data class StateFrameworks(val pkg: String, val on: Boolean) : StateQuery
     data class StateRemove(val pkg: String, val target: String) : StateQuery
     data class StateHistory(val pkg: String, val session: Long?, val id: String, val obj: Long?, val after: Long, val limit: Int) : StateQuery
+    data class StateFromView(val pkg: String, val cls: String?, val watch: Boolean) : StateQuery
     data class StateSearch(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean, val limit: Int, val after: Long = 0) : StateQuery
 
     /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
@@ -549,6 +550,10 @@ object QueryProtocol {
                         p.size == 7 && p[5] == "--poll" -> p[6].toIntOrNull()?.takeIf { it >= 20 }?.let { QueryRequest.StateAddNative(pkg, p[3], len, false, it) }
                         else -> null
                     }
+                }
+                sess == "from-view" && p.size in 3..6 -> opts(p, 3, setOf("--class"), setOf("--watch"))?.let { o ->
+                    val c = o["--class"]?.let { decodeStateId(it) ?: return null }
+                    QueryRequest.StateFromView(pkg, c, "--watch" in o)
                 }
                 p.size == 4 && sess == "unwatch" -> decodeStateId(p[3])?.let { QueryRequest.StateRemove(pkg, it) }
                 p.size == 4 && sess == "frameworks" -> when (p[3]) { "on" -> QueryRequest.StateFrameworks(pkg, true); "off" -> QueryRequest.StateFrameworks(pkg, false); else -> null }

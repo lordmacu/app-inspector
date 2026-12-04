@@ -72,6 +72,7 @@ export const ops = {
   },
   stateUnwatch: (pkg, id) => line('state', pkg, 'unwatch', encStateId(id)),
   stateFrameworks: (pkg, on) => line('state', pkg, 'frameworks', on ? 'on' : 'off'),
+  stateFromView: (pkg, { cls, watch } = {}) => line('state', pkg, 'from-view', opt('class', cls && encStateId(cls)), watch && '--watch'),
   stateOwner: (pkg, obj) => {
     const n = String(obj).replace(/^#/, '');
     if (!/^\d+$/.test(n)) throw new InspectorError(`owner: obj debe ser el número del objeto (recibí ${obj})`, 2);
