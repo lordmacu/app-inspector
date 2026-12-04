@@ -2,11 +2,11 @@
   "mcpServers": {
     "app-inspector": {
       "command": "node",
-      "args": ["tools/inspector-cli/bin/mcp.js", "--serial", "emulator-5556"]
+      "args": ["tools/inspector-cli/bin/mcp.js"]
     },
     "app-inspector-lectura": {
       "command": "node",
-      "args": ["tools/inspector-cli/bin/mcp.js", "--serial", "emulator-5556", "--read-only"]
+      "args": ["tools/inspector-cli/bin/mcp.js", "--read-only"]
     }
   }
 }

@@ -1,13 +1,13 @@
 ﻿# Ejecuta InspectorCtl como root en el dispositivo: tools\ctl.ps1 launch <pkg> [--trace] | dump <pid> <seg> [...]
 # Memoria: captures <pkg> [--text t [--before id] | --after id] pagina con el `next` de la respuesta (con texto: --before; sin texto: --after).
-# Serie del dispositivo: $env:ANDROID_SERIAL (por defecto emulator-5556).
+# Serie del dispositivo: $env:ANDROID_SERIAL; sin ella, el único conectado (con varios, error con la lista).
 # `snapshot <pkg> --png <archivo-en-la-PC>`: ctl deja la imagen en un temporal privado del dispositivo; aquí se baja y se borra.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$CtlArgs)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\device.ps1"
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
 $adb = "$sdk\platform-tools\adb.exe"
-$serial = if ($env:ANDROID_SERIAL) { $env:ANDROID_SERIAL } else { 'emulator-5556' }
+$serial = Resolve-DeviceSerial $null
 
 # El aviso va por la PC (no por stderr del dispositivo, que PowerShell trata como error y ensucia el JSON).
 if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'alloc') { Write-Host 'Aviso: mientras se graban asignaciones la app va unas 3× más lenta (máx. 60 s).' }
