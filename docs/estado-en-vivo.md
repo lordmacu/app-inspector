@@ -58,6 +58,7 @@ inspector find-value <pkg> "<texto>" [--where all|trace|heap|captures|state]
 ## 5. Límites
 
 - **Deopt de ART**: mientras haya vigilancias de campos armadas, `FIELD_MODIFICATION` desoptimiza la app (más lenta, posible jank). Quita las vigilancias que no uses.
+  - Medido en el Redmi (fixture, hilo principal con `--main`, escenario `estado` con 1 000 000 de escrituras a `contador` en otro hilo): sin vigilancias 4 tirones (máx. 134 ms, suma 233 ms); con `contador` vigilado 6 tirones (máx. 141 ms, suma 354 ms). La diferencia es pequeña en el hilo principal porque el campo caliente se escribe en un hilo de fondo; los tirones del arranque dominan.
 - **Escrituras que no se ven**: las hechas con `Unsafe`, `VarHandle` o `Atomic*FieldUpdater` no generan evento de campo. Para StateFlow/LiveData/Compose usa `frameworks on`.
 - **`--initial`** solo al agregar la vigilancia en vivo; la lectura inicial puede no incluir subclases.
 - **Máx. 32 vigilancias por app**; 50 cambios/s por (vigilancia, objeto, campo), con agrupado.
