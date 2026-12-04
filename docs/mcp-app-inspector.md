@@ -109,7 +109,7 @@ Si falta un argumento obligatorio de `breakpoint` o `rule` (p. ej. `set` sin `me
 3. **Observar**: `inspector_screen`, `inspector_ui_tree`, `inspector_sessions` (para obtener ids), `inspector_trace`, `inspector_events`, `inspector_network`, `inspector_find_value`, `inspector_heap_find`, `inspector_summary`.
 4. **Leer / llamar**: `inspector_methods`, `inspector_get` (solo lectura) y, si hay permiso, `inspector_call`.
    - **Memoria nativa** (`.so`): `inspector_modules` → `inspector_native_read` / `inspector_native_find`.
-5. **Vigilar estado**: `inspector_state` (`watch Clase.campo` → `current`/`history`/`search`; `frameworks on` para StateFlow/LiveData/Compose; `watch-native` para memoria nativa). No necesita permisos.
+5. **Vigilar estado**: `inspector_state` (`watch Clase.campo` → `current`/`history`/`search`; `frameworks on` para StateFlow/LiveData/Compose; `watch-native` para memoria nativa). No necesita permisos. Para ver el arranque de la app, vigila **antes** de `inspector_launch`. La receta paso a paso, cómo leer las respuestas y qué hacer ante cada error están en `inspector_help estado-en-vivo`, sección 0 ([estado-en-vivo.md](estado-en-vivo.md)).
 6. **Intervenir**: `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook` (usa `hw:true` contra libs anti-tamper).
 7. **Limpiar**: `inspector_undo_all` al terminar (o ante cualquier duda).
 

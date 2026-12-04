@@ -2,6 +2,97 @@
 
 Vigilar el estado de una app Android mientras corre: qué valor tiene ahora, qué lo cambió, cuál era el anterior y dónde nació un valor. Cubre campos Java, contenedores estándar (StateFlow, LiveData, Compose) y memoria nativa. Sirve igual desde el CLI (`inspector state`), el MCP (`inspector_state`) y la pestaña "Estado" del panel web.
 
+## 0. Receta para agentes
+
+Qué hacer, en orden, según lo que pida el usuario. Los ejemplos son llamadas MCP; el CLI equivalente es `inspector state <pkg> <acción> …` (secciones 2-8).
+
+### 0.1 Antes de empezar
+
+- **Dispositivo**: `inspector_device` (`list`/`use`) si hay más de uno conectado.
+- **App habilitada** en el Inspector (`inspector_apps`). Vigilar **no** necesita "Permitir llamar" ni "Permitir intervenir": solo observa.
+- **App release ofuscada**: sube su `mapping.txt` (`mapping <pkg> <versión> <ruta en el dispositivo>`, o `tools\push-mapping.ps1` desde la PC). Después escribe siempre **nombres reales**; las respuestas también salen con nombres reales.
+- **Modo solo lectura** (`--read-only`): `watch`, `watch-native`, `unwatch` y `frameworks` se rechazan; `current`, `list`, `history`, `search` y `owner` funcionan.
+
+### 0.2 Elegir la fuente
+
+| El usuario quiere… | Haz |
+|---|---|
+| ver cómo cambia un campo (`token`, `contador`, un flag) | `watch` con `target` = `paquete.Clase.campo` |
+| todos los campos de una clase | `watch` con `paquete.Clase.*` (solo los declarados en esa clase, no los heredados) |
+| el estado de un ViewModel con `StateFlow`/`LiveData`/Compose | `frameworks` con `on:true` |
+| saber de dónde salió un valor o cuándo apareció | `search` con `text` (y `inspector_find_value`, que incluye la parte `state`) |
+| saber quién retiene un objeto | `owner` con el `obj` de una fila |
+| vigilar bytes de un `.so` | `watch-native`: `hw:true` si hace falta saber **quién escribe** (1/2/4/8 bytes alineados); `poll` para regiones más grandes |
+
+### 0.3 Receta A: un campo, desde el arranque de la app
+
+1. Vigila **antes** de lanzar, para no perder las escrituras del arranque:
+   `{"tool":"inspector_state","pkg":"com.app","action":"watch","target":"com.app.Sesion.token"}`
+   Sin sesión viva responde `applied:"relaunch"` y `status:"guardada (se aplica al relanzar la app)"`: queda guardada.
+2. Lanza **con el Inspector**: `{"tool":"inspector_launch","pkg":"com.app","wait":true}`. Las vigilancias guardadas viajan en el archivo de arranque y se arman antes de `Application.onCreate`. Si la app se abrió por fuera del Inspector, o el sistema rechazó el arranque temprano (ver sección 5), las escrituras de los primeros instantes no se ven.
+3. Valor actual: `{"tool":"inspector_state","pkg":"com.app","action":"current"}`. Busca la vigilancia por `id` y lee `objects[]`: `obj`, `value`, `changes`, `writer`, `lastTs`.
+4. Línea de tiempo: `{"tool":"inspector_state","pkg":"com.app","action":"history","target":"com.app.Sesion.token"}`. Pagina pasando `next` como `after`, y filtra un objeto con `obj`.
+5. Al terminar, `unwatch` con `target` = el id. Con vigilancias de campo armadas, ART desoptimiza la app y la hace más lenta.
+
+**Variante con la app ya abierta**: `watch` con `initial:true` responde `applied:"now"` y emite el valor actual de las instancias que ya existen. No hay historia anterior a ese momento. Si la clase aún no se cargó, el estado es "se armará al cargar su clase" o "pendiente: la clase aún no se cargó", y se arma sola cuando la app la usa.
+
+### 0.4 Receta B: contenedores estándar (StateFlow, LiveData, Compose)
+
+1. `{"tool":"inspector_state","pkg":"com.app","action":"frameworks","on":true}`. Con la app abierta se aplica al instante (`applied:"now"`). Para ver también el arranque, enciéndelo antes de `inspector_launch`.
+2. Comprueba que se armaron: `action:"list"` → `frameworksStatus`. Puede decir "Contenedores: 5 instalados", listar los "omitidos"/"no encontrados", o "Contenedores: apagados". Si dice "Relanza la app para vigilar contenedores", relanza.
+3. `action:"current"` trae filas `state.flow`, `state.livedata`, `state.livedata.post` y `state.compose`, una por objeto (`obj`). El `writer` es el código de la app que hizo el cambio, no el interior de la librería. La app y sus librerías (Compose, lifecycle) tienen sus propios `StateFlow`: identifica el tuyo por el valor o por el escritor.
+4. ¿De quién es ese `StateFlow`? `{"tool":"inspector_state","pkg":"com.app","action":"owner","obj":123}` devuelve quién lo retiene (p. ej. el ViewModel).
+5. Al terminar, `frameworks` con `on:false`.
+
+Lo que no se ve:
+- el valor inicial del constructor (`MutableStateFlow(0)`);
+- los holders primitivos de Compose (`mutableIntStateOf`…);
+- en una app release con R8, `update {}`/`compareAndSet` y `postValue` cuando R8 los inlineó. `frameworksStatus` los lista como omitidos.
+
+### 0.5 Receta C: memoria nativa de un `.so`
+
+1. Consigue la dirección: el usuario te la da, o la obtienes con `inspector_modules` (base de la lib) e `inspector_native_find` (un patrón). `target` = `libx.so+0xOFF` o `0xDIRECCION`.
+2. `{"tool":"inspector_state","pkg":"com.app","action":"watch-native","target":"libx.so+0x1a2c","len":4,"hw":true}`, o con `"poll":100` en lugar de `hw`. Las dos opciones se excluyen.
+   - `hw`: escritor exacto (`libx.so+0xOFF`). Solo 1, 2, 4 u 8 bytes alineados, y hay unas 4 ranuras de CPU compartidas con `inspector_native_hook` `hw:true`.
+   - `poll`: hasta 4096 bytes y periodo de 20 a 60000 ms. No da escritor y no ve las escrituras entre dos lecturas; la primera lectura es la línea base.
+3. `current` da el valor en hex little-endian (un `uint32` 50 sale `32000000`). `history` añade `diff` (`off`, `old`, `new`).
+4. Al terminar, `unwatch`. Los ids nativos no se reutilizan en una sesión: tras 32 vigilancias nativas hay que relanzar la app.
+
+### 0.6 Cómo leer las respuestas
+
+- `applied`: `"now"` = armada en la sesión viva; `"relaunch"` = guardada, se aplica al próximo arranque con el Inspector.
+- `status`:
+  - en `watch`: "instalada", "pendiente: la clase aún no se cargó" o "guardada (se aplica al relanzar la app)";
+  - en `list`: "activa" = ya llegaron eventos.
+- `changes`: total de escrituras, contadas las agrupadas. Por encima de 50 cambios/s por objeto y campo, `history` muestra una fila con `grouped` = N en vez de N filas. **`value` siempre es el valor actual exacto.**
+- `prev → value`: valor anterior y nuevo. `prev` es `null` en el primer cambio.
+- `writer`:
+  - campo: `paquete.Clase.método`;
+  - contenedor: el llamador en la app;
+  - nativo `hw`: `libx.so+0xOFF`;
+  - nativo `poll`: `""`.
+  Con mapping, el escritor puede ser una lista de candidatos marcada `(ambiguo)`; el real está en ella. Las escrituras hechas con `inspector_call` también salen, con el método llamado como escritor.
+- `obj`: identidad del objeto (etiqueta JVMTI). **Cambia tras reconectar**: no compares `obj` entre sesiones.
+- `ts`/`lastTs`: hora del reloj en milisegundos (epoch).
+- `search` devuelve `matches`, `first` (primera aparición por vigilancia), `total`, `truncated` y `scannedTo`. Si `truncated` es `true`, el CLI y el MCP aún no permiten continuar desde `scannedTo`: afina el texto o pide otra `session`.
+
+### 0.7 Errores y qué hacer
+
+| Mensaje | Qué hacer |
+|---|---|
+| "Ya hay 32 vigilancias (máx. 32 por app)…" | `list` y `unwatch` las que sobren |
+| "el campo X no está declarado en Y (¿lo declara una superclase?)" | vigila la clase que lo declara |
+| "clase inválida…" / "campo inválido…" | usa el nombre Java real `paquete.Clase.campo`, sin `()`, `:` ni firma |
+| "Este dispositivo no permite vigilar campos…" | el ROM no lo permite: usa `frameworks`, `inspector_get` o `inspector_heap_find`/`inspector_object` |
+| "Relanza la app para vigilar estado (agente anterior)" / "…contenedores" | `inspector_launch` |
+| "tope de 32 vigilancias nativas" | relanza la app (los ids nativos no se reutilizan en la sesión) |
+| "sin ranura de depuración libre…" | quita un `hw` (`unwatch` o `inspector_native_hook` clear) o usa `poll` |
+| "perf_event_open denegado…" | el Inspector lo pide solo; si sigue, el usuario ejecuta `tools\start-daemon.ps1 -Force` |
+| "el módulo X no está cargado" | espera a que la app cargue la lib (revisa con `inspector_modules`) |
+| "un watchpoint de hardware vigila 1, 2, 4 u 8 bytes" / "el sondeo vigila de 1 a 4096 bytes" / "el periodo del sondeo va de 20 a 60000 ms" | corrige `len` o `poll` |
+| "…no está disponible en modo solo lectura" | el panel o el MCP corre con `--read-only`: avisa al usuario |
+| "No hay ninguna vigilancia X" / "no existe esa vigilancia" | mira los ids con `list` |
+
 ## 1. Qué hace
 
 - **Vigilar no exige "Permitir intervenir"**: solo observa. Sí exige que la app esté habilitada y con sesión viva.
