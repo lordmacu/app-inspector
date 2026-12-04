@@ -625,6 +625,20 @@ class SessionControllerTest {
         c.shutdown(2_000)
     }
 
+    @Test fun liveOnSummaryCountsSkippedFromCurrentPlanEvenIfOffAtLaunch() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _ -> Result.success(5) }, { ReplyingLink(FW_CAPS, sent) },
+            mapping = { _, _ -> deob("kotlinx.coroutines.flow.StateFlowImpl -> a.b:\n    void setValue(java.lang.Object) -> c\n") },
+            stateConfig = { StateConfig() },
+        )
+        c.launch("com.fw7", false)
+        withTimeout(5_000) { while (c.rpc("com.fw7")?.caps != FW_CAPS) delay(5) }
+        c.stateFrameworksNow("com.fw7", true)
+        withTimeout(5_000) { while (c.live.value["com.fw7"]?.stateFrameworks?.contains("omitido") != true) delay(10) }
+        c.shutdown(2_000)
+    }
+
     @Test fun launchCfgCarriesPresetHookLinesWhenOn() = runBlocking {
         val on = Collections.synchronizedList(ArrayList<String?>()); val off = Collections.synchronizedList(ArrayList<String?>())
         stateController(FakeLink(emptyList()), emptyList(), on, probe = true, frameworks = true).also { it.launch("com.fw4", false); awaitState(it, "com.fw4", SessionState.DISCONNECTED) }
