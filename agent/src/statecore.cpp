@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "emitter.h"
+#include "handles.h"
 #include "memwire.h"
 #include "statewatch.h"
 #include "wire.h"
@@ -23,6 +24,7 @@ void fix(std::vector<uint8_t>& f) { f[kNOff]++; setLen(f); }
 // un now leido antes de tomar el candado puede llegar atrasado: no envuelve, cuenta como dentro de la ventana
 uint64_t elapsed(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 std::atomic<bool (*)(const uint8_t*, size_t)> gEmitOverride{nullptr};
+std::mutex gTagMu;  // primera etiqueta de un objeto
 }  // namespace
 
 void hookFrameAppendInt(std::vector<uint8_t>& f, int32_t v) {
@@ -89,10 +91,34 @@ std::string stateWatchLogLine(uint16_t wireId, const std::string& name, const ch
 }
 
 std::string stateMethodTextFromSig(std::string_view classSig, std::string_view method) {
-  std::string s(classSig);
-  if (s.size() >= 2 && s.front() == 'L' && s.back() == ';') s = s.substr(1, s.size() - 2);
+  if (classSig.size() >= 2 && classSig.front() == 'L' && classSig.back() == ';') classSig = classSig.substr(1, classSig.size() - 2);
+  std::string s;  // una sola reserva: corre en cada escritura vigilada
+  s.reserve(classSig.size() + 1 + method.size());
+  s.append(classSig);
   for (char& ch : s) if (ch == '/') ch = '.';
-  return s + "." + std::string(method);
+  s += '.';
+  s.append(method);
+  return s;
+}
+
+// shortcut: el candado solo ordena a stateTag entre si; handleFor (inspector-mem) etiqueta sin el. Compartirlo si aparece.
+jlong stateTag(jvmtiEnv* ti, jobject o) {
+  jlong t = 0;
+  if (!o || ti->GetTag(o, &t) != JVMTI_ERROR_NONE) return 0;
+  if (t) return t;
+  std::lock_guard<std::mutex> g(gTagMu);
+  if (ti->GetTag(o, &t) != JVMTI_ERROR_NONE) return 0;  // otro hilo pudo etiquetarlo mientras esperabamos
+  if (t) return t;
+  t = handleNext();
+  return ti->SetTag(o, t) == JVMTI_ERROR_NONE ? t : 0;
+}
+
+jint JNICALL stateInitialCb(jlong, jlong, jlong* tagPtr, jint, void* ud) {
+  auto* c = static_cast<StateInitCtx*>(ud);
+  if (c->n >= kStateInitialMax) return JVMTI_VISIT_ABORT;
+  if (!*tagPtr) *tagPtr = handleNext();
+  c->tags[c->n++] = *tagPtr;
+  return c->n >= kStateInitialMax ? JVMTI_VISIT_ABORT : 0;
 }
 
 void stateHookHead(WireWriter& w, uint64_t ts, uint32_t tid, uint16_t watchId, uint8_t phase, uint64_t objId) {

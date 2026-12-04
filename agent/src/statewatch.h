@@ -46,6 +46,11 @@ void stateHookSetWatch(std::vector<uint8_t>& f, uint16_t watchId);  // copia por
 inline bool stateWantsInitial(uint8_t flags, bool newWatch, size_t armedCount) {
   return (flags & STATE_FLAG_INITIAL) && newWatch && armedCount > 0;
 }
+// Lectura inicial: callback de IterateThroughHeap (sin JNI ni JVMTI) que etiqueta (persistente, como stateTag) hasta
+// kStateInitialMax instancias de la clase sobre el arreglo preasignado; tras el ABORT no escribe mas aunque lo llamen.
+constexpr jint kStateInitialMax = 256;
+struct StateInitCtx { jlong tags[kStateInitialMax]; jint n = 0; };
+jint JNICALL stateInitialCb(jlong classTag, jlong size, jlong* tagPtr, jint length, void* ud);
 constexpr int kStateWriterFrames = 8;  // llamadores leidos para hallar el escritor de un contenedor
 // Escritor de un gancho state: indice (0 = marco 1) del primer llamador cuya clase no es la del metodo enganchado; si
 // todos lo son, el ultimo leido; -1 sin llamadores. same(i) se pregunta en orden y solo hasta decidir.
@@ -68,6 +73,7 @@ std::string stateMethodText(jvmtiEnv* ti, jmethodID m);  // "a.b.C.m" (escritor)
 // stateWriterIndex. Solo JVMTI (sin Java). "" si no hay. Deja referencias locales: el llamador abre un LocalFrame.
 std::string stateWriterText(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID hooked);
 // Etiqueta JVMTI del objeto; si no tenia, una nueva que NO se anota en handles (no se borra al irse el cliente). 0 si falla.
+// Dos hilos que escriben a la vez un objeto sin etiqueta reciben la misma (statecore.cpp, probada en el host).
 jlong stateTag(jvmtiEnv* ti, jobject o);
 // Callback FieldModification (hilo de la app, ya con BusyGuard): un HOOK fase 1 por vigilancia que mira ese campo.
 void stateOnFieldModification(jvmtiEnv* ti, JNIEnv* jni, jmethodID m, jlocation loc, jclass fieldClass,

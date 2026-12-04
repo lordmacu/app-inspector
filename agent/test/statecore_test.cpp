@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "doctest.h"
+#include "jvmti.h"
 #include "statecore.h"
 #include "statewatch.h"
 
@@ -400,5 +401,45 @@ TEST_CASE("coalescer: empty() mientras no quede ninguna clave (el emisor vacia a
   CHECK_FALSE(co.empty());
   co.flushWatch(0x4000, g.sink());
   CHECK(co.empty());
+}
+
+namespace {
+jlong gTagNow, gTagRace;
+int gTagGets, gTagSets;
+// Otro hilo etiqueta el objeto justo despues de nuestra primera lectura.
+jvmtiError JNICALL fakeGetTag(jvmtiEnv*, jobject, jlong* t) {
+  *t = gTagNow;
+  if (gTagGets++ == 0 && gTagRace) gTagNow = gTagRace;
+  return JVMTI_ERROR_NONE;
+}
+jvmtiError JNICALL fakeSetTag(jvmtiEnv*, jobject, jlong t) { gTagSets++; gTagNow = t; return JVMTI_ERROR_NONE; }
+}  // namespace
+
+TEST_CASE("stateTag: si otro hilo etiqueta el objeto a la vez, se usa su etiqueta y no se pisa") {
+  jvmtiInterface_1_ fns{};
+  fns.GetTag = fakeGetTag; fns.SetTag = fakeSetTag;
+  _jvmtiEnv env{}; env.functions = &fns;
+  jobject o = reinterpret_cast<jobject>(uintptr_t(0x10));
+  gTagNow = 0; gTagRace = 42; gTagGets = gTagSets = 0;
+  CHECK(stateTag(&env, o) == 42);
+  CHECK(gTagSets == 0);
+  CHECK(gTagNow == 42);
+  gTagNow = 0; gTagRace = 0; gTagGets = gTagSets = 0;  // sin carrera: una etiqueta nueva y estable
+  jlong t = stateTag(&env, o);
+  CHECK(t != 0); CHECK(gTagNow == t); CHECK(gTagSets == 1);
+  CHECK(stateTag(&env, o) == t); CHECK(gTagSets == 1);
+}
+
+TEST_CASE("lectura inicial: el callback de heap no pasa del tope aunque la VM lo siga llamando tras ABORT") {
+  StateInitCtx c;
+  jint last = 0;
+  for (int i = 0; i < kStateInitialMax + 5; i++) { jlong tag = 100 + i; last = stateInitialCb(0, 0, &tag, 0, &c); }
+  CHECK(c.n == kStateInitialMax);
+  CHECK(last == JVMTI_VISIT_ABORT);
+  CHECK(c.tags[kStateInitialMax - 1] == 100 + kStateInitialMax - 1);
+  jlong fresh = 0;
+  StateInitCtx d;
+  stateInitialCb(0, 0, &fresh, 0, &d);
+  CHECK(fresh != 0); CHECK(d.tags[0] == fresh);  // un objeto sin etiqueta recibe una (persistente, como stateTag)
 }
 
