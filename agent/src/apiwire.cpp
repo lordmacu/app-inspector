@@ -28,6 +28,7 @@ struct Rd {
 bool argsUtf8(const IValue& v) {
   if (v.kind == IV_STRING) return validUtf8(v.s, false);
   if (v.kind == IV_BOXED) return v.boxed && argsUtf8(*v.boxed);  // la clase boxed ya la valida readIValue (lista fija)
+  if (v.kind == IV_STRINGS) { for (const auto& t : v.strs) if (!validUtf8(t, false)) return false; }
   return true;
 }
 

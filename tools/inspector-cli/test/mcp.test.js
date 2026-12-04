@@ -107,6 +107,8 @@ test('acciones: call y breakpoint arman la línea del protocolo', async () => {
   const c = await connect();
   await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', args: [2, 3] } });
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [2,3]`);
+  await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', args: [1], sig: '([BII)[B' } });
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [1] --sig ([BII)[B`);
   await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', once: true, timeoutSeconds: 3 } });
   assert.equal(srv.lines.at(-1), `bp ${PKG} set a.B.c --once --timeout 3`);
   const r = await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'clear' } });

@@ -19,6 +19,11 @@ sealed interface InputValue {
     data class Handle(val h: Long) : InputValue
     /** Un nivel: adentro solo un primitivo. */
     data class Boxed(val classSig: String, val inner: InputValue) : InputValue
+    /** Arreglos literales (solo argumentos de CALL): el agente los crea con JNI. */
+    class Bytes(val v: ByteArray) : InputValue
+    class Ints(val v: IntArray) : InputValue
+    class Longs(val v: LongArray) : InputValue
+    class Strings(val v: List<String>) : InputValue
 }
 
 object InputValueCodec {
@@ -59,6 +64,10 @@ object InputValueCodec {
                 require(isPrimitive(v.inner) && boxMatches(v.classSig, v.inner)) { "boxed: la clase ${v.classSig} no cuadra con ${v.inner}" }
                 put(11) {}; str(v.classSig, out); encode(v.inner, out)
             }
+            is InputValue.Bytes -> { put(12) { putInt(v.v.size) }; out.write(v.v) }
+            is InputValue.Ints -> { put(13) { putInt(v.v.size) }; v.v.forEach { out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(it).array()) } }
+            is InputValue.Longs -> { put(14) { putInt(v.v.size) }; v.v.forEach { out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(it).array()) } }
+            is InputValue.Strings -> { put(15) { putInt(v.v.size) }; v.v.forEach { str(it, out) } }
         }
     }
 

@@ -7,7 +7,7 @@ import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
 
 const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -66,12 +66,12 @@ function plan(cmd, a, rawRest) {
       }
     }
     case 'call': {
-      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--timeout s]");
+      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--timeout s] [--sig <firma JNI>]");
       const m = /^([^()\s]+)\((.*)\)$/s.exec(rest[0]);
       if (!m) throw usage("el método debe ser Clase.método(args JSON), por ejemplo 'com.x.Calc.sumar(2,3)'");
       const args = `[${m[2]}]`;
       try { JSON.parse(args); } catch { throw usage(`los argumentos no son JSON válido: ${m[2]}`); }
-      return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), timeout: a.o.timeout });
+      return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), timeout: a.o.timeout, sig: a.o.sig });
     }
     case 'permission': {
       need(3, '<pkg> <call|intervene> <on|off>');
