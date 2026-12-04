@@ -33,4 +33,10 @@ class LaunchConfigWriterWatchTest {
         val t = LaunchConfigWriter.text(emptyList(), null, watches = listOf("La;|x||"))
         assertTrue(t!!, t.contains("watch La;|x||\n"))
     }
+
+    /** I1: con el interruptor de contenedores encendido, el agente arma la categoría state desde VMInit. */
+    @Test fun frameworksLineWhenOn() {
+        assertEquals("frameworks on\n", LaunchConfigWriter.text(emptyList(), null, frameworks = true))
+        assertNull(LaunchConfigWriter.text(emptyList(), null, frameworks = false))
+    }
 }

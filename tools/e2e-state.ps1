@@ -5,7 +5,7 @@
 #  (2b) escritura temprana de Application.onCreate (Config.modo="fx-app") capturada sin esperar a nada.
 #  (4) reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva (contador 20, token 3); la vieja conserva 10000 y 3; sin cortes a mitad de corrida (ver comentario).
 #  (5) state list: todas activas.
-#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> escenario estado-contenedores -> state.flow 4 cambios con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
+#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.flow 4 cambios con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
 # Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
@@ -157,6 +157,12 @@ try {
         $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
         $res['(2) app-launch'] = ($r -match '"started":true')
         $res['(2) ganchos de contenedores instalados (resumen en state list)'] = (WaitFrameworks)
+        # (2b) I1: FixtureApp.onCreate escribe un StateFlow ("fx-app") antes de que conecte la PC; con `frameworks on` en el cfg
+        # la categoria state nace encendida en VMInit, asi que esa escritura temprana tambien esta.
+        $early = $null
+        for ($t = 0; $t -lt 15 -and $null -eq $early; $t++) { $early = ObjVal (Live) 'state.flow' '"fx-app"'; if ($null -eq $early) { Start-Sleep -Seconds 1 } }
+        Write-Host ("temprano: " + ($early | ConvertTo-Json -Compress))
+        $res['(2b) escritura temprana de un StateFlow en Application.onCreate capturada'] = ($null -ne $early)
         $res['(2) escenario estado-contenedores'] = (StartScenario '' 'estado-contenedores' 'estado contenedores listo')
         $fl = $null
         for ($t = 0; $t -lt 20; $t++) {

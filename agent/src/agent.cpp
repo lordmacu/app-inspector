@@ -840,6 +840,9 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     }
     if (gOpt.hooks) {
       hooksSetIntervene(gCfg.allowIntervene && gCanEarly);  // ALPN (fase 7): solo con permiso y ForceEarlyReturn
+      // `frameworks on` (I1): la categoria state nace encendida y los presets del cfg se arman ya con breakpoints, antes de
+      // Application.onCreate; si no, las escrituras hasta que conecta la PC (~1 s) se perdian.
+      if (gCfg.frameworks) hooksSetCategoryEnabled(gTi, kStateCategory, true);
       try { hooksInit(gTi, jni, testHooksFor(gOpt.process)); } catch (...) { LOGI("ganchos: error al iniciar"); }
       try { hooksInitDynamic(gTi, jni, gCfg.hooks); } catch (...) { LOGI("cfg: error al instalar los ganchos"); }
       // Despues de hooksInit (sus HOOK_DEF ya salieron): un START temprano no emite un HOOK sin definicion.

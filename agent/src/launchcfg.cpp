@@ -41,6 +41,8 @@ LaunchConfig parseLaunchConfig(std::string_view text) {
       c.allowCall = true;
     } else if (key == "allow" && v == "intervene") {
       c.allowIntervene = true;
+    } else if (key == "frameworks" && v == "on") {
+      c.frameworks = true;
     } else {
       c.badLines++;
     }
