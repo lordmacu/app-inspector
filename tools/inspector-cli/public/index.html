@@ -744,14 +744,24 @@ const RENDER = {
       };
     }
     S.st = await api(`/api/state?${q()}`);
+    // Líneas de tiempo abiertas y ya al día: en cada poll se suma lo nuevo desde `next` (con páginas pendientes, el botón "más").
+    for (const k of Object.keys(S.stOpen)) { const h = S.stHist[k]; if (h && !h.error && !h.truncated) await moreTl(k, h.next, false); }
     paintState();
 
     async function openTl(id, obj, after) { // abre la línea de tiempo de (id,obj); after = desde qué seq
       const k = key(id, obj);
-      S.stOpen[k] = true;
-      try { S.stHist[k] = await api(`/api/state/history?${q(`&id=${encodeURIComponent(id)}&obj=${encodeURIComponent(obj)}&limit=100${after != null ? `&after=${after}` : ''}`)}`); }
-      catch (e) { S.stHist[k] = { error: e.message }; }
-      paintState();
+      S.stOpen[k] = { id, obj };
+      S.stHist[k] = null;
+      await moreTl(k, after ?? 0, true);
+    }
+    async function moreTl(k, after, paint) { // página siguiente desde `after`, al final; se guardan las últimas 2000 filas
+      const o = S.stOpen[k]; if (!o) return;
+      try {
+        const h = await api(`/api/state/history?${q(`&id=${encodeURIComponent(o.id)}&obj=${encodeURIComponent(o.obj)}&limit=200&after=${after}`)}`);
+        const old = S.stHist[k] && !S.stHist[k].error ? S.stHist[k].rows : [];
+        S.stHist[k] = { rows: old.concat(h.rows || []).slice(-2000), next: h.next, truncated: h.truncated };
+      } catch (e) { S.stHist[k] = { error: e.message }; }
+      if (paint) paintState();
     }
     async function openOwner(k, obj) { // quién retiene la instancia (referrers), bajo demanda
       S.stOwn[k] = { loading: true }; paintState();
@@ -780,7 +790,8 @@ const RENDER = {
         if (open) {
           const h = S.stHist[k];
           const body = !h ? '<span class="muted">cargando…</span>' : h.error ? `<span class="err">${esc(h.error)}</span>`
-            : (h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span>[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 1 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>';
+            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span>[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
+              + (h.truncated ? ` <button class="stmore" data-k="${esc(k)}">más</button>` : '');
           tl = `<tr><td colspan=7>${body}</td></tr>`;
         }
         const ow = S.stOwn[k];
@@ -808,6 +819,7 @@ const RENDER = {
         if (S.stOpen[k]) { delete S.stOpen[k]; paintState(); } else openTl(tr.dataset.id, tr.dataset.obj);
       }; });
       el.querySelectorAll('button.sto').forEach((b) => { b.onclick = () => openOwner(b.dataset.k, b.dataset.obj); });
+      el.querySelectorAll('button.stmore').forEach((b) => { b.onclick = () => { const h = S.stHist[b.dataset.k]; if (h) moreTl(b.dataset.k, h.next, true); }; });
       el.querySelectorAll('button.stu').forEach((b) => { b.onclick = async () => { try { await postAct('/api/state/unwatch', { id: b.dataset.id }); pollTab(); } catch (e) { setMsg(e.message); } }; });
     }
   },

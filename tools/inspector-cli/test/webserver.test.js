@@ -267,3 +267,43 @@ test('pestaña Estado: interruptor de contenedores estándar refleja list.framew
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('esc(x.class)') && html.includes('esc(x.via)'), 'referentes sin esc()');
 });
+
+// I3: la línea de tiempo abierta pagina con `next` ("más") y, si ya está al día, se refresca en cada poll con lo nuevo.
+async function pagePoll(stateReply, pre, hist) {
+  const vm = await import('node:vm');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+  const els = {};
+  const el = (id) => els[id] ??= { id, innerHTML: '', value: '', style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    appendChild() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, scrollTo() {} };
+  const document = { getElementById: el, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => el('_c'), body: el('_b') };
+  const urls = [];
+  const fetch = async (u) => { urls.push(String(u)); return { ok: true, status: 200, json: async () => (String(u).startsWith('/api/state?') ? stateReply : String(u).startsWith('/api/state/history?') ? hist : {}) }; };
+  const ctx = vm.createContext({ document, fetch, localStorage: { getItem: () => null, setItem() {} }, setInterval() {}, setTimeout() {}, console, URLSearchParams, encodeURIComponent, Date });
+  vm.runInContext(`${script}\n;globalThis.__R = RENDER; globalThis.__S = S;`, ctx);
+  ctx.__S.pkg = 'com.x';
+  await ctx.__R.Estado(true);
+  pre(ctx.__S);
+  await ctx.__R.Estado(false);
+  return { out: els.stl.innerHTML, urls, S: ctx.__S };
+}
+
+test('pestaña Estado: la línea de tiempo abierta y al día se refresca en el poll desde `next`; anterior null se pinta "—"', async () => {
+  const cur = { watches: [{ id: 'com.x.S.t', objects: [{ obj: 1, field: 't', value: '"b"', changes: 2, lastTs: 1, writer: 'w' }] }] };
+  const first = [{ seq: 5, ts: null, tid: 1, prev: null, value: '"a"', grouped: 0, writer: 'w' }];
+  const hist = { rows: [{ seq: 9, ts: 1, tid: 1, prev: '"a"', value: '"b"', grouped: 1, writer: 'w' }], next: 9, truncated: false };
+  const r = await pagePoll({ current: cur, list: { watches: [] } }, (S) => { S.stOpen['com.x.S.t|1'] = { id: 'com.x.S.t', obj: 1 }; S.stHist['com.x.S.t|1'] = { rows: first, next: 5, truncated: false }; }, hist);
+  assert.ok(r.urls.some((u) => u.startsWith('/api/state/history?') && u.includes('after=5')), r.urls.join('\n'));
+  assert.deepEqual(r.S.stHist['com.x.S.t|1'].rows.map((e) => e.seq), [5, 9]);
+  assert.match(r.out, /#5 .*— → <b>&quot;a&quot;<\/b>/);
+  assert.match(r.out, /\(1 cambios agrupados\)/);
+});
+
+test('pestaña Estado: con más páginas pendientes no se refresca solo y ofrece "más"', async () => {
+  const cur = { watches: [{ id: 'com.x.S.t', objects: [{ obj: 1, field: 't', value: '"b"', changes: 500, lastTs: 1, writer: 'w' }] }] };
+  const r = await pagePoll({ current: cur, list: { watches: [] } }, (S) => {
+    S.stOpen['com.x.S.t|1'] = { id: 'com.x.S.t', obj: 1 }; S.stHist['com.x.S.t|1'] = { rows: [{ seq: 5, ts: 1, tid: 1, prev: null, value: '"a"', grouped: 0, writer: 'w' }], next: 300, truncated: true };
+  }, { rows: [], next: 0, truncated: false });
+  assert.ok(!r.urls.some((u) => u.startsWith('/api/state/history?')), r.urls.join('\n'));
+  assert.match(r.out, /class="stmore" data-k="com\.x\.S\.t\|1"/);
+});
