@@ -79,7 +79,11 @@ inspector state <pkg> frameworks on|off
 - Se agrega **por nombre de vigilancia**: varios objetos del mismo tipo salen como filas distintas (`obj`). `postValue` y `setValue` de un mismo `LiveData` comparten objeto: el valor publicado aparece bajo `state.livedata.post` y, cuando el principal lo aplica, bajo `state.livedata`.
 - Con mapping, el Inspector traduce los presets a los nombres ofuscados. Si R8 inlineó o quitó el método, el resumen dice "no encontrado (sin mapping o la app no lo usa)" y el resto sigue funcionando; para `LiveData` se prueba además la clase base.
 - Las escrituras que no pasan por esos métodos (por ejemplo `Unsafe`) no se ven.
-- **R8**: en una app release, R8 puede inlinear o fusionar `StateFlowImpl.setValue/compareAndSet`, `MutableLiveData.setValue/postValue` o `SnapshotMutableStateImpl.setValue`; entonces el resumen los marca "omitidos" o "no encontrados" y ese contenedor no emite. Solución: reglas `-keep,allowobfuscation` sobre esos métodos (ejemplo en `fixture/proguard-rules.pro`). Con mapping, el escritor puede salir como una lista de candidatos marcada `(ambiguo)` si varios métodos ofuscados comparten nombre; incluye el real.
+- **R8 en una app release** (medido con la fixture release sin reglas keep): con mapping, el Inspector sigue a R8 y emite los ganchos con los nombres ofuscados.
+  - Sobreviven: `StateFlowImpl.setValue` (`flow.value = x`), `MutableLiveData.setValue` (aunque R8 haya quitado `LiveData`) y `mutableStateOf` (Compose: R8 fusiona `SnapshotMutableStateImpl` en `ParcelableSnapshotMutableState`; el Inspector busca el método por su dueño original).
+  - **Límite**: `StateFlow.update {}`/`compareAndSet` y `postValue` suelen quedar inlineados en quien los llama y no existen como método que enganchar. Ese contenedor no emite; `state list` → `frameworksStatus` lo lista como "omitidos: sin equivalente en el mapping" (o "no encontrados"). Arreglarlo para `update {}` exigiría enganchar `updateState`, que es privado, y elegir el escritor fuera del paquete de la librería en el agente.
+  - Si lo necesitas, conserva esos métodos con `-keep,allowobfuscation` (ejemplo en `fixture/proguard-rules.pro`).
+  - Con mapping, el escritor puede salir como una lista de candidatos marcada `(ambiguo)` si varios métodos ofuscados comparten nombre; incluye el real.
 
 ## 7. ¿Quién lo tiene?
 

@@ -28,14 +28,21 @@ object StatePresets {
         if (d != null) for (c in CANDIDATES) {
             val f = c.split('|')
             if (d.isRemoved(f[0])) { skipped.add("${f[4]}: ${f[0]} quitada por R8"); continue }
-            if (d.obfClass(f[0]) == null) { lines.add(c); continue } // fuera del mapping = no renombrada: vale la real
-            val obf = translate(f, d)
+            if (d.obfClass(f[0]) == null) { // fuera del mapping: no renombrada (vale la real) o fusionada por R8 en otra clase (método hospedado)
+                lines.add(hosted(f, d) ?: c); continue
+            }
+            val obf = translate(f, d) ?: hosted(f, d)
             if (obf != null) { lines.add(obf); continue }
             skipped.add("${f[4]}: ${f[0]}.${f[1]} " + if (d.isInlined(f[0], f[1], f[2])) "inlineado por R8" else "no está en el mapping")
             val fb = FALLBACK[f[4]]?.split('|') ?: continue
-            (if (d.obfClass(fb[0]) == null) fb.joinToString("|") else translate(fb, d))?.let { lines.add(it) }
+            (if (d.obfClass(fb[0]) == null) (hosted(fb, d) ?: fb.joinToString("|")) else translate(fb, d) ?: hosted(fb, d))?.let { lines.add(it) }
         }
         return Plan(lines.toList(), skipped)
+    }
+
+    private fun hosted(f: List<String>, d: Deobfuscator): String? {
+        val m = d.obfMethodHosted(f[0], f[1], f[2]) ?: return null
+        return listOf(m.classSig, m.name, f[2], f[3], f[4], f[5], f[6]).joinToString("|")
     }
 
     // shortcut: los pasos son `argN`/`this` sin saltos y la firma no se traduce (solo Object/boolean); traducirla si se agrega un preset con clases propias.
