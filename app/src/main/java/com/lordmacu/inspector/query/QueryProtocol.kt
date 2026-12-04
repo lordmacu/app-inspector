@@ -40,6 +40,8 @@ sealed interface QueryRequest {
     /** Por [handle] o por [cls]+[hash] (hexadecimal en la línea, aquí con signo); [field] = índice a abrir, [from] = desde dónde (arreglos). */
     data class Object(val pkg: String, val handle: Long?, val cls: String?, val hash: Int?, val field: Int?, val from: Int) : MemoryQuery
     data class Referrers(val pkg: String, val handle: Long) : MemoryQuery
+    /** Lee el trozo [offset, offset+len) de un handle (String/byte[]/char[]/arreglo primitivo); [enc] = cómo rendirlo (text|hex|base64, null = por tipo). */
+    data class ReadHandle(val pkg: String, val handle: Long, val offset: Long, val len: Int, val enc: String?) : MemoryQuery
     /** Módulos nativos cargados. */
     data class Modules(val pkg: String) : MemoryQuery
     /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536. */
@@ -106,7 +108,9 @@ sealed interface QueryRequest {
     sealed interface StateQuery : QueryRequest
     data class State(val pkg: String, val session: Long?) : StateQuery
     data class StateList(val pkg: String) : StateQuery
-    data class StateAdd(val pkg: String, val target: String, val initial: Boolean) : StateQuery
+    data class StateAdd(val pkg: String, val target: String, val initial: Boolean, val full: Boolean = false) : StateQuery
+    /** Sirve el valor completo guardado de un evento de estado ([seq]) por trozos (limit <= 16384). */
+    data class StateValue(val pkg: String, val session: Long?, val seq: Long, val offset: Int, val limit: Int) : StateQuery
     data class StateAddNative(val pkg: String, val spec: String, val len: Int, val hw: Boolean, val periodMs: Int) : StateQuery
     data class StateFrameworks(val pkg: String, val on: Boolean) : StateQuery
     data class StateRemove(val pkg: String, val target: String) : StateQuery
@@ -269,6 +273,16 @@ object QueryProtocol {
             } ?: p[2].takeIf { '@' !in it }?.toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Object(pkg, it, null, null, f, from) }
         }
         "referrers" -> if (p.size == 3) p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Referrers(pkg, it) } else null
+        // read <pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64]: trozo de un handle, len 1..16384
+        "read" -> if (p.size < 3) null else p[2].toLongOrNull()?.takeIf { it > 0 }?.let { h ->
+            opts(p, 3, setOf("--offset", "--len", "--enc"), emptySet())?.let { o ->
+                val offset = if (o["--offset"] == null) 0L else o["--offset"]!!.toLongOrNull()?.takeIf { it in 0..0xFFFFFFFFL }
+                val len = num(o["--len"], 4096, 1, 16384)
+                val enc = o["--enc"]
+                if (offset == null || len == null || (enc != null && enc !in setOf("text", "hex", "base64"))) null
+                else QueryRequest.ReadHandle(pkg, h, offset, len, enc)
+            }
+        }
         "alloc" -> if (p.size < 3) null else p[2].toIntOrNull()?.takeIf { it >= 1 }?.let { sec ->
             opts(p, 3, setOf("--every"), emptySet())?.let { o -> num(o["--every"], 64, 1, 65536)?.let { QueryRequest.Alloc(pkg, minOf(sec, 60), it) } }
         }
@@ -527,7 +541,7 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call", "state", "state-history", "state-search")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call", "state", "state-history", "state-search", "state-value")
 
     private val STATE_ID = Regex("^[A-Za-z0-9._$%+-]{1,300}$")
 
@@ -540,8 +554,12 @@ object QueryProtocol {
             "state" -> when {
                 p.size == 3 && sess == "list" -> QueryRequest.StateList(pkg)
                 p.size == 3 && sessionOf(sess).first -> QueryRequest.State(pkg, sessionOf(sess).second)
-                (p.size == 4 || (p.size == 5 && p[4] == "--initial")) && sess == "watch" ->
-                    decodeStateId(p[3])?.let { QueryRequest.StateAdd(pkg, it, p.size == 5) }
+                sess == "watch" && p.size in 4..6 ->
+                    decodeStateId(p[3])?.let { id ->
+                        val flags = p.drop(4)
+                        if (flags.any { it != "--initial" && it != "--full" } || flags.distinct().size != flags.size) null
+                        else QueryRequest.StateAdd(pkg, id, "--initial" in flags, "--full" in flags)
+                    }
                 sess == "watch-native" && p.size in 5..7 && NATIVE_SPEC.matches(p[3]) -> p[4].toIntOrNull()?.takeIf { it in 1..4096 }?.let { len ->
                     when {
                         p.size == 5 -> QueryRequest.StateAddNative(pkg, p[3], len, false, 100)
@@ -553,6 +571,13 @@ object QueryProtocol {
                 p.size == 4 && sess == "unwatch" -> decodeStateId(p[3])?.let { QueryRequest.StateRemove(pkg, it) }
                 p.size == 4 && sess == "frameworks" -> when (p[3]) { "on" -> QueryRequest.StateFrameworks(pkg, true); "off" -> QueryRequest.StateFrameworks(pkg, false); else -> null }
                 else -> null
+            }
+            "state-value" -> if (p.size < 4 || !sessionOf(sess).first) null else p[3].toLongOrNull()?.takeIf { it > 0 }?.let { seq ->
+                opts(p, 4, setOf("--offset", "--limit"), emptySet())?.let { o ->
+                    val offset = if (o["--offset"] == null) 0 else o["--offset"]!!.toIntOrNull()?.takeIf { it >= 0 }
+                    val limit = num(o["--limit"], 4096, 1, 16384)
+                    if (offset == null || limit == null) null else QueryRequest.StateValue(pkg, sessionOf(sess).second, seq, offset, limit)
+                }
             }
             "state-history" -> if (p.size < 4 || !sessionOf(sess).first) null else decodeStateId(p[3])?.let { id ->
                 opts(p, 4, setOf("--obj", "--after", "--limit"), emptySet())?.let { o ->
@@ -628,7 +653,7 @@ object QueryProtocol {
             p[0] == "net-rule" -> parseNetRule(pkg, p)
             p[0] == "native-hook" -> parseNativeHook(pkg, p)
             p[0] == "iv" -> parseIv(pkg, p)
-            p[0] == "state" || p[0] == "state-history" || p[0] == "state-search" -> parseState(pkg, p)
+            p[0] == "state" || p[0] == "state-history" || p[0] == "state-search" || p[0] == "state-value" -> parseState(pkg, p)
             else -> parseApi(p[0], pkg, p) ?: parseMemory(p[0], pkg, p)
         }
     }

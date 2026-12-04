@@ -161,6 +161,8 @@ class MemoryRepo(
         return r.copy(value = real(r.value))
     }
 
+    suspend fun readHandle(handle: Long, offset: Long, len: Int) = rpc.readHandle(handle, offset, len)
+
     suspend fun referrers(handle: Long): RpcResult<List<HeapRef>> {
         val r = rpc.referrers(handle)
         return RpcResult(r.value.refs.map(::real), r.truncated, r.pauseNs)

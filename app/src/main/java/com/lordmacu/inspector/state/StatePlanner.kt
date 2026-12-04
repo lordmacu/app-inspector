@@ -23,5 +23,6 @@ object StatePlanner {
         return StatePlan(StateTarget(obfClass, f.name, f.type))
     }
 
-    fun cfgLine(t: StateTarget): String = "${t.classSig}|${t.field}|${t.sig}|"
+    /** `Lx/Y;|campo|firma|` (4a columna vacía), o `…|full` con [full] (sin recorte de 4096). */
+    fun cfgLine(t: StateTarget, full: Boolean = false): String = "${t.classSig}|${t.field}|${t.sig}|" + if (full) "full" else ""
 }

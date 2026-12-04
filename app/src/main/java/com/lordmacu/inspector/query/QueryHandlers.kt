@@ -519,7 +519,9 @@ open class QueryHandlers(
                 StateQueries.historyJson(st, i.id, host.mapping(req.pkg, i.id), req.id, req.obj, req.after, req.limit) }
             is QueryRequest.StateSearch -> { val (st, i) = stateSession(req.pkg, req.session)
                 StateQueries.searchJson(st, i.id, host.mapping(req.pkg, i.id), req.text, req.ignoreCase, req.limit, after = req.after) }
-            is QueryRequest.StateAdd -> addWatch(host, req.pkg, StateWatch(req.target, req.initial))
+            is QueryRequest.StateValue -> { val (st, i) = stateSession(req.pkg, req.session)
+                StateQueries.valueChunk(st, i.id, req.seq, req.offset, req.limit) }
+            is QueryRequest.StateAdd -> addWatch(host, req.pkg, StateWatch(req.target, req.initial, full = req.full))
             is QueryRequest.StateAddNative -> addWatch(host, req.pkg, StateWatch(
                 NativeSpec.key(req.spec) ?: throw QueryException("Escribe modulo.so+0xOFFSET o 0xDIRECCION"),
                 kind = if (req.hw) "hw" else "poll", len = req.len, periodMs = req.periodMs))
@@ -710,6 +712,10 @@ open class QueryHandlers(
         is QueryRequest.Referrers -> {
             val (repo, sid) = memoryRepo(req.pkg)
             mem { repo.referrers(req.handle) }.let { MemoryJson.refs(sid, it.value, it.truncated, it.pauseNs) }
+        }
+        is QueryRequest.ReadHandle -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            MemoryJson.handleRead(sid, req.handle, mem { repo.readHandle(req.handle, req.offset, req.len) }, req.enc)
         }
         is QueryRequest.Alloc -> {
             val (repo, sid) = memoryRepo(req.pkg)

@@ -102,6 +102,9 @@ sealed interface AgentMessage {
     /** NATIVE_BYTES (0x19): bytes crudos leídos de [address]. Un error llega como REPLY_STATUS. */
     class NativeBytes(override val reqId: Int, val address: Long, val data: ByteArray) : Reply
 
+    /** HANDLE_BYTES (0x1C): trozo [off, off+data.size) de un handle. [kind] 0 String utf-8, 1 byte[], 2 char[] utf-16le, 3 arreglo primitivo le; [total] en bytes. */
+    class HandleBytes(override val reqId: Int, val kind: Int, val total: Long, val off: Long, val data: ByteArray) : Reply
+
     /** NATIVE_HITS (0x1A): coincidencias de NATIVE_FIND; [truncated] = se alcanzó un tope (hits, bytes o tiempo); [scanned] = bytes escaneados. */
     class NativeHits(override val reqId: Int, val truncated: Boolean, val scanned: Long, val hits: List<NativeHit>) : Reply
 
