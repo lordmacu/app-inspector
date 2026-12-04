@@ -132,23 +132,24 @@ bool StateWatchTable::active(uint16_t id) const {
   return id >= base_ && size_t(id - base_) < e_.size() && e_[id - base_].active;
 }
 
-// shortcut: busqueda lineal de 1024 lugares; pasar a hash si el perfil lo pide
-StateCoalescer::Slot* StateCoalescer::find(uint16_t watch, uint64_t obj, uint64_t now) {
+// shortcut: busqueda lineal de kStateKeys lugares; pasar a hash si el perfil lo pide
+StateCoalescer::Slot* StateCoalescer::find(uint16_t watch, uint64_t obj, uint64_t field, uint64_t now) {
   Slot* freeSlot = nullptr;
   for (Slot& s : slots_) {
-    if (s.used) { if (s.watch == watch && s.obj == obj) return &s; }
+    if (s.used) { if (s.watch == watch && s.obj == obj && s.field == field) return &s; }
     else if (!freeSlot) freeSlot = &s;
   }
   if (!freeSlot) return nullptr;
-  freeSlot->used = true; freeSlot->watch = watch; freeSlot->obj = obj;
+  freeSlot->used = true; freeSlot->watch = watch; freeSlot->obj = obj; freeSlot->field = field;
   freeSlot->winStart = now; freeSlot->lastNs = now;  // la ventana abre al reservar el lugar
   freeSlot->count = 0; freeSlot->pendN = 0;
   return freeSlot;
 }
 
-bool StateCoalescer::offer(uint16_t watch, uint64_t obj, uint64_t now, std::vector<uint8_t>& f, const StateSink& sink) {
+bool StateCoalescer::offer(uint16_t watch, uint64_t obj, uint64_t now, std::vector<uint8_t>& f, const StateSink& sink,
+                           uint64_t field) {
   std::lock_guard<std::mutex> g(mu_);
-  Slot* s = find(watch, obj, now);
+  Slot* s = find(watch, obj, field, now);
   if (!s) return false;
   if (elapsed(now, s->winStart) >= kStateWindowNs) {  // ventana nueva: antes, la pendiente de la anterior
     if (s->pendN) {

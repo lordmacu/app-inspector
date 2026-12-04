@@ -139,12 +139,16 @@ uint64_t buildFrame(jvmtiEnv* ti, JNIEnv* jni, std::vector<uint8_t>& f, uint64_t
   return obj;
 }
 
-void offerTo(uint16_t watchId, uint64_t obj, uint64_t now, std::vector<uint8_t>& f) {
+// El tope es por (vigilancia, objeto, campo): en una vigilancia Clase.* cada campo guarda su propia ultima escritura.
+void offerTo(uint16_t watchId, uint64_t obj, jfieldID fid, uint64_t now, std::vector<uint8_t>& f) {
   stateHookSetWatch(f, watchId);
-  if (!stateCoalescer().offer(watchId, obj, now, f, stateEmitHooks)) countDropped(Channel::Hooks, DropWhy::HotCap);
+  if (!stateCoalescer().offer(watchId, obj, now, f, stateEmitHooks, reinterpret_cast<uintptr_t>(fid)))
+    countDropped(Channel::Hooks, DropWhy::HotCap);
 }
 
 constexpr jint kInitialMax = 256;  // instancias leidas por clase en la lectura inicial
+// Valores de una lectura inicial: cada uno ocupa un lugar del agrupador ~2 s; deja la mayor parte para las escrituras vivas.
+constexpr size_t kInitialValues = kStateKeys / 4;
 
 struct InitCtx { jlong tags[kInitialMax]; jint n = 0; };
 // Callback de heap: sin JNI ni JVMTI; etiqueta (persistente, como stateTag) sobre el arreglo preasignado.
@@ -174,12 +178,12 @@ jvalue readField(JNIEnv* jni, jclass k, jobject o, jfieldID f, char t) {
 // Un valor leido sale como HOOK fase 0, escritor "", por el agrupador. Sus referencias locales se sueltan enseguida.
 bool emitInitial(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, jclass k, jobject o, jfieldID f, char t, const std::string& name) {
   if (jni->PushLocalFrame(16) != JNI_OK) { jni->ExceptionClear(); return false; }
+  uint64_t now = nowNs();  // antes de leer: una escritura de la app que llegue despues tiene un ts mayor
   jvalue v = readField(jni, k, o, f, t);
   if (jni->ExceptionCheck()) { jni->ExceptionClear(); jni->PopLocalFrame(nullptr); return false; }
   std::vector<uint8_t> fr;
-  uint64_t now = nowNs();
   uint64_t obj = buildFrame(ti, jni, fr, now, id, 0, o, t, v, name, "");
-  offerTo(id, obj, now, fr);
+  offerTo(id, obj, f, now, fr);
   jni->PopLocalFrame(nullptr);
   return true;
 }
@@ -197,13 +201,16 @@ void initialRead(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Armed
       fields.push_back({a.cls, a.fid, nm, sg[0], (mods & 0x0008) != 0});  // ACC_STATIC
     dealloc(ti, nm); dealloc(ti, sg);
   }
-  size_t emitted = 0;
+  size_t emitted = 0, skipped = 0;
+  auto one = [&](jclass k, jobject o, const F& y) {
+    if (emitted + skipped >= kInitialValues) skipped++;  // sin desbordar la tabla del agrupador
+    else emitted += emitInitial(ti, jni, id, k, o, y.fid, y.type, y.name);
+  };
   std::vector<jclass> walked;
   for (const F& x : fields) {
     if (x.isStatic) {
       jint st = 0;
-      if (ti->GetClassStatus(x.cls, &st) == JVMTI_ERROR_NONE && (st & JVMTI_CLASS_STATUS_INITIALIZED))
-        emitted += emitInitial(ti, jni, id, x.cls, nullptr, x.fid, x.type, x.name);
+      if (ti->GetClassStatus(x.cls, &st) == JVMTI_ERROR_NONE && (st & JVMTI_CLASS_STATUS_INITIALIZED)) one(x.cls, nullptr, x);
       continue;
     }
     bool seen = false;
@@ -219,12 +226,12 @@ void initialRead(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Armed
     if (ti->GetObjectsWithTags(ctx.n, ctx.tags, &n, &objs, nullptr) != JVMTI_ERROR_NONE) continue;
     for (jint i = 0; i < n; i++) {
       for (const F& y : fields)
-        if (!y.isStatic && jni->IsSameObject(y.cls, x.cls)) emitted += emitInitial(ti, jni, id, y.cls, objs[i], y.fid, y.type, y.name);
+        if (!y.isStatic && jni->IsSameObject(y.cls, x.cls)) one(y.cls, objs[i], y);
       jni->DeleteLocalRef(objs[i]);
     }
     dealloc(ti, objs);
   }
-  LOGI("estado: vigilancia 0x%x lectura inicial: %zu valores", id, emitted);
+  LOGI("estado: vigilancia 0x%x lectura inicial: %zu valores, %zu omitidos (tope %zu)", id, emitted, skipped, kInitialValues);
 }
 
 }  // namespace
@@ -395,9 +402,9 @@ void stateOnFieldModification(jvmtiEnv* ti, JNIEnv* jni, jmethodID m, jlocation,
   uint64_t obj = buildFrame(ti, jni, f, now, refs[0].watchId, 1, o, type, v, refs[0].name, stateMethodText(ti, m));
   for (size_t i = 1; i < refs.size(); i++) {  // offer agrega el agrupado a la trama: una copia por vigilancia extra
     std::vector<uint8_t> c(f);
-    offerTo(refs[i].watchId, obj, now, c);
+    offerTo(refs[i].watchId, obj, fid, now, c);
   }
-  offerTo(refs[0].watchId, obj, now, f);
+  offerTo(refs[0].watchId, obj, fid, now, f);
   jni->PopLocalFrame(nullptr);
   if (own && jni->ExceptionCheck()) jni->ExceptionClear();
   hookFrameDone();

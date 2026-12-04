@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -85,6 +86,23 @@ TEST_CASE("coalescer: una escritura tras la ventana saca primero la pendiente ve
   REQUIRE(out.size() == 52);
   CHECK(firstInt(out[50]) == 52); CHECK(lastInt(out[50]) == 1);  // pendiente: 2 escrituras, 1 escondida
   CHECK(firstInt(out[51]) == 99); CHECK(lastInt(out[51]) == 0);
+}
+
+TEST_CASE("coalescer: dos campos del mismo objeto por encima del tope -> el ultimo valor de cada uno sale exacto") {
+  StateCoalescer co; std::vector<std::vector<uint8_t>> out;
+  StateSink sink = [&](const uint8_t* p, size_t n) { out.emplace_back(p, p + n); return true; };
+  for (int i = 1; i <= 60; i++) {
+    auto a = hookWithInt(0x7000, 7, 1000 + i); co.offer(0x7000, 7, i * 1000ull, a, sink, 0xa1);
+    auto b = hookWithInt(0x7000, 7, 2000 + i); co.offer(0x7000, 7, i * 1000ull + 1, b, sink, 0xb2);
+  }
+  CHECK(out.size() == 100);  // 50 por campo
+  co.flush(2 * kStateWindowNs, sink);
+  REQUIRE(out.size() == 102);
+  std::vector<int32_t> last{firstInt(out[100]), firstInt(out[101])};
+  std::sort(last.begin(), last.end());
+  CHECK(last == std::vector<int32_t>{1060, 2060});
+  CHECK(lastInt(out[100]) == 9); CHECK(lastInt(out[101]) == 9);
+  int64_t total = 0; for (auto& f : out) total += 1 + lastInt(f); CHECK(total == 120);
 }
 
 TEST_CASE("coalescer: tabla llena -> offer false; clave inactiva 2 ventanas se libera en flush") {

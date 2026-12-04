@@ -12,7 +12,7 @@ namespace insp {
 
 constexpr uint32_t kStatePerSec = 50;
 constexpr uint64_t kStateWindowNs = 1000000000ull;
-constexpr size_t kStateKeys = 1024;      // (vigilancia, objeto) seguidos a la vez
+constexpr size_t kStateKeys = 4096;      // (vigilancia, objeto, campo) seguidos a la vez
 constexpr uint32_t kStateMaxStr = 4096;  // tope de STRING/BYTES de un valor de estado
 
 // HOOK completo: n++ (offset 28) y largo corregido.
@@ -42,8 +42,9 @@ using StateSink = std::function<bool(const uint8_t*, size_t)>;
 class StateCoalescer {
  public:
   // f = HOOK completo SIN agrupados; agrega el INT y lo emite por sink (o lo guarda como pendiente).
-  // false: tabla llena (el llamador cuenta el descarte).
-  bool offer(uint16_t watch, uint64_t obj, uint64_t nowNs, std::vector<uint8_t>& f, const StateSink& sink);
+  // false: tabla llena (el llamador cuenta el descarte). field: el campo (jfieldID); el tope es por (vigilancia, objeto, campo).
+  bool offer(uint16_t watch, uint64_t obj, uint64_t nowNs, std::vector<uint8_t>& f, const StateSink& sink,
+             uint64_t field = 0);
   void flush(uint64_t nowNs, const StateSink& sink);       // emisor, cada vuelta
   void flushWatch(uint16_t watch, const StateSink& sink);  // al quitar una vigilancia
 
@@ -51,11 +52,11 @@ class StateCoalescer {
   struct Slot {
     bool used = false;
     uint16_t watch = 0;
-    uint64_t obj = 0, winStart = 0, lastNs = 0;
+    uint64_t obj = 0, field = 0, winStart = 0, lastNs = 0;
     uint32_t count = 0, pendN = 0;
     std::vector<uint8_t> pending;
   };
-  Slot* find(uint16_t watch, uint64_t obj, uint64_t now);
+  Slot* find(uint16_t watch, uint64_t obj, uint64_t field, uint64_t now);
   std::mutex mu_;  // el sink se llama bajo el candado: debe ser no bloqueante (emit lo es)
   std::vector<Slot> slots_ = std::vector<Slot>(kStateKeys);
 };
