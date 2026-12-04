@@ -52,11 +52,9 @@ uint64_t nowNs() {
   return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
 }
 
-// Solo el hilo emisor. Los contenedores, una vez encendidos, siguen drenando: sus pendientes no se pierden al apagarlos.
+// Solo el hilo emisor. Vacia mientras quede alguna clave, aunque ya no haya vigilancias ni contenedores encendidos.
 void flushHook(std::vector<uint8_t>& out) {
-  static bool containers = false;
-  if (!containers) containers = hooksCategoryEnabled(kStateCategory);
-  if (gActive.load(std::memory_order_acquire) == 0 && !containers && !stateNativeActive()) return;
+  if (stateCoalescer().empty()) return;
   stateCoalescer().flush(nowNs(), [&out](const uint8_t* f, size_t n) { out.insert(out.end(), f, f + n); return true; });
 }
 
