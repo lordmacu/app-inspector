@@ -64,3 +64,31 @@ export const ops = {
     return line(cmd, pkg, ...args);
   },
 };
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sessList = (r) => (Array.isArray(r) ? r : r?.sessions ?? []);
+
+/**
+ * launch + espera opcional: tras la respuesta ("starting") sondea `sessions <pkg>` cada pollMs hasta que haya una sesión
+ * sin cerrar (endedAt null) con id mayor que las previas al launch (el id evita comparar relojes PC/dispositivo).
+ * Sin waitSeconds devuelve solo la respuesta del launch. Error (código 3) si vence el plazo.
+ */
+export async function launchAndWait(ask, pkg, o = {}, waitSeconds, pollMs = 500) {
+  if (waitSeconds === undefined || waitSeconds === null) return ask(ops.launch(pkg, o));
+  const maxId = (r) => Math.max(0, ...sessList(r).map((s) => Number(s.id) || 0));
+  const base = await ask(ops.raw(pkg, 'sessions')).then(maxId, () => 0); // sin sesiones previas el servidor responde err
+  const reply = await ask(ops.launch(pkg, o));
+  const deadline = Date.now() + waitSeconds * 1000;
+  let last = 'no apareció ninguna sesión nueva';
+  for (;;) {
+    try {
+      const all = sessList(await ask(ops.raw(pkg, 'sessions')));
+      const s = all.filter((x) => Number(x.id) > base && (x.endedAt ?? null) === null).sort((a, b) => b.id - a.id)[0];
+      if (s) return { ...reply, ready: true, sessionId: s.id, pid: /pid[=:\s]*(\d+)/i.exec(s.name ?? '')?.[1] ? Number(/pid[=:\s]*(\d+)/i.exec(s.name)[1]) : null };
+      if (all.length) last = `sesiones sin nueva viva (última id ${maxId(all)})`;
+    } catch (e) { last = e.message; }
+    if (Date.now() + pollMs > deadline) break;
+    await sleep(pollMs);
+  }
+  throw new InspectorError(`la app no quedó grabando en ${waitSeconds}s: ${last}`, 3);
+}

@@ -57,6 +57,19 @@ TEST_CASE("HEAP_OBJECT dorado") {
                  "01000000 78 01000000 49 02 07000000"));
 }
 
+TEST_CASE("HEAP_OBJECT con cola de duenos de campo") {
+  std::vector<uint8_t> b;
+  WireWriter w(b);
+  beginHeapObject(w, 2, 5, "La;", 9, 16, kArrayLenNone, 0, 2);
+  w.str("x"); w.str("I"); w.valueInt(7);
+  w.str("d"); w.str("I"); w.valueInt(8);
+  writeFieldOwners(w, {"La;", "Lb;"});
+  w.end();
+  // cola: k=2, "La;", "Lb;", indices 0 y 1
+  CHECK(std::vector<uint8_t>(b.end() - 20, b.end()) ==
+        hex("0200 03000000 4c613b 03000000 4c623b 0000 0100"));
+}
+
 TEST_CASE("HEAP_OBJECT vista de estaticos dorada") {
   std::vector<uint8_t> b;
   WireWriter w(b);

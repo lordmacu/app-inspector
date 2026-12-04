@@ -118,7 +118,8 @@ class SessionRecorder(
                 var last = System.nanoTime()
                 while (true) {
                     val wait = (FLUSH_MS - (System.nanoTime() - last) / 1_000_000).coerceAtLeast(1)
-                    val r = select<ChannelResult<AgentMessage>?> {
+                    // con cola pendiente no se arma un select por mensaje
+                    val r = ch.tryReceive().takeUnless { it.isFailure && !it.isClosed } ?: select<ChannelResult<AgentMessage>?> {
                         ch.onReceiveCatching { it }
                         onTimeout(wait) { null }
                     }

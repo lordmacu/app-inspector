@@ -57,7 +57,12 @@ object WireDecoder {
                 0x0E -> {
                     val reqId = b.int; val handle = b.long; val sig = str(b); val hash = b.int; val size = b.long
                     val al = b.int; val from = b.int
-                    val fields = list(b) { HeapField(str(b), str(b), value(b)) }
+                    var fields = list(b) { HeapField(str(b), str(b), value(b)) }
+                    // Cola opcional (agente nuevo): `u16 k, str x k, u16 indice x n` = clase que declara cada campo.
+                    if (b.hasRemaining() && fields.isNotEmpty()) {
+                        val owners = list(b) { str(b) }
+                        fields = fields.map { it.copy(owner = owners.getOrNull(u16(b))) }
+                    }
                     AgentMessage.HeapObject(
                         reqId, handle, sig, hash, size, if (al >= 0) al else if (al == -1 || al == -2) null else throw ProtocolException("largoArreglo inválido: $al"), from, fields, statics = al == -2,
                     )

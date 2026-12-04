@@ -58,7 +58,7 @@ class MemoryRepo(
     /** Mismo objeto con clase, campos y tipos reales ([AgentMessage.HeapObject] sigue siendo el modelo). */
     private fun real(o: AgentMessage.HeapObject) = o.copy(
         classSig = names.cls(o.classSig),
-        fields = o.fields.map { HeapField(d?.realField(o.classSig, it.name) ?: it.name, realType(it.type), realValue(it.value)) },
+        fields = o.fields.map { HeapField(d?.realField(it.owner ?: o.classSig, it.name) ?: it.name, realType(it.type), realValue(it.value)) },
     )
 
     private fun real(r: HeapRef) = r.copy(

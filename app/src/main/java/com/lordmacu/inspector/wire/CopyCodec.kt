@@ -19,7 +19,7 @@ data class ObjCopy(
 )
 data class CopyNode(val classSig: String, val hash: Int, val arrayLen: Int?, val fields: List<CopyField>)
 /** [child] null = hijo no copiado (recortado o fuera del prefijo). */
-data class CopyField(val name: String, val type: String, val child: Int?, val value: WireValue)
+data class CopyField(val name: String, val type: String, val child: Int?, val value: WireValue, val owner: String? = null)
 
 object CopyCodec {
     private const val NO_CHILD = 0xFFFF

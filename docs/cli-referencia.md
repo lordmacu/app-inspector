@@ -119,7 +119,7 @@ apps
 ### `allow-call`
 Enciende o apaga el permiso «Permitir llamar métodos» de una app (el mismo interruptor de la pantalla Apps). Se lee una vez por pedido: apagarlo a media llamada no la cancela.
 
-**Apagar** (`off`) es inmediato. **Encender** (`on`) desde la PC NO lo activa: queda una solicitud pendiente (2 min, repetir la renueva) y el teléfono muestra el aviso «La PC pide permitir llamar en <app>» con Permitir / Rechazar. La respuesta lleva `"pending":true` y `"message":"confirma en el teléfono"`; `apps` muestra `allowCallPending`. Si el Inspector no tiene permiso de notificaciones responde «activa las notificaciones del Inspector o hazlo en la app».
+**Apagar** (`off`) y **encender** (`on`) se aplican al instante, también desde la PC, sin confirmar en el teléfono; la app debe estar habilitada. Queda una entrada en `iv log` (origen PC) si hay sesión viva.
 
 ```
 allow-call <pkg> on|off
@@ -507,7 +507,7 @@ No es un comando de `ctl`: lo ofrece la herramienta MCP `inspector_webview` (ver
 
 ## 7. Intervenir
 
-Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv allow off` desde la PC es inmediato; `iv allow on` queda pendiente (`"pending":true`) hasta que se acepte el aviso «La PC pide permitir intervenir en <app>» en el teléfono (vence a los 2 min; `apps` muestra `interveneAllowPending`). Al activarse queda en `iv log`. Los textos van en `%XX`. Los comandos `bp`/`rule`/`iv` esperan hasta 75 s; `net-rule`, 40 s.
+Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv allow on|off` se aplica al instante desde la PC, sin confirmar en el teléfono, y queda en `iv log` (origen PC). Los textos van en `%XX`. Los comandos `bp`/`rule`/`iv` esperan hasta 75 s; `net-rule`, 40 s.
 
 ### `bp` (puntos de parada)
 

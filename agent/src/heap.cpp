@@ -233,6 +233,22 @@ bool sendObject(jvmtiEnv* ti, JNIEnv* jni, MemReply& rep, jobject o, jlong handl
       w.str(fr.sig);
       writeField(ti, jni, w, o, k, fr, maxStr);
     }
+    // Cola opcional: clase que declara cada campo (R8 lista el campo renombrado solo en su clase declarante).
+    std::vector<std::string> sigs;  // por posicion en la cadena, la real = 0
+    std::vector<std::string> owners;
+    jclass c = k;
+    for (uint32_t i = 0; i < written; i++) {
+      uint32_t pos = fs[from + i].owner;
+      while (c && sigs.size() <= pos) {
+        sigs.push_back(classSigOf(ti, c));
+        jclass s = jni->GetSuperclass(c);
+        if (c != k) jni->DeleteLocalRef(c);
+        c = s;
+      }
+      owners.push_back(pos < sigs.size() ? sigs[pos] : sig);
+    }
+    if (c && c != k) jni->DeleteLocalRef(c);
+    writeFieldOwners(w, owners);
   }
   patchCount(f, nAt, written);
   w.end();

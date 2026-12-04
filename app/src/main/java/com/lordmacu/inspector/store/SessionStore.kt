@@ -53,6 +53,8 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         db.setForeignKeyConstraintsEnabled(true)
         // WAL: los lectores (UI) no bloquean al grabador ni al revés.
         db.enableWriteAheadLogging()
+        // con WAL, NORMAL no corrompe; un corte de luz puede perder los últimos commits, aceptable en capturas y mucho más rápido
+        db.execSQL("PRAGMA synchronous=NORMAL")
     }
 
     private val pkgName = pkg

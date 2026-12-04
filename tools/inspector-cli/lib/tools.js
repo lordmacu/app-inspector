@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops, encIv } from './ops.js';
+import { ops, encIv, launchAndWait } from './ops.js';
 import { InspectorError, listDevices } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
@@ -282,9 +282,11 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'Devuelve el resumen de una sesión: qué pasó, hilos, red y excepciones.',
       { pkg, session }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'summary', sess(a.session)))),
     def('inspector_launch', 'Relanzar la app',
-      'RELANZA la app (la cierra y la abre de nuevo); con trace=true arranca con la traza activada. Devuelve {pkg, trace, started, state}.',
-      { pkg, trace: z.boolean().optional(), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app'), nativeTls: z.boolean().optional().describe('captura TLS nativo/BoringSSL de la app; por defecto no, usa inline-hook') }, ACT,
-      (a, ctx) => send(ctx, ops.launch(a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls }))),
+      'RELANZA la app (la cierra y la abre de nuevo); con trace=true arranca con la traza activada. Devuelve {pkg, trace, started, state}. El launch es ASÍNCRONO (responde state "starting" y la app tarda ~10 s en quedar grabando): usa wait=true para que la llamada espere a una sesión viva nueva y devuelva además {ready:true, sessionId, pid}; si no queda grabando en waitSeconds, da error.',
+      { pkg, trace: z.boolean().optional(),
+        wait: z.boolean().optional().describe('esperar a que la app quede grabando (sesión viva nueva) antes de responder; por defecto false'),
+        waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)'), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app'), nativeTls: z.boolean().optional().describe('captura TLS nativo/BoringSSL de la app; por defecto no, usa inline-hook') }, ACT,
+      (a, ctx) => launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
     def('inspector_reconnect', 'Reconectar a la app',
       'RECONECTA a un agente ya inyectado en <pid> SIN relanzar la app: recupera una sesión que se cayó (la app sigue viva). Devuelve {pkg, pid, started}.',
       { pkg, pid: z.number().int().positive().describe('pid de la app ya inyectada (de inspector_sessions/inspector_apps)') }, ACT,
@@ -372,6 +374,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
         return send(ctx, ops.nativeHookList(a.pkg));
       }),
+    def('inspector_permission', 'Permisos de la app',
+      'Enciende o apaga una puerta por app del Inspector: permission=call ("Permitir llamar") o intervene ("Permitir intervenir"). Se aplica al instante, sin confirmar en el teléfono, y queda en el log de intervenciones (origen PC). La app debe estar habilitada antes de permitir llamar. Tras encender, relanza la app si la respuesta trae relaunch=true.',
+      { pkg, permission: z.enum(['call', 'intervene']), on: z.boolean() }, ACT,
+      (a, ctx) => send(ctx, a.permission === 'call' ? ops.raw(a.pkg, 'allow-call', a.on ? 'on' : 'off') : ops.raw(a.pkg, 'iv', 'allow', a.on ? 'on' : 'off'))),
     def('inspector_undo_all', 'Deshacer todo',
       'Quita todas las reglas, puntos de parada y pausas activas y reanuda los hilos. Devuelve el estado.',
       { pkg }, ACT, (a, ctx) => send(ctx, ops.raw(a.pkg, 'iv', 'undo-all'))),

@@ -55,8 +55,8 @@ class InterventionRepo(
     fun requireGate() = gate()
 
     /** Rastro en el dispositivo de que el permiso se cambió desde la PC (`iv allow`). */
-    fun logAllowChange(on: Boolean) =
-        log(IvLogRow(0, now(), 0, InterventionStore.LOG_ALLOW, if (on) 1 else 0, 0, if (on) "permiso encendido desde la PC" else "permiso apagado desde la PC"))
+    fun logAllowChange(on: Boolean, what: String = "permiso") =
+        log(IvLogRow(0, now(), 0, InterventionStore.LOG_ALLOW, if (on) 1 else 0, 0, "$what: " + if (on) "permiso encendido desde la PC" else "permiso apagado desde la PC"))
 
     private fun nextId(): Int {
         val id = ids.incrementAndGet()

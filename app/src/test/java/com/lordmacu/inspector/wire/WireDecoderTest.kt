@@ -240,6 +240,16 @@ class WireDecoderTest {
         assertEquals(HeapObject(2, 5, "La;", 9, 16, null, 0, listOf(HeapField("x", "I", WireValue.IntV(7)))), m)
     }
 
+    @Test fun heapObjectWithFieldOwnersTail() {
+        val m = WireDecoder.decode(body("00000000 0e 02000000 0500000000000000 03000000 4c613b 09000000 1000000000000000 ffffffff 00000000 0100 01000000 78 01000000 49 02 07000000 0100 03000000 4c623b 0000")) as HeapObject
+        assertEquals(HeapField("x", "I", WireValue.IntV(7), owner = "Lb;"), m.fields.single())
+    }
+
+    @Test fun heapObjectWithoutOwnersTailHasNullOwner() {
+        val m = WireDecoder.decode(body("39000000 0e 02000000 0500000000000000 03000000 4c613b 09000000 1000000000000000 ffffffff 00000000 0100 01000000 78 01000000 49 02 07000000")) as HeapObject
+        assertNull(m.fields.single().owner)
+    }
+
     @Test fun staticsViewGolden() {
         val m = WireDecoder.decode(body("54000000 0e 05000000 0300000000000040 03000000 4c613b 09000000 0700000000000000 feffffff 00000000 0100 04000000 4d4f444f 12000000 4c6a6176612f6c616e672f537472696e673b 08 00 06000000 707275656261")) as HeapObject
         assertTrue(m.statics); assertNull(m.arrayLen)
