@@ -434,6 +434,19 @@ class AgentRpc(
         }
     }
 
+    /** HOOKS_ADD: arma líneas de gancho dinámicas y devuelve el estado por línea (AddState). Necesita el motor dinámico (STATE_FW). */
+    suspend fun hooksAdd(lines: List<String>): List<com.lordmacu.inspector.wire.HookAddResult> {
+        if (closed) throw MemoryException(2, DISCONNECTED)
+        return call(SHORT_MS, { Commands.hooksAdd(it, lines) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.HooksResult -> return@call m.results
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     /** STATE_FRAMEWORKS: enciende/apaga los contenedores estándar en el agente (ya mismo, sin relanzar). */
     suspend fun stateFrameworks(on: Boolean) {
         if (closed) throw MemoryException(2, DISCONNECTED)
