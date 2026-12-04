@@ -345,6 +345,7 @@ ParkOrder modeToOrder(uint8_t mode) {
     case 1: return ParkOrder::StepInto;
     case 2: return ParkOrder::StepOver;
     case 3: return ParkOrder::StepOut;
+    case 4: return ParkOrder::Hold;
     default: return ParkOrder::Continue;
   }
 }
@@ -547,7 +548,7 @@ IvReply ivBreakClear(jvmtiEnv*, uint16_t id) {
 
 IvReply ivBreakResume(jvmtiEnv*, const IvCmd& c) {
   IvReply rep;
-  bool step = c.mode >= 1 && c.mode <= 3;
+  bool step = c.mode >= 1 && c.mode <= 3;   // mode 4 = hold (renueva el plazo sin reanudar)
   if (step && !gCanStep) { rep.status = 2; rep.msg = "no soportado: sin can_generate_single_step_events"; return rep; }
   ParkOrder order = modeToOrder(c.mode);
   uint32_t n = 0;

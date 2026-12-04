@@ -134,6 +134,10 @@ class CommandsTest {
         )
     }
 
+    @Test fun ivResumeHoldIsMode4() {
+        assertArrayEquals(hex("0a000000 8e 07000000 03000000 04"), Commands.ivResume(7, 3, 4))
+    }
+
     @Test fun ivResumeAllUsesFFFFFFFF() {
         assertArrayEquals(hex("0a000000 8e 07000000 ffffffff 00"), Commands.ivResume(7, -1, 0))
     }
@@ -157,7 +161,7 @@ class CommandsTest {
             Commands.ivBpSet(1, 2, "La;", "m", "()V", -1, 1, 5000, "arg0==1"),
         )
         assertThrows(IllegalArgumentException::class.java) { Commands.ivClearAll(0) }
-        assertThrows(IllegalArgumentException::class.java) { Commands.ivResume(1, 1, 4) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivResume(1, 1, 5) }
         assertThrows(IllegalArgumentException::class.java) { Commands.ivBpSet(1, 1, "La;", "m", "()V", -1, 4, 0, "") }
         assertThrows(IllegalArgumentException::class.java) { Commands.ivBpSet(1, 1, "La;", "m", "()V", -1, 0, 0, "x".repeat(70000)) }
         assertArrayEquals(hex("12000000 90 01000000 02000000 0300 0400 01 05000000"), Commands.ivSetLocal(1, 2, 3, 4, InputValue.I(5)))

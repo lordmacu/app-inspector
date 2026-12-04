@@ -514,8 +514,9 @@ Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv 
 ```
 bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c]
 bp <pkg> list
-bp <pkg> clear <id>
+bp <pkg> clear <id|all>
 bp <pkg> resume <parkId|all> [over|into|out]
+bp <pkg> hold <parkId|all>          # renueva el plazo de un hilo detenido (tope duro 5 min); wait y frame también lo renuevan
 bp <pkg> frame <parkId> <n>
 bp <pkg> set-local <parkId> <n> <slot> <valor>
 bp <pkg> wait [--timeout s]

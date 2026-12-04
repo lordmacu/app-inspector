@@ -56,7 +56,9 @@ data class ParkState(
     val parkId: Int, val bpId: Int, val tid: Int, val threadName: String, val reason: Int, val since: Long, val timeoutMs: Int,
     val frames: List<IvFrameInfo>, val locals: List<IvLocal>, val thisHandle: Long,
     /** Hora del Inspector (reloj de [InterventionRepo]) en que llegó: el `ts` del agente es de otro reloj. */
-    val receivedMs: Long = 0L,)
+    val receivedMs: Long = 0L,
+    /** Última renovación del plazo (`hold`); 0 = nunca. */
+    val renewedMs: Long = 0L,)
 
 data class IvState(
     val allowed: Boolean = false, val caps: Int = 0,

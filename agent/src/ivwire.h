@@ -60,7 +60,7 @@ struct IvCmd {
 };
 
 // p/n = payload (sin el byte de tipo). false: mal formado, reqId 0, bytes sobrantes, cuerpo > 4 MiB, patron > 512 bytes, metodo
-// HTTP > 16 bytes, o `mode` (0..3), `action` (0..1) o `flags` (BP 0..3, regla 0..1) fuera de rango.
+// HTTP > 16 bytes, o `mode` (0..4), `action` (0..1) o `flags` (BP 0..3, regla 0..1) fuera de rango.
 bool parseIvCmd(uint8_t type, const uint8_t* p, size_t n, IvCmd& out);
 inline bool isIvCommand(uint8_t type) { return type >= CMD_IV_BP_SET && type <= CMD_IV_CLEAR_ALL; }
 // 0x93 -> 4 MiB + 64 KiB; resto 64 KiB.

@@ -149,7 +149,7 @@ object Commands {
 
     /** [parkId] -1 = todos los hilos detenidos (0xFFFFFFFF). [mode]: 0 continuar, 1 paso dentro, 2 paso por encima, 3 salir del método. */
     fun ivResume(reqId: Int, parkId: Int, mode: Int): ByteArray {
-        require(mode in 0..3) { "modo fuera de rango: $mode" }
+        require(mode in 0..4) { "modo fuera de rango: $mode" }
         return iv(0x8E, reqId, le(5) { putInt(parkId); put(mode.toByte()) })
     }
     fun ivInspect(reqId: Int, parkId: Int, depth: Int) = iv(0x8F, reqId, le(6) { putInt(parkId); putShort(u16(depth, "depth")) })
