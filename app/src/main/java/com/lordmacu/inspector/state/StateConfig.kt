@@ -70,11 +70,13 @@ object StateConfigStore {
         dir.mkdirs()
         val uniq = c.watches.associateBy { it.key }.values.toList()
         val f = file(dir, pkg); val tmp = File.createTempFile(f.name, ".tmp", dir)
-        tmp.writeText((if (c.frameworks) "frameworks\ttrue\n" else "") + uniq.take(MAX).joinToString("") {
-            if (it.native) "native\t${esc(it.target)}\t${it.len}\t${it.kind}\t${it.periodMs}\n" else "field\t${esc(it.target)}\t${it.initial}\n"
-        })
-        try { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
-        catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+        try {
+            tmp.writeText((if (c.frameworks) "frameworks\ttrue\n" else "") + uniq.take(MAX).joinToString("") {
+                if (it.native) "native\t${esc(it.target)}\t${it.len}\t${it.kind}\t${it.periodMs}\n" else "field\t${esc(it.target)}\t${it.initial}\n"
+            })
+            try { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
+            catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+        } finally { tmp.delete() }  // tras un move correcto ya no existe; si algo lanzó, no se filtra
         return (uniq.size - MAX).coerceAtLeast(0)
     }
 

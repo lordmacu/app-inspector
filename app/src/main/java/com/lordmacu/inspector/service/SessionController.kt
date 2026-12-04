@@ -78,7 +78,7 @@ class SessionController(
     /** Vigilancias de estado de esa app (nombres reales). */
     private val stateConfig: (String) -> StateConfig = { StateConfig() },
     /** `perf on` del daemon: baja perf_event_paranoid; hace falta antes de un watchpoint de hardware nativo. */
-    private val perfOn: () -> Unit = {},
+    private val perfOn: () -> Result<Unit> = { Result.success(Unit) },
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -265,9 +265,13 @@ class SessionController(
             var perfDone = false
             suspend fun watchNative(w: StateWatch): StateLive = try {
                 val (mod, v) = NativeSpec.parse(w.target) ?: throw IllegalArgumentException("Especificación nativa inválida: ${w.target}")
-                if (w.kind == "hw" && !perfDone) { perfDone = true; withContext(Dispatchers.IO) { perfOn() } }
-                val r = rpc.stateWatchNative(mod, v, w.len, w.kind == "hw", w.periodMs)
-                StateLive(r.watchId, "instalada")
+                // perfDone solo si el daemon lo logró: si falla, se avisa en la nota y el siguiente hw lo reintenta (misma conexión).
+                val perfErr = if (w.kind == "hw" && !perfDone) withContext(Dispatchers.IO) { perfOn() }.fold({ perfDone = true; null }, { it.message ?: "error" }) else null
+                val warn = perfErr?.let { " (no se pudo bajar perf_event_paranoid: $it; el watchpoint puede fallar)" } ?: ""
+                try {
+                    val r = rpc.stateWatchNative(mod, v, w.len, w.kind == "hw", w.periodMs)
+                    StateLive(r.watchId, "instalada$warn")
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = (e.message ?: "error") + warn) }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
             suspend fun watchOne(w: StateWatch, p: StatePlan): StateLive {
                 if (w.native) return watchNative(w)
@@ -278,7 +282,11 @@ class SessionController(
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
             }
             fun setState(k: String, v: StateLive?) = update(gen, pkg) { cur ->
-                (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c -> c.copy(stateWatches = if (v == null) c.stateWatches - k else c.stateWatches + (k to v)) }
+                (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
+                    // Un fallo tardío (la conexión cayó con la consulta en vuelo) no repuebla lo que disconnected()/fail() vaciaron.
+                    if (v != null && (c.state == SessionState.DISCONNECTED || c.state == SessionState.FAILED)) c
+                    else c.copy(stateWatches = if (v == null) c.stateWatches - k else c.stateWatches + (k to v))
+                }
             }
             val stateAdd: suspend (StateWatch) -> StateLive? = add@{ w ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@add null

@@ -142,6 +142,12 @@ class QueryHandlersStateTest {
         assertTrue(run("state com.x list").getBoolean("frameworks"))
     }
 
+    @Test fun listReportsFrameworksStatusFromLiveSession() {
+        assertTrue(run("state com.x list").isNull("frameworksStatus"))
+        live = LiveSession("com.x", sid, 0, 0, true, SessionState.RECORDING, stateFrameworks = "Contenedores: activados")
+        assertEquals("Contenedores: activados", run("state com.x list").getString("frameworksStatus"))
+    }
+
     @Test fun historyAndSearchUseSession() {
         store.appendBatch(sid, listOf(HookDef(0x7000, "state", "La/b;.a"), hook(1, "uno"), hook(2, "dos")))
         assertEquals(2, run("state-history com.x live a.b.a").getJSONArray("rows").length())

@@ -27,6 +27,9 @@ object StealthLaunch {
     fun bindAttach(shell: Shell): Boolean =
         (shell.run("getprop", "ro.build.version.sdk").out.trim().toIntOrNull() ?: 0) >= 28 && shell.run("getprop", "ro.debuggable").out.trim() == "1"
 
+    /** `am` rechaza con una línea que EMPIEZA por `Error`/`Exception` (o un `java.…Exception`); el eco del componente ("cmp=…ErrorActivity") no cuenta. */
+    fun amRefused(out: String): Boolean = out.lineSequence().any { l -> l.trimStart().let { it.startsWith("Error") || it.startsWith("Exception") || it.startsWith("java.") } }
+
     /**
      * true si la app resuelve a un ABI de 32 bits (`primaryCpuAbi` de `dumpsys package`): no hay agente para ella.
      * `primaryCpuAbi=null` (app sin libs nativas) → false: se acepta y `agentPath` usa el arm64 del dispositivo.
