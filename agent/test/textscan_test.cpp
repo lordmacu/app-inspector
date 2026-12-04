@@ -193,51 +193,74 @@ TEST_CASE("tope de reloj dentro de un arreglo grande: vence, devuelve -1 y marca
   CHECK_FALSE(ok.expired);
 }
 
-// Heap simulado de 1 M de objetos: cada pagina recorre como mucho 300 k (el "plazo") y la coincidencia esta en el 800 000.
-// Replica el uso de textObjCb: onObject() por objeto, saltar si skipping(), abortar al vencer el plazo.
+// Heap simulado de 1 M de objetos con reloj falso: saltar un objeto ya visto cuesta kSkipCost y mirar uno nuevo kScanCost.
+// Replica textObjCb con el TextWalk real. Plazos: pagina = 300 k objetos nuevos, salto = su propio plazo.
 namespace {
-struct Page { uint64_t scannedTo; bool cut; int64_t hit; };
-Page walkPage(uint64_t from, uint64_t total, uint64_t budget, int64_t matchAt) {
-  WalkCursor cur;
-  cur.from = from;
-  uint64_t ticks = 0;
+constexpr uint64_t kSkipCost = 100, kScanCost = 1000;
+struct Page { uint64_t scannedTo; bool cut, skipStalled; int64_t hit; };
+Page walkPage(uint64_t from, uint64_t total, uint64_t walkBudget, uint64_t skipBudget, int64_t matchAt, uint64_t skipCost = kSkipCost) {
+  uint64_t clock = 0;
+  auto now = [&] { return clock; };
+  TextWalk w;
+  w.cur.from = from;
+  w.begin(0, skipBudget);
   int64_t hit = -1;
   bool cut = false;
-  for (uint64_t i = 1; i <= total; i++) {  // objeto i (1-based)
-    cur.onObject();
-    if (cur.skipping()) continue;  // lo ya visto casi no cuesta: no gasta plazo
-    if (++ticks > budget) { cut = true; break; }  // plazo vencido al llegar al objeto i (sin procesarlo)
+  for (uint64_t i = 1; i <= total; i++) {
+    clock += w.cur.visited < from ? skipCost : kScanCost;  // el objeto i es "ya visto" si i <= from
+    WalkStep st = w.onObject(now, walkBudget);
+    if (st == WalkStep::Abort) { cut = true; break; }
+    if (st == WalkStep::Skip) continue;
     if (static_cast<int64_t>(i) == matchAt) hit = static_cast<int64_t>(i);
   }
-  return {cur.scannedTo(), cut, hit};
+  return {w.cur.scannedTo(), cut, cut && w.cur.skipping(), hit};
 }
 }  // namespace
 
-TEST_CASE("WalkCursor: heap grande en paginas, la coincidencia tardia sale al continuar") {
+TEST_CASE("TextWalk: heap grande en paginas con el salto cobrado, la coincidencia tardia sale al continuar") {
   uint64_t after = 0;
   int pages = 0;
   int64_t found = -1;
   for (;;) {
-    Page p = walkPage(after, 1'000'000, 300'000, 800'000);
+    Page p = walkPage(after, 1'000'000, 300'000 * kScanCost, 200'000'000, 800'000);
     pages++;
     if (p.hit >= 0) found = p.hit;
     if (!p.cut) break;
-    CHECK(p.scannedTo > after);  // cada pagina avanza: nunca cuelga
+    CHECK_FALSE(p.skipStalled);
+    CHECK(p.scannedTo > after);  // cada pagina avanza aunque re-salte el prefijo: nunca cuelga
     after = p.scannedTo;
     REQUIRE(pages < 20);
   }
   CHECK(found == 800'000);
-  CHECK(pages == 4);  // 300k de plazo por pagina
+  CHECK(pages == 4);
 }
 
-TEST_CASE("WalkCursor: sin coincidencias termina y el recorrido completo no deja cursor pendiente") {
+TEST_CASE("TextWalk: regresion I1, el salto no gasta el plazo de la pagina") {
+  // 900 k objetos ya vistos cuestan 90 M (> plazo de pagina de 50 M): si el salto gastara el plazo de la pagina, no habria
+  // progreso. Con plazo propio (200 M) la pagina mira ~50 k objetos nuevos.
+  Page p = walkPage(900'000, 1'000'000, 50'000'000, 200'000'000, -1);
+  CHECK(p.cut);
+  CHECK_FALSE(p.skipStalled);
+  CHECK(p.scannedTo > 940'000);
+  CHECK(p.scannedTo < 960'000);
+}
+
+TEST_CASE("TextWalk: el salto que no cabe en su plazo aborta sin progreso y sin cursor") {
+  Page p = walkPage(900'000, 1'000'000, 300'000 * kScanCost, 1'000'000, -1);  // salto: 1 M de plazo, cuesta 90 M
+  CHECK(p.cut);
+  CHECK(p.skipStalled);
+  CHECK(p.scannedTo == 900'000);  // nunca por debajo de from
+}
+
+TEST_CASE("TextWalk: sin coincidencias termina") {
   uint64_t after = 0;
   int pages = 0;
   for (;;) {
-    Page p = walkPage(after, 500'000, 200'000, -1);
+    Page p = walkPage(after, 500'000, 200'000 * kScanCost, 200'000'000, -1);
     pages++;
     REQUIRE(pages < 20);
     if (!p.cut) { CHECK(p.hit == -1); break; }
+    CHECK(p.scannedTo > after);
     after = p.scannedTo;
   }
   CHECK(pages == 3);

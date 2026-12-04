@@ -48,6 +48,7 @@ struct TextHit {
   uint8_t kind;  // 0 String, 1 char[], 2 byte[]
   int32_t pos, len;  // len en las unidades de pos (unidades UTF-16 en String/char[], bytes en byte[])
   uint8_t enc = kEncUtf16;
+  uint64_t at = 0;  // indice (1-based) del objeto en el recorrido: para continuar tras un envio recortado
 };
 
 class HitTable {
@@ -77,6 +78,27 @@ struct WalkCursor {
   bool skipping() const noexcept { return visited <= from; }
   // Objetos enteramente recorridos: el que estaba en curso al abortar (plazo o tabla llena) se repite en la pagina siguiente.
   uint64_t scannedTo() const noexcept { uint64_t d = visited ? visited - 1 : 0; return d > from ? d : from; }
+};
+
+// Reloj de una pagina del recorrido. Lo ya visto (`from` objetos) se salta con su PROPIO plazo (kSkip): no gasta el de la
+// pagina, que arranca al llegar al primer objeto nuevo. Asi cada pagina avanza aunque el prefijo sea largo; si ni el salto
+// cabe en su plazo, aborta con skipping() = true (sin progreso posible). `now` = reloj en ns (inyectable en pruebas).
+enum class WalkStep { Skip, Scan, Abort };
+struct TextWalk {
+  WalkCursor cur;
+  uint64_t deadline = 0, skipped = 0, seen = 0;
+  bool started = false, timedOut = false;
+  void begin(uint64_t nowNs, uint64_t skipBudgetNs) { deadline = nowNs + skipBudgetNs; }
+  template <class Now>
+  WalkStep onObject(Now now, uint64_t walkBudgetNs) {
+    if (cur.onObject()) {
+      if ((++skipped & 4095) == 0 && now() > deadline) { timedOut = true; return WalkStep::Abort; }
+      return WalkStep::Skip;
+    }
+    if (!started) { started = true; deadline = now() + walkBudgetNs; }
+    if ((++seen & 255) == 0 && now() > deadline) { timedOut = true; return WalkStep::Abort; }
+    return WalkStep::Scan;
+  }
 };
 
 struct HitRef {

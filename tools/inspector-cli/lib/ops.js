@@ -36,8 +36,12 @@ export const withSearchHint = (req, r) => (req.line.startsWith('state-search ') 
   ? { ...r, hint: 'no está en lo vigilado: busca en el heap con inspector_find_value where=heap (o inspector_heap_find)' } : r);
 
 /** Parte heap recortada por plazo/máximo: cómo seguir (misma convención que state search: after = scannedTo). */
-export const withHeapHint = (r) => (r?.truncated === true && r.scannedTo > 0
-  ? { ...r, hint: `recorrido parcial del heap: sigue con after=${r.scannedTo} (inspector_find_value where=heap)` } : r);
+export const withHeapHint = (r, after = 0) => {
+  if (r?.truncated !== true) return r;
+  if (r.scannedTo > Number(after)) return { ...r, hint: `recorrido parcial del heap: sigue con after=${r.scannedTo} (inspector_find_value where=heap)` };
+  // sin progreso: la página no pasó de after; repetir el mismo after volvería a dar lo mismo, así que se avisa en vez de invitar al bucle
+  return { ...r, noProgress: true, hint: `no se pudo avanzar en el heap desde after=${after}: no repitas el mismo after (el recorrido no progresó); busca con un texto más específico` };
+};
 
 /** Única detección de «esta versión no soporta/rechazó el pedido» (cruda `pedido no válido`, o ya traducida por CLI/MCP): {unavailable: motivo} o null. */
 export const unavailableOf = (e, line = '') => {

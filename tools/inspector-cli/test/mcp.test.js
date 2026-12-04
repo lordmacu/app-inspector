@@ -120,6 +120,12 @@ test('find_value where=heap: un heap grande se recorre en páginas con after = s
     assert.deepEqual(asked, [0, 3000, 6000]);
     h = await find('nada'); while (h.truncated) h = await find('nada', h.scannedTo);
     assert.equal(h.total, 0); assert.equal(h.truncated, false); assert.equal(h.hint, undefined);  // termina: no cuelga
+    // sin progreso (truncated y scannedTo no pasa de after): no invita a repetir el mismo after
+    srv.dyn = (cmd) => (cmd === 'heap-text' ? JSON.stringify({ total: 0, truncated: true, hits: [] }) : undefined);
+    const st = await find('tardio', 5000);
+    assert.equal(st.noProgress, true); assert.match(st.hint, /no se pudo avanzar/); assert.doesNotMatch(st.hint, /sigue con after/);
+    srv.dyn = (cmd) => (cmd === 'heap-text' ? JSON.stringify({ total: 0, truncated: true, hits: [], scannedTo: 5000 }) : undefined);
+    assert.equal((await find('tardio', 5000)).noProgress, true);
     await assert.rejects(c.callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'x', where: 'heap', after: -1 } }).then((r) => { if (r.isError) throw new Error('x'); }));
   } finally { srv.dyn = undefined; }
 });

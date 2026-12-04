@@ -218,7 +218,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         const keys = Object.keys(parts);
         const out = {};
         for (const k of keys) {
-          try { out[k] = await send(ctx, parts[k]); if (k === 'heap') out[k] = withHeapHint(out[k]); } catch (e) {
+          try { out[k] = await send(ctx, parts[k]); if (k === 'heap') out[k] = withHeapHint(out[k], a.after); } catch (e) {
             if (!(e instanceof InspectorError)) throw e;
             out[k] = unavailableOf(e, parts[k].line) ?? { error: e.message };
           }
