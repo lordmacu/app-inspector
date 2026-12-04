@@ -545,3 +545,22 @@ test('inspector_device list con varios y ninguno elegido sugiere inspector_devic
     assert.match(j.note, /inspector_device use/);
   });
 });
+
+test('inspector_launch wait=true espera la sesión nueva; waitSeconds corto da error claro', async () => {
+  const c = await connect();
+  const ses = (...l) => JSON.stringify(l.map(([id, e]) => ({ id, name: 'x', startedAt: 1, endedAt: e ?? null })));
+  let polls = 0;
+  srv.dyn = (cmd) => (cmd === 'sessions' ? (polls++ < 2 ? ses([3, 4]) : ses([3, 4], [7])) : undefined);
+  try {
+    const ok = await c.callTool({ name: 'inspector_launch', arguments: { pkg: PKG, trace: true, wait: true, waitSeconds: 5 } });
+    assert.ok(!ok.isError, text(ok));
+    assert.equal(JSON.parse(text(ok)).ready, true);
+    assert.equal(JSON.parse(text(ok)).sessionId, 7);
+    srv.dyn = (cmd) => (cmd === 'sessions' ? ses([3, 4]) : undefined);
+    const bad = await c.callTool({ name: 'inspector_launch', arguments: { pkg: PKG, wait: true, waitSeconds: 1 } });
+    assert.ok(bad.isError);
+    assert.match(text(bad), /la app no quedó grabando en 1s/);
+    const tools = (await c.listTools()).tools;
+    assert.match(tools.find((t) => t.name === 'inspector_launch').description, /wait/);
+  } finally { srv.dyn = undefined; }
+});

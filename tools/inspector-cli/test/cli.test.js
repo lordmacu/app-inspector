@@ -209,3 +209,43 @@ test('inspector help: índice sin tema, sección con tema, error con tema descon
   assert.equal(bad.code, 2);
   assert.match(JSON.parse(bad.out).error, /tema desconocido/);
 });
+
+// --wait: tras el launch espera una sesión viva NUEVA (id mayor que las previas, endedAt null)
+const ses = (...l) => JSON.stringify(l.map(([id, endedAt]) => ({ id, name: `x pid=${id}`, startedAt: 1, endedAt: endedAt ?? null })));
+test('launch --wait devuelve ready con la sesión nueva', async () => {
+  let polls = 0;
+  srv.dyn = (cmd) => (cmd === 'sessions' ? (polls++ < 3 ? ses([5, 9]) : ses([5, 9], [6])) : undefined);
+  try {
+    const r = await run(NV, 'launch', PKG, '--trace', '--wait', '5');
+    assert.equal(r.code, 0);
+    const j = JSON.parse(r.out);
+    assert.equal(j.started, true);
+    assert.equal(j.ready, true);
+    assert.equal(j.sessionId, 6);
+    assert.equal(srv.lines.at(-1), `sessions ${PKG}`);
+    assert.ok(srv.lines.includes(`launch ${PKG} 1`));
+  } finally { srv.dyn = undefined; }
+});
+
+test('launch --wait sin valor usa 30 s y no consume el paquete', async () => {
+  let polls = 0;
+  srv.dyn = (cmd) => (cmd === 'sessions' ? (polls++ < 1 ? ses([1]) : ses([1], [2])) : undefined);
+  try {
+    const r = await run(NV, 'launch', '--wait', PKG);
+    assert.equal(JSON.parse(r.out).ready, true);
+  } finally { srv.dyn = undefined; }
+});
+
+test('launch --wait falla con mensaje claro si no queda grabando', async () => {
+  srv.dyn = (cmd) => (cmd === 'sessions' ? ses([5, 9]) : undefined);
+  try {
+    const r = await run(NV, 'launch', PKG, '--wait', '1');
+    assert.notEqual(r.code, 0);
+    assert.match(JSON.parse(r.out).error, /la app no quedó grabando en 1s/);
+  } finally { srv.dyn = undefined; }
+});
+
+test('launch sin --wait no consulta sesiones', async () => {
+  await run(NV, 'launch', PKG);
+  assert.notEqual(srv.lines.at(-1), `sessions ${PKG}`);
+});

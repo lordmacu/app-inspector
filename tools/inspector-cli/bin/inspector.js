@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ops } from '../lib/ops.js';
+import { ops, launchAndWait } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
@@ -17,23 +17,27 @@ function parseArgs(argv) {
     if (a === '--') { pos.push(...argv.slice(i + 1)); break; } // fin de opciones: un texto que empiece por -- va después
     if (!a.startsWith('--')) { pos.push(a); continue; }
     const k = a.slice(2);
+    if (k === 'wait') { o.wait = /^\d+(\.\d+)?$/.test(argv[i + 1] ?? '') ? argv[++i] : '30'; continue; } // valor opcional
     if (BOOL.has(k)) { flags.add(k); continue; }
     if (!VALUE.has(k)) throw usage(`opción desconocida: ${a}`);
     if (i + 1 >= argv.length) throw usage(`falta el valor de ${a}`);
     o[k] = argv[++i];
   }
+  if (o.wait !== undefined && !(Number(o.wait) > 0 && Number(o.wait) <= 120)) throw usage(`--wait debe estar entre 0 y 120 s: ${o.wait}`);
   if (o.timeout !== undefined && !(Number(o.timeout) > 0)) throw usage(`--timeout debe ser un número positivo: ${o.timeout}`);
   return { pos, o, flags };
 }
 
 const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|get|methods|call|find-value|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
+const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
+
 function plan(cmd, a, rawRest) {
   const [pkg, ...rest] = a.pos;
   const need = (n, what) => { if (a.pos.length < n) throw usage(`uso: inspector ${cmd} ${what}`); };
   switch (cmd) {
     case 'apps': return ops.apps();
-    case 'launch': need(1, '<pkg> [--trace] [--main] [--native-tls]'); return ops.launch(pkg, { trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
+    case 'launch': need(1, '<pkg> [--trace] [--main] [--native-tls] [--wait [segundos]]'); return ops.launch(pkg, launchOpts(a));
     case 'reconnect': need(2, '<pkg> <pid>'); return ops.reconnect(pkg, Number(rest[0]));
     case 'screen': need(1, '<pkg>'); return ops.screen(pkg);
     case 'ui': need(1, '<pkg>'); return ops.ui(pkg);
@@ -102,6 +106,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     const early = cmd === 'devices' ? { devices: await listDevices() } : cmd === 'help' ? await help(a.pos[0], g.serial ?? a.o.serial) : null;
     if (early) { out(hum ? human(early) : JSON.stringify(early)); return 0; }
     const r = plan(cmd, a, rest);
+    const pkg = a.pos[0];
     const serial = await resolveSerial(g.serial ?? a.o.serial);
     let apps;
     if (!a.flags.has('no-verify-peer')) apps = await verifyPeer(serial); // antes de mandar el pedido real
@@ -113,7 +118,8 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
         try { result[k] = await ask(pr, serial); }
         catch (e) { if (e.code === 4 && /no soporta o no acepta/.test(e.message)) result[k] = { unavailable: e.message }; else throw e; }
       }
-    } else result = await ask(r, serial);
+    } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
+    else result = await ask(r, serial);
     out(hum ? human(result) : JSON.stringify(result));
     return 0;
   } catch (e) {
