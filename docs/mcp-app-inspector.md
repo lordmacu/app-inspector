@@ -36,8 +36,8 @@ Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`. Cualqui
 
 - **Dispositivo**: `--serial`, o la variable `ANDROID_SERIAL`; sin ninguno, el único dispositivo listo de `adb devices` (con varios, error con la lista). En caliente: `inspector_device list` / `inspector_device use <serial>` (la elección es de esa sesión MCP y también la sigue el panel `--web`). Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
 - **Dos modos** (decisión del dueño: las acciones van **activadas por defecto**):
-  - Por defecto: 30 herramientas (23 de lectura/lanzar/dispositivo/ayuda/panel + 7 de acción).
-  - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 7 de acción; quedan 23. Por eso el ejemplo declara dos servidores.
+  - Por defecto: 31 herramientas (23 de lectura/lanzar/dispositivo/ayuda/panel + 8 de acción).
+  - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 8 de acción; quedan 23. Por eso el ejemplo declara dos servidores.
   - Las herramientas de acción llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
 - **Verificación del par**: antes del primer pedido se compara el uid de `@inspector.app` con el de `com.lordmacu.inspector`. `--no-verify-peer` la omite.
 - **Debe estar corriendo en el dispositivo**: el Inspector con su servicio de accesibilidad activo (Ajustes > Accesibilidad); sin él el socket no acepta conexiones y las herramientas devuelven "el servicio de accesibilidad del Inspector está apagado o no acepta esta conexión". Además la app a inspeccionar debe estar habilitada en el Inspector. `inspector_screen` e `inspector_ui_tree` dependen de la accesibilidad (y de que la app esté en pantalla). El resto de la infraestructura (daemon `inspectord`, agente) la gestiona el Inspector; `inspector_launch` arranca la app con traza.

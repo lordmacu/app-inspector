@@ -70,7 +70,7 @@ class AgentRpcTest {
     }
 
     @Test fun statusMapsToSpanishMessages() {
-        assertEquals("La app está ocupada con otra consulta de memoria", AgentRpc.statusMessage(1, ""))
+        assertEquals("La app está ocupada con otra consulta de memoria; reintenta en un momento", AgentRpc.statusMessage(1, ""))
         assertTrue(AgentRpc.statusMessage(3, "").startsWith("El objeto ya no existe (GC)"))
         assertEquals("Resultado recortado", AgentRpc.statusMessage(5, ""))
         assertEquals("Pedido inválido", AgentRpc.statusMessage(6, ""))

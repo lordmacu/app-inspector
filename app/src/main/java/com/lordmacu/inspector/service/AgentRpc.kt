@@ -484,7 +484,7 @@ class AgentRpc(
         const val NO_FIELD_CAP = "Este dispositivo no permite vigilar campos (el ROM no da can_generate_field_modification_events)"
 
         fun statusMessage(status: Int, detail: String): String = when (status) {
-            1 -> "La app está ocupada con otra consulta de memoria"
+            1 -> "La app está ocupada con otra consulta de memoria; reintenta en un momento"
             2 -> "Esta app no admite esa consulta de memoria"
             3 -> "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"
             4 -> "El agente no pudo leer la memoria" + if (detail.isNotEmpty()) ": $detail" else ""

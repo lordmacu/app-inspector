@@ -67,7 +67,7 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     }
     case CMD_NATIVE_HOOK_CLEAR: ok = r.u16(out.top); break;  // top = id (0xFFFF = todos)
     case CMD_NATIVE_HOOK_LIST: ok = true; break;
-    case CMD_PIN: ok = r.u8(out.flags) && r.u64(out.handle) && out.flags >= 1 && out.flags <= 3; break;
+    case CMD_PIN: ok = r.u8(out.flags) && r.u64(out.handle) && out.flags >= 1 && out.flags <= 3 && (out.flags == 3 || out.handle != 0); break;
     default: break;
   }
   return ok && r.off == n;

@@ -322,7 +322,7 @@ unpin <pkg> <handle|all>
 - El agente guarda una referencia global del objeto; no cambia la app, solo evita que se recolecte. Tope de **256 fijados por app** (error claro al pasarlo: suelta alguno con `unpin`).
 - Todo se suelta con `unpin <pkg> all` y solo al cerrar la sesión del cliente (cuando el cliente se va, el agente borra sus handles y sus fijados).
 - Una clase no se fija (no se recolecta mientras la app la use). Fijar un handle ya fijado no hace nada.
-- `call … --pin` fija el objeto devuelto al devolverlo. MCP: `inspector_call` con `pin: true`; `inspector_object` con `pin: "on"|"off"` (`ref: "all"` con `off`).
+- `call … --pin` fija el objeto devuelto al devolverlo. MCP: `inspector_call` con `pin: true`; `inspector_pin` {action `pin`|`unpin`, ref (o `all`)}, que no existe en `--read-only`.
 
 ```powershell
 tools\ctl.ps1 call com.x com.x.Cfg.crear '[]' --pin     # devuelve handle 12, fijado

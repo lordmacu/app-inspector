@@ -353,7 +353,7 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
         if (rc) jni->DeleteLocalRef(rc);
         jlong h = handleFor(ti, jni, robj, c.gen, nullptr);
         std::string pinNote;  // la llamada ya corrio: un pin fallido no la tira, se avisa en el mensaje (status 0)
-        if (h && (c.flags & API_PIN)) {
+        if (h && (c.flags & API_PIN) && c.gen == emitterClientGen()) {  // no fijar para un cliente que ya se fue
           int pr = handlePin(ti, jni, h, c.gen);
           if (pr == 5) pinNote = kPinFull;
           else if (pr) pinNote = "no se pudo fijar el resultado";
