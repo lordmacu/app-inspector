@@ -32,12 +32,20 @@ data class StateWatch(val target: String, val initial: Boolean = false, val kind
     fun error(): String? = when {
         kind == "hw" && len !in setOf(1, 2, 4, 8) -> "Un watchpoint de hardware vigila 1, 2, 4 u 8 bytes"
         kind == "poll" && len !in 1..4096 -> "El sondeo vigila de 1 a 4096 bytes"
-        kind == "poll" && periodMs < 20 -> "El periodo mínimo del sondeo es 20 ms"
+        kind == "poll" && periodMs !in 20..60000 -> "El periodo del sondeo va de 20 a 60000 ms"
+        kind == "hw" && periodMs != 0 -> "Un watchpoint de hardware no lleva periodo"
         native && NativeSpec.key(target) != target -> "Escribe modulo.so+0xOFFSET o 0xDIRECCION"
         native -> null
-        !target.contains('.') || realClass.isBlank() || field.isBlank() || target.any { it == '|' || it == ',' || it <= ' ' } ->
+        !target.contains('.') || realClass.length > 4000 || !realClass.split('.').all(::validJvmName) ->
             "Escribe Clase.campo o Clase.* (nombre completo, p. ej. com.app.Sesion.token)"
+        field != "*" && (!validJvmName(field) || field.toByteArray().size > 256) ->
+            "Campo inválido: hasta 256 bytes, sin ; [ / < > | ni espacios (p. ej. com.app.Sesion.token)"
         else -> null
+    }
+
+    companion object {
+        /** Las mismas reglas que el agente (statewire.cpp): nombre no calificado de la JVM, sin `|` (cfg) ni espacios o controles. */
+        fun validJvmName(n: String) = n.isNotEmpty() && n.none { it <= ' ' || it == '\u007f' || it in ".;[/<>|" }
     }
 }
 

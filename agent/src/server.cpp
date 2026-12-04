@@ -45,13 +45,14 @@ bool readList(const uint8_t* p, size_t n, size_t& off, std::vector<std::string>&
   return true;
 }
 
-// Un comando que el agente no puede atender igual termina en REPLY_STATUS (2 = no soportado).
-void replyUnsupported(uint32_t reqId) {
+// Un comando que el agente no puede atender igual termina en REPLY_STATUS (2 = no soportado, 6 = contenido invalido).
+void replyStatus(uint32_t reqId, uint8_t status, const std::string& msg) {
   std::vector<uint8_t> f;
   WireWriter w(f);
-  writeReplyStatus(w, reqId, 2, 0, 0, "no soportado");
+  writeReplyStatus(w, reqId, status, 0, 0, msg);
   emitterReply(emitterClientGen(), f.data(), f.size());
 }
+void replyUnsupported(uint32_t reqId) { replyStatus(reqId, 2, "no soportado"); }
 
 // Tope del payload (len - 1) por tipo: hay que conocerlo antes de leer el cuerpo.
 size_t maxPayload(uint8_t type) {
@@ -139,7 +140,8 @@ void readCommands(int fd, const ServerHooks& h) {
       case CMD_STATE_WATCH: case CMD_STATE_UNWATCH: case CMD_STATE_FRAMEWORKS: {
         StateCmd c;
         if (!parseStateCmd(b[0], b.data() + 1, len - 1, c)) return;
-        if (h.state) h.state(c); else replyUnsupported(c.reqId);
+        if (!c.bad.empty()) replyStatus(c.reqId, 6, c.bad);  // contenido invalido: se contesta y la conexion sigue
+        else if (h.state) h.state(c); else replyUnsupported(c.reqId);
         break;
       }
       default: break;  // comando desconocido: se ignora

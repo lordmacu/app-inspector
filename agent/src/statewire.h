@@ -28,9 +28,11 @@ struct StateCmd {
   uint32_t len = 0, periodMs = 0;  // tipos 1/2
   uint16_t watchId = 0;  // STATE_UNWATCH
   uint8_t on = 0;        // STATE_FRAMEWORKS: 0 | 1
+  std::string bad;       // trama bien enmarcada con contenido invalido: motivo en espanol (REPLY_STATUS 6, no corta)
 };
 
-// false = trama mal formada (reqId 0 incluido): el servidor corta la conexion.
+// false = trama mal formada (largos que no cuadran, reqId 0): el servidor corta la conexion. Contenido invalido
+// (nombre, largo, periodo, flags) = true con `bad`: el servidor contesta REPLY_STATUS 6 y sigue.
 bool parseStateCmd(uint8_t type, const uint8_t* p, size_t n, StateCmd& out);
 
 // Linea `watch` del cfg: "Lx/Y;|campo|firma|" (campo "*" = todos; firma "" = cualquiera). Sin reqId; flags 0.

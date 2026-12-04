@@ -36,6 +36,18 @@ class StateConfigTest {
         assertNull(StateWatch("com.x.Sesion.token").error())
     }
 
+    /** Mismas reglas que el agente (statewire.cpp): lo que el agente rechazaría no se guarda (C1). */
+    @Test fun errorAppliesAgentNameRulesAndPollRangeBeforeSaving() {
+        for (t in listOf("com.app.Sesion.token:Ljava/lang/String;", "com.app.Sesion.<init>", "com.app..Sesion.x", "com.a[b.C.x",
+                "com.a/b.C.x", "com.a;b.C.x", "com.x.C.a|b", "com.x.C." + "x".repeat(257), "com.x.C.ñ" + "x".repeat(255)))
+            assertNotNull(t, StateWatch(t).error())
+        for (t in listOf("com.app.Sesión.ñandú", "com.app.Sesion.token)", "com.x.C.a,b", "com.x.C." + "x".repeat(256), "com.x.A\$B.\$x_1"))
+            assertNull(t, StateWatch(t).error())
+        assertEquals("El periodo del sondeo va de 20 a 60000 ms", StateWatch("0x7f12", kind = "poll", len = 4, periodMs = 120000).error())
+        assertNull(StateWatch("0x7f12", kind = "poll", len = 4, periodMs = 60000).error())
+        assertNotNull(StateWatch("libx.so+0x10", kind = "hw", len = 4, periodMs = 100).error())
+    }
+
     @Test fun nativeSpecKeyNormalizes() {
         assertEquals("LibX.so+0x10", NativeSpec.key("LibX.so+0x0010"))
         assertEquals("0x7f12", NativeSpec.key("0x00007f12"))
