@@ -108,6 +108,7 @@ sealed interface QueryRequest {
     data class StateList(val pkg: String) : StateQuery
     data class StateAdd(val pkg: String, val target: String, val initial: Boolean) : StateQuery
     data class StateAddNative(val pkg: String, val spec: String, val len: Int, val hw: Boolean, val periodMs: Int) : StateQuery
+    data class StateFrameworks(val pkg: String, val on: Boolean) : StateQuery
     data class StateRemove(val pkg: String, val target: String) : StateQuery
     data class StateHistory(val pkg: String, val session: Long?, val id: String, val obj: Long?, val after: Long, val limit: Int) : StateQuery
     data class StateSearch(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean, val limit: Int, val after: Long = 0) : StateQuery
@@ -550,6 +551,7 @@ object QueryProtocol {
                     }
                 }
                 p.size == 4 && sess == "unwatch" -> decodeStateId(p[3])?.let { QueryRequest.StateRemove(pkg, it) }
+                p.size == 4 && sess == "frameworks" -> when (p[3]) { "on" -> QueryRequest.StateFrameworks(pkg, true); "off" -> QueryRequest.StateFrameworks(pkg, false); else -> null }
                 else -> null
             }
             "state-history" -> if (p.size < 4 || !sessionOf(sess).first) null else decodeStateId(p[3])?.let { id ->

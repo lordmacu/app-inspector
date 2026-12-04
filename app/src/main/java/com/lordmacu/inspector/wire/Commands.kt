@@ -77,6 +77,9 @@ object Commands {
         return mem(0x9F, reqId, byteArrayOf(if (hw) 1 else 2) + str(module) + le(16) { putLong(value); putInt(len); putInt(periodMs) })
     }
 
+    /** STATE_FRAMEWORKS (0xA1): enciende/apaga la categoría de contenedores estándar (apagada por defecto en el agente). */
+    fun stateFrameworks(reqId: Int, on: Boolean) = mem(0xA1, reqId, byteArrayOf(if (on) 1 else 0))
+
     /** STATE_UNWATCH (0xA0): quita la vigilancia [watchId]. */
     fun stateUnwatch(reqId: Int, watchId: Int) = mem(0xA0, reqId, le(2) { putShort(u16(watchId, "watchId")) })
 

@@ -436,6 +436,10 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.StateAdd("com.x", "com.x.A\$B.*", false), QueryProtocol.parse("state com.x watch com.x.A%24B.%2A"))
         assertEquals(QueryRequest.StateAdd("com.x", "com.x.A\$B.f", false), QueryProtocol.parse("state com.x watch com.x.A\$B.f"))
         assertEquals(QueryRequest.StateRemove("com.x", "com.x.Sesion.token"), QueryProtocol.parse("state com.x unwatch com.x.Sesion.token"))
+        assertEquals(QueryRequest.StateFrameworks("com.x", true), QueryProtocol.parse("state com.x frameworks on"))
+        assertEquals(QueryRequest.StateFrameworks("com.x", false), QueryProtocol.parse("state com.x frameworks off"))
+        assertEquals(null, QueryProtocol.parse("state com.x frameworks"))
+        assertEquals(null, QueryProtocol.parse("state com.x frameworks maybe"))
         assertEquals(QueryRequest.StateHistory("com.x", null, "com.x.Sesion.token", 12, 5, 10),
             QueryProtocol.parse("state-history com.x live com.x.Sesion.token --obj 12 --after 5 --limit 10"))
         assertEquals(QueryRequest.StateHistory("com.x", 3, "a.b", null, 0, 200), QueryProtocol.parse("state-history com.x 3 a.b"))

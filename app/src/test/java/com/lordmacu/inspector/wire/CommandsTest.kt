@@ -70,6 +70,11 @@ class CommandsTest {
         assertArrayEquals(hex("170000009f010000000003000000" + "4c613b" + "0100000078" + "00000000" + "01"), Commands.stateWatch(1, "La;", "x", "", true))
     }
 
+    @Test fun stateFrameworksGolden() {
+        assertArrayEquals(hex("06000000a10300000001"), Commands.stateFrameworks(3, true))
+        assertArrayEquals(hex("06000000a10300000000"), Commands.stateFrameworks(3, false))
+    }
+
     @Test fun stateUnwatchGolden() {
         assertArrayEquals(hex("07000000a0020000000070"), Commands.stateUnwatch(2, 0x7000))
     }
