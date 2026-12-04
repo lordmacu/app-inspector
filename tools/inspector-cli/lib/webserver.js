@@ -74,6 +74,21 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       const { parts } = ops.findValue(pkg, text, 'all', { session: sess, heapMax: LIMITS.heapObjects });
       return { ops: Object.entries(parts).map(([key, req]) => ({ key, req })) };
     }
+    if (G && r[0] === 'state' && r.length === 1) return { ops: [{ key: 'current', req: ops.stateCurrent(pkg, sess) }, { key: 'list', req: ops.stateList(pkg) }] };
+    if (G && r[0] === 'state' && r[1] === 'history') {
+      const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
+      return one(ops.stateHistory(pkg, id, { session: sess, obj: p.get('obj') || undefined, after: p.get('after') || undefined, limit: p.get('limit') || undefined }));
+    }
+    if (G && r[0] === 'state' && r[1] === 'search') {
+      const text = p.get('text'); if (!text) return { status: 400, error: 'falta text' };
+      return one(ops.stateSearch(pkg, text, { session: sess, ci: p.get('ci') === '1', limit: p.get('limit') || undefined }));
+    }
+    if (P && r[0] === 'state' && (r[1] === 'watch' || r[1] === 'unwatch')) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      if (r[1] === 'watch') { const t = p.get('target'); if (!t) return { status: 400, error: 'falta target' }; return one(ops.stateWatch(pkg, t, { initial: p.get('initial') === '1' })); }
+      const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
+      return one(ops.stateUnwatch(pkg, id));
+    }
     if (G && r[0] === 'intervene' && r.length === 1) {
       return { ops: [
         { key: 'bp', req: ops.raw(pkg, 'bp', 'list') },

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { routeReq, startWeb, trusted } from '../lib/webserver.js';
 import { close } from '../lib/transport.js';
 import { startFakeServer, makeFakeAdb } from './fake-server.js';
@@ -157,4 +158,30 @@ test('/api/find: una parte que el agente viejo rechaza sale como unavailable, no
     assert.match(j.state.unavailable, /no soporta o no acepta state-search/);
     assert.ok(!j.heap.error && !j.heap.unavailable);
   } finally { await web.close(); await close(); await fake.close(); process.env.ADB_PATH = prev ?? ''; }
+});
+
+test('routeReq: estado (current+list, history, search) y alta/baja con guardia de solo lectura', () => {
+  const st = routeReq('GET', '/api/state', q(`pkg=${PKG}&session=7`));
+  assert.deepEqual(st.ops.map((o) => [o.key, o.req.line]), [['current', `state ${PKG} 7`], ['list', `state ${PKG} list`]]);
+  assert.equal(line(routeReq('GET', '/api/state/history', q(`pkg=${PKG}&id=com.x.S.t&obj=12`))), `state-history ${PKG} live com.x.S.t --obj 12`);
+  assert.equal(line(routeReq('GET', '/api/state/search', q(`pkg=${PKG}&text=a b&ci=1`))), `state-search ${PKG} live a%20b --ci`);
+  assert.equal(routeReq('GET', '/api/state/history', q(`pkg=${PKG}`)).status, 400);
+  assert.equal(line(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=com.x.S.*&initial=1`))), `state ${PKG} watch com.x.S.%2A --initial`);
+  assert.equal(line(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`))), `state ${PKG} unwatch com.x.S.t`);
+  assert.equal(routeReq('POST', '/api/state/unwatch', q(`pkg=${PKG}&id=com.x.S.t`), { readOnly: true }).status, 403);
+  assert.equal(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=a.B.c`), { readOnly: true }).status, 403);
+});
+
+test('pestaña Estado: stateRows filtra por id, campo, valor y escritor, y el render escapa lo capturado', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n'); // checkout con CRLF en Windows
+  assert.match(html, /const TABS = \[[^\]]*'Estado'/);
+  assert.match(html, /async Estado\(fresh\)/);
+  const src = /function stateRows\(cur, q\) \{[\s\S]*?\n\}/.exec(html)[0];
+  const stateRows = new Function(`${src}; return stateRows;`)();
+  const cur = { watches: [{ id: 'com.x.S.token', objects: [{ obj: 1, field: 'token', value: '"TOK-1"', writer: 'com.x.L.ok' }] }] };
+  assert.equal(stateRows(cur, 'tok-1').length, 1);
+  assert.equal(stateRows(cur, 'L.ok').length, 1);
+  assert.equal(stateRows(cur, 'zzz').length, 0);
+  const body = /async Estado\(fresh\) \{[\s\S]*?\n  \},\n/.exec(html)[0];
+  for (const f of ['r.value', 'r.writer', 'r.id', 'e.prev', 'e.value', 'e.writer', 'm.value', 'm.id']) assert.ok(body.includes(`esc(${f})`), `${f} sin esc()`);
 });
