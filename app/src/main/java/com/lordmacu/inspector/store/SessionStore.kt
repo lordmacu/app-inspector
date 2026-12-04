@@ -479,6 +479,10 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
         return ids.size
     }
 
+    /** `started_at` de una sesión (null si no existe), sin listar todas. */
+    fun startedAt(sessionId: Long): Long? = readableDatabase.rawQuery("SELECT started_at FROM sessions WHERE id=?", arrayOf("$sessionId"))
+        .use { if (it.moveToFirst()) it.getLong(0) else null }
+
     fun sessions(): List<SessionInfo> = readableDatabase.rawQuery(
         "SELECT s.id, s.name, s.version_name, s.pid, s.started_at, s.ended_at, s.dropped, s.event_count, s.hook_count, s.native_libs, s.imported_from, s.obj_index " +
             "FROM sessions s ORDER BY s.started_at DESC, s.id DESC",

@@ -84,6 +84,7 @@ object StateQueries {
 
     private class Dec(val e: Event, val raw: String?)
 
+    private const val BOOT_SLACK_MS = 600_000L
     private fun bootWallNow() = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
 
     private class Ctx(val store: SessionStore, val sid: Long, val d: Deobfuscator?, bootWallMs: Long) {
@@ -91,7 +92,8 @@ object StateQueries {
         private val nowWall = System.currentTimeMillis()
         private val nowMono = System.nanoTime()
         /** Una sesión anterior al último arranque del dispositivo trae `ts` de otro CLOCK_MONOTONIC: ningún mapeo sirve. */
-        private val clockOk = store.sessions().firstOrNull { it.id == sid }?.let { it.startedAt >= bootWallMs - 2_000 } ?: true
+        // Holgura de 10 min: un salto del reloj de pared (NTP/manual) tras el arranque no debe contar como "otro arranque".
+        private val clockOk = store.startedAt(sid)?.let { it >= bootWallMs - BOOT_SLACK_MS } ?: true
         /**
          * `ts` del agente (CLOCK_MONOTONIC, ns) -> ms de pared con el mismo ancla que las capturas ([wallClockOf]). Sin cota por el
          * inicio de la sesión (0): el backlog de una reconexión y las escrituras de antes de conectar son legítimamente anteriores a ella.
@@ -226,6 +228,17 @@ object StateQueries {
         }.maxByOrNull { it.first }?.second
     }
 
+    /** ¿Queda por delante de [after] alguna fila de esas vigilancias (y objeto)? Solo mira (sin decodificar). */
+    private fun matchingRemains(store: SessionStore, sid: Long, after: Long, hookIds: Set<Int>, obj: Long?): Boolean {
+        var c = after
+        while (true) {
+            val pg = store.hooks(sid, c, 128, "state")
+            if (pg.isEmpty()) return false
+            if (pg.any { it.hook.hookId in hookIds && (obj == null || it.hook.objId == obj) }) return true
+            c = pg.last().seq
+        }
+    }
+
     fun historyJson(
         store: SessionStore, sid: Long, d: Deobfuscator?, id: String, obj: Long?, after: Long, limit: Int,
         deadlineMs: Long = SCAN_MS, page: Int = PAGE, bootWallMs: Long = bootWallNow(),
@@ -253,7 +266,7 @@ object StateQueries {
                 seen[key] = dec.e.value
                 rows += dec.e.copy(prev = prev)
             }
-            if (System.nanoTime() > end) { if (store.hooks(sid, cursor, 1, "state").isNotEmpty()) { truncated = true; cut = "tiempo" }; break }
+            if (System.nanoTime() > end) { if (matchingRemains(store, sid, cursor, hookIds, obj)) { truncated = true; cut = "tiempo" }; break }
         }
         val body = rows.joinToString(",") { e ->
             "{\"seq\":${e.seq},\"ts\":${e.ts},\"tid\":${e.tid},\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)}," +
@@ -291,16 +304,17 @@ object StateQueries {
         var truncated = false
         fun has(s: String?) = s != null && s.contains(text, ignoreCase)
         // Filas nativas: el valor es hex (recortado); el texto coincide solo con bytes enteros y, como hex literal, solo alineado a byte.
+        val hexNeedle = if (text.length % 2 == 0 && text.isNotEmpty() && text.all { it in "0123456789abcdefABCDEF" }) unhex(text) else null
         fun hasHex(s: String?): Boolean {
             if (s == null || text.length % 2 != 0) return false
             var i = s.indexOf(text, 0, true)
             while (i >= 0) { if (i % 2 == 0) return true; i = s.indexOf(text, i + 1, true) }
             return false
         }
-        fun inBytes(v: WireValue?): Boolean {
-            if (v !is WireValue.Bytes || needle.isEmpty()) return false
+        fun inBytes(v: WireValue?, nd: ByteArray?): Boolean {
+            if (v !is WireValue.Bytes || nd == null || nd.isEmpty()) return false
             val a = v.data
-            for (i in 0..a.size - needle.size) { var k = 0; while (k < needle.size && a[i + k] == needle[k]) k++; if (k == needle.size) return true }
+            for (i in 0..a.size - nd.size) { var k = 0; while (k < nd.size && a[i + k] == nd[k]) k++; if (k == nd.size) return true }
             return false
         }
         while (true) {
@@ -320,7 +334,7 @@ object StateQueries {
                     val it = seen.entries.iterator(); seenChars -= it.next().value.length; it.remove(); evicted = true
                 }
                 val where = when {
-                    if (e.bytes) inBytes(r.hook.values[0]) || hasHex(e.value) else has(e.value) -> "nuevo"
+                    if (e.bytes) inBytes(r.hook.values[0], needle) || inBytes(r.hook.values[0], hexNeedle) else has(e.value) -> "nuevo"
                     if (e.bytes) hasHex(e.prev) else has(e.prev) -> "anterior"
                     has(e.id) || has(e.owner) || has(e.field) || has(e.writer) -> "nombre"
                     else -> continue

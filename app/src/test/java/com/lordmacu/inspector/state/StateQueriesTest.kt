@@ -331,8 +331,9 @@ class StateQueriesTest {
     /** Sesión anterior al arranque del dispositivo: su `ts` no cabe en el reloj actual, sale null (el panel pinta "—"). */
     @Test fun timesAreNullForSessionsBeforeDeviceBoot() {
         val h = Hook(System.nanoTime() - 1_000_000_000L, 1, 0x7000, 1, 1, listOf(s("v"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
-        val (st, id) = setup(hooks = listOf(h))
-        val boot = System.currentTimeMillis() - 10_000  // el dispositivo arrancó después de que empezó la sesión (hace 60 s)
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 3_600_000)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), h))
+        val boot = System.currentTimeMillis() - 10_000  // el dispositivo arrancó mucho después de que empezó la sesión (hace 1 h)
         val cur = org.json.JSONObject(StateQueries.currentJson(st, id, null, bootWallMs = boot)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0)
         assertTrue(cur.isNull("lastTs"))
         assertTrue(org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10, bootWallMs = boot)).getJSONArray("rows").getJSONObject(0).isNull("ts"))
@@ -355,5 +356,35 @@ class StateQueriesTest {
         st2.writableDatabase.execSQL("DELETE FROM hooks WHERE session_id=? AND seq=5", arrayOf<Any>(id2))
         val j = StateQueries.currentJson(st2, id2, null)
         assertTrue(j, j.contains("\"value\":\"4\"") && j.contains("\"changes\":4"))
+    }
+
+    private fun tsNull(startedAt: Long, boot: Long): Boolean {
+        val h = Hook(System.nanoTime() - 1_000_000_000L, 1, 0x7000, 1, 1, listOf(s("v"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, startedAt)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), h))
+        return org.json.JSONObject(StateQueries.currentJson(st, id, null, bootWallMs = boot)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0).isNull("lastTs")
+    }
+
+    /** Un salto de reloj de pared (NTP/manual) a mitad de sesión no debe anular los `ts` de una sesión de este arranque. */
+    @Test fun wallClockJumpDoesNotNullTsOfThisBoot() {
+        val boot = System.currentTimeMillis() - 100_000  // el salto adelantó 5 s la estimación del arranque
+        assertTrue(!tsNull(boot - 4_000, boot))
+        assertTrue(tsNull(boot - 3_600_000, boot))  // sesión de un arranque anterior
+    }
+
+    @Test fun searchHexLiteralMatchesFullBytesAlignedAndCaseInsensitive() {
+        val b = ByteArray(5000); b[4500] = 0xAB.toByte(); b[4501] = 0xCD.toByte()
+        val (st, id) = nativeStore(nat(1, b))
+        assertTrue(StateQueries.searchJson(st, id, null, "ABCD", false, 5).contains("\"total\":1"))
+        assertTrue(StateQueries.searchJson(st, id, null, "abcd", false, 5).contains("\"total\":1"))
+        assertTrue(StateQueries.searchJson(st, id, null, "bcd0", false, 5).contains("\"total\":0"))
+    }
+
+    @Test fun historyTimeCutOnlyIfAMatchingRowRemains() {
+        fun o(seq: Long, hookId: Int) = Hook(seq, 1, hookId, 1, 1, listOf(s("v$seq"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), HookDef(0x7001, "state", "La/b;.z"), o(1, 0x7000), o(2, 0x7000), o(3, 0x7001), o(4, 0x7001)))
+        val j = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 100, deadlineMs = 0, page = 2))
+        assertTrue(!j.getBoolean("truncated")); assertTrue(j.isNull("cut"))
     }
 }
