@@ -3,6 +3,7 @@ import { z } from 'zod';
 z.config(z.locales.es()); // mensajes de validación en español
 import { ops, encIv } from './ops.js';
 import { InspectorError, listDevices, resolveSerial } from './transport.js';
+import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
 
@@ -155,6 +156,22 @@ async function deviceRun(a, ctx) {
   return { active: a.serial };
 }
 
+/** Situación actual; cada parte que falla sale como {error} en vez de tumbar la respuesta entera. */
+async function stateReport(ctx) {
+  const tryOr = async (f) => { try { return await f(); } catch (e) { return { error: e.message }; } };
+  const devices = await tryOr(listDevices);
+  const resolved = ctx.device.serial ?? await tryOr(ctx.getSerial);
+  const active = typeof resolved === 'string' ? resolved : null;
+  return { device: { active, devices }, readOnly: ctx.readOnly, verify: ctx.verify, inspector: await tryOr(() => send(ctx, ops.apps())) };
+}
+
+async function helpRun(a, ctx) {
+  if (!a.topic) return { index: helpIndex() };
+  if (a.topic === 'herramientas') return { topic: a.topic, text: toolsCatalog(toolDefinitions({ readOnly: ctx.readOnly })) };
+  if (a.topic === 'estado') return stateReport(ctx);
+  return { topic: a.topic, text: await readTopic(a.topic) };
+}
+
 /** Por defecto incluye las herramientas de acción (annotations honestas: Claude Code pide permiso en cada llamada); readOnly las quita. */
 export function toolDefinitions({ readOnly = false } = {}) {
   const read = [
@@ -162,6 +179,9 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'Lista los dispositivos de adb (serial, estado, modelo, emulador/físico) y cuál usa esta sesión (list), o cambia de dispositivo en caliente (use + serial). No toca ninguna app.',
       { action: z.enum(['list', 'use']), serial: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/, 'serial no válido').optional().describe('Serial de adb (de action=list), para use') },
       { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, (a, ctx) => deviceRun(a, ctx)),
+    def('inspector_help', 'Ayuda de App Inspector',
+      `Qué puede y qué no puede hacer App Inspector. Sin topic: índice. topic "estado": situación actual (dispositivo, solo lectura, apps y permisos). Temas: ${Object.keys(TOPICS).join(', ')}.`,
+      { topic: z.string().optional().describe('Tema de la ayuda (sin él, el índice)') }, RO, (a, ctx) => helpRun(a, ctx)),
     def('inspector_apps', 'Apps inspeccionables',
       'Lista las apps que el Inspector conoce: paquete, si está activa/viva, pid, versión y permisos de intervenir/llamar. Sin parámetros.',
       {}, RO, (a, ctx) => send(ctx, ops.apps())),

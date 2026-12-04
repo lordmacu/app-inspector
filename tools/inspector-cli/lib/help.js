@@ -1,0 +1,49 @@
+// Ayuda para agentes: temas leídos de docs/*.md del repo (por sección `## …`) y el catálogo generado desde toolDefinitions.
+import { readFile } from 'node:fs/promises';
+import { InspectorError } from './transport.js';
+
+const DOCS = new URL('../../../docs/', import.meta.url);
+
+/** tema → resumen + fuente (archivo de docs/ y, opcional, título de la sección `## `). Sin file: lo arma tools.js. */
+export const TOPICS = {
+  flujo: { summary: 'pasos recomendados: descubrir, lanzar, observar, llamar, intervenir, limpiar', file: 'mcp-app-inspector.md', section: '5. Flujo para un agente' },
+  permisos: { summary: 'qué puertas tiene cada app (habilitada, llamar, intervenir) y quién las abre', file: 'mcp-app-inspector.md', section: '3. Permisos' },
+  limites: { summary: 'recortes de respuesta, paginación, errores y límites conocidos', file: 'mcp-app-inspector.md', section: '6. Límites y notas' },
+  herramientas: { summary: 'catálogo de herramientas de esta sesión (generado del código)' },
+  estado: { summary: 'situación actual: dispositivo activo, dispositivos conectados, solo lectura y apps del Inspector' },
+  red: { summary: 'traza, eventos, red y consulta de sesiones (referencia de comandos)', file: 'cli-referencia.md', section: '3. Traza y consulta de sesiones' },
+  memoria: { summary: 'heap, objetos y capturas de memoria', file: 'cli-referencia.md', section: '4. Memoria' },
+  api: { summary: 'leer campos y llamar métodos de la app', file: 'cli-referencia.md', section: '6. API para la PC: leer y llamar' },
+  intervenir: { summary: 'breakpoints, reglas de valor y de red, deshacer', file: 'cli-referencia.md', section: '7. Intervenir' },
+  'tls-nativo': { summary: 'capturar TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven', file: 'captura-tls-nativa.md' },
+  'hooks-nativos': { summary: 'enganchar funciones de un .so por patrón o dirección y volcar registros', file: 'hooks-nativos.md' },
+  'memoria-nativa': { summary: 'listar .so cargados y leer/buscar bytes en su memoria', file: 'memoria-nativa.md' },
+};
+
+export async function readTopic(name, topics = TOPICS) {
+  const t = topics[name];
+  if (!t) throw new InspectorError(`tema desconocido: ${name}; temas: ${Object.keys(topics).join(', ')}`, 2);
+  const where = `docs/${t.file}${t.section ? ` § ${t.section}` : ''}`;
+  let text;
+  try { text = (await readFile(new URL(t.file, DOCS), 'utf8')).replace(/\r\n/g, '\n'); }
+  catch { throw new InspectorError(`la ayuda ${name} apunta a ${where}, que no existe`, 4); }
+  if (!t.section) return text;
+  const lines = text.split('\n');
+  const start = lines.indexOf(`## ${t.section}`);
+  if (start < 0) throw new InspectorError(`la ayuda ${name} apunta a ${where}, que no existe`, 4);
+  const end = lines.findIndex((l, i) => i > start && l.startsWith('## '));
+  return lines.slice(start, end < 0 ? undefined : end).join('\n').trimEnd();
+}
+
+export const helpIndex = () => Object.entries(TOPICS).map(([k, t]) => `- ${k}: ${t.summary}`).join('\n');
+
+export const toolsCatalog = (defs) => defs.map((d) =>
+  `- ${d.name} — ${d.title}${d.annotations?.readOnlyHint ? ' (solo lectura)' : ''}: ${d.description}`).join('\n');
+
+export const INSTRUCTIONS = `App Inspector: mira por dentro una app Android que corre en un dispositivo con root (aunque sea release y esté ofuscada): métodos que se ejecutan y con qué datos, red, pantalla, heap y memoria nativa; y, con permiso, llama métodos y cambia valores o respuestas de red. No modifica ni re-firma el APK.
+Flujo: inspector_apps (elige un pkg habilitado) → inspector_launch {trace:true} → observar (inspector_screen, inspector_trace, inspector_network, inspector_find_value, inspector_heap_find…) → si hay permiso, inspector_call / inspector_breakpoint / inspector_rule → inspector_undo_all al terminar.
+Permisos: cada app tiene puertas en el teléfono (habilitada, "Permitir llamar", "Permitir intervenir"). Ninguna herramienta las abre: encenderlas exige que el usuario pulse Permitir en el teléfono. Sin permiso, la herramienta responde isError; pídeselo al usuario.
+No puede: trabajar sin root; ver TLS nativo (Cronet/BoringSSL) sin lanzar con nativeTls; garantizar traza/heap/llamadas completas en apps release de teléfonos físicos (JVMTI limitado).
+Respuestas: recortadas a ~24 KB (truncated:true); trace/events paginan con next → after.
+Dispositivo: esta sesión habla con un solo dispositivo a la vez. inspector_device list muestra los conectados y el activo; inspector_device use <serial> cambia en caliente.
+Ayuda: inspector_help sin tema da el índice; inspector_help estado da la situación actual (dispositivo, solo lectura, apps y permisos); inspector_help <tema> (flujo, permisos, limites, herramientas, red, memoria, api, intervenir, tls-nativo, hooks-nativos, memoria-nativa) da el detalle.`;

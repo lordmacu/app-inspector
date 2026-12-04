@@ -188,3 +188,14 @@ test('inspector devices devuelve la lista sin verificar el par', async () => {
     assert.ok(!adb.log().slice(before).some((l) => l.includes('packages')));
   } finally { if (prev === undefined) delete process.env.FAKE_DEVICES; else process.env.FAKE_DEVICES = prev; }
 });
+
+test('inspector help: índice sin tema, sección con tema, error con tema desconocido', async () => {
+  const run1 = async (...argv) => { const out = []; const code = await main(argv, (s) => out.push(s)); return { code, out: out.join('\n') }; };
+  const idx = await run1('help');
+  assert.equal(idx.code, 0);
+  assert.match(JSON.parse(idx.out).index, /- flujo: /);
+  assert.match(JSON.parse((await run1('help', 'permisos')).out).text, /^## 3\. Permisos/);
+  const bad = await run1('help', 'nada');
+  assert.equal(bad.code, 2);
+  assert.match(JSON.parse(bad.out).error, /tema desconocido/);
+});

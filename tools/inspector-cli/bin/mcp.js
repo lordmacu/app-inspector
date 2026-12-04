@@ -7,6 +7,7 @@ import { toolDefinitions, closeWebviewSessions } from '../lib/tools.js';
 import { compact } from '../lib/compact.js';
 import { query, verifyPeer, close, InspectorError, resolveSerial } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
+import { INSTRUCTIONS } from '../lib/help.js';
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
 
@@ -28,7 +29,7 @@ function makeAsk({ getSerial, verify }) {
 
 /** device: {serial} mutable de este proceso (inspector_device use lo cambia); sin serial se autodetecta en el primer uso. */
 export function createServer({ serial, readOnly = false, verify = true, device = { serial: serial ?? null } } = {}) {
-  const server = new McpServer({ name: 'app-inspector', version });
+  const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
   const getSerial = async () => (device.serial ??= await resolveSerial());
   const ctx = { device, getSerial, readOnly, verify, ask: makeAsk({ getSerial, verify }) };
   for (const t of toolDefinitions({ readOnly })) {

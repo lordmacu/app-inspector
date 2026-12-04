@@ -27,12 +27,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find'];
+  'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all'];
 
-test('--read-only lista 18 herramientas: 16 con readOnlyHint, inspector_launch e inspector_reconnect sin él', async () => {
+test('--read-only lista 20 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect e inspector_device sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 19);
+  assert.equal(tools.length, 20);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -47,7 +47,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 25);
+  assert.equal(tools.length, 26);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -206,7 +206,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 25);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 26);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -465,5 +465,35 @@ test('cambiar de dispositivo no reutiliza ni cierra la sesión WebView del anter
       const rc = await wv(c, { action: 'close' });
       assert.equal(JSON.parse(text(rc)).closed, 0);
     } finally { if (prev === undefined) delete process.env.FAKE_DEVICES; else process.env.FAKE_DEVICES = prev; await closeWebviewSessions(); }
+  });
+});
+
+// ---- ayuda para agentes ----
+test('el servidor anuncia instrucciones que mencionan inspector_help e inspector_device', async () => {
+  const ins = (await connect()).getInstructions();
+  assert.ok(ins && ins.split('\n').length <= 30, ins);
+  assert.match(ins, /inspector_help/);
+  assert.match(ins, /inspector_device/);
+});
+
+test('inspector_help sin tema devuelve el índice y con tema la sección', async () => {
+  const c = await connect({ verify: false });
+  assert.match(text(await c.callTool({ name: 'inspector_help', arguments: {} })), /- flujo: /);
+  assert.match(text(await c.callTool({ name: 'inspector_help', arguments: { topic: 'permisos' } })), /3\. Permisos/);
+  assert.match(text(await c.callTool({ name: 'inspector_help', arguments: { topic: 'herramientas' } })), /inspector_device/);
+});
+
+test('inspector_help estado con el Inspector caído devuelve dispositivo, readOnly, verify e inspector.error', async () => {
+  await withAdb('hlp device X', async () => {
+    process.env.FAKE_NODEV = '1';
+    try {
+      const r = await (await connect({ serial: 'hlp', readOnly: true, verify: false })).callTool({ name: 'inspector_help', arguments: { topic: 'estado' } });
+      assert.ok(!r.isError, text(r));
+      const j = JSON.parse(text(r));
+      assert.equal(j.device.active, 'hlp');
+      assert.equal(j.readOnly, true);
+      assert.equal(j.verify, false);
+      assert.match(j.inspector.error, /adb/);
+    } finally { delete process.env.FAKE_NODEV; }
   });
 });
