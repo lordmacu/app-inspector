@@ -185,14 +185,14 @@ try {
         $res['(3) state.compose de mutableIntStateOf vale 7 (holder primitivo)'] = ($null -ne $ci -and $ci.value -eq '7')
         # (3b) Task D: ListAdapter.submitList 3 veces con listas de 1, 3 y 5 elementos -> 3 cambios con esos tamanos y el objeto lista
         $lh = $null
-        for ($t = 0; $t -lt 15; $t++) { $lh = Json (Ctl @('state', $pkg, 'history', 'state.list')); if ($null -ne $lh -and @($lh.rows).Count -ge 3) { break }; Start-Sleep -Seconds 1 }
+        for ($t = 0; $t -lt 15; $t++) { $lh = Json (Ctl @('state-history', $pkg, 'live', 'state.list')); if ($null -ne $lh -and @($lh.rows).Count -ge 3) { break }; Start-Sleep -Seconds 1 }
         $lrows = @($lh.rows)
         Write-Host ("state.list historial: " + (($lrows | ForEach-Object { "$($_.value) [$($_.writer)]" }) -join ' | '))
         $res['(3b) state.list: 3 cambios con tamanos 1, 3, 5 (List(size=N) + ArrayList@hash)'] = ($lrows.Count -eq 3 -and (($lrows | ForEach-Object { "$($_.value)" }) -join '|') -match '^List\(size=1\) .*ArrayList@\w+\|List\(size=3\) .*\|List\(size=5\) ')
         $res['(3b) escritor de state.list = EstadoScenario.runContenedores (app, no androidx)'] = ($lrows.Count -ge 1 -and "$($lrows[0].writer)" -like "*$E.EstadoScenario.runContenedores*")
         $lobj = if ($lrows.Count -ge 3) { "$($lrows[2].value)" -replace '^List\(size=\d+\) ', '' } else { '' }
         $r = Show 'object de la lista (--from 0)' (Ctl @('object', $pkg, $lobj, '--from', '0'))
-        $res['(3b) object <lista> abre sus elementos'] = ($r -notmatch '^err' -and $r -match '"e"')
+        $res['(3b) object <lista> abre sus elementos'] = ($r -notmatch '^err' -and $r -match '"class":"java.util.ArrayList"' -and $r -match '"name":"size"')
 
         # (4) quien lo tiene: referrers del objeto del flow (memoria)
         $r = Show 'referrers del state.flow' (Ctl @('referrers', $pkg, "$($fl.obj)"))

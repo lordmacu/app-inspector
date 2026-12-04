@@ -16,3 +16,6 @@
 
 # postValue queda inlineado en su unico llamador (limite documentado): se conserva ofuscado para cubrir state.livedata.post.
 -keep,allowobfuscation class androidx.lifecycle.MutableLiveData { void postValue(java.lang.Object); }
+
+# submitList (ListAdapter) queda inlineado en quien lo llama o R8 le estrecha la firma (List -> ArrayList): se conserva ofuscado para cubrir state.list.
+-keep,allowobfuscation class androidx.recyclerview.widget.ListAdapter { void submitList(java.util.List); }

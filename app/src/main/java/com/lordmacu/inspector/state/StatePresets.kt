@@ -65,10 +65,10 @@ object StatePresets {
         return Plan(lines.toList(), skipped)
     }
 
-    // Todo ListAdapter o nada (mezclar sus dos sobrecargas con AsyncListDiffer contaría doble); si falta alguna, AsyncListDiffer.
+    // Las sobrecargas de ListAdapter que existan (R8 quita la que la app no usa); solo si ninguna, AsyncListDiffer (juntos contarían doble).
     private fun listPlan(d: Deobfuscator, lines: MutableCollection<String>, skipped: MutableList<String>) {
         val la = LIST_ADAPTER.map { resolve(it.split('|'), d, realIfAbsent = false) }  // clase ausente del mapping = la app no la usa
-        if (la.all { it != null }) { lines.addAll(la.filterNotNull()); return }
+        if (la.any { it != null }) { lines.addAll(la.filterNotNull()); return }
         val f = LIST_DIFFER.split('|')
         (resolve(f, d) ?: keptName(f, d))?.let { lines.add(it) } ?: skipped.add(reason(f, d))
     }

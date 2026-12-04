@@ -95,11 +95,25 @@ class StatePresetsTest {
 
     @Test fun inlinedListAdapterFallsBackToAsyncListDiffer() {
         // R8 inlinó los delegados de ListAdapter en la app: se engancha AsyncListDiffer (un solo nivel; nunca los dos juntos).
-        val p = StatePresets.plan(deob("androidx.recyclerview.widget.ListAdapter -> a.b:\n    void submitList(java.util.List) -> c\n" +
+        val p = StatePresets.plan(deob("androidx.recyclerview.widget.ListAdapter -> a.b:\n" +
             "a.Otra -> a.z:\n    1:2:void androidx.recyclerview.widget.ListAdapter.submitList(java.util.List,java.lang.Runnable):9:10 -> m\n    1:2:void foo():20:20 -> m\n" +
             "androidx.recyclerview.widget.AsyncListDiffer -> a.d:\n    void submitList(java.util.List,java.lang.Runnable) -> e\n"))
         assertEquals(listOf("La/d;|e|(Ljava/util/List;Ljava/lang/Runnable;)V|state|state.list|arg0,this,arg0.size:I|"), list(p))
         assertTrue(p.skipped.toString(), p.skipped.none { it.startsWith("state.list") })
+    }
+
+    @Test fun onlyTheListAdapterOverloadTheAppUsesIsHooked() {
+        // R8 quitó submitList(List, Runnable) (nadie lo llama): queda la otra; AsyncListDiffer no se suma (contaría doble).
+        val p = StatePresets.plan(deob("androidx.recyclerview.widget.ListAdapter -> a.b:\n    void submitList(java.util.List) -> c\n" +
+            "androidx.recyclerview.widget.AsyncListDiffer -> a.d:\n    void submitList(java.util.List,java.lang.Runnable) -> e\n"))
+        assertEquals(listOf("La/b;|c|(Ljava/util/List;)V|state|state.list|arg0,this,arg0.size:I|"), list(p))
+    }
+
+    @Test fun listAdapterMergedIntoAnotherClassIsFoundHosted() {
+        // Real (fixture release): R8 fusionó ListAdapter y submitList(List) quedó como `D` en la clase que la absorbió.
+        val p = StatePresets.plan(deob("a.Otra -> E2.c:\n    0:7:void androidx.recyclerview.widget.AsyncListDiffer.submitList(java.util.List,java.lang.Runnable):254:254 -> D\n" +
+            "    0:7:void androidx.recyclerview.widget.AsyncListDiffer.submitList(java.util.List):231 -> D\n    0:7:void androidx.recyclerview.widget.ListAdapter.submitList(java.util.List):128 -> D\n"))
+        assertEquals(listOf("LE2/c;|D|(Ljava/util/List;)V|state|state.list|arg0,this,arg0.size:I|"), list(p))
     }
 
     @Test fun allCandidatesAreValidHookLines() {
