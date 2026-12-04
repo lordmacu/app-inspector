@@ -1,0 +1,71 @@
+package com.lordmacu.inspector.state
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.lordmacu.inspector.mapping.deob
+import com.lordmacu.inspector.store.SessionStore
+import com.lordmacu.inspector.wire.AgentMessage.Hook
+import com.lordmacu.inspector.wire.AgentMessage.HookDef
+import com.lordmacu.inspector.wire.WireValue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class StateQueriesTest {
+    private val ctx: Context = ApplicationProvider.getApplicationContext()
+    private var n = 0
+    private fun s(v: String) = WireValue.Str(v, false)
+    private fun hook(id: Long, obj: Long, phase: Int, value: String, grouped: Int = 0, field: String = "a", writer: String = "x.W.m") =
+        Hook(id, 1, 0x7000, phase, obj, listOf(s(value), s(field), WireValue.Null, s(writer), WireValue.IntV(grouped)))
+
+    private fun setup(name: String = "La/b;.a", hooks: List<Hook>): Pair<SessionStore, Long> {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", name)) + hooks)
+        return st to id
+    }
+
+    private fun q(x: String) = com.lordmacu.inspector.util.Json.quote("\"$x\"")
+
+    private fun rows(json: String) = Regex("\"seq\":(\\d+).*?\"prev\":(null|\"(?:[^\"\\\\]|\\\\.)*\")").findAll(json).map { it.groupValues[2] }.toList()
+
+    @Test fun historyReconstructsPreviousPerObjectAndField() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "a1"), hook(2, 2, 1, "b1"), hook(3, 1, 1, "a2"), hook(4, 2, 1, "b2")))
+        assertEquals(listOf("null", "null", q("a1"), q("b1")), rows(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)))
+    }
+
+    @Test fun currentSumsGroupedChangesAndKeepsLastValue() {
+        fun num(seq: Long, v: Int, g: Int) = Hook(seq, 1, 0x7000, 1, 1, listOf(WireValue.IntV(v), s("a"), WireValue.Null, s("w"), WireValue.IntV(g)))
+        val hs = (1..50).map { num(it.toLong(), it, 0) } + num(51, 10000, 9949)
+        val (st, id) = setup(hooks = hs)
+        val j = StateQueries.currentJson(st, id, null)
+        assertTrue(j, j.contains("\"changes\":10000") && j.contains("\"value\":\"10000\""))
+    }
+
+    @Test fun initialEventIsPreviousButNotAChange() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 0, "a"), hook(2, 1, 1, "b")))
+        assertEquals(q("a"), rows(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10))[1])
+        assertTrue(StateQueries.currentJson(st, id, null).contains("\"changes\":1"))
+    }
+
+    @Test fun historyShowsRealNamesWithMapping() {
+        val d = deob("com.x.Sesion -> a.b:\n    java.lang.String token -> a\n    void ok() -> c\n")
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "t", writer = "a.b.c")))
+        val ev = StateQueries.events(st, id, d).first.single()
+        assertEquals("com.x.Sesion.token", ev.id); assertEquals("token", ev.field)
+        assertTrue(ev.writer, ev.writer.contains("com.x.Sesion.ok"))
+        assertEquals("com.x.Sesion.token", StateQueries.watchId(HookDef(1, "state", "La/b;.a"), d))
+        assertTrue(StateQueries.historyJson(st, id, d, "com.x.Sesion.token", null, 0, 10).contains("\"field\":\"token\""))
+    }
+
+    @Test fun historyPagesAfterSeqWithPrevFromEarlierRows() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "v1"), hook(2, 1, 1, "v2"), hook(3, 1, 1, "v3")))
+        val seqs = StateQueries.events(st, id, null).first.map { it.seq }
+        val j = StateQueries.historyJson(st, id, null, "a.b.a", null, seqs[1], 10)
+        assertEquals(listOf(q("v2")), rows(j))
+        assertNull(StateQueries.events(st, id, null).first[0].prev)
+    }
+}
