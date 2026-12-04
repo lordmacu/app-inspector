@@ -2,6 +2,7 @@ package com.lordmacu.fixture.estado
 
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.MutableLiveData
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,8 @@ object EstadoScenario {
         val flow = MutableStateFlow(0)
         flow.value = 1; flow.value = 2; flow.value = 3; flow.update { it + 1 }
         log("estado flow=${flow.value}")
+        val nulo = MutableStateFlow<String?>("x"); nulo.value = null  // kotlinx guarda null como su símbolo NULL: así llega a updateState
+        log("estado nulo=${nulo.value}")
         val main = Handler(Looper.getMainLooper())
         val lv = MutableLiveData<String>()
         Thread { lv.postValue("lv-1") }.also { it.start(); it.join() }
@@ -43,7 +46,9 @@ object EstadoScenario {
         log("estado livedata=${lv.value}")
         val st = mutableStateOf(0); st.value = 5
         log("estado compose=${st.value}")
-        retenidos = listOf(flow, lv, st)
+        val ni = mutableIntStateOf(0); ni.intValue = 7  // holder primitivo: su propia clase (SnapshotMutableIntStateImpl)
+        log("estado compose int=${ni.intValue}")
+        retenidos = listOf(flow, lv, st, ni)
         log("estado retenidos=${retenidos.size}"); log("estado contenedores listo")
     }
 }

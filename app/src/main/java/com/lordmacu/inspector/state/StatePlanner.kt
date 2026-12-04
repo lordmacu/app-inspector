@@ -16,7 +16,10 @@ object StatePlanner {
         val real = "L" + w.realClass.replace('.', '/') + ";"
         val obfClass = d?.obfClass(real) ?: return StatePlan(StateTarget(real, w.field, ""))
         if (w.field == "*") return StatePlan(StateTarget(obfClass, "*", ""))
-        val f = d.obfFieldNamed(real, w.field) ?: return StatePlan(null, NOT_FOUND)
+        val fs = d.obfFieldsNamed(real, w.field)
+        // Sin tipo en la vigilancia no hay cómo elegir entre campos de igual nombre real: se avisa en vez de adivinar.
+        val f = fs.singleOrNull() ?: return StatePlan(null, if (fs.isEmpty()) NOT_FOUND
+            else "Campo ambiguo en el mapping: ${fs.size} campos ${w.field} (${fs.joinToString { "${it.name}: ${it.type}" }}); vigila ${w.realClass}.* para verlos todos")
         return StatePlan(StateTarget(obfClass, f.name, f.type))
     }
 
