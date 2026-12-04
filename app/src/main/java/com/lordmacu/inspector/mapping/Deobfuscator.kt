@@ -151,6 +151,14 @@ class Deobfuscator(private val m: R8Mapping) {
         return if (o < 0) null else ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o))
     }
 
+    /** Campo de la clase real llamado [realName], sea cual sea su tipo (miembro: ve los privados del mapping). */
+    fun obfFieldNamed(realClassSig: String, realName: String): ObfField? {
+        val c = idx(realClassSig, byReal); val n = m.pool.lookup(realName)
+        if (c < 0 || n < 0) return null
+        val o = mem(c) { isField(it) && m.members[it + REAL] == n }
+        return if (o < 0) null else ObfField(m.pool.get(m.members[o + OBF]), obfSigOf(o))
+    }
+
     /** Todas las sobrecargas del método real [realName] (cada una con su nombre y firma ofuscados). */
     fun obfMethods(realClassSig: String, realName: String): List<ObfMethod> {
         val c = idx(realClassSig, byReal); val n = m.pool.lookup(realName)
