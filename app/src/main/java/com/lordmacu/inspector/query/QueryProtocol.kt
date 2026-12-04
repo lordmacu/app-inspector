@@ -113,6 +113,11 @@ sealed interface QueryRequest {
     data class StateHistory(val pkg: String, val session: Long?, val id: String, val obj: Long?, val after: Long, val limit: Int) : StateQuery
     data class StateSearch(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean, val limit: Int, val after: Long = 0) : StateQuery
 
+    /** Lista los shared_prefs/ de [pkg], o con [name] su contenido parseado. Solo lectura. */
+    data class Prefs(val pkg: String, val name: String?) : QueryRequest
+    /** Bytes de [path] (dentro del data dir de [pkg]) desde [offset], hasta [len] (1..65536); [enc] text|hex|base64. Solo lectura. */
+    data class ReadFile(val pkg: String, val path: String, val offset: Long, val len: Int, val enc: String) : QueryRequest
+
     /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
     data class Invalid(val message: String) : QueryRequest
 }
@@ -527,7 +532,7 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call", "state", "state-history", "state-search")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call", "state", "state-history", "state-search", "prefs", "read-file")
 
     private val STATE_ID = Regex("^[A-Za-z0-9._$%+-]{1,300}$")
 
@@ -628,6 +633,17 @@ object QueryProtocol {
             p[0] == "net-rule" -> parseNetRule(pkg, p)
             p[0] == "native-hook" -> parseNativeHook(pkg, p)
             p[0] == "iv" -> parseIv(pkg, p)
+            p[0] == "prefs" && p.size in 2..3 -> if (p.size == 2) QueryRequest.Prefs(pkg, null)
+                else p[2].takeIf { Regex("^[A-Za-z0-9_.-]{1,200}$").matches(it) }?.let { QueryRequest.Prefs(pkg, it) }
+            p[0] == "read-file" && p.size >= 3 -> decodeTextRaw(p[2], true)?.takeIf { it.length <= 300 }?.let { path ->
+                opts(p, 3, setOf("--offset", "--len", "--enc"), emptySet())?.let { o ->
+                    val off = if (o["--offset"] == null) 0L else o["--offset"]!!.toLongOrNull()?.takeIf { it >= 0 }
+                    val len = num(o["--len"], 4096, 1, 65536)
+                    val enc = o["--enc"] ?: "text"
+                    if (off == null || len == null || enc !in setOf("text", "hex", "base64")) null
+                    else QueryRequest.ReadFile(pkg, path, off, len, enc)
+                }
+            }
             p[0] == "state" || p[0] == "state-history" || p[0] == "state-search" -> parseState(pkg, p)
             else -> parseApi(p[0], pkg, p) ?: parseMemory(p[0], pkg, p)
         }

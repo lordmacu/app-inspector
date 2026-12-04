@@ -393,6 +393,26 @@ open class QueryHandlers(
         return "{\"relaunch\":${on && live}}".toByteArray()
     }
 
+    /** Solo lectura, con root vía el daemon (que solo sirve apps habilitadas y solo dentro de su data dir). */
+    open fun prefs(pkg: String, name: String?): ByteArray =
+        com.lordmacu.inspector.daemon.DaemonClient().prefs(pkg, name).getOrElse { throw QueryException(daemonErr(it)) }.toByteArray()
+
+    open fun readFile(pkg: String, path: String, offset: Long, len: Int, enc: String): ByteArray {
+        val r = com.lordmacu.inspector.daemon.DaemonClient().fread(pkg, path, offset, len).getOrElse { throw QueryException(daemonErr(it)) }
+        val bytes = java.util.Base64.getDecoder().decode(r.substringAfter(' ', ""))
+        val total = r.substringBefore(' ').toLong()
+        return ("{\"pkg\":${Json.quote(pkg)},\"path\":${Json.quote(path)},\"offset\":$offset,\"len\":${bytes.size},\"total\":$total,\"enc\":${Json.quote(enc)}," +
+            "\"data\":${Json.quote(com.lordmacu.inspector.daemon.DataDirReader.encode(bytes, enc))}}").toByteArray()
+    }
+
+    private fun daemonErr(e: Throwable): String = when (val m = e.message?.removePrefix("err ")?.trim()) {
+        "not-enabled" -> "la app no está habilitada en el Inspector"
+        "not-installed" -> "la app no está instalada"
+        "no-file" -> "no existe ese archivo dentro del data dir (o la ruta sale de él)"
+        null -> "el daemon no responde"
+        else -> m
+    }
+
     open fun sessions(pkg: String): ByteArray {
         if (pkg !in SessionStores.knownPackages(context)) return "[]".toByteArray()  // sin base: no se crea una vacía
         val store = SessionStores.tryGet(context, pkg).getOrElse { throw QueryException(it.message ?: "no se pudo abrir la base de $pkg") }

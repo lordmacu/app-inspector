@@ -47,6 +47,9 @@ export const ops = {
   apps: () => ({ line: 'apps' }),
   launch: (pkg, { trace = false, main = false, nativeTls = false } = {}) => ({ ...line('launch', pkg, trace ? '1' : '0', main ? '1' : undefined, nativeTls && 'nativetls=1'), timeoutMs: 120_000 }),
   reconnect: (pkg, pid) => ({ ...line('reconnect', pkg, String(pid)), timeoutMs: 120_000 }),
+  // Solo lectura del data dir de la app (con root vía el daemon): prefs = lista o un XML parseado; readFile = bytes por rango.
+  prefs: (pkg, name) => line('prefs', pkg, name),
+  readFile: (pkg, path, o = {}) => line('read-file', pkg, encIv(path), opt('offset', o.offset), opt('len', o.len), opt('enc', o.enc)),
   screen: (pkg) => line('screen', pkg),
   ui: (pkg) => line('ui', pkg),
   get: (pkg, target) => line('get', pkg, target),

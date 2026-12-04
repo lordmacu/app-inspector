@@ -309,3 +309,10 @@ test('state search sin coincidencias añade hint en la CLI', async () => {
     assert.match(JSON.parse(r.out).hint, /inspector_find_value where=heap/);
   } finally { srv.dyn = undefined; }
 });
+
+test('prefs y read-file arman sus líneas', async () => {
+  await run(NV, 'prefs', PKG); assert.equal(srv.lines.at(-1), `prefs ${PKG}`);
+  await run(NV, 'prefs', PKG, 'main_prefs'); assert.equal(srv.lines.at(-1), `prefs ${PKG} main_prefs`);
+  await run(NV, 'read-file', PKG, 'files/a b.txt', '--offset', '5', '--len', '100', '--enc', 'hex');
+  assert.equal(srv.lines.at(-1), `read-file ${PKG} files/a%20b.txt --offset 5 --len 100 --enc hex`);
+});
