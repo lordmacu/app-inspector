@@ -496,12 +496,12 @@ Sin subir la versión (sigue en 3). Comandos `0x9F-0xA0` y los bits `256`/`512` 
 
 | Tipo | Nombre | Payload |
 |---|---|---|
-| 0x9F | STATE_WATCH | `u32 reqId` (≠ 0), `u8 tipo`; tipo 0 (campo): `str clase` (`L…;`, ≤ 4096), `str campo` (1..256, identificador o `*` = todos), `str firma` (≤ 4096; `""` = cualquiera), `u8 flags` (0, o 1 = leer el valor actual de los objetos vivos al armar). Sin bytes de sobra |
+| 0x9F | STATE_WATCH | `u32 reqId` (≠ 0), `u8 tipo`; tipo 0 (campo): `str clase` (`L…;`, ≤ 4096), `str campo` (1..256, identificador o `*` = todos), `str firma` (≤ 4096; `""` = cualquiera), `u8 flags` (0, o 1 = leer el valor actual de los objetos vivos al armar). Sin bytes de sobra; tipos 1 (watchpoint de hardware) y 2 (sondeo de región): `str módulo` (≤ 128, `""` = `valor` es una dirección absoluta), `u64 valor` (offset en el módulo o dirección), `u32 largo`, `u32 periodoMs`. Tipo 1: largo 1, 2, 4 u 8 y periodo 0; tipo 2: largo 1..4096 y periodo 20..60000. Fuera de rango = mal formada (la alineación se comprueba al instalar) |
 | 0xA0 | STATE_UNWATCH | `u32 reqId` (≠ 0), `u16 watchId` |
 
-- Los ids de vigilancia empiezan en `0x7000` (`kStateWireBase`); tope de 256 vigilancias (`kStateMaxWatches`).
+- Los ids de vigilancia empiezan en `0x7000` (`kStateWireBase`); tope de 256 vigilancias (`kStateMaxWatches`). Las nativas (tipos 1 y 2) usan ids desde `0x7100` (`kStateNativeWireBase`), tope 32 (`kStateMaxNative`).
 - Un `tipo` que el agente no conoce se acepta sin leer el resto y se contesta `REPLY_STATUS` 2 (no soportado). Un `reqId` 0 o una trama mal formada (clase sin `L…;`, campo vacío o con carácter inválido, `flags` > 1, bytes de sobra o faltantes) corta la conexión.
 - Idempotente: la misma (clase, campo, firma) devuelve el mismo id, no una vigilancia nueva. Los eventos de un mismo campo y objeto por encima de 50/s se agrupan (`agrupados=N`; el valor actual sigue exacto).
 - Las vigilancias sobreviven a la desconexión del cliente: sus eventos van al backlog y, al reconectar, no se duplica ninguna.
-- Tramas doradas: `STATE_WATCH` campo `("La;", "x", "", flags 1)` = `17000000 9f 01000000 00 03000000 4c613b 01000000 78 00000000 01`; `STATE_UNWATCH` (reqId 2, id `0x7000`) = `07000000 a0 02000000 0070`.
+- Tramas doradas: `STATE_WATCH` campo `("La;", "x", "", flags 1)` = `17000000 9f 01000000 00 03000000 4c613b 01000000 78 00000000 01`; `STATE_UNWATCH` (reqId 2, id `0x7000`) = `07000000 a0 02000000 0070`; nativo hw (`"libx.so"`, `0x10`, largo 4, periodo 0, reqId 1) = `21000000 9f 01000000 01 07000000 6c6962782e736f 1000000000000000 04000000 00000000`; sondeo (módulo `""`, valor `0xfffffff700001000`, largo 64, 100 ms, reqId 2) = `1a000000 9f 02000000 02 00000000 00100000f7ffffff 40000000 64000000`.
 - Línea `watch` del cfg (una por línea, tope 256; lo que sobra cuenta como línea mala): `watch Lcls;|campo|firma|`, siempre con 3 barras y la última columna vacía. Ejemplos: `watch Lcom/x/Y;|token||` (cualquier firma), `watch Lcom/x/Y;|*||` (todos los campos), `watch Lx;|a|I|`. Las líneas inválidas no frenan el arranque. El cfg no pide lectura inicial.
