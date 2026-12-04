@@ -160,7 +160,7 @@ async function stateReport(ctx) {
   const resolved = ctx.device.serial ?? await tryOr(ctx.getSerial);
   const active = typeof resolved === 'string' ? resolved : null;
   const kind = Array.isArray(devices) ? devices.find((d) => d.serial === active)?.kind ?? null : null;
-  return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, inspector: await tryOr(() => send(ctx, ops.apps())) };
+  return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, panel: ctx.panel?.url() ?? 'cerrado: ábrelo con inspector_panel', inspector: await tryOr(() => send(ctx, ops.apps())) };
 }
 
 async function helpRun(a, ctx) {
@@ -180,6 +180,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_help', 'Ayuda de App Inspector',
       `Qué puede y qué no puede hacer App Inspector. Sin topic: índice. topic "estado": situación actual (dispositivo, solo lectura, apps y permisos). Temas: ${Object.keys(TOPICS).join(', ')}.`,
       { topic: z.string().optional().describe('Tema de la ayuda (sin él, el índice)') }, RO, (a, ctx) => helpRun(a, ctx)),
+    def('inspector_panel', 'Panel web',
+      'Abre (open) o consulta (status) el panel web de App Inspector en este proceso: solo http://127.0.0.1:<puerto> (solo esta máquina). Devuelve {open, url, readOnly, serial}; open es idempotente. El panel sigue al dispositivo de inspector_device, y en --read-only no puede llamar ni intervenir. Detalle: inspector_help panel.',
+      { action: z.enum(['open', 'status']), port: z.number().int().min(0).max(65535).optional().describe('Puerto para open (por defecto uno libre)') },
+      ACT, async (a, ctx) => (a.action === 'open' ? ctx.panel.open(a.port) : ctx.panel.status())),
     def('inspector_apps', 'Apps inspeccionables',
       'Lista las apps que el Inspector conoce: paquete, si está activa/viva, pid, versión y permisos de intervenir/llamar. Sin parámetros.',
       {}, RO, (a, ctx) => send(ctx, ops.apps())),

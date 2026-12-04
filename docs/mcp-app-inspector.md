@@ -36,8 +36,8 @@ Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`. Cualqui
 
 - **Dispositivo**: `--serial`, o la variable `ANDROID_SERIAL`; sin ninguno, el único dispositivo listo de `adb devices` (con varios, error con la lista). En caliente: `inspector_device list` / `inspector_device use <serial>` (la elección es de esa sesión MCP y también la sigue el panel `--web`). Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
 - **Dos modos** (decisión del dueño: las acciones van **activadas por defecto**):
-  - Por defecto: 26 herramientas (20 de lectura/lanzar/dispositivo/ayuda + 6 de acción).
-  - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 6 de acción; quedan 20. Por eso el ejemplo declara dos servidores.
+  - Por defecto: 29 herramientas (22 de lectura/lanzar/dispositivo/ayuda/panel + 7 de acción).
+  - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 7 de acción; quedan 22. Por eso el ejemplo declara dos servidores.
   - Las herramientas de acción llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
 - **Verificación del par**: antes del primer pedido se compara el uid de `@inspector.app` con el de `com.lordmacu.inspector`. `--no-verify-peer` la omite.
 - **Debe estar corriendo en el dispositivo**: el Inspector con su servicio de accesibilidad activo (Ajustes > Accesibilidad); sin él el socket no acepta conexiones y las herramientas devuelven "el servicio de accesibilidad del Inspector está apagado o no acepta esta conexión". Además la app a inspeccionar debe estar habilitada en el Inspector. `inspector_screen` e `inspector_ui_tree` dependen de la accesibilidad (y de que la app esté en pantalla). El resto de la infraestructura (daemon `inspectord`, agente) la gestiona el Inspector; `inspector_launch` arranca la app con traza.
@@ -142,3 +142,15 @@ Ejemplos (app de prueba `com.lordmacu.fixture`; los nombres de clase y método s
 - **Apps release en dispositivo físico**: puede haber JVMTI limitado (caveat `kArtTiVersion` del agente), de modo que parte de la traza, el heap o las llamadas podrían no estar disponibles. No he podido comprobarlo en el código de esta rama; trátalo como posible limitación, no como garantía.
 - **Errores**: salen como resultado MCP con `isError: true` y un mensaje en español (p. ej. "tiempo de espera agotado esperando al Inspector", "no se pudo ejecutar adb… ¿hay un dispositivo conectado?"). Los fallos internos llevan el prefijo "error interno:". Un `ECONNRESET` nunca se reintenta (una acción podría ejecutarse dos veces); el Inspector admite como máximo 4 consultas simultáneas y "ocupado" se reintenta hasta 3 veces.
 - `inspector_launch` y las acciones reinician o alteran la app: úsalas con intención.
+
+## 7. Panel web
+
+Además del MCP hay un panel en el navegador (una sola página, sin dependencias) para mirar y operar lo mismo a mano: pestañas de traza, eventos, red, excepciones, heap, objeto, **Estado** (valores vigilados con su historial, búsqueda y «¿quién lo tiene?») y más. Sigue al dispositivo activo de `inspector_device`.
+
+Cómo abrirlo:
+
+- Desde el agente: `inspector_panel` con `action: "open"` (opcional `port`; por defecto un puerto libre). Devuelve `{open, url, readOnly, serial}`; abrir dos veces da la misma URL; `action: "status"` dice si está abierto. `inspector_help estado` también informa de su URL.
+- `node tools/inspector-cli/bin/mcp.js --web [puerto]`: lo abre al arrancar el MCP (la URL sale por stderr).
+- Por separado: `node tools/inspector-cli/bin/web.js [--serial s] [--port n] [--read-only]`.
+
+La URL es `http://127.0.0.1:<puerto>`. Escucha **solo en 127.0.0.1** y rechaza peticiones con `Host` u origen ajenos (protección CSRF / DNS rebinding), porque el panel puede llamar métodos de la app e intervenir (reglas, puntos de parada, watch). Para verlo desde otra máquina, solo por túnel SSH (`ssh -L <puerto>:127.0.0.1:<puerto> host`). Con `--read-only` el panel también es de solo lectura. Dentro del MCP, el panel se cierra al terminar el proceso.

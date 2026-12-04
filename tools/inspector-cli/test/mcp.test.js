@@ -30,9 +30,9 @@ const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspec
   'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all', 'inspector_permission'];
 
-test('--read-only lista 21 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device e inspector_state sin él', async () => {
+test('--read-only lista 22 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 21);
+  assert.equal(tools.length, 22);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -47,7 +47,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 28);
+  assert.equal(tools.length, 29);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -208,7 +208,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 28);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 29);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -631,4 +631,25 @@ test('find_value: la parte state viaja y una versión vieja la da como unavailab
     assert.ok(!r.isError);
     assert.match(JSON.parse(text(r)).state.unavailable, /no soporta/);
   } finally { srv.unsupported.delete('state-search'); }
+});
+
+test('inspector_panel: open da una URL 127.0.0.1 que sirve el panel, es idempotente y status la refleja; estado la informa', async () => {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const server = createServer({ serial: `mcp-${n++}`, readOnly: true, verify: false });
+  const c = new Client({ name: 't', version: '1' });
+  await Promise.all([server.connect(a), c.connect(b)]);
+  const call = async (name, args) => JSON.parse(text(await c.callTool({ name, arguments: args })));
+  try {
+    assert.deepEqual(await call('inspector_panel', { action: 'status' }), { open: false });
+    assert.match((await call('inspector_help', { topic: 'estado' })).panel, /cerrado: ábrelo con inspector_panel/);
+    const o = await call('inspector_panel', { action: 'open', port: 0 });
+    assert.match(o.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(o.readOnly, true);
+    const page = await fetch(o.url + '/');
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /<script>/);
+    assert.equal((await call('inspector_panel', { action: 'open' })).url, o.url);
+    assert.equal((await call('inspector_panel', { action: 'status' })).url, o.url);
+    assert.equal((await call('inspector_help', { topic: 'estado' })).panel, o.url);
+  } finally { await server.panel.close(); }
 });

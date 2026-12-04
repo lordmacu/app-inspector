@@ -30,7 +30,8 @@ function makeAsk({ getSerial, verify }) {
 export function createServer({ serial, readOnly = false, verify = true, device = { serial: serial ?? null } } = {}) {
   const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
   const getSerial = async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT));
-  const ctx = { device, getSerial, readOnly, verify, ask: makeAsk({ getSerial, verify }) };
+  const panel = makePanel({ getSerial, readOnly, verify });
+  const ctx = { device, getSerial, readOnly, verify, ask: makeAsk({ getSerial, verify }), panel };
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
       try {
@@ -41,7 +42,23 @@ export function createServer({ serial, readOnly = false, verify = true, device =
       }
     });
   }
+  server.panel = panel; // main lo abre con --web y lo cierra al salir
   return server;
+}
+
+/** Único camino del panel web dentro del proceso MCP (--web e inspector_panel): comparte forward, verificación y dispositivo activo. */
+function makePanel({ getSerial, readOnly, verify }) {
+  let web = null, opening = null;
+  const info = async () => (web ? { open: true, url: `http://127.0.0.1:${web.port}`, readOnly, serial: await getSerial().catch(() => null) } : { open: false });
+  return {
+    status: info,
+    url: () => (web ? `http://127.0.0.1:${web.port}` : null),
+    open: async (port = 0) => {
+      if (!web) web = await (opening ??= startWeb({ getSerial, readOnly, verify, port }).finally(() => { opening = null; }));
+      return info();
+    },
+    close: async () => { const w = web; web = null; await w?.close(); },
+  };
 }
 
 function parseArgs(argv, env = process.env) {
@@ -66,16 +83,15 @@ if (isMain()) {
   try { opts = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\nuso: mcp.js [--serial s] [--read-only] [--no-verify-peer] [--web [puerto]]\n`); process.exit(2); }
   const device = { serial: opts.serial ?? null };
   const server = createServer({ ...opts, device });
-  let web;
   if (opts.web) {
     // el panel comparte proceso, forward y verificación con el MCP; la URL va por stderr (stdout es el canal MCP)
     // si el panel no abre (p. ej. puerto ocupado) el MCP sigue; solo se avisa por stderr
     try {
-      web = await startWeb({ getSerial: async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT)), readOnly: opts.readOnly, verify: opts.verify, port: opts.webPort });
-      process.stderr.write(`panel web: http://127.0.0.1:${web.port}\n`);
+      process.stderr.write(`panel web: ${(await server.panel.open(opts.webPort)).url}
+`);
     } catch (e) { process.stderr.write(`panel web: ${e.message}\n`); }
   }
-  const bye = () => Promise.resolve(web?.close()).catch(() => {}).finally(() => closeWebviewSessions().then(() => close()).finally(() => process.exit(0)));
+  const bye = () => server.panel.close().catch(() => {}).finally(() => closeWebviewSessions().then(() => close()).finally(() => process.exit(0)));
   process.once('SIGINT', bye);
   process.once('SIGTERM', bye);
   process.stdin.once('end', bye);
