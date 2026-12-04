@@ -1,3 +1,6 @@
+import { open } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { quoteArg } from './quote.js';
 import { InspectorError } from './transport.js';
 
@@ -54,6 +57,12 @@ export const ops = {
   modules: (pkg) => line('modules', pkg),
   // `target` = `0xADDR` o `módulo+0xOFF`; len 1..65536 (el servidor lo valida de nuevo)
   nativeRead: (pkg, target, len) => line('native-read', pkg, target, String(len)),
+  // Lee el trozo [offset, offset+len) de un handle (String/byte[]/char[]/arreglo primitivo); len 1..16384, enc text|hex|base64.
+  read: (pkg, handle, { offset, len, enc } = {}) => {
+    if (!/^\d+$/.test(String(handle ?? ''))) throw new InspectorError(`read: <handle> debe ser el número del objeto (recibí ${handle})`, 2);
+    if (enc !== undefined && enc !== null && !['text', 'hex', 'base64'].includes(enc)) throw new InspectorError(`read: --enc debe ser text, hex o base64 (recibí ${enc})`, 2);
+    return line('read', pkg, String(handle), opt('offset', offset), opt('len', len), opt('enc', enc));
+  },
   // `pattern` ya va como hex, o como texto %XX si text; module opcional (acota el escaneo)
   nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max)),
   // Ganchos nativos: `loc` = patrón hex, `0xADDR` o `+0xOFF`; dump = `x0:32,...`. SET necesita «Permitir intervenir».
@@ -63,7 +72,12 @@ export const ops = {
   nativeHookClear: (pkg, id) => line('native-hook', pkg, 'clear', String(id)),
   stateCurrent: (pkg, session = 'live') => line('state', pkg, String(session)),
   stateList: (pkg) => line('state', pkg, 'list'),
-  stateWatch: (pkg, target, { initial } = {}) => line('state', pkg, 'watch', encStateId(target), initial && '--initial'),
+  stateWatch: (pkg, target, { initial, full } = {}) => line('state', pkg, 'watch', encStateId(target), initial && '--initial', full && '--full'),
+  // Sirve por trozos el valor completo guardado del evento `seq` (limit 1..16384); total en la respuesta.
+  stateValue: (pkg, seq, { session = 'live', offset, limit } = {}) => {
+    if (!/^\d+$/.test(String(seq ?? ''))) throw new InspectorError(`state value: <seq> debe ser el número de evento (recibí ${seq})`, 2);
+    return line('state-value', pkg, String(session), String(seq), opt('offset', offset), opt('limit', limit));
+  },
   // hw (1/2/4/8 alineado) y poll (>=20 ms, por defecto 100 en el Inspector) son excluyentes; el rango lo valida quien lo recibe.
   stateWatchNative: (pkg, target, len, { hw, poll } = {}) => {
     if (hw && poll !== undefined && poll !== null) throw new InspectorError('--hw y --poll son excluyentes', 2);
@@ -117,6 +131,29 @@ export const ops = {
     return line(cmd, pkg, ...args);
   },
 };
+
+/**
+ * Vuelca TODOS los bytes de un handle a un archivo del PC: el bucle de lecturas por trozos lo hace el cliente, el
+ * dispositivo solo sirve rangos. Devuelve {path, handle, total, sha256} SIN los bytes (no pasan por la respuesta).
+ * Siempre en base64 (bytes crudos, sin pérdida); [outPath] se resuelve contra el cwd del usuario (su propia máquina).
+ */
+export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = {}) {
+  if (!outPath) throw new InspectorError('read --out necesita la ruta del archivo', 2);
+  const resolved = path.resolve(outPath);
+  const hash = createHash('sha256');
+  const fd = await open(resolved, 'w');
+  try {
+    let off = 0, total = 0;
+    for (;;) {
+      const r = await ask(ops.read(pkg, handle, { offset: off, len: chunk, enc: 'base64' }));
+      total = r.total ?? 0;
+      const buf = Buffer.from(r.chunk ?? '', 'base64');
+      if (buf.length) { await fd.write(buf); hash.update(buf); off += buf.length; }
+      if (!r.more || buf.length === 0) break;
+    }
+    return { path: resolved, handle: Number(handle), total, sha256: hash.digest('hex') };
+  } finally { await fd.close(); }
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessList = (r) => (Array.isArray(r) ? r : r?.sessions ?? []);

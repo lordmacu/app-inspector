@@ -272,6 +272,8 @@ test('launch sin --wait no consulta sesiones', async () => {
 test('state arma las líneas de cada subcomando', async () => {
   await run(NV, 'state', PKG, 'watch', 'com.x.Sesion.*', '--initial');
   assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.Sesion.%2A --initial`);
+  await run(NV, 'state', PKG, 'watch', 'com.x.Sesion.token', '--full');
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.Sesion.token --full`);
   await run(NV, 'state', PKG, 'unwatch', 'com.x.Sesion.token');  assert.equal(srv.lines.at(-1), `state ${PKG} unwatch com.x.Sesion.token`);
   await run(NV, 'state', PKG, 'watch-native', 'libx.so+0x10', '4', '--hw'); assert.equal(srv.lines.at(-1), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
   await run(NV, 'state', PKG, 'watch-native', '0x7f12', '64', '--poll', '50'); assert.equal(srv.lines.at(-1), `state ${PKG} watch-native 0x7f12 64 --poll 50`);
@@ -284,6 +286,15 @@ test('state arma las líneas de cada subcomando', async () => {
   await run(NV, 'state', PKG, 'search', 'a b', '--ci');           assert.equal(srv.lines.at(-1), `state-search ${PKG} live a%20b --ci`);
   // seguir una búsqueda recortada: --after = scannedTo de la respuesta anterior
   await run(NV, 'state', PKG, 'search', 'tok', '--after', '42');  assert.equal(srv.lines.at(-1), `state-search ${PKG} live tok --after 42`);
+});
+test('state value arma la línea state-value y devuelve el trozo', async () => {
+  srv.dyn = (cmd) => (cmd === 'state-value' ? '{"sessionId":7,"seq":42,"total":10,"offset":0,"len":4,"encoding":"text","chunk":"hola","more":true}' : undefined);
+  try {
+    const r = await run(NV, 'state', PKG, 'value', '42', '--session', '7', '--offset', '0', '--limit', '4');
+    assert.equal(srv.lines.at(-1), `state-value ${PKG} 7 42 --offset 0 --limit 4`);
+    assert.equal(JSON.parse(r.out).chunk, 'hola');
+    assert.equal((await run(NV, 'state', PKG, 'value', 'abc')).code, 2);  // seq no numérico
+  } finally { srv.dyn = undefined; }
 });
 test('state frameworks y owner arman su línea; frameworks con valor raro da código 2', async () => {
   await run(NV, 'state', PKG, 'frameworks', 'on');  assert.equal(srv.lines.at(-1), `state ${PKG} frameworks on`);
@@ -318,4 +329,41 @@ test('state search sin coincidencias añade hint en la CLI', async () => {
     const r = await run(NV, 'state', PKG, 'search', 'zzz');
     assert.match(JSON.parse(r.out).hint, /inspector_find_value where=heap/);
   } finally { srv.dyn = undefined; }
+});
+
+test('read arma la línea con offset/len/enc', async () => {
+  srv.dyn = (cmd) => (cmd === 'read' ? '{"total":4,"offset":2,"len":2,"kind":"bytes","encoding":"hex","chunk":"0304","more":false}' : undefined);
+  try {
+    await run(NV, 'read', PKG, '5', '--offset', '2', '--len', '100', '--enc', 'hex');
+    assert.equal(srv.lines.at(-1), `read ${PKG} 5 --offset 2 --len 100 --enc hex`);
+    const r = await run(NV, 'read', PKG, '5');
+    assert.equal(srv.lines.at(-1), `read ${PKG} 5`);
+    assert.equal(JSON.parse(r.out).chunk, '0304');
+    assert.notEqual((await run(NV, 'read', PKG, 'abc')).code, 0);  // handle no numérico
+  } finally { srv.dyn = undefined; }
+});
+
+test('read --out vuelca por trozos y devuelve path/total/sha256 sin bytes', async () => {
+  const { createHash } = await import('node:crypto');
+  const { readFileSync, rmSync } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const bytes = Buffer.from([1, 2, 3, 4, 5, 6]);
+  srv.dyn = (cmd) => {
+    if (cmd !== 'read') return undefined;
+    const line = srv.lines.at(-1);
+    const off = Number(/--offset (\d+)/.exec(line)?.[1] ?? 0);
+    const slice = bytes.subarray(off, Math.min(off + 4, bytes.length));  // el servidor trocea de a 4, menos que el len pedido
+    return JSON.stringify({ sessionId: 7, handle: 5, total: bytes.length, offset: off, len: slice.length, kind: 'bytes', encoding: 'base64', chunk: slice.toString('base64'), more: off + slice.length < bytes.length });
+  };
+  const tmp = path.join(os.tmpdir(), `read-out-${Date.now()}.bin`);
+  try {
+    const r = await run(NV, 'read', PKG, '5', '--out', tmp);
+    const out = JSON.parse(r.out);
+    assert.equal(out.total, 6);
+    assert.equal(out.sha256, createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(out.chunk, undefined);  // sin bytes en la respuesta
+    assert.deepEqual([...readFileSync(tmp)], [1, 2, 3, 4, 5, 6]);
+    assert.ok(srv.lines.filter((l) => l.startsWith(`read ${PKG} 5`)).length >= 2);  // varios trozos
+  } finally { srv.dyn = undefined; rmSync(tmp, { force: true }); }
 });

@@ -83,9 +83,17 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       const text = p.get('text'); if (!text) return { status: 400, error: 'falta text' };
       return one(ops.stateSearch(pkg, text, { session: sess, ci: p.get('ci') === '1', after: p.get('after') || undefined, limit: p.get('limit') || undefined }));
     }
+    if (G && r[0] === 'state' && r[1] === 'value') {  // "ver completo": valor por trozos de un evento
+      const seq = p.get('seq'); if (!seq) return { status: 400, error: 'falta seq' };
+      return one(ops.stateValue(pkg, seq, { session: sess, offset: p.get('offset') || undefined, limit: p.get('limit') || undefined }));
+    }
+    if (G && r[0] === 'read' && r.length === 1) {  // "descargar"/leer un handle grande por trozos (el front ensambla los base64)
+      const handle = p.get('handle'); if (!handle) return { status: 400, error: 'falta handle' };
+      return one(ops.read(pkg, handle, { offset: p.get('offset') || undefined, len: p.get('len') || undefined, enc: p.get('enc') || undefined }));
+    }
     if (P && r[0] === 'state' && (r[1] === 'watch' || r[1] === 'unwatch')) {
       if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
-      if (r[1] === 'watch') { const t = p.get('target'); if (!t) return { status: 400, error: 'falta target' }; return one(ops.stateWatch(pkg, t, { initial: p.get('initial') === '1' })); }
+      if (r[1] === 'watch') { const t = p.get('target'); if (!t) return { status: 400, error: 'falta target' }; return one(ops.stateWatch(pkg, t, { initial: p.get('initial') === '1', full: p.get('full') === '1' })); }
       const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
       return one(ops.stateUnwatch(pkg, id));
     }

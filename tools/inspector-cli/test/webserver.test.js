@@ -34,6 +34,14 @@ test('routeReq: sesión explícita, intervene combina tres, y validaciones', () 
   assert.equal(routeReq('GET', '/api/sessions', q()).status, 400); // sin pkg: ops valida
 });
 
+test('routeReq: state value y read (valor grande por trozos)', () => {
+  assert.equal(line(routeReq('GET', '/api/state/value', q(`pkg=${PKG}&seq=42&offset=0&limit=4096`))), `state-value ${PKG} live 42 --offset 0 --limit 4096`);
+  assert.equal(routeReq('GET', '/api/state/value', q(`pkg=${PKG}`)).status, 400); // falta seq
+  assert.equal(line(routeReq('GET', '/api/read', q(`pkg=${PKG}&handle=5&offset=0&len=16384&enc=base64`))), `read ${PKG} 5 --offset 0 --len 16384 --enc base64`);
+  assert.equal(routeReq('GET', '/api/read', q(`pkg=${PKG}`)).status, 400); // falta handle
+  assert.equal(line(routeReq('POST', '/api/state/watch', q(`pkg=${PKG}&target=a.B.c&full=1`))), `state ${PKG} watch a.B.c --full`);
+});
+
 test('routeReq: undo-all respeta solo lectura', () => {
   assert.equal(routeReq('POST', '/api/undo-all', q(`pkg=${PKG}`), { readOnly: true }).status, 403);
   assert.equal(line(routeReq('POST', '/api/undo-all', q(`pkg=${PKG}`))), `iv ${PKG} undo-all`);
