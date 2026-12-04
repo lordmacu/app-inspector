@@ -159,4 +159,54 @@ object StateQueries {
         }
         return "{\"sessionId\":$sid,\"id\":${Json.quote(id)},\"rows\":[$body],\"next\":${next ?: cursor},\"truncated\":$truncated}"
     }
+
+    private class Hit(val e: Event, val where: String)
+
+    /** Recorre el historial en páginas hacia adelante (el anterior sale del último valor visto por clave, sin cargar la sesión); `matches` se corta en `limit`, `total` cuenta todas. */
+    fun searchJson(
+        store: SessionStore, sid: Long, d: Deobfuscator?, text: String, ignoreCase: Boolean, limit: Int,
+        deadlineMs: Long = SCAN_MS, page: Int = PAGE,
+    ): String {
+        val ctx = Ctx(store, sid, d)
+        val max = limit.coerceAtLeast(1)
+        val end = System.nanoTime() + deadlineMs * 1_000_000
+        val matches = ArrayList<Hit>()
+        val first = LinkedHashMap<String, Event>()
+        val seen = HashMap<Triple<Int, Long, String?>, String>()
+        var total = 0
+        var cursor = 0L
+        var truncated = false
+        fun has(s: String?) = s != null && s.contains(text, ignoreCase)
+        while (true) {
+            val pg = store.hooks(sid, cursor, minOf(page, 128), "state")
+            if (pg.isEmpty()) break
+            for (r in pg) {
+                cursor = r.seq
+                val dec = ctx.decode(r) ?: continue
+                val key = Triple(dec.e.hookId, dec.e.obj, dec.raw)
+                val e = dec.e.copy(prev = seen[key])
+                seen[key] = e.value
+                val where = when {
+                    has(e.value) -> "nuevo"
+                    has(e.prev) -> "anterior"
+                    has(e.id) || has(e.owner) || has(e.field) || has(e.writer) -> "nombre"
+                    else -> continue
+                }
+                total++
+                if (where == "nuevo") first.putIfAbsent(e.id, e)
+                if (matches.size < max) matches += Hit(e, where)
+            }
+            if (System.nanoTime() > end) { truncated = true; break }
+        }
+        val m = matches.joinToString(",") { h ->
+            val e = h.e; val w = h.where
+            "{\"seq\":${e.seq},\"ts\":${e.ts},\"id\":${Json.quote(e.id)},\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)}," +
+                "\"value\":${Json.quote(e.value)},\"prev\":${Json.quote(e.prev)},\"writer\":${Json.quote(e.writer)},\"where\":\"$w\"}"
+        }
+        val f = first.values.joinToString(",") { e ->
+            "{\"id\":${Json.quote(e.id)},\"seq\":${e.seq},\"ts\":${e.ts},\"obj\":${e.obj},\"field\":${Json.quote(e.field)}," +
+                "\"value\":${Json.quote(e.value)},\"writer\":${Json.quote(e.writer)},\"where\":\"nuevo\"}"
+        }
+        return "{\"sessionId\":$sid,\"query\":${Json.quote(text)},\"matches\":[$m],\"first\":[$f],\"total\":$total,\"truncated\":$truncated}"
+    }
 }

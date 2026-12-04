@@ -98,4 +98,40 @@ class StateQueriesTest {
         val cut = StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 100, deadlineMs = 0, page = 3)
         assertTrue(cut, cut.contains("\"truncated\":true") && !cut.contains("\"next\":0,"))
     }
+
+    private fun wheres(j: String) = Regex("\"where\":\"(\\w+)\"").findAll(j).map { it.groupValues[1] }.toList()
+
+    @Test fun searchFindsInNewPrevAndNamesWithFirstPerWatch() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "x"), hook(2, 1, 1, "y"), hook(3, 1, 1, "hit"), hook(5, 1, 1, "z")))
+        val j = StateQueries.searchJson(st, id, null, "hit", false, 10)
+        assertEquals(j, listOf(3L, 4L), seqs(j.substringBefore("\"first\"")))
+        assertEquals(j, listOf("nuevo", "anterior"), wheres(j.substringBefore("\"first\"")))
+        assertEquals(j, listOf(3L), seqs(j.substringAfter("\"first\"").substringBefore("\"total\"")))
+        assertTrue(j, j.contains("\"total\":2") && j.contains("\"truncated\":false"))
+    }
+
+    @Test fun searchCaseInsensitive() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "tok-1")))
+        assertTrue(StateQueries.searchJson(st, id, null, "TOK", true, 10).contains("\"total\":1"))
+        assertTrue(StateQueries.searchJson(st, id, null, "TOK", false, 10).contains("\"total\":0"))
+    }
+
+    @Test fun searchMatchesRealFieldAndWriterNames() {
+        val d = deob("com.x.Sesion -> a.b:\n    java.lang.String token -> a\n    void ok() -> c\n")
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "v", writer = "a.b.c")))
+        assertEquals(listOf("nombre"), wheres(StateQueries.searchJson(st, id, d, "token", false, 10)))
+        assertEquals(listOf("nombre"), wheres(StateQueries.searchJson(st, id, d, "Sesion.ok", false, 10)))
+    }
+
+    @Test fun searchLimitAndTotal() {
+        val (st, id) = setup(hooks = (1..5).map { hook(it.toLong(), 1, 1, "m$it") })
+        val j = StateQueries.searchJson(st, id, null, "m", false, 2)
+        assertEquals(j, listOf(1L, 2L), seqs(j.substringBefore("\"first\"")))
+        assertTrue(j, j.contains("\"total\":5"))
+    }
+
+    @Test fun searchDeadlineSetsTruncated() {
+        val (st, id) = setup(hooks = (1..30).map { hook(it.toLong(), 1, 1, "m$it") })
+        assertTrue(StateQueries.searchJson(st, id, null, "m", false, 5, deadlineMs = 0, page = 10).contains("\"truncated\":true"))
+    }
 }
