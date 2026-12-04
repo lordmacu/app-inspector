@@ -53,7 +53,7 @@ Lo que no se ve:
 
 1. Consigue la dirección: el usuario te la da, o la obtienes con `inspector_modules` (base de la lib) e `inspector_native_find` (un patrón). `target` = `libx.so+0xOFF` o `0xDIRECCION`.
 2. `{"tool":"inspector_state","pkg":"com.app","action":"watch-native","target":"libx.so+0x1a2c","len":4,"hw":true}`, o con `"poll":100` en lugar de `hw`. Las dos opciones se excluyen.
-   - `hw`: escritor exacto (`libx.so+0xOFF`). Solo 1, 2, 4 u 8 bytes alineados, y hay unas 4 ranuras de CPU compartidas con `inspector_native_hook` `hw:true`.
+   - `hw`: escritor exacto (`libx.so+0xOFF`). Solo 1, 2, 4 u 8 bytes alineados, y el CPU da unos 4 watchpoints (banco aparte de los breakpoints de ejecución de `inspector_native_hook` `hw:true`, ~6); la tabla propia del agente, de 8 entradas, sí la comparten ambos.
    - `poll`: hasta 4096 bytes y periodo de 20 a 60000 ms. No da escritor y no ve las escrituras entre dos lecturas; la primera lectura es la línea base.
 3. `current` da el valor en hex little-endian (un `uint32` 50 sale `32000000`). `history` añade `diff` (`off`, `old`, `new`).
 4. Al terminar, `unwatch`. Los ids nativos no se reutilizan en una sesión: tras 32 vigilancias nativas hay que relanzar la app.
@@ -123,7 +123,7 @@ inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
 - `current` da el valor actual por vigilancia y objeto de la sesión. `list` muestra las vigilancias y su estado.
 - `frameworks on` vigila los contenedores estándar de la app; `off` los apaga.
 - `owner <obj>` responde quién retiene el objeto (número de objeto como en `object`/`current`).
-- **Nativo con `--hw`**: watchpoint de hardware, 1, 2, 4 u 8 bytes alineados, con escritor (pc/módulo). Hay ~4 ranuras de CPU, compartidas con `native-hook --hw`. Necesita `perf`: el daemon lo habilita bajo demanda. Una escritura desde un hilo recién creado en sus primeros ~250 ms puede no verse.
+- **Nativo con `--hw`**: watchpoint de hardware, 1, 2, 4 u 8 bytes alineados, con escritor (pc/módulo). El CPU da ~4 watchpoints (los `native-hook --hw` usan breakpoints de ejecución, otro banco, ~6); la tabla del agente, de 8 entradas, la comparten ambos. Necesita `perf`: el daemon lo habilita bajo demanda. Una escritura desde un hilo recién creado en sus primeros ~250 ms puede no verse.
 - **Nativo con `--poll ms`** (o sin opción): sondeo cada 100 ms por defecto, mínimo 20 ms, región <= 4 KiB. No ve escrituras intermedias entre dos sondeos y no da escritor. El primer sondeo emite una línea base. `--hw` y `--poll` son excluyentes.
 - MCP: `inspector_state` con `action` = `current`, `list`, `watch` (`target`, `initial`), `unwatch` (`target` = id), `frameworks` (`on`), `owner` (`obj`), `history`, `search`, `watch-native` (`target`, `len`, `hw`, `poll`). `watch`, `watch-native`, `unwatch` y `frameworks` no están en `--read-only`.
 
@@ -195,10 +195,10 @@ inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
 ```
 
 - `target`: `libx.so+0x10` (módulo + desplazamiento) o `0xDIRECCION` absoluta. `len` es posicional. `--hw` y `--poll` son excluyentes; sin ninguno, sondeo cada 100 ms.
-- **`--hw`**: watchpoint de hardware (`perf_event`, escritura). 1, 2, 4 u 8 bytes alineados. Cada cambio trae el **escritor** como `libx.so+0xOFF` (módulo y desplazamiento del código que escribió). Las ranuras de depuración de la CPU (~4) se comparten con `native-hook --hw`: si no queda ninguna libre, el error lo dice en español. El daemon activa `perf` al armar y lo restaura al salir.
+- **`--hw`**: watchpoint de hardware (`perf_event`, escritura). 1, 2, 4 u 8 bytes alineados. Cada cambio trae el **escritor** como `libx.so+0xOFF` (módulo y desplazamiento del código que escribió). Límites: ~4 watchpoints del CPU (`native-hook --hw` usa breakpoints de ejecución, otro banco, ~6) y la tabla del agente de 8 entradas, compartida por `state --hw` y `native-hook --hw`. Si no cabe, el error dice la causa: "las 8 ranuras de hardware del agente están ocupadas: quita alguna vigilancia --hw o native-hook --hw" o "el CPU no tiene más watchpoints libres (~4): quita alguna vigilancia --hw o usa --poll". El daemon activa `perf` al armar y lo restaura al salir.
 - **`--poll ms`**: un solo hilo del agente (`insp-statepoll`) lee todas las regiones (<= 4 KiB, mínimo 20 ms). Sin escritor (`""`); las escrituras intermedias entre dos lecturas no se ven. El primer valor leído (fase 0) es la línea base.
 - Los ids son `0x7100 + i` y no se reutilizan en una sesión; tope de 32 vigilancias nativas.
 - `state live` muestra el valor actual en hex (little-endian: un `uint32` 50 es `32000000`); `state history` agrega `diff`: los tramos que cambiaron (`off`, `old`, `new`). La vigilancia sobrevive a cortar el cliente: los cambios del corte llegan al reconectar.
 - Ejemplo con la fixture: el escenario `estado-nativo` loguea `estado-nativo dir=0x…` (la dirección de `fx_estado` en `libcronet_fx.so`) y escribe 1..50 cada 100 ms; `tools\e2e-state.ps1 -Fase 3` lo valida con sondeo (y con `-Hw` en un teléfono real).
-- Medido en el Redmi: `--hw` sobre `fx_estado` da valor final `32000000`, 50 cambios y escritor `libcronet_fx.so+0x1774`; con 4 vigilancias `--hw` armadas la quinta responde "el CPU no tiene más watchpoints libres (~4)…"; el hilo `insp-statepoll` con `--poll 100` queda en ~0 % de CPU en `top -H`. `perf_event_paranoid` vuelve a su valor al arrancar el siguiente daemon si el anterior murió sin salir (SIGTERM).
+- Medido en el Redmi: `--hw` sobre `fx_estado` da valor final `32000000`, 50 cambios y escritor `libcronet_fx.so+0x1774`; con 4 vigilancias `--hw` armadas la quinta fue rechazada (entonces con el texto anterior "sin ranura de depuración libre…"; los mensajes actuales de causa separada no se han ejecutado en un dispositivo, solo se prueban en host); el hilo `insp-statepoll` con `--poll 100` queda en ~0 % de CPU en `top -H`. `perf_event_paranoid` vuelve a su valor al arrancar el siguiente daemon si el anterior murió sin salir (SIGTERM).
 - Si el daemon se mata (SIGTERM), `perf_event_paranoid` queda en -1 hasta el próximo arranque del daemon: vuelve a arrancarlo (o reinicia el teléfono) para restaurarlo.
