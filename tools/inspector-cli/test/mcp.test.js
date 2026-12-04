@@ -576,6 +576,10 @@ test('inspector_state arma las líneas de cada acción', async () => {
   assert.equal(srv.lines.at(-1), `state ${PKG} live`);
   await call({ action: 'watch', target: 'com.x.S.*', initial: true });
   assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.S.%2A --initial`);
+  await call({ action: 'watch', target: 'com.app.Repo.cargar@return' });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.app.Repo.cargar%40return`);
+  await call({ action: 'watch', target: 'com.app.Repo.leer@return', sig: '(I)Ljava/lang/String;' });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.app.Repo.leer%40return --sig %28I%29Ljava%2Flang%2FString%3B`);
   await call({ action: 'history', target: 'com.x.S.f', obj: 3, after: 5, limit: 10 });
   assert.equal(srv.lines.at(-1), `state-history ${PKG} live com.x.S.f --obj 3 --after 5 --limit 10`);
   await call({ action: 'search', text: 'a b', ci: true });

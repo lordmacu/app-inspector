@@ -272,6 +272,10 @@ test('launch sin --wait no consulta sesiones', async () => {
 test('state arma las líneas de cada subcomando', async () => {
   await run(NV, 'state', PKG, 'watch', 'com.x.Sesion.*', '--initial');
   assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.Sesion.%2A --initial`);
+  await run(NV, 'state', PKG, 'watch', 'com.app.Repo.cargar@return');
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.app.Repo.cargar%40return`);
+  await run(NV, 'state', PKG, 'watch', 'com.app.Repo.leer@return', '--sig', '(I)Ljava/lang/String;');
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.app.Repo.leer%40return --sig %28I%29Ljava%2Flang%2FString%3B`);
   await run(NV, 'state', PKG, 'unwatch', 'com.x.Sesion.token');  assert.equal(srv.lines.at(-1), `state ${PKG} unwatch com.x.Sesion.token`);
   await run(NV, 'state', PKG, 'watch-native', 'libx.so+0x10', '4', '--hw'); assert.equal(srv.lines.at(-1), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
   await run(NV, 'state', PKG, 'watch-native', '0x7f12', '64', '--poll', '50'); assert.equal(srv.lines.at(-1), `state ${PKG} watch-native 0x7f12 64 --poll 50`);

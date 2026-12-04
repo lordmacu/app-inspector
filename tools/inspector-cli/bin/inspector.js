@@ -52,7 +52,7 @@ function plan(cmd, a, rawRest) {
       switch (sub) {
         case 'current': return ops.stateCurrent(pkg, sess);
         case 'list': return ops.stateList(pkg);
-        case 'watch': return ops.stateWatch(pkg, arg('<clase.campo|patrón> [--initial]'), { initial: a.flags.has('initial') });
+        case 'watch': return ops.stateWatch(pkg, arg('<Clase.campo|patrón|Clase.método@return> [--initial] [--sig <firma JNI>]'), { initial: a.flags.has('initial'), sig: a.o.sig });
         case 'watch-native': {
           const len = rest[2]; if (len === undefined) throw usage('uso: inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]');
           return ops.stateWatchNative(pkg, arg('<mód+0xOFF|0xADDR> <len>'), len, { hw: a.flags.has('hw'), poll: a.o.poll });
