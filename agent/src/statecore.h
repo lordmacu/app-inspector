@@ -15,6 +15,9 @@ constexpr uint32_t kStatePerSec = 50;
 constexpr uint64_t kStateWindowNs = 1000000000ull;
 constexpr size_t kStateKeys = 4096;      // (vigilancia, objeto, campo) seguidos a la vez
 constexpr uint32_t kStateMaxStr = 4096;  // tope de STRING/BYTES de un valor de estado
+// shortcut: con --full el valor llega hasta 64 KiB (el tope por valor del agente, kMaxMaxStr; cabe en el ring de ganchos
+// de 256 KiB), no 1 MiB: subirlo exigiria agrandar los rings. El Inspector lo sirve por trozos (state-value).
+constexpr uint32_t kStateFullMax = 64 * 1024;
 constexpr int kStateBucketBits = 13;     // cubetas del indice del agrupador: 2x las claves (cadenas cortas)
 constexpr size_t kStateBuckets = size_t(1) << kStateBucketBits;
 size_t stateKeyBucket(uint16_t watch, uint64_t obj, uint64_t field);  // cubeta de (vigilancia, objeto, campo)

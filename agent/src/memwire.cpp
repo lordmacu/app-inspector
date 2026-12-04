@@ -52,6 +52,7 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     case CMD_ALLOC_STOP: ok = true; break;
     case CMD_MODULES: ok = true; break;
     case CMD_NATIVE_READ: ok = r.u64(out.handle) && r.u32(out.max); break;  // handle = direccion, max = largo
+    case CMD_HANDLE_READ: ok = r.u64(out.handle) && r.u32(out.from) && r.u32(out.max); break;  // from = offset, max = len
     case CMD_NATIVE_FIND: {
       uint16_t m = 0, len = 0;
       ok = r.u16(m) && r.str(out.classSig, 128) && r.u16(len) && len >= 1 && len <= kMaxTextPattern && len <= n - r.off;  // classSig = modulo

@@ -80,6 +80,11 @@ constexpr uint8_t CMD_NATIVE_HOOK_LIST = 0x9E;  // u32 reqId
 // Estado en vivo (docs/protocol.md): STATE_WATCH u32 reqId, u8 tipo, ... ; STATE_UNWATCH u32 reqId, u16 watchId;
 // STATE_FRAMEWORKS u32 reqId, u8 on (0|1): enciende o apaga los ganchos de categoria state (contenedores estandar).
 constexpr uint8_t CMD_STATE_WATCH = 0x9F, CMD_STATE_UNWATCH = 0xA0, CMD_STATE_FRAMEWORKS = 0xA1;
+// Lectura por rangos de un handle (String/byte[]/char[]/arreglo primitivo), sin el recorte de 8 KB: llega al hilo de
+// memoria. CMD_HANDLE_READ: u32 reqId, u64 handle, u32 offset, u32 len (<= 16384). Respuesta MSG_HANDLE_BYTES:
+// u32 reqId, u8 kind (0 String utf-8, 1 byte[], 2 char[] utf-16le, 3 otro arreglo primitivo le), u64 total, u32 off, u32 n, n bytes.
+constexpr uint8_t CMD_HANDLE_READ = 0xA2;
+constexpr uint8_t MSG_HANDLE_BYTES = 0x1C;
 // 256 = vigila campos, 512 = acepta los comandos, 1024 = acepta STATE_FRAMEWORKS (motor de ganchos dinamicos listo)
 constexpr uint32_t CAP_STATE = 256, CAP_STATE_CMDS = 512, CAP_STATE_FW = 1024;
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
