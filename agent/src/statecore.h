@@ -1,0 +1,65 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace insp {
+
+constexpr uint32_t kStatePerSec = 50;
+constexpr uint64_t kStateWindowNs = 1000000000ull;
+constexpr size_t kStateKeys = 1024;      // (vigilancia, objeto) seguidos a la vez
+constexpr uint32_t kStateMaxStr = 4096;  // tope de STRING/BYTES de un valor de estado
+
+// HOOK completo: n++ (offset 28) y largo corregido.
+void hookFrameAppendInt(std::vector<uint8_t>& f, int32_t v);
+void hookFrameAppendString(std::vector<uint8_t>& f, std::string_view s);
+
+struct WatchKey { std::string a, b, c; };  // campo: (clase, campo, firma); nativo: (modulo, valor, modo)
+
+class StateWatchTable {  // ids estables; una baja deja la entrada inactiva
+ public:
+  enum class Add { Existing, Reactivated, Added, Full };
+  StateWatchTable(uint16_t base, size_t max) : base_(base), max_(max) {}
+  Add add(const WatchKey& k, uint16_t& wireId);
+  bool remove(uint16_t wireId);  // false si no existe o ya estaba inactiva
+  const WatchKey* key(uint16_t wireId) const;
+  bool active(uint16_t wireId) const;
+
+ private:
+  struct E { WatchKey k; bool active; };
+  uint16_t base_;
+  size_t max_;
+  std::deque<E> e_;
+};
+
+using StateSink = std::function<bool(const uint8_t*, size_t)>;
+
+class StateCoalescer {
+ public:
+  // f = HOOK completo SIN agrupados; agrega el INT y lo emite por sink (o lo guarda como pendiente).
+  // false: tabla llena (el llamador cuenta el descarte).
+  bool offer(uint16_t watch, uint64_t obj, uint64_t nowNs, std::vector<uint8_t>& f, const StateSink& sink);
+  void flush(uint64_t nowNs, const StateSink& sink);       // emisor, cada vuelta
+  void flushWatch(uint16_t watch, const StateSink& sink);  // al quitar una vigilancia
+
+ private:
+  struct Slot {
+    bool used = false;
+    uint16_t watch = 0;
+    uint64_t obj = 0, winStart = 0, lastNs = 0;
+    uint32_t count = 0, pendN = 0;
+    std::vector<uint8_t> pending;
+  };
+  Slot* find(uint16_t watch, uint64_t obj, uint64_t now);
+  std::mutex mu_;  // el sink se llama bajo el candado: debe ser no bloqueante (emit lo es)
+  std::vector<Slot> slots_ = std::vector<Slot>(kStateKeys);
+};
+
+StateCoalescer& stateCoalescer();
+
+}  // namespace insp

@@ -1,0 +1,138 @@
+#include "statecore.h"
+
+#include <atomic>
+#include <cstring>
+
+#include "emitter.h"
+#include "statewatch.h"
+
+namespace insp {
+
+namespace {
+constexpr size_t kNOff = 28;  // u32 len | type | ts 8 | tid 4 | hookId 2 | fase 1 | obj 8 | n
+void put32(std::vector<uint8_t>& f, uint32_t v) { for (int i = 0; i < 4; i++) f.push_back(uint8_t(v >> (8 * i))); }
+void fix(std::vector<uint8_t>& f) {
+  if (f.size() <= kNOff) return;
+  f[kNOff]++;
+  uint32_t len = uint32_t(f.size() - 4);
+  for (int i = 0; i < 4; i++) f[i] = uint8_t(len >> (8 * i));
+}
+std::atomic<bool (*)(const uint8_t*, size_t)> gEmitOverride{nullptr};
+}  // namespace
+
+void hookFrameAppendInt(std::vector<uint8_t>& f, int32_t v) {
+  f.push_back(0x02);
+  put32(f, uint32_t(v));
+  fix(f);
+}
+
+void hookFrameAppendString(std::vector<uint8_t>& f, std::string_view s) {
+  f.push_back(0x08);
+  f.push_back(0x00);
+  put32(f, uint32_t(s.size()));
+  f.insert(f.end(), s.begin(), s.end());
+  fix(f);
+}
+
+bool stateEmitHooks(const uint8_t* frame, size_t n) {
+  if (auto fn = gEmitOverride.load(std::memory_order_acquire)) return fn(frame, n);
+  return emit(frame, n, Channel::Hooks);
+}
+void stateSetEmitHooksForTest(bool (*fn)(const uint8_t*, size_t)) { gEmitOverride.store(fn, std::memory_order_release); }
+
+StateWatchTable::Add StateWatchTable::add(const WatchKey& k, uint16_t& wireId) {
+  for (size_t i = 0; i < e_.size(); i++) {
+    if (e_[i].k.a == k.a && e_[i].k.b == k.b && e_[i].k.c == k.c) {
+      wireId = uint16_t(base_ + i);
+      if (e_[i].active) return Add::Existing;
+      e_[i].active = true;
+      return Add::Reactivated;
+    }
+  }
+  if (e_.size() >= max_) return Add::Full;
+  e_.push_back({k, true});
+  wireId = uint16_t(base_ + e_.size() - 1);
+  return Add::Added;
+}
+
+bool StateWatchTable::remove(uint16_t id) {
+  if (id < base_ || size_t(id - base_) >= e_.size() || !e_[id - base_].active) return false;
+  e_[id - base_].active = false;
+  return true;
+}
+const WatchKey* StateWatchTable::key(uint16_t id) const {
+  return (id < base_ || size_t(id - base_) >= e_.size()) ? nullptr : &e_[id - base_].k;
+}
+bool StateWatchTable::active(uint16_t id) const {
+  return id >= base_ && size_t(id - base_) < e_.size() && e_[id - base_].active;
+}
+
+// shortcut: busqueda lineal de 1024 lugares; pasar a hash si el perfil lo pide
+StateCoalescer::Slot* StateCoalescer::find(uint16_t watch, uint64_t obj, uint64_t now) {
+  Slot* freeSlot = nullptr;
+  for (Slot& s : slots_) {
+    if (s.used) { if (s.watch == watch && s.obj == obj) return &s; }
+    else if (!freeSlot) freeSlot = &s;
+  }
+  if (!freeSlot) return nullptr;
+  freeSlot->used = true; freeSlot->watch = watch; freeSlot->obj = obj;
+  freeSlot->winStart = now; freeSlot->lastNs = now;  // la ventana abre al reservar el lugar
+  freeSlot->count = 0; freeSlot->pendN = 0;
+  return freeSlot;
+}
+
+bool StateCoalescer::offer(uint16_t watch, uint64_t obj, uint64_t now, std::vector<uint8_t>& f, const StateSink& sink) {
+  std::lock_guard<std::mutex> g(mu_);
+  Slot* s = find(watch, obj, now);
+  if (!s) return false;
+  if (now - s->winStart >= kStateWindowNs) {  // ventana nueva: antes, la pendiente de la anterior
+    if (s->pendN) {
+      hookFrameAppendInt(s->pending, int32_t(s->pendN - 1));
+      sink(s->pending.data(), s->pending.size());
+      s->pendN = 0;
+    }
+    s->winStart = now;
+    s->count = 0;
+  }
+  s->lastNs = now;
+  if (s->count < kStatePerSec) {
+    s->count++;
+    hookFrameAppendInt(f, 0);
+    return sink(f.data(), f.size());
+  }
+  s->pending.assign(f.begin(), f.end());  // solo la ultima; las anteriores quedan contadas
+  s->pendN++;
+  return true;
+}
+
+void StateCoalescer::flush(uint64_t now, const StateSink& sink) {
+  std::lock_guard<std::mutex> g(mu_);
+  for (Slot& s : slots_) {
+    if (!s.used) continue;
+    if (s.pendN && now - s.winStart >= kStateWindowNs) {
+      hookFrameAppendInt(s.pending, int32_t(s.pendN - 1));
+      sink(s.pending.data(), s.pending.size());
+      s.pendN = 0; s.winStart = now; s.count = 1;
+    } else if (!s.pendN && now - s.lastNs >= 2 * kStateWindowNs) s.used = false;
+  }
+}
+
+void StateCoalescer::flushWatch(uint16_t watch, const StateSink& sink) {
+  std::lock_guard<std::mutex> g(mu_);
+  for (Slot& s : slots_) {
+    if (!s.used || s.watch != watch) continue;
+    if (s.pendN) {
+      hookFrameAppendInt(s.pending, int32_t(s.pendN - 1));
+      sink(s.pending.data(), s.pending.size());
+      s.pendN = 0;
+    }
+    s.used = false;
+  }
+}
+
+StateCoalescer& stateCoalescer() {
+  static StateCoalescer c;
+  return c;
+}
+
+}  // namespace insp

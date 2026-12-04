@@ -39,6 +39,7 @@ std::atomic<uint64_t> gNoRingDropped[2];  // por canal (indice = Channel)
 std::atomic<uint64_t> gDropWhy[static_cast<int>(DropWhy::Count)];
 std::atomic<void (*)()> gTick{nullptr};
 std::atomic<void (*)(std::vector<uint8_t>&)> gCaptureSummaries{nullptr};
+std::atomic<void (*)(std::vector<uint8_t>&)> gStateFlush{nullptr};
 
 thread_local bool tDead;  // trivial: sigue valido despues de los destructores del hilo
 
@@ -489,6 +490,7 @@ void emitterSetTick(void (*fn)()) noexcept { gTick.store(fn, std::memory_order_r
 void emitterSetCaptureSummaries(void (*fn)(std::vector<uint8_t>& out)) noexcept {
   gCaptureSummaries.store(fn, std::memory_order_release);
 }
+void emitterSetStateFlush(void (*fn)(std::vector<uint8_t>& out)) noexcept { gStateFlush.store(fn, std::memory_order_release); }
 
 bool emit(const uint8_t* frame, size_t n, Channel ch) noexcept {
   if (tDead) { countDropped(ch, DropWhy::NoRing); return false; }
@@ -587,6 +589,7 @@ void emitterLoop(uint32_t pid, std::string process, const std::atomic<bool>* cap
 
       // Resumenes de las capturas (a lo sumo uno por segundo y gancho), detras de lo drenado de los rings.
       if (auto fn = gCaptureSummaries.load(std::memory_order_acquire)) fn(chunk);
+      if (auto fn = gStateFlush.load(std::memory_order_acquire)) fn(chunk);
 
       // Cliente lento: con lo pendiente por encima del tope no se agrega mas traza (se cuenta como descartada) y las respuestas
       // adelantan a los datos encolados. El envio nunca bloquea.

@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(inspector SHARED src/agent.cpp src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/values.cpp
-  src/emitter.cpp src/server.cpp src/dexscan.cpp src/hooktable.cpp src/hooks.cpp src/events.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/nativescan.cpp src/nativemem.cpp src/nativeops.cpp src/memwire.cpp src/statewire.cpp src/ivwire.cpp src/apiwire.cpp src/classfind.cpp src/ivnet.cpp src/netcore.cpp src/urlpattern.cpp src/httpsniff.cpp src/netserve.cpp
+  src/emitter.cpp src/server.cpp src/dexscan.cpp src/hooktable.cpp src/hooks.cpp src/events.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/nativescan.cpp src/nativemem.cpp src/nativeops.cpp src/memwire.cpp src/statewire.cpp src/statecore.cpp src/ivwire.cpp src/apiwire.cpp src/classfind.cpp src/ivnet.cpp src/netcore.cpp src/urlpattern.cpp src/httpsniff.cpp src/netserve.cpp
   src/classreg.cpp src/heapcore.cpp src/handles.cpp src/heap.cpp src/memthread.cpp src/alloc.cpp src/textscan.cpp src/layoutcache.cpp src/objcopy_jni.cpp
   src/apimethods.cpp src/argcheck.cpp src/apicall.cpp src/mainrun.cpp src/bpmux.cpp src/ivcond.cpp src/ivvalue.cpp src/ivrules.cpp src/ivstate.cpp src/steps.cpp src/park.cpp src/ivbreak.cpp src/sslhook.cpp src/sslpreview.cpp src/elfsym.cpp src/elfgot.cpp src/memcap.cpp src/memcapfilter.cpp src/nettls.cpp src/nettlsemit.cpp src/nativehook.cpp src/nativehookspec.cpp src/nativehookhw_spec.cpp src/nativehookhw.cpp)
 target_include_directories(inspector PRIVATE include src)
@@ -21,13 +21,13 @@ target_compile_options(inspector PRIVATE -O2)
 
 if(INSPECTOR_TESTS)
   add_executable(agent_tests test/test_main.cpp test/sig_test.cpp test/filter_test.cpp test/wire_test.cpp test/ring_test.cpp
-    test/options_test.cpp test/emitter_test.cpp test/preset_test.cpp test/dexscan_test.cpp test/hooktable_test.cpp test/budget_test.cpp test/hookstate_test.cpp test/fieldcache_test.cpp test/server_test.cpp test/hookspec_test.cpp test/launchcfg_test.cpp test/nativescan_test.cpp test/nativemem_test.cpp test/memwire_test.cpp test/statewire_test.cpp
+    test/options_test.cpp test/emitter_test.cpp test/preset_test.cpp test/dexscan_test.cpp test/hooktable_test.cpp test/budget_test.cpp test/hookstate_test.cpp test/fieldcache_test.cpp test/server_test.cpp test/hookspec_test.cpp test/launchcfg_test.cpp test/nativescan_test.cpp test/nativemem_test.cpp test/memwire_test.cpp test/statewire_test.cpp test/statecore_test.cpp
     test/classreg_test.cpp test/heapcore_test.cpp test/memslot_test.cpp test/memthread_test.cpp test/alloc_test.cpp test/textscan_test.cpp
     test/objcopy_test.cpp test/ratelimit_test.cpp test/layoutcache_test.cpp test/hookcat_test.cpp
     test/ivwire_test.cpp test/ivcond_test.cpp test/urlpattern_test.cpp test/httpsniff_test.cpp test/netserve_test.cpp test/netcore_test.cpp test/steps_test.cpp test/park_test.cpp test/apiwire_test.cpp test/classfind_test.cpp
     test/callslot_test.cpp test/argcheck_test.cpp test/apimethods_test.cpp test/bpmux_test.cpp test/ivstate_test.cpp test/ivvalue_test.cpp test/sslpreview_test.cpp test/elfsym_test.cpp test/nettls_test.cpp test/nativehookspec_test.cpp test/nativehookhw_spec_test.cpp test/memcapfilter_test.cpp test/memcaphook_test.cpp test/elfgot_test.cpp test/nativeops_test.cpp
     src/sig.cpp src/filter.cpp src/wire.cpp src/options.cpp src/emitter.cpp src/server.cpp
-    src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/nativescan.cpp src/nativemem.cpp src/memwire.cpp src/statewire.cpp src/classreg.cpp src/heapcore.cpp src/alloc.cpp src/textscan.cpp src/layoutcache.cpp src/nativehookspec.cpp src/nativehookhw_spec.cpp
+    src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/nativescan.cpp src/nativemem.cpp src/memwire.cpp src/statewire.cpp src/statecore.cpp src/classreg.cpp src/heapcore.cpp src/alloc.cpp src/textscan.cpp src/layoutcache.cpp src/nativehookspec.cpp src/nativehookhw_spec.cpp
     src/ivwire.cpp src/ivcond.cpp src/urlpattern.cpp src/httpsniff.cpp src/netserve.cpp src/netcore.cpp src/steps.cpp src/park.cpp src/apiwire.cpp src/classfind.cpp
     src/argcheck.cpp src/apimethods.cpp src/bpmux.cpp src/ivstate.cpp src/ivvalue.cpp src/sslpreview.cpp src/elfsym.cpp src/nettls.cpp src/memcapfilter.cpp src/elfgot.cpp src/nativeops.cpp)
   target_include_directories(agent_tests PRIVATE src include third_party)
