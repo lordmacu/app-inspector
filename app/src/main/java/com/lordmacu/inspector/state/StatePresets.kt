@@ -22,12 +22,13 @@ object StatePresets {
 
     /** Sin mapping, las líneas reales; con él, ofuscadas (clase fuera del mapping = no renombrada = línea real). */
     fun plan(d: Deobfuscator?): Plan {
-        val lines = LinkedHashSet<String>(CANDIDATES)
+        // Con mapping, la linea real de una clase renombrada no se emite (nunca cargaria y gastaria un hueco de gancho).
+        val lines = LinkedHashSet<String>(if (d == null) CANDIDATES else emptyList())
         val skipped = ArrayList<String>()
         if (d != null) for (c in CANDIDATES) {
             val f = c.split('|')
             if (d.isRemoved(f[0])) { skipped.add("${f[4]}: ${f[0]} quitada por R8"); continue }
-            if (d.obfClass(f[0]) == null) continue
+            if (d.obfClass(f[0]) == null) { lines.add(c); continue } // fuera del mapping = no renombrada: vale la real
             val obf = translate(f, d)
             if (obf != null) { lines.add(obf); continue }
             skipped.add("${f[4]}: ${f[0]}.${f[1]} " + if (d.isInlined(f[0], f[1], f[2])) "inlineado por R8" else "no está en el mapping")

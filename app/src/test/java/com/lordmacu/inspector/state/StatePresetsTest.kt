@@ -20,6 +20,8 @@ class StatePresetsTest {
         assertTrue(p.lines.toString(), p.lines.contains("La/b;|d|(Ljava/lang/Object;Ljava/lang/Object;)Z|state|state.flow|arg1,this|"))
         assertTrue(p.lines.toString(), p.lines.contains("Landroidx/lifecycle/MutableLiveData;|setValue|(Ljava/lang/Object;)V|state|state.livedata|arg0,this|"))
         assertTrue(p.skipped.isEmpty())
+        // la clase renombrada no deja su linea real (nunca cargaria y contaria como "no encontrado")
+        assertTrue(p.lines.toString(), p.lines.none { it.startsWith("Lkotlinx/coroutines/flow/StateFlowImpl;") })
     }
 
     @Test fun inlinedMutableLiveDataFallsBackToLiveData() {

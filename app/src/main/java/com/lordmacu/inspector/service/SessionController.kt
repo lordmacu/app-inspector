@@ -292,15 +292,18 @@ class SessionController(
                 true
             }
             var fwReq = 0
+            var fwSkipped = 0
             fun setFw(text: String?) = update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(stateFrameworks = text) }
             // 0xA1 y, si responde, el HOOKS_ADD de los presets (P24: en ese orden); apagar solo manda 0xA1 (el HOOKS_ADD es idempotente).
             val stateFw: suspend (Boolean) -> String? = fw@{ on ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@fw null
-                val lines = StatePresets.plan(d).lines
+                val fp = StatePresets.plan(d)
+                val lines = fp.lines
                 try { rpc.stateFrameworks(on) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     return@fw "Contenedores: ${e.message ?: "error"}".also { setFw(it) }
                 }
                 if (!on) { setFw(null); return@fw "Contenedores: apagados" }
+                fwSkipped = fp.skipped.size
                 val req = reqIds.incrementAndGet().also { fwReq = it }
                 outbox.trySend {
                     try { l.send(Commands.hooksAdd(req, lines)) } catch (e: Exception) { setFw("Contenedores: No se pudieron mandar los ganchos (${e.message})") }
@@ -367,7 +370,7 @@ class SessionController(
                         }
                     }
                     m is AgentMessage.HooksResult && fwReq != 0 && m.reqId == fwReq ->
-                        setFw(hooksSummary(m, fwPlan.skipped.size, "Contenedores", "no encontrado (sin mapping o la app no lo usa)", "no encontrados (sin mapping o la app no lo usa)"))
+                        setFw(hooksSummary(m, fwSkipped, "Contenedores", "no encontrado (sin mapping o la app no lo usa)", "no encontrados (sin mapping o la app no lo usa)"))
                     m is AgentMessage.HooksResult && m.reqId == hooksReq -> {
                         // Solo la porción de pantallas: las líneas async.co.* van al final del mismo HOOKS_ADD y no son pantallas.
                         val text = hooksSummary(m.copy(results = m.results.take(screenPlan.lines.size)), screenPlan.skipped.size)
