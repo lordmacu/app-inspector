@@ -86,6 +86,25 @@ std::string stateMethodTextFromSig(std::string_view classSig, std::string_view m
   return s + "." + std::string(method);
 }
 
+void stateHookHead(WireWriter& w, uint64_t ts, uint32_t tid, uint16_t watchId, uint8_t phase, uint64_t objId) {
+  w.begin(MSG_HOOK); w.u64(ts); w.u32(tid); w.u16(watchId); w.u8(phase); w.u64(objId); w.u8(4);
+}
+
+void stateHookTail(WireWriter& w, std::string_view field, const char* ownerSig, uint32_t ownerHash, std::string_view writer) {
+  w.valueString(field, kStateMaxStr);
+  if (ownerSig) w.valueObject(ownerSig, ownerHash);
+  else w.valueNull();
+  w.valueString(writer, kStateMaxStr);
+  w.end();
+}
+
+void stateHookSetWatch(std::vector<uint8_t>& f, uint16_t watchId) {
+  constexpr size_t kIdOff = 17;  // u32 len | type | ts 8 | tid 4 | hookId 2
+  if (f.size() < kIdOff + 2) return;
+  f[kIdOff] = uint8_t(watchId);
+  f[kIdOff + 1] = uint8_t(watchId >> 8);
+}
+
 StateWatchTable::Add StateWatchTable::add(const WatchKey& k, uint16_t& wireId) {
   for (size_t i = 0; i < e_.size(); i++) {
     if (e_[i].k.a == k.a && e_[i].k.b == k.b && e_[i].k.c == k.c) {

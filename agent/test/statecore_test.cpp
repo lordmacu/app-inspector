@@ -172,7 +172,58 @@ TEST_CASE("estado: una vigilancia pendiente tras contarla se reescanea (carrera 
   CHECK_FALSE(stateNeedsRescan(1));
 }
 
-TEST_CASE("estado: una vigilancia pendiente tras contarla se reescanea (carrera con ClassPrepare)") {
-  CHECK(stateNeedsRescan(0));
-  CHECK_FALSE(stateNeedsRescan(1));
+namespace {
+struct Grab {
+  std::vector<std::vector<uint8_t>> out;
+  StateSink sink() { return [this](const uint8_t* p, size_t n) { out.emplace_back(p, p + n); return true; }; }
+};
+}  // namespace
+
+TEST_CASE("estado: HOOK de un cambio de campo de instancia = [nuevo, campo, dueño, escritor] + agrupados del agrupador") {
+  std::vector<uint8_t> f; WireWriter w(f);
+  stateHookHead(w, 1, 2, 0x7000, 1, 5);
+  w.valueInt(7);  // lo que writeReturn escribe para un int
+  stateHookTail(w, "n", "La;", 0x10, "a.B.m");
+  StateCoalescer co; Grab g;
+  REQUIRE(co.offer(0x7000, 5, 100, f, g.sink()));
+  REQUIRE(g.out.size() == 1);
+  CHECK(g.out[0] == hex("41000000 08 0100000000000000 02000000 0070 01 0500000000000000 05 02 07000000"
+                        " 08 00 01000000 6e 09 03000000 4c613b 10000000 08 00 05000000 612e422e6d 02 00000000"));
+}
+
+TEST_CASE("estado: lectura inicial de un estatico = fase 0, objeto 0, dueño NULL, escritor vacio") {
+  std::vector<uint8_t> f; WireWriter w(f);
+  stateHookHead(w, 1, 2, 0x7001, 0, 0);
+  w.valueInt(3);
+  stateHookTail(w, "s", nullptr, 0, "");
+  StateCoalescer co; Grab g;
+  REQUIRE(co.offer(0x7001, 0, 100, f, g.sink()));
+  REQUIRE(g.out.size() == 1);
+  CHECK(g.out[0] == hex("31000000 08 0100000000000000 02000000 0170 00 0000000000000000 05 02 03000000"
+                        " 08 00 01000000 73 01 08 00 00000000 02 00000000"));
+}
+
+TEST_CASE("estado: dos vigilancias del mismo campo = una copia por vigilancia (hookId propio), cada una con su agrupado") {
+  std::vector<uint8_t> f; WireWriter w(f);
+  stateHookHead(w, 1, 2, 0x7000, 1, 9);
+  w.valueInt(1);
+  stateHookTail(w, "n", "La;", 3, "a.B.m");
+  std::vector<uint8_t> c(f);
+  stateHookSetWatch(c, 0x7001);
+  StateCoalescer co; Grab g;
+  REQUIRE(co.offer(0x7001, 9, 100, c, g.sink()));
+  REQUIRE(co.offer(0x7000, 9, 100, f, g.sink()));
+  REQUIRE(g.out.size() == 2);
+  CHECK(g.out[0][17] == 0x01); CHECK(g.out[0][18] == 0x70);
+  CHECK(g.out[1][17] == 0x00); CHECK(g.out[1][18] == 0x70);
+  g.out[0][17] = 0x00;
+  CHECK(g.out[0] == g.out[1]);
+  CHECK(g.out[0][28] == 5);
+}
+
+TEST_CASE("estado: la lectura inicial solo con flag 1, alta nueva o reactivada y algo armado") {
+  CHECK(stateWantsInitial(STATE_FLAG_INITIAL, true, 1));
+  CHECK_FALSE(stateWantsInitial(0, true, 1));
+  CHECK_FALSE(stateWantsInitial(STATE_FLAG_INITIAL, false, 1));  // ya existia: no se relee
+  CHECK_FALSE(stateWantsInitial(STATE_FLAG_INITIAL, true, 0));   // clase sin cargar: no hay que leer
 }

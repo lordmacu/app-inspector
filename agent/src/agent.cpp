@@ -418,6 +418,18 @@ struct ExcStat {
 };
 int gExcThrowHook = -1, gExcCatchHook = -1;
 
+// Estado en vivo (statewatch.cpp): cada escritura de un campo vigilado. Un disparo perdido deja mal el valor actual: se cuenta.
+void JNICALL onFieldModification(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jclass fk, jobject o,
+                                 jfieldID f, char type, jvalue v) {
+  if (!active()) return;
+  if (tBusy || threadExiting()) { countDropped(Channel::Hooks, DropWhy::Busy); return; }
+  BusyGuard busy;
+  try {
+    announceThread(ti, jni, th);
+    stateOnFieldModification(ti, jni, m, loc, fk, o, f, type, v);
+  } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
+}
+
 void JNICALL onException(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jobject ex, jmethodID, jlocation) {
   if (tBusy || threadExiting() || !active()) return;
   BusyGuard busy;
@@ -1054,6 +1066,7 @@ bool commonInit(JavaVM* vm, char* options, bool live) {
   cb.ThreadEnd = onThreadEnd;
   cb.SingleStep = onSingleStep;  // fase 7: habilitado por hilo solo mientras avanza paso a paso
   cb.VMObjectAlloc = onVMObjectAlloc;  // habilitado solo durante una corrida (alloc.cpp)
+  cb.FieldModification = onFieldModification;  // habilitado solo mientras haya campos vigilados (statewatch.cpp)
   gTi->SetEventCallbacks(&cb, sizeof cb);
   gActivePid = getpid();
   if (!live) gTi->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_INIT, nullptr);  // en attach ya disparó

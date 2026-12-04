@@ -37,6 +37,15 @@ void stateHookDefFrame(std::vector<uint8_t>& out, uint16_t wireId, const std::st
 // "estado: vigilancia 0x7000 Lx/Y;.f <que> (n campos)"; que = "instalada" | "pendiente hasta ClassPrepare" | "quitada".
 std::string stateWatchLogLine(uint16_t wireId, const std::string& name, const char* what, size_t nFields);
 std::string stateMethodTextFromSig(std::string_view classSig, std::string_view method);  // "La/b/C;","m" -> "a.b.C.m"
+// HOOK de estado SIN agrupados (el INT lo agrega StateCoalescer::offer): [nuevo, STRING campo, OBJECT dueño | NULL,
+// STRING escritor]. Head abre la trama (n = 4; fase 1 = cambio, 0 = lectura inicial); el llamador escribe el valor nuevo
+// (writeReturn) y Tail cierra. ownerSig nullptr = campo estatico (dueño NULL, objId 0).
+void stateHookHead(WireWriter& w, uint64_t ts, uint32_t tid, uint16_t watchId, uint8_t phase, uint64_t objId);
+void stateHookTail(WireWriter& w, std::string_view field, const char* ownerSig, uint32_t ownerHash, std::string_view writer);
+void stateHookSetWatch(std::vector<uint8_t>& f, uint16_t watchId);  // copia por vigilancia: reescribe el hookId
+inline bool stateWantsInitial(uint8_t flags, bool newWatch, size_t armedCount) {
+  return (flags & STATE_FLAG_INITIAL) && newWatch && armedCount > 0;
+}
 
 // ---- JVMTI (solo en la lib `inspector`) ----
 void stateInit(jvmtiEnv* ti, bool canFieldMod);  // VMInit: registra el flush en el emisor; habilita ClassPrepare
@@ -47,5 +56,10 @@ StateReply stateUnwatch(jvmtiEnv* ti, JNIEnv* jni, uint16_t watchId);
 void stateWatchCfg(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines);
 void stateOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 std::string stateMethodText(jvmtiEnv* ti, jmethodID m);  // "a.b.C.m" (escritor)
+// Etiqueta JVMTI del objeto; si no tenia, una nueva que NO se anota en handles (no se borra al irse el cliente). 0 si falla.
+jlong stateTag(jvmtiEnv* ti, jobject o);
+// Callback FieldModification (hilo de la app, ya con BusyGuard): un HOOK fase 1 por vigilancia que mira ese campo.
+void stateOnFieldModification(jvmtiEnv* ti, JNIEnv* jni, jmethodID m, jlocation loc, jclass fieldClass,
+                              jobject o, jfieldID f, char type, jvalue v);
 
 }  // namespace insp
