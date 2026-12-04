@@ -785,6 +785,21 @@ class DaemonLogicTest {
         assertTrue("orden: ${sh.cmds}", socketCat < sh.cmds.indexOfLast { it == listOf("rm", "-f", link) } && socketCat < sh.cmds.indexOfLast { it == listOf("rm", "-f", staged) })
     }
 
+    /**
+     * Con `ro.debuggable=0` el bind no se intenta (API 29-32: la comprobación de AMS corre en un hilo de system_server sin catch y
+     * lo tumba; API 33+: AMS la ignora y la app arranca sin agente): se usa el attach tardío de siempre, con su toggle de ro.debuggable.
+     */
+    @Test fun physicalWithoutDebuggableNeverBindsAndUsesLateAttach() {
+        for (sdk in listOf("31", "33")) {
+            val sh = physical("0", over = { if (it[0] == "getprop" && it[1] == "ro.build.version.sdk") ShellResult(0, sdk + "\n") else null })
+            assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+            assertTrue("API $sdk: ${sh.cmds}", sh.cmds.none { it.contains("--attach-agent-bind") })
+            assertTrue(sh.cmds.contains(listOf("am", "start", "-n", "com.x/.Main")))
+            assertEquals("77", sh.cmds.single { it.contains("attach-agent") }[3])
+            assertTrue(sh.cmds.contains(listOf("resetprop", "ro.debuggable", "1")) && sh.cmds.contains(listOf("resetprop", "ro.debuggable", "0")))
+        }
+    }
+
     /** Si `am start --attach-agent-bind` falla (opción desconocida o proceso no depurable), sigue el attach tardío de siempre. */
     @Test fun physicalBindFailureFallsBackToLateAttach() {
         val sh = physical("1", over = {

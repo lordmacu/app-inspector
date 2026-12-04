@@ -19,8 +19,13 @@ object StealthLaunch {
         return hw.contains("ranchu") || hw.contains("goldfish")
     }
 
-    /** `am start --attach-agent-bind` existe desde API 28: adjuntar en bindApplication, antes del código de la app. */
-    fun bindAttach(shell: Shell): Boolean = (shell.run("getprop", "ro.build.version.sdk").out.trim().toIntOrNull() ?: 0) >= 28
+    /**
+     * Adjuntar en bindApplication (`am start --attach-agent-bind`, API 28+) solo con `ro.debuggable=1`. Sin él, AMS rechaza el agente de
+     * una app no depurable de una forma que no se puede atrapar (API 29-32: excepción en un hilo de system_server, que se reinicia;
+     * API 33+: lo ignora y la app arranca sin agente): ahí se usa el attach tardío, con su propio toggle de ro.debuggable.
+     */
+    fun bindAttach(shell: Shell): Boolean =
+        (shell.run("getprop", "ro.build.version.sdk").out.trim().toIntOrNull() ?: 0) >= 28 && shell.run("getprop", "ro.debuggable").out.trim() == "1"
 
     /**
      * true si la app resuelve a un ABI de 32 bits (`primaryCpuAbi` de `dumpsys package`): no hay agente para ella.
