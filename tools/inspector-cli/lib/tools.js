@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops, enc, encText, encIv, unavailableOf, launchAndWait } from './ops.js';
+import { ops, enc, encText, encIv, unavailableOf, withSearchHint, launchAndWait } from './ops.js';
 import { InspectorError, listDevices } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
@@ -24,7 +24,7 @@ const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const DEST = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
-// ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (e.unsupported si el comando no existe en esta versión)
+// ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (un comando que esta versión no conoce: unavailableOf lo reconoce)
 const send = (ctx, r) => ctx.ask(r);
 
 // --- WebView por CDP: sesiones cacheadas por (serial, pid, target) en el proceso MCP ---
@@ -160,7 +160,7 @@ async function stateReport(ctx) {
   const resolved = ctx.device.serial ?? await tryOr(ctx.getSerial);
   const active = typeof resolved === 'string' ? resolved : null;
   const kind = Array.isArray(devices) ? devices.find((d) => d.serial === active)?.kind ?? null : null;
-  return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, inspector: await tryOr(() => send(ctx, ops.apps())) };
+  return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, panel: ctx.panel?.url() ?? 'cerrado: ábrelo con inspector_panel', inspector: await tryOr(() => send(ctx, ops.apps())) };
 }
 
 async function helpRun(a, ctx) {
@@ -180,6 +180,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_help', 'Ayuda de App Inspector',
       `Qué puede y qué no puede hacer App Inspector. Sin topic: índice. topic "estado": situación actual (dispositivo, solo lectura, apps y permisos). Temas: ${Object.keys(TOPICS).join(', ')}.`,
       { topic: z.string().optional().describe('Tema de la ayuda (sin él, el índice)') }, RO, (a, ctx) => helpRun(a, ctx)),
+    def('inspector_panel', 'Panel web',
+      'Abre (open) o consulta (status) el panel web de App Inspector en este proceso: solo http://127.0.0.1:<puerto> (solo esta máquina). Devuelve {open, url, readOnly, serial}; open es idempotente. El panel sigue al dispositivo de inspector_device, y en --read-only no puede llamar ni intervenir. Detalle: inspector_help panel.',
+      { action: z.enum(['open', 'status']), port: z.number().int().min(0).max(65535).optional().describe('Puerto para open (por defecto uno libre)') },
+      ACT, async (a, ctx) => (a.action === 'open' ? ctx.panel.open(a.port) : ctx.panel.status())),
     def('inspector_apps', 'Apps inspeccionables',
       'Lista las apps que el Inspector conoce: paquete, si está activa/viva, pid, versión y permisos de intervenir/llamar. Sin parámetros.',
       {}, RO, (a, ctx) => send(ctx, ops.apps())),
@@ -221,7 +225,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return out;
       }),
     def('inspector_state', 'Estado en vivo',
-      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
+      'Estado en vivo de la app (campos vigilados). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real. action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
       { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native']),
         len: z.number().int().min(1).max(4096).optional().describe('watch-native: bytes a vigilar (1..4096; con hw solo 1/2/4/8 alineado)'),
         hw: z.boolean().optional().describe('watch-native: watchpoint de hardware (con escritor); excluyente con poll'),
@@ -232,7 +236,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         after: z.number().int().min(0).max(MAXI).optional(),
         limit: z.number().int().min(1).max(2000).optional().describe('history: 1..2000; search: 1..500'),
         text: z.string().min(1).max(128).optional(), ci: z.boolean().optional() }, ACT,
-      (a, ctx) => {
+      async (a, ctx) => {
         if (ctx.readOnly && (a.action === 'watch' || a.action === 'watch-native' || a.action === 'unwatch' || a.action === 'frameworks')) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
         const need = (v, what) => { if (v === undefined) throw usage(`state ${a.action} necesita ${what}`); return v; };
         const s = sess(a.session);
@@ -245,10 +249,30 @@ export function toolDefinitions({ readOnly = false } = {}) {
           case 'frameworks': return send(ctx, ops.stateFrameworks(a.pkg, need(a.on, 'on')));
           case 'owner': return send(ctx, ops.stateOwner(a.pkg, need(a.obj, 'obj')));
           case 'history': return send(ctx, ops.stateHistory(a.pkg, need(a.target, 'target'), { session: s, obj: a.obj, after: a.after, limit: a.limit }));
-          default:
-            if (a.limit > 500) throw usage('state search: limit máximo 500');
-            return send(ctx, ops.stateSearch(a.pkg, need(a.text, 'text'), { session: s, ci: a.ci, after: a.after, limit: a.limit }));
+          default: {
+            const req = ops.stateSearch(a.pkg, need(a.text, 'text'), { session: s, ci: a.ci, after: a.after, limit: a.limit });
+            return withSearchHint(req, await send(ctx, req));
+          }
         }
+      }),
+    def('inspector_capture', 'Capturas de objetos de un método',
+      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa). set reemplaza la configuración de ese método y no está en --read-only; list y get sí.',
+      { pkg, action: z.enum(['set', 'list', 'get']), session,
+        method: z.string().min(3).max(300).optional().describe('set: Clase.método; list: filtra por método'),
+        sig: z.string().min(1).max(200).optional().describe('set: firma JNI para desambiguar sobrecargas'),
+        depth: z.number().int().min(1).max(8).optional(), rate: z.number().int().min(1).max(1000).optional(),
+        this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), off: z.boolean().optional(),
+        limit: z.number().int().min(1).max(200).optional(), text: z.string().min(1).max(128).optional().describe('list: texto a buscar dentro de las capturas'),
+        before: z.number().int().positive().max(MAXI).optional(), after: z.number().int().min(0).max(MAXI).optional(),
+        id: z.number().int().positive().max(MAXI).optional() }, ACT,
+      (a, ctx) => {
+        const need = (v, what) => { if (v === undefined) throw usage(`capture ${a.action} necesita ${what}`); return v; };
+        if (a.action === 'set') {
+          if (ctx.readOnly) throw usage('inspector_capture set no está disponible en modo solo lectura');
+          return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off }));
+        }
+        if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session)));
+        return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));
       }),
     def('inspector_screen', 'Pantalla actual',
       'Devuelve la pantalla/actividad actual de la app, los spans recientes y los toques.', { pkg }, RO, (a, ctx) => send(ctx, ops.screen(a.pkg))),

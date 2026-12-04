@@ -31,11 +31,15 @@ const searchText = (text) => {
   return t;
 };
 
+/** `state search` sin coincidencias (y no recortada): apunta al heap, donde sí puede estar el valor. */
+export const withSearchHint = (req, r) => (req.line.startsWith('state-search ') && r?.total === 0 && r.truncated === false
+  ? { ...r, hint: 'no está en lo vigilado: busca en el heap con inspector_find_value where=heap (o inspector_heap_find)' } : r);
+
 /** Única detección de «esta versión no soporta/rechazó el pedido» (cruda `pedido no válido`, o ya traducida por CLI/MCP): {unavailable: motivo} o null. */
 export const unavailableOf = (e, line = '') => {
   if (!(e instanceof InspectorError) || e.code !== 4) return null;
   if (e.message === 'pedido no válido') return { unavailable: `esta versión del Inspector no soporta o no acepta ${line.split(' ')[0]}` };
-  return e.unsupported || /^esta versión del Inspector no soporta o no acepta /.test(e.message) ? { unavailable: e.message } : null;
+  return /^esta versión del Inspector no soporta /.test(e.message) ? { unavailable: e.message } : null;
 };
 
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
@@ -68,12 +72,27 @@ export const ops = {
   },
   stateUnwatch: (pkg, id) => line('state', pkg, 'unwatch', encStateId(id)),
   stateFrameworks: (pkg, on) => line('state', pkg, 'frameworks', on ? 'on' : 'off'),
-  stateOwner: (pkg, obj) => line('referrers', pkg, encIv(String(obj).replace(/^#/, ''))),
+  stateOwner: (pkg, obj) => {
+    const n = String(obj).replace(/^#/, '');
+    if (!/^\d+$/.test(n)) throw new InspectorError(`owner: obj debe ser el número del objeto (recibí ${obj})`, 2);
+    return line('referrers', pkg, encIv(n));
+  },
   stateHistory: (pkg, id, { session = 'live', obj, after, limit } = {}) =>
     line('state-history', pkg, String(session), encStateId(id), opt('obj', obj), opt('after', after), opt('limit', limit)),
   // after = scannedTo de una respuesta recortada: sigue la búsqueda desde ahí
-  stateSearch: (pkg, text, { session = 'live', ci, after, limit } = {}) =>
-    line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit)),
+  stateSearch: (pkg, text, { session = 'live', ci, after, limit } = {}) => {
+    if (Number(limit) > 500) throw new InspectorError('state search: limit máximo 500', 2);
+    return line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit));
+  },
+  // Capturas: set = `capture` (REEMPLAZA la config de ese método); list = `captures`; get = `capture-get`. Misma gramática que QueryProtocol.kt.
+  captureSet: (pkg, method, { sig, depth, this: t = true, args = true, ret = true, rate, off } = {}) =>
+    line('capture', pkg, method, opt('sig', sig === undefined ? sig : encText(sig)), opt('depth', depth), !t && '--no-this', !args && '--no-args', !ret && '--no-ret', opt('rate', rate), off && '--off'),
+  captureList: (pkg, { session = 'live', method, limit, text, before, after } = {}) => {
+    if (before !== undefined && text === undefined) throw new InspectorError('captures: before solo se usa con text; sin texto pagina con after', 2);
+    if (after !== undefined && text !== undefined) throw new InspectorError('captures: after no se combina con text; con texto pagina con before', 2);
+    return line('captures', pkg, '--session', String(session), opt('method', method), opt('limit', limit), opt('text', text === undefined ? text : searchText(text)), opt('before', before), opt('after', after));
+  },
+  captureGet: (pkg, id, session = 'live') => line('capture-get', pkg, String(id), '--session', String(session)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
     ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s

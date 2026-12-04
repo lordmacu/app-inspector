@@ -279,7 +279,7 @@ test('state frameworks y owner arman su línea; frameworks con valor raro da có
   await run(NV, 'state', PKG, 'frameworks', 'on');  assert.equal(srv.lines.at(-1), `state ${PKG} frameworks on`);
   await run(NV, 'state', PKG, 'frameworks', 'off'); assert.equal(srv.lines.at(-1), `state ${PKG} frameworks off`);
   await run(NV, 'state', PKG, 'owner', '12');       assert.equal(srv.lines.at(-1), `referrers ${PKG} 12`);
-  for (const args of [['frameworks', 'quizá'], ['frameworks'], ['owner']]) assert.equal((await run(NV, 'state', PKG, ...args)).code, 2, args.join(' '));
+  for (const args of [['frameworks', 'quizá'], ['frameworks'], ['owner'], ['owner', 'abc'], ['search', 'x', '--limit', '501']]) assert.equal((await run(NV, 'state', PKG, ...args)).code, 2, args.join(' '));
 });
 test('state sin subcomando, desconocido o texto largo: uso y código 2', async () => {
   for (const args of [[], ['nada'], ['search', 'é'.repeat(100)]]) {
@@ -300,4 +300,12 @@ test('unavailableOf: solo el rechazo del Inspector, no cualquier mensaje con "no
   assert.match(unavailableOf(new InspectorError('pedido no válido', 4), 'state-search x').unavailable, /no acepta state-search/);
   assert.equal(unavailableOf(new InspectorError('el dispositivo no soporta TLS', 4)), null);
   assert.equal(unavailableOf(new Error('pedido no válido')), null);
+});
+
+test('state search sin coincidencias añade hint en la CLI', async () => {
+  srv.dyn = (cmd) => (cmd === 'state-search' ? '{"matches":[],"first":[],"total":0,"truncated":false}' : undefined);
+  try {
+    const r = await run(NV, 'state', PKG, 'search', 'zzz');
+    assert.match(JSON.parse(r.out).hint, /inspector_find_value where=heap/);
+  } finally { srv.dyn = undefined; }
 });

@@ -78,15 +78,15 @@ MCP: inspector_native_hook({..., hw:true})
 - **Requisito:** `perf_event_paranoid` bajo; el daemon (root) lo baja a `-1` al arrancar.
 - **Hilos:** el breakpoint es **por hilo**; se rescanean hilos nuevos cada ~250 ms, así que un hilo recién creado puede perder sus primeros instantes.
 - **Solo observa:** no reemplaza la función (no hay «orig») ni altera el flujo.
-- **Límite de hardware:** el CPU arm64 permite **~6 breakpoints de hardware a la vez** (el 7º `set --hw` falla con ese aviso); quita alguno con `native-hook clear`.
+- **Límite de hardware:** hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU). Si no queda ranura el aviso lo dice; quita alguno con `native-hook clear` o `state unwatch`.
 
 ### Traza nativa ordenada (orden de ejecución de funciones de un `.so`)
 
-No hay un «Stalker» (recompilación dinámica), pero con `--hw` se obtiene el **orden exacto de hasta ~6 funciones** sin tocar `.text`: pon un gancho `--hw` en la entrada de cada función que te interese (hasta 6) y lee los eventos — cada disparo `nhook` trae **timestamp en ns**, así que ordenándolos por tiempo sale la secuencia real de llamadas (+ sus args x0–x30).
+No hay un «Stalker» (recompilación dinámica), pero con `--hw` se obtiene el **orden exacto de unas ~6 funciones (según la CPU)** sin tocar `.text`: pon un gancho `--hw` en la entrada de cada función que te interese (unas 6) y lee los eventos — cada disparo `nhook` trae **timestamp en ns**, así que ordenándolos por tiempo sale la secuencia real de llamadas (+ sus args x0–x30).
 
 ```
 ctl native-hook <pkg> set libprotection.so <funcA> --hw
-ctl native-hook <pkg> set libprotection.so <funcB> --hw   # hasta 6
+ctl native-hook <pkg> set libprotection.so <funcB> --hw   # unas 6, según la CPU
 ctl events <pkg> live --category nhook    # ordena por ts → orden de ejecución
 ```
 

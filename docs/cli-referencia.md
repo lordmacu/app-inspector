@@ -619,8 +619,8 @@ native-hook <pkg> clear <id|all>
 ```
 
 - `--dump`: registros a volcar (`reg:bytes`, deref ≤256). `x0..x30`, `sp`, `pc` (inline y `--hw`).
-- `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper; máx. ~6 a la vez). Sin él, inline-hook (rápido pero detectable).
-- Máx. 8 ganchos en total. Varios `--hw` (≤6) + `events --category nhook` por timestamp = traza nativa ordenada.
+- `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper). Sin él, inline-hook (rápido pero detectable).
+- Hw: hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU). Varios `--hw` (unos 6, según la CPU) + `events --category nhook` por timestamp = traza nativa ordenada.
 
 ### `iv` (estado de la intervención)
 

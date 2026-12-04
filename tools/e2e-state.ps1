@@ -78,7 +78,7 @@ function StartScenario([string]$extra, [string]$sc = 'estado', [string]$done = '
 function WaitFrameworks([int]$secs = 60) {
     for ($t = 0; $t -lt $secs; $t++) {
         $l = Json (Ctl @('state', $pkg, 'list'))
-        if ($null -ne $l -and $l.live -and "$($l.frameworksStatus)" -match '^Contenedores:' -and "$($l.frameworksStatus)" -notmatch 'apagados') { return $true }
+        if ($null -ne $l -and $l.live -and "$($l.frameworksStatus)" -match '^Contenedores: \d+ instalado') { return $true }
         Start-Sleep -Seconds 1
     }
     return $false
@@ -241,8 +241,11 @@ try {
     $hm = Json (Ctl @('state-history', $pkg, 'live', "$E.Config.modo"))
     $res['(3) historial de modo: null->"" (clinit), ""->"fx-app" (escritura temprana), "fx-app"->"fx-estado"'] = ((@($hm.rows | ForEach-Object { "$($_.prev)|$($_.value)" }) -join ',') -eq '|"",""|"fx-app","fx-app"|"fx-estado"')
     # El mapping ofusca de verdad (si R8 dejara de renombrar, "ids con nombres reales" pasaria en vacio).
-    $mline = @(Get-Content "$root\fixture\build\outputs\mapping\release\mapping.txt" | Where-Object { $_.StartsWith("$E.Sesion -> ") }) | Select-Object -First 1
-    $res['(3) mapping.txt ofusca Sesion (nombre distinto del real)'] = ($null -ne $mline -and $mline -ne "$E.Sesion -> $E.Sesion:")
+    $mapPath = "$root\fixture\build\outputs\mapping\release\mapping.txt"
+    if (Test-Path $mapPath) {
+        $mline = @(Get-Content $mapPath | Where-Object { $_.StartsWith("$E.Sesion -> ") }) | Select-Object -First 1
+        $res['(3) mapping.txt ofusca Sesion (nombre distinto del real)'] = ($null -ne $mline -and $mline -ne "$E.Sesion -> $E.Sesion:")
+    } else { Write-Host 'mapping.txt no existe (-NoPrepare sin build previo): se salta el assert de ofuscacion' }
     $h = Json (Show 'state-history token' (Ctl @('state-history', $pkg, 'live', "$E.Sesion.token")))
     $vals = @($h.rows | ForEach-Object { "$($_.prev)|$($_.value)" })
     $res['(3) historial de token: null->tok-0, tok-0->tok-1, tok-1->tok-2'] = (($vals -join ',') -eq '|"tok-0","tok-0"|"tok-1","tok-1"|"tok-2"') -and ($null -eq $h.rows[0].prev)

@@ -13,6 +13,7 @@
   .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
   .bar b { color: #fff; }
   .muted { color: #8b949e; }
+  .stdiff { color: #d29922; font-family: monospace; }
   .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #d9534f; }
   .dot.ok { background: #3fb950; }
   select, input, textarea, button { font: inherit; background: #0e1116; color: #d6dae0; border: 1px solid #30363d; border-radius: 6px; padding: 3px 7px; }
@@ -100,7 +101,7 @@
 <script>
 const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Excepciones', 'Pantalla', 'Vistas', 'Heap', 'Consola', 'Reglas', 'Estado'];
 const S = { pkg: '', sess: 'live', tab: 'Resumen', apps: [], device: { foreground: '', alive: {} }, _appsKey: '', net: [], netSel: null, netDetail: null, netFilter: '', netClear: 0, netDomain: '', _domKey: '', netValTerm: '', netValIds: null, netValChecked: new Set(), detailCache: {}, netType: '', netGroup: false, netRespOnly: false, netSort: { key: 'id', dir: 'desc' }, netSeen: {}, netKnown: new Set(), netPolled: false,
-  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false, stOpen: {}, stHist: {}, stOwn: {}, stFilter: '', stHl: '', stSearch: null };
+  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false, stOpen: {}, stHist: {}, stOwn: {}, stGen: 0, stFilter: '', stHl: '', stSearch: null };
 
 // preferencias en el navegador: se leen al abrir y se guardan en cada poll (pestaña, app, sesión y filtros)
 const PREFS = ['pkg', 'sess', 'tab', 'netFilter', 'netType', 'netGroup', 'netRespOnly', 'eventCat', 'eventFilter', 'excFilter', 'stFilter'];
@@ -186,7 +187,7 @@ async function loadSessions() {
 }
 
 // ---- pestañas ----
-function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; S.stOpen = {}; S.stHist = {}; S.stHl = ''; S.stSearch = null; }
+function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; S.stGen++; S.stOpen = {}; S.stHist = {}; S.stOwn = {}; S.stHl = ''; S.stSearch = null; }
 function renderNav() {
   document.getElementById('nav').innerHTML = TABS.map((t) => `<button class="${t === S.tab ? 'on' : ''}" data-t="${t}">${t}</button>`).join('');
   document.querySelectorAll('nav button').forEach((b) => b.onclick = () => { S.tab = b.dataset.t; renderNav(); view.innerHTML = ''; pollTab(); });
@@ -765,9 +766,13 @@ const RENDER = {
       if (paint) paintState();
     }
     async function openOwner(k, obj) { // quién retiene la instancia (referrers), bajo demanda
+      const gen = S.stGen; // si cambió la app/sesión mientras tanto, la respuesta se descarta
       S.stOwn[k] = { loading: true }; paintState();
-      try { S.stOwn[k] = await api(`/api/referrers?${q(`&ref=${encodeURIComponent(obj)}`)}`); }
-      catch (e) { S.stOwn[k] = { error: e.message }; }
+      let r;
+      try { r = await api(`/api/referrers?${q(`&ref=${encodeURIComponent(obj)}`)}`); }
+      catch (e) { r = { error: e.message }; }
+      if (gen !== S.stGen) return;
+      S.stOwn[k] = r;
       paintState();
     }
     const searchUrl = (text, after) => `/api/state/search?${q(`&text=${encodeURIComponent(text)}&ci=1&limit=50${after ? `&after=${after}` : ''}`)}`;
@@ -802,7 +807,7 @@ const RENDER = {
         if (open) {
           const h = S.stHist[k];
           const body = !h ? '<span class="muted">cargando…</span>' : h.error ? `<span class="err">${esc(h.error)}</span>`
-            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span>[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
+            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span class="stdiff">[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
               + (h.truncated ? ` <button class="stmore" data-k="${esc(k)}">más</button>` : '');
           tl = `<tr><td colspan=7>${body}</td></tr>`;
         }
