@@ -72,7 +72,7 @@ std::vector<WatchHit> gWatchHits;  // hilo lector, bajo gMu: muestras de watchpo
 // puede verse con el valor anterior (decodificar el store desde los registros si hiciera falta exacto).
 constexpr useconds_t kWatchSettleUs = 2000;
 
-long perfOpen(perf_event_attr* a, pid_t tid) { return syscall(__NR_perf_event_open, a, tid, -1, -1, 0UL); }
+long perfOpen(perf_event_attr* a, pid_t tid) { return syscall(__NR_perf_event_open, a, tid, -1, -1, PERF_FLAG_FD_CLOEXEC); }
 
 std::vector<int> listTids() {
   std::vector<int> t;

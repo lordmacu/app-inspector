@@ -18,9 +18,11 @@ std::string stateNativeLoc(const std::string& module, uint64_t value);  // "libx
 // "" si [addr, addr+len) se puede vigilar; si no, el motivo (REPLY_STATUS 6): no alineada o fuera de una region legible.
 std::string stateNativeAddrProblem(std::string_view maps, uint64_t addr, uint32_t len);
 std::string stateNativeWriter(const char* fname, uint64_t fbase, uint64_t pc);  // dladdr -> "libx.so+0x1c" | "0x<pc>"
-// HOOK SIN agrupados: objId = addr, fase 1, [BYTES p (nullptr = UNREADABLE), STRING ubicacion, STRING escritor].
+// Sondeo: "" si [addr, addr+len) (1..4096 B, sin alineacion) cae entero en una region legible.
+std::string stateNativePollProblem(std::string_view maps, uint64_t addr, uint32_t len);
+// HOOK SIN agrupados: objId = addr, fase `phase` (1 = cambio, 0 = lectura base del sondeo), [BYTES p (nullptr = UNREADABLE), STRING ubicacion, STRING escritor].
 void stateNativeHookFrame(std::vector<uint8_t>& out, uint64_t ts, uint32_t tid, uint16_t wireId, uint64_t addr,
-                          const uint8_t* p, size_t n, std::string_view loc, std::string_view writer);
+                          const uint8_t* p, size_t n, std::string_view loc, std::string_view writer, uint8_t phase = 1);
 
 // ---- lib `inspector` (statenative.cpp) ----
 StateReply stateNativeWatch(const StateCmd& c);  // hilo servidor

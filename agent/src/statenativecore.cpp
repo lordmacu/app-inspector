@@ -27,6 +27,12 @@ std::string stateNativeAddrProblem(std::string_view maps, uint64_t addr, uint32_
   return "";
 }
 
+std::string stateNativePollProblem(std::string_view maps, uint64_t addr, uint32_t len) {
+  if (len == 0 || len > 4096 || !rangeReadable(maps, addr, len))
+    return "rango no legible: " + hexOf(addr) + " no cae entero en una región mapeada con permiso de lectura (máx. 4096 bytes)";
+  return "";
+}
+
 std::string stateNativeWriter(const char* fname, uint64_t fbase, uint64_t pc) {
   if (!fname || !*fname || fbase > pc) return hexOf(pc);
   const char* s = std::strrchr(fname, '/');
@@ -34,13 +40,13 @@ std::string stateNativeWriter(const char* fname, uint64_t fbase, uint64_t pc) {
 }
 
 void stateNativeHookFrame(std::vector<uint8_t>& out, uint64_t ts, uint32_t tid, uint16_t wireId, uint64_t addr,
-                          const uint8_t* p, size_t n, std::string_view loc, std::string_view writer) {
+                          const uint8_t* p, size_t n, std::string_view loc, std::string_view writer, uint8_t phase) {
   WireWriter w(out);
   w.begin(MSG_HOOK);
   w.u64(ts);
   w.u32(tid);
   w.u16(wireId);
-  w.u8(1);  // fase 1 = cambio
+  w.u8(phase);
   w.u64(addr);
   w.u8(3);
   if (p) w.valueBytes(p, n, n); else w.valueUnreadable();

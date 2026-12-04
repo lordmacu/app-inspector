@@ -64,6 +64,17 @@ TEST_CASE("StateWatchTable: misma clave = mismo id; baja y alta reactiva el mism
   t.add({"La;", "y", ""}, c); CHECK(t.add({"La;", "z", ""}, c) == StateWatchTable::Add::Full);
 }
 
+TEST_CASE("StateWatchTable: con la tabla llena, una entrada inactiva se reutiliza para una clave nueva") {
+  StateWatchTable t(0x7100, 2); uint16_t a, b, c;
+  t.add({"", "1", "hw4"}, a); t.add({"", "2", "hw4"}, b);
+  CHECK(t.add({"", "3", "hw4"}, c) == StateWatchTable::Add::Full);
+  CHECK(t.remove(a));
+  CHECK(t.add({"", "3", "hw4"}, c) == StateWatchTable::Add::Added); CHECK(c == a);
+  CHECK(t.key(c)->b == "3");
+  CHECK(t.add({"", "4", "hw4"}, c) == StateWatchTable::Add::Full);  // las dos siguen activas
+  CHECK(t.add({"", "1", "hw4"}, c) == StateWatchTable::Add::Full);  // la clave vieja ya no existe
+}
+
 TEST_CASE("coalescer: 10 000 escrituras en 1 s -> 50 enseguida y la ultima al cerrar la ventana") {
   StateCoalescer co; std::vector<std::vector<uint8_t>> out;
   StateSink sink = [&](const uint8_t* p, size_t n) { out.emplace_back(p, p + n); return true; };

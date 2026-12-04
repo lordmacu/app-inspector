@@ -95,7 +95,11 @@ StateWatchTable::Add StateWatchTable::add(const WatchKey& k, uint16_t& wireId) {
       return Add::Reactivated;
     }
   }
-  if (e_.size() >= max_) return Add::Full;
+  if (e_.size() >= max_) {  // llena: una baja libera su id para una clave nueva (la vieja ya no se recuerda)
+    for (size_t i = 0; i < e_.size(); i++)
+      if (!e_[i].active) { e_[i] = {k, true}; wireId = uint16_t(base_ + i); return Add::Added; }
+    return Add::Full;
+  }
   e_.push_back({k, true});
   wireId = uint16_t(base_ + e_.size() - 1);
   return Add::Added;

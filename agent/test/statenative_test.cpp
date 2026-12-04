@@ -64,3 +64,19 @@ TEST_CASE("estado nativo: lectura fallida = UNREADABLE (el evento se cuenta igua
   CHECK(f[28] == 3);
   CHECK(f[29] == 0x0c);
 }
+
+TEST_CASE("estado nativo: sondeo, region legible sin alineacion y tope de 4 KiB") {
+  CHECK(stateNativePollProblem(kMaps, 0x1001, 7).empty());
+  CHECK(stateNativePollProblem(kMaps, 0x1000, 4096).empty());
+  CHECK(stateNativePollProblem(kMaps, 0x1000, 4097).find("no legible") != std::string::npos);
+  CHECK(stateNativePollProblem(kMaps, 0x3000, 4).find("no legible") != std::string::npos);
+}
+
+TEST_CASE("estado nativo: la trama de la lectura base lleva fase 0") {
+  const uint8_t v[1] = {7};
+  std::vector<uint8_t> f;
+  stateNativeHookFrame(f, 1, 2, 0x7100, 0x10, v, 1, "0x10", "", 0);
+  CHECK(f[4 + 1 + 8 + 4 + 2] == 0);
+  stateNativeHookFrame(f = {}, 1, 2, 0x7100, 0x10, v, 1, "0x10", "");
+  CHECK(f[4 + 1 + 8 + 4 + 2] == 1);
+}
