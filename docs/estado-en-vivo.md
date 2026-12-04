@@ -194,7 +194,7 @@ inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
 ```
 
 - `target`: `libx.so+0x10` (módulo + desplazamiento) o `0xDIRECCION` absoluta. `len` es posicional. `--hw` y `--poll` son excluyentes; sin ninguno, sondeo cada 100 ms.
-- **`--hw`**: watchpoint de hardware (`perf_event`, escritura). 1, 2, 4 u 8 bytes alineados. Cada cambio trae el **escritor** como `libx.so+0xOFF` (módulo y desplazamiento del código que escribió). Las ranuras de depuración de la CPU (~4) se comparten con `native-hook --hw`: si no queda ninguna libre, el error lo dice en español. El daemon activa `perf` al armar y lo restaura al salir.
+- **`--hw`**: watchpoint de hardware (`perf_event`, escritura). 1, 2, 4 u 8 bytes alineados. Cada cambio trae el **escritor** como `libx.so+0xOFF` (módulo y desplazamiento del código que escribió). Los watchpoints de la CPU (~4) y la tabla de hardware del agente (8 entradas) se comparten con `native-hook --hw` (que usa breakpoints de ejecución, ~6 según la CPU): si no queda ninguna libre, el error lo dice en español. El daemon activa `perf` al armar y lo restaura al salir.
 - **`--poll ms`**: un solo hilo del agente (`insp-statepoll`) lee todas las regiones (<= 4 KiB, mínimo 20 ms). Sin escritor (`""`); las escrituras intermedias entre dos lecturas no se ven. El primer valor leído (fase 0) es la línea base.
 - Los ids son `0x7100 + i` y no se reutilizan en una sesión; tope de 32 vigilancias nativas.
 - `state live` muestra el valor actual en hex (little-endian: un `uint32` 50 es `32000000`); `state history` agrega `diff`: los tramos que cambiaron (`off`, `old`, `new`). La vigilancia sobrevive a cortar el cliente: los cambios del corte llegan al reconectar.
