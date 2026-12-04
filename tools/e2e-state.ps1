@@ -2,7 +2,8 @@
 #  (1) watch de Sesion.token, Sesion.contador, Config.modo y Tardia.valor (clase que solo carga el escenario) antes de lanzar -> applied relaunch.
 #  (2) app-launch + escenario estado -> state live: token "tok-2" con 3 cambios, contador 10000 con changes 10000, modo, Tardia.valor 7, nombres reales.
 #  (3) state-history Sesion.token (prev null, tok-0, tok-1) y state-search tok-1.
-#  (4) corte y reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva sin duplicar vigilancias; la vieja conserva su historia.
+#  (2b) escritura temprana de Application.onCreate (Config.modo="fx-app") capturada sin esperar a nada.
+#  (4) reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva (contador 20, token 3); la vieja conserva 10000 y 3; sin cortes a mitad de corrida (ver comentario).
 #  (5) state list: todas activas.
 # Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare)
@@ -43,15 +44,6 @@ function Obj($j, [string]$id) {
     return @($w.objects) | Sort-Object { [long]$_.lastTs } -Descending | Select-Object -First 1
 }
 function Live { return (Json (Ctl @('state', $pkg, 'live'))) }
-# El agente instala las vigilancias ~1 s despues de lanzar (en un telefono real el escenario dura menos): se espera a que todas tengan watchId.
-function WaitWatchesInstalled([int]$n, [int]$secs = 60) {
-    for ($t = 0; $t -lt $secs; $t++) {
-        $l = Json (Ctl @('state', $pkg, 'list'))
-        if ($null -ne $l -and $l.live -and @($l.watches | Where-Object { $null -ne $_.watchId }).Count -ge $n) { return $true }
-        Start-Sleep -Seconds 1
-    }
-    return $false
-}
 function StartScenario([string]$extra) {
     & $adb -s $script:Serial logcat -c | Out-Null
     Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado $extra" | Out-Null
@@ -96,7 +88,14 @@ try {
     # (2) lanzar y correr el escenario
     $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
     $res['(2) app-launch'] = ($r -match '"started":true')
-    $res['(2) vigilancias instaladas en el agente'] = (WaitWatchesInstalled 4)
+    # Escritura temprana: FixtureApp.onCreate escribe Config.modo="fx-app" antes de cualquier actividad. El agente arma las vigilancias
+    # guardadas al arrancar (lineas `watch` del cfg de lanzamiento, ~0.1 s despues de VMInit), asi que debe verse sin esperar nada.
+    $early = $null
+    for ($t = 0; $t -lt 90 -and $null -eq $early; $t++) {
+        $m = Obj (Live) "$E.Config.modo"
+        if ($null -ne $m -and $m.value -eq '"fx-app"') { $early = $m } else { Start-Sleep -Seconds 1 }
+    }
+    $res['(2) escritura temprana (Application.onCreate) capturada: Config.modo = "fx-app"'] = ($null -ne $early)
     $res['(2) escenario estado'] = (StartScenario '')
     $c = $null
     for ($t = 0; $t -lt 25; $t++) {   # la ultima escritura de contador sale al cerrar su ventana de 1 s
@@ -106,33 +105,45 @@ try {
     }
     $sid1 = $live.sessionId
     $tok = Obj $live "$E.Sesion.token"; $modo = Obj $live "$E.Config.modo"; $tar = Obj $live "$E.Tardia.valor"
-    Write-Host ("live: token=$($tok | ConvertTo-Json -Compress) contador=$($c | ConvertTo-Json -Compress)")
+    Write-Host ("live: modo=$($modo | ConvertTo-Json -Compress) token=$($tok | ConvertTo-Json -Compress) contador=$($c | ConvertTo-Json -Compress)")
     $res['(2) token vale "tok-2" con 3 cambios'] = ($null -ne $tok -and $tok.value -eq '"tok-2"' -and [long]$tok.changes -eq 3)
     $res['(2) contador vale 10000 con changes == 10000'] = ($null -ne $c -and $c.value -eq '10000' -and [long]$c.changes -eq 10000)
-    $res['(2) modo vale "fx-estado"'] = ($null -ne $modo -and $modo.value -eq '"fx-estado"')
+    $res['(2) modo vale "fx-estado" con 3 cambios (clinit "", fx-app, fx-estado)'] = ($null -ne $modo -and $modo.value -eq '"fx-estado"' -and [long]$modo.changes -eq 3)
     $res['(2) Tardia.valor (clase tardia) vale 7'] = ($null -ne $tar -and $tar.value -eq '7')
     $res['(2) ids con nombres reales'] = (@($ids | Where-Object { @($live.watches.id) -notcontains $_ }).Count -eq 0)
 
     # (3) historial y busqueda
+    $hm = Json (Ctl @('state-history', $pkg, 'live', "$E.Config.modo"))
+    $res['(3) historial de modo: null->"" (clinit), ""->"fx-app" (escritura temprana), "fx-app"->"fx-estado"'] = ((@($hm.rows | ForEach-Object { "$($_.prev)|$($_.value)" }) -join ',') -eq '|"",""|"fx-app","fx-app"|"fx-estado"')
+    # El mapping ofusca de verdad (si R8 dejara de renombrar, "ids con nombres reales" pasaria en vacio).
+    $mline = @(Get-Content "$root\fixture\build\outputs\mapping\release\mapping.txt" | Where-Object { $_.StartsWith("$E.Sesion -> ") }) | Select-Object -First 1
+    $res['(3) mapping.txt ofusca Sesion (nombre distinto del real)'] = ($null -ne $mline -and $mline -ne "$E.Sesion -> $E.Sesion:")
     $h = Json (Show 'state-history token' (Ctl @('state-history', $pkg, 'live', "$E.Sesion.token")))
     $vals = @($h.rows | ForEach-Object { "$($_.prev)|$($_.value)" })
     $res['(3) historial de token: null->tok-0, tok-0->tok-1, tok-1->tok-2'] = (($vals -join ',') -eq '|"tok-0","tok-0"|"tok-1","tok-1"|"tok-2"') -and ($null -eq $h.rows[0].prev)
     $s = Json (Show 'state-search tok-1' (Ctl @('state-search', $pkg, 'live', 'tok-1')))
     $res['(3) search tok-1 -> first[0].id es Sesion.token'] = ($null -ne $s -and @($s.first).Count -ge 1 -and $s.first[0].id -eq "$E.Sesion.token")
 
-    # (4) corte y reconexion: el proceso sigue vivo; se reconecta (sesion nueva) y se corre el escenario con n=20
+    # (4) reconexion: el proceso sigue vivo; app-reconnect abre una sesion nueva y se corre el escenario con n=20.
+    # No se corta a mitad de una corrida: la continuidad del historial a traves de un corte la cubren los tests unitarios
+    # StateWatchTable "misma clave = mismo id" (agente), stateWatchesResentOnReconnectKeepSameIds (app, Task 7) y los del backlog del emisor.
     $apppid = (Sh "pidof $pkg").Trim().Split(' ')[0]
     $r = Show 'app-reconnect' (Ctl @('app-reconnect', $pkg, $apppid))
-    $res['(4) app-reconnect'] = ($r -notmatch '^err')
+    $pm = [regex]::Match($r, '"pid":(\d+)')
+    Write-Host "pid antes: $apppid; reconnect: $($pm.Groups[1].Value)"
+    $res['(4) app-reconnect -> started true con el mismo pid'] = ($r -match '"started":true' -and $pm.Success -and $pm.Groups[1].Value -eq "$apppid")
     $res['(4) escenario estado n=20 tras reconectar'] = (StartScenario '--ei n 20')
-    Start-Sleep -Seconds 2
-    $live2 = Live
-    $c2 = Obj $live2 "$E.Sesion.contador"; $t2 = Obj $live2 "$E.Sesion.token"
-    $res['(4) sesion nueva'] = ($live2.sessionId -ne $sid1)
-    $res['(4) sesion nueva: contador 20 cambios y token 3'] = ($null -ne $c2 -and [long]$c2.changes -eq 20 -and $null -ne $t2 -and [long]$t2.changes -eq 3)
+    $live2 = $null; $c2 = $null; $t2 = $null
+    for ($t = 0; $t -lt 25; $t++) {   # la ultima escritura de contador sale al cerrar su ventana de 1 s
+        $live2 = Live; $c2 = Obj $live2 "$E.Sesion.contador"; $t2 = Obj $live2 "$E.Sesion.token"
+        if ($null -ne $c2 -and [long]$c2.changes -ge 20 -and $null -ne $t2 -and [long]$t2.changes -ge 3) { break }
+        Start-Sleep -Seconds 1
+    }
+    $res['(4) sesion nueva (otro sessionId)'] = ($live2.sessionId -ne $sid1)
+    $res['(4) sesion nueva: contador 20 (valor 20) y token 3 (tok-2)'] = ($null -ne $c2 -and $c2.value -eq '20' -and [long]$c2.changes -eq 20 -and $null -ne $t2 -and $t2.value -eq '"tok-2"' -and [long]$t2.changes -eq 3)
     $old = Json (Ctl @('state', $pkg, "$sid1"))
-    $oc = Obj $old "$E.Sesion.contador"
-    $res['(4) la sesion vieja conserva sus 10000 cambios'] = ($null -ne $oc -and [long]$oc.changes -eq 10000)
+    $oc = Obj $old "$E.Sesion.contador"; $ot = Obj $old "$E.Sesion.token"
+    $res['(4) sesion vieja: contador 10000 y token 3'] = ($null -ne $oc -and [long]$oc.changes -eq 10000 -and $null -ne $ot -and [long]$ot.changes -eq 3)
 
     # (5) lista: una sola vigilancia por campo, todas activas
     $l = Json (Show 'state list' (Ctl @('state', $pkg, 'list')))

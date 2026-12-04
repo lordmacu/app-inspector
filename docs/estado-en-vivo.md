@@ -58,6 +58,7 @@ inspector find-value <pkg> "<texto>" [--where all|trace|heap|captures|state]
 ## 5. Límites
 
 - **Deopt de ART**: mientras haya vigilancias de campos armadas, `FIELD_MODIFICATION` desoptimiza la app (más lenta, posible jank). Quita las vigilancias que no uses.
+- **Vigilancias guardadas y arranque**: al lanzar con el Inspector, las vigilancias guardadas viajan en el archivo de arranque (líneas `watch`) y el agente las arma justo después de VMInit (~0,1 s), antes de `Application.onCreate`, así que no se pierde ninguna escritura temprana. El Inspector conoce el `watchId` un poco después (~1 s, al conectar); eso solo retrasa `state list`, no la captura. Verificado en el e2e con una escritura en `Application.onCreate`. Una vigilancia añadida con la app ya en marcha empieza a ver desde ese momento (`--initial` lee además el valor actual); no hay historia anterior.
   - Medido en el Redmi (fixture, hilo principal con `--main`, escenario `estado` con 1 000 000 de escrituras a `contador` en otro hilo): sin vigilancias 4 tirones (máx. 134 ms, suma 233 ms); con `contador` vigilado 6 tirones (máx. 141 ms, suma 354 ms). La diferencia es pequeña en el hilo principal porque el campo caliente se escribe en un hilo de fondo; los tirones del arranque dominan.
 - **Escrituras que no se ven**: las hechas con `Unsafe`, `VarHandle` o `Atomic*FieldUpdater` no generan evento de campo. Para StateFlow/LiveData/Compose usa `frameworks on`.
 - **`--initial`** solo al agregar la vigilancia en vivo; la lectura inicial puede no incluir subclases.
