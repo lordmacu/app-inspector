@@ -77,6 +77,7 @@ struct Armed {
   uint8_t iv = 0;              // papel en las reglas de red (fase 7, ivRole): solo ganchos fijos
   uint8_t alpn = 0;            // kIvAlpn: 0 setSSLParameters, 1 setApplicationProtocols, 2 setAlpnProtocols
   bool state = false;          // categoria state (contenedor): objId = etiqueta de this, escritor y agrupador de estado
+  bool stateRet = false;       // categoria stateret: el valor devuelto sale como cambio (fase 1) con el llamador y agrupado
   uint16_t stateKey = 0;       // ranura cuya id es la clave del agrupador (stateKeySlot: misma para el mismo nombre)
 };
 
@@ -286,7 +287,7 @@ bool setStatus(uint16_t id, uint8_t st, const char* why, bool force = false, boo
                                             : std::string(h.name);
   std::vector<uint8_t> f;
   WireWriter w(f);
-  w.begin(MSG_HOOK_DEF); w.u16(hookWireId(id, gCount)); w.str(h.category); w.str(name); w.end();
+  w.begin(MSG_HOOK_DEF); w.u16(hookWireId(id, gCount)); w.str(stateWireCategory(h.category)); w.str(name); w.end();
   uint8_t cur = gStatus[id].load(std::memory_order_acquire);
   for (;;) {
     if (!hookTransition(cur, st, force)) return true;
@@ -423,7 +424,8 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
               h.onReturn.has(StepOp::IdField);
   if (id < gCount) a->iv = ivRole(h);
   a->state = std::strcmp(h.category, kStateCategory) == 0;
-  if (a->state) a->stateKey = static_cast<uint16_t>(stateKeySlot(gTable, slotCount(), id));
+  a->stateRet = std::strcmp(h.category, kStateretCategory) == 0;
+  if (a->state || a->stateRet) a->stateKey = static_cast<uint16_t>(stateKeySlot(gTable, slotCount(), id));
   if (a->iv == kIvAlpn) a->alpn = std::strcmp(h.method, "setSSLParameters") == 0 ? 0 : std::strcmp(h.method, "setApplicationProtocols") == 0 ? 1 : 2;
   const Step* idf = findStep(h.onEntry, StepOp::IdField);
   if (!idf) idf = findStep(h.onReturn, StepOp::IdField);
@@ -1102,7 +1104,7 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   Cost cost(kCostEmit);
   int nv = 0;
   for (uint8_t i = 0; i < ex.n; i++) if (!isIdStep(ex.steps[i].op)) nv++;
-  if (c.a->state) {  // como los campos: el agrupador guarda una copia por objeto
+  if (c.a->state || c.a->stateRet) {  // como los campos: el agrupador guarda una copia por objeto
     c.maxStr = std::min<size_t>(c.maxStr, kStateMaxStr);
     c.maxBytes = std::min<size_t>(c.maxBytes, kStateMaxStr);
   }
@@ -1124,7 +1126,8 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
     else writeReturnStep(c, w, f, i, s, *site, saved);
   }
   w.end();
-  if (c.a->state && phase == 0) {  // contenedor: sale como cambio, con el llamador real, y solo por el agrupador de estado
+  // Contenedor (entrada) o retorno vigilado (stateret): sale como cambio, con el llamador real, y solo por el agrupador.
+  if ((c.a->state && phase == 0) || (c.a->stateRet && phase == 1)) {
     {
       LocalFrame lf(c.jni);  // las clases de los llamadores (stateWriterText) se sueltan enseguida
       stateContainerFrame(f, stateWriterText(c.ti, c.jni, c.th, c.a->m));
@@ -1459,6 +1462,11 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   for (uint8_t i = 0; i < h.onReturn.n; i++)
     if (h.onReturn.steps[i].op == StepOp::Outcome && h.onReturn.steps[i].a == 1) return;  // OUTCOME_THREW_ONLY: retorno normal, nada
   uint64_t objId = usable ? saved.objId : 0;
+  if (c.a->stateRet && !objId) {  // misma identidad (etiqueta JVMTI) que los campos; 0 si el metodo es estatico
+    LocalFrame lf(c.jni);
+    jobject self = nullptr;
+    if (lf.ok && thisObject(c, self)) objId = static_cast<uint64_t>(stateTag(c.ti, self));
+  }
   if (objId && (h.flags & kHookConn) && !gSeen.contains(objId) && h.onReturn.n > 0) {
     // Recepcion UDP sin conectar: el remitente recien se conoce al volver (paquete guardado o SocketAddress devuelto).
     LocalFrame lf(c.jni);
@@ -1845,7 +1853,7 @@ static bool announceDynamic(uint16_t slot) {
   const HookSpec& h = gTable[slot];
   std::vector<uint8_t> f;
   WireWriter w(f);
-  w.begin(MSG_HOOK_DEF); w.u16(hookWireId(slot, gCount)); w.str(h.category); w.str(h.name); w.end();
+  w.begin(MSG_HOOK_DEF); w.u16(hookWireId(slot, gCount)); w.str(stateWireCategory(h.category)); w.str(h.name); w.end();
   if (!emitterRegisterHookDef(f.data(), f.size())) {
     gStatus[slot].store(kHookUnavailable, std::memory_order_release);
     HLOG("gancho dinamico %u %s: no disponible - HOOK_DEF rechazado por el registro", hookWireId(slot, gCount), h.name);

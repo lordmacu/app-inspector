@@ -167,6 +167,14 @@ constexpr const char* kCaptureCategory = "capture";
 // Contenedores estandar (estado en vivo): solo pasos de entrada; el HOOK sale como cambio (fase 1) con el escritor (marco 1)
 // y por el agrupador de estado. Categoria activable, apagada por defecto (STATE_FRAMEWORKS).
 constexpr const char* kStateCategory = "state";
+// Vigilancia del valor que DEVUELVE un metodo (watch Clase.metodo@return): admite el paso de retorno `ret` y sale como un
+// cambio de estado (fase 1, objId = etiqueta de this o 0, escritor = primer marco de otra clase, agrupado). Siempre
+// encendida (no esta en gToggles). Su HOOK_DEF viaja al Inspector como "state": current/history/search lo tratan igual.
+constexpr const char* kStateretCategory = "stateret";
+// En el cable el HOOK_DEF de un stateret se anuncia como "state": el Inspector lo trata igual que cualquier vigilancia.
+inline const char* stateWireCategory(const char* cat) {
+  return cat && std::strcmp(cat, kStateretCategory) == 0 ? kStateCategory : cat;
+}
 constexpr const char* kAnySig = "*";
 
 // Una entrada de la tabla. cls en formato interno JNI ("java/net/Socket"); sig = descriptor JNI del metodo.
