@@ -214,7 +214,7 @@ class InspectorDaemon(
      * anti-tamper). Como el camino `wrap`, primero limpia cualquier `wrap.<pkg>` viejo y hace `force-stop` (evita un
      * doble attach a un proceso ya instrumentado). Con API 28+ y `ro.debuggable=1` ([StealthLaunch.bindAttach]) la app se lanza
      * con `am start --attach-agent-bind` y el agente entra en bindApplication, antes del código de la app ([bindLaunch]); si no (o si
-     * `am start` rechaza la opción), la app arranca normal y el agente se adjunta tarde con `attach-agent` a su pid ([attachAgentToPid]).
+     * `am start` rechaza la opción: una línea de salida que empieza por Error/Exception, no el eco del componente), la app arranca normal y el agente se adjunta tarde con `attach-agent` a su pid ([attachAgentToPid]).
      * En ambos, el `.so` se borra SOLO tras confirmar que la app ya lo cargó (socket `@inspector.<pid>`), porque el attach es
      * oneway: el mapeo sigue vivo y `/proc/<pid>/maps` lo muestra como "(deleted)". El Zygote ya trae JVMTI precargado.
      *
@@ -340,7 +340,7 @@ class InspectorDaemon(
         try {
             if (stageLink(staged, link, libDir, agentPath, dataDir).isNotEmpty()) return null
             val st = shell.run("am", "start", "--attach-agent-bind", "$link=$opts", "-n", comp)
-            if (st.code != 0 || st.out.contains("Error") || st.out.contains("Exception")) return null
+            if (st.code != 0 || StealthLaunch.amRefused(st.out)) return null
             val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
             return waitSocket(pid)
         } finally {

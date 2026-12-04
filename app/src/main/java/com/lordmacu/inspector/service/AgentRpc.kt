@@ -410,7 +410,6 @@ class AgentRpc(
         return call(SHORT_MS, { Commands.stateWatchNative(it, module, value, len, hw, periodMs) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {
-                    if (m.status == 2 && m.message.isEmpty()) throw MemoryException(2, "Relanza la app para vigilar memoria nativa")
                     if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })
                     return@call StateWatchReply(m.count.toInt(), false, m.message)
                 }
@@ -438,7 +437,9 @@ class AgentRpc(
     /** STATE_FRAMEWORKS: enciende/apaga los contenedores estándar en el agente (ya mismo, sin relanzar). */
     suspend fun stateFrameworks(on: Boolean) {
         if (closed) throw MemoryException(2, DISCONNECTED)
-        if (caps and AgentMessage.AgentCaps.STATE_FW == 0) throw MemoryException(2, NEEDS_RELAUNCH_FW)
+        if (caps and AgentMessage.AgentCaps.STATE_FW == 0) throw MemoryException(2,
+            // Con el bit 512 el agente es nuevo: si no anuncia 1024, el motor dinámico o can_access_local_variables no están (ROM); relanzar no lo arregla.
+            if (caps and AgentMessage.AgentCaps.STATE_CMDS != 0) NO_FW_ENGINE else NEEDS_RELAUNCH_FW)
         call(SHORT_MS, { Commands.stateFrameworks(it, on) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {
@@ -467,6 +468,7 @@ class AgentRpc(
         private const val TIMEOUT = "El agente no respondió a tiempo"
         private const val DISCONNECTED = "La app se desconectó"
         const val NEEDS_RELAUNCH_FW = "Relanza la app para vigilar contenedores"
+        const val NO_FW_ENGINE = "Este dispositivo no permite vigilar contenedores (el ROM no da el motor de ganchos dinámicos o can_access_local_variables)"
         const val NO_FIELD_CAP = "Este dispositivo no permite vigilar campos (el ROM no da can_generate_field_modification_events)"
 
         fun statusMessage(status: Int, detail: String): String = when (status) {

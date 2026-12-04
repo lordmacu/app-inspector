@@ -306,12 +306,14 @@ class SessionControllerTest {
         scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _ -> Result.success(5) }, { link },
     )
 
+    private suspend fun awaitRpcGone(c: SessionController, pkg: String) = withTimeout(5_000) { while (c.rpc(pkg) != null) delay(5) }
+
     @Test fun agentCapsReachesLiveSessionAndRpc() = runBlocking {
         val c = memController(MemLink(129, Collections.synchronizedList(ArrayList()), false))
         c.launch("com.caps", false)
         val s = awaitState(c, "com.caps", SessionState.ENDED)
         assertEquals(129, s.memCaps)
-        assertEquals(null, c.rpc("com.caps"))  // conexión terminada: ya no hay rpc
+        awaitRpcGone(c, "com.caps")  // el grabador publica ENDED antes de que el finally del controlador retire el rpc
     }
 
     @Test fun disconnectFailsPendingMemoryRequest() = runBlocking {
@@ -321,7 +323,7 @@ class SessionControllerTest {
         val e = runCatching { rpc.heapHisto() }.exceptionOrNull() as com.lordmacu.inspector.memory.MemoryException
         assertEquals("La app se desconectó", e.message)
         awaitState(c, "com.pend", SessionState.ENDED)
-        assertEquals(null, c.rpc("com.pend"))
+        awaitRpcGone(c, "com.pend")
     }
 
     private fun capController(link: AgentLink, pkg: String) = SessionController(
@@ -477,7 +479,7 @@ class SessionControllerTest {
         override fun messages(): Flow<AgentMessage> = flow {
             emit(AgentMessage.Hello(3, 5, "com.s", false))
             emit(AgentMessage.AgentCaps(caps))
-            var seen = sent.size
+            var seen = 0  // sent es de este enlace: arrancar en sent.size perdía las tramas mandadas antes de colectar
             while (true) {
                 val n = sent.size
                 while (seen < n) {
@@ -506,7 +508,7 @@ class SessionControllerTest {
         override fun close() {}
     }
 
-    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Unit = {}, frameworks: Boolean = false) = SessionController(
+    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Result<Unit> = { Result.success(Unit) }, frameworks: Boolean = false) = SessionController(
         scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { link },
         probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn,
     )
@@ -595,7 +597,7 @@ class SessionControllerTest {
         val order = Collections.synchronizedList(ArrayList<String>())
         val hw = StateWatch("libx.so+0x10", kind = "hw", len = 4)
         val poll = StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100)
-        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw, poll), perfOn = { order += "perf:" + stateFrames(sent).size })
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw, poll), perfOn = { order += "perf:" + stateFrames(sent).size; Result.success(Unit) })
         c.launch("com.nat1", false)
         val w = awaitWatches(c, "com.nat1", 2)
         assertEquals(listOf("perf:0"), order)  // una vez, antes de mandar ninguna
@@ -605,20 +607,35 @@ class SessionControllerTest {
         c.shutdown(2_000)
     }
 
-    @Test fun nativeWatchOnAgentAnswering2LeavesRelaunchNote() = runBlocking {
+    @Test fun nativeHwPerfFailureNotesAndRetriesOnNextWatch() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
-        val link = object : AgentLink {
+        var calls = 0
+        val hw = StateWatch("libx.so+0x10", kind = "hw", len = 4)
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw), perfOn = { calls++; Result.failure(java.io.IOException("daemon caído")) })
+        c.launch("com.nat2", false)
+        val n = awaitWatches(c, "com.nat2", 1).getValue("libx.so+0x10").note!!
+        assertTrue(n, n.contains("perf_event_paranoid") && n.contains("daemon caído"))
+        c.stateWatchNow("com.nat2", hw)
+        assertEquals(2, calls)  // no se marcó perfDone: reintenta
+        c.shutdown(2_000)
+    }
+
+    @Test fun lateSetStateAfterDisconnectDoesNotRepopulateWatches() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val link = object : AgentLink {  // corta sin contestar el STATE_WATCH: su fallo llega tras disconnected()
             override fun send(frame: ByteArray) { sent.add(frame) }
             override fun messages(): Flow<AgentMessage> = flow {
                 emit(AgentMessage.Hello(3, 5, "com.s", false)); emit(AgentMessage.AgentCaps(1 or 256 or 512))
-                while (true) { stateFrames(sent).firstOrNull()?.let { emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(it).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 2, 0, 0, "")) }; delay(500) }
+                withTimeoutOrNull(3_000) { while (stateFrames(sent).isEmpty()) delay(5) }
             }
             override fun close() {}
         }
-        val c = stateController(link, listOf(StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100)))
-        c.launch("com.nat2", false)
-        assertEquals("Relanza la app para vigilar memoria nativa", awaitWatches(c, "com.nat2", 1).getValue("0x7f12").note)
-        c.shutdown(2_000)
+        val c = stateController(link, twoWatches.take(1), probe = true)
+        c.launch("com.late", false)
+        awaitState(c, "com.late", SessionState.DISCONNECTED)
+        awaitRpcGone(c, "com.late")
+        delay(200)
+        assertEquals(emptyMap<String, StateLive>(), c.live.value["com.late"]!!.stateWatches)
     }
 
     private val FW_CAPS = 1 or 256 or 512 or 1024
@@ -650,13 +667,33 @@ class SessionControllerTest {
         c.shutdown(2_000)
     }
 
-    @Test fun frameworksOnWithoutAgentCapSaysRelaunch() = runBlocking {
+    @Test fun frameworksOnWithNewAgentButNoFwCapSaysRomCannot() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = stateController(ReplyingLink(1 or 256 or 512, sent), emptyList(), frameworks = true)
         c.launch("com.fw3", false)
         withTimeout(5_000) { while (c.live.value["com.fw3"]?.stateFrameworks == null) delay(10) }
-        assertEquals("Contenedores: Relanza la app para vigilar contenedores", c.live.value["com.fw3"]!!.stateFrameworks)
+        val t = c.live.value["com.fw3"]!!.stateFrameworks!!
+        assertTrue(t, t.startsWith("Contenedores: ") && !t.contains("Relanza") && t.contains("Este dispositivo no permite"))  // agente nuevo (bit 512): relanzar no lo arregla
         assertTrue(fwFrames(sent).isEmpty() && presetAdds(sent).isEmpty())
+        c.shutdown(2_000)
+    }
+
+    @Test fun frameworksOnWithOldAgentSaysRelaunch() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1, sent), emptyList(), frameworks = true)
+        c.launch("com.fw8", false)
+        withTimeout(5_000) { while (c.live.value["com.fw8"]?.stateFrameworks == null) delay(10) }
+        assertEquals("Contenedores: Relanza la app para vigilar contenedores", c.live.value["com.fw8"]!!.stateFrameworks)
+        c.shutdown(2_000)
+    }
+
+    @Test fun missingStateCmdsBitNotesRelaunch() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1 or 256, sent), twoWatches)
+        c.launch("com.nobit", false)
+        val w = awaitWatches(c, "com.nobit", 2)
+        assertTrue(w.values.all { it.note == "Relanza la app para vigilar estado (agente anterior)" })
+        assertTrue(stateFrames(sent).isEmpty())
         c.shutdown(2_000)
     }
 

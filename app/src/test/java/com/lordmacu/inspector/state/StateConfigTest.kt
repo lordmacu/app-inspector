@@ -19,6 +19,13 @@ class StateConfigTest {
         assertEquals(32, StateConfigStore.load(dir, "com.app").watches.size)
     }
 
+    @Test fun saveFailureLeavesNoTempFile() {
+        val dir = tmp.root
+        val target = java.io.File(dir, "state-com.bad.txt").also { it.mkdir(); java.io.File(it, "x").writeText("x") }  // mover sobre un dir no vacío falla
+        assertThrows(java.io.IOException::class.java) { StateConfigStore.save(dir, "com.bad", StateConfig(listOf(StateWatch("com.x.S.f")))) }
+        assertEquals(listOf(target.name), dir.list()!!.toList())
+    }
+
     @Test fun frameworksFlagRoundTripsAndDefaultsOff() {
         val dir = tmp.root
         assertFalse(StateConfigStore.load(dir, "com.fw").frameworks)
