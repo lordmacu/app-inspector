@@ -6,7 +6,7 @@
 #  (4) reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva (contador 20, token 3); la vieja conserva 10000 y 3; sin cortes a mitad de corrida (ver comentario).
 #  (5) state list: todas activas.
 #  (6) inspector call Config.fijar (hilo inspector-call y --on-main): modo nuevo con escritor Config.fijar (I6).
-#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.flow 4 cambios con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
+#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.flow 4 cambios (updateState, sin keep) con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5 y mutableIntStateOf 7; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
 # Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
@@ -168,17 +168,21 @@ try {
         $res['(2) escenario estado-contenedores'] = (StartScenario '' 'estado-contenedores' 'estado contenedores listo')
         $fl = $null
         for ($t = 0; $t -lt 20; $t++) {
-            $live = Live; $fl = ObjVal $live 'state.flow' '4'; $cm = ObjVal $live 'state.compose' '5'
-            if ($null -ne $fl -and [long]$fl.changes -ge 4 -and $null -ne $cm) { break }
+            $live = Live; $fl = ObjVal $live 'state.flow' '4'; $cm = ObjVal $live 'state.compose' '5'; $ci = ObjVal $live 'state.compose' '7'
+            if ($null -ne $fl -and [long]$fl.changes -ge 4 -and $null -ne $cm -and $null -ne $ci) { break }
             Start-Sleep -Seconds 1
         }
         $lp = ObjVal $live 'state.livedata.post' '"lv-1"'; $lv = ObjVal $live 'state.livedata' '"lv-2"'
-        Write-Host ("live: flow=$($fl | ConvertTo-Json -Compress) post=$($lp | ConvertTo-Json -Compress) lv=$($lv | ConvertTo-Json -Compress) compose=$($cm | ConvertTo-Json -Compress)")
+        Write-Host ("live: flow=$($fl | ConvertTo-Json -Compress) post=$($lp | ConvertTo-Json -Compress) lv=$($lv | ConvertTo-Json -Compress) compose=$($cm | ConvertTo-Json -Compress) int=$($ci | ConvertTo-Json -Compress)")
+        Write-Host ("state.flow valores: " + ((@(@($live.watches) | Where-Object { $_.id -eq 'state.flow' } | ForEach-Object { $_.objects }) | ForEach-Object { "$($_.value)" }) -join ' | '))
+        # Sin regla keep para compareAndSet: los 4 cambios (3 `value =` y el `update {}`) llegan por StateFlowImpl.updateState.
         $res['(3) state.flow vale 4 con 4 cambios'] = ($null -ne $fl -and $fl.value -eq '4' -and [long]$fl.changes -eq 4)
-        $res['(3) escritor de state.flow incluye EstadoScenario.runContenedores (llamador real; con mapping puede venir como lista (ambiguo))'] = ($null -ne $fl -and "$($fl.writer)" -like "*$E.EstadoScenario.runContenedores*")
+        # Necesita el escritor de la Task 1 (primer marco de otra clase que updateState): con el marco 1 sale el interior de StateFlowImpl.
+        $res['(3) escritor del update {} de state.flow incluye EstadoScenario.runContenedores (llamador real; con mapping puede venir como lista (ambiguo)) [Task 1]'] = ($null -ne $fl -and "$($fl.writer)" -like "*$E.EstadoScenario.runContenedores*")
         $res['(3) state.livedata.post vale "lv-1"'] = ($null -ne $lp -and $lp.value -eq '"lv-1"')
         $res['(3) state.livedata vale "lv-2"'] = ($null -ne $lv -and $lv.value -eq '"lv-2"')
         $res['(3) state.compose vale 5'] = ($null -ne $cm -and $cm.value -eq '5')
+        $res['(3) state.compose de mutableIntStateOf vale 7 (holder primitivo)'] = ($null -ne $ci -and $ci.value -eq '7')
 
         # (4) quien lo tiene: referrers del objeto del flow (memoria)
         $r = Show 'referrers del state.flow' (Ctl @('referrers', $pkg, "$($fl.obj)"))
@@ -200,7 +204,7 @@ try {
         $f6 = $null
         for ($t = 0; $t -lt 10 -and $null -eq $f6; $t++) { $f6 = ObjVal (Live) 'state.flow' '"fx-call"'; if ($null -eq $f6) { Start-Sleep -Seconds 1 } }
         Write-Host ("flow tras call: " + ($f6 | ConvertTo-Json -Compress))
-        $res['(6) call Config.fijar("fx-call") -> state.flow "fx-call" con escritor Config.fijar'] = ($r -notmatch '^err' -and $null -ne $f6 -and "$($f6.writer)" -like '*Config.fijar*')
+        $res['(6) call Config.fijar("fx-call") -> state.flow "fx-call" con escritor Config.fijar [Task 1]'] = ($r -notmatch '^err' -and $null -ne $f6 -and "$($f6.writer)" -like '*Config.fijar*')
         [void](Ctl @('state', $pkg, 'frameworks', 'off'))  # se deja como estaba: contenedores apagados
     }
     else {
