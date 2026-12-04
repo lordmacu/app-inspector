@@ -14,7 +14,7 @@
 -dontwarn java.lang.management.**
 -dontwarn javax.annotation.**
 
-# Contenedores estandar (Task 19): R8 inlinea/fusiona estos metodos; se conservan (ofuscados) para que el preset los encuentre con el mapping.
--keep,allowobfuscation class kotlinx.coroutines.flow.StateFlowImpl { void setValue(java.lang.Object); boolean compareAndSet(java.lang.Object,java.lang.Object); }
--keep,allowobfuscation class androidx.compose.runtime.SnapshotMutableStateImpl { void setValue(java.lang.Object); }
--keep,allowobfuscation class androidx.lifecycle.MutableLiveData { void setValue(java.lang.Object); void postValue(java.lang.Object); }
+# StateFlow.update{} llama a compareAndSet (R8 lo inlinea y no se puede enganchar): se conserva ofuscado. setValue, LiveData y Compose se prueban sin keep (camino release real).
+-keep,allowobfuscation class kotlinx.coroutines.flow.StateFlowImpl { boolean compareAndSet(java.lang.Object,java.lang.Object); }
+# postValue queda inlineado en su unico llamador (limite documentado): se conserva ofuscado para cubrir state.livedata.post.
+-keep,allowobfuscation class androidx.lifecycle.MutableLiveData { void postValue(java.lang.Object); }

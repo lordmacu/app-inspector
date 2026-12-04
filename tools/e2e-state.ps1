@@ -49,6 +49,12 @@ function ObjVal($j, [string]$id, [string]$v) {
     if ($null -eq $w) { return $null }
     return @($w.objects) | Where-Object { $_.value -eq $v } | Select-Object -First 1
 }
+# Fase 2: suma de cambios de TODOS los objetos de un nombre (un flow nuevo tras `off` tambien contaria).
+function SumChanges($j, [string]$id) {
+    $w = @($j.watches) | Where-Object { $_.id -eq $id } | Select-Object -First 1
+    if ($null -eq $w) { return 0 }
+    return [long](@($w.objects) | ForEach-Object { [long]$_.changes } | Measure-Object -Sum).Sum
+}
 function Live { return (Json (Ctl @('state', $pkg, 'live'))) }
 # El agente instala las vigilancias ~1 s despues de lanzar (en un telefono real el escenario dura menos): se espera a que todas tengan watchId.
 function WaitWatchesInstalled([int]$n, [int]$secs = 60) {
@@ -130,12 +136,14 @@ try {
         $res['(4) owner de state.flow devuelve referentes'] = ($r -notmatch '^err' -and $null -ne (Json $r) -and @((Json $r).refs).Count -ge 1)
 
         # (5) apagar en vivo y repetir el escenario: sin cambios nuevos
+        $sum0 = SumChanges (Live) 'state.flow'
         $r = Show 'state frameworks off' (Ctl @('state', $pkg, 'frameworks', 'off'))
         $res['(5) frameworks off en vivo -> applied now'] = ($r -match '"frameworks":false' -and $r -match '"applied":"now"')
         $res['(5) escenario otra vez'] = (StartScenario '' 'estado-contenedores' 'estado contenedores listo')
         Start-Sleep -Seconds 2
-        $live3 = Live; $fl3 = ObjVal $live3 'state.flow' '4'
-        $res['(5) state.flow sigue con 4 cambios'] = ($null -ne $fl3 -and [long]$fl3.changes -eq 4)
+        $live3 = Live; $sum1 = SumChanges $live3 'state.flow'
+        Write-Host "state.flow cambios totales: antes=$sum0 despues=$sum1"
+        $res['(5) cambios totales de state.flow (todos los objetos) no crecen tras off'] = ($sum0 -ge 4 -and $sum1 -eq $sum0)
     }
     else {
         # (1) vigilar antes de lanzar (nombres reales; el agente recibe los ofuscados)

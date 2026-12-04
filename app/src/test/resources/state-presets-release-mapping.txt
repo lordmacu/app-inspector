@@ -1,0 +1,43 @@
+# Extracto real del mapping.txt de la fixture release SIN reglas keep para los contenedores (Task 19, I-2).
+androidx.compose.runtime.ParcelableSnapshotMutableState -> A.k0:
+    0:1:void androidx.compose.runtime.SnapshotMutableStateImpl.setValue(java.lang.Object):136:136 -> setValue
+    8:9:void androidx.compose.runtime.SnapshotMutableStateImpl.setValue(java.lang.Object):137 -> setValue
+    10:11:void androidx.compose.runtime.SnapshotMutableStateImpl.setValue(java.lang.Object):137 -> setValue
+    12:17:void androidx.compose.runtime.SnapshotMutableStateImpl.setValue(java.lang.Object):137:137 -> setValue
+androidx.lifecycle.LiveData -> R8$$REMOVED$$CLASS$$253:
+androidx.lifecycle.MutableLiveData -> androidx.lifecycle.x:
+    0:3:void androidx.lifecycle.LiveData.setValue(java.lang.Object):306 -> a
+    0:3:void setValue(java.lang.Object):50 -> a
+    4:5:void androidx.lifecycle.LiveData.setValue(java.lang.Object):306 -> a
+    4:5:void setValue(java.lang.Object):50 -> a
+    6:8:void androidx.lifecycle.LiveData.setValue(java.lang.Object):306 -> a
+    6:8:void setValue(java.lang.Object):50 -> a
+    9:22:void androidx.lifecycle.LiveData.setValue(java.lang.Object):306 -> a
+    9:22:void setValue(java.lang.Object):50 -> a
+    23:24:void androidx.lifecycle.LiveData.setValue(java.lang.Object):308:308 -> a
+    23:24:void setValue(java.lang.Object):50 -> a
+    25:29:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    25:29:void setValue(java.lang.Object):50 -> a
+    30:32:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    30:32:void setValue(java.lang.Object):50 -> a
+    33:35:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    33:35:void setValue(java.lang.Object):50 -> a
+    36:37:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    36:37:void setValue(java.lang.Object):50 -> a
+    38:39:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    38:39:void setValue(java.lang.Object):50 -> a
+    40:42:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    40:42:void setValue(java.lang.Object):50 -> a
+    43:47:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    43:47:void setValue(java.lang.Object):50 -> a
+    48:54:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    48:54:void setValue(java.lang.Object):50 -> a
+    55:60:void androidx.lifecycle.LiveData.setValue(java.lang.Object):309 -> a
+    55:60:void setValue(java.lang.Object):50 -> a
+kotlinx.coroutines.flow.StateFlowImpl -> kotlinx.coroutines.flow.M:
+    1:5:void setValue(java.lang.Object):316:316 -> c
+    0:12:boolean compareAndSet(java.lang.Object,java.lang.Object):319:319 -> h
+    0:2:boolean updateState(java.lang.Object,java.lang.Object):324 -> k
+    3:9:boolean updateState(java.lang.Object,java.lang.Object):325:325 -> k
+    10:20:boolean updateState(java.lang.Object,java.lang.Object):326:326 -> k
+    21:29:boolean updateState(java.lang.Object,java.lang.Object):327:327 -> k
