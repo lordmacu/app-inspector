@@ -226,15 +226,17 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return out;
       }),
     def('inspector_state', 'Estado en vivo',
-      'Estado en vivo de la app (campos vigilados). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real. action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda), from-view (qué vigilar desde una lista en pantalla: busca los RecyclerView vivos (class = otro nombre de clase) y devuelve candidatos {recycler, adapter, field Clase.campo, tipo, size, elemento} = colecciones de su adapter, solo leyendo campos; watch=true los vigila ya y, si es un ListAdapter, enciende frameworks). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
+      'Estado en vivo de la app (campos vigilados). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real. action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*, initial=true emite el valor inicial; o target = Clase.método@return para vigilar el valor que devuelve un método, con sig = firma JNI opcional para desambiguar sobrecargas y el escritor = el llamador real), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda), from-view (qué vigilar desde una lista en pantalla: busca los RecyclerView vivos (class = otro nombre de clase) y devuelve candidatos {recycler, adapter, field Clase.campo, tipo, size, elemento} = colecciones de su adapter, solo leyendo campos; watch=true los vigila ya y, si es un ListAdapter, enciende frameworks). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
       { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native', 'from-view']),
         len: z.number().int().min(1).max(4096).optional().describe('watch-native: bytes a vigilar (1..4096; con hw solo 1/2/4/8 alineado)'),
         hw: z.boolean().optional().describe('watch-native: watchpoint de hardware (con escritor); excluyente con poll'),
         poll: z.number().int().min(20).max(60000).optional().describe('watch-native: sondeo cada N ms (por defecto 100)'),
         on: z.boolean().optional().describe('frameworks: true activa los contenedores estándar (StateFlow/LiveData/Compose) de la app, false los apaga'),
-        target: z.string().min(1).max(300).optional().describe('watch: Clase.campo o Clase.*; unwatch/history: id de la vigilancia (el de list/current)'),
+        target: z.string().min(1).max(300).optional().describe('watch: Clase.campo, Clase.* o Clase.método@return; unwatch/history: id de la vigilancia (el de list/current)'),
+        sig: z.string().min(1).max(300).optional().describe('watch Clase.método@return: firma JNI para desambiguar sobrecargas, p. ej. (I)Ljava/lang/String;'),
         class: z.string().min(1).max(300).optional().describe('from-view: clase de la vista (por defecto androidx.recyclerview.widget.RecyclerView)'),
         watch: z.boolean().optional().describe('from-view: true vigila de inmediato los campos candidatos (no está en solo lectura)'),
+
         initial: z.boolean().optional(), session, obj: z.number().int().positive().optional(),
         after: z.number().int().min(0).max(MAXI).optional(),
         limit: z.number().int().min(1).max(2000).optional().describe('history: 1..2000; search: 1..500'),
@@ -246,7 +248,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         switch (a.action) {
           case 'current': return send(ctx, ops.stateCurrent(a.pkg, s));
           case 'list': return send(ctx, ops.stateList(a.pkg));
-          case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial }));
+          case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial, sig: a.sig }));
           case 'watch-native': return send(ctx, ops.stateWatchNative(a.pkg, need(a.target, 'target'), need(a.len, 'len'), { hw: a.hw, poll: a.poll }));
           case 'unwatch': return send(ctx, ops.stateUnwatch(a.pkg, need(a.target, 'target')));
           case 'frameworks': return send(ctx, ops.stateFrameworks(a.pkg, need(a.on, 'on')));

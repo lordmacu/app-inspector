@@ -109,3 +109,9 @@ ok Lkotlinx/coroutines/flow/StateFlowImpl;|setValue|(Ljava/lang/Object;)V|state|
 ok Lkotlinx/coroutines/flow/StateFlowImpl;|compareAndSet|(Ljava/lang/Object;Ljava/lang/Object;)Z|state|state.flow|arg1,this|
 bad Lx/A;|m|()I|state|state.x|this|ret
 bad Lx/A;|m|()I|state|state.x||id
+# Estado en vivo: categoria stateret (watch Clase.metodo@return), admite el paso de retorno `ret`.
+ok Lx/A;|m|()I|stateret|x.A.m@return||ret
+ok Lcom/app/Foo;|bar|()Ljava/lang/String;|stateret|com.app.Foo.bar@return||ret
+ok Lcom/app/Foo;|bar|()[B|stateret|com.app.Foo.bar@return||ret
+bad Lx/A;|m|()I|stateret|x.A.m@return|ret|
+bad Lx/A;|m|()I|stateret|x.A.m@return||ret.campo

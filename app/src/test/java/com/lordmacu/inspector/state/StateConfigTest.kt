@@ -55,6 +55,20 @@ class StateConfigTest {
         assertNotNull(StateWatch("libx.so+0x10", kind = "hw", len = 4, periodMs = 100).error())
     }
 
+    @Test fun returnWatchesRoundTripAndValidate() {
+        val l = listOf(StateWatch("com.app.Repo.cargar@return", kind = "return"),
+            StateWatch("com.app.Repo.leer@return", kind = "return", sig = "(I)Ljava/lang/String;"), StateWatch("com.x.S.f"))
+        StateConfigStore.save(tmp.root, "com.r", StateConfig(l))
+        assertEquals(l, StateConfigStore.load(tmp.root, "com.r").watches)
+        assertTrue(java.io.File(tmp.root, "state-com.r.txt").readLines().contains("return\tcom.app.Repo.leer@return\t(I)Ljava/lang/String;"))
+        assertNull(l[0].error()); assertNull(l[1].error())
+        assertFalse(l[0].native); assertTrue(l[0].isReturn)
+        assertEquals("com.app.Repo" to "cargar", l[0].returnClass to l[0].returnMethod)
+        assertNotNull(StateWatch("Repo@return", kind = "return").error())  // sin clase.método
+        assertNotNull(StateWatch("com.app.Repo.cargar", kind = "return").error())  // sin @return
+        assertNotNull(StateWatch("com.app.Repo.cargar@return", kind = "return", sig = "no-firma").error())
+    }
+
     @Test fun nativeSpecKeyNormalizes() {
         assertEquals("LibX.so+0x10", NativeSpec.key("LibX.so+0x0010"))
         assertEquals("0x7f12", NativeSpec.key("0x00007f12"))

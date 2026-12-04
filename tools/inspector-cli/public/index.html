@@ -717,7 +717,8 @@ const RENDER = {
       view.innerHTML = `<div class="controls">
         <input id="stf" placeholder="filtrar (id, campo, dueño, valor, escritor)" size="30" value="${esc(S.stFilter)}">
         <button id="stsb">buscar en todo el historial</button>
-        <input id="stw" placeholder="Clase.campo o Clase.*" size="26"> <label><input type="checkbox" id="sti"> lectura inicial</label>
+        <input id="stw" placeholder="Clase.campo, Clase.* o Clase.método@return" size="30"> <label><input type="checkbox" id="sti"> lectura inicial</label>
+        <input id="stws" placeholder="firma JNI (@return, opc.)" size="18">
         <button id="stwb"${ro ? ' disabled title="solo lectura"' : ''}>vigilar</button>
         <span id="stfw"></span>
         <input id="stnt" placeholder="mód+0xOFF o 0xDIR (nativo)" size="24"> <input id="stnl" placeholder="bytes" size="4">
@@ -734,7 +735,10 @@ const RENDER = {
       };
       document.getElementById('stwb').onclick = async () => {
         const t = document.getElementById('stw').value.trim(); if (!t) return;
-        try { await postAct('/api/state/watch', { target: t, initial: document.getElementById('sti').checked ? '1' : '0' }); document.getElementById('stw').value = ''; pollTab(); }
+        const body = t.endsWith('@return')
+          ? { target: t, ...(document.getElementById('stws').value.trim() ? { sig: document.getElementById('stws').value.trim() } : {}) }
+          : { target: t, initial: document.getElementById('sti').checked ? '1' : '0' };
+        try { await postAct('/api/state/watch', body); document.getElementById('stw').value = ''; document.getElementById('stws').value = ''; pollTab(); }
         catch (e) { setMsg(e.message); }
       };
       document.getElementById('stnw').onclick = async () => {

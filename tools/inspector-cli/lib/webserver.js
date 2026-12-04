@@ -85,7 +85,8 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
     }
     if (P && r[0] === 'state' && (r[1] === 'watch' || r[1] === 'unwatch')) {
       if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
-      if (r[1] === 'watch') { const t = p.get('target'); if (!t) return { status: 400, error: 'falta target' }; return one(ops.stateWatch(pkg, t, { initial: p.get('initial') === '1' })); }
+      if (r[1] === 'watch') { const t = p.get('target'); if (!t) return { status: 400, error: 'falta target' };
+        return one(ops.stateWatch(pkg, t, t.endsWith('@return') ? { sig: p.get('sig') || undefined } : { initial: p.get('initial') === '1' })); }
       const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
       return one(ops.stateUnwatch(pkg, id));
     }

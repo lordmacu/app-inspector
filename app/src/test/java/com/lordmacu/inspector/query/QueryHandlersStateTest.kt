@@ -64,6 +64,16 @@ class QueryHandlersStateTest {
         assertEquals(listOf(StateWatch("com.x.Sesion.token", true)), cfg.watches)
     }
 
+    @Test fun returnWatchParsesSigAndSavesAsReturnKind() {
+        liveOn()
+        val j = run("state com.x watch com.app.Repo.leer%40return --sig %28I%29Ljava%2Flang%2FString%3B")
+        assertEquals("now", j.getString("applied"))
+        assertEquals("com.app.Repo.leer@return", j.getString("id"))
+        assertEquals(listOf(StateWatch("com.app.Repo.leer@return", kind = "return", sig = "(I)Ljava/lang/String;")), cfg.watches)
+        run("state com.x watch com.app.Repo.cargar%40return")  // sin firma
+        assertEquals(StateWatch("com.app.Repo.cargar@return", kind = "return"), cfg.watches.last())
+    }
+
     /** El agente (o el plan) rechazó la vigilancia: no hay watchId, así que no está aplicada "now". */
     @Test fun watchRejectedByAgentIsNotApplied() {
         liveOn(); now = StateLive(null, "Campo no encontrado")

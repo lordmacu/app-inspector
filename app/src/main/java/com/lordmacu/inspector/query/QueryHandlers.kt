@@ -540,7 +540,8 @@ open class QueryHandlers(
                 StateQueries.historyJson(st, i.id, host.mapping(req.pkg, i.id), req.id, req.obj, req.after, req.limit) }
             is QueryRequest.StateSearch -> { val (st, i) = stateSession(req.pkg, req.session)
                 StateQueries.searchJson(st, i.id, host.mapping(req.pkg, i.id), req.text, req.ignoreCase, req.limit, after = req.after) }
-            is QueryRequest.StateAdd -> addWatch(host, req.pkg, StateWatch(req.target, req.initial))
+            is QueryRequest.StateAdd -> addWatch(host, req.pkg,
+                if (req.target.endsWith("@return")) StateWatch(req.target, kind = "return", sig = req.sig) else StateWatch(req.target, req.initial))
             is QueryRequest.StateAddNative -> addWatch(host, req.pkg, StateWatch(
                 NativeSpec.key(req.spec) ?: throw QueryException("Escribe modulo.so+0xOFFSET o 0xDIRECCION"),
                 kind = if (req.hw) "hw" else "poll", len = req.len, periodMs = req.periodMs))

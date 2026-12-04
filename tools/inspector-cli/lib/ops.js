@@ -74,7 +74,9 @@ export const ops = {
   nativeHookClear: (pkg, id) => line('native-hook', pkg, 'clear', String(id)),
   stateCurrent: (pkg, session = 'live') => line('state', pkg, String(session)),
   stateList: (pkg) => line('state', pkg, 'list'),
-  stateWatch: (pkg, target, { initial } = {}) => line('state', pkg, 'watch', encStateId(target), initial && '--initial'),
+  // target `Clase.campo`/`Clase.*` (initial emite el valor inicial) o `Clase.método@return` (sig = firma JNI para sobrecargas).
+  stateWatch: (pkg, target, { initial, sig } = {}) =>
+    line('state', pkg, 'watch', encStateId(target), initial && '--initial', opt('sig', sig === undefined || sig === null ? undefined : encText(sig))),
   // hw (1/2/4/8 alineado) y poll (>=20 ms, por defecto 100 en el Inspector) son excluyentes; el rango lo valida quien lo recibe.
   stateWatchNative: (pkg, target, len, { hw, poll } = {}) => {
     if (hw && poll !== undefined && poll !== null) throw new InspectorError('--hw y --poll son excluyentes', 2);

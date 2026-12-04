@@ -20,14 +20,24 @@ object NativeSpec {
 }
 
 /**
- * Una vigilancia: [kind] `field` ("com.x.Sesion.token" o "com.x.Sesion.*"), `hw` (watchpoint de hardware) o `poll` (sondeo de región);
- * en las nativas [target] es la clave normalizada de [NativeSpec], [len] los bytes y [periodMs] el periodo del sondeo.
+ * Una vigilancia: [kind] `field` ("com.x.Sesion.token" o "com.x.Sesion.*"), `return` (el valor que devuelve un método,
+ * [target] = "paquete.Clase.método@return" y [sig] la firma JNI opcional para desambiguar sobrecargas), `hw` (watchpoint
+ * de hardware) o `poll` (sondeo de región); en las nativas [target] es la clave normalizada de [NativeSpec], [len] los
+ * bytes y [periodMs] el periodo del sondeo.
  */
-data class StateWatch(val target: String, val initial: Boolean = false, val kind: String = "field", val len: Int = 0, val periodMs: Int = 0) {
-    val native: Boolean get() = kind != "field"
+data class StateWatch(
+    val target: String, val initial: Boolean = false, val kind: String = "field", val len: Int = 0, val periodMs: Int = 0, val sig: String = "",
+) {
+    val native: Boolean get() = kind == "hw" || kind == "poll"
+    val isReturn: Boolean get() = kind == "return"
     val key: String get() = target
-    val realClass: String get() = if (native) "" else target.substringBeforeLast('.')
-    val field: String get() = if (native) "" else target.substringAfterLast('.')
+    val realClass: String get() = if (native || isReturn) "" else target.substringBeforeLast('.')
+    val field: String get() = if (native || isReturn) "" else target.substringAfterLast('.')
+
+    /** Para `return`: "paquete.Clase.método@return" → clase y método reales (sin el sufijo). */
+    val returnBase: String get() = target.removeSuffix("@return")
+    val returnClass: String get() = returnBase.substringBeforeLast('.')
+    val returnMethod: String get() = returnBase.substringAfterLast('.')
 
     fun error(): String? = when {
         kind == "hw" && len !in setOf(1, 2, 4, 8) -> "Un watchpoint de hardware vigila 1, 2, 4 u 8 bytes"
@@ -36,10 +46,22 @@ data class StateWatch(val target: String, val initial: Boolean = false, val kind
         kind == "hw" && periodMs != 0 -> "Un watchpoint de hardware no lleva periodo"
         native && NativeSpec.key(target) != target -> "Escribe modulo.so+0xOFFSET o 0xDIRECCION"
         native -> null
+        isReturn -> returnError()
         !target.contains('.') || realClass.length > 4000 || !realClass.split('.').all(::validJvmName) ->
             "Escribe Clase.campo o Clase.* (nombre completo, p. ej. com.app.Sesion.token)"
         field != "*" && (!validJvmName(field) || field.toByteArray().size > 256) ->
             "Campo inválido: hasta 256 bytes, sin ; [ / < > | ni espacios (p. ej. com.app.Sesion.token)"
+        else -> null
+    }
+
+    private fun returnError(): String? = when {
+        !target.endsWith("@return") || !returnBase.contains('.') -> "Escribe Clase.método@return (nombre completo, p. ej. com.app.Repo.cargar@return)"
+        returnClass.isEmpty() || returnClass.length > 4000 || !returnClass.split('.').all(::validJvmName) ->
+            "Escribe Clase.método@return (nombre completo, p. ej. com.app.Repo.cargar@return)"
+        !validJvmName(returnMethod) || returnMethod.toByteArray().size > 256 ->
+            "Método inválido: hasta 256 bytes, sin ; [ / < > | ni espacios"
+        sig.isNotEmpty() && com.lordmacu.inspector.mapping.HookLine.params(sig) == null ->
+            "Firma JNI inválida (p. ej. (I)Ljava/lang/String;)"
         else -> null
     }
 
@@ -72,7 +94,9 @@ object StateConfigStore {
         val f = file(dir, pkg); val tmp = File.createTempFile(f.name, ".tmp", dir)
         try {
             tmp.writeText((if (c.frameworks) "frameworks\ttrue\n" else "") + uniq.take(MAX).joinToString("") {
-                if (it.native) "native\t${esc(it.target)}\t${it.len}\t${it.kind}\t${it.periodMs}\n" else "field\t${esc(it.target)}\t${it.initial}\n"
+                if (it.native) "native\t${esc(it.target)}\t${it.len}\t${it.kind}\t${it.periodMs}\n"
+                else if (it.isReturn) "return\t${esc(it.target)}\t${esc(it.sig)}\n"
+                else "field\t${esc(it.target)}\t${it.initial}\n"
             })
             try { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
             catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING) }
@@ -100,6 +124,7 @@ object StateConfigStore {
             if (p[3] != "hw" && p[3] != "poll") return null
             return StateWatch(unesc(p[1]), kind = p[3], len = len, periodMs = ms)
         }
+        if (p.size == 3 && p[0] == "return") return StateWatch(unesc(p[1]), kind = "return", sig = unesc(p[2]))
         if (p.size != 3 || p[0] != "field") return null
         val initial = p[2].toBooleanStrictOrNull() ?: return null // línea dañada: se salta
         return StateWatch(unesc(p[1]), initial)

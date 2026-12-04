@@ -62,6 +62,12 @@ Lo que no se ve:
 3. `current` da el valor en hex little-endian (un `uint32` 50 sale `32000000`). `history` añade `diff` (`off`, `old`, `new`).
 4. Al terminar, `unwatch`. Los ids nativos no se reutilizan en una sesión: tras 32 vigilancias nativas hay que relanzar la app.
 
+### 0.5b Receta D: lo que devuelve un método (`@return`)
+
+1. `{"tool":"inspector_state","pkg":"com.app","action":"watch","target":"com.app.Repo.cargar@return"}`. El `target` es `paquete.Clase.método@return`. Si el método tiene sobrecargas, añade `"sig"` con la firma JNI (p. ej. `"(I)Ljava/lang/String;"`); sin mapping la firma es obligatoria. Solo lectura: no pone breakpoints ni pausa la app.
+2. Cada llamada que devuelve es un cambio: `current`/`history`/`search` lo muestran como cualquier vigilancia. El `value` es lo que devolvió el método (cadenas y `byte[]` acotados como en los campos), el `writer` es el **llamador real** (el primer marco fuera de la clase del método) y el `obj` es la instancia (`0` si el método es estático). Se agrupa como los contenedores (tope de 50/s por instancia; los agrupados cuentan en `changes`).
+3. Cuenta en el tope de 32 vigilancias. Añadida con la app en marcha se arma al momento (`HOOKS_ADD`); guardada antes de lanzar viaja en el arranque. Se quita al relanzar (`unwatch` la borra de lo guardado).
+
 ### 0.6 Cómo leer las respuestas
 
 - `applied`: `"now"` = armada en la sesión viva; `"relaunch"` = guardada, se aplica al próximo arranque con el Inspector.
@@ -115,6 +121,7 @@ Lo que no se ve:
 
 ```
 inspector state <pkg> watch <Clase.campo|Clase.*> [--initial]
+inspector state <pkg> watch <Clase.método@return> [--sig <firma JNI>]
 inspector state <pkg> list
 inspector state <pkg> current [--session s]
 inspector state <pkg> unwatch <id>
@@ -124,12 +131,13 @@ inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
 ```
 
 - `watch` con una clase que todavía no cargó queda "se armará al cargar su clase" y pasa a activa cuando llegan eventos. `--initial` emite además el valor actual de las instancias existentes (solo al agregar la vigilancia en vivo; la lectura inicial puede no incluir subclases).
+- `watch` con `target` = `Clase.método@return` vigila el valor que **devuelve** un método (solo lectura, sin breakpoints): cada retorno es un cambio con el valor devuelto, el llamador real como `writer` y la instancia como `obj`. `--sig` (firma JNI) desambigua sobrecargas; sin mapping es obligatoria. Cuenta en el tope de 32 y se agrupa como los contenedores.
 - `current` da el valor actual por vigilancia y objeto de la sesión. `list` muestra las vigilancias y su estado.
 - `frameworks on` vigila los contenedores estándar de la app; `off` los apaga.
 - `owner <obj>` responde quién retiene el objeto (número de objeto como en `object`/`current`).
 - **Nativo con `--hw`**: watchpoint de hardware, 1, 2, 4 u 8 bytes alineados, con escritor (pc/módulo). El CPU da ~4 watchpoints (los `native-hook --hw` usan breakpoints de ejecución, otro banco, ~6); la tabla del agente, de 8 entradas, la comparten ambos. Necesita `perf`: el daemon lo habilita bajo demanda. Una escritura desde un hilo recién creado en sus primeros ~250 ms puede no verse.
 - **Nativo con `--poll ms`** (o sin opción): sondeo cada 100 ms por defecto, mínimo 20 ms, región <= 4 KiB. No ve escrituras intermedias entre dos sondeos y no da escritor. El primer sondeo emite una línea base. `--hw` y `--poll` son excluyentes.
-- MCP: `inspector_state` con `action` = `current`, `list`, `watch` (`target`, `initial`), `unwatch` (`target` = id), `frameworks` (`on`), `owner` (`obj`), `history`, `search`, `watch-native` (`target`, `len`, `hw`, `poll`). `watch`, `watch-native`, `unwatch` y `frameworks` no están en `--read-only`.
+- MCP: `inspector_state` con `action` = `current`, `list`, `watch` (`target`, `initial`; o `target` = `Clase.método@return` con `sig` opcional), `unwatch` (`target` = id), `frameworks` (`on`), `owner` (`obj`), `history`, `search`, `watch-native` (`target`, `len`, `hw`, `poll`). `watch`, `watch-native`, `unwatch` y `frameworks` no están en `--read-only`.
 
 ## 3. Historial, valor anterior y agrupados
 

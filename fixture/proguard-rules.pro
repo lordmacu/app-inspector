@@ -9,6 +9,9 @@
 -keep,allowobfuscation class com.lordmacu.fixture.estado.Sesion { *; }
 -keep,allowobfuscation class com.lordmacu.fixture.estado.Config { *; }
 -keep,allowobfuscation class com.lordmacu.fixture.estado.Tardia { *; }
+# Repo: métodos que devuelven String/byte[] para `watch Clase.método@return`; se conservan ofuscados y sin inlinear.
+-keep,allowobfuscation class com.lordmacu.fixture.estado.Repo { *; }
+-keep,allowobfuscation class com.lordmacu.fixture.estado.RetornoScenario { *; }
 -dontwarn org.junit.**
 -dontwarn org.slf4j.**
 -dontwarn java.lang.management.**

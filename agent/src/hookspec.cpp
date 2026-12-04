@@ -92,6 +92,15 @@ bool isHookName(std::string_view s, bool upper = false) {
   return true;
 }
 
+// Nombre de un gancho stateret: el id de la vigilancia con nombres reales (paquete.Clase.metodo@return); admite
+// mayusculas, '$' (clases internas) y '@'. El Inspector lo muestra tal cual (no se traduce con el mapping).
+bool isStateretName(std::string_view s) {
+  if (s.empty() || !identStart(s[0])) return false;
+  for (char c : s)
+    if (!identPart(c) && c != '.' && c != '@') return false;
+  return true;
+}
+
 // "argN" sin ceros a la izquierda -> N (o -1).
 int argIndex(std::string_view o) {
   if (o.size() < 4 || o.size() > 6 || o.substr(0, 3) != "arg") return -1;
@@ -215,7 +224,8 @@ bool parseHookLineTemp(std::string_view line, HookSpec& out, HookTemp& tmp, std:
   }
   if (!isMethodName(f[1])) { err = "nombre de metodo invalido"; return false; }
   if (!isCategory(f[3])) { err = "categoria invalida ([a-z][a-z0-9_]*)"; return false; }
-  if (!isHookName(f[4], capture)) { err = "nombre invalido ([a-z][a-z0-9_.]*)"; return false; }
+  bool stateret = f[3] == kStateretCategory;
+  if (stateret ? !isStateretName(f[4]) : !isHookName(f[4], capture)) { err = "nombre invalido ([a-z][a-z0-9_.]*)"; return false; }
   std::string sig(f[2]);
   std::vector<std::string> params;
   std::string ret;
