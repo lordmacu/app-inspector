@@ -173,6 +173,42 @@ bool buildArg(jvmtiEnv* ti, JNIEnv* jni, const std::string& desc, JType t, const
     default: break;  // Object / Array
   }
   jobject obj = nullptr;
+  if (v.kind >= IV_BYTES && v.kind <= IV_STRINGS) {  // arreglo literal: el parámetro tiene que ser exactamente ese tipo de arreglo
+    static const char* kWant[] = {"[B", "[I", "[J", "[Ljava/lang/String;"};
+    static const char* kName[] = {"byte[]", "int[]", "long[]", "String[]"};
+    const int ix = v.kind - IV_BYTES;
+    if (desc != kWant[ix]) { es = 6; em = std::string("un argumento es ") + kName[ix] + " y el parámetro es " + (desc.empty() ? "?" : desc); return false; }
+    if (v.kind == IV_BYTES) {
+      jbyteArray a = jni->NewByteArray((jsize)v.bytes.size());
+      if (a && !v.bytes.empty()) jni->SetByteArrayRegion(a, 0, (jsize)v.bytes.size(), reinterpret_cast<const jbyte*>(v.bytes.data()));
+      obj = a;
+    } else if (v.kind == IV_INTS) {
+      std::vector<jint> t(v.nums.begin(), v.nums.end());
+      jintArray a = jni->NewIntArray((jsize)t.size());
+      if (a && !t.empty()) jni->SetIntArrayRegion(a, 0, (jsize)t.size(), t.data());
+      obj = a;
+    } else if (v.kind == IV_LONGS) {
+      std::vector<jlong> t(v.nums.begin(), v.nums.end());
+      jlongArray a = jni->NewLongArray((jsize)t.size());
+      if (a && !t.empty()) jni->SetLongArrayRegion(a, 0, (jsize)t.size(), t.data());
+      obj = a;
+    } else {
+      jclass sc = jni->FindClass("java/lang/String");
+      jobjectArray a = sc ? jni->NewObjectArray((jsize)v.strs.size(), sc, nullptr) : nullptr;
+      for (size_t i = 0; a && i < v.strs.size(); i++) {
+        jstring js = newString(jni, v.strs[i]);
+        if (!js) { a = nullptr; break; }
+        jni->SetObjectArrayElement(a, (jsize)i, js);
+        jni->DeleteLocalRef(js);
+      }
+      if (sc) jni->DeleteLocalRef(sc);
+      obj = a;
+    }
+    if (jni->ExceptionCheck()) { jni->ExceptionClear(); obj = nullptr; }
+    if (!obj) { es = 6; em = "no se pudo construir el arreglo del argumento"; return false; }
+    out.l = obj;
+    return true;
+  }
   if (v.kind == IV_STRING) obj = newString(jni, v.s);
   else if (v.kind == IV_HANDLE) {
     if (!v.handle) { es = 8; em = "un argumento (handle) es 0"; return false; }  // 0 no es un objeto válido
@@ -233,6 +269,10 @@ std::string argsRepr(const ApiCmd& c) {
       case IV_HANDLE: s += "@" + std::to_string(v.handle); break;
       case IV_FLOAT: case IV_DOUBLE: s += std::to_string(v.d); break;
       case IV_BOXED: s += v.boxSig; break;
+      case IV_BYTES: s += "byte[" + std::to_string(v.bytes.size()) + "]"; break;
+      case IV_INTS: s += "int[" + std::to_string(v.nums.size()) + "]"; break;
+      case IV_LONGS: s += "long[" + std::to_string(v.nums.size()) + "]"; break;
+      case IV_STRINGS: s += "String[" + std::to_string(v.strs.size()) + "]"; break;
       default: s += std::to_string(v.i); break;
     }
   }

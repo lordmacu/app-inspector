@@ -22,7 +22,10 @@ constexpr uint32_t kParkAll = 0xFFFFFFFFu;
 
 // `kind` de ivalue: espacio propio (no son los tags de valor de HOOK).
 enum IvKind : uint8_t { IV_NULL = 0, IV_INT = 1, IV_LONG = 2, IV_FLOAT = 3, IV_DOUBLE = 4, IV_BOOL = 5, IV_CHAR = 6,
-                        IV_BYTE = 7, IV_SHORT = 8, IV_STRING = 9, IV_HANDLE = 10, IV_BOXED = 11 };
+                        IV_BYTE = 7, IV_SHORT = 8, IV_STRING = 9, IV_HANDLE = 10, IV_BOXED = 11,
+                        IV_BYTES = 12, IV_INTS = 13, IV_LONGS = 14, IV_STRINGS = 15 };  // arreglos literales (solo argumentos de CALL)
+// Tope de un arreglo literal decodificado (el de la trama, 64 KiB, manda en la practica).
+constexpr size_t kMaxLiteralArrayBytes = 1024 * 1024;
 
 struct IValue {
   uint8_t kind = IV_NULL;
@@ -32,12 +35,15 @@ struct IValue {
   uint64_t handle = 0;
   std::string boxSig;
   std::unique_ptr<IValue> boxed;  // 1 nivel, primitivo adentro
+  std::vector<uint8_t> bytes;      // IV_BYTES
+  std::vector<int64_t> nums;       // IV_INTS / IV_LONGS
+  std::vector<std::string> strs;   // IV_STRINGS
 
   IValue() = default;
   IValue(IValue&&) = default;
   IValue& operator=(IValue&&) = default;
   IValue(const IValue& o) : kind(o.kind), i(o.i), d(o.d), s(o.s), handle(o.handle), boxSig(o.boxSig),
-                            boxed(o.boxed ? std::make_unique<IValue>(*o.boxed) : nullptr) {}   // copia profunda (IvCmd se encola)
+                            boxed(o.boxed ? std::make_unique<IValue>(*o.boxed) : nullptr), bytes(o.bytes), nums(o.nums), strs(o.strs) {}   // copia profunda (IvCmd se encola)
   IValue& operator=(const IValue& o) { if (this != &o) *this = IValue(o); return *this; }
 };
 

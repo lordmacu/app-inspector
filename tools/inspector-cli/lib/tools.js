@@ -347,12 +347,13 @@ export function toolDefinitions({ readOnly = false } = {}) {
 
   const actions = [
     def('inspector_call', 'Llamar a un método',
-      'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON; on = #n o Clase@hash para instancia; onNew crea una instancia temporal con el constructor sin argumentos (alternativa a on para métodos de instancia).',
+      'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON (objeto vivo: {ref:"#n"}; arreglos: {bytes:"<base64>"} | {hex:"…"} → byte[], {ints:[…]} → int[], {longs:[…]} → long[], {strings:[…]} → String[]); on = #n o Clase@hash para instancia; onNew crea una instancia temporal con el constructor sin argumentos (alternativa a on para métodos de instancia).',
       {
         pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).refine((x) => JSON.stringify(x).length <= 3500, 'args: máx. 3500 caracteres en JSON').optional(), on: z.string().optional(),
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
-      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
+        sig: z.string().max(600).optional().describe('firma JNI para elegir una sobrecarga, p. ej. ([BII)[B; si hay varias y no se da, el error lista las candidatas'),
+      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds, sig: a.sig }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
       'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
       {

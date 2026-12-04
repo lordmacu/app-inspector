@@ -169,3 +169,18 @@ TEST_CASE("ningun par de constantes choca (fases 1-9)") {
   CHECK(CMD_STATE_FRAMEWORKS == 0xA1); CHECK(CAP_STATE_FW == 1024);
   CHECK(CAP_CALL == 32); CHECK(ST_AMBIGUOUS == 10); CHECK(ST_EXCEPTION == 11); CHECK(ST_TIMEOUT == 12);
 }
+
+TEST_CASE("CALL con arreglos literales, cortada en cada byte; texto invalido en String[] se rechaza") {
+  // CALL reqId 1, "La;" "m" "([B[Ljava/lang/String;)V", handle 0, timeout 0, 2 args: byte[]{1,2}, String[]{"hi"}.
+  auto f = hex("00000000 97 01000000 02 03000000 4c613b 01000000 6d 03000000 282956 0000000000000000 00000000 02 "
+               "0c 02000000 0102 0f 01000000 02000000 6869");
+  ApiCmd c;
+  REQUIRE(parseApiCmd(f[4], f.data() + 5, f.size() - 5, c));
+  CHECK(c.args[0].kind == IV_BYTES);
+  CHECK(c.args[0].bytes.size() == 2);
+  CHECK(c.args[1].strs[0] == "hi");
+  cutEveryByte(f);
+  auto bad = hex("00000000 97 01000000 02 03000000 4c613b 01000000 6d 03000000 282956 0000000000000000 00000000 01 "
+                 "0f 01000000 01000000 ff");
+  CHECK_FALSE(parseApiCmd(bad[4], bad.data() + 5, bad.size() - 5, c));
+}

@@ -60,6 +60,36 @@ bool readValue(Rd& r, IValue& out, int depth) {
       v.boxed = std::move(in);
       break;
     }
+    case IV_BYTES: {
+      uint32_t n;
+      if (!r.num(n) || n > kMaxLiteralArrayBytes || !r.have(n)) return false;
+      v.bytes.assign(r.p + r.off, r.p + r.off + n);
+      r.off += n;
+      break;
+    }
+    case IV_INTS: case IV_LONGS: {
+      uint32_t n;
+      size_t sz = k == IV_INTS ? 4 : 8;
+      if (!r.num(n) || n > kMaxLiteralArrayBytes / sz || !r.have(n * sz)) return false;
+      for (uint32_t j = 0; j < n; j++) {
+        if (k == IV_INTS) { int32_t x; r.num(x); v.nums.push_back(x); }
+        else { int64_t x; r.num(x); v.nums.push_back(x); }
+      }
+      break;
+    }
+    case IV_STRINGS: {
+      uint32_t n;
+      if (!r.num(n) || n > kMaxLiteralArrayBytes / 4 || !r.have((size_t)n * 4)) return false;  // cada texto ocupa >= 4 bytes
+      size_t total = 0;
+      for (uint32_t j = 0; j < n; j++) {
+        std::string t;
+        if (!r.str(t)) return false;
+        total += t.size();
+        if (total > kMaxLiteralArrayBytes) return false;
+        v.strs.push_back(std::move(t));
+      }
+      break;
+    }
     default: return false;
   }
   out = std::move(v);
@@ -77,7 +107,7 @@ bool readIValue(const uint8_t* p, size_t n, size_t& off, IValue& out, int depth)
 }
 
 bool writeIValue(WireWriter& w, const IValue& v) {
-  if (v.kind > IV_BOXED) return false;
+  if (v.kind > IV_STRINGS) return false;
   if (v.kind == IV_BOXED && (!v.boxed || v.boxed->kind < IV_INT || v.boxed->kind > IV_SHORT || !boxMatches(v.boxSig, v.boxed->kind))) return false;
   w.u8(v.kind);
   switch (v.kind) {
@@ -92,6 +122,10 @@ bool writeIValue(WireWriter& w, const IValue& v) {
     case IV_STRING: w.str(v.s); break;
     case IV_HANDLE: w.u64(v.handle); break;
     case IV_BOXED: w.str(v.boxSig); return writeIValue(w, *v.boxed);
+    case IV_BYTES: w.u32((uint32_t)v.bytes.size()); for (uint8_t b : v.bytes) w.u8(b); break;
+    case IV_INTS: w.u32((uint32_t)v.nums.size()); for (int64_t x : v.nums) w.i32((int32_t)x); break;
+    case IV_LONGS: w.u32((uint32_t)v.nums.size()); for (int64_t x : v.nums) w.i64(x); break;
+    case IV_STRINGS: w.u32((uint32_t)v.strs.size()); for (const auto& t : v.strs) w.str(t); break;
     default: break;
   }
   return true;

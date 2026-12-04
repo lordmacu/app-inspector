@@ -62,6 +62,7 @@ internal fun valueText(v: InputValue): String = when (v) {
     is InputValue.Str -> "\"" + v.v + "\""
     is InputValue.Handle -> "#" + v.h
     is InputValue.Boxed -> valueText(v.inner)
+    is InputValue.Bytes, is InputValue.Ints, is InputValue.Longs, is InputValue.Strings -> "arreglo"
 }
 
 /** "#1 Calculo.doble → devolver 99 (12 veces)". */

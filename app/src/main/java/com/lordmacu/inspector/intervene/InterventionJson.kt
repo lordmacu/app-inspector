@@ -49,6 +49,7 @@ object InterventionJson {
         is InputValue.Str -> Json.quote(v.v)
         is InputValue.Handle -> Json.quote("#${v.h}")
         is InputValue.Boxed -> value(v.inner)
+        is InputValue.Bytes, is InputValue.Ints, is InputValue.Longs, is InputValue.Strings -> throw IllegalArgumentException("un arreglo literal no es un valor de regla")
     }
 
     private fun bp(id: Int, b: BreakpointSpec) =

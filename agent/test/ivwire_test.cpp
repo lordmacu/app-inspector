@@ -81,7 +81,7 @@ TEST_CASE("boxed anidado en boxed se rechaza") {
   off = 0;
   CHECK_FALSE(readIValue(g.data(), g.size(), off, v));
   // tipo desconocido y corto
-  auto h = hex("0c"); off = 0;
+  auto h = hex("10"); off = 0;
   CHECK_FALSE(readIValue(h.data(), h.size(), off, v));
   auto k = hex("01 2a"); off = 0;
   CHECK_FALSE(readIValue(k.data(), k.size(), off, v));
@@ -173,7 +173,7 @@ TEST_CASE("IV_NET_RULE_SET con 4 MiB se acepta y con 4 MiB + 1 no") {
 }
 
 TEST_CASE("writeIValue rechaza un kind desconocido sin escribir") {
-  IValue v; v.kind = 12;
+  IValue v; v.kind = 16;
   std::vector<uint8_t> o; WireWriter w(o);
   CHECK_FALSE(writeIValue(w, v));
   CHECK(o.empty());
@@ -226,4 +226,34 @@ TEST_CASE("los rangos reservados a la fase 9 siguen libres") {
   for (uint8_t t = 0x96; t <= 0x98; t++) CHECK_FALSE(isIvCommand(t));
   // los bits de AGENT_CAPS de la fase 7 no pisan los de las fases 5 y 9 (32)
   CHECK(((CAP_INTERVENE | CAP_STEP | CAP_EARLY_RETURN) & (CAP_HEAP | CAP_ALLOC | CAP_CAPTURE | CAP_HEAP_TEXT | 32u)) == 0);
+}
+
+TEST_CASE("arreglos literales: ida y vuelta, y topes") {
+  auto rt = [](const IValue& v) {
+    std::vector<uint8_t> o; WireWriter w(o); REQUIRE(writeIValue(w, v));
+    IValue back; size_t off = 0;
+    REQUIRE(readIValue(o.data(), o.size(), off, back));
+    CHECK(off == o.size());
+    return std::make_pair(o, back);
+  };
+  IValue b; b.kind = IV_BYTES; b.bytes = {1, 2, 255};
+  auto r = rt(b);
+  CHECK(r.first == hex("0c 03000000 0102ff"));
+  CHECK(r.second.bytes == b.bytes);
+  IValue i; i.kind = IV_INTS; i.nums = {-1, 7};
+  CHECK(rt(i).first == hex("0d 02000000 ffffffff 07000000"));
+  CHECK(rt(i).second.nums == i.nums);
+  IValue l; l.kind = IV_LONGS; l.nums = {1LL << 40};
+  CHECK(rt(l).second.nums == l.nums);
+  IValue t; t.kind = IV_STRINGS; t.strs = {"a", "", "bc"};
+  CHECK(rt(t).second.strs == t.strs);
+  IValue e; e.kind = IV_BYTES;  // vacio
+  CHECK(rt(e).second.bytes.empty());
+  IValue v; size_t off = 0;
+  auto big = hex("0c 01001100");  // 1 MiB + 65536 declarados y sin cuerpo
+  CHECK_FALSE(readIValue(big.data(), big.size(), off, v));
+  auto cut = hex("0d 02000000 01000000"); off = 0;  // dice 2 ints y trae 1
+  CHECK_FALSE(readIValue(cut.data(), cut.size(), off, v));
+  auto cs = hex("0f 01000000 05000000 6162"); off = 0;  // texto de 5 bytes con 2
+  CHECK_FALSE(readIValue(cs.data(), cs.size(), off, v));
 }

@@ -32,6 +32,16 @@ test('call separa nombre y argumentos JSON', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.nueva [] --on-new`);
 });
 
+test('call pasa los arreglos literales tal cual', async () => {
+  await run(NV, 'call', PKG, 'a.B.c({"hex":"0102ff"}, {"ints":[1,2]})');
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c "[{\\"hex\\":\\"0102ff\\"}, {\\"ints\\":[1,2]}]"`);
+});
+
+test('call --sig llega al socket', async () => {
+  await run(NV, 'call', PKG, 'a.B.c(1)', '--sig', '(I)V');
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [1] --sig (I)V`);
+});
+
 test('reconnect manda pkg y pid', async () => {
   await run(NV, 'reconnect', PKG, '5848');
   assert.equal(srv.lines.at(-1), `reconnect ${PKG} 5848`);

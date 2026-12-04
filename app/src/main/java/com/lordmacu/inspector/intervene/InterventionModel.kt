@@ -89,6 +89,7 @@ internal object SpecJson {
         is InputValue.Str -> JSONObject().put("t", "str").put("v", v.v)
         is InputValue.Handle -> JSONObject().put("t", "handle").put("v", v.h)
         is InputValue.Boxed -> JSONObject().put("t", "boxed").put("cls", v.classSig).put("v", value(v.inner))
+        is InputValue.Bytes, is InputValue.Ints, is InputValue.Longs, is InputValue.Strings -> throw IllegalArgumentException("un arreglo literal no es un valor de regla")
     }
 
     fun of(b: BreakpointSpec): String = JSONObject().put("classSig", b.classSig).put("method", b.method).put("sig", b.sig).put("line", b.line)

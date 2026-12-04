@@ -493,6 +493,7 @@ call <pkg> <Clase.método> [<args-JSON>] [--on #n|Clase@hash | --on-new] [--on-m
 - `--timeout s`: 1 a 60 s (por defecto 5).
 - `--sig firma`: desambigua sobrecargas (hasta 600 caracteres).
 - En los argumentos, un texto `"#12"` o `"Clase@hash"` es **texto** para parámetros String/Object. Para pasar un objeto vivo usa `{"ref":"#12"}` o `{"ref":"Clase@hash"}`.
+- Arreglos literales (el agente los crea con JNI antes de llamar; el tipo debe casar con la firma, si no hay un error claro): `{"bytes":"<base64>"}` o `{"hex":"0102ff"}` → `byte[]`; `{"ints":[1,2]}` → `int[]`; `{"longs":[1,2]}` → `long[]`; `{"strings":["a","b"]}` → `String[]` (sin null dentro). Tope de 1 MiB decodificado por argumento; en la práctica manda el de 3500 caracteres de `<args-JSON>` (unos 2,6 KB de bytes en base64 o 1,7 KB en hex). Ejemplo: `call <pkg> com.x.Hash.sha '[{"hex":"68656c6c6f"}]'`.
 
 ```powershell
 tools\ctl.ps1 call com.arkiv.player.light com.arkiv.Cfg.valor '[1,"a",{"ref":"#12"}]' --on-main --timeout 10
