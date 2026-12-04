@@ -15,8 +15,28 @@ object StateQueries {
 
     data class Event(
         val seq: Long, val ts: Long, val tid: Int, val id: String, val hookId: Int, val obj: Long, val owner: String?,
-        val field: String?, val value: String, val prev: String?, val writer: String, val grouped: Int, val initial: Boolean,
+        val field: String?, val value: String, val prev: String?, val writer: String, val grouped: Int, val initial: Boolean, val bytes: Boolean = false,
     )
+
+    data class ByteRun(val off: Int, val old: String, val new: String)
+
+    private fun hex(b: ByteArray, r: IntRange) = r.filter { it < b.size }.joinToString("") { "%02x".format(b[it]) }
+
+    /** Tramos cambiados entre dos lecturas; une los separados por menos de [gap] bytes iguales. Sin lectura previa = sin tramos. */
+    fun byteRuns(old: ByteArray?, new: ByteArray, gap: Int = 8): List<ByteRun> {
+        if (old == null) return emptyList()
+        val n = maxOf(old.size, new.size); val out = ArrayList<IntRange>(); var i = 0
+        fun same(k: Int) = k < old.size && k < new.size && old[k] == new[k]
+        while (i < n) {
+            if (same(i)) { i++; continue }
+            var end = i; var j = i + 1
+            while (j < n && j - end <= gap) { if (!same(j)) end = j; j++ }
+            out += i..end; i = end + 1
+        }
+        return out.map { r -> ByteRun(r.first, hex(old, r), hex(new, r)) }
+    }
+
+    private fun unhex(s: String?): ByteArray? = s?.removeSuffix("…")?.takeIf { it.length % 2 == 0 }?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray()
 
     private fun dotted(sig: String) = sig.removePrefix("L").removeSuffix(";").replace('/', '.')
 
@@ -55,6 +75,11 @@ object StateQueries {
         private val ids = HashMap<Int, String>()
         fun id(hookId: Int) = ids.getOrPut(hookId) { defs[hookId]?.let { watchId(it, d) } ?: "hook#$hookId" }
 
+        /** Contenedores estándar: varios ganchos (setValue, compareAndSet…) llevan el mismo nombre; se agregan bajo el primer hookId. */
+        private val canonOf: Map<String, Int> by lazy { defs.values.filter { it.category == "state" }.sortedBy { it.hookId }.groupBy { id(it.hookId) }.mapValues { it.value.first().hookId } }
+        fun canon(hookId: Int) = canonOf[id(hookId)] ?: hookId
+        fun hookIds(hookId: Int) = defs.values.filter { it.category == "state" && id(it.hookId) == id(hookId) }.map { it.hookId }
+
         fun decode(r: com.lordmacu.inspector.store.HookRow): Dec? {
             val h = r.hook
             val v = h.values
@@ -70,7 +95,7 @@ object StateQueries {
             return Dec(
                 Event(
                     r.seq, h.ts, h.tid, id(h.hookId), h.hookId, h.objId, owner?.let { dotted(d?.realClass(it.classSig) ?: it.classSig) },
-                    rawField?.let { realField(defs[h.hookId], it, d) }, valueText(v[0], d), null, writer, grouped, h.phase == 0,
+                    rawField?.let { realField(defs[h.hookId], it, d) }, valueText(v[0], d), null, writer, grouped, h.phase == 0, v[0] is WireValue.Bytes,
                 ),
                 rawField,
             )
@@ -92,14 +117,14 @@ object StateQueries {
             for (r in rows) {
                 before = r.seq
                 val dec = ctx.decode(r) ?: continue
-                val a = acc.getOrPut(Triple(dec.e.hookId, dec.e.obj, dec.raw)) { Acc(dec.e) }
+                val a = acc.getOrPut(Triple(ctx.canon(dec.e.hookId), dec.e.obj, dec.raw)) { Acc(dec.e) }
                 if (!dec.e.initial) a.changes += 1L + dec.e.grouped
             }
             if (rows.size < size) break
             if (System.nanoTime() > end) { cut = true; break }
         }
-        val byWatch = acc.values.groupBy { it.last.hookId }
-        val watches = ctx.defs.values.filter { it.category == "state" }.sortedBy { it.hookId }.joinToString(",") { def ->
+        val byWatch = acc.values.groupBy { ctx.canon(it.last.hookId) }
+        val watches = ctx.defs.values.filter { it.category == "state" && ctx.canon(it.hookId) == it.hookId }.sortedBy { it.hookId }.joinToString(",") { def ->
             val objs = (byWatch[def.hookId] ?: emptyList()).sortedWith(compareBy({ it.last.obj }, { it.last.field })).joinToString(",") { a ->
                 val e = a.last
                 "{\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)},\"value\":${Json.quote(e.value)}," +
@@ -113,16 +138,21 @@ object StateQueries {
     /** Valor anterior de la clave: último evento anterior de ese (gancho, objeto, campo), con ventana acotada; no hay = null. */
     private fun lookback(ctx: Ctx, hookId: Int, obj: Long, raw: String?, beforeSeq: Long): String? {
         val min = maxOf(0L, beforeSeq - LOOKBACK_SEQS)
-        var b = beforeSeq
-        while (true) {
-            val rows = ctx.store.hooksBefore(ctx.sid, b, min, 64, "state", hookId, obj)
-            for (r in rows) {
-                b = r.seq
-                val dec = ctx.decode(r) ?: continue
-                if (dec.raw == raw) return dec.e.value
+        // Un nombre puede tener varios hookId (contenedores): gana el más reciente de todos.
+        return ctx.hookIds(hookId).mapNotNull { h ->
+            var b = beforeSeq
+            var found: Pair<Long, String>? = null
+            while (found == null) {
+                val rows = ctx.store.hooksBefore(ctx.sid, b, min, 64, "state", h, obj)
+                for (r in rows) {
+                    b = r.seq
+                    val dec = ctx.decode(r) ?: continue
+                    if (dec.raw == raw) { found = r.seq to dec.e.value; break }
+                }
+                if (rows.size < 64) break
             }
-            if (rows.size < 64) return null
-        }
+            found
+        }.maxByOrNull { it.first }?.second
     }
 
     fun historyJson(
@@ -146,7 +176,7 @@ object StateQueries {
                 if (rows.size == max) { truncated = true; next = rows.last().seq; break@scan }
                 cursor = r.seq
                 val dec = ctx.decode(r) ?: continue
-                val key = Triple(dec.e.hookId, dec.e.obj, dec.raw)
+                val key = Triple(ctx.canon(dec.e.hookId), dec.e.obj, dec.raw)
                 val prev = seen[key] ?: lookback(ctx, dec.e.hookId, dec.e.obj, dec.raw, r.seq)
                 seen[key] = dec.e.value
                 rows += dec.e.copy(prev = prev)
@@ -156,7 +186,9 @@ object StateQueries {
         val body = rows.joinToString(",") { e ->
             "{\"seq\":${e.seq},\"ts\":${e.ts},\"tid\":${e.tid},\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)}," +
                 "\"prev\":${Json.quote(e.prev)},\"value\":${Json.quote(e.value)},\"grouped\":${e.grouped},\"initial\":${e.initial}," +
-                "\"writer\":${Json.quote(e.writer)}}"
+                "\"writer\":${Json.quote(e.writer)}" +
+                (if (e.bytes) ",\"diff\":[" + byteRuns(unhex(e.prev), unhex(e.value) ?: ByteArray(0)).joinToString(",") {
+                    "{\"off\":${it.off},\"old\":\"${it.old}\",\"new\":\"${it.new}\"}" } + "]" else "") + "}"
         }
         return "{\"sessionId\":$sid,\"id\":${Json.quote(id)},\"rows\":[$body],\"next\":${next ?: cursor},\"truncated\":$truncated}"
     }
@@ -193,7 +225,7 @@ object StateQueries {
                 cursor = r.seq
                 val dec = ctx.decode(r) ?: continue
                 val e0 = dec.e
-                val key = Triple(e0.hookId, e0.obj, dec.raw)
+                val key = Triple(ctx.canon(e0.hookId), e0.obj, dec.raw)
                 val prev = seen.remove(key)?.also { seenChars -= it.length }
                     ?: if (after > 0 || evicted) lookback(ctx, e0.hookId, e0.obj, dec.raw, r.seq) else null
                 val e = e0.copy(prev = prev)

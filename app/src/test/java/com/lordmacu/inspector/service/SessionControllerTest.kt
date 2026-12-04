@@ -483,9 +483,18 @@ class SessionControllerTest {
                 while (seen < n) {
                     val f = sent[seen++]
                     if (f.size >= 9 && f[4] == 0xA0.toByte()) { emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 0, 0, 0, "")); continue }
+                    if (f.size >= 10 && f[4] == 0xA1.toByte()) { emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 0, f[9].toLong(), 0, "")); continue }
+                    if (f.size > 10 && f[4] == 0x85.toByte() && String(f, Charsets.ISO_8859_1).contains("state.flow")) {
+                        val bb = java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        emit(AgentMessage.HooksResult(bb.getInt(5), 0, List(bb.getShort(9).toInt()) { HookAddResult(0x4000 + it, if (it == 0) 1 else 0) })); continue
+                    }
                     if (f.size < 14 || f[4] != 0x9F.toByte()) continue
                     val bb = java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                     val req = bb.getInt(5)
+                    if (f[9] != 0.toByte()) { // nativa: misma id para la misma trama (idempotente)
+                        val k = "n" + f.drop(9).joinToString("") { "%02x".format(it) }
+                        emit(AgentMessage.ReplyStatus(req, 0, ids.getOrPut(k) { 0x7100 + ids.size }.toLong(), 0, "instalada")); continue
+                    }
                     var o = 10
                     val parts = (0..1).map { val len = bb.getInt(o); o += 4; String(f, o, len, Charsets.UTF_8).also { o += len } }
                     val id = ids.getOrPut(parts.joinToString("|")) { 0x7000 + ids.size }
@@ -497,9 +506,9 @@ class SessionControllerTest {
         override fun close() {}
     }
 
-    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false) = SessionController(
+    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Unit = {}, frameworks: Boolean = false) = SessionController(
         scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { link },
-        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches) },
+        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn,
     )
 
     private fun stateFrames(sent: List<ByteArray>) = sent.filter { it.size > 4 && it[4] == 0x9F.toByte() }
@@ -578,6 +587,113 @@ class SessionControllerTest {
         assertEquals(r, c.live.value["com.st6"]!!.stateWatches["com.x.Sesion.token"])
         assertTrue(c.stateUnwatchNow("com.st6", "com.x.Sesion.token"))
         assertEquals(null, c.live.value["com.st6"]!!.stateWatches["com.x.Sesion.token"])
+        c.shutdown(2_000)
+    }
+
+    @Test fun nativeHwWatchCallsPerfOnThenSends() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val order = Collections.synchronizedList(ArrayList<String>())
+        val hw = StateWatch("libx.so+0x10", kind = "hw", len = 4)
+        val poll = StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100)
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw, poll), perfOn = { order += "perf:" + stateFrames(sent).size })
+        c.launch("com.nat1", false)
+        val w = awaitWatches(c, "com.nat1", 2)
+        assertEquals(listOf("perf:0"), order)  // una vez, antes de mandar ninguna
+        assertEquals(2, stateFrames(sent).size)
+        assertEquals(setOf("libx.so+0x10", "0x7f12"), w.keys)
+        assertTrue(w.values.all { it.note == "instalada" })
+        c.shutdown(2_000)
+    }
+
+    @Test fun nativeWatchOnAgentAnswering2LeavesRelaunchNote() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val link = object : AgentLink {
+            override fun send(frame: ByteArray) { sent.add(frame) }
+            override fun messages(): Flow<AgentMessage> = flow {
+                emit(AgentMessage.Hello(3, 5, "com.s", false)); emit(AgentMessage.AgentCaps(1 or 256 or 512))
+                while (true) { stateFrames(sent).firstOrNull()?.let { emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(it).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 2, 0, 0, "")) }; delay(500) }
+            }
+            override fun close() {}
+        }
+        val c = stateController(link, listOf(StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100)))
+        c.launch("com.nat2", false)
+        assertEquals("Relanza la app para vigilar memoria nativa", awaitWatches(c, "com.nat2", 1).getValue("0x7f12").note)
+        c.shutdown(2_000)
+    }
+
+    private val FW_CAPS = 1 or 256 or 512 or 1024
+    private fun fwFrames(sent: List<ByteArray>) = synchronized(sent) { sent.toList() }.withIndex().filter { it.value.size > 4 && it.value[4] == 0xA1.toByte() }
+    private fun presetAdds(sent: List<ByteArray>) = synchronized(sent) { sent.toList() }.withIndex()
+        .filter { it.value.size > 4 && it.value[4] == 0x85.toByte() && String(it.value, Charsets.ISO_8859_1).contains("state.flow") }
+
+    @Test fun frameworksOnSendsToggleThenHooksAdd() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(FW_CAPS, sent), emptyList(), frameworks = true)
+        c.launch("com.fw1", false)
+        withTimeout(5_000) { while (c.live.value["com.fw1"]?.stateFrameworks == null) delay(10) }
+        val a1 = fwFrames(sent).single(); val add = presetAdds(sent).single()
+        assertEquals(1.toByte(), a1.value.last())
+        assertTrue("0xA1 antes de 0x85", a1.index < add.index)
+        val t = c.live.value["com.fw1"]!!.stateFrameworks!!
+        assertTrue(t, t.startsWith("Contenedores: ") && t.contains("no encontrado (sin mapping o la app no lo usa)"))
+        c.shutdown(2_000)
+    }
+
+    @Test fun frameworksOffByDefaultSendsNothing() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(FW_CAPS, sent), emptyList())
+        c.launch("com.fw2", false)
+        withTimeout(5_000) { while (c.rpc("com.fw2")?.caps != FW_CAPS) delay(5) }
+        delay(200)
+        assertTrue(fwFrames(sent).isEmpty() && presetAdds(sent).isEmpty())
+        assertEquals(null, c.live.value["com.fw2"]!!.stateFrameworks)
+        c.shutdown(2_000)
+    }
+
+    @Test fun frameworksOnWithoutAgentCapSaysRelaunch() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), emptyList(), frameworks = true)
+        c.launch("com.fw3", false)
+        withTimeout(5_000) { while (c.live.value["com.fw3"]?.stateFrameworks == null) delay(10) }
+        assertEquals("Contenedores: Relanza la app para vigilar contenedores", c.live.value["com.fw3"]!!.stateFrameworks)
+        assertTrue(fwFrames(sent).isEmpty() && presetAdds(sent).isEmpty())
+        c.shutdown(2_000)
+    }
+
+    @Test fun liveOnSummaryCountsSkippedFromCurrentPlanEvenIfOffAtLaunch() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _ -> Result.success(5) }, { ReplyingLink(FW_CAPS, sent) },
+            mapping = { _, _ -> deob("kotlinx.coroutines.flow.StateFlowImpl -> a.b:\n    void setValue(java.lang.Object) -> c\n") },
+            stateConfig = { StateConfig() },
+        )
+        c.launch("com.fw7", false)
+        withTimeout(5_000) { while (c.rpc("com.fw7")?.caps != FW_CAPS) delay(5) }
+        c.stateFrameworksNow("com.fw7", true)
+        withTimeout(5_000) { while (c.live.value["com.fw7"]?.stateFrameworks?.contains("omitido") != true) delay(10) }
+        c.shutdown(2_000)
+    }
+
+    @Test fun launchCfgCarriesPresetHookLinesWhenOn() = runBlocking {
+        val on = Collections.synchronizedList(ArrayList<String?>()); val off = Collections.synchronizedList(ArrayList<String?>())
+        stateController(FakeLink(emptyList()), emptyList(), on, probe = true, frameworks = true).also { it.launch("com.fw4", false); awaitState(it, "com.fw4", SessionState.DISCONNECTED) }
+        stateController(FakeLink(emptyList()), emptyList(), off, probe = true).also { it.launch("com.fw5", false); awaitState(it, "com.fw5", SessionState.DISCONNECTED) }
+        assertTrue(on[0]!!, on[0]!!.contains("hook Lkotlinx/coroutines/flow/StateFlowImpl;|setValue|(Ljava/lang/Object;)V|state|state.flow|arg0,this|\n"))
+        assertTrue(off[0] == null || !off[0]!!.contains("state.flow"))
+    }
+
+    @Test fun liveFrameworksNowTogglesWithoutRelaunch() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(FW_CAPS, sent), emptyList())
+        assertEquals(null, c.stateFrameworksNow("com.fw6", true))
+        c.launch("com.fw6", false)
+        withTimeout(5_000) { while (c.rpc("com.fw6")?.caps != FW_CAPS) delay(5) }
+        assertTrue(c.stateFrameworksNow("com.fw6", true)!!.startsWith("Contenedores"))
+        withTimeout(5_000) { while (presetAdds(sent).isEmpty()) delay(5) }
+        assertEquals(1.toByte(), fwFrames(sent).single().value.last()); assertEquals(1, presetAdds(sent).size)
+        assertTrue(c.stateFrameworksNow("com.fw6", false)!!.startsWith("Contenedores"))
+        assertEquals(listOf<Byte>(1, 0), fwFrames(sent).map { it.value.last() })
+        assertEquals(1, presetAdds(sent).size)
         c.shutdown(2_000)
     }
 }

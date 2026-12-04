@@ -51,6 +51,33 @@ class StateQueriesTest {
         assertTrue(StateQueries.currentJson(st, id, null).contains("\"changes\":1"))
     }
 
+    private fun container(id: Long, hookId: Int, obj: Long, v: Int, grouped: Int = 0) =
+        Hook(id, 1, hookId, 1, obj, listOf(WireValue.IntV(v), WireValue.Obj("Lkotlinx/coroutines/flow/StateFlowImpl;", 0), s("a.B.c"), WireValue.IntV(grouped)))
+
+    @Test fun presetEventsUseLineNameAndOwner() {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x4000, "state", "state.flow"), container(1, 0x4000, 1, 3)))
+        val j = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0)
+        assertEquals("state.flow", j.getString("id"))
+        val o = j.getJSONArray("objects").getJSONObject(0)
+        assertTrue(o.getString("owner"), o.getString("owner").contains("StateFlowImpl")); assertTrue(o.isNull("field")); assertEquals("3", o.getString("value"))
+    }
+
+    @Test fun containerChangesSumAcrossHookIdsOfOneName() {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x4000, "state", "state.flow"), HookDef(0x4001, "state", "state.flow"),
+            container(1, 0x4000, 1, 1), container(2, 0x4001, 1, 2), container(3, 0x4000, 1, 3, grouped = 4), container(4, 0x4001, 2, 9)))
+        val ws = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches")
+        assertEquals(1, ws.length())
+        val objs = ws.getJSONObject(0).getJSONArray("objects")
+        assertEquals(2, objs.length())
+        assertEquals(7, objs.getJSONObject(0).getInt("changes")); assertEquals("3", objs.getJSONObject(0).getString("value"))
+        assertEquals(1, objs.getJSONObject(1).getInt("changes"))
+        val rows = org.json.JSONObject(StateQueries.historyJson(st, id, null, "state.flow", 1, 0, 10)).getJSONArray("rows")
+        assertEquals(3, rows.length())
+        assertEquals("1", rows.getJSONObject(1).getString("prev")); assertEquals("2", rows.getJSONObject(2).getString("prev"))
+    }
+
     private fun seqs(json: String) = Regex("\"seq\":([0-9]+)").findAll(json).map { it.groupValues[1].toLong() }.toList()
 
     @Test fun historyShowsRealNamesWithMapping() {
@@ -156,5 +183,20 @@ class StateQueriesTest {
         val (st, id) = setup(hooks = listOf(b))
         val j = StateQueries.searchJson(st, id, null, "abc", false, 5)
         assertTrue(j, j.contains("\"total\":1") && j.contains("\"where\":\"nuevo\""))
+    }
+
+    @Test fun byteRunsMergesCloseChangesAndKeepsFarApart() {
+        val old = ByteArray(48); val new = old.copyOf(); new[1] = 1; new[3] = 2; new[40] = 9
+        assertEquals(listOf(StateQueries.ByteRun(1, "000000", "010002"), StateQueries.ByteRun(40, "00", "09")), StateQueries.byteRuns(old, new))
+        assertTrue(StateQueries.byteRuns(null, new).isEmpty())
+    }
+
+    @Test fun historyNativeRowsCarryDiff() {
+        fun nh(seq: Long, ph: Int, b: ByteArray) = Hook(seq, 1, 0x7100, ph, 0, listOf(WireValue.Bytes(b, false, b.size.toLong()), s("lib.so+0x10"), s("lib.so+0x44"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, listOf(HookDef(0x7100, "state", "libx.so+0x10"), nh(1, 0, byteArrayOf(1, 2, 3, 4)), nh(2, 1, byteArrayOf(1, 9, 3, 4))))
+        val j = StateQueries.historyJson(st, id, null, "libx.so+0x10", null, 0, 10)
+        assertTrue(j, j.contains("\"diff\":[{\"off\":1,\"old\":\"02\",\"new\":\"09\"}]"))
+        assertTrue(j, j.contains("\"diff\":[]"))
     }
 }

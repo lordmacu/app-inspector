@@ -32,6 +32,8 @@ class QueryHandlersStateTest {
     private var now: StateLive? = StateLive(0x7000, "instalada")
     private var unwatched = ArrayList<String>()
     private var limit = 32
+    private var fwNow: String? = "Contenedores: activados"
+    private val fwCalls = ArrayList<Boolean>()
 
     private val host = object : QueryHandlers.StateHost {
         override fun config(pkg: String) = cfg
@@ -40,6 +42,7 @@ class QueryHandlersStateTest {
         override fun mapping(pkg: String, sessionId: Long): Deobfuscator? = null
         override suspend fun watchNow(pkg: String, w: StateWatch) = now
         override suspend fun unwatchNow(pkg: String, key: String): Boolean { unwatched += key; return true }
+        override suspend fun frameworksNow(pkg: String, on: Boolean): String? { fwCalls += on; return fwNow }
     }
 
     private val handlers = object : QueryHandlers(ctx, snapshotter = { null }) {
@@ -97,11 +100,46 @@ class QueryHandlersStateTest {
         assertTrue(j.getBoolean("live")); assertEquals(sid, j.getLong("sessionId"))
     }
 
+    @Test fun frameworksSavesFlagKeepsWatchesAndAppliesNow() {
+        liveOn(); cfg = StateConfig(listOf(StateWatch("com.x.Sesion.token")))
+        val j = run("state com.x frameworks on")
+        assertTrue(j.getBoolean("frameworks")); assertEquals("now", j.getString("applied")); assertEquals("Contenedores: activados", j.getString("status"))
+        assertTrue(cfg.frameworks); assertEquals(1, cfg.watches.size); assertEquals(listOf(true), fwCalls)
+        assertFalse(run("state com.x frameworks off").getBoolean("frameworks")); assertFalse(cfg.frameworks); assertEquals(listOf(true, false), fwCalls)
+    }
+
+    @Test fun frameworksWithoutLiveIsSavedForRelaunch() {
+        val j = run("state com.x frameworks on")
+        assertEquals("relaunch", j.getString("applied")); assertTrue(cfg.frameworks); assertTrue(fwCalls.isEmpty())
+        assertEquals("guardado (se aplica al relanzar la app)", j.getString("status"))
+    }
+
+    @Test fun watchAndUnwatchKeepFrameworksFlag() {
+        cfg = StateConfig(emptyList(), frameworks = true)
+        run("state com.x watch com.x.Sesion.token"); assertTrue(cfg.frameworks)
+        run("state com.x unwatch com.x.Sesion.token"); assertTrue(cfg.frameworks)
+    }
+
+    @Test fun listReportsFrameworks() {
+        assertFalse(run("state com.x list").getBoolean("frameworks"))
+        cfg = StateConfig(emptyList(), frameworks = true)
+        assertTrue(run("state com.x list").getBoolean("frameworks"))
+    }
+
     @Test fun historyAndSearchUseSession() {
         store.appendBatch(sid, listOf(HookDef(0x7000, "state", "La/b;.a"), hook(1, "uno"), hook(2, "dos")))
         assertEquals(2, run("state-history com.x live a.b.a").getJSONArray("rows").length())
         assertEquals(1, run("state-history com.x live a.b.a --limit 1").getJSONArray("rows").length())
         assertEquals(1, run("state-search com.x live dos").getJSONArray("matches").length())
         assertEquals("a.b.a", run("state com.x live").getJSONArray("watches").getJSONObject(0).getString("id"))
+    }
+
+    @Test fun watchNativeSavesNormalizedKey() {
+        liveOn()
+        val j = run("state com.x watch-native LibX.so+0x0010 4 --hw")
+        assertEquals("now", j.getString("applied"))
+        assertEquals("LibX.so+0x10", j.getString("id"))
+        assertEquals(listOf(StateWatch("LibX.so+0x10", kind = "hw", len = 4)), cfg.watches)
+        try { run("state com.x watch-native 0x7f12 3 --hw"); fail("debía fallar") } catch (e: QueryException) { assertTrue(e.message, e.message!!.contains("1, 2, 4 u 8")) }
     }
 }

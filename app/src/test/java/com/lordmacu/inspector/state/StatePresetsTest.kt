@@ -1,0 +1,39 @@
+package com.lordmacu.inspector.state
+
+import com.lordmacu.inspector.mapping.HookLine
+import com.lordmacu.inspector.mapping.deob
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StatePresetsTest {
+    @Test fun noMappingKeepsRealLines() {
+        val p = StatePresets.plan(null)
+        assertEquals(StatePresets.CANDIDATES, p.lines)
+        assertTrue(p.skipped.isEmpty())
+    }
+
+    @Test fun mappedTranslatesClassMethodAndSig() {
+        val p = StatePresets.plan(deob(
+            "kotlinx.coroutines.flow.StateFlowImpl -> a.b:\n    void setValue(java.lang.Object) -> c\n    boolean compareAndSet(java.lang.Object,java.lang.Object) -> d\n"))
+        assertTrue(p.lines.toString(), p.lines.contains("La/b;|c|(Ljava/lang/Object;)V|state|state.flow|arg0,this|"))
+        assertTrue(p.lines.toString(), p.lines.contains("La/b;|d|(Ljava/lang/Object;Ljava/lang/Object;)Z|state|state.flow|arg1,this|"))
+        assertTrue(p.lines.toString(), p.lines.contains("Landroidx/lifecycle/MutableLiveData;|setValue|(Ljava/lang/Object;)V|state|state.livedata|arg0,this|"))
+        assertTrue(p.skipped.isEmpty())
+        // la clase renombrada no deja su linea real (nunca cargaria y contaria como "no encontrado")
+        assertTrue(p.lines.toString(), p.lines.none { it.startsWith("Lkotlinx/coroutines/flow/StateFlowImpl;") })
+    }
+
+    @Test fun inlinedMutableLiveDataFallsBackToLiveData() {
+        val p = StatePresets.plan(deob(
+            "androidx.lifecycle.MutableLiveData -> a.b:\n    1:2:void setValue(java.lang.Object):10:11 -> x\n    1:2:void postValue(java.lang.Object):5 -> x\n" +
+                "androidx.lifecycle.LiveData -> a.a:\n    void setValue(java.lang.Object) -> j\n    void postValue(java.lang.Object) -> k\n"))
+        assertTrue(p.lines.toString(), p.lines.contains("La/a;|j|(Ljava/lang/Object;)V|state|state.livedata|arg0,this|"))
+        assertTrue(p.skipped.single().contains("inlineado por R8"))
+    }
+
+    @Test fun allCandidatesAreValidHookLines() {
+        for (l in StatePresets.CANDIDATES) assertTrue(l, HookLine.isValid(l))
+        assertEquals(setOf("state.flow", "state.livedata", "state.livedata.post", "state.compose"), StatePresets.CANDIDATES.map { it.split('|')[4] }.toSet())
+    }
+}

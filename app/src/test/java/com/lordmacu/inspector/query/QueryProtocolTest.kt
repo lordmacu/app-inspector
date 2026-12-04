@@ -436,6 +436,10 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.StateAdd("com.x", "com.x.A\$B.*", false), QueryProtocol.parse("state com.x watch com.x.A%24B.%2A"))
         assertEquals(QueryRequest.StateAdd("com.x", "com.x.A\$B.f", false), QueryProtocol.parse("state com.x watch com.x.A\$B.f"))
         assertEquals(QueryRequest.StateRemove("com.x", "com.x.Sesion.token"), QueryProtocol.parse("state com.x unwatch com.x.Sesion.token"))
+        assertEquals(QueryRequest.StateFrameworks("com.x", true), QueryProtocol.parse("state com.x frameworks on"))
+        assertEquals(QueryRequest.StateFrameworks("com.x", false), QueryProtocol.parse("state com.x frameworks off"))
+        assertEquals(null, QueryProtocol.parse("state com.x frameworks"))
+        assertEquals(null, QueryProtocol.parse("state com.x frameworks maybe"))
         assertEquals(QueryRequest.StateHistory("com.x", null, "com.x.Sesion.token", 12, 5, 10),
             QueryProtocol.parse("state-history com.x live com.x.Sesion.token --obj 12 --after 5 --limit 10"))
         assertEquals(QueryRequest.StateHistory("com.x", 3, "a.b", null, 0, 200), QueryProtocol.parse("state-history com.x 3 a.b"))
@@ -448,5 +452,15 @@ class QueryProtocolTest {
         for (bad in listOf("state com.x", "state com.x watch", "state com.x watch a.b --x", "state-history com.x live",
             "state-search com.x live " + "a".repeat(129), "state-search com.x live"))
             assertNull(bad, QueryProtocol.parse(bad))
+    }
+
+    @Test fun stateWatchNativeParsing() {
+        assertEquals(QueryRequest.StateAddNative("com.x", "libx.so+0x10", 4, true, 0), QueryProtocol.parse("state com.x watch-native libx.so+0x10 4 --hw"))
+        assertEquals(QueryRequest.StateAddNative("com.x", "libx.so+0x10", 64, false, 20), QueryProtocol.parse("state com.x watch-native libx.so+0x10 64 --poll 20"))
+        assertEquals(QueryRequest.StateAddNative("com.x", "0x7f12", 8, false, 100), QueryProtocol.parse("state com.x watch-native 0x7f12 8"))
+        assertNull(QueryProtocol.parse("state com.x watch-native libx.so+0x10 4 --hw --poll 20"))
+        assertNull(QueryProtocol.parse("state com.x watch-native libx.so+0x10 4 --poll 10"))
+        assertNull(QueryProtocol.parse("state com.x watch-native libx.so 4"))
+        assertNull(QueryProtocol.parse("state com.x watch-native 0x7f12 0"))
     }
 }

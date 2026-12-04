@@ -5,19 +5,44 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-/** Una vigilancia: "com.x.Sesion.token" o "com.x.Sesion.*" (todos los campos de la clase). */
-data class StateWatch(val target: String, val initial: Boolean = false) {
-    val key: String get() = target
-    val realClass: String get() = target.substringBeforeLast('.')
-    val field: String get() = target.substringAfterLast('.')
+/** Especificación nativa: `modulo+0xOFF` o `0xDIRECCION`. */
+object NativeSpec {
+    private val RE = Regex("^(?:(0x)|([A-Za-z0-9_.+-]{1,128})[+]0x)([0-9a-fA-F]{1,16})$")
 
-    fun error(): String? =
-        if (!target.contains('.') || realClass.isBlank() || field.isBlank() || target.any { it == '|' || it == ',' || it <= ' ' })
-            "Escribe Clase.campo o Clase.* (nombre completo, p. ej. com.app.Sesion.token)"
-        else null
+    /** (módulo ("" = dirección absoluta), valor) o null si es inválida. */
+    fun parse(spec: String): Pair<String, Long>? {
+        val m = RE.matchEntire(spec) ?: return null
+        return (if (m.groupValues[1].isNotEmpty()) "" else m.groupValues[2]) to m.groupValues[3].toULong(16).toLong()
+    }
+
+    /** `LibX.so+0x0010` -> `LibX.so+0x10`; `0x00007f12` -> `0x7f12`; inválida -> null. */
+    fun key(spec: String): String? = parse(spec)?.let { (m, v) -> (if (m.isEmpty()) "" else "$m+") + "0x" + v.toULong().toString(16) }
 }
 
-data class StateConfig(val watches: List<StateWatch> = emptyList())
+/**
+ * Una vigilancia: [kind] `field` ("com.x.Sesion.token" o "com.x.Sesion.*"), `hw` (watchpoint de hardware) o `poll` (sondeo de región);
+ * en las nativas [target] es la clave normalizada de [NativeSpec], [len] los bytes y [periodMs] el periodo del sondeo.
+ */
+data class StateWatch(val target: String, val initial: Boolean = false, val kind: String = "field", val len: Int = 0, val periodMs: Int = 0) {
+    val native: Boolean get() = kind != "field"
+    val key: String get() = target
+    val realClass: String get() = if (native) "" else target.substringBeforeLast('.')
+    val field: String get() = if (native) "" else target.substringAfterLast('.')
+
+    fun error(): String? = when {
+        kind == "hw" && len !in setOf(1, 2, 4, 8) -> "Un watchpoint de hardware vigila 1, 2, 4 u 8 bytes"
+        kind == "poll" && len !in 1..4096 -> "El sondeo vigila de 1 a 4096 bytes"
+        kind == "poll" && periodMs < 20 -> "El periodo mínimo del sondeo es 20 ms"
+        native && NativeSpec.key(target) != target -> "Escribe modulo.so+0xOFFSET o 0xDIRECCION"
+        native -> null
+        !target.contains('.') || realClass.isBlank() || field.isBlank() || target.any { it == '|' || it == ',' || it <= ' ' } ->
+            "Escribe Clase.campo o Clase.* (nombre completo, p. ej. com.app.Sesion.token)"
+        else -> null
+    }
+}
+
+/** [frameworks]: vigilar los contenedores estándar (StateFlow/LiveData/Compose); apagado por defecto. */
+data class StateConfig(val watches: List<StateWatch> = emptyList(), val frameworks: Boolean = false)
 
 /** Vigilancias por app: un archivo `state-<pkg>.txt`, una por línea (`field\t<target>\t<initial>`). */
 object StateConfigStore {
@@ -27,7 +52,8 @@ object StateConfigStore {
 
     fun load(dir: File, pkg: String): StateConfig {
         val f = file(dir, pkg).takeIf { it.isFile } ?: return StateConfig()
-        return StateConfig(f.readLines().mapNotNull { parse(it) }.associateBy { it.key }.values.take(MAX))
+        val lines = f.readLines()
+        return StateConfig(lines.mapNotNull { parse(it) }.associateBy { it.key }.values.take(MAX), lines.any { it == "frameworks\ttrue" })
     }
 
     /** Guarda como mucho [MAX] (sin repetir, gana la última); devuelve cuántas quedaron fuera por el tope. */
@@ -36,7 +62,9 @@ object StateConfigStore {
         dir.mkdirs()
         val uniq = c.watches.associateBy { it.key }.values.toList()
         val f = file(dir, pkg); val tmp = File.createTempFile(f.name, ".tmp", dir)
-        tmp.writeText(uniq.take(MAX).joinToString("") { "field\t${esc(it.target)}\t${it.initial}\n" })
+        tmp.writeText((if (c.frameworks) "frameworks\ttrue\n" else "") + uniq.take(MAX).joinToString("") {
+            if (it.native) "native\t${esc(it.target)}\t${it.len}\t${it.kind}\t${it.periodMs}\n" else "field\t${esc(it.target)}\t${it.initial}\n"
+        })
         try { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
         catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING) }
         return (uniq.size - MAX).coerceAtLeast(0)
@@ -57,6 +85,11 @@ object StateConfigStore {
 
     private fun parse(line: String): StateWatch? {
         val p = line.split('\t')
+        if (p.size == 5 && p[0] == "native") {
+            val len = p[2].toIntOrNull() ?: return null; val ms = p[4].toIntOrNull() ?: return null
+            if (p[3] != "hw" && p[3] != "poll") return null
+            return StateWatch(unesc(p[1]), kind = p[3], len = len, periodMs = ms)
+        }
         if (p.size != 3 || p[0] != "field") return null
         val initial = p[2].toBooleanStrictOrNull() ?: return null // línea dañada: se salta
         return StateWatch(unesc(p[1]), initial)
