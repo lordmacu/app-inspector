@@ -175,3 +175,16 @@ test('exceptions y follow (fase 4): línea real y respuesta con sessionId', asyn
   assert.match(h.out, /sessionId: 7/);
   assert.match(h.out, /kind: throw/);
 });
+
+test('inspector devices devuelve la lista sin verificar el par', async () => {
+  const prev = process.env.FAKE_DEVICES;
+  process.env.FAKE_DEVICES = 'a device X;b offline';
+  try {
+    const before = adb.log().length;
+    const out = [];
+    const code = await main(['devices'], (s) => out.push(s));
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(out.join('')).devices.map((d) => [d.serial, d.state]), [['a', 'device'], ['b', 'offline']]);
+    assert.ok(!adb.log().slice(before).some((l) => l.includes('packages')));
+  } finally { if (prev === undefined) delete process.env.FAKE_DEVICES; else process.env.FAKE_DEVICES = prev; }
+});

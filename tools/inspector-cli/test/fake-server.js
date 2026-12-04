@@ -125,7 +125,7 @@ export async function startFakeServer(opts = {}) {
 
 /**
  * adb falso (script Node; transport.js lo ejecuta con node porque ADB_PATH acaba en .js: SOLO PARA TESTS).
- * Entorno: FAKE_NODEV (falla todo), FAKE_UID, FAKE_NOISE (ruido antes del puerto), FAKE_NO_CMD (`cmd package` falla: cae a `pm`).
+ * Entorno: FAKE_DEVICES (`serial estado [modelo]` separados por ;), FAKE_NODEV (falla todo), FAKE_UID, FAKE_NOISE (ruido antes del puerto), FAKE_NO_CMD (`cmd package` falla: cae a `pm`).
  */
 export function makeFakeAdb(port, uid = 10123) {
   const dir = mkdtempSync(path.join(tmpdir(), 'fake-adb-'));
@@ -136,6 +136,13 @@ const fs = require('fs');
 const a = process.argv.slice(2);
 if (process.env.FAKE_NODEV) { console.error("error: no devices/emulators found"); process.exit(1); }
 fs.appendFileSync(${JSON.stringify(logFile)}, a.join(' ') + '\\n');
+if (a[0] === 'devices') {
+  const spec = process.env.FAKE_DEVICES === undefined ? 'fake-1 device Fake' : process.env.FAKE_DEVICES;
+  console.log('List of devices attached');
+  for (const d of spec.split(';').filter(Boolean)) { const [s, st, m] = d.split(' '); console.log(s + '\t' + st + (m ? ' product:x model:' + m + ' transport_id:1' : '')); }
+  console.log('');
+  process.exit(0);
+}
 if (a.includes('--remove')) process.exit(0);
 else if (a.includes('forward')) { if (process.env.FAKE_NOISE) console.log('* daemon started successfully'); console.log(${port}); }
 else if (a.includes('list') && a.includes('packages')) {

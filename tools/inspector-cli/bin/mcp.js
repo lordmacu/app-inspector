@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { toolDefinitions, closeWebviewSessions } from '../lib/tools.js';
 import { compact } from '../lib/compact.js';
-import { query, verifyPeer, close, InspectorError, DEFAULT_SERIAL } from '../lib/transport.js';
+import { query, verifyPeer, close, InspectorError } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
@@ -25,7 +25,7 @@ function makeAsk({ serial, verify }) {
   };
 }
 
-export function createServer({ serial = process.env.ANDROID_SERIAL || DEFAULT_SERIAL, readOnly = false, verify = true } = {}) {
+export function createServer({ serial = process.env.ANDROID_SERIAL, readOnly = false, verify = true } = {}) {
   const server = new McpServer({ name: 'app-inspector', version });
   const ctx = { serial, ask: makeAsk({ serial, verify }) };
   for (const t of toolDefinitions({ readOnly })) {
@@ -67,7 +67,7 @@ if (isMain()) {
     // el panel comparte proceso, forward y verificación con el MCP; la URL va por stderr (stdout es el canal MCP)
     // si el panel no abre (p. ej. puerto ocupado) el MCP sigue; solo se avisa por stderr
     try {
-      web = await startWeb({ serial: opts.serial ?? (process.env.ANDROID_SERIAL || DEFAULT_SERIAL), readOnly: opts.readOnly, verify: opts.verify, port: opts.webPort });
+      web = await startWeb({ serial: opts.serial ?? process.env.ANDROID_SERIAL, readOnly: opts.readOnly, verify: opts.verify, port: opts.webPort });
       process.stderr.write(`panel web: http://127.0.0.1:${web.port}\n`);
     } catch (e) { process.stderr.write(`panel web: ${e.message}\n`); }
   }

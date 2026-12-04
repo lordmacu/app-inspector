@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ops } from '../lib/ops.js';
-import { query, verifyPeer, close, InspectorError, DEFAULT_SERIAL } from '../lib/transport.js';
+import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 
 const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls']);
 const VALUE = new Set(['serial', 'where', 'on', 'timeout']);
@@ -24,7 +24,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <apps|launch|screen|ui|get|methods|call|find-value|raw> …\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|apps|launch|screen|ui|get|methods|call|find-value|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 function plan(cmd, a, rawRest) {
   const [pkg, ...rest] = a.pos;
@@ -88,8 +88,9 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     const a = cmd === 'raw' ? { pos: [], o: {}, flags: new Set() } : parseArgs(rest);
     for (const f of g.flags) a.flags.add(f);
     hum = a.flags.has('human');
-    const serial = g.serial ?? a.o.serial ?? process.env.ANDROID_SERIAL ?? DEFAULT_SERIAL;
+    if (cmd === 'devices') { const devices = await listDevices(); out(hum ? human({ devices }) : JSON.stringify({ devices })); return 0; }
     const r = plan(cmd, a, rest);
+    const serial = await resolveSerial(g.serial ?? a.o.serial);
     let apps;
     if (!a.flags.has('no-verify-peer')) apps = await verifyPeer(serial); // antes de mandar el pedido real
     let result;

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { startWeb } from '../lib/webserver.js';
-import { close, DEFAULT_SERIAL } from '../lib/transport.js';
+import { close, resolveSerial } from '../lib/transport.js';
 
 function parseArgs(argv, env = process.env) {
-  const o = { serial: env.ANDROID_SERIAL || DEFAULT_SERIAL, readOnly: env.APP_INSPECTOR_READ_ONLY === '1', verify: true, port: 0 };
+  const o = { readOnly: env.APP_INSPECTOR_READ_ONLY === '1', verify: true, port: 0 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--serial') { o.serial = argv[++i]; if (!o.serial) throw new Error('falta el valor de --serial'); }
@@ -20,7 +20,7 @@ try { opts = parseArgs(process.argv.slice(2)); }
 catch (e) { process.stderr.write(`${e.message}\nuso: web.js [--serial s] [--port n] [--read-only] [--no-verify-peer]\n`); process.exit(2); }
 
 let web;
-try { web = await startWeb(opts); }
+try { opts.serial = await resolveSerial(opts.serial); web = await startWeb(opts); }
 catch (e) { process.stderr.write(`${e.message}\n`); process.exit(1); }
 process.stdout.write(`Panel del Inspector: http://127.0.0.1:${web.port}  (serial ${opts.serial}${opts.readOnly ? ', solo lectura' : ''})\nCtrl+C para salir.\n`);
 const bye = () => web.close().catch(() => {}).finally(() => close().finally(() => process.exit(0)));
