@@ -29,6 +29,8 @@ struct NRt { std::string loc; int hwSlot = -1; bool poll = false; };
 
 std::mutex gMu;  // altas y bajas (hilo servidor). Orden: gMu -> candado de nativehookhw -> agrupador; el lector no toma gMu.
 StateWatchTable gTable{kStateNativeWireBase, kStateMaxNative};
+// Deshace un alta fallida: un id nuevo que nunca emitio se devuelve; uno reactivado (ya emitio) solo se desactiva.
+void undo(StateWatchTable::Add a, uint16_t id) { if (a == StateWatchTable::Add::Added) gTable.drop(id); else gTable.remove(id); }
 // Arreglo fijo (no crece bajo el lector): stateHwHit lee `loc` sin candado. Se escribe antes de hwWatchSet y no se toca
 // hasta despues de hwHookClear; los dos toman el candado con el que el lector drena, que ordena escrituras y lecturas.
 std::array<NRt, kStateMaxNative> gRt;
@@ -134,17 +136,17 @@ StateReply stateNativeWatch(const StateCmd& c) {
   std::vector<uint8_t> f;
   stateHookDefFrame(f, id, rt.loc);  // antes de armar: un HOOK nunca llega sin su definicion
   if (!emitterRegisterHookDef(f.data(), f.size())) {
-    gTable.remove(id);
+    undo(a, id);
     return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
   }
   rt.poll = poll;
   if (poll) {
     StateReply pr = pollStart(id, addr, c);
-    if (pr.status != 0) { gTable.remove(id); return pr; }
+    if (pr.status != 0) { undo(a, id); return pr; }
   } else {
     std::string err;
     rt.hwSlot = hwWatchSet(addr, static_cast<uint8_t>(c.len), id, rt.loc, err);
-    if (rt.hwSlot < 0) { gTable.remove(id); return {4, 0, err}; }
+    if (rt.hwSlot < 0) { undo(a, id); return {4, 0, err}; }
   }
   gActive.fetch_add(1, std::memory_order_acq_rel);
   LOGI("estado: vigilancia 0x%x %s instalada (%s de %u B en 0x%llx)", id, rt.loc.c_str(), poll ? "sondeo" : "watchpoint", c.len,

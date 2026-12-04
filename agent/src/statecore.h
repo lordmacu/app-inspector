@@ -26,6 +26,7 @@ class StateWatchTable {  // ids estables; una baja deja la entrada inactiva
   enum class Add { Existing, Reactivated, Added, Full };
   StateWatchTable(uint16_t base, size_t max) : base_(base), max_(max) {}
   Add add(const WatchKey& k, uint16_t& wireId);
+  void drop(uint16_t wireId);    // deshace un Added que nunca emitio: quita la entrada si es la ultima
   bool remove(uint16_t wireId);  // false si no existe o ya estaba inactiva
   const WatchKey* key(uint16_t wireId) const;
   bool active(uint16_t wireId) const;

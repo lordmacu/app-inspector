@@ -26,6 +26,8 @@ struct Rt { StateCmd c; std::string name; std::vector<Armed> armed; };
 
 std::mutex gStateMu;
 StateWatchTable gTable{kStateWireBase, kStateMaxWatches};
+// Deshace un alta fallida: un id nuevo que nunca emitio se devuelve; uno reactivado (ya emitio) solo se desactiva.
+void undo(StateWatchTable::Add a, uint16_t id) { if (a == StateWatchTable::Add::Added) gTable.drop(id); else gTable.remove(id); }
 std::deque<Rt> gRt;  // indice = wireId - kStateWireBase
 FieldMap gMaster;    // bajo gStateMu
 // El callback de FieldModification (Task 4) lee el mapa publicado sin candados. Los mapas viejos no se liberan (un
@@ -149,7 +151,7 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
     std::vector<uint8_t> f;
     stateHookDefFrame(f, id, rt.name);  // antes de cualquier SetFieldModificationWatch: un HOOK nunca llega sin su definicion
     if (!emitterRegisterHookDef(f.data(), f.size())) {
-      gTable.remove(id);
+      undo(a, id);
       return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
     }
     gActive.fetch_add(1, std::memory_order_acq_rel);
@@ -157,7 +159,7 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
   jvmtiError err = JVMTI_ERROR_NONE;
   size_t fresh = arm(ti, jni, id, cands, err);
   if (fresh == 0 && rt.armed.empty() && !cands.empty() && err != JVMTI_ERROR_NONE) {  // nada armado: se deshace el alta
-    if (a != StateWatchTable::Add::Existing) { gTable.remove(id); gActive.fetch_sub(1, std::memory_order_acq_rel); }
+    if (a != StateWatchTable::Add::Existing) { undo(a, id); gActive.fetch_sub(1, std::memory_order_acq_rel); }
     return stateReplyJvmti(err);
   }
   if (fresh) publish(ti);

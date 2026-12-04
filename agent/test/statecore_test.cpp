@@ -64,15 +64,19 @@ TEST_CASE("StateWatchTable: misma clave = mismo id; baja y alta reactiva el mism
   t.add({"La;", "y", ""}, c); CHECK(t.add({"La;", "z", ""}, c) == StateWatchTable::Add::Full);
 }
 
-TEST_CASE("StateWatchTable: con la tabla llena, una entrada inactiva se reutiliza para una clave nueva") {
+TEST_CASE("StateWatchTable: un alta fallida (drop) no consume id, aunque se repita mas veces que el tope") {
+  StateWatchTable t(0x7100, 2); uint16_t id;
+  for (int i = 0; i < 3; i++) { REQUIRE(t.add({"", std::to_string(i), "hw4"}, id) == StateWatchTable::Add::Added); CHECK(id == 0x7100); t.drop(id); }
+  CHECK_FALSE(t.active(0x7100));
+  CHECK(t.add({"", "ok", "hw4"}, id) == StateWatchTable::Add::Added); CHECK(id == 0x7100);
+}
+
+TEST_CASE("StateWatchTable: una baja real no libera el id (ya emitio): tabla llena = Full") {
   StateWatchTable t(0x7100, 2); uint16_t a, b, c;
   t.add({"", "1", "hw4"}, a); t.add({"", "2", "hw4"}, b);
-  CHECK(t.add({"", "3", "hw4"}, c) == StateWatchTable::Add::Full);
   CHECK(t.remove(a));
-  CHECK(t.add({"", "3", "hw4"}, c) == StateWatchTable::Add::Added); CHECK(c == a);
-  CHECK(t.key(c)->b == "3");
-  CHECK(t.add({"", "4", "hw4"}, c) == StateWatchTable::Add::Full);  // las dos siguen activas
-  CHECK(t.add({"", "1", "hw4"}, c) == StateWatchTable::Add::Full);  // la clave vieja ya no existe
+  CHECK(t.add({"", "3", "hw4"}, c) == StateWatchTable::Add::Full);
+  CHECK(t.add({"", "1", "hw4"}, c) == StateWatchTable::Add::Reactivated); CHECK(c == a);
 }
 
 TEST_CASE("coalescer: 10 000 escrituras en 1 s -> 50 enseguida y la ultima al cerrar la ventana") {
