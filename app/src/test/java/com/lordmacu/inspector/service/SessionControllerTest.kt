@@ -664,7 +664,9 @@ class SessionControllerTest {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = SessionController(
             scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, _, _, _, _ -> Result.success(5) }, { ReplyingLink(FW_CAPS, sent) },
-            mapping = { _, _ -> deob("kotlinx.coroutines.flow.StateFlowImpl -> a.b:\n    void setValue(java.lang.Object) -> c\n") },
+            // updateState ausente -> setValue y compareAndSet; compareAndSet solo inlineado: un omitido en el plan
+            mapping = { _, _ -> deob("kotlinx.coroutines.flow.StateFlowImpl -> a.b:\n    void setValue(java.lang.Object) -> c\n" +
+                "    1:2:boolean compareAndSet(java.lang.Object,java.lang.Object):319 -> x\n    1:2:void otro():5 -> x\n") },
             stateConfig = { StateConfig() },
         )
         c.launch("com.fw7", false)
@@ -678,7 +680,7 @@ class SessionControllerTest {
         val on = Collections.synchronizedList(ArrayList<String?>()); val off = Collections.synchronizedList(ArrayList<String?>())
         stateController(FakeLink(emptyList()), emptyList(), on, probe = true, frameworks = true).also { it.launch("com.fw4", false); awaitState(it, "com.fw4", SessionState.DISCONNECTED) }
         stateController(FakeLink(emptyList()), emptyList(), off, probe = true).also { it.launch("com.fw5", false); awaitState(it, "com.fw5", SessionState.DISCONNECTED) }
-        assertTrue(on[0]!!, on[0]!!.contains("hook Lkotlinx/coroutines/flow/StateFlowImpl;|setValue|(Ljava/lang/Object;)V|state|state.flow|arg0,this|\n"))
+        assertTrue(on[0]!!, on[0]!!.contains("hook Lkotlinx/coroutines/flow/StateFlowImpl;|updateState|(Ljava/lang/Object;Ljava/lang/Object;)Z|state|state.flow|arg1,this|\n"))
         assertTrue(off[0] == null || !off[0]!!.contains("state.flow"))
         assertTrue(on[0]!!, on[0]!!.contains("frameworks on\n"))  // I1: la categoría nace encendida en VMInit
         assertTrue(off[0] == null || !off[0]!!.contains("frameworks"))

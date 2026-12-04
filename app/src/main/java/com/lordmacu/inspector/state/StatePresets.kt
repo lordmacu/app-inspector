@@ -5,13 +5,24 @@ import com.lordmacu.inspector.mapping.Plan
 
 /** Contenedores estándar de estado (StateFlow, LiveData, Compose) como ganchos `state`; se encienden con el interruptor `frameworks` de la app. */
 object StatePresets {
-    // Se enganchan setValue/compareAndSet y no updateState: así el marco 1 de la pila es el código de la app (`update {}` es inline y llama a compareAndSet desde ella).
-    val CANDIDATES: List<String> = listOf(
+    // updateState (privado) recibe `value =`, compareAndSet y `update {}` aunque R8 inlinee esos dos en la app; el agente toma como
+    // escritor el primer marco de otra clase. Sin él, sus dos llamadores públicos; nunca los tres juntos (cada escritura contaría dos veces).
+    private const val UPDATE_STATE = "Lkotlinx/coroutines/flow/StateFlowImpl;|updateState|(Ljava/lang/Object;Ljava/lang/Object;)Z|state|state.flow|arg1,this|"
+    private val FLOW_PUBLIC = listOf(
         "Lkotlinx/coroutines/flow/StateFlowImpl;|setValue|(Ljava/lang/Object;)V|state|state.flow|arg0,this|",
         "Lkotlinx/coroutines/flow/StateFlowImpl;|compareAndSet|(Ljava/lang/Object;Ljava/lang/Object;)Z|state|state.flow|arg1,this|",
+    )
+
+    val CANDIDATES: List<String> = listOf(
+        UPDATE_STATE,
         "Landroidx/lifecycle/MutableLiveData;|setValue|(Ljava/lang/Object;)V|state|state.livedata|arg0,this|",
         "Landroidx/lifecycle/MutableLiveData;|postValue|(Ljava/lang/Object;)V|state|state.livedata.post|arg0,this|",
         "Landroidx/compose/runtime/SnapshotMutableStateImpl;|setValue|(Ljava/lang/Object;)V|state|state.compose|arg0,this|",
+        // Holders primitivos (mutableIntStateOf…): su propia clase; `value =` también pasa por estos setters.
+        "Landroidx/compose/runtime/SnapshotMutableIntStateImpl;|setIntValue|(I)V|state|state.compose|arg0,this|",
+        "Landroidx/compose/runtime/SnapshotMutableLongStateImpl;|setLongValue|(J)V|state|state.compose|arg0,this|",
+        "Landroidx/compose/runtime/SnapshotMutableFloatStateImpl;|setFloatValue|(F)V|state|state.compose|arg0,this|",
+        "Landroidx/compose/runtime/SnapshotMutableDoubleStateImpl;|setDoubleValue|(D)V|state|state.compose|arg0,this|",
     )
 
     // Si R8 inlineó el override de MutableLiveData, el método vive en LiveData (mismo nombre de gancho).
@@ -22,37 +33,46 @@ object StatePresets {
 
     /** Sin mapping, las líneas reales; con él, ofuscadas (clase fuera del mapping = no renombrada = línea real). */
     fun plan(d: Deobfuscator?): Plan {
+        if (d == null) return Plan(CANDIDATES, emptyList())
         // Con mapping, la linea real de una clase renombrada no se emite (nunca cargaria y gastaria un hueco de gancho).
-        val lines = LinkedHashSet<String>(if (d == null) CANDIDATES else emptyList())
-        val skipped = ArrayList<String>()
-        if (d != null) for (c in CANDIDATES) {
+        val lines = LinkedHashSet<String>(); val skipped = ArrayList<String>()
+        for (c in CANDIDATES) {
             val f = c.split('|')
-            val removed = d.isRemoved(f[0])
-            val obf = when {
-                removed -> hosted(f, d)  // R8$$REMOVED: su método puede seguir hospedado en la clase en que se fusionó (T19)
-                d.obfClass(f[0]) == null -> hosted(f, d) ?: c  // fuera del mapping: no renombrada (vale la real) o fusionada (método hospedado)
-                else -> translate(f, d) ?: hosted(f, d)
+            resolve(f, d)?.let { lines.add(it); continue }
+            if (c == UPDATE_STATE) {  // inlineado o quitado: no se cuenta como omitido, sí lo que falte de sus llamadores
+                for (p in FLOW_PUBLIC) { val g = p.split('|'); (resolve(g, d) ?: keptName(g, d))?.let { lines.add(it) } ?: skipped.add(reason(g, d)) }
+                continue
             }
-            if (obf != null) { lines.add(obf); continue }
-            skipped.add("${f[4]}: " + when {
-                removed -> "${f[0]} quitada por R8"
-                d.isInlined(f[0], f[1], f[2]) -> "${f[0]}.${f[1]} inlineado por R8"
-                else -> "${f[0]}.${f[1]} no está en el mapping"
-            })
-            val fb = FALLBACK[f[4]]?.split('|') ?: continue
-            (if (d.obfClass(fb[0]) == null) (hosted(fb, d) ?: fb.joinToString("|")) else translate(fb, d) ?: hosted(fb, d))?.let { lines.add(it) }
+            // La clase base antes que suponer el nombre real: con LiveData fusionada, MutableLiveData.postValue ya no existe (no sale en el mapping).
+            val fb = FALLBACK[f[4]]?.let { resolve(it.split('|'), d, realIfAbsent = false) }
+            if (fb == null) keptName(f, d)?.let { lines.add(it); continue }
+            skipped.add(reason(f, d))
+            fb?.let { lines.add(it) }
         }
         return Plan(lines.toList(), skipped)
     }
 
-    private fun hosted(f: List<String>, d: Deobfuscator): String? {
-        val m = d.obfMethodHosted(f[0], f[1], f[2]) ?: return null
-        return listOf(m.classSig, m.name, f[2], f[3], f[4], f[5], f[6]).joinToString("|")
+    private fun resolve(f: List<String>, d: Deobfuscator, realIfAbsent: Boolean = true): String? = when {
+        d.isRemoved(f[0]) -> hosted(f, d)  // R8$$REMOVED: su método puede seguir hospedado en la clase en que se fusionó (T19)
+        // fuera del mapping: fusionada (cuerpo hospedado) o no renombrada (vale la real; R8 lista hasta las clases que no renombra)
+        d.obfClass(f[0]) == null -> hosted(f, d) ?: f.joinToString("|").takeIf { realIfAbsent }
+        else -> translate(f, d) ?: hosted(f, d)
     }
 
-    // shortcut: los pasos son `argN`/`this` sin saltos y la firma no se traduce (solo Object/boolean); traducirla si se agrega un preset con clases propias.
-    private fun translate(f: List<String>, d: Deobfuscator): String? {
-        val m = d.obfMethod(f[0], f[1], f[2]) ?: return null
-        return listOf(m.classSig, m.name, f[2], f[3], f[4], f[5], f[6]).joinToString("|")
+    // Clase renombrada y ninguna línea nombra el método (ni inlineado ni hospedado): R8 lo dejó con su nombre; si no existe, el agente dirá "no encontrado".
+    private fun keptName(f: List<String>, d: Deobfuscator): String? =
+        d.obfClass(f[0])?.takeIf { !d.isRemoved(f[0]) && !d.mentioned(f[0], f[1], f[2]) }?.let { line(f, it, f[1]) }
+
+    private fun reason(f: List<String>, d: Deobfuscator) = "${f[4]}: " + when {
+        d.isRemoved(f[0]) -> "${f[0]} quitada por R8"
+        d.mentioned(f[0], f[1], f[2]) -> "${f[0]}.${f[1]} inlineado por R8"  // nombrado sin cuerpo propio ni hospedado: solo como marco inlineado
+        else -> "${f[0]}.${f[1]} no está en el mapping"
     }
+
+    private fun hosted(f: List<String>, d: Deobfuscator) = d.obfMethodHosted(f[0], f[1], f[2])?.let { line(f, it.classSig, it.name) }
+
+    // shortcut: los pasos son `argN`/`this` sin saltos y la firma no se traduce (solo Object y primitivos); traducirla si se agrega un preset con clases propias.
+    private fun translate(f: List<String>, d: Deobfuscator) = d.obfMethod(f[0], f[1], f[2])?.let { line(f, it.classSig, it.name) }
+
+    private fun line(f: List<String>, cls: String, name: String) = (listOf(cls, name) + f.drop(2)).joinToString("|")
 }
