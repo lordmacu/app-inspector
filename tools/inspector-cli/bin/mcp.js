@@ -87,8 +87,7 @@ if (isMain()) {
     // el panel comparte proceso, forward y verificación con el MCP; la URL va por stderr (stdout es el canal MCP)
     // si el panel no abre (p. ej. puerto ocupado) el MCP sigue; solo se avisa por stderr
     try {
-      process.stderr.write(`panel web: ${(await server.panel.open(opts.webPort)).url}
-`);
+      process.stderr.write(`panel web: ${(await server.panel.open(opts.webPort)).url}\n`);
     } catch (e) { process.stderr.write(`panel web: ${e.message}\n`); }
   }
   const bye = () => server.panel.close().catch(() => {}).finally(() => closeWebviewSessions().then(() => close()).finally(() => process.exit(0)));
