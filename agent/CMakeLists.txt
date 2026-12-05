@@ -13,8 +13,14 @@ set(DOBBY_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
 set(DOBBY_BUILD_TEST OFF CACHE BOOL "" FORCE)
 set(Plugin.SymbolResolver OFF CACHE BOOL "" FORCE)  # resolvemos con dlsym
 set(DOBBY_GENERATE_SHARED OFF CACHE BOOL "" FORCE)  # estatica: AGP no debe empaquetar libdobby.so
+# Sin log de Dobby: su DEBUG_LOG (Logger::logv -> __android_log_vprint -> snprintf/malloc) corre ANTES de nuestro handler
+# y reentraba al enganchar malloc/memmove (desbordamiento de pila).
+add_compile_definitions(LOGGING_DISABLE)
 add_subdirectory(third_party/dobby EXCLUDE_FROM_ALL)
 target_link_libraries(inspector dobby log)
+# El tInHit de nativehook.cpp debe ser TLS nativo: el emulado (__emutls_get_address) hace malloc en el primer acceso de cada hilo
+# y, con un gancho sobre malloc, reentraba antes de armar la guardia.
+set_source_files_properties(src/nativehook.cpp PROPERTIES COMPILE_OPTIONS "-fno-emulated-tls")
 # Optimizado aunque la variante sea debug (app/build.gradle.kts fuerza Release); -O2 explicito despues de los flags del
 # tipo de build. El agente no usa assert(): NDEBUG no le quita comprobaciones.
 target_compile_options(inspector PRIVATE -O2)
