@@ -56,8 +56,12 @@ export function compact(result) {
     if ('next' in o && typeof last === 'number') { o.next = last; if (typeof o.count === 'number') o.count = o[b.key].length; }
     if ('scannedTo' in o) {
       // heap-text: scannedTo cuenta objetos del heap y no equivale a ningún campo de los hits: no se puede reanudar tras recortar
-      if (typeof kept?.seq === 'number') o.scannedTo = kept.seq;
-      else { delete o.scannedTo; o.hint = 'respuesta recortada: faltan coincidencias y no se puede reanudar desde un punto; repite con un texto más específico'; }
+      if (typeof kept?.seq === 'number') {
+        // state search: total y first son del tramo (after, scannedTo]; al acortarlo se recalculan (sumarlos no cuenta dos veces)
+        o.scannedTo = kept.seq;
+        if (typeof o.total === 'number') o.total = o[b.key].length;
+        if (Array.isArray(o.first) && o.first !== o[b.key]) o.first = o.first.filter((f) => typeof f?.seq === 'number' && f.seq <= kept.seq);
+      } else { delete o.scannedTo; o.hint = 'respuesta recortada: faltan coincidencias y no se puede reanudar desde un punto; repite con un texto más específico'; }
     }
   }
   if (size(r) <= LIMITS.maxResponseBytes) return r;

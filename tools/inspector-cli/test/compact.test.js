@@ -101,10 +101,12 @@ test('red: requests son las últimas N (takeLast) y net no pagina: se conservan 
 
 test('state search: scannedTo retrocede al seq de la última coincidencia conservada y truncated queda true', () => {
   const matches = Array.from({ length: 200 }, (_, i) => ({ seq: (i + 1) * 10, value: 'v'.repeat(300) }));
-  const r = compact({ matches, first: [], total: 200, truncated: false, scannedTo: 5000 });
+  const r = compact({ matches, first: [{ id: 'a', seq: 10 }, { id: 'b', seq: 2000 }], total: 200, truncated: false, scannedTo: 5000 });
   assert.ok(r.matches.length < 200);
   assert.equal(r.truncated, true);
   assert.equal(r.scannedTo, r.matches.at(-1).seq);
+  assert.equal(r.total, r.matches.length);  // total y first del tramo devuelto
+  assert.deepEqual(r.first.map((f) => f.id), ['a']);
 });
 
 test('heap hits recortados: scannedTo (objetos del heap, no ligado a los hits) se quita y la pista dice que no se reanuda', () => {
