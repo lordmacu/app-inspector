@@ -74,7 +74,10 @@ object InspectorCtl {
             "modules", "native-read", "native-find", "heap-histo", "heap", "object", "referrers", "pin", "unpin", "statics", "heap-text", "capture", "captures", "capture-get" ->
                 if (args.size >= 2) query(args.joinToString(" "), 90_000) else usage()
             // Ganchos nativos (inline-hook): set engancha por patrón/dirección, list y clear gestionan las ranuras. SET necesita «Permitir intervenir».
-            "native-hook" -> if (args.size >= 3) query(nativeHookLine(args.toList()), 90_000) else usage()
+            "native-hook" -> if (args.size >= 3) {
+                val line = try { nativeHookLine(args.toList()) } catch (e: IllegalArgumentException) { println("err ${e.message}"); exitProcess(1) }
+                query(line, 90_000)
+            } else usage()
             // API para la PC (fase 9): apps, allow-call, trace, events, net, net-get, get, methods, call. La validación la hace el servidor.
             "apps" -> if (args.size == 1) query("apps") else usage()
             "allow-call" -> if (args.size == 3) query(args.joinToString(" ")) else usage()
@@ -96,7 +99,12 @@ object InspectorCtl {
 
     /** Línea de `native-hook`: el valor de `--dump` llega %XX desde ctl.ps1 (`->` sería una redirección en el sh) y se decodifica aquí. */
     internal fun nativeHookLine(a: List<String>): String =
-        a.mapIndexed { i, t -> if (i > 0 && a[i - 1] == "--dump") pctDecode(t) else t }.joinToString(" ")
+        a.mapIndexed { i, t ->
+            if (i > 0 && a[i - 1] == "--dump") pctDecode(t).also {
+                // tras decodificar debe seguir la gramática del dump: un %20 o %0A añadiría argumentos o cortaría la línea
+                require(com.lordmacu.inspector.query.QueryProtocol.DUMP_SPEC.matches(it)) { "el valor de --dump no es válido (usa x0:32,x2->+0xc10:256)" }
+            } else t
+        }.joinToString(" ")
 
     /** `%XX` (UTF-8) a texto; sin `%` queda igual. */
     internal fun pctDecode(s: String): String {

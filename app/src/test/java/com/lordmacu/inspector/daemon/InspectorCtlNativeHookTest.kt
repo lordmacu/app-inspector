@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.daemon
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class InspectorCtlNativeHookTest {
@@ -14,6 +15,17 @@ class InspectorCtlNativeHookTest {
         assertEquals(
             "native-hook com.x set libfoo.so +0x10 --dump x0:32",
             InspectorCtl.nativeHookLine(listOf("native-hook", "com.x", "set", "libfoo.so", "+0x10", "--dump", "x0:32")),
+        )
+    }
+
+    @Test fun `un dump que tras decodificar sale de la gramatica se rechaza y no se arma linea`() {
+        for (bad in listOf("x0:8%20--hw", "x0:8%0Ax1", "x2-%3E%2Bzz%3A8"))
+            assertThrows(bad, IllegalArgumentException::class.java) {
+                InspectorCtl.nativeHookLine(listOf("native-hook", "com.x", "set", "libfoo.so", "+0x10", "--dump", bad))
+            }
+        assertEquals(
+            "native-hook com.x set libfoo.so +0x10 --dump x1->+8->+0x20:64",
+            InspectorCtl.nativeHookLine(listOf("native-hook", "com.x", "set", "libfoo.so", "+0x10", "--dump", "x1%2D%3E%2B8%2D%3E%2B0x20%3A64")),
         )
     }
 }
