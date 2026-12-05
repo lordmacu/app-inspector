@@ -55,8 +55,8 @@ function fitUiNodes(r) {
 
 /** snapshot (árbol + PNG en la sesión) y luego shot (bytes del PNG por el socket); los bytes no pasan por ctx.ask (es JSON). */
 export async function captureScreenshot(pkg, { ask, serial, verify }) {
+  if (verify) await verifyPeer(serial); // antes de la primera petición, como el resto del CLI
   const snap = await ask({ ...ops.raw(pkg, 'snapshot'), timeoutMs: 60_000 });
-  if (verify) await verifyPeer(serial);
   const png = await query(ops.raw(pkg, 'shot', String(snap.id)).line, { serial, timeoutMs: 20_000, raw: true });
   return { png, snap };
 }

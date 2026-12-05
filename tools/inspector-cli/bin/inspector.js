@@ -53,7 +53,7 @@ function plan(cmd, a, rawRest) {
       return ops.uiInput(pkg, { view: a.o.view, text: a.o.text, key: a.o.key });
     case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
-    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after });
+    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>] [--session <id|live>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after, session: a.o.session });
     case 'prefs': need(1, '<pkg> [<nombre>]'); return ops.prefs(pkg, rest[0]);
     case 'read-file': need(2, '<pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]'); return ops.readFile(pkg, rest[0], { offset: a.o.offset, len: a.o.len, enc: a.o.enc });
     case 'read':

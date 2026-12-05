@@ -421,3 +421,22 @@ test('inspector help <tema> <sección> devuelve solo esa sección', async () => 
   const t = JSON.parse(out.join('')).text;
   assert.match(t, /^## 0\. Receta/); assert.ok(!/\n## 1\./.test(t));
 });
+
+test('screenshot verifica el par antes de mandar snapshot (solo apps llega al socket)', async () => {
+  process.env.FAKE_UID = '2000';
+  try {
+    const antes = srv.lines.length;
+    const r = await run('screenshot', PKG);
+    assert.equal(r.code, 3);
+    assert.match(JSON.parse(r.out).error, /no pertenece al Inspector/);
+    assert.deepEqual(srv.lines.slice(antes), ['apps']);
+  } finally { delete process.env.FAKE_UID; }
+});
+
+test('find-value --session llega a las partes que usan sesión', async () => {
+  await run(NV, 'find-value', PKG, 'hola', '--session', '7');
+  const l = srv.lines.slice(-4);
+  assert.ok(l.includes(`find-value ${PKG} 7 hola`), l.join('|'));
+  assert.ok(l.includes(`captures ${PKG} --session 7 --text hola --limit 20`), l.join('|'));
+  assert.ok(l.includes(`state-search ${PKG} 7 hola --limit 20`), l.join('|'));
+});
