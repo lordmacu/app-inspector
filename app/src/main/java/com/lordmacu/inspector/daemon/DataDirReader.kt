@@ -102,6 +102,9 @@ object DataDirReader {
     fun prefs(dataDir: File, pkg: String, name: String?): String {
         val dir = File(dataDir, "shared_prefs")
         if (name == null) {
+            // shortcut: chequeo y list() no son atómicos (a lo sumo filtra nombres .xml, nunca contenido); si importa, listar sobre un FD O_DIRECTORY|O_NOFOLLOW.
+            val real = runCatching { java.nio.file.Files.readAttributes(dir.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.getOrNull()
+            if (real == null || !real.isDirectory) return "{\"files\":[]}"  // symlink (isDirectory=false sin seguirlo) o no existe
             val names = dir.list()?.filter { it.endsWith(".xml") }?.map { it.removeSuffix(".xml") }?.sorted().orEmpty()
             return "{\"files\":" + names.joinToString(",", "[", "]") { Json.quote(it) } + "}"
         }

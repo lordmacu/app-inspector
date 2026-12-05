@@ -54,6 +54,14 @@ mundo</string><int name="n" value="-3" /><long name="l" value="9999999999" /><fl
         assertNull(DataDirReader.resolve(data, "com.x.app", "files/out"))
     }
 
+    /** Listar prefs no sigue un shared_prefs que sea symlink (el daemon es root: listaría XML de otro directorio). */
+    @Test fun prefsListDoesNotFollowSymlinkedDir() {
+        val out = File(tmp, "otra").also { it.mkdirs(); File(it, "ajeno.xml").writeText("<map/>") }
+        val sp = File(data, "shared_prefs"); sp.deleteRecursively()
+        try { Files.createSymbolicLink(sp.toPath(), out.toPath()) } catch (e: Exception) { return }  // sin permiso de symlink (Windows)
+        assertEquals("""{"files":[]}""", DataDirReader.prefs(data, "com.x.app", null))
+    }
+
     @Test fun readsByRange() {
         File(data, "files/a.txt").writeText("0123456789")
         fun rd(o: Long, n: Int) = DataDirReader.readFile(data, "com.x.app", "files/a.txt", o, n)
