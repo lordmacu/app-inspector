@@ -226,6 +226,28 @@ TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecu
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 1).empty());        // x86_64: longitud variable, no se puede exigir
 }
 
+TEST_CASE("mensajes de error en UTF-8 correcto (sin mojibake)") {
+  std::vector<DumpReg> out;
+  std::string err;
+  CHECK_FALSE(parseDumpSpec("y0:16", out, err));
+  CHECK(err == "registro inválido (usa x0..x7)");
+  CHECK_FALSE(parseDumpSpec("y0:16", out, err, kNhookMaxRegHw));
+  CHECK(err == "registro inválido (usa x0..x30, sp, pc)");
+  CHECK_FALSE(parseDumpSpec("x0:", out, err));
+  CHECK(err == "tamaño de deref inválido");
+  CHECK_FALSE(parseDumpSpec("x0:1a", out, err));
+  CHECK(err == "tamaño de deref no numérico");
+  CHECK_FALSE(parseDumpSpec("x0:8193", out, err));
+  CHECK(err == "deref de más de 8192 bytes");
+  CHECK(parseLoc("+0xzz").err == "offset inválido");
+  CHECK(parseLoc("+zz").err == "offset inválido");
+  CHECK(parseLoc("0xzz").err == "dirección inválida");
+  CHECK(parseLoc("zz").err == "patrón inválido (1..64 bytes hex)");
+  CHECK(nhookAddrProblem(kMaps, 0x1001, false, 4) ==
+        "la dirección 0x1001 no está alineada a 4 bytes: cae a mitad de una instrucción y engancharla rompería la app");
+  CHECK(nhookAddrProblem(kMaps, 0x2000, true, 4) == "la dirección 0x2000 no cae en una región ejecutable");
+}
+
 namespace {
 // Memoria falsa por direccion: lo no mapeado devuelve 0 bytes; el byte en `a` vale (a & 0xff) salvo en `ptrs` (punteros de 8 B).
 struct FakeMem {

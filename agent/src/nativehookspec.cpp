@@ -124,7 +124,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     if (maxReg >= 32 && (regS == "sp" || regS == "SP")) reg = 31;
     else if (maxReg >= 32 && (regS == "pc" || regS == "PC")) reg = 32;
     else {
-      if (regS.size() < 2 || (regS[0] != 'x' && regS[0] != 'X')) { err = maxReg > kNhookMaxReg ? "registro invÃ¡lido (usa x0..x30, sp, pc)" : "registro invÃ¡lido (usa x0..x7)"; return false; }
+      if (regS.size() < 2 || (regS[0] != 'x' && regS[0] != 'X')) { err = maxReg > kNhookMaxReg ? "registro inválido (usa x0..x30, sp, pc)" : "registro inválido (usa x0..x7)"; return false; }
       regS.remove_prefix(1);
       if (regS.size() > 2) { err = rangeMsg; return false; }
       unsigned v = 0;
@@ -152,10 +152,10 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     uint16_t bytes = 0;
     if (colon != std::string_view::npos) {
       std::string_view bS = tok.substr(colon + 1);
-      if (bS.empty() || bS.size() > 4) { err = "tamaÃ±o de deref invÃ¡lido"; return false; }
+      if (bS.empty() || bS.size() > 4) { err = "tamaño de deref inválido"; return false; }
       uint32_t b = 0;
-      for (char c : bS) { if (c < '0' || c > '9') { err = "tamaÃ±o de deref no numÃ©rico"; return false; } b = b * 10 + (c - '0'); }
-      if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 8192 bytes"; return false; }
+      for (char c : bS) { if (c < '0' || c > '9') { err = "tamaño de deref no numérico"; return false; } b = b * 10 + (c - '0'); }
+      if (b > kNhookMaxDeref) { err = "deref de más de 8192 bytes"; return false; }
       bytes = static_cast<uint16_t>(b);
     }
     if ((!hops.empty() || plus != std::string_view::npos) && bytes == 0) { err = "con saltos u offset base hace falta :bytes mayor que 0 (x2->+8:16)"; return false; }
@@ -230,24 +230,24 @@ NhookLoc parseLoc(std::string_view loc) {
   if (loc.size() >= 3 && loc[0] == '+' && loc[1] == '0' && (loc[2] == 'x' || loc[2] == 'X')) {
     r.kind = NhookLocKind::ModuleOffset;
     r.ok = hexU64(loc.substr(3), r.value);
-    if (!r.ok) r.err = "offset invÃ¡lido";
+    if (!r.ok) r.err = "offset inválido";
     return r;
   }
-  if (loc.size() >= 2 && loc[0] == '+') {  // "+1234" (hex implÃ­cito)
+  if (loc.size() >= 2 && loc[0] == '+') {  // "+1234" (hex implícito)
     r.kind = NhookLocKind::ModuleOffset;
     r.ok = hexU64(loc.substr(1), r.value);
-    if (!r.ok) r.err = "offset invÃ¡lido";
+    if (!r.ok) r.err = "offset inválido";
     return r;
   }
   if (loc.size() >= 2 && loc[0] == '0' && (loc[1] == 'x' || loc[1] == 'X')) {
     r.kind = NhookLocKind::Absolute;
     r.ok = hexU64(loc.substr(2), r.value);
-    if (!r.ok) r.err = "direcciÃ³n invÃ¡lida";
+    if (!r.ok) r.err = "dirección inválida";
     return r;
   }
   r.kind = NhookLocKind::Pattern;
   r.ok = parseHexPattern(loc, r.pattern);
-  if (!r.ok) r.err = "patrÃ³n invÃ¡lido (1..64 bytes hex)";
+  if (!r.ok) r.err = "patrón inválido (1..64 bytes hex)";
   return r;
 }
 
@@ -278,10 +278,10 @@ std::string nhookAddrProblem(std::string_view maps, uint64_t addr, bool hw, uint
   char hex[20];
   std::snprintf(hex, sizeof hex, "0x%llx", static_cast<unsigned long long>(addr));
   if (align > 1 && addr % align != 0)
-    return std::string("la direcciÃ³n ") + hex + " no estÃ¡ alineada a " + std::to_string(align) +
-           " bytes: cae a mitad de una instrucciÃ³n y engancharla romperÃ­a la app";
+    return std::string("la dirección ") + hex + " no está alineada a " + std::to_string(align) +
+           " bytes: cae a mitad de una instrucción y engancharla rompería la app";
   if (!rangeExecutable(maps, addr, hw ? align : kNhookPatchBytes))
-    return std::string("la direcciÃ³n ") + hex + (hw ? " no cae en una regiÃ³n ejecutable"
+    return std::string("la dirección ") + hex + (hw ? " no cae en una región ejecutable"
                                                     : " no tiene 16 bytes ejecutables seguidos (los que se reescriben)");
   return "";
 }
