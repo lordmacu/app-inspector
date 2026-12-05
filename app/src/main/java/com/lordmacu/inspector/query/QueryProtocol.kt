@@ -74,6 +74,10 @@ sealed interface QueryRequest {
     data class Events(val pkg: String, val session: Long?, val category: String?, val after: Long, val limit: Int) : ApiQuery
     data class Net(val pkg: String, val session: Long?, val url: String?, val limit: Int) : ApiQuery
     data class NetGet(val pkg: String, val session: Long?, val id: Long, val maxBody: Int) : ApiQuery
+    /** Fija ([on]) o suelta una petición por id para que no se evicte y `net-get` la dé sin recortar. */
+    data class NetPin(val pkg: String, val session: Long?, val id: Long, val on: Boolean) : ApiQuery
+    /** Regla de captura por patrón de URL: `list`, `add` (pattern) o `clear` (pattern null = todas). */
+    data class NetCaptureRule(val pkg: String, val op: String, val pattern: String? = null) : ApiQuery
     data class Get(val pkg: String, val target: String) : ApiQuery
     data class Methods(val pkg: String, val cls: String, val inherited: Boolean) : ApiQuery
     /** [args] = el arreglo JSON sin interpretar; [timeoutMs] ya en 1000..60000. */
@@ -395,6 +399,24 @@ object QueryProtocol {
                 if (!ok || id == null || max == null) null else QueryRequest.NetGet(pkg, sid, id, max)
             }
         }
+        "net-pin" -> if (p.size < 4) null else {
+            val (ok, sid) = sessionOf(p[2])
+            val id = p[3].toLongOrNull()?.takeIf { it > 0 }
+            opts(p, 4, emptySet(), setOf("--off"))?.let { o ->
+                if (!ok || id == null) null else QueryRequest.NetPin(pkg, sid, id, "--off" !in o)
+            }
+        }
+        "net-capture-rule" -> when (p.getOrNull(2)) {
+            "list" -> if (p.size == 3) QueryRequest.NetCaptureRule(pkg, "list") else null
+            "clear" -> when (p.size) {
+                3 -> QueryRequest.NetCaptureRule(pkg, "clear")
+                4 -> decodeTextRaw(p[3], true)?.takeIf { it.length <= 300 && noControl(it) }?.let { QueryRequest.NetCaptureRule(pkg, "clear", it) }
+                else -> null
+            }
+            null -> null
+            else -> if (p.size == 3) decodeTextRaw(p[2], true)?.takeIf { it.isNotBlank() && it.length <= 300 && noControl(it) }
+                ?.let { QueryRequest.NetCaptureRule(pkg, "add", it) } else null
+        }
         "get" -> if (p.size == 3 && TARGET_TOKEN.matches(p[2])) QueryRequest.Get(pkg, p[2]) else null
         "methods" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls ->
             opts(p, 3, emptySet(), setOf("--inherited"))?.let { o -> QueryRequest.Methods(pkg, cls, "--inherited" in o) }
@@ -553,7 +575,7 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "net-pin", "net-capture-rule", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file")
 
     private val STATE_ID = Regex("^[A-Za-z0-9._$%+@-]{1,300}$")  // `@` para los ids de retorno (Clase.método@return)
 

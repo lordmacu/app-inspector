@@ -183,6 +183,28 @@ net-get <pkg> <sesión|live> <id> [--max-body n]
 
 - `--max-body n`: tope de bytes del cuerpo (1 a 65536, por defecto 8192).
 
+### `net-pin` (retención de una petición)
+Fija un intercambio por id para que **no se evicte** del reensamblado (la ventana suelta las más viejas en apps con mucho tráfico) y `net-get` lo devuelva **sin recortar** el cuerpo. Útil para no perder un token/firma que acabas de ver.
+
+```
+net-pin <pkg> <sesión|live> <id> [--off]
+```
+
+- Sin `--off`: fija. Con `--off`: suelta.
+- El id es el de `net` (estable entre consultas de la misma sesión). Se persiste por app en `files/netkeep/<pkg>.json`.
+
+### `net-capture-rule` (retención por patrón de URL)
+Guarda **req+resp completos** (sin recorte) de las URLs que casen un patrón, y las exime de la evición. El patrón casa por **subcadena** (sin distinguir mayúsculas) o como **glob** si trae `*` (viaja `%XX` desde `tools/ctl.ps1`).
+
+```
+net-capture-rule <pkg> <patrón-URL>     # añadir
+net-capture-rule <pkg> list             # listar
+net-capture-rule <pkg> clear [patrón]   # quitar uno (o todos sin patrón)
+```
+
+- Ejemplo: `net-capture-rule com.x api.example.com/variants` → los cuerpos de ese endpoint no se recortan ni se evictan aunque la app haga mucho tráfico después.
+- Nota: no recupera bytes que el **ring** del agente ya descartó bajo carga (p. ej. `--trace` + `--native-tls` juntos); para no perder respuestas de red, usa `--native-tls` **sin** `--trace`.
+
 ### `screen`
 Pantalla activa de la app (Activity/Fragment/destino).
 

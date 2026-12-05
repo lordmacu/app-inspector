@@ -39,8 +39,10 @@ import com.lordmacu.inspector.api.ApiRepo
 import com.lordmacu.inspector.api.JsonArgs
 import com.lordmacu.inspector.net.HookToNetChunk
 import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.net.NetLimits
 import com.lordmacu.inspector.store.TraceQuery
 import com.lordmacu.inspector.store.TraceSearch
+import com.lordmacu.inspector.ui.bubble.NetEntry
 import com.lordmacu.inspector.ui.bubble.NetState
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
@@ -82,6 +84,9 @@ open class QueryHandlers(
 ) {
     private fun service(): InspectorService =
         InspectorConnection.service.value ?: throw QueryException("el servicio del Inspector no está activo: abre la app Inspector")
+
+    /** Retención de red (pins + reglas de captura por URL), persistida por app. */
+    private val netKeep by lazy { NetKeep(File(context.filesDir, "netkeep")) }
 
     open fun ui(pkg: String): ByteArray {
         val snap = (snapshotter() ?: throw QueryException("el servicio de accesibilidad no está listo")).take(pkg)
@@ -828,15 +833,31 @@ open class QueryHandlers(
         is QueryRequest.Events -> events(req)
         is QueryRequest.Net -> {
             val (store, info) = resolveSession(service(), req.pkg, req.session)
-            val rows = netExchanges(store, info.id).filter { req.url == null || it.second.url.contains(req.url, ignoreCase = true) }
+            val rows = netExchanges(store, info.id, req.pkg).filter { req.url == null || it.second.url.contains(req.url, ignoreCase = true) }
             val page = rows.takeLast(req.limit)
             ApiJson.nets(page.map { ApiJson.netRow(it.first, it.second) }, page.lastOrNull()?.first ?: 0L)
         }
         is QueryRequest.NetGet -> {
             val (store, info) = resolveSession(service(), req.pkg, req.session)
-            val e = netExchanges(store, info.id).firstOrNull { it.first == req.id }
+            val e = netExchanges(store, info.id, req.pkg).firstOrNull { it.first == req.id }
                 ?: throw QueryException("no existe la petición ${req.id} en la sesión ${info.id} (usa net para ver los ids)")
-            ApiJson.netGet(e.first, e.second, req.maxBody)
+            // Fijadas o que casan una regla: sin recorte de cuerpo (retención completa); el resto respeta --max-body.
+            val kept = req.id in netKeep.pins(req.pkg, info.id) || netKeep.matches(req.pkg, e.second.url)
+            ApiJson.netGet(e.first, e.second, if (kept) NetLimits.MAX_BODY else req.maxBody)
+        }
+        is QueryRequest.NetPin -> {
+            val (store, info) = resolveSession(service(), req.pkg, req.session)
+            if (req.on && netExchanges(store, info.id, req.pkg).none { it.first == req.id })
+                throw QueryException("no existe la petición ${req.id} en la sesión ${info.id} (usa net para ver los ids)")
+            netKeep.setPin(req.pkg, info.id, req.id, req.on)
+            "{\"id\":${req.id},\"session\":${info.id},\"pinned\":${req.on}}"
+        }
+        is QueryRequest.NetCaptureRule -> {
+            when (req.op) {
+                "add" -> netKeep.addRule(req.pkg, req.pattern!!)
+                "clear" -> netKeep.clearRule(req.pkg, req.pattern)
+            }
+            "{\"captureRules\":${netKeep.rules(req.pkg).joinToString(",", "[", "]") { Json.quote(it) }}}"
         }
     }.toByteArray()
 
@@ -913,9 +934,15 @@ open class QueryHandlers(
     }
 
     /** Intercambios HTTP de la sesión (se rearman desde los ganchos `net`); el id es la posición en el reensamblado, estable entre llamadas. */
-    private fun netExchanges(store: com.lordmacu.inspector.store.SessionStore, sid: Long): List<Pair<Long, HttpExchange>> {
+    private fun netExchanges(store: com.lordmacu.inspector.store.SessionStore, sid: Long, pkg: String): List<Pair<Long, HttpExchange>> {
         val defs = store.hookDefs(sid)
-        val state = NetState(window = NET_API_WINDOW)
+        val pins = netKeep.pins(pkg, sid)
+        val rules = netKeep.rules(pkg)
+        val ruleMatch = netKeep.matcher(rules)
+        val keep: (NetEntry) -> Boolean = { e ->
+            e.id in pins || (rules.isNotEmpty() && (e.item as? HttpExchange)?.url?.let(ruleMatch) == true)
+        }
+        val state = NetState(window = NET_API_WINDOW, keep = keep)
         var after = 0L
         val end = System.currentTimeMillis() + NET_SCAN_MS
         while (System.currentTimeMillis() < end) {

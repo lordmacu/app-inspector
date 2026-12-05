@@ -97,9 +97,13 @@ internal class NetState(
     private val assembler: NetAssembler = RealAssembler(),
     private val window: Int = NET_WINDOW,
     private val maxBytes: Long = NET_MAX_BYTES,
+    /** Tope de bytes con lo retenido incluido: al pasarlo cae lo más viejo aunque esté fijado/casado. */
+    private val keepMaxBytes: Long = 2 * maxBytes,
     private val maxConns: Int = NET_MAX_CONNS,
     private val idleNs: Long = NET_IDLE_NS,
     reorderNs: Long = NET_REORDER_NS,
+    /** Filas que no se evictan por la ventana/bytes: fijadas (`net pin`) o que casan una regla `net capture-rule`. */
+    private val keep: (NetEntry) -> Boolean = { false },
     private val warn: (String) -> Unit = { msg -> runCatching { Log.w("Inspector", msg) } },
 ) {
     private class ConnInfo(var lastTs: Long, val tls: Boolean, val encrypted: Boolean)
@@ -266,12 +270,18 @@ internal class NetState(
     private fun evict() {
         var total = list.sumOf { it.size }
         while (list.size > 1 && (list.size > window || total > maxBytes)) {
-            val r = list.removeAt(0)
+            // Evicta lo más viejo, pero salta lo fijado/que casa una regla (retención). shortcut: si lo retenido
+            // desborda la ventana en KEEP_HEADROOM, cae lo más viejo aunque esté retenido (cota de memoria).
+            val idx = if (list.size > window + KEEP_HEADROOM || total > keepMaxBytes) 0 else list.indexOfFirst { !keep(it) }
+            if (idx < 0) break
+            val r = list.removeAt(idx)
             total -= r.size
             if (wsEntry[r.connId] == r.id) wsEntry.remove(r.connId)
             if (encEntry[r.connId] == r.id) encEntry.remove(r.connId)
         }
     }
+
+    private companion object { const val KEEP_HEADROOM = 2000 }
 }
 
 /**

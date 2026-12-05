@@ -296,9 +296,21 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return r;
       }),
     def('inspector_network', 'Red',
-      `Sin id: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB). Si hay decodificadores (--decoders o ~/.inspector/decoders.json) y uno casa la URL, añade decoded, decoder y, si un paso falla, error.`,
-      { pkg, session, url: z.string().optional().describe('Patrón de URL'), id: z.number().int().positive().optional() }, RO,
+      `Sin id ni action: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB, salvo las fijadas o que casan una regla, que salen enteras). action = retención: 'pin'/'unpin' (con id) evita que esa petición se evicte y la da sin recortar; 'rule-add'/'rule-clear' (con pattern) o 'rule-list' guardan req+resp completos de las URLs que casen. Si hay decodificadores (--decoders o ~/.inspector/decoders.json) y uno casa la URL, el detalle añade decoded, decoder y, si un paso falla, error.`,
+      { pkg, session, url: z.string().optional().describe('Patrón de URL'), id: z.number().int().positive().optional(),
+        action: z.enum(['pin', 'unpin', 'rule-add', 'rule-clear', 'rule-list']).optional().describe('Retención de red (pin/regla)'),
+        pattern: z.string().optional().describe('Patrón de URL para rule-add/rule-clear') }, RO,
       async (a, ctx) => {
+        if (a.action) {
+          if (ctx.readOnly && a.action !== 'rule-list') throw usage(`inspector_network ${a.action} no está disponible en modo solo lectura`);
+          if (a.action === 'pin' || a.action === 'unpin') {
+            if (a.id === undefined) throw usage(`inspector_network ${a.action} necesita id`);
+            return send(ctx, ops.netPin(a.pkg, a.id, { session: sess(a.session), off: a.action === 'unpin' }));
+          }
+          if (a.action === 'rule-list') return send(ctx, ops.netCaptureRule(a.pkg, { action: 'list' }));
+          if (a.action === 'rule-add' && a.pattern === undefined) throw usage('inspector_network rule-add necesita pattern');
+          return send(ctx, ops.netCaptureRule(a.pkg, { action: a.action === 'rule-add' ? 'add' : 'clear', pattern: a.pattern }));
+        }
         if (a.id === undefined) return send(ctx, ops.raw(a.pkg, 'net', sess(a.session), ...val('url', a.url)));
         const recipes = ctx.recipes; // con receta pedimos el cuerpo completo (64 KB) para no romper descompresión/descifrado
         const maxBody = recipes?.length ? 65536 : LIMITS.maxBody;

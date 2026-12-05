@@ -27,6 +27,14 @@ tools/ctl.ps1 net <pkg> live        # peticiones reensambladas (método, URL, st
 tools/ctl.ps1 events <pkg> live --category net   # eventos crudos (net.conn, tls.native.*)
 ```
 
+## Retención: que no se pierdan cuerpos
+Verificado en emulador (2026-12-04): con `--native-tls` **solo** (sin `--trace`) las respuestas chicas y grandes se reensamblan bien (status 200, cuerpo) — las `/hello` (20 B), `/echo` (h2) y `/big` (1 MiB) de la fixture salen enteras y `descartados=0`. El `status:0` que se vio en campo (p. ej. `POST /v3/client/content-version` de la app) **no** es un fallo del reensamblado de respuestas chicas: aparece cuando el **ring de ganchos (256 KiB)** se satura y descarta los fragmentos de la **respuesta** (el pedido, más chico, sobrevive → queda media conexión que al cerrar sale `status:0`). Pasó con `--trace` + `--native-tls` juntos (2,3 M eventos descartados); el modo bueno sigue siendo `--native-tls` **sin** `--trace`.
+
+Para no perder lo importante aunque la app haga mucho tráfico después:
+- `tools/ctl.ps1 net-pin <pkg> <sesión|live> <id>` — fija esa petición: no se evicta del reensamblado y `net-get` la da **sin recortar** el cuerpo.
+- `tools/ctl.ps1 net-capture-rule <pkg> <patrón-URL>` — guarda req+resp completos de las URLs que casen (subcadena, o glob con `*`), eximidas de la evición.
+Ambas se persisten por app en `files/netkeep/<pkg>.json`. En el MCP: `inspector_network({ action: 'pin'|'rule-add'|'rule-list'|..., id|pattern })`. No recuperan bytes que el ring ya descartó (para eso, no mezcles `--trace`).
+
 ## Validado
 Redmi Note 9 Pro (Android 12, arm64), contra `com.example.app1` (usa **Cronet**). `ctl net` mostró, descifrado y reensamblado:
 ```
