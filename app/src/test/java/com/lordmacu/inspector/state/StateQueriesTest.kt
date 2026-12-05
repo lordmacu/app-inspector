@@ -448,6 +448,23 @@ class StateQueriesTest {
         assertEquals(value.substring(4090, 4106), mid.getString("chunk")); assertTrue(mid.getBoolean("more"))
     }
 
+    /** M5: un acento o emoji en el borde de un trozo no sale como U+FFFD; el siguiente trozo lo trae entero. */
+    @Test fun valueChunkTextNeverSplitsAUtf8Character() {
+        val value = "abñ😀c€".repeat(50)
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, value)))
+        val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
+        for (limit in listOf(4, 5, 7, 16)) {
+            val out = StringBuilder(); var off = 0
+            while (true) {
+                val j = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, off, limit))
+                assertTrue(j.getString("chunk"), !j.getString("chunk").contains('�'))
+                out.append(j.getString("chunk")); off = j.getInt("offset") + j.getInt("len")
+                if (!j.getBoolean("more")) break
+            }
+            assertEquals("trozos de $limit", value, out.toString())
+        }
+    }
+
     @Test fun valueChunkBytesAsHex() {
         val bytes = WireValue.Bytes(byteArrayOf(1, 2, 0xff.toByte()), false, 3)
         val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)

@@ -5,6 +5,7 @@ import com.lordmacu.inspector.mapping.Retrace
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.ui.bubble.wallClockOf
 import com.lordmacu.inspector.util.Json
+import com.lordmacu.inspector.util.TextCut
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
 import com.lordmacu.inspector.wire.WireValue
@@ -374,7 +375,8 @@ object StateQueries {
     /**
      * Valor completo guardado del evento de estado [seq], servido por trozos (sin recorte): [offset] byte inicial, [limit]
      * bytes (<=16384). `total` = bytes del valor guardado (con `--full`, hasta el tope del agente). Cadena -> encoding text,
-     * byte[] -> hex. `more` = quedan bytes. Un byte de la codificación UTF-8 puede partirse en el borde de un trozo de texto.
+     * byte[] -> hex. `more` = quedan bytes. En text el trozo no parte caracteres UTF-8: `len` puede ser menor que [limit]
+     * y el siguiente trozo (desde `offset + len`) trae el carácter entero.
      */
     fun valueChunk(store: SessionStore, sid: Long, seq: Long, offset: Int, limit: Int): String {
         val row = store.hooks(sid, seq - 1, 1, "state").firstOrNull()?.takeIf { it.seq == seq }
@@ -388,7 +390,8 @@ object StateQueries {
         }
         val total = bytes.size
         val off = offset.coerceIn(0, total)
-        val end = minOf(off.toLong() + limit, total.toLong()).toInt()
+        var end = minOf(off.toLong() + limit, total.toLong()).toInt()
+        if (encoding == "text" && end < total) end = TextCut.utf8End(bytes, off, end)
         val slice = bytes.copyOfRange(off, end)
         val chunk = if (encoding == "text") String(slice, Charsets.UTF_8) else hexOf(slice, 0, slice.size)
         return "{\"sessionId\":$sid,\"seq\":$seq,\"total\":$total,\"offset\":$off,\"len\":${slice.size}," +

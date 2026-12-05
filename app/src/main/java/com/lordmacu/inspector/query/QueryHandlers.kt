@@ -429,8 +429,11 @@ open class QueryHandlers(
 
     open fun readFile(pkg: String, path: String, offset: Long, len: Int, enc: String): ByteArray {
         val r = com.lordmacu.inspector.daemon.DaemonClient().fread(pkg, path, offset, len).getOrElse { throw QueryException(daemonErr(it)) }
-        val bytes = java.util.Base64.getDecoder().decode(r.substringAfter(' ', ""))
+        val raw = java.util.Base64.getDecoder().decode(r.substringAfter(' ', ""))
         val total = r.substringBefore(' ').toLong()
+        // en text no se parte un carácter UTF-8 al final: len lo dice y el siguiente trozo (offset + len) lo trae entero
+        val n = if (enc == "text" && offset + raw.size < total) com.lordmacu.inspector.util.TextCut.utf8End(raw, 0, raw.size) else raw.size
+        val bytes = if (n == raw.size) raw else raw.copyOf(n)
         return ("{\"pkg\":${Json.quote(pkg)},\"path\":${Json.quote(path)},\"offset\":$offset,\"len\":${bytes.size},\"total\":$total,\"enc\":${Json.quote(enc)}," +
             "\"data\":${Json.quote(com.lordmacu.inspector.daemon.DataDirReader.encode(bytes, enc))}}").toByteArray()
     }
