@@ -93,6 +93,7 @@ void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
     std::string dump = formatDump(
         s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, safeRead);
     LOGI("nhook#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
+    HookFrameBusy busy;
     std::vector<uint8_t>& f = hookFrameBuf();
     WireWriter w(f);
     w.begin(MSG_HOOK);

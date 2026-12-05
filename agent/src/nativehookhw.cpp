@@ -149,6 +149,7 @@ void emitSample(Slot& s, const ParsedSample& ps) {
         },
         safeRead);
     LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
+    HookFrameBusy busy;  // hilo lector de perf: un native-hook inline sobre malloc/memcpy no reescribe esta trama
     std::vector<uint8_t>& f = hookFrameBuf();
     WireWriter w(f);
     w.begin(MSG_HOOK);
