@@ -38,6 +38,7 @@ struct Slot {
   void* addr = nullptr;
   std::atomic<uintptr_t> liveAddr{0};  // inline: direccion enganchada (0 = no activa); el pre-handler busca la ranura por ella
   uint16_t wireId = 0;
+  uint32_t arms = 0;  // veces que se armo esta ranura (bajo gMu)
   std::vector<DumpReg> dump;
   std::string desc;
   std::atomic<uint64_t> hits{0};
@@ -90,7 +91,7 @@ void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
     const uintptr_t pc = reinterpret_cast<uintptr_t>(s.addr);
     std::string dump = formatDump(
         s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, safeRead);
-    LOGI("nhook#%u %s: %s", static_cast<unsigned>(s.wireId - kNativeHookWireBase), s.desc.c_str(), dump.c_str());
+    LOGI("nhook#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
     std::vector<uint8_t>& f = hookFrameBuf();
     WireWriter w(f);
     w.begin(MSG_HOOK);
@@ -186,14 +187,16 @@ std::string descOf(uint64_t addr, const std::string& maps, const std::string& mo
   return d;
 }
 
-void registerDef(uint16_t wireId, int id, const std::string& desc) {
+// El nombre lleva el --dump: los eventos de cada armado de la ranura se distinguen por su definicion (id de cable propio).
+void registerDef(uint16_t wireId, int id, const std::string& desc, const std::string& dumpSpec) {
   std::vector<uint8_t> f;
   WireWriter w(f);
   w.begin(MSG_HOOK_DEF);
   w.u16(wireId);
   w.str("nhook");
-  char name[352];
-  std::snprintf(name, sizeof name, "nhook#%d %s", id, desc.c_str());
+  char name[512];
+  if (dumpSpec.empty()) std::snprintf(name, sizeof name, "nhook#%d %s", id, desc.c_str());
+  else std::snprintf(name, sizeof name, "nhook#%d %s [%s]", id, desc.c_str(), dumpSpec.c_str());
   w.str(name);
   w.end();
   emitterRegisterHookDef(f.data(), f.size());
@@ -277,11 +280,11 @@ void nativeHookSet(const MemCmd& c) {
   if (slot < 0) { rep.status(2, 0, 0, "no hay ranuras libres: ya hay 8 ganchos nativos (usa native-hook clear)"); return; }
   Slot& s = gSlots[slot];
   s.addr = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
-  s.wireId = static_cast<uint16_t>(kNativeHookWireBase + slot);
+  s.wireId = nhookWireId(static_cast<size_t>(slot), ++s.arms);
   s.dump = std::move(dump);
   s.desc = descOf(addr, maps, c.classSig);
   if (c.hw) {
-    registerDef(s.wireId, slot, s.desc);
+    registerDef(s.wireId, slot, s.desc, c.dumpSpec);
     std::string herr;
     int hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr);
     if (hs < 0) { rep.status(2, 0, 0, herr); return; }
@@ -295,7 +298,7 @@ void nativeHookSet(const MemCmd& c) {
   }
   s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
-  registerDef(s.wireId, slot, s.desc);  // antes del hook: el primer HOOK nunca llega sin definicion
+  registerDef(s.wireId, slot, s.desc, c.dumpSpec);  // antes del hook: el primer HOOK nunca llega sin definicion
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
   int rc = DobbyInstrument(s.addr, instrumentHandler);
   if (rc != 0) {

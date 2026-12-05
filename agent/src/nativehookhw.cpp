@@ -148,7 +148,7 @@ void emitSample(Slot& s, const ParsedSample& ps) {
           return true;
         },
         safeRead);
-    LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>(s.wireId - kNativeHookWireBase), s.desc.c_str(), dump.c_str());
+    LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
     std::vector<uint8_t>& f = hookFrameBuf();
     WireWriter w(f);
     w.begin(MSG_HOOK);

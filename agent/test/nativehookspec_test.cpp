@@ -248,3 +248,16 @@ TEST_CASE("formatDump: el deref final se lee por trozos pequeños (sin buffer gr
   std::string c = formatDump(spec, regsOf({{0, 0}}), std::ref(cut));
   CHECK(c == want.substr(0, 8 + 600) + "]");
 }
+
+TEST_CASE("nhookWireId: re-armar una ranura cambia su id de cable; la ranura se recupera del id y no sale de 0x6000..0x6FFF") {
+  for (size_t slot = 0; slot < kNhookSlots; slot++)
+    for (uint32_t arm = 1; arm < 2000; arm++) {
+      uint16_t id = nhookWireId(slot, arm);
+      INFO("slot=" << slot << " arm=" << arm << " id=" << id);
+      CHECK(id >= kNativeHookWireBase);
+      CHECK(id < 0x7000);  // kStateWireBase
+      CHECK((id - kNativeHookWireBase) % kNhookSlots == slot);  // los LOGI sacan la ranura asi
+      // Un HOOK del armado anterior aun en cola no puede llevar el id del armado nuevo.
+      CHECK(nhookWireId(slot, arm + 1) != id);
+    }
+}

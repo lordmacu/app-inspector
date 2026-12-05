@@ -5,12 +5,15 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <map>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
 
 #include "doctest.h"
 #include "emitter.h"
+#include "nativehookspec.h"
 #include "server.h"
 #include "wire.h"
 
@@ -901,5 +904,92 @@ TEST_CASE("cliente que no acepta ni un byte durante el plazo se da por muerto si
   insp::emitterStopForTest();
   loop.join();
   for (int fd : {sv[0], sv[1], sw[0], sw[1]}) close(fd);
+  insp::emitterResetHookDefsForTest();
+}
+
+// Reporte del usuario: tras re-armar una ranura de native-hook con otro --dump llegaban eventos con el formato del armado
+// anterior atribuidos a la ranura re-armada. El emisor manda los HOOK_DEF nuevos (y las respuestas) DELANTE de lo que ya
+// esta en los rings / pend: un HOOK emitido antes del re-armado llega DESPUES de la definicion nueva. Si ambos armados
+// comparten id de cable, el cliente (SessionRecorder, hook_defs con INSERT OR REPLACE) lo cuelga de la definicion nueva.
+TEST_CASE("native-hook re-armado: un HOOK del armado anterior aun en el ring no se atribuye a la definicion nueva") {
+  insp::emitterResetHookDefsForTest();
+  int sv[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  insp::emitterAttach(sv[0]);
+  auto def = [](uint16_t id, const std::string& name) {
+    std::vector<uint8_t> f;
+    insp::WireWriter w(f);
+    w.begin(insp::MSG_HOOK_DEF); w.u16(id); w.str("nhook"); w.str(name); w.end();
+    return f;
+  };
+  // Como nativehook.cpp::emitHit; el tid marca el armado (1 = anterior, 2 = nuevo).
+  auto hook = [](uint16_t id, uint32_t tid, const std::string& text) {
+    std::vector<uint8_t> f;
+    insp::WireWriter w(f);
+    w.begin(insp::MSG_HOOK); w.u64(1); w.u32(tid); w.u16(id); w.u8(0); w.u64(0x1000); w.u8(1);
+    w.valueString(text, insp::kDumpCap); w.end();
+    return f;
+  };
+  const std::string oldName = "nhook#0 libx.so+0x10 [x1,x2,x3]", newName = "nhook#0 libx.so+0x10 [x0:4]";
+  uint16_t w1 = insp::nhookWireId(0, 1), w2 = insp::nhookWireId(0, 2);  // misma ranura, armados 1 y 2
+  auto d1 = def(w1, oldName);
+  REQUIRE(insp::emitterRegisterHookDef(d1.data(), d1.size()));
+  for (int i = 0; i < 3; i++) {
+    auto h = hook(w1, 1, "x1=0x1 x2=0x2 x3=0x3");
+    REQUIRE(insp::emit(h.data(), h.size(), insp::Channel::Hooks));
+  }
+  // clear + set en la misma ranura con otro dump antes de que el emisor drene el ring.
+  auto d2 = def(w2, newName);
+  REQUIRE(insp::emitterRegisterHookDef(d2.data(), d2.size()));
+  auto hn = hook(w2, 2, "x0=0x9=[01020304]");
+  REQUIRE(insp::emit(hn.data(), hn.size(), insp::Channel::Hooks));
+
+  std::atomic<bool> capture{false};
+  std::thread loop(insp::emitterLoop, 1u, std::string("p"), &capture, insp::BacklogBudget{});
+  // Cliente como SessionRecorder: cada HOOK se atribuye a la definicion vigente de su id al llegar.
+  std::map<uint16_t, std::string> defs;
+  std::vector<std::pair<uint32_t, std::string>> seen;  // (tid, nombre atribuido)
+  std::vector<uint16_t> ids;
+  std::vector<uint8_t> in;
+  size_t p = 0;
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (seen.size() < 4 && std::chrono::steady_clock::now() < until) {
+    pollfd pf{sv[1], POLLIN, 0};
+    if (poll(&pf, 1, 100) <= 0) continue;
+    uint8_t buf[4096];
+    ssize_t k = read(sv[1], buf, sizeof buf);
+    if (k <= 0) break;
+    in.insert(in.end(), buf, buf + k);
+    for (; p + 5 <= in.size();) {
+      size_t len = in[p] | in[p + 1] << 8 | in[p + 2] << 16 | static_cast<size_t>(in[p + 3]) << 24;
+      if (p + 4 + len > in.size()) break;
+      const uint8_t* b = &in[p + 5];
+      if (in[p + 4] == insp::MSG_HOOK_DEF) {
+        uint16_t id = static_cast<uint16_t>(b[0] | b[1] << 8);
+        size_t cl = b[2] | b[3] << 8 | b[4] << 16 | static_cast<size_t>(b[5]) << 24;
+        const uint8_t* nm = b + 6 + cl;
+        size_t nl = nm[0] | nm[1] << 8 | nm[2] << 16 | static_cast<size_t>(nm[3]) << 24;
+        defs[id] = std::string(reinterpret_cast<const char*>(nm + 4), nl);
+      } else if (in[p + 4] == insp::MSG_HOOK) {
+        uint32_t tid = b[8] | b[9] << 8 | b[10] << 16 | static_cast<uint32_t>(b[11]) << 24;
+        uint16_t id = static_cast<uint16_t>(b[12] | b[13] << 8);
+        seen.emplace_back(tid, defs.count(id) ? defs[id] : "?");
+        ids.push_back(id);
+      }
+      p += 4 + len;
+    }
+  }
+  REQUIRE(seen.size() == 4);
+  for (size_t i = 0; i < seen.size(); i++) {
+    INFO("evento " << i << " tid=" << seen[i].first << " atribuido a '" << seen[i].second << "'");
+    CHECK(seen[i].second == (seen[i].first == 1 ? oldName : newName));  // al llegar (SessionRecorder)
+    CHECK(defs[ids[i]] == (seen[i].first == 1 ? oldName : newName));    // al final (hook_defs INSERT OR REPLACE)
+  }
+  shutdown(sv[0], SHUT_RDWR);
+  insp::emitterDetach(sv[0]);
+  insp::emitterStopForTest();
+  loop.join();
+  close(sv[0]);
+  close(sv[1]);
   insp::emitterResetHookDefsForTest();
 }

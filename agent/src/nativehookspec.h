@@ -17,6 +17,17 @@ constexpr uint8_t kNhookMaxReg = 7;       // registros por defecto (sin --dump) 
 constexpr uint8_t kNhookMaxRegHw = 32;  // tope real de inline (DobbyInstrument) y hw: x0..x30, sp=31, pc=32
 constexpr size_t kNhookSlots = 8;         // ganchos nativos concurrentes
 
+// Ids de cable de los ganchos nativos; fuera del rango de los dinamicos (0x4000..) y de la tabla fija.
+constexpr uint16_t kNativeHookWireBase = 0x6000;
+
+// Id de cable de la ranura `slot` en su armado numero `arm`: cada armado estrena id. El emisor manda los HOOK_DEF nuevos
+// delante de lo que sigue en los rings/pend, asi que un HOOK del armado anterior aun en cola llega DESPUES de la definicion
+// nueva; con el mismo id el cliente lo atribuia al dump nuevo. (id - base) % kNhookSlots == slot.
+// shortcut: el id se repite cada 512 armados de la misma ranura (0x6000..0x6FFF); de sobra para que no quede nada en cola.
+inline uint16_t nhookWireId(size_t slot, uint32_t arm) {
+  return static_cast<uint16_t>(kNativeHookWireBase + (arm % (0x1000 / kNhookSlots)) * kNhookSlots + slot);
+}
+
 // Un registro a volcar: `reg` (x0..x7 inline por defecto; hasta x30/sp/pc en hw), `hops` = offsets encadenados
 // (xN->+OFF->+OFF: cada salto lee 8 bytes en valor+OFF y ese puntero es el nuevo valor; vacio = sin saltos),
 // `bytes` = cuantos leer al final en el valor tras el ultimo salto (0 = solo el valor del registro).
