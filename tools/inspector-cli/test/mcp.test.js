@@ -251,6 +251,10 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_network', { action: 'pin', id: 9, session: 2 }), `net-pin ${PKG} 2 9`);
   assert.equal(await call('inspector_network', { action: 'unpin', id: 9 }), `net-pin ${PKG} live 9 --off`);
   assert.equal(await call('inspector_network', { action: 'rule-add', pattern: 'api/variants' }), `net-capture-rule ${PKG} api/variants`);
+  // un patrón exactamente list/clear no puede ejecutar el subcomando: la primera letra va como %XX
+  assert.equal(await call('inspector_network', { action: 'rule-add', pattern: 'clear' }), `net-capture-rule ${PKG} %63lear`);
+  assert.equal(await call('inspector_network', { action: 'rule-add', pattern: 'list' }), `net-capture-rule ${PKG} %6Cist`);
+  assert.equal(await call('inspector_network', { action: 'rule-add', pattern: 'clear/x' }), `net-capture-rule ${PKG} clear/x`);
   assert.equal(await call('inspector_network', { action: 'rule-list' }), `net-capture-rule ${PKG} list`);
   assert.equal(await call('inspector_network', { action: 'rule-clear', pattern: 'api/variants' }), `net-capture-rule ${PKG} clear api/variants`);
   assert.equal(await call('inspector_heap_find', { class: '[Ljava.lang.String;', max: 10 }), `heap ${PKG} %5BLjava.lang.String%3B --max 10`);
