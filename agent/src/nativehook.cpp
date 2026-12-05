@@ -11,12 +11,14 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "dobby.h"
 #include "elfsym.h"
+#include "golang_symtab.h"
 #include "emitter.h"
 #include "hooks.h"
 #include "launchcfg.h"
@@ -211,6 +213,35 @@ std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& mo
   return hits;
 }
 
+// Resuelve `addr` (direccion de runtime) a un nombre de funcion Go via `.gopclntab` del modulo, o "" si el modulo no es Go
+// o no casa. Cachea el pclntab ya parseado por base del modulo (los valores leidos de memoria vienen relocados: `entry` es
+// runtime, se consulta con `addr` directo). Device-only: scan + safeRead reales; las piezas puras van en golang_symtab.
+std::string resolveGoSym(const std::string& module, uint64_t addr) {
+  static std::mutex goMu;
+  static std::map<uint64_t, GoPcln> goCache;
+  std::vector<Range> ranges = moduleRanges(module);
+  uint64_t key = rangesBase(ranges);
+  if (!key) return "";
+  std::lock_guard<std::mutex> g(goMu);
+  auto it = goCache.find(key);
+  if (it == goCache.end()) {
+    GoPcln parsed;  // sin pclntab: queda !ok y no se vuelve a escanear
+    std::vector<uint8_t> buf;
+    for (auto [lo, hi] : ranges) {
+      size_t len = static_cast<size_t>(hi - lo);
+      if (len == 0 || len > (64u << 20)) continue;
+      buf.resize(len);
+      size_t got = safeRead(lo, buf.data(), len);
+      size_t off = goFindPclntab(buf.data(), got);
+      if (off == SIZE_MAX) continue;
+      parsed = goParsePclntab(buf.data() + off, got - off);
+      if (parsed.ok) break;
+    }
+    it = goCache.emplace(key, std::move(parsed)).first;
+  }
+  return goFuncAt(it->second, addr);
+}
+
 std::string descOf(uint64_t addr, const std::string& module) {
   auto [base, bn] = moduleAt(module, addr);  // basename del modulo que contiene addr (desambigua allModules por offset)
   char d[320];
@@ -218,7 +249,10 @@ std::string descOf(uint64_t addr, const std::string& module) {
     std::snprintf(d, sizeof d, "%s+0x%llx", bn.c_str(), static_cast<unsigned long long>(addr - base));
   else
     std::snprintf(d, sizeof d, "%s@0x%llx", module.empty() ? "?" : module.c_str(), static_cast<unsigned long long>(addr));
-  return d;
+  std::string out = d;
+  std::string go = resolveGoSym(module, addr);  // binario Go strippeado: nombra la funcion en vez de dejar solo el offset
+  if (!go.empty()) { out += ' '; out += go; }
+  return out;
 }
 
 // El nombre lleva el --dump: los eventos de cada armado de la ranura se distinguen por su definicion (id de cable propio).
