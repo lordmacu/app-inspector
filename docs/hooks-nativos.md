@@ -10,6 +10,7 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> set <módulo> <loc> [--dump x0:32,x1:16] [--max-hits n] [--hw]`
 - **MCP:** `inspector_native_hook({ pkg, action:"set", module, pattern, dump?, maxHits?, hw? })` (`--hw`/`hw`: breakpoint de hardware, ver [Modo breakpoint de hardware](#modo-breakpoint-de-hardware---hw))
 - `<loc>` (`pattern` en el MCP) es uno de:
+  - **nombre de una función exportada** por el `<módulo>` (p. ej. `SHA256_Init` en `libcrypto.so`): el agente la busca en el `.dynsym` del módulo ya cargado (leído de memoria, sin `dlsym`, así que vale también para libs fuera del namespace de la app) y engancha su dirección; no hace falta sacar la lib ni correr `nm`. El módulo se nombra por su basename exacto (`libcrypto.so`, también si va dentro del APK). Si el nombre es solo de letras hex (`face`), escríbelo `sym:face` (si no, es un patrón). Las funciones internas que no se exportan no están en `.dynsym`: esas van con `+0xOFF` (de `nm`/desensamblador). Un IFUNC de libc (`memcpy`, `strlen`…) se resuelve a la implementación que eligió el linker. Si dos módulos con ese nombre lo exportan, responde ambiguo (usa `0xADDR`). El evento y `list` lo muestran como `libcrypto.so+0x1234 SHA256_Init`.
   - **patrón de bytes** hexadecimales (1..64 bytes, p. ej. `0400001e`): se escanean las regiones **ejecutables** (`x`) del `<módulo>` en `/proc/self/maps` y se engancha donde casa.
   - **`0xADDR`**: dirección absoluta (debe caer en una región ejecutable).
   - **`+0xOFF`**: offset sobre la base de carga del `<módulo>`.
@@ -56,7 +57,7 @@ El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `ma
 
 ## Localización por patrón
 
-`native-hook set` con un patrón: se leen las regiones **ejecutables** del módulo de `/proc/self/maps` (vía `process_vm_readv`, que no provoca `SIGSEGV`) y se busca la secuencia de bytes en cada una. El match debe estar en región ejecutable. Si hay más de `--max-hits` coincidencias no engancha (ambiguo). La lógica de localización (parse de patrón/dirección, regiones ejecutables del módulo, búsqueda del patrón, deref-spec) es pura y está cubierta por `agent/test/nativehookspec_test.cpp`.
+`native-hook set` con un patrón: se leen las regiones **ejecutables** del módulo de `/proc/self/maps` (vía `process_vm_readv`, que no provoca `SIGSEGV`) y se busca la secuencia de bytes en cada una. El match debe estar en región ejecutable. Si hay más de `--max-hits` coincidencias no engancha (ambiguo). La lógica de localización (parse de patrón/dirección/símbolo —el símbolo, en `agent/test/elfsym_test.cpp`—, regiones ejecutables del módulo, búsqueda del patrón, deref-spec) es pura y está cubierta por `agent/test/nativehookspec_test.cpp`.
 
 ## Ranuras y permiso
 
@@ -69,6 +70,7 @@ El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `ma
 El bloque `AESE`/`AESMC` de ARMv8 es idéntico en todo BoringSSL; `x0` lleva el puntero a la clave / las *round keys* al entrar a la rutina de expansión/cifrado. Con el patrón de esa secuencia (localízalo con `native-read`/un desensamblador sobre `libcrypto.so`/`libssl.so`):
 
 ```
+ctl native-hook <pkg> set libcrypto.so SHA256_Update --dump 'x1:256,x2'   # por nombre: lo que se hashea (datos y largo)
 ctl native-hook <pkg> set libcrypto.so <patrón-AESE/AESMC> --dump x0:32
 ctl events <pkg> live --category nhook
   → nhook#0 libcrypto.so+0x..: x0=0x7f... =[<32 bytes de la clave en hex>]

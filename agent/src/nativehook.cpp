@@ -1,6 +1,7 @@
 #include "nativehook.h"
 
 #include <android/log.h>
+#include <dlfcn.h>
 #include <link.h>
 #include <sched.h>
 #include <sys/uio.h>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "dobby.h"
+#include "elfsym.h"
 #include "emitter.h"
 #include "hooks.h"
 #include "memthread.h"
@@ -259,6 +261,29 @@ void nativeHookSet(const MemCmd& c) {
       return;
     }
     addr = hits.front();
+  } else if (loc.kind == NhookLocKind::Symbol) {
+    if (c.classSig.empty()) { rep.status(6, 0, 0, "indica el módulo que exporta " + loc.symbol); return; }
+    ModuleSym m = elfModuleSymbol(c.classSig.c_str(), loc.symbol.c_str());
+    if (m.mods == 0) { rep.status(3, 0, 0, "el módulo " + c.classSig + " no está cargado"); return; }
+    if (m.addrs.empty() && m.ifunc) {  // memcpy & cía.: el .dynsym da el resolver; dlsym da la implementación elegida
+      uint64_t a = reinterpret_cast<uintptr_t>(dlsym(RTLD_DEFAULT, loc.symbol.c_str()));
+      for (auto [lo, hi] : moduleRanges(c.classSig))
+        if (a >= lo && a < hi) m.addrs.push_back(a);
+      if (m.addrs.empty()) {
+        rep.status(3, 0, 0, loc.symbol + " es un IFUNC de " + c.classSig + " y no se pudo resolver su implementación: engánchala con +0xOFF");
+        return;
+      }
+    }
+    if (m.addrs.empty()) {
+      rep.status(3, 0, 0, loc.symbol + " no es un símbolo exportado de " + c.classSig + " (solo .dynsym; uno interno va con +0xOFF de nm)");
+      return;
+    }
+    if (m.addrs.size() > 1) {
+      rep.status(ST_AMBIGUOUS, static_cast<uint32_t>(m.addrs.size()), 0,
+                 "símbolo ambiguo: " + std::to_string(m.addrs.size()) + " módulos " + c.classSig + " lo exportan (usa la dirección 0xADDR)");
+      return;
+    }
+    addr = m.addrs.front();
   } else if (loc.kind == NhookLocKind::ModuleOffset) {
     uint64_t base = rangesBase(moduleRanges(c.classSig));
     if (!base) { rep.status(3, 0, 0, "el módulo " + c.classSig + " no está cargado"); return; }
@@ -286,6 +311,7 @@ void nativeHookSet(const MemCmd& c) {
   s.dump = std::move(dump);
   s.dumpSpec = c.dumpSpec;
   s.desc = descOf(addr, maps, c.classSig);
+  if (loc.kind == NhookLocKind::Symbol) s.desc += " " + loc.symbol;  // libcrypto.so+0x1234 SHA256_Init
   if (c.hw) {
     if (!registerDef(s.wireId, slot, s.desc, c.dumpSpec)) { rep.status(2, 0, 0, kDefFullMsg); return; }
     std::string herr;

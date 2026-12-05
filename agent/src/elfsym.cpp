@@ -14,7 +14,7 @@ bool usable(const ElfW(Sym)* s) { return s->st_shndx != SHN_UNDEF && s->st_value
 
 }  // namespace
 
-void* elfLookup(uintptr_t bias, const ElfW(Phdr)* ph, int phnum, const char* name) {
+void* elfLookup(uintptr_t bias, const ElfW(Phdr)* ph, int phnum, const char* name, unsigned char* info) {
   if (!ph || !name) return nullptr;
   const ElfW(Dyn)* dyn = nullptr;
   for (int i = 0; i < phnum; i++)
@@ -34,7 +34,10 @@ void* elfLookup(uintptr_t bias, const ElfW(Phdr)* ph, int phnum, const char* nam
   auto fix = [bias](uintptr_t p) { return p >= bias && bias != 0 ? p : bias + p; };
   const ElfW(Sym)* syms = reinterpret_cast<const ElfW(Sym)*>(fix(symtab));
   const char* strs = reinterpret_cast<const char*>(fix(strtab));
-  auto sym = [&](const ElfW(Sym)* s) -> void* { return reinterpret_cast<void*>(bias + s->st_value); };
+  auto sym = [&](const ElfW(Sym)* s) -> void* {
+    if (info) *info = s->st_info;
+    return reinterpret_cast<void*>(bias + s->st_value);
+  };
   if (gnu) {
     const uint32_t* h = reinterpret_cast<const uint32_t*>(fix(gnu));
     uint32_t nbuckets = h[0], symoffset = h[1], bloomSize = h[2];
@@ -75,6 +78,27 @@ void* elfFindLoaded(const char* module, const char* sym, char* outPath) {
     return 1;
   }, &f);
   return f.res;
+}
+
+ModuleSym elfModuleSymbol(const char* module, const char* sym) {
+  struct Ctx { const char* module; const char* sym; ModuleSym r; } c{module, sym, {}};
+  // El callback solo calcula (corre con el lock del linker).
+  dl_iterate_phdr([](dl_phdr_info* i, size_t, void* d) -> int {
+    Ctx* c = static_cast<Ctx*>(d);
+    const char* name = i->dlpi_name ? i->dlpi_name : "";
+    const char* slash = std::strrchr(name, '/');
+    if (std::strcmp(slash ? slash + 1 : name, c->module) != 0) return 0;
+    c->r.mods++;
+    unsigned char info = 0;
+    void* a = elfLookup(i->dlpi_addr, i->dlpi_phdr, i->dlpi_phnum, c->sym, &info);
+    if (!a) return 0;
+    if (ELF64_ST_TYPE(info) == STT_GNU_IFUNC) { c->r.ifunc = true; return 0; }
+    uintptr_t v = reinterpret_cast<uintptr_t>(a);
+    for (uintptr_t x : c->r.addrs) if (x == v) return 0;
+    c->r.addrs.push_back(v);
+    return 0;
+  }, &c);
+  return c.r;
 }
 
 }  // namespace insp

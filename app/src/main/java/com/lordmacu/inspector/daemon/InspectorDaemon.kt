@@ -704,6 +704,8 @@ class InspectorDaemon(
             Runtime.getRuntime().addShutdownHook(Thread { d.restorePerf() })
             thread(isDaemon = true) { while (true) { runCatching { d.sweep() }.onFailure { System.err.println("sweep: $it") }; runCatching { Thread.sleep(5_000) } } }
             thread(isDaemon = true) { while (true) { runCatching { Thread.sleep(10_000) }; runCatching { trust() } } }
+            val a11y = A11yKeeper(RealShell, File("$SCRIPT_DIR/a11y.state"))  // force-stop/reinstalar apaga la accesibilidad
+            thread(isDaemon = true) { while (true) { runCatching { a11y.tick()?.let { System.err.println(it) } }; runCatching { Thread.sleep(3_000) } } }
             val server = LocalServerSocket("inspectord")
             val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
             while (true) {

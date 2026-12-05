@@ -74,6 +74,23 @@ TEST_CASE("parseLoc: patrón, absoluta, módulo+offset") {
   CHECK_FALSE(parseLoc("abc").ok);  // patrón impar
 }
 
+TEST_CASE("parseLoc: símbolo por nombre (con sym: o desnudo si no es hex)") {
+  NhookLoc s = parseLoc("SHA256_Init");
+  CHECK(s.ok);
+  CHECK(s.kind == NhookLocKind::Symbol);
+  CHECK(s.symbol == "SHA256_Init");
+  CHECK(parseLoc("_ZN4bssl3FooEv").symbol == "_ZN4bssl3FooEv");
+  CHECK(parseLoc("zz").kind == NhookLocKind::Symbol);
+  NhookLoc h = parseLoc("deadbeef");  // solo hex: sigue siendo patrón
+  CHECK(h.kind == NhookLocKind::Pattern);
+  NhookLoc f = parseLoc("sym:face");  // un símbolo de solo letras hex, explícito
+  CHECK(f.ok);
+  CHECK(f.kind == NhookLocKind::Symbol);
+  CHECK(f.symbol == "face");
+  CHECK_FALSE(parseLoc("SHA256 Init").ok);
+  CHECK_FALSE(parseLoc("sym:a-b").ok);
+}
+
 static const char* kMaps =
     "1000-2000 r-xp 00000000 00:00 0 /data/app/libfoo.so\n"
     "2000-3000 r--p 00001000 00:00 0 /data/app/libfoo.so\n"
@@ -254,7 +271,9 @@ TEST_CASE("mensajes de error en UTF-8 correcto (sin mojibake)") {
   CHECK(parseLoc("+0xzz").err == "offset inválido");
   CHECK(parseLoc("+zz").err == "offset inválido");
   CHECK(parseLoc("0xzz").err == "dirección inválida");
-  CHECK(parseLoc("zz").err == "patrón inválido (1..64 bytes hex)");
+  CHECK(parseLoc("abc").err == "patrón inválido (1..64 bytes hex; un símbolo de solo letras hex va con sym:NOMBRE)");
+  CHECK(parseLoc("sym:1abc").err == "símbolo inválido");
+  CHECK(parseLoc("sym:").err == "símbolo inválido");
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 4) ==
         "la dirección 0x1001 no está alineada a 4 bytes: cae a mitad de una instrucción y engancharla rompería la app");
   CHECK(nhookAddrProblem(kMaps, 0x2000, true, 4) == "la dirección 0x2000 no cae en una región ejecutable");

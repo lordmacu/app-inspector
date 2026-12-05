@@ -67,16 +67,18 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
 // Nombre del HOOK_DEF de un armado: "nhook#<id> <desc>" o, con --dump, "nhook#<id> <desc> [<dumpSpec>]". Puro.
 std::string nhookDefName(int id, const std::string& desc, const std::string& dumpSpec);
 
-enum class NhookLocKind : uint8_t { Pattern, Absolute, ModuleOffset };
+enum class NhookLocKind : uint8_t { Pattern, Absolute, ModuleOffset, Symbol };
 struct NhookLoc {
   NhookLocKind kind = NhookLocKind::Pattern;
   std::vector<uint8_t> pattern;  // kind == Pattern
   uint64_t value = 0;            // kind == Absolute (direccion) o ModuleOffset (offset)
+  std::string symbol;            // kind == Symbol (exportado por el modulo, .dynsym)
   bool ok = false;
   std::string err;
 };
 
-// Localizacion pedida: "0xADDR" = Absolute, "+0xOFF" = ModuleOffset (sobre la base del modulo), si no = patron de bytes.
+// Localizacion pedida: "0xADDR" = Absolute, "+0xOFF" = ModuleOffset (sobre la base del modulo), "sym:NOMBRE" = Symbol;
+// si no, patron de bytes, y si no lo es y parece un identificador con algun caracter no hex (SHA256_Init), Symbol.
 NhookLoc parseLoc(std::string_view loc);
 
 // Regiones EJECUTABLES ('x') de /proc/self/maps recortadas a la interseccion con `ranges` (rangos [lo,hi) del modulo
