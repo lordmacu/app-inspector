@@ -352,6 +352,8 @@ object StateQueries {
             }
             if (System.nanoTime() > end) { truncated = store.hooks(sid, cursor, 1, "state").isNotEmpty(); break }
         }
+        // Más coincidencias que limit: el cursor vuelve a la última devuelta (las demás saldrán con after = scannedTo).
+        if (total > matches.size) { truncated = true; cursor = matches.last().e.seq }
         val m = matches.joinToString(",") { h ->
             val e = h.e; val w = h.where
             "{\"seq\":${e.seq},\"ts\":${e.ts},\"id\":${Json.quote(e.id)},\"obj\":${e.obj},\"owner\":${Json.quote(e.owner)},\"field\":${Json.quote(e.field)}," +
