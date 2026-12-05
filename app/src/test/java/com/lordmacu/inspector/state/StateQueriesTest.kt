@@ -235,6 +235,16 @@ class StateQueriesTest {
         assertTrue(rest, rest.contains("\"total\":1") && rest.contains("\"prev\":\"\\\"v29\\\"\""))
     }
 
+    /** Codex #1: entre el valor y su cambio, más de 50 000 eventos de otro gancho; al reanudar, el anterior sigue saliendo. */
+    @Test fun resumedSearchFindsThePreviousValueFarBehindOtherHooks() {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), HookDef(0x10, "net", "red"), hook(1, 1, 1, "viejo"), hook(2, 2, 1, "otro")))
+        repeat(6) { st.appendBatch(id, List(10_000) { Hook(3, 1, 0x10, 1, 0, listOf(s("x"))) }) }
+        st.appendBatch(id, listOf(hook(4, 1, 1, "nuevo")))
+        val j = StateQueries.searchJson(st, id, null, "nuevo", false, 5, after = 2)
+        assertTrue(j, j.contains("\"total\":1") && j.contains("\"prev\":\"\\\"viejo\\\"\""))
+    }
+
     @Test fun searchPrevStaysExactForEvictedKey() {
         val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "zz"), hook(2, 2, 1, "bb"), hook(3, 1, 1, "qq"), hook(4, 2, 1, "cc")))
         val j = StateQueries.searchJson(st, id, null, "zz", false, 5, seenCap = 1)

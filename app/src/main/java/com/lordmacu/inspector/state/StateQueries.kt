@@ -87,7 +87,6 @@ object StateQueries {
     /** Tope de filas (vigilancia, objeto, campo) que una sesión puede tener en la caché de `current`; más = no se guarda (se recalcula). */
     @Volatile internal var maxAcc = 100_000
     private const val SEEN_CHARS = 4 shl 20
-    private const val LOOKBACK_SEQS = 50_000L
 
     private class Dec(val e: Event, val raw: String?)
 
@@ -215,15 +214,18 @@ object StateQueries {
         }
     }
 
-    /** Valor anterior de la clave: último evento anterior de ese (gancho, objeto, campo), con ventana acotada; no hay = null. */
+    /**
+     * Valor anterior de la clave: último evento anterior de ese (gancho, objeto, campo); no hay = null. Sin ventana: va por el
+     * índice parcial (gancho, objeto, seq), así que los eventos de otros ganchos u objetos no cuestan ni lo esconden; solo
+     * recorre filas del mismo objeto con otro campo (Clase.*), hasta el plazo.
+     */
     private fun lookback(ctx: Ctx, hookId: Int, obj: Long, raw: String?, beforeSeq: Long, end: Long): String? {
-        val min = maxOf(0L, beforeSeq - LOOKBACK_SEQS)
         // Un nombre puede tener varios hookId (contenedores): gana el más reciente de todos.
         return ctx.hookIds(hookId).mapNotNull { h ->
             var b = beforeSeq
             var found: Pair<Long, String>? = null
             while (found == null) {
-                val rows = ctx.store.hooksBefore(ctx.sid, b, min, 64, "state", h, obj)
+                val rows = ctx.store.hooksBefore(ctx.sid, b, 0, 64, "state", h, obj)
                 for (r in rows) {
                     b = r.seq
                     val dec = ctx.decode(r) ?: continue

@@ -579,14 +579,23 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     fun hooksBefore(sessionId: Long, beforeSeq: Long, minSeq: Long, limit: Int, category: String, hookId: Int? = null, objId: Long? = null): List<HookRow> {
         val n = limit.coerceIn(0, 128)
         if (n == 0) return emptyList()
-        val args = arrayListOf("$sessionId", category, "$minSeq", "$beforeSeq")
+        // Estado con gancho y objeto: índice parcial exacto (la categoría va como literal para que el planificador pueda usarlo).
+        val stateObj = hookId != null && objId != null && category == "state"
+        val args = arrayListOf("$sessionId")
+        if (!stateObj) args += category
+        args += "$minSeq"; args += "$beforeSeq"
         var extra = ""
         if (hookId != null) { extra += " AND hook_id=?"; args += "$hookId" }
         if (objId != null) { extra += " AND obj_id=?"; args += "$objId" }
-        return readableDatabase.rawQuery(
+        val from = when {
+            stateObj -> "hooks INDEXED BY idx_hooks_state_obj_seq"
             // Con hookId, por (session_id, hook_id, seq): un gancho sin eventos recientes no recorre toda la categoría (I5).
-            "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM ${if (hookId != null) "hooks INDEXED BY idx_hooks_session_hook_seq" else hooksFrom(category)} " +
-                "WHERE session_id=? AND category=? AND seq>=? AND seq<?$extra ORDER BY seq DESC LIMIT $n",
+            hookId != null -> "hooks INDEXED BY idx_hooks_session_hook_seq"
+            else -> hooksFrom(category)
+        }
+        return readableDatabase.rawQuery(
+            "SELECT seq, ts, tid, hook_id, phase, obj_id, payload FROM $from " +
+                "WHERE session_id=? AND ${if (stateObj) "category='state'" else "category=?"} AND seq>=? AND seq<?$extra ORDER BY seq DESC LIMIT $n",
             args.toTypedArray(),
         ).use { c ->
             buildList {
@@ -895,6 +904,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             // `category` está desnormalizada en cada fila (se copia del HOOK_DEF al insertar): el filtro por categoría
             // pagina por este índice, ya ordenado por seq, sin JOIN ni TEMP B-TREE.
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_hooks_session_cat_seq ON hooks(session_id, category, seq)")
+            // Valor anterior de una vigilancia (estado en vivo): último evento de (gancho, objeto) antes de un seq, sin ventana.
+            // Parcial: solo las filas de estado pagan el índice. onOpen lo crea en bases que ya existían.
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_hooks_state_obj_seq ON hooks(session_id, hook_id, obj_id, seq) WHERE category='state'")
         }
 
         private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
