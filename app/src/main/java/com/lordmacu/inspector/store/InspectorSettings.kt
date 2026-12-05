@@ -1,5 +1,6 @@
 package com.lordmacu.inspector.store
 
+import com.lordmacu.inspector.daemon.PackageGuard
 import com.lordmacu.inspector.util.writeAtomically
 import android.content.Context
 import androidx.datastore.core.DataStore
@@ -44,6 +45,9 @@ class InspectorSettings private constructor(context: Context) {
     private val enabledLock = kotlinx.coroutines.sync.Mutex()
 
     suspend fun setEnabled(pkg: String, on: Boolean) = enabledLock.withLock {
+        // Al deshabilitar, el archivo va primero: syncEnabledFile funde archivo ∪ DataStore, y si el archivo quedara con la app
+        // (escritura fallida o muerte del proceso entre los dos pasos) la volvería a habilitar en el siguiente arranque.
+        if (!on) writeEnabledFile(enabledApps.first() - pkg)
         val updated = store.edit { p ->
             val cur = p[enabledKey] ?: emptySet()
             p[enabledKey] = if (on) cur + pkg else cur - pkg
@@ -51,10 +55,24 @@ class InspectorSettings private constructor(context: Context) {
         writeEnabledFile(updated[enabledKey] ?: emptySet())
     }
 
-    /** Reescribe enabled-apps.txt desde DataStore (fuente de verdad): al arrancar, por si quedó desfasado. */
+    /**
+     * Al arrancar: funde enabled-apps.txt con DataStore y reescribe el archivo desde la unión. El archivo lo puede escribir
+     * directamente un script/e2e/adb (fuera de la UI); antes se perdía en cada reconnect/rebuild porque se reescribía solo
+     * desde DataStore. Ahora esas apps se promueven a DataStore (la fuente de verdad), así sobreviven al siguiente arranque.
+     */
     suspend fun syncEnabledFile() = enabledLock.withLock {
-        writeEnabledFile(enabledApps.first())
+        val fromStore = enabledApps.first()
+        val union = fromStore + readEnabledFile()
+        if (union != fromStore) store.edit { it[enabledKey] = union }  // lo que solo estaba en el archivo pasa a persistir
+        writeEnabledFile(union)
     }
+
+    /** enabled-apps.txt actual (también lo escriben scripts/e2e directamente): nombres de paquete válidos, archivo ≤ 64 KiB. */
+    private fun readEnabledFile(): Set<String> =
+        runCatching {
+            File(filesDir, "enabled-apps.txt").takeIf { it.isFile && it.length() <= 64 * 1024 }
+                ?.readLines(Charsets.UTF_8)?.map { it.trim() }?.filter { PackageGuard.isValidName(it) }?.toSet()
+        }.getOrNull() ?: emptySet()
 
     /** El daemon root lee este archivo: tmp en el mismo directorio + rename atómico. */
     private fun writeEnabledFile(apps: Set<String>) {
