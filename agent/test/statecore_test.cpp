@@ -273,6 +273,12 @@ TEST_CASE("estado: la lectura inicial solo con flag 1, alta nueva o reactivada y
   CHECK_FALSE(stateWantsInitial(STATE_FLAG_INITIAL, true, 0));   // clase sin cargar: no hay que leer
 }
 
+TEST_CASE("estado: el HOOK_DEF se registra una vez por id y nombre (quitar y volver a vigilar no llena el registro)") {
+  CHECK(stateDefNeeded(false, "", "La;.f"));         // id nuevo
+  CHECK_FALSE(stateDefNeeded(true, "La;.f", "La;.f"));  // reactivada: mismo id, mismo nombre
+  CHECK(stateDefNeeded(true, "La;.f", "Lb;.g"));     // id devuelto y reusado por otra vigilancia
+}
+
 TEST_CASE("estado: gancho de contenedor = la entrada (fase 0) sale como cambio (fase 1) con escritor y agrupados") {
   std::vector<uint8_t> f; WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(1); w.u32(2); w.u16(0x4000); w.u8(0); w.u64(9); w.u8(2);

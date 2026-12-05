@@ -27,7 +27,7 @@ struct FieldRef { uint16_t watchId; std::string name; bool full = false; };
 using FieldMap = std::unordered_map<jfieldID, std::vector<FieldRef>>;
 struct Cand { jclass cls; jfieldID fid; std::string name; };  // cls: referencia local del llamador
 struct Armed { jclass cls; jfieldID fid; };                   // cls: referencia global
-struct Rt { StateCmd c; std::string name; std::vector<Armed> armed; };
+struct Rt { StateCmd c; std::string name; std::vector<Armed> armed; bool defReg = false; };  // defReg: su HOOK_DEF ya está en el registro
 
 std::mutex gStateMu;
 StateWatchTable gTable{kStateWireBase, kStateMaxWatches};
@@ -260,12 +260,16 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
   while (gRt.size() <= idx) gRt.emplace_back();
   std::string name = stateHookName(c);
   if (a != StateWatchTable::Add::Existing) {
+    bool needDef = stateDefNeeded(gRt[idx].defReg, gRt[idx].name, name);
     gRt[idx].c = c; gRt[idx].name = name;
-    std::vector<uint8_t> f;
-    stateHookDefFrame(f, id, name);  // antes de cualquier SetFieldModificationWatch: un HOOK nunca llega sin su definicion
-    if (!emitterRegisterHookDef(f.data(), f.size())) {
-      undo(a, id);
-      return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
+    if (needDef) {
+      std::vector<uint8_t> f;
+      stateHookDefFrame(f, id, name);  // antes de cualquier SetFieldModificationWatch: un HOOK nunca llega sin su definicion
+      gRt[idx].defReg = emitterRegisterHookDef(f.data(), f.size());
+      if (!gRt[idx].defReg) {
+        undo(a, id);
+        return {4, 0, "no se pudo registrar la vigilancia (registro de definiciones lleno)"};
+      }
     }
     gActive.fetch_add(1, std::memory_order_acq_rel);
   }
