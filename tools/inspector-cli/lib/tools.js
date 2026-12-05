@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
+// Gramática de native-hook --dump (la fuente es parseDumpSpec del agente; aquí solo la forma, los topes finos los valida el agente).
+const NHOOK_REG = '(?:x(?:[0-9]|[12][0-9]|30)|sp|pc)';
+const NHOOK_ITEM = `(?:${NHOOK_REG}(?::[0-9]{1,4})?|${NHOOK_REG}(?:->[+](?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})){1,4}:[0-9]{1,4})`;
+const NHOOK_DUMP = new RegExp(`^${NHOOK_ITEM}(?:,${NHOOK_ITEM})*$`);
 import path from 'node:path';
 import os from 'node:os';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
@@ -501,7 +505,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         pkg, action: z.enum(['set', 'list', 'clear']),
         module: z.string().regex(/^[A-Za-z0-9_.+-]{1,128}$/).optional().describe('nombre de archivo del .so, p. ej. libcrypto.so'),
         pattern: z.string().optional().describe('patrón de bytes hex (p. ej. 0400001e), dirección 0xADDR, o offset +0xOFF'),
-        dump: z.string().regex(/^(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?(,(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?)*$/).optional().describe('registros a volcar, p. ej. x0:32,x1:16 (reg:bytes, deref máx. 256); por defecto x0..x7 sin deref. también x8..x30/sp/pc'),
+        dump: z.string().regex(NHOOK_DUMP).optional().describe('registros a volcar, separados por coma: REG (solo valor), REG:bytes (deref directo) o REG->+OFF[->+OFF...]:bytes (deref encadenado, máx. 4 saltos; p. ej. x2->+0xc10:256 = lee [x2+0xc10] y vuelca 256 bytes de ahí). bytes 1..8192 por deref (el agente valida el tope); el evento total ≤ 16 KiB con recorte marcado ...+N. El deref se resuelve dentro del gancho, antes de que el GC mueva nada. Por defecto x0..x7 sin deref; también x8..x30/sp/pc'),
         maxHits: z.number().int().min(1).max(65535).optional().describe('si el patrón casa en más de maxHits sitios, NO engancha (por defecto 1)'),
         hw: z.boolean().optional().describe('solo set: usa breakpoint de hardware (perf) en vez de inline-hook; no modifica .text, para libs anti-tamper; captura x0–x30'),
         id: z.union([z.number().int().min(0).max(7), z.literal('all')]).optional().describe('ranura a quitar (clear): 0..7 o "all"'),

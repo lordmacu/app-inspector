@@ -57,6 +57,10 @@ if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'call') {
     if ($CtlArgs.Count -ge 4 -and -not $CtlArgs[3].StartsWith('--')) { $CtlArgs[3] = ConvertTo-PctText $CtlArgs[3] }
     for ($i = 3; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -in '--on', '--sig') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
 }
+# native-hook set ... --dump x2->+0xc10:256: '->' sería una redirección para el sh; el valor viaja %XX y InspectorCtl lo decodifica.
+if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'native-hook') {
+    for ($i = 0; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -eq '--dump') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
+}
 foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,@%+$-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
 # '$' (p. ej. a.b$C.m en --method) se escapa para que el sh interno no lo expanda; el sh externo lo lee entre comillas simples.
 $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + (($CtlArgs | ForEach-Object { $_.Replace('$', '\$') }) -join ' ')

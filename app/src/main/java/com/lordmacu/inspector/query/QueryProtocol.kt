@@ -177,7 +177,9 @@ object QueryProtocol {
     private val HOOK_LOC = Regex("^(0x[0-9a-fA-F]{1,16}|[+]0x[0-9a-fA-F]{1,16}|[+][0-9a-fA-F]{1,16}|[0-9a-fA-F]{2,128})$")
     // x0..x30 | sp | pc; el agente aplica el tope real (x0..x7 inline, x0..x30/sp/pc con --hw).
     private val DUMP_REG = "(x([0-9]|[12][0-9]|30)|sp|pc)"
-    private val DUMP_SPEC = Regex("^$DUMP_REG(:[0-9]{1,3})?(,$DUMP_REG(:[0-9]{1,3})?)*$")
+    // REG, REG:bytes o REG->+OFF[->+OFF...]:bytes (1..4 saltos, :bytes obligatorio con flechas); los topes finos (8192...) los valida el agente.
+    private val DUMP_ITEM = "($DUMP_REG(:[0-9]{1,4})?|$DUMP_REG(->[+](0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})){1,4}:[0-9]{1,4})"
+    private val DUMP_SPEC = Regex("^$DUMP_ITEM(,$DUMP_ITEM)*$")
 
     /** Clase en la línea: tal cual, o con %XX (ctl.ps1 codifica `[` y `;`, que el sh interno no puede ver); solo ASCII imprimible. */
     internal fun decodeClass(t: String): String? {
