@@ -25,6 +25,10 @@ sealed interface QueryRequest {
     data class Taps(val pkg: String, val session: Long?) : QueryRequest
     /** Qué corrió tras el toque [index] (el de la lista `taps`). */
     data class Tap(val pkg: String, val session: Long?, val index: Int) : QueryRequest
+    /** Toca el centro del bounds de un nodo (por [viewId] o [id] del árbol `ui`). Necesita «Permitir intervenir». */
+    data class UiTap(val pkg: String, val viewId: String?, val id: Int?) : QueryRequest
+    /** Escribe [text] en un campo (por [viewId] o el enfocado) y/o ejecuta [key] (back|home|recents|notifications|enter). Necesita «Permitir intervenir». */
+    data class UiInput(val pkg: String, val viewId: String?, val text: String?, val key: String?) : QueryRequest
     /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
     data class Follow(val pkg: String, val session: Long?, val hash: Int?, val method: String?) : QueryRequest
 
@@ -329,6 +333,30 @@ object QueryProtocol {
     private val ON_REF = Regex("^(#[0-9]{1,18}|[A-Za-z0-9_.$\\[;/]{1,300}@[0-9a-fA-F]{1,8})$")
     private val TARGET_TOKEN = Regex("^[#A-Za-z0-9_.$@]{1,500}$")
     private val CATEGORY_TOKEN = Regex("^[A-Za-z0-9_.-]{1,40}$")
+    // viewId de recurso: `pkg:id/nombre`, `android:id/...` o solo el sufijo `nombre`.
+    private val VIEWID_TOKEN = Regex("^[A-Za-z0-9_.:/-]{1,200}$")
+    private val UI_KEYS = setOf("back", "home", "recents", "notifications", "enter")
+
+    private fun parseUiTap(pkg: String, p: List<String>): QueryRequest? = opts(p, 2, setOf("--view", "--id"), emptySet())?.let { o ->
+        val view = o["--view"]?.takeIf { VIEWID_TOKEN.matches(it) }
+        val id = o["--id"]?.toIntOrNull()?.takeIf { it >= 0 }
+        when {
+            (o["--view"] != null && view == null) || (o["--id"] != null && id == null) -> null
+            (view == null) == (id == null) -> QueryRequest.Invalid("ui-tap: indica --view <viewId> o --id <n> (exactamente uno)")
+            else -> QueryRequest.UiTap(pkg, view, id)
+        }
+    }
+
+    private fun parseUiInput(pkg: String, p: List<String>): QueryRequest? = opts(p, 2, setOf("--view", "--text", "--key"), emptySet())?.let { o ->
+        val view = o["--view"]?.takeIf { VIEWID_TOKEN.matches(it) }
+        val text = o["--text"]?.let { decodeTextRaw(it, true) }
+        val key = o["--key"]?.takeIf { it in UI_KEYS }
+        when {
+            (o["--view"] != null && view == null) || (o["--text"] != null && text == null) || (o["--key"] != null && key == null) -> null
+            text == null && key == null -> QueryRequest.Invalid("ui-input: indica --text <%XX> y/o --key back|home|recents|notifications|enter")
+            else -> QueryRequest.UiInput(pkg, view, text, key)
+        }
+    }
 
     private fun noControl(s: String) = s.isNotEmpty() && s.none { it < ' ' || it.code == 127 }
 
@@ -629,6 +657,8 @@ object QueryProtocol {
                     if ((o["--tid"] != null && tid == null) || top == null) null else QueryRequest.Profile(pkg, sid, tid, top, "--app" in o)
                 }
             }
+            p[0] == "ui-tap" && p.size >= 2 -> parseUiTap(pkg, p)
+            p[0] == "ui-input" && p.size >= 2 -> parseUiInput(pkg, p)
             p[0] == "taps" && p.size == 3 && sessionOf(p[2]).first -> QueryRequest.Taps(pkg, sessionOf(p[2]).second)
             p[0] == "tap" && p.size == 4 && sessionOf(p[2]).first -> p[3].toIntOrNull()?.takeIf { it >= 0 }?.let { QueryRequest.Tap(pkg, sessionOf(p[2]).second, it) }
             p[0] == "mapping" && p.size == 4 -> {

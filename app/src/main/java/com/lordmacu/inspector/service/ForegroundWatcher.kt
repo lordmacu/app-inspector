@@ -10,6 +10,7 @@ import com.lordmacu.inspector.screens.UiMark
 import com.lordmacu.inspector.store.SessionStores
 import com.lordmacu.inspector.ui.bubble.BubbleController
 import com.lordmacu.inspector.ui.inspect.AccessibilityCapturer
+import com.lordmacu.inspector.ui.inspect.UiAction
 import com.lordmacu.inspector.ui.inspect.UiMarkWriter
 import com.lordmacu.inspector.ui.inspect.UiSnapshotter
 import kotlinx.coroutines.CoroutineScope
@@ -42,7 +43,8 @@ class ForegroundWatcher : AccessibilityService() {
         InspectorConnection.bind(this)
         val writer = UiMarkWriter(scope, { SessionStores.get(applicationContext, it) }, { InspectorConnection.service.value?.live?.value.orEmpty() })
         marks = writer
-        val server = QueryServer(QueryHandlers(applicationContext, { writer.dropped.value }, { bubble?.screenshots }) { snapshotter }, android.os.Process.myUid())
+        val uiAction = UiAction(this, snapshotter)
+        val server = QueryServer(QueryHandlers(applicationContext, { writer.dropped.value }, { bubble?.screenshots }, { uiAction }) { snapshotter }, android.os.Process.myUid())
         query = server
         current = this
         server.start {

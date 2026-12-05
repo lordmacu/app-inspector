@@ -1,0 +1,105 @@
+package com.lordmacu.inspector.ui.inspect
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import com.lordmacu.inspector.util.Json
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Falla con mensaje para el usuario (lo manda el servidor como `err …`). */
+class UiActionException(message: String) : RuntimeException(message)
+
+/**
+ * Toques e inyección de texto por el servicio de accesibilidad (dispatchGesture / performAction), sobre la app en pantalla.
+ * Resuelve el nodo por viewId o por id del árbol de [snapshotter] y toca el centro de su bounds. El permiso lo revisa el handler.
+ */
+class UiAction(private val service: AccessibilityService, private val snapshotter: UiSnapshotter) {
+    /** Acciones globales por nombre (no necesitan foco). */
+    private val globals = mapOf(
+        "back" to AccessibilityService.GLOBAL_ACTION_BACK,
+        "home" to AccessibilityService.GLOBAL_ACTION_HOME,
+        "recents" to AccessibilityService.GLOBAL_ACTION_RECENTS,
+        "notifications" to AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS,
+    )
+
+    /** Toca el centro del bounds del nodo (por viewId o id del árbol). Devuelve el nodo tocado. */
+    fun tap(pkg: String, viewId: String?, id: Int?): ByteArray {
+        val snap = snapshotter.take(pkg) ?: throw UiActionException("la app $pkg no está en pantalla")
+        val node = UiTree.resolve(snap, viewId, id)
+            ?: throw UiActionException("no encuentro un nodo " + (if (id != null) "con id $id" else "con viewId $viewId") + " en pantalla")
+        val (x, cy) = UiTree.center(node)
+        val y = safeTapY(node, cy, snap.screenH)  // edge-to-edge: el centro de un nodo del borde cae bajo la barra de estado/navegación
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, TAP_MS)).build()
+        if (!dispatch(gesture)) throw UiActionException("el sistema no aceptó el gesto (¿el servicio no puede tocar?)")
+        return ("{\"tapped\":{\"id\":${node.id},\"viewId\":${Json.quote(node.viewId)},\"cls\":${Json.quote(node.cls)}," +
+            "\"text\":${Json.quote(node.text)},\"x\":$x,\"y\":$y}}").toByteArray()
+    }
+
+    /** Escribe [text] en un campo (por viewId, o el que tiene el foco de entrada) y/o ejecuta una tecla/acción global [key]. */
+    fun input(pkg: String, viewId: String?, text: String?, key: String?): ByteArray {
+        var setText = false
+        if (text != null) {
+            val node = if (viewId != null) findByViewId(pkg, viewId)
+                else service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    ?: throw UiActionException("no hay ningún campo con el foco de entrada: toca primero el campo o pasa un viewId")
+            node ?: throw UiActionException("no encuentro un campo con viewId $viewId en pantalla")
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+            if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+                throw UiActionException("el campo no aceptó el texto (¿no es editable?)")
+            setText = true
+        }
+        var keyDone = false
+        if (key != null) {
+            keyDone = when (val g = globals[key]) {
+                null -> if (key == "enter") {
+                    val f = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                        ?: throw UiActionException("no hay ningún campo con el foco para enter")
+                    f.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                } else throw UiActionException("tecla desconocida: $key (usa back, home, recents, notifications o enter)")
+                else -> service.performGlobalAction(g)
+            }
+        }
+        return "{\"setText\":$setText,\"key\":${Json.quote(key)},\"keyDone\":$keyDone}".toByteArray()
+    }
+
+    /** Busca el nodo editable por viewId (completo `pkg:id/foo` o solo el sufijo) en las ventanas de [pkg]. */
+    private fun findByViewId(pkg: String, viewId: String): AccessibilityNodeInfo? {
+        val full = if (':' in viewId) viewId else "$pkg:id/${viewId.substringAfterLast('/')}"
+        val roots = service.windows.orEmpty().mapNotNull { it.root }.filter { it.packageName?.toString() == pkg }
+            .ifEmpty { listOfNotNull(service.rootInActiveWindow) }
+        for (root in roots) root.findAccessibilityNodeInfosByViewId(full)?.firstOrNull { it.isVisibleToUser }?.let { return it }
+        return null
+    }
+
+    /** Y del toque dentro del nodo, fuera de las barras del sistema (targetSdk 35 fuerza edge-to-edge: el centro de un nodo del borde cae en la barra). */
+    private fun safeTapY(node: UiNode, cy: Int, screenH: Int): Int {
+        val lo = node.t.coerceAtLeast(barPx("status_bar_height") + 1)
+        val hi = (node.b - 1).let { b -> if (screenH > 0) b.coerceAtMost(screenH - barPx("navigation_bar_height") - 1) else b }
+        return if (lo <= hi) cy.coerceIn(lo, hi) else cy.coerceIn(node.t, node.b - 1)  // nodo entero bajo una barra: no se puede mejorar
+    }
+
+    private fun barPx(name: String): Int {
+        val id = service.resources.getIdentifier(name, "dimen", "android")
+        return if (id > 0) service.resources.getDimensionPixelSize(id) else 0
+    }
+
+    private fun dispatch(gesture: GestureDescription): Boolean {
+        val latch = CountDownLatch(1)
+        val ok = booleanArrayOf(false)
+        val sent = service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(d: GestureDescription?) { ok[0] = true; latch.countDown() }
+            override fun onCancelled(d: GestureDescription?) { latch.countDown() }
+        }, android.os.Handler(service.mainLooper))
+        if (!sent) return false
+        latch.await(2, TimeUnit.SECONDS)
+        return ok[0]
+    }
+
+    private companion object { const val TAP_MS = 60L }
+}

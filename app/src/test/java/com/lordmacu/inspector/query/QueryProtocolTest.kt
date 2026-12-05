@@ -94,6 +94,21 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("snapshot com.x extra"))
     }
 
+    @Test fun uiTapAndInputParse() {
+        assertEquals(QueryRequest.UiTap("com.x", "com.x:id/boton", null), QueryProtocol.parse("ui-tap com.x --view com.x:id/boton"))
+        assertEquals(QueryRequest.UiTap("com.x", null, 7), QueryProtocol.parse("ui-tap com.x --id 7"))
+        // exactamente uno de --view / --id
+        assertTrue(QueryProtocol.parse("ui-tap com.x") is QueryRequest.Invalid)
+        assertTrue(QueryProtocol.parse("ui-tap com.x --view a --id 1") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("ui-tap com.x --id -1"))
+        assertEquals(QueryRequest.UiInput("com.x", null, "ab", null), QueryProtocol.parse("ui-input com.x --text ab"))
+        // %XX se decodifica (a%20b -> "a b")
+        assertEquals(QueryRequest.UiInput("com.x", "com.x:id/e", "a b", "enter"), QueryProtocol.parse("ui-input com.x --view com.x:id/e --text a%20b --key enter"))
+        assertEquals(QueryRequest.UiInput("com.x", null, null, "back"), QueryProtocol.parse("ui-input com.x --key back"))
+        assertTrue(QueryProtocol.parse("ui-input com.x") is QueryRequest.Invalid) // ni text ni key
+        assertNull(QueryProtocol.parse("ui-input com.x --key tab")) // tecla desconocida
+    }
+
     @Test fun parsesNativeMemoryCommands() {
         assertEquals(QueryRequest.Modules("com.x"), QueryProtocol.parse("modules com.x"))
         assertEquals(QueryRequest.NativeRead("com.x", "libp.so+0x1a2c", 64), QueryProtocol.parse("native-read com.x libp.so+0x1a2c 64"))

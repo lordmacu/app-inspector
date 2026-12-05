@@ -8,7 +8,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const PKG = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const KNOWN = ['screen', 'ui', 'launch', 'mapping', 'apps', 'trace', 'events', 'net', 'net-get', 'get', 'methods', 'call', 'allow-call',
   'sessions', 'find-value', 'heap-text', 'captures', 'capture-get', 'heap', 'object', 'statics', 'referrers', 'pin', 'unpin', 'bp', 'rule', 'net-rule', 'iv',
-  'capture', 'summary', 'bookmarks', 'taps', 'profile', 'jank', 'diff', 'exceptions', 'follow', 'state', 'state-history', 'state-search'];
+  'capture', 'summary', 'bookmarks', 'taps', 'profile', 'jank', 'diff', 'exceptions', 'follow', 'state', 'state-history', 'state-search',
+  'snapshot', 'shot', 'ui-tap', 'ui-input'];
 const REAL_PHASE3 = ['screen', 'ui', 'launch', 'mapping']; // el servidor real solo hace split(' ') con estos
 const VERSION_TOKEN = /^[A-Za-z0-9._+%-]{1,200}$/;
 
@@ -63,7 +64,8 @@ export async function startFakeServer(opts = {}) {
   };
   const readTimeoutMs = opts.readTimeoutMs ?? 10_000;
   const reply = (cmd, t) => server.dyn?.(cmd, t) ?? server.replies?.[cmd] ?? readFileSync(path.join(here, 'data', 'replies', `${cmd}.json`), 'utf8');
-  const ok = (j) => `ok ${Buffer.byteLength(j)}\n${j}`;
+  // respuesta binaria (p. ej. el PNG de `shot`): va como Buffer tras el encabezado sin pasar por utf8
+  const ok = (j) => Buffer.isBuffer(j) ? Buffer.concat([Buffer.from(`ok ${j.length}\n`), j]) : `ok ${Buffer.byteLength(j)}\n${j}`;
 
   const srv = net.createServer((sock) => {
     server.conns++;

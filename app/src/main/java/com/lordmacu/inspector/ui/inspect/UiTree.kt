@@ -31,6 +31,20 @@ object UiTree {
 
     fun children(s: UiSnapshot, id: Int): List<UiNode> = s.nodes.filter { it.parent == id }
 
+    /** Nodo por su id del árbol (el que trae `ui`). */
+    fun byId(s: UiSnapshot, id: Int): UiNode? = s.nodes.firstOrNull { it.id == id }
+
+    /** Primer nodo visible con ese viewId: admite el nombre completo (`pkg:id/foo`) o solo el sufijo (`foo`). */
+    fun byViewId(s: UiSnapshot, viewId: String): UiNode? =
+        s.nodes.firstOrNull { it.visible && it.viewId != null && (it.viewId == viewId || it.viewId.endsWith("/$viewId")) }
+
+    /** Resuelve por id del nodo o por viewId (centro del bounds en [center]). */
+    fun resolve(s: UiSnapshot, viewId: String?, id: Int?): UiNode? =
+        if (id != null) byId(s, id) else viewId?.let { byViewId(s, it) }
+
+    /** Centro del bounds del nodo, en píxeles de pantalla (para tocar ahí). */
+    fun center(n: UiNode): Pair<Int, Int> = (n.l + n.r) / 2 to (n.t + n.b) / 2
+
     /** Inverso de [toJson]. */
     fun fromJson(json: String): UiSnapshot {
         val o = org.json.JSONObject(json)

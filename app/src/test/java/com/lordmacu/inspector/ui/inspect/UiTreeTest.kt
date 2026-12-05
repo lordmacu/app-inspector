@@ -5,8 +5,8 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class UiTreeTest {
-    private fun n(id: Int, parent: Int, depth: Int, l: Int, t: Int, r: Int, b: Int, visible: Boolean = true, window: Int = 0) =
-        UiNode(id, parent, depth, "v$id", null, null, null, l, t, r, b, false, true, visible, window)
+    private fun n(id: Int, parent: Int, depth: Int, l: Int, t: Int, r: Int, b: Int, visible: Boolean = true, window: Int = 0, viewId: String? = null) =
+        UiNode(id, parent, depth, "v$id", viewId, null, null, l, t, r, b, false, true, visible, window)
 
     private fun snap(vararg nodes: UiNode) = UiSnapshot("com.x", 0, nodes.toList(), false)
 
@@ -37,6 +37,24 @@ class UiTreeTest {
         assertEquals(listOf(0, 1), UiTree.ancestors(s, 2).map { it.id })
         assertEquals(emptyList<UiNode>(), UiTree.ancestors(s, 0))
         assertEquals(listOf(1), UiTree.children(s, 0).map { it.id })
+    }
+
+    @Test fun resolvesByIdAndViewIdToCenter() {
+        val s = snap(
+            n(0, -1, 0, 0, 0, 100, 100),
+            n(1, 0, 1, 10, 20, 50, 60, viewId = "com.x:id/boton"),
+            n(2, 0, 1, 0, 0, 100, 100, visible = false, viewId = "com.x:id/oculto"),
+        )
+        assertEquals(1, UiTree.byId(s, 1)?.id)
+        assertNull(UiTree.byId(s, 9))
+        // nombre completo y solo el sufijo resuelven el mismo nodo
+        assertEquals(1, UiTree.byViewId(s, "com.x:id/boton")?.id)
+        assertEquals(1, UiTree.byViewId(s, "boton")?.id)
+        // un nodo invisible no se resuelve por viewId (no se puede tocar)
+        assertNull(UiTree.byViewId(s, "oculto"))
+        // resolve prefiere el id cuando viene; el centro es el medio del bounds
+        assertEquals(1, UiTree.resolve(s, "otro", 1)?.id)
+        assertEquals(30 to 40, UiTree.center(UiTree.byId(s, 1)!!))
     }
 
     @Test fun jsonRoundTrip() {

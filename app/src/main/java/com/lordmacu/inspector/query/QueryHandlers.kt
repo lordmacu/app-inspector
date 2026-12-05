@@ -78,6 +78,7 @@ open class QueryHandlers(
     private val context: Context,
     private val droppedMarks: () -> Long = { 0L },
     private val screenshotter: () -> ScreenshotTaker? = { null },
+    private val uiActions: () -> com.lordmacu.inspector.ui.inspect.UiAction? = { null },
     private val snapshotter: () -> UiSnapshotter?,
 ) {
     private fun service(): InspectorService =
@@ -87,6 +88,26 @@ open class QueryHandlers(
         val snap = (snapshotter() ?: throw QueryException("el servicio de accesibilidad no está listo")).take(pkg)
             ?: throw QueryException("la app $pkg no está en pantalla")
         return UiTree.toJson(snap).toByteArray()
+    }
+
+    /** Toca el centro del bounds de un nodo del árbol `ui` (por viewId o id). Requiere «Permitir intervenir» de la app. */
+    open fun uiTap(pkg: String, viewId: String?, id: Int?): ByteArray {
+        requireIntervene(pkg)
+        val ui = uiActions() ?: throw QueryException("el servicio de accesibilidad no está listo")
+        return try { ui.tap(pkg, viewId, id) } catch (e: com.lordmacu.inspector.ui.inspect.UiActionException) { throw QueryException(e.message ?: "no se pudo tocar") }
+    }
+
+    /** Escribe texto en un campo y/o ejecuta una tecla/acción global. Requiere «Permitir intervenir» de la app. */
+    open fun uiInput(pkg: String, viewId: String?, text: String?, key: String?): ByteArray {
+        requireIntervene(pkg)
+        val ui = uiActions() ?: throw QueryException("el servicio de accesibilidad no está listo")
+        return try { ui.input(pkg, viewId, text, key) } catch (e: com.lordmacu.inspector.ui.inspect.UiActionException) { throw QueryException(e.message ?: "no se pudo escribir") }
+    }
+
+    /** Puerta «Permitir intervenir» (por app, apagada por defecto); tocar/escribir cambia el estado de la app. */
+    private fun requireIntervene(pkg: String) {
+        val on = runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(pkg).first() }
+        if (!on) throw QueryException("$pkg no tiene «Permitir intervenir»: enciéndelo con inspector_permission {permission:intervene, on:true}")
     }
 
     /** Árbol + PNG de la app, guardados en la sesión que graba. `{"id","ts","screen","png":<bytes>,"truncated","nodes":[…]}`. */
@@ -99,7 +120,7 @@ open class QueryHandlers(
         } catch (e: IllegalStateException) { throw QueryException(e.message ?: "no se pudo tomar la instantánea") }
         val id = info.id
         val (snap, file) = SnapshotStore.load(store, id)
-        return ("{\"id\":$id,\"ts\":${info.ts},\"screen\":${Json.quote(info.screen)},\"png\":${file.length()},\"truncated\":${snap.truncated},${info.note?.let { "\"note\":${Json.quote(it)}," } ?: ""}\"nodes\":" +
+        return ("{\"id\":$id,\"ts\":${info.ts},\"screen\":${Json.quote(info.screen)},\"png\":${file.length()},\"screenW\":${snap.screenW},\"screenH\":${snap.screenH},\"truncated\":${snap.truncated},${info.note?.let { "\"note\":${Json.quote(it)}," } ?: ""}\"nodes\":" +
             UiTree.toJson(snap).substringAfter("\"nodes\":")).toByteArray()
     }
 

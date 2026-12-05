@@ -60,6 +60,9 @@ export const ops = {
   readFile: (pkg, path, o = {}) => line('read-file', pkg, encIv(path), opt('offset', o.offset), opt('len', o.len), opt('enc', o.enc)),
   screen: (pkg) => line('screen', pkg),
   ui: (pkg) => line('ui', pkg),
+  // Toque por viewId o id del árbol `ui`; escribir texto (%XX) y/o una tecla. Necesitan «Permitir intervenir».
+  uiTap: (pkg, { view, id } = {}) => line('ui-tap', pkg, opt('view', view), opt('id', id === undefined || id === null ? id : String(id))),
+  uiInput: (pkg, { view, text, key } = {}) => line('ui-input', pkg, opt('view', view), opt('text', text === undefined || text === null ? text : encIv(text)), opt('key', key)),
   get: (pkg, target) => line('get', pkg, target),
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),
   modules: (pkg) => line('modules', pkg),
