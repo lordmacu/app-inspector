@@ -27,6 +27,14 @@ test('native-find: al recortar hits, scannedTo = dirección del primer hit omiti
   assert.ok(!r.hint);
 });
 
+test('native-find: con scannedTo null (agente sin rango) el recorte no inventa cursor', () => {
+  const hits = Array.from({ length: 400 }, (_, i) => ({ module: null, address: '0x' + (0x7000 + i * 0x10).toString(16), patternOffset: 16, hex: 'ab '.repeat(40), ascii: 'x'.repeat(40) }));
+  const r = compact({ sessionId: 1, truncated: false, scannedBytes: 99, scannedTo: null, hits });
+  assert.equal(r.truncated, true);
+  assert.equal(r.scannedTo, null);
+  assert.match(r.hint, /max menor/);
+});
+
 test('textos recortados a 512 con marca; los cuerpos a 8 KB', () => {
   const r = compact({ a: 'x'.repeat(2000), requestBody: 'y'.repeat(20_000), corto: 'ok' });
   assert.equal(r.a, 'x'.repeat(512) + MARK);

@@ -58,9 +58,11 @@ export function compact(result) {
     if ('scannedTo' in o) {
       // heap-text: scannedTo cuenta objetos del heap y no equivale a ningún campo de los hits: no se puede reanudar tras recortar
       const firstOmitted = b.key === 'hits' ? dropped[Math.floor(dropped.length / 2)]?.address : undefined;
-      if (typeof firstOmitted === 'string' && /^0x[0-9a-f]+$/i.test(firstOmitted)) {
+      if (o.scannedTo !== null && typeof firstOmitted === 'string' && /^0x[0-9a-f]+$/i.test(firstOmitted)) {
         // native-find: los hits van por dirección y `after` es inclusivo; reanudar en el primero omitido no salta ni repite
         o.scannedTo = firstOmitted;
+      } else if (o.scannedTo === null && b.key === 'hits') {
+        o.hint = 'respuesta recortada: faltan coincidencias; repite con un max menor';  // agente sin rango: no hay cursor y no se inventa uno (scannedTo sigue null)
       } else if (typeof kept?.seq === 'number') {
         // state search: total y first son del tramo (after, scannedTo]; al acortarlo se recalculan (sumarlos no cuenta dos veces)
         o.scannedTo = kept.seq;

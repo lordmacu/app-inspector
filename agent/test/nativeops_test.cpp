@@ -83,7 +83,7 @@ TEST_CASE("clipRegions: recorta a [max(from,after), to) y descarta vacias") {
 
 namespace {
 // hits y scannedTo del reply NATIVE_HITS (f[4]=tipo, reqId 5..8, trunc 9, scanned 10..17, count 18..19, hits, scannedTo)
-struct Rep { std::set<uint64_t> addrs; bool truncated; uint64_t scannedTo; int firstPatOff = -1; };
+struct Rep { std::set<uint64_t> addrs; bool truncated; uint64_t scannedTo; int firstPatOff = -1, firstCtxLen = -1; };
 Rep runFind(MemCmd c, uint64_t maxBytes = 512ull << 20) {
   c.reqId = 1; c.gen = 1; if (!c.max) c.max = 50;
   gSent.clear();
@@ -96,7 +96,7 @@ Rep runFind(MemCmd c, uint64_t maxBytes = 512ull << 20) {
   r.truncated = f[9] != 0;
   uint16_t count = static_cast<uint16_t>(f[18] | (f[19] << 8));
   size_t p = 20;
-  for (uint16_t i = 0; i < count; i++) { uint64_t a; std::memcpy(&a, &f[p], 8); r.addrs.insert(a); if (!i) r.firstPatOff = f[p + 8]; p += 10 + f[p + 9]; }
+  for (uint16_t i = 0; i < count; i++) { uint64_t a; std::memcpy(&a, &f[p], 8); r.addrs.insert(a); if (!i) { r.firstPatOff = f[p + 8]; r.firstCtxLen = f[p + 9]; } p += 10 + f[p + 9]; }
   std::memcpy(&r.scannedTo, &f[p], 8);
   return r;
 }
@@ -146,5 +146,24 @@ TEST_CASE("nativeFind from/to/after: rango acotado, cursor y scannedTo") {
   z.pattern.assign(pat, pl); z.addrFrom = 0x10000; z.addrTo = 0x20000;
   r = runFind(z);
   CHECK(r.addrs.empty()); CHECK_FALSE(r.truncated); CHECK(r.scannedTo == 0x20000);
+  munmap(m, kLen);
+}
+
+TEST_CASE("nativeFind: el contexto previo no recorta una coincidencia larga (patron de 250 B)") {
+  const size_t kLen = 1u << 16;
+  void* m = mmap(nullptr, kLen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  REQUIRE(m != MAP_FAILED);
+  uint8_t* b = static_cast<uint8_t*>(m);
+  std::memset(b, 0, kLen);
+  std::string pat(250, 0);
+  for (size_t i = 0; i < pat.size(); i++) pat[i] = static_cast<char>(0x91 + (i * 7) % 61);
+  std::memcpy(b + 1000, pat.data(), pat.size());
+  const uint64_t lo = reinterpret_cast<uintptr_t>(b);
+  MemCmd c;
+  c.pattern = pat; c.addrFrom = lo; c.addrTo = lo + kLen; c.addrAfter = lo + 1000;
+  Rep r = runFind(c);
+  REQUIRE(r.addrs.count(lo + 1000) == 1);
+  CHECK(r.firstPatOff + 250 <= r.firstCtxLen);  // la coincidencia cabe entera en el contexto
+  CHECK(r.firstPatOff <= 5);
   munmap(m, kLen);
 }
