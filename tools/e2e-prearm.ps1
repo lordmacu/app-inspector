@@ -1,8 +1,8 @@
 # E2E Ronda 5 (Task 6): pre-armar native-hook y bp ANTES de app-launch. Se guardan sin sesión viva y viajan en el archivo de
 # arranque (líneas nhook/bp); el agente los arma en VMInit, al cargar el módulo o al preparar la clase. Camino completo por ctl.
 #  (A) native-hook set libcronet_fx.so Java_..._EstadoNativo_escribir --dump x2 sin sesión -> applied relaunch. app-launch y
-#      escenario estado-nativo: la lib carga DESPUÉS de VMInit (la arma inspector-scan) y escribir(1..50) corre -> native-hook
-#      list da el gancho con hits=50 (ni el primero se pierde) y events nhook trae el nombre con el símbolo.
+#      escenario estado-nativo: la lib carga DESPUÉS de VMInit y se arma al volver loadLibrary (antes de que la fixture la use);
+#      escribir(1..50) -> native-hook list da hits=50 (ni el primero se pierde) y events nhook trae el nombre con el símbolo.
 #  (B) bp set MainActivity.onCreate (Landroid/os/Bundle;)V --once --main --timeout 20 sin sesión -> applied relaunch. app-launch:
 #      el hilo principal se detiene en onCreate (la clase se prepara tras VMInit -> ClassPrepare); bp list da el bp 65535 y un
 #      hilo en pausa de ese bp (aunque se detuvo antes de que conectara la PC); bp resume all -> la app sigue y vive.
@@ -77,6 +77,11 @@ try {
     Write-Host ("events nhook -> " + $e.Substring(0, [Math]::Min(900, $e.Length)))
     $res['(A) events nhook con el símbolo'] = ($e -match $sym)
     Write-Host ("log agente: " + (InspLog 'nhook pre-armado'))
+    # Se arma al volver loadLibrary (en el hilo de la app): antes de "estado-nativo dir=", que la fixture loguea justo después.
+    $tl = @(& $adb -s $Serial logcat -d -v epoch -s fixture:I inspector:I)
+    $iArm = [Array]::FindIndex([string[]]$tl, [Predicate[string]]{ param($x) $x -match 'nhook pre-armado' })
+    $iUse = [Array]::FindIndex([string[]]$tl, [Predicate[string]]{ param($x) $x -match 'estado-nativo dir=' })
+    $res['(A) armado al volver loadLibrary (antes de usar la lib)'] = ($iArm -ge 0 -and $iUse -ge 0 -and $iArm -lt $iUse)
     Ctl @('native-hook', $pkg, 'clear', 'all') | Out-Null
     Stop-Fixture
 

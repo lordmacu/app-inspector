@@ -191,11 +191,16 @@ struct HookSpec {
   int8_t peerArg = -1;
   void (*onFire)() = nullptr;  // al disparar la entrada (hilo de la app): solo un store atomico, nada mas
   const CaptureOpts* capture = nullptr;  // solo categoria "capture" (nunca nullptr ahi); vive para siempre (hookspec.cpp)
+  void (*onRetFire)() = nullptr;  // al llegar a un retorno (hilo de la app, dentro del callback): trabajo corto, sin JNI
 };
 
 // Marca "hay que reescanear librerias nativas" (la lee el hilo inspector-scan de agent.cpp). Solo un store atomico.
 extern std::atomic<bool> gNativeDirty;
 inline void markNativeDirty() { gNativeDirty.store(true, std::memory_order_relaxed); }
+// Al volver loadLibrary0/load0 (la lib ya cargada, antes de que la app la use): lo que el agente registro (los native-hook
+// pre-armados, Ronda 5). nullptr = nada. Se fija en VMInit.
+extern std::atomic<void (*)()> gOnLibLoaded;
+void libLoadedReturn();
 
 // Nombre del gancho virtual de conexiones (categoria "net").
 constexpr const char* kNetConnName = "net.conn";

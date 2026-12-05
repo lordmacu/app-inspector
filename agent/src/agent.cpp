@@ -895,6 +895,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     // si no, inspector-scan los reintenta tras cada carga; asi el primer disparo del arranque no se pierde.
     if (gCfg.allowIntervene && !gCfg.nhooks.empty()) {
       nativeHookPrearm(gCfg.nhooks);
+      gOnLibLoaded.store(nativeHookPrearmTry, std::memory_order_release);  // al volver loadLibrary, en el hilo de la app: sin carrera
       try { nativeHookPrearmTry(); } catch (...) { LOGI("nhook pre-armado: error al armar"); }
     }
     if (gCfg.allowIntervene && gOpt.hooks && hooksDynamicState() == 2 && ivValueInit(jni)) {
