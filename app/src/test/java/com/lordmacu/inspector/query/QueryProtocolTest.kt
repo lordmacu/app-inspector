@@ -264,6 +264,13 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("alloc com.x abc"))
     }
 
+    @Test fun parsesCapturePredicate() {
+        assertEquals(QueryRequest.CapturePredicate("com.x", "[B", true, false, 0, 500), QueryProtocol.parse("capture com.x --returns [B --in-app"))
+        assertEquals(QueryRequest.CapturePredicate("com.x", "Lc/a;", true, true, 5, 50), QueryProtocol.parse("capture com.x --returns Lc/a; --in-app --arm --from 5 --max 50"))
+        assertTrue(QueryProtocol.parse("capture com.x --returns [B") is QueryRequest.Invalid)   // sin --in-app
+        assertTrue(QueryProtocol.parse("capture com.x --in-app") is QueryRequest.Invalid)         // sin --returns
+    }
+
     @Test fun parsesStaticsAndCaptureCommands() {
         assertEquals(QueryRequest.Statics("com.x", "com.x.Config", null), QueryProtocol.parse("statics com.x com.x.Config"))
         assertEquals(QueryRequest.Statics("com.x", "com.x.Config", 2), QueryProtocol.parse("statics com.x com.x.Config --field 2"))

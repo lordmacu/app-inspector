@@ -715,6 +715,25 @@ open class QueryHandlers(
             "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson}"
     }
 
+    /** Una página de CLASSES (modo retorno, solo clases de la app); seam para probar el predicado sin agente. */
+    open fun classesPage(pkg: String, returns: String, from: Int, max: Int): AgentMessage.ClassList {
+        val (repo, _) = memoryRepo(pkg)
+        return mem { repo.classes(1, returns, true, from, max) }
+    }
+
+    /** Método armable que devuelve el tipo pedido: clase y método tal como los da el agente + descriptor exacto. */
+    private data class PredMethod(val cls: String, val method: String, val sig: String)
+
+    /** Dry-run de `capture --returns`: lista (aplanada, solo métodos con argumentos) y cuenta lo que casa. */
+    internal fun capturePredicate(req: QueryRequest.CapturePredicate): String {
+        val page = classesPage(req.pkg, req.returns, req.from, req.max)
+        val methods = page.classes.flatMap { c -> c.methods.filter { !it.sig.startsWith("()") }.map { PredMethod(c.cls.removePrefix("L").removeSuffix(";").replace('/', '.'), it.name, it.sig) } }
+        // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
+        val matched = if (page.truncated) page.total else methods.size
+        val list = methods.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
+        return "{\"matched\":$matched,\"truncated\":${page.truncated},\"methods\":$list}"
+    }
+
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
     private fun <T> mem(timeoutMs: Long = MEM_TIMEOUT_MS, openingField: Boolean = false, agentMsg: Boolean = false, f: suspend () -> T): T = try {
         runBlocking { withTimeout(timeoutMs) { f() } }
@@ -863,6 +882,7 @@ open class QueryHandlers(
             MemoryJson.text(sid, mem { repo.searchText(req.pattern, req.hex, req.ignoreCase, where, req.max, req.after) })
         }
         is QueryRequest.Capture -> capture(req)
+        is QueryRequest.CapturePredicate -> capturePredicate(req)
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()

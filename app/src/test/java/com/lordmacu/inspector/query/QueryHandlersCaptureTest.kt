@@ -12,6 +12,9 @@ import com.lordmacu.inspector.store.CaptureHookCounts
 import com.lordmacu.inspector.store.CaptureStoreTest
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.ui.NameResolver
+import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.ClassInfo
+import com.lordmacu.inspector.wire.ClassMember
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,6 +34,9 @@ class QueryHandlersCaptureTest {
     private val store = SessionStore(ctx, "com.cap.h").also { it.indexObjects = false }
     private val sid = store.openSession("1", 1, 1)
 
+    private val classCalls = ArrayList<Triple<String, Int, Int>>()
+    private var classList = AgentMessage.ClassList(0, false, 0, 0, emptyList())
+
     private val host = object : QueryHandlers.CaptureHost {
         override fun configs(pkg: String) = saved.toList()
         override fun save(pkg: String, list: List<CaptureConfig>): Int { saved.clear(); saved.addAll(list); return 0 }
@@ -47,6 +53,7 @@ class QueryHandlersCaptureTest {
     private val handlers = object : QueryHandlers(ctx, snapshotter = { null }) {
         override fun captureHost() = host
         override fun captureRepo(pkg: String, session: Long?) = CaptureRepo(store, sid, NameResolver.Raw) to sid
+        override fun classesPage(pkg: String, returns: String, from: Int, max: Int): AgentMessage.ClassList { classCalls += Triple(returns, from, max); return classList }
     }
 
     private fun run(line: String) = handlers.memory(QueryProtocol.parse(line) as QueryRequest.MemoryQuery).toString(Charsets.UTF_8)
@@ -110,5 +117,28 @@ class QueryHandlersCaptureTest {
         assertTrue(err("capture-get com.x 99").contains("no existe la captura 99"))
         assertTrue(run("capture-get com.x 1").contains("tk-7f3a"))
         assertEquals(1, JSONObject(run("captures com.x --text tk-7f3a")).getInt("count"))
+    }
+
+    @Test fun predicateDryRunListsMatchesCountComplete() {
+        classList = AgentMessage.ClassList(0, true, 70, 300, listOf(
+            ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("a", "(I)[B"), ClassMember("z", "()[B"))),
+            ClassInfo("Lc/b;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(Ljava/lang/String;)[B"))),
+            ClassInfo("Lc/c;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("c", "(II)[B"))),
+        ))
+        val j = JSONObject(run("capture com.x --returns [B --in-app"))
+        assertEquals(70, j.getInt("matched"))
+        val ms = j.getJSONArray("methods")
+        assertEquals(3, ms.length())  // el 0-arg (z) fuera
+        assertEquals("c.a", ms.getJSONObject(0).getString("class")); assertEquals("a", ms.getJSONObject(0).getString("method")); assertEquals("(I)[B", ms.getJSONObject(0).getString("sig"))
+        assertEquals(listOf(Triple("[B", 0, 500)), classCalls)
+        assertTrue(saved.isEmpty() && added.isEmpty())  // dry-run: no guarda ni arma
+    }
+
+    @Test fun predicateDryRunNotTruncatedCountsArmableMethods() {
+        classList = AgentMessage.ClassList(0, false, 9, 9, listOf(
+            ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("a", "(I)[B"), ClassMember("z", "()[B"))),
+        ))
+        assertEquals(1, JSONObject(run("capture com.x --returns [B --in-app --from 3 --max 20")).getInt("matched"))
+        assertEquals(Triple("[B", 3, 20), classCalls.single())
     }
 }
