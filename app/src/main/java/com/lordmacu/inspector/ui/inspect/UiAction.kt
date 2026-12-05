@@ -27,6 +27,7 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
 
     /** Toca el centro del bounds del nodo (por viewId o id del árbol). Devuelve el nodo tocado. */
     fun tap(pkg: String, viewId: String?, id: Int?): ByteArray {
+        requireFront(pkg)
         val snap = snapshotter.take(pkg) ?: throw UiActionException("la app $pkg no está al frente")
         val node = UiTree.resolve(snap, viewId, id)
             ?: throw UiActionException("no encuentro un nodo " + (if (id != null) "con id $id" else "con viewId $viewId") + " en pantalla")
