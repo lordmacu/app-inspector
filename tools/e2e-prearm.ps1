@@ -46,8 +46,10 @@ function Stop-Fixture { Sh "am force-stop $pkg" | Out-Null; Start-Sleep -Seconds
 
 try {
     if (-not $Serial) {
-        $Serial = ((& powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\emu.ps1" up -Owner $owner -Avd inspector_2) | Select-Object -Last 1).Trim()
         $leased = $true
+        $o = @(& powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\emu.ps1" up -Owner $owner -Avd inspector_2)
+        $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
+        if (-not $Serial) { throw "emu.ps1 up no devolvio un serial: $($o -join ' ')" }
     }
     $env:ANDROID_SERIAL = $Serial
     Write-Host "dispositivo: $Serial"
