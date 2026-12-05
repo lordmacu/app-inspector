@@ -143,10 +143,10 @@ internal class NetState(
         val used = HashSet<Long>()
         for (i in items) {
             if (i !is HttpExchange) { addItems(listOf(i), conns[i.connId]?.tls ?: false, cut = true); continue }
-            // id estable por stream (conexión + inicio), fuera de la secuencia: si no, el siguiente intercambio que termine
-            // le quita el id y `net-get <id>` devuelve otra petición. Positivo y < 2^53 (la API y el MCP solo aceptan > 0).
-            var id = OPEN_ID_BASE + Math.floorMod(i.connId * 1_000_003L + i.startTs, OPEN_ID_BASE)
-            // dos streams con HEADERS en el mismo fragmento comparten conexión e inicio: el siguiente libre (el orden del decodificador es estable)
+            // id estable por stream (conexión + id de stream HTTP/2, único en la conexión), fuera de la secuencia: si no, el
+            // siguiente intercambio que termine le quita el id y `net-get <id>` devuelve otra petición. Positivo y < 2^53.
+            var id = OPEN_ID_BASE + Math.floorMod(i.connId * 1_000_003L + (if (i.streamId != 0) i.streamId.toLong() else i.startTs), OPEN_ID_BASE)
+            // colisión del hash (improbable): el siguiente libre
             while (!used.add(id)) id = OPEN_ID_BASE + Math.floorMod(id + 1 - OPEN_ID_BASE, OPEN_ID_BASE)
             list += NetEntry(id, i.connId, i, conns[i.connId]?.tls ?: false, cut = true, peer = peer(i.connId))
         }

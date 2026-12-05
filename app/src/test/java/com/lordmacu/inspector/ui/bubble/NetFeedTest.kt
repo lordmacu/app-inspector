@@ -304,8 +304,8 @@ class NetFeedTest {
 
     @Test fun `dos streams gRPC abiertos que empiezan en el mismo fragmento tienen ids distintos`() {
         // HEADERS de dos streams en una misma escritura: misma conexión y mismo startTs.
-        val a = HttpExchange(7, "POST", "https://fs/Listen", 200, emptyList(), emptyList(), ByteArray(0), ByteArray(0), 500, 0, true)
-        val b = a.copy(url = "https://fs/Write")
+        val a = HttpExchange(7, "POST", "https://fs/Listen", 200, emptyList(), emptyList(), ByteArray(0), ByteArray(0), 500, 0, true, streamId = 3)
+        val b = a.copy(url = "https://fs/Write", streamId = 5)
         val asm = object : NetAssembler {
             override fun feed(chunk: NetChunk): List<NetItem> = emptyList()
             override fun close(connId: Long): List<NetItem> = emptyList()
@@ -316,6 +316,13 @@ class NetFeedTest {
         val ids = s.entries.map { it.id }
         assertEquals(2, ids.toSet().size)
         assertEquals(ids, NetState(asm, warn = {}, reorderNs = 0).also { it.flushOpenGrpc() }.entries.map { it.id })  // estables por llamada
+        // si el primero termina, el segundo conserva su id (sale del id de stream, no del orden)
+        val only = object : NetAssembler {
+            override fun feed(chunk: NetChunk): List<NetItem> = emptyList()
+            override fun close(connId: Long): List<NetItem> = emptyList()
+            override fun flushOpenGrpc(): List<NetItem> = listOf(b)
+        }
+        assertEquals(ids[1], NetState(only, warn = {}, reorderNs = 0).also { it.flushOpenGrpc() }.entries.single().id)
     }
 
     @Test fun `una excepcion del decodificador cierra esa conexion y el feed sigue`() {
