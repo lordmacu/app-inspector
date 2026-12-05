@@ -931,8 +931,9 @@ open class QueryHandlers(
         val defs = store.hookDefs(sid)
         val pins = netKeep.pins(pkg, sid)
         val rules = netKeep.rules(pkg)
+        val ruleMatch = netKeep.matcher(rules)
         val keep: (NetEntry) -> Boolean = { e ->
-            e.id in pins || (rules.isNotEmpty() && (e.item as? HttpExchange)?.url?.let { u -> rules.any { netKeep.ruleMatches(it, u) } } == true)
+            e.id in pins || (rules.isNotEmpty() && (e.item as? HttpExchange)?.url?.let(ruleMatch) == true)
         }
         val state = NetState(window = NET_API_WINDOW, keep = keep)
         var after = 0L

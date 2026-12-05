@@ -97,6 +97,8 @@ internal class NetState(
     private val assembler: NetAssembler = RealAssembler(),
     private val window: Int = NET_WINDOW,
     private val maxBytes: Long = NET_MAX_BYTES,
+    /** Tope de bytes con lo retenido incluido: al pasarlo cae lo más viejo aunque esté fijado/casado. */
+    private val keepMaxBytes: Long = 2 * maxBytes,
     private val maxConns: Int = NET_MAX_CONNS,
     private val idleNs: Long = NET_IDLE_NS,
     reorderNs: Long = NET_REORDER_NS,
@@ -270,7 +272,7 @@ internal class NetState(
         while (list.size > 1 && (list.size > window || total > maxBytes)) {
             // Evicta lo más viejo, pero salta lo fijado/que casa una regla (retención). shortcut: si lo retenido
             // desborda la ventana en KEEP_HEADROOM, cae lo más viejo aunque esté retenido (cota de memoria).
-            val idx = if (list.size > window + KEEP_HEADROOM) 0 else list.indexOfFirst { !keep(it) }
+            val idx = if (list.size > window + KEEP_HEADROOM || total > keepMaxBytes) 0 else list.indexOfFirst { !keep(it) }
             if (idx < 0) break
             val r = list.removeAt(idx)
             total -= r.size

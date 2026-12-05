@@ -66,13 +66,21 @@ class NetKeep(private val dir: File) {
         write(pkg, o)
     }
 
-    /** ¿La URL casa alguna regla de [pkg]? (Lee el archivo; para muchas filas, usa [rules] una vez y [ruleMatches].) */
-    fun matches(pkg: String, url: String): Boolean = rules(pkg).any { ruleMatches(it, url) }
+    /** ¿La URL casa alguna regla de [pkg]? (Lee el archivo; para muchas filas, usa [matcher] una vez.) */
+    fun matches(pkg: String, url: String): Boolean = matcher(rules(pkg))(url)
 
     /** ¿La URL casa este patrón? Subcadena (sin mayúsculas) o glob si trae `*`. */
-    fun ruleMatches(pattern: String, url: String): Boolean {
-        if (!pattern.contains('*')) return url.contains(pattern, ignoreCase = true)
-        val rx = pattern.split('*').joinToString(".*") { Regex.escape(it) }
-        return Regex(rx, RegexOption.IGNORE_CASE).containsMatchIn(url)
+    fun ruleMatches(pattern: String, url: String): Boolean = matcher(listOf(pattern))(url)
+
+    /** Compila las reglas una sola vez (los globs a Regex) y devuelve el predicado a reusar por fila. */
+    fun matcher(patterns: List<String>): (String) -> Boolean {
+        val tests = patterns.map { p ->
+            if (!p.contains('*')) { u: String -> u.contains(p, ignoreCase = true) }
+            else {
+                val rx = Regex(p.split('*').joinToString(".*") { Regex.escape(it) }, RegexOption.IGNORE_CASE)
+                ({ u: String -> rx.containsMatchIn(u) })
+            }
+        }
+        return { u -> tests.any { it(u) } }
     }
 }
