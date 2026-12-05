@@ -226,6 +226,18 @@ TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecu
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 1).empty());        // x86_64: longitud variable, no se puede exigir
 }
 
+TEST_CASE("nhookDefName: el nombre lleva el --dump entero, igual que list, aunque sea largo") {
+  CHECK(nhookDefName(0, "libx.so+0x1f0", "") == "nhook#0 libx.so+0x1f0");
+  CHECK(nhookDefName(3, "libx.so+0x1f0", "x2=>+12:256") == "nhook#3 libx.so+0x1f0 [x2=>+12:256]");
+  std::string spec;
+  for (int r = 0; r <= 30; r++) spec += (r ? "," : "") + std::string("x") + std::to_string(r) + "+0xc10->+0x7fffffffffffffff=>+0:8192";
+  std::vector<DumpReg> out;
+  std::string err;
+  REQUIRE(parseDumpSpec(spec, out, err, kNhookMaxRegHw));  // el parser lo admite: el nombre no puede cortarlo
+  std::string desc(300, 'm');
+  CHECK(nhookDefName(7, desc, spec) == "nhook#7 " + desc + " [" + spec + "]");
+}
+
 TEST_CASE("mensajes de error en UTF-8 correcto (sin mojibake)") {
   std::vector<DumpReg> out;
   std::string err;

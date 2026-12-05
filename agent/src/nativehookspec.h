@@ -64,6 +64,9 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
 std::string formatDump(const std::vector<DumpReg>& spec, const std::function<bool(uint8_t, uint64_t&)>& regVal,
                        const std::function<size_t(uint64_t, uint8_t*, size_t)>& readMem);
 
+// Nombre del HOOK_DEF de un armado: "nhook#<id> <desc>" o, con --dump, "nhook#<id> <desc> [<dumpSpec>]". Puro.
+std::string nhookDefName(int id, const std::string& desc, const std::string& dumpSpec);
+
 enum class NhookLocKind : uint8_t { Pattern, Absolute, ModuleOffset };
 struct NhookLoc {
   NhookLocKind kind = NhookLocKind::Pattern;

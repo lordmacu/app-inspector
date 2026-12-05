@@ -189,19 +189,19 @@ std::string descOf(uint64_t addr, const std::string& maps, const std::string& mo
 }
 
 // El nombre lleva el --dump: los eventos de cada armado de la ranura se distinguen por su definicion (id de cable propio).
-void registerDef(uint16_t wireId, int id, const std::string& desc, const std::string& dumpSpec) {
+// false si el registro de definiciones (append-only, compartido) no la admite: sin definicion los HOOK salen con categoria '?'.
+bool registerDef(uint16_t wireId, int id, const std::string& desc, const std::string& dumpSpec) {
   std::vector<uint8_t> f;
   WireWriter w(f);
   w.begin(MSG_HOOK_DEF);
   w.u16(wireId);
   w.str("nhook");
-  char name[512];
-  if (dumpSpec.empty()) std::snprintf(name, sizeof name, "nhook#%d %s", id, desc.c_str());
-  else std::snprintf(name, sizeof name, "nhook#%d %s [%s]", id, desc.c_str(), dumpSpec.c_str());
-  w.str(name);
+  w.str(nhookDefName(id, desc, dumpSpec));
   w.end();
-  emitterRegisterHookDef(f.data(), f.size());
+  return emitterRegisterHookDef(f.data(), f.size());
 }
+
+constexpr const char* kDefFullMsg = "no se pudo registrar la definición del gancho (registro de definiciones lleno): relanza la app";
 
 int findFreeSlot() {
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++)
@@ -286,7 +286,7 @@ void nativeHookSet(const MemCmd& c) {
   s.dumpSpec = c.dumpSpec;
   s.desc = descOf(addr, maps, c.classSig);
   if (c.hw) {
-    registerDef(s.wireId, slot, s.desc, c.dumpSpec);
+    if (!registerDef(s.wireId, slot, s.desc, c.dumpSpec)) { rep.status(2, 0, 0, kDefFullMsg); return; }
     std::string herr;
     int hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr);
     if (hs < 0) { rep.status(2, 0, 0, herr); return; }
@@ -300,7 +300,8 @@ void nativeHookSet(const MemCmd& c) {
   }
   s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
-  registerDef(s.wireId, slot, s.desc, c.dumpSpec);  // antes del hook: el primer HOOK nunca llega sin definicion
+  // antes del hook: el primer HOOK nunca llega sin definicion; si no se registra, la ranura no se arma
+  if (!registerDef(s.wireId, slot, s.desc, c.dumpSpec)) { rep.status(2, 0, 0, kDefFullMsg); return; }
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
   int rc = DobbyInstrument(s.addr, instrumentHandler);
   if (rc != 0) {

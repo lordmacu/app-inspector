@@ -225,6 +225,14 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
   return out;
 }
 
+std::string nhookDefName(int id, const std::string& desc, const std::string& dumpSpec) {
+  // sin tope propio: parseDumpSpec ya acota el spec (<= 32 registros, ~4 KB) y descOf la desc (< 320); un tope aqui cortaria el
+  // nombre y dejaria de ser la misma cadena que devuelve list
+  std::string n = "nhook#" + std::to_string(id) + " " + desc;
+  if (!dumpSpec.empty()) n += " [" + dumpSpec + "]";
+  return n;
+}
+
 NhookLoc parseLoc(std::string_view loc) {
   NhookLoc r;
   if (loc.size() >= 3 && loc[0] == '+' && loc[1] == '0' && (loc[2] == 'x' || loc[2] == 'X')) {
