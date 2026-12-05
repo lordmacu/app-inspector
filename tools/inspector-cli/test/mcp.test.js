@@ -122,7 +122,7 @@ test('inspector_swipe arma ui-swipe por nodo (dir/frac) y por coordenadas, y val
 test('inspector_classes arma classes por interfaz o por retorno JNI y exige exactamente uno', async () => {
   const c = await connect();
   const last = async (args) => { const r = await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, ...args } }); assert.ok(!r.isError, text(r)); return srv.lines.at(-1); };
-  assert.equal(await last({ implements: 'okhttp3.Interceptor' }), `classes ${PKG} --implements okhttp3.Interceptor`);
+  assert.equal(await last({ implements: 'okhttp3.Interceptor' }), `classes ${PKG} --implements okhttp3.Interceptor --max 100`); // sin max, 100 por defecto: una página de 500 no cabe en 24 KB
   assert.equal(await last({ returns: '[B', inApp: true, from: 5, max: 50 }), `classes ${PKG} --returns [B --in-app --from 5 --max 50`);
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG } })).isError);                                  // ni implements ni returns
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B', returns: '[B' } })).isError); // los dos a la vez
