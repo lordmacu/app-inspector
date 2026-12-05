@@ -54,8 +54,10 @@ void replyStatus(const ApiCmd& c, uint8_t status) {
   sendFrame(c.gen, f);
 }
 
+}  // namespace
+
 // Classloader con mas clases cargadas que no son del BootClassLoader (null). Devuelve una ref local (o nullptr); se
-// usa solo para desempatar cuando una misma firma esta cargada en varios classloaders.
+// usa para desempatar firmas cargadas en varios classloaders y como ámbito "de la app" de inspector_classes.
 jobject appLoader(jvmtiEnv* ti, JNIEnv* jni) {
   jint n = 0;
   jclass* ks = nullptr;
@@ -83,8 +85,6 @@ jobject appLoader(jvmtiEnv* ti, JNIEnv* jni) {
   }
   return best;
 }
-
-}  // namespace
 
 jclass pickLoadedClass(jvmtiEnv* ti, JNIEnv* jni, const std::string& classSig, PickKind& kind) {
   kind = PickKind::NotFound;

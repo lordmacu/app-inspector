@@ -1,9 +1,15 @@
 #pragma once
+#include <jni.h>
+
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "jvmti.h"
+
 namespace insp {
+
+struct MemCmd;  // en memwire.h
 
 // Access flags (JVM), en crudo igual que hooks.cpp. Un método no armable por breakpoint si trae alguno de estos.
 constexpr int ACC_PUBLIC = 0x0001, ACC_BRIDGE = 0x0040, ACC_NATIVE = 0x0100, ACC_ABSTRACT = 0x0400, ACC_SYNTHETIC = 0x1000;
@@ -35,5 +41,13 @@ bool armable(int modifiers);
 
 // true si la firma JNI de método jniSig declara el retorno want (p. ej. "[B"): casa el tramo tras el ')'.
 bool returnMatches(const std::string& jniSig, const std::string& want);
+
+// Enumera clases cargadas según spec. `total` = conteo COMPLETO de coincidencias (aunque `out` se corte por limit o
+// presupuesto); `out` = hasta spec.limit clases desde spec.from; `scannedTo` = índice hasta donde se recorrió;
+// `truncated` = se cortó la lista. SOLO desde el hilo inspector-mem (hace JNI/JVMTI). Verificado en e2e.
+void enumClasses(jvmtiEnv*, JNIEnv*, const ClassSpec&, std::vector<ClassHit>& out, int& total, int& scannedTo, bool& truncated);
+
+// Handler de CMD_CLASSES (0xA4): arma el ClassSpec desde el MemCmd, llama enumClasses y emite MSG_CLASSES.
+void classesEnum(jvmtiEnv*, JNIEnv*, const MemCmd&);
 
 }  // namespace insp

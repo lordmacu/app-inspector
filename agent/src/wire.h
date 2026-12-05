@@ -86,6 +86,12 @@ constexpr uint8_t CMD_STATE_WATCH = 0x9F, CMD_STATE_UNWATCH = 0xA0, CMD_STATE_FR
 // 0xA2 lo tomó CMD_PIN (Task G); este usa 0xA3.
 constexpr uint8_t CMD_HANDLE_READ = 0xA3;
 constexpr uint8_t MSG_HANDLE_BYTES = 0x1C;
+// CLASSES (0xA4): enumera clases cargadas por interfaz (mode 0, query = nombre con puntos) o por firma de retorno
+// (mode 1, query = retorno JNI p. ej. "[B"). u32 reqId, u8 mode, u8 inApp, u32 from, u16 limit, str query.
+// Respuesta MSG_CLASSES: u32 reqId, u8 truncated, u32 total, u32 scannedTo, u16 n,
+// (str sig, str super, u16 nIf, str iface x nIf, u16 nM, (str nombre, str sig) x nM) x n. total = conteo completo.
+constexpr uint8_t CMD_CLASSES = 0xA4;
+constexpr uint8_t MSG_CLASSES = 0x1D;
 // 256 = vigila campos, 512 = acepta los comandos, 1024 = acepta STATE_FRAMEWORKS (motor de ganchos dinamicos listo)
 // PIN u32 reqId, u8 modo (1 fijar, 2 soltar, 3 soltar todos), u64 handle -> REPLY_STATUS (0 ok, 3 ya no existe, 5 tope, 6 no fijable).
 constexpr uint8_t CMD_PIN = 0xA2;
