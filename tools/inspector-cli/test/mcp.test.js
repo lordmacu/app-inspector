@@ -1025,3 +1025,14 @@ test('validación por acción: history limit <= 2000; capture sig <= 128 y metho
   assert.equal((await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'a.' + 'b'.repeat(200) } })).isError, true);
   assert.equal(srv.lines.length, before); // ni llegaron al dispositivo
 });
+
+test('withGoHint: libgojni/libmg* o go.Seq/refnum añaden hint gomobile; sin Go o con hint previo, no', async () => {
+  const { withGoHint } = await import('../lib/ops.js');
+  for (const r of [{ modules: [{ name: 'libgojni.so' }] }, { modules: [{ name: 'libmgXlib.so' }] }, { classes: ['go.Seq$Ref'] }, { methods: ['incGoObjectRef'] }, { x: 'refnum' }]) {
+    const h = withGoHint(r).hint;
+    assert.match(h, /heap_find/); assert.match(h, /inspector_methods/); assert.match(h, /inspector_call/); assert.match(h, /Permitir llamar/);
+  }
+  assert.equal(withGoHint({ modules: [{ name: 'libc.so' }, { name: 'libmedia.so' }] }).hint, undefined);
+  assert.equal(withGoHint({ modules: [{ name: 'libgojni.so' }], hint: 'previo' }).hint, 'previo');
+  assert.equal(withGoHint('texto'), 'texto');
+});

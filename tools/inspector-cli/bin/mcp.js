@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { toolDefinitions, closeWebviewSessions } from '../lib/tools.js';
+import { withGoHint } from '../lib/ops.js';
 import { compact } from '../lib/compact.js';
 import { query, verifyPeer, close, InspectorError, resolveSerial } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
@@ -51,6 +52,8 @@ function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
   };
 }
 
+const GO_TOOLS = new Set(['inspector_modules', 'inspector_classes', 'inspector_methods', 'inspector_heap_find']);
+
 /** device: {serial} mutable de este proceso (inspector_device use lo cambia); sin serial se autodetecta en el primer uso. */
 export function createServer({ serial, readOnly = false, verify = true, recipes = null, device = { serial: serial ?? null } } = {}) {
   const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
@@ -60,7 +63,8 @@ export function createServer({ serial, readOnly = false, verify = true, recipes 
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
       try {
-        return { content: [{ type: 'text', text: JSON.stringify(compact(await t.run(args, ctx))) }] };
+        const r = await t.run(args, ctx);
+        return { content: [{ type: 'text', text: JSON.stringify(compact(GO_TOOLS.has(t.name) ? withGoHint(r) : r)) }] };
       } catch (e) {
         const msg = e instanceof InspectorError ? e.message : `error interno: ${e?.message ?? e}`;
         return { isError: true, content: [{ type: 'text', text: msg }] };
