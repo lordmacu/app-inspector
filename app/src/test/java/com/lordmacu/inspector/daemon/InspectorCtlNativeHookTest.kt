@@ -16,6 +16,11 @@ class InspectorCtlNativeHookTest {
             "native-hook com.x set libfoo.so +0x10 --dump x2=>+12:256",
             InspectorCtl.nativeHookLine(listOf("native-hook", "com.x", "set", "libfoo.so", "+0x10", "--dump", "x2%3D%3E%2B12%3A256")),
         )
+        // offset base: x0+0xc10->+0:256 (ctl.ps1 codifica también el '+')
+        assertEquals(
+            "native-hook com.x set libfoo.so +0x10 --dump x0+0xc10->+0:256",
+            InspectorCtl.nativeHookLine(listOf("native-hook", "com.x", "set", "libfoo.so", "+0x10", "--dump", "x0%2B0xc10%2D%3E%2B0%3A256")),
+        )
         // el dump viejo sin codificar sigue igual
         assertEquals(
             "native-hook com.x set libfoo.so +0x10 --dump x0:32",
@@ -24,7 +29,7 @@ class InspectorCtlNativeHookTest {
     }
 
     @Test fun `un dump que tras decodificar sale de la gramatica se rechaza y no se arma linea`() {
-        for (bad in listOf("x0:8%20--hw", "x0:8%0Ax1", "x2-%3E%2Bzz%3A8"))
+        for (bad in listOf("x0:8%20--hw", "x0:8%0Ax1", "x2-%3E%2Bzz%3A8", "x0%2B0x10"))
             assertThrows(bad, IllegalArgumentException::class.java) {
                 InspectorCtl.nativeHookLine(listOf("native-hook", "com.x", "set", "libfoo.so", "+0x10", "--dump", bad))
             }

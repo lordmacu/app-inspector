@@ -50,6 +50,7 @@ void nativeTlsEmit(const void* ssl, bool outgoing, const void* p, size_t n) noex
     static const int ids[2] = {findVirtual(kNetTlsNativeReadName), findVirtual(kNetTlsNativeWriteName)};
     int id = ids[outgoing ? 1 : 0];
     if (id < 0 || hooksUnavailable(static_cast<uint16_t>(id))) return;
+    HookFrameBusy busy;  // corre en el gancho de SSL (sin tBusy): un native-hook inline no reescribe esta trama
     std::vector<uint8_t>& f = hookFrameBuf();  // bufer thread_local del hilo (mismo invariante de orden que el motor)
     size_t cap = hookValueCap(currentMaxBytes(), 1, kHookRingBytes);
     buildNativeTlsFrame(f, hookNowNanos(), static_cast<uint32_t>(gettid()), static_cast<uint16_t>(id), outgoing,

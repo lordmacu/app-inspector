@@ -399,6 +399,7 @@ void stateOnFieldModification(jvmtiEnv* ti, JNIEnv* jni, jmethodID m, jlocation,
     return;
   }
   uint64_t now = nowNs();
+  HookFrameBusy busy;
   std::vector<uint8_t>& f = hookFrameBuf();
   bool anyFull = false;  // el mismo campo lo pueden vigilar varias: si alguna es --full, la trama lleva el valor completo
   for (const FieldRef& r : refs) anyFull = anyFull || r.full;

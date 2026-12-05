@@ -101,14 +101,30 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
       for (size_t i = from; i + 1 < t.size(); i++) if (t[i + 1] == '>' && (t[i] == '-' || t[i] == '=')) return i;
       return std::string_view::npos;
     };
+    // "+0xHEX" o "+decimal" -> v (<= INT64_MAX); lo usan el offset base y los saltos
+    auto parseOff = [](std::string_view h, uint64_t& v) {
+      v = 0;
+      bool ok = h.size() >= 2 && h[0] == '+';
+      if (ok && h.size() > 3 && h[1] == '0' && (h[2] == 'x' || h[2] == 'X')) ok = hexU64(h.substr(3), v);
+      else if (ok && h.size() <= 19) { for (char c : h.substr(1)) { if (c < '0' || c > '9') { ok = false; break; } v = v * 10 + (c - '0'); } }
+      else ok = false;
+      return ok && v <= INT64_MAX;
+    };
     size_t arrow = nextArrow(head, 0);
     std::string_view regS = head.substr(0, arrow);
+    uint64_t base = 0;
+    size_t plus = regS.find('+');  // REG+OFF: offset base antes de la primera flecha
+    if (plus != std::string_view::npos) {
+      if (!parseOff(regS.substr(plus), base)) { err = "offset base no numérico (usa x0+0xHEX o x0+decimal)"; return false; }
+      if (colon == std::string_view::npos) { err = "el offset base REG+OFF necesita :bytes al final (x0+0xc10->+0:256)"; return false; }
+      regS = regS.substr(0, plus);
+    }
     const char* rangeMsg = maxReg > kNhookMaxReg ? "registro fuera de rango (x0..x30, sp, pc)" : "registro fuera de rango (x0..x7)";
     uint8_t reg = 0;
     if (maxReg >= 32 && (regS == "sp" || regS == "SP")) reg = 31;
     else if (maxReg >= 32 && (regS == "pc" || regS == "PC")) reg = 32;
     else {
-      if (regS.size() < 2 || (regS[0] != 'x' && regS[0] != 'X')) { err = maxReg > kNhookMaxReg ? "registro invÃ¡lido (usa x0..x30, sp, pc)" : "registro invÃ¡lido (usa x0..x7)"; return false; }
+      if (regS.size() < 2 || (regS[0] != 'x' && regS[0] != 'X')) { err = maxReg > kNhookMaxReg ? "registro inválido (usa x0..x30, sp, pc)" : "registro inválido (usa x0..x7)"; return false; }
       regS.remove_prefix(1);
       if (regS.size() > 2) { err = rangeMsg; return false; }
       unsigned v = 0;
@@ -118,7 +134,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     }
     std::vector<DumpHop> hops;
     if (arrow != std::string_view::npos) {
-      if (colon == std::string_view::npos) { err = "la flecha -> o => necesita :bytes al final (x2->+0xc10:256)"; return false; }
+      if (colon == std::string_view::npos) { err = "la flecha -> o => necesita :bytes al final (x0+0xc10->+0:256)"; return false; }
       std::string_view rest = head.substr(arrow);
       while (!rest.empty()) {  // rest empieza siempre en "->" o "=>"
         uint8_t w = rest[0] == '=' ? 4 : 8;
@@ -129,25 +145,21 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
         if (h.empty()) { err = "salto vacío tras la flecha (usa ->+OFFSET)"; return false; }
         if (hops.size() >= 4) { err = "más de 4 saltos encadenados"; return false; }
         uint64_t v = 0;
-        bool ok = h.size() >= 2 && h[0] == '+';
-        if (ok && h.size() > 3 && h[1] == '0' && (h[2] == 'x' || h[2] == 'X')) ok = hexU64(h.substr(3), v);
-        else if (ok && h.size() <= 19) { for (char c : h.substr(1)) { if (c < '0' || c > '9') { ok = false; break; } v = v * 10 + (c - '0'); } }
-        else ok = false;
-        if (!ok || v > INT64_MAX) { err = "offset de salto no numérico (usa +0xHEX o +decimal)"; return false; }
+        if (!parseOff(h, v)) { err = "offset de salto no numérico (usa +0xHEX o +decimal)"; return false; }
         hops.push_back({static_cast<int64_t>(v), w});
       }
     }
     uint16_t bytes = 0;
     if (colon != std::string_view::npos) {
       std::string_view bS = tok.substr(colon + 1);
-      if (bS.empty() || bS.size() > 4) { err = "tamaÃ±o de deref invÃ¡lido"; return false; }
+      if (bS.empty() || bS.size() > 4) { err = "tamaño de deref inválido"; return false; }
       uint32_t b = 0;
-      for (char c : bS) { if (c < '0' || c > '9') { err = "tamaÃ±o de deref no numÃ©rico"; return false; } b = b * 10 + (c - '0'); }
-      if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 8192 bytes"; return false; }
+      for (char c : bS) { if (c < '0' || c > '9') { err = "tamaño de deref no numérico"; return false; } b = b * 10 + (c - '0'); }
+      if (b > kNhookMaxDeref) { err = "deref de más de 8192 bytes"; return false; }
       bytes = static_cast<uint16_t>(b);
     }
-    if (!hops.empty() && bytes == 0) { err = "con saltos hace falta :bytes mayor que 0 (x2->+8:16)"; return false; }
-    out.push_back({reg, std::move(hops), bytes});
+    if ((!hops.empty() || plus != std::string_view::npos) && bytes == 0) { err = "con saltos u offset base hace falta :bytes mayor que 0 (x2->+8:16)"; return false; }
+    out.push_back({reg, std::move(hops), bytes, static_cast<int64_t>(base)});
     if (out.size() > 32) { err = "demasiados registros"; return false; }
     if (comma == std::string_view::npos) break;
   }
@@ -177,7 +189,7 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
     out += it.head;
     const DumpReg& dr = *it.dr;
     if (dr.bytes == 0) continue;
-    uint64_t a = it.v;
+    uint64_t a = it.v + static_cast<uint64_t>(dr.base);  // REG+OFF: el valor arranca en reg + base
     bool ok = true;
     for (const DumpHop& hp : dr.hops) {  // deref del valor actual (8 o 4 B, cero-extendido) y luego + OFF
       uint64_t p = 0;  // little-endian: los w bajos de p son lo leido
@@ -213,29 +225,37 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
   return out;
 }
 
+std::string nhookDefName(int id, const std::string& desc, const std::string& dumpSpec) {
+  // sin tope propio: parseDumpSpec ya acota el spec (<= 32 registros, ~4 KB) y descOf la desc (< 320); un tope aqui cortaria el
+  // nombre y dejaria de ser la misma cadena que devuelve list
+  std::string n = "nhook#" + std::to_string(id) + " " + desc;
+  if (!dumpSpec.empty()) n += " [" + dumpSpec + "]";
+  return n;
+}
+
 NhookLoc parseLoc(std::string_view loc) {
   NhookLoc r;
   if (loc.size() >= 3 && loc[0] == '+' && loc[1] == '0' && (loc[2] == 'x' || loc[2] == 'X')) {
     r.kind = NhookLocKind::ModuleOffset;
     r.ok = hexU64(loc.substr(3), r.value);
-    if (!r.ok) r.err = "offset invÃ¡lido";
+    if (!r.ok) r.err = "offset inválido";
     return r;
   }
-  if (loc.size() >= 2 && loc[0] == '+') {  // "+1234" (hex implÃ­cito)
+  if (loc.size() >= 2 && loc[0] == '+') {  // "+1234" (hex implícito)
     r.kind = NhookLocKind::ModuleOffset;
     r.ok = hexU64(loc.substr(1), r.value);
-    if (!r.ok) r.err = "offset invÃ¡lido";
+    if (!r.ok) r.err = "offset inválido";
     return r;
   }
   if (loc.size() >= 2 && loc[0] == '0' && (loc[1] == 'x' || loc[1] == 'X')) {
     r.kind = NhookLocKind::Absolute;
     r.ok = hexU64(loc.substr(2), r.value);
-    if (!r.ok) r.err = "direcciÃ³n invÃ¡lida";
+    if (!r.ok) r.err = "dirección inválida";
     return r;
   }
   r.kind = NhookLocKind::Pattern;
   r.ok = parseHexPattern(loc, r.pattern);
-  if (!r.ok) r.err = "patrÃ³n invÃ¡lido (1..64 bytes hex)";
+  if (!r.ok) r.err = "patrón inválido (1..64 bytes hex)";
   return r;
 }
 
@@ -266,10 +286,10 @@ std::string nhookAddrProblem(std::string_view maps, uint64_t addr, bool hw, uint
   char hex[20];
   std::snprintf(hex, sizeof hex, "0x%llx", static_cast<unsigned long long>(addr));
   if (align > 1 && addr % align != 0)
-    return std::string("la direcciÃ³n ") + hex + " no estÃ¡ alineada a " + std::to_string(align) +
-           " bytes: cae a mitad de una instrucciÃ³n y engancharla romperÃ­a la app";
+    return std::string("la dirección ") + hex + " no está alineada a " + std::to_string(align) +
+           " bytes: cae a mitad de una instrucción y engancharla rompería la app";
   if (!rangeExecutable(maps, addr, hw ? align : kNhookPatchBytes))
-    return std::string("la direcciÃ³n ") + hex + (hw ? " no cae en una regiÃ³n ejecutable"
+    return std::string("la dirección ") + hex + (hw ? " no cae en una región ejecutable"
                                                     : " no tiene 16 bytes ejecutables seguidos (los que se reescriben)");
   return "";
 }

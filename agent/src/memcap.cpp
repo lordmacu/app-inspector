@@ -58,6 +58,7 @@ void cap(const void* s, size_t n) {
   if (!looksLikeHttp(p, n)) return;
   tIn = true;
   try {
+    HookFrameBusy busy;  // un native-hook inline sobre memcpy/malloc no reescribe la trama a medio armar
     std::vector<uint8_t>& f = hookFrameBuf();
     WireWriter w(f);
     w.begin(MSG_HOOK);
