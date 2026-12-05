@@ -814,6 +814,48 @@ class DaemonLogicTest {
         assertEquals("77", sh.cmds.single { it.contains("attach-agent") }[3])
     }
 
+    /** El eco de `am start` con un componente "ErrorActivity"/"ExceptionHandler" no es un rechazo: el bind sigue (sin attach tardío). */
+    @Test fun physicalBindNotRefusedByComponentNameContainingError() {
+        val sh = physical("1", over = {
+            when {
+                it[0] == "getprop" && it[1] == "ro.build.version.sdk" -> ShellResult(0, "31\n")
+                it[0] == "am" && it.getOrNull(2) == "--attach-agent-bind" -> ShellResult(0, "Starting: Intent { cmp=com.x/.ErrorActivity ExceptionHandler }")
+                else -> null
+            }
+        })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue(sh.cmds.none { it.contains("attach-agent") })
+        // un rechazo real (línea que empieza por Exception) sí cae al attach tardío
+        val bad = physical("1", over = {
+            when {
+                it[0] == "getprop" && it[1] == "ro.build.version.sdk" -> ShellResult(0, "31\n")
+                it[0] == "am" && it.getOrNull(2) == "--attach-agent-bind" -> ShellResult(0, "Starting: Intent { cmp=com.x/.Main }\nException occurred while executing 'start':\n")
+                else -> null
+            }
+        })
+        assertEquals("ok 77", daemon(bad, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertEquals("77", bad.cmds.single { it.contains("attach-agent") }[3])
+    }
+
+    private val ECHO = "Starting: Intent { cmp=com.x/.ErrorActivity }"
+
+    /** Un launcher llamado ErrorActivity: el eco exitoso de `am start` no es un rechazo (emulador/wrap, am start sin bind, attach-agent). */
+    @Test fun emulatorAmStartEchoWithErrorComponentIsNotRefused() {
+        val p = pidof("", "77\n")
+        val sh = FakeShell { p(it) ?: if (it[0] == "cat") ShellResult(0, "0: 00 @inspector.77\n") else if (it[0] == "am") ShellResult(0, ECHO) else happy(it) }
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
+    @Test fun physicalLateAttachAmStartEchoWithErrorComponentIsNotRefused() {
+        val sh = physical("0", over = { if (it[0] == "am") ShellResult(0, ECHO) else null })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
+    @Test fun physicalAttachAgentEchoWithErrorComponentIsNotRefused() {
+        val sh = physical("0", over = { if (it.contains("attach-agent")) ShellResult(0, ECHO) else null })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+    }
+
     @Test fun nativelibDirUnresolvedErrors() {
         // dumpsys sin libdir ni ABI mapeable → err nativelib-dir, sin am start ni attach
         val noDir = physical("1", over = { if (it[0] == "dumpsys") ShellResult(0, "primaryCpuAbi=null secondaryCpuAbi=null\n") else null })

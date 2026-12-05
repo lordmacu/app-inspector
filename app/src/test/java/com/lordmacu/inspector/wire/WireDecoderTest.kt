@@ -231,6 +231,11 @@ class WireDecoderTest {
         assertEquals(ReplyStatus(7, 0, 3, 16, "ok"), m)
     }
 
+    @Test fun replyStatusWithTrailingCursor() {  // cola opcional: u32 = hasta dónde llegó un recorrido recortado (scannedTo)
+        val m = WireDecoder.decode(body("1c000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b a00f0000"))
+        assertEquals(ReplyStatus(7, 5, 0, 16, "ok", 4000), m)
+    }
+
     @Test fun agentCapsGolden() {
         assertEquals(AgentCaps(3), WireDecoder.decode(body("05000000 0b 03000000")))
     }

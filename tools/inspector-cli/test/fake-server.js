@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PKG = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const KNOWN = ['screen', 'ui', 'launch', 'mapping', 'apps', 'trace', 'events', 'net', 'net-get', 'get', 'methods', 'call', 'allow-call',
-  'sessions', 'find-value', 'heap-text', 'captures', 'capture-get', 'heap', 'object', 'statics', 'referrers', 'bp', 'rule', 'net-rule', 'iv',
-  'summary', 'bookmarks', 'taps', 'profile', 'jank', 'diff', 'exceptions', 'follow', 'state', 'state-history', 'state-search'];
+  'sessions', 'find-value', 'heap-text', 'captures', 'capture-get', 'heap', 'object', 'statics', 'referrers', 'pin', 'unpin', 'bp', 'rule', 'net-rule', 'iv',
+  'capture', 'summary', 'bookmarks', 'taps', 'profile', 'jank', 'diff', 'exceptions', 'follow', 'state', 'state-history', 'state-search', 'state-value', 'read',
+  'net-pin', 'net-capture-rule', 'snapshot', 'shot', 'ui-tap', 'ui-input', 'native-hook'];
 const REAL_PHASE3 = ['screen', 'ui', 'launch', 'mapping']; // el servidor real solo hace split(' ') con estos
 const VERSION_TOKEN = /^[A-Za-z0-9._+%-]{1,200}$/;
 
@@ -62,8 +63,9 @@ export async function startFakeServer(opts = {}) {
     peerUid: opts.peerUid ?? 2000, allowedUids: new Set(opts.allowedUids ?? [0, 2000, 10123]),
   };
   const readTimeoutMs = opts.readTimeoutMs ?? 10_000;
-  const reply = (cmd) => server.dyn?.(cmd) ?? server.replies?.[cmd] ?? readFileSync(path.join(here, 'data', 'replies', `${cmd}.json`), 'utf8');
-  const ok = (j) => `ok ${Buffer.byteLength(j)}\n${j}`;
+  const reply = (cmd, t) => server.dyn?.(cmd, t) ?? server.replies?.[cmd] ?? readFileSync(path.join(here, 'data', 'replies', `${cmd}.json`), 'utf8');
+  // respuesta binaria (p. ej. el PNG de `shot`): va como Buffer tras el encabezado sin pasar por utf8
+  const ok = (j) => Buffer.isBuffer(j) ? Buffer.concat([Buffer.from(`ok ${j.length}\n`), j]) : `ok ${Buffer.byteLength(j)}\n${j}`;
 
   const srv = net.createServer((sock) => {
     server.conns++;
@@ -109,7 +111,7 @@ export async function startFakeServer(opts = {}) {
         const bl = cmd === 'net-rule' ? t.indexOf('--body-len') : -1; // el cuerpo de la regla viaja tras la línea
         if (cmd === 'mapping') need = Number(t[3]);
         else if (bl > 0) { need = Number(t[bl + 1]); bodyCmd = cmd; }
-        else { finish(ok(reply(cmd))); return; }
+        else { finish(ok(reply(cmd, t))); return; }
       }
       if (need >= 0 && buf.length >= need) {
         server.bodies.push(buf.subarray(0, need));

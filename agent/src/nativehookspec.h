@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -10,14 +11,34 @@ namespace insp {
 // Piezas PURAS (sin Dobby/JVMTI/android) del enganche nativo arbitrario, con tests en agent_tests.
 
 constexpr size_t kNhookMaxPattern = 64;   // bytes del patron (1..64)
-constexpr uint16_t kNhookMaxDeref = 256;  // bytes derefeados por registro (tope)
+constexpr uint16_t kNhookMaxDeref = 8192;  // bytes derefeados por registro (tope)
+constexpr size_t kDumpCap = 16 * 1024;     // tope del texto completo del volcado de un evento (inline y hw)
 constexpr uint8_t kNhookMaxReg = 7;       // registros por defecto (sin --dump) y tope del parser si no se indica otro: x0..x7
 constexpr uint8_t kNhookMaxRegHw = 32;  // tope real de inline (DobbyInstrument) y hw: x0..x30, sp=31, pc=32
 constexpr size_t kNhookSlots = 8;         // ganchos nativos concurrentes
 
-// Un registro a volcar: `reg` en 0..7 (x0..x7), `bytes` en 0..256 (0 = solo el valor del registro).
+// Ids de cable de los ganchos nativos; fuera del rango de los dinamicos (0x4000..) y de la tabla fija.
+constexpr uint16_t kNativeHookWireBase = 0x6000;
+
+// Id de cable de la ranura `slot` en su armado numero `arm`: cada armado estrena id. El emisor manda los HOOK_DEF nuevos
+// delante de lo que sigue en los rings/pend, asi que un HOOK del armado anterior aun en cola llega DESPUES de la definicion
+// nueva; con el mismo id el cliente lo atribuia al dump nuevo. (id - base) % kNhookSlots == slot.
+// shortcut: el id se repite cada 512 armados de la misma ranura (0x6000..0x6FFF); de sobra para que no quede nada en cola.
+inline uint16_t nhookWireId(size_t slot, uint32_t arm) {
+  return static_cast<uint16_t>(kNativeHookWireBase + (arm % (0x1000 / kNhookSlots)) * kNhookSlots + slot);
+}
+
+// Un registro a volcar: `reg` (x0..x7 inline por defecto; hasta x30/sp/pc en hw), `hops` = saltos encadenados
+// (xN->+OFF=>+OFF: cada salto DEREFERENCIA el valor actual (lee w bytes: 8 con `->`, 4 con `=>`) y al puntero leido le
+// suma OFF; ese es el nuevo valor; vacio = sin saltos),
+// `bytes` = cuantos leer al final en el valor tras el ultimo salto (0 = solo el valor del registro).
+struct DumpHop {
+  int64_t off;
+  uint8_t w;  // ancho del deref: 8 (`->`, puntero nativo) o 4 (`=>`, referencia comprimida de ART, cero-extendida)
+};
 struct DumpReg {
   uint8_t reg;
+  std::vector<DumpHop> hops;
   uint16_t bytes;
 };
 
@@ -25,10 +46,20 @@ struct DumpReg {
 // con un caracter que no es hex, o de mas de 64 bytes. No admite el prefijo "0x".
 bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out);
 
-// "x0:32,x1:16" -> [{0,32},{1,16}]; "x0" (sin :n) = solo el valor del registro (bytes 0). Vacio = x0..x7 sin deref.
-// false (con el motivo en `err`) si un registro no es x0..x7, un deref pasa de 256, o la sintaxis no cuadra.
+// "x0:32,x1:16" -> [{0,32},{1,16}]; "x0" (sin :n) = solo el valor del registro (bytes 0); "x2->+0x10=>+0:64" = cadena de
+// hasta 4 saltos (cada salto lee el valor actual: 8 B con ->, 4 B con =>, y suma OFF) y luego :bytes en el valor final
+// (obligatorio y > 0 con saltos). Vacio = x0..x7 sin deref.
+// false (con el motivo en `err`) si un registro no es x0..x7, un deref pasa de 8192, o la sintaxis no cuadra.
 // `maxReg` = mayor registro admitido (kNhookMaxReg = x0..x7; kNhookMaxRegHw acepta xN hasta 30, sp y pc: lo usan inline y hw).
 bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg = kNhookMaxReg);
+
+// Texto del volcado de un evento ("x0=0x.. x1=0x..=[hex] x2=0x..=[?]"), siempre <= kDumpCap. `regVal(reg, v)` da el valor
+// del registro (false = saltarlo); `readMem(addr, out, n)` tiene la firma de safeRead (devuelve cuantos bytes leyo).
+// Cada salto de `hops` lee w B en el valor, los cero-extiende y suma OFF; si no se leen w, `=[?]` y no se sigue.
+// Presupuesto: primero se reservan los escalares de TODOS los registros (y 12 caracteres de marca por deref); los bytes
+// de cada deref salen en orden de lo que sobra. El deref que no cabe se recorta y acaba en `...+N]` (N = bytes omitidos).
+std::string formatDump(const std::vector<DumpReg>& spec, const std::function<bool(uint8_t, uint64_t&)>& regVal,
+                       const std::function<size_t(uint64_t, uint8_t*, size_t)>& readMem);
 
 enum class NhookLocKind : uint8_t { Pattern, Absolute, ModuleOffset };
 struct NhookLoc {

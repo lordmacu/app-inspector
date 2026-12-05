@@ -294,6 +294,17 @@ TEST_CASE("parseMemCmd: MODULES y NATIVE_READ") {
   CHECK_FALSE(parseMemCmd(CMD_NATIVE_READ, r, 15, c));
 }
 
+TEST_CASE("parseMemCmd: HANDLE_READ") {
+  MemCmd c;
+  // reqId 1, handle 0x1234, offset 0x40, len 0x1000
+  uint8_t r[20] = {1, 0, 0, 0, 0x34, 0x12, 0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0x10, 0, 0};
+  REQUIRE(parseMemCmd(CMD_HANDLE_READ, r, 20, c));
+  CHECK(c.handle == 0x1234);
+  CHECK(c.from == 0x40);
+  CHECK(c.max == 0x1000);
+  CHECK_FALSE(parseMemCmd(CMD_HANDLE_READ, r, 19, c));  // trama corta
+}
+
 TEST_CASE("parseMemCmd: NATIVE_FIND") {
   MemCmd c;
   // reqId 1, max 5, modulo "lib" (u32 3), patron de 2 bytes
@@ -305,4 +316,32 @@ TEST_CASE("parseMemCmd: NATIVE_FIND") {
   CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, ok, sizeof ok - 1, c));
   uint8_t empty[] = {1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0};  // patron de largo 0
   CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, empty, sizeof empty, c));
+}
+
+TEST_CASE("parseMemCmd: PIN (modo 1 fijar, 2 soltar, 3 soltar todos)") {
+  MemCmd c;
+  uint8_t p[] = {1, 0, 0, 0, 1, 0x34, 0x12, 0, 0, 0, 0, 0, 0};
+  REQUIRE(parseMemCmd(CMD_PIN, p, sizeof p, c));
+  CHECK(c.flags == 1);
+  CHECK(c.handle == 0x1234);
+  p[4] = 3;
+  CHECK(parseMemCmd(CMD_PIN, p, sizeof p, c));
+  p[4] = 4;
+  CHECK_FALSE(parseMemCmd(CMD_PIN, p, sizeof p, c));
+  uint8_t z[] = {1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0};
+  CHECK_FALSE(parseMemCmd(CMD_PIN, z, sizeof z, c));  // unpin con handle 0 no vale: solo el modo 3 suelta todos
+  z[4] = 1;
+  CHECK_FALSE(parseMemCmd(CMD_PIN, z, sizeof z, c));
+  z[4] = 3;
+  CHECK(parseMemCmd(CMD_PIN, z, sizeof z, c));
+  p[4] = 1;
+  CHECK_FALSE(parseMemCmd(CMD_PIN, p, sizeof p - 1, c));
+}
+
+TEST_CASE("REPLY_STATUS: cursor opcional como cola u32 (scannedTo); sin cursor la trama de siempre") {
+  std::vector<uint8_t> a, b;
+  { insp::WireWriter w(a); insp::writeReplyStatus(w, 7, 5, 0, 16, "ok"); }
+  { insp::WireWriter w(b); insp::writeReplyStatus(w, 7, 5, 0, 16, "ok", 4000); }
+  CHECK(a == hex("18000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b"));
+  CHECK(b == hex("1c000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b a00f0000"));
 }

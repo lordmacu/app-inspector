@@ -43,3 +43,15 @@ test('el tema estado-en-vivo existe, resuelve y las instrucciones nombran inspec
   assert.match(await readTopic('estado-en-vivo'), /Vigilar campos/);
   assert.match(INSTRUCTIONS, /inspector_state/); assert.match(INSTRUCTIONS, /estado-en-vivo/);
 });
+
+test('tema panel y línea de INSTRUCTIONS', async () => {
+  assert.ok(TOPICS.panel);
+  assert.match(await readTopic('panel'), /inspector_panel/);
+  assert.match(INSTRUCTIONS, /Panel web: .*inspector_panel.*127\.0\.0\.1.*inspector_help panel/);
+});
+
+test('estado y estado-en-vivo se distinguen en el índice y en INSTRUCTIONS', () => {
+  assert.match(TOPICS.estado.summary, /no es el estado en vivo de la app.*estado-en-vivo/);
+  assert.match(TOPICS['estado-en-vivo'].summary, /^estado en vivo de la app:/);
+  assert.match(INSTRUCTIONS, /NO es el estado en vivo de la app/);
+});

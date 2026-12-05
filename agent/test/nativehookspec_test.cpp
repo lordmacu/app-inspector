@@ -1,6 +1,9 @@
 #include "doctest.h"
 #include "nativehookspec.h"
 
+#include <cstring>
+#include <map>
+
 using namespace insp;
 
 TEST_CASE("parseHexPattern: válido, espacios, impar, no-hex, tope") {
@@ -42,12 +45,12 @@ TEST_CASE("parseDumpSpec: vacío = x0..x7, lista, deref, errores") {
   CHECK(out[0].reg == 3);
   CHECK(out[0].bytes == 0);
 
-  CHECK(parseDumpSpec("x0:256", out, err));  // tope de deref
-  CHECK(out[0].bytes == 256);
+  CHECK(parseDumpSpec("x0:8192", out, err));  // tope de deref
+  CHECK(out[0].bytes == 8192);
 
   CHECK_FALSE(parseDumpSpec("x8:16", out, err));   // registro fuera de rango
   CHECK_FALSE(parseDumpSpec("y0:16", out, err));   // no es xN
-  CHECK_FALSE(parseDumpSpec("x0:257", out, err));  // deref > 256
+  CHECK_FALSE(parseDumpSpec("x0:8193", out, err));  // deref > 8192
   CHECK_FALSE(parseDumpSpec("x0:", out, err));     // deref vacío
 }
 
@@ -126,6 +129,55 @@ TEST_CASE("parseDumpSpec modo hardware: x0..x30, sp, pc") {
   CHECK_FALSE(parseDumpSpec("x10", out, err));
 }
 
+TEST_CASE("parseDumpSpec: deref encadenado xN->+OFF->+OFF:bytes") {
+  std::vector<DumpReg> out;
+  std::string err;
+  CHECK(parseDumpSpec("x2->+0xc10:256", out, err, kNhookMaxRegHw));
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].reg == 2);
+  REQUIRE(out[0].hops.size() == 1);
+  CHECK(out[0].hops[0].off == 0xc10);
+  CHECK(out[0].hops[0].w == 8);
+  CHECK(out[0].bytes == 256);
+
+  CHECK(parseDumpSpec("x0->+12->+0:64,x24,x0:256", out, err, kNhookMaxRegHw));
+  REQUIRE(out.size() == 3);
+  REQUIRE(out[0].hops.size() == 2);
+  CHECK(out[0].hops[0].off == 12);
+  CHECK(out[0].hops[1].off == 0);
+  CHECK(out[0].bytes == 64);
+  CHECK(out[1].reg == 24);
+  CHECK(out[1].hops.empty());
+  CHECK(out[1].bytes == 0);
+  CHECK(out[2].hops.empty());
+  CHECK(out[2].bytes == 256);
+
+  CHECK(parseDumpSpec("x0->+1->+2->+3->+4:8", out, err, kNhookMaxRegHw));
+  CHECK(out[0].hops.size() == 4);
+
+  CHECK(parseDumpSpec("x2=>+12:16,x3->+0x10=>+0:32", out, err, kNhookMaxRegHw));
+  REQUIRE(out.size() == 2);
+  CHECK(out[0].hops[0].w == 4);
+  CHECK(out[0].hops[0].off == 12);
+  REQUIRE(out[1].hops.size() == 2);
+  CHECK(out[1].hops[0].w == 8);
+  CHECK(out[1].hops[1].w == 4);
+  CHECK_FALSE(parseDumpSpec("x2->+8:0", out, err, kNhookMaxRegHw));
+  CHECK(err.find(":bytes") != std::string::npos);
+  CHECK_FALSE(parseDumpSpec("x2=>+8", out, err, kNhookMaxRegHw));
+  CHECK_FALSE(parseDumpSpec("x2=>+1->+2=>+3->+4=>+5:8", out, err, kNhookMaxRegHw));
+  CHECK(err.find("4 saltos") != std::string::npos);
+
+  CHECK_FALSE(parseDumpSpec("x2->+0xc10", out, err, kNhookMaxRegHw));
+  CHECK(err.find("flecha") != std::string::npos);
+  CHECK_FALSE(parseDumpSpec("x0->:256", out, err, kNhookMaxRegHw));
+  CHECK(err.find("vac") != std::string::npos);
+  CHECK_FALSE(parseDumpSpec("x2->+zz:256", out, err, kNhookMaxRegHw));
+  CHECK(err.find("offset") != std::string::npos);
+  CHECK_FALSE(parseDumpSpec("x0->+1->+2->+3->+4->+5:8", out, err, kNhookMaxRegHw));
+  CHECK(err.find("4 saltos") != std::string::npos);
+}
+
 TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecutable") {
   CHECK(nhookAddrProblem(kMaps, 0x1000, false, 4).empty());
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 4).find("alineada") != std::string::npos);  // a mitad de instrucción arm64
@@ -134,4 +186,110 @@ TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecu
   CHECK(nhookAddrProblem(kMaps, 0x1ffc, true, 4).empty());         // hw no reescribe: basta la instrucción
   CHECK_FALSE(nhookAddrProblem(kMaps, 0x2000, true, 4).empty());   // no ejecutable
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 1).empty());        // x86_64: longitud variable, no se puede exigir
+}
+
+namespace {
+// Memoria falsa por direccion: lo no mapeado devuelve 0 bytes; el byte en `a` vale (a & 0xff) salvo en `ptrs` (punteros de 8 B).
+struct FakeMem {
+  std::map<uint64_t, uint64_t> ptrs;
+  uint64_t unmappedFrom = ~0ULL;
+  uint64_t clipAt = ~0ULL;       // la memoria legible acaba aqui: una lectura que la cruza devuelve solo lo que cabe
+  mutable size_t maxN = 0;       // mayor lectura pedida (distinta de los saltos de 8 B)
+  size_t operator()(uint64_t a, uint8_t* out, size_t n) const {
+    if (a >= unmappedFrom || a >= clipAt) return 0;
+    if (n != 8 && n > maxN) maxN = n;
+    if (a + n > clipAt) n = static_cast<size_t>(clipAt - a);
+    auto it = ptrs.find(a);
+    if (it != ptrs.end() && (n == 8 || n == 4)) { std::memcpy(out, &it->second, n); return n; }  // n == 4: solo la mitad baja
+    for (size_t i = 0; i < n; i++) out[i] = static_cast<uint8_t>((a + i) & 0xff);
+    return n;
+  }
+};
+std::function<bool(uint8_t, uint64_t&)> regsOf(std::map<uint8_t, uint64_t> m) {
+  return [m](uint8_t r, uint64_t& v) { auto it = m.find(r); if (it == m.end()) return false; v = it->second; return true; };
+}
+}  // namespace
+
+TEST_CASE("formatDump: sintaxis vieja igual que antes") {
+  std::vector<DumpReg> spec{{0, {}, 4}, {3, {}, 0}};
+  FakeMem mem;
+  CHECK(formatDump(spec, regsOf({{0, 0x1fe}, {3, 0x2a}}), mem) == "x0=0x1fe=[feff0001] x3=0x2a");
+  mem.unmappedFrom = 0x100;
+  CHECK(formatDump(spec, regsOf({{0, 0x1fe}, {3, 0x2a}}), mem) == "x0=0x1fe=[?] x3=0x2a");
+}
+
+TEST_CASE("formatDump: cadena de saltos lee la memoria final; salto no mapeado corta con [?") {
+  FakeMem mem;
+  mem.ptrs[0x1000] = 0x4ff0;  // deref de x2 = 0x4ff0, + 0x10 -> 0x5000
+  mem.ptrs[0x5000] = 0x6000;  // deref de 0x5000 = 0x6000, + 0 -> 0x6000
+  std::vector<DumpReg> spec{{2, {{0x10, 8}, {0, 8}}, 3}};
+  CHECK(formatDump(spec, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[000102]");  // 0x6000 -> bytes 00 01 02
+  mem.ptrs[0x5000] = 0x9000;
+  mem.unmappedFrom = 0x9000;  // el ultimo salto da un puntero al vacio: la lectura final falla
+  CHECK(formatDump(spec, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[?]");
+  FakeMem none;
+  none.unmappedFrom = 0;  // el primer salto ya no se puede leer
+  CHECK(formatDump(spec, regsOf({{2, 0x1000}}), none) == "x2=0x1000=[?]");
+}
+
+TEST_CASE("formatDump: deref grande recorta solo el deref y respeta kDumpCap") {
+  FakeMem mem;
+  std::vector<DumpReg> spec{{0, {}, 0}, {1, {}, 8192}, {2, {}, 0}, {3, {}, 0}};
+  std::string d = formatDump(spec, regsOf({{0, 1}, {1, 0x100}, {2, 2}, {3, 3}}), mem);
+  CHECK(d.size() <= kDumpCap);
+  CHECK(d.find("x0=0x1 ") == 0);
+  CHECK(d.find(" x2=0x2 x3=0x3") != std::string::npos);
+  CHECK(d.find("...+") != std::string::npos);  // 8192 B = 16384 hex + cabeceras > 16 KiB: debe recortar
+}
+
+TEST_CASE("formatDump: varios derefs que pasan de 16 KiB se recortan con marca") {
+  FakeMem mem;
+  std::vector<DumpReg> spec{{0, {}, 6000}, {1, {}, 6000}, {2, {}, 6000}, {3, {}, 0}};
+  std::string d = formatDump(spec, regsOf({{0, 0}, {1, 0}, {2, 0}, {3, 7}}), mem);
+  CHECK(d.size() <= kDumpCap);
+  CHECK(d.find("...+") != std::string::npos);
+  CHECK(d.find(" x3=0x7") != std::string::npos);
+  CHECK(d.find("x2=0x0=[") != std::string::npos);  // el ultimo deref aun cabe con marca
+}
+
+TEST_CASE("formatDump: el deref final se lee por trozos pequeños (sin buffer grande) y cruza el limite del trozo") {
+  FakeMem mem;
+  std::vector<DumpReg> spec{{0, {}, 600}};
+  std::string d = formatDump(spec, regsOf({{0, 0}}), std::ref(mem));
+  std::string want = "x0=0x0=[";
+  for (int i = 0; i < 600; i++) { static const char* h = "0123456789abcdef"; want.push_back(h[(i & 0xff) >> 4]); want.push_back(h[i & 0xf]); }
+  CHECK(d == want + "]");
+  CHECK(mem.maxN <= 256);
+  FakeMem cut;
+  cut.clipAt = 300;  // el segundo trozo (256..511) se lee a medias: solo se emite lo leido
+  std::string c = formatDump(spec, regsOf({{0, 0}}), std::ref(cut));
+  CHECK(c == want.substr(0, 8 + 600) + "]");
+}
+
+TEST_CASE("formatDump: => lee 4 B (ref de ART, la mitad alta es basura) y suma OFF; -> lee 8 B y suma OFF") {
+  FakeMem mem;
+  mem.unmappedFrom = 0x100000000ULL;  // una lectura de 8 B con la mitad alta basura apunta al vacio: daria =[?]
+  mem.ptrs[0x1000] = 0xdeadbeef00005000ULL;  // slot: ref de 32 bits + basura arriba
+  std::vector<DumpReg> w4{{2, {{12, 4}}, 4}};
+  CHECK(formatDump(w4, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[0c0d0e0f]");  // lee en 0x5000 + 12 = 0x500c
+  std::vector<DumpReg> w8{{2, {{12, 8}}, 2}};
+  mem.ptrs[0x1000] = 0x7000;
+  CHECK(formatDump(w8, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[0c0d]");  // 0x7000 + 12 = 0x700c
+  std::vector<DumpReg> mix{{2, {{0x10, 4}, {0, 8}}, 1}};
+  mem.ptrs[0x1000] = 0xdeadbeef00004ff0ULL;
+  mem.ptrs[0x5000] = 0x6000;
+  CHECK(formatDump(mix, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[00]");  // 0x4ff0+0x10 = 0x5000 -> 0x6000
+}
+
+TEST_CASE("nhookWireId: re-armar una ranura cambia su id de cable; la ranura se recupera del id y no sale de 0x6000..0x6FFF") {
+  for (size_t slot = 0; slot < kNhookSlots; slot++)
+    for (uint32_t arm = 1; arm < 2000; arm++) {
+      uint16_t id = nhookWireId(slot, arm);
+      INFO("slot=" << slot << " arm=" << arm << " id=" << id);
+      CHECK(id >= kNativeHookWireBase);
+      CHECK(id < 0x7000);  // kStateWireBase
+      CHECK((id - kNativeHookWireBase) % kNhookSlots == slot);  // los LOGI sacan la ranura asi
+      // Un HOOK del armado anterior aun en cola no puede llevar el id del armado nuevo.
+      CHECK(nhookWireId(slot, arm + 1) != id);
+    }
 }

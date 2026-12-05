@@ -24,9 +24,10 @@ object InspectorCtl {
             "  mem <pid> --steps <archivo>: consultas de memoria directas al agente (una por lÃ­nea: histo top=N | find <firma> max=N [sub] [hash=H] | classes <firma> | open @k [field=i|nombre] [from=n] | refs @k [max=N] | alloc-start every=N ms=M | alloc-stop | methods <firma> [inherited] | call [main] [static] <clase> <mÃ©todo> <firma> [on=@k] [timeout=ms] <args> | sleep <ms>; @k = primer handle de la respuesta del paso k)\n" +
             "  ivs <pid> --steps <archivo>: intervención directa al agente (solo con 'allow intervene' en el cfg; una por línea: rule-return <clase> <método> <firma> <valor> [if=<cond>] [once] | rule-arg <clase> <método> <firma> <n> <valor> [if=<cond>] [once] | rule-clear <id> | net-rule <MÉTODO|*> <patrón> <archivo> [once] | net-rule-clear <id> | bp <clase> <método> <firma> [line=<n>] [timeout=<ms>] [once] [main] [if=<cond>] | bp-clear <id> | wait-park | resume @k|all|<parkId> [into|over|out] | frame @k [depth=<n>] | set-local @k slot=<n> [depth=<n>] <valor> | clear-all | sleep <ms>; <valor> = 99, true, null, \"texto\" (%XX), #handle; @k = parkId que guardó el wait-park del paso k; <archivo> = respuesta HTTP/1.1 completa; reglas (de valores y de red) y puntos se numeran 1, 2, ... por su tipo)\n" +
             "  bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c] | list | clear <id> | resume <parkId|all> [over|into|out] | frame <parkId> <n> | set-local <parkId> <n> <slot> <valor> | wait [--timeout s]; rule <pkg> return <Clase.método> <valor> | arg <Clase.método> <n> <valor> [--sig s] [--if c] [--once] | list | clear <id>; net-rule <pkg> <MÉTODO|%2A> <patrón> [--status n] [--header K:%20V]... [--body t | --body-file <ruta>] [--once] | list | clear <id>; iv <pkg> status | undo-all | log [--session id] [--after seq] [--limit n] | allow on|off (cambiarlo desde la PC se salta el aviso de la burbuja y queda en iv log; el texto va con %XX; necesita «Permitir intervenir» de esa app)\n" +
-            "  modules <pkg> | native-read <pkg> <módulo+0xOFF|0xADDR> <len> | native-find <pkg> <patrón-hex|texto-%XX con --text> [--text] [--module <lib.so>] [--max n] | heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
-            "  native-hook <pkg> set <módulo> <patrón-hex|0xADDR|+0xOFF> [--dump x0:32,x1:16] [--max-hits n] | list | clear <id|all>: engancha cualquier función nativa de un .so (por patrón de bytes en sus regiones ejecutables, o por dirección) y vuelca x0..x7 + la memoria apuntada; los disparos salen por 'events <pkg> --category nhook'. SET necesita «Permitir intervenir» de esa app (parchea su código); máx. 8 ganchos a la vez\n" +
-            "  apps | allow-call <pkg> on|off | trace <pkg> <sesion|live> [--after n] [--limit n] [--since-ms n] [--include p] | events <pkg> <sesion|live> [--category c] [--after n] [--limit n] | net <pkg> <sesion|live> [--url t] [--limit n] | net-get <pkg> <sesion|live> <id> [--max-body n] | get <pkg> <objetivo> | methods <pkg> <Clase> [--inherited] | call <pkg> <Clase.metodo> <args-JSON> [--on #n|Clase@hash] [--on-main] [--timeout s] [--sig firma]: API para la PC (get, call y sus argumentos van en %XX con tools/ctl.ps1). En los argumentos de call, un texto \"#12\" o \"Clase@hash\" es TEXTO para parametros String/Object; para pasar un objeto vivo usa {\"ref\":\"#12\"} o {\"ref\":\"Clase@hash\"}. Nota: el permiso allow-call se lee una vez por pedido (apagarlo a media llamada no la cancela)\n" +
+            "  modules <pkg> | native-read <pkg> <módulo+0xOFF|0xADDR> <len> | native-find <pkg> <patrón-hex|texto-%XX con --text> [--text] [--module <lib.so>] [--max n] | heap-histo <pkg> [--top n] | heap <pkg> <Clase> [--max n] [--sub] | object <pkg> <handle|Clase@hash> [--field i] [--from n] | referrers <pkg> <handle> | alloc <pkg> <seg> [--every n] | statics <pkg> <Clase> [--field i] | heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] [--after scannedTo] | capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-args] [--no-ret] [--rate n] [--off] | captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id] (con --text más nuevas primero, página siguiente = --before <next>; sin texto ascendente, --after <next>) | capture-get <pkg> <id> [--session id|live]: memoria de una app con sesión viva (texto libre codificado %XX; tools/ctl.ps1 lo codifica solo)\n" +
+            "  native-hook <pkg> set <módulo> <patrón-hex|0xADDR|+0xOFF> [--dump x0:32,x2=>+12:256] [--max-hits n] | list | clear <id|all>: engancha cualquier función nativa de un .so (por patrón de bytes en sus regiones ejecutables, o por dirección) y vuelca registros (x0..x30, sp, pc; por defecto x0..x7) + la memoria apuntada (REG:bytes, o REG(->|=>)+OFF[(->|=>)+OFF..]:bytes hasta 4 saltos: -> deref de 64 bits, => ref de ART de 32 bits, luego +OFF; máx. 8192 bytes); los disparos salen por 'events <pkg> --category nhook'. SET necesita «Permitir intervenir» de esa app (parchea su código); máx. 8 ganchos a la vez\n" +
+            "  apps | allow-call <pkg> on|off | trace <pkg> <sesion|live> [--after n] [--limit n] [--since-ms n] [--include p] | events <pkg> <sesion|live> [--category c] [--after n] [--limit n] | net <pkg> <sesion|live> [--url t] [--limit n] | net-get <pkg> <sesion|live> <id> [--max-body n] | net-pin <pkg> <sesion|live> <id> [--off] (fija la petición: no se evicta y net-get la da sin recortar) | net-capture-rule <pkg> <patrón-URL> | list | clear [patrón] (guarda req+resp completos de las URLs que casen) | get <pkg> <objetivo> | methods <pkg> <Clase> [--inherited] | call <pkg> <Clase.metodo> <args-JSON> [--on #n|Clase@hash] [--on-main] [--timeout s] [--sig firma]: API para la PC (get, call y sus argumentos van en %XX con tools/ctl.ps1). En los argumentos de call, un texto \"#12\" o \"Clase@hash\" es TEXTO para parametros String/Object; para pasar un objeto vivo usa {\"ref\":\"#12\"} o {\"ref\":\"Clase@hash\"}. Nota: el permiso allow-call se lee una vez por pedido (apagarlo a media llamada no la cancela)\n" +
+            "  ui-tap <pkg> (--view <viewId> | --id <n>) | ui-input <pkg> [--view v] [--text <%XX>] [--key back|home|recents|notifications|enter]: tocar/escribir por accesibilidad (necesita «Permitir intervenir»)\n" +
             "  screen <pkg> | ui <pkg> | snapshot <pkg> [--png] | mapping <pkg> <versiÃ³n> <mapping.txt> | sessions <pkg> | taps <pkg> <sesión|live> (toques y cambios de pantalla) | tap <pkg> <sesión|live> <n> (qué corrió tras el toque n) | find-value <pkg> <sesión|live> <texto> [--ci] (dónde salió un valor; las capturas siempre ignoran mayúsculas) | profile <pkg> <sesion|live> [--tid t] [--top n] [--app: solo código de la app (paquete = applicationId; con R8 sin mapping queda vacío), la app va primero] | jank <pkg> <sesion|live> (arbol de llamadas, tiempos y tirones del hilo principal) | anaperf <pkg> (retenciÃ³n de escritura del indexado) | app-launch <pkg> [--trace] [--main] [--native-tls] (--main: incluir el hilo principal/UI en la traza; por defecto no, evita ANR) | app-reconnect <pkg> <pid> (reconecta a un agente ya inyectado sin relanzar): consultas al Inspector (@inspector.app; necesita su servicio de accesibilidad activo)\n" +
             "  --cfg: archivo de arranque (líneas 'hook <línea>', 'inc <p>', 'exc <p>'; lo escribe 'plan'); --hooks-file: una línea de la gramática de ganchos por renglón, van con HOOKS_ADD; " +
             "--mapping: planea los ganchos de androidx (Fragment, Navigation) con el mapping.txt de R8, traduce los --include y desofusca las clases\n" +
@@ -52,6 +53,8 @@ object InspectorCtl {
             "taps" -> if (args.size == 3) query(args.joinToString(" "), 120_000) else usage()
             "tap" -> if (args.size == 4) query(args.joinToString(" "), 120_000) else usage()
             "ui" -> if (args.size == 2) query("ui ${args[1]}") else usage()
+            // Toque e inyección de texto por accesibilidad (la validación fina la hace el servidor); el --text llega %XX. Necesitan «Permitir intervenir».
+            "ui-tap", "ui-input" -> if (args.size >= 2) query(args.joinToString(" "), 15_000) else usage()
             "app-launch" -> {
                 val flags = args.drop(2)
                 val mi = flags.indexOf("--memcap")                              // --memcap <mod>: saca el par antes de validar el resto
@@ -68,14 +71,20 @@ object InspectorCtl {
             "sessions" -> if (args.size == 2) query("sessions ${args[1]}") else usage()
             "anaperf" -> if (args.size == 2) query("anaperf ${args[1]}") else usage()
             // Memoria: la validación fina (opciones, rangos) la hace el servidor. Un comando ocupa una conexión hasta 60 s; alloc, además su ventana.
-            "modules", "native-read", "native-find", "heap-histo", "heap", "object", "referrers", "statics", "heap-text", "capture", "captures", "capture-get" ->
+            "modules", "native-read", "native-find", "heap-histo", "heap", "object", "referrers", "pin", "unpin", "statics", "heap-text", "capture", "captures", "capture-get" ->
                 if (args.size >= 2) query(args.joinToString(" "), 90_000) else usage()
             // Ganchos nativos (inline-hook): set engancha por patrón/dirección, list y clear gestionan las ranuras. SET necesita «Permitir intervenir».
-            "native-hook" -> if (args.size >= 3) query(args.joinToString(" "), 90_000) else usage()
+            "native-hook" -> if (args.size >= 3) {
+                val line = try { nativeHookLine(args.toList()) } catch (e: IllegalArgumentException) { println("err ${e.message}"); exitProcess(1) }
+                query(line, 90_000)
+            } else usage()
             // API para la PC (fase 9): apps, allow-call, trace, events, net, net-get, get, methods, call. La validación la hace el servidor.
             "apps" -> if (args.size == 1) query("apps") else usage()
             "allow-call" -> if (args.size == 3) query(args.joinToString(" ")) else usage()
             "trace", "events", "net", "net-get", "methods" -> if (args.size >= 3) query(args.joinToString(" "), 120_000) else usage()
+            // Retención de red: fijar una petición o una regla de captura por patrón de URL (el patrón llega %XX de tools/ctl.ps1).
+            "net-pin" -> if (args.size >= 4) query(args.joinToString(" ")) else usage()
+            "net-capture-rule" -> if (args.size >= 3) query(args.joinToString(" ")) else usage()
             // get/call: el texto libre (objetivo, argumentos JSON, --on, --sig) llega codificado %XX desde tools/ctl.ps1; aquí se
             // decodifica y se pone entre comillas para el socket.
             "get" -> if (args.size == 3) query(apiLine(args), 120_000) else usage()
@@ -87,6 +96,15 @@ object InspectorCtl {
             else -> usage()
         }
     }
+
+    /** Línea de `native-hook`: el valor de `--dump` llega %XX desde ctl.ps1 (`->` sería una redirección en el sh) y se decodifica aquí. */
+    internal fun nativeHookLine(a: List<String>): String =
+        a.mapIndexed { i, t ->
+            if (i > 0 && a[i - 1] == "--dump") pctDecode(t).also {
+                // tras decodificar debe seguir la gramática del dump: un %20 o %0A añadiría argumentos o cortaría la línea
+                require(com.lordmacu.inspector.query.QueryProtocol.DUMP_SPEC.matches(it)) { "el valor de --dump no es válido (usa x0:32,x2->+0xc10:256,x2=>+12:16)" }
+            } else t
+        }.joinToString(" ")
 
     /** `%XX` (UTF-8) a texto; sin `%` queda igual. */
     internal fun pctDecode(s: String): String {
@@ -329,6 +347,10 @@ object InspectorCtl {
                 val ms = int("ms", 10_000)
                 MemStep.Send({ _, _ -> Commands.allocStart(k, every, ms) }, status)
             }
+            // `pin @k` fija el handle del paso k (el GC no lo recolecta); `unpin @k|all` lo suelta.
+            "pin" -> { val r = ref(); MemStep.Send({ h, _ -> Commands.pin(k, 1, handleOf(h, r)) }, status) }
+            "unpin" -> if (t.getOrNull(1) == "all") MemStep.Send({ _, _ -> Commands.pin(k, 3, 0) }, status)
+                else { val r = ref(); MemStep.Send({ h, _ -> Commands.pin(k, 2, handleOf(h, r)) }, status) }
             "alloc-stop" -> MemStep.Send({ _, _ -> Commands.allocStop(k) }, status)
             // CLASS_METHODS (fase 9): `methods <firma> [inherited]`.
             "methods" -> {
@@ -389,13 +411,14 @@ object InspectorCtl {
         val rest = t.drop(i)
         val onRef = rest.firstOrNull { it.startsWith("on=") }?.removePrefix("on=")?.removePrefix("@")?.toIntOrNull()
         val timeout = rest.firstOrNull { it.startsWith("timeout=") }?.removePrefix("timeout=")?.toIntOrNull() ?: 0
-        val argTokens = rest.filterNot { it.startsWith("on=") || it.startsWith("timeout=") }
+        val pin = "pin=1" in rest
+        val argTokens = rest.filterNot { it.startsWith("on=") || it.startsWith("timeout=") || it == "pin=1" }
         val params = paramDescriptors(sig)
         if (argTokens.size != params.size) throw IllegalArgumentException("la firma pide ${params.size} argumento(s) y se dieron ${argTokens.size}")
         return MemStep.Send({ h, _ ->
             val handle = onRef?.let { h[it] ?: throw IllegalArgumentException("el paso $it no devolvió handle") } ?: 0L
             val args = params.mapIndexed { idx, d -> parseArg(d, argTokens[idx], h) }
-            Commands.call(k, onMain, static, clazz, method, sig, handle, timeout, args)
+            Commands.call(k, onMain, static, clazz, method, sig, handle, timeout, args, pin = pin)
         }) { it is AgentMessage.CallResult }
     }
 

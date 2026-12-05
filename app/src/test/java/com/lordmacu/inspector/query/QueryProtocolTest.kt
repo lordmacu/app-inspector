@@ -2,6 +2,7 @@ package com.lordmacu.inspector.query
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -94,6 +95,21 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("snapshot com.x extra"))
     }
 
+    @Test fun uiTapAndInputParse() {
+        assertEquals(QueryRequest.UiTap("com.x", "com.x:id/boton", null), QueryProtocol.parse("ui-tap com.x --view com.x:id/boton"))
+        assertEquals(QueryRequest.UiTap("com.x", null, 7), QueryProtocol.parse("ui-tap com.x --id 7"))
+        // exactamente uno de --view / --id
+        assertTrue(QueryProtocol.parse("ui-tap com.x") is QueryRequest.Invalid)
+        assertTrue(QueryProtocol.parse("ui-tap com.x --view a --id 1") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("ui-tap com.x --id -1"))
+        assertEquals(QueryRequest.UiInput("com.x", null, "ab", null), QueryProtocol.parse("ui-input com.x --text ab"))
+        // %XX se decodifica (a%20b -> "a b")
+        assertEquals(QueryRequest.UiInput("com.x", "com.x:id/e", "a b", "enter"), QueryProtocol.parse("ui-input com.x --view com.x:id/e --text a%20b --key enter"))
+        assertEquals(QueryRequest.UiInput("com.x", null, null, "back"), QueryProtocol.parse("ui-input com.x --key back"))
+        assertTrue(QueryProtocol.parse("ui-input com.x") is QueryRequest.Invalid) // ni text ni key
+        assertNull(QueryProtocol.parse("ui-input com.x --key tab")) // tecla desconocida
+    }
+
     @Test fun parsesNativeMemoryCommands() {
         assertEquals(QueryRequest.Modules("com.x"), QueryProtocol.parse("modules com.x"))
         assertEquals(QueryRequest.NativeRead("com.x", "libp.so+0x1a2c", 64), QueryProtocol.parse("native-read com.x libp.so+0x1a2c 64"))
@@ -139,6 +155,17 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so"))  // falta loc
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so 0xzz"))  // loc inválida
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so 00 --dump y9"))  // dump inválido
+        assertEquals(  // deref encadenado (Ronda 4): REG->+OFF[->+OFF]:bytes, hasta 4 saltos; el tope de bytes lo valida el agente
+            QueryRequest.NativeHookSet("com.x", "libfoo.so", "+0x10", 1, "x2->+0xc10:256,x0:32,x1->+8->+0x20:8192", false),
+            QueryProtocol.parse("native-hook com.x set libfoo.so +0x10 --dump x2->+0xc10:256,x0:32,x1->+8->+0x20:8192"),
+        )
+        assertNotNull(QueryProtocol.parse("native-hook com.x set libfoo.so +0x10 --dump x0->+1->+2->+3->+4:16"))
+        assertEquals(
+            QueryRequest.NativeHookSet("com.x", "libfoo.so", "+0x10", 1, "x2=>+12:256,x3->+0x10=>+0:32", false),
+            QueryProtocol.parse("native-hook com.x set libfoo.so +0x10 --dump x2=>+12:256,x3->+0x10=>+0:32"),
+        )
+        for (bad in listOf("x2->+zz:256", "x0->:256", "x2->+0xc10", "x0->+1->+2->+3->+4->+5:16", "x0->+1:12345", "x0->+1:", "x0=>:16", "x0=>+1", "x0=>+1=>+2=>+3=>+4=>+5:16", "x0=+1:16", "x2->+8:0", "x2=>+8:0"))
+            assertNull(bad, QueryProtocol.parse("native-hook com.x set libfoo.so +0x10 --dump $bad"))
         assertNull(QueryProtocol.parse("native-hook com.x bogus"))
     }
 
@@ -210,6 +237,8 @@ class QueryProtocolTest {
     @Test fun heapTextFlags() {
         assertEquals(QueryRequest.HeapText("com.x", "https://", false, false, 7, 100), QueryProtocol.parse("heap-text com.x https%3A%2F%2F"))
         assertEquals(QueryRequest.HeapText("com.x", "a b", true, false, 5, 20), QueryProtocol.parse("heap-text com.x a%20b --ci --in s,b --max 20"))
+        assertEquals(QueryRequest.HeapText("com.x", "a", false, false, 7, 50, 1234), QueryProtocol.parse("heap-text com.x a --max 50 --after 1234"))
+        assertTrue(QueryProtocol.parse("heap-text com.x a --after -1") !is QueryRequest.HeapText)
         assertEquals(QueryRequest.HeapText("com.x", "ñ", false, false, 7, 100), QueryProtocol.parse("heap-text com.x %C3%B1"))
         assertEquals(QueryRequest.HeapText("com.x", "6a7b", false, true, 7, 100), QueryProtocol.parse("heap-text com.x 6a7b --hex"))
         val bad = QueryProtocol.parse("heap-text com.x 6g --hex") as QueryRequest.Invalid
@@ -303,6 +332,17 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Apps, QueryProtocol.parse("apps"))
     }
 
+    @Test fun parsesPinUnpinAndCallPin() {
+        assertEquals(QueryRequest.Pin("com.x", 7, true), QueryProtocol.parse("pin com.x 7"))
+        assertEquals(QueryRequest.Pin("com.x", 7, false), QueryProtocol.parse("unpin com.x 7"))
+        assertEquals(QueryRequest.Pin("com.x", 0, false), QueryProtocol.parse("unpin com.x all"))
+        assertNull(QueryProtocol.parse("pin com.x all"))
+        assertNull(QueryProtocol.parse("pin com.x 0"))
+        assertNull(QueryProtocol.parse("pin com.x"))
+        assertEquals(QueryRequest.Call("com.x", "com.x.Calc.nueva", "[]", null, false, 5000, null, false, true),
+            QueryProtocol.parse("call com.x com.x.Calc.nueva --pin"))
+    }
+
     @Test fun parsesCallWithJsonArgs() {
         assertEquals(
             QueryRequest.Call("com.x", "com.x.Calc.sumar", "[2,3]", null, false, 5000, null),
@@ -366,6 +406,10 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Bp("com.x", "wait", timeoutS = 60), QueryProtocol.parse("bp com.x wait"))
         assertEquals(QueryRequest.Bp("com.x", "wait", timeoutS = 60), QueryProtocol.parse("bp com.x wait --timeout 900"))
         assertEquals(QueryRequest.Bp("com.x", "clear", id = 7), QueryProtocol.parse("bp com.x clear 7"))
+        assertEquals(QueryRequest.Bp("com.x", "clear", id = -1), QueryProtocol.parse("bp com.x clear all"))
+        assertEquals(QueryRequest.Bp("com.x", "hold", id = 4), QueryProtocol.parse("bp com.x hold 4"))
+        assertEquals(QueryRequest.Bp("com.x", "hold", id = -1), QueryProtocol.parse("bp com.x hold all"))
+        assertNull(QueryProtocol.parse("bp com.x hold"))
         assertNull(QueryProtocol.parse("bp com.x clear 0"))
         assertEquals(QueryRequest.Invalid("El slot debe estar entre 0 y 65535"), QueryProtocol.parse("bp com.x set-local 4 0 70000 1"))
         assertNull(QueryProtocol.parse("bp com.x set tick"))
@@ -447,11 +491,23 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.StateSearch("com.x", null, "t", false, 50, 9), QueryProtocol.parse("state-search com.x live t --after 9"))
         // límites fuera de rango: se recortan, no fallan
         assertEquals(2000, (QueryProtocol.parse("state-history com.x live a.b --limit 99999") as QueryRequest.StateHistory).limit)
-        assertEquals(1, (QueryProtocol.parse("state-history com.x live a.b --limit 0") as QueryRequest.StateHistory).limit)
+        assertNull(QueryProtocol.parse("state-history com.x live a.b --limit 0")); assertNull(QueryProtocol.parse("state-search com.x live t --limit 0"))
+        assertTrue(listOf("state", "state-history", "state-search").all { it in QueryProtocol.NEW_COMMANDS })
         assertEquals(500, (QueryProtocol.parse("state-search com.x live t --limit 2000") as QueryRequest.StateSearch).limit)
         for (bad in listOf("state com.x", "state com.x watch", "state com.x watch a.b --x", "state-history com.x live",
             "state-search com.x live " + "a".repeat(129), "state-search com.x live"))
             assertNull(bad, QueryProtocol.parse(bad))
+    }
+
+    @Test fun readHandleParsing() {
+        assertEquals(QueryRequest.ReadHandle("com.x", 5, 0, 4096, null), QueryProtocol.parse("read com.x 5"))
+        assertEquals(QueryRequest.ReadHandle("com.x", 5, 10, 16384, "base64"), QueryProtocol.parse("read com.x 5 --offset 10 --len 16384 --enc base64"))
+        assertEquals(QueryRequest.ReadHandle("com.x", 5, 0, 16384, null), QueryProtocol.parse("read com.x 5 --len 16385"))  // len se recorta a 16384
+        assertEquals(QueryRequest.ReadHandle("com.x", 5, 0, 1, null), QueryProtocol.parse("read com.x 5 --len 0"))          // len se sube a 1
+        assertNull(QueryProtocol.parse("read com.x 0"))                       // handle 0
+        assertNull(QueryProtocol.parse("read com.x 5 --len -5"))              // len negativo
+        assertNull(QueryProtocol.parse("read com.x 5 --enc latin1"))          // enc inválido
+        assertNull(QueryProtocol.parse("read com.x 5 --offset -1"))           // offset negativo
     }
 
     @Test fun stateWatchNativeParsing() {

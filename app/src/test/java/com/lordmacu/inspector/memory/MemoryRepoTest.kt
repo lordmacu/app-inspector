@@ -100,6 +100,8 @@ class MemoryRepoTest {
         rpc.onMessage(st(req(0)))
         val f = o.await().value.fields
         assertEquals("lifecycle", f[0].name)
+        assertEquals("com.x.Base", f[0].owner)  // Task E: Clase.campo real depende del dueño traducido
+        assertEquals(null, f[1].owner)
         assertEquals("d", f[1].name)  // agente viejo (sin dueño): se traduce contra la clase real, como antes
     }
 

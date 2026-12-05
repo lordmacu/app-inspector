@@ -72,6 +72,10 @@ object ArgParser {
         }
         JsonValue.JNull -> if (isRef(type)) 2 else 0
         is JsonValue.JRef -> if (isRef(type)) (if (type == "Ljava/lang/String;") 1 else 4) else 0
+        is JsonValue.JBytes -> arrayScore(type, "[B")
+        is JsonValue.JInts -> arrayScore(type, "[I")
+        is JsonValue.JLongs -> arrayScore(type, "[J")
+        is JsonValue.JStrings -> arrayScore(type, "[Ljava/lang/String;")
         is JsonValue.JStr -> when {
             isHandleRef(v.v) && isRef(type) -> if (type in TEXT_LIKE) 1 else 3
             type == "Ljava/lang/String;" -> 5
@@ -81,6 +85,8 @@ object ArgParser {
             else -> 0
         }
     }
+
+    private fun arrayScore(type: String, want: String) = if (type == want) 5 else 0
 
     /** `resolveHandle` recibe `#n` o `Clase@hash` y devuelve el handle del agente. */
     suspend fun convert(sig: String, args: List<JsonValue>, resolveHandle: suspend (String) -> Long): List<InputValue> {
@@ -96,6 +102,10 @@ object ArgParser {
         is JsonValue.JStr -> "\"" + v.v.take(40) + "\""
         JsonValue.JNull -> "null"
         is JsonValue.JRef -> "{ref:" + v.v + "}"
+        is JsonValue.JBytes -> "byte[${v.v.size}]"
+        is JsonValue.JInts -> "int[${v.v.size}]"
+        is JsonValue.JLongs -> "long[${v.v.size}]"
+        is JsonValue.JStrings -> "String[${v.v.size}]"
     }
 
     private suspend fun one(n: Int, t: String, v: JsonValue, resolve: suspend (String) -> Long): InputValue {
@@ -134,6 +144,10 @@ object ArgParser {
             is JsonValue.JBool -> if (t == "Z") InputValue.Z(v.v) else InputValue.Boxed("Ljava/lang/Boolean;", InputValue.Z(v.v))
             JsonValue.JNull -> InputValue.Null
             is JsonValue.JRef -> throw IllegalStateException()
+            is JsonValue.JBytes -> InputValue.Bytes(v.v)
+            is JsonValue.JInts -> InputValue.Ints(v.v)
+            is JsonValue.JLongs -> InputValue.Longs(v.v)
+            is JsonValue.JStrings -> InputValue.Strings(v.v)
             is JsonValue.JStr -> when (t) {
                 "C" -> InputValue.C(v.v[0])
                 "Ljava/lang/Character;" -> InputValue.Boxed(t, InputValue.C(v.v[0]))

@@ -36,6 +36,11 @@ class CommandsTest {
             hex("1a000000 87 04000000 00000000 64000000 04 00000000 07 01 02000000 6678"),
             Commands.heapFindText(4, "fx".toByteArray(), 7, 1, 100),
         )
+        // after (reanudar el recorrido) viaja en el campo hash, antes sin uso con la bandera 4
+        assertArrayEquals(
+            hex("1a000000 87 04000000 00000000 64000000 04 e8030000 07 01 02000000 6678"),
+            Commands.heapFindText(4, "fx".toByteArray(), 7, 1, 100, after = 1000),
+        )
         assertThrows(IllegalArgumentException::class.java) { Commands.heapFindText(4, ByteArray(0), 7, 1, 100) }
         assertThrows(IllegalArgumentException::class.java) { Commands.heapFindText(4, ByteArray(257), 7, 1, 100) }
     }
@@ -54,6 +59,12 @@ class CommandsTest {
         assertArrayEquals(hex("0f000000 89 01000000 0500000000000000 1400"), Commands.objReferrers(1, 5, 20))
         assertArrayEquals(hex("0d000000 8a 01000000 40000000 e8030000"), Commands.allocStart(1, 64, 1000))
         assertArrayEquals(hex("05000000 8b 01000000"), Commands.allocStop(1))
+    }
+
+    @Test fun pinCommand() {
+        assertArrayEquals(hex("0e000000 a2 01000000 01 0500000000000000"), Commands.pin(1, 1, 5))
+        assertArrayEquals(hex("0e000000 a2 01000000 03 0000000000000000"), Commands.pin(1, 3, 0))
+        assertThrows(IllegalArgumentException::class.java) { Commands.pin(1, 4, 5) }
     }
 
     @Test fun nativeCommands() {
@@ -134,6 +145,10 @@ class CommandsTest {
         )
     }
 
+    @Test fun ivResumeHoldIsMode4() {
+        assertArrayEquals(hex("0a000000 8e 07000000 03000000 04"), Commands.ivResume(7, 3, 4))
+    }
+
     @Test fun ivResumeAllUsesFFFFFFFF() {
         assertArrayEquals(hex("0a000000 8e 07000000 ffffffff 00"), Commands.ivResume(7, -1, 0))
     }
@@ -157,7 +172,7 @@ class CommandsTest {
             Commands.ivBpSet(1, 2, "La;", "m", "()V", -1, 1, 5000, "arg0==1"),
         )
         assertThrows(IllegalArgumentException::class.java) { Commands.ivClearAll(0) }
-        assertThrows(IllegalArgumentException::class.java) { Commands.ivResume(1, 1, 4) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.ivResume(1, 1, 5) }
         assertThrows(IllegalArgumentException::class.java) { Commands.ivBpSet(1, 1, "La;", "m", "()V", -1, 4, 0, "") }
         assertThrows(IllegalArgumentException::class.java) { Commands.ivBpSet(1, 1, "La;", "m", "()V", -1, 0, 0, "x".repeat(70000)) }
         assertArrayEquals(hex("12000000 90 01000000 02000000 0300 0400 01 05000000"), Commands.ivSetLocal(1, 2, 3, 4, InputValue.I(5)))

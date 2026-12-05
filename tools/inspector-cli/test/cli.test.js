@@ -32,9 +32,47 @@ test('call separa nombre y argumentos JSON', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.nueva [] --on-new`);
 });
 
+test('call pasa los arreglos literales tal cual', async () => {
+  await run(NV, 'call', PKG, 'a.B.c({"hex":"0102ff"}, {"ints":[1,2]})');
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c "[{\\"hex\\":\\"0102ff\\"}, {\\"ints\\":[1,2]}]"`);
+});
+
+test('call --sig llega al socket', async () => {
+  await run(NV, 'call', PKG, 'a.B.c(1)', '--sig', '(I)V');
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [1] --sig (I)V`);
+});
+
+test('pin, unpin y call --pin arman la línea', async () => {
+  await run(NV, 'pin', PKG, '12');
+  assert.equal(srv.lines.at(-1), `pin ${PKG} 12`);
+  await run(NV, 'unpin', PKG, '12');
+  assert.equal(srv.lines.at(-1), `unpin ${PKG} 12`);
+  await run(NV, 'unpin', PKG, 'all');
+  assert.equal(srv.lines.at(-1), `unpin ${PKG} all`);
+  assert.notEqual((await run(NV, 'pin', PKG, 'all')).code, 0);
+  await run(NV, 'call', PKG, 'a.B.nueva()', '--on-new', '--pin');
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.nueva [] --on-new --pin`);
+});
+
 test('reconnect manda pkg y pid', async () => {
   await run(NV, 'reconnect', PKG, '5848');
   assert.equal(srv.lines.at(-1), `reconnect ${PKG} 5848`);
+});
+
+test('net-pin y net-capture-rule arman la línea (patrón %XX)', async () => {
+  await run(NV, 'net-pin', PKG, 'live', '9');
+  assert.equal(srv.lines.at(-1), `net-pin ${PKG} live 9`);
+  await run(NV, 'net-pin', PKG, '2', '9', '--off');
+  assert.equal(srv.lines.at(-1), `net-pin ${PKG} 2 9 --off`);
+  await run(NV, 'net-capture-rule', PKG, 'api/variants');
+  assert.equal(srv.lines.at(-1), `net-capture-rule ${PKG} api/variants`);
+  await run(NV, 'net-capture-rule', PKG, 'a*b');       // el glob viaja con %2A
+  assert.equal(srv.lines.at(-1), `net-capture-rule ${PKG} a%2Ab`);
+  await run(NV, 'net-capture-rule', PKG, 'list');
+  assert.equal(srv.lines.at(-1), `net-capture-rule ${PKG} list`);
+  await run(NV, 'net-capture-rule', PKG, 'clear', 'api/variants');
+  assert.equal(srv.lines.at(-1), `net-capture-rule ${PKG} clear api/variants`);
+  assert.notEqual((await run(NV, 'net-pin', PKG, 'live', 'x')).code, 0); // id no numérico -> código 2
 });
 
 test('permission arma la línea allow-call / iv allow', async () => {
@@ -262,11 +300,18 @@ test('launch sin --wait no consulta sesiones', async () => {
 test('state arma las líneas de cada subcomando', async () => {
   await run(NV, 'state', PKG, 'watch', 'com.x.Sesion.*', '--initial');
   assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.Sesion.%2A --initial`);
+  await run(NV, 'state', PKG, 'watch', 'com.app.Repo.cargar@return');
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.app.Repo.cargar%40return`);
+  await run(NV, 'state', PKG, 'watch', 'com.app.Repo.leer@return', '--sig', '(I)Ljava/lang/String;');
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.app.Repo.leer%40return --sig %28I%29Ljava%2Flang%2FString%3B`);
+  await run(NV, 'state', PKG, 'watch', 'com.x.Sesion.token', '--full');
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.Sesion.token --full`);
   await run(NV, 'state', PKG, 'unwatch', 'com.x.Sesion.token');  assert.equal(srv.lines.at(-1), `state ${PKG} unwatch com.x.Sesion.token`);
   await run(NV, 'state', PKG, 'watch-native', 'libx.so+0x10', '4', '--hw'); assert.equal(srv.lines.at(-1), `state ${PKG} watch-native libx.so+0x10 4 --hw`);
   await run(NV, 'state', PKG, 'watch-native', '0x7f12', '64', '--poll', '50'); assert.equal(srv.lines.at(-1), `state ${PKG} watch-native 0x7f12 64 --poll 50`);
   assert.equal((await run(NV, 'state', PKG, 'watch-native', 'libx.so+0x10', '4', '--hw', '--poll', '20')).code, 2);
   assert.equal((await run(NV, 'state', PKG, 'watch-native', 'libx.so+0x10')).code, 2);
+  await run(NV, 'state', PKG, 'from-view', '--class', 'RecyclerView', '--watch'); assert.equal(srv.lines.at(-1), `state ${PKG} from-view --class RecyclerView --watch`);
   await run(NV, 'state', PKG, 'list');                           assert.equal(srv.lines.at(-1), `state ${PKG} list`);
   await run(NV, 'state', PKG, 'current', '--session', '7');      assert.equal(srv.lines.at(-1), `state ${PKG} 7`);
   await run(NV, 'state', PKG, 'history', 'com.x.S.t', '--obj', '12', '--limit', '5');
@@ -275,11 +320,20 @@ test('state arma las líneas de cada subcomando', async () => {
   // seguir una búsqueda recortada: --after = scannedTo de la respuesta anterior
   await run(NV, 'state', PKG, 'search', 'tok', '--after', '42');  assert.equal(srv.lines.at(-1), `state-search ${PKG} live tok --after 42`);
 });
+test('state value arma la línea state-value y devuelve el trozo', async () => {
+  srv.dyn = (cmd) => (cmd === 'state-value' ? '{"sessionId":7,"seq":42,"total":10,"offset":0,"len":4,"encoding":"text","chunk":"hola","more":true}' : undefined);
+  try {
+    const r = await run(NV, 'state', PKG, 'value', '42', '--session', '7', '--offset', '0', '--limit', '4');
+    assert.equal(srv.lines.at(-1), `state-value ${PKG} 7 42 --offset 0 --limit 4`);
+    assert.equal(JSON.parse(r.out).chunk, 'hola');
+    assert.equal((await run(NV, 'state', PKG, 'value', 'abc')).code, 2);  // seq no numérico
+  } finally { srv.dyn = undefined; }
+});
 test('state frameworks y owner arman su línea; frameworks con valor raro da código 2', async () => {
   await run(NV, 'state', PKG, 'frameworks', 'on');  assert.equal(srv.lines.at(-1), `state ${PKG} frameworks on`);
   await run(NV, 'state', PKG, 'frameworks', 'off'); assert.equal(srv.lines.at(-1), `state ${PKG} frameworks off`);
   await run(NV, 'state', PKG, 'owner', '12');       assert.equal(srv.lines.at(-1), `referrers ${PKG} 12`);
-  for (const args of [['frameworks', 'quizá'], ['frameworks'], ['owner']]) assert.equal((await run(NV, 'state', PKG, ...args)).code, 2, args.join(' '));
+  for (const args of [['frameworks', 'quizá'], ['frameworks'], ['owner'], ['owner', 'abc'], ['search', 'x', '--limit', '501']]) assert.equal((await run(NV, 'state', PKG, ...args)).code, 2, args.join(' '));
 });
 test('state sin subcomando, desconocido o texto largo: uso y código 2', async () => {
   for (const args of [[], ['nada'], ['search', 'é'.repeat(100)]]) {
@@ -300,4 +354,63 @@ test('unavailableOf: solo el rechazo del Inspector, no cualquier mensaje con "no
   assert.match(unavailableOf(new InspectorError('pedido no válido', 4), 'state-search x').unavailable, /no acepta state-search/);
   assert.equal(unavailableOf(new InspectorError('el dispositivo no soporta TLS', 4)), null);
   assert.equal(unavailableOf(new Error('pedido no válido')), null);
+});
+
+test('state search sin coincidencias añade hint en la CLI', async () => {
+  srv.dyn = (cmd) => (cmd === 'state-search' ? '{"matches":[],"first":[],"total":0,"truncated":false}' : undefined);
+  try {
+    const r = await run(NV, 'state', PKG, 'search', 'zzz');
+    assert.match(JSON.parse(r.out).hint, /inspector_find_value where=heap/);
+  } finally { srv.dyn = undefined; }
+});
+
+test('prefs y read-file arman sus líneas', async () => {
+  await run(NV, 'prefs', PKG); assert.equal(srv.lines.at(-1), `prefs ${PKG}`);
+  await run(NV, 'prefs', PKG, 'main_prefs'); assert.equal(srv.lines.at(-1), `prefs ${PKG} main_prefs`);
+  await run(NV, 'read-file', PKG, 'files/a b.txt', '--offset', '5', '--len', '100', '--enc', 'hex');
+  assert.equal(srv.lines.at(-1), `read-file ${PKG} files/a%20b.txt --offset 5 --len 100 --enc hex`);
+});
+
+test('read arma la línea con offset/len/enc', async () => {
+  srv.dyn = (cmd) => (cmd === 'read' ? '{"total":4,"offset":2,"len":2,"kind":"bytes","encoding":"hex","chunk":"0304","more":false}' : undefined);
+  try {
+    await run(NV, 'read', PKG, '5', '--offset', '2', '--len', '100', '--enc', 'hex');
+    assert.equal(srv.lines.at(-1), `read ${PKG} 5 --offset 2 --len 100 --enc hex`);
+    const r = await run(NV, 'read', PKG, '5');
+    assert.equal(srv.lines.at(-1), `read ${PKG} 5`);
+    assert.equal(JSON.parse(r.out).chunk, '0304');
+    assert.notEqual((await run(NV, 'read', PKG, 'abc')).code, 0);  // handle no numérico
+  } finally { srv.dyn = undefined; }
+});
+
+test('read --out vuelca por trozos y devuelve path/total/sha256 sin bytes', async () => {
+  const { createHash } = await import('node:crypto');
+  const { readFileSync, rmSync } = await import('node:fs');
+  const path = await import('node:path');
+  const bytes = Buffer.from([1, 2, 3, 4, 5, 6]);
+  srv.dyn = (cmd) => {
+    if (cmd !== 'read') return undefined;
+    const line = srv.lines.at(-1);
+    const off = Number(/--offset (\d+)/.exec(line)?.[1] ?? 0);
+    const slice = bytes.subarray(off, Math.min(off + 4, bytes.length));  // el servidor trocea de a 4, menos que el len pedido
+    return JSON.stringify({ sessionId: 7, handle: 5, total: bytes.length, offset: off, len: slice.length, kind: 'bytes', encoding: 'base64', chunk: slice.toString('base64'), more: off + slice.length < bytes.length });
+  };
+  const rel = `read-out-${Date.now()}.bin`;  // ruta relativa al cwd (el volcado rechaza absolutas y ..)
+  try {
+    const r = await run(NV, 'read', PKG, '5', '--out', rel);
+    const out = JSON.parse(r.out);
+    assert.equal(out.total, 6);
+    assert.equal(out.sha256, createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(out.chunk, undefined);  // sin bytes en la respuesta
+    assert.equal(out.path, path.resolve(process.cwd(), rel));
+    assert.deepEqual([...readFileSync(path.resolve(process.cwd(), rel))], [1, 2, 3, 4, 5, 6]);
+    assert.ok(srv.lines.filter((l) => l.startsWith(`read ${PKG} 5`)).length >= 2);  // varios trozos
+  } finally { srv.dyn = undefined; rmSync(path.resolve(process.cwd(), rel), { force: true }); }
+});
+
+test('read --out rechaza rutas absolutas y escapes con ..', async () => {
+  const abs = process.platform === 'win32' ? 'C:\\tmp\\x.bin' : '/tmp/x.bin';
+  assert.equal((await run(NV, 'read', PKG, '5', '--out', abs)).code, 2);
+  assert.equal((await run(NV, 'read', PKG, '5', '--out', '../fuera.bin')).code, 2);
+  assert.equal((await run(NV, 'read', PKG, '5', '--out', 'sub/../../fuera.bin')).code, 2);
 });

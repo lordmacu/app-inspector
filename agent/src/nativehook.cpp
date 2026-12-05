@@ -38,7 +38,9 @@ struct Slot {
   void* addr = nullptr;
   std::atomic<uintptr_t> liveAddr{0};  // inline: direccion enganchada (0 = no activa); el pre-handler busca la ranura por ella
   uint16_t wireId = 0;
+  uint32_t arms = 0;  // veces que se armo esta ranura (bajo gMu)
   std::vector<DumpReg> dump;
+  std::string dumpSpec;  // el --dump tal como lo pidio el usuario (lo muestran list y el nombre del evento; vacio = el defecto)
   std::string desc;
   std::atomic<uint64_t> hits{0};
   std::atomic<int> inflight{0};  // hilos dentro del pre-handler (leen dump/desc)
@@ -47,8 +49,6 @@ struct Slot {
 Slot gSlots[kNhookSlots];
 std::atomic<int> gInstalled{0};
 std::mutex gMu;  // SET/CLEAR/LIST (hilo de memoria); los fakes no lo toman
-
-constexpr size_t kDumpCap = 16 * 1024;
 
 std::string readMaps() {
   std::string maps;
@@ -71,11 +71,6 @@ size_t safeRead(uint64_t addr, uint8_t* out, size_t n) {
   return r > 0 ? static_cast<size_t>(r) : 0;
 }
 
-void appendHex(std::string& s, const uint8_t* p, size_t n) {
-  static const char* h = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++) { s.push_back(h[p[i] >> 4]); s.push_back(h[p[i] & 0xF]); }
-}
-
 // Valor del registro `r` del contexto de Dobby: x0..x28, 29 = fp, 30 = lr, 31 = sp, 32 = pc (la direccion enganchada).
 uint64_t ctxReg(const DobbyRegisterContext* ctx, uint8_t r, uintptr_t pc) {
 #if defined(__aarch64__)
@@ -94,22 +89,10 @@ void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
   if (!nativeHookActive()) return;
   try {
     s.hits.fetch_add(1, std::memory_order_relaxed);
-    std::string dump;
-    uint8_t buf[kNhookMaxDeref];
-    for (const DumpReg& dr : s.dump) {
-      uint64_t v = ctxReg(ctx, dr.reg, reinterpret_cast<uintptr_t>(s.addr));
-      if (!dump.empty()) dump.push_back(' ');
-      char reg[24];
-      std::snprintf(reg, sizeof reg, "x%u=0x%llx", dr.reg, static_cast<unsigned long long>(v));
-      dump += reg;
-      if (dr.bytes > 0) {
-        size_t got = safeRead(v, buf, dr.bytes);
-        dump += got ? "=[" : "=[?";
-        appendHex(dump, buf, got);
-        dump.push_back(']');
-      }
-    }
-    LOGI("nhook#%u %s: %s", static_cast<unsigned>(s.wireId - kNativeHookWireBase), s.desc.c_str(), dump.c_str());
+    const uintptr_t pc = reinterpret_cast<uintptr_t>(s.addr);
+    std::string dump = formatDump(
+        s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, safeRead);
+    LOGI("nhook#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
     std::vector<uint8_t>& f = hookFrameBuf();
     WireWriter w(f);
     w.begin(MSG_HOOK);
@@ -205,14 +188,16 @@ std::string descOf(uint64_t addr, const std::string& maps, const std::string& mo
   return d;
 }
 
-void registerDef(uint16_t wireId, int id, const std::string& desc) {
+// El nombre lleva el --dump: los eventos de cada armado de la ranura se distinguen por su definicion (id de cable propio).
+void registerDef(uint16_t wireId, int id, const std::string& desc, const std::string& dumpSpec) {
   std::vector<uint8_t> f;
   WireWriter w(f);
   w.begin(MSG_HOOK_DEF);
   w.u16(wireId);
   w.str("nhook");
-  char name[352];
-  std::snprintf(name, sizeof name, "nhook#%d %s", id, desc.c_str());
+  char name[512];
+  if (dumpSpec.empty()) std::snprintf(name, sizeof name, "nhook#%d %s", id, desc.c_str());
+  else std::snprintf(name, sizeof name, "nhook#%d %s [%s]", id, desc.c_str(), dumpSpec.c_str());
   w.str(name);
   w.end();
   emitterRegisterHookDef(f.data(), f.size());
@@ -296,11 +281,12 @@ void nativeHookSet(const MemCmd& c) {
   if (slot < 0) { rep.status(2, 0, 0, "no hay ranuras libres: ya hay 8 ganchos nativos (usa native-hook clear)"); return; }
   Slot& s = gSlots[slot];
   s.addr = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
-  s.wireId = static_cast<uint16_t>(kNativeHookWireBase + slot);
+  s.wireId = nhookWireId(static_cast<size_t>(slot), ++s.arms);
   s.dump = std::move(dump);
+  s.dumpSpec = c.dumpSpec;
   s.desc = descOf(addr, maps, c.classSig);
   if (c.hw) {
-    registerDef(s.wireId, slot, s.desc);
+    registerDef(s.wireId, slot, s.desc, c.dumpSpec);
     std::string herr;
     int hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr);
     if (hs < 0) { rep.status(2, 0, 0, herr); return; }
@@ -314,7 +300,7 @@ void nativeHookSet(const MemCmd& c) {
   }
   s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
-  registerDef(s.wireId, slot, s.desc);  // antes del hook: el primer HOOK nunca llega sin definicion
+  registerDef(s.wireId, slot, s.desc, c.dumpSpec);  // antes del hook: el primer HOOK nunca llega sin definicion
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
   int rc = DobbyInstrument(s.addr, instrumentHandler);
   if (rc != 0) {
@@ -362,15 +348,7 @@ void nativeHookList(const MemCmd& c) {
     w.u16(static_cast<uint16_t>(i));
     w.u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(s.addr)));
     w.str(s.desc);
-    std::string dump;
-    for (const DumpReg& dr : s.dump) {
-      if (!dump.empty()) dump.push_back(',');
-      char b[16];
-      if (dr.reg == 31) std::snprintf(b, sizeof b, "sp:%u", dr.bytes);
-      else if (dr.reg == 32) std::snprintf(b, sizeof b, "pc:%u", dr.bytes);
-      else std::snprintf(b, sizeof b, "x%u:%u", dr.reg, dr.bytes);
-      dump += b;
-    }
+    std::string dump = s.dumpSpec.empty() ? "x0:0,x1:0,x2:0,x3:0,x4:0,x5:0,x6:0,x7:0" : s.dumpSpec;
     w.str(dump);
     uint64_t hits = s.hits.load(std::memory_order_relaxed);
     if (s.kind == SlotKind::Hw)

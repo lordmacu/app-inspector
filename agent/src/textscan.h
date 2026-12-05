@@ -43,11 +43,17 @@ enum : uint8_t { kEncUtf8 = 0, kEncUtf16le = 1, kEncUtf16be = 2, kEncUtf16 = 3, 
 // UTF-16 -> UTF-8 modificado (U+0000 como C0 80, sustitutos sueltos como 3 bytes), igual que GetStringUTFChars.
 void appendMutf8(std::string& out, const uint16_t* s, size_t n);
 
+// UTF-16 -> UTF-8 ESTANDAR: U+0000 como un byte 0x00 y los pares suplentes (emoji, U+10000+) como 4 bytes, no CESU-8
+// (a diferencia de appendMutf8/GetStringUTFChars). Lo usa handleRead para servir un String con total/offset en bytes
+// de UTF-8 estandar, que es lo que decodifica la PC. Un sustituto suelto se emite como sus 3 bytes.
+void appendUtf8Std(std::string& out, const uint16_t* s, size_t n);
+
 struct TextHit {
   jlong tag;
   uint8_t kind;  // 0 String, 1 char[], 2 byte[]
   int32_t pos, len;  // len en las unidades de pos (unidades UTF-16 en String/char[], bytes en byte[])
   uint8_t enc = kEncUtf16;
+  uint64_t at = 0;  // indice (1-based) del objeto en el recorrido: para continuar tras un envio recortado
 };
 
 class HitTable {
@@ -66,6 +72,38 @@ class HitTable {
  private:
   size_t max_;
   std::vector<TextHit> v_;
+};
+
+// Cursor de un recorrido reanudable de IterateThroughHeap: `from` objetos ya recorridos en paginas anteriores (se saltan) y
+// `visited` los que lleva esta vuelta (el que esta en curso incluido). El orden del heap es estable entre llamadas seguidas;
+// un GC que mueva objetos entre dos paginas puede repetir o saltarse algunos (best effort, como state search).
+struct WalkCursor {
+  uint64_t from = 0, visited = 0;
+  bool onObject() noexcept { return ++visited <= from; }  // true = ya visto en otra pagina: no se mira
+  bool skipping() const noexcept { return visited <= from; }
+  // Objetos enteramente recorridos: el que estaba en curso al abortar (plazo o tabla llena) se repite en la pagina siguiente.
+  uint64_t scannedTo() const noexcept { uint64_t d = visited ? visited - 1 : 0; return d > from ? d : from; }
+};
+
+// Reloj de una pagina del recorrido. Lo ya visto (`from` objetos) se salta con su PROPIO plazo (kSkip): no gasta el de la
+// pagina, que arranca al llegar al primer objeto nuevo. Asi cada pagina avanza aunque el prefijo sea largo; si ni el salto
+// cabe en su plazo, aborta con skipping() = true (sin progreso posible). `now` = reloj en ns (inyectable en pruebas).
+enum class WalkStep { Skip, Scan, Abort };
+struct TextWalk {
+  WalkCursor cur;
+  uint64_t deadline = 0, skipped = 0, seen = 0;
+  bool started = false, timedOut = false;
+  void begin(uint64_t nowNs, uint64_t skipBudgetNs) { deadline = nowNs + skipBudgetNs; }
+  template <class Now>
+  WalkStep onObject(Now now, uint64_t walkBudgetNs) {
+    if (cur.onObject()) {
+      if ((++skipped & 4095) == 0 && now() > deadline) { timedOut = true; return WalkStep::Abort; }
+      return WalkStep::Skip;
+    }
+    if (!started) { started = true; deadline = now() + walkBudgetNs; }
+    if ((++seen & 255) == 0 && now() > deadline) { timedOut = true; return WalkStep::Abort; }
+    return WalkStep::Scan;
+  }
 };
 
 struct HitRef {

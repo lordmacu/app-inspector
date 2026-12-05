@@ -116,6 +116,17 @@ Lista las apps habilitadas/conocidas por el Inspector (JSON).
 apps
 ```
 
+### `prefs` y `read-file`
+Solo lectura del data dir de **una app habilitada** (el daemon, que es root, lee; el servidor de consultas no toca esos archivos). Nada fuera de `/data/data/<pkg>/`: se rechazan `..`, rutas absolutas ajenas y symlinks que salgan (se compara la ruta real). No escriben nada. Pueden contener secretos: pide solo el rango que necesites.
+
+```
+prefs <pkg> [<nombre>]
+read-file <pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]
+```
+
+- `prefs` sin nombre: `{"files":["main_prefs",...]}` (los XML de `shared_prefs/`). Con nombre: `{"name","values":{clave: valor}}` (string, número, boolean; los `set` salen como arreglo). Un XML con DOCTYPE/ENTITY se rechaza.
+- `read-file`: `<ruta>` relativa al data dir (`files/x.json`, `databases/a.db`, `shared_prefs/p.xml`). `--len` 1..65536 (por defecto 4096). Respuesta: `{"pkg","path","offset","len","total","enc","data"}`; `total` = tamaño del archivo, para seguir con `--offset`. MCP: `inspector_prefs` e `inspector_file` (ambas `readOnlyHint:true`).
+
 ### `allow-call`
 Enciende o apaga el permiso «Permitir llamar métodos» de una app (el mismo interruptor de la pantalla Apps). Se lee una vez por pedido: apagarlo a media llamada no la cancela.
 
@@ -172,6 +183,28 @@ net-get <pkg> <sesión|live> <id> [--max-body n]
 
 - `--max-body n`: tope de bytes del cuerpo (1 a 65536, por defecto 8192).
 
+### `net-pin` (retención de una petición)
+Fija un intercambio por id para que **no se evicte** del reensamblado (la ventana suelta las más viejas en apps con mucho tráfico) y `net-get` lo devuelva **sin recortar** el cuerpo. Útil para no perder un token/firma que acabas de ver.
+
+```
+net-pin <pkg> <sesión|live> <id> [--off]
+```
+
+- Sin `--off`: fija. Con `--off`: suelta.
+- El id es el de `net` (estable entre consultas de la misma sesión). Se persiste por app en `files/netkeep/<pkg>.json`.
+
+### `net-capture-rule` (retención por patrón de URL)
+Guarda **req+resp completos** (sin recorte) de las URLs que casen un patrón, y las exime de la evición. El patrón casa por **subcadena** (sin distinguir mayúsculas) o como **glob** si trae `*` (viaja `%XX` desde `tools/ctl.ps1`).
+
+```
+net-capture-rule <pkg> <patrón-URL>     # añadir
+net-capture-rule <pkg> list             # listar
+net-capture-rule <pkg> clear [patrón]   # quitar uno (o todos sin patrón)
+```
+
+- Ejemplo: `net-capture-rule com.x api.example.com/variants` → los cuerpos de ese endpoint no se recortan ni se evictan aunque la app haga mucho tráfico después.
+- Nota: no recupera bytes que el **ring** del agente ya descartó bajo carga (p. ej. `--trace` + `--native-tls` juntos); para no perder respuestas de red, usa `--native-tls` **sin** `--trace`.
+
 ### `screen`
 Pantalla activa de la app (Activity/Fragment/destino).
 
@@ -180,11 +213,23 @@ screen <pkg>
 ```
 
 ### `ui`
-Árbol de interfaz actual de la app (lo lee el servicio de accesibilidad).
+Árbol de interfaz actual de la app (lo lee el servicio de accesibilidad). Trae `screenW`/`screenH` (tamaño de pantalla en píxeles) y, por nodo, `l,t,r,b` (bounds en esos píxeles) para resolver dónde tocar.
 
 ```
 ui <pkg>
 ```
+
+### `ui-tap` y `ui-input`
+Tocar una vista o escribir texto/teclas por el servicio de accesibilidad (dispatchGesture / performAction). Necesitan «Permitir intervenir» de la app (como los breakpoints y reglas). Más fiable que adivinar coordenadas: el nodo se resuelve por `viewId` o por el `id` del árbol de `ui`, y se toca el centro de su bounds.
+
+```
+ui-tap <pkg> (--view <viewId> | --id <n>)
+ui-input <pkg> [--view <viewId>] [--text <%XX>] [--key back|home|recents|notifications|enter]
+```
+
+- `ui-tap`: exactamente uno de `--view` (viewId completo `pkg:id/foo` o solo el sufijo `foo`) o `--id` (el `id` del nodo de `ui`). Devuelve el nodo tocado.
+- `ui-input`: `--text` escribe en el campo (con `--view` ese campo; sin él, el que tiene el foco de entrada); `--key` ejecuta una tecla/acción global. Indica `--text`, `--key`, o ambos.
+- Desde la PC con el CLI de Node: `inspector tap <pkg> --id <n>`, `inspector input <pkg> --text "hola"`; captura de pantalla a un archivo: `inspector screenshot <pkg> --out shot.png` (ruta relativa al directorio actual; no pisa archivos existentes).
 
 ### `snapshot`
 Instantánea de la interfaz de la app (árbol de nodos) guardada en la sesión.
@@ -312,6 +357,33 @@ Quién retiene un objeto.
 referrers <pkg> <handle>
 ```
 
+### `pin` y `unpin`
+Fijan un handle para que el GC no lo recolecte entre llamadas. Un handle **sin fijar** puede dejar de existir tras un GC: leerlo da `El objeto ya no existe (GC): fíjalo con pin o con call --pin`.
+
+```
+pin <pkg> <handle>
+unpin <pkg> <handle|all>
+```
+- El agente guarda una referencia global del objeto; no cambia la app, solo evita que se recolecte. Tope de **256 fijados por app** (error claro al pasarlo: suelta alguno con `unpin`).
+- Todo se suelta con `unpin <pkg> all` y solo al cerrar la sesión del cliente (cuando el cliente se va, el agente borra sus handles y sus fijados).
+- Una clase no se fija (no se recolecta mientras la app la use). Fijar un handle ya fijado no hace nada.
+- `call … --pin` fija el objeto devuelto al devolverlo. MCP: `inspector_call` con `pin: true`; `inspector_pin` {action `pin`|`unpin`, ref (o `all`)}, que no existe en `--read-only`.
+
+```powershell
+tools\ctl.ps1 call com.x com.x.Cfg.crear '[]' --pin     # devuelve handle 12, fijado
+tools\ctl.ps1 unpin com.x 12
+```
+
+### `read`
+Lee un valor grande de un handle (`String`, `byte[]`, `char[]` o arreglo primitivo) por rangos, sin el recorte de 8 KB.
+
+```
+read <pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64]
+read <pkg> <handle> --out <ruta-en-el-PC>
+```
+- Devuelve `{total, offset, len, kind, encoding, chunk, more}`: `total` en bytes; pagina con `--offset` hasta `more: false`. `--len` 1..16384 (por defecto 4096). `--enc` por defecto `text` para `String`/`char[]`, `hex` para `byte[]`/arreglos.
+- `--out <ruta>`: vuelca TODOS los bytes a un archivo del PC (bucle de trozos en base64 que hace el cliente) y devuelve `{path, total, sha256}` sin pasar los bytes por la respuesta. La ruta se resuelve contra el directorio actual; nunca una ruta del dispositivo.
+
 ### `statics`
 Campos estáticos de una clase.
 
@@ -323,12 +395,13 @@ statics <pkg> <Clase> [--field i]
 Busca un texto dentro del heap (String, char[], byte[]).
 
 ```
-heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n]
+heap-text <pkg> <texto-%XX> [--ci] [--hex] [--in s,c,b] [--max n] [--after n]
 ```
 - `--ci`: ignora mayúsculas.
 - `--hex`: el patrón son bytes en hexadecimal (pares `0-9a-f`, 1 a 256 bytes).
 - `--in s,c,b`: dónde buscar: `s` String, `c` char[], `b` byte[] (por defecto los tres).
 - `--max n`: 1 a 500, por defecto 100.
+- `--after n`: sigue un recorrido recortado. El heap se recorre por páginas de unos 8 s: si la respuesta trae `truncated: true` y `scannedTo`, repite el pedido con `--after <scannedTo>` hasta que `truncated` sea `false` (sin `scannedTo`, la página llegó al máximo `--max` o falló al enviar). El orden del heap es estable entre pedidos seguidos; un GC que mueva objetos puede repetir o saltarse alguno.
 
 ```powershell
 tools\ctl.ps1 heap-text com.arkiv.player.light "token" --ci --in s
@@ -484,15 +557,17 @@ methods <pkg> <Clase> [--inherited]
 Llama a un método de la app dentro de su proceso (exige «Permitir llamar»).
 
 ```
-call <pkg> <Clase.método> [<args-JSON>] [--on #n|Clase@hash | --on-new] [--on-main] [--timeout s] [--sig firma]
+call <pkg> <Clase.método> [<args-JSON>] [--on #n|Clase@hash | --on-new] [--on-main] [--pin] [--timeout s] [--sig firma]
 ```
 - `<args-JSON>`: arreglo JSON de argumentos (empieza por `[`, hasta 3500 caracteres).
 - Receptor del método (uno de tres): **estático** (sin flag) · **instancia existente** (`--on #n` o `--on Clase@hash`, un objeto vivo) · **instancia nueva** (`--on-new`).
 - `--on-new`: el agente crea una instancia temporal de la clase con su constructor sin argumentos (`<init>()V`) y llama el método sobre ella. Alternativa a `--on` cuando no tienes un handle vivo. La clase debe tener constructor público sin argumentos; si no lo tiene o falla, error de semántica (status 6: "la clase no tiene constructor sin argumentos" / "el constructor falló al crear la instancia"). No se combina con `--on`; para métodos estáticos no hace falta ninguno.
 - `--on-main`: ejecuta en el hilo principal.
+- `--pin`: fija el objeto devuelto (su handle sobrevive a los GC hasta `unpin` o hasta cerrar la sesión; ver `pin`). Si no se puede fijar (tope de 256), la llamada igual corre y la respuesta trae `note`.
 - `--timeout s`: 1 a 60 s (por defecto 5).
 - `--sig firma`: desambigua sobrecargas (hasta 600 caracteres).
 - En los argumentos, un texto `"#12"` o `"Clase@hash"` es **texto** para parámetros String/Object. Para pasar un objeto vivo usa `{"ref":"#12"}` o `{"ref":"Clase@hash"}`.
+- Arreglos literales (el agente los crea con JNI antes de llamar; el tipo debe casar con la firma, si no hay un error claro): `{"bytes":"<base64>"}` o `{"hex":"0102ff"}` → `byte[]`; `{"ints":[1,2]}` → `int[]`; `{"longs":[1,2]}` → `long[]`; `{"strings":["a","b"]}` → `String[]` (sin null dentro). Tope de 1 MiB decodificado por argumento; en la práctica manda el de 3500 caracteres de `<args-JSON>` (unos 2,6 KB de bytes en base64 o 1,7 KB en hex). Ejemplo: `call <pkg> com.x.Hash.sha '[{"hex":"68656c6c6f"}]'`.
 
 ```powershell
 tools\ctl.ps1 call com.arkiv.player.light com.arkiv.Cfg.valor '[1,"a",{"ref":"#12"}]' --on-main --timeout 10
@@ -514,8 +589,9 @@ Todo esto exige «Permitir intervenir» de esa app (se aplica al relanzar). `iv 
 ```
 bp <pkg> set <Clase.método> [--sig s] [--line n] [--once] [--main] [--timeout s] [--if c]
 bp <pkg> list
-bp <pkg> clear <id>
+bp <pkg> clear <id|all>
 bp <pkg> resume <parkId|all> [over|into|out]
+bp <pkg> hold <parkId|all>          # renueva el plazo de un hilo detenido (tope duro 5 min); wait y frame también lo renuevan
 bp <pkg> frame <parkId> <n>
 bp <pkg> set-local <parkId> <n> <slot> <valor>
 bp <pkg> wait [--timeout s]
@@ -618,9 +694,9 @@ native-hook <pkg> list
 native-hook <pkg> clear <id|all>
 ```
 
-- `--dump`: registros a volcar (`reg:bytes`, deref ≤256). `x0..x30`, `sp`, `pc` (inline y `--hw`).
-- `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper; máx. ~6 a la vez). Sin él, inline-hook (rápido pero detectable).
-- Máx. 8 ganchos en total. Varios `--hw` (≤6) + `events --category nhook` por timestamp = traza nativa ordenada.
+- `--dump`: registros a volcar: `REG`, `REG:bytes` o `REG(->|=>)+OFF[(->|=>)+OFF...]:bytes` (hasta 4 saltos; cada salto lee el valor actual y suma OFF: `->` lee 8 B, `=>` lee 4 B = ref de ART; `x2=>+12:256` = slot → objeto → datos de un `byte[]`, verifícalo en el dispositivo), deref ≤ 8192 B, evento ≤ 16 KiB con recorte `...+N`. `x0..x30`, `sp`, `pc` (inline y `--hw`). En PowerShell cita el valor: `--dump 'x0:256,x24'`. Gramática completa en [`hooks-nativos.md`](hooks-nativos.md).
+- `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper). Sin él, inline-hook (rápido pero detectable).
+- Hw: hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU). Varios `--hw` (unos 6, según la CPU) + `events --category nhook` por timestamp = traza nativa ordenada.
 
 ### `iv` (estado de la intervención)
 

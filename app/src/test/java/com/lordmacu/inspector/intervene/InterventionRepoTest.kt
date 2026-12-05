@@ -127,6 +127,67 @@ class InterventionRepoTest {
         assertTrue(row.spec.contains("aG9sYQ=="))  // cuerpo en base64
     }
 
+    @Test fun holdWithoutAgentSupportSaysSoAndSendsNothing() = runTest {
+        val f = Fx(this, caps = 0xFF); val r = f.repo()
+        r.onMessage(AgentMessage.IvParked(5, 1, 0, 10, 7, 30_000, 0x99, emptyList(), emptyList()))
+        val e = runCatching { r.hold(5) }.exceptionOrNull()
+        assertTrue(e!!.message!!.contains("no soporta mantener la pausa"))
+        r.holdQuiet(5, this)   // wait/frame: en silencio
+        advanceUntilIdle()
+        assertTrue(f.sent.isEmpty())
+    }
+
+    @Test fun waitAndFrameRenewWithoutBlockingEvenIfAgentIsSilent() = runTest {
+        val f = Fx(this, caps = 0xFF or 2048, reply = false); val r = f.repo()
+        r.onMessage(AgentMessage.IvParked(5, 1, 0, 10, 7, 30_000, 0x99, emptyList(), emptyList()))
+        r.holdQuiet(5, this)   // vuelve de inmediato aunque el agente no conteste
+        runCurrent()
+        assertEquals(1, f.sent.size)
+        assertEquals(4, f.sent.single().last().toInt())
+    }
+
+    @Test fun holdSendsMode4AndRenewsState() = runTest {
+        val f = Fx(this, caps = 0xFF or 2048); val r = f.repo()
+        r.onMessage(AgentMessage.IvParked(5, 1, 0, 10, 7, 30_000, 0x99, emptyList(), emptyList()))
+        r.hold(5)
+        assertEquals(1, f.sent.size)
+        assertEquals(4, f.sent.single().last().toInt())
+        assertEquals(1000L, r.state.value.parked.getValue(5).renewedMs)
+    }
+
+    @Test fun onceBreakpointDisappearsWhenItFiresAndIsClearedNatively() = runTest {
+        val f = Fx(this, constReq = true); val r = f.repo()
+        val id = r.addBreakpoint(BreakpointSpec("La;", "m", "()I", once = true))
+        val keep = r.addBreakpoint(bp())
+        f.sent.clear()
+        r.onMessage(AgentMessage.IvParked(5, id, 0, 10, 7, 30_000, 0x99, emptyList(), emptyList()))
+        assertEquals(setOf(keep), r.state.value.breakpoints.keys)   // ya no figura, sin esperar al cliente
+        r.reapOnce()
+        assertEquals(1, f.sent.size)   // un ivBpClear del once
+        r.reapOnce()
+        assertEquals(1, f.sent.size)   // y solo una vez
+    }
+
+    @Test fun clearAllAlsoClearsFiredOnceEntries() = runTest {
+        val f = Fx(this, constReq = true); val r = f.repo()
+        val once = r.addBreakpoint(BreakpointSpec("La;", "m", "()I", once = true))
+        r.addBreakpoint(bp())
+        r.onMessage(AgentMessage.IvParked(5, once, 0, 10, 7, 30_000, 0x99, emptyList(), emptyList()))
+        f.sent.clear()
+        assertEquals(2, r.clearBreakpoints())
+        assertEquals(2, f.sent.size)   // BP_CLEAR del once ya disparado + el otro
+        assertTrue(r.state.value.breakpoints.isEmpty())
+    }
+
+    @Test fun clearAllRemovesEveryBreakpoint() = runTest {
+        val f = Fx(this); val r = f.repo()
+        r.addBreakpoint(bp()); r.addBreakpoint(bp())
+        f.sent.clear()
+        assertEquals(2, r.clearBreakpoints())
+        assertTrue(r.state.value.breakpoints.isEmpty())
+        assertEquals(2, f.sent.size)
+    }
+
     @Test fun parkedThenResumedUpdatesState() = runTest {
         val f = Fx(this); val r = f.repo()
         val fr = listOf(IvFrameInfo("La;", "m", "()I", 0, 3))

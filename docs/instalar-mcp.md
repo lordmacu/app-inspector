@@ -40,7 +40,7 @@ Edita el JSON de configuración de Claude Desktop (Ajustes → Desarrollador →
 
 ## Flags del servidor
 - `--serial <s>` — el dispositivo inicial (o la variable `ANDROID_SERIAL`). Sin ninguno, el único conectado en `adb devices`; con varios, cada herramienta pide elegir con `inspector_device use <serial>`. En caliente: `inspector_device list` / `use`.
-- `--read-only` — quita las 6 herramientas de **acción** (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_undo_all`); quedan 20 (de 26). (También con `APP_INSPECTOR_READ_ONLY=1`.) **Las acciones vienen activadas por defecto** (sin este flag).
+- `--read-only` — quita las 10 herramientas de **acción** (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_tap`, `inspector_input`, `inspector_pin`, `inspector_permission`, `inspector_undo_all`); quedan 26 (de 36). (También con `APP_INSPECTOR_READ_ONLY=1`.) **Las acciones vienen activadas por defecto** (sin este flag).
 - `--no-verify-peer` — salta la verificación del socket (no usar salvo depuración).
 
 ## Verificar que quedó instalado

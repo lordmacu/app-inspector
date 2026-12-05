@@ -13,13 +13,22 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
   - **patrón de bytes** hexadecimales (1..64 bytes, p. ej. `0400001e`): se escanean las regiones **ejecutables** (`x`) del `<módulo>` en `/proc/self/maps` y se engancha donde casa.
   - **`0xADDR`**: dirección absoluta (debe caer en una región ejecutable).
   - **`+0xOFF`**: offset sobre la base de carga del `<módulo>`.
-- `--dump` = qué registros volcar y cuántos bytes derefear de cada uno: `reg:bytes` separados por coma, p. ej. `x0:32,x1:16` (deref tope **256 B** por registro; `x0` sin `:n` vuelca solo el valor del registro). Sin `--dump` se vuelcan `x0..x7` sin deref.
+- `--dump` = qué registros volcar y qué leer de cada uno. Sin `--dump` se vuelcan `x0..x7` sin deref. Gramática (separados por coma; la fuente es `parseDumpSpec` en `agent/src/nativehookspec.cpp`):
+  - `REG`: solo el valor del registro. `REG` = `x0..x30`, `sp`, `pc` (inline y `--hw`).
+  - `REG:bytes`: valor + `bytes` leídos en la dirección que contiene el registro.
+  - `REG(->|=>)+OFF[(->|=>)+OFF...]:bytes`: deref encadenado. Cada salto **lee el valor actual** como puntero y **luego le suma OFF**; ese resultado es el nuevo valor. `:bytes` lee en el valor tras el último salto. `->` lee 8 bytes (puntero nativo de 64 bits); `=>` lee 4 bytes y los cero-extiende (referencia comprimida de ART: las refs de heap —handles JNI, `StackReference`, campos, elementos de arreglo— son de 32 bits y leer 8 mete basura en la mitad alta). Se pueden mezclar. `OFF` es `+0xHEX` o `+N` decimal; máx. **4 saltos en total**; con saltos `:bytes` es obligatorio y mayor que 0 (`x2->+8:0` se rechaza).
+  - Ejemplos: `x0:32,x1:16` · `x0->+12->+0:64` (`p = *(u64*)x0 + 12; q = *(u64*)p + 0`; vuelca 64 B en `q`) · `x2->+0x10:256` · `x2=>+0x10->+0:32` (mezcla) · `x0:256,x24` (deref de x0 y el escalar de x24).
+  - **Ref JNI a `byte[]`:** `x2=>+12:256`. `x2` apunta a un slot; el slot tiene la referencia (32 bits) al objeto del heap; `+12` son los datos del `byte[]` (en ART arm64: cabecera de objeto 8 B + `length` 4 B). **Verifícalo en el dispositivo** antes de fiarte del offset (si `x2 & 3 != 0` no es un slot directo, sino una ref indirecta de JNI con bits de tipo). Para punteros nativos de 64 bits usa `->`. Si la cadena no basta, un helper de jarray / `GetByteArrayElements` queda como posible Ronda 5.
+  - **Topes:** `bytes` 1..**8192** por deref; el evento completo ≤ **16 KiB**. Los escalares de todos los registros se reservan primero; lo que no cabe de un deref se recorta y acaba en `...+N]` (N = bytes omitidos). El MCP ya no recorta el texto de los eventos `nhook` a 512 caracteres (sí el tope total de la respuesta, ~24 KB).
+  - **Se resuelve dentro del gancho**, antes de cualquier GC y sin `native_read` externo. Un salto o lectura a memoria no mapeada sale como `=[?]` y no se sigue.
+  - **Nombre del evento:** cada armado de una ranura estrena id de cable y, con `--dump`, el gancho se llama `nhook#N <desc> [<dump>]` (p. ej. `nhook#0 libx.so+0x1f0 [x2=>+12:256]`); `list` devuelve esa misma cadena en `dump` (sin `--dump`, `x0:0,...,x7:0`); un evento del armado anterior conserva su nombre viejo y no se mezcla con la config nueva.
+  - **PowerShell:** cita el valor (`--dump 'x0:256,x24'`) o la coma lo parte en dos argumentos. Por `tools/ctl.ps1` el `--dump` viaja codificado `%XX` (por el `>` y el `=` de las flechas).
 - `--max-hits` (por defecto 1): si el patrón casa en **más** de `n` sitios, **no** engancha y responde cuántas coincidencias hay (ambiguo); afina el patrón o sube `--max-hits`.
 - Devuelve `{sessionId, id, address:"0x..", where:"módulo+0xoff", category:"nhook"}`. `id` es la ranura (0..7).
 
 ### `native-hook list` — ver los ganchos
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> list` · **MCP:** `inspector_native_hook({ pkg, action:"list" })`
-- Devuelve `{sessionId, hooks:[{id, address, where, dump, hits}]}` (`hits` = disparos acumulados).
+- Devuelve `{sessionId, hooks:[{id, address, where, dump, hits}]}` (`hits` = disparos acumulados; `dump` = la cadena `--dump` tal como se pidió, p. ej. `x2=>+12:256`, la misma del nombre del evento).
 
 ### `native-hook clear` — desenganchar
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> clear <id|all>` · **MCP:** `inspector_native_hook({ pkg, action:"clear", id })`
@@ -52,7 +61,7 @@ El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `ma
 
 - Hasta **8** ganchos nativos a la vez (ranuras estáticas). *shortcut: máx 8 hooks nativos a la vez; subir `kNhookSlots` si hace falta.*
 - `set` está detrás del permiso **«Permitir intervenir»** del paquete (reusa la compuerta de la fase 7: parchea código de la app → es intervención). Actívalo con `iv <pkg> allow on` **y relanza la app** (el permiso se escribe en el arranque). `list`/`clear` no requieren el permiso. El agente lo re-enfuerza (responde "no permitido" sin el permiso), no solo la PC.
-- Validaciones: patrón 1..64 B, deref ≤ 256 B por registro, ≤ 8 ranuras, la dirección debe caer en una región ejecutable.
+- Validaciones: patrón 1..64 B, deref ≤ 8192 B por registro (máx. 4 saltos), ≤ 8 ranuras, la dirección debe caer en una región ejecutable.
 
 ## Ejemplo: capturar una clave AES de BoringSSL
 
@@ -74,19 +83,19 @@ MCP: inspector_native_hook({..., hw:true})
 ```
 
 - **Cuándo usarlo:** libs que verifican su propio código (el inline degrada la app).
-- **Registros:** captura **x0–x30** (+ sp, pc); el inline solo x0–x7.
+- **Registros:** captura **x0–x30** (+ sp, pc), igual que el inline (el defecto sin `--dump` son x0–x7).
 - **Requisito:** `perf_event_paranoid` bajo; el daemon (root) lo baja a `-1` al arrancar.
 - **Hilos:** el breakpoint es **por hilo**; se rescanean hilos nuevos cada ~250 ms, así que un hilo recién creado puede perder sus primeros instantes.
 - **Solo observa:** no reemplaza la función (no hay «orig») ni altera el flujo.
-- **Límite de hardware:** el CPU arm64 permite **~6 breakpoints de hardware a la vez** (el 7º `set --hw` falla con ese aviso); quita alguno con `native-hook clear`.
+- **Límite de hardware:** hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU). Si no queda ranura el aviso lo dice; quita alguno con `native-hook clear` o `state unwatch`.
 
 ### Traza nativa ordenada (orden de ejecución de funciones de un `.so`)
 
-No hay un «Stalker» (recompilación dinámica), pero con `--hw` se obtiene el **orden exacto de hasta ~6 funciones** sin tocar `.text`: pon un gancho `--hw` en la entrada de cada función que te interese (hasta 6) y lee los eventos — cada disparo `nhook` trae **timestamp en ns**, así que ordenándolos por tiempo sale la secuencia real de llamadas (+ sus args x0–x30).
+No hay un «Stalker» (recompilación dinámica), pero con `--hw` se obtiene el **orden exacto de unas ~6 funciones (según la CPU)** sin tocar `.text`: pon un gancho `--hw` en la entrada de cada función que te interese (unas 6) y lee los eventos — cada disparo `nhook` trae **timestamp en ns**, así que ordenándolos por tiempo sale la secuencia real de llamadas (+ sus args x0–x30).
 
 ```
 ctl native-hook <pkg> set libprotection.so <funcA> --hw
-ctl native-hook <pkg> set libprotection.so <funcB> --hw   # hasta 6
+ctl native-hook <pkg> set libprotection.so <funcB> --hw   # unas 6, según la CPU
 ctl events <pkg> live --category nhook    # ordena por ts → orden de ejecución
 ```
 
@@ -105,5 +114,5 @@ Para una vista amplia y aproximada de todo el `.so` (sin el límite de 6) haría
 ## Seguridad y límites
 - `set` parchea código (inline-hook): solo con permiso de intervenir, opt-in.
 - El deref usa `process_vm_readv` sobre la propia memoria: un puntero no mapeado no provoca `SIGSEGV` (se marca `[?...]`).
-- `x8..x30` no se capturan (ver arriba). Valor de retorno: se devuelve intacto; hoy no se vuelca el retorno.
+- Valor de retorno: se devuelve intacto; hoy no se vuelca el retorno.
 - Al desconectar la PC los ganchos **siguen instalados** (como la captura de TLS nativa); quítalos con `native-hook clear`.

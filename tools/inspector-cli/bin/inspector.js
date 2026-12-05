@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { ops, launchAndWait, unavailableOf } from '../lib/ops.js';
+import { safeOutPath, writeNew, ops, launchAndWait, readToFile, unavailableOf, withSearchHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
-import { toolDefinitions } from '../lib/tools.js';
+import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
 
-const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch', 'full', 'off']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -28,7 +30,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|get|methods|call|find-value|state|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|screenshot|tap|input|get|methods|call|find-value|read|state|prefs|read-file|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
 
@@ -41,18 +43,33 @@ function plan(cmd, a, rawRest) {
     case 'reconnect': need(2, '<pkg> <pid>'); return ops.reconnect(pkg, Number(rest[0]));
     case 'screen': need(1, '<pkg>'); return ops.screen(pkg);
     case 'ui': need(1, '<pkg>'); return ops.ui(pkg);
+    case 'tap':
+      need(1, '<pkg> (--view <viewId> | --id <n>)');
+      if ((a.o.view === undefined) === (a.o.id === undefined)) throw usage('tap: indica --view o --id (exactamente uno)');
+      return ops.uiTap(pkg, { view: a.o.view, id: a.o.id === undefined ? undefined : Number(a.o.id) });
+    case 'input':
+      need(1, '<pkg> [--view <viewId>] [--text <t>] [--key back|home|recents|notifications|enter]');
+      if (a.o.text === undefined && a.o.key === undefined) throw usage('input: indica --text y/o --key');
+      return ops.uiInput(pkg, { view: a.o.view, text: a.o.text, key: a.o.key });
     case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
-    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state]'); return ops.findValue(pkg, rest[0], a.o.where);
+    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after });
+    case 'prefs': need(1, '<pkg> [<nombre>]'); return ops.prefs(pkg, rest[0]);
+    case 'read-file': need(2, '<pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]'); return ops.readFile(pkg, rest[0], { offset: a.o.offset, len: a.o.len, enc: a.o.enc });
+    case 'read':
+      need(2, '<pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64] [--out archivo]');
+      // Con --out el volcado es multipaso (lo arma main con readToFile); aquí solo validamos el handle.
+      return ops.read(pkg, rest[0], { offset: a.o.offset, len: a.o.len, enc: a.o.enc });
     case 'state': {
-      const SUB = '<pkg> <current|list|watch|watch-native|unwatch|frameworks|owner|history|search> …';
+      const SUB = '<pkg> <current|list|watch|watch-native|unwatch|frameworks|owner|history|search|from-view|value> …';
       need(2, SUB);
       const [sub, x] = rest, sess = a.o.session;
       const arg = (what) => { if (x === undefined) throw usage(`uso: inspector state <pkg> ${sub} ${what}`); return x; };
       switch (sub) {
         case 'current': return ops.stateCurrent(pkg, sess);
         case 'list': return ops.stateList(pkg);
-        case 'watch': return ops.stateWatch(pkg, arg('<clase.campo|patrón> [--initial]'), { initial: a.flags.has('initial') });
+        case 'watch': return ops.stateWatch(pkg, arg('<Clase.campo|patrón|Clase.método@return> [--initial] [--full] [--sig <firma JNI>]'), { initial: a.flags.has('initial'), full: a.flags.has('full'), sig: a.o.sig });
+        case 'value': return ops.stateValue(pkg, arg('<seq> [--session s] [--offset n] [--limit n]'), { session: sess, offset: a.o.offset, limit: a.o.limit });
         case 'watch-native': {
           const len = rest[2]; if (len === undefined) throw usage('uso: inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]');
           return ops.stateWatchNative(pkg, arg('<mód+0xOFF|0xADDR> <len>'), len, { hw: a.flags.has('hw'), poll: a.o.poll });
@@ -60,18 +77,27 @@ function plan(cmd, a, rawRest) {
         case 'unwatch': return ops.stateUnwatch(pkg, arg('<id>'));
         case 'frameworks': if (x !== 'on' && x !== 'off') throw usage('uso: inspector state <pkg> frameworks on|off'); return ops.stateFrameworks(pkg, x === 'on');
         case 'owner': return ops.stateOwner(pkg, arg('<obj>'));
+        case 'from-view': return ops.stateFromView(pkg, { cls: a.o.class, watch: a.flags.has('watch') });
         case 'history': return ops.stateHistory(pkg, arg('<id> [--session s] [--obj n] [--after n] [--limit n]'), { session: sess, obj: a.o.obj, after: a.o.after, limit: a.o.limit });
         case 'search': return ops.stateSearch(pkg, arg('"<texto>" [--session s] [--ci] [--after n] [--limit n]'), { session: sess, ci: a.flags.has('ci'), after: a.o.after, limit: a.o.limit });
         default: throw usage(`uso: inspector state ${SUB}`);
       }
     }
     case 'call': {
-      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--timeout s]");
+      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--pin] [--timeout s] [--sig <firma JNI>]");
       const m = /^([^()\s]+)\((.*)\)$/s.exec(rest[0]);
       if (!m) throw usage("el método debe ser Clase.método(args JSON), por ejemplo 'com.x.Calc.sumar(2,3)'");
       const args = `[${m[2]}]`;
       try { JSON.parse(args); } catch { throw usage(`los argumentos no son JSON válido: ${m[2]}`); }
-      return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), timeout: a.o.timeout });
+      return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), pin: a.flags.has('pin'), timeout: a.o.timeout, sig: a.o.sig });
+    }
+    case 'pin': case 'unpin': need(2, '<pkg> <handle>' + (cmd === 'unpin' ? '|all' : '')); return ops.pin(pkg, rest[0], cmd === 'pin');
+    case 'net-pin': need(3, '<pkg> <sesión|live> <id> [--off]'); return ops.netPin(pkg, rest[1], { session: rest[0], off: a.flags.has('off') });
+    case 'net-capture-rule': {
+      need(2, '<pkg> <patrón|list|clear [patrón]>');
+      if (rest[0] === 'list') return ops.netCaptureRule(pkg, { action: 'list' });
+      if (rest[0] === 'clear') return ops.netCaptureRule(pkg, { action: 'clear', pattern: rest[1] });
+      return ops.netCaptureRule(pkg, { action: 'add', pattern: rest[0] });
     }
     case 'permission': {
       need(3, '<pkg> <call|intervene> <on|off>');
@@ -131,6 +157,17 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     hum = a.flags.has('human');
     const early = cmd === 'devices' ? { devices: await listDevices() } : cmd === 'help' ? await help(a.pos[0], g.serial ?? a.o.serial) : null;
     if (early) { out(hum ? human(early) : JSON.stringify(early)); return 0; }
+    if (cmd === 'screenshot') {
+      const pkg = a.pos[0];
+      if (!pkg) throw usage('uso: inspector screenshot <pkg> [--out <archivo.png>]');
+      const serial = await resolveSerial(g.serial ?? a.o.serial);
+      const { png, snap } = await captureScreenshot(pkg, { ask: (rq) => ask(rq, serial), serial, verify: !a.flags.has('no-verify-peer') });
+      const file = a.o.out ? safeOutPath(a.o.out, 'screenshot --out') : path.join(os.tmpdir(), `inspector-${pkg}-${Date.now()}.png`);
+      await writeNew(file, png);
+      const result = { path: file, bytes: png.length, screenW: snap.screenW ?? 0, screenH: snap.screenH ?? 0, ...(snap.note ? { note: snap.note } : {}) };
+      out(hum ? human(result) : JSON.stringify(result));
+      return 0;
+    }
     const r = plan(cmd, a, rest);
     const pkg = a.pos[0];
     const serial = await resolveSerial(g.serial ?? a.o.serial);
@@ -145,7 +182,8 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
         catch (e) { const u = unavailableOf(e, pr.line); if (u) result[k] = u; else throw e; }
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
-    else result = await ask(r, serial);
+    else if (cmd === 'read' && a.o.out !== undefined) result = await readToFile((x) => ask(x, serial), pkg, a.pos[1], a.o.out, {});
+    else result = withSearchHint(r, await ask(r, serial));
     out(hum ? human(result) : JSON.stringify(result));
     return 0;
   } catch (e) {

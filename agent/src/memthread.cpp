@@ -16,14 +16,32 @@ namespace {
 MemSlot gSlot;
 std::atomic<bool> gClear{false};
 
+void pinCmd(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
+  MemReply rep(c.gen, c.reqId);
+  auto h = static_cast<jlong>(c.handle);
+  if (c.flags == 1) {
+    switch (handlePin(ti, jni, h, c.gen)) {
+      case 0: rep.status(0, 1, 0, "fijado: el GC no lo recolectará hasta unpin o hasta que cierres la sesión"); break;
+      case 3: rep.status(3, 0, 0, "el objeto ya no existe (GC): fíjalo con pin o con call --pin antes de que se recolecte"); break;
+      case 5: rep.status(5, 0, 0, kPinFull); break;
+      default: rep.status(6, 0, 0, "una clase no se fija: no se recolecta mientras la app la use"); break;
+    }
+    return;
+  }
+  size_t n = handleUnpin(jni, c.flags == 3 ? 0 : h);
+  rep.status(0, static_cast<uint32_t>(n), 0, n ? "soltado" : "no estaba fijado");
+}
+
 void dispatch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   switch (c.type) {
     case CMD_HEAP_HISTO: heapHisto(ti, jni, c); break;
     case CMD_HEAP_FIND: heapFind(ti, jni, c); break;
     case CMD_OBJ_OPEN: objOpen(ti, jni, c); break;
     case CMD_OBJ_REFERRERS: objReferrers(ti, jni, c); break;
+    case CMD_HANDLE_READ: handleRead(ti, jni, c); break;
     case CMD_ALLOC_START: allocRun(ti, jni, c); break;
     case CMD_ALLOC_STOP: MemReply(c.gen, c.reqId).status(3, 0, 0, "no hay muestreo en curso en esta conexión"); break;
+    case CMD_PIN: pinCmd(ti, jni, c); break;
     case CMD_MODULES: nativeModules(c); break;
     case CMD_NATIVE_READ: nativeRead(c); break;
     case CMD_NATIVE_FIND: nativeFind(c); break;

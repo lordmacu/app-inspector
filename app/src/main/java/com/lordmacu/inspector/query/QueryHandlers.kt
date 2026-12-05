@@ -32,14 +32,17 @@ import com.lordmacu.inspector.state.StateConfigStore
 import com.lordmacu.inspector.state.StateQueries
 import com.lordmacu.inspector.state.StateWatch
 import com.lordmacu.inspector.memory.MemoryException
+import com.lordmacu.inspector.state.FromView
 import com.lordmacu.inspector.api.ApiException
 import com.lordmacu.inspector.api.ApiJson
 import com.lordmacu.inspector.api.ApiRepo
 import com.lordmacu.inspector.api.JsonArgs
 import com.lordmacu.inspector.net.HookToNetChunk
 import com.lordmacu.inspector.net.HttpExchange
+import com.lordmacu.inspector.net.NetLimits
 import com.lordmacu.inspector.store.TraceQuery
 import com.lordmacu.inspector.store.TraceSearch
+import com.lordmacu.inspector.ui.bubble.NetEntry
 import com.lordmacu.inspector.ui.bubble.NetState
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
@@ -77,15 +80,39 @@ open class QueryHandlers(
     private val context: Context,
     private val droppedMarks: () -> Long = { 0L },
     private val screenshotter: () -> ScreenshotTaker? = { null },
+    private val uiActions: () -> com.lordmacu.inspector.ui.inspect.UiAction? = { null },
     private val snapshotter: () -> UiSnapshotter?,
 ) {
     private fun service(): InspectorService =
         InspectorConnection.service.value ?: throw QueryException("el servicio del Inspector no está activo: abre la app Inspector")
 
+    /** Retención de red (pins + reglas de captura por URL), persistida por app. */
+    private val netKeep by lazy { NetKeep(File(context.filesDir, "netkeep")) }
+
     open fun ui(pkg: String): ByteArray {
         val snap = (snapshotter() ?: throw QueryException("el servicio de accesibilidad no está listo")).take(pkg)
             ?: throw QueryException("la app $pkg no está en pantalla")
         return UiTree.toJson(snap).toByteArray()
+    }
+
+    /** Toca el centro del bounds de un nodo del árbol `ui` (por viewId o id). Requiere «Permitir intervenir» de la app. */
+    open fun uiTap(pkg: String, viewId: String?, id: Int?): ByteArray {
+        requireIntervene(pkg)
+        val ui = uiActions() ?: throw QueryException("el servicio de accesibilidad no está listo")
+        return try { ui.tap(pkg, viewId, id) } catch (e: com.lordmacu.inspector.ui.inspect.UiActionException) { throw QueryException(e.message ?: "no se pudo tocar") }
+    }
+
+    /** Escribe texto en un campo y/o ejecuta una tecla/acción global. Requiere «Permitir intervenir» de la app. */
+    open fun uiInput(pkg: String, viewId: String?, text: String?, key: String?): ByteArray {
+        requireIntervene(pkg)
+        val ui = uiActions() ?: throw QueryException("el servicio de accesibilidad no está listo")
+        return try { ui.input(pkg, viewId, text, key) } catch (e: com.lordmacu.inspector.ui.inspect.UiActionException) { throw QueryException(e.message ?: "no se pudo escribir") }
+    }
+
+    /** Puerta «Permitir intervenir» (por app, apagada por defecto); tocar/escribir cambia el estado de la app. */
+    private fun requireIntervene(pkg: String) {
+        val on = runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(pkg).first() }
+        if (!on) throw QueryException("$pkg no tiene «Permitir intervenir»: enciéndelo con inspector_permission {permission:intervene, on:true}")
     }
 
     /** Árbol + PNG de la app, guardados en la sesión que graba. `{"id","ts","screen","png":<bytes>,"truncated","nodes":[…]}`. */
@@ -98,7 +125,7 @@ open class QueryHandlers(
         } catch (e: IllegalStateException) { throw QueryException(e.message ?: "no se pudo tomar la instantánea") }
         val id = info.id
         val (snap, file) = SnapshotStore.load(store, id)
-        return ("{\"id\":$id,\"ts\":${info.ts},\"screen\":${Json.quote(info.screen)},\"png\":${file.length()},\"truncated\":${snap.truncated},${info.note?.let { "\"note\":${Json.quote(it)}," } ?: ""}\"nodes\":" +
+        return ("{\"id\":$id,\"ts\":${info.ts},\"screen\":${Json.quote(info.screen)},\"png\":${file.length()},\"screenW\":${snap.screenW},\"screenH\":${snap.screenH},\"truncated\":${snap.truncated},${info.note?.let { "\"note\":${Json.quote(it)}," } ?: ""}\"nodes\":" +
             UiTree.toJson(snap).substringAfter("\"nodes\":")).toByteArray()
     }
 
@@ -393,6 +420,26 @@ open class QueryHandlers(
         return "{\"relaunch\":${on && live}}".toByteArray()
     }
 
+    /** Solo lectura, con root vía el daemon (que solo sirve apps habilitadas y solo dentro de su data dir). */
+    open fun prefs(pkg: String, name: String?): ByteArray =
+        com.lordmacu.inspector.daemon.DaemonClient().prefs(pkg, name).getOrElse { throw QueryException(daemonErr(it)) }.toByteArray()
+
+    open fun readFile(pkg: String, path: String, offset: Long, len: Int, enc: String): ByteArray {
+        val r = com.lordmacu.inspector.daemon.DaemonClient().fread(pkg, path, offset, len).getOrElse { throw QueryException(daemonErr(it)) }
+        val bytes = java.util.Base64.getDecoder().decode(r.substringAfter(' ', ""))
+        val total = r.substringBefore(' ').toLong()
+        return ("{\"pkg\":${Json.quote(pkg)},\"path\":${Json.quote(path)},\"offset\":$offset,\"len\":${bytes.size},\"total\":$total,\"enc\":${Json.quote(enc)}," +
+            "\"data\":${Json.quote(com.lordmacu.inspector.daemon.DataDirReader.encode(bytes, enc))}}").toByteArray()
+    }
+
+    private fun daemonErr(e: Throwable): String = when (val m = e.message?.removePrefix("err ")?.trim()) {
+        "not-enabled" -> "la app no está habilitada en el Inspector"
+        "not-installed" -> "la app no está instalada"
+        "no-file" -> "no existe ese archivo dentro del data dir (o la ruta sale de él)"
+        null -> "el daemon no responde"
+        else -> m
+    }
+
     open fun sessions(pkg: String): ByteArray {
         if (pkg !in SessionStores.knownPackages(context)) return "[]".toByteArray()  // sin base: no se crea una vacía
         val store = SessionStores.tryGet(context, pkg).getOrElse { throw QueryException(it.message ?: "no se pudo abrir la base de $pkg") }
@@ -494,13 +541,20 @@ open class QueryHandlers(
         if (all.none { it.key == w.key } && all.size >= StateConfigStore.MAX)
             throw QueryException("Ya hay ${StateConfigStore.MAX} vigilancias (máx. 32 por app): quita alguna con state $pkg unwatch <id>")
         val old = all.firstOrNull { it.key == w.key }
-        val dropped = host.save(pkg, host.config(pkg).copy(watches = all.filter { it.key != w.key } + w))
+        host.save(pkg, host.config(pkg).copy(watches = all.filter { it.key != w.key } + w))
         val live = stateRecording(host, pkg) != null
         // I4: la misma ubicación con otro largo o modo es otra vigilancia en el agente: se quita antes la vieja (libera su ranura hw).
         if (live && old != null && old.native && (old.kind != w.kind || old.len != w.len)) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.unwatchNow(pkg, w.key) } }
         val r = if (live) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.watchNow(pkg, w) } } else null
-        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(if (r != null) "now" else "relaunch")},\"watchId\":${r?.watchId ?: "null"}," +
-            "\"status\":${Json.quote(if (r != null) r.note ?: "instalada" else "guardada (se aplica al relanzar la app)")},\"outOfLimit\":$dropped}"
+        // Sin watchId el agente (o el plan) rechazó la vigilancia: queda guardada, pero no está instalada ahora.
+        val failed = r != null && r.watchId == null
+        val applied = if (failed) "error" else if (r != null) "now" else "relaunch"
+        val status = when {
+            r != null -> r.note ?: "instalada"
+            live -> "guardada; el agente no respondió a tiempo (se aplica al relanzar la app)"
+            else -> "guardada (se aplica al relanzar la app)"
+        }
+        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(applied)},\"watchId\":${r?.watchId ?: "null"},\"status\":${Json.quote(status)}}"
     }
 
     open fun state(req: QueryRequest.StateQuery): ByteArray {
@@ -512,7 +566,10 @@ open class QueryHandlers(
                 StateQueries.historyJson(st, i.id, host.mapping(req.pkg, i.id), req.id, req.obj, req.after, req.limit) }
             is QueryRequest.StateSearch -> { val (st, i) = stateSession(req.pkg, req.session)
                 StateQueries.searchJson(st, i.id, host.mapping(req.pkg, i.id), req.text, req.ignoreCase, req.limit, after = req.after) }
-            is QueryRequest.StateAdd -> addWatch(host, req.pkg, StateWatch(req.target, req.initial))
+            is QueryRequest.StateValue -> { val (st, i) = stateSession(req.pkg, req.session)
+                StateQueries.valueChunk(st, i.id, req.seq, req.offset, req.limit) }
+            is QueryRequest.StateAdd -> addWatch(host, req.pkg,
+                if (req.target.endsWith("@return")) StateWatch(req.target, kind = "return", sig = req.sig) else StateWatch(req.target, req.initial, full = req.full))
             is QueryRequest.StateAddNative -> addWatch(host, req.pkg, StateWatch(
                 NativeSpec.key(req.spec) ?: throw QueryException("Escribe modulo.so+0xOFFSET o 0xDIRECCION"),
                 kind = if (req.hw) "hw" else "poll", len = req.len, periodMs = req.periodMs))
@@ -528,6 +585,7 @@ open class QueryHandlers(
                 val r = if (stateRecording(host, req.pkg) != null) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.frameworksNow(req.pkg, req.on) } } else null
                 "{\"frameworks\":${req.on},\"applied\":${q(if (r != null) "now" else "relaunch")},\"status\":${q(r ?: "guardado (se aplica al relanzar la app)")}}"
             }
+            is QueryRequest.StateFromView -> return fromView(req)
             is QueryRequest.StateList -> {
                 val live = host.live(req.pkg)
                 val rec = stateRecording(host, req.pkg)
@@ -704,6 +762,15 @@ open class QueryHandlers(
             val (repo, sid) = memoryRepo(req.pkg)
             mem { repo.referrers(req.handle) }.let { MemoryJson.refs(sid, it.value, it.truncated, it.pauseNs) }
         }
+        is QueryRequest.Pin -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val n = mem { repo.pin(if (req.on) 1 else if (req.handle == 0L) 3 else 2, req.handle) }
+            "{\"sessionId\":$sid,\"pinned\":${req.on},\"handle\":${if (req.handle == 0L) "null" else req.handle.toString()},\"count\":$n}"
+        }
+        is QueryRequest.ReadHandle -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            MemoryJson.handleRead(sid, req.handle, mem { repo.readHandle(req.handle, req.offset, req.len) }, req.enc)
+        }
         is QueryRequest.Alloc -> {
             val (repo, sid) = memoryRepo(req.pkg)
             MemoryJson.alloc(sid, mem(req.seconds * 1000L + MEM_TIMEOUT_MS) { repo.alloc(req.seconds, req.every, emptyFlow()) })
@@ -728,7 +795,7 @@ open class QueryHandlers(
                 if (req.where and 2 != 0) add(TextTarget.CHARS)
                 if (req.where and 4 != 0) add(TextTarget.BYTES)
             }
-            MemoryJson.text(sid, mem { repo.searchText(req.pattern, req.hex, req.ignoreCase, where, req.max) })
+            MemoryJson.text(sid, mem { repo.searchText(req.pattern, req.hex, req.ignoreCase, where, req.max, req.after) })
         }
         is QueryRequest.Capture -> capture(req)
         is QueryRequest.Captures -> {
@@ -780,22 +847,38 @@ open class QueryHandlers(
         is QueryRequest.Call -> {
             val (repo, names) = apiRepo(req.pkg)
             ApiJson.call(apiRun(req.timeoutMs + API_TIMEOUT_MS) {
-                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst)
+                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin)
             }, names::cls)
         }
         is QueryRequest.Trace -> trace(req)
         is QueryRequest.Events -> events(req)
         is QueryRequest.Net -> {
             val (store, info) = resolveSession(service(), req.pkg, req.session)
-            val rows = netExchanges(store, info.id).filter { req.url == null || it.second.url.contains(req.url, ignoreCase = true) }
+            val rows = netExchanges(store, info.id, req.pkg).filter { req.url == null || it.second.url.contains(req.url, ignoreCase = true) }
             val page = rows.takeLast(req.limit)
             ApiJson.nets(page.map { ApiJson.netRow(it.first, it.second) }, page.lastOrNull()?.first ?: 0L)
         }
         is QueryRequest.NetGet -> {
             val (store, info) = resolveSession(service(), req.pkg, req.session)
-            val e = netExchanges(store, info.id).firstOrNull { it.first == req.id }
+            val e = netExchanges(store, info.id, req.pkg).firstOrNull { it.first == req.id }
                 ?: throw QueryException("no existe la petición ${req.id} en la sesión ${info.id} (usa net para ver los ids)")
-            ApiJson.netGet(e.first, e.second, req.maxBody)
+            // Fijadas o que casan una regla: sin recorte de cuerpo (retención completa); el resto respeta --max-body.
+            val kept = req.id in netKeep.pins(req.pkg, info.id) || netKeep.matches(req.pkg, e.second.url)
+            ApiJson.netGet(e.first, e.second, if (kept) NetLimits.MAX_BODY else req.maxBody)
+        }
+        is QueryRequest.NetPin -> {
+            val (store, info) = resolveSession(service(), req.pkg, req.session)
+            if (req.on && netExchanges(store, info.id, req.pkg).none { it.first == req.id })
+                throw QueryException("no existe la petición ${req.id} en la sesión ${info.id} (usa net para ver los ids)")
+            netKeep.setPin(req.pkg, info.id, req.id, req.on)
+            "{\"id\":${req.id},\"session\":${info.id},\"pinned\":${req.on}}"
+        }
+        is QueryRequest.NetCaptureRule -> {
+            when (req.op) {
+                "add" -> netKeep.addRule(req.pkg, req.pattern!!)
+                "clear" -> netKeep.clearRule(req.pkg, req.pattern)
+            }
+            "{\"captureRules\":${netKeep.rules(req.pkg).joinToString(",", "[", "]") { Json.quote(it) }}}"
         }
     }.toByteArray()
 
@@ -872,9 +955,15 @@ open class QueryHandlers(
     }
 
     /** Intercambios HTTP de la sesión (se rearman desde los ganchos `net`); el id es la posición en el reensamblado, estable entre llamadas. */
-    private fun netExchanges(store: com.lordmacu.inspector.store.SessionStore, sid: Long): List<Pair<Long, HttpExchange>> {
+    private fun netExchanges(store: com.lordmacu.inspector.store.SessionStore, sid: Long, pkg: String): List<Pair<Long, HttpExchange>> {
         val defs = store.hookDefs(sid)
-        val state = NetState(window = NET_API_WINDOW)
+        val pins = netKeep.pins(pkg, sid)
+        val rules = netKeep.rules(pkg)
+        val ruleMatch = netKeep.matcher(rules)
+        val keep: (NetEntry) -> Boolean = { e ->
+            e.id in pins || (rules.isNotEmpty() && (e.item as? HttpExchange)?.url?.let(ruleMatch) == true)
+        }
+        val state = NetState(window = NET_API_WINDOW, keep = keep)
         var after = 0L
         val end = System.currentTimeMillis() + NET_SCAN_MS
         while (System.currentTimeMillis() < end) {
@@ -917,6 +1006,8 @@ open class QueryHandlers(
     private fun id(n: Int) = "{\"id\":$n}".toByteArray()
     private val cleared = { n: Int -> "{\"cleared\":$n}".toByteArray() }
 
+    private val holdScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
     open fun bp(req: QueryRequest.Bp): ByteArray {
         val repo = ivRepo(req.pkg)
         return when (req.op) {
@@ -924,10 +1015,12 @@ open class QueryHandlers(
                 val m = ivResolve(req.pkg, req.method, req.sig)
                 id(iv { repo.addBreakpoint(BreakpointSpec(m.classSig, m.name, m.sig, req.line, req.once, req.main, req.timeoutS * 1000, req.cond)) })
             }
-            "list" -> "{\"breakpoints\":${InterventionJson.breakpoints(repo.state.value)},\"parked\":${InterventionJson.parkedList(repo.state.value, nowMs())}}".toByteArray()
-            "clear" -> { iv { repo.removeBreakpoint(req.id) }; cleared(req.id) }
+            "list" -> { runCatching { iv { repo.reapOnce() } }; "{\"breakpoints\":${InterventionJson.breakpoints(repo.state.value)},\"parked\":${InterventionJson.parkedList(repo.state.value, nowMs())}}".toByteArray() }
+            "clear" -> if (req.id < 0) cleared(iv { repo.clearBreakpoints() }) else { iv { repo.removeBreakpoint(req.id) }; cleared(req.id) }
+            "hold" -> { iv { repo.hold(req.id) }; "{\"held\":${if (req.id < 0) "\"all\"" else req.id.toString()}}".toByteArray() }
             "resume" -> { iv { repo.resume(req.id, req.mode) }; "{\"resumed\":${if (req.id < 0) "\"all\"" else req.id.toString()}}".toByteArray() }
             "frame" -> {
+                repo.holdQuiet(req.id, holdScope)   // inspeccionar renueva el plazo del hilo (sin esperar)
                 val ls = iv { repo.frame(req.id, req.depth) }
                 "{\"parkId\":${req.id},\"depth\":${req.depth},\"locals\":${ls.joinToString(",", "[", "]") {
                     "{\"name\":${Json.quote(it.name)},\"type\":${Json.quote(it.sig)},\"slot\":${it.slot},\"value\":${MemoryJson.value(it.value)},\"handle\":${it.handle}}"
@@ -940,6 +1033,7 @@ open class QueryHandlers(
                 val p = try {
                     runBlocking { withTimeoutOrNull(req.timeoutS * 1000L) { repo.state.first { it.parked.isNotEmpty() }.parked.values.first() } }
                 } catch (e: InterventionException) { throw QueryException(e.message ?: "error de intervención") }
+                if (p != null) repo.holdQuiet(p.parkId, holdScope)   // el que espera lo está mirando: renueva (sin esperar)
                 if (p == null) "{\"parked\":null,\"timedOut\":true}".toByteArray() else "{\"parked\":${InterventionJson.parkedOne(p, nowMs())}}".toByteArray()
             }
         }
@@ -991,7 +1085,45 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val GONE = "El objeto ya no está disponible (se liberó o la app se reconectó); vuelve a buscarlo"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val IV_TIMEOUT_MS = 40_000L }
+
+    // ---- state from-view (Task E): qué vigilar desde un RecyclerView vivo ----
+
+    /** Vigila cada id; lo que el tope o la validación rechazan, o el agente no instaló, va a `skipped` con su motivo. */
+    internal fun armCandidates(host: StateHost, pkg: String, ids: List<String>): Pair<List<String>, List<Pair<String, String>>> {
+        val ok = ArrayList<String>(); val skipped = ArrayList<Pair<String, String>>()
+        for (id in ids) try {
+            val j = org.json.JSONObject(addWatch(host, pkg, StateWatch(id)))
+            if (j.optString("applied") == "error") skipped += id to j.optString("status") else ok += id
+        } catch (e: QueryException) { skipped += id to (e.message ?: "rechazada") }
+        return ok to skipped
+    }
+
+    private fun fromView(req: QueryRequest.StateFromView): ByteArray {
+        val cls = req.cls?.let { if (it.contains('.')) it else "androidx.recyclerview.widget.$it" } ?: FromView.RECYCLER
+        val (repo, _) = memoryRepo(req.pkg)
+        val r = mem {
+            FromView.run(object : FromView.HeapSource {
+                override suspend fun find(realClass: String, max: Int) =
+                    try { repo.find(realClass, max, true).objects }
+                    catch (e: MemoryException) { if (e.status == 3) throw QueryException("La clase $realClass no está cargada en la app (escríbela completa, con su paquete)") else throw e }
+                override suspend fun open(handle: Long, index: Int?) = repo.open(handle, index).value
+            }, cls)
+        }
+        val host = stateHost()
+        var watched = emptyList<String>()
+        var skipped = emptyList<Pair<String, String>>()
+        var fw: String? = null
+        if (req.watch) {
+            armCandidates(host, req.pkg, r.candidates.map { it.field }.distinct()).let { watched = it.first; skipped = it.second }
+            if (r.listAdapter && !host.config(req.pkg).frameworks) {
+                fw = String(state(QueryRequest.StateFrameworks(req.pkg, true)))
+            }
+        }
+        val hint = if (r.recyclers == 0) "no hay ningún $cls vivo: abre la pantalla con la lista y repite"
+            else if (r.candidates.isEmpty()) "los adapters no tienen colecciones legibles sin llamar código: usa inspector_heap_find o inspector_object sobre el adapter" else null
+        return FromView.json(r, watched, skipped, fw, hint).toByteArray()
+    }
 }

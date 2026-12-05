@@ -87,7 +87,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
   out.clear();
   err.clear();
   if (s.empty()) {  // sin --dump: todos los registros de argumentos, sin deref
-    for (uint8_t r = 0; r <= kNhookMaxReg; r++) out.push_back({r, 0});
+    for (uint8_t r = 0; r <= kNhookMaxReg; r++) out.push_back({r, {}, 0});
     return true;
   }
   size_t pos = 0;
@@ -96,7 +96,13 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     std::string_view tok = s.substr(pos, (comma == std::string_view::npos ? s.size() : comma) - pos);
     pos = (comma == std::string_view::npos ? s.size() : comma) + 1;
     size_t colon = tok.find(':');
-    std::string_view regS = tok.substr(0, colon);
+    std::string_view head = tok.substr(0, colon);
+    auto nextArrow = [](std::string_view t, size_t from) {  // primera "->" o "=>" desde `from`
+      for (size_t i = from; i + 1 < t.size(); i++) if (t[i + 1] == '>' && (t[i] == '-' || t[i] == '=')) return i;
+      return std::string_view::npos;
+    };
+    size_t arrow = nextArrow(head, 0);
+    std::string_view regS = head.substr(0, arrow);
     const char* rangeMsg = maxReg > kNhookMaxReg ? "registro fuera de rango (x0..x30, sp, pc)" : "registro fuera de rango (x0..x7)";
     uint8_t reg = 0;
     if (maxReg >= 32 && (regS == "sp" || regS == "SP")) reg = 31;
@@ -110,20 +116,101 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
       if (v > maxReg || v > 30) { err = rangeMsg; return false; }
       reg = static_cast<uint8_t>(v);
     }
+    std::vector<DumpHop> hops;
+    if (arrow != std::string_view::npos) {
+      if (colon == std::string_view::npos) { err = "la flecha -> o => necesita :bytes al final (x2->+0xc10:256)"; return false; }
+      std::string_view rest = head.substr(arrow);
+      while (!rest.empty()) {  // rest empieza siempre en "->" o "=>"
+        uint8_t w = rest[0] == '=' ? 4 : 8;
+        rest.remove_prefix(2);
+        size_t nx = nextArrow(rest, 0);
+        std::string_view h = rest.substr(0, nx);
+        rest = nx == std::string_view::npos ? std::string_view() : rest.substr(nx);
+        if (h.empty()) { err = "salto vacío tras la flecha (usa ->+OFFSET)"; return false; }
+        if (hops.size() >= 4) { err = "más de 4 saltos encadenados"; return false; }
+        uint64_t v = 0;
+        bool ok = h.size() >= 2 && h[0] == '+';
+        if (ok && h.size() > 3 && h[1] == '0' && (h[2] == 'x' || h[2] == 'X')) ok = hexU64(h.substr(3), v);
+        else if (ok && h.size() <= 19) { for (char c : h.substr(1)) { if (c < '0' || c > '9') { ok = false; break; } v = v * 10 + (c - '0'); } }
+        else ok = false;
+        if (!ok || v > INT64_MAX) { err = "offset de salto no numérico (usa +0xHEX o +decimal)"; return false; }
+        hops.push_back({static_cast<int64_t>(v), w});
+      }
+    }
     uint16_t bytes = 0;
     if (colon != std::string_view::npos) {
       std::string_view bS = tok.substr(colon + 1);
-      if (bS.empty() || bS.size() > 3) { err = "tamaÃ±o de deref invÃ¡lido"; return false; }
+      if (bS.empty() || bS.size() > 4) { err = "tamaÃ±o de deref invÃ¡lido"; return false; }
       uint32_t b = 0;
       for (char c : bS) { if (c < '0' || c > '9') { err = "tamaÃ±o de deref no numÃ©rico"; return false; } b = b * 10 + (c - '0'); }
-      if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 256 bytes"; return false; }
+      if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 8192 bytes"; return false; }
       bytes = static_cast<uint16_t>(b);
     }
-    out.push_back({reg, bytes});
+    if (!hops.empty() && bytes == 0) { err = "con saltos hace falta :bytes mayor que 0 (x2->+8:16)"; return false; }
+    out.push_back({reg, std::move(hops), bytes});
     if (out.size() > 32) { err = "demasiados registros"; return false; }
     if (comma == std::string_view::npos) break;
   }
   return true;
+}
+
+std::string formatDump(const std::vector<DumpReg>& spec, const std::function<bool(uint8_t, uint64_t&)>& regVal,
+                       const std::function<size_t(uint64_t, uint8_t*, size_t)>& readMem) {
+  constexpr size_t kMark = 12;  // reserva por deref para su marca de recorte "...+8192]" (+ "=[")
+  struct Item { const DumpReg* dr; uint64_t v; std::string head; };
+  std::vector<Item> items;
+  size_t budget = kDumpCap, nDeref = 0;
+  for (const DumpReg& dr : spec) {
+    uint64_t v = 0;
+    if (!regVal(dr.reg, v)) continue;
+    char h[32];
+    std::snprintf(h, sizeof h, "x%u=0x%llx", dr.reg, static_cast<unsigned long long>(v));
+    items.push_back({&dr, v, h});
+    budget -= std::min(budget, items.back().head.size() + 1);
+    if (dr.bytes > 0) nDeref++;
+  }
+  budget -= std::min(budget, nDeref * kMark);
+  static const char* hexd = "0123456789abcdef";
+  std::string out;
+  for (Item& it : items) {
+    if (!out.empty()) out.push_back(' ');
+    out += it.head;
+    const DumpReg& dr = *it.dr;
+    if (dr.bytes == 0) continue;
+    uint64_t a = it.v;
+    bool ok = true;
+    for (const DumpHop& hp : dr.hops) {  // deref del valor actual (8 o 4 B, cero-extendido) y luego + OFF
+      uint64_t p = 0;  // little-endian: los w bajos de p son lo leido
+      if (readMem(a, reinterpret_cast<uint8_t*>(&p), hp.w) < hp.w) { ok = false; break; }
+      a = p + static_cast<uint64_t>(hp.off);
+    }
+    // Presupuesto antes de leer: si el deref entero no cabe, solo se leen (y emiten) `keep` bytes y el resto va a la marca.
+    size_t want = dr.bytes, avail = budget + kMark, keep = want;
+    if (3 + 2 * want > avail) keep = (avail - kMark) / 2;  // avail >= kMark siempre
+    // Lectura por trozos de pila (sin buffer grande ni thread_local: el gancho puede correr al morir el hilo).
+    uint8_t chunk[256];
+    size_t got = 0;
+    std::string hex;
+    while (ok && got < keep) {
+      size_t n = std::min(sizeof chunk, keep - got);
+      size_t r = readMem(a + got, chunk, n);
+      for (size_t i = 0; i < r; i++) { hex.push_back(hexd[chunk[i] >> 4]); hex.push_back(hexd[chunk[i] & 0xF]); }
+      got += r;
+      if (r < n) break;  // lectura corta: se emite lo leido
+    }
+    if (got == 0 && keep > 0) { out += "=[?]"; budget += kMark - std::min<size_t>(kMark, 4); continue; }
+    out += "=[";
+    out += hex;
+    size_t used = 3 + 2 * got;
+    if (got == keep && keep < want) {
+      std::string m = "...+" + std::to_string(want - keep);
+      out += m;
+      used += m.size();
+    }
+    out.push_back(']');
+    budget = avail - std::min(avail, used);
+  }
+  return out;
 }
 
 NhookLoc parseLoc(std::string_view loc) {

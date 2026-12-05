@@ -32,7 +32,7 @@ data class NativeHookSetResult(val id: Int, val address: String, val desc: Strin
 data class StateWatchReply(val watchId: Int, val pending: Boolean, val message: String)
 /** Resultado con lo que hay que avisar: [truncated] = status 5 (se cortó; [value] es lo recibido). */
 data class RpcResult<T>(val value: T, val truncated: Boolean = false, val pauseNs: Long = 0, val total: Long? = null)
-data class TextSearchResult(val pauseNs: Long, val total: Long, val truncated: Boolean, val hits: List<TextHitResult>)
+data class TextSearchResult(val pauseNs: Long, val total: Long, val truncated: Boolean, val hits: List<TextHitResult>, val scannedTo: Long = 0)
 
 /**
  * Pedidos de memoria al agente: correlaciona por `reqId` los `Reply` de UNA conexión (una instancia por conexión:
@@ -146,9 +146,9 @@ class AgentRpc(
             @Suppress("UNREACHABLE_CODE") unexpected()
         }
 
-    suspend fun textSearch(pattern: ByteArray, where: Int, mode: Int, max: Int = 100): TextSearchResult {
+    suspend fun textSearch(pattern: ByteArray, where: Int, mode: Int, max: Int = 100, after: Int = 0): TextSearchResult {
         need(AgentMessage.AgentCaps.HEAP_TEXT)
-        return call(LONG_MS, { Commands.heapFindText(it, pattern, where, mode, max) }) { next ->
+        return call(LONG_MS, { Commands.heapFindText(it, pattern, where, mode, max, after) }) { next ->
             val hits = ArrayList<TextHitResult>()
             var last: AgentMessage.HeapObject? = null
             while (true) when (val m = next()) {
@@ -162,7 +162,7 @@ class AgentRpc(
                     if (m.status != 0 && m.status != 5) fail(m)
                     // Contrapresión: entró el objeto y no su HEAP_REFS; con status 5 se descarta, con 0 es un error.
                     if (last != null && m.status == 0) unexpected()
-                    return@call TextSearchResult(m.pauseNs, m.count, m.status == 5, hits)
+                    return@call TextSearchResult(m.pauseNs, m.count, m.status == 5, hits, m.cursor)
                 }
                 else -> unexpected()
             }
@@ -182,6 +182,18 @@ class AgentRpc(
                     val o = obj ?: if (m.status == 5) fail(m) else unexpected()
                     return@call RpcResult(o, m.status == 5, m.pauseNs)
                 }
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** PIN: [mode] 1 fija, 2 suelta, 3 suelta todos. Devuelve cuántos objetos quedaron afectados (0 al soltar uno que no estaba fijado). */
+    suspend fun pin(mode: Int, handle: Long): Int {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.pin(it, mode, handle) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ReplyStatus -> { if (m.status != 0) fail(m); return@call m.count.toInt() }
                 else -> unexpected()
             }
             @Suppress("UNREACHABLE_CODE") unexpected()
@@ -260,11 +272,11 @@ class AgentRpc(
      */
     suspend fun call(
         classSig: String, method: String, sig: String, static: Boolean, handle: Long, onMain: Boolean, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false,
     ): AgentMessage.CallResult {
         need(AgentMessage.AgentCaps.CALL)
         val agentMs = if (timeoutMs <= 0) DEFAULT_CALL_MS else timeoutMs.toLong().coerceAtMost(Commands.MAX_CALL_TIMEOUT_MS.toLong())
-        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst) }) { next ->
+        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst, pin) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.CallResult -> return@call m
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
@@ -334,6 +346,19 @@ class AgentRpc(
         }
     }
 
+    /** HANDLE_READ: trozo [offset, offset+len) de un String/byte[]/char[]/arreglo primitivo; un error llega como REPLY_STATUS. */
+    suspend fun readHandle(handle: Long, offset: Long, len: Int): AgentMessage.HandleBytes {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.handleRead(it, handle, offset, len) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.HandleBytes -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     /** NATIVE_FIND: el escaneo puede tardar (tope de 15 s en el agente), de ahí [LONG_MS]. */
     suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int): AgentMessage.NativeHits {
         need(AgentMessage.AgentCaps.HEAP)
@@ -390,9 +415,9 @@ class AgentRpc(
     }
 
     /** STATE_WATCH: arma una vigilancia de campo; devuelve su id (count del REPLY_STATUS). */
-    suspend fun stateWatch(classSig: String, field: String, sig: String, initial: Boolean): StateWatchReply {
+    suspend fun stateWatch(classSig: String, field: String, sig: String, initial: Boolean, full: Boolean = false): StateWatchReply {
         needState(fields = true)
-        return call(SHORT_MS, { Commands.stateWatch(it, classSig, field, sig, initial) }) { next ->
+        return call(SHORT_MS, { Commands.stateWatch(it, classSig, field, sig, initial, full) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {
                     if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })
@@ -410,7 +435,6 @@ class AgentRpc(
         return call(SHORT_MS, { Commands.stateWatchNative(it, module, value, len, hw, periodMs) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {
-                    if (m.status == 2 && m.message.isEmpty()) throw MemoryException(2, "Relanza la app para vigilar memoria nativa")
                     if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })
                     return@call StateWatchReply(m.count.toInt(), false, m.message)
                 }
@@ -435,10 +459,25 @@ class AgentRpc(
         }
     }
 
+    /** HOOKS_ADD: arma líneas de gancho dinámicas y devuelve el estado por línea (AddState). Necesita el motor dinámico (STATE_FW). */
+    suspend fun hooksAdd(lines: List<String>): List<com.lordmacu.inspector.wire.HookAddResult> {
+        if (closed) throw MemoryException(2, DISCONNECTED)
+        return call(SHORT_MS, { Commands.hooksAdd(it, lines) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.HooksResult -> return@call m.results
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     /** STATE_FRAMEWORKS: enciende/apaga los contenedores estándar en el agente (ya mismo, sin relanzar). */
     suspend fun stateFrameworks(on: Boolean) {
         if (closed) throw MemoryException(2, DISCONNECTED)
-        if (caps and AgentMessage.AgentCaps.STATE_FW == 0) throw MemoryException(2, NEEDS_RELAUNCH_FW)
+        if (caps and AgentMessage.AgentCaps.STATE_FW == 0) throw MemoryException(2,
+            // Con el bit 512 el agente es nuevo: si no anuncia 1024, el motor dinámico o can_access_local_variables no están (ROM); relanzar no lo arregla.
+            if (caps and AgentMessage.AgentCaps.STATE_CMDS != 0) NO_FW_ENGINE else NEEDS_RELAUNCH_FW)
         call(SHORT_MS, { Commands.stateFrameworks(it, on) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {
@@ -467,12 +506,13 @@ class AgentRpc(
         private const val TIMEOUT = "El agente no respondió a tiempo"
         private const val DISCONNECTED = "La app se desconectó"
         const val NEEDS_RELAUNCH_FW = "Relanza la app para vigilar contenedores"
+        const val NO_FW_ENGINE = "Este dispositivo no permite vigilar contenedores (el ROM no da el motor de ganchos dinámicos o can_access_local_variables)"
         const val NO_FIELD_CAP = "Este dispositivo no permite vigilar campos (el ROM no da can_generate_field_modification_events)"
 
         fun statusMessage(status: Int, detail: String): String = when (status) {
-            1 -> "La app está ocupada con otra consulta de memoria"
+            1 -> "La app está ocupada con otra consulta de memoria; reintenta en un momento"
             2 -> "Esta app no admite esa consulta de memoria"
-            3 -> "El objeto ya no está disponible (se liberó o la app se reconectó)"
+            3 -> "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"
             4 -> "El agente no pudo leer la memoria" + if (detail.isNotEmpty()) ": $detail" else ""
             5 -> detail.ifEmpty { "Resultado recortado" }
             6 -> detail.ifEmpty { "Pedido inválido" }

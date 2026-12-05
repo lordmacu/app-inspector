@@ -9,6 +9,9 @@ import { close } from '../lib/transport.js';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 
 let srv, n = 0;
 before(async () => {
@@ -27,12 +30,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
-const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all', 'inspector_permission'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
+const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 21 herramientas: 17 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device e inspector_state sin él', async () => {
+test('--read-only lista 26 herramientas: 20 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 21);
+  assert.equal(tools.length, 26);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -47,12 +50,89 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 28);
+  assert.equal(tools.length, 36);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
     assert.equal(t.annotations.readOnlyHint, false);
   }
+});
+
+test('inspector_ui_tree: trae screenW/H y recorta al tope de respuesta sin partir la lista a la mitad', async () => {
+  const big = (n) => ({ pkg: PKG, screenW: 1080, screenH: 2400, truncated: false,
+    nodes: Array.from({ length: n }, (_, i) => ({ id: i, parent: i === 0 ? -1 : 0, depth: i === 0 ? 0 : 1, window: 0,
+      cls: 'android.widget.TextView', viewId: `${PKG}:id/n${i}`, text: 'x'.repeat(40), desc: null, l: 0, t: i, r: 100, b: i + 10,
+      clickable: false, enabled: true, visible: true })) });
+  const c = await connect();
+  try {
+    // árbol chico: vuelve entero y sin truncar
+    srv.dyn = (cmd) => (cmd === 'ui' ? JSON.stringify(big(5)) : undefined);
+    let r = JSON.parse(text(await c.callTool({ name: 'inspector_ui_tree', arguments: { pkg: PKG } })));
+    assert.equal(r.screenW, 1080); assert.equal(r.screenH, 2400);
+    assert.equal(r.nodes.length, 5); assert.ok(!r.truncated);
+    // árbol grande (no cabe en ~24 KB): deja el mayor prefijo que cabe, truncated=true, en orden del árbol
+    srv.dyn = (cmd) => (cmd === 'ui' ? JSON.stringify(big(2000)) : undefined);
+    r = JSON.parse(text(await c.callTool({ name: 'inspector_ui_tree', arguments: { pkg: PKG } })));
+    assert.ok(r.truncated);
+    assert.ok(r.nodes.length < 2000);
+    // empacado al tope (el compactador genérico partiría la lista a la mitad y dejaría bastante menos que lo que cabe)
+    const bytes = Buffer.byteLength(JSON.stringify(r));
+    assert.ok(bytes <= 24 * 1024, `cabe en 24 KB: ${bytes}`);
+    assert.ok(bytes >= 24 * 1024 - 400, `empacado al tope (una partición a la mitad dejaría mucho hueco): ${bytes}`);
+    assert.deepEqual(r.nodes.map((n) => n.id), r.nodes.map((_, i) => i)); // prefijo en orden del árbol
+    // maxNodes baja el tope
+    r = JSON.parse(text(await c.callTool({ name: 'inspector_ui_tree', arguments: { pkg: PKG, maxNodes: 3 } })));
+    assert.equal(r.nodes.length, 3); assert.ok(r.truncated);
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_tap / inspector_input arman las líneas ui-tap / ui-input', async () => {
+  const c = await connect();
+  srv.dyn = (cmd) => (cmd === 'ui-tap' || cmd === 'ui-input' ? '{"ok":true}' : undefined);
+  const last = async (name, args) => { const r = await c.callTool({ name, arguments: { pkg: PKG, ...args } }); assert.ok(!r.isError, text(r)); return srv.lines.at(-1); };
+  try {
+    assert.equal(await last('inspector_tap', { id: 7 }), `ui-tap ${PKG} --id 7`);
+    assert.equal(await last('inspector_tap', { view: 'com.x:id/b' }), `ui-tap ${PKG} --view com.x:id/b`);
+    assert.equal(await last('inspector_input', { text: 'a b' }), `ui-input ${PKG} --text a%20b`);
+    assert.equal(await last('inspector_input', { view: 'com.x:id/e', key: 'enter' }), `ui-input ${PKG} --view com.x:id/e --key enter`);
+    assert.ok((await c.callTool({ name: 'inspector_tap', arguments: { pkg: PKG } })).isError); // ni view ni id
+    assert.ok((await c.callTool({ name: 'inspector_tap', arguments: { pkg: PKG, id: 1, view: 'x' } })).isError); // los dos
+    assert.ok((await c.callTool({ name: 'inspector_input', arguments: { pkg: PKG } })).isError); // ni text ni key
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_screenshot: snapshot + shot, guarda el PNG en un archivo del PC (bytes fuera del chat salvo base64)', async () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 250, 251, 252]);
+  srv.dyn = (cmd) => {
+    if (cmd === 'snapshot') return JSON.stringify({ id: 9, ts: 1, screen: 's', png: PNG.length, screenW: 1080, screenH: 2400, truncated: false, nodes: [] });
+    if (cmd === 'shot') return PNG;
+    return undefined;
+  };
+  const rel = `shot-test-${process.pid}.png`; // relativa al cwd (la regla de readToFile: nada fuera del directorio actual)
+  const file = path.resolve(rel);
+  fs.rmSync(file, { force: true });
+  const c = await connect();
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel } })));
+    assert.equal(r.path, file); assert.equal(r.bytes, PNG.length);
+    assert.equal(r.screenW, 1080); assert.equal(r.screenH, 2400);
+    assert.equal(r.base64, undefined);
+    assert.deepEqual(fs.readFileSync(file), PNG); // el archivo tiene el PNG tal cual
+    assert.ok(srv.lines.includes(`snapshot ${PKG}`) && srv.lines.includes(`shot ${PKG} 9`));
+    // no pisa un archivo que ya existe
+    const dup = await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel } });
+    assert.ok(dup.isError); assert.match(text(dup), /ya existe/);
+    fs.rmSync(file, { force: true });
+    const r2 = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel, base64: true } })));
+    assert.equal(r2.base64, PNG.toString('base64'));
+    // rutas absolutas o que se salen del cwd: rechazadas, sin escribir nada
+    const outside = path.join(os.tmpdir(), `shot-out-${process.pid}.png`);
+    for (const bad of [outside, '../escape.png']) {
+      const e = await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: bad } });
+      assert.ok(e.isError, bad);
+    }
+    assert.ok(!fs.existsSync(outside));
+  } finally { srv.dyn = undefined; fs.rmSync(file, { force: true }); }
 });
 
 test('inspector_get arma la línea get y devuelve el JSON', async () => {
@@ -97,16 +177,62 @@ test('find_value: una parte no soportada sale como unavailable, no como error', 
   } finally { srv.unsupported.delete('find-value'); }
 });
 
+test('find_value where=heap: un heap grande se recorre en páginas con after = scannedTo y hay pista; sin coincidencias no cuelga', async () => {
+  const TOTAL = 10_000, PAGE = 3_000, LATE = 8_500;  // heap simulado: el agente recorre PAGE objetos por plazo
+  const asked = [];
+  srv.dyn = (cmd, t) => {
+    if (cmd !== 'heap-text') return undefined;
+    const after = t.includes('--after') ? Number(t[t.indexOf('--after') + 1]) : 0;
+    asked.push(after);
+    const to = Math.min(after + PAGE, TOTAL);
+    const hits = t[2] === 'tardio' && LATE > after && LATE <= to ? [{ handle: 7 }] : [];
+    return JSON.stringify({ total: hits.length, truncated: to < TOTAL, hits, ...(to < TOTAL ? { scannedTo: to } : {}) });
+  };
+  try {
+    const c = await connect();
+    const find = async (text, after) => JSON.parse(text_(await c.callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text, where: 'heap', after } }))).heap;
+    const text_ = (r) => r.content[0].text;
+    let h = await find('tardio'), pages = 1;
+    assert.equal(h.total, 0); assert.equal(h.truncated, true); assert.equal(h.scannedTo, PAGE); assert.match(h.hint, /after=3000/);
+    while (h.truncated && h.total === 0) { h = await find('tardio', h.scannedTo); pages++; }
+    assert.equal(h.total, 1);  // la coincidencia tardía sale al continuar
+    assert.equal(pages, 3);
+    assert.deepEqual(asked, [0, 3000, 6000]);
+    h = await find('nada'); while (h.truncated) h = await find('nada', h.scannedTo);
+    assert.equal(h.total, 0); assert.equal(h.truncated, false); assert.equal(h.hint, undefined);  // termina: no cuelga
+    // sin progreso (truncated y scannedTo no pasa de after): no invita a repetir el mismo after
+    srv.dyn = (cmd) => (cmd === 'heap-text' ? JSON.stringify({ total: 0, truncated: true, hits: [] }) : undefined);
+    const st = await find('tardio', 5000);
+    assert.equal(st.noProgress, true); assert.match(st.hint, /no se pudo avanzar/); assert.doesNotMatch(st.hint, /sigue con after/);
+    srv.dyn = (cmd) => (cmd === 'heap-text' ? JSON.stringify({ total: 0, truncated: true, hits: [], scannedTo: 5000 }) : undefined);
+    assert.equal((await find('tardio', 5000)).noProgress, true);
+    await assert.rejects(c.callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'x', where: 'heap', after: -1 } }).then((r) => { if (r.isError) throw new Error('x'); }));
+  } finally { srv.dyn = undefined; }
+});
+
 test('webview enable: llama setWebContentsDebuggingEnabled estático en el hilo UI (--on-main)', async () => {
   const c = await connect();
   await c.callTool({ name: 'inspector_webview', arguments: { pkg: PKG, action: 'enable' } });
   assert.equal(srv.lines.at(-1), `call ${PKG} android.webkit.WebView.setWebContentsDebuggingEnabled [true] --on-main`);
 });
 
+test('inspector_pin arma pin/unpin', async () => {
+  const c = await connect();
+  await c.callTool({ name: 'inspector_pin', arguments: { pkg: PKG, action: 'pin', ref: '#12' } });
+  assert.equal(srv.lines.at(-1), `pin ${PKG} 12`);
+  await c.callTool({ name: 'inspector_pin', arguments: { pkg: PKG, action: 'unpin', ref: 'all' } });
+  assert.equal(srv.lines.at(-1), `unpin ${PKG} all`);
+  assert.equal((await c.callTool({ name: 'inspector_pin', arguments: { pkg: PKG, action: 'pin', ref: 'all' } })).isError, true);
+});
+
 test('acciones: call y breakpoint arman la línea del protocolo', async () => {
   const c = await connect();
   await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', args: [2, 3] } });
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [2,3]`);
+  await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', args: [1], sig: '([BII)[B' } });
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [1] --sig ([BII)[B`);
+  await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', onNew: true, pin: true } });
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [] --on-new --pin`);
   await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', once: true, timeoutSeconds: 3 } });
   assert.equal(srv.lines.at(-1), `bp ${PKG} set a.B.c --once --timeout 3`);
   const r = await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'clear' } });
@@ -122,6 +248,11 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_events', { category: 'net', after: 5 }), `events ${PKG} live --category net --after 5 --limit 200`);
   assert.equal(await call('inspector_network', { session: 2, url: 'a/b' }), `net ${PKG} 2 --url a/b`);
   assert.equal(await call('inspector_network', { id: 9 }), `net-get ${PKG} live 9 --max-body 8192`);
+  assert.equal(await call('inspector_network', { action: 'pin', id: 9, session: 2 }), `net-pin ${PKG} 2 9`);
+  assert.equal(await call('inspector_network', { action: 'unpin', id: 9 }), `net-pin ${PKG} live 9 --off`);
+  assert.equal(await call('inspector_network', { action: 'rule-add', pattern: 'api/variants' }), `net-capture-rule ${PKG} api/variants`);
+  assert.equal(await call('inspector_network', { action: 'rule-list' }), `net-capture-rule ${PKG} list`);
+  assert.equal(await call('inspector_network', { action: 'rule-clear', pattern: 'api/variants' }), `net-capture-rule ${PKG} clear api/variants`);
   assert.equal(await call('inspector_heap_find', { class: '[Ljava.lang.String;', max: 10 }), `heap ${PKG} %5BLjava.lang.String%3B --max 10`);
   assert.equal(await call('inspector_object', { ref: '#12', field: 2 }), `object ${PKG} 12 --field 2`);
   assert.equal(await call('inspector_object', { ref: 'a.B$C@1f' }), `object ${PKG} a.B$C@1f`);
@@ -129,6 +260,9 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_rule', { kind: 'net', action: 'add', httpMethod: 'GET', pattern: '*/config', status: 200, body: 'x' }), `net-rule ${PKG} GET %2A/config --status 200 --body x`);
   assert.equal(await call('inspector_rule', { kind: 'net', action: 'list' }), `net-rule ${PKG} list`);
   assert.equal(await call('inspector_breakpoint', { action: 'wait', timeoutSeconds: 3 }), `bp ${PKG} wait --timeout 3`);
+  assert.equal(await call('inspector_breakpoint', { action: 'clear', all: true }), `bp ${PKG} clear all`);
+  assert.equal(await call('inspector_breakpoint', { action: 'hold', parkId: 'all' }), `bp ${PKG} hold all`);
+  assert.equal(await call('inspector_breakpoint', { action: 'hold', parkId: 4 }), `bp ${PKG} hold 4`);
   // firma, condición y valor viajan con %XX (sin eso el Inspector responde "pedido no válido" y el MCP decía "no soporta bp")
   assert.equal(await call('inspector_breakpoint', { action: 'set', method: 'a.B.c', sig: '(Ljava/lang/String;[I)V', condition: 'arg0 == 1', once: true }),
     `bp ${PKG} set a.B.c --sig %28Ljava/lang/String%3B%5BI%29V --once --if arg0%20==%201`);
@@ -208,7 +342,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 28);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 36);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -248,6 +382,17 @@ test('inspector_native_hook arma las líneas set/list/clear y valida los argumen
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} clear all`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'clear', id: 3 } });
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} clear 3`);
+  // deref encadenado: la línea al socket lleva el dump intacto (con '->'; por el socket no hay sh)
+  const chain = 'x2->+0xc10:256,x0:32,x1->+8->+0x20:8192,x3=>+12:16,x4->+0x10=>+0:32';
+  const okc = await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', dump: chain } });
+  assert.notEqual(okc.isError, true);
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10 --dump ${chain}`);
+  const before = srv.lines.length;
+  for (const d of ['x2->+zz:256', 'x0->:256', 'x2->+0xc10', 'x0->+1->+2->+3->+4->+5:16', 'x0->+1:12345', 'x0=>:16', 'x0=>+1', 'x0=>+1=>+2=>+3=>+4=>+5:16', 'x0=+1:16', 'x2->+8:0', 'x2=>+8:0']) {
+    const r = await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', dump: d } });
+    assert.equal(r.isError, true, `debe rechazar ${d}`);
+  }
+  assert.equal(srv.lines.length, before, 'ningún dump inválido llega al socket');
   const bad = await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so' } });
   assert.equal(bad.isError, true);
 });
@@ -574,6 +719,10 @@ test('inspector_state arma las líneas de cada acción', async () => {
   assert.equal(srv.lines.at(-1), `state ${PKG} live`);
   await call({ action: 'watch', target: 'com.x.S.*', initial: true });
   assert.equal(srv.lines.at(-1), `state ${PKG} watch com.x.S.%2A --initial`);
+  await call({ action: 'watch', target: 'com.app.Repo.cargar@return' });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.app.Repo.cargar%40return`);
+  await call({ action: 'watch', target: 'com.app.Repo.leer@return', sig: '(I)Ljava/lang/String;' });
+  assert.equal(srv.lines.at(-1), `state ${PKG} watch com.app.Repo.leer%40return --sig %28I%29Ljava%2Flang%2FString%3B`);
   await call({ action: 'history', target: 'com.x.S.f', obj: 3, after: 5, limit: 10 });
   assert.equal(srv.lines.at(-1), `state-history ${PKG} live com.x.S.f --obj 3 --after 5 --limit 10`);
   await call({ action: 'search', text: 'a b', ci: true });
@@ -599,6 +748,8 @@ test('inspector_state frameworks y owner arman sus líneas; frameworks en solo l
   await call({ action: 'owner', obj: 12 });        assert.equal(srv.lines.at(-1), `referrers ${PKG} 12`);
   assert.equal((await call({ action: 'frameworks' })).isError, true);
   assert.equal((await call({ action: 'owner' })).isError, true);
+  assert.equal((await call({ action: 'owner', obj: 'abc' })).isError, true);
+  assert.equal((await call({ action: 'search', text: 'x', limit: 501 })).isError, true);
   const ro = await connect({ readOnly: true });
   const before = srv.lines.length;
   assert.equal((await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'frameworks', on: true } })).isError, true);
@@ -629,4 +780,84 @@ test('find_value: la parte state viaja y una versión vieja la da como unavailab
     assert.ok(!r.isError);
     assert.match(JSON.parse(text(r)).state.unavailable, /no soporta/);
   } finally { srv.unsupported.delete('state-search'); }
+});
+
+test('inspector_panel: open da una URL 127.0.0.1 que sirve el panel, es idempotente y status la refleja; estado la informa', async () => {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const server = createServer({ serial: `mcp-${n++}`, readOnly: true, verify: false });
+  const c = new Client({ name: 't', version: '1' });
+  await Promise.all([server.connect(a), c.connect(b)]);
+  const call = async (name, args) => JSON.parse(text(await c.callTool({ name, arguments: args })));
+  try {
+    assert.deepEqual(await call('inspector_panel', { action: 'status' }), { open: false });
+    assert.match((await call('inspector_help', { topic: 'estado' })).panel, /cerrado: ábrelo con inspector_panel/);
+    const o = await call('inspector_panel', { action: 'open', port: 0 });
+    assert.match(o.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(o.readOnly, true);
+    const page = await fetch(o.url + '/');
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /<script>/);
+    assert.equal((await call('inspector_panel', { action: 'open' })).url, o.url);
+    assert.equal((await call('inspector_panel', { action: 'status' })).url, o.url);
+    assert.equal((await call('inspector_help', { topic: 'estado' })).panel, o.url);
+  } finally { await server.panel.close(); }
+});
+
+test('inspector_capture arma capture, captures y capture-get; set en solo lectura y combinaciones inválidas dan isError', async () => {
+  const c = await connect();
+  const call = (a) => c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, ...a } });
+  await call({ action: 'set', method: 'com.x.S.login' });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} com.x.S.login`);
+  await call({ action: 'set', method: 'com.x.S.login', sig: '(Ljava/lang/String;)V', depth: 5, this: false, args: false, ret: false, rate: 10 });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} com.x.S.login --sig %28Ljava%2Flang%2FString%3B%29V --depth 5 --no-this --no-args --no-ret --rate 10`);
+  await call({ action: 'set', method: 'com.x.S.login', off: true });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} com.x.S.login --off`);
+  await call({ action: 'list' });
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session live`);
+  await call({ action: 'list', session: 7, method: 'com.x.S.login', limit: 5, text: 'a b', before: 9 });
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session 7 --method com.x.S.login --limit 5 --text a%20b --before 9`);
+  await call({ action: 'list', after: 3 });
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session live --after 3`);
+  await call({ action: 'get', id: 12, session: 7 });
+  assert.equal(srv.lines.at(-1), `capture-get ${PKG} 12 --session 7`);
+  for (const bad of [{ action: 'set' }, { action: 'get' }, { action: 'list', before: 1 }, { action: 'list', text: 'x', after: 1 }, { action: 'list', limit: 201 }]) {
+    assert.equal((await call(bad)).isError, true, JSON.stringify(bad));
+  }
+  const ro = await connect({ readOnly: true });
+  const before = srv.lines.length;
+  assert.equal((await ro.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'a.B.c' } })).isError, true);
+  assert.equal(srv.lines.length, before);
+  await ro.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'list' } });
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session live`);
+});
+
+test('state search sin coincidencias añade hint hacia el heap; con coincidencias o recortada no', async () => {
+  const c = await connect();
+  const search = async (reply) => {
+    srv.dyn = (cmd) => (cmd === 'state-search' ? JSON.stringify(reply) : undefined);
+    try { return JSON.parse(text(await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'search', text: 'zzz' } }))); } finally { srv.dyn = undefined; }
+  };
+  assert.match((await search({ matches: [], first: [], total: 0, truncated: false })).hint, /inspector_find_value where=heap/);
+  assert.equal((await search({ matches: [], first: [], total: 0, truncated: true, scannedTo: 5 })).hint, undefined);
+  assert.equal((await search({ matches: [{}], first: [], total: 1, truncated: false })).hint, undefined);
+});
+
+test('inspector_prefs e inspector_file arman sus líneas y son de solo lectura', async () => {
+  const c = await connect({ readOnly: true });
+  await c.callTool({ name: 'inspector_prefs', arguments: { pkg: PKG, name: 'p.xml' } });
+  assert.equal(srv.lines.at(-1), `prefs ${PKG} p.xml`);
+  await c.callTool({ name: 'inspector_file', arguments: { pkg: PKG, path: 'files/c.json', offset: 10, len: 64, enc: 'base64' } });
+  assert.equal(srv.lines.at(-1), `read-file ${PKG} files/c.json --offset 10 --len 64 --enc base64`);
+});
+
+test('inspector_state from-view arma su línea; con watch en solo lectura da isError y sin watch pasa', async () => {
+  const c = await connect();
+  await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view' } });
+  assert.equal(srv.lines.at(-1), `state ${PKG} from-view`);
+  await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view', class: 'com.x.Lista', watch: true } });
+  assert.equal(srv.lines.at(-1), `state ${PKG} from-view --class com.x.Lista --watch`);
+  const ro = await connect({ readOnly: true });
+  assert.equal((await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view', watch: true } })).isError, true);
+  await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view' } });
+  assert.equal(srv.lines.at(-1), `state ${PKG} from-view`);
 });

@@ -70,8 +70,8 @@ class AgentRpcTest {
     }
 
     @Test fun statusMapsToSpanishMessages() {
-        assertEquals("La app está ocupada con otra consulta de memoria", AgentRpc.statusMessage(1, ""))
-        assertEquals("El objeto ya no está disponible (se liberó o la app se reconectó)", AgentRpc.statusMessage(3, ""))
+        assertEquals("La app está ocupada con otra consulta de memoria; reintenta en un momento", AgentRpc.statusMessage(1, ""))
+        assertTrue(AgentRpc.statusMessage(3, "").startsWith("El objeto ya no existe (GC)"))
         assertEquals("Resultado recortado", AgentRpc.statusMessage(5, ""))
         assertEquals("Pedido inválido", AgentRpc.statusMessage(6, ""))
         assertEquals("índice fuera de rango", AgentRpc.statusMessage(6, "índice fuera de rango"))
@@ -85,7 +85,7 @@ class AgentRpcTest {
         f.rpc.onMessage(status(f.req(0), 3))
         val e = r.await().exceptionOrNull() as MemoryException
         assertEquals(3, e.status)
-        assertEquals("El objeto ya no está disponible (se liberó o la app se reconectó)", e.message)
+        assertEquals("El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)", e.message)
     }
 
     @Test fun timeoutGivesSpanishError() = runTest {
@@ -137,6 +137,19 @@ class AgentRpcTest {
         val v = r.await()
         assertEquals(listOf(1L, 2L), v.hits.map { it.obj.handle })
         assertEquals(2, v.total)
+    }
+
+    @Test fun textSearchCarriesAfterAndScannedTo() = runTest {
+        val f = Fake(this)
+        val r = async { f.rpc.textSearch("fx".toByteArray(), 7, 1, after = 1000) }
+        runCurrent()
+        val id = f.req(0)
+        f.rpc.onMessage(AgentMessage.ReplyStatus(id, 5, 0, 5, "tiempo agotado", 4000))
+        val v = r.await()
+        assertTrue(v.truncated)
+        assertEquals(4000L, v.scannedTo)
+        // el pedido llevaba after = 1000 (e8030000) en el campo hash
+        assertEquals(1000, java.nio.ByteBuffer.wrap(f.sent[0]).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(4 + 1 + 4 + 4 + 4 + 1))
     }
 
     @Test fun textRefsWithoutObjectFails() = runTest {

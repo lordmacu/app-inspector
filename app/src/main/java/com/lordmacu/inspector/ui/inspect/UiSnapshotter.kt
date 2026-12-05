@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 
 /** Árbol de una app con la API de accesibilidad (UiAutomation suspendería el servicio y escondería la burbuja). */
@@ -46,8 +47,15 @@ class UiSnapshotter(private val service: AccessibilityService) {
                 n.getChild(k)?.let { queue.add(Item(it, id, depth + 1, window)) }
             }
         }
-        return UiSnapshot(pkg, SystemClock.uptimeMillis() * 1_000_000, nodes, truncated)
+        val (sw, sh) = screenSize()
+        return UiSnapshot(pkg, SystemClock.uptimeMillis() * 1_000_000, nodes, truncated, sw, sh)
     }
+
+    /** Tamaño real de la pantalla en píxeles (los mismos de getBoundsInScreen de los nodos); 0,0 si el sistema no lo da. */
+    private fun screenSize(): Pair<Int, Int> = runCatching {
+        val b = service.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        b.width() to b.height()
+    }.getOrDefault(0 to 0)
 
     private companion object { const val MAX_TEXT = 200 }
 }

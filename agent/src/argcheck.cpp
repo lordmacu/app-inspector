@@ -24,6 +24,7 @@ const char* kindName(uint8_t k) {
     case IV_NULL: return "null"; case IV_INT: return "int"; case IV_LONG: return "long"; case IV_FLOAT: return "float";
     case IV_DOUBLE: return "double"; case IV_BOOL: return "boolean"; case IV_CHAR: return "char"; case IV_BYTE: return "byte";
     case IV_SHORT: return "short"; case IV_STRING: return "String"; case IV_HANDLE: return "handle"; case IV_BOXED: return "boxed";
+    case IV_BYTES: return "byte[]"; case IV_INTS: return "int[]"; case IV_LONGS: return "long[]"; case IV_STRINGS: return "String[]";
     default: return "?";
   }
 }
@@ -54,7 +55,7 @@ bool argsMatch(const ParsedSig& sig, const std::vector<IValue>& args, std::strin
       }
     } else {  // objeto o arreglo: null / String / handle / boxed (el tipo real se verifica en vivo)
       uint8_t k = args[i].kind;
-      if (k != IV_NULL && k != IV_STRING && k != IV_HANDLE && k != IV_BOXED) {
+      if (k != IV_NULL && k != IV_STRING && k != IV_HANDLE && k != IV_BOXED && !(k >= IV_BYTES && k <= IV_STRINGS && t == JType::Array)) {
         err = "argumento " + std::to_string(i) + ": la firma espera un objeto y llego " + kindName(k);
         return false;
       }

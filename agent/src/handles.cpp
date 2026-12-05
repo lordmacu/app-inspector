@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "classreg.h"
+#include "pintable.h"
 
 namespace insp {
 
@@ -17,6 +18,7 @@ std::atomic<jlong> gNext{1};
 // que un push_back que realoca choque con el recorrido/erase del clear. Las llamadas JVMTI quedan fuera del lock.
 std::mutex gNotedMu;
 std::vector<std::pair<jlong, uint64_t>> gNoted;  // (handle, generacion)
+PinTable gPins;
 }  // namespace
 
 jlong handleNext() noexcept { return gNext.fetch_add(1, std::memory_order_relaxed); }
@@ -63,7 +65,28 @@ jlong handleFor(jvmtiEnv* ti, JNIEnv* jni, jobject o, uint64_t gen, const char**
   return t;
 }
 
+int handlePin(jvmtiEnv* ti, JNIEnv* jni, jlong handle, uint64_t gen) {
+  if (handle <= 0 || classRegistry().idForTag(handle)) return 6;
+  jobject o = objectForTag(ti, jni, handle);
+  if (!o) return 3;
+  jobject g = jni->NewGlobalRef(o);
+  jni->DeleteLocalRef(o);
+  if (!g) return 5;
+  PinTable::Add r = gPins.add(handle, g, gen);
+  if (r != PinTable::ADDED) jni->DeleteGlobalRef(g);
+  return r == PinTable::FULL ? 5 : 0;
+}
+
+size_t handleUnpin(JNIEnv* jni, jlong handle) {
+  std::vector<void*> refs;
+  if (handle) { if (void* r = gPins.remove(handle)) refs.push_back(r); }
+  else refs = gPins.removeIf(true, 0);
+  for (void* r : refs) jni->DeleteGlobalRef(static_cast<jobject>(r));
+  return refs.size();
+}
+
 void handlesClearOld(jvmtiEnv* ti, JNIEnv* jni, uint64_t curGen) {
+  for (void* r : gPins.removeIf(false, curGen)) jni->DeleteGlobalRef(static_cast<jobject>(r));
   std::vector<jlong> old;
   {
     std::lock_guard<std::mutex> g(gNotedMu);

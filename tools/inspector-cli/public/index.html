@@ -13,6 +13,7 @@
   .bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
   .bar b { color: #fff; }
   .muted { color: #8b949e; }
+  .stdiff { color: #d29922; font-family: monospace; }
   .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #d9534f; }
   .dot.ok { background: #3fb950; }
   select, input, textarea, button { font: inherit; background: #0e1116; color: #d6dae0; border: 1px solid #30363d; border-radius: 6px; padding: 3px 7px; }
@@ -100,7 +101,7 @@
 <script>
 const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Excepciones', 'Pantalla', 'Vistas', 'Heap', 'Consola', 'Reglas', 'Estado'];
 const S = { pkg: '', sess: 'live', tab: 'Resumen', apps: [], device: { foreground: '', alive: {} }, _appsKey: '', net: [], netSel: null, netDetail: null, netFilter: '', netClear: 0, netDomain: '', _domKey: '', netValTerm: '', netValIds: null, netValChecked: new Set(), detailCache: {}, netType: '', netGroup: false, netRespOnly: false, netSort: { key: 'id', dir: 'desc' }, netSeen: {}, netKnown: new Set(), netPolled: false,
-  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false, stOpen: {}, stHist: {}, stOwn: {}, stFilter: '', stHl: '', stSearch: null };
+  trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false, stOpen: {}, stHist: {}, stOwn: {}, stGen: 0, stFilter: '', stHl: '', stSearch: null };
 
 // preferencias en el navegador: se leen al abrir y se guardan en cada poll (pestaña, app, sesión y filtros)
 const PREFS = ['pkg', 'sess', 'tab', 'netFilter', 'netType', 'netGroup', 'netRespOnly', 'eventCat', 'eventFilter', 'excFilter', 'stFilter'];
@@ -186,7 +187,7 @@ async function loadSessions() {
 }
 
 // ---- pestañas ----
-function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; S.stOpen = {}; S.stHist = {}; S.stHl = ''; S.stSearch = null; }
+function resetStreams() { S.trace = []; S.traceSeq = 0; S.events = []; S.eventSeq = 0; S.netSel = null; S.netDetail = null; S.netClear = 0; S.netDomain = ''; S._domKey = ''; S.netValTerm = ''; S.netValIds = null; S.netValChecked = new Set(); S.detailCache = {}; S.netSeen = {}; S.netKnown = new Set(); S.netPolled = false; S.exc = []; S.heap = null; S.object = null; S.stGen++; S.stOpen = {}; S.stHist = {}; S.stOwn = {}; S.stHl = ''; S.stSearch = null; }
 function renderNav() {
   document.getElementById('nav').innerHTML = TABS.map((t) => `<button class="${t === S.tab ? 'on' : ''}" data-t="${t}">${t}</button>`).join('');
   document.querySelectorAll('nav button').forEach((b) => b.onclick = () => { S.tab = b.dataset.t; renderNav(); view.innerHTML = ''; pollTab(); });
@@ -555,8 +556,20 @@ const RENDER = {
       if (part.truncated) meta.push('recortado');
       return `${meta.length ? `<div class="muted" style="margin-bottom:4px">${meta.join(' · ')}</div>` : ''}<pre>${esc(text)}</pre>`;
     }
+    function decodedBlock(d) {
+      const meta = [`receta: ${esc(d.decoder)}`];
+      if (d.decodedTotal != null) meta.push(d.decodedTotal + ' B');
+      if (d.decoded != null && d.decodedTotal != null && d.decodedTotal > d.decoded.length) meta.push('recortado');
+      let body = '';
+      if (d.decoded != null) { let t = d.decoded; try { t = JSON.stringify(JSON.parse(d.decoded), null, 2); } catch { /* no es JSON */ } body = `<pre>${esc(t)}</pre>`; }
+      else body = '<span class="muted">(no se descifró)</span>';
+      const err = d.error ? `<p class="err">${esc(d.error)}</p>` : '';
+      const note = d.decodeNote ? `<p class="muted">${esc(d.decodeNote)}</p>` : '';
+      return `<div class="muted" style="margin-bottom:4px">${meta.join(' · ')}</div>${err}${note}${body}`;
+    }
     function detailHtml(d) {
-      if (d && d.error) return `<h3 style="margin-top:0">Petición #${esc(S.netSel)}</h3><p class="err">${esc(d.error)}</p>`;
+      // error de transporte (sin respuesta) = fatal; un error de descifrado trae respuesta y se muestra en su pestaña
+      if (d && d.error && !d.response && !d.request) return `<h3 style="margin-top:0">Petición #${esc(S.netSel)}</h3><p class="err">${esc(d.error)}</p>`;
       const sc = `s${String(d.status || 0).charAt(0) || 0}`, req = d.request || {}, res = d.response || {};
       const general = `<table>
         <tr><td class="muted" style="white-space:nowrap">URL</td><td class="url">${esc(d.url || '')}</td></tr>
@@ -573,6 +586,7 @@ const RENDER = {
           <button class="chip on" data-p="h">Cabeceras</button>
           <button class="chip" data-p="q">Petición</button>
           <button class="chip" data-p="r">Respuesta</button>
+          ${d.decoder ? '<button class="chip" data-p="d">Descifrado</button>' : ''}
         </div>
         <div class="dpane" data-p="h">
           <h4>General</h4>${general}
@@ -580,7 +594,8 @@ const RENDER = {
           <h4>Cabeceras de la respuesta</h4>${hdrTable(res.headers)}
         </div>
         <div class="dpane" data-p="q" hidden><div class="controls"><button id="cpQ">copiar cuerpo</button></div>${bodyBlock(req)}</div>
-        <div class="dpane" data-p="r" hidden><div class="controls"><button id="cpR">copiar cuerpo</button></div>${bodyBlock(res)}</div>`;
+        <div class="dpane" data-p="r" hidden><div class="controls"><button id="cpR">copiar cuerpo</button></div>${bodyBlock(res)}</div>
+        ${d.decoder ? `<div class="dpane" data-p="d" hidden><div class="controls"><button id="cpD">copiar descifrado</button></div>${decodedBlock(d)}</div>` : ''}`;
     }
     function toCurl(d) { // best-effort: refleja las cabeceras/cuerpo capturados tal cual
       const qq = (s) => `'` + String(s).replace(/'/g, `'\\''`) + `'`;
@@ -607,7 +622,7 @@ const RENDER = {
         document.querySelectorAll('.dpane').forEach((p) => { p.hidden = p.dataset.p !== btn.dataset.p; });
       });
       const cp = (id, body) => { const el = document.getElementById(id); if (el) el.onclick = () => copyText(body || '', el); };
-      cp('cpQ', d.request && d.request.body); cp('cpR', d.response && d.response.body);
+      cp('cpQ', d.request && d.request.body); cp('cpR', d.response && d.response.body); cp('cpD', d.decoded);
     }
   },
 
@@ -716,7 +731,8 @@ const RENDER = {
       view.innerHTML = `<div class="controls">
         <input id="stf" placeholder="filtrar (id, campo, dueño, valor, escritor)" size="30" value="${esc(S.stFilter)}">
         <button id="stsb">buscar en todo el historial</button>
-        <input id="stw" placeholder="Clase.campo o Clase.*" size="26"> <label><input type="checkbox" id="sti"> lectura inicial</label>
+        <input id="stw" placeholder="Clase.campo, Clase.* o Clase.método@return" size="30"> <label><input type="checkbox" id="sti"> lectura inicial</label>
+        <input id="stws" placeholder="firma JNI (@return, opc.)" size="18">
         <button id="stwb"${ro ? ' disabled title="solo lectura"' : ''}>vigilar</button>
         <span id="stfw"></span>
         <input id="stnt" placeholder="mód+0xOFF o 0xDIR (nativo)" size="24"> <input id="stnl" placeholder="bytes" size="4">
@@ -733,7 +749,10 @@ const RENDER = {
       };
       document.getElementById('stwb').onclick = async () => {
         const t = document.getElementById('stw').value.trim(); if (!t) return;
-        try { await postAct('/api/state/watch', { target: t, initial: document.getElementById('sti').checked ? '1' : '0' }); document.getElementById('stw').value = ''; pollTab(); }
+        const body = t.endsWith('@return')
+          ? { target: t, ...(document.getElementById('stws').value.trim() ? { sig: document.getElementById('stws').value.trim() } : {}) }
+          : { target: t, initial: document.getElementById('sti').checked ? '1' : '0' };
+        try { await postAct('/api/state/watch', body); document.getElementById('stw').value = ''; document.getElementById('stws').value = ''; pollTab(); }
         catch (e) { setMsg(e.message); }
       };
       document.getElementById('stnw').onclick = async () => {
@@ -764,10 +783,30 @@ const RENDER = {
       } catch (e) { S.stHist[k] = { error: e.message }; }
       if (paint) paintState();
     }
+    async function verCompleto(btn) { // "ver completo": trae el valor del evento por trozos (state-value) y lo muestra
+      const seq = btn.dataset.seq;
+      btn.disabled = true; btn.textContent = 'cargando…';
+      let out = '', off = 0;
+      try {
+        for (;;) {
+          const r = await api(`/api/state/value?${q(`&seq=${encodeURIComponent(seq)}&offset=${off}&limit=16384`)}`);
+          if (r.error) throw new Error(r.error);
+          out += r.chunk || '';
+          off = (r.offset || 0) + (r.len || 0);
+          if (!r.more || off >= (r.total || 0) || out.length > (1 << 20)) break; // tope del panel: 1 MiB de texto
+        }
+      } catch (e) { out = 'error: ' + e.message; }
+      const pre = document.createElement('pre'); pre.className = 'stvcr'; pre.style.whiteSpace = 'pre-wrap'; pre.textContent = out;
+      btn.replaceWith(pre);
+    }
     async function openOwner(k, obj) { // quién retiene la instancia (referrers), bajo demanda
+      const gen = S.stGen; // si cambió la app/sesión mientras tanto, la respuesta se descarta
       S.stOwn[k] = { loading: true }; paintState();
-      try { S.stOwn[k] = await api(`/api/referrers?${q(`&ref=${encodeURIComponent(obj)}`)}`); }
-      catch (e) { S.stOwn[k] = { error: e.message }; }
+      let r;
+      try { r = await api(`/api/referrers?${q(`&ref=${encodeURIComponent(obj)}`)}`); }
+      catch (e) { r = { error: e.message }; }
+      if (gen !== S.stGen) return;
+      S.stOwn[k] = r;
       paintState();
     }
     const searchUrl = (text, after) => `/api/state/search?${q(`&text=${encodeURIComponent(text)}&ci=1&limit=50${after ? `&after=${after}` : ''}`)}`;
@@ -802,7 +841,7 @@ const RENDER = {
         if (open) {
           const h = S.stHist[k];
           const body = !h ? '<span class="muted">cargando…</span>' : h.error ? `<span class="err">${esc(h.error)}</span>`
-            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span>[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
+            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span class="stdiff">[${diffHtml(e.diff)}]</span>` : ''} <button class="stvc" data-seq="${esc(e.seq)}">ver completo</button> <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
               + (h.truncated ? ` <button class="stmore" data-k="${esc(k)}">más</button>` : '');
           tl = `<tr><td colspan=7>${body}</td></tr>`;
         }
@@ -832,6 +871,7 @@ const RENDER = {
       }; });
       el.querySelectorAll('button.sto').forEach((b) => { b.onclick = () => openOwner(b.dataset.k, b.dataset.obj); });
       el.querySelectorAll('button.stmore').forEach((b) => { b.onclick = () => { const h = S.stHist[b.dataset.k]; if (h) moreTl(b.dataset.k, h.next, true); }; });
+      el.querySelectorAll('button.stvc').forEach((b) => { b.onclick = () => verCompleto(b); });
       el.querySelectorAll('button.stu').forEach((b) => { b.onclick = async () => { try { await postAct('/api/state/unwatch', { id: b.dataset.id }); pollTab(); } catch (e) { setMsg(e.message); } }; });
     }
   },
@@ -852,17 +892,35 @@ const RENDER = {
     function heapHtml(h) {
       if (h.error) return `<span class="err">${esc(h.error)}</span>`;
       const objs = h.objects || [];
-      const rows = objs.map((o) => `<tr class="row" data-ref="${esc(o.handle)}"><td>${esc(o.handle)}</td><td>${esc(o.class || o.cls || '')}</td><td class="muted">${esc(o.size ?? '')}</td><td class="muted">${o.hashHex ? '@' + esc(o.hashHex) : ''}</td></tr>`).join('');
-      return `<h3>Instancias <span class="muted">(${h.total ?? objs.length}${h.truncated ? ', recortado' : ''})</span></h3><div class="scroll"><table><tr><th>handle</th><th>clase</th><th>tam</th><th>hash</th></tr>${rows || '<tr><td colspan=4 class=muted>ninguna</td></tr>'}</table></div>`;
+      const rows = objs.map((o) => `<tr class="row" data-ref="${esc(o.handle)}"><td>${esc(o.handle)}</td><td>${esc(o.class || o.cls || '')}</td><td class="muted">${esc(o.size ?? '')}</td><td class="muted">${o.hashHex ? '@' + esc(o.hashHex) : ''}</td><td><button class="dlh" data-ref="${esc(o.handle)}" title="descargar los bytes completos (String/byte[]/char[]/arreglo)">descargar</button></td></tr>`).join('');
+      return `<h3>Instancias <span class="muted">(${h.total ?? objs.length}${h.truncated ? ', recortado' : ''})</span></h3><div class="scroll"><table><tr><th>handle</th><th>clase</th><th>tam</th><th>hash</th><th></th></tr>${rows || '<tr><td colspan=5 class=muted>ninguna</td></tr>'}</table></div>`;
     }
     function objHtml(o) { return `<h3>Objeto</h3><pre>${esc(JSON.stringify(o, null, 2))}</pre>`; }
     function renderHeap() { document.getElementById('hl').innerHTML = heapHtml(S.heap); document.getElementById('ol').innerHTML = S.object ? objHtml(S.object) : ''; bindHeap(); }
     function bindHeap() {
-      document.querySelectorAll('#hl tr.row').forEach((tr) => tr.onclick = async () => {
+      document.querySelectorAll('#hl tr.row').forEach((tr) => tr.onclick = async (ev) => {
+        if (ev.target.closest('button')) return;
         try { S.object = await api(`/api/object?pkg=${encodeURIComponent(S.pkg)}&ref=${encodeURIComponent(tr.dataset.ref)}`); }
         catch (e) { S.object = { error: e.message }; }
         document.getElementById('ol').innerHTML = objHtml(S.object);
       });
+      document.querySelectorAll('#hl button.dlh').forEach((b) => { b.onclick = () => descargarHandle(b.dataset.ref); });
+    }
+    // "descargar": arma el bucle de lecturas por trozos (base64) y baja un archivo; el dispositivo solo sirve rangos.
+    async function descargarHandle(handle) {
+      const parts = []; let off = 0;
+      try {
+        for (;;) {
+          const r = await api(`/api/read?pkg=${encodeURIComponent(S.pkg)}&handle=${encodeURIComponent(handle)}&offset=${off}&len=16384&enc=base64`);
+          if (r.error) throw new Error(r.error);
+          const bin = atob(r.chunk || ''); const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          parts.push(arr); off += arr.length;
+          if (!r.more || arr.length === 0) break;
+        }
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(parts)); a.download = `handle-${handle}.bin`;
+        document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+      } catch (e) { setMsg('descarga: ' + e.message); }
     }
   },
 

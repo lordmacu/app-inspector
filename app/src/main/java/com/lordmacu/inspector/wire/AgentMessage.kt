@@ -35,7 +35,7 @@ sealed interface AgentMessage {
     /** Capacidades del agente (protocolo v3, 0x0B): HEAP = 1, ALLOC = 2, CAPTURE = 64, HEAP_TEXT = 128, STATE = 256 (vigilar campos), STATE_CMDS = 512 (comandos de estado), STATE_FW = 1024 (contenedores estándar; solo con el motor de ganchos dinámicos listo). Control, no se graba. */
     data class AgentCaps(val bits: Int) : AgentMessage {
         companion object { const val HEAP = 1; const val ALLOC = 2; const val CAPTURE = 64; const val HEAP_TEXT = 128
-            const val STATE = 256; const val STATE_CMDS = 512; const val STATE_FW = 1024
+            const val STATE = 256; const val STATE_CMDS = 512; const val STATE_FW = 1024; const val HOLD = 2048
             const val CALL = 32; const val INTERVENE = 4; const val STEP = 8; const val EARLY_RETURN = 16
         }
     }
@@ -43,6 +43,8 @@ sealed interface AgentMessage {
     /** REPLY_STATUS (0x0C). [status]: 0 ok, 1 ocupado, 2 no soportado, 3 no existe, 4 error JVMTI, 5 truncado, 6 argumento inválido. */
     data class ReplyStatus(
         override val reqId: Int, val status: Int, val count: Long, val pauseNs: Long, val message: String,
+        /** Cola opcional (agente nuevo): hasta dónde llegó un recorrido recortado del heap (`scannedTo`); 0 = no viene. */
+        val cursor: Long = 0,
     ) : Reply
 
     data class HeapHistoResult(
@@ -101,6 +103,9 @@ sealed interface AgentMessage {
 
     /** NATIVE_BYTES (0x19): bytes crudos leídos de [address]. Un error llega como REPLY_STATUS. */
     class NativeBytes(override val reqId: Int, val address: Long, val data: ByteArray) : Reply
+
+    /** HANDLE_BYTES (0x1C): trozo [off, off+data.size) de un handle. [kind] 0 String utf-8, 1 byte[], 2 char[] utf-16le, 3 arreglo primitivo le; [total] en bytes. */
+    class HandleBytes(override val reqId: Int, val kind: Int, val total: Long, val off: Long, val data: ByteArray) : Reply
 
     /** NATIVE_HITS (0x1A): coincidencias de NATIVE_FIND; [truncated] = se alcanzó un tope (hits, bytes o tiempo); [scanned] = bytes escaneados. */
     class NativeHits(override val reqId: Int, val truncated: Boolean, val scanned: Long, val hits: List<NativeHit>) : Reply

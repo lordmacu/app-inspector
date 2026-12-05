@@ -107,6 +107,16 @@ try {
         $r = Show 'call describir {"ref":"#h"}' (Ctl @('call', $pkg, "$A.Calculadora.describir", ('[{"ref":"#' + $h.Groups[1].Value + '"}]')))
         $res['(2) call describir con {"ref":"#h"} (objeto vivo) -> valor=11'] = ($r -match 'valor=11')
     }
+    $r = Show 'call checksum {"bytes"}' (Ctl @('call', $pkg, "$A.Calculadora.checksum", '[{"bytes":"AQL/"}]'))
+    $res['(2) call checksum con {"bytes":base64} -> n=3 sum=258'] = ($r -match '"status":"ok"' -and $r -match 'n=3 sum=258')
+    $r = Show 'call checksum {"hex"}' (Ctl @('call', $pkg, "$A.Calculadora.checksum", '[{"hex":"0102ff"}]'))
+    $res['(2) call checksum con {"hex":...} -> n=3 sum=258'] = ($r -match '"status":"ok"' -and $r -match 'n=3 sum=258')
+    $r = Show 'call sumarInts/unir' (Ctl @('call', $pkg, "$A.Calculadora.sumarInts", '[{"ints":[1,2,3]}]'))
+    $res['(2) call sumarInts con {"ints":[1,2,3]} -> 6'] = ($r -match '"value":6,')
+    $r = Show 'call unir' (Ctl @('call', $pkg, "$A.Calculadora.unir", '[{"strings":["a","b"]}]'))
+    $res['(2) call unir con {"strings":[...]} -> a|b'] = ($r -match 'a\|b')
+    $r = Show 'call checksum con tipo equivocado' (Ctl @('call', $pkg, "$A.Calculadora.checksum", '[{"ints":[1]}]'))
+    $res['(2) arreglo de otro tipo -> err en español'] = ($r -match '^err Los argumentos no encajan con ninguna sobrecarga \(hay: checksum')
     $r = Show 'call con 5 args (no encaja)' (Ctl @('call', $pkg, "$A.Calculadora.sumar", '[1,2,3,4,5]'))
     $res['(2) argumentos que no encajan -> err en español'] = ($r -match '^err Ninguna sobrecarga acepta 5')
 

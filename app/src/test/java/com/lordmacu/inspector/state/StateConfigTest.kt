@@ -19,6 +19,24 @@ class StateConfigTest {
         assertEquals(32, StateConfigStore.load(dir, "com.app").watches.size)
     }
 
+    @Test fun fullFlagRoundTripsAndOldLinesDefaultOff() {
+        val dir = tmp.root
+        StateConfigStore.save(dir, "com.full", StateConfig(listOf(StateWatch("com.x.S.tok", full = true), StateWatch("com.x.S.otra"))))
+        val back = StateConfigStore.load(dir, "com.full").watches
+        assertEquals(StateWatch("com.x.S.tok", full = true), back[0])
+        assertFalse(back[1].full)
+        // una línea vieja (3 columnas, sin --full) carga con full=false
+        java.io.File(dir, "state-com.old.txt").writeText("field\tcom.x.S.vieja\tfalse\n")
+        assertEquals(StateWatch("com.x.S.vieja"), StateConfigStore.load(dir, "com.old").watches.single())
+    }
+
+    @Test fun saveFailureLeavesNoTempFile() {
+        val dir = tmp.root
+        val target = java.io.File(dir, "state-com.bad.txt").also { it.mkdir(); java.io.File(it, "x").writeText("x") }  // mover sobre un dir no vacío falla
+        assertThrows(java.io.IOException::class.java) { StateConfigStore.save(dir, "com.bad", StateConfig(listOf(StateWatch("com.x.S.f")))) }
+        assertEquals(listOf(target.name), dir.list()!!.toList())
+    }
+
     @Test fun frameworksFlagRoundTripsAndDefaultsOff() {
         val dir = tmp.root
         assertFalse(StateConfigStore.load(dir, "com.fw").frameworks)
@@ -46,6 +64,20 @@ class StateConfigTest {
         assertEquals("El periodo del sondeo va de 20 a 60000 ms", StateWatch("0x7f12", kind = "poll", len = 4, periodMs = 120000).error())
         assertNull(StateWatch("0x7f12", kind = "poll", len = 4, periodMs = 60000).error())
         assertNotNull(StateWatch("libx.so+0x10", kind = "hw", len = 4, periodMs = 100).error())
+    }
+
+    @Test fun returnWatchesRoundTripAndValidate() {
+        val l = listOf(StateWatch("com.app.Repo.cargar@return", kind = "return"),
+            StateWatch("com.app.Repo.leer@return", kind = "return", sig = "(I)Ljava/lang/String;"), StateWatch("com.x.S.f"))
+        StateConfigStore.save(tmp.root, "com.r", StateConfig(l))
+        assertEquals(l, StateConfigStore.load(tmp.root, "com.r").watches)
+        assertTrue(java.io.File(tmp.root, "state-com.r.txt").readLines().contains("return\tcom.app.Repo.leer@return\t(I)Ljava/lang/String;"))
+        assertNull(l[0].error()); assertNull(l[1].error())
+        assertFalse(l[0].native); assertTrue(l[0].isReturn)
+        assertEquals("com.app.Repo" to "cargar", l[0].returnClass to l[0].returnMethod)
+        assertNotNull(StateWatch("Repo@return", kind = "return").error())  // sin clase.método
+        assertNotNull(StateWatch("com.app.Repo.cargar", kind = "return").error())  // sin @return
+        assertNotNull(StateWatch("com.app.Repo.cargar@return", kind = "return", sig = "no-firma").error())
     }
 
     @Test fun nativeSpecKeyNormalizes() {

@@ -19,6 +19,7 @@ object HookLine {
     private val CATEGORY = Regex("[a-z][a-z0-9_]*")
     private val NAME = Regex("[a-z][a-z0-9_.]*")
     private val CAPTURE_NAME = Regex("[A-Za-z][A-Za-z0-9_.]*") // `cap.Sesion.iniciar`: el nombre lleva la clase real
+    private val STATERET_NAME = Regex("[A-Za-z_\$][A-Za-z0-9_\$.@]*") // `paquete.Clase.metodo@return`: id real de la vigilancia
     private val FIELD = Regex("[A-Za-z_\$][A-Za-z0-9_\$]*:(\\[*(?:[BCDFIJSZ]|$CLS))")
     private val SIG = Regex("\\((.*)\\)(.+)")
 
@@ -43,7 +44,7 @@ object HookLine {
     private fun isValidFields(f: List<String>): Boolean {
         if (!CLASS.matches(f[0]) || !METHOD.matches(f[1]) || !CATEGORY.matches(f[3])) return false
         val capture = f[3] == "capture"
-        if (!(if (capture) CAPTURE_NAME else NAME).matches(f[4])) return false
+        if (!(if (capture) CAPTURE_NAME else if (f[3] == "stateret") STATERET_NAME else NAME).matches(f[4])) return false
         if (capture) return captureValid(f)
         if (f[3] == "state" && f[6].isNotEmpty()) return false
         val params = params(f[2]) ?: return false

@@ -26,6 +26,8 @@ class InspectorDaemon(
     /** perf_event_paranoid del kernel (null = el archivo no existe); inyectables para probar sin /proc. */
     private val readPerf: () -> String? = { runCatching { File(PERF_FILE).readText().trim() }.getOrNull() },
     private val writePerf: (String) -> Unit = { v -> runCatching { File(PERF_FILE).writeText(v) } },
+    /** Raíz de los data dirs (inyectable en tests). */
+    private val dataRoot: String = "/data/data",
 ) {
     /** pkg -> generación: cada stealthLaunch/stop la incrementa; un watcher de generación vieja no adjunta. */
     private val generation = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -77,12 +79,30 @@ class InspectorDaemon(
                 a[0] == "perf" && a.size == 2 && a[1] == "on" -> perfOn()
                 a[0] == "perf" && a.size == 2 && a[1] == "off" -> { restorePerf(); "ok" }
                 a[0] == "agents" && a.size == 2 -> agents(a[1])
+                a[0] == "prefs" && a.size in 2..3 -> dataRead(a[1]) { dir -> "ok " + DataDirReader.prefs(dir, a[1], a.getOrNull(2)) }
+                // fread <pkg> <offset> <len> <ruta en hex UTF-8> -> ok <total> <base64>
+                a[0] == "fread" && a.size == 5 -> dataRead(a[1]) { dir ->
+                    val off = a[2].toLongOrNull()?.takeIf { it >= 0 }; val len = a[3].toIntOrNull()?.takeIf { it in 0..DataDirReader.MAX_LEN }
+                    val rel = DataDirReader.hexToString(a[4])
+                    if (off == null || len == null || rel == null) "err bad-args"
+                    else DataDirReader.readFile(dir, a[1], rel, off, len).let { "ok ${it.total} ${DataDirReader.encode(it.bytes, "base64")}" }
+                }
                 a[0] == "status" && a.size == 1 -> "ok " + registry.all().keys.map { it.removePrefix(WrapRegistry.PREFIX) }.sorted().joinToString(",")
                 else -> "err bad-command"
             }
         } catch (e: Exception) {
             "err ${e.javaClass.simpleName}: ${e.message}".replace('\n', ' ')
         }
+    }
+
+    /** Lectura solo-lectura del data dir de [pkg] (solo apps habilitadas): [f] recibe el directorio. */
+    private fun dataRead(pkg: String, f: (File) -> String): String {
+        if (!PackageGuard.isValidName(pkg)) return "err bad-package"
+        if (pkg !in allowlist()) return "err not-enabled"
+        val dir = File(dataRoot, pkg)
+        if (!dir.isDirectory) return "err not-installed"
+        return try { f(dir) } catch (e: IllegalArgumentException) { "err ${e.message}".replace('\n', ' ') }
+            catch (e: org.xml.sax.SAXException) { "err xml-invalido" }
     }
 
     /** Valor original de perf_event_paranoid mientras lo tenemos en -1 (null = no lo tocamos). */
@@ -184,7 +204,7 @@ class InspectorDaemon(
             }
             val comp = launcher(pkg) ?: return "err no-launcher"
             val st = shell.run("am", "start", "-n", comp)
-            if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
+            if (st.code != 0 || StealthLaunch.amRefused(st.out)) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
             val deadline = System.currentTimeMillis() + agentWaitMs
             var round = 0
             while (true) {
@@ -214,7 +234,7 @@ class InspectorDaemon(
      * anti-tamper). Como el camino `wrap`, primero limpia cualquier `wrap.<pkg>` viejo y hace `force-stop` (evita un
      * doble attach a un proceso ya instrumentado). Con API 28+ y `ro.debuggable=1` ([StealthLaunch.bindAttach]) la app se lanza
      * con `am start --attach-agent-bind` y el agente entra en bindApplication, antes del código de la app ([bindLaunch]); si no (o si
-     * `am start` rechaza la opción), la app arranca normal y el agente se adjunta tarde con `attach-agent` a su pid ([attachAgentToPid]).
+     * `am start` rechaza la opción: una línea de salida que empieza por Error/Exception, no el eco del componente), la app arranca normal y el agente se adjunta tarde con `attach-agent` a su pid ([attachAgentToPid]).
      * En ambos, el `.so` se borra SOLO tras confirmar que la app ya lo cargó (socket `@inspector.<pid>`), porque el attach es
      * oneway: el mapeo sigue vivo y `/proc/<pid>/maps` lo muestra como "(deleted)". El Zygote ya trae JVMTI precargado.
      *
@@ -271,7 +291,7 @@ class InspectorDaemon(
             val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg, memCap).encode()
             fun lateAttach(): String {
                 val st = shell.run("am", "start", "-n", comp)
-                if (st.code != 0 || st.out.contains("Error")) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
+                if (st.code != 0 || StealthLaunch.amRefused(st.out)) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
                 val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
                 return attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
             }
@@ -340,7 +360,7 @@ class InspectorDaemon(
         try {
             if (stageLink(staged, link, libDir, agentPath, dataDir).isNotEmpty()) return null
             val st = shell.run("am", "start", "--attach-agent-bind", "$link=$opts", "-n", comp)
-            if (st.code != 0 || st.out.contains("Error") || st.out.contains("Exception")) return null
+            if (st.code != 0 || StealthLaunch.amRefused(st.out)) return null
             val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
             return waitSocket(pid)
         } finally {
@@ -367,7 +387,7 @@ class InspectorDaemon(
                     if (toggled) shell.run("resetprop", "ro.debuggable", "0")
                 }
             }
-            if (attach.code != 0 || attach.out.contains("Error")) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
+            if (attach.code != 0 || StealthLaunch.amRefused(attach.out)) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
             return waitSocket(pid)  // antes de borrar el .so (ver finally)
         } finally {
             // El unlink va al final (tras la espera del socket o el timeout): el mapeo sigue vivo pero el nombre

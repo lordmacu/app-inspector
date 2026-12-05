@@ -165,6 +165,49 @@ class NetFeedTest {
         assertTrue((s.entries.last().item as HttpExchange).url.endsWith("/9"))
     }
 
+    @Test fun `las filas fijadas o que casan una regla no se evictan`() {
+        val pinned = HashSet<Long>()
+        val s = NetState(window = 3, reorderNs = 0,
+            keep = { it.id in pinned || (it.item as? HttpExchange)?.url?.contains("/keep") == true })
+        // Una regla casa /keep (conexión 1); una fija por id (/pin, conexión 2); el resto empuja la ventana de 3.
+        s.ingest(httpRows(1, 1, "/keep"), defs)
+        s.ingest(httpRows(2, 3, "/pin"), defs)
+        pinned += s.entries.first { (it.item as HttpExchange).url.endsWith("/pin") }.id
+        for (i in 0 until 10) s.ingest(httpRows(i + 3L, i * 2L + 5, "/p$i"), defs)
+        val urls = s.entries.map { (it.item as HttpExchange).url }
+        // Sin keep, /keep y /pin (las más viejas) se habrían evictado con la ventana de 3.
+        assertTrue("/keep se evictó: $urls", urls.any { it.endsWith("/keep") })
+        assertTrue("/pin se evictó: $urls", urls.any { it.endsWith("/pin") })
+        // La ventana sí recorta lo no fijado: no quedan las 12 filas.
+        assertTrue("sin recorte: $urls", s.entries.size < 12)
+    }
+
+    @Test fun `lo retenido tambien tiene tope de bytes`() {
+        val s = NetState(window = 100, maxBytes = 5_000, reorderNs = 0, keep = { true })
+        val big = "x".repeat(2000)
+        for (i in 0 until 10) {
+            s.ingest(listOf(
+                HookRow(i * 2L + 1L, hook(3, 0, i + 1L, bytes("GET /$i HTTP/1.1\r\nHost: h\r\n\r\n"))),
+                HookRow(i * 2L + 2L, hook(4, 1, i + 1L, bytes("HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\n$big"))),
+            ), defs)
+        }
+        val total = s.entries.sumOf { it.size }
+        assertTrue("retenido sin tope: $total bytes en ${s.entries.size} filas", total <= 10_000)
+        assertTrue((s.entries.last().item as HttpExchange).url.endsWith("/9"))
+    }
+
+    @Test fun `con ventana chica la fila fijada sobrevive y la no fijada se evicta`() {
+        val pinned = HashSet<Long>()
+        val s = NetState(window = 2, reorderNs = 0, keep = { it.id in pinned })
+        s.ingest(httpRows(1, 1, "/a"), defs)
+        s.ingest(httpRows(2, 3, "/b"), defs)
+        pinned += s.entries.first { (it.item as HttpExchange).url.endsWith("/a") }.id
+        for (i in 0 until 5) s.ingest(httpRows(i + 3L, i * 2L + 5, "/n$i"), defs)
+        val urls = s.entries.map { (it.item as HttpExchange).url }
+        assertTrue("/a fijada se evictó: $urls", urls.any { it.endsWith("/a") })
+        assertFalse("/b no fijada sobrevivió: $urls", urls.any { it.endsWith("/b") })
+    }
+
     @Test fun `udp crudo y fragmentos partidos`() {
         val s = NetState(reorderNs = 0)
         s.ingest(listOf(HookRow(1, hook(8, 0, 9, WireValue.Bytes(byteArrayOf(0x16, 3, 1), false, 3L)))), defs)

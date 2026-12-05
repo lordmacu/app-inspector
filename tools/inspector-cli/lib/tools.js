@@ -1,11 +1,18 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops, enc, encText, encIv, unavailableOf, launchAndWait } from './ops.js';
-import { InspectorError, listDevices } from './transport.js';
+// Gramática de native-hook --dump (la fuente es parseDumpSpec del agente; aquí solo la forma, los topes finos los valida el agente).
+const NHOOK_REG = '(?:x(?:[0-9]|[12][0-9]|30)|sp|pc)';
+const NHOOK_ITEM = `(?:${NHOOK_REG}(?::[0-9]{1,4})?|${NHOOK_REG}(?:(?:->|=>)[+](?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})){1,4}:[1-9][0-9]{0,3})`;
+const NHOOK_DUMP = new RegExp(`^${NHOOK_ITEM}(?:,${NHOOK_ITEM})*$`);
+import path from 'node:path';
+import os from 'node:os';
+import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
+import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
+import { applyDecoder } from './decoders.js';
 
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
 const session = z.union([z.literal('live'), z.number().int().positive(), z.string().regex(/^[1-9][0-9]{0,17}$/, 'id de sesión no válido')]).optional()
@@ -24,8 +31,39 @@ const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const DEST = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
-// ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (e.unsupported si el comando no existe en esta versión)
+// ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (un comando que esta versión no conoce: unavailableOf lo reconoce)
 const send = (ctx, r) => ctx.ask(r);
+
+/** Deja el mayor prefijo de nodos cuyo JSON cabe en el tope de respuesta (el compactador genérico partiría la lista por la mitad). */
+function fitUiNodes(r) {
+  const all = r.nodes;
+  const fits = (k) => Buffer.byteLength(JSON.stringify({ ...r, nodes: all.slice(0, k), truncated: k < all.length ? true : r.truncated })) <= LIMITS.maxResponseBytes;
+  if (fits(all.length)) return r;
+  let lo = 0, hi = all.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (fits(mid)) lo = mid; else hi = mid - 1; }
+  r.nodes = all.slice(0, lo);
+  r.truncated = true;
+  return r;
+}
+
+/** snapshot (árbol + PNG en la sesión) y luego shot (bytes del PNG por el socket); los bytes no pasan por ctx.ask (es JSON). */
+export async function captureScreenshot(pkg, { ask, serial, verify }) {
+  const snap = await ask({ ...ops.raw(pkg, 'snapshot'), timeoutMs: 60_000 });
+  if (verify) await verifyPeer(serial);
+  const png = await query(ops.raw(pkg, 'shot', String(snap.id)).line, { serial, timeoutMs: 20_000, raw: true });
+  return { png, snap };
+}
+
+async function screenshotTool(a, ctx) {
+  const serial = await ctx.getSerial();
+  const { png, snap } = await captureScreenshot(a.pkg, { ask: ctx.ask, serial, verify: ctx.verify });
+  const file = a.path ? safeOutPath(a.path, 'inspector_screenshot path') : path.join(os.tmpdir(), `inspector-${a.pkg}-${Date.now()}.png`);
+  await writeNew(file, png);
+  const out = { path: file, bytes: png.length, screenW: snap.screenW ?? 0, screenH: snap.screenH ?? 0 };
+  if (snap.note) out.note = snap.note;
+  if (a.base64) out.base64 = png.toString('base64');
+  return out;
+}
 
 // --- WebView por CDP: sesiones cacheadas por (serial, pid, target) en el proceso MCP ---
 const cdpSessions = new Map();
@@ -160,7 +198,7 @@ async function stateReport(ctx) {
   const resolved = ctx.device.serial ?? await tryOr(ctx.getSerial);
   const active = typeof resolved === 'string' ? resolved : null;
   const kind = Array.isArray(devices) ? devices.find((d) => d.serial === active)?.kind ?? null : null;
-  return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, inspector: await tryOr(() => send(ctx, ops.apps())) };
+  return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, panel: ctx.panel?.url() ?? 'cerrado: ábrelo con inspector_panel', inspector: await tryOr(() => send(ctx, ops.apps())) };
 }
 
 async function helpRun(a, ctx) {
@@ -180,6 +218,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_help', 'Ayuda de App Inspector',
       `Qué puede y qué no puede hacer App Inspector. Sin topic: índice. topic "estado": situación actual (dispositivo, solo lectura, apps y permisos). Temas: ${Object.keys(TOPICS).join(', ')}.`,
       { topic: z.string().optional().describe('Tema de la ayuda (sin él, el índice)') }, RO, (a, ctx) => helpRun(a, ctx)),
+    def('inspector_panel', 'Panel web',
+      'Abre (open) o consulta (status) el panel web de App Inspector en este proceso: solo http://127.0.0.1:<puerto> (solo esta máquina). Devuelve {open, url, readOnly, serial}; open es idempotente. El panel sigue al dispositivo de inspector_device, y en --read-only no puede llamar ni intervenir. Detalle: inspector_help panel.',
+      { action: z.enum(['open', 'status']), port: z.number().int().min(0).max(65535).optional().describe('Puerto para open (por defecto uno libre)') },
+      ACT, async (a, ctx) => (a.action === 'open' ? ctx.panel.open(a.port) : ctx.panel.status())),
     def('inspector_apps', 'Apps inspeccionables',
       'Lista las apps que el Inspector conoce: paquete, si está activa/viva, pid, versión y permisos de intervenir/llamar. Sin parámetros.',
       {}, RO, (a, ctx) => send(ctx, ops.apps())),
@@ -207,13 +249,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
         ...val('after', a.after), ...val('limit', a.limit ?? LIMITS.traceDefault)))),
     def('inspector_find_value', 'Buscar un valor',
       'Busca un texto y devuelve { origin, heap, captures, state }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen, state = campos de estado en vivo que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
-      { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures', 'state']).optional() },
+      { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures', 'state']).optional(),
+        after: z.number().int().min(0).max(MAXI).optional().describe('Si heap vino truncated con scannedTo, repite con after = scannedTo para seguir el recorrido del heap') },
       RO, async (a, ctx) => {
-        const { parts } = ops.findValue(a.pkg, a.text, a.where ?? 'all', { session: sess(a.session), heapMax: LIMITS.heapObjects });
+        const { parts } = ops.findValue(a.pkg, a.text, a.where ?? 'all', { session: sess(a.session), heapMax: LIMITS.heapObjects, heapAfter: a.after });
         const keys = Object.keys(parts);
         const out = {};
         for (const k of keys) {
-          try { out[k] = await send(ctx, parts[k]); } catch (e) {
+          try { out[k] = await send(ctx, parts[k]); if (k === 'heap') out[k] = withHeapHint(out[k], a.after); } catch (e) {
             if (!(e instanceof InspectorError)) throw e;
             out[k] = unavailableOf(e, parts[k].line) ?? { error: e.message };
           }
@@ -221,65 +264,139 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return out;
       }),
     def('inspector_state', 'Estado en vivo',
-      'Estado en vivo de la app (campos vigilados). action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*; initial=true emite el valor inicial), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
-      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native']),
+      'Estado en vivo de la app (campos vigilados). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real. action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*, initial=true emite el valor inicial; o target = Clase.método@return para vigilar el valor que devuelve un método, con sig = firma JNI opcional para desambiguar sobrecargas y el escritor = el llamador real), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda), value (lee por trozos el valor completo guardado de un evento: seq = su número, offset = byte inicial, limit = bytes 1..16384; devuelve {total, offset, chunk, encoding, more}), from-view (qué vigilar desde una lista en pantalla: busca los RecyclerView vivos (class = otro nombre de clase) y devuelve candidatos {recycler, adapter, field Clase.campo, tipo, size, elemento} = colecciones de su adapter, solo leyendo campos; watch=true los vigila ya y, si es un ListAdapter, enciende frameworks). watch acepta full=true para que ese campo emita el valor completo (hasta 64 KiB, no 4096) y luego leerlo con action value. watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
+      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native', 'from-view', 'value']),
+        full: z.boolean().optional().describe('watch: emite el valor completo (hasta 64 KiB, no 4096); léelo por trozos con action value'),
+        seq: z.number().int().positive().max(MAXI).optional().describe('value: número (seq) del evento cuyo valor completo se lee por trozos'),
+        offset: z.number().int().min(0).max(MAXI).optional().describe('value: byte inicial del trozo'),
         len: z.number().int().min(1).max(4096).optional().describe('watch-native: bytes a vigilar (1..4096; con hw solo 1/2/4/8 alineado)'),
         hw: z.boolean().optional().describe('watch-native: watchpoint de hardware (con escritor); excluyente con poll'),
         poll: z.number().int().min(20).max(60000).optional().describe('watch-native: sondeo cada N ms (por defecto 100)'),
         on: z.boolean().optional().describe('frameworks: true activa los contenedores estándar (StateFlow/LiveData/Compose) de la app, false los apaga'),
-        target: z.string().min(1).max(300).optional().describe('watch: Clase.campo o Clase.*; unwatch/history: id de la vigilancia (el de list/current)'),
+        target: z.string().min(1).max(300).optional().describe('watch: Clase.campo, Clase.* o Clase.método@return; unwatch/history: id de la vigilancia (el de list/current)'),
+        sig: z.string().min(1).max(300).optional().describe('watch Clase.método@return: firma JNI para desambiguar sobrecargas, p. ej. (I)Ljava/lang/String;'),
+        class: z.string().min(1).max(300).optional().describe('from-view: clase de la vista (por defecto androidx.recyclerview.widget.RecyclerView)'),
+        watch: z.boolean().optional().describe('from-view: true vigila de inmediato los campos candidatos (no está en solo lectura)'),
+
         initial: z.boolean().optional(), session, obj: z.number().int().positive().optional(),
         after: z.number().int().min(0).max(MAXI).optional(),
-        limit: z.number().int().min(1).max(2000).optional().describe('history: 1..2000; search: 1..500'),
+        limit: z.number().int().min(1).max(16384).optional().describe('history: 1..2000; search: 1..500; value: bytes por trozo 1..16384'),
         text: z.string().min(1).max(128).optional(), ci: z.boolean().optional() }, ACT,
-      (a, ctx) => {
-        if (ctx.readOnly && (a.action === 'watch' || a.action === 'watch-native' || a.action === 'unwatch' || a.action === 'frameworks')) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
+      async (a, ctx) => {
+        if (ctx.readOnly && (a.action === 'watch' || a.action === 'watch-native' || a.action === 'unwatch' || a.action === 'frameworks' || (a.action === 'from-view' && a.watch))) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
         const need = (v, what) => { if (v === undefined) throw usage(`state ${a.action} necesita ${what}`); return v; };
         const s = sess(a.session);
         switch (a.action) {
           case 'current': return send(ctx, ops.stateCurrent(a.pkg, s));
           case 'list': return send(ctx, ops.stateList(a.pkg));
-          case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial }));
+          case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial, sig: a.sig, full: a.full }));
+          case 'value': return send(ctx, ops.stateValue(a.pkg, need(a.seq, 'seq'), { session: s, offset: a.offset, limit: a.limit }));
           case 'watch-native': return send(ctx, ops.stateWatchNative(a.pkg, need(a.target, 'target'), need(a.len, 'len'), { hw: a.hw, poll: a.poll }));
           case 'unwatch': return send(ctx, ops.stateUnwatch(a.pkg, need(a.target, 'target')));
           case 'frameworks': return send(ctx, ops.stateFrameworks(a.pkg, need(a.on, 'on')));
           case 'owner': return send(ctx, ops.stateOwner(a.pkg, need(a.obj, 'obj')));
+          case 'from-view': return send(ctx, ops.stateFromView(a.pkg, { cls: a.class, watch: a.watch }));
           case 'history': return send(ctx, ops.stateHistory(a.pkg, need(a.target, 'target'), { session: s, obj: a.obj, after: a.after, limit: a.limit }));
-          default:
-            if (a.limit > 500) throw usage('state search: limit máximo 500');
-            return send(ctx, ops.stateSearch(a.pkg, need(a.text, 'text'), { session: s, ci: a.ci, after: a.after, limit: a.limit }));
+          default: {
+            const req = ops.stateSearch(a.pkg, need(a.text, 'text'), { session: s, ci: a.ci, after: a.after, limit: a.limit });
+            return withSearchHint(req, await send(ctx, req));
+          }
         }
+      }),
+    def('inspector_capture', 'Capturas de objetos de un método',
+      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa). set reemplaza la configuración de ese método y no está en --read-only; list y get sí.',
+      { pkg, action: z.enum(['set', 'list', 'get']), session,
+        method: z.string().min(3).max(300).optional().describe('set: Clase.método; list: filtra por método'),
+        sig: z.string().min(1).max(200).optional().describe('set: firma JNI para desambiguar sobrecargas'),
+        depth: z.number().int().min(1).max(8).optional(), rate: z.number().int().min(1).max(1000).optional(),
+        this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), off: z.boolean().optional(),
+        limit: z.number().int().min(1).max(200).optional(), text: z.string().min(1).max(128).optional().describe('list: texto a buscar dentro de las capturas'),
+        before: z.number().int().positive().max(MAXI).optional(), after: z.number().int().min(0).max(MAXI).optional(),
+        id: z.number().int().positive().max(MAXI).optional() }, ACT,
+      (a, ctx) => {
+        const need = (v, what) => { if (v === undefined) throw usage(`capture ${a.action} necesita ${what}`); return v; };
+        if (a.action === 'set') {
+          if (ctx.readOnly) throw usage('inspector_capture set no está disponible en modo solo lectura');
+          return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off }));
+        }
+        if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session)));
+        return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));
       }),
     def('inspector_screen', 'Pantalla actual',
       'Devuelve la pantalla/actividad actual de la app, los spans recientes y los toques.', { pkg }, RO, (a, ctx) => send(ctx, ops.screen(a.pkg))),
     def('inspector_ui_tree', 'Árbol de vistas',
-      `Devuelve el árbol de vistas accesible de la app (nodos con cls, viewId, text, bounds, clickable). Máx. ${LIMITS.uiNodes} nodos por defecto; maxNodes lo ajusta; truncated indica recorte.`,
-      { pkg, maxNodes: z.number().int().min(1).max(2000).optional() }, RO, async (a, ctx) => {
+      `Devuelve el árbol de vistas accesible de la app (nodos con cls, viewId, text, bounds, clickable) y el tamaño de pantalla (screenW/screenH). Trae tantos nodos como quepan en la respuesta (~${LIMITS.maxResponseBytes / 1024} KB), en orden del árbol (los menos profundos primero); maxNodes baja el tope; truncated=true si se recortó. Los bounds y screenW/H sirven para inspector_tap.`,
+      { pkg, maxNodes: z.number().int().min(1).max(5000).optional() }, RO, async (a, ctx) => {
         const r = await send(ctx, ops.ui(a.pkg));
-        const max = a.maxNodes ?? LIMITS.uiNodes;
-        if (Array.isArray(r.nodes) && r.nodes.length > max) { r.nodes = r.nodes.slice(0, max); r.truncated = true; }
+        if (Array.isArray(r.nodes)) {
+          if (a.maxNodes && r.nodes.length > a.maxNodes) { r.nodes = r.nodes.slice(0, a.maxNodes); r.truncated = true; }
+          fitUiNodes(r); // deja el mayor prefijo que cabe: el compactador genérico partiría la lista por la mitad (pierde de más)
+        }
         return r;
       }),
+    def('inspector_screenshot', 'Captura de pantalla (PNG)',
+      'Toma una captura PNG de la app en pantalla y la GUARDA en un archivo del PC (no manda los bytes por el chat salvo base64=true). Devuelve {path, bytes, screenW, screenH}. Reutiliza la captura del panel (necesita una sesión grabando, como inspector_launch {trace:true}).',
+      { pkg, path: z.string().min(1).max(500).optional().describe('Ruta RELATIVA al directorio actual donde guardar el PNG (no pisa archivos existentes); por defecto un temporal'),
+        base64: z.boolean().optional().describe('además, incluye el PNG en base64 en la respuesta (bytes por el chat)') },
+      RO, (a, ctx) => screenshotTool(a, ctx)),
     def('inspector_network', 'Red',
-      `Sin id: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB).`,
-      { pkg, session, url: z.string().optional().describe('Patrón de URL'), id: z.number().int().positive().optional() }, RO,
-      (a, ctx) => send(ctx, a.id !== undefined
-        ? ops.raw(a.pkg, 'net-get', sess(a.session), a.id, '--max-body', LIMITS.maxBody)
-        : ops.raw(a.pkg, 'net', sess(a.session), ...val('url', a.url)))),
+      `Sin id ni action: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB, salvo las fijadas o que casan una regla, que salen enteras). action = retención: 'pin'/'unpin' (con id) evita que esa petición se evicte y la da sin recortar; 'rule-add'/'rule-clear' (con pattern) o 'rule-list' guardan req+resp completos de las URLs que casen. Si hay decodificadores (--decoders o ~/.inspector/decoders.json) y uno casa la URL, el detalle añade decoded, decoder y, si un paso falla, error.`,
+      { pkg, session, url: z.string().optional().describe('Patrón de URL'), id: z.number().int().positive().optional(),
+        action: z.enum(['pin', 'unpin', 'rule-add', 'rule-clear', 'rule-list']).optional().describe('Retención de red (pin/regla)'),
+        pattern: z.string().optional().describe('Patrón de URL para rule-add/rule-clear') }, RO,
+      async (a, ctx) => {
+        if (a.action) {
+          if (ctx.readOnly && a.action !== 'rule-list') throw usage(`inspector_network ${a.action} no está disponible en modo solo lectura`);
+          if (a.action === 'pin' || a.action === 'unpin') {
+            if (a.id === undefined) throw usage(`inspector_network ${a.action} necesita id`);
+            return send(ctx, ops.netPin(a.pkg, a.id, { session: sess(a.session), off: a.action === 'unpin' }));
+          }
+          if (a.action === 'rule-list') return send(ctx, ops.netCaptureRule(a.pkg, { action: 'list' }));
+          if (a.action === 'rule-add' && a.pattern === undefined) throw usage('inspector_network rule-add necesita pattern');
+          return send(ctx, ops.netCaptureRule(a.pkg, { action: a.action === 'rule-add' ? 'add' : 'clear', pattern: a.pattern }));
+        }
+        if (a.id === undefined) return send(ctx, ops.raw(a.pkg, 'net', sess(a.session), ...val('url', a.url)));
+        const recipes = ctx.recipes; // con receta pedimos el cuerpo completo (64 KB) para no romper descompresión/descifrado
+        const maxBody = recipes?.length ? 65536 : LIMITS.maxBody;
+        const r = await send(ctx, ops.raw(a.pkg, 'net-get', sess(a.session), a.id, '--max-body', maxBody));
+        return recipes?.length ? applyDecoder(r, recipes) : r;
+      }),
     def('inspector_heap_find', 'Instancias en el heap',
       `Busca instancias vivas de una clase en el heap: devuelve handles y resumen, hasta max (por defecto ${LIMITS.heapObjects}, tope 1000).`,
       { pkg, class: z.string().min(1).describe('Nombre completo de la clase'), max: z.number().int().min(1).max(1000).optional() }, RO,
       (a, ctx) => send(ctx, ops.raw(a.pkg, 'heap', encClass(a.class), '--max', a.max ?? LIMITS.heapObjects))),
     def('inspector_object', 'Inspeccionar un objeto',
-      'Muestra los campos de un objeto del heap por handle numérico o Clase@hash; field = índice de un campo.',
-      { pkg, ref: z.string().min(1).describe('Handle (n o #n) o Clase@hash'), field: z.number().int().min(0).optional() }, RO,
-      (a, ctx) => send(ctx, ops.raw(a.pkg, 'object', encRef(a.ref.replace(/^#/, '')), ...val('field', a.field)))),
+      'action fields (por defecto): muestra los campos de un objeto del heap por handle numérico o Clase@hash; field = índice de un campo. Un handle sin fijar puede dejar de existir tras un GC ("ya no existe (GC)"): fíjalo con inspector_pin. ' +
+      'action read: lee el valor grande de un handle numérico (String, byte[], char[] o arreglo primitivo) por rangos, SIN recorte, devolviendo {total, offset, len, kind, encoding, chunk, more}: offset byte inicial, len 1..16384 (por defecto 4096), enc text|hex|base64 (por defecto text para String/char[], hex para bytes/arreglos). Con out se vuelca TODO el valor a ese archivo del PC y se devuelve {path, total, sha256} sin los bytes (para payloads grandes: ciphertext/plaintext). Solo lectura.',
+      { pkg, ref: z.string().min(1).describe('Handle (n o #n) o Clase@hash'), field: z.number().int().min(0).optional(),
+        action: z.enum(['fields', 'read']).optional().describe('fields (campos, por defecto) o read (valor grande por rangos)'),
+        offset: z.number().int().min(0).max(MAXI).optional().describe('read: byte inicial'),
+        len: z.number().int().min(1).max(16384).optional().describe('read: bytes por trozo (1..16384)'),
+        enc: z.enum(['text', 'hex', 'base64']).optional().describe('read: cómo rendir el trozo'),
+        out: z.string().min(1).optional().describe('read: ruta de un archivo del PC donde volcar TODO el valor (no devuelve los bytes)') }, RO,
+      (a, ctx) => {
+        if (a.action !== 'read') return send(ctx, ops.raw(a.pkg, 'object', encRef(a.ref.replace(/^#/, '')), ...val('field', a.field)));
+        const handle = a.ref.replace(/^#/, '');
+        if (!/^\d+$/.test(handle)) throw usage('inspector_object read necesita un handle numérico (ref = número o #número)');
+        if (a.out !== undefined) return readToFile((r) => send(ctx, r), a.pkg, handle, a.out, {});
+        return send(ctx, ops.read(a.pkg, handle, { offset: a.offset, len: a.len, enc: a.enc }));
+      }),
     def('inspector_get', 'Leer un valor',
       'Lee un valor (campo estático, handle…) y devuelve {type, value, handle}. Solo lectura: no ejecuta código de la app.',
       { pkg, target: z.string().min(1).describe('Objetivo, p. ej. Clase.campo') }, RO, (a, ctx) => send(ctx, ops.get(a.pkg, a.target))),
     def('inspector_methods', 'Métodos de una clase',
       'Lista los métodos de una clase ({name, sig, static, real}); inherited=true incluye los heredados.',
       { pkg, class: z.string().min(1), inherited: z.boolean().optional() }, RO, (a, ctx) => send(ctx, ops.methods(a.pkg, a.class, { inherited: a.inherited }))),
+    def('inspector_prefs', 'SharedPreferences de la app',
+      'Solo lectura. Sin name lista los XML de shared_prefs/ de la app; con name devuelve {name, values:{clave: valor}} ya parseado (string, número, boolean, o arreglo para sets). Lee el data dir con root (la app debe estar habilitada en el Inspector).',
+      { pkg, name: z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/).optional().describe('Archivo de shared_prefs, con o sin .xml') }, RO,
+      (a, ctx) => send(ctx, ops.prefs(a.pkg, a.name))),
+    def('inspector_file', 'Leer un archivo del data dir de la app',
+      'Solo lectura. Lee bytes de un archivo DENTRO del data dir de la app (files/, databases/, shared_prefs/…; ruta relativa a él, sin ..). Por rango: offset (por defecto 0) y len 1..65536 (por defecto 4096); la respuesta trae total (tamaño del archivo) para seguir leyendo. enc: text (UTF-8), hex o base64. Pide solo el rango que necesitas: puede contener secretos.',
+      { pkg, path: z.string().min(1).max(300).describe('Ruta relativa al data dir, p. ej. files/config.json'),
+        offset: z.number().int().min(0).max(MAXI).optional(), len: z.number().int().min(1).max(65536).optional(),
+        enc: z.enum(['text', 'hex', 'base64']).optional() }, RO,
+      (a, ctx) => send(ctx, ops.readFile(a.pkg, a.path, { offset: a.offset, len: a.len, enc: a.enc }))),
     def('inspector_modules', 'Módulos nativos cargados',
       'Lista los módulos nativos (.so) cargados en el proceso: {name, base, size, path}. Solo lectura. Sirve para resolver módulo+offset de inspector_native_read.',
       { pkg }, RO, (a, ctx) => send(ctx, ops.modules(a.pkg))),
@@ -323,12 +440,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
 
   const actions = [
     def('inspector_call', 'Llamar a un método',
-      'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON; on = #n o Clase@hash para instancia; onNew crea una instancia temporal con el constructor sin argumentos (alternativa a on para métodos de instancia).',
+      'EJECUTA un método de la app (requiere "Permitir llamar" en el Inspector) y devuelve {status, value, handle, exception, ms}. args es un arreglo JSON (objeto vivo: {ref:"#n"}; arreglos: {bytes:"<base64>"} | {hex:"…"} → byte[], {ints:[…]} → int[], {longs:[…]} → long[], {strings:[…]} → String[]); on = #n o Clase@hash para instancia; onNew crea una instancia temporal con el constructor sin argumentos (alternativa a on para métodos de instancia).',
       {
         pkg, method: z.string().min(1).describe('Clase.método'), args: z.array(z.any()).refine((x) => JSON.stringify(x).length <= 3500, 'args: máx. 3500 caracteres en JSON').optional(), on: z.string().optional(),
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
-      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, timeout: a.timeoutSeconds }))),
+        sig: z.string().max(600).optional().describe('firma JNI para elegir una sobrecarga, p. ej. ([BII)[B; si hay varias y no se da, el error lista las candidatas'),
+        pin: z.boolean().optional().describe('fija el objeto devuelto (su handle) para que el GC no lo recolecte entre llamadas; se suelta con inspector_pin unpin'),
+      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, pin: a.pin, timeout: a.timeoutSeconds, sig: a.sig }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
       'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
       {
@@ -339,9 +458,9 @@ export function toolDefinitions({ readOnly = false } = {}) {
       },
       DEST, webviewRun),
     def('inspector_breakpoint', 'Puntos de parada',
-      'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id), list, wait (timeoutSeconds?), resume (parkId o "all", step?), frame (parkId, depth). Pausa hilos de la app: se reanudan solos al agotar el tiempo.',
+      'Gestiona puntos de parada (requiere "Permitir intervenir"). action: set (method, sig?, line?, once?, main?, timeoutSeconds?, condition?), clear (id, o all:true para quitar todos), list, wait (timeoutSeconds?), resume (parkId o "all", step?), hold (parkId o "all": renueva el plazo de un hilo detenido), frame (parkId, depth). Pausa hilos de la app: el plazo (timeoutSeconds del set) cuenta desde que el hilo se detiene, no desde el set; wait, frame y hold lo renuevan (tope duro 5 min); si no, se reanudan solos al agotarse. Un breakpoint once desaparece al dispararse.',
       {
-        pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'frame']), method: z.string().optional(), sig: z.string().optional(),
+        pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'hold', 'frame']), all: z.boolean().optional(), method: z.string().optional(), sig: z.string().optional(),
         line: z.number().int().positive().max(MAXI).optional(), once: z.boolean().optional(), main: z.boolean().optional(),
         timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'),
         id: z.number().int().min(1).max(65534).optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
@@ -350,7 +469,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         const need = (k) => { if (a[k] === undefined) throw usage(`bp ${a.action} necesita ${k}`); return a[k]; };
         const rest = {
           set: () => ['set', need('method'), ...val('sig', encIv(a.sig)), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', encIv(a.condition))],
-          clear: () => ['clear', need('id')], list: () => ['list'], wait: () => ['wait', ...val('timeout', a.timeoutSeconds)],
+          clear: () => ['clear', a.all ? 'all' : need('id')], hold: () => ['hold', need('parkId')], list: () => ['list'], wait: () => ['wait', ...val('timeout', a.timeoutSeconds)],
           resume: () => ['resume', need('parkId'), ...(a.step ? [a.step] : [])], frame: () => ['frame', need('parkId'), need('depth')],
         }[a.action]();
         const r = ops.raw(a.pkg, 'bp', ...rest);
@@ -381,12 +500,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, req);
       }),
     def('inspector_native_hook', 'Ganchos nativos arbitrarios',
-      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca los registros x0..x7 y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), o una dirección 0xADDR, o un offset del módulo +0xOFF. Límite: x8..x30 no se capturan (salvo con hw:true, que los captura y no toca .text); máx. 8 ganchos a la vez.',
+      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca registros (por defecto x0..x7; con dump hasta x0..x30/sp/pc) y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), o una dirección 0xADDR, o un offset del módulo +0xOFF. hw:true usa breakpoint de hardware (no toca .text); máx. 8 ganchos a la vez.',
       {
         pkg, action: z.enum(['set', 'list', 'clear']),
         module: z.string().regex(/^[A-Za-z0-9_.+-]{1,128}$/).optional().describe('nombre de archivo del .so, p. ej. libcrypto.so'),
         pattern: z.string().optional().describe('patrón de bytes hex (p. ej. 0400001e), dirección 0xADDR, o offset +0xOFF'),
-        dump: z.string().regex(/^(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?(,(x([0-9]|[12][0-9]|30)|sp|pc)(:[0-9]{1,3})?)*$/).optional().describe('registros a volcar, p. ej. x0:32,x1:16 (reg:bytes, deref máx. 256); por defecto x0..x7 sin deref. también x8..x30/sp/pc'),
+        dump: z.string().regex(NHOOK_DUMP).optional().describe('registros a volcar, separados por coma: REG (solo valor), REG:bytes (deref directo) o REG(->|=>)+OFF[(->|=>)+OFF...]:bytes (deref encadenado, máx. 4 saltos, :bytes obligatorio y > 0). Cada salto LEE el valor actual y suma OFF al puntero leído: -> lee 8 bytes (puntero nativo de 64 bits), => lee 4 bytes (referencia comprimida de ART, cero-extendida; las refs de heap, handles JNI, campos y elementos de arreglo son de 32 bits). Se pueden mezclar. Ej.: x2=>+12:256 = x2 apunta a un slot con la ref al objeto y +12 son los datos de un byte[] (verifícalo en el dispositivo); x0->+0x10->+0:64 = p=*(u64*)x0+0x10, q=*(u64*)p, vuelca 64 bytes en q. bytes 1..8192 por deref (el agente valida el tope); el evento total ≤ 16 KiB con recorte marcado ...+N. El deref se resuelve dentro del gancho, antes de que el GC mueva nada. Por defecto x0..x7 sin deref; con dump también x8..x30/sp/pc'),
         maxHits: z.number().int().min(1).max(65535).optional().describe('si el patrón casa en más de maxHits sitios, NO engancha (por defecto 1)'),
         hw: z.boolean().optional().describe('solo set: usa breakpoint de hardware (perf) en vez de inline-hook; no modifica .text, para libs anti-tamper; captura x0–x30'),
         id: z.union([z.number().int().min(0).max(7), z.literal('all')]).optional().describe('ranura a quitar (clear): 0..7 o "all"'),
@@ -401,6 +520,25 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
         return send(ctx, ops.nativeHookList(a.pkg));
       }),
+    def('inspector_tap', 'Tocar una vista',
+      'TOCA el centro del bounds de un nodo del árbol (requiere «Permitir intervenir»). Indica view (viewId: completo "pkg:id/foo" o solo "foo") o id (el id del nodo de inspector_ui_tree). Más fiable que adivinar coordenadas. Devuelve el nodo tocado {id, viewId, cls, x, y}.',
+      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del nodo'), id: z.number().int().min(0).optional().describe('id del nodo de inspector_ui_tree') }, ACT,
+      (a, ctx) => {
+        if ((a.view === undefined) === (a.id === undefined)) throw usage('inspector_tap: indica view o id (exactamente uno)');
+        return send(ctx, ops.uiTap(a.pkg, { view: a.view, id: a.id }));
+      }),
+    def('inspector_input', 'Escribir texto o teclas',
+      'ESCRIBE texto en un campo y/o ejecuta una tecla (requiere «Permitir intervenir»). text = texto a poner en el campo (con view: ese campo; sin view: el que tiene el foco de entrada). key = back | home | recents | notifications | enter. Indica text y/o key.',
+      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del campo a escribir'), text: z.string().max(500).optional(),
+        key: z.enum(['back', 'home', 'recents', 'notifications', 'enter']).optional() }, ACT,
+      (a, ctx) => {
+        if (a.text === undefined && a.key === undefined) throw usage('inspector_input: indica text y/o key');
+        return send(ctx, ops.uiInput(a.pkg, { view: a.view, text: a.text, key: a.key }));
+      }),
+    def('inspector_pin', 'Fijar o soltar un handle',
+      'Fija (pin) un handle de Memoria/API para que el GC no lo recolecte entre llamadas, o lo suelta (unpin; ref=all suelta todos). MANTIENE VIVOS hasta 256 objetos de la app (puede aumentar su memoria): suelta al terminar; se sueltan solos al cerrar la sesión. Sin fijar, un handle puede dejar de existir tras un GC ("ya no existe (GC)").',
+      { pkg, action: z.enum(['pin', 'unpin']), ref: z.string().min(1).describe('Handle (n o #n); con unpin también all') }, ACT,
+      (a, ctx) => send(ctx, ops.pin(a.pkg, a.ref, a.action === 'pin'))),
     def('inspector_permission', 'Permisos de la app',
       'Enciende o apaga una puerta por app del Inspector: permission=call ("Permitir llamar") o intervene ("Permitir intervenir"). Se aplica al instante, sin confirmar en el teléfono, y queda en el log de intervenciones (origen PC). La app debe estar habilitada antes de permitir llamar. Tras encender, relanza la app si la respuesta trae relaunch=true.',
       { pkg, permission: z.enum(['call', 'intervene']), on: z.boolean() }, ACT,

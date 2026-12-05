@@ -60,8 +60,25 @@ class QueryHandlersStateTest {
         liveOn()
         val j = run("state com.x watch com.x.Sesion.token --initial")
         assertEquals("now", j.getString("applied")); assertEquals(0x7000, j.getInt("watchId"))
-        assertEquals("instalada", j.getString("status")); assertEquals(0, j.getInt("outOfLimit"))
+        assertEquals("instalada", j.getString("status")); assertFalse(j.has("outOfLimit"))
         assertEquals(listOf(StateWatch("com.x.Sesion.token", true)), cfg.watches)
+    }
+
+    @Test fun returnWatchParsesSigAndSavesAsReturnKind() {
+        liveOn()
+        val j = run("state com.x watch com.app.Repo.leer%40return --sig %28I%29Ljava%2Flang%2FString%3B")
+        assertEquals("now", j.getString("applied"))
+        assertEquals("com.app.Repo.leer@return", j.getString("id"))
+        assertEquals(listOf(StateWatch("com.app.Repo.leer@return", kind = "return", sig = "(I)Ljava/lang/String;")), cfg.watches)
+        run("state com.x watch com.app.Repo.cargar%40return")  // sin firma
+        assertEquals(StateWatch("com.app.Repo.cargar@return", kind = "return"), cfg.watches.last())
+    }
+
+    /** El agente (o el plan) rechazó la vigilancia: no hay watchId, así que no está aplicada "now". */
+    @Test fun watchRejectedByAgentIsNotApplied() {
+        liveOn(); now = StateLive(null, "Campo no encontrado")
+        val j = run("state com.x watch com.x.Sesion.token")
+        assertEquals("error", j.getString("applied")); assertEquals("Campo no encontrado", j.getString("status")); assertTrue(j.isNull("watchId"))
     }
 
     @Test fun watchWithoutLiveIsSavedForRelaunch() {
@@ -100,6 +117,15 @@ class QueryHandlersStateTest {
         assertTrue(j.getBoolean("live")); assertEquals(sid, j.getLong("sessionId"))
     }
 
+    /** La rama `Clase.*` de `list`: el comodín queda "activa" si algún campo de la clase tiene eventos. */
+    @Test fun listMarksClassWildcardActiveWhenAnyFieldHasEvents() {
+        cfg = StateConfig(listOf(StateWatch("a.b.*"), StateWatch("c.d.*")))
+        store.appendBatch(sid, listOf(HookDef(0x7000, "state", "La/b;.x"), hook(1, "v")))
+        fun st(i: Int) = run("state com.x list").getJSONArray("watches").getJSONObject(i).getString("status")
+        liveOn()
+        assertEquals("activa", st(0)); assertEquals("guardada", st(1))
+    }
+
     @Test fun frameworksSavesFlagKeepsWatchesAndAppliesNow() {
         liveOn(); cfg = StateConfig(listOf(StateWatch("com.x.Sesion.token")))
         val j = run("state com.x frameworks on")
@@ -124,6 +150,12 @@ class QueryHandlersStateTest {
         assertFalse(run("state com.x list").getBoolean("frameworks"))
         cfg = StateConfig(emptyList(), frameworks = true)
         assertTrue(run("state com.x list").getBoolean("frameworks"))
+    }
+
+    @Test fun listReportsFrameworksStatusFromLiveSession() {
+        assertTrue(run("state com.x list").isNull("frameworksStatus"))
+        live = LiveSession("com.x", sid, 0, 0, true, SessionState.RECORDING, stateFrameworks = "Contenedores: activados")
+        assertEquals("Contenedores: activados", run("state com.x list").getString("frameworksStatus"))
     }
 
     @Test fun historyAndSearchUseSession() {

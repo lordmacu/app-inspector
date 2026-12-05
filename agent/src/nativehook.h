@@ -4,11 +4,9 @@
 #include <string>
 
 #include "memwire.h"
+#include "nativehookspec.h"
 
 namespace insp {
-
-// Ids de cable de los ganchos nativos (uno por ranura); fuera del rango de los dinamicos (0x4000..) y de la tabla fija.
-constexpr uint16_t kNativeHookWireBase = 0x6000;
 
 // Hilo inspector-mem: SET (0x9C), CLEAR (0x9D) y LIST (0x9E) de ganchos nativos arbitrarios por inline-hook Dobby.
 // El permiso (allow intervene) lo comprueba el hilo servidor antes de depositarlos.

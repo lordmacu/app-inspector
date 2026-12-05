@@ -23,6 +23,7 @@
 #include "emitter.h"
 #include "hooks.h"
 #include "nativehook.h"
+#include "nativehookspec.h"
 #include "nativehookhw_spec.h"
 #include "statenative.h"
 #include "wire.h"
@@ -33,10 +34,9 @@ namespace insp {
 
 namespace {
 
-constexpr uint64_t kRegMask = (1ULL << 33) - 1;  // x0..x30, sp, pc
+constexpr uint64_t kPcBit = 1ULL << 32;  // x0..x30 = bits 0..30, sp = 31, pc = 32
 constexpr uint64_t kSampleType = kPerfSampleIp | kPerfSampleTid | kPerfSampleRegsUser;
 constexpr size_t kDataPages = 8;  // potencia de 2
-constexpr size_t kDumpCap = 16 * 1024;
 constexpr int kRescanMs = 250;  // shortcut: hilos nuevos se enganchan con hasta 250 ms de retraso; si hace falta instantaneo, enganchar pthread_create
 
 struct ThreadBp {
@@ -51,6 +51,7 @@ struct Slot {
   bool watch = false;  // watchpoint de escritura (vigilancia de estado) en vez de breakpoint de ejecucion
   uint8_t len = 4;     // watch: 1, 2, 4 u 8 bytes
   uint64_t addr = 0;
+  uint64_t regMask = kPcBit;  // solo los registros que hacen falta: el pc (watch) o los del volcado del gancho
   uint16_t wireId = 0;
   std::vector<DumpReg> dump;
   std::string desc;
@@ -95,7 +96,7 @@ bool openBp(Slot& s, int tid) {
   attr.bp_len = s.watch ? s.len : HW_BREAKPOINT_LEN_4;  // HW_BREAKPOINT_LEN_n == n
   attr.sample_period = 1;
   attr.sample_type = kSampleType;
-  attr.sample_regs_user = kRegMask;
+  attr.sample_regs_user = s.regMask;
   attr.wakeup_events = 1;
   attr.disabled = 1;
   attr.exclude_kernel = 1;
@@ -129,11 +130,6 @@ size_t safeRead(uint64_t addr, uint8_t* out, size_t n) {
   return r > 0 ? static_cast<size_t>(r) : 0;
 }
 
-void appendHex(std::string& s, const uint8_t* p, size_t n) {
-  static const char* h = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++) { s.push_back(h[p[i] >> 4]); s.push_back(h[p[i] & 0xF]); }
-}
-
 // Mismo formato que nativehook.cpp::emitHit; los registros vienen del sample (regs[0..32]).
 void emitSample(Slot& s, const ParsedSample& ps) {
   if (s.watch) {  // sin la compuerta de native-hook: la vigilancia no depende de que haya ganchos
@@ -144,23 +140,15 @@ void emitSample(Slot& s, const ParsedSample& ps) {
   if (!nativeHookActive() || !ps.regs) return;
   try {
     s.hits.fetch_add(1, std::memory_order_relaxed);
-    std::string dump;
-    uint8_t buf[kNhookMaxDeref];
-    for (const DumpReg& dr : s.dump) {
-      if (dr.reg > 32) continue;
-      uint64_t v = ps.regs[dr.reg];
-      if (!dump.empty()) dump.push_back(' ');
-      char reg[24];
-      std::snprintf(reg, sizeof reg, "x%u=0x%llx", dr.reg, static_cast<unsigned long long>(v));
-      dump += reg;
-      if (dr.bytes > 0) {
-        size_t got = safeRead(v, buf, std::min<size_t>(dr.bytes, sizeof buf));
-        dump += got ? "=[" : "=[?";
-        appendHex(dump, buf, got);
-        dump.push_back(']');
-      }
-    }
-    LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>(s.wireId - kNativeHookWireBase), s.desc.c_str(), dump.c_str());
+    std::string dump = formatDump(
+        s.dump,
+        [&](uint8_t r, uint64_t& v) {
+          if (r > 32) return false;
+          v = ps.regs[regIndexInMask(s.regMask, r)];
+          return true;
+        },
+        safeRead);
+    LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
     std::vector<uint8_t>& f = hookFrameBuf();
     WireWriter w(f);
     w.begin(MSG_HOOK);
@@ -178,6 +166,12 @@ void emitSample(Slot& s, const ParsedSample& ps) {
   }
 }
 
+// Muestras que el kernel perdio (ring lleno): cuentan como descartadas de ganchos. shortcut: tope de 64 Ki por registro.
+void noteLost(Slot& s, uint64_t lost) {
+  if (!s.watch && !nativeHookActive()) return;
+  for (uint64_t i = 0; i < std::min<uint64_t>(lost, 65536); i++) countDropped(Channel::Hooks, DropWhy::Other);
+}
+
 void drain(Slot& s, ThreadBp& t) {
   auto* meta = static_cast<perf_event_mmap_page*>(t.mm);
   const uint8_t* data = static_cast<const uint8_t*>(t.mm) + getpagesize();
@@ -189,7 +183,8 @@ void drain(Slot& s, ThreadBp& t) {
   readRing(data, dsz, tail, head,
            [&](uint32_t type, const uint8_t* body, size_t n) {
              ParsedSample ps;
-             if (type == PERF_RECORD_SAMPLE && parseSampleRecord(body, n, kSampleType, kRegMask, ps)) emitSample(s, ps);
+             if (type == PERF_RECORD_SAMPLE && parseSampleRecord(body, n, kSampleType, s.regMask, ps)) emitSample(s, ps);
+             else if (type == kPerfRecordLost) noteLost(s, parseLostRecord(body, n));
            },
            &nt);
   __atomic_store_n(&meta->data_tail, nt, __ATOMIC_RELEASE);
@@ -244,10 +239,6 @@ void readerLoop() {
   }
 }
 
-const char* kWatchNoSlot =
-    "sin ranura de depuración libre (el CPU tiene ~4 watchpoints, compartidos con native-hook --hw): quita alguna con state "
-    "unwatch o native-hook clear";
-
 int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc,
             std::string& err) {
   std::lock_guard<std::mutex> g(gMu);
@@ -256,13 +247,15 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
     if (gSlots[i].used && gSlots[i].addr == addr) { err = "esa dirección ya tiene un breakpoint de hardware (#" + std::to_string(i) + ")"; return -1; }
     if (!gSlots[i].used && slot < 0) slot = i;
   }
-  if (slot < 0) { err = watch ? kWatchNoSlot : "no hay ranuras libres: ya hay 8 ganchos de hardware"; return -1; }
+  if (slot < 0) { err = hwRefusalMessage(HwRefusal::TableFull, watch); return -1; }
   if (gWakeFd < 0) gWakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   if (gWakeFd < 0) { err = std::string("eventfd falló: ") + strerror(errno); return -1; }
   Slot& s = gSlots[slot];
   s.watch = watch;
   s.len = len;
   s.addr = addr;
+  s.regMask = kPcBit;
+  for (const DumpReg& d : dump) if (d.reg <= 32) s.regMask |= 1ULL << d.reg;
   s.wireId = wireId;
   s.dump = dump;
   s.desc = desc;
@@ -274,7 +267,7 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
     if (tid == gReaderTid.load()) continue;
     if (openBp(s, tid)) ok++; else { lastErr = errno; s.failed.push_back(tid); }
   }
-  if (ok == 0 && watch && lastErr == ENOSPC) { err = kWatchNoSlot; return -1; }
+  if (ok == 0 && watch && (lastErr == ENOSPC || lastErr == EBUSY)) { err = hwRefusalMessage(HwRefusal::CpuWatchpoints, true); return -1; }
   if (ok == 0 && watch && (lastErr == EACCES || lastErr == EPERM)) {
     err = "perf_event_open denegado: activa perf (el Inspector lo pide solo; si sigue, tools/start-daemon.ps1 -Force)";
     return -1;
@@ -284,7 +277,7 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
     if (lastErr == EACCES || lastErr == EPERM)
       err += " (comprueba /proc/sys/kernel/perf_event_paranoid: debe ser -1 [o <=1 con permisos]; SELinux también puede bloquear perf_event_open)";
     else if (lastErr == ENOSPC)
-      err += " (se agotaron los breakpoints de hardware: el CPU permite ~6 a la vez; quita alguno con native-hook clear)";
+      err = hwRefusalMessage(HwRefusal::CpuBreakpoints, false);
     else if (lastErr == ENOENT || lastErr == EOPNOTSUPP)
       err += " (el kernel/CPU no soporta breakpoints de hardware)";
     return -1;

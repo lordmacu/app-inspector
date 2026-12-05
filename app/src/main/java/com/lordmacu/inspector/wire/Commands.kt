@@ -67,9 +67,9 @@ object Commands {
     /** NATIVE_HOOK_LIST (0x9E): lista los ganchos nativos instalados. */
     fun nativeHookList(reqId: Int) = mem(0x9E, reqId, ByteArray(0))
 
-    /** STATE_WATCH (0x9F): vigila el campo [field] (firma [sig], vacía = cualquiera) de [classSig]; [initial] pide el valor actual. */
-    fun stateWatch(reqId: Int, classSig: String, field: String, sig: String, initial: Boolean) =
-        mem(0x9F, reqId, byteArrayOf(0) + str(classSig) + str(field) + str(sig) + byteArrayOf(if (initial) 1 else 0))
+    /** STATE_WATCH (0x9F): vigila el campo [field] (firma [sig], vacía = cualquiera) de [classSig]; [initial] pide el valor actual; [full] sin recorte de 4096. */
+    fun stateWatch(reqId: Int, classSig: String, field: String, sig: String, initial: Boolean, full: Boolean = false) =
+        mem(0x9F, reqId, byteArrayOf(0) + str(classSig) + str(field) + str(sig) + byteArrayOf(((if (initial) 1 else 0) or (if (full) 2 else 0)).toByte()))
 
     /** STATE_WATCH nativo (0x9F, tipo 1 = hw, 2 = poll): [value] = offset en [module] o, con módulo vacío, dirección absoluta. */
     fun stateWatchNative(reqId: Int, module: String, value: Long, len: Int, hw: Boolean, periodMs: Int): ByteArray {
@@ -90,18 +90,32 @@ object Commands {
     /** HEAP_FIND bandera 8: las clases cargadas cuyo nombre coincide con [classSig] (vista de estáticos). */
     fun heapFindClasses(reqId: Int, classSig: String) = find(reqId, classSig, 0, 8, 0)
 
-    /** HEAP_FIND bandera 4: texto en todo el heap. [where]: 1 String, 2 char[], 4 byte[]; [mode]: 1 sin mayúsculas, 2 bytes crudos. */
-    fun heapFindText(reqId: Int, pattern: ByteArray, where: Int, mode: Int, max: Int): ByteArray {
+    /** HEAP_FIND bandera 4: texto en todo el heap; [after] reanuda un recorrido recortado. [where]: 1 String, 2 char[], 4 byte[]; [mode]: 1 sin mayúsculas, 2 bytes crudos. */
+    fun heapFindText(reqId: Int, pattern: ByteArray, where: Int, mode: Int, max: Int, after: Int = 0): ByteArray {
+        require(after >= 0) { "after negativo: $after" }
         require(where in 1..7) { "dónde inválido: $where" }
         require(mode in 0..3) { "modo inválido: $mode" }
         require(pattern.size in 1..256) { "patrón de ${pattern.size} bytes: debe tener 1 a 256" }
         val tail = le(6) { put(where.toByte()); put(mode.toByte()); putInt(pattern.size) } + pattern
-        return find(reqId, "", max, 4, 0, tail)
+        return find(reqId, "", max, 4, after, tail)  // after = objetos ya recorridos (scannedTo): viaja en el campo hash
     }
 
     /** [index] null = el objeto mismo (0xFFFFFFFF). [handle] de objeto, o de clase (bit 62) para los estáticos. */
     fun objOpen(reqId: Int, handle: Long, index: Int?, from: Int = 0) =
         mem(0x88, reqId, le(16) { putLong(handle); putInt(index ?: -1); putInt(from) })
+
+    /** PIN (0xA2): [mode] 1 fija el [handle] (el GC no lo recolecta), 2 lo suelta, 3 suelta todos ([handle] se ignora). */
+    fun pin(reqId: Int, mode: Int, handle: Long): ByteArray {
+        require(mode in 1..3) { "modo de pin inválido: $mode" }
+        return mem(0xA2, reqId, le(9) { put(mode.toByte()); putLong(handle) })
+    }
+
+    /** HANDLE_READ (0xA3; 0xA2 lo tomó PIN de Task G): trozo [offset, offset+len) de un String/byte[]/char[]/arreglo primitivo; len 1..16384. */
+    fun handleRead(reqId: Int, handle: Long, offset: Long, len: Int): ByteArray {
+        require(offset in 0..0xFFFFFFFFL) { "offset fuera de rango: $offset" }
+        require(len in 1..16384) { "largo fuera de rango: $len" }
+        return mem(0xA3, reqId, le(16) { putLong(handle); putInt(offset.toInt()); putInt(len) })
+    }
 
     fun objReferrers(reqId: Int, handle: Long, max: Int): ByteArray {
         require(max in 0..0xFFFF) { "max fuera de rango: $max" }
@@ -149,7 +163,7 @@ object Commands {
 
     /** [parkId] -1 = todos los hilos detenidos (0xFFFFFFFF). [mode]: 0 continuar, 1 paso dentro, 2 paso por encima, 3 salir del método. */
     fun ivResume(reqId: Int, parkId: Int, mode: Int): ByteArray {
-        require(mode in 0..3) { "modo fuera de rango: $mode" }
+        require(mode in 0..4) { "modo fuera de rango: $mode" }
         return iv(0x8E, reqId, le(5) { putInt(parkId); put(mode.toByte()) })
     }
     fun ivInspect(reqId: Int, parkId: Int, depth: Int) = iv(0x8F, reqId, le(6) { putInt(parkId); putShort(u16(depth, "depth")) })
@@ -187,10 +201,10 @@ object Commands {
     /** CALL: [timeoutMs] se recorta a 0..60000 (0 = el del agente). [handle] = receptor (0 si [static]). */
     fun call(
         reqId: Int, onMain: Boolean, static: Boolean, classSig: String, method: String, sig: String, handle: Long, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false,
     ): ByteArray {
         require(args.size <= MAX_CALL_ARGS) { "demasiados argumentos: ${args.size}" }
-        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0)
+        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0) or (if (pin) 8 else 0)
         val vals = ByteArrayOutputStream().also { o -> args.forEach { InputValueCodec.encode(it, o) } }.toByteArray()
         return api(0x97, reqId, byteArrayOf(flags.toByte()) + apiStr(classSig) + apiStr(method) + apiStr(sig) +
             le(12) { putLong(handle); putInt(timeoutMs.coerceIn(0, MAX_CALL_TIMEOUT_MS)) } + byteArrayOf(args.size.toByte()) + vals)

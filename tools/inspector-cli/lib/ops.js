@@ -1,3 +1,7 @@
+import { open, writeFile, unlink } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { quoteArg } from './quote.js';
 import { InspectorError } from './transport.js';
 
@@ -31,11 +35,23 @@ const searchText = (text) => {
   return t;
 };
 
+/** `state search` sin coincidencias (y no recortada): apunta al heap, donde sí puede estar el valor. */
+export const withSearchHint = (req, r) => (req.line.startsWith('state-search ') && r?.total === 0 && r.truncated === false
+  ? { ...r, hint: 'no está en lo vigilado: busca en el heap con inspector_find_value where=heap (o inspector_heap_find)' } : r);
+
+/** Parte heap recortada por plazo/máximo: cómo seguir (misma convención que state search: after = scannedTo). */
+export const withHeapHint = (r, after = 0) => {
+  if (r?.truncated !== true) return r;
+  if (r.scannedTo > Number(after)) return { ...r, hint: `recorrido parcial del heap: sigue con after=${r.scannedTo} (inspector_find_value where=heap)` };
+  // sin progreso: la página no pasó de after; repetir el mismo after volvería a dar lo mismo, así que se avisa en vez de invitar al bucle
+  return { ...r, noProgress: true, hint: `no se pudo avanzar en el heap desde after=${after}: no repitas el mismo after (el recorrido no progresó); busca con un texto más específico` };
+};
+
 /** Única detección de «esta versión no soporta/rechazó el pedido» (cruda `pedido no válido`, o ya traducida por CLI/MCP): {unavailable: motivo} o null. */
 export const unavailableOf = (e, line = '') => {
   if (!(e instanceof InspectorError) || e.code !== 4) return null;
   if (e.message === 'pedido no válido') return { unavailable: `esta versión del Inspector no soporta o no acepta ${line.split(' ')[0]}` };
-  return e.unsupported || /^esta versión del Inspector no soporta o no acepta /.test(e.message) ? { unavailable: e.message } : null;
+  return /^esta versión del Inspector no soporta /.test(e.message) ? { unavailable: e.message } : null;
 };
 
 // Solo get/methods/call/find-value tienen gramática propia; el resto va por `raw`.
@@ -43,13 +59,25 @@ export const ops = {
   apps: () => ({ line: 'apps' }),
   launch: (pkg, { trace = false, main = false, nativeTls = false } = {}) => ({ ...line('launch', pkg, trace ? '1' : '0', main ? '1' : undefined, nativeTls && 'nativetls=1'), timeoutMs: 120_000 }),
   reconnect: (pkg, pid) => ({ ...line('reconnect', pkg, String(pid)), timeoutMs: 120_000 }),
+  // Solo lectura del data dir de la app (con root vía el daemon): prefs = lista o un XML parseado; readFile = bytes por rango.
+  prefs: (pkg, name) => line('prefs', pkg, name),
+  readFile: (pkg, path, o = {}) => line('read-file', pkg, encIv(path), opt('offset', o.offset), opt('len', o.len), opt('enc', o.enc)),
   screen: (pkg) => line('screen', pkg),
   ui: (pkg) => line('ui', pkg),
+  // Toque por viewId o id del árbol `ui`; escribir texto (%XX) y/o una tecla. Necesitan «Permitir intervenir».
+  uiTap: (pkg, { view, id } = {}) => line('ui-tap', pkg, opt('view', view), opt('id', id === undefined || id === null ? id : String(id))),
+  uiInput: (pkg, { view, text, key } = {}) => line('ui-input', pkg, opt('view', view), opt('text', text === undefined || text === null ? text : encIv(text)), opt('key', key)),
   get: (pkg, target) => line('get', pkg, target),
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),
   modules: (pkg) => line('modules', pkg),
   // `target` = `0xADDR` o `módulo+0xOFF`; len 1..65536 (el servidor lo valida de nuevo)
   nativeRead: (pkg, target, len) => line('native-read', pkg, target, String(len)),
+  // Lee el trozo [offset, offset+len) de un handle (String/byte[]/char[]/arreglo primitivo); len 1..16384, enc text|hex|base64.
+  read: (pkg, handle, { offset, len, enc } = {}) => {
+    if (!/^\d+$/.test(String(handle ?? ''))) throw new InspectorError(`read: <handle> debe ser el número del objeto (recibí ${handle})`, 2);
+    if (enc !== undefined && enc !== null && !['text', 'hex', 'base64'].includes(enc)) throw new InspectorError(`read: --enc debe ser text, hex o base64 (recibí ${enc})`, 2);
+    return line('read', pkg, String(handle), opt('offset', offset), opt('len', len), opt('enc', enc));
+  },
   // `pattern` ya va como hex, o como texto %XX si text; module opcional (acota el escaneo)
   nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max)),
   // Ganchos nativos: `loc` = patrón hex, `0xADDR` o `+0xOFF`; dump = `x0:32,...`. SET necesita «Permitir intervenir».
@@ -59,7 +87,14 @@ export const ops = {
   nativeHookClear: (pkg, id) => line('native-hook', pkg, 'clear', String(id)),
   stateCurrent: (pkg, session = 'live') => line('state', pkg, String(session)),
   stateList: (pkg) => line('state', pkg, 'list'),
-  stateWatch: (pkg, target, { initial } = {}) => line('state', pkg, 'watch', encStateId(target), initial && '--initial'),
+  // target `Clase.campo`/`Clase.*` (initial emite el valor inicial, full guarda el valor completo) o `Clase.método@return` (sig = firma JNI para sobrecargas).
+  stateWatch: (pkg, target, { initial, sig, full } = {}) =>
+    line('state', pkg, 'watch', encStateId(target), initial && '--initial', full && '--full', opt('sig', sig === undefined || sig === null ? undefined : encText(sig))),
+  // Sirve por trozos el valor completo guardado del evento `seq` (limit 1..16384); total en la respuesta.
+  stateValue: (pkg, seq, { session = 'live', offset, limit } = {}) => {
+    if (!/^\d+$/.test(String(seq ?? ''))) throw new InspectorError(`state value: <seq> debe ser el número de evento (recibí ${seq})`, 2);
+    return line('state-value', pkg, String(session), String(seq), opt('offset', offset), opt('limit', limit));
+  },
   // hw (1/2/4/8 alineado) y poll (>=20 ms, por defecto 100 en el Inspector) son excluyentes; el rango lo valida quien lo recibe.
   stateWatchNative: (pkg, target, len, { hw, poll } = {}) => {
     if (hw && poll !== undefined && poll !== null) throw new InspectorError('--hw y --poll son excluyentes', 2);
@@ -68,24 +103,49 @@ export const ops = {
   },
   stateUnwatch: (pkg, id) => line('state', pkg, 'unwatch', encStateId(id)),
   stateFrameworks: (pkg, on) => line('state', pkg, 'frameworks', on ? 'on' : 'off'),
-  stateOwner: (pkg, obj) => line('referrers', pkg, encIv(String(obj).replace(/^#/, ''))),
+  // Fija (pin) o suelta (unpin) un handle de Memoria/API para que el GC no lo recolecte; `all` solo al soltar.
+  pin: (pkg, ref, on = true) => {
+    const n = String(ref).replace(/^#/, '');
+    if (!on && n === 'all') return line('unpin', pkg, 'all');
+    if (!/^[1-9]\d*$/.test(n)) throw new InspectorError(`${on ? 'pin' : 'unpin'}: el handle debe ser un número${on ? '' : ' o all'} (recibí ${ref})`, 2);
+    return line(on ? 'pin' : 'unpin', pkg, encIv(n));
+  },
+  stateFromView: (pkg, { cls, watch } = {}) => line('state', pkg, 'from-view', opt('class', cls && encStateId(cls)), watch && '--watch'),
+  stateOwner: (pkg, obj) => {
+    const n = String(obj).replace(/^#/, '');
+    if (!/^\d+$/.test(n)) throw new InspectorError(`owner: obj debe ser el número del objeto (recibí ${obj})`, 2);
+    return line('referrers', pkg, encIv(n));
+  },
   stateHistory: (pkg, id, { session = 'live', obj, after, limit } = {}) =>
     line('state-history', pkg, String(session), encStateId(id), opt('obj', obj), opt('after', after), opt('limit', limit)),
   // after = scannedTo de una respuesta recortada: sigue la búsqueda desde ahí
-  stateSearch: (pkg, text, { session = 'live', ci, after, limit } = {}) =>
-    line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit)),
+  stateSearch: (pkg, text, { session = 'live', ci, after, limit } = {}) => {
+    if (Number(limit) > 500) throw new InspectorError('state search: limit máximo 500', 2);
+    return line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit));
+  },
+  // Capturas: set = `capture` (REEMPLAZA la config de ese método); list = `captures`; get = `capture-get`. Misma gramática que QueryProtocol.kt.
+  captureSet: (pkg, method, { sig, depth, this: t = true, args = true, ret = true, rate, off } = {}) =>
+    line('capture', pkg, method, opt('sig', sig === undefined ? sig : encText(sig)), opt('depth', depth), !t && '--no-this', !args && '--no-args', !ret && '--no-ret', opt('rate', rate), off && '--off'),
+  captureList: (pkg, { session = 'live', method, limit, text, before, after } = {}) => {
+    if (before !== undefined && text === undefined) throw new InspectorError('captures: before solo se usa con text; sin texto pagina con after', 2);
+    if (after !== undefined && text !== undefined) throw new InspectorError('captures: after no se combina con text; con texto pagina con before', 2);
+    return line('captures', pkg, '--session', String(session), opt('method', method), opt('limit', limit), opt('text', text === undefined ? text : searchText(text)), opt('before', before), opt('after', after));
+  },
+  captureGet: (pkg, id, session = 'live') => line('capture-get', pkg, String(id), '--session', String(session)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
-    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', opt('timeout', o.timeout)),
+    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', o.pin && '--pin', opt('timeout', o.timeout), opt('sig', o.sig)),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s
   }),
   // `all` = origen + texto en el heap + capturas + estado (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable
   // Única fuente de la gramática de find-value (CLI, MCP y panel): sesión explícita y texto %XX (TEXT_TOKEN del servidor).
-  findValue: (pkg, text, where = 'all', { session = 'live', heapMax = 50, captureLimit = 20, stateLimit = 20 } = {}) => {
+  // heapAfter = heap.scannedTo de una respuesta recortada: la parte heap sigue desde ahí
+  findValue: (pkg, text, where = 'all', { session = 'live', heapMax = 50, heapAfter, captureLimit = 20, stateLimit = 20 } = {}) => {
     if (!['all', 'trace', 'heap', 'captures', 'state'].includes(where)) throw new InspectorError(`--where no válido: ${where}`, 2);
+    if (heapAfter !== undefined && !/^\d+$/.test(String(heapAfter))) throw new InspectorError(`after no válido: ${heapAfter}`, 2);
     const t = searchText(text);
     const parts = {
       origin: line('find-value', pkg, String(session), t),
-      heap: line('heap-text', pkg, t, '--max', String(heapMax)),
+      heap: line('heap-text', pkg, t, '--max', String(heapMax), ...opt('after', heapAfter)),
       captures: line('captures', pkg, '--session', String(session), '--text', t, '--limit', String(captureLimit)),
       state: line('state-search', pkg, String(session), t, '--limit', String(stateLimit)),
     };
@@ -93,11 +153,52 @@ export const ops = {
     const k = where === 'trace' ? 'origin' : where;
     return { parts: { [k]: parts[k] } };
   },
+  // Retención de red: fija una petición por id, o una regla de captura por patrón de URL (el patrón va %XX, IV_TOKEN).
+  netPin: (pkg, id, { session = 'live', off } = {}) => {
+    if (!/^[1-9]\d*$/.test(String(id ?? ''))) throw new InspectorError(`net-pin: el id debe ser un número (recibí ${id})`, 2);
+    return line('net-pin', pkg, String(session), String(id), off && '--off');
+  },
+  netCaptureRule: (pkg, { action = 'add', pattern } = {}) => {
+    if (action === 'list') return line('net-capture-rule', pkg, 'list');
+    if (action === 'clear') return line('net-capture-rule', pkg, 'clear', pattern === undefined ? undefined : encIv(pattern));
+    if (!pattern) throw new InspectorError('net-capture-rule add necesita un patrón de URL', 2);
+    return line('net-capture-rule', pkg, encIv(pattern));
+  },
   raw: (pkg, cmd, ...args) => {
     if (!/^[a-z][a-z0-9-]*$/.test(cmd ?? '')) throw new InspectorError(`comando no válido: ${cmd}`, 2);
     return line(cmd, pkg, ...args);
   },
 };
+
+/**
+ * Vuelca TODOS los bytes de un handle a un archivo del PC: el bucle de lecturas por trozos lo hace el cliente, el
+ * dispositivo solo sirve rangos. Devuelve {path, handle, total, sha256} SIN los bytes (no pasan por la respuesta).
+ * Siempre en base64 (bytes crudos, sin pérdida); [outPath] se resuelve contra el cwd del usuario (su propia máquina).
+ */
+export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = {}) {
+  if (!outPath) throw new InspectorError('read --out necesita la ruta del archivo', 2);
+  const resolved = safeOutPath(outPath, 'read --out'); // defensa en profundidad: solo relativa dentro del cwd
+  const hash = createHash('sha256');
+  let fd;
+  try { fd = await open(resolved, 'wx'); } // wx: no pisa archivos ni sigue un symlink final
+  catch (e) { if (e?.code === 'EEXIST') throw new InspectorError(`ya existe ${resolved}: elige otra ruta (no se pisa)`, 2); throw e; }
+  let ok = false;
+  try {
+    let off = 0, total = 0;
+    for (;;) {
+      const r = await ask(ops.read(pkg, handle, { offset: off, len: chunk, enc: 'base64' }));
+      total = r.total ?? 0;
+      const buf = Buffer.from(r.chunk ?? '', 'base64');
+      if (buf.length) { await fd.write(buf); hash.update(buf); off += buf.length; }
+      if (!r.more || buf.length === 0) break;
+    }
+    ok = true;
+    return { path: resolved, handle: Number(handle), total, sha256: hash.digest('hex') };
+  } finally {
+    await fd.close();
+    if (!ok) await unlink(resolved).catch(() => {}); // sin archivo parcial si la lectura falla
+  }
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessList = (r) => (Array.isArray(r) ? r : r?.sessions ?? []);
@@ -125,4 +226,26 @@ export async function launchAndWait(ask, pkg, o = {}, waitSeconds, pollMs = 500)
     await sleep(pollMs);
   }
   throw new InspectorError(`la app no quedó grabando en ${waitSeconds}s: ${last}`, 3);
+}
+
+/** Ruta de salida segura (misma regla que `read --out`): relativa y dentro del cwd, sin absolutas ni `..` que se escapen. */
+export function safeOutPath(outPath, label) {
+  if (path.isAbsolute(outPath)) throw new InspectorError(`${label}: usa una ruta relativa dentro del directorio actual, no una absoluta`, 2);
+  const cwd = path.resolve(process.cwd());
+  const resolved = path.resolve(cwd, outPath);
+  const base = cwd.endsWith(path.sep) ? cwd : cwd + path.sep; // cwd = raíz del disco ya termina en separador
+  if (resolved !== cwd && !resolved.startsWith(base)) throw new InspectorError(`${label}: la ruta se sale del directorio actual (${outPath})`, 2);
+  // un directorio intermedio symlink/junction puede sacar la escritura del cwd: el realpath del padre (el que exista) debe seguir bajo el del cwd
+  let dir = path.dirname(resolved);
+  for (;;) { try { dir = realpathSync(dir); break; } catch (e) { if (e?.code !== 'ENOENT' || dir === path.dirname(dir)) throw e; dir = path.dirname(dir); } }
+  const realCwd = realpathSync(cwd);
+  const realBase = realCwd.endsWith(path.sep) ? realCwd : realCwd + path.sep;
+  if (dir !== realCwd && !dir.startsWith(realBase)) throw new InspectorError(`${label}: la ruta se sale del directorio actual por un enlace simbólico (${outPath})`, 2);
+  return resolved;
+}
+
+/** Guarda [bytes] sin pisar nada: un archivo existente es un error claro. */
+export async function writeNew(file, bytes) {
+  try { await writeFile(file, bytes, { flag: 'wx' }); }
+  catch (e) { if (e?.code === 'EEXIST') throw new InspectorError(`ya existe ${file}: elige otra ruta (no se pisa)`, 2); throw e; }
 }

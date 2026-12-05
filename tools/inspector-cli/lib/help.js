@@ -10,7 +10,7 @@ export const TOPICS = {
   permisos: { summary: 'qué puertas tiene cada app (habilitada, llamar, intervenir) y quién las abre', file: 'mcp-app-inspector.md', section: '3. Permisos' },
   limites: { summary: 'recortes de respuesta, paginación, errores y límites conocidos', file: 'mcp-app-inspector.md', section: '6. Límites y notas' },
   herramientas: { summary: 'catálogo de herramientas de esta sesión (generado del código)' },
-  estado: { summary: 'situación actual: dispositivo activo, dispositivos conectados, solo lectura y apps del Inspector' },
+  estado: { summary: 'situación actual del Inspector: dispositivo activo, dispositivos conectados, solo lectura, panel y apps (no es el estado en vivo de la app: para eso, estado-en-vivo)' },
   red: { summary: 'traza, eventos, red y consulta de sesiones (referencia de comandos)', file: 'cli-referencia.md', section: '3. Traza y consulta de sesiones' },
   memoria: { summary: 'heap, objetos y capturas de memoria', file: 'cli-referencia.md', section: '4. Memoria' },
   api: { summary: 'leer campos y llamar métodos de la app', file: 'cli-referencia.md', section: '6. API para la PC: leer y llamar' },
@@ -18,7 +18,8 @@ export const TOPICS = {
   'tls-nativo': { summary: 'capturar TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven', file: 'captura-tls-nativa.md' },
   'hooks-nativos': { summary: 'enganchar funciones de un .so por patrón o dirección y volcar registros', file: 'hooks-nativos.md' },
   'memoria-nativa': { summary: 'listar .so cargados y leer/buscar bytes en su memoria', file: 'memoria-nativa.md' },
-  'estado-en-vivo': { summary: 'vigilar campos, contenedores y memoria nativa: valor actual, historial con valor anterior y búsqueda', file: 'estado-en-vivo.md' },
+  'estado-en-vivo': { summary: 'estado en vivo de la app: vigilar campos, contenedores y memoria nativa: valor actual, historial con valor anterior y búsqueda', file: 'estado-en-vivo.md' },
+  panel: { summary: 'panel web en el navegador: qué es, cómo abrirlo (inspector_panel) y sus límites de seguridad', file: 'mcp-app-inspector.md', section: '7. Panel web' },
   memcap: { summary: 'capturar el claro de un cliente HTTP nativo que cifra en su propia lib (memcpy por GOT)', file: 'manual-memcap.md' },
 };
 
@@ -43,10 +44,12 @@ export const toolsCatalog = (defs) => defs.map((d) =>
   `- ${d.name} — ${d.title}${d.annotations?.readOnlyHint ? ' (solo lectura)' : ''}: ${d.description}`).join('\n');
 
 export const INSTRUCTIONS = `App Inspector: mira por dentro una app Android que corre en un dispositivo con root (aunque sea release y esté ofuscada): métodos que se ejecutan y con qué datos, red, pantalla, heap y memoria nativa; y, con permiso, llama métodos y cambia valores o respuestas de red. No modifica ni re-firma el APK.
-Flujo: inspector_apps (elige un pkg habilitado) → inspector_launch {trace:true} → observar (inspector_screen, inspector_trace, inspector_network, inspector_find_value, inspector_heap_find…) → si hay permiso, inspector_call / inspector_breakpoint / inspector_rule → inspector_undo_all al terminar.
+Flujo: inspector_apps (elige un pkg habilitado) → inspector_launch {trace:true} → observar (inspector_screen, inspector_ui_tree, inspector_screenshot, inspector_trace, inspector_network, inspector_find_value, inspector_heap_find…) → si hay permiso, inspector_call / inspector_breakpoint / inspector_rule / inspector_tap / inspector_input → inspector_undo_all al terminar.
+Pantalla: inspector_ui_tree da el árbol de vistas (cls, viewId, text, bounds, clickable) y el tamaño de pantalla; inspector_screenshot guarda un PNG en el PC (necesita sesión grabando). Con «Permitir intervenir», inspector_tap toca el centro de un nodo (por viewId o id del árbol, más fiable que adivinar coordenadas) e inspector_input escribe texto o teclas (back/home/recents/notifications/enter).
 Permisos: cada app tiene puertas en el teléfono (habilitada, "Permitir llamar", "Permitir intervenir"). inspector_permission {pkg, permission: call|intervene, on} las enciende o apaga al instante, sin confirmar en el teléfono (la app debe estar habilitada); queda en el log de intervenciones. Sin permiso, la herramienta responde isError: enciéndelo con inspector_permission (por defecto vienen apagadas).
 No puede: trabajar sin root; ver TLS nativo (Cronet/BoringSSL) sin lanzar con nativeTls; garantizar traza/heap/llamadas completas en apps release de teléfonos físicos (JVMTI limitado).
 Respuestas: recortadas a ~24 KB (truncated:true); trace/events paginan con next → after.
+Panel web: si el usuario quiere verlo en el navegador, inspector_panel lo abre y da la URL (http://127.0.0.1:…); inspector_help panel da el detalle.
 Dispositivo: esta sesión habla con un solo dispositivo a la vez. inspector_device list muestra los conectados y el activo; inspector_device use <serial> cambia en caliente.
-Estado en vivo: inspector_state vigila campos (watch Clase.campo), contenedores (frameworks on: StateFlow/LiveData/Compose) y memoria nativa (watch-native) sin "Permitir intervenir"; current/history/search muestran valor actual, anterior → nuevo y dónde nació un valor. Para ver el arranque, vigila ANTES de inspector_launch. Antes de usarlo lee la receta: inspector_help estado-en-vivo, sección 0 (qué acción usar, cómo leer la respuesta y qué hacer ante cada error).
-Ayuda: inspector_help sin tema da el índice; inspector_help estado da la situación actual (dispositivo, solo lectura, apps y permisos); inspector_help <tema> (flujo, permisos, limites, herramientas, red, memoria, api, intervenir, tls-nativo, hooks-nativos, memoria-nativa, memcap, estado-en-vivo) da el detalle.`;
+Estado en vivo: inspector_state vigila campos (watch Clase.campo), contenedores (frameworks on: StateFlow/LiveData/Compose) y memoria nativa (watch-native) sin "Permitir intervenir"; current/history/search muestran valor actual, anterior → nuevo y dónde nació un valor. Para ver el arranque, vigila ANTES de inspector_launch. Antes de usarlo lee la receta: inspector_help estado-en-vivo, sección 0 (qué acción usar, cómo leer la respuesta y qué hacer ante cada error). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real.
+Ayuda: inspector_help sin tema da el índice; inspector_help estado da la situación actual del Inspector (dispositivo, solo lectura, apps y permisos; NO es el estado en vivo de la app: ese es el tema estado-en-vivo); inspector_help <tema> (flujo, permisos, limites, herramientas, red, memoria, api, intervenir, tls-nativo, hooks-nativos, memoria-nativa, memcap, estado-en-vivo) da el detalle.`;

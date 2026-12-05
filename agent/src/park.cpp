@@ -7,7 +7,7 @@ namespace insp {
 
 void ParkSlot::enter() {
   std::lock_guard<std::mutex> g(m_);
-  in_ = true; exitOrder_ = ParkOrder::None; cmds_.clear();
+  in_ = true; exitOrder_ = ParkOrder::None; cmds_.clear(); renew_ = false;
 }
 
 bool ParkSlot::parked() const { std::lock_guard<std::mutex> g(m_); return in_; }
@@ -15,6 +15,7 @@ bool ParkSlot::parked() const { std::lock_guard<std::mutex> g(m_); return in_; }
 bool ParkSlot::post(ParkOrder o, const IvCmd* c) {
   std::lock_guard<std::mutex> g(m_);
   if (!in_ || o == ParkOrder::None || o == ParkOrder::ResumeAll) return false;   // ResumeAll: solo postResumeAll(why)
+  if (o == ParkOrder::Hold) { renew_ = true; cv_.notify_all(); return true; }
   if (o == ParkOrder::Inspect || o == ParkOrder::SetLocal) {
     if (!c || exitOrder_ != ParkOrder::None) return false;   // ya hay orden de salida: el servidor contesta status 7
     cmds_.push_back(*c);
@@ -40,11 +41,13 @@ ResumeReason ParkSlot::run(uint32_t timeoutMs, const std::function<void(const Iv
   std::unique_lock<std::mutex> lk(m_);
   in_ = true;
   uint64_t start = nowMs(), lastTick = start;
+  const uint64_t hardStart = start, hardCap = timeoutMs > kHoldCapMs ? timeoutMs : kHoldCapMs;
   ResumeReason why;
   for (;;) {
     uint64_t now = nowMs();
     // El vencimiento se mira antes de atender: un torrente de Inspect no puede alargar la pausa.
-    if (exitOrder_ == ParkOrder::None && now - start >= timeoutMs) { why = ResumeReason::Timeout; mode_ = ParkOrder::Continue; break; }
+    if (renew_) { renew_ = false; start = now; }
+    if (exitOrder_ == ParkOrder::None && (now - start >= timeoutMs || now - hardStart >= hardCap)) { why = ResumeReason::Timeout; mode_ = ParkOrder::Continue; break; }
     if (!cmds_.empty()) {   // Inspect/SetLocal primero: siguen en pausa
       IvCmd c = std::move(cmds_.front());
       cmds_.pop_front();

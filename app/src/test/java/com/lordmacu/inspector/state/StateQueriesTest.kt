@@ -23,7 +23,7 @@ class StateQueriesTest {
         Hook(id, 1, 0x7000, phase, obj, listOf(s(value), s(field), WireValue.Null, s(writer), WireValue.IntV(grouped)))
 
     private fun setup(name: String = "La/b;.a", hooks: List<Hook>): Pair<SessionStore, Long> {
-        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
         st.appendBatch(id, listOf(HookDef(0x7000, "state", name)) + hooks)
         return st to id
     }
@@ -38,10 +38,11 @@ class StateQueriesTest {
         val h = Hook(mono, 1, 0x7000, 1, 1, listOf(s("v"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
         val (st, id) = setup(hooks = listOf(h))
         val now = System.currentTimeMillis()
-        fun near(t: Long) = assertTrue("$t vs $now", t in now - 7_000..now - 3_000)
-        near(org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0).getLong("lastTs"))
-        near(org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("ts"))
-        val sj = org.json.JSONObject(StateQueries.searchJson(st, id, null, "v", false, 10))
+        // Solo comprueba que ts son ms de pared cerca de ahora (no ns monótonos): ventana amplia para no romperse con la máquina cargada.
+        fun near(t: Long) = assertTrue("$t vs $now", t in now - 120_000..now + 5_000)
+        near(org.json.JSONObject(StateQueries.currentJson(st, id, null, bootWallMs = 0)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0).getLong("lastTs"))
+        near(org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10, bootWallMs = 0)).getJSONArray("rows").getJSONObject(0).getLong("ts"))
+        val sj = org.json.JSONObject(StateQueries.searchJson(st, id, null, "v", false, 10, bootWallMs = 0))
         near(sj.getJSONArray("matches").getJSONObject(0).getLong("ts")); near(sj.getJSONArray("first").getJSONObject(0).getLong("ts"))
     }
 
@@ -74,6 +75,18 @@ class StateQueriesTest {
         assertEquals("state.flow", j.getString("id"))
         val o = j.getJSONArray("objects").getJSONObject(0)
         assertTrue(o.getString("owner"), o.getString("owner").contains("StateFlowImpl")); assertTrue(o.isNull("field")); assertEquals("3", o.getString("value"))
+    }
+
+    @Test fun listRowShowsSizeAndTheListObject() {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
+        fun sub(seq: Long, size: WireValue) = Hook(seq, 1, 0x4000, 1, 7, listOf(WireValue.Obj("Ljava/util/ArrayList;", 0xabc), WireValue.Obj("Landroidx/recyclerview/widget/ListAdapter;", 1), size, s("a.B.c"), WireValue.IntV(0)))
+        st.appendBatch(id, listOf(HookDef(0x4000, "state", "state.list"), sub(1, WireValue.IntV(3)), sub(2, WireValue.IntV(5))))
+        val o = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0)
+        assertEquals("List(size=5) java.util.ArrayList@abc", o.getString("value")); assertEquals(2, o.getInt("changes"))
+        // tamaño ilegible (lista inmutable sin campo size): solo el objeto
+        st.appendBatch(id, listOf(sub(3, WireValue.Unreadable)))
+        val o2 = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0)
+        assertEquals("java.util.ArrayList@abc", o2.getString("value"))
     }
 
     @Test fun containerChangesSumAcrossHookIdsOfOneName() {
@@ -223,8 +236,7 @@ class StateQueriesTest {
     }
 
     @Test fun searchMatchesTextInsideNativeBytes() {
-        val b = Hook(1, 1, 0x7000, 1, 1, listOf(WireValue.Bytes("xabcx".toByteArray(), false, 5), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
-        val (st, id) = setup(hooks = listOf(b))
+        val (st, id) = nativeStore(nat(1, "xabcx".toByteArray()))
         val j = StateQueries.searchJson(st, id, null, "abc", false, 5)
         assertTrue(j, j.contains("\"total\":1") && j.contains("\"where\":\"nuevo\""))
     }
@@ -250,11 +262,12 @@ class StateQueriesTest {
         val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, 1)
         st.appendBatch(id, listOf(HookDef(0x7100, "state", "libx.so+0x10"), HookDef(0x7101, "state", "libx.so+0x10"),
             nh(1, 0x7100, byteArrayOf(1)), nh(2, 0x7101, byteArrayOf(2, 2)), nh(3, 0x7100, byteArrayOf(3)), nh(4, 0x7101, byteArrayOf(4, 4))))
+        // `current`: la definición vieja (0x7100) está dada de baja; solo la más nueva es la actual, sin id repetido.
         val ws = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches")
-        assertEquals(2, ws.length())
-        val byHook = (0 until ws.length()).associate { ws.getJSONObject(it).getInt("hookId") to ws.getJSONObject(it).getJSONArray("objects").getJSONObject(0) }
-        assertEquals("03", byHook.getValue(0x7100).getString("value")); assertEquals(2, byHook.getValue(0x7100).getInt("changes"))
-        assertEquals("0404", byHook.getValue(0x7101).getString("value")); assertEquals(2, byHook.getValue(0x7101).getInt("changes"))
+        assertEquals(1, ws.length())
+        assertEquals(0x7101, ws.getJSONObject(0).getInt("hookId"))
+        val o = ws.getJSONObject(0).getJSONArray("objects").getJSONObject(0)
+        assertEquals("0404", o.getString("value")); assertEquals(2, o.getInt("changes"))
         val rows = org.json.JSONObject(StateQueries.historyJson(st, id, null, "libx.so+0x10", null, 0, 10)).getJSONArray("rows")
         assertEquals(listOf("null", "null", "01", "0202"), (0 until rows.length()).map { rows.getJSONObject(it).opt("prev").toString() })
     }
@@ -267,5 +280,159 @@ class StateQueriesTest {
         assertTrue(j, j.contains("\"writer\":\"libx.so+0x1774\""))
         val c = StateQueries.currentJson(st, id, null)
         assertTrue(c, c.contains("\"writer\":\"libx.so+0x1774\""))
+    }
+
+    private fun nat(seq: Long, b: ByteArray, hookId: Int = 0x7100, ph: Int = 1) =
+        Hook(seq, 1, hookId, ph, 0x1000, listOf(WireValue.Bytes(b, false, b.size.toLong()), s("libx.so+0x10"), s("w"), WireValue.IntV(0)))
+
+    private fun nativeStore(vararg hs: Hook): Pair<SessionStore, Long> {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
+        st.appendBatch(id, listOf(HookDef(0x7100, "state", "libx.so+0x10")) + hs)
+        return st to id
+    }
+
+    @Test fun hexOfLargeValueIsLowercaseAndTruncatedAt4096Bytes() {
+        val b = ByteArray(5000) { (it and 0xff).toByte() }; b[0] = 0xAB.toByte()
+        val (st, id) = nativeStore(nat(1, b))
+        val v = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0).getString("value")
+        assertTrue(v.startsWith("ab0102")); assertEquals(4096 * 2 + 1, v.length); assertTrue(v.endsWith("…"))
+    }
+
+    @Test fun searchNativeUsesFullValueAndByteAlignment() {
+        val b = ByteArray(5000); "needle".toByteArray().copyInto(b, 4500)  // pasado el recorte de 4096 bytes
+        val (st, id) = nativeStore(nat(1, b), nat(2, byteArrayOf(0x1a, 0x2b)))
+        assertTrue(StateQueries.searchJson(st, id, null, "needle", false, 5).contains("\"total\":1"))
+        // "a2" aparece en el hex "1a2b" desalineado (nibbles): no cuenta; "1a" sí (alineado)
+        assertTrue(StateQueries.searchJson(st, id, null, "a2", false, 5).contains("\"total\":0"))
+        assertTrue(StateQueries.searchJson(st, id, null, "1a", false, 5).contains("\"total\":1"))
+    }
+
+    @Test fun nativeIsByHookIdRangeNotByValueType() {
+        // fila de campo con valor Bytes: sin diff ni escritor intacto; fila nativa: con diff
+        val f = Hook(1, 1, 0x7000, 1, 1, listOf(WireValue.Bytes(byteArrayOf(1), false, 1), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = listOf(f))
+        assertTrue(!StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10).contains("\"diff\""))
+    }
+
+    @Test fun historyCutDistinguishesLimitFromTimeAndZeroLimitGivesNoRows() {
+        val (st, id) = setup(hooks = (1..10).map { hook(it.toLong(), 1, 1, "v$it") })
+        val lim = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 3))
+        assertTrue(lim.getBoolean("truncated")); assertEquals("limite", lim.getString("cut")); assertEquals(3, lim.getJSONArray("rows").length())
+        val time = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 100, deadlineMs = 0, page = 3))
+        assertTrue(time.getBoolean("truncated")); assertEquals("tiempo", time.getString("cut"))
+        val all = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10))
+        assertTrue(!all.getBoolean("truncated")); assertTrue(all.isNull("cut"))
+        val zero = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 0))
+        assertEquals(0, zero.getJSONArray("rows").length()); assertEquals(0L, zero.getLong("next"))
+    }
+
+    /** El plazo vence justo tras la última página: no hay más filas, así que no es `truncated`. */
+    @Test fun historyDeadlineAfterLastPageIsNotTruncated() {
+        val (st, id) = setup(hooks = (1..3).map { hook(it.toLong(), 1, 1, "v$it") })
+        val j = StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 100, deadlineMs = 0, page = 3)
+        assertTrue(j, j.contains("\"truncated\":false"))
+    }
+
+    @Test fun currentGroupsByWatchObjectAndFieldNotOwner() {
+        fun c(seq: Long, owner: String, v: Int) = Hook(seq, 1, 0x4000, 1, 1, listOf(WireValue.IntV(v), WireValue.Obj(owner, 0), s("a.B.c"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
+        st.appendBatch(id, listOf(HookDef(0x4000, "state", "state.flow"), c(1, "La/A;", 1), c(2, "La/B;", 2)))
+        val objs = org.json.JSONObject(StateQueries.currentJson(st, id, null)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects")
+        assertEquals(1, objs.length()); assertEquals(2, objs.getJSONObject(0).getInt("changes"))
+    }
+
+    /** Sesión anterior al arranque del dispositivo: su `ts` no cabe en el reloj actual, sale null (el panel pinta "—"). */
+    @Test fun timesAreNullForSessionsBeforeDeviceBoot() {
+        val h = Hook(System.nanoTime() - 1_000_000_000L, 1, 0x7000, 1, 1, listOf(s("v"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 3_600_000)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), h))
+        val boot = System.currentTimeMillis() - 10_000  // el dispositivo arrancó mucho después de que empezó la sesión (hace 1 h)
+        val cur = org.json.JSONObject(StateQueries.currentJson(st, id, null, bootWallMs = boot)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0)
+        assertTrue(cur.isNull("lastTs"))
+        assertTrue(org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10, bootWallMs = boot)).getJSONArray("rows").getJSONObject(0).isNull("ts"))
+        assertTrue(org.json.JSONObject(StateQueries.searchJson(st, id, null, "v", false, 10, bootWallMs = boot)).getJSONArray("matches").getJSONObject(0).isNull("ts"))
+    }
+
+    @Test fun currentCacheIsDroppedWhenTooBigOrPruned() {
+        fun num(seq: Long, v: Int, obj: Long) = Hook(seq, 1, 0x7000, 1, obj, listOf(WireValue.IntV(v), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val (st, id) = setup(hooks = (1..20).map { num(it.toLong(), it, it.toLong()) })
+        val old = StateQueries.maxAcc
+        try {
+            StateQueries.maxAcc = 5  // más filas de las que caben: no se guarda, cada llamada relee todo
+            StateQueries.currentJson(st, id, null)
+            val r0 = StateQueries.rowsRead
+            StateQueries.currentJson(st, id, null)
+            assertEquals(20L, StateQueries.rowsRead - r0)
+        } finally { StateQueries.maxAcc = old }
+        val (st2, id2) = setup(hooks = (1..5).map { num(it.toLong(), it, 1) })
+        StateQueries.currentJson(st2, id2, null)
+        st2.writableDatabase.execSQL("DELETE FROM hooks WHERE session_id=? AND seq=5", arrayOf<Any>(id2))
+        val j = StateQueries.currentJson(st2, id2, null)
+        assertTrue(j, j.contains("\"value\":\"4\"") && j.contains("\"changes\":4"))
+    }
+
+    private fun tsNull(startedAt: Long, boot: Long): Boolean {
+        val h = Hook(System.nanoTime() - 1_000_000_000L, 1, 0x7000, 1, 1, listOf(s("v"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, startedAt)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), h))
+        return org.json.JSONObject(StateQueries.currentJson(st, id, null, bootWallMs = boot)).getJSONArray("watches").getJSONObject(0).getJSONArray("objects").getJSONObject(0).isNull("lastTs")
+    }
+
+    /** Un salto de reloj de pared (NTP/manual) a mitad de sesión no debe anular los `ts` de una sesión de este arranque. */
+    @Test fun wallClockJumpDoesNotNullTsOfThisBoot() {
+        val boot = System.currentTimeMillis() - 100_000  // el salto adelantó 5 s la estimación del arranque
+        assertTrue(!tsNull(boot - 4_000, boot))
+        assertTrue(tsNull(boot - 3_600_000, boot))  // sesión de un arranque anterior
+    }
+
+    @Test fun searchHexLiteralMatchesFullBytesAlignedAndCaseInsensitive() {
+        val b = ByteArray(5000); b[4500] = 0xAB.toByte(); b[4501] = 0xCD.toByte()
+        val (st, id) = nativeStore(nat(1, b))
+        assertTrue(StateQueries.searchJson(st, id, null, "ABCD", false, 5).contains("\"total\":1"))
+        assertTrue(StateQueries.searchJson(st, id, null, "abcd", false, 5).contains("\"total\":1"))
+        assertTrue(StateQueries.searchJson(st, id, null, "bcd0", false, 5).contains("\"total\":0"))
+    }
+
+    @Test fun historyTimeCutOnlyIfAMatchingRowRemains() {
+        fun o(seq: Long, hookId: Int) = Hook(seq, 1, hookId, 1, 1, listOf(s("v$seq"), s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), HookDef(0x7001, "state", "La/b;.z"), o(1, 0x7000), o(2, 0x7000), o(3, 0x7001), o(4, 0x7001)))
+        val j = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 100, deadlineMs = 0, page = 2))
+        assertTrue(!j.getBoolean("truncated")); assertTrue(j.isNull("cut"))
+    }
+
+    @Test fun valueChunkServesStoredValueByRange() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "AAAAAAAAAA")))  // valor de 10 bytes
+        val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
+        val a = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 0, 4))
+        assertEquals(10, a.getInt("total")); assertEquals("AAAA", a.getString("chunk"))
+        assertEquals("text", a.getString("encoding")); assertTrue(a.getBoolean("more"))
+        val b = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 8, 4))
+        assertEquals(8, b.getInt("offset")); assertEquals(2, b.getInt("len")); assertEquals("AA", b.getString("chunk")); assertTrue(!b.getBoolean("more"))
+        assertTrue(org.json.JSONObject(StateQueries.valueChunk(st, id, 9999, 0, 4)).has("error"))
+    }
+
+    @Test fun valueChunkKeepsFullValueOver4096AndServesAcrossBoundary() {
+        val value = (0 until 5000).joinToString("") { ('a' + it % 26).toString() }  // 5000 bytes ASCII, > 4096
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, value)))
+        val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
+        // el store conserva el valor completo (sin recortar a 4096)
+        val full = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 0, 16384))
+        assertEquals(5000, full.getInt("total")); assertEquals(5000, full.getInt("len")); assertTrue(!full.getBoolean("more"))
+        assertEquals(value, full.getString("chunk"))
+        // un trozo que cruza el límite de 4096
+        val mid = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 4090, 16))
+        assertEquals(5000, mid.getInt("total")); assertEquals(4090, mid.getInt("offset")); assertEquals(16, mid.getInt("len"))
+        assertEquals(value.substring(4090, 4106), mid.getString("chunk")); assertTrue(mid.getBoolean("more"))
+    }
+
+    @Test fun valueChunkBytesAsHex() {
+        val bytes = WireValue.Bytes(byteArrayOf(1, 2, 0xff.toByte()), false, 3)
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"),
+            Hook(1, 1, 0x7000, 1, 1, listOf(bytes, s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))))
+        val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
+        val j = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 0, 16))
+        assertEquals(3, j.getInt("total")); assertEquals("hex", j.getString("encoding")); assertEquals("0102ff", j.getString("chunk"))
     }
 }

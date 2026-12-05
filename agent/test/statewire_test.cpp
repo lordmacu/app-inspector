@@ -65,7 +65,10 @@ TEST_CASE("STATE_WATCH bien enmarcado con contenido invalido: REPLY 6 con motivo
   for (const std::string& k : {std::string("a"), std::string("Lcom.app.X;"), std::string("L;"), std::string("La//b;"),
                                std::string("L/a;"), std::string("La/;"), std::string("La b;"), std::string("La|b;")})
     CHECK_MESSAGE(field(k, "x").find("clase inválida") == 0, k);
-  CHECK(field("La;", "x", 2) == "opciones de vigilancia desconocidas");
+  CHECK(field("La;", "x", 1) == "");  // INITIAL
+  CHECK(field("La;", "x", 2) == "");  // FULL
+  CHECK(field("La;", "x", 3) == "");  // INITIAL | FULL
+  CHECK(field("La;", "x", 4) == "opciones de vigilancia desconocidas");  // bit no definido
 }
 
 TEST_CASE("STATE_WATCH tipo desconocido: se acepta sin leer el resto (known=false)") {
@@ -131,8 +134,31 @@ TEST_CASE("linea watch del cfg") {
   REQUIRE(parseWatchLine("Lcom/x/Y;|*||", c)); CHECK(c.field == "*");
   REQUIRE(parseWatchLine("Lx;|a|I|", c)); CHECK(c.sig == "I");
   CHECK_FALSE(parseWatchLine("com.x.Y|t||", c)); CHECK_FALSE(parseWatchLine("Lx;|t|", c));
-  CHECK_FALSE(parseWatchLine("Lx;|t||i", c));  // no hay 4.a columna
+  CHECK_FALSE(parseWatchLine("Lx;|t||i", c));  // 4.a columna: solo vacia o "full"
+  REQUIRE(parseWatchLine("Lcom/x/Y;|token||full", c)); CHECK((c.flags & STATE_FLAG_FULL) != 0);  // --full en el cfg
   CHECK_FALSE(parseWatchLine("Lx;||I|", c));
   CHECK_FALSE(parseWatchLine("Lcom.x.Y;|t||", c)); CHECK_FALSE(parseWatchLine("Lx;|<init>||", c));
   CHECK(parseWatchLine("Lx;|\xc3\xb1|I|", c));  // unicode
+}
+
+TEST_CASE("STATE_WATCH bordes: hw len 0 y 16 se rechazan, 1 y 2 valen; modulo de 128 vale; UNWATCH con bytes de mas corta; firma de mas de 4096") {
+  StateCmd c;
+  auto hw = [](uint8_t len) { auto v = hex("01000000 01 00000000 0000000000000000"); for (uint8_t x : {len, uint8_t(0), uint8_t(0), uint8_t(0), uint8_t(0), uint8_t(0), uint8_t(0), uint8_t(0)}) v.push_back(x); return v; };
+  for (uint8_t len : {0, 16}) CHECK(why(hw(len)) == "un watchpoint de hardware vigila 1, 2, 4 u 8 bytes");
+  for (uint8_t len : {1, 2}) CHECK(why(hw(len)).empty());
+  std::vector<uint8_t> m{1, 0, 0, 0, STATE_KIND_NATIVE_POLL, 128, 0, 0, 0};  // modulo de exactamente 128 bytes
+  m.insert(m.end(), 128, 'm');
+  for (uint8_t b : {0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 100, 0, 0, 0}) m.push_back(b);
+  CHECK(why(m).empty());
+  CHECK(why(hex("02000000 0070 00"), CMD_STATE_UNWATCH) == "<corta>");  // un byte de mas
+  CHECK(why(hex("02000000 0070"), CMD_STATE_UNWATCH).empty());
+  auto sigOf = [](size_t n) {
+    std::vector<uint8_t> v{1, 0, 0, 0, STATE_KIND_FIELD, 3, 0, 0, 0, 'L', 'a', ';', 1, 0, 0, 0, 'x'};
+    for (int i = 0; i < 4; i++) v.push_back(static_cast<uint8_t>(n >> (8 * i)));
+    v.insert(v.end(), n, 'I');
+    v.push_back(0);
+    return v;
+  };
+  CHECK(why(sigOf(4096)).empty());
+  CHECK(why(sigOf(4097)) == "firma inválida");
 }

@@ -56,7 +56,7 @@ std::string badField(const StateCmd& c) {
   if (!validCls(c.cls)) return "clase inválida: se espera Lpaquete/Clase; con nombres sin . ; [ < > | ni espacios";
   if (!validField(c.field)) return "campo inválido: vacío, de más de 256 bytes o con . ; [ / < > | o espacios";
   if (c.sig.size() > kMaxSig || c.sig.find('|') != std::string::npos) return "firma inválida";
-  if (c.flags > STATE_FLAG_INITIAL) return "opciones de vigilancia desconocidas";
+  if (c.flags > (STATE_FLAG_INITIAL | STATE_FLAG_FULL)) return "opciones de vigilancia desconocidas";
   return "";
 }
 std::string badNative(const StateCmd& c) {
@@ -99,10 +99,13 @@ bool parseWatchLine(std::string_view line, StateCmd& out) {
   out.type = CMD_STATE_WATCH;
   size_t a = line.find('|'), b = a == std::string_view::npos ? a : line.find('|', a + 1);
   size_t c = b == std::string_view::npos ? b : line.find('|', b + 1);
-  if (c == std::string_view::npos || c + 1 != line.size()) return false;  // exactamente 4 columnas, la ultima vacia
+  if (c == std::string_view::npos) return false;  // 4 columnas; la 4a (vacia o "full") lleva las opciones
   out.cls = std::string(line.substr(0, a));
   out.field = std::string(line.substr(a + 1, b - a - 1));
   out.sig = std::string(line.substr(b + 1, c - b - 1));
+  std::string_view opt = line.substr(c + 1);
+  if (opt == "full") out.flags |= STATE_FLAG_FULL;
+  else if (!opt.empty()) return false;  // opcion desconocida en el cfg
   return badField(out).empty();
 }
 

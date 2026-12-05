@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <cstring>
 #include <unordered_map>
 #include <string>
 #include <utility>
@@ -22,6 +23,10 @@ namespace insp {
 namespace {
 
 constexpr uint64_t kWalkBudgetNs = 10'000'000'000ull;  // IterateThroughHeap (histograma, instancias)
+// Texto: una pagina del recorrido. Corta para que recorrido + retenedores (5 s) + envio quepan en el plazo del cliente
+// (30 s); lo que falte se pide con after = scannedTo.
+constexpr uint64_t kTextWalkBudgetNs = 8'000'000'000ull;
+constexpr uint64_t kTextSkipBudgetNs = 8'000'000'000ull;  // saltar lo ya visto: plazo aparte, no gasta el de la pagina
 constexpr uint64_t kRefsBudgetNs = 5'000'000'000ull;   // FollowReferences (retenido por)
 constexpr uint64_t kSendBudgetNs = 20'000'000'000ull;  // envio de los HEAP_OBJECT de un find (fuera de la pausa)
 constexpr const char* kRegistryFull = "registro de clases lleno (64 Ki clases): esta clase no se puede etiquetar";
@@ -453,18 +458,18 @@ jint JNICALL refsCb(jvmtiHeapReferenceKind kind, const jvmtiHeapReferenceInfo* i
 // --- Busqueda de texto: callbacks de primitivos de IterateThroughHeap y de un salto de FollowReferences ---
 
 struct TextCtx {
-  const Needle* needle;
+  Needle* needle;  // deadlineNs se fija al empezar lo nuevo de la pagina
   HitTable* hits;
   std::vector<jlong>* fresh;  // capacidad reservada = la de la tabla
-  uint64_t deadline, seen = 0;
-  bool timedOut = false, full = false;
+  TextWalk walk;  // after: se saltan los objetos de paginas anteriores; scannedTo para continuar
+  bool timedOut = false, full = false, armed = false;
 };
 
 jint textRecord(TextCtx* c, jlong* tagPtr, uint8_t kind, int32_t pos, int32_t len, uint8_t enc) {
   jlong t = *tagPtr;
   bool isNew = t == 0;
   if (isNew) t = handleNext();
-  if (!c->hits->add(TextHit{t, kind, pos, len, enc})) {
+  if (!c->hits->add(TextHit{t, kind, pos, len, enc, c->walk.cur.visited})) {
     c->full = true;
     return JVMTI_VISIT_ABORT;
   }
@@ -475,21 +480,21 @@ jint textRecord(TextCtx* c, jlong* tagPtr, uint8_t kind, int32_t pos, int32_t le
   return 0;
 }
 
-bool textTick(TextCtx* c) {
-  if ((++c->seen & 255) == 0 && nowNs() > c->deadline) { c->timedOut = true; return true; }
-  return false;
-}
-
 // ART llama a heap_iteration_callback sin comprobar que no sea nulo (SIGSEGV, probado en Android 15): hace falta uno,
 // aunque solo sirva de reloj. Se llama por cada objeto; los de texto se miran en los callbacks de primitivos.
 jint JNICALL textObjCb(jlong, jlong, jlong*, jint, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
+  WalkStep st = c->walk.onObject(nowNs, kTextWalkBudgetNs);
+  if (st == WalkStep::Skip) return 0;  // ya visto en otra pagina: ni mira ni gasta el plazo de esta
+  if (st == WalkStep::Abort) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
+  if (!c->armed) { c->armed = true; c->needle->deadlineNs = c->walk.deadline; }  // tambien dentro de los arreglos grandes
   if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
-  return textTick(c) ? JVMTI_VISIT_ABORT : 0;
+  return 0;
 }
 
 jint JNICALL textStringCb(jlong, jlong, jlong* tagPtr, const jchar* v, jint n, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
+  if (c->walk.cur.skipping()) return 0;
   int32_t p = findInChars(*c->needle, v, static_cast<size_t>(n));
   if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
   return p < 0 ? 0 : textRecord(c, tagPtr, 0, p, static_cast<int32_t>(c->needle->u16.size()), kEncUtf16);
@@ -497,6 +502,7 @@ jint JNICALL textStringCb(jlong, jlong, jlong* tagPtr, const jchar* v, jint n, v
 
 jint JNICALL textArrayCb(jlong, jlong, jlong* tagPtr, jint n, jvmtiPrimitiveType type, const void* el, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
+  if (c->walk.cur.skipping()) return 0;
   if (type == JVMTI_PRIMITIVE_TYPE_CHAR && (c->needle->where & WHERE_CHARS)) {
     int32_t p = findInChars(*c->needle, static_cast<const uint16_t*>(el), static_cast<size_t>(n));
     if (c->needle->expired) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
@@ -810,22 +816,30 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   std::vector<jlong> fresh;
   fresh.reserve(maxHits);
   TextCtx ctx{&nd, &hits, &fresh};
+  ctx.walk.cur.from = c.hash;  // HEAP_FIND texto: el campo hash (sin uso con la bandera 4) lleva `after`
   jvmtiHeapCallbacks cb{};
   cb.heap_iteration_callback = textObjCb;
   if (nd.where & WHERE_STRING) cb.string_primitive_value_callback = textStringCb;
   if (nd.where & (WHERE_CHARS | WHERE_BYTES)) cb.array_primitive_value_callback = textArrayCb;
   uint64_t t0 = nowNs();
-  ctx.deadline = t0 + kWalkBudgetNs;
-  nd.deadlineNs = ctx.deadline;  // tambien dentro de los arreglos grandes (lazos ci y findInChars)
+  ctx.walk.begin(t0, kTextSkipBudgetNs);
   jvmtiError e = ti->IterateThroughHeap(0, nullptr, &cb, &ctx);
   uint64_t pause = nowNs() - t0;
   for (jlong t : fresh) handlesNote(t, c.gen);
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
   auto count = static_cast<uint32_t>(hits.size());
   bool cutWalk = ctx.timedOut || ctx.full;
-  const char* cutMsg = ctx.timedOut ? "tiempo agotado (10 s): puede haber más coincidencias" : "hay más coincidencias que el máximo pedido";
+  const char* cutMsg = ctx.timedOut ? "tiempo agotado (8 s): sigue con after = scannedTo" : "hay más coincidencias que el máximo pedido: sigue con after = scannedTo";
+  // scannedTo solo si el recorrido se cortó (plazo o tabla llena); un recorrido completo no lleva cola
+  // Sin progreso: (a) ni saltar lo ya visto cupo en su plazo -> sin cursor, el cliente para; (b) un solo objeto nuevo no entra
+  // en el plazo -> se salta (cursor = from + 1) para no repetirlo para siempre.
+  uint64_t sc = ctx.walk.cur.scannedTo();
+  bool skipStalled = cutWalk && ctx.walk.cur.skipping();
+  if (cutWalk && !skipStalled && sc <= ctx.walk.cur.from) sc = ctx.walk.cur.from + 1;
+  uint32_t cursor = cutWalk && !skipStalled ? static_cast<uint32_t>(std::min<uint64_t>(sc, 0xFFFFFFFFu)) : 0;
+  if (skipStalled) cutMsg = "tiempo agotado saltando lo ya recorrido: no se pudo avanzar (repite sin after o con un after menor)";
   if (hits.size() == 0) {
-    if (cutWalk) rep.status(5, 0, pause, cutMsg); else rep.status(0, 0, pause, "ok");
+    if (cutWalk) rep.status(5, 0, pause, cutMsg, cursor); else rep.status(0, 0, pause, "ok");
     return;
   }
   hits.sortByTag();
@@ -904,13 +918,17 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   for (size_t i = 0; i < hits.size(); i++) htags.push_back(hits.at(i).tag);
   uint64_t sendDeadline = nowNs() + kSendBudgetNs;
   bool late = false;
+  size_t sentN = 0;  // hits va ordenado por tag = orden del recorrido: el primero sin enviar marca dónde seguir
   forEachTagged(ti, jni, htags, [&](jobject o, jlong t) {
     if (nowNs() > sendDeadline) { late = true; return false; }
     auto hi = static_cast<size_t>(hits.indexOfTag(t));
-    return sendTextHit(ti, jni, rep, o, hits.at(hi), refs, hi, outs, rctx.aborted || refsFailed);
+    bool ok = sendTextHit(ti, jni, rep, o, hits.at(hi), refs, hi, outs, rctx.aborted || refsFailed);
+    if (ok) sentN++;
+    return ok;
   });
-  if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar las coincidencias: pide menos (max)");
-  else if (cutWalk) rep.status(5, count, pause, cutMsg);
+  if (late && sentN < hits.size()) cursor = static_cast<uint32_t>(std::min<uint64_t>(hits.at(sentN).at - 1, 0xFFFFFFFFu));
+  if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar las coincidencias: sigue con after = scannedTo", late && sentN < hits.size() ? cursor : 0);
+  else if (cutWalk) rep.status(5, count, pause, cutMsg, cursor);
   else if (refsFailed) rep.status(0, count, pause, jvmtiErr("FollowReferences", e) + ": coincidencias sin retenedores (cada HEAP_REFS lleva 5)");
   else if (rctx.aborted) rep.status(0, count, pause, "tiempo agotado (5 s) buscando retenedores: pueden faltar (cada HEAP_REFS lleva 5)");
   else rep.status(0, count, pause, "ok");
@@ -942,7 +960,7 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
   auto handle = static_cast<jlong>(c.handle);
   jobject o = objectForTag(ti, jni, handle);
-  if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo liberó"); return; }
+  if (!o) { rep.status(3, 0, 0, "el objeto ya no existe (GC): fíjalo con pin o con call --pin"); return; }
   bool cls = isClassHandle(c.handle);
   auto close = [&](bool more) {
     if (more) rep.status(5, 1, 0, "hay más campos: pide desde un índice mayor");
@@ -993,6 +1011,80 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (isClassHandle(static_cast<uint64_t>(h))) sendClassView(ti, jni, rep, static_cast<jclass>(child), h, c.from, &more);
   else sendObject(ti, jni, rep, child, h, c.from, nullptr, &more);
   close(more);
+}
+
+namespace {
+constexpr uint32_t kHandleReadMax = 16 * 1024;  // tope de len de un trozo de read (cabe en la respuesta sin recorte)
+
+// Tamano en bytes de un elemento de arreglo primitivo; 0 si no es primitivo.
+uint32_t primElemSize(char comp) {
+  switch (comp) {
+    case 'Z': case 'B': return 1;
+    case 'C': case 'S': return 2;
+    case 'I': case 'F': return 4;
+    case 'J': case 'D': return 8;
+    default: return 0;
+  }
+}
+
+void writeHandleBytes(MemReply& rep, uint32_t reqId, uint8_t kind, uint64_t total, uint64_t off, const std::vector<uint8_t>& b) {
+  std::vector<uint8_t> f;
+  f.reserve(b.size() + 32);
+  WireWriter w(f);
+  w.begin(MSG_HANDLE_BYTES); w.u32(reqId); w.u8(kind); w.u64(total); w.u32(static_cast<uint32_t>(off));
+  w.u32(static_cast<uint32_t>(b.size()));
+  for (uint8_t x : b) w.u8(x);
+  w.end();
+  rep.final(f);
+}
+}  // namespace
+
+// CMD_HANDLE_READ: trozo [off, off+len) de un String (utf-8), byte[], char[] (utf-16le) o arreglo primitivo (le crudo),
+// con el total en bytes; sin el recorte de 8 KB (len <= kHandleReadMax). Solo lectura (GetPrimitiveArrayCritical: solo
+// memcpy dentro de la seccion critica, nada de JNI/JVMTI).
+void handleRead(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
+  MemReply rep(c.gen, c.reqId);
+  uint32_t len = c.max;
+  if (len == 0 || len > kHandleReadMax) { rep.status(6, 0, 0, "largo fuera de rango (1..16384)"); return; }
+  jobject o = objectForTag(ti, jni, static_cast<jlong>(c.handle));
+  if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo liberó (fíjalo con pin o con call --pin)"); return; }
+  uint64_t off = c.from;
+  if (isString(jni, o)) {
+    auto s = static_cast<jstring>(o);
+    jsize n16 = jni->GetStringLength(s);
+    const jchar* u = jni->GetStringChars(s, nullptr);  // UTF-16; re-codificamos a UTF-8 estandar (no el modificado de GetStringUTFChars)
+    if (!u) { rep.status(4, 0, 0, "no se pudo leer la cadena"); return; }
+    std::string utf8;
+    utf8.reserve(static_cast<size_t>(n16));
+    appendUtf8Std(utf8, reinterpret_cast<const uint16_t*>(u), static_cast<size_t>(n16));
+    jni->ReleaseStringChars(s, u);
+    auto total = static_cast<uint64_t>(utf8.size());
+    std::vector<uint8_t> out;
+    if (off < total) {
+      size_t n = static_cast<size_t>(std::min<uint64_t>(len, total - off));
+      out.assign(reinterpret_cast<const uint8_t*>(utf8.data()) + off, reinterpret_cast<const uint8_t*>(utf8.data()) + off + n);
+    }
+    writeHandleBytes(rep, c.reqId, 0, total, off, out);
+    return;
+  }
+  jclass k = jni->GetObjectClass(o);
+  std::string sig = classSigOf(ti, k);
+  jni->DeleteLocalRef(k);
+  uint32_t elemSize = sig.size() >= 2 && sig[0] == '[' ? primElemSize(sig[1]) : 0;
+  if (elemSize == 0) { rep.status(6, 0, 0, "solo se puede leer un String, byte[], char[] o un arreglo primitivo"); return; }
+  uint8_t kind = sig[1] == 'B' ? 1 : sig[1] == 'C' ? 2 : 3;
+  auto alen = static_cast<uint64_t>(static_cast<uint32_t>(jni->GetArrayLength(static_cast<jarray>(o))));
+  uint64_t total = alen * elemSize;
+  std::vector<uint8_t> out;
+  if (off < total) {
+    size_t n = static_cast<size_t>(std::min<uint64_t>(len, total - off));
+    out.resize(n);
+    void* data = jni->GetPrimitiveArrayCritical(static_cast<jarray>(o), nullptr);
+    if (!data) { rep.status(4, 0, 0, "no se pudo leer el arreglo"); return; }
+    std::memcpy(out.data(), reinterpret_cast<const uint8_t*>(data) + off, n);
+    jni->ReleasePrimitiveArrayCritical(static_cast<jarray>(o), data, JNI_ABORT);
+  }
+  writeHandleBytes(rep, c.reqId, kind, total, off, out);
 }
 
 void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {

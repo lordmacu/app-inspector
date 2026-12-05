@@ -14,6 +14,7 @@ import com.lordmacu.inspector.state.NativeSpec
 import com.lordmacu.inspector.state.StatePlan
 import com.lordmacu.inspector.state.StatePlanner
 import com.lordmacu.inspector.state.StatePresets
+import com.lordmacu.inspector.state.StateReturnPlanner
 import com.lordmacu.inspector.state.StateWatch
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.store.SessionStoreTooNewException
@@ -78,7 +79,7 @@ class SessionController(
     /** Vigilancias de estado de esa app (nombres reales). */
     private val stateConfig: (String) -> StateConfig = { StateConfig() },
     /** `perf on` del daemon: baja perf_event_paranoid; hace falta antes de un watchpoint de hardware nativo. */
-    private val perfOn: () -> Unit = {},
+    private val perfOn: () -> Result<Unit> = { Result.success(Unit) },
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -187,11 +188,17 @@ class SessionController(
             val capInit = capPlans.filter { it.second.lines.isEmpty() }.associate { (c, p) -> c.hookName() to CaptureLive(state = 2, note = p.reason) }
             // Vigilancias de estado (real -> ofuscado). Los planes sin destino no se mandan: quedan visibles con su motivo.
             var stCfg = StateConfig()
-            val statePlans = try { stateConfig(pkg).also { stCfg = it }.watches.map { it to (if (it.native) StatePlan(null) else StatePlanner.plan(it, d)) } } catch (e: Exception) {
+            val allWatches = try { stateConfig(pkg).also { stCfg = it }.watches } catch (e: Exception) {
                 notices += "No se pudieron leer las vigilancias de estado (${e.message})"; emptyList()
             }
-            val stateInit = statePlans.filter { !it.first.native && it.second.target == null }.associate { (w, p) -> w.key to StateLive(note = p.reason) }
-            val stateLines = statePlans.mapNotNull { it.second.target?.let(StatePlanner::cfgLine) }
+            val statePlans = allWatches.filter { !it.isReturn }.map { it to (if (it.native) StatePlan(null) else StatePlanner.plan(it, d)) }
+            // Vigilancias del valor de retorno (watch Clase.método@return): líneas de gancho `stateret` (como los contenedores).
+            val returnPlans = allWatches.filter { it.isReturn }.map { it to StateReturnPlanner.plan(it, d) }
+            val returnLines = returnPlans.mapNotNull { it.second.line }
+            val returnKeys = returnPlans.filter { it.second.line != null }.map { it.first.key }
+            val stateInit = statePlans.filter { !it.first.native && it.second.target == null }.associate { (w, p) -> w.key to StateLive(note = p.reason) } +
+                returnPlans.associate { (w, p) -> w.key to StateLive(note = p.reason ?: "instalada") }
+            val stateLines = statePlans.mapNotNull { (w, p) -> p.target?.let { StatePlanner.cfgLine(it, w.full) } }
             // Contenedores estándar (StateFlow/LiveData/Compose): solo con el interruptor de la app encendido; mismas líneas en el cfg y al conectar.
             val fwPlan = if (stCfg.frameworks) StatePresets.plan(d) else Plan(emptyList(), emptyList())
             val tr = FilterTranslator.toAgent(filters, d)
@@ -200,7 +207,7 @@ class SessionController(
             synchronized(lock) { ivAllow[pkg] = ivOn }
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
-                val cfg = LaunchConfigWriter.text(plan.lines + capLines + fwPlan.lines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines, frameworks = stCfg.frameworks)?.takeIf {
+                val cfg = LaunchConfigWriter.text(plan.lines + capLines + fwPlan.lines + returnLines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines, frameworks = stCfg.frameworks)?.takeIf {
                     (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }
@@ -265,27 +272,50 @@ class SessionController(
             var perfDone = false
             suspend fun watchNative(w: StateWatch): StateLive = try {
                 val (mod, v) = NativeSpec.parse(w.target) ?: throw IllegalArgumentException("Especificación nativa inválida: ${w.target}")
-                if (w.kind == "hw" && !perfDone) { perfDone = true; withContext(Dispatchers.IO) { perfOn() } }
-                val r = rpc.stateWatchNative(mod, v, w.len, w.kind == "hw", w.periodMs)
-                StateLive(r.watchId, "instalada")
+                // perfDone solo si el daemon lo logró: si falla, se avisa en la nota y el siguiente hw lo reintenta (misma conexión).
+                val perfErr = if (w.kind == "hw" && !perfDone) withContext(Dispatchers.IO) { perfOn() }.fold({ perfDone = true; null }, { it.message ?: "error" }) else null
+                val warn = perfErr?.let { " (no se pudo bajar perf_event_paranoid: $it; el watchpoint puede fallar)" } ?: ""
+                try {
+                    val r = rpc.stateWatchNative(mod, v, w.len, w.kind == "hw", w.periodMs)
+                    StateLive(r.watchId, "instalada$warn")
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = (e.message ?: "error") + warn) }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
+            // El valor de retorno (stateret) viaja como un gancho dinámico: HOOKS_ADD con el motor dinámico (STATE_FW).
+            fun returnLive(r: com.lordmacu.inspector.wire.HookAddResult?): StateLive = when (r?.state) {
+                0 -> StateLive(r.hookId, "instalada")
+                1 -> StateLive(r.hookId, "se armará al cargar su clase")
+                3 -> StateLive(note = "línea de gancho inválida")
+                else -> StateLive(note = "el método no existe en esta versión")
+            }
+            suspend fun watchReturn(w: StateWatch): StateLive {
+                val line = StateReturnPlanner.plan(w, d).let { it.line ?: return StateLive(note = it.reason) }
+                if (rpc.helloVersion < 3 || rpc.caps and AgentMessage.AgentCaps.STATE_FW == 0) return StateLive(note = AgentRpc.NEEDS_RELAUNCH_FW)
+                return try { returnLive(rpc.hooksAdd(listOf(line)).firstOrNull()) }
+                catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
+            }
             suspend fun watchOne(w: StateWatch, p: StatePlan): StateLive {
+                if (w.isReturn) return watchReturn(w)
                 if (w.native) return watchNative(w)
                 val t = p.target ?: return StateLive(note = p.reason)
                 return try {
-                    val r = rpc.stateWatch(t.classSig, t.field, t.sig, w.initial)
+                    val r = rpc.stateWatch(t.classSig, t.field, t.sig, w.initial, w.full)
                     StateLive(r.watchId, if (r.pending) "se armará al cargar su clase" else "instalada")
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
             }
             fun setState(k: String, v: StateLive?) = update(gen, pkg) { cur ->
-                (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c -> c.copy(stateWatches = if (v == null) c.stateWatches - k else c.stateWatches + (k to v)) }
+                (cur ?: LiveSession(pkg, 0, 0, 0, trace)).let { c ->
+                    // Un fallo tardío (la conexión cayó con la consulta en vuelo) no repuebla lo que disconnected()/fail() vaciaron.
+                    if (v != null && (c.state == SessionState.DISCONNECTED || c.state == SessionState.FAILED)) c
+                    else c.copy(stateWatches = if (v == null) c.stateWatches - k else c.stateWatches + (k to v))
+                }
             }
             val stateAdd: suspend (StateWatch) -> StateLive? = add@{ w ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@add null
-                watchOne(w, if (w.native) StatePlan(null) else StatePlanner.plan(w, d)).also { setState(w.key, it) }
+                watchOne(w, if (w.native || w.isReturn) StatePlan(null) else StatePlanner.plan(w, d)).also { setState(w.key, it) }
             }
             val stateRemove: suspend (String) -> Boolean = rm@{ key ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@rm false
+                if (key.endsWith("@return")) { setState(key, null); return@rm false }  // sin baja en vivo: el gancho dinámico se va al relanzar
                 val id = _live.value[pkg]?.stateWatches?.get(key)?.watchId
                 if (id != null) try { rpc.stateUnwatch(id) } catch (e: CancellationException) { throw e } catch (e: Exception) { return@rm false }
                 setState(key, null)
@@ -293,6 +323,7 @@ class SessionController(
             }
             var fwReq = 0
             var fwSkipped = 0
+            var retReq = 0  // HOOKS_ADD de las vigilancias de retorno (idempotente; también repuebla al reconectar)
             fun setFw(text: String?) = update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(stateFrameworks = text) }
             // 0xA1 y, si responde, el HOOKS_ADD de los presets (P24: en ese orden); apagar solo manda 0xA1 (el HOOKS_ADD es idempotente).
             val stateFw: suspend (Boolean) -> String? = fw@{ on ->
@@ -328,6 +359,14 @@ class SessionController(
                     if (stCfg.frameworks) scope.launch { stateFw(true) }
                     if (statePlans.any { it.first.native || it.second.target != null }) scope.launch {
                         for ((w, p) in statePlans) if (w.native || p.target != null) setState(w.key, watchOne(w, p))
+                    }
+                    // Retornos (stateret): HOOKS_ADD con el motor dinámico. Sin STATE_FW no hay motor: quedan guardados para el relanzamiento.
+                    if (returnLines.isNotEmpty()) {
+                        if (m.bits and AgentMessage.AgentCaps.STATE_FW != 0) {
+                            val req = reqIds.incrementAndGet().also { retReq = it }
+                            outbox.trySend { try { l.send(Commands.hooksAdd(req, returnLines)) } catch (e: Exception) {
+                                for (k in returnKeys) setState(k, StateLive(note = "No se pudieron mandar los ganchos (${e.message})")) } }
+                        } else for (k in returnKeys) setState(k, StateLive(note = AgentRpc.NEEDS_RELAUNCH_FW))
                     }
                 }
                 if (m is AgentMessage.AgentCaps && capLines.isNotEmpty()) {
@@ -371,6 +410,8 @@ class SessionController(
                     }
                     m is AgentMessage.HooksResult && fwReq != 0 && m.reqId == fwReq ->
                         setFw(hooksSummary(m, fwSkipped, "Contenedores", "no encontrado (sin mapping o la app no lo usa)", "no encontrados (sin mapping o la app no lo usa)"))
+                    m is AgentMessage.HooksResult && retReq != 0 && m.reqId == retReq ->
+                        m.results.forEachIndexed { i, r -> returnKeys.getOrNull(i)?.let { k -> setState(k, returnLive(r)) } }
                     m is AgentMessage.HooksResult && m.reqId == hooksReq -> {
                         // Solo la porción de pantallas: las líneas async.co.* van al final del mismo HOOKS_ADD y no son pantallas.
                         val text = hooksSummary(m.copy(results = m.results.take(screenPlan.lines.size)), screenPlan.skipped.size)

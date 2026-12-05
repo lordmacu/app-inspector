@@ -186,6 +186,29 @@ void appendMutf8(std::string& out, const uint16_t* s, size_t n) {
   }
 }
 
+void appendUtf8Std(std::string& out, const uint16_t* s, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    uint32_t cp = s[i];
+    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF)
+      cp = 0x10000 + ((cp - 0xD800) << 10) + (s[++i] - 0xDC00);  // par suplente -> punto de codigo suplementario
+    if (cp < 0x80) {
+      out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+      out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {  // BMP o sustituto suelto: 3 bytes
+      out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+      out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  }
+}
+
 void HitTable::sortByTag() {
   std::sort(v_.begin(), v_.end(), [](const TextHit& a, const TextHit& b) { return a.tag < b.tag; });
 }

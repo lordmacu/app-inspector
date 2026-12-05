@@ -25,6 +25,10 @@ sealed interface QueryRequest {
     data class Taps(val pkg: String, val session: Long?) : QueryRequest
     /** Qué corrió tras el toque [index] (el de la lista `taps`). */
     data class Tap(val pkg: String, val session: Long?, val index: Int) : QueryRequest
+    /** Toca el centro del bounds de un nodo (por [viewId] o [id] del árbol `ui`). Necesita «Permitir intervenir». */
+    data class UiTap(val pkg: String, val viewId: String?, val id: Int?) : QueryRequest
+    /** Escribe [text] en un campo (por [viewId] o el enfocado) y/o ejecuta [key] (back|home|recents|notifications|enter). Necesita «Permitir intervenir». */
+    data class UiInput(val pkg: String, val viewId: String?, val text: String?, val key: String?) : QueryRequest
     /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
     data class Follow(val pkg: String, val session: Long?, val hash: Int?, val method: String?) : QueryRequest
 
@@ -40,6 +44,10 @@ sealed interface QueryRequest {
     /** Por [handle] o por [cls]+[hash] (hexadecimal en la línea, aquí con signo); [field] = índice a abrir, [from] = desde dónde (arreglos). */
     data class Object(val pkg: String, val handle: Long?, val cls: String?, val hash: Int?, val field: Int?, val from: Int) : MemoryQuery
     data class Referrers(val pkg: String, val handle: Long) : MemoryQuery
+    /** `pin` ([on]) fija el [handle] para que el GC no lo recolecte; `unpin` lo suelta, con [handle] 0 = todos. */
+    data class Pin(val pkg: String, val handle: Long, val on: Boolean) : MemoryQuery
+    /** Lee el trozo [offset, offset+len) de un handle (String/byte[]/char[]/arreglo primitivo); [enc] = cómo rendirlo (text|hex|base64, null = por tipo). */
+    data class ReadHandle(val pkg: String, val handle: Long, val offset: Long, val len: Int, val enc: String?) : MemoryQuery
     /** Módulos nativos cargados. */
     data class Modules(val pkg: String) : MemoryQuery
     /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536. */
@@ -54,7 +62,7 @@ sealed interface QueryRequest {
     data class Alloc(val pkg: String, val seconds: Int, val every: Int) : MemoryQuery
     data class Statics(val pkg: String, val cls: String, val field: Int?) : MemoryQuery
     /** [pattern] ya decodificado (texto, o dígitos hex si [hex]); [where] = bits 1 String, 2 char[], 4 byte[]. */
-    data class HeapText(val pkg: String, val pattern: String, val ignoreCase: Boolean, val hex: Boolean, val where: Int, val max: Int) : MemoryQuery
+    data class HeapText(val pkg: String, val pattern: String, val ignoreCase: Boolean, val hex: Boolean, val where: Int, val max: Int, val after: Int = 0) : MemoryQuery
     data class Capture(
         val pkg: String, val cls: String, val method: String, val sig: String?, val depth: Int,
         val copyThis: Boolean, val copyArgs: Boolean, val copyRet: Boolean, val rate: Int?, val off: Boolean,
@@ -70,10 +78,14 @@ sealed interface QueryRequest {
     data class Events(val pkg: String, val session: Long?, val category: String?, val after: Long, val limit: Int) : ApiQuery
     data class Net(val pkg: String, val session: Long?, val url: String?, val limit: Int) : ApiQuery
     data class NetGet(val pkg: String, val session: Long?, val id: Long, val maxBody: Int) : ApiQuery
+    /** Fija ([on]) o suelta una petición por id para que no se evicte y `net-get` la dé sin recortar. */
+    data class NetPin(val pkg: String, val session: Long?, val id: Long, val on: Boolean) : ApiQuery
+    /** Regla de captura por patrón de URL: `list`, `add` (pattern) o `clear` (pattern null = todas). */
+    data class NetCaptureRule(val pkg: String, val op: String, val pattern: String? = null) : ApiQuery
     data class Get(val pkg: String, val target: String) : ApiQuery
     data class Methods(val pkg: String, val cls: String, val inherited: Boolean) : ApiQuery
     /** [args] = el arreglo JSON sin interpretar; [timeoutMs] ya en 1000..60000. */
-    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false) : ApiQuery
+    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false, val pin: Boolean = false) : ApiQuery
 
     object Apps : QueryRequest
     data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
@@ -81,7 +93,7 @@ sealed interface QueryRequest {
     // ---- Intervenir (fase 7): textos ya decodificados (%XX); los ids de punto/regla van en 1..65534 ----
     sealed interface IvQuery : QueryRequest
     /**
-     * [op]: set | list | clear | resume | frame | set-local | wait. [method] = `Clase.método`. En clear [id] es el punto; en resume/frame/set-local
+     * [op]: set | list | clear | resume | frame | set-local | wait. [method] = `Clase.método`. En clear [id] es el punto (-1 = todos, `clear all`); hold renueva el plazo del parkId; en resume/frame/set-local
      * es el parkId (-1 = todos); [mode] de resume: 0 seguir, 1 into, 2 over, 3 out. [timeoutS] = tope de la pausa (set) o de la espera (wait).
      */
     data class Bp(
@@ -106,12 +118,20 @@ sealed interface QueryRequest {
     sealed interface StateQuery : QueryRequest
     data class State(val pkg: String, val session: Long?) : StateQuery
     data class StateList(val pkg: String) : StateQuery
-    data class StateAdd(val pkg: String, val target: String, val initial: Boolean) : StateQuery
+    data class StateAdd(val pkg: String, val target: String, val initial: Boolean, val sig: String = "", val full: Boolean = false) : StateQuery
+    /** Sirve el valor completo guardado de un evento de estado ([seq]) por trozos (limit <= 16384). */
+    data class StateValue(val pkg: String, val session: Long?, val seq: Long, val offset: Int, val limit: Int) : StateQuery
     data class StateAddNative(val pkg: String, val spec: String, val len: Int, val hw: Boolean, val periodMs: Int) : StateQuery
     data class StateFrameworks(val pkg: String, val on: Boolean) : StateQuery
     data class StateRemove(val pkg: String, val target: String) : StateQuery
     data class StateHistory(val pkg: String, val session: Long?, val id: String, val obj: Long?, val after: Long, val limit: Int) : StateQuery
+    data class StateFromView(val pkg: String, val cls: String?, val watch: Boolean) : StateQuery
     data class StateSearch(val pkg: String, val session: Long?, val text: String, val ignoreCase: Boolean, val limit: Int, val after: Long = 0) : StateQuery
+
+    /** Lista los shared_prefs/ de [pkg], o con [name] su contenido parseado. Solo lectura. */
+    data class Prefs(val pkg: String, val name: String?) : QueryRequest
+    /** Bytes de [path] (dentro del data dir de [pkg]) desde [offset], hasta [len] (1..65536); [enc] text|hex|base64. Solo lectura. */
+    data class ReadFile(val pkg: String, val path: String, val offset: Long, val len: Int, val enc: String) : QueryRequest
 
     /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
     data class Invalid(val message: String) : QueryRequest
@@ -155,9 +175,11 @@ object QueryProtocol {
     private val MODULE_NAME = Regex("^[A-Za-z0-9_.+-]{1,128}$")
     // loc del gancho nativo: patrón hex (par, 1..64 bytes), dirección absoluta 0xADDR, u offset +0xOFF (hex implícito ok).
     private val HOOK_LOC = Regex("^(0x[0-9a-fA-F]{1,16}|[+]0x[0-9a-fA-F]{1,16}|[+][0-9a-fA-F]{1,16}|[0-9a-fA-F]{2,128})$")
-    // x0..x30 | sp | pc; el agente aplica el tope real (x0..x7 inline, x0..x30/sp/pc con --hw).
+    // x0..x30 | sp | pc; el agente aplica el tope real (x0..x30/sp/pc en inline y con --hw).
     private val DUMP_REG = "(x([0-9]|[12][0-9]|30)|sp|pc)"
-    private val DUMP_SPEC = Regex("^$DUMP_REG(:[0-9]{1,3})?(,$DUMP_REG(:[0-9]{1,3})?)*$")
+    // REG, REG:bytes o REG(->|=>)+OFF[(->|=>)+OFF...]:bytes (1..4 saltos; -> lee 8 B, => lee 4 B; :bytes obligatorio y > 0 con flechas); los topes finos (8192...) los valida el agente.
+    private val DUMP_ITEM = "($DUMP_REG(:[0-9]{1,4})?|$DUMP_REG((->|=>)[+](0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})){1,4}:[1-9][0-9]{0,3})"
+    internal val DUMP_SPEC = Regex("^$DUMP_ITEM(,$DUMP_ITEM)*$")
 
     /** Clase en la línea: tal cual, o con %XX (ctl.ps1 codifica `[` y `;`, que el sh interno no puede ver); solo ASCII imprimible. */
     internal fun decodeClass(t: String): String? {
@@ -269,6 +291,18 @@ object QueryProtocol {
             } ?: p[2].takeIf { '@' !in it }?.toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Object(pkg, it, null, null, f, from) }
         }
         "referrers" -> if (p.size == 3) p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Referrers(pkg, it) } else null
+        "pin" -> if (p.size == 3) p[2].toLongOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Pin(pkg, it, true) } else null
+        "unpin" -> if (p.size == 3) (if (p[2] == "all") 0L else p[2].toLongOrNull()?.takeIf { it > 0 })?.let { QueryRequest.Pin(pkg, it, false) } else null
+        // read <pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64]: trozo de un handle, len 1..16384
+        "read" -> if (p.size < 3) null else p[2].toLongOrNull()?.takeIf { it > 0 }?.let { h ->
+            opts(p, 3, setOf("--offset", "--len", "--enc"), emptySet())?.let { o ->
+                val offset = if (o["--offset"] == null) 0L else o["--offset"]!!.toLongOrNull()?.takeIf { it in 0..0xFFFFFFFFL }
+                val len = num(o["--len"], 4096, 1, 16384)
+                val enc = o["--enc"]
+                if (offset == null || len == null || (enc != null && enc !in setOf("text", "hex", "base64"))) null
+                else QueryRequest.ReadHandle(pkg, h, offset, len, enc)
+            }
+        }
         "alloc" -> if (p.size < 3) null else p[2].toIntOrNull()?.takeIf { it >= 1 }?.let { sec ->
             opts(p, 3, setOf("--every"), emptySet())?.let { o -> num(o["--every"], 64, 1, 65536)?.let { QueryRequest.Alloc(pkg, minOf(sec, 60), it) } }
         }
@@ -276,16 +310,17 @@ object QueryProtocol {
             val f = o["--field"]?.toIntOrNull()?.takeIf { it >= 0 }
             if (o["--field"] != null && f == null) null else QueryRequest.Statics(pkg, cls, f)
         } }
-        "heap-text" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--in", "--max"), setOf("--ci", "--hex"))?.let { o ->
+        "heap-text" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--in", "--max", "--after"), setOf("--ci", "--hex"))?.let { o ->
             val pat = decodeTextRaw(p[2])
+            val after = num(o["--after"], 0, 0, Int.MAX_VALUE)
             val where = whereBits(o["--in"])
             val max = num(o["--max"], 100, 1, 500)
             when {
-                pat == null || where == null || max == null -> null
+                pat == null || where == null || max == null || after == null -> null
                 pat.length > MAX_TEXT -> QueryRequest.Invalid(TOO_LONG)
                 "--hex" in o && !isHex(pat.filterNot { it.isWhitespace() }) ->
                     QueryRequest.Invalid("Hex inválido: usa pares de dígitos (0-9, a-f), por ejemplo 6a7b")
-                else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max)
+                else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max, after)
             }
         }
         "capture" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null
@@ -318,6 +353,30 @@ object QueryProtocol {
     private val ON_REF = Regex("^(#[0-9]{1,18}|[A-Za-z0-9_.$\\[;/]{1,300}@[0-9a-fA-F]{1,8})$")
     private val TARGET_TOKEN = Regex("^[#A-Za-z0-9_.$@]{1,500}$")
     private val CATEGORY_TOKEN = Regex("^[A-Za-z0-9_.-]{1,40}$")
+    // viewId de recurso: `pkg:id/nombre`, `android:id/...` o solo el sufijo `nombre`.
+    private val VIEWID_TOKEN = Regex("^[A-Za-z0-9_.:/-]{1,200}$")
+    private val UI_KEYS = setOf("back", "home", "recents", "notifications", "enter")
+
+    private fun parseUiTap(pkg: String, p: List<String>): QueryRequest? = opts(p, 2, setOf("--view", "--id"), emptySet())?.let { o ->
+        val view = o["--view"]?.takeIf { VIEWID_TOKEN.matches(it) }
+        val id = o["--id"]?.toIntOrNull()?.takeIf { it >= 0 }
+        when {
+            (o["--view"] != null && view == null) || (o["--id"] != null && id == null) -> null
+            (view == null) == (id == null) -> QueryRequest.Invalid("ui-tap: indica --view <viewId> o --id <n> (exactamente uno)")
+            else -> QueryRequest.UiTap(pkg, view, id)
+        }
+    }
+
+    private fun parseUiInput(pkg: String, p: List<String>): QueryRequest? = opts(p, 2, setOf("--view", "--text", "--key"), emptySet())?.let { o ->
+        val view = o["--view"]?.takeIf { VIEWID_TOKEN.matches(it) }
+        val text = o["--text"]?.let { decodeTextRaw(it, true) }
+        val key = o["--key"]?.takeIf { it in UI_KEYS }
+        when {
+            (o["--view"] != null && view == null) || (o["--text"] != null && text == null) || (o["--key"] != null && key == null) -> null
+            text == null && key == null -> QueryRequest.Invalid("ui-input: indica --text <%XX> y/o --key back|home|recents|notifications|enter")
+            else -> QueryRequest.UiInput(pkg, view, text, key)
+        }
+    }
 
     private fun noControl(s: String) = s.isNotEmpty() && s.none { it < ' ' || it.code == 127 }
 
@@ -370,6 +429,24 @@ object QueryProtocol {
                 if (!ok || id == null || max == null) null else QueryRequest.NetGet(pkg, sid, id, max)
             }
         }
+        "net-pin" -> if (p.size < 4) null else {
+            val (ok, sid) = sessionOf(p[2])
+            val id = p[3].toLongOrNull()?.takeIf { it > 0 }
+            opts(p, 4, emptySet(), setOf("--off"))?.let { o ->
+                if (!ok || id == null) null else QueryRequest.NetPin(pkg, sid, id, "--off" !in o)
+            }
+        }
+        "net-capture-rule" -> when (p.getOrNull(2)) {
+            "list" -> if (p.size == 3) QueryRequest.NetCaptureRule(pkg, "list") else null
+            "clear" -> when (p.size) {
+                3 -> QueryRequest.NetCaptureRule(pkg, "clear")
+                4 -> decodeTextRaw(p[3], true)?.takeIf { it.length <= 300 && noControl(it) }?.let { QueryRequest.NetCaptureRule(pkg, "clear", it) }
+                else -> null
+            }
+            null -> null
+            else -> if (p.size == 3) decodeTextRaw(p[2], true)?.takeIf { it.isNotBlank() && it.length <= 300 && noControl(it) }
+                ?.let { QueryRequest.NetCaptureRule(pkg, "add", it) } else null
+        }
         "get" -> if (p.size == 3 && TARGET_TOKEN.matches(p[2])) QueryRequest.Get(pkg, p[2]) else null
         "methods" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls ->
             opts(p, 3, emptySet(), setOf("--inherited"))?.let { o -> QueryRequest.Methods(pkg, cls, "--inherited" in o) }
@@ -377,13 +454,13 @@ object QueryProtocol {
         "call" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null else {
             val hasArgs = p.size > 3 && !p[3].startsWith("--")
             val args = if (hasArgs) p[3] else "[]"
-            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new"))?.let { o ->
+            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new", "--pin"))?.let { o ->
                 val on = o["--on"]?.takeIf { ON_REF.matches(it) }
                 val secs = if (o["--timeout"] == null) 5 else o["--timeout"]!!.toIntOrNull()?.takeIf { it in 1..60 }
                 val sig = o["--sig"]?.takeIf { it.length <= 600 && noControl(it) }
                 val newInst = "--on-new" in o
                 if (!args.startsWith("[") || args.length > 3500 || (o["--on"] != null && on == null) || secs == null || (o["--sig"] != null && sig == null)) null
-                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst)
+                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst, "--pin" in o)
             }
         }
         else -> null
@@ -414,7 +491,8 @@ object QueryProtocol {
                 else QueryRequest.Bp(pkg, "set", p[3], sig, line, "--once" in o, "--main" in o, to, cond ?: "")
             }
         "list" -> if (p.size == 3) QueryRequest.Bp(pkg, "list") else null
-        "clear" -> if (p.size == 4) ivId(p[3])?.let { QueryRequest.Bp(pkg, "clear", id = it) } else null
+        "clear" -> if (p.size == 4) (if (p[3] == "all") -1 else ivId(p[3]))?.let { QueryRequest.Bp(pkg, "clear", id = it) } else null
+        "hold" -> if (p.size == 4) parkRef(p[3])?.let { QueryRequest.Bp(pkg, "hold", id = it) } else null
         "resume" -> if (p.size in 4..5) parkRef(p[3])?.let { ref ->
             val mode = when (p.getOrNull(4)) { null -> 0; "into" -> 1; "over" -> 2; "out" -> 3; else -> -1 }
             if (mode < 0) null else QueryRequest.Bp(pkg, "resume", id = ref, mode = mode)
@@ -527,9 +605,9 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "get", "methods", "call")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "net-pin", "net-capture-rule", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file")
 
-    private val STATE_ID = Regex("^[A-Za-z0-9._$%+-]{1,300}$")
+    private val STATE_ID = Regex("^[A-Za-z0-9._$%+@-]{1,300}$")  // `@` para los ids de retorno (Clase.método@return)
 
     /** Id de vigilancia (`Clase.campo` o `Clase.*`): `$` tal cual, el resto con %XX (UTF-8); sin controles. */
     internal fun decodeStateId(t: String): String? = if (STATE_ID.matches(t)) decodeTextRaw(t, true) else null
@@ -540,8 +618,17 @@ object QueryProtocol {
             "state" -> when {
                 p.size == 3 && sess == "list" -> QueryRequest.StateList(pkg)
                 p.size == 3 && sessionOf(sess).first -> QueryRequest.State(pkg, sessionOf(sess).second)
-                (p.size == 4 || (p.size == 5 && p[4] == "--initial")) && sess == "watch" ->
-                    decodeStateId(p[3])?.let { QueryRequest.StateAdd(pkg, it, p.size == 5) }
+                sess == "watch" && p.size in 4..6 -> decodeStateId(p[3])?.let { id ->
+                    // Retorno de un método: watch Clase.método@return [--sig firma]. Campo: watch Clase.campo [--initial] [--full].
+                    if (id.endsWith("@return")) opts(p, 4, setOf("--sig"), emptySet())?.let { o ->
+                        val sig = if ("--sig" in o) (o["--sig"]?.let { decodeTextRaw(it, true) } ?: return@let null) else ""
+                        QueryRequest.StateAdd(pkg, id, false, sig)
+                    } else {
+                        val flags = p.drop(4)
+                        if (flags.any { it != "--initial" && it != "--full" } || flags.distinct().size != flags.size) null
+                        else QueryRequest.StateAdd(pkg, id, "--initial" in flags, full = "--full" in flags)
+                    }
+                }
                 sess == "watch-native" && p.size in 5..7 && NATIVE_SPEC.matches(p[3]) -> p[4].toIntOrNull()?.takeIf { it in 1..4096 }?.let { len ->
                     when {
                         p.size == 5 -> QueryRequest.StateAddNative(pkg, p[3], len, false, 100)
@@ -550,14 +637,25 @@ object QueryProtocol {
                         else -> null
                     }
                 }
+                sess == "from-view" && p.size in 3..6 -> opts(p, 3, setOf("--class"), setOf("--watch"))?.let { o ->
+                    val c = o["--class"]?.let { decodeStateId(it) ?: return null }
+                    QueryRequest.StateFromView(pkg, c, "--watch" in o)
+                }
                 p.size == 4 && sess == "unwatch" -> decodeStateId(p[3])?.let { QueryRequest.StateRemove(pkg, it) }
                 p.size == 4 && sess == "frameworks" -> when (p[3]) { "on" -> QueryRequest.StateFrameworks(pkg, true); "off" -> QueryRequest.StateFrameworks(pkg, false); else -> null }
                 else -> null
             }
+            "state-value" -> if (p.size < 4 || !sessionOf(sess).first) null else p[3].toLongOrNull()?.takeIf { it > 0 }?.let { seq ->
+                opts(p, 4, setOf("--offset", "--limit"), emptySet())?.let { o ->
+                    val offset = if (o["--offset"] == null) 0 else o["--offset"]!!.toIntOrNull()?.takeIf { it >= 0 }
+                    val limit = num(o["--limit"], 4096, 1, 16384)
+                    if (offset == null || limit == null) null else QueryRequest.StateValue(pkg, sessionOf(sess).second, seq, offset, limit)
+                }
+            }
             "state-history" -> if (p.size < 4 || !sessionOf(sess).first) null else decodeStateId(p[3])?.let { id ->
                 opts(p, 4, setOf("--obj", "--after", "--limit"), emptySet())?.let { o ->
                     val obj = o["--obj"]?.toLongOrNull(); val after = o["--after"]?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } } ?: if (o["--after"] == null) 0L else null
-                    val limit = num(o["--limit"], 200, 1, 2000)
+                    val limit = if (o["--limit"]?.toIntOrNull() == 0) null else num(o["--limit"], 200, 1, 2000)
                     if ((o["--obj"] != null && obj == null) || after == null || limit == null) null
                     else QueryRequest.StateHistory(pkg, sessionOf(sess).second, id, obj, after, limit)
                 }
@@ -565,7 +663,7 @@ object QueryProtocol {
             else -> if (p.size < 4 || !sessionOf(sess).first) null else decodeText(p[3])?.let { text ->
                 opts(p, 4, setOf("--after", "--limit"), setOf("--ci"))?.let { o ->
                     val after = o["--after"]?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } } ?: if (o["--after"] == null) 0L else null
-                    val limit = num(o["--limit"], 50, 1, 500)
+                    val limit = if (o["--limit"]?.toIntOrNull() == 0) null else num(o["--limit"], 50, 1, 500)
                     if (after == null || limit == null) null
                     else QueryRequest.StateSearch(pkg, sessionOf(sess).second, text, "--ci" in o, limit, after)
                 }
@@ -613,6 +711,8 @@ object QueryProtocol {
                     if ((o["--tid"] != null && tid == null) || top == null) null else QueryRequest.Profile(pkg, sid, tid, top, "--app" in o)
                 }
             }
+            p[0] == "ui-tap" && p.size >= 2 -> parseUiTap(pkg, p)
+            p[0] == "ui-input" && p.size >= 2 -> parseUiInput(pkg, p)
             p[0] == "taps" && p.size == 3 && sessionOf(p[2]).first -> QueryRequest.Taps(pkg, sessionOf(p[2]).second)
             p[0] == "tap" && p.size == 4 && sessionOf(p[2]).first -> p[3].toIntOrNull()?.takeIf { it >= 0 }?.let { QueryRequest.Tap(pkg, sessionOf(p[2]).second, it) }
             p[0] == "mapping" && p.size == 4 -> {
@@ -628,7 +728,18 @@ object QueryProtocol {
             p[0] == "net-rule" -> parseNetRule(pkg, p)
             p[0] == "native-hook" -> parseNativeHook(pkg, p)
             p[0] == "iv" -> parseIv(pkg, p)
-            p[0] == "state" || p[0] == "state-history" || p[0] == "state-search" -> parseState(pkg, p)
+            p[0] == "prefs" && p.size in 2..3 -> if (p.size == 2) QueryRequest.Prefs(pkg, null)
+                else p[2].takeIf { Regex("^[A-Za-z0-9_.-]{1,200}$").matches(it) }?.let { QueryRequest.Prefs(pkg, it) }
+            p[0] == "read-file" && p.size >= 3 -> decodeTextRaw(p[2], true)?.takeIf { it.length <= 300 }?.let { path ->
+                opts(p, 3, setOf("--offset", "--len", "--enc"), emptySet())?.let { o ->
+                    val off = if (o["--offset"] == null) 0L else o["--offset"]!!.toLongOrNull()?.takeIf { it >= 0 }
+                    val len = num(o["--len"], 4096, 1, 65536)
+                    val enc = o["--enc"] ?: "text"
+                    if (off == null || len == null || enc !in setOf("text", "hex", "base64")) null
+                    else QueryRequest.ReadFile(pkg, path, off, len, enc)
+                }
+            }
+            p[0] == "state" || p[0] == "state-history" || p[0] == "state-search" || p[0] == "state-value" -> parseState(pkg, p)
             else -> parseApi(p[0], pkg, p) ?: parseMemory(p[0], pkg, p)
         }
     }

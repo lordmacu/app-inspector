@@ -49,7 +49,10 @@ object WireDecoder {
                     AgentMessage.NativeLibs(List(n) { NativeLib(b.get().toInt() and 0xFF, str(b), str(b)) })
                 }
                 0x0B -> AgentMessage.AgentCaps(b.int)
-                0x0C -> AgentMessage.ReplyStatus(b.int, u8(b), u32(b), b.long, str(b))
+                0x0C -> {
+                    val reqId = b.int; val status = u8(b); val count = u32(b); val pause = b.long; val msg = str(b)
+                    AgentMessage.ReplyStatus(reqId, status, count, pause, msg, if (b.remaining() >= 4) u32(b) else 0)
+                }
                 0x0D -> {
                     val reqId = b.int; val pause = b.long; val objs = b.long; val bytes = b.long
                     AgentMessage.HeapHistoResult(reqId, pause, objs, bytes, list(b) { HistoRow(str(b), b.long, b.long) })
@@ -97,6 +100,7 @@ object WireDecoder {
                     NativeHit(b.long, u8(b), ByteArray(u8(b).also { if (it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
                 })
                 0x1B -> AgentMessage.NativeHookList(b.int, list(b) { NativeHook(u16(b), b.long, str(b), str(b), b.long) })
+                0x1C -> AgentMessage.HandleBytes(b.int, u8(b), b.long, u32(b), ByteArray(b.int.also { if (it < 0 || it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }

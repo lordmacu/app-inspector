@@ -2,6 +2,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { ops, encIv, unavailableOf } from './ops.js';
 import { LIMITS } from './compact.js';
+import { applyDecoder } from './decoders.js';
 import { query, verifyPeer, runAdb, InspectorError } from './transport.js';
 
 const PAGE = readFileSync(new URL('../public/index.html', import.meta.url)); // una sola página, cargada una vez
@@ -12,7 +13,7 @@ const one = (req) => ({ ops: [{ key: null, req }] });
  * Mapea método + ruta + query a operaciones del Inspector (reusa lib/ops.js). Función pura: no habla con el socket.
  * Devuelve { ops: [{key, req}] } (key null = respuesta directa; varias keys = objeto combinado) o { status, error }.
  */
-export function routeReq(method, pathname, p, { readOnly = false } = {}) {
+export function routeReq(method, pathname, p, { readOnly = false, recipes = null } = {}) {
   const pkg = p.get('pkg');
   const sess = p.get('session') || 'live';
   const r = pathname.split('/').filter(Boolean).slice(1); // tras 'api'
@@ -29,8 +30,10 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
     if (G && r[0] === 'net' && r.length === 2) {
       const id = Number(r[1]);
       if (!Number.isInteger(id) || id <= 0) return { status: 400, error: 'id no válido' };
-      return one(ops.raw(pkg, 'net-get', sess, String(id), '--max-body', String(LIMITS.maxBody)));
+      const maxBody = recipes?.length ? 65536 : LIMITS.maxBody; // con receta pedimos el cuerpo completo para descifrar bien
+      return one(ops.raw(pkg, 'net-get', sess, String(id), '--max-body', String(maxBody)));
     }
+    if (G && r[0] === 'capturerule' && r.length === 1) return one(ops.netCaptureRule(pkg, { action: 'list' }));
     if (G && r[0] === 'trace' && r.length === 1) {
       const after = p.get('after'), limit = p.get('limit');
       return one(ops.raw(pkg, 'trace', sess, ...(after ? ['--after', after] : []), '--limit', String(limit || LIMITS.traceDefault)));
@@ -83,9 +86,18 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       const text = p.get('text'); if (!text) return { status: 400, error: 'falta text' };
       return one(ops.stateSearch(pkg, text, { session: sess, ci: p.get('ci') === '1', after: p.get('after') || undefined, limit: p.get('limit') || undefined }));
     }
+    if (G && r[0] === 'state' && r[1] === 'value') {  // "ver completo": valor por trozos de un evento
+      const seq = p.get('seq'); if (!seq) return { status: 400, error: 'falta seq' };
+      return one(ops.stateValue(pkg, seq, { session: sess, offset: p.get('offset') || undefined, limit: p.get('limit') || undefined }));
+    }
+    if (G && r[0] === 'read' && r.length === 1) {  // "descargar"/leer un handle grande por trozos (el front ensambla los base64)
+      const handle = p.get('handle'); if (!handle) return { status: 400, error: 'falta handle' };
+      return one(ops.read(pkg, handle, { offset: p.get('offset') || undefined, len: p.get('len') || undefined, enc: p.get('enc') || undefined }));
+    }
     if (P && r[0] === 'state' && (r[1] === 'watch' || r[1] === 'unwatch')) {
       if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
-      if (r[1] === 'watch') { const t = p.get('target'); if (!t) return { status: 400, error: 'falta target' }; return one(ops.stateWatch(pkg, t, { initial: p.get('initial') === '1' })); }
+      if (r[1] === 'watch') { const t = p.get('target'); if (!t) return { status: 400, error: 'falta target' };
+        return one(ops.stateWatch(pkg, t, t.endsWith('@return') ? { sig: p.get('sig') || undefined } : { initial: p.get('initial') === '1', full: p.get('full') === '1' })); }
       const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
       return one(ops.stateUnwatch(pkg, id));
     }
@@ -149,6 +161,17 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       }
       if (r[0] === 'bp' && r[1] === 'clear') return one(ops.raw(pkg, 'bp', 'clear', need('id')));
     }
+    // retención de red: fijar una petición o gestionar reglas de captura por URL
+    if (P && r[0] === 'netpin' && r.length === 1) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
+      return one(ops.netPin(pkg, id, { session: sess, off: p.get('off') === '1' }));
+    }
+    if (P && r[0] === 'capturerule' && r.length === 1) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      const action = p.get('action') === 'clear' ? 'clear' : 'add';
+      return one(ops.netCaptureRule(pkg, { action, pattern: p.get('pattern') || undefined }));
+    }
     return { status: 404, error: 'ruta desconocida' };
   } catch (e) {
     if (e instanceof InspectorError) return { status: e.code === 2 ? 400 : 502, error: e.message };
@@ -181,7 +204,7 @@ export function trusted(method, headers, port) {
   return method === 'GET' || headers['x-inspector'] === '1';
 }
 
-export function startWeb({ serial, getSerial = async () => serial, readOnly = false, verify = true, port = 0, host = '127.0.0.1' } = {}) {
+export function startWeb({ serial, getSerial = async () => serial, readOnly = false, verify = true, recipes = null, port = 0, host = '127.0.0.1' } = {}) {
   const server = http.createServer(async (rq, rs) => {
     try {
       if (!trusted(rq.method, rq.headers, server.address().port)) return json(rs, 403, { error: 'origen no permitido' });
@@ -213,9 +236,14 @@ export function startWeb({ serial, getSerial = async () => serial, readOnly = fa
         return json(rs, 200, out);
       }
       if (u.pathname.startsWith('/api/')) {
-        const routed = routeReq(rq.method, u.pathname, u.searchParams, { readOnly });
+        const routed = routeReq(rq.method, u.pathname, u.searchParams, { readOnly, recipes });
         if (routed.error) return json(rs, routed.status, { error: routed.error });
-        if (routed.ops.length === 1 && routed.ops[0].key === null) return json(rs, 200, await ask(serial, verify, routed.ops[0].req));
+        if (routed.ops.length === 1 && routed.ops[0].key === null) {
+          const req = routed.ops[0].req;
+          const out = await ask(serial, verify, req);
+          // detalle de red: si hay receta que case la URL, añade el cuerpo descifrado (decoded/decoder/error)
+          return json(rs, 200, recipes?.length && req.line.startsWith('net-get ') ? applyDecoder(out, recipes, { maxBody: LIMITS.maxBody }) : out);
+        }
         const out = {};
         for (const { key, req } of routed.ops) {
           try { out[key] = await ask(serial, verify, req); }

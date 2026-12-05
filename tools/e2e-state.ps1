@@ -6,10 +6,10 @@
 #  (4) reconexion: app-reconnect al agente vivo + escenario con n=20 -> sesion nueva (contador 20, token 3); la vieja conserva 10000 y 3; sin cortes a mitad de corrida (ver comentario).
 #  (5) state list: todas activas.
 #  (6) inspector call Config.fijar (hilo inspector-call y --on-main): modo nuevo con escritor Config.fijar (I6).
-#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.flow 4 cambios con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
+#  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.list (ListAdapter.submitList x3: tamanos 1, 3, 5), state.flow 4 cambios (updateState, sin keep) con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5 y mutableIntStateOf 7; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
 # Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
-param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3)][int]$Fase = 1, [switch]$Hw)
+param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3,4)][int]$Fase = 1, [switch]$Hw)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -18,7 +18,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $insp = 'com.lordmacu.inspector'
 $pkg = 'com.lordmacu.fixture'
 $E = 'com.lordmacu.fixture.estado'
-$owner = switch ($Fase) { 2 { 't19' } 3 { 't24' } default { 't15' } }
+$owner = switch ($Fase) { 2 { 't19' } 3 { 't24' } 4 { 'r2b' } default { 't15' } }
 $res = [ordered]@{}
 $leased = $false
 $script:NativeId = $null
@@ -78,7 +78,7 @@ function StartScenario([string]$extra, [string]$sc = 'estado', [string]$done = '
 function WaitFrameworks([int]$secs = 60) {
     for ($t = 0; $t -lt $secs; $t++) {
         $l = Json (Ctl @('state', $pkg, 'list'))
-        if ($null -ne $l -and $l.live -and "$($l.frameworksStatus)" -match '^Contenedores:' -and "$($l.frameworksStatus)" -notmatch 'apagados') { return $true }
+        if ($null -ne $l -and $l.live -and "$($l.frameworksStatus)" -match '^Contenedores: \d+ instalado') { return $true }
         Start-Sleep -Seconds 1
     }
     return $false
@@ -118,6 +118,42 @@ function Fase3 {
     if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+$' }).Count -ge 40) }
 }
 
+# Fase 4 (Task B): vigilar el valor que DEVUELVE un método (watch Clase.método@return). Repo.cargar devuelve String y
+# Repo.leerBytes devuelve byte[]; el escenario los llama N=20 veces desde RetornoScenario.correr (el escritor real).
+function Fase4 {
+    Sh "am force-stop $pkg" | Out-Null
+    # La sesión viva puede tardar un instante en darse por caída tras el force-stop: espera a que `list` deje de estar viva
+    # para que el `watch` previo al lanzamiento se guarde (applied relaunch) en vez de intentarse contra una conexión muerta.
+    for ($t = 0; $t -lt 15; $t++) { $l = Json (Ctl @('state', $pkg, 'list')); if ($null -eq $l -or -not $l.live) { break }; Start-Sleep -Seconds 1 }
+    $ids = @("$E.Repo.cargar@return", "$E.Repo.leerBytes@return")
+    $applied = $true
+    foreach ($id in $ids) { $r = Show "state watch $id" (Ctl @('state', $pkg, 'watch', $id)); if ($r -notmatch '"applied":"relaunch"') { $applied = $false } }
+    $res['(1) watch de 2 retornos antes de lanzar -> applied relaunch'] = $applied
+    $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
+    $res['(2) app-launch'] = ($r -match '"started":true')
+    $res['(2) escenario estado-retorno'] = (StartScenario '--ei n 20' 'estado-retorno' 'estado retorno listo')
+    $cg = $null; $lb = $null
+    for ($t = 0; $t -lt 25; $t++) {
+        $live = Live; $cg = Obj $live "$E.Repo.cargar@return"; $lb = Obj $live "$E.Repo.leerBytes@return"
+        if ($null -ne $cg -and [long]$cg.changes -ge 20 -and $null -ne $lb -and [long]$lb.changes -ge 20) { break }
+        Start-Sleep -Seconds 1
+    }
+    Write-Host ("live: cargar=$($cg | ConvertTo-Json -Compress) leerBytes=$($lb | ConvertTo-Json -Compress)")
+    $res['(2) cargar@return vale "ret-19" con 20 cambios (String devuelto)'] = ($null -ne $cg -and $cg.value -eq '"ret-19"' -and [long]$cg.changes -eq 20)
+    $res['(2) leerBytes@return vale 13000000 con 20 cambios (byte[] devuelto en hex)'] = ($null -ne $lb -and "$($lb.value)".Trim('"') -eq '13000000' -and [long]$lb.changes -eq 20)
+    # El escritor es el llamador real (RetornoScenario.correr), no la propia clase Repo (regla de la Task 1). Con mapping puede venir como lista (ambiguo).
+    $res['(2) escritor de cargar@return incluye RetornoScenario.correr [Task 1]'] = ($null -ne $cg -and "$($cg.writer)" -like "*$E.RetornoScenario.correr*")
+    $h = Json (Show 'state-history cargar@return' (Ctl @('state-history', $pkg, 'live', "$E.Repo.cargar@return")))
+    $res['(3) historial de cargar@return: 20 filas, última "ret-19"'] = ($null -ne $h -and @($h.rows).Count -ge 1 -and $h.rows[-1].value -eq '"ret-19"')
+    $s = Json (Show 'state-search ret-1' (Ctl @('state-search', $pkg, 'live', 'ret-1')))
+    $res['(3) search ret-1 -> alguna coincidencia en cargar@return'] = ($null -ne $s -and @($s.matches).Count -ge 1)
+    $l = Json (Show 'state list' (Ctl @('state', $pkg, 'list')))
+    $res['(5) state list: 2 vigilancias de retorno, todas activas'] = (@($l.watches | Where-Object { $_.id -like '*@return' }).Count -eq 2 -and @($l.watches | Where-Object { $_.id -like '*@return' -and $_.status -ne 'activa' }).Count -eq 0)
+    # Alta en vivo (HOOKS_ADD): vigilar un tercer retorno ya conectado -> applied now.
+    $r = Show 'state watch leerBytes@return en vivo (otra vez)' (Ctl @('state', $pkg, 'watch', "$E.Repo.leerBytes@return"))
+    $res['(6) alta en vivo de un retorno -> applied now (HOOKS_ADD)'] = ($r -match '"applied":"now"')
+}
+
 try {
     if (-not $Serial) {
         $leased = $true
@@ -149,7 +185,8 @@ try {
     # (1) vigilar antes de lanzar (nombres reales; el agente recibe los ofuscados)
     Sh "am force-stop $pkg" | Out-Null
     $ids = @()
-    if ($Fase -eq 3) { Fase3 }
+    if ($Fase -eq 4) { Fase4 }
+    elseif ($Fase -eq 3) { Fase3 }
     elseif ($Fase -eq 2) {
         $ids = @()
         Sh "am force-stop $pkg" | Out-Null
@@ -168,17 +205,31 @@ try {
         $res['(2) escenario estado-contenedores'] = (StartScenario '' 'estado-contenedores' 'estado contenedores listo')
         $fl = $null
         for ($t = 0; $t -lt 20; $t++) {
-            $live = Live; $fl = ObjVal $live 'state.flow' '4'; $cm = ObjVal $live 'state.compose' '5'
-            if ($null -ne $fl -and [long]$fl.changes -ge 4 -and $null -ne $cm) { break }
+            $live = Live; $fl = ObjVal $live 'state.flow' '4'; $cm = ObjVal $live 'state.compose' '5'; $ci = ObjVal $live 'state.compose' '7'
+            if ($null -ne $fl -and [long]$fl.changes -ge 4 -and $null -ne $cm -and $null -ne $ci) { break }
             Start-Sleep -Seconds 1
         }
         $lp = ObjVal $live 'state.livedata.post' '"lv-1"'; $lv = ObjVal $live 'state.livedata' '"lv-2"'
-        Write-Host ("live: flow=$($fl | ConvertTo-Json -Compress) post=$($lp | ConvertTo-Json -Compress) lv=$($lv | ConvertTo-Json -Compress) compose=$($cm | ConvertTo-Json -Compress)")
+        Write-Host ("live: flow=$($fl | ConvertTo-Json -Compress) post=$($lp | ConvertTo-Json -Compress) lv=$($lv | ConvertTo-Json -Compress) compose=$($cm | ConvertTo-Json -Compress) int=$($ci | ConvertTo-Json -Compress)")
+        Write-Host ("state.flow valores: " + ((@(@($live.watches) | Where-Object { $_.id -eq 'state.flow' } | ForEach-Object { $_.objects }) | ForEach-Object { "$($_.value)" }) -join ' | '))
+        # Sin regla keep para compareAndSet: los 4 cambios (3 `value =` y el `update {}`) llegan por StateFlowImpl.updateState.
         $res['(3) state.flow vale 4 con 4 cambios'] = ($null -ne $fl -and $fl.value -eq '4' -and [long]$fl.changes -eq 4)
-        $res['(3) escritor de state.flow incluye EstadoScenario.runContenedores (llamador real; con mapping puede venir como lista (ambiguo))'] = ($null -ne $fl -and "$($fl.writer)" -like "*$E.EstadoScenario.runContenedores*")
+        # Necesita el escritor de la Task 1 (primer marco de otra clase que updateState): con el marco 1 sale el interior de StateFlowImpl.
+        $res['(3) escritor del update {} de state.flow incluye EstadoScenario.runContenedores (llamador real; con mapping puede venir como lista (ambiguo)) [Task 1]'] = ($null -ne $fl -and "$($fl.writer)" -like "*$E.EstadoScenario.runContenedores*")
         $res['(3) state.livedata.post vale "lv-1"'] = ($null -ne $lp -and $lp.value -eq '"lv-1"')
         $res['(3) state.livedata vale "lv-2"'] = ($null -ne $lv -and $lv.value -eq '"lv-2"')
         $res['(3) state.compose vale 5'] = ($null -ne $cm -and $cm.value -eq '5')
+        $res['(3) state.compose de mutableIntStateOf vale 7 (holder primitivo)'] = ($null -ne $ci -and $ci.value -eq '7')
+        # (3b) Task D: ListAdapter.submitList 3 veces con listas de 1, 3 y 5 elementos -> 3 cambios con esos tamanos y el objeto lista
+        $lh = $null
+        for ($t = 0; $t -lt 15; $t++) { $lh = Json (Ctl @('state-history', $pkg, 'live', 'state.list')); if ($null -ne $lh -and @($lh.rows).Count -ge 3) { break }; Start-Sleep -Seconds 1 }
+        $lrows = @($lh.rows)
+        Write-Host ("state.list historial: " + (($lrows | ForEach-Object { "$($_.value) [$($_.writer)]" }) -join ' | '))
+        $res['(3b) state.list: 3 cambios con tamanos 1, 3, 5 (List(size=N) + ArrayList@hash)'] = ($lrows.Count -eq 3 -and (($lrows | ForEach-Object { "$($_.value)" }) -join '|') -match '^List\(size=1\) .*ArrayList@\w+\|List\(size=3\) .*\|List\(size=5\) ')
+        $res['(3b) escritor de state.list = EstadoScenario.runContenedores (app, no androidx)'] = ($lrows.Count -ge 1 -and "$($lrows[0].writer)" -like "*$E.EstadoScenario.runContenedores*")
+        $lobj = if ($lrows.Count -ge 3) { "$($lrows[2].value)" -replace '^List\(size=\d+\) ', '' } else { '' }
+        $r = Show 'object de la lista (--from 0)' (Ctl @('object', $pkg, $lobj, '--from', '0'))
+        $res['(3b) object <lista> abre sus elementos'] = ($r -notmatch '^err' -and $r -match '"class":"java.util.ArrayList"' -and $r -match '"name":"size"')
 
         # (4) quien lo tiene: referrers del objeto del flow (memoria)
         $r = Show 'referrers del state.flow' (Ctl @('referrers', $pkg, "$($fl.obj)"))
@@ -200,7 +251,7 @@ try {
         $f6 = $null
         for ($t = 0; $t -lt 10 -and $null -eq $f6; $t++) { $f6 = ObjVal (Live) 'state.flow' '"fx-call"'; if ($null -eq $f6) { Start-Sleep -Seconds 1 } }
         Write-Host ("flow tras call: " + ($f6 | ConvertTo-Json -Compress))
-        $res['(6) call Config.fijar("fx-call") -> state.flow "fx-call" con escritor Config.fijar'] = ($r -notmatch '^err' -and $null -ne $f6 -and "$($f6.writer)" -like '*Config.fijar*')
+        $res['(6) call Config.fijar("fx-call") -> state.flow "fx-call" con escritor Config.fijar [Task 1]'] = ($r -notmatch '^err' -and $null -ne $f6 -and "$($f6.writer)" -like '*Config.fijar*')
         [void](Ctl @('state', $pkg, 'frameworks', 'off'))  # se deja como estaba: contenedores apagados
     }
     else {
@@ -241,8 +292,11 @@ try {
     $hm = Json (Ctl @('state-history', $pkg, 'live', "$E.Config.modo"))
     $res['(3) historial de modo: null->"" (clinit), ""->"fx-app" (escritura temprana), "fx-app"->"fx-estado"'] = ((@($hm.rows | ForEach-Object { "$($_.prev)|$($_.value)" }) -join ',') -eq '|"",""|"fx-app","fx-app"|"fx-estado"')
     # El mapping ofusca de verdad (si R8 dejara de renombrar, "ids con nombres reales" pasaria en vacio).
-    $mline = @(Get-Content "$root\fixture\build\outputs\mapping\release\mapping.txt" | Where-Object { $_.StartsWith("$E.Sesion -> ") }) | Select-Object -First 1
-    $res['(3) mapping.txt ofusca Sesion (nombre distinto del real)'] = ($null -ne $mline -and $mline -ne "$E.Sesion -> $E.Sesion:")
+    $mapPath = "$root\fixture\build\outputs\mapping\release\mapping.txt"
+    if (Test-Path $mapPath) {
+        $mline = @(Get-Content $mapPath | Where-Object { $_.StartsWith("$E.Sesion -> ") }) | Select-Object -First 1
+        $res['(3) mapping.txt ofusca Sesion (nombre distinto del real)'] = ($null -ne $mline -and $mline -ne "$E.Sesion -> $E.Sesion:")
+    } else { Write-Host 'mapping.txt no existe (-NoPrepare sin build previo): se salta el assert de ofuscacion' }
     $h = Json (Show 'state-history token' (Ctl @('state-history', $pkg, 'live', "$E.Sesion.token")))
     $vals = @($h.rows | ForEach-Object { "$($_.prev)|$($_.value)" })
     $res['(3) historial de token: null->tok-0, tok-0->tok-1, tok-1->tok-2'] = (($vals -join ',') -eq '|"tok-0","tok-0"|"tok-1","tok-1"|"tok-2"') -and ($null -eq $h.rows[0].prev)

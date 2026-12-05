@@ -37,7 +37,8 @@ struct MemCmd {
 bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out);
 
 // Tramas completas (begin/end incluidos), salvo beginHeapObject.
-void writeReplyStatus(WireWriter&, uint32_t reqId, uint8_t status, uint32_t count, uint64_t pauseNs, std::string_view msg);
+// cursor != 0 añade una cola u32 (scannedTo de un recorrido recortado); 0 = sin cola, la trama de siempre.
+void writeReplyStatus(WireWriter&, uint32_t reqId, uint8_t status, uint32_t count, uint64_t pauseNs, std::string_view msg, uint32_t cursor = 0);
 void writeAgentCaps(WireWriter&, uint32_t bits);
 // HEAP_OBJECT: begin + cabecera; cada campo = nombre, tipo y luego el value con el escritor de siempre; end() al final.
 void beginHeapObject(WireWriter&, uint32_t reqId, uint64_t handle, std::string_view sig, uint32_t hash, uint64_t size,

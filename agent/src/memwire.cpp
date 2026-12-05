@@ -52,6 +52,7 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     case CMD_ALLOC_STOP: ok = true; break;
     case CMD_MODULES: ok = true; break;
     case CMD_NATIVE_READ: ok = r.u64(out.handle) && r.u32(out.max); break;  // handle = direccion, max = largo
+    case CMD_HANDLE_READ: ok = r.u64(out.handle) && r.u32(out.from) && r.u32(out.max); break;  // from = offset, max = len
     case CMD_NATIVE_FIND: {
       uint16_t m = 0, len = 0;
       ok = r.u16(m) && r.str(out.classSig, 128) && r.u16(len) && len >= 1 && len <= kMaxTextPattern && len <= n - r.off;  // classSig = modulo
@@ -67,13 +68,16 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     }
     case CMD_NATIVE_HOOK_CLEAR: ok = r.u16(out.top); break;  // top = id (0xFFFF = todos)
     case CMD_NATIVE_HOOK_LIST: ok = true; break;
+    case CMD_PIN: ok = r.u8(out.flags) && r.u64(out.handle) && out.flags >= 1 && out.flags <= 3 && (out.flags == 3 || out.handle != 0); break;
     default: break;
   }
   return ok && r.off == n;
 }
 
-void writeReplyStatus(WireWriter& w, uint32_t reqId, uint8_t status, uint32_t count, uint64_t pauseNs, std::string_view msg) {
-  w.begin(MSG_REPLY_STATUS); w.u32(reqId); w.u8(status); w.u32(count); w.u64(pauseNs); w.str(msg); w.end();
+void writeReplyStatus(WireWriter& w, uint32_t reqId, uint8_t status, uint32_t count, uint64_t pauseNs, std::string_view msg, uint32_t cursor) {
+  w.begin(MSG_REPLY_STATUS); w.u32(reqId); w.u8(status); w.u32(count); w.u64(pauseNs); w.str(msg);
+  if (cursor) w.u32(cursor);
+  w.end();
 }
 
 void writeAgentCaps(WireWriter& w, uint32_t bits) { w.begin(MSG_AGENT_CAPS); w.u32(bits); w.end(); }

@@ -43,3 +43,14 @@ TEST_CASE("cada primitivo exige su kind") {
   CHECK_FALSE(argsMatch(sig({JType::Float}), {iv(IV_DOUBLE)}, err));
   CHECK_FALSE(argsMatch(sig({JType::Char}), {iv(IV_INT)}, err));
 }
+
+TEST_CASE("arreglos literales solo van a parametros de arreglo") {
+  std::string err;
+  for (uint8_t k : {IV_BYTES, IV_INTS, IV_LONGS, IV_STRINGS}) {
+    CHECK(argsMatch(sig({JType::Array}), {iv(k)}, err));
+    CHECK_FALSE(argsMatch(sig({JType::Object}), {iv(k)}, err));
+    CHECK_FALSE(argsMatch(sig({JType::Int}), {iv(k)}, err));
+  }
+  argsMatch(sig({JType::Object}), {iv(IV_BYTES)}, err);
+  CHECK(err.find("byte[]") != std::string::npos);
+}
