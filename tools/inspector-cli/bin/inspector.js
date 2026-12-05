@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { safeOutPath, writeNew, ops, launchAndWait, readToFile, unavailableOf, withSearchHint } from '../lib/ops.js';
+import { safeOutPath, writeNew, ops, launchAndWait, readToFile, unavailableOf, withSearchHint, withHeapHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
@@ -178,7 +178,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     else if (r.parts) {
       result = {};
       for (const [k, pr] of Object.entries(r.parts)) {
-        try { result[k] = await ask(pr, serial); }
+        try { result[k] = await ask(pr, serial); if (k === 'heap') result[k] = withHeapHint(result[k], a.o.after); }  // como el MCP: pista y noProgress
         catch (e) { const u = unavailableOf(e, pr.line); if (u) result[k] = u; else throw e; }
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));

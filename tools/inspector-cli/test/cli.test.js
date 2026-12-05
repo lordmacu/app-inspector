@@ -151,6 +151,16 @@ test('find-value por defecto da origin, heap y captures; lo no soportado es unav
   } finally { srv.unsupported.delete('heap-text'); srv.unsupported.delete('captures'); }
 });
 
+test('find-value heap: la CLI da la pista de seguir y noProgress como el MCP (M12)', async () => {
+  try {
+    srv.dyn = (cmd) => (cmd === 'heap-text' ? JSON.stringify({ total: 0, truncated: true, hits: [], scannedTo: 3000 }) : undefined);
+    let r = JSON.parse((await run(NV, 'find-value', PKG, 'x', '--where', 'heap')).out);
+    assert.match(r.heap.hint, /after=3000/);
+    r = JSON.parse((await run(NV, 'find-value', PKG, 'x', '--where', 'heap', '--after', '3000')).out);
+    assert.equal(r.heap.noProgress, true);
+  } finally { srv.dyn = undefined; }
+});
+
 test('verificación del par: coincide; no coincide (3) sin mandar el pedido real; --no-verify-peer', async () => {
   let r = await run('apps');
   assert.equal(r.code, 0);
