@@ -694,7 +694,7 @@ native-hook <pkg> list
 native-hook <pkg> clear <id|all>
 ```
 
-- `--dump`: registros a volcar: `REG`, `REG:bytes` o `REG->+OFF[->+OFF...]:bytes` (hasta 4 saltos; `x2->+0xc10:256` lee `[x2+0xc10]` y vuelca 256 B), deref ≤ 8192 B, evento ≤ 16 KiB con recorte `...+N`. `x0..x30`, `sp`, `pc` (inline y `--hw`). En PowerShell cita el valor: `--dump 'x0:256,x24'`. Gramática completa en [`hooks-nativos.md`](hooks-nativos.md).
+- `--dump`: registros a volcar: `REG`, `REG:bytes` o `REG->+OFF[=>+OFF...]:bytes` (hasta 4 saltos; cada salto lee el valor actual y suma OFF: `->` lee 8 B, `=>` lee 4 B = ref de ART; `x2=>+12:256` = slot → objeto → datos de un `byte[]`, verifícalo en el dispositivo), deref ≤ 8192 B, evento ≤ 16 KiB con recorte `...+N`. `x0..x30`, `sp`, `pc` (inline y `--hw`). En PowerShell cita el valor: `--dump 'x0:256,x24'`. Gramática completa en [`hooks-nativos.md`](hooks-nativos.md).
 - `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper). Sin él, inline-hook (rápido pero detectable).
 - Hw: hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU). Varios `--hw` (unos 6, según la CPU) + `events --category nhook` por timestamp = traza nativa ordenada.
 

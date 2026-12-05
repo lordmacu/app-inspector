@@ -91,7 +91,7 @@ std::string formatDumpSpec(const std::vector<DumpReg>& spec) {
     if (dr.reg == 31) out += "sp";
     else if (dr.reg == 32) out += "pc";
     else { std::snprintf(b, sizeof b, "x%u", dr.reg); out += b; }
-    for (int64_t h : dr.hops) { std::snprintf(b, sizeof b, "->+0x%llx", static_cast<unsigned long long>(h)); out += b; }
+    for (const DumpHop& h : dr.hops) { std::snprintf(b, sizeof b, "%s+0x%llx", h.w == 4 ? "=>" : "->", static_cast<unsigned long long>(h.off)); out += b; }
     if (dr.bytes) { std::snprintf(b, sizeof b, ":%u", dr.bytes); out += b; }
   }
   return out;
@@ -111,7 +111,11 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     pos = (comma == std::string_view::npos ? s.size() : comma) + 1;
     size_t colon = tok.find(':');
     std::string_view head = tok.substr(0, colon);
-    size_t arrow = head.find("->");
+    auto nextArrow = [](std::string_view t, size_t from) {  // primera "->" o "=>" desde `from`
+      for (size_t i = from; i + 1 < t.size(); i++) if (t[i + 1] == '>' && (t[i] == '-' || t[i] == '=')) return i;
+      return std::string_view::npos;
+    };
+    size_t arrow = nextArrow(head, 0);
     std::string_view regS = head.substr(0, arrow);
     const char* rangeMsg = maxReg > kNhookMaxReg ? "registro fuera de rango (x0..x30, sp, pc)" : "registro fuera de rango (x0..x7)";
     uint8_t reg = 0;
@@ -126,13 +130,14 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
       if (v > maxReg || v > 30) { err = rangeMsg; return false; }
       reg = static_cast<uint8_t>(v);
     }
-    std::vector<int64_t> hops;
+    std::vector<DumpHop> hops;
     if (arrow != std::string_view::npos) {
-      if (colon == std::string_view::npos) { err = "la flecha -> necesita :bytes al final (x2->+0xc10:256)"; return false; }
+      if (colon == std::string_view::npos) { err = "la flecha -> o => necesita :bytes al final (x2->+0xc10:256)"; return false; }
       std::string_view rest = head.substr(arrow);
-      while (!rest.empty()) {  // rest empieza siempre en "->"
+      while (!rest.empty()) {  // rest empieza siempre en "->" o "=>"
+        uint8_t w = rest[0] == '=' ? 4 : 8;
         rest.remove_prefix(2);
-        size_t nx = rest.find("->");
+        size_t nx = nextArrow(rest, 0);
         std::string_view h = rest.substr(0, nx);
         rest = nx == std::string_view::npos ? std::string_view() : rest.substr(nx);
         if (h.empty()) { err = "salto vacío tras la flecha (usa ->+OFFSET)"; return false; }
@@ -143,7 +148,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
         else if (ok && h.size() <= 19) { for (char c : h.substr(1)) { if (c < '0' || c > '9') { ok = false; break; } v = v * 10 + (c - '0'); } }
         else ok = false;
         if (!ok || v > INT64_MAX) { err = "offset de salto no numérico (usa +0xHEX o +decimal)"; return false; }
-        hops.push_back(static_cast<int64_t>(v));
+        hops.push_back({static_cast<int64_t>(v), w});
       }
     }
     uint16_t bytes = 0;
@@ -155,6 +160,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
       if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 8192 bytes"; return false; }
       bytes = static_cast<uint16_t>(b);
     }
+    if (!hops.empty() && bytes == 0) { err = "con saltos hace falta :bytes mayor que 0 (x2->+8:16)"; return false; }
     out.push_back({reg, std::move(hops), bytes});
     if (out.size() > 32) { err = "demasiados registros"; return false; }
     if (comma == std::string_view::npos) break;
@@ -187,10 +193,10 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
     if (dr.bytes == 0) continue;
     uint64_t a = it.v;
     bool ok = true;
-    for (int64_t off : dr.hops) {
-      uint64_t p = 0;
-      if (readMem(a + static_cast<uint64_t>(off), reinterpret_cast<uint8_t*>(&p), 8) < 8) { ok = false; break; }
-      a = p;
+    for (const DumpHop& hp : dr.hops) {  // deref del valor actual (8 o 4 B, cero-extendido) y luego + OFF
+      uint64_t p = 0;  // little-endian: los w bajos de p son lo leido
+      if (readMem(a, reinterpret_cast<uint8_t*>(&p), hp.w) < hp.w) { ok = false; break; }
+      a = p + static_cast<uint64_t>(hp.off);
     }
     // Presupuesto antes de leer: si el deref entero no cabe, solo se leen (y emiten) `keep` bytes y el resto va a la marca.
     size_t want = dr.bytes, avail = budget + kMark, keep = want;

@@ -16,19 +16,19 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
 - `--dump` = qué registros volcar y qué leer de cada uno. Sin `--dump` se vuelcan `x0..x7` sin deref. Gramática (separados por coma; la fuente es `parseDumpSpec` en `agent/src/nativehookspec.cpp`):
   - `REG`: solo el valor del registro. `REG` = `x0..x7` (inline) o `x0..x30`, `sp`, `pc` (inline y `--hw`).
   - `REG:bytes`: valor + `bytes` leídos en la dirección que contiene el registro.
-  - `REG->+OFF[->+OFF...]:bytes`: deref encadenado. Cada `->+OFF` lee 8 bytes en (valor actual + OFF) y ese puntero pasa a ser el valor; `:bytes` lee en el valor tras el último salto. `OFF` es `+0xHEX` o `+N` decimal; máx. **4 saltos**; con flechas `:bytes` es obligatorio.
-  - Ejemplos: `x0:32,x1:16` · `x2->+0xc10:256` (lee el puntero en `[x2+0xc10]` y vuelca 256 B de ahí) · `x1->+0x8->+0x10:64` (dos saltos) · `x0:256,x24` (deref de x0 y el escalar de x24).
-  - **Ref JNI a `byte[]`:** el registro (p. ej. `x2` en una función `JNIEnv*, jobject, jbyteArray`) lleva una ref, no el puntero a los datos. Apunta la cadena al puntero crudo del array con los saltos que correspondan a tu runtime (`x2->+OFF:64`, con `OFF` el desplazamiento del puntero de datos dentro del objeto). Si la cadena no basta, un helper de jarray / `GetByteArrayElements` queda como posible Ronda 5.
+  - `REG->+OFF[=>+OFF...]:bytes`: deref encadenado. Cada salto **lee el valor actual** como puntero y **luego le suma OFF**; ese resultado es el nuevo valor. `:bytes` lee en el valor tras el último salto. `->` lee 8 bytes (puntero nativo de 64 bits); `=>` lee 4 bytes y los cero-extiende (referencia comprimida de ART: las refs de heap —handles JNI, `StackReference`, campos, elementos de arreglo— son de 32 bits y leer 8 mete basura en la mitad alta). Se pueden mezclar. `OFF` es `+0xHEX` o `+N` decimal; máx. **4 saltos en total**; con saltos `:bytes` es obligatorio y mayor que 0 (`x2->+8:0` se rechaza).
+  - Ejemplos: `x0:32,x1:16` · `x0->+12->+0:64` (`p = *(u64*)x0 + 12; q = *(u64*)p + 0`; vuelca 64 B en `q`) · `x2->+0x10:256` · `x2=>+0x10->+0:32` (mezcla) · `x0:256,x24` (deref de x0 y el escalar de x24).
+  - **Ref JNI a `byte[]`:** `x2=>+12:256`. `x2` apunta a un slot; el slot tiene la referencia (32 bits) al objeto del heap; `+12` son los datos del `byte[]` (en ART arm64: cabecera de objeto 8 B + `length` 4 B). **Verifícalo en el dispositivo** antes de fiarte del offset. Para punteros nativos de 64 bits usa `->`. Si la cadena no basta, un helper de jarray / `GetByteArrayElements` queda como posible Ronda 5.
   - **Topes:** `bytes` 1..**8192** por deref; el evento completo ≤ **16 KiB**. Los escalares de todos los registros se reservan primero; lo que no cabe de un deref se recorta y acaba en `...+N]` (N = bytes omitidos). El MCP ya no recorta el texto de los eventos `nhook` a 512 caracteres (sí el tope total de la respuesta, ~24 KB).
   - **Se resuelve dentro del gancho**, antes de cualquier GC y sin `native_read` externo. Un salto o lectura a memoria no mapeada sale como `=[?]` y no se sigue.
-  - **Nombre del evento:** cada armado de una ranura estrena id de cable y, con `--dump`, el gancho se llama `nhook#N <desc> [<dump>]` (p. ej. `nhook#0 libx.so+0x1f0 [x2->+0xc10:256]`); un evento del armado anterior conserva su nombre viejo y no se mezcla con la config nueva.
-  - **PowerShell:** cita el valor (`--dump 'x0:256,x24'`) o la coma lo parte en dos argumentos. Por `tools/ctl.ps1` el `--dump` viaja codificado `%XX` (por el `>` de la flecha).
+  - **Nombre del evento:** cada armado de una ranura estrena id de cable y, con `--dump`, el gancho se llama `nhook#N <desc> [<dump>]` (p. ej. `nhook#0 libx.so+0x1f0 [x2=>+12:256]`); un evento del armado anterior conserva su nombre viejo y no se mezcla con la config nueva.
+  - **PowerShell:** cita el valor (`--dump 'x0:256,x24'`) o la coma lo parte en dos argumentos. Por `tools/ctl.ps1` el `--dump` viaja codificado `%XX` (por el `>` y el `=` de las flechas).
 - `--max-hits` (por defecto 1): si el patrón casa en **más** de `n` sitios, **no** engancha y responde cuántas coincidencias hay (ambiguo); afina el patrón o sube `--max-hits`.
 - Devuelve `{sessionId, id, address:"0x..", where:"módulo+0xoff", category:"nhook"}`. `id` es la ranura (0..7).
 
 ### `native-hook list` — ver los ganchos
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> list` · **MCP:** `inspector_native_hook({ pkg, action:"list" })`
-- Devuelve `{sessionId, hooks:[{id, address, where, dump, hits}]}` (`hits` = disparos acumulados; `dump` con sus saltos tal como se pidió, p. ej. `x2->+0xc10:256`).
+- Devuelve `{sessionId, hooks:[{id, address, where, dump, hits}]}` (`hits` = disparos acumulados; `dump` con sus saltos tal como se pidió, p. ej. `x2=>+12:256`).
 
 ### `native-hook clear` — desenganchar
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> clear <id|all>` · **MCP:** `inspector_native_hook({ pkg, action:"clear", id })`

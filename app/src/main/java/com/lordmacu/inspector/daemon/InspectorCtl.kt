@@ -102,7 +102,7 @@ object InspectorCtl {
         a.mapIndexed { i, t ->
             if (i > 0 && a[i - 1] == "--dump") pctDecode(t).also {
                 // tras decodificar debe seguir la gramática del dump: un %20 o %0A añadiría argumentos o cortaría la línea
-                require(com.lordmacu.inspector.query.QueryProtocol.DUMP_SPEC.matches(it)) { "el valor de --dump no es válido (usa x0:32,x2->+0xc10:256)" }
+                require(com.lordmacu.inspector.query.QueryProtocol.DUMP_SPEC.matches(it)) { "el valor de --dump no es válido (usa x0:32,x2->+0xc10:256,x2=>+12:16)" }
             } else t
         }.joinToString(" ")
 

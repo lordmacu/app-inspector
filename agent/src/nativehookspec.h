@@ -28,12 +28,17 @@ inline uint16_t nhookWireId(size_t slot, uint32_t arm) {
   return static_cast<uint16_t>(kNativeHookWireBase + (arm % (0x1000 / kNhookSlots)) * kNhookSlots + slot);
 }
 
-// Un registro a volcar: `reg` (x0..x7 inline por defecto; hasta x30/sp/pc en hw), `hops` = offsets encadenados
-// (xN->+OFF->+OFF: cada salto lee 8 bytes en valor+OFF y ese puntero es el nuevo valor; vacio = sin saltos),
+// Un registro a volcar: `reg` (x0..x7 inline por defecto; hasta x30/sp/pc en hw), `hops` = saltos encadenados
+// (xN->+OFF=>+OFF: cada salto DEREFERENCIA el valor actual (lee w bytes: 8 con `->`, 4 con `=>`) y al puntero leido le
+// suma OFF; ese es el nuevo valor; vacio = sin saltos),
 // `bytes` = cuantos leer al final en el valor tras el ultimo salto (0 = solo el valor del registro).
+struct DumpHop {
+  int64_t off;
+  uint8_t w;  // ancho del deref: 8 (`->`, puntero nativo) o 4 (`=>`, referencia comprimida de ART, cero-extendida)
+};
 struct DumpReg {
   uint8_t reg;
-  std::vector<int64_t> hops;
+  std::vector<DumpHop> hops;
   uint16_t bytes;
 };
 
@@ -41,8 +46,9 @@ struct DumpReg {
 // con un caracter que no es hex, o de mas de 64 bytes. No admite el prefijo "0x".
 bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out);
 
-// "x0:32,x1:16" -> [{0,32},{1,16}]; "x0" (sin :n) = solo el valor del registro (bytes 0); "x2->+0x10->+0:64" = cadena de
-// hasta 4 saltos (cada ->+OFF lee un puntero de 8 B) y luego :bytes en el valor final. Vacio = x0..x7 sin deref.
+// "x0:32,x1:16" -> [{0,32},{1,16}]; "x0" (sin :n) = solo el valor del registro (bytes 0); "x2->+0x10=>+0:64" = cadena de
+// hasta 4 saltos (cada salto lee el valor actual: 8 B con ->, 4 B con =>, y suma OFF) y luego :bytes en el valor final
+// (obligatorio y > 0 con saltos). Vacio = x0..x7 sin deref.
 // false (con el motivo en `err`) si un registro no es x0..x7, un deref pasa de 8192, o la sintaxis no cuadra.
 // `maxReg` = mayor registro admitido (kNhookMaxReg = x0..x7; kNhookMaxRegHw acepta xN hasta 30, sp y pc: lo usan inline y hw).
 bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg = kNhookMaxReg);
@@ -52,7 +58,7 @@ std::string formatDumpSpec(const std::vector<DumpReg>& spec);
 
 // Texto del volcado de un evento ("x0=0x.. x1=0x..=[hex] x2=0x..=[?]"), siempre <= kDumpCap. `regVal(reg, v)` da el valor
 // del registro (false = saltarlo); `readMem(addr, out, n)` tiene la firma de safeRead (devuelve cuantos bytes leyo).
-// Cada salto de `hops` lee 8 B en valor+OFF y ese puntero es el nuevo valor; si no se leen 8, `=[?]` y no se sigue.
+// Cada salto de `hops` lee w B en el valor, los cero-extiende y suma OFF; si no se leen w, `=[?]` y no se sigue.
 // Presupuesto: primero se reservan los escalares de TODOS los registros (y 12 caracteres de marca por deref); los bytes
 // de cada deref salen en orden de lo que sobra. El deref que no cabe se recorta y acaba en `...+N]` (N = bytes omitidos).
 std::string formatDump(const std::vector<DumpReg>& spec, const std::function<bool(uint8_t, uint64_t&)>& regVal,

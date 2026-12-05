@@ -11,6 +11,11 @@ class InspectorCtlNativeHookTest {
             "native-hook com.x set libfoo.so +0x10 --dump x2->+0xc10:256,x0:32 --hw",
             InspectorCtl.nativeHookLine(listOf("native-hook", "com.x", "set", "libfoo.so", "+0x10", "--dump", enc, "--hw")),
         )
+        // '=' y '>' (=>) también viajan %XX
+        assertEquals(
+            "native-hook com.x set libfoo.so +0x10 --dump x2=>+12:256",
+            InspectorCtl.nativeHookLine(listOf("native-hook", "com.x", "set", "libfoo.so", "+0x10", "--dump", "x2%3D%3E%2B12%3A256")),
+        )
         // el dump viejo sin codificar sigue igual
         assertEquals(
             "native-hook com.x set libfoo.so +0x10 --dump x0:32",

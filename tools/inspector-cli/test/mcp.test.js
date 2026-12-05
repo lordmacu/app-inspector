@@ -383,12 +383,12 @@ test('inspector_native_hook arma las líneas set/list/clear y valida los argumen
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'clear', id: 3 } });
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} clear 3`);
   // deref encadenado: la línea al socket lleva el dump intacto (con '->'; por el socket no hay sh)
-  const chain = 'x2->+0xc10:256,x0:32,x1->+8->+0x20:8192';
+  const chain = 'x2->+0xc10:256,x0:32,x1->+8->+0x20:8192,x3=>+12:16,x4->+0x10=>+0:32';
   const okc = await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', dump: chain } });
   assert.notEqual(okc.isError, true);
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10 --dump ${chain}`);
   const before = srv.lines.length;
-  for (const d of ['x2->+zz:256', 'x0->:256', 'x2->+0xc10', 'x0->+1->+2->+3->+4->+5:16', 'x0->+1:12345']) {
+  for (const d of ['x2->+zz:256', 'x0->:256', 'x2->+0xc10', 'x0->+1->+2->+3->+4->+5:16', 'x0->+1:12345', 'x0=>:16', 'x0=>+1', 'x0=>+1=>+2=>+3=>+4=>+5:16', 'x0=+1:16']) {
     const r = await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', dump: d } });
     assert.equal(r.isError, true, `debe rechazar ${d}`);
   }
