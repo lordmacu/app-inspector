@@ -28,7 +28,8 @@ function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
     // autónomo: inspectord y la accesibilidad listos antes del primer pedido y de cada launch/reconnect (sin cambios si ya lo están)
     if (!checked.has(serial) || /^(launch|reconnect) /.test(r.line)) {
       checked.add(serial);
-      const p = await prep(serial);      if (p.error) process.stderr.write(`preparar ${serial}: ${p.error}\n`);
+      const p = await prep(serial);
+      if (p.error) process.stderr.write(`preparar ${serial}: ${p.error}\n`);
     } else await inflight.get(serial); // ya marcado pero aún preparando: esperar en vez de pedir con el daemon a medio lanzar
     try {
       if (verify) await verifyPeer(serial);
