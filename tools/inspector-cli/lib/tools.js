@@ -11,6 +11,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
+import { prepareDevice } from './prepare.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog, pickSection, sectionTitles } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
@@ -189,6 +190,7 @@ async function webviewRun(a, ctx) {
 }
 
 async function deviceRun(a, ctx) {
+  if (a.action === 'prepare') return prepareDevice(await ctx.getSerial());
   const devices = await listDevices();
   if (a.action === 'list') {
     let active = ctx.device.serial, note;
@@ -237,8 +239,8 @@ async function helpRun(a, ctx) {
 export function toolDefinitions({ readOnly = false } = {}) {
   const read = [
     def('inspector_device', 'Dispositivo activo',
-      'Lista los dispositivos de adb (serial, estado, modelo, emulador/físico) y cuál usa esta sesión (list), o cambia de dispositivo en caliente (use + serial). No toca ninguna app.',
-      { action: z.enum(['list', 'use']), serial: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/, 'serial no válido').optional().describe('Serial de adb (de action=list), para use') },
+      'Lista los dispositivos de adb (serial, estado, modelo, emulador/físico) y cuál usa esta sesión (list), cambia de dispositivo en caliente (use + serial), o deja listo el activo (prepare): arranca inspectord como root si no responde y enciende el servicio de accesibilidad del Inspector si falta @inspector.app; devuelve {daemon, accessibility}: "ya estaba", "lanzado"/"relanzado" o "encendida". Este MCP ya lo hace solo antes del primer pedido y de cada launch/reconnect, y tras un fallo de conexión. No toca ninguna app inspeccionada.',
+      { action: z.enum(['list', 'use', 'prepare']), serial: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/, 'serial no válido').optional().describe('Serial de adb (de action=list), para use') },
       { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, (a, ctx) => deviceRun(a, ctx)),
     def('inspector_help', 'Ayuda de App Inspector',
       `Qué puede y qué no puede hacer App Inspector. Sin topic: índice. section: solo una sección "## " del tema (número o prefijo del título; los temas largos llegan recortados con la lista sections). topic "estado": situación actual (dispositivo, solo lectura, apps y permisos). Temas: ${Object.keys(TOPICS).join(', ')}.`,
