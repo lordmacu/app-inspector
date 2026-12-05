@@ -9,6 +9,9 @@ import { close } from '../lib/transport.js';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 
 let srv, n = 0;
 before(async () => {
@@ -27,12 +30,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
-const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
+const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 25 herramientas: 19 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
+test('--read-only lista 26 herramientas: 20 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 25);
+  assert.equal(tools.length, 26);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -47,12 +50,89 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 33);
+  assert.equal(tools.length, 36);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
     assert.equal(t.annotations.readOnlyHint, false);
   }
+});
+
+test('inspector_ui_tree: trae screenW/H y recorta al tope de respuesta sin partir la lista a la mitad', async () => {
+  const big = (n) => ({ pkg: PKG, screenW: 1080, screenH: 2400, truncated: false,
+    nodes: Array.from({ length: n }, (_, i) => ({ id: i, parent: i === 0 ? -1 : 0, depth: i === 0 ? 0 : 1, window: 0,
+      cls: 'android.widget.TextView', viewId: `${PKG}:id/n${i}`, text: 'x'.repeat(40), desc: null, l: 0, t: i, r: 100, b: i + 10,
+      clickable: false, enabled: true, visible: true })) });
+  const c = await connect();
+  try {
+    // árbol chico: vuelve entero y sin truncar
+    srv.dyn = (cmd) => (cmd === 'ui' ? JSON.stringify(big(5)) : undefined);
+    let r = JSON.parse(text(await c.callTool({ name: 'inspector_ui_tree', arguments: { pkg: PKG } })));
+    assert.equal(r.screenW, 1080); assert.equal(r.screenH, 2400);
+    assert.equal(r.nodes.length, 5); assert.ok(!r.truncated);
+    // árbol grande (no cabe en ~24 KB): deja el mayor prefijo que cabe, truncated=true, en orden del árbol
+    srv.dyn = (cmd) => (cmd === 'ui' ? JSON.stringify(big(2000)) : undefined);
+    r = JSON.parse(text(await c.callTool({ name: 'inspector_ui_tree', arguments: { pkg: PKG } })));
+    assert.ok(r.truncated);
+    assert.ok(r.nodes.length < 2000);
+    // empacado al tope (el compactador genérico partiría la lista a la mitad y dejaría bastante menos que lo que cabe)
+    const bytes = Buffer.byteLength(JSON.stringify(r));
+    assert.ok(bytes <= 24 * 1024, `cabe en 24 KB: ${bytes}`);
+    assert.ok(bytes >= 24 * 1024 - 400, `empacado al tope (una partición a la mitad dejaría mucho hueco): ${bytes}`);
+    assert.deepEqual(r.nodes.map((n) => n.id), r.nodes.map((_, i) => i)); // prefijo en orden del árbol
+    // maxNodes baja el tope
+    r = JSON.parse(text(await c.callTool({ name: 'inspector_ui_tree', arguments: { pkg: PKG, maxNodes: 3 } })));
+    assert.equal(r.nodes.length, 3); assert.ok(r.truncated);
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_tap / inspector_input arman las líneas ui-tap / ui-input', async () => {
+  const c = await connect();
+  srv.dyn = (cmd) => (cmd === 'ui-tap' || cmd === 'ui-input' ? '{"ok":true}' : undefined);
+  const last = async (name, args) => { const r = await c.callTool({ name, arguments: { pkg: PKG, ...args } }); assert.ok(!r.isError, text(r)); return srv.lines.at(-1); };
+  try {
+    assert.equal(await last('inspector_tap', { id: 7 }), `ui-tap ${PKG} --id 7`);
+    assert.equal(await last('inspector_tap', { view: 'com.x:id/b' }), `ui-tap ${PKG} --view com.x:id/b`);
+    assert.equal(await last('inspector_input', { text: 'a b' }), `ui-input ${PKG} --text a%20b`);
+    assert.equal(await last('inspector_input', { view: 'com.x:id/e', key: 'enter' }), `ui-input ${PKG} --view com.x:id/e --key enter`);
+    assert.ok((await c.callTool({ name: 'inspector_tap', arguments: { pkg: PKG } })).isError); // ni view ni id
+    assert.ok((await c.callTool({ name: 'inspector_tap', arguments: { pkg: PKG, id: 1, view: 'x' } })).isError); // los dos
+    assert.ok((await c.callTool({ name: 'inspector_input', arguments: { pkg: PKG } })).isError); // ni text ni key
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_screenshot: snapshot + shot, guarda el PNG en un archivo del PC (bytes fuera del chat salvo base64)', async () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 250, 251, 252]);
+  srv.dyn = (cmd) => {
+    if (cmd === 'snapshot') return JSON.stringify({ id: 9, ts: 1, screen: 's', png: PNG.length, screenW: 1080, screenH: 2400, truncated: false, nodes: [] });
+    if (cmd === 'shot') return PNG;
+    return undefined;
+  };
+  const rel = `shot-test-${process.pid}.png`; // relativa al cwd (la regla de readToFile: nada fuera del directorio actual)
+  const file = path.resolve(rel);
+  fs.rmSync(file, { force: true });
+  const c = await connect();
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel } })));
+    assert.equal(r.path, file); assert.equal(r.bytes, PNG.length);
+    assert.equal(r.screenW, 1080); assert.equal(r.screenH, 2400);
+    assert.equal(r.base64, undefined);
+    assert.deepEqual(fs.readFileSync(file), PNG); // el archivo tiene el PNG tal cual
+    assert.ok(srv.lines.includes(`snapshot ${PKG}`) && srv.lines.includes(`shot ${PKG} 9`));
+    // no pisa un archivo que ya existe
+    const dup = await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel } });
+    assert.ok(dup.isError); assert.match(text(dup), /ya existe/);
+    fs.rmSync(file, { force: true });
+    const r2 = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel, base64: true } })));
+    assert.equal(r2.base64, PNG.toString('base64'));
+    // rutas absolutas o que se salen del cwd: rechazadas, sin escribir nada
+    const outside = path.join(os.tmpdir(), `shot-out-${process.pid}.png`);
+    for (const bad of [outside, '../escape.png']) {
+      const e = await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: bad } });
+      assert.ok(e.isError, bad);
+    }
+    assert.ok(!fs.existsSync(outside));
+  } finally { srv.dyn = undefined; fs.rmSync(file, { force: true }); }
 });
 
 test('inspector_get arma la línea get y devuelve el JSON', async () => {
@@ -262,7 +342,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 33);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 36);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {

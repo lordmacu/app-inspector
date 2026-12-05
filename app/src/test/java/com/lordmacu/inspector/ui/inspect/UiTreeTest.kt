@@ -1,12 +1,13 @@
 package com.lordmacu.inspector.ui.inspect
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class UiTreeTest {
-    private fun n(id: Int, parent: Int, depth: Int, l: Int, t: Int, r: Int, b: Int, visible: Boolean = true, window: Int = 0) =
-        UiNode(id, parent, depth, "v$id", null, null, null, l, t, r, b, false, true, visible, window)
+    private fun n(id: Int, parent: Int, depth: Int, l: Int, t: Int, r: Int, b: Int, visible: Boolean = true, window: Int = 0, viewId: String? = null) =
+        UiNode(id, parent, depth, "v$id", viewId, null, null, l, t, r, b, false, true, visible, window)
 
     private fun snap(vararg nodes: UiNode) = UiSnapshot("com.x", 0, nodes.toList(), false)
 
@@ -37,6 +38,50 @@ class UiTreeTest {
         assertEquals(listOf(0, 1), UiTree.ancestors(s, 2).map { it.id })
         assertEquals(emptyList<UiNode>(), UiTree.ancestors(s, 0))
         assertEquals(listOf(1), UiTree.children(s, 0).map { it.id })
+    }
+
+    @Test fun resolvesByIdAndViewIdToCenter() {
+        val s = snap(
+            n(0, -1, 0, 0, 0, 100, 100),
+            n(1, 0, 1, 10, 20, 50, 60, viewId = "com.x:id/boton"),
+            n(2, 0, 1, 0, 0, 100, 100, visible = false, viewId = "com.x:id/oculto"),
+        )
+        assertEquals(1, UiTree.byId(s, 1)?.id)
+        assertNull(UiTree.byId(s, 9))
+        // nombre completo y solo el sufijo resuelven el mismo nodo
+        assertEquals(1, UiTree.byViewId(s, "com.x:id/boton")?.id)
+        assertEquals(1, UiTree.byViewId(s, "boton")?.id)
+        // un nodo invisible no se resuelve por viewId (no se puede tocar)
+        assertNull(UiTree.byViewId(s, "oculto"))
+        // resolve prefiere el id cuando viene; el centro es el medio del bounds
+        assertEquals(1, UiTree.resolve(s, "otro", 1)?.id)
+        assertEquals(30 to 40, UiTree.center(UiTree.byId(s, 1)!!))
+    }
+
+    @Test fun tapProblemRejectsUntappableNodes() {
+        val ok = n(1, 0, 1, 10, 20, 50, 60)
+        assertNull(UiTree.tapProblem(ok, 100, 100))
+        assertNotNull(UiTree.tapProblem(n(2, 0, 1, 10, 20, 50, 60, visible = false), 100, 100))   // tapado/recortado
+        assertNotNull(UiTree.tapProblem(n(3, 0, 1, 10, 20, 50, 20), 100, 100))                    // alto 0
+        assertNotNull(UiTree.tapProblem(n(4, 0, 1, 30, 20, 30, 60), 100, 100))                    // ancho 0
+        assertNotNull(UiTree.tapProblem(n(5, 0, 1, -40, -50, -10, -5), 100, 100))                 // fuera por arriba/izquierda
+        assertNotNull(UiTree.tapProblem(n(6, 0, 1, 10, 150, 50, 190), 100, 100))                  // fuera por abajo
+        assertNull(UiTree.tapProblem(ok, 0, 0))                                                   // sin tamaño de pantalla: no se valida contra él
+    }
+
+    @Test fun tapPointIsInsideScreenAndNode() {
+        // carrusel: item medio fuera por la izquierda (l=-100, r=10) -> x dentro de 0..9
+        val a = UiTree.tapPoint(n(1, 0, 1, -100, 20, 10, 60), 100, 100)
+        assertEquals(40, a.second)
+        assertEquals(5, a.first)
+        // nodo bajo la barra (t=-100, b=10): y dentro de 0..9, no negativa
+        val b = UiTree.tapPoint(n(2, 0, 1, 10, -100, 50, 10), 100, 100)
+        assertEquals(30, b.first); assertEquals(5, b.second)
+        // se sale por la derecha/abajo: recorta a la pantalla
+        val c = UiTree.tapPoint(n(3, 0, 1, 90, 90, 200, 200), 100, 100)
+        assertEquals(95, c.first); assertEquals(95, c.second)
+        // sin tamaño de pantalla: solo recorta por 0
+        assertEquals(30 to 40, UiTree.tapPoint(n(4, 0, 1, 10, 20, 50, 60), 0, 0))
     }
 
     @Test fun jsonRoundTrip() {

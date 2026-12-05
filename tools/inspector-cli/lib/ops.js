@@ -1,4 +1,4 @@
-import { open } from 'node:fs/promises';
+import { open, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { quoteArg } from './quote.js';
@@ -63,6 +63,9 @@ export const ops = {
   readFile: (pkg, path, o = {}) => line('read-file', pkg, encIv(path), opt('offset', o.offset), opt('len', o.len), opt('enc', o.enc)),
   screen: (pkg) => line('screen', pkg),
   ui: (pkg) => line('ui', pkg),
+  // Toque por viewId o id del árbol `ui`; escribir texto (%XX) y/o una tecla. Necesitan «Permitir intervenir».
+  uiTap: (pkg, { view, id } = {}) => line('ui-tap', pkg, opt('view', view), opt('id', id === undefined || id === null ? id : String(id))),
+  uiInput: (pkg, { view, text, key } = {}) => line('ui-input', pkg, opt('view', view), opt('text', text === undefined || text === null ? text : encIv(text)), opt('key', key)),
   get: (pkg, target) => line('get', pkg, target),
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),
   modules: (pkg) => line('modules', pkg),
@@ -173,11 +176,7 @@ export const ops = {
  */
 export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = {}) {
   if (!outPath) throw new InspectorError('read --out necesita la ruta del archivo', 2);
-  // Defensa en profundidad: solo una ruta relativa dentro del directorio actual (sin absolutas ni `..` que se escapen).
-  if (path.isAbsolute(outPath)) throw new InspectorError('read --out: usa una ruta relativa dentro del directorio actual, no una absoluta', 2);
-  const cwd = path.resolve(process.cwd());
-  const resolved = path.resolve(cwd, outPath);
-  if (resolved !== cwd && !resolved.startsWith(cwd + path.sep)) throw new InspectorError(`read --out: la ruta se sale del directorio actual (${outPath})`, 2);
+  const resolved = safeOutPath(outPath, 'read --out'); // defensa en profundidad: solo relativa dentro del cwd
   const hash = createHash('sha256');
   const fd = await open(resolved, 'w');
   try {
@@ -219,4 +218,19 @@ export async function launchAndWait(ask, pkg, o = {}, waitSeconds, pollMs = 500)
     await sleep(pollMs);
   }
   throw new InspectorError(`la app no quedó grabando en ${waitSeconds}s: ${last}`, 3);
+}
+
+/** Ruta de salida segura (misma regla que `read --out`): relativa y dentro del cwd, sin absolutas ni `..` que se escapen. */
+export function safeOutPath(outPath, label) {
+  if (path.isAbsolute(outPath)) throw new InspectorError(`${label}: usa una ruta relativa dentro del directorio actual, no una absoluta`, 2);
+  const cwd = path.resolve(process.cwd());
+  const resolved = path.resolve(cwd, outPath);
+  if (resolved !== cwd && !resolved.startsWith(cwd + path.sep)) throw new InspectorError(`${label}: la ruta se sale del directorio actual (${outPath})`, 2);
+  return resolved;
+}
+
+/** Guarda [bytes] sin pisar nada: un archivo existente es un error claro. */
+export async function writeNew(file, bytes) {
+  try { await writeFile(file, bytes, { flag: 'wx' }); }
+  catch (e) { if (e?.code === 'EEXIST') throw new InspectorError(`ya existe ${file}: elige otra ruta (no se pisa)`, 2); throw e; }
 }

@@ -1,8 +1,10 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
-import { InspectorError, listDevices } from './transport.js';
+import path from 'node:path';
+import os from 'node:os';
+import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
+import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
@@ -27,6 +29,37 @@ const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false 
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (un comando que esta versión no conoce: unavailableOf lo reconoce)
 const send = (ctx, r) => ctx.ask(r);
+
+/** Deja el mayor prefijo de nodos cuyo JSON cabe en el tope de respuesta (el compactador genérico partiría la lista por la mitad). */
+function fitUiNodes(r) {
+  const all = r.nodes;
+  const fits = (k) => Buffer.byteLength(JSON.stringify({ ...r, nodes: all.slice(0, k), truncated: k < all.length ? true : r.truncated })) <= LIMITS.maxResponseBytes;
+  if (fits(all.length)) return r;
+  let lo = 0, hi = all.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (fits(mid)) lo = mid; else hi = mid - 1; }
+  r.nodes = all.slice(0, lo);
+  r.truncated = true;
+  return r;
+}
+
+/** snapshot (árbol + PNG en la sesión) y luego shot (bytes del PNG por el socket); los bytes no pasan por ctx.ask (es JSON). */
+export async function captureScreenshot(pkg, { ask, serial, verify }) {
+  const snap = await ask({ ...ops.raw(pkg, 'snapshot'), timeoutMs: 60_000 });
+  if (verify) await verifyPeer(serial);
+  const png = await query(ops.raw(pkg, 'shot', String(snap.id)).line, { serial, timeoutMs: 20_000, raw: true });
+  return { png, snap };
+}
+
+async function screenshotTool(a, ctx) {
+  const serial = await ctx.getSerial();
+  const { png, snap } = await captureScreenshot(a.pkg, { ask: ctx.ask, serial, verify: ctx.verify });
+  const file = a.path ? safeOutPath(a.path, 'inspector_screenshot path') : path.join(os.tmpdir(), `inspector-${a.pkg}-${Date.now()}.png`);
+  await writeNew(file, png);
+  const out = { path: file, bytes: png.length, screenW: snap.screenW ?? 0, screenH: snap.screenH ?? 0 };
+  if (snap.note) out.note = snap.note;
+  if (a.base64) out.base64 = png.toString('base64');
+  return out;
+}
 
 // --- WebView por CDP: sesiones cacheadas por (serial, pid, target) en el proceso MCP ---
 const cdpSessions = new Map();
@@ -288,13 +321,20 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_screen', 'Pantalla actual',
       'Devuelve la pantalla/actividad actual de la app, los spans recientes y los toques.', { pkg }, RO, (a, ctx) => send(ctx, ops.screen(a.pkg))),
     def('inspector_ui_tree', 'Árbol de vistas',
-      `Devuelve el árbol de vistas accesible de la app (nodos con cls, viewId, text, bounds, clickable). Máx. ${LIMITS.uiNodes} nodos por defecto; maxNodes lo ajusta; truncated indica recorte.`,
-      { pkg, maxNodes: z.number().int().min(1).max(2000).optional() }, RO, async (a, ctx) => {
+      `Devuelve el árbol de vistas accesible de la app (nodos con cls, viewId, text, bounds, clickable) y el tamaño de pantalla (screenW/screenH). Trae tantos nodos como quepan en la respuesta (~${LIMITS.maxResponseBytes / 1024} KB), en orden del árbol (los menos profundos primero); maxNodes baja el tope; truncated=true si se recortó. Los bounds y screenW/H sirven para inspector_tap.`,
+      { pkg, maxNodes: z.number().int().min(1).max(5000).optional() }, RO, async (a, ctx) => {
         const r = await send(ctx, ops.ui(a.pkg));
-        const max = a.maxNodes ?? LIMITS.uiNodes;
-        if (Array.isArray(r.nodes) && r.nodes.length > max) { r.nodes = r.nodes.slice(0, max); r.truncated = true; }
+        if (Array.isArray(r.nodes)) {
+          if (a.maxNodes && r.nodes.length > a.maxNodes) { r.nodes = r.nodes.slice(0, a.maxNodes); r.truncated = true; }
+          fitUiNodes(r); // deja el mayor prefijo que cabe: el compactador genérico partiría la lista por la mitad (pierde de más)
+        }
         return r;
       }),
+    def('inspector_screenshot', 'Captura de pantalla (PNG)',
+      'Toma una captura PNG de la app en pantalla y la GUARDA en un archivo del PC (no manda los bytes por el chat salvo base64=true). Devuelve {path, bytes, screenW, screenH}. Reutiliza la captura del panel (necesita una sesión grabando, como inspector_launch {trace:true}).',
+      { pkg, path: z.string().min(1).max(500).optional().describe('Ruta RELATIVA al directorio actual donde guardar el PNG (no pisa archivos existentes); por defecto un temporal'),
+        base64: z.boolean().optional().describe('además, incluye el PNG en base64 en la respuesta (bytes por el chat)') },
+      RO, (a, ctx) => screenshotTool(a, ctx)),
     def('inspector_network', 'Red',
       `Sin id ni action: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB, salvo las fijadas o que casan una regla, que salen enteras). action = retención: 'pin'/'unpin' (con id) evita que esa petición se evicte y la da sin recortar; 'rule-add'/'rule-clear' (con pattern) o 'rule-list' guardan req+resp completos de las URLs que casen. Si hay decodificadores (--decoders o ~/.inspector/decoders.json) y uno casa la URL, el detalle añade decoded, decoder y, si un paso falla, error.`,
       { pkg, session, url: z.string().optional().describe('Patrón de URL'), id: z.number().int().positive().optional(),
@@ -475,6 +515,21 @@ export function toolDefinitions({ readOnly = false } = {}) {
           return send(ctx, ops.nativeHookClear(a.pkg, a.id));
         }
         return send(ctx, ops.nativeHookList(a.pkg));
+      }),
+    def('inspector_tap', 'Tocar una vista',
+      'TOCA el centro del bounds de un nodo del árbol (requiere «Permitir intervenir»). Indica view (viewId: completo "pkg:id/foo" o solo "foo") o id (el id del nodo de inspector_ui_tree). Más fiable que adivinar coordenadas. Devuelve el nodo tocado {id, viewId, cls, x, y}.',
+      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del nodo'), id: z.number().int().min(0).optional().describe('id del nodo de inspector_ui_tree') }, ACT,
+      (a, ctx) => {
+        if ((a.view === undefined) === (a.id === undefined)) throw usage('inspector_tap: indica view o id (exactamente uno)');
+        return send(ctx, ops.uiTap(a.pkg, { view: a.view, id: a.id }));
+      }),
+    def('inspector_input', 'Escribir texto o teclas',
+      'ESCRIBE texto en un campo y/o ejecuta una tecla (requiere «Permitir intervenir»). text = texto a poner en el campo (con view: ese campo; sin view: el que tiene el foco de entrada). key = back | home | recents | notifications | enter. Indica text y/o key.',
+      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del campo a escribir'), text: z.string().max(500).optional(),
+        key: z.enum(['back', 'home', 'recents', 'notifications', 'enter']).optional() }, ACT,
+      (a, ctx) => {
+        if (a.text === undefined && a.key === undefined) throw usage('inspector_input: indica text y/o key');
+        return send(ctx, ops.uiInput(a.pkg, { view: a.view, text: a.text, key: a.key }));
       }),
     def('inspector_pin', 'Fijar o soltar un handle',
       'Fija (pin) un handle de Memoria/API para que el GC no lo recolecte entre llamadas, o lo suelta (unpin; ref=all suelta todos). MANTIENE VIVOS hasta 256 objetos de la app (puede aumentar su memoria): suelta al terminar; se sueltan solos al cerrar la sesión. Sin fijar, un handle puede dejar de existir tras un GC ("ya no existe (GC)").',

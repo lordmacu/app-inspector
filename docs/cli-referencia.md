@@ -213,11 +213,23 @@ screen <pkg>
 ```
 
 ### `ui`
-Árbol de interfaz actual de la app (lo lee el servicio de accesibilidad).
+Árbol de interfaz actual de la app (lo lee el servicio de accesibilidad). Trae `screenW`/`screenH` (tamaño de pantalla en píxeles) y, por nodo, `l,t,r,b` (bounds en esos píxeles) para resolver dónde tocar.
 
 ```
 ui <pkg>
 ```
+
+### `ui-tap` y `ui-input`
+Tocar una vista o escribir texto/teclas por el servicio de accesibilidad (dispatchGesture / performAction). Necesitan «Permitir intervenir» de la app (como los breakpoints y reglas). Más fiable que adivinar coordenadas: el nodo se resuelve por `viewId` o por el `id` del árbol de `ui`, y se toca el centro de su bounds.
+
+```
+ui-tap <pkg> (--view <viewId> | --id <n>)
+ui-input <pkg> [--view <viewId>] [--text <%XX>] [--key back|home|recents|notifications|enter]
+```
+
+- `ui-tap`: exactamente uno de `--view` (viewId completo `pkg:id/foo` o solo el sufijo `foo`) o `--id` (el `id` del nodo de `ui`). Devuelve el nodo tocado.
+- `ui-input`: `--text` escribe en el campo (con `--view` ese campo; sin él, el que tiene el foco de entrada); `--key` ejecuta una tecla/acción global. Indica `--text`, `--key`, o ambos.
+- Desde la PC con el CLI de Node: `inspector tap <pkg> --id <n>`, `inspector input <pkg> --text "hola"`; captura de pantalla a un archivo: `inspector screenshot <pkg> --out shot.png` (ruta relativa al directorio actual; no pisa archivos existentes).
 
 ### `snapshot`
 Instantánea de la interfaz de la app (árbol de nodos) guardada en la sesión.
