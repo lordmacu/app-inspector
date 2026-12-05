@@ -362,6 +362,9 @@ class AgentRpc(
     /** NATIVE_FIND: el escaneo puede tardar (tope de 15 s en el agente), de ahí [LONG_MS]. */
     suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int, from: Long = 0, to: Long = 0, after: Long = 0): AgentMessage.NativeHits {
         need(AgentMessage.AgentCaps.HEAP)
+        // un agente anterior cierra la conexión ante bytes de sobra: sin la capacidad no se manda la cola
+        if ((from != 0L || to != 0L || after != 0L) && caps and AgentMessage.AgentCaps.NATIVE_FIND_RANGE == 0)
+            throw MemoryException(2, "Esta app corre un agente anterior que no admite from/to/after: reinicia la app con el Inspector actual")
         return call(LONG_MS, { Commands.nativeFind(it, pattern, module, max, from, to, after) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.NativeHits -> return@call m

@@ -285,11 +285,12 @@ object QueryProtocol {
             val max = num(o["--max"], 100, 1, 200)
             val addrs = listOf("--from", "--to", "--after").map { k -> o[k]?.let { v -> if (ADDR_HEX.matches(v)) v.substring(2).toULong(16) else null } ?: if (k in o) null else 0uL }
             val from = addrs[0] ?: 0uL; val to = addrs[1] ?: 0uL; val after = addrs[2] ?: 0uL
+            val toBad = "--to" in o && (to == 0uL || to <= maxOf(from, after))  // --to 0 explícito = "sin tope" en el agente: se rechaza
             val mod = o["--module"]
             val hex = if ("--text" in o) decodeText(p[2])?.toByteArray(Charsets.UTF_8)?.joinToString("") { "%02x".format(it) }
                 else com.lordmacu.inspector.memory.NativeMem.parseHex(p[2])?.joinToString("") { "%02x".format(it) }
             when {
-                max == null || addrs.any { it == null } || (to != 0uL && to <= maxOf(from, after)) || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
+                max == null || addrs.any { it == null } || toBad || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
                 hex == null || hex.length > 512 -> QueryRequest.Invalid("Patrón inválido: hex en pares de dígitos (1..256 bytes) o --text con texto %XX")
                 else -> QueryRequest.NativeFind(pkg, hex, mod, max, from.toLong(), to.toLong(), after.toLong())
             }

@@ -83,7 +83,7 @@ TEST_CASE("clipRegions: recorta a [max(from,after), to) y descarta vacias") {
 
 namespace {
 // hits y scannedTo del reply NATIVE_HITS (f[4]=tipo, reqId 5..8, trunc 9, scanned 10..17, count 18..19, hits, scannedTo)
-struct Rep { std::set<uint64_t> addrs; bool truncated; uint64_t scannedTo; };
+struct Rep { std::set<uint64_t> addrs; bool truncated; uint64_t scannedTo; int firstPatOff = -1; };
 Rep runFind(MemCmd c, uint64_t maxBytes = 512ull << 20) {
   c.reqId = 1; c.gen = 1; if (!c.max) c.max = 50;
   gSent.clear();
@@ -96,7 +96,7 @@ Rep runFind(MemCmd c, uint64_t maxBytes = 512ull << 20) {
   r.truncated = f[9] != 0;
   uint16_t count = static_cast<uint16_t>(f[18] | (f[19] << 8));
   size_t p = 20;
-  for (uint16_t i = 0; i < count; i++) { uint64_t a; std::memcpy(&a, &f[p], 8); r.addrs.insert(a); p += 10 + f[p + 9]; }
+  for (uint16_t i = 0; i < count; i++) { uint64_t a; std::memcpy(&a, &f[p], 8); r.addrs.insert(a); if (!i) r.firstPatOff = f[p + 8]; p += 10 + f[p + 9]; }
   std::memcpy(&r.scannedTo, &f[p], 8);
   return r;
 }
@@ -135,6 +135,12 @@ TEST_CASE("nativeFind from/to/after: rango acotado, cursor y scannedTo") {
   Rep r2 = runFind(c);
   CHECK(r2.addrs.count(lo + offs[0]) == 0); CHECK(r2.addrs.count(lo + offs[1]) == 1);
   CHECK_FALSE(r2.truncated); CHECK(r2.scannedTo == lo + kLen);
+
+  // P3: reanudar con after = la direccion del hit conserva su contexto previo (patOff = 16, no 0)
+  c.addrAfter = lo + offs[1];
+  r = runFind(c);
+  CHECK(r.addrs.count(lo + offs[1]) == 1);
+  CHECK(r.firstPatOff == 16);
 
   MemCmd z;  // rango sin mapear: 0 hits, sin crash, scannedTo = to
   z.pattern.assign(pat, pl); z.addrFrom = 0x10000; z.addrTo = 0x20000;

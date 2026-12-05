@@ -45,6 +45,7 @@ export function compact(result) {
     // red: el dispositivo da las últimas N (takeLast) y `net` no tiene after: se quedan las más nuevas y next (= la más nueva) no cambia
     const newest = b.key === 'requests';
     const half = Math.floor(b.len / 2);
+    const dropped = b.owner[b.key];  // para el cursor de native-find: primer hit omitido
     b.owner[b.key] = newest ? (half ? b.owner[b.key].slice(-half) : []) : b.owner[b.key].slice(0, half);  // slice(-0) sería todo
     if (isObj) r.truncated = true;
     if (newest) continue;
@@ -56,7 +57,11 @@ export function compact(result) {
     if ('next' in o && typeof last === 'number') { o.next = last; if (typeof o.count === 'number') o.count = o[b.key].length; }
     if ('scannedTo' in o) {
       // heap-text: scannedTo cuenta objetos del heap y no equivale a ningún campo de los hits: no se puede reanudar tras recortar
-      if (typeof kept?.seq === 'number') {
+      const firstOmitted = b.key === 'hits' ? dropped[Math.floor(dropped.length / 2)]?.address : undefined;
+      if (typeof firstOmitted === 'string' && /^0x[0-9a-f]+$/i.test(firstOmitted)) {
+        // native-find: los hits van por dirección y `after` es inclusivo; reanudar en el primero omitido no salta ni repite
+        o.scannedTo = firstOmitted;
+      } else if (typeof kept?.seq === 'number') {
         // state search: total y first son del tramo (after, scannedTo]; al acortarlo se recalculan (sumarlos no cuenta dos veces)
         o.scannedTo = kept.seq;
         if (typeof o.total === 'number') o.total = o[b.key].length;

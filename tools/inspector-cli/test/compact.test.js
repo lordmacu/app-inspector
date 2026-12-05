@@ -18,6 +18,15 @@ test('Review Focus 4: respuesta de 1 MB recortada a ≤ 24 KB', () => {
   assert.equal(r.next, r.events.at(-1).seq); // sigue por donde se cortó
 });
 
+test('native-find: al recortar hits, scannedTo = dirección del primer hit omitido (after inclusivo)', () => {
+  const hits = Array.from({ length: 400 }, (_, i) => ({ module: null, address: '0x' + (0x7000 + i * 0x10).toString(16), patternOffset: 16, hex: 'ab '.repeat(40), ascii: 'x'.repeat(40) }));
+  const r = compact({ sessionId: 1, truncated: true, scannedBytes: 99, scannedTo: '0xffff', hits });
+  assert.equal(r.truncated, true);
+  assert.ok(r.hits.length > 0 && r.hits.length < 400);
+  assert.equal(r.scannedTo, '0x' + (0x7000 + r.hits.length * 0x10).toString(16));
+  assert.ok(!r.hint);
+});
+
 test('textos recortados a 512 con marca; los cuerpos a 8 KB', () => {
   const r = compact({ a: 'x'.repeat(2000), requestBody: 'y'.repeat(20_000), corto: 'ok' });
   assert.equal(r.a, 'x'.repeat(512) + MARK);

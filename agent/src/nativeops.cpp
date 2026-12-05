@@ -125,6 +125,8 @@ void nativeFindInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
     regions.swap(in);
   }
 
+  // `after` solo limita donde EMPIEZAN las coincidencias; el contexto previo se limita por from y por la region
+  const std::vector<Region> full = clipRegions(regions, c.addrFrom, c.addrTo, 0);
   regions = clipRegions(regions, c.addrFrom, c.addrTo, c.addrAfter);
 
   std::vector<NativeHit> hits;
@@ -143,7 +145,9 @@ void nativeFindInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
         uint64_t a = at + off;
         if (isScanSelfHit(a, pat.data(), buf.data(), buf.size())) continue;  // copia del patron o del bufer de escaneo
         if (hits.size() >= maxHits) { truncated = true; resume = a; break; }  // el hit no entra: se reanuda en el (se re-encuentra)
-        uint64_t lo = std::max<uint64_t>(r.lo, a >= kFindCtx ? a - kFindCtx : 0), hi = std::min<uint64_t>({r.hi, a + pat.size() + kFindCtx, lo + 255});  // el largo viaja como u8
+        uint64_t rlo = r.lo;
+        for (const Region& fr : full) if (a >= fr.lo && a < fr.hi) { rlo = fr.lo; break; }
+        uint64_t lo = std::max<uint64_t>(rlo, a >= kFindCtx ? a - kFindCtx : 0), hi = std::min<uint64_t>({r.hi, a + pat.size() + kFindCtx, lo + 255});  // el largo viaja como u8
         NativeHit h{a, static_cast<uint8_t>(a - lo), std::vector<uint8_t>(hi - lo)};
         if (!safeRead(lo, h.ctx.data(), h.ctx.size())) { h.ctx.clear(); h.patOff = 0; }
         hits.push_back(std::move(h));
