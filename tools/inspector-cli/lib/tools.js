@@ -44,6 +44,8 @@ const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false 
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (un comando que esta versión no conoce: unavailableOf lo reconoce)
 const send = (ctx, r) => ctx.ask(r);
+// las vistas solo se añaden si la respuesta sigue cabiendo en el tope: compact() descartaría copias originales por culpa de ellas
+const annotateWithinBudget = (r) => { const a = annotateBytes(structuredClone(r)); return Buffer.byteLength(JSON.stringify(a)) <= LIMITS.maxResponseBytes ? a : r; };
 
 /** Deja el mayor prefijo de nodos cuyo JSON cabe en el tope de respuesta (el compactador genérico partiría la lista por la mitad). */
 function fitUiNodes(r) {
@@ -360,7 +362,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
           }
           return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off }));
         }
-        if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateBytes);
+        if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateWithinBudget);
         return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));
       }),
     def('inspector_screen', 'Pantalla actual',

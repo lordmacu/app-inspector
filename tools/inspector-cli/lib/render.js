@@ -5,7 +5,8 @@ import { X509Certificate } from 'node:crypto';
 const VIEW_MAX = 512, MAX_ANNOTATED = 8;
 const clip = (s) => (s.length > VIEW_MAX ? s.slice(0, VIEW_MAX - 1) + '…' : s);
 const utf8 = (buf) => { try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return null; } };
-const printable = (s) => s.length > 0 && [...s].filter((c) => c >= ' ' && c !== '\x7f' || c === '\n' || c === '\r' || c === '\t').length >= s.length * 0.9;
+// por unidades UTF-16 (como s.length): los pares sustitutos de los emoji no cuentan como no imprimibles
+const printable = (s) => { let bad = 0; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if ((c < 32 && c !== 10 && c !== 13 && c !== 9) || c === 127) bad++; } return s.length > 0 && bad <= s.length * 0.1; };
 
 function protobufFields(buf) {
   const out = [];
@@ -41,10 +42,10 @@ function classify(buf, truncated) {
   if (t !== null && printable(t)) {
     if (!truncated && /^\s*[[{]/.test(t)) { try { JSON.parse(t); return ['json', clip(t)]; } catch { /* texto */ } }
     const s = t.trim();
-    if (s.length >= 16 && s.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(s)) return ['hex', `${s.length / 2} bytes: ${clip(s)}`];
+    if (s.length >= 16 && s.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(s)) { const d = Buffer.from(s, 'hex'), dt = utf8(d); return ['hex', clip(`${d.length} bytes: ${dt !== null && printable(dt) ? dt : s}`)]; }
     if (s.length >= 16 && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s) && (/[0-9+/=]/.test(s) || (/[A-Z]/.test(s) && /[a-z]/.test(s)))) {
       const d = Buffer.from(s, 'base64'), dt = utf8(d);
-      return ['base64', dt !== null && printable(dt) ? clip(dt) : `${d.length} bytes binarios`];
+      if (dt !== null && printable(dt)) return ['base64', clip(dt)]; // sin vista legible: es texto normal
     }
     return ['utf8', clip(t)];
   }

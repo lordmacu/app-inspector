@@ -35,6 +35,20 @@ test('protobuf conservador, binario, base64 inválido, truncado', () => {
   assert.notEqual(tj.bytesKind, 'json');
 });
 
+test('emoji cuentan como imprimibles (JSON y utf8)', () => {
+  assert.equal(one(Buffer.from('😀😀😀😀😀😀')).bytesKind, 'utf8');
+  assert.equal(one(Buffer.from('{"e":"😀😀😀😀😀😀"}')).bytesKind, 'json');
+});
+
+test('texto normal de 16 letras no es base64; hex muestra lo decodificado y la vista total <= 512', () => {
+  const t = one(Buffer.from('HelloWorldSample'));
+  assert.equal(t.bytesKind, 'utf8'); assert.equal(t.view, 'HelloWorldSample');
+  const h = one(Buffer.from('68656c6c6f20776f726c64'));
+  assert.equal(h.bytesKind, 'hex'); assert.equal(h.view, '11 bytes: hello world');
+  const long = one(Buffer.from('ab'.repeat(2000)));
+  assert.equal(long.bytesKind, 'hex'); assert.ok(long.view.length <= 512);
+});
+
 test('no lanza, conserva bytes, view acotado y claves nuevas fuera de DATA_KEYS', () => {
   assert.equal(annotateBytes(null), null);
   assert.deepEqual(annotateBytes({ bytes: 5 }), { bytes: 5 });
