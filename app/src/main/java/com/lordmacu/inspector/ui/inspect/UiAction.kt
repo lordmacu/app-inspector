@@ -25,8 +25,8 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
         "notifications" to AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS,
     )
 
-    /** Toca el centro del bounds del nodo (por viewId o id del árbol). Devuelve el nodo tocado. */
-    fun tap(pkg: String, viewId: String?, id: Int?): ByteArray {
+    /** Toca el centro del bounds del nodo (por viewId o id del árbol); con [longPress], mantiene el toque ~600 ms. Devuelve el nodo tocado. */
+    fun tap(pkg: String, viewId: String?, id: Int?, longPress: Boolean = false): ByteArray {
         requireFront(pkg)
         val snap = snapshotter.take(pkg) ?: throw UiActionException("la app $pkg no está al frente")
         val node = UiTree.resolve(snap, viewId, id)
@@ -36,10 +36,41 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
         val y = safeTapY(node.t.coerceAtLeast(0), if (snap.screenH > 0) node.b.coerceAtMost(snap.screenH) else node.b, cy, snap.screenH)  // edge-to-edge: el centro de un nodo del borde cae bajo la barra de estado/navegación
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, TAP_MS)).build()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, if (longPress) LONGPRESS_MS else TAP_MS)).build()
         if (!dispatch(gesture)) throw UiActionException("el sistema no aceptó el gesto (¿el servicio no puede tocar?)")
         return ("{\"tapped\":{\"id\":${node.id},\"viewId\":${Json.quote(node.viewId)},\"cls\":${Json.quote(node.cls)}," +
-            "\"text\":${Json.quote(node.text)},\"x\":$x,\"y\":$y}}").toByteArray()
+            "\"text\":${Json.quote(node.text)},\"x\":$x,\"y\":$y,\"longPress\":$longPress}}").toByteArray()
+    }
+
+    /** Desliza desde el centro del nodo en [dir] (up/down/left/right = dirección del dedo), recorriendo [frac] del nodo, en [durMs]. */
+    fun swipe(pkg: String, viewId: String?, id: Int?, dir: String, frac: Double, durMs: Long): ByteArray {
+        requireFront(pkg)
+        val snap = snapshotter.take(pkg) ?: throw UiActionException("la app $pkg no está al frente")
+        val node = UiTree.resolve(snap, viewId, id)
+            ?: throw UiActionException("no encuentro un nodo " + (if (id != null) "con id $id" else "con viewId $viewId") + " en pantalla")
+        UiTree.tapProblem(node, snap.screenW, snap.screenH)?.let { throw UiActionException(it) }
+        val s = UiTree.swipeStroke(node, snap.screenW, snap.screenH, dir, frac)
+        val tt = node.t.coerceAtLeast(0); val bb = if (snap.screenH > 0) node.b.coerceAtMost(snap.screenH) else node.b
+        val ay = safeTapY(tt, bb, s[1], snap.screenH); val by = safeTapY(tt, bb, s[3], snap.screenH)  // extremos fuera de las barras (edge-to-edge), como en tap
+        if (!doSwipe(s[0], ay, s[2], by, durMs)) throw UiActionException("el sistema no aceptó el gesto (¿el servicio no puede deslizar?)")
+        return ("{\"swiped\":{\"from\":[${s[0]},$ay],\"to\":[${s[2]},$by],\"dir\":${Json.quote(dir)},\"durMs\":$durMs," +
+            "\"node\":{\"id\":${node.id},\"viewId\":${Json.quote(node.viewId)},\"cls\":${Json.quote(node.cls)}}}}").toByteArray()
+    }
+
+    /** Desliza de ([fromX],[fromY]) a ([toX],[toY]) crudos (recortados a la pantalla real), en [durMs]. */
+    fun swipeXY(pkg: String, fromX: Int, fromY: Int, toX: Int, toY: Int, durMs: Long): ByteArray {
+        requireFront(pkg)
+        val dm = service.resources.displayMetrics
+        val mx = (dm.widthPixels - 1).coerceAtLeast(0); val my = (dm.heightPixels - 1).coerceAtLeast(0)
+        val ax = fromX.coerceIn(0, mx); val ay = fromY.coerceIn(0, my); val bx = toX.coerceIn(0, mx); val by = toY.coerceIn(0, my)
+        if (!doSwipe(ax, ay, bx, by, durMs)) throw UiActionException("el sistema no aceptó el gesto (¿el servicio no puede deslizar?)")
+        return "{\"swiped\":{\"from\":[$ax,$ay],\"to\":[$bx,$by],\"durMs\":$durMs}}".toByteArray()
+    }
+
+    private fun doSwipe(ax: Int, ay: Int, bx: Int, by: Int, durMs: Long): Boolean {
+        val path = Path().apply { moveTo(ax.toFloat(), ay.toFloat()); lineTo(bx.toFloat(), by.toFloat()) }
+        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, durMs)).build()
+        return dispatch(g)
     }
 
     /** Escribe [text] en un campo (por viewId, o el que tiene el foco de entrada) y/o ejecuta una tecla/acción global [key]. */
@@ -110,5 +141,5 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
         return ok[0]
     }
 
-    private companion object { const val TAP_MS = 60L }
+    private companion object { const val TAP_MS = 60L; const val LONGPRESS_MS = 600L }  // long-press > ViewConfiguration.getLongPressTimeout() (~400-500 ms)
 }

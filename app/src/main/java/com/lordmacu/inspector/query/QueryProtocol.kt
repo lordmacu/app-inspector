@@ -25,8 +25,11 @@ sealed interface QueryRequest {
     data class Taps(val pkg: String, val session: Long?) : QueryRequest
     /** Qué corrió tras el toque [index] (el de la lista `taps`). */
     data class Tap(val pkg: String, val session: Long?, val index: Int) : QueryRequest
-    /** Toca el centro del bounds de un nodo (por [viewId] o [id] del árbol `ui`). Necesita «Permitir intervenir». */
-    data class UiTap(val pkg: String, val viewId: String?, val id: Int?) : QueryRequest
+    /** Toca el centro del bounds de un nodo (por [viewId] o [id] del árbol `ui`); [long] = toque mantenido. Necesita «Permitir intervenir». */
+    data class UiTap(val pkg: String, val viewId: String?, val id: Int?, val long: Boolean = false) : QueryRequest
+    /** Desliza: por nodo ([viewId]/[id] + [dir] + [frac]) o por coordenadas ([dir] null → usa from/to), en [durMs]. Necesita «Permitir intervenir». */
+    data class UiSwipe(val pkg: String, val viewId: String?, val id: Int?, val dir: String?, val frac: Double,
+                       val fromX: Int, val fromY: Int, val toX: Int, val toY: Int, val durMs: Int) : QueryRequest
     /** Escribe [text] en un campo (por [viewId] o el enfocado) y/o ejecuta [key] (back|home|recents|notifications|enter). Necesita «Permitir intervenir». */
     data class UiInput(val pkg: String, val viewId: String?, val text: String?, val key: String?) : QueryRequest
     /** Seguir un objeto: por [hash] (con signo) o por el primer retorno de [method] (`Clase.método`). [session] null = live. */
@@ -364,13 +367,47 @@ object QueryProtocol {
     private val VIEWID_TOKEN = Regex("^[A-Za-z0-9_.:/-]{1,200}$")
     private val UI_KEYS = setOf("back", "home", "recents", "notifications", "enter")
 
-    private fun parseUiTap(pkg: String, p: List<String>): QueryRequest? = opts(p, 2, setOf("--view", "--id"), emptySet())?.let { o ->
+    private fun parseUiTap(pkg: String, p: List<String>): QueryRequest? = opts(p, 2, setOf("--view", "--id"), setOf("--long"))?.let { o ->
         val view = o["--view"]?.takeIf { VIEWID_TOKEN.matches(it) }
         val id = o["--id"]?.toIntOrNull()?.takeIf { it >= 0 }
         when {
             (o["--view"] != null && view == null) || (o["--id"] != null && id == null) -> null
             (view == null) == (id == null) -> QueryRequest.Invalid("ui-tap: indica --view <viewId> o --id <n> (exactamente uno)")
-            else -> QueryRequest.UiTap(pkg, view, id)
+            else -> QueryRequest.UiTap(pkg, view, id, "--long" in o)
+        }
+    }
+
+    private val SWIPE_DIRS = setOf("up", "down", "left", "right")
+
+    /** "x,y" -> (x, y) con ambos >= 0; null si no cuadra. */
+    private fun xy(s: String?): Pair<Int, Int>? {
+        val p = s?.split(',') ?: return null
+        if (p.size != 2) return null
+        val x = p[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        val y = p[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        return x to y
+    }
+
+    private fun parseUiSwipe(pkg: String, p: List<String>): QueryRequest? {
+        val o = opts(p, 2, setOf("--view", "--id", "--dir", "--frac", "--from", "--to", "--dur"), emptySet()) ?: return null
+        val dur = num(o["--dur"], 300, 50, 5000) ?: return null
+        val byCoords = o["--from"] != null || o["--to"] != null
+        val byNode = o["--dir"] != null || o["--view"] != null || o["--id"] != null || o["--frac"] != null
+        if (byCoords && byNode) return QueryRequest.Invalid("ui-swipe: usa --dir (por nodo) o --from/--to (por coordenadas), no ambos")
+        if (byCoords) {
+            val from = xy(o["--from"]); val to = xy(o["--to"])
+            return if (from == null || to == null) QueryRequest.Invalid("ui-swipe por coordenadas: indica --from x,y y --to x,y")
+            else QueryRequest.UiSwipe(pkg, null, null, null, 0.0, from.first, from.second, to.first, to.second, dur)
+        }
+        val view = o["--view"]?.takeIf { VIEWID_TOKEN.matches(it) }
+        val id = o["--id"]?.toIntOrNull()?.takeIf { it >= 0 }
+        val dir = o["--dir"]?.takeIf { it in SWIPE_DIRS }
+        val frac = if (o["--frac"] == null) 0.6 else (o["--frac"]!!.toDoubleOrNull()?.takeIf { it in 0.05..1.0 } ?: return null)
+        return when {
+            (o["--view"] != null && view == null) || (o["--id"] != null && id == null) || (o["--dir"] != null && dir == null) -> null
+            dir == null -> QueryRequest.Invalid("ui-swipe por nodo: indica --dir up|down|left|right (o usa --from/--to por coordenadas)")
+            (view == null) == (id == null) -> QueryRequest.Invalid("ui-swipe por nodo: indica --view <viewId> o --id <n> (exactamente uno)")
+            else -> QueryRequest.UiSwipe(pkg, view, id, dir, frac, 0, 0, 0, 0, dur)
         }
     }
 
@@ -719,6 +756,7 @@ object QueryProtocol {
                 }
             }
             p[0] == "ui-tap" && p.size >= 2 -> parseUiTap(pkg, p)
+            p[0] == "ui-swipe" && p.size >= 2 -> parseUiSwipe(pkg, p)
             p[0] == "ui-input" && p.size >= 2 -> parseUiInput(pkg, p)
             p[0] == "taps" && p.size == 3 && sessionOf(p[2]).first -> QueryRequest.Taps(pkg, sessionOf(p[2]).second)
             p[0] == "tap" && p.size == 4 && sessionOf(p[2]).first -> p[3].toIntOrNull()?.takeIf { it >= 0 }?.let { QueryRequest.Tap(pkg, sessionOf(p[2]).second, it) }

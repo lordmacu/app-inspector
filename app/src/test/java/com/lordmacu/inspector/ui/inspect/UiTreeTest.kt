@@ -84,6 +84,31 @@ class UiTreeTest {
         assertEquals(30 to 40, UiTree.tapPoint(n(4, 0, 1, 10, 20, 50, 60), 0, 0))
     }
 
+    @Test fun swipeStrokeGoesTowardDirInsideNode() {
+        val node = n(1, 0, 1, 20, 100, 120, 300)  // 100 ancho x 200 alto, centro (70, 200)
+        // dir = dirección del dedo. up: empieza abajo del centro y termina arriba (ay > by)
+        val up = UiTree.swipeStroke(node, 1000, 1000, "up", 0.5)
+        assertEquals(70, up[0]); assertEquals(70, up[2])          // x del centro, sin moverse
+        assertEquals(true, up[1] > up[3])                          // baja->sube
+        assertEquals(250, up[1]); assertEquals(150, up[3])         // ±half (travel=100) del centro 200
+        val down = UiTree.swipeStroke(node, 1000, 1000, "down", 0.5)
+        assertEquals(150, down[1]); assertEquals(250, down[3])     // invertido
+        val left = UiTree.swipeStroke(node, 1000, 1000, "left", 0.5)
+        assertEquals(200, left[1]); assertEquals(200, left[3])     // y del centro
+        assertEquals(true, left[0] > left[2])
+        val right = UiTree.swipeStroke(node, 1000, 1000, "right", 1.0)
+        // frac 1.0: travel = ancho 100, half 50 -> de l(20) a r-1(119) pasando por el centro
+        assertEquals(20, right[0]); assertEquals(119, right[2])
+    }
+
+    @Test fun swipeStrokeClampsToScreenAndStaysInNode() {
+        // nodo que se sale por abajo (b=500 > screenH 300): recorta a la pantalla antes de calcular
+        val node = n(1, 0, 1, 0, 0, 100, 500)
+        val up = UiTree.swipeStroke(node, 100, 300, "up", 1.0)
+        assertEquals(true, up[1] in 0..299 && up[3] in 0..299)
+        assertEquals(true, up[3] >= 0 && up[1] <= 299)
+    }
+
     @Test fun jsonRoundTrip() {
         val a = UiNode(0, -1, 0, "android.widget.Button", "com.x:id/ir", "Ir \"a\"\n\\ ñ", null, 1, 2, 30, 40, true, false, true, 3)
         val s = UiSnapshot("com.x", 123456789012L, listOf(a, n(1, 0, 1, 0, 0, 5, 5)), true, 1080, 2400)

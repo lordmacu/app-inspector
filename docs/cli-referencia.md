@@ -40,7 +40,7 @@ Muchos comandos piden `<sesión|live>`: un id numérico de sesión (> 0, el de `
 | `dump`, `mem`, `ivs` | el agente de un **pid** directamente (`@inspector.<pid>`) | que ningún otro cliente esté conectado a ese agente (la burbuja, p. ej.) |
 | el resto | la app Inspector (`@inspector.app`) | **servicio de accesibilidad activo**; si no, `err el servicio de accesibilidad del Inspector está apagado: actívalo en Ajustes > Accesibilidad` |
 
-Los comandos que cambian la app (`call`, `bp`, `rule`, `net-rule`, `iv`) exigen además el permiso por app: «Permitir llamar» (`allow-call`) o «Permitir intervenir» (`iv allow`); ver [`burbuja-guia.md`](burbuja-guia.md). `ui-tap`, `ui-input` y `native-hook set` también exigen «Permitir intervenir».
+Los comandos que cambian la app (`call`, `bp`, `rule`, `net-rule`, `iv`) exigen además el permiso por app: «Permitir llamar» (`allow-call`) o «Permitir intervenir» (`iv allow`); ver [`burbuja-guia.md`](burbuja-guia.md). `ui-tap`, `ui-swipe`, `ui-input` y `native-hook set` también exigen «Permitir intervenir».
 
 ### El CLI de Node (`inspector`)
 
@@ -53,7 +53,7 @@ Segundo CLI, sobre el mismo socket de consultas: `node tools/inspector-cli/bin/i
 | `launch <pkg> [--trace] [--main] [--native-tls] [--wait [s]]` (`--wait`: espera a una sesión viva nueva, 30 s por defecto, máx. 120, y devuelve `ready`, `sessionId`, `pid`) | `app-launch <pkg> [--trace] [--main] [--native-tls]` (sin `--wait`) |
 | `reconnect <pkg> <pid>` | `app-reconnect <pkg> <pid>` |
 | `screenshot <pkg> [--out f.png]` | `snapshot <pkg> --png <archivo>` |
-| `tap <pkg> (--view v\|--id n)`, `input <pkg> [--view v] [--text t] [--key k]` | `ui-tap`, `ui-input`; **ojo**: el `tap <pkg> <sesión> <n>` de `ctl` es otro comando (qué corrió tras el toque `n`) |
+| `tap <pkg> (--view v\|--id n) [--long]`, `swipe <pkg> …`, `input <pkg> [--view v] [--text t] [--key k]` | `ui-tap`, `ui-swipe`, `ui-input`; **ojo**: el `tap <pkg> <sesión> <n>` de `ctl` es otro comando (qué corrió tras el toque `n`) |
 | `call <pkg> '<Clase.método>(<args JSON>)' [--on …\|--on-new] [--on-main] [--pin] [--timeout s] [--sig firma]` | `call <pkg> <Clase.método> <args-JSON> [mismas opciones]` |
 | `find-value <pkg> "<texto>" [--where all\|trace\|heap\|captures\|state] [--after n] [--session s]` (cuatro partes) | `find-value <pkg> <sesión> <texto> [--ci]` (solo el origen) |
 | `state <pkg> <sub> …` (incluye `value`, `owner`) | `state`, `state-history`, `state-search` (ver §5; `owner` = `referrers`, sin `value`) |
@@ -249,15 +249,18 @@ screen <pkg>
 ui <pkg>
 ```
 
-### `ui-tap` y `ui-input`
-Tocar una vista o escribir texto/teclas por el servicio de accesibilidad (dispatchGesture / performAction). Necesitan «Permitir intervenir» de la app (como los breakpoints y reglas). Más fiable que adivinar coordenadas: el nodo se resuelve por `viewId` o por el `id` del árbol de `ui`, y se toca el centro de su bounds.
+### `ui-tap`, `ui-swipe` y `ui-input`
+Tocar, deslizar o escribir texto/teclas por el servicio de accesibilidad (dispatchGesture / performAction). Necesitan «Permitir intervenir» de la app (como los breakpoints y reglas). Más fiable que adivinar coordenadas: el nodo se resuelve por `viewId` o por el `id` del árbol de `ui`, y se toca/desliza desde el centro de su bounds.
 
 ```
-ui-tap <pkg> (--view <viewId> | --id <n>)
+ui-tap <pkg> (--view <viewId> | --id <n>) [--long]
+ui-swipe <pkg> (--view <viewId> | --id <n>) --dir up|down|left|right [--frac 0.0-1.0] [--dur ms]
+ui-swipe <pkg> --from x,y --to x,y [--dur ms]
 ui-input <pkg> [--view <viewId>] [--text <%XX>] [--key back|home|recents|notifications|enter]
 ```
 
-- `ui-tap`: exactamente uno de `--view` (viewId completo `pkg:id/foo` o solo el sufijo `foo`) o `--id` (el `id` del nodo de `ui`). Devuelve el nodo tocado.
+- `ui-tap`: exactamente uno de `--view` (viewId completo `pkg:id/foo` o solo el sufijo `foo`) o `--id` (el `id` del nodo de `ui`). `--long` = pulsación larga (~600 ms). Devuelve el nodo tocado.
+- `ui-swipe`: dos formas. **Por nodo** (`--view`/`--id` + `--dir`): desliza desde el centro del nodo en la dirección del **dedo** (`--dir`), recorriendo `--frac` del tamaño del nodo (0.05..1, por defecto 0.6) — así se hace scroll dentro de una lista/scrollview (para **bajar** por la lista el dedo va `--dir up`). **Por coordenadas** (`--from x,y --to x,y`): deslizar entre dos puntos en píxeles. `--dur` = duración del gesto (50..5000 ms, por defecto 300; más lento = menos inercia). Los dos modos son excluyentes.
 - `ui-input`: `--text` escribe en el campo (con `--view` ese campo; sin él, el que tiene el foco de entrada); `--key` ejecuta una tecla/acción global. Indica `--text`, `--key`, o ambos.
 - Desde la PC con el CLI de Node: `inspector tap <pkg> --id <n>`, `inspector input <pkg> --text "hola"`; captura de pantalla a un archivo: `inspector screenshot <pkg> --out shot.png` (ruta relativa al directorio actual; no pisa archivos existentes).
 
