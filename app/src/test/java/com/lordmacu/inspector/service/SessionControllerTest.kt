@@ -473,13 +473,13 @@ class SessionControllerTest {
     }
 
     /** Hello v3 + AGENT_CAPS; contesta cada STATE_WATCH (0x9F) con un id estable por (clase, campo), como la tabla idempotente del agente. */
-    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>, val firstHookState: Int = 1, val earlyZeroCaps: Boolean = false, val pendingAdds: Int = 0) : AgentLink {
+    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>, val firstHookState: Int = 1, val earlyZeroCaps: Boolean = false, val pendingAdds: Int = 0, val earlyGapMs: Long = 50) : AgentLink {
         private val ids = java.util.concurrent.ConcurrentHashMap<String, Int>()
         private var adds = 0
         override fun send(frame: ByteArray) { sent.add(frame) }
         override fun messages(): Flow<AgentMessage> = flow {
             emit(AgentMessage.Hello(3, 5, "com.s", false))
-            if (earlyZeroCaps) { emit(AgentMessage.AgentCaps(0)); delay(50) }  // cliente temprano: el agente anuncia 0 bits antes de VMInit
+            if (earlyZeroCaps) { emit(AgentMessage.AgentCaps(0)); delay(earlyGapMs) }  // cliente temprano: el agente anuncia 0 bits antes de VMInit
             emit(AgentMessage.AgentCaps(caps))
             var seen = 0  // sent es de este enlace: arrancar en sent.size perdía las tramas mandadas antes de colectar
             while (true) {
@@ -592,6 +592,17 @@ class SessionControllerTest {
         assertEquals(r, c.live.value["com.st6"]!!.stateWatches["com.x.Sesion.token"])
         assertTrue(c.stateUnwatchNow("com.st6", "com.x.Sesion.token"))
         assertEquals(null, c.live.value["com.st6"]!!.stateWatches["com.x.Sesion.token"])
+        c.shutdown(2_000)
+    }
+
+    @Test fun liveWatchBeforeTheRealCapsWaitsForThemAndIsInstalled() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent, earlyZeroCaps = true, earlyGapMs = 400), emptyList())
+        c.launch("com.st9", false)
+        // dentro de la ventana del cliente temprano (caps 0 durante 400 ms): sin esperar a las reales, el rpc la rechazaba
+        var r: StateLive? = null  // null = el controlador aún no registró sus altas (antes de conectar)
+        withTimeout(5_000) { while (r == null) { r = c.stateWatchNow("com.st9", StateWatch("com.x.Sesion.token", initial = true)); if (r == null) delay(5) } }
+        assertEquals(StateLive(0x7000, "instalada"), r)
         c.shutdown(2_000)
     }
 

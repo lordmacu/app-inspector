@@ -24,6 +24,7 @@ import com.lordmacu.inspector.wire.Commands
 import com.lordmacu.inspector.wire.HookAddResult
 import com.lordmacu.inspector.wire.ProtocolException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import com.lordmacu.inspector.ui.NameResolver
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -311,8 +313,12 @@ class SessionController(
                     else c.copy(stateWatches = if (v == null) c.stateWatches - k else c.stateWatches + (k to v))
                 }
             }
+            // Caps reales del agente (las de un cliente temprano llegan en 0 antes de VMInit): un alta en esa ventana las espera;
+            // si no, el rpc la rechaza y la reposición de las guardadas (foto del lanzamiento) no la incluye.
+            val capsReady = CompletableDeferred<Unit>()
             val stateAdd: suspend (StateWatch) -> StateLive? = add@{ w ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@add null
+                withTimeoutOrNull(CAPS_WAIT_MS) { capsReady.await() }
                 watchOne(w, if (w.native || w.isReturn) StatePlan(null) else StatePlanner.plan(w, d)).also { setState(w.key, it) }
             }
             val stateRemove: suspend (String) -> Boolean = rm@{ key ->
@@ -338,6 +344,7 @@ class SessionController(
             // 0xA1 y, si responde, el HOOKS_ADD de los presets (P24: en ese orden); apagar solo manda 0xA1 (el HOOKS_ADD es idempotente).
             val stateFw: suspend (Boolean) -> String? = fw@{ on ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@fw null
+                withTimeoutOrNull(CAPS_WAIT_MS) { capsReady.await() }
                 val fp = StatePresets.plan(d)
                 val lines = fp.lines
                 try { rpc.stateFrameworks(on) } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -365,6 +372,7 @@ class SessionController(
                 // bits 0 = cliente temprano antes de VMInit (agent.cpp anuncia 0 y luego los reales): esperar a los reales
                 if (m is AgentMessage.AgentCaps && m.bits != 0 && !stateSent) {
                     stateSent = true
+                    capsReady.complete(Unit)
                     // En orden y con el rpc de esta conexión; sin bits 256/512 el rpc responde con la nota en español sin mandar nada.
                     if (stCfg.frameworks) scope.launch { stateFw(true) }
                     if (statePlans.any { it.first.native || it.second.target != null }) scope.launch {
@@ -589,7 +597,8 @@ class SessionController(
         const val NEEDS_RELAUNCH = "Relanza la app para capturar objetos"
         const val NO_REPLY = "Sin respuesta del agente"
         const val CAP_REPLY_TIMEOUT_MS = 10_000L
-        const val FW_REFRESHES = 4 }
+        const val FW_REFRESHES = 4
+        const val CAPS_WAIT_MS = 5_000L }  // < STATE_WAIT_MS de QueryHandlers (12 s): la consulta recibe la respuesta
 
     /** Plazo de la respuesta de las capturas (los tests lo acortan). */
     @Volatile internal var capReplyTimeoutMs = CAP_REPLY_TIMEOUT_MS
