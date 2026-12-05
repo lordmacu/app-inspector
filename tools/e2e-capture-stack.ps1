@@ -96,16 +96,14 @@ try {
     Sh "am start -W -n $insp/.MainActivity" | Out-Null
     $res['Servicio de accesibilidad atiende consultas'] = (WaitA11y 40)
 
-    # (1) armar con la app viva: lanzar, esperar la sesion y armar (un metodo NUEVO se engancha al instante); luego el escenario.
+    # El mapping de R8 permite nombrar Repo.leerBytes y RetornoScenario con su nombre real (la fixture va ofuscada).
+    & "$PSScriptRoot\push-mapping.ps1" -Pkg $pkg -Mapping "$root\fixture\build\outputs\mapping\release\mapping.txt" -Serial $Serial | Out-Host
+
+    # (1) guardar la captura ANTES de lanzar (se arma al arrancar la sesion), lanzar y correr el escenario.
     Sh "am force-stop $pkg" | Out-Null
-    $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
-    $res['app-launch'] = ($r -match '"started":true')
-    $jset = Json (Show "capture $method" (CtlJsonWait @('capture', $pkg, $method)))
-    $res['(1) capture armado'] = ($null -ne $jset -and $jset.method -eq $method)
-    Start-Sleep -Seconds 2
-    & $adb -s $script:Serial logcat -c | Out-Null
-    Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado-retorno --ei n 20" | Out-Null
-    $res['escenario estado-retorno'] = (WaitLog 'estado retorno listo' 120)
+    $jset = Json (Show "capture $method" (Ctl @('capture', $pkg, $method)))
+    $res['(1) capture guardado'] = ($null -ne $jset -and $jset.method -eq $method)
+    $res['escenario estado-retorno'] = (RunScenario)
 
     # (2) capture-get con pila
     $graw = LatestGet
