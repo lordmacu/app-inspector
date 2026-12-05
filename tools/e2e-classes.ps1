@@ -3,6 +3,7 @@
 #  (1) classes --returns [B --in-app -> lista una clase de la app con un metodo que devuelve byte[] (el Repo ofuscado: sig (I)[B).
 #  (2) classes --implements android.view.KeyEvent$Callback --in-app -> nombra la MainActivity real (Activity implementa esa interfaz).
 #  (2b) classes --assignable-to android.app.Activity --in-app -> nombra la MainActivity (por superclase del framework).
+#  (2c) la misma consulta sin --in-app, paginada con --from scannedTo: nunca lista Landroid/app/Activity; (se excluye a si misma).
 #  (3) --in-app recorta: --returns [B sin --in-app tiene total mayor (incluye el framework).
 # Uso: tools\e2e-classes.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare]
 #   sin -Serial presta el emulador con emu.ps1; en el Redmi (SERIAL) usar -Serial SERIAL -NoPrepare (nunca pm clear).
@@ -93,6 +94,19 @@ try {
     # (2b) --assignable-to android.app.Activity --in-app: por superclase (no interfaz), nombra la MainActivity (Activity es del framework: --in-app la filtra, asi que no se afirma su exclusion; la fixture no tiene base propia con subclase propia).
     $ja = Json (Show 'classes --assignable-to android.app.Activity --in-app' (CtlJsonWait @('classes', $pkg, '--assignable-to', 'android.app.Activity', '--in-app')))
     $res['(2b) --assignable-to android.app.Activity --in-app nombra MainActivity'] = ($null -ne $ja -and (@($ja.classes.class) -contains "Lcom/lordmacu/fixture/MainActivity;"))
+
+    # (2c) Sin --in-app, paginado hasta truncated=false: la propia Activity nunca aparece (se excluye a si misma) y si hay subclases.
+    $seen = New-Object System.Collections.Generic.List[string]; $from = 0; $okEnd = $false
+    for ($pg = 0; $pg -lt 30; $pg++) {
+        $argsA = @('classes', $pkg, '--assignable-to', 'android.app.Activity', '--max', '200')
+        if ($from -gt 0) { $argsA += @('--from', "$from") }
+        $jp = Json (Show "classes --assignable-to android.app.Activity (pagina $($pg + 1))" (CtlJsonWait $argsA))
+        if ($null -eq $jp) { break }
+        foreach ($c in @($jp.classes | ForEach-Object { $_.class } | Where-Object { $_ })) { $seen.Add($c) }
+        if (-not $jp.truncated) { $okEnd = $true; break }
+        $from = [int]$jp.scannedTo
+    }
+    $res['(2c) --assignable-to sin --in-app (paginado): termina, hay subclases y excluye Landroid/app/Activity;'] = ($okEnd -and $seen.Count -gt 0 -and -not $seen.Contains('Landroid/app/Activity;'))
 
     # (3) --in-app recorta de verdad: sin el, el total es mayor (incluye clases del framework que devuelven byte[]).
     $jall = Json (Show 'classes --returns [B (sin --in-app)' (CtlJsonWait @('classes', $pkg, '--returns', '[B')))
