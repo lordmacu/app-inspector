@@ -864,6 +864,17 @@ test('inspector_panel: open da una URL 127.0.0.1 que sirve el panel, es idempote
   } finally { await server.panel.close(); }
 });
 
+test('inspector_capture stack:false manda --no-stack; sin stack (o true) no lo manda', async () => {
+  const c = await connect();
+  const call = (a) => c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'A.b', ...a } });
+  await call({ stack: false });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} A.b --no-stack`);
+  await call({});
+  assert.equal(srv.lines.at(-1), `capture ${PKG} A.b`);
+  await call({ stack: true, off: true });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} A.b --off`);
+});
+
 test('inspector_capture arma capture, captures y capture-get; set en solo lectura y combinaciones inválidas dan isError', async () => {
   const c = await connect();
   const call = (a) => c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, ...a } });
