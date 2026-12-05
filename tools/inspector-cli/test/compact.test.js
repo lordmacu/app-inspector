@@ -117,3 +117,16 @@ test('heap hits recortados: scannedTo (objetos del heap, no ligado a los hits) s
   assert.match(r.heap.hint, /recortada|no se puede reanudar/);
   assert.ok(!/after=123456/.test(r.heap.hint));
 });
+
+test('bytes (byte[] de capture-get) no se recorta a 512: el base64 sigue entero', () => {
+  const b64 = 'QUJD'.repeat(400);
+  assert.equal(compact({ value: { bytes: b64 } }).value.bytes, b64);
+});
+
+test('classes recortadas: scannedTo se quita y la pista manda repetir con un max menor', () => {
+  const classes = Array.from({ length: 100 }, (_, i) => ({ class: `a.B${i}`, super: 'java.lang.Object', interfaces: [], methods: [{ name: 'm', sig: 'x'.repeat(400) }] }));
+  const r = compact({ total: 100, truncated: false, scannedTo: 100, classes });
+  assert.ok(r.classes.length < 100);
+  assert.equal(r.scannedTo, undefined);
+  assert.match(r.hint, /max menor/);
+});

@@ -1,7 +1,7 @@
 export const LIMITS = { maxResponseBytes: 24 * 1024, maxText: 512, maxHeader: 4096, maxBody: 8 * 1024, traceDefault: 200, traceMax: 2000, uiNodes: 300, heapObjects: 50 };
 export const MARK = '…[recortado]';
 
-const DATA_KEYS = new Set(['chunk', 'data', 'base64', 'hex', 'ascii']); // hex/ascii: native_read (length acotado en la herramienta)
+const DATA_KEYS = new Set(['chunk', 'data', 'base64', 'hex', 'ascii', 'bytes']); // hex/ascii: native_read (length acotado en la herramienta)
 const size = (v) => Buffer.byteLength(JSON.stringify(v));
 
 // Recorta cada texto (maxBody si la clave habla de un cuerpo) y devuelve el valor nuevo; st.cut = algo se recortó.
@@ -61,7 +61,7 @@ export function compact(result) {
         o.scannedTo = kept.seq;
         if (typeof o.total === 'number') o.total = o[b.key].length;
         if (Array.isArray(o.first) && o.first !== o[b.key]) o.first = o.first.filter((f) => typeof f?.seq === 'number' && f.seq <= kept.seq);
-      } else { delete o.scannedTo; o.hint = 'respuesta recortada: faltan coincidencias y no se puede reanudar desde un punto; repite con un texto más específico'; }
+      } else { delete o.scannedTo; o.hint = b.key === 'classes' ? 'respuesta recortada: faltan clases; repite con un max menor' : 'respuesta recortada: faltan coincidencias y no se puede reanudar desde un punto; repite con un texto más específico'; }
     }
   }
   if (size(r) <= LIMITS.maxResponseBytes) return r;
