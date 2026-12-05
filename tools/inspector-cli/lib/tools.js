@@ -335,7 +335,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
       }),
     def('inspector_capture', 'Capturas de objetos de un método',
-      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa; un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí.',
+      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa; un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí. set POR PREDICADO (sin method): where {returns = descriptor JNI del retorno, p. ej. "[B" o "Ljava/lang/String;"; inApp:true obligatorio} engancha todos los métodos de la app con ese retorno (útil con código ofuscado). Flujo: 1) set con where sin arm = dry-run, solo lista {matched, methods:[{class,method,sig}]} sin enganchar nada; 2) revisa y repite con arm:true para armarlos ({matched, armed, applied}); arm recorre TODAS las páginas de clases (ignora from/max; solo el dry-run pagina con from/max) y se rechaza, sin armar nada, si hay más de 64 métodos (acota con otro retorno); arm REEMPLAZA el conjunto de predicado anterior ({matched, armed, applied, replaced}; applied=relaunch si una captura ya guardada cambió, p. ej. tras off). Exige sesión viva y es excluyente con method.',
       { pkg, action: z.enum(['set', 'list', 'get']), session,
         method: z.string().min(3).max(200).optional().describe('set: Clase.método; list: filtra por método (máx. 200)'),
         sig: z.string().min(1).max(128).optional().describe('set: firma JNI para desambiguar sobrecargas (máx. 128 caracteres)'),
@@ -343,11 +343,20 @@ export function toolDefinitions({ readOnly = false } = {}) {
         this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), off: z.boolean().optional(),
         limit: z.number().int().min(1).max(200).optional(), text: z.string().min(1).max(128).optional().describe('list: texto a buscar dentro de las capturas'),
         before: z.number().int().positive().max(MAXI).optional(), after: z.number().int().min(0).max(MAXI).optional(),
-        id: z.number().int().positive().max(MAXI).optional() }, ACT,
+        id: z.number().int().positive().max(MAXI).optional(),
+        where: z.object({ returns: z.string().max(200).describe('descriptor JNI del retorno, p. ej. "[B"'), inApp: z.boolean().describe('debe ser true') }).optional().describe('set por predicado (excluyente con method)'),
+        arm: z.boolean().optional().describe('set por predicado: true arma los métodos (máx. 64); por defecto false = dry-run'),
+        from: z.number().int().min(0).max(MAXI).optional().describe('set por predicado: desde la clase n'), max: z.number().int().min(1).max(500).optional().describe('set por predicado: máx. clases a examinar') }, ACT,
       (a, ctx) => {
         const need = (v, what) => { if (v === undefined) throw usage(`capture ${a.action} necesita ${what}`); return v; };
         if (a.action === 'set') {
           if (ctx.readOnly) throw usage('inspector_capture set no está disponible en modo solo lectura');
+          if (a.where !== undefined) {
+            if (a.method !== undefined) throw usage('capture set: method y where.returns son excluyentes');
+            if (a.where.inApp !== true) throw usage('capture set: where.returns exige inApp:true');
+            if (!/^\[*([BCDFIJSZ]|L[^;\s]+;)$/.test(a.where.returns)) throw usage('capture set: where.returns debe ser un descriptor JNI (p. ej. "[B", "Ljava/lang/String;")');
+            return send(ctx, ops.capturePredicate(a.pkg, { returns: a.where.returns, arm: a.arm, from: a.from, max: a.max }));
+          }
           return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off }));
         }
         if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session)));

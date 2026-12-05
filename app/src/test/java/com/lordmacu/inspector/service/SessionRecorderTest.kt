@@ -334,6 +334,18 @@ class SessionRecorderTest {
         assertEquals(1L, last!!.captures.getValue("cap.Sesion.iniciar").stored)
     }
 
+    /** R6: los eventos de ganchos `capp.` (capturas de predicado) no entran en eventCount, así que el freno no los ve. */
+    @Test fun predicateCaptureEventsDoNotCountAsEvents() = runBlocking {
+        val cs = com.lordmacu.inspector.store.CaptureStoreTest
+        val pred = listOf(AgentMessage.HookDef(2, "capture", "capp.K.m")) + (1..50).map { cs.hook(it.toLong(), cs.copy("tk-$it"), id = 2, omitted = 1000) }
+        val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap4", true)) + capMsgs() + pred + events(3)  // 3 pares enter/exit = 6 normales
+        var last: LiveSession? = null
+        rec.record("com.cap4", "1.0", 5, flow { msgs.forEach { emit(it) } }) { last = it }
+        val l = last!!
+        assertEquals(6L, l.eventCount)  // solo los 3 pares Enter/Exit: ni cap. ni capp. suben eventCount (lo que alimenta al freno)
+        assertEquals(50L, l.captures.getValue("capp.K.m").stored)
+    }
+
     @Test fun summaryHookUpdatesCountersOnly() = runBlocking {
         val summary = AgentMessage.Hook(9, 1, 1, 0, 0, listOf(WireValue.IntV(448), WireValue.IntV(7)))
         val msgs = listOf(AgentMessage.Hello(3, 5, "com.cap2", true)) + capMsgs() + summary

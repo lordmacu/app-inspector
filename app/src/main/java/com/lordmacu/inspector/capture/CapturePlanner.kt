@@ -22,7 +22,7 @@ object CapturePlanner {
         val real = "L" + c.realClass.replace('.', '/') + ";"
         val out = LinkedHashSet<String>()
         var reason: String? = null
-        if (d == null || d.obfClass(real) == null) out.add(c.line(real, c.realMethod, c.realSig, name))
+        if (c.predicate || d == null || d.obfClass(real) == null) out.add(c.line(real, c.realMethod, c.realSig, name))
         else if (c.realSig == null) {
             val ms = d.obfMethods(real, c.realMethod)
             for (m in ms) {

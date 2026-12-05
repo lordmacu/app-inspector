@@ -7,7 +7,7 @@ import java.nio.file.StandardCopyOption
 
 /** Configuración de captura por app: un archivo de texto por paquete, una configuración por línea (campos separados por tab, con escapes). */
 object CaptureConfigStore {
-    const val MAX = 32
+    const val MAX = 64  // = tope de armado por predicado (ruling B2); antes 32
 
     private fun file(dir: File, pkg: String) = File(dir, "capture-" + pkg.replace(Regex("[^A-Za-z0-9_.]"), "_") + ".txt")
 
@@ -44,14 +44,14 @@ object CaptureConfigStore {
     private fun format(c: CaptureConfig) = listOf(
         esc(c.realClass), esc(c.realMethod), esc(c.realSig ?: ""), c.depth, c.copyThis, c.copyArgs, c.copyRet,
         c.perSec, c.burst, c.nodes, c.bytes, c.ms, c.on,
-    ).joinToString("\t")
+    ).joinToString("\t") + if (c.predicate) "\ttrue" else ""  // campo 14 solo si es de predicado: los archivos viejos y los de otras versiones siguen leyéndose
 
     private fun parse(line: String): CaptureConfig? {
         val p = line.split('\t')
-        if (p.size != 13) return null
+        if (p.size != 13 && p.size != 14) return null
         return try {
             CaptureConfig(unesc(p[0]), unesc(p[1]), unesc(p[2]).ifEmpty { null }, p[3].toInt(), p[4].toBooleanStrict(), p[5].toBooleanStrict(),
-                p[6].toBooleanStrict(), p[7].toInt(), p[8].toInt(), p[9].toInt(), p[10].toInt(), p[11].toInt(), p[12].toBooleanStrict()).clamped()
+                p[6].toBooleanStrict(), p[7].toInt(), p[8].toInt(), p[9].toInt(), p[10].toInt(), p[11].toInt(), p[12].toBooleanStrict(), p.getOrNull(13)?.toBooleanStrict() ?: false).clamped()
         } catch (_: IllegalArgumentException) { null } // línea dañada: se salta
     }
 }

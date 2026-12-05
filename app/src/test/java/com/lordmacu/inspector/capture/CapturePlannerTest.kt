@@ -16,6 +16,13 @@ class CapturePlannerTest {
         assertEquals(calc.defaultLine(), CapturePlanner.lines(calc, null).single())
     }
 
+    @Test fun predicateConfigKeepsDexNamesEvenIfMappingKnowsClass() {
+        val m = "x.Y -> p.q:\n    void go(int) -> a\n"
+        val c = CaptureConfig("x.Y", "go", "(I)V", predicate = true)
+        val l = CapturePlanner.lines(c, deob(m)).single()
+        assertTrue(l, l.startsWith("Lx/Y;|go|(I)V|capture|"))  // nombres tal cual (ya son los del dex), sin traducir
+    }
+
     @Test fun exactSigTranslated() {
         val l = CapturePlanner.lines(calc.copy(realSig = "(I)I"), d).single()
         assertTrue(l, l.startsWith("La/a;|a|(I)I|capture|cap.Helper.calc_"))

@@ -18,9 +18,17 @@ class CaptureConfigStoreTest {
         assertTrue(CaptureConfigStore.load(tmp.root, "com.otra").isEmpty())
     }
 
-    @Test fun cap32() {
-        CaptureConfigStore.save(tmp.root, "com.x", (1..40).map { CaptureConfig("a.B", "m$it") })
-        assertEquals(32, CaptureConfigStore.load(tmp.root, "com.x").size)
+    @Test fun predicateSurvivesRoundTripAndOldLinesLoadAsFalse() {
+        val l = listOf(CaptureConfig("a.B", "m", "(I)[B", perSec = 5, burst = 5, predicate = true), CaptureConfig("a.B", "n"))
+        CaptureConfigStore.save(tmp.root, "com.x", l)
+        assertEquals(l, CaptureConfigStore.load(tmp.root, "com.x"))
+        java.io.File(tmp.root, "capture-com.y.txt").writeText("a.B\tn\t\t3\ttrue\ttrue\ttrue\t1\t1\t1\t1\t1\ttrue\n")  // formato anterior: 13 campos
+        assertFalse(CaptureConfigStore.load(tmp.root, "com.y").single().predicate)
+    }
+
+    @Test fun cap64() {
+        CaptureConfigStore.save(tmp.root, "com.x", (1..70).map { CaptureConfig("a.B", "m$it") })
+        assertEquals(64, CaptureConfigStore.load(tmp.root, "com.x").size)
     }
 
     @Test fun escapesTabNewlineBackslash() {
@@ -32,7 +40,7 @@ class CaptureConfigStoreTest {
     @Test fun dedupesByKeyAndReportsTrim() {
         assertEquals(0, CaptureConfigStore.save(tmp.root, "com.x", listOf(CaptureConfig("a.B", "m"), CaptureConfig("a.B", "m", depth = 2))))
         assertEquals(2, CaptureConfigStore.load(tmp.root, "com.x").single().depth)
-        assertEquals(8, CaptureConfigStore.save(tmp.root, "com.x", (1..40).map { CaptureConfig("a.B", "m$it") }))
+        assertEquals(6, CaptureConfigStore.save(tmp.root, "com.x", (1..70).map { CaptureConfig("a.B", "m$it") }))
     }
 
     @Test fun outOfRangeClampedOnLoadAndBadBooleanSkipped() {

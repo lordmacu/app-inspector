@@ -884,6 +884,13 @@ test('inspector_capture arma capture, captures y capture-get; set en solo lectur
   for (const bad of [{ action: 'set' }, { action: 'get' }, { action: 'list', before: 1 }, { action: 'list', text: 'x', after: 1 }, { action: 'list', limit: 201 }]) {
     assert.equal((await call(bad)).isError, true, JSON.stringify(bad));
   }
+  await call({ action: 'set', where: { returns: '[B', inApp: true } });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} --returns [B --in-app`);
+  await call({ action: 'set', where: { returns: 'Ljava/lang/String;', inApp: true }, arm: true, from: 2, max: 10 });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} --returns Ljava/lang/String; --in-app --arm --from 2 --max 10`);
+  for (const bad of [{ where: { returns: '[B' } }, { where: { returns: '[B', inApp: false } }, { where: { returns: 'String', inApp: true } }, { method: 'a.B.c', where: { returns: '[B', inApp: true } }, { where: { inApp: true } }]) {
+    assert.equal((await call({ action: 'set', ...bad })).isError, true, JSON.stringify(bad));
+  }
   const ro = await connect({ readOnly: true });
   const before = srv.lines.length;
   assert.equal((await ro.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'a.B.c' } })).isError, true);

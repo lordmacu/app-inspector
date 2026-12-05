@@ -1531,7 +1531,13 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   CaptureCounters& cnt = gCapCount[d];
   uint64_t now = nowNanos(), tsc = copyTsc();  // el TSC junto a `now`: la ventana de reutilizacion del reloj empieza aqui
   // sin presupuesto no se gasta ficha; el presupuesto se cobra despues, con el tamano real
-  if (!gCapBudget[d].admit(now) || !gCapBucket[d].take(now)) { cnt.omitted.fetch_add(1, std::memory_order_relaxed); return; }
+  if (!gCapBudget[d].admit(now) || !gCapBucket[d].take(now)) {
+    uint32_t om = cnt.omitted.fetch_add(1, std::memory_order_relaxed) + 1;
+    // metodo caliente: la captura de predicado se apaga sola; el resumen por segundo ya lleva las omitidas al cliente
+    if (capAutoOff(gTable[c.a->hook].name, om, cnt))
+      HLOG("captura %s: apagada sola, su metodo es caliente (%u llamadas omitidas); se re-arma al relanzar la app", gTable[c.a->hook].name, om);
+    return;
+  }
   size_t copies = 0;
   for (uint8_t i = 0; i < ex.n; i++)
     copies += static_cast<CopyFrom>(ex.steps[i].a) == CopyFrom::Args ? std::min<size_t>(c.a->params.size(), 8) : 1;
@@ -1881,6 +1887,10 @@ static bool publishCapture(uint16_t slot, const HookSpec& h) {
   }
   size_t d = slot - gCount;
   gCapBucket[d].configure(h.capture->perSec, h.capture->burst, nowNanos());
+  if (gCapCount[d].autoOff.load(std::memory_order_acquire)) {  // re-armada: primero el contador, luego el flag (un hilo con cuenta vieja no la vuelve a apagar)
+    gCapCount[d].omitted.store(0, std::memory_order_relaxed);
+    gCapCount[d].autoOff.store(false, std::memory_order_release);
+  }
   gCapSpec[d].store(sp, std::memory_order_release);
   gAnyCapture.store(true, std::memory_order_release);
   return true;
@@ -2070,7 +2080,7 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
   if (a->capture) {  // sin estado entre la entrada y el retorno: cada disparo copia lo suyo
     // La especificacion vigente antes de cualquier JNI: con off o sin pasos en esta fase, el disparo no cuesta nada.
     const CaptureSpec* sp = gCapSpec[a->hook - gCount].load(std::memory_order_acquire);
-    if (!sp || sp->opts->off) return false;
+    if (!sp || sp->opts->off || gCapCount[a->hook - gCount].autoOff.load(std::memory_order_relaxed)) return false;
     const ReturnSite* site = nullptr;
     for (const ReturnSite& s : a->sites)
       if (s.location == loc) { site = &s; break; }

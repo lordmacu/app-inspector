@@ -6,6 +6,8 @@ data class CaptureConfig(
     val depth: Int = 3, val copyThis: Boolean = true, val copyArgs: Boolean = true, val copyRet: Boolean = true,
     val perSec: Int = 1000, val burst: Int = 1000, val nodes: Int = 128, val bytes: Int = 16384, val ms: Int = 2,
     val on: Boolean = true,
+    /** Armada por `capture --returns` (predicado): su gancho se llama `capp.…` y el agente/AutoBrake la aíslan del freno global. */
+    val predicate: Boolean = false,
 ) {
     /** Identidad de la configuración: dos con la misma clave son la misma captura. */
     val key: String get() = "$realClass|$realMethod|${realSig ?: "*"}"
@@ -29,7 +31,7 @@ data class CaptureConfig(
      * sufijo corto (hash de clase+método+firma) para no pisar a otra sobrecarga; [CapturePlanner.planAll] lo hace único entre varias.
      */
     fun hookName(): String {
-        val base = "cap." + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
+        val base = (if (predicate) PREDICATE_PREFIX else "cap.") + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
         return if (realSig == null) base else base + "_" + shortHash(key)
     }
 
@@ -46,6 +48,8 @@ data class CaptureConfig(
     fun defaultLine() = line("L" + realClass.replace('.', '/') + ";", realMethod, realSig)
 
     companion object {
+        /** Prefijo del nombre de gancho de las capturas de predicado (ruling R2: agente y Kotlin las reconocen por él). */
+        const val PREDICATE_PREFIX = "capp."
         fun shortHash(s: String): String = Integer.toHexString(s.hashCode()).padStart(8, '0').take(6)
     }
 }

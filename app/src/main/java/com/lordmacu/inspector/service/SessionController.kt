@@ -512,6 +512,7 @@ class SessionController(
                         early.forEach(repo::onMessage)
                     }
                 }
+                // Los ganchos de captura (incl. `capp.`) nunca entran en eventCount (solo Enter/Exit): el freno no puede alimentarse de ellos.
                 val rate = if (s.state == SessionState.RECORDING) brake.sample(clock(), s.eventCount + s.dropped) else null
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
