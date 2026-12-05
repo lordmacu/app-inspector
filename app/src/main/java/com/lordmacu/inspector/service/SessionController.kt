@@ -107,7 +107,7 @@ class SessionController(
     private val stateRemovers = HashMap<String, suspend (String) -> Boolean>()
     // por conexión: enciende/apaga los contenedores estándar en vivo (resumen; null = sin conexión grabando)
     private val stateFws = HashMap<String, suspend (Boolean) -> String?>()
-    // watchpoints de hardware nativos vivos de todas las apps ("pkg|gen|clave"): paranoid baja con el primero y vuelve con el último
+    // watchpoints de hardware nativos vivos de todas las apps ("pkg|clave"): paranoid baja con el primero y vuelve con el último
     private val perfMutex = kotlinx.coroutines.sync.Mutex()
     private val hwWatches = HashSet<String>()
     private var perfIsOn = false
@@ -294,7 +294,7 @@ class SessionController(
             }
             synchronized(lock) { capAdders[pkg] = adder }
             // Una vigilancia: el STATE_WATCH del agente es idempotente (misma clase/campo/firma = mismo id), reenviarla es seguro.
-            fun hwId(key: String) = "$pkg|$gen|$key"
+            fun hwId(key: String) = "$pkg|$key"  // sin gen: al reconectar se vuelven a poner las mismas
             suspend fun watchNative(w: StateWatch): StateLive = try {
                 val (mod, v) = NativeSpec.parse(w.target) ?: throw IllegalArgumentException("Especificación nativa inválida: ${w.target}")
                 val hw = w.kind == "hw"
@@ -516,8 +516,10 @@ class SessionController(
                 capAdders.remove(pkg)
                 if (gens[pkg] == gen) { stateAdders.remove(pkg); stateRemovers.remove(pkg); stateFws.remove(pkg) }
             }
-            // la conexión murió: sus watchpoints de hardware se fueron con ella
-            scope.launch { hwRelease { it.startsWith("$pkg|$gen|") } }
+            // Sin conexión: si la app sigue viva (DISCONNECTED) sus watchpoints siguen armados y la reconexión los repone;
+            // si murió o se paró la sesión, se fueron con ella. Una sesión más nueva de la app es dueña de sus claves.
+            val appGone = synchronized(lock) { gens[pkg] == gen && _live.value[pkg]?.state != SessionState.DISCONNECTED }
+            if (appGone) scope.launch { hwRelease { it.startsWith("$pkg|") } }
         }
     }
 

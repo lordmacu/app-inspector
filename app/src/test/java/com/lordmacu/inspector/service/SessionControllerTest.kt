@@ -656,6 +656,34 @@ class SessionControllerTest {
         assertEquals(listOf("on", "off", "on", "off"), calls)  // al cerrar, el hw que quedaba devuelve paranoid
     }
 
+    /** Contesta la vigilancia --hw y corta la conexión: con la app viva (probe) paranoid sigue bajo; muerta, vuelve. */
+    private fun hwThenCut(sent: MutableList<ByteArray>) = object : AgentLink {
+        override fun send(frame: ByteArray) { sent.add(frame) }
+        override fun messages(): Flow<AgentMessage> = flow {
+            emit(AgentMessage.Hello(3, 5, "com.s", false)); emit(AgentMessage.AgentCaps(1 or 256 or 512))
+            withTimeoutOrNull(3_000) { while (stateFrames(sent).isEmpty()) delay(5) }
+            val f = stateFrames(sent).first()
+            emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 0, 0x7100, 0, "instalada"))
+            delay(100)
+        }
+        override fun close() {}
+    }
+
+    @Test fun hwWatchKeepsPerfWhileTheAppLivesAndRestoresWhenItDies() = runBlocking {
+        for (alive in listOf(true, false)) {
+            val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+            val calls = Collections.synchronizedList(ArrayList<String>())
+            val pkg = "com.hwcut$alive"
+            val c = stateController(hwThenCut(sent), listOf(StateWatch("libx.so+0x10", kind = "hw", len = 4)), probe = alive,
+                perfOn = { calls += "on"; Result.success(Unit) }, perfOff = { calls += "off"; Result.success(Unit) })
+            c.launch(pkg, false)
+            awaitRpcGone(c, pkg)
+            if (alive) { awaitState(c, pkg, SessionState.DISCONNECTED); delay(200); assertEquals(listOf("on"), calls) }
+            else { withTimeout(2_000) { while (calls.size < 2) delay(5) }; assertEquals(listOf("on", "off"), calls) }
+            c.shutdown(2_000)
+        }
+    }
+
     @Test fun lateSetStateAfterDisconnectDoesNotRepopulateWatches() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val link = object : AgentLink {  // corta sin contestar el STATE_WATCH: su fallo llega tras disconnected()
