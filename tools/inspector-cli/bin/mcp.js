@@ -63,7 +63,9 @@ export function createServer({ serial, readOnly = false, verify = true, recipes 
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
       try {
-        const r = await t.run(args, ctx);
+        // al reconectar o cambiar de dispositivo el cliente puede tener cacheado un tools/list viejo: que lo pida de nuevo (no lanza sin transporte)
+        const r = await t.run(args, ctx).finally(() => { if (t.name === 'inspector_reconnect') server.sendToolListChanged(); });
+        if (t.name === 'inspector_device' && args.action === 'use') server.sendToolListChanged();
         return { content: [{ type: 'text', text: JSON.stringify(compact(GO_TOOLS.has(t.name) ? withGoHint(r) : r)) }] };
       } catch (e) {
         const msg = e instanceof InspectorError ? e.message : `error interno: ${e?.message ?? e}`;
