@@ -226,7 +226,7 @@ export function startWeb({ serial, getSerial = async () => serial, readOnly = fa
       if (rq.method === 'GET' && u.pathname === '/api/config') return json(rs, 200, { readOnly });
       if (rq.method === 'GET' && u.pathname === '/api/device') { // foreground + procesos vivos vía adb (el flag `live` del Inspector queda obsoleto)
         const pkgs = (u.searchParams.get('pkgs') || '').split(',').map((s) => s.trim()).filter((s) => /^[\w.]+$/.test(s)).slice(0, 20);
-        const out = { foreground: '', alive: {} };
+        const out = { serial, foreground: '', alive: {} }; // serial: la página reinicia sesión y cachés si cambia
         try {
           const fg = await runAdb(['-s', serial, 'shell', 'dumpsys', 'activity', 'activities']);
           const m = fg.match(/m?ResumedActivity.*?\s([\w.]+)\/[\w.$]+/);
