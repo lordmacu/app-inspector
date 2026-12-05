@@ -15,7 +15,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $pkg = 'com.lordmacu.fixture'
 $insp = 'com.lordmacu.inspector'
 $fx = 'com.lordmacu.fixture.iv'
-$owner = "f7-t8"
+$owner = "e2e-iv-pc-$PID"
 $res = [ordered]@{}
 $leased = $false
 
