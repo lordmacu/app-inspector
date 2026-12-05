@@ -45,6 +45,9 @@ class InspectorSettings private constructor(context: Context) {
     private val enabledLock = kotlinx.coroutines.sync.Mutex()
 
     suspend fun setEnabled(pkg: String, on: Boolean) = enabledLock.withLock {
+        // Al deshabilitar, el archivo va primero: syncEnabledFile funde archivo ∪ DataStore, y si el archivo quedara con la app
+        // (escritura fallida o muerte del proceso entre los dos pasos) la volvería a habilitar en el siguiente arranque.
+        if (!on) writeEnabledFile(enabledApps.first() - pkg)
         val updated = store.edit { p ->
             val cur = p[enabledKey] ?: emptySet()
             p[enabledKey] = if (on) cur + pkg else cur - pkg

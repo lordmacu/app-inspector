@@ -31,6 +31,20 @@ class InspectorSettingsTest {
         assertFalse(File(ctx.filesDir, "enabled-apps.txt.tmp").exists())
     }
 
+    @Test fun disableWhoseFileWriteFailsKeepsStoreSoSyncCannotResurrect() = runBlocking {
+        val s = InspectorSettings.getInstance(ctx)
+        s.setEnabled("com.res", true)
+        val f = File(ctx.filesDir, "enabled-apps.txt")
+        f.delete(); File(f, "x").apply { parentFile!!.mkdirs(); writeText("x") }  // directorio no vacío: el rename falla
+        try {
+            assertTrue(runCatching { s.setEnabled("com.res", false) }.isFailure)
+            assertTrue("DataStore no debe decir deshabilitada si el archivo no lo refleja", "com.res" in s.enabledApps.first())
+        } finally { f.deleteRecursively() }
+        s.setEnabled("com.res", false)
+        s.syncEnabledFile()
+        assertFalse("com.res" in s.enabledApps.first())
+    }
+
     @Test fun concurrentTogglesLeaveFileEqualToStore() = runBlocking {
         val s = InspectorSettings.getInstance(ctx)
         // Hilos reales + barrera: las corrutinas no se intercalan lo bastante para exponer la carrera edit/escritura.
