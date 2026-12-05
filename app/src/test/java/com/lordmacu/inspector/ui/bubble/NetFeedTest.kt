@@ -302,6 +302,22 @@ class NetFeedTest {
         assertTrue(before > 2)                      // y no choca con los ids de lo ya terminado
     }
 
+    @Test fun `dos streams gRPC abiertos que empiezan en el mismo fragmento tienen ids distintos`() {
+        // HEADERS de dos streams en una misma escritura: misma conexión y mismo startTs.
+        val a = HttpExchange(7, "POST", "https://fs/Listen", 200, emptyList(), emptyList(), ByteArray(0), ByteArray(0), 500, 0, true)
+        val b = a.copy(url = "https://fs/Write")
+        val asm = object : NetAssembler {
+            override fun feed(chunk: NetChunk): List<NetItem> = emptyList()
+            override fun close(connId: Long): List<NetItem> = emptyList()
+            override fun flushOpenGrpc(): List<NetItem> = listOf(a, b)
+        }
+        val s = NetState(asm, warn = {}, reorderNs = 0)
+        s.flushOpenGrpc()
+        val ids = s.entries.map { it.id }
+        assertEquals(2, ids.toSet().size)
+        assertEquals(ids, NetState(asm, warn = {}, reorderNs = 0).also { it.flushOpenGrpc() }.entries.map { it.id })  // estables por llamada
+    }
+
     @Test fun `una excepcion del decodificador cierra esa conexion y el feed sigue`() {
         val a = FakeAsm(throwOn = 1)
         val s = NetState(a, warn = {}, reorderNs = 0)

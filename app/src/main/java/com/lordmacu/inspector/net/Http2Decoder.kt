@@ -241,6 +241,7 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         closed.add(s.id)
         if (closed.size > 4096) closed.remove(closed.first())
         build(s, truncated, out)
+        cutStreams.remove(s.id)  // build ya lo leyó; sin esto el conjunto crece toda la vida de la conexión
     }
 
     private fun isGrpc(s: Stream) =

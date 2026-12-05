@@ -140,11 +140,14 @@ internal class NetState(
     /** Añade al final los streams gRPC aún abiertos (cut); solo la llamada la API `net`, no el feed de la burbuja. */
     fun flushOpenGrpc() {
         val items = try { assembler.flushOpenGrpc() } catch (e: Exception) { emptyList() }
+        val used = HashSet<Long>()
         for (i in items) {
             if (i !is HttpExchange) { addItems(listOf(i), conns[i.connId]?.tls ?: false, cut = true); continue }
             // id estable por stream (conexión + inicio), fuera de la secuencia: si no, el siguiente intercambio que termine
             // le quita el id y `net-get <id>` devuelve otra petición. Positivo y < 2^53 (la API y el MCP solo aceptan > 0).
-            val id = OPEN_ID_BASE + Math.floorMod(i.connId * 1_000_003L + i.startTs, OPEN_ID_BASE)
+            var id = OPEN_ID_BASE + Math.floorMod(i.connId * 1_000_003L + i.startTs, OPEN_ID_BASE)
+            // dos streams con HEADERS en el mismo fragmento comparten conexión e inicio: el siguiente libre (el orden del decodificador es estable)
+            while (!used.add(id)) id = OPEN_ID_BASE + Math.floorMod(id + 1 - OPEN_ID_BASE, OPEN_ID_BASE)
             list += NetEntry(id, i.connId, i, conns[i.connId]?.tls ?: false, cut = true, peer = peer(i.connId))
         }
         if (items.isNotEmpty()) { evict(); entries = list.toList() }
