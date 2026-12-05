@@ -824,7 +824,7 @@ open class QueryHandlers(
             val (repo, sid) = memoryRepo(req.pkg)
             val pattern = NativeMem.parseHex(req.hex)!!
             val (r, mods) = mem {
-                val r = try { repo.nativeFind(pattern, req.module, req.max) }
+                val r = try { repo.nativeFind(pattern, req.module, req.max, req.from, req.to, req.after) }
                     catch (e: MemoryException) { if (e.status == 6) throw QueryException(e.message ?: "búsqueda inválida") else throw e }
                 r to repo.modules()
             }

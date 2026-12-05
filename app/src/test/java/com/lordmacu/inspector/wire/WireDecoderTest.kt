@@ -387,6 +387,12 @@ class WireDecoderTest {
         assertEquals(0x7000L, h.hits[0].address); assertEquals(2, h.hits[0].patOff); assertArrayEquals(byteArrayOf(1, 2, 3, 4), h.hits[0].ctx)
     }
 
+    @Test fun nativeHitsScannedToTail() {
+        val h = WireDecoder.decode(B().u8(0x1A).u32(7).u8(1).u64(4096).u16(0).u64(0x7123).bytes()) as AgentMessage.NativeHits
+        assertEquals(0x7123L, h.scannedTo)
+        assertEquals(0L, (WireDecoder.decode(B().u8(0x1A).u32(7).u8(0).u64(1).u16(0).bytes()) as AgentMessage.NativeHits).scannedTo)  // agente viejo: sin cola
+    }
+
     @Test fun nativeModulesAndBytes() {
         val m = B().u8(0x18).u32(5).u16(1).str("libx.so").str("/data/app/x/lib/arm64/libx.so").u64(0x7000).u64(0x2000)
         assertEquals(Modules(5, listOf(NativeModule("libx.so", "/data/app/x/lib/arm64/libx.so", 0x7000, 0x2000))), WireDecoder.decode(m.bytes()))

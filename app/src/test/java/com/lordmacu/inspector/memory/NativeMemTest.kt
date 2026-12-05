@@ -10,6 +10,12 @@ class NativeMemTest {
         NativeModule("libq.so", "/a/libq.so", 0x10000, 0x100),
     )
 
+    @Test fun findJsonScannedTo() {
+        val r = com.lordmacu.inspector.wire.AgentMessage.NativeHits(0, true, 4096, emptyList(), 0x7123)
+        assertEquals("{\"sessionId\":9,\"truncated\":true,\"scannedBytes\":4096,\"scannedTo\":\"0x7123\",\"hits\":[]}", NativeMem.findJson(9, r, mods))
+        assertTrue(NativeMem.findJson(9, com.lordmacu.inspector.wire.AgentMessage.NativeHits(0, false, 1, emptyList()), mods).contains("\"scannedTo\":null"))  // agente viejo
+    }
+
     @Test fun classesJsonShape() {
         val r = com.lordmacu.inspector.wire.AgentMessage.ClassList(
             0, true, 70, 300,

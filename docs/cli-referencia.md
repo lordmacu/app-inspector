@@ -534,7 +534,7 @@ Leer y buscar en la memoria de cualquier `.so` del proceso (solo lectura). Detal
 ```
 modules <pkg>                                              # .so cargados: name, base, size, path
 native-read <pkg> <módulo+0xOFF | 0xADDR> <len>            # leer bytes (len 1..65536)
-native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n]   # buscar hex/texto (1..256 B)
+native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC (= scannedTo previo)]   # buscar hex/texto (1..256 B)
 classes <pkg> --assignable-to <clase|interfaz> [--in-app] [--from n] [--max n]   # clases cargadas asignables (subclases transitivas, sin la propia); alternativas excluyentes: --implements <interfaz> | --returns <retorno JNI>
 ```
 

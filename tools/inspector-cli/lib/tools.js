@@ -18,6 +18,7 @@ import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS, compact } from './compact.js';
 import { applyDecoder } from './decoders.js';
 
+const HEX_ADDR = /^0x[0-9a-fA-F]{1,16}$/;
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
 const session = z.union([z.literal('live'), z.number().int().positive(), z.string().regex(/^[1-9][0-9]{0,17}$/, 'id de sesión no válido')]).optional()
   .describe('Sesión: un id numérico o "live" (por defecto, la viva o la última guardada)');
@@ -456,15 +457,18 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, ops.nativeRead(a.pkg, a.address ?? `${a.module}+${a.offset}`, a.length));
       }),
     def('inspector_native_find', 'Buscar bytes/texto en memoria nativa',
-      'Busca un patrón (hex, p. ej. "deadbeef", o texto con text=true) en las regiones legibles de la memoria nativa. Acota con module (nombre del .so; mucho más rápido). Devuelve {truncated, scannedBytes, hits:[{module, address, patternOffset, hex, ascii}]} con ~16 B de contexto. Solo lectura; límites: patrón 1..256 B, 512 MiB escaneados, 15 s, max hits 1..200 (truncated=true si se alcanza alguno).',
+      'Busca un patrón (hex, p. ej. "deadbeef", o texto con text=true) en las regiones legibles de la memoria nativa. Acota con module (nombre del .so; mucho más rápido). Devuelve {truncated, scannedBytes, scannedTo, hits:[{module, address, patternOffset, hex, ascii}]} con ~16 B de contexto. Solo lectura; límites: patrón 1..256 B, 512 MiB escaneados, 15 s, max hits 1..200 (truncated=true si se alcanza alguno). Para seguir tras un truncado (o llegar a memoria anónima alta) repite con after=scannedTo; from/to acotan a un rango 0xADDR (mira modules/maps).',
       {
         pkg, pattern: z.string().min(1).max(600).describe('Hex (con o sin 0x) o, con text=true, texto'),
         text: z.boolean().optional().describe('el patrón es texto UTF-8 (máx. 128 caracteres)'),
         module: z.string().regex(/^[A-Za-z0-9_.+/-]{1,128}$/).optional().describe('Nombre de archivo del módulo (libfoo.so) o una ruta parcial con "/" para desambiguar dos con el mismo nombre (conscrypt/lib64/libcrypto.so)'),
         max: z.number().int().min(1).max(200).optional(),
+        from: z.string().regex(HEX_ADDR).optional().describe('Dirección inicial 0xADDR: escanea solo [from,to)'),
+        to: z.string().regex(HEX_ADDR).optional().describe('Dirección final (exclusiva) 0xADDR'),
+        after: z.string().regex(HEX_ADDR).optional().describe('Reanuda: pasa el scannedTo de la respuesta anterior'),
       }, RO, (a, ctx) => {
         if (a.text && encText(a.pattern).length > 300) throw usage('el texto es demasiado largo una vez codificado');
-        return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max }), timeoutMs: 40_000 });
+        return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max, from: a.from, to: a.to, after: a.after }), timeoutMs: 40_000 });
       }),
     def('inspector_classes', 'Listar clases por interfaz o forma',
       'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns/assignableTo (assignableTo: subclases de una clase o interfaz, p. ej. "android.app.Activity"). inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',

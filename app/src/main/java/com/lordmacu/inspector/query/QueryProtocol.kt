@@ -56,7 +56,7 @@ sealed interface QueryRequest {
     /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536. */
     data class NativeRead(val pkg: String, val spec: String, val len: Int) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
-    data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int) : MemoryQuery
+    data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0) : MemoryQuery
     /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
     data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int, val assignableTo: String? = null) : MemoryQuery
     /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
@@ -180,6 +180,7 @@ object QueryProtocol {
     // casa por basename si no trae `/`, o por sufijo de la ruta completa si lo trae (moduleMatches), estable entre arranques.
     private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
     private val JNI_RET = Regex("^\\[*([BCDFIJSZ]|L[^;\\s]+;)$")
+    private val ADDR_HEX = Regex("^0x[0-9a-fA-F]{1,16}$")
     private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+/-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
     private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
     private val MODULE_NAME = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
@@ -279,16 +280,19 @@ object QueryProtocol {
     private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
         "modules" -> if (p.size == 2) QueryRequest.Modules(pkg) else null
         "native-read" -> if (p.size == 4 && NATIVE_SPEC.matches(p[2])) p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it) } else null
-        // native-find <pkg> <patrón> [--text] [--module <lib>] [--max n]: patrón = hex (0x.. o aabbcc) o, con --text, texto %XX
-        "native-find" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--module", "--max"), setOf("--text"))?.let { o ->
+        // native-find <pkg> <patrón> [--text] [--module <lib>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC]: patrón = hex (0x.. o aabbcc) o, con --text, texto %XX
+        "native-find" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--module", "--max", "--from", "--to", "--after"), setOf("--text"))?.let { o ->
             val max = num(o["--max"], 100, 1, 200)
+            val addrs = listOf("--from", "--to", "--after").map { k -> o[k]?.let { v -> if (ADDR_HEX.matches(v)) v.substring(2).toULong(16) else null } ?: if (k in o) null else 0uL }
+            val from = addrs[0] ?: 0uL; val to = addrs[1] ?: 0uL; val after = addrs[2] ?: 0uL
+            val toBad = "--to" in o && (to == 0uL || to <= maxOf(from, after))  // --to 0 explícito = "sin tope" en el agente: se rechaza
             val mod = o["--module"]
             val hex = if ("--text" in o) decodeText(p[2])?.toByteArray(Charsets.UTF_8)?.joinToString("") { "%02x".format(it) }
                 else com.lordmacu.inspector.memory.NativeMem.parseHex(p[2])?.joinToString("") { "%02x".format(it) }
             when {
-                max == null || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
+                max == null || addrs.any { it == null } || toBad || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
                 hex == null || hex.length > 512 -> QueryRequest.Invalid("Patrón inválido: hex en pares de dígitos (1..256 bytes) o --text con texto %XX")
-                else -> QueryRequest.NativeFind(pkg, hex, mod, max)
+                else -> QueryRequest.NativeFind(pkg, hex, mod, max, from.toLong(), to.toLong(), after.toLong())
             }
         }
         // classes <pkg> (--implements <interfaz> | --returns <retorno JNI, p. ej. [B>) [--in-app] [--from n] [--max n]

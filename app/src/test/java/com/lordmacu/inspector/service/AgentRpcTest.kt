@@ -183,6 +183,25 @@ class AgentRpcTest {
         assertTrue(noText.sent.isEmpty())
     }
 
+    @Test fun nativeFindRangeNeedsCap() = runTest {
+        val old = Fake(this, 1)  // agente anterior: HEAP sin NATIVE_FIND_RANGE
+        val e = runCatching { old.rpc.nativeFind(byteArrayOf(1), null, 5, from = 0x1000) }.exceptionOrNull()!!
+        assertTrue(e.message!!.contains("reinicia la app con el Inspector actual"))
+        assertTrue(old.sent.isEmpty())  // no se mandó ni un byte
+        val r = async { runCatching { old.rpc.nativeFind(byteArrayOf(1), null, 5) } }  // sin límites: la trama de siempre
+        runCurrent()
+        assertEquals(1, old.sent.size)
+        assertEquals(4 + 1 + 4 + 2 + 4 + 2 + 1, old.sent[0].size)
+        old.rpc.onMessage(AgentMessage.NativeHits(old.req(0), false, 1, emptyList()))
+        r.await()
+        val new = Fake(this, 1 or AgentMessage.AgentCaps.NATIVE_FIND_RANGE)
+        val r2 = async { runCatching { new.rpc.nativeFind(byteArrayOf(1), null, 5, to = 0x2000) } }
+        runCurrent()
+        assertEquals(4 + 1 + 4 + 2 + 4 + 2 + 1 + 24, new.sent[0].size)
+        new.rpc.onMessage(AgentMessage.NativeHits(new.req(0), false, 1, emptyList()))
+        r2.await()
+    }
+
     @Test fun allocStopsOnFlow() = runTest {
         val f = Fake(this)
         val stop = MutableSharedFlow<Unit>()

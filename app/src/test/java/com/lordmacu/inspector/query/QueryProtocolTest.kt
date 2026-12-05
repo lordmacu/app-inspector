@@ -159,6 +159,12 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("native-read com.x 0xzz 8"))
         assertEquals(QueryRequest.NativeFind("com.x", "deadbeef", null, 100), QueryProtocol.parse("native-find com.x 0xDEADBEEF"))
         assertEquals(QueryRequest.NativeFind("com.x", "6120", "libp.so", 5), QueryProtocol.parse("native-find com.x a%20 --text --module libp.so --max 5"))
+        assertEquals(QueryRequest.NativeFind("com.x", "aa", null, 100, 0x1000L, 0x2000L, 0x1800L), QueryProtocol.parse("native-find com.x aa --from 0x1000 --to 0x2000 --after 0x1800"))
+        assertNull(QueryProtocol.parse("native-find com.x aa --from zz"))
+        assertNull(QueryProtocol.parse("native-find com.x aa --from 0x1000 --to 0x0"))  // to explícito 0 = sin tope en el agente
+        assertNull(QueryProtocol.parse("native-find com.x aa --to 0x0"))
+        assertNull(QueryProtocol.parse("native-find com.x aa --to 12"))  // sin 0x
+        assertNull(QueryProtocol.parse("native-find com.x aa --from 0x2000 --to 0x1000"))  // to <= from
         assertTrue(QueryProtocol.parse("native-find com.x xyz") is QueryRequest.Invalid)
         assertNull(QueryProtocol.parse("native-find com.x aa --max x"))
         assertEquals(QueryRequest.NativeFind("com.x", "aa", "a/b/libp.so", 100), QueryProtocol.parse("native-find com.x aa --module a/b/libp.so"))  // ruta parcial válida
