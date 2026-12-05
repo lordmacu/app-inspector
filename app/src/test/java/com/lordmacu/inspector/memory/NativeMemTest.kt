@@ -34,6 +34,15 @@ class NativeMemTest {
         )
     }
 
+    @Test fun classesJsonAnnotations() {
+        val r = com.lordmacu.inspector.wire.AgentMessage.ClassList(
+            0, false, 1, 9,
+            listOf(com.lordmacu.inspector.wire.ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), listOf(com.lordmacu.inspector.wire.ClassMember("m", "(I)V")))),
+            listOf(com.lordmacu.inspector.wire.ClassAnn(0, 3, "m(I)V#0", "@x.Header(value=X-Sign)"), com.lordmacu.inspector.wire.ClassAnn(7, 0, "", "ignorada: hit fuera de rango")),
+        )
+        assertTrue(NativeMem.classesJson(9, r).contains("\"methods\":[{\"name\":\"m\",\"sig\":\"(I)V\"}],\"annotations\":[{\"member\":\"m(I)V#0\",\"kind\":\"parameter\",\"text\":\"@x.Header(value=X-Sign)\"}]}"))
+    }
+
     @Test fun resolvesModuleOffsetAndAbsolute() {
         assertEquals(0x7010L, NativeMem.resolve("libp.so+0x10") { mods })
         assertEquals(0x1234L, NativeMem.resolve("0x1234") { error("no debe pedir módulos") })

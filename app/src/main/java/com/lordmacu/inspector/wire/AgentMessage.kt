@@ -35,7 +35,7 @@ sealed interface AgentMessage {
     /** Capacidades del agente (protocolo v3, 0x0B): HEAP = 1, ALLOC = 2, CAPTURE = 64, HEAP_TEXT = 128, STATE = 256 (vigilar campos), STATE_CMDS = 512 (comandos de estado), STATE_FW = 1024 (contenedores estándar; solo con el motor de ganchos dinámicos listo). Control, no se graba. */
     data class AgentCaps(val bits: Int) : AgentMessage {
         companion object { const val HEAP = 1; const val ALLOC = 2; const val CAPTURE = 64; const val HEAP_TEXT = 128
-            const val STATE = 256; const val STATE_CMDS = 512; const val STATE_FW = 1024; const val HOLD = 2048; const val CLASSES_ASSIGNABLE = 4096; const val NATIVE_FIND_RANGE = 8192
+            const val STATE = 256; const val STATE_CMDS = 512; const val STATE_FW = 1024; const val HOLD = 2048; const val CLASSES_ASSIGNABLE = 4096; const val NATIVE_FIND_RANGE = 8192; const val CLASSES_ANNOTATIONS = 32768
             const val CALL = 32; const val INTERVENE = 4; const val STEP = 8; const val EARLY_RETURN = 16
         }
     }
@@ -114,7 +114,7 @@ sealed interface AgentMessage {
     data class NativeHookList(override val reqId: Int, val hooks: List<NativeHook>) : Reply
 
     /** CLASSES (0x1D): clases que casan el predicado de inspector_classes. [total] = coincidencias desde `from` en adelante (aunque la lista se recorte); [scannedTo] = índice hasta donde se recorrió. */
-    class ClassList(override val reqId: Int, val truncated: Boolean, val total: Int, val scannedTo: Int, val classes: List<ClassInfo>) : Reply
+    class ClassList(override val reqId: Int, val truncated: Boolean, val total: Int, val scannedTo: Int, val classes: List<ClassInfo>, val annotations: List<ClassAnn> = emptyList()) : Reply
 
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
@@ -141,6 +141,9 @@ data class MethodInfo(val cls: String, val name: String, val sig: String, val mo
 
 /** Una clase de CLASSES: [cls]/[superName] = firmas JNI, [interfaces] = firmas JNI, [methods] = los que casan con su descriptor completo. */
 data class ClassInfo(val cls: String, val superName: String, val interfaces: List<String>, val methods: List<ClassMember>)
+
+/** Cola de CLASSES modo anotado: [hit] = índice en `classes`, [kind] 0 clase / 1 método / 2 campo / 3 parámetro, [member] = "" | "nombre(sig)" | "nombre:tipo" | "nombre(sig)#i", [text] = toString de la anotación. */
+data class ClassAnn(val hit: Int, val kind: Int, val member: String, val text: String)
 
 /** Un método que casa en CLASSES: [name] + [sig] (descriptor JNI completo, para fijar la sobrecarga al capturar). */
 data class ClassMember(val name: String, val sig: String)

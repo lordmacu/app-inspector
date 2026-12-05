@@ -140,6 +140,17 @@ class WireDecoderTest {
         )
     }
 
+    @Test fun classListWithAndWithoutAnnotationTail() {
+        // 1 clase "La;" super "Lb;", sin interfaces, 1 metodo m()V
+        val head = B().apply { u8(0x1D); u32(5); u8(0); u32(1); u32(9); u16(1); str("La;"); str("Lb;"); u16(0); u16(1); str("m"); str("()V") }
+        val old = WireDecoder.decode(head.bytes()) as ClassList  // agente sin cola
+        assertEquals(emptyList<ClassAnn>(), old.annotations)
+        assertEquals("m", old.classes.single().methods.single().name)
+        head.apply { u16(1); u16(0); u8(1); str("m()V"); str("@x.Firma(value=X-Sign)") }
+        val m = WireDecoder.decode(head.bytes()) as ClassList
+        assertEquals(listOf(ClassAnn(0, 1, "m()V", "@x.Firma(value=X-Sign)")), m.annotations)
+    }
+
     @Test fun hookDef() {
         val b = B().apply { u8(7); u16(0xFFFE); str("net"); str("ssl.read") }.bytes()
         assertEquals(HookDef(0xFFFE, "net", "ssl.read"), WireDecoder.decode(b))

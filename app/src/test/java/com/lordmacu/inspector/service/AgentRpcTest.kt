@@ -129,6 +129,17 @@ class AgentRpcTest {
         r.cancel()
     }
 
+    @Test fun classesAnnotatedNeedsAgentCap() = runTest {
+        val old = Fake(this, caps = 0xFF or 4096)  // sin el bit 32768
+        try { old.rpc.classes(4, "Firma", true, 0, 10); fail("debía fallar") } catch (e: MemoryException) { assertTrue(e.message!!.contains("reinicia la app")) }
+        assertTrue(old.sent.isEmpty())
+        val cur = Fake(this, caps = 0xFF or 32768)
+        val r = async { cur.rpc.classes(4, "Firma", true, 0, 10) }
+        runCurrent()
+        assertEquals(1, cur.sent.size)
+        r.cancel()
+    }
+
     @Test fun classesCollectsStaticsViews() = runTest {
         val f = Fake(this)
         val r = async { f.rpc.classes("La;") }

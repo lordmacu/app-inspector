@@ -101,9 +101,12 @@ object WireDecoder {
                 }, if (b.remaining() >= 8) b.long else 0L)
                 0x1B -> AgentMessage.NativeHookList(b.int, list(b) { NativeHook(u16(b), b.long, str(b), str(b), b.long) })
                 0x1C -> AgentMessage.HandleBytes(b.int, u8(b), b.long, u32(b), ByteArray(b.int.also { if (it < 0 || it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
-                0x1D -> AgentMessage.ClassList(b.int, u8(b) != 0, u32(b).toInt(), u32(b).toInt(), list(b) {
-                    ClassInfo(str(b), str(b), list(b) { str(b) }, list(b) { ClassMember(str(b), str(b)) })
-                })
+                0x1D -> {
+                    val reqId = b.int; val trunc = u8(b) != 0; val total = u32(b).toInt(); val scanned = u32(b).toInt()
+                    val cls = list(b) { ClassInfo(str(b), str(b), list(b) { str(b) }, list(b) { ClassMember(str(b), str(b)) }) }
+                    // cola de anotaciones (modo 4): un agente sin ella termina aquí
+                    AgentMessage.ClassList(reqId, trunc, total, scanned, cls, if (b.remaining() >= 2) list(b) { ClassAnn(u16(b), u8(b), str(b), str(b)) } else emptyList())
+                }
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }
