@@ -861,3 +861,22 @@ test('inspector_state from-view arma su línea; con watch en solo lectura da isE
   await ro.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'from-view' } });
   assert.equal(srv.lines.at(-1), `state ${PKG} from-view`);
 });
+
+test('inspector_help estado-en-vivo section 0 llega completa; un tema grande sin section trae sections y pista', async () => {
+  const c = await connect({ serial: 'hlp-sec', verify: false });
+  const sec = JSON.parse(text(await c.callTool({ name: 'inspector_help', arguments: { topic: 'estado-en-vivo', section: '0' } })));
+  assert.ok(!sec.truncated, 'la sección 0 cabe');
+  assert.match(sec.text, /^## 0\. Receta para agentes/);
+  assert.match(sec.text, /No hay ninguna vigilancia X/); // fila del final de la sección
+  assert.ok(sec.text.length > 5000);
+  const byTitle = JSON.parse(text(await c.callTool({ name: 'inspector_help', arguments: { topic: 'estado-en-vivo', section: 'vigilar' } })));
+  assert.match(byTitle.text, /^## 2\. Vigilar campos/);
+  const big = JSON.parse(text(await c.callTool({ name: 'inspector_help', arguments: { topic: 'estado-en-vivo' } })));
+  assert.equal(big.truncated, true);
+  assert.ok(big.sections.some((s) => /^0\. Receta/.test(s)) && big.sections.length > 5);
+  assert.match(big.hint, /section/);
+  assert.ok(big.text.length > 5000, 'más que el recorte de 512');
+  const bad = await c.callTool({ name: 'inspector_help', arguments: { topic: 'estado-en-vivo', section: 'zzz' } });
+  assert.equal(bad.isError, true);
+  assert.match(text(bad), /sección no encontrada/);
+});

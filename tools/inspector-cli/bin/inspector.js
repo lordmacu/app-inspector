@@ -5,7 +5,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { safeOutPath, writeNew, ops, launchAndWait, readToFile, unavailableOf, withSearchHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
-import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
+import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
 
 const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch', 'full', 'off']);
@@ -122,10 +122,10 @@ async function ask(r, serial) {
 }
 
 /** `help [tema]`: la misma ayuda que inspector_help; `estado` aquí = dispositivos + apps del serial resuelto. */
-async function help(topic, explicitSerial) {
+async function help(topic, explicitSerial, section) {
   if (!topic) return { index: helpIndex() };
   if (topic === 'herramientas') return { topic, text: toolsCatalog(toolDefinitions()) };
-  if (topic !== 'estado') return { topic, text: await readTopic(topic) };
+  if (topic !== 'estado') { const text = await readTopic(topic); return { topic, text: section === undefined ? text : pickSection(text, section) }; }
   const tryOr = async (f) => { try { return await f(); } catch (e) { return { error: e.message }; } };
   return { devices: await tryOr(listDevices), inspector: await tryOr(async () => ask(ops.apps(), await resolveSerial(explicitSerial))) };
 }
@@ -155,7 +155,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     const a = cmd === 'raw' ? { pos: [], o: {}, flags: new Set() } : parseArgs(rest);
     for (const f of g.flags) a.flags.add(f);
     hum = a.flags.has('human');
-    const early = cmd === 'devices' ? { devices: await listDevices() } : cmd === 'help' ? await help(a.pos[0], g.serial ?? a.o.serial) : null;
+    const early = cmd === 'devices' ? { devices: await listDevices() } : cmd === 'help' ? await help(a.pos[0], g.serial ?? a.o.serial, a.pos[1]) : null;
     if (early) { out(hum ? human(early) : JSON.stringify(early)); return 0; }
     if (cmd === 'screenshot') {
       const pkg = a.pos[0];

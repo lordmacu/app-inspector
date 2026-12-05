@@ -17,8 +17,9 @@ function trim(v, key, st) {
     return v.slice(0, max) + MARK;
   }
   if (Array.isArray(v)) return v.map((x) => trim(x, key, st));
+  // el texto de inspector_help ({topic,text}) ya viene ajustado al tope total y no se clipa a maxText
   // el volcado nhook (hasta 16 KiB: registros + derefs) no se clipa a maxText: cortaría los escalares que siguen a un deref; manda el tope total
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, v.category === 'nhook' && k === 'text' && typeof x === 'string' ? x : trim(x, k, st)]));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, ((v.category === 'nhook' || typeof v.topic === 'string') && k === 'text' && typeof x === 'string') ? x : trim(x, k, st)]));
   return v;
 }
 

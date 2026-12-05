@@ -414,3 +414,10 @@ test('read --out rechaza rutas absolutas y escapes con ..', async () => {
   assert.equal((await run(NV, 'read', PKG, '5', '--out', '../fuera.bin')).code, 2);
   assert.equal((await run(NV, 'read', PKG, '5', '--out', 'sub/../../fuera.bin')).code, 2);
 });
+
+test('inspector help <tema> <sección> devuelve solo esa sección', async () => {
+  const out = []; const code = await main(['help', 'estado-en-vivo', '0'], (s) => out.push(s));
+  assert.equal(code, 0);
+  const t = JSON.parse(out.join('')).text;
+  assert.match(t, /^## 0\. Receta/); assert.ok(!/\n## 1\./.test(t));
+});

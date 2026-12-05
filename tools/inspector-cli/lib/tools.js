@@ -9,7 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
-import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
+import { TOPICS, readTopic, helpIndex, toolsCatalog, pickSection, sectionTitles } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS } from './compact.js';
 import { applyDecoder } from './decoders.js';
@@ -201,11 +201,24 @@ async function stateReport(ctx) {
   return { device: { active, kind, devices }, readOnly: ctx.readOnly, verify: ctx.verify, panel: ctx.panel?.url() ?? 'cerrado: ábrelo con inspector_panel', inspector: await tryOr(() => send(ctx, ops.apps())) };
 }
 
+/** {topic, text} con el texto recortado al mayor prefijo que cabe en el tope de respuesta; si recorta añade sections (títulos `## `) y la pista de pedir section. */
+function fitHelp(topic, full, section) {
+  const sections = section === undefined ? sectionTitles(full) : [];
+  const mk = (n) => ({ topic, text: full.slice(0, n), truncated: true, ...(sections.length > 1 ? { sections } : {}),
+    hint: sections.length > 1 ? 'texto recortado: pide una sección con inspector_help {topic, section} (número inicial o prefijo del título, de `sections`)' : 'texto recortado al tope de respuesta' });
+  const fits = (n) => Buffer.byteLength(JSON.stringify(mk(n))) <= LIMITS.maxResponseBytes;
+  if (Buffer.byteLength(JSON.stringify({ topic, text: full })) <= LIMITS.maxResponseBytes) return { topic, text: full };
+  let lo = 0, hi = full.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (fits(mid)) lo = mid; else hi = mid - 1; }
+  return mk(lo);
+}
+
 async function helpRun(a, ctx) {
   if (!a.topic) return { index: helpIndex() };
-  if (a.topic === 'herramientas') return { topic: a.topic, text: toolsCatalog(toolDefinitions({ readOnly: ctx.readOnly })) };
+  if (a.section !== undefined && (a.topic === 'estado' || a.topic === 'herramientas')) throw usage(`inspector_help ${a.topic} no tiene secciones`);
   if (a.topic === 'estado') return stateReport(ctx);
-  return { topic: a.topic, text: await readTopic(a.topic) };
+  const full = a.topic === 'herramientas' ? toolsCatalog(toolDefinitions({ readOnly: ctx.readOnly })) : await readTopic(a.topic);
+  return fitHelp(a.topic, a.section === undefined ? full : pickSection(full, a.section), a.section);
 }
 
 /** Por defecto incluye las herramientas de acción (annotations honestas: Claude Code pide permiso en cada llamada); readOnly las quita. */
@@ -216,8 +229,9 @@ export function toolDefinitions({ readOnly = false } = {}) {
       { action: z.enum(['list', 'use']), serial: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/, 'serial no válido').optional().describe('Serial de adb (de action=list), para use') },
       { readOnlyHint: false, destructiveHint: false, openWorldHint: false }, (a, ctx) => deviceRun(a, ctx)),
     def('inspector_help', 'Ayuda de App Inspector',
-      `Qué puede y qué no puede hacer App Inspector. Sin topic: índice. topic "estado": situación actual (dispositivo, solo lectura, apps y permisos). Temas: ${Object.keys(TOPICS).join(', ')}.`,
-      { topic: z.string().optional().describe('Tema de la ayuda (sin él, el índice)') }, RO, (a, ctx) => helpRun(a, ctx)),
+      `Qué puede y qué no puede hacer App Inspector. Sin topic: índice. section: solo una sección "## " del tema (número o prefijo del título; los temas largos llegan recortados con la lista sections). topic "estado": situación actual (dispositivo, solo lectura, apps y permisos). Temas: ${Object.keys(TOPICS).join(', ')}.`,
+      { topic: z.string().optional().describe('Tema de la ayuda (sin él, el índice)'),
+        section: z.string().min(1).max(100).optional().describe('Solo esa sección `## ` del tema: su número inicial ("0" casa "## 0. Receta…") o el principio de su título. Un tema largo sin section trae `sections` (los títulos) y el comienzo') }, RO, (a, ctx) => helpRun(a, ctx)),
     def('inspector_panel', 'Panel web',
       'Abre (open) o consulta (status) el panel web de App Inspector en este proceso: solo http://127.0.0.1:<puerto> (solo esta máquina). Devuelve {open, url, readOnly, serial}; open es idempotente. El panel sigue al dispositivo de inspector_device, y en --read-only no puede llamar ni intervenir. Detalle: inspector_help panel.',
       { action: z.enum(['open', 'status']), port: z.number().int().min(0).max(65535).optional().describe('Puerto para open (por defecto uno libre)') },
