@@ -201,6 +201,9 @@ object QueryProtocol {
     // intervenir: lo que deja pasar tools/ctl.ps1 (patrones de URL llevan / : = , @), siempre con %XX para el resto
     private val IV_TOKEN = Regex("^[A-Za-z0-9._+%:/=,@$-]{1,300}$")
     private val TEXT_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,300}$")
+    // ui-input --text: hasta 300 caracteres de cualquier tipo; uno de 4 bytes viaja como 12 (%XX x4) y cabe en MAX_LINE
+    private val UI_TEXT_TOKEN = Regex("^[A-Za-z0-9._+%:/=,@$-]{1,3600}$")
+    private const val UI_TEXT_MAX = 300
 
     /** Texto UTF-8 con %XX (patrón de `heap-text`, `--sig`, `--text`); null si es inválido, vacío, con controles o de más de 128 caracteres. */
     internal fun decodeText(t: String): String? = decodeTextRaw(t)?.takeIf { it.length <= MAX_TEXT }
@@ -209,8 +212,8 @@ object QueryProtocol {
     private const val TOO_LONG = "Texto demasiado largo (máx. 128)"
 
     /** Igual que [decodeText] pero sin el tope de largo (para poder explicarlo). */
-    private fun decodeTextRaw(t: String, wide: Boolean = false): String? {
-        if (!(if (wide) IV_TOKEN else TEXT_TOKEN).matches(t)) return null
+    private fun decodeTextRaw(t: String, wide: Boolean = false, token: Regex = if (wide) IV_TOKEN else TEXT_TOKEN): String? {
+        if (!token.matches(t)) return null
         val out = java.io.ByteArrayOutputStream()
         var i = 0
         while (i < t.length) {
@@ -369,7 +372,7 @@ object QueryProtocol {
 
     private fun parseUiInput(pkg: String, p: List<String>): QueryRequest? = opts(p, 2, setOf("--view", "--text", "--key"), emptySet())?.let { o ->
         val view = o["--view"]?.takeIf { VIEWID_TOKEN.matches(it) }
-        val text = o["--text"]?.let { decodeTextRaw(it, true) }
+        val text = o["--text"]?.let { decodeTextRaw(it, token = UI_TEXT_TOKEN) }?.takeIf { it.length <= UI_TEXT_MAX }
         val key = o["--key"]?.takeIf { it in UI_KEYS }
         when {
             (o["--view"] != null && view == null) || (o["--text"] != null && text == null) || (o["--key"] != null && key == null) -> null
@@ -605,7 +608,7 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "net-pin", "net-capture-rule", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "net-pin", "net-capture-rule", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file", "ui-input")
 
     private val STATE_ID = Regex("^[A-Za-z0-9._$%+@-]{1,300}$")  // `@` para los ids de retorno (Clase.método@return)
 
