@@ -156,6 +156,15 @@ class QueryHandlersCaptureTest {
         assertEquals("c.k1", added[0].realClass)
     }
 
+    @Test fun predicateDryRunCapsListedMethods() {
+        classList = pageOf(200)
+        val j = JSONObject(run("capture com.x --returns [B --in-app"))
+        assertEquals(200, j.getInt("matched")); assertEquals(150, j.getInt("listed")); assertTrue(j.getBoolean("listTruncated"))
+        assertEquals(150, j.getJSONArray("methods").length())
+        classList = pageOf(3)
+        assertFalse(JSONObject(run("capture com.x --returns [B --in-app")).getBoolean("listTruncated"))
+    }
+
     @Test fun predicateArmRejectsTruncatedPage() {
         classList = pageOf(3, truncated = true, total = 40)
         assertTrue(err("capture com.x --returns [B --in-app --arm").contains("más de una página"))

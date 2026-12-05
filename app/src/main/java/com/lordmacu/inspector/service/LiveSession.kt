@@ -30,8 +30,6 @@ data class LiveSession(
     val hooks: Long = 0,
     /** Descartes de ganchos (parte `hooks` de DROPPED; el resto es traza). */
     val hookDropped: Long = 0,
-    /** Mensajes de ganchos `capp.` (capturas de predicado): se cuentan aparte y no entran en [eventCount] ni en [brakeCount]. */
-    val predicateEvents: Long = 0,
     /** Resumen de los ganchos de pantalla pedidos al conectar ("Pantallas: 4 instalados, 2 pendientes…"); null si no hubo. */
     val screenHooks: String? = null,
     /** Bits de AGENT_CAPS de esta conexión (0 = aún no llegó o agente viejo: sin Memoria). */
@@ -48,7 +46,4 @@ data class LiveSession(
     val stateWatches: Map<String, StateLive> = emptyMap(),
     /** Resumen de los contenedores estándar pedidos ("Contenedores: 3 instalados…"); null = interruptor apagado o sin respuesta aún. */
     val stateFrameworks: String? = null,
-) {
-    /** Lo que muestrea [AutoBrake]: traza + descartes globales; los eventos de capturas de predicado quedan fuera (R6: nunca pausan la sesión). */
-    fun brakeCount(): Long = eventCount + dropped
-}
+)
