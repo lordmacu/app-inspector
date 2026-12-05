@@ -726,12 +726,32 @@ open class QueryHandlers(
 
     /** Dry-run de `capture --returns`: lista (aplanada, solo métodos con argumentos) y cuenta lo que casa. */
     internal fun capturePredicate(req: QueryRequest.CapturePredicate): String {
-        val page = classesPage(req.pkg, req.returns, req.from, req.max)
+        val page = if (req.arm) classesPage(req.pkg, req.returns, 0, 500) else classesPage(req.pkg, req.returns, req.from, req.max)
         val methods = page.classes.flatMap { c -> c.methods.filter { !it.sig.startsWith("()") }.map { PredMethod(c.cls.removePrefix("L").removeSuffix(";").replace('/', '.'), it.name, it.sig) } }
         // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
         val matched = if (page.truncated) page.total else methods.size
-        val list = methods.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
-        return "{\"matched\":$matched,\"truncated\":${page.truncated},\"methods\":$list}"
+        fun json(l: List<PredMethod>) = l.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
+        if (!req.arm) return "{\"matched\":$matched,\"truncated\":${page.truncated},\"methods\":${json(methods)}}"
+        // armar nunca es parcial: o todo lo que casa (<= tope) o nada
+        if (matched > MAX_PREDICATE) throw QueryException("Casan $matched métodos, más del tope de $MAX_PREDICATE: acota (otro tipo de retorno o clases más específicas)")
+        if (page.truncated) throw QueryException("Hay más de una página de clases ($matched): acota para armar todo de una vez")
+        val host = captureHost()
+        // perSec=burst=5 (la ráfaga por defecto × 64 ganchos inundaría la traza) y firma exacta, nunca `*`
+        val cfgs = methods.map { CaptureConfig(it.cls, it.method, it.sig, perSec = 5, burst = 5, predicate = true).clamped() }
+        cfgs.firstNotNullOfOrNull { it.error() }?.let { throw QueryException(it) }
+        val (fresh, dropped) = synchronized(cfgLock) {
+            val all = host.configs(req.pkg)
+            val keys = cfgs.map { it.key }.toSet()
+            val rest = all.filter { it.key !in keys }
+            if (rest.size + cfgs.size > com.lordmacu.inspector.capture.CaptureConfigStore.MAX)
+                throw QueryException("No caben: hay ${rest.size} capturas guardadas y el tope es ${com.lordmacu.inspector.capture.CaptureConfigStore.MAX}; quita alguna con capture --off")
+            val known = all.map { it.key }.toSet()
+            cfgs.filter { it.key !in known } to host.save(req.pkg, rest + cfgs)
+        }
+        val live = host.live(req.pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
+        val sent = live != null && fresh.map { host.addCapture(req.pkg, it) }.count { it } == fresh.size
+        val applied = if (live != null && sent) "now" else "relaunch"
+        return "{\"matched\":$matched,\"armed\":${json(methods)},\"applied\":${Json.quote(applied)},\"outOfLimit\":$dropped}"
     }
 
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
@@ -1185,7 +1205,7 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val MAX_PREDICATE = 64; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val IV_TIMEOUT_MS = 40_000L }
 

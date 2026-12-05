@@ -134,6 +134,36 @@ class QueryHandlersCaptureTest {
         assertTrue(saved.isEmpty() && added.isEmpty())  // dry-run: no guarda ni arma
     }
 
+    private fun pageOf(n: Int, truncated: Boolean = false, total: Int = n) = AgentMessage.ClassList(0, truncated, total, total, (1..n).map {
+        ClassInfo("Lc/k$it;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("m", "(I)[B")))
+    })
+
+    @Test fun predicateArmCapsAt64AndPinsOverload() {
+        liveOn()
+        classList = pageOf(65)
+        val msg = err("capture com.x --returns [B --in-app --arm")
+        assertTrue(msg, msg.contains("64") && msg.contains("65"))
+        assertTrue(saved.isEmpty() && added.isEmpty())  // no arma nada, ni parcial
+        classList = pageOf(2)
+        val j = JSONObject(run("capture com.x --returns [B --in-app --arm"))
+        assertEquals(2, j.getInt("matched")); assertEquals(2, j.getJSONArray("armed").length()); assertEquals("now", j.getString("applied"))
+        assertEquals(listOf(Triple("[B", 0, 500)), classCalls)  // armar siempre pide from=0,max=500
+        assertEquals(2, saved.size); assertEquals(2, added.size)
+        added.forEach {
+            assertEquals("(I)[B", it.realSig); assertTrue(it.predicate); assertEquals(5, it.perSec); assertEquals(5, it.burst)
+            assertTrue(it.hookName(), it.hookName().startsWith("capp."))
+        }
+        assertEquals("c.k1", added[0].realClass)
+    }
+
+    @Test fun predicateArmRejectsTruncatedPage() {
+        classList = pageOf(3, truncated = true, total = 40)
+        assertTrue(err("capture com.x --returns [B --in-app --arm").contains("más de una página"))
+        assertTrue(saved.isEmpty())
+        classList = pageOf(3, truncated = true, total = 70)
+        assertTrue(err("capture com.x --returns [B --in-app --arm").contains("70"))
+    }
+
     @Test fun predicateDryRunNotTruncatedCountsArmableMethods() {
         classList = AgentMessage.ClassList(0, false, 9, 9, listOf(
             ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("a", "(I)[B"), ClassMember("z", "()[B"))),
