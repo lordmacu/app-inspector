@@ -291,7 +291,7 @@ object StateQueries {
     private class Hit(val e: Event, val where: String)
 
     /**
-     * Recorre el historial en páginas hacia adelante desde `after` (sin cargar la sesión); `matches` se corta en `limit`, `total` cuenta todas.
+     * Recorre el historial en páginas hacia adelante desde `after` (sin cargar la sesión); `matches` se corta en `limit`, `total` cuenta las del rango escaneado.
      * `first` y `total` valen solo para el rango escaneado (`after`..`scannedTo`); con `truncated` se reanuda con `after = scannedTo`.
      * El anterior sale del último valor visto por clave (acotado a `seenCap` caracteres) o, si falta, de la búsqueda hacia atrás acotada.
      * En filas nativas (bytes) también coincide la codificación hex del UTF-8 del texto.
