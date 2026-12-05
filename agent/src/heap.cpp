@@ -918,12 +918,13 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   for (size_t i = 0; i < hits.size(); i++) htags.push_back(hits.at(i).tag);
   uint64_t sendDeadline = nowNs() + kSendBudgetNs;
   bool late = false;
-  size_t sentN = 0;  // hits va ordenado por tag = orden del recorrido: el primero sin enviar marca dónde seguir
+  // hits va ordenado por tag = orden del recorrido: seguir tras el ultimo enviado (los recogidos por el GC entre medio no se visitan)
+  size_t sentN = 0;
   forEachTagged(ti, jni, htags, [&](jobject o, jlong t) {
     if (nowNs() > sendDeadline) { late = true; return false; }
     auto hi = static_cast<size_t>(hits.indexOfTag(t));
     bool ok = sendTextHit(ti, jni, rep, o, hits.at(hi), refs, hi, outs, rctx.aborted || refsFailed);
-    if (ok) sentN++;
+    if (ok) sentN = hi + 1;
     return ok;
   });
   if (late && sentN < hits.size()) cursor = static_cast<uint32_t>(std::min<uint64_t>(hits.at(sentN).at - 1, 0xFFFFFFFFu));
