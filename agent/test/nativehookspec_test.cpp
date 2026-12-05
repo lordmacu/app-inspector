@@ -178,6 +178,44 @@ TEST_CASE("parseDumpSpec: deref encadenado xN->+OFF->+OFF:bytes") {
   CHECK(err.find("4 saltos") != std::string::npos);
 }
 
+TEST_CASE("parseDumpSpec: offset base REG+OFF antes de la primera flecha") {
+  std::vector<DumpReg> out;
+  std::string err;
+  CHECK(parseDumpSpec("x0+0xc10->+0:256", out, err, kNhookMaxRegHw));
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].reg == 0);
+  CHECK(out[0].base == 0xc10);
+  REQUIRE(out[0].hops.size() == 1);
+  CHECK(out[0].hops[0].off == 0);
+  CHECK(out[0].bytes == 256);
+
+  CHECK(parseDumpSpec("x1+16:32,x2,x3->+8:4", out, err));  // sin flechas = leer en REG+OFF; inline (x0..x7) tambien
+  REQUIRE(out.size() == 3);
+  CHECK(out[0].base == 16);
+  CHECK(out[0].hops.empty());
+  CHECK(out[0].bytes == 32);
+  CHECK(out[1].base == 0);
+  CHECK(out[2].base == 0);
+
+  CHECK(parseDumpSpec("sp+0x10=>+12:8", out, err, kNhookMaxRegHw));
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].reg == 31);
+  CHECK(out[0].base == 0x10);
+  REQUIRE(out[0].hops.size() == 1);
+  CHECK(out[0].hops[0].w == 4);
+
+  CHECK_FALSE(parseDumpSpec("x0+0x10", out, err, kNhookMaxRegHw));  // offset base sin :bytes
+  CHECK(err.find(":bytes") != std::string::npos);
+  CHECK_FALSE(parseDumpSpec("x0+0x10:0", out, err, kNhookMaxRegHw));
+  CHECK(err.find(":bytes") != std::string::npos);
+  for (const char* bad : {"x0+:16", "x0+zz:16", "x0+0x10+8:16", "x0+-1:8", "x0+0x:8", "x0++8->+0:8"}) {
+    CAPTURE(bad);
+    CHECK_FALSE(parseDumpSpec(bad, out, err, kNhookMaxRegHw));
+    CHECK(err.find("offset") != std::string::npos);
+  }
+  CHECK_FALSE(parseDumpSpec("x0-0x10:8", out, err, kNhookMaxRegHw));
+}
+
 TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecutable") {
   CHECK(nhookAddrProblem(kMaps, 0x1000, false, 4).empty());
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 4).find("alineada") != std::string::npos);  // a mitad de instrucción arm64
@@ -186,6 +224,40 @@ TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecu
   CHECK(nhookAddrProblem(kMaps, 0x1ffc, true, 4).empty());         // hw no reescribe: basta la instrucción
   CHECK_FALSE(nhookAddrProblem(kMaps, 0x2000, true, 4).empty());   // no ejecutable
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 1).empty());        // x86_64: longitud variable, no se puede exigir
+}
+
+TEST_CASE("nhookDefName: el nombre lleva el --dump entero, igual que list, aunque sea largo") {
+  CHECK(nhookDefName(0, "libx.so+0x1f0", "") == "nhook#0 libx.so+0x1f0");
+  CHECK(nhookDefName(3, "libx.so+0x1f0", "x2=>+12:256") == "nhook#3 libx.so+0x1f0 [x2=>+12:256]");
+  std::string spec;
+  for (int r = 0; r <= 30; r++) spec += (r ? "," : "") + std::string("x") + std::to_string(r) + "+0xc10->+0x7fffffffffffffff=>+0:8192";
+  std::vector<DumpReg> out;
+  std::string err;
+  REQUIRE(parseDumpSpec(spec, out, err, kNhookMaxRegHw));  // el parser lo admite: el nombre no puede cortarlo
+  std::string desc(300, 'm');
+  CHECK(nhookDefName(7, desc, spec) == "nhook#7 " + desc + " [" + spec + "]");
+}
+
+TEST_CASE("mensajes de error en UTF-8 correcto (sin mojibake)") {
+  std::vector<DumpReg> out;
+  std::string err;
+  CHECK_FALSE(parseDumpSpec("y0:16", out, err));
+  CHECK(err == "registro inválido (usa x0..x7)");
+  CHECK_FALSE(parseDumpSpec("y0:16", out, err, kNhookMaxRegHw));
+  CHECK(err == "registro inválido (usa x0..x30, sp, pc)");
+  CHECK_FALSE(parseDumpSpec("x0:", out, err));
+  CHECK(err == "tamaño de deref inválido");
+  CHECK_FALSE(parseDumpSpec("x0:1a", out, err));
+  CHECK(err == "tamaño de deref no numérico");
+  CHECK_FALSE(parseDumpSpec("x0:8193", out, err));
+  CHECK(err == "deref de más de 8192 bytes");
+  CHECK(parseLoc("+0xzz").err == "offset inválido");
+  CHECK(parseLoc("+zz").err == "offset inválido");
+  CHECK(parseLoc("0xzz").err == "dirección inválida");
+  CHECK(parseLoc("zz").err == "patrón inválido (1..64 bytes hex)");
+  CHECK(nhookAddrProblem(kMaps, 0x1001, false, 4) ==
+        "la dirección 0x1001 no está alineada a 4 bytes: cae a mitad de una instrucción y engancharla rompería la app");
+  CHECK(nhookAddrProblem(kMaps, 0x2000, true, 4) == "la dirección 0x2000 no cae en una región ejecutable");
 }
 
 namespace {
@@ -279,6 +351,18 @@ TEST_CASE("formatDump: => lee 4 B (ref de ART, la mitad alta es basura) y suma O
   mem.ptrs[0x1000] = 0xdeadbeef00004ff0ULL;
   mem.ptrs[0x5000] = 0x6000;
   CHECK(formatDump(mix, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[00]");  // 0x4ff0+0x10 = 0x5000 -> 0x6000
+}
+
+TEST_CASE("formatDump: offset base: *(x0+N) con x0+N->+0, y REG+OFF sin saltos lee en REG+OFF") {
+  FakeMem mem;
+  mem.ptrs[0x1c10] = 0x5080;  // campo puntero en x0+0xc10
+  std::vector<DumpReg> member{{0, {{0, 8}}, 2, 0xc10}};
+  CHECK(formatDump(member, regsOf({{0, 0x1000}}), mem) == "x0=0x1000=[8081]");  // lee en 0x5080
+  std::vector<DumpReg> flat{{0, {}, 2, 0x10}};
+  CHECK(formatDump(flat, regsOf({{0, 0x1000}}), mem) == "x0=0x1000=[1011]");  // lee en 0x1010; la cabecera sigue siendo x0
+  mem.ptrs[0x1010] = 0xdeadbeef00005000ULL;
+  std::vector<DumpReg> art{{2, {{12, 4}}, 4, 0x10}};
+  CHECK(formatDump(art, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[0c0d0e0f]");  // ref de 32 bits en x2+0x10, datos en +12
 }
 
 TEST_CASE("nhookWireId: re-armar una ranura cambia su id de cable; la ranura se recupera del id y no sale de 0x6000..0x6FFF") {

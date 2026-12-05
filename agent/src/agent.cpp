@@ -358,6 +358,7 @@ void asyncEmitThread(bool begin, JNIEnv*, jthread th) {
   if (id < 0 || hooksUnavailable(static_cast<uint16_t>(id))) return;
   jint hash = 0;
   if (!th || gTi->GetObjectHashCode(th, &hash) != JVMTI_ERROR_NONE) return;
+  insp::HookFrameBusy busy;
   std::vector<uint8_t>& f = hookFrameBuf();
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(hookNowNanos()); w.u32(tid()); w.u16(static_cast<uint16_t>(id)); w.u8(0);

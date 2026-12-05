@@ -23,6 +23,17 @@ class ApiJsonTest {
         assertEquals("{\"events\":[a,b],\"next\":9,\"truncated\":true}", ApiJson.trace(listOf("a", "b"), 9, true))
     }
 
+    @Test fun nhookEventTextNotCutAt512() {
+        // x0:256 (512 hex) + el escalar de x24 detrás: el escalar no debe perderse
+        val dump = "\"x0=0x7f00 =[" + "ab".repeat(256) + "] x24=0x1234\""
+        val j = ApiJson.eventRow(1, 2, 3, "nhook", "nhook#0 libx.so+0x10 [x0:256,x24]", dump)
+        assertTrue("el volcado nhook llega entero (x24 incluido)", j.contains("x24=0x1234"))
+        val full = "\"" + "a".repeat(16 * 1024) + "\""
+        assertTrue("un volcado de kDumpCap (16 KiB) + comillas cabe", ApiJson.eventRow(1, 2, 3, "nhook", "n", full).contains("a".repeat(16 * 1024) + "\\\""))
+        // las demás categorías siguen recortadas a 512
+        assertTrue(ApiJson.eventRow(1, 2, 3, "log", "n", "y".repeat(600)).length < 700)
+    }
+
     @Test fun netGetBodyCapped() {
         val big = ApiJson.netGet(3, ex("z".repeat(20_000).toByteArray()))
         assertTrue(big.contains("\"truncated\":true"))

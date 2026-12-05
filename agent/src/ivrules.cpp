@@ -228,6 +228,7 @@ void eventFor(uint8_t kind, const ValueRule& r, std::string_view prefix = {}) {
 }  // namespace
 
 void ivEmitEvent(uint8_t kind, uint16_t ruleId, uint64_t objId, std::string_view detail) {
+  HookFrameBusy busy;
   std::vector<uint8_t>& f = hookFrameBuf();
   WireWriter w(f);
   writeIvEvent(w, hookNowNanos(), static_cast<uint32_t>(gettid()), kind, ruleId, objId, cut(detail, kMaxDetail));

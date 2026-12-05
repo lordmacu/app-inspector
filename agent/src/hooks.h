@@ -71,6 +71,16 @@ void hooksOnThreadEnd(JNIEnv* jni);
 // Los usa events.cpp (ganchos virtuales de excepciones).
 std::vector<uint8_t>& hookFrameBuf();
 void hookFrameDone();
+// Mientras vive, el hilo esta armando su trama en hookFrameBuf(): un gancho nativo inline que dispare dentro (memcpy/malloc
+// de libc que llama el WireWriter) ve hookFrameBusy() y no emite (descarte contado) en vez de reescribir el bufer. Anidable.
+// Todo emisor que use hookFrameBuf() lo declara antes de pedir el bufer.
+struct HookFrameBusy {
+  bool prev;
+  HookFrameBusy();
+  ~HookFrameBusy();
+  HookFrameBusy(const HookFrameBusy&) = delete;
+  HookFrameBusy& operator=(const HookFrameBusy&) = delete;
+};
 
 // Reloj monotonico del motor (ns) y marca de un gancho (p. ej. virtual) como "(no disponible)" con nuevo HOOK_DEF.
 uint64_t hookNowNanos();

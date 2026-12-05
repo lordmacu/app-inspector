@@ -72,6 +72,7 @@ void emitException(jvmtiEnv* ti, JNIEnv* jni, int id, jmethodID method, jlocatio
   jint hash = 0;
   ti->GetObjectHashCode(exception, &hash);
   size_t maxStr = hookValueCap(currentMaxStr(), 3, kHookRingBytes);  // 3 STRING variables en la trama
+  HookFrameBusy busy;
   std::vector<uint8_t>& f = hookFrameBuf();
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(hookNowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(id)); w.u8(0);

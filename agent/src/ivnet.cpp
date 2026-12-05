@@ -98,6 +98,7 @@ int ivReadHook() {
 void emitServed(uint64_t objId, const uint8_t* p, int n) {
   int id = ivReadHook();
   if (id < 0 || hooksUnavailable(static_cast<uint16_t>(id))) return;
+  HookFrameBusy busy;
   std::vector<uint8_t>& f = hookFrameBuf();
   WireWriter w(f);
   w.begin(MSG_HOOK); w.u64(hookNowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(id));

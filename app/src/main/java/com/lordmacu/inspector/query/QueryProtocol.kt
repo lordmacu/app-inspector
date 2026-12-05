@@ -177,8 +177,9 @@ object QueryProtocol {
     private val HOOK_LOC = Regex("^(0x[0-9a-fA-F]{1,16}|[+]0x[0-9a-fA-F]{1,16}|[+][0-9a-fA-F]{1,16}|[0-9a-fA-F]{2,128})$")
     // x0..x30 | sp | pc; el agente aplica el tope real (x0..x30/sp/pc en inline y con --hw).
     private val DUMP_REG = "(x([0-9]|[12][0-9]|30)|sp|pc)"
-    // REG, REG:bytes o REG(->|=>)+OFF[(->|=>)+OFF...]:bytes (1..4 saltos; -> lee 8 B, => lee 4 B; :bytes obligatorio y > 0 con flechas); los topes finos (8192...) los valida el agente.
-    private val DUMP_ITEM = "($DUMP_REG(:[0-9]{1,4})?|$DUMP_REG((->|=>)[+](0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})){1,4}:[1-9][0-9]{0,3})"
+    private val DUMP_OFF = "[+](0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})"
+    // REG, REG:bytes o REG[+OFF][(->|=>)+OFF...]:bytes (offset base opcional; 0..4 saltos; -> lee 8 B, => lee 4 B; :bytes obligatorio y > 0 con base o flechas); los topes finos (8192...) los valida el agente.
+    private val DUMP_ITEM = "($DUMP_REG(:[0-9]{1,4})?|$DUMP_REG($DUMP_OFF)?((->|=>)$DUMP_OFF){1,4}:[1-9][0-9]{0,3}|$DUMP_REG$DUMP_OFF:[1-9][0-9]{0,3})"
     internal val DUMP_SPEC = Regex("^$DUMP_ITEM(,$DUMP_ITEM)*$")
 
     /** Clase en la línea: tal cual, o con %XX (ctl.ps1 codifica `[` y `;`, que el sh interno no puede ver); solo ASCII imprimible. */

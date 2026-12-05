@@ -57,7 +57,7 @@ if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'call') {
     if ($CtlArgs.Count -ge 4 -and -not $CtlArgs[3].StartsWith('--')) { $CtlArgs[3] = ConvertTo-PctText $CtlArgs[3] }
     for ($i = 3; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -in '--on', '--sig') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
 }
-# native-hook set ... --dump x2->+0xc10:256 (o x2=>+12:16): "->" sería una redirección y "=" ensucia el sh; el valor viaja %XX y InspectorCtl lo decodifica.
+# native-hook set ... --dump x0+0xc10->+0:256 (o x2=>+12:16): "->" sería una redirección y "=" ensucia el sh; el valor viaja %XX y InspectorCtl lo decodifica.
 if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'native-hook') {
     for ($i = 0; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -eq '--dump') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
 }
