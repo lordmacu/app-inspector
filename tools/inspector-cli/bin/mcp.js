@@ -8,7 +8,7 @@ import { compact } from '../lib/compact.js';
 import { query, verifyPeer, close, InspectorError, resolveSerial } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
 import { INSTRUCTIONS } from '../lib/help.js';
-import { loadDecoders, defaultDecodersPath } from '../lib/decoders.js';
+import { loadDecoders } from '../lib/decoders.js';
 
 const MCP_HINT = 'inspector_device use <serial> (inspector_device list los muestra)';
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
@@ -84,7 +84,7 @@ if (isMain()) {
   let opts, recipes;
   try { opts = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\nuso: mcp.js [--serial s] [--read-only] [--no-verify-peer] [--web [puerto]] [--decoders ruta]\n`); process.exit(2); }
   // Decodificadores: --decoders <ruta> o ~/.inspector/decoders.json (ausente = ninguno). Config mal formada = error claro y no arranca.
-  try { recipes = loadDecoders(opts.decoders ?? defaultDecodersPath()); } catch (e) { process.stderr.write(`${e.message}\n`); process.exit(2); }
+  try { recipes = loadDecoders(opts.decoders); } catch (e) { process.stderr.write(`${e.message}\n`); process.exit(2); }
   const device = { serial: opts.serial ?? null };
   const server = createServer({ ...opts, recipes, device });
   if (opts.web) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { startWeb } from '../lib/webserver.js';
 import { close, resolveSerial } from '../lib/transport.js';
-import { loadDecoders, defaultDecodersPath } from '../lib/decoders.js';
+import { loadDecoders } from '../lib/decoders.js';
 
 function parseArgs(argv, env = process.env) {
   const o = { readOnly: env.APP_INSPECTOR_READ_ONLY === '1', verify: true, port: 0 };
@@ -24,7 +24,7 @@ catch (e) { process.stderr.write(`${e.message}\nuso: web.js [--serial s] [--port
 let web;
 try {
   opts.serial = await resolveSerial(opts.serial);
-  opts.recipes = loadDecoders(opts.decoders ?? defaultDecodersPath());
+  opts.recipes = loadDecoders(opts.decoders);
   web = await startWeb(opts);
 }
 catch (e) { process.stderr.write(`${e.message}\n`); process.exit(1); }

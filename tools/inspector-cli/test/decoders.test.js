@@ -5,6 +5,8 @@ import zlib from 'node:zlib';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { loadDecoders, matchRecipe, runRecipe, applyDecoder } from '../lib/decoders.js';
 import { toolDefinitions } from '../lib/tools.js';
 
@@ -158,4 +160,18 @@ test('applyDecoder: fallo de paso deja error pero conserva la respuesta cruda', 
   assert.match(res.error, /paso 1 \(gunzip\)/);
   assert.equal(res.decoded, undefined);
   assert.equal(res.response.body, 'no gzip'); // la respuesta cruda sigue ahí
+});
+
+test('arranque sin --decoders y sin archivo por defecto: no falla y las recetas quedan null', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dec-home-'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  try {
+    // la ruta por defecto ausente es "sin recetas", no un error (ruta por defecto != ruta explícita)
+    assert.equal(loadDecoders(undefined), null);
+    // el bin no debe pasar defaultDecodersPath() como si fuera explícita: arrancando sin flags no sale con 2
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const bin = path.join(dir, '..', 'bin', 'mcp.js');
+    const r = spawnSync(process.execPath, [bin], { input: '', env, encoding: 'utf8', timeout: 15000 });
+    assert.notEqual(r.status, 2, `mcp.js salió con 2: ${r.stderr}`);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
