@@ -112,6 +112,10 @@ class QueryProtocolTest {
         assertTrue(QueryProtocol.parse("ui-tap com.x --view a --id 1") is QueryRequest.Invalid)
         assertNull(QueryProtocol.parse("ui-tap com.x --id -1"))
         assertEquals(QueryRequest.UiInput("com.x", null, "ab", null), QueryProtocol.parse("ui-input com.x --text ab"))
+        // 300 caracteres (no unidades UTF-16): 300 emoji caben (con %XX x4 = 3600), 301 no
+        fun emoji(n: Int) = "%F0%9F%98%80".repeat(n)
+        assertTrue(QueryProtocol.parse("ui-input com.x --text ${emoji(300)}") is QueryRequest.UiInput)
+        assertTrue(QueryProtocol.parse("ui-input com.x --text ${emoji(301)}") !is QueryRequest.UiInput)
         // %XX se decodifica (a%20b -> "a b")
         assertEquals(QueryRequest.UiInput("com.x", "com.x:id/e", "a b", "enter"), QueryProtocol.parse("ui-input com.x --view com.x:id/e --text a%20b --key enter"))
         assertEquals(QueryRequest.UiInput("com.x", null, null, "back"), QueryProtocol.parse("ui-input com.x --key back"))
