@@ -1,6 +1,9 @@
 #include "doctest.h"
 #include "nativehookspec.h"
 
+#include <cstring>
+#include <map>
+
 using namespace insp;
 
 TEST_CASE("parseHexPattern: válido, espacios, impar, no-hex, tope") {
@@ -42,12 +45,12 @@ TEST_CASE("parseDumpSpec: vacío = x0..x7, lista, deref, errores") {
   CHECK(out[0].reg == 3);
   CHECK(out[0].bytes == 0);
 
-  CHECK(parseDumpSpec("x0:256", out, err));  // tope de deref
-  CHECK(out[0].bytes == 256);
+  CHECK(parseDumpSpec("x0:8192", out, err));  // tope de deref
+  CHECK(out[0].bytes == 8192);
 
   CHECK_FALSE(parseDumpSpec("x8:16", out, err));   // registro fuera de rango
   CHECK_FALSE(parseDumpSpec("y0:16", out, err));   // no es xN
-  CHECK_FALSE(parseDumpSpec("x0:257", out, err));  // deref > 256
+  CHECK_FALSE(parseDumpSpec("x0:8193", out, err));  // deref > 8192
   CHECK_FALSE(parseDumpSpec("x0:", out, err));     // deref vacío
 }
 
@@ -166,4 +169,64 @@ TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecu
   CHECK(nhookAddrProblem(kMaps, 0x1ffc, true, 4).empty());         // hw no reescribe: basta la instrucción
   CHECK_FALSE(nhookAddrProblem(kMaps, 0x2000, true, 4).empty());   // no ejecutable
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 1).empty());        // x86_64: longitud variable, no se puede exigir
+}
+
+namespace {
+// Memoria falsa por direccion: lo no mapeado devuelve 0 bytes; el byte en `a` vale (a & 0xff) salvo en `ptrs` (punteros de 8 B).
+struct FakeMem {
+  std::map<uint64_t, uint64_t> ptrs;
+  uint64_t unmappedFrom = ~0ULL;
+  size_t operator()(uint64_t a, uint8_t* out, size_t n) const {
+    if (a >= unmappedFrom) return 0;
+    auto it = ptrs.find(a);
+    if (it != ptrs.end() && n == 8) { std::memcpy(out, &it->second, 8); return 8; }
+    for (size_t i = 0; i < n; i++) out[i] = static_cast<uint8_t>((a + i) & 0xff);
+    return n;
+  }
+};
+std::function<bool(uint8_t, uint64_t&)> regsOf(std::map<uint8_t, uint64_t> m) {
+  return [m](uint8_t r, uint64_t& v) { auto it = m.find(r); if (it == m.end()) return false; v = it->second; return true; };
+}
+}  // namespace
+
+TEST_CASE("formatDump: sintaxis vieja igual que antes") {
+  std::vector<DumpReg> spec{{0, {}, 4}, {3, {}, 0}};
+  FakeMem mem;
+  CHECK(formatDump(spec, regsOf({{0, 0x1fe}, {3, 0x2a}}), mem) == "x0=0x1fe=[feff0001] x3=0x2a");
+  mem.unmappedFrom = 0x100;
+  CHECK(formatDump(spec, regsOf({{0, 0x1fe}, {3, 0x2a}}), mem) == "x0=0x1fe=[?] x3=0x2a");
+}
+
+TEST_CASE("formatDump: cadena de saltos lee la memoria final; salto no mapeado corta con [?") {
+  FakeMem mem;
+  mem.ptrs[0x1010] = 0x5000;  // x2 + 0x10 -> 0x5000
+  mem.ptrs[0x5000] = 0x6000;  // 0x5000 + 0x0 -> 0x6000
+  std::vector<DumpReg> spec{{2, {0x10, 0}, 3}};
+  CHECK(formatDump(spec, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[000102]");  // 0x6000 -> bytes 00 01 02
+  mem.ptrs[0x5000] = 0x9000;
+  mem.unmappedFrom = 0x9000;  // el ultimo salto da un puntero al vacio: la lectura final falla
+  CHECK(formatDump(spec, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[?]");
+  FakeMem none;
+  none.unmappedFrom = 0;  // el primer salto ya no se puede leer
+  CHECK(formatDump(spec, regsOf({{2, 0x1000}}), none) == "x2=0x1000=[?]");
+}
+
+TEST_CASE("formatDump: deref grande recorta solo el deref y respeta kDumpCap") {
+  FakeMem mem;
+  std::vector<DumpReg> spec{{0, {}, 0}, {1, {}, 8192}, {2, {}, 0}, {3, {}, 0}};
+  std::string d = formatDump(spec, regsOf({{0, 1}, {1, 0x100}, {2, 2}, {3, 3}}), mem);
+  CHECK(d.size() <= kDumpCap);
+  CHECK(d.find("x0=0x1 ") == 0);
+  CHECK(d.find(" x2=0x2 x3=0x3") != std::string::npos);
+  CHECK(d.find("...+") != std::string::npos);  // 8192 B = 16384 hex + cabeceras > 16 KiB: debe recortar
+}
+
+TEST_CASE("formatDump: varios derefs que pasan de 16 KiB se recortan con marca") {
+  FakeMem mem;
+  std::vector<DumpReg> spec{{0, {}, 6000}, {1, {}, 6000}, {2, {}, 6000}, {3, {}, 0}};
+  std::string d = formatDump(spec, regsOf({{0, 0}, {1, 0}, {2, 0}, {3, 7}}), mem);
+  CHECK(d.size() <= kDumpCap);
+  CHECK(d.find("...+") != std::string::npos);
+  CHECK(d.find(" x3=0x7") != std::string::npos);
+  CHECK(d.find("x2=0x0=[") != std::string::npos);  // el ultimo deref aun cabe con marca
 }

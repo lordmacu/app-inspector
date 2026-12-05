@@ -135,10 +135,10 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     uint16_t bytes = 0;
     if (colon != std::string_view::npos) {
       std::string_view bS = tok.substr(colon + 1);
-      if (bS.empty() || bS.size() > 3) { err = "tamaÃ±o de deref invÃ¡lido"; return false; }
+      if (bS.empty() || bS.size() > 4) { err = "tamaÃ±o de deref invÃ¡lido"; return false; }
       uint32_t b = 0;
       for (char c : bS) { if (c < '0' || c > '9') { err = "tamaÃ±o de deref no numÃ©rico"; return false; } b = b * 10 + (c - '0'); }
-      if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 256 bytes"; return false; }
+      if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 8192 bytes"; return false; }
       bytes = static_cast<uint16_t>(b);
     }
     out.push_back({reg, std::move(hops), bytes});
@@ -146,6 +146,56 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     if (comma == std::string_view::npos) break;
   }
   return true;
+}
+
+std::string formatDump(const std::vector<DumpReg>& spec, const std::function<bool(uint8_t, uint64_t&)>& regVal,
+                       const std::function<size_t(uint64_t, uint8_t*, size_t)>& readMem) {
+  constexpr size_t kMark = 12;  // reserva por deref para su marca de recorte "...+8192]" (+ "=[")
+  struct Item { const DumpReg* dr; uint64_t v; std::string head; };
+  std::vector<Item> items;
+  size_t budget = kDumpCap, nDeref = 0;
+  for (const DumpReg& dr : spec) {
+    uint64_t v = 0;
+    if (!regVal(dr.reg, v)) continue;
+    char h[32];
+    std::snprintf(h, sizeof h, "x%u=0x%llx", dr.reg, static_cast<unsigned long long>(v));
+    items.push_back({&dr, v, h});
+    budget -= std::min(budget, items.back().head.size() + 1);
+    if (dr.bytes > 0) nDeref++;
+  }
+  budget -= std::min(budget, nDeref * kMark);
+  static thread_local std::vector<uint8_t> buf;  // acotado a kNhookMaxDeref, reutilizado (no en pila)
+  if (buf.size() < kNhookMaxDeref) buf.resize(kNhookMaxDeref);
+  static const char* hexd = "0123456789abcdef";
+  std::string out;
+  for (Item& it : items) {
+    if (!out.empty()) out.push_back(' ');
+    out += it.head;
+    const DumpReg& dr = *it.dr;
+    if (dr.bytes == 0) continue;
+    uint64_t a = it.v;
+    bool ok = true;
+    for (int64_t off : dr.hops) {
+      uint64_t p = 0;
+      if (readMem(a + static_cast<uint64_t>(off), reinterpret_cast<uint8_t*>(&p), 8) < 8) { ok = false; break; }
+      a = p;
+    }
+    size_t got = ok ? readMem(a, buf.data(), std::min<size_t>(dr.bytes, kNhookMaxDeref)) : 0;
+    if (got == 0) { out += "=[?]"; budget += kMark - std::min<size_t>(kMark, 4); continue; }
+    size_t avail = budget + kMark, keep = got;
+    if (3 + 2 * got > avail) keep = (avail - kMark) / 2;  // avail >= kMark siempre
+    out += "=[";
+    for (size_t i = 0; i < keep; i++) { out.push_back(hexd[buf[i] >> 4]); out.push_back(hexd[buf[i] & 0xF]); }
+    size_t used = 3 + 2 * keep;
+    if (keep < got) {
+      std::string m = "...+" + std::to_string(got - keep);
+      out += m;
+      used += m.size();
+    }
+    out.push_back(']');
+    budget = avail - std::min(avail, used);
+  }
+  return out;
 }
 
 NhookLoc parseLoc(std::string_view loc) {

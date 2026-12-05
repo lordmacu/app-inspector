@@ -23,6 +23,7 @@
 #include "emitter.h"
 #include "hooks.h"
 #include "nativehook.h"
+#include "nativehookspec.h"
 #include "nativehookhw_spec.h"
 #include "statenative.h"
 #include "wire.h"
@@ -36,7 +37,6 @@ namespace {
 constexpr uint64_t kPcBit = 1ULL << 32;  // x0..x30 = bits 0..30, sp = 31, pc = 32
 constexpr uint64_t kSampleType = kPerfSampleIp | kPerfSampleTid | kPerfSampleRegsUser;
 constexpr size_t kDataPages = 8;  // potencia de 2
-constexpr size_t kDumpCap = 16 * 1024;
 constexpr int kRescanMs = 250;  // shortcut: hilos nuevos se enganchan con hasta 250 ms de retraso; si hace falta instantaneo, enganchar pthread_create
 
 struct ThreadBp {
@@ -130,11 +130,6 @@ size_t safeRead(uint64_t addr, uint8_t* out, size_t n) {
   return r > 0 ? static_cast<size_t>(r) : 0;
 }
 
-void appendHex(std::string& s, const uint8_t* p, size_t n) {
-  static const char* h = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++) { s.push_back(h[p[i] >> 4]); s.push_back(h[p[i] & 0xF]); }
-}
-
 // Mismo formato que nativehook.cpp::emitHit; los registros vienen del sample (regs[0..32]).
 void emitSample(Slot& s, const ParsedSample& ps) {
   if (s.watch) {  // sin la compuerta de native-hook: la vigilancia no depende de que haya ganchos
@@ -145,22 +140,14 @@ void emitSample(Slot& s, const ParsedSample& ps) {
   if (!nativeHookActive() || !ps.regs) return;
   try {
     s.hits.fetch_add(1, std::memory_order_relaxed);
-    std::string dump;
-    uint8_t buf[kNhookMaxDeref];
-    for (const DumpReg& dr : s.dump) {
-      if (dr.reg > 32) continue;
-      uint64_t v = ps.regs[regIndexInMask(s.regMask, dr.reg)];
-      if (!dump.empty()) dump.push_back(' ');
-      char reg[24];
-      std::snprintf(reg, sizeof reg, "x%u=0x%llx", dr.reg, static_cast<unsigned long long>(v));
-      dump += reg;
-      if (dr.bytes > 0) {
-        size_t got = safeRead(v, buf, std::min<size_t>(dr.bytes, sizeof buf));
-        dump += got ? "=[" : "=[?";
-        appendHex(dump, buf, got);
-        dump.push_back(']');
-      }
-    }
+    std::string dump = formatDump(
+        s.dump,
+        [&](uint8_t r, uint64_t& v) {
+          if (r > 32) return false;
+          v = ps.regs[regIndexInMask(s.regMask, r)];
+          return true;
+        },
+        safeRead);
     LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>(s.wireId - kNativeHookWireBase), s.desc.c_str(), dump.c_str());
     std::vector<uint8_t>& f = hookFrameBuf();
     WireWriter w(f);
