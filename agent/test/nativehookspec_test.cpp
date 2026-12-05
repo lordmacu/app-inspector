@@ -176,8 +176,12 @@ namespace {
 struct FakeMem {
   std::map<uint64_t, uint64_t> ptrs;
   uint64_t unmappedFrom = ~0ULL;
+  uint64_t clipAt = ~0ULL;       // la memoria legible acaba aqui: una lectura que la cruza devuelve solo lo que cabe
+  mutable size_t maxN = 0;       // mayor lectura pedida (distinta de los saltos de 8 B)
   size_t operator()(uint64_t a, uint8_t* out, size_t n) const {
-    if (a >= unmappedFrom) return 0;
+    if (a >= unmappedFrom || a >= clipAt) return 0;
+    if (n != 8 && n > maxN) maxN = n;
+    if (a + n > clipAt) n = static_cast<size_t>(clipAt - a);
     auto it = ptrs.find(a);
     if (it != ptrs.end() && n == 8) { std::memcpy(out, &it->second, 8); return 8; }
     for (size_t i = 0; i < n; i++) out[i] = static_cast<uint8_t>((a + i) & 0xff);
@@ -229,4 +233,18 @@ TEST_CASE("formatDump: varios derefs que pasan de 16 KiB se recortan con marca")
   CHECK(d.find("...+") != std::string::npos);
   CHECK(d.find(" x3=0x7") != std::string::npos);
   CHECK(d.find("x2=0x0=[") != std::string::npos);  // el ultimo deref aun cabe con marca
+}
+
+TEST_CASE("formatDump: el deref final se lee por trozos pequeños (sin buffer grande) y cruza el limite del trozo") {
+  FakeMem mem;
+  std::vector<DumpReg> spec{{0, {}, 600}};
+  std::string d = formatDump(spec, regsOf({{0, 0}}), std::ref(mem));
+  std::string want = "x0=0x0=[";
+  for (int i = 0; i < 600; i++) { static const char* h = "0123456789abcdef"; want.push_back(h[(i & 0xff) >> 4]); want.push_back(h[i & 0xf]); }
+  CHECK(d == want + "]");
+  CHECK(mem.maxN <= 256);
+  FakeMem cut;
+  cut.clipAt = 300;  // el segundo trozo (256..511) se lee a medias: solo se emite lo leido
+  std::string c = formatDump(spec, regsOf({{0, 0}}), std::ref(cut));
+  CHECK(c == want.substr(0, 8 + 600) + "]");
 }

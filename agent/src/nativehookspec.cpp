@@ -164,8 +164,6 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
     if (dr.bytes > 0) nDeref++;
   }
   budget -= std::min(budget, nDeref * kMark);
-  static thread_local std::vector<uint8_t> buf;  // acotado a kNhookMaxDeref, reutilizado (no en pila)
-  if (buf.size() < kNhookMaxDeref) buf.resize(kNhookMaxDeref);
   static const char* hexd = "0123456789abcdef";
   std::string out;
   for (Item& it : items) {
@@ -180,15 +178,26 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
       if (readMem(a + static_cast<uint64_t>(off), reinterpret_cast<uint8_t*>(&p), 8) < 8) { ok = false; break; }
       a = p;
     }
-    size_t got = ok ? readMem(a, buf.data(), std::min<size_t>(dr.bytes, kNhookMaxDeref)) : 0;
-    if (got == 0) { out += "=[?]"; budget += kMark - std::min<size_t>(kMark, 4); continue; }
-    size_t avail = budget + kMark, keep = got;
-    if (3 + 2 * got > avail) keep = (avail - kMark) / 2;  // avail >= kMark siempre
+    // Presupuesto antes de leer: si el deref entero no cabe, solo se leen (y emiten) `keep` bytes y el resto va a la marca.
+    size_t want = dr.bytes, avail = budget + kMark, keep = want;
+    if (3 + 2 * want > avail) keep = (avail - kMark) / 2;  // avail >= kMark siempre
+    // Lectura por trozos de pila (sin buffer grande ni thread_local: el gancho puede correr al morir el hilo).
+    uint8_t chunk[256];
+    size_t got = 0;
+    std::string hex;
+    while (ok && got < keep) {
+      size_t n = std::min(sizeof chunk, keep - got);
+      size_t r = readMem(a + got, chunk, n);
+      for (size_t i = 0; i < r; i++) { hex.push_back(hexd[chunk[i] >> 4]); hex.push_back(hexd[chunk[i] & 0xF]); }
+      got += r;
+      if (r < n) break;  // lectura corta: se emite lo leido
+    }
+    if (got == 0 && keep > 0) { out += "=[?]"; budget += kMark - std::min<size_t>(kMark, 4); continue; }
     out += "=[";
-    for (size_t i = 0; i < keep; i++) { out.push_back(hexd[buf[i] >> 4]); out.push_back(hexd[buf[i] & 0xF]); }
-    size_t used = 3 + 2 * keep;
-    if (keep < got) {
-      std::string m = "...+" + std::to_string(got - keep);
+    out += hex;
+    size_t used = 3 + 2 * got;
+    if (got == keep && keep < want) {
+      std::string m = "...+" + std::to_string(want - keep);
       out += m;
       used += m.size();
     }
