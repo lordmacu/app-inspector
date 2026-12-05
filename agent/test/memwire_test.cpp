@@ -385,3 +385,17 @@ TEST_CASE("parseMemCmd: NATIVE_FIND cola opcional from/to/after") {
   CHECK(c.addrFrom == 0x1000); CHECK(c.addrTo == 0x2000); CHECK(c.addrAfter == 0x1800);
   CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, full, sizeof full - 1, c));  // cola a medias
 }
+
+TEST_CASE("parseMemCmd: DEX_SCAN max 1..64, flags bit0 = all, from/to") {
+  MemCmd c;
+  uint8_t ok[4 + 2 + 1 + 16] = {1, 0, 0, 0, 5, 0, 1};
+  uint64_t v[2] = {0x1000, 0x2000};
+  std::memcpy(ok + 7, v, 16);
+  REQUIRE(parseMemCmd(CMD_DEX_SCAN, ok, sizeof ok, c));
+  CHECK(c.max == 5); CHECK(c.all == 1); CHECK(c.addrFrom == 0x1000); CHECK(c.addrTo == 0x2000);
+  CHECK_FALSE(parseMemCmd(CMD_DEX_SCAN, ok, sizeof ok - 1, c));
+  ok[4] = 0;
+  CHECK_FALSE(parseMemCmd(CMD_DEX_SCAN, ok, sizeof ok, c));  // max 0
+  ok[4] = 65;
+  CHECK_FALSE(parseMemCmd(CMD_DEX_SCAN, ok, sizeof ok, c));
+}
