@@ -64,11 +64,11 @@ object UiTree {
         val cx = (l + r) / 2; val cy = (t + b) / 2
         val f = frac.coerceIn(0.05, 1.0)
         return if (dir == "up" || dir == "down") {
-            val half = (((b - t) * f).toInt().coerceAtLeast(1)) / 2
+            val half = (((b - t) * f).toInt().coerceAtLeast(2)) / 2
             val lo = (cy - half).coerceAtLeast(t); val hi = (cy + half).coerceAtMost(b - 1)
             if (dir == "up") intArrayOf(cx, hi, cx, lo) else intArrayOf(cx, lo, cx, hi)
         } else {  // left/right
-            val half = (((r - l) * f).toInt().coerceAtLeast(1)) / 2
+            val half = (((r - l) * f).toInt().coerceAtLeast(2)) / 2
             val lo = (cx - half).coerceAtLeast(l); val hi = (cx + half).coerceAtMost(r - 1)
             if (dir == "left") intArrayOf(hi, cy, lo, cy) else intArrayOf(lo, cy, hi, cy)
         }

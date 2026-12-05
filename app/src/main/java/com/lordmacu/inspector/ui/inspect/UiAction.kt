@@ -37,7 +37,7 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, if (longPress) LONGPRESS_MS else TAP_MS)).build()
-        if (!dispatch(gesture)) throw UiActionException("el sistema no aceptó el gesto (¿el servicio no puede tocar?)")
+        if (!dispatch(gesture, if (longPress) LONGPRESS_MS else TAP_MS)) throw UiActionException("el sistema no aceptó el gesto (¿el servicio no puede tocar?)")
         return ("{\"tapped\":{\"id\":${node.id},\"viewId\":${Json.quote(node.viewId)},\"cls\":${Json.quote(node.cls)}," +
             "\"text\":${Json.quote(node.text)},\"x\":$x,\"y\":$y,\"longPress\":$longPress}}").toByteArray()
     }
@@ -70,7 +70,7 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
     private fun doSwipe(ax: Int, ay: Int, bx: Int, by: Int, durMs: Long): Boolean {
         val path = Path().apply { moveTo(ax.toFloat(), ay.toFloat()); lineTo(bx.toFloat(), by.toFloat()) }
         val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, durMs)).build()
-        return dispatch(g)
+        return dispatch(g, durMs)
     }
 
     /** Escribe [text] en un campo (por viewId, o el que tiene el foco de entrada) y/o ejecuta una tecla/acción global [key]. */
@@ -128,7 +128,7 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
         return if (id > 0) service.resources.getDimensionPixelSize(id) else 0
     }
 
-    private fun dispatch(gesture: GestureDescription): Boolean {
+    private fun dispatch(gesture: GestureDescription, durMs: Long): Boolean {
         val latch = CountDownLatch(1)
         val ok = booleanArrayOf(false)
         val sent = service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
@@ -136,8 +136,9 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
             override fun onCancelled(d: GestureDescription?) { latch.countDown() }
         }, android.os.Handler(service.mainLooper))
         if (!sent) return false
-        // Sin respuesta en 2 s el gesto puede completarse igual: decir "no aceptó" haría que se reintente y toque dos veces.
-        if (!latch.await(2, TimeUnit.SECONDS)) throw UiActionException("el gesto se mandó pero el sistema no confirmó en 2 s: mira la pantalla antes de repetirlo (puede haberse hecho)")
+        // Espera la duración del gesto + margen (un swipe admite hasta 5 s). Sin respuesta el gesto puede completarse igual: decir "no aceptó" haría que se reintente y toque dos veces.
+        val waitMs = durMs + 2_000
+        if (!latch.await(waitMs, TimeUnit.MILLISECONDS)) throw UiActionException("el gesto se mandó pero el sistema no confirmó en ${waitMs / 1000} s: mira la pantalla antes de repetirlo (puede haberse hecho)")
         return ok[0]
     }
 
