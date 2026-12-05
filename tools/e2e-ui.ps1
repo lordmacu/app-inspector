@@ -74,7 +74,7 @@ try {
     $pngName = "e2e-ui-shot-$PID.png"; $png = Join-Path $root $pngName
     if (Test-Path $png) { Remove-Item $png -Force }
     Push-Location $root
-    try { $shotJson = (& node "$PSScriptRoot\inspector-cliin\inspector.js" --serial $Serial --no-verify-peer screenshot $pkg --out $pngName) -join "`n" } finally { Pop-Location }
+    try { $shotJson = (& node "$PSScriptRoot\inspector-cli\bin\inspector.js" --serial $Serial --no-verify-peer screenshot $pkg --out $pngName) -join "`n" } finally { Pop-Location }
     Write-Host "screenshot -> $shotJson"
     $pngOk = $false
     if (Test-Path $png) {
