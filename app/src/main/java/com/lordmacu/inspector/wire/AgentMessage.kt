@@ -113,6 +113,9 @@ sealed interface AgentMessage {
     /** NATIVE_HOOK_LIST (0x1B): ganchos nativos instalados. */
     data class NativeHookList(override val reqId: Int, val hooks: List<NativeHook>) : Reply
 
+    /** CLASSES (0x1D): clases que casan el predicado de inspector_classes. [total] = conteo COMPLETO (aunque la lista se recorte); [scannedTo] = índice hasta donde se recorrió. */
+    class ClassList(override val reqId: Int, val truncated: Boolean, val total: Int, val scannedTo: Int, val classes: List<ClassInfo>) : Reply
+
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {
         override fun toString() = "Unknown(type=0x%02x, ${payload.size} bytes)".format(type)
@@ -135,6 +138,12 @@ data class NativeHook(val id: Int, val addr: Long, val desc: String, val dump: S
 
 /** Un método de METHODS: [modifiers] = `GetMethodModifiers` (0x8 estático). */
 data class MethodInfo(val cls: String, val name: String, val sig: String, val modifiers: Int)
+
+/** Una clase de CLASSES: [cls]/[superName] = firmas JNI, [interfaces] = firmas JNI, [methods] = los que casan con su descriptor completo. */
+data class ClassInfo(val cls: String, val superName: String, val interfaces: List<String>, val methods: List<ClassMember>)
+
+/** Un método que casa en CLASSES: [name] + [sig] (descriptor JNI completo, para fijar la sobrecarga al capturar). */
+data class ClassMember(val name: String, val sig: String)
 
 data class IvFrameInfo(val cls: String, val method: String, val sig: String, val location: Long, val line: Int)
 data class IvLocal(val name: String, val sig: String, val slot: Int, val handle: Long, val value: WireValue)

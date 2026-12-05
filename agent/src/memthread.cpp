@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "alloc.h"
+#include "apiclasses.h"
 #include "apimethods.h"
 #include "apiwire.h"
 #include "handles.h"
@@ -48,6 +49,7 @@ void dispatch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     case CMD_NATIVE_HOOK_SET: nativeHookSet(c); break;
     case CMD_NATIVE_HOOK_CLEAR: nativeHookClear(c); break;
     case CMD_NATIVE_HOOK_LIST: nativeHookList(c); break;
+    case CMD_CLASSES: classesEnum(ti, jni, c); break;
     case CMD_CLASS_METHODS: {  // 0x98 llega como MemCmd (flags = API_INHERITED, classSig); se reconstruye el ApiCmd
       ApiCmd a;
       a.type = c.type; a.reqId = c.reqId; a.gen = c.gen; a.flags = c.flags; a.classSig = c.classSig;

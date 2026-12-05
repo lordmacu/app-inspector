@@ -30,12 +30,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_help'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_classes', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_swipe', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 26 herramientas: 20 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
+test('--read-only lista 27 herramientas: 21 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 26);
+  assert.equal(tools.length, 27);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -50,7 +50,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 37);
+  assert.equal(tools.length, 38);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -117,6 +117,15 @@ test('inspector_swipe arma ui-swipe por nodo (dir/frac) y por coordenadas, y val
     await bad({ id: 1, view: 'x', dir: 'up' });      // view e id a la vez
     await bad({ fromX: 1, fromY: 2 });               // coordenadas incompletas
   } finally { srv.dyn = undefined; }
+});
+
+test('inspector_classes arma classes por interfaz o por retorno JNI y exige exactamente uno', async () => {
+  const c = await connect();
+  const last = async (args) => { const r = await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, ...args } }); assert.ok(!r.isError, text(r)); return srv.lines.at(-1); };
+  assert.equal(await last({ implements: 'okhttp3.Interceptor' }), `classes ${PKG} --implements okhttp3.Interceptor`);
+  assert.equal(await last({ returns: '[B', inApp: true, from: 5, max: 50 }), `classes ${PKG} --returns [B --in-app --from 5 --max 50`);
+  assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG } })).isError);                                  // ni implements ni returns
+  assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B', returns: '[B' } })).isError); // los dos a la vez
 });
 
 test('inspector_screenshot: snapshot + shot, guarda el PNG en un archivo del PC (bytes fuera del chat salvo base64)', async () => {
@@ -364,7 +373,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 37);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 38);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {

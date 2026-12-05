@@ -1,0 +1,1 @@
+{"sessionId":1,"truncated":false,"total":1,"scannedTo":42,"classes":[{"class":"Lokhttp3/a;","super":"Ljava/lang/Object;","interfaces":["Lokhttp3/Interceptor;"],"methods":[{"name":"intercept","sig":"(Lokhttp3/Interceptor$Chain;)Lokhttp3/Response;"}]}]}

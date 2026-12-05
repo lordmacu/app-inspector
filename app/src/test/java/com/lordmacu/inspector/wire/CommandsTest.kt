@@ -77,6 +77,13 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.modules(0) }
     }
 
+    @Test fun classesGolden() {
+        // reqId 1, mode 1 (retorno), inApp, from 0, limit 200, query "[B"
+        assertArrayEquals(hex("13000000 a4 01000000 01 01 00000000 c800 02000000 5b42"), Commands.classes(1, 1, "[B", true, 0, 200))
+        assertThrows(IllegalArgumentException::class.java) { Commands.classes(1, 2, "x", false, 0, 200) }  // mode fuera de rango
+        assertThrows(IllegalArgumentException::class.java) { Commands.classes(1, 0, "x", false, 0, 600) }  // limit fuera de rango
+    }
+
     @Test fun stateWatchGolden() {
         assertArrayEquals(hex("170000009f010000000003000000" + "4c613b" + "0100000078" + "00000000" + "01"), Commands.stateWatch(1, "La;", "x", "", true))
     }

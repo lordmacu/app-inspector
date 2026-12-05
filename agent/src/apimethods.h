@@ -14,6 +14,10 @@ namespace insp {
 // pueden hacer JNI (inspector-mem, inspector-call).
 jclass pickLoadedClass(jvmtiEnv*, JNIEnv*, const std::string& classSig, PickKind& kind);
 
+// Classloader con mas clases que no son del BootClassLoader: el "de la app". Ref local (o nullptr). SOLO desde hilos
+// del agente que pueden hacer JNI (inspector-mem, inspector-call).
+jobject appLoader(jvmtiEnv*, JNIEnv*);
+
 // CLASS_METHODS (fase 9, Task 3): lectura pura, SOLO desde el hilo inspector-mem (llega 0x98 como MemCmd). Lista los
 // metodos de una clase (resuelta por firma entre classloaders con pickClass de Task 1) y, con el flag API_INHERITED,
 // tambien los de sus superclases sin repetir por nombre+firma. Responde METHODS (status 0; 3 la clase no existe; 10

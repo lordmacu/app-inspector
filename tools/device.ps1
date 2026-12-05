@@ -88,7 +88,10 @@ function Invoke-RootScript([string]$Serial, [string]$Inner, [string]$Name = 'ins
     $rand = [guid]::NewGuid().ToString('N').Substring(0, 8)
     $staged = "/data/local/tmp/$Name.$rand"
     $final = "/data/local/tmp/inspectord/$Name"   # carpeta de root: mover ahí antes de ejecutar
-    & $adb -s $Serial push $local $staged | Out-Null
+    # adb push escribe "1 file pushed" por stderr; bajo $ErrorActionPreference='Stop' (lo fijan los e2e) PS 5.1 lo vuelve
+    # error terminante. Se corre por cmd con ambos flujos a nul y se chequea el exit code (mismo patrón que ctl.ps1 con exec-out).
+    cmd /c "`"$adb`" -s $Serial push `"$local`" `"$staged`" >nul 2>nul"
+    if ($LASTEXITCODE -ne 0) { throw "adb push a $staged falló (exit $LASTEXITCODE)" }
     & $adb -s $Serial shell "su -c 'mkdir -p /data/local/tmp/inspectord && mv $staged $final && chmod 755 $final && $final'"
 }
 

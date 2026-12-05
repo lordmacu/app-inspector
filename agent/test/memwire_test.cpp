@@ -149,6 +149,28 @@ TEST_CASE("otros comandos de memoria parsean") {
   CHECK(c.reqId == 5);
 }
 
+TEST_CASE("CLASSES parsea: modo retorno y modo interfaz") {
+  MemCmd c;
+  // modo retorno (1): reqId 7, inApp 1, from 0, limit 200, query "[B"
+  REQUIRE(parse("13000000 a4 07000000 01 01 00000000 c800 02000000 5b42", c));
+  CHECK(c.type == CMD_CLASSES);
+  CHECK(c.reqId == 7);
+  CHECK(c.mode == 1);  // MODE_RETURNS
+  CHECK(c.all == 1);  // inApp
+  CHECK(c.from == 0);
+  CHECK(c.max == 200);  // limit
+  CHECK(c.classSig == "[B");
+  // modo interfaz (0): from 5, inApp 0, query "okhttp3.Interceptor"
+  REQUIRE(parse("24000000 a4 03000000 00 00 05000000 c800 13000000 6f6b68747470332e496e746572636570746f72", c));
+  CHECK(c.mode == 0);  // MODE_IMPLEMENTS
+  CHECK(c.all == 0);
+  CHECK(c.from == 5);
+  CHECK(c.classSig == "okhttp3.Interceptor");
+  // mode > 1 se rechaza; cola corta/sobrante se rechaza
+  CHECK_FALSE(parse("13000000 a4 07000000 02 01 00000000 c800 02000000 5b42", c));
+  CHECK_FALSE(parse("13000000 a4 07000000 01 01 00000000 c800 02000000 5b42", c, 1));
+}
+
 TEST_CASE("reqId 0 o trama corta se rechazan") {
   MemCmd c;
   CHECK_FALSE(parse("07000000 86 00000000 2c01", c));

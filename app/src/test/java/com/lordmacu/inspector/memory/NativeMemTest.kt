@@ -10,6 +10,24 @@ class NativeMemTest {
         NativeModule("libq.so", "/a/libq.so", 0x10000, 0x100),
     )
 
+    @Test fun classesJsonShape() {
+        val r = com.lordmacu.inspector.wire.AgentMessage.ClassList(
+            0, true, 70, 300,
+            listOf(
+                com.lordmacu.inspector.wire.ClassInfo(
+                    "Lc/a;", "Ljava/lang/Object;", listOf("Lokhttp3/Interceptor;"),
+                    listOf(com.lordmacu.inspector.wire.ClassMember("a", "(I)[B")),
+                ),
+            ),
+        )
+        assertEquals(
+            "{\"sessionId\":9,\"truncated\":true,\"total\":70,\"scannedTo\":300,\"classes\":[" +
+                "{\"class\":\"Lc/a;\",\"super\":\"Ljava/lang/Object;\",\"interfaces\":[\"Lokhttp3/Interceptor;\"]," +
+                "\"methods\":[{\"name\":\"a\",\"sig\":\"(I)[B\"}]}]}",
+            NativeMem.classesJson(9, r),
+        )
+    }
+
     @Test fun resolvesModuleOffsetAndAbsolute() {
         assertEquals(0x7010L, NativeMem.resolve("libp.so+0x10") { mods })
         assertEquals(0x1234L, NativeMem.resolve("0x1234") { error("no debe pedir módulos") })

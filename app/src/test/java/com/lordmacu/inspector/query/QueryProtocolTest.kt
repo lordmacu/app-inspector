@@ -26,6 +26,14 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("screen"))
     }
 
+    @Test fun parsesClasses() {
+        assertEquals(QueryRequest.Classes("com.x", "okhttp3.Interceptor", null, false, 0, 200), QueryProtocol.parse("classes com.x --implements okhttp3.Interceptor"))
+        assertEquals(QueryRequest.Classes("com.x", null, "[B", true, 5, 50), QueryProtocol.parse("classes com.x --returns [B --in-app --from 5 --max 50"))
+        assertTrue(QueryProtocol.parse("classes com.x") is QueryRequest.Invalid)                             // ni implements ni returns
+        assertTrue(QueryProtocol.parse("classes com.x --implements a.B --returns [B") is QueryRequest.Invalid) // ambos
+        assertNull(QueryProtocol.parse("classes com.x --implements a.B --max abc"))                           // --max no numérico → rechazo
+    }
+
     @Test fun versionIsPercentDecoded() {
         assertEquals(QueryRequest.MappingPut("com.x", "1.0+12 beta", 5), QueryProtocol.parse("mapping com.x 1.0%2B12%20beta 5"))
         assertNull(QueryProtocol.parse("mapping com.x 1%2 5"))
