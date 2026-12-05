@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 
 namespace insp {
 
@@ -82,6 +83,16 @@ class ByteBudget {
 // alguna bandera). reported* = lo ultimo que salio en un HOOK (captura o resumen): el resumen por segundo solo sale si cambio.
 struct CaptureCounters {
   std::atomic<uint32_t> omitted{0}, truncated{0}, reportedOmitted{0}, reportedTruncated{0};
+  std::atomic<bool> autoOff{false};  // el gancho capp. se apago solo por caliente (publishCapture lo rearma)
 };
+
+// Umbral de omitidas (a 5 llamadas/s: unos 10 min de un metodo caliente) para apagar solo una captura de predicado.
+constexpr uint32_t kCappAutoOffOmitted = 3000;
+
+// true UNA sola vez (gana el exchange): gancho `capp.` con omitidas >= umbral. Seguro entre hilos de la app.
+inline bool capAutoOff(const char* hookName, uint32_t omitted, CaptureCounters& c) noexcept {
+  if (!hookName || std::strncmp(hookName, "capp.", 5) != 0 || omitted < kCappAutoOffOmitted) return false;
+  return !c.autoOff.exchange(true, std::memory_order_acq_rel);
+}
 
 }  // namespace insp
