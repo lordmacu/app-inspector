@@ -547,7 +547,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, ops.nativeHookList(a.pkg));
       }),
     def('inspector_tap', 'Tocar una vista',
-      'TOCA el centro del bounds de un nodo del árbol (requiere «Permitir intervenir»). Indica view (viewId: completo "pkg:id/foo" o solo "foo") o id (el id del nodo de inspector_ui_tree). Más fiable que adivinar coordenadas. Devuelve el nodo tocado {id, viewId, cls, x, y}.',
+      'TOCA el centro del bounds de un nodo del árbol (requiere «Permitir intervenir»). Indica view (viewId: completo "pkg:id/foo" o solo "foo") o id (el id del nodo de inspector_ui_tree; el tap toma un árbol nuevo, así que si la pantalla cambió el mismo id puede ser otro nodo: prefiere view si lo tiene y comprueba el nodo devuelto). Más fiable que adivinar coordenadas. Devuelve el nodo tocado {id, viewId, cls, x, y}.',
       { pkg, view: z.string().min(1).max(200).optional().describe('viewId del nodo'), id: z.number().int().min(0).optional().describe('id del nodo de inspector_ui_tree') }, ACT,
       (a, ctx) => {
         if ((a.view === undefined) === (a.id === undefined)) throw usage('inspector_tap: indica view o id (exactamente uno)');
