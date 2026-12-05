@@ -137,7 +137,10 @@ internal class NetState(
 
     val openConnections get() = conns.size
 
-    /** Añade al final los streams gRPC aún abiertos (cut); solo la llamada la API `net`, no el feed de la burbuja. */
+    /**
+     * Añade los streams gRPC aún abiertos (cut) en su sitio por hora de inicio, no al final: `net` y el MCP se quedan con las
+     * más nuevas, y un stream abierto hace rato no les quita sitio. Solo la llama la API `net`, no el feed de la burbuja.
+     */
     fun flushOpenGrpc() {
         val items = try { assembler.flushOpenGrpc() } catch (e: Exception) { emptyList() }
         val used = HashSet<Long>()
@@ -148,7 +151,8 @@ internal class NetState(
             var id = OPEN_ID_BASE + Math.floorMod(i.connId * 1_000_003L + (if (i.streamId != 0) i.streamId.toLong() else i.startTs), OPEN_ID_BASE)
             // colisión del hash (improbable): el siguiente libre
             while (!used.add(id)) id = OPEN_ID_BASE + Math.floorMod(id + 1 - OPEN_ID_BASE, OPEN_ID_BASE)
-            list += NetEntry(id, i.connId, i, conns[i.connId]?.tls ?: false, cut = true, peer = peer(i.connId))
+            val at = list.indexOfLast { startOf(it) <= i.startTs } + 1
+            list.add(at, NetEntry(id, i.connId, i, conns[i.connId]?.tls ?: false, cut = true, peer = peer(i.connId)))
         }
         if (items.isNotEmpty()) { evict(); entries = list.toList() }
     }
@@ -269,6 +273,8 @@ internal class NetState(
         val items = try { assembler.close(connId) } catch (e: Exception) { emptyList() }
         return addItems(items, info.tls, cut = true)
     }
+
+    private fun startOf(e: NetEntry): Long = when (val x = e.item) { is HttpExchange -> x.startTs; is RawChunk -> x.ts; else -> Long.MIN_VALUE }
 
     private fun evict() {
         var total = list.sumOf { it.size }
