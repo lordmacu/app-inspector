@@ -1,4 +1,4 @@
-import { open, writeFile, unlink } from 'node:fs/promises';
+import { open, writeFile, unlink, mkdir } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -79,7 +79,9 @@ export const ops = {
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),
   modules: (pkg) => line('modules', pkg),
   // `target` = `0xADDR` o `módulo+0xOFF`; len 1..65536 (el servidor lo valida de nuevo)
-  nativeRead: (pkg, target, len) => line('native-read', pkg, target, String(len)),
+  nativeRead: (pkg, target, len, o = {}) => line('native-read', pkg, target, String(len), o.b64 && '--b64'),
+  // Dex en memoria (agente: magic + cabecera valida); pagina con from = nextFrom.
+  dexScan: (pkg, o = {}) => line('dex-scan', pkg, o.all && '--all', opt('from', o.from), opt('to', o.to), opt('max', o.max)),
   // Lee el trozo [offset, offset+len) de un handle (String/byte[]/char[]/arreglo primitivo); len 1..16384, enc text|hex|base64.
   read: (pkg, handle, { offset, len, enc } = {}) => {
     if (!/^\d+$/.test(String(handle ?? ''))) throw new InspectorError(`read: <handle> debe ser el número del objeto (recibí ${handle})`, 2);
@@ -213,6 +215,60 @@ export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = 
     await fd.close();
     if (!ok) await unlink(resolved).catch(() => {}); // sin archivo parcial si la lectura falla
   }
+}
+
+/**
+ * Baja los dex hallados en la memoria de la app a <outDir>/dex-<addrhex>.dex (el cliente hace el bucle de native-read
+ * --b64 de 64 KiB; no pisa archivos, sin parcial si falla, sha256 de lo escrito). `list` solo lista. Topes por llamada:
+ * 64 dex y 256 MiB. Devuelve {files:[{path?, address, size, version, checksumOk, sha256?, region}], skipped, truncated} sin bytes.
+ */
+export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes = 256 << 20 } = {}) {
+  if (!list && !outDir) throw new InspectorError('dex-dump necesita --out <directorio> (o list)', 2);
+  const dir = list ? null : safeOutPath(outDir, 'dex-dump --out');
+  const found = [];
+  let truncated = false, cur = from;
+  for (;;) {
+    const r = await ask(ops.dexScan(pkg, { all, from: cur, to, max: 64 - found.length }));
+    found.push(...(r.dex ?? []));
+    if (!r.truncated) break;
+    if (found.length >= 64) { truncated = true; break; }
+    if (r.nextFrom === cur || (!r.dex?.length && r.scannedBytes === 0)) { truncated = true; break; } // sin avance: no se repite
+    cur = r.nextFrom;
+  }
+  const files = [], skipped = [];
+  if (list) return { files: found.map(({ address, size, version, checksumOk, region }) => ({ address, size, version, checksumOk, region })), skipped, truncated };
+  await mkdir(dir, { recursive: true });
+  let total = 0;
+  for (const d of found) {
+    if (d.version === 0) { skipped.push({ address: d.address, reason: 'cdex' }); continue; }
+    if (total + d.size > maxBytes) { truncated = true; break; }
+    const file = path.join(dir, `dex-${BigInt(d.address).toString(16)}.dex`);
+    let fd;
+    try { fd = await open(file, 'wx'); }
+    catch (e) { if (e?.code === 'EEXIST') { skipped.push({ address: d.address, reason: 'exists', path: file }); continue; } throw e; }
+    const hash = createHash('sha256');
+    let ok = false, head = null;
+    try {
+      const base = BigInt(d.address);
+      for (let off = 0; off < d.size;) {
+        const len = Math.min(65536, d.size - off);
+        const r = await ask(ops.nativeRead(pkg, '0x' + (base + BigInt(off)).toString(16), len, { b64: true }));
+        const buf = Buffer.from(r.b64 ?? '', 'base64');
+        if (buf.length !== len) throw new InspectorError(`dex-dump: lectura corta en ${d.address}+${off} (${buf.length} de ${len})`, 3);
+        if (off === 0) head = buf;
+        await fd.write(buf); hash.update(buf); off += len;
+      }
+      // el packer pudo liberar o reescribir la memoria entre el scan y la lectura
+      if (head.toString('latin1', 0, 4) !== 'dex\n' || head.readUInt32LE(32) !== d.size) { skipped.push({ address: d.address, reason: 'changed', changed: true }); continue; }
+      ok = true;
+    } finally {
+      await fd.close();
+      if (!ok) await unlink(file).catch(() => {});
+    }
+    total += d.size;
+    files.push({ path: file, address: d.address, size: d.size, version: d.version, checksumOk: d.checksumOk, sha256: hash.digest('hex'), region: d.region });
+  }
+  return { files, skipped, truncated };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

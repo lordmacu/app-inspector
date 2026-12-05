@@ -62,9 +62,22 @@ class EventScenario(private val activity: Activity) {
             InMemoryDexClassLoader(ByteBuffer.wrap(ByteArray(8)), ctx.classLoader)  // 8 bytes: no es un dex valido
         } catch (_: Throwable) {
         }
+
+        // dex en memoria (como un packer): assets/payload.dex en un ByteBuffer directo, se invoca un metodo y el loader queda vivo
+        try {
+            val bytes = ctx.assets.open("payload.dex").use { it.readBytes() }
+            val buf = ByteBuffer.allocateDirect(bytes.size).put(bytes).also { it.flip() }
+            val loader = InMemoryDexClassLoader(buf, ctx.classLoader)
+            payloadLoader = loader
+            Log.i("fixture-ev", "payload ${loader.loadClass("com.lordmacu.payload.Marker").getMethod("hello").invoke(null)}")
+        } catch (e: Throwable) {
+            Log.w("fixture-ev", "payload no cargado: $e")
+        }
     }
 
     companion object {
+        @Volatile @JvmStatic var payloadLoader: ClassLoader? = null  // referencia fuerte: la memoria del dex sigue viva para dex_dump
+
         @JvmStatic
         @Synchronized
         fun boom(s: String): Nothing {
