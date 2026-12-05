@@ -8,6 +8,7 @@ import { compact } from '../lib/compact.js';
 import { query, verifyPeer, close, InspectorError, resolveSerial } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
 import { INSTRUCTIONS } from '../lib/help.js';
+import { loadDecoders } from '../lib/decoders.js';
 
 const MCP_HINT = 'inspector_device use <serial> (inspector_device list los muestra)';
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
@@ -27,11 +28,11 @@ function makeAsk({ getSerial, verify }) {
 }
 
 /** device: {serial} mutable de este proceso (inspector_device use lo cambia); sin serial se autodetecta en el primer uso. */
-export function createServer({ serial, readOnly = false, verify = true, device = { serial: serial ?? null } } = {}) {
+export function createServer({ serial, readOnly = false, verify = true, recipes = null, device = { serial: serial ?? null } } = {}) {
   const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
   const getSerial = async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT));
-  const panel = makePanel({ getSerial, readOnly, verify });
-  const ctx = { device, getSerial, readOnly, verify, ask: makeAsk({ getSerial, verify }), panel };
+  const panel = makePanel({ getSerial, readOnly, verify, recipes });
+  const ctx = { device, getSerial, readOnly, verify, recipes, ask: makeAsk({ getSerial, verify }), panel };
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
       try {
@@ -47,14 +48,14 @@ export function createServer({ serial, readOnly = false, verify = true, device =
 }
 
 /** Único camino del panel web dentro del proceso MCP (--web e inspector_panel): comparte forward, verificación y dispositivo activo. */
-function makePanel({ getSerial, readOnly, verify }) {
+function makePanel({ getSerial, readOnly, verify, recipes = null }) {
   let web = null, opening = null;
   const info = async () => (web ? { open: true, url: `http://127.0.0.1:${web.port}`, readOnly, serial: await getSerial().catch(() => null) } : { open: false });
   return {
     status: info,
     url: () => (web ? `http://127.0.0.1:${web.port}` : null),
     open: async (port = 0) => {
-      if (!web) web = await (opening ??= startWeb({ getSerial, readOnly, verify, port }).finally(() => { opening = null; }));
+      if (!web) web = await (opening ??= startWeb({ getSerial, readOnly, verify, recipes, port }).finally(() => { opening = null; }));
       return info();
     },
     close: async () => { const w = web; web = null; await w?.close(); },
@@ -69,6 +70,7 @@ function parseArgs(argv, env = process.env) {
     else if (argv[i] === '--read-only') o.readOnly = true;
     else if (argv[i] === '--no-verify-peer') o.verify = false;
     else if (argv[i] === '--web') { o.web = true; if (/^\d+$/.test(argv[i + 1] ?? '')) o.webPort = Number(argv[++i]); }
+    else if (argv[i] === '--decoders') { o.decoders = argv[++i]; if (!o.decoders) throw new Error('falta el valor de --decoders'); }
     else throw new Error(`opción desconocida: ${argv[i]}`);
   }
   if (!Number.isInteger(o.webPort) || o.webPort < 0 || o.webPort > 65535) throw new Error('puerto del panel web no válido');
@@ -79,10 +81,12 @@ function isMain() {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 }
 if (isMain()) {
-  let opts;
-  try { opts = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\nuso: mcp.js [--serial s] [--read-only] [--no-verify-peer] [--web [puerto]]\n`); process.exit(2); }
+  let opts, recipes;
+  try { opts = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\nuso: mcp.js [--serial s] [--read-only] [--no-verify-peer] [--web [puerto]] [--decoders ruta]\n`); process.exit(2); }
+  // Decodificadores: --decoders <ruta> o ~/.inspector/decoders.json (ausente = ninguno). Config mal formada = error claro y no arranca.
+  try { recipes = loadDecoders(opts.decoders); } catch (e) { process.stderr.write(`${e.message}\n`); process.exit(2); }
   const device = { serial: opts.serial ?? null };
-  const server = createServer({ ...opts, device });
+  const server = createServer({ ...opts, recipes, device });
   if (opts.web) {
     // el panel comparte proceso, forward y verificación con el MCP; la URL va por stderr (stdout es el canal MCP)
     // si el panel no abre (p. ej. puerto ocupado) el MCP sigue; solo se avisa por stderr

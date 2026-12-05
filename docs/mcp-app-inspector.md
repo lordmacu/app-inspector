@@ -32,7 +32,7 @@ claude mcp add app-inspector -- node tools/inspector-cli/bin/mcp.js
 claude mcp add app-inspector-lectura -- node tools/inspector-cli/bin/mcp.js --read-only
 ```
 
-Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`. Cualquier otra opción da error (código 2).
+Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`, `--decoders <ruta>`. Cualquier otra opción da error (código 2).
 
 - **Dispositivo**: `--serial`, o la variable `ANDROID_SERIAL`; sin ninguno, el único dispositivo listo de `adb devices` (con varios, error con la lista). En caliente: `inspector_device list` / `inspector_device use <serial>` (la elección es de esa sesión MCP y también la sigue el panel `--web`). Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
 - **Dos modos** (decisión del dueño: las acciones van **activadas por defecto**):
@@ -41,6 +41,35 @@ Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`. Cualqui
   - Las herramientas de acción llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
 - **Verificación del par**: antes del primer pedido se compara el uid de `@inspector.app` con el de `com.lordmacu.inspector`. `--no-verify-peer` la omite.
 - **Debe estar corriendo en el dispositivo**: el Inspector con su servicio de accesibilidad activo (Ajustes > Accesibilidad); sin él el socket no acepta conexiones y las herramientas devuelven "el servicio de accesibilidad del Inspector está apagado o no acepta esta conexión". Además la app a inspeccionar debe estar habilitada en el Inspector. `inspector_screen` e `inspector_ui_tree` dependen de la accesibilidad (y de que la app esté en pantalla). El resto de la infraestructura (daemon `inspectord`, agente) la gestiona el Inspector; `inspector_launch` arranca la app con traza.
+
+### Decodificadores de respuesta
+
+Una **receta** declarativa por patrón de URL transforma, **en la PC**, el cuerpo de respuesta capturado. Se decodifica sobre el tráfico que ya se tiene: nada sale a la red y la clave **nunca abandona la máquina**. Las recetas se cargan de `--decoders <ruta>` o, por defecto, de `~/.inspector/decoders.json` (ausente = no cambia nada; mal formado = error claro y el MCP no arranca). `inspector_network` con `id` y el panel (pestaña **Descifrado**) aplican la primera receta cuyo patrón de `url` (subcadena, sin distinguir mayúsculas) aparezca en la URL.
+
+Una receta es una lista de **pasos** de un conjunto FIJO que se aplican en orden sobre el cuerpo crudo (nunca ejecuta código del cuerpo ni de la config; solo `node:crypto`/`node:zlib`):
+
+- `base64`, `hex` — decodifican el valor actual (texto) a bytes.
+- `gunzip`, `inflate` — descomprimen.
+- `slice` (`off`, `len` opcional) — recorta un rango de bytes.
+- `aes-ctr` / `aes-gcm` (`key`, `nonce`, y `tag` opcional en GCM) — descifran. La clave/IV/tag salen de **una** fuente declarativa: `hex`, `base64` o `utf8` (valor fijo), `header` (cabecera con nombre, con `enc` = `hex`|`base64`|`utf8`) o `body` (`{off,len}` del cuerpo ORIGINAL). Clave de 16/24/32 B → AES-128/192/256.
+- `sha256` — digesto.
+- `utf8` — bytes → texto; `json` — texto → objeto.
+
+Un paso string sin parámetros (`"base64"`) equivale a `{ "op": "base64" }`. El esquema es estricto: una `op` o una llave desconocida se rechaza al cargar.
+
+```json
+{
+  "recipes": [
+    { "name": "example-session", "url": "api/client/session",
+      "steps": [
+        { "op": "slice", "off": 16 },
+        { "op": "aes-ctr", "key": { "hex": "00112233...eeff" }, "nonce": { "body": { "off": 0, "len": 16 } } },
+        { "op": "gunzip" },
+        { "op": "json" }
+      ] }
+  ]
+}
+```
 
 ## 3. Permisos
 
@@ -73,7 +102,7 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, p. ej. `com.lordmacu
 | `inspector_find_value` | Busca un texto: `{origin, heap, captures, state}` (origen en traza/red, hasta 50 coincidencias en el heap vivo, capturas guardadas, campos de estado en vivo). Una parte no disponible sale como `{"unavailable": motivo}`. | `text` (1-128 car.), `session`, `where` (`all`/`trace`/`heap`/`captures`/`state`) |
 | `inspector_screen` | Pantalla/actividad actual, spans recientes y toques. | `pkg` |
 | `inspector_ui_tree` | Árbol de vistas accesible (cls, viewId, text, bounds, clickable). | `maxNodes` (1-2000, por defecto 300) |
-| `inspector_network` | Sin `id`: lista peticiones (id, método, URL, estado, ms, modified). Con `id`: detalle con headers y cuerpos (cada cuerpo se recorta a 8 KB). | `session`, `url` (patrón), `id` |
+| `inspector_network` | Sin `id`: lista peticiones (id, método, URL, estado, ms, modified). Con `id`: detalle con headers y cuerpos (cada cuerpo se recorta a 8 KB). Si hay **decodificadores** configurados (ver abajo) y uno casa la URL, añade `decoded` (cuerpo transformado, recortado a 8 KB con `decodedTotal` = bytes totales), `decoder` (nombre de la receta) y, si un paso falla, `error`. | `session`, `url` (patrón), `id` |
 | `inspector_heap_find` | Instancias vivas de una clase: handles y resumen. | `class` (nombre completo), `max` (por defecto 50, tope 1000) |
 | `inspector_object` | `action` `fields` (por omisión): campos de un objeto por handle (`n` o `#n`) o `Clase@hash`. `action` `read`: lee un valor grande de un handle numérico (`String`/`byte[]`/`char[]`/arreglo) por rangos sin recorte (`offset`, `len` 1..16384, `enc` `text`/`hex`/`base64`) → `{total, offset, len, kind, encoding, chunk, more}`; con `out` vuelca TODO a un archivo del PC y devuelve `{path, total, sha256}` sin los bytes. | `ref`, `field`, `action`, `offset`, `len`, `enc`, `out` |
 | `inspector_get` | Lee un valor (campo estático, handle…) y devuelve `{type, value, handle}`. No ejecuta código de la app. | `target` (p. ej. `Clase.campo`) |
@@ -154,6 +183,6 @@ Cómo abrirlo:
 
 - Desde el agente: `inspector_panel` con `action: "open"` (opcional `port`; por defecto un puerto libre). Devuelve `{open, url, readOnly, serial}`; abrir dos veces da la misma URL; `action: "status"` dice si está abierto. `inspector_help estado` también informa de su URL.
 - `node tools/inspector-cli/bin/mcp.js --web [puerto]`: lo abre al arrancar el MCP (la URL sale por stderr).
-- Por separado: `node tools/inspector-cli/bin/web.js [--serial s] [--port n] [--read-only]`.
+- Por separado: `node tools/inspector-cli/bin/web.js [--serial s] [--port n] [--read-only] [--decoders ruta]`.
 
-La URL es `http://127.0.0.1:<puerto>`. Escucha **solo en 127.0.0.1** y rechaza peticiones con `Host` u origen ajenos (protección CSRF / DNS rebinding), porque el panel puede llamar métodos de la app e intervenir (reglas, puntos de parada, watch). Para verlo desde otra máquina, solo por túnel SSH (`ssh -L <puerto>:127.0.0.1:<puerto> host`). Con `--read-only` el panel también es de solo lectura. Dentro del MCP, el panel se cierra al terminar el proceso.
+La URL es `http://127.0.0.1:<puerto>`. Escucha **solo en 127.0.0.1** y rechaza peticiones con `Host` u origen ajenos (protección CSRF / DNS rebinding), porque el panel puede llamar métodos de la app e intervenir (reglas, puntos de parada, watch). Para verlo desde otra máquina, solo por túnel SSH (`ssh -L <puerto>:127.0.0.1:<puerto> host`). Con `--read-only` el panel también es de solo lectura. Dentro del MCP, el panel se cierra al terminar el proceso. Con decodificadores (ver arriba), el detalle de una petición muestra una pestaña **Descifrado** con el cuerpo transformado.
