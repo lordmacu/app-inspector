@@ -55,6 +55,8 @@ El agente lo arma en el primero de estos momentos en que encuentra el módulo:
 2. **Al volver `System.loadLibrary`/`System.load`**, en el mismo hilo de la app: la lib ya está mapeada y su `JNI_OnLoad` ya corrió, pero la app aún no recuperó el control (gancho de retorno en `Runtime.loadLibrary0`/`load0`).
 3. **Sondeo** del hilo `inspector-scan` tras cada carga de librerías: cubre las libs que se cargan con `dlopen` desde nativo.
 
+Con un basename suelto y un patrón u offset (`+0x…`), el pre-armado ignora los módulos del sistema (`/system/`, `/apex/`, `/vendor/`, `/product/`, `/system_ext/`) y espera a la lib de la app; para pre-armar un offset en una lib del sistema usa una ruta (`/system/lib64/libX.so`). Con un símbolo no cambia.
+
 Si la lib está a medio mapear (el linker ya la lista, pero la dirección aún no es ejecutable) se reintenta hasta 50 veces. Un error definitivo (ambiguo, sin coincidencias, sin ranura) no se reintenta y queda en el log del agente como `nhook pre-armado … no armado: <motivo>`.
 
 Límites: hace falta «Permitir intervenir» encendido **al lanzar** (si no, lo guardado no viaja); hasta 8 guardados por app y comparten las 8 ranuras con los que se ponen en vivo; no ve el `JNI_OnLoad` de su propia lib; una lib cargada con `dlopen` nativo depende del sondeo y puede perder sus primeras llamadas; `0xADDR` no sirve pre-armado (cambia en cada arranque: usa símbolo, patrón o `+0xOFF`); un módulo, `loc` o `--dump` con `|` queda guardado pero no viaja. Verificado con `tools/e2e-prearm.ps1` (emulador y Redmi: `hits=50` de 50, armado antes del primer uso).

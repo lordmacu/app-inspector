@@ -16,3 +16,13 @@ TEST_CASE("armable: nativo/abstracto/bridge/sintético no son armables") {
   CHECK_FALSE(armable(ACC_BRIDGE));
   CHECK_FALSE(armable(ACC_SYNTHETIC));
 }
+
+TEST_CASE("hitBytes: estima el JSON (clase + interfaces + métodos + contadores)") {
+  ClassHit h;
+  h.sig = "La;";    // 3
+  h.super = "Lb;";  // 3
+  CHECK(hitBytes(h) == 3 + 3 + 50 + 4);
+  h.interfaces = {"Lc;"};
+  h.methods = {{"m", "()[B"}};
+  CHECK(hitBytes(h) == 60 + (3 + 3) + (1 + 4 + 22));
+}

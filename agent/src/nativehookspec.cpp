@@ -74,7 +74,21 @@ void forEachLine(std::string_view maps, F&& f) {
 bool moduleMatches(std::string_view path, std::string_view spec) {
   if (spec.empty()) return false;
   if (spec.find('/') == std::string_view::npos) return basename(path) == spec;  // sin '/': basename exacto
-  return path.size() >= spec.size() && path.substr(path.size() - spec.size()) == spec;  // con '/': sufijo del path
+  if (path.size() < spec.size() || path.substr(path.size() - spec.size()) != spec) return false;  // con '/': sufijo del path
+  // que empiece en un limite ('/' o '.'): conscrypt/... casa com.android.conscrypt/..., pero no myconscrypt/...
+  size_t at = path.size() - spec.size();
+  return at == 0 || spec.front() == '/' || path[at - 1] == '/' || path[at - 1] == '.';
+}
+
+bool systemModulePath(std::string_view path) {
+  for (std::string_view p : {"/system/", "/apex/", "/vendor/", "/product/", "/system_ext/"})
+    if (path.substr(0, p.size()) == p) return true;
+  return false;
+}
+
+bool moduleMatchesPrearm(std::string_view path, std::string_view spec, bool offsetLoc) {
+  if (!moduleMatches(path, spec)) return false;
+  return !(offsetLoc && spec.find('/') == std::string_view::npos && systemModulePath(path));
 }
 
 bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out) {

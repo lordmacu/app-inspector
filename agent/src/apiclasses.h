@@ -36,13 +36,16 @@ struct ClassHit {
   std::vector<std::pair<std::string, std::string>> methods;  // {nombre, descriptor}
 };
 
+// Tamaño estimado del JSON de un hit (para el presupuesto de la página).
+size_t hitBytes(const ClassHit& h);
+
 // true si el método es armable por breakpoint (no nativo/abstracto/bridge/sintético).
 bool armable(int modifiers);
 
 // true si la firma JNI de método jniSig declara el retorno want (p. ej. "[B"): casa el tramo tras el ')'.
 bool returnMatches(const std::string& jniSig, const std::string& want);
 
-// Enumera clases cargadas según spec. `total` = conteo COMPLETO de coincidencias (aunque `out` se corte por limit o
+// Enumera clases cargadas según spec. `total` = coincidencias en [from, n) (no las previas a from; aunque `out` se corte por limit o
 // presupuesto); `out` = hasta spec.limit clases desde spec.from; `scannedTo` = índice hasta donde se recorrió;
 // `truncated` = se cortó la lista. SOLO desde el hilo inspector-mem (hace JNI/JVMTI). Verificado en e2e.
 void enumClasses(jvmtiEnv*, JNIEnv*, const ClassSpec&, std::vector<ClassHit>& out, int& total, int& scannedTo, bool& truncated);
