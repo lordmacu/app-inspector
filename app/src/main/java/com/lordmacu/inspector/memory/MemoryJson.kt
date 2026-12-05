@@ -166,18 +166,24 @@ object MemoryJson {
             is WireValue.Arr -> "{\"class\":${Json.quote(cls(v.classSig))},${hashes(v.hash)},\"notCopied\":true}"
             else -> null
         }
+        // En una copia de captura el byte[] se rinde ENTERO en base64 (no el preview de 32 B de value()): es lo único que
+        // permite reconstruir un HMAC/firma (clave + datos + salida ya capturados). shortcut: el agente topa data en 16 KiB
+        // (totalLen dice el tamaño real); si hiciera falta más habría que exponer el límite de captura.
+        fun copyValue(v: WireValue): String = if (v is WireValue.Bytes)
+            "{\"bytes\":${Json.quote(java.util.Base64.getEncoder().encodeToString(v.data))},\"len\":${v.data.size},\"totalLen\":${v.totalLen},\"truncated\":${v.truncated}}"
+            else value(v) { s -> cls(s) }
         fun node(i: Int, path: String): String {
             seen[i]?.let { return "{\"\$ref\":${Json.quote(it)}}" }
             val n: CopyNode = c.nodes.getOrNull(i) ?: return "{\"notCopied\":true}"
             seen[i] = path
             val fs = n.fields.joinToString(",") { f ->
-                val v = f.child?.let { node(it, "$path.${f.name}") } ?: notCopied(f.value) ?: value(f.value) { s -> cls(s) }
+                val v = f.child?.let { node(it, "$path.${f.name}") } ?: notCopied(f.value) ?: copyValue(f.value)
                 "${Json.quote(f.name)}:$v"
             }
             return "{\"class\":${Json.quote(cls(n.classSig))},${hashes(n.hash)}" +
                 (n.arrayLen?.let { ",\"length\":$it" } ?: "") + ",\"fields\":{$fs}}"
         }
-        val root = c.rootNode?.let { node(it, c.step) } ?: notCopied(c.root) ?: value(c.root) { s -> cls(s) }
+        val root = c.rootNode?.let { node(it, c.step) } ?: notCopied(c.root) ?: copyValue(c.root)
         return "{\"step\":${Json.quote(c.step)},\"flags\":${c.flags},\"truncated\":${c.truncated},\"root\":$root}"
     }
 

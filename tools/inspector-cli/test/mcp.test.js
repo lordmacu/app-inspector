@@ -571,6 +571,24 @@ test('find_value codifica el texto también en origin (find-value)', async () =>
   assert.equal(srv.lines.at(-1), `find-value ${PKG} live a%40b%20c`);
 });
 
+test('find_value: hit en heap pero sin productor en la traza → origin lleva una pista en vez de quedar en blanco', async () => {
+  srv.dyn = (cmd) => {
+    if (cmd === 'find-value') return JSON.stringify({ query: 'xsign', first: null, origin: null, outsideTrace: false, path: [], total: 0, truncated: false });
+    if (cmd === 'heap-text') return JSON.stringify({ sessionId: 1, total: 1, truncated: false, hits: [{ handle: 7, excerpt: 'xsign' }] });
+    return undefined;
+  };
+  try {
+    const r = JSON.parse(text(await (await connect()).callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'xsign' } })));
+    assert.equal(r.heap.total, 1);
+    assert.match(r.origin.hint, /sin productor trazado/);
+    // con origen trazado no se mete la pista
+    srv.dyn = (cmd) => (cmd === 'find-value' ? JSON.stringify({ query: 'xsign', first: { seq: 1 }, origin: { seq: 1 }, outsideTrace: false, path: [], total: 1, truncated: false })
+      : cmd === 'heap-text' ? JSON.stringify({ sessionId: 1, total: 1, truncated: false, hits: [{ handle: 7 }] }) : undefined);
+    const r2 = JSON.parse(text(await (await connect()).callTool({ name: 'inspector_find_value', arguments: { pkg: PKG, text: 'xsign' } })));
+    assert.equal(r2.origin.hint, undefined);
+  } finally { srv.dyn = undefined; }
+});
+
 test('net-rule con cuerpo largo: --body-len y el cuerpo crudo tras la línea (el token --body topa en 300)', async () => {
   const c = await connect();
   const body = 'ñ{"k":"' + 'v'.repeat(500) + '"}';

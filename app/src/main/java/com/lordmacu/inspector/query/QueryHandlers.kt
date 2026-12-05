@@ -504,10 +504,18 @@ open class QueryHandlers(
     open fun bpConfigs(pkg: String) = service().bpConfigs(pkg)
     open fun saveBpConfigs(pkg: String, list: List<com.lordmacu.inspector.intervene.BpConfig>) = service().saveBpConfigs(pkg, list)
 
+    /** Mensaje de "no hay sesión viva": distingue nunca-lanzada de muerta/desconectada, para que una app que se reinició sola no caiga en un error que parece "no la lanzaste". */
+    internal fun noLiveMsg(s: com.lordmacu.inspector.service.LiveSession?, pkg: String): String = when (s?.state) {
+        null -> "sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando"
+        SessionState.DISCONNECTED -> "se perdió el enlace con $pkg (pid ${s.pid} sigue vivo): relánzala con app-launch para reengancharla" + (s.error?.let { " ($it)" } ?: "")
+        SessionState.ENDED, SessionState.FAILED -> "la sesión de $pkg terminó" + (s.pid.takeIf { it > 0 }?.let { " (pid $it ya no responde; la app pudo reiniciarse sola)" } ?: "") + ": relánzala con app-launch para reengancharla" + (s.error?.let { " ($it)" } ?: "")
+        else -> "la sesión de $pkg aún no está grabando: espera un momento"
+    }
+
     open fun memoryRepo(pkg: String): Pair<MemoryRepo, Long> {
         val svc = service()
         val live = svc.live.value[pkg]?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
-            ?: throw QueryException("sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando")
+            ?: throw QueryException(noLiveMsg(svc.live.value[pkg], pkg))
         val rpc = svc.rpc(pkg) ?: throw QueryException("sin conexión con el agente de $pkg: lánzala de nuevo con app-launch")
         val version = versions[pkg to live.sessionId]
             ?: svc.storeFor(pkg).sessions().firstOrNull { it.id == live.sessionId }?.versionName?.also { versions[pkg to live.sessionId] = it }
@@ -1030,12 +1038,12 @@ open class QueryHandlers(
 
     /** Repositorio de intervención de la sesión viva de [pkg]; sobrescribible en pruebas. */
     open fun ivRepo(pkg: String): InterventionRepo =
-        service().interventions(pkg) ?: throw QueryException("sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando")
+        service().let { it.interventions(pkg) ?: throw QueryException(noLiveMsg(it.live.value[pkg], pkg)) }
 
     /** `Clase.método` real → lo que entiende el agente (con el mapping y los métodos vistos de la sesión); sobrescribible en pruebas. */
     open fun ivResolve(pkg: String, method: String, sig: String?): ResolvedMethod {
         val svc = service()
-        val live = svc.live.value[pkg]?.takeIf { it.sessionId > 0 } ?: throw QueryException("sin sesión viva de $pkg: lánzala con app-launch y espera a que esté grabando")
+        val live = svc.live.value[pkg]?.takeIf { it.sessionId > 0 } ?: throw QueryException(noLiveMsg(svc.live.value[pkg], pkg))
         val store = svc.storeFor(pkg)
         val d = store.sessions().firstOrNull { it.id == live.sessionId }?.versionName?.let { runCatching { svc.mappingFor(pkg, it) }.getOrNull() }
         val seen = store.methods(live.sessionId).values.map { MethodRow(it.classSig, it.name, it.sig) }

@@ -120,6 +120,22 @@ class MemoryJsonTest {
         assertEquals(22, f.getJSONObject("otro").getInt("hash"))
     }
 
+    @Test fun copyRendersFullBytesAsBase64NotPreview() {
+        // un byte[] >32 B (clave/HMAC/entrada de hash): la copia lo rinde ENTERO en base64, no el preview de 32 B de value()
+        val raw = ByteArray(80) { it.toByte() }
+        val node = CopyNode("Lcom/x/Mac;", 7, null, listOf(
+            CopyField("clave", "[B", null, WireValue.Bytes(raw, false, 80L)),
+            CopyField("recortado", "[B", null, WireValue.Bytes(raw.copyOf(16), true, 500L)),
+        ))
+        val c = ObjCopy("ret", 0, WireValue.Obj("Lcom/x/Mac;", 7), 0, listOf(node))
+        val f = JSONObject(MemoryJson.copy(c) { it }).getJSONObject("root").getJSONObject("fields")
+        val b = f.getJSONObject("clave")
+        assertTrue(raw.contentEquals(java.util.Base64.getDecoder().decode(b.getString("bytes"))))  // round-trip completo, sin recorte
+        assertEquals(80, b.getInt("len")); assertEquals(80L, b.getLong("totalLen")); assertFalse(b.getBoolean("truncated"))
+        val t = f.getJSONObject("recortado")  // el agente ya recortó: len < totalLen, truncated=true
+        assertEquals(16, t.getInt("len")); assertEquals(500L, t.getLong("totalLen")); assertTrue(t.getBoolean("truncated"))
+    }
+
     @Test fun hashHexAndFloats() {
         val o = heapObj(1, "com.x.A", -1, 8, HeapField("f", "F", WireValue.FloatV(1.1f)), HeapField("g", "F", WireValue.FloatV(Float.NaN)))
         val j = JSONObject(MemoryJson.obj(o))

@@ -8,6 +8,8 @@ import com.lordmacu.inspector.memory.MemoryPersistence
 import com.lordmacu.inspector.memory.MemoryRepo
 import com.lordmacu.inspector.memory.TextSearch
 import com.lordmacu.inspector.service.AgentRpc
+import com.lordmacu.inspector.service.LiveSession
+import com.lordmacu.inspector.service.SessionState
 import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.HeapField
@@ -59,6 +61,18 @@ class QueryHandlersMemoryTest {
             rpc.onMessage(AgentMessage.AgentCaps(0xFF))
             return MemoryRepo(rpc, NoStore, 7, NameResolver.Raw, null, { 0L }) to 7L
         }
+    }
+
+    @Test fun noLiveMsgDistinguishesRespawnFromNeverLaunched() {
+        val h = object : QueryHandlers(ctx, snapshotter = { null }) {}
+        fun sess(state: SessionState, pid: Int = 0, err: String? = null) = LiveSession("com.x", 0, 0, 0, false, state, error = err, pid = pid)
+        assertTrue(h.noLiveMsg(null, "com.x").startsWith("sin sesión viva de com.x"))  // nunca lanzada
+        // app que se reinició sola: la sesión terminó y lo dice, con el pid que murió
+        h.noLiveMsg(sess(SessionState.FAILED, pid = 1234, err = "proceso perdido"), "com.x").let {
+            assertTrue(it, it.contains("terminó") && it.contains("pid 1234") && it.contains("reiniciarse") && it.contains("proceso perdido"))
+        }
+        // enlace perdido pero la app sigue viva: reconectar
+        h.noLiveMsg(sess(SessionState.DISCONNECTED, pid = 55), "com.x").let { assertTrue(it, it.contains("enlace") && it.contains("pid 55")) }
     }
 
     private fun err(f: () -> Unit): String = try { f(); fail("debía fallar"); "" } catch (e: QueryException) { e.message!! }
