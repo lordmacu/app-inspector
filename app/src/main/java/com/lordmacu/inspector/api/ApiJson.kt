@@ -10,10 +10,13 @@ import java.util.Locale
 object ApiJson {
     private fun ms(ns: Long) = String.format(Locale.ROOT, "%.1f", ns / 1e6)
 
-    private fun text(s: String?): String {
+    private fun text(s: String?, max: Int = Compact.MAX_TEXT): String {
         if (s == null) return "null"
-        return Json.quote(Compact.text(s).first)
+        return Json.quote(Compact.text(s, max).first)
     }
+
+    // kDumpCap del agente (16 KiB) + las comillas que pone TextFormat.value: un volcado nhook llega entero (los escalares tras un deref no se pierden)
+    private const val NHOOK_TEXT = 16 * 1024 + 2
 
     /** `{"seq","ts","tid","thread","kind","depth","method","args","ret","threw"}`; los valores van como texto recortado a [Compact.MAX_TEXT]. */
     fun traceRow(
@@ -30,7 +33,7 @@ object ApiJson {
         "{\"events\":${rows.joinToString(",", "[", "]")},\"next\":$next,\"truncated\":$truncated}"
 
     fun eventRow(seq: Long, ts: Long, tid: Int, category: String, name: String, text: String): String =
-        "{\"seq\":$seq,\"ts\":$ts,\"tid\":$tid,\"category\":${Json.quote(category)},\"name\":${Json.quote(name)},\"text\":${text(text)}}"
+        "{\"seq\":$seq,\"ts\":$ts,\"tid\":$tid,\"category\":${Json.quote(category)},\"name\":${Json.quote(name)},\"text\":${text(text, if (category == "nhook") NHOOK_TEXT else Compact.MAX_TEXT)}}"
 
     fun events(rows: List<String>, next: Long): String = "{\"events\":${rows.joinToString(",", "[", "]")},\"next\":$next}"
 
