@@ -40,6 +40,7 @@ struct DumpReg {
   uint8_t reg;
   std::vector<DumpHop> hops;
   uint16_t bytes;
+  int64_t base = 0;  // `REG+OFF`: el valor arranca en reg + base y LUEGO se aplican los saltos (*(x0+N) = x0+N->+0)
 };
 
 // Patron de bytes hexadecimales ("deadbeef" o con espacios "de ad be ef"); 1..64 bytes. false si vacio, impar,
@@ -48,7 +49,9 @@ bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out);
 
 // "x0:32,x1:16" -> [{0,32},{1,16}]; "x0" (sin :n) = solo el valor del registro (bytes 0); "x2->+0x10=>+0:64" = cadena de
 // hasta 4 saltos (cada salto lee el valor actual: 8 B con ->, 4 B con =>, y suma OFF) y luego :bytes en el valor final
-// (obligatorio y > 0 con saltos). Vacio = x0..x7 sin deref.
+// (obligatorio y > 0 con saltos). "x0+0xc10->+0:256" = offset base opcional antes de la primera flecha: el valor arranca en
+// x0+0xc10 y luego los saltos (= *(u64*)(x0+0xc10)); "x0+16:32" sin flechas lee en x0+16 (:bytes > 0 obligatorio con base).
+// Vacio = x0..x7 sin deref.
 // false (con el motivo en `err`) si un registro no es x0..x7, un deref pasa de 8192, o la sintaxis no cuadra.
 // `maxReg` = mayor registro admitido (kNhookMaxReg = x0..x7; kNhookMaxRegHw acepta xN hasta 30, sp y pc: lo usan inline y hw).
 bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg = kNhookMaxReg);

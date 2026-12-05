@@ -101,8 +101,24 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
       for (size_t i = from; i + 1 < t.size(); i++) if (t[i + 1] == '>' && (t[i] == '-' || t[i] == '=')) return i;
       return std::string_view::npos;
     };
+    // "+0xHEX" o "+decimal" -> v (<= INT64_MAX); lo usan el offset base y los saltos
+    auto parseOff = [](std::string_view h, uint64_t& v) {
+      v = 0;
+      bool ok = h.size() >= 2 && h[0] == '+';
+      if (ok && h.size() > 3 && h[1] == '0' && (h[2] == 'x' || h[2] == 'X')) ok = hexU64(h.substr(3), v);
+      else if (ok && h.size() <= 19) { for (char c : h.substr(1)) { if (c < '0' || c > '9') { ok = false; break; } v = v * 10 + (c - '0'); } }
+      else ok = false;
+      return ok && v <= INT64_MAX;
+    };
     size_t arrow = nextArrow(head, 0);
     std::string_view regS = head.substr(0, arrow);
+    uint64_t base = 0;
+    size_t plus = regS.find('+');  // REG+OFF: offset base antes de la primera flecha
+    if (plus != std::string_view::npos) {
+      if (!parseOff(regS.substr(plus), base)) { err = "offset base no numérico (usa x0+0xHEX o x0+decimal)"; return false; }
+      if (colon == std::string_view::npos) { err = "el offset base REG+OFF necesita :bytes al final (x0+0xc10->+0:256)"; return false; }
+      regS = regS.substr(0, plus);
+    }
     const char* rangeMsg = maxReg > kNhookMaxReg ? "registro fuera de rango (x0..x30, sp, pc)" : "registro fuera de rango (x0..x7)";
     uint8_t reg = 0;
     if (maxReg >= 32 && (regS == "sp" || regS == "SP")) reg = 31;
@@ -118,7 +134,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     }
     std::vector<DumpHop> hops;
     if (arrow != std::string_view::npos) {
-      if (colon == std::string_view::npos) { err = "la flecha -> o => necesita :bytes al final (x2->+0xc10:256)"; return false; }
+      if (colon == std::string_view::npos) { err = "la flecha -> o => necesita :bytes al final (x0+0xc10->+0:256)"; return false; }
       std::string_view rest = head.substr(arrow);
       while (!rest.empty()) {  // rest empieza siempre en "->" o "=>"
         uint8_t w = rest[0] == '=' ? 4 : 8;
@@ -129,11 +145,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
         if (h.empty()) { err = "salto vacío tras la flecha (usa ->+OFFSET)"; return false; }
         if (hops.size() >= 4) { err = "más de 4 saltos encadenados"; return false; }
         uint64_t v = 0;
-        bool ok = h.size() >= 2 && h[0] == '+';
-        if (ok && h.size() > 3 && h[1] == '0' && (h[2] == 'x' || h[2] == 'X')) ok = hexU64(h.substr(3), v);
-        else if (ok && h.size() <= 19) { for (char c : h.substr(1)) { if (c < '0' || c > '9') { ok = false; break; } v = v * 10 + (c - '0'); } }
-        else ok = false;
-        if (!ok || v > INT64_MAX) { err = "offset de salto no numérico (usa +0xHEX o +decimal)"; return false; }
+        if (!parseOff(h, v)) { err = "offset de salto no numérico (usa +0xHEX o +decimal)"; return false; }
         hops.push_back({static_cast<int64_t>(v), w});
       }
     }
@@ -146,8 +158,8 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
       if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 8192 bytes"; return false; }
       bytes = static_cast<uint16_t>(b);
     }
-    if (!hops.empty() && bytes == 0) { err = "con saltos hace falta :bytes mayor que 0 (x2->+8:16)"; return false; }
-    out.push_back({reg, std::move(hops), bytes});
+    if ((!hops.empty() || plus != std::string_view::npos) && bytes == 0) { err = "con saltos u offset base hace falta :bytes mayor que 0 (x2->+8:16)"; return false; }
+    out.push_back({reg, std::move(hops), bytes, static_cast<int64_t>(base)});
     if (out.size() > 32) { err = "demasiados registros"; return false; }
     if (comma == std::string_view::npos) break;
   }
@@ -177,7 +189,7 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
     out += it.head;
     const DumpReg& dr = *it.dr;
     if (dr.bytes == 0) continue;
-    uint64_t a = it.v;
+    uint64_t a = it.v + static_cast<uint64_t>(dr.base);  // REG+OFF: el valor arranca en reg + base
     bool ok = true;
     for (const DumpHop& hp : dr.hops) {  // deref del valor actual (8 o 4 B, cero-extendido) y luego + OFF
       uint64_t p = 0;  // little-endian: los w bajos de p son lo leido
