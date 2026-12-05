@@ -89,3 +89,14 @@ TEST_CASE("presupuesto de bytes: 1 MiB de rafaga, despues kCaptureBytesPerSec (3
   CHECK(got >= 32 * 1024);
   CHECK(got <= 33 * 1024 + 1000);
 }
+
+TEST_CASE("capAutoOff: solo ganchos capp. al cruzar el umbral, una sola vez") {
+  CaptureCounters c;
+  CHECK_FALSE(capAutoOff("capp.x", kCappAutoOffOmitted - 1, c));
+  CHECK_FALSE(capAutoOff("cap.x", kCappAutoOffOmitted + 10, c));  // captura normal: nunca
+  CHECK_FALSE(capAutoOff(nullptr, kCappAutoOffOmitted + 10, c));
+  CHECK_FALSE(c.autoOff.load());
+  CHECK(capAutoOff("capp.x", kCappAutoOffOmitted, c));
+  CHECK(c.autoOff.load());
+  CHECK_FALSE(capAutoOff("capp.x", kCappAutoOffOmitted + 1, c));  // ya apagado: no se repite
+}
