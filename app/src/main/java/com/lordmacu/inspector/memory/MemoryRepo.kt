@@ -162,6 +162,7 @@ class MemoryRepo(
     }
 
     suspend fun pin(mode: Int, handle: Long): Int = rpc.pin(mode, handle)
+    suspend fun readHandle(handle: Long, offset: Long, len: Int) = rpc.readHandle(handle, offset, len)
 
     suspend fun referrers(handle: Long): RpcResult<List<HeapRef>> {
         val r = rpc.referrers(handle)

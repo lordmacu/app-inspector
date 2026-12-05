@@ -43,6 +43,11 @@ enum : uint8_t { kEncUtf8 = 0, kEncUtf16le = 1, kEncUtf16be = 2, kEncUtf16 = 3, 
 // UTF-16 -> UTF-8 modificado (U+0000 como C0 80, sustitutos sueltos como 3 bytes), igual que GetStringUTFChars.
 void appendMutf8(std::string& out, const uint16_t* s, size_t n);
 
+// UTF-16 -> UTF-8 ESTANDAR: U+0000 como un byte 0x00 y los pares suplentes (emoji, U+10000+) como 4 bytes, no CESU-8
+// (a diferencia de appendMutf8/GetStringUTFChars). Lo usa handleRead para servir un String con total/offset en bytes
+// de UTF-8 estandar, que es lo que decodifica la PC. Un sustituto suelto se emite como sus 3 bytes.
+void appendUtf8Std(std::string& out, const uint16_t* s, size_t n);
+
 struct TextHit {
   jlong tag;
   uint8_t kind;  // 0 String, 1 char[], 2 byte[]

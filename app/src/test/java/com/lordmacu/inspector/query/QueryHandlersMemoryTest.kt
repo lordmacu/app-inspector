@@ -43,10 +43,13 @@ class QueryHandlersMemoryTest {
             rpc = AgentRpc({ f ->
                 sent += f
                 val req = ByteBuffer.wrap(f, 5, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                when (mode) {
-                    "gone" -> rpc.onMessage(AgentMessage.ReplyStatus(req, 3, 0, 0, ""))
-                    "bad" -> rpc.onMessage(AgentMessage.ReplyStatus(req, 6, 0, 0, ""))
-                    else -> if (f[4] == 0xA2.toByte()) rpc.onMessage(AgentMessage.ReplyStatus(req, 0, 1, 0, "")) else {
+                val type = f[4].toInt() and 0xFF
+                when {
+                    mode == "gone" -> rpc.onMessage(AgentMessage.ReplyStatus(req, 3, 0, 0, ""))
+                    mode == "bad" -> rpc.onMessage(AgentMessage.ReplyStatus(req, 6, 0, 0, ""))
+                    type == 0xA2 -> rpc.onMessage(AgentMessage.ReplyStatus(req, 0, 1, 0, ""))  // CMD_PIN
+                    type == 0xA3 -> rpc.onMessage(AgentMessage.HandleBytes(req, 1, 10L, 0L, byteArrayOf(1, 2, 3, 4)))  // CMD_HANDLE_READ (0xA2 lo tomó PIN)
+                    else -> {
                         val o = AgentMessage.HeapObject(req, 5, "Lcom/x/Token;", 0x1a2b, 16, null, 0, listOf(HeapField("text", "I", WireValue.IntV(1))))
                         rpc.onMessage(o)
                         rpc.onMessage(AgentMessage.ReplyStatus(req, 0, 1, 0, ""))
@@ -98,5 +101,21 @@ class QueryHandlersMemoryTest {
         mode = "bad"
         assertTrue(err { run("object com.x 5 --field 0") }.startsWith("No se puede abrir ese campo"))
         assertEquals("Pedido inválido", err { run("object com.x 5") })
+    }
+
+    @Test fun readHandleRindeChunkYTotal() {
+        val r = run("read com.x 5 --offset 0 --len 4096")
+        assertTrue(r, r.contains("\"total\":10") && r.contains("\"offset\":0") && r.contains("\"len\":4") &&
+            r.contains("\"kind\":\"bytes\"") && r.contains("\"encoding\":\"hex\"") && r.contains("\"chunk\":\"01020304\"") &&
+            r.contains("\"more\":true") && r.contains("\"handle\":5"))
+        val b64 = run("read com.x 5 --enc base64")
+        assertTrue(b64, b64.contains("\"encoding\":\"base64\"") && b64.contains("\"chunk\":\"AQIDBA==\""))
+        val txt = run("read com.x 5 --enc text")
+        assertTrue(txt, txt.contains("\"encoding\":\"text\""))
+    }
+
+    @Test fun readHandleGoneDaMensajeClaro() {
+        mode = "gone"
+        assertTrue(err { run("read com.x 5") }.contains("ya no existe"))
     }
 }

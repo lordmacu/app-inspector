@@ -19,6 +19,17 @@ class StateConfigTest {
         assertEquals(32, StateConfigStore.load(dir, "com.app").watches.size)
     }
 
+    @Test fun fullFlagRoundTripsAndOldLinesDefaultOff() {
+        val dir = tmp.root
+        StateConfigStore.save(dir, "com.full", StateConfig(listOf(StateWatch("com.x.S.tok", full = true), StateWatch("com.x.S.otra"))))
+        val back = StateConfigStore.load(dir, "com.full").watches
+        assertEquals(StateWatch("com.x.S.tok", full = true), back[0])
+        assertFalse(back[1].full)
+        // una línea vieja (3 columnas, sin --full) carga con full=false
+        java.io.File(dir, "state-com.old.txt").writeText("field\tcom.x.S.vieja\tfalse\n")
+        assertEquals(StateWatch("com.x.S.vieja"), StateConfigStore.load(dir, "com.old").watches.single())
+    }
+
     @Test fun saveFailureLeavesNoTempFile() {
         val dir = tmp.root
         val target = java.io.File(dir, "state-com.bad.txt").also { it.mkdir(); java.io.File(it, "x").writeText("x") }  // mover sobre un dir no vacío falla

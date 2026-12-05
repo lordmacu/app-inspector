@@ -400,4 +400,39 @@ class StateQueriesTest {
         val j = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 100, deadlineMs = 0, page = 2))
         assertTrue(!j.getBoolean("truncated")); assertTrue(j.isNull("cut"))
     }
+
+    @Test fun valueChunkServesStoredValueByRange() {
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "AAAAAAAAAA")))  // valor de 10 bytes
+        val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
+        val a = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 0, 4))
+        assertEquals(10, a.getInt("total")); assertEquals("AAAA", a.getString("chunk"))
+        assertEquals("text", a.getString("encoding")); assertTrue(a.getBoolean("more"))
+        val b = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 8, 4))
+        assertEquals(8, b.getInt("offset")); assertEquals(2, b.getInt("len")); assertEquals("AA", b.getString("chunk")); assertTrue(!b.getBoolean("more"))
+        assertTrue(org.json.JSONObject(StateQueries.valueChunk(st, id, 9999, 0, 4)).has("error"))
+    }
+
+    @Test fun valueChunkKeepsFullValueOver4096AndServesAcrossBoundary() {
+        val value = (0 until 5000).joinToString("") { ('a' + it % 26).toString() }  // 5000 bytes ASCII, > 4096
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, value)))
+        val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
+        // el store conserva el valor completo (sin recortar a 4096)
+        val full = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 0, 16384))
+        assertEquals(5000, full.getInt("total")); assertEquals(5000, full.getInt("len")); assertTrue(!full.getBoolean("more"))
+        assertEquals(value, full.getString("chunk"))
+        // un trozo que cruza el límite de 4096
+        val mid = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 4090, 16))
+        assertEquals(5000, mid.getInt("total")); assertEquals(4090, mid.getInt("offset")); assertEquals(16, mid.getInt("len"))
+        assertEquals(value.substring(4090, 4106), mid.getString("chunk")); assertTrue(mid.getBoolean("more"))
+    }
+
+    @Test fun valueChunkBytesAsHex() {
+        val bytes = WireValue.Bytes(byteArrayOf(1, 2, 0xff.toByte()), false, 3)
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"),
+            Hook(1, 1, 0x7000, 1, 1, listOf(bytes, s("a"), WireValue.Null, s("w"), WireValue.IntV(0)))))
+        val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
+        val j = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 0, 16))
+        assertEquals(3, j.getInt("total")); assertEquals("hex", j.getString("encoding")); assertEquals("0102ff", j.getString("chunk"))
+    }
 }

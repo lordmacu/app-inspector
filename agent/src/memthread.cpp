@@ -38,6 +38,7 @@ void dispatch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     case CMD_HEAP_FIND: heapFind(ti, jni, c); break;
     case CMD_OBJ_OPEN: objOpen(ti, jni, c); break;
     case CMD_OBJ_REFERRERS: objReferrers(ti, jni, c); break;
+    case CMD_HANDLE_READ: handleRead(ti, jni, c); break;
     case CMD_ALLOC_START: allocRun(ti, jni, c); break;
     case CMD_ALLOC_STOP: MemReply(c.gen, c.reqId).status(3, 0, 0, "no hay muestreo en curso en esta conexión"); break;
     case CMD_PIN: pinCmd(ti, jni, c); break;

@@ -26,7 +26,7 @@ object NativeSpec {
  * bytes y [periodMs] el periodo del sondeo.
  */
 data class StateWatch(
-    val target: String, val initial: Boolean = false, val kind: String = "field", val len: Int = 0, val periodMs: Int = 0, val sig: String = "",
+    val target: String, val initial: Boolean = false, val kind: String = "field", val len: Int = 0, val periodMs: Int = 0, val sig: String = "", val full: Boolean = false,
 ) {
     val native: Boolean get() = kind == "hw" || kind == "poll"
     val isReturn: Boolean get() = kind == "return"
@@ -96,7 +96,7 @@ object StateConfigStore {
             tmp.writeText((if (c.frameworks) "frameworks\ttrue\n" else "") + uniq.take(MAX).joinToString("") {
                 if (it.native) "native\t${esc(it.target)}\t${it.len}\t${it.kind}\t${it.periodMs}\n"
                 else if (it.isReturn) "return\t${esc(it.target)}\t${esc(it.sig)}\n"
-                else "field\t${esc(it.target)}\t${it.initial}\n"
+                else "field\t${esc(it.target)}\t${it.initial}\t${it.full}\n"
             })
             try { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
             catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING) }
@@ -125,8 +125,9 @@ object StateConfigStore {
             return StateWatch(unesc(p[1]), kind = p[3], len = len, periodMs = ms)
         }
         if (p.size == 3 && p[0] == "return") return StateWatch(unesc(p[1]), kind = "return", sig = unesc(p[2]))
-        if (p.size != 3 || p[0] != "field") return null
+        if (p[0] != "field" || p.size !in 3..4) return null
         val initial = p[2].toBooleanStrictOrNull() ?: return null // línea dañada: se salta
-        return StateWatch(unesc(p[1]), initial)
+        val full = if (p.size == 4) (p[3].toBooleanStrictOrNull() ?: return null) else false // líneas viejas (3 campos): sin --full
+        return StateWatch(unesc(p[1]), initial, full = full)
     }
 }

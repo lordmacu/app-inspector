@@ -67,9 +67,9 @@ object Commands {
     /** NATIVE_HOOK_LIST (0x9E): lista los ganchos nativos instalados. */
     fun nativeHookList(reqId: Int) = mem(0x9E, reqId, ByteArray(0))
 
-    /** STATE_WATCH (0x9F): vigila el campo [field] (firma [sig], vacía = cualquiera) de [classSig]; [initial] pide el valor actual. */
-    fun stateWatch(reqId: Int, classSig: String, field: String, sig: String, initial: Boolean) =
-        mem(0x9F, reqId, byteArrayOf(0) + str(classSig) + str(field) + str(sig) + byteArrayOf(if (initial) 1 else 0))
+    /** STATE_WATCH (0x9F): vigila el campo [field] (firma [sig], vacía = cualquiera) de [classSig]; [initial] pide el valor actual; [full] sin recorte de 4096. */
+    fun stateWatch(reqId: Int, classSig: String, field: String, sig: String, initial: Boolean, full: Boolean = false) =
+        mem(0x9F, reqId, byteArrayOf(0) + str(classSig) + str(field) + str(sig) + byteArrayOf(((if (initial) 1 else 0) or (if (full) 2 else 0)).toByte()))
 
     /** STATE_WATCH nativo (0x9F, tipo 1 = hw, 2 = poll): [value] = offset en [module] o, con módulo vacío, dirección absoluta. */
     fun stateWatchNative(reqId: Int, module: String, value: Long, len: Int, hw: Boolean, periodMs: Int): ByteArray {
@@ -108,6 +108,13 @@ object Commands {
     fun pin(reqId: Int, mode: Int, handle: Long): ByteArray {
         require(mode in 1..3) { "modo de pin inválido: $mode" }
         return mem(0xA2, reqId, le(9) { put(mode.toByte()); putLong(handle) })
+    }
+
+    /** HANDLE_READ (0xA3; 0xA2 lo tomó PIN de Task G): trozo [offset, offset+len) de un String/byte[]/char[]/arreglo primitivo; len 1..16384. */
+    fun handleRead(reqId: Int, handle: Long, offset: Long, len: Int): ByteArray {
+        require(offset in 0..0xFFFFFFFFL) { "offset fuera de rango: $offset" }
+        require(len in 1..16384) { "largo fuera de rango: $len" }
+        return mem(0xA3, reqId, le(16) { putLong(handle); putInt(offset.toInt()); putInt(len) })
     }
 
     fun objReferrers(reqId: Int, handle: Long, max: Int): ByteArray {

@@ -294,6 +294,17 @@ TEST_CASE("parseMemCmd: MODULES y NATIVE_READ") {
   CHECK_FALSE(parseMemCmd(CMD_NATIVE_READ, r, 15, c));
 }
 
+TEST_CASE("parseMemCmd: HANDLE_READ") {
+  MemCmd c;
+  // reqId 1, handle 0x1234, offset 0x40, len 0x1000
+  uint8_t r[20] = {1, 0, 0, 0, 0x34, 0x12, 0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0x10, 0, 0};
+  REQUIRE(parseMemCmd(CMD_HANDLE_READ, r, 20, c));
+  CHECK(c.handle == 0x1234);
+  CHECK(c.from == 0x40);
+  CHECK(c.max == 0x1000);
+  CHECK_FALSE(parseMemCmd(CMD_HANDLE_READ, r, 19, c));  // trama corta
+}
+
 TEST_CASE("parseMemCmd: NATIVE_FIND") {
   MemCmd c;
   // reqId 1, max 5, modulo "lib" (u32 3), patron de 2 bytes

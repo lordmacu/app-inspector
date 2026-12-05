@@ -120,10 +120,11 @@ Lo que no se ve:
 ## 2. Vigilar campos
 
 ```
-inspector state <pkg> watch <Clase.campo|Clase.*> [--initial]
+inspector state <pkg> watch <Clase.campo|Clase.*> [--initial] [--full]
 inspector state <pkg> watch <Clase.método@return> [--sig <firma JNI>]
 inspector state <pkg> list
 inspector state <pkg> current [--session s]
+inspector state <pkg> value <seq> [--session s] [--offset n] [--limit n]
 inspector state <pkg> unwatch <id>
 inspector state <pkg> frameworks on|off
 inspector state <pkg> owner <obj>
@@ -132,12 +133,14 @@ inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
 
 - `watch` con una clase que todavía no cargó queda "se armará al cargar su clase" y pasa a activa cuando llegan eventos. `--initial` emite además el valor actual de las instancias existentes (solo al agregar la vigilancia en vivo; la lectura inicial puede no incluir subclases).
 - `watch` con `target` = `Clase.método@return` vigila el valor que **devuelve** un método (solo lectura, sin breakpoints): cada retorno es un cambio con el valor devuelto, el llamador real como `writer` y la instancia como `obj`. `--sig` (firma JNI) desambigua sobrecargas; sin mapping es obligatoria. Cuenta en el tope de 32 y se agrupa como los contenedores.
+- **`--full`**: ese campo emite el valor **completo** (sin el recorte de 4096), hasta **64 KiB** (cadenas, `byte[]`, `char[]`; el resto como siempre). El tope de 50 cambios/s por clave no cambia. El valor completo se guarda en el Inspector y se lee por trozos con `state value`. Nota: 64 KiB es el tope por valor del agente (cabe en el ring de ganchos); no 1 MiB. El flag se guarda y viaja también en el arranque.
+- **`value <seq>`**: sirve por trozos el valor completo guardado del evento `seq` (el número de una fila de `history`/`search`): `{seq, total, offset, chunk, encoding: "text"|"hex", more}`. `--limit` 1..16384 bytes por llamada; pagina con `--offset` hasta que `more` sea `false`. Un trozo de texto puede partir un carácter UTF-8 en el borde.
 - `current` da el valor actual por vigilancia y objeto de la sesión. `list` muestra las vigilancias y su estado.
 - `frameworks on` vigila los contenedores estándar de la app; `off` los apaga.
 - `owner <obj>` responde quién retiene el objeto (número de objeto como en `object`/`current`).
 - **Nativo con `--hw`**: watchpoint de hardware, 1, 2, 4 u 8 bytes alineados, con escritor (pc/módulo). El CPU da ~4 watchpoints (los `native-hook --hw` usan breakpoints de ejecución, otro banco, ~6); la tabla del agente, de 8 entradas, la comparten ambos. Necesita `perf`: el daemon lo habilita bajo demanda. Una escritura desde un hilo recién creado en sus primeros ~250 ms puede no verse.
 - **Nativo con `--poll ms`** (o sin opción): sondeo cada 100 ms por defecto, mínimo 20 ms, región <= 4 KiB. No ve escrituras intermedias entre dos sondeos y no da escritor. El primer sondeo emite una línea base. `--hw` y `--poll` son excluyentes.
-- MCP: `inspector_state` con `action` = `current`, `list`, `watch` (`target`, `initial`; o `target` = `Clase.método@return` con `sig` opcional), `unwatch` (`target` = id), `frameworks` (`on`), `owner` (`obj`), `history`, `search`, `watch-native` (`target`, `len`, `hw`, `poll`). `watch`, `watch-native`, `unwatch` y `frameworks` no están en `--read-only`.
+- MCP: `inspector_state` con `action` = `current`, `list`, `watch` (`target`, `initial`, `full`; o `target` = `Clase.método@return` con `sig` opcional), `value` (`seq`, `offset`, `limit`), `unwatch` (`target` = id), `frameworks` (`on`), `owner` (`obj`), `history`, `search`, `watch-native` (`target`, `len`, `hw`, `poll`). `watch`, `watch-native`, `unwatch` y `frameworks` no están en `--read-only`.
 
 ## 3. Historial, valor anterior y agrupados
 
@@ -342,7 +345,7 @@ De arriba abajo:
    | (botones) | **¿quién lo tiene?** y **quitar**. |
 
    Las vigilancias que todavía no tienen ningún evento aparecen igual, abajo, con su estado en vez de datos ("se armará al cargar su clase", "guardada"…) y solo el botón **quitar**.
-7. **Línea de tiempo**: haz clic en una fila para abrirla (otro clic la cierra). Cada línea: `#seq`, hora, `anterior → nuevo`, hilo, escritor y, si hubo, `(N cambios agrupados)`. Si el valor anterior no se conoce, sale `—`. En nativo, además, `[+0xOFF viejo → nuevo]` con los tramos que cambiaron. Se cargan 200 por página; si hay más, aparece el botón **más**. Mientras la línea esté abierta y al día, cada refresco suma lo nuevo al final (guarda las últimas 2000 filas).
+7. **Línea de tiempo**: haz clic en una fila para abrirla (otro clic la cierra). Cada línea: `#seq`, hora, `anterior → nuevo`, hilo, escritor y, si hubo, `(N cambios agrupados)`. Si el valor anterior no se conoce, sale `—`. En nativo, además, `[+0xOFF viejo → nuevo]` con los tramos que cambiaron. Cada línea trae **ver completo**, que trae el valor completo guardado del evento por trozos (`state value`) y lo muestra entero debajo (útil con `--full`). Se cargan 200 por página; si hay más, aparece el botón **más**. Mientras la línea esté abierta y al día, cada refresco suma lo nuevo al final (guarda las últimas 2000 filas).
 8. **¿quién lo tiene?**: pide el dueño del objeto (`owner`, §7) y lo muestra bajo la fila: clase, handle, tipo de referencia y camino. Necesita sesión viva. "sin referentes" = nadie lo retiene (o ya se liberó).
 
 ### 10.3 Quitar y cambiar de app o sesión
@@ -357,7 +360,22 @@ De arriba abajo:
 - Si el título dice "recortado", la búsqueda se quedó sin plazo (§9.6): aparece **seguir buscando**, que continúa desde `scannedTo` y suma las coincidencias nuevas a la lista.
 - Si esta versión del Inspector no soporta la búsqueda, el bloque muestra el motivo en gris en vez de resultados.
 
-## Breakpoints: plazo de la pausa, `hold`, `once` y `clear all`
+## 11. Leer un valor grande de cualquier handle: `read` y volcar a archivo
+
+Para valores grandes que **no** son de una vigilancia de estado sino de un handle de Memoria/API (un `String`, `byte[]`, `char[]` o arreglo primitivo que viste en `object`, `heap`, `statics` o devolvió `call`), léelo por rangos sin el recorte de 8 KB:
+
+```
+inspector read <pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64]
+inspector read <pkg> <handle> --out <ruta-en-el-PC>
+```
+
+- `<handle>` es el número del objeto (el `handle` de `object`/`heap`). Devuelve `{total, offset, len, kind, encoding, chunk, more}`: `total` en bytes, `kind` = `string`|`bytes`|`chars`|`array`, `encoding` cómo viene `chunk` (por omisión `text` para `String`/`char[]`, `hex` para `byte[]`/arreglos). `--len` 1..16384 por llamada; pagina con `--offset` hasta `more: false`. El agente sirve UTF‑8 para `String`, los bytes crudos para `byte[]`, UTF‑16LE para `char[]` y los bytes little‑endian para otros arreglos primitivos.
+- **`--out <ruta>`**: vuelca **todos** los bytes del handle a un archivo del PC y devuelve `{path, total, sha256}` **sin** pasar los bytes por la respuesta (para ciphertext/plaintext de 16 KB+). El cliente hace el bucle de lecturas por trozos (base64); el dispositivo solo sirve rangos. La ruta se resuelve contra tu directorio actual (tu propia máquina); nunca se sigue una ruta del dispositivo.
+- Si el GC ya liberó el objeto, da un error claro ("El objeto ya no existe (GC): fíjalo con pin o con call --pin").
+- MCP: `inspector_object` con `action: "read"` (`offset`, `len`, `enc`, o `out` para volcar a archivo). Solo lectura.
+- Panel: en **Heap**, cada instancia trae **descargar**, que baja el valor completo (bucle de trozos base64 ensamblado en el navegador).
+
+## 12. Breakpoints: plazo de la pausa, `hold`, `once` y `clear all`
 
 - El plazo de una pausa (`timeoutSeconds` del `set`) cuenta **desde que el hilo se detiene**, no desde el `set`.
 - `bp <pkg> hold <parkId|all>` (acción `hold` del MCP) renueva el plazo de un hilo detenido sin reanudarlo; `wait` y `frame` lo renuevan solos. Tope duro: 5 min desde la parada. Un agente sin soporte (sin el bit `HOLD`) responde que hay que actualizar el Inspector; `wait`/`frame` siguen sin renovar.

@@ -769,6 +769,22 @@ const RENDER = {
       } catch (e) { S.stHist[k] = { error: e.message }; }
       if (paint) paintState();
     }
+    async function verCompleto(btn) { // "ver completo": trae el valor del evento por trozos (state-value) y lo muestra
+      const seq = btn.dataset.seq;
+      btn.disabled = true; btn.textContent = 'cargando…';
+      let out = '', off = 0;
+      try {
+        for (;;) {
+          const r = await api(`/api/state/value?${q(`&seq=${encodeURIComponent(seq)}&offset=${off}&limit=16384`)}`);
+          if (r.error) throw new Error(r.error);
+          out += r.chunk || '';
+          off = (r.offset || 0) + (r.len || 0);
+          if (!r.more || off >= (r.total || 0) || out.length > (1 << 20)) break; // tope del panel: 1 MiB de texto
+        }
+      } catch (e) { out = 'error: ' + e.message; }
+      const pre = document.createElement('pre'); pre.className = 'stvcr'; pre.style.whiteSpace = 'pre-wrap'; pre.textContent = out;
+      btn.replaceWith(pre);
+    }
     async function openOwner(k, obj) { // quién retiene la instancia (referrers), bajo demanda
       const gen = S.stGen; // si cambió la app/sesión mientras tanto, la respuesta se descarta
       S.stOwn[k] = { loading: true }; paintState();
@@ -811,7 +827,7 @@ const RENDER = {
         if (open) {
           const h = S.stHist[k];
           const body = !h ? '<span class="muted">cargando…</span>' : h.error ? `<span class="err">${esc(h.error)}</span>`
-            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span class="stdiff">[${diffHtml(e.diff)}]</span>` : ''} <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
+            : ((h.rows || []).map((e) => `<div>#${esc(e.seq)} <span class="muted">${esc(hora(e.ts))}</span> ${e.prev == null ? '—' : esc(e.prev)} → <b>${esc(e.value)}</b>${e.diff && e.diff.length ? ` <span class="stdiff">[${diffHtml(e.diff)}]</span>` : ''} <button class="stvc" data-seq="${esc(e.seq)}">ver completo</button> <span class="muted">hilo ${esc(e.tid)} · ${esc(e.writer)}${e.grouped > 0 ? ` · (${esc(e.grouped)} cambios agrupados)` : ''}</span></div>`).join('') || '<span class="muted">sin cambios</span>')
               + (h.truncated ? ` <button class="stmore" data-k="${esc(k)}">más</button>` : '');
           tl = `<tr><td colspan=7>${body}</td></tr>`;
         }
@@ -841,6 +857,7 @@ const RENDER = {
       }; });
       el.querySelectorAll('button.sto').forEach((b) => { b.onclick = () => openOwner(b.dataset.k, b.dataset.obj); });
       el.querySelectorAll('button.stmore').forEach((b) => { b.onclick = () => { const h = S.stHist[b.dataset.k]; if (h) moreTl(b.dataset.k, h.next, true); }; });
+      el.querySelectorAll('button.stvc').forEach((b) => { b.onclick = () => verCompleto(b); });
       el.querySelectorAll('button.stu').forEach((b) => { b.onclick = async () => { try { await postAct('/api/state/unwatch', { id: b.dataset.id }); pollTab(); } catch (e) { setMsg(e.message); } }; });
     }
   },
@@ -861,17 +878,35 @@ const RENDER = {
     function heapHtml(h) {
       if (h.error) return `<span class="err">${esc(h.error)}</span>`;
       const objs = h.objects || [];
-      const rows = objs.map((o) => `<tr class="row" data-ref="${esc(o.handle)}"><td>${esc(o.handle)}</td><td>${esc(o.class || o.cls || '')}</td><td class="muted">${esc(o.size ?? '')}</td><td class="muted">${o.hashHex ? '@' + esc(o.hashHex) : ''}</td></tr>`).join('');
-      return `<h3>Instancias <span class="muted">(${h.total ?? objs.length}${h.truncated ? ', recortado' : ''})</span></h3><div class="scroll"><table><tr><th>handle</th><th>clase</th><th>tam</th><th>hash</th></tr>${rows || '<tr><td colspan=4 class=muted>ninguna</td></tr>'}</table></div>`;
+      const rows = objs.map((o) => `<tr class="row" data-ref="${esc(o.handle)}"><td>${esc(o.handle)}</td><td>${esc(o.class || o.cls || '')}</td><td class="muted">${esc(o.size ?? '')}</td><td class="muted">${o.hashHex ? '@' + esc(o.hashHex) : ''}</td><td><button class="dlh" data-ref="${esc(o.handle)}" title="descargar los bytes completos (String/byte[]/char[]/arreglo)">descargar</button></td></tr>`).join('');
+      return `<h3>Instancias <span class="muted">(${h.total ?? objs.length}${h.truncated ? ', recortado' : ''})</span></h3><div class="scroll"><table><tr><th>handle</th><th>clase</th><th>tam</th><th>hash</th><th></th></tr>${rows || '<tr><td colspan=5 class=muted>ninguna</td></tr>'}</table></div>`;
     }
     function objHtml(o) { return `<h3>Objeto</h3><pre>${esc(JSON.stringify(o, null, 2))}</pre>`; }
     function renderHeap() { document.getElementById('hl').innerHTML = heapHtml(S.heap); document.getElementById('ol').innerHTML = S.object ? objHtml(S.object) : ''; bindHeap(); }
     function bindHeap() {
-      document.querySelectorAll('#hl tr.row').forEach((tr) => tr.onclick = async () => {
+      document.querySelectorAll('#hl tr.row').forEach((tr) => tr.onclick = async (ev) => {
+        if (ev.target.closest('button')) return;
         try { S.object = await api(`/api/object?pkg=${encodeURIComponent(S.pkg)}&ref=${encodeURIComponent(tr.dataset.ref)}`); }
         catch (e) { S.object = { error: e.message }; }
         document.getElementById('ol').innerHTML = objHtml(S.object);
       });
+      document.querySelectorAll('#hl button.dlh').forEach((b) => { b.onclick = () => descargarHandle(b.dataset.ref); });
+    }
+    // "descargar": arma el bucle de lecturas por trozos (base64) y baja un archivo; el dispositivo solo sirve rangos.
+    async function descargarHandle(handle) {
+      const parts = []; let off = 0;
+      try {
+        for (;;) {
+          const r = await api(`/api/read?pkg=${encodeURIComponent(S.pkg)}&handle=${encodeURIComponent(handle)}&offset=${off}&len=16384&enc=base64`);
+          if (r.error) throw new Error(r.error);
+          const bin = atob(r.chunk || ''); const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          parts.push(arr); off += arr.length;
+          if (!r.more || arr.length === 0) break;
+        }
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(parts)); a.download = `handle-${handle}.bin`;
+        document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+      } catch (e) { setMsg('descarga: ' + e.message); }
     }
   },
 

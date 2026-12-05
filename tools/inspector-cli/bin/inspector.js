@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ops, launchAndWait, unavailableOf, withSearchHint } from '../lib/ops.js';
+import { ops, launchAndWait, readToFile, unavailableOf, withSearchHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
 
-const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch', 'full']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -28,7 +28,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|get|methods|call|find-value|state|prefs|read-file|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|get|methods|call|find-value|read|state|prefs|read-file|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
 
@@ -46,15 +46,20 @@ function plan(cmd, a, rawRest) {
     case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after });
     case 'prefs': need(1, '<pkg> [<nombre>]'); return ops.prefs(pkg, rest[0]);
     case 'read-file': need(2, '<pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]'); return ops.readFile(pkg, rest[0], { offset: a.o.offset, len: a.o.len, enc: a.o.enc });
+    case 'read':
+      need(2, '<pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64] [--out archivo]');
+      // Con --out el volcado es multipaso (lo arma main con readToFile); aquí solo validamos el handle.
+      return ops.read(pkg, rest[0], { offset: a.o.offset, len: a.o.len, enc: a.o.enc });
     case 'state': {
-      const SUB = '<pkg> <current|list|watch|watch-native|unwatch|frameworks|owner|history|search|from-view> …';
+      const SUB = '<pkg> <current|list|watch|watch-native|unwatch|frameworks|owner|history|search|from-view|value> …';
       need(2, SUB);
       const [sub, x] = rest, sess = a.o.session;
       const arg = (what) => { if (x === undefined) throw usage(`uso: inspector state <pkg> ${sub} ${what}`); return x; };
       switch (sub) {
         case 'current': return ops.stateCurrent(pkg, sess);
         case 'list': return ops.stateList(pkg);
-        case 'watch': return ops.stateWatch(pkg, arg('<Clase.campo|patrón|Clase.método@return> [--initial] [--sig <firma JNI>]'), { initial: a.flags.has('initial'), sig: a.o.sig });
+        case 'watch': return ops.stateWatch(pkg, arg('<Clase.campo|patrón|Clase.método@return> [--initial] [--full] [--sig <firma JNI>]'), { initial: a.flags.has('initial'), full: a.flags.has('full'), sig: a.o.sig });
+        case 'value': return ops.stateValue(pkg, arg('<seq> [--session s] [--offset n] [--limit n]'), { session: sess, offset: a.o.offset, limit: a.o.limit });
         case 'watch-native': {
           const len = rest[2]; if (len === undefined) throw usage('uso: inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]');
           return ops.stateWatchNative(pkg, arg('<mód+0xOFF|0xADDR> <len>'), len, { hw: a.flags.has('hw'), poll: a.o.poll });
@@ -149,6 +154,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
         catch (e) { const u = unavailableOf(e, pr.line); if (u) result[k] = u; else throw e; }
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
+    else if (cmd === 'read' && a.o.out !== undefined) result = await readToFile((x) => ask(x, serial), pkg, a.pos[1], a.o.out, {});
     else result = withSearchHint(r, await ask(r, serial));
     out(hum ? human(result) : JSON.stringify(result));
     return 0;

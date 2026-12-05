@@ -10,7 +10,7 @@ namespace insp {
 
 // Estado en vivo (ver docs/protocol.md "Estado en vivo"): comandos 0x9F-0xA1.
 enum : uint8_t { STATE_KIND_FIELD = 0, STATE_KIND_NATIVE_HW = 1, STATE_KIND_NATIVE_POLL = 2 };
-enum : uint8_t { STATE_FLAG_INITIAL = 1 };
+enum : uint8_t { STATE_FLAG_INITIAL = 1, STATE_FLAG_FULL = 2 };  // FULL: valor sin el recorte de 4096 (hasta kStateFullMax)
 constexpr uint16_t kStateWireBase = 0x7000;
 constexpr size_t kStateMaxWatches = 256;
 constexpr uint16_t kStateNativeWireBase = 0x7100;
@@ -35,7 +35,8 @@ struct StateCmd {
 // (nombre, largo, periodo, flags) = true con `bad`: el servidor contesta REPLY_STATUS 6 y sigue.
 bool parseStateCmd(uint8_t type, const uint8_t* p, size_t n, StateCmd& out);
 
-// Linea `watch` del cfg: "Lx/Y;|campo|firma|" (campo "*" = todos; firma "" = cualquiera). Sin reqId; flags 0.
+// Linea `watch` del cfg: "Lx/Y;|campo|firma|" (campo "*" = todos; firma "" = cualquiera); la 4a columna, vacia o "full",
+// lleva las opciones del cfg (STATE_FLAG_FULL). Sin reqId.
 bool parseWatchLine(std::string_view line, StateCmd& out);
 
 }  // namespace insp

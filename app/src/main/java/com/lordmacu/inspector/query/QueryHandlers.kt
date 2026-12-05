@@ -540,8 +540,10 @@ open class QueryHandlers(
                 StateQueries.historyJson(st, i.id, host.mapping(req.pkg, i.id), req.id, req.obj, req.after, req.limit) }
             is QueryRequest.StateSearch -> { val (st, i) = stateSession(req.pkg, req.session)
                 StateQueries.searchJson(st, i.id, host.mapping(req.pkg, i.id), req.text, req.ignoreCase, req.limit, after = req.after) }
+            is QueryRequest.StateValue -> { val (st, i) = stateSession(req.pkg, req.session)
+                StateQueries.valueChunk(st, i.id, req.seq, req.offset, req.limit) }
             is QueryRequest.StateAdd -> addWatch(host, req.pkg,
-                if (req.target.endsWith("@return")) StateWatch(req.target, kind = "return", sig = req.sig) else StateWatch(req.target, req.initial))
+                if (req.target.endsWith("@return")) StateWatch(req.target, kind = "return", sig = req.sig) else StateWatch(req.target, req.initial, full = req.full))
             is QueryRequest.StateAddNative -> addWatch(host, req.pkg, StateWatch(
                 NativeSpec.key(req.spec) ?: throw QueryException("Escribe modulo.so+0xOFFSET o 0xDIRECCION"),
                 kind = if (req.hw) "hw" else "poll", len = req.len, periodMs = req.periodMs))
@@ -738,6 +740,10 @@ open class QueryHandlers(
             val (repo, sid) = memoryRepo(req.pkg)
             val n = mem { repo.pin(if (req.on) 1 else if (req.handle == 0L) 3 else 2, req.handle) }
             "{\"sessionId\":$sid,\"pinned\":${req.on},\"handle\":${if (req.handle == 0L) "null" else req.handle.toString()},\"count\":$n}"
+        }
+        is QueryRequest.ReadHandle -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            MemoryJson.handleRead(sid, req.handle, mem { repo.readHandle(req.handle, req.offset, req.len) }, req.enc)
         }
         is QueryRequest.Alloc -> {
             val (repo, sid) = memoryRepo(req.pkg)

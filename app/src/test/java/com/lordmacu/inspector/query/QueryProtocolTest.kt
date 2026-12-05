@@ -472,6 +472,17 @@ class QueryProtocolTest {
             assertNull(bad, QueryProtocol.parse(bad))
     }
 
+    @Test fun readHandleParsing() {
+        assertEquals(QueryRequest.ReadHandle("com.x", 5, 0, 4096, null), QueryProtocol.parse("read com.x 5"))
+        assertEquals(QueryRequest.ReadHandle("com.x", 5, 10, 16384, "base64"), QueryProtocol.parse("read com.x 5 --offset 10 --len 16384 --enc base64"))
+        assertEquals(QueryRequest.ReadHandle("com.x", 5, 0, 16384, null), QueryProtocol.parse("read com.x 5 --len 16385"))  // len se recorta a 16384
+        assertEquals(QueryRequest.ReadHandle("com.x", 5, 0, 1, null), QueryProtocol.parse("read com.x 5 --len 0"))          // len se sube a 1
+        assertNull(QueryProtocol.parse("read com.x 0"))                       // handle 0
+        assertNull(QueryProtocol.parse("read com.x 5 --len -5"))              // len negativo
+        assertNull(QueryProtocol.parse("read com.x 5 --enc latin1"))          // enc inválido
+        assertNull(QueryProtocol.parse("read com.x 5 --offset -1"))           // offset negativo
+    }
+
     @Test fun stateWatchNativeParsing() {
         assertEquals(QueryRequest.StateAddNative("com.x", "libx.so+0x10", 4, true, 0), QueryProtocol.parse("state com.x watch-native libx.so+0x10 4 --hw"))
         assertEquals(QueryRequest.StateAddNative("com.x", "libx.so+0x10", 64, false, 20), QueryProtocol.parse("state com.x watch-native libx.so+0x10 64 --poll 20"))

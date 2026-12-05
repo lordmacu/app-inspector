@@ -363,4 +363,28 @@ object StateQueries {
         }
         return "{\"sessionId\":$sid,\"query\":${Json.quote(text)},\"matches\":[$m],\"first\":[$f],\"total\":$total,\"truncated\":$truncated,\"scannedTo\":$cursor}"
     }
+
+    /**
+     * Valor completo guardado del evento de estado [seq], servido por trozos (sin recorte): [offset] byte inicial, [limit]
+     * bytes (<=16384). `total` = bytes del valor guardado (con `--full`, hasta el tope del agente). Cadena -> encoding text,
+     * byte[] -> hex. `more` = quedan bytes. Un byte de la codificación UTF-8 puede partirse en el borde de un trozo de texto.
+     */
+    fun valueChunk(store: SessionStore, sid: Long, seq: Long, offset: Int, limit: Int): String {
+        val row = store.hooks(sid, seq - 1, 1, "state").firstOrNull()?.takeIf { it.seq == seq }
+            ?: return "{\"sessionId\":$sid,\"seq\":$seq,\"error\":${Json.quote("no existe ese evento de estado en la sesión")}}"
+        val v = row.hook.values.firstOrNull()
+        val bytes: ByteArray; val encoding: String
+        when (v) {
+            is WireValue.Str -> { bytes = v.text.toByteArray(Charsets.UTF_8); encoding = "text" }
+            is WireValue.Bytes -> { bytes = v.data; encoding = "hex" }
+            else -> return "{\"sessionId\":$sid,\"seq\":$seq,\"error\":${Json.quote("ese valor no es una cadena ni bytes")}}"
+        }
+        val total = bytes.size
+        val off = offset.coerceIn(0, total)
+        val end = minOf(off.toLong() + limit, total.toLong()).toInt()
+        val slice = bytes.copyOfRange(off, end)
+        val chunk = if (encoding == "text") String(slice, Charsets.UTF_8) else hexOf(slice, 0, slice.size)
+        return "{\"sessionId\":$sid,\"seq\":$seq,\"total\":$total,\"offset\":$off,\"len\":${slice.size}," +
+            "\"encoding\":\"$encoding\",\"chunk\":${Json.quote(chunk)},\"more\":${end < total}}"
+    }
 }

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait } from './ops.js';
+import { ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
 import { InspectorError, listDevices } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
@@ -226,8 +226,11 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return out;
       }),
     def('inspector_state', 'Estado en vivo',
-      'Estado en vivo de la app (campos vigilados). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real. action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*, initial=true emite el valor inicial; o target = Clase.método@return para vigilar el valor que devuelve un método, con sig = firma JNI opcional para desambiguar sobrecargas y el escritor = el llamador real), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda), from-view (qué vigilar desde una lista en pantalla: busca los RecyclerView vivos (class = otro nombre de clase) y devuelve candidatos {recycler, adapter, field Clase.campo, tipo, size, elemento} = colecciones de su adapter, solo leyendo campos; watch=true los vigila ya y, si es un ListAdapter, enciende frameworks). watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
-      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native', 'from-view']),
+      'Estado en vivo de la app (campos vigilados). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real. action: current (valores actuales de la sesión), list (vigilancias), watch (target = Clase.campo o Clase.*, initial=true emite el valor inicial; o target = Clase.método@return para vigilar el valor que devuelve un método, con sig = firma JNI opcional para desambiguar sobrecargas y el escritor = el llamador real), unwatch (target = id de la vigilancia), history (target = id; filtra con obj/after/limit 1..2000), search (text; ci = sin distinguir mayúsculas; limit 1..500; si truncated, sigue con after = scannedTo de la respuesta), watch-native (target = módulo+0xOFFSET o 0xDIRECCIÓN, len bytes, hw=true watchpoint de hardware o poll=ms sondeo; vigila memoria nativa), frameworks (on = true|false: vigila los contenedores estándar de la app), owner (obj = número del objeto; quién lo retiene, bajo demanda), value (lee por trozos el valor completo guardado de un evento: seq = su número, offset = byte inicial, limit = bytes 1..16384; devuelve {total, offset, chunk, encoding, more}), from-view (qué vigilar desde una lista en pantalla: busca los RecyclerView vivos (class = otro nombre de clase) y devuelve candidatos {recycler, adapter, field Clase.campo, tipo, size, elemento} = colecciones de su adapter, solo leyendo campos; watch=true los vigila ya y, si es un ListAdapter, enciende frameworks). watch acepta full=true para que ese campo emita el valor completo (hasta 64 KiB, no 4096) y luego leerlo con action value. watch/watch-native/unwatch/frameworks cambian qué se vigila: no están en modo solo lectura.',
+      { pkg, action: z.enum(['current', 'list', 'watch', 'unwatch', 'frameworks', 'owner', 'history', 'search', 'watch-native', 'from-view', 'value']),
+        full: z.boolean().optional().describe('watch: emite el valor completo (hasta 64 KiB, no 4096); léelo por trozos con action value'),
+        seq: z.number().int().positive().max(MAXI).optional().describe('value: número (seq) del evento cuyo valor completo se lee por trozos'),
+        offset: z.number().int().min(0).max(MAXI).optional().describe('value: byte inicial del trozo'),
         len: z.number().int().min(1).max(4096).optional().describe('watch-native: bytes a vigilar (1..4096; con hw solo 1/2/4/8 alineado)'),
         hw: z.boolean().optional().describe('watch-native: watchpoint de hardware (con escritor); excluyente con poll'),
         poll: z.number().int().min(20).max(60000).optional().describe('watch-native: sondeo cada N ms (por defecto 100)'),
@@ -239,7 +242,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
 
         initial: z.boolean().optional(), session, obj: z.number().int().positive().optional(),
         after: z.number().int().min(0).max(MAXI).optional(),
-        limit: z.number().int().min(1).max(2000).optional().describe('history: 1..2000; search: 1..500'),
+        limit: z.number().int().min(1).max(16384).optional().describe('history: 1..2000; search: 1..500; value: bytes por trozo 1..16384'),
         text: z.string().min(1).max(128).optional(), ci: z.boolean().optional() }, ACT,
       async (a, ctx) => {
         if (ctx.readOnly && (a.action === 'watch' || a.action === 'watch-native' || a.action === 'unwatch' || a.action === 'frameworks' || (a.action === 'from-view' && a.watch))) throw usage(`inspector_state ${a.action} no está disponible en modo solo lectura`);
@@ -248,7 +251,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
         switch (a.action) {
           case 'current': return send(ctx, ops.stateCurrent(a.pkg, s));
           case 'list': return send(ctx, ops.stateList(a.pkg));
-          case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial, sig: a.sig }));
+          case 'watch': return send(ctx, ops.stateWatch(a.pkg, need(a.target, 'target'), { initial: a.initial, sig: a.sig, full: a.full }));
+          case 'value': return send(ctx, ops.stateValue(a.pkg, need(a.seq, 'seq'), { session: s, offset: a.offset, limit: a.limit }));
           case 'watch-native': return send(ctx, ops.stateWatchNative(a.pkg, need(a.target, 'target'), need(a.len, 'len'), { hw: a.hw, poll: a.poll }));
           case 'unwatch': return send(ctx, ops.stateUnwatch(a.pkg, need(a.target, 'target')));
           case 'frameworks': return send(ctx, ops.stateFrameworks(a.pkg, need(a.on, 'on')));
@@ -301,9 +305,21 @@ export function toolDefinitions({ readOnly = false } = {}) {
       { pkg, class: z.string().min(1).describe('Nombre completo de la clase'), max: z.number().int().min(1).max(1000).optional() }, RO,
       (a, ctx) => send(ctx, ops.raw(a.pkg, 'heap', encClass(a.class), '--max', a.max ?? LIMITS.heapObjects))),
     def('inspector_object', 'Inspeccionar un objeto',
-      'Muestra los campos de un objeto del heap por handle numérico o Clase@hash; field = índice de un campo. Un handle sin fijar puede dejar de existir tras un GC ("ya no existe (GC)"): fíjalo con inspector_pin.',
-      { pkg, ref: z.string().min(1).describe('Handle (n o #n) o Clase@hash'), field: z.number().int().min(0).optional() }, RO,
-      (a, ctx) => send(ctx, ops.raw(a.pkg, 'object', encRef(a.ref.replace(/^#/, '')), ...val('field', a.field)))),
+      'action fields (por defecto): muestra los campos de un objeto del heap por handle numérico o Clase@hash; field = índice de un campo. Un handle sin fijar puede dejar de existir tras un GC ("ya no existe (GC)"): fíjalo con inspector_pin. ' +
+      'action read: lee el valor grande de un handle numérico (String, byte[], char[] o arreglo primitivo) por rangos, SIN recorte, devolviendo {total, offset, len, kind, encoding, chunk, more}: offset byte inicial, len 1..16384 (por defecto 4096), enc text|hex|base64 (por defecto text para String/char[], hex para bytes/arreglos). Con out se vuelca TODO el valor a ese archivo del PC y se devuelve {path, total, sha256} sin los bytes (para payloads grandes: ciphertext/plaintext). Solo lectura.',
+      { pkg, ref: z.string().min(1).describe('Handle (n o #n) o Clase@hash'), field: z.number().int().min(0).optional(),
+        action: z.enum(['fields', 'read']).optional().describe('fields (campos, por defecto) o read (valor grande por rangos)'),
+        offset: z.number().int().min(0).max(MAXI).optional().describe('read: byte inicial'),
+        len: z.number().int().min(1).max(16384).optional().describe('read: bytes por trozo (1..16384)'),
+        enc: z.enum(['text', 'hex', 'base64']).optional().describe('read: cómo rendir el trozo'),
+        out: z.string().min(1).optional().describe('read: ruta de un archivo del PC donde volcar TODO el valor (no devuelve los bytes)') }, RO,
+      (a, ctx) => {
+        if (a.action !== 'read') return send(ctx, ops.raw(a.pkg, 'object', encRef(a.ref.replace(/^#/, '')), ...val('field', a.field)));
+        const handle = a.ref.replace(/^#/, '');
+        if (!/^\d+$/.test(handle)) throw usage('inspector_object read necesita un handle numérico (ref = número o #número)');
+        if (a.out !== undefined) return readToFile((r) => send(ctx, r), a.pkg, handle, a.out, {});
+        return send(ctx, ops.read(a.pkg, handle, { offset: a.offset, len: a.len, enc: a.enc }));
+      }),
     def('inspector_get', 'Leer un valor',
       'Lee un valor (campo estático, handle…) y devuelve {type, value, handle}. Solo lectura: no ejecuta código de la app.',
       { pkg, target: z.string().min(1).describe('Objetivo, p. ej. Clase.campo') }, RO, (a, ctx) => send(ctx, ops.get(a.pkg, a.target))),

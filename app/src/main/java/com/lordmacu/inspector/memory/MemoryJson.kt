@@ -74,6 +74,32 @@ object MemoryJson {
     fun refs(sessionId: Long, refs: List<HeapRef>, truncated: Boolean, pauseNs: Long): String =
         "{\"sessionId\":$sessionId,\"pauseMs\":${ms(pauseNs)},\"truncated\":$truncated,\"refs\":${refs.joinToString(",", "[", "]") { ref(it) }}}"
 
+    private val KIND_NAMES = listOf("string", "bytes", "chars", "array")
+    private const val HEXD = "0123456789abcdef"
+    private fun hexOf(b: ByteArray): String {
+        val sb = StringBuilder(b.size * 2)
+        for (x in b) { val v = x.toInt() and 0xff; sb.append(HEXD[v ushr 4]).append(HEXD[v and 15]) }
+        return sb.toString()
+    }
+
+    /**
+     * Un trozo de un handle (HANDLE_BYTES). [enc] null = text para String/char[], hex para byte[]/arreglo primitivo.
+     * `chunk` rinde los bytes del trozo: text (utf-8, o utf-16le si kind=chars), hex o base64. `more` = quedan bytes.
+     */
+    fun handleRead(sessionId: Long, handle: Long, m: AgentMessage.HandleBytes, enc: String?): String {
+        val kind = KIND_NAMES.getOrElse(m.kind) { "bytes" }
+        val encoding = enc ?: if (m.kind == 0 || m.kind == 2) "text" else "hex"
+        val chunk = when (encoding) {
+            "hex" -> hexOf(m.data)
+            "base64" -> java.util.Base64.getEncoder().encodeToString(m.data)
+            else -> String(m.data, if (m.kind == 2) Charsets.UTF_16LE else Charsets.UTF_8)
+        }
+        val more = m.off + m.data.size < m.total
+        return "{\"sessionId\":$sessionId,\"handle\":$handle,\"total\":${m.total},\"offset\":${m.off}," +
+            "\"len\":${m.data.size},\"kind\":${Json.quote(kind)},\"encoding\":${Json.quote(encoding)}," +
+            "\"chunk\":${Json.quote(chunk)},\"more\":$more}"
+    }
+
     /** `initialized`: bit 4 del estado de clase, que el agente deja en `size`. */
     fun statics(sessionId: Long, views: List<AgentMessage.HeapObject>, truncated: Boolean, pauseNs: Long): String =
         "{\"sessionId\":$sessionId,\"pauseMs\":${ms(pauseNs)},\"truncated\":$truncated,\"classes\":" + views.joinToString(",", "[", "]") {

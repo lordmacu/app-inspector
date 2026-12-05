@@ -23,7 +23,7 @@ namespace insp {
 
 namespace {
 
-struct FieldRef { uint16_t watchId; std::string name; };
+struct FieldRef { uint16_t watchId; std::string name; bool full = false; };
 using FieldMap = std::unordered_map<jfieldID, std::vector<FieldRef>>;
 struct Cand { jclass cls; jfieldID fid; std::string name; };  // cls: referencia local del llamador
 struct Armed { jclass cls; jfieldID fid; };                   // cls: referencia global
@@ -107,6 +107,7 @@ size_t scanLoaded(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c, std::vector<jcla
 // Bajo gStateMu. Arma lo que falte de la vigilancia `id`. Devuelve los campos nuevos; `err` = ultimo error de JVMTI.
 size_t arm(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Cand>& cands, jvmtiError& err) {
   Rt& rt = gRt[id - kStateWireBase];
+  bool full = (rt.c.flags & STATE_FLAG_FULL) != 0;
   size_t fresh = 0;
   for (const Cand& cd : cands) {
     bool have = false;
@@ -117,7 +118,7 @@ size_t arm(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Cand>& cand
     jclass g = static_cast<jclass>(jni->NewGlobalRef(cd.cls));
     if (!g) continue;
     rt.armed.push_back({g, cd.fid});
-    gMaster[cd.fid].push_back({id, cd.name});
+    gMaster[cd.fid].push_back({id, cd.name, full});
     fresh++;
   }
   return fresh;
@@ -125,11 +126,12 @@ size_t arm(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Cand>& cand
 
 // Arma en f el HOOK de estado sin agrupados (hookId = watchId). o nullptr = estatico. Devuelve el objId (etiqueta).
 uint64_t buildFrame(jvmtiEnv* ti, JNIEnv* jni, std::vector<uint8_t>& f, uint64_t now, uint16_t watchId, uint8_t phase,
-                    jobject o, char type, jvalue v, std::string_view field, std::string_view writer) {
+                    jobject o, char type, jvalue v, std::string_view field, std::string_view writer, bool full) {
   uint64_t obj = o ? static_cast<uint64_t>(stateTag(ti, o)) : 0;
   WireWriter w(f);
   stateHookHead(w, now, static_cast<uint32_t>(gettid()), watchId, phase, obj);
-  writeReturn(ti, jni, static_cast<JType>(type), v, w, std::min<uint32_t>(currentMaxStr(), kStateMaxStr));
+  // --full (STATE_FLAG_FULL): hasta kStateFullMax (sin el recorte de 4096 ni el tope de LIMITS); el resto como hoy.
+  writeReturn(ti, jni, static_cast<JType>(type), v, w, full ? kStateFullMax : std::min<uint32_t>(currentMaxStr(), kStateMaxStr));
   char* sig = nullptr;
   jint hash = 0;
   if (o) {
@@ -170,13 +172,13 @@ jvalue readField(JNIEnv* jni, jclass k, jobject o, jfieldID f, char t) {
 }
 
 // Un valor leido sale como HOOK fase 0, escritor "", por el agrupador. Sus referencias locales se sueltan enseguida.
-bool emitInitial(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, jclass k, jobject o, jfieldID f, char t, const std::string& name) {
+bool emitInitial(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, jclass k, jobject o, jfieldID f, char t, const std::string& name, bool full) {
   if (jni->PushLocalFrame(16) != JNI_OK) { jni->ExceptionClear(); return false; }
   uint64_t now = nowNs();  // antes de leer: una escritura de la app que llegue despues tiene un ts mayor
   jvalue v = readField(jni, k, o, f, t);
   if (jni->ExceptionCheck()) { jni->ExceptionClear(); jni->PopLocalFrame(nullptr); return false; }
   std::vector<uint8_t> fr;
-  uint64_t obj = buildFrame(ti, jni, fr, now, id, 0, o, t, v, name, "");
+  uint64_t obj = buildFrame(ti, jni, fr, now, id, 0, o, t, v, name, "", full);
   offerTo(id, obj, f, now, fr);
   jni->PopLocalFrame(nullptr);
   return true;
@@ -184,7 +186,7 @@ bool emitInitial(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, jclass k, jobject o, jf
 
 // Hilo servidor, sin gStateMu. fs: campos armados de la vigilancia (referencias locales de sus clases). Estaticos de una
 // clase inicializada y hasta kStateInitialMax instancias por clase.
-void initialRead(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Armed>& fs) {
+void initialRead(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Armed>& fs, bool full) {
   struct F { jclass cls; jfieldID fid; std::string name; char type; bool isStatic; };
   std::vector<F> fields;
   for (const Armed& a : fs) {
@@ -198,7 +200,7 @@ void initialRead(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, const std::vector<Armed
   size_t emitted = 0, skipped = 0;
   auto one = [&](jclass k, jobject o, const F& y) {
     if (emitted + skipped >= kInitialValues) skipped++;  // sin desbordar la tabla del agrupador
-    else emitted += emitInitial(ti, jni, id, k, o, y.fid, y.type, y.name);
+    else emitted += emitInitial(ti, jni, id, k, o, y.fid, y.type, y.name, full);
   };
   std::vector<jclass> walked;
   for (const F& x : fields) {
@@ -297,8 +299,9 @@ StateReply stateWatch(jvmtiEnv* ti, JNIEnv* jni, const StateCmd& c) {
   // Lectura inicial sin el candado (recorre el heap): referencias locales propias, una baja concurrente suelta las globales.
   std::vector<Armed> init;
   for (const Armed& x : rt.armed) init.push_back({static_cast<jclass>(jni->NewLocalRef(x.cls)), x.fid});
+  bool full = (c.flags & STATE_FLAG_FULL) != 0;
   g.unlock();
-  initialRead(ti, jni, id, init);
+  initialRead(ti, jni, id, init, full);
   for (const Armed& x : init) jni->DeleteLocalRef(x.cls);
   return stateReplyOk(id, pending);
 }
@@ -397,7 +400,9 @@ void stateOnFieldModification(jvmtiEnv* ti, JNIEnv* jni, jmethodID m, jlocation,
   }
   uint64_t now = nowNs();
   std::vector<uint8_t>& f = hookFrameBuf();
-  uint64_t obj = buildFrame(ti, jni, f, now, refs[0].watchId, 1, o, type, v, refs[0].name, stateMethodText(ti, m));
+  bool anyFull = false;  // el mismo campo lo pueden vigilar varias: si alguna es --full, la trama lleva el valor completo
+  for (const FieldRef& r : refs) anyFull = anyFull || r.full;
+  uint64_t obj = buildFrame(ti, jni, f, now, refs[0].watchId, 1, o, type, v, refs[0].name, stateMethodText(ti, m), anyFull);
   if (refs.size() > 1) {  // offer agrega el agrupado a la trama: una copia (un solo bufer) por vigilancia extra
     std::vector<uint8_t> c;
     for (size_t i = 1; i < refs.size(); i++) {

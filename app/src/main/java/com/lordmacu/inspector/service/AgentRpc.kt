@@ -346,6 +346,19 @@ class AgentRpc(
         }
     }
 
+    /** HANDLE_READ: trozo [offset, offset+len) de un String/byte[]/char[]/arreglo primitivo; un error llega como REPLY_STATUS. */
+    suspend fun readHandle(handle: Long, offset: Long, len: Int): AgentMessage.HandleBytes {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(SHORT_MS, { Commands.handleRead(it, handle, offset, len) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.HandleBytes -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     /** NATIVE_FIND: el escaneo puede tardar (tope de 15 s en el agente), de ahí [LONG_MS]. */
     suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int): AgentMessage.NativeHits {
         need(AgentMessage.AgentCaps.HEAP)
@@ -402,9 +415,9 @@ class AgentRpc(
     }
 
     /** STATE_WATCH: arma una vigilancia de campo; devuelve su id (count del REPLY_STATUS). */
-    suspend fun stateWatch(classSig: String, field: String, sig: String, initial: Boolean): StateWatchReply {
+    suspend fun stateWatch(classSig: String, field: String, sig: String, initial: Boolean, full: Boolean = false): StateWatchReply {
         needState(fields = true)
-        return call(SHORT_MS, { Commands.stateWatch(it, classSig, field, sig, initial) }) { next ->
+        return call(SHORT_MS, { Commands.stateWatch(it, classSig, field, sig, initial, full) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {
                     if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })

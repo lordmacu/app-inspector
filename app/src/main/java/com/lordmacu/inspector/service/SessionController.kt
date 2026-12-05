@@ -198,7 +198,7 @@ class SessionController(
             val returnKeys = returnPlans.filter { it.second.line != null }.map { it.first.key }
             val stateInit = statePlans.filter { !it.first.native && it.second.target == null }.associate { (w, p) -> w.key to StateLive(note = p.reason) } +
                 returnPlans.associate { (w, p) -> w.key to StateLive(note = p.reason ?: "instalada") }
-            val stateLines = statePlans.mapNotNull { it.second.target?.let(StatePlanner::cfgLine) }
+            val stateLines = statePlans.mapNotNull { (w, p) -> p.target?.let { StatePlanner.cfgLine(it, w.full) } }
             // Contenedores estándar (StateFlow/LiveData/Compose): solo con el interruptor de la app encendido; mismas líneas en el cfg y al conectar.
             val fwPlan = if (stCfg.frameworks) StatePresets.plan(d) else Plan(emptyList(), emptyList())
             val tr = FilterTranslator.toAgent(filters, d)
@@ -298,7 +298,7 @@ class SessionController(
                 if (w.native) return watchNative(w)
                 val t = p.target ?: return StateLive(note = p.reason)
                 return try {
-                    val r = rpc.stateWatch(t.classSig, t.field, t.sig, w.initial)
+                    val r = rpc.stateWatch(t.classSig, t.field, t.sig, w.initial, w.full)
                     StateLive(r.watchId, if (r.pending) "se armará al cargar su clase" else "instalada")
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
             }

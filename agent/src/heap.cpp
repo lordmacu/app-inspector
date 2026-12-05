@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <cstring>
 #include <unordered_map>
 #include <string>
 #include <utility>
@@ -1010,6 +1011,80 @@ void objOpen(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (isClassHandle(static_cast<uint64_t>(h))) sendClassView(ti, jni, rep, static_cast<jclass>(child), h, c.from, &more);
   else sendObject(ti, jni, rep, child, h, c.from, nullptr, &more);
   close(more);
+}
+
+namespace {
+constexpr uint32_t kHandleReadMax = 16 * 1024;  // tope de len de un trozo de read (cabe en la respuesta sin recorte)
+
+// Tamano en bytes de un elemento de arreglo primitivo; 0 si no es primitivo.
+uint32_t primElemSize(char comp) {
+  switch (comp) {
+    case 'Z': case 'B': return 1;
+    case 'C': case 'S': return 2;
+    case 'I': case 'F': return 4;
+    case 'J': case 'D': return 8;
+    default: return 0;
+  }
+}
+
+void writeHandleBytes(MemReply& rep, uint32_t reqId, uint8_t kind, uint64_t total, uint64_t off, const std::vector<uint8_t>& b) {
+  std::vector<uint8_t> f;
+  f.reserve(b.size() + 32);
+  WireWriter w(f);
+  w.begin(MSG_HANDLE_BYTES); w.u32(reqId); w.u8(kind); w.u64(total); w.u32(static_cast<uint32_t>(off));
+  w.u32(static_cast<uint32_t>(b.size()));
+  for (uint8_t x : b) w.u8(x);
+  w.end();
+  rep.final(f);
+}
+}  // namespace
+
+// CMD_HANDLE_READ: trozo [off, off+len) de un String (utf-8), byte[], char[] (utf-16le) o arreglo primitivo (le crudo),
+// con el total en bytes; sin el recorte de 8 KB (len <= kHandleReadMax). Solo lectura (GetPrimitiveArrayCritical: solo
+// memcpy dentro de la seccion critica, nada de JNI/JVMTI).
+void handleRead(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
+  MemReply rep(c.gen, c.reqId);
+  uint32_t len = c.max;
+  if (len == 0 || len > kHandleReadMax) { rep.status(6, 0, 0, "largo fuera de rango (1..16384)"); return; }
+  jobject o = objectForTag(ti, jni, static_cast<jlong>(c.handle));
+  if (!o) { rep.status(3, 0, 0, "no existe: el recolector ya lo liberó (fíjalo con pin o con call --pin)"); return; }
+  uint64_t off = c.from;
+  if (isString(jni, o)) {
+    auto s = static_cast<jstring>(o);
+    jsize n16 = jni->GetStringLength(s);
+    const jchar* u = jni->GetStringChars(s, nullptr);  // UTF-16; re-codificamos a UTF-8 estandar (no el modificado de GetStringUTFChars)
+    if (!u) { rep.status(4, 0, 0, "no se pudo leer la cadena"); return; }
+    std::string utf8;
+    utf8.reserve(static_cast<size_t>(n16));
+    appendUtf8Std(utf8, reinterpret_cast<const uint16_t*>(u), static_cast<size_t>(n16));
+    jni->ReleaseStringChars(s, u);
+    auto total = static_cast<uint64_t>(utf8.size());
+    std::vector<uint8_t> out;
+    if (off < total) {
+      size_t n = static_cast<size_t>(std::min<uint64_t>(len, total - off));
+      out.assign(reinterpret_cast<const uint8_t*>(utf8.data()) + off, reinterpret_cast<const uint8_t*>(utf8.data()) + off + n);
+    }
+    writeHandleBytes(rep, c.reqId, 0, total, off, out);
+    return;
+  }
+  jclass k = jni->GetObjectClass(o);
+  std::string sig = classSigOf(ti, k);
+  jni->DeleteLocalRef(k);
+  uint32_t elemSize = sig.size() >= 2 && sig[0] == '[' ? primElemSize(sig[1]) : 0;
+  if (elemSize == 0) { rep.status(6, 0, 0, "solo se puede leer un String, byte[], char[] o un arreglo primitivo"); return; }
+  uint8_t kind = sig[1] == 'B' ? 1 : sig[1] == 'C' ? 2 : 3;
+  auto alen = static_cast<uint64_t>(static_cast<uint32_t>(jni->GetArrayLength(static_cast<jarray>(o))));
+  uint64_t total = alen * elemSize;
+  std::vector<uint8_t> out;
+  if (off < total) {
+    size_t n = static_cast<size_t>(std::min<uint64_t>(len, total - off));
+    out.resize(n);
+    void* data = jni->GetPrimitiveArrayCritical(static_cast<jarray>(o), nullptr);
+    if (!data) { rep.status(4, 0, 0, "no se pudo leer el arreglo"); return; }
+    std::memcpy(out.data(), reinterpret_cast<const uint8_t*>(data) + off, n);
+    jni->ReleasePrimitiveArrayCritical(static_cast<jarray>(o), data, JNI_ABORT);
+  }
+  writeHandleBytes(rep, c.reqId, kind, total, off, out);
 }
 
 void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {

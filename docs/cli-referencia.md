@@ -340,6 +340,16 @@ tools\ctl.ps1 call com.x com.x.Cfg.crear '[]' --pin     # devuelve handle 12, fi
 tools\ctl.ps1 unpin com.x 12
 ```
 
+### `read`
+Lee un valor grande de un handle (`String`, `byte[]`, `char[]` o arreglo primitivo) por rangos, sin el recorte de 8 KB.
+
+```
+read <pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64]
+read <pkg> <handle> --out <ruta-en-el-PC>
+```
+- Devuelve `{total, offset, len, kind, encoding, chunk, more}`: `total` en bytes; pagina con `--offset` hasta `more: false`. `--len` 1..16384 (por defecto 4096). `--enc` por defecto `text` para `String`/`char[]`, `hex` para `byte[]`/arreglos.
+- `--out <ruta>`: vuelca TODOS los bytes a un archivo del PC (bucle de trozos en base64 que hace el cliente) y devuelve `{path, total, sha256}` sin pasar los bytes por la respuesta. La ruta se resuelve contra el directorio actual; nunca una ruta del dispositivo.
+
 ### `statics`
 Campos estáticos de una clase.
 
