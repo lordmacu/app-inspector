@@ -61,7 +61,9 @@ if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'call') {
 if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -eq 'native-hook') {
     for ($i = 0; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -eq '--dump') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
 }
-foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,@%+$-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
+# '[' y ']' permitidos para el retorno JNI de `classes --returns` (p. ej. [B, [I); un '[' sin cerrar queda literal en el sh interno.
+# shortcut: un retorno de objeto con ';' (Ljava/lang/String;) rompe el sh de este CLI humano; usar la ruta MCP para esos. Ampliar con %XX si hace falta.
+foreach ($a in $CtlArgs) { if ($a -notmatch '^[A-Za-z0-9_.:/=,@%+$\[\]-]+$') { Write-Host "argumento no permitido: $a"; exit 2 } }
 # '$' (p. ej. a.b$C.m en --method) se escapa para que el sh interno no lo expanda; el sh externo lo lee entre comillas simples.
 $inner = 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl ' + (($CtlArgs | ForEach-Object { $_.Replace('$', '\$') }) -join ' ')
 # avd: idéntico a antes (su 0 sh -c). magisk (teléfono físico): como script temporal para esquivar el quoting de su -c.
