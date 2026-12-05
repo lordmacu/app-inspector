@@ -207,7 +207,7 @@ ui-input <pkg> [--view <viewId>] [--text <%XX>] [--key back|home|recents|notific
 
 - `ui-tap`: exactamente uno de `--view` (viewId completo `pkg:id/foo` o solo el sufijo `foo`) o `--id` (el `id` del nodo de `ui`). Devuelve el nodo tocado.
 - `ui-input`: `--text` escribe en el campo (con `--view` ese campo; sin él, el que tiene el foco de entrada); `--key` ejecuta una tecla/acción global. Indica `--text`, `--key`, o ambos.
-- Desde la PC con el CLI de Node: `inspector tap <pkg> --id <n>`, `inspector input <pkg> --text "hola"`; captura de pantalla a un archivo: `inspector screenshot <pkg> --out shot.png`.
+- Desde la PC con el CLI de Node: `inspector tap <pkg> --id <n>`, `inspector input <pkg> --text "hola"`; captura de pantalla a un archivo: `inspector screenshot <pkg> --out shot.png` (ruta relativa al directorio actual; no pisa archivos existentes).
 
 ### `snapshot`
 Instantánea de la interfaz de la app (árbol de nodos) guardada en la sesión.

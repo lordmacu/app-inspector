@@ -71,9 +71,10 @@ try {
     if ($ui) { $boton = @($ui.nodes | Where-Object { $_.viewId -and ($_.viewId -like "*boton_analisis") })[0] }
     $res['ui: aparece el nodo boton_analisis'] = ($null -ne $boton)
     # --- screenshot (CLI de Node): guarda un PNG valido ---
-    $png = "$env:TEMP\e2e-ui-shot-$PID.png"
+    $pngName = "e2e-ui-shot-$PID.png"; $png = Join-Path $root $pngName
     if (Test-Path $png) { Remove-Item $png -Force }
-    $shotJson = (& node "$PSScriptRoot\inspector-cli\bin\inspector.js" --serial $Serial --no-verify-peer screenshot $pkg --out $png) -join "`n"
+    Push-Location $root
+    try { $shotJson = (& node "$PSScriptRoot\inspector-cliin\inspector.js" --serial $Serial --no-verify-peer screenshot $pkg --out $pngName) -join "`n" } finally { Pop-Location }
     Write-Host "screenshot -> $shotJson"
     $pngOk = $false
     if (Test-Path $png) {
@@ -81,6 +82,7 @@ try {
         $pngOk = ($bytes.Length -gt 100 -and $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47)
     }
     $res['screenshot: PNG valido guardado en el PC'] = $pngOk
+    Remove-Item $png -Force -ErrorAction SilentlyContinue
     # --- ui-tap por id del nodo: dispara AlTocar -> analysis-done ---
     & $adb -s $Serial logcat -c | Out-Null
     if ($boton) {

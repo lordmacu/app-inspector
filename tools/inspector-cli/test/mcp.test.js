@@ -108,18 +108,31 @@ test('inspector_screenshot: snapshot + shot, guarda el PNG en un archivo del PC 
     if (cmd === 'shot') return PNG;
     return undefined;
   };
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'shot-')), 'x.png');
+  const rel = `shot-test-${process.pid}.png`; // relativa al cwd (la regla de readToFile: nada fuera del directorio actual)
+  const file = path.resolve(rel);
+  fs.rmSync(file, { force: true });
   const c = await connect();
   try {
-    const r = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: file } })));
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel } })));
     assert.equal(r.path, file); assert.equal(r.bytes, PNG.length);
     assert.equal(r.screenW, 1080); assert.equal(r.screenH, 2400);
     assert.equal(r.base64, undefined);
     assert.deepEqual(fs.readFileSync(file), PNG); // el archivo tiene el PNG tal cual
     assert.ok(srv.lines.includes(`snapshot ${PKG}`) && srv.lines.includes(`shot ${PKG} 9`));
-    const r2 = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: file, base64: true } })));
+    // no pisa un archivo que ya existe
+    const dup = await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel } });
+    assert.ok(dup.isError); assert.match(text(dup), /ya existe/);
+    fs.rmSync(file, { force: true });
+    const r2 = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel, base64: true } })));
     assert.equal(r2.base64, PNG.toString('base64'));
-  } finally { srv.dyn = undefined; }
+    // rutas absolutas o que se salen del cwd: rechazadas, sin escribir nada
+    const outside = path.join(os.tmpdir(), `shot-out-${process.pid}.png`);
+    for (const bad of [outside, '../escape.png']) {
+      const e = await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: bad } });
+      assert.ok(e.isError, bad);
+    }
+    assert.ok(!fs.existsSync(outside));
+  } finally { srv.dyn = undefined; fs.rmSync(file, { force: true }); }
 });
 
 test('inspector_get arma la línea get y devuelve el JSON', async () => {

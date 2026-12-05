@@ -1,5 +1,7 @@
 import { quoteArg } from './quote.js';
 import { InspectorError } from './transport.js';
+import path from 'node:path';
+import { writeFile } from 'node:fs/promises';
 
 // Cada operación arma la línea del socket de consultas: { line, timeoutMs? }.
 const PKG = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
@@ -168,4 +170,19 @@ export async function launchAndWait(ask, pkg, o = {}, waitSeconds, pollMs = 500)
     await sleep(pollMs);
   }
   throw new InspectorError(`la app no quedó grabando en ${waitSeconds}s: ${last}`, 3);
+}
+
+/** Ruta de salida segura (misma regla que `read --out`): relativa y dentro del cwd, sin absolutas ni `..` que se escapen. */
+export function safeOutPath(outPath, label) {
+  if (path.isAbsolute(outPath)) throw new InspectorError(`${label}: usa una ruta relativa dentro del directorio actual, no una absoluta`, 2);
+  const cwd = path.resolve(process.cwd());
+  const resolved = path.resolve(cwd, outPath);
+  if (resolved !== cwd && !resolved.startsWith(cwd + path.sep)) throw new InspectorError(`${label}: la ruta se sale del directorio actual (${outPath})`, 2);
+  return resolved;
+}
+
+/** Guarda [bytes] sin pisar nada: un archivo existente es un error claro. */
+export async function writeNew(file, bytes) {
+  try { await writeFile(file, bytes, { flag: 'wx' }); }
+  catch (e) { if (e?.code === 'EEXIST') throw new InspectorError(`ya existe ${file}: elige otra ruta (no se pisa)`, 2); throw e; }
 }

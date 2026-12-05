@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.ui.inspect
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -55,6 +56,17 @@ class UiTreeTest {
         // resolve prefiere el id cuando viene; el centro es el medio del bounds
         assertEquals(1, UiTree.resolve(s, "otro", 1)?.id)
         assertEquals(30 to 40, UiTree.center(UiTree.byId(s, 1)!!))
+    }
+
+    @Test fun tapProblemRejectsUntappableNodes() {
+        val ok = n(1, 0, 1, 10, 20, 50, 60)
+        assertNull(UiTree.tapProblem(ok, 100, 100))
+        assertNotNull(UiTree.tapProblem(n(2, 0, 1, 10, 20, 50, 60, visible = false), 100, 100))   // tapado/recortado
+        assertNotNull(UiTree.tapProblem(n(3, 0, 1, 10, 20, 50, 20), 100, 100))                    // alto 0
+        assertNotNull(UiTree.tapProblem(n(4, 0, 1, 30, 20, 30, 60), 100, 100))                    // ancho 0
+        assertNotNull(UiTree.tapProblem(n(5, 0, 1, -40, -50, -10, -5), 100, 100))                 // fuera por arriba/izquierda
+        assertNotNull(UiTree.tapProblem(n(6, 0, 1, 10, 150, 50, 190), 100, 100))                  // fuera por abajo
+        assertNull(UiTree.tapProblem(ok, 0, 0))                                                   // sin tamaño de pantalla: no se valida contra él
     }
 
     @Test fun jsonRoundTrip() {

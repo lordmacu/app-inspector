@@ -45,6 +45,14 @@ object UiTree {
     /** Centro del bounds del nodo, en píxeles de pantalla (para tocar ahí). */
     fun center(n: UiNode): Pair<Int, Int> = (n.l + n.r) / 2 to (n.t + n.b) / 2
 
+    /** Por qué un nodo no se puede tocar (null = se puede): invisible, bounds vacíos o fuera de la pantalla. */
+    fun tapProblem(n: UiNode, screenW: Int, screenH: Int): String? = when {
+        !n.visible -> "el nodo ${n.id} no está visible (tapado o recortado): desplázalo o ábrelo primero"
+        n.r <= n.l || n.b <= n.t -> "el nodo ${n.id} tiene bounds vacíos (${n.r - n.l}x${n.b - n.t}): no hay dónde tocar"
+        n.r <= 0 || n.b <= 0 || (screenW > 0 && n.l >= screenW) || (screenH > 0 && n.t >= screenH) -> "el nodo ${n.id} está fuera de la pantalla: desplázalo primero"
+        else -> null
+    }
+
     /** Inverso de [toJson]. */
     fun fromJson(json: String): UiSnapshot {
         val o = org.json.JSONObject(json)

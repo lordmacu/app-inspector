@@ -1,10 +1,9 @@
 import { z } from 'zod';
 
 z.config(z.locales.es()); // mensajes de validación en español
-import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait } from './ops.js';
+import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
@@ -53,8 +52,8 @@ export async function captureScreenshot(pkg, { ask, serial, verify }) {
 async function screenshotTool(a, ctx) {
   const serial = await ctx.getSerial();
   const { png, snap } = await captureScreenshot(a.pkg, { ask: ctx.ask, serial, verify: ctx.verify });
-  const file = a.path ? path.resolve(a.path) : path.join(os.tmpdir(), `inspector-${a.pkg}-${Date.now()}.png`);
-  await writeFile(file, png);
+  const file = a.path ? safeOutPath(a.path, 'inspector_screenshot path') : path.join(os.tmpdir(), `inspector-${a.pkg}-${Date.now()}.png`);
+  await writeNew(file, png);
   const out = { path: file, bytes: png.length, screenW: snap.screenW ?? 0, screenH: snap.screenH ?? 0 };
   if (snap.note) out.note = snap.note;
   if (a.base64) out.base64 = png.toString('base64');
@@ -326,7 +325,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       }),
     def('inspector_screenshot', 'Captura de pantalla (PNG)',
       'Toma una captura PNG de la app en pantalla y la GUARDA en un archivo del PC (no manda los bytes por el chat salvo base64=true). Devuelve {path, bytes, screenW, screenH}. Reutiliza la captura del panel (necesita una sesión grabando, como inspector_launch {trace:true}).',
-      { pkg, path: z.string().min(1).max(500).optional().describe('Ruta del PC donde guardar el PNG; por defecto un temporal'),
+      { pkg, path: z.string().min(1).max(500).optional().describe('Ruta RELATIVA al directorio actual donde guardar el PNG (no pisa archivos existentes); por defecto un temporal'),
         base64: z.boolean().optional().describe('además, incluye el PNG en base64 en la respuesta (bytes por el chat)') },
       RO, (a, ctx) => screenshotTool(a, ctx)),
     def('inspector_network', 'Red',

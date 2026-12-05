@@ -27,9 +27,10 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
 
     /** Toca el centro del bounds del nodo (por viewId o id del árbol). Devuelve el nodo tocado. */
     fun tap(pkg: String, viewId: String?, id: Int?): ByteArray {
-        val snap = snapshotter.take(pkg) ?: throw UiActionException("la app $pkg no está en pantalla")
+        val snap = snapshotter.take(pkg) ?: throw UiActionException("la app $pkg no está al frente")
         val node = UiTree.resolve(snap, viewId, id)
             ?: throw UiActionException("no encuentro un nodo " + (if (id != null) "con id $id" else "con viewId $viewId") + " en pantalla")
+        UiTree.tapProblem(node, snap.screenW, snap.screenH)?.let { throw UiActionException(it) }
         val (x, cy) = UiTree.center(node)
         val y = safeTapY(node, cy, snap.screenH)  // edge-to-edge: el centro de un nodo del borde cae bajo la barra de estado/navegación
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
@@ -42,10 +43,11 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
 
     /** Escribe [text] en un campo (por viewId, o el que tiene el foco de entrada) y/o ejecuta una tecla/acción global [key]. */
     fun input(pkg: String, viewId: String?, text: String?, key: String?): ByteArray {
+        requireFront(pkg)
         var setText = false
         if (text != null) {
             val node = if (viewId != null) findByViewId(pkg, viewId)
-                else service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                else service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.packageName?.toString() == pkg }
                     ?: throw UiActionException("no hay ningún campo con el foco de entrada: toca primero el campo o pasa un viewId")
             node ?: throw UiActionException("no encuentro un campo con viewId $viewId en pantalla")
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
@@ -58,7 +60,7 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
         if (key != null) {
             keyDone = when (val g = globals[key]) {
                 null -> if (key == "enter") {
-                    val f = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    val f = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.packageName?.toString() == pkg }
                         ?: throw UiActionException("no hay ningún campo con el foco para enter")
                     f.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                 } else throw UiActionException("tecla desconocida: $key (usa back, home, recents, notifications o enter)")
@@ -68,11 +70,15 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
         return "{\"setText\":$setText,\"key\":${Json.quote(key)},\"keyDone\":$keyDone}".toByteArray()
     }
 
+    /** Texto, teclas y global actions solo actúan si la ventana activa es de [pkg] (el permiso es por app). */
+    private fun requireFront(pkg: String) {
+        if (service.rootInActiveWindow?.packageName?.toString() != pkg) throw UiActionException("la app $pkg no está al frente")
+    }
+
     /** Busca el nodo editable por viewId (completo `pkg:id/foo` o solo el sufijo) en las ventanas de [pkg]. */
     private fun findByViewId(pkg: String, viewId: String): AccessibilityNodeInfo? {
         val full = if (':' in viewId) viewId else "$pkg:id/${viewId.substringAfterLast('/')}"
         val roots = service.windows.orEmpty().mapNotNull { it.root }.filter { it.packageName?.toString() == pkg }
-            .ifEmpty { listOfNotNull(service.rootInActiveWindow) }
         for (root in roots) root.findAccessibilityNodeInfosByViewId(full)?.firstOrNull { it.isVisibleToUser }?.let { return it }
         return null
     }

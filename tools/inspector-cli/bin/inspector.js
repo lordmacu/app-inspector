@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { ops, launchAndWait, unavailableOf, withSearchHint } from '../lib/ops.js';
+import { safeOutPath, writeNew, ops, launchAndWait, unavailableOf, withSearchHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
@@ -151,8 +150,8 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
       if (!pkg) throw usage('uso: inspector screenshot <pkg> [--out <archivo.png>]');
       const serial = await resolveSerial(g.serial ?? a.o.serial);
       const { png, snap } = await captureScreenshot(pkg, { ask: (rq) => ask(rq, serial), serial, verify: !a.flags.has('no-verify-peer') });
-      const file = a.o.out ? path.resolve(a.o.out) : path.join(os.tmpdir(), `inspector-${pkg}-${Date.now()}.png`);
-      await writeFile(file, png);
+      const file = a.o.out ? safeOutPath(a.o.out, 'screenshot --out') : path.join(os.tmpdir(), `inspector-${pkg}-${Date.now()}.png`);
+      await writeNew(file, png);
       const result = { path: file, bytes: png.length, screenW: snap.screenW ?? 0, screenH: snap.screenH ?? 0, ...(snap.note ? { note: snap.note } : {}) };
       out(hum ? human(result) : JSON.stringify(result));
       return 0;
