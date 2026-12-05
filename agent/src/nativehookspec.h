@@ -16,6 +16,13 @@ namespace insp {
 // La ruta es estable entre arranques (a diferencia de 0xADDR), asi que un selector por ruta sirve pre-armado. Puro.
 bool moduleMatches(std::string_view path, std::string_view spec);
 
+// true si `path` cuelga de una ruta del sistema (/system, /apex, /vendor, /product, /system_ext). Puro.
+bool systemModulePath(std::string_view path);
+
+// moduleMatches para el PRE-ARMADO: un basename suelto con localizacion por offset/patron (offsetLoc) no casa modulos del
+// sistema (la libcrypto de zygote aparecia antes que la de la app y se parcheaba la equivocada); con ruta o simbolo, igual. Puro.
+bool moduleMatchesPrearm(std::string_view path, std::string_view spec, bool offsetLoc);
+
 constexpr size_t kNhookMaxPattern = 64;   // bytes del patron (1..64)
 constexpr uint16_t kNhookMaxDeref = 8192;  // bytes derefeados por registro (tope)
 constexpr size_t kDumpCap = 16 * 1024;     // tope del texto completo del volcado de un evento (inline y hw)

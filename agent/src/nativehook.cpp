@@ -136,21 +136,24 @@ using Range = std::pair<uint64_t, uint64_t>;
 
 // Rangos [lo,hi) de los PT_LOAD de cada modulo cargado que casa `module` (basename o sufijo de ruta, moduleMatches; igual
 // que native-find): maps no vale para libs dentro del APK (aparecen como base.apk). Varios si el nombre casa varios.
-std::vector<Range> moduleRanges(const std::string& module) {
-  struct Ctx { const std::string* name; std::vector<Range> out; } ctx{&module, {}};
+// `prearmOff`: pre-armado con offset/patron, un basename suelto no casa modulos del sistema (moduleMatchesPrearm).
+std::vector<Range> moduleRanges(const std::string& module, bool prearmOff = false) {
+  struct Ctx { const std::string* name; bool pre; std::vector<Range> out; } ctx{&module, prearmOff, {}};
   dl_iterate_phdr(
       [](dl_phdr_info* info, size_t, void* arg) -> int {
-        auto* c = static_cast<Ctx*>(arg);
-        if (!moduleMatches(info->dlpi_name ? info->dlpi_name : "", *c->name)) return 0;
-        uint64_t lo = UINT64_MAX, hi = 0;
-        for (int i = 0; i < info->dlpi_phnum; i++) {
-          const ElfW(Phdr)& ph = info->dlpi_phdr[i];
-          if (ph.p_type != PT_LOAD) continue;
-          lo = std::min<uint64_t>(lo, ph.p_vaddr);
-          hi = std::max<uint64_t>(hi, ph.p_vaddr + ph.p_memsz);
-        }
-        if (lo != UINT64_MAX) c->out.emplace_back(info->dlpi_addr + lo, info->dlpi_addr + hi);
-        return 0;
+        try {  // con el lock del linker tomado: nada de excepciones que escapen de la alloc
+          auto* c = static_cast<Ctx*>(arg);
+          if (!moduleMatchesPrearm(info->dlpi_name ? info->dlpi_name : "", *c->name, c->pre)) return 0;
+          uint64_t lo = UINT64_MAX, hi = 0;
+          for (int i = 0; i < info->dlpi_phnum; i++) {
+            const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+            if (ph.p_type != PT_LOAD) continue;
+            lo = std::min<uint64_t>(lo, ph.p_vaddr);
+            hi = std::max<uint64_t>(hi, ph.p_vaddr + ph.p_memsz);
+          }
+          if (lo != UINT64_MAX) c->out.emplace_back(info->dlpi_addr + lo, info->dlpi_addr + hi);
+          return 0;
+        } catch (...) { return 1; }
       },
       &ctx);
   return ctx.out;
@@ -162,21 +165,23 @@ std::pair<uint64_t, std::string> moduleAt(const std::string& module, uint64_t ad
   struct Ctx { const std::string* name; uint64_t addr; uint64_t base; std::string bn; } ctx{&module, addr, 0, {}};
   dl_iterate_phdr(
       [](dl_phdr_info* info, size_t, void* arg) -> int {
-        auto* c = static_cast<Ctx*>(arg);
-        const char* name = info->dlpi_name ? info->dlpi_name : "";
-        if (!moduleMatches(name, *c->name)) return 0;
-        uint64_t lo = UINT64_MAX, hi = 0;
-        for (int i = 0; i < info->dlpi_phnum; i++) {
-          const ElfW(Phdr)& ph = info->dlpi_phdr[i];
-          if (ph.p_type != PT_LOAD) continue;
-          lo = std::min<uint64_t>(lo, ph.p_vaddr);
-          hi = std::max<uint64_t>(hi, ph.p_vaddr + ph.p_memsz);
-        }
-        if (lo == UINT64_MAX || c->addr < info->dlpi_addr + lo || c->addr >= info->dlpi_addr + hi) return 0;
-        const char* s = std::strrchr(name, '/');
-        c->base = info->dlpi_addr + lo;
-        c->bn = s ? s + 1 : name;
-        return 1;
+        try {  // con el lock del linker tomado: nada de excepciones que escapen de la alloc
+          auto* c = static_cast<Ctx*>(arg);
+          const char* name = info->dlpi_name ? info->dlpi_name : "";
+          if (!moduleMatches(name, *c->name)) return 0;
+          uint64_t lo = UINT64_MAX, hi = 0;
+          for (int i = 0; i < info->dlpi_phnum; i++) {
+            const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+            if (ph.p_type != PT_LOAD) continue;
+            lo = std::min<uint64_t>(lo, ph.p_vaddr);
+            hi = std::max<uint64_t>(hi, ph.p_vaddr + ph.p_memsz);
+          }
+          if (lo == UINT64_MAX || c->addr < info->dlpi_addr + lo || c->addr >= info->dlpi_addr + hi) return 0;
+          const char* s = std::strrchr(name, '/');
+          c->base = info->dlpi_addr + lo;
+          c->bn = s ? s + 1 : name;
+          return 1;
+        } catch (...) { return 1; }
       },
       &ctx);
   return {ctx.base, ctx.bn};
@@ -189,9 +194,10 @@ uint64_t rangesBase(const std::vector<Range>& r) {
 }
 
 // Direcciones donde casa el patron, escaneando cada region ejecutable del modulo.
-std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& module, const std::vector<uint8_t>& pat) {
+std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& module, const std::vector<uint8_t>& pat,
+                                  bool prearm) {
   std::vector<uint64_t> hits;
-  auto regions = execRegionsInRanges(maps, moduleRanges(module));
+  auto regions = execRegionsInRanges(maps, moduleRanges(module, prearm));
   std::vector<uint8_t> buf;
   for (auto [lo, hi] : regions) {
     size_t len = static_cast<size_t>(hi - lo);
@@ -324,7 +330,7 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
 // Resuelve la localizacion a las direcciones a enganchar. Con allModules, el simbolo/patron/offset casa en VARIOS modulos
 // -> una direccion por modulo (una ranura cada una); sin el, una sola (la ambiguedad es error, como antes).
 ArmResult armOne(const std::string& module, const std::string& pattern, const std::string& dumpSpec, bool hw,
-                 uint16_t maxHits, bool allModules) {
+                 uint16_t maxHits, bool allModules, bool prearm = false) {
   auto fail = [](uint8_t st, std::string msg, uint32_t a = 0) { return ArmResult{st, a, std::move(msg), false}; };
   auto unloaded = [](std::string msg) { return ArmResult{3, 0, std::move(msg), true}; };
   std::vector<DumpReg> dump;
@@ -332,15 +338,17 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
   if (!parseDumpSpec(dumpSpec, dump, err, kNhookMaxRegHw)) return fail(6, "dump inválido: " + err);
   NhookLoc loc = parseLoc(pattern);
   if (!loc.ok) return fail(6, loc.err);
-  std::string maps = readMaps();
+  std::string maps;  // se lee DESPUES de resolver el modulo: una lib a medio cargar no da un falso "no ejecutable"
 
   std::vector<uint64_t> addrs;
   std::string symSuffix;
   if (loc.kind == NhookLocKind::Pattern) {
     if (module.empty()) return fail(6, "indica el módulo para buscar el patrón");
-    if (execRegionsInRanges(maps, moduleRanges(module)).empty())
+    if (moduleRanges(module, prearm).empty()) return unloaded("el módulo " + module + " no está cargado");
+    maps = readMaps();
+    if (execRegionsInRanges(maps, moduleRanges(module, prearm)).empty())
       return unloaded("el módulo " + module + " no tiene regiones ejecutables mapeadas (¿no está cargado?)");
-    std::vector<uint64_t> hits = scanPattern(maps, module, loc.pattern);
+    std::vector<uint64_t> hits = scanPattern(maps, module, loc.pattern, prearm);
     if (hits.empty()) return fail(3, "el patrón no aparece en las regiones ejecutables de " + module);
     if (!allModules && hits.size() > maxHits)
       return fail(ST_AMBIGUOUS, "patrón ambiguo: " + std::to_string(hits.size()) + " coincidencias (sube --max-hits, afina el patrón o usa allModules/--all)",
@@ -367,7 +375,7 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
     else addrs.push_back(m.addrs.front());
     symSuffix = " " + loc.symbol;  // libcrypto.so+0x1234 SHA256_Init
   } else if (loc.kind == NhookLocKind::ModuleOffset) {
-    std::vector<Range> ranges = moduleRanges(module);
+    std::vector<Range> ranges = moduleRanges(module, prearm);
     if (ranges.empty()) return unloaded("el módulo " + module + " no está cargado");
     if (allModules) { for (const Range& r : ranges) addrs.push_back(r.first + loc.value); }
     else addrs.push_back(rangesBase(ranges) + loc.value);
@@ -377,6 +385,7 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
   std::sort(addrs.begin(), addrs.end());
   addrs.erase(std::unique(addrs.begin(), addrs.end()), addrs.end());
 
+  if (maps.empty()) maps = readMaps();
   std::lock_guard<std::mutex> g(gMu);
   uint32_t armed = 0, firstSlot = 0;
   std::string firstMsg, firstNotReady;
@@ -433,7 +442,7 @@ void nativeHookPrearmTry() {
   std::lock_guard<std::mutex> g(gPendMu);
   for (size_t i = 0; i < gPend.size();) {
     const NhookLine& n = gPend[i].n;
-    ArmResult r = armOne(n.module, n.loc, n.dump, n.hw, n.maxHits, n.all);
+    ArmResult r = armOne(n.module, n.loc, n.dump, n.hw, n.maxHits, n.all, true);
     if (r.notLoaded || (r.notReady && ++gPend[i].notReady < kMaxNotReady)) { i++; continue; }
     LOGI("nhook pre-armado %s %s: %s", n.module.c_str(), n.loc.c_str(), r.st == 0 ? r.msg.c_str() : ("no armado: " + r.msg).c_str());
     gPend.erase(gPend.begin() + static_cast<std::ptrdiff_t>(i));
@@ -443,6 +452,11 @@ void nativeHookPrearmTry() {
 
 void nativeHookClear(const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
+  if (c.top == 0xFFFF) {  // deshacer todo tambien cancela los pre-armados pendientes (gPendMu antes que gMu, como PrearmTry)
+    std::lock_guard<std::mutex> p(gPendMu);
+    gPend.clear();
+    gPendAny.store(false, std::memory_order_release);
+  }
   std::lock_guard<std::mutex> g(gMu);
   uint16_t id = c.top;
   if (id == 0xFFFF) {

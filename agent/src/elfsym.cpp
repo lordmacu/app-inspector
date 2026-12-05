@@ -86,18 +86,20 @@ ModuleSym elfModuleSymbol(const char* module, const char* sym) {
   struct Ctx { const char* module; const char* sym; ModuleSym r; } c{module, sym, {}};
   // El callback solo calcula (corre con el lock del linker).
   dl_iterate_phdr([](dl_phdr_info* i, size_t, void* d) -> int {
-    Ctx* c = static_cast<Ctx*>(d);
-    const char* name = i->dlpi_name ? i->dlpi_name : "";
-    if (!moduleMatches(name, c->module)) return 0;  // basename exacto, o sufijo de ruta si el spec trae '/'
-    c->r.mods++;
-    unsigned char info = 0;
-    void* a = elfLookup(i->dlpi_addr, i->dlpi_phdr, i->dlpi_phnum, c->sym, &info);
-    if (!a) return 0;
-    if (ELF64_ST_TYPE(info) == STT_GNU_IFUNC) { c->r.ifunc = true; return 0; }
-    uintptr_t v = reinterpret_cast<uintptr_t>(a);
-    for (uintptr_t x : c->r.addrs) if (x == v) return 0;
-    c->r.addrs.push_back(v);
-    return 0;
+    try {  // con el lock del linker tomado: nada de excepciones que escapen de la alloc
+      Ctx* c = static_cast<Ctx*>(d);
+      const char* name = i->dlpi_name ? i->dlpi_name : "";
+      if (!moduleMatches(name, c->module)) return 0;  // basename exacto, o sufijo de ruta si el spec trae '/'
+      c->r.mods++;
+      unsigned char info = 0;
+      void* a = elfLookup(i->dlpi_addr, i->dlpi_phdr, i->dlpi_phnum, c->sym, &info);
+      if (!a) return 0;
+      if (ELF64_ST_TYPE(info) == STT_GNU_IFUNC) { c->r.ifunc = true; return 0; }
+      uintptr_t v = reinterpret_cast<uintptr_t>(a);
+      for (uintptr_t x : c->r.addrs) if (x == v) return 0;
+      c->r.addrs.push_back(v);
+      return 0;
+    } catch (...) { return 1; }
   }, &c);
   return c.r;
 }

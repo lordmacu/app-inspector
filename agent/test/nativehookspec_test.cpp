@@ -415,3 +415,20 @@ TEST_CASE("moduleMatches: sin / basename exacto; con / sufijo del path") {
   CHECK_FALSE(moduleMatches("", "libcrypto.so"));
   CHECK_FALSE(moduleMatches(conscrypt, ""));
 }
+
+TEST_CASE("systemModulePath / moduleMatchesPrearm: offset con basename suelto no casa libs del sistema") {
+  const char* sys = "/apex/com.android.conscrypt/lib64/libcrypto.so";
+  const char* app = "/data/app/~~a==/com.x-y==/lib/arm64/libcrypto.so";
+  CHECK(systemModulePath(sys));
+  CHECK(systemModulePath("/system/lib64/libc.so"));
+  CHECK(systemModulePath("/vendor/lib64/x.so"));
+  CHECK(systemModulePath("/product/lib64/x.so"));
+  CHECK(systemModulePath("/system_ext/lib64/x.so"));
+  CHECK_FALSE(systemModulePath(app));
+  CHECK_FALSE(systemModulePath("/systemx/lib.so"));
+  CHECK_FALSE(moduleMatchesPrearm(sys, "libcrypto.so", true));   // offset/patron: espera a la lib de la app
+  CHECK(moduleMatchesPrearm(app, "libcrypto.so", true));
+  CHECK(moduleMatchesPrearm(sys, "libcrypto.so", false));        // simbolo: como siempre
+  CHECK(moduleMatchesPrearm(sys, "/apex/com.android.conscrypt/lib64/libcrypto.so", true));  // con ruta: explicito
+  CHECK(moduleMatchesPrearm(sys, "conscrypt/lib64/libcrypto.so", true));
+}

@@ -77,6 +77,17 @@ bool moduleMatches(std::string_view path, std::string_view spec) {
   return path.size() >= spec.size() && path.substr(path.size() - spec.size()) == spec;  // con '/': sufijo del path
 }
 
+bool systemModulePath(std::string_view path) {
+  for (std::string_view p : {"/system/", "/apex/", "/vendor/", "/product/", "/system_ext/"})
+    if (path.substr(0, p.size()) == p) return true;
+  return false;
+}
+
+bool moduleMatchesPrearm(std::string_view path, std::string_view spec, bool offsetLoc) {
+  if (!moduleMatches(path, spec)) return false;
+  return !(offsetLoc && spec.find('/') == std::string_view::npos && systemModulePath(path));
+}
+
 bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out) {
   out.clear();
   std::string digits;
