@@ -16,13 +16,13 @@ constexpr int ACC_PUBLIC = 0x0001, ACC_BRIDGE = 0x0040, ACC_NATIVE = 0x0100, ACC
 constexpr int ACC_UNARMABLE = ACC_NATIVE | ACC_ABSTRACT | ACC_BRIDGE | ACC_SYNTHETIC;
 
 // Modos de enumeración de clases.
-enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2 };
+enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2, MODE_DECLARES = 3 };
 
 // Qué enumerar: un modo, un ámbito, una ventana de paginación por índice de clase.
 struct ClassSpec {
   int mode = MODE_IMPLEMENTS;
   std::string name;    // interfaz (MODE_IMPLEMENTS), p. ej. "okhttp3.Interceptor"
-  std::string retSig;  // retorno JNI (MODE_RETURNS), p. ej. "[B"
+  std::string retSig;  // retorno JNI (MODE_RETURNS), p. ej. "[B"; nombre de metodo exacto (MODE_DECLARES)
   bool inApp = false;  // limitar al classloader de la app
   int from = 0;        // índice de clase donde empezar (paginación)
   int limit = 200;     // cuántas clases devolver como máximo
@@ -45,6 +45,9 @@ bool armable(int modifiers);
 // true si la firma JNI de método jniSig declara el retorno want (p. ej. "[B"): casa el tramo tras el ')'.
 bool returnMatches(const std::string& jniSig, const std::string& want);
 
+// true si el metodo (nombre, descriptor) casa con q segun el modo: 1 = retorno JNI, 3 = nombre exacto (un prefijo no casa).
+bool methodMatches(int mode, const std::string& name, const std::string& sig, const std::string& q);
+
 // Candidata para resolver un nombre: firma JNI, access flags y si la define el loader de la app.
 struct ClassCand {
   std::string sig;
@@ -60,7 +63,8 @@ int pickClassByName(const std::vector<ClassCand>& cs, const std::string& dotted,
 // Enumera clases cargadas según spec. `total` = coincidencias en [from, n) (no las previas a from; aunque `out` se corte por limit o
 // presupuesto); `out` = hasta spec.limit clases desde spec.from; `scannedTo` = índice hasta donde se recorrió;
 // `truncated` = se cortó la lista; `err` (si no es null) recibe el aviso si el nombre es ambiguo. SOLO desde el hilo inspector-mem (hace JNI/JVMTI). Verificado en e2e.
-void enumClasses(jvmtiEnv*, JNIEnv*, const ClassSpec&, std::vector<ClassHit>& out, int& total, int& scannedTo, bool& truncated, std::string* err = nullptr);
+void enumClasses(jvmtiEnv*, JNIEnv*, const ClassSpec&, std::vector<ClassHit>& out, int& total, int& scannedTo, bool& truncated, std::string* err = nullptr,
+                  int* nativeSkipped = nullptr);  // nativeSkipped (modo 3): metodos nativos con ese nombre, no armables por breakpoint
 
 // Handler de CMD_CLASSES (0xA4): arma el ClassSpec desde el MemCmd, llama enumClasses y emite MSG_CLASSES.
 void classesEnum(jvmtiEnv*, JNIEnv*, const MemCmd&);

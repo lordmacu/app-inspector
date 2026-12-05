@@ -24,6 +24,10 @@ bool returnMatches(const std::string& jniSig, const std::string& want) {
   return p != std::string::npos && jniSig.compare(p + 1, std::string::npos, want) == 0;
 }
 
+bool methodMatches(int mode, const std::string& name, const std::string& sig, const std::string& q) {
+  return mode == MODE_RETURNS ? returnMatches(sig, q) : mode == MODE_DECLARES && name == q;
+}
+
 namespace {
 
 // Presupuesto en bytes de JSON estimados (hitBytes): el último hit puede pasarse, así una página queda bajo ~20 KB tras classesJson.
@@ -50,18 +54,24 @@ std::vector<std::string> ifacesOf(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
   return out;
 }
 
-// Métodos armables de k cuyo retorno casa con `ret`, con su descriptor JNI completo.
-void methodsReturning(jvmtiEnv* ti, jclass k, const std::string& ret, std::vector<std::pair<std::string, std::string>>& out) {
+// Métodos armables de k que casan con `query` según el modo (methodMatches), con su descriptor JNI completo. Los nativos que casan
+// no se arman (hooks.cpp): se cuentan en *nativeSkipped.
+void methodsMatching(jvmtiEnv* ti, jclass k, int mode, const std::string& query, std::vector<std::pair<std::string, std::string>>& out,
+                     int* nativeSkipped) {
   jint mn = 0;
   jmethodID* ms = nullptr;
   if (ti->GetClassMethods(k, &mn, &ms) != JVMTI_ERROR_NONE || !ms) return;
   for (jint i = 0; i < mn; i++) {
     jint mods = 0;
-    if (ti->GetMethodModifiers(ms[i], &mods) != JVMTI_ERROR_NONE || !armable(mods)) continue;
+    if (ti->GetMethodModifiers(ms[i], &mods) != JVMTI_ERROR_NONE) continue;
+    bool arm = armable(mods);
+    if (!arm && !(nativeSkipped && (mods & ACC_NATIVE))) continue;
     char* nm = nullptr;
     char* sg = nullptr;
-    if (ti->GetMethodName(ms[i], &nm, &sg, nullptr) == JVMTI_ERROR_NONE && nm && sg && returnMatches(sg, ret))
-      out.emplace_back(nm, sg);
+    if (ti->GetMethodName(ms[i], &nm, &sg, nullptr) == JVMTI_ERROR_NONE && nm && sg && methodMatches(mode, nm, sg, query)) {
+      if (arm) out.emplace_back(nm, sg);
+      else (*nativeSkipped)++;
+    }
     if (nm) ti->Deallocate(reinterpret_cast<unsigned char*>(nm));
     if (sg) ti->Deallocate(reinterpret_cast<unsigned char*>(sg));
   }
@@ -126,7 +136,8 @@ int pickClassByName(const std::vector<ClassCand>& cs, const std::string& dotted,
 }
 
 void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<ClassHit>& out, int& total, int& scannedTo,
-                 bool& truncated, std::string* err) {
+                 bool& truncated, std::string* err, int* nativeSkipped) {
+  const bool byMethod = spec.mode == MODE_RETURNS || spec.mode == MODE_DECLARES;
   total = 0;
   scannedTo = spec.from;
   truncated = false;
@@ -134,9 +145,9 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return;
 
-  jobject app = spec.inApp || spec.mode != MODE_RETURNS ? appLoader(ti, jni) : nullptr;
+  jobject app = spec.inApp || !byMethod ? appLoader(ti, jni) : nullptr;
   jobject ifaceG = nullptr;
-  if (spec.mode != MODE_RETURNS) {
+  if (!byMethod) {
     bool ambiguous = false;
     jclass local = resolveByName(ti, jni, app, ks, n, spec.name, spec.mode == MODE_IMPLEMENTS, ambiguous);
     if (ambiguous && err) *err = "ambiguo: varias clases cargadas se llaman " + spec.name.substr(spec.name.find_last_of('.') + 1) + "; usa el nombre completo";
@@ -159,10 +170,10 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     std::vector<std::pair<std::string, std::string>> methods;
     bool keep = false;
     if (!skip) {
-      if (spec.mode != MODE_RETURNS)
+      if (!byMethod)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {
-        methodsReturning(ti, k, spec.retSig, methods);
+        methodsMatching(ti, k, spec.mode, spec.retSig, methods, spec.mode == MODE_DECLARES ? nativeSkipped : nullptr);
         keep = !methods.empty();
       }
     }
@@ -197,7 +208,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
 void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
   if (c.classSig.empty()) {
-    rep.status(6, 0, 0, "falta la interfaz (modo 0) o el tipo de retorno JNI (modo 1)");
+    rep.status(6, 0, 0, "falta la interfaz (modo 0), el tipo de retorno JNI (modo 1), la clase (modo 2) o el nombre del metodo (modo 3)");
     return;
   }
   ClassSpec spec;
@@ -205,7 +216,7 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   spec.inApp = c.all != 0;
   spec.from = static_cast<int>(std::min<uint32_t>(c.from, 0x7fffffff));
   spec.limit = std::clamp<int>(c.max ? static_cast<int>(c.max) : 200, 1, 500);
-  if (spec.mode != MODE_RETURNS)
+  if (spec.mode != MODE_RETURNS && spec.mode != MODE_DECLARES)
     spec.name = c.classSig;
   else
     spec.retSig = c.classSig;
@@ -214,7 +225,8 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   int total = 0, scannedTo = 0;
   bool truncated = false;
   std::string err;
-  enumClasses(ti, jni, spec, hits, total, scannedTo, truncated, &err);
+  int nativeSkipped = 0;
+  enumClasses(ti, jni, spec, hits, total, scannedTo, truncated, &err, &nativeSkipped);
   if (!err.empty()) {
     rep.status(6, 0, 0, err);
     return;
@@ -239,6 +251,7 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
       w.str(m.second);
     }
   }
+  if (spec.mode == MODE_DECLARES) w.u32(static_cast<uint32_t>(nativeSkipped));  // cola opcional (solo modo 3): nativos no armables
   w.end();
   rep.final(f);
 }

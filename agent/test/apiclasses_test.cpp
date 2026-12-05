@@ -63,3 +63,13 @@ TEST_CASE("pickClassByName: con onlyIface la exacta tambien debe ser interfaz an
   // assignable acepta cualquiera y prefiere la de la app
   CHECK(pickClassByName(cs, "com.v.I", false, amb) == 1);
 }
+
+TEST_CASE("methodMatches: retorno (modo 1) y nombre exacto (modo 3)") {
+  CHECK(methodMatches(MODE_RETURNS, "a", "(I)[B", "[B"));
+  CHECK_FALSE(methodMatches(MODE_RETURNS, "[B", "(I)V", "[B"));
+  CHECK(methodMatches(MODE_DECLARES, "mkSumStrings", "(Ljava/lang/String;Ljava/lang/String;)J", "mkSumStrings"));
+  CHECK(methodMatches(MODE_DECLARES, "mkSumStrings", "()V", "mkSumStrings"));  // sin argumentos tambien
+  CHECK_FALSE(methodMatches(MODE_DECLARES, "mkSumStringsX", "()V", "mkSumStrings"));  // un prefijo no casa
+  CHECK_FALSE(methodMatches(MODE_DECLARES, "kSumStrings", "()V", "mkSumStrings"));
+  CHECK_FALSE(methodMatches(MODE_IMPLEMENTS, "a", "()V", "a"));
+}
