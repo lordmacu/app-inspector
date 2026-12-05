@@ -44,9 +44,17 @@ export function compact(result) {
     if (!b.owner || b.key === null) break;
     b.owner[b.key] = b.owner[b.key].slice(0, Math.floor(b.len / 2));
     if (isObj) r.truncated = true;
-    // `next` se pagina con --after <seq>: si recortamos la página, la siguiente empieza tras el último evento conservado
-    const last = b.owner[b.key].at(-1)?.seq;
-    if (typeof last === 'number' && 'next' in b.owner) b.owner.next = last;
+    // al recortar la página, el cursor pasa al último ítem conservado, solo con un campo de su misma unidad:
+    // next (trace/events/history = seq; capturas y red = id) y scannedTo de state search (= seq de la fila escaneada)
+    const o = b.owner, kept = o[b.key].at(-1);
+    const last = kept?.seq ?? kept?.id;
+    if ('truncated' in o) o.truncated = true;
+    if ('next' in o && typeof last === 'number') { o.next = last; if (typeof o.count === 'number') o.count = o[b.key].length; }
+    if ('scannedTo' in o) {
+      // heap-text: scannedTo cuenta objetos del heap y no equivale a ningún campo de los hits: no se puede reanudar tras recortar
+      if (typeof kept?.seq === 'number') o.scannedTo = kept.seq;
+      else { delete o.scannedTo; o.hint = 'respuesta recortada: faltan coincidencias y no se puede reanudar desde un punto; repite con un texto más específico'; }
+    }
   }
   if (size(r) <= LIMITS.maxResponseBytes) return r;
   // sin listas que recortar: se corta el JSON por bytes hasta que el envoltorio (con sus escapes) quepa
