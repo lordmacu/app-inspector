@@ -780,6 +780,15 @@ class DaemonLogicTest {
      * app no puede leer). Se verifica cp→nativeLibDir + chcon(contexto hermano) + ln -s en el data dir + chcon -h al
      * contexto del data dir + attach por el symlink + rm de ambos tras la espera del socket.
      */
+    @Test fun lateAttachRetriesTheDebuggableRestoreAndReportsIfItStaysOn() {
+        var fails = 1
+        val sh = physical("0", over = { if (it == listOf("resetprop", "ro.debuggable", "0")) ShellResult(if (fails-- > 0) 1 else 0, "") else null })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))  // 2º intento restaura
+        assertEquals(2, sh.cmds.count { it == listOf("resetprop", "ro.debuggable", "0") })
+        val stuck = physical("0", over = { if (it == listOf("resetprop", "ro.debuggable", "0")) ShellResult(1, "") else null })
+        assertTrue(daemon(stuck, registry(), setOf("com.x")).handle("launch com.x 1", 10213).startsWith("err ro.debuggable"))
+    }
+
     @Test fun physicalStagesInNativeLibDirAndAttachesViaCleanSymlink() {
         val ctx = "u:object_r:apk_data_file:s0"
         val dataCtx = "u:object_r:app_data_file:s0:c246,c257,c512,c768"

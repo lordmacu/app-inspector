@@ -387,6 +387,7 @@ class InspectorDaemon(
             stageLink(staged, link, libDir, agentPath, dataDir).let { if (it.isNotEmpty()) return it }
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
             // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.
+            var restored = true
             val attach = synchronized(lock) {
                 val read = shell.run("getprop", "ro.debuggable")
                 val toggled = read.code == 0 && read.out.trim() == "0"
@@ -394,9 +395,11 @@ class InspectorDaemon(
                 try {
                     shell.run("cmd", "activity", "attach-agent", "$pid", "$link=$opts")
                 } finally {
-                    if (toggled) shell.run("resetprop", "ro.debuggable", "0")
+                    // ro.debuggable=1 olvidado hace depurable todo el sistema (y el siguiente launch elegiría bind-attach)
+                    if (toggled) restored = (1..3).any { shell.run("resetprop", "ro.debuggable", "0").code == 0 }
                 }
             }
+            if (!restored) return "err ro.debuggable quedó en 1 (resetprop falló): restáuralo con su -c 'resetprop ro.debuggable 0'"
             if (attach.code != 0 || StealthLaunch.amRefused(attach.out)) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
             return waitSocket(pid)  // antes de borrar el .so (ver finally)
         } finally {
