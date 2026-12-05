@@ -124,6 +124,19 @@ try {
         $ok4 = ($names2.Count -gt 0 -and $overlap.Count -eq 0)
     }
     $res['(4) paginacion: --from scannedTo trae pagina 2 no vacia y disjunta'] = $ok4
+
+    # (5) --annotated Firma --in-app: la fixture (api/Firmada.kt) lleva @Firma("X-Sign") en clase, campo, metodo y parametro.
+    $jn = Json (Show 'classes --annotated Firma --in-app' (CtlJsonWait @('classes', $pkg, '--annotated', 'Firma', '--in-app')))
+    $fc = @($jn.classes | Where-Object { $_.class -eq 'Lcom/lordmacu/fixture/api/Firmada;' })
+    $kinds = @($fc.annotations | ForEach-Object { $_.kind }) | Sort-Object
+    $res['(5) --annotated Firma: salen las 4 (class, field, method, parameter) con el valor X-Sign'] = ($fc.Count -eq 1 -and ($kinds -join ',') -eq 'class,field,method,parameter' -and @($fc.annotations | Where-Object { $_.text -notmatch 'X-Sign' }).Count -eq 0)
+    $res['(5b) --annotated Firma: methods trae firmar(String) para usarlo en capture'] = ($fc.Count -eq 1 -and @($fc.methods | Where-Object { $_.name -eq 'firmar' }).Count -eq 1)
+    $jk = Json (Show 'classes --annotated . --in-app (cualquier anotacion; busca @Keep; ctl.ps1 no deja pasar *)' (CtlJsonWait @('classes', $pkg, '--annotated', '.', '--in-app', '--max', '500')))
+    $keepSeen = @($jk.classes | ForEach-Object { $_.annotations } | Where-Object { $_.text -match 'androidx.annotation.Keep' }).Count
+    Write-Host "RESULTADO @Keep (retencion CLASS) por reflexion en release: apariciones = $keepSeen (esperado 0)"
+    Write-Host ("RESULTADO anotaciones de la fixture con '.': " + (@($jk.classes | ForEach-Object { $_.annotations }).Count) + " en " + @($jk.classes).Count + " clases")
+    $sinInApp = Ctl @('classes', $pkg, '--annotated', 'Firma')
+    $res['(5c) --annotated sin --in-app: error de uso'] = ($sinInApp -match 'in-app')
 }
 catch { Write-Host "ERROR: $_"; $res['Sin errores del script'] = $false }
 finally {

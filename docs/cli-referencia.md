@@ -536,6 +536,7 @@ modules <pkg>                                              # .so cargados: name,
 native-read <pkg> <módulo+0xOFF | 0xADDR> <len>            # leer bytes (len 1..65536)
 native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC (= scannedTo previo)]   # buscar hex/texto (1..256 B)
 classes <pkg> --assignable-to <clase|interfaz> [--in-app] [--from n] [--max n]   # clases cargadas asignables (subclases transitivas, sin la propia); alternativas excluyentes: --implements <interfaz> | --returns <retorno JNI>
+classes <pkg> --annotated <tipo de anotación (subcadena)> --in-app [--from n] [--max n]   # clases del loader de la app con esa anotación en clase, método, campo o parámetro (p. ej. retrofit2.http. o SerializedName); salida annotations:[{member, kind class|method|field|parameter, text}] por clase, y en methods los métodos anotados. Solo retención RUNTIME; por reflexión: carga las clases de anotación (sin su inicializador). tools/ctl.ps1 no deja pasar `*` (usa `.` para cualquiera)
 ```
 
 En `native-read` y `native-find --module`, el `<módulo>` es el basename (`libfoo.so`) o una **ruta parcial con `/`** (`conscrypt/lib64/libcrypto.so`) para desambiguar dos del mismo nombre; con `/` casa por sufijo de la ruta completa (que ves en `modules`).

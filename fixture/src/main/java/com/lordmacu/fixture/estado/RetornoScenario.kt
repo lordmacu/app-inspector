@@ -26,6 +26,9 @@ object RetornoScenario {
         val repo = Repo(); retenido = repo
         var last = ""; var bytes = 0
         repeat(n) { i -> last = repo.cargar(i); bytes += repo.leerBytes(i).size }
+        // Carga las clases anotadas de api/Firmada.kt (e2e de `classes --annotated`)
+        val fm = com.lordmacu.fixture.api.Firmada(); fm.campo = "c"
+        bytes += fm.firmar("d").length + com.lordmacu.fixture.api.ConKeep().hola().length
         log("estado retorno cargar=$last bytes=$bytes")
         log("estado retorno listo")
     }
