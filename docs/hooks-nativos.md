@@ -13,13 +13,22 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
   - **patrón de bytes** hexadecimales (1..64 bytes, p. ej. `0400001e`): se escanean las regiones **ejecutables** (`x`) del `<módulo>` en `/proc/self/maps` y se engancha donde casa.
   - **`0xADDR`**: dirección absoluta (debe caer en una región ejecutable).
   - **`+0xOFF`**: offset sobre la base de carga del `<módulo>`.
-- `--dump` = qué registros volcar y cuántos bytes derefear de cada uno: `reg:bytes` separados por coma, p. ej. `x0:32,x1:16` (deref tope **256 B** por registro; `x0` sin `:n` vuelca solo el valor del registro). Sin `--dump` se vuelcan `x0..x7` sin deref.
+- `--dump` = qué registros volcar y qué leer de cada uno. Sin `--dump` se vuelcan `x0..x7` sin deref. Gramática (separados por coma; la fuente es `parseDumpSpec` en `agent/src/nativehookspec.cpp`):
+  - `REG`: solo el valor del registro. `REG` = `x0..x7` (inline) o `x0..x30`, `sp`, `pc` (inline y `--hw`).
+  - `REG:bytes`: valor + `bytes` leídos en la dirección que contiene el registro.
+  - `REG->+OFF[->+OFF...]:bytes`: deref encadenado. Cada `->+OFF` lee 8 bytes en (valor actual + OFF) y ese puntero pasa a ser el valor; `:bytes` lee en el valor tras el último salto. `OFF` es `+0xHEX` o `+N` decimal; máx. **4 saltos**; con flechas `:bytes` es obligatorio.
+  - Ejemplos: `x0:32,x1:16` · `x2->+0xc10:256` (lee el puntero en `[x2+0xc10]` y vuelca 256 B de ahí) · `x1->+0x8->+0x10:64` (dos saltos) · `x0:256,x24` (deref de x0 y el escalar de x24).
+  - **Ref JNI a `byte[]`:** el registro (p. ej. `x2` en una función `JNIEnv*, jobject, jbyteArray`) lleva una ref, no el puntero a los datos. Apunta la cadena al puntero crudo del array con los saltos que correspondan a tu runtime (`x2->+OFF:64`, con `OFF` el desplazamiento del puntero de datos dentro del objeto). Si la cadena no basta, un helper de jarray / `GetByteArrayElements` queda como posible Ronda 5.
+  - **Topes:** `bytes` 1..**8192** por deref; el evento completo ≤ **16 KiB**. Los escalares de todos los registros se reservan primero; lo que no cabe de un deref se recorta y acaba en `...+N]` (N = bytes omitidos). El MCP ya no recorta el texto de los eventos `nhook` a 512 caracteres (sí el tope total de la respuesta, ~24 KB).
+  - **Se resuelve dentro del gancho**, antes de cualquier GC y sin `native_read` externo. Un salto o lectura a memoria no mapeada sale como `=[?]` y no se sigue.
+  - **Nombre del evento:** cada armado de una ranura estrena id de cable y, con `--dump`, el gancho se llama `nhook#N <desc> [<dump>]` (p. ej. `nhook#0 libx.so+0x1f0 [x2->+0xc10:256]`); un evento del armado anterior conserva su nombre viejo y no se mezcla con la config nueva.
+  - **PowerShell:** cita el valor (`--dump 'x0:256,x24'`) o la coma lo parte en dos argumentos. Por `tools/ctl.ps1` el `--dump` viaja codificado `%XX` (por el `>` de la flecha).
 - `--max-hits` (por defecto 1): si el patrón casa en **más** de `n` sitios, **no** engancha y responde cuántas coincidencias hay (ambiguo); afina el patrón o sube `--max-hits`.
 - Devuelve `{sessionId, id, address:"0x..", where:"módulo+0xoff", category:"nhook"}`. `id` es la ranura (0..7).
 
 ### `native-hook list` — ver los ganchos
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> list` · **MCP:** `inspector_native_hook({ pkg, action:"list" })`
-- Devuelve `{sessionId, hooks:[{id, address, where, dump, hits}]}` (`hits` = disparos acumulados).
+- Devuelve `{sessionId, hooks:[{id, address, where, dump, hits}]}` (`hits` = disparos acumulados; `dump` con sus saltos tal como se pidió, p. ej. `x2->+0xc10:256`).
 
 ### `native-hook clear` — desenganchar
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> clear <id|all>` · **MCP:** `inspector_native_hook({ pkg, action:"clear", id })`
@@ -52,7 +61,7 @@ El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `ma
 
 - Hasta **8** ganchos nativos a la vez (ranuras estáticas). *shortcut: máx 8 hooks nativos a la vez; subir `kNhookSlots` si hace falta.*
 - `set` está detrás del permiso **«Permitir intervenir»** del paquete (reusa la compuerta de la fase 7: parchea código de la app → es intervención). Actívalo con `iv <pkg> allow on` **y relanza la app** (el permiso se escribe en el arranque). `list`/`clear` no requieren el permiso. El agente lo re-enfuerza (responde "no permitido" sin el permiso), no solo la PC.
-- Validaciones: patrón 1..64 B, deref ≤ 256 B por registro, ≤ 8 ranuras, la dirección debe caer en una región ejecutable.
+- Validaciones: patrón 1..64 B, deref ≤ 8192 B por registro (máx. 4 saltos), ≤ 8 ranuras, la dirección debe caer en una región ejecutable.
 
 ## Ejemplo: capturar una clave AES de BoringSSL
 

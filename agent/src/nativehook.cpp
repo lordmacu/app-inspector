@@ -346,15 +346,7 @@ void nativeHookList(const MemCmd& c) {
     w.u16(static_cast<uint16_t>(i));
     w.u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(s.addr)));
     w.str(s.desc);
-    std::string dump;
-    for (const DumpReg& dr : s.dump) {
-      if (!dump.empty()) dump.push_back(',');
-      char b[16];
-      if (dr.reg == 31) std::snprintf(b, sizeof b, "sp:%u", dr.bytes);
-      else if (dr.reg == 32) std::snprintf(b, sizeof b, "pc:%u", dr.bytes);
-      else std::snprintf(b, sizeof b, "x%u:%u", dr.reg, dr.bytes);
-      dump += b;
-    }
+    std::string dump = formatDumpSpec(s.dump);
     w.str(dump);
     uint64_t hits = s.hits.load(std::memory_order_relaxed);
     if (s.kind == SlotKind::Hw)

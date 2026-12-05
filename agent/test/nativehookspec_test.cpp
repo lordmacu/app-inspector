@@ -261,3 +261,13 @@ TEST_CASE("nhookWireId: re-armar una ranura cambia su id de cable; la ranura se 
       CHECK(nhookWireId(slot, arm + 1) != id);
     }
 }
+
+TEST_CASE("formatDumpSpec: list muestra el dump con sus saltos tal como se pidio") {
+  const char* casos[] = {"x2->+0xc10:256", "x0:256,x24", "x1->+0x8->+0x10:64,sp,pc:16", "x3"};
+  for (const char* s : casos) {
+    std::vector<DumpReg> spec;
+    std::string err;
+    REQUIRE(parseDumpSpec(s, spec, err, kNhookMaxRegHw));
+    CHECK(formatDumpSpec(spec) == s);
+  }
+}

@@ -83,6 +83,20 @@ bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out) {
   return true;
 }
 
+std::string formatDumpSpec(const std::vector<DumpReg>& spec) {
+  std::string out;
+  for (const DumpReg& dr : spec) {
+    if (!out.empty()) out.push_back(',');
+    char b[32];
+    if (dr.reg == 31) out += "sp";
+    else if (dr.reg == 32) out += "pc";
+    else { std::snprintf(b, sizeof b, "x%u", dr.reg); out += b; }
+    for (int64_t h : dr.hops) { std::snprintf(b, sizeof b, "->+0x%llx", static_cast<unsigned long long>(h)); out += b; }
+    if (dr.bytes) { std::snprintf(b, sizeof b, ":%u", dr.bytes); out += b; }
+  }
+  return out;
+}
+
 bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg) {
   out.clear();
   err.clear();
