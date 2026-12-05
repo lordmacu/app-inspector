@@ -1,6 +1,7 @@
 #include "launchcfg.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 namespace insp {
 
@@ -14,7 +15,59 @@ std::string_view trim(std::string_view v) {
   return v;
 }
 
+// Parte v por '|' en a lo sumo max campos (el ultimo se queda con el resto).
+std::vector<std::string_view> splitBar(std::string_view v, size_t max) {
+  std::vector<std::string_view> out;
+  while (out.size() + 1 < max) {
+    size_t p = v.find('|');
+    if (p == std::string_view::npos) break;
+    out.push_back(v.substr(0, p));
+    v.remove_prefix(p + 1);
+  }
+  out.push_back(v);
+  return out;
+}
+
+// Entero decimal completo dentro de [lo, hi].
+bool num(std::string_view s, long lo, long hi, long& out) {
+  if (s.empty() || s.size() > 11) return false;
+  std::string t(s);
+  char* end = nullptr;
+  long n = std::strtol(t.c_str(), &end, 10);
+  if (!end || *end || n < lo || n > hi) return false;
+  out = n;
+  return true;
+}
+
 }  // namespace
+
+bool parseNhookLine(std::string_view v, NhookLine& out) {
+  auto f = splitBar(v, 5);
+  long hw = 0, mh = 0;
+  if (f.size() != 5 || f[0].empty() || f[1].empty() || !num(f[3], 0, 1, hw) || !num(f[4], 1, 65535, mh)) return false;
+  out.module = std::string(f[0]);
+  out.loc = std::string(f[1]);
+  out.dump = std::string(f[2]);
+  out.hw = hw == 1;
+  out.maxHits = static_cast<uint16_t>(mh);
+  return true;
+}
+
+bool parseBpLine(std::string_view v, BpLine& out) {
+  auto f = splitBar(v, 7);
+  long line = 0, flags = 0, to = 0;
+  if (f.size() != 7 || f[0].size() < 3 || f[0].front() != 'L' || f[0].back() != ';' || f[1].empty() || f[2].empty() ||
+      !num(f[3], -1, 0x7FFFFFFF, line) || !num(f[4], 0, 3, flags) || !num(f[5], 0, 600000, to))
+    return false;
+  out.classSig = std::string(f[0]);
+  out.method = std::string(f[1]);
+  out.sig = std::string(f[2]);
+  out.line = static_cast<int32_t>(line);
+  out.flags = static_cast<uint8_t>(flags);
+  out.timeoutMs = static_cast<uint32_t>(to);
+  out.cond = std::string(f[6]);
+  return true;
+}
 
 LaunchConfig parseLaunchConfig(std::string_view text) {
   LaunchConfig c;

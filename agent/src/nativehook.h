@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "memwire.h"
 #include "nativehookspec.h"
@@ -13,6 +14,11 @@ namespace insp {
 void nativeHookSet(const MemCmd& c);
 void nativeHookClear(const MemCmd& c);
 void nativeHookList(const MemCmd& c);
+
+// Pre-armados del cfg (lineas `nhook`, solo con allow intervene): VMInit los encola y prueba; inspector-scan reintenta tras
+// cada carga de librerias los que esperan su modulo. Se arman con el mismo camino que SET (sin respuesta: van al log).
+void nativeHookPrearm(const std::vector<std::string>& lines);
+void nativeHookPrearmTry();  // barato si no queda ninguno (una carga atomica)
 
 // Ranuras ocupadas (compuerta de emision: no se emiten HOOK si no hay ganchos instalados).
 size_t nativeHookInstalled() noexcept;

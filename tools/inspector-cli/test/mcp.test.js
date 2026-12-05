@@ -559,7 +559,7 @@ test('esquemas zod con los límites del servidor: bp depth, ids, trace include, 
   const c = await connect();
   const bad = async (name, args) => { let r; try { r = await c.callTool({ name, arguments: { pkg: PKG, ...args } }); } catch { return true; } return r.isError === true; };
   assert.ok(await bad('inspector_breakpoint', { action: 'frame', parkId: 1, depth: 256 }));
-  assert.ok(await bad('inspector_breakpoint', { action: 'clear', id: 65535 }));
+  assert.ok(await bad('inspector_breakpoint', { action: 'clear', id: 65536 }));
   assert.ok(await bad('inspector_rule', { kind: 'value', action: 'clear', id: 65535 }));
   assert.ok(await bad('inspector_trace', { session: 1, include: Array(9).fill('a.b') }));
   assert.ok(await bad('inspector_trace', { session: 1, include: ['a b'] }));

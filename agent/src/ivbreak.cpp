@@ -18,6 +18,7 @@
 #include "ivcond.h"
 #include "ivstate.h"
 #include "ivvalue.h"
+#include "launchcfg.h"     // BpLine (pre-armados)
 #include "lines.h"
 #include "memwire.h"     // writeReplyStatus
 #include "park.h"
@@ -401,7 +402,15 @@ void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, u
   int blockedSecs = 0;
   bool warned = false;
   auto nowMs = [] { return nowNs() / 1000000; };
-  auto every1s = [&] { if (!isMain) watchdogMain(ti, bpId, blockedSecs, warned); };
+  auto every1s = [&] {
+    // Pausa sin cliente (p. ej. un pre-armado en el arranque): IV_PARKED se descarto; al conectar uno se le repite, con el plazo que queda.
+    if (uint64_t g2 = emitterClientGen(); g2 != gen) {
+      gen = g2;
+      uint64_t spent = (nowNs() - t0) / 1000000;
+      emitParked(ti, jni, th, parkId, bpId, reason, spent < timeoutMs ? static_cast<uint32_t>(timeoutMs - spent) : 0, gen);
+    }
+    if (!isMain) watchdogMain(ti, bpId, blockedSecs, warned);
+  };
   auto serve = [&](const IvCmd& c) {
     if (c.type == CMD_IV_INSPECT) {
       emitFrame(ti, jni, th, c.reqId, parkId, c.depth, gen);
@@ -438,7 +447,27 @@ void ivBreakInit(JavaVM* vm, jvmtiEnv* ti, bool canStep, jthread mainThread) {
   ivRegisterPart(IvPartKind::Parked, IvPart{ivParkedCount, ivParkedClearAll});
 }
 
-IvReply ivBreakSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
+namespace {
+
+// El metodo name+sig declarado en k (nullptr si no esta).
+jmethodID methodIn(jvmtiEnv* ti, jclass k, const std::string& name, const std::string& sig) {
+  jmethodID m = nullptr;
+  jint nm = 0;
+  jmethodID* ms = nullptr;
+  if (ti->GetClassMethods(k, &nm, &ms) == JVMTI_ERROR_NONE && ms) {
+    for (jint j = 0; j < nm && !m; j++) {
+      char *mn = nullptr, *mg = nullptr;
+      if (ti->GetMethodName(ms[j], &mn, &mg, nullptr) == JVMTI_ERROR_NONE && mn && mg && name == mn && sig == mg) m = ms[j];
+      dealloc(ti, mn);
+      dealloc(ti, mg);
+    }
+    dealloc(ti, ms);
+  }
+  return m;
+}
+
+// IV_BP_SET. only: la clase ya resuelta (ClassPrepare de un pre-armado); nullptr = buscarla entre las cargadas y preparadas.
+IvReply breakSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c, jclass only) {
   IvReply rep;
   auto fail = [&](uint8_t st, std::string msg) { rep.status = st; rep.msg = std::move(msg); return rep; };
   auto bad = [](const std::string& s) { return !validUtf8(s) || s.find('\0') != std::string::npos; };
@@ -455,29 +484,18 @@ IvReply ivBreakSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
   if (!cond.empty && !cond.origin.isThis && static_cast<size_t>(cond.origin.argIndex) >= params.size())
     return fail(6, "condición: el método no tiene el argumento " + std::to_string(cond.origin.argIndex));
 
-  // La clase ya cargada y preparada (los puntos de parada no esperan a ClassPrepare).
-  jmethodID m = nullptr;
+  // La clase ya cargada y preparada (un SET en vivo no espera a ClassPrepare; los pre-armados si, ver ivBreakOnClassPrepare).
+  jmethodID m = only ? methodIn(ti, only, c.method, c.sig) : nullptr;
   jint mods = 0;
   jint nc = 0;
   jclass* ks = nullptr;
-  if (ti->GetLoadedClasses(&nc, &ks) == JVMTI_ERROR_NONE && ks) {
-    for (jint i = 0; i < nc && !m; i++) {
+  if (!only && ti->GetLoadedClasses(&nc, &ks) == JVMTI_ERROR_NONE && ks) {
+    for (jint i = 0; i < nc; i++) {
       jint cs = 0;
       char* sig = nullptr;
-      if (ti->GetClassStatus(ks[i], &cs) == JVMTI_ERROR_NONE && (cs & JVMTI_CLASS_STATUS_PREPARED) &&
-          ti->GetClassSignature(ks[i], &sig, nullptr) == JVMTI_ERROR_NONE && sig && c.classSig == sig) {
-        jint nm = 0;
-        jmethodID* ms = nullptr;
-        if (ti->GetClassMethods(ks[i], &nm, &ms) == JVMTI_ERROR_NONE && ms) {
-          for (jint j = 0; j < nm && !m; j++) {
-            char *mn = nullptr, *mg = nullptr;
-            if (ti->GetMethodName(ms[j], &mn, &mg, nullptr) == JVMTI_ERROR_NONE && mn && mg && c.method == mn && c.sig == mg) m = ms[j];
-            dealloc(ti, mn);
-            dealloc(ti, mg);
-          }
-          dealloc(ti, ms);
-        }
-      }
+      if (!m && ti->GetClassStatus(ks[i], &cs) == JVMTI_ERROR_NONE && (cs & JVMTI_CLASS_STATUS_PREPARED) &&
+          ti->GetClassSignature(ks[i], &sig, nullptr) == JVMTI_ERROR_NONE && sig && c.classSig == sig)
+        m = methodIn(ti, ks[i], c.method, c.sig);
       dealloc(ti, sig);
       jni->DeleteLocalRef(ks[i]);
     }
@@ -536,8 +554,67 @@ IvReply ivBreakSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) {
   return rep;
 }
 
+// Pre-armados del cfg (`bp`, Ronda 5) cuya clase aun no se preparo. Nunca se toma con gBpMu tomado (breakSet toma gBpMu).
+std::mutex gPendBpMu;
+std::vector<IvCmd> gPendBp;
+std::atomic<int> gPendBpN{0};
+
+void dropPendingBp(uint16_t id, bool all) {
+  std::lock_guard<std::mutex> g(gPendBpMu);
+  for (size_t i = 0; i < gPendBp.size();)
+    if (all || gPendBp[i].id == id) gPendBp.erase(gPendBp.begin() + static_cast<std::ptrdiff_t>(i));
+    else i++;
+  gPendBpN.store(static_cast<int>(gPendBp.size()), std::memory_order_release);
+}
+
+}  // namespace
+
+IvReply ivBreakSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c) { return breakSet(ti, jni, c, nullptr); }
+
+void ivBreakPrearm(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines) {
+  for (size_t i = 0; i < lines.size(); i++) {
+    BpLine b;
+    if (!parseBpLine(lines[i], b)) { BLOG("bp pre-armado #%zu: linea invalida", i); continue; }
+    IvCmd c;
+    c.type = CMD_IV_BP_SET;
+    c.id = prearmBpId(i);  // el Inspector calcula el mismo id con el indice de la linea
+    c.classSig = std::move(b.classSig); c.method = std::move(b.method); c.sig = std::move(b.sig); c.cond = std::move(b.cond);
+    c.line = b.line; c.flags = b.flags; c.timeoutMs = b.timeoutMs;
+    IvReply r = breakSet(ti, jni, c, nullptr);
+    if (jni->ExceptionCheck()) jni->ExceptionClear();
+    BLOG("bp pre-armado %u %s.%s%s: %s", c.id, c.classSig.c_str(), c.method.c_str(), c.sig.c_str(),
+         r.status == 0 ? "instalado" : r.status == 3 ? "espera a que se prepare la clase" : r.msg.c_str());
+    if (r.status != 3) continue;
+    std::lock_guard<std::mutex> g(gPendBpMu);
+    gPendBp.push_back(std::move(c));
+    gPendBpN.store(static_cast<int>(gPendBp.size()), std::memory_order_release);
+  }
+}
+
+void ivBreakOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
+  if (gPendBpN.load(std::memory_order_acquire) <= 0) return;
+  char* sig = nullptr;
+  if (ti->GetClassSignature(k, &sig, nullptr) != JVMTI_ERROR_NONE || !sig) { dealloc(ti, sig); return; }
+  std::vector<IvCmd> now;
+  {
+    std::lock_guard<std::mutex> g(gPendBpMu);
+    for (size_t i = 0; i < gPendBp.size();)
+      if (gPendBp[i].classSig == sig) { now.push_back(std::move(gPendBp[i])); gPendBp.erase(gPendBp.begin() + static_cast<std::ptrdiff_t>(i)); }
+      else i++;
+    gPendBpN.store(static_cast<int>(gPendBp.size()), std::memory_order_release);
+  }
+  dealloc(ti, sig);
+  for (const IvCmd& c : now) {
+    IvReply r = breakSet(ti, jni, c, k);
+    if (jni->ExceptionCheck()) jni->ExceptionClear();
+    BLOG("bp pre-armado %u %s.%s%s al preparar la clase: %s", c.id, c.classSig.c_str(), c.method.c_str(), c.sig.c_str(),
+         r.status == 0 ? "instalado" : r.msg.c_str());
+  }
+}
+
 IvReply ivBreakClear(jvmtiEnv*, uint16_t id) {
   IvReply rep;
+  dropPendingBp(id, false);  // un pre-armado que aun espera su clase tambien se quita
   std::lock_guard<std::mutex> g(gBpMu);
   int i = bpSlotOf(id);
   if (i >= 0) dropBp(static_cast<size_t>(i));
@@ -641,6 +718,7 @@ size_t ivStepCount() {
 size_t ivParkedCount() { return static_cast<size_t>(parkActive()); }
 
 void ivBreakClearAll(jvmtiEnv*, uint8_t) {
+  dropPendingBp(0, true);
   std::lock_guard<std::mutex> g(gBpMu);
   for (size_t i = 0; i < kMaxBreaks; i++) dropBp(i);
 }

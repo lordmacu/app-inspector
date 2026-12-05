@@ -19,6 +19,7 @@
 #include "elfsym.h"
 #include "emitter.h"
 #include "hooks.h"
+#include "launchcfg.h"
 #include "memthread.h"
 #include "nativehookhw.h"
 #include "nativehookspec.h"
@@ -236,110 +237,144 @@ bool clearSlot(int i) {
 
 }  // namespace
 
-void nativeHookSet(const MemCmd& c) {
-  MemReply rep(c.gen, c.reqId);
+namespace {
+
+// Resultado de armar un gancho: lo que SET contesta (status, a, mensaje) y si fallo solo porque el modulo aun no carga
+// (los pre-armados del cfg se reintentan en ese caso).
+struct ArmResult {
+  uint8_t st = 0;
+  uint32_t a = 0;
+  std::string msg;
+  bool notLoaded = false;
+};
+
+ArmResult armOne(const std::string& module, const std::string& pattern, const std::string& dumpSpec, bool hw, uint16_t maxHits) {
+  auto fail = [](uint8_t st, std::string msg, uint32_t a = 0) { return ArmResult{st, a, std::move(msg), false}; };
+  auto unloaded = [](std::string msg) { return ArmResult{3, 0, std::move(msg), true}; };
   std::vector<DumpReg> dump;
   std::string err;
-  if (!parseDumpSpec(c.dumpSpec, dump, err, kNhookMaxRegHw)) { rep.status(6, 0, 0, "dump inválido: " + err); return; }
-  NhookLoc loc = parseLoc(c.pattern);
-  if (!loc.ok) { rep.status(6, 0, 0, loc.err); return; }
+  if (!parseDumpSpec(dumpSpec, dump, err, kNhookMaxRegHw)) return fail(6, "dump inválido: " + err);
+  NhookLoc loc = parseLoc(pattern);
+  if (!loc.ok) return fail(6, loc.err);
   std::string maps = readMaps();
-  uint16_t maxHits = c.top ? c.top : 1;
 
   uint64_t addr = 0;
   if (loc.kind == NhookLocKind::Pattern) {
-    if (c.classSig.empty()) { rep.status(6, 0, 0, "indica el módulo para buscar el patrón"); return; }
-    if (execRegionsInRanges(maps, moduleRanges(c.classSig)).empty()) {
-      rep.status(3, 0, 0, "el módulo " + c.classSig + " no tiene regiones ejecutables mapeadas (¿no está cargado?)");
-      return;
-    }
-    std::vector<uint64_t> hits = scanPattern(maps, c.classSig, loc.pattern);
-    if (hits.empty()) { rep.status(3, 0, 0, "el patrón no aparece en las regiones ejecutables de " + c.classSig); return; }
-    if (hits.size() > maxHits) {
-      rep.status(ST_AMBIGUOUS, static_cast<uint32_t>(hits.size()), 0,
-                 "patrón ambiguo: " + std::to_string(hits.size()) + " coincidencias (sube --max-hits o afina el patrón)");
-      return;
-    }
+    if (module.empty()) return fail(6, "indica el módulo para buscar el patrón");
+    if (execRegionsInRanges(maps, moduleRanges(module)).empty())
+      return unloaded("el módulo " + module + " no tiene regiones ejecutables mapeadas (¿no está cargado?)");
+    std::vector<uint64_t> hits = scanPattern(maps, module, loc.pattern);
+    if (hits.empty()) return fail(3, "el patrón no aparece en las regiones ejecutables de " + module);
+    if (hits.size() > maxHits)
+      return fail(ST_AMBIGUOUS, "patrón ambiguo: " + std::to_string(hits.size()) + " coincidencias (sube --max-hits o afina el patrón)",
+                  static_cast<uint32_t>(hits.size()));
     addr = hits.front();
   } else if (loc.kind == NhookLocKind::Symbol) {
-    if (c.classSig.empty()) { rep.status(6, 0, 0, "indica el módulo que exporta " + loc.symbol); return; }
-    ModuleSym m = elfModuleSymbol(c.classSig.c_str(), loc.symbol.c_str());
-    if (m.mods == 0) { rep.status(3, 0, 0, "el módulo " + c.classSig + " no está cargado"); return; }
+    if (module.empty()) return fail(6, "indica el módulo que exporta " + loc.symbol);
+    ModuleSym m = elfModuleSymbol(module.c_str(), loc.symbol.c_str());
+    if (m.mods == 0) return unloaded("el módulo " + module + " no está cargado");
     if (m.addrs.empty() && m.ifunc) {  // memcpy & cía.: el .dynsym da el resolver; dlsym da la implementación elegida
       uint64_t a = reinterpret_cast<uintptr_t>(dlsym(RTLD_DEFAULT, loc.symbol.c_str()));
-      for (auto [lo, hi] : moduleRanges(c.classSig))
+      for (auto [lo, hi] : moduleRanges(module))
         if (a >= lo && a < hi) m.addrs.push_back(a);
-      if (m.addrs.empty()) {
-        rep.status(3, 0, 0, loc.symbol + " es un IFUNC de " + c.classSig + " y no se pudo resolver su implementación: engánchala con +0xOFF");
-        return;
-      }
+      if (m.addrs.empty())
+        return fail(3, loc.symbol + " es un IFUNC de " + module + " y no se pudo resolver su implementación: engánchala con +0xOFF");
     }
-    if (m.addrs.empty()) {
-      rep.status(3, 0, 0, loc.symbol + " no es un símbolo exportado de " + c.classSig + " (solo .dynsym; uno interno va con +0xOFF de nm)");
-      return;
-    }
-    if (m.addrs.size() > 1) {
-      rep.status(ST_AMBIGUOUS, static_cast<uint32_t>(m.addrs.size()), 0,
-                 "símbolo ambiguo: " + std::to_string(m.addrs.size()) + " módulos " + c.classSig + " lo exportan (usa la dirección 0xADDR)");
-      return;
-    }
+    if (m.addrs.empty())
+      return fail(3, loc.symbol + " no es un símbolo exportado de " + module + " (solo .dynsym; uno interno va con +0xOFF de nm)");
+    if (m.addrs.size() > 1)
+      return fail(ST_AMBIGUOUS, "símbolo ambiguo: " + std::to_string(m.addrs.size()) + " módulos " + module + " lo exportan (usa la dirección 0xADDR)",
+                  static_cast<uint32_t>(m.addrs.size()));
     addr = m.addrs.front();
   } else if (loc.kind == NhookLocKind::ModuleOffset) {
-    uint64_t base = rangesBase(moduleRanges(c.classSig));
-    if (!base) { rep.status(3, 0, 0, "el módulo " + c.classSig + " no está cargado"); return; }
+    uint64_t base = rangesBase(moduleRanges(module));
+    if (!base) return unloaded("el módulo " + module + " no está cargado");
     addr = base + loc.value;
   } else {  // Absolute
     addr = loc.value;
   }
   char addrHex[20];
   std::snprintf(addrHex, sizeof addrHex, "0x%llx", static_cast<unsigned long long>(addr));
-  std::string why = nhookAddrProblem(maps, addr, c.hw);
-  if (!why.empty()) { rep.status(6, 0, 0, why); return; }
+  std::string why = nhookAddrProblem(maps, addr, hw);
+  if (!why.empty()) return fail(6, why);
 
   std::lock_guard<std::mutex> g(gMu);
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++)
     if (gSlots[i].used.load(std::memory_order_acquire) && gSlots[i].addr == reinterpret_cast<void*>(static_cast<uintptr_t>(addr))) {
-      rep.status(6, 0, 0, "esa dirección ya está enganchada (gancho #" + std::to_string(i) + ")");
-      return;
+      return fail(6, "esa dirección ya está enganchada (gancho #" + std::to_string(i) + ")");
     }
   int slot = findFreeSlot();
   // shortcut: máx 8 hooks nativos a la vez; subir kNhookSlots si hace falta
-  if (slot < 0) { rep.status(2, 0, 0, "no hay ranuras libres: ya hay 8 ganchos nativos (usa native-hook clear)"); return; }
+  if (slot < 0) return fail(2, "no hay ranuras libres: ya hay 8 ganchos nativos (usa native-hook clear)");
   Slot& s = gSlots[slot];
   s.addr = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
   s.wireId = nhookWireId(static_cast<size_t>(slot), ++s.arms);
   s.dump = std::move(dump);
-  s.dumpSpec = c.dumpSpec;
-  s.desc = descOf(addr, maps, c.classSig);
+  s.dumpSpec = dumpSpec;
+  s.desc = descOf(addr, maps, module);
   if (loc.kind == NhookLocKind::Symbol) s.desc += " " + loc.symbol;  // libcrypto.so+0x1234 SHA256_Init
-  if (c.hw) {
-    if (!registerDef(s.wireId, slot, s.desc, c.dumpSpec)) { rep.status(2, 0, 0, kDefFullMsg); return; }
+  if (hw) {
+    if (!registerDef(s.wireId, slot, s.desc, dumpSpec)) return fail(2, kDefFullMsg);
     std::string herr;
     int hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr);
-    if (hs < 0) { rep.status(2, 0, 0, herr); return; }
+    if (hs < 0) return fail(2, herr);
     s.kind = SlotKind::Hw;
     s.hwSlot = hs;
     s.hits.store(0, std::memory_order_relaxed);
     s.used.store(true, std::memory_order_release);
     LOGI("nhook#%d (hw) enganchado %s en %s", slot, s.desc.c_str(), addrHex);
-    rep.status(0, static_cast<uint32_t>(slot), 0, std::string(addrHex) + " " + s.desc + " [hw]");
-    return;
+    return ArmResult{0, static_cast<uint32_t>(slot), std::string(addrHex) + " " + s.desc + " [hw]", false};
   }
   s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
   // antes del hook: el primer HOOK nunca llega sin definicion; si no se registra, la ranura no se arma
-  if (!registerDef(s.wireId, slot, s.desc, c.dumpSpec)) { rep.status(2, 0, 0, kDefFullMsg); return; }
+  if (!registerDef(s.wireId, slot, s.desc, dumpSpec)) return fail(2, kDefFullMsg);
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
   int rc = DobbyInstrument(s.addr, instrumentHandler);
   if (rc != 0) {
     s.liveAddr.store(0, std::memory_order_release);
-    rep.status(2, 0, 0, "el inline-hook falló (rc=" + std::to_string(rc) + ")");
-    return;
+    return fail(2, "el inline-hook falló (rc=" + std::to_string(rc) + ")");
   }
   s.used.store(true, std::memory_order_release);
   gInstalled.fetch_add(1, std::memory_order_acq_rel);
   LOGI("nhook#%d enganchado %s en %s", slot, s.desc.c_str(), addrHex);
-  rep.status(0, static_cast<uint32_t>(slot), 0, std::string(addrHex) + " " + s.desc);
+  return ArmResult{0, static_cast<uint32_t>(slot), std::string(addrHex) + " " + s.desc, false};
+}
+
+// Pre-armados del cfg (`nhook`, Ronda 5) cuyo modulo aun no carga; los reintenta el hilo inspector-scan tras cada carga.
+std::mutex gPendMu;  // nunca se toma con gMu tomado (armOne toma gMu dentro)
+std::vector<NhookLine> gPend;
+std::atomic<bool> gPendAny{false};
+
+}  // namespace
+
+void nativeHookSet(const MemCmd& c) {
+  MemReply rep(c.gen, c.reqId);
+  ArmResult r = armOne(c.classSig, c.pattern, c.dumpSpec, c.hw, c.top ? c.top : 1);
+  rep.status(r.st, r.a, 0, r.msg);
+}
+
+void nativeHookPrearm(const std::vector<std::string>& lines) {
+  std::lock_guard<std::mutex> g(gPendMu);
+  for (const std::string& l : lines) {
+    NhookLine n;
+    if (parseNhookLine(l, n)) gPend.push_back(std::move(n));
+    else LOGI("nhook pre-armado: linea invalida (%zu bytes)", l.size());
+  }
+  gPendAny.store(!gPend.empty(), std::memory_order_release);
+}
+
+void nativeHookPrearmTry() {
+  if (!gPendAny.load(std::memory_order_acquire)) return;
+  std::lock_guard<std::mutex> g(gPendMu);
+  for (size_t i = 0; i < gPend.size();) {
+    const NhookLine& n = gPend[i];
+    ArmResult r = armOne(n.module, n.loc, n.dump, n.hw, n.maxHits);
+    if (r.notLoaded) { i++; continue; }
+    LOGI("nhook pre-armado %s %s: %s", n.module.c_str(), n.loc.c_str(), r.st == 0 ? r.msg.c_str() : ("no armado: " + r.msg).c_str());
+    gPend.erase(gPend.begin() + static_cast<std::ptrdiff_t>(i));
+  }
+  gPendAny.store(!gPend.empty(), std::memory_order_release);
 }
 
 void nativeHookClear(const MemCmd& c) {
@@ -388,6 +423,11 @@ void nativeHookList(const MemCmd& c) {
 }
 
 size_t nativeHookClearAll() {
+  {
+    std::lock_guard<std::mutex> p(gPendMu);  // deshacer todo tambien cancela los pre-armados que aun esperan su modulo
+    gPend.clear();
+    gPendAny.store(false, std::memory_order_release);
+  }
   std::lock_guard<std::mutex> g(gMu);
   size_t n = 0;
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++)

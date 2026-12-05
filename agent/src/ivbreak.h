@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "bpmux.h"
 #include "ivrules.h"  // IvReply
@@ -20,6 +22,11 @@ namespace insp {
 
 // VMInit con allow intervene: JavaVM (para refs), el jvmtiEnv, si hay pasos, y el hilo principal (para el vigia).
 void ivBreakInit(JavaVM* vm, jvmtiEnv* ti, bool canStep, jthread mainThread);
+
+// Pre-armados del cfg (lineas `bp`, Ronda 5), tras ivBreakInit: arma los de clases ya preparadas y deja el resto esperando
+// su ClassPrepare (ivBreakOnClassPrepare, desde el callback). Ids prearmBpId(i). Un clear de ese id o clear-all los suelta.
+void ivBreakPrearm(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& lines);
+void ivBreakOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 
 // Hilo servidor (durante el comando).
 IvReply ivBreakSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c);   // IV_BP_SET: count 1; 3 clase/metodo; 6 linea/metodo invalido; 4 bpmux

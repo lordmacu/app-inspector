@@ -8,7 +8,11 @@ import com.lordmacu.inspector.mapping.Deobfuscator
 import com.lordmacu.inspector.mapping.FilterTranslator
 import com.lordmacu.inspector.mapping.Plan
 import com.lordmacu.inspector.mapping.ScreenHookPlanner
+import com.lordmacu.inspector.intervene.BpConfig
+import com.lordmacu.inspector.intervene.BreakpointSpec
+import com.lordmacu.inspector.intervene.InterventionException
 import com.lordmacu.inspector.intervene.InterventionRepo
+import com.lordmacu.inspector.intervene.MethodResolver
 import com.lordmacu.inspector.state.StateConfig
 import com.lordmacu.inspector.state.NativeSpec
 import com.lordmacu.inspector.state.StatePlan
@@ -236,7 +240,14 @@ class SessionController(
             synchronized(lock) { ivAllow[pkg] = ivOn }
             // Pre-armados: solo con "Permitir intervenir" (el agente los re-enfuerza); si no, quedan guardados sin armar.
             val nhookLines = if (ivOn) runCatching { nativeHookConfigs(pkg).mapNotNull { it.cfgLine() } }.getOrDefault(emptyList()) else emptyList()
-            val bpLines = if (ivOn) runCatching { bpConfigs(pkg).mapNotNull { it.cfgLine() } }.getOrDefault(emptyList()) else emptyList()
+            // Los bp van con el método ya resuelto a nombres del dex (como las capturas); el id de cada uno lo deriva el agente de su índice.
+            val prearmBps = LinkedHashMap<Int, BreakpointSpec>()
+            val bpLines = if (!ivOn) emptyList() else runCatching { bpConfigs(pkg) }.getOrDefault(emptyList()).mapNotNull { b ->
+                val m = try { MethodResolver.resolve(b.method, b.sig, d, emptyList()) } catch (e: InterventionException) {
+                    notices += "Punto de parada ${b.method} sin pre-armar: ${e.message}"; return@mapNotNull null
+                }
+                b.cfgLine(m)?.also { prearmBps[BpConfig.prearmId(prearmBps.size)] = b.spec(m) }
+            }
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
                 val cfg = LaunchConfigWriter.text(plan.lines + capLines + fwPlan.lines + returnLines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines, frameworks = stCfg.frameworks, nativeHooks = nhookLines, breakpoints = bpLines)?.takeIf {
@@ -394,8 +405,11 @@ class SessionController(
             val brake = newBrake()
             synchronized(lock) { brakes[pkg] = brake }
             var ivSession = 0L
+            // Un pre-armado puede detener un hilo antes de que exista el repositorio (nace al abrir la sesión): se guardan hasta entonces.
+            val earlyIv = ArrayList<AgentMessage>()
             val onControl: (AgentMessage) -> Unit = { m ->
-                if (m is AgentMessage.IvParked || m is AgentMessage.IvResumed || m is AgentMessage.IvEvent) synchronized(lock) { ivRepos[pkg] }?.onMessage(m)
+                if (m is AgentMessage.IvParked || m is AgentMessage.IvResumed || m is AgentMessage.IvEvent)
+                    synchronized(lock) { ivRepos[pkg] ?: run { if (earlyIv.size < 32) earlyIv += m; null } }?.onMessage(m)
                 if (m is AgentMessage.Hello) update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(helloVersion = m.version) }
                 if (rpc.onMessage(m) && m is AgentMessage.AgentCaps) {
                     update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(memCaps = m.bits, ivCaps = m.bits and IV_CAPS_MASK) }
@@ -484,7 +498,11 @@ class SessionController(
                     storeFor?.let { sf ->
                         // Una sesión nueva empieza sin reglas: el repositorio es por sesión (y por conexión: usa este rpc).
                         val repo = InterventionRepo(rpc, sf(pkg), s.sessionId, { synchronized(lock) { ivAllow[pkg] } == true }, { rpc.caps }, clock)
-                        synchronized(lock) { if (gens[pkg] == gen) ivRepos[pkg] = repo }
+                        if (reconnectPid == null) repo.adoptPrearmed(prearmBps)  // al reconectar el agente no recibió cfg
+                        val early = synchronized(lock) {
+                            if (gens[pkg] != gen) emptyList() else { ivRepos[pkg] = repo; earlyIv.toList().also { earlyIv.clear() } }
+                        }
+                        early.forEach(repo::onMessage)
                     }
                 }
                 val rate = if (s.state == SessionState.RECORDING) brake.sample(clock(), s.eventCount + s.dropped) else null

@@ -18,9 +18,21 @@ data class BpConfig(
 
     fun clamped() = copy(line = if (line >= 1) line else -1, timeoutS = timeoutS.coerceIn(0, 600))
 
-    /** Línea del archivo de arranque (tras `bp `), o null si algún campo lleva `|`. flags: bit0=once, bit1=main. */
-    fun cfgLine(): String? {
-        if (listOf(method, sig ?: "", cond).any { '|' in it }) return null
-        return "$method|${sig ?: ""}|$line|${(if (once) 1 else 0) or (if (main) 2 else 0)}|$cond"
+    /**
+     * Línea del archivo de arranque (tras `bp `) con el método ya en nombres del dex: `Lclase;|método|firma|línea|flags|timeoutMs|condición`
+     * (la condición va al final: puede llevar `|`; flags bit0=once, bit1=main). null si el método resuelto lleva `|`.
+     */
+    fun cfgLine(m: ResolvedMethod): String? {
+        if (listOf(m.classSig, m.name, m.sig).any { '|' in it }) return null
+        return "${m.classSig}|${m.name}|${m.sig}|$line|${(if (once) 1 else 0) or (if (main) 2 else 0)}|${timeoutS * 1000}|$cond"
+    }
+
+    fun spec(m: ResolvedMethod) = BreakpointSpec(m.classSig, m.name, m.sig, line, once, main, timeoutS * 1000, cond)
+
+    companion object {
+        /** Tope de pre-armados por app (el del store y el del agente, kLaunchMaxBps). */
+        const val MAX_PREARM = 64
+        /** Id que el agente da al i-ésimo bp del archivo de arranque (prearmBpId en launchcfg.h): desde arriba, fuera de los del repo. */
+        fun prearmId(i: Int) = 0xFFFF - i
     }
 }

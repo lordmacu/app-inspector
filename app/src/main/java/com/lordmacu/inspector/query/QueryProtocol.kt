@@ -90,7 +90,7 @@ sealed interface QueryRequest {
     object Apps : QueryRequest
     data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
 
-    // ---- Intervenir (fase 7): textos ya decodificados (%XX); los ids de punto/regla van en 1..65534 ----
+    // ---- Intervenir (fase 7): textos ya decodificados (%XX); los ids de punto/regla van en 1..65535 (65472+ = bp pre-armados) ----
     sealed interface IvQuery : QueryRequest
     /**
      * [op]: set | list | clear | resume | frame | set-local | wait. [method] = `Clase.método`. En clear [id] es el punto (-1 = todos, `clear all`); hold renueva el plazo del parkId; en resume/frame/set-local
@@ -473,7 +473,7 @@ object QueryProtocol {
 
     private const val MAX_NET_BODY = 1L shl 20
 
-    private fun ivId(s: String?) = s?.toIntOrNull()?.takeIf { it in 1..65534 }
+    private fun ivId(s: String?) = s?.toIntOrNull()?.takeIf { it in 1..65535 }
 
     /** parkId o `all` (-1). */
     private fun parkRef(s: String?) = if (s == "all") -1 else s?.toIntOrNull()?.takeIf { it > 0 }

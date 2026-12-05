@@ -489,7 +489,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         pkg, action: z.enum(['set', 'clear', 'list', 'wait', 'resume', 'hold', 'frame']), all: z.boolean().optional(), method: z.string().optional(), sig: z.string().optional(),
         line: z.number().int().positive().max(MAXI).optional(), once: z.boolean().optional(), main: z.boolean().optional(),
         timeoutSeconds: z.number().int().min(1).max(60).optional(), condition: z.string().optional().describe('UNA comparación <origen> (==|!=) <literal>; origen = argN (parámetro N desde 0) | this.campo:Descriptor | argN.campo:Descriptor (1-3 saltos, descriptor JNI obligatorio, p. ej. this.token:Ljava/lang/String;); literal = entero | true | false | null | "texto". Ilegible = no se cumple. Sin && ni <. Va sin codificar.'),
-        id: z.number().int().min(1).max(65534).optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
+        id: z.number().int().min(1).max(65535).optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
         step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).max(255).optional(),
       }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`bp ${a.action} necesita ${k}`); return a[k]; };
