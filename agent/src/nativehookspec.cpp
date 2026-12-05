@@ -71,6 +71,12 @@ void forEachLine(std::string_view maps, F&& f) {
 
 }  // namespace
 
+bool moduleMatches(std::string_view path, std::string_view spec) {
+  if (spec.empty()) return false;
+  if (spec.find('/') == std::string_view::npos) return basename(path) == spec;  // sin '/': basename exacto
+  return path.size() >= spec.size() && path.substr(path.size() - spec.size()) == spec;  // con '/': sufijo del path
+}
+
 bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out) {
   out.clear();
   std::string digits;

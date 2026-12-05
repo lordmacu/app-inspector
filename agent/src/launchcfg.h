@@ -31,11 +31,13 @@ struct LaunchConfig {
 
 LaunchConfig parseLaunchConfig(std::string_view text);
 
-// Valor de una linea `nhook` (Ronda 5): "<modulo>|<loc>|<dump>|<hw 0/1>|<maxHits 1..65535>". false si esta mal formada.
+// Valor de una linea `nhook` (Ronda 5): "<modulo>|<loc>|<dump>|<hw 0/1>|<maxHits 1..65535>[|<all 0/1>]". El campo `all`
+// (engancha en todos los modulos que casen) es opcional al final: una linea de 5 campos (sin el) sigue valiendo. false si esta mal formada.
 struct NhookLine {
   std::string module, loc, dump;
   bool hw = false;
   uint16_t maxHits = 1;
+  bool all = false;
 };
 bool parseNhookLine(std::string_view v, NhookLine& out);
 

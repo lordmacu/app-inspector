@@ -1,6 +1,8 @@
 #include "elfsym.h"
 #include <cstring>
 
+#include "nativehookspec.h"  // moduleMatches (basename o sufijo de ruta), compartido con native-hook/find/read
+
 namespace insp {
 namespace {
 
@@ -86,8 +88,7 @@ ModuleSym elfModuleSymbol(const char* module, const char* sym) {
   dl_iterate_phdr([](dl_phdr_info* i, size_t, void* d) -> int {
     Ctx* c = static_cast<Ctx*>(d);
     const char* name = i->dlpi_name ? i->dlpi_name : "";
-    const char* slash = std::strrchr(name, '/');
-    if (std::strcmp(slash ? slash + 1 : name, c->module) != 0) return 0;
+    if (!moduleMatches(name, c->module)) return 0;  // basename exacto, o sufijo de ruta si el spec trae '/'
     c->r.mods++;
     unsigned char info = 0;
     void* a = elfLookup(i->dlpi_addr, i->dlpi_phdr, i->dlpi_phnum, c->sym, &info);

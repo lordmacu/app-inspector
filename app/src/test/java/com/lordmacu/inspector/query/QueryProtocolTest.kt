@@ -118,6 +118,7 @@ class QueryProtocolTest {
     @Test fun parsesNativeMemoryCommands() {
         assertEquals(QueryRequest.Modules("com.x"), QueryProtocol.parse("modules com.x"))
         assertEquals(QueryRequest.NativeRead("com.x", "libp.so+0x1a2c", 64), QueryProtocol.parse("native-read com.x libp.so+0x1a2c 64"))
+        assertEquals(QueryRequest.NativeRead("com.x", "conscrypt/lib64/libp.so+0x10", 8), QueryProtocol.parse("native-read com.x conscrypt/lib64/libp.so+0x10 8"))  // ruta parcial
         assertEquals(QueryRequest.NativeRead("com.x", "0x7f001000", 1), QueryProtocol.parse("native-read com.x 0x7f001000 1"))
         assertNull(QueryProtocol.parse("native-read com.x 0x7f001000 0"))
         assertNull(QueryProtocol.parse("native-read com.x 0x7f001000 65537"))
@@ -127,7 +128,8 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.NativeFind("com.x", "6120", "libp.so", 5), QueryProtocol.parse("native-find com.x a%20 --text --module libp.so --max 5"))
         assertTrue(QueryProtocol.parse("native-find com.x xyz") is QueryRequest.Invalid)
         assertNull(QueryProtocol.parse("native-find com.x aa --max x"))
-        assertNull(QueryProtocol.parse("native-find com.x aa --module a/b"))
+        assertEquals(QueryRequest.NativeFind("com.x", "aa", "a/b/libp.so", 100), QueryProtocol.parse("native-find com.x aa --module a/b/libp.so"))  // ruta parcial válida
+        assertNull(QueryProtocol.parse("native-find com.x aa --module lib*.so"))  // carácter inválido en el módulo
         assertNull(QueryProtocol.parse("modules com.x extra"))
     }
 
@@ -154,6 +156,14 @@ class QueryProtocolTest {
         assertEquals(  // registro alto con --hw (x8..x30/sp/pc): el PC debe aceptarlo
             QueryRequest.NativeHookSet("com.x", "libfoo.so", "+0x10", 1, "x24:32", hw = true),
             QueryProtocol.parse("native-hook com.x set libfoo.so +0x10 --hw --dump x24:32"),
+        )
+        assertEquals(  // --all: engancha en todos los módulos que casen
+            QueryRequest.NativeHookSet("com.x", "libcrypto.so", "SHA256_Update", 1, "x1:64,x2", all = true),
+            QueryProtocol.parse("native-hook com.x set libcrypto.so SHA256_Update --dump x1:64,x2 --all"),
+        )
+        assertEquals(  // módulo por ruta parcial (con '/') para desambiguar dos del mismo nombre
+            QueryRequest.NativeHookSet("com.x", "conscrypt/lib64/libcrypto.so", "SHA256_Update", 1, "x1:64,x2"),
+            QueryProtocol.parse("native-hook com.x set conscrypt/lib64/libcrypto.so SHA256_Update --dump x1:64,x2"),
         )
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so 00 --dump x31"))  // x31 no existe (usa sp)
         assertNull(QueryProtocol.parse("native-hook com.x clear 8"))     // ranura fuera de rango

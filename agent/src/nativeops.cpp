@@ -11,6 +11,7 @@
 
 #include "emitter.h"
 #include "memthread.h"
+#include "nativehookspec.h"  // moduleMatches (basename o sufijo de ruta)
 #include "nativemem.h"
 
 namespace insp {
@@ -116,7 +117,7 @@ void nativeFindInto(const MemCmd& c, MemReply& rep) {
   if (!c.classSig.empty()) {  // acotar a las regiones que caen dentro de los PT_LOAD del modulo
     std::vector<NativeModule> mods, mine;
     dl_iterate_phdr(collect, &mods);
-    for (const NativeModule& m : mods) if (m.name == c.classSig) mine.push_back(m);
+    for (const NativeModule& m : mods) if (moduleMatches(m.path, c.classSig)) mine.push_back(m);  // basename o sufijo de ruta
     if (mine.empty()) { rep.status(6, 0, 0, "módulo no cargado: " + c.classSig); return; }
     std::vector<Region> in;
     for (const Region& r : regions)

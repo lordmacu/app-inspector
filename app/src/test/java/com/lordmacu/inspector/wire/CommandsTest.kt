@@ -102,6 +102,15 @@ class CommandsTest {
             Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32", hw = true),
         )
         assertArrayEquals(Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32"), Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32", hw = false))
+        // all=true añade un 2º u8 (tras el de hw): all sin hw manda hw=0 delante
+        assertArrayEquals(
+            hex("22000000 9c 01000000 04000000 6c696263 04000000 30783130 0100 05000000 78303a3332 00 01"),
+            Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32", all = true),
+        )
+        assertArrayEquals(
+            hex("22000000 9c 01000000 04000000 6c696263 04000000 30783130 0100 05000000 78303a3332 01 01"),
+            Commands.nativeHookSet(1, "libc", "0x10", 1, "x0:32", hw = true, all = true),
+        )
         assertArrayEquals(hex("07000000 9d 01000000 ffff"), Commands.nativeHookClear(1, 0xFFFF))
         assertArrayEquals(hex("07000000 9d 01000000 0300"), Commands.nativeHookClear(1, 3))
         assertArrayEquals(hex("05000000 9e 01000000"), Commands.nativeHookList(1))

@@ -13,7 +13,7 @@ class NativeHookConfigStoreTest {
 
     @Test fun roundTripKeepsEveryField() {
         val list = listOf(
-            NativeHookConfig("libcrypto.so", "SHA256_Update", "x1:64,x2", hw = false, maxHits = 5),
+            NativeHookConfig("libcrypto.so", "SHA256_Update", "x1:64,x2", hw = false, maxHits = 5, all = true),
             NativeHookConfig("libcronet.so", "+0x10a1fc", "x0->+0x10=>+12:256", hw = true, maxHits = 1),
             NativeHookConfig("libc.so", "0x7f12340000", "", hw = false, maxHits = 1),
         )
@@ -37,6 +37,14 @@ class NativeHookConfigStoreTest {
         tmp.root.mkdirs()
         f.writeText("solo\tdos\n" + "libok.so\tsym\t\tfalse\t1\n")  // la primera línea es basura (5 campos exige)
         assertEquals(listOf(NativeHookConfig("libok.so", "sym")), NativeHookConfigStore.load(tmp.root, pkg))
+    }
+
+    @Test fun cfgLineEmitsAllOnlyWhenActive() {
+        // sin all: 5 campos, idéntico a antes (el agente acepta 5 o 6)
+        assertEquals("libcrypto.so|SHA256_Update|x1:64|0|1", NativeHookConfig("libcrypto.so", "SHA256_Update", "x1:64").cfgLine())
+        // con all: 6º campo |1
+        assertEquals("libcrypto.so|SHA256_Update|x1:64|0|1|1", NativeHookConfig("libcrypto.so", "SHA256_Update", "x1:64", all = true).cfgLine())
+        assertNull(NativeHookConfig("li|b", "sym").cfgLine())  // un campo con '|' no es codificable
     }
 
     @Test fun errorAndClamp() {

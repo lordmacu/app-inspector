@@ -396,3 +396,22 @@ TEST_CASE("nhookWireId: re-armar una ranura cambia su id de cable; la ranura se 
       CHECK(nhookWireId(slot, arm + 1) != id);
     }
 }
+
+TEST_CASE("moduleMatches: sin / basename exacto; con / sufijo del path") {
+  const char* conscrypt = "/apex/com.android.conscrypt/lib64/libcrypto.so";
+  const char* applib = "/data/app/~~a==/com.x-y==/lib/arm64/libcrypto.so";
+  // Sin '/': basename exacto (como siempre). Ambos libcrypto casan; uno parcial no.
+  CHECK(moduleMatches(conscrypt, "libcrypto.so"));
+  CHECK(moduleMatches(applib, "libcrypto.so"));
+  CHECK_FALSE(moduleMatches(conscrypt, "libcrypto"));
+  CHECK_FALSE(moduleMatches(conscrypt, "crypto.so"));  // basename != spec
+  // Con '/': sufijo del path completo. Desambigua entre los dos libcrypto.
+  CHECK(moduleMatches(conscrypt, "com.android.conscrypt/lib64/libcrypto.so"));
+  CHECK(moduleMatches(conscrypt, "conscrypt/lib64/libcrypto.so"));  // componente parcial: sufijo puro
+  CHECK_FALSE(moduleMatches(applib, "conscrypt/lib64/libcrypto.so"));
+  CHECK(moduleMatches(applib, "arm64/libcrypto.so"));
+  CHECK(moduleMatches(conscrypt, conscrypt));  // ruta absoluta entera
+  CHECK_FALSE(moduleMatches(conscrypt, "/lib64/libcrypto.sox"));  // no es sufijo
+  CHECK_FALSE(moduleMatches("", "libcrypto.so"));
+  CHECK_FALSE(moduleMatches(conscrypt, ""));
+}

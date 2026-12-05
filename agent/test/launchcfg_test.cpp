@@ -105,12 +105,20 @@ TEST_CASE("parseNhookLine: campos, rangos y vacios") {
   REQUIRE(parseNhookLine("libcrypto.so|SHA256_Update|x1:64,x2|1|3", n));
   CHECK(n.module == "libcrypto.so"); CHECK(n.loc == "SHA256_Update"); CHECK(n.dump == "x1:64,x2"); CHECK(n.hw); CHECK(n.maxHits == 3);
   REQUIRE(parseNhookLine("libx.so|+0x10a1fc||0|1", n));
-  CHECK(n.dump.empty()); CHECK_FALSE(n.hw);
+  CHECK(n.dump.empty()); CHECK_FALSE(n.hw); CHECK_FALSE(n.all);  // 5 campos (sin all): all = false (compat)
+  REQUIRE(parseNhookLine("libcrypto.so|SHA256_Update|x1:64|0|1|1", n));  // 6o campo opcional: all
+  CHECK(n.all); CHECK(n.maxHits == 1);
+  REQUIRE(parseNhookLine("libcrypto.so|SHA256_Update|x1:64|0|1|0", n));
+  CHECK_FALSE(n.all);
+  REQUIRE(parseNhookLine("conscrypt/lib64/libcrypto.so|SHA256_Update|x1:64|0|1", n));  // ruta parcial como modulo
+  CHECK(n.module == "conscrypt/lib64/libcrypto.so");
   CHECK_FALSE(parseNhookLine("libx.so|+0x10||0", n));         // faltan campos
   CHECK_FALSE(parseNhookLine("|sym||0|1", n));                 // sin modulo
   CHECK_FALSE(parseNhookLine("libx.so|sym||2|1", n));          // hw fuera de 0/1
   CHECK_FALSE(parseNhookLine("libx.so|sym||0|0", n));          // maxHits 0
   CHECK_FALSE(parseNhookLine("libx.so|sym||0|1x", n));         // numero con basura
+  CHECK_FALSE(parseNhookLine("libx.so|sym||0|1|2", n));        // all fuera de 0/1
+  CHECK_FALSE(parseNhookLine("libx.so|sym||0|1|0|x", n));      // 7 campos: sobra
 }
 
 TEST_CASE("parseBpLine: campos, rangos y condicion con barras") {

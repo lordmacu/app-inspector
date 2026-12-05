@@ -532,6 +532,8 @@ native-read <pkg> <módulo+0xOFF | 0xADDR> <len>            # leer bytes (len 1.
 native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n]   # buscar hex/texto (1..256 B)
 ```
 
+En `native-read` y `native-find --module`, el `<módulo>` es el basename (`libfoo.so`) o una **ruta parcial con `/`** (`conscrypt/lib64/libcrypto.so`) para desambiguar dos del mismo nombre; con `/` casa por sufijo de la ruta completa (que ves en `modules`).
+
 ---
 
 ## 5. Análisis
@@ -593,7 +595,7 @@ state-search <pkg> <sesión|live> <texto-%XX> [--ci] [--after n] [--limit n]
 
 - `watch --initial` emite también el valor actual de las instancias existentes; `--full` hace que ese campo emita el valor completo (hasta 64 KiB). `@return` vigila el valor que devuelve un método; `--sig` (firma JNI) desambigua sobrecargas.
 - `from-view`: busca los `RecyclerView` vivos (`--class` = otra clase; sin `.` se entiende `androidx.recyclerview.widget.<clase>`) y devuelve candidatos `{recycler, adapter, field, tipo, size, elemento}` leyendo solo campos del adapter; con `--watch` los vigila ya y, si es un `ListAdapter`, enciende `frameworks`.
-- `watch-native`: `<len>` 1 a 4096; `--hw` watchpoint de hardware (1/2/4/8 bytes alineados, con escritor); `--poll ms` sondeo (mínimo 20, por defecto 100); son excluyentes.
+- `watch-native`: `<len>` 1 a 4096; `--hw` watchpoint de hardware (1/2/4/8 bytes alineados, con escritor); `--poll ms` sondeo (mínimo 20, por defecto 100); son excluyentes. El `<módulo>` del `módulo+0xOFF` admite ruta parcial con `/` para desambiguar dos del mismo nombre.
 - `state-history`: `--limit` 1 a 2000 (por defecto 200); `--obj` filtra un objeto; `--after` = el `next` de la respuesta.
 - `state-search`: `--limit` 1 a 500 (por defecto 50); `--ci` no distingue mayúsculas. Si hay más coincidencias que `--limit`, o se agota el plazo de la búsqueda, devuelve `truncated: true` y `scannedTo`; con más coincidencias que `--limit`, `scannedTo` es el `seq` de la última devuelta. Se sigue con `--after <scannedTo>` hasta que `truncated` sea `false`.
 - El valor completo de un evento (`--full`) se lee con `state-value`, que `InspectorCtl` no tiene: usa `inspector state <pkg> value <seq>` (CLI de Node) o `inspector raw`.
@@ -755,12 +757,14 @@ HTTP/2 se modifica forzando HTTP/1.1 en conexiones nuevas; las conexiones NIO no
 Engancha **cualquier** función nativa de un `.so` y vuelca sus registros en cada llamada (salen por `events --category nhook`). Detalle, patrones y trampas en [`hooks-nativos.md`](hooks-nativos.md).
 
 ```
-native-hook <pkg> set <módulo> <símbolo|patrón|0xADDR|+0xOFF> [--dump x0:32,...] [--max-hits n] [--hw]
+native-hook <pkg> set <módulo> <símbolo|patrón|0xADDR|+0xOFF> [--dump x0:32,...] [--max-hits n] [--hw] [--all]
 native-hook <pkg> list
 native-hook <pkg> clear <id|all>
 ```
 
+- `<módulo>`: basename del `.so` (`libcrypto.so`) o una **ruta parcial con `/`** para desambiguar dos con el mismo nombre (`conscrypt/lib64/libcrypto.so`; casa por sufijo de la ruta completa, estable entre arranques). El mismo selector vale en `native-read`, `native-find --module` y `state watch-native`.
 - `<símbolo>`: nombre de una función exportada por el módulo (`SHA256_Init`; `sym:NOMBRE` si es solo hex). Las internas sin exportar van con `+0xOFF`.
+- `--all`: si el símbolo/patrón/offset casa en **varios** módulos (mismo nombre en apex y en el APK), engancha en **todos** (una ranura por módulo) en vez de rechazar por ambiguo; el `where` de cada disparo dice en qué `.so` cayó. Ver [`hooks-nativos.md` → Varios módulos](hooks-nativos.md#varios-módulos-con-el-mismo-nombre).
 - `--dump`: registros a volcar: `REG`, `REG:bytes`, `REG+OFF:bytes` o `REG[+OFF](->|=>)+OFF[(->|=>)+OFF...]:bytes` (`REG+OFF` = el valor arranca en REG+OFF; hasta 4 saltos; cada salto lee el valor actual y suma OFF: `->` lee 8 B, `=>` lee 4 B = ref de ART; `x0+0xc10->+0:256` = 256 B en `*(u64*)(x0+0xc10)`; `x2=>+12:256` = slot → objeto → datos de un `byte[]`, verifícalo en el dispositivo), deref ≤ 8192 B, evento ≤ 16 KiB con recorte `...+N`. `x0..x30`, `sp`, `pc` (inline y `--hw`). En PowerShell cita el valor: `--dump 'x0:256,x24'`. Gramática completa en [`hooks-nativos.md`](hooks-nativos.md).
 - `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper). Sin él, inline-hook (rápido pero detectable).
 - **Pre-armado**: `set` funciona sin sesión viva (devuelve `applied:"relaunch"`, `id:null`); cada `set` queda guardado por app (máx. 8) y se arma en cada `app-launch` antes de que la app use la lib (VMInit, al volver `loadLibrary` o por sondeo). `clear all` borra los guardados; `clear <id>` solo el vivo. Ver [`hooks-nativos.md` → Pre-armar](hooks-nativos.md#pre-armar-antes-de-lanzar).

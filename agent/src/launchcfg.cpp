@@ -42,14 +42,16 @@ bool num(std::string_view s, long lo, long hi, long& out) {
 }  // namespace
 
 bool parseNhookLine(std::string_view v, NhookLine& out) {
-  auto f = splitBar(v, 5);
-  long hw = 0, mh = 0;
-  if (f.size() != 5 || f[0].empty() || f[1].empty() || !num(f[3], 0, 1, hw) || !num(f[4], 1, 65535, mh)) return false;
+  auto f = splitBar(v, 6);  // el 6o campo (all) es opcional: una linea de 5 (cliente/cfg viejo) sigue valiendo
+  long hw = 0, mh = 0, all = 0;
+  if ((f.size() != 5 && f.size() != 6) || f[0].empty() || f[1].empty() || !num(f[3], 0, 1, hw) || !num(f[4], 1, 65535, mh)) return false;
+  if (f.size() == 6 && !num(f[5], 0, 1, all)) return false;
   out.module = std::string(f[0]);
   out.loc = std::string(f[1]);
   out.dump = std::string(f[2]);
   out.hw = hw == 1;
   out.maxHits = static_cast<uint16_t>(mh);
+  out.all = all == 1;
   return true;
 }
 
