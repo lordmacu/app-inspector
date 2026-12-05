@@ -57,8 +57,14 @@ object NativeMem {
             "\"hex\":\"${hexDump(data)}\",\"ascii\":${Json.quote(ascii(data))}}"
 
     /** Resultado de `native-hook set`: la ranura, la dirección y dónde quedó; los disparos salen por `events --category nhook`. */
-    fun hookSetJson(sessionId: Long, id: Int, address: String, where: String) =
-        "{\"sessionId\":$sessionId,\"id\":$id,\"address\":${Json.quote(address)},\"where\":${Json.quote(where)},\"category\":\"nhook\"}"
+    fun hookSetJson(sessionId: Long, id: Int, address: String, where: String, outOfLimit: Int = 0) =
+        "{\"sessionId\":$sessionId,\"id\":$id,\"address\":${Json.quote(address)},\"where\":${Json.quote(where)},\"category\":\"nhook\"," +
+            "\"applied\":\"now\",\"outOfLimit\":$outOfLimit}"
+
+    /** `set` sin sesión viva: el gancho queda guardado y se arma al relanzar la app. */
+    fun hookSavedJson(outOfLimit: Int) =
+        "{\"sessionId\":null,\"id\":null,\"address\":null,\"where\":null,\"category\":\"nhook\"," +
+            "\"applied\":\"relaunch\",\"status\":\"guardado (se aplica al relanzar la app)\",\"outOfLimit\":$outOfLimit}"
 
     fun hookListJson(sessionId: Long, hooks: List<com.lordmacu.inspector.wire.NativeHook>) =
         "{\"sessionId\":$sessionId,\"hooks\":" + hooks.joinToString(",", "[", "]") {

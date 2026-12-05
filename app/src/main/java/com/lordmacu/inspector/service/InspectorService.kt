@@ -127,6 +127,20 @@ class InspectorService : Service() {
     /** Guarda las configuraciones; devuelve cuántas quedaron fuera por el tope de 32 (la UI debe decirlo). Aplican al siguiente lanzamiento o reconexión. */
     fun saveCaptureConfigs(pkg: String, list: List<CaptureConfig>): Int = CaptureConfigStore.save(captureDir, pkg, list)
 
+    private val nhookDir by lazy { File(filesDir, "nhook") }
+
+    /** Ganchos nativos pre-armados de [pkg] (máx. 8); se aplican al siguiente lanzamiento. */
+    fun nativeHookConfigs(pkg: String) = com.lordmacu.inspector.memory.NativeHookConfigStore.load(nhookDir, pkg)
+    fun saveNativeHookConfigs(pkg: String, list: List<com.lordmacu.inspector.memory.NativeHookConfig>) =
+        com.lordmacu.inspector.memory.NativeHookConfigStore.save(nhookDir, pkg, list)
+
+    private val bpDir by lazy { File(filesDir, "bp") }
+
+    /** Puntos de parada pre-armados de [pkg] (máx. 64); se aplican al siguiente lanzamiento. */
+    fun bpConfigs(pkg: String) = com.lordmacu.inspector.intervene.BpConfigStore.load(bpDir, pkg)
+    fun saveBpConfigs(pkg: String, list: List<com.lordmacu.inspector.intervene.BpConfig>) =
+        com.lordmacu.inspector.intervene.BpConfigStore.save(bpDir, pkg, list)
+
     private val stateDir by lazy { File(filesDir, "state") }
 
     /** Vigilancias de estado de [pkg] (nombres reales, como mucho 32). */

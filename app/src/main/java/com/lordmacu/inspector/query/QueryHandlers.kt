@@ -484,6 +484,16 @@ open class QueryHandlers(
     private val versions = java.util.concurrent.ConcurrentHashMap<Pair<String, Long>, String>()
 
     /** Repo de memoria de la sesión viva de [pkg] y su id; sobrescribible en pruebas. La persistencia real la conecta 7b (hoy no guarda). */
+    /** Sesión viva y grabando de [pkg], o null; sobrescribible en pruebas. */
+    open fun liveRecording(pkg: String): com.lordmacu.inspector.service.LiveSession? =
+        service().live.value[pkg]?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
+
+    // Specs pre-armados (se re-aplican en cada lanzamiento); sobrescribibles en pruebas.
+    open fun nativeHookConfigs(pkg: String) = service().nativeHookConfigs(pkg)
+    open fun saveNativeHookConfigs(pkg: String, list: List<com.lordmacu.inspector.memory.NativeHookConfig>) = service().saveNativeHookConfigs(pkg, list)
+    open fun bpConfigs(pkg: String) = service().bpConfigs(pkg)
+    open fun saveBpConfigs(pkg: String, list: List<com.lordmacu.inspector.intervene.BpConfig>) = service().saveBpConfigs(pkg, list)
+
     open fun memoryRepo(pkg: String): Pair<MemoryRepo, Long> {
         val svc = service()
         val live = svc.live.value[pkg]?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
@@ -739,15 +749,30 @@ open class QueryHandlers(
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
-            val (repo, sid) = memoryRepo(req.pkg)
-            // --hw necesita paranoid bajo; queda fijado (las bajas de vigilancias state --hw no lo restauran) hasta que el daemon sale
-            if (req.hw) com.lordmacu.inspector.daemon.DaemonClient.pinPerf()
-            val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw) }
-            NativeMem.hookSetJson(sid, r.id, r.address, r.desc)
+            // Se guarda el spec (se re-arma en cada lanzamiento) y, si hay sesión viva, se arma ya.
+            val cfg = com.lordmacu.inspector.memory.NativeHookConfig(req.module, req.loc, req.dump, req.hw, req.maxHits).clamped()
+            cfg.error()?.let { throw QueryException(it) }
+            val dropped = synchronized(cfgLock) {
+                saveNativeHookConfigs(req.pkg, nativeHookConfigs(req.pkg).filter { it.key != cfg.key } + cfg)
+            }
+            if (liveRecording(req.pkg) == null) NativeMem.hookSavedJson(dropped)
+            else {
+                val (repo, sid) = memoryRepo(req.pkg)
+                // --hw necesita paranoid bajo; queda fijado (las bajas de vigilancias state --hw no lo restauran) hasta que el daemon sale
+                if (req.hw) com.lordmacu.inspector.daemon.DaemonClient.pinPerf()
+                val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw) }
+                NativeMem.hookSetJson(sid, r.id, r.address, r.desc, dropped)
+            }
         }
         is QueryRequest.NativeHookClear -> {
-            val (repo, sid) = memoryRepo(req.pkg)
-            NativeMem.hookClearJson(sid, mem(agentMsg = true) { repo.nativeHookClear(if (req.id < 0) 0xFFFF else req.id) })
+            if (req.id < 0) {  // all: vacía los specs guardados y, si hay sesión, los ganchos vivos
+                synchronized(cfgLock) { saveNativeHookConfigs(req.pkg, emptyList()) }
+                if (liveRecording(req.pkg) == null) "{\"sessionId\":null,\"cleared\":0}"
+                else { val (repo, sid) = memoryRepo(req.pkg); NativeMem.hookClearJson(sid, mem(agentMsg = true) { repo.nativeHookClear(0xFFFF) }) }
+            } else {  // un id es una ranura viva; los specs guardados se quitan con `clear all`
+                val (repo, sid) = memoryRepo(req.pkg)
+                NativeMem.hookClearJson(sid, mem(agentMsg = true) { repo.nativeHookClear(req.id) })
+            }
         }
         is QueryRequest.NativeHookList -> {
             val (repo, sid) = memoryRepo(req.pkg)
@@ -1023,14 +1048,26 @@ open class QueryHandlers(
     private val holdScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     open fun bp(req: QueryRequest.Bp): ByteArray {
+        // set y clear-all se guardan aunque no haya sesión viva (se aplican al relanzar); el resto exige sesión.
+        if (req.op == "set") {
+            val cfg = com.lordmacu.inspector.intervene.BpConfig(req.method, req.sig, req.line, req.once, req.main, req.timeoutS, req.cond).clamped()
+            cfg.error()?.let { throw QueryException(it) }
+            val dropped = synchronized(cfgLock) { saveBpConfigs(req.pkg, bpConfigs(req.pkg).filter { it.key != cfg.key } + cfg) }
+            return if (liveRecording(req.pkg) == null) "{\"id\":null,\"applied\":\"relaunch\",\"outOfLimit\":$dropped}".toByteArray()
+            else {
+                val m = ivResolve(req.pkg, req.method, req.sig)
+                val bid = iv { ivRepo(req.pkg).addBreakpoint(BreakpointSpec(m.classSig, m.name, m.sig, req.line, req.once, req.main, req.timeoutS * 1000, req.cond)) }
+                "{\"id\":$bid,\"applied\":\"now\",\"outOfLimit\":$dropped}".toByteArray()
+            }
+        }
+        if (req.op == "clear" && req.id < 0) {  // vacía los specs guardados y, si hay sesión, los breakpoints vivos
+            synchronized(cfgLock) { saveBpConfigs(req.pkg, emptyList()) }
+            return if (liveRecording(req.pkg) == null) cleared(0) else cleared(iv { ivRepo(req.pkg).clearBreakpoints() })
+        }
         val repo = ivRepo(req.pkg)
         return when (req.op) {
-            "set" -> {
-                val m = ivResolve(req.pkg, req.method, req.sig)
-                id(iv { repo.addBreakpoint(BreakpointSpec(m.classSig, m.name, m.sig, req.line, req.once, req.main, req.timeoutS * 1000, req.cond)) })
-            }
             "list" -> { runCatching { iv { repo.reapOnce() } }; "{\"breakpoints\":${InterventionJson.breakpoints(repo.state.value)},\"parked\":${InterventionJson.parkedList(repo.state.value, nowMs())}}".toByteArray() }
-            "clear" -> if (req.id < 0) cleared(iv { repo.clearBreakpoints() }) else { iv { repo.removeBreakpoint(req.id) }; cleared(req.id) }
+            "clear" -> { iv { repo.removeBreakpoint(req.id) }; cleared(req.id) }
             "hold" -> { iv { repo.hold(req.id) }; "{\"held\":${if (req.id < 0) "\"all\"" else req.id.toString()}}".toByteArray() }
             "resume" -> { iv { repo.resume(req.id, req.mode) }; "{\"resumed\":${if (req.id < 0) "\"all\"" else req.id.toString()}}".toByteArray() }
             "frame" -> {
