@@ -31,7 +31,7 @@ try {
         for ($r = 0; $r -lt $Runs; $r++) {
             Sh "am force-stop $pkg" | Out-Null
             & $adb -s $Serial logcat -c | Out-Null
-            if ($mode -ne 'sin-agente') { Sh "su 0 setprop wrap.$pkg $dir/wrap-$pkg.sh" | Out-Null }
+            if ($mode -ne 'sin-agente') { Sh "su 0 setprop wrap.$pkg $dir/wrap-$pkg-0.sh" | Out-Null }
             try {
                 Sh "am start -n $pkg/.MainActivity --es scenario bench" | Out-Null
                 $ms = $null

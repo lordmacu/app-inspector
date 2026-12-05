@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.net
 
 private const val MAX_PENDING = 64
+private const val MAX_CUT_MARKS = 4096
 private const val PENDING_FRAMES = 256
 
 /** Decodifica una conexión HTTP/2 (ambas direcciones) y produce un [HttpExchange] por stream. */
@@ -91,8 +92,10 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         if (missing <= 0 || d.buf.size < 9 || d.buf[3].toInt() != 0) return false
         val len = ((d.buf[0].toInt() and 0xff) shl 16) or ((d.buf[1].toInt() and 0xff) shl 8) or (d.buf[2].toInt() and 0xff)
         if (missing > 9L + len - d.buf.size) return false
-        cutStreams += ((d.buf[5].toInt() and 0x7f) shl 24) or ((d.buf[6].toInt() and 0xff) shl 16) or
+        val sid = ((d.buf[5].toInt() and 0x7f) shl 24) or ((d.buf[6].toInt() and 0xff) shl 16) or
             ((d.buf[7].toInt() and 0xff) shl 8) or (d.buf[8].toInt() and 0xff)
+        // un stream ya cerrado no vuelve a emitir (su marca no se borraría nunca); el tope acota los que nunca llegan a abrirse
+        if (sid !in closed && cutStreams.size < MAX_CUT_MARKS) cutStreams += sid
         d.buf.append(ByteArray(missing.toInt()))
         return true
     }
@@ -241,6 +244,7 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
         closed.add(s.id)
         if (closed.size > 4096) closed.remove(closed.first())
         build(s, truncated, out)
+        cutStreams.remove(s.id)  // build ya lo leyó; sin esto el conjunto crece toda la vida de la conexión
     }
 
     private fun isGrpc(s: Stream) =
@@ -266,7 +270,7 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
             connId, method, url, s.respHeaders.header(":status")?.toIntOrNull() ?: 0,
             s.reqHeaders, s.respHeaders, q.body, p.body, s.startTs, s.endTs,
             truncated || s.id in cutStreams || !s.respEnded || !s.reqEnded || s.reqBody.overflow || s.respBody.overflow || q.truncated || p.truncated,
-            "h2", q.decoded, p.decoded,
+            "h2", q.decoded, p.decoded, streamId = s.id,
         )
     }
 

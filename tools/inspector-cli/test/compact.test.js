@@ -78,3 +78,42 @@ test('I1: chunk/data/base64 no se recortan por maxText; si el total no cabe se m
   assert.equal(big.truncated, true);
   assert.equal(big.chunk, undefined); // no queda un chunk cortado que se pagine como completo
 });
+
+test('capturas: next sigue en el id de la última fila conservada (filas con id, sin seq)', () => {
+  const captures = Array.from({ length: 200 }, (_, i) => ({ id: i + 1, method: 'a.B.c', summary: 'x'.repeat(400) }));
+  const r = compact({ count: 200, truncated: true, next: 200, captures });
+  assert.ok(bytes(r) <= 24576 && r.captures.length < 200);
+  assert.equal(r.next, r.captures.at(-1).id);
+  assert.equal(r.count, r.captures.length);
+  assert.equal(r.truncated, true);
+});
+
+test('red: requests son las últimas N (takeLast) y net no pagina: se conservan las más nuevas y next queda', () => {
+  const requests = Array.from({ length: 300 }, (_, i) => ({ id: i + 1, method: 'GET', url: 'https://x/' + 'p'.repeat(200) }));
+  const r = compact({ requests, next: 300 });
+  assert.ok(bytes(r) <= 24576 && r.requests.length < 300);
+  assert.equal(r.requests.at(-1).id, 300);
+  assert.equal(r.next, 300);
+  assert.equal(r.truncated, true);
+  const one = compact({ requests: [{ id: 1, headers: Array.from({ length: 2000 }, () => 'h'.repeat(100)) }], next: 1 });  // un solo elemento enorme: termina
+  assert.ok(bytes(one) <= 24576);
+});
+
+test('state search: scannedTo retrocede al seq de la última coincidencia conservada y truncated queda true', () => {
+  const matches = Array.from({ length: 200 }, (_, i) => ({ seq: (i + 1) * 10, value: 'v'.repeat(300) }));
+  const r = compact({ matches, first: [{ id: 'a', seq: 10 }, { id: 'b', seq: 2000 }], total: 200, truncated: false, scannedTo: 5000 });
+  assert.ok(r.matches.length < 200);
+  assert.equal(r.truncated, true);
+  assert.equal(r.scannedTo, r.matches.at(-1).seq);
+  assert.equal(r.total, r.matches.length);  // total y first del tramo devuelto
+  assert.deepEqual(r.first.map((f) => f.id), ['a']);
+});
+
+test('heap hits recortados: scannedTo (objetos del heap, no ligado a los hits) se quita y la pista dice que no se reanuda', () => {
+  const hits = Array.from({ length: 50 }, (_, i) => ({ handle: i + 1, offset: i, excerpt: 'e'.repeat(500), retainers: ['r'.repeat(500), 'r'.repeat(500)] }));
+  const r = compact({ origin: {}, heap: { total: 50, truncated: true, scannedTo: 123456, hits, hint: 'sigue con after=123456' } });
+  assert.ok(r.heap.hits.length < 50);
+  assert.equal(r.heap.scannedTo, undefined);
+  assert.match(r.heap.hint, /recortada|no se puede reanudar/);
+  assert.ok(!/after=123456/.test(r.heap.hint));
+});

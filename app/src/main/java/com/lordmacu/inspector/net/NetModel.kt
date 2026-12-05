@@ -46,6 +46,8 @@ data class HttpExchange(
     val respDecoded: String? = null,
     /** No es la respuesta real: la sirvió una regla de intervención. */
     val modified: IvMark? = null,
+    /** Id del stream HTTP/2 (único en su conexión); 0 en HTTP/1.x. */
+    val streamId: Int = 0,
 ) : NetItem
 
 data class WsMessage(

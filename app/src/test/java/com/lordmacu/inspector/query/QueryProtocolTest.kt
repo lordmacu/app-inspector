@@ -108,6 +108,11 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.UiInput("com.x", null, null, "back"), QueryProtocol.parse("ui-input com.x --key back"))
         assertTrue(QueryProtocol.parse("ui-input com.x") is QueryRequest.Invalid) // ni text ni key
         assertNull(QueryProtocol.parse("ui-input com.x --key tab")) // tecla desconocida
+        // 300 caracteres (lo que acepta inspector_input) aunque cada uno viaje como %XX%XX: ui-input tiene línea larga
+        val acentos = "%C3%A1".repeat(300)
+        assertEquals(QueryRequest.UiInput("com.x", null, "á".repeat(300), null), QueryProtocol.parse("ui-input com.x --text $acentos"))
+        assertTrue("ui-input" in QueryProtocol.NEW_COMMANDS)
+        assertNull(QueryProtocol.parse("ui-input com.x --text " + "a".repeat(301)))  // más de 300 caracteres
     }
 
     @Test fun parsesNativeMemoryCommands() {

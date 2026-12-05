@@ -473,11 +473,13 @@ class SessionControllerTest {
     }
 
     /** Hello v3 + AGENT_CAPS; contesta cada STATE_WATCH (0x9F) con un id estable por (clase, campo), como la tabla idempotente del agente. */
-    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>, val firstHookState: Int = 1) : AgentLink {
+    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>, val firstHookState: Int = 1, val earlyZeroCaps: Boolean = false, val pendingAdds: Int = 0, val earlyGapMs: Long = 50) : AgentLink {
         private val ids = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        private var adds = 0
         override fun send(frame: ByteArray) { sent.add(frame) }
         override fun messages(): Flow<AgentMessage> = flow {
             emit(AgentMessage.Hello(3, 5, "com.s", false))
+            if (earlyZeroCaps) { emit(AgentMessage.AgentCaps(0)); delay(earlyGapMs) }  // cliente temprano: el agente anuncia 0 bits antes de VMInit
             emit(AgentMessage.AgentCaps(caps))
             var seen = 0  // sent es de este enlace: arrancar en sent.size perdía las tramas mandadas antes de colectar
             while (true) {
@@ -488,7 +490,8 @@ class SessionControllerTest {
                     if (f.size >= 10 && f[4] == 0xA1.toByte()) { emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 0, f[9].toLong(), 0, "")); continue }
                     if (f.size > 10 && f[4] == 0x85.toByte() && String(f, Charsets.ISO_8859_1).contains("state.flow")) {
                         val bb = java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                        emit(AgentMessage.HooksResult(bb.getInt(5), 0, List(bb.getShort(9).toInt()) { HookAddResult(0x4000 + it, if (it == 0) firstHookState else 0) })); continue
+                        val pend = adds++ < pendingAdds  // las primeras: clases aún sin cargar (todo pendiente)
+                        emit(AgentMessage.HooksResult(bb.getInt(5), 0, List(bb.getShort(9).toInt()) { HookAddResult(0x4000 + it, if (pend) 1 else if (it == 0) firstHookState else 0) })); continue
                     }
                     if (f.size < 14 || f[4] != 0x9F.toByte()) continue
                     val bb = java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -508,9 +511,9 @@ class SessionControllerTest {
         override fun close() {}
     }
 
-    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Result<Unit> = { Result.success(Unit) }, frameworks: Boolean = false) = SessionController(
+    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Result<Unit> = { Result.success(Unit) }, frameworks: Boolean = false, fwRefreshMs: Long = 2_000) = SessionController(
         scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { link },
-        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn,
+        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn, fwRefreshMs = fwRefreshMs,
     )
 
     private fun stateFrames(sent: List<ByteArray>) = sent.filter { it.size > 4 && it[4] == 0x9F.toByte() }
@@ -592,6 +595,17 @@ class SessionControllerTest {
         c.shutdown(2_000)
     }
 
+    @Test fun liveWatchBeforeTheRealCapsWaitsForThemAndIsInstalled() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent, earlyZeroCaps = true, earlyGapMs = 400), emptyList())
+        c.launch("com.st9", false)
+        // dentro de la ventana del cliente temprano (caps 0 durante 400 ms): sin esperar a las reales, el rpc la rechazaba
+        var r: StateLive? = null  // null = el controlador aún no registró sus altas (antes de conectar)
+        withTimeout(5_000) { while (r == null) { r = c.stateWatchNow("com.st9", StateWatch("com.x.Sesion.token", initial = true)); if (r == null) delay(5) } }
+        assertEquals(StateLive(0x7000, "instalada"), r)
+        c.shutdown(2_000)
+    }
+
     @Test fun nativeHwWatchCallsPerfOnThenSends() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val order = Collections.synchronizedList(ArrayList<String>())
@@ -653,6 +667,26 @@ class SessionControllerTest {
         assertTrue("0xA1 antes de 0x85", a1.index < add.index)
         val t = c.live.value["com.fw1"]!!.stateFrameworks!!
         assertTrue(t, t.startsWith("Contenedores: ") && t.contains("no encontrado (sin mapping o la app no lo usa)"))
+        c.shutdown(2_000)
+    }
+
+    @Test fun frameworksOnWaitsForTheRealCapsAfterTheEarlyZero() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(FW_CAPS, sent, earlyZeroCaps = true), emptyList(), frameworks = true)
+        c.launch("com.fw9", false)
+        withTimeout(5_000) { while (c.live.value["com.fw9"]?.stateFrameworks?.contains(Regex("^Contenedores: [0-9]+ instalado")) != true) delay(10) }
+        assertEquals(1, fwFrames(sent).size)
+        c.shutdown(2_000)
+    }
+
+    @Test fun frameworksSummaryIsRefreshedWhileHooksArePending() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(FW_CAPS, sent, firstHookState = 0, pendingAdds = 2), emptyList(), frameworks = true, fwRefreshMs = 20)
+        c.launch("com.fw10", false)
+        withTimeout(5_000) { while (c.live.value["com.fw10"]?.stateFrameworks?.contains(Regex("^Contenedores: [0-9]+ instalado")) != true) delay(10) }
+        assertEquals(3, presetAdds(sent).size)  // 2 con todo pendiente + el que ya ve lo armado; luego no repite
+        delay(300)
+        assertEquals(3, presetAdds(sent).size)
         c.shutdown(2_000)
     }
 

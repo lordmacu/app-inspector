@@ -13,14 +13,16 @@ tools\ctl.ps1 <comando> <pkg> [argumentos...]
 
 - El dispositivo se elige con `$env:ANDROID_SERIAL`. Si no está definida, el script usa el único dispositivo listo de `adb devices`; con varios conectados falla y los nombra (`Resolve-DeviceSerial` en `tools/device.ps1`, misma regla que el CLI de Node y `start-daemon.ps1 [-Serial s]`). El `adb` sale de `$env:ANDROID_HOME` (o `%LOCALAPPDATA%\Android\Sdk`).
 - Cada argumento debe cumplir `^[A-Za-z0-9_.:/=,@%+$-]+$`; si no, el script responde `argumento no permitido: ...` y sale con 2. Todo lo demás (espacios, comillas, `#`, `*`, `[`, `;`, `"`) viaja **codificado en `%XX`** (bytes UTF-8 en hexadecimal; `%20` = espacio, `%22` = comilla, `%23` = `#`, `%2A` = `*`).
-- `ctl.ps1` codifica solo estos argumentos (el resto los pones tú ya codificados):
-  - `heap-text <pkg> <texto>`: el texto (máx. 128 caracteres).
+- `ctl.ps1` codifica solo estos argumentos (el resto los pones tú ya codificados). Codifica en `%XX` todos los bytes UTF-8 salvo letras, dígitos, `.`, `-` y `_`:
+  - `heap-text <pkg> <texto>`: el texto (máx. 128 caracteres; vacío da `Escribe qué buscar`).
   - `find-value <pkg> <sesión> <texto>`: el texto (máx. 128).
-  - `heap`, `statics`, `object` con una clase de arreglo (`[I`, `[Ljava/lang/String;`): la clase (conservando el `@hash` final).
+  - `heap`, `statics`, `object` cuya clase (tercer argumento) lleva `[` o `;` (`[I`, `[Ljava/lang/String;`): la clase, conservando el `@hash` final.
   - `capture` y `captures`: el valor de `--sig` y de `--text`.
+  - `net-capture-rule <pkg> <patrón>`: el patrón de URL (no `list` ni `clear`); con `clear <patrón>`, también ese patrón.
   - `get <pkg> <objetivo>`: el objetivo.
-  - `call <pkg> <Clase.método> <args-JSON>`: los argumentos JSON y el valor de `--on` y de `--sig`.
-- Todo lo demás se codifica a mano, por ejemplo: valor de `rule`, patrón/cabeceras/cuerpo de `net-rule`, `--sig` y `--if` de `bp`/`rule`, y `*` de `net-rule` (como `%2A`).
+  - `call <pkg> <Clase.método> <args-JSON>`: los argumentos JSON (si el cuarto argumento no empieza por `--`) y el valor de `--on` y de `--sig`.
+  - `native-hook … --dump <valor>`: el valor (`->` sería una redirección en el `sh` del dispositivo).
+- Todo lo demás se codifica a mano, por ejemplo: valor de `rule`, patrón/cabeceras/cuerpo de `net-rule`, `--sig` y `--if` de `bp`/`rule`, `*` de `net-rule` (como `%2A`) y todo `state`/`state-history`/`state-search` (texto de búsqueda, ids con `*` o `:`, `--sig` de `@return`, `--class`).
 - Los archivos que reciben `--steps`, `--cfg`, `--hooks-file`, `--mapping`, `--out`, `--body-file` y el `mapping.txt` de `mapping` son **rutas en el dispositivo**, no en la PC (ctl corre allí).
 - `snapshot <pkg> --png <archivo-en-la-PC>`: la ruta de la PC la maneja el script (ctl deja la imagen en un temporal del dispositivo, el script la baja con `adb exec-out` y la borra).
 - `alloc` imprime antes un aviso: mientras se graban asignaciones la app va unas 3 veces más lenta (máx. 60 s).
@@ -38,7 +40,25 @@ Muchos comandos piden `<sesión|live>`: un id numérico de sesión (> 0, el de `
 | `dump`, `mem`, `ivs` | el agente de un **pid** directamente (`@inspector.<pid>`) | que ningún otro cliente esté conectado a ese agente (la burbuja, p. ej.) |
 | el resto | la app Inspector (`@inspector.app`) | **servicio de accesibilidad activo**; si no, `err el servicio de accesibilidad del Inspector está apagado: actívalo en Ajustes > Accesibilidad` |
 
-Los comandos que cambian la app (`call`, `bp`, `rule`, `net-rule`, `iv`) exigen además el permiso por app: «Permitir llamar» (`allow-call`) o «Permitir intervenir» (`iv allow`); ver [`burbuja-guia.md`](burbuja-guia.md).
+Los comandos que cambian la app (`call`, `bp`, `rule`, `net-rule`, `iv`) exigen además el permiso por app: «Permitir llamar» (`allow-call`) o «Permitir intervenir» (`iv allow`); ver [`burbuja-guia.md`](burbuja-guia.md). `ui-tap`, `ui-input` y `native-hook set` también exigen «Permitir intervenir».
+
+### El CLI de Node (`inspector`)
+
+Segundo CLI, sobre el mismo socket de consultas: `node tools/inspector-cli/bin/inspector.js [--serial s] [--human] [--no-verify-peer] <comando> …` (ver [`tools/inspector-cli/README.md`](../tools/inspector-cli/README.md)). Codifica él mismo los textos (no hay lista de `%XX` que recordar) y responde JSON, o texto indentado con `--human` (solo Node). Sin `--serial` usa `ANDROID_SERIAL` o el único dispositivo conectado. Casi todo coincide con `ctl`; lo que difiere:
+
+| `inspector` (Node) | `ctl.ps1` |
+|---|---|
+| `devices`, `help [tema] [sección]`, `permission <pkg> <call\|intervene> <on\|off>` | no existen (`permission` = `allow-call <pkg> on\|off` / `iv <pkg> allow on\|off`) |
+| `prefs`, `read-file`, `read` | no existen (ver §2 y §4) |
+| `launch <pkg> [--trace] [--main] [--native-tls] [--wait [s]]` (`--wait`: espera a una sesión viva nueva, 30 s por defecto, máx. 120, y devuelve `ready`, `sessionId`, `pid`) | `app-launch <pkg> [--trace] [--main] [--native-tls]` (sin `--wait`) |
+| `reconnect <pkg> <pid>` | `app-reconnect <pkg> <pid>` |
+| `screenshot <pkg> [--out f.png]` | `snapshot <pkg> --png <archivo>` |
+| `tap <pkg> (--view v\|--id n)`, `input <pkg> [--view v] [--text t] [--key k]` | `ui-tap`, `ui-input`; **ojo**: el `tap <pkg> <sesión> <n>` de `ctl` es otro comando (qué corrió tras el toque `n`) |
+| `call <pkg> '<Clase.método>(<args JSON>)' [--on …\|--on-new] [--on-main] [--pin] [--timeout s] [--sig firma]` | `call <pkg> <Clase.método> <args-JSON> [mismas opciones]` |
+| `find-value <pkg> "<texto>" [--where all\|trace\|heap\|captures\|state] [--after n] [--session s]` (cuatro partes) | `find-value <pkg> <sesión> <texto> [--ci]` (solo el origen) |
+| `state <pkg> <sub> …` (incluye `value`, `owner`) | `state`, `state-history`, `state-search` (ver §5; `owner` = `referrers`, sin `value`) |
+| `pin`, `unpin`, `net-pin <pkg> <sesión\|live> <id> [--off]`, `net-capture-rule` | iguales |
+| `raw <pkg> <cmd> [args…]`: línea directa al socket (`sessions`, `trace`, `events`, `net`, `heap`, `bp`, `summary`…) | cada comando tiene su gramática |
 
 ---
 
@@ -48,10 +68,13 @@ Los comandos que cambian la app (`call`, `bp`, `rule`, `net-rule`, `iv`) exigen 
 Lanza una app con el inspector (la mata y la arranca con el agente cargado). Habla con `inspectord`.
 
 ```
-launch <pkg> [--trace] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] [--memcap <módulo>]
+launch <pkg> [--trace] [--main] [--exc 0|1|2] [--include <prefijo>]... [--cfg <archivo>] [--procs <p1,p2>] [--native-tls] [--webview-dbg] [--memcap <módulo>]
 ```
 
 - `--trace`: grabar la traza de métodos desde el arranque.
+- `--main`: incluye el hilo principal (UI) en la traza; por defecto no (trazarlo satura la UI y dispara ANR). Ver [`traza-sin-hilo-principal.md`](traza-sin-hilo-principal.md).
+- `--native-tls`: captura el TLS nativo (BoringSSL/Cronet); ver [`captura-tls-nativa.md`](captura-tls-nativa.md).
+- `--webview-dbg`: abre el depurador del WebView en el proceso de la app.
 - `--exc 0|1|2`: excepciones. 0 apagado; 1 solo el lanzamiento (valor por defecto); 2 lanzamiento y dónde se atrapan (más lento). Cualquier otro valor da el `usage`.
 - `--include <prefijo>`: prefijo de clases a trazar; se repite. (El daemon admite hasta 32, con alfabeto `A-Za-z0-9_.$`, máx. 128 caracteres.)
 - `--cfg <archivo>`: archivo de arranque en el dispositivo (líneas `hook <línea>`, `inc <p>`, `exc <p>`; lo escribe `plan`). Máx. 256 KiB, UTF-8 válido, archivo regular.
@@ -66,13 +89,13 @@ tools\ctl.ps1 launch com.arkiv.player.light --trace --exc 2 --include com.arkiv.
 Pide **a la app Inspector** (no al daemon) que lance una app; necesita el servicio de accesibilidad activo.
 
 ```
-app-launch <pkg> [--trace] [--native-tls] [--memcap <módulo>]
+app-launch <pkg> [--trace] [--main] [--native-tls] [--memcap <módulo>]
 ```
 
 - `--trace`: traza desde el arranque (internamente `launch <pkg> 1`; sin el flag, `0`).
 - `--native-tls`: captura el TLS **nativo** (BoringSSL/Cronet) que los ganchos Java no ven; apagada por defecto. Úsala **sin** `--trace` (modo liviano). Ver [`captura-tls-nativa.md`](captura-tls-nativa.md).
 - `--memcap <módulo>`: captura el claro de un cliente nativo que cifra en su propia lib (GOT hook de `memcpy`), como eventos `events --category memcap`. Ver [`captura-tls-nativa.md`](captura-tls-nativa.md). Esta es la ruta que **graba** (el `launch` directo no).
-- **Próximo:** el flag `--main` (incluir el hilo principal/UI en la traza) llega con la rama `feat-trace-main`; **este código no lo acepta** (dar `--main` produce el `usage`).
+- `--main`: incluye el hilo principal (UI) en la traza; por defecto no, para no saturar la app (ANR).
 
 ```powershell
 tools\ctl.ps1 app-launch com.arkiv.player.light --trace
@@ -109,6 +132,13 @@ agents <pkg>
 
 Imprime `ok <pid>:<proceso>,<pid>:<proceso>...` (vacío si ninguno).
 
+### `status`
+Pregunta al daemon (`inspectord`) si responde. Imprime `ok <wraps activos>`. Lo usa `tools/start-daemon.ps1` para relanzar un daemon que quedó viejo tras `install -r`: cualquier respuesta (`ok` o `err ocupado`) cuenta como vivo; en un teléfono con el módulo Magisk nunca ejecuta como root la APK de `pm path` ni lanza un daemon propio: sondea con la copia verificada (`/data/adb/inspectord/inspector.apk`) y, con `-Force` o si no responde, lo mata y espera hasta 30 s a que `service.sh` lo relance tras verificar la firma.
+
+```
+status
+```
+
 ### `apps`
 Lista las apps habilitadas/conocidas por el Inspector (JSON).
 
@@ -116,8 +146,8 @@ Lista las apps habilitadas/conocidas por el Inspector (JSON).
 apps
 ```
 
-### `prefs` y `read-file`
-Solo lectura del data dir de **una app habilitada** (el daemon, que es root, lee; el servidor de consultas no toca esos archivos). Nada fuera de `/data/data/<pkg>/`: se rechazan `..`, rutas absolutas ajenas y symlinks que salgan (se compara la ruta real). No escriben nada. Pueden contener secretos: pide solo el rango que necesites.
+### `prefs` y `read-file` (solo CLI de Node)
+Existen en el socket de consultas y en el CLI de Node (`inspector prefs`, `inspector read-file`), **no en `ctl.ps1`** (`InspectorCtl` no los conoce: da el `usage`). Solo lectura del data dir de **una app habilitada** (el daemon, que es root, lee; el servidor de consultas no toca esos archivos). Nada fuera de `/data/data/<pkg>/`: se rechazan `..`, rutas absolutas ajenas y symlinks que salgan (se compara la ruta real). No escriben nada. Pueden contener secretos: pide solo el rango que necesites.
 
 ```
 prefs <pkg> [<nombre>]
@@ -374,8 +404,8 @@ tools\ctl.ps1 call com.x com.x.Cfg.crear '[]' --pin     # devuelve handle 12, fi
 tools\ctl.ps1 unpin com.x 12
 ```
 
-### `read`
-Lee un valor grande de un handle (`String`, `byte[]`, `char[]` o arreglo primitivo) por rangos, sin el recorte de 8 KB.
+### `read` (solo CLI de Node)
+No existe en `ctl.ps1` (da el `usage`): `inspector read …` o `inspector raw <pkg> read …`. Lee un valor grande de un handle (`String`, `byte[]`, `char[]` o arreglo primitivo) por rangos, sin el recorte de 8 KB.
 
 ```
 read <pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64]
@@ -532,6 +562,29 @@ Qué corrió tras el toque número `n`.
 ```
 tap <pkg> <sesión|live> <n>
 ```
+
+### `state`, `state-history`, `state-search` (estado en vivo)
+Vigilar campos, contenedores y memoria nativa, y leer su historial. No exigen «Permitir intervenir»; máx. 32 vigilancias por app. Detalle y recetas: [`estado-en-vivo.md`](estado-en-vivo.md). `ctl.ps1` **no codifica** estos argumentos: ids, texto y firmas con caracteres fuera de `^[A-Za-z0-9_.:/=,@%+$-]+$` van en `%XX` (el id acepta `[A-Za-z0-9._$%+@-]`, así que `*` es `%2A` y `:` es `%3A`).
+
+```
+state <pkg> <sesión|live>                                   # valores actuales
+state <pkg> list                                            # vigilancias y su estado
+state <pkg> watch <Clase.campo|Clase.*> [--initial] [--full]
+state <pkg> watch <Clase.método@return> [--sig <firma-%XX>]
+state <pkg> unwatch <id>
+state <pkg> frameworks on|off
+state <pkg> from-view [--class <clase>] [--watch]
+state <pkg> watch-native <módulo+0xOFF|0xADDR> <len> [--hw | --poll ms]
+state-history <pkg> <sesión|live> <id> [--obj n] [--after n] [--limit n]
+state-search <pkg> <sesión|live> <texto-%XX> [--ci] [--after n] [--limit n]
+```
+
+- `watch --initial` emite también el valor actual de las instancias existentes; `--full` hace que ese campo emita el valor completo (hasta 64 KiB). `@return` vigila el valor que devuelve un método; `--sig` (firma JNI) desambigua sobrecargas.
+- `from-view`: busca los `RecyclerView` vivos (`--class` = otra clase; sin `.` se entiende `androidx.recyclerview.widget.<clase>`) y devuelve candidatos `{recycler, adapter, field, tipo, size, elemento}` leyendo solo campos del adapter; con `--watch` los vigila ya y, si es un `ListAdapter`, enciende `frameworks`.
+- `watch-native`: `<len>` 1 a 4096; `--hw` watchpoint de hardware (1/2/4/8 bytes alineados, con escritor); `--poll ms` sondeo (mínimo 20, por defecto 100); son excluyentes.
+- `state-history`: `--limit` 1 a 2000 (por defecto 200); `--obj` filtra un objeto; `--after` = el `next` de la respuesta.
+- `state-search`: `--limit` 1 a 500 (por defecto 50); `--ci` no distingue mayúsculas. Si hay más coincidencias que `--limit`, o se agota el plazo de la búsqueda, devuelve `truncated: true` y `scannedTo`; con más coincidencias que `--limit`, `scannedTo` es el `seq` de la última devuelta. Se sigue con `--after <scannedTo>` hasta que `truncated` sea `false`.
+- El valor completo de un evento (`--full`) se lee con `state-value`, que `InspectorCtl` no tiene: usa `inspector state <pkg> value <seq>` (CLI de Node) o `inspector raw`.
 
 ---
 
@@ -758,6 +811,8 @@ tools\ctl.ps1 ivs 4242 --steps /data/local/tmp/iv.txt
 | `capture` | `--depth` | 1 a 8 | 3 |
 | `capture` | `--rate` | 1 a 1000 | sin tope si no se da |
 | `captures` | `--limit` | 1 a 200 | 50 |
+| `state-history` | `--limit` | 1 a 2000 | 200 |
+| `state-search` | `--limit` | 1 a 500 | 50 |
 | `alloc` | `<seg>` / `--every` | 1 a 60 / 1 a 65536 | — / 64 |
 | `profile` | `--top` | 1 a 200 | 20 |
 | `call` | `--timeout` | 1 a 60 s | 5 |

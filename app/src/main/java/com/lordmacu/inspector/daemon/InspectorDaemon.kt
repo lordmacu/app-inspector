@@ -25,7 +25,7 @@ class InspectorDaemon(
     private val childPollMs: Long = 500,
     /** perf_event_paranoid del kernel (null = el archivo no existe); inyectables para probar sin /proc. */
     private val readPerf: () -> String? = { runCatching { File(PERF_FILE).readText().trim() }.getOrNull() },
-    private val writePerf: (String) -> Unit = { v -> runCatching { File(PERF_FILE).writeText(v) } },
+    private val writePerf: (String) -> Boolean = { v -> runCatching { File(PERF_FILE).writeText(v) }.isSuccess },
     /** Raíz de los data dirs (inyectable en tests). */
     private val dataRoot: String = "/data/data",
 ) {
@@ -77,7 +77,7 @@ class InspectorDaemon(
                 }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
                 a[0] == "perf" && a.size == 2 && a[1] == "on" -> perfOn()
-                a[0] == "perf" && a.size == 2 && a[1] == "off" -> { restorePerf(); "ok" }
+                a[0] == "perf" && a.size == 2 && a[1] == "off" -> if (restorePerf()) "ok" else "err perf: no se pudo restaurar perf_event_paranoid"
                 a[0] == "agents" && a.size == 2 -> agents(a[1])
                 a[0] == "prefs" && a.size in 2..3 -> dataRead(a[1]) { dir -> "ok " + DataDirReader.prefs(dir, a[1], a.getOrNull(2)) }
                 // fread <pkg> <offset> <len> <ruta en hex UTF-8> -> ok <total> <base64>
@@ -114,9 +114,10 @@ class InspectorDaemon(
         if (perfOriginal == null) {
             val cur = readPerf() ?: return "ok"  // kernel sin el archivo: nada que hacer
             if (cur != "-1") {
+                // antes de bajarlo: un daemon muerto lo deja para el siguiente; sin ese registro no se toca el kernel
+                if (runCatching { perfOrigFile.writeText(cur) }.isFailure) return "err perf: no se pudo guardar el valor original"
+                if (!writePerf("-1")) { runCatching { perfOrigFile.delete() }; return "err perf: no se pudo bajar perf_event_paranoid" }
                 perfOriginal = cur
-                runCatching { perfOrigFile.writeText(cur) }  // antes de bajarlo: un daemon muerto lo deja para el siguiente
-                writePerf("-1")
             }
         }
         "ok"
@@ -126,12 +127,19 @@ class InspectorDaemon(
     private val perfOrigFile get() = File("$scriptDir/perf.orig")
 
     /** Devuelve paranoid al valor original (`perf off`, salida del daemon). */
-    fun restorePerf() { synchronized(perfLock) { perfOriginal?.let { writePerf(it); perfOriginal = null; runCatching { perfOrigFile.delete() } } } }
+    fun restorePerf(): Boolean = synchronized(perfLock) {
+        val v = perfOriginal ?: return true
+        if (!writePerf(v)) return false
+        perfOriginal = null
+        runCatching { perfOrigFile.delete() }
+        true
+    }
 
     /** Al arrancar: si el daemon anterior murió con paranoid bajado, devuelve el original que dejó guardado. */
     fun recoverPerf() = synchronized(perfLock) {
         val v = runCatching { perfOrigFile.readText().trim() }.getOrNull() ?: return@synchronized
-        if (v.isNotEmpty() && v != "-1") writePerf(v)
+        // sin restaurar: queda en el archivo y en perfOriginal, así `perf off` o la salida lo reintentan
+        if (v.isNotEmpty() && v != "-1" && !writePerf(v)) { perfOriginal = v; return@synchronized }
         runCatching { perfOrigFile.delete() }
     }
 
@@ -295,7 +303,9 @@ class InspectorDaemon(
                 val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
                 return attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
             }
-            val result = (if (StealthLaunch.bindAttach(shell)) bindLaunch(pkg, comp, opts, libDir, agentPath, dataDir, previous) else null) ?: lateAttach()
+            // bajo `lock`: otro launch puede tener ro.debuggable en 1 de forma temporal (attachAgentToPid); leído así siempre es el real
+            val bind = synchronized(lock) { StealthLaunch.bindAttach(shell) }
+            val result = (if (bind) bindLaunch(pkg, comp, opts, libDir, agentPath, dataDir, previous) else null) ?: lateAttach()
             if (result.startsWith("ok")) {
                 // Procesos hijos (p. ej. ":streaming"): pueden spawnear mucho después (al dar Play). No bloquea el
                 // retorno del principal: cada uno se adjunta en su propio watcher acotado a childWaitMs.
@@ -377,6 +387,7 @@ class InspectorDaemon(
             stageLink(staged, link, libDir, agentPath, dataDir).let { if (it.isNotEmpty()) return it }
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
             // otro adjunta). Se restaura SOLO si lo encendimos nosotros (lectura == "0"); lectura fallida/otra: no se toca.
+            var restored = true
             val attach = synchronized(lock) {
                 val read = shell.run("getprop", "ro.debuggable")
                 val toggled = read.code == 0 && read.out.trim() == "0"
@@ -384,9 +395,11 @@ class InspectorDaemon(
                 try {
                     shell.run("cmd", "activity", "attach-agent", "$pid", "$link=$opts")
                 } finally {
-                    if (toggled) shell.run("resetprop", "ro.debuggable", "0")
+                    // ro.debuggable=1 olvidado hace depurable todo el sistema (y el siguiente launch elegiría bind-attach)
+                    if (toggled) restored = (1..3).any { shell.run("resetprop", "ro.debuggable", "0").code == 0 }
                 }
             }
+            if (!restored) return "err ro.debuggable quedó en 1 (resetprop falló): restáuralo con su -c 'resetprop ro.debuggable 0'"
             if (attach.code != 0 || StealthLaunch.amRefused(attach.out)) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
             return waitSocket(pid)  // antes de borrar el .so (ver finally)
         } finally {

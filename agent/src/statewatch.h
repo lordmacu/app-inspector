@@ -47,6 +47,10 @@ void stateHookSetWatch(std::vector<uint8_t>& f, uint16_t watchId);  // copia por
 inline bool stateWantsInitial(uint8_t flags, bool newWatch, size_t armedCount) {
   return (flags & STATE_FLAG_INITIAL) && newWatch && armedCount > 0;
 }
+// El registro de HOOK_DEF solo crece (1 MiB por proceso): una alta reactivada con el mismo nombre en el mismo id no lo repite.
+inline bool stateDefNeeded(bool registered, std::string_view prevName, std::string_view name) {
+  return !registered || prevName != name;
+}
 // Lineas `watch` del cfg: cada una valida va a watch (stateWatch). Devuelve las lineas de log: invalidas y rechazadas.
 std::vector<std::string> stateApplyCfgWatches(const std::vector<std::string>& lines,
                                               const std::function<StateReply(const StateCmd&)>& watch);

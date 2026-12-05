@@ -211,7 +211,13 @@ class StateQueriesTest {
         val (st, id) = setup(hooks = (1..5).map { hook(it.toLong(), 1, 1, "m$it") })
         val j = StateQueries.searchJson(st, id, null, "m", false, 2)
         assertEquals(j, listOf(1L, 2L), seqs(j.substringBefore("\"first\"")))
-        assertTrue(j, j.contains("\"total\":5"))
+        // más coincidencias que limit: el tramo acaba en la última devuelta (total del tramo; sumable entre llamadas)
+        assertTrue(j, j.contains("\"total\":2") && j.contains("\"truncated\":true") && scannedTo(j) == 2L)
+        val j2 = StateQueries.searchJson(st, id, null, "m", false, 2, after = scannedTo(j))
+        assertEquals(j2, listOf(3L, 4L), seqs(j2.substringBefore("\"first\"")))
+        val j3 = StateQueries.searchJson(st, id, null, "m", false, 2, after = scannedTo(j2))
+        assertEquals(j3, listOf(5L), seqs(j3.substringBefore("\"first\"")))
+        assertTrue(j3, j3.contains("\"truncated\":false") && j3.contains("\"total\":1"))
     }
 
     @Test fun searchDeadlineSetsTruncated() {
@@ -239,6 +245,12 @@ class StateQueriesTest {
         val (st, id) = nativeStore(nat(1, "xabcx".toByteArray()))
         val j = StateQueries.searchJson(st, id, null, "abc", false, 5)
         assertTrue(j, j.contains("\"total\":1") && j.contains("\"where\":\"nuevo\""))
+    }
+
+    @Test fun searchMatchesTextInsideTheNativePreviousValue() {
+        val (st, id) = nativeStore(nat(1, "xabcx".toByteArray()), nat(2, "zzzzz".toByteArray()))
+        val j = StateQueries.searchJson(st, id, null, "abc", false, 5)
+        assertTrue(j, j.contains("\"total\":2") && j.contains("\"where\":\"anterior\""))
     }
 
     @Test fun byteRunsMergesCloseChangesAndKeepsFarApart() {

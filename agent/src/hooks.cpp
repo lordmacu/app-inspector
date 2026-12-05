@@ -409,7 +409,8 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   a->cap = hotCap(h);
   a->rate.setLimit(a->cap);
   a->zeroIsTarget = !a->capture && isBranchTarget(code, static_cast<size_t>(n), 0);
-  a->track = a->saveEntry || a->zeroIsTarget;
+  // stateret: `this` se toma en la entrada; al volver, R8 puede haber reusado su registro (salía el valor devuelto como dueño).
+  a->track = a->saveEntry || a->zeroIsTarget || std::strcmp(h.category, kStateretCategory) == 0;
   if (wantReturn || a->zeroIsTarget) a->sites = findReturns(code, static_cast<size_t>(n));  // con bucle: el retorno desapila
   dealloc(ti, code);
   a->entryEvent = !a->capture && (h.onEntry.n > 0 || !wantReturn);  // sin pasos: el disparo en la entrada es el evento
@@ -1420,7 +1421,7 @@ void onEntry(Ctx& c, const HookSpec& h) {
     }
   }
   if (served) { c.forced = true; return; }
-  if (c.a->state && !skip) {  // la misma identidad (etiqueta JVMTI) que las vigilancias de campos; 0 si es estatico
+  if ((c.a->state || c.a->stateRet) && !skip) {  // la misma identidad (etiqueta JVMTI) que las vigilancias de campos; 0 si es estatico
     LocalFrame lf(c.jni);
     jobject self = nullptr;
     if (lf.ok && thisObject(c, self)) objId = static_cast<uint64_t>(stateTag(c.ti, self));
@@ -1457,12 +1458,13 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   bool usable = have && !saved.ambiguous;
   for (uint8_t i = 0; i < h.onReturn.n; i++)
     if (h.onReturn.steps[i].op == StepOp::Outcome && h.onReturn.steps[i].a == 1) return;  // OUTCOME_THREW_ONLY: retorno normal, nada
-  uint64_t objId = usable ? saved.objId : 0;
-  if (c.a->stateRet && !objId) {  // misma identidad (etiqueta JVMTI) que los campos; 0 si el metodo es estatico
-    LocalFrame lf(c.jni);
-    jobject self = nullptr;
-    if (lf.ok && thisObject(c, self)) objId = static_cast<uint64_t>(stateTag(c.ti, self));
+  // stateret de instancia sin la etiqueta de `this` de su entrada (desalojada, armada a mitad de la llamada, frame ambiguo
+  // o sin etiqueta): no se sabe de que objeto es; con obj 0 se agruparia con otras instancias. Se descarta contado.
+  if (c.a->stateRet && !c.a->isStatic && (!usable || saved.objId == 0)) {
+    countDropped(Channel::Hooks, have ? DropWhy::Ambiguous : DropWhy::Other);
+    return;
   }
+  uint64_t objId = usable ? saved.objId : 0;  // stateret: la etiqueta de `this` guardada en la entrada (0 si es estático)
   if (objId && (h.flags & kHookConn) && !gSeen.contains(objId) && h.onReturn.n > 0) {
     // Recepcion UDP sin conectar: el remitente recien se conoce al volver (paquete guardado o SocketAddress devuelto).
     LocalFrame lf(c.jni);

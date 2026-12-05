@@ -151,6 +151,16 @@ test('find-value por defecto da origin, heap y captures; lo no soportado es unav
   } finally { srv.unsupported.delete('heap-text'); srv.unsupported.delete('captures'); }
 });
 
+test('find-value heap: la CLI da la pista de seguir y noProgress como el MCP (M12)', async () => {
+  try {
+    srv.dyn = (cmd) => (cmd === 'heap-text' ? JSON.stringify({ total: 0, truncated: true, hits: [], scannedTo: 3000 }) : undefined);
+    let r = JSON.parse((await run(NV, 'find-value', PKG, 'x', '--where', 'heap')).out);
+    assert.match(r.heap.hint, /after=3000/);
+    r = JSON.parse((await run(NV, 'find-value', PKG, 'x', '--where', 'heap', '--after', '3000')).out);
+    assert.equal(r.heap.noProgress, true);
+  } finally { srv.dyn = undefined; }
+});
+
 test('verificación del par: coincide; no coincide (3) sin mandar el pedido real; --no-verify-peer', async () => {
   let r = await run('apps');
   assert.equal(r.code, 0);
@@ -413,4 +423,30 @@ test('read --out rechaza rutas absolutas y escapes con ..', async () => {
   assert.equal((await run(NV, 'read', PKG, '5', '--out', abs)).code, 2);
   assert.equal((await run(NV, 'read', PKG, '5', '--out', '../fuera.bin')).code, 2);
   assert.equal((await run(NV, 'read', PKG, '5', '--out', 'sub/../../fuera.bin')).code, 2);
+});
+
+test('inspector help <tema> <sección> devuelve solo esa sección', async () => {
+  const out = []; const code = await main(['help', 'estado-en-vivo', '0'], (s) => out.push(s));
+  assert.equal(code, 0);
+  const t = JSON.parse(out.join('')).text;
+  assert.match(t, /^## 0\. Receta/); assert.ok(!/\n## 1\./.test(t));
+});
+
+test('screenshot verifica el par antes de mandar snapshot (solo apps llega al socket)', async () => {
+  process.env.FAKE_UID = '2000';
+  try {
+    const antes = srv.lines.length;
+    const r = await run('screenshot', PKG);
+    assert.equal(r.code, 3);
+    assert.match(JSON.parse(r.out).error, /no pertenece al Inspector/);
+    assert.deepEqual(srv.lines.slice(antes), ['apps']);
+  } finally { delete process.env.FAKE_UID; }
+});
+
+test('find-value --session llega a las partes que usan sesión', async () => {
+  await run(NV, 'find-value', PKG, 'hola', '--session', '7');
+  const l = srv.lines.slice(-4);
+  assert.ok(l.includes(`find-value ${PKG} 7 hola`), l.join('|'));
+  assert.ok(l.includes(`captures ${PKG} --session 7 --text hola --limit 20`), l.join('|'));
+  assert.ok(l.includes(`state-search ${PKG} 7 hola --limit 20`), l.join('|'));
 });

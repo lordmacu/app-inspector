@@ -164,7 +164,7 @@ struct CaptureOpts {
 };
 // Categoria de las capturas y firma "todas las sobrecargas" (solo en esa categoria).
 constexpr const char* kCaptureCategory = "capture";
-// Contenedores estandar (estado en vivo): solo pasos de entrada; el HOOK sale como cambio (fase 1) con el escritor (marco 1)
+// Contenedores estandar (estado en vivo): solo pasos de entrada; el HOOK sale como cambio (fase 1) con el escritor (el primer llamador de otra clase)
 // y por el agrupador de estado. Categoria activable, apagada por defecto (STATE_FRAMEWORKS).
 constexpr const char* kStateCategory = "state";
 // Vigilancia del valor que DEVUELVE un metodo (watch Clase.metodo@return): admite el paso de retorno `ret` y sale como un

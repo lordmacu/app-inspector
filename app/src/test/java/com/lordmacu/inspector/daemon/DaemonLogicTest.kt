@@ -32,10 +32,52 @@ class DaemonLogicTest {
         InspectorDaemon(shell, reg, { allow }, 10213, agentWaitMs = 50, writeFile = { _, _ -> })
 
 
+    /** Una escritura que el kernel rechaza no es "ok" ni deja el original olvidado: perf on reintenta y perf off no borra perf.orig. */
+    @Test fun perfWriteFailuresAreReportedAndKeepTheOriginal() {
+        val dir = java.nio.file.Files.createTempDirectory("perf").toFile()
+        var paranoid = "2"; var deny = true
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
+            readPerf = { paranoid }, writePerf = { if (deny) false else { paranoid = it; true } })
+        assertTrue(d.handle("perf on", 10213).startsWith("err"))
+        assertFalse(File(dir, "perf.orig").exists())
+        deny = false
+        assertEquals("ok", d.handle("perf on", 10213)); assertEquals("-1", paranoid)  // reintenta: no quedó "ya bajado"
+        deny = true
+        d.restorePerf(); assertEquals("-1", paranoid)
+        assertTrue(File(dir, "perf.orig").exists())   // el siguiente daemon todavía puede devolverlo
+        deny = false
+        d.restorePerf(); assertEquals("2", paranoid)
+        assertFalse(File(dir, "perf.orig").exists())
+    }
+
+    private fun tmpDir() = java.nio.file.Files.createTempDirectory("perf").toFile().path
+
+    @Test fun perfOnWithoutARecoveryRecordDoesNotTouchTheKernel() {
+        val dir = java.io.File(tmpDir(), "no-existe")  // perf.orig no se puede escribir
+        var paranoid = "2"
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
+            readPerf = { paranoid }, writePerf = { paranoid = it; true })
+        assertTrue(d.handle("perf on", 10213).startsWith("err"))
+        assertEquals("2", paranoid)
+    }
+
+    @Test fun failedStartupRecoveryIsRetriedByPerfOff() {
+        val dir = tmpDir()
+        java.io.File(dir, "perf.orig").writeText("2")
+        var paranoid = "-1"; var deny = true
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir,
+            readPerf = { paranoid }, writePerf = { if (deny) false else { paranoid = it; true } })
+        d.recoverPerf()
+        assertTrue(d.handle("perf off", 10213).startsWith("err"))
+        deny = false
+        assertEquals("ok", d.handle("perf off", 10213)); assertEquals("2", paranoid)
+        assertFalse(java.io.File(dir, "perf.orig").exists())
+    }
+
     @Test fun perfOnRemembersOriginalAndOffRestoresIt() {
         var paranoid = "2"; val writes = mutableListOf<String>()
-        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> },
-            readPerf = { paranoid }, writePerf = { paranoid = it; writes += it })
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> }, scriptDir = tmpDir(),
+            readPerf = { paranoid }, writePerf = { paranoid = it; writes += it; true })
         assertEquals("2", paranoid)                       // arrancar el daemon no toca el kernel
         assertEquals("ok", d.handle("perf on", 10213))
         assertEquals("ok", d.handle("perf on", 10213))    // idempotente: no pisa el original con -1
@@ -54,12 +96,12 @@ class DaemonLogicTest {
         val dir = java.nio.file.Files.createTempDirectory("perf").toFile()
         var paranoid = "2"
         val first = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
-            readPerf = { paranoid }, writePerf = { paranoid = it })
+            readPerf = { paranoid }, writePerf = { paranoid = it; true })
         assertEquals("ok", first.handle("perf on", 10213))
         assertEquals("-1", paranoid)
         // muere sin restorePerf(); arranca otro
         val second = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
-            readPerf = { paranoid }, writePerf = { paranoid = it })
+            readPerf = { paranoid }, writePerf = { paranoid = it; true })
         second.recoverPerf()
         assertEquals("2", paranoid)
         second.recoverPerf()                       // ya no queda nada guardado: no vuelve a escribir
@@ -68,8 +110,8 @@ class DaemonLogicTest {
 
     @Test fun restorePerfOnExitOnlyIfChanged() {
         var paranoid = "1"
-        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> },
-            readPerf = { paranoid }, writePerf = { paranoid = it })
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> }, scriptDir = tmpDir(),
+            readPerf = { paranoid }, writePerf = { paranoid = it; true })
         d.restorePerf(); assertEquals("1", paranoid)
         d.handle("perf on", 0); assertEquals("-1", paranoid)
         d.restorePerf(); assertEquals("1", paranoid)
@@ -738,6 +780,15 @@ class DaemonLogicTest {
      * app no puede leer). Se verifica cp→nativeLibDir + chcon(contexto hermano) + ln -s en el data dir + chcon -h al
      * contexto del data dir + attach por el symlink + rm de ambos tras la espera del socket.
      */
+    @Test fun lateAttachRetriesTheDebuggableRestoreAndReportsIfItStaysOn() {
+        var fails = 1
+        val sh = physical("0", over = { if (it == listOf("resetprop", "ro.debuggable", "0")) ShellResult(if (fails-- > 0) 1 else 0, "") else null })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))  // 2º intento restaura
+        assertEquals(2, sh.cmds.count { it == listOf("resetprop", "ro.debuggable", "0") })
+        val stuck = physical("0", over = { if (it == listOf("resetprop", "ro.debuggable", "0")) ShellResult(1, "") else null })
+        assertTrue(daemon(stuck, registry(), setOf("com.x")).handle("launch com.x 1", 10213).startsWith("err ro.debuggable"))
+    }
+
     @Test fun physicalStagesInNativeLibDirAndAttachesViaCleanSymlink() {
         val ctx = "u:object_r:apk_data_file:s0"
         val dataCtx = "u:object_r:app_data_file:s0:c246,c257,c512,c768"

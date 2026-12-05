@@ -13,6 +13,15 @@ class NetKeepTest {
 
     private fun keep() = NetKeep(File(tmp.root, "netkeep"))
 
+    /** QueryServer atiende cada conexión en su hilo: reglas y pins en paralelo no se pisan (leer-modificar-escribir del mismo archivo). */
+    @Test fun `reglas y pins concurrentes no se pierden`() {
+        val k = keep()
+        val ts = (0 until 16).map { i -> Thread { repeat(10) { j -> if (i % 2 == 0) k.addRule("com.x", "r$i-$j") else k.setPin("com.x", 1, (i * 100 + j).toLong(), true) } } }
+        ts.forEach { it.start() }; ts.forEach { it.join() }
+        assertEquals(80, k.rules("com.x").size)
+        assertEquals(80, k.pins("com.x", 1).size)
+    }
+
     @Test fun `ruleMatches subcadena sin mayusculas y glob`() {
         val k = keep()
         assertTrue(k.ruleMatches("api", "https://H/API/x"))

@@ -20,8 +20,17 @@ class NetKeep(private val dir: File) {
         if (f.isFile) JSONObject(f.readText()) else JSONObject()
     } catch (_: Exception) { JSONObject() }
 
+    // Temporal + move atómico (como StateConfigStore.save): un lector nunca ve el archivo a medio escribir y lo toma por vacío.
     private fun write(pkg: String, o: JSONObject) {
-        try { dir.mkdirs(); file(pkg).writeText(o.toString()) } catch (_: Exception) { }
+        try {
+            dir.mkdirs()
+            val f = file(pkg); val tmp = File.createTempFile(f.name, ".tmp", dir)
+            try {
+                tmp.writeText(o.toString())
+                try { java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+                catch (_: java.nio.file.AtomicMoveNotSupportedException) { java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+            } finally { tmp.delete() }
+        } catch (_: Exception) { }
     }
 
     /** Patrones vigentes (`net capture-rule`) de [pkg]. */
@@ -31,7 +40,7 @@ class NetKeep(private val dir: File) {
     }
 
     /** Añade un patrón (idempotente). */
-    fun addRule(pkg: String, pattern: String) {
+    @Synchronized fun addRule(pkg: String, pattern: String) {
         if (pattern.isBlank()) return
         val o = read(pkg)
         val cur = rules(pkg)
@@ -41,7 +50,7 @@ class NetKeep(private val dir: File) {
     }
 
     /** Quita un patrón exacto, o todos si [pattern] es null. Devuelve cuántos quedaron. */
-    fun clearRule(pkg: String, pattern: String?): Int {
+    @Synchronized fun clearRule(pkg: String, pattern: String?): Int {
         val o = read(pkg)
         val left = if (pattern == null) emptyList() else rules(pkg).filter { it != pattern }
         o.put("rules", JSONArray(left))
@@ -56,7 +65,7 @@ class NetKeep(private val dir: File) {
     }
 
     /** Fija ([on] = true) o suelta un id de una sesión. */
-    fun setPin(pkg: String, sid: Long, id: Long, on: Boolean) {
+    @Synchronized fun setPin(pkg: String, sid: Long, id: Long, on: Boolean) {
         val o = read(pkg)
         val pins = o.optJSONObject("pins") ?: JSONObject()
         val cur = pins(pkg, sid).toMutableSet()

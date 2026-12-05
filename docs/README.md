@@ -23,14 +23,14 @@ FLUJO:
 3. Observa: trace, events, network, screen, ui_tree, find_value, heap_find, summary.
 4. Memoria nativa (.so): modules → native_read / native_find.
 5. Lee/llama: methods, get (lectura) y, con "Permitir llamar", call.
-6. Interviene (con "Permitir intervenir"): breakpoint, rule (valor/red), native_hook.
+6. Interviene (con "Permitir intervenir"): breakpoint, rule (valor/red), native_hook, tap/input (UI).
 7. Limpia SIEMPRE al terminar o ante cualquier duda: inspector_undo_all.
 
 REGLAS DURAS:
 - Las acciones (launch/call/breakpoint/rule/native_hook) relanzan o alteran la app: úsalas con intención.
-- Los permisos por app (allow-call, allow-intervene) y "App habilitada" se activan en el Inspector del
-  dispositivo o con ctl (allow-call <pkg> on, iv <pkg> allow on); ninguna herramienta MCP los cambia. Desde
-  ctl, encender queda PENDIENTE hasta que el usuario confirme en el teléfono (apagar es inmediato).
+- "App habilitada" se activa en el Inspector del dispositivo. Los permisos por app (allow-call,
+  allow-intervene) los cambia inspector_permission {pkg, permission: call|intervene, on} (o ctl: allow-call
+  <pkg> on, iv <pkg> allow on): al instante, sin confirmar en el teléfono, y queda en iv log (origen PC).
 - native_hook por INLINE modifica .text y una lib ANTI-TAMPER lo detecta (degrada la app). Contra una
   lib que chequea su propio código usa hw:true (breakpoint de hardware: no toca .text, captura x0–x30).
   Hw: hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU).
@@ -70,7 +70,7 @@ Comando CLI `ctl` → herramienta MCP. 🔒 = acción (altera/relanza la app; pi
 
 ### Memoria nativa (.so) — [memoria-nativa.md](memoria-nativa.md)
 - `modules` → `inspector_modules` — `.so` cargados (name, base, size, path).
-- `native-read` → `inspector_native_read` — leer bytes por `módulo+0xOFF` o `0xADDR` (solo lectura, ≤64 KiB).
+- `native-read` → `inspector_native_read` — leer bytes por `módulo+0xOFF` o `0xADDR` (solo lectura; el socket admite hasta 64 KiB, el MCP hasta 4096 por llamada).
 - `native-find` → `inspector_native_find` — buscar hex/texto en la memoria legible (acota con `--module`).
 
 ### Análisis — [cli-referencia §5](cli-referencia.md)
@@ -98,10 +98,13 @@ Comando CLI `ctl` → herramienta MCP. 🔒 = acción (altera/relanza la app; pi
 - [instalar-mcp.md](instalar-mcp.md) · [burbuja-guia.md](burbuja-guia.md) — instalar el MCP; la burbuja/permisos en el dispositivo.
 - [captura-tls-nativa.md](captura-tls-nativa.md) · [hooks-nativos.md](hooks-nativos.md) · [memoria-nativa.md](memoria-nativa.md) — lo nativo en detalle.
 - [traza-sin-hilo-principal.md](traza-sin-hilo-principal.md) — por qué la traza excluye el hilo UI por defecto.
+- [estado-en-vivo.md](estado-en-vivo.md) — vigilar campos, contenedores y memoria nativa (`state`, `inspector_state`).
+- [manual-memcap.md](manual-memcap.md) — capturar el claro de un cliente nativo con `--memcap`.
+- [example-flujo-emulador.md](example-flujo-emulador.md) · [metodo-captura-example-inspector.md](metodo-captura-example-inspector.md) · [caso-example-catalogo-firmas.md](caso-example-catalogo-firmas.md) — caso la app: flujo capturado, método y catálogo/firmas.
 - [caso-example-capa2-y-requisito-webview.md](caso-example-capa2-y-requisito-webview.md) — caso la app Animes: descifrado y el requisito de inspeccionar JS en WebView.
 
 ### Panel web (PC)
-- `node tools/inspector-cli/bin/web.js [--serial s] [--port n] [--read-only]`, o `mcp.js --web [puerto]` para abrirlo junto al MCP. Solo escucha en `127.0.0.1`; ver [`tools/inspector-cli/README.md`](../tools/inspector-cli/README.md).
+- `node tools/inspector-cli/bin/web.js [--serial s] [--port n] [--read-only] [--no-verify-peer] [--decoders ruta]`, o `mcp.js --web [puerto]` (o `APP_INSPECTOR_WEB=1`) para abrirlo junto al MCP. Solo escucha en `127.0.0.1`; ver [`tools/inspector-cli/README.md`](../tools/inspector-cli/README.md).
 
 ### Notas de sesión (`notes/`)
 - [2026-11-30-sigsys-child.md](notes/2026-11-30-sigsys-child.md) — Causa del hijo que muere con SIGSYS en modo wrap

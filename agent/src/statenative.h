@@ -60,7 +60,6 @@ void stateNativeHookFrame(std::vector<uint8_t>& out, uint64_t ts, uint32_t tid, 
 // ---- lib `inspector` (statenative.cpp) ----
 StateReply stateNativeWatch(const StateCmd& c);  // hilo servidor
 StateReply stateNativeUnwatch(uint16_t watchId);
-bool stateNativeActive();  // hay vigilancias nativas: el emisor vacia el agrupador
 // Hilo lector de perf, con el candado de nativehookhw tomado: no toma el de statenative (orden de candados).
 void stateHwHit(uint16_t wireId, uint64_t addr, uint8_t len, uint32_t tid, uint64_t pc);
 

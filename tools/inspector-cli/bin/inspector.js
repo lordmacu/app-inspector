@@ -3,9 +3,9 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { safeOutPath, writeNew, ops, launchAndWait, readToFile, unavailableOf, withSearchHint } from '../lib/ops.js';
+import { safeOutPath, writeNew, ops, launchAndWait, readToFile, unavailableOf, withSearchHint, withHeapHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
-import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
+import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
 
 const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch', 'full', 'off']);
@@ -30,7 +30,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|screen|ui|screenshot|tap|input|get|methods|call|find-value|read|state|prefs|read-file|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
 
@@ -53,7 +53,7 @@ function plan(cmd, a, rawRest) {
       return ops.uiInput(pkg, { view: a.o.view, text: a.o.text, key: a.o.key });
     case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
-    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after });
+    case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>] [--session <id|live>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after, session: a.o.session });
     case 'prefs': need(1, '<pkg> [<nombre>]'); return ops.prefs(pkg, rest[0]);
     case 'read-file': need(2, '<pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]'); return ops.readFile(pkg, rest[0], { offset: a.o.offset, len: a.o.len, enc: a.o.enc });
     case 'read':
@@ -122,10 +122,10 @@ async function ask(r, serial) {
 }
 
 /** `help [tema]`: la misma ayuda que inspector_help; `estado` aquí = dispositivos + apps del serial resuelto. */
-async function help(topic, explicitSerial) {
+async function help(topic, explicitSerial, section) {
   if (!topic) return { index: helpIndex() };
   if (topic === 'herramientas') return { topic, text: toolsCatalog(toolDefinitions()) };
-  if (topic !== 'estado') return { topic, text: await readTopic(topic) };
+  if (topic !== 'estado') { const text = await readTopic(topic); return { topic, text: section === undefined ? text : pickSection(text, section) }; }
   const tryOr = async (f) => { try { return await f(); } catch (e) { return { error: e.message }; } };
   return { devices: await tryOr(listDevices), inspector: await tryOr(async () => ask(ops.apps(), await resolveSerial(explicitSerial))) };
 }
@@ -155,7 +155,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     const a = cmd === 'raw' ? { pos: [], o: {}, flags: new Set() } : parseArgs(rest);
     for (const f of g.flags) a.flags.add(f);
     hum = a.flags.has('human');
-    const early = cmd === 'devices' ? { devices: await listDevices() } : cmd === 'help' ? await help(a.pos[0], g.serial ?? a.o.serial) : null;
+    const early = cmd === 'devices' ? { devices: await listDevices() } : cmd === 'help' ? await help(a.pos[0], g.serial ?? a.o.serial, a.pos[1]) : null;
     if (early) { out(hum ? human(early) : JSON.stringify(early)); return 0; }
     if (cmd === 'screenshot') {
       const pkg = a.pos[0];
@@ -178,7 +178,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     else if (r.parts) {
       result = {};
       for (const [k, pr] of Object.entries(r.parts)) {
-        try { result[k] = await ask(pr, serial); }
+        try { result[k] = await ask(pr, serial); if (k === 'heap') result[k] = withHeapHint(result[k], a.o.after); }  // como el MCP: pista y noProgress
         catch (e) { const u = unavailableOf(e, pr.line); if (u) result[k] = u; else throw e; }
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));

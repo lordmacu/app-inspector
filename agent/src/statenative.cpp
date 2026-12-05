@@ -36,7 +36,6 @@ void undo(StateWatchTable::Add a, uint16_t id) { if (a == StateWatchTable::Add::
 // Arreglo fijo (no crece bajo el lector): stateHwHit lee `loc` sin candado. Se escribe antes de hwWatchSet y no se toca
 // hasta despues de hwHookClear; los dos toman el candado con el que el lector drena, que ordena escrituras y lecturas.
 std::array<NRt, kStateMaxNative> gRt;
-std::atomic<int> gActive{0};
 
 bool sink(const uint8_t* f, size_t n) { return stateEmitHooks(f, n); }
 
@@ -103,7 +102,6 @@ void pollStop(uint16_t id) {
 
 }  // namespace
 
-bool stateNativeActive() { return gActive.load(std::memory_order_acquire) > 0; }
 
 StateReply stateNativeWatch(const StateCmd& c) {
   const bool poll = c.kind == STATE_KIND_NATIVE_POLL;
@@ -150,7 +148,6 @@ StateReply stateNativeWatch(const StateCmd& c) {
   ops.activate = [&] {
     rt.live.store(true, std::memory_order_release);
     if (poll) pollKick(id);
-    gActive.fetch_add(1, std::memory_order_acq_rel);
   };
   StateReply sr = stateNativeAddSequence(rt.defReg, ops);
   if (sr.status != 0) return sr;
@@ -168,7 +165,6 @@ StateReply stateNativeUnwatch(uint16_t watchId) {
   rt.hwSlot = -1;
   stateCoalescer().flushWatch(watchId, sink);
   gTable.remove(watchId);
-  gActive.fetch_sub(1, std::memory_order_acq_rel);
   LOGI("estado: vigilancia 0x%x %s quitada", watchId, rt.loc.c_str());
   return {0, watchId, "quitada"};
 }

@@ -169,6 +169,30 @@ TEST_CASE("0x97 llega a hooks.call y 0x98 a hooks.mem") {
   CHECK(gM98.type == 0x98); CHECK(gM98.reqId == 2); CHECK(gM98.classSig == "La;"); CHECK(gM98.flags == 1);
 }
 
+// 0xA3 (HANDLE_READ) y 0xA2 (PIN) los parsea memwire y los atiende memthread: el servidor tiene que entregarlos a hooks.mem.
+TEST_CASE("0xA3 y 0xA2 llegan a hooks.mem") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.mem = onMem98;
+  std::vector<uint8_t> f = hex("15000000 a3 07000000 0900000000000000 10000000 00100000");  // reqId 7, handle 9, off 16, len 4096
+  std::vector<uint8_t> pin = hex("0e000000 a2 08000000 01 0900000000000000");                 // reqId 8, pin del handle 9
+  f.insert(f.end(), pin.begin(), pin.end());
+  gM98N = 0;
+  feed(f, h);
+  REQUIRE(gM98N == 2);
+  CHECK(gM98.type == 0xA2); CHECK(gM98.reqId == 8); CHECK(gM98.handle == 9); CHECK(gM98.flags == 1);
+}
+
+TEST_CASE("0xA3 llega a hooks.mem con su offset y largo") {
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.mem = onMem98;
+  gM98N = 0;
+  feed(hex("15000000 a3 07000000 0900000000000000 10000000 00100000"), h);
+  REQUIRE(gM98N == 1);
+  CHECK(gM98.type == 0xA3); CHECK(gM98.reqId == 7); CHECK(gM98.handle == 9); CHECK(gM98.from == 16); CHECK(gM98.max == 4096);
+}
+
 TEST_CASE("0x97/0x98 sin hook no cortan; mal formado y tope por tipo si") {
   insp::ServerHooks h{};  // sin call ni mem: el servidor contesta status 2 y sigue leyendo
   h.start = h.stop = h.disconnected = h.connected = nop;

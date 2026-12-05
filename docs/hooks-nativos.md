@@ -7,8 +7,8 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
 ## Las tres operaciones
 
 ### `native-hook set` — enganchar
-- **CLI:** `tools/ctl.ps1 native-hook <pkg> set <módulo> <loc> [--dump x0:32,x1:16] [--max-hits n]`
-- **MCP:** `inspector_native_hook({ pkg, action:"set", module, pattern, dump?, maxHits? })`
+- **CLI:** `tools/ctl.ps1 native-hook <pkg> set <módulo> <loc> [--dump x0:32,x1:16] [--max-hits n] [--hw]`
+- **MCP:** `inspector_native_hook({ pkg, action:"set", module, pattern, dump?, maxHits?, hw? })` (`--hw`/`hw`: breakpoint de hardware, ver [Modo breakpoint de hardware](#modo-breakpoint-de-hardware---hw))
 - `<loc>` (`pattern` en el MCP) es uno de:
   - **patrón de bytes** hexadecimales (1..64 bytes, p. ej. `0400001e`): se escanean las regiones **ejecutables** (`x`) del `<módulo>` en `/proc/self/maps` y se engancha donde casa.
   - **`0xADDR`**: dirección absoluta (debe caer en una región ejecutable).

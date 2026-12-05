@@ -34,10 +34,11 @@ class QueryHandlersStateTest {
     private var limit = 32
     private var fwNow: String? = "Contenedores: activados"
     private val fwCalls = ArrayList<Boolean>()
+    @Volatile private var slowSave = false
 
     private val host = object : QueryHandlers.StateHost {
         override fun config(pkg: String) = cfg
-        override fun save(pkg: String, c: StateConfig): Int { cfg = c; return 0 }
+        override fun save(pkg: String, c: StateConfig): Int { if (slowSave) Thread.sleep(2); cfg = c; return 0 }
         override fun live(pkg: String) = live
         override fun mapping(pkg: String, sessionId: Long): Deobfuscator? = null
         override suspend fun watchNow(pkg: String, w: StateWatch) = now
@@ -184,6 +185,26 @@ class QueryHandlersStateTest {
         run("state com.x watch-native libx.so+0x10 64 --poll 100")
         run("state com.x watch-native libx.so+0x10 64 --poll 100")
         assertEquals(listOf("libx.so+0x10"), unwatched)
+    }
+
+    /** El agente no cambia los flags de un campo ya armado: cambiar --full con la sesión viva quita antes la vieja; repetir igual, no. */
+    @Test fun reAddingFieldWithOtherFullUnwatchesTheOldFirst() {
+        liveOn(); cfg = StateConfig(listOf(StateWatch("com.x.Sesion.token")))
+        run("state com.x watch com.x.Sesion.token --full")
+        assertEquals(listOf("com.x.Sesion.token"), unwatched)
+        assertEquals(listOf(StateWatch("com.x.Sesion.token", full = true)), cfg.watches)
+        run("state com.x watch com.x.Sesion.token --full")
+        assertEquals(listOf("com.x.Sesion.token"), unwatched)
+        run("state com.x watch com.x.Sesion.token")
+        assertEquals(listOf("com.x.Sesion.token", "com.x.Sesion.token"), unwatched)
+    }
+
+    /** Altas en paralelo (cada conexión en su hilo) quedan todas guardadas: ninguna pisa a otra con una config vieja. */
+    @Test fun parallelWatchesAreAllSaved() {
+        slowSave = true
+        val ts = (0 until 8).map { i -> Thread { run("state com.x watch com.x.Sesion.f$i") } }
+        ts.forEach { it.start() }; ts.forEach { it.join() }
+        assertEquals((0 until 8).map { "com.x.Sesion.f$it" }.toSet(), cfg.watches.map { it.target }.toSet())
     }
 
     /** C1: lo que el agente rechazaría (y antes cortaba la conexión en cada arranque) se rechaza aquí, antes de guardar. */

@@ -324,12 +324,12 @@ object StateQueries {
             for (i in 0..a.size - nd.size) { var k = 0; while (k < nd.size && a[i + k] == nd[k]) k++; if (k == nd.size) return true }
             return false
         }
-        while (true) {
+        scan@ while (true) {
             val pg = store.hooks(sid, cursor, minOf(page, 128), "state")
             if (pg.isEmpty()) break
             for (r in pg) {
-                cursor = r.seq
-                val dec = ctx.decode(r) ?: continue
+                val dec = ctx.decode(r)
+                if (dec == null) { cursor = r.seq; continue }
                 val e0 = dec.e
                 val key = Triple(ctx.canon(e0.hookId), e0.obj, dec.raw)
                 val prev = seen.remove(key)?.also { seenChars -= it.length }
@@ -342,13 +342,18 @@ object StateQueries {
                 }
                 val where = when {
                     if (e.bytes) inBytes(r.hook.values[0], needle) || inBytes(r.hook.values[0], hexNeedle) else has(e.value) -> "nuevo"
-                    if (e.bytes) hasHex(e.prev) else has(e.prev) -> "anterior"
+                    // el anterior nativo es el hex mostrado: misma regla que el nuevo (bytes UTF-8 del texto o hex alineado)
+                    if (e.bytes) hasHex(e.prev) || inBytes(unhex(e.prev)?.let { WireValue.Bytes(it, false, it.size.toLong()) }, needle) else has(e.prev) -> "anterior"
                     has(e.id) || has(e.owner) || has(e.field) || has(e.writer) -> "nombre"
-                    else -> continue
+                    else -> { cursor = r.seq; continue }
                 }
+                // Una más que limit: el tramo de esta llamada acaba en la última devuelta (after = scannedTo sigue sin perder
+                // ninguna; total y first son de ese tramo, así que sumarlos entre llamadas no cuenta dos veces).
+                if (matches.size >= max) { truncated = true; break@scan }
+                cursor = r.seq
                 total++
                 if (where == "nuevo") first.putIfAbsent(e.id, e)
-                if (matches.size < max) matches += Hit(e, where)
+                matches += Hit(e, where)
             }
             if (System.nanoTime() > end) { truncated = store.hooks(sid, cursor, 1, "state").isNotEmpty(); break }
         }
