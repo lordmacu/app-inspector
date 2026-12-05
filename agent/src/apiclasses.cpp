@@ -70,11 +70,17 @@ void methodsReturning(jvmtiEnv* ti, jclass k, const std::string& ret, std::vecto
 
 // La clase/interfaz por nombre con puntos sobre las cargadas: ver pickClassByName. Devuelve una de las clases de ks.
 jclass resolveByName(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n, const std::string& dotted, bool onlyIface, bool& ambiguous) {
+  std::string want = "L";
+  for (char ch : dotted) want += (ch == '.' ? '/' : ch);
+  want += ';';
+  std::string suffix = "/" + dotted.substr(dotted.find_last_of('.') + 1) + ";";
   std::vector<ClassCand> cs;
-  cs.reserve(n);
+  std::vector<jint> idx;  // posición en ks de cada candidata: loader y modificadores solo se piden para las que casan por firma
   for (jint i = 0; i < n; i++) {
+    std::string sig = sigOf(ti, ks[i]);
+    if (sig != want && (sig.size() < suffix.size() || sig.compare(sig.size() - suffix.size(), suffix.size(), suffix) != 0)) continue;
     jint mods = 0;
-    ti->GetClassModifiers(ks[i], &mods);
+    if (onlyIface) ti->GetClassModifiers(ks[i], &mods);
     bool inApp = false;
     if (app) {
       jobject ld = nullptr;
@@ -82,10 +88,11 @@ jclass resolveByName(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n,
       inApp = ld && jni->IsSameObject(ld, app);
       if (ld) jni->DeleteLocalRef(ld);
     }
-    cs.push_back({sigOf(ti, ks[i]), mods, inApp});
+    cs.push_back({std::move(sig), mods, inApp});
+    idx.push_back(i);
   }
   int k = pickClassByName(cs, dotted, onlyIface, ambiguous);
-  return k < 0 ? nullptr : ks[k];
+  return k < 0 ? nullptr : ks[idx[static_cast<size_t>(k)]];
 }
 
 }  // namespace
@@ -97,7 +104,7 @@ int pickClassByName(const std::vector<ClassCand>& cs, const std::string& dotted,
   want += ';';
   int exact = -1;
   for (size_t i = 0; i < cs.size(); i++)
-    if (cs[i].sig == want && (exact < 0 || (cs[i].inApp && !cs[static_cast<size_t>(exact)].inApp))) exact = static_cast<int>(i);
+    if (cs[i].sig == want && !(onlyIface && !(cs[i].mods & 0x0200)) && (exact < 0 || (cs[i].inApp && !cs[static_cast<size_t>(exact)].inApp))) exact = static_cast<int>(i);
   if (exact >= 0) return exact;
   std::string suffix = "/" + dotted.substr(dotted.find_last_of('.') + 1) + ";";
   std::vector<size_t> cand;

@@ -2,7 +2,7 @@
 #  Escenario `estado-retorno` carga `Repo` (ofuscado, metodo byte[] `leerBytes(i):(I)[B`) y la `MainActivity` (nombre conservado).
 #  (1) classes --returns [B --in-app -> lista una clase de la app con un metodo que devuelve byte[] (el Repo ofuscado: sig (I)[B).
 #  (2) classes --implements android.view.KeyEvent$Callback --in-app -> nombra la MainActivity real (Activity implementa esa interfaz).
-#  (2b) classes --assignable-to android.app.Activity --in-app -> nombra la MainActivity (superclase, sin la propia Activity).
+#  (2b) classes --assignable-to android.app.Activity --in-app -> nombra la MainActivity (por superclase del framework).
 #  (3) --in-app recorta: --returns [B sin --in-app tiene total mayor (incluye el framework).
 # Uso: tools\e2e-classes.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare]
 #   sin -Serial presta el emulador con emu.ps1; en el Redmi (SERIAL) usar -Serial SERIAL -NoPrepare (nunca pm clear).
@@ -90,9 +90,9 @@ try {
     $ji = Json (Show 'classes --implements KeyEvent$Callback --in-app' (CtlJsonWait @('classes', $pkg, '--implements', 'android.view.KeyEvent$Callback', '--in-app')))
     $res['(2) --implements KeyEvent$Callback --in-app nombra MainActivity'] = ($null -ne $ji -and (@($ji.classes.class) -contains "Lcom/lordmacu/fixture/MainActivity;"))
 
-    # (2b) --assignable-to android.app.Activity --in-app: por superclase (no interfaz), nombra la MainActivity y no a Activity misma.
+    # (2b) --assignable-to android.app.Activity --in-app: por superclase (no interfaz), nombra la MainActivity (Activity es del framework: --in-app la filtra, asi que no se afirma su exclusion; la fixture no tiene base propia con subclase propia).
     $ja = Json (Show 'classes --assignable-to android.app.Activity --in-app' (CtlJsonWait @('classes', $pkg, '--assignable-to', 'android.app.Activity', '--in-app')))
-    $res['(2b) --assignable-to android.app.Activity --in-app nombra MainActivity'] = ($null -ne $ja -and (@($ja.classes.class) -contains "Lcom/lordmacu/fixture/MainActivity;") -and -not (@($ja.classes.class) -contains "Landroid/app/Activity;"))
+    $res['(2b) --assignable-to android.app.Activity --in-app nombra MainActivity'] = ($null -ne $ja -and (@($ja.classes.class) -contains "Lcom/lordmacu/fixture/MainActivity;"))
 
     # (3) --in-app recorta de verdad: sin el, el total es mayor (incluye clases del framework que devuelven byte[]).
     $jall = Json (Show 'classes --returns [B (sin --in-app)' (CtlJsonWait @('classes', $pkg, '--returns', '[B')))

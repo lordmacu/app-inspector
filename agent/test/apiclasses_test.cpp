@@ -54,3 +54,12 @@ TEST_CASE("pickClassByName: exacta prefiere el loader de la app; el sufijo ambig
   CHECK(pickClassByName(ifs, "z.Nada", true, amb) == -1);
   CHECK_FALSE(amb);
 }
+
+TEST_CASE("pickClassByName: con onlyIface la exacta tambien debe ser interfaz antes de preferir loader") {
+  bool amb = false;
+  // clase concreta de la app con el mismo nombre que la interfaz de otro loader
+  std::vector<ClassCand> cs{{"Lcom/v/I;", 0x200, false}, {"Lcom/v/I;", 0, true}};
+  CHECK(pickClassByName(cs, "com.v.I", true, amb) == 0);
+  // assignable acepta cualquiera y prefiere la de la app
+  CHECK(pickClassByName(cs, "com.v.I", false, amb) == 1);
+}
