@@ -80,6 +80,8 @@ class SessionController(
     private val stateConfig: (String) -> StateConfig = { StateConfig() },
     /** `perf on` del daemon: baja perf_event_paranoid; hace falta antes de un watchpoint de hardware nativo. */
     private val perfOn: () -> Result<Unit> = { Result.success(Unit) },
+    /** Espera base entre reenvíos del HOOKS_ADD de los presets mientras queden pendientes (inyectable en tests). */
+    private val fwRefreshMs: Long = 2_000,
 ) {
     private val reqIds = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -323,8 +325,16 @@ class SessionController(
             }
             var fwReq = 0
             var fwSkipped = 0
+            var fwLines = emptyList<String>()
+            var fwRefresh = 0  // reenvíos del HOOKS_ADD de los presets mientras queden pendientes (el resumen es una foto)
             var retReq = 0  // HOOKS_ADD de las vigilancias de retorno (idempotente; también repuebla al reconectar)
             fun setFw(text: String?) = update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(stateFrameworks = text) }
+            fun sendFw(lines: List<String>) {
+                val req = reqIds.incrementAndGet().also { fwReq = it }
+                outbox.trySend {
+                    try { l.send(Commands.hooksAdd(req, lines)) } catch (e: Exception) { setFw("Contenedores: No se pudieron mandar los ganchos (${e.message})") }
+                }
+            }
             // 0xA1 y, si responde, el HOOKS_ADD de los presets (P24: en ese orden); apagar solo manda 0xA1 (el HOOKS_ADD es idempotente).
             val stateFw: suspend (Boolean) -> String? = fw@{ on ->
                 if (synchronized(lock) { gens[pkg] } != gen) return@fw null
@@ -333,12 +343,11 @@ class SessionController(
                 try { rpc.stateFrameworks(on) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     return@fw "Contenedores: ${e.message ?: "error"}".also { setFw(it) }
                 }
-                if (!on) { setFw(null); return@fw "Contenedores: apagados" }
+                if (!on) { fwReq = 0; setFw(null); return@fw "Contenedores: apagados" }  // fwReq = 0: un resultado o reenvío tardío no lo repone
                 fwSkipped = fp.skipped.size
-                val req = reqIds.incrementAndGet().also { fwReq = it }
-                outbox.trySend {
-                    try { l.send(Commands.hooksAdd(req, lines)) } catch (e: Exception) { setFw("Contenedores: No se pudieron mandar los ganchos (${e.message})") }
-                }
+                fwLines = lines
+                fwRefresh = 0
+                sendFw(lines)
                 "Contenedores: activados"
             }
             synchronized(lock) { stateAdders[pkg] = stateAdd; stateRemovers[pkg] = stateRemove; stateFws[pkg] = stateFw }
@@ -409,8 +418,16 @@ class SessionController(
                             }
                         }
                     }
-                    m is AgentMessage.HooksResult && fwReq != 0 && m.reqId == fwReq ->
+                    m is AgentMessage.HooksResult && fwReq != 0 && m.reqId == fwReq -> {
                         setFw(hooksSummary(m, fwSkipped, "Contenedores", "no encontrado (sin mapping o la app no lo usa)", "no encontrados (sin mapping o la app no lo usa)"))
+                        // Al conectar temprano (antes de Application.onCreate) ninguna clase de contenedor cargó aún: todo sale
+                        // pendiente aunque luego se arme por ClassPrepare. Se repite el HOOKS_ADD (idempotente, sin recorrer
+                        // clases) para que el resumen de state list refleje lo armado.
+                        if (m.status == 0 && m.results.any { it.state == 1 } && fwRefresh < FW_REFRESHES) {
+                            val req = m.reqId; val n = ++fwRefresh
+                            scope.launch { delay(fwRefreshMs * n); if (fwReq == req) sendFw(fwLines) }
+                        }
+                    }
                     m is AgentMessage.HooksResult && retReq != 0 && m.reqId == retReq ->
                         m.results.forEachIndexed { i, r -> returnKeys.getOrNull(i)?.let { k -> setState(k, returnLive(r)) } }
                     m is AgentMessage.HooksResult && m.reqId == hooksReq -> {
@@ -571,7 +588,8 @@ class SessionController(
     private companion object { const val IV_CAPS_MASK = 4 or 8 or 16
         const val NEEDS_RELAUNCH = "Relanza la app para capturar objetos"
         const val NO_REPLY = "Sin respuesta del agente"
-        const val CAP_REPLY_TIMEOUT_MS = 10_000L }
+        const val CAP_REPLY_TIMEOUT_MS = 10_000L
+        const val FW_REFRESHES = 4 }
 
     /** Plazo de la respuesta de las capturas (los tests lo acortan). */
     @Volatile internal var capReplyTimeoutMs = CAP_REPLY_TIMEOUT_MS
