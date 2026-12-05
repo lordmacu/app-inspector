@@ -107,7 +107,7 @@ function Fase3 {
     $res['(3) escenario estado-nativo (2a corrida)'] = (WaitLog 'scenario-done estado-nativo' 60)
     Start-Sleep -Seconds 2
     $live = Live
-    $wl = @($live.watches) | Select-Object -First 1
+    $wl = @($live.watches) | Where-Object { $_.id -eq $dir } | Select-Object -First 1  # la nativa (puede haber otras guardadas)
     $o = if ($wl) { @($wl.objects) | Select-Object -First 1 } else { $null }
     Write-Host ("live: " + ($o | ConvertTo-Json -Compress))
     $script:NativeId = if ($wl) { $wl.id } else { $null }
@@ -126,9 +126,10 @@ function Fase4 {
     # La sesión viva puede tardar un instante en darse por caída tras el force-stop: espera a que `list` deje de estar viva
     # para que el `watch` previo al lanzamiento se guarde (applied relaunch) en vez de intentarse contra una conexión muerta.
     for ($t = 0; $t -lt 15; $t++) { $l = Json (Ctl @('state', $pkg, 'list')); if ($null -eq $l -or -not $l.live) { break }; Start-Sleep -Seconds 1 }
-    $ids = @("$E.Repo.cargar@return", "$E.Repo.leerBytes@return")
+    # $script:ids: el finally del script las quita (con $ids local de la funcion quedaban guardadas para la siguiente fase)
+    $script:ids = @("$E.Repo.cargar@return", "$E.Repo.leerBytes@return")
     $applied = $true
-    foreach ($id in $ids) { $r = Show "state watch $id" (Ctl @('state', $pkg, 'watch', $id)); if ($r -notmatch '"applied":"relaunch"') { $applied = $false } }
+    foreach ($id in $script:ids) { $r = Show "state watch $id" (Ctl @('state', $pkg, 'watch', $id)); if ($r -notmatch '"applied":"relaunch"') { $applied = $false } }
     $res['(1) watch de 2 retornos antes de lanzar -> applied relaunch'] = $applied
     $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
     $res['(2) app-launch'] = ($r -match '"started":true')
