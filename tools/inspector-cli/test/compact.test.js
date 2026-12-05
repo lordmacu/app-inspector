@@ -88,6 +88,17 @@ test('capturas: next sigue en el id de la última fila conservada (filas con id,
   assert.equal(r.truncated, true);
 });
 
+test('red: requests son las últimas N (takeLast) y net no pagina: se conservan las más nuevas y next queda', () => {
+  const requests = Array.from({ length: 300 }, (_, i) => ({ id: i + 1, method: 'GET', url: 'https://x/' + 'p'.repeat(200) }));
+  const r = compact({ requests, next: 300 });
+  assert.ok(bytes(r) <= 24576 && r.requests.length < 300);
+  assert.equal(r.requests.at(-1).id, 300);
+  assert.equal(r.next, 300);
+  assert.equal(r.truncated, true);
+  const one = compact({ requests: [{ id: 1, headers: Array.from({ length: 2000 }, () => 'h'.repeat(100)) }], next: 1 });  // un solo elemento enorme: termina
+  assert.ok(bytes(one) <= 24576);
+});
+
 test('state search: scannedTo retrocede al seq de la última coincidencia conservada y truncated queda true', () => {
   const matches = Array.from({ length: 200 }, (_, i) => ({ seq: (i + 1) * 10, value: 'v'.repeat(300) }));
   const r = compact({ matches, first: [], total: 200, truncated: false, scannedTo: 5000 });

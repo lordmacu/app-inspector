@@ -42,8 +42,12 @@ export function compact(result) {
   while (size(r) > LIMITS.maxResponseBytes) {
     const b = longest(r);
     if (!b.owner || b.key === null) break;
-    b.owner[b.key] = b.owner[b.key].slice(0, Math.floor(b.len / 2));
+    // red: el dispositivo da las últimas N (takeLast) y `net` no tiene after: se quedan las más nuevas y next (= la más nueva) no cambia
+    const newest = b.key === 'requests';
+    const half = Math.floor(b.len / 2);
+    b.owner[b.key] = newest ? (half ? b.owner[b.key].slice(-half) : []) : b.owner[b.key].slice(0, half);  // slice(-0) sería todo
     if (isObj) r.truncated = true;
+    if (newest) continue;
     // al recortar la página, el cursor pasa al último ítem conservado, solo con un campo de su misma unidad:
     // next (trace/events/history = seq; capturas y red = id) y scannedTo de state search (= seq de la fila escaneada)
     const o = b.owner, kept = o[b.key].at(-1);
