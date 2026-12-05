@@ -289,6 +289,9 @@ export function toolDefinitions({ readOnly = false } = {}) {
             out[k] = unavailableOf(e, parts[k].line) ?? { error: e.message };
           }
         }
+        // está en el heap pero la traza no le atribuye productor (total 0 o outsideTrace: el método que lo produce no está instrumentado): decláralo, no dejes origin en blanco
+        if (out.heap?.total > 0 && typeof out.origin?.total === 'number' && out.origin.origin == null)
+          out.origin = { ...out.origin, hint: 'en heap, sin productor trazado — amplía el include de inspector_launch (p. ej. interceptores OkHttp/Retrofit o la clase que firma el valor) para ver de dónde sale' };
         return out;
       }),
     def('inspector_state', 'Estado en vivo',
@@ -332,7 +335,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
       }),
     def('inspector_capture', 'Capturas de objetos de un método',
-      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa). set reemplaza la configuración de ese método y no está en --read-only; list y get sí.',
+      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa; un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí.',
       { pkg, action: z.enum(['set', 'list', 'get']), session,
         method: z.string().min(3).max(200).optional().describe('set: Clase.método; list: filtra por método (máx. 200)'),
         sig: z.string().min(1).max(128).optional().describe('set: firma JNI para desambiguar sobrecargas (máx. 128 caracteres)'),
@@ -416,7 +419,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'Lista los métodos de una clase ({name, sig, static, real}); inherited=true incluye los heredados.',
       { pkg, class: z.string().min(1), inherited: z.boolean().optional() }, RO, (a, ctx) => send(ctx, ops.methods(a.pkg, a.class, { inherited: a.inherited }))),
     def('inspector_prefs', 'SharedPreferences de la app',
-      'Solo lectura. Sin name lista los XML de shared_prefs/ de la app; con name devuelve {name, values:{clave: valor}} ya parseado (string, número, boolean, o arreglo para sets). Lee el data dir con root (la app debe estar habilitada en el Inspector).',
+      'Solo lectura. Sin name lista los XML de shared_prefs/ de la app; con name devuelve {name, values:{clave: valor}} ya parseado (string, número, boolean, o arreglo para sets). Si el archivo no es XML (p. ej. un blob cifrado con nombre .xml, como EncryptedSharedPreferences), devuelve {name, kind:"binario", bytes, hexPreview} (primeros 64 B en hex); léelo entero con inspector_file. Lee el data dir con root (la app debe estar habilitada en el Inspector).',
       { pkg, name: z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/).optional().describe('Archivo de shared_prefs, con o sin .xml') }, RO,
       (a, ctx) => send(ctx, ops.prefs(a.pkg, a.name))),
     def('inspector_file', 'Leer un archivo del data dir de la app',

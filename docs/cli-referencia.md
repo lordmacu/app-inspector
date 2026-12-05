@@ -464,6 +464,8 @@ tools\ctl.ps1 captures   com.x.app --method java.security.MessageDigest.digest -
 tools\ctl.ps1 capture-get com.x.app <id>
 ```
 
+En `capture-get` cada `byte[]` de una copia sale **entero** como `{bytes:"<base64>", len, totalLen, truncated}` (no el preview de 32 B): así se reconstruye un HMAC/firma calculado en Java sin tocar BoringSSL. Engancha `javax.crypto.Mac.init` (la clave va en los args), `update` (los datos) y `doFinal` (la salida en el retorno) —o `MessageDigest.digest`/`Signature.update`— y correlaciona las tres llamadas por el `hash` de la instancia del nodo `this`. Límite: el agente topa cada `byte[]` en 16 KiB (`totalLen` dice el tamaño real; para payloads mayores usa un `bp` + `read` sobre el handle vivo).
+
 ### `captures`
 Lista las capturas hechas.
 

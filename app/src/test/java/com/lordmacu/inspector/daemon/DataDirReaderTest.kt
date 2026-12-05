@@ -32,6 +32,19 @@ mundo</string><int name="n" value="-3" /><long name="l" value="9999999999" /><fl
         assertThrows(IllegalArgumentException::class.java) { DataDirReader.prefs(data, "com.x.app", "../x") }
     }
 
+    @Test fun binaryPrefsGivesDescriptorNotError() {
+        // blob cifrado con nombre .xml (EncryptedSharedPreferences y similares): descriptor, no "err xml-invalido"
+        File(data, "shared_prefs/enc.xml").writeBytes(byteArrayOf(0x00, 0x01, 0x7f.toByte(), 0xab.toByte(), 0xcd.toByte()))
+        assertEquals(
+            """{"name":"enc","kind":"binario","bytes":5,"hexPreview":"00017fabcd"}""",
+            DataDirReader.prefs(data, "com.x.app", "enc.xml"))
+        // texto que no es XML válido también cae a descriptor
+        File(data, "shared_prefs/txt.xml").writeText("no soy xml")
+        assertEquals(
+            """{"name":"txt","kind":"binario","bytes":10,"hexPreview":"6e6f20736f7920786d6c"}""",
+            DataDirReader.prefs(data, "com.x.app", "txt.xml"))
+    }
+
     @Test fun pathLimits() {
         File(data, "files/a.txt").writeText("0123456789")
         File(tmp, "secret.txt").writeText("s3cr3t")

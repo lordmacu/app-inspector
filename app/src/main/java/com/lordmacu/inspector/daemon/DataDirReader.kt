@@ -91,11 +91,11 @@ object DataDirReader {
             Chunk(total, if (n > 0) o.pread(offset, n) else ByteArray(0))
         }
 
-    /** Archivo entero (≤ [max]) por la misma vía segura. */
-    private fun readAll(dataDir: File, pkg: String, rel: String, max: Int): String =
+    /** Bytes del archivo entero (≤ [max]) por la misma vía segura. */
+    private fun readAllBytes(dataDir: File, pkg: String, rel: String, max: Int): ByteArray =
         open(dataDir, pkg, rel).use { o ->
             require(o.total <= max) { "demasiado grande" }
-            String(o.pread(0, o.total.toInt()), Charsets.UTF_8)
+            o.pread(0, o.total.toInt())
         }
 
     /** `{"files":[...]}` con los XML de shared_prefs/, o `{"name":..,"values":{..}}` con el archivo parseado. */
@@ -110,7 +110,19 @@ object DataDirReader {
         }
         val n = name.removeSuffix(".xml")
         if (!PREFS_NAME.matches(n)) throw IllegalArgumentException("nombre de prefs inválido")
-        return "{\"name\":${Json.quote(n)},\"values\":${prefsXmlToJson(readAll(dataDir, pkg, "shared_prefs/$n.xml", MAX_PREFS_BYTES.toInt()))}}"
+        val raw = readAllBytes(dataDir, pkg, "shared_prefs/$n.xml", MAX_PREFS_BYTES.toInt())
+        // Muchas apps guardan blobs cifrados con nombre .xml (EncryptedSharedPreferences y similares): no son XML.
+        // En vez de "err xml-invalido" opaco, devolver un descriptor con el tamaño y un preview hex (léelo entero con read-file/inspector_file).
+        if (raw.any { it == 0.toByte() }) return binaryPrefsJson(n, raw)  // un NUL = binario seguro, ni se intenta parsear
+        val xml = String(raw, Charsets.UTF_8)
+        return try { "{\"name\":${Json.quote(n)},\"values\":${prefsXmlToJson(xml)}}" }
+            catch (e: org.xml.sax.SAXException) { binaryPrefsJson(n, raw) }  // no parsea como XML: tratarlo como blob
+    }
+
+    /** Descriptor de un prefs no-XML (blob cifrado, etc.): `{name, kind:"binario", bytes, hexPreview}` (primeros 64 B en hex). */
+    private fun binaryPrefsJson(name: String, raw: ByteArray): String {
+        val prev = raw.take(64).joinToString("") { "%02x".format(it) }
+        return "{\"name\":${Json.quote(name)},\"kind\":\"binario\",\"bytes\":${raw.size},\"hexPreview\":${Json.quote(prev)}}"
     }
 
     /** `<map>` de SharedPreferences → objeto JSON; `<set>` → arreglo. Rechaza DOCTYPE/ENTITY (XXE: el daemon es root). */
