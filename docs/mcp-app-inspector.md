@@ -34,7 +34,9 @@ claude mcp add app-inspector-lectura -- node tools/inspector-cli/bin/mcp.js --re
 
 Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`, `--web [puerto]`, `--decoders <ruta>`. Cualquier otra opción da error (código 2), igual que un puerto fuera de 0..65535. Variables: `APP_INSPECTOR_READ_ONLY=1` (= `--read-only`), `APP_INSPECTOR_WEB=1` (= `--web`) y `APP_INSPECTOR_WEB_PORT=<n>` (puerto del panel; sin él o con `0`, uno libre). Con `--web` el MCP abre el panel al arrancar y escribe la URL por stderr (§7); si no puede abrirlo (p. ej. puerto ocupado) avisa por stderr y el MCP sigue.
 
-- **Dispositivo**: `--serial`, o la variable `ANDROID_SERIAL`; sin ninguno, el único dispositivo listo de `adb devices` (con varios, error con la lista). En caliente: `inspector_device list` / `inspector_device use <serial>` (la elección es de esa sesión MCP y también la sigue el panel `--web`). Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
+- **Dispositivo**: `--serial`, o la variable `ANDROID_SERIAL`; sin ninguno, el único dispositivo listo de `adb devices` (con varios, error con la lista). En caliente: `inspector_device list` / `inspector_device use <serial>` (la elección es de esa sesión MCP y también la sigue el panel `--web`).
+- **Preparación automática**: antes del primer pedido a un dispositivo, antes de cada `inspector_launch`/`inspector_reconnect` y tras un fallo de conexión, el MCP comprueba y arregla lo que haría falta a mano: arranca `inspectord` como root si no responde (lo que hace `tools/start-daemon.ps1`; con el módulo Magisk solo mata el viejo y espera a que `service.sh` lo relance) y enciende el servicio de accesibilidad del Inspector si falta `@inspector.app`. El `adb forward` ya lo pone solo. Si ya está bien no cambia nada (~1,5 s). Tras un fallo de conexión no reenvía el pedido (un comando que modifica podría ejecutarse dos veces): responde que ya lo preparó y que se reintente. `inspector_device prepare` lo hace a demanda y devuelve `{daemon, accessibility}` (`ya estaba`, `lanzado`/`relanzado`, `encendida`). No instala la APK: si falta, lo dice.
+- Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
 - **Dos modos** (decisión del dueño: las acciones van **activadas por defecto**):
   - Por defecto: 36 herramientas (26 de lectura/lanzar/dispositivo/ayuda/panel + 10 de acción).
   - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 10 de acción; quedan 26. Por eso el ejemplo declara dos servidores.
@@ -86,12 +88,21 @@ Cada app tiene sus propias puertas en el Inspector:
 - Si falta el permiso, el Inspector devuelve un error (p. ej. "Llamar métodos está apagado…") y la herramienta responde `isError`.
 - `inspector_get` y `inspector_methods` son solo lectura y funcionan aunque `allow-call` esté apagado.
 - `inspector_state` e `inspector_capture` no exigen «Permitir intervenir» (solo observan).
-- **`inspector_capture` sirve en clases del framework y se arma en el arranque.** Engancha también `java.*`/`android.*` (p. ej. `java.security.MessageDigest.digest`, `java.security.Signature.update`). Si haces el `set` **antes** de `inspector_launch`, la captura queda guardada (`applied:"relaunch"`) y se arma en VMInit, así que atrapa las primeras llamadas durante el arranque sin "Permitir intervenir". Es la vía para ver el input en claro de un hash/firma que ocurre en `onCreate` (antes de que se pueda armar un `inspector_breakpoint` o `inspector_native_hook`):
+- **`inspector_capture` sirve en clases del framework y se arma en el arranque.** Engancha también `java.*`/`android.*` (p. ej. `java.security.MessageDigest.digest`, `java.security.Signature.update`). Si haces el `set` **antes** de `inspector_launch`, la captura queda guardada (`applied:"relaunch"`) y se arma en VMInit, así que atrapa las primeras llamadas durante el arranque sin "Permitir intervenir". Es la vía para ver el input en claro de un hash/firma que ocurre en `onCreate` sin "Permitir intervenir" (con el permiso, `inspector_native_hook` e `inspector_breakpoint` también se pre-arman: ver abajo):
   ```
   inspector_capture({ pkg, action:"set", method:"java.security.MessageDigest.digest", sig:"([B)[B", depth:2 })
   inspector_launch({ pkg })                 // la captura ya armada dispara en el arranque
   inspector_capture({ pkg, action:"list", method:"java.security.MessageDigest.digest" })
   inspector_capture({ pkg, action:"get", id:<id> })   // copies[].step == "arg0" = los bytes en claro
+  ```
+- **`inspector_native_hook` e `inspector_breakpoint` también se pre-arman** (con "Permitir intervenir"). Un `set` sin sesión viva queda guardado (`applied:"relaunch"`, `id:null`) y se arma en cada `inspector_launch`. El gancho nativo queda puesto antes de que la app use la lib (VMInit, al volver `loadLibrary` o por sondeo). El punto de parada se pone en VMInit o al prepararse su clase, con ids desde 65535 hacia abajo. Un hilo que se detuvo antes de que conectara la PC aparece en `list`/`wait` y se suelta con `resume`. Lo guardado se repite en cada lanzamiento hasta borrarlo (`inspector_native_hook` `clear` con `id:"all"`, `inspector_breakpoint` `clear` con `all:true`). Detalle: [`hooks-nativos.md` → Pre-armar](hooks-nativos.md#pre-armar-antes-de-lanzar) y [cli-referencia.md → bp](cli-referencia.md#bp-puntos-de-parada).
+  ```
+  inspector_permission({ pkg, permission:"intervene", on:true })
+  inspector_native_hook({ pkg, action:"set", module:"libcrypto.so", pattern:"SHA256_Update", dump:"x1:64,x2" })
+  inspector_breakpoint({ pkg, action:"set", method:"com.x.Auth.login", sig:"(Ljava/lang/String;)Z", once:true, main:true })
+  inspector_launch({ pkg, wait:true })
+  inspector_events({ pkg, category:"nhook" })   // el primer SHA256_Update del arranque
+  inspector_breakpoint({ pkg, action:"list" })  // bp 65535 y el hilo en pausa
   ```
 
 ## 4. Catálogo de herramientas
@@ -127,7 +138,7 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, `inspector_help`, `i
 
 | Herramienta | Qué hace | Args principales | Anotaciones |
 |---|---|---|---|
-| `inspector_device` | `list`: dispositivos de adb (serial, estado, modelo, emulador/físico) y el activo. `use`: cambia el dispositivo de esta sesión en caliente (debe estar en estado `device`). No toca ninguna app. | `action`, `serial` | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
+| `inspector_device` | `list`: dispositivos de adb (serial, estado, modelo, emulador/físico) y el activo. `use`: cambia el dispositivo de esta sesión en caliente (debe estar en estado `device`). `prepare`: deja listo el activo (ver «Preparación automática» en §2). No toca ninguna app inspeccionada. | `action`, `serial` | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
 | `inspector_launch` | **Relanza** la app (la cierra y la abre); con `trace=true` arranca con traza; con `nativeTls=true` captura el TLS nativo (BoringSSL/Cronet, ver `captura-tls-nativa.md`); con `main=true` incluye el hilo UI en la traza. Devuelve `{pkg, trace, started, state}`. El launch es asíncrono (~10 s hasta grabar): con `wait=true` espera a una sesión viva nueva y añade `{ready, sessionId, pid}`; si no queda grabando en `waitSeconds` (def. 30, máx. 120) da error. | `trace`, `main`, `nativeTls`, `wait`, `waitSeconds` | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
 | `inspector_reconnect` | **Reconecta** a un agente ya inyectado en `pid` **sin relanzar** la app: recupera una sesión que se cayó. Devuelve `{pkg, pid, started}`. | `pid` (de `inspector_sessions`/`inspector_apps`) | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`.** |
 | `inspector_panel` | Abre (`open`) o consulta (`status`) el panel web de este proceso (§7). Devuelve `{open, url, readOnly, serial}`; `open` es idempotente. | `action`, `port` (0..65535; por defecto uno libre) | `readOnlyHint: false`, no destructiva. **Sigue disponible con `--read-only`** (el panel entonces es de solo lectura). |

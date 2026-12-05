@@ -26,7 +26,7 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
   - **Nombre del evento:** cada armado de una ranura estrena id de cable y, con `--dump`, el gancho se llama `nhook#N <desc> [<dump>]` (p. ej. `nhook#0 libx.so+0x1f0 [x2=>+12:256]`); `list` devuelve esa misma cadena en `dump` (sin `--dump`, `x0:0,...,x7:0`); un evento del armado anterior conserva su nombre viejo y no se mezcla con la config nueva.
   - **PowerShell:** cita el valor (`--dump 'x0:256,x24'`) o la coma lo parte en dos argumentos. Por `tools/ctl.ps1` el `--dump` viaja codificado `%XX` (por el `>` y el `=` de las flechas).
 - `--max-hits` (por defecto 1): si el patrón casa en **más** de `n` sitios, **no** engancha y responde cuántas coincidencias hay (ambiguo); afina el patrón o sube `--max-hits`.
-- Devuelve `{sessionId, id, address:"0x..", where:"módulo+0xoff", category:"nhook"}`. `id` es la ranura (0..7).
+- Devuelve `{sessionId, id, address:"0x..", where:"módulo+0xoff", category:"nhook", applied:"now"}`. `id` es la ranura (0..7). Sin sesión viva no falla: lo guarda y devuelve `applied:"relaunch"` con `id:null` (ver [Pre-armar antes de lanzar](#pre-armar-antes-de-lanzar)).
 
 ### `native-hook list` — ver los ganchos
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> list` · **MCP:** `inspector_native_hook({ pkg, action:"list" })`
@@ -35,6 +35,28 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
 ### `native-hook clear` — desenganchar
 - **CLI:** `tools/ctl.ps1 native-hook <pkg> clear <id|all>` · **MCP:** `inspector_native_hook({ pkg, action:"clear", id })`
 - `DobbyDestroy` restaura el código original de esa ranura (o de todas con `all`) y la libera.
+- `clear <id>` solo quita el gancho vivo; `clear all` además borra los guardados para los próximos lanzamientos.
+
+## Pre-armar antes de lanzar
+
+Cada `set` (con o sin sesión viva) queda **guardado por app** y viaja en el archivo de arranque de cada `app-launch` (línea `nhook <módulo>|<loc>|<dump>|<hw>|<maxHits>`), así que el gancho está puesto **antes de que la app use la lib**, incluso si la usa en `onCreate`. Así se ve la primera llamada (p. ej. el primer `SHA256_Update` del arranque).
+
+```powershell
+tools\ctl.ps1 iv <pkg> allow on
+tools\ctl.ps1 native-hook <pkg> set libcrypto.so SHA256_Update --dump 'x1:64,x2'   # sin sesión: applied relaunch
+tools\ctl.ps1 app-launch <pkg>
+tools\ctl.ps1 events <pkg> live --category nhook
+```
+
+El agente lo arma en el primero de estos momentos en que encuentra el módulo:
+
+1. **VMInit**: el módulo ya está cargado (libs del sistema que precarga zygote).
+2. **Al volver `System.loadLibrary`/`System.load`**, en el mismo hilo de la app: la lib ya está mapeada y su `JNI_OnLoad` ya corrió, pero la app aún no recuperó el control (gancho de retorno en `Runtime.loadLibrary0`/`load0`).
+3. **Sondeo** del hilo `inspector-scan` tras cada carga de librerías: cubre las libs que se cargan con `dlopen` desde nativo.
+
+Si la lib está a medio mapear (el linker ya la lista, pero la dirección aún no es ejecutable) se reintenta hasta 50 veces. Un error definitivo (ambiguo, sin coincidencias, sin ranura) no se reintenta y queda en el log del agente como `nhook pre-armado … no armado: <motivo>`.
+
+Límites: hace falta «Permitir intervenir» encendido **al lanzar** (si no, lo guardado no viaja); hasta 8 guardados por app y comparten las 8 ranuras con los que se ponen en vivo; no ve el `JNI_OnLoad` de su propia lib; una lib cargada con `dlopen` nativo depende del sondeo y puede perder sus primeras llamadas; `0xADDR` no sirve pre-armado (cambia en cada arranque: usa símbolo, patrón o `+0xOFF`); un módulo, `loc` o `--dump` con `|` queda guardado pero no viaja. Verificado con `tools/e2e-prearm.ps1` (emulador y Redmi: `hits=50` de 50, armado antes del primer uso).
 
 ## Dónde salen los disparos
 
@@ -62,7 +84,7 @@ El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `ma
 ## Ranuras y permiso
 
 - Hasta **8** ganchos nativos a la vez (ranuras estáticas). *shortcut: máx 8 hooks nativos a la vez; subir `kNhookSlots` si hace falta.*
-- `set` está detrás del permiso **«Permitir intervenir»** del paquete (reusa la compuerta de la fase 7: parchea código de la app → es intervención). Actívalo con `iv <pkg> allow on` **y relanza la app** (el permiso se escribe en el arranque). `list`/`clear` no requieren el permiso. El agente lo re-enfuerza (responde "no permitido" sin el permiso), no solo la PC.
+- `set` está detrás del permiso **«Permitir intervenir»** del paquete (reusa la compuerta de la fase 7: parchea código de la app → es intervención). Actívalo con `iv <pkg> allow on` **y relanza la app** (el permiso se escribe en el arranque; los ganchos guardados solo viajan si está encendido al lanzar). `list`/`clear` no requieren el permiso. El agente lo re-enfuerza (responde "no permitido" sin el permiso), no solo la PC.
 - Validaciones: patrón 1..64 B, deref ≤ 8192 B por registro (máx. 4 saltos), ≤ 8 ranuras, la dirección debe caer en una región ejecutable.
 
 ## Ejemplo: capturar una clave AES de BoringSSL

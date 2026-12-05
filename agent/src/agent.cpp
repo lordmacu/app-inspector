@@ -520,8 +520,11 @@ void JNICALL onClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jthread, jclass k) {
   BusyGuard busy;
   try { hooksOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
   // shortcut: una regla pendiente cuya clase se prepara con el hilo ocupado (arriba) no se instala; diferirla como los ganchos si aparece.
-  if (gIvState.load(std::memory_order_acquire) == 2)
+  // shortcut (igual que las reglas): un bp pre-armado cuya clase se prepara con el hilo ocupado no se arma; diferirlo si aparece.
+  if (gIvState.load(std::memory_order_acquire) == 2) {
     try { ivRulesOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
+    try { ivBreakOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
+  }
   // shortcut: una vigilancia de campo cuya clase se prepara con el hilo ocupado (arriba) no se arma; si pasa, se arma al reiniciar la vigilancia (STATE_WATCH idempotente).
   try { stateOnClassPrepare(ti, jni, k); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
 }
@@ -787,6 +790,7 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
       try {
         if (gOpt.nativeTls && !nativeTlsDone) nativeTlsDone = sslHookTry();  // libs recien cargadas
         if (!gOpt.memCapModule.empty() && !memCapDone) memCapDone = memCapTry(gOpt.memCapModule.c_str());  // idem para la captura por GOT
+        nativeHookPrearmTry();  // pre-armados del cfg que esperan su modulo (sin pestillo: VMInit los encola despues de arrancar este hilo)
         if (full) {
           lastScan = now;
           std::vector<NativeLib> cur = scanNativeNow();
@@ -887,6 +891,13 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     // native-hook set solo pide allow intervene (no los hooks de Java): su limpieza se registra aparte
     if (gCfg.allowIntervene)
       ivRegisterPart(IvPartKind::NativeHooks, IvPart{[]() -> size_t { return nativeHookInstalled(); }, [](jvmtiEnv*, uint8_t) { nativeHookClearAll(); }});
+    // Pre-armados (Ronda 5): los del cfg se arman ya si su modulo esta cargado (libcrypto del sistema lo esta desde zygote) y
+    // si no, inspector-scan los reintenta tras cada carga; asi el primer disparo del arranque no se pierde.
+    if (gCfg.allowIntervene && !gCfg.nhooks.empty()) {
+      nativeHookPrearm(gCfg.nhooks);
+      gOnLibLoaded.store(nativeHookPrearmTry, std::memory_order_release);  // al volver loadLibrary, en el hilo de la app: sin carrera
+      try { nativeHookPrearmTry(); } catch (...) { LOGI("nhook pre-armado: error al armar"); }
+    }
     if (gCfg.allowIntervene && gOpt.hooks && hooksDynamicState() == 2 && ivValueInit(jni)) {
       ivRulesInit(gVm, gCanEarly, gCanLocals);
       ivnetSetCanForceReturn(gCanEarly);
@@ -898,6 +909,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
       gCaps |= CAP_INTERVENE | CAP_HOLD | (gCanEarly ? CAP_EARLY_RETURN : 0) | (gCanStep ? CAP_STEP : 0);
       gIvState.store(2);
       LOGI("intervenir: permitido (devolver=%d pasos=%d)", gCanEarly, gCanStep);
+      if (!gCfg.bps.empty()) { try { ivBreakPrearm(gTi, jni, gCfg.bps); } catch (...) { LOGI("bp pre-armado: error al armar"); } }
     } else {
       if (jni->ExceptionCheck()) jni->ExceptionClear();
       gIvState.store(1);

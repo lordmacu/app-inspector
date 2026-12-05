@@ -8,19 +8,38 @@ import { compact } from '../lib/compact.js';
 import { query, verifyPeer, close, InspectorError, resolveSerial } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
 import { INSTRUCTIONS } from '../lib/help.js';
+import { prepareDevice } from '../lib/prepare.js';
 import { loadDecoders } from '../lib/decoders.js';
 
 const MCP_HINT = 'inspector_device use <serial> (inspector_device list los muestra)';
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0';
 
 /** Pide una línea al Inspector; un comando que esta versión no conoce sale como InspectorError que `unavailableOf` (lib/ops.js) reconoce. */
-function makeAsk({ getSerial, verify }) {
+function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
+  const checked = new Set();
+  const prep = (serial) => prepare(serial).catch((e) => ({ error: e.message }));
   return async (r) => {
     const serial = await getSerial();
-    if (verify) await verifyPeer(serial);
-    try { return await query(r.line, { serial, timeoutMs: r.timeoutMs, body: r.body }); } catch (e) {
+    // autónomo: inspectord y la accesibilidad listos antes del primer pedido y de cada launch/reconnect (sin cambios si ya lo están)
+    if (!checked.has(serial) || /^(launch|reconnect) /.test(r.line)) {
+      checked.add(serial);
+      const p = await prep(serial);
+      if (p.error) process.stderr.write(`preparar ${serial}: ${p.error}\n`);
+    }
+    try {
+      if (verify) await verifyPeer(serial);
+      return await query(r.line, { serial, timeoutMs: r.timeoutMs, body: r.body });
+    } catch (e) {
       if (e.code === 4 && e.message === 'pedido no válido') {
         throw new InspectorError(`esta versión del Inspector no soporta \`${r.line.split(' ')[0]}\` o rechazó los argumentos (revisa pkg, sesión y texto)`, 4);
+      }
+      // sin socket del Inspector: se prepara y se pide reintentar (no se reenvía solo: un comando que modifica podría ejecutarse dos veces)
+      if (e.code === 3 && /accesibilidad|no se pudo hablar con el Inspector/.test(e.message)) {
+        const p = await prep(serial);
+        if (p.error) throw new InspectorError(`${e.message}; al preparar el dispositivo: ${p.error}`, 3);
+        if (p.daemon !== 'ya estaba' || p.accessibility !== 'ya estaba') {
+          throw new InspectorError(`${e.message}. Ya preparé el dispositivo (inspectord ${p.daemon}, accesibilidad ${p.accessibility}): vuelve a intentarlo`, 3);
+        }
       }
       throw e;
     }

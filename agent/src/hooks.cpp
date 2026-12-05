@@ -398,7 +398,7 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   // Captura: entrada y retornos siempre, porque sus pasos cambian en caliente (repetir la linea); el callback mira la
   // especificacion vigente. shortcut: sin el control de "location 0 cabeza de un bucle" (una vuelta del bucle repetiria la
   // captura de entrada); agregarlo si aparece un metodo asi.
-  bool wantReturn = h.onReturn.n > 0 || a->capture;
+  bool wantReturn = h.onReturn.n > 0 || a->capture || h.onRetFire;  // onRetFire: lib.load arma los nhook pre-armados al volver
   // El retorno solo lee en vivo el registro del return*; lo demas (ARG, ARG_BYTES, FIELD, THIS_ID, el buffer de
   // RET_BYTES_FROM_ENTRY) se guarda en la entrada. Con solo RET no hace falta breakpoint de entrada.
   const Extract& r = h.onReturn;
@@ -2131,6 +2131,7 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
   }
   for (const ReturnSite& s : a->sites) {
     if (s.location != loc) continue;
+    if (h.onRetFire) { try { h.onRetFire(); } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); } }
     Ctx c{ti, jni, th, a, clear.own, currentMaxStr(), currentMaxBytes()};
     onReturn(c, h, s);
     break;

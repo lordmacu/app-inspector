@@ -62,7 +62,7 @@ class InterventionRepo(
 
     private fun nextId(): Int {
         val id = ids.incrementAndGet()
-        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión (65534): reinicia la sesión")
+        if (id > MAX_ID) throw InterventionException("Se agotaron los números de reglas de esta sesión ($MAX_ID): reinicia la sesión")
         return id
     }
 
@@ -95,6 +95,11 @@ class InterventionRepo(
         _state.update { it.copy(breakpoints = it.breakpoints + (id to b), bpPending = if (st.count == 0L) it.bpPending + id else it.bpPending) }
         db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_BP, SpecJson.of(b), now()) }
         return id
+    }
+
+    /** Breakpoints que el agente pre-armó al arrancar (ids de [BpConfig.prearmId]): se listan y se quitan como los demás. */
+    fun adoptPrearmed(bps: Map<Int, BreakpointSpec>) {
+        if (bps.isNotEmpty()) _state.update { it.copy(breakpoints = it.breakpoints + bps) }
     }
 
     suspend fun removeBreakpoint(id: Int) {
@@ -244,7 +249,7 @@ class InterventionRepo(
     }
 
     private companion object {
-        const val MAX_ID = 65534
+        const val MAX_ID = 0xFFFF - BpConfig.MAX_PREARM  // por encima, los ids de los bp pre-armados (BpConfig.prearmId)
         val RESUME_REASONS = listOf("por orden", "tiempo agotado", "deshacer todo", "cliente desconectado")
         const val NO_HOLD = "Este agente no soporta mantener la pausa (hold): actualiza el Inspector y relanza la app"
         const val OFF = "La intervención está apagada para esta app: actívala en Apps"

@@ -581,6 +581,30 @@ class SessionControllerTest {
         assertTrue(cfgs[0]!!, cfgs[0]!!.contains("watch Lcom/x/Sesion;|token||\n"))
     }
 
+    @Test fun launchCfgCarriesPrearmedNativeHookAndBpLinesOnlyWithIntervene() = runBlocking {
+        val cfgs = Collections.synchronizedList(ArrayList<String?>())
+        fun ctl(iv: Boolean) = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
+            { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
+            allowIntervene = { iv },
+            nativeHookConfigs = { listOf(com.lordmacu.inspector.memory.NativeHookConfig("libcrypto.so", "SHA256_Update", "x1:64")) },
+            bpConfigs = { listOf(
+                com.lordmacu.inspector.intervene.BpConfig("com.x.Auth.login", "(Ljava/lang/String;)Z", once = true, timeoutS = 20, cond = "arg0 == \"a|b\""),
+                com.lordmacu.inspector.intervene.BpConfig("com.x.Auth.sinFirma"),  // sin firma ni mapping: no se puede resolver
+            ) },
+        )
+        val s = ctl(true).let { c -> c.launch("com.pre", false); awaitState(c, "com.pre", SessionState.DISCONNECTED) }
+        assertTrue(cfgs[0]!!, cfgs[0]!!.contains("nhook libcrypto.so|SHA256_Update|x1:64|0|1\n"))
+        // método ya en nombres del dex (sin mapping: los reales), timeout en ms y la condición al final aunque lleve '|'
+        assertTrue(cfgs[0]!!, cfgs[0]!!.contains("bp Lcom/x/Auth;|login|(Ljava/lang/String;)Z|-1|1|20000|arg0 == \"a|b\"\n"))
+        assertFalse(cfgs[0]!!, cfgs[0]!!.contains("sinFirma"))
+        assertTrue(s.notice.orEmpty(), s.notice.orEmpty().contains("Punto de parada com.x.Auth.sinFirma sin pre-armar"))
+        cfgs.clear()
+        ctl(false).let { c -> c.launch("com.pre2", false); awaitState(c, "com.pre2", SessionState.DISCONNECTED) }
+        assertFalse(cfgs[0]?.contains("nhook ") ?: false)  // sin "Permitir intervenir" no se pre-arman
+        assertFalse(cfgs[0]?.contains("bp ") ?: false)
+    }
+
     @Test fun liveStateWatchNowReturnsStatus() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = stateController(ReplyingLink(1 or 256 or 512, sent), emptyList())

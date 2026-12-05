@@ -83,3 +83,47 @@ TEST_CASE("frameworks on enciende los contenedores desde el arranque") {
   CHECK_FALSE(parseLaunchConfig("frameworks off\n").frameworks);
   CHECK(parseLaunchConfig("frameworks off\n").badLines == 1);  // otra cosa no la enciende y se cuenta
 }
+
+TEST_CASE("nhook y bp pre-armados: se guardan, sin valor son malos, y hay tope") {
+  LaunchConfig c = parseLaunchConfig(
+      "nhook libcrypto.so|SHA256_Update|x1:64|0|1\n"
+      "bp Lcom/x/Auth;|login|(Ljava/lang/String;)Z|-1|3|0|\n"
+      "nhook\n");  // sin valor: linea mala
+  CHECK(c.nhooks == std::vector<std::string>{"libcrypto.so|SHA256_Update|x1:64|0|1"});
+  CHECK(c.bps == std::vector<std::string>{"Lcom/x/Auth;|login|(Ljava/lang/String;)Z|-1|3|0|"});
+  CHECK(c.badLines == 1);
+
+  std::string many;
+  for (int i = 0; i < 12; i++) many += "nhook lib" + std::to_string(i) + ".so|sym|||1\n";
+  LaunchConfig n = parseLaunchConfig(many);
+  CHECK(n.nhooks.size() == insp::kLaunchMaxNhooks);
+  CHECK(n.badLines == 12 - static_cast<int>(insp::kLaunchMaxNhooks));
+}
+
+TEST_CASE("parseNhookLine: campos, rangos y vacios") {
+  NhookLine n;
+  REQUIRE(parseNhookLine("libcrypto.so|SHA256_Update|x1:64,x2|1|3", n));
+  CHECK(n.module == "libcrypto.so"); CHECK(n.loc == "SHA256_Update"); CHECK(n.dump == "x1:64,x2"); CHECK(n.hw); CHECK(n.maxHits == 3);
+  REQUIRE(parseNhookLine("libx.so|+0x10a1fc||0|1", n));
+  CHECK(n.dump.empty()); CHECK_FALSE(n.hw);
+  CHECK_FALSE(parseNhookLine("libx.so|+0x10||0", n));         // faltan campos
+  CHECK_FALSE(parseNhookLine("|sym||0|1", n));                 // sin modulo
+  CHECK_FALSE(parseNhookLine("libx.so|sym||2|1", n));          // hw fuera de 0/1
+  CHECK_FALSE(parseNhookLine("libx.so|sym||0|0", n));          // maxHits 0
+  CHECK_FALSE(parseNhookLine("libx.so|sym||0|1x", n));         // numero con basura
+}
+
+TEST_CASE("parseBpLine: campos, rangos y condicion con barras") {
+  BpLine b;
+  REQUIRE(parseBpLine("Lcom/x/a;|b|(I)V|42|3|20000|arg0 == \"x|y\"", b));
+  CHECK(b.classSig == "Lcom/x/a;"); CHECK(b.method == "b"); CHECK(b.sig == "(I)V");
+  CHECK(b.line == 42); CHECK(b.flags == 3); CHECK(b.timeoutMs == 20000u);
+  CHECK(b.cond == "arg0 == \"x|y\"");                          // la condicion se queda con el resto
+  REQUIRE(parseBpLine("La;|m|()V|-1|0|0|", b));
+  CHECK(b.line == -1); CHECK(b.cond.empty());
+  CHECK_FALSE(parseBpLine("com.x.A|m|()V|-1|0|0|", b));       // clase sin forma Lx;
+  CHECK_FALSE(parseBpLine("La;|m|()V|-1|4|0|", b));           // flags fuera de rango
+  CHECK_FALSE(parseBpLine("La;|m|()V|-1|0|600001|", b));      // timeout fuera de rango
+  CHECK_FALSE(parseBpLine("La;|m|()V|-1|0", b));              // faltan campos
+  CHECK(prearmBpId(0) == 0xFFFF); CHECK(prearmBpId(63) == 0xFFC0);
+}

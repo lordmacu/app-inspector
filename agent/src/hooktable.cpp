@@ -10,6 +10,10 @@
 namespace insp {
 
 std::atomic<bool> gNativeDirty{false};
+std::atomic<void (*)()> gOnLibLoaded{nullptr};
+void libLoadedReturn() {
+  if (auto f = gOnLibLoaded.load(std::memory_order_acquire)) f();
+}
 
 namespace {
 
