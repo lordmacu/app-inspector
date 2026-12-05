@@ -1058,7 +1058,7 @@ test('aviso Go en --read-only: solo detección, sin receta de inspector_call', a
   srv.dyn = (cmd) => (cmd === 'classes' ? JSON.stringify(goPage(3)) : undefined);
   try {
     const r = JSON.parse(text(await (await connect({ readOnly: true })).callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B' } })));
-    assert.match(r.hint, /gomobile/); assert.doesNotMatch(r.hint, /inspector_call/);
+    assert.match(r.hint, /puede estar en Go/); assert.match(r.hint, /no está disponible/); assert.doesNotMatch(r.hint, /heap_find|relanza|--read-only|Receta/);
   } finally { srv.dyn = undefined; }
 });
 
