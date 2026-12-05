@@ -102,12 +102,19 @@ function aes(mode, cur, step, raw, headers) {
   return Buffer.concat([d.update(ct), d.final()]);
 }
 
-function applyStep(cur, step, raw, headers) {
+// tope de lo que puede expandir un gunzip/inflate (bomba de descompresión)
+export const MAX_INFLATE = 16 * 1024 * 1024;
+const inflateWith = (fn, buf, max) => {
+  try { return fn(buf, { maxOutputLength: max }); }
+  catch (e) { if (e?.code === 'ERR_BUFFER_TOO_LARGE') throw new Error(`expande por encima del tope de ${max} bytes`); throw e; }
+};
+
+function applyStep(cur, step, raw, headers, maxInflate = MAX_INFLATE) {
   switch (step.op) {
     case 'base64': return Buffer.from(toStr(cur).trim(), 'base64');
     case 'hex': return Buffer.from(toStr(cur).trim(), 'hex');
-    case 'gunzip': return zlib.gunzipSync(toBuf(cur));
-    case 'inflate': return zlib.inflateSync(toBuf(cur));
+    case 'gunzip': return inflateWith(zlib.gunzipSync, toBuf(cur), maxInflate);
+    case 'inflate': return inflateWith(zlib.inflateSync, toBuf(cur), maxInflate);
     case 'sha256': return crypto.createHash('sha256').update(toBuf(cur)).digest();
     case 'slice': { const b = toBuf(cur); return b.subarray(step.off, step.len === undefined ? b.length : step.off + step.len); }
     case 'utf8': return toBuf(cur).toString('utf8');
@@ -135,11 +142,11 @@ function finalize(cur, maxBody) {
 }
 
 /** Aplica la receta sobre el cuerpo crudo (Buffer). Devuelve {decoded, decodedTotal} o {error} nombrando el paso que falló. */
-export function runRecipe(recipe, raw, headers = [], maxBody = LIMITS.maxBody) {
+export function runRecipe(recipe, raw, headers = [], maxBody = LIMITS.maxBody, maxInflate = MAX_INFLATE) {
   let cur = raw;
   for (let i = 0; i < recipe.steps.length; i++) {
     const step = norm(recipe.steps[i]);
-    try { cur = applyStep(cur, step, raw, headers); }
+    try { cur = applyStep(cur, step, raw, headers, maxInflate); }
     catch (e) { return { error: `paso ${i + 1} (${step.op}): ${e.message}` }; }
   }
   return finalize(cur, maxBody);

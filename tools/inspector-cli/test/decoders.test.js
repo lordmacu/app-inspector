@@ -175,3 +175,12 @@ test('arranque sin --decoders y sin archivo por defecto: no falla y las recetas 
     assert.notEqual(r.status, 2, `mcp.js salió con 2: ${r.stderr}`);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('gunzip/inflate: una bomba que expande por encima del tope da error claro de paso', () => {
+  const raw = Buffer.alloc(2 * 1024 * 1024);
+  for (const op of ['gunzip', 'inflate']) {
+    const z = op === 'gunzip' ? zlib.gzipSync(raw) : zlib.deflateSync(raw);
+    const r = runRecipe({ steps: [op] }, z, [], 8192, 1024 * 1024);
+    assert.ok(new RegExp(`paso 1 [(]${op}[)].*(tope|expande)`).test(r.error ?? ""), `${op}: ${r.error}`);
+  }
+});
