@@ -353,7 +353,8 @@ class SessionController(
                     update(gen, pkg) { cur -> (cur ?: LiveSession(pkg, 0, 0, 0, trace)).copy(memCaps = m.bits, ivCaps = m.bits and IV_CAPS_MASK) }
                     synchronized(lock) { ivRepos[pkg] }?.refresh()
                 }
-                if (m is AgentMessage.AgentCaps && !stateSent) {
+                // bits 0 = cliente temprano antes de VMInit (agent.cpp anuncia 0 y luego los reales): esperar a los reales
+                if (m is AgentMessage.AgentCaps && m.bits != 0 && !stateSent) {
                     stateSent = true
                     // En orden y con el rpc de esta conexión; sin bits 256/512 el rpc responde con la nota en español sin mandar nada.
                     if (stCfg.frameworks) scope.launch { stateFw(true) }

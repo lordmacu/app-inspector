@@ -473,11 +473,12 @@ class SessionControllerTest {
     }
 
     /** Hello v3 + AGENT_CAPS; contesta cada STATE_WATCH (0x9F) con un id estable por (clase, campo), como la tabla idempotente del agente. */
-    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>, val firstHookState: Int = 1) : AgentLink {
+    private class ReplyingLink(val caps: Int, val sent: MutableList<ByteArray>, val firstHookState: Int = 1, val earlyZeroCaps: Boolean = false) : AgentLink {
         private val ids = java.util.concurrent.ConcurrentHashMap<String, Int>()
         override fun send(frame: ByteArray) { sent.add(frame) }
         override fun messages(): Flow<AgentMessage> = flow {
             emit(AgentMessage.Hello(3, 5, "com.s", false))
+            if (earlyZeroCaps) { emit(AgentMessage.AgentCaps(0)); delay(50) }  // cliente temprano: el agente anuncia 0 bits antes de VMInit
             emit(AgentMessage.AgentCaps(caps))
             var seen = 0  // sent es de este enlace: arrancar en sent.size perdía las tramas mandadas antes de colectar
             while (true) {
@@ -653,6 +654,15 @@ class SessionControllerTest {
         assertTrue("0xA1 antes de 0x85", a1.index < add.index)
         val t = c.live.value["com.fw1"]!!.stateFrameworks!!
         assertTrue(t, t.startsWith("Contenedores: ") && t.contains("no encontrado (sin mapping o la app no lo usa)"))
+        c.shutdown(2_000)
+    }
+
+    @Test fun frameworksOnWaitsForTheRealCapsAfterTheEarlyZero() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val c = stateController(ReplyingLink(FW_CAPS, sent, earlyZeroCaps = true), emptyList(), frameworks = true)
+        c.launch("com.fw9", false)
+        withTimeout(5_000) { while (c.live.value["com.fw9"]?.stateFrameworks?.contains(Regex("^Contenedores: [0-9]+ instalado")) != true) delay(10) }
+        assertEquals(1, fwFrames(sent).size)
         c.shutdown(2_000)
     }
 
