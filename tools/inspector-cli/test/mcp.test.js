@@ -880,3 +880,80 @@ test('inspector_help estado-en-vivo section 0 llega completa; un tema grande sin
   assert.equal(bad.isError, true);
   assert.match(text(bad), /sección no encontrada/);
 });
+
+// Trozos al máximo permitido (peor caso de escapes) caben en 24 KB sin caer en {truncated, partial}
+test('inspector_file / object read / state value: el máximo permitido por encoding cabe sin partial; pasarse da error de uso', async () => {
+  const longPath = 'files/' + 'a'.repeat(290);
+  const dataOf = (enc, n) => (enc === 'hex' ? 'ab'.repeat(n) : enc === 'base64' ? Buffer.alloc(n, 7).toString('base64') : '\u0001'.repeat(n)); // texto: byte de control = 6 caracteres
+  srv.dyn = (cmd, t) => {
+    const arg = (k) => t[t.indexOf(k) + 1];
+    if (cmd === 'read-file') return JSON.stringify({ pkg: PKG, path: longPath, offset: 0, len: Number(arg('--len')), total: 99999, enc: arg('--enc'), data: dataOf(arg('--enc'), Number(arg('--len'))) });
+    if (cmd === 'read') return JSON.stringify({ sessionId: 1, handle: 5, total: 99999, offset: 0, len: Number(arg('--len')), kind: 'string', encoding: arg('--enc') ?? 'text', chunk: dataOf(arg('--enc') ?? 'text', Number(arg('--len'))), more: true });
+    if (cmd === 'state-value') return JSON.stringify({ sessionId: 1, seq: 3, total: 99999, offset: 0, len: Number(arg('--limit')), encoding: 'text', chunk: dataOf('text', Number(arg('--limit'))), more: true });
+    return undefined;
+  };
+  try {
+    const c = await connect();
+    const fits = async (name, args, key) => {
+      const r = await c.callTool({ name, arguments: args });
+      assert.ok(!r.isError, text(r));
+      assert.ok(Buffer.byteLength(text(r)) <= 24576, `${name} ${JSON.stringify(args)}: ${Buffer.byteLength(text(r))}`);
+      const j = JSON.parse(text(r));
+      assert.equal(j.partial, undefined, `${name} ${JSON.stringify(args)} cayó en partial`);
+      assert.equal(j[key].length, dataOf(args.enc ?? 'text', args.len ?? args.limit).length); // el trozo llega entero
+    };
+    for (const [enc, len] of [['hex', 10240], ['base64', 15360], ['text', 4000]]) {
+      await fits('inspector_file', { pkg: PKG, path: longPath, len, enc }, 'data');
+      await fits('inspector_object', { pkg: PKG, ref: '5', action: 'read', len, enc }, 'chunk');
+    }
+    await fits('inspector_state', { pkg: PKG, action: 'value', seq: 3, limit: 4000 }, 'chunk');
+    for (const args of [{ pkg: PKG, path: 'x', len: 10241, enc: 'hex' }, { pkg: PKG, path: 'x', len: 15361, enc: 'base64' }, { pkg: PKG, path: 'x', len: 4001, enc: 'text' }, { pkg: PKG, path: 'x', len: 4001 }]) {
+      const e = await c.callTool({ name: 'inspector_file', arguments: args });
+      assert.equal(e.isError, true, JSON.stringify(args)); assert.match(text(e), /máximo por trozo|<=15360/);
+    }
+    assert.equal((await c.callTool({ name: 'inspector_object', arguments: { pkg: PKG, ref: '5', action: 'read', len: 8000 } })).isError, true);
+    assert.equal((await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'value', seq: 3, limit: 4001 } })).isError, true);
+    // sin len, texto por defecto: el tope de 4000 evita el peor caso de 4096 controles
+    await c.callTool({ name: 'inspector_file', arguments: { pkg: PKG, path: 'x' } });
+    assert.equal(srv.lines.at(-1), `read-file ${PKG} x --len 4000`);
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_native_read: length 4096 (hex+ascii de peor caso) llega entero sin recorte a 512; 4097 se rechaza', async () => {
+  srv.dyn = (cmd) => (cmd === 'native-read'
+    ? JSON.stringify({ sessionId: 1, address: '0x7f00', length: 4096, module: 'libp.so+0x0', hex: Array(4096).fill('22').join(' '), ascii: '"'.repeat(4096) }) : undefined);
+  try {
+    const c = await connect();
+    const r = await c.callTool({ name: 'inspector_native_read', arguments: { pkg: PKG, address: '0x7f00', length: 4096 } });
+    const j = JSON.parse(text(r));
+    assert.equal(j.partial, undefined);
+    assert.equal(j.hex.length, 4096 * 3 - 1); assert.equal(j.ascii.length, 4096);
+    assert.ok(Buffer.byteLength(text(r)) <= 24576);
+    assert.equal((await c.callTool({ name: 'inspector_native_read', arguments: { pkg: PKG, address: '0x7f00', length: 4097 } })).isError, true);
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_screenshot base64: un PNG que no cabe da error claro (el archivo queda guardado)', async () => {
+  const PNG = Buffer.alloc(15361, 5);
+  srv.dyn = (cmd) => (cmd === 'snapshot' ? JSON.stringify({ id: 9, ts: 1, screen: 's', png: PNG.length, screenW: 1, screenH: 1, truncated: false, nodes: [] }) : cmd === 'shot' ? PNG : undefined);
+  const rel = `shot-big-${process.pid}.png`;
+  try {
+    const c = await connect();
+    const e = await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel, base64: true } });
+    assert.equal(e.isError, true); assert.match(text(e), /no cabe en la respuesta.*guardado/);
+    assert.equal(fs.statSync(rel).size, PNG.length);
+    fs.rmSync(rel);
+    const ok = JSON.parse(text(await c.callTool({ name: 'inspector_screenshot', arguments: { pkg: PKG, path: rel } })));
+    assert.equal(ok.bytes, PNG.length); // sin base64 el tamaño no importa
+  } finally { srv.dyn = undefined; fs.rmSync(rel, { force: true }); }
+});
+
+test('validación por acción: history limit <= 2000; capture sig <= 128 y method <= 200', async () => {
+  const c = await connect();
+  const h = await c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, action: 'history', target: 'a.B.c', limit: 2001 } });
+  assert.equal(h.isError, true); assert.match(text(h), /2000/);
+  const before = srv.lines.length;
+  assert.equal((await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', sig: 'x'.repeat(129) } })).isError, true);
+  assert.equal((await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'a.' + 'b'.repeat(200) } })).isError, true);
+  assert.equal(srv.lines.length, before); // ni llegaron al dispositivo
+});
