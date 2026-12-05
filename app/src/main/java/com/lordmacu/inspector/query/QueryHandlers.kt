@@ -731,7 +731,10 @@ open class QueryHandlers(
         // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
         val matched = if (page.truncated) page.total else methods.size
         fun json(l: List<PredMethod>) = l.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
-        if (!req.arm) return "{\"matched\":$matched,\"truncated\":${page.truncated},\"methods\":${json(methods)}}"
+        if (!req.arm) { // la lista se acota (la respuesta cabe en ~24 KB); matched sigue siendo el conteo real
+            val shown = methods.take(MAX_LISTED)
+            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},\"methods\":${json(shown)}}"
+        }
         // armar nunca es parcial: o todo lo que casa (<= tope) o nada
         if (matched > MAX_PREDICATE) throw QueryException("Casan $matched métodos, más del tope de $MAX_PREDICATE: acota (otro tipo de retorno o clases más específicas)")
         if (page.truncated) throw QueryException("Hay más de una página de clases ($matched): acota para armar todo de una vez")
@@ -1205,7 +1208,7 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val MAX_PREDICATE = 64; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val IV_TIMEOUT_MS = 40_000L }
 

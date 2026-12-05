@@ -58,7 +58,6 @@ class SessionRecorder(
         var unknown = 0L
         var hooks = 0L
         var hookDropped = 0L
-        var predicateEvents = 0L
         val hookDefs = HashMap<Int, AgentMessage.HookDef>()
         val caps = HashMap<String, CaptureLive>()  // por nombre de gancho; el estado (HOOKS_RESULT) lo pone el controlador
         store.captureNames[sessionId] = names
@@ -74,7 +73,7 @@ class SessionRecorder(
         var bufBytes = 0L
 
         fun publish() = onState(
-            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped, predicateEvents = predicateEvents, nativeLibs = nativeLibs, captures = caps.toMap()),
+            LiveSession(pkg, sessionId, events, dropped, capturing = false, state = state, pid = pid, unknown = unknown, hooks = hooks, hookDropped = hookDropped, nativeLibs = nativeLibs, captures = caps.toMap()),
         )
         fun flush() {
             if (buf.isEmpty()) return
@@ -155,7 +154,6 @@ class SessionRecorder(
                                     val def = hookDefs[m.hookId]
                                     if (def?.category == CaptureStore.CATEGORY) {
                                         // Una captura (con copias) o el resumen por segundo (solo contadores): en ambos casos suben los contadores en vivo.
-                                        if (def.name.startsWith(com.lordmacu.inspector.capture.CaptureConfig.PREDICATE_PREFIX)) predicateEvents++
                                         val cur = caps[def.name] ?: CaptureLive()
                                         val stored = if (m.values.any { it is WireValue.Bytes }) 1 else 0
                                         caps[def.name] = cur.copy(
