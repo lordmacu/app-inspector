@@ -449,6 +449,18 @@ capture <pkg> <Clase.método> [--sig <firma-%XX>] [--depth n] [--no-this] [--no-
 - `--rate n`: tope de capturas por segundo (1 a 1000; el valor es obligatorio).
 - `--off`: apaga la captura de ese método.
 
+**Funciona en clases del framework y se arma en el arranque.** `capture` no se limita a las clases de la app: engancha también `java.*`/`android.*` (p. ej. `java.security.MessageDigest.digest`, `java.security.Signature.update`). Y si la configuras **antes** de `app-launch`, queda guardada (`applied:relaunch`) y se arma en VMInit, así que atrapa las primeras llamadas **durante el arranque** — sin "Permitir intervenir" (solo observa). Es la forma de ver el input de un hash/firma que ocurre en `onCreate`, antes de que dé tiempo a armar un `bp` o un `native-hook`.
+
+```powershell
+# 1) ANTES de lanzar (la firma cruda; ctl la codifica %XX sola en --sig de capture):
+tools\ctl.ps1 capture com.x.app java.security.MessageDigest.digest --sig '([B)[B' --depth 2
+# 2) lanzar: la captura dispara durante el arranque
+tools\ctl.ps1 app-launch com.x.app
+# 3) leer: en capture-get, copies[].step == "arg0" trae los bytes en claro que entran al hash
+tools\ctl.ps1 captures   com.x.app --method java.security.MessageDigest.digest --limit 5
+tools\ctl.ps1 capture-get com.x.app <id>
+```
+
 ### `captures`
 Lista las capturas hechas.
 

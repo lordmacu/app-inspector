@@ -86,6 +86,13 @@ Cada app tiene sus propias puertas en el Inspector:
 - Si falta el permiso, el Inspector devuelve un error (p. ej. "Llamar métodos está apagado…") y la herramienta responde `isError`.
 - `inspector_get` y `inspector_methods` son solo lectura y funcionan aunque `allow-call` esté apagado.
 - `inspector_state` e `inspector_capture` no exigen «Permitir intervenir» (solo observan).
+- **`inspector_capture` sirve en clases del framework y se arma en el arranque.** Engancha también `java.*`/`android.*` (p. ej. `java.security.MessageDigest.digest`, `java.security.Signature.update`). Si haces el `set` **antes** de `inspector_launch`, la captura queda guardada (`applied:"relaunch"`) y se arma en VMInit, así que atrapa las primeras llamadas durante el arranque sin "Permitir intervenir". Es la vía para ver el input en claro de un hash/firma que ocurre en `onCreate` (antes de que se pueda armar un `inspector_breakpoint` o `inspector_native_hook`):
+  ```
+  inspector_capture({ pkg, action:"set", method:"java.security.MessageDigest.digest", sig:"([B)[B", depth:2 })
+  inspector_launch({ pkg })                 // la captura ya armada dispara en el arranque
+  inspector_capture({ pkg, action:"list", method:"java.security.MessageDigest.digest" })
+  inspector_capture({ pkg, action:"get", id:<id> })   // copies[].step == "arg0" = los bytes en claro
+  ```
 
 ## 4. Catálogo de herramientas
 
