@@ -99,6 +99,7 @@ class InspectorService : Service() {
             storeFor = ::storeFor,
             stateConfig = ::stateConfig,
             perfOn = { com.lordmacu.inspector.daemon.DaemonClient().perf(true) },
+            perfOff = { if (com.lordmacu.inspector.daemon.DaemonClient.perfPinned) Result.success(Unit) else com.lordmacu.inspector.daemon.DaemonClient().perf(false) },
         )
     }
     val live: StateFlow<Map<String, LiveSession>> get() = controller.live

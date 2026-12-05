@@ -89,6 +89,7 @@ function WaitFrameworks([int]$secs = 60) {
 function Fase3 {
     $hw = $Hw
     $mode = if ($hw) { '--hw' } else { '--poll 20' }
+    $perfBefore = (Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim()
     Sh "am force-stop $pkg" | Out-Null
     $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
     $res['(0) app-launch'] = ($r -match '"started":true')
@@ -117,6 +118,15 @@ function Fase3 {
     $rows = @($h.rows)
     $res['(3) filas con diff'] = ($rows.Count -ge 40 -and @($rows | Where-Object { $_.diff }).Count -ge 40)
     if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+$' }).Count -ge 40) }
+    if ($hw -and $script:NativeId) {
+        # perf baja con la primera vigilancia --hw y vuelve a su valor al quitar la última
+        $res['(4) perf_event_paranoid en -1 con la vigilancia --hw'] = ((Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim() -eq '-1')
+        [void](Show 'state unwatch' (Ctl @('state', $pkg, 'unwatch', $script:NativeId)))
+        $script:NativeId = $null
+        $after = ''
+        for ($t = 0; $t -lt 10; $t++) { $after = (Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim(); if ($after -eq $perfBefore) { break }; Start-Sleep -Milliseconds 500 }
+        $res["(4) al quitar la ultima --hw paranoid vuelve a $perfBefore (hay $after)"] = ($after -eq $perfBefore)
+    }
 }
 
 # Fase 4 (Task B): vigilar el valor que DEVUELVE un método (watch Clase.método@return). Repo.cargar devuelve String y

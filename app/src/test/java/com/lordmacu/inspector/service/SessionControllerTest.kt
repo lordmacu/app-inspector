@@ -511,9 +511,9 @@ class SessionControllerTest {
         override fun close() {}
     }
 
-    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Result<Unit> = { Result.success(Unit) }, frameworks: Boolean = false, fwRefreshMs: Long = 2_000) = SessionController(
+    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Result<Unit> = { Result.success(Unit) }, frameworks: Boolean = false, fwRefreshMs: Long = 2_000, perfOff: () -> Result<Unit> = { Result.success(Unit) }) = SessionController(
         scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { link },
-        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn, fwRefreshMs = fwRefreshMs,
+        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn, fwRefreshMs = fwRefreshMs, perfOff = perfOff,
     )
 
     private fun stateFrames(sent: List<ByteArray>) = sent.filter { it.size > 4 && it[4] == 0x9F.toByte() }
@@ -632,6 +632,28 @@ class SessionControllerTest {
         c.stateWatchNow("com.nat2", hw)
         assertEquals(2, calls)  // no se marcó perfDone: reintenta
         c.shutdown(2_000)
+    }
+
+    @Test fun perfOffOnlyWhenTheLastHwWatchIsRemovedAndPerfOnAgainForTheNext() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val calls = Collections.synchronizedList(ArrayList<String>())
+        val hw1 = StateWatch("libx.so+0x10", kind = "hw", len = 4)
+        val hw2 = StateWatch("libx.so+0x20", kind = "hw", len = 4)
+        val poll = StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100)
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw1, hw2, poll),
+            perfOn = { calls += "on"; Result.success(Unit) }, perfOff = { calls += "off"; Result.success(Unit) })
+        c.launch("com.nat3", false)
+        awaitWatches(c, "com.nat3", 3)
+        assertTrue(c.stateUnwatchNow("com.nat3", hw1.key))
+        assertTrue(c.stateUnwatchNow("com.nat3", poll.key))
+        assertEquals(listOf("on"), calls)  // queda hw2: paranoid sigue bajo
+        assertTrue(c.stateUnwatchNow("com.nat3", hw2.key))
+        assertEquals(listOf("on", "off"), calls)
+        assertEquals("instalada", c.stateWatchNow("com.nat3", hw1)?.note)
+        assertEquals(listOf("on", "off", "on"), calls)
+        c.shutdown(2_000)
+        withTimeout(2_000) { while (calls.size < 4) delay(5) }
+        assertEquals(listOf("on", "off", "on", "off"), calls)  // al cerrar, el hw que quedaba devuelve paranoid
     }
 
     @Test fun lateSetStateAfterDisconnectDoesNotRepopulateWatches() = runBlocking {

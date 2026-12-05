@@ -85,7 +85,7 @@ MCP: inspector_native_hook({..., hw:true})
 
 - **Cuándo usarlo:** libs que verifican su propio código (el inline degrada la app).
 - **Registros:** captura **x0–x30** (+ sp, pc), igual que el inline (el defecto sin `--dump` son x0–x7).
-- **Requisito:** `perf_event_paranoid` bajo; el daemon (root) lo baja a `-1` al arrancar.
+- **Requisito:** `perf_event_paranoid` bajo: el Inspector le pide al daemon (root) que lo baje a `-1` al poner el gancho, y queda así hasta que el daemon o el Inspector se reinicien.
 - **Hilos:** el breakpoint es **por hilo**; se rescanean hilos nuevos cada ~250 ms, así que un hilo recién creado puede perder sus primeros instantes.
 - **Solo observa:** no reemplaza la función (no hay «orig») ni altera el flujo.
 - **Límite de hardware:** hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU). Si no queda ranura el aviso lo dice; quita alguno con `native-hook clear` o `state unwatch`.

@@ -61,6 +61,8 @@ class DaemonClient {
         runCatching { call("stop $pkg") }.fold({ parse(it).map { } }, { Result.failure(it) })
 
     companion object {
+        /** shortcut: tras un native-hook --hw, perf queda bajo hasta reiniciar el Inspector o el daemon (sus ganchos no se cuentan); contarlos si molesta. */
+        @Volatile var perfPinned = false
         /** `ok <pid> […]` → pid (lo que siguiera al pid serían avisos del daemon). */
         fun parsePid(r: String): Result<Int> =
             if (r.startsWith("ok")) runCatching { r.removePrefix("ok").trim().substringBefore(' ').toInt() }
