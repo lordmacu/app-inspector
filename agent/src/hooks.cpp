@@ -1535,7 +1535,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     uint32_t om = cnt.omitted.fetch_add(1, std::memory_order_relaxed) + 1;
     // metodo caliente: la captura de predicado se apaga sola; el resumen por segundo ya lleva las omitidas al cliente
     if (capAutoOff(gTable[c.a->hook].name, om, cnt))
-      HLOG("captura %s: apagada sola, su metodo es caliente (%u llamadas omitidas); re-armarla con capture", gTable[c.a->hook].name, om);
+      HLOG("captura %s: apagada sola, su metodo es caliente (%u llamadas omitidas); se re-arma al relanzar la app", gTable[c.a->hook].name, om);
     return;
   }
   size_t copies = 0;
@@ -1887,7 +1887,10 @@ static bool publishCapture(uint16_t slot, const HookSpec& h) {
   }
   size_t d = slot - gCount;
   gCapBucket[d].configure(h.capture->perSec, h.capture->burst, nowNanos());
-  if (gCapCount[d].autoOff.exchange(false, std::memory_order_acq_rel)) gCapCount[d].omitted.store(0, std::memory_order_relaxed);  // re-armada
+  if (gCapCount[d].autoOff.load(std::memory_order_acquire)) {  // re-armada: primero el contador, luego el flag (un hilo con cuenta vieja no la vuelve a apagar)
+    gCapCount[d].omitted.store(0, std::memory_order_relaxed);
+    gCapCount[d].autoOff.store(false, std::memory_order_release);
+  }
   gCapSpec[d].store(sp, std::memory_order_release);
   gAnyCapture.store(true, std::memory_order_release);
   return true;

@@ -36,6 +36,7 @@ class QueryHandlersCaptureTest {
 
     private val classCalls = ArrayList<Triple<String, Int, Int>>()
     private var classList = AgentMessage.ClassList(0, false, 0, 0, emptyList())
+    private var pager: ((Int) -> AgentMessage.ClassList)? = null  // si está, responde por `from`
 
     private val host = object : QueryHandlers.CaptureHost {
         override fun configs(pkg: String) = saved.toList()
@@ -53,7 +54,7 @@ class QueryHandlersCaptureTest {
     private val handlers = object : QueryHandlers(ctx, snapshotter = { null }) {
         override fun captureHost() = host
         override fun captureRepo(pkg: String, session: Long?) = CaptureRepo(store, sid, NameResolver.Raw) to sid
-        override fun classesPage(pkg: String, returns: String, from: Int, max: Int): AgentMessage.ClassList { classCalls += Triple(returns, from, max); return classList }
+        override fun classesPage(pkg: String, returns: String, from: Int, max: Int): AgentMessage.ClassList { classCalls += Triple(returns, from, max); return pager?.invoke(from) ?: classList }
     }
 
     private fun run(line: String) = handlers.memory(QueryProtocol.parse(line) as QueryRequest.MemoryQuery).toString(Charsets.UTF_8)
@@ -165,12 +166,57 @@ class QueryHandlersCaptureTest {
         assertFalse(JSONObject(run("capture com.x --returns [B --in-app")).getBoolean("listTruncated"))
     }
 
-    @Test fun predicateArmRejectsTruncatedPage() {
-        classList = pageOf(3, truncated = true, total = 40)
-        assertTrue(err("capture com.x --returns [B --in-app --arm").contains("más de una página"))
+    private fun cls(n: Int, prefix: String) = (1..n).map { ClassInfo("L$prefix$it;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("m", "(I)[B"))) }
+
+    @Test fun predicateArmWalksTruncatedPagesFollowingScannedTo() {
+        liveOn()
+        pager = { from -> when (from) {
+            0 -> AgentMessage.ClassList(0, true, 90, 40, cls(2, "a/"))
+            40 -> AgentMessage.ClassList(0, true, 50, 80, cls(1, "b/"))
+            else -> AgentMessage.ClassList(0, false, 10, 90, cls(1, "c/"))
+        } }
+        val j = JSONObject(run("capture com.x --returns [B --in-app --arm --from 7 --max 3"))  // from/max se ignoran al armar
+        assertEquals(4, j.getInt("matched")); assertEquals(4, saved.size)
+        assertEquals(listOf(Triple("[B", 0, 500), Triple("[B", 40, 500), Triple("[B", 80, 500)), classCalls)
+    }
+
+    @Test fun predicateArmRefusesEarlyOverCapAndOnNoProgress() {
+        pager = { from -> AgentMessage.ClassList(0, true, 999, from + 10, cls(40, "p$from/")) }
+        val msg = err("capture com.x --returns [B --in-app --arm")
+        assertTrue(msg, msg.contains("64")); assertEquals(2, classCalls.size)  // 80 > 64 tras la 2ª página: no sigue
         assertTrue(saved.isEmpty())
-        classList = pageOf(3, truncated = true, total = 70)
-        assertTrue(err("capture com.x --returns [B --in-app --arm").contains("70"))
+        classCalls.clear()
+        pager = { AgentMessage.ClassList(0, true, 9, 0, cls(1, "q/")) }  // scannedTo no avanza
+        assertTrue(err("capture com.x --returns [B --in-app --arm").contains("no avanza"))
+        assertEquals(1, classCalls.size); assertTrue(saved.isEmpty())
+    }
+
+    @Test fun predicateArmReplacesPreviousPredicateSetKeepsPlainOnes() {
+        liveOn()
+        saved += CaptureConfig("com.x.Plain", "p")
+        classList = pageOf(3)
+        assertEquals(0, JSONObject(run("capture com.x --returns [B --in-app --arm")).getInt("replaced"))
+        classList = AgentMessage.ClassList(0, false, 2, 2, cls(2, "z/"))
+        val j = JSONObject(run("capture com.x --returns [B --in-app --arm"))
+        assertEquals(3, j.getInt("replaced"))
+        assertEquals(3, saved.size)  // Plain + 2 nuevas
+        assertEquals(1, saved.count { !it.predicate }); assertTrue(saved.filter { it.predicate }.all { it.realClass.startsWith("z.") })
+    }
+
+    @Test fun predicateRearmAfterOffReportsRelaunch() {
+        liveOn()
+        classList = pageOf(2)
+        assertEquals("now", JSONObject(run("capture com.x --returns [B --in-app --arm")).getString("applied"))
+        saved.replaceAll { it.copy(on = false) }
+        assertEquals("relaunch", JSONObject(run("capture com.x --returns [B --in-app --arm")).getString("applied"))  // clave ya guardada cambió: nada se manda
+        assertTrue(saved.all { it.on })
+    }
+
+    @Test fun predicateSkipsConstructorsAndInitializers() {
+        classList = AgentMessage.ClassList(0, false, 1, 1, listOf(
+            ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("<init>", "(I)[B"), ClassMember("<clinit>", "(I)[B"), ClassMember("ok", "(I)[B"))),
+        ))
+        assertEquals(1, JSONObject(run("capture com.x --returns [B --in-app")).getInt("matched"))
     }
 
     @Test fun predicateDryRunNotTruncatedCountsArmableMethods() {

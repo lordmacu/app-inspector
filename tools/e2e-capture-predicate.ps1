@@ -53,6 +53,8 @@ try {
         if (-not $Serial) { throw 'emu.ps1 up no devolvio un serial' }
         $script:Serial = $Serial
     }
+    # pm clear borra los datos del Inspector: fuera de un emulador solo con -NoPrepare
+    if ($Serial -and $Serial -notmatch '^emulator-\d+$' -and -not $NoPrepare) { throw "$Serial no es un emulador: usa -NoPrepare (sin pm clear ni demo-tarea9)" }
     $env:ANDROID_SERIAL = $Serial
     Write-Host "Dispositivo: $Serial"
     $a11yPrev = (Sh 'settings get secure enabled_accessibility_services').Trim()

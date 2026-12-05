@@ -269,6 +269,8 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.CapturePredicate("com.x", "Lc/a;", true, true, 5, 50), QueryProtocol.parse("capture com.x --returns Lc/a; --in-app --arm --from 5 --max 50"))
         assertTrue(QueryProtocol.parse("capture com.x --returns [B") is QueryRequest.Invalid)   // sin --in-app
         assertTrue(QueryProtocol.parse("capture com.x --in-app") is QueryRequest.Invalid)         // sin --returns
+        assertTrue(QueryProtocol.parse("capture com.x --returns V --in-app") is QueryRequest.Invalid)  // V no es un retorno armable
+        assertTrue(QueryProtocol.parse("capture com.x --returns Lc/a --in-app") is QueryRequest.Invalid)  // sin ';'
     }
 
     @Test fun parsesStaticsAndCaptureCommands() {

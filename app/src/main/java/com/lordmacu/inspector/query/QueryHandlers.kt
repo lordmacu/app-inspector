@@ -724,37 +724,62 @@ open class QueryHandlers(
     /** Método armable que devuelve el tipo pedido: clase y método tal como los da el agente + descriptor exacto. */
     private data class PredMethod(val cls: String, val method: String, val sig: String)
 
-    /** Dry-run de `capture --returns`: lista (aplanada, solo métodos con argumentos) y cuenta lo que casa. */
-    internal fun capturePredicate(req: QueryRequest.CapturePredicate): String {
-        val page = if (req.arm) classesPage(req.pkg, req.returns, 0, 500) else classesPage(req.pkg, req.returns, req.from, req.max)
-        val methods = page.classes.flatMap { c -> c.methods.filter { !it.sig.startsWith("()") }.map { PredMethod(c.cls.removePrefix("L").removeSuffix(";").replace('/', '.'), it.name, it.sig) } }
-        // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
-        val matched = if (page.truncated) page.total else methods.size
-        fun json(l: List<PredMethod>) = l.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
-        if (!req.arm) { // la lista se acota (la respuesta cabe en ~24 KB); matched sigue siendo el conteo real
-            val shown = methods.take(MAX_LISTED)
-            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},\"methods\":${json(shown)}}"
+    private fun flatten(page: AgentMessage.ClassList) = page.classes.flatMap { c ->
+        c.methods.filter { !it.sig.startsWith("()") && !it.name.startsWith("<") }
+            .map { PredMethod(c.cls.removePrefix("L").removeSuffix(";").replace('/', '.'), it.name, it.sig) }
+    }
+
+    private fun predJson(l: List<PredMethod>) = l.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
+
+    /** Recorre TODAS las páginas de clases (siguiendo scannedTo); rechaza en cuanto los métodos armables pasan del tope. */
+    private fun walkAll(req: QueryRequest.CapturePredicate): List<PredMethod> {
+        val out = ArrayList<PredMethod>()
+        var from = 0
+        repeat(MAX_PAGES) {
+            val page = classesPage(req.pkg, req.returns, from, 500)
+            out += flatten(page)
+            if (out.size > MAX_PREDICATE) throw QueryException("Casan más de $MAX_PREDICATE métodos (${out.size} y contando), más del tope de $MAX_PREDICATE: acota (otro tipo de retorno o clases más específicas)")
+            if (!page.truncated) return out
+            if (page.scannedTo <= from) throw QueryException("El agente no avanza al paginar las clases (scannedTo=${page.scannedTo}): no se puede contar todo para armar")
+            from = page.scannedTo
         }
-        // armar nunca es parcial: o todo lo que casa (<= tope) o nada
-        if (matched > MAX_PREDICATE) throw QueryException("Casan $matched métodos, más del tope de $MAX_PREDICATE: acota (otro tipo de retorno o clases más específicas)")
-        if (page.truncated) throw QueryException("Hay más de una página de clases ($matched): acota para armar todo de una vez")
+        throw QueryException("Demasiadas páginas de clases (más de $MAX_PAGES): acota para armar")
+    }
+
+    /** Dry-run de `capture --returns`: lista (aplanada, solo métodos con argumentos) y cuenta lo que casa. Con --arm recorre todo (ignora --from/--max). */
+    internal fun capturePredicate(req: QueryRequest.CapturePredicate): String {
+        val methods: List<PredMethod>
+        val matched: Int
+        if (!req.arm) {
+            val page = classesPage(req.pkg, req.returns, req.from, req.max)
+            methods = flatten(page)
+            // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
+            matched = if (page.truncated) page.total else methods.size
+            val shown = methods.take(MAX_LISTED) // la lista se acota (la respuesta cabe en ~24 KB); matched sigue siendo el conteo real
+            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},\"methods\":${predJson(shown)}}"
+        }
+        methods = walkAll(req); matched = methods.size
         val host = captureHost()
         // perSec=burst=5 (la ráfaga por defecto × 64 ganchos inundaría la traza) y firma exacta, nunca `*`
         val cfgs = methods.map { CaptureConfig(it.cls, it.method, it.sig, perSec = 5, burst = 5, predicate = true).clamped() }
         cfgs.firstNotNullOfOrNull { it.error() }?.let { throw QueryException(it) }
-        val (fresh, dropped) = synchronized(cfgLock) {
+        class Saved(val fresh: List<CaptureConfig>, val dropped: Int, val replaced: Int, val changed: Boolean)
+        val r = synchronized(cfgLock) {
             val all = host.configs(req.pkg)
             val keys = cfgs.map { it.key }.toSet()
-            val rest = all.filter { it.key !in keys }
+            // armar por predicado REEMPLAZA el conjunto anterior de predicado (las capturas puntuales no se tocan)
+            val rest = all.filter { it.key !in keys && !it.predicate }
             if (rest.size + cfgs.size > com.lordmacu.inspector.capture.CaptureConfigStore.MAX)
-                throw QueryException("No caben: hay ${rest.size} capturas guardadas y el tope es ${com.lordmacu.inspector.capture.CaptureConfigStore.MAX}; quita alguna con capture --off")
-            val known = all.map { it.key }.toSet()
-            cfgs.filter { it.key !in known } to host.save(req.pkg, rest + cfgs)
+                throw QueryException("No caben: hay ${rest.size} capturas puntuales guardadas y el tope es ${com.lordmacu.inspector.capture.CaptureConfigStore.MAX}; acota el predicado")
+            val byKey = all.associateBy { it.key }
+            val fresh = cfgs.filter { it.key !in byKey }
+            Saved(fresh, host.save(req.pkg, rest + cfgs), all.count { it.predicate && it.key !in keys }, cfgs.any { byKey[it.key].let { o -> o != null && o != it } })
         }
         val live = host.live(req.pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
-        val sent = live != null && fresh.map { host.addCapture(req.pkg, it) }.count { it } == fresh.size
-        val applied = if (live != null && sent) "now" else "relaunch"
-        return "{\"matched\":$matched,\"armed\":${json(methods)},\"applied\":${Json.quote(applied)},\"outOfLimit\":$dropped}"
+        val sent = live != null && r.fresh.map { host.addCapture(req.pkg, it) }.count { it } == r.fresh.size
+        // una clave ya guardada que cambió (p. ej. re-armar tras --off) no se reenvía al agente: hasta relanzar no se nota
+        val applied = if (live != null && sent && !r.changed) "now" else "relaunch"
+        return "{\"matched\":$matched,\"armed\":${predJson(methods)},\"applied\":${Json.quote(applied)},\"replaced\":${r.replaced},\"outOfLimit\":${r.dropped}}"
     }
 
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
@@ -1208,7 +1233,7 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val MAX_PAGES = 50; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val IV_TIMEOUT_MS = 40_000L }
 
