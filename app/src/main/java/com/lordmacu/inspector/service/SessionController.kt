@@ -119,9 +119,10 @@ class SessionController(
         if (perfIsOn) null else withContext(Dispatchers.IO) { perfOn() }.fold({ perfIsOn = true; null }, { it.message ?: "error" })
     }
 
-    /** Quita los watchpoints que cumplan [match]; si no queda ninguno, `perf off` (si falla, el siguiente release lo reintenta). */
+    /** Quita los watchpoints que cumplan [match]; si no queda ninguno, `perf off` (si falla, cualquier release posterior lo reintenta). */
     private suspend fun hwRelease(match: (String) -> Boolean) = perfMutex.withLock {
-        if (!hwWatches.removeAll(match) || hwWatches.isNotEmpty() || !perfIsOn) return@withLock
+        hwWatches.removeAll(match)
+        if (hwWatches.isNotEmpty() || !perfIsOn) return@withLock
         withContext(Dispatchers.IO) { perfOff() }.onSuccess { perfIsOn = false }
     }
 

@@ -121,11 +121,13 @@ function Fase3 {
     if ($hw -and $script:NativeId) {
         # perf baja con la primera vigilancia --hw y vuelve a su valor al quitar la última
         $res['(4) perf_event_paranoid en -1 con la vigilancia --hw'] = ((Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim() -eq '-1')
-        [void](Show 'state unwatch' (Ctl @('state', $pkg, 'unwatch', $script:NativeId)))
-        $script:NativeId = $null
+        $u = Show 'state unwatch' (Ctl @('state', $pkg, 'unwatch', $script:NativeId))
+        $res['(4) unwatch de la vigilancia --hw'] = ($u -notmatch '^err' -and $u -match '"removed":true')
+        if ($res['(4) unwatch de la vigilancia --hw']) { $script:NativeId = $null }  # si falla, el finally lo reintenta
         $after = ''
         for ($t = 0; $t -lt 10; $t++) { $after = (Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim(); if ($after -eq $perfBefore) { break }; Start-Sleep -Milliseconds 500 }
-        $res["(4) al quitar la ultima --hw paranoid vuelve a $perfBefore (hay $after)"] = ($after -eq $perfBefore)
+        # con paranoid ya en -1 al empezar (lo dejó otra corrida) la comprobación no prueba nada: falla para que se vea
+        $res["(4) al quitar la ultima --hw paranoid vuelve a $perfBefore (hay $after; antes debe ser distinto de -1)"] = ($perfBefore -ne '-1' -and $after -eq $perfBefore)
     }
 }
 

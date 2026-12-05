@@ -151,7 +151,7 @@ internal class NetState(
             var id = OPEN_ID_BASE + Math.floorMod(i.connId * 1_000_003L + (if (i.streamId != 0) i.streamId.toLong() else i.startTs), OPEN_ID_BASE)
             // colisión del hash (improbable): el siguiente libre
             while (!used.add(id)) id = OPEN_ID_BASE + Math.floorMod(id + 1 - OPEN_ID_BASE, OPEN_ID_BASE)
-            val at = list.indexOfLast { startOf(it) <= i.startTs } + 1
+            val at = list.indexOfLast { timeOf(it) <= i.startTs } + 1
             list.add(at, NetEntry(id, i.connId, i, conns[i.connId]?.tls ?: false, cut = true, peer = peer(i.connId)))
         }
         if (items.isNotEmpty()) { evict(); entries = list.toList() }
@@ -274,7 +274,12 @@ internal class NetState(
         return addItems(items, info.tls, cut = true)
     }
 
-    private fun startOf(e: NetEntry): Long = when (val x = e.item) { is HttpExchange -> x.startTs; is RawChunk -> x.ts; else -> Long.MIN_VALUE }
+    /** Posición en la lista (orden de terminación): lo terminado cuenta por su fin; un stream abierto ya insertado, por su inicio. */
+    private fun timeOf(e: NetEntry): Long = when (val x = e.item) {
+        is HttpExchange -> if (e.id >= OPEN_ID_BASE || x.endTs <= 0) x.startTs else x.endTs
+        is RawChunk -> x.ts
+        else -> Long.MIN_VALUE
+    }
 
     private fun evict() {
         var total = list.sumOf { it.size }

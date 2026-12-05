@@ -656,6 +656,22 @@ class SessionControllerTest {
         assertEquals(listOf("on", "off", "on", "off"), calls)  // al cerrar, el hw que quedaba devuelve paranoid
     }
 
+    @Test fun aFailedPerfOffIsRetriedByTheNextReleaseEvenWithNothingLeftToRemove() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val calls = Collections.synchronizedList(ArrayList<String>())
+        var failOff = true
+        val hw = StateWatch("libx.so+0x10", kind = "hw", len = 4)
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw),
+            perfOn = { calls += "on"; Result.success(Unit) },
+            perfOff = { if (failOff) { failOff = false; calls += "off-falla"; Result.failure(java.io.IOException("daemon ocupado")) } else { calls += "off"; Result.success(Unit) } })
+        c.launch("com.nat4", false)
+        awaitWatches(c, "com.nat4", 1)
+        assertTrue(c.stateUnwatchNow("com.nat4", hw.key))
+        assertEquals(listOf("on", "off-falla"), calls)
+        c.shutdown(2_000)  // ya no queda ninguna, pero perf sigue bajo: se reintenta
+        assertEquals(listOf("on", "off-falla", "off"), calls)
+    }
+
     /** Contesta la vigilancia --hw y corta la conexión: con la app viva (probe) paranoid sigue bajo; muerta, vuelve. */
     private fun hwThenCut(sent: MutableList<ByteArray>) = object : AgentLink {
         override fun send(frame: ByteArray) { sent.add(frame) }

@@ -739,9 +739,9 @@ open class QueryHandlers(
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
-            // --hw necesita paranoid bajo; queda fijado (las bajas de vigilancias state --hw no lo restauran) hasta que el daemon sale
-            if (req.hw) { com.lordmacu.inspector.daemon.DaemonClient.perfPinned = true; com.lordmacu.inspector.daemon.DaemonClient().perf(true) }
             val (repo, sid) = memoryRepo(req.pkg)
+            // --hw necesita paranoid bajo; queda fijado (las bajas de vigilancias state --hw no lo restauran) hasta que el daemon sale
+            if (req.hw) com.lordmacu.inspector.daemon.DaemonClient.pinPerf()
             val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw) }
             NativeMem.hookSetJson(sid, r.id, r.address, r.desc)
         }

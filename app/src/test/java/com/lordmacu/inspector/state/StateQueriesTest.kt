@@ -453,7 +453,7 @@ class StateQueriesTest {
         val value = "abñ😀c€".repeat(50)
         val (st, id) = setup(hooks = listOf(hook(1, 1, 1, value)))
         val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
-        for (limit in listOf(4, 5, 7, 16)) {
+        for (limit in listOf(1, 2, 3, 4, 5, 7, 16)) {  // < 4: el trozo se alarga hasta completar el carácter
             val out = StringBuilder(); var off = 0
             while (true) {
                 val j = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, off, limit))
