@@ -65,7 +65,7 @@ Lo que no se ve:
 ### 0.5b Receta D: lo que devuelve un método (`@return`)
 
 1. `{"tool":"inspector_state","pkg":"com.app","action":"watch","target":"com.app.Repo.cargar@return"}`. El `target` es `paquete.Clase.método@return`. Si el método tiene sobrecargas, añade `"sig"` con la firma JNI (p. ej. `"(I)Ljava/lang/String;"`); sin mapping la firma es obligatoria. Solo lectura: no pone breakpoints ni pausa la app.
-2. Cada llamada que devuelve es un cambio: `current`/`history`/`search` lo muestran como cualquier vigilancia. El `value` es lo que devolvió el método (cadenas y `byte[]` acotados como en los campos), el `writer` es el **llamador real** (el primer marco fuera de la clase del método) y el `obj` es la instancia (`0` si el método es estático). Se agrupa como los contenedores (tope de 50/s por instancia; los agrupados cuentan en `changes`).
+2. Cada llamada que devuelve es un cambio: `current`/`history`/`search` lo muestran como cualquier vigilancia. El `value` es lo que devolvió el método (cadenas y `byte[]` acotados como en los campos), el `writer` es el **llamador real** (el primer marco fuera de la clase del método) y el `obj` es la instancia en la que se llamó el método, tomada al **entrar** (`0` si el método es estático). Se agrupa como los contenedores (tope de 50/s por instancia; los agrupados cuentan en `changes`).
 3. Cuenta en el tope de 32 vigilancias. Añadida con la app en marcha se arma al momento (`HOOKS_ADD`); guardada antes de lanzar viaja en el arranque. Se quita al relanzar (`unwatch` la borra de lo guardado).
 
 ### 0.6 Cómo leer las respuestas
@@ -84,7 +84,7 @@ Lo que no se ve:
   Con mapping, el escritor puede ser una lista de candidatos marcada `(ambiguo)`; el real está en ella. Las escrituras hechas con `inspector_call` también salen, con el método llamado como escritor.
 - `obj`: identidad del objeto (etiqueta JVMTI). **Cambia tras reconectar**: no compares `obj` entre sesiones.
 - `ts`/`lastTs`: hora del reloj en milisegundos (epoch).
-- `search` devuelve `matches`, `first` (primera aparición por vigilancia), `total`, `truncated` y `scannedTo`. Si `truncated` es `true`, la búsqueda se cortó por tiempo: repítela con `after` = `scannedTo` para seguir desde ahí (y así hasta que `truncated` sea `false`). `first` y `total` cuentan solo el tramo de cada llamada.
+- `search` devuelve `matches`, `first` (primera aparición por vigilancia), `total`, `truncated` y `scannedTo`. `truncated: true` significa que **faltan coincidencias** y tiene dos causas: la búsqueda se cortó por tiempo (`scannedTo` = último evento recorrido) o hay más coincidencias que `limit` (`scannedTo` = `seq` de la última devuelta). En ambos casos repite con `after` = `scannedTo` para seguir desde ahí (y así hasta que `truncated` sea `false`). `first` y `total` cuentan solo el tramo de cada llamada.
 
 ### 0.7 Errores y qué hacer
 
@@ -128,19 +128,21 @@ inspector state <pkg> value <seq> [--session s] [--offset n] [--limit n]
 inspector state <pkg> unwatch <id>
 inspector state <pkg> frameworks on|off
 inspector state <pkg> owner <obj>
+inspector state <pkg> from-view [--class <clase>] [--watch]
 inspector state <pkg> watch-native <mód+0xOFF|0xADDR> <len> [--hw|--poll ms]
 ```
 
 - `watch` con una clase que todavía no cargó queda "se armará al cargar su clase" y pasa a activa cuando llegan eventos. `--initial` emite además el valor actual de las instancias existentes (solo al agregar la vigilancia en vivo; la lectura inicial puede no incluir subclases).
-- `watch` con `target` = `Clase.método@return` vigila el valor que **devuelve** un método (solo lectura, sin breakpoints): cada retorno es un cambio con el valor devuelto, el llamador real como `writer` y la instancia como `obj`. `--sig` (firma JNI) desambigua sobrecargas; sin mapping es obligatoria. Cuenta en el tope de 32 y se agrupa como los contenedores.
+- `watch` con `target` = `Clase.método@return` vigila el valor que **devuelve** un método (solo lectura, sin breakpoints): cada retorno es un cambio con el valor devuelto, el llamador real como `writer` y la instancia en la que se llamó el método (tomada al entrar; `0` si es estático) como `obj`. `--sig` (firma JNI) desambigua sobrecargas; sin mapping es obligatoria. Cuenta en el tope de 32 y se agrupa como los contenedores.
 - **`--full`**: ese campo emite el valor **completo** (sin el recorte de 4096), hasta **64 KiB** (cadenas, `byte[]`, `char[]`; el resto como siempre). El tope de 50 cambios/s por clave no cambia. El valor completo se guarda en el Inspector y se lee por trozos con `state value`. Nota: 64 KiB es el tope por valor del agente (cabe en el ring de ganchos); no 1 MiB. El flag se guarda y viaja también en el arranque.
-- **`value <seq>`**: sirve por trozos el valor completo guardado del evento `seq` (el número de una fila de `history`/`search`): `{seq, total, offset, chunk, encoding: "text"|"hex", more}`. `--limit` 1..16384 bytes por llamada; pagina con `--offset` hasta que `more` sea `false`. Un trozo de texto puede partir un carácter UTF-8 en el borde.
+- **`value <seq>`**: sirve por trozos el valor completo guardado del evento `seq` (el número de una fila de `history`/`search`): `{seq, total, offset, chunk, encoding: "text"|"hex", more}`. `--limit` 1..16384 bytes por llamada (por MCP, `limit` 1..4000, por defecto 4000); pagina con `--offset` hasta que `more` sea `false`. Un trozo de texto puede partir un carácter UTF-8 en el borde.
 - `current` da el valor actual por vigilancia y objeto de la sesión. `list` muestra las vigilancias y su estado.
 - `frameworks on` vigila los contenedores estándar de la app; `off` los apaga.
+- `from-view` (§0.2): busca los `RecyclerView` vivos (`--class` = otra clase; sin `.` se entiende `androidx.recyclerview.widget.<clase>`) y devuelve `candidates` `{recycler, adapter, field, tipo, size, elemento}` leyendo solo campos del adapter, sin llamar código; con `--watch` los vigila de inmediato (cuentan en el tope de 32) y, si es un `ListAdapter`, enciende `frameworks`. Si no hay ningún `RecyclerView` vivo o sus adapters no tienen colecciones legibles, trae un `hint`.
 - `owner <obj>` responde quién retiene el objeto (número de objeto como en `object`/`current`).
 - **Nativo con `--hw`**: watchpoint de hardware, 1, 2, 4 u 8 bytes alineados, con escritor (pc/módulo). El CPU da ~4 watchpoints (los `native-hook --hw` usan breakpoints de ejecución, otro banco, ~6); la tabla del agente, de 8 entradas, la comparten ambos. Necesita `perf`: el daemon lo habilita bajo demanda. Una escritura desde un hilo recién creado en sus primeros ~250 ms puede no verse.
 - **Nativo con `--poll ms`** (o sin opción): sondeo cada 100 ms por defecto, mínimo 20 ms, región <= 4 KiB. No ve escrituras intermedias entre dos sondeos y no da escritor. El primer sondeo emite una línea base. `--hw` y `--poll` son excluyentes.
-- MCP: `inspector_state` con `action` = `current`, `list`, `watch` (`target`, `initial`, `full`; o `target` = `Clase.método@return` con `sig` opcional), `value` (`seq`, `offset`, `limit`), `unwatch` (`target` = id), `frameworks` (`on`), `owner` (`obj`), `history`, `search`, `watch-native` (`target`, `len`, `hw`, `poll`). `watch`, `watch-native`, `unwatch` y `frameworks` no están en `--read-only`.
+- MCP: `inspector_state` con `action` = `current`, `list`, `watch` (`target`, `initial`, `full`; o `target` = `Clase.método@return` con `sig` opcional), `value` (`seq`, `offset`, `limit` 1..4000), `unwatch` (`target` = id), `frameworks` (`on`), `owner` (`obj`), `from-view` (`class`, `watch`), `history`, `search`, `watch-native` (`target`, `len`, `hw`, `poll`). `watch`, `watch-native`, `unwatch`, `frameworks` y `from-view` con `watch:true` no están en `--read-only`.
 
 ## 3. Historial, valor anterior y agrupados
 
@@ -160,7 +162,7 @@ inspector find-value <pkg> "<texto>" [--where all|trace|heap|captures|state]
 ```
 
 - `state search` busca un texto en los valores vistos de todas las vigilancias: dónde nació un valor y cuándo cambió. `--ci` no distingue mayúsculas; `--limit` 1..500.
-- La búsqueda tiene un plazo: en una sesión muy larga puede volver con `truncated: true` y `scannedTo` (el último evento recorrido). Repite con `--after <scannedTo>` (MCP: `after`) para seguir desde ahí; `first` y `total` cuentan solo el tramo recorrido en cada llamada. En el panel, el botón "seguir buscando" hace lo mismo y suma las coincidencias.
+- `truncated: true` en una búsqueda tiene dos causas: la búsqueda tiene un plazo (en una sesión muy larga se corta y `scannedTo` es el último evento recorrido) o hay más coincidencias que `--limit` (`scannedTo` es el `seq` de la última devuelta). Repite con `--after <scannedTo>` (MCP: `after`) para seguir desde ahí; `first` y `total` cuentan solo el tramo recorrido en cada llamada. En el panel, el botón "seguir buscando" hace lo mismo y suma las coincidencias.
 - `find-value` suma la parte `state` (campos de estado en vivo que contienen el texto) junto a `origin`, `heap` y `captures`; `--where state` la pide sola.
 
 ## 5. Límites
@@ -357,7 +359,7 @@ De arriba abajo:
 - Escribe en el cuadro del filtro y pulsa **buscar en todo el historial**. Busca sin distinguir mayúsculas, hasta 50 coincidencias, en los valores nuevos, los anteriores y los nombres (id, campo, dueño, escritor) de toda la sesión, no solo lo visible en la tabla.
 - Aparece el bloque **Coincidencias en el historial (N)**: `seq`, vigilancia, objeto, `anterior → nuevo`, escritor y **dónde** coincidió (`nuevo`, `anterior` o `nombre`). `N` es el total, aunque solo se listen 50.
 - Haz clic en una coincidencia: el panel resalta la fila de esa vigilancia y objeto y abre su línea de tiempo empezando justo en ese evento.
-- Si el título dice "recortado", la búsqueda se quedó sin plazo (§9.6): aparece **seguir buscando**, que continúa desde `scannedTo` y suma las coincidencias nuevas a la lista.
+- Si el título dice "recortado", la búsqueda se quedó sin plazo (§9.6) o hay más coincidencias que el límite: aparece **seguir buscando**, que continúa desde `scannedTo` y suma las coincidencias nuevas a la lista.
 - Si esta versión del Inspector no soporta la búsqueda, el bloque muestra el motivo en gris en vez de resultados.
 
 ## 11. Leer un valor grande de cualquier handle: `read` y volcar a archivo
