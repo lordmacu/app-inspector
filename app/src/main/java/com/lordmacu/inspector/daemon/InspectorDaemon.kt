@@ -25,7 +25,7 @@ class InspectorDaemon(
     private val childPollMs: Long = 500,
     /** perf_event_paranoid del kernel (null = el archivo no existe); inyectables para probar sin /proc. */
     private val readPerf: () -> String? = { runCatching { File(PERF_FILE).readText().trim() }.getOrNull() },
-    private val writePerf: (String) -> Unit = { v -> runCatching { File(PERF_FILE).writeText(v) } },
+    private val writePerf: (String) -> Boolean = { v -> runCatching { File(PERF_FILE).writeText(v) }.isSuccess },
     /** Raíz de los data dirs (inyectable en tests). */
     private val dataRoot: String = "/data/data",
 ) {
@@ -114,9 +114,9 @@ class InspectorDaemon(
         if (perfOriginal == null) {
             val cur = readPerf() ?: return "ok"  // kernel sin el archivo: nada que hacer
             if (cur != "-1") {
-                perfOriginal = cur
                 runCatching { perfOrigFile.writeText(cur) }  // antes de bajarlo: un daemon muerto lo deja para el siguiente
-                writePerf("-1")
+                if (!writePerf("-1")) { runCatching { perfOrigFile.delete() }; return "err perf: no se pudo bajar perf_event_paranoid" }
+                perfOriginal = cur
             }
         }
         "ok"
@@ -126,12 +126,12 @@ class InspectorDaemon(
     private val perfOrigFile get() = File("$scriptDir/perf.orig")
 
     /** Devuelve paranoid al valor original (`perf off`, salida del daemon). */
-    fun restorePerf() { synchronized(perfLock) { perfOriginal?.let { writePerf(it); perfOriginal = null; runCatching { perfOrigFile.delete() } } } }
+    fun restorePerf() { synchronized(perfLock) { perfOriginal?.let { if (writePerf(it)) { perfOriginal = null; runCatching { perfOrigFile.delete() } } } } }
 
     /** Al arrancar: si el daemon anterior murió con paranoid bajado, devuelve el original que dejó guardado. */
     fun recoverPerf() = synchronized(perfLock) {
         val v = runCatching { perfOrigFile.readText().trim() }.getOrNull() ?: return@synchronized
-        if (v.isNotEmpty() && v != "-1") writePerf(v)
+        if (v.isNotEmpty() && v != "-1" && !writePerf(v)) return@synchronized  // sin restaurar: el archivo queda para otro intento
         runCatching { perfOrigFile.delete() }
     }
 

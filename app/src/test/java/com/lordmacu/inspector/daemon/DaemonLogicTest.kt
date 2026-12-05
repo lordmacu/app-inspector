@@ -32,10 +32,28 @@ class DaemonLogicTest {
         InspectorDaemon(shell, reg, { allow }, 10213, agentWaitMs = 50, writeFile = { _, _ -> })
 
 
+    /** Una escritura que el kernel rechaza no es "ok" ni deja el original olvidado: perf on reintenta y perf off no borra perf.orig. */
+    @Test fun perfWriteFailuresAreReportedAndKeepTheOriginal() {
+        val dir = java.nio.file.Files.createTempDirectory("perf").toFile()
+        var paranoid = "2"; var deny = true
+        val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
+            readPerf = { paranoid }, writePerf = { if (deny) false else { paranoid = it; true } })
+        assertTrue(d.handle("perf on", 10213).startsWith("err"))
+        assertFalse(File(dir, "perf.orig").exists())
+        deny = false
+        assertEquals("ok", d.handle("perf on", 10213)); assertEquals("-1", paranoid)  // reintenta: no quedó "ya bajado"
+        deny = true
+        d.restorePerf(); assertEquals("-1", paranoid)
+        assertTrue(File(dir, "perf.orig").exists())   // el siguiente daemon todavía puede devolverlo
+        deny = false
+        d.restorePerf(); assertEquals("2", paranoid)
+        assertFalse(File(dir, "perf.orig").exists())
+    }
+
     @Test fun perfOnRemembersOriginalAndOffRestoresIt() {
         var paranoid = "2"; val writes = mutableListOf<String>()
         val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> },
-            readPerf = { paranoid }, writePerf = { paranoid = it; writes += it })
+            readPerf = { paranoid }, writePerf = { paranoid = it; writes += it; true })
         assertEquals("2", paranoid)                       // arrancar el daemon no toca el kernel
         assertEquals("ok", d.handle("perf on", 10213))
         assertEquals("ok", d.handle("perf on", 10213))    // idempotente: no pisa el original con -1
@@ -54,12 +72,12 @@ class DaemonLogicTest {
         val dir = java.nio.file.Files.createTempDirectory("perf").toFile()
         var paranoid = "2"
         val first = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
-            readPerf = { paranoid }, writePerf = { paranoid = it })
+            readPerf = { paranoid }, writePerf = { paranoid = it; true })
         assertEquals("ok", first.handle("perf on", 10213))
         assertEquals("-1", paranoid)
         // muere sin restorePerf(); arranca otro
         val second = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, scriptDir = dir.path,
-            readPerf = { paranoid }, writePerf = { paranoid = it })
+            readPerf = { paranoid }, writePerf = { paranoid = it; true })
         second.recoverPerf()
         assertEquals("2", paranoid)
         second.recoverPerf()                       // ya no queda nada guardado: no vuelve a escribir
@@ -69,7 +87,7 @@ class DaemonLogicTest {
     @Test fun restorePerfOnExitOnlyIfChanged() {
         var paranoid = "1"
         val d = InspectorDaemon(FakeShell(::happy), registry(), { emptySet() }, 10213, writeFile = { _, _ -> },
-            readPerf = { paranoid }, writePerf = { paranoid = it })
+            readPerf = { paranoid }, writePerf = { paranoid = it; true })
         d.restorePerf(); assertEquals("1", paranoid)
         d.handle("perf on", 0); assertEquals("-1", paranoid)
         d.restorePerf(); assertEquals("1", paranoid)
