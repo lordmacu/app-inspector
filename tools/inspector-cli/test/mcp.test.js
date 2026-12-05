@@ -1038,6 +1038,41 @@ test('inspector_reconnect avisa notifications/tools/list_changed; el servidor lo
   assert.doesNotThrow(() => createServer({ serial: 'mcp-nc' }).sendToolListChanged());
 });
 
+const goPage = (n) => ({ classes: Array.from({ length: n }, (_, i) => `go.Seq$Ref${String(i).padStart(4, '0')}${'x'.repeat(30)}`), scannedTo: 777 });
+
+test('aviso Go: no fuerza recorte (respuesta que cabe sola no se compacta por el aviso)', async () => {
+  let n = 100;
+  while (Buffer.byteLength(JSON.stringify(goPage(n))) < 24 * 1024 - 300) n++;
+  assert.ok(Buffer.byteLength(JSON.stringify(goPage(n))) <= 24 * 1024);
+  srv.dyn = (cmd) => (cmd === 'classes' ? JSON.stringify(goPage(n)) : undefined);
+  try {
+    const r = JSON.parse(text(await (await connect()).callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B' } })));
+    assert.equal(r.classes.length, n); assert.equal(r.scannedTo, 777); assert.equal(r.truncated, undefined); assert.equal(r.hint, undefined);
+    srv.dyn = (cmd) => (cmd === 'classes' ? JSON.stringify(goPage(3)) : undefined);
+    const s = JSON.parse(text(await (await connect()).callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B' } })));
+    assert.match(s.hint, /inspector_call/);
+  } finally { srv.dyn = undefined; }
+});
+
+test('aviso Go en --read-only: solo detección, sin receta de inspector_call', async () => {
+  srv.dyn = (cmd) => (cmd === 'classes' ? JSON.stringify(goPage(3)) : undefined);
+  try {
+    const r = JSON.parse(text(await (await connect({ readOnly: true })).callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B' } })));
+    assert.match(r.hint, /gomobile/); assert.doesNotMatch(r.hint, /inspector_call/);
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_reconnect avisa list_changed también si ops.reconnect lanza síncrono', async () => {
+  const { ToolListChangedNotificationSchema } = await import('@modelcontextprotocol/sdk/types.js');
+  const c = await connect();
+  let got = 0;
+  c.setNotificationHandler(ToolListChangedNotificationSchema, () => { got++; });
+  const r = await c.callTool({ name: 'inspector_reconnect', arguments: { pkg: 'paquete no válido!', pid: 1 } });
+  await new Promise((x) => setTimeout(x, 30));
+  assert.equal(r.isError, true); assert.match(text(r), /paquete no válido/);
+  assert.equal(got, 1);
+});
+
 test('withGoHint: libgojni/libmg* o go.Seq/refnum añaden hint gomobile; sin Go o con hint previo, no', async () => {
   const { withGoHint } = await import('../lib/ops.js');
   for (const r of [{ modules: [{ name: 'libgojni.so' }] }, { modules: [{ name: 'libmgXlib.so' }] }, { classes: ['go.Seq$Ref'] }, { methods: ['incGoObjectRef'] }, { x: 'refnum' }]) {
