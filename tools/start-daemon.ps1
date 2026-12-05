@@ -10,7 +10,17 @@ function Test-Daemon {
     return ($u -match '@inspectord\s*$' -or $u -match '@inspectord\r?\n')
 }
 
-if ((Test-Daemon) -and -not $Force) { Write-Host 'inspectord ya esta en ejecucion'; exit 0 }
+# El socket solo no basta: tras un `install -r` del Inspector el daemon viejo sigue escuchando hasta su chequeo de
+# confianza (<=10 s o la siguiente conexion) y entonces se cierra; un `status` que no responde ok = hay que relanzarlo.
+function Test-Responds {
+    $o = (Invoke-RootScript $Serial 'CLASSPATH=$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl status' 'inspector-status.sh') -join "`n"
+    return ($o -match '(?m)^ok' -or $o -match '(?m)^uso:')  # uso: = InspectorCtl de antes de `status` (no se puede saber: se da por vivo)
+}
+if ((Test-Daemon) -and -not $Force) {
+    if (Test-Responds) { Write-Host 'inspectord ya esta en ejecucion'; exit 0 }
+    Write-Host 'inspectord no responde (Inspector reinstalado?): se relanza'
+    $Force = $true
+}
 if ($Force) { Invoke-Root $Serial 'pkill -f com.lordmacu.inspector.daemon.InspectorDaemon' | Out-Null; Start-Sleep -Seconds 1 }
 
 Invoke-Root $Serial 'mkdir -p /data/local/tmp/inspectord' | Out-Null
