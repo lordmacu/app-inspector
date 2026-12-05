@@ -92,6 +92,19 @@ try {
     # (3) --in-app recorta de verdad: sin el, el total es mayor (incluye clases del framework que devuelven byte[]).
     $jall = Json (Show 'classes --returns [B (sin --in-app)' (CtlJsonWait @('classes', $pkg, '--returns', '[B')))
     $res['(3) --in-app recorta: total sin --in-app > total con --in-app'] = ($null -ne $jall -and [int]$jall.total -gt [int]$jr.total)
+
+    # (4) Paginacion: consulta ancha con --max chico -> truncada; --from <scannedTo> trae la pagina siguiente, NO vacia y disjunta de la 1a.
+    $p1 = Json (Show 'classes --returns [B --max 50 (pagina 1)' (CtlJsonWait @('classes', $pkg, '--returns', '[B', '--max', '50')))
+    $ok4 = $false
+    if ($null -ne $p1 -and $p1.truncated -and @($p1.classes).Count -gt 0) {
+        $p2 = Json (Show "classes --returns [B --max 50 --from $($p1.scannedTo) (pagina 2)" (CtlJsonWait @('classes', $pkg, '--returns', '[B', '--max', '50', '--from', "$($p1.scannedTo)")))
+        # ForEach+Where {$_} evita el falso positivo de @($null) (Count 1) cuando classes viene vacio.
+        $names1 = @($p1.classes | ForEach-Object { $_.class } | Where-Object { $_ })
+        $names2 = @($p2.classes | ForEach-Object { $_.class } | Where-Object { $_ })
+        $overlap = @($names2 | Where-Object { $names1 -contains $_ })
+        $ok4 = ($names2.Count -gt 0 -and $overlap.Count -eq 0)
+    }
+    $res['(4) paginacion: --from scannedTo trae pagina 2 no vacia y disjunta'] = $ok4
 }
 catch { Write-Host "ERROR: $_"; $res['Sin errores del script'] = $false }
 finally {

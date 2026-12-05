@@ -18,7 +18,7 @@ bool returnMatches(const std::string& jniSig, const std::string& want) {
 
 namespace {
 
-constexpr size_t kClassesByteBudget = 48 * 1024;  // tope del frame MSG_CLASSES; más allá, se cuenta pero no se incluye
+constexpr size_t kClassesByteBudget = 24 * 1024;  // tope del frame MSG_CLASSES (~objetivo MCP); más allá, se cuenta pero no se incluye
 
 std::string sigOf(jvmtiEnv* ti, jclass k) {
   char* s = nullptr;
@@ -103,7 +103,6 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
 
   size_t bytes = 0;
   for (jint i = spec.from; i < n; i++) {
-    scannedTo = i + 1;
     jclass k = ks[i];
 
     bool skip = false;
@@ -139,11 +138,13 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
         bytes += hitBytes(h);
         out.push_back(std::move(h));
       } else {
+        if (!truncated) scannedTo = i;  // reanudar aquí: la primera coincidencia que no cupo (--from scannedTo)
         truncated = true;
       }
     }
     jni->DeleteLocalRef(k);
   }
+  if (!truncated) scannedTo = n;  // se escaneó todo: no hay más páginas
 
   if (ifaceG) jni->DeleteGlobalRef(ifaceG);
   if (app) jni->DeleteLocalRef(app);
