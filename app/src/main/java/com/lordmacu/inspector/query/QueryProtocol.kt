@@ -179,7 +179,7 @@ object QueryProtocol {
     // El módulo acepta nombre de archivo (libcrypto.so) o una ruta parcial con `/` (conscrypt/lib64/libcrypto.so): el agente
     // casa por basename si no trae `/`, o por sufijo de la ruta completa si lo trae (moduleMatches), estable entre arranques.
     private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
-    private val JNI_RET = Regex("^\[*([BCDFIJSZ]|L[^;\s]+;)$")
+    private val JNI_RET = Regex("^\\[*([BCDFIJSZ]|L[^;\\s]+;)$")
     private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+/-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
     private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
     private val MODULE_NAME = Regex("^[A-Za-z0-9_.+/-]{1,128}$")

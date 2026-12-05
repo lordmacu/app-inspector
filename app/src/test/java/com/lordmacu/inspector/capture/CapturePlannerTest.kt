@@ -17,9 +17,7 @@ class CapturePlannerTest {
     }
 
     @Test fun predicateConfigKeepsDexNamesEvenIfMappingKnowsClass() {
-        val m = "x.Y -> p.q:
-    void go(int) -> a
-"
+        val m = "x.Y -> p.q:\n    void go(int) -> a\n"
         val c = CaptureConfig("x.Y", "go", "(I)V", predicate = true)
         val l = CapturePlanner.lines(c, deob(m)).single()
         assertTrue(l, l.startsWith("Lx/Y;|go|(I)V|capture|"))  // nombres tal cual (ya son los del dex), sin traducir
