@@ -44,7 +44,7 @@ std::string readMaps() {
   return maps;
 }
 
-struct Region { uint64_t lo, hi; };
+using Region = AddrRange;
 
 // Regiones 'r' de maps (sin parsear permisos de otra forma que rangeReadable): lo-hi perms.
 std::vector<Region> readableRegions(const std::string& maps) {
@@ -73,7 +73,7 @@ uint64_t nowMs() {
   return static_cast<uint64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
 }
 
-constexpr uint64_t kFindMaxBytes = 512ull << 20, kFindMaxMs = 15000;
+constexpr uint64_t kFindMaxMs = 15000;  // el tope de bytes (512 MiB) es el default de nativeFindInto
 constexpr size_t kFindChunk = 1 << 20, kFindCtx = 16;
 }  // namespace
 
@@ -108,7 +108,7 @@ void nativeFind(const MemCmd& c) {
   nativeFindInto(c, rep);
 }
 
-void nativeFindInto(const MemCmd& c, MemReply& rep) {
+void nativeFindInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
   const std::string& pat = c.pattern;
   if (pat.empty() || pat.size() > 256) { rep.status(6, 0, 0, "patrón fuera de rango (1..256 bytes)"); return; }
   uint32_t maxHits = std::min<uint32_t>(c.max ? c.max : 100, kNativeFindMaxHits);
@@ -125,13 +125,16 @@ void nativeFindInto(const MemCmd& c, MemReply& rep) {
     regions.swap(in);
   }
 
+  regions = clipRegions(regions, c.addrFrom, c.addrTo, c.addrAfter);
+
   std::vector<NativeHit> hits;
-  uint64_t scanned = 0, t0 = nowMs();
+  // resume = donde seguir; si se recorre todo queda en el final del rango (to, o el fin de la ultima region)
+  uint64_t scanned = 0, t0 = nowMs(), resume = c.addrTo ? c.addrTo : regions.empty() ? std::max(c.addrFrom, c.addrAfter) : regions.back().hi;
   bool truncated = false;
   std::vector<char> buf;
   for (const Region& r : regions) {
     for (uint64_t at = r.lo; at < r.hi && !truncated;) {
-      if (scanned >= kFindMaxBytes || nowMs() - t0 > kFindMaxMs) { truncated = true; break; }
+      if (scanned >= maxBytes || nowMs() - t0 > kFindMaxMs) { truncated = true; resume = at; break; }
       size_t n = static_cast<size_t>(std::min<uint64_t>(kFindChunk, r.hi - at));  // nunca cruza el final de la region
       buf.resize(n);
       if (!safeRead(at, buf.data(), n)) break;  // la region desaparecio o no se deja leer: se abandona solo esa region
@@ -139,7 +142,7 @@ void nativeFindInto(const MemCmd& c, MemReply& rep) {
       for (size_t off : findInBuffer(std::string_view(buf.data(), n), pat)) {
         uint64_t a = at + off;
         if (isScanSelfHit(a, pat.data(), buf.data(), buf.size())) continue;  // copia del patron o del bufer de escaneo
-        if (hits.size() >= maxHits) { truncated = true; break; }
+        if (hits.size() >= maxHits) { truncated = true; resume = a; break; }  // el hit no entra: se reanuda en el (se re-encuentra)
         uint64_t lo = std::max<uint64_t>(r.lo, a >= kFindCtx ? a - kFindCtx : 0), hi = std::min<uint64_t>({r.hi, a + pat.size() + kFindCtx, lo + 255});  // el largo viaja como u8
         NativeHit h{a, static_cast<uint8_t>(a - lo), std::vector<uint8_t>(hi - lo)};
         if (!safeRead(lo, h.ctx.data(), h.ctx.size())) { h.ctx.clear(); h.patOff = 0; }
@@ -152,7 +155,7 @@ void nativeFindInto(const MemCmd& c, MemReply& rep) {
   }
   std::vector<uint8_t> f;
   WireWriter w(f);
-  writeNativeHits(w, c.reqId, truncated, scanned, hits);
+  writeNativeHits(w, c.reqId, truncated, scanned, hits, resume);
   rep.final(f);
 }
 

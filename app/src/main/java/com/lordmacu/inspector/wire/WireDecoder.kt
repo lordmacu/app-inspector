@@ -98,7 +98,7 @@ object WireDecoder {
                 0x19 -> AgentMessage.NativeBytes(b.int, b.long, ByteArray(b.int.also { if (it < 0 || it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
                 0x1A -> AgentMessage.NativeHits(b.int, u8(b) != 0, b.long, list(b) {
                     NativeHit(b.long, u8(b), ByteArray(u8(b).also { if (it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
-                })
+                }, if (b.remaining() >= 8) b.long else 0L)
                 0x1B -> AgentMessage.NativeHookList(b.int, list(b) { NativeHook(u16(b), b.long, str(b), str(b), b.long) })
                 0x1C -> AgentMessage.HandleBytes(b.int, u8(b), b.long, u32(b), ByteArray(b.int.also { if (it < 0 || it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
                 0x1D -> AgentMessage.ClassList(b.int, u8(b) != 0, u32(b).toInt(), u32(b).toInt(), list(b) {

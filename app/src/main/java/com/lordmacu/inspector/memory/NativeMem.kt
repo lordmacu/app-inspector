@@ -48,7 +48,7 @@ object NativeMem {
     }
 
     fun findJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.NativeHits, mods: List<NativeModule>) =
-        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"hits\":" + r.hits.joinToString(",", "[", "]") {
+        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"scannedTo\":${if (r.scannedTo != 0L) "\"${hex(r.scannedTo)}\"" else "null"},\"hits\":" + r.hits.joinToString(",", "[", "]") {
             "{\"module\":${locate(it.address, mods)?.let { m -> Json.quote(m.first.name + "+" + hex(m.second)) } ?: "null"}," +
                 "\"address\":\"${hex(it.address)}\",\"patternOffset\":${it.patOff},\"hex\":\"${hexDump(it.ctx)}\",\"ascii\":${Json.quote(ascii(it.ctx))}}"
         } + "}"

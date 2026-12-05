@@ -73,6 +73,8 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.nativeRead(1, 0, 0) }
         assertThrows(IllegalArgumentException::class.java) { Commands.nativeRead(1, 0, 65537) }
         assertArrayEquals(hex("12000000 9b 01000000 0500 03000000 6c6962 0200 aabb"), Commands.nativeFind(1, byteArrayOf(0xAA.toByte(), 0xBB.toByte()), "lib", 5))
+        assertArrayEquals(hex("2a000000 9b 01000000 0500 03000000 6c6962 0200 aabb 0010000000000000 0020000000000000 0018000000000000"),
+            Commands.nativeFind(1, byteArrayOf(0xAA.toByte(), 0xBB.toByte()), "lib", 5, from = 0x1000, to = 0x2000, after = 0x1800))  // cola opcional from,to,after
         assertThrows(IllegalArgumentException::class.java) { Commands.nativeFind(1, ByteArray(0), null, 5) }
         assertThrows(IllegalArgumentException::class.java) { Commands.modules(0) }
     }

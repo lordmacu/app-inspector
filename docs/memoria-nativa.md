@@ -38,8 +38,9 @@ ctl native-read com.example.app1 libprotection.so+0xC795 64
 - Si dos módulos comparten nombre, `módulo+offset` usa el de **menor base** (usa `0xADDR` para desambiguar).
 
 ### `native-find` — buscar bytes/texto
-- **CLI:** `tools/ctl.ps1 native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n]`. Patrón = hex (`0xdeadbeef` / `aabbcc`) o, con `--text`, texto (codificado %XX). 1..256 bytes. `--max` 1..200 (def. 100).
-- **MCP:** `inspector_native_find({ pkg, pattern, text?, module?, max? })` (solo lectura).
+- **CLI:** `tools/ctl.ps1 native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n] [--from 0xADDR] [--to 0xADDR] [--after 0xADDR]`. Patrón = hex (`0xdeadbeef` / `aabbcc`) o, con `--text`, texto (codificado %XX). 1..256 bytes. `--max` 1..200 (def. 100).
+- **Rango y cursor:** `--from`/`--to` acotan el escaneo a `[from,to)`; los topes por llamada (512 MiB, 15 s) siguen. La respuesta trae `scannedTo` (dirección donde reanudar; = el final si se recorrió todo): si `truncated`, repite con `--after <scannedTo>` para seguir y alcanzar memoria anónima alta (dex en RAM, rodata de Go). Si el mapa cambia entre llamadas es best-effort. Un agente viejo ignora la cola y no devuelve `scannedTo` (null).
+- **MCP:** `inspector_native_find({ pkg, pattern, text?, module?, max?, from?, to?, after? })` (solo lectura; from/to/after = hex `0x...`).
 - Recorre las regiones legibles de `/proc/self/maps`, en trozos de 1 MiB sin cruzar el final de la región (lee con `process_vm_readv`: si la región desaparece, se abandona solo ella). Con `--module` solo las regiones dentro de los PT_LOAD de ese módulo (mucho más rápido). Topes: 512 MiB escaneados, 15 s, `--max` hits; si se alcanza uno, `truncated: true`.
 - Salida: `{truncated, scannedBytes, hits:[{module, address, patternOffset, hex, ascii}]}`, con hasta 16 B de contexto a cada lado. La propia copia del patrón del agente se descarta, pero otras copias transitorias del patrón en el proceso (buffers de recepción) pueden aparecer como hits.
 

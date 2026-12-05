@@ -393,6 +393,14 @@ test('inspector_native_find arma la línea native-find (hex o texto, módulo, ma
   assert.equal(srv.lines.at(-1), `native-find ${PKG} deadbeef --module libp.so --max 5`);
   await c.callTool({ name: 'inspector_native_find', arguments: { pkg: PKG, pattern: 'a b', text: true } });
   assert.equal(srv.lines.at(-1), `native-find ${PKG} a%20b --text`);
+  await c.callTool({ name: 'inspector_native_find', arguments: { pkg: PKG, pattern: 'aa', from: '0x7000', to: '0x9000', after: '0x7800' } });
+  assert.equal(srv.lines.at(-1), `native-find ${PKG} aa --from 0x7000 --to 0x9000 --after 0x7800`);
+  const before = srv.lines.length;
+  for (const bad of [{ from: 'zz' }, { to: '1234' }, { after: '0x' }]) {
+    const r = await c.callTool({ name: 'inspector_native_find', arguments: { pkg: PKG, pattern: 'aa', ...bad } });
+    assert.equal(r.isError, true);
+  }
+  assert.equal(srv.lines.length, before);  // validado en el MCP, no llega al daemon
 });
 
 test('inspector_native_hook arma las líneas set/list/clear y valida los argumentos', async () => {

@@ -32,6 +32,7 @@ struct MemCmd {
   uint8_t hw = 0;        // solo NATIVE_HOOK_SET: 1 = breakpoint de hardware (byte final opcional del frame)
   uint8_t all = 0;       // solo NATIVE_HOOK_SET: 1 = engancha en TODOS los modulos que casen (byte final opcional, tras hw)
   std::string dumpSpec;  // solo NATIVE_HOOK_SET (classSig = modulo, pattern = loc, top = maxHits)
+  uint64_t addrFrom = 0, addrTo = 0, addrAfter = 0;  // solo NATIVE_FIND: cola opcional u64 from, to, after (0 = sin limite / sin cursor)
 };
 
 // false si esta mal formado (largo que no cuadra, tipo que no es 0x86-0x8B, patron de texto vacio o > 256) o reqId == 0.

@@ -360,9 +360,9 @@ class AgentRpc(
     }
 
     /** NATIVE_FIND: el escaneo puede tardar (tope de 15 s en el agente), de ahí [LONG_MS]. */
-    suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int): AgentMessage.NativeHits {
+    suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int, from: Long = 0, to: Long = 0, after: Long = 0): AgentMessage.NativeHits {
         need(AgentMessage.AgentCaps.HEAP)
-        return call(LONG_MS, { Commands.nativeFind(it, pattern, module, max) }) { next ->
+        return call(LONG_MS, { Commands.nativeFind(it, pattern, module, max, from, to, after) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.NativeHits -> return@call m
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()

@@ -107,8 +107,8 @@ sealed interface AgentMessage {
     /** HANDLE_BYTES (0x1C): trozo [off, off+data.size) de un handle. [kind] 0 String utf-8, 1 byte[], 2 char[] utf-16le, 3 arreglo primitivo le; [total] en bytes. */
     class HandleBytes(override val reqId: Int, val kind: Int, val total: Long, val off: Long, val data: ByteArray) : Reply
 
-    /** NATIVE_HITS (0x1A): coincidencias de NATIVE_FIND; [truncated] = se alcanzó un tope (hits, bytes o tiempo); [scanned] = bytes escaneados. */
-    class NativeHits(override val reqId: Int, val truncated: Boolean, val scanned: Long, val hits: List<NativeHit>) : Reply
+    /** NATIVE_HITS (0x1A): coincidencias de NATIVE_FIND; [truncated] = se alcanzó un tope (hits, bytes o tiempo); [scanned] = bytes escaneados; [scannedTo] = dirección desde donde reanudar (cola opcional; 0 = agente viejo). */
+    class NativeHits(override val reqId: Int, val truncated: Boolean, val scanned: Long, val hits: List<NativeHit>, val scannedTo: Long = 0) : Reply
 
     /** NATIVE_HOOK_LIST (0x1B): ganchos nativos instalados. */
     data class NativeHookList(override val reqId: Int, val hooks: List<NativeHook>) : Reply

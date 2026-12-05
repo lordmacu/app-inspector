@@ -47,11 +47,13 @@ object Commands {
         return mem(0x9A, reqId, le(12) { putLong(addr); putInt(len) })
     }
 
-    /** NATIVE_FIND (0x9B): busca [pattern] (1..256 bytes) en las regiones legibles; [module] null = todo el proceso; [max] 1..200. */
-    fun nativeFind(reqId: Int, pattern: ByteArray, module: String?, max: Int): ByteArray {
+    /** NATIVE_FIND (0x9B): busca [pattern] (1..256 bytes) en las regiones legibles; [module] null = todo el proceso; [max] 1..200; [from]/[to] acotan el escaneo a [from,to) y [after] reanuda (usa el scannedTo previo). */
+    fun nativeFind(reqId: Int, pattern: ByteArray, module: String?, max: Int, from: Long = 0, to: Long = 0, after: Long = 0): ByteArray {
         require(pattern.size in 1..256) { "patrón de ${pattern.size} bytes: debe tener 1 a 256" }
         require(max in 1..200) { "max fuera de rango: $max" }
-        return mem(0x9B, reqId, le(2) { putShort(max.toShort()) } + str(module ?: "") + le(2) { putShort(pattern.size.toShort()) } + pattern)
+        return mem(0x9B, reqId, le(2) { putShort(max.toShort()) } + str(module ?: "") + le(2) { putShort(pattern.size.toShort()) } + pattern +
+            // cola opcional (agente viejo = sin ella): u64 from, to, after; 0 = sin límite / sin cursor
+            if (from == 0L && to == 0L && after == 0L) ByteArray(0) else le(24) { putLong(from); putLong(to); putLong(after) })
     }
 
     /** CLASSES (0xA4): enumera clases por interfaz ([mode] 0, [query] = nombre con puntos) o por retorno JNI ([mode] 1, [query] p. ej. "[B"); [inApp] limita al classloader de la app; [from] índice de paginación; [limit] 1..500. */

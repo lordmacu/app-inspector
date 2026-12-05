@@ -1,3 +1,4 @@
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -366,4 +367,18 @@ TEST_CASE("REPLY_STATUS: cursor opcional como cola u32 (scannedTo); sin cursor l
   { insp::WireWriter w(b); insp::writeReplyStatus(w, 7, 5, 0, 16, "ok", 4000); }
   CHECK(a == hex("18000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b"));
   CHECK(b == hex("1c000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b a00f0000"));
+}
+
+TEST_CASE("parseMemCmd: NATIVE_FIND cola opcional from/to/after") {
+  MemCmd c;
+  uint8_t base[] = {1, 0, 0, 0, 5, 0, 3, 0, 0, 0, 'l', 'i', 'b', 2, 0, 0xAA, 0xBB};
+  REQUIRE(parseMemCmd(CMD_NATIVE_FIND, base, sizeof base, c));  // trama vieja: sin cola
+  CHECK(c.addrFrom == 0); CHECK(c.addrTo == 0); CHECK(c.addrAfter == 0);
+  uint8_t full[sizeof base + 24];
+  std::memcpy(full, base, sizeof base);
+  uint64_t v[3] = {0x1000, 0x2000, 0x1800};
+  std::memcpy(full + sizeof base, v, 24);
+  REQUIRE(parseMemCmd(CMD_NATIVE_FIND, full, sizeof full, c));
+  CHECK(c.addrFrom == 0x1000); CHECK(c.addrTo == 0x2000); CHECK(c.addrAfter == 0x1800);
+  CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, full, sizeof full - 1, c));  // cola a medias
 }

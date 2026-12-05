@@ -57,6 +57,10 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
       uint16_t m = 0, len = 0;
       ok = r.u16(m) && r.str(out.classSig, 128) && r.u16(len) && len >= 1 && len <= kMaxTextPattern && len <= n - r.off;  // classSig = modulo
       if (ok) { out.max = m; out.pattern.assign(reinterpret_cast<const char*>(p + r.off), len); r.off += len; }
+      // cola opcional posicional (cliente viejo = sin ella): u64 from, u64 to, u64 after
+      if (ok && r.off < n) ok = r.u64(out.addrFrom);
+      if (ok && r.off < n) ok = r.u64(out.addrTo);
+      if (ok && r.off < n) ok = r.u64(out.addrAfter);
       break;
     }
     case CMD_NATIVE_HOOK_SET: {  // classSig = modulo, pattern = loc, top = maxHits, dumpSpec
