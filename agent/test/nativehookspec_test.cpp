@@ -411,6 +411,8 @@ TEST_CASE("moduleMatches: sin / basename exacto; con / sufijo del path") {
   CHECK_FALSE(moduleMatches(applib, "conscrypt/lib64/libcrypto.so"));
   CHECK(moduleMatches(applib, "arm64/libcrypto.so"));
   CHECK(moduleMatches(conscrypt, conscrypt));  // ruta absoluta entera
+  CHECK_FALSE(moduleMatches("/x/myconscrypt/lib64/libcrypto.so", "conscrypt/lib64/libcrypto.so"));  // sin limite / o .
+  CHECK(moduleMatches(conscrypt, "/lib64/libcrypto.so"));
   CHECK_FALSE(moduleMatches(conscrypt, "/lib64/libcrypto.sox"));  // no es sufijo
   CHECK_FALSE(moduleMatches("", "libcrypto.so"));
   CHECK_FALSE(moduleMatches(conscrypt, ""));
