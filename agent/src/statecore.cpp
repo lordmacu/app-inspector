@@ -219,6 +219,7 @@ void StateCoalescer::release(uint16_t i) {
   while (*p != i) p = &slots_[*p].next;
   *p = s.next;
   s.used = false;
+  std::vector<uint8_t>().swap(s.pending);  // con --full guarda hasta 64 KiB: un hueco libre no retiene la capacidad
   s.next = free_;
   free_ = i;
   used_.fetch_sub(1, std::memory_order_relaxed);
