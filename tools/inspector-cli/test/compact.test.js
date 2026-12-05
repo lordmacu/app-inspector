@@ -26,6 +26,13 @@ test('textos recortados a 512 con marca; los cuerpos a 8 KB', () => {
   assert.equal(r.truncated, true);
 });
 
+test('volcado nhook: el escalar tras un deref de 256 B no se recorta a 512 (x0:256,x24)', () => {
+  const text = 'x0=0x7f00=[' + 'ab'.repeat(256) + '] x24=0x1f4';
+  const r = compact({ events: [{ seq: 1, category: 'nhook', name: 'nhook#0', text }], next: 2 });
+  assert.equal(r.events[0].text, text);
+  assert.equal(r.truncated, undefined);
+});
+
 test('lo pequeño pasa intacto, sin truncated', () => {
   assert.deepEqual(compact({ events: [{ seq: 1 }], next: 2 }), { events: [{ seq: 1 }], next: 2 });
 });
