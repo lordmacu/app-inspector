@@ -247,6 +247,12 @@ class StateQueriesTest {
         assertTrue(j, j.contains("\"total\":1") && j.contains("\"where\":\"nuevo\""))
     }
 
+    @Test fun searchMatchesTextInsideTheNativePreviousValue() {
+        val (st, id) = nativeStore(nat(1, "xabcx".toByteArray()), nat(2, "zzzzz".toByteArray()))
+        val j = StateQueries.searchJson(st, id, null, "abc", false, 5)
+        assertTrue(j, j.contains("\"total\":2") && j.contains("\"where\":\"anterior\""))
+    }
+
     @Test fun byteRunsMergesCloseChangesAndKeepsFarApart() {
         val old = ByteArray(48); val new = old.copyOf(); new[1] = 1; new[3] = 2; new[40] = 9
         assertEquals(listOf(StateQueries.ByteRun(1, "000000", "010002"), StateQueries.ByteRun(40, "00", "09")), StateQueries.byteRuns(old, new))

@@ -342,7 +342,8 @@ object StateQueries {
                 }
                 val where = when {
                     if (e.bytes) inBytes(r.hook.values[0], needle) || inBytes(r.hook.values[0], hexNeedle) else has(e.value) -> "nuevo"
-                    if (e.bytes) hasHex(e.prev) else has(e.prev) -> "anterior"
+                    // el anterior nativo es el hex mostrado: misma regla que el nuevo (bytes UTF-8 del texto o hex alineado)
+                    if (e.bytes) hasHex(e.prev) || inBytes(unhex(e.prev)?.let { WireValue.Bytes(it, false, it.size.toLong()) }, needle) else has(e.prev) -> "anterior"
                     has(e.id) || has(e.owner) || has(e.field) || has(e.writer) -> "nombre"
                     else -> { cursor = r.seq; continue }
                 }
