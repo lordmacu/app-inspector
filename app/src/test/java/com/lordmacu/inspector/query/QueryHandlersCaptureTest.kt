@@ -147,7 +147,7 @@ class QueryHandlersCaptureTest {
         classList = pageOf(2)
         val j = JSONObject(run("capture com.x --returns [B --in-app --arm"))
         assertEquals(2, j.getInt("matched")); assertEquals(2, j.getJSONArray("armed").length()); assertEquals("now", j.getString("applied"))
-        assertEquals(listOf(Triple("[B", 0, 500)), classCalls)  // armar siempre pide from=0,max=500
+        assertEquals(listOf(Triple("[B", 0, 500), Triple("[B", 0, 500)), classCalls)  // (dos llamadas: 65 y 2) armar siempre pide from=0,max=500
         assertEquals(2, saved.size); assertEquals(2, added.size)
         added.forEach {
             assertEquals("(I)[B", it.realSig); assertTrue(it.predicate); assertEquals(5, it.perSec); assertEquals(5, it.burst)
