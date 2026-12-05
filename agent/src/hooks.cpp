@@ -1458,6 +1458,12 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   bool usable = have && !saved.ambiguous;
   for (uint8_t i = 0; i < h.onReturn.n; i++)
     if (h.onReturn.steps[i].op == StepOp::Outcome && h.onReturn.steps[i].a == 1) return;  // OUTCOME_THREW_ONLY: retorno normal, nada
+  // stateret de instancia sin la etiqueta de `this` de su entrada (desalojada, armada a mitad de la llamada, frame ambiguo
+  // o sin etiqueta): no se sabe de que objeto es; con obj 0 se agruparia con otras instancias. Se descarta contado.
+  if (c.a->stateRet && !c.a->isStatic && (!usable || saved.objId == 0)) {
+    countDropped(Channel::Hooks, have ? DropWhy::Ambiguous : DropWhy::Other);
+    return;
+  }
   uint64_t objId = usable ? saved.objId : 0;  // stateret: la etiqueta de `this` guardada en la entrada (0 si es estático)
   if (objId && (h.flags & kHookConn) && !gSeen.contains(objId) && h.onReturn.n > 0) {
     // Recepcion UDP sin conectar: el remitente recien se conoce al volver (paquete guardado o SocketAddress devuelto).
