@@ -105,7 +105,8 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
             override fun onCancelled(d: GestureDescription?) { latch.countDown() }
         }, android.os.Handler(service.mainLooper))
         if (!sent) return false
-        latch.await(2, TimeUnit.SECONDS)
+        // Sin respuesta en 2 s el gesto puede completarse igual: decir "no aceptó" haría que se reintente y toque dos veces.
+        if (!latch.await(2, TimeUnit.SECONDS)) throw UiActionException("el gesto se mandó pero el sistema no confirmó en 2 s: mira la pantalla antes de repetirlo (puede haberse hecho)")
         return ok[0]
     }
 
