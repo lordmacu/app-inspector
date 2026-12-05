@@ -89,7 +89,7 @@ export const ops = {
   // `pattern` ya va como hex, o como texto %XX si text; module opcional (acota el escaneo)
   nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max)),
   // Enumera clases cargadas por interfaz (implements) o por retorno JNI (returns); inApp limita al classloader de la app.
-  classes: (pkg, o = {}) => line('classes', pkg, opt('implements', o.implements), opt('returns', o.returns), o.inApp && '--in-app', opt('from', o.from), opt('max', o.max)),
+  classes: (pkg, o = {}) => line('classes', pkg, opt('implements', o.implements), opt('returns', o.returns), opt('assignable-to', o.assignableTo), o.inApp && '--in-app', opt('from', o.from), opt('max', o.max)),
   // Ganchos nativos: `loc` = patrón hex, `0xADDR` o `+0xOFF`; dump = `x0:32,...`. SET necesita «Permitir intervenir».
   nativeHookSet: (pkg, module, loc, { maxHits, dump, hw, allModules } = {}) =>
     line('native-hook', pkg, 'set', module, loc, opt('max-hits', maxHits), opt('dump', dump), hw && '--hw', allModules && '--all'),

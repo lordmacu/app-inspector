@@ -68,21 +68,19 @@ void methodsReturning(jvmtiEnv* ti, jclass k, const std::string& ret, std::vecto
   ti->Deallocate(reinterpret_cast<unsigned char*>(ms));
 }
 
-// La interfaz por nombre con puntos: exacta por firma (Lokhttp3/Interceptor;) o, si el shading la reubicó, por sufijo
-// del nombre simple (/Interceptor;), solo si es interfaz y preferiendo la del loader de la app. Devuelve una de las clases de ks.
-jclass resolveInterface(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n, const std::string& dotted) {
+// La clase/interfaz por nombre con puntos sobre las cargadas: ver pickClassByName. Devuelve una de las clases de ks.
+jclass resolveByName(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n, const std::string& dotted, bool onlyIface, bool& ambiguous) {
   std::string want = "L";
   for (char ch : dotted) want += (ch == '.' ? '/' : ch);
   want += ';';
   std::string suffix = "/" + dotted.substr(dotted.find_last_of('.') + 1) + ";";
-  jclass suff = nullptr;
-  bool suffApp = false;
+  std::vector<ClassCand> cs;
+  std::vector<jint> idx;  // posición en ks de cada candidata: loader y modificadores solo se piden para las que casan por firma
   for (jint i = 0; i < n; i++) {
-    std::string s = sigOf(ti, ks[i]);
-    if (s == want) return ks[i];
-    if (suffApp || s.size() < suffix.size() || s.compare(s.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+    std::string sig = sigOf(ti, ks[i]);
+    if (sig != want && (sig.size() < suffix.size() || sig.compare(sig.size() - suffix.size(), suffix.size(), suffix) != 0)) continue;
     jint mods = 0;
-    if (ti->GetClassModifiers(ks[i], &mods) != JVMTI_ERROR_NONE || !(mods & 0x0200)) continue;  // ACC_INTERFACE
+    if (onlyIface) ti->GetClassModifiers(ks[i], &mods);
     bool inApp = false;
     if (app) {
       jobject ld = nullptr;
@@ -90,18 +88,45 @@ jclass resolveInterface(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint
       inApp = ld && jni->IsSameObject(ld, app);
       if (ld) jni->DeleteLocalRef(ld);
     }
-    if (!suff || inApp) {
-      suff = ks[i];
-      suffApp = inApp;
-    }
+    cs.push_back({std::move(sig), mods, inApp});
+    idx.push_back(i);
   }
-  return suff;
+  int k = pickClassByName(cs, dotted, onlyIface, ambiguous);
+  return k < 0 ? nullptr : ks[idx[static_cast<size_t>(k)]];
 }
 
 }  // namespace
 
+int pickClassByName(const std::vector<ClassCand>& cs, const std::string& dotted, bool onlyIface, bool& ambiguous) {
+  ambiguous = false;
+  std::string want = "L";
+  for (char ch : dotted) want += (ch == '.' ? '/' : ch);
+  want += ';';
+  int exact = -1;
+  for (size_t i = 0; i < cs.size(); i++)
+    if (cs[i].sig == want && !(onlyIface && !(cs[i].mods & 0x0200)) && (exact < 0 || (cs[i].inApp && !cs[static_cast<size_t>(exact)].inApp))) exact = static_cast<int>(i);
+  if (exact >= 0) return exact;
+  std::string suffix = "/" + dotted.substr(dotted.find_last_of('.') + 1) + ";";
+  std::vector<size_t> cand;
+  bool anyApp = false;
+  for (size_t i = 0; i < cs.size(); i++) {
+    const std::string& s = cs[i].sig;
+    if (s.size() < suffix.size() || s.compare(s.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+    if (onlyIface && !(cs[i].mods & 0x0200)) continue;  // ACC_INTERFACE
+    cand.push_back(i);
+    anyApp = anyApp || cs[i].inApp;
+  }
+  int pick = -1;
+  for (size_t i : cand) {
+    if (anyApp && !cs[i].inApp) continue;
+    if (pick < 0) pick = static_cast<int>(i);
+    else if (!onlyIface && cs[i].sig != cs[static_cast<size_t>(pick)].sig) { ambiguous = true; return -1; }
+  }
+  return pick;
+}
+
 void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<ClassHit>& out, int& total, int& scannedTo,
-                 bool& truncated) {
+                 bool& truncated, std::string* err) {
   total = 0;
   scannedTo = spec.from;
   truncated = false;
@@ -109,10 +134,12 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return;
 
-  jobject app = spec.inApp || spec.mode == MODE_IMPLEMENTS ? appLoader(ti, jni) : nullptr;
+  jobject app = spec.inApp || spec.mode != MODE_RETURNS ? appLoader(ti, jni) : nullptr;
   jobject ifaceG = nullptr;
-  if (spec.mode == MODE_IMPLEMENTS) {
-    jclass local = resolveInterface(ti, jni, app, ks, n, spec.name);
+  if (spec.mode != MODE_RETURNS) {
+    bool ambiguous = false;
+    jclass local = resolveByName(ti, jni, app, ks, n, spec.name, spec.mode == MODE_IMPLEMENTS, ambiguous);
+    if (ambiguous && err) *err = "ambiguo: varias clases cargadas se llaman " + spec.name.substr(spec.name.find_last_of('.') + 1) + "; usa el nombre completo";
     if (local) ifaceG = jni->NewGlobalRef(local);
   }
   auto iface = reinterpret_cast<jclass>(ifaceG);
@@ -132,7 +159,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     std::vector<std::pair<std::string, std::string>> methods;
     bool keep = false;
     if (!skip) {
-      if (spec.mode == MODE_IMPLEMENTS)
+      if (spec.mode != MODE_RETURNS)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {
         methodsReturning(ti, k, spec.retSig, methods);
@@ -178,7 +205,7 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   spec.inApp = c.all != 0;
   spec.from = static_cast<int>(std::min<uint32_t>(c.from, 0x7fffffff));
   spec.limit = std::clamp<int>(c.max ? static_cast<int>(c.max) : 200, 1, 500);
-  if (spec.mode == MODE_IMPLEMENTS)
+  if (spec.mode != MODE_RETURNS)
     spec.name = c.classSig;
   else
     spec.retSig = c.classSig;
@@ -186,7 +213,12 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   std::vector<ClassHit> hits;
   int total = 0, scannedTo = 0;
   bool truncated = false;
-  enumClasses(ti, jni, spec, hits, total, scannedTo, truncated);
+  std::string err;
+  enumClasses(ti, jni, spec, hits, total, scannedTo, truncated, &err);
+  if (!err.empty()) {
+    rep.status(6, 0, 0, err);
+    return;
+  }
 
   std::vector<uint8_t> f;
   WireWriter w(f);

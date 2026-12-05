@@ -166,8 +166,11 @@ TEST_CASE("CLASSES parsea: modo retorno y modo interfaz") {
   CHECK(c.all == 0);
   CHECK(c.from == 5);
   CHECK(c.classSig == "okhttp3.Interceptor");
-  // mode > 1 se rechaza; cola corta/sobrante se rechaza
-  CHECK_FALSE(parse("13000000 a4 07000000 02 01 00000000 c800 02000000 5b42", c));
+  // modo asignable (2): clase o interfaz por nombre
+  REQUIRE(parse("13000000 a4 07000000 02 01 00000000 c800 02000000 5b42", c));
+  CHECK(c.mode == 2);  // MODE_ASSIGNABLE
+  // mode > 2 se rechaza; cola corta/sobrante se rechaza
+  CHECK_FALSE(parse("13000000 a4 07000000 03 01 00000000 c800 02000000 5b42", c));
   CHECK_FALSE(parse("13000000 a4 07000000 01 01 00000000 c800 02000000 5b42", c, 1));
 }
 

@@ -16,7 +16,7 @@ constexpr int ACC_PUBLIC = 0x0001, ACC_BRIDGE = 0x0040, ACC_NATIVE = 0x0100, ACC
 constexpr int ACC_UNARMABLE = ACC_NATIVE | ACC_ABSTRACT | ACC_BRIDGE | ACC_SYNTHETIC;
 
 // Modos de enumeración de clases.
-enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1 };
+enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2 };
 
 // Qué enumerar: un modo, un ámbito, una ventana de paginación por índice de clase.
 struct ClassSpec {
@@ -45,10 +45,22 @@ bool armable(int modifiers);
 // true si la firma JNI de método jniSig declara el retorno want (p. ej. "[B"): casa el tramo tras el ')'.
 bool returnMatches(const std::string& jniSig, const std::string& want);
 
+// Candidata para resolver un nombre: firma JNI, access flags y si la define el loader de la app.
+struct ClassCand {
+  std::string sig;
+  int mods;
+  bool inApp;
+};
+
+// Indice de la candidata para `dotted` (o -1). Exacta primero (prefiere la del loader de la app); si no, sufijo del nombre simple
+// (con onlyIface solo interfaces). Los sufijos se acotan al ambito app si hay alguno; si onlyIface es false (assignable) y quedan
+// 2+ firmas distintas -> -1 y ambiguous=true. Con onlyIface el sufijo elige el primero (comportamiento historico de --implements).
+int pickClassByName(const std::vector<ClassCand>& cs, const std::string& dotted, bool onlyIface, bool& ambiguous);
+
 // Enumera clases cargadas según spec. `total` = coincidencias en [from, n) (no las previas a from; aunque `out` se corte por limit o
 // presupuesto); `out` = hasta spec.limit clases desde spec.from; `scannedTo` = índice hasta donde se recorrió;
-// `truncated` = se cortó la lista. SOLO desde el hilo inspector-mem (hace JNI/JVMTI). Verificado en e2e.
-void enumClasses(jvmtiEnv*, JNIEnv*, const ClassSpec&, std::vector<ClassHit>& out, int& total, int& scannedTo, bool& truncated);
+// `truncated` = se cortó la lista; `err` (si no es null) recibe el aviso si el nombre es ambiguo. SOLO desde el hilo inspector-mem (hace JNI/JVMTI). Verificado en e2e.
+void enumClasses(jvmtiEnv*, JNIEnv*, const ClassSpec&, std::vector<ClassHit>& out, int& total, int& scannedTo, bool& truncated, std::string* err = nullptr);
 
 // Handler de CMD_CLASSES (0xA4): arma el ClassSpec desde el MemCmd, llama enumClasses y emite MSG_CLASSES.
 void classesEnum(jvmtiEnv*, JNIEnv*, const MemCmd&);

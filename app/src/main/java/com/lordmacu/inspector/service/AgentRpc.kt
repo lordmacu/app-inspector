@@ -375,6 +375,8 @@ class AgentRpc(
     /** CLASSES: enumera clases por interfaz ([mode] 0) o retorno JNI ([mode] 1); el recorrido puede tardar, de ahí [LONG_MS]. */
     suspend fun classes(mode: Int, query: String, inApp: Boolean, from: Int, limit: Int): AgentMessage.ClassList {
         need(AgentMessage.AgentCaps.HEAP)
+        // Un agente anterior rechaza el modo 2 sin responder (60 s de espera): se corta antes con un mensaje claro.
+        if (mode == 2 && caps and AgentMessage.AgentCaps.CLASSES_ASSIGNABLE == 0) throw MemoryException(2, "El agente de esta app es anterior: reinicia la app con el Inspector actual para usar --assignable-to")
         return call(LONG_MS, { Commands.classes(it, mode, query, inApp, from, limit) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ClassList -> return@call m

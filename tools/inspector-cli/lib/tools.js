@@ -467,17 +467,18 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max }), timeoutMs: 40_000 });
       }),
     def('inspector_classes', 'Listar clases por interfaz o forma',
-      'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns. inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',
+      'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns/assignableTo (assignableTo: subclases de una clase o interfaz, p. ej. "android.app.Activity"). inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',
       {
         pkg,
         implements: z.string().min(1).max(200).optional().describe('Nombre de interfaz con puntos (okhttp3.Interceptor); resuelve también por sufijo si el shading la reubicó'),
         returns: z.string().min(1).max(64).optional().describe('Retorno JNI del método: "[B" (byte[]), "Ljava/lang/String;", etc.'),
+        assignableTo: z.string().min(1).max(200).optional().describe('Clase O interfaz con puntos (android.app.Activity): lista las cargadas asignables a ella (subclases transitivas), sin la propia; resuelve por sufijo si el shading la reubicó'),
         inApp: z.boolean().optional().describe('limitar al classloader de la app (recomendado en apps ofuscadas)'),
         from: z.number().int().min(0).max(1_000_000).optional().describe('índice de clase desde donde paginar (usa el scannedTo de la respuesta anterior)'),
         max: z.number().int().min(1).max(500).optional(),
       }, RO, (a, ctx) => {
-        if ((a.implements == null) === (a.returns == null)) throw usage('da exactamente uno: implements (interfaz) o returns (retorno JNI, p. ej. [B)');
-        return send(ctx, { ...ops.classes(a.pkg, { implements: a.implements, returns: a.returns, inApp: a.inApp, from: a.from, max: a.max ?? 100 }), timeoutMs: 40_000 });
+        if ([a.implements, a.returns, a.assignableTo].filter((x) => x != null).length !== 1) throw usage('da exactamente uno: implements (interfaz), returns (retorno JNI, p. ej. [B) o assignableTo (clase o interfaz)');
+        return send(ctx, { ...ops.classes(a.pkg, { implements: a.implements, returns: a.returns, assignableTo: a.assignableTo, inApp: a.inApp, from: a.from, max: a.max ?? 100 }), timeoutMs: 40_000 });
       }),
     def('inspector_summary', 'Resumen de la sesión',
       'Devuelve el resumen de una sesión: qué pasó, hilos, red y excepciones.',

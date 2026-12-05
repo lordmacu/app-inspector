@@ -96,6 +96,8 @@ constexpr uint8_t MSG_CLASSES = 0x1D;
 // PIN u32 reqId, u8 modo (1 fijar, 2 soltar, 3 soltar todos), u64 handle -> REPLY_STATUS (0 ok, 3 ya no existe, 5 tope, 6 no fijable).
 constexpr uint8_t CMD_PIN = 0xA2;
 constexpr uint32_t CAP_STATE = 256, CAP_STATE_CMDS = 512, CAP_STATE_FW = 1024, CAP_HOLD = 2048;
+// 4096 = CLASSES acepta el modo 2 (assignable-to); un agente viejo lo rechaza sin responder.
+constexpr uint32_t CAP_CLASSES_ASSIGNABLE = 4096;
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
 constexpr uint8_t ST_AMBIGUOUS = 10, ST_EXCEPTION = 11, ST_TIMEOUT = 12;
 
