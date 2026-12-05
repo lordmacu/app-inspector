@@ -186,6 +186,18 @@ class QueryHandlersStateTest {
         assertEquals(listOf("libx.so+0x10"), unwatched)
     }
 
+    /** El agente no cambia los flags de un campo ya armado: cambiar --full con la sesión viva quita antes la vieja; repetir igual, no. */
+    @Test fun reAddingFieldWithOtherFullUnwatchesTheOldFirst() {
+        liveOn(); cfg = StateConfig(listOf(StateWatch("com.x.Sesion.token")))
+        run("state com.x watch com.x.Sesion.token --full")
+        assertEquals(listOf("com.x.Sesion.token"), unwatched)
+        assertEquals(listOf(StateWatch("com.x.Sesion.token", full = true)), cfg.watches)
+        run("state com.x watch com.x.Sesion.token --full")
+        assertEquals(listOf("com.x.Sesion.token"), unwatched)
+        run("state com.x watch com.x.Sesion.token")
+        assertEquals(listOf("com.x.Sesion.token", "com.x.Sesion.token"), unwatched)
+    }
+
     /** C1: lo que el agente rechazaría (y antes cortaba la conexión en cada arranque) se rechaza aquí, antes de guardar. */
     @Test fun watchRejectsWhatTheAgentWouldBeforeSaving() {
         liveOn()

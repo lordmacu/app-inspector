@@ -544,7 +544,9 @@ open class QueryHandlers(
         host.save(pkg, host.config(pkg).copy(watches = all.filter { it.key != w.key } + w))
         val live = stateRecording(host, pkg) != null
         // I4: la misma ubicación con otro largo o modo es otra vigilancia en el agente: se quita antes la vieja (libera su ranura hw).
-        if (live && old != null && old.native && (old.kind != w.kind || old.len != w.len)) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.unwatchNow(pkg, w.key) } }
+        // El agente no cambia los flags de un campo ya armado (su alta Existing los ignora): otro --full también se quita antes.
+        val rearm = old != null && ((old.native && (old.kind != w.kind || old.len != w.len)) || (!old.native && !old.isReturn && old.full != w.full))
+        if (live && rearm) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.unwatchNow(pkg, w.key) } }
         val r = if (live) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.watchNow(pkg, w) } } else null
         // Sin watchId el agente (o el plan) rechazó la vigilancia: queda guardada, pero no está instalada ahora.
         val failed = r != null && r.watchId == null
