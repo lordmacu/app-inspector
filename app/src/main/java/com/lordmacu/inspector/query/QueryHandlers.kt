@@ -733,13 +733,13 @@ open class QueryHandlers(
 
     /** Recorre TODAS las páginas de clases (siguiendo scannedTo); rechaza en cuanto los métodos armables pasan del tope. */
     private fun walkAll(req: QueryRequest.CapturePredicate): List<PredMethod> {
-        val out = ArrayList<PredMethod>()
+        val out = LinkedHashSet<PredMethod>()  // sin repetidos: una clase que carga durante el recorrido puede salir en dos páginas
         var from = 0
         repeat(MAX_PAGES) {
             val page = classesPage(req.pkg, req.returns, from, 500)
             out += flatten(page)
             if (out.size > MAX_PREDICATE) throw QueryException("Casan más de $MAX_PREDICATE métodos (${out.size} y contando), más del tope de $MAX_PREDICATE: acota (otro tipo de retorno o clases más específicas)")
-            if (!page.truncated) return out
+            if (!page.truncated) return out.toList()
             if (page.scannedTo <= from) throw QueryException("El agente no avanza al paginar las clases (scannedTo=${page.scannedTo}): no se puede contar todo para armar")
             from = page.scannedTo
         }
@@ -778,7 +778,8 @@ open class QueryHandlers(
         val live = host.live(req.pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
         val sent = live != null && r.fresh.map { host.addCapture(req.pkg, it) }.count { it } == r.fresh.size
         // una clave ya guardada que cambió (p. ej. re-armar tras --off) no se reenvía al agente: hasta relanzar no se nota
-        val applied = if (live != null && sent && !r.changed) "now" else "relaunch"
+        // y si se reemplazó un conjunto anterior, sus ganchos viejos siguen vivos en el agente hasta relanzar
+        val applied = if (live != null && sent && !r.changed && r.replaced == 0) "now" else "relaunch"
         return "{\"matched\":$matched,\"armed\":${predJson(methods)},\"applied\":${Json.quote(applied)},\"replaced\":${r.replaced},\"outOfLimit\":${r.dropped}}"
     }
 
