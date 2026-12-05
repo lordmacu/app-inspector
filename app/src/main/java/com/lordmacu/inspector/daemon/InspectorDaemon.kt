@@ -77,7 +77,7 @@ class InspectorDaemon(
                 }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
                 a[0] == "perf" && a.size == 2 && a[1] == "on" -> perfOn()
-                a[0] == "perf" && a.size == 2 && a[1] == "off" -> { restorePerf(); "ok" }
+                a[0] == "perf" && a.size == 2 && a[1] == "off" -> if (restorePerf()) "ok" else "err perf: no se pudo restaurar perf_event_paranoid"
                 a[0] == "agents" && a.size == 2 -> agents(a[1])
                 a[0] == "prefs" && a.size in 2..3 -> dataRead(a[1]) { dir -> "ok " + DataDirReader.prefs(dir, a[1], a.getOrNull(2)) }
                 // fread <pkg> <offset> <len> <ruta en hex UTF-8> -> ok <total> <base64>
@@ -114,7 +114,8 @@ class InspectorDaemon(
         if (perfOriginal == null) {
             val cur = readPerf() ?: return "ok"  // kernel sin el archivo: nada que hacer
             if (cur != "-1") {
-                runCatching { perfOrigFile.writeText(cur) }  // antes de bajarlo: un daemon muerto lo deja para el siguiente
+                // antes de bajarlo: un daemon muerto lo deja para el siguiente; sin ese registro no se toca el kernel
+                if (runCatching { perfOrigFile.writeText(cur) }.isFailure) return "err perf: no se pudo guardar el valor original"
                 if (!writePerf("-1")) { runCatching { perfOrigFile.delete() }; return "err perf: no se pudo bajar perf_event_paranoid" }
                 perfOriginal = cur
             }
@@ -126,12 +127,19 @@ class InspectorDaemon(
     private val perfOrigFile get() = File("$scriptDir/perf.orig")
 
     /** Devuelve paranoid al valor original (`perf off`, salida del daemon). */
-    fun restorePerf() { synchronized(perfLock) { perfOriginal?.let { if (writePerf(it)) { perfOriginal = null; runCatching { perfOrigFile.delete() } } } } }
+    fun restorePerf(): Boolean = synchronized(perfLock) {
+        val v = perfOriginal ?: return true
+        if (!writePerf(v)) return false
+        perfOriginal = null
+        runCatching { perfOrigFile.delete() }
+        true
+    }
 
     /** Al arrancar: si el daemon anterior murió con paranoid bajado, devuelve el original que dejó guardado. */
     fun recoverPerf() = synchronized(perfLock) {
         val v = runCatching { perfOrigFile.readText().trim() }.getOrNull() ?: return@synchronized
-        if (v.isNotEmpty() && v != "-1" && !writePerf(v)) return@synchronized  // sin restaurar: el archivo queda para otro intento
+        // sin restaurar: queda en el archivo y en perfOriginal, así `perf off` o la salida lo reintentan
+        if (v.isNotEmpty() && v != "-1" && !writePerf(v)) { perfOriginal = v; return@synchronized }
         runCatching { perfOrigFile.delete() }
     }
 
