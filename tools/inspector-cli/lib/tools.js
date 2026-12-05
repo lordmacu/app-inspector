@@ -3,7 +3,7 @@ import { z } from 'zod';
 z.config(z.locales.es()); // mensajes de validación en español
 // Gramática de native-hook --dump (la fuente es parseDumpSpec del agente; aquí solo la forma, los topes finos los valida el agente).
 const NHOOK_REG = '(?:x(?:[0-9]|[12][0-9]|30)|sp|pc)';
-const NHOOK_ITEM = `(?:${NHOOK_REG}(?::[0-9]{1,4})?|${NHOOK_REG}(?:(?:->|=>)[+](?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})){1,4}:[0-9]{1,4})`;
+const NHOOK_ITEM = `(?:${NHOOK_REG}(?::[0-9]{1,4})?|${NHOOK_REG}(?:(?:->|=>)[+](?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})){1,4}:[1-9][0-9]{0,3})`;
 const NHOOK_DUMP = new RegExp(`^${NHOOK_ITEM}(?:,${NHOOK_ITEM})*$`);
 import path from 'node:path';
 import os from 'node:os';
@@ -500,12 +500,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, req);
       }),
     def('inspector_native_hook', 'Ganchos nativos arbitrarios',
-      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca los registros x0..x7 y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), o una dirección 0xADDR, o un offset del módulo +0xOFF. Límite: x8..x30 no se capturan (salvo con hw:true, que los captura y no toca .text); máx. 8 ganchos a la vez.',
+      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca registros (por defecto x0..x7; con dump hasta x0..x30/sp/pc) y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), o una dirección 0xADDR, o un offset del módulo +0xOFF. hw:true usa breakpoint de hardware (no toca .text); máx. 8 ganchos a la vez.',
       {
         pkg, action: z.enum(['set', 'list', 'clear']),
         module: z.string().regex(/^[A-Za-z0-9_.+-]{1,128}$/).optional().describe('nombre de archivo del .so, p. ej. libcrypto.so'),
         pattern: z.string().optional().describe('patrón de bytes hex (p. ej. 0400001e), dirección 0xADDR, o offset +0xOFF'),
-        dump: z.string().regex(NHOOK_DUMP).optional().describe('registros a volcar, separados por coma: REG (solo valor), REG:bytes (deref directo) o REG->+OFF[=>+OFF...]:bytes (deref encadenado, máx. 4 saltos, :bytes obligatorio y > 0). Cada salto LEE el valor actual y suma OFF al puntero leído: -> lee 8 bytes (puntero nativo de 64 bits), => lee 4 bytes (referencia comprimida de ART, cero-extendida; las refs de heap, handles JNI, campos y elementos de arreglo son de 32 bits). Se pueden mezclar. Ej.: x2=>+12:256 = x2 apunta a un slot con la ref al objeto y +12 son los datos de un byte[] (verifícalo en el dispositivo); x0->+0x10->+0:64 = p=*(u64*)x0+0x10, q=*(u64*)p, vuelca 64 bytes en q. bytes 1..8192 por deref (el agente valida el tope); el evento total ≤ 16 KiB con recorte marcado ...+N. El deref se resuelve dentro del gancho, antes de que el GC mueva nada. Por defecto x0..x7 sin deref; también x8..x30/sp/pc'),
+        dump: z.string().regex(NHOOK_DUMP).optional().describe('registros a volcar, separados por coma: REG (solo valor), REG:bytes (deref directo) o REG(->|=>)+OFF[(->|=>)+OFF...]:bytes (deref encadenado, máx. 4 saltos, :bytes obligatorio y > 0). Cada salto LEE el valor actual y suma OFF al puntero leído: -> lee 8 bytes (puntero nativo de 64 bits), => lee 4 bytes (referencia comprimida de ART, cero-extendida; las refs de heap, handles JNI, campos y elementos de arreglo son de 32 bits). Se pueden mezclar. Ej.: x2=>+12:256 = x2 apunta a un slot con la ref al objeto y +12 son los datos de un byte[] (verifícalo en el dispositivo); x0->+0x10->+0:64 = p=*(u64*)x0+0x10, q=*(u64*)p, vuelca 64 bytes en q. bytes 1..8192 por deref (el agente valida el tope); el evento total ≤ 16 KiB con recorte marcado ...+N. El deref se resuelve dentro del gancho, antes de que el GC mueva nada. Por defecto x0..x7 sin deref; con dump también x8..x30/sp/pc'),
         maxHits: z.number().int().min(1).max(65535).optional().describe('si el patrón casa en más de maxHits sitios, NO engancha (por defecto 1)'),
         hw: z.boolean().optional().describe('solo set: usa breakpoint de hardware (perf) en vez de inline-hook; no modifica .text, para libs anti-tamper; captura x0–x30'),
         id: z.union([z.number().int().min(0).max(7), z.literal('all')]).optional().describe('ranura a quitar (clear): 0..7 o "all"'),

@@ -388,7 +388,7 @@ test('inspector_native_hook arma las líneas set/list/clear y valida los argumen
   assert.notEqual(okc.isError, true);
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10 --dump ${chain}`);
   const before = srv.lines.length;
-  for (const d of ['x2->+zz:256', 'x0->:256', 'x2->+0xc10', 'x0->+1->+2->+3->+4->+5:16', 'x0->+1:12345', 'x0=>:16', 'x0=>+1', 'x0=>+1=>+2=>+3=>+4=>+5:16', 'x0=+1:16']) {
+  for (const d of ['x2->+zz:256', 'x0->:256', 'x2->+0xc10', 'x0->+1->+2->+3->+4->+5:16', 'x0->+1:12345', 'x0=>:16', 'x0=>+1', 'x0=>+1=>+2=>+3=>+4=>+5:16', 'x0=+1:16', 'x2->+8:0', 'x2=>+8:0']) {
     const r = await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', dump: d } });
     assert.equal(r.isError, true, `debe rechazar ${d}`);
   }

@@ -268,6 +268,7 @@ TEST_CASE("formatDump: el deref final se lee por trozos pequeños (sin buffer gr
 
 TEST_CASE("formatDump: => lee 4 B (ref de ART, la mitad alta es basura) y suma OFF; -> lee 8 B y suma OFF") {
   FakeMem mem;
+  mem.unmappedFrom = 0x100000000ULL;  // una lectura de 8 B con la mitad alta basura apunta al vacio: daria =[?]
   mem.ptrs[0x1000] = 0xdeadbeef00005000ULL;  // slot: ref de 32 bits + basura arriba
   std::vector<DumpReg> w4{{2, {{12, 4}}, 4}};
   CHECK(formatDump(w4, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[0c0d0e0f]");  // lee en 0x5000 + 12 = 0x500c
@@ -278,13 +279,6 @@ TEST_CASE("formatDump: => lee 4 B (ref de ART, la mitad alta es basura) y suma O
   mem.ptrs[0x1000] = 0xdeadbeef00004ff0ULL;
   mem.ptrs[0x5000] = 0x6000;
   CHECK(formatDump(mix, regsOf({{2, 0x1000}}), mem) == "x2=0x1000=[00]");  // 0x4ff0+0x10 = 0x5000 -> 0x6000
-}
-
-TEST_CASE("formatDumpSpec: => y -> tal cual") {
-  std::vector<DumpReg> spec;
-  std::string err;
-  REQUIRE(parseDumpSpec("x2=>+0xc:256,x3->+0x10=>+0x0:32", spec, err, kNhookMaxRegHw));
-  CHECK(formatDumpSpec(spec) == "x2=>+0xc:256,x3->+0x10=>+0x0:32");
 }
 
 TEST_CASE("nhookWireId: re-armar una ranura cambia su id de cable; la ranura se recupera del id y no sale de 0x6000..0x6FFF") {
@@ -298,14 +292,4 @@ TEST_CASE("nhookWireId: re-armar una ranura cambia su id de cable; la ranura se 
       // Un HOOK del armado anterior aun en cola no puede llevar el id del armado nuevo.
       CHECK(nhookWireId(slot, arm + 1) != id);
     }
-}
-
-TEST_CASE("formatDumpSpec: list muestra el dump con sus saltos tal como se pidio") {
-  const char* casos[] = {"x2->+0xc10:256", "x0:256,x24", "x1->+0x8->+0x10:64,sp,pc:16", "x3"};
-  for (const char* s : casos) {
-    std::vector<DumpReg> spec;
-    std::string err;
-    REQUIRE(parseDumpSpec(s, spec, err, kNhookMaxRegHw));
-    CHECK(formatDumpSpec(spec) == s);
-  }
 }

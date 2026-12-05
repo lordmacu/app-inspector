@@ -53,9 +53,6 @@ bool parseHexPattern(std::string_view s, std::vector<uint8_t>& out);
 // `maxReg` = mayor registro admitido (kNhookMaxReg = x0..x7; kNhookMaxRegHw acepta xN hasta 30, sp y pc: lo usan inline y hw).
 bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& err, uint8_t maxReg = kNhookMaxReg);
 
-// Inverso de parseDumpSpec para `list`: "x2->+0xc10:256,sp,pc:16" (saltos en hex; sin :bytes si bytes = 0).
-std::string formatDumpSpec(const std::vector<DumpReg>& spec);
-
 // Texto del volcado de un evento ("x0=0x.. x1=0x..=[hex] x2=0x..=[?]"), siempre <= kDumpCap. `regVal(reg, v)` da el valor
 // del registro (false = saltarlo); `readMem(addr, out, n)` tiene la firma de safeRead (devuelve cuantos bytes leyo).
 // Cada salto de `hops` lee w B en el valor, los cero-extiende y suma OFF; si no se leen w, `=[?]` y no se sigue.

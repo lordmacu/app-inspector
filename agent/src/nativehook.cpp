@@ -40,6 +40,7 @@ struct Slot {
   uint16_t wireId = 0;
   uint32_t arms = 0;  // veces que se armo esta ranura (bajo gMu)
   std::vector<DumpReg> dump;
+  std::string dumpSpec;  // el --dump tal como lo pidio el usuario (lo muestran list y el nombre del evento; vacio = el defecto)
   std::string desc;
   std::atomic<uint64_t> hits{0};
   std::atomic<int> inflight{0};  // hilos dentro del pre-handler (leen dump/desc)
@@ -282,6 +283,7 @@ void nativeHookSet(const MemCmd& c) {
   s.addr = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
   s.wireId = nhookWireId(static_cast<size_t>(slot), ++s.arms);
   s.dump = std::move(dump);
+  s.dumpSpec = c.dumpSpec;
   s.desc = descOf(addr, maps, c.classSig);
   if (c.hw) {
     registerDef(s.wireId, slot, s.desc, c.dumpSpec);
@@ -346,7 +348,7 @@ void nativeHookList(const MemCmd& c) {
     w.u16(static_cast<uint16_t>(i));
     w.u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(s.addr)));
     w.str(s.desc);
-    std::string dump = formatDumpSpec(s.dump);
+    std::string dump = s.dumpSpec.empty() ? "x0:0,x1:0,x2:0,x3:0,x4:0,x5:0,x6:0,x7:0" : s.dumpSpec;
     w.str(dump);
     uint64_t hits = s.hits.load(std::memory_order_relaxed);
     if (s.kind == SlotKind::Hw)

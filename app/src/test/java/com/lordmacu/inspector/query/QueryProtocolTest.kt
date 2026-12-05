@@ -164,7 +164,7 @@ class QueryProtocolTest {
             QueryRequest.NativeHookSet("com.x", "libfoo.so", "+0x10", 1, "x2=>+12:256,x3->+0x10=>+0:32", false),
             QueryProtocol.parse("native-hook com.x set libfoo.so +0x10 --dump x2=>+12:256,x3->+0x10=>+0:32"),
         )
-        for (bad in listOf("x2->+zz:256", "x0->:256", "x2->+0xc10", "x0->+1->+2->+3->+4->+5:16", "x0->+1:12345", "x0->+1:", "x0=>:16", "x0=>+1", "x0=>+1=>+2=>+3=>+4=>+5:16", "x0=+1:16"))
+        for (bad in listOf("x2->+zz:256", "x0->:256", "x2->+0xc10", "x0->+1->+2->+3->+4->+5:16", "x0->+1:12345", "x0->+1:", "x0=>:16", "x0=>+1", "x0=>+1=>+2=>+3=>+4=>+5:16", "x0=+1:16", "x2->+8:0", "x2=>+8:0"))
             assertNull(bad, QueryProtocol.parse("native-hook com.x set libfoo.so +0x10 --dump $bad"))
         assertNull(QueryProtocol.parse("native-hook com.x bogus"))
     }
