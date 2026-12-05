@@ -160,7 +160,7 @@ try {
     $dup = 0
     $byThread = @{}
     foreach ($x in @($h3 | Where-Object { $_.Name -notlike 'async.msg.*' })) {
-        if ($byThread[$x.Thread] -eq $x.Line) { $dup++ }
+        if ($byThread[$x.Thread] -eq $x.Line) { $dup++; Write-Host "repetida seguida en [$($x.Thread)]: $($x.Line)" }
         $byThread[$x.Thread] = $x.Line
     }
     $res["[restart] sin HOOK async.exec/thread repetidos seguidos en un hilo (hay $dup)"] = ($dup -eq 0)
