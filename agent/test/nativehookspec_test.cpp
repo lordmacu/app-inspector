@@ -126,6 +126,38 @@ TEST_CASE("parseDumpSpec modo hardware: x0..x30, sp, pc") {
   CHECK_FALSE(parseDumpSpec("x10", out, err));
 }
 
+TEST_CASE("parseDumpSpec: deref encadenado xN->+OFF->+OFF:bytes") {
+  std::vector<DumpReg> out;
+  std::string err;
+  CHECK(parseDumpSpec("x2->+0xc10:256", out, err, kNhookMaxRegHw));
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].reg == 2);
+  CHECK(out[0].hops == std::vector<int64_t>{0xc10});
+  CHECK(out[0].bytes == 256);
+
+  CHECK(parseDumpSpec("x0->+12->+0:64,x24,x0:256", out, err, kNhookMaxRegHw));
+  REQUIRE(out.size() == 3);
+  CHECK(out[0].hops == std::vector<int64_t>{12, 0});
+  CHECK(out[0].bytes == 64);
+  CHECK(out[1].reg == 24);
+  CHECK(out[1].hops.empty());
+  CHECK(out[1].bytes == 0);
+  CHECK(out[2].hops.empty());
+  CHECK(out[2].bytes == 256);
+
+  CHECK(parseDumpSpec("x0->+1->+2->+3->+4:8", out, err, kNhookMaxRegHw));
+  CHECK(out[0].hops.size() == 4);
+
+  CHECK_FALSE(parseDumpSpec("x2->+0xc10", out, err, kNhookMaxRegHw));
+  CHECK(err.find("flecha") != std::string::npos);
+  CHECK_FALSE(parseDumpSpec("x0->:256", out, err, kNhookMaxRegHw));
+  CHECK(err.find("vac") != std::string::npos);
+  CHECK_FALSE(parseDumpSpec("x2->+zz:256", out, err, kNhookMaxRegHw));
+  CHECK(err.find("offset") != std::string::npos);
+  CHECK_FALSE(parseDumpSpec("x0->+1->+2->+3->+4->+5:8", out, err, kNhookMaxRegHw));
+  CHECK(err.find("4 saltos") != std::string::npos);
+}
+
 TEST_CASE("nhookAddrProblem: alineación de instrucción y tramo parcheado ejecutable") {
   CHECK(nhookAddrProblem(kMaps, 0x1000, false, 4).empty());
   CHECK(nhookAddrProblem(kMaps, 0x1001, false, 4).find("alineada") != std::string::npos);  // a mitad de instrucción arm64

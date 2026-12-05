@@ -15,9 +15,12 @@ constexpr uint8_t kNhookMaxReg = 7;       // registros por defecto (sin --dump) 
 constexpr uint8_t kNhookMaxRegHw = 32;  // tope real de inline (DobbyInstrument) y hw: x0..x30, sp=31, pc=32
 constexpr size_t kNhookSlots = 8;         // ganchos nativos concurrentes
 
-// Un registro a volcar: `reg` en 0..7 (x0..x7), `bytes` en 0..256 (0 = solo el valor del registro).
+// Un registro a volcar: `reg` (x0..x7 inline por defecto; hasta x30/sp/pc en hw), `hops` = offsets encadenados
+// (xN->+OFF->+OFF: cada salto lee 8 bytes en valor+OFF y ese puntero es el nuevo valor; vacio = sin saltos),
+// `bytes` = cuantos leer al final en el valor tras el ultimo salto (0 = solo el valor del registro).
 struct DumpReg {
   uint8_t reg;
+  std::vector<int64_t> hops;
   uint16_t bytes;
 };
 

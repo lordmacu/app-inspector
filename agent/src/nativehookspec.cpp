@@ -87,7 +87,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
   out.clear();
   err.clear();
   if (s.empty()) {  // sin --dump: todos los registros de argumentos, sin deref
-    for (uint8_t r = 0; r <= kNhookMaxReg; r++) out.push_back({r, 0});
+    for (uint8_t r = 0; r <= kNhookMaxReg; r++) out.push_back({r, {}, 0});
     return true;
   }
   size_t pos = 0;
@@ -96,7 +96,9 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     std::string_view tok = s.substr(pos, (comma == std::string_view::npos ? s.size() : comma) - pos);
     pos = (comma == std::string_view::npos ? s.size() : comma) + 1;
     size_t colon = tok.find(':');
-    std::string_view regS = tok.substr(0, colon);
+    std::string_view head = tok.substr(0, colon);
+    size_t arrow = head.find("->");
+    std::string_view regS = head.substr(0, arrow);
     const char* rangeMsg = maxReg > kNhookMaxReg ? "registro fuera de rango (x0..x30, sp, pc)" : "registro fuera de rango (x0..x7)";
     uint8_t reg = 0;
     if (maxReg >= 32 && (regS == "sp" || regS == "SP")) reg = 31;
@@ -110,6 +112,26 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
       if (v > maxReg || v > 30) { err = rangeMsg; return false; }
       reg = static_cast<uint8_t>(v);
     }
+    std::vector<int64_t> hops;
+    if (arrow != std::string_view::npos) {
+      if (colon == std::string_view::npos) { err = "la flecha -> necesita :bytes al final (x2->+0xc10:256)"; return false; }
+      std::string_view rest = head.substr(arrow);
+      while (!rest.empty()) {  // rest empieza siempre en "->"
+        rest.remove_prefix(2);
+        size_t nx = rest.find("->");
+        std::string_view h = rest.substr(0, nx);
+        rest = nx == std::string_view::npos ? std::string_view() : rest.substr(nx);
+        if (h.empty()) { err = "salto vacío tras la flecha (usa ->+OFFSET)"; return false; }
+        if (hops.size() >= 4) { err = "más de 4 saltos encadenados"; return false; }
+        uint64_t v = 0;
+        bool ok = h.size() >= 2 && h[0] == '+';
+        if (ok && h.size() > 3 && h[1] == '0' && (h[2] == 'x' || h[2] == 'X')) ok = hexU64(h.substr(3), v);
+        else if (ok && h.size() <= 19) { for (char c : h.substr(1)) { if (c < '0' || c > '9') { ok = false; break; } v = v * 10 + (c - '0'); } }
+        else ok = false;
+        if (!ok || v > INT64_MAX) { err = "offset de salto no numérico (usa +0xHEX o +decimal)"; return false; }
+        hops.push_back(static_cast<int64_t>(v));
+      }
+    }
     uint16_t bytes = 0;
     if (colon != std::string_view::npos) {
       std::string_view bS = tok.substr(colon + 1);
@@ -119,7 +141,7 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
       if (b > kNhookMaxDeref) { err = "deref de mÃ¡s de 256 bytes"; return false; }
       bytes = static_cast<uint16_t>(b);
     }
-    out.push_back({reg, bytes});
+    out.push_back({reg, std::move(hops), bytes});
     if (out.size() > 32) { err = "demasiados registros"; return false; }
     if (comma == std::string_view::npos) break;
   }
