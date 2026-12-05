@@ -49,6 +49,12 @@ test('texto normal de 16 letras no es base64; hex muestra lo decodificado y la v
   assert.equal(long.bytesKind, 'hex'); assert.ok(long.view.length <= 512);
 });
 
+test('clip no parte un par sustituto', () => {
+  const v = one(Buffer.from('😀'.repeat(300))).view;
+  assert.ok(v.length <= 512);
+  assert.doesNotMatch(v, /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
+});
+
 test('no lanza, conserva bytes, view acotado y claves nuevas fuera de DATA_KEYS', () => {
   assert.equal(annotateBytes(null), null);
   assert.deepEqual(annotateBytes({ bytes: 5 }), { bytes: 5 });

@@ -877,6 +877,20 @@ test('inspector_capture get anota los byte[] con bytesKind/view y conserva bytes
   } finally { delete srv.replies; }
 });
 
+test('inspector_capture get: tras recortar, la copia que sobrevive conserva bytes y trae bytesKind/view', async () => {
+  const c = await connect();
+  const b = Buffer.from('z'.repeat(12288));
+  const v = { bytes: b.toString('base64'), len: b.length, totalLen: b.length, truncated: false };
+  srv.replies = { 'capture-get': JSON.stringify({ id: 1, copies: [{ step: 'arg0', value: v }, { step: 'arg1', value: { ...v } }] }) };
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'get', id: 1 } })));
+    assert.equal(r.copies.length, 1);
+    assert.equal(r.copies[0].value.bytes, v.bytes);
+    assert.equal(r.copies[0].value.bytesKind, 'utf8');
+    assert.ok(r.copies[0].value.view);
+  } finally { delete srv.replies; }
+});
+
 test('inspector_capture get: las vistas no desplazan las copias originales del tope de 24 KB', async () => {
   const c = await connect();
   const b = Buffer.from('a'.repeat(18200));

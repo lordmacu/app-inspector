@@ -15,7 +15,7 @@ import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
 import { prepareDevice } from './prepare.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog, pickSection, sectionTitles } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
-import { LIMITS } from './compact.js';
+import { LIMITS, compact } from './compact.js';
 import { applyDecoder } from './decoders.js';
 
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
@@ -45,7 +45,8 @@ const def = (name, title, description, inputSchema, annotations, run) => ({ name
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (un comando que esta versión no conoce: unavailableOf lo reconoce)
 const send = (ctx, r) => ctx.ask(r);
 // las vistas solo se añaden si la respuesta sigue cabiendo en el tope: compact() descartaría copias originales por culpa de ellas
-const annotateWithinBudget = (r) => { const a = annotateBytes(structuredClone(r)); return Buffer.byteLength(JSON.stringify(a)) <= LIMITS.maxResponseBytes ? a : r; };
+// se compacta primero (compact es idempotente) y se anota lo que sobrevivió; sin sitio, quedan las copias sin vistas
+const annotateWithinBudget = (r) => { const c = compact(r), a = annotateBytes(structuredClone(c)); return Buffer.byteLength(JSON.stringify(a)) <= LIMITS.maxResponseBytes ? a : c; };
 
 /** Deja el mayor prefijo de nodos cuyo JSON cabe en el tope de respuesta (el compactador genérico partiría la lista por la mitad). */
 function fitUiNodes(r) {

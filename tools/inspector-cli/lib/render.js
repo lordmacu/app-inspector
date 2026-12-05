@@ -3,7 +3,13 @@ import { X509Certificate } from 'node:crypto';
 // Anota los byte[] capturados ({bytes:b64,len,totalLen,truncated}) con bytesKind y view. `bytes` no se toca (hay que poder reconstruir HMAC).
 // Los campos nuevos NO se llaman chunk/data/base64/hex/ascii/bytes: compact.js no los recorta; por eso view se acota aquí.
 const VIEW_MAX = 512, MAX_ANNOTATED = 8;
-const clip = (s) => (s.length > VIEW_MAX ? s.slice(0, VIEW_MAX - 1) + '…' : s);
+const clip = (s) => {
+  if (s.length <= VIEW_MAX) return s;
+  let n = VIEW_MAX - 1;
+  const c = s.charCodeAt(n - 1);
+  if (c >= 0xd800 && c <= 0xdbff) n--; // no partir un par sustituto
+  return s.slice(0, n) + '…';
+};
 const utf8 = (buf) => { try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return null; } };
 // por unidades UTF-16 (como s.length): los pares sustitutos de los emoji no cuentan como no imprimibles
 const printable = (s) => { let bad = 0; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if ((c < 32 && c !== 10 && c !== 13 && c !== 9) || c === 127) bad++; } return s.length > 0 && bad <= s.length * 0.1; };
