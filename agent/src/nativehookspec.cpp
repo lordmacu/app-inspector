@@ -1,5 +1,7 @@
 ﻿#include "nativehookspec.h"
 
+#include <cctype>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -253,9 +255,31 @@ NhookLoc parseLoc(std::string_view loc) {
     if (!r.ok) r.err = "dirección inválida";
     return r;
   }
+  auto ident = [](std::string_view n) {  // nombre de simbolo C/C++ (mangled incluido): [A-Za-z_][A-Za-z0-9_.]*
+    if (n.empty() || n.size() > 255 || !(std::isalpha(static_cast<unsigned char>(n[0])) || n[0] == '_')) return false;
+    for (char c : n)
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.')) return false;
+    return true;
+  };
+  if (loc.substr(0, 4) == "sym:") {
+    r.kind = NhookLocKind::Symbol;
+    r.symbol = std::string(loc.substr(4));
+    r.ok = ident(r.symbol);
+    if (!r.ok) r.err = "símbolo inválido";
+    return r;
+  }
   r.kind = NhookLocKind::Pattern;
   r.ok = parseHexPattern(loc, r.pattern);
-  if (!r.ok) r.err = "patrón inválido (1..64 bytes hex)";
+  if (r.ok) return r;
+  bool allHex = true;
+  for (char c : loc) allHex = allHex && (hexVal(c) >= 0 || c == ' ' || c == '\t');
+  if (!allHex && ident(loc)) {  // SHA256_Init; uno de solo letras hex (p. ej. "face") va con sym:
+    r.kind = NhookLocKind::Symbol;
+    r.symbol = std::string(loc);
+    r.ok = true;
+    return r;
+  }
+  r.err = "patrón inválido (1..64 bytes hex; un símbolo de solo letras hex va con sym:NOMBRE)";
   return r;
 }
 

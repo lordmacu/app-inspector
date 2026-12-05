@@ -742,11 +742,12 @@ HTTP/2 se modifica forzando HTTP/1.1 en conexiones nuevas; las conexiones NIO no
 Engancha **cualquier** función nativa de un `.so` y vuelca sus registros en cada llamada (salen por `events --category nhook`). Detalle, patrones y trampas en [`hooks-nativos.md`](hooks-nativos.md).
 
 ```
-native-hook <pkg> set <módulo> <patrón|0xADDR|+0xOFF> [--dump x0:32,...] [--max-hits n] [--hw]
+native-hook <pkg> set <módulo> <símbolo|patrón|0xADDR|+0xOFF> [--dump x0:32,...] [--max-hits n] [--hw]
 native-hook <pkg> list
 native-hook <pkg> clear <id|all>
 ```
 
+- `<símbolo>`: nombre de una función exportada por el módulo (`SHA256_Init`; `sym:NOMBRE` si es solo hex). Las internas sin exportar van con `+0xOFF`.
 - `--dump`: registros a volcar: `REG`, `REG:bytes`, `REG+OFF:bytes` o `REG[+OFF](->|=>)+OFF[(->|=>)+OFF...]:bytes` (`REG+OFF` = el valor arranca en REG+OFF; hasta 4 saltos; cada salto lee el valor actual y suma OFF: `->` lee 8 B, `=>` lee 4 B = ref de ART; `x0+0xc10->+0:256` = 256 B en `*(u64*)(x0+0xc10)`; `x2=>+12:256` = slot → objeto → datos de un `byte[]`, verifícalo en el dispositivo), deref ≤ 8192 B, evento ≤ 16 KiB con recorte `...+N`. `x0..x30`, `sp`, `pc` (inline y `--hw`). En PowerShell cita el valor: `--dump 'x0:256,x24'`. Gramática completa en [`hooks-nativos.md`](hooks-nativos.md).
 - `--hw`: breakpoint de **hardware** (no modifica `.text`, invisible al chequeo de integridad de libs anti-tamper). Sin él, inline-hook (rápido pero detectable).
 - Hw: hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU). Varios `--hw` (unos 6, según la CPU) + `events --category nhook` por timestamp = traza nativa ordenada.

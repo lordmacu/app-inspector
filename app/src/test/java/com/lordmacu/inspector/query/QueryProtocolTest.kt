@@ -159,6 +159,14 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("native-hook com.x clear 8"))     // ranura fuera de rango
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so"))  // falta loc
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so 0xzz"))  // loc inválida
+        assertEquals(  // hook por nombre: símbolo exportado (desnudo si no es hex, o sym:NOMBRE)
+            QueryRequest.NativeHookSet("com.x", "libcrypto.so", "SHA256_Init", 1, "x1:64"),
+            QueryProtocol.parse("native-hook com.x set libcrypto.so SHA256_Init --dump x1:64"),
+        )
+        assertNotNull(QueryProtocol.parse("native-hook com.x set libc.so sym:face"))
+        assertNotNull(QueryProtocol.parse("native-hook com.x set libfoo.so _ZN4bssl3FooEv"))
+        assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so sym:1abc"))  // un nombre no empieza por dígito
+        assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so a\$b"))
         assertNull(QueryProtocol.parse("native-hook com.x set libfoo.so 00 --dump y9"))  // dump inválido
         assertEquals(  // deref encadenado (Ronda 4): REG->+OFF[->+OFF]:bytes, hasta 4 saltos; el tope de bytes lo valida el agente
             QueryRequest.NativeHookSet("com.x", "libfoo.so", "+0x10", 1, "x2->+0xc10:256,x0:32,x1->+8->+0x20:8192", false),
