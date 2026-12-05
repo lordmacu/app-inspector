@@ -295,7 +295,9 @@ class InspectorDaemon(
                 val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
                 return attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
             }
-            val result = (if (StealthLaunch.bindAttach(shell)) bindLaunch(pkg, comp, opts, libDir, agentPath, dataDir, previous) else null) ?: lateAttach()
+            // bajo `lock`: otro launch puede tener ro.debuggable en 1 de forma temporal (attachAgentToPid); leído así siempre es el real
+            val bind = synchronized(lock) { StealthLaunch.bindAttach(shell) }
+            val result = (if (bind) bindLaunch(pkg, comp, opts, libDir, agentPath, dataDir, previous) else null) ?: lateAttach()
             if (result.startsWith("ok")) {
                 // Procesos hijos (p. ej. ":streaming"): pueden spawnear mucho después (al dar Play). No bloquea el
                 // retorno del principal: cada uno se adjunta en su propio watcher acotado a childWaitMs.
