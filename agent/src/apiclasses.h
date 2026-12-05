@@ -1,6 +1,7 @@
 #pragma once
 #include <jni.h>
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,6 +19,26 @@ constexpr int ACC_UNARMABLE = ACC_NATIVE | ACC_ABSTRACT | ACC_BRIDGE | ACC_SYNTH
 // Modos de enumeración de clases.
 enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2 };
 
+// Modo 4 (CAP_CLASSES_ANNOTATIONS): clases del loader de la app con alguna anotación (clase/método/campo/parámetro) cuyo tipo
+// contiene el filtro (spec.name; "*" = cualquiera). Por reflexión JNI: solo ve retención RUNTIME y carga las clases anotación.
+constexpr int MODE_ANNOTATED = 4;
+
+// Una anotación que casó: kind 0 clase, 1 método, 2 campo, 3 parámetro; member según annMember; text = toString recortado.
+struct AnnHit {
+  uint8_t kind;
+  std::string member;
+  std::string text;
+};
+
+// Tipo de anotación en su toString ("@pkg.Tipo(valores)" -> "pkg.Tipo"); "" si no empieza por '@'.
+std::string annType(const std::string& text);
+// true si el tipo de la anotación contiene filter ("*" = cualquiera). Solo el nombre del tipo, no los valores.
+bool annMatches(const std::string& text, const std::string& filter);
+// Recorta a max bytes sin partir un carácter UTF-8.
+std::string clipText(const std::string& s, size_t max = 256);
+// "" (clase) | "nombre(sig)" (método; sig = descriptor completo) | "nombre:tipo" (campo) | "nombre(sig)#i" (parámetro i).
+std::string annMember(int kind, const std::string& name, const std::string& sig, int idx);
+
 // Qué enumerar: un modo, un ámbito, una ventana de paginación por índice de clase.
 struct ClassSpec {
   int mode = MODE_IMPLEMENTS;
@@ -34,7 +55,9 @@ struct ClassHit {
   std::string super;
   std::vector<std::string> interfaces;
   std::vector<std::pair<std::string, std::string>> methods;  // {nombre, descriptor}
+  std::vector<AnnHit> anns;                                   // solo en MODE_ANNOTATED
 };
+
 
 // Tamaño estimado del JSON de un hit (para el presupuesto de la página).
 size_t hitBytes(const ClassHit& h);

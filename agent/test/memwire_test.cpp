@@ -170,8 +170,12 @@ TEST_CASE("CLASSES parsea: modo retorno y modo interfaz") {
   // modo asignable (2): clase o interfaz por nombre
   REQUIRE(parse("13000000 a4 07000000 02 01 00000000 c800 02000000 5b42", c));
   CHECK(c.mode == 2);  // MODE_ASSIGNABLE
-  // mode > 2 se rechaza; cola corta/sobrante se rechaza
-  CHECK_FALSE(parse("13000000 a4 07000000 03 01 00000000 c800 02000000 5b42", c));
+  // modo anotado (4): el filtro viaja en query
+  REQUIRE(parse("13000000 a4 07000000 04 01 00000000 c800 02000000 5b42", c));
+  CHECK(c.mode == 4);
+  CHECK_FALSE(parse("13000000 a4 07000000 05 01 00000000 c800 02000000 5b42", c));
+  // mode > 4 se rechaza; cola corta/sobrante se rechaza
+  CHECK_FALSE(parse("13000000 a4 07000000 09 01 00000000 c800 02000000 5b42", c));
   CHECK_FALSE(parse("13000000 a4 07000000 01 01 00000000 c800 02000000 5b42", c, 1));
 }
 

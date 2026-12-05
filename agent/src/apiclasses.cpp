@@ -1,6 +1,7 @@
 #include "apiclasses.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include "apimethods.h"
 #include "memthread.h"
@@ -14,7 +15,35 @@ size_t hitBytes(const ClassHit& h) {
   size_t b = h.sig.size() + h.super.size() + 50 + 4;
   for (const auto& i : h.interfaces) b += i.size() + 3;
   for (const auto& m : h.methods) b += m.first.size() + m.second.size() + 22;
+  for (const auto& a : h.anns) b += a.member.size() + a.text.size() + 8;  // u16 hit + u8 kind + 2 prefijos de str
   return b;
+}
+
+std::string annType(const std::string& text) {
+  if (text.empty() || text[0] != '@') return "";
+  size_t p = text.find('(');
+  return text.substr(1, p == std::string::npos ? std::string::npos : p - 1);
+}
+
+bool annMatches(const std::string& text, const std::string& filter) {
+  std::string t = annType(text);
+  return !t.empty() && (filter == "*" || t.find(filter) != std::string::npos);
+}
+
+std::string clipText(const std::string& s, size_t max) {
+  if (s.size() <= max) return s;
+  size_t n = max;
+  while (n > 0 && (static_cast<uint8_t>(s[n]) & 0xC0) == 0x80) n--;  // s[n] seria continuacion: retroceder al inicio del caracter
+  return s.substr(0, n);
+}
+
+std::string annMember(int kind, const std::string& name, const std::string& sig, int idx) {
+  switch (kind) {
+    case 1: return name + sig;
+    case 2: return name + ":" + sig;
+    case 3: return name + sig + "#" + std::to_string(idx);
+    default: return "";
+  }
 }
 
 bool armable(int modifiers) { return !(modifiers & ACC_UNARMABLE); }
@@ -95,6 +124,120 @@ jclass resolveByName(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n,
   return k < 0 ? nullptr : ks[idx[static_cast<size_t>(k)]];
 }
 
+// ---- Anotaciones por reflexión JNI (MODE_ANNOTATED) ----
+constexpr size_t kAnnPerClass = 200;  // tope por clase: un DTO gigante no revienta la trama
+constexpr auto kAnnPageBudget = std::chrono::seconds(15);
+
+struct AnnJni {
+  jvmtiEnv* ti = nullptr;
+  JNIEnv* jni = nullptr;
+  jmethodID objToString = nullptr, clsGetAnns = nullptr, clsGetMethods = nullptr, clsGetFields = nullptr, mGetAnns = nullptr,
+            mGetParamAnns = nullptr, fGetAnns = nullptr;
+  int errors = 0;
+  bool ok = false;
+};
+
+bool jniFail(AnnJni& c) {  // true (y limpia) si la última llamada JNI dejó una excepción
+  if (!c.jni->ExceptionCheck()) return false;
+  c.jni->ExceptionClear();
+  c.errors++;
+  return true;
+}
+
+AnnJni annJniInit(jvmtiEnv* ti, JNIEnv* jni) {
+  AnnJni c;
+  c.ti = ti;
+  c.jni = jni;
+  jclass obj = jni->FindClass("java/lang/Object"), cls = jni->FindClass("java/lang/Class"), mth = jni->FindClass("java/lang/reflect/Method"),
+         fld = jni->FindClass("java/lang/reflect/Field");
+  if (!obj || !cls || !mth || !fld) { jniFail(c); return c; }
+  const char* A = "()[Ljava/lang/annotation/Annotation;";
+  c.objToString = jni->GetMethodID(obj, "toString", "()Ljava/lang/String;");
+  c.clsGetAnns = jni->GetMethodID(cls, "getDeclaredAnnotations", A);
+  c.clsGetMethods = jni->GetMethodID(cls, "getDeclaredMethods", "()[Ljava/lang/reflect/Method;");
+  c.clsGetFields = jni->GetMethodID(cls, "getDeclaredFields", "()[Ljava/lang/reflect/Field;");
+  c.mGetAnns = jni->GetMethodID(mth, "getDeclaredAnnotations", A);
+  c.mGetParamAnns = jni->GetMethodID(mth, "getParameterAnnotations", "()[[Ljava/lang/annotation/Annotation;");
+  c.fGetAnns = jni->GetMethodID(fld, "getDeclaredAnnotations", A);
+  c.ok = c.objToString && c.clsGetAnns && c.clsGetMethods && c.clsGetFields && c.mGetAnns && c.mGetParamAnns && c.fGetAnns && !jniFail(c);
+  jni->DeleteLocalRef(obj); jni->DeleteLocalRef(cls); jni->DeleteLocalRef(mth); jni->DeleteLocalRef(fld);
+  return c;
+}
+
+// Recorre un Annotation[]: toString de cada una; las que casan con filter se añaden a out. Devuelve true si alguna casó.
+bool annScan(AnnJni& c, jobjectArray arr, int kind, const std::string& member, const std::string& filter, std::vector<AnnHit>& out) {
+  bool any = false;
+  jsize n = arr ? c.jni->GetArrayLength(arr) : 0;
+  for (jsize i = 0; i < n; i++) {
+    jobject a = c.jni->GetObjectArrayElement(arr, i);
+    if (!a) continue;
+    auto js = static_cast<jstring>(c.jni->CallObjectMethod(a, c.objToString));
+    if (!jniFail(c) && js) {
+      const char* u = c.jni->GetStringUTFChars(js, nullptr);
+      if (u) {
+        std::string t = u;
+        c.jni->ReleaseStringUTFChars(js, u);
+        if (annMatches(t, filter)) {
+          any = true;
+          if (out.size() < kAnnPerClass) out.push_back({static_cast<uint8_t>(kind), member, clipText(t)});
+        }
+      }
+    }
+    if (js) c.jni->DeleteLocalRef(js);
+    c.jni->DeleteLocalRef(a);
+  }
+  return any;
+}
+
+// Anotaciones de k (clase, métodos, campos, parámetros) que casan con filter; `methods` recibe los métodos con anotación propia
+// o de parámetro que casó (name, descriptor), sin filtrar por armable (los de interfaz Retrofit son abstractos: se listan igual).
+void annotatedOf(AnnJni& c, jclass k, const std::string& filter, std::vector<AnnHit>& anns, std::vector<std::pair<std::string, std::string>>& methods) {
+  JNIEnv* jni = c.jni;
+  auto get = [&](jobject o, jmethodID m) { auto r = static_cast<jobjectArray>(jni->CallObjectMethod(o, m)); return jniFail(c) ? nullptr : r; };
+  if (jobjectArray a = get(k, c.clsGetAnns)) { annScan(c, a, 0, "", filter, anns); jni->DeleteLocalRef(a); }
+  if (jobjectArray ms = get(k, c.clsGetMethods)) {
+    jsize n = jni->GetArrayLength(ms);
+    for (jsize i = 0; i < n; i++) {
+      jobject m = jni->GetObjectArrayElement(ms, i);
+      jmethodID id = m ? jni->FromReflectedMethod(m) : nullptr;
+      char* nm = nullptr;
+      char* sg = nullptr;
+      if (id && c.ti->GetMethodName(id, &nm, &sg, nullptr) == JVMTI_ERROR_NONE && nm && sg) {
+        bool hit = false;
+        if (jobjectArray a = get(m, c.mGetAnns)) { hit = annScan(c, a, 1, annMember(1, nm, sg, 0), filter, anns); jni->DeleteLocalRef(a); }
+        if (jobjectArray pp = get(m, c.mGetParamAnns)) {
+          jsize pn = jni->GetArrayLength(pp);
+          for (jsize p = 0; p < pn; p++) {
+            auto pa = static_cast<jobjectArray>(jni->GetObjectArrayElement(pp, p));
+            if (pa) { hit = annScan(c, pa, 3, annMember(3, nm, sg, p), filter, anns) || hit; jni->DeleteLocalRef(pa); }
+          }
+          jni->DeleteLocalRef(pp);
+        }
+        if (hit) methods.emplace_back(nm, sg);
+      }
+      if (nm) c.ti->Deallocate(reinterpret_cast<unsigned char*>(nm));
+      if (sg) c.ti->Deallocate(reinterpret_cast<unsigned char*>(sg));
+      if (m) jni->DeleteLocalRef(m);
+    }
+    jni->DeleteLocalRef(ms);
+  }
+  if (jobjectArray fs = get(k, c.clsGetFields)) {
+    jsize n = jni->GetArrayLength(fs);
+    for (jsize i = 0; i < n; i++) {
+      jobject f = jni->GetObjectArrayElement(fs, i);
+      jfieldID id = f ? jni->FromReflectedField(f) : nullptr;
+      char* nm = nullptr;
+      char* sg = nullptr;
+      if (id && c.ti->GetFieldName(k, id, &nm, &sg, nullptr) == JVMTI_ERROR_NONE && nm && sg)
+        if (jobjectArray a = get(f, c.fGetAnns)) { annScan(c, a, 2, annMember(2, nm, sg, 0), filter, anns); jni->DeleteLocalRef(a); }
+      if (nm) c.ti->Deallocate(reinterpret_cast<unsigned char*>(nm));
+      if (sg) c.ti->Deallocate(reinterpret_cast<unsigned char*>(sg));
+      if (f) jni->DeleteLocalRef(f);
+    }
+    jni->DeleteLocalRef(fs);
+  }
+}
+
 }  // namespace
 
 int pickClassByName(const std::vector<ClassCand>& cs, const std::string& dotted, bool onlyIface, bool& ambiguous) {
@@ -134,9 +277,13 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return;
 
+  const bool annotated = spec.mode == MODE_ANNOTATED;
   jobject app = spec.inApp || spec.mode != MODE_RETURNS ? appLoader(ti, jni) : nullptr;
   jobject ifaceG = nullptr;
-  if (spec.mode != MODE_RETURNS) {
+  AnnJni aj;
+  if (annotated) aj = annJniInit(ti, jni);
+  if (annotated && !aj.ok && err) *err = "no se pudo preparar la reflexion de anotaciones en esta app";
+  if (spec.mode != MODE_RETURNS && !annotated) {
     bool ambiguous = false;
     jclass local = resolveByName(ti, jni, app, ks, n, spec.name, spec.mode == MODE_IMPLEMENTS, ambiguous);
     if (ambiguous && err) *err = "ambiguo: varias clases cargadas se llaman " + spec.name.substr(spec.name.find_last_of('.') + 1) + "; usa el nombre completo";
@@ -145,8 +292,15 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   auto iface = reinterpret_cast<jclass>(ifaceG);
 
   size_t bytes = 0;
-  for (jint i = spec.from; i < n; i++) {
+  const auto t0 = std::chrono::steady_clock::now();
+  jint i = spec.from;
+  for (; i < n && !(annotated && !aj.ok); i++) {
     jclass k = ks[i];
+    if (annotated && std::chrono::steady_clock::now() - t0 > kAnnPageBudget) {  // tope por pagina: se reanuda en i
+      truncated = true;
+      scannedTo = i;
+      break;
+    }
 
     bool skip = false;
     if (spec.inApp) {
@@ -157,9 +311,15 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     }
 
     std::vector<std::pair<std::string, std::string>> methods;
+    std::vector<AnnHit> anns;
     bool keep = false;
     if (!skip) {
-      if (spec.mode != MODE_RETURNS)
+      if (annotated) {
+        jni->PushLocalFrame(512);
+        annotatedOf(aj, k, spec.name, anns, methods);
+        jni->PopLocalFrame(nullptr);
+        keep = !anns.empty();
+      } else if (spec.mode != MODE_RETURNS)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {
         methodsReturning(ti, k, spec.retSig, methods);
@@ -178,6 +338,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
         }
         h.interfaces = ifacesOf(ti, jni, k);
         h.methods = std::move(methods);
+        h.anns = std::move(anns);
         bytes += hitBytes(h);
         out.push_back(std::move(h));
       } else {
@@ -187,6 +348,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     }
     jni->DeleteLocalRef(k);
   }
+  for (jint j = i; j < n; j++) jni->DeleteLocalRef(ks[j]);  // salida temprana (tope de tiempo o reflexion no disponible)
   if (!truncated) scannedTo = n;  // se escaneó todo: no hay más páginas
 
   if (ifaceG) jni->DeleteGlobalRef(ifaceG);
@@ -205,6 +367,10 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   spec.inApp = c.all != 0;
   spec.from = static_cast<int>(std::min<uint32_t>(c.from, 0x7fffffff));
   spec.limit = std::clamp<int>(c.max ? static_cast<int>(c.max) : 200, 1, 500);
+  if (spec.mode == MODE_ANNOTATED && !spec.inApp) {
+    rep.status(6, 0, 0, "el modo anotado exige inApp: recorre las clases del loader de la app");
+    return;
+  }
   if (spec.mode != MODE_RETURNS)
     spec.name = c.classSig;
   else
@@ -238,6 +404,21 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
       w.str(m.first);
       w.str(m.second);
     }
+  }
+  if (spec.mode == MODE_ANNOTATED) {  // cola: u16 nAnn, (u16 hit, u8 kind, str member, str text) x nAnn; un decoder viejo la ignora
+    uint32_t nAnn = 0;
+    for (const ClassHit& h : hits) nAnn += static_cast<uint32_t>(h.anns.size());
+    uint32_t left = std::min<uint32_t>(nAnn, 0xFFFF);
+    w.u16(static_cast<uint16_t>(left));
+    for (size_t hi = 0; hi < hits.size(); hi++)
+      for (const AnnHit& a : hits[hi].anns) {
+        if (!left) break;
+        left--;
+        w.u16(static_cast<uint16_t>(hi));
+        w.u8(a.kind);
+        w.str(a.member);
+        w.str(a.text);
+      }
   }
   w.end();
   rep.final(f);

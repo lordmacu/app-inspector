@@ -63,3 +63,31 @@ TEST_CASE("pickClassByName: con onlyIface la exacta tambien debe ser interfaz an
   // assignable acepta cualquiera y prefiere la de la app
   CHECK(pickClassByName(cs, "com.v.I", false, amb) == 1);
 }
+
+TEST_CASE("anotaciones: tipo, filtro por subcadena, recorte de texto y member por kind") {
+  CHECK(annType("@fixture.api.Firma(value=X-Sign)") == "fixture.api.Firma");
+  CHECK(annType("@a.B()") == "a.B");
+  CHECK(annType("sin arroba") == "");
+  CHECK(annMatches("@retrofit2.http.POST(value=/api/sign)", "retrofit2.http."));
+  CHECK(annMatches("@com.google.gson.annotations.SerializedName(value=x)", "SerializedName"));
+  CHECK_FALSE(annMatches("@a.B(value=SerializedName)", "SerializedName"));  // solo el nombre del tipo, no el valor
+  CHECK(annMatches("@a.B()", "*"));
+  CHECK(clipText(std::string(300, 'a')).size() == 256);
+  CHECK(clipText("corto") == "corto");
+  std::string u(255, 'a');
+  u += "Ã©";  // la e con tilde cruza el limite 256: no se parte a medias
+  CHECK(clipText(u).size() == 255);
+  CHECK(annMember(0, "", "", 0) == "");
+  CHECK(annMember(1, "m", "(I)V", 0) == "m(I)V");
+  CHECK(annMember(2, "f", "Ljava/lang/String;", 0) == "f:Ljava/lang/String;");
+  CHECK(annMember(3, "m", "(I)V", 1) == "m(I)V#1");
+}
+
+TEST_CASE("hitBytes: las anotaciones entran en el presupuesto") {
+  ClassHit h;
+  h.sig = "La;";
+  h.super = "Lb;";
+  size_t base = hitBytes(h);
+  h.anns.push_back({1, "m()V", "@a.B()"});
+  CHECK(hitBytes(h) == base + 4 + 6 + 8);
+}
