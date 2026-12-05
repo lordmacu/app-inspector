@@ -70,7 +70,7 @@ try {
     Write-Host "ctl launch --exc 2 (preparacion) -> $out"
     Sh "am force-stop $pkg" | Out-Null
     & $adb -s $Serial logcat -c | Out-Null
-    $script = "/data/local/tmp/inspectord/wrap-$pkg.sh"
+    $script = "/data/local/tmp/inspectord/wrap-$pkg-0.sh"  # ProcPlan: wrap-<pkg>-<i>.sh (0 = proceso principal)
     $res['wrap script con exc=2 (ctl launch --exc 2)'] = ((Sh "su 0 cat $script") -match 'exc=2')
     Sh "su 0 setprop wrap.$pkg $script" | Out-Null
     try {

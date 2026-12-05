@@ -110,7 +110,7 @@ try {
     $res['(a) [hooks] req=1 estados=1,2,3'] = Has $la '^\[hooks\] req=1 estados=1,2,3$'
     $res['(a) [aviso] gancho pendiente: fragment.resume'] = Has $la '^\[aviso\] gancho pendiente: fragment\.resume$'
     $res['(a) la fixture sigue viva'] = Alive $appPid
-    $res['(a) el agente recorrio GetLoadedClasses y lo midio'] = ((Sh "logcat -d -s inspector:I") -match 'ganchos dinamicos: \d+ nuevos, GetLoadedClasses \d+ clases')
+    $res['(a) el agente recorrio GetLoadedClasses y lo midio'] = ((Sh "logcat -d -s inspector:I") -match 'ganchos dinamicos: \d+ nuevos, GetLoadedClasses \(\d+ con ganchos\) en \d+ ms')
 
     # ---- (b) dump --mapping: ganchos de androidx planeados con el mapping, clases desofuscadas ----
     $fb = "$env:TEMP\e2e-dynhooks-b-$Serial.txt"

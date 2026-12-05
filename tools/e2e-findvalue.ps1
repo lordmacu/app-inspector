@@ -47,7 +47,8 @@ try {
     Start-Sleep -Seconds 10
     Sh "am force-stop $pkg" | Out-Null
     & $adb -s $Serial logcat -c | Out-Null
-    $out = (& "$PSScriptRoot\ctl.ps1" app-launch $pkg --trace) -join "`n"
+    # Cadena.usar corre en el hilo principal (main.post): sin --main el agente no los traza
+    $out = (& "$PSScriptRoot\ctl.ps1" app-launch $pkg --trace --main) -join "`n"
     Write-Host "ctl app-launch -> $out"
     $up = $false
     for ($i = 0; $i -lt 180 -and -not $up; $i++) {

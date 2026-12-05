@@ -81,6 +81,7 @@ function WaitFrameworks([int]$secs = 60) {
         if ($null -ne $l -and $l.live -and "$($l.frameworksStatus)" -match '^Contenedores: \d+ instalado') { return $true }
         Start-Sleep -Seconds 1
     }
+    Write-Host "frameworksStatus final: live=$($l.live) '$($l.frameworksStatus)'"
     return $false
 }
 

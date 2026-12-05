@@ -51,7 +51,8 @@ try {
 
 try {
     & $adb -s $Serial logcat -c | Out-Null
-    $out = (& "$PSScriptRoot\ctl.ps1" launch $pkg --trace) -join "`n"
+    # Pipeline.run corre en onResume (hilo principal): sin --main no se traza (por defecto el agente lo descarta)
+    $out = (& "$PSScriptRoot\ctl.ps1" launch $pkg --trace --main) -join "`n"
     Write-Host "ctl launch -> $out"
     if ($out -match '^ok (\d+)') { $appPid = $Matches[1] }
     $res['launch --trace -> ok <pid>'] = ($appPid -ne '')
