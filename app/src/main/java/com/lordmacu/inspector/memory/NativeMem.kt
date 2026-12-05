@@ -58,6 +58,15 @@ object NativeMem {
             "{\"name\":${Json.quote(it.name)},\"base\":\"${hex(it.base)}\",\"size\":${it.size},\"path\":${Json.quote(it.path)}}"
         } + "}"
 
+    /** inspector_classes: [total] = conteo COMPLETO (aunque la lista se recorte por el tope); [scannedTo]/[truncated] para paginar con --from. */
+    fun classesJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.ClassList) =
+        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"total\":${r.total},\"scannedTo\":${r.scannedTo},\"classes\":" +
+            r.classes.joinToString(",", "[", "]") { c ->
+                "{\"class\":${Json.quote(c.cls)},\"super\":${Json.quote(c.superName)},\"interfaces\":" +
+                    c.interfaces.joinToString(",", "[", "]") { Json.quote(it) } +
+                    ",\"methods\":" + c.methods.joinToString(",", "[", "]") { "{\"name\":${Json.quote(it.name)},\"sig\":${Json.quote(it.sig)}}" } + "}"
+            } + "}"
+
     fun readJson(sessionId: Long, addr: Long, data: ByteArray, at: Pair<NativeModule, Long>?) =
         "{\"sessionId\":$sessionId,\"address\":\"${hex(addr)}\",\"length\":${data.size}," +
             "\"module\":${at?.let { Json.quote(it.first.name + "+" + hex(it.second)) } ?: "null"}," +

@@ -763,6 +763,13 @@ open class QueryHandlers(
             }
             NativeMem.findJson(sid, r, mods)
         }
+        is QueryRequest.Classes -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            val mode = if (req.implements != null) 0 else 1
+            val query = req.implements ?: req.returns!!
+            val r = mem { repo.classes(mode, query, req.inApp, req.from, req.max) }
+            NativeMem.classesJson(sid, r)
+        }
         is QueryRequest.NativeHookSet -> {
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })

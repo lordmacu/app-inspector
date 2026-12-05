@@ -125,6 +125,7 @@ class MemoryRepo(
     suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false, all: Boolean = false) = rpc.nativeHookSet(module, loc, maxHits, dump, hw, all)
     suspend fun nativeHookClear(id: Int) = rpc.nativeHookClear(id)
     suspend fun nativeHookList() = rpc.nativeHookList()
+    suspend fun classes(mode: Int, query: String, inApp: Boolean, from: Int, limit: Int) = rpc.classes(mode, query, inApp, from, limit)
 
     suspend fun histo(top: Int = 300): HeapHisto {
         val h = rpc.heapHisto(top)

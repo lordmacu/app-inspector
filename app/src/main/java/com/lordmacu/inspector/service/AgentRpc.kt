@@ -372,6 +372,19 @@ class AgentRpc(
         }
     }
 
+    /** CLASSES: enumera clases por interfaz ([mode] 0) o retorno JNI ([mode] 1); el recorrido puede tardar, de ahí [LONG_MS]. */
+    suspend fun classes(mode: Int, query: String, inApp: Boolean, from: Int, limit: Int): AgentMessage.ClassList {
+        need(AgentMessage.AgentCaps.HEAP)
+        return call(LONG_MS, { Commands.classes(it, mode, query, inApp, from, limit) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.ClassList -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     /** NATIVE_HOOK_SET: engancha y devuelve la ranura + dirección. El permiso (allow intervene) lo enfuerza el agente (status 9). */
     suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false, all: Boolean = false): NativeHookSetResult {
         need(AgentMessage.AgentCaps.HEAP)
