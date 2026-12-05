@@ -5,7 +5,7 @@ package com.lordmacu.inspector.mapping
  * `<clase>|<método>|<firma>|<categoría>|<nombre>|<pasos de entrada>|<pasos de retorno>`.
  * Entrada: `this`, `id`, `argN`, `(this|argN)(.campo:tipo){1,3}`. Retorno: solo `ret` e `id`.
  * Categoría `capture`: firma `*` o descriptor, pasos `this*n`, `argN*n`, `args*n` (entrada) y `ret*n` (retorno), n 1-8,
- * y una 8.ª columna opcional de opciones (`nodos=`, `campos=`, `elems=`, `bytes=`, `ms=`, `porSeg=`, `rafaga=`, `off`).
+ * y una 8.ª columna opcional de opciones (`nodos=`, `campos=`, `elems=`, `bytes=`, `ms=`, `porSeg=`, `rafaga=`, `off`, `nostack`).
  * Categoría `state` (contenedores estándar): solo pasos de entrada (la 7.ª columna vacía).
  */
 object HookLine {
@@ -85,7 +85,7 @@ object HookLine {
         if (f.size == 8) {
             if (f[7].isEmpty()) return false
             for (o in f[7].split(',')) {
-                if (o == "off") continue
+                if (o == "off" || o == "nostack") continue
                 val kv = o.split('=')
                 val max = OPTION_MAX[kv[0]] ?: return false
                 val v = kv.getOrNull(1)?.takeIf { kv.size == 2 && it.isNotEmpty() && it.all { c -> c in '0'..'9' } && it.length <= 6 }

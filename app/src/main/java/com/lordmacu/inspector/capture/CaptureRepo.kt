@@ -18,7 +18,7 @@ data class CaptureRow(
 )
 
 /** Una captura con sus copias decodificadas y los nombres de clase reales. */
-data class Capture(val row: CaptureRow, val copies: List<ObjCopy>)
+data class Capture(val row: CaptureRow, val copies: List<ObjCopy>, /** Llamadores `Clase.método(firma):línea` de la copia `stack`; null = sin pila. */ val stack: List<String>? = null)
 
 /**
  * Lee las capturas de una sesión (bloqueante: llamar fuera del hilo principal). Lo guardado va CRUDO; aquí se traduce a los nombres
@@ -34,7 +34,8 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     fun latest(hook: String? = null, limit: Int = 200): List<CaptureRow> = db.latest(sessionId, hook, limit).map(::row)
 
     fun get(id: Long): Capture? = db.get(sessionId, id)?.let { r ->
-        Capture(row(r), CaptureStore.unpack(r.copies).mapNotNull { try { CopyCodec.decode(it) } catch (_: ProtocolException) { null } }.map(::real))
+        val (stack, rest) = CaptureStack.split(CaptureStore.unpack(r.copies).mapNotNull { try { CopyCodec.decode(it) } catch (_: ProtocolException) { null } }, names)
+        Capture(row(r), rest.map(::real), stack)
     }
 
     /**

@@ -677,7 +677,7 @@ open class QueryHandlers(
      */
     internal fun capture(req: QueryRequest.Capture): String {
         val host = captureHost()
-        val cfg = CaptureConfig(req.cls, req.method, req.sig, req.depth, req.copyThis, req.copyArgs, req.copyRet, req.rate ?: 20, on = !req.off).clamped()
+        val cfg = CaptureConfig(req.cls, req.method, req.sig, req.depth, req.copyThis, req.copyArgs, req.copyRet, req.rate ?: 20, on = !req.off, stack = req.stack).clamped()
         cfg.error()?.let { throw QueryException(it) }
         val (isNew, dropped) = synchronized(cfgLock) {
             val all = host.configs(req.pkg)

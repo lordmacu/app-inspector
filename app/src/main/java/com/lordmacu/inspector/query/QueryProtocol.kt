@@ -71,6 +71,7 @@ sealed interface QueryRequest {
     data class Capture(
         val pkg: String, val cls: String, val method: String, val sig: String?, val depth: Int,
         val copyThis: Boolean, val copyArgs: Boolean, val copyRet: Boolean, val rate: Int?, val off: Boolean,
+        val stack: Boolean = true,
     ) : MemoryQuery
     /** Captura por predicado: métodos de clases de la app que devuelven [returns] (descriptor JNI). Sin [arm] solo lista (dry-run). */
     data class CapturePredicate(val pkg: String, val returns: String, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int) : MemoryQuery
@@ -361,13 +362,13 @@ object QueryProtocol {
                 }
             }
         else if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null
-            else opts(p, 3, setOf("--sig", "--depth", "--rate"), setOf("--no-this", "--no-args", "--no-ret", "--off"))?.let { o ->
+            else opts(p, 3, setOf("--sig", "--depth", "--rate"), setOf("--no-this", "--no-args", "--no-ret", "--off", "--no-stack"))?.let { o ->
                 val sig = o["--sig"]?.let { decodeText(it) }
                 val depth = num(o["--depth"], 3, 1, 8)
                 val rate = o["--rate"]?.let { num(it, 20, 1, 1000) }
                 if ((o["--sig"] != null && sig == null) || depth == null || (o["--rate"] != null && rate == null)) null
                 else QueryRequest.Capture(pkg, p[2].substringBeforeLast('.'), p[2].substringAfterLast('.'), sig, depth,
-                    "--no-this" !in o, "--no-args" !in o, "--no-ret" !in o, rate, "--off" in o)
+                    "--no-this" !in o, "--no-args" !in o, "--no-ret" !in o, rate, "--off" in o, "--no-stack" !in o)
             }
         "captures" -> opts(p, 2, setOf("--session", "--method", "--text", "--limit", "--after", "--before"), emptySet())?.let { o ->
             val (ok, sid) = sessionOf(o["--session"])

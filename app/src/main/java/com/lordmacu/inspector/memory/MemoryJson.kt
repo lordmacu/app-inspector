@@ -204,6 +204,7 @@ object MemoryJson {
         val r = c.row
         return "{\"sessionId\":$sessionId,\"id\":${r.id},\"ts\":${r.ts},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)}," +
             "\"phase\":${Json.quote(phaseName(r.phase))},\"omitted\":${r.omitted},\"truncated\":${r.truncated}," +
+            (c.stack?.let { s -> "\"stack\":${s.joinToString(",", "[", "]") { Json.quote(it) }}," } ?: "") +
             "\"copies\":${c.copies.joinToString(",", "[", "]") { copy(it) }}}"
     }
 }

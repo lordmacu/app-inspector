@@ -8,6 +8,8 @@ data class CaptureConfig(
     val on: Boolean = true,
     /** Armada por `capture --returns` (predicado): su gancho se llama `capp.…` y el agente/AutoBrake la aíslan del freno global. */
     val predicate: Boolean = false,
+    /** Graba la pila Java (16 llamadores) en cada disparo (copia `stack`); false = opción `nostack`. */
+    val stack: Boolean = true,
 ) {
     /** Identidad de la configuración: dos con la misma clave son la misma captura. */
     val key: String get() = "$realClass|$realMethod|${realSig ?: "*"}"
@@ -40,7 +42,7 @@ data class CaptureConfig(
         val c = clamped()
         val entry = listOfNotNull("this*${c.depth}".takeIf { copyThis }, "args*${c.depth}".takeIf { copyArgs }).joinToString(",")
         val ret = if (copyRet) "ret*${c.depth}" else ""
-        val opts = "nodos=${c.nodes},campos=64,elems=32,bytes=${c.bytes},ms=${c.ms},porSeg=${c.perSec},rafaga=${c.burst}" + if (on) "" else ",off"
+        val opts = "nodos=${c.nodes},campos=64,elems=32,bytes=${c.bytes},ms=${c.ms},porSeg=${c.perSec},rafaga=${c.burst}" + (if (on) "" else ",off") + (if (stack) "" else ",nostack")
         return "$classSig|$method|${sig ?: "*"}|capture|$name|$entry|$ret|$opts"
     }
 

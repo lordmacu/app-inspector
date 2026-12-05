@@ -43,6 +43,14 @@ class CaptureConfigStoreTest {
         assertEquals(6, CaptureConfigStore.save(tmp.root, "com.x", (1..70).map { CaptureConfig("a.B", "m$it") }))
     }
 
+    @Test fun stackFalseRoundTripsAndOldLinesLoadWithStackTrue() {
+        val l = listOf(CaptureConfig("a.B", "m", stack = false), CaptureConfig("a.C", "n", predicate = true, stack = false), CaptureConfig("a.D", "o"))
+        CaptureConfigStore.save(tmp.root, "com.x", l)
+        assertEquals(l, CaptureConfigStore.load(tmp.root, "com.x"))
+        java.io.File(tmp.root, "capture-com.y.txt").writeText("a.B\tn\t\t3\ttrue\ttrue\ttrue\t1\t1\t1\t1\t1\ttrue\n")  // formato viejo, 13 campos
+        assertTrue(CaptureConfigStore.load(tmp.root, "com.y").single().stack)
+    }
+
     @Test fun outOfRangeClampedOnLoadAndBadBooleanSkipped() {
         CaptureConfigStore.save(tmp.root, "com.x", listOf(CaptureConfig("a.B", "m", depth = 999, ms = 500)))
         val f = java.io.File(tmp.root, "capture-com.x.txt")

@@ -72,6 +72,14 @@ class QueryHandlersCaptureTest {
         assertTrue(j.getString("state").startsWith("guardada (se aplica al relanzar"))
     }
 
+    @Test fun noStackFlagIsSavedAndStackDefaultsOn() {
+        run("capture com.x com.x.Sesion.iniciar --no-stack")
+        assertFalse(saved.single().stack)
+        assertTrue(saved.single().defaultLine().endsWith(",nostack"))
+        run("capture com.x com.x.Sesion.iniciar")
+        assertTrue(saved.single().stack)
+    }
+
     @Test fun newHookIsSentLiveAndReportedActive() {
         liveOn()
         val j = JSONObject(run("capture com.x com.x.Sesion.iniciar"))
