@@ -1,4 +1,5 @@
-import { open, writeFile } from 'node:fs/promises';
+import { open, writeFile, unlink } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { quoteArg } from './quote.js';
@@ -178,7 +179,10 @@ export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = 
   if (!outPath) throw new InspectorError('read --out necesita la ruta del archivo', 2);
   const resolved = safeOutPath(outPath, 'read --out'); // defensa en profundidad: solo relativa dentro del cwd
   const hash = createHash('sha256');
-  const fd = await open(resolved, 'w');
+  let fd;
+  try { fd = await open(resolved, 'wx'); } // wx: no pisa archivos ni sigue un symlink final
+  catch (e) { if (e?.code === 'EEXIST') throw new InspectorError(`ya existe ${resolved}: elige otra ruta (no se pisa)`, 2); throw e; }
+  let ok = false;
   try {
     let off = 0, total = 0;
     for (;;) {
@@ -188,8 +192,12 @@ export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = 
       if (buf.length) { await fd.write(buf); hash.update(buf); off += buf.length; }
       if (!r.more || buf.length === 0) break;
     }
+    ok = true;
     return { path: resolved, handle: Number(handle), total, sha256: hash.digest('hex') };
-  } finally { await fd.close(); }
+  } finally {
+    await fd.close();
+    if (!ok) await unlink(resolved).catch(() => {}); // sin archivo parcial si la lectura falla
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -225,7 +233,14 @@ export function safeOutPath(outPath, label) {
   if (path.isAbsolute(outPath)) throw new InspectorError(`${label}: usa una ruta relativa dentro del directorio actual, no una absoluta`, 2);
   const cwd = path.resolve(process.cwd());
   const resolved = path.resolve(cwd, outPath);
-  if (resolved !== cwd && !resolved.startsWith(cwd + path.sep)) throw new InspectorError(`${label}: la ruta se sale del directorio actual (${outPath})`, 2);
+  const base = cwd.endsWith(path.sep) ? cwd : cwd + path.sep; // cwd = raíz del disco ya termina en separador
+  if (resolved !== cwd && !resolved.startsWith(base)) throw new InspectorError(`${label}: la ruta se sale del directorio actual (${outPath})`, 2);
+  // un directorio intermedio symlink/junction puede sacar la escritura del cwd: el realpath del padre (el que exista) debe seguir bajo el del cwd
+  let dir = path.dirname(resolved);
+  for (;;) { try { dir = realpathSync(dir); break; } catch (e) { if (e?.code !== 'ENOENT' || dir === path.dirname(dir)) throw e; dir = path.dirname(dir); } }
+  const realCwd = realpathSync(cwd);
+  const realBase = realCwd.endsWith(path.sep) ? realCwd : realCwd + path.sep;
+  if (dir !== realCwd && !dir.startsWith(realBase)) throw new InspectorError(`${label}: la ruta se sale del directorio actual por un enlace simbólico (${outPath})`, 2);
   return resolved;
 }
 
