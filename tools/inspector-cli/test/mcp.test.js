@@ -1063,3 +1063,61 @@ test('validación por acción: history limit <= 2000; capture sig <= 128 y metho
   assert.equal((await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'a.' + 'b'.repeat(200) } })).isError, true);
   assert.equal(srv.lines.length, before); // ni llegaron al dispositivo
 });
+
+test('inspector_reconnect avisa notifications/tools/list_changed; el servidor lo declara; sin transporte no lanza', async () => {
+  const { ToolListChangedNotificationSchema } = await import('@modelcontextprotocol/sdk/types.js');
+  const c = await connect();
+  assert.equal(c.getServerCapabilities().tools.listChanged, true);
+  let got = 0;
+  c.setNotificationHandler(ToolListChangedNotificationSchema, () => { got++; });
+  await c.callTool({ name: 'inspector_reconnect', arguments: { pkg: PKG, pid: 1234 } });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(got, 1);
+  assert.doesNotThrow(() => createServer({ serial: 'mcp-nc' }).sendToolListChanged());
+});
+
+const goPage = (n) => ({ classes: Array.from({ length: n }, (_, i) => `go.Seq$Ref${String(i).padStart(4, '0')}${'x'.repeat(30)}`), scannedTo: 777 });
+
+test('aviso Go: no fuerza recorte (respuesta que cabe sola no se compacta por el aviso)', async () => {
+  let n = 100;
+  while (Buffer.byteLength(JSON.stringify(goPage(n))) < 24 * 1024 - 300) n++;
+  assert.ok(Buffer.byteLength(JSON.stringify(goPage(n))) <= 24 * 1024);
+  srv.dyn = (cmd) => (cmd === 'classes' ? JSON.stringify(goPage(n)) : undefined);
+  try {
+    const r = JSON.parse(text(await (await connect()).callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B' } })));
+    assert.equal(r.classes.length, n); assert.equal(r.scannedTo, 777); assert.equal(r.truncated, undefined); assert.equal(r.hint, undefined);
+    srv.dyn = (cmd) => (cmd === 'classes' ? JSON.stringify(goPage(3)) : undefined);
+    const s = JSON.parse(text(await (await connect()).callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B' } })));
+    assert.match(s.hint, /inspector_call/);
+  } finally { srv.dyn = undefined; }
+});
+
+test('aviso Go en --read-only: solo detección, sin receta de inspector_call', async () => {
+  srv.dyn = (cmd) => (cmd === 'classes' ? JSON.stringify(goPage(3)) : undefined);
+  try {
+    const r = JSON.parse(text(await (await connect({ readOnly: true })).callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B' } })));
+    assert.match(r.hint, /puede estar en Go/); assert.match(r.hint, /no está disponible/); assert.doesNotMatch(r.hint, /heap_find|relanza|--read-only|Receta/);
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_reconnect avisa list_changed también si ops.reconnect lanza síncrono', async () => {
+  const { ToolListChangedNotificationSchema } = await import('@modelcontextprotocol/sdk/types.js');
+  const c = await connect();
+  let got = 0;
+  c.setNotificationHandler(ToolListChangedNotificationSchema, () => { got++; });
+  const r = await c.callTool({ name: 'inspector_reconnect', arguments: { pkg: 'paquete no válido!', pid: 1 } });
+  await new Promise((x) => setTimeout(x, 30));
+  assert.equal(r.isError, true); assert.match(text(r), /paquete no válido/);
+  assert.equal(got, 1);
+});
+
+test('withGoHint: libgojni/libmg* o go.Seq/refnum añaden hint gomobile; sin Go o con hint previo, no', async () => {
+  const { withGoHint } = await import('../lib/ops.js');
+  for (const r of [{ modules: [{ name: 'libgojni.so' }] }, { modules: [{ name: 'libmgXlib.so' }] }, { classes: ['go.Seq$Ref'] }, { methods: ['incGoObjectRef'] }, { x: 'refnum' }]) {
+    const h = withGoHint(r).hint;
+    assert.match(h, /heap_find/); assert.match(h, /inspector_methods/); assert.match(h, /inspector_call/); assert.match(h, /Permitir llamar/);
+  }
+  assert.equal(withGoHint({ modules: [{ name: 'libc.so' }, { name: 'libmedia.so' }] }).hint, undefined);
+  assert.equal(withGoHint({ modules: [{ name: 'libgojni.so' }], hint: 'previo' }).hint, 'previo');
+  assert.equal(withGoHint('texto'), 'texto');
+});

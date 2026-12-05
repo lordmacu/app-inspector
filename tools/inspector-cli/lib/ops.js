@@ -47,6 +47,10 @@ export const withHeapHint = (r, after = 0) => {
   return { ...r, noProgress: true, hint: `no se pudo avanzar en el heap desde after=${after}: no repitas el mismo after (el recorrido no progresó); busca con un texto más específico` };
 };
 
+/** gomobile/Go: libgojni/libmg* o go.Seq/refnum en la respuesta => receta del oráculo de firma (informativo; no pisa un hint previo). */
+export const withGoHint = (r, { readOnly = false } = {}) => (r && typeof r === 'object' && !r.hint && /libgojni|libmg[A-Za-z0-9_]*\.so|go\.Seq|incGoObjectRef|refnum/.test(JSON.stringify(r))
+  ? { ...r, hint: readOnly ? 'la app carga Go (gomobile): si no ves la firma en hooks Java, puede estar en Go. En esta sesión no se puede llamar al wrapper Java (inspector_call no está disponible).' : 'la app carga Go (gomobile): si no ves la firma en hooks Java, puede estar en Go. Receta: inspector_heap_find de la clase wrapper Java (go.Seq / mgXlib.*) → inspector_methods para elegir el método que devuelve String/byte[] → inspector_call sobre ese handle con los args vistos (necesita "Permitir llamar"; puede tocar contadores/refnum). Sirve de oráculo de firma en el dispositivo.' } : r);
+
 /** Única detección de «esta versión no soporta/rechazó el pedido» (cruda `pedido no válido`, o ya traducida por CLI/MCP): {unavailable: motivo} o null. */
 export const unavailableOf = (e, line = '') => {
   if (!(e instanceof InspectorError) || e.code !== 4) return null;
