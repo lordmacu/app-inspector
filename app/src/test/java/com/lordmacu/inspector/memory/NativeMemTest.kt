@@ -52,6 +52,11 @@ class NativeMemTest {
         assertTrue(NativeMem.moduleMatches(p, "conscrypt/lib64/libcrypto.so"))
         assertFalse(NativeMem.moduleMatches(p, "/data/libcrypto.so"))
         assertFalse(NativeMem.moduleMatches(p, ""))
+        // el sufijo debe empezar en frontera de directorio
+        assertFalse(NativeMem.moduleMatches("/x/myconscrypt/lib64/libcrypto.so", "crypt/lib64/libcrypto.so"))
+        assertTrue(NativeMem.moduleMatches("/x/conscrypt/lib64/libcrypto.so", "conscrypt/lib64/libcrypto.so"))
+        assertTrue(NativeMem.moduleMatches("/a/b.so", "/a/b.so"))
+        assertTrue(NativeMem.moduleMatches("/x/a/b.so", "/a/b.so"))
     }
 
     @Test fun locatesAddress() {

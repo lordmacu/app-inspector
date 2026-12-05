@@ -24,8 +24,11 @@ object ConfigText {
     fun writeAtomic(f: File, text: String) {
         f.parentFile?.mkdirs()
         val tmp = File.createTempFile(f.name, ".tmp", f.parentFile)
-        tmp.writeText(text)
-        try { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
-        catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+        try {
+            // fsync antes del rename: si no, un corte de luz puede dejar el archivo vacío.
+            java.io.FileOutputStream(tmp).use { it.write(text.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+            try { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
+            catch (_: AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+        } finally { tmp.delete() }  // tras el move ya no existe; si algo falló, no deja el .tmp
     }
 }

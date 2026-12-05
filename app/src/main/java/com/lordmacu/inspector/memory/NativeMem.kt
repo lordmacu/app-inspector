@@ -19,7 +19,7 @@ object NativeMem {
     fun moduleMatches(path: String, spec: String): Boolean =
         if (spec.isEmpty()) false
         else if ('/' !in spec) path.substringAfterLast('/') == spec
-        else path.endsWith(spec)
+        else path == spec || (path.endsWith(spec) && (spec[0] == '/' || path[path.length - spec.length - 1].let { it == '/' || it == '.' }))  // el sufijo empieza en frontera ('/' o '.' de com.android.x), no a mitad de nombre
 
     /** Dirección absoluta a leer: [spec] = `0xADDR` o `módulo+0xOFF` (el módulo por nombre de archivo o ruta parcial con `/`). */
     fun resolve(spec: String, modules: () -> List<NativeModule>): Long {
@@ -58,7 +58,7 @@ object NativeMem {
             "{\"name\":${Json.quote(it.name)},\"base\":\"${hex(it.base)}\",\"size\":${it.size},\"path\":${Json.quote(it.path)}}"
         } + "}"
 
-    /** inspector_classes: [total] = conteo COMPLETO (aunque la lista se recorte por el tope); [scannedTo]/[truncated] para paginar con --from. */
+    /** inspector_classes: [total] = coincidencias desde `from` en adelante (aunque la lista se recorte por el tope); [scannedTo]/[truncated] para paginar con --from. */
     fun classesJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.ClassList) =
         "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"total\":${r.total},\"scannedTo\":${r.scannedTo},\"classes\":" +
             r.classes.joinToString(",", "[", "]") { c ->

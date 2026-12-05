@@ -96,7 +96,8 @@ object MemoryJson {
         val from = if (text && m.kind == 2 && m.off % 2 == 1L) 1 else 0
         val to = when {
             !text || m.off + m.data.size >= m.total -> m.data.size
-            m.kind == 2 -> TextCut.utf16leEnd(m.data, from, m.data.size)
+            // trozo de 2 bytes desde offset impar: no hay unidad entera; se vacía (el offset avanza y el siguiente pedido queda alineado)
+            m.kind == 2 -> TextCut.utf16leEnd(m.data, from, m.data.size).let { if (from == 1 && (it - from) % 2 != 0) it - 1 else it }
             else -> TextCut.utf8End(m.data, from, m.data.size)
         }
         val data = if (from == 0 && to == m.data.size) m.data else m.data.copyOfRange(from, maxOf(from, to))

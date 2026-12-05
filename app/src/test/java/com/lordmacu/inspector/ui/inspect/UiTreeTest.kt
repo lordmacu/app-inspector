@@ -101,6 +101,13 @@ class UiTreeTest {
         assertEquals(20, right[0]); assertEquals(119, right[2])
     }
 
+    @Test fun swipeStrokeNeverCollapsesToATapOnSmallNodeOrSmallFrac() {
+        val s = UiTree.swipeStroke(n(1, 0, 1, 20, 100, 120, 110), 1000, 1000, "up", 0.05)  // 10 px de alto x 5 % = 0
+        assertEquals(true, s[1] != s[3])
+        val h = UiTree.swipeStroke(n(1, 0, 1, 20, 100, 30, 300), 1000, 1000, "left", 0.05)
+        assertEquals(true, h[0] != h[2])
+    }
+
     @Test fun swipeStrokeClampsToScreenAndStaysInNode() {
         // nodo que se sale por abajo (b=500 > screenH 300): recorta a la pantalla antes de calcular
         val node = n(1, 0, 1, 0, 0, 100, 500)

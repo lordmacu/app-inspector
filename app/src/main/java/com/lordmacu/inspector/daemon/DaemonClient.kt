@@ -67,7 +67,7 @@ class DaemonClient {
         private val perfLock = Any()
 
         /** native-hook --hw: baja perf y lo fija. Atómico con [perfOffUnlessPinned]: un `perf off` en vuelo no lo deshace. */
-        fun pinPerf(): Result<Unit> = synchronized(perfLock) { perfPinned = true; DaemonClient().perf(true) }
+        fun pinPerf(): Result<Unit> = synchronized(perfLock) { DaemonClient().perf(true).onSuccess { perfPinned = true } }
 
         /** `perf off` de las vigilancias state --hw, salvo que un native-hook --hw lo haya fijado. */
         fun perfOffUnlessPinned(): Result<Unit> = synchronized(perfLock) { if (perfPinned) Result.success(Unit) else DaemonClient().perf(false) }

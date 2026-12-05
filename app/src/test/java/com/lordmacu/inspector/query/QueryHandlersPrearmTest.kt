@@ -53,6 +53,34 @@ class QueryHandlersPrearmTest {
         assertTrue(nhooks.isEmpty())
     }
 
+    @Test fun setsAtTheCapAreRejectedInsteadOfSilentlyDropped() {
+        runBlocking { InspectorSettings.getInstance(ctx).setIntervene(pkg, true) }
+        (1..8).forEach { mem("native-hook $pkg set libcrypto.so f$it") }
+        assertTrue(runCatching { mem("native-hook $pkg set libcrypto.so nuevo") }.exceptionOrNull() is QueryException)
+        assertEquals(8, nhooks.size); assertTrue(nhooks.none { it.loc == "nuevo" })
+        mem("native-hook $pkg set libcrypto.so f1 --dump x1:8")  // clave existente: reemplaza aunque esté lleno
+        assertEquals("x1:8", nhooks.first { it.loc == "f1" }.dump)
+        (1..64).forEach { bp("bp $pkg set com.x.A.m$it") }
+        assertTrue(runCatching { bp("bp $pkg set com.x.A.nuevo") }.exceptionOrNull() is QueryException)
+        assertEquals(64, bps.size)
+    }
+
+    @Test fun liveSetThatFailsToArmSavesNothing() {
+        runBlocking { InspectorSettings.getInstance(ctx).setIntervene(pkg, true) }
+        val live = object : QueryHandlers(ctx, snapshotter = { null }) {
+            override fun liveRecording(pkg: String) = com.lordmacu.inspector.service.LiveSession(pkg, 1, 0, 0, false)
+            override fun nativeHookConfigs(pkg: String) = nhooks.toList()
+            override fun saveNativeHookConfigs(pkg: String, list: List<NativeHookConfig>): Int { nhooks.clear(); nhooks += list; return 0 }
+            override fun bpConfigs(pkg: String) = bps.toList()
+            override fun saveBpConfigs(pkg: String, list: List<BpConfig>): Int { bps.clear(); bps += list; return 0 }
+            override fun memoryRepo(pkg: String): Pair<com.lordmacu.inspector.memory.MemoryRepo, Long> = throw QueryException("sin conexión")
+            override fun ivResolve(pkg: String, method: String, sig: String?): com.lordmacu.inspector.intervene.ResolvedMethod = throw QueryException("no resuelto")
+        }
+        assertTrue(runCatching { live.memory(QueryProtocol.parse("native-hook $pkg set libcrypto.so SHA256_Update") as QueryRequest.MemoryQuery) }.exceptionOrNull() is QueryException)
+        assertTrue(runCatching { live.bp(QueryProtocol.parse("bp $pkg set com.x.Auth.login") as QueryRequest.Bp) }.exceptionOrNull() is QueryException)
+        assertTrue(nhooks.isEmpty()); assertTrue(bps.isEmpty())
+    }
+
     @Test fun bpSetSavesWhenThereIsNoLiveSession() {
         val r = bp("bp $pkg set com.x.Auth.login --once --main --timeout 20")
         assertEquals("relaunch", r.getString("applied"))

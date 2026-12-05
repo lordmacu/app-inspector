@@ -113,7 +113,7 @@ sealed interface AgentMessage {
     /** NATIVE_HOOK_LIST (0x1B): ganchos nativos instalados. */
     data class NativeHookList(override val reqId: Int, val hooks: List<NativeHook>) : Reply
 
-    /** CLASSES (0x1D): clases que casan el predicado de inspector_classes. [total] = conteo COMPLETO (aunque la lista se recorte); [scannedTo] = índice hasta donde se recorrió. */
+    /** CLASSES (0x1D): clases que casan el predicado de inspector_classes. [total] = coincidencias desde `from` en adelante (aunque la lista se recorte); [scannedTo] = índice hasta donde se recorrió. */
     class ClassList(override val reqId: Int, val truncated: Boolean, val total: Int, val scannedTo: Int, val classes: List<ClassInfo>) : Reply
 
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
