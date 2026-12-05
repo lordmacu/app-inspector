@@ -9,6 +9,14 @@
 
 namespace insp {
 
+// Estima el JSON de classesJson (~50 B por clase, 3 por interfaz, ~22 por método, más los textos) y los dos contadores u16.
+size_t hitBytes(const ClassHit& h) {
+  size_t b = h.sig.size() + h.super.size() + 50 + 4;
+  for (const auto& i : h.interfaces) b += i.size() + 3;
+  for (const auto& m : h.methods) b += m.first.size() + m.second.size() + 22;
+  return b;
+}
+
 bool armable(int modifiers) { return !(modifiers & ACC_UNARMABLE); }
 
 bool returnMatches(const std::string& jniSig, const std::string& want) {
@@ -18,7 +26,8 @@ bool returnMatches(const std::string& jniSig, const std::string& want) {
 
 namespace {
 
-constexpr size_t kClassesByteBudget = 24 * 1024;  // tope del frame MSG_CLASSES (~objetivo MCP); más allá, se cuenta pero no se incluye
+// Presupuesto en bytes de JSON estimados (hitBytes): el último hit puede pasarse, así una página queda bajo ~20 KB tras classesJson.
+constexpr size_t kClassesByteBudget = 16 * 1024;
 
 std::string sigOf(jvmtiEnv* ti, jclass k) {
   char* s = nullptr;
@@ -60,26 +69,33 @@ void methodsReturning(jvmtiEnv* ti, jclass k, const std::string& ret, std::vecto
 }
 
 // La interfaz por nombre con puntos: exacta por firma (Lokhttp3/Interceptor;) o, si el shading la reubicó, por sufijo
-// del nombre simple (/Interceptor;). Devuelve una de las clases de ks (ref local de ks, no nueva).
-jclass resolveInterface(jvmtiEnv* ti, jclass* ks, jint n, const std::string& dotted) {
+// del nombre simple (/Interceptor;), solo si es interfaz y preferiendo la del loader de la app. Devuelve una de las clases de ks.
+jclass resolveInterface(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n, const std::string& dotted) {
   std::string want = "L";
   for (char ch : dotted) want += (ch == '.' ? '/' : ch);
   want += ';';
   std::string suffix = "/" + dotted.substr(dotted.find_last_of('.') + 1) + ";";
   jclass suff = nullptr;
+  bool suffApp = false;
   for (jint i = 0; i < n; i++) {
     std::string s = sigOf(ti, ks[i]);
     if (s == want) return ks[i];
-    if (!suff && s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0) suff = ks[i];
+    if (suffApp || s.size() < suffix.size() || s.compare(s.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+    jint mods = 0;
+    if (ti->GetClassModifiers(ks[i], &mods) != JVMTI_ERROR_NONE || !(mods & 0x0200)) continue;  // ACC_INTERFACE
+    bool inApp = false;
+    if (app) {
+      jobject ld = nullptr;
+      ti->GetClassLoader(ks[i], &ld);
+      inApp = ld && jni->IsSameObject(ld, app);
+      if (ld) jni->DeleteLocalRef(ld);
+    }
+    if (!suff || inApp) {
+      suff = ks[i];
+      suffApp = inApp;
+    }
   }
   return suff;
-}
-
-size_t hitBytes(const ClassHit& h) {
-  size_t b = h.sig.size() + h.super.size() + 8;
-  for (const auto& i : h.interfaces) b += i.size() + 4;
-  for (const auto& m : h.methods) b += m.first.size() + m.second.size() + 8;
-  return b;
 }
 
 }  // namespace
@@ -93,10 +109,10 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return;
 
-  jobject app = spec.inApp ? appLoader(ti, jni) : nullptr;
+  jobject app = spec.inApp || spec.mode == MODE_IMPLEMENTS ? appLoader(ti, jni) : nullptr;
   jobject ifaceG = nullptr;
   if (spec.mode == MODE_IMPLEMENTS) {
-    jclass local = resolveInterface(ti, ks, n, spec.name);
+    jclass local = resolveInterface(ti, jni, app, ks, n, spec.name);
     if (local) ifaceG = jni->NewGlobalRef(local);
   }
   auto iface = reinterpret_cast<jclass>(ifaceG);
@@ -160,7 +176,7 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   ClassSpec spec;
   spec.mode = c.mode;
   spec.inApp = c.all != 0;
-  spec.from = static_cast<int>(c.from);
+  spec.from = static_cast<int>(std::min<uint32_t>(c.from, 0x7fffffff));
   spec.limit = std::clamp<int>(c.max ? static_cast<int>(c.max) : 200, 1, 500);
   if (spec.mode == MODE_IMPLEMENTS)
     spec.name = c.classSig;
