@@ -21,6 +21,6 @@ object TextCut {
     fun utf16leEnd(b: ByteArray, from: Int, end: Int): Int {
         var e = from + ((end - from) and 1.inv())
         if (e - from >= 4 && (b[e - 1].toInt() and 0xFC) == 0xD8) e -= 2
-        return if (e > from) e else end
+        return if (e > from) e else end  // 1 byte suelto: sin unidad entera; handleRead lo salta si es un offset impar
     }
 }

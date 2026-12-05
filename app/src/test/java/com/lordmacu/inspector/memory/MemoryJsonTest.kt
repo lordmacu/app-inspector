@@ -40,6 +40,12 @@ class MemoryJsonTest {
         assertEquals(2, j.getLong("offset")); assertEquals("bc", j.getString("chunk"))
     }
 
+    @Test fun handleReadCharsTwoByteChunkFromOddOffsetMakesAlignedProgressWithoutGarbage() {
+        val all = "abcd".toByteArray(Charsets.UTF_16LE)
+        val j = JSONObject(MemoryJson.handleRead(1, 2, AgentMessage.HandleBytes(1, 2, all.size.toLong(), 1, all.copyOfRange(1, 3)), null))
+        assertEquals("", j.getString("chunk")); assertEquals(2, j.getLong("offset") + j.getInt("len")); assertTrue(j.getBoolean("more"))  // el siguiente pedido queda alineado
+    }
+
     private fun heapObj(handle: Long, cls: String, hash: Int, size: Long, vararg f: HeapField) =
         AgentMessage.HeapObject(1, handle, cls, hash, size, null, 0, f.toList())
 

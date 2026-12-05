@@ -17,7 +17,7 @@ function fakeDevice({ daemon = false, responds = daemon, app = false, a11y = 'nu
     if (c === 'su -c id') return su;
     if (c === 'cat /proc/net/unix') return `Num RefCount\n${d.daemon ? '00000: 2 @inspectord\n' : ''}${d.app ? '00000: 2 @inspector.app\n' : ''}`;
     if (c === 'settings get secure enabled_accessibility_services') return `${d.a11y}\n`;
-    if (c.startsWith('settings put secure enabled_accessibility_services ')) { d.a11y = c.split(' ').at(-1); d.app = d.a11y.split(':').includes(A11Y); return ''; }
+    if (c.startsWith('settings put secure enabled_accessibility_services ')) { d.a11y = c.split(' ').at(-1).replace(/'/g, ''); d.app = d.a11y.split(':').includes(A11Y); return ''; }
     if (c === 'settings delete secure enabled_accessibility_services') { d.a11y = 'null'; d.app = false; return ''; }
     if (c === 'settings put secure accessibility_enabled 1') return '';
     if (c.startsWith('su -c ') && c.includes('/data/local/tmp/inspectord/inspector-mcp-')) {  // script de root (magisk): ver qué lleva por el nombre del paso
@@ -25,7 +25,7 @@ function fakeDevice({ daemon = false, responds = daemon, app = false, a11y = 'nu
       return d.nextScript?.() ?? '';
     }
     if (c.startsWith("su 0 sh -c '")) {
-      if (c.includes('InspectorCtl status')) return d.responds ? 'ok\n' : '';
+      if (c.includes('InspectorCtl status')) return d.responds ? 'ok\n' : 'err no-response\n'; // lo que imprime DaemonClient si el daemon cierra sin responder
       if (c.includes('setsid app_process')) { d.daemon = true; d.responds = true; return ''; }
       if (c.includes('pkill')) { d.daemon = false; d.responds = false; return ''; }
       return '';
@@ -74,4 +74,10 @@ test('prepare en teléfono con módulo Magisk: nunca lanza un daemon propio, esp
 test('prepare sin el Inspector instalado o sin root da error claro', async () => {
   await assert.rejects(prepareDevice('emulator-5560', { run: fakeDevice({ installed: false }).run, wait: noWait }), /no está instalado/);
   await assert.rejects(prepareDevice('noroot-1', { run: fakeDevice({ su: 'su: not found' }).run, wait: noWait }), /no da root/);
+});
+
+test('prepare: los servicios de accesibilidad van entre comillas simples (un $Inner no se expande en el sh remoto)', async () => {
+  const d = fakeDevice({ daemon: true, app: false, a11y: 'com.x/.Svc$Inner' });
+  await prepareDevice('emulator-5561', { run: d.run, wait: noWait });
+  assert.ok(d.log.some((c) => c === `shell settings put secure enabled_accessibility_services 'com.x/.Svc$Inner:${A11Y}'`), d.log.join('\n'));
 });

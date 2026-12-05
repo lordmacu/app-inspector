@@ -464,7 +464,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         max: z.number().int().min(1).max(500).optional(),
       }, RO, (a, ctx) => {
         if ((a.implements == null) === (a.returns == null)) throw usage('da exactamente uno: implements (interfaz) o returns (retorno JNI, p. ej. [B)');
-        return send(ctx, { ...ops.classes(a.pkg, { implements: a.implements, returns: a.returns, inApp: a.inApp, from: a.from, max: a.max }), timeoutMs: 40_000 });
+        return send(ctx, { ...ops.classes(a.pkg, { implements: a.implements, returns: a.returns, inApp: a.inApp, from: a.from, max: a.max ?? 100 }), timeoutMs: 40_000 });
       }),
     def('inspector_summary', 'Resumen de la sesión',
       'Devuelve el resumen de una sesión: qué pasó, hilos, red y excepciones.',

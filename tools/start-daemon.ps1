@@ -22,7 +22,7 @@ function Test-Responds {
     $o = (Invoke-RootScript $Serial "CLASSPATH=$probeApk app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl status" 'inspector-status.sh') -join "`n"
     # cualquier respuesta del daemon (ok, o `err ocupado` con los 8 cupos tomados) = vivo; uso: = InspectorCtl de antes de
     # `status` (no se puede saber: se da por vivo). Solo un fallo de conexion cuenta como muerto.
-    return ($o -match '(?m)^(ok|err |uso:)')
+    return ($o -match '(?m)^(ok|err (?!no-response)|uso:)')
 }
 if ($module) {
     if ((Test-Daemon) -and -not $Force -and (Test-Responds)) { Write-Host 'inspectord ya esta en ejecucion'; exit 0 }

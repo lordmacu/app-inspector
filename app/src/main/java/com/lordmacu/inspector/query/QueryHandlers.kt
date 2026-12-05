@@ -774,19 +774,20 @@ open class QueryHandlers(
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
-            // Se guarda el spec (se re-arma en cada lanzamiento) y, si hay sesión viva, se arma ya.
             val cfg = com.lordmacu.inspector.memory.NativeHookConfig(req.module, req.loc, req.dump, req.hw, req.maxHits, req.all).clamped()
             cfg.error()?.let { throw QueryException(it) }
-            val dropped = synchronized(cfgLock) {
-                saveNativeHookConfigs(req.pkg, nativeHookConfigs(req.pkg).filter { it.key != cfg.key } + cfg)
-            }
-            if (liveRecording(req.pkg) == null) NativeMem.hookSavedJson(dropped)
+            // Con sesión viva se arma ya y solo si salió bien se guarda (un fallo no deja un spec que reaparezca en cada lanzamiento); sin sesión se guarda y se arma al relanzar.
+            val nhNew = nativeHookConfigs(req.pkg).none { it.key == cfg.key }
+            if (nhNew && nativeHookConfigs(req.pkg).size >= com.lordmacu.inspector.memory.NativeHookConfigStore.MAX)
+                throw QueryException("Ya hay ${com.lordmacu.inspector.memory.NativeHookConfigStore.MAX} ganchos nativos guardados (el tope): quita uno con clear")
+            val save = { synchronized(cfgLock) { saveNativeHookConfigs(req.pkg, nativeHookConfigs(req.pkg).filter { it.key != cfg.key } + cfg) } }
+            if (liveRecording(req.pkg) == null) NativeMem.hookSavedJson(save())
             else {
                 val (repo, sid) = memoryRepo(req.pkg)
                 // --hw necesita paranoid bajo; queda fijado (las bajas de vigilancias state --hw no lo restauran) hasta que el daemon sale
                 if (req.hw) com.lordmacu.inspector.daemon.DaemonClient.pinPerf()
                 val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw, req.all) }
-                NativeMem.hookSetJson(sid, r.id, r.address, r.desc, dropped)
+                NativeMem.hookSetJson(sid, r.id, r.address, r.desc, save())
             }
         }
         is QueryRequest.NativeHookClear -> {
@@ -1077,12 +1078,15 @@ open class QueryHandlers(
         if (req.op == "set") {
             val cfg = com.lordmacu.inspector.intervene.BpConfig(req.method, req.sig, req.line, req.once, req.main, req.timeoutS, req.cond).clamped()
             cfg.error()?.let { throw QueryException(it) }
-            val dropped = synchronized(cfgLock) { saveBpConfigs(req.pkg, bpConfigs(req.pkg).filter { it.key != cfg.key } + cfg) }
-            return if (liveRecording(req.pkg) == null) "{\"id\":null,\"applied\":\"relaunch\",\"outOfLimit\":$dropped}".toByteArray()
+            if (bpConfigs(req.pkg).let { cur -> cur.none { it.key == cfg.key } && cur.size >= com.lordmacu.inspector.intervene.BpConfigStore.MAX })
+                throw QueryException("Ya hay ${com.lordmacu.inspector.intervene.BpConfigStore.MAX} puntos de parada guardados (el tope): quita uno con clear")
+            val save = { synchronized(cfgLock) { saveBpConfigs(req.pkg, bpConfigs(req.pkg).filter { it.key != cfg.key } + cfg) } }
+            // Con sesión viva se arma antes de guardar: si falla (método sin resolver…) no queda un spec que reaparezca en cada lanzamiento.
+            return if (liveRecording(req.pkg) == null) "{\"id\":null,\"applied\":\"relaunch\",\"outOfLimit\":${save()}}".toByteArray()
             else {
                 val m = ivResolve(req.pkg, req.method, req.sig)
                 val bid = iv { ivRepo(req.pkg).addBreakpoint(BreakpointSpec(m.classSig, m.name, m.sig, req.line, req.once, req.main, req.timeoutS * 1000, req.cond)) }
-                "{\"id\":$bid,\"applied\":\"now\",\"outOfLimit\":$dropped}".toByteArray()
+                "{\"id\":$bid,\"applied\":\"now\",\"outOfLimit\":${save()}}".toByteArray()
             }
         }
         if (req.op == "clear" && req.id < 0) {  // vacía los specs guardados y, si hay sesión, los breakpoints vivos

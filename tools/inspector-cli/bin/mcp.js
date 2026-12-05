@@ -17,7 +17,12 @@ const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 /** Pide una línea al Inspector; un comando que esta versión no conoce sale como InspectorError que `unavailableOf` (lib/ops.js) reconoce. */
 function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
   const checked = new Set();
-  const prep = (serial) => prepare(serial).catch((e) => ({ error: e.message }));
+  // una sola preparación en vuelo por serial: un pedido concurrente (o la ruta de error) espera a la misma en vez de lanzar otro daemon
+  const inflight = new Map();
+  const prep = (serial) => {
+    if (!inflight.has(serial)) inflight.set(serial, prepare(serial).catch((e) => ({ error: e.message })).finally(() => inflight.delete(serial)));
+    return inflight.get(serial);
+  };
   return async (r) => {
     const serial = await getSerial();
     // autónomo: inspectord y la accesibilidad listos antes del primer pedido y de cada launch/reconnect (sin cambios si ya lo están)
@@ -25,7 +30,7 @@ function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
       checked.add(serial);
       const p = await prep(serial);
       if (p.error) process.stderr.write(`preparar ${serial}: ${p.error}\n`);
-    }
+    } else await inflight.get(serial); // ya marcado pero aún preparando: esperar en vez de pedir con el daemon a medio lanzar
     try {
       if (verify) await verifyPeer(serial);
       return await query(r.line, { serial, timeoutMs: r.timeoutMs, body: r.body });

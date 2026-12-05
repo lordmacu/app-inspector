@@ -426,7 +426,7 @@ object QueryProtocol {
 
     private fun parseUiInput(pkg: String, p: List<String>): QueryRequest? = opts(p, 2, setOf("--view", "--text", "--key"), emptySet())?.let { o ->
         val view = o["--view"]?.takeIf { VIEWID_TOKEN.matches(it) }
-        val text = o["--text"]?.let { decodeTextRaw(it, token = UI_TEXT_TOKEN) }?.takeIf { it.length <= UI_TEXT_MAX }
+        val text = o["--text"]?.let { decodeTextRaw(it, token = UI_TEXT_TOKEN) }?.takeIf { it.codePointCount(0, it.length) <= UI_TEXT_MAX }
         val key = o["--key"]?.takeIf { it in UI_KEYS }
         when {
             (o["--view"] != null && view == null) || (o["--text"] != null && text == null) || (o["--key"] != null && key == null) -> null

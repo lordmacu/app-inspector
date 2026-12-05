@@ -52,8 +52,8 @@ export async function prepareDevice(serial, { run = runAdb, wait = sleep } = {})
   const root = (inner) => (profile === 'avd' ? sh(`su 0 sh -c '${inner}'`) : rootScript(run, serial, inner));
   const module = profile === 'magisk' && /modulo/.test(await root('test -f /data/adb/modules/app-inspector/service.sh && echo modulo || true'));
   // tras un `install -r` el daemon viejo sigue escuchando hasta su chequeo de confianza: solo una respuesta cuenta como vivo
-  // (ok, `err ocupado` con los cupos llenos, o `uso:` de un InspectorCtl sin `status`)
-  const responds = async () => /^(ok|err |uso:)/m.test(await root(`CLASSPATH=${module ? MODULE_APK : apk} app_process /system/bin ${PKG}.daemon.InspectorCtl status 2>&1 || true`));
+  // (ok, `err ocupado` con los cupos llenos, o `uso:` de un InspectorCtl sin `status`); `err no-response` = cerró el socket sin responder
+  const responds = async () => /^(ok|err (?!no-response)|uso:)/m.test(await root(`CLASSPATH=${module ? MODULE_APK : apk} app_process /system/bin ${PKG}.daemon.InspectorCtl status 2>&1 || true`));
   const out = { serial, profile, daemon: 'ya estaba', accessibility: 'ya estaba' };
 
   let s = await sockets();
@@ -73,11 +73,12 @@ export async function prepareDevice(serial, { run = runAdb, wait = sleep } = {})
   }
   if (!s.app) {
     const cur = (await sh('settings get secure enabled_accessibility_services')).trim();
-    const list = cur === 'null' ? [] : cur.split(':').filter(Boolean);
+    // sin comillas simples: el valor va entre comillas simples al sh remoto
+    const list = cur === 'null' ? [] : cur.split(':').filter((x) => x && !x.includes("'"));
     // ya en la lista: puede estar enlazándose (el A11yKeeper del daemon acaba de encenderlo); si no aparece, quitar y poner lo re-enlaza
     if (list.includes(A11Y) && await poll(async () => (await sockets()).app, 10, 500)) return out;
     const others = list.filter((x) => x !== A11Y);
-    const put = (l) => sh(l.length ? `settings put secure enabled_accessibility_services ${l.join(':')}` : 'settings delete secure enabled_accessibility_services');
+    const put = (l) => sh(l.length ? `settings put secure enabled_accessibility_services '${l.join(':')}'` : 'settings delete secure enabled_accessibility_services');
     if (list.includes(A11Y)) await put(others);
     await put([...others, A11Y]);
     await sh('settings put secure accessibility_enabled 1');

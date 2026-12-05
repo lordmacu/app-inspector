@@ -5,8 +5,9 @@
 #      rule return Calculo.doble 99 -> {"id":..} y logcat doble=99; rule list; bp set Principal.tick --timeout 3 + bp wait ->
 #      parked en el hilo main; bp frame; a los 3 s iv log muestra la reanudacion por tiempo (IV_RESUMED); bp resume;
 #      net-rule GET */config -> logcat iv-net modo=pc; iv status; iv undo-all -> doble=42 / iv-net modo=real.
-# Uso: tools\e2e-iv-pc.ps1 [-Serial <serie>] [-NoBuild] [-KeepDevice]
-param([string]$Serial = '', [switch]$NoBuild, [switch]$KeepDevice)
+# Uso: tools\e2e-iv-pc.ps1 [-Serial <serie>] [-NoBuild] [-KeepDevice] [-NoPrepare]
+#   -NoPrepare: sin pm clear ni demo-tarea9 (obligatorio fuera de un emulador: en el Redmi SERIAL nunca pm clear).
+param([string]$Serial = '', [switch]$NoBuild, [switch]$KeepDevice, [switch]$NoPrepare)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $root = Split-Path $PSScriptRoot -Parent
@@ -58,13 +59,17 @@ try {
         if (-not $Serial) { throw "emu.ps1 up no devolvio un serial: $($o -join ' ')" }
         $leased = $true
     }
+    # pm clear borra los datos del Inspector: fuera de un emulador solo con -NoPrepare
+    if ($Serial -notmatch '^emulator-\d+$' -and -not $NoPrepare) { throw "$Serial no es un emulador: usa -NoPrepare (sin pm clear ni demo-tarea9)" }
     $env:ANDROID_SERIAL = $Serial
     Write-Host "Dispositivo: $Serial"
     & $adb -s $Serial install -r "$root\fixture\build\outputs\apk\release\fixture-release.apk" | Out-Null
-    Sh "am force-stop $insp" | Out-Null
-    Sh "pm clear $insp" | Out-Null
-    & "$PSScriptRoot\demo-tarea9.ps1" -Pkg $pkg -Serial $Serial -NoBuild | Out-Host
-    $res['Preparar el Inspector'] = ($LASTEXITCODE -eq 0)
+    if (-not $NoPrepare) {
+        Sh "am force-stop $insp" | Out-Null
+        Sh "pm clear $insp" | Out-Null
+        & "$PSScriptRoot\demo-tarea9.ps1" -Pkg $pkg -Serial $Serial -NoBuild | Out-Host
+        $res['Preparar el Inspector'] = ($LASTEXITCODE -eq 0)
+    }
     $env:ANDROID_SERIAL = $Serial
     Sh "am start -W -n $insp/.MainActivity" | Out-Null
     $res['Servicio de accesibilidad atiende consultas'] = (WaitA11y 40)
