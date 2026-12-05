@@ -75,6 +75,9 @@ class SessionController(
     private val mapping: (String, String) -> Deobfuscator? = { _, _ -> null },
     /** Configuraciones de captura de objetos de esa app (nombres reales). */
     private val captureConfigs: (String) -> List<CaptureConfig> = { emptyList() },
+    /** Ganchos nativos y puntos de parada pre-armados de esa app (se arman en el arranque). */
+    private val nativeHookConfigs: (String) -> List<com.lordmacu.inspector.memory.NativeHookConfig> = { emptyList() },
+    private val bpConfigs: (String) -> List<com.lordmacu.inspector.intervene.BpConfig> = { emptyList() },
     /** Permiso de intervenir de esa app (ajuste `intervene:<pkg>`), leído al lanzar. */
     private val allowIntervene: suspend (String) -> Boolean = { false },
     /** Almacén de sesiones de esa app (para el registro de intervención); null = sin repositorio de intervención. */
@@ -231,9 +234,12 @@ class SessionController(
             if (tr.collapsed) notices += "Filtros resumidos por tamaño"
             val ivOn = runCatching { allowIntervene(pkg) }.getOrDefault(false)
             synchronized(lock) { ivAllow[pkg] = ivOn }
+            // Pre-armados: solo con "Permitir intervenir" (el agente los re-enfuerza); si no, quedan guardados sin armar.
+            val nhookLines = if (ivOn) runCatching { nativeHookConfigs(pkg).mapNotNull { it.cfgLine() } }.getOrDefault(emptyList()) else emptyList()
+            val bpLines = if (ivOn) runCatching { bpConfigs(pkg).mapNotNull { it.cfgLine() } }.getOrDefault(emptyList()) else emptyList()
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
-                val cfg = LaunchConfigWriter.text(plan.lines + capLines + fwPlan.lines + returnLines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines, frameworks = stCfg.frameworks)?.takeIf {
+                val cfg = LaunchConfigWriter.text(plan.lines + capLines + fwPlan.lines + returnLines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines, frameworks = stCfg.frameworks, nativeHooks = nhookLines, breakpoints = bpLines)?.takeIf {
                     (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
                         if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
                     }

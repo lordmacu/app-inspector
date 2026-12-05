@@ -16,4 +16,10 @@ data class NativeHookConfig(
     }
 
     fun clamped() = copy(maxHits = maxHits.coerceIn(1, 65535))
+
+    /** Línea del archivo de arranque (tras `nhook `), o null si algún campo lleva `|` (no codificable con este separador). */
+    fun cfgLine(): String? {
+        if (listOf(module, loc, dump).any { '|' in it }) return null
+        return "$module|$loc|$dump|${if (hw) 1 else 0}|$maxHits"
+    }
 }

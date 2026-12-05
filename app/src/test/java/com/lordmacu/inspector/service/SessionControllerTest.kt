@@ -581,6 +581,24 @@ class SessionControllerTest {
         assertTrue(cfgs[0]!!, cfgs[0]!!.contains("watch Lcom/x/Sesion;|token||\n"))
     }
 
+    @Test fun launchCfgCarriesPrearmedNativeHookAndBpLinesOnlyWithIntervene() = runBlocking {
+        val cfgs = Collections.synchronizedList(ArrayList<String?>())
+        fun ctl(iv: Boolean) = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
+            { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
+            allowIntervene = { iv },
+            nativeHookConfigs = { listOf(com.lordmacu.inspector.memory.NativeHookConfig("libcrypto.so", "SHA256_Update", "x1:64")) },
+            bpConfigs = { listOf(com.lordmacu.inspector.intervene.BpConfig("com.x.Auth.login", "(Ljava/lang/String;)Z", once = true)) },
+        )
+        ctl(true).let { c -> c.launch("com.pre", false); awaitState(c, "com.pre", SessionState.DISCONNECTED) }
+        assertTrue(cfgs[0]!!, cfgs[0]!!.contains("nhook libcrypto.so|SHA256_Update|x1:64|0|1\n"))
+        assertTrue(cfgs[0]!!, cfgs[0]!!.contains("bp com.x.Auth.login|(Ljava/lang/String;)Z|-1|1|\n"))
+        cfgs.clear()
+        ctl(false).let { c -> c.launch("com.pre2", false); awaitState(c, "com.pre2", SessionState.DISCONNECTED) }
+        assertFalse(cfgs[0]?.contains("nhook ") ?: false)  // sin "Permitir intervenir" no se pre-arman
+        assertFalse(cfgs[0]?.contains("bp ") ?: false)
+    }
+
     @Test fun liveStateWatchNowReturnsStatus() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = stateController(ReplyingLink(1 or 256 or 512, sent), emptyList())

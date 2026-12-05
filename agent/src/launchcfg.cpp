@@ -33,6 +33,12 @@ LaunchConfig parseLaunchConfig(std::string_view text) {
     } else if (key == "watch") {
       if (c.watches.size() < kLaunchMaxWatches) c.watches.emplace_back(v);
       else c.badLines++;
+    } else if (key == "nhook") {
+      if (c.nhooks.size() < kLaunchMaxNhooks) c.nhooks.emplace_back(v);
+      else c.badLines++;
+    } else if (key == "bp") {
+      if (c.bps.size() < kLaunchMaxBps) c.bps.emplace_back(v);
+      else c.badLines++;
     } else if (key == "inc") {
       c.include.emplace_back(v);
     } else if (key == "exc") {

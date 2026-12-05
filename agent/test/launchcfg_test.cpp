@@ -83,3 +83,19 @@ TEST_CASE("frameworks on enciende los contenedores desde el arranque") {
   CHECK_FALSE(parseLaunchConfig("frameworks off\n").frameworks);
   CHECK(parseLaunchConfig("frameworks off\n").badLines == 1);  // otra cosa no la enciende y se cuenta
 }
+
+TEST_CASE("nhook y bp pre-armados: se guardan, sin valor son malos, y hay tope") {
+  LaunchConfig c = parseLaunchConfig(
+      "nhook libcrypto.so|SHA256_Update|x1:64|0|1\n"
+      "bp com.x.Auth.login|(Ljava/lang/String;)Z|-1|3|\n"
+      "nhook\n");  // sin valor: linea mala
+  CHECK(c.nhooks == std::vector<std::string>{"libcrypto.so|SHA256_Update|x1:64|0|1"});
+  CHECK(c.bps == std::vector<std::string>{"com.x.Auth.login|(Ljava/lang/String;)Z|-1|3|"});
+  CHECK(c.badLines == 1);
+
+  std::string many;
+  for (int i = 0; i < 12; i++) many += "nhook lib" + std::to_string(i) + ".so|sym|||1\n";
+  LaunchConfig n = parseLaunchConfig(many);
+  CHECK(n.nhooks.size() == insp::kLaunchMaxNhooks);
+  CHECK(n.badLines == 12 - static_cast<int>(insp::kLaunchMaxNhooks));
+}

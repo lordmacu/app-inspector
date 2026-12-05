@@ -17,4 +17,10 @@ data class BpConfig(
     }
 
     fun clamped() = copy(line = if (line >= 1) line else -1, timeoutS = timeoutS.coerceIn(0, 600))
+
+    /** Línea del archivo de arranque (tras `bp `), o null si algún campo lleva `|`. flags: bit0=once, bit1=main. */
+    fun cfgLine(): String? {
+        if (listOf(method, sig ?: "", cond).any { '|' in it }) return null
+        return "$method|${sig ?: ""}|$line|${(if (once) 1 else 0) or (if (main) 2 else 0)}|$cond"
+    }
 }

@@ -95,6 +95,8 @@ class InspectorService : Service() {
             probe = ::probe,
             mapping = { pkg, v -> mappings.get(pkg, v) },
             captureConfigs = ::captureConfigs,
+            nativeHookConfigs = ::nativeHookConfigs,
+            bpConfigs = ::bpConfigs,
             allowIntervene = { pkg -> InspectorSettings.getInstance(applicationContext).intervene(pkg).first() },
             storeFor = ::storeFor,
             stateConfig = ::stateConfig,
