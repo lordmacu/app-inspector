@@ -553,7 +553,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
       }),
     def('inspector_input', 'Escribir texto o teclas',
       'ESCRIBE texto en un campo y/o ejecuta una tecla (requiere «Permitir intervenir»). text = texto a poner en el campo (con view: ese campo; sin view: el que tiene el foco de entrada). key = back | home | recents | notifications | enter. Indica text y/o key.',
-      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del campo a escribir'), text: z.string().max(500).optional(),
+      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del campo a escribir'), text: z.string().min(1).max(300).optional().describe('1..300 caracteres'),
         key: z.enum(['back', 'home', 'recents', 'notifications', 'enter']).optional() }, ACT,
       (a, ctx) => {
         if (a.text === undefined && a.key === undefined) throw usage('inspector_input: indica text y/o key');
