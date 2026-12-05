@@ -10,6 +10,12 @@ namespace insp {
 
 // Piezas PURAS (sin Dobby/JVMTI/android) del enganche nativo arbitrario, con tests en agent_tests.
 
+// true si el modulo cargado en `path` (su dlpi_name = ruta completa) casa con lo que pidio el usuario en `spec`:
+//   - sin '/': basename exacto (como siempre; "libcrypto.so" casa cualquier .../libcrypto.so).
+//   - con '/': sufijo de la ruta completa ("conscrypt/lib64/libcrypto.so" casa /apex/com.android.conscrypt/lib64/libcrypto.so).
+// La ruta es estable entre arranques (a diferencia de 0xADDR), asi que un selector por ruta sirve pre-armado. Puro.
+bool moduleMatches(std::string_view path, std::string_view spec);
+
 constexpr size_t kNhookMaxPattern = 64;   // bytes del patron (1..64)
 constexpr uint16_t kNhookMaxDeref = 8192;  // bytes derefeados por registro (tope)
 constexpr size_t kDumpCap = 16 * 1024;     // tope del texto completo del volcado de un evento (inline y hw)

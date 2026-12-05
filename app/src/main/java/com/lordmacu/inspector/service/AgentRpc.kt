@@ -373,9 +373,9 @@ class AgentRpc(
     }
 
     /** NATIVE_HOOK_SET: engancha y devuelve la ranura + dirección. El permiso (allow intervene) lo enfuerza el agente (status 9). */
-    suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false): NativeHookSetResult {
+    suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false, all: Boolean = false): NativeHookSetResult {
         need(AgentMessage.AgentCaps.HEAP)
-        return call(SHORT_MS, { Commands.nativeHookSet(it, module, loc, maxHits, dump, hw) }) { next ->
+        return call(SHORT_MS, { Commands.nativeHookSet(it, module, loc, maxHits, dump, hw, all) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {
                     if (m.status != 0) throw MemoryException(m.status, m.message.ifEmpty { statusMessage(m.status, "") })

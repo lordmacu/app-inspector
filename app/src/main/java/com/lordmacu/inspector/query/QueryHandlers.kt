@@ -750,7 +750,7 @@ open class QueryHandlers(
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
             // Se guarda el spec (se re-arma en cada lanzamiento) y, si hay sesión viva, se arma ya.
-            val cfg = com.lordmacu.inspector.memory.NativeHookConfig(req.module, req.loc, req.dump, req.hw, req.maxHits).clamped()
+            val cfg = com.lordmacu.inspector.memory.NativeHookConfig(req.module, req.loc, req.dump, req.hw, req.maxHits, req.all).clamped()
             cfg.error()?.let { throw QueryException(it) }
             val dropped = synchronized(cfgLock) {
                 saveNativeHookConfigs(req.pkg, nativeHookConfigs(req.pkg).filter { it.key != cfg.key } + cfg)
@@ -760,7 +760,7 @@ open class QueryHandlers(
                 val (repo, sid) = memoryRepo(req.pkg)
                 // --hw necesita paranoid bajo; queda fijado (las bajas de vigilancias state --hw no lo restauran) hasta que el daemon sale
                 if (req.hw) com.lordmacu.inspector.daemon.DaemonClient.pinPerf()
-                val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw) }
+                val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw, req.all) }
                 NativeMem.hookSetJson(sid, r.id, r.address, r.desc, dropped)
             }
         }

@@ -23,14 +23,15 @@ object NativeHookConfigStore {
     }
 
     private fun format(c: NativeHookConfig) = listOf(
-        ConfigText.esc(c.module), ConfigText.esc(c.loc), ConfigText.esc(c.dump), c.hw, c.maxHits,
+        ConfigText.esc(c.module), ConfigText.esc(c.loc), ConfigText.esc(c.dump), c.hw, c.maxHits, c.all,
     ).joinToString("\t")
 
     private fun parse(line: String): NativeHookConfig? {
         val p = line.split('\t')
-        if (p.size != 5) return null
+        if (p.size != 5 && p.size != 6) return null  // 6º campo (all) opcional: un store viejo de 5 sigue valiendo
         return try {
-            NativeHookConfig(ConfigText.unesc(p[0]), ConfigText.unesc(p[1]), ConfigText.unesc(p[2]), p[3].toBooleanStrict(), p[4].toInt()).clamped()
+            NativeHookConfig(ConfigText.unesc(p[0]), ConfigText.unesc(p[1]), ConfigText.unesc(p[2]), p[3].toBooleanStrict(), p[4].toInt(),
+                all = p.getOrNull(5)?.toBooleanStrict() ?: false).clamped()
         } catch (_: IllegalArgumentException) { null }  // línea dañada: se salta
     }
 }

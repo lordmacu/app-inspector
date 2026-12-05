@@ -14,11 +14,18 @@ object NativeMem {
         return spec.substring(0, i) to off
     }
 
-    /** Dirección absoluta a leer: [spec] = `0xADDR` o `módulo+0xOFF` (el módulo se busca por nombre de archivo). */
+    /** true si el módulo cargado en [path] casa [spec]: sin `/`, basename exacto; con `/`, sufijo de la ruta completa
+     *  (igual que moduleMatches del agente; una ruta parcial desambigua dos módulos con el mismo nombre). */
+    fun moduleMatches(path: String, spec: String): Boolean =
+        if (spec.isEmpty()) false
+        else if ('/' !in spec) path.substringAfterLast('/') == spec
+        else path.endsWith(spec)
+
+    /** Dirección absoluta a leer: [spec] = `0xADDR` o `módulo+0xOFF` (el módulo por nombre de archivo o ruta parcial con `/`). */
     fun resolve(spec: String, modules: () -> List<NativeModule>): Long {
         val mo = parseModuleOffset(spec)
         if (mo == null) return spec.removePrefix("0x").toULongOrNull(16)?.toLong() ?: throw IllegalArgumentException("dirección inválida: $spec")
-        val m = modules().filter { it.name == mo.first }.minByOrNull { it.base }
+        val m = modules().filter { moduleMatches(it.path, mo.first) }.minByOrNull { it.base }
             ?: throw IllegalArgumentException("módulo no cargado: ${mo.first} (usa modules para ver la lista)")
         return m.base + mo.second
     }

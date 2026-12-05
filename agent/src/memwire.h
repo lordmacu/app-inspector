@@ -30,6 +30,7 @@ struct MemCmd {
   uint8_t where = 0, mode = 0;  // solo HEAP_FIND con FIND_TEXT
   std::string pattern;
   uint8_t hw = 0;        // solo NATIVE_HOOK_SET: 1 = breakpoint de hardware (byte final opcional del frame)
+  uint8_t all = 0;       // solo NATIVE_HOOK_SET: 1 = engancha en TODOS los modulos que casen (byte final opcional, tras hw)
   std::string dumpSpec;  // solo NATIVE_HOOK_SET (classSig = modulo, pattern = loc, top = maxHits)
 };
 

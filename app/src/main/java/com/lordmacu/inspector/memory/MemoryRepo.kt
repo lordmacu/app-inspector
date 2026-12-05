@@ -122,7 +122,7 @@ class MemoryRepo(
     suspend fun nativeRead(addr: Long, len: Int) = rpc.nativeRead(addr, len)
 
     suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int) = rpc.nativeFind(pattern, module, max)
-    suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false) = rpc.nativeHookSet(module, loc, maxHits, dump, hw)
+    suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false, all: Boolean = false) = rpc.nativeHookSet(module, loc, maxHits, dump, hw, all)
     suspend fun nativeHookClear(id: Int) = rpc.nativeHookClear(id)
     suspend fun nativeHookList() = rpc.nativeHookList()
 

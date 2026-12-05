@@ -17,6 +17,25 @@ class NativeMemTest {
         assertThrows(IllegalArgumentException::class.java) { NativeMem.resolve("0xzz") { mods } }
     }
 
+    @Test fun resolvesByPartialPathToDisambiguateSameName() {
+        val two = listOf(
+            NativeModule("libcrypto.so", "/apex/com.android.conscrypt/lib64/libcrypto.so", 0x1000, 0x1000),
+            NativeModule("libcrypto.so", "/data/app/~~a/com.x/lib/arm64/libcrypto.so", 0x9000, 0x1000),
+        )
+        assertEquals(0x1010L, NativeMem.resolve("conscrypt/lib64/libcrypto.so+0x10") { two })  // elige la de apex por sufijo
+        assertEquals(0x9010L, NativeMem.resolve("arm64/libcrypto.so+0x10") { two })             // la del APK
+        assertEquals(0x1000L, NativeMem.resolve("libcrypto.so+0x0") { two })                    // sin '/': la de base más baja
+    }
+
+    @Test fun moduleMatchesBasenameOrPathSuffix() {
+        val p = "/apex/com.android.conscrypt/lib64/libcrypto.so"
+        assertTrue(NativeMem.moduleMatches(p, "libcrypto.so"))
+        assertFalse(NativeMem.moduleMatches(p, "crypto.so"))        // sin '/': basename exacto
+        assertTrue(NativeMem.moduleMatches(p, "conscrypt/lib64/libcrypto.so"))
+        assertFalse(NativeMem.moduleMatches(p, "/data/libcrypto.so"))
+        assertFalse(NativeMem.moduleMatches(p, ""))
+    }
+
     @Test fun locatesAddress() {
         val (m, off) = NativeMem.locate(0x7abc, mods)!!
         assertEquals("libp.so", m.name); assertEquals(0xabcL, off)

@@ -7,10 +7,11 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
 ## Las tres operaciones
 
 ### `native-hook set` — enganchar
-- **CLI:** `tools/ctl.ps1 native-hook <pkg> set <módulo> <loc> [--dump x0:32,x1:16] [--max-hits n] [--hw]`
-- **MCP:** `inspector_native_hook({ pkg, action:"set", module, pattern, dump?, maxHits?, hw? })` (`--hw`/`hw`: breakpoint de hardware, ver [Modo breakpoint de hardware](#modo-breakpoint-de-hardware---hw))
+- **CLI:** `tools/ctl.ps1 native-hook <pkg> set <módulo> <loc> [--dump x0:32,x1:16] [--max-hits n] [--hw] [--all]`
+- **MCP:** `inspector_native_hook({ pkg, action:"set", module, pattern, dump?, maxHits?, hw?, allModules? })` (`--hw`/`hw`: breakpoint de hardware, ver [Modo breakpoint de hardware](#modo-breakpoint-de-hardware---hw); `--all`/`allModules`: engancha en todos los módulos que casen, ver [Varios módulos con el mismo nombre](#varios-módulos-con-el-mismo-nombre))
+- `<módulo>` se nombra por **basename** (`libcrypto.so`, también si va dentro del APK) o por una **ruta parcial con `/`** para desambiguar cuando hay dos con el mismo nombre (p. ej. `conscrypt/lib64/libcrypto.so` casa `/apex/com.android.conscrypt/lib64/libcrypto.so`): si el valor trae `/` se casa como **sufijo de la ruta completa**; si no, basename exacto (ver [Varios módulos con el mismo nombre](#varios-módulos-con-el-mismo-nombre)). Mira las rutas con `inspector_modules`.
 - `<loc>` (`pattern` en el MCP) es uno de:
-  - **nombre de una función exportada** por el `<módulo>` (p. ej. `SHA256_Init` en `libcrypto.so`): el agente la busca en el `.dynsym` del módulo ya cargado (leído de memoria, sin `dlsym`, así que vale también para libs fuera del namespace de la app) y engancha su dirección; no hace falta sacar la lib ni correr `nm`. El módulo se nombra por su basename exacto (`libcrypto.so`, también si va dentro del APK). Si el nombre es solo de letras hex (`face`), escríbelo `sym:face` (si no, es un patrón). Las funciones internas que no se exportan no están en `.dynsym`: esas van con `+0xOFF` (de `nm`/desensamblador). Un IFUNC de libc (`memcpy`, `strlen`…) se resuelve a la implementación que eligió el linker. Si dos módulos con ese nombre lo exportan, responde ambiguo (usa `0xADDR`). El evento y `list` lo muestran como `libcrypto.so+0x1234 SHA256_Init`.
+  - **nombre de una función exportada** por el `<módulo>` (p. ej. `SHA256_Init` en `libcrypto.so`): el agente la busca en el `.dynsym` del módulo ya cargado (leído de memoria, sin `dlsym`, así que vale también para libs fuera del namespace de la app) y engancha su dirección; no hace falta sacar la lib ni correr `nm`. Si el nombre es solo de letras hex (`face`), escríbelo `sym:face` (si no, es un patrón). Las funciones internas que no se exportan no están en `.dynsym`: esas van con `+0xOFF` (de `nm`/desensamblador). Un IFUNC de libc (`memcpy`, `strlen`…) se resuelve a la implementación que eligió el linker. Si dos módulos con ese nombre lo exportan, responde ambiguo (desambigua con la ruta parcial, `0xADDR`, o engancha en ambos con `--all`). El evento y `list` lo muestran como `libcrypto.so+0x1234 SHA256_Init`.
   - **patrón de bytes** hexadecimales (1..64 bytes, p. ej. `0400001e`): se escanean las regiones **ejecutables** (`x`) del `<módulo>` en `/proc/self/maps` y se engancha donde casa.
   - **`0xADDR`**: dirección absoluta (debe caer en una región ejecutable).
   - **`+0xOFF`**: offset sobre la base de carga del `<módulo>`.
@@ -25,7 +26,7 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
   - **Inline: se resuelve dentro del gancho**, antes de cualquier GC y sin `native_read` externo. **Con `--hw` no:** el volcado lo lee el hilo lector de perf después de que el hilo siga, así que puede ver memoria ya cambiada (slots y refs reusados o movidos); para datos efímeros usa inline. Un salto o lectura a memoria no mapeada sale como `=[?]` y no se sigue.
   - **Nombre del evento:** cada armado de una ranura estrena id de cable y, con `--dump`, el gancho se llama `nhook#N <desc> [<dump>]` (p. ej. `nhook#0 libx.so+0x1f0 [x2=>+12:256]`); `list` devuelve esa misma cadena en `dump` (sin `--dump`, `x0:0,...,x7:0`); un evento del armado anterior conserva su nombre viejo y no se mezcla con la config nueva.
   - **PowerShell:** cita el valor (`--dump 'x0:256,x24'`) o la coma lo parte en dos argumentos. Por `tools/ctl.ps1` el `--dump` viaja codificado `%XX` (por el `>` y el `=` de las flechas).
-- `--max-hits` (por defecto 1): si el patrón casa en **más** de `n` sitios, **no** engancha y responde cuántas coincidencias hay (ambiguo); afina el patrón o sube `--max-hits`.
+- `--max-hits` (por defecto 1): si el patrón casa en **más** de `n` sitios, **no** engancha y responde cuántas coincidencias hay (ambiguo); afina el patrón o sube `--max-hits`. (Con `--all` no aplica: engancha en todas las coincidencias que quepan.)
 - Devuelve `{sessionId, id, address:"0x..", where:"módulo+0xoff", category:"nhook", applied:"now"}`. `id` es la ranura (0..7). Sin sesión viva no falla: lo guarda y devuelve `applied:"relaunch"` con `id:null` (ver [Pre-armar antes de lanzar](#pre-armar-antes-de-lanzar)).
 
 ### `native-hook list` — ver los ganchos
@@ -39,7 +40,7 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
 
 ## Pre-armar antes de lanzar
 
-Cada `set` (con o sin sesión viva) queda **guardado por app** y viaja en el archivo de arranque de cada `app-launch` (línea `nhook <módulo>|<loc>|<dump>|<hw>|<maxHits>`), así que el gancho está puesto **antes de que la app use la lib**, incluso si la usa en `onCreate`. Así se ve la primera llamada (p. ej. el primer `SHA256_Update` del arranque).
+Cada `set` (con o sin sesión viva) queda **guardado por app** y viaja en el archivo de arranque de cada `app-launch` (línea `nhook <módulo>|<loc>|<dump>|<hw>|<maxHits>[|<all>]`; el 6º campo `all` solo aparece cuando se pidió `--all`, así una línea sin él sigue siendo válida), así que el gancho está puesto **antes de que la app use la lib**, incluso si la usa en `onCreate`. Tanto la ruta parcial como `--all` sirven pre-armados: la ruta es estable entre arranques (a diferencia de `0xADDR`) y `--all` no depende de cuál módulo cargó primero. Así se ve la primera llamada (p. ej. el primer `SHA256_Update` del arranque).
 
 ```powershell
 tools\ctl.ps1 iv <pkg> allow on
@@ -80,6 +81,15 @@ El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `ma
 ## Localización por patrón
 
 `native-hook set` con un patrón: se leen las regiones **ejecutables** del módulo de `/proc/self/maps` (vía `process_vm_readv`, que no provoca `SIGSEGV`) y se busca la secuencia de bytes en cada una. El match debe estar en región ejecutable. Si hay más de `--max-hits` coincidencias no engancha (ambiguo). La lógica de localización (parse de patrón/dirección/símbolo —el símbolo, en `agent/test/elfsym_test.cpp`—, regiones ejecutables del módulo, búsqueda del patrón, deref-spec) es pura y está cubierta por `agent/test/nativehookspec_test.cpp`.
+
+## Varios módulos con el mismo nombre
+
+A veces hay **dos `.so` con el mismo basename** cargados a la vez: el clásico es `libcrypto.so`, uno en `/apex/com.android.conscrypt/lib64/` (el de Android) y otro empaquetado dentro del APK (`/data/app/.../lib/arm64/libcrypto.so`). Con solo el basename, el agente no puede elegir entre los dos ni atraparlos a ambos. Hay dos formas de resolverlo, y **las dos sirven pre-armadas**:
+
+- **Elegir uno por su ruta (selector por ruta).** Pon en `<módulo>` una **ruta parcial con `/`**: se casa como sufijo de la ruta completa del módulo. `conscrypt/lib64/libcrypto.so` (o incluso `com.android.conscrypt/lib64/libcrypto.so`) elige el de conscrypt; `arm64/libcrypto.so` el del APK. Sin `/`, basename exacto, como siempre. La ruta es **estable entre arranques** (a diferencia de `0xADDR`), así que funciona pre-armado. Mira las rutas con `inspector_modules`. El mismo selector vale en `native-find --module`, `native-read` (`ruta/parcial.so+0xOFF`) y `state watch-native`.
+- **Atrapar los dos (`--all` / `allModules`).** Si el símbolo, patrón u offset casa en **varios** módulos, `--all` engancha en **todos** (una ranura de las 8 por cada módulo) en vez de rechazar por ambiguo. El `where` de cada disparo dice en qué `.so` cayó (`libcrypto.so+0xOFF`), así distingues cuál se ejecutó. Útil cuando no sabes de antemano cuál usa la app, o quieres ver ambos.
+
+La regla de casado (`moduleMatches`) es pura y está en `agent/test/nativehookspec_test.cpp` (y su gemela Kotlin para `native-read` en `NativeMemTest`).
 
 ## Ranuras y permiso
 

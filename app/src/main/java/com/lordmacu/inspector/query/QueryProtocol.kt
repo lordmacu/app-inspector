@@ -55,7 +55,7 @@ sealed interface QueryRequest {
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int) : MemoryQuery
     /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
-    data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String, val hw: Boolean = false) : MemoryQuery
+    data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String, val hw: Boolean = false, val all: Boolean = false) : MemoryQuery
     /** [id] = ranura 0..7, o -1 = todos. */
     data class NativeHookClear(val pkg: String, val id: Int) : MemoryQuery
     data class NativeHookList(val pkg: String) : MemoryQuery
@@ -169,10 +169,12 @@ object QueryProtocol {
     private val CLASS_RAW = Regex("^[A-Za-z0-9_.$%-]{1,300}$")
     // nombre ya decodificado: `com.x.Y`, `[I`, `[Ljava/lang/String;`, `[[Lcom.x.Y;`
     private val CLASS_NAME = Regex("^\\[{0,255}[A-Za-z0-9_.$;/]{1,200}$")
-    private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+-]{1,128}$")
-    private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
+    // El módulo acepta nombre de archivo (libcrypto.so) o una ruta parcial con `/` (conscrypt/lib64/libcrypto.so): el agente
+    // casa por basename si no trae `/`, o por sufijo de la ruta completa si lo trae (moduleMatches), estable entre arranques.
+    private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
+    private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+/-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
     private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
-    private val MODULE_NAME = Regex("^[A-Za-z0-9_.+-]{1,128}$")
+    private val MODULE_NAME = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
     // loc del gancho nativo: patrón hex (par, 1..64 bytes), dirección absoluta 0xADDR, u offset +0xOFF (hex implícito ok).
     // ...o un símbolo exportado (sym:NOMBRE, o NOMBRE si no es hex: SHA256_Init); el agente decide patrón o símbolo
     private val HOOK_LOC = Regex("^(0x[0-9a-fA-F]{1,16}|[+]0x[0-9a-fA-F]{1,16}|[+][0-9a-fA-F]{1,16}|[0-9a-fA-F]{2,128}|(sym:)?[A-Za-z_][A-Za-z0-9_.]{0,254})$")
@@ -560,11 +562,11 @@ object QueryProtocol {
         "list" -> if (p.size == 3) QueryRequest.NativeHookList(pkg) else null
         "clear" -> if (p.size == 4) (if (p[3] == "all") -1 else p[3].toIntOrNull()?.takeIf { it in 0..7 })?.let { QueryRequest.NativeHookClear(pkg, it) } else null
         "set" -> if (p.size < 5 || !MODULE_NAME.matches(p[3]) || !HOOK_LOC.matches(p[4])) null
-            else opts(p, 5, setOf("--dump", "--max-hits"), setOf("--hw"))?.let { o ->
+            else opts(p, 5, setOf("--dump", "--max-hits"), setOf("--hw", "--all"))?.let { o ->
                 val dump = o["--dump"]
                 val maxHits = num(o["--max-hits"], 1, 1, 65535)
                 if ((dump != null && !DUMP_SPEC.matches(dump)) || maxHits == null) null
-                else QueryRequest.NativeHookSet(pkg, p[3], p[4], maxHits, dump ?: "", "--hw" in o)
+                else QueryRequest.NativeHookSet(pkg, p[3], p[4], maxHits, dump ?: "", "--hw" in o, "--all" in o)
             }
         else -> null
     }

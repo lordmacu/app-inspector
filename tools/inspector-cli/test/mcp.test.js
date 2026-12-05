@@ -380,6 +380,13 @@ test('inspector_native_hook arma las líneas set/list/clear y valida los argumen
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', hw: true, dump: 'x24:32' } });
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10 --dump x24:32 --hw`);
+  // allModules: añade --all (tras --hw); y el módulo acepta ruta parcial con '/' para desambiguar dos del mismo nombre
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libcrypto.so', pattern: 'SHA256_Update', dump: 'x1:64,x2', allModules: true } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libcrypto.so SHA256_Update --dump x1:64,x2 --all`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'conscrypt/lib64/libcrypto.so', pattern: 'SHA256_Update', dump: 'x1:64,x2' } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set conscrypt/lib64/libcrypto.so SHA256_Update --dump x1:64,x2`);
+  await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'set', module: 'libfoo.so', pattern: '+0x10', hw: true, allModules: true } });
+  assert.equal(srv.lines.at(-1), `native-hook ${PKG} set libfoo.so +0x10 --hw --all`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'list' } });
   assert.equal(srv.lines.at(-1), `native-hook ${PKG} list`);
   await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'clear', id: 'all' } });
