@@ -20,7 +20,9 @@
 
 #include "bpmux.h"
 #include "budget.h"
+#include "capstack.h"
 #include "dexscan.h"
+#include "lines.h"
 #include "fieldcache.h"
 #include "emitter.h"
 #include "hookspec.h"
@@ -1520,6 +1522,39 @@ uint8_t writeCopy(Ctx& c, std::vector<uint8_t>& f, WireWriter& w, const char* st
   return flags;
 }
 
+FrameCache gFrameCache(kFrameCacheCap);
+
+// Texto de la pila Java (16 marcos desde el 1, un marco por linea). Cualquier error JVMTI -> menos marcos o "" (nunca falla).
+std::string captureStackText(Ctx& c) {
+  jvmtiFrameInfo fr[kStackFrames];
+  jint n = 0;
+  if (c.ti->GetStackTrace(c.th, 1, kStackFrames, fr, &n) != JVMTI_ERROR_NONE || n <= 0) return "";
+  std::vector<std::string> lines;
+  for (jint i = 0; i < n; i++) {
+    jmethodID m = fr[i].method;
+    std::string head = gFrameCache.get(reinterpret_cast<uintptr_t>(m), [&] {
+      std::string cls, name, sig;
+      jclass dc = nullptr;
+      char *cs = nullptr, *nm = nullptr, *ms = nullptr;
+      if (c.ti->GetMethodDeclaringClass(m, &dc) == JVMTI_ERROR_NONE && dc &&
+          c.ti->GetClassSignature(dc, &cs, nullptr) == JVMTI_ERROR_NONE && cs)
+        cls = cs;
+      if (c.ti->GetMethodName(m, &nm, &ms, nullptr) == JVMTI_ERROR_NONE) {
+        if (nm) name = nm;
+        if (ms) sig = ms;
+      }
+      if (cs) c.ti->Deallocate(reinterpret_cast<unsigned char*>(cs));
+      if (nm) c.ti->Deallocate(reinterpret_cast<unsigned char*>(nm));
+      if (ms) c.ti->Deallocate(reinterpret_cast<unsigned char*>(ms));
+      if (dc) c.jni->DeleteLocalRef(dc);
+      std::string t = frameText(cls, name, sig, 0);
+      return t.substr(0, t.rfind('|'));  // sin la linea: depende de la posicion, no del metodo
+    });
+    lines.push_back(head + "|" + std::to_string(lineOfLocation(c.ti, m, fr[i].location)));
+  }
+  return joinFrames(lines);
+}
+
 // Disparo de un gancho capture (entrada o un return*, con pasos; sp = la especificacion vigente): presupuesto de bytes ->
 // ficha -> lugar -> copia (un solo tiempo `ms` para todo el disparo) -> HOOK por el ring de ganchos con
 // [INT omitidas, INT recortadas, STRING firma, BYTES copia...]. Lo que no se copia suma omitidas (nunca en silencio).
@@ -1559,7 +1594,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   HookFrameBusy frameBusy;
   // Una reserva por disparo (el bufer del hilo se reutiliza): las copias llenas + el mayor value que se escribe antes de
   // deshacerse (a lo sumo uno a la vez). Asi WireWriter no realoca en medio del recorrido.
-  f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes));
+  f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes) + (o.noStack ? 0 : 4096));
   WireWriter w(f);
   // `now` sirve de marca de tiempo y de cobro: en el emulador (HPET) cada lectura del reloj cuesta ~10-30 us.
   w.begin(MSG_HOOK); w.u64(now); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
@@ -1576,7 +1611,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   char step[8];
   auto unreadable = [](WireWriter& rw) { rw.valueUnreadable(); };
   auto one = [&](const char* name, uint8_t depth, bool isRefRoot, jobject ref, auto&& root) {
-    if (nv >= 3 + kMaxCopies) { if (ref) c.jni->DeleteLocalRef(ref); return; }
+    if (nv >= 3 + copyLimit(kMaxCopies, o.noStack)) { if (ref) c.jni->DeleteLocalRef(ref); return; }  // hueco libre para "stack"
     flags |= writeCopy(c, f, w, name, depth, o, deadline, isRefRoot, ref, root, lastBytes);
     nv++;
   };
@@ -1622,6 +1657,12 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
         break;
       }
     }
+  }
+  if (!o.noStack) {  // copia "stack" al final (el hueco ya estaba reservado)
+    std::string st = captureStackText(c);
+    flags |= writeCopy(c, f, w, "stack", 0, o, deadline, false, nullptr,
+                       [&](WireWriter& rw) { rw.valueString(st, c.maxStr); }, lastBytes);
+    nv++;
   }
   f[nAt] = nv;
   uint32_t truncated = flags ? cnt.truncated.fetch_add(1, std::memory_order_relaxed) + 1

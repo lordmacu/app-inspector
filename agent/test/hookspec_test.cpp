@@ -250,6 +250,16 @@ TEST_CASE("capture: pasos de copia, firma * y opciones") {
   CHECK(h.capture == nullptr);
 }
 
+TEST_CASE("capture: opcion nostack apaga la pila; sin ella queda encendida; nostack=1 es error") {
+  HookSpec h{};
+  std::string err;
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|this*1||nodos=1,nostack", h, err), err);
+  CHECK(h.capture->noStack);
+  REQUIRE_MESSAGE(parseHookLine("Lx/A;|m|*|capture|cap.m|this*1||nodos=1", h, err), err);
+  CHECK_FALSE(h.capture->noStack);
+  CHECK_FALSE(parseHookLine("Lx/A;|m|*|capture|cap.m|this*1||nostack=1", h, err));
+}
+
 TEST_CASE("dos lineas capture del mismo metodo con otros pasos u opciones tienen la misma identidad (clase, metodo, firma)") {
   HookSpec a{}, b{};
   std::string err;

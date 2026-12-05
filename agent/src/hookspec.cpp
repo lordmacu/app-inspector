@@ -190,6 +190,7 @@ bool captureOptions(std::string_view col, CaptureOpts& o, std::string& err) {
   if (col.empty()) { err = "8.a columna vacia"; return false; }  // sin opciones, 7 columnas
   for (std::string_view t : split(col, ',')) {
     if (t == "off") { o.off = true; continue; }
+    if (t == "nostack") { o.noStack = true; continue; }
     size_t eq = t.find('=');
     std::string_view k = t.substr(0, eq);
     uint32_t v = 0;

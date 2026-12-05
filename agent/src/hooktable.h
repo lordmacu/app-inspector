@@ -157,9 +157,10 @@ struct CaptureOpts {
   uint32_t bytes = 16384;
   uint16_t ms = 2, perSec = 1000, burst = 1000;  // porSeg/rafaga: solo freno de un metodo caliente; el limite real es ByteBudget (ratelimit.h)
   bool off = false;
+  bool noStack = false;  // nostack: sin la copia "stack" (16 marcos de llamadores)
   bool operator==(const CaptureOpts& o) const {
     return nodes == o.nodes && fields == o.fields && elems == o.elems && bytes == o.bytes && ms == o.ms &&
-           perSec == o.perSec && burst == o.burst && off == o.off;
+           perSec == o.perSec && burst == o.burst && off == o.off && noStack == o.noStack;
   }
 };
 // Categoria de las capturas y firma "todas las sobrecargas" (solo en esa categoria).
