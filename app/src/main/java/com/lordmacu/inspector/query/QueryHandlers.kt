@@ -561,7 +561,7 @@ open class QueryHandlers(
             live -> "guardada; el agente no respondió a tiempo (se aplica al relanzar la app)"
             else -> "guardada (se aplica al relanzar la app)"
         }
-        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(applied)},\"watchId\":${r?.watchId ?: "null"},\"status\":${Json.quote(status)}}"
+        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(applied)},\"watchId\":${r?.watchId ?: "null"},\"status\":${Json.quote(status)},\"outOfLimit\":0}"  // outOfLimit: siempre 0, se conserva porque el contrato solo crece
     }
 
     open fun state(req: QueryRequest.StateQuery): ByteArray {
