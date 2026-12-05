@@ -92,6 +92,8 @@ class SessionController(
     private val perfOn: () -> Result<Unit> = { Result.success(Unit) },
     /** `perf off` del daemon: devuelve perf_event_paranoid al quitar el último watchpoint de hardware nativo. */
     private val perfOff: () -> Result<Unit> = { Result.success(Unit) },
+    /** `perf on` fijado (native-hook --hw): para los ganchos nativos hw pre-armados, que arrancan antes de poder pedirlo en vivo. */
+    private val pinPerf: () -> Result<Unit> = { Result.success(Unit) },
     /** Espera base entre reenvíos del HOOKS_ADD de los presets mientras queden pendientes (inyectable en tests). */
     private val fwRefreshMs: Long = 2_000,
 ) {
@@ -239,7 +241,8 @@ class SessionController(
             val ivOn = runCatching { allowIntervene(pkg) }.getOrDefault(false)
             synchronized(lock) { ivAllow[pkg] = ivOn }
             // Pre-armados: solo con "Permitir intervenir" (el agente los re-enfuerza); si no, quedan guardados sin armar.
-            val nhookLines = if (ivOn) runCatching { nativeHookConfigs(pkg).mapNotNull { it.cfgLine() } }.getOrDefault(emptyList()) else emptyList()
+            val nhookCfgs = if (ivOn) runCatching { nativeHookConfigs(pkg).filter { it.cfgLine() != null } }.getOrDefault(emptyList()) else emptyList()
+            val nhookLines = nhookCfgs.mapNotNull { it.cfgLine() }
             // Los bp van con el método ya resuelto a nombres del dex (como las capturas); el id de cada uno lo deriva el agente de su índice.
             val prearmBps = LinkedHashMap<Int, BreakpointSpec>()
             val bpLines = if (!ivOn) emptyList() else runCatching { bpConfigs(pkg) }.getOrDefault(emptyList()).mapNotNull { b ->
@@ -248,13 +251,17 @@ class SessionController(
                 }
                 b.cfgLine(m)?.also { prearmBps[BpConfig.prearmId(prearmBps.size)] = b.spec(m) }
             }
+            var cfgSent = false  // sin cfg (pasa de MAX_CFG_BYTES) el agente no arma nada: no se adoptan bp fantasma
             if (reconnectPid == null) {
                 // Archivo de arranque (ganchos de pantalla y filtros ya traducidos): viaja en el pedido al daemon.
                 val cfg = LaunchConfigWriter.text(plan.lines + capLines + fwPlan.lines + returnLines, tr.filters, allowIntervene = ivOn, allowCall = allowCall(pkg), watches = stateLines, frameworks = stCfg.frameworks, nativeHooks = nhookLines, breakpoints = bpLines)?.takeIf {
                     (it.toByteArray(Charsets.UTF_8).size <= InspectorDaemon.MAX_CFG_BYTES).also { ok ->
-                        if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar"
+                        if (!ok) notices += "El archivo de arranque pasa de 256 KiB: los ganchos de androidx se piden al conectar; los ganchos nativos y puntos de parada pre-armados no se armaron"
                     }
                 }
+                cfgSent = cfg != null
+                // Un gancho hw pre-armado necesita perf_event_paranoid bajo antes de que arranque la app.
+                if (cfgSent && nhookCfgs.any { it.hw }) pinPerf().onFailure { notices += "No se pudo bajar perf_event_paranoid para los ganchos nativos hw pre-armados (${it.message})" }
                 pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls, traceMain, memCap).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
@@ -498,7 +505,7 @@ class SessionController(
                     storeFor?.let { sf ->
                         // Una sesión nueva empieza sin reglas: el repositorio es por sesión (y por conexión: usa este rpc).
                         val repo = InterventionRepo(rpc, sf(pkg), s.sessionId, { synchronized(lock) { ivAllow[pkg] } == true }, { rpc.caps }, clock)
-                        if (reconnectPid == null) repo.adoptPrearmed(prearmBps)  // al reconectar el agente no recibió cfg
+                        if (reconnectPid == null && cfgSent) repo.adoptPrearmed(prearmBps)  // al reconectar el agente no recibió cfg
                         val early = synchronized(lock) {
                             if (gens[pkg] != gen) emptyList() else { ivRepos[pkg] = repo; earlyIv.toList().also { earlyIv.clear() } }
                         }

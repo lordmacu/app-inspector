@@ -605,6 +605,28 @@ class SessionControllerTest {
         assertFalse(cfgs[0]?.contains("bp ") ?: false)
     }
 
+    @Test fun prearmedHwNativeHookPinsPerfBeforeLaunchAndFailureAddsNotice() = runBlocking {
+        val calls = Collections.synchronizedList(ArrayList<String>())
+        fun ctl(iv: Boolean, dump: String, pin: () -> Result<Unit>) = SessionController(
+            scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) },
+            { _, _, _, _, _, _, _, _ -> calls += "launch"; Result.success(5) }, { FakeLink(emptyList()) }, probe = { _, _ -> true },
+            allowIntervene = { iv }, pinPerf = { calls += "pin"; pin() },
+            nativeHookConfigs = { listOf(com.lordmacu.inspector.memory.NativeHookConfig("libc.so", "open", dump, hw = true)) },
+        )
+        ctl(true, "") { Result.success(Unit) }.let { c -> c.launch("com.hw1", false); awaitState(c, "com.hw1", SessionState.DISCONNECTED) }
+        assertEquals(listOf("pin", "launch"), calls.toList())
+        calls.clear()
+        val s = ctl(true, "") { Result.failure(java.io.IOException("daemon caído")) }.let { c -> c.launch("com.hw2", false); awaitState(c, "com.hw2", SessionState.DISCONNECTED) }
+        assertTrue(s.notice.orEmpty(), s.notice.orEmpty().contains("perf_event_paranoid"))
+        calls.clear()
+        ctl(false, "") { Result.success(Unit) }.let { c -> c.launch("com.hw3", false); awaitState(c, "com.hw3", SessionState.DISCONNECTED) }
+        assertEquals(listOf("launch"), calls.toList())  // sin "Permitir intervenir" no hay nhook que fijar
+        calls.clear()
+        val big = ctl(true, "x".repeat(300_000)) { Result.success(Unit) }.let { c -> c.launch("com.hw4", false); awaitState(c, "com.hw4", SessionState.DISCONNECTED) }
+        assertEquals(listOf("launch"), calls.toList())  // cfg demasiado grande: nada pre-armado
+        assertTrue(big.notice.orEmpty(), big.notice.orEmpty().contains("no se armaron"))
+    }
+
     @Test fun liveStateWatchNowReturnsStatus() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = stateController(ReplyingLink(1 or 256 or 512, sent), emptyList())
