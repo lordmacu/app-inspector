@@ -101,6 +101,9 @@ function Fase3 {
     Write-Host "dir de fx_estado: $dir"
     $res['(1) direccion de fx_estado logueada'] = ($null -ne $dir)
     $r = Show "state watch-native $dir 4 $mode" (Ctl (@('state', $pkg, 'watch-native', $dir, '4') + $mode.Split(' ')))
+    # desde ya: aunque quede solo guardada (applied relaunch), el finally la quita; si no, se reaplica en cada lanzamiento
+    # (y una --hw guardada mantiene perf_event_paranoid bajo para siempre)
+    if ($dir) { $script:NativeId = $dir }
     $res['(2) watch-native aceptado'] = ($r -notmatch '^err' -and $r -match '"status":"instalada"')
     $res['(2) vigilancia nativa armada'] = (WaitWatchesInstalled 1 30)
     & $adb -s $script:Serial logcat -c | Out-Null
@@ -111,14 +114,14 @@ function Fase3 {
     $wl = @($live.watches) | Where-Object { $_.id -eq $dir } | Select-Object -First 1  # la nativa (puede haber otras guardadas)
     $o = if ($wl) { @($wl.objects) | Select-Object -First 1 } else { $null }
     Write-Host ("live: " + ($o | ConvertTo-Json -Compress))
-    $script:NativeId = if ($wl) { $wl.id } else { $null }
+    if ($wl) { $script:NativeId = $wl.id }
     $res['(3) valor final 32000000 (50 en LE)'] = ($null -ne $o -and "$($o.value)".Trim('"') -eq '32000000')
     $res['(3) cambios >= 40'] = ($null -ne $o -and [long]$o.changes -ge 40)
     $h = Json (Show 'state-history' (Ctl @('state-history', $pkg, 'live', $script:NativeId)))
     $rows = @($h.rows)
     $res['(3) filas con diff'] = ($rows.Count -ge 40 -and @($rows | Where-Object { $_.diff }).Count -ge 40)
     if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+$' }).Count -ge 40) }
-    if ($hw -and $script:NativeId) {
+    if ($hw -and $wl) {
         # perf baja con la primera vigilancia --hw y vuelve a su valor al quitar la última
         $res['(4) perf_event_paranoid en -1 con la vigilancia --hw'] = ((Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim() -eq '-1')
         $u = Show 'state unwatch' (Ctl @('state', $pkg, 'unwatch', $script:NativeId))
