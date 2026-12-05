@@ -95,6 +95,7 @@ Cada app tiene sus propias puertas en el Inspector:
   inspector_capture({ pkg, action:"list", method:"java.security.MessageDigest.digest" })
   inspector_capture({ pkg, action:"get", id:<id> })   // copies[].step == "arg0" = los bytes en claro
   ```
+  En `get`, cada `byte[]` (`{bytes,len,totalLen,truncated}`) trae además `bytesKind` (`x509`, `json`, `utf8`, `hex`, `base64`, `protobuf`, `binary`, `unknown`) y `view` (≤ 512 caracteres: CN del certificado, JSON/texto, decodificado de hex/base64, campos protobuf); `bytes` no cambia. Un buffer `truncated:true` nunca sale como `x509`/`json`/`protobuf`; se anotan hasta 8 por respuesta.
 - **`inspector_native_hook` e `inspector_breakpoint` también se pre-arman** (con "Permitir intervenir"). Un `set` sin sesión viva queda guardado (`applied:"relaunch"`, `id:null`) y se arma en cada `inspector_launch`. El gancho nativo queda puesto antes de que la app use la lib (VMInit, al volver `loadLibrary` o por sondeo). El punto de parada se pone en VMInit o al prepararse su clase, con ids desde 65535 hacia abajo. Un hilo que se detuvo antes de que conectara la PC aparece en `list`/`wait` y se suelta con `resume`. Lo guardado se repite en cada lanzamiento hasta borrarlo (`inspector_native_hook` `clear` con `id:"all"`, `inspector_breakpoint` `clear` con `all:true`). Detalle: [`hooks-nativos.md` → Pre-armar](hooks-nativos.md#pre-armar-antes-de-lanzar) y [cli-referencia.md → bp](cli-referencia.md#bp-puntos-de-parada).
   ```
   inspector_permission({ pkg, permission:"intervene", on:true })

@@ -8,6 +8,7 @@ const NHOOK_OFF = '[+](?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})';
 const NHOOK_ITEM = `(?:${NHOOK_REG}(?::[0-9]{1,4})?|${NHOOK_REG}(?:${NHOOK_OFF})?(?:(?:->|=>)${NHOOK_OFF}){1,4}:[1-9][0-9]{0,3}|${NHOOK_REG}${NHOOK_OFF}:[1-9][0-9]{0,3})`;
 const NHOOK_DUMP = new RegExp(`^${NHOOK_ITEM}(?:,${NHOOK_ITEM})*$`);
 import path from 'node:path';
+import { annotateBytes } from './render.js';
 import os from 'node:os';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
@@ -359,7 +360,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
           }
           return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off }));
         }
-        if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session)));
+        if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateBytes);
         return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));
       }),
     def('inspector_screen', 'Pantalla actual',
