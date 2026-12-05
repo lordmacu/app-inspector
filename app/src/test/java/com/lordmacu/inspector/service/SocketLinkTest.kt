@@ -63,6 +63,25 @@ class SocketLinkTest {
         assertTrue("adelanto=${maxAhead.get()}", maxAhead.get() <= 260)
     }
 
+    /** Con mensajes grandes el búfer lo acota el tope de bytes, no los 256 mensajes. */
+    @Test fun bigMessagesAreBoundedByBytesNotCount() = runBlocking {
+        val collected = AtomicLong(0)
+        val maxAhead = AtomicLong(0)
+        val reads = AtomicLong(0)
+        val big = AgentMessage.Hook(1, 1, 1, 1, 0, listOf(com.lordmacu.inspector.wire.WireValue.Bytes(ByteArray(256 * 1024), false, 256 * 1024)))
+        val src = object : AgentSource {
+            override fun send(frame: ByteArray) {}
+            override fun messages(): Sequence<AgentMessage> = generateSequence { maxAhead.accumulateAndGet(reads.incrementAndGet() - collected.get(), ::maxOf); big }
+            override fun close() {}
+        }
+        SocketLink(src, maxBytes = 1 shl 20).messages().take(40).collect {
+            collected.incrementAndGet()
+            delay(2)  // colector lento: el lector se adelanta todo lo que le deje el búfer
+        }
+        // 1 MiB / ~256 KiB = 3 en el búfer + el que espera sitio + el que el colector tiene en la mano
+        assertTrue("adelanto=${maxAhead.get()}", maxAhead.get() <= 6)
+    }
+
     @Test fun cancelWhileReaderBlockedInTrySendBlocking() = runBlocking {
         val src = FakeSource()
         val first = CompletableDeferred<Unit>()
