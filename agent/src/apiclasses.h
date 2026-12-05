@@ -16,7 +16,7 @@ constexpr int ACC_PUBLIC = 0x0001, ACC_BRIDGE = 0x0040, ACC_NATIVE = 0x0100, ACC
 constexpr int ACC_UNARMABLE = ACC_NATIVE | ACC_ABSTRACT | ACC_BRIDGE | ACC_SYNTHETIC;
 
 // Modos de enumeración de clases.
-enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1 };
+enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2 };
 
 // Qué enumerar: un modo, un ámbito, una ventana de paginación por índice de clase.
 struct ClassSpec {

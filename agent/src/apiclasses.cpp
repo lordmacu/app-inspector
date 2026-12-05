@@ -69,8 +69,8 @@ void methodsReturning(jvmtiEnv* ti, jclass k, const std::string& ret, std::vecto
 }
 
 // La interfaz por nombre con puntos: exacta por firma (Lokhttp3/Interceptor;) o, si el shading la reubicó, por sufijo
-// del nombre simple (/Interceptor;), solo si es interfaz y preferiendo la del loader de la app. Devuelve una de las clases de ks.
-jclass resolveInterface(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n, const std::string& dotted) {
+// del nombre simple (/Interceptor;), solo si es interfaz (onlyIface; --assignable-to acepta cualquier clase) y preferiendo la del loader de la app. Devuelve una de las clases de ks.
+jclass resolveInterface(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n, const std::string& dotted, bool onlyIface = true) {
   std::string want = "L";
   for (char ch : dotted) want += (ch == '.' ? '/' : ch);
   want += ';';
@@ -82,7 +82,7 @@ jclass resolveInterface(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint
     if (s == want) return ks[i];
     if (suffApp || s.size() < suffix.size() || s.compare(s.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
     jint mods = 0;
-    if (ti->GetClassModifiers(ks[i], &mods) != JVMTI_ERROR_NONE || !(mods & 0x0200)) continue;  // ACC_INTERFACE
+    if (ti->GetClassModifiers(ks[i], &mods) != JVMTI_ERROR_NONE || (onlyIface && !(mods & 0x0200))) continue;  // ACC_INTERFACE
     bool inApp = false;
     if (app) {
       jobject ld = nullptr;
@@ -109,10 +109,10 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return;
 
-  jobject app = spec.inApp || spec.mode == MODE_IMPLEMENTS ? appLoader(ti, jni) : nullptr;
+  jobject app = spec.inApp || spec.mode != MODE_RETURNS ? appLoader(ti, jni) : nullptr;
   jobject ifaceG = nullptr;
-  if (spec.mode == MODE_IMPLEMENTS) {
-    jclass local = resolveInterface(ti, jni, app, ks, n, spec.name);
+  if (spec.mode != MODE_RETURNS) {
+    jclass local = resolveInterface(ti, jni, app, ks, n, spec.name, spec.mode == MODE_IMPLEMENTS);
     if (local) ifaceG = jni->NewGlobalRef(local);
   }
   auto iface = reinterpret_cast<jclass>(ifaceG);
@@ -132,7 +132,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     std::vector<std::pair<std::string, std::string>> methods;
     bool keep = false;
     if (!skip) {
-      if (spec.mode == MODE_IMPLEMENTS)
+      if (spec.mode != MODE_RETURNS)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {
         methodsReturning(ti, k, spec.retSig, methods);
@@ -178,7 +178,7 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   spec.inApp = c.all != 0;
   spec.from = static_cast<int>(std::min<uint32_t>(c.from, 0x7fffffff));
   spec.limit = std::clamp<int>(c.max ? static_cast<int>(c.max) : 200, 1, 500);
-  if (spec.mode == MODE_IMPLEMENTS)
+  if (spec.mode != MODE_RETURNS)
     spec.name = c.classSig;
   else
     spec.retSig = c.classSig;

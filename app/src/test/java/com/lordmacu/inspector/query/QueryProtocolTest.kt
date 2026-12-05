@@ -29,6 +29,8 @@ class QueryProtocolTest {
     @Test fun parsesClasses() {
         assertEquals(QueryRequest.Classes("com.x", "okhttp3.Interceptor", null, false, 0, 200), QueryProtocol.parse("classes com.x --implements okhttp3.Interceptor"))
         assertEquals(QueryRequest.Classes("com.x", null, "[B", true, 5, 50), QueryProtocol.parse("classes com.x --returns [B --in-app --from 5 --max 50"))
+        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, "android.app.Activity"), QueryProtocol.parse("classes com.x --assignable-to android.app.Activity --in-app"))
+        assertTrue(QueryProtocol.parse("classes com.x --assignable-to a.B --implements a.C") is QueryRequest.Invalid)
         assertTrue(QueryProtocol.parse("classes com.x") is QueryRequest.Invalid)                             // ni implements ni returns
         assertTrue(QueryProtocol.parse("classes com.x --implements a.B --returns [B") is QueryRequest.Invalid) // ambos
         assertNull(QueryProtocol.parse("classes com.x --implements a.B --max abc"))                           // --max no numérico → rechazo

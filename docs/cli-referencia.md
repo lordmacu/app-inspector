@@ -535,6 +535,7 @@ Leer y buscar en la memoria de cualquier `.so` del proceso (solo lectura). Detal
 modules <pkg>                                              # .so cargados: name, base, size, path
 native-read <pkg> <módulo+0xOFF | 0xADDR> <len>            # leer bytes (len 1..65536)
 native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n]   # buscar hex/texto (1..256 B)
+classes <pkg> --assignable-to <clase|interfaz> [--in-app] [--from n] [--max n]   # clases cargadas asignables (subclases transitivas, sin la propia); alternativas excluyentes: --implements <interfaz> | --returns <retorno JNI>
 ```
 
 En `native-read` y `native-find --module`, el `<módulo>` es el basename (`libfoo.so`) o una **ruta parcial con `/`** (`conscrypt/lib64/libcrypto.so`) para desambiguar dos del mismo nombre; con `/` casa por sufijo de la ruta completa (que ves en `modules`).

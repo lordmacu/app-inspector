@@ -136,6 +136,7 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, `inspector_help`, `i
 | `inspector_modules` | Módulos nativos (`.so`) cargados en el proceso: `{name, base, size, path}`. Resuelve la base para `native_read`. | `pkg` |
 | `inspector_native_read` | Lee bytes crudos (1-4096: hex y ascii deben caber en la respuesta de 24 KB) de la memoria nativa por `address` (`0xADDR`) o `module`+`offset` (hex). `module` = basename o ruta parcial con `/` (desambigua dos del mismo nombre). Solo si todo el rango está en una región mapeada legible; si no, error. Devuelve `{address, module, hex, ascii}`. | `address` o `module`+`offset`, `length` (1-4096) |
 | `inspector_native_find` | Busca un patrón (hex, o texto con `text:true`) en la memoria legible; acota con `module` (basename o ruta parcial con `/`). Devuelve hits con ~16 B de contexto. Topes: patrón 1-256 B, 512 MiB, 15 s. | `pattern`, `text`, `module`, `max` |
+| `inspector_classes` | Lista clases cargadas por `implements` (interfaz), `returns` (retorno JNI) o `assignableTo` (clase o interfaz: subclases transitivas, p. ej. `android.app.Activity`); exactamente uno; `inApp` limita al classloader de la app. |
 | `inspector_summary` | Resumen de una sesión: qué pasó, hilos, red y excepciones. | `session` |
 
 ### Acción

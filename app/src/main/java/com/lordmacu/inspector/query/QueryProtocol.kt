@@ -57,8 +57,8 @@ sealed interface QueryRequest {
     data class NativeRead(val pkg: String, val spec: String, val len: Int) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int) : MemoryQuery
-    /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
-    data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int) : MemoryQuery
+    /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
+    data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int, val assignableTo: String? = null) : MemoryQuery
     /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
     data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String, val hw: Boolean = false, val all: Boolean = false) : MemoryQuery
     /** [id] = ranura 0..7, o -1 = todos. */
@@ -292,14 +292,14 @@ object QueryProtocol {
             }
         }
         // classes <pkg> (--implements <interfaz> | --returns <retorno JNI, p. ej. [B>) [--in-app] [--from n] [--max n]
-        "classes" -> opts(p, 2, setOf("--implements", "--returns", "--from", "--max"), setOf("--in-app"))?.let { o ->
-            val impl = o["--implements"]; val ret = o["--returns"]
+        "classes" -> opts(p, 2, setOf("--implements", "--returns", "--assignable-to", "--from", "--max"), setOf("--in-app"))?.let { o ->
+            val impl = o["--implements"]; val ret = o["--returns"]; val asg = o["--assignable-to"]
             val from = num(o["--from"], 0, 0, 1_000_000)
             val max = num(o["--max"], 200, 1, 500)
             when {
                 from == null || max == null -> null
-                (impl == null) == (ret == null) -> QueryRequest.Invalid("Da exactamente uno: --implements <interfaz> o --returns <retorno JNI, p. ej. [B>")
-                else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max)
+                listOfNotNull(impl, ret, asg).size != 1 -> QueryRequest.Invalid("Da exactamente uno: --implements <interfaz>, --assignable-to <clase o interfaz> o --returns <retorno JNI, p. ej. [B>")
+                else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max, asg)
             }
         }
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }

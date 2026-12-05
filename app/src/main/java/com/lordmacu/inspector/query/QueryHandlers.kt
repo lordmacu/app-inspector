@@ -832,8 +832,8 @@ open class QueryHandlers(
         }
         is QueryRequest.Classes -> {
             val (repo, sid) = memoryRepo(req.pkg)
-            val mode = if (req.implements != null) 0 else 1
-            val query = req.implements ?: req.returns!!
+            val mode = if (req.implements != null) 0 else if (req.assignableTo != null) 2 else 1
+            val query = req.implements ?: req.assignableTo ?: req.returns!!
             val r = mem { repo.classes(mode, query, req.inApp, req.from, req.max) }
             NativeMem.classesJson(sid, r)
         }
