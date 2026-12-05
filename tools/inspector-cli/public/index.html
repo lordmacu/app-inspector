@@ -142,12 +142,22 @@ async function postAct(path, params) { // POST con la cabecera anti-CSRF; lanza 
 }
 
 // ---- barra superior ----
+// el MCP puede cambiar de dispositivo (inspector_device use): la sesión, el cursor de traza y las cachés eran del viejo
+function syncSerial(serial) {
+  if (!serial || serial === S.serial) return;
+  const changed = S.serial !== undefined;
+  S.serial = serial;
+  if (!changed) return;
+  S.pkg = ''; S.sess = 'live'; S._appsKey = ''; S.rendered = null; S.apps = [];
+  resetStreams(); view.innerHTML = ''; loadSessions();
+}
 async function pollTop() {
   try {
     const j = await api('/api/apps');
     S.apps = j.apps || [];
     // el flag `live` del Inspector queda obsoleto (marca vivas apps muertas): la verdad la da adb
     try { S.device = await api(`/api/device?pkgs=${encodeURIComponent(S.apps.map((a) => a.pkg).join(','))}`); } catch { S.device = { foreground: '', alive: {} }; }
+    syncSerial(S.device.serial);
     const liveOf = (a) => (a.pkg in S.device.alive ? S.device.alive[a.pkg] : a.live);
     document.getElementById('dot').classList.add('ok');
     document.getElementById('conn').textContent = 'conectado';

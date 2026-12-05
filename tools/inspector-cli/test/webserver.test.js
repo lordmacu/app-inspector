@@ -316,3 +316,32 @@ test('pestaña Estado: con más páginas pendientes no se refresca solo y ofrece
   assert.ok(!r.urls.some((u) => u.startsWith('/api/state/history?')), r.urls.join('\n'));
   assert.match(r.out, /class="stmore" data-k="com\.x\.S\.t\|1"/);
 });
+
+test('/api/device incluye el serial vigente y la página reinicia sesión y cachés al cambiar de dispositivo', async () => {
+  const fake = await startFakeServer();
+  const adb = makeFakeAdb(fake.port);
+  const prev = process.env.ADB_PATH;
+  process.env.ADB_PATH = adb.path;
+  let cur = 'wsa';
+  const web = await startWeb({ getSerial: async () => cur, verify: false });
+  try {
+    const dev = async () => (await (await fetch(`http://127.0.0.1:${web.port}/api/device`)).json()).serial;
+    assert.equal(await dev(), 'wsa');
+    cur = 'wsb';
+    assert.equal(await dev(), 'wsb');
+  } finally { await web.close(); await close(); await fake.close(); process.env.ADB_PATH = prev; }
+
+  const { readFileSync } = await import('node:fs');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const src = /function syncSerial\(serial\) \{[\s\S]*?\n\}/.exec(html)[0];
+  const calls = [];
+  const S = { sess: '7', pkg: 'a.b', traceSeq: 99 };
+  const view = { innerHTML: 'x' };
+  const sync = new Function('S', 'view', 'resetStreams', 'loadSessions', `${src}; return syncSerial;`)(S, view, () => calls.push('reset'), () => calls.push('sessions'));
+  sync('wsa'); // primera vez: solo lo recuerda
+  assert.deepEqual([S.sess, S.pkg, calls.length], ['7', 'a.b', 0]);
+  sync('wsa');
+  assert.equal(calls.length, 0);
+  sync('wsb'); // cambió el dispositivo
+  assert.deepEqual([S.sess, S.pkg, view.innerHTML, calls], ['live', '', '', ['reset', 'sessions']]);
+});

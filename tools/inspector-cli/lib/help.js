@@ -38,6 +38,24 @@ export async function readTopic(name, topics = TOPICS) {
   return lines.slice(start, end < 0 ? undefined : end).join('\n').trimEnd();
 }
 
+/** Títulos `## ` de un texto (los de un bloque de código no cuentan porque los docs no los usan). */
+export const sectionTitles = (text) => text.split('\n').filter((l) => l.startsWith('## ')).map((l) => l.slice(3));
+
+/** Devuelve solo la sección `## ` pedida: por número inicial ("0" casa `## 0. …`) o por prefijo del título (sin distinguir mayúsculas). */
+export function pickSection(text, section) {
+  const lines = text.split('\n');
+  const want = String(section).trim().toLowerCase();
+  const heads = lines.map((l, i) => [l, i]).filter(([l]) => l.startsWith('## '));
+  const found = heads.find(([l]) => {
+    const title = l.slice(3).toLowerCase();
+    const num = /^(\d+)\./.exec(title)?.[1];
+    return (/^\d+$/.test(want) && num === want) || title.startsWith(want) || title.replace(/^\d+\.\s*/, '').startsWith(want);
+  });
+  if (!found) throw new InspectorError(`sección no encontrada: ${section}; secciones: ${heads.map(([l]) => l.slice(3)).join(' | ') || '(este tema no tiene secciones ##)'}`, 2);
+  const end = heads.find(([, i]) => i > found[1]);
+  return lines.slice(found[1], end ? end[1] : undefined).join('\n').trimEnd();
+}
+
 export const helpIndex = () => Object.entries(TOPICS).map(([k, t]) => `- ${k}: ${t.summary}`).join('\n');
 
 export const toolsCatalog = (defs) => defs.map((d) =>
@@ -51,5 +69,5 @@ No puede: trabajar sin root; ver TLS nativo (Cronet/BoringSSL) sin lanzar con na
 Respuestas: recortadas a ~24 KB (truncated:true); trace/events paginan con next → after.
 Panel web: si el usuario quiere verlo en el navegador, inspector_panel lo abre y da la URL (http://127.0.0.1:…); inspector_help panel da el detalle.
 Dispositivo: esta sesión habla con un solo dispositivo a la vez. inspector_device list muestra los conectados y el activo; inspector_device use <serial> cambia en caliente.
-Estado en vivo: inspector_state vigila campos (watch Clase.campo), contenedores (frameworks on: StateFlow/LiveData/Compose) y memoria nativa (watch-native) sin "Permitir intervenir"; current/history/search muestran valor actual, anterior → nuevo y dónde nació un valor. Para ver el arranque, vigila ANTES de inspector_launch. Antes de usarlo lee la receta: inspector_help estado-en-vivo, sección 0 (qué acción usar, cómo leer la respuesta y qué hacer ante cada error). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real.
-Ayuda: inspector_help sin tema da el índice; inspector_help estado da la situación actual del Inspector (dispositivo, solo lectura, apps y permisos; NO es el estado en vivo de la app: ese es el tema estado-en-vivo); inspector_help <tema> (flujo, permisos, limites, herramientas, red, memoria, api, intervenir, tls-nativo, hooks-nativos, memoria-nativa, memcap, estado-en-vivo) da el detalle.`;
+Estado en vivo: inspector_state vigila campos (watch Clase.campo), contenedores (frameworks on: StateFlow/LiveData/Compose) y memoria nativa (watch-native) sin "Permitir intervenir"; current/history/search muestran valor actual, anterior → nuevo y dónde nació un valor. Para ver el arranque, vigila ANTES de inspector_launch. Antes de usarlo lee la receta: inspector_help {topic:"estado-en-vivo", section:"0"} (qué acción usar, cómo leer la respuesta y qué hacer ante cada error). Con mapping, un escritor «(ambiguo)» es una lista de candidatos que incluye el real.
+Ayuda: inspector_help sin tema da el índice; inspector_help estado da la situación actual del Inspector (dispositivo, solo lectura, apps y permisos; NO es el estado en vivo de la app: ese es el tema estado-en-vivo); inspector_help <tema> [section] (los temas largos devuelven la lista sections y el comienzo: pide una con section, p. ej. "0" o el principio del título) (flujo, permisos, limites, herramientas, red, memoria, api, intervenir, tls-nativo, hooks-nativos, memoria-nativa, memcap, estado-en-vivo) da el detalle.`;

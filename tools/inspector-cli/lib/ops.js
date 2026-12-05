@@ -162,7 +162,9 @@ export const ops = {
     if (action === 'list') return line('net-capture-rule', pkg, 'list');
     if (action === 'clear') return line('net-capture-rule', pkg, 'clear', pattern === undefined ? undefined : encIv(pattern));
     if (!pattern) throw new InspectorError('net-capture-rule add necesita un patrón de URL', 2);
-    return line('net-capture-rule', pkg, encIv(pattern));
+    // un patrón exacto `list`/`clear` el servidor lo leería como el subcomando (clear borra TODAS las reglas): se codifica la primera letra (%6C/%63)
+    const p = encIv(pattern);
+    return line('net-capture-rule', pkg, p === 'list' || p === 'clear' ? '%' + p.charCodeAt(0).toString(16).toUpperCase() + p.slice(1) : p);
   },
   raw: (pkg, cmd, ...args) => {
     if (!/^[a-z][a-z0-9-]*$/.test(cmd ?? '')) throw new InspectorError(`comando no válido: ${cmd}`, 2);

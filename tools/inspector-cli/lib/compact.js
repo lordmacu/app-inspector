@@ -1,7 +1,7 @@
 export const LIMITS = { maxResponseBytes: 24 * 1024, maxText: 512, maxHeader: 4096, maxBody: 8 * 1024, traceDefault: 200, traceMax: 2000, uiNodes: 300, heapObjects: 50 };
 export const MARK = '…[recortado]';
 
-const DATA_KEYS = new Set(['chunk', 'data', 'base64']);
+const DATA_KEYS = new Set(['chunk', 'data', 'base64', 'hex', 'ascii']); // hex/ascii: native_read (length acotado en la herramienta)
 const size = (v) => Buffer.byteLength(JSON.stringify(v));
 
 // Recorta cada texto (maxBody si la clave habla de un cuerpo) y devuelve el valor nuevo; st.cut = algo se recortó.
@@ -17,8 +17,9 @@ function trim(v, key, st) {
     return v.slice(0, max) + MARK;
   }
   if (Array.isArray(v)) return v.map((x) => trim(x, key, st));
+  // el texto de inspector_help ({topic,text}) ya viene ajustado al tope total y no se clipa a maxText
   // el volcado nhook (hasta 16 KiB: registros + derefs) no se clipa a maxText: cortaría los escalares que siguen a un deref; manda el tope total
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, v.category === 'nhook' && k === 'text' && typeof x === 'string' ? x : trim(x, k, st)]));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, ((v.category === 'nhook' || typeof v.topic === 'string') && k === 'text' && typeof x === 'string') ? x : trim(x, k, st)]));
   return v;
 }
 
@@ -43,9 +44,17 @@ export function compact(result) {
     if (!b.owner || b.key === null) break;
     b.owner[b.key] = b.owner[b.key].slice(0, Math.floor(b.len / 2));
     if (isObj) r.truncated = true;
-    // `next` se pagina con --after <seq>: si recortamos la página, la siguiente empieza tras el último evento conservado
-    const last = b.owner[b.key].at(-1)?.seq;
-    if (typeof last === 'number' && 'next' in b.owner) b.owner.next = last;
+    // al recortar la página, el cursor pasa al último ítem conservado, solo con un campo de su misma unidad:
+    // next (trace/events/history = seq; capturas y red = id) y scannedTo de state search (= seq de la fila escaneada)
+    const o = b.owner, kept = o[b.key].at(-1);
+    const last = kept?.seq ?? kept?.id;
+    if ('truncated' in o) o.truncated = true;
+    if ('next' in o && typeof last === 'number') { o.next = last; if (typeof o.count === 'number') o.count = o[b.key].length; }
+    if ('scannedTo' in o) {
+      // heap-text: scannedTo cuenta objetos del heap y no equivale a ningún campo de los hits: no se puede reanudar tras recortar
+      if (typeof kept?.seq === 'number') o.scannedTo = kept.seq;
+      else { delete o.scannedTo; o.hint = 'respuesta recortada: faltan coincidencias y no se puede reanudar desde un punto; repite con un texto más específico'; }
+    }
   }
   if (size(r) <= LIMITS.maxResponseBytes) return r;
   // sin listas que recortar: se corta el JSON por bytes hasta que el envoltorio (con sus escapes) quepa
