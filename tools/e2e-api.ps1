@@ -4,7 +4,7 @@
 #      methods Calculadora; call Falla.lanzar -> exception IllegalStateException fx-call-boom; Contador.INSTANCIA + incrementar.
 #  (3) trace live --limit 5 -> 5 eventos y next; net live -> GET .../hello 200; events live.
 #  (4) allow-call off -> call rechazado otra vez.
-# Uso: tools\e2e-api.ps1 [-Serial <serie>] [-NoBuild] [-KeepDevice]   (sin -Serial presta el emulador con emu.ps1 up -Owner f9-t5b)
+# Uso: tools\e2e-api.ps1 [-Serial <serie>] [-NoBuild] [-KeepDevice]   (sin -Serial presta el emulador con emu.ps1 up -Owner e2e-api-<pid>)
 param([string]$Serial = '', [switch]$NoBuild, [switch]$KeepDevice)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
@@ -14,7 +14,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $insp = 'com.lordmacu.inspector'
 $pkg = 'com.lordmacu.fixture'
 $A = 'com.lordmacu.fixture.api'
-$owner = 'f9-t5b'
+$owner = "e2e-api-$PID"
 $res = [ordered]@{}
 $leased = $false
 $a11yPrev = $null

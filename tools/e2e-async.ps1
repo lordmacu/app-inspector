@@ -155,11 +155,13 @@ try {
     $res["[restart] un solo async.msg.run en fx-handler (hay $($c3.FxRuns))"] = ($c3.FxRuns -eq 1)
     $res["[restart] un solo async.exec.post/run del FutureTask (hay $($c3.ExecPosts)/$($c3.ExecRuns))"] = ($c3.ExecPosts -eq 1 -and $c3.ExecRuns -eq 1)
     $res["[restart] un solo async.thread.begin en fx-hilo (hay $($c3.Begins))"] = ($c3.Begins -eq 1)
-    # Un breakpoint doble daria dos lineas seguidas identicas del mismo hilo. Solo exec/thread: los Message vienen de un
-    # pool (Message.obtain) y un hilo binder puede publicar dos veces seguidas el mismo Message reciclado.
+    # Un breakpoint doble daria dos lineas seguidas identicas del mismo hilo. Solo objetos de un solo uso: los Message vienen
+    # de un pool (Message.obtain) y se reciclan, y un Runnable cualquiera puede re-ejecutarse (el TaskRunner de OkHttp del
+    # MockWebServer de la fixture manda su mismo Runnable al executor cada vez que pide hilo: con un hilo libre reutilizado
+    # salen dos exec.post identicos seguidos en fx-red). Un FutureTask corre una sola vez y un Thread arranca una sola vez.
     $dup = 0
     $byThread = @{}
-    foreach ($x in @($h3 | Where-Object { $_.Name -notlike 'async.msg.*' })) {
+    foreach ($x in @($h3 | Where-Object { $_.Name -like 'async.thread.*' -or ($_.Name -like 'async.exec.*' -and $_.Vals -match '(^|, )FutureTask@') })) {
         if ($byThread[$x.Thread] -eq $x.Line) { $dup++; Write-Host "repetida seguida en [$($x.Thread)]: $($x.Line)" }
         $byThread[$x.Thread] = $x.Line
     }

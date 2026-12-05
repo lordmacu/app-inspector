@@ -61,6 +61,16 @@ class DaemonClient {
         runCatching { call("stop $pkg") }.fold({ parse(it).map { } }, { Result.failure(it) })
 
     companion object {
+        /** shortcut: tras un native-hook --hw, perf queda bajo hasta reiniciar el Inspector o el daemon (sus ganchos no se cuentan); contarlos si molesta. */
+        @Volatile var perfPinned = false
+            private set
+        private val perfLock = Any()
+
+        /** native-hook --hw: baja perf y lo fija. Atómico con [perfOffUnlessPinned]: un `perf off` en vuelo no lo deshace. */
+        fun pinPerf(): Result<Unit> = synchronized(perfLock) { perfPinned = true; DaemonClient().perf(true) }
+
+        /** `perf off` de las vigilancias state --hw, salvo que un native-hook --hw lo haya fijado. */
+        fun perfOffUnlessPinned(): Result<Unit> = synchronized(perfLock) { if (perfPinned) Result.success(Unit) else DaemonClient().perf(false) }
         /** `ok <pid> […]` → pid (lo que siguiera al pid serían avisos del daemon). */
         fun parsePid(r: String): Result<Int> =
             if (r.startsWith("ok")) runCatching { r.removePrefix("ok").trim().substringBefore(' ').toInt() }

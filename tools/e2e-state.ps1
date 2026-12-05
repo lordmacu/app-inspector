@@ -8,7 +8,7 @@
 #  (6) inspector call Config.fijar (hilo inspector-call y --on-main): modo nuevo con escritor Config.fijar (I6).
 #  -Fase 2 (Task 19): contenedores estandar: frameworks on -> (2b) StateFlow escrito en Application.onCreate -> escenario estado-contenedores -> state.list (ListAdapter.submitList x3: tamanos 1, 3, 5), state.flow 4 cambios (updateState, sin keep) con escritor runContenedores, livedata.post lv-1, livedata lv-2, compose 5 y mutableIntStateOf 7; referrers del objeto del flow; frameworks off en vivo -> sin cambios nuevos.
 #  -Fase 3: memoria nativa. El escenario estado-nativo escribe 1..50 cada 100 ms en fx_estado (libcronet_fx.so); watch-native --poll 20 (o --hw en el Redmi) -> valor final 32000000, filas con diff, >= 40 cambios.
-# Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner t15)
+# Uso: tools\e2e-state.ps1 [-Serial <serie>] [-Build] [-KeepDevice] [-NoPrepare] [-Fase 1|2|3 [-Hw]]   (sin -Serial presta el emulador con emu.ps1 up -Owner e2e-state-f<fase>-<pid>)
 param([string]$Serial = '', [switch]$Build, [switch]$KeepDevice, [switch]$NoPrepare, [ValidateSet(1,2,3,4)][int]$Fase = 1, [switch]$Hw)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
@@ -18,7 +18,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $insp = 'com.lordmacu.inspector'
 $pkg = 'com.lordmacu.fixture'
 $E = 'com.lordmacu.fixture.estado'
-$owner = switch ($Fase) { 2 { 't19' } 3 { 't24' } 4 { 'r2b' } default { 't15' } }
+$owner = "e2e-state-f$Fase-$PID"
 $res = [ordered]@{}
 $leased = $false
 $script:NativeId = $null
@@ -89,6 +89,7 @@ function WaitFrameworks([int]$secs = 60) {
 function Fase3 {
     $hw = $Hw
     $mode = if ($hw) { '--hw' } else { '--poll 20' }
+    $perfBefore = (Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim()
     Sh "am force-stop $pkg" | Out-Null
     $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
     $res['(0) app-launch'] = ($r -match '"started":true')
@@ -100,6 +101,9 @@ function Fase3 {
     Write-Host "dir de fx_estado: $dir"
     $res['(1) direccion de fx_estado logueada'] = ($null -ne $dir)
     $r = Show "state watch-native $dir 4 $mode" (Ctl (@('state', $pkg, 'watch-native', $dir, '4') + $mode.Split(' ')))
+    # desde ya: aunque quede solo guardada (applied relaunch), el finally la quita; si no, se reaplica en cada lanzamiento
+    # (y una --hw guardada mantiene perf_event_paranoid bajo para siempre)
+    if ($dir) { $script:NativeId = $dir }
     $res['(2) watch-native aceptado'] = ($r -notmatch '^err' -and $r -match '"status":"instalada"')
     $res['(2) vigilancia nativa armada'] = (WaitWatchesInstalled 1 30)
     & $adb -s $script:Serial logcat -c | Out-Null
@@ -110,13 +114,24 @@ function Fase3 {
     $wl = @($live.watches) | Where-Object { $_.id -eq $dir } | Select-Object -First 1  # la nativa (puede haber otras guardadas)
     $o = if ($wl) { @($wl.objects) | Select-Object -First 1 } else { $null }
     Write-Host ("live: " + ($o | ConvertTo-Json -Compress))
-    $script:NativeId = if ($wl) { $wl.id } else { $null }
+    if ($wl) { $script:NativeId = $wl.id }
     $res['(3) valor final 32000000 (50 en LE)'] = ($null -ne $o -and "$($o.value)".Trim('"') -eq '32000000')
     $res['(3) cambios >= 40'] = ($null -ne $o -and [long]$o.changes -ge 40)
     $h = Json (Show 'state-history' (Ctl @('state-history', $pkg, 'live', $script:NativeId)))
     $rows = @($h.rows)
     $res['(3) filas con diff'] = ($rows.Count -ge 40 -and @($rows | Where-Object { $_.diff }).Count -ge 40)
     if ($hw) { $res['(3) escritor libcronet_fx.so+0x...'] = (@($rows | Where-Object { $_.writer -match '^libcronet_fx\.so\+0x[0-9a-f]+$' }).Count -ge 40) }
+    if ($hw -and $wl) {
+        # perf baja con la primera vigilancia --hw y vuelve a su valor al quitar la última
+        $res['(4) perf_event_paranoid en -1 con la vigilancia --hw'] = ((Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim() -eq '-1')
+        $u = Show 'state unwatch' (Ctl @('state', $pkg, 'unwatch', $script:NativeId))
+        $res['(4) unwatch de la vigilancia --hw'] = ($u -notmatch '^err' -and $u -match '"removed":true')
+        if ($res['(4) unwatch de la vigilancia --hw']) { $script:NativeId = $null }  # si falla, el finally lo reintenta
+        $after = ''
+        for ($t = 0; $t -lt 10; $t++) { $after = (Sh 'cat /proc/sys/kernel/perf_event_paranoid').Trim(); if ($after -eq $perfBefore) { break }; Start-Sleep -Milliseconds 500 }
+        # con paranoid ya en -1 al empezar (lo dejó otra corrida) la comprobación no prueba nada: falla para que se vea
+        $res["(4) al quitar la ultima --hw paranoid vuelve a $perfBefore (hay $after; antes debe ser distinto de -1)"] = ($perfBefore -ne '-1' -and $after -eq $perfBefore)
+    }
 }
 
 # Fase 4 (Task B): vigilar el valor que DEVUELVE un método (watch Clase.método@return). Repo.cargar devuelve String y

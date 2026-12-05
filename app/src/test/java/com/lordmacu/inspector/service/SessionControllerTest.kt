@@ -511,9 +511,9 @@ class SessionControllerTest {
         override fun close() {}
     }
 
-    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Result<Unit> = { Result.success(Unit) }, frameworks: Boolean = false, fwRefreshMs: Long = 2_000) = SessionController(
+    private fun stateController(link: AgentLink, watches: List<StateWatch>, cfgs: MutableList<String?> = ArrayList(), probe: Boolean = false, perfOn: () -> Result<Unit> = { Result.success(Unit) }, frameworks: Boolean = false, fwRefreshMs: Long = 2_000, perfOff: () -> Result<Unit> = { Result.success(Unit) }) = SessionController(
         scope, recorder, { "1.0" to FilterSet(emptyList(), emptyList()) }, { _, _, _, _, cfg, _, _, _ -> cfgs.add(cfg); Result.success(5) }, { link },
-        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn, fwRefreshMs = fwRefreshMs,
+        probe = { _, _ -> probe }, stateConfig = { StateConfig(watches, frameworks) }, perfOn = perfOn, fwRefreshMs = fwRefreshMs, perfOff = perfOff,
     )
 
     private fun stateFrames(sent: List<ByteArray>) = sent.filter { it.size > 4 && it[4] == 0x9F.toByte() }
@@ -632,6 +632,72 @@ class SessionControllerTest {
         c.stateWatchNow("com.nat2", hw)
         assertEquals(2, calls)  // no se marcó perfDone: reintenta
         c.shutdown(2_000)
+    }
+
+    @Test fun perfOffOnlyWhenTheLastHwWatchIsRemovedAndPerfOnAgainForTheNext() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val calls = Collections.synchronizedList(ArrayList<String>())
+        val hw1 = StateWatch("libx.so+0x10", kind = "hw", len = 4)
+        val hw2 = StateWatch("libx.so+0x20", kind = "hw", len = 4)
+        val poll = StateWatch("0x7f12", kind = "poll", len = 64, periodMs = 100)
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw1, hw2, poll),
+            perfOn = { calls += "on"; Result.success(Unit) }, perfOff = { calls += "off"; Result.success(Unit) })
+        c.launch("com.nat3", false)
+        awaitWatches(c, "com.nat3", 3)
+        assertTrue(c.stateUnwatchNow("com.nat3", hw1.key))
+        assertTrue(c.stateUnwatchNow("com.nat3", poll.key))
+        assertEquals(listOf("on"), calls)  // queda hw2: paranoid sigue bajo
+        assertTrue(c.stateUnwatchNow("com.nat3", hw2.key))
+        assertEquals(listOf("on", "off"), calls)
+        assertEquals("instalada", c.stateWatchNow("com.nat3", hw1)?.note)
+        assertEquals(listOf("on", "off", "on"), calls)
+        c.shutdown(2_000)
+        withTimeout(2_000) { while (calls.size < 4) delay(5) }
+        assertEquals(listOf("on", "off", "on", "off"), calls)  // al cerrar, el hw que quedaba devuelve paranoid
+    }
+
+    @Test fun aFailedPerfOffIsRetriedByTheNextReleaseEvenWithNothingLeftToRemove() = runBlocking {
+        val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+        val calls = Collections.synchronizedList(ArrayList<String>())
+        var failOff = true
+        val hw = StateWatch("libx.so+0x10", kind = "hw", len = 4)
+        val c = stateController(ReplyingLink(1 or 256 or 512, sent), listOf(hw),
+            perfOn = { calls += "on"; Result.success(Unit) },
+            perfOff = { if (failOff) { failOff = false; calls += "off-falla"; Result.failure(java.io.IOException("daemon ocupado")) } else { calls += "off"; Result.success(Unit) } })
+        c.launch("com.nat4", false)
+        awaitWatches(c, "com.nat4", 1)
+        assertTrue(c.stateUnwatchNow("com.nat4", hw.key))
+        assertEquals(listOf("on", "off-falla"), calls)
+        c.shutdown(2_000)  // ya no queda ninguna, pero perf sigue bajo: se reintenta
+        assertEquals(listOf("on", "off-falla", "off"), calls)
+    }
+
+    /** Contesta la vigilancia --hw y corta la conexión: con la app viva (probe) paranoid sigue bajo; muerta, vuelve. */
+    private fun hwThenCut(sent: MutableList<ByteArray>) = object : AgentLink {
+        override fun send(frame: ByteArray) { sent.add(frame) }
+        override fun messages(): Flow<AgentMessage> = flow {
+            emit(AgentMessage.Hello(3, 5, "com.s", false)); emit(AgentMessage.AgentCaps(1 or 256 or 512))
+            withTimeoutOrNull(3_000) { while (stateFrames(sent).isEmpty()) delay(5) }
+            val f = stateFrames(sent).first()
+            emit(AgentMessage.ReplyStatus(java.nio.ByteBuffer.wrap(f).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(5), 0, 0x7100, 0, "instalada"))
+            delay(100)
+        }
+        override fun close() {}
+    }
+
+    @Test fun hwWatchKeepsPerfWhileTheAppLivesAndRestoresWhenItDies() = runBlocking {
+        for (alive in listOf(true, false)) {
+            val sent = Collections.synchronizedList(ArrayList<ByteArray>())
+            val calls = Collections.synchronizedList(ArrayList<String>())
+            val pkg = "com.hwcut$alive"
+            val c = stateController(hwThenCut(sent), listOf(StateWatch("libx.so+0x10", kind = "hw", len = 4)), probe = alive,
+                perfOn = { calls += "on"; Result.success(Unit) }, perfOff = { calls += "off"; Result.success(Unit) })
+            c.launch(pkg, false)
+            awaitRpcGone(c, pkg)
+            if (alive) { awaitState(c, pkg, SessionState.DISCONNECTED); delay(200); assertEquals(listOf("on"), calls) }
+            else { withTimeout(2_000) { while (calls.size < 2) delay(5) }; assertEquals(listOf("on", "off"), calls) }
+            c.shutdown(2_000)
+        }
     }
 
     @Test fun lateSetStateAfterDisconnectDoesNotRepopulateWatches() = runBlocking {

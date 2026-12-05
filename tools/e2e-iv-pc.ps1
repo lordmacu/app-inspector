@@ -15,7 +15,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $pkg = 'com.lordmacu.fixture'
 $insp = 'com.lordmacu.inspector'
 $fx = 'com.lordmacu.fixture.iv'
-$owner = "f7-t8"
+$owner = "e2e-iv-pc-$PID"
 $res = [ordered]@{}
 $leased = $false
 
@@ -52,10 +52,12 @@ try {
         & "$root\gradlew.bat" -p $root :app:assembleDebug :fixture:assembleRelease --console=plain | Out-Null
         $res['Compilar'] = ($LASTEXITCODE -eq 0)
     }
-    $o = @(& "$PSScriptRoot\emu.ps1" up -Owner $owner)
-    $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
-    if (-not $Serial) { throw "emu.ps1 up no devolvio un serial: $($o -join ' ')" }
-    $leased = $true
+    if (-not $Serial) {  # con -Serial usa ese dispositivo (antes lo ignoraba y siempre prestaba un emulador)
+        $o = @(& "$PSScriptRoot\emu.ps1" up -Owner $owner)
+        $Serial = @($o | Where-Object { "$_" -match '^emulator-\d+$' } | Select-Object -Last 1)[0]
+        if (-not $Serial) { throw "emu.ps1 up no devolvio un serial: $($o -join ' ')" }
+        $leased = $true
+    }
     $env:ANDROID_SERIAL = $Serial
     Write-Host "Dispositivo: $Serial"
     & $adb -s $Serial install -r "$root\fixture\build\outputs\apk\release\fixture-release.apk" | Out-Null

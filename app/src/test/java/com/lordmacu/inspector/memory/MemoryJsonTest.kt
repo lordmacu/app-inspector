@@ -16,6 +16,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MemoryJsonTest {
+    /** M5: leer por trozos un String o char[] con acentos y emoji, como el cliente (offset + len), no parte caracteres. */
+    @Test fun handleReadTextChunksNeverSplitACharacter() {
+        val s = "aañ€😀b".repeat(3)
+        for ((kind, all) in listOf(0 to s.toByteArray(Charsets.UTF_8), 2 to s.toByteArray(Charsets.UTF_16LE))) {
+            for (size in 1..7) {
+                val out = StringBuilder(); var off = 0L
+                while (true) {
+                    val data = all.copyOfRange(off.toInt(), minOf(all.size, off.toInt() + size))
+                    val j = JSONObject(MemoryJson.handleRead(1, 2, AgentMessage.HandleBytes(1, kind, all.size.toLong(), off, data), null))
+                    out.append(j.getString("chunk")); off = j.getLong("offset") + j.getInt("len")
+                    if (!j.getBoolean("more")) break
+                }
+                if (size >= 4) assertEquals("kind $kind, trozos de $size", s, out.toString())  // con 1-3 bytes un emoji no cabe: avanza igual
+                else assertEquals(all.size.toLong(), off)
+            }
+        }
+    }
+
+    @Test fun handleReadCharsFromAnOddOffsetStartsAtTheNextUnit() {
+        val all = "abc".toByteArray(Charsets.UTF_16LE)
+        val j = JSONObject(MemoryJson.handleRead(1, 2, AgentMessage.HandleBytes(1, 2, all.size.toLong(), 1, all.copyOfRange(1, 6)), null))
+        assertEquals(2, j.getLong("offset")); assertEquals("bc", j.getString("chunk"))
+    }
+
     private fun heapObj(handle: Long, cls: String, hash: Int, size: Long, vararg f: HeapField) =
         AgentMessage.HeapObject(1, handle, cls, hash, size, null, 0, f.toList())
 

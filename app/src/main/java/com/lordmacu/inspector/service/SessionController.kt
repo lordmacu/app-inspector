@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 
 interface AgentLink {
@@ -82,6 +83,8 @@ class SessionController(
     private val stateConfig: (String) -> StateConfig = { StateConfig() },
     /** `perf on` del daemon: baja perf_event_paranoid; hace falta antes de un watchpoint de hardware nativo. */
     private val perfOn: () -> Result<Unit> = { Result.success(Unit) },
+    /** `perf off` del daemon: devuelve perf_event_paranoid al quitar el último watchpoint de hardware nativo. */
+    private val perfOff: () -> Result<Unit> = { Result.success(Unit) },
     /** Espera base entre reenvíos del HOOKS_ADD de los presets mientras queden pendientes (inyectable en tests). */
     private val fwRefreshMs: Long = 2_000,
 ) {
@@ -104,6 +107,25 @@ class SessionController(
     private val stateRemovers = HashMap<String, suspend (String) -> Boolean>()
     // por conexión: enciende/apaga los contenedores estándar en vivo (resumen; null = sin conexión grabando)
     private val stateFws = HashMap<String, suspend (Boolean) -> String?>()
+    // watchpoints de hardware nativos vivos de todas las apps ("pkg|clave"): paranoid baja con el primero y vuelve con el último
+    private val perfMutex = kotlinx.coroutines.sync.Mutex()
+    private val hwWatches = HashSet<String>()
+    private var perfIsOn = false
+
+    /** Registra el watchpoint y baja paranoid si nadie lo había hecho; devuelve el error de `perf on` o null. */
+    private suspend fun hwAcquire(id: String): String? = perfMutex.withLock {
+        hwWatches += id
+        // si falla no queda perfIsOn: el siguiente hw lo reintenta
+        if (perfIsOn) null else withContext(Dispatchers.IO) { perfOn() }.fold({ perfIsOn = true; null }, { it.message ?: "error" })
+    }
+
+    /** Quita los watchpoints que cumplan [match]; si no queda ninguno, `perf off` (si falla, cualquier release posterior lo reintenta). */
+    private suspend fun hwRelease(match: (String) -> Boolean) = perfMutex.withLock {
+        hwWatches.removeAll(match)
+        if (hwWatches.isNotEmpty() || !perfIsOn) return@withLock
+        withContext(Dispatchers.IO) { perfOff() }.onSuccess { perfIsOn = false }
+    }
+
     private val _live = MutableStateFlow<Map<String, LiveSession>>(emptyMap())
     val live: StateFlow<Map<String, LiveSession>> = _live
 
@@ -273,16 +295,19 @@ class SessionController(
             }
             synchronized(lock) { capAdders[pkg] = adder }
             // Una vigilancia: el STATE_WATCH del agente es idempotente (misma clase/campo/firma = mismo id), reenviarla es seguro.
-            var perfDone = false
+            fun hwId(key: String) = "$pkg|$key"  // sin gen: al reconectar se vuelven a poner las mismas
             suspend fun watchNative(w: StateWatch): StateLive = try {
                 val (mod, v) = NativeSpec.parse(w.target) ?: throw IllegalArgumentException("Especificación nativa inválida: ${w.target}")
-                // perfDone solo si el daemon lo logró: si falla, se avisa en la nota y el siguiente hw lo reintenta (misma conexión).
-                val perfErr = if (w.kind == "hw" && !perfDone) withContext(Dispatchers.IO) { perfOn() }.fold({ perfDone = true; null }, { it.message ?: "error" }) else null
+                val hw = w.kind == "hw"
+                val perfErr = if (hw) hwAcquire(hwId(w.key)) else null
                 val warn = perfErr?.let { " (no se pudo bajar perf_event_paranoid: $it; el watchpoint puede fallar)" } ?: ""
                 try {
-                    val r = rpc.stateWatchNative(mod, v, w.len, w.kind == "hw", w.periodMs)
+                    val r = rpc.stateWatchNative(mod, v, w.len, hw, w.periodMs)
                     StateLive(r.watchId, "instalada$warn")
-                } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = (e.message ?: "error") + warn) }
+                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    if (hw) hwRelease { it == hwId(w.key) }
+                    StateLive(note = (e.message ?: "error") + warn)
+                }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { StateLive(note = e.message ?: "error") }
             // El valor de retorno (stateret) viaja como un gancho dinámico: HOOKS_ADD con el motor dinámico (STATE_FW).
             fun returnLive(r: com.lordmacu.inspector.wire.HookAddResult?): StateLive = when (r?.state) {
@@ -327,6 +352,7 @@ class SessionController(
                 val id = _live.value[pkg]?.stateWatches?.get(key)?.watchId
                 if (id != null) try { rpc.stateUnwatch(id) } catch (e: CancellationException) { throw e } catch (e: Exception) { return@rm false }
                 setState(key, null)
+                hwRelease { it == hwId(key) }
                 true
             }
             var fwReq = 0
@@ -491,6 +517,10 @@ class SessionController(
                 capAdders.remove(pkg)
                 if (gens[pkg] == gen) { stateAdders.remove(pkg); stateRemovers.remove(pkg); stateFws.remove(pkg) }
             }
+            // Sin conexión: si la app sigue viva (DISCONNECTED) sus watchpoints siguen armados y la reconexión los repone;
+            // si murió o se paró la sesión, se fueron con ella. Una sesión más nueva de la app es dueña de sus claves.
+            val appGone = synchronized(lock) { gens[pkg] == gen && _live.value[pkg]?.state != SessionState.DISCONNECTED }
+            if (appGone) scope.launch { hwRelease { it.startsWith("$pkg|") } }
         }
     }
 
@@ -591,6 +621,7 @@ class SessionController(
         val js = synchronized(lock) { jobs.values.toList() }
         js.forEach { it.cancel() }
         withTimeoutOrNull(timeoutMs) { js.joinAll() }
+        withTimeoutOrNull(timeoutMs) { hwRelease { true } }
     }
 
     private companion object { const val IV_CAPS_MASK = 4 or 8 or 16

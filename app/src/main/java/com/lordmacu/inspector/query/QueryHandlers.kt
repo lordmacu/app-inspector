@@ -429,8 +429,11 @@ open class QueryHandlers(
 
     open fun readFile(pkg: String, path: String, offset: Long, len: Int, enc: String): ByteArray {
         val r = com.lordmacu.inspector.daemon.DaemonClient().fread(pkg, path, offset, len).getOrElse { throw QueryException(daemonErr(it)) }
-        val bytes = java.util.Base64.getDecoder().decode(r.substringAfter(' ', ""))
+        val raw = java.util.Base64.getDecoder().decode(r.substringAfter(' ', ""))
         val total = r.substringBefore(' ').toLong()
+        // en text no se parte un carácter UTF-8 al final: len lo dice y el siguiente trozo (offset + len) lo trae entero
+        val n = if (enc == "text" && offset + raw.size < total) com.lordmacu.inspector.util.TextCut.utf8End(raw, 0, raw.size) else raw.size
+        val bytes = if (n == raw.size) raw else raw.copyOf(n)
         return ("{\"pkg\":${Json.quote(pkg)},\"path\":${Json.quote(path)},\"offset\":$offset,\"len\":${bytes.size},\"total\":$total,\"enc\":${Json.quote(enc)}," +
             "\"data\":${Json.quote(com.lordmacu.inspector.daemon.DataDirReader.encode(bytes, enc))}}").toByteArray()
     }
@@ -561,7 +564,7 @@ open class QueryHandlers(
             live -> "guardada; el agente no respondió a tiempo (se aplica al relanzar la app)"
             else -> "guardada (se aplica al relanzar la app)"
         }
-        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(applied)},\"watchId\":${r?.watchId ?: "null"},\"status\":${Json.quote(status)}}"
+        return "{\"id\":${Json.quote(w.target)},\"applied\":${Json.quote(applied)},\"watchId\":${r?.watchId ?: "null"},\"status\":${Json.quote(status)},\"outOfLimit\":0}"  // outOfLimit: siempre 0, se conserva porque el contrato solo crece
     }
 
     open fun state(req: QueryRequest.StateQuery): ByteArray {
@@ -736,8 +739,9 @@ open class QueryHandlers(
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
             if (!runBlocking { com.lordmacu.inspector.store.InspectorSettings.getInstance(context).intervene(req.pkg).first() })
                 throw QueryException("Esta app no tiene permiso de intervenir: actívalo con `iv ${req.pkg} allow on` y relánzala")
-            if (req.hw) com.lordmacu.inspector.daemon.DaemonClient().perf(true) // --hw necesita paranoid bajo; el daemon lo restaura al salir
             val (repo, sid) = memoryRepo(req.pkg)
+            // --hw necesita paranoid bajo; queda fijado (las bajas de vigilancias state --hw no lo restauran) hasta que el daemon sale
+            if (req.hw) com.lordmacu.inspector.daemon.DaemonClient.pinPerf()
             val r = mem(agentMsg = true) { repo.nativeHookSet(req.module, req.loc, req.maxHits, req.dump, req.hw) }
             NativeMem.hookSetJson(sid, r.id, r.address, r.desc)
         }

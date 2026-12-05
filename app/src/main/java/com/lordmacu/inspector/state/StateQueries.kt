@@ -5,6 +5,7 @@ import com.lordmacu.inspector.mapping.Retrace
 import com.lordmacu.inspector.store.SessionStore
 import com.lordmacu.inspector.ui.bubble.wallClockOf
 import com.lordmacu.inspector.util.Json
+import com.lordmacu.inspector.util.TextCut
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.TextFormat
 import com.lordmacu.inspector.wire.WireValue
@@ -87,7 +88,6 @@ object StateQueries {
     /** Tope de filas (vigilancia, objeto, campo) que una sesión puede tener en la caché de `current`; más = no se guarda (se recalcula). */
     @Volatile internal var maxAcc = 100_000
     private const val SEEN_CHARS = 4 shl 20
-    private const val LOOKBACK_SEQS = 50_000L
 
     private class Dec(val e: Event, val raw: String?)
 
@@ -215,15 +215,18 @@ object StateQueries {
         }
     }
 
-    /** Valor anterior de la clave: último evento anterior de ese (gancho, objeto, campo), con ventana acotada; no hay = null. */
+    /**
+     * Valor anterior de la clave: último evento anterior de ese (gancho, objeto, campo); no hay = null. Sin ventana: va por el
+     * índice parcial (gancho, objeto, seq), así que los eventos de otros ganchos u objetos no cuestan ni lo esconden; solo
+     * recorre filas del mismo objeto con otro campo (Clase.*), hasta el plazo.
+     */
     private fun lookback(ctx: Ctx, hookId: Int, obj: Long, raw: String?, beforeSeq: Long, end: Long): String? {
-        val min = maxOf(0L, beforeSeq - LOOKBACK_SEQS)
         // Un nombre puede tener varios hookId (contenedores): gana el más reciente de todos.
         return ctx.hookIds(hookId).mapNotNull { h ->
             var b = beforeSeq
             var found: Pair<Long, String>? = null
             while (found == null) {
-                val rows = ctx.store.hooksBefore(ctx.sid, b, min, 64, "state", h, obj)
+                val rows = ctx.store.hooksBefore(ctx.sid, b, 0, 64, "state", h, obj)
                 for (r in rows) {
                     b = r.seq
                     val dec = ctx.decode(r) ?: continue
@@ -372,7 +375,8 @@ object StateQueries {
     /**
      * Valor completo guardado del evento de estado [seq], servido por trozos (sin recorte): [offset] byte inicial, [limit]
      * bytes (<=16384). `total` = bytes del valor guardado (con `--full`, hasta el tope del agente). Cadena -> encoding text,
-     * byte[] -> hex. `more` = quedan bytes. Un byte de la codificación UTF-8 puede partirse en el borde de un trozo de texto.
+     * byte[] -> hex. `more` = quedan bytes. En text el trozo no parte caracteres UTF-8: `len` puede ser menor que [limit]
+     * y el siguiente trozo (desde `offset + len`) trae el carácter entero; con [limit] < 4, un trozo puede pasarse hasta 3 bytes.
      */
     fun valueChunk(store: SessionStore, sid: Long, seq: Long, offset: Int, limit: Int): String {
         val row = store.hooks(sid, seq - 1, 1, "state").firstOrNull()?.takeIf { it.seq == seq }
@@ -386,7 +390,12 @@ object StateQueries {
         }
         val total = bytes.size
         val off = offset.coerceIn(0, total)
-        val end = minOf(off.toLong() + limit, total.toLong()).toInt()
+        var end = minOf(off.toLong() + limit, total.toLong()).toInt()
+        if (encoding == "text" && end < total) {
+            val cut = TextCut.utf8End(bytes, off, end)
+            // sin recorte posible (el trozo es un solo carácter incompleto, limit < 4): se alarga hasta completarlo
+            end = if (cut < end) cut else { var e = end; while (e < total && (bytes[e].toInt() and 0xC0) == 0x80) e++; e }
+        }
         val slice = bytes.copyOfRange(off, end)
         val chunk = if (encoding == "text") String(slice, Charsets.UTF_8) else hexOf(slice, 0, slice.size)
         return "{\"sessionId\":$sid,\"seq\":$seq,\"total\":$total,\"offset\":$off,\"len\":${slice.size}," +

@@ -302,6 +302,38 @@ class NetFeedTest {
         assertTrue(before > 2)                      // y no choca con los ids de lo ya terminado
     }
 
+    @Test fun `un stream gRPC abierto va en su sitio por hora de inicio, no detras de lo mas nuevo`() {
+        fun ex(url: String, start: Long, open: Boolean = false) =
+            HttpExchange(7, "POST", url, 200, emptyList(), emptyList(), ByteArray(0), ByteArray(0), start, if (open) 0 else start + 1, open)
+        val viejo = ex("https://fs/Listen", 15, open = true)
+        val nuevo = ex("https://fs/Write", 99, open = true)
+        val asm = object : NetAssembler {
+            override fun feed(chunk: NetChunk): List<NetItem> = listOf(ex("https://api/${chunk.ts}", chunk.ts))
+            override fun close(connId: Long): List<NetItem> = emptyList()
+            override fun flushOpenGrpc(): List<NetItem> = listOf(viejo, nuevo)
+        }
+        val s = NetState(asm, warn = {}, reorderNs = 0)
+        s.ingest(listOf(HookRow(1, hb(3, 0, 1, "x".toByteArray(), ts = 10)), HookRow(2, hb(3, 0, 2, "y".toByteArray(), ts = 20))), defs)
+        s.flushOpenGrpc()
+        assertEquals(listOf("https://api/10", "https://fs/Listen", "https://api/20", "https://fs/Write"), s.entries.map { (it.item as HttpExchange).url })
+    }
+
+    @Test fun `con terminadas desordenadas el abierto va por su inicio en la linea de terminaciones`() {
+        // A empieza en 100 y termina en 101; B empieza en 10 y termina en 200 (llega después). Un abierto desde 50 va antes de los dos.
+        val a = HttpExchange(7, "GET", "https://api/a", 200, emptyList(), emptyList(), ByteArray(0), ByteArray(0), 100, 101, false)
+        val b = a.copy(url = "https://api/b", startTs = 10, endTs = 200)
+        val open = a.copy(url = "https://fs/Listen", startTs = 50, endTs = 0, truncated = true)
+        val asm = object : NetAssembler {
+            override fun feed(chunk: NetChunk): List<NetItem> = listOf(if (chunk.ts == 1L) a else b)
+            override fun close(connId: Long): List<NetItem> = emptyList()
+            override fun flushOpenGrpc(): List<NetItem> = listOf(open)
+        }
+        val s = NetState(asm, warn = {}, reorderNs = 0)
+        s.ingest(listOf(HookRow(1, hb(3, 0, 1, "x".toByteArray(), ts = 1)), HookRow(2, hb(3, 0, 2, "y".toByteArray(), ts = 2))), defs)
+        s.flushOpenGrpc()
+        assertEquals(listOf("https://fs/Listen", "https://api/a", "https://api/b"), s.entries.map { (it.item as HttpExchange).url })
+    }
+
     @Test fun `dos streams gRPC abiertos que empiezan en el mismo fragmento tienen ids distintos`() {
         // HEADERS de dos streams en una misma escritura: misma conexión y mismo startTs.
         val a = HttpExchange(7, "POST", "https://fs/Listen", 200, emptyList(), emptyList(), ByteArray(0), ByteArray(0), 500, 0, true, streamId = 3)

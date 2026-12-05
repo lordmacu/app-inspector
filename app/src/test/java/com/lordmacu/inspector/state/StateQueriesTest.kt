@@ -235,6 +235,16 @@ class StateQueriesTest {
         assertTrue(rest, rest.contains("\"total\":1") && rest.contains("\"prev\":\"\\\"v29\\\"\""))
     }
 
+    /** Codex #1: entre el valor y su cambio, más de 50 000 eventos de otro gancho; al reanudar, el anterior sigue saliendo. */
+    @Test fun resumedSearchFindsThePreviousValueFarBehindOtherHooks() {
+        val st = SessionStore(ctx, "com.test.sq${n++}"); val id = st.openSession("1", 1, System.currentTimeMillis() - 60_000)
+        st.appendBatch(id, listOf(HookDef(0x7000, "state", "La/b;.a"), HookDef(0x10, "net", "red"), hook(1, 1, 1, "viejo"), hook(2, 2, 1, "otro")))
+        repeat(6) { st.appendBatch(id, List(10_000) { Hook(3, 1, 0x10, 1, 0, listOf(s("x"))) }) }
+        st.appendBatch(id, listOf(hook(4, 1, 1, "nuevo")))
+        val j = StateQueries.searchJson(st, id, null, "nuevo", false, 5, after = 2)
+        assertTrue(j, j.contains("\"total\":1") && j.contains("\"prev\":\"\\\"viejo\\\"\""))
+    }
+
     @Test fun searchPrevStaysExactForEvictedKey() {
         val (st, id) = setup(hooks = listOf(hook(1, 1, 1, "zz"), hook(2, 2, 1, "bb"), hook(3, 1, 1, "qq"), hook(4, 2, 1, "cc")))
         val j = StateQueries.searchJson(st, id, null, "zz", false, 5, seenCap = 1)
@@ -436,6 +446,23 @@ class StateQueriesTest {
         val mid = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, 4090, 16))
         assertEquals(5000, mid.getInt("total")); assertEquals(4090, mid.getInt("offset")); assertEquals(16, mid.getInt("len"))
         assertEquals(value.substring(4090, 4106), mid.getString("chunk")); assertTrue(mid.getBoolean("more"))
+    }
+
+    /** M5: un acento o emoji en el borde de un trozo no sale como U+FFFD; el siguiente trozo lo trae entero. */
+    @Test fun valueChunkTextNeverSplitsAUtf8Character() {
+        val value = "abñ😀c€".repeat(50)
+        val (st, id) = setup(hooks = listOf(hook(1, 1, 1, value)))
+        val seq = org.json.JSONObject(StateQueries.historyJson(st, id, null, "a.b.a", null, 0, 10)).getJSONArray("rows").getJSONObject(0).getLong("seq")
+        for (limit in listOf(1, 2, 3, 4, 5, 7, 16)) {  // < 4: el trozo se alarga hasta completar el carácter
+            val out = StringBuilder(); var off = 0
+            while (true) {
+                val j = org.json.JSONObject(StateQueries.valueChunk(st, id, seq, off, limit))
+                assertTrue(j.getString("chunk"), !j.getString("chunk").contains('�'))
+                out.append(j.getString("chunk")); off = j.getInt("offset") + j.getInt("len")
+                if (!j.getBoolean("more")) break
+            }
+            assertEquals("trozos de $limit", value, out.toString())
+        }
     }
 
     @Test fun valueChunkBytesAsHex() {

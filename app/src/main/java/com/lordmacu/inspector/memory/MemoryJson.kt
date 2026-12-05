@@ -4,6 +4,7 @@ import com.lordmacu.inspector.capture.Capture
 import com.lordmacu.inspector.capture.CaptureRow
 import com.lordmacu.inspector.ui.bubble.TextHit
 import com.lordmacu.inspector.util.Json
+import com.lordmacu.inspector.util.TextCut
 import com.lordmacu.inspector.wire.AgentMessage
 import com.lordmacu.inspector.wire.AllocFrame
 import com.lordmacu.inspector.wire.CopyNode
@@ -89,14 +90,25 @@ object MemoryJson {
     fun handleRead(sessionId: Long, handle: Long, m: AgentMessage.HandleBytes, enc: String?): String {
         val kind = KIND_NAMES.getOrElse(m.kind) { "bytes" }
         val encoding = enc ?: if (m.kind == 0 || m.kind == 2) "text" else "hex"
-        val chunk = when (encoding) {
-            "hex" -> hexOf(m.data)
-            "base64" -> java.util.Base64.getEncoder().encodeToString(m.data)
-            else -> String(m.data, if (m.kind == 2) Charsets.UTF_16LE else Charsets.UTF_8)
+        val text = encoding != "hex" && encoding != "base64"
+        // En text el trozo no parte caracteres: acaba antes del último incompleto (len lo dice, el siguiente lo trae entero)
+        // y un char[] pedido desde un offset impar empieza en la unidad siguiente.
+        val from = if (text && m.kind == 2 && m.off % 2 == 1L) 1 else 0
+        val to = when {
+            !text || m.off + m.data.size >= m.total -> m.data.size
+            m.kind == 2 -> TextCut.utf16leEnd(m.data, from, m.data.size)
+            else -> TextCut.utf8End(m.data, from, m.data.size)
         }
-        val more = m.off + m.data.size < m.total
-        return "{\"sessionId\":$sessionId,\"handle\":$handle,\"total\":${m.total},\"offset\":${m.off}," +
-            "\"len\":${m.data.size},\"kind\":${Json.quote(kind)},\"encoding\":${Json.quote(encoding)}," +
+        val data = if (from == 0 && to == m.data.size) m.data else m.data.copyOfRange(from, maxOf(from, to))
+        val off = m.off + from
+        val chunk = when (encoding) {
+            "hex" -> hexOf(data)
+            "base64" -> java.util.Base64.getEncoder().encodeToString(data)
+            else -> String(data, if (m.kind == 2) Charsets.UTF_16LE else Charsets.UTF_8)
+        }
+        val more = off + data.size < m.total
+        return "{\"sessionId\":$sessionId,\"handle\":$handle,\"total\":${m.total},\"offset\":$off," +
+            "\"len\":${data.size},\"kind\":${Json.quote(kind)},\"encoding\":${Json.quote(encoding)}," +
             "\"chunk\":${Json.quote(chunk)},\"more\":$more}"
     }
 

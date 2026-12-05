@@ -61,7 +61,7 @@ class QueryHandlersStateTest {
         liveOn()
         val j = run("state com.x watch com.x.Sesion.token --initial")
         assertEquals("now", j.getString("applied")); assertEquals(0x7000, j.getInt("watchId"))
-        assertEquals("instalada", j.getString("status")); assertFalse(j.has("outOfLimit"))
+        assertEquals("instalada", j.getString("status")); assertEquals(0, j.getInt("outOfLimit"))
         assertEquals(listOf(StateWatch("com.x.Sesion.token", true)), cfg.watches)
     }
 
