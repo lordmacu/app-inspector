@@ -31,8 +31,8 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
         val node = UiTree.resolve(snap, viewId, id)
             ?: throw UiActionException("no encuentro un nodo " + (if (id != null) "con id $id" else "con viewId $viewId") + " en pantalla")
         UiTree.tapProblem(node, snap.screenW, snap.screenH)?.let { throw UiActionException(it) }
-        val (x, cy) = UiTree.center(node)
-        val y = safeTapY(node, cy, snap.screenH)  // edge-to-edge: el centro de un nodo del borde cae bajo la barra de estado/navegación
+        val (x, cy) = UiTree.tapPoint(node, snap.screenW, snap.screenH)
+        val y = safeTapY(node.t.coerceAtLeast(0), if (snap.screenH > 0) node.b.coerceAtMost(snap.screenH) else node.b, cy, snap.screenH)  // edge-to-edge: el centro de un nodo del borde cae bajo la barra de estado/navegación
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, TAP_MS)).build()
@@ -84,10 +84,11 @@ class UiAction(private val service: AccessibilityService, private val snapshotte
     }
 
     /** Y del toque dentro del nodo, fuera de las barras del sistema (targetSdk 35 fuerza edge-to-edge: el centro de un nodo del borde cae en la barra). */
-    private fun safeTapY(node: UiNode, cy: Int, screenH: Int): Int {
-        val lo = node.t.coerceAtLeast(barPx("status_bar_height") + 1)
-        val hi = (node.b - 1).let { b -> if (screenH > 0) b.coerceAtMost(screenH - barPx("navigation_bar_height") - 1) else b }
-        return if (lo <= hi) cy.coerceIn(lo, hi) else cy.coerceIn(node.t, node.b - 1)  // nodo entero bajo una barra: no se puede mejorar
+    /** [t]..[b] ya recortados a la pantalla (intersección no vacía: la garantiza tapProblem), así que el resultado queda en [0, screenH-1]. */
+    private fun safeTapY(t: Int, b: Int, cy: Int, screenH: Int): Int {
+        val lo = t.coerceAtLeast(barPx("status_bar_height") + 1)
+        val hi = (b - 1).let { bb -> if (screenH > 0) bb.coerceAtMost(screenH - barPx("navigation_bar_height") - 1) else bb }
+        return if (lo <= hi) cy.coerceIn(lo, hi) else cy.coerceIn(t, b - 1)  // nodo entero bajo una barra: no se puede mejorar
     }
 
     private fun barPx(name: String): Int {

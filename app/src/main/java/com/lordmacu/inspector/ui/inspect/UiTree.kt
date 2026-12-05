@@ -45,6 +45,14 @@ object UiTree {
     /** Centro del bounds del nodo, en píxeles de pantalla (para tocar ahí). */
     fun center(n: UiNode): Pair<Int, Int> = (n.l + n.r) / 2 to (n.t + n.b) / 2
 
+    /** Punto de toque: centro de la intersección de los bounds con la pantalla (0..screenW-1, 0..screenH-1; sin tamaño, solo se recorta por 0). */
+    fun tapPoint(n: UiNode, screenW: Int, screenH: Int): Pair<Int, Int> {
+        val l = n.l.coerceAtLeast(0); val t = n.t.coerceAtLeast(0)
+        val r = if (screenW > 0) n.r.coerceAtMost(screenW) else n.r
+        val b = if (screenH > 0) n.b.coerceAtMost(screenH) else n.b
+        return (l + r) / 2 to (t + b) / 2
+    }
+
     /** Por qué un nodo no se puede tocar (null = se puede): invisible, bounds vacíos o fuera de la pantalla. */
     fun tapProblem(n: UiNode, screenW: Int, screenH: Int): String? = when {
         !n.visible -> "el nodo ${n.id} no está visible (tapado o recortado): desplázalo o ábrelo primero"

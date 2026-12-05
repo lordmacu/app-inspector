@@ -69,6 +69,21 @@ class UiTreeTest {
         assertNull(UiTree.tapProblem(ok, 0, 0))                                                   // sin tamaño de pantalla: no se valida contra él
     }
 
+    @Test fun tapPointIsInsideScreenAndNode() {
+        // carrusel: item medio fuera por la izquierda (l=-100, r=10) -> x dentro de 0..9
+        val a = UiTree.tapPoint(n(1, 0, 1, -100, 20, 10, 60), 100, 100)
+        assertEquals(40, a.second)
+        assertEquals(5, a.first)
+        // nodo bajo la barra (t=-100, b=10): y dentro de 0..9, no negativa
+        val b = UiTree.tapPoint(n(2, 0, 1, 10, -100, 50, 10), 100, 100)
+        assertEquals(30, b.first); assertEquals(5, b.second)
+        // se sale por la derecha/abajo: recorta a la pantalla
+        val c = UiTree.tapPoint(n(3, 0, 1, 90, 90, 200, 200), 100, 100)
+        assertEquals(95, c.first); assertEquals(95, c.second)
+        // sin tamaño de pantalla: solo recorta por 0
+        assertEquals(30 to 40, UiTree.tapPoint(n(4, 0, 1, 10, 20, 50, 60), 0, 0))
+    }
+
     @Test fun jsonRoundTrip() {
         val a = UiNode(0, -1, 0, "android.widget.Button", "com.x:id/ir", "Ir \"a\"\n\\ ñ", null, 1, 2, 30, 40, true, false, true, 3)
         val s = UiSnapshot("com.x", 123456789012L, listOf(a, n(1, 0, 1, 0, 0, 5, 5)), true, 1080, 2400)
