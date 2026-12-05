@@ -246,6 +246,7 @@ struct ArmResult {
   uint32_t a = 0;
   std::string msg;
   bool notLoaded = false;
+  bool notReady = false;  // la direccion aun no es ejecutable: un modulo a medio mapear (lo lista el linker antes de proteger)
 };
 
 ArmResult armOne(const std::string& module, const std::string& pattern, const std::string& dumpSpec, bool hw, uint16_t maxHits) {
@@ -296,7 +297,7 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
   char addrHex[20];
   std::snprintf(addrHex, sizeof addrHex, "0x%llx", static_cast<unsigned long long>(addr));
   std::string why = nhookAddrProblem(maps, addr, hw);
-  if (!why.empty()) return fail(6, why);
+  if (!why.empty()) return ArmResult{6, 0, why, false, true};
 
   std::lock_guard<std::mutex> g(gMu);
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++)
@@ -343,7 +344,12 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
 
 // Pre-armados del cfg (`nhook`, Ronda 5) cuyo modulo aun no carga; los reintenta el hilo inspector-scan tras cada carga.
 std::mutex gPendMu;  // nunca se toma con gMu tomado (armOne toma gMu dentro)
-std::vector<NhookLine> gPend;
+struct Pend {
+  NhookLine n;
+  int notReady = 0;  // intentos con el modulo visible pero sin la direccion ejecutable
+};
+constexpr int kMaxNotReady = 50;  // ~0,5 s de sondeo de inspector-scan tras la carga: de sobra para que termine de mapear
+std::vector<Pend> gPend;
 std::atomic<bool> gPendAny{false};
 
 }  // namespace
@@ -358,7 +364,7 @@ void nativeHookPrearm(const std::vector<std::string>& lines) {
   std::lock_guard<std::mutex> g(gPendMu);
   for (const std::string& l : lines) {
     NhookLine n;
-    if (parseNhookLine(l, n)) gPend.push_back(std::move(n));
+    if (parseNhookLine(l, n)) gPend.push_back(Pend{std::move(n), 0});
     else LOGI("nhook pre-armado: linea invalida (%zu bytes)", l.size());
   }
   gPendAny.store(!gPend.empty(), std::memory_order_release);
@@ -368,9 +374,9 @@ void nativeHookPrearmTry() {
   if (!gPendAny.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> g(gPendMu);
   for (size_t i = 0; i < gPend.size();) {
-    const NhookLine& n = gPend[i];
+    const NhookLine& n = gPend[i].n;
     ArmResult r = armOne(n.module, n.loc, n.dump, n.hw, n.maxHits);
-    if (r.notLoaded) { i++; continue; }
+    if (r.notLoaded || (r.notReady && ++gPend[i].notReady < kMaxNotReady)) { i++; continue; }
     LOGI("nhook pre-armado %s %s: %s", n.module.c_str(), n.loc.c_str(), r.st == 0 ? r.msg.c_str() : ("no armado: " + r.msg).c_str());
     gPend.erase(gPend.begin() + static_cast<std::ptrdiff_t>(i));
   }
