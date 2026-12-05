@@ -53,6 +53,27 @@ object UiTree {
         return (l + r) / 2 to (t + b) / 2
     }
 
+    /** Trazo de deslizamiento desde el centro del nodo (recortado a la pantalla, como [tapPoint]) en [dir] (`up`/`down`/
+     *  `left`/`right` = la dirección del DEDO; para scrollear una lista hacia abajo el dedo va `up`), recorriendo [frac]
+     *  (0.05..1.0) del tamaño del nodo en ese eje. Devuelve `[ax, ay, bx, by]` en píxeles; los dos extremos quedan dentro
+     *  del nodo recortado. Puro. */
+    fun swipeStroke(n: UiNode, screenW: Int, screenH: Int, dir: String, frac: Double): IntArray {
+        val l = n.l.coerceAtLeast(0); val t = n.t.coerceAtLeast(0)
+        val r = if (screenW > 0) n.r.coerceAtMost(screenW) else n.r
+        val b = if (screenH > 0) n.b.coerceAtMost(screenH) else n.b
+        val cx = (l + r) / 2; val cy = (t + b) / 2
+        val f = frac.coerceIn(0.05, 1.0)
+        return if (dir == "up" || dir == "down") {
+            val half = (((b - t) * f).toInt().coerceAtLeast(1)) / 2
+            val lo = (cy - half).coerceAtLeast(t); val hi = (cy + half).coerceAtMost(b - 1)
+            if (dir == "up") intArrayOf(cx, hi, cx, lo) else intArrayOf(cx, lo, cx, hi)
+        } else {  // left/right
+            val half = (((r - l) * f).toInt().coerceAtLeast(1)) / 2
+            val lo = (cx - half).coerceAtLeast(l); val hi = (cx + half).coerceAtMost(r - 1)
+            if (dir == "left") intArrayOf(hi, cy, lo, cy) else intArrayOf(lo, cy, hi, cy)
+        }
+    }
+
     /** Por qué un nodo no se puede tocar (null = se puede): invisible, bounds vacíos o fuera de la pantalla. */
     fun tapProblem(n: UiNode, screenW: Int, screenH: Int): String? = when {
         !n.visible -> "el nodo ${n.id} no está visible (tapado o recortado): desplázalo o ábrelo primero"

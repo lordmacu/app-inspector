@@ -98,11 +98,21 @@ open class QueryHandlers(
         return UiTree.toJson(snap).toByteArray()
     }
 
-    /** Toca el centro del bounds de un nodo del árbol `ui` (por viewId o id). Requiere «Permitir intervenir» de la app. */
-    open fun uiTap(pkg: String, viewId: String?, id: Int?): ByteArray {
+    /** Toca el centro del bounds de un nodo del árbol `ui` (por viewId o id; [long] = toque mantenido). Requiere «Permitir intervenir» de la app. */
+    open fun uiTap(pkg: String, viewId: String?, id: Int?, long: Boolean = false): ByteArray {
         requireIntervene(pkg)
         val ui = uiActions() ?: throw QueryException("el servicio de accesibilidad no está listo")
-        return try { ui.tap(pkg, viewId, id) } catch (e: com.lordmacu.inspector.ui.inspect.UiActionException) { throw QueryException(e.message ?: "no se pudo tocar") }
+        return try { ui.tap(pkg, viewId, id, long) } catch (e: com.lordmacu.inspector.ui.inspect.UiActionException) { throw QueryException(e.message ?: "no se pudo tocar") }
+    }
+
+    /** Desliza (swipe/scroll) por nodo+dirección o por coordenadas. Requiere «Permitir intervenir» de la app. */
+    open fun uiSwipe(req: QueryRequest.UiSwipe): ByteArray {
+        requireIntervene(req.pkg)
+        val ui = uiActions() ?: throw QueryException("el servicio de accesibilidad no está listo")
+        return try {
+            if (req.dir != null) ui.swipe(req.pkg, req.viewId, req.id, req.dir, req.frac, req.durMs.toLong())
+            else ui.swipeXY(req.pkg, req.fromX, req.fromY, req.toX, req.toY, req.durMs.toLong())
+        } catch (e: com.lordmacu.inspector.ui.inspect.UiActionException) { throw QueryException(e.message ?: "no se pudo deslizar") }
     }
 
     /** Escribe texto en un campo y/o ejecuta una tecla/acción global. Requiere «Permitir intervenir» de la app. */

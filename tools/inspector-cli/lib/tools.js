@@ -550,11 +550,35 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, ops.nativeHookList(a.pkg));
       }),
     def('inspector_tap', 'Tocar una vista',
-      'TOCA el centro del bounds de un nodo del árbol (requiere «Permitir intervenir»). Indica view (viewId: completo "pkg:id/foo" o solo "foo") o id (el id del nodo de inspector_ui_tree; el tap toma un árbol nuevo, así que si la pantalla cambió el mismo id puede ser otro nodo: prefiere view si lo tiene y comprueba el nodo devuelto). Más fiable que adivinar coordenadas. Devuelve el nodo tocado {id, viewId, cls, x, y}.',
-      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del nodo'), id: z.number().int().min(0).optional().describe('id del nodo de inspector_ui_tree') }, ACT,
+      'TOCA el centro del bounds de un nodo del árbol (requiere «Permitir intervenir»). Indica view (viewId: completo "pkg:id/foo" o solo "foo") o id (el id del nodo de inspector_ui_tree; el tap toma un árbol nuevo, así que si la pantalla cambió el mismo id puede ser otro nodo: prefiere view si lo tiene y comprueba el nodo devuelto). Más fiable que adivinar coordenadas. `longPress:true` mantiene el toque ~600 ms (menú contextual, arrastrar, etc.). Devuelve el nodo tocado {id, viewId, cls, x, y, longPress}.',
+      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del nodo'), id: z.number().int().min(0).optional().describe('id del nodo de inspector_ui_tree'),
+        longPress: z.boolean().optional().describe('pulsación larga (~600 ms) en vez de toque corto') }, ACT,
       (a, ctx) => {
         if ((a.view === undefined) === (a.id === undefined)) throw usage('inspector_tap: indica view o id (exactamente uno)');
-        return send(ctx, ops.uiTap(a.pkg, { view: a.view, id: a.id }));
+        return send(ctx, ops.uiTap(a.pkg, { view: a.view, id: a.id, long: a.longPress }));
+      }),
+    def('inspector_swipe', 'Deslizar / hacer scroll',
+      'DESLIZA por accesibilidad (requiere «Permitir intervenir»). Dos formas: (1) por nodo — indica view o id más dir (up|down|left|right = dirección del DEDO) y opcional frac (cuánto del nodo recorre, 0.05..1, por defecto 0.6): sirve para hacer scroll dentro de una lista/scrollview (para bajar por la lista el dedo va dir:"up"); (2) por coordenadas — fromX,fromY → toX,toY en píxeles de pantalla. durMs = duración del gesto (50..5000, por defecto 300; más lento = scroll más controlado, menos inercia). Devuelve {swiped:{from,to,durMs,...}}.',
+      { pkg, view: z.string().min(1).max(200).optional().describe('viewId del nodo a deslizar (modo por nodo)'),
+        id: z.number().int().min(0).optional().describe('id del nodo de inspector_ui_tree (modo por nodo)'),
+        dir: z.enum(['up', 'down', 'left', 'right']).optional().describe('dirección del dedo (modo por nodo); para scrollear una lista hacia abajo usa "up"'),
+        frac: z.number().min(0.05).max(1).optional().describe('fracción del tamaño del nodo que recorre el dedo (por defecto 0.6)'),
+        fromX: z.number().int().min(0).optional().describe('x inicial en píxeles (modo por coordenadas)'),
+        fromY: z.number().int().min(0).optional().describe('y inicial en píxeles (modo por coordenadas)'),
+        toX: z.number().int().min(0).optional().describe('x final en píxeles (modo por coordenadas)'),
+        toY: z.number().int().min(0).optional().describe('y final en píxeles (modo por coordenadas)'),
+        durMs: z.number().int().min(50).max(5000).optional().describe('duración del gesto en ms (por defecto 300)') }, ACT,
+      (a, ctx) => {
+        const coords = a.fromX !== undefined || a.fromY !== undefined || a.toX !== undefined || a.toY !== undefined;
+        const node = a.dir !== undefined || a.view !== undefined || a.id !== undefined || a.frac !== undefined;
+        if (coords && node) throw usage('inspector_swipe: usa dir (por nodo) o fromX/fromY/toX/toY (coordenadas), no ambos');
+        if (coords) {
+          if (a.fromX === undefined || a.fromY === undefined || a.toX === undefined || a.toY === undefined) throw usage('inspector_swipe por coordenadas: indica fromX, fromY, toX y toY');
+          return send(ctx, ops.uiSwipe(a.pkg, { from: `${a.fromX},${a.fromY}`, to: `${a.toX},${a.toY}`, dur: a.durMs }));
+        }
+        if (a.dir === undefined) throw usage('inspector_swipe: indica dir (up|down|left|right) para el modo por nodo, o fromX/fromY/toX/toY para coordenadas');
+        if ((a.view === undefined) === (a.id === undefined)) throw usage('inspector_swipe por nodo: indica view o id (exactamente uno)');
+        return send(ctx, ops.uiSwipe(a.pkg, { view: a.view, id: a.id, dir: a.dir, frac: a.frac, dur: a.durMs }));
       }),
     def('inspector_input', 'Escribir texto o teclas',
       'ESCRIBE texto en un campo y/o ejecuta una tecla (requiere «Permitir intervenir»). text = texto a poner en el campo (con view: ese campo; sin view: el que tiene el foco de entrada). key = back | home | recents | notifications | enter. Indica text y/o key.',

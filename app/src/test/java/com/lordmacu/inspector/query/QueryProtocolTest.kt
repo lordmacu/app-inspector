@@ -98,6 +98,7 @@ class QueryProtocolTest {
     @Test fun uiTapAndInputParse() {
         assertEquals(QueryRequest.UiTap("com.x", "com.x:id/boton", null), QueryProtocol.parse("ui-tap com.x --view com.x:id/boton"))
         assertEquals(QueryRequest.UiTap("com.x", null, 7), QueryProtocol.parse("ui-tap com.x --id 7"))
+        assertEquals(QueryRequest.UiTap("com.x", null, 7, long = true), QueryProtocol.parse("ui-tap com.x --id 7 --long"))  // pulsación larga
         // exactamente uno de --view / --id
         assertTrue(QueryProtocol.parse("ui-tap com.x") is QueryRequest.Invalid)
         assertTrue(QueryProtocol.parse("ui-tap com.x --view a --id 1") is QueryRequest.Invalid)
@@ -113,6 +114,24 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.UiInput("com.x", null, "á".repeat(300), null), QueryProtocol.parse("ui-input com.x --text $acentos"))
         assertTrue("ui-input" in QueryProtocol.NEW_COMMANDS)
         assertNull(QueryProtocol.parse("ui-input com.x --text " + "a".repeat(301)))  // más de 300 caracteres
+    }
+
+    @Test fun uiSwipeParse() {
+        // por nodo: dir + exactamente uno de view/id; frac por defecto 0.6, dur por defecto 300
+        assertEquals(QueryRequest.UiSwipe("com.x", null, 3, "up", 0.6, 0, 0, 0, 0, 300), QueryProtocol.parse("ui-swipe com.x --id 3 --dir up"))
+        assertEquals(QueryRequest.UiSwipe("com.x", "com.x:id/l", null, "down", 0.8, 0, 0, 0, 0, 500),
+            QueryProtocol.parse("ui-swipe com.x --view com.x:id/l --dir down --frac 0.8 --dur 500"))
+        // por coordenadas: from/to, dir null
+        assertEquals(QueryRequest.UiSwipe("com.x", null, null, null, 0.0, 100, 1500, 100, 300, 400),
+            QueryProtocol.parse("ui-swipe com.x --from 100,1500 --to 100,300 --dur 400"))
+        assertTrue(QueryProtocol.parse("ui-swipe com.x") is QueryRequest.Invalid)                       // ni nodo ni coordenadas (falta dir)
+        assertTrue(QueryProtocol.parse("ui-swipe com.x --dir up --from 1,2 --to 3,4") is QueryRequest.Invalid)  // los dos modos
+        assertTrue(QueryProtocol.parse("ui-swipe com.x --dir up") is QueryRequest.Invalid)              // por nodo sin view/id
+        assertTrue(QueryProtocol.parse("ui-swipe com.x --view a --id 1 --dir up") is QueryRequest.Invalid)      // view e id
+        assertTrue(QueryProtocol.parse("ui-swipe com.x --from 1,2") is QueryRequest.Invalid)            // coordenadas incompletas
+        assertNull(QueryProtocol.parse("ui-swipe com.x --id 1 --dir diagonal"))                         // dirección inválida
+        assertNull(QueryProtocol.parse("ui-swipe com.x --id 1 --dir up --frac 2"))                      // frac fuera de 0.05..1
+        assertTrue(QueryProtocol.parse("ui-swipe com.x --from 1,2,3 --to 4,5") is QueryRequest.Invalid)  // coordenada mal formada
     }
 
     @Test fun parsesNativeMemoryCommands() {

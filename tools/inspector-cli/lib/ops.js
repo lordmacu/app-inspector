@@ -65,7 +65,11 @@ export const ops = {
   screen: (pkg) => line('screen', pkg),
   ui: (pkg) => line('ui', pkg),
   // Toque por viewId o id del árbol `ui`; escribir texto (%XX) y/o una tecla. Necesitan «Permitir intervenir».
-  uiTap: (pkg, { view, id } = {}) => line('ui-tap', pkg, opt('view', view), opt('id', id === undefined || id === null ? id : String(id))),
+  uiTap: (pkg, { view, id, long } = {}) => line('ui-tap', pkg, opt('view', view), opt('id', id === undefined || id === null ? id : String(id)), long && '--long'),
+  uiSwipe: (pkg, { view, id, dir, frac, from, to, dur } = {}) => line('ui-swipe', pkg,
+    opt('view', view), opt('id', id === undefined || id === null ? id : String(id)), opt('dir', dir),
+    opt('frac', frac === undefined || frac === null ? frac : String(frac)), opt('from', from), opt('to', to),
+    opt('dur', dur === undefined || dur === null ? dur : String(dur))),
   uiInput: (pkg, { view, text, key } = {}) => line('ui-input', pkg, opt('view', view), opt('text', text === undefined || text === null ? text : encIv(text)), opt('key', key)),
   get: (pkg, target) => line('get', pkg, target),
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),

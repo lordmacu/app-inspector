@@ -40,7 +40,7 @@ Edita el JSON de configuración de Claude Desktop (Ajustes → Desarrollador →
 
 ## Flags del servidor
 - `--serial <s>` — el dispositivo inicial (o la variable `ANDROID_SERIAL`). Sin ninguno, el único conectado en `adb devices`; con varios, error con la lista hasta que elijas con `inspector_device use <serial>`. En caliente: `inspector_device list` / `use` (también lo sigue el panel `--web`).
-- `--read-only` — quita las 10 herramientas de **acción** (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_tap`, `inspector_input`, `inspector_pin`, `inspector_permission`, `inspector_undo_all`); quedan 26 (de 36). (También con `APP_INSPECTOR_READ_ONLY=1`.) **Las acciones vienen activadas por defecto** (sin este flag).
+- `--read-only` — quita las 11 herramientas de **acción** (`inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_tap`, `inspector_swipe`, `inspector_input`, `inspector_pin`, `inspector_permission`, `inspector_undo_all`); quedan 26 (de 37). (También con `APP_INSPECTOR_READ_ONLY=1`.) **Las acciones vienen activadas por defecto** (sin este flag).
 - `--no-verify-peer` — salta la verificación del socket (no usar salvo depuración).
 - `--web [puerto]` — abre al arrancar el panel web en `http://127.0.0.1:<puerto>` (sin puerto, uno libre; la URL sale por stderr). También con `APP_INSPECTOR_WEB=1` y `APP_INSPECTOR_WEB_PORT=<n>`. Sin este flag el panel se abre solo si el agente llama a `inspector_panel`.
 - `--decoders <ruta>` — recetas para descifrar cuerpos de respuesta en la PC (por defecto `~/.inspector/decoders.json`); ver [`mcp-app-inspector.md`](mcp-app-inspector.md#decodificadores-de-respuesta).
