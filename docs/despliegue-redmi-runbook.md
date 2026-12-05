@@ -21,7 +21,7 @@ Toma el turno (crea el `.lock`) y usa SIEMPRE `$env:ANDROID_SERIAL` / `-Serial S
 # 1) instalar el APK integrado (misma firma debug lordmacu; -r reinstala, -d permite downgrade)
 adb -s SERIAL install -r -d app/build/outputs/apk/debug/app-debug.apk
 
-# 2) reiniciar el daemon desde el APK nuevo (idempotente; -Force mata el viejo)
+# 2) reiniciar el daemon desde el APK nuevo (-Force mata el viejo; el módulo Magisk lo relanza tras verificar la firma, ~10-30 s)
 powershell -File tools/start-daemon.ps1 -Serial SERIAL -Force
 #   verificar: adb -s SERIAL shell "su -c 'cat /proc/net/unix'" | grep @inspectord
 
