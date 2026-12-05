@@ -56,6 +56,13 @@ Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector 
 | [`docs/instalar-mcp.md`](docs/instalar-mcp.md) | Cómo instalar el MCP en Claude Code/Desktop y verificarlo. |
 | [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) | Guía del servidor MCP `app-inspector` para agentes. |
 | [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md) | Capturar TLS nativo (BoringSSL/Cronet) con el flag `--native-tls`. |
+| [`docs/estado-en-vivo.md`](docs/estado-en-vivo.md) | Estado en vivo: vigilar campos, contenedores y memoria nativa; valor actual, historial y búsqueda (`state`, `inspector_state`). |
+| [`docs/manual-memcap.md`](docs/manual-memcap.md) | Capturar el claro de un cliente nativo que cifra en su propia `.so` (`--memcap`). |
+| [`docs/traza-sin-hilo-principal.md`](docs/traza-sin-hilo-principal.md) | Por qué la traza excluye el hilo principal (UI) por defecto y cómo encenderlo (`--main`). |
+| [`docs/example-flujo-emulador.md`](docs/example-flujo-emulador.md) | Caso la app: flujo de red completo capturado en emulador. |
+| [`docs/metodo-captura-example-inspector.md`](docs/metodo-captura-example-inspector.md) | Cómo se capturó ese flujo: ganchos usados y de dónde salió cada dato. |
+| [`docs/caso-example-catalogo-firmas.md`](docs/caso-example-catalogo-firmas.md) | Caso la app: catálogo y firmas descubiertos solo con el Inspector. |
+| [`docs/caso-example-capa2-y-requisito-webview.md`](docs/caso-example-capa2-y-requisito-webview.md) | Caso la app Animes: descifrado y el requisito de inspeccionar JS en WebView. |
 | [`docs/memoria-nativa.md`](docs/memoria-nativa.md) | Leer memoria de un `.so` (`modules`, `native-read`). |
 | [`docs/hooks-nativos.md`](docs/hooks-nativos.md) | Enganchar funciones nativas por patrón/dirección y volcar registros + memoria (`native-hook`). |
 | [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md) | Runbook para desplegar en un teléfono físico (Redmi, Magisk) y sus trampas. |
