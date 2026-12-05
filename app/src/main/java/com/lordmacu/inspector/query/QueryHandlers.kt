@@ -89,6 +89,9 @@ open class QueryHandlers(
     /** Retención de red (pins + reglas de captura por URL), persistida por app. */
     private val netKeep by lazy { NetKeep(File(context.filesDir, "netkeep")) }
 
+    /** Leer-modificar-guardar de las configuraciones de estado y captura (QueryServer atiende cada conexión en su hilo). */
+    private val cfgLock = Any()
+
     open fun ui(pkg: String): ByteArray {
         val snap = (snapshotter() ?: throw QueryException("el servicio de accesibilidad no está listo")).take(pkg)
             ?: throw QueryException("la app $pkg no está en pantalla")
@@ -537,11 +540,13 @@ open class QueryHandlers(
 
     private fun addWatch(host: StateHost, pkg: String, w: StateWatch): String {
         w.error()?.let { throw QueryException(it) }
-        val all = host.config(pkg).watches
-        if (all.none { it.key == w.key } && all.size >= StateConfigStore.MAX)
-            throw QueryException("Ya hay ${StateConfigStore.MAX} vigilancias (máx. 32 por app): quita alguna con state $pkg unwatch <id>")
-        val old = all.firstOrNull { it.key == w.key }
-        host.save(pkg, host.config(pkg).copy(watches = all.filter { it.key != w.key } + w))
+        val old = synchronized(cfgLock) {  // cada conexión en su hilo: leer-modificar-guardar sin perder un alta paralela
+            val all = host.config(pkg).watches
+            if (all.none { it.key == w.key } && all.size >= StateConfigStore.MAX)
+                throw QueryException("Ya hay ${StateConfigStore.MAX} vigilancias (máx. 32 por app): quita alguna con state $pkg unwatch <id>")
+            host.save(pkg, host.config(pkg).copy(watches = all.filter { it.key != w.key } + w))
+            all.firstOrNull { it.key == w.key }
+        }
         val live = stateRecording(host, pkg) != null
         // I4: la misma ubicación con otro largo o modo es otra vigilancia en el agente: se quita antes la vieja (libera su ranura hw).
         // El agente no cambia los flags de un campo ya armado (su alta Existing los ignora): otro --full también se quita antes.
@@ -576,14 +581,16 @@ open class QueryHandlers(
                 NativeSpec.key(req.spec) ?: throw QueryException("Escribe modulo.so+0xOFFSET o 0xDIRECCION"),
                 kind = if (req.hw) "hw" else "poll", len = req.len, periodMs = req.periodMs))
             is QueryRequest.StateRemove -> {
-                val all = host.config(req.pkg).watches
-                if (all.none { it.key == req.target }) throw QueryException("No hay ninguna vigilancia ${req.target}")
-                host.save(req.pkg, host.config(req.pkg).copy(watches = all.filter { it.key != req.target }))
+                synchronized(cfgLock) {
+                    val all = host.config(req.pkg).watches
+                    if (all.none { it.key == req.target }) throw QueryException("No hay ninguna vigilancia ${req.target}")
+                    host.save(req.pkg, host.config(req.pkg).copy(watches = all.filter { it.key != req.target }))
+                }
                 val now = stateRecording(host, req.pkg) != null && runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.unwatchNow(req.pkg, req.target) } } == true
                 "{\"id\":${q(req.target)},\"removed\":true,\"applied\":${q(if (now) "now" else "relaunch")}}"
             }
             is QueryRequest.StateFrameworks -> {
-                host.save(req.pkg, host.config(req.pkg).copy(frameworks = req.on))
+                synchronized(cfgLock) { host.save(req.pkg, host.config(req.pkg).copy(frameworks = req.on)) }
                 val r = if (stateRecording(host, req.pkg) != null) runBlocking { withTimeoutOrNull(STATE_WAIT_MS) { host.frameworksNow(req.pkg, req.on) } } else null
                 "{\"frameworks\":${req.on},\"applied\":${q(if (r != null) "now" else "relaunch")},\"status\":${q(r ?: "guardado (se aplica al relanzar la app)")}}"
             }
@@ -641,9 +648,10 @@ open class QueryHandlers(
         val host = captureHost()
         val cfg = CaptureConfig(req.cls, req.method, req.sig, req.depth, req.copyThis, req.copyArgs, req.copyRet, req.rate ?: 20, on = !req.off).clamped()
         cfg.error()?.let { throw QueryException(it) }
-        val all = host.configs(req.pkg)
-        val isNew = all.none { it.key == cfg.key }
-        val dropped = host.save(req.pkg, all.filter { it.key != cfg.key } + cfg)
+        val (isNew, dropped) = synchronized(cfgLock) {
+            val all = host.configs(req.pkg)
+            all.none { it.key == cfg.key } to host.save(req.pkg, all.filter { it.key != cfg.key } + cfg)
+        }
         val live = host.live(req.pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
         val sent = isNew && cfg.on && live != null && host.addCapture(req.pkg, cfg)
         val plan = CapturePlanner.plan(cfg, live?.let { host.mapping(req.pkg, it.sessionId) })
