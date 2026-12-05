@@ -17,7 +17,7 @@ class AnalisisActivity : Activity() {
         }
         val tv = TextView(this)
         Pantalla.tv = tv
-        setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(btn); addView(tv) })
+        setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; addView(btn); addView(tv) })
         if (savedInstanceState == null && intent.getBooleanExtra("auto", false)) btn.postDelayed({ btn.performClick() }, 800)
     }
 }
