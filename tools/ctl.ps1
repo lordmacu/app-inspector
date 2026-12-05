@@ -45,6 +45,11 @@ if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -in 'heap', 'statics', 'object' -and $
 if ($CtlArgs.Count -ge 1 -and $CtlArgs[0] -in 'capture', 'captures') {
     for ($i = 2; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -in '--sig', '--text') { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
 }
+# net-capture-rule <pkg> <patrón>|list|clear [patrón]: el patrón de URL (con /, :, *) viaja %XX; el servidor lo decodifica.
+if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'net-capture-rule') {
+    if ($CtlArgs[2] -cnotin @('list', 'clear')) { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }
+    elseif ($CtlArgs[2] -eq 'clear' -and $CtlArgs.Count -ge 4) { $CtlArgs[3] = ConvertTo-PctText $CtlArgs[3] }
+}
 # API (fase 9): `get <pkg> <objetivo>` y `call <pkg> <Clase.metodo> <args JSON> [--on ..] [--sig ..]`: los argumentos con caracteres que el sh interno
 # no admite ([ ] " # espacios...) viajan %XX; InspectorCtl los decodifica y los cita para el socket.
 if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'get') { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }

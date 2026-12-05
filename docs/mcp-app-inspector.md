@@ -73,7 +73,7 @@ Todas aceptan `pkg` (obligatorio salvo en `inspector_apps`, p. ej. `com.lordmacu
 | `inspector_find_value` | Busca un texto: `{origin, heap, captures, state}` (origen en traza/red, hasta 50 coincidencias en el heap vivo, capturas guardadas, campos de estado en vivo). Una parte no disponible sale como `{"unavailable": motivo}`. | `text` (1-128 car.), `session`, `where` (`all`/`trace`/`heap`/`captures`/`state`) |
 | `inspector_screen` | Pantalla/actividad actual, spans recientes y toques. | `pkg` |
 | `inspector_ui_tree` | Árbol de vistas accesible (cls, viewId, text, bounds, clickable). | `maxNodes` (1-2000, por defecto 300) |
-| `inspector_network` | Sin `id`: lista peticiones (id, método, URL, estado, ms, modified). Con `id`: detalle con headers y cuerpos (cada cuerpo se recorta a 8 KB). | `session`, `url` (patrón), `id` |
+| `inspector_network` | Sin `id` ni `action`: lista peticiones (id, método, URL, estado, ms, modified). Con `id`: detalle con headers y cuerpos (8 KB, salvo las fijadas o que casan una regla, que salen enteras). `action` = retención: `pin`/`unpin` (con `id`) evita que esa petición se evicte y la da sin recortar; `rule-add`/`rule-clear` (con `pattern`) o `rule-list` guardan req+resp completos de las URLs que casen. | `session`, `url` (patrón), `id`, `action`, `pattern` |
 | `inspector_heap_find` | Instancias vivas de una clase: handles y resumen. | `class` (nombre completo), `max` (por defecto 50, tope 1000) |
 | `inspector_object` | Campos de un objeto del heap por handle (`n` o `#n`) o `Clase@hash`. | `ref`, `field` (índice) |
 | `inspector_get` | Lee un valor (campo estático, handle…) y devuelve `{type, value, handle}`. No ejecuta código de la app. | `target` (p. ej. `Clase.campo`) |

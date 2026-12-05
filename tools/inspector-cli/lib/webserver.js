@@ -31,6 +31,7 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
       if (!Number.isInteger(id) || id <= 0) return { status: 400, error: 'id no válido' };
       return one(ops.raw(pkg, 'net-get', sess, String(id), '--max-body', String(LIMITS.maxBody)));
     }
+    if (G && r[0] === 'capturerule' && r.length === 1) return one(ops.netCaptureRule(pkg, { action: 'list' }));
     if (G && r[0] === 'trace' && r.length === 1) {
       const after = p.get('after'), limit = p.get('limit');
       return one(ops.raw(pkg, 'trace', sess, ...(after ? ['--after', after] : []), '--limit', String(limit || LIMITS.traceDefault)));
@@ -148,6 +149,17 @@ export function routeReq(method, pathname, p, { readOnly = false } = {}) {
           ...once(), ...(p.get('main') === '1' ? ['--main'] : []), ...opt('--timeout', 'timeoutSeconds'), ...opt('--if', 'condition')));
       }
       if (r[0] === 'bp' && r[1] === 'clear') return one(ops.raw(pkg, 'bp', 'clear', need('id')));
+    }
+    // retención de red: fijar una petición o gestionar reglas de captura por URL
+    if (P && r[0] === 'netpin' && r.length === 1) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      const id = p.get('id'); if (!id) return { status: 400, error: 'falta id' };
+      return one(ops.netPin(pkg, id, { session: sess, off: p.get('off') === '1' }));
+    }
+    if (P && r[0] === 'capturerule' && r.length === 1) {
+      if (readOnly) return { status: 403, error: 'el panel está en modo solo lectura' };
+      const action = p.get('action') === 'clear' ? 'clear' : 'add';
+      return one(ops.netCaptureRule(pkg, { action, pattern: p.get('pattern') || undefined }));
     }
     return { status: 404, error: 'ruta desconocida' };
   } catch (e) {

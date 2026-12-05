@@ -289,11 +289,25 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return r;
       }),
     def('inspector_network', 'Red',
-      `Sin id: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB).`,
-      { pkg, session, url: z.string().optional().describe('Patrón de URL'), id: z.number().int().positive().optional() }, RO,
-      (a, ctx) => send(ctx, a.id !== undefined
-        ? ops.raw(a.pkg, 'net-get', sess(a.session), a.id, '--max-body', LIMITS.maxBody)
-        : ops.raw(a.pkg, 'net', sess(a.session), ...val('url', a.url)))),
+      `Sin id ni action: lista las peticiones de red (id, método, URL, estado, ms, modified), filtrables por url. Con id: detalle con headers y cuerpos (cada cuerpo se recorta a ${LIMITS.maxBody / 1024} KB, salvo las fijadas o que casan una regla, que salen enteras). action = retención: 'pin'/'unpin' (con id) evita que esa petición se evicte y la da sin recortar; 'rule-add'/'rule-clear' (con pattern) o 'rule-list' guardan req+resp completos de las URLs que casen.`,
+      { pkg, session, url: z.string().optional().describe('Patrón de URL'), id: z.number().int().positive().optional(),
+        action: z.enum(['pin', 'unpin', 'rule-add', 'rule-clear', 'rule-list']).optional().describe('Retención de red (pin/regla)'),
+        pattern: z.string().optional().describe('Patrón de URL para rule-add/rule-clear') }, RO,
+      (a, ctx) => {
+        if (a.action) {
+          if (ctx.readOnly && a.action !== 'rule-list') throw usage(`inspector_network ${a.action} no está disponible en modo solo lectura`);
+          if (a.action === 'pin' || a.action === 'unpin') {
+            if (a.id === undefined) throw usage(`inspector_network ${a.action} necesita id`);
+            return send(ctx, ops.netPin(a.pkg, a.id, { session: sess(a.session), off: a.action === 'unpin' }));
+          }
+          if (a.action === 'rule-list') return send(ctx, ops.netCaptureRule(a.pkg, { action: 'list' }));
+          if (a.action === 'rule-add' && a.pattern === undefined) throw usage('inspector_network rule-add necesita pattern');
+          return send(ctx, ops.netCaptureRule(a.pkg, { action: a.action === 'rule-add' ? 'add' : 'clear', pattern: a.pattern }));
+        }
+        return send(ctx, a.id !== undefined
+          ? ops.raw(a.pkg, 'net-get', sess(a.session), a.id, '--max-body', LIMITS.maxBody)
+          : ops.raw(a.pkg, 'net', sess(a.session), ...val('url', a.url)));
+      }),
     def('inspector_heap_find', 'Instancias en el heap',
       `Busca instancias vivas de una clase en el heap: devuelve handles y resumen, hasta max (por defecto ${LIMITS.heapObjects}, tope 1000).`,
       { pkg, class: z.string().min(1).describe('Nombre completo de la clase'), max: z.number().int().min(1).max(1000).optional() }, RO,

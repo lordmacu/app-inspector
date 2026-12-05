@@ -59,6 +59,22 @@ test('reconnect manda pkg y pid', async () => {
   assert.equal(srv.lines.at(-1), `reconnect ${PKG} 5848`);
 });
 
+test('net-pin y net-capture-rule arman la línea (patrón %XX)', async () => {
+  await run(NV, 'net-pin', PKG, 'live', '9');
+  assert.equal(srv.lines.at(-1), `net-pin ${PKG} live 9`);
+  await run(NV, 'net-pin', PKG, '2', '9', '--off');
+  assert.equal(srv.lines.at(-1), `net-pin ${PKG} 2 9 --off`);
+  await run(NV, 'net-capture-rule', PKG, 'api/variants');
+  assert.equal(srv.lines.at(-1), `net-capture-rule ${PKG} api/variants`);
+  await run(NV, 'net-capture-rule', PKG, 'a*b');       // el glob viaja con %2A
+  assert.equal(srv.lines.at(-1), `net-capture-rule ${PKG} a%2Ab`);
+  await run(NV, 'net-capture-rule', PKG, 'list');
+  assert.equal(srv.lines.at(-1), `net-capture-rule ${PKG} list`);
+  await run(NV, 'net-capture-rule', PKG, 'clear', 'api/variants');
+  assert.equal(srv.lines.at(-1), `net-capture-rule ${PKG} clear api/variants`);
+  assert.notEqual((await run(NV, 'net-pin', PKG, 'live', 'x')).code, 0); // id no numérico -> código 2
+});
+
 test('permission arma la línea allow-call / iv allow', async () => {
   assert.equal((await run(NV, 'permission', PKG, 'call', 'on')).code, 0);
   assert.equal(srv.lines.at(-1), `allow-call ${PKG} on`);

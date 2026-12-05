@@ -6,7 +6,7 @@ import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } 
 import { helpIndex, readTopic, toolsCatalog } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
 
-const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch', 'off']);
 const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class']);
 const usage = (m) => new InspectorError(m, 2);
 
@@ -77,6 +77,13 @@ function plan(cmd, a, rawRest) {
       return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), pin: a.flags.has('pin'), timeout: a.o.timeout, sig: a.o.sig });
     }
     case 'pin': case 'unpin': need(2, '<pkg> <handle>' + (cmd === 'unpin' ? '|all' : '')); return ops.pin(pkg, rest[0], cmd === 'pin');
+    case 'net-pin': need(3, '<pkg> <sesión|live> <id> [--off]'); return ops.netPin(pkg, rest[1], { session: rest[0], off: a.flags.has('off') });
+    case 'net-capture-rule': {
+      need(2, '<pkg> <patrón|list|clear [patrón]>');
+      if (rest[0] === 'list') return ops.netCaptureRule(pkg, { action: 'list' });
+      if (rest[0] === 'clear') return ops.netCaptureRule(pkg, { action: 'clear', pattern: rest[1] });
+      return ops.netCaptureRule(pkg, { action: 'add', pattern: rest[0] });
+    }
     case 'permission': {
       need(3, '<pkg> <call|intervene> <on|off>');
       if (!['call', 'intervene'].includes(rest[0]) || !['on', 'off'].includes(rest[1])) throw usage('uso: inspector permission <pkg> <call|intervene> <on|off>');

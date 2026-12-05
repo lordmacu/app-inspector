@@ -133,6 +133,17 @@ export const ops = {
     const k = where === 'trace' ? 'origin' : where;
     return { parts: { [k]: parts[k] } };
   },
+  // Retención de red: fija una petición por id, o una regla de captura por patrón de URL (el patrón va %XX, IV_TOKEN).
+  netPin: (pkg, id, { session = 'live', off } = {}) => {
+    if (!/^[1-9]\d*$/.test(String(id ?? ''))) throw new InspectorError(`net-pin: el id debe ser un número (recibí ${id})`, 2);
+    return line('net-pin', pkg, String(session), String(id), off && '--off');
+  },
+  netCaptureRule: (pkg, { action = 'add', pattern } = {}) => {
+    if (action === 'list') return line('net-capture-rule', pkg, 'list');
+    if (action === 'clear') return line('net-capture-rule', pkg, 'clear', pattern === undefined ? undefined : encIv(pattern));
+    if (!pattern) throw new InspectorError('net-capture-rule add necesita un patrón de URL', 2);
+    return line('net-capture-rule', pkg, encIv(pattern));
+  },
   raw: (pkg, cmd, ...args) => {
     if (!/^[a-z][a-z0-9-]*$/.test(cmd ?? '')) throw new InspectorError(`comando no válido: ${cmd}`, 2);
     return line(cmd, pkg, ...args);

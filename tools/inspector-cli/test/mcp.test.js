@@ -168,6 +168,11 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_events', { category: 'net', after: 5 }), `events ${PKG} live --category net --after 5 --limit 200`);
   assert.equal(await call('inspector_network', { session: 2, url: 'a/b' }), `net ${PKG} 2 --url a/b`);
   assert.equal(await call('inspector_network', { id: 9 }), `net-get ${PKG} live 9 --max-body 8192`);
+  assert.equal(await call('inspector_network', { action: 'pin', id: 9, session: 2 }), `net-pin ${PKG} 2 9`);
+  assert.equal(await call('inspector_network', { action: 'unpin', id: 9 }), `net-pin ${PKG} live 9 --off`);
+  assert.equal(await call('inspector_network', { action: 'rule-add', pattern: 'api/variants' }), `net-capture-rule ${PKG} api/variants`);
+  assert.equal(await call('inspector_network', { action: 'rule-list' }), `net-capture-rule ${PKG} list`);
+  assert.equal(await call('inspector_network', { action: 'rule-clear', pattern: 'api/variants' }), `net-capture-rule ${PKG} clear api/variants`);
   assert.equal(await call('inspector_heap_find', { class: '[Ljava.lang.String;', max: 10 }), `heap ${PKG} %5BLjava.lang.String%3B --max 10`);
   assert.equal(await call('inspector_object', { ref: '#12', field: 2 }), `object ${PKG} 12 --field 2`);
   assert.equal(await call('inspector_object', { ref: 'a.B$C@1f' }), `object ${PKG} a.B$C@1f`);
