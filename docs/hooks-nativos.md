@@ -52,7 +52,7 @@ El modo inline usa `DobbyInstrument(address, pre_handler)`: Dobby parchea el pr�
 
 **Anti-tamper:** el modo inline sigue **modificando `.text`** de la función; un chequeo de integridad del código lo detecta. Para código que se auto-verifica usa **`--hw`** (breakpoint de hardware, no toca el código).
 
-El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `malloc`/`write`/`memcpy` que el propio registro dispara no vuelve a emitir (guardia por hilo), y tampoco emite en un hilo que el agente está usando (`inspector_call`, armado de un evento). `clear` restaura el código (`DobbyDestroy`) y espera a que salgan los hilos que ya estaban dentro del pre-handler antes de liberar la ranura.
+El pre-handler busca su ranura por la dirección enganchada. Un gancho sobre `malloc`/`write`/`memcpy` que el propio registro dispara no vuelve a emitir (guardia por hilo), y tampoco emite en un hilo que el agente está usando (`inspector_call`, armado de un evento). Ojo con enganchar el **asignador o las copias de libc** (`malloc`, `memmove`, `memcpy`): el gancho funciona (no se reentra), pero el registro del disparo usa el heap; en un hilo recién creado o con mucho tráfico puede tumbar la app de vez en cuando (visto en el Redmi con `memmove`). Para esas funciones prefiere `--hw`, o engancha la función de la app que las llama. `clear` restaura el código (`DobbyDestroy`) y espera a que salgan los hilos que ya estaban dentro del pre-handler antes de liberar la ranura.
 
 ## Localización por patrón
 
