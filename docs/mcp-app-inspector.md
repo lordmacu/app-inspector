@@ -88,12 +88,21 @@ Cada app tiene sus propias puertas en el Inspector:
 - Si falta el permiso, el Inspector devuelve un error (p. ej. "Llamar métodos está apagado…") y la herramienta responde `isError`.
 - `inspector_get` y `inspector_methods` son solo lectura y funcionan aunque `allow-call` esté apagado.
 - `inspector_state` e `inspector_capture` no exigen «Permitir intervenir» (solo observan).
-- **`inspector_capture` sirve en clases del framework y se arma en el arranque.** Engancha también `java.*`/`android.*` (p. ej. `java.security.MessageDigest.digest`, `java.security.Signature.update`). Si haces el `set` **antes** de `inspector_launch`, la captura queda guardada (`applied:"relaunch"`) y se arma en VMInit, así que atrapa las primeras llamadas durante el arranque sin "Permitir intervenir". Es la vía para ver el input en claro de un hash/firma que ocurre en `onCreate` (antes de que se pueda armar un `inspector_breakpoint` o `inspector_native_hook`):
+- **`inspector_capture` sirve en clases del framework y se arma en el arranque.** Engancha también `java.*`/`android.*` (p. ej. `java.security.MessageDigest.digest`, `java.security.Signature.update`). Si haces el `set` **antes** de `inspector_launch`, la captura queda guardada (`applied:"relaunch"`) y se arma en VMInit, así que atrapa las primeras llamadas durante el arranque sin "Permitir intervenir". Es la vía para ver el input en claro de un hash/firma que ocurre en `onCreate` sin "Permitir intervenir" (con el permiso, `inspector_native_hook` e `inspector_breakpoint` también se pre-arman: ver abajo):
   ```
   inspector_capture({ pkg, action:"set", method:"java.security.MessageDigest.digest", sig:"([B)[B", depth:2 })
   inspector_launch({ pkg })                 // la captura ya armada dispara en el arranque
   inspector_capture({ pkg, action:"list", method:"java.security.MessageDigest.digest" })
   inspector_capture({ pkg, action:"get", id:<id> })   // copies[].step == "arg0" = los bytes en claro
+  ```
+- **`inspector_native_hook` e `inspector_breakpoint` también se pre-arman** (con "Permitir intervenir"). Un `set` sin sesión viva queda guardado (`applied:"relaunch"`, `id:null`) y se arma en cada `inspector_launch`. El gancho nativo queda puesto antes de que la app use la lib (VMInit, al volver `loadLibrary` o por sondeo). El punto de parada se pone en VMInit o al prepararse su clase, con ids desde 65535 hacia abajo. Un hilo que se detuvo antes de que conectara la PC aparece en `list`/`wait` y se suelta con `resume`. Lo guardado se repite en cada lanzamiento hasta borrarlo (`inspector_native_hook` `clear` con `id:"all"`, `inspector_breakpoint` `clear` con `all:true`). Detalle: [`hooks-nativos.md` → Pre-armar](hooks-nativos.md#pre-armar-antes-de-lanzar) y [cli-referencia.md → bp](cli-referencia.md#bp-puntos-de-parada).
+  ```
+  inspector_permission({ pkg, permission:"intervene", on:true })
+  inspector_native_hook({ pkg, action:"set", module:"libcrypto.so", pattern:"SHA256_Update", dump:"x1:64,x2" })
+  inspector_breakpoint({ pkg, action:"set", method:"com.x.Auth.login", sig:"(Ljava/lang/String;)Z", once:true, main:true })
+  inspector_launch({ pkg, wait:true })
+  inspector_events({ pkg, category:"nhook" })   // el primer SHA256_Update del arranque
+  inspector_breakpoint({ pkg, action:"list" })  // bp 65535 y el hilo en pausa
   ```
 
 ## 4. Catálogo de herramientas
