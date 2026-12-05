@@ -1,11 +1,14 @@
 export const LIMITS = { maxResponseBytes: 24 * 1024, maxText: 512, maxHeader: 4096, maxBody: 8 * 1024, traceDefault: 200, traceMax: 2000, uiNodes: 300, heapObjects: 50 };
 export const MARK = '…[recortado]';
 
+const DATA_KEYS = new Set(['chunk', 'data', 'base64']);
 const size = (v) => Buffer.byteLength(JSON.stringify(v));
 
 // Recorta cada texto (maxBody si la clave habla de un cuerpo) y devuelve el valor nuevo; st.cut = algo se recortó.
 function trim(v, key, st) {
   if (typeof v === 'string') {
+    // datos de paginación (chunk de object/state, data de file, base64 de screenshot): cortarlos a 512 daría un trozo que el cliente pagina como completo; manda solo el tope total
+    if (DATA_KEYS.has(key)) return v;
     // `value` (valor de cabecera en net/net-get, y de get/object/call) cabe hasta maxHeader: una cabecera entera (token, SPKI) no se clipa a 512
     // `decoded` (cuerpo descifrado de net-get) se trata como un cuerpo (maxBody), no como texto suelto
     const max = (/body/i.test(key) || key === 'decoded') ? LIMITS.maxBody : key === 'value' ? LIMITS.maxHeader : LIMITS.maxText;

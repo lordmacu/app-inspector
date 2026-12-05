@@ -60,3 +60,14 @@ test('una lista de un solo elemento enorme también se recorta', () => {
   assert.ok(bytes(r) <= 24576);
   assert.equal(r.truncated, true);
 });
+
+test('I1: chunk/data/base64 no se recortan por maxText; si el total no cabe se marca truncated sin chunk cortado', () => {
+  for (const k of ['chunk', 'data', 'base64']) {
+    const r = compact({ total: 9000, more: true, [k]: 'A'.repeat(4096) });
+    assert.equal(r[k].length, 4096, k);
+    assert.equal(r.truncated, undefined, k);
+  }
+  const big = compact({ more: true, chunk: 'A'.repeat(40_000) });
+  assert.equal(big.truncated, true);
+  assert.equal(big.chunk, undefined); // no queda un chunk cortado que se pagine como completo
+});
