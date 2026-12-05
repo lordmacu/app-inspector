@@ -99,6 +99,7 @@ Lo que no se ve:
 | "las 8 ranuras de hardware del agente están ocupadas…" | quita una vigilancia `--hw` (`unwatch`) o un `native-hook --hw` (`inspector_native_hook` clear) |
 | "el CPU no tiene más watchpoints libres (~4)…" | quita una vigilancia `--hw` o usa `--poll` (los native-hook `--hw` usan otro banco del CPU) |
 | "perf_event_open denegado…" | el Inspector lo pide solo; si sigue, el usuario ejecuta `tools\start-daemon.ps1 -Force` |
+| "err perf: no se pudo guardar el valor original" / "…no se pudo bajar perf_event_paranoid" | el daemon no toca el kernel sin dejar antes registro del valor original: usa `--poll`; el usuario revisa `/data/local/tmp/inspectord/` |
 | "el módulo X no está cargado" | espera a que la app cargue la lib (revisa con `inspector_modules`) |
 | "un watchpoint de hardware vigila 1, 2, 4 u 8 bytes" / "el sondeo vigila de 1 a 4096 bytes" / "el periodo del sondeo va de 20 a 60000 ms" | corrige `len` o `poll` |
 | "…no está disponible en modo solo lectura" | el panel o el MCP corre con `--read-only`: avisa al usuario |

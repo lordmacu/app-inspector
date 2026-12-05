@@ -133,7 +133,7 @@ agents <pkg>
 Imprime `ok <pid>:<proceso>,<pid>:<proceso>...` (vacío si ninguno).
 
 ### `status`
-Pregunta al daemon (`inspectord`) si responde. Imprime `ok <wraps activos>`. Lo usa `tools/start-daemon.ps1` para relanzar un daemon que quedó viejo tras `install -r`.
+Pregunta al daemon (`inspectord`) si responde. Imprime `ok <wraps activos>`. Lo usa `tools/start-daemon.ps1` para relanzar un daemon que quedó viejo tras `install -r`: cualquier respuesta (`ok` o `err ocupado`) cuenta como vivo; en un teléfono con el módulo Magisk no lanza uno propio, espera hasta 20 s a que `service.sh` lo relance tras verificar la APK.
 
 ```
 status
