@@ -50,7 +50,7 @@ bool clipHit(ClassHit& h, size_t max) {
     h.anns.clear(); h.methods.clear(); h.interfaces.clear();
     h.sig = clipText(h.sig, 512);
     h.super = clipText(h.super, 512);
-    markers.clear();
+    markers.erase(std::remove_if(markers.begin(), markers.end(), [](const AnnHit& m) { return m.kind != 5; }), markers.end());  // el de timeout (incomplete) se conserva: es el unico diagnostico de que el escaneo quedo inconcluso
   } else {
     while (total + reserve > max && !h.anns.empty()) { total -= annBytes(h.anns.back()); h.anns.pop_back(); dropA++; }
     while (total + reserve > max && !h.methods.empty()) { total -= jsonLen(h.methods.back().first) + jsonLen(h.methods.back().second) + 22; h.methods.pop_back(); dropM++; }

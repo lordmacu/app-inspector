@@ -172,9 +172,13 @@ TEST_CASE("clipHit: si los campos fijos no caben, diagnostico acotado") {
   h.sig = "L" + std::string(20000, 'a') + ";";
   h.super = "L" + std::string(20000, 'b') + ";";
   h.methods.push_back({"m", "()V"});
+  h.anns.push_back({5, "", "plazo agotado"});
   CHECK(clipHit(h, 12 * 1024));
   CHECK(hitBytes(h) <= 12 * 1024);
   CHECK(h.methods.empty());
+  int k5 = 0;
+  for (const AnnHit& m : h.anns) k5 += m.kind == 5;
+  CHECK(k5 == 1);  // el marcador de timeout sobrevive al fallback
   REQUIRE_FALSE(h.anns.empty());
   CHECK(h.anns.back().kind == 4);
 }
