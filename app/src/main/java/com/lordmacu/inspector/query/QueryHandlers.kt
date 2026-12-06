@@ -539,7 +539,9 @@ open class QueryHandlers(
             .flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
         // los ganchos ya grabados en la sesión llevan el nombre por defecto (puntual o de predicado) con o sin sufijo de firma; el filtro
         // por prefijo los halla aunque la config se haya vaciado con --clear
-        return (names + listOf(false, true).map { CaptureConfig(cls, m, predicate = it).hookName() }).distinct()
+        // lo planeado es autoritativo (tiene sufijos que separan clases con el mismo nombre simple); el nombre pelado solo es el último
+        // recurso cuando ya no hay config de ESE método, y no se mezcla con los planeados
+        return names.ifEmpty { listOf(false, true).map { CaptureConfig(cls, m, predicate = it).hookName() } }
     }
 
     interface StateHost {
@@ -1059,7 +1061,9 @@ open class QueryHandlers(
         var scanned = after
         var done = false
         runBlocking {
-            while (rows.size < req.limit && !done && System.currentTimeMillis() < end) {
+            var first = true  // al menos un bloque aunque el descubrimiento haya gastado el presupuesto: así `next` siempre avanza
+            while (rows.size < req.limit && !done && (first || System.currentTimeMillis() < end)) {
+                first = false
                 val page = TraceSearch.page(store, sid, TraceQuery(), keys, scanned, req.limit - rows.size)
                 rows += page.rows; scanned = page.scannedUpTo; done = page.done
             }

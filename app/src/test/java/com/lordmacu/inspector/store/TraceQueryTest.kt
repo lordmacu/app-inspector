@@ -67,6 +67,21 @@ class TraceQueryTest {
         } catch (e: SearchTimeout) { /* ok */ }
     }
 
+    @Test fun costlyRegexStartedInsideBudgetIsInterrupted() {
+        val s = SessionStore(ctx, "com.query.redos")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(
+            AgentMessage.MethodDef(1, "L" + "x".repeat(40) + "b;", "send", "()V"),
+            AgentMessage.Enter(1, 1, 0, 1, emptyList()),
+        ))
+        val t0 = System.currentTimeMillis()
+        try {
+            runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, Regex("(.*x){25}y"), deadlineMs = t0 + 300) }
+            org.junit.Assert.fail("debía vencer")
+        } catch (e: SearchTimeout) { /* ok */ }
+        assertTrue("tardó ${System.currentTimeMillis() - t0} ms", System.currentTimeMillis() - t0 < 5_000)
+    }
+
     @Test fun overloadsAreTwoKeys() {
         val s = SessionStore(ctx, "com.query.overload")
         val id = s.openSession("1", 1, 1)

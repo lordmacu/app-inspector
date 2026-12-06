@@ -130,25 +130,33 @@ export function analyze(calls) {
   return out;
 }
 
-// Nombre de gancho que genera el Inspector para `Clase.método` (puntual `cap.` o de predicado `capp.`, con sufijo hex de firma opcional).
-const hookNameRx = (method) => {
-  const d = method.lastIndexOf('.');
-  const base = `${method.slice(0, d).split('.').pop()}.${method.slice(d + 1)}`.replace(/[^A-Za-z0-9_.]/g, '_');
-  return new RegExp(`^capp?\\.${base.replace(/[.$]/g, '\\$&')}(_[0-9a-f]{6})?$`);
+const biggest = (pairs) => {
+  const c = new Map();
+  for (const p of pairs) c.set(p.entry.sig, (c.get(p.entry.sig) ?? 0) + 1);
+  return Math.max(0, ...c.values());
 };
 
 /**
- * Orquesta la lectura: `list({after})` → { captures, next } (filas con id/tid/phase/method/sig), `get(id)` → capture-get.
- * Toma hasta `limit` llamadas completas (más antiguas desde `after`) o las `ids` dadas (máx. 32 filas, todas de `method`).
- * Todo secuencial (el servidor del teléfono acepta pocas conexiones a la vez). Si hay varias firmas se compara la más frecuente.
+ * Orquesta la lectura: `list({after})` → { captures, next } (filas con id/tid/phase/method/sig; el servidor ya filtra por `method`
+ * con los nombres de gancho PLANEADOS), `get(id)` → capture-get.
+ * Toma hasta `limit` llamadas completas de UNA firma (la más frecuente; pagina hasta que una firma llegue al límite) o las `ids` dadas
+ * (máx. 32 filas), que deben aparecer en el listado filtrado del servidor para `method` (la identidad no se adivina por el nombre).
+ * Todo secuencial (el servidor del teléfono acepta pocas conexiones a la vez).
  */
 export async function diffCaptures({ list, get, method, after = 0, limit = 8, ids }) {
   let rows = [];
   if (ids) {
-    const rx = hookNameRx(method);
+    const want = new Set(ids), found = new Set();
+    let cursor = Math.min(...ids) - 1;
+    for (let guard = 0; guard < 50 && found.size < want.size; guard++) {
+      const page = await list({ after: cursor });
+      for (const r of page.captures ?? []) if (want.has(r.id)) found.add(r.id);
+      if (!page.next || page.next >= Math.max(...ids)) break;
+      cursor = page.next;
+    }
     for (const id of ids) {
+      if (!found.has(id)) throw new InspectorError(`capture diff: la captura ${id} no es de ${method} según el Inspector (o no existe en esa sesión)`, 2);
       const g = await get(id);
-      if (!rx.test(g.method ?? '')) throw new InspectorError(`capture diff: la captura ${id} es de ${g.method}, no de ${method}`, 2);
       rows.push({ id, tid: g.tid, phase: g.phase, method: g.method, sig: g.sig, got: g });
     }
   } else {
@@ -156,7 +164,7 @@ export async function diffCaptures({ list, get, method, after = 0, limit = 8, id
     for (let guard = 0; guard < 20; guard++) {
       const page = await list({ after: cursor });
       rows.push(...(page.captures ?? []));
-      if (!page.next || pairCalls(rows).pairs.length >= limit) break;
+      if (!page.next || biggest(pairCalls(rows).pairs) >= limit) break;
       cursor = page.next;
     }
   }
@@ -165,6 +173,8 @@ export async function diffCaptures({ list, get, method, after = 0, limit = 8, id
   for (const p of pairs) bySig.set(p.entry.sig, [...(bySig.get(p.entry.sig) ?? []), p]);
   const groups = [...bySig.entries()].sort((a, b) => b[1].length - a[1].length);
   const chosen = (groups[0]?.[1] ?? []).slice(0, limit);
+  // misma firma pero ganchos distintos (p. ej. a.Token.read y b.Token.read tras un --clear): la metadata no los distingue
+  if (new Set(chosen.map((p) => p.entry.method)).size > 1) throw new InspectorError(`capture diff: ${method} es ambiguo (varios ganchos con la misma firma: ${[...new Set(chosen.map((p) => p.entry.method))].join(', ')}); vuelve a armar la captura de la clase exacta`, 2);
   const calls = [];
   for (const { entry, ret } of chosen) {
     const ge = entry.got ?? await get(entry.id);

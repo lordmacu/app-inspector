@@ -17,11 +17,12 @@ class TracePage(val rows: List<EventRow>, val scannedUpTo: Long, val done: Boole
 /** La búsqueda de métodos superó su presupuesto de tiempo (regex costoso o sesión enorme). */
 class SearchTimeout : RuntimeException("la búsqueda de métodos superó el tiempo máximo: acota el texto o la regex")
 
-private class Timed(private val s: String, private val deadlineMs: Long) : CharSequence {
+private class Timed(private val s: String, private val deadlineMs: Long, private val cancelled: java.util.concurrent.atomic.AtomicBoolean) : CharSequence {
     private var n = 0
     override val length get() = s.length
-    override fun get(index: Int): Char { if ((++n and 1023) == 0 && System.currentTimeMillis() > deadlineMs) throw SearchTimeout(); return s[index] }
-    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = Timed(s.substring(startIndex, endIndex), deadlineMs)
+    // Solo ayuda en JVM: Android convierte el CharSequence a String antes de pasarlo a ICU y esto no se llama (ahí corta el hilo trabajador)
+    override fun get(index: Int): Char { if ((++n and 255) == 0 && (cancelled.get() || System.currentTimeMillis() > deadlineMs)) throw SearchTimeout(); return s[index] }
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = Timed(s.substring(startIndex, endIndex), deadlineMs, cancelled)
     override fun toString() = s
 }
 
@@ -31,18 +32,31 @@ object TraceSearch {
     /** Claves de `methods` cuyo nombre contiene el texto; null = sin filtro de texto. Cancelable. */
     suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?, re: Regex? = null, deadlineMs: Long = Long.MAX_VALUE): Set<Long>? {
         if (re != null) {
-            // `clase.método` ofuscado y real; sin anclar (el usuario pone ^/$). shortcut: sin cortar un regex a mitad (ReDoS), nombres cortos.
+            // `clase.método` ofuscado y real; sin anclar (el usuario pone ^/$). El regex de Java no se interrumpe a mitad, así que se evalúa
+            // en un hilo daemon y, al vencer el presupuesto, se abandona (la bandera lo corta entre métodos y, en JVM, dentro del match).
             val names = NameResolver.of(d)
+            val methods = store.methods(sessionId).values.toList()
+            val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
             val keys = HashSet<Long>()
-            var i = 0
-            for (m in store.methods(sessionId).values) {
-                if (++i % 500 == 0) yield()
-                if (System.currentTimeMillis() > deadlineMs) throw SearchTimeout()
-                val obf = m.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + m.name
-                // Timed: el regex de Java no se corta a mitad; cada charAt mira el reloj
-                if (re.containsMatchIn(Timed(obf, deadlineMs)) || re.containsMatchIn(Timed(names.method(m), deadlineMs))) keys.add(m.key)
-            }
-            return keys
+            var failure: Throwable? = null
+            val worker = Thread({
+                try {
+                    for (m in methods) {
+                        if (cancelled.get() || System.currentTimeMillis() > deadlineMs) throw SearchTimeout()
+                        val obf = m.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + m.name
+                        if (re.containsMatchIn(Timed(obf, deadlineMs, cancelled)) || re.containsMatchIn(Timed(names.method(m), deadlineMs, cancelled))) synchronized(keys) { keys.add(m.key) }
+                    }
+                } catch (e: Throwable) { failure = e }
+            }, "trace-match").also { it.isDaemon = true; it.start() }
+            try {
+                while (worker.isAlive) {
+                    if (System.currentTimeMillis() > deadlineMs) { cancelled.set(true); throw SearchTimeout() }
+                    worker.join(10)
+                    yield()
+                }
+            } catch (e: CancellationException) { cancelled.set(true); throw e }
+            failure?.let { throw it }
+            return synchronized(keys) { keys.toSet() }
         }
         val t = q.text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val keys = HashSet<Long>()

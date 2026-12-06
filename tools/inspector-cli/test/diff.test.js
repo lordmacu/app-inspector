@@ -61,16 +61,32 @@ test('HMAC con otro arg como clave y callers de la app desde stack', async () =>
   assert.deepEqual(r.callers, ['com.app.Net.sign']);
 });
 
-test('ids explícitos: usa tid/phase de cada get', async () => {
+test('ids explícitos: deben figurar en el listado filtrado del servidor para ese método', async () => {
   const f = fake(['uno', 'dos'], sha);
   const get = async (id) => ({ ...(await f.get(id)), method: 'cap.F.firmar', sig: '(S)S' });
-  const r = await diffCaptures({ get, method: 'x.F.firmar', ids: [1, 2, 3, 4] });
+  const r = await diffCaptures({ get, list: f.list, method: 'x.F.firmar', ids: [1, 2, 3, 4] });
   assert.equal(r.calls, 2);
-  // ids de otro método: error de uso, no un diff «exitoso»
-  await assert.rejects(diffCaptures({ get, method: 'x.G.otro', ids: [1, 2] }), /no de x\.G\.otro/);
-  // el nombre con sufijo de firma o de predicado también vale
-  const get2 = async (id) => ({ ...(await get(id)), method: 'capp.F.firmar_0a1b2c' });
-  assert.equal((await diffCaptures({ get: get2, method: 'x.F.firmar', ids: [1, 2] })).calls, 1);
+  // el servidor no los lista para otro método (otra clase con el mismo nombre simple incluida): error de uso, no un diff «exitoso»
+  await assert.rejects(diffCaptures({ get, list: async () => ({ captures: [], next: null }), method: 'b.F.firmar', ids: [1, 2] }), /no es de b\.F\.firmar/);
+});
+
+test('misma firma con ganchos distintos es ambigua', async () => {
+  const rows = [row(1, 1, 'entry'), row(2, 1, 'return'), row(3, 1, 'entry'), row(4, 1, 'return')]
+    .map((r) => ({ ...r, method: r.id <= 2 ? 'cap.T.read_aaaaaa' : 'cap.T.read_bbbbbb', sig: '(S)S' }));
+  const got = Object.fromEntries(rows.map((r) => [r.id, { tid: 1, phase: r.phase, copies: [] }]));
+  await assert.rejects(diffCaptures({ list: async () => ({ captures: rows }), get: async (id) => got[id], method: 'a.T.read' }), /ambiguo/);
+});
+
+test('pagina hasta que UNA firma llegue al límite, no el total de pares', async () => {
+  const mk = (base, sig) => [row(base, 1, 'entry'), row(base + 1, 1, 'return')].map((r) => ({ ...r, method: 'cap.F.m', sig }));
+  const p1 = [...mk(1, 'A'), ...mk(3, 'B'), ...mk(5, 'A'), ...mk(7, 'B')];
+  const p2 = [...mk(9, 'A'), ...mk(11, 'B')];
+  const got = Object.fromEntries([...p1, ...p2].map((r) => [r.id, { tid: 1, phase: r.phase, copies: [] }]));
+  let pages = 0;
+  const list = async ({ after }) => { pages++; return after === 0 ? { captures: p1, next: 8 } : { captures: p2, next: null }; };
+  const r = await diffCaptures({ list, get: async (id) => got[id], method: 'x.F.m', limit: 3 });
+  assert.equal(pages, 2);
+  assert.equal(r.calls, 3);
 });
 
 test('firmas distintas no se emparejan entre sí; se compara la más frecuente y se informa el resto', async () => {
@@ -104,6 +120,6 @@ test('los capture-get son secuenciales (el servidor acepta pocas conexiones)', a
   let active = 0, peak = 0;
   const f = fake(['a', 'b', 'c', 'd', 'e'], sha);
   const get = async (id) => { active++; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 2)); active--; return { ...(await f.get(id)), method: 'cap.F.m', sig: 's' }; };
-  await diffCaptures({ get, method: 'x.F.m', ids: [1, 2, 3, 4, 5, 6, 7, 8] });
+  await diffCaptures({ get, list: f.list, method: 'x.F.m', ids: [1, 2, 3, 4, 5, 6, 7, 8] });
   assert.equal(peak, 1);
 });

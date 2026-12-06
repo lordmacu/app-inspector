@@ -86,6 +86,14 @@ class QueryHandlersCaptureTest {
         assertTrue("cap.Sesion.iniciar" in n && "capp.Sesion.iniciar" in n)
     }
 
+    @Test fun plannedNamesAreAuthoritativeAcrossSameSimpleName() {
+        saved += CaptureConfig("a.Token", "read"); saved += CaptureConfig("b.Token", "read")
+        val a = handlers.captureHookNames("com.x", sid, "a.Token.read")
+        val b = handlers.captureHookNames("com.x", sid, "b.Token.read")
+        assertEquals(1, a.size); assertEquals(1, b.size)
+        assertTrue(a != b && a[0] != "cap.Token.read" && b[0] != "cap.Token.read")
+    }
+
     @Test fun newHookIsSentLiveAndReportedActive() {
         liveOn()
         val j = JSONObject(run("capture com.x com.x.Sesion.iniciar"))
