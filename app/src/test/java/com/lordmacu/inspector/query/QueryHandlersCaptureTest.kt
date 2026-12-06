@@ -392,7 +392,7 @@ class QueryHandlersCaptureTest {
         liveOn(); stateOnAdd = 2
         map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:\n    void sign(int) -> b\n    void sign(java.lang.String) -> c\n".reader()))
         byQuery = { q -> if (q == "b") AgentMessage.ClassList(0, true, 90, 40, listOf(ClassInfo("Lz/y;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(I)V")))))
-            else { Thread.sleep(60_000); AgentMessage.ClassList(0, false, 0, 0, emptyList()) } }  // el segundo destino se atasca
+            else { android.os.SystemClock.sleep(13_000); Thread.sleep(60_000); AgentMessage.ClassList(0, false, 0, 0, emptyList()) } }  // el segundo destino se atasca
         val t0 = System.currentTimeMillis()
         val j = JSONObject(run("capture com.x com.fx.Foo.sign"))
         assertTrue("tardó " + (System.currentTimeMillis() - t0), System.currentTimeMillis() - t0 < 25_000)

@@ -733,11 +733,22 @@ open class QueryHandlers(
                 // hilo propio: al vencer el plazo se interrumpe (cancela el runBlocking y libera el RPC pendiente) y un lookup vencido ya no manda su scan
                 val job = java.util.concurrent.FutureTask { runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull() }
                 Thread(job, "capture-diag").apply { isDaemon = true; start() }
-                val page = (try { job.get(left, java.util.concurrent.TimeUnit.MILLISECONDS) }
-                    catch (e: java.util.concurrent.TimeoutException) { job.cancel(true); break } catch (e: Exception) { null }) ?: continue
-                val ms = flatten(page, true)
+                // espera en rebanadas cortas recomprobando el deadline (el timeout de get no cuenta el suspend); vencido: se cancela y NO se acepta el resultado
+                var page: AgentMessage.ClassList? = null
+                var expired = false
+                while (true) {
+                    if (deadline - android.os.SystemClock.elapsedRealtimeNanos() <= 0) { job.cancel(true); expired = true; break }
+                    try {
+                        val r = job.get(minOf(250L, maxOf(1L, (deadline - android.os.SystemClock.elapsedRealtimeNanos()) / 1_000_000)), java.util.concurrent.TimeUnit.MILLISECONDS)
+                        if (deadline - android.os.SystemClock.elapsedRealtimeNanos() <= 0) { expired = true } else page = r
+                        break
+                    } catch (e: java.util.concurrent.TimeoutException) { /* otra rebanada */ } catch (e: Exception) { break }
+                }
+                if (expired) break
+                if (page == null) continue
+                val ms = flatten(page!!, true)
                 if (ms.any { it.cls == rtCls }) continue
-                val c = Cand(rtCls, rtMethod, ms, page.nativeSkipped, page.truncated)
+                val c = Cand(rtCls, rtMethod, ms, page!!.nativeSkipped, page!!.truncated)
                 if (!c.more) { definitive = c; break }
                 if (partial == null) partial = c
             }
