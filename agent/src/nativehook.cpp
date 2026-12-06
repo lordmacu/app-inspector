@@ -247,16 +247,13 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
     GoPcln parsed;  // sin pclntab: queda !ok y no se vuelve a escanear
     std::vector<uint8_t> buf;
     // Escanear region LEGIBLE a region legible: el span del modulo abarca huecos sin mapear (una pagina ilegible antes del
-    // .gopclntab haria fallar un safeRead del span entero y el fallo quedaria cacheado). Se unen las VMAs legibles ADYACENTES
-    // para no cortar un .gopclntab que cae a caballo entre dos (sin cruzar huecos).
-    for (auto [lo, hi] : coalesceAdjacent(readRegionsInRanges(readMaps(), {mod}))) {
-      size_t len = static_cast<size_t>(hi - lo);
-      if (len == 0 || len > (64u << 20)) continue;
+    // .gopclntab haria fallar un safeRead del span entero y el fallo quedaria cacheado). goScanReads da una lectura por VMA
+    // extendida sobre las adyacentes (para no cortar una tabla a caballo de una frontera) con tope por lectura; goScanPclntab
+    // reanuda tras un candidato que casa la firma pero no parsea, en vez de abandonar el resto de la lectura.
+    for (auto [lo, len] : goScanReads(readRegionsInRanges(readMaps(), {mod}), 64u << 20)) {
       buf.resize(len);
       size_t got = safeRead(lo, buf.data(), len);
-      size_t off = goFindPclntab(buf.data(), got);
-      if (off == SIZE_MAX) continue;
-      parsed = goParsePclntab(buf.data() + off, got - off);
+      parsed = goScanPclntab(buf.data(), got);
       if (parsed.ok) break;
     }
     it = goCache.emplace(mod.first, std::move(parsed)).first;

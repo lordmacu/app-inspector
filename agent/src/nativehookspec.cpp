@@ -383,12 +383,15 @@ std::vector<std::pair<uint64_t, uint64_t>> readRegionsInRanges(std::string_view 
   return out;
 }
 
-std::vector<std::pair<uint64_t, uint64_t>> coalesceAdjacent(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
-  std::sort(ranges.begin(), ranges.end());
+std::vector<std::pair<uint64_t, uint64_t>> goScanReads(std::vector<std::pair<uint64_t, uint64_t>> regions, uint64_t cap) {
+  std::sort(regions.begin(), regions.end());
   std::vector<std::pair<uint64_t, uint64_t>> out;
-  for (auto r : ranges) {
-    if (!out.empty() && out.back().second == r.first) out.back().second = r.second;  // adyacente: extender, sin hueco
-    else out.push_back(r);
+  for (size_t i = 0; i < regions.size(); i++) {
+    uint64_t lo = regions[i].first, end = regions[i].second;
+    for (size_t j = i + 1; j < regions.size() && regions[j].first == end; j++) end = regions[j].second;  // tramo contiguo
+    uint64_t len = end - lo;
+    if (len > cap) len = cap;  // tope por lectura; la VMA no se descarta (cada VMA genera su propia lectura)
+    if (len) out.emplace_back(lo, len);
   }
   return out;
 }

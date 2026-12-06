@@ -208,12 +208,23 @@ TEST_CASE("readRegionsInRanges: las regiones legibles ('r') del módulo, recorta
   CHECK(anon[0].first == 0x6000);
 }
 
-TEST_CASE("coalesceAdjacent: une las VMAs contiguas, no cruza huecos") {
-  auto c = coalesceAdjacent({{0x2000, 0x3000}, {0x1000, 0x2000}, {0x4000, 0x5000}});  // desordenadas
-  REQUIRE(c.size() == 2);
-  CHECK(c[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x3000));  // 0x1000-0x2000 + 0x2000-0x3000 adyacentes
-  CHECK(c[1] == std::make_pair<uint64_t, uint64_t>(0x4000, 0x5000));  // hueco en 0x3000-0x4000: queda aparte
-  CHECK(coalesceAdjacent({}).empty());
+TEST_CASE("goScanReads: una lectura por VMA, extendida a las adyacentes, con tope por lectura") {
+  // Dos VMAs adyacentes: la 1ª lectura cubre ambas (una tabla a caballo de la frontera se lee entera).
+  auto r = goScanReads({{0x2000, 0x3000}, {0x1000, 0x2000}}, 64u << 20);  // desordenadas
+  REQUIRE(r.size() == 2);
+  CHECK(r[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x2000));  // lo=0x1000, len 0x2000 (cruza a 0x3000)
+  CHECK(r[1] == std::make_pair<uint64_t, uint64_t>(0x2000, 0x1000));  // la 2ª VMA tambien es punto de arranque
+  // Tramo contiguo mayor que el tope: NINGUNA VMA se descarta, cada lectura va topada.
+  auto big = goScanReads({{0, 0x3000000}, {0x3000000, 0x6000000}}, 0x4000000);  // 48 MiB + 48 MiB, tope 64 MiB
+  REQUIRE(big.size() == 2);
+  CHECK(big[0] == std::make_pair<uint64_t, uint64_t>(0, 0x4000000));          // topada a 64 MiB
+  CHECK(big[1] == std::make_pair<uint64_t, uint64_t>(0x3000000, 0x3000000));  // la 2ª VMA NO se pierde
+  // Hueco: no se cruza.
+  auto gap = goScanReads({{0x1000, 0x2000}, {0x3000, 0x4000}}, 64u << 20);
+  REQUIRE(gap.size() == 2);
+  CHECK(gap[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x1000));
+  CHECK(gap[1] == std::make_pair<uint64_t, uint64_t>(0x3000, 0x1000));
+  CHECK(goScanReads({}, 64u << 20).empty());
 }
 
 TEST_CASE("rangeExecutable: cae en una región 'x'") {

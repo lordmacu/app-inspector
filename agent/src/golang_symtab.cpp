@@ -131,4 +131,18 @@ size_t goFindPclntab(const uint8_t* d, size_t n) {
   return SIZE_MAX;
 }
 
+GoPcln goScanPclntab(const uint8_t* d, size_t n) {
+  GoPcln t;
+  if (!d) return t;
+  for (size_t base = 0; base + 8 <= n;) {
+    size_t off = goFindPclntab(d + base, n - base);
+    if (off == SIZE_MAX) break;
+    size_t at = base + off;
+    t = goParsePclntab(d + at, n - at);
+    if (t.ok) return t;
+    base = at + 8;  // candidato fallido: reanudar en el siguiente alineado, no abandonar el buffer
+  }
+  return t;  // !ok
+}
+
 }  // namespace insp

@@ -3,6 +3,8 @@
 // dispositivo: recibe los eventos ya grabados. El agente vuelca x0 = dig (puntero del contexto, para agrupar), x1 = p.ptr
 // (con deref de sus bytes) y x2 = p.len; `block` consume len & ~63 bytes por llamada y deja el resto en dig.
 
+import { createHash } from 'node:crypto';
+
 const RE = /^x(\d+)=0x([0-9a-fA-F]+)(?:=\[(\?|[0-9a-fA-F]*(?:\.\.\.\+\d+)?)\])?$/;
 
 // Tope de hex del mensaje en la respuesta: compact() del MCP recorta a 512 cualquier campo de texto que no sea de datos
@@ -118,7 +120,7 @@ export function reconstructHmacSha256(events) {
   // HMAC = H(key^opad ‖ H(key^ipad ‖ msg)); ipad=0x36·64, opad=0x5c·64. El primer bloque de cada dig es key_padded^byte;
   // el par interno/externo cumple fb_i XOR fb_o == 0x36^0x5c == 0x6a en los 64 bytes. Una sesion puede tener varios HMAC:
   // si el primer par casa pero es ambiguo, se guarda como reserva y se sigue buscando un par orientable.
-  let hmac, ambiguousFallback;
+  let hmac, orientedFallback, ambiguousFallback;
   const m96 = (r) => r.out.verifiedLen && r.out.messageLen === 96;
   outer:
   for (let i = 0; i < res.length; i++) {
@@ -137,8 +139,21 @@ export function reconstructHmacSha256(events) {
       else oriented = false;
       if (oriented) {
         const key = trimRightZeros(xorByte(ipad.firstBlock, 0x36));
-        hmac = { keyHex: key.toString('hex'), ipadDig: ipad.out.dig, opadDig: opad.out.dig, crosschecked: true };
-        break outer;  // par determinable: listo
+        const cand = { keyHex: key.toString('hex'), ipadDig: ipad.out.dig, opadDig: opad.out.dig };
+        // Enlace: el externo hashea key^opad(64) ‖ H(mensaje interno). Con la misma clave reusada en varias HMAC, el primer
+        // bloque del externo de UNA op casa el XOR 0x6a con el interno de OTRA (misma clave) y las longitudes orientan: seria
+        // un par espurio entre operaciones distintas. Si ambos mensajes estan completos, exigir que el payload externo
+        // contenga el digest del mensaje interno elegido antes de dar crosschecked. Sin poder verificarlo, no se afirma.
+        if (ipad.out.verifiedLen && opad.out.verifiedLen && opad.out.messageLen === 96) {
+          const innerDig = createHash('sha256').update(ipad.full.subarray(0, ipad.out.messageLen)).digest();
+          if (!opad.full.subarray(64, 96).equals(innerDig)) continue;  // no enlaza: par de dos operaciones distintas
+          hmac = { ...cand, crosschecked: true };
+          break outer;  // par enlazado y verificado: listo
+        }
+        if (!orientedFallback)
+          orientedFallback = { ...cand, crosschecked: false,
+                               note: 'par orientado pero sin mensaje externo completo para verificar el enlace del digest: clave no confirmada' };
+        continue;
       }
       // La igualdad ipad^0x36 == opad^0x5c se cumple por el XOR 0x6a en CUALQUIER orientacion: no valida nada. Se guarda
       // como reserva (clave retirada) y se sigue: otro par de la sesion puede ser orientable.
@@ -147,6 +162,6 @@ export function reconstructHmacSha256(events) {
                               note: 'clave de 64 B sin relleno reconocible: no se puede orientar ipad/opad; clave no determinada' };
     }
   }
-  hmac = hmac || ambiguousFallback;
+  hmac = hmac || orientedFallback || ambiguousFallback;
   return hmac ? { digests, hmac } : { digests };
 }

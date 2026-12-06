@@ -107,10 +107,29 @@ TEST_CASE("goParsePclntab: magic desconocido, pad roto, ptrSize != 8 -> no ok (f
   CHECK_FALSE(goParsePclntab(nullptr, 0).ok);
 }
 
-TEST_CASE("goParsePclntab: funcoff corrupto de 64 bits -> no ok, sin leer fuera de la tabla") {
+TEST_CASE("goParsePclntab: funcoff que hace DAR LA VUELTA al offset -> no ok (la guarda, no el off+4>n del parser base)") {
   auto b = buildV116();
-  putU64(b, 72, 0xFFFFFFFFFFFFFF00ULL);  // funcoff enorme: pclnOff+funcoff desbordaria el offset
+  // nameAt = pclnOff(64) + funcoff + 8. Con funcoff = 2^64-74, nameAt = 2^64-2 y nameAt+4 da la vuelta a 2 (< n): el
+  // chequeo `off+4 > n` de rdU32 (parser base) lo deja pasar y leeria fuera; solo la guarda `funcoff > n` lo rechaza.
+  putU64(b, 72, 0xFFFFFFFFFFFFFFB6ULL);  // 2^64 - 74
   CHECK_FALSE(goParsePclntab(b.data(), b.size()).ok);
+}
+
+TEST_CASE("goScanPclntab: reanuda tras un header que casa la firma pero no parsea") {
+  auto good = buildV118();
+  // Header falso delante: firma válida pero nfunc disparatado -> goParsePclntab falla; el real va justo después.
+  std::vector<uint8_t> fake(72, 0);
+  putU32(fake, 0, 0xfffffff1U);
+  fake[6] = 1;
+  fake[7] = 8;
+  putU64(fake, 8, 0xFFFFFFFFULL);  // nfunc absurdo -> !ok (nfunc > n/8)
+  std::vector<uint8_t> buf(fake.begin(), fake.end());
+  buf.insert(buf.end(), good.begin(), good.end());
+  GoPcln t = goScanPclntab(buf.data(), buf.size());
+  REQUIRE(t.ok);  // no abandonó el buffer en el header falso
+  CHECK(t.funcs.size() == 2);
+  CHECK(t.funcs[1].name == "crypto/sha256.block");
+  CHECK_FALSE(goScanPclntab(nullptr, 0).ok);
 }
 
 TEST_CASE("goFindPclntab: localiza el pcHeader por firma dentro de un buffer mayor") {

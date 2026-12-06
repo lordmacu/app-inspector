@@ -35,4 +35,9 @@ std::string goFuncAt(const GoPcln& t, uint64_t pc);
 // ptrSize 8), o SIZE_MAX. Para localizar el pclntab cuando la seccion ELF esta strippeada: se escanea .rodata.
 size_t goFindPclntab(const uint8_t* data, size_t n);
 
+// Escanea [data, data+n) probando CADA candidato de pcHeader alineado: si uno casa la firma pero el parseo falla, reanuda en
+// el siguiente (bytes de .rodata pueden casar la firma por azar antes del .gopclntab real). Devuelve el primero que parsea, o
+// un GoPcln !ok si ninguno. Puro.
+GoPcln goScanPclntab(const uint8_t* data, size_t n);
+
 }  // namespace insp
