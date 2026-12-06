@@ -368,6 +368,7 @@ class QueryHandlersCaptureTest {
         classList = AgentMessage.ClassList(0, true, 9, 55, listOf(ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), (1..200).map { _ -> ClassMember("m", "(I)V") })))
         val j = JSONObject(run("capture com.x --declares m --in-app --max 1"))
         assertTrue(j.getBoolean("listTruncated")); assertEquals(55, j.getInt("scannedTo"))  // solo se recorta la cola de la única clase
+        assertTrue(j.getString("hint").contains("SALTA"))  // y se avisa de que --from salta firmas
     }
 
     @Test fun captureDefinitiveAbsenceBeatsPartialCandidate() {
@@ -385,5 +386,16 @@ class QueryHandlersCaptureTest {
         store.appendBatch(sid, listOf(CaptureStoreTest.def(1, other.hookName()), CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-1"), id = 1)))
         assertEquals(0, JSONObject(run("captures com.x --method com.x.Foo.m")).getInt("count"))
         assertEquals(1, JSONObject(run("captures com.x --method com.y.Foo.m")).getInt("count"))
+    }
+
+    @Test fun captureDiagnosisStopsAtSharedDeadlineAndKeepsPartial() {
+        liveOn(); stateOnAdd = 2
+        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:\n    void sign(int) -> b\n    void sign(java.lang.String) -> c\n".reader()))
+        byQuery = { q -> if (q == "b") AgentMessage.ClassList(0, true, 90, 40, listOf(ClassInfo("Lz/y;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(I)V")))))
+            else { Thread.sleep(60_000); AgentMessage.ClassList(0, false, 0, 0, emptyList()) } }  // el segundo destino se atasca
+        val t0 = System.currentTimeMillis()
+        val j = JSONObject(run("capture com.x com.fx.Foo.sign"))
+        assertTrue("tardó " + (System.currentTimeMillis() - t0), System.currentTimeMillis() - t0 < 25_000)
+        assertTrue(j.getString("hint").contains("lista parcial"))  // el parcial ya hallado se devuelve
     }
 }

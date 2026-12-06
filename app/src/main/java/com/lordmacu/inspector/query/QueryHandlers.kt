@@ -725,8 +725,14 @@ open class QueryHandlers(
             // un "no declara" definitivo (lista completa) gana; el parcial (>20 clases) solo vale si ningún destino es definitivo
             var partial: Cand? = null
             var definitive: Cand? = null
+            // plazo compartido muy por debajo de los 30 s del transporte del CLI: la config ya se guardó, no se pierde la respuesta por un lookup atascado
+            val deadline = System.currentTimeMillis() + DIAG_DEADLINE_MS
             for ((rtCls, rtMethod) in targets) {
-                val page = runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull() ?: continue
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0) break
+                val page = (try {
+                    java.util.concurrent.CompletableFuture.supplyAsync { runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull() }.get(left, java.util.concurrent.TimeUnit.MILLISECONDS)
+                } catch (e: java.util.concurrent.TimeoutException) { break } catch (e: Exception) { null }) ?: continue
                 val ms = flatten(page, true)
                 if (ms.any { it.cls == rtCls }) continue
                 val c = Cand(rtCls, rtMethod, ms, page.nativeSkipped, page.truncated)
@@ -766,9 +772,15 @@ open class QueryHandlers(
 
     private fun predJson(l: List<PredMethod>) = l.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
 
-    /** Cursor `scannedTo` salvo que el recorte de la lista deje clases enteras sin mostrar (seguir desde él las saltaría). Si solo se recorta la cola de la última clase, el cursor vale (armar se rechaza con más de 64 igualmente). */
-    private fun cursorJson(page: AgentMessage.ClassList, skipsClasses: Boolean) =
-        if (!skipsClasses) "\"scannedTo\":${page.scannedTo}," else "\"scannedTo\":null,\"hint\":\"la lista se recortó y quedan clases sin mostrar: repite con un --max menor (clases por página) para poder seguir con --from\","
+    /**
+     * Cursor `scannedTo`: sin recorte vale tal cual. Si el recorte deja clases enteras sin mostrar se omite (seguirlo las saltaría).
+     * Si solo se recorta la cola de la última clase vale, pero --from avanza por CLASE: las firmas omitidas se saltan, y se avisa cómo recuperarlas.
+     */
+    private fun cursorJson(page: AgentMessage.ClassList, listCut: Boolean, skipsClasses: Boolean) = when {
+        !listCut -> "\"scannedTo\":${page.scannedTo},"
+        skipsClasses -> "\"scannedTo\":null,\"hint\":\"la lista se recortó y quedan clases sin mostrar: repite con un --max menor (clases por página) para poder seguir con --from\","
+        else -> "\"scannedTo\":${page.scannedTo},\"hint\":\"la lista se recortó dentro de la última clase: seguir con --from scannedTo SALTA las firmas omitidas; para verlas repite con un --max menor (p. ej. 1) o consulta classes con la misma opción (--declares/--returns) y --from/--max\","
+    }
 
     private fun predMode(req: QueryRequest.CapturePredicate) = if (req.declares != null) 3 else 1
     private fun predQuery(req: QueryRequest.CapturePredicate) = req.declares ?: req.returns!!
@@ -800,7 +812,7 @@ open class QueryHandlers(
             // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
             matched = if (page.truncated) page.total else methods.size
             val shown = methods.take(MAX_LISTED) // la lista se acota (la respuesta cabe en ~24 KB); matched sigue siendo el conteo real
-            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},${cursorJson(page, shown.size < methods.size && shown.map { it.cls }.toSet().size < methods.map { it.cls }.toSet().size)}\"methods\":${predJson(shown)}${nativeJson(req, page.nativeSkipped)}}"
+            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},${cursorJson(page, shown.size < methods.size, shown.map { it.cls }.toSet().size < methods.map { it.cls }.toSet().size)}\"methods\":${predJson(shown)}${nativeJson(req, page.nativeSkipped)}}"
         }
         val walked = walkAll(req); methods = walked.first; natives = walked.second; matched = methods.size
         val host = captureHost()
@@ -1279,7 +1291,7 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val MAX_PAGES = 50; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val DIAG_DEADLINE_MS = 12_000L; const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val MAX_PAGES = 50; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val IV_TIMEOUT_MS = 40_000L }
 
