@@ -66,6 +66,15 @@ bool clipHit(ClassHit& h, size_t max) {
 // después, solo si cabe entera; si no, la página termina ahí y el cursor queda en esa clase (sin saltar a otra más pequeña).
 bool admitAnnotated(size_t bytes, size_t hitBytesFull, bool pageEmpty, size_t budget) { return pageEmpty || bytes + hitBytesFull <= budget; }
 
+// Aviso de que la reflexion de una clase fallo n veces (excepcion de JNI, p. ej. NoClassDefFoundError por una dependencia ausente, o
+// sin marco local): kind 6. La clase se devuelve como diagnostico para que "no se pudo inspeccionar" no parezca "no casa".
+AnnHit reflectErrorMarker(int n) {
+  return {6, "", "error de reflexion: " + std::to_string(n) + " llamada(s) fallaron al inspeccionar esta clase (clase o dependencia ausente); sus anotaciones pueden estar incompletas o faltar"};
+}
+
+// ¿Se devuelve la clase? Confirmada (coincidencia real), escaneo incompleto por plazo o fallos de reflexion (esos dos como diagnostico).
+bool annKeep(bool confirmed, bool partial, int reflectErrors) { return confirmed || partial || reflectErrors > 0; }
+
 // Cursor de reanudación al vencer el plazo: si ya se omitió una coincidencia por tamaño (truncated), se conserva; si no, el índice actual.
 int timeoutCursor(bool alreadyTruncated, int scannedTo, int i) { return alreadyTruncated ? scannedTo : i; }
 
@@ -84,6 +93,9 @@ std::string clipText(const std::string& s, size_t max) {
   if (s.size() <= max) return s;
   size_t n = max;
   while (n > 0 && (static_cast<uint8_t>(s[n]) & 0xC0) == 0x80) n--;  // s[n] seria continuacion: retroceder al inicio del caracter
+  // UTF-8 modificado: un par sustituto son dos grupos de 3 bytes (ED A0..AF xx + ED B0..BF xx); no cortar entre ambos
+  auto u = [&](size_t k) { return static_cast<uint8_t>(s[k]); };
+  if (n >= 3 && u(n) == 0xED && (u(n + 1) & 0xF0) == 0xB0 && u(n - 3) == 0xED && (u(n - 2) & 0xF0) == 0xA0) n -= 3;
   return s.substr(0, n);
 }
 
@@ -387,6 +399,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     bool keep = false;
     if (!skip) {
       if (annotated) {
+        const int errBefore = aj.errors;
         if (jni->PushLocalFrame(512) != 0) {  // sin marco no se hace reflexion (CheckJNI aborta); la excepcion pendiente se limpia
           jni->ExceptionClear();
           aj.errors++;
@@ -408,7 +421,9 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
           confirmed = !anns.empty();
         }
         worked++;
-        keep = confirmed || partialClass;
+        const int reflectErrors = aj.errors - errBefore;
+        if (reflectErrors > 0) anns.push_back(reflectErrorMarker(reflectErrors));  // distinto de una coincidencia: no cuenta en total
+        keep = annKeep(confirmed, partialClass, reflectErrors);
       } else if (spec.mode != MODE_RETURNS)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {

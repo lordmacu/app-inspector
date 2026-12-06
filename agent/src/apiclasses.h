@@ -66,6 +66,9 @@ struct ClassHit {
 };
 
 
+// Aviso kind 6 de fallos de reflexion en una clase, y si la clase se devuelve (confirmada, incompleta por plazo o con fallos).
+AnnHit reflectErrorMarker(int n);
+bool annKeep(bool confirmed, bool partial, int reflectErrors);
 // Recorta un hit hasta hitBytes <= max declarando lo quitado en una entrada kind 4; true si recortó.
 bool clipHit(ClassHit& h, size_t max);
 // Modo anotado: ¿entra el hit en la página? La primera siempre; luego solo si cabe entera (la página es un prefijo contiguo).

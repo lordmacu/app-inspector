@@ -182,3 +182,30 @@ TEST_CASE("clipHit: si los campos fijos no caben, diagnostico acotado") {
   REQUIRE_FALSE(h.anns.empty());
   CHECK(h.anns.back().kind == 4);
 }
+
+TEST_CASE("fallos de reflexion: marcador kind 6 y la clase se devuelve como diagnostico") {
+  // getDeclaredMethods lanzando NoClassDefFoundError, o PushLocalFrame fallando, dejan errors > 0 y ninguna anotacion confirmada
+  AnnHit m = reflectErrorMarker(2);
+  CHECK(m.kind == 6);
+  CHECK(m.text.find("2 llamada(s)") != std::string::npos);
+  CHECK(annKeep(false, false, 2));      // sin coincidencias pero con fallos: se devuelve (no desaparece en silencio)
+  CHECK(annKeep(true, false, 1));       // coincidencia parcial + fallos
+  CHECK_FALSE(annKeep(false, false, 0));  // no casa y se inspecciono entera: no se devuelve
+  // el marcador kind 6 sobrevive al recorte como cualquier aviso
+  ClassHit h;
+  h.sig = "La;";
+  h.super = "Lb;";
+  for (int i = 0; i < 80; i++) h.anns.push_back({1, "m()V", std::string(250, 'x')});
+  h.anns.push_back(reflectErrorMarker(1));
+  CHECK(clipHit(h, 8 * 1024));
+  int k6 = 0;
+  for (const AnnHit& a : h.anns) k6 += a.kind == 6;
+  CHECK(k6 == 1);
+}
+
+TEST_CASE("clipText no corta entre los dos grupos de un par sustituto (UTF-8 modificado)") {
+  std::string s(10, 'a');
+  s += "\xED\xA0\xBD\xED\xB8\x80";  // U+1F600 como par sustituto
+  CHECK(clipText(s, 13) == std::string(10, 'a'));  // corte entre alto y bajo: se retira el par entero
+  CHECK(clipText(s, 16) == s);
+}

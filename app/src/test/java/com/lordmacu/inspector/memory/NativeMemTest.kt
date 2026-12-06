@@ -57,6 +57,7 @@ class NativeMemTest {
             listOf(com.lordmacu.inspector.wire.ClassAnn(0, 5, "", "plazo agotado")),
         )
         assertTrue(NativeMem.classesJson(9, r).contains("\"kind\":\"incomplete\""))
+        assertTrue(NativeMem.classesJson(9, com.lordmacu.inspector.wire.AgentMessage.ClassList(0, false, 0, 9, r.classes, listOf(com.lordmacu.inspector.wire.ClassAnn(0, 6, "", "fallo")))).contains("\"kind\":\"error\""))
     }
 
     @Test fun classesJsonAnnotatedAlwaysCarriesTheInitializationNote() {
