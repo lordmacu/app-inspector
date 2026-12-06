@@ -462,6 +462,19 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("net-get com.x live 0"))
     }
 
+    @Test fun parsesCaptureClear() {
+        assertEquals(QueryRequest.CaptureClear("com.x"), QueryProtocol.parse("capture com.x --clear"))
+        assertTrue(QueryProtocol.parse("capture com.x --clear com.x.S.m") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("capture com.x com.x.S.m --clear"))
+    }
+
+    @Test fun parsesTraceMatch() {
+        assertEquals(QueryRequest.Trace("com.x", null, 0, 200, null, emptyList(), "a.b", false), QueryProtocol.parse("trace com.x live --match a.b"))
+        assertEquals(QueryRequest.Trace("com.x", null, 0, 200, null, emptyList(), "^a\\.b", true), QueryProtocol.parse("trace com.x live --match-re %5Ea%5C.b"))
+        assertTrue(QueryProtocol.parse("trace com.x live --match a --match-re b") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("trace com.x live --match " + "a".repeat(129)))
+    }
+
     @Test fun profileAndJankParse() {
         assertEquals(QueryRequest.Profile("com.x", null, null, 20), QueryProtocol.parse("profile com.x live"))
         assertEquals(QueryRequest.Profile("com.x", 3, 9, 10), QueryProtocol.parse("profile com.x 3 --tid 9 --top 10"))

@@ -715,6 +715,13 @@ open class QueryHandlers(
             "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson}"
     }
 
+    /** Vacía las capturas guardadas (puntuales y de predicado); nunca toca datos de la app. Los ganchos vivos siguen hasta relanzar. */
+    internal fun captureClear(req: QueryRequest.CaptureClear): String {
+        val host = captureHost()
+        val n = synchronized(cfgLock) { host.configs(req.pkg).size.also { host.save(req.pkg, emptyList()) } }
+        return "{\"cleared\":$n,\"applied\":\"relaunch\"}"
+    }
+
     /** Una página de CLASSES (modo retorno, solo clases de la app); seam para probar el predicado sin agente. */
     open fun classesPage(pkg: String, returns: String, from: Int, max: Int): AgentMessage.ClassList {
         val (repo, _) = memoryRepo(pkg)
@@ -931,6 +938,7 @@ open class QueryHandlers(
         }
         is QueryRequest.Capture -> capture(req)
         is QueryRequest.CapturePredicate -> capturePredicate(req)
+        is QueryRequest.CaptureClear -> captureClear(req)
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()
@@ -1021,8 +1029,17 @@ open class QueryHandlers(
         val sid = info.id
         val d: Deobfuscator? = runCatching { svc.mappingFor(req.pkg, info.versionName) }.getOrNull()
         val names = NameResolver.of(d)
-        val keys: Set<Long>? = if (req.include.isEmpty()) null else runBlocking {
+        var keys: Set<Long>? = if (req.include.isEmpty()) null else runBlocking {
             req.include.flatMapTo(HashSet()) { TraceSearch.keysMatching(store, sid, TraceQuery(text = it), d).orEmpty() }
+        }
+        var matchKeys: Set<Long>? = null
+        if (req.match != null) {
+            val re = if (req.matchRe) try { Regex(req.match, RegexOption.IGNORE_CASE) } catch (e: java.util.regex.PatternSyntaxException) {
+                throw QueryException("regex inválida: ${e.description}")
+            } else null
+            matchKeys = runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(text = req.match), d, re).orEmpty() }
+            keys = keys?.intersect(matchKeys) ?: matchKeys
+            if (keys.isEmpty()) return ApiJson.trace(emptyList(), req.after, false, emptyList(), 0)
         }
         var after = req.after
         if (req.sinceMs != null) {
@@ -1048,16 +1065,18 @@ open class QueryHandlers(
             when (val m = r.message) {
                 is AgentMessage.Enter -> ApiJson.traceRow(
                     r.seq, m.ts, m.tid, threads[m.tid] ?: "", "enter", m.depth, methodName(defs[m.key], names),
-                    m.args.map { TextFormat.value(it, names::cls) }, null, false,
+                    m.args.map { TextFormat.value(it, names::cls) }, null, false, if (matchKeys != null) defs[m.key]?.sig else null,
                 )
                 is AgentMessage.Exit -> ApiJson.traceRow(
                     r.seq, m.ts, m.tid, threads[m.tid] ?: "", "exit", m.depth, methodName(defs[m.key], names),
-                    null, TextFormat.value(m.value, names::cls), m.threw,
+                    null, TextFormat.value(m.value, names::cls), m.threw, if (matchKeys != null) defs[m.key]?.sig else null,
                 )
                 else -> null
             }
         }
-        return ApiJson.trace(json, scanned, !done)
+        if (matchKeys == null) return ApiJson.trace(json, scanned, !done)
+        val ms = matchKeys.mapNotNull { defs[it] }.map { methodName(it, names) to it.sig }.sortedWith(compareBy({ it.first }, { it.second }))
+        return ApiJson.trace(json, scanned, !done, ms.take(50).map { "{\"method\":${Json.quote(it.first)},\"sig\":${Json.quote(it.second)}}" }, ms.size)
     }
 
     private fun methodName(def: AgentMessage.MethodDef?, names: NameResolver) = def?.let { names.method(it) } ?: "?"

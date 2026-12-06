@@ -191,7 +191,7 @@ object MemoryJson {
     private fun phaseName(p: Int) = if (p == 1) "return" else "entry"
 
     private fun captureRow(r: CaptureRow) =
-        "{\"id\":${r.id},\"ts\":${r.ts},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)},\"phase\":${Json.quote(phaseName(r.phase))}," +
+        "{\"id\":${r.id},\"ts\":${r.ts},\"tid\":${r.tid},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)},\"phase\":${Json.quote(phaseName(r.phase))}," +
             "\"omitted\":${r.omitted},\"truncated\":${r.truncated},\"summary\":${Json.quote(r.summary)}}"
 
     /** `count` = filas de ESTA página. [next] = id con el que pedir la página siguiente (null si ya no hay más); truncated = la página llegó llena. */
@@ -202,7 +202,7 @@ object MemoryJson {
     /** Una captura con sus copias (nombres ya reales). */
     fun captureGet(sessionId: Long, c: Capture): String {
         val r = c.row
-        return "{\"sessionId\":$sessionId,\"id\":${r.id},\"ts\":${r.ts},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)}," +
+        return "{\"sessionId\":$sessionId,\"id\":${r.id},\"ts\":${r.ts},\"tid\":${r.tid},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)}," +
             "\"phase\":${Json.quote(phaseName(r.phase))},\"omitted\":${r.omitted},\"truncated\":${r.truncated}," +
             "\"copies\":${c.copies.joinToString(",", "[", "]") { copy(it) }}}"
     }

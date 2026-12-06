@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.store
 
 import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.yield
@@ -17,7 +18,19 @@ object TraceSearch {
     private const val BLOCK = 2_000
 
     /** Claves de `methods` cuyo nombre contiene el texto; null = sin filtro de texto. Cancelable. */
-    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?): Set<Long>? {
+    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?, re: Regex? = null): Set<Long>? {
+        if (re != null) {
+            // `clase.método` ofuscado y real; sin anclar (el usuario pone ^/$). shortcut: sin cortar un regex a mitad (ReDoS), nombres cortos.
+            val names = NameResolver.of(d)
+            val keys = HashSet<Long>()
+            var i = 0
+            for (m in store.methods(sessionId).values) {
+                if (++i % 500 == 0) yield()
+                val obf = m.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + m.name
+                if (re.containsMatchIn(obf) || re.containsMatchIn(names.method(m))) keys.add(m.key)
+            }
+            return keys
+        }
         val t = q.text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val keys = HashSet<Long>()
         // instr y no LIKE: `_` y `%` del texto no son comodines. `com.a.Net` también encuentra `Lcom/a/Net;`.

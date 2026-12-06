@@ -72,6 +72,14 @@ class QueryHandlersCaptureTest {
         assertTrue(j.getString("state").startsWith("guardada (se aplica al relanzar"))
     }
 
+    @Test fun clearEmptiesSavedConfigsAndReportsCount() {
+        saved += CaptureConfig("com.x.A", "m"); saved += CaptureConfig("com.x.B", "n", predicate = true)
+        val j = JSONObject(run("capture com.x --clear"))
+        assertEquals(2, j.getInt("cleared")); assertEquals("relaunch", j.getString("applied"))
+        assertTrue(saved.isEmpty())
+        assertEquals(0, JSONObject(run("capture com.x --clear")).getInt("cleared"))
+    }
+
     @Test fun newHookIsSentLiveAndReportedActive() {
         liveOn()
         val j = JSONObject(run("capture com.x com.x.Sesion.iniciar"))

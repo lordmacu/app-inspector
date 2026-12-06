@@ -5,6 +5,7 @@
 -keep class com.lordmacu.fixture.iv.** { *; }
 -keep class com.lordmacu.fixture.analisis.** { *; }
 -keep class com.lordmacu.fixture.mem.** { *; }
+-keep class com.lordmacu.fixture.firma.** { *; }
 # R8 inlinaba Config/Tardia y eliminaba Sesion (escrituras sin lectura); se conservan pero con nombres ofuscados para probar el mapping.
 -keep,allowobfuscation class com.lordmacu.fixture.estado.Sesion { *; }
 -keep,allowobfuscation class com.lordmacu.fixture.estado.Config { *; }

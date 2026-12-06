@@ -43,6 +43,33 @@ class TraceQueryTest {
         assertNull(keys(s, id, TraceQuery(" "), null))
     }
 
+    private fun reKeys(s: SessionStore, id: Long, re: String, d: com.lordmacu.inspector.mapping.Deobfuscator? = null) =
+        runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), d, Regex(re, RegexOption.IGNORE_CASE)) }!!
+
+    @Test fun regexMatchesClassDotMethodAnchored() {
+        val (s, id) = store()
+        assertEquals(setOf(1L), reKeys(s, id, "^com\\.a\\.Net\\.send$"))
+        assertEquals(setOf(1L, 2L), reKeys(s, id, "^com\\.a\\.(net|db)\\."))
+        assertTrue(reKeys(s, id, "^Net").isEmpty())
+    }
+
+    @Test fun regexMatchesRealNameWithMapping() {
+        val (s, id) = store()
+        assertTrue(reKeys(s, id, "Helper\\.work").isEmpty())
+        assertEquals(setOf(3L), reKeys(s, id, "Helper\\.work", deob()))
+    }
+
+    @Test fun overloadsAreTwoKeys() {
+        val s = SessionStore(ctx, "com.query.overload")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(
+            AgentMessage.MethodDef(1, "Lcom/a/Net;", "send", "(Ljava/lang/String;)V"),
+            AgentMessage.MethodDef(2, "Lcom/a/Net;", "send", "([B)V"),
+            AgentMessage.Enter(1, 1, 0, 1, emptyList()), AgentMessage.Enter(2, 1, 0, 2, emptyList()),
+        ))
+        assertEquals(setOf(1L, 2L), reKeys(s, id, "Net\\.send"))
+    }
+
     @Test fun underscoreIsNotWildcard() {
         val (s, id) = store()
         assertEquals(setOf(2L), keys(s, id, TraceQuery("y_a"), null))
