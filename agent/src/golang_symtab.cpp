@@ -78,9 +78,10 @@ GoPcln goParsePclntab(const uint8_t* d, size_t n) {
     } else {
       if (!rdU64(d, n, e, entry) || !rdU64(d, n, e + 8, funcoff)) return t;
     }
-    // _func en base+funcoff: entry/entryOff (ptrSize en V116, u32 en V118), luego nameOff (int32).
+    // _func en pclnOff+funcoff (funcoff es relativo a la SUBTABLA de funciones, no al inicio del pclntab; cf. debug/gosym
+    // funcData): entry/entryOff (ptrSize en V116, u32 en V118), luego nameOff (int32).
     uint32_t nameOff = 0;
-    size_t nameAt = static_cast<size_t>(funcoff) + (ver == Ver::V118 ? 4 : 8);
+    size_t nameAt = static_cast<size_t>(pclnOff) + static_cast<size_t>(funcoff) + (ver == Ver::V118 ? 4 : 8);
     if (!rdU32(d, n, nameAt, nameOff)) return t;
     std::string name;
     if (!rdStr(d, n, static_cast<size_t>(funcnameOff) + nameOff, name)) return t;

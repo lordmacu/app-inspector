@@ -111,6 +111,12 @@ std::vector<size_t> findInsnRoutine(const uint8_t* buf, size_t n, std::string_vi
 std::vector<std::pair<uint64_t, uint64_t>> execRegionsInRanges(std::string_view maps,
                                                                const std::vector<std::pair<uint64_t, uint64_t>>& ranges);
 
+// Como execRegionsInRanges pero las regiones LEGIBLES ('r'): el rango del modulo segun dl_iterate_phdr abarca de la primera
+// a la ultima PT_LOAD con sus huecos sin mapear; leer el span entero falla por el hueco. Para escanear el .gopclntab (en una
+// region r--) hay que ir region a region de las mapeadas de verdad. Puro.
+std::vector<std::pair<uint64_t, uint64_t>> readRegionsInRanges(std::string_view maps,
+                                                               const std::vector<std::pair<uint64_t, uint64_t>>& ranges);
+
 // Offsets de `buf` (0-based) donde empieza el patron. Puro.
 std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat, size_t plen);
 

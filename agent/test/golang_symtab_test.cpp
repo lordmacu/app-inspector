@@ -24,15 +24,15 @@ std::vector<uint8_t> buildV118() {
   putU64(b, 40, 0);         // cuOffset
   putU64(b, 48, 0);         // filetabOffset
   putU64(b, 56, 0);         // pctabOffset
-  putU64(b, 64, 72);        // pclnOffset (functab)
-  // functab: nfunc+1 entradas de 8 B {entryoff u32, funcoff u32}
-  putU32(b, 72, 0);    putU32(b, 76, 100);  // func0 en 0x400000, _func en 100
-  putU32(b, 80, 0x30); putU32(b, 84, 112);  // func1 en 0x400030, _func en 112
-  putU32(b, 88, 0x60); putU32(b, 92, 0);    // centinela: textEnd 0x400060
+  putU64(b, 64, 72);        // pclnOffset (functab); los funcoff son RELATIVOS a este offset, no al inicio del pclntab
+  // functab: nfunc+1 entradas de 8 B {entryoff u32, funcoff u32}; en 72..96 (3 entradas)
+  putU32(b, 72, 0);    putU32(b, 76, 24);  // func0 en 0x400000, _func en pclnOff(72)+24 = 96
+  putU32(b, 80, 0x30); putU32(b, 84, 36);  // func1 en 0x400030, _func en pclnOff(72)+36 = 108
+  putU32(b, 88, 0x60); putU32(b, 92, 0);   // centinela: textEnd 0x400060
   // _func: entryOff u32, nameOff u32
-  putU32(b, 100, 0);    putU32(b, 104, 0);   // func0 nameOff 0
-  putU32(b, 112, 0x30); putU32(b, 116, 10);  // func1 nameOff 10
-  putStr(b, 200, "main.main");            // en 200, 10 B con el null
+  putU32(b, 96, 0);     putU32(b, 100, 0);   // func0 nameOff 0
+  putU32(b, 108, 0x30); putU32(b, 112, 10);  // func1 nameOff 10
+  putStr(b, 200, "main.main");            // en funcnameOffset(200), 10 B con el null
   putStr(b, 210, "crypto/sha256.block");  // en 200 + 10
   return b;
 }
@@ -49,11 +49,11 @@ std::vector<uint8_t> buildV116() {
   putU64(b, 32, 0);    // cuOffset
   putU64(b, 40, 0);    // filetabOffset
   putU64(b, 48, 0);    // pctabOffset
-  putU64(b, 56, 64);   // pclnOffset
-  // functab: 2 entradas de 16 B {entry u64, funcoff u64}
-  putU64(b, 64, 0x500000); putU64(b, 72, 100);  // func0 en 0x500000, _func en 100
+  putU64(b, 56, 64);   // pclnOffset; funcoff relativo a este offset
+  // functab: 2 entradas de 16 B {entry u64, funcoff u64}; en 64..96
+  putU64(b, 64, 0x500000); putU64(b, 72, 32);    // func0 en 0x500000, _func en pclnOff(64)+32 = 96
   putU64(b, 80, 0x500040); putU64(b, 88, 0);     // centinela: textEnd 0x500040
-  putU64(b, 100, 0x500000); putU32(b, 108, 0);   // _func.entry, nameOff 0
+  putU64(b, 96, 0x500000); putU32(b, 104, 0);    // _func.entry (ptrSize), nameOff u32 en +8
   putStr(b, 200, "runtime.main");
   return b;
 }

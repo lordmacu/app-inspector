@@ -146,6 +146,18 @@ TEST_CASE("findInsnRoutine: sin frame, la entrada es tras el RET anterior") {
   CHECK(r[0] == 1 * 4);
 }
 
+TEST_CASE("findInsnRoutine: una rutina con dos clusters (mismo prólogo) da UNA sola entrada, no un duplicado") {
+  std::vector<uint32_t> ws{STP, SU0, H, H2};  // rutina única: prólogo en 0, cluster 1 en 1..3
+  for (int i = 0; i < 20; i++) ws.push_back(NOP);  // separación > ventana: dos clusters distintos…
+  for (uint32_t w : {SU0, H, H2}) ws.push_back(w);  // …cluster 2 (palabra 24), sin RET entre medias: mismo prólogo
+  ws.push_back(RET);
+  std::vector<uint8_t> b;
+  for (uint32_t w : ws) { b.push_back(w & 0xff); b.push_back((w >> 8) & 0xff); b.push_back((w >> 16) & 0xff); b.push_back((w >> 24) & 0xff); }
+  auto r = findInsnRoutine(b.data(), b.size(), "sha256");
+  REQUIRE(r.size() == 1);  // sin dedup serían dos entradas iguales (0 y 0) y maxHits=1 la rechazaría como ambigua
+  CHECK(r[0] == 0 * 4);
+}
+
 TEST_CASE("findInsnRoutine: ventana con <3 de la familia no cuenta; ninguna da vacío") {
   auto few = words({STP, SU0, H, RET});  // solo 2 de la familia
   CHECK(findInsnRoutine(few.data(), few.size(), "sha256").empty());
@@ -183,6 +195,17 @@ TEST_CASE("execRegionsInRanges: solo las 'x' dentro del rango del módulo, recor
   CHECK(c[1].second == 0x3800);
   CHECK(execRegionsInRanges(kMaps, {{0x9000, 0xa000}}).empty());
   CHECK(execRegionsInRanges(kMaps, {}).empty());
+}
+
+TEST_CASE("readRegionsInRanges: las regiones legibles ('r') del módulo, recortadas (para escanear el .gopclntab)") {
+  auto r = readRegionsInRanges(kMaps, {{0x1000, 0x4000}});
+  REQUIRE(r.size() == 3);  // r-xp, r--p, r-xp: las tres legibles
+  CHECK(r[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x2000));
+  CHECK(r[1] == std::make_pair<uint64_t, uint64_t>(0x2000, 0x3000));
+  CHECK(r[2] == std::make_pair<uint64_t, uint64_t>(0x3000, 0x4000));
+  auto anon = readRegionsInRanges(kMaps, {{0x6000, 0x7000}});  // rw-p es legible
+  REQUIRE(anon.size() == 1);
+  CHECK(anon[0].first == 0x6000);
 }
 
 TEST_CASE("rangeExecutable: cae en una región 'x'") {

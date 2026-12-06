@@ -11,10 +11,13 @@ function pad(buf) {
   out.writeBigUInt64BE(bitLen, out.length - 8);
   return out;
 }
-// Un evento nhook: x0=dig, x1=ptr con deref de `derefBytes`, x2=fullLen (lo que recibe block).
-function ev(dig, ptr, fullLen, derefBytes, ts, { missing = 0, unreadable = false } = {}) {
+// Un evento nhook: x0=dig, x1=ptr con deref de `derefBytes`, x2=fullLen (lo que recibe block). `quoted` imita la forma
+// REAL del dispositivo: TextFormat.value envuelve el WireValue.Str en comillas literales (y … si el valor venia recortado).
+function ev(dig, ptr, fullLen, derefBytes, ts, { missing = 0, unreadable = false, quoted = false, cut = false } = {}) {
   const d = unreadable ? '=[?]' : `=[${derefBytes.toString('hex')}${missing ? `...+${missing}` : ''}]`;
-  return { ts, text: `x0=0x${dig.toString(16)} x1=0x${ptr.toString(16)}${d} x2=0x${fullLen.toString(16)}` };
+  let text = `x0=0x${dig.toString(16)} x1=0x${ptr.toString(16)}${d} x2=0x${fullLen.toString(16)}`;
+  if (quoted) text = `"${text}"${cut ? '…' : ''}`;
+  return { ts, text };
 }
 // Bloques ipad/opad de una clave (la clave > 64 B se hashea primero; luego cero-padding a 64).
 function keyPadded(key) {
@@ -44,6 +47,17 @@ test('parseDumpLine: registros, deref, recorte ...+N y [?]', () => {
   const q = parseDumpLine('x1=0x7000=[?]').regs.get(1);
   assert.equal(q.missing, Infinity);
   assert.equal(parseDumpLine('basura no-token'), null);
+});
+
+test('parseDumpLine: acepta la forma REAL del dispositivo (comillas de TextFormat.value y … de recorte)', () => {
+  const real = '"x0=0x1111 x1=0x7000=[aabbcc] x2=0x80"';  // como llega event.text tras parsear el JSON del Inspector
+  const r = parseDumpLine(real).regs;
+  assert.equal(r.get(0).val, 0x1111n);
+  assert.deepEqual(r.get(1).bytes, Buffer.from('aabbcc', 'hex'));
+  assert.equal(r.get(2).val, 0x80n);
+  const cut = parseDumpLine('"x0=0x1 x1=0x2=[aa...+8] x2=0x40"…').regs;  // valor recortado por el tope del evento
+  assert.deepEqual(cut.get(1).bytes, Buffer.from('aa', 'hex'));
+  assert.equal(cut.get(1).missing, 8);
 });
 
 test('reconstruct: mensaje SHA-256 simple, longitud verificada', () => {
@@ -96,7 +110,7 @@ test('reconstruct: clave > 64 B se recupera como H(key)', () => {
   assert.equal(hmac.keyHex, crypto.createHash('sha256').update(key).digest('hex'));
 });
 
-test('reconstruct: mensaje > 8 KiB completo en varias llamadas', () => {
+test('reconstruct: mensaje > 8 KiB completo en varias llamadas (hex capado, largo real aparte)', () => {
   const msg = crypto.randomBytes(20000);
   const p = pad(msg);  // ~20 KiB; se trocea en bloques de 8192 (multiplo de 64)
   const events = [];
@@ -104,10 +118,13 @@ test('reconstruct: mensaje > 8 KiB completo en varias llamadas', () => {
     const c = p.subarray(off, off + 8192);
     events.push(ev(0x6000n, 0xA000n, c.length, c, ts));
   }
-  const { digests } = reconstructHmacSha256(events);
-  assert.equal(digests[0].verifiedLen, true);
-  assert.equal(digests[0].messageLen, msg.length);
-  assert.equal(digests[0].messageHex, msg.toString('hex'));
+  const d = reconstructHmacSha256(events).digests[0];
+  assert.equal(d.verifiedLen, true);
+  assert.equal(d.messageLen, msg.length);   // el largo real, verificado
+  assert.equal(d.rawLen, msg.length);
+  assert.equal(d.messageHexTruncated, true);  // el hex se capa, NO se recorta en silencio
+  assert.equal(d.messageHex.length, 512);
+  assert.equal(d.messageHex, msg.toString('hex').slice(0, 512));  // prefijo correcto, no basura clipada
 });
 
 test('reconstruct: llamada > 8 KiB con deref capado -> verifiedLen false, sin mensaje falso', () => {
@@ -123,4 +140,40 @@ test('reconstruct: deref ilegible [?] -> verifiedLen false', () => {
   const p = pad(Buffer.from('abc'));
   const { digests } = reconstructHmacSha256([ev(0x7000n, 0xB000n, p.length, Buffer.alloc(0), 1, { unreadable: true })]);
   assert.equal(digests[0].verifiedLen, false);
+  assert.equal(digests[0].messageLen, null);
+});
+
+test('CONTRATO: con eventos en la forma REAL del Inspector (comillas) recupera la clave, no un exito vacio', () => {
+  const key = Buffer.from('clave-real-firma');
+  const msg = Buffer.from('cuerpo a firmar');
+  // Como los devuelve inspector_events: event.text lleva las comillas de TextFormat.value.
+  const kp = keyPadded(key);
+  const inner = Buffer.concat([xorAll(kp, 0x36), msg]);
+  const outer = Buffer.concat([xorAll(kp, 0x5c), crypto.createHash('sha256').update(inner).digest()]);
+  const pi = pad(inner), po = pad(outer);
+  const events = [ev(0x1111n, 0x7000n, pi.length, pi, 1, { quoted: true }), ev(0x2222n, 0x8000n, po.length, po, 2, { quoted: true })];
+  const out = reconstructHmacSha256(events);
+  assert.ok(out.hmac, 'debe reconstruir con eventos reales (no digests vacios)');
+  assert.equal(out.hmac.keyHex, key.toString('hex'));
+  assert.equal(out.hmac.crosschecked, true);
+});
+
+test('reconstruct: entrada no reconocida se REPORTA (no exito vacio)', () => {
+  const r = reconstructHmacSha256([{ ts: 1, text: 'esto no es un volcado' }, { ts: 2, text: 'x9=mal' }]);
+  assert.deepEqual(r.digests, []);
+  assert.equal(r.eventsSeen, 2);
+  assert.equal(r.unparsed, 2);
+  assert.ok(r.note && r.note.length > 0);
+  assert.equal(r.hmac, undefined);
+});
+
+test('reconstruct: clave de 64 B sin relleno reconocible -> clave retirada (ambiguo), no un valor inventado', () => {
+  const key = Buffer.alloc(64, 0x41);  // clave de ancho completo: el ultimo byte NO es 0x36 ni 0x5c
+  const msg = crypto.randomBytes(32);  // mensaje de 32 B -> ambos dig hashean 96 B: el largo tampoco orienta
+  const { hmac } = reconstructHmacSha256(hmacEvents(key, msg));
+  assert.ok(hmac);
+  assert.equal(hmac.ambiguous, true);
+  assert.equal(hmac.keyHex, null);
+  assert.equal(hmac.crosschecked, false);
+  assert.equal(hmac.digs.length, 2);
 });

@@ -110,3 +110,30 @@ TEST_CASE("nhookBudgetSpent: agota el presupuesto del gancho nativo una sola vez
   CHECK(off.load());
   CHECK_FALSE(nhookBudgetSpent(kNhookMaxEvents + 5, kNhookMaxEvents, off));  // ya apagado: no se repite
 }
+
+TEST_CASE("nhookAdmit: como mucho maxEvents admitidos, aunque varios callbacks reserven a la vez") {
+  // Simula la reserva atomica: cada 'callback' recibe un numero unico 1..40 (fetch_add); solo los <= tope emiten.
+  std::atomic<uint64_t> emitted{0};
+  int admitted = 0;
+  for (int i = 0; i < 40; i++) {
+    uint64_t em = emitted.fetch_add(1) + 1;
+    if (nhookAdmit(em, kNhookMaxEvents)) admitted++;
+  }
+  CHECK(admitted == static_cast<int>(kNhookMaxEvents));  // nunca pasa del tope por carrera
+  CHECK(nhookAdmit(kNhookMaxEvents, kNhookMaxEvents));
+  CHECK_FALSE(nhookAdmit(kNhookMaxEvents + 1, kNhookMaxEvents));
+}
+
+TEST_CASE("TokenBucket::reset: reusar una ranura deja la cubeta LLENA (sin arrastrar deuda)") {
+  TokenBucket b;
+  b.configure(5, 16, 0);
+  uint64_t now = 1'000'000'000ull;
+  int drained = 0;
+  while (b.take(now)) drained++;  // vaciar la cubeta
+  CHECK(drained >= 16);
+  CHECK_FALSE(b.take(now));  // ya no quedan fichas
+  b.reset(5, 16);            // re-arm: debe volver llena desde cero, sin la deuda anterior
+  int after = 0;
+  while (b.take(now)) after++;
+  CHECK(after >= 16);  // ráfaga completa disponible de nuevo
+}

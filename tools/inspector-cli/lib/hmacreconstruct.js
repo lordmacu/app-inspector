@@ -5,12 +5,24 @@
 
 const RE = /^x(\d+)=0x([0-9a-fA-F]+)(?:=\[(\?|[0-9a-fA-F]*(?:\.\.\.\+\d+)?)\])?$/;
 
+// Tope de hex del mensaje en la respuesta: compact() del MCP recorta a 512 cualquier campo de texto que no sea de datos
+// (hex/base64 de paginacion), asi que un mensaje largo se devuelve capado explicitamente, con el largo real aparte.
+const MSG_HEX_CAP = 512;
+
 /** Parsea una linea de volcado nhook a { regs: Map<numero, {val:BigInt, bytes:Buffer|null, missing:number}> }.
- *  bytes = el deref (null si el registro no se derefeo); missing = bytes que el agente no pudo leer (marca `...+N` o `[?]`). */
+ *  El `text` de un evento llega del dispositivo como un WireValue.Str: TextFormat.value lo envuelve en comillas literales
+ *  ("…") y, si el valor venia recortado, anade … al final. Se quitan antes de tokenizar. bytes = el deref (null si el
+ *  registro no se derefeo); missing = bytes que el agente no pudo leer (marca `...+N` o `[?]`). null si algun token no cuadra. */
 export function parseDumpLine(text) {
   if (typeof text !== 'string') return null;
+  let s = text.trim();
+  if (s.startsWith('"')) s = s.slice(1);          // comilla de apertura de TextFormat.value
+  if (s.endsWith('…')) s = s.slice(0, -1);         // marca de recorte del valor (tras la comilla de cierre)
+  if (s.endsWith('"')) s = s.slice(0, -1);         // comilla de cierre
+  s = s.trim();
+  if (!s) return null;
   const regs = new Map();
-  for (const tok of text.trim().split(/\s+/)) {
+  for (const tok of s.split(/\s+/)) {
     if (!tok) continue;
     const m = RE.exec(tok);
     if (!m) return null;
@@ -28,22 +40,26 @@ export function parseDumpLine(text) {
     }
     regs.set(reg, { val, bytes, missing });
   }
-  return { regs };
+  return regs.size ? { regs } : null;
 }
 
 const xorByte = (buf, b) => { const o = Buffer.allocUnsafe(buf.length); for (let i = 0; i < buf.length; i++) o[i] = buf[i] ^ b; return o; };
 const trimRightZeros = (buf) => { let e = buf.length; while (e > 0 && buf[e - 1] === 0) e--; return buf.subarray(0, e); };
+const xorIsConst = (a, b, c) => { for (let k = 0; k < 64; k++) if ((a[k] ^ b[k]) !== c) return false; return true; };
 
 /** Reconstruye mensaje(s) y clave HMAC a partir de los eventos nhook de crypto/sha256.block.
  *  events: [{ts?, text}] (ts opcional; sin el, se respeta el orden de llegada).
- *  Devuelve { digests:[{dig, messageHex, messageLen, verifiedLen}], hmac?:{keyHex, ipadDig, opadDig, crosschecked} }. */
+ *  Devuelve { digests:[{dig, messageHex, messageHexTruncated, messageLen, rawLen, verifiedLen}], hmac?:{...} }.
+ *  Si no se reconoce ningun evento, devuelve { digests:[], eventsSeen, unparsed, note } (no un exito vacio). */
 export function reconstructHmacSha256(events) {
+  const list = Array.isArray(events) ? events : [];
   const groups = new Map();  // digHex -> { dig:BigInt, calls:[{ts, len, bytes, missing}] }
-  events.forEach((ev, i) => {
+  let unparsed = 0;
+  list.forEach((ev, i) => {
     const line = parseDumpLine(ev && ev.text);
-    if (!line) return;
+    if (!line) { unparsed++; return; }
     const x0 = line.regs.get(0), x1 = line.regs.get(1), x2 = line.regs.get(2);
-    if (!x0 || !x2) return;  // sin dig o sin len no se puede agrupar/recortar
+    if (!x0 || !x2) { unparsed++; return; }  // sin dig o sin len no se puede agrupar/recortar
     const key = x0.val.toString(16);
     if (!groups.has(key)) groups.set(key, { dig: x0.val, calls: [] });
     groups.get(key).calls.push({
@@ -77,38 +93,53 @@ export function reconstructHmacSha256(events) {
         }
       }
     }
+    const body = verifiedLen ? message : full;  // sin verificar: los bytes en crudo, marcados como no fiables
+    const fullHex = body.toString('hex');
     res.push({
       dig: g.dig,
       full,
       firstBlock: full.length >= 64 ? full.subarray(0, 64) : null,
       out: {
         dig: '0x' + g.dig.toString(16),
-        messageHex: verifiedLen ? message.toString('hex') : full.toString('hex'),
+        messageHex: fullHex.length > MSG_HEX_CAP ? fullHex.slice(0, MSG_HEX_CAP) : fullHex,  // capado: compact no lo recorta en silencio
+        messageHexTruncated: fullHex.length > MSG_HEX_CAP,
         messageLen: verifiedLen ? messageLen : null,  // sin verificar: null, nunca una longitud falsa
+        rawLen: body.length,                          // bytes efectivamente reensamblados (el largo real)
         verifiedLen,
       },
     });
   }
 
   const digests = res.map((r) => r.out);
+  if (digests.length === 0) {
+    return { digests, eventsSeen: list.length, unparsed, note: 'ningun evento nhook de crypto/sha256.block reconocido (¿capturaste con dump x0,x1:8192,x2 y category nhook?)' };
+  }
+
   let hmac;
   // HMAC = H(key^opad ‖ H(key^ipad ‖ msg)); ipad=0x36·64, opad=0x5c·64. El primer bloque de cada dig es key_padded^byte;
-  // el par interno/externo cumple fb_i XOR fb_o == 0x36^0x5c == 0x6a en los 64 bytes. El relleno (clave < 64 B) delata
-  // cual es ipad (acaba en 0x36) y cual opad (0x5c).
+  // el par interno/externo cumple fb_i XOR fb_o == 0x36^0x5c == 0x6a en los 64 bytes.
   for (let i = 0; i < res.length && !hmac; i++) {
     for (let j = i + 1; j < res.length; j++) {
       const a = res[i].firstBlock, b = res[j].firstBlock;
-      if (!a || !b) continue;
-      let ok = true;
-      for (let k = 0; k < 64 && ok; k++) if ((a[k] ^ b[k]) !== 0x6a) ok = false;
-      if (!ok) continue;
-      let ipad, opad;
-      if (a[63] === 0x36 || b[63] === 0x5c) { ipad = res[i]; opad = res[j]; }
-      else if (b[63] === 0x36 || a[63] === 0x5c) { ipad = res[j]; opad = res[i]; }
-      else { ipad = res[i]; opad = res[j]; }  // clave de 64 B exactos: el XOR no basta para orientar, se reporta igual
-      const key = trimRightZeros(xorByte(ipad.firstBlock, 0x36));
-      const crosschecked = Buffer.compare(xorByte(ipad.firstBlock, 0x36), xorByte(opad.firstBlock, 0x5c)) === 0;
-      hmac = { keyHex: key.toString('hex'), ipadDig: '0x' + ipad.dig.toString(16), opadDig: '0x' + opad.dig.toString(16), crosschecked };
+      if (!a || !b || !xorIsConst(a, b, 0x6a)) continue;
+      // Orientar ipad/opad: el relleno delata (clave < 64 B: el ultimo byte es 0x36 en ipad, 0x5c en opad); si no, el
+      // externo hashea key^opad(64)+digest(32) = 96 B exactos. Si nada orienta (clave de 64 B, mensaje de 32), se retira.
+      let ipad, opad, oriented = true;
+      const is96 = (r) => r.out.verifiedLen && r.out.messageLen === 96;
+      if (a[63] === 0x36 && b[63] === 0x5c) { ipad = res[i]; opad = res[j]; }
+      else if (b[63] === 0x36 && a[63] === 0x5c) { ipad = res[j]; opad = res[i]; }
+      else if (is96(res[j]) && !is96(res[i])) { ipad = res[i]; opad = res[j]; }
+      else if (is96(res[i]) && !is96(res[j])) { ipad = res[j]; opad = res[i]; }
+      else oriented = false;
+      if (oriented) {
+        const key = trimRightZeros(xorByte(ipad.firstBlock, 0x36));
+        hmac = { keyHex: key.toString('hex'), ipadDig: ipad.out.dig, opadDig: opad.out.dig, crosschecked: true };
+      } else {
+        // La igualdad ipad^0x36 == opad^0x5c se cumple por el XOR 0x6a en CUALQUIER orientacion: no valida nada. Se retira
+        // la clave y la bandera en vez de inventar una (dos candidatas que difieren en 0x6a).
+        hmac = { keyHex: null, crosschecked: false, ambiguous: true, digs: [res[i].out.dig, res[j].out.dig],
+                 note: 'clave de 64 B sin relleno reconocible: no se puede orientar ipad/opad; clave no determinada' };
+      }
       break;
     }
   }

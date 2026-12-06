@@ -103,10 +103,13 @@ void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
     // ritmo; tras kNhookMaxEvents emisiones la ranura se apaga sola (sigue instalada; native-hook clear para quitarla).
     if (s.emitOff.load(std::memory_order_acquire)) return;
     if (!s.gate.take(hookNowNanos())) return;
+    // Reserva atomica del slot de presupuesto: con varios callbacks a la vez, cada uno recibe un `em` unico, asi que nunca
+    // se pasa del tope aunque todos crucen el load de emitOff de arriba antes de que el 32º lo marque.
     uint64_t em = s.emitted.fetch_add(1, std::memory_order_acq_rel) + 1;
     if (nhookBudgetSpent(em, kNhookMaxEvents, s.emitOff))
       LOGI("nhook#%u: presupuesto de %llu eventos agotado, deja de emitir (sigue instalado)",
            static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), static_cast<unsigned long long>(kNhookMaxEvents));
+    if (!nhookAdmit(em, kNhookMaxEvents)) return;  // por carrera em puede pasar del tope: ese callback NO emite
     const uintptr_t pc = reinterpret_cast<uintptr_t>(s.addr);
     std::string dump = formatDump(
         s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, safeRead);
@@ -232,15 +235,20 @@ std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& mo
 std::string resolveGoSym(const std::string& module, uint64_t addr) {
   static std::mutex goMu;
   static std::map<uint64_t, GoPcln> goCache;
-  std::vector<Range> ranges = moduleRanges(module);
-  uint64_t key = rangesBase(ranges);
-  if (!key) return "";
+  // Rango del modulo que CONTIENE addr: con dos libs del mismo nombre, cada una tiene su tabla y su clave de cache (usar
+  // rangesBase mezclaria: buscaria la direccion de la 2ª en la tabla de la 1ª). moduleRanges da una entrada por modulo.
+  Range mod{0, 0};
+  for (const Range& r : moduleRanges(module))
+    if (addr >= r.first && addr < r.second) { mod = r; break; }
+  if (!mod.second) return "";
   std::lock_guard<std::mutex> g(goMu);
-  auto it = goCache.find(key);
+  auto it = goCache.find(mod.first);
   if (it == goCache.end()) {
     GoPcln parsed;  // sin pclntab: queda !ok y no se vuelve a escanear
     std::vector<uint8_t> buf;
-    for (auto [lo, hi] : ranges) {
+    // Escanear region LEGIBLE a region legible: el span del modulo abarca huecos sin mapear (una pagina ilegible antes del
+    // .gopclntab haria fallar un safeRead del span entero y el fallo quedaria cacheado).
+    for (auto [lo, hi] : readRegionsInRanges(readMaps(), {mod})) {
       size_t len = static_cast<size_t>(hi - lo);
       if (len == 0 || len > (64u << 20)) continue;
       buf.resize(len);
@@ -250,7 +258,7 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
       parsed = goParsePclntab(buf.data() + off, got - off);
       if (parsed.ok) break;
     }
-    it = goCache.emplace(key, std::move(parsed)).first;
+    it = goCache.emplace(mod.first, std::move(parsed)).first;
   }
   return goFuncAt(it->second, addr);
 }
@@ -379,7 +387,7 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
   s.hits.store(0, std::memory_order_relaxed);
   s.emitted.store(0, std::memory_order_relaxed);  // freno propio de este armado: presupuesto y ritmo desde cero
   s.emitOff.store(false, std::memory_order_relaxed);
-  s.gate.configure(kNhookRatePerSec, kNhookRateBurst, hookNowNanos());
+  s.gate.reset(kNhookRatePerSec, kNhookRateBurst);  // cubeta llena: un re-arm rápido no arrastra deuda del anterior
   // antes del hook: el primer HOOK nunca llega sin definicion; si no se registra, la ranura no se arma
   if (!registerDef(s.wireId, slot, s.desc, dumpSpec)) return fail(2, kDefFullMsg);
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
@@ -429,6 +437,10 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
     if (execRegionsInRanges(maps, moduleRanges(module, prearm)).empty())
       return unloaded("el módulo " + module + " no tiene regiones ejecutables mapeadas (¿no está cargado?)");
     std::vector<uint64_t> hits = scanInsn(maps, module, loc.symbol, prearm);
+    // Una rutina con varios clusters de la familia retrocede al MISMO prólogo: dedup antes de contar, o maxHits=1 la
+    // rechazaría por "ambigua" aunque sea una sola función.
+    std::sort(hits.begin(), hits.end());
+    hits.erase(std::unique(hits.begin(), hits.end()), hits.end());
     if (hits.empty())
       return fail(3, "no se encontró una rutina " + loc.symbol + " por su patrón de instrucciones en " + module + " (¿usa SHANI/x86, o no es ARMv8?)");
     if (!allModules && hits.size() > maxHits)

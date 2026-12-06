@@ -48,13 +48,14 @@ std::string_view mapsPath(std::string_view line) {
   return p;
 }
 
-// Parsea "lo-hi perms ...": lo, hi y si es ejecutable (perms[2] == 'x'). false si la linea no cuadra.
-bool parseRange(std::string_view l, uint64_t& lo, uint64_t& hi, bool& exec) {
+// Parsea "lo-hi perms ...": lo, hi, si es ejecutable (perms[2] == 'x') y si es legible (perms[0] == 'r'). false si no cuadra.
+bool parseRange(std::string_view l, uint64_t& lo, uint64_t& hi, bool& exec, bool* read = nullptr) {
   size_t dash = l.find('-'), sp = l.find(' ');
   if (dash == std::string_view::npos || sp == std::string_view::npos || dash > sp || sp + 1 >= l.size()) return false;
   if (!hexU64(l.substr(0, dash), lo) || !hexU64(l.substr(dash + 1, sp - dash - 1), hi)) return false;
   std::string_view perms = l.substr(sp + 1);
   exec = perms.size() >= 3 && perms[2] == 'x';
+  if (read) *read = !perms.empty() && perms[0] == 'r';
   return true;
 }
 
@@ -361,9 +362,24 @@ std::vector<size_t> findInsnRoutine(const uint8_t* buf, size_t n, std::string_vi
       if (isStpFpLr(w) || isSubSpImm(w)) { entry = k; break; }
       if (isRet(w)) { entry = k + 1; break; }  // asm sin frame: la entrada es tras el RET de la rutina anterior
     }
-    out.push_back(entry * 4);
+    if (out.empty() || out.back() != entry * 4) out.push_back(entry * 4);  // dos clusters de una misma rutina → un prólogo
     i = last + 1;  // saltar el cluster para no re-detectar la misma rutina
   }
+  return out;
+}
+
+std::vector<std::pair<uint64_t, uint64_t>> readRegionsInRanges(std::string_view maps,
+                                                               const std::vector<std::pair<uint64_t, uint64_t>>& ranges) {
+  std::vector<std::pair<uint64_t, uint64_t>> out;
+  forEachLine(maps, [&](std::string_view l) {
+    uint64_t lo, hi;
+    bool exec, read = false;
+    if (!parseRange(l, lo, hi, exec, &read) || !read) return;
+    for (auto [rlo, rhi] : ranges) {
+      uint64_t a = lo > rlo ? lo : rlo, b = hi < rhi ? hi : rhi;
+      if (a < b) out.emplace_back(a, b);
+    }
+  });
   return out;
 }
 
