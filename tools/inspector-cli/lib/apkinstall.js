@@ -51,9 +51,11 @@ export async function pkgOfApk(apkPath) {
   return pkg;
 }
 
-export async function ensureInstalled(serial, pkg, apkPath, run = runAdb) {
-  const list = await sh(serial, `pm list packages ${pkg}`, run);
-  if (list.split(/\r?\n/).some((l) => l.trim() === `package:${pkg}`)) return false;
+export async function ensureInstalled(serial, pkg, apkPath, reinstall = false, run = runAdb) {
+  if (!reinstall) {
+    const list = await sh(serial, `pm list packages ${pkg}`, run);
+    if (list.split(/\r?\n/).some((l) => l.trim() === `package:${pkg}`)) return false;
+  }
   const out = await run(['-s', serial, 'install', '-r', apkPath]);
   if (!/Success/.test(out)) throw new InspectorError(`adb install falló: ${out.trim()}`, 4);
   return true;

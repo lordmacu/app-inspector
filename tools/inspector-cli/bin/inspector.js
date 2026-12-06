@@ -10,7 +10,7 @@ import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
 import { provisionHelperAgent } from '../lib/helperagent.js';
 import { pkgOfApk, ensureInstalled, ensureEnabled, launchRetrying } from '../lib/apkinstall.js';
 
-const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'observe', 'watch', 'full', 'off', 'all', 'list']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'observe', 'watch', 'full', 'off', 'all', 'list', 'reinstall']);
 const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to']);
 const usage = (m) => new InspectorError(m, 2);
 
@@ -32,7 +32,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk>: (con .apk: instala si falta y habilita) relanza con traza, espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza, espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const isApk = (x) => /\.apk$/i.test(x ?? '') && existsSync(x);
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
@@ -193,7 +193,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
       if (!isApk(pkg)) result = { ...await go(pkg), helper: provisionHelperAgent(), directive };
       else {
         const apkPkg = await pkgOfApk(pkg);
-        const installed = await ensureInstalled(serial, apkPkg, pkg);
+        const installed = await ensureInstalled(serial, apkPkg, pkg, a.flags.has('reinstall'));
         await ensureEnabled(serial, apkPkg);
         const { r, enabled } = await launchRetrying(serial, apkPkg, () => go(apkPkg));
         result = { pkg: apkPkg, justInstalled: installed, enabled, ...r, helper: provisionHelperAgent(), directive };

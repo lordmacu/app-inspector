@@ -580,6 +580,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_analyze', 'Analizar la app (instalar + habilitar + lanzar + experto)',
       'Empieza a analizar una app: la relanza con traza (como inspector_launch) y PROVISIONA el subagente `inspector-experto` (lo copia a .claude/agents/ si falta) para que guíe qué herramientas del inspector usar. Con apkPath, ANTES de lanzar lee el paquete del APK (aapt2), lo instala si falta (adb install -r) y lo habilita en el Inspector (requiere root; reintenta el launch si la allowlist se pisa). Da apkPath o pkg. Devuelve {pkg, justInstalled (true solo si se instaló en esta llamada), enabled, started, ready, sessionId, pid, helper, directive}. No corre una batería (aún).',
       { pkg: pkg.optional(), apkPath: z.string().min(1).optional().describe('ruta local al APK; si se pasa, instala si falta y habilita antes de lanzar'),
+        reinstall: z.boolean().default(false).describe('con apkPath: reinstala (install -r) aunque ya esté instalado; por defecto usa el que está'),
         trace: z.boolean().default(true).describe('arrancar con la traza activada; por defecto true'),
         wait: z.boolean().default(true).describe('esperar a que la app quede grabando; por defecto true'),
         waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)') }, ACT,
@@ -591,7 +592,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         const serial = await ctx.getSerial();
         const apkPkg = await pkgOfApk(a.apkPath);
         if (a.pkg && a.pkg !== apkPkg) throw usage(`pkg ${a.pkg} no coincide con el del APK (${apkPkg})`);
-        const installed = await ensureInstalled(serial, apkPkg, a.apkPath);
+        const installed = await ensureInstalled(serial, apkPkg, a.apkPath, a.reinstall);
         await ensureEnabled(serial, apkPkg);
         const { r, enabled } = await launchRetrying(serial, apkPkg, () => go(apkPkg));
         return { pkg: apkPkg, justInstalled: installed, enabled, ...r, helper: provisionHelperAgent(), directive };

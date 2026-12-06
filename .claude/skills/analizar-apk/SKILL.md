@@ -21,8 +21,11 @@ Pregunta al usuario si este primer análisis es:
 - **Pasivo**: lanza + observa lo que la app hace sola (solo lectura + capturas crypto). No toca la UI ni enciende "intervenir". Seguro.
 - **Activo**: además ejercita la app (enciende "intervenir", toca/escribe/scroll por las pantallas) para disparar más flujos. Más cobertura, muta el dispositivo.
 
+## 2b. Si el objetivo es un `.apk`: ¿reinstalar o usar el instalado?
+Pregúntale: si el paquete YA estuviera instalado en el dispositivo, ¿**reinstalar** (`adb install -r`, por si el APK es más nuevo) o **usar el que está**? Por defecto usa el que está. Pasa la respuesta como `reinstall`. (Si el objetivo es un pkg ya instalado, no aplica.)
+
 ## 3. Arranca
-`inspector_analyze {apkPath:"<ruta>"}` → instala si falta, **habilita**, lanza con traza y **provisiona el subagente inspector-experto**. Guarda `{pkg, installed, enabled, sessionId, pid}`. Si devuelve `not-enabled` tras sus reintentos, díselo al usuario (puede faltar que el servicio del Inspector sincronice; reintenta o pídele habilitar en la burbuja).
+`inspector_analyze {apkPath:"<ruta>", reinstall:<tu respuesta de 2b>}` → instala si falta (o reinstala si lo pediste), **habilita**, lanza con traza y **provisiona el subagente inspector-experto**. Guarda `{pkg, installed, enabled, sessionId, pid}`. Si devuelve `not-enabled` tras sus reintentos, díselo al usuario (puede faltar que el servicio del Inspector sincronice; reintenta o pídele habilitar en la burbuja).
 
 ## 4. Apóyate en el experto
 Cuando dudes qué tool/flag usar para un paso, **pregúntale al subagente `inspector-experto`** (SendMessage), no adivines. Él no conoce el app, solo el inspector.
