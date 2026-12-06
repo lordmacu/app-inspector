@@ -88,8 +88,8 @@ object CaptureOps {
     private fun join(parts: List<WireValue.Bytes>): WireValue.Bytes? = if (parts.isEmpty()) null else
         WireValue.Bytes(parts.fold(ByteArray(0)) { a, p -> a + p.data }, parts.any { it.truncated }, parts.sumOf { it.totalLen })
 
-    /** Nombre del método a partir del nombre del gancho `cap.Clase.método[_hash]`. */
-    fun method(hook: String): String = hook.substringAfterLast('.').replace(Regex("_[0-9a-f]{6}$"), "")
+    /** Nombre del método a partir del nombre del gancho `cap.Clase.método[.h<16hex>|_<6hex>]`. Quita el sufijo de hash ANTES de cortar por el último punto: el `.h…` actual mete un punto que si no se llevaría el método. */
+    fun method(hook: String): String = hook.replace(CaptureConfig.HASH_SUFFIX, "").substringAfterLast('.')
 
     private fun rootNode(c: ObjCopy) = c.rootNode?.let { c.nodes.getOrNull(it) }
 

@@ -12,6 +12,5 @@ class FixtureApp : Application() {
         val temprano = MutableStateFlow("")
         temprano.value = "fx-app"
         EstadoScenario.retenidos = listOf(temprano)
-        com.lordmacu.fixture.firma.Firma.alArrancar()
     }
 }
