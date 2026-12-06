@@ -55,13 +55,14 @@ data class CaptureConfig(
 
         /** ¿El gancho [hook] (`cap.`/`capp.` + corta.método[_hash]) corresponde a [query] (nombre de gancho, `Clase.método` o solo método)? */
         fun hookMatches(hook: String, query: String): Boolean {
-            if (query.startsWith("cap.") || query.startsWith("capp.")) return hook == query || hook.startsWith(query + "_")
+            if (query.startsWith("cap.") || query.startsWith("capp.")) return hook == query || (hook.startsWith(query + "_") && SUFFIX.matches(hook.substring(query.length)))
             val body = hook.removePrefix(PREDICATE_PREFIX).removePrefix("cap.")
             if ('.' in query) {
                 val want = san(query.substringBeforeLast('.').substringAfterLast('.') + "." + query.substringAfterLast('.'))
-                return body == want || body.replace(SUFFIX, "") == want
+                return body == want || body.replace(SUFFIX, "") == want  // el nombre literal primero; el sufijo _hhhhhh solo es hash de sobrecarga si no
             }
-            return body.substringAfter('.').replace(SUFFIX, "") == san(query)
+            val m = body.substringAfter('.')
+            return m == san(query) || m.replace(SUFFIX, "") == san(query)
         }
 
         fun shortHash(s: String): String = Integer.toHexString(s.hashCode()).padStart(8, '0').take(6)

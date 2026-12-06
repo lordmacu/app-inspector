@@ -37,6 +37,7 @@ class QueryHandlersCaptureTest {
     private val classCalls = ArrayList<Triple<String, Int, Int>>()
     private val classModes = ArrayList<Int>()
     private var stateOnAdd = 0
+    private var map: Deobfuscator? = null
     private var classList = AgentMessage.ClassList(0, false, 0, 0, emptyList())
     private var pager: ((Int) -> AgentMessage.ClassList)? = null  // si está, responde por `from`
 
@@ -46,7 +47,7 @@ class QueryHandlersCaptureTest {
         override fun configs(pkg: String) = saved.toList()
         override fun save(pkg: String, list: List<CaptureConfig>): Int { saved.clear(); saved.addAll(list); return 0 }
         override fun live(pkg: String) = live
-        override fun mapping(pkg: String, sessionId: Long): Deobfuscator? = null
+        override fun mapping(pkg: String, sessionId: Long): Deobfuscator? = map
         override fun hookCounts(pkg: String, sessionId: Long) = hookRows
         override fun addCapture(pkg: String, cfg: CaptureConfig): Boolean {
             added += cfg
@@ -291,5 +292,47 @@ class QueryHandlersCaptureTest {
         liveOn()
         assertFalse(JSONObject(run("capture com.x uno.a.mk")).has("candidates"))
         assertTrue(classCalls.isEmpty())
+    }
+
+    @Test fun capturesMethodMatchesExactHookNotPrefix() {
+        hookRows = listOf(CaptureHookCounts(1, "cap.Foo.m", 0, 0), CaptureHookCounts(2, "cap.Foo.m_extra", 0, 0))
+        store.appendBatch(sid, listOf(
+            CaptureStoreTest.def(1, "cap.Foo.m"), CaptureStoreTest.def(2, "cap.Foo.m_extra"),
+            CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-1"), id = 1), CaptureStoreTest.hook(2, CaptureStoreTest.copy("tk-2"), id = 2),
+        ))
+        assertEquals(1, JSONObject(run("captures com.x --method cap.Foo.m")).getInt("count"))  // sin LIKE: m_extra no entra
+    }
+
+    @Test fun declaresDryRunReturnsScannedToAndArmCountsNativesOnce() {
+        classList = AgentMessage.ClassList(0, true, 5, 300, listOf(ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("m", "(I)V")))), 2)
+        assertEquals(300, JSONObject(run("capture com.x --declares m --in-app")).getInt("scannedTo"))
+        pager = { from -> when (from) {
+            0 -> AgentMessage.ClassList(0, true, 3, 40, cls(1, "a/"), 2)   // el agente cuenta los nativos de todo el recorrido desde `from`
+            40 -> AgentMessage.ClassList(0, false, 2, 90, cls(1, "b/"), 1)  // ... y el segundo recorrido repite el nativo posterior
+            else -> error("página inesperada $from")
+        } }
+        assertEquals(2, JSONObject(run("capture com.x --declares m --in-app --arm")).getInt("nativeSkipped"))
+    }
+
+    @Test fun captureCandidatesUseRuntimeNamesFromMapping() {
+        liveOn(); stateOnAdd = 2
+        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:
+    void sign() -> b
+".reader()))
+        classList = AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("Lc/d;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(I)V")))))
+        val j = JSONObject(run("capture com.x com.fx.Foo.sign"))
+        assertEquals(Triple("b", 0, 20), classCalls.single())  // consulta el nombre runtime, no `sign`
+        assertEquals("c.d", j.getJSONArray("candidates").getJSONObject(0).getString("class"))
+        assertTrue(j.getString("hint").startsWith("a.b no declara b"))
+        classCalls.clear(); saved.clear()
+        classList = AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("La/b;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(I)V")))))
+        assertFalse(JSONObject(run("capture com.x com.fx.Foo.sign")).has("candidates"))  // la clase runtime sí lo declara
+    }
+
+    @Test fun captureCandidatesTruncatedDoesNotDenyDeclaration() {
+        liveOn(); stateOnAdd = 2
+        classList = AgentMessage.ClassList(0, true, 90, 40, listOf(ClassInfo("Ldos/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("mk", "(I)V")))))
+        val h = JSONObject(run("capture com.x uno.a.mk")).getString("hint")
+        assertFalse(h, h.contains("no declara")); assertTrue(h.contains("capture --declares mk --in-app"))
     }
 }

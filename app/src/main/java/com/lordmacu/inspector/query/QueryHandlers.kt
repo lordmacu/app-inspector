@@ -711,14 +711,19 @@ open class QueryHandlers(
             else -> "guardada (se aplica al relanzar la app)"
         }
         // gancho sin instalar (clase equivocada, p. ej. nombres cortos repetidos por R8): quién declara el método entre las clases de la app
+        // nombres RUNTIME (con mapping, Foo.sign puede ser a.b): salen de la línea del plan, que es lo que se armó de verdad
+        val planned = plan.lines.firstOrNull()?.split('|')
+        val rtCls = planned?.getOrNull(0)?.removePrefix("L")?.removeSuffix(";")?.replace('/', '.') ?: cfg.realClass
+        val rtMethod = planned?.getOrNull(1) ?: cfg.realMethod
         val candidates = if (sent && hooks.values.any { it.stored == 0L && (it.state == 1 || it.state == 2) })
-            runCatching { classesPage(req.pkg, 3, cfg.realMethod, 0, 20) }.getOrNull()?.let { page ->
+            runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull()?.let { page ->
                 val ms = flatten(page, true)
-                if (ms.any { it.cls == cfg.realClass }) null else ms to page.nativeSkipped
+                if (ms.any { it.cls == rtCls }) null else Triple(ms, page.nativeSkipped, page.truncated)
             } else null
-        val candJson = candidates?.let { (ms, nat) ->
-            val hint = if (ms.isEmpty()) "no hay métodos armables llamados ${cfg.realMethod} en las clases cargadas de la app" + (if (nat > 0) " ($nat nativos: usa native_hook)" else "; ¿native? usa native_hook")
-                else "${cfg.realClass} no declara ${cfg.realMethod}; usa capture --declares ${cfg.realMethod} --in-app"
+        val candJson = candidates?.let { (ms, nat, more) ->
+            val hint = if (more) "hay más de ${ms.size} clases con $rtMethod (lista parcial: la clase pedida puede estar entre las no listadas); usa capture --declares $rtMethod --in-app para verlas todas"
+                else if (ms.isEmpty()) "no hay métodos armables llamados $rtMethod en las clases cargadas de la app" + (if (nat > 0) " ($nat nativos: usa native_hook)" else "; ¿native? usa native_hook")
+                else "$rtCls no declara $rtMethod; usa capture --declares $rtMethod --in-app"
             ",\"candidates\":${ms.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"sig\":${Json.quote(it.sig)}}" }},\"hint\":${Json.quote(hint)}"
         }.orEmpty()
         return "{\"sessionId\":${live?.sessionId ?: "null"},\"method\":${Json.quote(cfg.realClass + "." + cfg.realMethod)},\"sig\":${Json.quote(cfg.realSig)}," +
@@ -755,7 +760,8 @@ open class QueryHandlers(
         var from = 0; var natives = 0
         repeat(MAX_PAGES) {
             val page = classesPage(req.pkg, predMode(req), predQuery(req), from, 500)
-            out += flatten(page, req.declares != null); natives += page.nativeSkipped
+            out += flatten(page, req.declares != null)
+            if (from == 0) natives = page.nativeSkipped  // el agente cuenta los nativos de TODO el recorrido desde `from`: solo vale la primera página (sumar páginas los repetiría)
             if (out.size > MAX_PREDICATE) throw QueryException("Casan más de $MAX_PREDICATE métodos (${out.size} y contando), más del tope de $MAX_PREDICATE: acota (otro tipo de retorno o clases más específicas)")
             if (!page.truncated) return out to natives
             if (page.scannedTo <= from) throw QueryException("El agente no avanza al paginar las clases (scannedTo=${page.scannedTo}): no se puede contar todo para armar")
@@ -775,7 +781,7 @@ open class QueryHandlers(
             // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
             matched = if (page.truncated) page.total else methods.size
             val shown = methods.take(MAX_LISTED) // la lista se acota (la respuesta cabe en ~24 KB); matched sigue siendo el conteo real
-            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},\"methods\":${predJson(shown)}${nativeJson(req, page.nativeSkipped)}}"
+            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},\"scannedTo\":${page.scannedTo},\"methods\":${predJson(shown)}${nativeJson(req, page.nativeSkipped)}}"
         }
         val walked = walkAll(req); methods = walked.first; natives = walked.second; matched = methods.size
         val host = captureHost()
@@ -953,8 +959,9 @@ open class QueryHandlers(
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()
+            val ex = req.method != null  // nombres de gancho ya resueltos: casado exacto, sin expandir por prefijo (cap.Foo.m no arrastra cap.Foo.m_extra)
             val rows = if (req.method != null && names.isEmpty()) emptyList() // el repo toma la lista vacía por "sin filtro"
-            else if (req.text != null) repo.search(req.text, req.limit, req.before, names) else repo.list(null, req.after, req.limit, names)
+            else if (req.text != null) repo.search(req.text, req.limit, req.before, names, ex) else repo.list(null, req.after, req.limit, names, ex)
             MemoryJson.captures(sid, rows, req.limit)
         }
         is QueryRequest.CaptureGet -> {

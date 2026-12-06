@@ -39,5 +39,7 @@ class CaptureConfigTest {
         assertTrue(m("cap.Outer_In.m", "Outer\$In.m"))
         assertTrue(m("cap.Foo.m_ab12cd", "cap.Foo.m")); assertTrue(m("cap.Foo.m", "cap.Foo.m")); assertFalse(m("cap.Foo.mm", "cap.Foo.m"))
         assertFalse(m("cap.Foo.mm", "m")); assertFalse(m("cap.Bar.m", "Foo.m"))
+        assertFalse(m("cap.Foo.m_extra", "cap.Foo.m")); assertFalse(m("capp.a.b_zzzzzz", "capp.a.b"))   // el sufijo ha de ser un hash de 6 hex
+        assertTrue(m("cap.Foo.m_ab12cd", "m_ab12cd")); assertTrue(m("cap.Foo.m_ab12cd", "Foo.m_ab12cd"))  // método literal m_ab12cd (sin firma)
     }
 }
