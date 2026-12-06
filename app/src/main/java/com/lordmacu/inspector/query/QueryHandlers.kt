@@ -547,20 +547,50 @@ open class QueryHandlers(
         return ",\"filtered\":true,\"capturesComplete\":${settled.complete},\"captures\":$list,\"ops\":${MemoryJson.captureOps(sid, ops, false)}}"
     }
 
-    /** Nombres de gancho de [method] (`Clase.método` reales, solo el método o un nombre de gancho): configuraciones exactas primero, luego los ganchos de la sesión que casan. */
-    open fun captureHookNames(pkg: String, sessionId: Long, method: String): List<String> {
+    /** [names] = ganchos cuyas filas se listan; [unverified] = los que NO se pueden atribuir a la clase pedida con la metadata de la sesión. */
+    class HookResolution(val names: List<String>, val unverified: Set<String>)
+
+    open fun captureHookNames(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList()): List<String> =
+        resolveCaptureHooks(pkg, sessionId, method, installed).names
+
+    /**
+     * INVARIANTE: un gancho cuya clase no se puede verificar NUNCA se adjudica en silencio. Verificado = nombre planeado hoy para ESA clase
+     * (con su hash de clase+método+firma). Un gancho instalado que casa `Simple.método` pero no es planeado por nadie (pelado legacy o
+     * ya sin config tras `--clear`) no dice a qué clase pertenece: se lista pero va en [HookResolution.unverified] y quien compare debe
+     * tratarlo como ambiguo. (Guardar la clase declarante al instalar queda como mejora futura.)
+     */
+    fun resolveCaptureHooks(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList(), laxMatch: Boolean = false, sigsOf: (List<String>) -> Map<String, Set<String>> = { emptyMap() }): HookResolution {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
         val host = captureHost()
-        val planned = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
-        fun hooksOf(l: List<Pair<CaptureConfig, com.lordmacu.inspector.capture.CapturePlan>>) = l.flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
-        val mine = planned.filter { it.first.realClass == cls && it.first.realMethod == m }
-        val names = hooksOf(mine)
-        val others = hooksOf(planned - mine.toSet()).toSet()  // ganchos cuyo dueño es OTRO método configurado
-        // sin config exacta: los ganchos de la sesión que casan (huérfanos, `capp.`, nombre de gancho pegado, solo el método); vacío = 0 filas
-        val session = host.hookCounts(pkg, sessionId).map { it.name }
-        // con config: sus nombres más las variantes `<nombre>_<hash 6 hex>` que una sesión anterior grabó con firma exacta (m_extra no entra)
-        if (names.isNotEmpty()) return names + session.filter { h -> h !in names && h !in others && names.any { CaptureConfig.isHashVariant(h, it) } }
-        return session.filter { CaptureConfig.hookMatches(it, method) }
+        val plans = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
+        fun namesOf(l: List<Pair<CaptureConfig, com.lordmacu.inspector.capture.CapturePlan>>) =
+            l.flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
+        val planned = namesOf(plans.filter { it.first.realClass == cls && it.first.realMethod == m })
+        val base = listOf(false, true).map { CaptureConfig(cls, m, predicate = it).baseName() }
+        // REGLA: un nombre PELADO (sin sufijo-hash de clase+método+firma) no dice a qué clase pertenece (el plan de hoy puede reutilizarlo
+        // para otra clase tras limpiar): es SIEMPRE no verificable. Solo un nombre con sufijo que casa el plan de la clase es verificado.
+        fun bare(n: String) = !CaptureConfig.SUFFIX.containsMatchIn(n)
+        if (installed.isEmpty()) { val n = planned.ifEmpty { base }; return HookResolution(n, n.filter(::bare).toSet()) }
+        val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(\\.h[0-9a-f]{16})?$")
+        // `_<6hex>` legacy: solo si el 6hex es el hash viejo (shortHash de clase|método|firma) de ESTE método para alguna firma conocida;
+        // otro 6hex es el nombre literal de otro método (p. ej. `read_2a45bf`). Se descubre pero no prueba la clase (va a unverified).
+        val legacyRx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")_([0-9a-f]{6})$")
+        // el scan de firmas solo corre si hay candidatos con forma legacy para ESTE método; con ganchos `.h<16hex>` no se toca la sesión
+        val legacyCands = installed.filter { legacyRx.matches(it) }
+        val installedSigs = if (legacyCands.isEmpty()) emptyMap() else sigsOf(legacyCands)
+        val cfgSigs = plans.filter { it.first.realClass == cls && it.first.realMethod == m }.mapNotNull { it.first.realSig }
+        fun legacyOf(n: String): Boolean {
+            val h = legacyRx.matchEntire(n)?.groupValues?.get(2) ?: return false
+            return (listOf("*") + cfgSigs + installedSigs[n].orEmpty()).any { CaptureConfig.shortHash("$cls|$m|$it") == h }
+        }
+        val ofOthers = namesOf(plans.filter { (c, _) -> c.realClass != cls && rx.matches(c.hookName()) }).toSet()
+        val inst = installed.filter { (rx.matches(it) || legacyOf(it)) && it !in ofOthers }
+        val strict = (planned + inst).distinct().ifEmpty { base }
+        // fallback laxo (solo método / nombre pegado / variante de hash): lista pero NUNCA verifica la clase
+        val lax = if (!laxMatch) emptyList() else installed.filter { it !in strict && it !in ofOthers && CaptureConfig.hookMatches(it, method) }
+        val names = strict + lax
+        val unverified = names.filter { bare(it) || (it !in planned) }.toSet()
+        return HookResolution(names, unverified)
     }
 
     interface StateHost {
@@ -781,6 +811,13 @@ open class QueryHandlers(
             "\"on\":${cfg.on},\"depth\":${cfg.depth},\"this\":${cfg.copyThis},\"args\":${cfg.copyArgs},\"ret\":${cfg.copyRet},\"rate\":${cfg.perSec}," +
             "\"applied\":${Json.quote(if (sent) "now" else "relaunch")},\"lines\":${plan.lines.joinToString(",", "[", "]") { Json.quote(it) }},\"reason\":${Json.quote(plan.reason)}," +
             "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson$candJson}"
+    }
+
+    /** Vacía las capturas guardadas (puntuales y de predicado); nunca toca datos de la app. Los ganchos vivos siguen hasta relanzar. */
+    internal fun captureClear(req: QueryRequest.CaptureClear): String {
+        val host = captureHost()
+        val n = synchronized(cfgLock) { host.configs(req.pkg).size.also { host.save(req.pkg, emptyList()) } }
+        return "{\"cleared\":$n,\"applied\":\"relaunch\"}"
     }
 
     /** Una página de CLASSES (modo 1 retorno o 3 declara, solo clases de la app); seam para probar el predicado sin agente. */
@@ -1023,13 +1060,15 @@ open class QueryHandlers(
         }
         is QueryRequest.Capture -> capture(req)
         is QueryRequest.CapturePredicate -> capturePredicate(req)
+        is QueryRequest.CaptureClear -> captureClear(req)
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
-            val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()
-            val ex = req.method != null  // nombres de gancho ya resueltos: casado exacto, sin expandir por prefijo (cap.Foo.m no arrastra cap.Foo.m_extra)
-            val rows = if (req.method != null && names.isEmpty()) emptyList() // el repo toma la lista vacía por "sin filtro"
-            else if (req.text != null) repo.search(req.text, req.limit, req.before, names, ex) else repo.list(null, req.after, req.limit, names, ex)
-            MemoryJson.captures(sid, rows, req.limit)
+            val installed = if (req.method != null) repo.installedHookNames() else emptyList()
+            val res = req.method?.let { resolveCaptureHooks(req.pkg, sid, it, installed, laxMatch = true, sigsOf = { names -> repo.recordedSigs(names) }) }
+            val names = res?.names.orEmpty()
+            val exact = installed.isNotEmpty()  // con ganchos instalados conocidos el filtro es por nombre exacto, sin prefijo
+            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names, exact) else repo.list(null, req.after, req.limit, names, exact)
+            MemoryJson.captures(sid, rows, req.limit, res?.unverified.orEmpty())
         }
         is QueryRequest.CaptureOps -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
@@ -1120,13 +1159,27 @@ open class QueryHandlers(
     }.toByteArray()
 
     private fun trace(req: QueryRequest.Trace): String {
+        val end = System.currentTimeMillis() + API_SCAN_MS  // el descubrimiento de métodos también cuenta
         val svc = service()
         val (store, info) = resolveSession(svc, req.pkg, req.session)
         val sid = info.id
         val d: Deobfuscator? = runCatching { svc.mappingFor(req.pkg, info.versionName) }.getOrNull()
         val names = NameResolver.of(d)
-        val keys: Set<Long>? = if (req.include.isEmpty()) null else runBlocking {
+        var keys: Set<Long>? = if (req.include.isEmpty()) null else runBlocking {
             req.include.flatMapTo(HashSet()) { TraceSearch.keysMatching(store, sid, TraceQuery(text = it), d).orEmpty() }
+        }
+        var matchKeys: Set<Long>? = null
+        if (req.match != null) {
+            // subcadena = regex escapada: así "Firma.firmar" casa clase.método (con keysMatching por texto solo casaría clase O método)
+            val re = if (!req.matchRe) null else try { Regex(req.match, RegexOption.IGNORE_CASE) } catch (e: java.util.regex.PatternSyntaxException) {
+                throw QueryException("regex inválida: ${e.description}")
+            }
+            // la subcadena literal no usa hilo ni plaza de regex: sigue funcionando con las plazas ocupadas
+            matchKeys = try { runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(), d, re, end, literal = if (re == null) req.match else null).orEmpty() } } catch (e: com.lordmacu.inspector.store.SearchTimeout) {
+                throw QueryException(e.message!!)
+            }
+            keys = keys?.intersect(matchKeys) ?: matchKeys
+            if (keys.isEmpty()) return ApiJson.trace(emptyList(), req.after, false, emptyList(), 0)
         }
         var after = req.after
         if (req.sinceMs != null) {
@@ -1139,9 +1192,10 @@ open class QueryHandlers(
         val rows = ArrayList<com.lordmacu.inspector.store.EventRow>()
         var scanned = after
         var done = false
-        val end = System.currentTimeMillis() + API_SCAN_MS
         runBlocking {
-            while (rows.size < req.limit && !done && System.currentTimeMillis() < end) {
+            var first = true  // al menos un bloque aunque el descubrimiento haya gastado el presupuesto: así `next` siempre avanza
+            while (rows.size < req.limit && !done && (first || System.currentTimeMillis() < end)) {
+                first = false
                 val page = TraceSearch.page(store, sid, TraceQuery(), keys, scanned, req.limit - rows.size)
                 rows += page.rows; scanned = page.scannedUpTo; done = page.done
             }
@@ -1152,16 +1206,19 @@ open class QueryHandlers(
             when (val m = r.message) {
                 is AgentMessage.Enter -> ApiJson.traceRow(
                     r.seq, m.ts, m.tid, threads[m.tid] ?: "", "enter", m.depth, methodName(defs[m.key], names),
-                    m.args.map { TextFormat.value(it, names::cls) }, null, false,
+                    m.args.map { TextFormat.value(it, names::cls) }, null, false, if (matchKeys != null) defs[m.key]?.sig else null,
                 )
                 is AgentMessage.Exit -> ApiJson.traceRow(
                     r.seq, m.ts, m.tid, threads[m.tid] ?: "", "exit", m.depth, methodName(defs[m.key], names),
-                    null, TextFormat.value(m.value, names::cls), m.threw,
+                    null, TextFormat.value(m.value, names::cls), m.threw, if (matchKeys != null) defs[m.key]?.sig else null,
                 )
                 else -> null
             }
         }
-        return ApiJson.trace(json, scanned, !done)
+        if (matchKeys == null) return ApiJson.trace(json, scanned, !done)
+        // las MISMAS claves (intersectadas con include) que usan los eventos
+        val ms = keys!!.mapNotNull { defs[it] }.map { methodName(it, names) to it.sig }.sortedWith(compareBy({ it.first }, { it.second }))
+        return ApiJson.trace(json, scanned, !done, ms.take(50).map { "{\"method\":${Json.quote(it.first)},\"sig\":${Json.quote(it.second)}}" }, ms.size)
     }
 
     private fun methodName(def: AgentMessage.MethodDef?, names: NameResolver) = def?.let { names.method(it) } ?: "?"

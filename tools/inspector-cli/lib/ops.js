@@ -142,6 +142,8 @@ export const ops = {
   // Con `declares` en vez de `returns`: `--declares <método>` (todas las clases que lo declaran).
   capturePredicate: (pkg, { returns, declares, arm, from, max, stack = true } = {}) =>
     line('capture', pkg, declares !== undefined ? '--declares' : '--returns', declares !== undefined ? declares : returns, '--in-app', arm && '--arm', opt('from', from), opt('max', max), !stack && '--no-stack'),
+  // Vacía las capturas guardadas (también las de predicado); los ganchos vivos siguen hasta relanzar.
+  captureClear: (pkg) => line('capture', pkg, '--clear'),
   captureList: (pkg, { session = 'live', method, limit, text, before, after } = {}) => {
     if (before !== undefined && text === undefined) throw new InspectorError('captures: before solo se usa con text; sin texto pagina con after', 2);
     if (after !== undefined && text !== undefined) throw new InspectorError('captures: after no se combina con text; con texto pagina con before', 2);
@@ -365,6 +367,32 @@ export async function launchAndWait(ask, pkg, o = {}, waitSeconds, pollMs = 500)
     await sleep(pollMs);
   }
   throw new InspectorError(`la app no quedó grabando en ${waitSeconds}s: ${last}`, 3);
+}
+
+/**
+ * Arma capturas y relanza en un paso (nunca `pm clear`: solo launch). 1) `capture --clear` si [reset]; 2) `capture set` de cada
+ * spec, en orden, parando al primer error (sin relanzar); 3) launchAndWait; 4) repite cada set (idempotente) para leer el estado real.
+ */
+export async function armAndLaunch(ask, pkg, { captures, resetCaptures, launch = {}, waitSeconds } = {}) {
+  const out = { steps: [], launched: false };
+  if (resetCaptures) out.cleared = (await ask(ops.captureClear(pkg))).cleared;
+  const set = (c) => ask(ops.captureSet(pkg, c.method, c));
+  // config llena (outOfLimit) o método no planeable (reason): no queda armado; relanzar sería perder el gancho de arranque pedido
+  const bad = (r) => (r.outOfLimit > 0 ? `config llena: ${r.outOfLimit} capturas fuera del tope` : r.reason ? String(r.reason) : null);
+  const stepOf = (c, r) => ({ method: c.method, applied: r.applied, state: r.hooks?.[0]?.state ?? r.state, reason: r.reason });
+  for (const c of captures) {
+    try {
+      const r = await set(c);
+      const why = bad(r);
+      out.steps.push(why ? { ...stepOf(c, r), error: why } : stepOf(c, r));
+      if (why) return out;
+    } catch (e) { out.steps.push({ method: c.method, error: e.message }); return out; }
+  }
+  const l = await launchAndWait(ask, pkg, launch, waitSeconds);
+  out.launched = true;
+  out.launch = { ready: l.ready ?? false, sessionId: l.sessionId ?? null, pid: l.pid ?? null };
+  if (l.ready) for (const [i, c] of captures.entries()) { try { out.steps[i] = stepOf(c, await set(c)); } catch { /* se queda el estado de antes */ } }
+  return out;
 }
 
 /** Ruta de salida segura (misma regla que `read --out`): relativa y dentro del cwd, sin absolutas ni `..` que se escapen. */

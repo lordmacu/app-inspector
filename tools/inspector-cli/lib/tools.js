@@ -11,7 +11,7 @@ import path from 'node:path';
 import { annotateBytes } from './render.js';
 import { withRecompute } from './cryptoops.js';
 import os from 'node:os';
-import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile, dexDump } from './ops.js';
+import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, armAndLaunch, readToFile, dexDump } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
 import { prepareDevice } from './prepare.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog, pickSection, sectionTitles } from './help.js';
@@ -19,6 +19,7 @@ import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS, compact } from './compact.js';
 import { applyDecoder } from './decoders.js';
 import { reconstructHmacSha256 } from './hmacreconstruct.js';
+import { diffCaptures } from './diff.js';
 
 const HEX_ADDR = /^0x[0-9a-fA-F]{1,16}$/;
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
@@ -47,6 +48,10 @@ const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false 
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (un comando que esta versión no conoce: unavailableOf lo reconoce)
 const send = (ctx, r) => ctx.ask(r);
+const armTool = (a, ctx) => {
+  if (ctx.readOnly) throw usage('inspector_launch con captures no está disponible en modo solo lectura');
+  return armAndLaunch((r) => send(ctx, r), a.pkg, { captures: a.captures, resetCaptures: a.resetCaptures, launch: { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, waitSeconds: a.wait === false ? undefined : (a.waitSeconds ?? 30) });
+};
 // las vistas solo se añaden si la respuesta sigue cabiendo en el tope: compact() descartaría copias originales por culpa de ellas
 // se compacta primero (compact es idempotente) y se anota lo que sobrevivió; sin sitio, quedan las copias sin vistas
 // capture-ops: si la respuesta pasa del tope, se repite con la mitad de limit (el Inspector corta en el arranque de la primera operación
@@ -296,8 +301,11 @@ export function toolDefinitions({ readOnly = false } = {}) {
         after: z.number().int().min(0).max(MAXI).optional().describe('Devuelve eventos con seq posterior (usa el next de la respuesta anterior)'),
         include: z.array(z.string().regex(/^[A-Za-z0-9_.$]{1,200}$/)).max(8).optional().describe('Prefijos de paquete/clase a incluir (máx. 8)'),
         sinceSeconds: z.number().int().min(0).max(86400).optional().describe('Solo los últimos N segundos'),
+        method: z.string().min(1).max(128).optional().describe('Busca métodos por texto (subcadena, sin distinguir mayúsculas) en clase.método, real u ofuscado: la respuesta añade methods:[{method,sig}] (firma completa, distingue sobrecargas; con mapping cargado después de grabar la firma sale ofuscada) y las filas llevan sig. Pagina con after = next y el mismo method'),
+        regex: z.boolean().optional().describe('method es una expresión regular (sin anclar: pon ^/$), no una subcadena'),
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'trace', sess(a.session), ...val('after', a.after),
         ...val('limit', a.limit ?? LIMITS.traceDefault),
+        ...(a.method === undefined ? [] : [a.regex ? '--match-re' : '--match', encText(a.method)]),
         ...val('since-ms', a.sinceSeconds === undefined ? undefined : Math.round(a.sinceSeconds * 1000)),
         ...(a.include ?? []).flatMap((p) => ['--include', p])))),
     def('inspector_events', 'Eventos por categoría',
@@ -367,8 +375,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
       }),
     def('inspector_capture', 'Capturas de objetos de un método',
-      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga; stack = false no graba la pila de llamadores), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa con "stack": los 16 llamadores (Clase.método(firma):línea, nombres reales si hay mapping; marco 0 = quien llamó al método); un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí. set POR PREDICADO (sin method): where {returns = descriptor JNI del retorno, p. ej. "[B" o "Ljava/lang/String;"; inApp:true obligatorio} engancha todos los métodos de la app con ese retorno (útil con código ofuscado). Flujo: 1) set con where sin arm = dry-run, solo lista {matched, methods:[{class,method,sig}]} sin enganchar nada; 2) revisa y repite con arm:true para armarlos ({matched, armed, applied}); arm recorre TODAS las páginas de clases (ignora from/max; solo el dry-run pagina con from/max) y se rechaza, sin armar nada, si hay más de 64 métodos (acota con otro retorno); arm REEMPLAZA el conjunto de predicado anterior ({matched, armed, applied, replaced}; applied=relaunch si una captura ya guardada cambió, p. ej. tras off). Exige sesión viva y es excluyente con method. ops (solo lectura; session, method = Clase.método o varios separados por coma, after = next, limit 1..50, bytes): agrupa por instancia cada operación crypto (init → update* → doFinal) en un registro { id, class, hashHex, tid, algorithm, open, steps, input, output, key, recomputed } en vez de N gets; un byte[] sale como {len, sha256, head} (bytes:true añade el base64). Arma antes Mac.init/update/doFinal o MessageDigest.digest con depth 2. recomputed = match|mismatch|n/a: el PC recalcula el HMAC-<hash>/digest con la clave e input capturados (n/a si la operación está abierta/parcial, recortada o el algoritmo no es estándar). where.declares = nombre de método exacto (sin clase, p. ej. "mkSumStrings") en vez de returns: arma ese método en TODAS las clases de la app que lo declaran (hasta 64, firma exacta, mismo conjunto de predicado: armar uno reemplaza al otro); los nativos no se arman por breakpoint y se cuentan en nativeSkipped (usa native_hook). Si un set normal queda "no disponible" (clase equivocada: R8 repite nombres cortos), la respuesta trae candidates:[{class,sig}] y hint con la forma declares. list con method casa también el nombre de gancho de las filas (cap.Foo.m_ab12cd), un gancho de predicado (capp.…) o solo el método; sin coincidencia da 0 filas.',
-      { pkg, action: z.enum(['set', 'list', 'get', 'ops']), session,
+      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga; stack = false no graba la pila de llamadores), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa con "stack": los 16 llamadores (Clase.método(firma):línea, nombres reales si hay mapping; marco 0 = quien llamó al método); un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí. clear vacía TODAS las capturas guardadas (también las de predicado; los ganchos vivos siguen hasta relanzar; no en --read-only). diff (solo lectura; method obligatorio; session; after; limit 2..16, por defecto 8; ids opcional, máx. 32): compara N llamadas que la propia app hizo a ese método (empareja entry/return por hilo): tabla {entryId, returnId, args, ret} con {type,len,view,sha8}, columnas constantes/variables, prefijo/sufijo común del retorno, y `matches` con las hipótesis que aciertan en todas (hex/base64 de md5/sha1/sha256/sha512 de un arg o de la concatenación, HMAC-sha1/256 con otro arg como clave); si nada acierta, `hint`. No promete derivar firmas con clave secreta fuera de los args. Para armar y relanzar en un paso usa inspector_launch con captures. set POR PREDICADO (sin method): where {returns = descriptor JNI del retorno, p. ej. "[B" o "Ljava/lang/String;"; inApp:true obligatorio} engancha todos los métodos de la app con ese retorno (útil con código ofuscado). Flujo: 1) set con where sin arm = dry-run, solo lista {matched, methods:[{class,method,sig}]} sin enganchar nada; 2) revisa y repite con arm:true para armarlos ({matched, armed, applied}); arm recorre TODAS las páginas de clases (ignora from/max; solo el dry-run pagina con from/max) y se rechaza, sin armar nada, si hay más de 64 métodos (acota con otro retorno); arm REEMPLAZA el conjunto de predicado anterior ({matched, armed, applied, replaced}; applied=relaunch si una captura ya guardada cambió, p. ej. tras off). Exige sesión viva y es excluyente con method. ops (solo lectura; session, method = Clase.método o varios separados por coma, after = next, limit 1..50, bytes): agrupa por instancia cada operación crypto (init → update* → doFinal) en un registro { id, class, hashHex, tid, algorithm, open, steps, input, output, key, recomputed } en vez de N gets; un byte[] sale como {len, sha256, head} (bytes:true añade el base64). Arma antes Mac.init/update/doFinal o MessageDigest.digest con depth 2. recomputed = match|mismatch|n/a: el PC recalcula el HMAC-<hash>/digest con la clave e input capturados (n/a si la operación está abierta/parcial, recortada o el algoritmo no es estándar). where.declares = nombre de método exacto (sin clase, p. ej. "mkSumStrings") en vez de returns: arma ese método en TODAS las clases de la app que lo declaran (hasta 64, firma exacta, mismo conjunto de predicado: armar uno reemplaza al otro); los nativos no se arman por breakpoint y se cuentan en nativeSkipped (usa native_hook). Si un set normal queda "no disponible" (clase equivocada: R8 repite nombres cortos), la respuesta trae candidates:[{class,sig}] y hint con la forma declares. list con method casa también el nombre de gancho de las filas (cap.Foo.m_ab12cd), un gancho de predicado (capp.…) o solo el método; sin coincidencia da 0 filas.',
+      { pkg, action: z.enum(['set', 'list', 'get', 'ops', 'clear', 'diff']), session,
         method: z.string().min(1).max(200).optional().describe('set: Clase.método; list: filtra por Clase.método, solo el método (incluso de 1 carácter), o el nombre de gancho de una fila (cap.Foo.m_ab12cd / capp.…)'),
         sig: z.string().min(1).max(128).optional().describe('set: firma JNI para desambiguar sobrecargas (máx. 128 caracteres)'),
         depth: z.number().int().min(1).max(8).optional(), rate: z.number().int().min(1).max(1000).optional(),
@@ -377,6 +385,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         limit: z.number().int().min(1).max(200).optional(), text: z.string().min(1).max(128).optional().describe('list: texto a buscar dentro de las capturas'),
         before: z.number().int().positive().max(MAXI).optional(), after: z.number().int().min(0).max(MAXI).optional(),
         id: z.number().int().positive().max(MAXI).optional(), bytes: z.boolean().optional().describe('ops: incluir bytes en base64'),
+        ids: z.array(z.number().int().positive().max(MAXI)).min(2).max(32).optional().describe('diff: ids de capturas explícitos (máx. 32 filas) en vez de paginar'),
         where: z.object({ returns: z.string().max(200).optional().describe('descriptor JNI del retorno, p. ej. "[B"'), declares: z.string().max(128).optional().describe('nombre de método exacto, sin clase (p. ej. "mkSumStrings"): todas las clases de la app que lo declaran'), inApp: z.boolean().describe('debe ser true') }).optional().describe('set por predicado: uno solo de returns/declares (excluyente con method)'),
         arm: z.boolean().optional().describe('set por predicado: true arma los métodos (máx. 64); por defecto false = dry-run'),
         from: z.number().int().min(0).max(MAXI).optional().describe('set por predicado: desde la clase n'), max: z.number().int().min(1).max(500).optional().describe('set por predicado: máx. clases a examinar') }, ACT,
@@ -401,6 +410,21 @@ export function toolDefinitions({ readOnly = false } = {}) {
         if (a.action === 'ops') {
           // se piden los bytes SIEMPRE: el PC recalcula el HMAC/digest (node:crypto) y marca recomputed; sin bytes:true se quitan antes de responder
           return opsFitted(ctx, a);
+        }
+        if (a.action === 'clear') {
+          if (ctx.readOnly) throw usage('inspector_capture clear no está disponible en modo solo lectura');
+          return send(ctx, ops.captureClear(a.pkg));
+        }
+        if (a.action === 'diff') {
+          const n = a.limit ?? 8;
+          if (n < 2 || n > 16) throw usage('capture diff: limit debe estar entre 2 y 16');
+          const m = need(a.method, 'method');
+          // `live` se resuelve UNA vez: si la app abre otra grabación a mitad, todo el diff sigue en la sesión de la primera respuesta
+          let fixed = a.session === undefined || a.session === 'live' ? undefined : a.session;
+          const pin = (r) => { fixed ??= r?.sessionId; return r; };
+          return diffCaptures({ after: a.after ?? 0, limit: n, ids: a.ids, method: m,
+            list: ({ after, limit }) => send(ctx, ops.captureList(a.pkg, { session: sess(fixed), method: m, limit: limit ?? 200, after })).then(pin),
+            get: (id) => send(ctx, ops.captureGet(a.pkg, id, sess(fixed))).then(pin) });
         }
         if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateWithinBudget);
         return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));
@@ -545,8 +569,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'RELANZA la app (la cierra y la abre de nuevo); con trace=true arranca con la traza activada. Devuelve {pkg, trace, started, state}. El launch es ASÍNCRONO (responde state "starting" y la app tarda ~10 s en quedar grabando): usa wait=true para que la llamada espere a una sesión viva nueva y devuelva además {ready:true, sessionId, pid}; si no queda grabando en waitSeconds, da error.',
       { pkg, trace: z.boolean().optional(),
         wait: z.boolean().optional().describe('esperar a que la app quede grabando (sesión viva nueva) antes de responder; por defecto false'),
-        waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)'), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app'), nativeTls: z.boolean().optional().describe('captura TLS nativo/BoringSSL de la app; por defecto no, usa inline-hook') }, ACT,
-      (a, ctx) => launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
+        waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)'), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app'), nativeTls: z.boolean().optional().describe('captura TLS nativo/BoringSSL de la app; por defecto no, usa inline-hook'),
+        captures: z.array(z.object({ method: z.string().min(3).max(200), sig: z.string().min(1).max(128).optional(), depth: z.number().int().min(1).max(8).optional(),
+          this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), rate: z.number().int().min(1).max(1000).optional() })).min(1).max(16).optional()
+          .describe('arma estas capturas (como inspector_capture set) ANTES de relanzar, para capturar el arranque; wait pasa a true por defecto; se para al primer error sin relanzar; no en --read-only. Devuelve {steps:[{method,applied,state,reason}], cleared, launched, launch:{ready,sessionId,pid}}'),
+        resetCaptures: z.boolean().optional().describe('con captures: vacía ANTES todas las capturas guardadas (también las de predicado). Solo capturas armadas: nunca borra datos de la app') }, ACT,
+      (a, ctx) => a.captures ? armTool(a, ctx) : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
     def('inspector_reconnect', 'Reconectar a la app',
       'RECONECTA a un agente ya inyectado en <pid> SIN relanzar la app: recupera una sesión que se cayó (la app sigue viva). Devuelve {pkg, pid, started}.',
       { pkg, pid: z.number().int().positive().describe('pid de la app ya inyectada (de inspector_sessions/inspector_apps)') }, ACT,

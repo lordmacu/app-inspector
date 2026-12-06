@@ -1,6 +1,7 @@
 package com.lordmacu.inspector.store
 
 import com.lordmacu.inspector.mapping.Deobfuscator
+import com.lordmacu.inspector.ui.NameResolver
 import com.lordmacu.inspector.wire.AgentMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.yield
@@ -13,11 +14,76 @@ data class TraceQuery(val text: String? = null, val tids: Set<Int> = emptySet(),
 /** Una pasada de [TraceSearch.page]: filas, hasta qué `seq` se revisó y si ya no queda nada por revisar. */
 class TracePage(val rows: List<EventRow>, val scannedUpTo: Long, val done: Boolean)
 
+/** La búsqueda de métodos superó su presupuesto de tiempo (regex costoso o sesión enorme). */
+open class SearchTimeout(msg: String = "la búsqueda de métodos superó el tiempo máximo: acota el texto o la regex") : RuntimeException(msg)
+
+/** Ya hay [TraceSearch.MAX_REGEX_WORKERS] búsquedas regex en curso (un hilo abandonado sigue ocupando su plaza hasta que sale de verdad). */
+class SearchBusy : SearchTimeout("hay demasiadas búsquedas regex en curso en el dispositivo: reintenta en unos segundos o usa texto sin regex")
+
+private class Timed(private val s: String, private val deadlineMs: Long, private val cancelled: java.util.concurrent.atomic.AtomicBoolean) : CharSequence {
+    private var n = 0
+    override val length get() = s.length
+    // Solo ayuda en JVM: Android convierte el CharSequence a String antes de pasarlo a ICU y esto no se llama (ahí corta el hilo trabajador)
+    override fun get(index: Int): Char { if ((++n and 255) == 0 && (cancelled.get() || System.currentTimeMillis() > deadlineMs)) throw SearchTimeout(); return s[index] }
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = Timed(s.substring(startIndex, endIndex), deadlineMs, cancelled)
+    override fun toString() = s
+}
+
 object TraceSearch {
     private const val BLOCK = 2_000
+    const val MAX_REGEX_WORKERS = 2
+    // En Android ICU no pasa por Timed: un match costoso no se puede cortar. Se acota cuántos pueden estar vivos a la vez, y la plaza
+    // se libera solo cuando el hilo SALE, no cuando vence el deadline de quien lo pidió.
+    private val regexSlots = java.util.concurrent.Semaphore(MAX_REGEX_WORKERS)
+    internal val liveRegexWorkers = java.util.concurrent.atomic.AtomicInteger()
 
     /** Claves de `methods` cuyo nombre contiene el texto; null = sin filtro de texto. Cancelable. */
-    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?): Set<Long>? {
+    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?, re: Regex? = null, deadlineMs: Long = Long.MAX_VALUE, literal: String? = null): Set<Long>? {
+        if (literal != null) {
+            // subcadena sin distinguir mayúsculas contra `clase.método` ofuscado y real; sin hilo ni plaza de regex
+            val names = NameResolver.of(d)
+            val keys = HashSet<Long>()
+            var i = 0
+            for (m in store.methods(sessionId).values) {
+                if (++i % 500 == 0) yield()
+                if (System.currentTimeMillis() > deadlineMs) throw SearchTimeout()
+                val obf = m.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + m.name
+                if (obf.contains(literal, ignoreCase = true) || names.method(m).contains(literal, ignoreCase = true)) keys.add(m.key)
+            }
+            return keys
+        }
+        if (re != null) {
+            // `clase.método` ofuscado y real; sin anclar (el usuario pone ^/$). El regex de Java no se interrumpe a mitad, así que se evalúa
+            // en un hilo daemon y, al vencer el presupuesto, se abandona (la bandera lo corta entre métodos y, en JVM, dentro del match).
+            val names = NameResolver.of(d)
+            val methods = store.methods(sessionId).values.toList()
+            if (!regexSlots.tryAcquire()) throw SearchBusy()
+            liveRegexWorkers.incrementAndGet()
+            val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+            val keys = HashSet<Long>()
+            var failure: Throwable? = null
+            val worker = Thread({
+                try {
+                    for (m in methods) {
+                        if (cancelled.get() || System.currentTimeMillis() > deadlineMs) throw SearchTimeout()
+                        val obf = m.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + m.name
+                        if (re.containsMatchIn(Timed(obf, deadlineMs, cancelled)) || re.containsMatchIn(Timed(names.method(m), deadlineMs, cancelled))) synchronized(keys) { keys.add(m.key) }
+                    }
+                } catch (e: Throwable) { failure = e } finally { liveRegexWorkers.decrementAndGet(); regexSlots.release() }
+            }, "trace-match").also {
+                it.isDaemon = true
+                try { it.start() } catch (e: Throwable) { liveRegexWorkers.decrementAndGet(); regexSlots.release(); throw e }
+            }
+            try {
+                while (worker.isAlive) {
+                    if (System.currentTimeMillis() > deadlineMs) { cancelled.set(true); throw SearchTimeout() }
+                    worker.join(10)
+                    yield()
+                }
+            } catch (e: CancellationException) { cancelled.set(true); throw e }
+            failure?.let { throw it }
+            return synchronized(keys) { keys.toSet() }
+        }
         val t = q.text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val keys = HashSet<Long>()
         // instr y no LIKE: `_` y `%` del texto no son comodines. `com.a.Net` también encuentra `Lcom/a/Net;`.

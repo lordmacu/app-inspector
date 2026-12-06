@@ -284,6 +284,8 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_trace', { session: 7, limit: 50, after: 3, include: ['a.b', 'c.d'], sinceSeconds: 2 }),
     `trace ${PKG} 7 --after 3 --limit 50 --since-ms 2000 --include a.b --include c.d`);
   assert.equal(await call('inspector_trace', { session: '12' }), `trace ${PKG} 12 --limit 200`);
+  assert.equal(await call('inspector_trace', { method: 'a.b' }), `trace ${PKG} live --limit 200 --match a.b`);
+  assert.equal(await call('inspector_trace', { method: '^a\\.b(', regex: true }), `trace ${PKG} live --limit 200 --match-re %5Ea%5C.b%28`);
   assert.equal(await call('inspector_events', { category: 'net', after: 5 }), `events ${PKG} live --category net --after 5 --limit 200`);
   assert.equal(await call('inspector_network', { session: 2, url: 'a/b' }), `net ${PKG} 2 --url a/b`);
   assert.equal(await call('inspector_network', { id: 9 }), `net-get ${PKG} live 9 --max-body 8192`);

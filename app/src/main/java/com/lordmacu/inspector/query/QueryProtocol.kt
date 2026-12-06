@@ -75,6 +75,8 @@ sealed interface QueryRequest {
         val copyThis: Boolean, val copyArgs: Boolean, val copyRet: Boolean, val rate: Int?, val off: Boolean,
         val stack: Boolean = true,
     ) : MemoryQuery
+    /** Vacía todas las capturas guardadas (también las de predicado); los ganchos vivos siguen hasta relanzar. */
+    data class CaptureClear(val pkg: String) : MemoryQuery
     /** Captura por predicado: métodos de clases de la app que devuelven [returns] (descriptor JNI) o se llaman [declares] (uno solo). Sin [arm] solo lista (dry-run). */
     data class CapturePredicate(val pkg: String, val returns: String?, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int, val declares: String? = null, val stack: Boolean = true) : MemoryQuery
     /** Sin [text]: ascendente desde [after]; con [text]: más nuevas primero, página siguiente con [before]. */
@@ -85,7 +87,7 @@ sealed interface QueryRequest {
     // ---- API para la PC (fase 9): nombres reales; los topes ya vienen recortados ----
     sealed interface ApiQuery : QueryRequest
     /** [session] null = la viva; [include] = clases/métodos (cualquiera); [sinceMs] = solo lo de los últimos n ms de la sesión. */
-    data class Trace(val pkg: String, val session: Long?, val after: Long, val limit: Int, val sinceMs: Long?, val include: List<String>) : ApiQuery
+    data class Trace(val pkg: String, val session: Long?, val after: Long, val limit: Int, val sinceMs: Long?, val include: List<String>, val match: String? = null, val matchRe: Boolean = false) : ApiQuery
     data class Events(val pkg: String, val session: Long?, val category: String?, val after: Long, val limit: Int) : ApiQuery
     data class Net(val pkg: String, val session: Long?, val url: String?, val limit: Int) : ApiQuery
     data class NetGet(val pkg: String, val session: Long?, val id: Long, val maxBody: Int) : ApiQuery
@@ -367,7 +369,8 @@ object QueryProtocol {
                 else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max, after)
             }
         }
-        "capture" -> if (p.getOrNull(2)?.startsWith("--") == true) opts(p, 2, setOf("--returns", "--declares", "--from", "--max"), setOf("--in-app", "--arm", "--no-stack"))?.let { o ->
+        "capture" -> if (p.getOrNull(2) == "--clear") (if (p.size == 3) QueryRequest.CaptureClear(pkg) else QueryRequest.Invalid("--clear va solo: capture <pkg> --clear"))
+        else if (p.getOrNull(2)?.startsWith("--") == true) opts(p, 2, setOf("--returns", "--declares", "--from", "--max"), setOf("--in-app", "--arm", "--no-stack"))?.let { o ->
                 val from = num(o["--from"], 0, 0, 1_000_000)
                 val max = num(o["--max"], 500, 1, 500)
                 when {
@@ -484,6 +487,7 @@ object QueryProtocol {
             val (ok, sid) = sessionOf(p[2])
             var after = 0L; var limit = 200; var since: Long? = null
             val include = ArrayList<String>()
+            var match: String? = null; var matchRe = false
             var good = ok && (p[2] == "live" || sid != null)
             var seen = HashSet<String>()
             var i = 3
@@ -493,6 +497,7 @@ object QueryProtocol {
                 when {
                     k == "--include" -> if (METHOD_TOKEN.matches(v) && include.size < 8) include += v else good = false
                     !seen.add(k) -> good = false
+                    k == "--match" || k == "--match-re" -> decodeText(v)?.let { match = it; matchRe = k == "--match-re" } ?: run { good = false }
                     k == "--after" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { after = it } ?: run { good = false }
                     k == "--limit" -> num(v, 200, 1, 2000)?.let { limit = it } ?: run { good = false }
                     k == "--since-ms" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { since = minOf(it, MAX_SINCE_MS) } ?: run { good = false }
@@ -500,7 +505,8 @@ object QueryProtocol {
                 }
                 i += 2
             }
-            if (good) QueryRequest.Trace(pkg, sid, after, limit, since, include) else null
+            if ("--match" in seen && "--match-re" in seen) QueryRequest.Invalid("--match y --match-re no se combinan")
+            else if (good) QueryRequest.Trace(pkg, sid, after, limit, since, include, match, matchRe) else null
         }
         "events" -> if (p.size < 3) null else {
             val (ok, sid) = sessionOf(p[2])

@@ -66,6 +66,6 @@ class MemoryUiLogicTest {
         val names = CapturePlanner.hookNames(list)
         for ((c, p) in CapturePlanner.planAll(list, null)) assertEquals(p.lines.single().split('|')[4], names.getValue(c.key))
         assertTrue(names.getValue(a.key) != names.getValue(b.key))
-        assertTrue(names.getValue(a.key).startsWith("cap.Util.run_"))
+        assertTrue(names.getValue(a.key).startsWith("cap.Util.run.h"))
     }
 }

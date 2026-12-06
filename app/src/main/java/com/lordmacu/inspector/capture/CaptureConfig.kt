@@ -29,13 +29,16 @@ data class CaptureConfig(
     )
 
     /**
-     * Nombre del gancho: `cap.<ClaseCorta>.<método>`, solo con los caracteres que admite la gramática. Con firma exacta lleva un
-     * sufijo corto (hash de clase+método+firma) para no pisar a otra sobrecarga; [CapturePlanner.planAll] lo hace único entre varias.
+     * Nombre del gancho: `cap.<ClaseCorta>.<método>.h<16 hex>`, solo con los caracteres que admite la gramática. El sufijo (hash SHA-256
+     * de clase+método+firma, SIEMPRE, también sin firma) separa clases con el mismo nombre simple y sobrecargas, y hace verificable de qué
+     * clase es un gancho. Lleva una marca (`.h`, tras un punto) que un nombre pelado no puede contener: un pelado `cap.Clase.método` no
+     * tiene más puntos tras la clase corta (clase y método sin puntos), así que ni un método llamado como un hash lo imita.
+     * Un nombre sin la marca solo existe en sesiones viejas y no se puede atribuir a una clase.
      */
-    fun hookName(): String {
-        val base = (if (predicate) PREDICATE_PREFIX else "cap.") + san(realClass.substringAfterLast('.') + "." + realMethod)
-        return if (realSig == null) base else base + "_" + shortHash(key)
-    }
+    fun hookName(): String = baseName() + SUFFIX_MARK + keyHash(key)
+
+    /** `cap.<ClaseCorta>.<método>` sin sufijo (lo que llevaban los ganchos de sesiones viejas y el prefijo de los actuales). */
+    fun baseName(): String = (if (predicate) PREDICATE_PREFIX else "cap.") + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
 
     /** Línea para la clase/método/firma (ya ofuscados o reales) dados; `*` si [sig] es null. */
     fun line(classSig: String, method: String, sig: String?, name: String = hookName()): String {
@@ -52,24 +55,30 @@ data class CaptureConfig(
     companion object {
         /** Prefijo del nombre de gancho de las capturas de predicado (ruling R2: agente y Kotlin las reconocen por él). */
         const val PREDICATE_PREFIX = "capp."
-        private fun san(s: String) = s.replace(Regex("[^A-Za-z0-9_.]"), "_")
-        private val SUFFIX = Regex("_[0-9a-f]{6}$")
-
-        /** ¿El gancho [hook] (`cap.`/`capp.` + corta.método[_hash]) corresponde a [query] (nombre de gancho, `Clase.método` o solo método)? */
-        /** ¿[hook] es [base] más un sufijo de hash de sobrecarga (`_` + 6 hex)? */
-        fun isHashVariant(hook: String, base: String) = hook.startsWith(base + "_") && SUFFIX.matches(hook.substring(base.length))
-
-        fun hookMatches(hook: String, query: String): Boolean {
-            if (query.startsWith("cap.") || query.startsWith("capp.")) return hook == query || (hook.startsWith(query + "_") && SUFFIX.matches(hook.substring(query.length)))
-            val body = hook.removePrefix(PREDICATE_PREFIX).removePrefix("cap.")
-            if ('.' in query) {
-                val want = san(query.substringBeforeLast('.').substringAfterLast('.') + "." + query.substringAfterLast('.'))
-                return body == want || body.replace(SUFFIX, "") == want  // el nombre literal primero; el sufijo _hhhhhh solo es hash de sobrecarga si no
-            }
-            val m = body.substringAfter('.')
-            return m == san(query) || m.replace(SUFFIX, "") == san(query)
-        }
-
+        const val SUFFIX_MARK = ".h"
+        /** Sufijo reconocible de un nombre de gancho actual (marca + 16 hex). */
+        val SUFFIX = Regex("\\.h[0-9a-f]{16}$")
+        /** 64 bits del SHA-256 de la clave: resistente a colisiones entre clases con el mismo nombre simple. */
+        fun keyHash(s: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
         fun shortHash(s: String): String = Integer.toHexString(s.hashCode()).padStart(8, '0').take(6)
+
+        /** Sufijo de variante de hash: actual `.h<16hex>` o legacy `_<6hex>`. */
+        val HASH_SUFFIX = Regex("(\\.h[0-9a-f]{16}|_[0-9a-f]{6})$")
+        private fun san(s: String) = s.replace(Regex("[^A-Za-z0-9_.]"), "_")
+
+        fun isHashVariant(hook: String, base: String) = hook.startsWith(base) && HASH_SUFFIX.matches(hook.substring(base.length))
+
+        /** Matching laxo: nombre de gancho pegado, `Clase.método` o solo método; tolera el sufijo de hash. */
+        fun hookMatches(hook: String, query: String): Boolean {
+            if (query.startsWith("cap.") || query.startsWith(PREDICATE_PREFIX)) return hook == query || isHashVariant(hook, query)
+            val body = hook.removePrefix(PREDICATE_PREFIX).removePrefix("cap.")
+            val stripped = body.replace(HASH_SUFFIX, "")
+            if (query.contains('.')) {
+                val want = san(query.substringBeforeLast('.').substringAfterLast('.') + "." + query.substringAfterLast('.'))
+                return body == want || stripped == want
+            }
+            val m = body.substringAfter('.'); val want = san(query)
+            return m == want || m.replace(HASH_SUFFIX, "") == want
+        }
     }
 }

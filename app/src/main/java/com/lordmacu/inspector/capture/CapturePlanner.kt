@@ -46,11 +46,7 @@ object CapturePlanner {
 
     /** Nombre de gancho único de cada configuración (por [CaptureConfig.key]); la UI lo usa para casar los contadores en vivo. */
     fun hookNames(list: List<CaptureConfig>): Map<String, String> {
-        val uniq = list.associateBy { it.key }.values.toList()
-        val count = uniq.groupingBy { it.hookName() }.eachCount()
-        return uniq.associate { c ->
-            val n = c.hookName()
-            c.key to if (count.getValue(n) > 1 && c.realSig == null) n + "_" + CaptureConfig.shortHash(c.key) else n
-        }
+        // el nombre ya lleva el hash de la clave (clase+método+firma): es único por configuración
+        return list.associateBy { it.key }.values.associate { it.key to it.hookName() }
     }
 }

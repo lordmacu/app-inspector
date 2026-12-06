@@ -30,7 +30,7 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Classes("com.x", "okhttp3.Interceptor", null, false, 0, 200), QueryProtocol.parse("classes com.x --implements okhttp3.Interceptor"))
         assertEquals(QueryRequest.Classes("com.x", null, "[B", true, 5, 50), QueryProtocol.parse("classes com.x --returns [B --in-app --from 5 --max 50"))
         assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, "android.app.Activity"), QueryProtocol.parse("classes com.x --assignable-to android.app.Activity --in-app"))
-        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, null, "retrofit2.http."), QueryProtocol.parse("classes com.x --annotated retrofit2.http. --in-app"))
+        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, null, null, "retrofit2.http."), QueryProtocol.parse("classes com.x --annotated retrofit2.http. --in-app"))
         assertTrue(QueryProtocol.parse("classes com.x --annotated Firma --returns [B") is QueryRequest.Invalid)  // excluyentes
         assertTrue(QueryProtocol.parse("classes com.x --assignable-to a.B --implements a.C") is QueryRequest.Invalid)
         assertTrue(QueryProtocol.parse("classes com.x") is QueryRequest.Invalid)                             // ni implements ni returns
@@ -499,6 +499,19 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Net("com.x", 2, "hello", 100), QueryProtocol.parse("net com.x 2 --url hello"))
         assertEquals(QueryRequest.NetGet("com.x", null, 7, 8192), QueryProtocol.parse("net-get com.x live 7"))
         assertNull(QueryProtocol.parse("net-get com.x live 0"))
+    }
+
+    @Test fun parsesCaptureClear() {
+        assertEquals(QueryRequest.CaptureClear("com.x"), QueryProtocol.parse("capture com.x --clear"))
+        assertTrue(QueryProtocol.parse("capture com.x --clear com.x.S.m") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("capture com.x com.x.S.m --clear"))
+    }
+
+    @Test fun parsesTraceMatch() {
+        assertEquals(QueryRequest.Trace("com.x", null, 0, 200, null, emptyList(), "a.b", false), QueryProtocol.parse("trace com.x live --match a.b"))
+        assertEquals(QueryRequest.Trace("com.x", null, 0, 200, null, emptyList(), "^a\\.b", true), QueryProtocol.parse("trace com.x live --match-re %5Ea%5C.b"))
+        assertTrue(QueryProtocol.parse("trace com.x live --match a --match-re b") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("trace com.x live --match " + "a".repeat(129)))
     }
 
     @Test fun profileAndJankParse() {

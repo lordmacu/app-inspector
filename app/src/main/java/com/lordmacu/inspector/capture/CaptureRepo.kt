@@ -24,7 +24,7 @@ data class Capture(val row: CaptureRow, val copies: List<ObjCopy>, /** Llamadore
  * Lee las capturas de una sesión (bloqueante: llamar fuera del hilo principal). Lo guardado va CRUDO; aquí se traduce a los nombres
  * reales al devolver. [d] traduce además los nombres de campo (contra la clase en tiempo de ejecución, como MemoryRepo).
  */
-class CaptureRepo(store: SessionStore, private val sessionId: Long, private val names: NameResolver, private val d: Deobfuscator? = null) {
+class CaptureRepo(private val store: SessionStore, private val sessionId: Long, private val names: NameResolver, private val d: Deobfuscator? = null) {
     private val db = CaptureStore(store)
 
     fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList(), exact: Boolean = false): List<CaptureRow> =
@@ -60,6 +60,18 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
 
     /** Capturas del CALL observado [callId] (filtro en SQL antes del límite), ascendentes desde [afterId]. */
     fun listByCall(callId: Int, afterId: Long = 0, limit: Int = 200): List<CaptureRow> = db.listByCall(sessionId, callId, afterId, limit).map(::row)
+
+    /**
+     * Firmas con que se grabaron los ganchos [names] (para recomputar el hash legacy `_<6hex>`): las capturas de predicado (`capp.`)
+     * hashearon el descriptor CRUDO del agente, así que van crudas y reales; las puntuales (`cap.`) hashearon el real: solo el real
+     * (un crudo daría falsos candidatos de otro método). Solo consulta esos nombres.
+     */
+    fun recordedSigs(names: Collection<String>): Map<String, Set<String>> = db.sigsByHook(sessionId, names).mapValues { (n, v) ->
+        if (n.startsWith(CaptureConfig.PREDICATE_PREFIX)) v + v.map(::realSig) else v.map(::realSig).toSet()
+    }
+
+    /** Nombres de los ganchos de captura REALMENTE instalados en esta sesión (HOOK_DEF), no los que daría la config de hoy. */
+    fun installedHookNames(): List<String> = store.hookDefs(sessionId).values.filter { it.category == CaptureStore.CATEGORY }.map { it.name }
 
     /** Las más nuevas primero (hasta [limit], máx. 200), de un gancho ([hook] = nombre `cap.Clase.método`) o de todos. */
     fun latest(hook: String? = null, limit: Int = 200): List<CaptureRow> = db.latest(sessionId, hook, limit).map(::row)

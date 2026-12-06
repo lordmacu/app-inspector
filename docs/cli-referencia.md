@@ -57,8 +57,9 @@ Segundo CLI, sobre el mismo socket de consultas: `node tools/inspector-cli/bin/i
 | `call <pkg> '<Clase.método>(<args JSON>)' [--on …\|--on-new] [--on-main] [--pin] [--timeout s] [--sig firma]` | `call <pkg> <Clase.método> <args-JSON> [mismas opciones]` |
 | `find-value <pkg> "<texto>" [--where all\|trace\|heap\|captures\|state] [--after n] [--session s]` (cuatro partes) | `find-value <pkg> <sesión> <texto> [--ci]` (solo el origen) |
 | `state <pkg> <sub> …` (incluye `value`, `owner`) | `state`, `state-history`, `state-search` (ver §5; `owner` = `referrers`, sin `value`) |
+| `capture <pkg> --clear` (vía `raw`): vacía todas las capturas guardadas y devuelve `{cleared, applied:"relaunch"}` | igual |
 | `pin`, `unpin`, `net-pin <pkg> <sesión\|live> <id> [--off]`, `net-capture-rule` | iguales |
-| `raw <pkg> <cmd> [args…]`: línea directa al socket (`sessions`, `trace`, `events`, `net`, `heap`, `bp`, `summary`…) | cada comando tiene su gramática |
+| `raw <pkg> <cmd> [args…]`: línea directa al socket (`sessions`, `trace` con `--match <texto>` / `--match-re <regex>` (texto con %XX) para buscar métodos con su firma, `events`, `net`, `heap`, `bp`, `summary`…) | cada comando tiene su gramática |
 
 ---
 

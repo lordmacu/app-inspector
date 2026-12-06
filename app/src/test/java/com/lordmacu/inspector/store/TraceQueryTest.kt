@@ -43,6 +43,90 @@ class TraceQueryTest {
         assertNull(keys(s, id, TraceQuery(" "), null))
     }
 
+    private fun reKeys(s: SessionStore, id: Long, re: String, d: com.lordmacu.inspector.mapping.Deobfuscator? = null) =
+        runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), d, Regex(re, RegexOption.IGNORE_CASE)) }!!
+
+    @Test fun regexMatchesClassDotMethodAnchored() {
+        val (s, id) = store()
+        assertEquals(setOf(1L), reKeys(s, id, "^com\\.a\\.Net\\.send$"))
+        assertEquals(setOf(1L, 2L), reKeys(s, id, "^com\\.a\\.(net|db)\\."))
+        assertTrue(reKeys(s, id, "^Net").isEmpty())
+    }
+
+    @Test fun regexMatchesRealNameWithMapping() {
+        val (s, id) = store()
+        assertTrue(reKeys(s, id, "Helper\\.work").isEmpty())
+        assertEquals(setOf(3L), reKeys(s, id, "Helper\\.work", deob()))
+    }
+
+    @Test fun regexRespectsDeadline() {
+        val (s, id) = store()
+        try {
+            runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, Regex("net"), deadlineMs = 0) }
+            org.junit.Assert.fail("debía vencer")
+        } catch (e: SearchTimeout) { /* ok */ }
+    }
+
+    @Test fun costlyRegexStartedInsideBudgetIsInterrupted() {
+        val s = SessionStore(ctx, "com.query.redos")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(
+            AgentMessage.MethodDef(1, "L" + "x".repeat(40) + "b;", "send", "()V"),
+            AgentMessage.Enter(1, 1, 0, 1, emptyList()),
+        ))
+        val t0 = System.currentTimeMillis()
+        try {
+            runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, Regex("(.*x){25}y"), deadlineMs = t0 + 300) }
+            org.junit.Assert.fail("debía vencer")
+        } catch (e: SearchTimeout) { /* ok */ }
+        assertTrue("tardó ${System.currentTimeMillis() - t0} ms", System.currentTimeMillis() - t0 < 5_000)
+    }
+
+    @Test fun concurrentCostlyRegexesAreBoundedByWorkerSlots() {
+        val s = SessionStore(ctx, "com.query.slots")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(
+            AgentMessage.MethodDef(1, "L" + "x".repeat(40) + "b;", "send", "()V"),
+            AgentMessage.Enter(1, 1, 0, 1, emptyList()),
+        ))
+        val re = Regex("(.*x){25}y")
+        val threads = (1..TraceSearch.MAX_REGEX_WORKERS).map {
+            Thread { try { runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, re, System.currentTimeMillis() + 3_000) } } catch (_: SearchTimeout) {} }.also { t -> t.start() }
+        }
+        val t0 = System.currentTimeMillis()
+        while (TraceSearch.liveRegexWorkers.get() < TraceSearch.MAX_REGEX_WORKERS && System.currentTimeMillis() - t0 < 2_000) Thread.sleep(5)
+        assertEquals(TraceSearch.MAX_REGEX_WORKERS, TraceSearch.liveRegexWorkers.get())
+        try {
+            runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, re, System.currentTimeMillis() + 3_000) }
+            org.junit.Assert.fail("debía rechazarse")
+        } catch (e: SearchBusy) { /* ok */ }
+        assertTrue(TraceSearch.liveRegexWorkers.get() <= TraceSearch.MAX_REGEX_WORKERS)
+        threads.forEach { it.join(10_000) }
+        // cuando los workers salen, las plazas se liberan
+        val t1 = System.currentTimeMillis()
+        while (TraceSearch.liveRegexWorkers.get() > 0 && System.currentTimeMillis() - t1 < 5_000) Thread.sleep(5)
+        assertEquals(0, TraceSearch.liveRegexWorkers.get())
+    }
+
+    @Test fun literalMatchNeedsNoRegexSlot() {
+        val (s, id) = store()
+        val before = TraceSearch.liveRegexWorkers.get()
+        assertEquals(setOf(1L), runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, null, literal = "NET.send") })  // cruza clase.método
+        assertEquals(setOf(3L), runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), deob(), null, literal = "Helper.work") })
+        assertEquals(before, TraceSearch.liveRegexWorkers.get())
+    }
+
+    @Test fun overloadsAreTwoKeys() {
+        val s = SessionStore(ctx, "com.query.overload")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(
+            AgentMessage.MethodDef(1, "Lcom/a/Net;", "send", "(Ljava/lang/String;)V"),
+            AgentMessage.MethodDef(2, "Lcom/a/Net;", "send", "([B)V"),
+            AgentMessage.Enter(1, 1, 0, 1, emptyList()), AgentMessage.Enter(2, 1, 0, 2, emptyList()),
+        ))
+        assertEquals(setOf(1L, 2L), reKeys(s, id, "Net\\.send"))
+    }
+
     @Test fun underscoreIsNotWildcard() {
         val (s, id) = store()
         assertEquals(setOf(2L), keys(s, id, TraceQuery("y_a"), null))

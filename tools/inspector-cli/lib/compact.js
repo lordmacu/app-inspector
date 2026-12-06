@@ -1,7 +1,7 @@
 export const LIMITS = { maxResponseBytes: 24 * 1024, maxText: 512, maxHeader: 4096, maxBody: 8 * 1024, traceDefault: 200, traceMax: 2000, uiNodes: 300, heapObjects: 50 };
 export const MARK = '…[recortado]';
 
-const DATA_KEYS = new Set(['chunk', 'data', 'base64', 'hex', 'ascii', 'bytes']); // hex/ascii: native_read (length acotado en la herramienta)
+const DATA_KEYS = new Set(['chunk', 'data', 'base64', 'hex', 'ascii', 'bytes', 'sig']); // hex/ascii: native_read (length acotado en la herramienta)
 const size = (v) => Buffer.byteLength(JSON.stringify(v));
 
 // Recorta cada texto (maxBody si la clave habla de un cuerpo) y devuelve el valor nuevo; st.cut = algo se recortó.

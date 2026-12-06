@@ -191,18 +191,19 @@ object MemoryJson {
     private fun phaseName(p: Int) = if (p == 1) "return" else "entry"
 
     private fun captureRow(r: CaptureRow) =
-        "{\"id\":${r.id},\"ts\":${r.ts},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)},\"phase\":${Json.quote(phaseName(r.phase))}," +
+        "{\"id\":${r.id},\"ts\":${r.ts},\"tid\":${r.tid},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)},\"phase\":${Json.quote(phaseName(r.phase))}," +
             "\"omitted\":${r.omitted},\"truncated\":${r.truncated},\"summary\":${Json.quote(r.summary)}}"
 
     /** `count` = filas de ESTA página. [next] = id con el que pedir la página siguiente (null si ya no hay más); truncated = la página llegó llena. */
-    fun captures(sessionId: Long, rows: List<CaptureRow>, limit: Int): String =
+    fun captures(sessionId: Long, rows: List<CaptureRow>, limit: Int, unverifiedHooks: Set<String> = emptySet()): String =
         "{\"sessionId\":$sessionId,\"count\":${rows.size},\"truncated\":${rows.size >= limit},\"next\":${if (rows.size >= limit) rows.last().id else "null"}," +
-            "\"captures\":${rows.joinToString(",", "[", "]") { captureRow(it) }}}"
+            "\"captures\":${rows.joinToString(",", "[", "]") { captureRow(it) }}" +
+            (if (unverifiedHooks.isEmpty()) "" else ",\"unverifiedHooks\":${unverifiedHooks.joinToString(",", "[", "]") { Json.quote(it) }}") + "}"
 
     /** Una captura con sus copias (nombres ya reales). */
     fun captureGet(sessionId: Long, c: Capture): String {
         val r = c.row
-        return "{\"sessionId\":$sessionId,\"id\":${r.id},\"ts\":${r.ts},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)}," +
+        return "{\"sessionId\":$sessionId,\"id\":${r.id},\"ts\":${r.ts},\"tid\":${r.tid},\"method\":${Json.quote(r.name)},\"sig\":${Json.quote(r.sig)}," +
             "\"phase\":${Json.quote(phaseName(r.phase))},\"omitted\":${r.omitted},\"truncated\":${r.truncated}," +
             (c.stack?.let { s -> "\"stack\":${s.joinToString(",", "[", "]") { Json.quote(it) }}," } ?: "") +
             "\"copies\":${c.copies.joinToString(",", "[", "]") { copy(it) }}}"
