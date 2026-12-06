@@ -1131,3 +1131,20 @@ test('withGoHint: libgojni/libmg* o go.Seq/refnum añaden hint gomobile; sin Go 
   assert.equal(withGoHint({ modules: [{ name: 'libgojni.so' }], hint: 'previo' }).hint, 'previo');
   assert.equal(withGoHint('texto'), 'texto');
 });
+
+test('inspector_capture ops: línea capture-ops con bytes siempre, recomputed por node:crypto y bytes fuera salvo bytes:true', async () => {
+  const c = await connect();
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const by = (s) => ({ len: s.length, totalLen: s.length, truncated: false, sha256: 'x', head: '', bytes: b64(s) });
+  const hmac = crypto.createHmac('sha256', 'k').update('abc').digest();
+  const mk = (out) => ({ id: 1, algorithm: 'HmacSHA256', open: false, input: by('abc'), key: by('k'), output: { len: 32, totalLen: 32, truncated: false, sha256: 'y', head: '', bytes: out.toString('base64') }, steps: [] });
+  srv.replies = { 'capture-ops': JSON.stringify({ count: 2, truncated: false, next: 9, ops: [mk(hmac), mk(Buffer.alloc(32))], orphans: [] }) };
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', method: 'javax.crypto.Mac.doFinal', limit: 5, after: 3 } })));
+    assert.equal(srv.lines.at(-1), `capture-ops ${PKG} --session live --method javax.crypto.Mac.doFinal --after 3 --limit 5 --bytes`);
+    assert.deepEqual(r.ops.map((o) => o.recomputed), ['match', 'mismatch']);
+    assert.equal(r.ops[0].input.bytes, undefined);
+    const k = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', bytes: true } })));
+    assert.equal(k.ops[0].input.bytes, b64('abc'));
+  } finally { delete srv.replies; }
+});

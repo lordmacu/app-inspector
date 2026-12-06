@@ -937,6 +937,11 @@ open class QueryHandlers(
             val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names) else repo.list(null, req.after, req.limit, names)
             MemoryJson.captures(sid, rows, req.limit)
         }
+        is QueryRequest.CaptureOps -> {
+            val (repo, sid) = captureRepo(req.pkg, req.session)
+            val names = req.methods.flatMap { captureHookNames(req.pkg, sid, it) }
+            MemoryJson.captureOps(sid, repo.ops(names, req.after, req.limit), req.bytes)
+        }
         is QueryRequest.CaptureGet -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             MemoryJson.captureGet(sid, repo.get(req.id) ?: throw QueryException("no existe la captura ${req.id} en la sesión $sid"))

@@ -206,4 +206,37 @@ object MemoryJson {
             "\"phase\":${Json.quote(phaseName(r.phase))},\"omitted\":${r.omitted},\"truncated\":${r.truncated}," +
             "\"copies\":${c.copies.joinToString(",", "[", "]") { copy(it) }}}"
     }
+
+    private fun sha256(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b)
+    private fun hexBytes(b: ByteArray) = b.joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+
+    /** byte[] resumido: las claves evitan `hex/bytes/data` para que compact pueda recortar; con [withBytes] suma `bytes` (b64) como capture-get. */
+    private fun opBytes(v: WireValue.Bytes, withBytes: Boolean): String =
+        "{\"len\":${v.data.size},\"totalLen\":${v.totalLen},\"truncated\":${v.truncated},\"sha256\":\"${hexBytes(sha256(v.data)).take(16)}\"," +
+            "\"head\":\"${hexBytes(v.data.copyOf(minOf(32, v.data.size)))}\"" +
+            (if (withBytes) ",\"bytes\":${Json.quote(java.util.Base64.getEncoder().encodeToString(v.data))}" else "") + "}"
+
+    private fun opValue(c: ObjCopy, withBytes: Boolean) = (c.root as? WireValue.Bytes)?.let { opBytes(it, withBytes) } ?: value(c.root)
+
+    private fun opStep(s: com.lordmacu.inspector.capture.CaptureOps.Step, withBytes: Boolean) =
+        "{\"id\":${s.id}" + (s.retId?.let { ",\"retId\":$it" } ?: "") + ",\"method\":${Json.quote(s.method)},\"sig\":${Json.quote(s.sig)}" +
+            (if (s.nested) ",\"nested\":true" else "") + (if (s.noReturn) ",\"noReturn\":true" else "") +
+            ",\"args\":${s.args.joinToString(",", "[", "]") { opValue(it, withBytes) }}" +
+            (s.ret?.let { ",\"ret\":${opValue(it, withBytes)}" } ?: "") + "}"
+
+    private fun op(o: com.lordmacu.inspector.capture.CaptureOps.Op, withBytes: Boolean): String {
+        val max = com.lordmacu.inspector.capture.CaptureOps.MAX_STEPS
+        fun opt(name: String, v: WireValue.Bytes?) = v?.let { ",\"$name\":${opBytes(it, withBytes)}" } ?: ""
+        return "{\"id\":${o.id},\"endId\":${o.endId},\"class\":${Json.quote(o.cls)},${hashes(o.hash)},\"tid\":${o.tid},\"open\":${o.open}" +
+            (if (o.partial) ",\"partial\":true" else "") + (o.algorithm?.let { ",\"algorithm\":${Json.quote(it)}" } ?: "") +
+            ",\"steps\":${o.steps.take(max).joinToString(",", "[", "]") { opStep(it, withBytes) }},\"moreSteps\":${maxOf(0, o.steps.size - max)}" +
+            opt("input", o.input) + opt("output", o.output) + opt("key", o.key) + "}"
+    }
+
+    /** Operaciones crypto agrupadas por instancia (ver [com.lordmacu.inspector.capture.CaptureOps]). */
+    fun captureOps(sessionId: Long, r: com.lordmacu.inspector.capture.CaptureOps.Result, withBytes: Boolean): String =
+        "{\"sessionId\":$sessionId,\"count\":${r.ops.size},\"truncated\":${r.truncated},\"next\":${r.scannedTo},\"scannedTo\":${r.scannedTo}," +
+            "\"ops\":${r.ops.joinToString(",", "[", "]") { op(it, withBytes) }}," +
+            "\"orphans\":${r.orphans.take(com.lordmacu.inspector.capture.CaptureOps.MAX_ORPHANS).joinToString(",", "[", "]") {
+                "{\"id\":${it.id},\"method\":${Json.quote(it.method)},\"reason\":${Json.quote(it.reason)}}" }}}"
 }

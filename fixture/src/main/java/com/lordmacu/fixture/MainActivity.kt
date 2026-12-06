@@ -41,6 +41,7 @@ class MainActivity : Activity() {
             lastIntentKey = key
         }
         if (sc == "api") { com.lordmacu.fixture.api.ApiScenario.run(); return }
+        if (sc == "crypto-ops") { Thread({ com.lordmacu.fixture.crypto.CryptoScenario.run { Log.i("fixture", it) } }, "fx-crypto").start(); return }
         if (sc == "analysis" || sc == "analysis-b") {
             startActivity(android.content.Intent(this, com.lordmacu.fixture.analisis.AnalisisActivity::class.java)
                 .putExtra("auto", intent.getBooleanExtra("auto", false)).putExtra("b", sc == "analysis-b"))
