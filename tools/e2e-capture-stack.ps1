@@ -17,6 +17,7 @@ $owner = "e2e-capstack-$PID"
 $res = [ordered]@{}
 $leased = $false
 $a11yPrev = $null
+$script:lastSid = 0
 $script:Serial = $Serial
 
 function Sh([string]$cmd) { return ((& $adb -s $script:Serial shell $cmd) -join "`n") }
@@ -49,6 +50,14 @@ function RunScenario() {
     Sh "am force-stop $pkg" | Out-Null
     $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
     if ($r -notmatch '"started":true') { return $false }
+    # started:true sale antes de que la sesion exista y el agente arme el gancho: se espera una sesion NUEVA grabando
+    $new = $false
+    for ($t = 0; $t -lt 90 -and -not $new; $t++) {
+        $m = [regex]::Match((Ctl @('captures', $pkg)), '"sessionId":(\d+)')
+        if ($m.Success -and [long]$m.Groups[1].Value -ne $script:lastSid) { $script:lastSid = [long]$m.Groups[1].Value; $new = $true } else { Start-Sleep -Seconds 1 }
+    }
+    if (-not $new) { Write-Host 'no aparecio una sesion nueva'; return $false }
+    Start-Sleep -Seconds 2
     & $adb -s $script:Serial logcat -c | Out-Null
     Sh "am start -f 0x10008000 -n $pkg/.MainActivity --es scenario estado-retorno --ei n 20" | Out-Null
     return (WaitLog 'estado retorno listo' 120)

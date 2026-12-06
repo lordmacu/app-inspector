@@ -26,6 +26,14 @@ class CaptureStackTest {
         assertEquals(emptyList<String>(), CaptureStack.render("", names)) // pila vacía (error JVMTI en el agente) es válida
     }
 
+    @Test fun truncationMarkerKeepsTheWholeStackValid() {
+        assertEquals(
+            listOf("com.x.Repo.leerBytes(I)[B:15", "..."),
+            CaptureStack.render("Lk1/d;|b|(I)[B|15\n...", names),  // el agente cortó marcos: el llamador directo se conserva
+        )
+        assertNull(CaptureStack.render("Lk1/d;|b|(I)[B|15\nLk1/e;|a|(I", names))  // un marco a medias sigue siendo inválido
+    }
+
     @Test fun splitSeparatesStackFromCopies() {
         val normal = strCopy("arg0", "hola")
         val (stack, rest) = CaptureStack.split(listOf(normal, strCopy("stack", "Lk1/d;|b|(I)[B|15")), names)

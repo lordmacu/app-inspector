@@ -231,6 +231,15 @@ class QueryHandlersCaptureTest {
         assertEquals("relaunch", j.getString("applied"))  // los 3 ganchos viejos siguen vivos hasta relanzar
     }
 
+    @Test fun predicateArmForwardsNoStack() {
+        classList = pageOf(2)
+        run("capture com.x --returns [B --in-app --arm --no-stack")
+        assertTrue(saved.isNotEmpty() && saved.all { it.predicate && !it.stack })
+        run("capture com.x --returns [B --in-app --arm")
+        assertTrue(saved.all { it.predicate && it.stack })
+        assertEquals(QueryRequest.CapturePredicate("com.x", "[B", true, true, 0, 500, stack = false), QueryProtocol.parse("capture com.x --returns [B --in-app --arm --no-stack"))
+    }
+
     @Test fun predicateRearmAfterOffReportsRelaunch() {
         liveOn()
         classList = pageOf(2)

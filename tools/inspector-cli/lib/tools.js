@@ -356,7 +356,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
             if (a.method !== undefined) throw usage('capture set: method y where.returns son excluyentes');
             if (a.where.inApp !== true) throw usage('capture set: where.returns exige inApp:true');
             if (!/^\[*([BCDFIJSZ]|L[^;\s]+;)$/.test(a.where.returns)) throw usage('capture set: where.returns debe ser un descriptor JNI (p. ej. "[B", "Ljava/lang/String;")');
-            return send(ctx, ops.capturePredicate(a.pkg, { returns: a.where.returns, arm: a.arm, from: a.from, max: a.max }));
+            return send(ctx, ops.capturePredicate(a.pkg, { returns: a.where.returns, arm: a.arm, from: a.from, max: a.max, stack: a.stack }));
           }
           return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off, stack: a.stack }));
         }

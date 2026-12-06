@@ -27,6 +27,34 @@ TEST_CASE("copyLimit: con pila queda un hueco libre aunque kMaxCopies este lleno
   CHECK(copyLimit(16, true) == 16);
 }
 
+TEST_CASE("stackBudget: acotado por 4096 y por bytes menos la cabecera") {
+  CHECK(stackBudget(16384) == kStackMaxBytes);
+  CHECK(stackBudget(1000) == 1000 - kStackHeaderMargin);
+  CHECK(stackBudget(100) == 0);
+}
+
+TEST_CASE("fitFrames: solo marcos enteros; si corta, marcador final; nunca pasa del presupuesto") {
+  std::vector<std::string> fr = {"Laaaa;|m|()V|1", "Lbbbb;|m|()V|2", "Lcccc;|m|()V|3"};  // 14 B cada uno
+  bool t = false;
+  CHECK(fitFrames(fr, 100, t) == joinFrames(fr));
+  CHECK_FALSE(t);
+  t = false;
+  std::string s = fitFrames(fr, 35, t);  // caben 2 marcos (29 B) + "\n..." = 33
+  CHECK(t);
+  CHECK(s == fr[0] + "\n" + fr[1] + "\n...");
+  CHECK(s.size() <= 35);
+  t = false;
+  s = fitFrames(fr, 20, t);  // un marco (14) + "\n..." = 18
+  CHECK(s == fr[0] + "\n...");
+  t = true;  // ya cortado antes (tiempo): aunque todo quepa, lleva marcador y sigue truncado
+  s = fitFrames(fr, 100, t);
+  CHECK(t);
+  CHECK(s == joinFrames(fr) + "\n...");
+  t = false;
+  CHECK(fitFrames(fr, 0, t) == "");
+  CHECK(t);
+}
+
 TEST_CASE("joinFrames: un marco por linea, sin salto final") {
   CHECK(joinFrames({}) == "");
   CHECK(joinFrames({"a", "b"}) == "a\nb");

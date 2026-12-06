@@ -1525,12 +1525,17 @@ uint8_t writeCopy(Ctx& c, std::vector<uint8_t>& f, WireWriter& w, const char* st
 FrameCache gFrameCache(kFrameCacheCap);
 
 // Texto de la pila Java (16 marcos desde el 1, un marco por linea). Cualquier error JVMTI -> menos marcos o "" (nunca falla).
-std::string captureStackText(Ctx& c) {
+// Solo marcos enteros dentro de `budget` bytes; si el plazo del disparo (`deadline`) ya paso, no consulta mas marcos. `truncated`
+// sale true si falto algun marco (por bytes, por tiempo o por no poder leer la pila).
+std::string captureStackText(Ctx& c, uint64_t deadline, size_t budget, bool& truncated) {
   jvmtiFrameInfo fr[kStackFrames];
   jint n = 0;
+  truncated = false;
+  if (nowNanos() >= deadline) { truncated = true; return ""; }
   if (c.ti->GetStackTrace(c.th, 1, kStackFrames, fr, &n) != JVMTI_ERROR_NONE || n <= 0) return "";
   std::vector<std::string> lines;
   for (jint i = 0; i < n; i++) {
+    if (i > 0 && nowNanos() >= deadline) { truncated = true; break; }
     jmethodID m = fr[i].method;
     std::string head = gFrameCache.get(reinterpret_cast<uintptr_t>(m), [&] {
       std::string cls, name, sig;
@@ -1552,7 +1557,7 @@ std::string captureStackText(Ctx& c) {
     });
     lines.push_back(head + "|" + std::to_string(lineOfLocation(c.ti, m, fr[i].location)));
   }
-  return joinFrames(lines);
+  return fitFrames(lines, budget, truncated);
 }
 
 // Disparo de un gancho capture (entrada o un return*, con pasos; sp = la especificacion vigente): presupuesto de bytes ->
@@ -1577,7 +1582,8 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   for (uint8_t i = 0; i < ex.n; i++)
     copies += static_cast<CopyFrom>(ex.steps[i].a) == CopyFrom::Args ? std::min<size_t>(c.a->params.size(), 8) : 1;
   copies = std::min(copies, kMaxCopies);
-  size_t need = copies * o.bytes + 1024;
+  size_t stackBytes = o.noStack ? 0 : stackBudget(o.bytes) + kStackHeaderMargin;  // el mismo presupuesto que se serializa
+  size_t need = copies * o.bytes + 1024 + stackBytes;
   // Una trama >= kIndirectMin va siempre fuera del ring (emit): esa solo con el tope de 2 MiB fuera del ring; una chica
   // tambien entra si deja la reserva de 32 KiB en el ring del hilo. El tope fuera del ring se lee y despues se usa: con
   // hilos concurrentes se puede pasar hasta una `need` por hilo.
@@ -1594,7 +1600,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   HookFrameBusy frameBusy;
   // Una reserva por disparo (el bufer del hilo se reutiliza): las copias llenas + el mayor value que se escribe antes de
   // deshacerse (a lo sumo uno a la vez). Asi WireWriter no realoca en medio del recorrido.
-  f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes) + (o.noStack ? 0 : 4096));
+  f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes) + stackBytes);
   WireWriter w(f);
   // `now` sirve de marca de tiempo y de cobro: en el emulador (HPET) cada lectura del reloj cuesta ~10-30 us.
   w.begin(MSG_HOOK); w.u64(now); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
@@ -1611,7 +1617,11 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   char step[8];
   auto unreadable = [](WireWriter& rw) { rw.valueUnreadable(); };
   auto one = [&](const char* name, uint8_t depth, bool isRefRoot, jobject ref, auto&& root) {
-    if (nv >= 3 + copyLimit(kMaxCopies, o.noStack)) { if (ref) c.jni->DeleteLocalRef(ref); return; }  // hueco libre para "stack"
+    if (nv >= 3 + copyLimit(kMaxCopies, o.noStack)) {  // hueco libre para "stack"
+      if (ref) c.jni->DeleteLocalRef(ref);
+      if (!o.noStack) flags |= kCopyCut;  // la pila desplazo una copia: recortado, no en silencio
+      return;
+    }
     flags |= writeCopy(c, f, w, name, depth, o, deadline, isRefRoot, ref, root, lastBytes);
     nv++;
   };
@@ -1659,9 +1669,10 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
     }
   }
   if (!o.noStack) {  // copia "stack" al final (el hueco ya estaba reservado)
-    std::string st = captureStackText(c);
+    bool cut = false;
+    std::string st = captureStackText(c, deadline, stackBudget(o.bytes), cut);
     flags |= writeCopy(c, f, w, "stack", 0, o, deadline, false, nullptr,
-                       [&](WireWriter& rw) { rw.valueString(st, c.maxStr); }, lastBytes);
+                       [&](WireWriter& rw) { rw.valueString(st, st.size() + 1); }, lastBytes) | (cut ? kCopyCut : 0);
     nv++;
   }
   f[nAt] = nv;

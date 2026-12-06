@@ -16,3 +16,30 @@ std::string joinFrames(const std::vector<std::string>& frames) {
 }
 
 }  // namespace insp
+
+namespace insp {
+
+size_t stackBudget(uint32_t bytes) {
+  size_t room = bytes > kStackHeaderMargin ? bytes - kStackHeaderMargin : 0;
+  return room < kStackMaxBytes ? room : kStackMaxBytes;
+}
+
+std::string fitFrames(const std::vector<std::string>& frames, size_t budget, bool& truncated) {
+  size_t total = 0;
+  for (size_t i = 0; i < frames.size(); i++) total += frames[i].size() + (i ? 1 : 0);
+  bool all = total <= budget;
+  size_t cap = all ? budget : (budget > kStackMarker.size() + 1 ? budget - kStackMarker.size() - 1 : 0);
+  std::string out;
+  for (const std::string& f : frames) {
+    size_t need = f.size() + (out.empty() ? 0 : 1);
+    if (out.size() + need > cap) { all = false; break; }
+    if (!out.empty()) out += '\n';
+    out += f;
+  }
+  if (!all) truncated = true;
+  // marcador final de corte: el render lo tolera; solo si cabe
+  if (truncated && out.size() + 1 + kStackMarker.size() <= budget) out += (out.empty() ? "" : "\n") + kStackMarker;
+  return out;
+}
+
+}  // namespace insp

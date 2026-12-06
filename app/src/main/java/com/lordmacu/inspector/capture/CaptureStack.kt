@@ -8,11 +8,13 @@ import com.lordmacu.inspector.wire.WireValue
 /** La copia `stack` del agente: texto, un marco por línea `Lclase;|método|firma|línea`. Se rinde como `Clase.método(firma):línea`. */
 object CaptureStack {
     const val STEP = "stack"
+    const val TRUNCATED = "..."
 
     /** null si el texto no es una pila (línea sin 4 campos o con línea no numérica); "" es una pila vacía. */
     fun render(raw: String, names: NameResolver): List<String>? {
         if (raw.isEmpty()) return emptyList()
         return raw.split('\n').map { l ->
+            if (l == TRUNCATED) return@map l  // el agente cortó marcos (bytes o tiempo): se muestra tal cual al final
             val f = l.split('|')
             if (f.size != 4 || f[3].toIntOrNull() == null) return null
             val def = names.def(AgentMessage.MethodDef(0, f[0], f[1], f[2]))

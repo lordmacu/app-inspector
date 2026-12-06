@@ -761,7 +761,7 @@ open class QueryHandlers(
         methods = walkAll(req); matched = methods.size
         val host = captureHost()
         // perSec=burst=5 (la ráfaga por defecto × 64 ganchos inundaría la traza) y firma exacta, nunca `*`
-        val cfgs = methods.map { CaptureConfig(it.cls, it.method, it.sig, perSec = 5, burst = 5, predicate = true).clamped() }
+        val cfgs = methods.map { CaptureConfig(it.cls, it.method, it.sig, perSec = 5, burst = 5, predicate = true, stack = req.stack).clamped() }
         cfgs.firstNotNullOfOrNull { it.error() }?.let { throw QueryException(it) }
         class Saved(val fresh: List<CaptureConfig>, val dropped: Int, val replaced: Int, val changed: Boolean)
         val r = synchronized(cfgLock) {

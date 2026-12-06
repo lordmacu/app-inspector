@@ -74,7 +74,7 @@ sealed interface QueryRequest {
         val stack: Boolean = true,
     ) : MemoryQuery
     /** Captura por predicado: métodos de clases de la app que devuelven [returns] (descriptor JNI). Sin [arm] solo lista (dry-run). */
-    data class CapturePredicate(val pkg: String, val returns: String, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int) : MemoryQuery
+    data class CapturePredicate(val pkg: String, val returns: String, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int, val stack: Boolean = true) : MemoryQuery
     /** Sin [text]: ascendente desde [after]; con [text]: más nuevas primero, página siguiente con [before]. */
     data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long, val before: Long = Long.MAX_VALUE) : MemoryQuery
     data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
@@ -350,7 +350,7 @@ object QueryProtocol {
                 else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max, after)
             }
         }
-        "capture" -> if (p.getOrNull(2)?.startsWith("--") == true) opts(p, 2, setOf("--returns", "--from", "--max"), setOf("--in-app", "--arm"))?.let { o ->
+        "capture" -> if (p.getOrNull(2)?.startsWith("--") == true) opts(p, 2, setOf("--returns", "--from", "--max"), setOf("--in-app", "--arm", "--no-stack"))?.let { o ->
                 val from = num(o["--from"], 0, 0, 1_000_000)
                 val max = num(o["--max"], 500, 1, 500)
                 when {
@@ -358,7 +358,7 @@ object QueryProtocol {
                     o["--returns"]?.let { !JNI_RET.matches(it) } == true -> QueryRequest.Invalid("--returns debe ser un descriptor JNI (p. ej. [B, Ljava/lang/String;)")
                     o["--returns"] == null -> QueryRequest.Invalid("Da --returns <retorno JNI, p. ej. [B> --in-app")
                     "--in-app" !in o -> QueryRequest.Invalid("--returns exige --in-app (sin acotar a la app, el resultado es inmanejable)")
-                    else -> QueryRequest.CapturePredicate(pkg, o["--returns"]!!, true, "--arm" in o, from, max)
+                    else -> QueryRequest.CapturePredicate(pkg, o["--returns"]!!, true, "--arm" in o, from, max, "--no-stack" !in o)
                 }
             }
         else if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null
