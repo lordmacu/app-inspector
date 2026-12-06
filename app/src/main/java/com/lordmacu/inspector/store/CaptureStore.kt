@@ -153,13 +153,14 @@ class CaptureStore(private val store: SessionStore) {
             val sig = (m.values.getOrNull(2) as? WireValue.Str)?.text ?: ""
             val copies = blobs.mapNotNull { decodeOrNull(it) }
             val truncated = (blobs.size - copies.size) + copies.count { it.truncated || it.flags != 0 }
-            val flags = copies.fold(0) { a, c -> a or c.flags } or ((m.objId and CALL_MASK).toInt() shl CALL_SHIFT)
+            val flags = copies.fold(0) { a, c -> a or c.flags }
+            val tagged = flags.toLong() or ((m.objId and CALL_MASK) shl CALL_SHIFT)  // reqId completo de 32 bits; 0 = sin etiquetar
             val id = ++nextId
             val name = nameOf(m.hookId)
             ins.run {
                 clearBindings(); bindLong(1, sessionId); bindLong(2, id); bindLong(3, m.ts); bindLong(4, m.tid.toLong()); bindLong(5, m.hookId.toLong())
                 bindString(6, name); bindString(7, sig); bindLong(8, m.phase.toLong()); bindLong(9, omitted?.toLong() ?: 0L)
-                bindLong(10, truncated.toLong()); bindLong(11, flags.toLong()); bindString(12, summaryOf(m.ts, m.phase, name, copies, omitted?.toLong() ?: 0L, names))
+                bindLong(10, truncated.toLong()); bindLong(11, tagged); bindString(12, summaryOf(m.ts, m.phase, name, copies, omitted?.toLong() ?: 0L, names))
                 bindBlob(13, pack(blobs)); executeInsert()
             }
             for ((path, text) in CaptureIndexer.texts(copies, names)) txt.run {
@@ -183,9 +184,9 @@ class CaptureStore(private val store: SessionStore) {
     companion object {
         const val CATEGORY = "capture"
         const val MAX_PAGE = 200
-        /** El id del CALL observado vive en los bits 8..30 de `flags` (bits 0..7 = flags de copia). */
+        /** El reqId (32 bits, nunca 0) del CALL observado vive en los bits 8..39 de `flags` (bits 0..7 = flags de copia). */
         const val CALL_SHIFT = 8
-        const val CALL_MASK = 0x7FFFFFL
+        const val CALL_MASK = 0xFFFFFFFFL
         const val MAX_SEARCH = 200
         const val MAX_QUERY = 200
         private const val CHUNK = 50

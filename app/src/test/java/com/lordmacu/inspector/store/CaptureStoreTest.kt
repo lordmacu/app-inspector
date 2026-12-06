@@ -168,4 +168,15 @@ class CaptureStoreTest {
         assertEquals(listOf(253L), repo.listByCall(7, 252, 200).map { it.id })
         assertEquals(0, repo.list(limit = 1).single().flags and 0xFF)  // los bits de copia no se mezclan con el id de llamada
     }
+
+    @Test fun callIdKeepsTheFull32BitRequestIdWithoutAliasingUntagged() {
+        val st = store("com.cap.callid32"); val id = st.openSession("1", 1, 1)
+        fun h(ts: Long, call: Long) = AgentMessage.Hook(ts, 1, 1, 1, call, hook(ts, copy("x$ts")).values)
+        // 0x800000 (antes se enmascaraba a 0 = sin etiquetar) y un id con el bit 31 puesto
+        st.appendBatch(id, listOf(def(), h(1, 0), h(2, 0x800000L), h(3, 0xFFFFFFFEL), h(4, 0)))
+        val repo = CaptureRepo(st, id, NameResolver.Raw)
+        assertEquals(listOf(2L), repo.listByCall(0x800000, 0, 200).map { it.id })
+        assertEquals(listOf(3L), repo.listByCall(0xFFFFFFFE.toInt(), 0, 200).map { it.id })
+        assertEquals(emptyList<Long>(), repo.listByCall(0, 0, 200).map { it.id }.filter { it in 2L..3L })
+    }
 }

@@ -159,4 +159,27 @@ class CaptureOpsTest {
         assertTrue(CaptureOps.group(listOf(df)).ops.single().open)  // pagina cortada tras la entrada
         assertFalse(CaptureOps.group(listOf(df, ret(df, bytes("O")))).ops.single().open)
     }
+
+    @Test fun `continuacion de un digest en pagina siguiente es partial, un digest fresco o la primera pagina no`() {
+        val d = md(3)
+        val upd = call("MessageDigest.update", 10, d, copy("arg0", bytes("b")))
+        assertTrue(CaptureOps.group(upd, continued = true).ops.single().partial)   // pagina 2: solo el resto + el final
+        assertFalse(CaptureOps.group(upd, continued = false).ops.single().partial)  // primera pagina: empieza aqui de verdad
+        val fresh = call("MessageDigest.digest", 10, d, copy("arg0", bytes("x")), out = bytes("H"))
+        assertFalse(CaptureOps.group(fresh, continued = true).ops.single().partial)
+        // un segundo digest de la misma instancia dentro de la pagina no es continuacion
+        val two = call("MessageDigest.digest", 10, d, out = bytes("1")) + upd
+        assertFalse(CaptureOps.group(two, continued = true).ops.last().partial)
+    }
+
+    @Test fun `Cipher update con buffer de salida toma la entrada de los tres primeros argumentos`() {
+        val c = mac(1)
+        val caps = call("Mac.update", 10, c, copy("arg0", bytes("abcdef")), copy("arg1", WireValue.IntV(1)), copy("arg2", WireValue.IntV(3)),
+            copy("arg3", bytes("OUTBUF")), copy("arg4", WireValue.IntV(0)), sig = "([BII[BI)I") +
+            call("Mac.doFinal", 10, c, copy("arg0", bytes("xyz")), copy("arg1", WireValue.IntV(0)), copy("arg2", WireValue.IntV(3)),
+                copy("arg3", bytes("OUTBUF")), sig = "([BII[B)I", out = bytes("O"))
+        val op = CaptureOps.group(caps).ops.single()
+        assertFalse(op.inputIncomplete)
+        assertEquals("bcdxyz", String(op.input!!.data))
+    }
 }

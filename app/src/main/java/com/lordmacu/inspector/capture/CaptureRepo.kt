@@ -46,10 +46,10 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
             after = page.last().id
         }
         val caps = rows.mapNotNull { get(it.id) }
-        val all = CaptureOps.group(caps)
+        val all = CaptureOps.group(caps, afterId > 0)
         if (all.ops.size <= limit) return CaptureOps.Result(all.ops, all.orphans, caps.lastOrNull()?.row?.id ?: afterId, rows.size >= SCAN)
         val cut = all.ops[limit].id
-        val part = CaptureOps.group(caps.filter { it.row.id < cut })
+        val part = CaptureOps.group(caps.filter { it.row.id < cut }, afterId > 0)
         return CaptureOps.Result(part.ops, part.orphans, cut - 1, true)
     }
 

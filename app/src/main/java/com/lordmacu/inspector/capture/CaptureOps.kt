@@ -22,7 +22,7 @@ object CaptureOps {
         val noReturn get() = retId == null
     }
 
-    class Op(val cls: String, val hash: Int, val tid: Int, val algorithm: String?) {
+    class Op(val cls: String, val hash: Int, val tid: Int, val algorithm: String?, val pageStart: Boolean = false) {
         val steps = ArrayList<Step>()
         var closed = false
         val id get() = steps.first().id
@@ -32,7 +32,12 @@ object CaptureOps {
          * Empieza a mitad: solo para clases que exigen init (Mac, Cipher, Signature...). Un MessageDigest fresco arranca en update/digest sin init
          * y no es parcial.
          */
-        val partial get() = steps.first().method.let { it !in INIT && it in INPUT } && cls.substringAfterLast('.').substringAfterLast('/').trimEnd(';') in NEEDS_INIT
+        val partial get() = steps.first().method.let { m ->
+            (m !in INIT && m in INPUT && cls.substringAfterLast('.').substringAfterLast('/').trimEnd(';') in NEEDS_INIT) ||
+                // continuación de un digest cortado por el borde de página: su primer paso en esta página es un update y la instancia no tiene
+                // pasos anteriores aquí. Un digest fresco que empieza justo ahí también cae (conservador: sin recálculo antes que un mismatch falso).
+                (pageStart && m == "update")
+        }
         private val inputs get() = steps.filter { !it.nested && it.method in INPUT }.map { inputOf(it) }
         /** Algún paso de entrada no se pudo representar (ByteBuffer, byte suelto sin copia, porción fuera del prefijo capturado, args sin copiar): el recálculo no es fiable. */
         val inputIncomplete get() = inputs.any { it === INCOMPLETE }
@@ -59,7 +64,7 @@ object CaptureOps {
             "", "[BI" -> null  // doFinal()/digest()/sign() y doFinal(out, off): no reciben datos
             "[B" -> a0 as? WireValue.Bytes ?: INCOMPLETE
             "B" -> (a0 as? WireValue.IntV)?.let { WireValue.Bytes(byteArrayOf(it.v.toByte()), false, 1) } ?: INCOMPLETE
-            "[BII" -> {
+            "[BII", "[BII[B", "[BII[BI" -> {  // Cipher.update/doFinal(in, off, len, out[, outOff]): los args del buffer de salida no son entrada
                 val b = a0 as? WireValue.Bytes
                 val off = (s.args.getOrNull(1)?.root as? WireValue.IntV)?.v
                 val len = (s.args.getOrNull(2)?.root as? WireValue.IntV)?.v
@@ -83,7 +88,7 @@ object CaptureOps {
     private fun str(c: ObjCopy, field: String): String? = (rootNode(c)?.fields?.firstOrNull { it.name == field }?.value as? WireValue.Str)?.text
 
     /** [caps] ascendentes por id. Un paso sin retorno emparejado queda `noReturn`; un retorno sin entrada o una entrada sin copia `this` van a orphans. */
-    fun group(caps: List<Capture>): Result {
+    fun group(caps: List<Capture>, continued: Boolean = false): Result {
         val ops = ArrayList<Op>()
         val orphans = ArrayList<Orphan>()
         val current = HashMap<Pair<String, Int>, Op>()
@@ -114,7 +119,7 @@ object CaptureOps {
             var op = current[inst]
             // sin retorno capturado la op nunca se cierra: un paso final sin anidar también separa la operación siguiente
             if (op == null || (!nested && (op.closed || op.steps.any { it.method in FINAL && !it.nested } || (m in INIT && op.steps.isNotEmpty()) || r.ts - op.steps.last().ts > GAP_NS))) {
-                op = Op(inst.first, inst.second, r.tid, str(self, "algorithm") ?: str(self, "transformation"))
+                op = Op(inst.first, inst.second, r.tid, str(self, "algorithm") ?: str(self, "transformation"), continued && current[inst] == null)
                 current[inst] = op; ops += op
             }
             op.steps += step

@@ -536,6 +536,8 @@ open class QueryHandlers(
      * rango de ids: otra llamada o trabajo de UI del mismo hilo no se cuelan. El filtro va en SQL antes del límite.
      */
     private fun observedJson(repo: CaptureRepo, sid: Long, callId: Int, maxId: Long): String {
+        // reqId 0 = el agente no lo informó: sin etiqueta no se puede atribuir nada, y no se afirma que esté completo
+        if (callId == 0) return ",\"filtered\":false,\"capturesComplete\":false,\"captures\":[],\"ops\":null,\"note\":\"el agente no etiquetó la llamada: reinicia la app con el Inspector actual\"}"
         val settled = com.lordmacu.inspector.capture.CallObserve.settle({ repo.listByCall(callId, maxId, CALL_ROWS) }, limit = CALL_ROWS)
         val rows = settled.rows
         val list = rows.take(50).joinToString(",", "[", "]") {
