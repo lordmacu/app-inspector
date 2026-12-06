@@ -25,6 +25,7 @@
 #include "memthread.h"
 #include "nativehookhw.h"
 #include "nativehookspec.h"
+#include "ratelimit.h"
 #include "wire.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
@@ -49,6 +50,10 @@ struct Slot {
   std::string desc;
   std::atomic<uint64_t> hits{0};
   std::atomic<int> inflight{0};  // hilos dentro del pre-handler (leen dump/desc)
+  // Freno propio del gancho nativo (decision b: capAutoOff es solo para capturas Java capp.): ritmo + presupuesto de eventos.
+  std::atomic<uint64_t> emitted{0};  // eventos ya emitidos de este armado
+  std::atomic<bool> emitOff{false};  // presupuesto agotado: sigue instalado pero no emite
+  TokenBucket gate;
 };
 
 Slot gSlots[kNhookSlots];
@@ -94,6 +99,14 @@ void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
   if (!nativeHookActive()) return;
   try {
     s.hits.fetch_add(1, std::memory_order_relaxed);
+    // Freno propio: un hash caliente llama miles de veces. Se tira (sin contar contra el presupuesto) lo que no pasa el
+    // ritmo; tras kNhookMaxEvents emisiones la ranura se apaga sola (sigue instalada; native-hook clear para quitarla).
+    if (s.emitOff.load(std::memory_order_acquire)) return;
+    if (!s.gate.take(hookNowNanos())) return;
+    uint64_t em = s.emitted.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (nhookBudgetSpent(em, kNhookMaxEvents, s.emitOff))
+      LOGI("nhook#%u: presupuesto de %llu eventos agotado, deja de emitir (sigue instalado)",
+           static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), static_cast<unsigned long long>(kNhookMaxEvents));
     const uintptr_t pc = reinterpret_cast<uintptr_t>(s.addr);
     std::string dump = formatDump(
         s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, safeRead);
@@ -242,6 +255,23 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
   return goFuncAt(it->second, addr);
 }
 
+// Como scanPattern pero localizando por patron de instrucciones (findInsnRoutine ya retrocede al prologo: las direcciones
+// son entradas de rutina). El emulador x86_64 no casa la tabla arm64: se valida host-side y en el Redmi con el fixture .so.
+std::vector<uint64_t> scanInsn(const std::string& maps, const std::string& module, const std::string& family, bool prearm) {
+  std::vector<uint64_t> hits;
+  auto regions = execRegionsInRanges(maps, moduleRanges(module, prearm));
+  std::vector<uint8_t> buf;
+  for (auto [lo, hi] : regions) {
+    size_t len = static_cast<size_t>(hi - lo);
+    if (len == 0 || len > (64u << 20)) continue;
+    buf.resize(len);
+    size_t got = safeRead(lo, buf.data(), len);
+    for (size_t off : findInsnRoutine(buf.data(), got, family)) hits.push_back(lo + off);  // ya alineado a 4
+    if (hits.size() > 1024) break;
+  }
+  return hits;
+}
+
 std::string descOf(uint64_t addr, const std::string& module) {
   auto [base, bn] = moduleAt(module, addr);  // basename del modulo que contiene addr (desambigua allModules por offset)
   char d[320];
@@ -347,6 +377,9 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
   }
   s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
+  s.emitted.store(0, std::memory_order_relaxed);  // freno propio de este armado: presupuesto y ritmo desde cero
+  s.emitOff.store(false, std::memory_order_relaxed);
+  s.gate.configure(kNhookRatePerSec, kNhookRateBurst, hookNowNanos());
   // antes del hook: el primer HOOK nunca llega sin definicion; si no se registra, la ranura no se arma
   if (!registerDef(s.wireId, slot, s.desc, dumpSpec)) return fail(2, kDefFullMsg);
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
@@ -389,6 +422,21 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
                   static_cast<uint32_t>(hits.size()));
     if (allModules) addrs = hits;  // una ranura por coincidencia (hasta llenar las 8)
     else addrs.push_back(hits.front());
+  } else if (loc.kind == NhookLocKind::InsnPattern) {
+    if (module.empty()) return fail(6, "indica el módulo para buscar el patrón de instrucciones");
+    if (moduleRanges(module, prearm).empty()) return unloaded("el módulo " + module + " no está cargado");
+    maps = readMaps();
+    if (execRegionsInRanges(maps, moduleRanges(module, prearm)).empty())
+      return unloaded("el módulo " + module + " no tiene regiones ejecutables mapeadas (¿no está cargado?)");
+    std::vector<uint64_t> hits = scanInsn(maps, module, loc.symbol, prearm);
+    if (hits.empty())
+      return fail(3, "no se encontró una rutina " + loc.symbol + " por su patrón de instrucciones en " + module + " (¿usa SHANI/x86, o no es ARMv8?)");
+    if (!allModules && hits.size() > maxHits)
+      return fail(ST_AMBIGUOUS, "varias rutinas " + loc.symbol + ": " + std::to_string(hits.size()) + " coincidencias (sube --max-hits o usa allModules/--all)",
+                  static_cast<uint32_t>(hits.size()));
+    if (allModules) addrs = hits;
+    else addrs.push_back(hits.front());
+    symSuffix = " " + loc.symbol;  // libmgXlib.so+0xOFF sha256
   } else if (loc.kind == NhookLocKind::Symbol) {
     if (module.empty()) return fail(6, "indica el módulo que exporta " + loc.symbol);
     ModuleSym m = elfModuleSymbol(module.c_str(), loc.symbol.c_str());

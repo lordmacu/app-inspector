@@ -15,6 +15,7 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
   - **patrón de bytes** hexadecimales (1..64 bytes, p. ej. `0400001e`): se escanean las regiones **ejecutables** (`x`) del `<módulo>` en `/proc/self/maps` y se engancha donde casa.
   - **`0xADDR`**: dirección absoluta (debe caer en una región ejecutable).
   - **`+0xOFF`**: offset sobre la base de carga del `<módulo>`.
+  - **`insn:FAMILIA`** (MCP: `insn:"sha256"`): localiza la rutina por su **patrón de instrucciones ARMv8**, no por bytes exactos, para primitivas cripto de un binario Go/gomobile **sin símbolo** (X-Sign firmado dentro de `libmgXlib.so`). Hoy solo `sha256`: busca una ventana corta con ≥ 3 instrucciones de la familia SHA-256 (`SHA256H`/`H2`/`SU0`/`SU1`) y **retrocede al prólogo** (`stp x29,x30` / `sub sp,sp,#N`, o el `RET` anterior si es asm sin frame) para enganchar la **entrada**. Requiere un Inspector con `CAP_NHOOK_INSN` (si falta: "reinicia la app con el Inspector actual"). Para este modo usa `--dump x0,x1:8192,x2` (`x0` = `dig`, para agrupar; `x1` = `p.ptr`; `x2` = `p.len`) y luego `reconstruct` (abajo). El emulador x86_64 usa SHANI (otros encodings) y **no** ejercita esta tabla: se valida host-side y en el Redmi con un fixture `.so`.
 - `--dump` = qué registros volcar y qué leer de cada uno. Sin `--dump` se vuelcan `x0..x7` sin deref. Gramática (separados por coma; la fuente es `parseDumpSpec` en `agent/src/nativehookspec.cpp`):
   - `REG`: solo el valor del registro. `REG` = `x0..x30`, `sp`, `pc` (inline y `--hw`).
   - `REG:bytes`: valor + `bytes` leídos en la dirección que contiene el registro.
@@ -109,6 +110,31 @@ ctl native-hook <pkg> set libcrypto.so <patrón-AESE/AESMC> --dump x0:32
 ctl events <pkg> live --category nhook
   → nhook#0 libcrypto.so+0x..: x0=0x7f... =[<32 bytes de la clave en hex>]
 ```
+
+## Cripto/hash nativo: reconstruir el mensaje y recuperar la clave HMAC
+
+Para una firma hecha **dentro** de un `.so` (no pasa por `MessageDigest`/`Mac` de Java, la captura Java no aplica):
+
+**Caso fácil — BoringSSL (símbolos C exportados).** La clave va directa, sin aritmética:
+```
+ctl native-hook <pkg> set libcrypto.so HMAC_Init_ex --dump 'x1:64,x2'   # x1=key, x2=keylen
+ctl native-hook <pkg> set libcrypto.so SHA256_Update --dump 'x1:8192,x2' # lo que se hashea
+```
+Es el cross-check del caso difícil.
+
+**Caso difícil — Go/gomobile sin símbolo (`crypto/sha256.block`).** Localiza por instrucción y reconstruye:
+```
+inspector_native_hook({ pkg, action:"set", module:"libmgXlib.so", insn:"sha256", dump:"x0,x1:8192,x2" })
+# …dispara la firma en la app…
+inspector_native_hook({ pkg, action:"reconstruct", algo:"hmac-sha256" })
+```
+`reconstruct` es **post-proceso puro en el cliente** (no toca el dispositivo): lee los eventos `nhook` de la sesión y, por cada contexto `dig` (`x0`):
+- **Mensaje:** concatena `p[0 : len & ~63]` de cada llamada en orden de `ts` (`block` consume bloques completos de 64 B y deja el resto en `dig`), localiza el padding de `Sum` (`0x80`, ceros, y los 8 bytes finales = longitud en **bits** big-endian), **verifica** que la longitud cuadra y recorta. Si falta algún tramo (deref capado a 8192 B, recorte `...+N` o `[?]`) devuelve `verifiedLen:false` — **nunca** un mensaje falso.
+- **Clave HMAC:** `HMAC = H(key^opad ‖ H(key^ipad ‖ msg))`; el **primer bloque de 64 B** de cada `dig` es `key_padded ^ byte` (ipad `0x36`, opad `0x5c`). XOR del primer bloque interno con `0x36` → la clave (cero-padding a la derecha recortado; si `key>64 B`, es `H(key)`). Cross-check: el bloque externo XOR `0x5c` da la misma clave. Agrupar por `x0` separa interno/externo.
+
+Salida: `{ digests:[{dig, messageHex, messageLen, verifiedLen}], hmac?:{ keyHex, ipadDig, opadDig, crosschecked } }`. Mensajes > 8 KiB se reconstruyen si llegan repartidos en varias llamadas de ≤ 8192 B cada una; una sola llamada con buffer > 8192 B satura el deref de ese evento y sale como `verifiedLen:false` (señal clara, sin basura). Lógica pura en `tools/inspector-cli/lib/hmacreconstruct.js` (tests `test/hmacreconstruct.test.js`, vectores de `node:crypto`) y en `agent/test/nativehookspec_test.cpp` (`isSha256Insn`/`findInsnRoutine`).
+
+**Símbolos Go por `.gopclntab`.** Aunque el `.symtab` ELF esté strippeado, un binario Go conserva el `pclntab` (mapa PC→función del runtime). El agente lo parsea (Go 1.16+; `agent/src/golang_symtab.{h,cpp}`) y el `where` del evento pasa de `libmgXlib.so+0xOFF` a `libmgXlib.so+0xOFF crypto/sha256.block` cuando resuelve (si no, cae a `+0xOFF`). Automático, sin flag.
 
 ## Modo breakpoint de hardware (`--hw`)
 

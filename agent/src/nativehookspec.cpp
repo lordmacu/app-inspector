@@ -288,6 +288,13 @@ NhookLoc parseLoc(std::string_view loc) {
     if (!r.ok) r.err = "símbolo inválido";
     return r;
   }
+  if (loc.substr(0, 5) == "insn:") {
+    r.kind = NhookLocKind::InsnPattern;
+    r.symbol = std::string(loc.substr(5));
+    r.ok = r.symbol == "sha256";  // unica familia por ahora
+    if (!r.ok) r.err = "familia de instrucciones desconocida (usa insn:sha256)";
+    return r;
+  }
   r.kind = NhookLocKind::Pattern;
   r.ok = parseHexPattern(loc, r.pattern);
   if (r.ok) return r;
@@ -315,6 +322,48 @@ std::vector<std::pair<uint64_t, uint64_t>> execRegionsInRanges(std::string_view 
       if (a < b) out.emplace_back(a, b);
     }
   });
+  return out;
+}
+
+namespace {
+uint32_t wordAt(const uint8_t* b, size_t i) { uint32_t v; std::memcpy(&v, b + i * 4, 4); return v; }  // little-endian (arm64)
+// Prologo de funcion: STP x29,x30,[sp,...] (offset/pre/post-index) o SUB sp,sp,#imm (asm sin frame con reserva de pila).
+bool isStpFpLr(uint32_t w) {
+  if ((w & 0x7FFFu) != 0x7BFDu) return false;  // Rt=29, Rn=31(sp), Rt2=30
+  uint32_t top = w & 0xFFC00000u;
+  return top == 0xA9000000u || top == 0xA9800000u || top == 0xA8800000u;  // STP 64b: offset / pre-index / post-index
+}
+bool isSubSpImm(uint32_t w) { return (w & 0xFFC00000u) == 0xD1000000u && (w & 0x3FFu) == 0x3FFu; }  // SUB sp,sp,#imm12
+bool isRet(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD65F0000u; }  // RET Rn
+}  // namespace
+
+bool isSha256Insn(uint32_t w) {
+  if ((w & 0xFFE0FC00u) == 0x5E004000u) return true;  // SHA256H  Qd,Qn,Vm.4S
+  if ((w & 0xFFE0FC00u) == 0x5E005000u) return true;  // SHA256H2 Qd,Qn,Vm.4S
+  if ((w & 0xFFE0FC00u) == 0x5E006000u) return true;  // SHA256SU1 Vd,Vn,Vm.4S
+  if ((w & 0xFFFFFC00u) == 0x5E282800u) return true;  // SHA256SU0 Vd,Vn.4S (sin Rm)
+  return false;
+}
+
+std::vector<size_t> findInsnRoutine(const uint8_t* buf, size_t n, std::string_view family) {
+  std::vector<size_t> out;
+  if (family != "sha256" || !buf) return out;
+  size_t words = n / 4;
+  constexpr size_t kWindow = 16, kMinFam = 3, kMaxBack = 128;
+  for (size_t i = 0; i < words;) {
+    if (!isSha256Insn(wordAt(buf, i))) { i++; continue; }
+    size_t end = std::min(words, i + kWindow), cnt = 0, last = i;
+    for (size_t j = i; j < end; j++) if (isSha256Insn(wordAt(buf, j))) { cnt++; last = j; }
+    if (cnt < kMinFam) { i++; continue; }  // ventana con muy pocas de la familia: no es el bloque
+    size_t lo = i > kMaxBack ? i - kMaxBack : 0, entry = lo;  // retroceso al prologo desde la primera de la familia
+    for (size_t k = i; k > lo;) {
+      uint32_t w = wordAt(buf, --k);
+      if (isStpFpLr(w) || isSubSpImm(w)) { entry = k; break; }
+      if (isRet(w)) { entry = k + 1; break; }  // asm sin frame: la entrada es tras el RET de la rutina anterior
+    }
+    out.push_back(entry * 4);
+    i = last + 1;  // saltar el cluster para no re-detectar la misma rutina
+  }
   return out;
 }
 

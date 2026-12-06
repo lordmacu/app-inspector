@@ -95,4 +95,16 @@ inline bool capAutoOff(const char* hookName, uint32_t omitted, CaptureCounters& 
   return !c.autoOff.exchange(true, std::memory_order_acq_rel);
 }
 
+// Presupuesto de eventos de un gancho NATIVO (su propio freno: capAutoOff es solo para capturas Java `capp.`). `block` de un
+// hash puede llamarse miles de veces; tras `maxEvents` emisiones la ranura deja de emitir (sigue instalada). Para recuperar
+// la clave HMAC basta: va en el primer bloque de cada dig. Sin estado: `emitted` = eventos ya emitidos (incl. este).
+constexpr uint64_t kNhookMaxEvents = 32;        // presupuesto por ranura por defecto
+constexpr uint32_t kNhookRatePerSec = 5, kNhookRateBurst = 16;  // ritmo del gancho caliente (como las capturas de predicado)
+
+// true si este evento (el `emitted`-esimo, 1-based) agota el presupuesto: marca `off` una sola vez (el que gana el exchange).
+inline bool nhookBudgetSpent(uint64_t emitted, uint64_t maxEvents, std::atomic<bool>& off) noexcept {
+  if (emitted < maxEvents) return false;
+  return !off.exchange(true, std::memory_order_acq_rel);
+}
+
 }  // namespace insp

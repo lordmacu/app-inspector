@@ -100,3 +100,13 @@ TEST_CASE("capAutoOff: solo ganchos capp. al cruzar el umbral, una sola vez") {
   CHECK(c.autoOff.load());
   CHECK_FALSE(capAutoOff("capp.x", kCappAutoOffOmitted + 1, c));  // ya apagado: no se repite
 }
+
+TEST_CASE("nhookBudgetSpent: agota el presupuesto del gancho nativo una sola vez") {
+  std::atomic<bool> off{false};
+  CHECK_FALSE(nhookBudgetSpent(1, kNhookMaxEvents, off));
+  CHECK_FALSE(nhookBudgetSpent(kNhookMaxEvents - 1, kNhookMaxEvents, off));
+  CHECK_FALSE(off.load());
+  CHECK(nhookBudgetSpent(kNhookMaxEvents, kNhookMaxEvents, off));  // el evento que lo agota
+  CHECK(off.load());
+  CHECK_FALSE(nhookBudgetSpent(kNhookMaxEvents + 5, kNhookMaxEvents, off));  // ya apagado: no se repite
+}
