@@ -108,6 +108,14 @@ class TraceQueryTest {
         assertEquals(0, TraceSearch.liveRegexWorkers.get())
     }
 
+    @Test fun literalMatchNeedsNoRegexSlot() {
+        val (s, id) = store()
+        val before = TraceSearch.liveRegexWorkers.get()
+        assertEquals(setOf(1L), runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, null, literal = "NET.send") })  // cruza clase.método
+        assertEquals(setOf(3L), runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), deob(), null, literal = "Helper.work") })
+        assertEquals(before, TraceSearch.liveRegexWorkers.get())
+    }
+
     @Test fun overloadsAreTwoKeys() {
         val s = SessionStore(ctx, "com.query.overload")
         val id = s.openSession("1", 1, 1)

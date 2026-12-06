@@ -178,6 +178,12 @@ class MemoryJsonTest {
         assertEquals("9", f.getJSONObject("arr").getString("hashHex"))
     }
 
+    @Test fun capturesCarryUnverifiedHooksOnlyWhenAny() {
+        val row = com.lordmacu.inspector.capture.CaptureRow(7, 100, 1, "cap.Token.read", "()V", 1, 0, 0, 0, "")
+        assertTrue(!JSONObject(MemoryJson.captures(3, listOf(row), 50)).has("unverifiedHooks"))
+        assertEquals("cap.Token.read", JSONObject(MemoryJson.captures(3, listOf(row), 50, setOf("cap.Token.read"))).getJSONArray("unverifiedHooks").getString(0))
+    }
+
     @Test fun capturesAndCaptureGetShapes() {
         val row = com.lordmacu.inspector.capture.CaptureRow(7, 100, 1, "cap.Sesion.iniciar", "()Lcom/x/Token;", 1, 2, 0, 0, "ret=Token")
         val j = JSONObject(MemoryJson.captures(3, listOf(row), 1))

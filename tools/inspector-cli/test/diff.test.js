@@ -93,6 +93,36 @@ test('varios ganchos que observan el mismo método: se toman las muestras de UNO
   assert.deepEqual(out.otherHooks, [{ hook: 'cap.T.read_aaaaaa', calls: 1 }]);
 });
 
+test('INVARIANTE: ganchos no verificables por el servidor nunca se adjudican; se rechazan o se ignoran', async () => {
+  const mk = (base, hook) => [row(base, 1, 'entry'), row(base + 1, 1, 'return')].map((r) => ({ ...r, method: hook, sig: '(S)S' }));
+  const rows = [...mk(1, 'cap.Token.read_aaaaaa'), ...mk(3, 'cap.Token.read_bbbbbb'), ...mk(5, 'cap.Token.read_bbbbbb')];
+  const got = Object.fromEntries(rows.map((r) => [r.id, { tid: 1, phase: r.phase, copies: [] }]));
+  const get = async (id) => got[id];
+  // dos ganchos de dos clases, ninguno verificable (p. ej. tras --clear): error, no «el que tenga más llamadas»
+  const both = { captures: rows, next: null, unverifiedHooks: ['cap.Token.read_aaaaaa', 'cap.Token.read_bbbbbb'] };
+  await assert.rejects(diffCaptures({ list: async () => both, get, method: 'a.Token.read' }), /no se puede verificar/);
+  // si uno sí está verificado, se usa solo ese y el otro se informa como ignorado
+  const one = { captures: rows, next: null, unverifiedHooks: ['cap.Token.read_bbbbbb'] };
+  const r = await diffCaptures({ list: async () => one, get, method: 'a.Token.read' });
+  assert.equal(r.calls, 1);
+  assert.equal(r.hook, 'cap.Token.read_aaaaaa');
+  assert.deepEqual(r.unverifiedHooks, ['cap.Token.read_bbbbbb']);
+  // ids explícitos de un gancho no verificable: error
+  await assert.rejects(diffCaptures({ get, method: 'a.Token.read', ids: [3, 4],
+    list: async ({ after }) => ({ captures: rows.filter((x) => x.id > after).slice(0, 1), next: null, unverifiedHooks: ['cap.Token.read_bbbbbb'] }) }), /no se puede verificar/);
+});
+
+test('la paginación usa el mismo grupo (firma + gancho) que la selección', async () => {
+  const mk = (base, hook) => [row(base, 1, 'entry'), row(base + 1, 1, 'return')].map((r) => ({ ...r, method: hook, sig: '(S)S' }));
+  const p1 = [...mk(1, 'cap.T.m'), ...mk(3, 'cap.T.m'), ...mk(5, 'cap.T.m_aaaaaa'), ...mk(7, 'cap.T.m_aaaaaa')];
+  const p2 = [...mk(9, 'cap.T.m'), ...mk(11, 'cap.T.m')];
+  const got = Object.fromEntries([...p1, ...p2].map((r) => [r.id, { tid: 1, phase: r.phase, copies: [] }]));
+  const list = async ({ after }) => (after === 0 ? { captures: p1, next: 8 } : { captures: p2, next: null });
+  const r = await diffCaptures({ list, get: async (id) => got[id], method: 'x.T.m', limit: 4 });
+  assert.equal(r.calls, 4);
+  assert.equal(r.hook, 'cap.T.m');
+});
+
 test('pagina hasta que UNA firma llegue al límite, no el total de pares', async () => {
   const mk = (base, sig) => [row(base, 1, 'entry'), row(base + 1, 1, 'return')].map((r) => ({ ...r, method: 'cap.F.m', sig }));
   const p1 = [...mk(1, 'A'), ...mk(3, 'B'), ...mk(5, 'A'), ...mk(7, 'B')];

@@ -38,7 +38,20 @@ object TraceSearch {
     internal val liveRegexWorkers = java.util.concurrent.atomic.AtomicInteger()
 
     /** Claves de `methods` cuyo nombre contiene el texto; null = sin filtro de texto. Cancelable. */
-    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?, re: Regex? = null, deadlineMs: Long = Long.MAX_VALUE): Set<Long>? {
+    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?, re: Regex? = null, deadlineMs: Long = Long.MAX_VALUE, literal: String? = null): Set<Long>? {
+        if (literal != null) {
+            // subcadena sin distinguir mayúsculas contra `clase.método` ofuscado y real; sin hilo ni plaza de regex
+            val names = NameResolver.of(d)
+            val keys = HashSet<Long>()
+            var i = 0
+            for (m in store.methods(sessionId).values) {
+                if (++i % 500 == 0) yield()
+                if (System.currentTimeMillis() > deadlineMs) throw SearchTimeout()
+                val obf = m.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + m.name
+                if (obf.contains(literal, ignoreCase = true) || names.method(m).contains(literal, ignoreCase = true)) keys.add(m.key)
+            }
+            return keys
+        }
         if (re != null) {
             // `clase.método` ofuscado y real; sin anclar (el usuario pone ^/$). El regex de Java no se interrumpe a mitad, así que se evalúa
             // en un hilo daemon y, al vencer el presupuesto, se abandona (la bandera lo corta entre métodos y, en JVM, dentro del match).

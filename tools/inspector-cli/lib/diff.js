@@ -130,47 +130,53 @@ export function analyze(calls) {
   return out;
 }
 
+const gkey = (p) => `${p.entry.sig}|${p.entry.method}`;
 const biggest = (pairs) => {
   const c = new Map();
-  for (const p of pairs) c.set(p.entry.sig, (c.get(p.entry.sig) ?? 0) + 1);
+  for (const p of pairs) c.set(gkey(p), (c.get(gkey(p)) ?? 0) + 1);
   return Math.max(0, ...c.values());
 };
 
+const notVerifiable = (method, hooks) => new InspectorError(`capture diff: no se puede verificar a qué clase pertenece el gancho ${[...hooks].join(', ')} de ${method} (hay otra clase con el mismo nombre simple, o la config ya no existe); vuelve a armar la captura de la clase exacta`, 2);
+
 /**
- * Orquesta la lectura: `list({after})` → { captures, next } (filas con id/tid/phase/method/sig; el servidor ya filtra por `method`
- * con los nombres de gancho PLANEADOS), `get(id)` → capture-get.
- * Toma hasta `limit` llamadas completas de UNA firma (la más frecuente; pagina hasta que una firma llegue al límite) o las `ids` dadas
- * (máx. 32 filas), que deben aparecer en el listado filtrado del servidor para `method` (la identidad no se adivina por el nombre).
- * Todo secuencial (el servidor del teléfono acepta pocas conexiones a la vez).
+ * Orquesta la lectura: `list({after, limit?})` → { captures, next, unverifiedHooks? } (filas con id/tid/phase/method/sig; el servidor
+ * filtra por `method` y marca en `unverifiedHooks` los ganchos que NO puede atribuir a esa clase), `get(id)` → capture-get.
+ * INVARIANTE: un gancho no verificable nunca se adjudica: si solo hay de esos (o se piden ids suyos) es error, no se elige en silencio.
+ * Toma hasta `limit` llamadas completas de UN grupo (firma + gancho verificado, el más frecuente; pagina hasta que un grupo llegue al
+ * límite) o las `ids` dadas (máx. 32 filas), cada una comprobada con una consulta de 1 fila. Todo secuencial.
  */
-export async function diffCaptures({ list, get, method, after = 0, limit = 8, ids }) {  // list({after, limit?})
+export async function diffCaptures({ list, get, method, after = 0, limit = 8, ids }) {
   let rows = [];
+  const unverified = new Set();
+  const note = (page) => { for (const h of page?.unverifiedHooks ?? []) unverified.add(h); return page; };
   if (ids) {
     for (const id of ids) {
       // pertenencia por id (una consulta de 1 fila desde id-1 con el filtro exacto del servidor): no depende de cuántas filas hay entre ids
-      const one = await list({ after: id - 1, limit: 1 });
+      const one = note(await list({ after: id - 1, limit: 1 }));
       if (one.captures?.[0]?.id !== id) throw new InspectorError(`capture diff: la captura ${id} no es de ${method} según el Inspector (o no existe en esa sesión)`, 2);
+      if (unverified.has(one.captures[0].method)) throw notVerifiable(method, [one.captures[0].method]);
       const g = await get(id);
       rows.push({ id, tid: g.tid, phase: g.phase, method: g.method, sig: g.sig, got: g });
     }
   } else {
     let cursor = after;
     for (let guard = 0; guard < 20; guard++) {
-      const page = await list({ after: cursor });
+      const page = note(await list({ after: cursor }));
       rows.push(...(page.captures ?? []));
-      if (!page.next || biggest(pairCalls(rows).pairs) >= limit) break;
+      const ok = pairCalls(rows).pairs.filter((p) => !unverified.has(p.entry.method));
+      if (!page.next || biggest(ok) >= limit) break;
       cursor = page.next;
     }
   }
-  const { pairs, unpaired } = pairCalls(rows);
-  const bySig = new Map();
-  for (const p of pairs) bySig.set(p.entry.sig, [...(bySig.get(p.entry.sig) ?? []), p]);
-  const groups = [...bySig.entries()].sort((a, b) => b[1].length - a[1].length);
-  // varios ganchos pueden observar el MISMO método (todas las sobrecargas + una de firma exacta): se toman las muestras de UNO (el más frecuente)
-  const byHook = new Map();
-  for (const p of groups[0]?.[1] ?? []) byHook.set(p.entry.method, [...(byHook.get(p.entry.method) ?? []), p]);
-  const hooks = [...byHook.entries()].sort((a, b) => b[1].length - a[1].length);
-  const chosen = (hooks[0]?.[1] ?? []).slice(0, limit);
+  const { pairs: all, unpaired } = pairCalls(rows);
+  const bad = new Set(all.filter((p) => unverified.has(p.entry.method)).map((p) => p.entry.method));
+  const pairs = all.filter((p) => !unverified.has(p.entry.method));
+  if (!pairs.length && bad.size) throw notVerifiable(method, bad);
+  const byGroup = new Map();
+  for (const p of pairs) byGroup.set(gkey(p), [...(byGroup.get(gkey(p)) ?? []), p]);
+  const groups = [...byGroup.values()].sort((a, b) => b.length - a.length);
+  const chosen = (groups[0] ?? []).slice(0, limit);
   const calls = [];
   for (const { entry, ret } of chosen) {
     const ge = entry.got ?? await get(entry.id);
@@ -179,8 +185,12 @@ export async function diffCaptures({ list, get, method, after = 0, limit = 8, id
     calls.push({ entryId: entry.id, returnId: ret.id, args: e.args, ret: r.ret, stack: e.stack });
   }
   const out = { calls: calls.length, unpaired, ...analyze(calls) };
-  if (groups.length > 1) out.otherSigs = groups.slice(1).map(([sig, g]) => ({ sig, calls: g.length }));
-  if (groups[0]) out.sig = groups[0][0];
-  if (hooks.length > 1) out.otherHooks = hooks.slice(1).map(([hook, g]) => ({ hook, calls: g.length })); // si son clases distintas, rearma la captura de la exacta
+  if (groups[0]) { out.sig = groups[0][0].entry.sig; out.hook = groups[0][0].entry.method; }
+  const same = groups.slice(1).filter((g) => g[0].entry.sig === out.sig);
+  const sigs = new Map();
+  for (const g of groups.slice(1)) if (g[0].entry.sig !== out.sig) sigs.set(g[0].entry.sig, (sigs.get(g[0].entry.sig) ?? 0) + g.length);
+  if (sigs.size) out.otherSigs = [...sigs].map(([sig, calls]) => ({ sig, calls }));
+  if (same.length) out.otherHooks = same.map((g) => ({ hook: g[0].entry.method, calls: g.length })); // otros ganchos VERIFICADOS del mismo método
+  if (bad.size) out.unverifiedHooks = [...bad]; // ignorados: no se pueden atribuir a esta clase
   return out;
 }

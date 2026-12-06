@@ -530,29 +530,31 @@ open class QueryHandlers(
         return svc.captureRepo(pkg, info.id, info.versionName) to info.id
     }
 
-    /** Nombres de gancho de las configuraciones de [method] (`Clase.método` reales; todas las sobrecargas); sin configuración, el nombre por defecto. */
-    open fun captureHookNames(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList()): List<String> {
+    /** [names] = ganchos cuyas filas se listan; [unverified] = los que NO se pueden atribuir a la clase pedida con la metadata de la sesión. */
+    class HookResolution(val names: List<String>, val unverified: Set<String>)
+
+    open fun captureHookNames(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList()): List<String> =
+        resolveCaptureHooks(pkg, sessionId, method, installed).names
+
+    /**
+     * INVARIANTE: un gancho cuya clase no se puede verificar NUNCA se adjudica en silencio. Verificado = nombre planeado hoy para ESA clase
+     * (con su hash de clase+método+firma). Un gancho instalado que casa `Simple.método` pero no es planeado por nadie (pelado legacy o
+     * ya sin config tras `--clear`) no dice a qué clase pertenece: se lista pero va en [HookResolution.unverified] y quien compare debe
+     * tratarlo como ambiguo. (Guardar la clase declarante al instalar queda como mejora futura.)
+     */
+    fun resolveCaptureHooks(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList()): HookResolution {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
         val host = captureHost()
         val plans = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
         fun namesOf(l: List<Pair<CaptureConfig, com.lordmacu.inspector.capture.CapturePlan>>) =
             l.flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
-        val names = namesOf(plans.filter { it.first.realClass == cls && it.first.realMethod == m })
-        if (installed.isNotEmpty()) {
-            // La identidad sale de lo INSTALADO en esa sesión: la config de hoy puede haber cambiado los nombres planeados (p. ej. al
-            // añadir otra clase con el mismo nombre simple) sin renombrar el gancho ya puesto ni sus filas. Solo se descartan los
-            // nombres que hoy pertenecen a OTRA clase.
-            val base = listOf(false, true).map { CaptureConfig(cls, m, predicate = it).hookName() }
-            val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(_[0-9a-f]{6})?$")
-            val ofOthers = namesOf(plans.filter { (c, _) -> c.realClass != cls && rx.matches(c.hookName()) }).toSet()
-            val got = (names + installed.filter { rx.matches(it) && it !in ofOthers }).distinct()
-            return got.ifEmpty { base }
-        }
-        // los ganchos ya grabados en la sesión llevan el nombre por defecto (puntual o de predicado) con o sin sufijo de firma; el filtro
-        // por prefijo los halla aunque la config se haya vaciado con --clear
-        // lo planeado es autoritativo (tiene sufijos que separan clases con el mismo nombre simple); el nombre pelado solo es el último
-        // recurso cuando ya no hay config de ESE método, y no se mezcla con los planeados
-        return names.ifEmpty { listOf(false, true).map { CaptureConfig(cls, m, predicate = it).hookName() } }
+        val planned = namesOf(plans.filter { it.first.realClass == cls && it.first.realMethod == m })
+        val base = listOf(false, true).map { CaptureConfig(cls, m, predicate = it).hookName() }
+        if (installed.isEmpty()) return HookResolution(planned.ifEmpty { base }, emptySet())
+        val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(_[0-9a-f]{6})?$")
+        val ofOthers = namesOf(plans.filter { (c, _) -> c.realClass != cls && rx.matches(c.hookName()) }).toSet()
+        val unverified = installed.filter { rx.matches(it) && it !in planned && it !in ofOthers }.toSet()
+        return HookResolution((planned + unverified).distinct().ifEmpty { base }, unverified)
     }
 
     interface StateHost {
@@ -957,10 +959,11 @@ open class QueryHandlers(
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             val installed = if (req.method != null) repo.installedHookNames() else emptyList()
-            val names = req.method?.let { captureHookNames(req.pkg, sid, it, installed) }.orEmpty()
+            val res = req.method?.let { resolveCaptureHooks(req.pkg, sid, it, installed) }
+            val names = res?.names.orEmpty()
             val exact = installed.isNotEmpty()  // con ganchos instalados conocidos el filtro es por nombre exacto, sin prefijo
             val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names, exact) else repo.list(null, req.after, req.limit, names, exact)
-            MemoryJson.captures(sid, rows, req.limit)
+            MemoryJson.captures(sid, rows, req.limit, res?.unverified.orEmpty())
         }
         is QueryRequest.CaptureGet -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
@@ -1053,10 +1056,11 @@ open class QueryHandlers(
         var matchKeys: Set<Long>? = null
         if (req.match != null) {
             // subcadena = regex escapada: así "Firma.firmar" casa clase.método (con keysMatching por texto solo casaría clase O método)
-            val re = try { Regex(if (req.matchRe) req.match else Regex.escape(req.match), RegexOption.IGNORE_CASE) } catch (e: java.util.regex.PatternSyntaxException) {
+            val re = if (!req.matchRe) null else try { Regex(req.match, RegexOption.IGNORE_CASE) } catch (e: java.util.regex.PatternSyntaxException) {
                 throw QueryException("regex inválida: ${e.description}")
             }
-            matchKeys = try { runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(), d, re, end).orEmpty() } } catch (e: com.lordmacu.inspector.store.SearchTimeout) {
+            // la subcadena literal no usa hilo ni plaza de regex: sigue funcionando con las plazas ocupadas
+            matchKeys = try { runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(), d, re, end, literal = if (re == null) req.match else null).orEmpty() } } catch (e: com.lordmacu.inspector.store.SearchTimeout) {
                 throw QueryException(e.message!!)
             }
             keys = keys?.intersect(matchKeys) ?: matchKeys

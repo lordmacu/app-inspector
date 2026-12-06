@@ -105,6 +105,12 @@ class QueryHandlersCaptureTest {
         val b = handlers.captureHookNames("com.x", sid, "b.Token.read", installed + handlers.captureHookNames("com.x", sid, "b.Token.read"))
         val aPlanned = handlers.captureHookNames("com.x", sid, "a.Token.read").single()
         assertTrue(aPlanned !in b)
+        // INVARIANTE: el gancho pelado legacy no se puede atribuir a ninguna de las dos clases: sale como NO verificado para ambas
+        assertEquals(setOf("cap.Token.read"), handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", installed).unverified)
+        assertEquals(setOf("cap.Token.read"), handlers.resolveCaptureHooks("com.x", sid, "b.Token.read", installed).unverified)
+        // lo planeado hoy para esa clase y presente en la sesión SÍ está verificado
+        val plannedA = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(aPlanned))
+        assertTrue(plannedA.unverified.isEmpty() && aPlanned in plannedA.names)
     }
 
     @Test fun newHookIsSentLiveAndReportedActive() {
