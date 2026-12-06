@@ -303,7 +303,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         after: z.number().int().min(0).max(MAXI).optional().describe('Devuelve eventos con seq posterior (usa el next de la respuesta anterior)'),
         include: z.array(z.string().regex(/^[A-Za-z0-9_.$]{1,200}$/)).max(8).optional().describe('Prefijos de paquete/clase a incluir (máx. 8)'),
         sinceSeconds: z.number().int().min(0).max(86400).optional().describe('Solo los últimos N segundos'),
-        method: z.string().min(1).max(128).optional().describe('Busca métodos por texto (subcadena, sin distinguir mayúsculas) en clase.método, real u ofuscado: la respuesta añade methods:[{method,sig}] (firma completa, distingue sobrecargas; con mapping cargado después de grabar la firma sale ofuscada) y las filas llevan sig. Pagina con after = next y el mismo method'),
+        method: z.string().min(1).max(512).optional().describe('Busca métodos por texto (subcadena, sin distinguir mayúsculas) en clase.método, real u ofuscado: la respuesta añade methods:[{method,sig}] (firma completa, distingue sobrecargas; con mapping cargado después de grabar la firma sale ofuscada) y las filas llevan sig. Pagina con after = next y el mismo method'),
         regex: z.boolean().optional().describe('method es una expresión regular (sin anclar: pon ^/$), no una subcadena'),
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'trace', sess(a.session), ...val('after', a.after),
         ...val('limit', a.limit ?? LIMITS.traceDefault),
