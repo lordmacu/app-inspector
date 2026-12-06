@@ -183,6 +183,20 @@ class CaptureOpsTest {
         assertTrue(CaptureOps.group(next, continued = true, closedBefore = open).ops.single().partial)       // inconcluso: continuación real
     }
 
+    @Test fun `un update sin this antes del cursor invalida el cierre y el digest siguiente es n-a no mismatch`() {
+        val d = md(3)
+        // pagina previa: digest cerrado y luego un update por un overload --no-this (sin copia de this)
+        val prev = call("MessageDigest.update", 10, d, copy("arg0", bytes("a"))) + call("MessageDigest.digest", 10, d, out = bytes("H")) +
+            call("MessageDigest.update", 10, copy("arg0", bytes("zz")))
+        val back = CaptureOps.group(prev)
+        assertTrue(back.closed.isEmpty())  // el cierre ya no prueba nada
+        val next = call("MessageDigest.update", 10, d, copy("arg0", bytes("b"))) + call("MessageDigest.digest", 10, d, out = bytes("H2"))
+        val op = CaptureOps.group(next, continued = true, closedBefore = back.closed).ops.single()
+        assertTrue(op.partial)  // recomputed: n/a en el CLI
+        // y dentro de la misma pagina la operacion queda con entrada incompleta
+        assertTrue(CaptureOps.group(prev).ops.all { it.inputIncomplete })
+    }
+
     @Test fun `Cipher update con buffer de salida toma la entrada de los tres primeros argumentos`() {
         val c = mac(1)
         val caps = call("Mac.update", 10, c, copy("arg0", bytes("abcdef")), copy("arg1", WireValue.IntV(1)), copy("arg2", WireValue.IntV(3)),

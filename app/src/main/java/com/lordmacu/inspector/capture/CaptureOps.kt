@@ -25,6 +25,8 @@ object CaptureOps {
     class Op(val cls: String, val hash: Int, val tid: Int, val algorithm: String?, val pageStart: Boolean = false) {
         val steps = ArrayList<Step>()
         var closed = false
+        /** Hubo entradas (update/doFinal...) sin copia `this` en la ventana: pudieron ser de esta instancia y no se pueden atribuir. */
+        var unattributed = false
         val id get() = steps.first().id
         val endId get() = steps.maxOf { maxOf(it.id, it.retId ?: 0) }
         val open get() = !closed
@@ -40,7 +42,7 @@ object CaptureOps {
         }
         private val inputs get() = steps.filter { !it.nested && it.method in INPUT }.map { inputOf(it) }
         /** Algún paso de entrada no se pudo representar (ByteBuffer, byte suelto sin copia, porción fuera del prefijo capturado, args sin copiar): el recálculo no es fiable. */
-        val inputIncomplete get() = inputs.any { it === INCOMPLETE }
+        val inputIncomplete get() = unattributed || inputs.any { it === INCOMPLETE }
         /** Datos entrados (pasos no anidados) y salida del cierre; null si no hay bytes. */
         val input: WireValue.Bytes? get() = join(inputs.filter { it !== INCOMPLETE && it != null }.map { it!! })
         val output: WireValue.Bytes? get() = steps.lastOrNull { it.method in FINAL && !it.nested }?.ret?.root as? WireValue.Bytes
@@ -95,6 +97,7 @@ object CaptureOps {
         val orphans = ArrayList<Orphan>()
         val current = HashMap<Pair<String, Int>, Op>()
         val pending = HashMap<Int, ArrayList<Pair<Step, Pair<String, Int>>>>()  // tid -> entradas sin retorno
+        var unattributedSeen = false
         for (cap in caps) {
             val r = cap.row
             val m = method(r.name)
@@ -112,6 +115,7 @@ object CaptureOps {
             val inst = self?.let(::instanceOf)
             if (self == null || inst == null) {
                 orphans += Orphan(r.id, m, "sin copia this")
+                if (m in INPUT || m in INIT) unattributedSeen = true
                 stack += Step(r.id, r.ts, m, r.sig, emptyList(), false, r.name) to ("" to 0)  // su retorno se empareja y no sale como huérfano
                 continue
             }
@@ -127,6 +131,8 @@ object CaptureOps {
             op.steps += step
             step.op = op
         }
-        return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0, closed = current.filterValues { it.closed }.keys)
+        // no se sabe de qué instancia era una entrada sin `this`: ninguna operación de la ventana es fiable ni vale como cierre
+        if (unattributedSeen) ops.forEach { it.unattributed = true }
+        return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0, closed = current.filterValues { it.closed && !it.unattributed }.keys)
     }
 }
