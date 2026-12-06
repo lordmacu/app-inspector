@@ -40,8 +40,15 @@ Pregúntale qué activar (default "lo necesario" = TLS nativo + crypto + estado)
 ## 4. Apóyate en el experto
 Cuando dudes qué tool/flag usar para un paso, **pregúntale al subagente `inspector-experto`** (SendMessage), no adivines. Él no conoce el app, solo el inspector.
 
+## 4d. Mentalidad: cerrar hilos, no agotar la lista
+El análisis NO termina cuando recorriste la batería de abajo, sino cuando **no quedan hilos abiertos**. Lleva un **backlog de hilos vivo** con `TodoWrite`: cada hallazgo abre hilos nuevos (una firma → ¿cómo se calcula?/¿clave?/¿reproducible?; un endpoint → ¿qué devuelve?/¿auth?; una clase rara → ¿quién la llama?; un método nativo → `native_hook`; un token → decodificar/muro; el catálogo/respuesta → ¿qué más esconde?).
+- **Un hilo solo se cierra de 3 formas**: **reproducido** en el `.py` (§5d), **muro** documentado (por qué no se puede ir más allá: cripto fuerte, atestación, device), o **descartado** con razón. Nunca "ya hice la lista".
+- **Disparadores de "sigue cavando"** (al ver uno, anota un hilo, no lo pases por alto): `<?>`/ilegible, `status:0`, método "no disponible" (nativo → §5b), JSON raro/lenient, token/firma, clase ofuscada, strings de crypto, `CLEARKEY`/DRM, packer, `libnative_*`/`__ngen_`.
+- **Profundiza por capas** hasta el fondo de la que aplique: pasiva → activa → nativo → cripto (cada `Mac`/`digest` recomputado) → reproducción (§5d) → muro.
+- **Cuándo SÍ parar** (para no cavar infinito): cuando todo hilo esté en {reproducido, muro, descartado}; o tras ~3 rondas sin ningún hallazgo nuevo → **reporta los hilos vivos al usuario** y pregunta si seguir, en vez de dar vueltas en seco. Respeta los límites del device (Redmi: nada de `pm clear`).
+
 ## 5. Batería de análisis
-Corre estos pasos; para los flags exactos, consulta inspector-experto o `inspector_help`. Pagina (`after=next`) y no vuelques respuestas enormes al chat.
+Corre estos pasos; para los flags exactos, consulta inspector-experto o `inspector_help`. Pagina (`after=next`) y no vuelques respuestas enormes al chat. Cada paso alimenta el backlog de hilos (§4d): no basta con ejecutarlo, hay que cerrar lo que destape.
 
 **Pasiva (siempre):**
 - Pantalla: `inspector_screen`, `inspector_ui_tree`, `inspector_screenshot`.
@@ -75,4 +82,4 @@ Meta: que al terminar quede un script ejecutable y **ya probado** que reproduce 
 - **Seguridad**: el `.py` puede llevar secretos/keys/tokens capturados — avísalo igual que con `dex_dump`. No lo mandes a terceros (p. ej. freellmapi).
 
 ## 6. Informe
-Resume en markdown en el chat: pkg + versión, dispositivo, pantallas vistas (+rutas de screenshots), endpoints de red, clases/anotaciones interesantes (interceptores, Retrofit, firmadores), operaciones crypto capturadas (algoritmo, si se recomputó clave/HMAC), hallazgos de heap/prefs, y qué quedó sin cubrir. Si armaste el `.py` de reproducción (§5d), nómbralo con su ruta y di qué reproduce (y qué quedó tras el muro del device). Si es muy largo, ofrece volcarlo a un doc.
+Resume en markdown en el chat: pkg + versión, dispositivo, pantallas vistas (+rutas de screenshots), endpoints de red, clases/anotaciones interesantes (interceptores, Retrofit, firmadores), operaciones crypto capturadas (algoritmo, si se recomputó clave/HMAC), hallazgos de heap/prefs, y el **estado de los hilos** (§4d): qué quedó **reproducido**, qué topó un **muro** (y cuál) y qué se **descartó**; si cerraste por rondas sin avance, lista los **hilos vivos** que quedan. Si armaste el `.py` de reproducción (§5d), nómbralo con su ruta y di qué reproduce (y qué quedó tras el muro del device). Si es muy largo, ofrece volcarlo a un doc.
