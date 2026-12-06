@@ -31,10 +31,13 @@ class CaptureRepo(private val store: SessionStore, private val sessionId: Long, 
         db.list(sessionId, listOfNotNull(method) + names, afterId, limit, exact).map(::row)
 
     /**
-     * Firmas con que se grabaron los ganchos [names], CRUDAS y reales (para recomputar el hash legacy `_<6hex>`: las capturas de
-     * predicado hashearon el descriptor crudo del agente; las puntuales, el real). Solo consulta esos nombres.
+     * Firmas con que se grabaron los ganchos [names] (para recomputar el hash legacy `_<6hex>`): las capturas de predicado (`capp.`)
+     * hashearon el descriptor CRUDO del agente, así que van crudas y reales; las puntuales (`cap.`) hashearon el real: solo el real
+     * (un crudo daría falsos candidatos de otro método). Solo consulta esos nombres.
      */
-    fun recordedSigs(names: Collection<String>): Map<String, Set<String>> = db.sigsByHook(sessionId, names).mapValues { (_, v) -> v + v.map(::realSig) }
+    fun recordedSigs(names: Collection<String>): Map<String, Set<String>> = db.sigsByHook(sessionId, names).mapValues { (n, v) ->
+        if (n.startsWith(CaptureConfig.PREDICATE_PREFIX)) v + v.map(::realSig) else v.map(::realSig).toSet()
+    }
 
     /** Nombres de los ganchos de captura REALMENTE instalados en esta sesión (HOOK_DEF), no los que daría la config de hoy. */
     fun installedHookNames(): List<String> = store.hookDefs(sessionId).values.filter { it.category == CaptureStore.CATEGORY }.map { it.name }

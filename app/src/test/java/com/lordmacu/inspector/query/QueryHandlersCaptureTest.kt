@@ -158,17 +158,36 @@ class QueryHandlersCaptureTest {
         assertTrue(cur in r2.names && cur !in r2.unverified && literal !in r2.names)
     }
 
+    private fun hookWithSig(id: Int, sig: String) = AgentMessage.Hook(
+        1, 1, id, 1, 0, listOf(com.lordmacu.inspector.wire.WireValue.IntV(0), com.lordmacu.inspector.wire.WireValue.IntV(0), com.lordmacu.inspector.wire.WireValue.Str(sig, false)) + CaptureStoreTest.copy("v").let { listOf(com.lordmacu.inspector.wire.WireValue.Bytes(it, false, it.size.toLong())) },
+    )
+
+    // resolver de producción: el descriptor crudo `La/b;` se muestra como `Lcom/x/Real;`
+    private val mapped = object : NameResolver by NameResolver.Raw {
+        override fun cls(sig: String) = if (sig == "La/b;") "com.x.Real" else NameResolver.Raw.cls(sig)
+    }
+
     @Test fun legacyPredicateHookUnderMappingIsFoundByRawDescriptor() {
-        // capp.* legacy: el hash se calculó con el descriptor CRUDO del agente; hoy la firma real es otra
-        val raw = "(La/b;)V"; val real = "(Lcom/x/Real;)V"
-        val legacy = "capp.Token.read_" + CaptureConfig.shortHash("a.Token|read|$raw")
-        val r = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(legacy)) { mapOf(legacy to setOf(raw, real)) }
-        assertTrue(legacy in r.names && legacy in r.unverified)
-        // y el repo devuelve crudas Y reales
-        store.appendBatch(sid, listOf(CaptureStoreTest.def(7, "cap.Z.y_aaaaaa"), CaptureStoreTest.hook(7, CaptureStoreTest.copy("v"), id = 7)))
-        val sigs = CaptureRepo(store, sid, NameResolver.Raw).recordedSigs(listOf("cap.Z.y_aaaaaa"))
-        assertTrue(sigs.getValue("cap.Z.y_aaaaaa").isNotEmpty())
-        assertTrue(CaptureRepo(store, sid, NameResolver.Raw).recordedSigs(emptyList()).isEmpty())
+        val raw = "(La/b;)V"
+        val pred = "capp.Token.read_" + CaptureConfig.shortHash("a.Token|read|$raw")   // el agente dio el descriptor crudo
+        store.appendBatch(sid, listOf(CaptureStoreTest.def(8, pred), hookWithSig(8, raw)))
+        val repo = CaptureRepo(store, sid, mapped)
+        val sigs = repo.recordedSigs(listOf(pred))
+        assertEquals(setOf(raw, "(Lcom/x/Real;)V"), sigs.getValue(pred))  // crudo Y real, por el camino de producción
+        val r = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(pred)) { repo.recordedSigs(it) }
+        assertTrue(pred in r.names && pred in r.unverified)
+        assertTrue(repo.recordedSigs(emptyList()).isEmpty())
+    }
+
+    @Test fun legacyPointHookWithMappedDescriptorDoesNotMatchAnotherMethod() {
+        val raw = "(La/b;)V"
+        // `cap.` puntual: su hash se calculó con el descriptor REAL de otro método; el crudo daría un falso candidato de a.Token.read
+        val point = "cap.Token.read_" + CaptureConfig.shortHash("a.Token|read|$raw")
+        store.appendBatch(sid, listOf(CaptureStoreTest.def(9, point), hookWithSig(9, raw)))
+        val repo = CaptureRepo(store, sid, mapped)
+        assertEquals(setOf("(Lcom/x/Real;)V"), repo.recordedSigs(listOf(point)).getValue(point))
+        val r = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(point)) { repo.recordedSigs(it) }
+        assertTrue(point !in r.names)
     }
 
     @Test fun signatureScanOnlyRunsForLegacyCandidates() {
