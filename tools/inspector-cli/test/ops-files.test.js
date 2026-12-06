@@ -269,3 +269,9 @@ test('containerChecksums: avance por file_size exacto, fin == container_size y c
   const hs = makeContainer([2000, 4000]); hs.writeUInt32LE(0x70, 2000 + 36);
   assert.equal(containerChecksums(hs).ok, false);
 });
+
+test('dexDump: contenedor 041 de varios trozos (> 64 KiB) se verifica en el buffer preasignado', () => inTmp(async () => {
+  const c = makeContainer([40000, 40000]);
+  const r = await dexDump(fakeDevice({ 4096: c }, [hit(4096, 80000, { version: 41 })]).ask, 'a.b', 'out');
+  assert.equal(r.files[0].sha256, sha(c)); assert.equal(r.files[0].checksumOk, true); assert.equal(r.files[0].logicalDexes, 2);
+}));

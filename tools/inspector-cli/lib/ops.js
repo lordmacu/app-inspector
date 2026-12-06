@@ -282,7 +282,7 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
     catch (e) { if (e?.code === 'EEXIST') { skipped.push({ address: d.address, reason: 'exists', path: file }); continue; } throw e; }
     const hash = createHash('sha256');
     let ok = false, head = null, fsize = 0, outcome = null;
-    const kept = []; // 041: los trozos ESCRITOS, para verificar cada DEX lógico sin reabrir el archivo
+    let verify = null; // 041: UN buffer preasignado (container_size) con lo ESCRITO, para verificar cada DEX lógico sin reabrir ni duplicar el pico
     let a = 1, b = 0; // adler32 de lo ESCRITO, de [12, file_size) del primer header
     try {
       const base = BigInt(d.address);
@@ -316,7 +316,7 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
             fsize = head.readUInt32LE(32);
           }
           await writeAll(fd, buf); hash.update(buf);
-          if (d.version >= 41) kept.push(buf);
+          if (d.version >= 41) { verify ??= Buffer.allocUnsafe(d.size); buf.copy(verify, off); }
           for (let i = Math.max(off, 12); i < Math.min(off + len, fsize); i++) { a = (a + buf[i - off]) % 65521; b = (b + a) % 65521; }
           off += len;
         }
@@ -329,7 +329,7 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
     if (outcome) { skipped.push({ address: d.address, ...outcome }); continue; }
     let checksumOk = fsize >= 12 && fsize <= d.size && (((b << 16) | a) >>> 0) === head.readUInt32LE(8); // de los bytes escritos, no del escaneo
     let logicalDexes;
-    if (d.version >= 41) ({ ok: checksumOk, n: logicalDexes } = containerChecksums(Buffer.concat(kept))); // cada DEX lógico del contenedor
+    if (d.version >= 41) ({ ok: checksumOk, n: logicalDexes } = containerChecksums(verify)); // cada DEX lógico del contenedor
     files.push({ path: file, address: d.address, size: d.size, version: d.version, checksumOk, ...(logicalDexes !== undefined ? { logicalDexes } : {}), sha256: hash.digest('hex'), region: d.region });
   }
   return { files, skipped, truncated };
