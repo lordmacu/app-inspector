@@ -25,7 +25,7 @@ function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
     return inflight.get(serial);
   };
   return async (r) => {
-    const serial = await getSerial();
+    const serial = r.serial ?? await getSerial(); // r.serial: un pedido multipaso (dex_dump) fija el dispositivo una vez
     // autónomo: inspectord y la accesibilidad listos antes del primer pedido y de cada launch/reconnect (sin cambios si ya lo están)
     if (!checked.has(serial) || /^(launch|reconnect) /.test(r.line)) {
       checked.add(serial);

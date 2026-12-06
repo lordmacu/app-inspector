@@ -217,6 +217,15 @@ export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = 
   }
 }
 
+/** FileHandle.write puede escribir menos de lo pedido (disco lleno): se repite con el resto o se falla. */
+export async function writeAll(fd, buf) {
+  for (let o = 0; o < buf.length;) {
+    const { bytesWritten } = await fd.write(buf, o, buf.length - o);
+    if (!bytesWritten) throw new InspectorError('dex-dump: escritura sin avance (¿disco lleno?)', 3);
+    o += bytesWritten;
+  }
+}
+
 /**
  * Baja los dex hallados en la memoria de la app a <outDir>/dex-<addrhex>.dex (el cliente hace el bucle de native-read
  * --b64 de 64 KiB; no pisa archivos, sin parcial si falla, sha256 de lo escrito). `list` solo lista. Topes por llamada:
@@ -224,7 +233,8 @@ export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = 
  */
 export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes = 256 << 20 } = {}) {
   if (!list && !outDir) throw new InspectorError('dex-dump necesita --out <directorio> (o list)', 2);
-  const dir = list ? null : safeOutPath(outDir, 'dex-dump --out');
+  // safeOutPath valida el realpath del PADRE: se le pasa un archivo dentro de outDir para que valide outDir mismo (un symlink/junction a fuera se rechaza)
+  const dir = list ? null : path.dirname(safeOutPath(path.join(outDir, 'dex-x.dex'), 'dex-dump --out'));
   const found = [];
   let truncated = false, cur = from;
   for (;;) {
@@ -238,6 +248,7 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
   const files = [], skipped = [];
   if (list) return { files: found.map(({ address, size, version, checksumOk, region }) => ({ address, size, version, checksumOk, region })), skipped, truncated };
   await mkdir(dir, { recursive: true });
+  safeOutPath(path.join(outDir, 'dex-x.dex'), 'dex-dump --out'); // de nuevo ya creado
   let total = 0;
   for (const d of found) {
     if (d.version === 0) { skipped.push({ address: d.address, reason: 'cdex' }); continue; }
@@ -250,16 +261,27 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
     let ok = false, head = null;
     try {
       const base = BigInt(d.address);
+      // native-read exige que el trozo quepa en UN mapping: si uno cruza dos, se parte a la mitad hasta caer en el límite
+      const readRange = async (off, len) => {
+        try {
+          const r = await ask(ops.nativeRead(pkg, '0x' + (base + BigInt(off)).toString(16), len, { b64: true }));
+          const buf = Buffer.from(r.b64 ?? '', 'base64');
+          if (buf.length !== len) throw new InspectorError(`dex-dump: lectura corta en ${d.address}+${off} (${buf.length} de ${len})`, 3);
+          return [buf];
+        } catch (e) {
+          if (len <= 1 || !(e instanceof InspectorError)) throw e;
+          const h = len >> 1;
+          return [...await readRange(off, h), ...await readRange(off + h, len - h)];
+        }
+      };
       for (let off = 0; off < d.size;) {
         const len = Math.min(65536, d.size - off);
-        const r = await ask(ops.nativeRead(pkg, '0x' + (base + BigInt(off)).toString(16), len, { b64: true }));
-        const buf = Buffer.from(r.b64 ?? '', 'base64');
-        if (buf.length !== len) throw new InspectorError(`dex-dump: lectura corta en ${d.address}+${off} (${buf.length} de ${len})`, 3);
+        const buf = Buffer.concat(await readRange(off, len));
         if (off === 0) head = buf;
-        await fd.write(buf); hash.update(buf); off += len;
+        await writeAll(fd, buf); hash.update(buf); off += len;
       }
       // el packer pudo liberar o reescribir la memoria entre el scan y la lectura
-      if (head.toString('latin1', 0, 4) !== 'dex\n' || head.readUInt32LE(32) !== d.size) { skipped.push({ address: d.address, reason: 'changed', changed: true }); continue; }
+      if (head.toString('latin1', 0, 8) !== 'dex\n0' + d.version + '\0' || head.readUInt32LE(32) !== d.size) { skipped.push({ address: d.address, reason: 'changed', changed: true }); continue; }
       ok = true;
     } finally {
       await fd.close();

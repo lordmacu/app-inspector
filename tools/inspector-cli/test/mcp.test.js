@@ -1134,7 +1134,7 @@ test('withGoHint: libgojni/libmg* o go.Seq/refnum añaden hint gomobile; sin Go 
 
 test('inspector_dex_dump: list manda dex-scan; sin outDir ni list es error; baja el dex y la sha cuadra', async () => {
   const c = await connect();
-  const dex = Buffer.alloc(200, 7); dex.write('dex' + String.fromCharCode(10) + '035', 0, 'latin1'); dex.writeUInt32LE(200, 32);
+  const dex = Buffer.alloc(200, 7); dex.write('dex' + String.fromCharCode(10) + '035' + String.fromCharCode(0), 0, 'latin1'); dex.writeUInt32LE(200, 32);
   srv.dyn = (cmd, t) => cmd === 'dex-scan'
     ? JSON.stringify({ truncated: false, nextFrom: '0x0', dex: [{ address: '0x7000', size: 200, version: 35, checksumOk: true, fileBacked: false, region: '[anon:x]' }] })
     : cmd === 'native-read' ? JSON.stringify({ address: t[2], length: 200, b64: dex.toString('base64') }) : undefined;

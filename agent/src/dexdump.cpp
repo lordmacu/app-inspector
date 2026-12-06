@@ -40,15 +40,19 @@ bool covered(const std::vector<MapRegion>& rs, uint64_t addr, uint64_t len) {
   return true;
 }
 
-// Cabecera en `addr` (kHdr bytes ya leidos en h). size/ver por salida; false = no es un dex.
-bool headerOk(const uint8_t* h, uint32_t& size, uint8_t& ver) {
+// Tamano de cabecera por formato: dex 035..040 = 0x70, dex 041 = 0x78 (container), cdex = 0x88.
+size_t headerSizeFor(uint8_t ver) { return ver == 0 ? 0x88 : ver >= 41 ? 0x78 : kHdr; }
+
+// Cabecera en `addr` (kHdr bytes ya leidos en h; el layout de los primeros 0x70 es comun). size/ver/hdr por salida; false = no es un dex.
+bool headerOk(const uint8_t* h, uint32_t& size, uint8_t& ver, size_t& hdr) {
   if (std::memcmp(h, "cdex", 4) == 0) { ver = 0; }
   else if (std::memcmp(h, "dex\n", 4) == 0 && h[4] == '0' && h[5] >= '3' && h[5] <= '4' && h[6] >= '0' && h[6] <= '9' && h[7] == 0) {
     ver = static_cast<uint8_t>((h[4] - '0') * 100 + (h[5] - '0') * 10 + (h[6] - '0'));
     if (ver < 35 || ver > 41) return false;
   } else return false;
   size = le32(h + 32);
-  return le32(h + 36) == kHdr && le32(h + 40) == 0x12345678 && size >= kHdr && size <= kMaxDex &&
+  hdr = headerSizeFor(ver);
+  return le32(h + 36) == hdr && le32(h + 40) == 0x12345678 && size >= hdr && size <= kMaxDex &&
          le32(h + 52) < size && le32(h + 60) < size && le32(h + 100) < size;
 }
 
@@ -113,6 +117,20 @@ void dexScanInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
   uint64_t scanned = 0, t0 = nowMs(), skipUntil = 0, resume = c.addrTo;
   bool truncated = false;
   std::vector<char> buf;
+  // candidato en `a` (region m): true si hay que cortar (truncated ya puesto)
+  auto tryCand = [&](uint64_t a, const MapRegion& m, const void*) -> bool {
+    if (a < skipUntil || isScanSelfHit(a, nullptr, buf.data(), buf.size())) return false;  // dentro del dex anterior / bufer propio
+    uint8_t h[0x88], ver = 0;
+    uint32_t size = 0;
+    size_t hdr = 0;
+    if (!safeRead(a, h, kHdr) || !headerOk(h, size, ver, hdr) || !covered(all, a, size)) return false;
+    if (hdr > kHdr && !safeRead(a + kHdr, h + kHdr, hdr - kHdr)) return false;
+    if (hits.size() >= maxHits) { truncated = true; resume = a; return true; }
+    uint8_t fl = (checksumMatches(a, size, le32(h + 8)) ? 1 : 0) | (!m.path.empty() && m.path[0] == '/' ? 2 : 0);
+    hits.push_back({a, size, ver, fl, m.path.substr(0, 255)});
+    skipUntil = a + size;
+    return false;
+  };
   for (const MapRegion& m : all) {
     if (!c.all && isDiskDuplicate(m.path)) continue;
     for (const AddrRange& r : clipRegions({{m.lo, m.hi}}, c.addrFrom, c.addrTo, 0)) {
@@ -126,22 +144,17 @@ void dexScanInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
         std::vector<size_t> offs = findInBuffer(std::string_view(buf.data(), n), "dex\n0");
         for (size_t o : findInBuffer(std::string_view(buf.data(), n), "cdex0")) offs.push_back(o);
         std::sort(offs.begin(), offs.end());
-        for (size_t off : offs) {
-          uint64_t a = at + off;
-          if (a < skipUntil || isScanSelfHit(a, nullptr, buf.data(), buf.size())) continue;  // dentro del dex anterior / bufer propio
-          uint8_t h[kHdr], ver = 0;
-          uint32_t size = 0;
-          if (!safeRead(a, h, kHdr) || !headerOk(h, size, ver) || !covered(all, a, size)) continue;
-          if (hits.size() >= maxHits) { truncated = true; resume = a; break; }
-          uint8_t fl = (checksumMatches(a, size, le32(h + 8)) ? 1 : 0) | (!m.path.empty() && m.path[0] == '/' ? 2 : 0);
-          hits.push_back({a, size, ver, fl, m.path.substr(0, 255)});
-          skipUntil = a + size;
-        }
+        for (size_t off : offs) if (tryCand(at + off, m, nullptr)) break;
         if (truncated) break;
         if (n == r.hi - at) break;
         at += n - 4;  // solapa 4 bytes: un magic de 5 partido entre trozos
       }
       if (truncated) break;
+      // un magic de 5 bytes que empieza en los ultimos 4 de la region sigue en el mapping contiguo: no cabe en ningun bufer
+      for (uint64_t a = r.hi >= r.lo + 4 ? r.hi - 4 : r.lo; a < r.hi && !truncated; a++) {
+        uint8_t mg[5];
+        if (a >= skipUntil && safeRead(a, mg, 5) && (std::memcmp(mg, "dex\n0", 5) == 0 || std::memcmp(mg, "cdex0", 5) == 0)) tryCand(a, m, nullptr);
+      }
     }
     if (truncated) break;
   }

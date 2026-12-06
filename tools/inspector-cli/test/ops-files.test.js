@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { readToFile, safeOutPath, dexDump } from '../lib/ops.js';
+import { readToFile, safeOutPath, dexDump, writeAll } from '../lib/ops.js';
+import { InspectorError } from '../lib/transport.js';
 
 const inTmp = async (fn) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ops-'));
@@ -47,7 +48,7 @@ test('safeOutPath con cwd en la raíz del disco no duplica el separador', () => 
 const makeDex = (size, fill) => { const b = Buffer.alloc(size, fill); b.write('dex\n035\0', 0, 'latin1'); b.writeUInt32LE(size, 32); return b; };
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 // memoria falsa: {addr(number): Buffer}; dexes = lo que informa el scan; mutate(addr) cambia la memoria tras el scan
-function fakeDevice(mem, hits, { pageSize = 64 } = {}) {
+function fakeDevice(mem, hits, { pageSize = 64, boundary = null } = {}) {
   const scans = [];
   const reads = [];
   const ask = async ({ line }) => {
@@ -63,6 +64,7 @@ function fakeDevice(mem, hits, { pageSize = 64 } = {}) {
     }
     reads.push(line);
     const addr = Number(t[2]); const len = Number(t[3]);
+    if (boundary !== null && addr < boundary && addr + len > boundary) throw new InspectorError('rango no legible: no cae entero en una región', 6); // como native-read
     const base = Object.keys(mem).map(Number).filter((a) => a <= addr && addr < a + mem[a].length)[0];
     return { address: t[2], length: len, b64: mem[base].subarray(addr - base, addr - base + len).toString('base64') };
   };
@@ -131,3 +133,37 @@ test('dexDump: rechaza outDir absoluto o con ..', () => inTmp(async () => {
   await assert.rejects(dexDump(dev.ask, 'a.b', '../fuera'), /se sale/);
   await assert.rejects(dexDump(dev.ask, 'a.b', undefined), /necesita/);
 }));
+
+test('dexDump: rechaza un outDir que es symlink/junction hacia fuera del cwd (y no escribe fuera)', (t) => inTmp(async () => {
+  const fuera = fs.mkdtempSync(path.join(os.tmpdir(), 'fuera-'));
+  try {
+    try { fs.symlinkSync(fuera, 'enlace', 'junction'); } catch (e) { t.skip(`no se pudo crear el symlink: ${e.code}`); return; }
+    const dev = fakeDevice({ 4096: makeDex(100, 1) }, [hit(4096, 100)]);
+    await assert.rejects(dexDump(dev.ask, 'a.b', 'enlace'), /se sale del directorio/);
+    assert.deepEqual(fs.readdirSync(fuera), []);
+  } finally { fs.rmSync(fuera, { recursive: true, force: true }); }
+}));
+
+test('dexDump: un trozo que cruza dos mappings se parte en el límite y el dump sigue', () => inTmp(async () => {
+  const d1 = makeDex(70000, 1);
+  const dev = fakeDevice({ 4096: d1 }, [hit(4096, 70000)], { boundary: 4096 + 30001 });
+  const r = await dexDump(dev.ask, 'a.b', 'out');
+  assert.equal(r.files.length, 1); assert.equal(r.files[0].sha256, sha(d1));
+}));
+
+test('dexDump: si cambian la versión o el NUL del magic tras el scan se borra y se marca changed', () => inTmp(async () => {
+  const bad = makeDex(100, 1); bad.write('dex" + BS + "n036', 0, 'latin1'); // mismo prefijo y tamaño, otra versión
+  const r = await dexDump(fakeDevice({ 4096: bad }, [hit(4096, 100)]).ask, 'a.b', 'out');
+  assert.equal(r.skipped[0].changed, true); assert.equal(fs.existsSync('out/dex-1000.dex'), false);
+  const bad2 = makeDex(100, 1); bad2[7] = 1;
+  const r2 = await dexDump(fakeDevice({ 4096: bad2 }, [hit(4096, 100)]).ask, 'a.b', 'out');
+  assert.equal(r2.skipped[0].changed, true);
+}));
+
+test('writeAll: repite con el resto ante escrituras cortas y falla si no avanza', async () => {
+  const got = [];
+  const fd = { write: async (b, o, n) => { const k = Math.min(3, n); got.push(Buffer.from(b.subarray(o, o + k))); return { bytesWritten: k }; } };
+  await writeAll(fd, Buffer.from('abcdefgh'));
+  assert.equal(Buffer.concat(got).toString(), 'abcdefgh');
+  await assert.rejects(writeAll({ write: async () => ({ bytesWritten: 0 }) }, Buffer.from('x')), /sin avance/);
+});

@@ -23,9 +23,10 @@ uint32_t adler(const uint8_t* p, size_t n) {
 // dex sintetico minimo valido de `size` bytes (cabecera de 0x70 y relleno)
 std::vector<uint8_t> makeDex(uint32_t size, const char* magic = "dex\n035", bool goodSum = true) {
   std::vector<uint8_t> d(size, 0x5A);
-  std::memset(d.data(), 0, 0x70);
+  std::memset(d.data(), 0, 0x88);
   std::memcpy(d.data(), magic, 7);
-  put32(&d[32], size); put32(&d[36], 0x70); put32(&d[40], 0x12345678);
+  const uint32_t hdr = std::memcmp(magic, "cdex", 4) == 0 ? 0x88 : std::memcmp(magic, "dex\n041", 7) == 0 ? 0x78 : 0x70;  // por formato
+  put32(&d[32], size); put32(&d[36], hdr); put32(&d[40], 0x12345678);
   put32(&d[52], size - 8); put32(&d[60], 0x70); put32(&d[100], 0x80);  // map_off, string_ids_off, class_defs_off
   put32(&d[8], adler(d.data() + 12, size - 12) + (goodSum ? 0 : 1));
   return d;
@@ -139,4 +140,26 @@ TEST_CASE("parseReadableMaps / isDiskDuplicate") {
   CHECK_FALSE(isDiskDuplicate("[anon:dalvik-DEX data]"));
   CHECK_FALSE(isDiskDuplicate("/data/data/pkg/files/x.bin"));
   CHECK(isDiskDuplicate("/apex/com.android.art/javalib/core.vdex"));
+}
+
+TEST_CASE("dexScan: cabecera por formato (041 = 0x78, cdex = 0x88) y rechazo de un header_size ajeno") {
+  Map m(1u << 16);
+  auto d41 = makeDex(3000, "dex\n041"), bad = makeDex(3000);
+  put32(&bad[36], 0x78);  // dex 035 con header de 041: no es valido
+  std::memcpy(m.b + 0, d41.data(), 3000);
+  std::memcpy(m.b + 8192, bad.data(), 3000);
+  Res r = run(range(m));
+  REQUIRE(r.hits.size() == 1);
+  CHECK(r.hits[0].addr == m.lo()); CHECK(r.hits[0].ver == 41);
+}
+
+TEST_CASE("dexScan: un dex que empieza en los ultimos 4 bytes de un mapping y sigue en el contiguo se halla") {
+  const size_t pg = 4096;
+  Map m(2 * pg);
+  auto d = makeDex(1000);
+  std::memcpy(m.b + pg - 4, d.data(), d.size());
+  REQUIRE(mprotect(m.b, pg, PROT_READ) == 0);  // otro mapping en maps (r--p vs rw-p)
+  Res r = run(range(m));
+  REQUIRE(r.hits.size() == 1);
+  CHECK(r.hits[0].addr == m.lo() + pg - 4); CHECK((r.hits[0].flags & 1) == 1);
 }

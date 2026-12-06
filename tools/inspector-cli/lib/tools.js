@@ -477,9 +477,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
         all: z.boolean().optional().describe('incluir regiones file-backed de /system, /apex, *.apk, *.oat…'),
         from: z.string().regex(HEX_ADDR).optional().describe('Dirección inicial 0xADDR'),
         to: z.string().regex(HEX_ADDR).optional().describe('Dirección final (exclusiva) 0xADDR') }, RO,
-      (a, ctx) => {
+      async (a, ctx) => {
         if (!a.list && !a.outDir) throw usage('inspector_dex_dump necesita outDir (o list:true)');
-        return dexDump((r) => send(ctx, { ...r, timeoutMs: 120_000 }), a.pkg, a.outDir, { all: a.all, from: a.from, to: a.to, list: a.list });
+        const serial = await ctx.getSerial(); // una vez: si otra petición cambia de dispositivo, el dump sigue en este
+        return dexDump((r) => send(ctx, { ...r, serial, timeoutMs: 120_000 }), a.pkg, a.outDir, { all: a.all, from: a.from, to: a.to, list: a.list });
       }),
     def('inspector_classes', 'Listar clases por interfaz o forma',
       'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns/assignableTo (assignableTo: subclases de una clase o interfaz, p. ej. "android.app.Activity"). inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',
