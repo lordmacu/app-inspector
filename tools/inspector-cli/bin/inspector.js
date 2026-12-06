@@ -7,6 +7,7 @@ import { safeOutPath, writeNew, ops, launchAndWait, readToFile, dexDump, unavail
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
+import { provisionHelperAgent } from '../lib/helperagent.js';
 
 const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'observe', 'watch', 'full', 'off', 'all', 'list']);
 const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to']);
@@ -30,7 +31,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg>: relanza con traza, espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
 
@@ -40,6 +41,7 @@ function plan(cmd, a, rawRest) {
   switch (cmd) {
     case 'apps': return ops.apps();
     case 'launch': need(1, '<pkg> [--trace] [--main] [--native-tls] [--wait [segundos]]'); return ops.launch(pkg, launchOpts(a));
+    case 'analyze': need(1, '<pkg>'); return ops.launch(pkg, { trace: true });
     case 'reconnect': need(2, '<pkg> <pid>'); return ops.reconnect(pkg, Number(rest[0]));
     case 'screen': need(1, '<pkg>'); return ops.screen(pkg);
     case 'ui': need(1, '<pkg>'); return ops.ui(pkg);
@@ -183,6 +185,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
         catch (e) { const u = unavailableOf(e, pr.line); if (u) result[k] = u; else throw e; }
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
+    else if (cmd === 'analyze') result = { ...await launchAndWait((x) => ask(x, serial), pkg, { trace: true }, 30), helper: provisionHelperAgent(), directive: 'Delega en el subagente inspector-experto (SendMessage) para decidir qué herramienta del inspector usar; no tiene contexto del app, solo del inspector.' };
     else if (cmd === 'read' && a.o.out !== undefined) result = await readToFile((x) => ask(x, serial), pkg, a.pos[1], a.o.out, {});
     else if (cmd === 'dex-dump') result = await dexDump((x) => ask(x, serial), pkg, a.o.out, { all: a.flags.has('all'), from: a.o.from, to: a.o.to, list: a.flags.has('list') });
     else result = withSearchHint(r, await ask(r, serial));
