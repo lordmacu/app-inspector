@@ -114,6 +114,7 @@ class QueryHandlersCaptureTest {
         val j = JSONObject(run("captures com.x --method com.x.Sesion.iniciar"))
         assertEquals(2, j.getInt("count"))
         assertEquals(1, JSONObject(run("captures com.x --method com.x.Sesion.iniciar --text tk-2 --limit 1")).getInt("count"))
+        hookRows = hookRows + CaptureHookCounts(3, "cap.Otra.m", 0, 0)  // sin config, el gancho se resuelve por los de la sesión
         assertEquals(1, JSONObject(run("captures com.x --text tk- --method com.x.Otra.m")).getInt("count"))
         assertEquals(3, JSONObject(run("captures com.x")).getInt("count"))
     }
@@ -337,10 +338,7 @@ class QueryHandlersCaptureTest {
 
     @Test fun captureChecksEveryRuntimeTargetOfAnOverloadedMethod() {
         liveOn(); stateOnAdd = 2
-        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:
-    void sign(int) -> b
-    void sign(java.lang.String) -> c
-".reader()))
+        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:\n    void sign(int) -> b\n    void sign(java.lang.String) -> c\n".reader()))
         byQuery = { q -> if (q == "b") AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("La/b;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(I)V")))))
             else AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("Lz/y;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("c", "(Ljava/lang/String;)V"))))) }
         val j = JSONObject(run("capture com.x com.fx.Foo.sign"))
@@ -364,5 +362,28 @@ class QueryHandlersCaptureTest {
         assertTrue(cut.getBoolean("listTruncated")); assertTrue(cut.isNull("scannedTo")); assertTrue(cut.getString("hint").contains("--max"))
         classList = AgentMessage.ClassList(0, true, 9, 77, cls(2, "w/"))
         assertEquals(77, JSONObject(run("capture com.x --declares m --in-app")).getInt("scannedTo"))
+    }
+
+    @Test fun declaresDryRunSingleHugeClassKeepsCursor() {
+        classList = AgentMessage.ClassList(0, true, 9, 55, listOf(ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), (1..200).map { _ -> ClassMember("m", "(I)V") })))
+        val j = JSONObject(run("capture com.x --declares m --in-app --max 1"))
+        assertTrue(j.getBoolean("listTruncated")); assertEquals(55, j.getInt("scannedTo"))  // solo se recorta la cola de la única clase
+    }
+
+    @Test fun captureDefinitiveAbsenceBeatsPartialCandidate() {
+        liveOn(); stateOnAdd = 2
+        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:\n    void sign(int) -> b\n    void sign(java.lang.String) -> c\n".reader()))
+        byQuery = { q -> if (q == "b") AgentMessage.ClassList(0, true, 90, 40, listOf(ClassInfo("Lz/y;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(I)V")))))
+            else AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("Lz/x;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("c", "(Ljava/lang/String;)V"))))) }
+        assertTrue(JSONObject(run("capture com.x com.fx.Foo.sign")).getString("hint").startsWith("a.b no declara c"))
+    }
+
+    @Test fun capturesMethodExcludesHooksOwnedByAnotherConfiguredMethod() {
+        saved += CaptureConfig("com.x.Foo", "m")
+        val other = CaptureConfig("com.y.Foo", "m", "(I)V"); saved += other
+        hookRows = listOf(CaptureHookCounts(1, other.hookName(), 0, 0))
+        store.appendBatch(sid, listOf(CaptureStoreTest.def(1, other.hookName()), CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-1"), id = 1)))
+        assertEquals(0, JSONObject(run("captures com.x --method com.x.Foo.m")).getInt("count"))
+        assertEquals(1, JSONObject(run("captures com.x --method com.y.Foo.m")).getInt("count"))
     }
 }
