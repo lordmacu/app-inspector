@@ -131,7 +131,7 @@ class QueryHandlersCaptureTest {
     }
 
     @Test fun legacySuffixHookIsListedButUnverified() {
-        val legacy = "cap.Sesion.iniciar_2a45bf"
+        val legacy = "cap.Sesion.iniciar_" + CaptureConfig.shortHash("com.x.Sesion|iniciar|*")
         val cur = CaptureConfig("com.x.Sesion", "iniciar").hookName()
         store.appendBatch(sid, listOf(
             CaptureStoreTest.def(1, legacy), CaptureStoreTest.def(2, cur),
@@ -142,6 +142,20 @@ class QueryHandlersCaptureTest {
         assertEquals(2, j.getInt("count"))  // el legacy sigue visible
         assertEquals(listOf(legacy), (0 until j.getJSONArray("unverifiedHooks").length()).map { j.getJSONArray("unverifiedHooks").getString(it) })  // y no verificado; el .h16 sí
         assertEquals(1, JSONObject(run("captures com.x --method com.x.Sesion.iniciar --text tk-old")).getInt("count"))  // la búsqueda también
+    }
+
+    @Test fun legacyDiscoveryMatchesOnlyTheRecomputedHash() {
+        val literal = "cap.Token.read_ffffff"  // método llamado literalmente read_ffffff, grabado pelado en una sesión vieja
+        val real = "cap.Token.read_" + CaptureConfig.shortHash("a.Token|read|()V")
+        assertTrue(CaptureConfig.shortHash("a.Token|read|*") != "ffffff" && CaptureConfig.shortHash("a.Token|read|()V") != "ffffff")
+        val sigs = mapOf(literal to setOf("()V"), real to setOf("()V"))
+        val r = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(literal, real), sigs)
+        assertTrue(literal !in r.names)                      // (a) otro método: ni listado
+        assertTrue(real in r.names && real in r.unverified)  // (b) legacy real: listado pero no verificado
+        // (c) el formato actual sigue verificado
+        val cur = CaptureConfig("a.Token", "read").hookName(); saved += CaptureConfig("a.Token", "read")
+        val r2 = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(literal, real, cur), sigs)
+        assertTrue(cur in r2.names && cur !in r2.unverified && literal !in r2.names)
     }
 
     @Test fun sameMethodInDifferentClassesNeverCrossVerifies() {

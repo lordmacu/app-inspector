@@ -30,6 +30,9 @@ class CaptureRepo(private val store: SessionStore, private val sessionId: Long, 
     fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList(), exact: Boolean = false): List<CaptureRow> =
         db.list(sessionId, listOfNotNull(method) + names, afterId, limit, exact).map(::row)
 
+    /** Firmas REALES con que se grabó cada gancho (para recomputar el hash legacy `_<6hex>` de nombres de sesiones viejas). */
+    fun recordedSigs(): Map<String, Set<String>> = db.sigsByHook(sessionId).mapValues { (_, v) -> v.map(::realSig).toSet() }
+
     /** Nombres de los ganchos de captura REALMENTE instalados en esta sesión (HOOK_DEF), no los que daría la config de hoy. */
     fun installedHookNames(): List<String> = store.hookDefs(sessionId).values.filter { it.category == CaptureStore.CATEGORY }.map { it.name }
 

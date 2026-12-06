@@ -542,7 +542,7 @@ open class QueryHandlers(
      * ya sin config tras `--clear`) no dice a qué clase pertenece: se lista pero va en [HookResolution.unverified] y quien compare debe
      * tratarlo como ambiguo. (Guardar la clase declarante al instalar queda como mejora futura.)
      */
-    fun resolveCaptureHooks(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList()): HookResolution {
+    fun resolveCaptureHooks(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList(), installedSigs: Map<String, Set<String>> = emptyMap()): HookResolution {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
         val host = captureHost()
         val plans = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
@@ -554,9 +554,17 @@ open class QueryHandlers(
         // para otra clase tras limpiar): es SIEMPRE no verificable. Solo un nombre con sufijo que casa el plan de la clase es verificado.
         fun bare(n: String) = !CaptureConfig.SUFFIX.containsMatchIn(n)
         if (installed.isEmpty()) { val n = planned.ifEmpty { base }; return HookResolution(n, n.filter(::bare).toSet()) }
-        val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(\\.h[0-9a-f]{16}|_[0-9a-f]{6})?$")  // `.h<16hex>` actual; `_<6hex>` legacy: se descubre pero no prueba la clase
+        val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(\\.h[0-9a-f]{16})?$")
+        // `_<6hex>` legacy: solo si el 6hex es el hash viejo (shortHash de clase|método|firma) de ESTE método para alguna firma conocida;
+        // otro 6hex es el nombre literal de otro método (p. ej. `read_2a45bf`). Se descubre pero no prueba la clase (va a unverified).
+        val legacyRx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")_([0-9a-f]{6})$")
+        val cfgSigs = plans.filter { it.first.realClass == cls && it.first.realMethod == m }.mapNotNull { it.first.realSig }
+        fun legacyOf(n: String): Boolean {
+            val h = legacyRx.matchEntire(n)?.groupValues?.get(2) ?: return false
+            return (listOf("*") + cfgSigs + installedSigs[n].orEmpty()).any { CaptureConfig.shortHash("$cls|$m|$it") == h }
+        }
         val ofOthers = namesOf(plans.filter { (c, _) -> c.realClass != cls && rx.matches(c.hookName()) }).toSet()
-        val inst = installed.filter { rx.matches(it) && it !in ofOthers }
+        val inst = installed.filter { (rx.matches(it) || legacyOf(it)) && it !in ofOthers }
         val names = (planned + inst).distinct().ifEmpty { base }
         val unverified = names.filter { bare(it) || (it !in planned) }.toSet()
         return HookResolution(names, unverified)
@@ -964,7 +972,7 @@ open class QueryHandlers(
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             val installed = if (req.method != null) repo.installedHookNames() else emptyList()
-            val res = req.method?.let { resolveCaptureHooks(req.pkg, sid, it, installed) }
+            val res = req.method?.let { resolveCaptureHooks(req.pkg, sid, it, installed, if (installed.isEmpty()) emptyMap() else repo.recordedSigs()) }
             val names = res?.names.orEmpty()
             val exact = installed.isNotEmpty()  // con ganchos instalados conocidos el filtro es por nombre exacto, sin prefijo
             val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names, exact) else repo.list(null, req.after, req.limit, names, exact)
