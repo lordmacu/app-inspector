@@ -137,3 +137,44 @@ TEST_CASE("clipHit: un hit enorme se recorta y lo quitado queda declarado") {
   CHECK_FALSE(clipHit(small, 12 * 1024));
   CHECK(small.anns.empty());
 }
+
+TEST_CASE("clipHit: los marcadores no impiden quitar anotaciones y se conservan") {
+  ClassHit h;
+  h.sig = "La;";
+  h.super = "Lb;";
+  for (int i = 0; i < 20; i++) h.methods.push_back({"m" + std::to_string(i), "()V"});
+  for (int i = 0; i < 60; i++) h.anns.push_back({1, "m()V", std::string(250, 'x')});
+  h.anns.push_back({4, "", "40 anotaciones mas omitidas"});
+  h.anns.push_back({5, "", "plazo agotado"});
+  const size_t methodsBefore = h.methods.size();
+  CHECK(clipHit(h, 8 * 1024));
+  CHECK(hitBytes(h) <= 8 * 1024);
+  CHECK(h.methods.size() == methodsBefore);  // las firmas de metodo se salvan quitando anotaciones
+  int k4 = 0, k5 = 0, ordinary = 0;
+  for (const AnnHit& a : h.anns) (a.kind == 4 ? k4 : a.kind == 5 ? k5 : ordinary)++;
+  CHECK(k5 == 1);
+  CHECK(k4 == 2);  // el original + el de este recorte
+  CHECK(ordinary < 60);
+}
+
+TEST_CASE("clipHit: miles de metodos e interfaces, sin reescanear en cada expulsion") {
+  ClassHit h;
+  h.sig = "La;";
+  h.super = "Lb;";
+  for (int i = 0; i < 30000; i++) h.methods.push_back({"metodo" + std::to_string(i), "(Ljava/lang/String;)V"});
+  for (int i = 0; i < 30000; i++) h.interfaces.push_back("Lcom/x/I" + std::to_string(i) + ";");
+  CHECK(clipHit(h, 12 * 1024));  // con O(n^2) esto tardaria minutos
+  CHECK(hitBytes(h) <= 12 * 1024);
+}
+
+TEST_CASE("clipHit: si los campos fijos no caben, diagnostico acotado") {
+  ClassHit h;
+  h.sig = "L" + std::string(20000, 'a') + ";";
+  h.super = "L" + std::string(20000, 'b') + ";";
+  h.methods.push_back({"m", "()V"});
+  CHECK(clipHit(h, 12 * 1024));
+  CHECK(hitBytes(h) <= 12 * 1024);
+  CHECK(h.methods.empty());
+  REQUIRE_FALSE(h.anns.empty());
+  CHECK(h.anns.back().kind == 4);
+}

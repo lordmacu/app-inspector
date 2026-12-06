@@ -51,6 +51,14 @@ class NativeMemTest {
         assertTrue(NativeMem.classesJson(9, r).contains("\"kind\":\"omitted\",\"text\":\"5 anotaciones mas omitidas\""))
     }
 
+    @Test fun classesJsonIncompleteScanIsDistinctKind() {
+        val r = com.lordmacu.inspector.wire.AgentMessage.ClassList(
+            0, true, 0, 9, listOf(com.lordmacu.inspector.wire.ClassInfo("Lc/a;", "", emptyList(), emptyList())),
+            listOf(com.lordmacu.inspector.wire.ClassAnn(0, 5, "", "plazo agotado")),
+        )
+        assertTrue(NativeMem.classesJson(9, r).contains("\"kind\":\"incomplete\""))
+    }
+
     @Test fun classesJsonAnnotatedAlwaysCarriesTheInitializationNote() {
         val r = com.lordmacu.inspector.wire.AgentMessage.ClassList(0, false, 0, 9, emptyList())
         assertTrue(NativeMem.classesJson(9, r, true).contains("\"note\":\"Lectura por reflexion"))

@@ -32,12 +32,31 @@ size_t annBytes(const AnnHit& a) { return jsonLen(a.member) + jsonLen(a.text) + 
 // Recorta h (primero anotaciones, luego métodos, luego interfaces, de atrás hacia delante) hasta que hitBytes(h) <= max; lo quitado
 // se declara en una entrada kind 4 ("omitted") para que nada desaparezca en silencio. Devuelve true si recortó.
 bool clipHit(ClassHit& h, size_t max) {
-  const size_t reserve = 220;  // la propia entrada kind 4
-  if (hitBytes(h) <= max) return false;
+  size_t total = hitBytes(h);  // una sola vez: cada entrada quitada resta su contribucion (O(n), no O(n^2))
+  if (total <= max) return false;
+  // Los marcadores (kind >= 4: omitted/incomplete) se apartan mientras se recortan las anotaciones ordinarias y se restauran despues.
+  std::vector<AnnHit> markers;
+  std::vector<AnnHit> ordinary;
+  for (AnnHit& a : h.anns) (a.kind >= 4 ? markers : ordinary).push_back(std::move(a));
+  h.anns = std::move(ordinary);
+  size_t markerBytes = 0;
+  for (const AnnHit& m : markers) markerBytes += annBytes(m);
+  total -= markerBytes;
+  const size_t reserve = 260 + markerBytes;  // la entrada nueva + los marcadores restaurados
+  const size_t fixed = jsonLen(h.sig) + jsonLen(h.super) + 54;
   size_t dropA = 0, dropM = 0, dropI = 0;
-  while (hitBytes(h) + reserve > max && !h.anns.empty() && h.anns.back().kind != 4) { h.anns.pop_back(); dropA++; }
-  while (hitBytes(h) + reserve > max && !h.methods.empty()) { h.methods.pop_back(); dropM++; }
-  while (hitBytes(h) + reserve > max && !h.interfaces.empty()) { h.interfaces.pop_back(); dropI++; }
+  if (fixed + reserve > max) {  // los campos fijos solos no caben: diagnostico acotado que aun asi avanza el cursor
+    dropA = h.anns.size(); dropM = h.methods.size(); dropI = h.interfaces.size();
+    h.anns.clear(); h.methods.clear(); h.interfaces.clear();
+    h.sig = clipText(h.sig, 512);
+    h.super = clipText(h.super, 512);
+    markers.clear();
+  } else {
+    while (total + reserve > max && !h.anns.empty()) { total -= annBytes(h.anns.back()); h.anns.pop_back(); dropA++; }
+    while (total + reserve > max && !h.methods.empty()) { total -= jsonLen(h.methods.back().first) + jsonLen(h.methods.back().second) + 22; h.methods.pop_back(); dropM++; }
+    while (total + reserve > max && !h.interfaces.empty()) { total -= jsonLen(h.interfaces.back()) + 3; h.interfaces.pop_back(); dropI++; }
+  }
+  for (AnnHit& m : markers) h.anns.push_back(std::move(m));
   h.anns.push_back({4, "", "entrada recortada por tamano de respuesta: " + std::to_string(dropA) + " anotaciones, " + std::to_string(dropM) +
                                " metodos y " + std::to_string(dropI) + " interfaces omitidos"});
   return true;
@@ -353,6 +372,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
       break;
     }
     bool partialClass = false;
+    bool confirmed = !annotated;  // solo en modo anotado puede haber un hit que no sea coincidencia (escaneo incompleto)
 
     bool skip = false;
     if (spec.inApp) {
@@ -381,11 +401,14 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
             break;
           }
           // La clase sola agota el plazo: reintentarla no avanzaria nunca. Se entrega incompleta, marcada, y el cursor la pasa de largo.
-          anns.push_back({4, "", "plazo de 15 s agotado: anotaciones de esta clase incompletas"});
+          confirmed = !anns.empty();  // coincidencias YA confirmadas antes de agotar el plazo (el marcador no cuenta como una)
+          anns.push_back({5, "", "plazo de 15 s agotado: escaneo de esta clase incompleto (puede haber mas anotaciones, o ninguna)"});
           partialClass = true;
+        } else {
+          confirmed = !anns.empty();
         }
         worked++;
-        keep = !anns.empty();
+        keep = confirmed || partialClass;
       } else if (spec.mode != MODE_RETURNS)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {
@@ -394,7 +417,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
       }
     }
     if (keep) {
-      total++;
+      if (confirmed) total++;  // un hit solo de diagnostico (kind 5 sin anotaciones confirmadas) no es una coincidencia
       if (annotated) {  // pagina = prefijo contiguo: en cuanto una coincidencia no cabe, se para (sin contar mas ni coger otra mas chica)
         ClassHit h;
         h.sig = sigOf(ti, k);
