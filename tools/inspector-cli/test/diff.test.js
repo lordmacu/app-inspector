@@ -112,6 +112,15 @@ test('INVARIANTE: ganchos no verificables por el servidor nunca se adjudican; se
     list: async ({ after }) => ({ captures: rows.filter((x) => x.id > after).slice(0, 1), next: null, unverifiedHooks: ['cap.Token.read_bbbbbb'] }) }), /no se puede verificar/);
 });
 
+test('un rango con solo filas de un gancho no verificable y sin par completo da error de propiedad, no 0 llamadas OK', async () => {
+  const rows = [{ ...row(2, 1, 'return'), method: 'cap.Token.read', sig: '(S)S' }]; // --after dejó solo un return
+  const list = async () => ({ captures: rows, next: null, unverifiedHooks: ['cap.Token.read'] });
+  await assert.rejects(diffCaptures({ list, get: async () => ({}), method: 'b.Token.read' }), /no se puede verificar/);
+  // sin marca de no verificable, el mismo rango sí es un diff vacío normal
+  const ok = await diffCaptures({ list: async () => ({ captures: rows, next: null }), get: async () => ({}), method: 'b.Token.read' });
+  assert.equal(ok.calls, 0);
+});
+
 test('la paginación usa el mismo grupo (firma + gancho) que la selección', async () => {
   const mk = (base, hook) => [row(base, 1, 'entry'), row(base + 1, 1, 'return')].map((r) => ({ ...r, method: hook, sig: '(S)S' }));
   const p1 = [...mk(1, 'cap.T.m'), ...mk(3, 'cap.T.m'), ...mk(5, 'cap.T.m_aaaaaa'), ...mk(7, 'cap.T.m_aaaaaa')];

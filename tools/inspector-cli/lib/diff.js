@@ -170,7 +170,8 @@ export async function diffCaptures({ list, get, method, after = 0, limit = 8, id
     }
   }
   const { pairs: all, unpaired } = pairCalls(rows);
-  const bad = new Set(all.filter((p) => unverified.has(p.entry.method)).map((p) => p.entry.method));
+  // los no verificables se recogen de las FILAS listadas, antes de emparejar: un rango sin par completo tampoco es un «0 llamadas» silencioso
+  const bad = new Set(rows.filter((r) => unverified.has(r.method)).map((r) => r.method));
   const pairs = all.filter((p) => !unverified.has(p.entry.method));
   if (!pairs.length && bad.size) throw notVerifiable(method, bad);
   const byGroup = new Map();

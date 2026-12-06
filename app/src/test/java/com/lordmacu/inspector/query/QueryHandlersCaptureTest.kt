@@ -113,6 +113,20 @@ class QueryHandlersCaptureTest {
         assertTrue(plannedA.unverified.isEmpty() && aPlanned in plannedA.names)
     }
 
+    @Test fun bareHookNameIsNeverVerifiedEvenIfTodaysPlanReusesIt() {
+        // a.Token.read grabó cap.Token.read; se limpia y se arma solo b.Token.read: el plan reusa el nombre pelado, pero no es de b
+        saved += CaptureConfig("b.Token", "read")
+        val r = handlers.resolveCaptureHooks("com.x", sid, "b.Token.read", listOf("cap.Token.read"))
+        assertTrue("cap.Token.read" in r.names && "cap.Token.read" in r.unverified)
+        // sin ganchos instalados conocidos, el pelado planeado tampoco se da por verificado
+        assertEquals(setOf("cap.Token.read"), handlers.resolveCaptureHooks("com.x", sid, "b.Token.read").unverified)
+        // con sufijo-hash que casa el plan de la clase: verificado
+        saved += CaptureConfig("a.Token", "read")
+        val planned = handlers.captureHookNames("com.x", sid, "b.Token.read").single()
+        assertTrue(planned.matches(Regex(".*_[0-9a-f]{6}")))
+        assertTrue(handlers.resolveCaptureHooks("com.x", sid, "b.Token.read", listOf(planned)).unverified.isEmpty())
+    }
+
     @Test fun newHookIsSentLiveAndReportedActive() {
         liveOn()
         val j = JSONObject(run("capture com.x com.x.Sesion.iniciar"))
