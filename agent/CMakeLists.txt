@@ -7,7 +7,8 @@ add_library(inspector SHARED src/agent.cpp src/sig.cpp src/filter.cpp src/wire.c
   src/emitter.cpp src/server.cpp src/dexscan.cpp src/hooktable.cpp src/hooks.cpp src/events.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/nativescan.cpp src/nativemem.cpp src/nativeops.cpp src/dexdump.cpp src/memwire.cpp src/statewire.cpp src/statecore.cpp src/statewatch.cpp src/statenative.cpp src/statenativecore.cpp src/ivwire.cpp src/apiwire.cpp src/classfind.cpp src/ivnet.cpp src/netcore.cpp src/urlpattern.cpp src/httpsniff.cpp src/netserve.cpp
   src/classreg.cpp src/heapcore.cpp src/handles.cpp src/heap.cpp src/memthread.cpp src/alloc.cpp src/textscan.cpp src/layoutcache.cpp src/objcopy_jni.cpp
   src/apimethods.cpp src/argcheck.cpp src/apicall.cpp src/mainrun.cpp src/bpmux.cpp src/ivcond.cpp src/ivvalue.cpp src/ivrules.cpp src/ivstate.cpp src/steps.cpp src/park.cpp src/ivbreak.cpp src/sslhook.cpp src/sslpreview.cpp src/elfsym.cpp src/elfgot.cpp src/memcap.cpp src/memcapfilter.cpp src/nettls.cpp src/nettlsemit.cpp src/nativehook.cpp src/nativehookspec.cpp src/nativehookhw_spec.cpp src/nativehookhw.cpp src/apiclasses.cpp src/golang_symtab.cpp)
-target_sources(inspector PRIVATE src/capstack.cpp)target_include_directories(inspector PRIVATE include src)
+target_sources(inspector PRIVATE src/capstack.cpp)
+target_include_directories(inspector PRIVATE include src)
 # Inline-hook Dobby vendorizado, enlazado estatico: el agente sigue siendo UN solo .so.
 set(DOBBY_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
 set(DOBBY_BUILD_TEST OFF CACHE BOOL "" FORCE)
@@ -36,7 +37,8 @@ if(INSPECTOR_TESTS)
     src/dexscan.cpp src/hooktable.cpp src/budget.cpp src/hookspec.cpp src/launchcfg.cpp src/nativescan.cpp src/nativemem.cpp src/memwire.cpp src/statewire.cpp src/statecore.cpp src/statenativecore.cpp src/handles.cpp src/classreg.cpp src/heapcore.cpp src/alloc.cpp src/textscan.cpp src/layoutcache.cpp src/nativehookspec.cpp src/nativehookhw_spec.cpp
     src/ivwire.cpp src/ivcond.cpp src/urlpattern.cpp src/httpsniff.cpp src/netserve.cpp src/netcore.cpp src/steps.cpp src/park.cpp src/apiwire.cpp src/classfind.cpp
     src/argcheck.cpp src/apimethods.cpp src/bpmux.cpp src/ivstate.cpp src/ivvalue.cpp src/sslpreview.cpp src/elfsym.cpp src/nettls.cpp src/memcapfilter.cpp src/elfgot.cpp src/nativeops.cpp src/dexdump.cpp src/apiclasses.cpp src/golang_symtab.cpp)
-  target_sources(agent_tests PRIVATE test/capstack_test.cpp src/capstack.cpp)  target_include_directories(agent_tests PRIVATE src include third_party)
+  target_sources(agent_tests PRIVATE test/capstack_test.cpp src/capstack.cpp)
+  target_include_directories(agent_tests PRIVATE src include third_party)
   target_link_libraries(agent_tests log)
   target_compile_definitions(agent_tests PRIVATE INSPECTOR_TESTING=1)
 endif()

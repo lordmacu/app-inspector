@@ -127,6 +127,9 @@ test('inspector_classes arma classes por interfaz o por retorno JNI y exige exac
   assert.equal(await last({ implements: 'okhttp3.Interceptor' }), `classes ${PKG} --implements okhttp3.Interceptor --max 100`); // sin max, 100 por defecto: una página de 500 no cabe en 24 KB
   assert.equal(await last({ returns: '[B', inApp: true, from: 5, max: 50 }), `classes ${PKG} --returns [B --in-app --from 5 --max 50`);
   assert.equal(await last({ assignableTo: 'android.app.Activity', inApp: true }), `classes ${PKG} --assignable-to android.app.Activity --in-app --max 100`);
+  assert.equal(await last({ annotated: 'retrofit2.http.', inApp: true }), `classes ${PKG} --annotated retrofit2.http. --in-app --max 100`);
+  assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, annotated: 'Firma' } })).isError);                // annotated sin inApp
+  assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, annotated: 'Firma', returns: '[B', inApp: true } })).isError); // annotated + returns
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, assignableTo: 'a.B', implements: 'a.C' } })).isError); // assignableTo + implements
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG } })).isError);                                  // ni implements ni returns
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B', returns: '[B' } })).isError); // los dos a la vez

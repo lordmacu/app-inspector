@@ -88,7 +88,8 @@ class CommandsTest {
         assertArrayEquals(hex("13000000 a4 01000000 01 01 00000000 c800 02000000 5b42"), Commands.classes(1, 1, "[B", true, 0, 200))
         assertArrayEquals(hex("13000000 a4 01000000 02 01 00000000 c800 02000000 5b42"), Commands.classes(1, 2, "[B", true, 0, 200))  // modo asignable
         assertArrayEquals(hex("13000000 a4 01000000 03 01 00000000 c800 02000000 5b42"), Commands.classes(1, 3, "[B", true, 0, 200))  // modo declara
-        assertThrows(IllegalArgumentException::class.java) { Commands.classes(1, 4, "x", false, 0, 200) }  // mode fuera de rango
+        assertArrayEquals(hex("13000000 a4 01000000 04 01 00000000 c800 02000000 5b42"), Commands.classes(1, 4, "[B", true, 0, 200))  // modo anotado
+        assertThrows(IllegalArgumentException::class.java) { Commands.classes(1, 5, "x", false, 0, 200) }  // mode fuera de rango
         assertThrows(IllegalArgumentException::class.java) { Commands.classes(1, 0, "x", false, 0, 600) }  // limit fuera de rango
     }
 

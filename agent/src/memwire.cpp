@@ -76,7 +76,7 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     case CMD_CLASSES: {  // mode (0 interfaz, 1 retorno, 2 asignable a clase o interfaz, 3 declara el metodo), inApp, from, limit, query (nombre de interfaz o retorno JNI)
       uint8_t mode = 0, inApp = 0;
       uint16_t lim = 0;
-      ok = r.u8(mode) && r.u8(inApp) && r.u32(out.from) && r.u16(lim) && r.str(out.classSig, kMaxSig) && mode <= 3;
+      ok = r.u8(mode) && r.u8(inApp) && r.u32(out.from) && r.u16(lim) && r.str(out.classSig, kMaxSig) && mode <= 4;
       out.mode = mode;
       out.all = inApp;
       out.max = lim;

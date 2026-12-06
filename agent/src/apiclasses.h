@@ -1,6 +1,7 @@
 #pragma once
 #include <jni.h>
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,6 +19,33 @@ constexpr int ACC_UNARMABLE = ACC_NATIVE | ACC_ABSTRACT | ACC_BRIDGE | ACC_SYNTH
 // Modos de enumeración de clases.
 enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2, MODE_DECLARES = 3 };
 
+// Modo 4 (CAP_CLASSES_ANNOTATIONS): clases del loader de la app con alguna anotación (clase/método/campo/parámetro) cuyo tipo
+// contiene el filtro (spec.name; "*" = cualquiera). Por reflexión JNI: solo ve retención RUNTIME; ART resuelve los valores de las anotaciones de TODAS las clases al leerlas (un enum/Class inicializa su tipo: corre su <clinit>; verificado en e2e).
+// La página es un prefijo contiguo y se corta en la primera coincidencia que no cabe (total = coincidencias hasta ahí, no hasta el final).
+constexpr int MODE_ANNOTATED = 4;
+
+// Una anotación que casó: kind 0 clase, 1 método, 2 campo, 3 parámetro; member según annMember; text = toString recortado.
+struct AnnHit {
+  uint8_t kind;
+  std::string member;
+  std::string text;
+};
+
+// Tipo de anotación en su toString ("@pkg.Tipo(valores)" -> "pkg.Tipo"); "" si no empieza por '@'.
+std::string annType(const std::string& text);
+// true si el tipo de la anotación contiene filter ("*" = cualquiera). Solo el nombre del tipo, no los valores.
+bool annMatches(const std::string& text, const std::string& filter);
+// Recorta a max bytes sin partir un carácter UTF-8.
+std::string clipText(const std::string& s, size_t max = 256);
+// "" (clase) | "nombre(sig)" (método; sig = descriptor completo) | "nombre:tipo" (campo) | "nombre(sig)#i" (parámetro i).
+std::string annMember(int kind, const std::string& name, const std::string& sig, int idx);
+
+// Largo del JSON escapado de s (peor caso) y de una anotación serializada; presupuesto de página sobre lo serializado.
+size_t jsonLen(const std::string& s);
+size_t annBytes(const AnnHit& a);
+// Cursor (--from) al vencer el plazo: conserva el de la primera coincidencia omitida por tamaño si ya la hubo.
+int timeoutCursor(bool alreadyTruncated, int scannedTo, int i);
+
 // Qué enumerar: un modo, un ámbito, una ventana de paginación por índice de clase.
 struct ClassSpec {
   int mode = MODE_IMPLEMENTS;
@@ -34,7 +62,17 @@ struct ClassHit {
   std::string super;
   std::vector<std::string> interfaces;
   std::vector<std::pair<std::string, std::string>> methods;  // {nombre, descriptor}
+  std::vector<AnnHit> anns;                                   // solo en MODE_ANNOTATED
 };
+
+
+// Aviso kind 6 de fallos de reflexion en una clase, y si la clase se devuelve (confirmada, incompleta por plazo o con fallos).
+AnnHit reflectErrorMarker(int n);
+bool annKeep(bool confirmed, bool partial, int reflectErrors);
+// Recorta un hit hasta hitBytes <= max declarando lo quitado en una entrada kind 4; true si recortó.
+bool clipHit(ClassHit& h, size_t max);
+// Modo anotado: ¿entra el hit en la página? La primera siempre; luego solo si cabe entera (la página es un prefijo contiguo).
+bool admitAnnotated(size_t bytes, size_t hitBytesFull, bool pageEmpty, size_t budget);
 
 // Tamaño estimado del JSON de un hit (para el presupuesto de la página).
 size_t hitBytes(const ClassHit& h);

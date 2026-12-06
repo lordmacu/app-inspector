@@ -59,8 +59,8 @@ sealed interface QueryRequest {
     data class DexScan(val pkg: String, val all: Boolean, val from: Long, val to: Long, val max: Int) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0) : MemoryQuery
-    /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz), [declares] (nombre de método exacto) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
-    data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int, val assignableTo: String? = null, val declares: String? = null) : MemoryQuery
+    /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz), [declares] (nombre de método exacto), [annotated] (tipo de anotación o *, exige inApp) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
+    data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int, val assignableTo: String? = null, val declares: String? = null, val annotated: String? = null) : MemoryQuery
     /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
     data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String, val hw: Boolean = false, val all: Boolean = false) : MemoryQuery
     /** [id] = ranura 0..7, o -1 = todos. */
@@ -309,15 +309,15 @@ object QueryProtocol {
             }
         }
         // classes <pkg> (--implements <interfaz> | --returns <retorno JNI, p. ej. [B>) [--in-app] [--from n] [--max n]
-        "classes" -> opts(p, 2, setOf("--implements", "--returns", "--assignable-to", "--declares", "--from", "--max"), setOf("--in-app"))?.let { o ->
-            val impl = o["--implements"]; val ret = o["--returns"]; val asg = o["--assignable-to"]; val dec = o["--declares"]
+        "classes" -> opts(p, 2, setOf("--implements", "--returns", "--assignable-to", "--declares", "--annotated", "--from", "--max"), setOf("--in-app"))?.let { o ->
+            val impl = o["--implements"]; val ret = o["--returns"]; val asg = o["--assignable-to"]; val dec = o["--declares"]; val ann = o["--annotated"]
             val from = num(o["--from"], 0, 0, 1_000_000)
             val max = num(o["--max"], 200, 1, 500)
             when {
                 from == null || max == null -> null
-                listOfNotNull(impl, ret, asg, dec).size != 1 -> QueryRequest.Invalid("Da exactamente uno: --implements <interfaz>, --assignable-to <clase o interfaz>, --declares <método> o --returns <retorno JNI, p. ej. [B>")
+                listOfNotNull(impl, ret, asg, dec, ann).size != 1 -> QueryRequest.Invalid("Da exactamente uno: --implements <interfaz>, --assignable-to <clase o interfaz>, --declares <método>, --annotated <tipo de anotación o *> (con --in-app) o --returns <retorno JNI, p. ej. [B>")
                 dec != null && !METHOD_NAME.matches(dec) -> QueryRequest.Invalid("--declares es un nombre de método exacto (letras, dígitos, _ y $; sin '.', ';' ni <init>)")
-                else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max, asg, dec)
+                else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max, asg, dec, ann)
             }
         }
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
