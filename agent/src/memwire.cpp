@@ -82,6 +82,14 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
       out.max = lim;
       break;
     }
+    case CMD_DEX_SCAN: {  // max = tope de dex (1..64), all = flags bit0, addrFrom/addrTo
+      uint16_t m = 0;
+      uint8_t fl = 0;
+      ok = r.u16(m) && r.u8(fl) && r.u64(out.addrFrom) && r.u64(out.addrTo) && m >= 1 && m <= 64;
+      out.max = m;
+      out.all = fl & 1;
+      break;
+    }
     case CMD_PIN: ok = r.u8(out.flags) && r.u64(out.handle) && out.flags >= 1 && out.flags <= 3 && (out.flags == 3 || out.handle != 0); break;
     default: break;
   }

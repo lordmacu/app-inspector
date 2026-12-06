@@ -100,6 +100,11 @@ constexpr uint32_t CAP_STATE = 256, CAP_STATE_CMDS = 512, CAP_STATE_FW = 1024, C
 constexpr uint32_t CAP_CLASSES_ASSIGNABLE = 4096;
 constexpr uint32_t CAP_NATIVE_FIND_RANGE = 8192;  // NATIVE_FIND acepta la cola from/to/after (un agente viejo cierra la conexion si la recibe)
 constexpr uint32_t CAP_NHOOK_INSN = 262144;  // NATIVE_HOOK_SET acepta loc "insn:FAMILIA" (localizar por patron de instrucciones ARMv8)
+// DEX_SCAN (0xA5): busca dex en memoria por magic + cabecera valida. u32 reqId, u16 max (1..64), u8 flags (bit0 all), u64 from, u64 to (0 = sin limite).
+// Respuesta MSG_DEX_HITS: u32 reqId, u8 truncated, u64 scanned, u64 nextFrom, u16 n, (u64 addr, u32 size, u8 ver, u8 flags[bit0 checksumOk, bit1 fileBacked], str region) x n.
+constexpr uint8_t CMD_DEX_SCAN = 0xA5;
+constexpr uint8_t MSG_DEX_HITS = 0x1E;
+constexpr uint32_t CAP_DEX_SCAN = 65536;
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
 constexpr uint8_t ST_AMBIGUOUS = 10, ST_EXCEPTION = 11, ST_TIMEOUT = 12;
 

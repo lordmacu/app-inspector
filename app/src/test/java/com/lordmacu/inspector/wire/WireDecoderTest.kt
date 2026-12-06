@@ -387,6 +387,16 @@ class WireDecoderTest {
         assertEquals(0x7000L, h.hits[0].address); assertEquals(2, h.hits[0].patOff); assertArrayEquals(byteArrayOf(1, 2, 3, 4), h.hits[0].ctx)
     }
 
+    @Test fun dexHits() {
+        val none = WireDecoder.decode(B().u8(0x1E).u32(7).u8(0).u64(4096).u64(0x9000).u16(0).bytes()) as AgentMessage.DexHits
+        assertEquals(7, none.reqId); assertFalse(none.truncated); assertEquals(4096L, none.scanned); assertEquals(0x9000L, none.nextFrom); assertTrue(none.hits.isEmpty())
+        val two = WireDecoder.decode(B().u8(0x1E).u32(7).u8(1).u64(1).u64(0x500).u16(2)
+            .u64(0x1000).u32(5000).u8(35).u8(3).str("[anon:dalvik-DEX data]").u64(0x8000).u32(70000).u8(39).u8(0).str("").bytes()) as AgentMessage.DexHits
+        assertTrue(two.truncated); assertEquals(2, two.hits.size)
+        assertEquals(DexHit(0x1000, 5000, 35, 3, "[anon:dalvik-DEX data]"), two.hits[0])
+        assertEquals(DexHit(0x8000, 70000, 39, 0, ""), two.hits[1])
+    }
+
     @Test fun nativeHitsScannedToTail() {
         val h = WireDecoder.decode(B().u8(0x1A).u32(7).u8(1).u64(4096).u16(0).u64(0x7123).bytes()) as AgentMessage.NativeHits
         assertEquals(0x7123L, h.scannedTo)

@@ -56,6 +56,12 @@ object Commands {
             if (from == 0L && to == 0L && after == 0L) ByteArray(0) else le(24) { putLong(from); putLong(to); putLong(after) })
     }
 
+    /** DEX_SCAN (0xA5): busca dex en memoria; [max] 1..64; [all] incluye lo file-backed del sistema/apk; [from]/[to] acotan el rango (to 0 = sin límite). */
+    fun dexScan(reqId: Int, max: Int, all: Boolean, from: Long, to: Long): ByteArray {
+        require(max in 1..64) { "max fuera de rango: $max" }
+        return mem(0xA5, reqId, le(2) { putShort(max.toShort()) } + byteArrayOf(if (all) 1 else 0) + le(16) { putLong(from); putLong(to) })
+    }
+
     /** CLASSES (0xA4): enumera clases por interfaz ([mode] 0, [query] = nombre con puntos) por retorno JNI ([mode] 1, [query] p. ej. "[B") o por clase/interfaz asignable ([mode] 2, nombre con puntos); [inApp] limita al classloader de la app; [from] índice de paginación; [limit] 1..500. */
     fun classes(reqId: Int, mode: Int, query: String, inApp: Boolean, from: Int, limit: Int): ByteArray {
         require(mode in 0..2) { "mode fuera de rango: $mode" }

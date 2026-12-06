@@ -60,6 +60,7 @@ class MainActivity : Activity() {
         if (sc == "estado-contenedores") { Thread({ com.lordmacu.fixture.estado.EstadoScenario.runContenedores { Log.i("fixture", it) } }, "fx-estado-cont").start(); return }
         if (sc == "estado-nativo") { Thread({ com.lordmacu.fixture.estado.EstadoNativo.run { Log.i("fixture", it) } }, "fx-estado-nativo").start(); return }
         if (sc == "estado-retorno") { val n = intent.getIntExtra("n", 20); Thread({ com.lordmacu.fixture.estado.RetornoScenario.correr(n) { Log.i("fixture", it) } }, "fx-estado-ret").start(); return }
+        if (sc == "dexmem") { Thread({ try { com.lordmacu.fixture.dexmem.DexMemScenario.run(applicationContext) { Log.i("fixture", it) } } catch (t: Throwable) { Log.e("fixture", "dexmem-error", t) } }, "fx-dexmem").start(); return }
         if (com.lordmacu.fixture.mem.MemScenario.run(sc) { Log.i("fixture", it) }) return
         run {
             Thread {

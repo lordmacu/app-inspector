@@ -1,4 +1,4 @@
-import { open, writeFile, unlink } from 'node:fs/promises';
+import { open, writeFile, unlink, mkdir } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -79,7 +79,9 @@ export const ops = {
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),
   modules: (pkg) => line('modules', pkg),
   // `target` = `0xADDR` o `módulo+0xOFF`; len 1..65536 (el servidor lo valida de nuevo)
-  nativeRead: (pkg, target, len) => line('native-read', pkg, target, String(len)),
+  nativeRead: (pkg, target, len, o = {}) => line('native-read', pkg, target, String(len), o.b64 && '--b64'),
+  // Dex en memoria (agente: magic + cabecera valida); pagina con from = nextFrom.
+  dexScan: (pkg, o = {}) => line('dex-scan', pkg, o.all && '--all', opt('from', o.from), opt('to', o.to), opt('max', o.max)),
   // Lee el trozo [offset, offset+len) de un handle (String/byte[]/char[]/arreglo primitivo); len 1..16384, enc text|hex|base64.
   read: (pkg, handle, { offset, len, enc } = {}) => {
     if (!/^\d+$/.test(String(handle ?? ''))) throw new InspectorError(`read: <handle> debe ser el número del objeto (recibí ${handle})`, 2);
@@ -213,6 +215,124 @@ export async function readToFile(ask, pkg, handle, outPath, { chunk = 16384 } = 
     await fd.close();
     if (!ok) await unlink(resolved).catch(() => {}); // sin archivo parcial si la lectura falla
   }
+}
+
+/** FileHandle.write puede escribir menos de lo pedido (disco lleno): se repite con el resto o se falla. */
+export async function writeAll(fd, buf) {
+  for (let o = 0; o < buf.length;) {
+    const { bytesWritten } = await fd.write(buf, o, buf.length - o);
+    if (!bytesWritten) throw new InspectorError('dex-dump: escritura sin avance (¿disco lleno?)', 3);
+    o += bytesWritten;
+  }
+}
+
+/**
+ * Contenedor DEX 041 (varios DEX lógicos seguidos): verifica CADA uno, avanzando por file_size EXACTO (como el cargador de Android).
+ * Cada header debe llevar el magic completo `dex\n041\0`, header_size 0x78, endian_tag, container_size = largo del contenedor y
+ * header_offset = su posición; el adler32 cubre [off+12, off+file_size). ok solo si los headers encadenan hasta terminar EXACTAMENTE
+ * en container_size (un contenedor con datos compartidos tras el último DEX da false: falso negativo, nunca falso pase).
+ */
+export function containerChecksums(buf) {
+  const magic = 'dex' + String.fromCharCode(10) + '041' + String.fromCharCode(0);
+  let off = 0, n = 0;
+  while (off < buf.length) {
+    if (off + 0x78 > buf.length || buf.toString('latin1', off, off + 8) !== magic || buf.readUInt32LE(off + 36) !== 0x78
+      || buf.readUInt32LE(off + 40) !== 0x12345678 || buf.readUInt32LE(off + 0x70) !== buf.length || buf.readUInt32LE(off + 0x74) !== off) return { ok: false, n };
+    const fs = buf.readUInt32LE(off + 32);
+    if (fs < 0x78 || off + fs > buf.length) return { ok: false, n };
+    let a = 1, b = 0;
+    for (let i = off + 12; i < off + fs; i++) { a = (a + buf[i]) % 65521; b = (b + a) % 65521; }
+    if ((((b << 16) | a) >>> 0) !== buf.readUInt32LE(off + 8)) return { ok: false, n };
+    n++;
+    off += fs;
+  }
+  return { ok: n > 0 && off === buf.length, n };
+}
+
+/**
+ * Baja los dex hallados en la memoria de la app a <outDir>/dex-<addrhex>.dex (el cliente hace el bucle de native-read
+ * --b64 de 64 KiB; no pisa archivos, sin parcial si falla, sha256 de lo escrito). `list` solo lista. Topes por llamada:
+ * 64 dex y 256 MiB. Devuelve {files:[{path?, address, size, version, checksumOk, sha256?, region}], skipped, truncated} sin bytes.
+ */
+export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes = 256 << 20 } = {}) {
+  if (!list && !outDir) throw new InspectorError('dex-dump necesita --out <directorio> (o list)', 2);
+  // safeOutPath valida el realpath del PADRE: se le pasa un archivo dentro de outDir para que valide outDir mismo (un symlink/junction a fuera se rechaza)
+  const dir = list ? null : path.dirname(safeOutPath(path.join(outDir, 'dex-x.dex'), 'dex-dump --out'));
+  const found = [];
+  let truncated = false, cur = from;
+  for (;;) {
+    const r = await ask(ops.dexScan(pkg, { all, from: cur, to, max: 64 - found.length }));
+    found.push(...(r.dex ?? []));
+    if (!r.truncated) break;
+    if (found.length >= 64) { truncated = true; break; }
+    if (r.nextFrom === cur || (!r.dex?.length && r.scannedBytes === 0)) { truncated = true; break; } // sin avance: no se repite
+    cur = r.nextFrom;
+  }
+  const files = [], skipped = [];
+  if (list) return { files: found.map(({ address, size, version, checksumOk, region }) => ({ address, size, version, checksumOk, region })), skipped, truncated };
+  await mkdir(dir, { recursive: true });
+  safeOutPath(path.join(outDir, 'dex-x.dex'), 'dex-dump --out'); // de nuevo ya creado
+  let total = 0;
+  for (const d of found) {
+    if (d.version === 0) { skipped.push({ address: d.address, reason: 'cdex' }); continue; }
+    if (total + d.size > maxBytes) { truncated = true; break; }
+    const file = path.join(dir, `dex-${BigInt(d.address).toString(16)}.dex`);
+    let fd;
+    try { fd = await open(file, 'wx'); }
+    catch (e) { if (e?.code === 'EEXIST') { skipped.push({ address: d.address, reason: 'exists', path: file }); continue; } throw e; }
+    const hash = createHash('sha256');
+    let ok = false, head = null, fsize = 0, outcome = null;
+    let verify = null; // 041: UN buffer preasignado (container_size) con lo ESCRITO, para verificar cada DEX lógico sin reabrir ni duplicar el pico
+    let a = 1, b = 0; // adler32 de lo ESCRITO, de [12, file_size) del primer header
+    try {
+      const base = BigInt(d.address);
+      // native-read exige que el trozo quepa en UN mapping: si uno cruza dos, se parte a la mitad hasta caer en el límite.
+      // Solo ese error ("rango no legible") biseca; cualquier otro fallo (timeout, desconexión...) se propaga de inmediato.
+      const readRange = async (off, len) => {
+        try {
+          const r = await ask(ops.nativeRead(pkg, '0x' + (base + BigInt(off)).toString(16), len, { b64: true }));
+          const buf = Buffer.from(r.b64 ?? '', 'base64');
+          if (buf.length !== len) throw new InspectorError(`dex-dump: lectura corta en ${d.address}+${off} (${buf.length} de ${len})`, 3);
+          total += buf.length; // se cobra cada lectura recibida ANTES de devolverla: una mitad bajada cuenta aunque la otra falle
+          return [buf];
+        } catch (e) {
+          if (!(e instanceof InspectorError) || !/rango no legible/i.test(e.message)) throw e;
+          if (len <= 1) throw Object.assign(new Error(`rango ilegible en ${d.address}+${off}`), { unreadable: true });
+          const h = len >> 1;
+          return [...await readRange(off, h), ...await readRange(off + h, len - h)];
+        }
+      };
+      try {
+        for (let off = 0; off < d.size;) {
+          const len = Math.min(65536, d.size - off);
+          const buf = Buffer.concat(await readRange(off, len));
+          if (off === 0) {
+            head = buf;
+            // el packer pudo liberar o reescribir la memoria entre el scan y la lectura: se comprueba antes de bajar el resto
+            const sizeField = d.version >= 41 ? head.readUInt32LE(0x70) : head.readUInt32LE(32);
+            // 041: mismos checks que el escáner (header_offset 0, file_size dentro del contenedor)
+            const bad041 = d.version >= 41 && (head.readUInt32LE(0x74) !== 0 || head.readUInt32LE(32) < 0x78 || head.readUInt32LE(32) > d.size);
+            if (bad041 || head.toString('latin1', 0, 8) !== 'dex' + String.fromCharCode(10) + '0' + d.version + String.fromCharCode(0) || sizeField !== d.size) { outcome = { reason: 'changed', changed: true }; break; }
+            fsize = head.readUInt32LE(32);
+          }
+          await writeAll(fd, buf); hash.update(buf);
+          if (d.version >= 41) { verify ??= Buffer.allocUnsafe(d.size); buf.copy(verify, off); }
+          for (let i = Math.max(off, 12); i < Math.min(off + len, fsize); i++) { a = (a + buf[i - off]) % 65521; b = (b + a) % 65521; }
+          off += len;
+        }
+      } catch (e) { if (!e?.unreadable) throw e; outcome = { reason: 'unreadable' }; } // un mapping desapareció: este candidato se salta, los demás siguen
+      if (!outcome) ok = true;
+    } finally {
+      await fd.close();
+      if (!ok) await unlink(file).catch(() => {});
+    }
+    if (outcome) { skipped.push({ address: d.address, ...outcome }); continue; }
+    let checksumOk = fsize >= 12 && fsize <= d.size && (((b << 16) | a) >>> 0) === head.readUInt32LE(8); // de los bytes escritos, no del escaneo
+    let logicalDexes;
+    if (d.version >= 41) ({ ok: checksumOk, n: logicalDexes } = containerChecksums(verify)); // cada DEX lógico del contenedor
+    files.push({ path: file, address: d.address, size: d.size, version: d.version, checksumOk, ...(logicalDexes !== undefined ? { logicalDexes } : {}), sha256: hash.digest('hex'), region: d.region });
+  }
+  return { files, skipped, truncated };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

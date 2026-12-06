@@ -30,12 +30,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_classes', 'inspector_help'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_dex_dump', 'inspector_classes', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_swipe', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 27 herramientas: 21 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
+test('--read-only lista 28 herramientas: 22 con readOnlyHint; inspector_launch, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 27);
+  assert.equal(tools.length, 28);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -50,7 +50,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 38);
+  assert.equal(tools.length, 39);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -375,7 +375,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 38);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 39);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -1130,4 +1130,25 @@ test('withGoHint: libgojni/libmg* o go.Seq/refnum añaden hint gomobile; sin Go 
   assert.equal(withGoHint({ modules: [{ name: 'libc.so' }, { name: 'libmedia.so' }] }).hint, undefined);
   assert.equal(withGoHint({ modules: [{ name: 'libgojni.so' }], hint: 'previo' }).hint, 'previo');
   assert.equal(withGoHint('texto'), 'texto');
+});
+
+test('inspector_dex_dump: list manda dex-scan; sin outDir ni list es error; baja el dex y la sha cuadra', async () => {
+  const c = await connect();
+  const dex = Buffer.alloc(200, 7); dex.write('dex' + String.fromCharCode(10) + '035' + String.fromCharCode(0), 0, 'latin1'); dex.writeUInt32LE(200, 32);
+  srv.dyn = (cmd, t) => cmd === 'dex-scan'
+    ? JSON.stringify({ truncated: false, nextFrom: '0x0', dex: [{ address: '0x7000', size: 200, version: 35, checksumOk: true, fileBacked: false, region: '[anon:x]' }] })
+    : cmd === 'native-read' ? JSON.stringify({ address: t[2], length: 200, b64: dex.toString('base64') }) : undefined;
+  try {
+    const l = JSON.parse(text(await c.callTool({ name: 'inspector_dex_dump', arguments: { pkg: PKG, list: true, all: true, from: '0x1000' } })));
+    assert.equal(srv.lines.at(-1), `dex-scan ${PKG} --all --from 0x1000 --max 64`);
+    assert.equal(l.files.length, 1);
+    assert.equal((await c.callTool({ name: 'inspector_dex_dump', arguments: { pkg: PKG } })).isError, true);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dexmcp-')); const old = process.cwd(); process.chdir(dir);
+    try {
+      const r = JSON.parse(text(await c.callTool({ name: 'inspector_dex_dump', arguments: { pkg: PKG, outDir: 'o' } })));
+      assert.equal(r.files[0].sha256, crypto.createHash('sha256').update(dex).digest('hex'));
+      assert.ok(fs.readFileSync('o/dex-7000.dex').equals(dex));
+      assert.equal(srv.lines.at(-1), `native-read ${PKG} 0x7000 200 --b64`);
+    } finally { process.chdir(old); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { delete srv.dyn; }
 });

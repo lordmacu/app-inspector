@@ -10,7 +10,7 @@ const NHOOK_DUMP = new RegExp(`^${NHOOK_ITEM}(?:,${NHOOK_ITEM})*$`);
 import path from 'node:path';
 import { annotateBytes } from './render.js';
 import os from 'node:os';
-import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
+import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile, dexDump } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
 import { prepareDevice } from './prepare.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog, pickSection, sectionTitles } from './help.js';
@@ -470,6 +470,18 @@ export function toolDefinitions({ readOnly = false } = {}) {
       }, RO, (a, ctx) => {
         if (a.text && encText(a.pattern).length > 300) throw usage('el texto es demasiado largo una vez codificado');
         return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max, from: a.from, to: a.to, after: a.after }), timeoutMs: 40_000 });
+      }),
+    def('inspector_dex_dump', 'Volcar dex en memoria al PC',
+      'Busca en la memoria de la app archivos dex descifrados por un packer (magic dex + cabecera válida; también anónimos/InMemoryDexClassLoader) y baja cada uno a outDir/dex-<dirección>.dex en el PC para abrirlo con jadx. Devuelve {files:[{path, address, size, version, checksumOk, sha256, region}], skipped, truncated} SIN los bytes. No pisa archivos (los existentes van a skipped); si la memoria cambió entre el escaneo y la lectura el archivo se borra (skipped con changed:true); los cdex se informan sin bajarse. Topes por llamada: 64 dex y 256 MiB (truncated:true). list=true solo lista (sin outDir). all=true incluye lo respaldado por archivos del sistema/APK (duplicados del disco, por defecto no). from/to acotan el rango 0xADDR. outDir es relativo al directorio actual. AVISO: un dex puede contener secretos (claves, URLs, tokens). Solo lectura; lento en procesos grandes (corta a 512 MiB / 15 s por página).',
+      { pkg, outDir: z.string().min(1).optional().describe('Directorio del PC (relativo, sin ..) donde guardar los dex; obligatorio salvo list'),
+        list: z.boolean().optional().describe('solo listar los dex hallados, sin descargarlos'),
+        all: z.boolean().optional().describe('incluir regiones file-backed de /system, /apex, *.apk, *.oat…'),
+        from: z.string().regex(HEX_ADDR).optional().describe('Dirección inicial 0xADDR'),
+        to: z.string().regex(HEX_ADDR).optional().describe('Dirección final (exclusiva) 0xADDR') }, RO,
+      async (a, ctx) => {
+        if (!a.list && !a.outDir) throw usage('inspector_dex_dump necesita outDir (o list:true)');
+        const serial = await ctx.getSerial(); // una vez: si otra petición cambia de dispositivo, el dump sigue en este
+        return dexDump((r) => send(ctx, { ...r, serial, timeoutMs: 120_000 }), a.pkg, a.outDir, { all: a.all, from: a.from, to: a.to, list: a.list });
       }),
     def('inspector_classes', 'Listar clases por interfaz o forma',
       'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns/assignableTo (assignableTo: subclases de una clase o interfaz, p. ej. "android.app.Activity"). inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',

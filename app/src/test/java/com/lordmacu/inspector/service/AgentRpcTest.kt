@@ -2,6 +2,7 @@ package com.lordmacu.inspector.service
 
 import com.lordmacu.inspector.memory.MemoryException
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.DexHit
 import com.lordmacu.inspector.wire.HookAddResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -200,6 +201,19 @@ class AgentRpcTest {
         assertEquals(4 + 1 + 4 + 2 + 4 + 2 + 1 + 24, new.sent[0].size)
         new.rpc.onMessage(AgentMessage.NativeHits(new.req(0), false, 1, emptyList()))
         r2.await()
+    }
+
+    @Test fun dexScanNeedsCap() = runTest {
+        val old = Fake(this, 1)
+        val e = runCatching { old.rpc.dexScan(5, false, 0, 0) }.exceptionOrNull()!!
+        assertTrue(e.message!!.contains("reinicia la app con el Inspector actual"))
+        assertTrue(old.sent.isEmpty())
+        val new = Fake(this, 1 or AgentMessage.AgentCaps.DEX_SCAN)
+        val r = async { new.rpc.dexScan(5, true, 0, 0) }
+        runCurrent()
+        assertEquals(0xA5, new.type(0))
+        new.rpc.onMessage(AgentMessage.DexHits(new.req(0), false, 1, 2, listOf(DexHit(0x1000, 100, 35, 1, ""))))
+        assertEquals(1, r.await().hits.size)
     }
 
     @Test fun allocStopsOnFlow() = runTest {
