@@ -950,7 +950,8 @@ void writeEntryStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, con
       writeDottedField(c, w, f, o, s.field);
       return;
     }
-    case StepOp::This: {  // clase real del objeto (como ARG de un objeto); metodo estatico -> UNREADABLE
+    case StepOp::This: {  // clase real del objeto (como ARG de un objeto); metodo estatico -> sin this
+      if (c.a->isStatic) { w.valueString("<estático>", 16); return; }  // estatico no tiene this: marcador claro, no <ilegible>
       jobject o = nullptr;
       if (!thisObject(c, o)) { w.valueUnreadable(); return; }
       writeObjectAs(c, w, f, "Ljava/lang/Object;", o);
@@ -1645,7 +1646,8 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
       case CopyFrom::This: {
         jobject self = nullptr;
         if (thisObject(c, self)) one("this", depth, true, self, unreadable);
-        else one("this", depth, false, nullptr, unreadable);  // metodo estatico
+        else if (c.a->isStatic) one("this", depth, false, nullptr, [](WireWriter& rw) { rw.valueString("<estático>", 16); });  // sin this: marcador claro
+        else one("this", depth, false, nullptr, unreadable);  // this ilegible (sin locals / no own)
         break;
       }
       case CopyFrom::Arg: arg(s.c, depth); break;

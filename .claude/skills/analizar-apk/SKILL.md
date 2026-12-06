@@ -56,5 +56,15 @@ Corre estos pasos; para los flags exactos, consulta inspector-experto o `inspect
 - Recorre pantallas: `inspector_ui_tree` → `inspector_tap`/`inspector_swipe`/`inspector_input` para disparar login/listas/detalle; re-observa (trace/network/capture) tras cada acción.
 - Al terminar: `inspector_undo_all` para dejar la app limpia.
 
+## 5b. Si un método no se captura: ¿es nativo? (ofuscador Java→nativo)
+Si `inspector_capture set <Clase.método>` responde `state:"no disponible"`, o el dry-run `capture --declares <método>` trae `nativeSkipped>0` con `matched:0` (la respuesta ya incluye un `hint`), ese "método Java" en realidad está **compilado a nativo** en un `.so` (típico de *native-obfuscator*: la clase se vuelve C++ con símbolos `native_jvm::classes::__ngen_…`). El breakpoint JVMTI no puede engancharlo — es correcto, no un bug. Engánchalo con **`native_hook`**:
+1. Halla el símbolo: `inspector_native_find {pattern:"__ngen_native_<método>", text:true}` acotado al rango del `.so` (`from`/`to`; mira `/proc/<pid>/maps` o `inspector_modules`). Devuelve el nombre mangled (`_ZN10native_jvm7classes…E…`); léelo entero con `inspector_native_read` si hace falta (termina en `\0`).
+2. Engánchalo: `inspector_native_hook {action:"set", module:"<lib>.so", pattern:"<símbolo mangled>", hw:true, dump:"x0,x1,x2,x3"}`. **Siempre `hw:true`** (breakpoint por hardware: NO parchea `.text`, respeta el anti-tamper).
+3. Dispara el flujo (toca la pantalla que lo llama) y lee con `inspector_events {category:"nhook"}`. ARM64: `x0`=`JNIEnv*`, `x1`=`this`/1er arg, resto = args.
+
+## 5c. Cosas normales (no son fallos)
+- Con **TLS nativo** (`nativeTls`) la red **ya se arma** en `inspector_network` aunque veas `tls.read=<?>` sueltos (vía Conscrypt redundante): mira `tls.native.*`, no `tls.read`.
+- En `capture get`, el `this` de un método **estático** sale `<estático>` (no tiene `this`): es esperado.
+
 ## 6. Informe
 Resume en markdown en el chat: pkg + versión, dispositivo, pantallas vistas (+rutas de screenshots), endpoints de red, clases/anotaciones interesantes (interceptores, Retrofit, firmadores), operaciones crypto capturadas (algoritmo, si se recomputó clave/HMAC), hallazgos de heap/prefs, y qué quedó sin cubrir. Si es muy largo, ofrece volcarlo a un doc.

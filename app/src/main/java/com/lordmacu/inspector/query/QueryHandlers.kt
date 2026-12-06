@@ -869,8 +869,14 @@ open class QueryHandlers(
             .map { PredMethod(c.cls.removePrefix("L").removeSuffix(";").replace('/', '.'), it.name, it.sig) }
     }
 
-    /** `nativeSkipped` solo en `--declares`: los nativos con ese nombre no se pueden armar por breakpoint (usa native_hook). */
-    private fun nativeJson(req: QueryRequest.CapturePredicate, n: Int) = if (req.declares != null) ",\"nativeSkipped\":$n" else ""
+    /** `nativeSkipped` solo en `--declares`: los nativos con ese nombre no se arman por breakpoint; con `n>0` añade pista accionable a native_hook. */
+    private fun nativeJson(req: QueryRequest.CapturePredicate, n: Int, noneArmable: Boolean): String {
+        if (req.declares == null) return ""
+        val hint = if (n == 0) "" else ",\"hint\":" + Json.quote(
+            if (noneArmable) "los $n \"${req.declares}\" son nativos (impl. en un .so; típico de ofuscadores Java→nativo): el breakpoint no los engancha — captúralos con native_hook (hw:true)"
+            else "además $n \"${req.declares}\" nativo(s) omitido(s): para esos usa native_hook (hw:true)")
+        return ",\"nativeSkipped\":$n$hint"
+    }
 
     private fun predJson(l: List<PredMethod>) = l.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
 
@@ -914,7 +920,7 @@ open class QueryHandlers(
             // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
             matched = if (page.truncated) page.total else methods.size
             val shown = methods.take(MAX_LISTED) // la lista se acota (la respuesta cabe en ~24 KB); matched sigue siendo el conteo real
-            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},${cursorJson(page, shown.size < methods.size, shown.map { it.cls }.toSet().size < methods.map { it.cls }.toSet().size)}\"methods\":${predJson(shown)}${nativeJson(req, page.nativeSkipped)}}"
+            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},${cursorJson(page, shown.size < methods.size, shown.map { it.cls }.toSet().size < methods.map { it.cls }.toSet().size)}\"methods\":${predJson(shown)}${nativeJson(req, page.nativeSkipped, methods.isEmpty())}}"
         }
         val walked = walkAll(req); methods = walked.first; natives = walked.second; matched = methods.size
         val host = captureHost()
@@ -938,7 +944,7 @@ open class QueryHandlers(
         // una clave ya guardada que cambió (p. ej. re-armar tras --off) no se reenvía al agente: hasta relanzar no se nota
         // y si se reemplazó un conjunto anterior, sus ganchos viejos siguen vivos en el agente hasta relanzar
         val applied = if (live != null && sent && !r.changed && r.replaced == 0) "now" else "relaunch"
-        return "{\"matched\":$matched,\"armed\":${predJson(methods)},\"applied\":${Json.quote(applied)},\"replaced\":${r.replaced},\"outOfLimit\":${r.dropped}${nativeJson(req, natives)}}"
+        return "{\"matched\":$matched,\"armed\":${predJson(methods)},\"applied\":${Json.quote(applied)},\"replaced\":${r.replaced},\"outOfLimit\":${r.dropped}${nativeJson(req, natives, methods.isEmpty())}}"
     }
 
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
