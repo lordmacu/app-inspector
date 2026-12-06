@@ -547,14 +547,20 @@ open class QueryHandlers(
         return ",\"filtered\":true,\"capturesComplete\":${settled.complete},\"captures\":$list,\"ops\":${MemoryJson.captureOps(sid, ops, false)}}"
     }
 
-    /** Nombres de gancho de las configuraciones de [method] (`Clase.método` reales; todas las sobrecargas); sin configuración, el nombre por defecto. */
+    /** Nombres de gancho de [method] (`Clase.método` reales, solo el método o un nombre de gancho): configuraciones exactas primero, luego los ganchos de la sesión que casan. */
     open fun captureHookNames(pkg: String, sessionId: Long, method: String): List<String> {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
         val host = captureHost()
-        val names = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
-            .filter { it.first.realClass == cls && it.first.realMethod == m }
-            .flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
-        return names.ifEmpty { listOf(CaptureConfig(cls, m).hookName()) }
+        val planned = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
+        fun hooksOf(l: List<Pair<CaptureConfig, com.lordmacu.inspector.capture.CapturePlan>>) = l.flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
+        val mine = planned.filter { it.first.realClass == cls && it.first.realMethod == m }
+        val names = hooksOf(mine)
+        val others = hooksOf(planned - mine.toSet()).toSet()  // ganchos cuyo dueño es OTRO método configurado
+        // sin config exacta: los ganchos de la sesión que casan (huérfanos, `capp.`, nombre de gancho pegado, solo el método); vacío = 0 filas
+        val session = host.hookCounts(pkg, sessionId).map { it.name }
+        // con config: sus nombres más las variantes `<nombre>_<hash 6 hex>` que una sesión anterior grabó con firma exacta (m_extra no entra)
+        if (names.isNotEmpty()) return names + session.filter { h -> h !in names && h !in others && names.any { CaptureConfig.isHashVariant(h, it) } }
+        return session.filter { CaptureConfig.hookMatches(it, method) }
     }
 
     interface StateHost {
@@ -726,56 +732,119 @@ open class QueryHandlers(
             sent -> hooks.values.firstOrNull()?.let { stateName(it) } ?: "pendiente (sin respuesta del agente)"
             else -> "guardada (se aplica al relanzar la app)"
         }
+        // gancho sin instalar (clase equivocada, p. ej. nombres cortos repetidos por R8): quién declara el método entre las clases de la app
+        // nombres RUNTIME (con mapping, Foo.sign puede ser a.b): salen de la línea del plan, que es lo que se armó de verdad
+        // CapturePlanner puede dar varios destinos runtime (sobrecargas ofuscadas con nombres distintos): se comprueba CADA uno
+        val targets = plan.lines.map { it.split('|') }.map { (it.getOrNull(0)?.removePrefix("L")?.removeSuffix(";")?.replace('/', '.') ?: cfg.realClass) to (it.getOrNull(1) ?: cfg.realMethod) }
+            .distinct().ifEmpty { listOf(cfg.realClass to cfg.realMethod) }
+        class Cand(val cls: String, val method: String, val ms: List<PredMethod>, val nat: Int, val more: Boolean)
+        val candidates = if (sent && hooks.values.any { it.stored == 0L && (it.state == 1 || it.state == 2) }) {
+            // un "no declara" definitivo (lista completa) gana; el parcial (>20 clases) solo vale si ningún destino es definitivo
+            var partial: Cand? = null
+            var definitive: Cand? = null
+            // plazo compartido muy por debajo de los 30 s del transporte del CLI: la config ya se guardó, no se pierde la respuesta por un lookup atascado
+            val deadline = android.os.SystemClock.elapsedRealtimeNanos() + DIAG_DEADLINE_MS * 1_000_000  // reloj monótono: un ajuste de la hora del dispositivo no estira ni recorta el plazo
+            for ((rtCls, rtMethod) in targets) {
+                val left = (deadline - android.os.SystemClock.elapsedRealtimeNanos()) / 1_000_000
+                if (left <= 0) break
+                // hilo propio: al vencer el plazo se interrumpe (cancela el runBlocking y libera el RPC pendiente) y un lookup vencido ya no manda su scan
+                val job = java.util.concurrent.FutureTask { runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull() }
+                Thread(job, "capture-diag").apply { isDaemon = true; start() }
+                // espera en rebanadas cortas recomprobando el deadline (el timeout de get no cuenta el suspend); vencido: se cancela y NO se acepta el resultado
+                var page: AgentMessage.ClassList? = null
+                var expired = false
+                while (true) {
+                    if (deadline - android.os.SystemClock.elapsedRealtimeNanos() <= 0) { job.cancel(true); expired = true; break }
+                    try {
+                        val r = job.get(minOf(250L, maxOf(1L, (deadline - android.os.SystemClock.elapsedRealtimeNanos()) / 1_000_000)), java.util.concurrent.TimeUnit.MILLISECONDS)
+                        if (deadline - android.os.SystemClock.elapsedRealtimeNanos() <= 0) { expired = true } else page = r
+                        break
+                    } catch (e: java.util.concurrent.TimeoutException) { /* otra rebanada */ } catch (e: Exception) { break }
+                }
+                if (expired) break
+                if (page == null) continue
+                val ms = flatten(page!!, true)
+                if (ms.any { it.cls == rtCls }) continue
+                val c = Cand(rtCls, rtMethod, ms, page!!.nativeSkipped, page!!.truncated)
+                if (!c.more) { definitive = c; break }
+                if (partial == null) partial = c
+            }
+            definitive ?: partial
+        } else null
+        val candJson = candidates?.let { c ->
+            val hint = if (c.more) "hay más clases con ${c.method} (lista parcial: la clase pedida puede estar entre las no listadas); usa capture --declares ${c.method} --in-app para verlas todas"
+                else if (c.ms.isEmpty()) "no hay métodos armables llamados ${c.method} en las clases cargadas de la app" + (if (c.nat > 0) " (${c.nat} nativos: usa native_hook)" else "; ¿native? usa native_hook")
+                else "${c.cls} no declara ${c.method}; usa capture --declares ${c.method} --in-app"
+            ",\"candidates\":${c.ms.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"sig\":${Json.quote(it.sig)}}" }},\"hint\":${Json.quote(hint)}"
+        }.orEmpty()
         return "{\"sessionId\":${live?.sessionId ?: "null"},\"method\":${Json.quote(cfg.realClass + "." + cfg.realMethod)},\"sig\":${Json.quote(cfg.realSig)}," +
             "\"on\":${cfg.on},\"depth\":${cfg.depth},\"this\":${cfg.copyThis},\"args\":${cfg.copyArgs},\"ret\":${cfg.copyRet},\"rate\":${cfg.perSec}," +
             "\"applied\":${Json.quote(if (sent) "now" else "relaunch")},\"lines\":${plan.lines.joinToString(",", "[", "]") { Json.quote(it) }},\"reason\":${Json.quote(plan.reason)}," +
-            "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson}"
+            "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson$candJson}"
     }
 
-    /** Una página de CLASSES (modo retorno, solo clases de la app); seam para probar el predicado sin agente. */
-    open fun classesPage(pkg: String, returns: String, from: Int, max: Int): AgentMessage.ClassList {
+    /** Una página de CLASSES (modo 1 retorno o 3 declara, solo clases de la app); seam para probar el predicado sin agente. */
+    open fun classesPage(pkg: String, mode: Int, query: String, from: Int, max: Int): AgentMessage.ClassList {
         val (repo, _) = memoryRepo(pkg)
-        return mem { repo.classes(1, returns, true, from, max) }
+        return mem { repo.classes(mode, query, true, from, max) }
     }
 
     /** Método armable que devuelve el tipo pedido: clase y método tal como los da el agente + descriptor exacto. */
     private data class PredMethod(val cls: String, val method: String, val sig: String)
 
-    private fun flatten(page: AgentMessage.ClassList) = page.classes.flatMap { c ->
-        c.methods.filter { !it.sig.startsWith("()") && !it.name.startsWith("<") }
+    private fun flatten(page: AgentMessage.ClassList, keepNoArgs: Boolean = false) = page.classes.flatMap { c ->
+        c.methods.filter { (keepNoArgs || !it.sig.startsWith("()")) && !it.name.startsWith("<") }
             .map { PredMethod(c.cls.removePrefix("L").removeSuffix(";").replace('/', '.'), it.name, it.sig) }
     }
 
+    /** `nativeSkipped` solo en `--declares`: los nativos con ese nombre no se pueden armar por breakpoint (usa native_hook). */
+    private fun nativeJson(req: QueryRequest.CapturePredicate, n: Int) = if (req.declares != null) ",\"nativeSkipped\":$n" else ""
+
     private fun predJson(l: List<PredMethod>) = l.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
 
+    /**
+     * Cursor `scannedTo`: sin recorte vale tal cual. Si el recorte deja clases enteras sin mostrar se omite (seguirlo las saltaría).
+     * Si solo se recorta la cola de la última clase vale, pero --from avanza por CLASE: las firmas omitidas se saltan, y se avisa cómo recuperarlas.
+     */
+    private fun cursorJson(page: AgentMessage.ClassList, listCut: Boolean, skipsClasses: Boolean) = when {
+        !listCut -> "\"scannedTo\":${page.scannedTo},"
+        skipsClasses -> "\"scannedTo\":null,\"hint\":\"la lista se recortó y quedan clases sin mostrar: repite con un --max menor (clases por página) para poder seguir con --from\","
+        else -> "\"scannedTo\":${page.scannedTo},\"hint\":\"la lista se recortó dentro de la última clase: seguir con --from scannedTo SALTA las firmas omitidas; para verlas repite con un --max menor (p. ej. 1) o corre `classes --in-app` con el mismo predicado (--declares/--returns) y los mismos --from/--max (sin --in-app `classes` incluye el framework y llena la página)\","
+    }
+
+    private fun predMode(req: QueryRequest.CapturePredicate) = if (req.declares != null) 3 else 1
+    private fun predQuery(req: QueryRequest.CapturePredicate) = req.declares ?: req.returns!!
+
     /** Recorre TODAS las páginas de clases (siguiendo scannedTo); rechaza en cuanto los métodos armables pasan del tope. */
-    private fun walkAll(req: QueryRequest.CapturePredicate): List<PredMethod> {
+    private fun walkAll(req: QueryRequest.CapturePredicate): Pair<List<PredMethod>, Int> {
         val out = LinkedHashSet<PredMethod>()  // sin repetidos: una clase que carga durante el recorrido puede salir en dos páginas
-        var from = 0
+        var from = 0; var natives = 0
         repeat(MAX_PAGES) {
-            val page = classesPage(req.pkg, req.returns, from, 500)
-            out += flatten(page)
+            val page = classesPage(req.pkg, predMode(req), predQuery(req), from, 500)
+            out += flatten(page, req.declares != null)
+            if (from == 0) natives = page.nativeSkipped  // el agente cuenta los nativos de TODO el recorrido desde `from`: solo vale la primera página (sumar páginas los repetiría)
             if (out.size > MAX_PREDICATE) throw QueryException("Casan más de $MAX_PREDICATE métodos (${out.size} y contando), más del tope de $MAX_PREDICATE: acota (otro tipo de retorno o clases más específicas)")
-            if (!page.truncated) return out.toList()
+            if (!page.truncated) return out.toList() to natives
             if (page.scannedTo <= from) throw QueryException("El agente no avanza al paginar las clases (scannedTo=${page.scannedTo}): no se puede contar todo para armar")
             from = page.scannedTo
         }
         throw QueryException("Demasiadas páginas de clases (más de $MAX_PAGES): acota para armar")
     }
 
-    /** Dry-run de `capture --returns`: lista (aplanada, solo métodos con argumentos) y cuenta lo que casa. Con --arm recorre todo (ignora --from/--max). */
+    /** Dry-run de `capture --returns|--declares`: lista (aplanada, solo métodos con argumentos) y cuenta lo que casa. Con --arm recorre todo (ignora --from/--max). */
     internal fun capturePredicate(req: QueryRequest.CapturePredicate): String {
         val methods: List<PredMethod>
         val matched: Int
+        val natives: Int
         if (!req.arm) {
-            val page = classesPage(req.pkg, req.returns, req.from, req.max)
-            methods = flatten(page)
+            val page = classesPage(req.pkg, predMode(req), predQuery(req), req.from, req.max)
+            methods = flatten(page, req.declares != null)
             // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
             matched = if (page.truncated) page.total else methods.size
             val shown = methods.take(MAX_LISTED) // la lista se acota (la respuesta cabe en ~24 KB); matched sigue siendo el conteo real
-            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},\"methods\":${predJson(shown)}}"
+            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},${cursorJson(page, shown.size < methods.size, shown.map { it.cls }.toSet().size < methods.map { it.cls }.toSet().size)}\"methods\":${predJson(shown)}${nativeJson(req, page.nativeSkipped)}}"
         }
-        methods = walkAll(req); matched = methods.size
+        val walked = walkAll(req); methods = walked.first; natives = walked.second; matched = methods.size
         val host = captureHost()
         // perSec=burst=5 (la ráfaga por defecto × 64 ganchos inundaría la traza) y firma exacta, nunca `*`
         val cfgs = methods.map { CaptureConfig(it.cls, it.method, it.sig, perSec = 5, burst = 5, predicate = true, stack = req.stack).clamped() }
@@ -797,7 +866,7 @@ open class QueryHandlers(
         // una clave ya guardada que cambió (p. ej. re-armar tras --off) no se reenvía al agente: hasta relanzar no se nota
         // y si se reemplazó un conjunto anterior, sus ganchos viejos siguen vivos en el agente hasta relanzar
         val applied = if (live != null && sent && !r.changed && r.replaced == 0) "now" else "relaunch"
-        return "{\"matched\":$matched,\"armed\":${predJson(methods)},\"applied\":${Json.quote(applied)},\"replaced\":${r.replaced},\"outOfLimit\":${r.dropped}}"
+        return "{\"matched\":$matched,\"armed\":${predJson(methods)},\"applied\":${Json.quote(applied)},\"replaced\":${r.replaced},\"outOfLimit\":${r.dropped}${nativeJson(req, natives)}}"
     }
 
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
@@ -854,8 +923,8 @@ open class QueryHandlers(
         }
         is QueryRequest.Classes -> {
             val (repo, sid) = memoryRepo(req.pkg)
-            val mode = if (req.implements != null) 0 else if (req.assignableTo != null) 2 else 1
-            val query = req.implements ?: req.assignableTo ?: req.returns!!
+            val mode = if (req.implements != null) 0 else if (req.assignableTo != null) 2 else if (req.declares != null) 3 else 1
+            val query = req.implements ?: req.assignableTo ?: req.declares ?: req.returns!!
             val r = mem { repo.classes(mode, query, req.inApp, req.from, req.max) }
             NativeMem.classesJson(sid, r)
         }
@@ -956,7 +1025,9 @@ open class QueryHandlers(
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()
-            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names) else repo.list(null, req.after, req.limit, names)
+            val ex = req.method != null  // nombres de gancho ya resueltos: casado exacto, sin expandir por prefijo (cap.Foo.m no arrastra cap.Foo.m_extra)
+            val rows = if (req.method != null && names.isEmpty()) emptyList() // el repo toma la lista vacía por "sin filtro"
+            else if (req.text != null) repo.search(req.text, req.limit, req.before, names, ex) else repo.list(null, req.after, req.limit, names, ex)
             MemoryJson.captures(sid, rows, req.limit)
         }
         is QueryRequest.CaptureOps -> {
@@ -1265,7 +1336,7 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val MAX_PAGES = 50; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val DIAG_DEADLINE_MS = 12_000L; const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val MAX_PAGES = 50; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
         const val CALL_ROWS = 200  // filas de una llamada observada que se leen (tope de CaptureStore.MAX_PAGE)
         const val IV_TIMEOUT_MS = 40_000L }

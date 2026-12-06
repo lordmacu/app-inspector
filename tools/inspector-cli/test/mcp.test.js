@@ -130,6 +130,9 @@ test('inspector_classes arma classes por interfaz o por retorno JNI y exige exac
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, assignableTo: 'a.B', implements: 'a.C' } })).isError); // assignableTo + implements
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG } })).isError);                                  // ni implements ni returns
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B', returns: '[B' } })).isError); // los dos a la vez
+  assert.equal(await last({ declares: 'mkSumStrings', inApp: true }), `classes ${PKG} --declares mkSumStrings --in-app --max 100`);
+  assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, declares: 'm', returns: '[B' } })).isError);   // declares + returns
+  assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, declares: 'a.b' } })).isError);                // declares con '.'
 });
 
 test('inspector_screenshot: snapshot + shot, guarda el PNG en un archivo del PC (bytes fuera del chat salvo base64)', async () => {
@@ -959,6 +962,16 @@ test('inspector_capture arma capture, captures y capture-get; set en solo lectur
   for (const bad of [{ where: { returns: '[B' } }, { where: { returns: '[B', inApp: false } }, { where: { returns: 'String', inApp: true } }, { method: 'a.B.c', where: { returns: '[B', inApp: true } }, { where: { inApp: true } }]) {
     assert.equal((await call({ action: 'set', ...bad })).isError, true, JSON.stringify(bad));
   }
+  await call({ action: 'set', where: { declares: 'mkSumStrings', inApp: true }, arm: true });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} --declares mkSumStrings --in-app --arm`);
+  await call({ action: 'set', where: { declares: 'run', inApp: true } });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} --declares run --in-app`);
+  for (const bad of [{ where: { returns: '[B', declares: 'm', inApp: true } }, { where: { declares: 'a.b', inApp: true } }, { where: { declares: 'm' } }, { method: 'a.B.c', where: { declares: 'm', inApp: true } }]) {
+    assert.equal((await call({ action: 'set', ...bad })).isError, true, JSON.stringify(bad));
+  }
+  await call({ action: 'list', method: 'b' });  // #7: nombre ofuscado de 1 carácter
+  assert.equal(srv.lines.at(-1), `captures ${PKG} --session live --method b`);
+  assert.equal((await call({ action: 'set', method: 'b' })).isError, true);  // set exige Clase.método
   const ro = await connect({ readOnly: true });
   const before = srv.lines.length;
   assert.equal((await ro.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'a.B.c' } })).isError, true);

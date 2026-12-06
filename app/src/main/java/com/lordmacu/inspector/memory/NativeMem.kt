@@ -70,7 +70,8 @@ object NativeMem {
 
     /** inspector_classes: [total] = coincidencias desde `from` en adelante (aunque la lista se recorte por el tope); [scannedTo]/[truncated] para paginar con --from. */
     fun classesJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.ClassList) =
-        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"total\":${r.total},\"scannedTo\":${r.scannedTo},\"classes\":" +
+        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"total\":${r.total},\"scannedTo\":${r.scannedTo}" +
+            (if (r.nativeSkipped > 0) ",\"nativeSkipped\":${r.nativeSkipped}" else "") + ",\"classes\":" +
             r.classes.joinToString(",", "[", "]") { c ->
                 "{\"class\":${Json.quote(c.cls)},\"super\":${Json.quote(c.superName)},\"interfaces\":" +
                     c.interfaces.joinToString(",", "[", "]") { Json.quote(it) } +

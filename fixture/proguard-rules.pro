@@ -13,6 +13,9 @@
 # Repo: métodos que devuelven String/byte[] para `watch Clase.método@return`; se conservan ofuscados y sin inlinear.
 -keep,allowobfuscation class com.lordmacu.fixture.estado.Repo { *; }
 -keep,allowobfuscation class com.lordmacu.fixture.estado.RetornoScenario { *; }
+# colision: uno.Firma y dos.Firma comparten nombre corto tras R8; solo dos declara mkSumStrings (nombre conservado) para `capture --declares`.
+-keep,allowobfuscation class com.lordmacu.fixture.colision.** { *; }
+-keepclassmembernames class com.lordmacu.fixture.colision.** { *** mkSumStrings(...); }
 -dontwarn org.junit.**
 -dontwarn org.slf4j.**
 -dontwarn java.lang.management.**

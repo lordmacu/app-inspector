@@ -98,6 +98,7 @@ constexpr uint8_t CMD_PIN = 0xA2;
 constexpr uint32_t CAP_STATE = 256, CAP_STATE_CMDS = 512, CAP_STATE_FW = 1024, CAP_HOLD = 2048;
 // 4096 = CLASSES acepta el modo 2 (assignable-to); un agente viejo lo rechaza sin responder.
 constexpr uint32_t CAP_CLASSES_ASSIGNABLE = 4096;
+constexpr uint32_t CAP_CLASSES_DECLARES = 16384;  // CLASSES acepta el modo 3 (query = nombre de metodo exacto); su respuesta lleva u32 nativeSkipped al final
 constexpr uint32_t CAP_NATIVE_FIND_RANGE = 8192;  // NATIVE_FIND acepta la cola from/to/after (un agente viejo cierra la conexion si la recibe)
 constexpr uint32_t CAP_NHOOK_INSN = 262144;  // NATIVE_HOOK_SET acepta loc "insn:FAMILIA" (localizar por patron de instrucciones ARMv8)
 // DEX_SCAN (0xA5): busca dex en memoria por magic + cabecera valida. u32 reqId, u16 max (1..64), u8 flags (bit0 all), u64 from, u64 to (0 = sin limite).

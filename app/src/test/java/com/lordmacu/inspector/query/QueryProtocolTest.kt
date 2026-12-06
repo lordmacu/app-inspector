@@ -290,6 +290,19 @@ class QueryProtocolTest {
         assertTrue(QueryProtocol.parse("capture com.x --returns Lc/a --in-app") is QueryRequest.Invalid)  // sin ';'
     }
 
+    @Test fun parsesDeclares() {
+        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, null, "mkSumStrings"), QueryProtocol.parse("classes com.x --declares mkSumStrings --in-app"))
+        assertEquals(QueryRequest.CapturePredicate("com.x", null, true, true, 0, 500, "lambda\$x\$0"), QueryProtocol.parse("capture com.x --declares lambda\$x\$0 --in-app --arm"))
+        assertEquals(QueryRequest.CapturePredicate("com.x", null, true, false, 0, 500, "m"), QueryProtocol.parse("capture com.x --declares m --in-app"))
+        assertTrue(QueryProtocol.parse("classes com.x --declares m --returns [B") is QueryRequest.Invalid)     // uno solo de los modos
+        assertTrue(QueryProtocol.parse("classes com.x --declares a.b") is QueryRequest.Invalid)               // sin '.'
+        assertTrue(QueryProtocol.parse("classes com.x --declares <init>") is QueryRequest.Invalid)
+        assertTrue(QueryProtocol.parse("classes com.x --declares m;") is QueryRequest.Invalid)
+        assertTrue(QueryProtocol.parse("capture com.x --declares m") is QueryRequest.Invalid)                 // exige --in-app
+        assertTrue(QueryProtocol.parse("capture com.x --declares m --returns [B --in-app") is QueryRequest.Invalid)
+        assertTrue(QueryProtocol.parse("capture com.x --declares <init> --in-app") is QueryRequest.Invalid)
+    }
+
     @Test fun parsesStaticsAndCaptureCommands() {
         assertEquals(QueryRequest.Statics("com.x", "com.x.Config", null), QueryProtocol.parse("statics com.x com.x.Config"))
         assertEquals(QueryRequest.Statics("com.x", "com.x.Config", 2), QueryProtocol.parse("statics com.x com.x.Config --field 2"))

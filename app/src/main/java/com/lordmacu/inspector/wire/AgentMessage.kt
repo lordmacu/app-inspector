@@ -35,7 +35,7 @@ sealed interface AgentMessage {
     /** Capacidades del agente (protocolo v3, 0x0B): HEAP = 1, ALLOC = 2, CAPTURE = 64, HEAP_TEXT = 128, STATE = 256 (vigilar campos), STATE_CMDS = 512 (comandos de estado), STATE_FW = 1024 (contenedores estándar; solo con el motor de ganchos dinámicos listo). Control, no se graba. */
     data class AgentCaps(val bits: Int) : AgentMessage {
         companion object { const val HEAP = 1; const val ALLOC = 2; const val CAPTURE = 64; const val HEAP_TEXT = 128
-            const val STATE = 256; const val STATE_CMDS = 512; const val STATE_FW = 1024; const val HOLD = 2048; const val CLASSES_ASSIGNABLE = 4096; const val NATIVE_FIND_RANGE = 8192; const val NHOOK_INSN = 262144; const val DEX_SCAN = 65536; const val CALL_OBSERVE = 131072
+            const val STATE = 256; const val STATE_CMDS = 512; const val STATE_FW = 1024; const val HOLD = 2048; const val CLASSES_ASSIGNABLE = 4096; const val NATIVE_FIND_RANGE = 8192; const val NHOOK_INSN = 262144; const val DEX_SCAN = 65536; const val CALL_OBSERVE = 131072; const val CLASSES_DECLARES = 16384
             const val CALL = 32; const val INTERVENE = 4; const val STEP = 8; const val EARLY_RETURN = 16
         }
     }
@@ -117,7 +117,7 @@ sealed interface AgentMessage {
     data class NativeHookList(override val reqId: Int, val hooks: List<NativeHook>) : Reply
 
     /** CLASSES (0x1D): clases que casan el predicado de inspector_classes. [total] = coincidencias desde `from` en adelante (aunque la lista se recorte); [scannedTo] = índice hasta donde se recorrió. */
-    class ClassList(override val reqId: Int, val truncated: Boolean, val total: Int, val scannedTo: Int, val classes: List<ClassInfo>) : Reply
+    class ClassList(override val reqId: Int, val truncated: Boolean, val total: Int, val scannedTo: Int, val classes: List<ClassInfo>, val nativeSkipped: Int = 0) : Reply
 
     /** Tipo que esta versión no conoce (protocolo más nuevo): se salta y se cuenta, nunca tumba la sesión. */
     class Unknown(val type: Int, val payload: ByteArray) : AgentMessage {

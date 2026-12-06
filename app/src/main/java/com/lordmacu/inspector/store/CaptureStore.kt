@@ -34,15 +34,16 @@ class CaptureStore(private val store: SessionStore) {
             .use { c -> if (c.moveToFirst()) raw(c, c.getBlob(11)) else null }
 
     /** `name=? OR name LIKE ?||'\_%'` por cada nombre de gancho (el sufijo `_hash` desambigua sobrecargas); vacío = sin filtro. */
-    private fun nameClause(names: List<String>): Pair<String, List<String>> {
+    private fun nameClause(names: List<String>, exact: Boolean = false): Pair<String, List<String>> {
         if (names.isEmpty()) return "" to emptyList()
+        if (exact) return names.joinToString(",", " AND name IN (", ")") { "?" } to names  // nombres de gancho ya resueltos: sin expandir por prefijo
         val clause = names.joinToString(" OR ", " AND (", ")") { "name=? OR name LIKE ? ESCAPE '\\'" }
         return clause to names.flatMap { n -> listOf(n, n.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "\\_%") }
     }
 
     /** Orden ascendente por id desde [afterId] (paginación hacia delante); [names] = nombres de gancho (`cap.Clase.método`). Sin copias. */
-    fun list(sessionId: Long, names: List<String> = emptyList(), afterId: Long = 0, limit: Int = 50): List<RawCapture> {
-        val (clause, nargs) = nameClause(names)
+    fun list(sessionId: Long, names: List<String> = emptyList(), afterId: Long = 0, limit: Int = 50, exact: Boolean = false): List<RawCapture> {
+        val (clause, nargs) = nameClause(names, exact)
         val args = (listOf("$sessionId", "$afterId") + nargs + "${limit.coerceIn(1, MAX_PAGE)}").toTypedArray()
         return rows("SELECT $cols FROM captures WHERE session_id=? AND id>?$clause ORDER BY id LIMIT ?", args)
     }
@@ -60,9 +61,9 @@ class CaptureStore(private val store: SessionStore) {
     }
 
     /** Capturas con algún texto indexado que contenga [textLc] (ya en minúsculas), más nuevas primero; la página siguiente = [beforeId] del último id. [names] filtra en SQL (como [list]). Sin copias. */
-    fun search(sessionId: Long, textLc: String, limit: Int = MAX_SEARCH, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList()): List<RawCapture> {
+    fun search(sessionId: Long, textLc: String, limit: Int = MAX_SEARCH, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList(), exact: Boolean = false): List<RawCapture> {
         if (textLc.isEmpty()) return emptyList()
-        val (clause, nargs) = nameClause(names)
+        val (clause, nargs) = nameClause(names, exact)
         return rows(
             "SELECT $cols FROM captures WHERE session_id=? AND id<?$clause AND id IN (SELECT capture_id FROM capture_text WHERE session_id=? AND instr(text_lc,?)>0) " +
                 "ORDER BY id DESC LIMIT ?",

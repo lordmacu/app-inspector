@@ -36,4 +36,17 @@ class CaptureConfigTest {
         assertEquals(listOf(8, 1, 1000, 1024, 1, 20), listOf(c.depth, c.perSec, c.burst, c.nodes, c.bytes, c.ms))
         assertTrue(HookLine.isValid(base.copy(depth = 0, ms = 0, nodes = 0).defaultLine()))
     }
+
+    @Test fun hookMatchesTable() {
+        val m = CaptureConfig.Companion::hookMatches
+        assertTrue(m("cap.Foo.m", "Foo.m")); assertTrue(m("cap.Foo.m", "com.x.Foo.m"))
+        assertTrue(m("cap.Foo.m_ab12cd", "m")); assertFalse(m("cap.Foo.m_ab12cd", "Foo.mm"))
+        assertTrue(m("cap.Foo.m_ab12cd", "com.x.Foo.m"))
+        assertTrue(m("capp.a.b_0f0f0f", "b")); assertFalse(m("capp.a.b_0f0f0f", "cap.Fo"))
+        assertTrue(m("cap.Outer_In.m", "Outer\$In.m"))
+        assertTrue(m("cap.Foo.m_ab12cd", "cap.Foo.m")); assertTrue(m("cap.Foo.m", "cap.Foo.m")); assertFalse(m("cap.Foo.mm", "cap.Foo.m"))
+        assertFalse(m("cap.Foo.mm", "m")); assertFalse(m("cap.Bar.m", "Foo.m"))
+        assertFalse(m("cap.Foo.m_extra", "cap.Foo.m")); assertFalse(m("capp.a.b_zzzzzz", "capp.a.b"))   // el sufijo ha de ser un hash de 6 hex
+        assertTrue(m("cap.Foo.m_ab12cd", "m_ab12cd")); assertTrue(m("cap.Foo.m_ab12cd", "Foo.m_ab12cd"))  // método literal m_ab12cd (sin firma)
+    }
 }
