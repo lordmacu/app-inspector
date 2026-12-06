@@ -47,6 +47,11 @@ class CaptureStore(private val store: SessionStore) {
         return rows("SELECT $cols FROM captures WHERE session_id=? AND id>?$clause ORDER BY id LIMIT ?", args)
     }
 
+    /** Capturas disparadas dentro del CALL observado [callId] (reqId del agente; ver [CALL_SHIFT]), ascendentes desde [afterId]; el filtro va ANTES del límite. */
+    fun listByCall(sessionId: Long, callId: Int, afterId: Long = 0, limit: Int = 50): List<RawCapture> =
+        rows("SELECT $cols FROM captures WHERE session_id=? AND id>? AND (flags >> $CALL_SHIFT)=${callId.toLong() and CALL_MASK} ORDER BY id LIMIT ?",
+            arrayOf("$sessionId", "$afterId", "${limit.coerceIn(1, MAX_PAGE)}"))
+
     /** Las [limit] capturas más nuevas (id descendente), opcionalmente de un solo gancho (incluye sobrecargas con sufijo); sin copias. */
     fun latest(sessionId: Long, name: String? = null, limit: Int = 200): List<RawCapture> {
         val (clause, nargs) = nameClause(listOfNotNull(name))
@@ -148,7 +153,7 @@ class CaptureStore(private val store: SessionStore) {
             val sig = (m.values.getOrNull(2) as? WireValue.Str)?.text ?: ""
             val copies = blobs.mapNotNull { decodeOrNull(it) }
             val truncated = (blobs.size - copies.size) + copies.count { it.truncated || it.flags != 0 }
-            val flags = copies.fold(0) { a, c -> a or c.flags }
+            val flags = copies.fold(0) { a, c -> a or c.flags } or ((m.objId and CALL_MASK).toInt() shl CALL_SHIFT)
             val id = ++nextId
             val name = nameOf(m.hookId)
             ins.run {
@@ -178,6 +183,9 @@ class CaptureStore(private val store: SessionStore) {
     companion object {
         const val CATEGORY = "capture"
         const val MAX_PAGE = 200
+        /** El id del CALL observado vive en los bits 8..30 de `flags` (bits 0..7 = flags de copia). */
+        const val CALL_SHIFT = 8
+        const val CALL_MASK = 0x7FFFFFL
         const val MAX_SEARCH = 200
         const val MAX_QUERY = 200
         private const val CHUNK = 50

@@ -228,7 +228,7 @@ object MemoryJson {
         val max = com.lordmacu.inspector.capture.CaptureOps.MAX_STEPS
         fun opt(name: String, v: WireValue.Bytes?) = v?.let { ",\"$name\":${opBytes(it, withBytes)}" } ?: ""
         return "{\"id\":${o.id},\"endId\":${o.endId},\"class\":${Json.quote(o.cls)},${hashes(o.hash)},\"tid\":${o.tid},\"open\":${o.open}" +
-            (if (o.partial) ",\"partial\":true" else "") + (o.algorithm?.let { ",\"algorithm\":${Json.quote(it)}" } ?: "") +
+            (if (o.partial) ",\"partial\":true" else "") + (if (o.inputIncomplete) ",\"inputIncomplete\":true" else "") + (o.algorithm?.let { ",\"algorithm\":${Json.quote(it)}" } ?: "") +
             ",\"steps\":${o.steps.take(max).joinToString(",", "[", "]") { opStep(it, withBytes) }},\"moreSteps\":${maxOf(0, o.steps.size - max)}" +
             opt("input", o.input) + opt("output", o.output) + opt("key", o.key) + "}"
     }

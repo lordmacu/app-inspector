@@ -18,19 +18,28 @@ class CaptureOpsTest {
     private fun copy(step: String, v: WireValue, nodes: List<CopyNode> = emptyList()) = ObjCopy(step, 0, v, if (nodes.isEmpty()) null else 0, nodes)
     private fun mac(hash: Int, alg: String = "HmacSHA256") = copy("this", WireValue.Obj("Ljavax/crypto/Mac;", hash),
         listOf(CopyNode("Ljavax/crypto/Mac;", hash, null, listOf(CopyField("algorithm", "S", null, WireValue.Str(alg, false))))))
+    private fun md(hash: Int) = copy("this", WireValue.Obj("Ljava/security/MessageDigest;", hash),
+        listOf(CopyNode("Ljava/security/MessageDigest;", hash, null, listOf(CopyField("algorithm", "S", null, WireValue.Str("SHA-256", false))))))
     private fun key(k: String) = copy("arg0", WireValue.Obj("Ljavax/crypto/spec/SecretKeySpec;", 9),
         listOf(CopyNode("Ljavax/crypto/spec/SecretKeySpec;", 9, null, listOf(CopyField("key", "[B", null, bytes(k))))))
 
-    private fun entry(name: String, tid: Int, vararg copies: ObjCopy, dt: Long = 10): Capture {
+    /** Firma JNI a partir de los argumentos copiados (arg*): Bytes -> [B, IntV -> I salvo que sea `B` explícito; el retorno da igual. */
+    private fun sigOf(copies: Array<out ObjCopy>) = "(" + copies.filter { it.step.startsWith("arg") }.joinToString("") {
+        when (it.root) { is WireValue.Bytes -> "[B"; is WireValue.IntV -> "I"; is WireValue.Obj -> "Ljava/security/Key;"; else -> "Ljava/nio/ByteBuffer;" }
+    } + ")V"
+
+    private fun entry(name: String, tid: Int, vararg copies: ObjCopy, dt: Long = 10, sig: String = sigOf(copies)): Capture {
         clock += dt
-        return Capture(CaptureRow(++seq, clock, tid, "cap.$name", "()V", 0, 0, 0, 0, ""), copies.toList())
+        return Capture(CaptureRow(++seq, clock, tid, "cap.$name", sig, 0, 0, 0, 0, ""), copies.toList())
     }
-    private fun ret(name: String, tid: Int, v: WireValue = WireValue.Void): Capture {
+    private fun ret(e: Capture, v: WireValue = WireValue.Void): Capture {
         clock += 1
-        return Capture(CaptureRow(++seq, clock, tid, "cap.$name", "()V", 1, 0, 0, 0, ""), listOf(copy("ret", v)))
+        return Capture(CaptureRow(++seq, clock, e.row.tid, e.row.name, e.row.sig, 1, 0, 0, 0, ""), listOf(copy("ret", v)))
     }
-    private fun call(name: String, tid: Int, vararg copies: ObjCopy, out: WireValue = WireValue.Void, dt: Long = 10) =
-        listOf(entry(name, tid, *copies, dt = dt), ret(name, tid, out))
+    private fun call(name: String, tid: Int, vararg copies: ObjCopy, out: WireValue = WireValue.Void, dt: Long = 10, sig: String? = null): List<Capture> {
+        val e = if (sig == null) entry(name, tid, *copies, dt = dt) else entry(name, tid, *copies, dt = dt, sig = sig)
+        return listOf(e, ret(e, out))
+    }
 
     @Test fun `dos Mac intercalados en dos hilos dan dos operaciones con su salida`() {
         val a = mac(1); val b = mac(2)
@@ -46,17 +55,18 @@ class CaptureOpsTest {
         assertEquals("abcd", String(oa.input!!.data))
         assertEquals("OUT-A", String(oa.output!!.data))
         assertEquals("k1", String(oa.key!!.data))
-        assertFalse(oa.open)
+        assertFalse(oa.open); assertFalse(oa.inputIncomplete)
         assertEquals(caps.last().row.id, r.scannedTo)
     }
 
     @Test fun `doFinal con byte array hace un update anidado que no suma al input`() {
         val m = mac(1)
-        val caps = listOf(entry("Mac.doFinal", 10, m, copy("arg0", bytes("data"))), entry("Mac.update", 10, m, copy("arg0", bytes("data"))),
-            ret("Mac.update", 10), ret("Mac.doFinal", 10, bytes("OUT")))
-        val op = CaptureOps.group(caps).ops.single()
+        val df = entry("Mac.doFinal", 10, m, copy("arg0", bytes("data")))
+        val up = entry("Mac.update", 10, m, copy("arg0", bytes("data")))
+        val op = CaptureOps.group(listOf(df, up, ret(up), ret(df, bytes("OUT")))).ops.single()
         assertEquals(listOf(false, true), op.steps.map { it.nested })
         assertEquals("data", String(op.input!!.data))
+        assertFalse(op.open)
     }
 
     @Test fun `instancia reusada tras doFinal son dos operaciones`() {
@@ -80,15 +90,23 @@ class CaptureOpsTest {
         assertEquals(2, CaptureOps.group(caps).ops.size)
     }
 
-    @Test fun `operacion sin cierre sale open y sin init sale partial`() {
+    @Test fun `operacion sin cierre sale open y sin init sale partial en un Mac`() {
         val m = mac(1)
         val ops = CaptureOps.group(call("Mac.update", 10, m, copy("arg0", bytes("a")))).ops
         assertTrue(ops.single().open); assertTrue(ops.single().partial)
         assertNull(ops.single().output)
     }
 
+    @Test fun `un MessageDigest fresco que empieza en digest no es partial y tiene salida`() {
+        val d = md(3)
+        val op = CaptureOps.group(call("MessageDigest.digest", 10, d, copy("arg0", bytes("uno")), out = bytes("H"))).ops.single()
+        assertFalse(op.partial); assertFalse(op.open)
+        assertEquals("uno", String(op.input!!.data)); assertEquals("H", String(op.output!!.data))
+    }
+
     @Test fun `retorno huerfano y entrada sin this van a orphans sin abortar`() {
-        val caps = listOf(ret("Mac.doFinal", 10, bytes("x"))) + call("Mac.reset", 10, copy("arg0", WireValue.Null)) + call("Mac.update", 10, mac(1))
+        val orphanRet = ret(entry("Mac.doFinal", 10, mac(9)), bytes("x"))
+        val caps = listOf(orphanRet) + call("Mac.reset", 10, copy("arg0", WireValue.Null)) + call("Mac.update", 10, mac(1))
         val r = CaptureOps.group(caps)
         assertEquals(listOf("retorno sin entrada", "sin copia this"), r.orphans.map { it.reason })
         assertEquals(1, r.ops.size)
@@ -110,5 +128,35 @@ class CaptureOpsTest {
         val m = mac(1)
         val op = CaptureOps.group(call("Mac.update", 10, m, copy("arg0", bytes("abcdef")), copy("arg1", WireValue.IntV(1)), copy("arg2", WireValue.IntV(3)))).ops.single()
         assertEquals("bcd", String(op.input!!.data))
+        assertFalse(op.inputIncomplete)
+    }
+
+    @Test fun `entrada no representable marca inputIncomplete y no hay mismatch enganoso`() {
+        val m = mac(1)
+        // update(ByteBuffer) y una porcion que excede el prefijo capturado
+        val caps = call("Mac.update", 10, m, copy("arg0", WireValue.Obj("Ljava/nio/ByteBuffer;", 5))) +
+            call("Mac.update", 10, m, copy("arg0", bytes("abc")), copy("arg1", WireValue.IntV(2)), copy("arg2", WireValue.IntV(9))) +
+            call("Mac.doFinal", 10, m, out = bytes("O"))
+        val op = CaptureOps.group(caps).ops.single()
+        assertTrue(op.inputIncomplete)
+        assertNull(op.input)  // ni el prefijo entero sustituye a la porcion pedida
+    }
+
+    @Test fun `el retorno externo no se pega al doFinal interno de otra sobrecarga`() {
+        val m = mac(1)
+        val outer = entry("Mac.doFinal", 10, m, sig = "()[B")
+        val inner = entry("Mac.doFinal_a1b2c3", 10, m, sig = "([B)[B")  // otra sobrecarga (sufijo de firma), sin retorno
+        val r = CaptureOps.group(listOf(outer, inner, ret(outer, bytes("OUT"))))
+        val steps = r.ops.single().steps
+        assertEquals(outer.row.id + 2, steps[0].retId)
+        assertTrue(steps[1].noReturn)
+        assertEquals("OUT", String(r.ops.single().output!!.data))
+    }
+
+    @Test fun `la operacion se cierra al volver el doFinal, no al entrar`() {
+        val m = mac(1)
+        val df = entry("Mac.doFinal", 10, m)
+        assertTrue(CaptureOps.group(listOf(df)).ops.single().open)  // pagina cortada tras la entrada
+        assertFalse(CaptureOps.group(listOf(df, ret(df, bytes("O")))).ops.single().open)
     }
 }

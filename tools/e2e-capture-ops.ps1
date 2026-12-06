@@ -98,10 +98,12 @@ try {
         Start-Sleep -Seconds 1
     }
     Show 'capture-ops' (($ops | ConvertTo-Json -Depth 12 -Compress)) | Out-Null
-    $res['(1) 3 operaciones agrupadas'] = ($null -ne $ops -and [int]$ops.count -eq 3)
+    # el arranque de la app puede hacer un digest SHA-1 propio: solo cuentan los Mac y los digest de 32 bytes (SHA-256)
+    $mine = if ($null -ne $ops) { @($ops.ops | Where-Object { $_.class -match 'Mac' -or $_.output.len -eq 32 }) } else { @() }
+    $res['(1) 3 operaciones agrupadas'] = ($mine.Count -eq 3)
     if ($null -ne $ops) {
-        $macs = @($ops.ops | Where-Object { $_.class -match 'Mac' })
-        $mds = @($ops.ops | Where-Object { $_.class -match 'MessageDigest' })
+        $macs = @($mine | Where-Object { $_.class -match 'Mac' })
+        $mds = @($mine | Where-Object { $_.class -match 'MessageDigest' })
         $res['(1) 2 Mac + 1 MessageDigest'] = ($macs.Count -eq 2 -and $mds.Count -eq 1)
         $b64 = { param($o) [Convert]::ToBase64String($o) }
         $want = @((& $b64 (Hmac 'alfa-mensaje')), (& $b64 (Hmac 'beta-mensaje-largo')))

@@ -48,6 +48,16 @@ const def = (name, title, description, inputSchema, annotations, run) => ({ name
 const send = (ctx, r) => ctx.ask(r);
 // las vistas solo se añaden si la respuesta sigue cabiendo en el tope: compact() descartaría copias originales por culpa de ellas
 // se compacta primero (compact es idempotente) y se anota lo que sobrevivió; sin sitio, quedan las copias sin vistas
+// capture-ops: si la respuesta pasa del tope, se repite con la mitad de limit (el Inspector corta en el arranque de la primera operación
+// sobrante y next/scannedTo siguen siendo un cursor válido); compact() genérico partiría ops y dejaría el cursor mal. Con limit 1 y aun así grande, compact recorta pasos.
+async function opsFitted(ctx, a) {
+  let limit = a.limit ?? 20;
+  for (;;) {
+    const r = withRecompute(await send(ctx, ops.captureOps(a.pkg, { session: sess(a.session), method: a.method, after: a.after, limit, bytes: true })), a.bytes === true);
+    if (limit <= 1 || Buffer.byteLength(JSON.stringify(r)) <= LIMITS.maxResponseBytes) return compact(r);
+    limit = Math.max(1, limit >> 1);
+  }
+}
 const annotateWithinBudget = (r) => { const c = compact(r), a = annotateBytes(structuredClone(c)); return Buffer.byteLength(JSON.stringify(a)) <= LIMITS.maxResponseBytes ? a : c; };
 
 /** Deja el mayor prefijo de nodos cuyo JSON cabe en el tope de respuesta (el compactador genérico partiría la lista por la mitad). */
@@ -367,7 +377,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
         if (a.action === 'ops') {
           // se piden los bytes SIEMPRE: el PC recalcula el HMAC/digest (node:crypto) y marca recomputed; sin bytes:true se quitan antes de responder
-          return send(ctx, ops.captureOps(a.pkg, { session: sess(a.session), method: a.method, after: a.after, limit: a.limit, bytes: true })).then((r) => compact(withRecompute(r, a.bytes === true)));
+          return opsFitted(ctx, a);
         }
         if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateWithinBudget);
         return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));

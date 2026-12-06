@@ -31,13 +31,11 @@ class CallObserveTest {
         assertTrue(t <= CallObserve.MAX_MS + CallObserve.POLL_MS)
     }
 
-    @Test fun `filtra por hilo inspector-call o por pid en on-main y avisa si no puede`() {
-        val rows = listOf(row(1, 10), row(2, 20), row(3, 99))
-        val th = mapOf(10 to "inspector-call", 20 to "main")
-        assertEquals(listOf(1L) to true, CallObserve.filter(rows, false, 99, th).let { (r, f) -> r.map { it.id } to f })
-        assertEquals(listOf(3L) to true, CallObserve.filter(rows, true, 99, th).let { (r, f) -> r.map { it.id } to f })
-        val (all, filtered) = CallObserve.filter(rows, false, 99, mapOf(20 to "main"))
-        assertEquals(3, all.size); assertFalse(filtered)
-        assertFalse(CallObserve.filter(rows, true, null, th).second)
+    @Test fun `con el tope de filas no se da por completo aunque deje de crecer`() {
+        var t = 0L
+        val s = CallObserve.settle({ List(3) { row(it + 1L, 1) } }, { t += it }, { t }, limit = 3)
+        assertEquals(3, s.rows.size)
+        assertFalse(s.complete)
+        assertEquals(0L, t)
     }
 }

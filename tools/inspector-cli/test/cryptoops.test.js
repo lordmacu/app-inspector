@@ -40,3 +40,8 @@ test('compact parte la lista ops y deja next en el id de la última operación q
   assert.equal(r.next, r.ops.at(-1).id);
   assert.equal(r.truncated, true);
 });
+
+test('recompute: inputIncomplete da n/a, no mismatch', () => {
+  const h = crypto.createHmac('sha256', 'k').update('msg').digest();
+  assert.equal(recompute({ ...op('HmacSHA256', 'msg', h, 'k'), inputIncomplete: true }), 'n/a');
+});

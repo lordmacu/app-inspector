@@ -1563,7 +1563,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   WireWriter w(f);
   // `now` sirve de marca de tiempo y de cobro: en el emulador (HPET) cada lectura del reloj cuesta ~10-30 us.
   w.begin(MSG_HOOK); w.u64(now); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
-  w.u8(entry ? 0 : 1); w.u64(0);
+  w.u8(entry ? 0 : 1); w.u64(apiObserveId());
   size_t nAt = f.size();
   w.u8(0);
   size_t omittedAt = f.size();

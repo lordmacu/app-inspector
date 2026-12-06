@@ -156,4 +156,16 @@ class CaptureStoreTest {
         assertEquals(listOf(2L), repo.search("tk-", limit = 1, names = listOf("cap.A.a")).map { it.id })
         assertEquals(listOf(1L), repo.search("tk-", limit = 1, beforeId = 2, names = listOf("cap.A.a")).map { it.id })
     }
+
+    @Test fun callIdFilterRunsBeforeTheLimitAndKeepsCopyFlagsApart() {
+        val st = store("com.cap.callid"); val id = st.openSession("1", 1, 1)
+        fun h(ts: Long, call: Long) = AgentMessage.Hook(ts, 1, 1, 1, call, hook(ts, copy("x$ts")).values)
+        // 250 filas ajenas (call 0) y 3 de la llamada 7: con el filtro después del límite no aparecerían
+        st.appendBatch(id, listOf(def()) + (1L..250L).map { h(it, 0) } + (251L..253L).map { h(it, 7) })
+        val repo = CaptureRepo(st, id, NameResolver.Raw)
+        assertEquals(listOf(251L, 252L, 253L), repo.listByCall(7, 0, 200).map { it.id })
+        assertEquals(emptyList<Long>(), repo.listByCall(8, 0, 200).map { it.id })
+        assertEquals(listOf(253L), repo.listByCall(7, 252, 200).map { it.id })
+        assertEquals(0, repo.list(limit = 1).single().flags and 0xFF)  // los bits de copia no se mezclan con el id de llamada
+    }
 }

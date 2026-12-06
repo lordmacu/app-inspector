@@ -1150,3 +1150,20 @@ test('inspector_capture ops: línea capture-ops con bytes siempre, recomputed po
     assert.equal(k.ops[0].input.bytes, b64('abc'));
   } finally { delete srv.replies; }
 });
+
+test('inspector_capture ops: si no cabe repite con la mitad de limit y conserva el cursor del Inspector', async () => {
+  const c = await connect();
+  const op = (i) => ({ id: i, endId: i + 1, class: 'x.Y', open: false, steps: [{ id: i, sig: 'x'.repeat(2000) }] });
+  const seen = [];
+  srv.dyn = (cmd, t) => {
+    if (cmd !== 'capture-ops') return undefined;
+    const n = Number(t[t.indexOf('--limit') + 1]); seen.push(n);
+    return JSON.stringify({ count: n, truncated: true, next: n * 10, scannedTo: n * 10, ops: Array.from({ length: n }, (_, i) => op(i + 1)), orphans: [] });
+  };
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 40 } })));
+    assert.ok(seen.length > 1 && seen.at(-1) < 40, String(seen));
+    assert.equal(r.next, seen.at(-1) * 10);  // el cursor es el del Inspector para ese limit, no el id de una op
+    assert.equal(r.ops.length, seen.at(-1));
+  } finally { delete srv.dyn; }
+});

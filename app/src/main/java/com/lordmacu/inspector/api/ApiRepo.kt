@@ -18,7 +18,7 @@ data class GetOut(val type: String, val value: WireValue, val handle: Long)
  */
 data class CallOut(
     val status: String, val value: WireValue, val handle: Long, val excClass: String?, val excMessage: String?,
-    val ms: Double, val note: String? = null,
+    val ms: Double, val note: String? = null, val reqId: Int = 0,
 )
 
 /**
@@ -181,7 +181,7 @@ class ApiRepo(
             11 -> CallOut("exception", WireValue.Void, 0, realExc(r.excClass), r.excMessage, ms)
             12 -> CallOut("timeout", WireValue.Void, 0, null, null, ms, "La llamada venció a los $timeoutMs ms; puede seguir corriendo en la app")
             else -> throw ApiException(callError(r.status, r.excMessage))
-        }
+        }.copy(reqId = r.reqId)
     }
 
     private fun detailOf(d: String) = if (d.isBlank()) "" else ": " + Compact.text(d).first

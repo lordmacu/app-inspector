@@ -6,7 +6,7 @@ const DIGESTS = { md5: 'md5', sha1: 'sha1', 'sha-1': 'sha1', sha224: 'sha224', '
 export function recompute(op) {
   const b64 = (x) => (x && !x.truncated && typeof x.bytes === 'string' ? Buffer.from(x.bytes, 'base64') : null);
   const input = b64(op.input), output = b64(op.output);
-  if (op.open || op.partial || !input || !output || typeof op.algorithm !== 'string') return 'n/a';
+  if (op.open || op.partial || op.inputIncomplete || !input || !output || typeof op.algorithm !== 'string') return 'n/a';
   const alg = op.algorithm.toLowerCase();
   const hm = /^hmac-?(.+)$/.exec(alg);
   let calc;

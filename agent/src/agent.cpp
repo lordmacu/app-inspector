@@ -113,6 +113,7 @@ thread_local bool tBusy;
 thread_local bool tInCall;
 // API_OBSERVE: durante ese CALL solo disparan las capturas armadas (nunca breakpoints, reglas, ivnet ni ganchos comunes).
 thread_local bool tObserve;
+thread_local uint32_t tCallId;  // reqId del CALL observado en curso (0 = ninguno): marca cada captura con la llamada que la disparó
 thread_local int tDepth;
 thread_local uint32_t tEpoch;
 thread_local uint32_t tTid;
@@ -1139,8 +1140,9 @@ bool nativeHookActive() {
 void apiBusyBegin() { tBusy = true; }
 void apiBusyEnd() { tBusy = false; }
 // Solo alrededor de la llamada JNI al metodo pedido: sus escrituras de estado salen (I6); el resto de CALL sigue con tBusy.
-void apiInCallBegin(bool observe) { tInCall = true; tObserve = observe; }
-void apiInCallEnd() { tInCall = false; tObserve = false; }
+void apiInCallBegin(bool observe, uint32_t reqId) { tInCall = true; tObserve = observe; tCallId = observe ? reqId : 0; }
+uint32_t apiObserveId() { return tCallId; }
+void apiInCallEnd() { tInCall = false; tObserve = false; tCallId = 0; }
 }  // namespace insp
 
 // Camino -agentpath (wrap, al arrancar): el resto del arranque (socket, hilos, ganchos) lo hace onVMInit cuando la VM

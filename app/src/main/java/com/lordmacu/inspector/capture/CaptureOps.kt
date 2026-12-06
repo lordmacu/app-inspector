@@ -15,7 +15,8 @@ object CaptureOps {
     private val FINAL = setOf("doFinal", "digest", "sign", "verify")
     private val INPUT = setOf("update", "doFinal", "digest", "sign")  // verify recibe la firma, no el dato
 
-    class Step(val id: Long, val ts: Long, val method: String, val sig: String, val args: List<ObjCopy>, val nested: Boolean) {
+    class Step(val id: Long, val ts: Long, val method: String, val sig: String, val args: List<ObjCopy>, val nested: Boolean, val hook: String = "") {
+        var op: Op? = null
         var retId: Long? = null
         var ret: ObjCopy? = null
         val noReturn get() = retId == null
@@ -27,10 +28,16 @@ object CaptureOps {
         val id get() = steps.first().id
         val endId get() = steps.maxOf { maxOf(it.id, it.retId ?: 0) }
         val open get() = !closed
-        /** Empieza a mitad (sin init): su arranque quedó en la página anterior. */
-        val partial get() = steps.first().method.let { it !in INIT && it in INPUT }
+        /**
+         * Empieza a mitad: solo para clases que exigen init (Mac, Cipher, Signature...). Un MessageDigest fresco arranca en update/digest sin init
+         * y no es parcial.
+         */
+        val partial get() = steps.first().method.let { it !in INIT && it in INPUT } && cls.substringAfterLast('.').substringAfterLast('/').trimEnd(';') in NEEDS_INIT
+        private val inputs get() = steps.filter { !it.nested && it.method in INPUT }.map { inputOf(it) }
+        /** Algún paso de entrada no se pudo representar (ByteBuffer, byte suelto sin copia, porción fuera del prefijo capturado, args sin copiar): el recálculo no es fiable. */
+        val inputIncomplete get() = inputs.any { it === INCOMPLETE }
         /** Datos entrados (pasos no anidados) y salida del cierre; null si no hay bytes. */
-        val input: WireValue.Bytes? get() = join(steps.filter { !it.nested && it.method in INPUT }.mapNotNull { inputOf(it) })
+        val input: WireValue.Bytes? get() = join(inputs.filter { it !== INCOMPLETE && it != null }.map { it!! })
         val output: WireValue.Bytes? get() = steps.lastOrNull { it.method in FINAL && !it.nested }?.ret?.root as? WireValue.Bytes
         /** `SecretKeySpec.key` (campo `key` byte[]) hallado en el argumento de init. */
         val key: WireValue.Bytes? get() = steps.firstOrNull { it.method in INIT }?.args?.firstNotNullOfOrNull { a ->
@@ -41,12 +48,26 @@ object CaptureOps {
     class Orphan(val id: Long, val method: String, val reason: String)
     class Result(val ops: List<Op>, val orphans: List<Orphan>, val scannedTo: Long, val truncated: Boolean = false)
 
+    private val NEEDS_INIT = setOf("Mac", "Cipher", "Signature", "KeyAgreement")
+    private val INCOMPLETE = WireValue.Bytes(ByteArray(0), true, 0)  // centinela: entrada que no se puede representar
+
+    /** Entrada de un paso decodificada POR FIRMA: null = no aporta datos, INCOMPLETE = aporta datos que no tenemos. */
     private fun inputOf(s: Step): WireValue.Bytes? {
-        val b = s.args.firstOrNull()?.root as? WireValue.Bytes ?: return null
-        val off = (s.args.getOrNull(1)?.root as? WireValue.IntV)?.v
-        val len = (s.args.getOrNull(2)?.root as? WireValue.IntV)?.v
-        if (off == null || len == null || off < 0 || len < 0 || off + len > b.data.size) return b
-        return WireValue.Bytes(b.data.copyOfRange(off, off + len), b.truncated, len.toLong())
+        val params = s.sig.substringAfter('(').substringBefore(')')
+        val a0 = s.args.firstOrNull()?.root
+        return when (params) {
+            "", "[BI" -> null  // doFinal()/digest()/sign() y doFinal(out, off): no reciben datos
+            "[B" -> a0 as? WireValue.Bytes ?: INCOMPLETE
+            "B" -> (a0 as? WireValue.IntV)?.let { WireValue.Bytes(byteArrayOf(it.v.toByte()), false, 1) } ?: INCOMPLETE
+            "[BII" -> {
+                val b = a0 as? WireValue.Bytes
+                val off = (s.args.getOrNull(1)?.root as? WireValue.IntV)?.v
+                val len = (s.args.getOrNull(2)?.root as? WireValue.IntV)?.v
+                if (b == null || off == null || len == null || off < 0 || len < 0 || off.toLong() + len > b.data.size) INCOMPLETE
+                else WireValue.Bytes(b.data.copyOfRange(off, off + len), b.truncated, len.toLong())
+            }
+            else -> INCOMPLETE  // update(ByteBuffer) y demás
+        }
     }
 
     private fun join(parts: List<WireValue.Bytes>): WireValue.Bytes? = if (parts.isEmpty()) null else
@@ -72,28 +93,32 @@ object CaptureOps {
             val m = method(r.name)
             val stack = pending.getOrPut(r.tid) { ArrayList() }
             if (r.phase == 1) {
-                val i = stack.indexOfLast { it.first.method == m }
+                val i = stack.indexOfLast { it.first.hook == r.name && it.first.sig == r.sig }  // nombre completo + firma: otra sobrecarga no roba el retorno
                 if (i < 0) { orphans += Orphan(r.id, m, "retorno sin entrada"); continue }
-                stack.removeAt(i).first.apply { retId = r.id; ret = cap.copies.firstOrNull { it.step == "ret" } }
+                stack.removeAt(i).first.apply {
+                    retId = r.id; ret = cap.copies.firstOrNull { it.step == "ret" }
+                    if (method in FINAL && !nested) op?.closed = true  // la op se cierra al volver el método final, no al entrar
+                }
                 continue
             }
             val self = cap.copies.firstOrNull { it.step == "this" }
             val inst = self?.let(::instanceOf)
             if (self == null || inst == null) {
                 orphans += Orphan(r.id, m, "sin copia this")
-                stack += Step(r.id, r.ts, m, r.sig, emptyList(), false) to ("" to 0)  // su retorno se empareja y no sale como huérfano
+                stack += Step(r.id, r.ts, m, r.sig, emptyList(), false, r.name) to ("" to 0)  // su retorno se empareja y no sale como huérfano
                 continue
             }
             val nested = stack.any { it.second == inst }
-            val step = Step(r.id, r.ts, m, r.sig, cap.copies.filter { it.step.startsWith("arg") }.sortedBy { it.step.drop(3).toIntOrNull() ?: 0 }, nested)
+            val step = Step(r.id, r.ts, m, r.sig, cap.copies.filter { it.step.startsWith("arg") }.sortedBy { it.step.drop(3).toIntOrNull() ?: 0 }, nested, r.name)
             stack += step to inst
             var op = current[inst]
-            if (op == null || (!nested && (op.closed || (m in INIT && op.steps.isNotEmpty()) || r.ts - op.steps.last().ts > GAP_NS))) {
+            // sin retorno capturado la op nunca se cierra: un paso final sin anidar también separa la operación siguiente
+            if (op == null || (!nested && (op.closed || op.steps.any { it.method in FINAL && !it.nested } || (m in INIT && op.steps.isNotEmpty()) || r.ts - op.steps.last().ts > GAP_NS))) {
                 op = Op(inst.first, inst.second, r.tid, str(self, "algorithm") ?: str(self, "transformation"))
                 current[inst] = op; ops += op
             }
             op.steps += step
-            if (m in FINAL && !nested) op.closed = true
+            step.op = op
         }
         return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0)
     }
