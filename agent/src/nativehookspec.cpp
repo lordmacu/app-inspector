@@ -386,12 +386,19 @@ std::vector<std::pair<uint64_t, uint64_t>> readRegionsInRanges(std::string_view 
 std::vector<std::pair<uint64_t, uint64_t>> goScanReads(std::vector<std::pair<uint64_t, uint64_t>> regions, uint64_t cap) {
   std::sort(regions.begin(), regions.end());
   std::vector<std::pair<uint64_t, uint64_t>> out;
-  for (size_t i = 0; i < regions.size(); i++) {
+  for (size_t i = 0; i < regions.size();) {
     uint64_t lo = regions[i].first, end = regions[i].second;
-    for (size_t j = i + 1; j < regions.size() && regions[j].first == end; j++) end = regions[j].second;  // tramo contiguo
-    uint64_t len = end - lo;
-    if (len > cap) len = cap;  // tope por lectura; la VMA no se descarta (cada VMA genera su propia lectura)
-    if (len) out.emplace_back(lo, len);
+    size_t j = i + 1;
+    for (; j < regions.size() && regions[j].first == end; j++) end = regions[j].second;  // tramo contiguo (sin hueco)
+    // UNA lectura por tramo (no una por VMA: eso reescaneaba el sufijo entero por cada VMA -> cuadratico). Solo se trocea si
+    // el tramo pasa del tope; el .gopclntab cabe de sobra bajo 64 MiB. shortcut: troceo sin solape, un corte en la frontera
+    // del tope partiria una tabla enorme; subir `cap` si alguna vez excede el tope.
+    for (uint64_t pos = lo; pos < end;) {
+      uint64_t len = end - pos > cap ? cap : end - pos;
+      out.emplace_back(pos, len);
+      pos += len;
+    }
+    i = j;
   }
   return out;
 }

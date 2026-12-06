@@ -127,16 +127,20 @@ export function reconstructHmacSha256(events) {
     for (let j = i + 1; j < res.length; j++) {
       const a = res[i].firstBlock, b = res[j].firstBlock;
       if (!a || !b || !xorIsConst(a, b, 0x6a)) continue;
-      // Orientar ipad/opad: el relleno delata (clave < 64 B: el ultimo byte es 0x36 en ipad, 0x5c en opad); si no, el
-      // externo hashea key^opad(64)+digest(32) = 96 B exactos, PERO solo sirve si AMBAS longitudes estan verificadas (si
-      // el externo llega incompleto su largo es desconocido, no distinto: no se puede usar para orientar).
+      // Orientar ipad/opad. La LONGITUD verificada manda sobre el relleno: el externo real hashea key^opad(64)+digest(32) =
+      // 96 B exactos. El ultimo byte del relleno (0x36 en ipad, 0x5c en opad) se INVIERTE con una clave de 64 B que acaba en
+      // 0x6a (0x6a^0x36=0x5c, 0x6a^0x5c=0x36), asi que solo se usa cuando no se conocen ambas longitudes.
       let ipad, opad, oriented = true;
       const bothVerified = res[i].out.verifiedLen && res[j].out.verifiedLen;
-      if (a[63] === 0x36 && b[63] === 0x5c) { ipad = res[i]; opad = res[j]; }
+      if (bothVerified) {
+        if (m96(res[j]) && !m96(res[i])) { ipad = res[i]; opad = res[j]; }
+        else if (m96(res[i]) && !m96(res[j])) { ipad = res[j]; opad = res[i]; }
+        else oriented = false;  // ambos 96 (o ninguno): la longitud no desempata
+      } else if (a[63] === 0x36 && b[63] === 0x5c) { ipad = res[i]; opad = res[j]; }
       else if (b[63] === 0x36 && a[63] === 0x5c) { ipad = res[j]; opad = res[i]; }
-      else if (bothVerified && m96(res[j]) && !m96(res[i])) { ipad = res[i]; opad = res[j]; }
-      else if (bothVerified && m96(res[i]) && !m96(res[j])) { ipad = res[j]; opad = res[i]; }
       else oriented = false;
+      // Un externo VERIFICADO que no mide 96 B no es un externo real: se rechaza el par (no se retiene como reserva).
+      if (oriented && opad.out.verifiedLen && opad.out.messageLen !== 96) continue;
       if (oriented) {
         const key = trimRightZeros(xorByte(ipad.firstBlock, 0x36));
         const cand = { keyHex: key.toString('hex'), ipadDig: ipad.out.dig, opadDig: opad.out.dig };

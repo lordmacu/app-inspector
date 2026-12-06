@@ -115,6 +115,17 @@ TEST_CASE("goParsePclntab: funcoff que hace DAR LA VUELTA al offset -> no ok (la
   CHECK_FALSE(goParsePclntab(b.data(), b.size()).ok);
 }
 
+TEST_CASE("goParsePclntab: pclnOff disparatado -> no ok, valida el functab ANTES de la 1ª lectura (sin leer fuera)") {
+  // Un candidato posterior malformado (lo alcanza goScanPclntab) con pclnOff enorme: la 1ª lectura del functab se haria en
+  // pclnOff y el off+8>n de rdU64 DA LA VUELTA (no detecta el desborde) -> leeria fuera y colgaria el proceso inspeccionado.
+  auto b = buildV116();
+  putU64(b, 56, 0xFFFFFFFFFFFFFFFCULL);  // pclnOff en V116 (offset 56): e+8 daria la vuelta a 4 (< n)
+  CHECK_FALSE(goParsePclntab(b.data(), b.size()).ok);
+  auto v = buildV118();
+  putU64(v, 64, 0xFFFFFFFFFFFFFFFCULL);  // pclnOff en V118 (offset 64)
+  CHECK_FALSE(goParsePclntab(v.data(), v.size()).ok);
+}
+
 TEST_CASE("goScanPclntab: reanuda tras un header que casa la firma pero no parsea") {
   auto good = buildV118();
   // Header falso delante: firma válida pero nfunc disparatado -> goParsePclntab falla; el real va justo después.

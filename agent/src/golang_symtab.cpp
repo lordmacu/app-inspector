@@ -65,6 +65,11 @@ GoPcln goParsePclntab(const uint8_t* d, size_t n) {
   if (nfunc == 0 || nfunc > n / 8) return t;  // cota de cordura
 
   const size_t stride = (ver == Ver::V118) ? 8 : 16;  // tamano de una entrada del functab
+  // Acotar el functab (nfunc entradas + centinela) ANTES de la primera lectura: pclnOff viene del header sin validar y
+  // puede ser disparatado (candidato posterior malformado); si no, la 1ª lectura del bucle leeria fuera (el off+4>n de rdU32
+  // DA LA VUELTA con un offset enorme). Comparaciones por resta/division, nunca sumando offsets que puedan desbordar.
+  if (pclnOff > n) return t;
+  if (nfunc + 1 > (n - static_cast<size_t>(pclnOff)) / stride) return t;  // nfunc+1 = entradas + centinela
   std::vector<GoSym> funcs;
   funcs.reserve(static_cast<size_t>(nfunc));
   for (uint64_t i = 0; i < nfunc; i++) {

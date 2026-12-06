@@ -246,14 +246,19 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
   if (it == goCache.end()) {
     GoPcln parsed;  // sin pclntab: queda !ok y no se vuelve a escanear
     std::vector<uint8_t> buf;
-    // Escanear region LEGIBLE a region legible: el span del modulo abarca huecos sin mapear (una pagina ilegible antes del
-    // .gopclntab haria fallar un safeRead del span entero y el fallo quedaria cacheado). goScanReads da una lectura por VMA
-    // extendida sobre las adyacentes (para no cortar una tabla a caballo de una frontera) con tope por lectura; goScanPclntab
-    // reanuda tras un candidato que casa la firma pero no parsea, en vez de abandonar el resto de la lectura.
+    // goScanReads da UNA lectura por tramo contiguo de VMAs legibles (una tabla a caballo de una frontera adyacente se lee
+    // entera; sin reescanear el sufijo por cada VMA). goScanPclntab reanuda tras un candidato que casa la firma pero no
+    // parsea. process_vm_readv puede devolver una lectura CORTA al topar una pagina ilegible dentro del tramo: se reanuda
+    // tras el hueco (saltando una pagina) para no perder las VMAs siguientes del mismo tramo.
     for (auto [lo, len] : goScanReads(readRegionsInRanges(readMaps(), {mod}), 64u << 20)) {
-      buf.resize(len);
-      size_t got = safeRead(lo, buf.data(), len);
-      parsed = goScanPclntab(buf.data(), got);
+      for (uint64_t pos = lo, endp = lo + len; pos < endp && !parsed.ok;) {
+        size_t want = static_cast<size_t>(endp - pos);
+        buf.resize(want);
+        size_t got = safeRead(pos, buf.data(), want);
+        if (got == 0) { pos += 0x1000; continue; }  // pagina ilegible: saltarla y seguir con el resto del tramo
+        parsed = goScanPclntab(buf.data(), got);
+        pos += got < want ? got + 0x1000 : got;  // lectura corta: saltar la pagina que la corto
+      }
       if (parsed.ok) break;
     }
     it = goCache.emplace(mod.first, std::move(parsed)).first;
