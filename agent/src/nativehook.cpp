@@ -247,8 +247,9 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
     GoPcln parsed;  // sin pclntab: queda !ok y no se vuelve a escanear
     std::vector<uint8_t> buf;
     // Escanear region LEGIBLE a region legible: el span del modulo abarca huecos sin mapear (una pagina ilegible antes del
-    // .gopclntab haria fallar un safeRead del span entero y el fallo quedaria cacheado).
-    for (auto [lo, hi] : readRegionsInRanges(readMaps(), {mod})) {
+    // .gopclntab haria fallar un safeRead del span entero y el fallo quedaria cacheado). Se unen las VMAs legibles ADYACENTES
+    // para no cortar un .gopclntab que cae a caballo entre dos (sin cruzar huecos).
+    for (auto [lo, hi] : coalesceAdjacent(readRegionsInRanges(readMaps(), {mod}))) {
       size_t len = static_cast<size_t>(hi - lo);
       if (len == 0 || len > (64u << 20)) continue;
       buf.resize(len);

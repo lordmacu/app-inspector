@@ -115,33 +115,38 @@ export function reconstructHmacSha256(events) {
     return { digests, eventsSeen: list.length, unparsed, note: 'ningun evento nhook de crypto/sha256.block reconocido (¿capturaste con dump x0,x1:8192,x2 y category nhook?)' };
   }
 
-  let hmac;
   // HMAC = H(key^opad ‖ H(key^ipad ‖ msg)); ipad=0x36·64, opad=0x5c·64. El primer bloque de cada dig es key_padded^byte;
-  // el par interno/externo cumple fb_i XOR fb_o == 0x36^0x5c == 0x6a en los 64 bytes.
-  for (let i = 0; i < res.length && !hmac; i++) {
+  // el par interno/externo cumple fb_i XOR fb_o == 0x36^0x5c == 0x6a en los 64 bytes. Una sesion puede tener varios HMAC:
+  // si el primer par casa pero es ambiguo, se guarda como reserva y se sigue buscando un par orientable.
+  let hmac, ambiguousFallback;
+  const m96 = (r) => r.out.verifiedLen && r.out.messageLen === 96;
+  outer:
+  for (let i = 0; i < res.length; i++) {
     for (let j = i + 1; j < res.length; j++) {
       const a = res[i].firstBlock, b = res[j].firstBlock;
       if (!a || !b || !xorIsConst(a, b, 0x6a)) continue;
       // Orientar ipad/opad: el relleno delata (clave < 64 B: el ultimo byte es 0x36 en ipad, 0x5c en opad); si no, el
-      // externo hashea key^opad(64)+digest(32) = 96 B exactos. Si nada orienta (clave de 64 B, mensaje de 32), se retira.
+      // externo hashea key^opad(64)+digest(32) = 96 B exactos, PERO solo sirve si AMBAS longitudes estan verificadas (si
+      // el externo llega incompleto su largo es desconocido, no distinto: no se puede usar para orientar).
       let ipad, opad, oriented = true;
-      const is96 = (r) => r.out.verifiedLen && r.out.messageLen === 96;
+      const bothVerified = res[i].out.verifiedLen && res[j].out.verifiedLen;
       if (a[63] === 0x36 && b[63] === 0x5c) { ipad = res[i]; opad = res[j]; }
       else if (b[63] === 0x36 && a[63] === 0x5c) { ipad = res[j]; opad = res[i]; }
-      else if (is96(res[j]) && !is96(res[i])) { ipad = res[i]; opad = res[j]; }
-      else if (is96(res[i]) && !is96(res[j])) { ipad = res[j]; opad = res[i]; }
+      else if (bothVerified && m96(res[j]) && !m96(res[i])) { ipad = res[i]; opad = res[j]; }
+      else if (bothVerified && m96(res[i]) && !m96(res[j])) { ipad = res[j]; opad = res[i]; }
       else oriented = false;
       if (oriented) {
         const key = trimRightZeros(xorByte(ipad.firstBlock, 0x36));
         hmac = { keyHex: key.toString('hex'), ipadDig: ipad.out.dig, opadDig: opad.out.dig, crosschecked: true };
-      } else {
-        // La igualdad ipad^0x36 == opad^0x5c se cumple por el XOR 0x6a en CUALQUIER orientacion: no valida nada. Se retira
-        // la clave y la bandera en vez de inventar una (dos candidatas que difieren en 0x6a).
-        hmac = { keyHex: null, crosschecked: false, ambiguous: true, digs: [res[i].out.dig, res[j].out.dig],
-                 note: 'clave de 64 B sin relleno reconocible: no se puede orientar ipad/opad; clave no determinada' };
+        break outer;  // par determinable: listo
       }
-      break;
+      // La igualdad ipad^0x36 == opad^0x5c se cumple por el XOR 0x6a en CUALQUIER orientacion: no valida nada. Se guarda
+      // como reserva (clave retirada) y se sigue: otro par de la sesion puede ser orientable.
+      if (!ambiguousFallback)
+        ambiguousFallback = { keyHex: null, crosschecked: false, ambiguous: true, digs: [res[i].out.dig, res[j].out.dig],
+                              note: 'clave de 64 B sin relleno reconocible: no se puede orientar ipad/opad; clave no determinada' };
     }
   }
+  hmac = hmac || ambiguousFallback;
   return hmac ? { digests, hmac } : { digests };
 }

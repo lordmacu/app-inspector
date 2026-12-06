@@ -383,6 +383,16 @@ std::vector<std::pair<uint64_t, uint64_t>> readRegionsInRanges(std::string_view 
   return out;
 }
 
+std::vector<std::pair<uint64_t, uint64_t>> coalesceAdjacent(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
+  std::sort(ranges.begin(), ranges.end());
+  std::vector<std::pair<uint64_t, uint64_t>> out;
+  for (auto r : ranges) {
+    if (!out.empty() && out.back().second == r.first) out.back().second = r.second;  // adyacente: extender, sin hueco
+    else out.push_back(r);
+  }
+  return out;
+}
+
 std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat, size_t plen) {
   std::vector<size_t> out;
   if (plen == 0 || n < plen) return out;

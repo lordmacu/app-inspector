@@ -167,6 +167,35 @@ test('reconstruct: entrada no reconocida se REPORTA (no exito vacio)', () => {
   assert.equal(r.hmac, undefined);
 });
 
+test('reconstruct: clave 64 B + externo INCOMPLETO -> ambiguo (no orientar por 96 cuando un largo no está verificado)', () => {
+  const key = Buffer.alloc(64, 0x41);       // ancho completo: el relleno no orienta
+  const msg = crypto.randomBytes(32);        // interno hashea 96 B (verificado)
+  const kp = keyPadded(key);
+  const inner = Buffer.concat([xorAll(kp, 0x36), msg]);        // 96 B
+  const innerDigest = crypto.createHash('sha256').update(inner).digest();
+  const outer = Buffer.concat([xorAll(kp, 0x5c), innerDigest]); // 96 B
+  const pi = pad(inner), po = pad(outer);
+  // El externo llega INCOMPLETO (deref capado): su primer bloque está, pero su longitud no se verifica.
+  const events = [ev(0x1111n, 0x7000n, pi.length, pi, 1),
+                  ev(0x2222n, 0x8000n, po.length, po.subarray(0, 64), 2, { missing: po.length - 64 })];
+  const { hmac } = reconstructHmacSha256(events);
+  assert.ok(hmac);
+  assert.equal(hmac.ambiguous, true);   // antes: is96(interno) && !is96(externo) orientaba al revés y daba clave falsa
+  assert.equal(hmac.keyHex, null);
+  assert.equal(hmac.crosschecked, false);
+});
+
+test('reconstruct: un par ambiguo no detiene la búsqueda; devuelve el par determinable de la sesión', () => {
+  const ambig = hmacEvents(Buffer.alloc(64, 0x41), crypto.randomBytes(32), 0x1111n, 0x2222n);  // 64 B + 32 B = ambiguo
+  const key = Buffer.from('clave-corta-determinable');
+  const det = hmacEvents(key, Buffer.from('hola'), 0x3333n, 0x4444n);                            // clave < 64 B: orientable
+  const { hmac } = reconstructHmacSha256([...ambig, ...det]);  // el ambiguo va primero
+  assert.ok(hmac);
+  assert.equal(hmac.ambiguous, undefined);     // antes: el ambiguo se asignaba y cortaba ambos bucles
+  assert.equal(hmac.keyHex, key.toString('hex'));
+  assert.equal(hmac.crosschecked, true);
+});
+
 test('reconstruct: clave de 64 B sin relleno reconocible -> clave retirada (ambiguo), no un valor inventado', () => {
   const key = Buffer.alloc(64, 0x41);  // clave de ancho completo: el ultimo byte NO es 0x36 ni 0x5c
   const msg = crypto.randomBytes(32);  // mensaje de 32 B -> ambos dig hashean 96 B: el largo tampoco orienta

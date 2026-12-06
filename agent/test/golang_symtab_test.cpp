@@ -107,6 +107,12 @@ TEST_CASE("goParsePclntab: magic desconocido, pad roto, ptrSize != 8 -> no ok (f
   CHECK_FALSE(goParsePclntab(nullptr, 0).ok);
 }
 
+TEST_CASE("goParsePclntab: funcoff corrupto de 64 bits -> no ok, sin leer fuera de la tabla") {
+  auto b = buildV116();
+  putU64(b, 72, 0xFFFFFFFFFFFFFF00ULL);  // funcoff enorme: pclnOff+funcoff desbordaria el offset
+  CHECK_FALSE(goParsePclntab(b.data(), b.size()).ok);
+}
+
 TEST_CASE("goFindPclntab: localiza el pcHeader por firma dentro de un buffer mayor") {
   auto pcln = buildV118();
   std::vector<uint8_t> rodata(64, 0xAB);  // relleno antes

@@ -117,6 +117,10 @@ std::vector<std::pair<uint64_t, uint64_t>> execRegionsInRanges(std::string_view 
 std::vector<std::pair<uint64_t, uint64_t>> readRegionsInRanges(std::string_view maps,
                                                                const std::vector<std::pair<uint64_t, uint64_t>>& ranges);
 
+// Une rangos [lo,hi) ADYACENTES (hi de uno == lo del siguiente, sin hueco) en uno solo; NO cruza huecos. Para escanear un
+// .gopclntab que cae a caballo entre dos VMAs legibles contiguas (si no, solo se leeria hasta la primera frontera). Puro.
+std::vector<std::pair<uint64_t, uint64_t>> coalesceAdjacent(std::vector<std::pair<uint64_t, uint64_t>> ranges);
+
 // Offsets de `buf` (0-based) donde empieza el patron. Puro.
 std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat, size_t plen);
 

@@ -208,6 +208,14 @@ TEST_CASE("readRegionsInRanges: las regiones legibles ('r') del módulo, recorta
   CHECK(anon[0].first == 0x6000);
 }
 
+TEST_CASE("coalesceAdjacent: une las VMAs contiguas, no cruza huecos") {
+  auto c = coalesceAdjacent({{0x2000, 0x3000}, {0x1000, 0x2000}, {0x4000, 0x5000}});  // desordenadas
+  REQUIRE(c.size() == 2);
+  CHECK(c[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x3000));  // 0x1000-0x2000 + 0x2000-0x3000 adyacentes
+  CHECK(c[1] == std::make_pair<uint64_t, uint64_t>(0x4000, 0x5000));  // hueco en 0x3000-0x4000: queda aparte
+  CHECK(coalesceAdjacent({}).empty());
+}
+
 TEST_CASE("rangeExecutable: cae en una región 'x'") {
   CHECK(rangeExecutable(kMaps, 0x1000, 4));
   CHECK(rangeExecutable(kMaps, 0x3500, 1));
