@@ -38,6 +38,17 @@ test('armAndLaunch se para al primer error sin relanzar', async () => {
   assert.ok(!lines.some((l) => l.startsWith('launch') || l.includes('never')));
 });
 
+test('armAndLaunch trata outOfLimit>0 y reason como fallo de paso y no relanza', async () => {
+  for (const reply of [{ outOfLimit: 2, applied: 'relaunch' }, { reason: 'La clase no tiene ese método', applied: 'relaunch' }]) {
+    const lines = [];
+    const out = await armAndLaunch(async (r) => { lines.push(r.line); return reply; }, 'com.x.y', { captures: [{ method: 'a.B.c' }, { method: 'a.B.d' }], launch: {}, waitSeconds: 5 });
+    assert.equal(out.launched, false);
+    assert.ok(out.steps[0].error);
+    assert.equal(out.steps.length, 1);
+    assert.ok(!lines.some((l) => l.startsWith('launch') || l.includes('a.B.d')));
+  }
+});
+
 test('inspector_launch con captures: clear -> set xN -> sessions/launch -> set otra vez; --read-only lo rechaza', async () => {
   const c = await connect();
   const ses = (...l) => JSON.stringify(l.map(([id, e]) => ({ id, name: 'x', startedAt: 1, endedAt: e ?? null })));

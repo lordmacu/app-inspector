@@ -381,9 +381,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
           const n = a.limit ?? 8;
           if (n < 2 || n > 16) throw usage('capture diff: limit debe estar entre 2 y 16');
           const m = need(a.method, 'method');
-          return diffCaptures({ after: a.after ?? 0, limit: n, ids: a.ids,
-            list: ({ after }) => send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: m, limit: 200, after })),
-            get: (id) => send(ctx, ops.captureGet(a.pkg, id, sess(a.session))) });
+          // `live` se resuelve UNA vez: si la app abre otra grabación a mitad, todo el diff sigue en la sesión de la primera respuesta
+          let fixed = a.session === undefined || a.session === 'live' ? undefined : a.session;
+          const pin = (r) => { fixed ??= r?.sessionId; return r; };
+          return diffCaptures({ after: a.after ?? 0, limit: n, ids: a.ids, method: m,
+            list: ({ after }) => send(ctx, ops.captureList(a.pkg, { session: sess(fixed), method: m, limit: 200, after })).then(pin),
+            get: (id) => send(ctx, ops.captureGet(a.pkg, id, sess(fixed))).then(pin) });
         }
         if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateWithinBudget);
         return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));

@@ -59,6 +59,14 @@ class TraceQueryTest {
         assertEquals(setOf(3L), reKeys(s, id, "Helper\\.work", deob()))
     }
 
+    @Test fun regexRespectsDeadline() {
+        val (s, id) = store()
+        try {
+            runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, Regex("net"), deadlineMs = 0) }
+            org.junit.Assert.fail("debía vencer")
+        } catch (e: SearchTimeout) { /* ok */ }
+    }
+
     @Test fun overloadsAreTwoKeys() {
         val s = SessionStore(ctx, "com.query.overload")
         val id = s.openSession("1", 1, 1)

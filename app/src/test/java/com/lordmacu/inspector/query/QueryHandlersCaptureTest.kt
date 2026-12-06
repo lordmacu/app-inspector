@@ -80,6 +80,12 @@ class QueryHandlersCaptureTest {
         assertEquals(0, JSONObject(run("capture com.x --clear")).getInt("cleared"))
     }
 
+    @Test fun hookNamesSurviveClear() {
+        // tras --clear no queda config, pero los ganchos grabados (puntual, de predicado, con sufijo) se siguen filtrando por prefijo
+        val n = handlers.captureHookNames("com.x", sid, "com.x.Sesion.iniciar")
+        assertTrue("cap.Sesion.iniciar" in n && "capp.Sesion.iniciar" in n)
+    }
+
     @Test fun newHookIsSentLiveAndReportedActive() {
         liveOn()
         val j = JSONObject(run("capture com.x com.x.Sesion.iniciar"))

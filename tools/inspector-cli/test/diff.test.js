@@ -63,6 +63,47 @@ test('HMAC con otro arg como clave y callers de la app desde stack', async () =>
 
 test('ids explícitos: usa tid/phase de cada get', async () => {
   const f = fake(['uno', 'dos'], sha);
-  const r = await diffCaptures({ get: f.get, ids: [1, 2, 3, 4] });
+  const get = async (id) => ({ ...(await f.get(id)), method: 'cap.F.firmar', sig: '(S)S' });
+  const r = await diffCaptures({ get, method: 'x.F.firmar', ids: [1, 2, 3, 4] });
   assert.equal(r.calls, 2);
+  // ids de otro método: error de uso, no un diff «exitoso»
+  await assert.rejects(diffCaptures({ get, method: 'x.G.otro', ids: [1, 2] }), /no de x\.G\.otro/);
+  // el nombre con sufijo de firma o de predicado también vale
+  const get2 = async (id) => ({ ...(await get(id)), method: 'capp.F.firmar_0a1b2c' });
+  assert.equal((await diffCaptures({ get: get2, method: 'x.F.firmar', ids: [1, 2] })).calls, 1);
+});
+
+test('firmas distintas no se emparejan entre sí; se compara la más frecuente y se informa el resto', async () => {
+  const rows = [
+    row(1, 1, 'entry'), row(2, 1, 'return'), row(3, 1, 'entry'), row(4, 1, 'return'), row(5, 1, 'entry'), row(6, 1, 'return'),
+  ].map((r) => ({ ...r, method: 'cap.F.m', sig: r.id <= 4 ? '(S)S' : '([B)S' }));
+  const got = Object.fromEntries(rows.map((r) => [r.id, { tid: 1, phase: r.phase, copies: r.phase === 'entry' ? [{ step: 'arg0', root: 'a' + r.id }] : [{ step: 'ret', root: 'r' }] }]));
+  const out = await diffCaptures({ list: async () => ({ captures: rows }), get: async (id) => got[id], method: 'x.F.m' });
+  assert.equal(out.calls, 2);
+  assert.equal(out.sig, '(S)S');
+  assert.deepEqual(out.otherSigs, [{ sig: '([B)S', calls: 1 }]);
+});
+
+test('byte[] truncado: no cuenta como constante, ni longitud fija, ni acierta hipótesis', async () => {
+  const half = crypto.createHash('sha256').update('x').digest().subarray(0, 8);
+  const f = fake(['uno', 'uno'], () => ({ bytes: half.toString('base64'), len: 8, totalLen: 32, truncated: true }));
+  const r = await diffCaptures(f);
+  assert.equal(r.columns.ret.constant, false);
+  assert.equal(r.columns.ret.fixedLen, null);
+  assert.equal(r.table[0].ret.incomplete, true);
+  assert.deepEqual(r.matches, []);
+  // un arg truncado tampoco alimenta hipótesis aunque el retorno completo coincida con hash(prefijo)
+  const g = fake(['uno'], (s) => crypto.createHash('sha256').update(s).digest('hex'));
+  const gg = await g.get(1);
+  gg.copies[1] = { step: 'arg0', root: { bytes: Buffer.from('uno').toString('base64'), len: 3, totalLen: 9, truncated: true } };
+  const r2 = await diffCaptures({ list: g.list, get: async (id) => (id === 1 ? gg : g.get(id)) });
+  assert.deepEqual(r2.matches, []);
+});
+
+test('los capture-get son secuenciales (el servidor acepta pocas conexiones)', async () => {
+  let active = 0, peak = 0;
+  const f = fake(['a', 'b', 'c', 'd', 'e'], sha);
+  const get = async (id) => { active++; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 2)); active--; return { ...(await f.get(id)), method: 'cap.F.m', sig: 's' }; };
+  await diffCaptures({ get, method: 'x.F.m', ids: [1, 2, 3, 4, 5, 6, 7, 8] });
+  assert.equal(peak, 1);
 });

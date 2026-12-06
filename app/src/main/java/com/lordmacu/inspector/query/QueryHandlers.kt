@@ -537,7 +537,9 @@ open class QueryHandlers(
         val names = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
             .filter { it.first.realClass == cls && it.first.realMethod == m }
             .flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
-        return names.ifEmpty { listOf(CaptureConfig(cls, m).hookName()) }
+        // los ganchos ya grabados en la sesión llevan el nombre por defecto (puntual o de predicado) con o sin sufijo de firma; el filtro
+        // por prefijo los halla aunque la config se haya vaciado con --clear
+        return (names + listOf(false, true).map { CaptureConfig(cls, m, predicate = it).hookName() }).distinct()
     }
 
     interface StateHost {
@@ -1024,6 +1026,7 @@ open class QueryHandlers(
     }.toByteArray()
 
     private fun trace(req: QueryRequest.Trace): String {
+        val end = System.currentTimeMillis() + API_SCAN_MS  // el descubrimiento de métodos también cuenta
         val svc = service()
         val (store, info) = resolveSession(svc, req.pkg, req.session)
         val sid = info.id
@@ -1038,7 +1041,9 @@ open class QueryHandlers(
             val re = try { Regex(if (req.matchRe) req.match else Regex.escape(req.match), RegexOption.IGNORE_CASE) } catch (e: java.util.regex.PatternSyntaxException) {
                 throw QueryException("regex inválida: ${e.description}")
             }
-            matchKeys = runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(), d, re).orEmpty() }
+            matchKeys = try { runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(), d, re, end).orEmpty() } } catch (e: com.lordmacu.inspector.store.SearchTimeout) {
+                throw QueryException(e.message!!)
+            }
             keys = keys?.intersect(matchKeys) ?: matchKeys
             if (keys.isEmpty()) return ApiJson.trace(emptyList(), req.after, false, emptyList(), 0)
         }
@@ -1053,7 +1058,6 @@ open class QueryHandlers(
         val rows = ArrayList<com.lordmacu.inspector.store.EventRow>()
         var scanned = after
         var done = false
-        val end = System.currentTimeMillis() + API_SCAN_MS
         runBlocking {
             while (rows.size < req.limit && !done && System.currentTimeMillis() < end) {
                 val page = TraceSearch.page(store, sid, TraceQuery(), keys, scanned, req.limit - rows.size)
@@ -1076,7 +1080,8 @@ open class QueryHandlers(
             }
         }
         if (matchKeys == null) return ApiJson.trace(json, scanned, !done)
-        val ms = matchKeys.mapNotNull { defs[it] }.map { methodName(it, names) to it.sig }.sortedWith(compareBy({ it.first }, { it.second }))
+        // las MISMAS claves (intersectadas con include) que usan los eventos
+        val ms = keys!!.mapNotNull { defs[it] }.map { methodName(it, names) to it.sig }.sortedWith(compareBy({ it.first }, { it.second }))
         return ApiJson.trace(json, scanned, !done, ms.take(50).map { "{\"method\":${Json.quote(it.first)},\"sig\":${Json.quote(it.second)}}" }, ms.size)
     }
 

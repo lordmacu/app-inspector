@@ -14,11 +14,22 @@ data class TraceQuery(val text: String? = null, val tids: Set<Int> = emptySet(),
 /** Una pasada de [TraceSearch.page]: filas, hasta qué `seq` se revisó y si ya no queda nada por revisar. */
 class TracePage(val rows: List<EventRow>, val scannedUpTo: Long, val done: Boolean)
 
+/** La búsqueda de métodos superó su presupuesto de tiempo (regex costoso o sesión enorme). */
+class SearchTimeout : RuntimeException("la búsqueda de métodos superó el tiempo máximo: acota el texto o la regex")
+
+private class Timed(private val s: String, private val deadlineMs: Long) : CharSequence {
+    private var n = 0
+    override val length get() = s.length
+    override fun get(index: Int): Char { if ((++n and 1023) == 0 && System.currentTimeMillis() > deadlineMs) throw SearchTimeout(); return s[index] }
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = Timed(s.substring(startIndex, endIndex), deadlineMs)
+    override fun toString() = s
+}
+
 object TraceSearch {
     private const val BLOCK = 2_000
 
     /** Claves de `methods` cuyo nombre contiene el texto; null = sin filtro de texto. Cancelable. */
-    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?, re: Regex? = null): Set<Long>? {
+    suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?, re: Regex? = null, deadlineMs: Long = Long.MAX_VALUE): Set<Long>? {
         if (re != null) {
             // `clase.método` ofuscado y real; sin anclar (el usuario pone ^/$). shortcut: sin cortar un regex a mitad (ReDoS), nombres cortos.
             val names = NameResolver.of(d)
@@ -26,8 +37,10 @@ object TraceSearch {
             var i = 0
             for (m in store.methods(sessionId).values) {
                 if (++i % 500 == 0) yield()
+                if (System.currentTimeMillis() > deadlineMs) throw SearchTimeout()
                 val obf = m.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + m.name
-                if (re.containsMatchIn(obf) || re.containsMatchIn(names.method(m))) keys.add(m.key)
+                // Timed: el regex de Java no se corta a mitad; cada charAt mira el reloj
+                if (re.containsMatchIn(Timed(obf, deadlineMs)) || re.containsMatchIn(Timed(names.method(m), deadlineMs))) keys.add(m.key)
             }
             return keys
         }

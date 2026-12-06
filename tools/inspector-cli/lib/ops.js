@@ -253,9 +253,16 @@ export async function armAndLaunch(ask, pkg, { captures, resetCaptures, launch =
   const out = { steps: [], launched: false };
   if (resetCaptures) out.cleared = (await ask(ops.captureClear(pkg))).cleared;
   const set = (c) => ask(ops.captureSet(pkg, c.method, c));
+  // config llena (outOfLimit) o método no planeable (reason): no queda armado; relanzar sería perder el gancho de arranque pedido
+  const bad = (r) => (r.outOfLimit > 0 ? `config llena: ${r.outOfLimit} capturas fuera del tope` : r.reason ? String(r.reason) : null);
   const stepOf = (c, r) => ({ method: c.method, applied: r.applied, state: r.hooks?.[0]?.state ?? r.state, reason: r.reason });
   for (const c of captures) {
-    try { out.steps.push(stepOf(c, await set(c))); } catch (e) { out.steps.push({ method: c.method, error: e.message }); return out; }
+    try {
+      const r = await set(c);
+      const why = bad(r);
+      out.steps.push(why ? { ...stepOf(c, r), error: why } : stepOf(c, r));
+      if (why) return out;
+    } catch (e) { out.steps.push({ method: c.method, error: e.message }); return out; }
   }
   const l = await launchAndWait(ask, pkg, launch, waitSeconds);
   out.launched = true;
