@@ -130,6 +130,20 @@ class QueryHandlersCaptureTest {
         assertTrue(handlers.resolveCaptureHooks("com.x", sid, "b.Token.read", listOf(planned)).unverified.isEmpty())
     }
 
+    @Test fun legacySuffixHookIsListedButUnverified() {
+        val legacy = "cap.Sesion.iniciar_2a45bf"
+        val cur = CaptureConfig("com.x.Sesion", "iniciar").hookName()
+        store.appendBatch(sid, listOf(
+            CaptureStoreTest.def(1, legacy), CaptureStoreTest.def(2, cur),
+            CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-old"), id = 1), CaptureStoreTest.hook(2, CaptureStoreTest.copy("tk-new"), id = 2),
+        ))
+        saved += CaptureConfig("com.x.Sesion", "iniciar")
+        val j = JSONObject(run("captures com.x --method com.x.Sesion.iniciar"))
+        assertEquals(2, j.getInt("count"))  // el legacy sigue visible
+        assertEquals(listOf(legacy), (0 until j.getJSONArray("unverifiedHooks").length()).map { j.getJSONArray("unverifiedHooks").getString(it) })  // y no verificado; el .h16 sí
+        assertEquals(1, JSONObject(run("captures com.x --method com.x.Sesion.iniciar --text tk-old")).getInt("count"))  // la búsqueda también
+    }
+
     @Test fun sameMethodInDifferentClassesNeverCrossVerifies() {
         // mismo nombre simple y método (wildcard): solo el hash de clave las separa; es SHA-256 de 64 bits, no hashCode() de 24
         val a = CaptureConfig("p.one.Token", "read"); val b = CaptureConfig("p.two.Token", "read")
