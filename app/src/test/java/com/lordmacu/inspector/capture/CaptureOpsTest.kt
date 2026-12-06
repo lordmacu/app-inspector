@@ -221,6 +221,23 @@ class CaptureOpsTest {
         assertFalse(ops.last().inputIncomplete)
     }
 
+    @Test fun `un update ciego entre el entry y el return de un init no queda borrado por el reset`() {
+        val m = mac(1)
+        val e = entry("Mac.init", 10, m, key("k"))
+        val seed = entry("Mac.update", 11, copy("arg0", bytes("zz")))  // el initializer sembro entrada tras resetear
+        val caps = listOf(e, seed, ret(seed), ret(e)) + call("Mac.update", 10, m, copy("arg0", bytes("a"))) + call("Mac.doFinal", 10, m, out = bytes("O"))
+        assertTrue(CaptureOps.group(caps).ops.single().inputIncomplete)
+    }
+
+    @Test fun `un return de init que no se puede atar a su entry no borra la historia ciega`() {
+        val m = mac(1)
+        val blind = call("Mac.update", 10, copy("arg0", bytes("zz")))
+        val a = entry("Mac.init", 10, m, key("k"))  // A lanzo: sin return propio
+        val other = entry("Mac.init", 10, m, key("k2"))  // B perdio su entry: solo llega su return
+        val caps = blind + listOf(a) + call("Mac.update", 10, m, copy("arg0", bytes("a"))) + listOf(ret(other)) + call("Mac.doFinal", 10, m, out = bytes("O"))
+        assertTrue(CaptureOps.group(caps).ops.single().inputIncomplete)
+    }
+
     @Test fun `la incertidumbre de un update ciego cruza una pausa larga hasta un cierre confirmado`() {
         val d = md(3)
         // update sin this, pausa > GAP, update capturado y digest: la pausa parte el grupo pero el update ciego sigue contando

@@ -18,6 +18,9 @@ object CaptureOps {
     class Step(val id: Long, val ts: Long, val method: String, val sig: String, val args: List<ObjCopy>, val nested: Boolean, val hook: String = "") {
         var op: Op? = null
         var retId: Long? = null
+        /** El retorno llegó pegado a la entrada (ninguna otra captura del hilo entre medias): se puede atribuir sin ambigüedad a esta invocación. */
+        var retAdjacent = false
+        var seqMark = 0
         var ret: ObjCopy? = null
         val noReturn get() = retId == null
     }
@@ -102,14 +105,18 @@ object CaptureOps {
         val pending = HashMap<Int, ArrayList<Pair<Step, Pair<String, Int>>>>()  // tid -> entradas sin retorno
         class Blind(val id: Long)  // entrada update/doFinal/init sin copia this: solo su id (el nombre del gancho no trae paquete: no prueba familia)
         val blind = ArrayList<Blind>()
+        val tidSeq = HashMap<Int, Int>()  // filas vistas por hilo, para saber si un retorno llegó pegado a su entrada
         for (cap in caps) {
             val r = cap.row
             val m = method(r.name)
             val stack = pending.getOrPut(r.tid) { ArrayList() }
+            val seq = (tidSeq[r.tid] ?: 0) + 1
+            tidSeq[r.tid] = seq
             if (r.phase == 1) {
                 val i = stack.indexOfLast { it.first.hook == r.name && it.first.sig == r.sig }  // nombre completo + firma: otra sobrecarga no roba el retorno
                 if (i < 0) { orphans += Orphan(r.id, m, "retorno sin entrada"); continue }
                 stack.removeAt(i).first.apply {
+                    retAdjacent = seqMark == seq - 1
                     retId = r.id; ret = cap.copies.firstOrNull { it.step == "ret" }
                     if (method in FINAL && !nested) op?.let { it.closed = true; it.closeRetId = r.id }  // la op se cierra al volver el método final, no al entrar
                 }
@@ -120,11 +127,12 @@ object CaptureOps {
             if (self == null || inst == null) {
                 orphans += Orphan(r.id, m, "sin copia this")
                 if (m in INPUT || m in INIT) blind += Blind(r.id)
-                stack += Step(r.id, r.ts, m, r.sig, emptyList(), false, r.name) to ("" to 0)  // su retorno se empareja y no sale como huérfano
+                stack += Step(r.id, r.ts, m, r.sig, emptyList(), false, r.name).also { it.seqMark = seq } to ("" to 0)  // su retorno se empareja y no sale como huérfano
                 continue
             }
             val nested = stack.any { it.second == inst }
             val step = Step(r.id, r.ts, m, r.sig, cap.copies.filter { it.step.startsWith("arg") }.sortedBy { it.step.drop(3).toIntOrNull() ?: 0 }, nested, r.name)
+            step.seqMark = seq
             stack += step to inst
             var op = current[inst]
             // sin retorno capturado la op nunca se cierra: un paso final sin anidar también separa la operación siguiente
@@ -142,8 +150,10 @@ object CaptureOps {
         for (list in byInst.values) list.forEachIndexed { i, op ->
             // la incertidumbre se arrastra hasta un RESET CONFIRMADO (un cierre con retorno capturado de esta instancia, o un init capturado
             // de esta operación): ni una pausa larga ni el fin de la operación anterior prueban que el receptor se reseteó
+            // Un return de init solo vale si llegó pegado a su entry (otro return de la misma firma pudo emparejarse con un init que lanzó) y ninguna entrada ciega cae entre su entry y su return: esa pudo sembrar entrada tras el reset (initializer
+            // que llama update) o ser el entry perdido de OTRO init cuyo return se emparejó con este entry (A lanzó, B perdió el entry). Ante la duda, n/a.
             // Reset confirmado = un RETURN capturado (el entry no prueba nada: init pudo lanzar sin resetear): cierre de una operación o init que volvió
-            val lo = list.take(i + 1).flatMap { o -> listOfNotNull(o.closeRetId) + o.steps.filter { it.method in INIT && !it.nested }.mapNotNull { it.retId } }
+            val lo = list.take(i + 1).flatMap { o -> listOfNotNull(o.closeRetId) + o.steps.filter { it.method in INIT && !it.nested }.mapNotNull { s -> s.retId?.takeIf { rid -> s.retAdjacent && blind.none { b -> b.id > s.id && b.id < rid } } } }
                 .filter { it < (op.closeRetId ?: Long.MAX_VALUE) }.maxOrNull() ?: 0L
             val hi = op.closeRetId ?: Long.MAX_VALUE
             if (blind.any { it.id in (lo + 1) until hi }) op.unattributed = true
