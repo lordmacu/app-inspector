@@ -38,7 +38,8 @@ std::string fitFrames(const std::vector<std::string>& frames, size_t budget, boo
   }
   if (!all) truncated = true;
   // marcador final de corte: el render lo tolera; solo si cabe
-  if (truncated && out.size() + 1 + kStackMarker.size() <= budget) out += (out.empty() ? "" : "\n") + kStackMarker;
+  if (truncated && out.size() + (out.empty() ? 0 : 1) + kStackMarker.size() <= budget)  // el salto solo cuenta tras un marco
+    out += (out.empty() ? "" : "\n") + kStackMarker;
   return out;
 }
 

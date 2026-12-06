@@ -61,6 +61,11 @@ TEST_CASE("fitFrames: sin marcos por plazo/lectura devuelve solo el marcador (no
   CHECK(t);
   t = true;
   CHECK(fitFrames({}, 2, t) == "");  // ni el marcador cabe
+  t = true;
+  CHECK(fitFrames({}, 3, t) == "...");  // ajuste exacto: sin marco no hay salto de linea que presupuestar
+  t = false;
+  CHECK(fitFrames({"Laaaa;|m|()V|1"}, 3, t) == "...");  // el marco no cabe: solo el marcador, en 3 bytes
+  CHECK(t);
 }
 
 TEST_CASE("fitFrames: un maxStr menor que el presupuesto de pila encaja marcos enteros bajo ese tope") {
