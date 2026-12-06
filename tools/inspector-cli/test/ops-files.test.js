@@ -210,10 +210,46 @@ test('dexDump: los candidatos descartados (changed) cuentan para el tope y se de
   assert.equal(dev2.reads.length, 1); // el changed corta tras el primer trozo de 64 KiB
 }));
 
-test('dexDump: contenedor 041 se baja entero y su sha cuadra (container_size manda, no file_size)', () => inTmp(async () => {
-  const c = Buffer.alloc(6000, 9);
-  c.write('dex\n041\0', 0, 'latin1'); c.writeUInt32LE(2000, 32); c.writeUInt32LE(6000, 0x70); c.writeUInt32LE(0, 0x74);
-  c.writeUInt32LE(adler(c.subarray(12, 2000)), 8);
+// contenedor 041 de `sizes.length` DEX lógicos seguidos (cada uno con su header_offset y adler32 correctos)
+const makeContainer = (sizes) => {
+  const total = sizes.reduce((x, y) => x + y, 0), c = Buffer.alloc(total, 9);
+  let off = 0;
+  for (const fs of sizes) {
+    c.write('dex\n041\0', off, 'latin1'); c.writeUInt32LE(fs, off + 32); c.writeUInt32LE(0x78, off + 36); c.writeUInt32LE(total, off + 0x70); c.writeUInt32LE(off, off + 0x74);
+    c.writeUInt32LE(adler(c.subarray(off + 12, off + fs)), off + 8);
+    off += fs;
+  }
+  return c;
+};
+
+test('dexDump: contenedor 041 se baja entero y checksumOk verifica cada DEX lógico', () => inTmp(async () => {
+  const c = makeContainer([2000, 4000]);
   const r = await dexDump(fakeDevice({ 4096: c }, [hit(4096, 6000, { version: 41 })]).ask, 'a.b', 'out');
-  assert.equal(r.files.length, 1); assert.equal(r.files[0].sha256, sha(c)); assert.equal(r.files[0].size, 6000); assert.equal(r.files[0].checksumOk, true);
+  assert.equal(r.files.length, 1); assert.equal(r.files[0].sha256, sha(c)); assert.equal(r.files[0].size, 6000);
+  assert.equal(r.files[0].checksumOk, true); assert.equal(r.files[0].logicalDexes, 2);
+  const bad = Buffer.from(c); bad[3000] ^= 0xff; // un dato del 2.o DEX lógico
+  const r2 = await dexDump(fakeDevice({ 4096: bad }, [hit(4096, 6000, { version: 41, checksumOk: true })]).ask, 'a.b', 'out2');
+  assert.equal(r2.files[0].checksumOk, false); assert.equal(r2.files[0].logicalDexes, 1);
+}));
+
+test('dexDump: un 041 descargado con header_offset != 0 o file_size fuera del contenedor es changed', () => inTmp(async () => {
+  const a = makeContainer([6000]); a.writeUInt32LE(8, 0x74);
+  const b = makeContainer([6000]); b.writeUInt32LE(7000, 32);
+  for (const [i, m] of [a, b].entries()) {
+    const r = await dexDump(fakeDevice({ 4096: m }, [hit(4096, 6000, { version: 41 })]).ask, 'a.b', `o${i}`);
+    assert.equal(r.skipped[0].changed, true); assert.equal(r.files.length, 0);
+  }
+}));
+
+test('dexDump: las lecturas parciales (mitad izquierda bajada y derecha desaparecida) cuentan para el tope', () => inTmp(async () => {
+  const mem = { 4096: makeDex(100, 1), 20480: makeDex(100, 2) };
+  const dev = fakeDevice(mem, [hit(4096, 100), hit(20480, 100)]);
+  const ask = async (r) => { // a partir de 4096+50 el mapping "desapareció"
+    const t = r.line.split(' ');
+    if (t[0] === 'native-read' && Number(t[2]) + Number(t[3]) > 4096 + 50 && Number(t[2]) < 4096 + 100) throw new InspectorError('rango no legible: se desmapeó', 6);
+    return dev.ask(r);
+  };
+  const r = await dexDump(ask, 'a.b', 'out', { maxBytes: 120 });
+  assert.equal(r.skipped[0].reason, 'unreadable'); assert.equal(r.files.length, 0);
+  assert.equal(r.truncated, true); // 50 B recibidos del 1.o + 100 del 2.o > 120
 }));

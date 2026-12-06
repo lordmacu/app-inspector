@@ -1,4 +1,4 @@
-import { open, writeFile, unlink, mkdir } from 'node:fs/promises';
+import { open, writeFile, unlink, mkdir, readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -227,6 +227,26 @@ export async function writeAll(fd, buf) {
 }
 
 /**
+ * Contenedor DEX 041 (varios DEX lógicos seguidos): verifica el adler32 de CADA uno. Cada header debe llevar header_offset = su
+ * posición en el contenedor y cubrir [off, off+file_size); el siguiente empieza en off+file_size alineado a 4. ok solo si se
+ * recorre el contenedor entero y todos cuadran (un contenedor con datos compartidos tras el último DEX da false: falso negativo, nunca falso pase).
+ */
+export function containerChecksums(buf) {
+  let off = 0, n = 0;
+  while (off < buf.length) {
+    if (off + 0x78 > buf.length || buf.toString('latin1', off, off + 4) !== 'dex' + String.fromCharCode(10) || buf.readUInt32LE(off + 0x74) !== off) return { ok: false, n };
+    const fs = buf.readUInt32LE(off + 32);
+    if (fs < 0x78 || off + fs > buf.length) return { ok: false, n };
+    let a = 1, b = 0;
+    for (let i = off + 12; i < off + fs; i++) { a = (a + buf[i]) % 65521; b = (b + a) % 65521; }
+    if ((((b << 16) | a) >>> 0) !== buf.readUInt32LE(off + 8)) return { ok: false, n };
+    n++;
+    off = (off + fs + 3) & ~3;
+  }
+  return { ok: n > 0, n };
+}
+
+/**
  * Baja los dex hallados en la memoria de la app a <outDir>/dex-<addrhex>.dex (el cliente hace el bucle de native-read
  * --b64 de 64 KiB; no pisa archivos, sin parcial si falla, sha256 de lo escrito). `list` solo lista. Topes por llamada:
  * 64 dex y 256 MiB. Devuelve {files:[{path?, address, size, version, checksumOk, sha256?, region}], skipped, truncated} sin bytes.
@@ -269,6 +289,7 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
           const r = await ask(ops.nativeRead(pkg, '0x' + (base + BigInt(off)).toString(16), len, { b64: true }));
           const buf = Buffer.from(r.b64 ?? '', 'base64');
           if (buf.length !== len) throw new InspectorError(`dex-dump: lectura corta en ${d.address}+${off} (${buf.length} de ${len})`, 3);
+          total += buf.length; // se cobra cada lectura recibida ANTES de devolverla: una mitad bajada cuenta aunque la otra falle
           return [buf];
         } catch (e) {
           if (!(e instanceof InspectorError) || !/rango no legible/i.test(e.message)) throw e;
@@ -281,12 +302,13 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
         for (let off = 0; off < d.size;) {
           const len = Math.min(65536, d.size - off);
           const buf = Buffer.concat(await readRange(off, len));
-          total += buf.length; // cuenta lo recibido aunque el archivo se descarte
           if (off === 0) {
             head = buf;
             // el packer pudo liberar o reescribir la memoria entre el scan y la lectura: se comprueba antes de bajar el resto
             const sizeField = d.version >= 41 ? head.readUInt32LE(0x70) : head.readUInt32LE(32);
-            if (head.toString('latin1', 0, 8) !== 'dex' + String.fromCharCode(10) + '0' + d.version + String.fromCharCode(0) || sizeField !== d.size) { outcome = { reason: 'changed', changed: true }; break; }
+            // 041: mismos checks que el escáner (header_offset 0, file_size dentro del contenedor)
+            const bad041 = d.version >= 41 && (head.readUInt32LE(0x74) !== 0 || head.readUInt32LE(32) < 0x78 || head.readUInt32LE(32) > d.size);
+            if (bad041 || head.toString('latin1', 0, 8) !== 'dex' + String.fromCharCode(10) + '0' + d.version + String.fromCharCode(0) || sizeField !== d.size) { outcome = { reason: 'changed', changed: true }; break; }
             fsize = head.readUInt32LE(32);
           }
           await writeAll(fd, buf); hash.update(buf);
@@ -300,8 +322,10 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
       if (!ok) await unlink(file).catch(() => {});
     }
     if (outcome) { skipped.push({ address: d.address, ...outcome }); continue; }
-    const checksumOk = fsize >= 12 && fsize <= d.size && (((b << 16) | a) >>> 0) === head.readUInt32LE(8); // de los bytes escritos, no del escaneo
-    files.push({ path: file, address: d.address, size: d.size, version: d.version, checksumOk, sha256: hash.digest('hex'), region: d.region });
+    let checksumOk = fsize >= 12 && fsize <= d.size && (((b << 16) | a) >>> 0) === head.readUInt32LE(8); // de los bytes escritos, no del escaneo
+    let logicalDexes;
+    if (d.version >= 41) ({ ok: checksumOk, n: logicalDexes } = containerChecksums(await readFile(file))); // cada DEX lógico del contenedor
+    files.push({ path: file, address: d.address, size: d.size, version: d.version, checksumOk, ...(logicalDexes !== undefined ? { logicalDexes } : {}), sha256: hash.digest('hex'), region: d.region });
   }
   return { files, skipped, truncated };
 }
