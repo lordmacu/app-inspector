@@ -142,12 +142,13 @@ export function reconstructHmacSha256(events) {
       if (bothVerified) {
         // La longitud verificada manda sobre el relleno. (a) EXACTAMENTE una mide 96 -> esa es la externa; se EXIGE el
         // enlace de digest (si no enlaza, es un par espurio entre operaciones distintas: se sigue buscando). (b) EMPATE
-        // (ambas 96) -> se prueba el enlace en AMBAS direcciones y se toma la que casa; ninguna (o ambas) -> ambiguo.
+        // (ambas 96) -> se prueba el enlace en AMBAS direcciones y se toma la que casa.
         if (i96 && j96) {                                                       // (b) empate
           const ab = links(res[i], res[j]), ba = links(res[j], res[i]);
           if (ab && !ba) { accept(res[i], res[j]); break outer; }
           if (ba && !ab) { accept(res[j], res[i]); break outer; }
-          // ninguna (o ambas, no deberia) casa -> ambiguo (cae al fallback de abajo)
+          if (!ab && !ba) continue;  // ningun enlace: par espurio (inner de una HMAC, outer de OTRA con misma clave) -> rechazar
+          // ab && ba (colision, no deberia): no se puede fijar la direccion -> ambiguo (cae al fallback de abajo)
         } else if (j96 && !i96) {                                               // (a) el externo es res[j]
           if (links(res[i], res[j])) { accept(res[i], res[j]); break outer; }
           continue;
@@ -173,10 +174,12 @@ export function reconstructHmacSha256(events) {
         }
         // el relleno no orienta -> ambiguo (cae al fallback de abajo)
       }
-      // El par casa el XOR 0x6a pero no se pudo orientar/enlazar: se guarda como reserva y se sigue (otro par puede resolver).
+      // Solo se llega aqui cuando la CAPTURA no puede resolver el par (externo incompleto sin relleno que oriente, o la
+      // colision pathologica de enlace en ambas direcciones): se reserva como ambiguo y se sigue (otro par puede resolver).
+      // Un empate completo cuyo enlace no casa en ninguna direccion NO llega aqui: se rechazo con continue (par espurio).
       if (!ambiguousFallback)
         ambiguousFallback = { keyHex: null, crosschecked: false, ambiguous: true, digs: [res[i].out.dig, res[j].out.dig],
-                              note: 'no se puede orientar ipad/opad (empate sin enlace de digest, o clave de 64 B sin relleno): clave no determinada' };
+                              note: 'no se puede orientar ipad/opad (captura sin modo de resolver el par): clave no determinada' };
     }
   }
   hmac = hmac || orientedFallback || ambiguousFallback;

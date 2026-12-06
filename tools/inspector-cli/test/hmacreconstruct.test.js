@@ -43,6 +43,16 @@ function ambiguousTie(digA = 0x1111n, digB = 0x2222n) {
   const mj = Buffer.concat([q, crypto.randomBytes(32)]);  // 96 B; colas aleatorias -> sin enlace de digest
   return [ev(digA, 0x7000n, pad(mi).length, pad(mi), 1), ev(digB, 0x8000n, pad(mj).length, pad(mj), 2)];
 }
+// HMAC real pero con el externo INCOMPLETO (deref capado): la captura no puede resolver el par (ni longitud ni enlace ni
+// relleno con clave de 64 B) -> ambiguo genuino. Es el único caso que debe quedar como hmac.ambiguous.
+function ambiguousIncomplete(digIn = 0x1111n, digOut = 0x2222n) {
+  const key = Buffer.alloc(64, 0x41);  // 64 B: el relleno no orienta
+  const inner = Buffer.concat([xorAll(key, 0x36), crypto.randomBytes(32)]);  // 96 B, completo
+  const outer = Buffer.concat([xorAll(key, 0x5c), crypto.createHash('sha256').update(inner).digest()]);  // 96 B
+  const pi = pad(inner), po = pad(outer);
+  return [ev(digIn, 0x7000n, pi.length, pi, 1),
+          ev(digOut, 0x8000n, po.length, po.subarray(0, 64), 2, { missing: po.length - 64 })];  // externo incompleto
+}
 
 test('parseDumpLine: registros, deref, recorte ...+N y [?]', () => {
   const r = parseDumpLine('x0=0x1111 x1=0x7000=[aabbcc] x2=0x80').regs;
@@ -195,7 +205,7 @@ test('reconstruct: clave 64 B + externo INCOMPLETO -> ambiguo (no orientar por 9
 });
 
 test('reconstruct: un par ambiguo no detiene la búsqueda; devuelve el par determinable de la sesión', () => {
-  const ambig = ambiguousTie(0x1111n, 0x2222n);  // empate 96 B sin enlace de digest: genuinamente ambiguo
+  const ambig = ambiguousIncomplete(0x1111n, 0x2222n);  // ambiguo genuino (externo incompleto): se reserva pero no corta
   const key = Buffer.from('clave-corta-determinable');
   const det = hmacEvents(key, Buffer.from('hola'), 0x3333n, 0x4444n);  // HMAC real: resoluble
   const { hmac } = reconstructHmacSha256([...ambig, ...det]);  // el ambiguo va primero
@@ -240,17 +250,17 @@ test('reconstruct: captura completa, clave de 64 B que acaba en 0x6a -> la longi
   assert.equal(hmac.opadDig, '0x2222');
 });
 
-test('reconstruct: dos HMAC que reusan la clave -> no cruza interno de una con externo de otra (enlace de digest)', () => {
-  const key = Buffer.alloc(64, 0x41);  // ancho completo: la clave se reusa en ambas ops (sus firstBlock casan el XOR 0x6a)
-  const opA = hmacEvents(key, Buffer.alloc(32, 0xaa), 0x1111n, 0x2222n);  // msg 32 B: interno y externo ambos 96 B (empate)
-  const opB = hmacEvents(key, Buffer.alloc(64, 0xbb), 0x3333n, 0x4444n);  // msg 64 B: interno 128 B, externo 96 B
-  // El interno de B (0x3333) casa el XOR 0x6a con el externo de A (0x2222): par espurio entre ops que el enlace de digest
-  // rechaza. B se resuelve a su propio par por longitud+enlace; cada op queda con SU interno/externo, nunca cruzados.
-  const { hmac } = reconstructHmacSha256([...opB, ...opA]);
+test('reconstruct: la búsqueda SIGUE tras un mismatch de enlace hasta el par válido (externo de A entre interno y externo de B)', () => {
+  const key = Buffer.alloc(64, 0x41);  // clave reusada: el interno de B casa el XOR 0x6a con el externo de A (par espurio)
+  const [innerB, outerB] = hmacEvents(key, Buffer.alloc(64, 0xbb), 0x3333n, 0x4444n);  // interno 128 B, externo 96 B
+  const [, outerA] = hmacEvents(key, Buffer.alloc(32, 0xaa), 0x1111n, 0x2222n);         // externo 96 B de OTRA op
+  // outerA va ENTRE interno y externo de B: el par (innerB, outerA) se prueba PRIMERO, su enlace de digest no casa -> continue;
+  // la búsqueda sigue hasta (innerB, outerB), que sí enlaza. Ejercita la ruta "mismatch primero, luego el par válido".
+  const { hmac } = reconstructHmacSha256([innerB, outerA, outerB]);
   assert.ok(hmac);
   assert.equal(hmac.crosschecked, true);
   assert.equal(hmac.ipadDig, '0x3333');  // interno de B
-  assert.equal(hmac.opadDig, '0x4444');  // externo de B (nunca 0x2222, externo de A: el enlace lo descarta)
+  assert.equal(hmac.opadDig, '0x4444');  // externo de B (nunca 0x2222, externo de A: el enlace lo descarto y la busqueda siguio)
   assert.equal(hmac.keyHex, key.toString('hex'));
 });
 
@@ -262,11 +272,10 @@ test('reconstruct: externo de una op con interno de otra (solo el par espurio) -
   assert.equal(out.hmac, undefined);  // orienta por longitud pero el digest no enlaza -> se descarta, no se inventa clave
 });
 
-test('reconstruct: empate 96 B sin enlace de digest -> clave retirada (ambiguo), no un valor inventado', () => {
-  const { hmac } = reconstructHmacSha256(ambiguousTie(0x1111n, 0x2222n));  // firstBlocks ^0x6a pero colas que no enlazan
-  assert.ok(hmac);
-  assert.equal(hmac.ambiguous, true);
-  assert.equal(hmac.keyHex, null);
-  assert.equal(hmac.crosschecked, false);
-  assert.equal(hmac.digs.length, 2);
+test('reconstruct: empate 96 B con el enlace fallando en AMBAS direcciones -> SIN hmac (ni ambiguo), no cruce falso', () => {
+  // Captura completa con dos contextos de 96 B que casan el XOR 0x6a (p. ej. inner de una HMAC de 32 B y outer de OTRA con la
+  // misma clave): el enlace de digest no casa en ninguna direccion -> par espurio, se RECHAZA (no se reserva como ambiguo).
+  const out = reconstructHmacSha256(ambiguousTie(0x1111n, 0x2222n));
+  assert.equal(out.hmac, undefined);
+  assert.equal(out.digests.length, 2);
 });
