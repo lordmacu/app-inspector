@@ -1172,6 +1172,22 @@ test('inspector_capture ops: una operación grande pero divisible conserva los p
   } finally { delete srv.dyn; }
 });
 
+test('inspector_capture ops: una op al límite no se pierde al subir moreSteps (barrido de tamaños)', async () => {
+  const c = await connect();
+  let pad = 0;
+  srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
+    ops: [{ id: 5, endId: 9, class: 'x.Y', open: false, moreSteps: 9, steps: Array.from({ length: 50 }, (_, i) => ({ id: 5 + i, sig: 'x'.repeat(600 + pad) })) }] });
+  try {
+    for (pad = 0; pad < 60; pad++) {
+      const t = text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } }));
+      const r = JSON.parse(t);
+      assert.ok(Buffer.byteLength(t) <= 24 * 1024, `pad ${pad}`);
+      assert.equal(r.ops.length, 1, `pad ${pad}`); assert.equal(r.scannedTo, 77, `pad ${pad}`); assert.equal(r.next, 77, `pad ${pad}`);
+      assert.equal(r.ops[0].moreSteps, 9 + 50 - r.ops[0].steps.length, `pad ${pad}`);
+    }
+  } finally { delete srv.dyn; }
+});
+
 test('inspector_capture ops: si no cabe repite con la mitad de limit y conserva el cursor del Inspector', async () => {
   const c = await connect();
   const op = (i) => ({ id: i, endId: i + 1, class: 'x.Y', open: false, steps: [{ id: i, sig: 'x'.repeat(2000) }] });

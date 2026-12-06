@@ -60,7 +60,10 @@ async function opsFitted(ctx, a) {
       if (c.ops?.length === r.ops?.length && c.next === r.next && c.scannedTo === r.scannedTo) {
         // los pasos que MCP quitó se suman a los que el Inspector ya omitía: la página siguiente no los traerá
         c.ops.forEach((o, i) => { const lost = (r.ops[i].steps?.length ?? 0) - (o.steps?.length ?? 0); if (lost > 0) o.moreSteps = (r.ops[i].moreSteps ?? 0) + lost; });
-        return c;
+        // subir moreSteps puede pasar el tope y el handler vuelve a compactar (descartaría la op): se quitan pasos hasta que quepa con el conteo final
+        const fits = () => Buffer.byteLength(JSON.stringify(c)) <= LIMITS.maxResponseBytes;
+        while (!fits() && c.ops.some((o) => o.steps?.length)) c.ops.forEach((o) => { if (o.steps?.length) { o.steps.pop(); o.moreSteps = (o.moreSteps ?? 0) + 1; } });
+        if (fits()) return c;
       }
       // una sola op que no cabe: compact() descartaría la op entera y next la saltaría. Se conserva la op sin pasos ni bytes, marcada, y el cursor del Inspector.
       r.ops = (r.ops ?? []).map((o) => ({ ...Object.fromEntries(Object.entries(o).filter(([, v]) => v === null || (typeof v !== 'object' && String(v).length <= 200))), steps: [], moreSteps: (o.moreSteps ?? 0) + (o.steps?.length ?? 0), tooLarge: true }));
