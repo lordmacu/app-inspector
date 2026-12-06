@@ -122,52 +122,61 @@ export function reconstructHmacSha256(events) {
   // si el primer par casa pero es ambiguo, se guarda como reserva y se sigue buscando un par orientable.
   let hmac, orientedFallback, ambiguousFallback;
   const m96 = (r) => r.out.verifiedLen && r.out.messageLen === 96;
+  // Enlace de digest: el externo real hashea key^opad(64) ‖ H(mensaje interno), asi que su cola (bytes 64..96) == H(mensaje
+  // interno). Fija deterministicamente interno/externo (y por tanto la clave) sin depender del relleno, que se invierte con
+  // una clave de 64 B que acaba en 0x6a. Exige ambos mensajes completos y el externo de 96 B exactos.
+  const links = (inner, outer) =>
+    inner.out.verifiedLen && outer.out.verifiedLen && outer.out.messageLen === 96 &&
+    outer.full.subarray(64, 96).equals(createHash('sha256').update(inner.full.subarray(0, inner.out.messageLen)).digest());
   outer:
   for (let i = 0; i < res.length; i++) {
     for (let j = i + 1; j < res.length; j++) {
       const a = res[i].firstBlock, b = res[j].firstBlock;
       if (!a || !b || !xorIsConst(a, b, 0x6a)) continue;
-      // Orientar ipad/opad. (a) Ambas longitudes verificadas y EXACTAMENTE una mide 96 B -> esa es la externa (la longitud
-      // manda: el externo real hashea key^opad(64)+digest(32) = 96 B exactos). (b) Ambas verificadas y AMBAS miden 96 (empate,
-      // p.ej. clave corta + mensaje de 32 B) -> orientar por el relleno. (c) No ambas verificadas -> solo relleno. El hint del
-      // relleno (ipad acaba en 0x36, opad en 0x5c) se INVIERTE con una clave de 64 B que acaba en 0x6a; por eso en (a) manda la
-      // longitud. En (a) y (b) el enlace de digest (abajo) descarta una orientacion equivocada.
-      let ipad, opad, oriented = true;
-      const bothVerified = res[i].out.verifiedLen && res[j].out.verifiedLen;
-      const byPad = () => {
-        if (a[63] === 0x36 && b[63] === 0x5c) { ipad = res[i]; opad = res[j]; return true; }
-        if (b[63] === 0x36 && a[63] === 0x5c) { ipad = res[j]; opad = res[i]; return true; }
-        return false;
+      const accept = (ip, op) => {
+        const key = trimRightZeros(xorByte(ip.firstBlock, 0x36));
+        hmac = { keyHex: key.toString('hex'), ipadDig: ip.out.dig, opadDig: op.out.dig, crosschecked: true };
       };
-      if (bothVerified && m96(res[j]) && !m96(res[i])) { ipad = res[i]; opad = res[j]; }       // (a)
-      else if (bothVerified && m96(res[i]) && !m96(res[j])) { ipad = res[j]; opad = res[i]; }  // (a)
-      else if (!bothVerified || (m96(res[i]) && m96(res[j]))) oriented = byPad();              // (b) empate 96 / (c) sin verificar
-      else oriented = false;                                                                  // ambas verificadas, ninguna 96
-      // Un externo VERIFICADO que no mide 96 B no es un externo real: se rechaza el par (no se retiene como reserva).
-      if (oriented && opad.out.verifiedLen && opad.out.messageLen !== 96) continue;
-      if (oriented) {
-        const key = trimRightZeros(xorByte(ipad.firstBlock, 0x36));
-        const cand = { keyHex: key.toString('hex'), ipadDig: ipad.out.dig, opadDig: opad.out.dig };
-        // Enlace: el externo hashea key^opad(64) ‖ H(mensaje interno). Con la misma clave reusada en varias HMAC, el primer
-        // bloque del externo de UNA op casa el XOR 0x6a con el interno de OTRA (misma clave) y las longitudes orientan: seria
-        // un par espurio entre operaciones distintas. Si ambos mensajes estan completos, exigir que el payload externo
-        // contenga el digest del mensaje interno elegido antes de dar crosschecked. Sin poder verificarlo, no se afirma.
-        if (ipad.out.verifiedLen && opad.out.verifiedLen && opad.out.messageLen === 96) {
-          const innerDig = createHash('sha256').update(ipad.full.subarray(0, ipad.out.messageLen)).digest();
-          if (!opad.full.subarray(64, 96).equals(innerDig)) continue;  // no enlaza: par de dos operaciones distintas
-          hmac = { ...cand, crosschecked: true };
-          break outer;  // par enlazado y verificado: listo
+      const bothVerified = res[i].out.verifiedLen && res[j].out.verifiedLen;
+      const i96 = m96(res[i]), j96 = m96(res[j]);
+      if (bothVerified) {
+        // La longitud verificada manda sobre el relleno. (a) EXACTAMENTE una mide 96 -> esa es la externa; se EXIGE el
+        // enlace de digest (si no enlaza, es un par espurio entre operaciones distintas: se sigue buscando). (b) EMPATE
+        // (ambas 96) -> se prueba el enlace en AMBAS direcciones y se toma la que casa; ninguna (o ambas) -> ambiguo.
+        if (i96 && j96) {                                                       // (b) empate
+          const ab = links(res[i], res[j]), ba = links(res[j], res[i]);
+          if (ab && !ba) { accept(res[i], res[j]); break outer; }
+          if (ba && !ab) { accept(res[j], res[i]); break outer; }
+          // ninguna (o ambas, no deberia) casa -> ambiguo (cae al fallback de abajo)
+        } else if (j96 && !i96) {                                               // (a) el externo es res[j]
+          if (links(res[i], res[j])) { accept(res[i], res[j]); break outer; }
+          continue;
+        } else if (i96 && !j96) {                                               // (a) el externo es res[i]
+          if (links(res[j], res[i])) { accept(res[j], res[i]); break outer; }
+          continue;
+        } else {
+          continue;  // ambas verificadas, ninguna 96: no hay externo real de 96 B -> rechazar el par
         }
-        if (!orientedFallback)
-          orientedFallback = { ...cand, crosschecked: false,
-                               note: 'par orientado pero sin mensaje externo completo para verificar el enlace del digest: clave no confirmada' };
-        continue;
+      } else {
+        // (c) longitudes no verificadas -> solo el relleno (sin poder cruzar el digest): clave sin confirmar (crosschecked:false).
+        let ip, op;
+        if (a[63] === 0x36 && b[63] === 0x5c) { ip = res[i]; op = res[j]; }
+        else if (b[63] === 0x36 && a[63] === 0x5c) { ip = res[j]; op = res[i]; }
+        if (ip) {
+          if (op.out.verifiedLen && op.out.messageLen !== 96) continue;  // externo verificado que no mide 96: no es real
+          if (!orientedFallback) {
+            const key = trimRightZeros(xorByte(ip.firstBlock, 0x36));
+            orientedFallback = { keyHex: key.toString('hex'), ipadDig: ip.out.dig, opadDig: op.out.dig, crosschecked: false,
+                                 note: 'par orientado por relleno pero sin mensaje externo completo para verificar el enlace del digest: clave no confirmada' };
+          }
+          continue;
+        }
+        // el relleno no orienta -> ambiguo (cae al fallback de abajo)
       }
-      // La igualdad ipad^0x36 == opad^0x5c se cumple por el XOR 0x6a en CUALQUIER orientacion: no valida nada. Se guarda
-      // como reserva (clave retirada) y se sigue: otro par de la sesion puede ser orientable.
+      // El par casa el XOR 0x6a pero no se pudo orientar/enlazar: se guarda como reserva y se sigue (otro par puede resolver).
       if (!ambiguousFallback)
         ambiguousFallback = { keyHex: null, crosschecked: false, ambiguous: true, digs: [res[i].out.dig, res[j].out.dig],
-                              note: 'clave de 64 B sin relleno reconocible: no se puede orientar ipad/opad; clave no determinada' };
+                              note: 'no se puede orientar ipad/opad (empate sin enlace de digest, o clave de 64 B sin relleno): clave no determinada' };
     }
   }
   hmac = hmac || orientedFallback || ambiguousFallback;

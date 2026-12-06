@@ -246,30 +246,37 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
   if (it == goCache.end()) {
     GoPcln parsed;  // sin pclntab: queda !ok y no se vuelve a escanear
     std::vector<uint8_t> buf;
-    // goScanReads da UNA lectura por tramo contiguo de VMAs legibles (una tabla a caballo de una frontera adyacente se lee
-    // entera; sin reescanear el sufijo por cada VMA). goScanPclntab reanuda tras un candidato que casa la firma pero no
-    // parsea. process_vm_readv puede devolver una lectura CORTA al topar una pagina ilegible dentro del tramo: se reanuda
-    // tras el hueco (saltando una pagina) para no perder las VMAs siguientes del mismo tramo.
+    // goScanReads da lecturas por tramo contiguo de VMAs legibles, troceadas al tope (una tabla a caballo de una frontera
+    // adyacente se lee entera; sin reescanear el sufijo por cada VMA). goScanPclntab reanuda tras un candidato que casa la
+    // firma pero no parsea. process_vm_readv puede devolver una lectura CORTA al topar una pagina ilegible: se reanuda tras el
+    // hueco (saltando una pagina). readRegionsInRanges ya recorta al span del modulo elegido, asi que runEnd <= mod.second.
     constexpr size_t kGoCap = 64u << 20;
-    for (auto [lo, len] : goScanReads(readRegionsInRanges(readMaps(), {mod}), kGoCap)) {
-      for (uint64_t pos = lo, endp = lo + len; pos < endp && !parsed.ok;) {
+    auto reads = goScanReads(readRegionsInRanges(readMaps(), {mod}), kGoCap);
+    for (size_t ri = 0; ri < reads.size() && !parsed.ok; ri++) {
+      uint64_t lo = reads[ri].first, endp = reads[ri].first + reads[ri].second;
+      // Fin del tramo contiguo desde este trozo (dentro del span del modulo): acota un posible reintento sin salir del modulo.
+      uint64_t runEnd = endp;
+      for (size_t k = ri + 1; k < reads.size() && reads[k].first == runEnd; k++) runEnd = reads[k].first + reads[k].second;
+      const bool chunkCut = endp < runEnd;  // este trozo se corto por el tope y el tramo contiguo SIGUE (no es el fin del span)
+      for (uint64_t pos = lo; pos < endp && !parsed.ok;) {
         size_t want = static_cast<size_t>(endp - pos);
         buf.resize(want);
         size_t got = safeRead(pos, buf.data(), want);
         if (got == 0) { pos += 0x1000; continue; }  // pagina ilegible: saltarla y seguir con el resto del tramo
         size_t truncAt = SIZE_MAX;
         parsed = goScanPclntab(buf.data(), got, &truncAt);
-        // Una tabla (mucho menor que el tope) puede arrancar cerca del final de un trozo topado y quedar cortada por el corte
-        // de 64 MiB; se reintenta leyendo desde su cabecera con una ventana completa (su tabla entera cabe bajo el tope). Solo
-        // cuando la lectura llego al tope (got == want, un corte de trozo), no al final del tramo legible.
-        if (!parsed.ok && truncAt != SIZE_MAX && got == want) {
-          buf.resize(kGoCap);
-          size_t got2 = safeRead(pos + truncAt, buf.data(), kGoCap);
+        // Una tabla puede arrancar cerca de un corte de TROZO y quedar cortada; se reintenta desde su cabecera. SOLO si el
+        // trozo se corto por el tope con continuacion contigua (no al final del span) y ACOTANDO al tramo del modulo, para no
+        // leer la tabla de otra libreria mapeada justo despues del modulo y cachearla bajo la base equivocada.
+        if (!parsed.ok && truncAt != SIZE_MAX && got == want && chunkCut) {
+          uint64_t h = pos + truncAt, avail = runEnd - h;
+          size_t w2 = avail > kGoCap ? kGoCap : static_cast<size_t>(avail);
+          buf.resize(w2);
+          size_t got2 = safeRead(h, buf.data(), w2);
           parsed = goScanPclntab(buf.data(), got2);
         }
         pos += got < want ? got + 0x1000 : got;  // lectura corta: saltar la pagina que la corto
       }
-      if (parsed.ok) break;
     }
     it = goCache.emplace(mod.first, std::move(parsed)).first;
   }

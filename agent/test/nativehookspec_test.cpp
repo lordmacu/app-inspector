@@ -223,6 +223,11 @@ TEST_CASE("goScanReads: una lectura por tramo contiguo; trocea solo al pasar del
   REQUIRE(gap.size() == 2);
   CHECK(gap[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x1000));
   CHECK(gap[1] == std::make_pair<uint64_t, uint64_t>(0x3000, 0x1000));
+  // Los trozos de un MISMO tramo quedan CONTIGUOS (endp == lo del siguiente); los de tramos distintos (hueco/fin de span) NO.
+  // Asi resolveGoSym distingue un corte de tope (hay continuacion contigua -> puede reintentar, acotado al tramo) del fin de
+  // un span (no contiguo -> NO reintentar, para no leer la tabla de otra libreria mapeada despues).
+  CHECK(big[0].first + big[0].second == big[1].first);  // corte de tope: contiguo
+  CHECK(gap[0].first + gap[0].second != gap[1].first);   // hueco / fin de span: NO contiguo
   CHECK(goScanReads({}, 64u << 20).empty());
   CHECK(goScanReads({{0x1000, 0x2000}}, 0).empty());  // cap 0: vacio (no lecturas de longitud 0 que no avanzan -> bucle infinito)
 }
