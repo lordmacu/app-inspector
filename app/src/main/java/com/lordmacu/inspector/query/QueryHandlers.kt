@@ -726,13 +726,15 @@ open class QueryHandlers(
             var partial: Cand? = null
             var definitive: Cand? = null
             // plazo compartido muy por debajo de los 30 s del transporte del CLI: la config ya se guardó, no se pierde la respuesta por un lookup atascado
-            val deadline = System.currentTimeMillis() + DIAG_DEADLINE_MS
+            val deadline = System.nanoTime() + DIAG_DEADLINE_MS * 1_000_000  // reloj monótono: un ajuste de la hora del dispositivo no estira ni recorta el plazo
             for ((rtCls, rtMethod) in targets) {
-                val left = deadline - System.currentTimeMillis()
+                val left = (deadline - System.nanoTime()) / 1_000_000
                 if (left <= 0) break
-                val page = (try {
-                    java.util.concurrent.CompletableFuture.supplyAsync { runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull() }.get(left, java.util.concurrent.TimeUnit.MILLISECONDS)
-                } catch (e: java.util.concurrent.TimeoutException) { break } catch (e: Exception) { null }) ?: continue
+                // hilo propio: al vencer el plazo se interrumpe (cancela el runBlocking y libera el RPC pendiente) y un lookup vencido ya no manda su scan
+                val job = java.util.concurrent.FutureTask { runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull() }
+                Thread(job, "capture-diag").apply { isDaemon = true; start() }
+                val page = (try { job.get(left, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                    catch (e: java.util.concurrent.TimeoutException) { job.cancel(true); break } catch (e: Exception) { null }) ?: continue
                 val ms = flatten(page, true)
                 if (ms.any { it.cls == rtCls }) continue
                 val c = Cand(rtCls, rtMethod, ms, page.nativeSkipped, page.truncated)
@@ -779,7 +781,7 @@ open class QueryHandlers(
     private fun cursorJson(page: AgentMessage.ClassList, listCut: Boolean, skipsClasses: Boolean) = when {
         !listCut -> "\"scannedTo\":${page.scannedTo},"
         skipsClasses -> "\"scannedTo\":null,\"hint\":\"la lista se recortó y quedan clases sin mostrar: repite con un --max menor (clases por página) para poder seguir con --from\","
-        else -> "\"scannedTo\":${page.scannedTo},\"hint\":\"la lista se recortó dentro de la última clase: seguir con --from scannedTo SALTA las firmas omitidas; para verlas repite con un --max menor (p. ej. 1) o consulta classes con la misma opción (--declares/--returns) y --from/--max\","
+        else -> "\"scannedTo\":${page.scannedTo},\"hint\":\"la lista se recortó dentro de la última clase: seguir con --from scannedTo SALTA las firmas omitidas; para verlas repite con un --max menor (p. ej. 1) o corre `classes --in-app` con el mismo predicado (--declares/--returns) y los mismos --from/--max (sin --in-app `classes` incluye el framework y llena la página)\","
     }
 
     private fun predMode(req: QueryRequest.CapturePredicate) = if (req.declares != null) 3 else 1
