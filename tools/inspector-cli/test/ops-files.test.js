@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { readToFile, safeOutPath, dexDump, writeAll } from '../lib/ops.js';
+import { readToFile, safeOutPath, dexDump, writeAll, containerChecksums } from '../lib/ops.js';
 import { InspectorError } from '../lib/transport.js';
 
 const inTmp = async (fn) => {
@@ -215,7 +215,7 @@ const makeContainer = (sizes) => {
   const total = sizes.reduce((x, y) => x + y, 0), c = Buffer.alloc(total, 9);
   let off = 0;
   for (const fs of sizes) {
-    c.write('dex\n041\0', off, 'latin1'); c.writeUInt32LE(fs, off + 32); c.writeUInt32LE(0x78, off + 36); c.writeUInt32LE(total, off + 0x70); c.writeUInt32LE(off, off + 0x74);
+    c.write('dex\n041\0', off, 'latin1'); c.writeUInt32LE(fs, off + 32); c.writeUInt32LE(0x78, off + 36); c.writeUInt32LE(total, off + 0x70); c.writeUInt32LE(off, off + 0x74); c.writeUInt32LE(0x12345678, off + 40);
     c.writeUInt32LE(adler(c.subarray(off + 12, off + fs)), off + 8);
     off += fs;
   }
@@ -253,3 +253,19 @@ test('dexDump: las lecturas parciales (mitad izquierda bajada y derecha desapare
   assert.equal(r.skipped[0].reason, 'unreadable'); assert.equal(r.files.length, 0);
   assert.equal(r.truncated, true); // 50 B recibidos del 1.o + 100 del 2.o > 120
 }));
+
+test('containerChecksums: avance por file_size exacto, fin == container_size y cada header lógico validado', () => {
+  const ok = makeContainer([2000, 4000]);
+  assert.deepEqual(containerChecksums(ok), { ok: true, n: 2 });
+  // 3 bytes sin cubrir tras el último DEX: el redondeo a 4 los pasaría por alto, el avance exacto no
+  const tail = Buffer.concat([makeContainer([2001, 3999]), Buffer.alloc(0)]);
+  assert.equal(containerChecksums(tail).ok, true); // 2001 + 3999 = 6000 exacto, sin redondeo
+  const loose = Buffer.alloc(6003, 9); makeContainer([2000, 4000]).copy(loose); // container_size dice 6000 pero hay 6003 bytes
+  assert.equal(containerChecksums(loose).ok, false);
+  const v42 = makeContainer([2000, 4000]); v42[2000 + 6] = 0x32; // 2.o header con versión 042 (adler recalculado no importa: falla antes)
+  assert.equal(containerChecksums(v42).ok, false);
+  const bs = makeContainer([2000, 4000]); bs.writeUInt32LE(5000, 2000 + 0x70);
+  assert.equal(containerChecksums(bs).ok, false);
+  const hs = makeContainer([2000, 4000]); hs.writeUInt32LE(0x70, 2000 + 36);
+  assert.equal(containerChecksums(hs).ok, false);
+});

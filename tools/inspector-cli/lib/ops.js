@@ -1,4 +1,4 @@
-import { open, writeFile, unlink, mkdir, readFile } from 'node:fs/promises';
+import { open, writeFile, unlink, mkdir } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -227,23 +227,26 @@ export async function writeAll(fd, buf) {
 }
 
 /**
- * Contenedor DEX 041 (varios DEX lógicos seguidos): verifica el adler32 de CADA uno. Cada header debe llevar header_offset = su
- * posición en el contenedor y cubrir [off, off+file_size); el siguiente empieza en off+file_size alineado a 4. ok solo si se
- * recorre el contenedor entero y todos cuadran (un contenedor con datos compartidos tras el último DEX da false: falso negativo, nunca falso pase).
+ * Contenedor DEX 041 (varios DEX lógicos seguidos): verifica CADA uno, avanzando por file_size EXACTO (como el cargador de Android).
+ * Cada header debe llevar el magic completo `dex\n041\0`, header_size 0x78, endian_tag, container_size = largo del contenedor y
+ * header_offset = su posición; el adler32 cubre [off+12, off+file_size). ok solo si los headers encadenan hasta terminar EXACTAMENTE
+ * en container_size (un contenedor con datos compartidos tras el último DEX da false: falso negativo, nunca falso pase).
  */
 export function containerChecksums(buf) {
+  const magic = 'dex' + String.fromCharCode(10) + '041' + String.fromCharCode(0);
   let off = 0, n = 0;
   while (off < buf.length) {
-    if (off + 0x78 > buf.length || buf.toString('latin1', off, off + 4) !== 'dex' + String.fromCharCode(10) || buf.readUInt32LE(off + 0x74) !== off) return { ok: false, n };
+    if (off + 0x78 > buf.length || buf.toString('latin1', off, off + 8) !== magic || buf.readUInt32LE(off + 36) !== 0x78
+      || buf.readUInt32LE(off + 40) !== 0x12345678 || buf.readUInt32LE(off + 0x70) !== buf.length || buf.readUInt32LE(off + 0x74) !== off) return { ok: false, n };
     const fs = buf.readUInt32LE(off + 32);
     if (fs < 0x78 || off + fs > buf.length) return { ok: false, n };
     let a = 1, b = 0;
     for (let i = off + 12; i < off + fs; i++) { a = (a + buf[i]) % 65521; b = (b + a) % 65521; }
     if ((((b << 16) | a) >>> 0) !== buf.readUInt32LE(off + 8)) return { ok: false, n };
     n++;
-    off = (off + fs + 3) & ~3;
+    off += fs;
   }
-  return { ok: n > 0, n };
+  return { ok: n > 0 && off === buf.length, n };
 }
 
 /**
@@ -279,6 +282,7 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
     catch (e) { if (e?.code === 'EEXIST') { skipped.push({ address: d.address, reason: 'exists', path: file }); continue; } throw e; }
     const hash = createHash('sha256');
     let ok = false, head = null, fsize = 0, outcome = null;
+    const kept = []; // 041: los trozos ESCRITOS, para verificar cada DEX lógico sin reabrir el archivo
     let a = 1, b = 0; // adler32 de lo ESCRITO, de [12, file_size) del primer header
     try {
       const base = BigInt(d.address);
@@ -312,6 +316,7 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
             fsize = head.readUInt32LE(32);
           }
           await writeAll(fd, buf); hash.update(buf);
+          if (d.version >= 41) kept.push(buf);
           for (let i = Math.max(off, 12); i < Math.min(off + len, fsize); i++) { a = (a + buf[i - off]) % 65521; b = (b + a) % 65521; }
           off += len;
         }
@@ -324,7 +329,7 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
     if (outcome) { skipped.push({ address: d.address, ...outcome }); continue; }
     let checksumOk = fsize >= 12 && fsize <= d.size && (((b << 16) | a) >>> 0) === head.readUInt32LE(8); // de los bytes escritos, no del escaneo
     let logicalDexes;
-    if (d.version >= 41) ({ ok: checksumOk, n: logicalDexes } = containerChecksums(await readFile(file))); // cada DEX lógico del contenedor
+    if (d.version >= 41) ({ ok: checksumOk, n: logicalDexes } = containerChecksums(Buffer.concat(kept))); // cada DEX lógico del contenedor
     files.push({ path: file, address: d.address, size: d.size, version: d.version, checksumOk, ...(logicalDexes !== undefined ? { logicalDexes } : {}), sha256: hash.digest('hex'), region: d.region });
   }
   return { files, skipped, truncated };
