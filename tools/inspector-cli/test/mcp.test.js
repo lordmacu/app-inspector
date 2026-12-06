@@ -1151,6 +1151,16 @@ test('inspector_capture ops: línea capture-ops con bytes siempre, recomputed po
   } finally { delete srv.replies; }
 });
 
+test('inspector_capture ops: una operación que no cabe sale marcada tooLarge y conserva el cursor', async () => {
+  const c = await connect();
+  srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
+    ops: [{ id: 5, endId: 9, class: 'x.Y', open: false, steps: [{ id: 5, sig: 'x'.repeat(40000) }] }] });
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } })));
+    assert.equal(r.ops.length, 1); assert.equal(r.ops[0].tooLarge, true); assert.equal(r.next, 77); assert.equal(r.truncated, true);
+  } finally { delete srv.dyn; }
+});
+
 test('inspector_capture ops: si no cabe repite con la mitad de limit y conserva el cursor del Inspector', async () => {
   const c = await connect();
   const op = (i) => ({ id: i, endId: i + 1, class: 'x.Y', open: false, steps: [{ id: i, sig: 'x'.repeat(2000) }] });

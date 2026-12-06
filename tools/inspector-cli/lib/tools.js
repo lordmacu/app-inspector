@@ -54,7 +54,13 @@ async function opsFitted(ctx, a) {
   let limit = a.limit ?? 20;
   for (;;) {
     const r = withRecompute(await send(ctx, ops.captureOps(a.pkg, { session: sess(a.session), method: a.method, after: a.after, limit, bytes: true })), a.bytes === true);
-    if (limit <= 1 || Buffer.byteLength(JSON.stringify(r)) <= LIMITS.maxResponseBytes) return compact(r);
+    if (Buffer.byteLength(JSON.stringify(r)) <= LIMITS.maxResponseBytes) return compact(r);
+    if (limit <= 1) {
+      // una sola op que no cabe: compact() descartaría la op entera y next la saltaría. Se conserva la op sin pasos ni bytes, marcada, y el cursor del Inspector.
+      r.ops = (r.ops ?? []).map((o) => ({ ...o, steps: [], input: undefined, output: undefined, key: undefined, tooLarge: true }));
+      r.truncated = true; r.hint = 'una operación no cabe en la respuesta: salió sin pasos ni bytes (tooLarge); el cursor next sigue siendo válido';
+      return compact(r);
+    }
     limit = Math.max(1, limit >> 1);
   }
 }
