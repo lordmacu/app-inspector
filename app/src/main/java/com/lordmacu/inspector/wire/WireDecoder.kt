@@ -104,6 +104,7 @@ object WireDecoder {
                 0x1D -> AgentMessage.ClassList(b.int, u8(b) != 0, u32(b).toInt(), u32(b).toInt(), list(b) {
                     ClassInfo(str(b), str(b), list(b) { str(b) }, list(b) { ClassMember(str(b), str(b)) })
                 })
+                0x1E -> AgentMessage.DexHits(b.int, u8(b) != 0, b.long, b.long, list(b) { DexHit(b.long, u32(b), u8(b), u8(b), str(b)) })
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }

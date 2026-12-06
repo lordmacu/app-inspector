@@ -53,6 +53,16 @@ object NativeMem {
                 "\"address\":\"${hex(it.address)}\",\"patternOffset\":${it.patOff},\"hex\":\"${hexDump(it.ctx)}\",\"ascii\":${Json.quote(ascii(it.ctx))}}"
         } + "}"
 
+    /** native-read --b64: solo la dirección y los bytes en base64 (sin hex ni ascii), para bajar un dex entero. */
+    fun readB64Json(addr: Long, data: ByteArray) =
+        "{\"address\":\"${hex(addr)}\",\"length\":${data.size},\"b64\":\"${java.util.Base64.getEncoder().encodeToString(data)}\"}"
+
+    /** dex-scan: [nextFrom] = desde donde seguir si [truncated]; flags bit0 checksumOk, bit1 fileBacked; ver 0 = cdex. */
+    fun dexJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.DexHits) =
+        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"nextFrom\":\"${hex(r.nextFrom)}\",\"dex\":" + r.hits.joinToString(",", "[", "]") {
+            "{\"address\":\"${hex(it.address)}\",\"size\":${it.size},\"version\":${it.ver},\"checksumOk\":${it.flags and 1 != 0},\"fileBacked\":${it.flags and 2 != 0},\"region\":${Json.quote(it.region)}}"
+        } + "}"
+
     fun modulesJson(sessionId: Long, mods: List<NativeModule>) =
         "{\"sessionId\":$sessionId,\"modules\":" + mods.joinToString(",", "[", "]") {
             "{\"name\":${Json.quote(it.name)},\"base\":\"${hex(it.base)}\",\"size\":${it.size},\"path\":${Json.quote(it.path)}}"

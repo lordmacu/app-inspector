@@ -375,6 +375,20 @@ class AgentRpc(
         }
     }
 
+    /** DEX_SCAN: escaneo de memoria (tope de 15 s en el agente), de ahí [LONG_MS]. */
+    suspend fun dexScan(max: Int, all: Boolean, from: Long, to: Long): AgentMessage.DexHits {
+        need(AgentMessage.AgentCaps.HEAP)
+        if (caps and AgentMessage.AgentCaps.DEX_SCAN == 0) throw MemoryException(2, "El agente de esta app es anterior: reinicia la app con el Inspector actual para usar dex-dump")
+        return call(LONG_MS, { Commands.dexScan(it, max, all, from, to) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.DexHits -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
     /** CLASSES: enumera clases por interfaz ([mode] 0) o retorno JNI ([mode] 1); el recorrido puede tardar, de ahí [LONG_MS]. */
     suspend fun classes(mode: Int, query: String, inApp: Boolean, from: Int, limit: Int): AgentMessage.ClassList {
         need(AgentMessage.AgentCaps.HEAP)

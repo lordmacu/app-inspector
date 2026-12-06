@@ -818,7 +818,11 @@ open class QueryHandlers(
                 val addr = try { NativeMem.resolve(req.spec) { mods } } catch (e: IllegalArgumentException) { throw QueryException(e.message ?: "dirección inválida") }
                 Triple(addr, repo.nativeRead(addr, req.len), mods)
             }
-            NativeMem.readJson(sid, addr, data, NativeMem.locate(addr, mods))
+            if (req.b64) NativeMem.readB64Json(addr, data) else NativeMem.readJson(sid, addr, data, NativeMem.locate(addr, mods))
+        }
+        is QueryRequest.DexScan -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            NativeMem.dexJson(sid, mem { repo.dexScan(req.max, req.all, req.from, req.to) })
         }
         is QueryRequest.NativeFind -> {
             val (repo, sid) = memoryRepo(req.pkg)

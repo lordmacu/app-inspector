@@ -53,8 +53,10 @@ sealed interface QueryRequest {
     data class ReadHandle(val pkg: String, val handle: Long, val offset: Long, val len: Int, val enc: String?) : MemoryQuery
     /** Módulos nativos cargados. */
     data class Modules(val pkg: String) : MemoryQuery
-    /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536. */
-    data class NativeRead(val pkg: String, val spec: String, val len: Int) : MemoryQuery
+    /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536; [b64] = respuesta solo `{address,length,b64}`. */
+    data class NativeRead(val pkg: String, val spec: String, val len: Int, val b64: Boolean = false) : MemoryQuery
+    /** Busca dex en memoria: [all] incluye lo file-backed del sistema/apk; [from]/[to] acotan (to 0 = sin límite); [max] 1..64. */
+    data class DexScan(val pkg: String, val all: Boolean, val from: Long, val to: Long, val max: Int) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0) : MemoryQuery
     /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
@@ -279,7 +281,15 @@ object QueryProtocol {
 
     private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
         "modules" -> if (p.size == 2) QueryRequest.Modules(pkg) else null
-        "native-read" -> if (p.size == 4 && NATIVE_SPEC.matches(p[2])) p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it) } else null
+        "native-read" -> if ((p.size == 4 || (p.size == 5 && p[4] == "--b64")) && NATIVE_SPEC.matches(p[2])) p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it, p.size == 5) } else null
+        // dex-scan <pkg> [--all] [--from 0xA] [--to 0xB] [--max n]
+        "dex-scan" -> opts(p, 2, setOf("--from", "--to", "--max"), setOf("--all"))?.let { o ->
+            val max = num(o["--max"], 64, 1, 64)
+            val addrs = listOf("--from", "--to").map { k -> o[k]?.let { v -> if (ADDR_HEX.matches(v)) v.substring(2).toULong(16).toLong() else null } ?: if (k in o) null else 0L }
+            val from = addrs[0]; val to = addrs[1]
+            if (max == null || from == null || to == null || ("--to" in o && (to == 0L || to.toULong() <= from.toULong())) || (o["--max"]?.toIntOrNull()?.let { it !in 1..64 } == true)) null
+            else QueryRequest.DexScan(pkg, "--all" in o, from, to, max)
+        }
         // native-find <pkg> <patrón> [--text] [--module <lib>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC]: patrón = hex (0x.. o aabbcc) o, con --text, texto %XX
         "native-find" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--module", "--max", "--from", "--to", "--after"), setOf("--text"))?.let { o ->
             val max = num(o["--max"], 100, 1, 200)
