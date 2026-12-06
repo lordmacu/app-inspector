@@ -20,3 +20,13 @@ TEST_CASE("elfModuleSymbol: por basename exacto, la direccion de dlsym y nada de
   CHECK(insp::elfModuleSymbol("libc", "open").mods == 0);  // nombre parcial: no casa (native-hook pide el basename)
   CHECK(insp::elfModuleSymbol("modulo_que_no_existe.so", "open").mods == 0);
 }
+
+TEST_CASE("sameLibDir: mismo directorio exacto, no prefijo") {
+  CHECK(insp::sameLibDir("/apex/com.android.conscrypt/lib64/libjavacrypto.so", "/apex/com.android.conscrypt/lib64/libssl.so"));
+  CHECK(insp::sameLibDir("/system/lib64/libjavacrypto.so", "/system/lib64/libssl.so"));
+  CHECK_FALSE(insp::sameLibDir("/apex/com.android.conscrypt/lib64/libjavacrypto.so", "/system/lib64/libssl.so"));
+  CHECK_FALSE(insp::sameLibDir("/a/b/libx.so", "/a/bc/libssl.so"));
+  CHECK_FALSE(insp::sameLibDir("/a/b/libx.so", "/a/b/c/libssl.so"));
+  CHECK_FALSE(insp::sameLibDir("libx.so", "libssl.so"));
+  CHECK_FALSE(insp::sameLibDir(nullptr, "/a/libssl.so"));
+}

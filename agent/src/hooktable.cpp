@@ -248,6 +248,10 @@ bool sameId(const Step* a, const Step* b) {
 
 }  // namespace
 
+bool platformConscryptTls(const HookSpec& h) {
+  return (h.flags & kHookTls) && h.cls && std::string_view(h.cls).substr(0, 26) == "com/android/org/conscrypt/";  // virtuales: cls nulo
+}
+
 const HookSpec* hookTable(size_t* count) {
   // Tabla unica = ganchos de prueba/red (kHooks) + eventos (kEventHooks, eventhooks.inc) + pantalla e interfaz
   // (kScreenHooks, screenhooks.inc) + traspasos entre hilos (kAsyncHooks, asynchooks.inc) + intervencion (kIvHooks),

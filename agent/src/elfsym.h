@@ -13,6 +13,9 @@ void* elfLookup(uintptr_t bias, const ElfW(Phdr)* ph, int phnum, const char* nam
 // Primer modulo cargado cuyo nombre (ruta completa) contiene `module` y exporta `sym`. outPath (opcional, >=256 B) recibe la ruta.
 void* elfFindLoaded(const char* module, const char* sym, char* outPath = nullptr);
 
+// true si las dos rutas de modulo estan en el mismo directorio (lo que va antes del ultimo '/'); sin '/' -> false.
+bool sameLibDir(const char* a, const char* b);
+
 // `sym` exportado por los modulos cargados cuyo basename es exactamente `module` (como native-find/native-hook; una lib
 // dentro del APK cuenta por su nombre). mods = modulos con ese nombre; addrs = direcciones distintas; ifunc = alguno lo
 // exporta como STT_GNU_IFUNC (su valor es el resolver, no la funcion: no va en addrs).

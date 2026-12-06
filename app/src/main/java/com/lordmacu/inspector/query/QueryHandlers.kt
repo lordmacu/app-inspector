@@ -873,8 +873,9 @@ open class QueryHandlers(
     private fun nativeJson(req: QueryRequest.CapturePredicate, n: Int, noneArmable: Boolean): String {
         if (req.declares == null) return ""
         val hint = if (n == 0) "" else ",\"hint\":" + Json.quote(
-            if (noneArmable) "los $n \"${req.declares}\" son nativos (impl. en un .so; típico de ofuscadores Java→nativo): el breakpoint no los engancha — captúralos con native_hook (hw:true)"
-            else "además $n \"${req.declares}\" nativo(s) omitido(s): para esos usa native_hook (hw:true)")
+            if (noneArmable) (if (n == 1) "\"${req.declares}\" es nativo" else "los $n \"${req.declares}\" son nativos") +
+                " (impl. en un .so; típico de ofuscadores Java→nativo): el breakpoint no engancha nativos — captúralos con native_hook (hw:true)"
+            else "además hay $n \"${req.declares}\" nativo(s) omitido(s): para esos usa native_hook (hw:true)")
         return ",\"nativeSkipped\":$n$hint"
     }
 

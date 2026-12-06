@@ -244,6 +244,10 @@ class ConnSeenSet {
 // La tabla de ganchos (una sola, en hooktable.cpp). hookId = indice en la tabla.
 const HookSpec* hookTable(size_t* count);
 
+// Gancho de texto en claro (kHookTls) de la Conscrypt de PLATAFORMA (com/android/org/conscrypt): usa el libssl del
+// sistema/apex, el mismo que engancha nativetls. Los de GMS y los empaquetados en la app traen BoringSSL estatico: no.
+bool platformConscryptTls(const HookSpec& h);
+
 // Descriptores de cada parametro de una firma ("(I[BLjava/lang/String;)V" -> {"I", "[B", "Ljava/lang/String;"}) y
 // del retorno. false si la firma esta mal formada.
 bool splitSignature(const char* sig, std::vector<std::string>& params, std::string& ret);

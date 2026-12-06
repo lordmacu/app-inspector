@@ -29,6 +29,7 @@
 #include "hookstate.h"
 #include "hooktable.h"
 #include "ivnet.h"
+#include "sslhook.h"
 #include "memwire.h"
 #include "objcopy_jni.h"
 #include "ratelimit.h"
@@ -72,6 +73,7 @@ struct Armed {
   std::string sig;             // firma de esta sobrecarga (con firma * cada una tiene la suya)
   jweak cls = nullptr;         // captura: clase que declara el metodo; si se descargo, el jmethodID pudo reutilizarse
   bool wantId = false;         // THIS_ID o ID_FIELD en alguna fase (el objId se fija en la entrada)
+  bool dupNative = false;      // claro de la Conscrypt de plataforma: copia de tls.native.* si nativetls cubre su libssl
   jfieldID idField = nullptr;  // ID_FIELD resuelto en la clase del metodo (nullptr: el objId es el de this)
   // Breakpoints puestos de verdad (fase 6): false si su categoria estaba apagada al armar o se apago despues. Lo cambian
   // arm() y hooksSetCategoryEnabled con gArmMu; el callback lo lee para ignorar un disparo de un armado apagado.
@@ -422,6 +424,7 @@ void arm(jvmtiEnv* ti, JNIEnv* jni, jclass k, uint16_t id, jmethodID m, const st
   a->wantId = h.onEntry.has(StepOp::ThisId) || h.onEntry.has(StepOp::IdField) || h.onReturn.has(StepOp::ThisId) ||
               h.onReturn.has(StepOp::IdField);
   if (id < gCount) a->iv = ivRole(h);
+  a->dupNative = platformConscryptTls(h);
   a->state = std::strcmp(h.category, kStateCategory) == 0;
   a->stateRet = std::strcmp(h.category, kStateretCategory) == 0;
   if (a->state || a->stateRet) a->stateKey = static_cast<uint16_t>(stateKeySlot(gTable, slotCount(), id));
@@ -1101,6 +1104,10 @@ void noteNetPressure(const char* name, size_t frame, bool ok) {
 }
 
 void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const ReturnSite* site, const Saved* saved) {
+  // Con nativetls en el libssl de la Conscrypt de plataforma, su tls.*/engine.* repite tls.native.* (y en telefonos su
+  // lectura suele salir ilegible: conexion fantasma solo con la peticion). No se emite; el gancho sigue disparando (calla
+  // TCP/engine de debajo). Con reglas de red si: la respuesta servida (net.iv.read) se empareja con este tls.write.
+  if (c.a->dupNative && !ivnetActive() && sslHookCoversConscrypt()) return;
   Cost cost(kCostEmit);
   int nv = 0;
   for (uint8_t i = 0; i < ex.n; i++) if (!isIdStep(ex.steps[i].op)) nv++;

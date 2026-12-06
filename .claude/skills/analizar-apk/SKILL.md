@@ -63,7 +63,7 @@ Si `inspector_capture set <Clase.método>` responde `state:"no disponible"`, o e
 3. Dispara el flujo (toca la pantalla que lo llama) y lee con `inspector_events {category:"nhook"}`. ARM64: `x0`=`JNIEnv*`, `x1`=`this`/1er arg, resto = args.
 
 ## 5c. Cosas normales (no son fallos)
-- Con **TLS nativo** (`nativeTls`) la red **ya se arma** en `inspector_network` aunque veas `tls.read=<?>` sueltos (vía Conscrypt redundante): mira `tls.native.*`, no `tls.read`.
+- Con **TLS nativo** (`nativeTls`) la red sale por `tls.native.*` (los `tls.*` de la Conscrypt de plataforma ya no se emiten: eran duplicados). **Sin** `nativeTls`, en teléfonos `tls.read` suele salir `<?>` y la red queda vacía o con peticiones sin respuesta (`status:0`): relanza con `nativeTls:true`.
 - En `capture get`, el `this` de un método **estático** sale `<estático>` (no tiene `this`): es esperado.
 
 ## 6. Informe

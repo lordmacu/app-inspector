@@ -82,6 +82,12 @@ void* elfFindLoaded(const char* module, const char* sym, char* outPath) {
   return f.res;
 }
 
+bool sameLibDir(const char* a, const char* b) {
+  const char* sa = a ? std::strrchr(a, '/') : nullptr;
+  const char* sb = b ? std::strrchr(b, '/') : nullptr;
+  return sa && sb && sa - a == sb - b && std::strncmp(a, b, static_cast<size_t>(sa - a)) == 0;
+}
+
 ModuleSym elfModuleSymbol(const char* module, const char* sym) {
   struct Ctx { const char* module; const char* sym; ModuleSym r; } c{module, sym, {}};
   // El callback solo calcula (corre con el lock del linker).

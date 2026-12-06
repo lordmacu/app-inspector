@@ -598,3 +598,31 @@ TEST_CASE("state: ganchos con el mismo nombre comparten la clave del agrupador (
   CHECK(stateKeySlot(t, 4, 1) == 1);
   CHECK(stateKeySlot(t, 4, 2) == 2);
 }
+
+TEST_CASE("platformConscryptTls: solo el claro de la Conscrypt de plataforma (la que cubre nativetls)") {
+  size_t n = 0;
+  const HookSpec* t = hookTable(&n);
+  int platform = 0;
+  for (size_t i = 0; i < n; i++) {
+    std::string cls = t[i].cls ? t[i].cls : "";  // los ganchos virtuales (tls.native.*) no tienen clase
+    bool plat = cls.rfind("com/android/org/conscrypt/", 0) == 0;
+    bool tls = (t[i].flags & kHookTls) != 0;
+    CHECK_MESSAGE(platformConscryptTls(t[i]) == (plat && tls), (cls + "." + (t[i].method ? t[i].method : "")));
+    if (plat && tls) {
+      platform++;
+      CHECK((std::strncmp(t[i].name, "tls.", 4) == 0 || std::strncmp(t[i].name, "engine.", 7) == 0));
+    }
+  }
+  CHECK(platform >= 5);  // tls.write/tls.read de los dos sockets + engine.wrap/unwrap
+  HookSpec gms{"com/google/android/gms/org/conscrypt/ConscryptEngineSocket$SSLInputStream", "read", "([BII)I", "net", "tls.read"};
+  gms.flags = kHookTls;
+  CHECK_FALSE(platformConscryptTls(gms));  // BoringSSL estatico: nativetls no la ve
+  HookSpec app{"org/conscrypt/ConscryptEngineSocket$SSLInputStream", "read", "([BII)I", "net", "tls.read"};
+  app.flags = kHookTls;
+  CHECK_FALSE(platformConscryptTls(app));
+  HookSpec tcp{"com/android/org/conscrypt/X", "read", "([BII)I", "net", "tcp.read"};
+  CHECK_FALSE(platformConscryptTls(tcp));  // sin kHookTls
+  HookSpec virt{nullptr, nullptr, nullptr, "net", "tls.native.read"};
+  virt.flags = kHookTls;
+  CHECK_FALSE(platformConscryptTls(virt));  // sin clase: no revienta
+}
