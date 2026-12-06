@@ -15,7 +15,10 @@ data class TraceQuery(val text: String? = null, val tids: Set<Int> = emptySet(),
 class TracePage(val rows: List<EventRow>, val scannedUpTo: Long, val done: Boolean)
 
 /** La búsqueda de métodos superó su presupuesto de tiempo (regex costoso o sesión enorme). */
-class SearchTimeout : RuntimeException("la búsqueda de métodos superó el tiempo máximo: acota el texto o la regex")
+open class SearchTimeout(msg: String = "la búsqueda de métodos superó el tiempo máximo: acota el texto o la regex") : RuntimeException(msg)
+
+/** Ya hay [TraceSearch.MAX_REGEX_WORKERS] búsquedas regex en curso (un hilo abandonado sigue ocupando su plaza hasta que sale de verdad). */
+class SearchBusy : SearchTimeout("hay demasiadas búsquedas regex en curso en el dispositivo: reintenta en unos segundos o usa texto sin regex")
 
 private class Timed(private val s: String, private val deadlineMs: Long, private val cancelled: java.util.concurrent.atomic.AtomicBoolean) : CharSequence {
     private var n = 0
@@ -28,6 +31,11 @@ private class Timed(private val s: String, private val deadlineMs: Long, private
 
 object TraceSearch {
     private const val BLOCK = 2_000
+    const val MAX_REGEX_WORKERS = 2
+    // En Android ICU no pasa por Timed: un match costoso no se puede cortar. Se acota cuántos pueden estar vivos a la vez, y la plaza
+    // se libera solo cuando el hilo SALE, no cuando vence el deadline de quien lo pidió.
+    private val regexSlots = java.util.concurrent.Semaphore(MAX_REGEX_WORKERS)
+    internal val liveRegexWorkers = java.util.concurrent.atomic.AtomicInteger()
 
     /** Claves de `methods` cuyo nombre contiene el texto; null = sin filtro de texto. Cancelable. */
     suspend fun keysMatching(store: SessionStore, sessionId: Long, q: TraceQuery, d: Deobfuscator?, re: Regex? = null, deadlineMs: Long = Long.MAX_VALUE): Set<Long>? {
@@ -36,6 +44,8 @@ object TraceSearch {
             // en un hilo daemon y, al vencer el presupuesto, se abandona (la bandera lo corta entre métodos y, en JVM, dentro del match).
             val names = NameResolver.of(d)
             val methods = store.methods(sessionId).values.toList()
+            if (!regexSlots.tryAcquire()) throw SearchBusy()
+            liveRegexWorkers.incrementAndGet()
             val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
             val keys = HashSet<Long>()
             var failure: Throwable? = null
@@ -46,8 +56,11 @@ object TraceSearch {
                         val obf = m.classSig.removePrefix("L").removeSuffix(";").replace('/', '.') + "." + m.name
                         if (re.containsMatchIn(Timed(obf, deadlineMs, cancelled)) || re.containsMatchIn(Timed(names.method(m), deadlineMs, cancelled))) synchronized(keys) { keys.add(m.key) }
                     }
-                } catch (e: Throwable) { failure = e }
-            }, "trace-match").also { it.isDaemon = true; it.start() }
+                } catch (e: Throwable) { failure = e } finally { liveRegexWorkers.decrementAndGet(); regexSlots.release() }
+            }, "trace-match").also {
+                it.isDaemon = true
+                try { it.start() } catch (e: Throwable) { liveRegexWorkers.decrementAndGet(); regexSlots.release(); throw e }
+            }
             try {
                 while (worker.isAlive) {
                     if (System.currentTimeMillis() > deadlineMs) { cancelled.set(true); throw SearchTimeout() }

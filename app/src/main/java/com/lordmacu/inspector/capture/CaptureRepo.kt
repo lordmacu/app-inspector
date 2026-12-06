@@ -24,11 +24,14 @@ data class Capture(val row: CaptureRow, val copies: List<ObjCopy>)
  * Lee las capturas de una sesión (bloqueante: llamar fuera del hilo principal). Lo guardado va CRUDO; aquí se traduce a los nombres
  * reales al devolver. [d] traduce además los nombres de campo (contra la clase en tiempo de ejecución, como MemoryRepo).
  */
-class CaptureRepo(store: SessionStore, private val sessionId: Long, private val names: NameResolver, private val d: Deobfuscator? = null) {
+class CaptureRepo(private val store: SessionStore, private val sessionId: Long, private val names: NameResolver, private val d: Deobfuscator? = null) {
     private val db = CaptureStore(store)
 
-    fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList()): List<CaptureRow> =
-        db.list(sessionId, listOfNotNull(method) + names, afterId, limit).map(::row)
+    fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList(), exact: Boolean = false): List<CaptureRow> =
+        db.list(sessionId, listOfNotNull(method) + names, afterId, limit, exact).map(::row)
+
+    /** Nombres de los ganchos de captura REALMENTE instalados en esta sesión (HOOK_DEF), no los que daría la config de hoy. */
+    fun installedHookNames(): List<String> = store.hookDefs(sessionId).values.filter { it.category == CaptureStore.CATEGORY }.map { it.name }
 
     /** Las más nuevas primero (hasta [limit], máx. 200), de un gancho ([hook] = nombre `cap.Clase.método`) o de todos. */
     fun latest(hook: String? = null, limit: Int = 200): List<CaptureRow> = db.latest(sessionId, hook, limit).map(::row)
@@ -42,8 +45,8 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
      * la página siguiente = [beforeId] con el id de la última fila. Los nombres de clase se buscan por su nombre real, pero el de las
      * capturas YA guardadas es el que daba el mapping al grabar: si luego llega el mapping, usa [reindex].
      */
-    fun search(text: String, limit: Int = 200, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList()): List<CaptureRow> =
-        db.search(sessionId, text.trim().lowercase(), limit, beforeId, names).map(::row)
+    fun search(text: String, limit: Int = 200, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList(), exact: Boolean = false): List<CaptureRow> =
+        db.search(sessionId, text.trim().lowercase(), limit, beforeId, names, exact).map(::row)
 
     /** Omitidas y recortadas acumuladas por gancho de captura (nombre del gancho -> contadores), también de sesiones ya cerradas. */
     fun hookCounts() = db.hookCounts(sessionId)

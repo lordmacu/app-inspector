@@ -94,6 +94,19 @@ class QueryHandlersCaptureTest {
         assertTrue(a != b && a[0] != "cap.Token.read" && b[0] != "cap.Token.read")
     }
 
+    @Test fun identityComesFromInstalledHooksNotTodaysPlan() {
+        // a.Token.read se armó sola (gancho instalado: cap.Token.read); luego se añadió b.Token.read y hoy ambos planean nombres con sufijo
+        saved += CaptureConfig("a.Token", "read"); saved += CaptureConfig("b.Token", "read")
+        val installed = listOf("cap.Token.read", "cap.Token.read_cached", "cap.Other.read")
+        val a = handlers.captureHookNames("com.x", sid, "a.Token.read", installed)
+        assertTrue("cap.Token.read" in a)           // la captura histórica de a no desaparece
+        assertTrue("cap.Token.read_cached" !in a && "cap.Other.read" !in a)  // ni otro método ni otro sufijo
+        // el nombre planeado de b pertenece a b: no se le atribuye a a
+        val b = handlers.captureHookNames("com.x", sid, "b.Token.read", installed + handlers.captureHookNames("com.x", sid, "b.Token.read"))
+        val aPlanned = handlers.captureHookNames("com.x", sid, "a.Token.read").single()
+        assertTrue(aPlanned !in b)
+    }
+
     @Test fun newHookIsSentLiveAndReportedActive() {
         liveOn()
         val j = JSONObject(run("capture com.x com.x.Sesion.iniciar"))

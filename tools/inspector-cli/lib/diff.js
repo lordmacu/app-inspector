@@ -143,19 +143,13 @@ const biggest = (pairs) => {
  * (máx. 32 filas), que deben aparecer en el listado filtrado del servidor para `method` (la identidad no se adivina por el nombre).
  * Todo secuencial (el servidor del teléfono acepta pocas conexiones a la vez).
  */
-export async function diffCaptures({ list, get, method, after = 0, limit = 8, ids }) {
+export async function diffCaptures({ list, get, method, after = 0, limit = 8, ids }) {  // list({after, limit?})
   let rows = [];
   if (ids) {
-    const want = new Set(ids), found = new Set();
-    let cursor = Math.min(...ids) - 1;
-    for (let guard = 0; guard < 50 && found.size < want.size; guard++) {
-      const page = await list({ after: cursor });
-      for (const r of page.captures ?? []) if (want.has(r.id)) found.add(r.id);
-      if (!page.next || page.next >= Math.max(...ids)) break;
-      cursor = page.next;
-    }
     for (const id of ids) {
-      if (!found.has(id)) throw new InspectorError(`capture diff: la captura ${id} no es de ${method} según el Inspector (o no existe en esa sesión)`, 2);
+      // pertenencia por id (una consulta de 1 fila desde id-1 con el filtro exacto del servidor): no depende de cuántas filas hay entre ids
+      const one = await list({ after: id - 1, limit: 1 });
+      if (one.captures?.[0]?.id !== id) throw new InspectorError(`capture diff: la captura ${id} no es de ${method} según el Inspector (o no existe en esa sesión)`, 2);
       const g = await get(id);
       rows.push({ id, tid: g.tid, phase: g.phase, method: g.method, sig: g.sig, got: g });
     }
@@ -172,9 +166,11 @@ export async function diffCaptures({ list, get, method, after = 0, limit = 8, id
   const bySig = new Map();
   for (const p of pairs) bySig.set(p.entry.sig, [...(bySig.get(p.entry.sig) ?? []), p]);
   const groups = [...bySig.entries()].sort((a, b) => b[1].length - a[1].length);
-  const chosen = (groups[0]?.[1] ?? []).slice(0, limit);
-  // misma firma pero ganchos distintos (p. ej. a.Token.read y b.Token.read tras un --clear): la metadata no los distingue
-  if (new Set(chosen.map((p) => p.entry.method)).size > 1) throw new InspectorError(`capture diff: ${method} es ambiguo (varios ganchos con la misma firma: ${[...new Set(chosen.map((p) => p.entry.method))].join(', ')}); vuelve a armar la captura de la clase exacta`, 2);
+  // varios ganchos pueden observar el MISMO método (todas las sobrecargas + una de firma exacta): se toman las muestras de UNO (el más frecuente)
+  const byHook = new Map();
+  for (const p of groups[0]?.[1] ?? []) byHook.set(p.entry.method, [...(byHook.get(p.entry.method) ?? []), p]);
+  const hooks = [...byHook.entries()].sort((a, b) => b[1].length - a[1].length);
+  const chosen = (hooks[0]?.[1] ?? []).slice(0, limit);
   const calls = [];
   for (const { entry, ret } of chosen) {
     const ge = entry.got ?? await get(entry.id);
@@ -185,5 +181,6 @@ export async function diffCaptures({ list, get, method, after = 0, limit = 8, id
   const out = { calls: calls.length, unpaired, ...analyze(calls) };
   if (groups.length > 1) out.otherSigs = groups.slice(1).map(([sig, g]) => ({ sig, calls: g.length }));
   if (groups[0]) out.sig = groups[0][0];
+  if (hooks.length > 1) out.otherHooks = hooks.slice(1).map(([hook, g]) => ({ hook, calls: g.length })); // si son clases distintas, rearma la captura de la exacta
   return out;
 }

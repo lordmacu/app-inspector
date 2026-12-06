@@ -82,6 +82,32 @@ class TraceQueryTest {
         assertTrue("tardó ${System.currentTimeMillis() - t0} ms", System.currentTimeMillis() - t0 < 5_000)
     }
 
+    @Test fun concurrentCostlyRegexesAreBoundedByWorkerSlots() {
+        val s = SessionStore(ctx, "com.query.slots")
+        val id = s.openSession("1", 1, 1)
+        s.appendBatch(id, listOf(
+            AgentMessage.MethodDef(1, "L" + "x".repeat(40) + "b;", "send", "()V"),
+            AgentMessage.Enter(1, 1, 0, 1, emptyList()),
+        ))
+        val re = Regex("(.*x){25}y")
+        val threads = (1..TraceSearch.MAX_REGEX_WORKERS).map {
+            Thread { try { runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, re, System.currentTimeMillis() + 3_000) } } catch (_: SearchTimeout) {} }.also { t -> t.start() }
+        }
+        val t0 = System.currentTimeMillis()
+        while (TraceSearch.liveRegexWorkers.get() < TraceSearch.MAX_REGEX_WORKERS && System.currentTimeMillis() - t0 < 2_000) Thread.sleep(5)
+        assertEquals(TraceSearch.MAX_REGEX_WORKERS, TraceSearch.liveRegexWorkers.get())
+        try {
+            runBlocking { TraceSearch.keysMatching(s, id, TraceQuery(), null, re, System.currentTimeMillis() + 3_000) }
+            org.junit.Assert.fail("debía rechazarse")
+        } catch (e: SearchBusy) { /* ok */ }
+        assertTrue(TraceSearch.liveRegexWorkers.get() <= TraceSearch.MAX_REGEX_WORKERS)
+        threads.forEach { it.join(10_000) }
+        // cuando los workers salen, las plazas se liberan
+        val t1 = System.currentTimeMillis()
+        while (TraceSearch.liveRegexWorkers.get() > 0 && System.currentTimeMillis() - t1 < 5_000) Thread.sleep(5)
+        assertEquals(0, TraceSearch.liveRegexWorkers.get())
+    }
+
     @Test fun overloadsAreTwoKeys() {
         val s = SessionStore(ctx, "com.query.overload")
         val id = s.openSession("1", 1, 1)

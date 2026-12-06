@@ -61,20 +61,36 @@ test('HMAC con otro arg como clave y callers de la app desde stack', async () =>
   assert.deepEqual(r.callers, ['com.app.Net.sign']);
 });
 
-test('ids explícitos: deben figurar en el listado filtrado del servidor para ese método', async () => {
+// listado «del servidor»: filas con id > after, máx. limit (como `captures --after --limit`)
+const serverList = (rows) => async ({ after, limit = 200 }) => ({ captures: rows.filter((r) => r.id > after).slice(0, limit), next: null });
+
+test('ids explícitos: cada id se comprueba con una consulta de 1 fila; no depende de la distancia entre ids', async () => {
   const f = fake(['uno', 'dos'], sha);
   const get = async (id) => ({ ...(await f.get(id)), method: 'cap.F.firmar', sig: '(S)S' });
-  const r = await diffCaptures({ get, list: f.list, method: 'x.F.firmar', ids: [1, 2, 3, 4] });
+  const calls = [];
+  const rows = (await f.list()).captures;
+  const list = async (o) => { calls.push(o); return serverList(rows)(o); };
+  const r = await diffCaptures({ get, list, method: 'x.F.firmar', ids: [1, 2, 3, 4] });
   assert.equal(r.calls, 2);
-  // el servidor no los lista para otro método (otra clase con el mismo nombre simple incluida): error de uso, no un diff «exitoso»
-  await assert.rejects(diffCaptures({ get, list: async () => ({ captures: [], next: null }), method: 'b.F.firmar', ids: [1, 2] }), /no es de b\.F\.firmar/);
+  assert.ok(calls.every((c) => c.limit === 1) && calls.length === 4);
+  // el servidor no lista ese id para el método (otro gancho, aunque case por prefijo): error de uso, no un diff «exitoso»
+  const filtered = rows.filter((x) => x.id > 2); // 1 y 2 no son de este gancho
+  await assert.rejects(diffCaptures({ get, list: serverList(filtered), method: 'b.F.firmar', ids: [1, 2] }), /no es de b\.F\.firmar/);
+  // ids muy separados (más filas que casan entre medias que cualquier paginado): se validan igual
+  const far = [{ id: 1, tid: 1, phase: 'entry' }, { id: 2, tid: 1, phase: 'return' }, { id: 50_000, tid: 1, phase: 'entry' }, { id: 50_001, tid: 1, phase: 'return' }];
+  const got = { 1: { tid: 1, phase: 'entry', method: 'cap.F.m', sig: 's', copies: [] }, 2: { tid: 1, phase: 'return', method: 'cap.F.m', sig: 's', copies: [] },
+    50000: { tid: 1, phase: 'entry', method: 'cap.F.m', sig: 's', copies: [] }, 50001: { tid: 1, phase: 'return', method: 'cap.F.m', sig: 's', copies: [] } };
+  const rf = await diffCaptures({ get: async (id) => got[id], list: serverList(far), method: 'x.F.m', ids: [1, 2, 50_000, 50_001] });
+  assert.equal(rf.calls, 2);
 });
 
-test('misma firma con ganchos distintos es ambigua', async () => {
-  const rows = [row(1, 1, 'entry'), row(2, 1, 'return'), row(3, 1, 'entry'), row(4, 1, 'return')]
-    .map((r) => ({ ...r, method: r.id <= 2 ? 'cap.T.read_aaaaaa' : 'cap.T.read_bbbbbb', sig: '(S)S' }));
+test('varios ganchos que observan el mismo método: se toman las muestras de UNO y se informa el otro', async () => {
+  const rows = [row(1, 1, 'entry'), row(2, 1, 'return'), row(3, 1, 'entry'), row(4, 1, 'return'), row(5, 1, 'entry'), row(6, 1, 'return')]
+    .map((r) => ({ ...r, method: r.id <= 4 ? 'cap.T.read' : 'cap.T.read_aaaaaa', sig: '(S)S' }));
   const got = Object.fromEntries(rows.map((r) => [r.id, { tid: 1, phase: r.phase, copies: [] }]));
-  await assert.rejects(diffCaptures({ list: async () => ({ captures: rows }), get: async (id) => got[id], method: 'a.T.read' }), /ambiguo/);
+  const out = await diffCaptures({ list: async () => ({ captures: rows }), get: async (id) => got[id], method: 'a.T.read' });
+  assert.equal(out.calls, 2);
+  assert.deepEqual(out.otherHooks, [{ hook: 'cap.T.read_aaaaaa', calls: 1 }]);
 });
 
 test('pagina hasta que UNA firma llegue al límite, no el total de pares', async () => {
@@ -120,6 +136,6 @@ test('los capture-get son secuenciales (el servidor acepta pocas conexiones)', a
   let active = 0, peak = 0;
   const f = fake(['a', 'b', 'c', 'd', 'e'], sha);
   const get = async (id) => { active++; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 2)); active--; return { ...(await f.get(id)), method: 'cap.F.m', sig: 's' }; };
-  await diffCaptures({ get, list: f.list, method: 'x.F.m', ids: [1, 2, 3, 4, 5, 6, 7, 8] });
+  await diffCaptures({ get, list: serverList((await f.list()).captures), method: 'x.F.m', ids: [1, 2, 3, 4, 5, 6, 7, 8] });
   assert.equal(peak, 1);
 });

@@ -531,12 +531,23 @@ open class QueryHandlers(
     }
 
     /** Nombres de gancho de las configuraciones de [method] (`Clase.método` reales; todas las sobrecargas); sin configuración, el nombre por defecto. */
-    open fun captureHookNames(pkg: String, sessionId: Long, method: String): List<String> {
+    open fun captureHookNames(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList()): List<String> {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
         val host = captureHost()
-        val names = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
-            .filter { it.first.realClass == cls && it.first.realMethod == m }
-            .flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
+        val plans = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
+        fun namesOf(l: List<Pair<CaptureConfig, com.lordmacu.inspector.capture.CapturePlan>>) =
+            l.flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
+        val names = namesOf(plans.filter { it.first.realClass == cls && it.first.realMethod == m })
+        if (installed.isNotEmpty()) {
+            // La identidad sale de lo INSTALADO en esa sesión: la config de hoy puede haber cambiado los nombres planeados (p. ej. al
+            // añadir otra clase con el mismo nombre simple) sin renombrar el gancho ya puesto ni sus filas. Solo se descartan los
+            // nombres que hoy pertenecen a OTRA clase.
+            val base = listOf(false, true).map { CaptureConfig(cls, m, predicate = it).hookName() }
+            val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(_[0-9a-f]{6})?$")
+            val ofOthers = namesOf(plans.filter { (c, _) -> c.realClass != cls && rx.matches(c.hookName()) }).toSet()
+            val got = (names + installed.filter { rx.matches(it) && it !in ofOthers }).distinct()
+            return got.ifEmpty { base }
+        }
         // los ganchos ya grabados en la sesión llevan el nombre por defecto (puntual o de predicado) con o sin sufijo de firma; el filtro
         // por prefijo los halla aunque la config se haya vaciado con --clear
         // lo planeado es autoritativo (tiene sufijos que separan clases con el mismo nombre simple); el nombre pelado solo es el último
@@ -945,8 +956,10 @@ open class QueryHandlers(
         is QueryRequest.CaptureClear -> captureClear(req)
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
-            val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()
-            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names) else repo.list(null, req.after, req.limit, names)
+            val installed = if (req.method != null) repo.installedHookNames() else emptyList()
+            val names = req.method?.let { captureHookNames(req.pkg, sid, it, installed) }.orEmpty()
+            val exact = installed.isNotEmpty()  // con ganchos instalados conocidos el filtro es por nombre exacto, sin prefijo
+            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names, exact) else repo.list(null, req.after, req.limit, names, exact)
             MemoryJson.captures(sid, rows, req.limit)
         }
         is QueryRequest.CaptureGet -> {

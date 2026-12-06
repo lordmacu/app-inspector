@@ -385,7 +385,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
           let fixed = a.session === undefined || a.session === 'live' ? undefined : a.session;
           const pin = (r) => { fixed ??= r?.sessionId; return r; };
           return diffCaptures({ after: a.after ?? 0, limit: n, ids: a.ids, method: m,
-            list: ({ after }) => send(ctx, ops.captureList(a.pkg, { session: sess(fixed), method: m, limit: 200, after })).then(pin),
+            list: ({ after, limit }) => send(ctx, ops.captureList(a.pkg, { session: sess(fixed), method: m, limit: limit ?? 200, after })).then(pin),
             get: (id) => send(ctx, ops.captureGet(a.pkg, id, sess(fixed))).then(pin) });
         }
         if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateWithinBudget);
