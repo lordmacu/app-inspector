@@ -1531,11 +1531,13 @@ std::string captureStackText(Ctx& c, uint64_t deadline, size_t budget, bool& tru
   jvmtiFrameInfo fr[kStackFrames];
   jint n = 0;
   truncated = false;
-  if (nowNanos() >= deadline) { truncated = true; return ""; }
-  if (c.ti->GetStackTrace(c.th, 1, kStackFrames, fr, &n) != JVMTI_ERROR_NONE || n <= 0) return "";
+  truncated = true;  // sale true salvo que se lean todos los marcos; sin marcos devuelve solo el marcador "..."
+  if (nowNanos() >= deadline) return fitFrames({}, budget, truncated);
+  if (c.ti->GetStackTrace(c.th, 1, kStackFrames, fr, &n) != JVMTI_ERROR_NONE || n <= 0) return fitFrames({}, budget, truncated);
+  truncated = false;
   std::vector<std::string> lines;
   for (jint i = 0; i < n; i++) {
-    if (i > 0 && nowNanos() >= deadline) { truncated = true; break; }
+    if (nowNanos() >= deadline) { truncated = true; break; }  // antes de resolver cada marco, incluido el 0
     jmethodID m = fr[i].method;
     std::string head = gFrameCache.get(reinterpret_cast<uintptr_t>(m), [&] {
       std::string cls, name, sig;
@@ -1670,7 +1672,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   }
   if (!o.noStack) {  // copia "stack" al final (el hueco ya estaba reservado)
     bool cut = false;
-    std::string st = captureStackText(c, deadline, stackBudget(o.bytes), cut);
+    std::string st = captureStackText(c, deadline, std::min(stackBudget(o.bytes), c.maxStr), cut);  // maxStr al encajar marcos enteros
     flags |= writeCopy(c, f, w, "stack", 0, o, deadline, false, nullptr,
                        [&](WireWriter& rw) { rw.valueString(st, st.size() + 1); }, lastBytes) | (cut ? kCopyCut : 0);
     nv++;

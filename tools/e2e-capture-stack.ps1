@@ -46,14 +46,16 @@ function CtlJsonWait([string[]]$parts, [int]$secs = 45) {
     return (Ctl $parts)
 }
 # Lanza la fixture (sesion nueva) y corre estado-retorno; devuelve true si el escenario termino.
-function RunScenario() {
+function RunScenario([string[]]$capArgs) {
     Sh "am force-stop $pkg" | Out-Null
     $r = Show 'app-launch' (Ctl @('app-launch', $pkg))
     if ($r -notmatch '"started":true') { return $false }
-    # started:true sale antes de que la sesion exista y el agente arme el gancho: se espera una sesion NUEVA grabando
+    # started:true sale antes de que la sesion exista y el agente arme el gancho. `captures` puede devolver la ultima sesion
+    # GUARDADA, asi que se sondea con `capture` (repite la config ya guardada; su sessionId es solo el de la sesion VIVA grabando)
+    # hasta ver un id distinto del de la sesion previa; ese id se usa explicito en las aserciones.
     $new = $false
     for ($t = 0; $t -lt 90 -and -not $new; $t++) {
-        $m = [regex]::Match((Ctl @('captures', $pkg)), '"sessionId":(\d+)')
+        $m = [regex]::Match((Ctl $capArgs), '"sessionId":(\d+)')
         if ($m.Success -and [long]$m.Groups[1].Value -ne $script:lastSid) { $script:lastSid = [long]$m.Groups[1].Value; $new = $true } else { Start-Sleep -Seconds 1 }
     }
     if (-not $new) { Write-Host 'no aparecio una sesion nueva'; return $false }
@@ -64,9 +66,10 @@ function RunScenario() {
 }
 # capture-get de la captura mas nueva de fase 'return' (o la primera): devuelve el JSON crudo.
 function LatestGet() {
+    $sid = "$($script:lastSid)"
     $items = @()
     for ($t = 0; $t -lt 20; $t++) {
-        $jc = Json (Ctl @('captures', $pkg))
+        $jc = Json (Ctl @('captures', $pkg, '--session', $sid))
         $items = @($jc.captures)
         if ($items.Count -gt 0 -and $items[0]) { break }
         Start-Sleep -Seconds 1
@@ -74,7 +77,7 @@ function LatestGet() {
     if ($items.Count -eq 0 -or -not $items[0]) { return $null }
     $ret = @($items | Where-Object { $_.phase -eq 'return' })
     $id = if ($ret.Count -gt 0) { $ret[0].id } else { $items[0].id }
-    return (Show "capture-get $id" (Ctl @('capture-get', $pkg, "$id")))
+    return (Show "capture-get $id" (Ctl @('capture-get', $pkg, "$id", '--session', $sid)))
 }
 
 try {
@@ -112,7 +115,7 @@ try {
     Sh "am force-stop $pkg" | Out-Null
     $jset = Json (Show "capture $method" (Ctl @('capture', $pkg, $method)))
     $res['(1) capture guardado'] = ($null -ne $jset -and $jset.method -eq $method)
-    $res['escenario estado-retorno'] = (RunScenario)
+    $res['escenario estado-retorno'] = (RunScenario @('capture', $pkg, $method))
 
     # (2) capture-get con pila
     $graw = LatestGet
@@ -126,7 +129,7 @@ try {
     # (3) --no-stack: se guarda y se aplica al relanzar (la clave ya existia) -> capture-get sin stack
     $jn = Json (Show "capture $method --no-stack" (Ctl @('capture', $pkg, $method, '--no-stack')))
     $res['(3) capture --no-stack aceptado'] = ($null -ne $jn -and $jn.method -eq $method)
-    $ok = RunScenario
+    $ok = RunScenario @('capture', $pkg, $method, '--no-stack')
     $res['escenario estado-retorno (tras relanzar)'] = $ok
     $graw2 = LatestGet
     $g2 = if ($graw2) { Json $graw2 } else { $null }

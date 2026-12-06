@@ -55,6 +55,24 @@ TEST_CASE("fitFrames: solo marcos enteros; si corta, marcador final; nunca pasa 
   CHECK(t);
 }
 
+TEST_CASE("fitFrames: sin marcos por plazo/lectura devuelve solo el marcador (no una pila vacia)") {
+  bool t = true;
+  CHECK(fitFrames({}, 100, t) == "...");
+  CHECK(t);
+  t = true;
+  CHECK(fitFrames({}, 2, t) == "");  // ni el marcador cabe
+}
+
+TEST_CASE("fitFrames: un maxStr menor que el presupuesto de pila encaja marcos enteros bajo ese tope") {
+  std::vector<std::string> fr = {"Laaaa;|m|()V|1", "Lbbbb;|m|()V|2", "Lcccc;|m|()V|3"};
+  size_t cap = std::min<size_t>(stackBudget(16384), 20);  // lo que pasa hooks.cpp: min(stackBudget, c.maxStr)
+  bool t = false;
+  std::string s = fitFrames(fr, cap, t);
+  CHECK(s.size() <= 20);
+  CHECK(s == fr[0] + "\n...");
+  CHECK(t);
+}
+
 TEST_CASE("joinFrames: un marco por linea, sin salto final") {
   CHECK(joinFrames({}) == "");
   CHECK(joinFrames({"a", "b"}) == "a\nb");
