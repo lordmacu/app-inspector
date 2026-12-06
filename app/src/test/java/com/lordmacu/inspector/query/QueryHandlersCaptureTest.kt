@@ -38,6 +38,7 @@ class QueryHandlersCaptureTest {
     private val classModes = ArrayList<Int>()
     private var stateOnAdd = 0
     private var map: Deobfuscator? = null
+    private var byQuery: ((String) -> AgentMessage.ClassList)? = null
     private var classList = AgentMessage.ClassList(0, false, 0, 0, emptyList())
     private var pager: ((Int) -> AgentMessage.ClassList)? = null  // si está, responde por `from`
 
@@ -59,7 +60,7 @@ class QueryHandlersCaptureTest {
     private val handlers = object : QueryHandlers(ctx, snapshotter = { null }) {
         override fun captureHost() = host
         override fun captureRepo(pkg: String, session: Long?) = CaptureRepo(store, sid, NameResolver.Raw) to sid
-        override fun classesPage(pkg: String, mode: Int, query: String, from: Int, max: Int): AgentMessage.ClassList { classCalls += Triple(query, from, max); classModes += mode; return pager?.invoke(from) ?: classList }
+        override fun classesPage(pkg: String, mode: Int, query: String, from: Int, max: Int): AgentMessage.ClassList { classCalls += Triple(query, from, max); classModes += mode; return byQuery?.invoke(query) ?: pager?.invoke(from) ?: classList }
     }
 
     private fun run(line: String) = handlers.memory(QueryProtocol.parse(line) as QueryRequest.MemoryQuery).toString(Charsets.UTF_8)
@@ -316,9 +317,7 @@ class QueryHandlersCaptureTest {
 
     @Test fun captureCandidatesUseRuntimeNamesFromMapping() {
         liveOn(); stateOnAdd = 2
-        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:
-    void sign() -> b
-".reader()))
+        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:\n    void sign() -> b\n".reader()))
         classList = AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("Lc/d;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(I)V")))))
         val j = JSONObject(run("capture com.x com.fx.Foo.sign"))
         assertEquals(Triple("b", 0, 20), classCalls.single())  // consulta el nombre runtime, no `sign`
@@ -334,5 +333,36 @@ class QueryHandlersCaptureTest {
         classList = AgentMessage.ClassList(0, true, 90, 40, listOf(ClassInfo("Ldos/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("mk", "(I)V")))))
         val h = JSONObject(run("capture com.x uno.a.mk")).getString("hint")
         assertFalse(h, h.contains("no declara")); assertTrue(h.contains("capture --declares mk --in-app"))
+    }
+
+    @Test fun captureChecksEveryRuntimeTargetOfAnOverloadedMethod() {
+        liveOn(); stateOnAdd = 2
+        map = Deobfuscator(com.lordmacu.inspector.mapping.R8Mapping.parse("com.fx.Foo -> a.b:
+    void sign(int) -> b
+    void sign(java.lang.String) -> c
+".reader()))
+        byQuery = { q -> if (q == "b") AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("La/b;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("b", "(I)V")))))
+            else AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("Lz/y;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("c", "(Ljava/lang/String;)V"))))) }
+        val j = JSONObject(run("capture com.x com.fx.Foo.sign"))
+        assertEquals("z.y", j.getJSONArray("candidates").getJSONObject(0).getString("class"))  // el overload `c` falta aunque `b` exista
+        assertTrue(j.getString("hint").startsWith("a.b no declara c"))
+    }
+
+    @Test fun capturesMethodIncludesHashVariantsOfConfiguredHookButNotOthers() {
+        saved += CaptureConfig("com.x.Foo", "m")  // config wildcard: cap.Foo.m
+        hookRows = listOf(CaptureHookCounts(1, "cap.Foo.m_ab12cd", 0, 0), CaptureHookCounts(2, "cap.Foo.m_extra", 0, 0))
+        store.appendBatch(sid, listOf(
+            CaptureStoreTest.def(1, "cap.Foo.m_ab12cd"), CaptureStoreTest.def(2, "cap.Foo.m_extra"),
+            CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-1"), id = 1), CaptureStoreTest.hook(2, CaptureStoreTest.copy("tk-2"), id = 2),
+        ))
+        assertEquals(1, JSONObject(run("captures com.x --method com.x.Foo.m")).getInt("count"))  // la variante con hash, no m_extra
+    }
+
+    @Test fun declaresDryRunCutListGivesNoCursor() {
+        classList = pageOf(200, truncated = true)
+        val cut = JSONObject(run("capture com.x --declares m --in-app"))
+        assertTrue(cut.getBoolean("listTruncated")); assertTrue(cut.isNull("scannedTo")); assertTrue(cut.getString("hint").contains("--max"))
+        classList = AgentMessage.ClassList(0, true, 9, 77, cls(2, "w/"))
+        assertEquals(77, JSONObject(run("capture com.x --declares m --in-app")).getInt("scannedTo"))
     }
 }

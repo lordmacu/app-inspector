@@ -54,6 +54,9 @@ data class CaptureConfig(
         private val SUFFIX = Regex("_[0-9a-f]{6}$")
 
         /** ¿El gancho [hook] (`cap.`/`capp.` + corta.método[_hash]) corresponde a [query] (nombre de gancho, `Clase.método` o solo método)? */
+        /** ¿[hook] es [base] más un sufijo de hash de sobrecarga (`_` + 6 hex)? */
+        fun isHashVariant(hook: String, base: String) = hook.startsWith(base + "_") && SUFFIX.matches(hook.substring(base.length))
+
         fun hookMatches(hook: String, query: String): Boolean {
             if (query.startsWith("cap.") || query.startsWith("capp.")) return hook == query || (hook.startsWith(query + "_") && SUFFIX.matches(hook.substring(query.length)))
             val body = hook.removePrefix(PREDICATE_PREFIX).removePrefix("cap.")
