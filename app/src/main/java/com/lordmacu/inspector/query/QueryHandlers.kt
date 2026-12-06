@@ -726,9 +726,9 @@ open class QueryHandlers(
             var partial: Cand? = null
             var definitive: Cand? = null
             // plazo compartido muy por debajo de los 30 s del transporte del CLI: la config ya se guardó, no se pierde la respuesta por un lookup atascado
-            val deadline = System.nanoTime() + DIAG_DEADLINE_MS * 1_000_000  // reloj monótono: un ajuste de la hora del dispositivo no estira ni recorta el plazo
+            val deadline = android.os.SystemClock.elapsedRealtimeNanos() + DIAG_DEADLINE_MS * 1_000_000  // reloj monótono: un ajuste de la hora del dispositivo no estira ni recorta el plazo
             for ((rtCls, rtMethod) in targets) {
-                val left = (deadline - System.nanoTime()) / 1_000_000
+                val left = (deadline - android.os.SystemClock.elapsedRealtimeNanos()) / 1_000_000
                 if (left <= 0) break
                 // hilo propio: al vencer el plazo se interrumpe (cancela el runBlocking y libera el RPC pendiente) y un lookup vencido ya no manda su scan
                 val job = java.util.concurrent.FutureTask { runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull() }
