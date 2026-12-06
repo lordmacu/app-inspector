@@ -12,7 +12,7 @@ class CapturePlannerTest {
     @Test fun realToObfuscatedWithSampleMapping() {
         // calc(int) y calc(String) comparten el nombre ofuscado `a`: una sola línea
         val l = CapturePlanner.lines(calc, d).single()
-        assertTrue(l, l.startsWith("La/a;|a|*|capture|cap.Helper.calc|this*3,args*3|ret*3|"))
+        assertTrue(l, l.startsWith("La/a;|a|*|capture|${calc.hookName()}|this*3,args*3|ret*3|"))
         assertEquals(calc.defaultLine(), CapturePlanner.lines(calc, null).single())
     }
 
@@ -32,7 +32,7 @@ class CapturePlannerTest {
         val m = "x.Y -> p.q:\n    void go(int) -> a\n    void go(java.lang.String) -> b\n"
         val ls = CapturePlanner.lines(CaptureConfig("x.Y", "go"), deob(m))
         assertEquals(2, ls.size)
-        assertTrue(ls.all { it.contains("|capture|cap.Y.go|") })
+        assertTrue(ls.all { it.contains("|capture|${CaptureConfig("x.Y", "go").hookName()}|") })
         assertEquals(setOf("Lp/q;|a|*", "Lp/q;|b|*"), ls.map { it.substringBefore("|capture") }.toSet())
         assertTrue(CapturePlanner.lines(CaptureConfig("x.Y", "noExiste"), deob(m)).isEmpty())
     }
@@ -40,7 +40,7 @@ class CapturePlannerTest {
     @Test fun sharedObfNameGivesExactSignatureLines() {
         val m = "x.Y -> p.q:\n    int calc(int) -> a\n    void other(long) -> a\n    void solo(int) -> b\n"
         val l = CapturePlanner.lines(CaptureConfig("x.Y", "calc"), deob(m)).single()
-        assertTrue(l, l.startsWith("Lp/q;|a|(I)I|capture|cap.Y.calc|"))
+        assertTrue(l, l.startsWith("Lp/q;|a|(I)I|capture|${CaptureConfig("x.Y", "calc").hookName()}|"))
         assertTrue(CapturePlanner.lines(CaptureConfig("x.Y", "solo"), deob(m)).single().startsWith("Lp/q;|b|*|"))
     }
 
@@ -63,7 +63,7 @@ class CapturePlannerTest {
         assertEquals(2, names.toSet().size)
         val s1 = calc.copy(realSig = "(I)I"); val s2 = calc.copy(realSig = "(Ljava/lang/String;)I")
         assertNotEquals(s1.hookName(), s2.hookName())
-        assertEquals("cap.Util.run", CapturePlanner.planAll(listOf(a), null).single().second.lines.single().split('|')[4])
+        assertEquals(a.hookName(), CapturePlanner.planAll(listOf(a), null).single().second.lines.single().split('|')[4])
         assertEquals(1, CapturePlanner.planAll(listOf(a, a.copy(depth = 2)), null).size) // misma clave: gana la última
         for ((_, p) in CapturePlanner.planAll(listOf(a, b, s1, s2), null)) for (l in p.lines) assertTrue(l, HookLine.isValid(l))
     }

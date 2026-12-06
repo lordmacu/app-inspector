@@ -27,13 +27,14 @@ data class CaptureConfig(
     )
 
     /**
-     * Nombre del gancho: `cap.<ClaseCorta>.<método>`, solo con los caracteres que admite la gramática. Con firma exacta lleva un
-     * sufijo corto (hash de clase+método+firma) para no pisar a otra sobrecarga; [CapturePlanner.planAll] lo hace único entre varias.
+     * Nombre del gancho: `cap.<ClaseCorta>.<método>_<hash>`, solo con los caracteres que admite la gramática. El sufijo (hash de
+     * clase+método+firma, SIEMPRE, también sin firma) separa clases con el mismo nombre simple y sobrecargas, y hace verificable de qué
+     * clase es un gancho; un nombre sin sufijo solo existe en sesiones viejas y no se puede atribuir a una clase.
      */
-    fun hookName(): String {
-        val base = (if (predicate) PREDICATE_PREFIX else "cap.") + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
-        return if (realSig == null) base else base + "_" + shortHash(key)
-    }
+    fun hookName(): String = baseName() + "_" + shortHash(key)
+
+    /** `cap.<ClaseCorta>.<método>` sin sufijo (lo que llevaban los ganchos de sesiones viejas y el prefijo de los actuales). */
+    fun baseName(): String = (if (predicate) PREDICATE_PREFIX else "cap.") + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
 
     /** Línea para la clase/método/firma (ya ofuscados o reales) dados; `*` si [sig] es null. */
     fun line(classSig: String, method: String, sig: String?, name: String = hookName()): String {

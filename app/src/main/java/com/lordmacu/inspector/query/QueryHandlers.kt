@@ -549,7 +549,7 @@ open class QueryHandlers(
         fun namesOf(l: List<Pair<CaptureConfig, com.lordmacu.inspector.capture.CapturePlan>>) =
             l.flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
         val planned = namesOf(plans.filter { it.first.realClass == cls && it.first.realMethod == m })
-        val base = listOf(false, true).map { CaptureConfig(cls, m, predicate = it).hookName() }
+        val base = listOf(false, true).map { CaptureConfig(cls, m, predicate = it).baseName() }
         // REGLA: un nombre PELADO (sin sufijo-hash de clase+método+firma) no dice a qué clase pertenece (el plan de hoy puede reutilizarlo
         // para otra clase tras limpiar): es SIEMPRE no verificable. Solo un nombre con sufijo que casa el plan de la clase es verificado.
         fun bare(n: String) = !Regex("_[0-9a-f]{6}$").containsMatchIn(n)

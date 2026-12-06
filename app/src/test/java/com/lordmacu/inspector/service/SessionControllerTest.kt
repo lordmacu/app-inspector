@@ -358,14 +358,14 @@ class SessionControllerTest {
         val c = capController(CapLink(1, sent), "com.nocap")
         val s = awaitState(c, "com.nocap", SessionState.ENDED)
         assertTrue(hooksAddLines(sent).none { it.toString(Charsets.ISO_8859_1).contains("|capture|") })
-        assertEquals("Relanza la app para capturar objetos", s.captures.getValue("cap.Sesion.iniciar").note)
+        assertEquals("Relanza la app para capturar objetos", s.captures.getValue(CaptureConfig("com.x.Sesion", "iniciar").hookName()).note)
     }
 
     @Test fun hooksResultMarksCaptureUnavailable() = runBlocking {
         val sent = Collections.synchronizedList(ArrayList<ByteArray>())
         val c = capController(CapLink(64, sent) { req -> AgentMessage.HooksResult(req, 0, listOf(HookAddResult(0xFFFF, 2))) }, "com.unav")
         val s = awaitState(c, "com.unav", SessionState.ENDED)
-        assertEquals(2, s.captures.getValue("cap.Sesion.iniciar").state)
+        assertEquals(2, s.captures.getValue(CaptureConfig("com.x.Sesion", "iniciar").hookName()).state)
     }
 
     @Test fun capturesSentOnceAndAfterScreensEvenIfCapsRepeat() = runBlocking {
@@ -411,8 +411,8 @@ class SessionControllerTest {
         val nuevo = CaptureConfig("com.x.Otra", "m"); configs.add(nuevo)
         assertEquals(true, c.addCapture("com.addcap", nuevo))
         val s = awaitState(c, "com.addcap", SessionState.ENDED)
-        assertEquals(0, s.captures.getValue("cap.Otra.m").state)
-        assertTrue(sent.filter(::isCapAdd)[1].toString(Charsets.ISO_8859_1).contains("cap.Otra.m"))
+        assertEquals(0, s.captures.getValue(CaptureConfig("com.x.Otra", "m").hookName()).state)
+        assertTrue(sent.filter(::isCapAdd)[1].toString(Charsets.ISO_8859_1).contains(CaptureConfig("com.x.Otra", "m").hookName()))
     }
 
     @Test fun hooksAddFailureShownAsNote() = runBlocking {
@@ -423,7 +423,7 @@ class SessionControllerTest {
         }
         val c = capController(link, "com.fail")
         val s = awaitState(c, "com.fail", SessionState.ENDED)
-        assertTrue(s.captures.getValue("cap.Sesion.iniciar").note!!.contains("roto"))
+        assertTrue(s.captures.getValue(CaptureConfig("com.x.Sesion", "iniciar").hookName()).note!!.contains("roto"))
     }
 
     @Test fun liveCaptureWithoutReplyTimesOutAndLateResultStillApplies() = runBlocking {
@@ -438,7 +438,7 @@ class SessionControllerTest {
                 emit(AgentMessage.Hello(3, 5, "com.c", false)); emit(AgentMessage.AgentCaps(64))
                 withTimeoutOrNull(5_000) { while (sent.count(::isCapAdd) < 2) delay(5) }
                 // Sin respuesta: vence el plazo y se ve "Sin respuesta del agente"; después llega tarde y corrige.
-                sawNoReply = withTimeoutOrNull(5_000) { while (c.live.value["com.latecap"]?.captures?.get("cap.Otra.m")?.note != "Sin respuesta del agente") delay(5); true } == true
+                sawNoReply = withTimeoutOrNull(5_000) { while (c.live.value["com.latecap"]?.captures?.get(CaptureConfig("com.x.Otra", "m").hookName())?.note != "Sin respuesta del agente") delay(5); true } == true
                 val req = java.nio.ByteBuffer.wrap(sent.filter(::isCapAdd)[1], 5, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
                 emit(AgentMessage.HooksResult(req, 0, listOf(HookAddResult(1, 0))))
                 delay(200)
@@ -454,7 +454,7 @@ class SessionControllerTest {
         assertEquals(true, c.addCapture("com.latecap", nuevo))
         val s = awaitState(c, "com.latecap", SessionState.ENDED)
         assertTrue(sawNoReply)
-        assertEquals(0, s.captures.getValue("cap.Otra.m").state)
+        assertEquals(0, s.captures.getValue(CaptureConfig("com.x.Otra", "m").hookName()).state)
     }
 
     @Test fun helloVersionSurvivesRecorderPublishAndPicksOldAgentMessage() = runBlocking {

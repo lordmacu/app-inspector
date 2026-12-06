@@ -43,7 +43,7 @@ class QueryHandlersCaptureTest {
         override fun save(pkg: String, list: List<CaptureConfig>): Int { saved.clear(); saved.addAll(list); return 0 }
         override fun live(pkg: String) = live
         override fun mapping(pkg: String, sessionId: Long): Deobfuscator? = null
-        override fun hookCounts(pkg: String, sessionId: Long) = listOf(CaptureHookCounts(1, "cap.Sesion.iniciar", 4, 2))
+        override fun hookCounts(pkg: String, sessionId: Long) = listOf(CaptureHookCounts(1, CaptureConfig("com.x.Sesion", "iniciar").hookName(), 4, 2))
         override fun addCapture(pkg: String, cfg: CaptureConfig): Boolean {
             added += cfg
             if (accept) live = live!!.copy(captures = live!!.captures + (cfg.hookName() to CaptureLive(0)))
@@ -118,8 +118,11 @@ class QueryHandlersCaptureTest {
         saved += CaptureConfig("b.Token", "read")
         val r = handlers.resolveCaptureHooks("com.x", sid, "b.Token.read", listOf("cap.Token.read"))
         assertTrue("cap.Token.read" in r.names && "cap.Token.read" in r.unverified)
-        // sin ganchos instalados conocidos, el pelado planeado tampoco se da por verificado
-        assertEquals(setOf("cap.Token.read"), handlers.resolveCaptureHooks("com.x", sid, "b.Token.read").unverified)
+        // sin config ni ganchos instalados conocidos, solo queda el nombre pelado por defecto: no verificable
+        assertEquals(setOf("cap.Foo.bar", "capp.Foo.bar"), handlers.resolveCaptureHooks("com.x", sid, "c.Foo.bar").unverified)
+        // un config SIN firma ya se instala con sufijo-hash: verificado, y su diff por defecto funciona
+        val own = handlers.resolveCaptureHooks("com.x", sid, "b.Token.read")
+        assertTrue(own.unverified.isEmpty() && own.names.single().matches(Regex("cap[.]Token[.]read_[0-9a-f]{6}")))
         // con sufijo-hash que casa el plan de la clase: verificado
         saved += CaptureConfig("a.Token", "read")
         val planned = handlers.captureHookNames("com.x", sid, "b.Token.read").single()
@@ -133,7 +136,7 @@ class QueryHandlersCaptureTest {
         assertEquals("now", j.getString("applied"))
         assertEquals(1, added.size)
         assertEquals("instalada", j.getString("state"))
-        live = live!!.copy(captures = mapOf("cap.Sesion.iniciar" to CaptureLive(0, stored = 3)))
+        live = live!!.copy(captures = mapOf(CaptureConfig("com.x.Sesion", "iniciar").hookName() to CaptureLive(0, stored = 3)))
         val k = JSONObject(run("capture com.x com.x.Sesion.iniciar --depth 4"))  // ya existe: solo se guarda
         assertEquals("relaunch", k.getString("applied"))
         assertEquals("activa", k.getJSONArray("hooks").getJSONObject(0).getString("state"))
