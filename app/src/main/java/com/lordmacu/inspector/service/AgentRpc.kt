@@ -393,6 +393,9 @@ class AgentRpc(
     /** NATIVE_HOOK_SET: engancha y devuelve la ranura + dirección. El permiso (allow intervene) lo enfuerza el agente (status 9). */
     suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false, all: Boolean = false): NativeHookSetResult {
         need(AgentMessage.AgentCaps.HEAP)
+        // insn:FAMILIA (localizar por patrón de instrucciones) solo lo entiende un agente con CAP_NHOOK_INSN.
+        if (loc.startsWith("insn:") && caps and AgentMessage.AgentCaps.NHOOK_INSN == 0)
+            throw MemoryException(2, "El agente de esta app es anterior: reinicia la app con el Inspector actual para usar insn:")
         return call(SHORT_MS, { Commands.nativeHookSet(it, module, loc, maxHits, dump, hw, all) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {

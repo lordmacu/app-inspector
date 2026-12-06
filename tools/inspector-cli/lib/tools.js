@@ -17,6 +17,7 @@ import { TOPICS, readTopic, helpIndex, toolsCatalog, pickSection, sectionTitles 
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS, compact } from './compact.js';
 import { applyDecoder } from './decoders.js';
+import { reconstructHmacSha256 } from './hmacreconstruct.js';
 
 const HEX_ADDR = /^0x[0-9a-fA-F]{1,16}$/;
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
@@ -562,24 +563,41 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, req);
       }),
     def('inspector_native_hook', 'Ganchos nativos arbitrarios',
-      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca registros (por defecto x0..x7; con dump hasta x0..x30/sp/pc) y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = el nombre de una función exportada por el módulo (p. ej. SHA256_Init en libcrypto.so; sin nm ni offsets), un patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), una dirección 0xADDR o un offset del módulo +0xOFF. hw:true usa breakpoint de hardware (no toca .text); máx. 8 ganchos a la vez. Si hay dos módulos con el mismo nombre (p. ej. la libcrypto.so de conscrypt y la del APK), desambigua con una ruta parcial en module (ver module), o engancha en todos con allModules.',
+      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca registros (por defecto x0..x7; con dump hasta x0..x30/sp/pc) y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern|insn, dump?, maxHits?), list, clear (id), reconstruct (algo:"hmac-sha256": lee los eventos nhook de la sesión y, sin tocar el dispositivo, reconstruye el mensaje hasheado por cada contexto y recupera la clave HMAC — agrupa por x0, concatena p[0:len&~63] por llamada, recorta el padding verificando la longitud (verifiedLen:false si falta algún tramo, nunca basura) y XOR-ea el primer bloque; devuelve {digests:[{dig,messageHex,messageLen,verifiedLen}], hmac?:{keyHex,ipadDig,opadDig,crosschecked}}). insn:"sha256" localiza crypto/sha256.block de un .so Go/gomobile por su patrón de instrucciones ARMv8 cuando no hay símbolo (X-Sign nativo); para ese modo usa dump x0,x1:8192,x2 (x0=dig, x1=p.ptr, x2=p.len). Caso fácil BoringSSL: set con pattern HMAC_Init_ex y dump "x1:64,x2" da la clave directa (x1=key, x2=keylen). pattern = el nombre de una función exportada por el módulo (p. ej. SHA256_Init en libcrypto.so; sin nm ni offsets), un patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), una dirección 0xADDR o un offset del módulo +0xOFF. hw:true usa breakpoint de hardware (no toca .text); máx. 8 ganchos a la vez. Si hay dos módulos con el mismo nombre (p. ej. la libcrypto.so de conscrypt y la del APK), desambigua con una ruta parcial en module (ver module), o engancha en todos con allModules.',
       {
-        pkg, action: z.enum(['set', 'list', 'clear']),
+        pkg, action: z.enum(['set', 'list', 'clear', 'reconstruct']),
+        session,
         module: z.string().regex(/^[A-Za-z0-9_.+/-]{1,128}$/).optional().describe('nombre de archivo del .so (libcrypto.so: casa cualquier módulo con ese nombre) o una ruta PARCIAL con "/" para desambiguar (conscrypt/lib64/libcrypto.so casa /apex/com.android.conscrypt/lib64/libcrypto.so; la ruta es estable entre arranques, sirve pre-armada). Mira las rutas con inspector_modules'),
         pattern: z.string().optional().describe('nombre de una función exportada por el módulo (SHA256_Init; sym:NOMBRE si el nombre es solo hex, p. ej. sym:face; las internas sin exportar van con +0xOFF de nm), patrón de bytes hex (p. ej. 0400001e), dirección 0xADDR, u offset +0xOFF'),
+        insn: z.enum(['sha256']).optional().describe('en vez de pattern: localiza la rutina por su patrón de instrucciones ARMv8 (sha256 = bloque crypto/sha256.block de gomobile/Go, SHA256H/H2/SU0/SU1) y retrocede al prólogo. Para firmas X-Sign nativas sin símbolo. Vuelve a enganchar por entrada, no a mitad'),
+        algo: z.enum(['hmac-sha256']).optional().describe('solo action reconstruct: algoritmo a reconstruir'),
         dump: z.string().regex(NHOOK_DUMP).optional().describe('registros a volcar, separados por coma: REG (solo valor), REG:bytes (deref directo), REG+OFF:bytes (lee en REG+OFF) o REG[+OFF](->|=>)+OFF[(->|=>)+OFF...]:bytes (deref encadenado, máx. 4 saltos, :bytes obligatorio y > 0). El +OFF opcional pegado al registro es un offset base: el valor arranca en REG+OFF y luego se aplican los saltos. Cada salto LEE el valor actual y suma OFF al puntero leído: -> lee 8 bytes (puntero nativo de 64 bits), => lee 4 bytes (referencia comprimida de ART, cero-extendida; las refs de heap, handles JNI, campos y elementos de arreglo son de 32 bits). Se pueden mezclar. Ej.: x2=>+12:256 = x2 apunta a un slot con la ref al objeto y +12 son los datos de un byte[] (verifícalo en el dispositivo); x0+0xc10->+0:256 = campo puntero en x0+0xc10: vuelca 256 bytes en *(u64*)(x0+0xc10); x0->+0x10->+0:64 = p=*(u64*)x0+0x10, q=*(u64*)p, vuelca 64 bytes en q. bytes 1..8192 por deref (el agente valida el tope); el evento total ≤ 16 KiB con recorte marcado ...+N. Inline, el deref se resuelve dentro del gancho, antes de que el GC mueva nada; con hw:true lo lee el hilo lector de perf después de que el hilo siga y puede ver memoria ya cambiada (para datos efímeros usa inline). Por defecto x0..x7 sin deref; con dump también x8..x30/sp/pc'),
         maxHits: z.number().int().min(1).max(65535).optional().describe('si el patrón casa en más de maxHits sitios, NO engancha (por defecto 1)'),
         hw: z.boolean().optional().describe('solo set: usa breakpoint de hardware (perf) en vez de inline-hook; no modifica .text, para libs anti-tamper; captura x0–x30'),
         allModules: z.boolean().optional().describe('solo set: si el símbolo/patrón/offset casa en VARIOS módulos cargados (mismo nombre en apex y en el APK), engancha en TODOS (una ranura de las 8 por módulo) en vez de rechazar por ambiguo. El "where" de cada disparo dice en qué .so cayó (libcrypto.so+0xOFF)'),
         id: z.union([z.number().int().min(0).max(7), z.literal('all')]).optional().describe('ranura a quitar (clear): 0..7 o "all"'),
-      }, DEST, (a, ctx) => {
+      }, DEST, async (a, ctx) => {
         if (a.action === 'set') {
-          if (!a.module || !a.pattern) throw usage('native-hook set necesita module y pattern');
-          return send(ctx, ops.nativeHookSet(a.pkg, a.module, a.pattern, { maxHits: a.maxHits, dump: a.dump, hw: a.hw, allModules: a.allModules }));
+          if (!a.module) throw usage('native-hook set necesita module');
+          if (!a.pattern === !a.insn) throw usage('native-hook set necesita pattern O insn (no ambos)');
+          const loc = a.insn ? `insn:${a.insn}` : a.pattern;  // insn:sha256 viaja como la localización; el agente la reconoce
+          return send(ctx, ops.nativeHookSet(a.pkg, a.module, loc, { maxHits: a.maxHits, dump: a.dump, hw: a.hw, allModules: a.allModules }));
         }
         if (a.action === 'clear') {
           if (a.id === undefined) throw usage('native-hook clear necesita id (0..7 o "all")');
           return send(ctx, ops.nativeHookClear(a.pkg, a.id));
+        }
+        if (a.action === 'reconstruct') {
+          if (a.algo !== 'hmac-sha256') throw usage('native-hook reconstruct necesita algo:"hmac-sha256"');
+          const events = [];
+          for (let after = 0; ;) {  // junta todos los eventos nhook de la sesión (post-proceso puro, sin tocar el dispositivo)
+            const r = await send(ctx, ops.raw(a.pkg, 'events', sess(a.session), '--category', 'nhook', '--after', String(after), '--limit', String(LIMITS.traceMax)));
+            const batch = r.events ?? [];
+            events.push(...batch);
+            if (batch.length === 0 || r.next === undefined || r.next === null || r.next === after) break;
+            after = r.next;
+          }
+          return reconstructHmacSha256(events);
         }
         return send(ctx, ops.nativeHookList(a.pkg));
       }),

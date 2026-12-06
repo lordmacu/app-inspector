@@ -39,6 +39,17 @@ class TokenBucket {
     burst_.store(burst, std::memory_order_relaxed);
   }
 
+  // Reinicia la cubeta LLENA con el ritmo dado. Al reusar una ranura (clear + re-arm rapido) no debe arrastrar la deuda de
+  // fichas del armado anterior (configure la conserva): si no, el gancho nuevo pierde sus primeros disparos.
+  void reset(uint32_t perSec, uint32_t burst) noexcept {
+    if (perSec < 1) perSec = 1;
+    if (burst < 1) burst = 1;
+    interval_.store(1000000000ull / perSec, std::memory_order_relaxed);
+    burst_.store(burst, std::memory_order_relaxed);
+    tat_.store(0, std::memory_order_release);  // tat <= now: llena
+    configured_.store(true, std::memory_order_release);
+  }
+
   // true si habia ficha (y la gasta).
   bool take(uint64_t nowNs) noexcept {
     uint64_t interval = interval_.load(std::memory_order_relaxed);
@@ -94,5 +105,22 @@ inline bool capAutoOff(const char* hookName, uint32_t omitted, CaptureCounters& 
   if (!hookName || std::strncmp(hookName, "capp.", 5) != 0 || omitted < kCappAutoOffOmitted) return false;
   return !c.autoOff.exchange(true, std::memory_order_acq_rel);
 }
+
+// Presupuesto de eventos de un gancho NATIVO (su propio freno: capAutoOff es solo para capturas Java `capp.`). `block` de un
+// hash puede llamarse miles de veces; tras `maxEvents` emisiones la ranura deja de emitir (sigue instalada). Para recuperar
+// la clave HMAC basta: va en el primer bloque de cada dig. Sin estado: `emitted` = eventos ya emitidos (incl. este).
+constexpr uint64_t kNhookMaxEvents = 32;        // presupuesto por ranura por defecto
+constexpr uint32_t kNhookRatePerSec = 5, kNhookRateBurst = 16;  // ritmo del gancho caliente (como las capturas de predicado)
+
+// true si este evento (el `emitted`-esimo, 1-based) agota el presupuesto: marca `off` una sola vez (el que gana el exchange).
+inline bool nhookBudgetSpent(uint64_t emitted, uint64_t maxEvents, std::atomic<bool>& off) noexcept {
+  if (emitted < maxEvents) return false;
+  return !off.exchange(true, std::memory_order_acq_rel);
+}
+
+// Admite el evento numero `emitted` (1-based, ya RESERVADO con un fetch_add atomico) solo si no pasa del tope. Como cada hilo
+// recibe un `emitted` unico, a lo sumo `maxEvents` eventos se admiten: dos callbacks a la vez no pueden pasar del tope (el
+// chequeo de `off` por si solo no basta, varios pueden cruzarlo antes de que el 32º lo marque).
+inline bool nhookAdmit(uint64_t emitted, uint64_t maxEvents) noexcept { return emitted <= maxEvents; }
 
 }  // namespace insp

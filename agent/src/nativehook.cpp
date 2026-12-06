@@ -11,18 +11,21 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "dobby.h"
 #include "elfsym.h"
+#include "golang_symtab.h"
 #include "emitter.h"
 #include "hooks.h"
 #include "launchcfg.h"
 #include "memthread.h"
 #include "nativehookhw.h"
 #include "nativehookspec.h"
+#include "ratelimit.h"
 #include "wire.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
@@ -47,6 +50,10 @@ struct Slot {
   std::string desc;
   std::atomic<uint64_t> hits{0};
   std::atomic<int> inflight{0};  // hilos dentro del pre-handler (leen dump/desc)
+  // Freno propio del gancho nativo (decision b: capAutoOff es solo para capturas Java capp.): ritmo + presupuesto de eventos.
+  std::atomic<uint64_t> emitted{0};  // eventos ya emitidos de este armado
+  std::atomic<bool> emitOff{false};  // presupuesto agotado: sigue instalado pero no emite
+  TokenBucket gate;
 };
 
 Slot gSlots[kNhookSlots];
@@ -92,6 +99,17 @@ void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
   if (!nativeHookActive()) return;
   try {
     s.hits.fetch_add(1, std::memory_order_relaxed);
+    // Freno propio: un hash caliente llama miles de veces. Se tira (sin contar contra el presupuesto) lo que no pasa el
+    // ritmo; tras kNhookMaxEvents emisiones la ranura se apaga sola (sigue instalada; native-hook clear para quitarla).
+    if (s.emitOff.load(std::memory_order_acquire)) return;
+    if (!s.gate.take(hookNowNanos())) return;
+    // Reserva atomica del slot de presupuesto: con varios callbacks a la vez, cada uno recibe un `em` unico, asi que nunca
+    // se pasa del tope aunque todos crucen el load de emitOff de arriba antes de que el 32º lo marque.
+    uint64_t em = s.emitted.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (nhookBudgetSpent(em, kNhookMaxEvents, s.emitOff))
+      LOGI("nhook#%u: presupuesto de %llu eventos agotado, deja de emitir (sigue instalado)",
+           static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), static_cast<unsigned long long>(kNhookMaxEvents));
+    if (!nhookAdmit(em, kNhookMaxEvents)) return;  // por carrera em puede pasar del tope: ese callback NO emite
     const uintptr_t pc = reinterpret_cast<uintptr_t>(s.addr);
     std::string dump = formatDump(
         s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, safeRead);
@@ -211,6 +229,77 @@ std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& mo
   return hits;
 }
 
+// Resuelve `addr` (direccion de runtime) a un nombre de funcion Go via `.gopclntab` del modulo, o "" si el modulo no es Go
+// o no casa. Cachea el pclntab ya parseado por base del modulo (los valores leidos de memoria vienen relocados: `entry` es
+// runtime, se consulta con `addr` directo). Device-only: scan + safeRead reales; las piezas puras van en golang_symtab.
+std::string resolveGoSym(const std::string& module, uint64_t addr) {
+  static std::mutex goMu;
+  static std::map<uint64_t, GoPcln> goCache;
+  // Rango del modulo que CONTIENE addr: con dos libs del mismo nombre, cada una tiene su tabla y su clave de cache (usar
+  // rangesBase mezclaria: buscaria la direccion de la 2ª en la tabla de la 1ª). moduleRanges da una entrada por modulo.
+  Range mod{0, 0};
+  for (const Range& r : moduleRanges(module))
+    if (addr >= r.first && addr < r.second) { mod = r; break; }
+  if (!mod.second) return "";
+  std::lock_guard<std::mutex> g(goMu);
+  auto it = goCache.find(mod.first);
+  if (it == goCache.end()) {
+    GoPcln parsed;  // sin pclntab: queda !ok y no se vuelve a escanear
+    std::vector<uint8_t> buf;
+    // goScanReads da lecturas por tramo contiguo de VMAs legibles, troceadas al tope (una tabla a caballo de una frontera
+    // adyacente se lee entera; sin reescanear el sufijo por cada VMA). goScanPclntab reanuda tras un candidato que casa la
+    // firma pero no parsea. process_vm_readv puede devolver una lectura CORTA al topar una pagina ilegible: se reanuda tras el
+    // hueco (saltando una pagina). readRegionsInRanges ya recorta al span del modulo elegido, asi que runEnd <= mod.second.
+    constexpr size_t kGoCap = 64u << 20;
+    auto reads = goScanReads(readRegionsInRanges(readMaps(), {mod}), kGoCap);
+    for (size_t ri = 0; ri < reads.size() && !parsed.ok; ri++) {
+      uint64_t lo = reads[ri].first, endp = reads[ri].first + reads[ri].second;
+      // Fin del tramo contiguo desde este trozo (dentro del span del modulo): acota un posible reintento sin salir del modulo.
+      uint64_t runEnd = endp;
+      for (size_t k = ri + 1; k < reads.size() && reads[k].first == runEnd; k++) runEnd = reads[k].first + reads[k].second;
+      const bool chunkCut = endp < runEnd;  // este trozo se corto por el tope y el tramo contiguo SIGUE (no es el fin del span)
+      for (uint64_t pos = lo; pos < endp && !parsed.ok;) {
+        size_t want = static_cast<size_t>(endp - pos);
+        buf.resize(want);
+        size_t got = safeRead(pos, buf.data(), want);
+        if (got == 0) { pos += 0x1000; continue; }  // pagina ilegible: saltarla y seguir con el resto del tramo
+        size_t truncAt = SIZE_MAX;
+        parsed = goScanPclntab(buf.data(), got, &truncAt);
+        // Una tabla puede arrancar cerca de un corte de TROZO y quedar cortada; se reintenta desde su cabecera. SOLO si el
+        // trozo se corto por el tope con continuacion contigua (no al final del span) y ACOTANDO al tramo del modulo, para no
+        // leer la tabla de otra libreria mapeada justo despues del modulo y cachearla bajo la base equivocada.
+        if (!parsed.ok && truncAt != SIZE_MAX && got == want && chunkCut) {
+          uint64_t h = pos + truncAt, avail = runEnd - h;
+          size_t w2 = avail > kGoCap ? kGoCap : static_cast<size_t>(avail);
+          buf.resize(w2);
+          size_t got2 = safeRead(h, buf.data(), w2);
+          parsed = goScanPclntab(buf.data(), got2);
+        }
+        pos += got < want ? got + 0x1000 : got;  // lectura corta: saltar la pagina que la corto
+      }
+    }
+    it = goCache.emplace(mod.first, std::move(parsed)).first;
+  }
+  return goFuncAt(it->second, addr);
+}
+
+// Como scanPattern pero localizando por patron de instrucciones (findInsnRoutine ya retrocede al prologo: las direcciones
+// son entradas de rutina). El emulador x86_64 no casa la tabla arm64: se valida host-side y en el Redmi con el fixture .so.
+std::vector<uint64_t> scanInsn(const std::string& maps, const std::string& module, const std::string& family, bool prearm) {
+  std::vector<uint64_t> hits;
+  auto regions = execRegionsInRanges(maps, moduleRanges(module, prearm));
+  std::vector<uint8_t> buf;
+  for (auto [lo, hi] : regions) {
+    size_t len = static_cast<size_t>(hi - lo);
+    if (len == 0 || len > (64u << 20)) continue;
+    buf.resize(len);
+    size_t got = safeRead(lo, buf.data(), len);
+    for (size_t off : findInsnRoutine(buf.data(), got, family)) hits.push_back(lo + off);  // ya alineado a 4
+    if (hits.size() > 1024) break;
+  }
+  return hits;
+}
+
 std::string descOf(uint64_t addr, const std::string& module) {
   auto [base, bn] = moduleAt(module, addr);  // basename del modulo que contiene addr (desambigua allModules por offset)
   char d[320];
@@ -218,7 +307,10 @@ std::string descOf(uint64_t addr, const std::string& module) {
     std::snprintf(d, sizeof d, "%s+0x%llx", bn.c_str(), static_cast<unsigned long long>(addr - base));
   else
     std::snprintf(d, sizeof d, "%s@0x%llx", module.empty() ? "?" : module.c_str(), static_cast<unsigned long long>(addr));
-  return d;
+  std::string out = d;
+  std::string go = resolveGoSym(module, addr);  // binario Go strippeado: nombra la funcion en vez de dejar solo el offset
+  if (!go.empty()) { out += ' '; out += go; }
+  return out;
 }
 
 // El nombre lleva el --dump: los eventos de cada armado de la ranura se distinguen por su definicion (id de cable propio).
@@ -313,6 +405,9 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
   }
   s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
+  s.emitted.store(0, std::memory_order_relaxed);  // freno propio de este armado: presupuesto y ritmo desde cero
+  s.emitOff.store(false, std::memory_order_relaxed);
+  s.gate.reset(kNhookRatePerSec, kNhookRateBurst);  // cubeta llena: un re-arm rápido no arrastra deuda del anterior
   // antes del hook: el primer HOOK nunca llega sin definicion; si no se registra, la ranura no se arma
   if (!registerDef(s.wireId, slot, s.desc, dumpSpec)) return fail(2, kDefFullMsg);
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
@@ -355,6 +450,25 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
                   static_cast<uint32_t>(hits.size()));
     if (allModules) addrs = hits;  // una ranura por coincidencia (hasta llenar las 8)
     else addrs.push_back(hits.front());
+  } else if (loc.kind == NhookLocKind::InsnPattern) {
+    if (module.empty()) return fail(6, "indica el módulo para buscar el patrón de instrucciones");
+    if (moduleRanges(module, prearm).empty()) return unloaded("el módulo " + module + " no está cargado");
+    maps = readMaps();
+    if (execRegionsInRanges(maps, moduleRanges(module, prearm)).empty())
+      return unloaded("el módulo " + module + " no tiene regiones ejecutables mapeadas (¿no está cargado?)");
+    std::vector<uint64_t> hits = scanInsn(maps, module, loc.symbol, prearm);
+    // Una rutina con varios clusters de la familia retrocede al MISMO prólogo: dedup antes de contar, o maxHits=1 la
+    // rechazaría por "ambigua" aunque sea una sola función.
+    std::sort(hits.begin(), hits.end());
+    hits.erase(std::unique(hits.begin(), hits.end()), hits.end());
+    if (hits.empty())
+      return fail(3, "no se encontró una rutina " + loc.symbol + " por su patrón de instrucciones en " + module + " (¿usa SHANI/x86, o no es ARMv8?)");
+    if (!allModules && hits.size() > maxHits)
+      return fail(ST_AMBIGUOUS, "varias rutinas " + loc.symbol + ": " + std::to_string(hits.size()) + " coincidencias (sube --max-hits o usa allModules/--all)",
+                  static_cast<uint32_t>(hits.size()));
+    if (allModules) addrs = hits;
+    else addrs.push_back(hits.front());
+    symSuffix = " " + loc.symbol;  // libmgXlib.so+0xOFF sha256
   } else if (loc.kind == NhookLocKind::Symbol) {
     if (module.empty()) return fail(6, "indica el módulo que exporta " + loc.symbol);
     ModuleSym m = elfModuleSymbol(module.c_str(), loc.symbol.c_str());
