@@ -1606,7 +1606,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   WireWriter w(f);
   // `now` sirve de marca de tiempo y de cobro: en el emulador (HPET) cada lectura del reloj cuesta ~10-30 us.
   w.begin(MSG_HOOK); w.u64(now); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
-  w.u8(entry ? 0 : 1); w.u64(0);
+  w.u8(entry ? 0 : 1); w.u64(apiObserveId());
   size_t nAt = f.size();
   w.u8(0);
   size_t omittedAt = f.size();
@@ -2203,10 +2203,11 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
   return false;
 }
 
-bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
+bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, bool capturesOnly) {
   if (!gTable) return false;
   if (gByClass) drainDeferred(ti, jni);
   if (!gAnyCapture.load(std::memory_order_acquire)) {
+    if (capturesOnly) return false;
     if (const Armed* a = findArmed(m)) return fireArmed(ti, jni, th, a, loc);
     return false;
   }
@@ -2218,7 +2219,7 @@ bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
   bool common = false;
   for (int i = std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed) - 1; i >= 0; i--) {
     const Armed* a = gArmed[i].load(std::memory_order_acquire);
-    if (!a || a->m != m) continue;
+    if (!a || a->m != m || (capturesOnly && !a->capture)) continue;
     bool dup = a->capture ? false : common;
     for (int j = 0; j < nh && !dup; j++) dup = a->capture && hits[j]->hook == a->hook;
     if (dup) continue;

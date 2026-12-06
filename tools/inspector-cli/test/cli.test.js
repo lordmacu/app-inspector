@@ -28,6 +28,8 @@ test('call separa nombre y argumentos JSON', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} com.lordmacu.fixture.api.Calculadora.sumar [2,3]`);
   await run(NV, 'call', PKG, 'a.B.c("x y", 1)', '--on', '#12', '--on-main', '--timeout', '3');
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c "[\\"x y\\", 1]" --on #12 --on-main --timeout 3`);
+  await run(NV, 'call', PKG, 'a.B.c(1)', '--on-main', '--observe');
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [1] --on-main --observe`);
   await run(NV, 'call', PKG, 'a.B.nueva()', '--on-new');
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.nueva [] --on-new`);
 });

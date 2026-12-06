@@ -108,7 +108,7 @@ TEST_CASE("sobrantes, banderas, timeout y UTF-8 invalidos se rechazan") {
   ApiCmd c;
   auto f = hex(kCall); f.push_back(0);
   CHECK_FALSE(parseFrame(f, c));                                   // byte de mas
-  f = hex(kCall); f[9] = 0x10;
+  f = hex(kCall); f[9] = 0x20;
   CHECK_FALSE(parseFrame(f, c));                                   // flag desconocida
   f = hex(kCall); f[9] = 8;
   CHECK(parseFrame(f, c));                                         // API_PIN (fijar el resultado)
@@ -185,4 +185,12 @@ TEST_CASE("CALL con arreglos literales, cortada en cada byte; texto invalido en 
   auto bad = hex("00000000 97 01000000 02 03000000 4c613b 01000000 6d 03000000 282956 0000000000000000 00000000 01 "
                  "0f 01000000 01000000 ff");
   CHECK_FALSE(parseApiCmd(bad[4], bad.data() + 5, bad.size() - 5, c));
+}
+
+TEST_CASE("CALL con API_OBSERVE: acepta 16 y 16|1|8, rechaza 32") {
+  auto withFlags = [](uint8_t fl) { auto f = hex(kCall); f[9] = fl; return f; };  // 4 largo + tipo + reqId(4) -> flags
+  ApiCmd c;
+  REQUIRE(parseFrame(withFlags(16), c)); CHECK(c.flags == API_OBSERVE);
+  REQUIRE(parseFrame(withFlags(16 | 1 | 8), c)); CHECK(c.flags == 25);
+  CHECK_FALSE(parseFrame(withFlags(32), c));
 }

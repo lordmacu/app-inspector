@@ -146,9 +146,12 @@ export const ops = {
     if (after !== undefined && text !== undefined) throw new InspectorError('captures: after no se combina con text; con texto pagina con before', 2);
     return line('captures', pkg, '--session', String(session), opt('method', method), opt('limit', limit), opt('text', text === undefined ? text : searchText(text)), opt('before', before), opt('after', after));
   },
+  // Operaciones crypto agrupadas por instancia; method = Clase.método o varios separados por coma.
+  captureOps: (pkg, { session = 'live', method, after, limit, bytes } = {}) =>
+    line('capture-ops', pkg, '--session', String(session), opt('method', method), opt('after', after), opt('limit', limit), bytes && '--bytes'),
   captureGet: (pkg, id, session = 'live') => line('capture-get', pkg, String(id), '--session', String(session)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
-    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', o.pin && '--pin', opt('timeout', o.timeout), opt('sig', o.sig)),
+    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', o.pin && '--pin', opt('timeout', o.timeout), opt('sig', o.sig), o.observe && '--observe'),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s
   }),
   // `all` = origen + texto en el heap + capturas + estado (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable

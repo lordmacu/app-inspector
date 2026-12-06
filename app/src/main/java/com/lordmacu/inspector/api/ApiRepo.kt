@@ -18,7 +18,7 @@ data class GetOut(val type: String, val value: WireValue, val handle: Long)
  */
 data class CallOut(
     val status: String, val value: WireValue, val handle: Long, val excClass: String?, val excMessage: String?,
-    val ms: Double, val note: String? = null,
+    val ms: Double, val note: String? = null, val reqId: Int = 0,
 )
 
 /**
@@ -147,10 +147,11 @@ class ApiRepo(
      * [sig] fija la sobrecarga. Sin permiso o sin capacidad responde sin mandar nada al agente.
      */
     suspend fun call(
-        target: String, args: List<JsonValue>, on: String?, onMain: Boolean = false, timeoutMs: Int = 5_000, sig: String? = null, newInst: Boolean = false, pin: Boolean = false,
+        target: String, args: List<JsonValue>, on: String?, onMain: Boolean = false, timeoutMs: Int = 5_000, sig: String? = null, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false,
     ): CallOut {
         if (!allowCall()) throw ApiException(REFUSED)
         if (caps() and AgentMessage.AgentCaps.CALL == 0) throw ApiException(RELAUNCH)
+        if (observe && caps() and AgentMessage.AgentCaps.CALL_OBSERVE == 0) throw ApiException("El agente de esta app es anterior: reinicia la app con el Inspector actual para usar --observe")
         val cls = target.substringBeforeLast('.', "")
         val name = target.substringAfterLast('.')
         if (cls.isEmpty() || name.isEmpty()) throw ApiException("Indica Clase.método, por ejemplo com.x.Calculadora.sumar")
@@ -173,14 +174,14 @@ class ApiRepo(
             else -> handleOf(on ?: throw ApiException("${c.realName} es de instancia: indica el objeto con --on (o usa --on-new para crear una instancia temporal)"))
         }
         val inputs = ArgParser.convert(c.sig, args, resolve)
-        val r = guard { rpc.call(c.classSig, c.name, c.sig, c.isStatic, receiver, onMain, timeoutMs, inputs, newInst, pin) }
+        val r = guard { rpc.call(c.classSig, c.name, c.sig, c.isStatic, receiver, onMain, timeoutMs, inputs, newInst, pin, observe) }
         val ms = r.durationNs / 1e6
         return when (r.status) {
             0 -> CallOut("ok", r.value, r.handle, null, null, ms, r.excMessage.takeIf { it.isNotBlank() })  // el agente avisa aquí si no pudo fijar
             11 -> CallOut("exception", WireValue.Void, 0, realExc(r.excClass), r.excMessage, ms)
             12 -> CallOut("timeout", WireValue.Void, 0, null, null, ms, "La llamada venció a los $timeoutMs ms; puede seguir corriendo en la app")
             else -> throw ApiException(callError(r.status, r.excMessage))
-        }
+        }.copy(reqId = r.reqId)
     }
 
     private fun detailOf(d: String) = if (d.isBlank()) "" else ": " + Compact.text(d).first

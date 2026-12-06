@@ -30,6 +30,37 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
     fun list(method: String? = null, afterId: Long = 0, limit: Int = 50, names: List<String> = emptyList()): List<CaptureRow> =
         db.list(sessionId, listOfNotNull(method) + names, afterId, limit).map(::row)
 
+    /**
+     * Operaciones crypto agrupadas ([CaptureOps.group]) sobre hasta [SCAN] capturas con id > [afterId]. Si salen más de [limit] operaciones,
+     * se corta en el arranque de la primera sobrante (sus pasos posteriores salen `open`; el resto llega en la página siguiente como `partial`).
+     */
+    fun ops(names: List<String> = emptyList(), afterId: Long = 0, limit: Int = 20): CaptureOps.Result {
+        // CaptureStore.list topa en MAX_PAGE: se pagina hasta SCAN para que `truncated` pueda ser cierto
+        val rows = ArrayList<RawCapture>()
+        var after = afterId
+        while (rows.size < SCAN) {
+            val want = minOf(CaptureStore.MAX_PAGE, SCAN - rows.size)
+            val page = db.list(sessionId, names, after, want)
+            rows += page
+            if (page.size < want) break
+            after = page.last().id
+        }
+        val caps = rows.mapNotNull { get(it.id) }
+        // estado de cada instancia en el borde: las filas justo antes de la página (el mismo filtro de nombres) dicen cuáles ya cerraron su digest
+        val closedBefore = if (afterId <= 0) emptySet() else {
+            val back = db.list(sessionId, names, maxOf(0, afterId - CaptureStore.MAX_PAGE), CaptureStore.MAX_PAGE).filter { it.id <= afterId }
+            CaptureOps.group(back.mapNotNull { get(it.id) }).closed
+        }
+        val all = CaptureOps.group(caps, afterId > 0, closedBefore)
+        if (all.ops.size <= limit) return CaptureOps.Result(all.ops, all.orphans, caps.lastOrNull()?.row?.id ?: afterId, rows.size >= SCAN)
+        val cut = all.ops[limit].id
+        val part = CaptureOps.group(caps.filter { it.row.id < cut }, afterId > 0, closedBefore)
+        return CaptureOps.Result(part.ops, part.orphans, cut - 1, true)
+    }
+
+    /** Capturas del CALL observado [callId] (filtro en SQL antes del límite), ascendentes desde [afterId]. */
+    fun listByCall(callId: Int, afterId: Long = 0, limit: Int = 200): List<CaptureRow> = db.listByCall(sessionId, callId, afterId, limit).map(::row)
+
     /** Las más nuevas primero (hasta [limit], máx. 200), de un gancho ([hook] = nombre `cap.Clase.método`) o de todos. */
     fun latest(hook: String? = null, limit: Int = 200): List<CaptureRow> = db.latest(sessionId, hook, limit).map(::row)
 
@@ -51,6 +82,8 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
 
     /** Vuelve a indexar texto y resúmenes con los nombres de ahora (bloqueante, transacciones pequeñas, para si [active] es false). */
     fun reindex(active: () -> Boolean = { true }): Int = db.reindex(sessionId, names, active)
+
+    private companion object { const val SCAN = 500 }
 
     private fun row(r: RawCapture) = CaptureRow(r.id, r.ts, r.tid, r.name, realSig(r.sig), r.phase, r.omitted, r.truncated, r.flags, r.summary)
 

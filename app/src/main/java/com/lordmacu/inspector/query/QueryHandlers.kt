@@ -530,6 +530,23 @@ open class QueryHandlers(
         return svc.captureRepo(pkg, info.id, info.versionName) to info.id
     }
 
+    /**
+     * Cola del JSON de `call --observe`: `,"filtered","capturesComplete","captures":[≤50],"ops":{capture-ops sobre esas filas}`.
+     * Las capturas se atribuyen por el reqId del CALL (el agente lo graba en cada captura disparada dentro de la llamada), no por hilo ni por
+     * rango de ids: otra llamada o trabajo de UI del mismo hilo no se cuelan. El filtro va en SQL antes del límite.
+     */
+    private fun observedJson(repo: CaptureRepo, sid: Long, callId: Int, maxId: Long): String {
+        // reqId 0 = el agente no lo informó: sin etiqueta no se puede atribuir nada, y no se afirma que esté completo
+        if (callId == 0) return ",\"filtered\":false,\"capturesComplete\":false,\"captures\":[],\"ops\":null,\"note\":\"el agente no etiquetó la llamada: reinicia la app con el Inspector actual\"}"
+        val settled = com.lordmacu.inspector.capture.CallObserve.settle({ repo.listByCall(callId, maxId, CALL_ROWS) }, limit = CALL_ROWS)
+        val rows = settled.rows
+        val list = rows.take(50).joinToString(",", "[", "]") {
+            "{\"id\":${it.id},\"method\":${com.lordmacu.inspector.util.Json.quote(it.name)},\"phase\":\"${if (it.phase == 1) "return" else "entry"}\",\"summary\":${com.lordmacu.inspector.util.Json.quote(it.summary)}}"
+        }
+        val ops = com.lordmacu.inspector.capture.CaptureOps.group(rows.mapNotNull { repo.get(it.id) })
+        return ",\"filtered\":true,\"capturesComplete\":${settled.complete},\"captures\":$list,\"ops\":${MemoryJson.captureOps(sid, ops, false)}}"
+    }
+
     /** Nombres de gancho de las configuraciones de [method] (`Clase.método` reales; todas las sobrecargas); sin configuración, el nombre por defecto. */
     open fun captureHookNames(pkg: String, sessionId: Long, method: String): List<String> {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
@@ -942,6 +959,11 @@ open class QueryHandlers(
             val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names) else repo.list(null, req.after, req.limit, names)
             MemoryJson.captures(sid, rows, req.limit)
         }
+        is QueryRequest.CaptureOps -> {
+            val (repo, sid) = captureRepo(req.pkg, req.session)
+            val names = req.methods.flatMap { captureHookNames(req.pkg, sid, it) }
+            MemoryJson.captureOps(sid, repo.ops(names, req.after, req.limit), req.bytes)
+        }
         is QueryRequest.CaptureGet -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             MemoryJson.captureGet(sid, repo.get(req.id) ?: throw QueryException("no existe la captura ${req.id} en la sesión $sid"))
@@ -984,9 +1006,14 @@ open class QueryHandlers(
         }
         is QueryRequest.Call -> {
             val (repo, names) = apiRepo(req.pkg)
-            ApiJson.call(apiRun(req.timeoutMs + API_TIMEOUT_MS) {
-                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin)
-            }, names::cls)
+            // --observe: las capturas de ESA llamada, por su reqId (ver CallObserve); el id máximo se toma ANTES de llamar
+            val observed = if (req.observe) captureRepo(req.pkg, null) else null
+            val maxId = observed?.first?.latest(null, 1)?.firstOrNull()?.id ?: 0L
+            val call = apiRun(req.timeoutMs + API_TIMEOUT_MS) {
+                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin, req.observe)
+            }
+            val out = ApiJson.call(call, names::cls)
+            if (observed == null) out else out.dropLast(1) + observedJson(observed.first, observed.second, call.reqId, maxId)
         }
         is QueryRequest.Trace -> trace(req)
         is QueryRequest.Events -> events(req)
@@ -1240,6 +1267,7 @@ open class QueryHandlers(
 
     private companion object { const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val MAX_PAGES = 50; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
+        const val CALL_ROWS = 200  // filas de una llamada observada que se leen (tope de CaptureStore.MAX_PAGE)
         const val IV_TIMEOUT_MS = 40_000L }
 
     // ---- state from-view (Task E): qué vigilar desde un RecyclerView vivo ----

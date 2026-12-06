@@ -314,6 +314,17 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.CaptureGet("com.x", 8, null), QueryProtocol.parse("capture-get com.x 8 --session live"))
         assertEquals(QueryRequest.CaptureGet("com.x", 8, 2), QueryProtocol.parse("capture-get com.x 8 --session 2"))
         assertNull(QueryProtocol.parse("capture-get com.x 0"))
+        assertEquals(QueryRequest.CaptureOps("com.x", null, emptyList(), 0, 20, false), QueryProtocol.parse("capture-ops com.x"))
+        assertEquals(
+            QueryRequest.CaptureOps("com.x", 3, listOf("javax.crypto.Mac.doFinal", "a.B.c"), 7, 50, true),
+            QueryProtocol.parse("capture-ops com.x --session 3 --method javax.crypto.Mac.doFinal,a.B.c --after 7 --limit 99 --bytes"),
+        )
+        assertNull(QueryProtocol.parse("capture-ops com.x --method a%20b"))
+        assertNull(QueryProtocol.parse("capture-ops com.x --limit x"))
+        assertEquals(
+            QueryRequest.Call("com.x", "com.x.Firma.hmac", "[\"abc\"]", null, true, 5000, null, false, false, true),
+            QueryProtocol.parse("call com.x com.x.Firma.hmac \"[\\\"abc\\\"]\" --on-main --observe"),
+        )
     }
 
     @Test fun parsesFindValue() {

@@ -120,6 +120,20 @@ class QueryHandlersCaptureTest {
         assertEquals(3, JSONObject(run("captures com.x")).getInt("count"))
     }
 
+    @Test fun captureOpsGroupsByInstanceAndCapsSteps() {
+        val th = CaptureStoreTest.copy("x", step = "this")
+        val rows = ArrayList<AgentMessage>(listOf(CaptureStoreTest.def(1, "cap.Sesion.iniciar"), CaptureStoreTest.def(2, "cap.Otra.m")))
+        repeat(60) { rows += CaptureStoreTest.hook(it + 1L, th, id = 1, phase = 0) }
+        rows += CaptureStoreTest.hook(100, th, id = 2, phase = 0)
+        store.appendBatch(sid, rows)
+        val j = JSONObject(run("capture-ops com.x"))
+        assertEquals(1, j.getInt("count"))  // la misma instancia (hash 1) de clase com.x.Token, aunque sean dos ganchos
+        val op = j.getJSONArray("ops").getJSONObject(0)
+        assertEquals(50, op.getJSONArray("steps").length()); assertEquals(11, op.getInt("moreSteps"))
+        assertEquals(1, JSONObject(run("capture-ops com.x --method com.x.Otra.m")).getJSONArray("ops").getJSONObject(0).getJSONArray("steps").length())
+        assertEquals(0, JSONObject(run("capture-ops com.x --after 999")).getInt("count"))
+    }
+
     @Test fun captureGetUnknownIdAndClosedSession() {
         store.appendBatch(sid, listOf(CaptureStoreTest.def(), CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-7f3a"))))
         store.closeSession(sid, 10, 0)  // sesión cerrada: las capturas se consultan igual

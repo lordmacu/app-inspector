@@ -79,6 +79,7 @@ sealed interface QueryRequest {
     data class CapturePredicate(val pkg: String, val returns: String, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int, val stack: Boolean = true) : MemoryQuery
     /** Sin [text]: ascendente desde [after]; con [text]: más nuevas primero, página siguiente con [before]. */
     data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long, val before: Long = Long.MAX_VALUE) : MemoryQuery
+    data class CaptureOps(val pkg: String, val session: Long?, val methods: List<String>, val after: Long, val limit: Int, val bytes: Boolean) : MemoryQuery
     data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
 
     // ---- API para la PC (fase 9): nombres reales; los topes ya vienen recortados ----
@@ -95,7 +96,7 @@ sealed interface QueryRequest {
     data class Get(val pkg: String, val target: String) : ApiQuery
     data class Methods(val pkg: String, val cls: String, val inherited: Boolean) : ApiQuery
     /** [args] = el arreglo JSON sin interpretar; [timeoutMs] ya en 1000..60000. */
-    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false, val pin: Boolean = false) : ApiQuery
+    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false, val pin: Boolean = false, val observe: Boolean = false) : ApiQuery
 
     object Apps : QueryRequest
     data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
@@ -396,6 +397,14 @@ object QueryProtocol {
             else if (!ok || (o["--method"] != null && method == null) || (o["--text"] != null && text == null) || limit == null || after == null || before == null) null
             else QueryRequest.Captures(pkg, sid, method, text, limit, after, before)
         }
+        "capture-ops" -> opts(p, 2, setOf("--session", "--method", "--after", "--limit"), setOf("--bytes"))?.let { o ->
+            val (ok, sid) = sessionOf(o["--session"])
+            val methods = o["--method"]?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
+            val limit = num(o["--limit"], 20, 1, 50)
+            val after = if (o["--after"] == null) 0L else o["--after"]!!.toLongOrNull()?.takeIf { it >= 0 }
+            if (!ok || limit == null || after == null || (o["--method"] != null && (methods.isEmpty() || methods.size > 8 || !methods.all { METHOD_TOKEN.matches(it) }))) null
+            else QueryRequest.CaptureOps(pkg, sid, methods, after, limit, "--bytes" in o)
+        }
         "capture-get" -> if (p.size < 3) null else p[2].toLongOrNull()?.takeIf { it > 0 }?.let { id ->
             opts(p, 3, setOf("--session"), emptySet())?.let { o -> sessionOf(o["--session"]).let { (ok, sid) -> if (ok) QueryRequest.CaptureGet(pkg, id, sid) else null } }
         }
@@ -540,13 +549,13 @@ object QueryProtocol {
         "call" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null else {
             val hasArgs = p.size > 3 && !p[3].startsWith("--")
             val args = if (hasArgs) p[3] else "[]"
-            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new", "--pin"))?.let { o ->
+            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new", "--pin", "--observe"))?.let { o ->
                 val on = o["--on"]?.takeIf { ON_REF.matches(it) }
                 val secs = if (o["--timeout"] == null) 5 else o["--timeout"]!!.toIntOrNull()?.takeIf { it in 1..60 }
                 val sig = o["--sig"]?.takeIf { it.length <= 600 && noControl(it) }
                 val newInst = "--on-new" in o
                 if (!args.startsWith("[") || args.length > 3500 || (o["--on"] != null && on == null) || secs == null || (o["--sig"] != null && sig == null)) null
-                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst, "--pin" in o)
+                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst, "--pin" in o, "--observe" in o)
             }
         }
         else -> null

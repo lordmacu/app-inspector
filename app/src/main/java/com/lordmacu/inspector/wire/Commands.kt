@@ -219,10 +219,10 @@ object Commands {
     /** CALL: [timeoutMs] se recorta a 0..60000 (0 = el del agente). [handle] = receptor (0 si [static]). */
     fun call(
         reqId: Int, onMain: Boolean, static: Boolean, classSig: String, method: String, sig: String, handle: Long, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false,
     ): ByteArray {
         require(args.size <= MAX_CALL_ARGS) { "demasiados argumentos: ${args.size}" }
-        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0) or (if (pin) 8 else 0)
+        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0) or (if (pin) 8 else 0) or (if (observe) 16 else 0)
         val vals = ByteArrayOutputStream().also { o -> args.forEach { InputValueCodec.encode(it, o) } }.toByteArray()
         return api(0x97, reqId, byteArrayOf(flags.toByte()) + apiStr(classSig) + apiStr(method) + apiStr(sig) +
             le(12) { putLong(handle); putInt(timeoutMs.coerceIn(0, MAX_CALL_TIMEOUT_MS)) } + byteArrayOf(args.size.toByte()) + vals)

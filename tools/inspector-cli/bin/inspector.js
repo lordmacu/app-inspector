@@ -8,7 +8,7 @@ import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } 
 import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
 
-const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch', 'full', 'off', 'all', 'list']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'observe', 'watch', 'full', 'off', 'all', 'list']);
 const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to']);
 const usage = (m) => new InspectorError(m, 2);
 
@@ -85,12 +85,12 @@ function plan(cmd, a, rawRest) {
       }
     }
     case 'call': {
-      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--pin] [--timeout s] [--sig <firma JNI>]");
+      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--pin] [--observe] [--timeout s] [--sig <firma JNI>]");
       const m = /^([^()\s]+)\((.*)\)$/s.exec(rest[0]);
       if (!m) throw usage("el método debe ser Clase.método(args JSON), por ejemplo 'com.x.Calc.sumar(2,3)'");
       const args = `[${m[2]}]`;
       try { JSON.parse(args); } catch { throw usage(`los argumentos no son JSON válido: ${m[2]}`); }
-      return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), pin: a.flags.has('pin'), timeout: a.o.timeout, sig: a.o.sig });
+      return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), pin: a.flags.has('pin'), observe: a.flags.has('observe'), timeout: a.o.timeout, sig: a.o.sig });
     }
     case 'pin': case 'unpin': need(2, '<pkg> <handle>' + (cmd === 'unpin' ? '|all' : '')); return ops.pin(pkg, rest[0], cmd === 'pin');
     case 'net-pin': need(3, '<pkg> <sesión|live> <id> [--off]'); return ops.netPin(pkg, rest[1], { session: rest[0], off: a.flags.has('off') });

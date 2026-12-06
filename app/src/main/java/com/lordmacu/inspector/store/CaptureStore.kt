@@ -47,6 +47,11 @@ class CaptureStore(private val store: SessionStore) {
         return rows("SELECT $cols FROM captures WHERE session_id=? AND id>?$clause ORDER BY id LIMIT ?", args)
     }
 
+    /** Capturas disparadas dentro del CALL observado [callId] (reqId del agente; ver [CALL_SHIFT]), ascendentes desde [afterId]; el filtro va ANTES del límite. */
+    fun listByCall(sessionId: Long, callId: Int, afterId: Long = 0, limit: Int = 50): List<RawCapture> =
+        rows("SELECT $cols FROM captures WHERE session_id=? AND id>? AND (flags >> $CALL_SHIFT)=${callId.toLong() and CALL_MASK} ORDER BY id LIMIT ?",
+            arrayOf("$sessionId", "$afterId", "${limit.coerceIn(1, MAX_PAGE)}"))
+
     /** Las [limit] capturas más nuevas (id descendente), opcionalmente de un solo gancho (incluye sobrecargas con sufijo); sin copias. */
     fun latest(sessionId: Long, name: String? = null, limit: Int = 200): List<RawCapture> {
         val (clause, nargs) = nameClause(listOfNotNull(name))
@@ -149,12 +154,13 @@ class CaptureStore(private val store: SessionStore) {
             val copies = blobs.mapNotNull { decodeOrNull(it) }
             val truncated = (blobs.size - copies.size) + copies.count { it.truncated || it.flags != 0 }
             val flags = copies.fold(0) { a, c -> a or c.flags }
+            val tagged = flags.toLong() or ((m.objId and CALL_MASK) shl CALL_SHIFT)  // reqId completo de 32 bits; 0 = sin etiquetar
             val id = ++nextId
             val name = nameOf(m.hookId)
             ins.run {
                 clearBindings(); bindLong(1, sessionId); bindLong(2, id); bindLong(3, m.ts); bindLong(4, m.tid.toLong()); bindLong(5, m.hookId.toLong())
                 bindString(6, name); bindString(7, sig); bindLong(8, m.phase.toLong()); bindLong(9, omitted?.toLong() ?: 0L)
-                bindLong(10, truncated.toLong()); bindLong(11, flags.toLong()); bindString(12, summaryOf(m.ts, m.phase, name, copies, omitted?.toLong() ?: 0L, names))
+                bindLong(10, truncated.toLong()); bindLong(11, tagged); bindString(12, summaryOf(m.ts, m.phase, name, copies, omitted?.toLong() ?: 0L, names))
                 bindBlob(13, pack(blobs)); executeInsert()
             }
             for ((path, text) in CaptureIndexer.texts(copies, names)) txt.run {
@@ -178,6 +184,9 @@ class CaptureStore(private val store: SessionStore) {
     companion object {
         const val CATEGORY = "capture"
         const val MAX_PAGE = 200
+        /** El reqId (32 bits, nunca 0) del CALL observado vive en los bits 8..39 de `flags` (bits 0..7 = flags de copia). */
+        const val CALL_SHIFT = 8
+        const val CALL_MASK = 0xFFFFFFFFL
         const val MAX_SEARCH = 200
         const val MAX_QUERY = 200
         private const val CHUNK = 50

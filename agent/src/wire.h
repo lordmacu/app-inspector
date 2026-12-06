@@ -105,6 +105,7 @@ constexpr uint32_t CAP_NHOOK_INSN = 262144;  // NATIVE_HOOK_SET acepta loc "insn
 constexpr uint8_t CMD_DEX_SCAN = 0xA5;
 constexpr uint8_t MSG_DEX_HITS = 0x1E;
 constexpr uint32_t CAP_DEX_SCAN = 65536;
+constexpr uint32_t CAP_CALL_OBSERVE = 131072;  // CALL acepta API_OBSERVE (16): solo disparan las capturas armadas durante la llamada
 // REPLY_STATUS / CALL_RESULT / METHODS: 10 firma de clase ambigua, 11 la app lanzo una excepcion, 12 vencio el tiempo.
 constexpr uint8_t ST_AMBIGUOUS = 10, ST_EXCEPTION = 11, ST_TIMEOUT = 12;
 

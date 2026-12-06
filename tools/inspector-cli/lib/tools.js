@@ -9,6 +9,7 @@ const NHOOK_ITEM = `(?:${NHOOK_REG}(?::[0-9]{1,4})?|${NHOOK_REG}(?:${NHOOK_OFF})
 const NHOOK_DUMP = new RegExp(`^${NHOOK_ITEM}(?:,${NHOOK_ITEM})*$`);
 import path from 'node:path';
 import { annotateBytes } from './render.js';
+import { withRecompute } from './cryptoops.js';
 import os from 'node:os';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile, dexDump } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
@@ -48,6 +49,31 @@ const def = (name, title, description, inputSchema, annotations, run) => ({ name
 const send = (ctx, r) => ctx.ask(r);
 // las vistas solo se añaden si la respuesta sigue cabiendo en el tope: compact() descartaría copias originales por culpa de ellas
 // se compacta primero (compact es idempotente) y se anota lo que sobrevivió; sin sitio, quedan las copias sin vistas
+// capture-ops: si la respuesta pasa del tope, se repite con la mitad de limit (el Inspector corta en el arranque de la primera operación
+// sobrante y next/scannedTo siguen siendo un cursor válido); compact() genérico partiría ops y dejaría el cursor mal. Con limit 1 y aun así grande, compact recorta pasos.
+async function opsFitted(ctx, a) {
+  let limit = a.limit ?? 20;
+  for (;;) {
+    const r = withRecompute(await send(ctx, ops.captureOps(a.pkg, { session: sess(a.session), method: a.method, after: a.after, limit, bytes: true })), a.bytes === true);
+    if (Buffer.byteLength(JSON.stringify(r)) <= LIMITS.maxResponseBytes) return compact(r);
+    if (limit <= 1) {
+      const c = compact(structuredClone(r));  // primero se recortan los pasos que no caben; solo si la op se perdería entera o se movió un cursor se cae al stub
+      if (c.ops?.length === r.ops?.length && c.next === r.next && c.scannedTo === r.scannedTo) {
+        // los pasos que MCP quitó se suman a los que el Inspector ya omitía: la página siguiente no los traerá
+        c.ops.forEach((o, i) => { const lost = (r.ops[i].steps?.length ?? 0) - (o.steps?.length ?? 0); if (lost > 0) o.moreSteps = (r.ops[i].moreSteps ?? 0) + lost; });
+        // subir moreSteps puede pasar el tope y el handler vuelve a compactar (descartaría la op): se quitan pasos hasta que quepa con el conteo final
+        const fits = () => Buffer.byteLength(JSON.stringify(c)) <= LIMITS.maxResponseBytes;
+        while (!fits() && c.ops.some((o) => o.steps?.length)) c.ops.forEach((o) => { if (o.steps?.length) { o.steps.pop(); o.moreSteps = (o.moreSteps ?? 0) + 1; } });
+        if (fits()) return c;
+      }
+      // una sola op que no cabe: compact() descartaría la op entera y next la saltaría. Se conserva la op sin pasos ni bytes, marcada, y el cursor del Inspector.
+      r.ops = (r.ops ?? []).map((o) => ({ ...Object.fromEntries(Object.entries(o).filter(([, v]) => v === null || (typeof v !== 'object' && String(v).length <= 200))), steps: [], moreSteps: (o.moreSteps ?? 0) + (o.steps?.length ?? 0), tooLarge: true }));
+      r.truncated = true; r.hint = 'una operación no cabe en la respuesta: salió sin pasos ni bytes (tooLarge); el cursor next sigue siendo válido';
+      return compact(r);
+    }
+    limit = Math.max(1, limit >> 1);
+  }
+}
 const annotateWithinBudget = (r) => { const c = compact(r), a = annotateBytes(structuredClone(c)); return Buffer.byteLength(JSON.stringify(a)) <= LIMITS.maxResponseBytes ? a : c; };
 
 /** Deja el mayor prefijo de nodos cuyo JSON cabe en el tope de respuesta (el compactador genérico partiría la lista por la mitad). */
@@ -341,8 +367,8 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
       }),
     def('inspector_capture', 'Capturas de objetos de un método',
-      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga; stack = false no graba la pila de llamadores), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa con "stack": los 16 llamadores (Clase.método(firma):línea, nombres reales si hay mapping; marco 0 = quien llamó al método); un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí. set POR PREDICADO (sin method): where {returns = descriptor JNI del retorno, p. ej. "[B" o "Ljava/lang/String;"; inApp:true obligatorio} engancha todos los métodos de la app con ese retorno (útil con código ofuscado). Flujo: 1) set con where sin arm = dry-run, solo lista {matched, methods:[{class,method,sig}]} sin enganchar nada; 2) revisa y repite con arm:true para armarlos ({matched, armed, applied}); arm recorre TODAS las páginas de clases (ignora from/max; solo el dry-run pagina con from/max) y se rechaza, sin armar nada, si hay más de 64 métodos (acota con otro retorno); arm REEMPLAZA el conjunto de predicado anterior ({matched, armed, applied, replaced}; applied=relaunch si una captura ya guardada cambió, p. ej. tras off). Exige sesión viva y es excluyente con method.',
-      { pkg, action: z.enum(['set', 'list', 'get']), session,
+      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga; stack = false no graba la pila de llamadores), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa con "stack": los 16 llamadores (Clase.método(firma):línea, nombres reales si hay mapping; marco 0 = quien llamó al método); un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí. set POR PREDICADO (sin method): where {returns = descriptor JNI del retorno, p. ej. "[B" o "Ljava/lang/String;"; inApp:true obligatorio} engancha todos los métodos de la app con ese retorno (útil con código ofuscado). Flujo: 1) set con where sin arm = dry-run, solo lista {matched, methods:[{class,method,sig}]} sin enganchar nada; 2) revisa y repite con arm:true para armarlos ({matched, armed, applied}); arm recorre TODAS las páginas de clases (ignora from/max; solo el dry-run pagina con from/max) y se rechaza, sin armar nada, si hay más de 64 métodos (acota con otro retorno); arm REEMPLAZA el conjunto de predicado anterior ({matched, armed, applied, replaced}; applied=relaunch si una captura ya guardada cambió, p. ej. tras off). Exige sesión viva y es excluyente con method. ops (solo lectura; session, method = Clase.método o varios separados por coma, after = next, limit 1..50, bytes): agrupa por instancia cada operación crypto (init → update* → doFinal) en un registro { id, class, hashHex, tid, algorithm, open, steps, input, output, key, recomputed } en vez de N gets; un byte[] sale como {len, sha256, head} (bytes:true añade el base64). Arma antes Mac.init/update/doFinal o MessageDigest.digest con depth 2. recomputed = match|mismatch|n/a: el PC recalcula el HMAC-<hash>/digest con la clave e input capturados (n/a si la operación está abierta/parcial, recortada o el algoritmo no es estándar).',
+      { pkg, action: z.enum(['set', 'list', 'get', 'ops']), session,
         method: z.string().min(3).max(200).optional().describe('set: Clase.método; list: filtra por método (máx. 200)'),
         sig: z.string().min(1).max(128).optional().describe('set: firma JNI para desambiguar sobrecargas (máx. 128 caracteres)'),
         depth: z.number().int().min(1).max(8).optional(), rate: z.number().int().min(1).max(1000).optional(),
@@ -350,7 +376,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         stack: z.boolean().optional().describe('set: false = no graba la pila Java de los llamadores (por defecto true)'),
         limit: z.number().int().min(1).max(200).optional(), text: z.string().min(1).max(128).optional().describe('list: texto a buscar dentro de las capturas'),
         before: z.number().int().positive().max(MAXI).optional(), after: z.number().int().min(0).max(MAXI).optional(),
-        id: z.number().int().positive().max(MAXI).optional(),
+        id: z.number().int().positive().max(MAXI).optional(), bytes: z.boolean().optional().describe('ops: incluir bytes en base64'),
         where: z.object({ returns: z.string().max(200).describe('descriptor JNI del retorno, p. ej. "[B"'), inApp: z.boolean().describe('debe ser true') }).optional().describe('set por predicado (excluyente con method)'),
         arm: z.boolean().optional().describe('set por predicado: true arma los métodos (máx. 64); por defecto false = dry-run'),
         from: z.number().int().min(0).max(MAXI).optional().describe('set por predicado: desde la clase n'), max: z.number().int().min(1).max(500).optional().describe('set por predicado: máx. clases a examinar') }, ACT,
@@ -365,6 +391,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
             return send(ctx, ops.capturePredicate(a.pkg, { returns: a.where.returns, arm: a.arm, from: a.from, max: a.max, stack: a.stack }));
           }
           return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off, stack: a.stack }));
+        }
+        if (a.action === 'ops') {
+          // se piden los bytes SIEMPRE: el PC recalcula el HMAC/digest (node:crypto) y marca recomputed; sin bytes:true se quitan antes de responder
+          return opsFitted(ctx, a);
         }
         if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateWithinBudget);
         return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));
@@ -522,8 +552,9 @@ export function toolDefinitions({ readOnly = false } = {}) {
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
         sig: z.string().max(600).optional().describe('firma JNI para elegir una sobrecarga, p. ej. ([BII)[B; si hay varias y no se da, el error lista las candidatas'),
+        observe: z.boolean().optional().describe('dispara las capturas armadas DENTRO de la llamada (nunca breakpoints ni reglas); la respuesta suma captures (≤50: id, method, phase, summary), ops (agrupadas como inspector_capture ops), filtered (solo las del hilo de la llamada) y capturesComplete. Arma antes con inspector_capture set; una captura de predicado puede auto-apagarse si el método es muy caliente'),
         pin: z.boolean().optional().describe('fija el objeto devuelto (su handle) para que el GC no lo recolecte entre llamadas; se suelta con inspector_pin unpin'),
-      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, pin: a.pin, timeout: a.timeoutSeconds, sig: a.sig }))),
+      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, pin: a.pin, observe: a.observe, timeout: a.timeoutSeconds, sig: a.sig }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
       'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
       {

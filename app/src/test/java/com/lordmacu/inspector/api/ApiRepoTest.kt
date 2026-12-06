@@ -87,6 +87,14 @@ class ApiRepoTest {
         assertTrue(f.sent.isEmpty())
     }
 
+    @Test fun observeWithoutTagCapabilityRequiresRelaunch() = runTest {
+        val f = fx(caps = AgentMessage.AgentCaps.CALL)  // CALL pero sin CALL_OBSERVE: agente que no etiqueta las capturas por reqId
+        try { f.repo.call("com.fx.Calc.s", emptyList(), null, observe = true); fail() } catch (e: ApiException) {
+            assertTrue(e.message, e.message!!.contains("reinicia la app con el Inspector actual"))
+        }
+        assertTrue(f.sent.isEmpty())
+    }
+
     // --------------------------------------------------------------------- get
 
     @Test fun getStaticTranslatesWithMapping() = runTest {

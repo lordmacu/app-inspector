@@ -5,6 +5,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startFakeServer, makeFakeAdb } from './fake-server.js';
 import { createServer } from '../bin/mcp.js';
 import { closeWebviewSessions } from '../lib/tools.js';
+import { compact, LIMITS } from '../lib/compact.js';
+import { withRecompute } from '../lib/cryptoops.js';
 import { close } from '../lib/transport.js';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
@@ -262,6 +264,8 @@ test('acciones: call y breakpoint arman la línea del protocolo', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [1] --sig ([BII)[B`);
   await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', onNew: true, pin: true } });
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [] --on-new --pin`);
+  await c.callTool({ name: 'inspector_call', arguments: { pkg: PKG, method: 'a.B.c', onMain: true, observe: true } });
+  assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [] --on-main --observe`);
   await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', once: true, timeoutSeconds: 3 } });
   assert.equal(srv.lines.at(-1), `bp ${PKG} set a.B.c --once --timeout 3`);
   const r = await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'clear' } });
@@ -1166,5 +1170,82 @@ test('inspector_dex_dump: list manda dex-scan; sin outDir ni list es error; baja
       assert.ok(fs.readFileSync('o/dex-7000.dex').equals(dex));
       assert.equal(srv.lines.at(-1), `native-read ${PKG} 0x7000 200 --b64`);
     } finally { process.chdir(old); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { delete srv.dyn; }
+});
+
+test('inspector_capture ops: línea capture-ops con bytes siempre, recomputed por node:crypto y bytes fuera salvo bytes:true', async () => {
+  const c = await connect();
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const by = (s) => ({ len: s.length, totalLen: s.length, truncated: false, sha256: 'x', head: '', bytes: b64(s) });
+  const hmac = crypto.createHmac('sha256', 'k').update('abc').digest();
+  const mk = (out) => ({ id: 1, algorithm: 'HmacSHA256', open: false, input: by('abc'), key: by('k'), output: { len: 32, totalLen: 32, truncated: false, sha256: 'y', head: '', bytes: out.toString('base64') }, steps: [] });
+  srv.replies = { 'capture-ops': JSON.stringify({ count: 2, truncated: false, next: 9, ops: [mk(hmac), mk(Buffer.alloc(32))], orphans: [] }) };
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', method: 'javax.crypto.Mac.doFinal', limit: 5, after: 3 } })));
+    assert.equal(srv.lines.at(-1), `capture-ops ${PKG} --session live --method javax.crypto.Mac.doFinal --after 3 --limit 5 --bytes`);
+    assert.deepEqual(r.ops.map((o) => o.recomputed), ['match', 'mismatch']);
+    assert.equal(r.ops[0].input.bytes, undefined);
+    const k = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', bytes: true } })));
+    assert.equal(k.ops[0].input.bytes, b64('abc'));
+  } finally { delete srv.replies; }
+});
+
+test('inspector_capture ops: una operación que no cabe sale marcada tooLarge y conserva el cursor', async () => {
+  const c = await connect();
+  srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
+    ops: [{ id: 5, endId: 9, class: 'x.Y', open: false, steps: [], ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => ['f' + i, 'y'.repeat(900)])) }] });  // sin listas que recortar: compact descartaría la op entera
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } })));
+    assert.equal(r.ops.length, 1); assert.equal(r.ops[0].tooLarge, true); assert.deepEqual(r.ops[0].steps, []); assert.equal(r.next, 77); assert.equal(r.truncated, true);
+  } finally { delete srv.dyn; }
+});
+
+test('inspector_capture ops: una operación grande pero divisible conserva los pasos que caben y ambos cursores', async () => {
+  const c = await connect();
+  srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
+    ops: [{ id: 5, endId: 9, class: 'x.Y', open: false, moreSteps: 30, steps: Array.from({ length: 50 }, (_, i) => ({ id: 5 + i, sig: 'x'.repeat(1000) })) }] });
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } })));
+    assert.equal(r.ops.length, 1); assert.ok(r.ops[0].steps.length > 0 && r.ops[0].steps.length < 50); assert.equal(r.ops[0].tooLarge, undefined); assert.equal(r.ops[0].moreSteps, 30 + 50 - r.ops[0].steps.length);
+    assert.equal(r.next, 77); assert.equal(r.scannedTo, 77); assert.equal(r.truncated, true);
+  } finally { delete srv.dyn; }
+});
+
+test('inspector_capture ops: la primera página compactada queda justo en 24 KiB y subir moreSteps no la deja sobredimensionada', async () => {
+  const c = await connect();
+  // 94 pasos con sig de 500 B (sobreviven al recorte de maxText=512): con recomputed:'n/a' compact() deja 47 pasos en EXACTAMENTE 24576 B con moreSteps 9;
+  // moreSteps pasa a 56 (un dígito más) y sin ajustar el handler tendría que volver a compactar y perder la op
+  const reply = JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
+    ops: [{ id: 5, endId: 9, class: 'x.Y' + 'c'.repeat(25), open: false, moreSteps: 9, steps: Array.from({ length: 94 }, (_, i) => ({ id: 5 + i, sig: 'x'.repeat(500) })) }] });
+  srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : reply;
+  // precondición: la fixture toca el límite exacto (si no, el test dejaría de cubrir el desborde por moreSteps)
+  const first = compact(withRecompute(JSON.parse(reply), true)), len = (o) => Buffer.byteLength(JSON.stringify(o));
+  assert.equal(len(first), LIMITS.maxResponseBytes);  // (a) la primera compactación cabe EXACTA
+  first.ops[0].moreSteps = 9 + 94 - first.ops[0].steps.length;
+  assert.equal(len(first), LIMITS.maxResponseBytes + 1);  // (b) actualizar solo moreSteps la deja una por encima
+  try {
+    const t = text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } }));
+    const r = JSON.parse(t);
+    assert.ok(Buffer.byteLength(t) <= 24 * 1024, String(Buffer.byteLength(t)));
+    assert.equal(r.ops.length, 1); assert.equal(r.next, 77); assert.equal(r.scannedTo, 77);
+    assert.ok(r.ops[0].steps.length > 0 && r.ops[0].steps.length <= 47, String(r.ops[0].steps.length));
+    assert.equal(r.ops[0].moreSteps, 9 + 94 - r.ops[0].steps.length);
+  } finally { delete srv.dyn; }
+});
+
+test('inspector_capture ops: si no cabe repite con la mitad de limit y conserva el cursor del Inspector', async () => {
+  const c = await connect();
+  const op = (i) => ({ id: i, endId: i + 1, class: 'x.Y', open: false, steps: [{ id: i, sig: 'x'.repeat(2000) }] });
+  const seen = [];
+  srv.dyn = (cmd, t) => {
+    if (cmd !== 'capture-ops') return undefined;
+    const n = Number(t[t.indexOf('--limit') + 1]); seen.push(n);
+    return JSON.stringify({ count: n, truncated: true, next: n * 10, scannedTo: n * 10, ops: Array.from({ length: n }, (_, i) => op(i + 1)), orphans: [] });
+  };
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 40 } })));
+    assert.ok(seen.length > 1 && seen.at(-1) < 40, String(seen));
+    assert.equal(r.next, seen.at(-1) * 10);  // el cursor es el del Inspector para ese limit, no el id de una op
+    assert.equal(r.ops.length, seen.at(-1));
   } finally { delete srv.dyn; }
 });
