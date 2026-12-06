@@ -32,7 +32,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza, espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const isApk = (x) => /\.apk$/i.test(x ?? '') && existsSync(x);
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
@@ -189,7 +189,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
     else if (cmd === 'analyze') {
       const directive = 'Delega en el subagente inspector-experto (SendMessage) para decidir qué herramienta del inspector usar; no tiene contexto del app, solo del inspector.';
-      const go = (p) => launchAndWait((x) => ask(x, serial), p, { trace: true }, 30);
+      const go = (p) => launchAndWait((x) => ask(x, serial), p, { trace: true, main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') }, 30);
       if (!isApk(pkg)) result = { ...await go(pkg), helper: provisionHelperAgent(), directive };
       else {
         const apkPkg = await pkgOfApk(pkg);

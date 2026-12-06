@@ -24,8 +24,18 @@ Pregunta al usuario si este primer análisis es:
 ## 2b. Si el objetivo es un `.apk`: ¿reinstalar o usar el instalado?
 Pregúntale: si el paquete YA estuviera instalado en el dispositivo, ¿**reinstalar** (`adb install -r`, por si el APK es más nuevo) o **usar el que está**? Por defecto usa el que está. Pasa la respuesta como `reinstall`. (Si el objetivo es un pkg ya instalado, no aplica.)
 
+## 2c. ¿Qué prender al arrancar? (multi-selección)
+Pregúntale qué activar (default "lo necesario" = TLS nativo + crypto + estado):
+- 🔒 **TLS nativo** (`nativeTls`): ver tráfico nativo/Cronet. **Casi obligatorio en apps de streaming/IPTV** (si no, `inspector_network` sale vacío aunque haya tráfico).
+- 🧵 **Hilo main** (`main`): traza también el hilo UI (más completo, más ruidoso).
+- 🌐 **Panel web**: abrir el panel y **darle la URL** al usuario (paso 4b).
+- 🧮 **Capturas de crypto**: armar `Mac`/`MessageDigest` para `capture ops` (hazlo tras lanzar).
+
 ## 3. Arranca
-`inspector_analyze {apkPath:"<ruta>", reinstall:<tu respuesta de 2b>}` → instala si falta (o reinstala si lo pediste), **habilita**, lanza con traza y **provisiona el subagente inspector-experto**. Guarda `{pkg, installed, enabled, sessionId, pid}`. Si devuelve `not-enabled` tras sus reintentos, díselo al usuario (puede faltar que el servicio del Inspector sincronice; reintenta o pídele habilitar en la burbuja).
+`inspector_analyze {apkPath:"<ruta>", reinstall:<2b>, nativeTls:<2c>, main:<2c>}` → instala si falta (o reinstala si lo pediste), **habilita**, lanza con traza (+TLS nativo/+main si los elegiste) y **provisiona el subagente inspector-experto**.
+
+## 4b. Panel web (si lo eligió)
+`inspector_panel {action:"open"}` → **dale al usuario la URL** `http://127.0.0.1:<puerto>` para que entre desde el navegador. Guarda `{pkg, installed, enabled, sessionId, pid}`. Si devuelve `not-enabled` tras sus reintentos, díselo al usuario (puede faltar que el servicio del Inspector sincronice; reintenta o pídele habilitar en la burbuja).
 
 ## 4. Apóyate en el experto
 Cuando dudes qué tool/flag usar para un paso, **pregúntale al subagente `inspector-experto`** (SendMessage), no adivines. Él no conoce el app, solo el inspector.

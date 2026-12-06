@@ -581,12 +581,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'Empieza a analizar una app: la relanza con traza (como inspector_launch) y PROVISIONA el subagente `inspector-experto` (lo copia a .claude/agents/ si falta) para que guíe qué herramientas del inspector usar. Con apkPath, ANTES de lanzar lee el paquete del APK (aapt2), lo instala si falta (adb install -r) y lo habilita en el Inspector (requiere root; reintenta el launch si la allowlist se pisa). Da apkPath o pkg. Devuelve {pkg, justInstalled (true solo si se instaló en esta llamada), enabled, started, ready, sessionId, pid, helper, directive}. No corre una batería (aún).',
       { pkg: pkg.optional(), apkPath: z.string().min(1).optional().describe('ruta local al APK; si se pasa, instala si falta y habilita antes de lanzar'),
         reinstall: z.boolean().default(false).describe('con apkPath: reinstala (install -r) aunque ya esté instalado; por defecto usa el que está'),
+        main: z.boolean().optional().describe('trazar también el hilo principal (UI); por defecto no, para no saturar'),
+        nativeTls: z.boolean().optional().describe('capturar TLS nativo/BoringSSL (Cronet) desde el arranque'),
         trace: z.boolean().default(true).describe('arrancar con la traza activada; por defecto true'),
         wait: z.boolean().default(true).describe('esperar a que la app quede grabando; por defecto true'),
         waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)') }, ACT,
       async (a, ctx) => {
         if (!a.pkg && !a.apkPath) throw usage('da apkPath o pkg');
-        const go = (p) => launchAndWait((req) => send(ctx, req), p, { trace: a.trace !== false }, a.wait === false ? undefined : (a.waitSeconds ?? 30));
+        const go = (p) => launchAndWait((req) => send(ctx, req), p, { trace: a.trace !== false, main: a.main, nativeTls: a.nativeTls }, a.wait === false ? undefined : (a.waitSeconds ?? 30));
         const directive = 'Delega en el subagente inspector-experto (SendMessage) para decidir qué herramienta del inspector usar; no tiene contexto del app, solo del inspector.';
         if (!a.apkPath) return { ...await go(a.pkg), helper: provisionHelperAgent(), directive };
         const serial = await ctx.getSerial();

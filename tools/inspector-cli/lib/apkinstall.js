@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { InspectorError, runAdb } from './transport.js';
+import { InspectorError, runAdb, packageUid } from './transport.js';
 
 const INSP = 'com.lordmacu.inspector';
 const ALLOW = `/data/data/${INSP}/files/enabled-apps.txt`;
@@ -62,16 +62,16 @@ export async function ensureInstalled(serial, pkg, apkPath, reinstall = false, r
 }
 
 export async function ensureEnabled(serial, pkg, run = runAdb) {
-  const uid = (await sh(serial, `su 0 stat -c %u /data/data/${INSP}`, run)).trim();
-  if (!/^\d+$/.test(uid)) throw new InspectorError(`uid inesperado del Inspector: ${uid}`, 3);
-  const read = async () => (await sh(serial, `su 0 cat ${ALLOW}`, run).catch(() => '')).split(/\r?\n/).filter((l) => l.trim() && !/No such file/.test(l));
+  // uid sin root (pm list -U); `su -c '…'` y no `su 0 …` porque en algunos Magisk (p.ej. Redmi) `su 0 stat/cat` no halla toybox.
+  const uid = await packageUid(serial, INSP);
+  const read = async () => (await sh(serial, `su -c 'cat ${ALLOW}'`, run).catch(() => '')).split(/\r?\n/).filter((l) => l.trim() && !/No such file/.test(l));
   const { lines, added } = mergeEnabledLines(await read(), pkg);
   if (added) {
     const tmp = path.join(os.tmpdir(), `enabled-apps-${serial.replace(/[^\w.-]/g, '_')}.txt`);
     fs.writeFileSync(tmp, lines.map((l) => `${l}\n`).join(''));
     await run(['-s', serial, 'push', tmp, '/data/local/tmp/enabled-apps.txt']);
     const d = `/data/data/${INSP}`;
-    await sh(serial, `su 0 mkdir -p ${d}/files; su 0 cp /data/local/tmp/enabled-apps.txt ${ALLOW}; su 0 chown ${uid}:${uid} ${d}/files ${ALLOW}; su 0 restorecon -R ${d}/files`, run);
+    await sh(serial, `su -c 'mkdir -p ${d}/files; cp /data/local/tmp/enabled-apps.txt ${ALLOW}; chown ${uid}:${uid} ${d}/files ${ALLOW}; restorecon -R ${d}/files'`, run);
   }
   return (await read()).map((l) => l.trim()).includes(pkg);
 }

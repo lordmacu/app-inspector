@@ -168,7 +168,7 @@ export async function query(line, { serial = process.env.ANDROID_SERIAL, body, t
 }
 
 /** uid de un paquete como lo ve `adb shell` (sirve sin root, a diferencia de stat en /data/data). */
-async function packageUid(serial, pkg) {
+export async function packageUid(serial, pkg) {
   let lastErr;
   for (const cmd of [['cmd', 'package'], ['pm']]) {
     try {
