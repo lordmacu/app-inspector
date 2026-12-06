@@ -1172,19 +1172,19 @@ test('inspector_capture ops: una operación grande pero divisible conserva los p
   } finally { delete srv.dyn; }
 });
 
-test('inspector_capture ops: una op al límite no se pierde al subir moreSteps (barrido de tamaños)', async () => {
+test('inspector_capture ops: la primera página compactada queda justo en 24 KiB y subir moreSteps no la deja sobredimensionada', async () => {
   const c = await connect();
-  let pad = 0;
+  // 94 pasos con sig de 500 B (sobreviven al recorte de maxText=512): con recomputed:'n/a' compact() deja 47 pasos en EXACTAMENTE 24576 B con moreSteps 9;
+  // moreSteps pasa a 56 (un dígito más) y sin ajustar el handler tendría que volver a compactar y perder la op
   srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
-    ops: [{ id: 5, endId: 9, class: 'x.Y', open: false, moreSteps: 9, steps: Array.from({ length: 50 }, (_, i) => ({ id: 5 + i, sig: 'x'.repeat(600 + pad) })) }] });
+    ops: [{ id: 5, endId: 9, class: 'x.Y' + 'c'.repeat(25), open: false, moreSteps: 9, steps: Array.from({ length: 94 }, (_, i) => ({ id: 5 + i, sig: 'x'.repeat(500) })) }] });
   try {
-    for (pad = 0; pad < 60; pad++) {
-      const t = text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } }));
-      const r = JSON.parse(t);
-      assert.ok(Buffer.byteLength(t) <= 24 * 1024, `pad ${pad}`);
-      assert.equal(r.ops.length, 1, `pad ${pad}`); assert.equal(r.scannedTo, 77, `pad ${pad}`); assert.equal(r.next, 77, `pad ${pad}`);
-      assert.equal(r.ops[0].moreSteps, 9 + 50 - r.ops[0].steps.length, `pad ${pad}`);
-    }
+    const t = text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } }));
+    const r = JSON.parse(t);
+    assert.ok(Buffer.byteLength(t) <= 24 * 1024, String(Buffer.byteLength(t)));
+    assert.equal(r.ops.length, 1); assert.equal(r.next, 77); assert.equal(r.scannedTo, 77);
+    assert.ok(r.ops[0].steps.length > 0 && r.ops[0].steps.length <= 47, String(r.ops[0].steps.length));
+    assert.equal(r.ops[0].moreSteps, 9 + 94 - r.ops[0].steps.length);
   } finally { delete srv.dyn; }
 });
 
