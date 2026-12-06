@@ -35,18 +35,22 @@ class QueryHandlersCaptureTest {
     private val sid = store.openSession("1", 1, 1)
 
     private val classCalls = ArrayList<Triple<String, Int, Int>>()
+    private val classModes = ArrayList<Int>()
+    private var stateOnAdd = 0
     private var classList = AgentMessage.ClassList(0, false, 0, 0, emptyList())
     private var pager: ((Int) -> AgentMessage.ClassList)? = null  // si está, responde por `from`
+
+    private var hookRows = listOf(CaptureHookCounts(1, "cap.Sesion.iniciar", 4, 2))
 
     private val host = object : QueryHandlers.CaptureHost {
         override fun configs(pkg: String) = saved.toList()
         override fun save(pkg: String, list: List<CaptureConfig>): Int { saved.clear(); saved.addAll(list); return 0 }
         override fun live(pkg: String) = live
         override fun mapping(pkg: String, sessionId: Long): Deobfuscator? = null
-        override fun hookCounts(pkg: String, sessionId: Long) = listOf(CaptureHookCounts(1, "cap.Sesion.iniciar", 4, 2))
+        override fun hookCounts(pkg: String, sessionId: Long) = hookRows
         override fun addCapture(pkg: String, cfg: CaptureConfig): Boolean {
             added += cfg
-            if (accept) live = live!!.copy(captures = live!!.captures + (cfg.hookName() to CaptureLive(0)))
+            if (accept) live = live!!.copy(captures = live!!.captures + (cfg.hookName() to CaptureLive(stateOnAdd)))
             return accept
         }
     }
@@ -54,7 +58,7 @@ class QueryHandlersCaptureTest {
     private val handlers = object : QueryHandlers(ctx, snapshotter = { null }) {
         override fun captureHost() = host
         override fun captureRepo(pkg: String, session: Long?) = CaptureRepo(store, sid, NameResolver.Raw) to sid
-        override fun classesPage(pkg: String, returns: String, from: Int, max: Int): AgentMessage.ClassList { classCalls += Triple(returns, from, max); return pager?.invoke(from) ?: classList }
+        override fun classesPage(pkg: String, mode: Int, query: String, from: Int, max: Int): AgentMessage.ClassList { classCalls += Triple(query, from, max); classModes += mode; return pager?.invoke(from) ?: classList }
     }
 
     private fun run(line: String) = handlers.memory(QueryProtocol.parse(line) as QueryRequest.MemoryQuery).toString(Charsets.UTF_8)
@@ -110,6 +114,19 @@ class QueryHandlersCaptureTest {
         assertEquals(1, JSONObject(run("captures com.x --method com.x.Sesion.iniciar --text tk-2 --limit 1")).getInt("count"))
         assertEquals(1, JSONObject(run("captures com.x --text tk- --method com.x.Otra.m")).getInt("count"))
         assertEquals(3, JSONObject(run("captures com.x")).getInt("count"))
+    }
+
+    @Test fun capturesMethodFindsOrphanHooksAndNoMatchIsEmpty() {
+        hookRows = listOf(CaptureHookCounts(1, "capp.a.b_0f0f0f", 0, 0), CaptureHookCounts(2, "cap.Otra.m", 0, 0))
+        store.appendBatch(sid, listOf(
+            CaptureStoreTest.def(1, "capp.a.b_0f0f0f"), CaptureStoreTest.def(2, "cap.Otra.m"),
+            CaptureStoreTest.hook(1, CaptureStoreTest.copy("tk-1"), id = 1), CaptureStoreTest.hook(2, CaptureStoreTest.copy("tk-2"), id = 2),
+        ))
+        assertEquals(1, JSONObject(run("captures com.x --method b")).getInt("count"))          // solo el método, gancho capp. sin config
+        assertEquals(1, JSONObject(run("captures com.x --method capp.a.b_0f0f0f")).getInt("count"))  // nombre pegado de las filas
+        assertEquals(0, JSONObject(run("captures com.x --method nada")).getInt("count"))        // sin match: 0 filas, no todas
+        saved += CaptureConfig("com.x.Otra", "m")                                               // la config exacta tiene prioridad
+        assertEquals(1, JSONObject(run("captures com.x --method com.x.Otra.m")).getInt("count"))
     }
 
     @Test fun captureGetUnknownIdAndClosedSession() {
@@ -225,5 +242,54 @@ class QueryHandlersCaptureTest {
         ))
         assertEquals(1, JSONObject(run("capture com.x --returns [B --in-app --from 3 --max 20")).getInt("matched"))
         assertEquals(Triple("[B", 3, 20), classCalls.single())
+    }
+
+    @Test fun declaresDryRunKeepsNoArgMethodsAndReportsNatives() {
+        classList = AgentMessage.ClassList(0, false, 1, 1, listOf(
+            ClassInfo("Lc/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("run", "()V"), ClassMember("run", "(I)V"))),
+        ), 3)
+        val j = JSONObject(run("capture com.x --declares run --in-app"))
+        assertEquals(2, j.getInt("matched")); assertEquals(2, j.getJSONArray("methods").length())  // el () se conserva
+        assertEquals(3, j.getInt("nativeSkipped"))
+        assertEquals(listOf(3), classModes); assertEquals(Triple("run", 0, 500), classCalls.single())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun declaresArmOver64RejectsAndReplacesReturnsSet() {
+        liveOn()
+        classList = pageOf(65)
+        assertTrue(err("capture com.x --declares m --in-app --arm").contains("64"))
+        assertTrue(saved.isEmpty() && added.isEmpty())
+        classList = pageOf(2)
+        run("capture com.x --returns [B --in-app --arm")
+        assertEquals(2, saved.size)
+        classList = AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("Lz/q;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("m", "()V")))), 1)
+        val j = JSONObject(run("capture com.x --declares m --in-app --arm"))
+        assertEquals(2, j.getInt("replaced")); assertEquals(1, j.getInt("nativeSkipped"))  // un solo conjunto de predicado
+        assertEquals("z.q", saved.single().realClass); assertEquals("()V", saved.single().realSig); assertTrue(saved.single().predicate)
+    }
+
+    @Test fun captureNotAvailableSuggestsCandidates() {
+        liveOn(); stateOnAdd = 2
+        classList = AgentMessage.ClassList(0, false, 1, 1, listOf(ClassInfo("Ldos/a;", "Ljava/lang/Object;", emptyList(), listOf(ClassMember("mk", "(Ljava/lang/String;)J")))))
+        val j = JSONObject(run("capture com.x uno.a.mk"))
+        assertEquals("no disponible", j.getString("state"))
+        val c = j.getJSONArray("candidates").getJSONObject(0)
+        assertEquals("dos.a", c.getString("class")); assertEquals("(Ljava/lang/String;)J", c.getString("sig"))
+        assertTrue(j.getString("hint").contains("capture --declares mk --in-app"))
+        assertEquals(listOf(3), classModes); assertEquals(Triple("mk", 0, 20), classCalls.single())
+    }
+
+    @Test fun captureNotAvailableWithoutCandidatesSaysNative() {
+        liveOn(); stateOnAdd = 2
+        val j = JSONObject(run("capture com.x uno.a.mk"))
+        assertEquals(0, j.getJSONArray("candidates").length())
+        assertTrue(j.getString("hint").contains("native_hook"))
+    }
+
+    @Test fun captureInstalledHasNoCandidates() {
+        liveOn()
+        assertFalse(JSONObject(run("capture com.x uno.a.mk")).has("candidates"))
+        assertTrue(classCalls.isEmpty())
     }
 }

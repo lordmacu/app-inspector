@@ -470,7 +470,7 @@ En `capture-get` cada `byte[]` de una copia sale **entero** como `{bytes:"<base6
 Lista las capturas hechas.
 
 ```
-captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id]
+captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id]   # --method: Clase.método, solo el método, o el nombre de gancho de una fila (cap.Foo.m_ab12cd / capp.…); sin coincidencia = 0 filas
 ```
 - `--session id|live`: sesión (por defecto la viva).
 - `--method m`: solo ese método.
@@ -535,7 +535,9 @@ Leer y buscar en la memoria de cualquier `.so` del proceso (solo lectura). Detal
 modules <pkg>                                              # .so cargados: name, base, size, path
 native-read <pkg> <módulo+0xOFF | 0xADDR> <len>            # leer bytes (len 1..65536)
 native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC (= scannedTo previo)]   # buscar hex/texto (1..256 B)
-classes <pkg> --assignable-to <clase|interfaz> [--in-app] [--from n] [--max n]   # clases cargadas asignables (subclases transitivas, sin la propia); alternativas excluyentes: --implements <interfaz> | --returns <retorno JNI>
+classes <pkg> --assignable-to <clase|interfaz> [--in-app] [--from n] [--max n]   # clases cargadas asignables (subclases transitivas, sin la propia); alternativas excluyentes: --implements <interfaz> | --returns <retorno JNI> | --declares <método>
+classes <pkg> --declares <método> [--in-app] [--from n] [--max n]   # qué clases declaran ese método (nombre exacto, sin clase; con 0 argumentos también; sin <init>); un nativo no se arma por breakpoint: se cuenta en nativeSkipped (usa native-hook)
+capture <pkg> --declares <método> --in-app [--arm] [--from n] [--max n]   # dry-run / arma ese método en todas las clases de la app que lo declaran (tope 64, firma exacta); comparte conjunto con --returns (armar uno reemplaza al otro)
 ```
 
 En `native-read` y `native-find --module`, el `<módulo>` es el basename (`libfoo.so`) o una **ruta parcial con `/`** (`conscrypt/lib64/libcrypto.so`) para desambiguar dos del mismo nombre; con `/` casa por sufijo de la ruta completa (que ves en `modules`).

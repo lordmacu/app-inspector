@@ -57,8 +57,8 @@ sealed interface QueryRequest {
     data class NativeRead(val pkg: String, val spec: String, val len: Int) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
     data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0) : MemoryQuery
-    /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
-    data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int, val assignableTo: String? = null) : MemoryQuery
+    /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz), [declares] (nombre de método exacto) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
+    data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int, val assignableTo: String? = null, val declares: String? = null) : MemoryQuery
     /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
     data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String, val hw: Boolean = false, val all: Boolean = false) : MemoryQuery
     /** [id] = ranura 0..7, o -1 = todos. */
@@ -72,8 +72,8 @@ sealed interface QueryRequest {
         val pkg: String, val cls: String, val method: String, val sig: String?, val depth: Int,
         val copyThis: Boolean, val copyArgs: Boolean, val copyRet: Boolean, val rate: Int?, val off: Boolean,
     ) : MemoryQuery
-    /** Captura por predicado: métodos de clases de la app que devuelven [returns] (descriptor JNI). Sin [arm] solo lista (dry-run). */
-    data class CapturePredicate(val pkg: String, val returns: String, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int) : MemoryQuery
+    /** Captura por predicado: métodos de clases de la app que devuelven [returns] (descriptor JNI) o se llaman [declares] (uno solo). Sin [arm] solo lista (dry-run). */
+    data class CapturePredicate(val pkg: String, val returns: String?, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int, val declares: String? = null) : MemoryQuery
     /** Sin [text]: ascendente desde [after]; con [text]: más nuevas primero, página siguiente con [before]. */
     data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long, val before: Long = Long.MAX_VALUE) : MemoryQuery
     data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
@@ -179,6 +179,7 @@ object QueryProtocol {
     // El módulo acepta nombre de archivo (libcrypto.so) o una ruta parcial con `/` (conscrypt/lib64/libcrypto.so): el agente
     // casa por basename si no trae `/`, o por sufijo de la ruta completa si lo trae (moduleMatches), estable entre arranques.
     private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
+    private val METHOD_NAME = Regex("^[A-Za-z0-9_$]{1,128}$")
     private val JNI_RET = Regex("^\\[*([BCDFIJSZ]|L[^;\\s]+;)$")
     private val ADDR_HEX = Regex("^0x[0-9a-fA-F]{1,16}$")
     private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+/-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
@@ -296,14 +297,15 @@ object QueryProtocol {
             }
         }
         // classes <pkg> (--implements <interfaz> | --returns <retorno JNI, p. ej. [B>) [--in-app] [--from n] [--max n]
-        "classes" -> opts(p, 2, setOf("--implements", "--returns", "--assignable-to", "--from", "--max"), setOf("--in-app"))?.let { o ->
-            val impl = o["--implements"]; val ret = o["--returns"]; val asg = o["--assignable-to"]
+        "classes" -> opts(p, 2, setOf("--implements", "--returns", "--assignable-to", "--declares", "--from", "--max"), setOf("--in-app"))?.let { o ->
+            val impl = o["--implements"]; val ret = o["--returns"]; val asg = o["--assignable-to"]; val dec = o["--declares"]
             val from = num(o["--from"], 0, 0, 1_000_000)
             val max = num(o["--max"], 200, 1, 500)
             when {
                 from == null || max == null -> null
-                listOfNotNull(impl, ret, asg).size != 1 -> QueryRequest.Invalid("Da exactamente uno: --implements <interfaz>, --assignable-to <clase o interfaz> o --returns <retorno JNI, p. ej. [B>")
-                else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max, asg)
+                listOfNotNull(impl, ret, asg, dec).size != 1 -> QueryRequest.Invalid("Da exactamente uno: --implements <interfaz>, --assignable-to <clase o interfaz>, --declares <método> o --returns <retorno JNI, p. ej. [B>")
+                dec != null && !METHOD_NAME.matches(dec) -> QueryRequest.Invalid("--declares es un nombre de método exacto (letras, dígitos, _ y $; sin '.', ';' ni <init>)")
+                else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max, asg, dec)
             }
         }
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
@@ -353,15 +355,17 @@ object QueryProtocol {
                 else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max, after)
             }
         }
-        "capture" -> if (p.getOrNull(2)?.startsWith("--") == true) opts(p, 2, setOf("--returns", "--from", "--max"), setOf("--in-app", "--arm"))?.let { o ->
+        "capture" -> if (p.getOrNull(2)?.startsWith("--") == true) opts(p, 2, setOf("--returns", "--declares", "--from", "--max"), setOf("--in-app", "--arm"))?.let { o ->
                 val from = num(o["--from"], 0, 0, 1_000_000)
                 val max = num(o["--max"], 500, 1, 500)
                 when {
                     from == null || max == null -> null
                     o["--returns"]?.let { !JNI_RET.matches(it) } == true -> QueryRequest.Invalid("--returns debe ser un descriptor JNI (p. ej. [B, Ljava/lang/String;)")
-                    o["--returns"] == null -> QueryRequest.Invalid("Da --returns <retorno JNI, p. ej. [B> --in-app")
-                    "--in-app" !in o -> QueryRequest.Invalid("--returns exige --in-app (sin acotar a la app, el resultado es inmanejable)")
-                    else -> QueryRequest.CapturePredicate(pkg, o["--returns"]!!, true, "--arm" in o, from, max)
+                    o["--returns"] != null && o["--declares"] != null -> QueryRequest.Invalid("Da solo uno: --returns o --declares")
+                    o["--declares"]?.let { !METHOD_NAME.matches(it) } == true -> QueryRequest.Invalid("--declares es un nombre de método exacto (letras, dígitos, _ y $; sin '.', ';' ni <init>)")
+                    o["--returns"] == null && o["--declares"] == null -> QueryRequest.Invalid("Da --returns <retorno JNI, p. ej. [B> o --declares <método>, con --in-app")
+                    "--in-app" !in o -> QueryRequest.Invalid("--returns/--declares exigen --in-app (sin acotar a la app, el resultado es inmanejable)")
+                    else -> QueryRequest.CapturePredicate(pkg, o["--returns"], true, "--arm" in o, from, max, o["--declares"])
                 }
             }
         else if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null

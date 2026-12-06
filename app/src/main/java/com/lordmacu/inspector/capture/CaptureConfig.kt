@@ -31,7 +31,7 @@ data class CaptureConfig(
      * sufijo corto (hash de clase+método+firma) para no pisar a otra sobrecarga; [CapturePlanner.planAll] lo hace único entre varias.
      */
     fun hookName(): String {
-        val base = (if (predicate) PREDICATE_PREFIX else "cap.") + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
+        val base = (if (predicate) PREDICATE_PREFIX else "cap.") + san(realClass.substringAfterLast('.') + "." + realMethod)
         return if (realSig == null) base else base + "_" + shortHash(key)
     }
 
@@ -50,6 +50,20 @@ data class CaptureConfig(
     companion object {
         /** Prefijo del nombre de gancho de las capturas de predicado (ruling R2: agente y Kotlin las reconocen por él). */
         const val PREDICATE_PREFIX = "capp."
+        private fun san(s: String) = s.replace(Regex("[^A-Za-z0-9_.]"), "_")
+        private val SUFFIX = Regex("_[0-9a-f]{6}$")
+
+        /** ¿El gancho [hook] (`cap.`/`capp.` + corta.método[_hash]) corresponde a [query] (nombre de gancho, `Clase.método` o solo método)? */
+        fun hookMatches(hook: String, query: String): Boolean {
+            if (query.startsWith("cap.") || query.startsWith("capp.")) return hook == query || hook.startsWith(query + "_")
+            val body = hook.removePrefix(PREDICATE_PREFIX).removePrefix("cap.")
+            if ('.' in query) {
+                val want = san(query.substringBeforeLast('.').substringAfterLast('.') + "." + query.substringAfterLast('.'))
+                return body == want || body.replace(SUFFIX, "") == want
+            }
+            return body.substringAfter('.').replace(SUFFIX, "") == san(query)
+        }
+
         fun shortHash(s: String): String = Integer.toHexString(s.hashCode()).padStart(8, '0').take(6)
     }
 }
