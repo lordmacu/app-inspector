@@ -1,0 +1,47 @@
+---
+name: analizar-apk
+description: Analizar dinámicamente un APK con App Inspector de punta a punta. Úsala cuando el usuario diga "analiza este APK <ruta>", "analiza el apk en <ruta>", o pida instalar + inspeccionar un .apk a fondo. Instala el APK si falta, lo habilita, lo lanza con traza y corre una batería de análisis (pasiva o activa) apoyándose en el subagente inspector-experto.
+---
+
+# Analizar un APK de punta a punta
+
+Objetivo: dado `analiza este APK <ruta>`, dejar la app corriendo bajo el inspector y producir un informe de qué hace (pantallas, red, clases/crypto interesantes, estado), sin que el usuario mueva un dedo salvo las 2 decisiones de abajo.
+
+## 0. Preflight (antes de nada)
+Comprueba las herramientas del PC:
+- **adb**: `where adb` o `<ANDROID_HOME|%LOCALAPPDATA%\Android\Sdk>\platform-tools\adb.exe`. Si NO está, DILO y **ofrece instalarlo** (`winget install --id Google.PlatformTools` en Windows, confírmalo con el usuario; o guía la descarga de platform-tools). **Espera OK; no sigas sin adb.**
+- **aapt2** (para sacar el pkg del APK): `<sdk>\build-tools\<más nueva>\aapt2.exe`. Si falta, ofrece instalar build-tools del SDK, o pide al usuario el nombre del paquete para seguir sin aapt.
+- Verifica que la ruta del APK existe y termina en `.apk`.
+
+## 1. Pregunta en qué dispositivo (siempre)
+`inspector_device {action:"list"}` → muéstrale los dispositivos (serial, modelo, emulador/físico) y **pregúntale en cuál correr** (no asumas; en el Redmi físico hay límites de JVMTI, el emulador es más completo). Aplica con `inspector_device {action:"use", serial}`.
+
+## 2. Pregunta pasivo o activo (siempre, antes de lanzar)
+Pregunta al usuario si este primer análisis es:
+- **Pasivo**: lanza + observa lo que la app hace sola (solo lectura + capturas crypto). No toca la UI ni enciende "intervenir". Seguro.
+- **Activo**: además ejercita la app (enciende "intervenir", toca/escribe/scroll por las pantallas) para disparar más flujos. Más cobertura, muta el dispositivo.
+
+## 3. Arranca
+`inspector_analyze {apkPath:"<ruta>"}` → instala si falta, **habilita**, lanza con traza y **provisiona el subagente inspector-experto**. Guarda `{pkg, installed, enabled, sessionId, pid}`. Si devuelve `not-enabled` tras sus reintentos, díselo al usuario (puede faltar que el servicio del Inspector sincronice; reintenta o pídele habilitar en la burbuja).
+
+## 4. Apóyate en el experto
+Cuando dudes qué tool/flag usar para un paso, **pregúntale al subagente `inspector-experto`** (SendMessage), no adivines. Él no conoce el app, solo el inspector.
+
+## 5. Batería de análisis
+Corre estos pasos; para los flags exactos, consulta inspector-experto o `inspector_help`. Pagina (`after=next`) y no vuelques respuestas enormes al chat.
+
+**Pasiva (siempre):**
+- Pantalla: `inspector_screen`, `inspector_ui_tree`, `inspector_screenshot`.
+- Ejecución: `inspector_trace` (unos segundos de arranque), `inspector_network` (endpoints).
+- Clases interesantes (ofuscado incluido): `inspector_classes` con `implements okhttp3.Interceptor`, `annotated retrofit2.http.` (inApp), y `declares` de nombres sospechosos; `inspector_heap_find` de las clave.
+- Crypto: arma `inspector_capture set` de `javax.crypto.Mac`(init/update/doFinal) y `java.security.MessageDigest.digest` (depth 2; NO exige intervenir), deja correr, y lee con `inspector_capture {action:"ops"}` (agrupa init→doFinal y recomputa HMAC/digest).
+- `inspector_prefs` (SharedPreferences) y, si hay packer, `inspector_dex_dump {list:true}`.
+
+**Activa (si lo eligió):** además
+- `inspector_permission {permission:"intervene", on:true}` (y `call` si vas a llamar métodos).
+- `inspector_state {action:"frameworks", on:true}` + `watch` de campos/returns clave para ver cómo cambian.
+- Recorre pantallas: `inspector_ui_tree` → `inspector_tap`/`inspector_swipe`/`inspector_input` para disparar login/listas/detalle; re-observa (trace/network/capture) tras cada acción.
+- Al terminar: `inspector_undo_all` para dejar la app limpia.
+
+## 6. Informe
+Resume en markdown en el chat: pkg + versión, dispositivo, pantallas vistas (+rutas de screenshots), endpoints de red, clases/anotaciones interesantes (interceptores, Retrofit, firmadores), operaciones crypto capturadas (algoritmo, si se recomputó clave/HMAC), hallazgos de heap/prefs, y qué quedó sin cubrir. Si es muy largo, ofrece volcarlo a un doc.
