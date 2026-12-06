@@ -48,12 +48,23 @@ bool isScanSelfHit(uint64_t a, const void* pat, const void* buf, size_t n) {
   return a == reinterpret_cast<uintptr_t>(pat) || (a >= sb && a < sb + n);
 }
 
-void writeNativeHits(WireWriter& w, uint32_t reqId, bool truncated, uint64_t scanned, const std::vector<NativeHit>& h) {
+std::vector<AddrRange> clipRegions(const std::vector<AddrRange>& regions, uint64_t from, uint64_t to, uint64_t after) {
+  std::vector<AddrRange> out;
+  const uint64_t lo0 = std::max(from, after), hi0 = to ? to : UINT64_MAX;
+  for (const AddrRange& r : regions) {
+    uint64_t lo = std::max(r.lo, lo0), hi = std::min(r.hi, hi0);
+    if (hi > lo) out.push_back({lo, hi});
+  }
+  return out;
+}
+
+void writeNativeHits(WireWriter& w, uint32_t reqId, bool truncated, uint64_t scanned, const std::vector<NativeHit>& h, uint64_t scannedTo) {
   w.begin(MSG_NATIVE_HITS); w.u32(reqId); w.u8(truncated ? 1 : 0); w.u64(scanned); w.u16(static_cast<uint16_t>(h.size()));
   for (const NativeHit& x : h) {
     w.u64(x.addr); w.u8(x.patOff); w.u8(static_cast<uint8_t>(x.ctx.size()));
     for (uint8_t b : x.ctx) w.u8(b);
   }
+  w.u64(scannedTo);
   w.end();
 }
 

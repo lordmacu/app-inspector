@@ -32,7 +32,11 @@ struct NativeHit {
   std::vector<uint8_t> ctx;  // bytes alrededor del hit (hasta 16 antes y despues)
 };
 constexpr uint32_t kNativeFindMaxHits = 200;
-void writeNativeHits(WireWriter&, uint32_t reqId, bool truncated, uint64_t scanned, const std::vector<NativeHit>&);
+// Cola u64 scannedTo = direccion desde donde reanudar (un decodificador viejo ignora los bytes de sobra).
+void writeNativeHits(WireWriter&, uint32_t reqId, bool truncated, uint64_t scanned, const std::vector<NativeHit>&, uint64_t scannedTo = 0);
+struct AddrRange { uint64_t lo, hi; };
+// Recorta regiones (ordenadas) a [max(from,after), to); to == 0 = sin tope. Descarta las que quedan vacias.
+std::vector<AddrRange> clipRegions(const std::vector<AddrRange>& regions, uint64_t from, uint64_t to, uint64_t after);
 
 // Tramas completas MSG_MODULES / MSG_NATIVE_BYTES. La lista se corta para caber en maxFrame.
 void writeModules(WireWriter&, uint32_t reqId, const std::vector<NativeModule>&, size_t maxFrame);

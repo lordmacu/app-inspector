@@ -9,7 +9,7 @@ class CaptureConfigTest {
 
     @Test fun defaultLineGolden() {
         assertEquals(
-            "Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|cap.Sesion.iniciar|this*3,args*3|ret*3|nodos=128,campos=64,elems=32,bytes=16384,ms=2,porSeg=1000,rafaga=1000",
+            "Lcom/lordmacu/fixture/mem/Sesion;|iniciar|*|capture|${base.hookName()}|this*3,args*3|ret*3|nodos=128,campos=64,elems=32,bytes=16384,ms=2,porSeg=1000,rafaga=1000",
             base.defaultLine(),
         )
     }
@@ -17,6 +17,13 @@ class CaptureConfigTest {
     @Test fun offAddsOff() {
         assertTrue(base.copy(on = false).defaultLine().endsWith(",rafaga=1000,off"))
         assertFalse(base.defaultLine().contains("off"))
+    }
+
+    @Test fun noStackAddsNostackOption() {
+        assertTrue(base.copy(stack = false).defaultLine().endsWith(",rafaga=1000,nostack"))
+        assertTrue(base.copy(stack = false, on = false).defaultLine().endsWith(",off,nostack"))
+        assertFalse(base.defaultLine().contains("nostack"))
+        assertTrue(HookLine.isValid(base.copy(stack = false).defaultLine()))
     }
 
     @Test fun noStepsRejectedInSpanish() {
@@ -29,4 +36,5 @@ class CaptureConfigTest {
         assertEquals(listOf(8, 1, 1000, 1024, 1, 20), listOf(c.depth, c.perSec, c.burst, c.nodes, c.bytes, c.ms))
         assertTrue(HookLine.isValid(base.copy(depth = 0, ms = 0, nodes = 0).defaultLine()))
     }
+
 }

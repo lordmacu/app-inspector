@@ -47,16 +47,24 @@ object Commands {
         return mem(0x9A, reqId, le(12) { putLong(addr); putInt(len) })
     }
 
-    /** NATIVE_FIND (0x9B): busca [pattern] (1..256 bytes) en las regiones legibles; [module] null = todo el proceso; [max] 1..200. */
-    fun nativeFind(reqId: Int, pattern: ByteArray, module: String?, max: Int): ByteArray {
+    /** NATIVE_FIND (0x9B): busca [pattern] (1..256 bytes) en las regiones legibles; [module] null = todo el proceso; [max] 1..200; [from]/[to] acotan el escaneo a [from,to) y [after] reanuda (usa el scannedTo previo). */
+    fun nativeFind(reqId: Int, pattern: ByteArray, module: String?, max: Int, from: Long = 0, to: Long = 0, after: Long = 0): ByteArray {
         require(pattern.size in 1..256) { "patrón de ${pattern.size} bytes: debe tener 1 a 256" }
         require(max in 1..200) { "max fuera de rango: $max" }
-        return mem(0x9B, reqId, le(2) { putShort(max.toShort()) } + str(module ?: "") + le(2) { putShort(pattern.size.toShort()) } + pattern)
+        return mem(0x9B, reqId, le(2) { putShort(max.toShort()) } + str(module ?: "") + le(2) { putShort(pattern.size.toShort()) } + pattern +
+            // cola opcional (agente viejo = sin ella): u64 from, to, after; 0 = sin límite / sin cursor
+            if (from == 0L && to == 0L && after == 0L) ByteArray(0) else le(24) { putLong(from); putLong(to); putLong(after) })
     }
 
-    /** CLASSES (0xA4): enumera clases por interfaz ([mode] 0, [query] = nombre con puntos) o por retorno JNI ([mode] 1, [query] p. ej. "[B"); [inApp] limita al classloader de la app; [from] índice de paginación; [limit] 1..500. */
+    /** DEX_SCAN (0xA5): busca dex en memoria; [max] 1..64; [all] incluye lo file-backed del sistema/apk; [from]/[to] acotan el rango (to 0 = sin límite). */
+    fun dexScan(reqId: Int, max: Int, all: Boolean, from: Long, to: Long): ByteArray {
+        require(max in 1..64) { "max fuera de rango: $max" }
+        return mem(0xA5, reqId, le(2) { putShort(max.toShort()) } + byteArrayOf(if (all) 1 else 0) + le(16) { putLong(from); putLong(to) })
+    }
+
+    /** CLASSES (0xA4): enumera clases por interfaz ([mode] 0, [query] = nombre con puntos) por retorno JNI ([mode] 1, [query] p. ej. "[B") o por clase/interfaz asignable ([mode] 2, nombre con puntos) o por método declarado ([mode] 3, nombre exacto); [inApp] limita al classloader de la app; [from] índice de paginación; [limit] 1..500. */
     fun classes(reqId: Int, mode: Int, query: String, inApp: Boolean, from: Int, limit: Int): ByteArray {
-        require(mode in 0..1) { "mode fuera de rango: $mode" }
+        require(mode in 0..4) { "mode fuera de rango: $mode" }
         require(from >= 0) { "from negativo: $from" }
         require(limit in 1..500) { "limit fuera de rango: $limit" }
         return mem(0xA4, reqId, byteArrayOf(mode.toByte(), if (inApp) 1 else 0) + le(4) { putInt(from) } + le(2) { putShort(limit.toShort()) } + str(query))
@@ -211,10 +219,10 @@ object Commands {
     /** CALL: [timeoutMs] se recorta a 0..60000 (0 = el del agente). [handle] = receptor (0 si [static]). */
     fun call(
         reqId: Int, onMain: Boolean, static: Boolean, classSig: String, method: String, sig: String, handle: Long, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false,
     ): ByteArray {
         require(args.size <= MAX_CALL_ARGS) { "demasiados argumentos: ${args.size}" }
-        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0) or (if (pin) 8 else 0)
+        val flags = (if (onMain) 1 else 0) or (if (static) 2 else 0) or (if (newInst) 4 else 0) or (if (pin) 8 else 0) or (if (observe) 16 else 0)
         val vals = ByteArrayOutputStream().also { o -> args.forEach { InputValueCodec.encode(it, o) } }.toByteArray()
         return api(0x97, reqId, byteArrayOf(flags.toByte()) + apiStr(classSig) + apiStr(method) + apiStr(sig) +
             le(12) { putLong(handle); putInt(timeoutMs.coerceIn(0, MAX_CALL_TIMEOUT_MS)) } + byteArrayOf(args.size.toByte()) + vals)

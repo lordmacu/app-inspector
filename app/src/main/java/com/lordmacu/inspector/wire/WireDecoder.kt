@@ -98,12 +98,20 @@ object WireDecoder {
                 0x19 -> AgentMessage.NativeBytes(b.int, b.long, ByteArray(b.int.also { if (it < 0 || it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
                 0x1A -> AgentMessage.NativeHits(b.int, u8(b) != 0, b.long, list(b) {
                     NativeHit(b.long, u8(b), ByteArray(u8(b).also { if (it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
-                })
+                }, if (b.remaining() >= 8) b.long else 0L)
                 0x1B -> AgentMessage.NativeHookList(b.int, list(b) { NativeHook(u16(b), b.long, str(b), str(b), b.long) })
                 0x1C -> AgentMessage.HandleBytes(b.int, u8(b), b.long, u32(b), ByteArray(b.int.also { if (it < 0 || it > b.remaining()) throw ProtocolException("largo inválido: $it") }).also { b.get(it) })
-                0x1D -> AgentMessage.ClassList(b.int, u8(b) != 0, u32(b).toInt(), u32(b).toInt(), list(b) {
-                    ClassInfo(str(b), str(b), list(b) { str(b) }, list(b) { ClassMember(str(b), str(b)) })
-                })
+                0x1D -> {
+                    val reqId = b.int; val trunc = u8(b) != 0; val total = u32(b).toInt(); val scanned = u32(b).toInt()
+                    val cls = list(b) { ClassInfo(str(b), str(b), list(b) { str(b) }, list(b) { ClassMember(str(b), str(b)) }) }
+                    // dos colas opcionales y excluyentes por modo: modo 3 = u32 nativeSkipped (exactamente 4 bytes); modo 4 = u16 nAnn + registros (2 bytes si 0, >=13 si hay). 4 bytes nunca es cola de modo 4, así que el tamaño las distingue sin saber el modo.
+                    when {
+                        b.remaining() == 4 -> AgentMessage.ClassList(reqId, trunc, total, scanned, cls, nativeSkipped = u32(b).toInt())
+                        b.remaining() >= 2 -> AgentMessage.ClassList(reqId, trunc, total, scanned, cls, annotations = list(b) { ClassAnn(u16(b), u8(b), str(b), str(b)) })
+                        else -> AgentMessage.ClassList(reqId, trunc, total, scanned, cls)
+                    }
+                }
+                0x1E -> AgentMessage.DexHits(b.int, u8(b) != 0, b.long, b.long, list(b) { DexHit(b.long, u32(b), u8(b), u8(b), str(b)) })
                 // Mensaje nuevo de un agente más reciente: se conserva crudo para que el grabador lo salte y lo cuente.
                 else -> AgentMessage.Unknown(type, typeAndPayload.copyOfRange(1, typeAndPayload.size))
             }

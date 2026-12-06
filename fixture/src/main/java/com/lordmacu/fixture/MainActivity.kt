@@ -41,6 +41,8 @@ class MainActivity : Activity() {
             lastIntentKey = key
         }
         if (sc == "api") { com.lordmacu.fixture.api.ApiScenario.run(); return }
+        if (sc == "crypto-ops") { Thread({ com.lordmacu.fixture.crypto.CryptoScenario.run { Log.i("fixture", it) } }, "fx-crypto").start(); return }
+        if (sc == "firma") { com.lordmacu.fixture.firma.Firma.alArrancar(); return }  // tanda 2 B: digests al arrancar para capture diff; gateado para no poluir otros escenarios (p.ej. crypto-ops hookea MessageDigest.digest)
         if (sc == "analysis" || sc == "analysis-b") {
             startActivity(android.content.Intent(this, com.lordmacu.fixture.analisis.AnalisisActivity::class.java)
                 .putExtra("auto", intent.getBooleanExtra("auto", false)).putExtra("b", sc == "analysis-b"))
@@ -59,7 +61,9 @@ class MainActivity : Activity() {
         if (sc == "estado") { val n = intent.getIntExtra("n", 10_000); Thread({ com.lordmacu.fixture.estado.EstadoScenario.run(n) { Log.i("fixture", it) } }, "fx-estado").start(); return }
         if (sc == "estado-contenedores") { Thread({ com.lordmacu.fixture.estado.EstadoScenario.runContenedores { Log.i("fixture", it) } }, "fx-estado-cont").start(); return }
         if (sc == "estado-nativo") { Thread({ com.lordmacu.fixture.estado.EstadoNativo.run { Log.i("fixture", it) } }, "fx-estado-nativo").start(); return }
+        if (sc == "colision") { val n = intent.getIntExtra("n", 20); Thread({ com.lordmacu.fixture.colision.ColisionScenario.correr(n) { Log.i("fixture", it) } }, "fx-colision").start(); return }
         if (sc == "estado-retorno") { val n = intent.getIntExtra("n", 20); Thread({ com.lordmacu.fixture.estado.RetornoScenario.correr(n) { Log.i("fixture", it) } }, "fx-estado-ret").start(); return }
+        if (sc == "dexmem") { Thread({ try { com.lordmacu.fixture.dexmem.DexMemScenario.run(applicationContext) { Log.i("fixture", it) } } catch (t: Throwable) { Log.e("fixture", "dexmem-error", t) } }, "fx-dexmem").start(); return }
         if (com.lordmacu.fixture.mem.MemScenario.run(sc) { Log.i("fixture", it) }) return
         run {
             Thread {

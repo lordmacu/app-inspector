@@ -178,6 +178,12 @@ class MemoryJsonTest {
         assertEquals("9", f.getJSONObject("arr").getString("hashHex"))
     }
 
+    @Test fun capturesCarryUnverifiedHooksOnlyWhenAny() {
+        val row = com.lordmacu.inspector.capture.CaptureRow(7, 100, 1, "cap.Token.read", "()V", 1, 0, 0, 0, "")
+        assertTrue(!JSONObject(MemoryJson.captures(3, listOf(row), 50)).has("unverifiedHooks"))
+        assertEquals("cap.Token.read", JSONObject(MemoryJson.captures(3, listOf(row), 50, setOf("cap.Token.read"))).getJSONArray("unverifiedHooks").getString(0))
+    }
+
     @Test fun capturesAndCaptureGetShapes() {
         val row = com.lordmacu.inspector.capture.CaptureRow(7, 100, 1, "cap.Sesion.iniciar", "()Lcom/x/Token;", 1, 2, 0, 0, "ret=Token")
         val j = JSONObject(MemoryJson.captures(3, listOf(row), 1))
@@ -186,10 +192,16 @@ class MemoryJsonTest {
         assertEquals(1, j.getInt("count"))
         assertEquals(7, j.getLong("next"))
         assertEquals("return", j.getJSONArray("captures").getJSONObject(0).getString("phase"))
+        assertEquals(1, j.getJSONArray("captures").getJSONObject(0).getInt("tid"))
         assertTrue(JSONObject(MemoryJson.captures(3, listOf(row), 50)).isNull("next"))
         val node = CopyNode("com.x.Token", 5, null, listOf(CopyField("valor", "java.lang.String", null, WireValue.Str("tk-7f3a", false))))
         val c = com.lordmacu.inspector.capture.Capture(row, listOf(ObjCopy("ret", 0, WireValue.Obj("com.x.Token", 5), 0, listOf(node))))
         val g = JSONObject(MemoryJson.captureGet(3, c))
+        assertEquals(1, g.getInt("tid"))
         assertEquals("tk-7f3a", g.getJSONArray("copies").getJSONObject(0).getJSONObject("root").getJSONObject("fields").getString("valor"))
+        assertFalse(g.has("stack"))  // sin pila: no hay campo
+        val withStack = JSONObject(MemoryJson.captureGet(3, c.copy(stack = listOf("com.x.Repo.leerBytes(I)[B:15", "k1.e.a(I)V:-1"))))
+        assertEquals("[\"com.x.Repo.leerBytes(I)[B:15\",\"k1.e.a(I)V:-1\"]", withStack.getJSONArray("stack").toString())
+        assertEquals(1, withStack.getJSONArray("copies").length())
     }
 }

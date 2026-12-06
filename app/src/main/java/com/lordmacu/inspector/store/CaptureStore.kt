@@ -34,18 +34,34 @@ class CaptureStore(private val store: SessionStore) {
             .use { c -> if (c.moveToFirst()) raw(c, c.getBlob(11)) else null }
 
     /** `name=? OR name LIKE ?||'\_%'` por cada nombre de gancho (el sufijo `_hash` desambigua sobrecargas); vacío = sin filtro. */
-    private fun nameClause(names: List<String>): Pair<String, List<String>> {
+    private fun nameClause(names: List<String>, exact: Boolean = false): Pair<String, List<String>> {
         if (names.isEmpty()) return "" to emptyList()
-        val clause = names.joinToString(" OR ", " AND (", ")") { "name=? OR name LIKE ? ESCAPE '\\'" }
-        return clause to names.flatMap { n -> listOf(n, n.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "\\_%") }
+        // exact: nombres ya resueltos desde los ganchos instalados; sin prefijo (cap.Token.read no debe traer cap.Token.read_cached)
+        if (exact) return names.joinToString(",", " AND name IN (", ")") { "?" } to names
+        val clause = names.joinToString(" OR ", " AND (", ")") { "name=? OR name LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'" }
+        // prefijo: `_%` (sufijo legacy de sobrecarga) y `.%` (sufijo marcado actual `.h<hash>`)
+        return clause to names.flatMap { n -> val e = n.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"); listOf(n, e + "\\_%", "$e.%") }
+    }
+
+    /** Firmas (descriptor crudo) con que se grabó cada gancho de [names] (solo esos: no recorre el resto de la sesión). */
+    fun sigsByHook(sessionId: Long, names: Collection<String>): Map<String, Set<String>> {
+        if (names.isEmpty()) return emptyMap()
+        return store.readableDatabase.rawQuery("SELECT DISTINCT name, sig FROM captures WHERE session_id=? AND name IN (${names.joinToString(",") { "?" }})", (listOf("$sessionId") + names).toTypedArray()).use { c ->
+            buildMap<String, MutableSet<String>> { while (c.moveToNext()) getOrPut(c.getString(0)) { HashSet() }.add(c.getString(1)) }
+        }
     }
 
     /** Orden ascendente por id desde [afterId] (paginación hacia delante); [names] = nombres de gancho (`cap.Clase.método`). Sin copias. */
-    fun list(sessionId: Long, names: List<String> = emptyList(), afterId: Long = 0, limit: Int = 50): List<RawCapture> {
-        val (clause, nargs) = nameClause(names)
+    fun list(sessionId: Long, names: List<String> = emptyList(), afterId: Long = 0, limit: Int = 50, exact: Boolean = false): List<RawCapture> {
+        val (clause, nargs) = nameClause(names, exact)
         val args = (listOf("$sessionId", "$afterId") + nargs + "${limit.coerceIn(1, MAX_PAGE)}").toTypedArray()
         return rows("SELECT $cols FROM captures WHERE session_id=? AND id>?$clause ORDER BY id LIMIT ?", args)
     }
+
+    /** Capturas disparadas dentro del CALL observado [callId] (reqId del agente; ver [CALL_SHIFT]), ascendentes desde [afterId]; el filtro va ANTES del límite. */
+    fun listByCall(sessionId: Long, callId: Int, afterId: Long = 0, limit: Int = 50): List<RawCapture> =
+        rows("SELECT $cols FROM captures WHERE session_id=? AND id>? AND (flags >> $CALL_SHIFT)=${callId.toLong() and CALL_MASK} ORDER BY id LIMIT ?",
+            arrayOf("$sessionId", "$afterId", "${limit.coerceIn(1, MAX_PAGE)}"))
 
     /** Las [limit] capturas más nuevas (id descendente), opcionalmente de un solo gancho (incluye sobrecargas con sufijo); sin copias. */
     fun latest(sessionId: Long, name: String? = null, limit: Int = 200): List<RawCapture> {
@@ -55,9 +71,9 @@ class CaptureStore(private val store: SessionStore) {
     }
 
     /** Capturas con algún texto indexado que contenga [textLc] (ya en minúsculas), más nuevas primero; la página siguiente = [beforeId] del último id. [names] filtra en SQL (como [list]). Sin copias. */
-    fun search(sessionId: Long, textLc: String, limit: Int = MAX_SEARCH, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList()): List<RawCapture> {
+    fun search(sessionId: Long, textLc: String, limit: Int = MAX_SEARCH, beforeId: Long = Long.MAX_VALUE, names: List<String> = emptyList(), exact: Boolean = false): List<RawCapture> {
         if (textLc.isEmpty()) return emptyList()
-        val (clause, nargs) = nameClause(names)
+        val (clause, nargs) = nameClause(names, exact)
         return rows(
             "SELECT $cols FROM captures WHERE session_id=? AND id<?$clause AND id IN (SELECT capture_id FROM capture_text WHERE session_id=? AND instr(text_lc,?)>0) " +
                 "ORDER BY id DESC LIMIT ?",
@@ -149,12 +165,13 @@ class CaptureStore(private val store: SessionStore) {
             val copies = blobs.mapNotNull { decodeOrNull(it) }
             val truncated = (blobs.size - copies.size) + copies.count { it.truncated || it.flags != 0 }
             val flags = copies.fold(0) { a, c -> a or c.flags }
+            val tagged = flags.toLong() or ((m.objId and CALL_MASK) shl CALL_SHIFT)  // reqId completo de 32 bits; 0 = sin etiquetar
             val id = ++nextId
             val name = nameOf(m.hookId)
             ins.run {
                 clearBindings(); bindLong(1, sessionId); bindLong(2, id); bindLong(3, m.ts); bindLong(4, m.tid.toLong()); bindLong(5, m.hookId.toLong())
                 bindString(6, name); bindString(7, sig); bindLong(8, m.phase.toLong()); bindLong(9, omitted?.toLong() ?: 0L)
-                bindLong(10, truncated.toLong()); bindLong(11, flags.toLong()); bindString(12, summaryOf(m.ts, m.phase, name, copies, omitted?.toLong() ?: 0L, names))
+                bindLong(10, truncated.toLong()); bindLong(11, tagged); bindString(12, summaryOf(m.ts, m.phase, name, copies, omitted?.toLong() ?: 0L, names))
                 bindBlob(13, pack(blobs)); executeInsert()
             }
             for ((path, text) in CaptureIndexer.texts(copies, names)) txt.run {
@@ -178,6 +195,9 @@ class CaptureStore(private val store: SessionStore) {
     companion object {
         const val CATEGORY = "capture"
         const val MAX_PAGE = 200
+        /** El reqId (32 bits, nunca 0) del CALL observado vive en los bits 8..39 de `flags` (bits 0..7 = flags de copia). */
+        const val CALL_SHIFT = 8
+        const val CALL_MASK = 0xFFFFFFFFL
         const val MAX_SEARCH = 200
         const val MAX_QUERY = 200
         private const val CHUNK = 50

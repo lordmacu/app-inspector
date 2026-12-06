@@ -1,3 +1,4 @@
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -166,8 +167,18 @@ TEST_CASE("CLASSES parsea: modo retorno y modo interfaz") {
   CHECK(c.all == 0);
   CHECK(c.from == 5);
   CHECK(c.classSig == "okhttp3.Interceptor");
-  // mode > 1 se rechaza; cola corta/sobrante se rechaza
-  CHECK_FALSE(parse("13000000 a4 07000000 02 01 00000000 c800 02000000 5b42", c));
+  // modo asignable (2): clase o interfaz por nombre
+  REQUIRE(parse("13000000 a4 07000000 02 01 00000000 c800 02000000 5b42", c));
+  CHECK(c.mode == 2);  // MODE_ASSIGNABLE
+  // modo declares (3): nombre de metodo exacto
+  REQUIRE(parse("13000000 a4 07000000 03 01 00000000 c800 02000000 5b42", c));
+  CHECK(c.mode == 3);  // MODE_DECLARES
+  // modo anotado (4): el filtro viaja en query
+  REQUIRE(parse("13000000 a4 07000000 04 01 00000000 c800 02000000 5b42", c));
+  CHECK(c.mode == 4);
+  CHECK_FALSE(parse("13000000 a4 07000000 05 01 00000000 c800 02000000 5b42", c));
+  // mode > 4 se rechaza; cola corta/sobrante se rechaza
+  CHECK_FALSE(parse("13000000 a4 07000000 09 01 00000000 c800 02000000 5b42", c));
   CHECK_FALSE(parse("13000000 a4 07000000 01 01 00000000 c800 02000000 5b42", c, 1));
 }
 
@@ -366,4 +377,32 @@ TEST_CASE("REPLY_STATUS: cursor opcional como cola u32 (scannedTo); sin cursor l
   { insp::WireWriter w(b); insp::writeReplyStatus(w, 7, 5, 0, 16, "ok", 4000); }
   CHECK(a == hex("18000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b"));
   CHECK(b == hex("1c000000 0c 07000000 05 00000000 1000000000000000 02000000 6f6b a00f0000"));
+}
+
+TEST_CASE("parseMemCmd: NATIVE_FIND cola opcional from/to/after") {
+  MemCmd c;
+  uint8_t base[] = {1, 0, 0, 0, 5, 0, 3, 0, 0, 0, 'l', 'i', 'b', 2, 0, 0xAA, 0xBB};
+  REQUIRE(parseMemCmd(CMD_NATIVE_FIND, base, sizeof base, c));  // trama vieja: sin cola
+  CHECK(c.addrFrom == 0); CHECK(c.addrTo == 0); CHECK(c.addrAfter == 0);
+  uint8_t full[sizeof base + 24];
+  std::memcpy(full, base, sizeof base);
+  uint64_t v[3] = {0x1000, 0x2000, 0x1800};
+  std::memcpy(full + sizeof base, v, 24);
+  REQUIRE(parseMemCmd(CMD_NATIVE_FIND, full, sizeof full, c));
+  CHECK(c.addrFrom == 0x1000); CHECK(c.addrTo == 0x2000); CHECK(c.addrAfter == 0x1800);
+  CHECK_FALSE(parseMemCmd(CMD_NATIVE_FIND, full, sizeof full - 1, c));  // cola a medias
+}
+
+TEST_CASE("parseMemCmd: DEX_SCAN max 1..64, flags bit0 = all, from/to") {
+  MemCmd c;
+  uint8_t ok[4 + 2 + 1 + 16] = {1, 0, 0, 0, 5, 0, 1};
+  uint64_t v[2] = {0x1000, 0x2000};
+  std::memcpy(ok + 7, v, 16);
+  REQUIRE(parseMemCmd(CMD_DEX_SCAN, ok, sizeof ok, c));
+  CHECK(c.max == 5); CHECK(c.all == 1); CHECK(c.addrFrom == 0x1000); CHECK(c.addrTo == 0x2000);
+  CHECK_FALSE(parseMemCmd(CMD_DEX_SCAN, ok, sizeof ok - 1, c));
+  ok[4] = 0;
+  CHECK_FALSE(parseMemCmd(CMD_DEX_SCAN, ok, sizeof ok, c));  // max 0
+  ok[4] = 65;
+  CHECK_FALSE(parseMemCmd(CMD_DEX_SCAN, ok, sizeof ok, c));
 }

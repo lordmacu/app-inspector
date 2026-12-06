@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { toolDefinitions, closeWebviewSessions } from '../lib/tools.js';
+import { withGoHint } from '../lib/ops.js';
 import { compact } from '../lib/compact.js';
 import { query, verifyPeer, close, InspectorError, resolveSerial } from '../lib/transport.js';
 import { startWeb } from '../lib/webserver.js';
@@ -24,7 +25,7 @@ function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
     return inflight.get(serial);
   };
   return async (r) => {
-    const serial = await getSerial();
+    const serial = r.serial ?? await getSerial(); // r.serial: un pedido multipaso (dex_dump) fija el dispositivo una vez
     // autónomo: inspectord y la accesibilidad listos antes del primer pedido y de cada launch/reconnect (sin cambios si ya lo están)
     if (!checked.has(serial) || /^(launch|reconnect) /.test(r.line)) {
       checked.add(serial);
@@ -51,6 +52,8 @@ function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
   };
 }
 
+const GO_TOOLS = new Set(['inspector_modules', 'inspector_classes', 'inspector_methods', 'inspector_heap_find']);
+
 /** device: {serial} mutable de este proceso (inspector_device use lo cambia); sin serial se autodetecta en el primer uso. */
 export function createServer({ serial, readOnly = false, verify = true, recipes = null, device = { serial: serial ?? null } } = {}) {
   const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
@@ -60,7 +63,17 @@ export function createServer({ serial, readOnly = false, verify = true, recipes 
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
       try {
-        return { content: [{ type: 'text', text: JSON.stringify(compact(await t.run(args, ctx))) }] };
+        // al reconectar o cambiar de dispositivo el cliente puede tener cacheado un tools/list viejo: que lo pida de nuevo (no lanza sin transporte)
+        let r;
+        try { r = await t.run(args, ctx); } finally { if (t.name === 'inspector_reconnect') server.sendToolListChanged(); }
+        if (t.name === 'inspector_device' && args.action === 'use') server.sendToolListChanged();
+        let out = compact(r);
+        if (GO_TOOLS.has(t.name)) { // el aviso es opcional: solo si la respuesta sigue cabiendo igual (no fuerza recorte)
+          const h = compact(withGoHint(r, { readOnly }));
+          const { hint, ...rest } = h ?? {};
+          if (hint && JSON.stringify(rest) === JSON.stringify(out)) out = h;
+        }
+        return { content: [{ type: 'text', text: JSON.stringify(out) }] };
       } catch (e) {
         const msg = e instanceof InspectorError ? e.message : `error interno: ${e?.message ?? e}`;
         return { isError: true, content: [{ type: 'text', text: msg }] };

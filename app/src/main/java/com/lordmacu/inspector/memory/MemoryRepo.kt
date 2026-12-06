@@ -121,10 +121,11 @@ class MemoryRepo(
 
     suspend fun nativeRead(addr: Long, len: Int) = rpc.nativeRead(addr, len)
 
-    suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int) = rpc.nativeFind(pattern, module, max)
+    suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int, from: Long = 0, to: Long = 0, after: Long = 0) = rpc.nativeFind(pattern, module, max, from, to, after)
     suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false, all: Boolean = false) = rpc.nativeHookSet(module, loc, maxHits, dump, hw, all)
     suspend fun nativeHookClear(id: Int) = rpc.nativeHookClear(id)
     suspend fun nativeHookList() = rpc.nativeHookList()
+    suspend fun dexScan(max: Int, all: Boolean, from: Long, to: Long) = rpc.dexScan(max, all, from, to)
     suspend fun classes(mode: Int, query: String, inApp: Boolean, from: Int, limit: Int) = rpc.classes(mode, query, inApp, from, limit)
 
     suspend fun histo(top: Int = 300): HeapHisto {

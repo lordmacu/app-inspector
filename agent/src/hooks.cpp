@@ -20,7 +20,9 @@
 
 #include "bpmux.h"
 #include "budget.h"
+#include "capstack.h"
 #include "dexscan.h"
+#include "lines.h"
 #include "fieldcache.h"
 #include "emitter.h"
 #include "hookspec.h"
@@ -1520,6 +1522,46 @@ uint8_t writeCopy(Ctx& c, std::vector<uint8_t>& f, WireWriter& w, const char* st
   return flags;
 }
 
+FrameCache gFrameCache(kFrameCacheCap);
+
+// Texto de la pila Java (16 marcos desde el 1, un marco por linea). Cualquier error JVMTI -> menos marcos o "" (nunca falla).
+// Solo marcos enteros dentro de `budget` bytes; si el plazo del disparo (`deadline`) ya paso, no consulta mas marcos. `truncated`
+// sale true si falto algun marco (por bytes, por tiempo o por no poder leer la pila).
+std::string captureStackText(Ctx& c, uint64_t deadline, size_t budget, bool& truncated) {
+  jvmtiFrameInfo fr[kStackFrames];
+  jint n = 0;
+  truncated = false;
+  truncated = true;  // sale true salvo que se lean todos los marcos; sin marcos devuelve solo el marcador "..."
+  if (nowNanos() >= deadline) return fitFrames({}, budget, truncated);
+  if (c.ti->GetStackTrace(c.th, 1, kStackFrames, fr, &n) != JVMTI_ERROR_NONE || n <= 0) return fitFrames({}, budget, truncated);
+  truncated = false;
+  std::vector<std::string> lines;
+  for (jint i = 0; i < n; i++) {
+    if (nowNanos() >= deadline) { truncated = true; break; }  // antes de resolver cada marco, incluido el 0
+    jmethodID m = fr[i].method;
+    std::string head = gFrameCache.get(reinterpret_cast<uintptr_t>(m), [&] {
+      std::string cls, name, sig;
+      jclass dc = nullptr;
+      char *cs = nullptr, *nm = nullptr, *ms = nullptr;
+      if (c.ti->GetMethodDeclaringClass(m, &dc) == JVMTI_ERROR_NONE && dc &&
+          c.ti->GetClassSignature(dc, &cs, nullptr) == JVMTI_ERROR_NONE && cs)
+        cls = cs;
+      if (c.ti->GetMethodName(m, &nm, &ms, nullptr) == JVMTI_ERROR_NONE) {
+        if (nm) name = nm;
+        if (ms) sig = ms;
+      }
+      if (cs) c.ti->Deallocate(reinterpret_cast<unsigned char*>(cs));
+      if (nm) c.ti->Deallocate(reinterpret_cast<unsigned char*>(nm));
+      if (ms) c.ti->Deallocate(reinterpret_cast<unsigned char*>(ms));
+      if (dc) c.jni->DeleteLocalRef(dc);
+      std::string t = frameText(cls, name, sig, 0);
+      return t.substr(0, t.rfind('|'));  // sin la linea: depende de la posicion, no del metodo
+    });
+    lines.push_back(head + "|" + std::to_string(lineOfLocation(c.ti, m, fr[i].location)));
+  }
+  return fitFrames(lines, budget, truncated);
+}
+
 // Disparo de un gancho capture (entrada o un return*, con pasos; sp = la especificacion vigente): presupuesto de bytes ->
 // ficha -> lugar -> copia (un solo tiempo `ms` para todo el disparo) -> HOOK por el ring de ganchos con
 // [INT omitidas, INT recortadas, STRING firma, BYTES copia...]. Lo que no se copia suma omitidas (nunca en silencio).
@@ -1542,7 +1584,8 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   for (uint8_t i = 0; i < ex.n; i++)
     copies += static_cast<CopyFrom>(ex.steps[i].a) == CopyFrom::Args ? std::min<size_t>(c.a->params.size(), 8) : 1;
   copies = std::min(copies, kMaxCopies);
-  size_t need = copies * o.bytes + 1024;
+  size_t stackBytes = o.noStack ? 0 : stackBudget(o.bytes) + kStackHeaderMargin;  // el mismo presupuesto que se serializa
+  size_t need = copies * o.bytes + 1024 + stackBytes;
   // Una trama >= kIndirectMin va siempre fuera del ring (emit): esa solo con el tope de 2 MiB fuera del ring; una chica
   // tambien entra si deja la reserva de 32 KiB en el ring del hilo. El tope fuera del ring se lee y despues se usa: con
   // hilos concurrentes se puede pasar hasta una `need` por hilo.
@@ -1559,11 +1602,11 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   HookFrameBusy frameBusy;
   // Una reserva por disparo (el bufer del hilo se reutiliza): las copias llenas + el mayor value que se escribe antes de
   // deshacerse (a lo sumo uno a la vez). Asi WireWriter no realoca en medio del recorrido.
-  f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes));
+  f.reserve(1024 + c.a->sig.size() + copies * (o.bytes + 1024) + std::max(c.maxStr, c.maxBytes) + stackBytes);
   WireWriter w(f);
   // `now` sirve de marca de tiempo y de cobro: en el emulador (HPET) cada lectura del reloj cuesta ~10-30 us.
   w.begin(MSG_HOOK); w.u64(now); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount));
-  w.u8(entry ? 0 : 1); w.u64(0);
+  w.u8(entry ? 0 : 1); w.u64(apiObserveId());
   size_t nAt = f.size();
   w.u8(0);
   size_t omittedAt = f.size();
@@ -1576,7 +1619,11 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   char step[8];
   auto unreadable = [](WireWriter& rw) { rw.valueUnreadable(); };
   auto one = [&](const char* name, uint8_t depth, bool isRefRoot, jobject ref, auto&& root) {
-    if (nv >= 3 + kMaxCopies) { if (ref) c.jni->DeleteLocalRef(ref); return; }
+    if (nv >= 3 + copyLimit(kMaxCopies, o.noStack)) {  // hueco libre para "stack"
+      if (ref) c.jni->DeleteLocalRef(ref);
+      if (!o.noStack) flags |= kCopyCut;  // la pila desplazo una copia: recortado, no en silencio
+      return;
+    }
     flags |= writeCopy(c, f, w, name, depth, o, deadline, isRefRoot, ref, root, lastBytes);
     nv++;
   };
@@ -1622,6 +1669,13 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
         break;
       }
     }
+  }
+  if (!o.noStack) {  // copia "stack" al final (el hueco ya estaba reservado)
+    bool cut = false;
+    std::string st = captureStackText(c, deadline, std::min(stackBudget(o.bytes), c.maxStr), cut);  // maxStr al encajar marcos enteros
+    flags |= writeCopy(c, f, w, "stack", 0, o, deadline, false, nullptr,
+                       [&](WireWriter& rw) { rw.valueString(st, st.size() + 1); }, lastBytes) | (cut ? kCopyCut : 0);
+    nv++;
   }
   f[nAt] = nv;
   uint32_t truncated = flags ? cnt.truncated.fetch_add(1, std::memory_order_relaxed) + 1
@@ -2149,10 +2203,11 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
   return false;
 }
 
-bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {
+bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, bool capturesOnly) {
   if (!gTable) return false;
   if (gByClass) drainDeferred(ti, jni);
   if (!gAnyCapture.load(std::memory_order_acquire)) {
+    if (capturesOnly) return false;
     if (const Armed* a = findArmed(m)) return fireArmed(ti, jni, th, a, loc);
     return false;
   }
@@ -2164,7 +2219,7 @@ bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jloca
   bool common = false;
   for (int i = std::min(gArmedN.load(std::memory_order_acquire), kMaxArmed) - 1; i >= 0; i--) {
     const Armed* a = gArmed[i].load(std::memory_order_acquire);
-    if (!a || a->m != m) continue;
+    if (!a || a->m != m || (capturesOnly && !a->capture)) continue;
     bool dup = a->capture ? false : common;
     for (int j = 0; j < nh && !dup; j++) dup = a->capture && hits[j]->hook == a->hook;
     if (dup) continue;

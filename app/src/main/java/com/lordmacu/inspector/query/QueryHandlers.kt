@@ -530,14 +530,67 @@ open class QueryHandlers(
         return svc.captureRepo(pkg, info.id, info.versionName) to info.id
     }
 
-    /** Nombres de gancho de las configuraciones de [method] (`Clase.método` reales; todas las sobrecargas); sin configuración, el nombre por defecto. */
-    open fun captureHookNames(pkg: String, sessionId: Long, method: String): List<String> {
+    /**
+     * Cola del JSON de `call --observe`: `,"filtered","capturesComplete","captures":[≤50],"ops":{capture-ops sobre esas filas}`.
+     * Las capturas se atribuyen por el reqId del CALL (el agente lo graba en cada captura disparada dentro de la llamada), no por hilo ni por
+     * rango de ids: otra llamada o trabajo de UI del mismo hilo no se cuelan. El filtro va en SQL antes del límite.
+     */
+    private fun observedJson(repo: CaptureRepo, sid: Long, callId: Int, maxId: Long): String {
+        // reqId 0 = el agente no lo informó: sin etiqueta no se puede atribuir nada, y no se afirma que esté completo
+        if (callId == 0) return ",\"filtered\":false,\"capturesComplete\":false,\"captures\":[],\"ops\":null,\"note\":\"el agente no etiquetó la llamada: reinicia la app con el Inspector actual\"}"
+        val settled = com.lordmacu.inspector.capture.CallObserve.settle({ repo.listByCall(callId, maxId, CALL_ROWS) }, limit = CALL_ROWS)
+        val rows = settled.rows
+        val list = rows.take(50).joinToString(",", "[", "]") {
+            "{\"id\":${it.id},\"method\":${com.lordmacu.inspector.util.Json.quote(it.name)},\"phase\":\"${if (it.phase == 1) "return" else "entry"}\",\"summary\":${com.lordmacu.inspector.util.Json.quote(it.summary)}}"
+        }
+        val ops = com.lordmacu.inspector.capture.CaptureOps.group(rows.mapNotNull { repo.get(it.id) })
+        return ",\"filtered\":true,\"capturesComplete\":${settled.complete},\"captures\":$list,\"ops\":${MemoryJson.captureOps(sid, ops, false)}}"
+    }
+
+    /** [names] = ganchos cuyas filas se listan; [unverified] = los que NO se pueden atribuir a la clase pedida con la metadata de la sesión. */
+    class HookResolution(val names: List<String>, val unverified: Set<String>)
+
+    open fun captureHookNames(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList()): List<String> =
+        resolveCaptureHooks(pkg, sessionId, method, installed).names
+
+    /**
+     * INVARIANTE: un gancho cuya clase no se puede verificar NUNCA se adjudica en silencio. Verificado = nombre planeado hoy para ESA clase
+     * (con su hash de clase+método+firma). Un gancho instalado que casa `Simple.método` pero no es planeado por nadie (pelado legacy o
+     * ya sin config tras `--clear`) no dice a qué clase pertenece: se lista pero va en [HookResolution.unverified] y quien compare debe
+     * tratarlo como ambiguo. (Guardar la clase declarante al instalar queda como mejora futura.)
+     */
+    fun resolveCaptureHooks(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList(), laxMatch: Boolean = false, sigsOf: (List<String>) -> Map<String, Set<String>> = { emptyMap() }): HookResolution {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
         val host = captureHost()
-        val names = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
-            .filter { it.first.realClass == cls && it.first.realMethod == m }
-            .flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
-        return names.ifEmpty { listOf(CaptureConfig(cls, m).hookName()) }
+        val plans = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
+        fun namesOf(l: List<Pair<CaptureConfig, com.lordmacu.inspector.capture.CapturePlan>>) =
+            l.flatMap { (_, p) -> p.lines.map { it.split('|').getOrElse(4) { "" } } }.distinct()
+        val planned = namesOf(plans.filter { it.first.realClass == cls && it.first.realMethod == m })
+        val base = listOf(false, true).map { CaptureConfig(cls, m, predicate = it).baseName() }
+        // REGLA: un nombre PELADO (sin sufijo-hash de clase+método+firma) no dice a qué clase pertenece (el plan de hoy puede reutilizarlo
+        // para otra clase tras limpiar): es SIEMPRE no verificable. Solo un nombre con sufijo que casa el plan de la clase es verificado.
+        fun bare(n: String) = !CaptureConfig.SUFFIX.containsMatchIn(n)
+        if (installed.isEmpty()) { val n = planned.ifEmpty { base }; return HookResolution(n, n.filter(::bare).toSet()) }
+        val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(\\.h[0-9a-f]{16})?$")
+        // `_<6hex>` legacy: solo si el 6hex es el hash viejo (shortHash de clase|método|firma) de ESTE método para alguna firma conocida;
+        // otro 6hex es el nombre literal de otro método (p. ej. `read_2a45bf`). Se descubre pero no prueba la clase (va a unverified).
+        val legacyRx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")_([0-9a-f]{6})$")
+        // el scan de firmas solo corre si hay candidatos con forma legacy para ESTE método; con ganchos `.h<16hex>` no se toca la sesión
+        val legacyCands = installed.filter { legacyRx.matches(it) }
+        val installedSigs = if (legacyCands.isEmpty()) emptyMap() else sigsOf(legacyCands)
+        val cfgSigs = plans.filter { it.first.realClass == cls && it.first.realMethod == m }.mapNotNull { it.first.realSig }
+        fun legacyOf(n: String): Boolean {
+            val h = legacyRx.matchEntire(n)?.groupValues?.get(2) ?: return false
+            return (listOf("*") + cfgSigs + installedSigs[n].orEmpty()).any { CaptureConfig.shortHash("$cls|$m|$it") == h }
+        }
+        val ofOthers = namesOf(plans.filter { (c, _) -> c.realClass != cls && rx.matches(c.hookName()) }).toSet()
+        val inst = installed.filter { (rx.matches(it) || legacyOf(it)) && it !in ofOthers }
+        val strict = (planned + inst).distinct().ifEmpty { base }
+        // fallback laxo (solo método / nombre pegado / variante de hash): lista pero NUNCA verifica la clase
+        val lax = if (!laxMatch) emptyList() else installed.filter { it !in strict && it !in ofOthers && CaptureConfig.hookMatches(it, method) }
+        val names = strict + lax
+        val unverified = names.filter { bare(it) || (it !in planned) }.toSet()
+        return HookResolution(names, unverified)
     }
 
     interface StateHost {
@@ -677,7 +730,7 @@ open class QueryHandlers(
      */
     internal fun capture(req: QueryRequest.Capture): String {
         val host = captureHost()
-        val cfg = CaptureConfig(req.cls, req.method, req.sig, req.depth, req.copyThis, req.copyArgs, req.copyRet, req.rate ?: 20, on = !req.off).clamped()
+        val cfg = CaptureConfig(req.cls, req.method, req.sig, req.depth, req.copyThis, req.copyArgs, req.copyRet, req.rate ?: 20, on = !req.off, stack = req.stack).clamped()
         cfg.error()?.let { throw QueryException(it) }
         val (isNew, dropped) = synchronized(cfgLock) {
             val all = host.configs(req.pkg)
@@ -709,59 +762,129 @@ open class QueryHandlers(
             sent -> hooks.values.firstOrNull()?.let { stateName(it) } ?: "pendiente (sin respuesta del agente)"
             else -> "guardada (se aplica al relanzar la app)"
         }
+        // gancho sin instalar (clase equivocada, p. ej. nombres cortos repetidos por R8): quién declara el método entre las clases de la app
+        // nombres RUNTIME (con mapping, Foo.sign puede ser a.b): salen de la línea del plan, que es lo que se armó de verdad
+        // CapturePlanner puede dar varios destinos runtime (sobrecargas ofuscadas con nombres distintos): se comprueba CADA uno
+        val targets = plan.lines.map { it.split('|') }.map { (it.getOrNull(0)?.removePrefix("L")?.removeSuffix(";")?.replace('/', '.') ?: cfg.realClass) to (it.getOrNull(1) ?: cfg.realMethod) }
+            .distinct().ifEmpty { listOf(cfg.realClass to cfg.realMethod) }
+        class Cand(val cls: String, val method: String, val ms: List<PredMethod>, val nat: Int, val more: Boolean)
+        val candidates = if (sent && hooks.values.any { it.stored == 0L && (it.state == 1 || it.state == 2) }) {
+            // un "no declara" definitivo (lista completa) gana; el parcial (>20 clases) solo vale si ningún destino es definitivo
+            var partial: Cand? = null
+            var definitive: Cand? = null
+            // plazo compartido muy por debajo de los 30 s del transporte del CLI: la config ya se guardó, no se pierde la respuesta por un lookup atascado
+            val deadline = android.os.SystemClock.elapsedRealtimeNanos() + DIAG_DEADLINE_MS * 1_000_000  // reloj monótono: un ajuste de la hora del dispositivo no estira ni recorta el plazo
+            for ((rtCls, rtMethod) in targets) {
+                val left = (deadline - android.os.SystemClock.elapsedRealtimeNanos()) / 1_000_000
+                if (left <= 0) break
+                // hilo propio: al vencer el plazo se interrumpe (cancela el runBlocking y libera el RPC pendiente) y un lookup vencido ya no manda su scan
+                val job = java.util.concurrent.FutureTask { runCatching { classesPage(req.pkg, 3, rtMethod, 0, 20) }.getOrNull() }
+                Thread(job, "capture-diag").apply { isDaemon = true; start() }
+                // espera en rebanadas cortas recomprobando el deadline (el timeout de get no cuenta el suspend); vencido: se cancela y NO se acepta el resultado
+                var page: AgentMessage.ClassList? = null
+                var expired = false
+                while (true) {
+                    if (deadline - android.os.SystemClock.elapsedRealtimeNanos() <= 0) { job.cancel(true); expired = true; break }
+                    try {
+                        val r = job.get(minOf(250L, maxOf(1L, (deadline - android.os.SystemClock.elapsedRealtimeNanos()) / 1_000_000)), java.util.concurrent.TimeUnit.MILLISECONDS)
+                        if (deadline - android.os.SystemClock.elapsedRealtimeNanos() <= 0) { expired = true } else page = r
+                        break
+                    } catch (e: java.util.concurrent.TimeoutException) { /* otra rebanada */ } catch (e: Exception) { break }
+                }
+                if (expired) break
+                if (page == null) continue
+                val ms = flatten(page!!, true)
+                if (ms.any { it.cls == rtCls }) continue
+                val c = Cand(rtCls, rtMethod, ms, page!!.nativeSkipped, page!!.truncated)
+                if (!c.more) { definitive = c; break }
+                if (partial == null) partial = c
+            }
+            definitive ?: partial
+        } else null
+        val candJson = candidates?.let { c ->
+            val hint = if (c.more) "hay más clases con ${c.method} (lista parcial: la clase pedida puede estar entre las no listadas); usa capture --declares ${c.method} --in-app para verlas todas"
+                else if (c.ms.isEmpty()) "no hay métodos armables llamados ${c.method} en las clases cargadas de la app" + (if (c.nat > 0) " (${c.nat} nativos: usa native_hook)" else "; ¿native? usa native_hook")
+                else "${c.cls} no declara ${c.method}; usa capture --declares ${c.method} --in-app"
+            ",\"candidates\":${c.ms.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"sig\":${Json.quote(it.sig)}}" }},\"hint\":${Json.quote(hint)}"
+        }.orEmpty()
         return "{\"sessionId\":${live?.sessionId ?: "null"},\"method\":${Json.quote(cfg.realClass + "." + cfg.realMethod)},\"sig\":${Json.quote(cfg.realSig)}," +
             "\"on\":${cfg.on},\"depth\":${cfg.depth},\"this\":${cfg.copyThis},\"args\":${cfg.copyArgs},\"ret\":${cfg.copyRet},\"rate\":${cfg.perSec}," +
             "\"applied\":${Json.quote(if (sent) "now" else "relaunch")},\"lines\":${plan.lines.joinToString(",", "[", "]") { Json.quote(it) }},\"reason\":${Json.quote(plan.reason)}," +
-            "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson}"
+            "\"outOfLimit\":$dropped,\"state\":${Json.quote(state)},\"hooks\":$hooksJson$candJson}"
     }
 
-    /** Una página de CLASSES (modo retorno, solo clases de la app); seam para probar el predicado sin agente. */
-    open fun classesPage(pkg: String, returns: String, from: Int, max: Int): AgentMessage.ClassList {
+    /** Vacía las capturas guardadas (puntuales y de predicado); nunca toca datos de la app. Los ganchos vivos siguen hasta relanzar. */
+    internal fun captureClear(req: QueryRequest.CaptureClear): String {
+        val host = captureHost()
+        val n = synchronized(cfgLock) { host.configs(req.pkg).size.also { host.save(req.pkg, emptyList()) } }
+        return "{\"cleared\":$n,\"applied\":\"relaunch\"}"
+    }
+
+    /** Una página de CLASSES (modo 1 retorno o 3 declara, solo clases de la app); seam para probar el predicado sin agente. */
+    open fun classesPage(pkg: String, mode: Int, query: String, from: Int, max: Int): AgentMessage.ClassList {
         val (repo, _) = memoryRepo(pkg)
-        return mem { repo.classes(1, returns, true, from, max) }
+        return mem { repo.classes(mode, query, true, from, max) }
     }
 
     /** Método armable que devuelve el tipo pedido: clase y método tal como los da el agente + descriptor exacto. */
     private data class PredMethod(val cls: String, val method: String, val sig: String)
 
-    private fun flatten(page: AgentMessage.ClassList) = page.classes.flatMap { c ->
-        c.methods.filter { !it.sig.startsWith("()") && !it.name.startsWith("<") }
+    private fun flatten(page: AgentMessage.ClassList, keepNoArgs: Boolean = false) = page.classes.flatMap { c ->
+        c.methods.filter { (keepNoArgs || !it.sig.startsWith("()")) && !it.name.startsWith("<") }
             .map { PredMethod(c.cls.removePrefix("L").removeSuffix(";").replace('/', '.'), it.name, it.sig) }
     }
 
+    /** `nativeSkipped` solo en `--declares`: los nativos con ese nombre no se pueden armar por breakpoint (usa native_hook). */
+    private fun nativeJson(req: QueryRequest.CapturePredicate, n: Int) = if (req.declares != null) ",\"nativeSkipped\":$n" else ""
+
     private fun predJson(l: List<PredMethod>) = l.joinToString(",", "[", "]") { "{\"class\":${Json.quote(it.cls)},\"method\":${Json.quote(it.method)},\"sig\":${Json.quote(it.sig)}}" }
 
+    /**
+     * Cursor `scannedTo`: sin recorte vale tal cual. Si el recorte deja clases enteras sin mostrar se omite (seguirlo las saltaría).
+     * Si solo se recorta la cola de la última clase vale, pero --from avanza por CLASE: las firmas omitidas se saltan, y se avisa cómo recuperarlas.
+     */
+    private fun cursorJson(page: AgentMessage.ClassList, listCut: Boolean, skipsClasses: Boolean) = when {
+        !listCut -> "\"scannedTo\":${page.scannedTo},"
+        skipsClasses -> "\"scannedTo\":null,\"hint\":\"la lista se recortó y quedan clases sin mostrar: repite con un --max menor (clases por página) para poder seguir con --from\","
+        else -> "\"scannedTo\":${page.scannedTo},\"hint\":\"la lista se recortó dentro de la última clase: seguir con --from scannedTo SALTA las firmas omitidas; para verlas repite con un --max menor (p. ej. 1) o corre `classes --in-app` con el mismo predicado (--declares/--returns) y los mismos --from/--max (sin --in-app `classes` incluye el framework y llena la página)\","
+    }
+
+    private fun predMode(req: QueryRequest.CapturePredicate) = if (req.declares != null) 3 else 1
+    private fun predQuery(req: QueryRequest.CapturePredicate) = req.declares ?: req.returns!!
+
     /** Recorre TODAS las páginas de clases (siguiendo scannedTo); rechaza en cuanto los métodos armables pasan del tope. */
-    private fun walkAll(req: QueryRequest.CapturePredicate): List<PredMethod> {
-        val out = ArrayList<PredMethod>()
-        var from = 0
+    private fun walkAll(req: QueryRequest.CapturePredicate): Pair<List<PredMethod>, Int> {
+        val out = LinkedHashSet<PredMethod>()  // sin repetidos: una clase que carga durante el recorrido puede salir en dos páginas
+        var from = 0; var natives = 0
         repeat(MAX_PAGES) {
-            val page = classesPage(req.pkg, req.returns, from, 500)
-            out += flatten(page)
+            val page = classesPage(req.pkg, predMode(req), predQuery(req), from, 500)
+            out += flatten(page, req.declares != null)
+            if (from == 0) natives = page.nativeSkipped  // el agente cuenta los nativos de TODO el recorrido desde `from`: solo vale la primera página (sumar páginas los repetiría)
             if (out.size > MAX_PREDICATE) throw QueryException("Casan más de $MAX_PREDICATE métodos (${out.size} y contando), más del tope de $MAX_PREDICATE: acota (otro tipo de retorno o clases más específicas)")
-            if (!page.truncated) return out
+            if (!page.truncated) return out.toList() to natives
             if (page.scannedTo <= from) throw QueryException("El agente no avanza al paginar las clases (scannedTo=${page.scannedTo}): no se puede contar todo para armar")
             from = page.scannedTo
         }
         throw QueryException("Demasiadas páginas de clases (más de $MAX_PAGES): acota para armar")
     }
 
-    /** Dry-run de `capture --returns`: lista (aplanada, solo métodos con argumentos) y cuenta lo que casa. Con --arm recorre todo (ignora --from/--max). */
+    /** Dry-run de `capture --returns|--declares`: lista (aplanada, solo métodos con argumentos) y cuenta lo que casa. Con --arm recorre todo (ignora --from/--max). */
     internal fun capturePredicate(req: QueryRequest.CapturePredicate): String {
         val methods: List<PredMethod>
         val matched: Int
+        val natives: Int
         if (!req.arm) {
-            val page = classesPage(req.pkg, req.returns, req.from, req.max)
-            methods = flatten(page)
+            val page = classesPage(req.pkg, predMode(req), predQuery(req), req.from, req.max)
+            methods = flatten(page, req.declares != null)
             // truncada: `total` (clases desde from) es la cota del trabajo; completa: los métodos armables reales
             matched = if (page.truncated) page.total else methods.size
             val shown = methods.take(MAX_LISTED) // la lista se acota (la respuesta cabe en ~24 KB); matched sigue siendo el conteo real
-            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},\"methods\":${predJson(shown)}}"
+            return "{\"matched\":$matched,\"truncated\":${page.truncated},\"listed\":${shown.size},\"listTruncated\":${shown.size < methods.size},${cursorJson(page, shown.size < methods.size, shown.map { it.cls }.toSet().size < methods.map { it.cls }.toSet().size)}\"methods\":${predJson(shown)}${nativeJson(req, page.nativeSkipped)}}"
         }
-        methods = walkAll(req); matched = methods.size
+        val walked = walkAll(req); methods = walked.first; natives = walked.second; matched = methods.size
         val host = captureHost()
         // perSec=burst=5 (la ráfaga por defecto × 64 ganchos inundaría la traza) y firma exacta, nunca `*`
-        val cfgs = methods.map { CaptureConfig(it.cls, it.method, it.sig, perSec = 5, burst = 5, predicate = true).clamped() }
+        val cfgs = methods.map { CaptureConfig(it.cls, it.method, it.sig, perSec = 5, burst = 5, predicate = true, stack = req.stack).clamped() }
         cfgs.firstNotNullOfOrNull { it.error() }?.let { throw QueryException(it) }
         class Saved(val fresh: List<CaptureConfig>, val dropped: Int, val replaced: Int, val changed: Boolean)
         val r = synchronized(cfgLock) {
@@ -778,8 +901,9 @@ open class QueryHandlers(
         val live = host.live(req.pkg)?.takeIf { it.sessionId > 0 && it.state == SessionState.RECORDING }
         val sent = live != null && r.fresh.map { host.addCapture(req.pkg, it) }.count { it } == r.fresh.size
         // una clave ya guardada que cambió (p. ej. re-armar tras --off) no se reenvía al agente: hasta relanzar no se nota
-        val applied = if (live != null && sent && !r.changed) "now" else "relaunch"
-        return "{\"matched\":$matched,\"armed\":${predJson(methods)},\"applied\":${Json.quote(applied)},\"replaced\":${r.replaced},\"outOfLimit\":${r.dropped}}"
+        // y si se reemplazó un conjunto anterior, sus ganchos viejos siguen vivos en el agente hasta relanzar
+        val applied = if (live != null && sent && !r.changed && r.replaced == 0) "now" else "relaunch"
+        return "{\"matched\":$matched,\"armed\":${predJson(methods)},\"applied\":${Json.quote(applied)},\"replaced\":${r.replaced},\"outOfLimit\":${r.dropped}${nativeJson(req, natives)}}"
     }
 
     /** Corre una consulta de memoria con tope de [timeoutMs] y errores en español (agente sin memoria, ocupado, tiempo agotado). */
@@ -818,13 +942,17 @@ open class QueryHandlers(
                 val addr = try { NativeMem.resolve(req.spec) { mods } } catch (e: IllegalArgumentException) { throw QueryException(e.message ?: "dirección inválida") }
                 Triple(addr, repo.nativeRead(addr, req.len), mods)
             }
-            NativeMem.readJson(sid, addr, data, NativeMem.locate(addr, mods))
+            if (req.b64) NativeMem.readB64Json(addr, data) else NativeMem.readJson(sid, addr, data, NativeMem.locate(addr, mods))
+        }
+        is QueryRequest.DexScan -> {
+            val (repo, sid) = memoryRepo(req.pkg)
+            NativeMem.dexJson(sid, mem { repo.dexScan(req.max, req.all, req.from, req.to) })
         }
         is QueryRequest.NativeFind -> {
             val (repo, sid) = memoryRepo(req.pkg)
             val pattern = NativeMem.parseHex(req.hex)!!
             val (r, mods) = mem {
-                val r = try { repo.nativeFind(pattern, req.module, req.max) }
+                val r = try { repo.nativeFind(pattern, req.module, req.max, req.from, req.to, req.after) }
                     catch (e: MemoryException) { if (e.status == 6) throw QueryException(e.message ?: "búsqueda inválida") else throw e }
                 r to repo.modules()
             }
@@ -832,10 +960,11 @@ open class QueryHandlers(
         }
         is QueryRequest.Classes -> {
             val (repo, sid) = memoryRepo(req.pkg)
-            val mode = if (req.implements != null) 0 else 1
-            val query = req.implements ?: req.returns!!
+            if (req.annotated != null && !req.inApp) throw QueryException("--annotated exige --in-app: recorre las clases del loader de la app")
+            val mode = if (req.implements != null) 0 else if (req.assignableTo != null) 2 else if (req.declares != null) 3 else if (req.annotated != null) 4 else 1
+            val query = req.implements ?: req.assignableTo ?: req.declares ?: req.annotated ?: req.returns!!
             val r = mem { repo.classes(mode, query, req.inApp, req.from, req.max) }
-            NativeMem.classesJson(sid, r)
+            NativeMem.classesJson(sid, r, req.annotated != null)
         }
         is QueryRequest.NativeHookSet -> {
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).
@@ -931,11 +1060,20 @@ open class QueryHandlers(
         }
         is QueryRequest.Capture -> capture(req)
         is QueryRequest.CapturePredicate -> capturePredicate(req)
+        is QueryRequest.CaptureClear -> captureClear(req)
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
-            val names = req.method?.let { captureHookNames(req.pkg, sid, it) }.orEmpty()
-            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names) else repo.list(null, req.after, req.limit, names)
-            MemoryJson.captures(sid, rows, req.limit)
+            val installed = if (req.method != null) repo.installedHookNames() else emptyList()
+            val res = req.method?.let { resolveCaptureHooks(req.pkg, sid, it, installed, laxMatch = true, sigsOf = { names -> repo.recordedSigs(names) }) }
+            val names = res?.names.orEmpty()
+            val exact = installed.isNotEmpty()  // con ganchos instalados conocidos el filtro es por nombre exacto, sin prefijo
+            val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names, exact) else repo.list(null, req.after, req.limit, names, exact)
+            MemoryJson.captures(sid, rows, req.limit, res?.unverified.orEmpty())
+        }
+        is QueryRequest.CaptureOps -> {
+            val (repo, sid) = captureRepo(req.pkg, req.session)
+            val names = req.methods.flatMap { captureHookNames(req.pkg, sid, it) }
+            MemoryJson.captureOps(sid, repo.ops(names, req.after, req.limit), req.bytes)
         }
         is QueryRequest.CaptureGet -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
@@ -979,9 +1117,14 @@ open class QueryHandlers(
         }
         is QueryRequest.Call -> {
             val (repo, names) = apiRepo(req.pkg)
-            ApiJson.call(apiRun(req.timeoutMs + API_TIMEOUT_MS) {
-                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin)
-            }, names::cls)
+            // --observe: las capturas de ESA llamada, por su reqId (ver CallObserve); el id máximo se toma ANTES de llamar
+            val observed = if (req.observe) captureRepo(req.pkg, null) else null
+            val maxId = observed?.first?.latest(null, 1)?.firstOrNull()?.id ?: 0L
+            val call = apiRun(req.timeoutMs + API_TIMEOUT_MS) {
+                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin, req.observe)
+            }
+            val out = ApiJson.call(call, names::cls)
+            if (observed == null) out else out.dropLast(1) + observedJson(observed.first, observed.second, call.reqId, maxId)
         }
         is QueryRequest.Trace -> trace(req)
         is QueryRequest.Events -> events(req)
@@ -1016,13 +1159,27 @@ open class QueryHandlers(
     }.toByteArray()
 
     private fun trace(req: QueryRequest.Trace): String {
+        val end = System.currentTimeMillis() + API_SCAN_MS  // el descubrimiento de métodos también cuenta
         val svc = service()
         val (store, info) = resolveSession(svc, req.pkg, req.session)
         val sid = info.id
         val d: Deobfuscator? = runCatching { svc.mappingFor(req.pkg, info.versionName) }.getOrNull()
         val names = NameResolver.of(d)
-        val keys: Set<Long>? = if (req.include.isEmpty()) null else runBlocking {
+        var keys: Set<Long>? = if (req.include.isEmpty()) null else runBlocking {
             req.include.flatMapTo(HashSet()) { TraceSearch.keysMatching(store, sid, TraceQuery(text = it), d).orEmpty() }
+        }
+        var matchKeys: Set<Long>? = null
+        if (req.match != null) {
+            // subcadena = regex escapada: así "Firma.firmar" casa clase.método (con keysMatching por texto solo casaría clase O método)
+            val re = if (!req.matchRe) null else try { Regex(req.match, RegexOption.IGNORE_CASE) } catch (e: java.util.regex.PatternSyntaxException) {
+                throw QueryException("regex inválida: ${e.description}")
+            }
+            // la subcadena literal no usa hilo ni plaza de regex: sigue funcionando con las plazas ocupadas
+            matchKeys = try { runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(), d, re, end, literal = if (re == null) req.match else null).orEmpty() } } catch (e: com.lordmacu.inspector.store.SearchTimeout) {
+                throw QueryException(e.message!!)
+            }
+            keys = keys?.intersect(matchKeys) ?: matchKeys
+            if (keys.isEmpty()) return ApiJson.trace(emptyList(), req.after, false, emptyList(), 0)
         }
         var after = req.after
         if (req.sinceMs != null) {
@@ -1035,9 +1192,10 @@ open class QueryHandlers(
         val rows = ArrayList<com.lordmacu.inspector.store.EventRow>()
         var scanned = after
         var done = false
-        val end = System.currentTimeMillis() + API_SCAN_MS
         runBlocking {
-            while (rows.size < req.limit && !done && System.currentTimeMillis() < end) {
+            var first = true  // al menos un bloque aunque el descubrimiento haya gastado el presupuesto: así `next` siempre avanza
+            while (rows.size < req.limit && !done && (first || System.currentTimeMillis() < end)) {
+                first = false
                 val page = TraceSearch.page(store, sid, TraceQuery(), keys, scanned, req.limit - rows.size)
                 rows += page.rows; scanned = page.scannedUpTo; done = page.done
             }
@@ -1048,16 +1206,19 @@ open class QueryHandlers(
             when (val m = r.message) {
                 is AgentMessage.Enter -> ApiJson.traceRow(
                     r.seq, m.ts, m.tid, threads[m.tid] ?: "", "enter", m.depth, methodName(defs[m.key], names),
-                    m.args.map { TextFormat.value(it, names::cls) }, null, false,
+                    m.args.map { TextFormat.value(it, names::cls) }, null, false, if (matchKeys != null) defs[m.key]?.sig else null,
                 )
                 is AgentMessage.Exit -> ApiJson.traceRow(
                     r.seq, m.ts, m.tid, threads[m.tid] ?: "", "exit", m.depth, methodName(defs[m.key], names),
-                    null, TextFormat.value(m.value, names::cls), m.threw,
+                    null, TextFormat.value(m.value, names::cls), m.threw, if (matchKeys != null) defs[m.key]?.sig else null,
                 )
                 else -> null
             }
         }
-        return ApiJson.trace(json, scanned, !done)
+        if (matchKeys == null) return ApiJson.trace(json, scanned, !done)
+        // las MISMAS claves (intersectadas con include) que usan los eventos
+        val ms = keys!!.mapNotNull { defs[it] }.map { methodName(it, names) to it.sig }.sortedWith(compareBy({ it.first }, { it.second }))
+        return ApiJson.trace(json, scanned, !done, ms.take(50).map { "{\"method\":${Json.quote(it.first)},\"sig\":${Json.quote(it.second)}}" }, ms.size)
     }
 
     private fun methodName(def: AgentMessage.MethodDef?, names: NameResolver) = def?.let { names.method(it) } ?: "?"
@@ -1233,8 +1394,9 @@ open class QueryHandlers(
         }
     }
 
-    private companion object { const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val MAX_PAGES = 50; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
+    private companion object { const val DIAG_DEADLINE_MS = 12_000L; const val MAX_PREDICATE = 64; const val MAX_LISTED = 150; const val MAX_PAGES = 50; const val GONE = "El objeto ya no existe (GC): fíjalo con pin o con call --pin (también se pierde si la app se reconectó)"; const val MEM_TIMEOUT_MS = 65_000L; const val MAX_EXC = 1000; const val STATE_WAIT_MS = 12_000L; const val MAX_FOLLOW = 500; const val FOLLOW_TIMEOUT_MS = 110_000L
         const val API_TIMEOUT_MS = 90_000L; const val API_SCAN_MS = 20_000L; const val NET_SCAN_MS = 30_000L; const val NET_API_WINDOW = 5_000
+        const val CALL_ROWS = 200  // filas de una llamada observada que se leen (tope de CaptureStore.MAX_PAGE)
         const val IV_TIMEOUT_MS = 40_000L }
 
     // ---- state from-view (Task E): qué vigilar desde un RecyclerView vivo ----

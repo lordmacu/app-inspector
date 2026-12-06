@@ -21,16 +21,17 @@ object ApiJson {
     /** `{"seq","ts","tid","thread","kind","depth","method","args","ret","threw"}`; los valores van como texto recortado a [Compact.MAX_TEXT]. */
     fun traceRow(
         seq: Long, ts: Long, tid: Int, thread: String, kind: String, depth: Int, method: String,
-        args: List<String>?, ret: String?, threw: Boolean,
+        args: List<String>?, ret: String?, threw: Boolean, sig: String? = null,
     ): String {
         val cut = (args?.any { Compact.text(it).second } == true) || (ret != null && Compact.text(ret).second)
         return "{\"seq\":$seq,\"ts\":$ts,\"tid\":$tid,\"thread\":${Json.quote(thread)},\"kind\":${Json.quote(kind)},\"depth\":$depth," +
             "\"method\":${Json.quote(method)},\"args\":${args?.joinToString(",", "[", "]") { text(it) } ?: "null"}," +
-            "\"ret\":${text(ret)},\"threw\":$threw" + (if (cut) ",\"cut\":true" else "") + "}"
+            "\"ret\":${text(ret)},\"threw\":$threw" + (if (sig != null) ",\"sig\":${Json.quote(sig)}" else "") + (if (cut) ",\"cut\":true" else "") + "}"
     }
 
-    fun trace(rows: List<String>, next: Long, truncated: Boolean): String =
-        "{\"events\":${rows.joinToString(",", "[", "]")},\"next\":$next,\"truncated\":$truncated}"
+    /** [methods] (ya en JSON) solo con `--match`: los que casan, con su firma; [methodsTotal] cuántos hay en total. */
+    fun trace(rows: List<String>, next: Long, truncated: Boolean, methods: List<String>? = null, methodsTotal: Int = 0): String =
+        (if (methods == null) "{" else "{\"methods\":${methods.joinToString(",", "[", "]")},\"methodsTotal\":$methodsTotal,") + "\"events\":${rows.joinToString(",", "[", "]")},\"next\":$next,\"truncated\":$truncated}"
 
     fun eventRow(seq: Long, ts: Long, tid: Int, category: String, name: String, text: String): String =
         "{\"seq\":$seq,\"ts\":$ts,\"tid\":$tid,\"category\":${Json.quote(category)},\"name\":${Json.quote(name)},\"text\":${text(text, if (category == "nhook") NHOOK_TEXT else Compact.MAX_TEXT)}}"

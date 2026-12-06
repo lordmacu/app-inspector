@@ -3,13 +3,13 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { safeOutPath, writeNew, ops, launchAndWait, readToFile, unavailableOf, withSearchHint, withHeapHint } from '../lib/ops.js';
+import { safeOutPath, writeNew, ops, launchAndWait, readToFile, dexDump, unavailableOf, withSearchHint, withHeapHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
 
-const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'watch', 'full', 'off']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key']);
+const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'observe', 'watch', 'full', 'off', 'all', 'list']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -30,7 +30,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
 
@@ -51,6 +51,7 @@ function plan(cmd, a, rawRest) {
       need(1, '<pkg> [--view <viewId>] [--text <t>] [--key back|home|recents|notifications|enter]');
       if (a.o.text === undefined && a.o.key === undefined) throw usage('input: indica --text y/o --key');
       return ops.uiInput(pkg, { view: a.o.view, text: a.o.text, key: a.o.key });
+    case 'dex-dump': need(1, '<pkg> (--out <directorio> | --list) [--all] [--from 0xADDR] [--to 0xADDR]'); return ops.dexScan(pkg, { all: a.flags.has('all'), from: a.o.from, to: a.o.to });
     case 'get': need(2, '<pkg> <objetivo>'); return ops.get(pkg, rest[0]);
     case 'methods': need(2, '<pkg> <Clase> [--inherited]'); return ops.methods(pkg, rest[0], { inherited: a.flags.has('inherited') });
     case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>] [--session <id|live>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after, session: a.o.session });
@@ -84,12 +85,12 @@ function plan(cmd, a, rawRest) {
       }
     }
     case 'call': {
-      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--pin] [--timeout s] [--sig <firma JNI>]");
+      need(2, "<pkg> '<Clase.método>(<args JSON>)' [--on …|--on-new] [--on-main] [--pin] [--observe] [--timeout s] [--sig <firma JNI>]");
       const m = /^([^()\s]+)\((.*)\)$/s.exec(rest[0]);
       if (!m) throw usage("el método debe ser Clase.método(args JSON), por ejemplo 'com.x.Calc.sumar(2,3)'");
       const args = `[${m[2]}]`;
       try { JSON.parse(args); } catch { throw usage(`los argumentos no son JSON válido: ${m[2]}`); }
-      return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), pin: a.flags.has('pin'), timeout: a.o.timeout, sig: a.o.sig });
+      return ops.call(pkg, m[1], args, { on: a.o.on, onNew: a.flags.has('on-new'), onMain: a.flags.has('on-main'), pin: a.flags.has('pin'), observe: a.flags.has('observe'), timeout: a.o.timeout, sig: a.o.sig });
     }
     case 'pin': case 'unpin': need(2, '<pkg> <handle>' + (cmd === 'unpin' ? '|all' : '')); return ops.pin(pkg, rest[0], cmd === 'pin');
     case 'net-pin': need(3, '<pkg> <sesión|live> <id> [--off]'); return ops.netPin(pkg, rest[1], { session: rest[0], off: a.flags.has('off') });
@@ -183,6 +184,7 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
       }
     } else if (cmd === 'launch' && a.o.wait !== undefined) result = await launchAndWait((x) => ask(x, serial), pkg, launchOpts(a), Number(a.o.wait));
     else if (cmd === 'read' && a.o.out !== undefined) result = await readToFile((x) => ask(x, serial), pkg, a.pos[1], a.o.out, {});
+    else if (cmd === 'dex-dump') result = await dexDump((x) => ask(x, serial), pkg, a.o.out, { all: a.flags.has('all'), from: a.o.from, to: a.o.to, list: a.flags.has('list') });
     else result = withSearchHint(r, await ask(r, serial));
     out(hum ? human(result) : JSON.stringify(result));
     return 0;

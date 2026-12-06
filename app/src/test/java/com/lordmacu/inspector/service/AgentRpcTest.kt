@@ -2,6 +2,7 @@ package com.lordmacu.inspector.service
 
 import com.lordmacu.inspector.memory.MemoryException
 import com.lordmacu.inspector.wire.AgentMessage
+import com.lordmacu.inspector.wire.DexHit
 import com.lordmacu.inspector.wire.HookAddResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -118,6 +119,39 @@ class AgentRpcTest {
         assertEquals(0, r.await().value.status)
     }
 
+    @Test fun classesAssignableNeedsAgentCap() = runTest {
+        val old = Fake(this, caps = 0xFF)  // sin el bit 4096: agente anterior
+        try { old.rpc.classes(2, "a.B", false, 0, 10); fail("debía fallar") } catch (e: MemoryException) { assertTrue(e.message!!.contains("reinicia la app")) }
+        assertTrue(old.sent.isEmpty())  // no se mandó nada: nada de esperar 60 s
+        val cur = Fake(this, caps = 0xFF or 4096)
+        val r = async { cur.rpc.classes(2, "a.B", false, 0, 10) }
+        runCurrent()
+        assertEquals(1, cur.sent.size)
+        r.cancel()
+    }
+
+    @Test fun classesDeclaresNeedsAgentCap() = runTest {
+        val old = Fake(this, caps = 0xFF or 4096)  // sin el bit 16384
+        try { old.rpc.classes(3, "m", true, 0, 10); fail("debía fallar") } catch (e: MemoryException) { assertTrue(e.message!!.contains("reinicia la app")) }
+        assertTrue(old.sent.isEmpty())
+        val cur = Fake(this, caps = 0xFF or 16384)
+        val r = async { cur.rpc.classes(3, "m", true, 0, 10) }
+        runCurrent()
+        assertEquals(1, cur.sent.size)
+        r.cancel()
+    }
+
+    @Test fun classesAnnotatedNeedsAgentCap() = runTest {
+        val old = Fake(this, caps = 0xFF or 4096)  // sin el bit 32768
+        try { old.rpc.classes(4, "Firma", true, 0, 10); fail("debía fallar") } catch (e: MemoryException) { assertTrue(e.message!!.contains("reinicia la app")) }
+        assertTrue(old.sent.isEmpty())
+        val cur = Fake(this, caps = 0xFF or 32768)
+        val r = async { cur.rpc.classes(4, "Firma", true, 0, 10) }
+        runCurrent()
+        assertEquals(1, cur.sent.size)
+        r.cancel()
+    }
+
     @Test fun classesCollectsStaticsViews() = runTest {
         val f = Fake(this)
         val r = async { f.rpc.classes("La;") }
@@ -170,6 +204,38 @@ class AgentRpcTest {
         val noText = Fake(this, 1)
         assertEquals("Esta app no permite buscar texto en la memoria", runCatching { noText.rpc.textSearch(byteArrayOf(1), 1, 0) }.exceptionOrNull()!!.message)
         assertTrue(noText.sent.isEmpty())
+    }
+
+    @Test fun nativeFindRangeNeedsCap() = runTest {
+        val old = Fake(this, 1)  // agente anterior: HEAP sin NATIVE_FIND_RANGE
+        val e = runCatching { old.rpc.nativeFind(byteArrayOf(1), null, 5, from = 0x1000) }.exceptionOrNull()!!
+        assertTrue(e.message!!.contains("reinicia la app con el Inspector actual"))
+        assertTrue(old.sent.isEmpty())  // no se mandó ni un byte
+        val r = async { runCatching { old.rpc.nativeFind(byteArrayOf(1), null, 5) } }  // sin límites: la trama de siempre
+        runCurrent()
+        assertEquals(1, old.sent.size)
+        assertEquals(4 + 1 + 4 + 2 + 4 + 2 + 1, old.sent[0].size)
+        old.rpc.onMessage(AgentMessage.NativeHits(old.req(0), false, 1, emptyList()))
+        r.await()
+        val new = Fake(this, 1 or AgentMessage.AgentCaps.NATIVE_FIND_RANGE)
+        val r2 = async { runCatching { new.rpc.nativeFind(byteArrayOf(1), null, 5, to = 0x2000) } }
+        runCurrent()
+        assertEquals(4 + 1 + 4 + 2 + 4 + 2 + 1 + 24, new.sent[0].size)
+        new.rpc.onMessage(AgentMessage.NativeHits(new.req(0), false, 1, emptyList()))
+        r2.await()
+    }
+
+    @Test fun dexScanNeedsCap() = runTest {
+        val old = Fake(this, 1)
+        val e = runCatching { old.rpc.dexScan(5, false, 0, 0) }.exceptionOrNull()!!
+        assertTrue(e.message!!.contains("reinicia la app con el Inspector actual"))
+        assertTrue(old.sent.isEmpty())
+        val new = Fake(this, 1 or AgentMessage.AgentCaps.DEX_SCAN)
+        val r = async { new.rpc.dexScan(5, true, 0, 0) }
+        runCurrent()
+        assertEquals(0xA5, new.type(0))
+        new.rpc.onMessage(AgentMessage.DexHits(new.req(0), false, 1, 2, listOf(DexHit(0x1000, 100, 35, 1, ""))))
+        assertEquals(1, r.await().hits.size)
     }
 
     @Test fun allocStopsOnFlow() = runTest {

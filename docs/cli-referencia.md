@@ -57,8 +57,9 @@ Segundo CLI, sobre el mismo socket de consultas: `node tools/inspector-cli/bin/i
 | `call <pkg> '<Clase.método>(<args JSON>)' [--on …\|--on-new] [--on-main] [--pin] [--timeout s] [--sig firma]` | `call <pkg> <Clase.método> <args-JSON> [mismas opciones]` |
 | `find-value <pkg> "<texto>" [--where all\|trace\|heap\|captures\|state] [--after n] [--session s]` (cuatro partes) | `find-value <pkg> <sesión> <texto> [--ci]` (solo el origen) |
 | `state <pkg> <sub> …` (incluye `value`, `owner`) | `state`, `state-history`, `state-search` (ver §5; `owner` = `referrers`, sin `value`) |
+| `capture <pkg> --clear` (vía `raw`): vacía todas las capturas guardadas y devuelve `{cleared, applied:"relaunch"}` | igual |
 | `pin`, `unpin`, `net-pin <pkg> <sesión\|live> <id> [--off]`, `net-capture-rule` | iguales |
-| `raw <pkg> <cmd> [args…]`: línea directa al socket (`sessions`, `trace`, `events`, `net`, `heap`, `bp`, `summary`…) | cada comando tiene su gramática |
+| `raw <pkg> <cmd> [args…]`: línea directa al socket (`sessions`, `trace` con `--match <texto>` / `--match-re <regex>` (texto con %XX) para buscar métodos con su firma, `events`, `net`, `heap`, `bp`, `summary`…) | cada comando tiene su gramática |
 
 ---
 
@@ -470,7 +471,7 @@ En `capture-get` cada `byte[]` de una copia sale **entero** como `{bytes:"<base6
 Lista las capturas hechas.
 
 ```
-captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id]
+captures <pkg> [--session id|live] [--method m] [--limit n] [--text <t-%XX> [--before id] | --after id]   # --method: Clase.método, solo el método, o el nombre de gancho de una fila (cap.Foo.m_ab12cd / capp.…); sin coincidencia = 0 filas
 ```
 - `--session id|live`: sesión (por defecto la viva).
 - `--method m`: solo ese método.
@@ -534,7 +535,14 @@ Leer y buscar en la memoria de cualquier `.so` del proceso (solo lectura). Detal
 ```
 modules <pkg>                                              # .so cargados: name, base, size, path
 native-read <pkg> <módulo+0xOFF | 0xADDR> <len>            # leer bytes (len 1..65536)
-native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n]   # buscar hex/texto (1..256 B)
+native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC (= scannedTo previo)]   # buscar hex/texto (1..256 B)
+dex-scan <pkg> [--all] [--from 0xA] [--to 0xB] [--max n]  # dex en memoria (magic + cabecera válida); pagina con nextFrom
+native-read <pkg> <0xADDR> <len> --b64                      # solo {address,length,b64} (sin hex/ascii)
+inspector dex-dump <pkg> --out <dir> [--list] [--all] [--from 0xA] [--to 0xB]   # (CLI de Node) baja cada dex a <dir>/dex-<addr>.dex; sin bytes en la salida
+classes <pkg> --assignable-to <clase|interfaz> [--in-app] [--from n] [--max n]   # clases cargadas asignables (subclases transitivas, sin la propia); alternativas excluyentes: --implements <interfaz> | --returns <retorno JNI> | --declares <método> | --annotated <tipo de anotación>
+classes <pkg> --declares <método> [--in-app] [--from n] [--max n]   # qué clases declaran ese método (nombre exacto, sin clase; con 0 argumentos también; sin <init>); un nativo no se arma por breakpoint: se cuenta en nativeSkipped (usa native-hook)
+capture <pkg> --declares <método> --in-app [--arm] [--from n] [--max n]   # dry-run / arma ese método en todas las clases de la app que lo declaran (tope 64, firma exacta); comparte conjunto con --returns (armar uno reemplaza al otro)
+classes <pkg> --annotated <tipo de anotación (subcadena)> --in-app [--from n] [--max n]   # clases del loader de la app con esa anotación en clase, método, campo o parámetro (p. ej. retrofit2.http. o SerializedName); salida annotations:[{member, kind class|method|field|parameter, text}] por clase, y en methods los métodos anotados. Solo retención RUNTIME; por reflexión: ART resuelve los valores de las anotaciones de TODAS las clases de la app al leerlas, así que un valor enum o Class inicializa ese tipo (corre su <clinit>, código de la app; verificado en e2e); la respuesta lo avisa en `note`. Si una clase tiene demasiadas anotaciones, una entrada kind `omitted` lo indica. Los kinds `incomplete` (plazo agotado) y `error` (la reflexión falló en esa clase, p. ej. por una dependencia ausente) son avisos, no coincidencias: no cuentan en `total`, y distinguen "no casa" de "no se pudo inspeccionar". tools/ctl.ps1 no deja pasar `*` (usa `.` para cualquiera)
 ```
 
 En `native-read` y `native-find --module`, el `<módulo>` es el basename (`libfoo.so`) o una **ruta parcial con `/`** (`conscrypt/lib64/libcrypto.so`) para desambiguar dos del mismo nombre; con `/` casa por sufijo de la ruta completa (que ves en `modules`).

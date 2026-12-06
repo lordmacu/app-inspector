@@ -1,7 +1,7 @@
 export const LIMITS = { maxResponseBytes: 24 * 1024, maxText: 512, maxHeader: 4096, maxBody: 8 * 1024, traceDefault: 200, traceMax: 2000, uiNodes: 300, heapObjects: 50 };
 export const MARK = '…[recortado]';
 
-const DATA_KEYS = new Set(['chunk', 'data', 'base64', 'hex', 'ascii', 'bytes']); // hex/ascii: native_read (length acotado en la herramienta)
+const DATA_KEYS = new Set(['chunk', 'data', 'base64', 'hex', 'ascii', 'bytes', 'sig']); // hex/ascii: native_read (length acotado en la herramienta)
 const size = (v) => Buffer.byteLength(JSON.stringify(v));
 
 // Recorta cada texto (maxBody si la clave habla de un cuerpo) y devuelve el valor nuevo; st.cut = algo se recortó.
@@ -45,6 +45,7 @@ export function compact(result) {
     // red: el dispositivo da las últimas N (takeLast) y `net` no tiene after: se quedan las más nuevas y next (= la más nueva) no cambia
     const newest = b.key === 'requests';
     const half = Math.floor(b.len / 2);
+    const dropped = b.owner[b.key];  // para el cursor de native-find: primer hit omitido
     b.owner[b.key] = newest ? (half ? b.owner[b.key].slice(-half) : []) : b.owner[b.key].slice(0, half);  // slice(-0) sería todo
     if (isObj) r.truncated = true;
     if (newest) continue;
@@ -56,7 +57,13 @@ export function compact(result) {
     if ('next' in o && typeof last === 'number') { o.next = last; if (typeof o.count === 'number') o.count = o[b.key].length; }
     if ('scannedTo' in o) {
       // heap-text: scannedTo cuenta objetos del heap y no equivale a ningún campo de los hits: no se puede reanudar tras recortar
-      if (typeof kept?.seq === 'number') {
+      const firstOmitted = b.key === 'hits' ? dropped[Math.floor(dropped.length / 2)]?.address : undefined;
+      if (o.scannedTo !== null && typeof firstOmitted === 'string' && /^0x[0-9a-f]+$/i.test(firstOmitted)) {
+        // native-find: los hits van por dirección y `after` es inclusivo; reanudar en el primero omitido no salta ni repite
+        o.scannedTo = firstOmitted;
+      } else if (o.scannedTo === null && b.key === 'hits') {
+        o.hint = 'respuesta recortada: faltan coincidencias; repite con un max menor';  // agente sin rango: no hay cursor y no se inventa uno (scannedTo sigue null)
+      } else if (typeof kept?.seq === 'number') {
         // state search: total y first son del tramo (after, scannedTo]; al acortarlo se recalculan (sumarlos no cuenta dos veces)
         o.scannedTo = kept.seq;
         if (typeof o.total === 'number') o.total = o[b.key].length;

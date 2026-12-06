@@ -8,15 +8,20 @@ const NHOOK_OFF = '[+](?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})';
 const NHOOK_ITEM = `(?:${NHOOK_REG}(?::[0-9]{1,4})?|${NHOOK_REG}(?:${NHOOK_OFF})?(?:(?:->|=>)${NHOOK_OFF}){1,4}:[1-9][0-9]{0,3}|${NHOOK_REG}${NHOOK_OFF}:[1-9][0-9]{0,3})`;
 const NHOOK_DUMP = new RegExp(`^${NHOOK_ITEM}(?:,${NHOOK_ITEM})*$`);
 import path from 'node:path';
+import { annotateBytes } from './render.js';
+import { withRecompute } from './cryptoops.js';
 import os from 'node:os';
-import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, readToFile } from './ops.js';
+import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, armAndLaunch, readToFile, dexDump } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
 import { prepareDevice } from './prepare.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog, pickSection, sectionTitles } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
-import { LIMITS } from './compact.js';
+import { LIMITS, compact } from './compact.js';
 import { applyDecoder } from './decoders.js';
+import { reconstructHmacSha256 } from './hmacreconstruct.js';
+import { diffCaptures } from './diff.js';
 
+const HEX_ADDR = /^0x[0-9a-fA-F]{1,16}$/;
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
 const session = z.union([z.literal('live'), z.number().int().positive(), z.string().regex(/^[1-9][0-9]{0,17}$/, 'id de sesión no válido')]).optional()
   .describe('Sesión: un id numérico o "live" (por defecto, la viva o la última guardada)');
@@ -43,6 +48,38 @@ const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false 
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (un comando que esta versión no conoce: unavailableOf lo reconoce)
 const send = (ctx, r) => ctx.ask(r);
+const armTool = (a, ctx) => {
+  if (ctx.readOnly) throw usage('inspector_launch con captures no está disponible en modo solo lectura');
+  return armAndLaunch((r) => send(ctx, r), a.pkg, { captures: a.captures, resetCaptures: a.resetCaptures, launch: { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, waitSeconds: a.wait === false ? undefined : (a.waitSeconds ?? 30) });
+};
+// las vistas solo se añaden si la respuesta sigue cabiendo en el tope: compact() descartaría copias originales por culpa de ellas
+// se compacta primero (compact es idempotente) y se anota lo que sobrevivió; sin sitio, quedan las copias sin vistas
+// capture-ops: si la respuesta pasa del tope, se repite con la mitad de limit (el Inspector corta en el arranque de la primera operación
+// sobrante y next/scannedTo siguen siendo un cursor válido); compact() genérico partiría ops y dejaría el cursor mal. Con limit 1 y aun así grande, compact recorta pasos.
+async function opsFitted(ctx, a) {
+  let limit = a.limit ?? 20;
+  for (;;) {
+    const r = withRecompute(await send(ctx, ops.captureOps(a.pkg, { session: sess(a.session), method: a.method, after: a.after, limit, bytes: true })), a.bytes === true);
+    if (Buffer.byteLength(JSON.stringify(r)) <= LIMITS.maxResponseBytes) return compact(r);
+    if (limit <= 1) {
+      const c = compact(structuredClone(r));  // primero se recortan los pasos que no caben; solo si la op se perdería entera o se movió un cursor se cae al stub
+      if (c.ops?.length === r.ops?.length && c.next === r.next && c.scannedTo === r.scannedTo) {
+        // los pasos que MCP quitó se suman a los que el Inspector ya omitía: la página siguiente no los traerá
+        c.ops.forEach((o, i) => { const lost = (r.ops[i].steps?.length ?? 0) - (o.steps?.length ?? 0); if (lost > 0) o.moreSteps = (r.ops[i].moreSteps ?? 0) + lost; });
+        // subir moreSteps puede pasar el tope y el handler vuelve a compactar (descartaría la op): se quitan pasos hasta que quepa con el conteo final
+        const fits = () => Buffer.byteLength(JSON.stringify(c)) <= LIMITS.maxResponseBytes;
+        while (!fits() && c.ops.some((o) => o.steps?.length)) c.ops.forEach((o) => { if (o.steps?.length) { o.steps.pop(); o.moreSteps = (o.moreSteps ?? 0) + 1; } });
+        if (fits()) return c;
+      }
+      // una sola op que no cabe: compact() descartaría la op entera y next la saltaría. Se conserva la op sin pasos ni bytes, marcada, y el cursor del Inspector.
+      r.ops = (r.ops ?? []).map((o) => ({ ...Object.fromEntries(Object.entries(o).filter(([, v]) => v === null || (typeof v !== 'object' && String(v).length <= 200))), steps: [], moreSteps: (o.moreSteps ?? 0) + (o.steps?.length ?? 0), tooLarge: true }));
+      r.truncated = true; r.hint = 'una operación no cabe en la respuesta: salió sin pasos ni bytes (tooLarge); el cursor next sigue siendo válido';
+      return compact(r);
+    }
+    limit = Math.max(1, limit >> 1);
+  }
+}
+const annotateWithinBudget = (r) => { const c = compact(r), a = annotateBytes(structuredClone(c)); return Buffer.byteLength(JSON.stringify(a)) <= LIMITS.maxResponseBytes ? a : c; };
 
 /** Deja el mayor prefijo de nodos cuyo JSON cabe en el tope de respuesta (el compactador genérico partiría la lista por la mitad). */
 function fitUiNodes(r) {
@@ -264,8 +301,11 @@ export function toolDefinitions({ readOnly = false } = {}) {
         after: z.number().int().min(0).max(MAXI).optional().describe('Devuelve eventos con seq posterior (usa el next de la respuesta anterior)'),
         include: z.array(z.string().regex(/^[A-Za-z0-9_.$]{1,200}$/)).max(8).optional().describe('Prefijos de paquete/clase a incluir (máx. 8)'),
         sinceSeconds: z.number().int().min(0).max(86400).optional().describe('Solo los últimos N segundos'),
+        method: z.string().min(1).max(128).optional().describe('Busca métodos por texto (subcadena, sin distinguir mayúsculas) en clase.método, real u ofuscado: la respuesta añade methods:[{method,sig}] (firma completa, distingue sobrecargas; con mapping cargado después de grabar la firma sale ofuscada) y las filas llevan sig. Pagina con after = next y el mismo method'),
+        regex: z.boolean().optional().describe('method es una expresión regular (sin anclar: pon ^/$), no una subcadena'),
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'trace', sess(a.session), ...val('after', a.after),
         ...val('limit', a.limit ?? LIMITS.traceDefault),
+        ...(a.method === undefined ? [] : [a.regex ? '--match-re' : '--match', encText(a.method)]),
         ...val('since-ms', a.sinceSeconds === undefined ? undefined : Math.round(a.sinceSeconds * 1000)),
         ...(a.include ?? []).flatMap((p) => ['--include', p])))),
     def('inspector_events', 'Eventos por categoría',
@@ -335,16 +375,18 @@ export function toolDefinitions({ readOnly = false } = {}) {
         }
       }),
     def('inspector_capture', 'Capturas de objetos de un método',
-      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa; un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí. set POR PREDICADO (sin method): where {returns = descriptor JNI del retorno, p. ej. "[B" o "Ljava/lang/String;"; inApp:true obligatorio} engancha todos los métodos de la app con ese retorno (útil con código ofuscado). Flujo: 1) set con where sin arm = dry-run, solo lista {matched, methods:[{class,method,sig}]} sin enganchar nada; 2) revisa y repite con arm:true para armarlos ({matched, armed, applied}); arm recorre TODAS las páginas de clases (ignora from/max; solo el dry-run pagina con from/max) y se rechaza, sin armar nada, si hay más de 64 métodos (acota con otro retorno); arm REEMPLAZA el conjunto de predicado anterior ({matched, armed, applied, replaced}; applied=relaunch si una captura ya guardada cambió, p. ej. tras off). Exige sesión viva y es excluyente con method.',
-      { pkg, action: z.enum(['set', 'list', 'get']), session,
-        method: z.string().min(3).max(200).optional().describe('set: Clase.método; list: filtra por método (máx. 200)'),
+      'Guarda copia de this, argumentos y retorno cada vez que se llama un método (sirve para ver lo que devuelve). No exige "Permitir intervenir" (solo observa); un método NUEVO se arma al instante con la app viva, un cambio u off se aplica al relanzarla. action: set (method = Clase.método; sig = firma si hay sobrecargas; depth 1..8, por defecto 3; this/args/ret = false no copia esa parte; rate 1..1000 capturas/s; off = apaga; stack = false no graba la pila de llamadores), list (session; method; limit 1..200; text busca dentro y pagina de nuevas a viejas con before = next; sin text pagina con after = next), get (id; session: una captura completa con "stack": los 16 llamadores (Clase.método(firma):línea, nombres reales si hay mapping; marco 0 = quien llamó al método); un byte[] de una copia sale ENTERO en base64 con {bytes, len, totalLen, truncated}, sin el recorte de 32 B — p. ej. para reconstruir un HMAC/firma que la app calcula en Java: engancha javax.crypto.Mac.init (clave en args), update (datos) y doFinal (salida en ret), o java.security.MessageDigest.digest, y correlaciona por el hash de la instancia). set reemplaza la configuración de ese método y no está en --read-only; list y get sí. clear vacía TODAS las capturas guardadas (también las de predicado; los ganchos vivos siguen hasta relanzar; no en --read-only). diff (solo lectura; method obligatorio; session; after; limit 2..16, por defecto 8; ids opcional, máx. 32): compara N llamadas que la propia app hizo a ese método (empareja entry/return por hilo): tabla {entryId, returnId, args, ret} con {type,len,view,sha8}, columnas constantes/variables, prefijo/sufijo común del retorno, y `matches` con las hipótesis que aciertan en todas (hex/base64 de md5/sha1/sha256/sha512 de un arg o de la concatenación, HMAC-sha1/256 con otro arg como clave); si nada acierta, `hint`. No promete derivar firmas con clave secreta fuera de los args. Para armar y relanzar en un paso usa inspector_launch con captures. set POR PREDICADO (sin method): where {returns = descriptor JNI del retorno, p. ej. "[B" o "Ljava/lang/String;"; inApp:true obligatorio} engancha todos los métodos de la app con ese retorno (útil con código ofuscado). Flujo: 1) set con where sin arm = dry-run, solo lista {matched, methods:[{class,method,sig}]} sin enganchar nada; 2) revisa y repite con arm:true para armarlos ({matched, armed, applied}); arm recorre TODAS las páginas de clases (ignora from/max; solo el dry-run pagina con from/max) y se rechaza, sin armar nada, si hay más de 64 métodos (acota con otro retorno); arm REEMPLAZA el conjunto de predicado anterior ({matched, armed, applied, replaced}; applied=relaunch si una captura ya guardada cambió, p. ej. tras off). Exige sesión viva y es excluyente con method. ops (solo lectura; session, method = Clase.método o varios separados por coma, after = next, limit 1..50, bytes): agrupa por instancia cada operación crypto (init → update* → doFinal) en un registro { id, class, hashHex, tid, algorithm, open, steps, input, output, key, recomputed } en vez de N gets; un byte[] sale como {len, sha256, head} (bytes:true añade el base64). Arma antes Mac.init/update/doFinal o MessageDigest.digest con depth 2. recomputed = match|mismatch|n/a: el PC recalcula el HMAC-<hash>/digest con la clave e input capturados (n/a si la operación está abierta/parcial, recortada o el algoritmo no es estándar). where.declares = nombre de método exacto (sin clase, p. ej. "mkSumStrings") en vez de returns: arma ese método en TODAS las clases de la app que lo declaran (hasta 64, firma exacta, mismo conjunto de predicado: armar uno reemplaza al otro); los nativos no se arman por breakpoint y se cuentan en nativeSkipped (usa native_hook). Si un set normal queda "no disponible" (clase equivocada: R8 repite nombres cortos), la respuesta trae candidates:[{class,sig}] y hint con la forma declares. list con method casa también el nombre de gancho de las filas (cap.Foo.m_ab12cd), un gancho de predicado (capp.…) o solo el método; sin coincidencia da 0 filas.',
+      { pkg, action: z.enum(['set', 'list', 'get', 'ops', 'clear', 'diff']), session,
+        method: z.string().min(1).max(200).optional().describe('set: Clase.método; list: filtra por Clase.método, solo el método (incluso de 1 carácter), o el nombre de gancho de una fila (cap.Foo.m_ab12cd / capp.…)'),
         sig: z.string().min(1).max(128).optional().describe('set: firma JNI para desambiguar sobrecargas (máx. 128 caracteres)'),
         depth: z.number().int().min(1).max(8).optional(), rate: z.number().int().min(1).max(1000).optional(),
         this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), off: z.boolean().optional(),
+        stack: z.boolean().optional().describe('set: false = no graba la pila Java de los llamadores (por defecto true)'),
         limit: z.number().int().min(1).max(200).optional(), text: z.string().min(1).max(128).optional().describe('list: texto a buscar dentro de las capturas'),
         before: z.number().int().positive().max(MAXI).optional(), after: z.number().int().min(0).max(MAXI).optional(),
-        id: z.number().int().positive().max(MAXI).optional(),
-        where: z.object({ returns: z.string().max(200).describe('descriptor JNI del retorno, p. ej. "[B"'), inApp: z.boolean().describe('debe ser true') }).optional().describe('set por predicado (excluyente con method)'),
+        id: z.number().int().positive().max(MAXI).optional(), bytes: z.boolean().optional().describe('ops: incluir bytes en base64'),
+        ids: z.array(z.number().int().positive().max(MAXI)).min(2).max(32).optional().describe('diff: ids de capturas explícitos (máx. 32 filas) en vez de paginar'),
+        where: z.object({ returns: z.string().max(200).optional().describe('descriptor JNI del retorno, p. ej. "[B"'), declares: z.string().max(128).optional().describe('nombre de método exacto, sin clase (p. ej. "mkSumStrings"): todas las clases de la app que lo declaran'), inApp: z.boolean().describe('debe ser true') }).optional().describe('set por predicado: uno solo de returns/declares (excluyente con method)'),
         arm: z.boolean().optional().describe('set por predicado: true arma los métodos (máx. 64); por defecto false = dry-run'),
         from: z.number().int().min(0).max(MAXI).optional().describe('set por predicado: desde la clase n'), max: z.number().int().min(1).max(500).optional().describe('set por predicado: máx. clases a examinar') }, ACT,
       (a, ctx) => {
@@ -352,14 +394,39 @@ export function toolDefinitions({ readOnly = false } = {}) {
         if (a.action === 'set') {
           if (ctx.readOnly) throw usage('inspector_capture set no está disponible en modo solo lectura');
           if (a.where !== undefined) {
-            if (a.method !== undefined) throw usage('capture set: method y where.returns son excluyentes');
-            if (a.where.inApp !== true) throw usage('capture set: where.returns exige inApp:true');
+            if (a.method !== undefined) throw usage('capture set: method y where son excluyentes');
+            if ((a.where.returns != null) === (a.where.declares != null)) throw usage('capture set: where lleva exactamente uno de returns o declares');
+            if (a.where.inApp !== true) throw usage('capture set: where exige inApp:true');
+            if (a.where.declares != null) {
+              if (!/^[A-Za-z0-9_$]{1,128}$/.test(a.where.declares)) throw usage('capture set: where.declares es un nombre de método exacto (letras, dígitos, _ y $; sin ".", ";" ni <init>)');
+              return send(ctx, ops.capturePredicate(a.pkg, { declares: a.where.declares, arm: a.arm, from: a.from, max: a.max }));
+            }
             if (!/^\[*([BCDFIJSZ]|L[^;\s]+;)$/.test(a.where.returns)) throw usage('capture set: where.returns debe ser un descriptor JNI (p. ej. "[B", "Ljava/lang/String;")');
-            return send(ctx, ops.capturePredicate(a.pkg, { returns: a.where.returns, arm: a.arm, from: a.from, max: a.max }));
+            return send(ctx, ops.capturePredicate(a.pkg, { returns: a.where.returns, arm: a.arm, from: a.from, max: a.max, stack: a.stack }));
           }
-          return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off }));
+          if (!need(a.method, 'method').includes('.')) throw usage('capture set: method es Clase.método (con el punto)');
+          return send(ctx, ops.captureSet(a.pkg, need(a.method, 'method'), { sig: a.sig, depth: a.depth, this: a.this, args: a.args, ret: a.ret, rate: a.rate, off: a.off, stack: a.stack }));
         }
-        if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session)));
+        if (a.action === 'ops') {
+          // se piden los bytes SIEMPRE: el PC recalcula el HMAC/digest (node:crypto) y marca recomputed; sin bytes:true se quitan antes de responder
+          return opsFitted(ctx, a);
+        }
+        if (a.action === 'clear') {
+          if (ctx.readOnly) throw usage('inspector_capture clear no está disponible en modo solo lectura');
+          return send(ctx, ops.captureClear(a.pkg));
+        }
+        if (a.action === 'diff') {
+          const n = a.limit ?? 8;
+          if (n < 2 || n > 16) throw usage('capture diff: limit debe estar entre 2 y 16');
+          const m = need(a.method, 'method');
+          // `live` se resuelve UNA vez: si la app abre otra grabación a mitad, todo el diff sigue en la sesión de la primera respuesta
+          let fixed = a.session === undefined || a.session === 'live' ? undefined : a.session;
+          const pin = (r) => { fixed ??= r?.sessionId; return r; };
+          return diffCaptures({ after: a.after ?? 0, limit: n, ids: a.ids, method: m,
+            list: ({ after, limit }) => send(ctx, ops.captureList(a.pkg, { session: sess(fixed), method: m, limit: limit ?? 200, after })).then(pin),
+            get: (id) => send(ctx, ops.captureGet(a.pkg, id, sess(fixed))).then(pin) });
+        }
+        if (a.action === 'get') return send(ctx, ops.captureGet(a.pkg, need(a.id, 'id'), sess(a.session))).then(annotateWithinBudget);
         return send(ctx, ops.captureList(a.pkg, { session: sess(a.session), method: a.method, limit: a.limit, text: a.text, before: a.before, after: a.after }));
       }),
     def('inspector_screen', 'Pantalla actual',
@@ -452,28 +519,48 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, ops.nativeRead(a.pkg, a.address ?? `${a.module}+${a.offset}`, a.length));
       }),
     def('inspector_native_find', 'Buscar bytes/texto en memoria nativa',
-      'Busca un patrón (hex, p. ej. "deadbeef", o texto con text=true) en las regiones legibles de la memoria nativa. Acota con module (nombre del .so; mucho más rápido). Devuelve {truncated, scannedBytes, hits:[{module, address, patternOffset, hex, ascii}]} con ~16 B de contexto. Solo lectura; límites: patrón 1..256 B, 512 MiB escaneados, 15 s, max hits 1..200 (truncated=true si se alcanza alguno).',
+      'Busca un patrón (hex, p. ej. "deadbeef", o texto con text=true) en las regiones legibles de la memoria nativa. Acota con module (nombre del .so; mucho más rápido). Devuelve {truncated, scannedBytes, scannedTo, hits:[{module, address, patternOffset, hex, ascii}]} con ~16 B de contexto. Solo lectura; límites: patrón 1..256 B, 512 MiB escaneados, 15 s, max hits 1..200 (truncated=true si se alcanza alguno). Para seguir tras un truncado (o llegar a memoria anónima alta) repite con after=scannedTo; from/to acotan a un rango 0xADDR (mira modules/maps).',
       {
         pkg, pattern: z.string().min(1).max(600).describe('Hex (con o sin 0x) o, con text=true, texto'),
         text: z.boolean().optional().describe('el patrón es texto UTF-8 (máx. 128 caracteres)'),
         module: z.string().regex(/^[A-Za-z0-9_.+/-]{1,128}$/).optional().describe('Nombre de archivo del módulo (libfoo.so) o una ruta parcial con "/" para desambiguar dos con el mismo nombre (conscrypt/lib64/libcrypto.so)'),
         max: z.number().int().min(1).max(200).optional(),
+        from: z.string().regex(HEX_ADDR).optional().describe('Dirección inicial 0xADDR: escanea solo [from,to)'),
+        to: z.string().regex(HEX_ADDR).optional().describe('Dirección final (exclusiva) 0xADDR'),
+        after: z.string().regex(HEX_ADDR).optional().describe('Reanuda: pasa el scannedTo de la respuesta anterior'),
       }, RO, (a, ctx) => {
         if (a.text && encText(a.pattern).length > 300) throw usage('el texto es demasiado largo una vez codificado');
-        return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max }), timeoutMs: 40_000 });
+        return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max, from: a.from, to: a.to, after: a.after }), timeoutMs: 40_000 });
+      }),
+    def('inspector_dex_dump', 'Volcar dex en memoria al PC',
+      'Busca en la memoria de la app archivos dex descifrados por un packer (magic dex + cabecera válida; también anónimos/InMemoryDexClassLoader) y baja cada uno a outDir/dex-<dirección>.dex en el PC para abrirlo con jadx. Devuelve {files:[{path, address, size, version, checksumOk, sha256, region}], skipped, truncated} SIN los bytes. No pisa archivos (los existentes van a skipped); si la memoria cambió entre el escaneo y la lectura el archivo se borra (skipped con changed:true); los cdex se informan sin bajarse. Topes por llamada: 64 dex y 256 MiB (truncated:true). list=true solo lista (sin outDir). all=true incluye lo respaldado por archivos del sistema/APK (duplicados del disco, por defecto no). from/to acotan el rango 0xADDR. outDir es relativo al directorio actual. AVISO: un dex puede contener secretos (claves, URLs, tokens). Solo lectura; lento en procesos grandes (corta a 512 MiB / 15 s por página).',
+      { pkg, outDir: z.string().min(1).optional().describe('Directorio del PC (relativo, sin ..) donde guardar los dex; obligatorio salvo list'),
+        list: z.boolean().optional().describe('solo listar los dex hallados, sin descargarlos'),
+        all: z.boolean().optional().describe('incluir regiones file-backed de /system, /apex, *.apk, *.oat…'),
+        from: z.string().regex(HEX_ADDR).optional().describe('Dirección inicial 0xADDR'),
+        to: z.string().regex(HEX_ADDR).optional().describe('Dirección final (exclusiva) 0xADDR') }, RO,
+      async (a, ctx) => {
+        if (!a.list && !a.outDir) throw usage('inspector_dex_dump necesita outDir (o list:true)');
+        const serial = await ctx.getSerial(); // una vez: si otra petición cambia de dispositivo, el dump sigue en este
+        return dexDump((r) => send(ctx, { ...r, serial, timeoutMs: 120_000 }), a.pkg, a.outDir, { all: a.all, from: a.from, to: a.to, list: a.list });
       }),
     def('inspector_classes', 'Listar clases por interfaz o forma',
-      'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns. inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',
+      'Enumera clases CARGADAS (incl. ofuscadas) que implementan una interfaz (implements, p. ej. "okhttp3.Interceptor") o que declaran un método armable con un retorno JNI dado (returns, p. ej. "[B" = byte[], "Ljava/lang/String;"). Da EXACTAMENTE uno de implements/returns/assignableTo/declares/annotated (assignableTo: subclases de una clase o interfaz, p. ej. "android.app.Activity"; declares: nombre de método exacto, sin clase, p. ej. "mkSumStrings": qué clases de la app lo declaran, útil porque R8 repite nombres cortos entre paquetes; incluye métodos sin argumentos, excluye <init> y nativos y, si hay nativos con ese nombre, la respuesta trae nativeSkipped: no se arman por breakpoint, usa native_hook; annotated: filtro por subcadena del tipo de anotación, p. ej. "retrofit2.http." o "SerializedName", o "*"; exige inApp; mira clase, método, campo y parámetro por reflexión (solo anotaciones de retención RUNTIME; OJO, no es lectura pura: ART resuelve los valores de las anotaciones de TODAS las clases de la app al leerlas, así que un valor enum o Class inicializa ese tipo y corre su <clinit>, código de la app; la respuesta lo avisa en note) y devuelve por clase annotations:[{member, kind (class|method|field|parameter), text}] y en methods los métodos anotados, que se pueden pasar a capture; las entradas kind omitted/incomplete/error NO son coincidencias sino avisos: omitted = se recortó por tamaño, incomplete = el escaneo de esa clase no terminó por plazo, error = la reflexión falló en esa clase (p. ej. dependencia ausente) y no se pudo inspeccionar; no cuentan en total). inApp limita al classloader de la app (excluye el framework, incluye código reubicado por shading). Devuelve {total, truncated, scannedTo, classes:[{class, super, interfaces, methods:[{name, sig}]}]} con la firma JNI real y el descriptor completo de cada método (para fijar sobrecargas al capturar). Solo lectura; pagina con from (máx. 500 por página). Sirve para NOMBRAR al firmador ofuscado y luego capturarlo.',
       {
         pkg,
         implements: z.string().min(1).max(200).optional().describe('Nombre de interfaz con puntos (okhttp3.Interceptor); resuelve también por sufijo si el shading la reubicó'),
         returns: z.string().min(1).max(64).optional().describe('Retorno JNI del método: "[B" (byte[]), "Ljava/lang/String;", etc.'),
+        annotated: z.string().min(1).max(200).optional().describe('Subcadena del nombre del TIPO de anotación (retrofit2.http., SerializedName) o * para cualquiera; requiere inApp'),
+        assignableTo: z.string().min(1).max(200).optional().describe('Clase O interfaz con puntos (android.app.Activity): lista las cargadas asignables a ella (subclases transitivas), sin la propia; resuelve por sufijo si el shading la reubicó'),
+        declares: z.string().min(1).max(128).optional().describe('Nombre de método exacto (sin clase ni "."): clases de la app que lo declaran'),
         inApp: z.boolean().optional().describe('limitar al classloader de la app (recomendado en apps ofuscadas)'),
         from: z.number().int().min(0).max(1_000_000).optional().describe('índice de clase desde donde paginar (usa el scannedTo de la respuesta anterior)'),
         max: z.number().int().min(1).max(500).optional(),
       }, RO, (a, ctx) => {
-        if ((a.implements == null) === (a.returns == null)) throw usage('da exactamente uno: implements (interfaz) o returns (retorno JNI, p. ej. [B)');
-        return send(ctx, { ...ops.classes(a.pkg, { implements: a.implements, returns: a.returns, inApp: a.inApp, from: a.from, max: a.max ?? 100 }), timeoutMs: 40_000 });
+        if ([a.implements, a.returns, a.assignableTo, a.declares, a.annotated].filter((x) => x != null).length !== 1) throw usage('da exactamente uno: implements (interfaz), returns (retorno JNI, p. ej. [B), assignableTo (clase o interfaz), declares (nombre de método) o annotated (tipo de anotación)');
+        if (a.declares != null && !/^[A-Za-z0-9_$]{1,128}$/.test(a.declares)) throw usage('declares es un nombre de método exacto (letras, dígitos, _ y $; sin ".", ";" ni <init>)');
+        if (a.annotated != null && !a.inApp) throw usage('annotated exige inApp: true');
+        return send(ctx, { ...ops.classes(a.pkg, { implements: a.implements, returns: a.returns, assignableTo: a.assignableTo, declares: a.declares, annotated: a.annotated, inApp: a.inApp, from: a.from, max: a.max ?? 100 }), timeoutMs: 40_000 });
       }),
     def('inspector_summary', 'Resumen de la sesión',
       'Devuelve el resumen de una sesión: qué pasó, hilos, red y excepciones.',
@@ -482,8 +569,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'RELANZA la app (la cierra y la abre de nuevo); con trace=true arranca con la traza activada. Devuelve {pkg, trace, started, state}. El launch es ASÍNCRONO (responde state "starting" y la app tarda ~10 s en quedar grabando): usa wait=true para que la llamada espere a una sesión viva nueva y devuelva además {ready:true, sessionId, pid}; si no queda grabando en waitSeconds, da error.',
       { pkg, trace: z.boolean().optional(),
         wait: z.boolean().optional().describe('esperar a que la app quede grabando (sesión viva nueva) antes de responder; por defecto false'),
-        waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)'), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app'), nativeTls: z.boolean().optional().describe('captura TLS nativo/BoringSSL de la app; por defecto no, usa inline-hook') }, ACT,
-      (a, ctx) => launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
+        waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)'), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app'), nativeTls: z.boolean().optional().describe('captura TLS nativo/BoringSSL de la app; por defecto no, usa inline-hook'),
+        captures: z.array(z.object({ method: z.string().min(3).max(200), sig: z.string().min(1).max(128).optional(), depth: z.number().int().min(1).max(8).optional(),
+          this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), rate: z.number().int().min(1).max(1000).optional() })).min(1).max(16).optional()
+          .describe('arma estas capturas (como inspector_capture set) ANTES de relanzar, para capturar el arranque; wait pasa a true por defecto; se para al primer error sin relanzar; no en --read-only. Devuelve {steps:[{method,applied,state,reason}], cleared, launched, launch:{ready,sessionId,pid}}'),
+        resetCaptures: z.boolean().optional().describe('con captures: vacía ANTES todas las capturas guardadas (también las de predicado). Solo capturas armadas: nunca borra datos de la app') }, ACT,
+      (a, ctx) => a.captures ? armTool(a, ctx) : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
     def('inspector_reconnect', 'Reconectar a la app',
       'RECONECTA a un agente ya inyectado en <pid> SIN relanzar la app: recupera una sesión que se cayó (la app sigue viva). Devuelve {pkg, pid, started}.',
       { pkg, pid: z.number().int().positive().describe('pid de la app ya inyectada (de inspector_sessions/inspector_apps)') }, ACT,
@@ -499,8 +590,9 @@ export function toolDefinitions({ readOnly = false } = {}) {
         onNew: z.boolean().optional().describe('crea una instancia nueva de la clase (constructor sin args) y llama el método sobre ella'),
         onMain: z.boolean().optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(),
         sig: z.string().max(600).optional().describe('firma JNI para elegir una sobrecarga, p. ej. ([BII)[B; si hay varias y no se da, el error lista las candidatas'),
+        observe: z.boolean().optional().describe('dispara las capturas armadas DENTRO de la llamada (nunca breakpoints ni reglas); la respuesta suma captures (≤50: id, method, phase, summary), ops (agrupadas como inspector_capture ops), filtered (solo las del hilo de la llamada) y capturesComplete. Arma antes con inspector_capture set; una captura de predicado puede auto-apagarse si el método es muy caliente'),
         pin: z.boolean().optional().describe('fija el objeto devuelto (su handle) para que el GC no lo recolecte entre llamadas; se suelta con inspector_pin unpin'),
-      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, pin: a.pin, timeout: a.timeoutSeconds, sig: a.sig }))),
+      }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, pin: a.pin, observe: a.observe, timeout: a.timeoutSeconds, sig: a.sig }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
       'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
       {
@@ -553,24 +645,41 @@ export function toolDefinitions({ readOnly = false } = {}) {
         return send(ctx, req);
       }),
     def('inspector_native_hook', 'Ganchos nativos arbitrarios',
-      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca registros (por defecto x0..x7; con dump hasta x0..x30/sp/pc) y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern, dump?, maxHits?), list, clear (id). pattern = el nombre de una función exportada por el módulo (p. ej. SHA256_Init en libcrypto.so; sin nm ni offsets), un patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), una dirección 0xADDR o un offset del módulo +0xOFF. hw:true usa breakpoint de hardware (no toca .text); máx. 8 ganchos a la vez. Si hay dos módulos con el mismo nombre (p. ej. la libcrypto.so de conscrypt y la del APK), desambigua con una ruta parcial en module (ver module), o engancha en todos con allModules.',
+      'Engancha CUALQUIER función nativa de un .so (inline-hook; requiere "Permitir intervenir" en el Inspector) y, en cada llamada, vuelca registros (por defecto x0..x7; con dump hasta x0..x30/sp/pc) y la memoria que apuntan. Los disparos salen por inspector_events con category="nhook". action: set (module + pattern|insn, dump?, maxHits?), list, clear (id), reconstruct (algo:"hmac-sha256": lee los eventos nhook de la sesión y, sin tocar el dispositivo, reconstruye el mensaje hasheado por cada contexto y recupera la clave HMAC — agrupa por x0, concatena p[0:len&~63] por llamada, recorta el padding verificando la longitud (verifiedLen:false si falta algún tramo, nunca basura) y XOR-ea el primer bloque; devuelve {digests:[{dig,messageHex,messageLen,verifiedLen}], hmac?:{keyHex,ipadDig,opadDig,crosschecked}}). insn:"sha256" localiza crypto/sha256.block de un .so Go/gomobile por su patrón de instrucciones ARMv8 cuando no hay símbolo (X-Sign nativo); para ese modo usa dump x0,x1:8192,x2 (x0=dig, x1=p.ptr, x2=p.len). Caso fácil BoringSSL: set con pattern HMAC_Init_ex y dump "x1:64,x2" da la clave directa (x1=key, x2=keylen). pattern = el nombre de una función exportada por el módulo (p. ej. SHA256_Init en libcrypto.so; sin nm ni offsets), un patrón de bytes hex (p. ej. una secuencia AESE/AESMC de BoringSSL para capturar la clave AES), una dirección 0xADDR o un offset del módulo +0xOFF. hw:true usa breakpoint de hardware (no toca .text); máx. 8 ganchos a la vez. Si hay dos módulos con el mismo nombre (p. ej. la libcrypto.so de conscrypt y la del APK), desambigua con una ruta parcial en module (ver module), o engancha en todos con allModules.',
       {
-        pkg, action: z.enum(['set', 'list', 'clear']),
+        pkg, action: z.enum(['set', 'list', 'clear', 'reconstruct']),
+        session,
         module: z.string().regex(/^[A-Za-z0-9_.+/-]{1,128}$/).optional().describe('nombre de archivo del .so (libcrypto.so: casa cualquier módulo con ese nombre) o una ruta PARCIAL con "/" para desambiguar (conscrypt/lib64/libcrypto.so casa /apex/com.android.conscrypt/lib64/libcrypto.so; la ruta es estable entre arranques, sirve pre-armada). Mira las rutas con inspector_modules'),
         pattern: z.string().optional().describe('nombre de una función exportada por el módulo (SHA256_Init; sym:NOMBRE si el nombre es solo hex, p. ej. sym:face; las internas sin exportar van con +0xOFF de nm), patrón de bytes hex (p. ej. 0400001e), dirección 0xADDR, u offset +0xOFF'),
+        insn: z.enum(['sha256']).optional().describe('en vez de pattern: localiza la rutina por su patrón de instrucciones ARMv8 (sha256 = bloque crypto/sha256.block de gomobile/Go, SHA256H/H2/SU0/SU1) y retrocede al prólogo. Para firmas X-Sign nativas sin símbolo. Vuelve a enganchar por entrada, no a mitad'),
+        algo: z.enum(['hmac-sha256']).optional().describe('solo action reconstruct: algoritmo a reconstruir'),
         dump: z.string().regex(NHOOK_DUMP).optional().describe('registros a volcar, separados por coma: REG (solo valor), REG:bytes (deref directo), REG+OFF:bytes (lee en REG+OFF) o REG[+OFF](->|=>)+OFF[(->|=>)+OFF...]:bytes (deref encadenado, máx. 4 saltos, :bytes obligatorio y > 0). El +OFF opcional pegado al registro es un offset base: el valor arranca en REG+OFF y luego se aplican los saltos. Cada salto LEE el valor actual y suma OFF al puntero leído: -> lee 8 bytes (puntero nativo de 64 bits), => lee 4 bytes (referencia comprimida de ART, cero-extendida; las refs de heap, handles JNI, campos y elementos de arreglo son de 32 bits). Se pueden mezclar. Ej.: x2=>+12:256 = x2 apunta a un slot con la ref al objeto y +12 son los datos de un byte[] (verifícalo en el dispositivo); x0+0xc10->+0:256 = campo puntero en x0+0xc10: vuelca 256 bytes en *(u64*)(x0+0xc10); x0->+0x10->+0:64 = p=*(u64*)x0+0x10, q=*(u64*)p, vuelca 64 bytes en q. bytes 1..8192 por deref (el agente valida el tope); el evento total ≤ 16 KiB con recorte marcado ...+N. Inline, el deref se resuelve dentro del gancho, antes de que el GC mueva nada; con hw:true lo lee el hilo lector de perf después de que el hilo siga y puede ver memoria ya cambiada (para datos efímeros usa inline). Por defecto x0..x7 sin deref; con dump también x8..x30/sp/pc'),
         maxHits: z.number().int().min(1).max(65535).optional().describe('si el patrón casa en más de maxHits sitios, NO engancha (por defecto 1)'),
         hw: z.boolean().optional().describe('solo set: usa breakpoint de hardware (perf) en vez de inline-hook; no modifica .text, para libs anti-tamper; captura x0–x30'),
         allModules: z.boolean().optional().describe('solo set: si el símbolo/patrón/offset casa en VARIOS módulos cargados (mismo nombre en apex y en el APK), engancha en TODOS (una ranura de las 8 por módulo) en vez de rechazar por ambiguo. El "where" de cada disparo dice en qué .so cayó (libcrypto.so+0xOFF)'),
         id: z.union([z.number().int().min(0).max(7), z.literal('all')]).optional().describe('ranura a quitar (clear): 0..7 o "all"'),
-      }, DEST, (a, ctx) => {
+      }, DEST, async (a, ctx) => {
         if (a.action === 'set') {
-          if (!a.module || !a.pattern) throw usage('native-hook set necesita module y pattern');
-          return send(ctx, ops.nativeHookSet(a.pkg, a.module, a.pattern, { maxHits: a.maxHits, dump: a.dump, hw: a.hw, allModules: a.allModules }));
+          if (!a.module) throw usage('native-hook set necesita module');
+          if (!a.pattern === !a.insn) throw usage('native-hook set necesita pattern O insn (no ambos)');
+          const loc = a.insn ? `insn:${a.insn}` : a.pattern;  // insn:sha256 viaja como la localización; el agente la reconoce
+          return send(ctx, ops.nativeHookSet(a.pkg, a.module, loc, { maxHits: a.maxHits, dump: a.dump, hw: a.hw, allModules: a.allModules }));
         }
         if (a.action === 'clear') {
           if (a.id === undefined) throw usage('native-hook clear necesita id (0..7 o "all")');
           return send(ctx, ops.nativeHookClear(a.pkg, a.id));
+        }
+        if (a.action === 'reconstruct') {
+          if (a.algo !== 'hmac-sha256') throw usage('native-hook reconstruct necesita algo:"hmac-sha256"');
+          const events = [];
+          for (let after = 0; ;) {  // junta todos los eventos nhook de la sesión (post-proceso puro, sin tocar el dispositivo)
+            const r = await send(ctx, ops.raw(a.pkg, 'events', sess(a.session), '--category', 'nhook', '--after', String(after), '--limit', String(LIMITS.traceMax)));
+            const batch = r.events ?? [];
+            events.push(...batch);
+            if (batch.length === 0 || r.next === undefined || r.next === null || r.next === after) break;
+            after = r.next;
+          }
+          return reconstructHmacSha256(events);
         }
         return send(ctx, ops.nativeHookList(a.pkg));
       }),

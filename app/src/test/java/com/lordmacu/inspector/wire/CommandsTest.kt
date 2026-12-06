@@ -73,14 +73,23 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.nativeRead(1, 0, 0) }
         assertThrows(IllegalArgumentException::class.java) { Commands.nativeRead(1, 0, 65537) }
         assertArrayEquals(hex("12000000 9b 01000000 0500 03000000 6c6962 0200 aabb"), Commands.nativeFind(1, byteArrayOf(0xAA.toByte(), 0xBB.toByte()), "lib", 5))
+        assertArrayEquals(hex("2a000000 9b 01000000 0500 03000000 6c6962 0200 aabb 0010000000000000 0020000000000000 0018000000000000"),
+            Commands.nativeFind(1, byteArrayOf(0xAA.toByte(), 0xBB.toByte()), "lib", 5, from = 0x1000, to = 0x2000, after = 0x1800))  // cola opcional from,to,after
         assertThrows(IllegalArgumentException::class.java) { Commands.nativeFind(1, ByteArray(0), null, 5) }
+        assertArrayEquals(hex("18000000 a5 01000000 0500 01 0010000000000000 0020000000000000"), Commands.dexScan(1, 5, true, 0x1000, 0x2000))
+        assertArrayEquals(hex("18000000 a5 01000000 4000 00 0000000000000000 0000000000000000"), Commands.dexScan(1, 64, false, 0, 0))
+        assertThrows(IllegalArgumentException::class.java) { Commands.dexScan(1, 0, false, 0, 0) }
+        assertThrows(IllegalArgumentException::class.java) { Commands.dexScan(1, 65, false, 0, 0) }
         assertThrows(IllegalArgumentException::class.java) { Commands.modules(0) }
     }
 
     @Test fun classesGolden() {
         // reqId 1, mode 1 (retorno), inApp, from 0, limit 200, query "[B"
         assertArrayEquals(hex("13000000 a4 01000000 01 01 00000000 c800 02000000 5b42"), Commands.classes(1, 1, "[B", true, 0, 200))
-        assertThrows(IllegalArgumentException::class.java) { Commands.classes(1, 2, "x", false, 0, 200) }  // mode fuera de rango
+        assertArrayEquals(hex("13000000 a4 01000000 02 01 00000000 c800 02000000 5b42"), Commands.classes(1, 2, "[B", true, 0, 200))  // modo asignable
+        assertArrayEquals(hex("13000000 a4 01000000 03 01 00000000 c800 02000000 5b42"), Commands.classes(1, 3, "[B", true, 0, 200))  // modo declara
+        assertArrayEquals(hex("13000000 a4 01000000 04 01 00000000 c800 02000000 5b42"), Commands.classes(1, 4, "[B", true, 0, 200))  // modo anotado
+        assertThrows(IllegalArgumentException::class.java) { Commands.classes(1, 5, "x", false, 0, 200) }  // mode fuera de rango
         assertThrows(IllegalArgumentException::class.java) { Commands.classes(1, 0, "x", false, 0, 600) }  // limit fuera de rango
     }
 
@@ -225,6 +234,12 @@ class CommandsTest {
         assertEquals(1, f[9].toInt())  // onMain
         val neg = Commands.call(1, false, false, "La;", "m", "()V", 0, -5, emptyList())
         assertEquals(0, java.nio.ByteBuffer.wrap(neg, off, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int)
+    }
+
+    @Test fun observeSetsFlagBit16() {
+        assertEquals(16, Commands.call(1, false, false, "La;", "m", "()V", 0, 0, emptyList(), observe = true)[9].toInt())
+        assertEquals(16 or 1 or 8, Commands.call(1, true, false, "La;", "m", "()V", 0, 0, emptyList(), pin = true, observe = true)[9].toInt())
+        assertEquals(0, Commands.call(1, false, false, "La;", "m", "()V", 0, 0, emptyList())[9].toInt())
     }
 
     @Test fun apiCommandsRejectBadInput() {

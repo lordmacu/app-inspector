@@ -55,9 +55,12 @@ void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k);
 // ClassPrepare que no se pudo atender (hilo ocupado en un callback o terminando): si la clase es de la tabla, se
 // guarda y se arma en el siguiente callback de ganchos (ClassPrepare o Breakpoint) de cualquier hilo.
 void hooksDeferClass(jvmtiEnv* ti, JNIEnv* jni, jclass k);
+// capturesOnly (API_OBSERVE): solo disparan los armados de captura.
 // Breakpoint: entrada (location 0) y/o retorno (location de un return*) de un metodo armado.
 // true si un gancho sirvio una respuesta falsa (ForceEarlyReturn): el metodo ya volvio y no deben correr mas oyentes iv.
-bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
+bool hooksOnBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, bool capturesOnly = false);
+// reqId del CALL observado que corre en este hilo (0 = ninguno); las capturas lo llevan en el objId del HOOK.
+uint32_t apiObserveId();
 // Breakpoint en el hilo de CALL mientras corre el metodo pedido: solo dispara un gancho de categoria `state`
 // (contenedores; nunca capturas, intervencion ni otros). false = no habia ninguno (el disparo se cuenta como perdido).
 bool hooksOnStateBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);

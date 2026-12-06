@@ -48,9 +48,19 @@ object NativeMem {
     }
 
     fun findJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.NativeHits, mods: List<NativeModule>) =
-        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"hits\":" + r.hits.joinToString(",", "[", "]") {
+        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"scannedTo\":${if (r.scannedTo != 0L) "\"${hex(r.scannedTo)}\"" else "null"},\"hits\":" + r.hits.joinToString(",", "[", "]") {
             "{\"module\":${locate(it.address, mods)?.let { m -> Json.quote(m.first.name + "+" + hex(m.second)) } ?: "null"}," +
                 "\"address\":\"${hex(it.address)}\",\"patternOffset\":${it.patOff},\"hex\":\"${hexDump(it.ctx)}\",\"ascii\":${Json.quote(ascii(it.ctx))}}"
+        } + "}"
+
+    /** native-read --b64: solo la dirección y los bytes en base64 (sin hex ni ascii), para bajar un dex entero. */
+    fun readB64Json(addr: Long, data: ByteArray) =
+        "{\"address\":\"${hex(addr)}\",\"length\":${data.size},\"b64\":\"${java.util.Base64.getEncoder().encodeToString(data)}\"}"
+
+    /** dex-scan: [nextFrom] = desde donde seguir si [truncated]; flags bit0 checksumOk, bit1 fileBacked; ver 0 = cdex. */
+    fun dexJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.DexHits) =
+        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"nextFrom\":\"${hex(r.nextFrom)}\",\"dex\":" + r.hits.joinToString(",", "[", "]") {
+            "{\"address\":\"${hex(it.address)}\",\"size\":${it.size},\"version\":${it.ver},\"checksumOk\":${it.flags and 1 != 0},\"fileBacked\":${it.flags and 2 != 0},\"region\":${Json.quote(it.region)}}"
         } + "}"
 
     fun modulesJson(sessionId: Long, mods: List<NativeModule>) =
@@ -58,14 +68,21 @@ object NativeMem {
             "{\"name\":${Json.quote(it.name)},\"base\":\"${hex(it.base)}\",\"size\":${it.size},\"path\":${Json.quote(it.path)}}"
         } + "}"
 
+    /** --annotated lee por reflexión las anotaciones de TODAS las clases de la app (case o no): ART resuelve sus valores al leerlas. */
+    const val ANN_NOTE = "Lectura por reflexion, no es de solo lectura pura: ART resuelve los valores de las anotaciones de TODAS las clases de la app al leerlas, asi que un valor enum o Class carga e inicializa ese tipo (corre su <clinit>, codigo de la app). Solo retencion RUNTIME. Texto = toString de la anotacion recortado a 256 B."
+    private val ANN_KINDS = listOf("class", "method", "field", "parameter", "omitted", "incomplete", "error")
+
     /** inspector_classes: [total] = coincidencias desde `from` en adelante (aunque la lista se recorte por el tope); [scannedTo]/[truncated] para paginar con --from. */
-    fun classesJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.ClassList) =
-        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"total\":${r.total},\"scannedTo\":${r.scannedTo},\"classes\":" +
-            r.classes.joinToString(",", "[", "]") { c ->
+    fun classesJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.ClassList, annotated: Boolean = false) =
+        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"total\":${r.total},\"scannedTo\":${r.scannedTo}" +
+            (if (r.nativeSkipped > 0) ",\"nativeSkipped\":${r.nativeSkipped}" else "") + ",\"classes\":" +
+            r.classes.withIndex().joinToString(",", "[", "]") { (idx, c) ->
                 "{\"class\":${Json.quote(c.cls)},\"super\":${Json.quote(c.superName)},\"interfaces\":" +
                     c.interfaces.joinToString(",", "[", "]") { Json.quote(it) } +
-                    ",\"methods\":" + c.methods.joinToString(",", "[", "]") { "{\"name\":${Json.quote(it.name)},\"sig\":${Json.quote(it.sig)}}" } + "}"
-            } + "}"
+                    ",\"methods\":" + c.methods.joinToString(",", "[", "]") { "{\"name\":${Json.quote(it.name)},\"sig\":${Json.quote(it.sig)}}" } +
+                    (if (r.annotations.isEmpty()) "" else ",\"annotations\":" + r.annotations.filter { a -> a.hit == idx }.joinToString(",", "[", "]") { a ->
+                        "{\"member\":${Json.quote(a.member)},\"kind\":\"${ANN_KINDS.getOrElse(a.kind) { "?" }}\",\"text\":${Json.quote(a.text)}}" }) + "}"
+            } + (if (annotated) ",\"note\":${Json.quote(ANN_NOTE)}" else "") + "}"
 
     fun readJson(sessionId: Long, addr: Long, data: ByteArray, at: Pair<NativeModule, Long>?) =
         "{\"sessionId\":$sessionId,\"address\":\"${hex(addr)}\",\"length\":${data.size}," +

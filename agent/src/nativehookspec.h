@@ -80,24 +80,47 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
 // Nombre del HOOK_DEF de un armado: "nhook#<id> <desc>" o, con --dump, "nhook#<id> <desc> [<dumpSpec>]". Puro.
 std::string nhookDefName(int id, const std::string& desc, const std::string& dumpSpec);
 
-enum class NhookLocKind : uint8_t { Pattern, Absolute, ModuleOffset, Symbol };
+enum class NhookLocKind : uint8_t { Pattern, Absolute, ModuleOffset, Symbol, InsnPattern };
 struct NhookLoc {
   NhookLocKind kind = NhookLocKind::Pattern;
   std::vector<uint8_t> pattern;  // kind == Pattern
   uint64_t value = 0;            // kind == Absolute (direccion) o ModuleOffset (offset)
-  std::string symbol;            // kind == Symbol (exportado por el modulo, .dynsym)
+  std::string symbol;            // kind == Symbol (exportado, .dynsym) o InsnPattern (familia, p. ej. "sha256")
   bool ok = false;
   std::string err;
 };
 
-// Localizacion pedida: "0xADDR" = Absolute, "+0xOFF" = ModuleOffset (sobre la base del modulo), "sym:NOMBRE" = Symbol;
-// si no, patron de bytes, y si no lo es y parece un identificador con algun caracter no hex (SHA256_Init), Symbol.
+// Localizacion pedida: "0xADDR" = Absolute, "+0xOFF" = ModuleOffset (sobre la base del modulo), "sym:NOMBRE" = Symbol,
+// "insn:FAMILIA" = InsnPattern (localizar por patron de instrucciones, familia hoy solo "sha256"); si no, patron de bytes, y
+// si no lo es y parece un identificador con algun caracter no hex (SHA256_Init), Symbol.
 NhookLoc parseLoc(std::string_view loc);
+
+// true si la palabra de 32 bits (little-endian, ARMv8) es una instruccion de la familia SHA-256: SHA256H / SHA256H2 /
+// SHA256SU0 / SHA256SU1 (mascara por instruccion, los Rn/Rd/Rm quedan libres). Puro. El emulador x86_64 usa SHANI (otros
+// encodings) y no ejercita esta tabla: se fija en los tests con bytes conocidos.
+bool isSha256Insn(uint32_t word);
+
+// Offsets (0-based, alineados a 4) en [buf, buf+n) donde EMPIEZA una rutina que contiene un bloque de la familia `family`
+// (hoy "sha256"): una ventana corta (<=16 palabras) con >= 3 instrucciones de la familia, retrocediendo al prologo
+// (STP x29,x30 / SUB sp,sp,#N, o el RET anterior si es asm sin frame) para devolver la ENTRADA, no una direccion a mitad de
+// funcion (enganchar a mitad corromperia el flujo). Una entrada por rutina. Puro.
+std::vector<size_t> findInsnRoutine(const uint8_t* buf, size_t n, std::string_view family);
 
 // Regiones EJECUTABLES ('x') de /proc/self/maps recortadas a la interseccion con `ranges` (rangos [lo,hi) del modulo
 // segun dl_iterate_phdr; maps no sirve para emparejar por nombre: una lib dentro del APK aparece como base.apk). Puro.
 std::vector<std::pair<uint64_t, uint64_t>> execRegionsInRanges(std::string_view maps,
                                                                const std::vector<std::pair<uint64_t, uint64_t>>& ranges);
+
+// Como execRegionsInRanges pero las regiones LEGIBLES ('r'): el rango del modulo segun dl_iterate_phdr abarca de la primera
+// a la ultima PT_LOAD con sus huecos sin mapear; leer el span entero falla por el hueco. Para escanear el .gopclntab (en una
+// region r--) hay que ir region a region de las mapeadas de verdad. Puro.
+std::vector<std::pair<uint64_t, uint64_t>> readRegionsInRanges(std::string_view maps,
+                                                               const std::vector<std::pair<uint64_t, uint64_t>>& ranges);
+
+// Lecturas [lo, len) para escanear el .gopclntab: una por VMA legible, extendida sobre las VMAs ADYACENTES contiguas (hi de
+// una == lo de la siguiente, sin hueco) para no cortar una tabla a caballo de una frontera, con tope `cap` por lectura. NO
+// descarta ninguna VMA aunque el tramo contiguo pase de `cap` (si no, una tabla en una VMA tardia se perderia). Puro.
+std::vector<std::pair<uint64_t, uint64_t>> goScanReads(std::vector<std::pair<uint64_t, uint64_t>> regions, uint64_t cap);
 
 // Offsets de `buf` (0-based) donde empieza el patron. Puro.
 std::vector<size_t> findPattern(const uint8_t* buf, size_t n, const uint8_t* pat, size_t plen);

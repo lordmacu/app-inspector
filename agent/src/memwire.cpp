@@ -57,6 +57,10 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
       uint16_t m = 0, len = 0;
       ok = r.u16(m) && r.str(out.classSig, 128) && r.u16(len) && len >= 1 && len <= kMaxTextPattern && len <= n - r.off;  // classSig = modulo
       if (ok) { out.max = m; out.pattern.assign(reinterpret_cast<const char*>(p + r.off), len); r.off += len; }
+      // cola opcional posicional (cliente viejo = sin ella): u64 from, u64 to, u64 after
+      if (ok && r.off < n) ok = r.u64(out.addrFrom);
+      if (ok && r.off < n) ok = r.u64(out.addrTo);
+      if (ok && r.off < n) ok = r.u64(out.addrAfter);
       break;
     }
     case CMD_NATIVE_HOOK_SET: {  // classSig = modulo, pattern = loc, top = maxHits, dumpSpec
@@ -69,13 +73,21 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     }
     case CMD_NATIVE_HOOK_CLEAR: ok = r.u16(out.top); break;  // top = id (0xFFFF = todos)
     case CMD_NATIVE_HOOK_LIST: ok = true; break;
-    case CMD_CLASSES: {  // mode (0 interfaz, 1 retorno), inApp, from, limit, query (nombre de interfaz o retorno JNI)
+    case CMD_CLASSES: {  // mode (0 interfaz, 1 retorno, 2 asignable a clase o interfaz, 3 declara el metodo), inApp, from, limit, query (nombre de interfaz o retorno JNI)
       uint8_t mode = 0, inApp = 0;
       uint16_t lim = 0;
-      ok = r.u8(mode) && r.u8(inApp) && r.u32(out.from) && r.u16(lim) && r.str(out.classSig, kMaxSig) && mode <= 1;
+      ok = r.u8(mode) && r.u8(inApp) && r.u32(out.from) && r.u16(lim) && r.str(out.classSig, kMaxSig) && mode <= 4;
       out.mode = mode;
       out.all = inApp;
       out.max = lim;
+      break;
+    }
+    case CMD_DEX_SCAN: {  // max = tope de dex (1..64), all = flags bit0, addrFrom/addrTo
+      uint16_t m = 0;
+      uint8_t fl = 0;
+      ok = r.u16(m) && r.u8(fl) && r.u64(out.addrFrom) && r.u64(out.addrTo) && m >= 1 && m <= 64;
+      out.max = m;
+      out.all = fl & 1;
       break;
     }
     case CMD_PIN: ok = r.u8(out.flags) && r.u64(out.handle) && out.flags >= 1 && out.flags <= 3 && (out.flags == 3 || out.handle != 0); break;

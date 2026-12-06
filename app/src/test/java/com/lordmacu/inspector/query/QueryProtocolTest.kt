@@ -29,6 +29,10 @@ class QueryProtocolTest {
     @Test fun parsesClasses() {
         assertEquals(QueryRequest.Classes("com.x", "okhttp3.Interceptor", null, false, 0, 200), QueryProtocol.parse("classes com.x --implements okhttp3.Interceptor"))
         assertEquals(QueryRequest.Classes("com.x", null, "[B", true, 5, 50), QueryProtocol.parse("classes com.x --returns [B --in-app --from 5 --max 50"))
+        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, "android.app.Activity"), QueryProtocol.parse("classes com.x --assignable-to android.app.Activity --in-app"))
+        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, null, null, "retrofit2.http."), QueryProtocol.parse("classes com.x --annotated retrofit2.http. --in-app"))
+        assertTrue(QueryProtocol.parse("classes com.x --annotated Firma --returns [B") is QueryRequest.Invalid)  // excluyentes
+        assertTrue(QueryProtocol.parse("classes com.x --assignable-to a.B --implements a.C") is QueryRequest.Invalid)
         assertTrue(QueryProtocol.parse("classes com.x") is QueryRequest.Invalid)                             // ni implements ni returns
         assertTrue(QueryProtocol.parse("classes com.x --implements a.B --returns [B") is QueryRequest.Invalid) // ambos
         assertNull(QueryProtocol.parse("classes com.x --implements a.B --max abc"))                           // --max no numérico → rechazo
@@ -154,9 +158,24 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("native-read com.x 0x7f001000 0"))
         assertNull(QueryProtocol.parse("native-read com.x 0x7f001000 65537"))
         assertNull(QueryProtocol.parse("native-read com.x libp.so 8"))
+        assertEquals(QueryRequest.NativeRead("com.x", "0x7f001000", 65536, b64 = true), QueryProtocol.parse("native-read com.x 0x7f001000 65536 --b64"))
+        assertNull(QueryProtocol.parse("native-read com.x 0x7f001000 8 --hex"))
+        assertEquals(QueryRequest.DexScan("com.x", false, 0, 0, 64), QueryProtocol.parse("dex-scan com.x"))
+        assertEquals(QueryRequest.DexScan("com.x", true, 0x1000, 0x2000, 5), QueryProtocol.parse("dex-scan com.x --all --from 0x1000 --to 0x2000 --max 5"))
+        assertNull(QueryProtocol.parse("dex-scan com.x --max 0"))
+        assertNull(QueryProtocol.parse("dex-scan com.x --max 65"))
+        assertNull(QueryProtocol.parse("dex-scan com.x --from zz"))
+        assertNull(QueryProtocol.parse("dex-scan com.x --from 0x2000 --to 0x1000"))
+        assertNull(QueryProtocol.parse("dex-scan com.x --to 0x0"))
         assertNull(QueryProtocol.parse("native-read com.x 0xzz 8"))
         assertEquals(QueryRequest.NativeFind("com.x", "deadbeef", null, 100), QueryProtocol.parse("native-find com.x 0xDEADBEEF"))
         assertEquals(QueryRequest.NativeFind("com.x", "6120", "libp.so", 5), QueryProtocol.parse("native-find com.x a%20 --text --module libp.so --max 5"))
+        assertEquals(QueryRequest.NativeFind("com.x", "aa", null, 100, 0x1000L, 0x2000L, 0x1800L), QueryProtocol.parse("native-find com.x aa --from 0x1000 --to 0x2000 --after 0x1800"))
+        assertNull(QueryProtocol.parse("native-find com.x aa --from zz"))
+        assertNull(QueryProtocol.parse("native-find com.x aa --from 0x1000 --to 0x0"))  // to explícito 0 = sin tope en el agente
+        assertNull(QueryProtocol.parse("native-find com.x aa --to 0x0"))
+        assertNull(QueryProtocol.parse("native-find com.x aa --to 12"))  // sin 0x
+        assertNull(QueryProtocol.parse("native-find com.x aa --from 0x2000 --to 0x1000"))  // to <= from
         assertTrue(QueryProtocol.parse("native-find com.x xyz") is QueryRequest.Invalid)
         assertNull(QueryProtocol.parse("native-find com.x aa --max x"))
         assertEquals(QueryRequest.NativeFind("com.x", "aa", "a/b/libp.so", 100), QueryProtocol.parse("native-find com.x aa --module a/b/libp.so"))  // ruta parcial válida
@@ -273,6 +292,19 @@ class QueryProtocolTest {
         assertTrue(QueryProtocol.parse("capture com.x --returns Lc/a --in-app") is QueryRequest.Invalid)  // sin ';'
     }
 
+    @Test fun parsesDeclares() {
+        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, null, "mkSumStrings"), QueryProtocol.parse("classes com.x --declares mkSumStrings --in-app"))
+        assertEquals(QueryRequest.CapturePredicate("com.x", null, true, true, 0, 500, "lambda\$x\$0"), QueryProtocol.parse("capture com.x --declares lambda\$x\$0 --in-app --arm"))
+        assertEquals(QueryRequest.CapturePredicate("com.x", null, true, false, 0, 500, "m"), QueryProtocol.parse("capture com.x --declares m --in-app"))
+        assertTrue(QueryProtocol.parse("classes com.x --declares m --returns [B") is QueryRequest.Invalid)     // uno solo de los modos
+        assertTrue(QueryProtocol.parse("classes com.x --declares a.b") is QueryRequest.Invalid)               // sin '.'
+        assertTrue(QueryProtocol.parse("classes com.x --declares <init>") is QueryRequest.Invalid)
+        assertTrue(QueryProtocol.parse("classes com.x --declares m;") is QueryRequest.Invalid)
+        assertTrue(QueryProtocol.parse("capture com.x --declares m") is QueryRequest.Invalid)                 // exige --in-app
+        assertTrue(QueryProtocol.parse("capture com.x --declares m --returns [B --in-app") is QueryRequest.Invalid)
+        assertTrue(QueryProtocol.parse("capture com.x --declares <init> --in-app") is QueryRequest.Invalid)
+    }
+
     @Test fun parsesStaticsAndCaptureCommands() {
         assertEquals(QueryRequest.Statics("com.x", "com.x.Config", null), QueryProtocol.parse("statics com.x com.x.Config"))
         assertEquals(QueryRequest.Statics("com.x", "com.x.Config", 2), QueryProtocol.parse("statics com.x com.x.Config --field 2"))
@@ -284,6 +316,10 @@ class QueryProtocolTest {
             QueryRequest.Capture("com.x", "com.x.S", "m", "(Ljava/lang/String;)V", 5, false, true, false, 20, true),
             QueryProtocol.parse("capture com.x com.x.S.m --sig %28Ljava%2Flang%2FString%3B%29V --depth 5 --no-this --no-ret --rate 20 --off"),
         )
+        assertEquals(
+            QueryRequest.Capture("com.x", "com.x.S", "m", null, 3, true, true, true, null, false, stack = false),
+            QueryProtocol.parse("capture com.x com.x.S.m --no-stack"),
+        )
         assertEquals(QueryRequest.Captures("com.x", null, null, null, 50, 0), QueryProtocol.parse("captures com.x"))
         assertEquals(
             QueryRequest.Captures("com.x", 3, "com.x.S.m", "tk-7f3a", 10, 0, 99),
@@ -293,6 +329,17 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.CaptureGet("com.x", 8, null), QueryProtocol.parse("capture-get com.x 8 --session live"))
         assertEquals(QueryRequest.CaptureGet("com.x", 8, 2), QueryProtocol.parse("capture-get com.x 8 --session 2"))
         assertNull(QueryProtocol.parse("capture-get com.x 0"))
+        assertEquals(QueryRequest.CaptureOps("com.x", null, emptyList(), 0, 20, false), QueryProtocol.parse("capture-ops com.x"))
+        assertEquals(
+            QueryRequest.CaptureOps("com.x", 3, listOf("javax.crypto.Mac.doFinal", "a.B.c"), 7, 50, true),
+            QueryProtocol.parse("capture-ops com.x --session 3 --method javax.crypto.Mac.doFinal,a.B.c --after 7 --limit 99 --bytes"),
+        )
+        assertNull(QueryProtocol.parse("capture-ops com.x --method a%20b"))
+        assertNull(QueryProtocol.parse("capture-ops com.x --limit x"))
+        assertEquals(
+            QueryRequest.Call("com.x", "com.x.Firma.hmac", "[\"abc\"]", null, true, 5000, null, false, false, true),
+            QueryProtocol.parse("call com.x com.x.Firma.hmac \"[\\\"abc\\\"]\" --on-main --observe"),
+        )
     }
 
     @Test fun parsesFindValue() {
@@ -452,6 +499,19 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Net("com.x", 2, "hello", 100), QueryProtocol.parse("net com.x 2 --url hello"))
         assertEquals(QueryRequest.NetGet("com.x", null, 7, 8192), QueryProtocol.parse("net-get com.x live 7"))
         assertNull(QueryProtocol.parse("net-get com.x live 0"))
+    }
+
+    @Test fun parsesCaptureClear() {
+        assertEquals(QueryRequest.CaptureClear("com.x"), QueryProtocol.parse("capture com.x --clear"))
+        assertTrue(QueryProtocol.parse("capture com.x --clear com.x.S.m") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("capture com.x com.x.S.m --clear"))
+    }
+
+    @Test fun parsesTraceMatch() {
+        assertEquals(QueryRequest.Trace("com.x", null, 0, 200, null, emptyList(), "a.b", false), QueryProtocol.parse("trace com.x live --match a.b"))
+        assertEquals(QueryRequest.Trace("com.x", null, 0, 200, null, emptyList(), "^a\\.b", true), QueryProtocol.parse("trace com.x live --match-re %5Ea%5C.b"))
+        assertTrue(QueryProtocol.parse("trace com.x live --match a --match-re b") is QueryRequest.Invalid)
+        assertNull(QueryProtocol.parse("trace com.x live --match " + "a".repeat(129)))
     }
 
     @Test fun profileAndJankParse() {

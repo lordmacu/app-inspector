@@ -272,11 +272,11 @@ class AgentRpc(
      */
     suspend fun call(
         classSig: String, method: String, sig: String, static: Boolean, handle: Long, onMain: Boolean, timeoutMs: Int,
-        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false,
+        args: List<InputValue>, newInst: Boolean = false, pin: Boolean = false, observe: Boolean = false,
     ): AgentMessage.CallResult {
         need(AgentMessage.AgentCaps.CALL)
         val agentMs = if (timeoutMs <= 0) DEFAULT_CALL_MS else timeoutMs.toLong().coerceAtMost(Commands.MAX_CALL_TIMEOUT_MS.toLong())
-        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst, pin) }) { next ->
+        return call(agentMs + CALL_MARGIN_MS, { Commands.call(it, onMain, static, classSig, method, sig, handle, timeoutMs, args, newInst, pin, observe) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.CallResult -> return@call m
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
@@ -360,11 +360,28 @@ class AgentRpc(
     }
 
     /** NATIVE_FIND: el escaneo puede tardar (tope de 15 s en el agente), de ahí [LONG_MS]. */
-    suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int): AgentMessage.NativeHits {
+    suspend fun nativeFind(pattern: ByteArray, module: String?, max: Int, from: Long = 0, to: Long = 0, after: Long = 0): AgentMessage.NativeHits {
         need(AgentMessage.AgentCaps.HEAP)
-        return call(LONG_MS, { Commands.nativeFind(it, pattern, module, max) }) { next ->
+        // un agente anterior cierra la conexión ante bytes de sobra: sin la capacidad no se manda la cola
+        if ((from != 0L || to != 0L || after != 0L) && caps and AgentMessage.AgentCaps.NATIVE_FIND_RANGE == 0)
+            throw MemoryException(2, "Esta app corre un agente anterior que no admite from/to/after: reinicia la app con el Inspector actual")
+        return call(LONG_MS, { Commands.nativeFind(it, pattern, module, max, from, to, after) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.NativeHits -> return@call m
+                is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
+                else -> unexpected()
+            }
+            @Suppress("UNREACHABLE_CODE") unexpected()
+        }
+    }
+
+    /** DEX_SCAN: escaneo de memoria (tope de 15 s en el agente), de ahí [LONG_MS]. */
+    suspend fun dexScan(max: Int, all: Boolean, from: Long, to: Long): AgentMessage.DexHits {
+        need(AgentMessage.AgentCaps.HEAP)
+        if (caps and AgentMessage.AgentCaps.DEX_SCAN == 0) throw MemoryException(2, "El agente de esta app es anterior: reinicia la app con el Inspector actual para usar dex-dump")
+        return call(LONG_MS, { Commands.dexScan(it, max, all, from, to) }) { next ->
+            while (true) when (val m = next()) {
+                is AgentMessage.DexHits -> return@call m
                 is AgentMessage.ReplyStatus -> if (m.status != 0) fail(m) else unexpected()
                 else -> unexpected()
             }
@@ -375,6 +392,10 @@ class AgentRpc(
     /** CLASSES: enumera clases por interfaz ([mode] 0) o retorno JNI ([mode] 1); el recorrido puede tardar, de ahí [LONG_MS]. */
     suspend fun classes(mode: Int, query: String, inApp: Boolean, from: Int, limit: Int): AgentMessage.ClassList {
         need(AgentMessage.AgentCaps.HEAP)
+        // Un agente anterior rechaza el modo 2 sin responder (60 s de espera): se corta antes con un mensaje claro.
+        if (mode == 2 && caps and AgentMessage.AgentCaps.CLASSES_ASSIGNABLE == 0) throw MemoryException(2, "El agente de esta app es anterior: reinicia la app con el Inspector actual para usar --assignable-to")
+        if (mode == 3 && caps and AgentMessage.AgentCaps.CLASSES_DECLARES == 0) throw MemoryException(2, "El agente de esta app es anterior: reinicia la app con el Inspector actual para usar --declares")
+        if (mode == 4 && caps and AgentMessage.AgentCaps.CLASSES_ANNOTATIONS == 0) throw MemoryException(2, "El agente de esta app es anterior: reinicia la app con el Inspector actual para usar --annotated")
         return call(LONG_MS, { Commands.classes(it, mode, query, inApp, from, limit) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ClassList -> return@call m
@@ -388,6 +409,9 @@ class AgentRpc(
     /** NATIVE_HOOK_SET: engancha y devuelve la ranura + dirección. El permiso (allow intervene) lo enfuerza el agente (status 9). */
     suspend fun nativeHookSet(module: String, loc: String, maxHits: Int, dump: String, hw: Boolean = false, all: Boolean = false): NativeHookSetResult {
         need(AgentMessage.AgentCaps.HEAP)
+        // insn:FAMILIA (localizar por patrón de instrucciones) solo lo entiende un agente con CAP_NHOOK_INSN.
+        if (loc.startsWith("insn:") && caps and AgentMessage.AgentCaps.NHOOK_INSN == 0)
+            throw MemoryException(2, "El agente de esta app es anterior: reinicia la app con el Inspector actual para usar insn:")
         return call(SHORT_MS, { Commands.nativeHookSet(it, module, loc, maxHits, dump, hw, all) }) { next ->
             while (true) when (val m = next()) {
                 is AgentMessage.ReplyStatus -> {

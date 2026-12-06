@@ -53,12 +53,14 @@ sealed interface QueryRequest {
     data class ReadHandle(val pkg: String, val handle: Long, val offset: Long, val len: Int, val enc: String?) : MemoryQuery
     /** Módulos nativos cargados. */
     data class Modules(val pkg: String) : MemoryQuery
-    /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536. */
-    data class NativeRead(val pkg: String, val spec: String, val len: Int) : MemoryQuery
+    /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536; [b64] = respuesta solo `{address,length,b64}`. */
+    data class NativeRead(val pkg: String, val spec: String, val len: Int, val b64: Boolean = false) : MemoryQuery
+    /** Busca dex en memoria: [all] incluye lo file-backed del sistema/apk; [from]/[to] acotan (to 0 = sin límite); [max] 1..64. */
+    data class DexScan(val pkg: String, val all: Boolean, val from: Long, val to: Long, val max: Int) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
-    data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int) : MemoryQuery
-    /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
-    data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int) : MemoryQuery
+    data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0) : MemoryQuery
+    /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz), [declares] (nombre de método exacto), [annotated] (tipo de anotación o *, exige inApp) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
+    data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int, val assignableTo: String? = null, val declares: String? = null, val annotated: String? = null) : MemoryQuery
     /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
     data class NativeHookSet(val pkg: String, val module: String, val loc: String, val maxHits: Int, val dump: String, val hw: Boolean = false, val all: Boolean = false) : MemoryQuery
     /** [id] = ranura 0..7, o -1 = todos. */
@@ -71,17 +73,21 @@ sealed interface QueryRequest {
     data class Capture(
         val pkg: String, val cls: String, val method: String, val sig: String?, val depth: Int,
         val copyThis: Boolean, val copyArgs: Boolean, val copyRet: Boolean, val rate: Int?, val off: Boolean,
+        val stack: Boolean = true,
     ) : MemoryQuery
-    /** Captura por predicado: métodos de clases de la app que devuelven [returns] (descriptor JNI). Sin [arm] solo lista (dry-run). */
-    data class CapturePredicate(val pkg: String, val returns: String, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int) : MemoryQuery
+    /** Vacía todas las capturas guardadas (también las de predicado); los ganchos vivos siguen hasta relanzar. */
+    data class CaptureClear(val pkg: String) : MemoryQuery
+    /** Captura por predicado: métodos de clases de la app que devuelven [returns] (descriptor JNI) o se llaman [declares] (uno solo). Sin [arm] solo lista (dry-run). */
+    data class CapturePredicate(val pkg: String, val returns: String?, val inApp: Boolean, val arm: Boolean, val from: Int, val max: Int, val declares: String? = null, val stack: Boolean = true) : MemoryQuery
     /** Sin [text]: ascendente desde [after]; con [text]: más nuevas primero, página siguiente con [before]. */
     data class Captures(val pkg: String, val session: Long?, val method: String?, val text: String?, val limit: Int, val after: Long, val before: Long = Long.MAX_VALUE) : MemoryQuery
+    data class CaptureOps(val pkg: String, val session: Long?, val methods: List<String>, val after: Long, val limit: Int, val bytes: Boolean) : MemoryQuery
     data class CaptureGet(val pkg: String, val id: Long, val session: Long?) : MemoryQuery
 
     // ---- API para la PC (fase 9): nombres reales; los topes ya vienen recortados ----
     sealed interface ApiQuery : QueryRequest
     /** [session] null = la viva; [include] = clases/métodos (cualquiera); [sinceMs] = solo lo de los últimos n ms de la sesión. */
-    data class Trace(val pkg: String, val session: Long?, val after: Long, val limit: Int, val sinceMs: Long?, val include: List<String>) : ApiQuery
+    data class Trace(val pkg: String, val session: Long?, val after: Long, val limit: Int, val sinceMs: Long?, val include: List<String>, val match: String? = null, val matchRe: Boolean = false) : ApiQuery
     data class Events(val pkg: String, val session: Long?, val category: String?, val after: Long, val limit: Int) : ApiQuery
     data class Net(val pkg: String, val session: Long?, val url: String?, val limit: Int) : ApiQuery
     data class NetGet(val pkg: String, val session: Long?, val id: Long, val maxBody: Int) : ApiQuery
@@ -92,7 +98,7 @@ sealed interface QueryRequest {
     data class Get(val pkg: String, val target: String) : ApiQuery
     data class Methods(val pkg: String, val cls: String, val inherited: Boolean) : ApiQuery
     /** [args] = el arreglo JSON sin interpretar; [timeoutMs] ya en 1000..60000. */
-    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false, val pin: Boolean = false) : ApiQuery
+    data class Call(val pkg: String, val target: String, val args: String, val on: String?, val onMain: Boolean, val timeoutMs: Int, val sig: String?, val newInst: Boolean = false, val pin: Boolean = false, val observe: Boolean = false) : ApiQuery
 
     object Apps : QueryRequest
     data class AllowCall(val pkg: String, val on: Boolean) : QueryRequest
@@ -179,7 +185,9 @@ object QueryProtocol {
     // El módulo acepta nombre de archivo (libcrypto.so) o una ruta parcial con `/` (conscrypt/lib64/libcrypto.so): el agente
     // casa por basename si no trae `/`, o por sufijo de la ruta completa si lo trae (moduleMatches), estable entre arranques.
     private val NATIVE_MODULE = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
+    private val METHOD_NAME = Regex("^[A-Za-z0-9_$]{1,128}$")
     private val JNI_RET = Regex("^\\[*([BCDFIJSZ]|L[^;\\s]+;)$")
+    private val ADDR_HEX = Regex("^0x[0-9a-fA-F]{1,16}$")
     private val NATIVE_SPEC = Regex("^(0x[0-9a-fA-F]{1,16}|[A-Za-z0-9_.+/-]{1,128}[+]0x[0-9a-fA-F]{1,16})$")
     private val HASH_HEX = Regex("^[0-9a-fA-F]{1,8}$")
     private val MODULE_NAME = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
@@ -278,28 +286,40 @@ object QueryProtocol {
 
     private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
         "modules" -> if (p.size == 2) QueryRequest.Modules(pkg) else null
-        "native-read" -> if (p.size == 4 && NATIVE_SPEC.matches(p[2])) p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it) } else null
-        // native-find <pkg> <patrón> [--text] [--module <lib>] [--max n]: patrón = hex (0x.. o aabbcc) o, con --text, texto %XX
-        "native-find" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--module", "--max"), setOf("--text"))?.let { o ->
+        "native-read" -> if ((p.size == 4 || (p.size == 5 && p[4] == "--b64")) && NATIVE_SPEC.matches(p[2])) p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it, p.size == 5) } else null
+        // dex-scan <pkg> [--all] [--from 0xA] [--to 0xB] [--max n]
+        "dex-scan" -> opts(p, 2, setOf("--from", "--to", "--max"), setOf("--all"))?.let { o ->
+            val max = num(o["--max"], 64, 1, 64)
+            val addrs = listOf("--from", "--to").map { k -> o[k]?.let { v -> if (ADDR_HEX.matches(v)) v.substring(2).toULong(16).toLong() else null } ?: if (k in o) null else 0L }
+            val from = addrs[0]; val to = addrs[1]
+            if (max == null || from == null || to == null || ("--to" in o && (to == 0L || to.toULong() <= from.toULong())) || (o["--max"]?.toIntOrNull()?.let { it !in 1..64 } == true)) null
+            else QueryRequest.DexScan(pkg, "--all" in o, from, to, max)
+        }
+        // native-find <pkg> <patrón> [--text] [--module <lib>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC]: patrón = hex (0x.. o aabbcc) o, con --text, texto %XX
+        "native-find" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--module", "--max", "--from", "--to", "--after"), setOf("--text"))?.let { o ->
             val max = num(o["--max"], 100, 1, 200)
+            val addrs = listOf("--from", "--to", "--after").map { k -> o[k]?.let { v -> if (ADDR_HEX.matches(v)) v.substring(2).toULong(16) else null } ?: if (k in o) null else 0uL }
+            val from = addrs[0] ?: 0uL; val to = addrs[1] ?: 0uL; val after = addrs[2] ?: 0uL
+            val toBad = "--to" in o && (to == 0uL || to <= maxOf(from, after))  // --to 0 explícito = "sin tope" en el agente: se rechaza
             val mod = o["--module"]
             val hex = if ("--text" in o) decodeText(p[2])?.toByteArray(Charsets.UTF_8)?.joinToString("") { "%02x".format(it) }
                 else com.lordmacu.inspector.memory.NativeMem.parseHex(p[2])?.joinToString("") { "%02x".format(it) }
             when {
-                max == null || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
+                max == null || addrs.any { it == null } || toBad || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
                 hex == null || hex.length > 512 -> QueryRequest.Invalid("Patrón inválido: hex en pares de dígitos (1..256 bytes) o --text con texto %XX")
-                else -> QueryRequest.NativeFind(pkg, hex, mod, max)
+                else -> QueryRequest.NativeFind(pkg, hex, mod, max, from.toLong(), to.toLong(), after.toLong())
             }
         }
         // classes <pkg> (--implements <interfaz> | --returns <retorno JNI, p. ej. [B>) [--in-app] [--from n] [--max n]
-        "classes" -> opts(p, 2, setOf("--implements", "--returns", "--from", "--max"), setOf("--in-app"))?.let { o ->
-            val impl = o["--implements"]; val ret = o["--returns"]
+        "classes" -> opts(p, 2, setOf("--implements", "--returns", "--assignable-to", "--declares", "--annotated", "--from", "--max"), setOf("--in-app"))?.let { o ->
+            val impl = o["--implements"]; val ret = o["--returns"]; val asg = o["--assignable-to"]; val dec = o["--declares"]; val ann = o["--annotated"]
             val from = num(o["--from"], 0, 0, 1_000_000)
             val max = num(o["--max"], 200, 1, 500)
             when {
                 from == null || max == null -> null
-                (impl == null) == (ret == null) -> QueryRequest.Invalid("Da exactamente uno: --implements <interfaz> o --returns <retorno JNI, p. ej. [B>")
-                else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max)
+                listOfNotNull(impl, ret, asg, dec, ann).size != 1 -> QueryRequest.Invalid("Da exactamente uno: --implements <interfaz>, --assignable-to <clase o interfaz>, --declares <método>, --annotated <tipo de anotación o *> (con --in-app) o --returns <retorno JNI, p. ej. [B>")
+                dec != null && !METHOD_NAME.matches(dec) -> QueryRequest.Invalid("--declares es un nombre de método exacto (letras, dígitos, _ y $; sin '.', ';' ni <init>)")
+                else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max, asg, dec, ann)
             }
         }
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
@@ -349,25 +369,28 @@ object QueryProtocol {
                 else -> QueryRequest.HeapText(pkg, pat, "--ci" in o, "--hex" in o, where, max, after)
             }
         }
-        "capture" -> if (p.getOrNull(2)?.startsWith("--") == true) opts(p, 2, setOf("--returns", "--from", "--max"), setOf("--in-app", "--arm"))?.let { o ->
+        "capture" -> if (p.getOrNull(2) == "--clear") (if (p.size == 3) QueryRequest.CaptureClear(pkg) else QueryRequest.Invalid("--clear va solo: capture <pkg> --clear"))
+        else if (p.getOrNull(2)?.startsWith("--") == true) opts(p, 2, setOf("--returns", "--declares", "--from", "--max"), setOf("--in-app", "--arm", "--no-stack"))?.let { o ->
                 val from = num(o["--from"], 0, 0, 1_000_000)
                 val max = num(o["--max"], 500, 1, 500)
                 when {
                     from == null || max == null -> null
                     o["--returns"]?.let { !JNI_RET.matches(it) } == true -> QueryRequest.Invalid("--returns debe ser un descriptor JNI (p. ej. [B, Ljava/lang/String;)")
-                    o["--returns"] == null -> QueryRequest.Invalid("Da --returns <retorno JNI, p. ej. [B> --in-app")
-                    "--in-app" !in o -> QueryRequest.Invalid("--returns exige --in-app (sin acotar a la app, el resultado es inmanejable)")
-                    else -> QueryRequest.CapturePredicate(pkg, o["--returns"]!!, true, "--arm" in o, from, max)
+                    o["--returns"] != null && o["--declares"] != null -> QueryRequest.Invalid("Da solo uno: --returns o --declares")
+                    o["--declares"]?.let { !METHOD_NAME.matches(it) } == true -> QueryRequest.Invalid("--declares es un nombre de método exacto (letras, dígitos, _ y $; sin '.', ';' ni <init>)")
+                    o["--returns"] == null && o["--declares"] == null -> QueryRequest.Invalid("Da --returns <retorno JNI, p. ej. [B> o --declares <método>, con --in-app")
+                    "--in-app" !in o -> QueryRequest.Invalid("--returns/--declares exigen --in-app (sin acotar a la app, el resultado es inmanejable)")
+                    else -> QueryRequest.CapturePredicate(pkg, o["--returns"], true, "--arm" in o, from, max, o["--declares"], "--no-stack" !in o)
                 }
             }
         else if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null
-            else opts(p, 3, setOf("--sig", "--depth", "--rate"), setOf("--no-this", "--no-args", "--no-ret", "--off"))?.let { o ->
+            else opts(p, 3, setOf("--sig", "--depth", "--rate"), setOf("--no-this", "--no-args", "--no-ret", "--off", "--no-stack"))?.let { o ->
                 val sig = o["--sig"]?.let { decodeText(it) }
                 val depth = num(o["--depth"], 3, 1, 8)
                 val rate = o["--rate"]?.let { num(it, 20, 1, 1000) }
                 if ((o["--sig"] != null && sig == null) || depth == null || (o["--rate"] != null && rate == null)) null
                 else QueryRequest.Capture(pkg, p[2].substringBeforeLast('.'), p[2].substringAfterLast('.'), sig, depth,
-                    "--no-this" !in o, "--no-args" !in o, "--no-ret" !in o, rate, "--off" in o)
+                    "--no-this" !in o, "--no-args" !in o, "--no-ret" !in o, rate, "--off" in o, "--no-stack" !in o)
             }
         "captures" -> opts(p, 2, setOf("--session", "--method", "--text", "--limit", "--after", "--before"), emptySet())?.let { o ->
             val (ok, sid) = sessionOf(o["--session"])
@@ -380,6 +403,14 @@ object QueryProtocol {
             else if (o["--after"] != null && o["--text"] != null) QueryRequest.Invalid("--after no se combina con --text; con texto pagina con --before")
             else if (!ok || (o["--method"] != null && method == null) || (o["--text"] != null && text == null) || limit == null || after == null || before == null) null
             else QueryRequest.Captures(pkg, sid, method, text, limit, after, before)
+        }
+        "capture-ops" -> opts(p, 2, setOf("--session", "--method", "--after", "--limit"), setOf("--bytes"))?.let { o ->
+            val (ok, sid) = sessionOf(o["--session"])
+            val methods = o["--method"]?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
+            val limit = num(o["--limit"], 20, 1, 50)
+            val after = if (o["--after"] == null) 0L else o["--after"]!!.toLongOrNull()?.takeIf { it >= 0 }
+            if (!ok || limit == null || after == null || (o["--method"] != null && (methods.isEmpty() || methods.size > 8 || !methods.all { METHOD_TOKEN.matches(it) }))) null
+            else QueryRequest.CaptureOps(pkg, sid, methods, after, limit, "--bytes" in o)
         }
         "capture-get" -> if (p.size < 3) null else p[2].toLongOrNull()?.takeIf { it > 0 }?.let { id ->
             opts(p, 3, setOf("--session"), emptySet())?.let { o -> sessionOf(o["--session"]).let { (ok, sid) -> if (ok) QueryRequest.CaptureGet(pkg, id, sid) else null } }
@@ -456,6 +487,7 @@ object QueryProtocol {
             val (ok, sid) = sessionOf(p[2])
             var after = 0L; var limit = 200; var since: Long? = null
             val include = ArrayList<String>()
+            var match: String? = null; var matchRe = false
             var good = ok && (p[2] == "live" || sid != null)
             var seen = HashSet<String>()
             var i = 3
@@ -465,6 +497,7 @@ object QueryProtocol {
                 when {
                     k == "--include" -> if (METHOD_TOKEN.matches(v) && include.size < 8) include += v else good = false
                     !seen.add(k) -> good = false
+                    k == "--match" || k == "--match-re" -> decodeText(v)?.let { match = it; matchRe = k == "--match-re" } ?: run { good = false }
                     k == "--after" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { after = it } ?: run { good = false }
                     k == "--limit" -> num(v, 200, 1, 2000)?.let { limit = it } ?: run { good = false }
                     k == "--since-ms" -> v.toLongOrNull()?.takeIf { it >= 0 }?.let { since = minOf(it, MAX_SINCE_MS) } ?: run { good = false }
@@ -472,7 +505,8 @@ object QueryProtocol {
                 }
                 i += 2
             }
-            if (good) QueryRequest.Trace(pkg, sid, after, limit, since, include) else null
+            if ("--match" in seen && "--match-re" in seen) QueryRequest.Invalid("--match y --match-re no se combinan")
+            else if (good) QueryRequest.Trace(pkg, sid, after, limit, since, include, match, matchRe) else null
         }
         "events" -> if (p.size < 3) null else {
             val (ok, sid) = sessionOf(p[2])
@@ -525,13 +559,13 @@ object QueryProtocol {
         "call" -> if (p.size < 3 || !METHOD_TOKEN.matches(p[2]) || !p[2].contains('.')) null else {
             val hasArgs = p.size > 3 && !p[3].startsWith("--")
             val args = if (hasArgs) p[3] else "[]"
-            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new", "--pin"))?.let { o ->
+            opts(p, if (hasArgs) 4 else 3, setOf("--on", "--timeout", "--sig"), setOf("--on-main", "--on-new", "--pin", "--observe"))?.let { o ->
                 val on = o["--on"]?.takeIf { ON_REF.matches(it) }
                 val secs = if (o["--timeout"] == null) 5 else o["--timeout"]!!.toIntOrNull()?.takeIf { it in 1..60 }
                 val sig = o["--sig"]?.takeIf { it.length <= 600 && noControl(it) }
                 val newInst = "--on-new" in o
                 if (!args.startsWith("[") || args.length > 3500 || (o["--on"] != null && on == null) || secs == null || (o["--sig"] != null && sig == null)) null
-                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst, "--pin" in o)
+                else QueryRequest.Call(pkg, p[2], args, on, "--on-main" in o, secs * 1000, sig, newInst, "--pin" in o, "--observe" in o)
             }
         }
         else -> null

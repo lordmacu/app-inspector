@@ -91,6 +91,92 @@ TEST_CASE("parseLoc: símbolo por nombre (con sym: o desnudo si no es hex)") {
   CHECK_FALSE(parseLoc("sym:a-b").ok);
 }
 
+TEST_CASE("parseLoc: insn:FAMILIA -> InsnPattern (solo sha256)") {
+  NhookLoc s = parseLoc("insn:sha256");
+  CHECK(s.ok);
+  CHECK(s.kind == NhookLocKind::InsnPattern);
+  CHECK(s.symbol == "sha256");
+  CHECK_FALSE(parseLoc("insn:md5").ok);
+  CHECK(parseLoc("insn:md5").err.find("familia") != std::string::npos);
+  CHECK_FALSE(parseLoc("insn:").ok);
+}
+
+TEST_CASE("isSha256Insn: las 4 familias (con Rn/Rd/Rm libres) sí; otras no") {
+  CHECK(isSha256Insn(0x5E004000u));  // SHA256H  v0,v0,v0
+  CHECK(isSha256Insn(0x5E005000u));  // SHA256H2
+  CHECK(isSha256Insn(0x5E006000u));  // SHA256SU1
+  CHECK(isSha256Insn(0x5E282800u));  // SHA256SU0
+  CHECK(isSha256Insn(0x5E054083u));  // SHA256H  v3,v4,v5 (Rm=5,Rn=4,Rd=3)
+  CHECK(isSha256Insn(0x5E282AE5u));  // SHA256SU0 v5,v23
+  CHECK_FALSE(isSha256Insn(0xD503201Fu));  // NOP
+  CHECK_FALSE(isSha256Insn(0xA9007BFDu));  // STP x29,x30
+  CHECK_FALSE(isSha256Insn(0x5E285800u));  // SHA1 family (otra), no SHA256
+}
+
+namespace {
+// Vuelca palabras de 32 bits a bytes little-endian para los fixtures de findInsnRoutine.
+std::vector<uint8_t> words(std::initializer_list<uint32_t> ws) {
+  std::vector<uint8_t> b;
+  for (uint32_t w : ws) { b.push_back(w & 0xff); b.push_back((w >> 8) & 0xff); b.push_back((w >> 16) & 0xff); b.push_back((w >> 24) & 0xff); }
+  return b;
+}
+constexpr uint32_t NOP = 0xD503201Fu, STP = 0xA9BF7BFDu, RET = 0xD65F03C0u, SUBSP = 0xD10043FFu;
+constexpr uint32_t H = 0x5E004000u, H2 = 0x5E005000u, SU0 = 0x5E282800u, SU1 = 0x5E006000u;
+}  // namespace
+
+TEST_CASE("findInsnRoutine: retrocede al prólogo STP x29,x30 y devuelve la ENTRADA") {
+  auto b = words({NOP, STP, NOP, NOP, SU0, H, H2, SU1, RET});  // prólogo en la palabra 1
+  auto r = findInsnRoutine(b.data(), b.size(), "sha256");
+  REQUIRE(r.size() == 1);
+  CHECK(r[0] == 1 * 4);
+  CHECK(findInsnRoutine(b.data(), b.size(), "md5").empty());  // familia desconocida
+}
+
+TEST_CASE("findInsnRoutine: SUB sp como prólogo (asm con reserva de pila)") {
+  auto b = words({NOP, SUBSP, SU0, H, H2, RET});
+  auto r = findInsnRoutine(b.data(), b.size(), "sha256");
+  REQUIRE(r.size() == 1);
+  CHECK(r[0] == 1 * 4);
+}
+
+TEST_CASE("findInsnRoutine: sin frame, la entrada es tras el RET anterior") {
+  auto b = words({RET, NOP, NOP, SU0, H, H2, SU1, RET});  // sin STP/SUB antes del bloque: entra en la palabra 1 (tras el RET)
+  auto r = findInsnRoutine(b.data(), b.size(), "sha256");
+  REQUIRE(r.size() == 1);
+  CHECK(r[0] == 1 * 4);
+}
+
+TEST_CASE("findInsnRoutine: una rutina con dos clusters (mismo prólogo) da UNA sola entrada, no un duplicado") {
+  std::vector<uint32_t> ws{STP, SU0, H, H2};  // rutina única: prólogo en 0, cluster 1 en 1..3
+  for (int i = 0; i < 20; i++) ws.push_back(NOP);  // separación > ventana: dos clusters distintos…
+  for (uint32_t w : {SU0, H, H2}) ws.push_back(w);  // …cluster 2 (palabra 24), sin RET entre medias: mismo prólogo
+  ws.push_back(RET);
+  std::vector<uint8_t> b;
+  for (uint32_t w : ws) { b.push_back(w & 0xff); b.push_back((w >> 8) & 0xff); b.push_back((w >> 16) & 0xff); b.push_back((w >> 24) & 0xff); }
+  auto r = findInsnRoutine(b.data(), b.size(), "sha256");
+  REQUIRE(r.size() == 1);  // sin dedup serían dos entradas iguales (0 y 0) y maxHits=1 la rechazaría como ambigua
+  CHECK(r[0] == 0 * 4);
+}
+
+TEST_CASE("findInsnRoutine: ventana con <3 de la familia no cuenta; ninguna da vacío") {
+  auto few = words({STP, SU0, H, RET});  // solo 2 de la familia
+  CHECK(findInsnRoutine(few.data(), few.size(), "sha256").empty());
+  auto none = words({NOP, NOP, STP, NOP, RET});
+  CHECK(findInsnRoutine(none.data(), none.size(), "sha256").empty());
+}
+
+TEST_CASE("findInsnRoutine: dos rutinas separadas -> dos entradas distintas") {
+  std::vector<uint32_t> ws{STP, SU0, H, H2, RET};  // rutina 1 (palabras 0..4)
+  for (int i = 0; i < 20; i++) ws.push_back(NOP);   // separación > ventana (16 palabras)
+  for (uint32_t w : {STP, SU0, H, SU1, RET}) ws.push_back(w);  // rutina 2 (palabra 25)
+  std::vector<uint8_t> b;
+  for (uint32_t w : ws) { b.push_back(w & 0xff); b.push_back((w >> 8) & 0xff); b.push_back((w >> 16) & 0xff); b.push_back((w >> 24) & 0xff); }
+  auto r = findInsnRoutine(b.data(), b.size(), "sha256");
+  REQUIRE(r.size() == 2);
+  CHECK(r[0] == 0 * 4);
+  CHECK(r[1] == 25 * 4);
+}
+
 static const char* kMaps =
     "1000-2000 r-xp 00000000 00:00 0 /data/app/libfoo.so\n"
     "2000-3000 r--p 00001000 00:00 0 /data/app/libfoo.so\n"
@@ -109,6 +195,41 @@ TEST_CASE("execRegionsInRanges: solo las 'x' dentro del rango del módulo, recor
   CHECK(c[1].second == 0x3800);
   CHECK(execRegionsInRanges(kMaps, {{0x9000, 0xa000}}).empty());
   CHECK(execRegionsInRanges(kMaps, {}).empty());
+}
+
+TEST_CASE("readRegionsInRanges: las regiones legibles ('r') del módulo, recortadas (para escanear el .gopclntab)") {
+  auto r = readRegionsInRanges(kMaps, {{0x1000, 0x4000}});
+  REQUIRE(r.size() == 3);  // r-xp, r--p, r-xp: las tres legibles
+  CHECK(r[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x2000));
+  CHECK(r[1] == std::make_pair<uint64_t, uint64_t>(0x2000, 0x3000));
+  CHECK(r[2] == std::make_pair<uint64_t, uint64_t>(0x3000, 0x4000));
+  auto anon = readRegionsInRanges(kMaps, {{0x6000, 0x7000}});  // rw-p es legible
+  REQUIRE(anon.size() == 1);
+  CHECK(anon[0].first == 0x6000);
+}
+
+TEST_CASE("goScanReads: una lectura por tramo contiguo; trocea solo al pasar del tope; no cruza huecos") {
+  // Dos VMAs adyacentes bajo el tope -> UNA sola lectura que las cubre (no una por VMA: evita el reescaneo cuadratico).
+  auto r = goScanReads({{0x2000, 0x3000}, {0x1000, 0x2000}}, 64u << 20);  // desordenadas
+  REQUIRE(r.size() == 1);
+  CHECK(r[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x2000));  // lo=0x1000, len 0x2000 (cubre hasta 0x3000)
+  // Tramo contiguo mayor que el tope: se trocea en lecturas topadas, contiguas y sin solape; no se pierde ningun byte.
+  auto big = goScanReads({{0, 0x3000000}, {0x3000000, 0x6000000}}, 0x4000000);  // 48 MiB + 48 MiB, tope 64 MiB
+  REQUIRE(big.size() == 2);
+  CHECK(big[0] == std::make_pair<uint64_t, uint64_t>(0, 0x4000000));           // primer trozo topado a 64 MiB
+  CHECK(big[1] == std::make_pair<uint64_t, uint64_t>(0x4000000, 0x2000000));   // resto: 16 MiB, contiguo sin solape
+  // Hueco: no se cruza.
+  auto gap = goScanReads({{0x1000, 0x2000}, {0x3000, 0x4000}}, 64u << 20);
+  REQUIRE(gap.size() == 2);
+  CHECK(gap[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x1000));
+  CHECK(gap[1] == std::make_pair<uint64_t, uint64_t>(0x3000, 0x1000));
+  // Los trozos de un MISMO tramo quedan CONTIGUOS (endp == lo del siguiente); los de tramos distintos (hueco/fin de span) NO.
+  // Asi resolveGoSym distingue un corte de tope (hay continuacion contigua -> puede reintentar, acotado al tramo) del fin de
+  // un span (no contiguo -> NO reintentar, para no leer la tabla de otra libreria mapeada despues).
+  CHECK(big[0].first + big[0].second == big[1].first);  // corte de tope: contiguo
+  CHECK(gap[0].first + gap[0].second != gap[1].first);   // hueco / fin de span: NO contiguo
+  CHECK(goScanReads({}, 64u << 20).empty());
+  CHECK(goScanReads({{0x1000, 0x2000}}, 0).empty());  // cap 0: vacio (no lecturas de longitud 0 que no avanzan -> bucle infinito)
 }
 
 TEST_CASE("rangeExecutable: cae en una región 'x'") {
