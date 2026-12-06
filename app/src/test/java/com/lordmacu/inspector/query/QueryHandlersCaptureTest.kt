@@ -122,12 +122,35 @@ class QueryHandlersCaptureTest {
         assertEquals(setOf("cap.Foo.bar", "capp.Foo.bar"), handlers.resolveCaptureHooks("com.x", sid, "c.Foo.bar").unverified)
         // un config SIN firma ya se instala con sufijo-hash: verificado, y su diff por defecto funciona
         val own = handlers.resolveCaptureHooks("com.x", sid, "b.Token.read")
-        assertTrue(own.unverified.isEmpty() && own.names.single().matches(Regex("cap[.]Token[.]read_[0-9a-f]{6}")))
+        assertTrue(own.unverified.isEmpty() && own.names.single().matches(Regex("cap[.]Token[.]read[.]h[0-9a-f]{16}")))
         // con sufijo-hash que casa el plan de la clase: verificado
         saved += CaptureConfig("a.Token", "read")
         val planned = handlers.captureHookNames("com.x", sid, "b.Token.read").single()
-        assertTrue(planned.matches(Regex(".*_[0-9a-f]{6}")))
+        assertTrue(CaptureConfig.SUFFIX.containsMatchIn(planned))
         assertTrue(handlers.resolveCaptureHooks("com.x", sid, "b.Token.read", listOf(planned)).unverified.isEmpty())
+    }
+
+    @Test fun sameMethodInDifferentClassesNeverCrossVerifies() {
+        // mismo nombre simple y método (wildcard): solo el hash de clave las separa; es SHA-256 de 64 bits, no hashCode() de 24
+        val a = CaptureConfig("p.one.Token", "read"); val b = CaptureConfig("p.two.Token", "read")
+        assertTrue(a.hookName() != b.hookName() && CaptureConfig.SUFFIX.containsMatchIn(a.hookName()))
+        // sesión con el gancho de A instalado; hoy solo está armada B: lo de A no se atribuye a B como verificado
+        saved += b
+        val r = handlers.resolveCaptureHooks("com.x", sid, "p.two.Token.read", listOf(a.hookName(), b.hookName()))
+        assertEquals(setOf(a.hookName()), r.unverified)
+        assertTrue(b.hookName() in r.names && b.hookName() !in r.unverified)
+    }
+
+    @Test fun methodNamedLikeAHashDoesNotImitateTheMarkedSuffix() {
+        // un método llamado como un hash pelado (`read_2a45bf`) no produce un nombre con marca ni un pelado verificable
+        val odd = CaptureConfig("a.Token", "read_2a45bf")
+        assertTrue(odd.baseName().matches(Regex("cap[.]Token[.]read_2a45bf")))
+        assertTrue(!CaptureConfig.SUFFIX.containsMatchIn(odd.baseName()))
+        assertTrue(CaptureConfig.SUFFIX.containsMatchIn(odd.hookName()))
+        // y un nombre actual de otra clase/método nunca es igual a un pelado
+        saved += odd
+        val r = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read_2a45bf", listOf("cap.Token.read_2a45bf"))
+        assertEquals(setOf("cap.Token.read_2a45bf"), r.unverified)
     }
 
     @Test fun newHookIsSentLiveAndReportedActive() {

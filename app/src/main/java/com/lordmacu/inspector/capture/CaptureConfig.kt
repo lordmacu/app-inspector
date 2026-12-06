@@ -27,11 +27,13 @@ data class CaptureConfig(
     )
 
     /**
-     * Nombre del gancho: `cap.<ClaseCorta>.<método>_<hash>`, solo con los caracteres que admite la gramática. El sufijo (hash de
-     * clase+método+firma, SIEMPRE, también sin firma) separa clases con el mismo nombre simple y sobrecargas, y hace verificable de qué
-     * clase es un gancho; un nombre sin sufijo solo existe en sesiones viejas y no se puede atribuir a una clase.
+     * Nombre del gancho: `cap.<ClaseCorta>.<método>.h<16 hex>`, solo con los caracteres que admite la gramática. El sufijo (hash SHA-256
+     * de clase+método+firma, SIEMPRE, también sin firma) separa clases con el mismo nombre simple y sobrecargas, y hace verificable de qué
+     * clase es un gancho. Lleva una marca (`.h`, tras un punto) que un nombre pelado no puede contener: un pelado `cap.Clase.método` no
+     * tiene más puntos tras la clase corta (clase y método sin puntos), así que ni un método llamado como un hash lo imita.
+     * Un nombre sin la marca solo existe en sesiones viejas y no se puede atribuir a una clase.
      */
-    fun hookName(): String = baseName() + "_" + shortHash(key)
+    fun hookName(): String = baseName() + SUFFIX_MARK + keyHash(key)
 
     /** `cap.<ClaseCorta>.<método>` sin sufijo (lo que llevaban los ganchos de sesiones viejas y el prefijo de los actuales). */
     fun baseName(): String = (if (predicate) PREDICATE_PREFIX else "cap.") + (realClass.substringAfterLast('.') + "." + realMethod).replace(Regex("[^A-Za-z0-9_.]"), "_")
@@ -51,6 +53,11 @@ data class CaptureConfig(
     companion object {
         /** Prefijo del nombre de gancho de las capturas de predicado (ruling R2: agente y Kotlin las reconocen por él). */
         const val PREDICATE_PREFIX = "capp."
+        const val SUFFIX_MARK = ".h"
+        /** Sufijo reconocible de un nombre de gancho actual (marca + 16 hex). */
+        val SUFFIX = Regex("\\.h[0-9a-f]{16}$")
+        /** 64 bits del SHA-256 de la clave: resistente a colisiones entre clases con el mismo nombre simple. */
+        fun keyHash(s: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
         fun shortHash(s: String): String = Integer.toHexString(s.hashCode()).padStart(8, '0').take(6)
     }
 }

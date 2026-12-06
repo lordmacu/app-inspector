@@ -552,9 +552,9 @@ open class QueryHandlers(
         val base = listOf(false, true).map { CaptureConfig(cls, m, predicate = it).baseName() }
         // REGLA: un nombre PELADO (sin sufijo-hash de clase+método+firma) no dice a qué clase pertenece (el plan de hoy puede reutilizarlo
         // para otra clase tras limpiar): es SIEMPRE no verificable. Solo un nombre con sufijo que casa el plan de la clase es verificado.
-        fun bare(n: String) = !Regex("_[0-9a-f]{6}$").containsMatchIn(n)
+        fun bare(n: String) = !CaptureConfig.SUFFIX.containsMatchIn(n)
         if (installed.isEmpty()) { val n = planned.ifEmpty { base }; return HookResolution(n, n.filter(::bare).toSet()) }
-        val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(_[0-9a-f]{6})?$")
+        val rx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")(\\.h[0-9a-f]{16})?$")
         val ofOthers = namesOf(plans.filter { (c, _) -> c.realClass != cls && rx.matches(c.hookName()) }).toSet()
         val inst = installed.filter { rx.matches(it) && it !in ofOthers }
         val names = (planned + inst).distinct().ifEmpty { base }

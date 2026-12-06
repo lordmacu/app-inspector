@@ -38,8 +38,9 @@ class CaptureStore(private val store: SessionStore) {
         if (names.isEmpty()) return "" to emptyList()
         // exact: nombres ya resueltos desde los ganchos instalados; sin prefijo (cap.Token.read no debe traer cap.Token.read_cached)
         if (exact) return names.joinToString(",", " AND name IN (", ")") { "?" } to names
-        val clause = names.joinToString(" OR ", " AND (", ")") { "name=? OR name LIKE ? ESCAPE '\\'" }
-        return clause to names.flatMap { n -> listOf(n, n.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "\\_%") }
+        val clause = names.joinToString(" OR ", " AND (", ")") { "name=? OR name LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'" }
+        // prefijo: `_%` (sufijo legacy de sobrecarga) y `.%` (sufijo marcado actual `.h<hash>`)
+        return clause to names.flatMap { n -> val e = n.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"); listOf(n, e + "\\_%", "$e.%") }
     }
 
     /** Orden ascendente por id desde [afterId] (paginación hacia delante); [names] = nombres de gancho (`cap.Clase.método`). Sin copias. */

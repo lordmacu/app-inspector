@@ -25,7 +25,7 @@ class CapturePlannerTest {
 
     @Test fun exactSigTranslated() {
         val l = CapturePlanner.lines(calc.copy(realSig = "(I)I"), d).single()
-        assertTrue(l, l.startsWith("La/a;|a|(I)I|capture|cap.Helper.calc_"))
+        assertTrue(l, l.startsWith("La/a;|a|(I)I|capture|cap.Helper.calc.h"))
     }
 
     @Test fun overloadsWithDifferentObfNamesGiveTwoLines() {
