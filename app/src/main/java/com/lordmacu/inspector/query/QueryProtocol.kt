@@ -16,6 +16,7 @@ sealed interface QueryRequest {
     data class Reconnect(val pkg: String, val pid: Int) : QueryRequest
     /** [session] null = la viva (o la última guardada). */
     data class Exceptions(val pkg: String, val session: Long?) : QueryRequest
+    data class Summary(val pkg: String, val session: Long?) : QueryRequest
     data class Sessions(val pkg: String) : QueryRequest
     /** Contador de retención de escritura (I3): `maxMs`/`p99Ms`/`over15ms`/`count`. Proceso-global; [pkg] solo valida la línea. */
     data class AnalysisPerf(val pkg: String) : QueryRequest
@@ -800,6 +801,8 @@ object QueryProtocol {
             p[0] == "reconnect" && p.size == 3 -> p[2].toIntOrNull()?.takeIf { it > 0 }?.let { QueryRequest.Reconnect(pkg, it) }
             p[0] == "exceptions" && p.size == 3 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) ->
                 QueryRequest.Exceptions(pkg, p[2].toLongOrNull())
+            p[0] == "summary" && p.size == 3 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) ->
+                QueryRequest.Summary(pkg, p[2].toLongOrNull())
             p[0] == "follow" && p.size >= 4 && (p[2] == "live" || p[2].toLongOrNull()?.let { it > 0 } == true) -> when {
                 p.size == 4 -> p[3].toIntOrNull()?.let { QueryRequest.Follow(pkg, p[2].toLongOrNull(), it, null) }
                 p.size == 6 && p[3] == "--method" && p[5] == "--ret" && METHOD_TOKEN.matches(p[4]) -> QueryRequest.Follow(pkg, p[2].toLongOrNull(), null, p[4])

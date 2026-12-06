@@ -219,6 +219,41 @@ open class QueryHandlers(
         return rows.joinToString(",", "{\"sessionId\":${info.id},\"exceptions\":[", "]}").toByteArray()
     }
 
+    /** Resumen barato (solo lectura): meta y conteos de la sesión, hilos, red (total + por estado + top hosts) y excepciones (total + por clase). */
+    open fun summary(pkg: String, session: Long?): ByteArray {
+        val svc = service()
+        val (store, info) = resolveSession(svc, pkg, session)
+        val threads = store.threads(info.id)
+        val byStatus = sortedMapOf<Int, Int>()
+        val byHost = HashMap<String, Int>()
+        for ((_, e) in netExchanges(store, info.id, pkg)) {
+            byStatus.merge(e.status, 1, Int::plus)
+            val host = runCatching { java.net.URI(e.url).host }.getOrNull()?.takeIf { it.isNotEmpty() }
+            if (host != null) byHost.merge(host, 1, Int::plus)
+        }
+        var excCount = 0
+        val byExc = HashMap<String, Int>()
+        var after = 0L
+        while (true) {
+            val page = store.hooks(info.id, after, 500, "exception")
+            if (page.isEmpty()) break
+            for (r in page) {
+                after = r.seq
+                excCount++
+                byExc.merge((r.hook.values.getOrNull(0) as? WireValue.Str)?.text ?: "?", 1, Int::plus)
+            }
+        }
+        fun top(m: Map<String, Int>, n: Int) = m.entries.sortedByDescending { it.value }.take(n)
+            .joinToString(",", "{", "}") { "${Json.quote(it.key)}:${it.value}" }
+        val dur = (info.endedAt ?: System.currentTimeMillis()) - info.startedAt
+        return ("{\"sessionId\":${info.id},\"pid\":${info.pid},\"versionName\":${Json.quote(info.versionName)}," +
+            "\"startedAt\":${info.startedAt},\"endedAt\":${info.endedAt ?: "null"},\"durationMs\":$dur,\"live\":${info.endedAt == null}," +
+            "\"events\":${info.eventCount},\"hooks\":${info.hookCount},\"dropped\":${info.dropped}," +
+            "\"threads\":{\"count\":${threads.size},\"names\":[${threads.values.sorted().take(30).joinToString(",") { Json.quote(it) }}]}," +
+            "\"net\":{\"requests\":${byStatus.values.sum()},\"byStatus\":{${byStatus.entries.joinToString(",") { "\"${it.key}\":${it.value}" }}},\"topHosts\":${top(byHost, 10)}}," +
+            "\"exceptions\":{\"count\":$excCount,\"byClass\":${top(byExc, 10)}}}").toByteArray()
+    }
+
     /** Apariciones de un objeto (por hash o por el primer retorno de un método) en toda la sesión: las primeras [MAX_FOLLOW]. */
     open fun follow(pkg: String, session: Long?, hash: Int?, method: String?): ByteArray {
         val svc = service()

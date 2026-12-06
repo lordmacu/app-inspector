@@ -89,6 +89,7 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 null -> QueryProtocol.err("pedido no válido")
                 is QueryRequest.Screen -> QueryProtocol.ok(handlers.screen(req.pkg))
                 is QueryRequest.Exceptions -> QueryProtocol.ok(handlers.exceptions(req.pkg, req.session))
+                is QueryRequest.Summary -> QueryProtocol.ok(handlers.summary(req.pkg, req.session))
                 is QueryRequest.Follow -> QueryProtocol.ok(handlers.follow(req.pkg, req.session, req.hash, req.method))
                 is QueryRequest.FindValue -> QueryProtocol.ok(handlers.findValue(req.pkg, req.session, req.text, req.ignoreCase))
                 is QueryRequest.Profile -> QueryProtocol.ok(handlers.profile(req.pkg, req.session, req.tid, req.top, req.appOnly))
