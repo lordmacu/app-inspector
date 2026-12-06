@@ -40,12 +40,23 @@ Pregúntale qué activar (default "lo necesario" = TLS nativo + crypto + estado)
 ## 4. Apóyate en el experto
 Cuando dudes qué tool/flag usar para un paso, **pregúntale al subagente `inspector-experto`** (SendMessage), no adivines. Él no conoce el app, solo el inspector.
 
-## 4d. Mentalidad: cerrar hilos, no agotar la lista
-El análisis NO termina cuando recorriste la batería de abajo, sino cuando **no quedan hilos abiertos**. Lleva un **backlog de hilos vivo** con `TodoWrite`: cada hallazgo abre hilos nuevos (una firma → ¿cómo se calcula?/¿clave?/¿reproducible?; un endpoint → ¿qué devuelve?/¿auth?; una clase rara → ¿quién la llama?; un método nativo → `native_hook`; un token → decodificar/muro; el catálogo/respuesta → ¿qué más esconde?).
-- **Un hilo solo se cierra de 3 formas**: **reproducido** en el `.py` (§5d), **muro** documentado (por qué no se puede ir más allá: cripto fuerte, atestación, device), o **descartado** con razón. Nunca "ya hice la lista".
-- **Disparadores de "sigue cavando"** (al ver uno, anota un hilo, no lo pases por alto): `<?>`/ilegible, `status:0`, método "no disponible" (nativo → §5b), JSON raro/lenient, token/firma, clase ofuscada, strings de crypto, `CLEARKEY`/DRM, packer, `libnative_*`/`__ngen_`.
-- **Profundiza por capas** hasta el fondo de la que aplique: pasiva → activa → nativo → cripto (cada `Mac`/`digest` recomputado) → reproducción (§5d) → muro.
-- **Cuándo SÍ parar** (para no cavar infinito): cuando todo hilo esté en {reproducido, muro, descartado}; o tras ~3 rondas sin ningún hallazgo nuevo → **reporta los hilos vivos al usuario** y pregunta si seguir, en vez de dar vueltas en seco. Respeta los límites del device (Redmi: nada de `pm clear`).
+## 4d. Mentalidad: mapear la API y los flujos, cerrar cada hilo
+Meta del análisis: entender la app lo bastante para **reconstruir su API y reproducirla sin ella**. No pares al recorrer la batería de abajo; para cuando no queden hilos abiertos.
+
+**Prioridad #1 — el mapa de API.** Para cada endpoint (de `inspector_network`): método, URL (base/path/query), headers, body, status. Y sobre todo **cómo se saca cada parte** — rastrea su origen hasta el método/interceptor que la arma y el valor del que deriva:
+- **token/sesión**: qué llamada lo emite (login/handshake) y quién lo consume.
+- **firma/HMAC/digest**: algoritmo + clave + texto canónico, recomputado con `capture ops`.
+- **headers**, incluidos los nativos (tipo `hydrateFlowHeaders` → `native_hook` hw; §5b).
+- marca qué es **estático** vs. **derivado** de device/sesión/tiempo (nonce, timestamp, IP).
+- **encadena**: qué request produce el insumo de la siguiente (auth → token → request firmada).
+
+**Flujos.** En activo, recorre pantallas/acciones para disparar cada endpoint; sigue cada flujo UI → método → red → respuesta → siguiente paso, hasta el final.
+
+**Backlog de hilos** (`TodoWrite`). Cada parte sin origen conocido es un hilo; cada hallazgo abre más. Un hilo se cierra de 3 formas: **reproducido** en el `.py` (§5d), **muro** documentado, o **descartado** con razón — nunca "ya hice la lista". Disparadores de "sigue cavando" (al ver uno, anota el hilo): `<?>`/ilegible, `status:0`, método "no disponible" (nativo → §5b), JSON raro/lenient, token/firma, clase ofuscada, strings de crypto, `CLEARKEY`/DRM, packer, `libnative_*`/`__ngen_`.
+
+**Sortear, no solo describir.** Si un endpoint/flujo está tras una protección (atestación, verificación de token/licencia, anti-tamper, check de root/emulador, DRM), **intenta sortearla en vivo con el inspector** antes de llamarla muro — la invocación exacta la da `inspector-experto`: `inspector_call` (llamar el método que da el valor), `inspector_breakpoint` (forzar retorno/campo, p. ej. `isValid=true`), `inspector_rule` (cambiar la respuesta de red), `native_hook` hw (nativo, sin tocar `.text`). Un hilo es **muro** solo si ni interviniendo se pasa; si lo sorteaste, documenta **cómo** (tool + override). Ojo: sortear en runtime con el inspector (para entender el flujo) ≠ reproducir en PC puro en el `.py` (ahí la atestación/DRM sigue siendo muro).
+
+**Cuándo parar.** Cuando cada endpoint y hilo esté en {reproducido, muro, descartado}; o tras ~3 rondas sin hallazgo nuevo → **reporta los hilos vivos y pregunta**, en vez de dar vueltas en seco. Respeta los límites del device (Redmi: nada de `pm clear`); no conviertas el `.py` en un cliente que sirva DRM a terceros.
 
 ## 5. Batería de análisis
 Corre estos pasos; para los flags exactos, consulta inspector-experto o `inspector_help`. Pagina (`after=next`) y no vuelques respuestas enormes al chat. Cada paso alimenta el backlog de hilos (§4d): no basta con ejecutarlo, hay que cerrar lo que destape.
@@ -82,4 +93,4 @@ Meta: que al terminar quede un script ejecutable y **ya probado** que reproduce 
 - **Seguridad**: el `.py` puede llevar secretos/keys/tokens capturados — avísalo igual que con `dex_dump`. No lo mandes a terceros (p. ej. freellmapi).
 
 ## 6. Informe
-Resume en markdown en el chat: pkg + versión, dispositivo, pantallas vistas (+rutas de screenshots), endpoints de red, clases/anotaciones interesantes (interceptores, Retrofit, firmadores), operaciones crypto capturadas (algoritmo, si se recomputó clave/HMAC), hallazgos de heap/prefs, y el **estado de los hilos** (§4d): qué quedó **reproducido**, qué topó un **muro** (y cuál) y qué se **descartó**; si cerraste por rondas sin avance, lista los **hilos vivos** que quedan. Si armaste el `.py` de reproducción (§5d), nómbralo con su ruta y di qué reproduce (y qué quedó tras el muro del device). Si es muy largo, ofrece volcarlo a un doc.
+Resume en markdown en el chat: pkg + versión, dispositivo, pantallas vistas (+rutas de screenshots), el **mapa de API** (cada endpoint con método/URL/headers/auth y **de dónde sale cada parte**: token, firma, headers), clases/anotaciones interesantes (interceptores, Retrofit, firmadores), operaciones crypto capturadas (algoritmo, si se recomputó clave/HMAC), hallazgos de heap/prefs, y el **estado de los hilos** (§4d): qué quedó **reproducido**, qué topó un **muro** (y cuál) y qué se **descartó**; si cerraste por rondas sin avance, lista los **hilos vivos** que quedan. Si armaste el `.py` de reproducción (§5d), nómbralo con su ruta y di qué reproduce (y qué quedó tras el muro del device). Si es muy largo, ofrece volcarlo a un doc.
