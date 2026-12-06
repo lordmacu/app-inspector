@@ -28,7 +28,7 @@ namespace insp {
 void apiBusyBegin();
 void apiBusyEnd();
 // Mientras corre el metodo pedido: las escrituras de estado (campos vigilados, ganchos `state`) si se emiten.
-void apiInCallBegin();
+void apiInCallBegin(bool observe);
 void apiInCallEnd();
 
 namespace {
@@ -348,7 +348,7 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
   jvalue r{};
   jobject robj = nullptr;
   {
-  struct InCall { InCall() { apiInCallBegin(); } ~InCall() { apiInCallEnd(); } } inCall;
+  struct InCall { explicit InCall(bool observe) { apiInCallBegin(observe); } ~InCall() { apiInCallEnd(); } } inCall((c.flags & API_OBSERVE) != 0);
   switch (ps.ret) {
     case JType::Void: if (wantStatic) jni->CallStaticVoidMethodA(k, m, a); else jni->CallVoidMethodA(recv, m, a); break;
     case JType::Bool: r.z = wantStatic ? jni->CallStaticBooleanMethodA(k, m, a) : jni->CallBooleanMethodA(recv, m, a); break;

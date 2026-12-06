@@ -111,6 +111,8 @@ thread_local bool tBusy;
 // ganchos), pero las escrituras de estado (campos vigilados y ganchos `state`) si salen. Dentro de un callback del agente
 // (BusyGuard) vuelve a false: lo que el propio agente ejecuta (lectura inicial, recorridos del heap) nunca reentra.
 thread_local bool tInCall;
+// API_OBSERVE: durante ese CALL solo disparan las capturas armadas (nunca breakpoints, reglas, ivnet ni ganchos comunes).
+thread_local bool tObserve;
 thread_local int tDepth;
 thread_local uint32_t tEpoch;
 thread_local uint32_t tTid;
@@ -387,7 +389,10 @@ void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jl
     BusyGuard busy;
     try {
       announceThread(ti, jni, th);
-      if (!hooksOnStateBreakpoint(ti, jni, th, m, loc)) countDropped(Channel::Hooks, DropWhy::Busy);
+      if (!hooksOnStateBreakpoint(ti, jni, th, m, loc)) {
+        if (tObserve) hooksOnBreakpoint(ti, jni, th, m, loc, true);  // API_OBSERVE: solo capturas, nunca iv/reglas/ganchos comunes
+        else countDropped(Channel::Hooks, DropWhy::Busy);
+      }
     } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
     return;
   }
@@ -884,7 +889,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     if (gCfg.allowCall) {
       bool c1 = startAgentThread(jni, "inspector-call", apiCallThreadMain, nullptr);
       bool c2 = c1 && startAgentThread(jni, "inspector-callwd", apiCallWatchdogMain, nullptr);
-      if (c1 && c2) gCaps |= CAP_CALL;
+      if (c1 && c2) gCaps |= CAP_CALL | CAP_CALL_OBSERVE;
       else LOGI("call: no se pudieron arrancar los hilos de CALL");
     }
     // Intervencion (fase 7): solo con allow intervene y con breakpoints; el bit 8 (pasos) lo usa la Task 4.
@@ -1134,8 +1139,8 @@ bool nativeHookActive() {
 void apiBusyBegin() { tBusy = true; }
 void apiBusyEnd() { tBusy = false; }
 // Solo alrededor de la llamada JNI al metodo pedido: sus escrituras de estado salen (I6); el resto de CALL sigue con tBusy.
-void apiInCallBegin() { tInCall = true; }
-void apiInCallEnd() { tInCall = false; }
+void apiInCallBegin(bool observe) { tInCall = true; tObserve = observe; }
+void apiInCallEnd() { tInCall = false; tObserve = false; }
 }  // namespace insp
 
 // Camino -agentpath (wrap, al arrancar): el resto del arranque (socket, hilos, ganchos) lo hace onVMInit cuando la VM

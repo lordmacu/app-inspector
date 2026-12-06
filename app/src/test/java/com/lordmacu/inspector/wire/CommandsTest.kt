@@ -230,6 +230,12 @@ class CommandsTest {
         assertEquals(0, java.nio.ByteBuffer.wrap(neg, off, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int)
     }
 
+    @Test fun observeSetsFlagBit16() {
+        assertEquals(16, Commands.call(1, false, false, "La;", "m", "()V", 0, 0, emptyList(), observe = true)[9].toInt())
+        assertEquals(16 or 1 or 8, Commands.call(1, true, false, "La;", "m", "()V", 0, 0, emptyList(), pin = true, observe = true)[9].toInt())
+        assertEquals(0, Commands.call(1, false, false, "La;", "m", "()V", 0, 0, emptyList())[9].toInt())
+    }
+
     @Test fun apiCommandsRejectBadInput() {
         assertThrows(IllegalArgumentException::class.java) { Commands.call(0, false, false, "La;", "m", "()V", 0, 0, emptyList()) }
         assertThrows(IllegalArgumentException::class.java) { Commands.call(1, false, false, "La;", "m", "()V", 0, 0, List(33) { InputValue.Null }) }

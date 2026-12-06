@@ -530,6 +530,21 @@ open class QueryHandlers(
         return svc.captureRepo(pkg, info.id, info.versionName) to info.id
     }
 
+    /** pid de la sesión viva (0/null = desconocido) y hilos conocidos de la sesión: sobrescribibles en pruebas. */
+    open fun callPid(pkg: String): Int? = service().live.value[pkg]?.pid?.takeIf { it > 0 }
+    open fun callThreads(pkg: String, sessionId: Long): Map<Int, String> = service().storeFor(pkg).threads(sessionId)
+
+    /** Cola del JSON de `call --observe`: `,"filtered","capturesComplete","captures":[≤50],"ops":{capture-ops sobre esas filas}`. */
+    private fun observedJson(req: QueryRequest.Call, repo: CaptureRepo, sid: Long, maxId: Long): String {
+        val settled = com.lordmacu.inspector.capture.CallObserve.settle({ repo.list(null, maxId, 200) })
+        val (rows, filtered) = com.lordmacu.inspector.capture.CallObserve.filter(settled.rows, req.onMain, callPid(req.pkg), callThreads(req.pkg, sid))
+        val list = rows.take(50).joinToString(",", "[", "]") {
+            "{\"id\":${it.id},\"method\":${com.lordmacu.inspector.util.Json.quote(it.name)},\"phase\":\"${if (it.phase == 1) "return" else "entry"}\",\"summary\":${com.lordmacu.inspector.util.Json.quote(it.summary)}}"
+        }
+        val ops = com.lordmacu.inspector.capture.CaptureOps.group(rows.mapNotNull { repo.get(it.id) })
+        return ",\"filtered\":$filtered,\"capturesComplete\":${settled.complete},\"captures\":$list,\"ops\":${MemoryJson.captureOps(sid, ops, false)}}"
+    }
+
     /** Nombres de gancho de las configuraciones de [method] (`Clase.método` reales; todas las sobrecargas); sin configuración, el nombre por defecto. */
     open fun captureHookNames(pkg: String, sessionId: Long, method: String): List<String> {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
@@ -984,9 +999,13 @@ open class QueryHandlers(
         }
         is QueryRequest.Call -> {
             val (repo, names) = apiRepo(req.pkg)
-            ApiJson.call(apiRun(req.timeoutMs + API_TIMEOUT_MS) {
-                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin)
+            // --observe: las capturas del hilo de la llamada (ver CallObserve); el id máximo se toma ANTES de llamar
+            val observed = if (req.observe) captureRepo(req.pkg, null) else null
+            val maxId = observed?.first?.latest(null, 1)?.firstOrNull()?.id ?: 0L
+            val out = ApiJson.call(apiRun(req.timeoutMs + API_TIMEOUT_MS) {
+                repo.call(req.target, JsonArgs.parse(req.args), req.on, req.onMain, req.timeoutMs, req.sig, req.newInst, req.pin, req.observe)
             }, names::cls)
+            if (observed == null) out else out.dropLast(1) + observedJson(req, observed.first, observed.second, maxId)
         }
         is QueryRequest.Trace -> trace(req)
         is QueryRequest.Events -> events(req)

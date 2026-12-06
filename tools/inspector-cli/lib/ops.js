@@ -149,7 +149,7 @@ export const ops = {
     line('capture-ops', pkg, '--session', String(session), opt('method', method), opt('after', after), opt('limit', limit), bytes && '--bytes'),
   captureGet: (pkg, id, session = 'live') => line('capture-get', pkg, String(id), '--session', String(session)),
   call: (pkg, method, argsJson = '[]', o = {}) => ({
-    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', o.pin && '--pin', opt('timeout', o.timeout), opt('sig', o.sig)),
+    ...line('call', pkg, method, argsJson, opt('on', o.on), o.onNew && '--on-new', o.onMain && '--on-main', o.pin && '--pin', opt('timeout', o.timeout), opt('sig', o.sig), o.observe && '--observe'),
     timeoutMs: (Number(o.timeout ?? 5) + 10) * 1000, // timeout pedido + 10 s
   }),
   // `all` = origen + texto en el heap + capturas + estado (ruling a); los nombres de las partes son provisionales: lo no soportado sale como unavailable
