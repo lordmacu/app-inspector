@@ -27,7 +27,8 @@ size_t stackBudget(uint32_t bytes) {
 std::string fitFrames(const std::vector<std::string>& frames, size_t budget, bool& truncated) {
   size_t total = 0;
   for (size_t i = 0; i < frames.size(); i++) total += frames[i].size() + (i ? 1 : 0);
-  bool all = total <= budget;
+  bool all = !truncated && total <= budget;  // un corte previo (plazo) obliga a reservar sitio para el marcador
+  // shortcut: con budget < 3 ni el marcador cabe y sale "" (inalcanzable con los defaults; kCopyCut delata el corte), subir si hace falta.
   size_t cap = all ? budget : (budget > kStackMarker.size() + 1 ? budget - kStackMarker.size() - 1 : 0);
   std::string out;
   for (const std::string& f : frames) {
