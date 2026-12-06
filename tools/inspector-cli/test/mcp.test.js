@@ -1154,10 +1154,21 @@ test('inspector_capture ops: línea capture-ops con bytes siempre, recomputed po
 test('inspector_capture ops: una operación que no cabe sale marcada tooLarge y conserva el cursor', async () => {
   const c = await connect();
   srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
-    ops: [{ id: 5, endId: 9, class: 'x.Y', open: false, steps: [{ id: 5, sig: 'x'.repeat(40000) }] }] });
+    ops: [{ id: 5, endId: 9, class: 'x.Y', open: false, steps: [], ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => ['f' + i, 'y'.repeat(900)])) }] });  // sin listas que recortar: compact descartaría la op entera
   try {
     const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } })));
     assert.equal(r.ops.length, 1); assert.equal(r.ops[0].tooLarge, true); assert.equal(r.next, 77); assert.equal(r.truncated, true);
+  } finally { delete srv.dyn; }
+});
+
+test('inspector_capture ops: una operación grande pero divisible conserva los pasos que caben y ambos cursores', async () => {
+  const c = await connect();
+  srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
+    ops: [{ id: 5, endId: 9, class: 'x.Y', open: false, steps: Array.from({ length: 50 }, (_, i) => ({ id: 5 + i, sig: 'x'.repeat(1000) })) }] });
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } })));
+    assert.equal(r.ops.length, 1); assert.ok(r.ops[0].steps.length > 0 && r.ops[0].steps.length < 50); assert.equal(r.ops[0].tooLarge, undefined);
+    assert.equal(r.next, 77); assert.equal(r.scannedTo, 77); assert.equal(r.truncated, true);
   } finally { delete srv.dyn; }
 });
 

@@ -56,8 +56,10 @@ async function opsFitted(ctx, a) {
     const r = withRecompute(await send(ctx, ops.captureOps(a.pkg, { session: sess(a.session), method: a.method, after: a.after, limit, bytes: true })), a.bytes === true);
     if (Buffer.byteLength(JSON.stringify(r)) <= LIMITS.maxResponseBytes) return compact(r);
     if (limit <= 1) {
+      const c = compact(structuredClone(r));  // primero se recortan los pasos que no caben; solo si la op se perdería entera o se movió un cursor se cae al stub
+      if (c.ops?.length === r.ops?.length && c.next === r.next && c.scannedTo === r.scannedTo) return c;
       // una sola op que no cabe: compact() descartaría la op entera y next la saltaría. Se conserva la op sin pasos ni bytes, marcada, y el cursor del Inspector.
-      r.ops = (r.ops ?? []).map((o) => ({ ...o, steps: [], input: undefined, output: undefined, key: undefined, tooLarge: true }));
+      r.ops = (r.ops ?? []).map((o) => ({ ...Object.fromEntries(Object.entries(o).filter(([, v]) => v === null || (typeof v !== 'object' && String(v).length <= 200))), tooLarge: true }));
       r.truncated = true; r.hint = 'una operación no cabe en la respuesta: salió sin pasos ni bytes (tooLarge); el cursor next sigue siendo válido';
       return compact(r);
     }
