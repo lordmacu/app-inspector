@@ -21,6 +21,7 @@ enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2 };
 
 // Modo 4 (CAP_CLASSES_ANNOTATIONS): clases del loader de la app con alguna anotación (clase/método/campo/parámetro) cuyo tipo
 // contiene el filtro (spec.name; "*" = cualquiera). Por reflexión JNI: solo ve retención RUNTIME; ART resuelve los valores de las anotaciones de TODAS las clases al leerlas (un enum/Class inicializa su tipo: corre su <clinit>; verificado en e2e).
+// La página es un prefijo contiguo y se corta en la primera coincidencia que no cabe (total = coincidencias hasta ahí, no hasta el final).
 constexpr int MODE_ANNOTATED = 4;
 
 // Una anotación que casó: kind 0 clase, 1 método, 2 campo, 3 parámetro; member según annMember; text = toString recortado.
@@ -64,6 +65,11 @@ struct ClassHit {
   std::vector<AnnHit> anns;                                   // solo en MODE_ANNOTATED
 };
 
+
+// Recorta un hit hasta hitBytes <= max declarando lo quitado en una entrada kind 4; true si recortó.
+bool clipHit(ClassHit& h, size_t max);
+// Modo anotado: ¿entra el hit en la página? La primera siempre; luego solo si cabe entera (la página es un prefijo contiguo).
+bool admitAnnotated(size_t bytes, size_t hitBytesFull, bool pageEmpty, size_t budget);
 
 // Tamaño estimado del JSON de un hit (para el presupuesto de la página).
 size_t hitBytes(const ClassHit& h);

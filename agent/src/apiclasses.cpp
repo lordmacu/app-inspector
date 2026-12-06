@@ -12,9 +12,9 @@ namespace insp {
 
 // Estima el JSON de classesJson (~50 B por clase, 3 por interfaz, ~22 por método, más los textos) y los dos contadores u16.
 size_t hitBytes(const ClassHit& h) {
-  size_t b = h.sig.size() + h.super.size() + 50 + 4;
-  for (const auto& i : h.interfaces) b += i.size() + 3;
-  for (const auto& m : h.methods) b += m.first.size() + m.second.size() + 22;
+  size_t b = jsonLen(h.sig) + jsonLen(h.super) + 50 + 4;
+  for (const auto& i : h.interfaces) b += jsonLen(i) + 3;
+  for (const auto& m : h.methods) b += jsonLen(m.first) + jsonLen(m.second) + 22;
   for (const auto& a : h.anns) b += annBytes(a);
   return b;
 }
@@ -28,6 +28,24 @@ size_t jsonLen(const std::string& s) {
 
 // JSON de una anotación {"member":"..","kind":"..","text":".."} con su coma: 40 B de claves + el nombre del kind (<= 9).
 size_t annBytes(const AnnHit& a) { return jsonLen(a.member) + jsonLen(a.text) + 50; }
+
+// Recorta h (primero anotaciones, luego métodos, luego interfaces, de atrás hacia delante) hasta que hitBytes(h) <= max; lo quitado
+// se declara en una entrada kind 4 ("omitted") para que nada desaparezca en silencio. Devuelve true si recortó.
+bool clipHit(ClassHit& h, size_t max) {
+  const size_t reserve = 220;  // la propia entrada kind 4
+  if (hitBytes(h) <= max) return false;
+  size_t dropA = 0, dropM = 0, dropI = 0;
+  while (hitBytes(h) + reserve > max && !h.anns.empty() && h.anns.back().kind != 4) { h.anns.pop_back(); dropA++; }
+  while (hitBytes(h) + reserve > max && !h.methods.empty()) { h.methods.pop_back(); dropM++; }
+  while (hitBytes(h) + reserve > max && !h.interfaces.empty()) { h.interfaces.pop_back(); dropI++; }
+  h.anns.push_back({4, "", "entrada recortada por tamano de respuesta: " + std::to_string(dropA) + " anotaciones, " + std::to_string(dropM) +
+                               " metodos y " + std::to_string(dropI) + " interfaces omitidos"});
+  return true;
+}
+
+// Admisión en modo anotado: la página es un prefijo contiguo de coincidencias. La primera siempre entra (ya recortada a kAnnHitMax);
+// después, solo si cabe entera; si no, la página termina ahí y el cursor queda en esa clase (sin saltar a otra más pequeña).
+bool admitAnnotated(size_t bytes, size_t hitBytesFull, bool pageEmpty, size_t budget) { return pageEmpty || bytes + hitBytesFull <= budget; }
 
 // Cursor de reanudación al vencer el plazo: si ya se omitió una coincidencia por tamaño (truncated), se conserva; si no, el índice actual.
 int timeoutCursor(bool alreadyTruncated, int scannedTo, int i) { return alreadyTruncated ? scannedTo : i; }
@@ -139,6 +157,7 @@ jclass resolveByName(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n,
 
 // ---- Anotaciones por reflexión JNI (MODE_ANNOTATED) ----
 constexpr size_t kAnnPerClass = 200;         // tope por clase (el exceso se marca con una entrada kind 4, no se descarta en silencio)
+constexpr size_t kAnnHitMax = 12 * 1024;     // un hit entero (clase + metodos + anotaciones) nunca pasa de aqui; la pagina de 16 KB + metadatos y note < 24 KB
 constexpr size_t kAnnClassBytes = 6 * 1024;  // JSON máximo de las anotaciones de UNA clase: con el resto cabe en la página de 24 KB
 constexpr auto kAnnPageBudget = std::chrono::seconds(15);
 
@@ -323,15 +342,17 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   auto iface = reinterpret_cast<jclass>(ifaceG);
 
   size_t bytes = 0;
+  int worked = 0;  // clases con reflexion completada en esta pagina: la primera clase que agota el plazo no puede reintentarse sin fin
   aj.deadline = std::chrono::steady_clock::now() + kAnnPageBudget;
   jint i = spec.from;
   for (; i < n && !(annotated && !aj.ok); i++) {
     jclass k = ks[i];
-    if (annotated && aj.expired()) {  // tope por pagina: se reanuda en i, salvo que ya se omitiera una coincidencia antes
+    if (annotated && aj.expired()) {  // tope por pagina: se reanuda en i
       scannedTo = timeoutCursor(truncated, scannedTo, i);
       truncated = true;
       break;
     }
+    bool partialClass = false;
 
     bool skip = false;
     if (spec.inApp) {
@@ -353,11 +374,17 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
           annotatedOf(aj, k, spec.name, anns, methods);
           jni->PopLocalFrame(nullptr);
         }
-        if (aj.timedOut) {  // vencio a mitad de clase: sus anotaciones estan incompletas, se reintenta en la pagina siguiente
-          scannedTo = timeoutCursor(truncated, scannedTo, i);
-          truncated = true;
-          break;
+        if (aj.timedOut) {
+          if (worked > 0) {  // ya hubo avance en la pagina: esta clase se reintenta entera en la siguiente (cursor en ella)
+            scannedTo = timeoutCursor(truncated, scannedTo, i);
+            truncated = true;
+            break;
+          }
+          // La clase sola agota el plazo: reintentarla no avanzaria nunca. Se entrega incompleta, marcada, y el cursor la pasa de largo.
+          anns.push_back({4, "", "plazo de 15 s agotado: anotaciones de esta clase incompletas"});
+          partialClass = true;
         }
+        worked++;
         keep = !anns.empty();
       } else if (spec.mode != MODE_RETURNS)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
@@ -368,10 +395,33 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     }
     if (keep) {
       total++;
-      size_t annSum = 0;  // modo anotado: la clase entra solo si sus anotaciones (JSON real) caben en la pagina; la primera siempre
-      for (const AnnHit& a : anns) annSum += annBytes(a);
-      bool fits = !annotated || out.empty() || bytes + annSum + 1024 <= kClassesByteBudget;
-      if (static_cast<int>(out.size()) < spec.limit && bytes < kClassesByteBudget && fits) {
+      if (annotated) {  // pagina = prefijo contiguo: en cuanto una coincidencia no cabe, se para (sin contar mas ni coger otra mas chica)
+        ClassHit h;
+        h.sig = sigOf(ti, k);
+        jclass sup = jni->GetSuperclass(k);
+        if (sup) {
+          h.super = sigOf(ti, sup);
+          jni->DeleteLocalRef(sup);
+        }
+        h.interfaces = ifacesOf(ti, jni, k);
+        h.methods = std::move(methods);
+        h.anns = std::move(anns);
+        clipHit(h, kAnnHitMax);
+        if (static_cast<int>(out.size()) >= spec.limit || !admitAnnotated(bytes, hitBytes(h), out.empty(), kClassesByteBudget)) {
+          scannedTo = i;
+          truncated = true;
+          break;
+        }
+        bytes += hitBytes(h);
+        out.push_back(std::move(h));
+        if (partialClass) {  // plazo agotado: la pagina termina tras esta clase y el cursor sigue en la siguiente
+          scannedTo = i + 1;
+          truncated = true;
+          jni->DeleteLocalRef(k);
+          i++;
+          break;
+        }
+      } else if (static_cast<int>(out.size()) < spec.limit && bytes < kClassesByteBudget) {
         ClassHit h;
         h.sig = sigOf(ti, k);
         jclass sup = jni->GetSuperclass(k);

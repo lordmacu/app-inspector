@@ -102,3 +102,38 @@ TEST_CASE("presupuesto sobre el JSON escapado, y cursor de timeout") {
   CHECK(timeoutCursor(false, 7, 40) == 40);  // sin omision previa: reanudar en la clase actual
   CHECK(timeoutCursor(true, 7, 40) == 7);    // ya se omitio una coincidencia: no saltarla
 }
+
+TEST_CASE("pagina anotada: prefijo contiguo, sin duplicar tras una clase grande") {
+  const size_t budget = 16 * 1024;
+  // coincidencias en orden: A (6000), B grande (11000), C chica (100)
+  std::vector<size_t> hits = {6000, 11000, 100};
+  size_t bytes = 0;
+  size_t cursor = hits.size();
+  std::vector<size_t> page;
+  for (size_t i = 0; i < hits.size(); i++) {
+    if (!admitAnnotated(bytes, hits[i], page.empty(), budget)) { cursor = i; break; }  // igual que enumClasses: se para, no se salta
+    bytes += hits[i];
+    page.push_back(i);
+  }
+  CHECK(page == std::vector<size_t>{0});  // C no se cuela detras de B
+  CHECK(cursor == 1);                     // la siguiente pagina empieza en B: sin duplicar A ni C
+  CHECK(admitAnnotated(0, 12 * 1024, true, budget));  // la primera siempre entra
+}
+
+TEST_CASE("clipHit: un hit enorme se recorta y lo quitado queda declarado") {
+  ClassHit h;
+  h.sig = "La;";
+  h.super = "Lb;";
+  for (int i = 0; i < 400; i++) h.interfaces.push_back("Lcom/ejemplo/Interfaz" + std::to_string(i) + ";");
+  for (int i = 0; i < 100; i++) h.anns.push_back({1, "m" + std::to_string(i) + "()V", std::string(250, 'x')});
+  REQUIRE(hitBytes(h) > 12 * 1024);
+  CHECK(clipHit(h, 12 * 1024));
+  CHECK(hitBytes(h) <= 12 * 1024);
+  REQUIRE_FALSE(h.anns.empty());
+  CHECK(h.anns.back().kind == 4);
+  CHECK(h.anns.back().text.find("omitidos") != std::string::npos);
+  ClassHit small;
+  small.sig = "La;";
+  CHECK_FALSE(clipHit(small, 12 * 1024));
+  CHECK(small.anns.empty());
+}
