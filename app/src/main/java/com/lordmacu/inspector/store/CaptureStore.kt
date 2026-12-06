@@ -43,11 +43,13 @@ class CaptureStore(private val store: SessionStore) {
         return clause to names.flatMap { n -> val e = n.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"); listOf(n, e + "\\_%", "$e.%") }
     }
 
-    /** Firmas (descriptor crudo) con que se grabó cada gancho de la sesión: nombre de gancho -> firmas distintas. */
-    fun sigsByHook(sessionId: Long): Map<String, Set<String>> =
-        store.readableDatabase.rawQuery("SELECT DISTINCT name, sig FROM captures WHERE session_id=?", arrayOf("$sessionId")).use { c ->
+    /** Firmas (descriptor crudo) con que se grabó cada gancho de [names] (solo esos: no recorre el resto de la sesión). */
+    fun sigsByHook(sessionId: Long, names: Collection<String>): Map<String, Set<String>> {
+        if (names.isEmpty()) return emptyMap()
+        return store.readableDatabase.rawQuery("SELECT DISTINCT name, sig FROM captures WHERE session_id=? AND name IN (${names.joinToString(",") { "?" }})", (listOf("$sessionId") + names).toTypedArray()).use { c ->
             buildMap<String, MutableSet<String>> { while (c.moveToNext()) getOrPut(c.getString(0)) { HashSet() }.add(c.getString(1)) }
         }
+    }
 
     /** Orden ascendente por id desde [afterId] (paginación hacia delante); [names] = nombres de gancho (`cap.Clase.método`). Sin copias. */
     fun list(sessionId: Long, names: List<String> = emptyList(), afterId: Long = 0, limit: Int = 50, exact: Boolean = false): List<RawCapture> {

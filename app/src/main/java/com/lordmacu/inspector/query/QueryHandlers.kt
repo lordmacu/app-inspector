@@ -542,7 +542,7 @@ open class QueryHandlers(
      * ya sin config tras `--clear`) no dice a qué clase pertenece: se lista pero va en [HookResolution.unverified] y quien compare debe
      * tratarlo como ambiguo. (Guardar la clase declarante al instalar queda como mejora futura.)
      */
-    fun resolveCaptureHooks(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList(), installedSigs: Map<String, Set<String>> = emptyMap()): HookResolution {
+    fun resolveCaptureHooks(pkg: String, sessionId: Long, method: String, installed: List<String> = emptyList(), sigsOf: (List<String>) -> Map<String, Set<String>> = { emptyMap() }): HookResolution {
         val cls = method.substringBeforeLast('.'); val m = method.substringAfterLast('.')
         val host = captureHost()
         val plans = CapturePlanner.planAll(host.configs(pkg), host.mapping(pkg, sessionId))
@@ -558,6 +558,9 @@ open class QueryHandlers(
         // `_<6hex>` legacy: solo si el 6hex es el hash viejo (shortHash de clase|método|firma) de ESTE método para alguna firma conocida;
         // otro 6hex es el nombre literal de otro método (p. ej. `read_2a45bf`). Se descubre pero no prueba la clase (va a unverified).
         val legacyRx = Regex("^(" + base.joinToString("|") { Regex.escape(it) } + ")_([0-9a-f]{6})$")
+        // el scan de firmas solo corre si hay candidatos con forma legacy para ESTE método; con ganchos `.h<16hex>` no se toca la sesión
+        val legacyCands = installed.filter { legacyRx.matches(it) }
+        val installedSigs = if (legacyCands.isEmpty()) emptyMap() else sigsOf(legacyCands)
         val cfgSigs = plans.filter { it.first.realClass == cls && it.first.realMethod == m }.mapNotNull { it.first.realSig }
         fun legacyOf(n: String): Boolean {
             val h = legacyRx.matchEntire(n)?.groupValues?.get(2) ?: return false
@@ -972,7 +975,7 @@ open class QueryHandlers(
         is QueryRequest.Captures -> {
             val (repo, sid) = captureRepo(req.pkg, req.session)
             val installed = if (req.method != null) repo.installedHookNames() else emptyList()
-            val res = req.method?.let { resolveCaptureHooks(req.pkg, sid, it, installed, if (installed.isEmpty()) emptyMap() else repo.recordedSigs()) }
+            val res = req.method?.let { resolveCaptureHooks(req.pkg, sid, it, installed, { names -> repo.recordedSigs(names) }) }
             val names = res?.names.orEmpty()
             val exact = installed.isNotEmpty()  // con ganchos instalados conocidos el filtro es por nombre exacto, sin prefijo
             val rows = if (req.text != null) repo.search(req.text, req.limit, req.before, names, exact) else repo.list(null, req.after, req.limit, names, exact)

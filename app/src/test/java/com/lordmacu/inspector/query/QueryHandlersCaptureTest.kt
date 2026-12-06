@@ -149,13 +149,35 @@ class QueryHandlersCaptureTest {
         val real = "cap.Token.read_" + CaptureConfig.shortHash("a.Token|read|()V")
         assertTrue(CaptureConfig.shortHash("a.Token|read|*") != "ffffff" && CaptureConfig.shortHash("a.Token|read|()V") != "ffffff")
         val sigs = mapOf(literal to setOf("()V"), real to setOf("()V"))
-        val r = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(literal, real), sigs)
+        val r = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(literal, real)) { sigs }
         assertTrue(literal !in r.names)                      // (a) otro método: ni listado
         assertTrue(real in r.names && real in r.unverified)  // (b) legacy real: listado pero no verificado
         // (c) el formato actual sigue verificado
         val cur = CaptureConfig("a.Token", "read").hookName(); saved += CaptureConfig("a.Token", "read")
-        val r2 = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(literal, real, cur), sigs)
+        val r2 = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(literal, real, cur)) { sigs }
         assertTrue(cur in r2.names && cur !in r2.unverified && literal !in r2.names)
+    }
+
+    @Test fun legacyPredicateHookUnderMappingIsFoundByRawDescriptor() {
+        // capp.* legacy: el hash se calculó con el descriptor CRUDO del agente; hoy la firma real es otra
+        val raw = "(La/b;)V"; val real = "(Lcom/x/Real;)V"
+        val legacy = "capp.Token.read_" + CaptureConfig.shortHash("a.Token|read|$raw")
+        val r = handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(legacy)) { mapOf(legacy to setOf(raw, real)) }
+        assertTrue(legacy in r.names && legacy in r.unverified)
+        // y el repo devuelve crudas Y reales
+        store.appendBatch(sid, listOf(CaptureStoreTest.def(7, "cap.Z.y_aaaaaa"), CaptureStoreTest.hook(7, CaptureStoreTest.copy("v"), id = 7)))
+        val sigs = CaptureRepo(store, sid, NameResolver.Raw).recordedSigs(listOf("cap.Z.y_aaaaaa"))
+        assertTrue(sigs.getValue("cap.Z.y_aaaaaa").isNotEmpty())
+        assertTrue(CaptureRepo(store, sid, NameResolver.Raw).recordedSigs(emptyList()).isEmpty())
+    }
+
+    @Test fun signatureScanOnlyRunsForLegacyCandidates() {
+        var scans = 0
+        val cur = CaptureConfig("a.Token", "read").hookName()
+        handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(cur, "cap.Token.read")) { scans++; emptyMap() }
+        assertEquals(0, scans)  // solo `.h16` y pelados: no se toca la sesión
+        handlers.resolveCaptureHooks("com.x", sid, "a.Token.read", listOf(cur, "cap.Token.read_0a1b2c")) { scans++; emptyMap() }
+        assertEquals(1, scans)
     }
 
     @Test fun sameMethodInDifferentClassesNeverCrossVerifies() {
