@@ -125,6 +125,13 @@ try {
     }
     $res['(4) paginacion: --from scannedTo trae pagina 2 no vacia y disjunta'] = $ok4
 
+    # (6) Sonda (va ANTES de (5): cualquier --annotated lee las anotaciones de TODAS las clases de la app, case o no): una anotacion con valor enum (@Marca(Modo.A)); ART inicializa el enum al leerla? Se informa, no se afirma.
+    $clinitAntes = (((& $adb -s $script:Serial logcat -d -s fixture:I) -join "`n") -match 'Modo clinit')
+    $jm = Json (Show 'classes --annotated Marca --in-app' (CtlJsonWait @('classes', $pkg, '--annotated', 'Marca', '--in-app')))
+    $clinitDespues = (((& $adb -s $script:Serial logcat -d -s fixture:I) -join "`n") -match 'Modo clinit')
+    $res['(6) --annotated Marca: encuentra Marcada (anotacion con enum)'] = (@($jm.classes | Where-Object { $_.class -eq 'Lcom/lordmacu/fixture/api/Marcada;' }).Count -eq 1)
+    Write-Host "RESULTADO sonda enum: <clinit> del enum antes del scan = $clinitAntes; despues = $clinitDespues (true = la lectura de la anotacion inicializo codigo de la app)"
+
     # (5) --annotated Firma --in-app: la fixture (api/Firmada.kt) lleva @Firma("X-Sign") en clase, campo, metodo y parametro.
     $jn = Json (Show 'classes --annotated Firma --in-app' (CtlJsonWait @('classes', $pkg, '--annotated', 'Firma', '--in-app')))
     $fc = @($jn.classes | Where-Object { $_.class -eq 'Lcom/lordmacu/fixture/api/Firmada;' })
@@ -137,6 +144,7 @@ try {
     Write-Host ("RESULTADO anotaciones de la fixture con '.': " + (@($jk.classes | ForEach-Object { $_.annotations }).Count) + " en " + @($jk.classes).Count + " clases")
     $sinInApp = Ctl @('classes', $pkg, '--annotated', 'Firma')
     $res['(5c) --annotated sin --in-app: error de uso'] = ($sinInApp -match 'in-app')
+
 }
 catch { Write-Host "ERROR: $_"; $res['Sin errores del script'] = $false }
 finally {

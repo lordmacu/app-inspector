@@ -58,10 +58,12 @@ object NativeMem {
             "{\"name\":${Json.quote(it.name)},\"base\":\"${hex(it.base)}\",\"size\":${it.size},\"path\":${Json.quote(it.path)}}"
         } + "}"
 
-    private val ANN_KINDS = listOf("class", "method", "field", "parameter")
+    /** --annotated lee por reflexión las anotaciones de TODAS las clases de la app (case o no): ART resuelve sus valores al leerlas. */
+    const val ANN_NOTE = "Lectura por reflexion, no es de solo lectura pura: ART resuelve los valores de las anotaciones de TODAS las clases de la app al leerlas, asi que un valor enum o Class carga e inicializa ese tipo (corre su <clinit>, codigo de la app). Solo retencion RUNTIME. Texto = toString de la anotacion recortado a 256 B."
+    private val ANN_KINDS = listOf("class", "method", "field", "parameter", "omitted")
 
     /** inspector_classes: [total] = coincidencias desde `from` en adelante (aunque la lista se recorte por el tope); [scannedTo]/[truncated] para paginar con --from. */
-    fun classesJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.ClassList) =
+    fun classesJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.ClassList, annotated: Boolean = false) =
         "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"total\":${r.total},\"scannedTo\":${r.scannedTo},\"classes\":" +
             r.classes.withIndex().joinToString(",", "[", "]") { (idx, c) ->
                 "{\"class\":${Json.quote(c.cls)},\"super\":${Json.quote(c.superName)},\"interfaces\":" +
@@ -69,7 +71,7 @@ object NativeMem {
                     ",\"methods\":" + c.methods.joinToString(",", "[", "]") { "{\"name\":${Json.quote(it.name)},\"sig\":${Json.quote(it.sig)}}" } +
                     (if (r.annotations.isEmpty()) "" else ",\"annotations\":" + r.annotations.filter { a -> a.hit == idx }.joinToString(",", "[", "]") { a ->
                         "{\"member\":${Json.quote(a.member)},\"kind\":\"${ANN_KINDS.getOrElse(a.kind) { "?" }}\",\"text\":${Json.quote(a.text)}}" }) + "}"
-            } + "}"
+            } + (if (annotated) ",\"note\":${Json.quote(ANN_NOTE)}" else "") + "}"
 
     fun readJson(sessionId: Long, addr: Long, data: ByteArray, at: Pair<NativeModule, Long>?) =
         "{\"sessionId\":$sessionId,\"address\":\"${hex(addr)}\",\"length\":${data.size}," +

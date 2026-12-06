@@ -20,7 +20,7 @@ constexpr int ACC_UNARMABLE = ACC_NATIVE | ACC_ABSTRACT | ACC_BRIDGE | ACC_SYNTH
 enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2 };
 
 // Modo 4 (CAP_CLASSES_ANNOTATIONS): clases del loader de la app con alguna anotación (clase/método/campo/parámetro) cuyo tipo
-// contiene el filtro (spec.name; "*" = cualquiera). Por reflexión JNI: solo ve retención RUNTIME y carga las clases anotación.
+// contiene el filtro (spec.name; "*" = cualquiera). Por reflexión JNI: solo ve retención RUNTIME; ART resuelve los valores de las anotaciones de TODAS las clases al leerlas (un enum/Class inicializa su tipo: corre su <clinit>; verificado en e2e).
 constexpr int MODE_ANNOTATED = 4;
 
 // Una anotación que casó: kind 0 clase, 1 método, 2 campo, 3 parámetro; member según annMember; text = toString recortado.
@@ -38,6 +38,12 @@ bool annMatches(const std::string& text, const std::string& filter);
 std::string clipText(const std::string& s, size_t max = 256);
 // "" (clase) | "nombre(sig)" (método; sig = descriptor completo) | "nombre:tipo" (campo) | "nombre(sig)#i" (parámetro i).
 std::string annMember(int kind, const std::string& name, const std::string& sig, int idx);
+
+// Largo del JSON escapado de s (peor caso) y de una anotación serializada; presupuesto de página sobre lo serializado.
+size_t jsonLen(const std::string& s);
+size_t annBytes(const AnnHit& a);
+// Cursor (--from) al vencer el plazo: conserva el de la primera coincidencia omitida por tamaño si ya la hubo.
+int timeoutCursor(bool alreadyTruncated, int scannedTo, int i);
 
 // Qué enumerar: un modo, un ámbito, una ventana de paginación por índice de clase.
 struct ClassSpec {

@@ -20,6 +20,7 @@ class Repo {
 }
 
 object RetornoScenario {
+    @JvmStatic @Volatile var retenidoM: Any? = null
     @JvmStatic @Volatile var retenido: Repo? = null  // retenido para que su etiqueta (objId) no se recicle
 
     fun correr(n: Int, log: (String) -> Unit) {
@@ -28,6 +29,7 @@ object RetornoScenario {
         repeat(n) { i -> last = repo.cargar(i); bytes += repo.leerBytes(i).size }
         // Carga las clases anotadas de api/Firmada.kt (e2e de `classes --annotated`)
         val fm = com.lordmacu.fixture.api.Firmada(); fm.campo = "c"
+        retenidoM = com.lordmacu.fixture.api.Marcada()  // retenida: R8 no la quita y la clase queda cargada
         bytes += fm.firmar("d").length + com.lordmacu.fixture.api.ConKeep().hola().length
         log("estado retorno cargar=$last bytes=$bytes")
         log("estado retorno listo")

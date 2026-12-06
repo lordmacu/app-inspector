@@ -89,5 +89,16 @@ TEST_CASE("hitBytes: las anotaciones entran en el presupuesto") {
   h.super = "Lb;";
   size_t base = hitBytes(h);
   h.anns.push_back({1, "m()V", "@a.B()"});
-  CHECK(hitBytes(h) == base + 4 + 6 + 8);
+  CHECK(hitBytes(h) == base + 4 + 6 + 50);
+}
+
+TEST_CASE("presupuesto sobre el JSON escapado, y cursor de timeout") {
+  CHECK(jsonLen("ab") == 2);
+  CHECK(jsonLen("a\"b\\") == 6);
+  CHECK(jsonLen("\n") == 6);
+  CHECK(jsonLen("\xC3\xA9") == 6);  // no ASCII: peor caso 3 por byte
+  AnnHit a{3, "m", std::string(256, '"')};  // 256 comillas escapan a 512
+  CHECK(annBytes(a) == 1 + 512 + 50);
+  CHECK(timeoutCursor(false, 7, 40) == 40);  // sin omision previa: reanudar en la clase actual
+  CHECK(timeoutCursor(true, 7, 40) == 7);    // ya se omitio una coincidencia: no saltarla
 }

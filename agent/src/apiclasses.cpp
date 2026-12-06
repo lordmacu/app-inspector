@@ -15,9 +15,22 @@ size_t hitBytes(const ClassHit& h) {
   size_t b = h.sig.size() + h.super.size() + 50 + 4;
   for (const auto& i : h.interfaces) b += i.size() + 3;
   for (const auto& m : h.methods) b += m.first.size() + m.second.size() + 22;
-  for (const auto& a : h.anns) b += a.member.size() + a.text.size() + 8;  // u16 hit + u8 kind + 2 prefijos de str
+  for (const auto& a : h.anns) b += annBytes(a);
   return b;
 }
+
+// Largo del JSON escapado de s (peor caso: comilla/barra 2, control 6, no ASCII 3 por byte, por \uXXXX): el presupuesto va sobre lo serializado.
+size_t jsonLen(const std::string& s) {
+  size_t n = 0;
+  for (unsigned char ch : s) n += (ch == '"' || ch == '\\') ? 2 : ch < 0x20 ? 6 : ch >= 0x80 ? 3 : 1;
+  return n;
+}
+
+// JSON de una anotación {"member":"..","kind":"..","text":".."} con su coma: 40 B de claves + el nombre del kind (<= 9).
+size_t annBytes(const AnnHit& a) { return jsonLen(a.member) + jsonLen(a.text) + 50; }
+
+// Cursor de reanudación al vencer el plazo: si ya se omitió una coincidencia por tamaño (truncated), se conserva; si no, el índice actual.
+int timeoutCursor(bool alreadyTruncated, int scannedTo, int i) { return alreadyTruncated ? scannedTo : i; }
 
 std::string annType(const std::string& text) {
   if (text.empty() || text[0] != '@') return "";
@@ -125,7 +138,8 @@ jclass resolveByName(jvmtiEnv* ti, JNIEnv* jni, jobject app, jclass* ks, jint n,
 }
 
 // ---- Anotaciones por reflexión JNI (MODE_ANNOTATED) ----
-constexpr size_t kAnnPerClass = 200;  // tope por clase: un DTO gigante no revienta la trama
+constexpr size_t kAnnPerClass = 200;         // tope por clase (el exceso se marca con una entrada kind 4, no se descarta en silencio)
+constexpr size_t kAnnClassBytes = 6 * 1024;  // JSON máximo de las anotaciones de UNA clase: con el resto cabe en la página de 24 KB
 constexpr auto kAnnPageBudget = std::chrono::seconds(15);
 
 struct AnnJni {
@@ -135,6 +149,13 @@ struct AnnJni {
             mGetParamAnns = nullptr, fGetAnns = nullptr;
   int errors = 0;
   bool ok = false;
+  std::chrono::steady_clock::time_point deadline;  // plazo de la página: se mira entre clases y dentro de cada una
+  bool timedOut = false;
+  size_t annBytes = 0, omitted = 0;  // de la clase en curso
+  bool expired() {
+    if (!timedOut && std::chrono::steady_clock::now() > deadline) timedOut = true;
+    return timedOut;
+  }
 };
 
 bool jniFail(AnnJni& c) {  // true (y limpia) si la última llamada JNI dejó una excepción
@@ -168,7 +189,7 @@ AnnJni annJniInit(jvmtiEnv* ti, JNIEnv* jni) {
 bool annScan(AnnJni& c, jobjectArray arr, int kind, const std::string& member, const std::string& filter, std::vector<AnnHit>& out) {
   bool any = false;
   jsize n = arr ? c.jni->GetArrayLength(arr) : 0;
-  for (jsize i = 0; i < n; i++) {
+  for (jsize i = 0; i < n && !c.expired(); i++) {
     jobject a = c.jni->GetObjectArrayElement(arr, i);
     if (!a) continue;
     auto js = static_cast<jstring>(c.jni->CallObjectMethod(a, c.objToString));
@@ -179,7 +200,13 @@ bool annScan(AnnJni& c, jobjectArray arr, int kind, const std::string& member, c
         c.jni->ReleaseStringUTFChars(js, u);
         if (annMatches(t, filter)) {
           any = true;
-          if (out.size() < kAnnPerClass) out.push_back({static_cast<uint8_t>(kind), member, clipText(t)});
+          AnnHit h{static_cast<uint8_t>(kind), member, clipText(t)};
+          if (out.size() < kAnnPerClass && c.annBytes + insp::annBytes(h) <= kAnnClassBytes) {
+            c.annBytes += insp::annBytes(h);
+            out.push_back(std::move(h));
+          } else {
+            c.omitted++;
+          }
         }
       }
     }
@@ -193,11 +220,13 @@ bool annScan(AnnJni& c, jobjectArray arr, int kind, const std::string& member, c
 // o de parámetro que casó (name, descriptor), sin filtrar por armable (los de interfaz Retrofit son abstractos: se listan igual).
 void annotatedOf(AnnJni& c, jclass k, const std::string& filter, std::vector<AnnHit>& anns, std::vector<std::pair<std::string, std::string>>& methods) {
   JNIEnv* jni = c.jni;
+  c.annBytes = 0;
+  c.omitted = 0;
   auto get = [&](jobject o, jmethodID m) { auto r = static_cast<jobjectArray>(jni->CallObjectMethod(o, m)); return jniFail(c) ? nullptr : r; };
   if (jobjectArray a = get(k, c.clsGetAnns)) { annScan(c, a, 0, "", filter, anns); jni->DeleteLocalRef(a); }
   if (jobjectArray ms = get(k, c.clsGetMethods)) {
     jsize n = jni->GetArrayLength(ms);
-    for (jsize i = 0; i < n; i++) {
+    for (jsize i = 0; i < n && !c.expired(); i++) {
       jobject m = jni->GetObjectArrayElement(ms, i);
       jmethodID id = m ? jni->FromReflectedMethod(m) : nullptr;
       char* nm = nullptr;
@@ -207,7 +236,7 @@ void annotatedOf(AnnJni& c, jclass k, const std::string& filter, std::vector<Ann
         if (jobjectArray a = get(m, c.mGetAnns)) { hit = annScan(c, a, 1, annMember(1, nm, sg, 0), filter, anns); jni->DeleteLocalRef(a); }
         if (jobjectArray pp = get(m, c.mGetParamAnns)) {
           jsize pn = jni->GetArrayLength(pp);
-          for (jsize p = 0; p < pn; p++) {
+          for (jsize p = 0; p < pn && !c.expired(); p++) {
             auto pa = static_cast<jobjectArray>(jni->GetObjectArrayElement(pp, p));
             if (pa) { hit = annScan(c, pa, 3, annMember(3, nm, sg, p), filter, anns) || hit; jni->DeleteLocalRef(pa); }
           }
@@ -223,7 +252,7 @@ void annotatedOf(AnnJni& c, jclass k, const std::string& filter, std::vector<Ann
   }
   if (jobjectArray fs = get(k, c.clsGetFields)) {
     jsize n = jni->GetArrayLength(fs);
-    for (jsize i = 0; i < n; i++) {
+    for (jsize i = 0; i < n && !c.expired(); i++) {
       jobject f = jni->GetObjectArrayElement(fs, i);
       jfieldID id = f ? jni->FromReflectedField(f) : nullptr;
       char* nm = nullptr;
@@ -236,6 +265,8 @@ void annotatedOf(AnnJni& c, jclass k, const std::string& filter, std::vector<Ann
     }
     jni->DeleteLocalRef(fs);
   }
+  if (c.omitted)  // el tope de la clase se nota: kind 4 "omitted" con el conteo
+    anns.push_back({4, "", std::to_string(c.omitted) + " anotaciones mas omitidas (tope por clase de " + std::to_string(kAnnPerClass) + " entradas o " + std::to_string(kAnnClassBytes) + " B)"});
 }
 
 }  // namespace
@@ -292,13 +323,13 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   auto iface = reinterpret_cast<jclass>(ifaceG);
 
   size_t bytes = 0;
-  const auto t0 = std::chrono::steady_clock::now();
+  aj.deadline = std::chrono::steady_clock::now() + kAnnPageBudget;
   jint i = spec.from;
   for (; i < n && !(annotated && !aj.ok); i++) {
     jclass k = ks[i];
-    if (annotated && std::chrono::steady_clock::now() - t0 > kAnnPageBudget) {  // tope por pagina: se reanuda en i
+    if (annotated && aj.expired()) {  // tope por pagina: se reanuda en i, salvo que ya se omitiera una coincidencia antes
+      scannedTo = timeoutCursor(truncated, scannedTo, i);
       truncated = true;
-      scannedTo = i;
       break;
     }
 
@@ -315,9 +346,18 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     bool keep = false;
     if (!skip) {
       if (annotated) {
-        jni->PushLocalFrame(512);
-        annotatedOf(aj, k, spec.name, anns, methods);
-        jni->PopLocalFrame(nullptr);
+        if (jni->PushLocalFrame(512) != 0) {  // sin marco no se hace reflexion (CheckJNI aborta); la excepcion pendiente se limpia
+          jni->ExceptionClear();
+          aj.errors++;
+        } else {
+          annotatedOf(aj, k, spec.name, anns, methods);
+          jni->PopLocalFrame(nullptr);
+        }
+        if (aj.timedOut) {  // vencio a mitad de clase: sus anotaciones estan incompletas, se reintenta en la pagina siguiente
+          scannedTo = timeoutCursor(truncated, scannedTo, i);
+          truncated = true;
+          break;
+        }
         keep = !anns.empty();
       } else if (spec.mode != MODE_RETURNS)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
@@ -328,7 +368,10 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     }
     if (keep) {
       total++;
-      if (static_cast<int>(out.size()) < spec.limit && bytes < kClassesByteBudget) {
+      size_t annSum = 0;  // modo anotado: la clase entra solo si sus anotaciones (JSON real) caben en la pagina; la primera siempre
+      for (const AnnHit& a : anns) annSum += annBytes(a);
+      bool fits = !annotated || out.empty() || bytes + annSum + 1024 <= kClassesByteBudget;
+      if (static_cast<int>(out.size()) < spec.limit && bytes < kClassesByteBudget && fits) {
         ClassHit h;
         h.sig = sigOf(ti, k);
         jclass sup = jni->GetSuperclass(k);

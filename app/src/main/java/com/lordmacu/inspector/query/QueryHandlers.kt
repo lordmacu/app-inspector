@@ -836,7 +836,7 @@ open class QueryHandlers(
             val mode = if (req.implements != null) 0 else if (req.assignableTo != null) 2 else if (req.annotated != null) 4 else 1
             val query = req.implements ?: req.assignableTo ?: req.annotated ?: req.returns!!
             val r = mem { repo.classes(mode, query, req.inApp, req.from, req.max) }
-            NativeMem.classesJson(sid, r)
+            NativeMem.classesJson(sid, r, req.annotated != null)
         }
         is QueryRequest.NativeHookSet -> {
             // Gancho = intervención (parchea código de la app): mismo permiso que la fase 7 (el agente lo re-enfuerza).

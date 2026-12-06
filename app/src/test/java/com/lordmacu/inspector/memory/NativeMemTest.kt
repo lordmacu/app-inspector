@@ -43,6 +43,20 @@ class NativeMemTest {
         assertTrue(NativeMem.classesJson(9, r).contains("\"methods\":[{\"name\":\"m\",\"sig\":\"(I)V\"}],\"annotations\":[{\"member\":\"m(I)V#0\",\"kind\":\"parameter\",\"text\":\"@x.Header(value=X-Sign)\"}]}"))
     }
 
+    @Test fun classesJsonAnnotationOverflowIsExplicit() {
+        val r = com.lordmacu.inspector.wire.AgentMessage.ClassList(
+            0, false, 1, 9, listOf(com.lordmacu.inspector.wire.ClassInfo("Lc/a;", "", emptyList(), emptyList())),
+            listOf(com.lordmacu.inspector.wire.ClassAnn(0, 4, "", "5 anotaciones mas omitidas")),
+        )
+        assertTrue(NativeMem.classesJson(9, r).contains("\"kind\":\"omitted\",\"text\":\"5 anotaciones mas omitidas\""))
+    }
+
+    @Test fun classesJsonAnnotatedAlwaysCarriesTheInitializationNote() {
+        val r = com.lordmacu.inspector.wire.AgentMessage.ClassList(0, false, 0, 9, emptyList())
+        assertTrue(NativeMem.classesJson(9, r, true).contains("\"note\":\"Lectura por reflexion"))
+        assertFalse(NativeMem.classesJson(9, r).contains("note"))
+    }
+
     @Test fun resolvesModuleOffsetAndAbsolute() {
         assertEquals(0x7010L, NativeMem.resolve("libp.so+0x10") { mods })
         assertEquals(0x1234L, NativeMem.resolve("0x1234") { error("no debe pedir módulos") })

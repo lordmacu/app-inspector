@@ -19,3 +19,18 @@ class Firmada {
 class ConKeep {
     fun hola(): String = "keep"
 }
+
+// Sonda de inicializacion: leer una anotacion RUNTIME con valor enum hace que ART inicialice el enum (corre su <clinit>).
+// El e2e mira el logcat para ver si `classes --annotated Marca` dispara "Modo clinit" (no debe haber salido antes).
+enum class Modo {
+    A;
+
+    init { android.util.Log.i("fixture", "Modo clinit") }
+}
+
+@Retention(AnnotationRetention.RUNTIME)
+@Target(AnnotationTarget.CLASS)
+annotation class Marca(val modo: Modo)
+
+@Marca(Modo.A)
+class Marcada
