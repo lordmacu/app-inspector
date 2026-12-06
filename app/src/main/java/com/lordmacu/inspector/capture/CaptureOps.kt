@@ -59,9 +59,6 @@ object CaptureOps {
         /** Instancias (clase, hash) cuya última operación terminó cerrada: en el borde de página, lo que sigue es un digest NUEVO, no una continuación. */
         val closed: Set<Pair<String, Int>> = emptySet())
 
-    private val FAMILIES = listOf("MessageDigest", "Mac", "Cipher", "Signature", "KeyAgreement")
-    /** Clase declarante del gancho (`cap.Clase.método[_h]`, nombre corto). */
-    private fun hookClass(hook: String) = hook.removePrefix("capp.").removePrefix("cap.").substringBeforeLast('.', "")
 
     private val NEEDS_INIT = setOf("Mac", "Cipher", "Signature", "KeyAgreement")
     private val INCOMPLETE = WireValue.Bytes(ByteArray(0), true, 0)  // centinela: entrada que no se puede representar
@@ -103,7 +100,7 @@ object CaptureOps {
         val orphans = ArrayList<Orphan>()
         val current = HashMap<Pair<String, Int>, Op>()
         val pending = HashMap<Int, ArrayList<Pair<Step, Pair<String, Int>>>>()  // tid -> entradas sin retorno
-        class Blind(val id: Long, val family: String?)  // entrada update/doFinal/init sin copia this: id y familia del gancho
+        class Blind(val id: Long)  // entrada update/doFinal/init sin copia this: solo su id (el nombre del gancho no trae paquete: no prueba familia)
         val blind = ArrayList<Blind>()
         for (cap in caps) {
             val r = cap.row
@@ -122,7 +119,7 @@ object CaptureOps {
             val inst = self?.let(::instanceOf)
             if (self == null || inst == null) {
                 orphans += Orphan(r.id, m, "sin copia this")
-                if (m in INPUT || m in INIT) blind += Blind(r.id, hookClass(r.name).takeIf { it in FAMILIES })
+                if (m in INPUT || m in INIT) blind += Blind(r.id)
                 stack += Step(r.id, r.ts, m, r.sig, emptyList(), false, r.name) to ("" to 0)  // su retorno se empareja y no sale como huérfano
                 continue
             }
@@ -141,18 +138,17 @@ object CaptureOps {
         // Una entrada sin `this` pudo ser de cualquier instancia de una clase compatible (un Cipher no usa un receptor MessageDigest).
         // (a) completitud de la entrada: afecta a la operación si cae entre el cierre de la anterior de la instancia y el cierre de esta;
         // (b) borde de página: solo importa si cae DESPUÉS del último cierre confirmado de la instancia. Se rastrean por separado y por orden.
-        // La clase en ejecución NO prueba la familia (SignatureDigest hereda MessageDigest.update): se usa la clase declarante de los ganchos que
-        // la propia instancia disparó, que sí es cierta. Solo se excluye si ambas raíces son familias conocidas y distintas (no relacionadas).
-        fun compatible(b: Blind, op: Op) = b.family == null || op.steps.any { hookClass(it.hook) !in FAMILIES || hookClass(it.hook) == b.family }
         val byInst = ops.groupBy { it.cls to it.hash }
         for (list in byInst.values) list.forEachIndexed { i, op ->
             // la incertidumbre se arrastra hasta un RESET CONFIRMADO (un cierre con retorno capturado de esta instancia, o un init capturado
             // de esta operación): ni una pausa larga ni el fin de la operación anterior prueban que el receptor se reseteó
-            val lo = maxOf(list.take(i).mapNotNull { it.closeRetId }.maxOrNull() ?: 0L, op.steps.firstOrNull { it.method in INIT }?.id ?: 0L)
+            // Reset confirmado = un RETURN capturado (el entry no prueba nada: init pudo lanzar sin resetear): cierre de una operación o init que volvió
+            val lo = list.take(i + 1).flatMap { o -> listOfNotNull(o.closeRetId) + o.steps.filter { it.method in INIT && !it.nested }.mapNotNull { it.retId } }
+                .filter { it < (op.closeRetId ?: Long.MAX_VALUE) }.maxOrNull() ?: 0L
             val hi = op.closeRetId ?: Long.MAX_VALUE
-            if (blind.any { it.id in (lo + 1) until hi && compatible(it, op) }) op.unattributed = true
+            if (blind.any { it.id in (lo + 1) until hi }) op.unattributed = true
         }
-        val closed = current.filter { (k, op) -> op.closeRetId != null && blind.none { it.id > op.closeRetId!! && compatible(it, op) } }.keys
+        val closed = current.filter { (k, op) -> op.closeRetId != null && blind.none { it.id > op.closeRetId!! } }.keys
         return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0, closed = closed)
     }
 }

@@ -197,19 +197,28 @@ class CaptureOpsTest {
         assertFalse(CaptureOps.group(prev).ops.single().inputIncomplete)
     }
 
-    @Test fun `un update sin this de otra familia no afecta al digest ni a su cierre`() {
+    @Test fun `un update sin this no se excluye por el nombre corto del gancho y el cierre posterior se conserva`() {
         val d = md(3)
+        // cap.Cipher.update no prueba la familia JCA (el nombre no trae paquete): una clase de la app llamada Cipher podria extender MessageDigest
         val caps = call("MessageDigest.update", 10, d, copy("arg0", bytes("a"))) + call("Cipher.update", 10, copy("arg0", bytes("zz"))) +
             call("MessageDigest.digest", 10, d, out = bytes("H"))
         val r = CaptureOps.group(caps)
-        assertFalse(r.ops.single().inputIncomplete)
-        assertEquals(1, r.closed.size)
-        // pero uno de la MISMA familia dentro de la operacion si la deja incompleta, y el cierre confirmado posterior se conserva
-        val same = call("MessageDigest.update", 10, d, copy("arg0", bytes("a"))) + call("MessageDigest.update", 10, copy("arg0", bytes("zz"))) +
-            call("MessageDigest.digest", 10, d, out = bytes("H"))
-        val r2 = CaptureOps.group(same)
-        assertTrue(r2.ops.single().inputIncomplete)
-        assertEquals(1, r2.closed.size)  // el digest() retorno despues: borde limpio para la siguiente operacion
+        assertTrue(r.ops.single().inputIncomplete)
+        assertEquals(1, r.closed.size)  // el digest() retorno despues: borde limpio para la siguiente operacion
+    }
+
+    @Test fun `un init que vuelve limpia la entrada ciega previa, uno que lanza no, y el reset cruza una pausa`() {
+        val m = mac(1)
+        val blind = call("Mac.update", 10, copy("arg0", bytes("zz")))
+        fun tail(dt: Long = 10) = call("Mac.update", 10, m, copy("arg0", bytes("a")), dt = dt) + call("Mac.doFinal", 10, m, out = bytes("O"))
+        // init con RETURN capturado: resetea
+        assertFalse(CaptureOps.group(blind + call("Mac.init", 10, m, key("k")) + tail()).ops.single().inputIncomplete)
+        // init que lanzo (solo entry, sin return): no prueba ningun reset
+        assertTrue(CaptureOps.group(blind + listOf(entry("Mac.init", 10, m, key("k"))) + tail()).ops.single().inputIncomplete)
+        // init que volvio, pausa larga, update y doFinal: el grupo nuevo conserva el reset
+        val ops = CaptureOps.group(blind + call("Mac.init", 10, m, key("k")) + tail(dt = 3_000_000_000L)).ops
+        assertEquals(2, ops.size)
+        assertFalse(ops.last().inputIncomplete)
     }
 
     @Test fun `la incertidumbre de un update ciego cruza una pausa larga hasta un cierre confirmado`() {
@@ -231,12 +240,7 @@ class CaptureOpsTest {
         val sd = copy("this", WireValue.Obj("Lcom/x/SignatureDigest;", 8))
         val caps = call("MessageDigest.update", 10, copy("arg0", bytes("zz"))) +
             call("MessageDigest.update", 10, sd, copy("arg0", bytes("a"))) + call("MessageDigest.digest", 10, sd, out = bytes("H"))
-        val r = CaptureOps.group(caps)
-        assertTrue(r.ops.single().inputIncomplete)  // el nombre de clase 'Signature...' no lo excluye: el gancho heredado es MessageDigest
-        // en cambio un Cipher ciego no puede ser receptor de un gancho MessageDigest
-        val c2 = call("Cipher.update", 10, copy("arg0", bytes("zz"))) +
-            call("MessageDigest.update", 10, sd, copy("arg0", bytes("a"))) + call("MessageDigest.digest", 10, sd, out = bytes("H"))
-        assertFalse(CaptureOps.group(c2).ops.single().inputIncomplete)
+        assertTrue(CaptureOps.group(caps).ops.single().inputIncomplete)
     }
 
     @Test fun `Cipher update con buffer de salida toma la entrada de los tres primeros argumentos`() {
