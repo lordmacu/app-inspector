@@ -193,8 +193,23 @@ class CaptureOpsTest {
         val next = call("MessageDigest.update", 10, d, copy("arg0", bytes("b"))) + call("MessageDigest.digest", 10, d, out = bytes("H2"))
         val op = CaptureOps.group(next, continued = true, closedBefore = back.closed).ops.single()
         assertTrue(op.partial)  // recomputed: n/a en el CLI
-        // y dentro de la misma pagina la operacion queda con entrada incompleta
-        assertTrue(CaptureOps.group(prev).ops.all { it.inputIncomplete })
+        // el update sin this llego DESPUES del cierre: el digest ya retornado sigue completo
+        assertFalse(CaptureOps.group(prev).ops.single().inputIncomplete)
+    }
+
+    @Test fun `un update sin this de otra familia no afecta al digest ni a su cierre`() {
+        val d = md(3)
+        val caps = call("MessageDigest.update", 10, d, copy("arg0", bytes("a"))) + call("Cipher.update", 10, copy("arg0", bytes("zz"))) +
+            call("MessageDigest.digest", 10, d, out = bytes("H"))
+        val r = CaptureOps.group(caps)
+        assertFalse(r.ops.single().inputIncomplete)
+        assertEquals(1, r.closed.size)
+        // pero uno de la MISMA familia dentro de la operacion si la deja incompleta, y el cierre confirmado posterior se conserva
+        val same = call("MessageDigest.update", 10, d, copy("arg0", bytes("a"))) + call("MessageDigest.update", 10, copy("arg0", bytes("zz"))) +
+            call("MessageDigest.digest", 10, d, out = bytes("H"))
+        val r2 = CaptureOps.group(same)
+        assertTrue(r2.ops.single().inputIncomplete)
+        assertEquals(1, r2.closed.size)  // el digest() retorno despues: borde limpio para la siguiente operacion
     }
 
     @Test fun `Cipher update con buffer de salida toma la entrada de los tres primeros argumentos`() {

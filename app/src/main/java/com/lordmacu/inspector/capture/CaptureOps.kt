@@ -25,6 +25,8 @@ object CaptureOps {
     class Op(val cls: String, val hash: Int, val tid: Int, val algorithm: String?, val pageStart: Boolean = false) {
         val steps = ArrayList<Step>()
         var closed = false
+        /** Id de la captura del retorno que cerró la operación (el método final volvió y reseteó el receptor). */
+        var closeRetId: Long? = null
         /** Hubo entradas (update/doFinal...) sin copia `this` en la ventana: pudieron ser de esta instancia y no se pueden atribuir. */
         var unattributed = false
         val id get() = steps.first().id
@@ -56,6 +58,10 @@ object CaptureOps {
     class Result(val ops: List<Op>, val orphans: List<Orphan>, val scannedTo: Long, val truncated: Boolean = false,
         /** Instancias (clase, hash) cuya última operación terminó cerrada: en el borde de página, lo que sigue es un digest NUEVO, no una continuación. */
         val closed: Set<Pair<String, Int>> = emptySet())
+
+    private val FAMILIES = listOf("MessageDigest", "Mac", "Cipher", "Signature", "KeyAgreement")
+    /** Familia crypto de una clase (real, firma o nombre corto del gancho); null = desconocida u ofuscada (compatible con todo). */
+    private fun familyOf(cls: String) = FAMILIES.firstOrNull { cls.contains(it) }
 
     private val NEEDS_INIT = setOf("Mac", "Cipher", "Signature", "KeyAgreement")
     private val INCOMPLETE = WireValue.Bytes(ByteArray(0), true, 0)  // centinela: entrada que no se puede representar
@@ -97,7 +103,8 @@ object CaptureOps {
         val orphans = ArrayList<Orphan>()
         val current = HashMap<Pair<String, Int>, Op>()
         val pending = HashMap<Int, ArrayList<Pair<Step, Pair<String, Int>>>>()  // tid -> entradas sin retorno
-        var unattributedSeen = false
+        class Blind(val id: Long, val family: String?)  // entrada update/doFinal/init sin copia this: id y familia del gancho
+        val blind = ArrayList<Blind>()
         for (cap in caps) {
             val r = cap.row
             val m = method(r.name)
@@ -107,7 +114,7 @@ object CaptureOps {
                 if (i < 0) { orphans += Orphan(r.id, m, "retorno sin entrada"); continue }
                 stack.removeAt(i).first.apply {
                     retId = r.id; ret = cap.copies.firstOrNull { it.step == "ret" }
-                    if (method in FINAL && !nested) op?.closed = true  // la op se cierra al volver el método final, no al entrar
+                    if (method in FINAL && !nested) op?.let { it.closed = true; it.closeRetId = r.id }  // la op se cierra al volver el método final, no al entrar
                 }
                 continue
             }
@@ -115,7 +122,7 @@ object CaptureOps {
             val inst = self?.let(::instanceOf)
             if (self == null || inst == null) {
                 orphans += Orphan(r.id, m, "sin copia this")
-                if (m in INPUT || m in INIT) unattributedSeen = true
+                if (m in INPUT || m in INIT) blind += Blind(r.id, familyOf(r.name.removePrefix("capp.").removePrefix("cap.").substringBeforeLast('.', "")))
                 stack += Step(r.id, r.ts, m, r.sig, emptyList(), false, r.name) to ("" to 0)  // su retorno se empareja y no sale como huérfano
                 continue
             }
@@ -131,8 +138,17 @@ object CaptureOps {
             op.steps += step
             step.op = op
         }
-        // no se sabe de qué instancia era una entrada sin `this`: ninguna operación de la ventana es fiable ni vale como cierre
-        if (unattributedSeen) ops.forEach { it.unattributed = true }
-        return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0, closed = current.filterValues { it.closed && !it.unattributed }.keys)
+        // Una entrada sin `this` pudo ser de cualquier instancia de una clase compatible (un Cipher no usa un receptor MessageDigest).
+        // (a) completitud de la entrada: afecta a la operación si cae entre el cierre de la anterior de la instancia y el cierre de esta;
+        // (b) borde de página: solo importa si cae DESPUÉS del último cierre confirmado de la instancia. Se rastrean por separado y por orden.
+        fun compatible(b: Blind, cls: String) = b.family == null || familyOf(cls) == null || b.family == familyOf(cls)
+        val byInst = ops.groupBy { it.cls to it.hash }
+        for (list in byInst.values) list.forEachIndexed { i, op ->
+            val lo = list.getOrNull(i - 1)?.let { it.closeRetId ?: it.endId } ?: 0L
+            val hi = op.closeRetId ?: Long.MAX_VALUE
+            if (blind.any { it.id in (lo + 1) until hi && compatible(it, op.cls) }) op.unattributed = true
+        }
+        val closed = current.filter { (k, op) -> op.closeRetId != null && blind.none { it.id > op.closeRetId!! && compatible(it, k.first) } }.keys
+        return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0, closed = closed)
     }
 }
