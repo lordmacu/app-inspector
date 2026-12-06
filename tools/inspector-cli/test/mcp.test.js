@@ -5,6 +5,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startFakeServer, makeFakeAdb } from './fake-server.js';
 import { createServer } from '../bin/mcp.js';
 import { closeWebviewSessions } from '../lib/tools.js';
+import { compact, LIMITS } from '../lib/compact.js';
+import { withRecompute } from '../lib/cryptoops.js';
 import { close } from '../lib/transport.js';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
@@ -1176,8 +1178,14 @@ test('inspector_capture ops: la primera página compactada queda justo en 24 KiB
   const c = await connect();
   // 94 pasos con sig de 500 B (sobreviven al recorte de maxText=512): con recomputed:'n/a' compact() deja 47 pasos en EXACTAMENTE 24576 B con moreSteps 9;
   // moreSteps pasa a 56 (un dígito más) y sin ajustar el handler tendría que volver a compactar y perder la op
-  srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
+  const reply = JSON.stringify({ count: 1, truncated: true, next: 77, scannedTo: 77, orphans: [],
     ops: [{ id: 5, endId: 9, class: 'x.Y' + 'c'.repeat(25), open: false, moreSteps: 9, steps: Array.from({ length: 94 }, (_, i) => ({ id: 5 + i, sig: 'x'.repeat(500) })) }] });
+  srv.dyn = (cmd) => cmd !== 'capture-ops' ? undefined : reply;
+  // precondición: la fixture toca el límite exacto (si no, el test dejaría de cubrir el desborde por moreSteps)
+  const first = compact(withRecompute(JSON.parse(reply), true)), len = (o) => Buffer.byteLength(JSON.stringify(o));
+  assert.equal(len(first), LIMITS.maxResponseBytes);  // (a) la primera compactación cabe EXACTA
+  first.ops[0].moreSteps = 9 + 94 - first.ops[0].steps.length;
+  assert.equal(len(first), LIMITS.maxResponseBytes + 1);  // (b) actualizar solo moreSteps la deja una por encima
   try {
     const t = text(await c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'ops', limit: 1 } }));
     const r = JSON.parse(t);
