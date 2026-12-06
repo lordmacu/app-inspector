@@ -196,6 +196,17 @@ test('reconstruct: un par ambiguo no detiene la búsqueda; devuelve el par deter
   assert.equal(hmac.crosschecked, true);
 });
 
+test('reconstruct: mensaje de 32 B y clave corta (interno y externo ambos 96 B) -> empate resuelto por relleno, clave verificada', () => {
+  const key = Buffer.from('clave-corta');  // < 64 B: el relleno orienta (ipad acaba en 0x36, opad en 0x5c)
+  const events = hmacEvents(key, Buffer.alloc(32, 0xdd));  // msg 32 B -> interno 96 B y externo 96 B (empate de longitud)
+  const { hmac } = reconstructHmacSha256(events);
+  assert.ok(hmac);
+  assert.equal(hmac.crosschecked, true);  // antes (r4): empate -> ambiguo -> keyHex null
+  assert.equal(hmac.keyHex, key.toString('hex'));
+  assert.equal(hmac.ipadDig, '0x1111');
+  assert.equal(hmac.opadDig, '0x2222');
+});
+
 test('reconstruct: captura completa, clave de 64 B que acaba en 0x6a -> la longitud manda sobre el relleno (clave correcta)', () => {
   const key = Buffer.alloc(64, 0x41);
   key[63] = 0x6a;  // invierte el ultimo byte del relleno: ipad.fb acaba en 0x5c y opad.fb en 0x36 (al reves de la heuristica)

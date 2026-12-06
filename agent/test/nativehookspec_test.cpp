@@ -224,6 +224,7 @@ TEST_CASE("goScanReads: una lectura por tramo contiguo; trocea solo al pasar del
   CHECK(gap[0] == std::make_pair<uint64_t, uint64_t>(0x1000, 0x1000));
   CHECK(gap[1] == std::make_pair<uint64_t, uint64_t>(0x3000, 0x1000));
   CHECK(goScanReads({}, 64u << 20).empty());
+  CHECK(goScanReads({{0x1000, 0x2000}}, 0).empty());  // cap 0: vacio (no lecturas de longitud 0 que no avanzan -> bucle infinito)
 }
 
 TEST_CASE("rangeExecutable: cae en una región 'x'") {

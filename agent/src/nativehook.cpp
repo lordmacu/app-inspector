@@ -250,13 +250,23 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
     // entera; sin reescanear el sufijo por cada VMA). goScanPclntab reanuda tras un candidato que casa la firma pero no
     // parsea. process_vm_readv puede devolver una lectura CORTA al topar una pagina ilegible dentro del tramo: se reanuda
     // tras el hueco (saltando una pagina) para no perder las VMAs siguientes del mismo tramo.
-    for (auto [lo, len] : goScanReads(readRegionsInRanges(readMaps(), {mod}), 64u << 20)) {
+    constexpr size_t kGoCap = 64u << 20;
+    for (auto [lo, len] : goScanReads(readRegionsInRanges(readMaps(), {mod}), kGoCap)) {
       for (uint64_t pos = lo, endp = lo + len; pos < endp && !parsed.ok;) {
         size_t want = static_cast<size_t>(endp - pos);
         buf.resize(want);
         size_t got = safeRead(pos, buf.data(), want);
         if (got == 0) { pos += 0x1000; continue; }  // pagina ilegible: saltarla y seguir con el resto del tramo
-        parsed = goScanPclntab(buf.data(), got);
+        size_t truncAt = SIZE_MAX;
+        parsed = goScanPclntab(buf.data(), got, &truncAt);
+        // Una tabla (mucho menor que el tope) puede arrancar cerca del final de un trozo topado y quedar cortada por el corte
+        // de 64 MiB; se reintenta leyendo desde su cabecera con una ventana completa (su tabla entera cabe bajo el tope). Solo
+        // cuando la lectura llego al tope (got == want, un corte de trozo), no al final del tramo legible.
+        if (!parsed.ok && truncAt != SIZE_MAX && got == want) {
+          buf.resize(kGoCap);
+          size_t got2 = safeRead(pos + truncAt, buf.data(), kGoCap);
+          parsed = goScanPclntab(buf.data(), got2);
+        }
         pos += got < want ? got + 0x1000 : got;  // lectura corta: saltar la pagina que la corto
       }
       if (parsed.ok) break;

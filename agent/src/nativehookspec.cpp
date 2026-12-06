@@ -384,6 +384,7 @@ std::vector<std::pair<uint64_t, uint64_t>> readRegionsInRanges(std::string_view 
 }
 
 std::vector<std::pair<uint64_t, uint64_t>> goScanReads(std::vector<std::pair<uint64_t, uint64_t>> regions, uint64_t cap) {
+  if (cap == 0) return {};  // sin tope no se puede trocear: evitar lecturas de longitud 0 que no avanzan (bucle infinito)
   std::sort(regions.begin(), regions.end());
   std::vector<std::pair<uint64_t, uint64_t>> out;
   for (size_t i = 0; i < regions.size();) {

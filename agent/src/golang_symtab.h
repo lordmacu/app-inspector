@@ -37,7 +37,9 @@ size_t goFindPclntab(const uint8_t* data, size_t n);
 
 // Escanea [data, data+n) probando CADA candidato de pcHeader alineado: si uno casa la firma pero el parseo falla, reanuda en
 // el siguiente (bytes de .rodata pueden casar la firma por azar antes del .gopclntab real). Devuelve el primero que parsea, o
-// un GoPcln !ok si ninguno. Puro.
-GoPcln goScanPclntab(const uint8_t* data, size_t n);
+// un GoPcln !ok si ninguno. Si ninguno parsea y `truncatedAt` != nullptr, deja ahi el offset de la ULTIMA cabecera valida que
+// no parseo (candidata a estar cortada por el final del buffer: el llamador puede reintentar leyendo desde esa direccion con
+// una ventana completa). SIZE_MAX si no hubo ninguna cabecera valida. Puro.
+GoPcln goScanPclntab(const uint8_t* data, size_t n, size_t* truncatedAt = nullptr);
 
 }  // namespace insp

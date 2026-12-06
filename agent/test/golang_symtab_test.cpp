@@ -143,6 +143,23 @@ TEST_CASE("goScanPclntab: reanuda tras un header que casa la firma pero no parse
   CHECK_FALSE(goScanPclntab(nullptr, 0).ok);
 }
 
+TEST_CASE("goScanPclntab: tabla valida cortada por el final reporta el offset de su cabecera (para reintentar desde ahi)") {
+  std::vector<uint8_t> buf(64, 0xAB);  // relleno antes de la tabla
+  auto good = buildV118();
+  buf.insert(buf.end(), good.begin(), good.end());
+  // Buffer cortado a mitad de la tabla (como un trozo topado a 64 MiB): la cabecera en 64 es valida pero el functab no cabe.
+  size_t cut = 64 + 80;
+  size_t at = 0;
+  GoPcln t = goScanPclntab(buf.data(), cut, &at);
+  CHECK_FALSE(t.ok);
+  CHECK(at == 64);  // el llamador reintenta leyendo desde esta direccion con una ventana completa
+  // Con el buffer entero (el reintento) parsea.
+  size_t at2 = 0;
+  GoPcln full = goScanPclntab(buf.data(), buf.size(), &at2);
+  REQUIRE(full.ok);
+  CHECK(full.funcs.size() == 2);
+}
+
 TEST_CASE("goFindPclntab: localiza el pcHeader por firma dentro de un buffer mayor") {
   auto pcln = buildV118();
   std::vector<uint8_t> rodata(64, 0xAB);  // relleno antes
