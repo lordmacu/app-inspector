@@ -301,6 +301,10 @@ class QueryProtocolTest {
             QueryRequest.Capture("com.x", "com.x.S", "m", "(Ljava/lang/String;)V", 5, false, true, false, 20, true),
             QueryProtocol.parse("capture com.x com.x.S.m --sig %28Ljava%2Flang%2FString%3B%29V --depth 5 --no-this --no-ret --rate 20 --off"),
         )
+        assertEquals(
+            QueryRequest.Capture("com.x", "com.x.S", "m", null, 3, true, true, true, null, false, stack = false),
+            QueryProtocol.parse("capture com.x com.x.S.m --no-stack"),
+        )
         assertEquals(QueryRequest.Captures("com.x", null, null, null, 50, 0), QueryProtocol.parse("captures com.x"))
         assertEquals(
             QueryRequest.Captures("com.x", 3, "com.x.S.m", "tk-7f3a", 10, 0, 99),

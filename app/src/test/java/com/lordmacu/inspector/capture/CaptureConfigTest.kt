@@ -19,6 +19,13 @@ class CaptureConfigTest {
         assertFalse(base.defaultLine().contains("off"))
     }
 
+    @Test fun noStackAddsNostackOption() {
+        assertTrue(base.copy(stack = false).defaultLine().endsWith(",rafaga=1000,nostack"))
+        assertTrue(base.copy(stack = false, on = false).defaultLine().endsWith(",off,nostack"))
+        assertFalse(base.defaultLine().contains("nostack"))
+        assertTrue(HookLine.isValid(base.copy(stack = false).defaultLine()))
+    }
+
     @Test fun noStepsRejectedInSpanish() {
         assertEquals("Elige al menos this, argumentos o retorno", base.copy(copyThis = false, copyArgs = false, copyRet = false).error())
         assertNull(base.error()); assertNull(base.copy(copyThis = false, copyArgs = false).error())

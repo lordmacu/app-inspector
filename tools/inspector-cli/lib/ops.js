@@ -136,11 +136,11 @@ export const ops = {
     return line('state-search', pkg, String(session), searchText(text), ci && '--ci', opt('after', after), opt('limit', limit));
   },
   // Capturas: set = `capture` (REEMPLAZA la config de ese método); list = `captures`; get = `capture-get`. Misma gramática que QueryProtocol.kt.
-  captureSet: (pkg, method, { sig, depth, this: t = true, args = true, ret = true, rate, off } = {}) =>
-    line('capture', pkg, method, opt('sig', sig === undefined ? sig : encText(sig)), opt('depth', depth), !t && '--no-this', !args && '--no-args', !ret && '--no-ret', opt('rate', rate), off && '--off'),
+  captureSet: (pkg, method, { sig, depth, this: t = true, args = true, ret = true, rate, off, stack = true } = {}) =>
+    line('capture', pkg, method, opt('sig', sig === undefined ? sig : encText(sig)), opt('depth', depth), !t && '--no-this', !args && '--no-args', !ret && '--no-ret', opt('rate', rate), off && '--off', !stack && '--no-stack'),
   // Modo predicado (sin método): `capture <pkg> --returns <JNI> --in-app [--arm] [--from n] [--max n]`; sin --arm es dry-run.
-  capturePredicate: (pkg, { returns, arm, from, max } = {}) =>
-    line('capture', pkg, '--returns', returns, '--in-app', arm && '--arm', opt('from', from), opt('max', max)),
+  capturePredicate: (pkg, { returns, arm, from, max, stack = true } = {}) =>
+    line('capture', pkg, '--returns', returns, '--in-app', arm && '--arm', opt('from', from), opt('max', max), !stack && '--no-stack'),
   captureList: (pkg, { session = 'live', method, limit, text, before, after } = {}) => {
     if (before !== undefined && text === undefined) throw new InspectorError('captures: before solo se usa con text; sin texto pagina con after', 2);
     if (after !== undefined && text !== undefined) throw new InspectorError('captures: after no se combina con text; con texto pagina con before', 2);

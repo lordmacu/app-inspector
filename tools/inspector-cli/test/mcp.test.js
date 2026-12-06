@@ -912,6 +912,22 @@ test('inspector_capture get: las vistas no desplazan las copias originales del t
   } finally { delete srv.replies; }
 });
 
+test('inspector_capture stack:false manda --no-stack; sin stack (o true) no lo manda', async () => {
+  const c = await connect();
+  const call = (a) => c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'set', method: 'A.b', ...a } });
+  await call({ stack: false });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} A.b --no-stack`);
+  await call({});
+  assert.equal(srv.lines.at(-1), `capture ${PKG} A.b`);
+  await call({ stack: true, off: true });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} A.b --off`);
+  // por predicado: where + arm + stack:false se reenvía (antes se perdía y armaba con pila)
+  await call({ method: undefined, where: { returns: '[B', inApp: true }, arm: true, stack: false });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} --returns [B --in-app --arm --no-stack`);
+  await call({ method: undefined, where: { returns: '[B', inApp: true }, arm: true });
+  assert.equal(srv.lines.at(-1), `capture ${PKG} --returns [B --in-app --arm`);
+});
+
 test('inspector_capture arma capture, captures y capture-get; set en solo lectura y combinaciones inválidas dan isError', async () => {
   const c = await connect();
   const call = (a) => c.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, ...a } });

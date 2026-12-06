@@ -72,6 +72,14 @@ class QueryHandlersCaptureTest {
         assertTrue(j.getString("state").startsWith("guardada (se aplica al relanzar"))
     }
 
+    @Test fun noStackFlagIsSavedAndStackDefaultsOn() {
+        run("capture com.x com.x.Sesion.iniciar --no-stack")
+        assertFalse(saved.single().stack)
+        assertTrue(saved.single().defaultLine().endsWith(",nostack"))
+        run("capture com.x com.x.Sesion.iniciar")
+        assertTrue(saved.single().stack)
+    }
+
     @Test fun newHookIsSentLiveAndReportedActive() {
         liveOn()
         val j = JSONObject(run("capture com.x com.x.Sesion.iniciar"))
@@ -201,6 +209,35 @@ class QueryHandlersCaptureTest {
         assertEquals(3, j.getInt("replaced"))
         assertEquals(3, saved.size)  // Plain + 2 nuevas
         assertEquals(1, saved.count { !it.predicate }); assertTrue(saved.filter { it.predicate }.all { it.realClass.startsWith("z.") })
+    }
+
+    @Test fun predicateArmDeduplicatesMethodsRepeatedAcrossPages() {
+        liveOn()
+        pager = { from -> when (from) {
+            0 -> AgentMessage.ClassList(0, true, 90, 40, cls(2, "a/"))
+            else -> AgentMessage.ClassList(0, false, 10, 90, cls(2, "a/") + cls(1, "b/"))  // a/1 y a/2 repetidas (cargaron durante el recorrido)
+        } }
+        val j = JSONObject(run("capture com.x --returns [B --in-app --arm"))
+        assertEquals(3, j.getInt("matched")); assertEquals(3, j.getJSONArray("armed").length()); assertEquals(3, saved.size)
+    }
+
+    @Test fun predicateArmReplacingPreviousSetWithLiveSessionReportsRelaunch() {
+        liveOn()
+        classList = pageOf(3)
+        assertEquals("now", JSONObject(run("capture com.x --returns [B --in-app --arm")).getString("applied"))  // nada que reemplazar
+        classList = AgentMessage.ClassList(0, false, 2, 2, cls(2, "z/"))
+        val j = JSONObject(run("capture com.x --returns [B --in-app --arm"))
+        assertEquals(3, j.getInt("replaced"))
+        assertEquals("relaunch", j.getString("applied"))  // los 3 ganchos viejos siguen vivos hasta relanzar
+    }
+
+    @Test fun predicateArmForwardsNoStack() {
+        classList = pageOf(2)
+        run("capture com.x --returns [B --in-app --arm --no-stack")
+        assertTrue(saved.isNotEmpty() && saved.all { it.predicate && !it.stack })
+        run("capture com.x --returns [B --in-app --arm")
+        assertTrue(saved.all { it.predicate && it.stack })
+        assertEquals(QueryRequest.CapturePredicate("com.x", "[B", true, true, 0, 500, stack = false), QueryProtocol.parse("capture com.x --returns [B --in-app --arm --no-stack"))
     }
 
     @Test fun predicateRearmAfterOffReportsRelaunch() {

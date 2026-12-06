@@ -191,5 +191,9 @@ class MemoryJsonTest {
         val c = com.lordmacu.inspector.capture.Capture(row, listOf(ObjCopy("ret", 0, WireValue.Obj("com.x.Token", 5), 0, listOf(node))))
         val g = JSONObject(MemoryJson.captureGet(3, c))
         assertEquals("tk-7f3a", g.getJSONArray("copies").getJSONObject(0).getJSONObject("root").getJSONObject("fields").getString("valor"))
+        assertFalse(g.has("stack"))  // sin pila: no hay campo
+        val withStack = JSONObject(MemoryJson.captureGet(3, c.copy(stack = listOf("com.x.Repo.leerBytes(I)[B:15", "k1.e.a(I)V:-1"))))
+        assertEquals("[\"com.x.Repo.leerBytes(I)[B:15\",\"k1.e.a(I)V:-1\"]", withStack.getJSONArray("stack").toString())
+        assertEquals(1, withStack.getJSONArray("copies").length())
     }
 }
