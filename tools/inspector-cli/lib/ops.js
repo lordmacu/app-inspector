@@ -253,7 +253,7 @@ export async function armAndLaunch(ask, pkg, { captures, resetCaptures, launch =
   const out = { steps: [], launched: false };
   if (resetCaptures) out.cleared = (await ask(ops.captureClear(pkg))).cleared;
   const set = (c) => ask(ops.captureSet(pkg, c.method, c));
-  const stepOf = (c, r) => ({ method: c.method, applied: r.applied, state: r.state, reason: r.reason });
+  const stepOf = (c, r) => ({ method: c.method, applied: r.applied, state: r.hooks?.[0]?.state ?? r.state, reason: r.reason });
   for (const c of captures) {
     try { out.steps.push(stepOf(c, await set(c))); } catch (e) { out.steps.push({ method: c.method, error: e.message }); return out; }
   }

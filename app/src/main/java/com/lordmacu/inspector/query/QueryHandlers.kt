@@ -1034,10 +1034,11 @@ open class QueryHandlers(
         }
         var matchKeys: Set<Long>? = null
         if (req.match != null) {
-            val re = if (req.matchRe) try { Regex(req.match, RegexOption.IGNORE_CASE) } catch (e: java.util.regex.PatternSyntaxException) {
+            // subcadena = regex escapada: así "Firma.firmar" casa clase.método (con keysMatching por texto solo casaría clase O método)
+            val re = try { Regex(if (req.matchRe) req.match else Regex.escape(req.match), RegexOption.IGNORE_CASE) } catch (e: java.util.regex.PatternSyntaxException) {
                 throw QueryException("regex inválida: ${e.description}")
-            } else null
-            matchKeys = runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(text = req.match), d, re).orEmpty() }
+            }
+            matchKeys = runBlocking { TraceSearch.keysMatching(store, sid, TraceQuery(), d, re).orEmpty() }
             keys = keys?.intersect(matchKeys) ?: matchKeys
             if (keys.isEmpty()) return ApiJson.trace(emptyList(), req.after, false, emptyList(), 0)
         }
