@@ -21,6 +21,7 @@ import { applyDecoder } from './decoders.js';
 import { reconstructHmacSha256 } from './hmacreconstruct.js';
 import { diffCaptures } from './diff.js';
 import { provisionHelperAgent } from './helperagent.js';
+import { pkgOfApk, ensureInstalled, ensureEnabled, launchRetrying } from './apkinstall.js';
 
 const HEX_ADDR = /^0x[0-9a-fA-F]{1,16}$/;
 const pkg = z.string().describe('Paquete de la app, p. ej. com.lordmacu.fixture');
@@ -576,15 +577,24 @@ export function toolDefinitions({ readOnly = false } = {}) {
           .describe('arma estas capturas (como inspector_capture set) ANTES de relanzar, para capturar el arranque; wait pasa a true por defecto; se para al primer error sin relanzar; no en --read-only. Devuelve {steps:[{method,applied,state,reason}], cleared, launched, launch:{ready,sessionId,pid}}'),
         resetCaptures: z.boolean().optional().describe('con captures: vacía ANTES todas las capturas guardadas (también las de predicado). Solo capturas armadas: nunca borra datos de la app') }, ACT,
       (a, ctx) => a.captures ? armTool(a, ctx) : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
-    def('inspector_analyze', 'Analizar la app (lanzar + experto)',
-      'Empieza a analizar una app: la relanza con traza (como inspector_launch) y PROVISIONA el subagente `inspector-experto` (lo copia a .claude/agents/ si falta) para que guíe qué herramientas del inspector usar. Devuelve {pkg, started, ready, sessionId, pid, helper, directive}. No instala el APK ni corre una batería (aún).',
-      { pkg, trace: z.boolean().default(true).describe('arrancar con la traza activada; por defecto true'),
+    def('inspector_analyze', 'Analizar la app (instalar + habilitar + lanzar + experto)',
+      'Empieza a analizar una app: la relanza con traza (como inspector_launch) y PROVISIONA el subagente `inspector-experto` (lo copia a .claude/agents/ si falta) para que guíe qué herramientas del inspector usar. Con apkPath, ANTES de lanzar lee el paquete del APK (aapt2), lo instala si falta (adb install -r) y lo habilita en el Inspector (requiere root; reintenta el launch si la allowlist se pisa). Da apkPath o pkg. Devuelve {pkg, justInstalled (true solo si se instaló en esta llamada), enabled, started, ready, sessionId, pid, helper, directive}. No corre una batería (aún).',
+      { pkg: pkg.optional(), apkPath: z.string().min(1).optional().describe('ruta local al APK; si se pasa, instala si falta y habilita antes de lanzar'),
+        trace: z.boolean().default(true).describe('arrancar con la traza activada; por defecto true'),
         wait: z.boolean().default(true).describe('esperar a que la app quede grabando; por defecto true'),
         waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)') }, ACT,
       async (a, ctx) => {
-        const r = await launchAndWait((req) => send(ctx, req), a.pkg, { trace: a.trace !== false }, a.wait === false ? undefined : (a.waitSeconds ?? 30));
-        const helper = provisionHelperAgent();
-        return { ...r, helper, directive: 'Delega en el subagente inspector-experto (SendMessage) para decidir qué herramienta del inspector usar; no tiene contexto del app, solo del inspector.' };
+        if (!a.pkg && !a.apkPath) throw usage('da apkPath o pkg');
+        const go = (p) => launchAndWait((req) => send(ctx, req), p, { trace: a.trace !== false }, a.wait === false ? undefined : (a.waitSeconds ?? 30));
+        const directive = 'Delega en el subagente inspector-experto (SendMessage) para decidir qué herramienta del inspector usar; no tiene contexto del app, solo del inspector.';
+        if (!a.apkPath) return { ...await go(a.pkg), helper: provisionHelperAgent(), directive };
+        const serial = await ctx.getSerial();
+        const apkPkg = await pkgOfApk(a.apkPath);
+        if (a.pkg && a.pkg !== apkPkg) throw usage(`pkg ${a.pkg} no coincide con el del APK (${apkPkg})`);
+        const installed = await ensureInstalled(serial, apkPkg, a.apkPath);
+        await ensureEnabled(serial, apkPkg);
+        const { r, enabled } = await launchRetrying(serial, apkPkg, () => go(apkPkg));
+        return { pkg: apkPkg, justInstalled: installed, enabled, ...r, helper: provisionHelperAgent(), directive };
       }),
     def('inspector_reconnect', 'Reconectar a la app',
       'RECONECTA a un agente ya inyectado en <pid> SIN relanzar la app: recupera una sesión que se cayó (la app sigue viva). Devuelve {pkg, pid, started}.',
