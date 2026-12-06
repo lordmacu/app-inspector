@@ -45,7 +45,8 @@ test('safeOutPath con cwd en la raíz del disco no duplica el separador', () => 
 });
 
 // --- dexDump: dex-scan + native-read --b64 a <outDir>/dex-<addr>.dex ---
-const makeDex = (size, fill) => { const b = Buffer.alloc(size, fill); b.write('dex\n035\0', 0, 'latin1'); b.writeUInt32LE(size, 32); return b; };
+const adler = (b) => { let a = 1, c = 0; for (const x of b) { a = (a + x) % 65521; c = (c + a) % 65521; } return ((c << 16) | a) >>> 0; };
+const makeDex = (size, fill) => { const b = Buffer.alloc(size, fill); b.write('dex\n035\0', 0, 'latin1'); b.writeUInt32LE(size, 32); b.writeUInt32LE(adler(b.subarray(12)), 8); return b; };
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 // memoria falsa: {addr(number): Buffer}; dexes = lo que informa el scan; mutate(addr) cambia la memoria tras el scan
 function fakeDevice(mem, hits, { pageSize = 64, boundary = null } = {}) {
@@ -152,7 +153,7 @@ test('dexDump: un trozo que cruza dos mappings se parte en el límite y el dump 
 }));
 
 test('dexDump: si cambian la versión o el NUL del magic tras el scan se borra y se marca changed', () => inTmp(async () => {
-  const bad = makeDex(100, 1); bad.write('dex" + BS + "n036', 0, 'latin1'); // mismo prefijo y tamaño, otra versión
+  const bad = makeDex(100, 1); bad[6] = 0x36; // solo el digito de la version (035 -> 036): prefijo, NUL y tamano intactos
   const r = await dexDump(fakeDevice({ 4096: bad }, [hit(4096, 100)]).ask, 'a.b', 'out');
   assert.equal(r.skipped[0].changed, true); assert.equal(fs.existsSync('out/dex-1000.dex'), false);
   const bad2 = makeDex(100, 1); bad2[7] = 1;
@@ -167,3 +168,52 @@ test('writeAll: repite con el resto ante escrituras cortas y falla si no avanza'
   assert.equal(Buffer.concat(got).toString(), 'abcdefgh');
   await assert.rejects(writeAll({ write: async () => ({ bytesWritten: 0 }) }, Buffer.from('x')), /sin avance/);
 });
+
+test('dexDump: solo biseca ante "rango no legible"; un timeout se propaga de inmediato', () => inTmp(async () => {
+  const dev = fakeDevice({ 4096: makeDex(70000, 1) }, [hit(4096, 70000)]);
+  let reads = 0;
+  const ask = async (r) => { if (r.line.startsWith('native-read')) { reads++; throw new InspectorError('tiempo de espera agotado', 3); } return dev.ask(r); };
+  await assert.rejects(dexDump(ask, 'a.b', 'out'), /tiempo de espera/);
+  assert.equal(reads, 1);
+  assert.equal(fs.existsSync('out/dex-1000.dex'), false);
+}));
+
+test('dexDump: un rango que desaparece se salta (unreadable) y los demas candidatos siguen', () => inTmp(async () => {
+  const d2 = makeDex(100, 2);
+  const mem = { 4096: makeDex(100, 1), 20480: d2 };
+  const dev = fakeDevice(mem, [hit(4096, 100), hit(20480, 100)]);
+  const ask = async (r) => { if (r.line.includes(' 0x1000 ')) throw new InspectorError('rango no legible: se desmapeó', 6); return dev.ask(r); };
+  const r = await dexDump(ask, 'a.b', 'out');
+  assert.equal(r.skipped.length, 1); assert.equal(r.skipped[0].reason, 'unreadable');
+  assert.equal(r.files.length, 1); assert.equal(r.files[0].sha256, sha(d2));
+  assert.equal(fs.existsSync('out/dex-1000.dex'), false);
+}));
+
+test('dexDump: checksumOk sale de los bytes escritos (datos cambiados tras el scan, mismo magic y tamano)', () => inTmp(async () => {
+  const d = makeDex(100, 1); const good = makeDex(100, 1);
+  const r0 = await dexDump(fakeDevice({ 4096: good }, [hit(4096, 100, { checksumOk: false })]).ask, 'a.b', 'ok');
+  assert.equal(r0.files[0].checksumOk, true); // el scan decia false: manda lo escrito
+  d[50] ^= 0xff; // cambia un dato, el header intacto
+  const r = await dexDump(fakeDevice({ 4096: d }, [hit(4096, 100, { checksumOk: true })]).ask, 'a.b', 'out');
+  assert.equal(r.files[0].checksumOk, false);
+}));
+
+test('dexDump: los candidatos descartados (changed) cuentan para el tope y se detecta en el 1er trozo', () => inTmp(async () => {
+  const bad = makeDex(100, 1); bad[6] = 0x36;
+  const mem = { 4096: bad, 8192: bad, 12288: bad };
+  const dev = fakeDevice(mem, [hit(4096, 100), hit(8192, 100), hit(12288, 100)]);
+  const r = await dexDump(dev.ask, 'a.b', 'out', { maxBytes: 250 });
+  assert.equal(r.skipped.length, 2); assert.equal(r.truncated, true); // el 3.o no entra: 200 recibidos + 100 > 250
+  const big = makeDex(70000, 1); big[6] = 0x36;
+  const dev2 = fakeDevice({ 4096: big }, [hit(4096, 70000)]);
+  await dexDump(dev2.ask, 'a.b', 'out2');
+  assert.equal(dev2.reads.length, 1); // el changed corta tras el primer trozo de 64 KiB
+}));
+
+test('dexDump: contenedor 041 se baja entero y su sha cuadra (container_size manda, no file_size)', () => inTmp(async () => {
+  const c = Buffer.alloc(6000, 9);
+  c.write('dex\n041\0', 0, 'latin1'); c.writeUInt32LE(2000, 32); c.writeUInt32LE(6000, 0x70); c.writeUInt32LE(0, 0x74);
+  c.writeUInt32LE(adler(c.subarray(12, 2000)), 8);
+  const r = await dexDump(fakeDevice({ 4096: c }, [hit(4096, 6000, { version: 41 })]).ask, 'a.b', 'out');
+  assert.equal(r.files.length, 1); assert.equal(r.files[0].sha256, sha(c)); assert.equal(r.files[0].size, 6000); assert.equal(r.files[0].checksumOk, true);
+}));

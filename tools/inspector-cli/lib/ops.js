@@ -258,10 +258,12 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
     try { fd = await open(file, 'wx'); }
     catch (e) { if (e?.code === 'EEXIST') { skipped.push({ address: d.address, reason: 'exists', path: file }); continue; } throw e; }
     const hash = createHash('sha256');
-    let ok = false, head = null;
+    let ok = false, head = null, fsize = 0, outcome = null;
+    let a = 1, b = 0; // adler32 de lo ESCRITO, de [12, file_size) del primer header
     try {
       const base = BigInt(d.address);
-      // native-read exige que el trozo quepa en UN mapping: si uno cruza dos, se parte a la mitad hasta caer en el límite
+      // native-read exige que el trozo quepa en UN mapping: si uno cruza dos, se parte a la mitad hasta caer en el límite.
+      // Solo ese error ("rango no legible") biseca; cualquier otro fallo (timeout, desconexión...) se propaga de inmediato.
       const readRange = async (off, len) => {
         try {
           const r = await ask(ops.nativeRead(pkg, '0x' + (base + BigInt(off)).toString(16), len, { b64: true }));
@@ -269,26 +271,37 @@ export async function dexDump(ask, pkg, outDir, { all, from, to, list, maxBytes 
           if (buf.length !== len) throw new InspectorError(`dex-dump: lectura corta en ${d.address}+${off} (${buf.length} de ${len})`, 3);
           return [buf];
         } catch (e) {
-          if (len <= 1 || !(e instanceof InspectorError)) throw e;
+          if (!(e instanceof InspectorError) || !/rango no legible/i.test(e.message)) throw e;
+          if (len <= 1) throw Object.assign(new Error(`rango ilegible en ${d.address}+${off}`), { unreadable: true });
           const h = len >> 1;
           return [...await readRange(off, h), ...await readRange(off + h, len - h)];
         }
       };
-      for (let off = 0; off < d.size;) {
-        const len = Math.min(65536, d.size - off);
-        const buf = Buffer.concat(await readRange(off, len));
-        if (off === 0) head = buf;
-        await writeAll(fd, buf); hash.update(buf); off += len;
-      }
-      // el packer pudo liberar o reescribir la memoria entre el scan y la lectura
-      if (head.toString('latin1', 0, 8) !== 'dex\n0' + d.version + '\0' || head.readUInt32LE(32) !== d.size) { skipped.push({ address: d.address, reason: 'changed', changed: true }); continue; }
-      ok = true;
+      try {
+        for (let off = 0; off < d.size;) {
+          const len = Math.min(65536, d.size - off);
+          const buf = Buffer.concat(await readRange(off, len));
+          total += buf.length; // cuenta lo recibido aunque el archivo se descarte
+          if (off === 0) {
+            head = buf;
+            // el packer pudo liberar o reescribir la memoria entre el scan y la lectura: se comprueba antes de bajar el resto
+            const sizeField = d.version >= 41 ? head.readUInt32LE(0x70) : head.readUInt32LE(32);
+            if (head.toString('latin1', 0, 8) !== 'dex' + String.fromCharCode(10) + '0' + d.version + String.fromCharCode(0) || sizeField !== d.size) { outcome = { reason: 'changed', changed: true }; break; }
+            fsize = head.readUInt32LE(32);
+          }
+          await writeAll(fd, buf); hash.update(buf);
+          for (let i = Math.max(off, 12); i < Math.min(off + len, fsize); i++) { a = (a + buf[i - off]) % 65521; b = (b + a) % 65521; }
+          off += len;
+        }
+      } catch (e) { if (!e?.unreadable) throw e; outcome = { reason: 'unreadable' }; } // un mapping desapareció: este candidato se salta, los demás siguen
+      if (!outcome) ok = true;
     } finally {
       await fd.close();
       if (!ok) await unlink(file).catch(() => {});
     }
-    total += d.size;
-    files.push({ path: file, address: d.address, size: d.size, version: d.version, checksumOk: d.checksumOk, sha256: hash.digest('hex'), region: d.region });
+    if (outcome) { skipped.push({ address: d.address, ...outcome }); continue; }
+    const checksumOk = fsize >= 12 && fsize <= d.size && (((b << 16) | a) >>> 0) === head.readUInt32LE(8); // de los bytes escritos, no del escaneo
+    files.push({ path: file, address: d.address, size: d.size, version: d.version, checksumOk, sha256: hash.digest('hex'), region: d.region });
   }
   return { files, skipped, truncated };
 }

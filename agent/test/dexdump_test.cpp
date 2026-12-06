@@ -27,6 +27,7 @@ std::vector<uint8_t> makeDex(uint32_t size, const char* magic = "dex\n035", bool
   std::memcpy(d.data(), magic, 7);
   const uint32_t hdr = std::memcmp(magic, "cdex", 4) == 0 ? 0x88 : std::memcmp(magic, "dex\n041", 7) == 0 ? 0x78 : 0x70;  // por formato
   put32(&d[32], size); put32(&d[36], hdr); put32(&d[40], 0x12345678);
+  if (hdr == 0x78) { put32(&d[0x70], size); put32(&d[0x74], 0); }  // 041: container_size, header_offset
   put32(&d[52], size - 8); put32(&d[60], 0x70); put32(&d[100], 0x80);  // map_off, string_ids_off, class_defs_off
   put32(&d[8], adler(d.data() + 12, size - 12) + (goodSum ? 0 : 1));
   return d;
@@ -162,4 +163,18 @@ TEST_CASE("dexScan: un dex que empieza en los ultimos 4 bytes de un mapping y si
   Res r = run(range(m));
   REQUIRE(r.hits.size() == 1);
   CHECK(r.hits[0].addr == m.lo() + pg - 4); CHECK((r.hits[0].flags & 1) == 1);
+}
+
+TEST_CASE("dexScan: contenedor multi-DEX 041 se informa y baja entero (offsets mas alla del file_size del 1er header)") {
+  Map m(1u << 16);
+  const char* mg = "dex\n041";
+  auto d1 = makeDex(2000, mg), d2 = makeDex(4000, mg);
+  put32(&d1[0x70], 6000); put32(&d1[52], 5000);                 // container_size 6000; map_off dentro del contenedor, fuera del file_size
+  put32(&d1[8], adler(d1.data() + 12, 2000 - 12));
+  put32(&d2[0x70], 6000); put32(&d2[0x74], 2000);               // 2.o header: header_offset 2000
+  std::memcpy(m.b + 4096, d1.data(), 2000);
+  std::memcpy(m.b + 4096 + 2000, d2.data(), 4000);
+  Res r = run(range(m));
+  REQUIRE(r.hits.size() == 1);
+  CHECK(r.hits[0].addr == m.lo() + 4096); CHECK(r.hits[0].size == 6000); CHECK(r.hits[0].ver == 41); CHECK((r.hits[0].flags & 1) == 1);
 }

@@ -43,17 +43,29 @@ bool covered(const std::vector<MapRegion>& rs, uint64_t addr, uint64_t len) {
 // Tamano de cabecera por formato: dex 035..040 = 0x70, dex 041 = 0x78 (container), cdex = 0x88.
 size_t headerSizeFor(uint8_t ver) { return ver == 0 ? 0x88 : ver >= 41 ? 0x78 : kHdr; }
 
-// Cabecera en `addr` (kHdr bytes ya leidos en h; el layout de los primeros 0x70 es comun). size/ver/hdr por salida; false = no es un dex.
-bool headerOk(const uint8_t* h, uint32_t& size, uint8_t& ver, size_t& hdr) {
-  if (std::memcmp(h, "cdex", 4) == 0) { ver = 0; }
-  else if (std::memcmp(h, "dex\n", 4) == 0 && h[4] == '0' && h[5] >= '3' && h[5] <= '4' && h[6] >= '0' && h[6] <= '9' && h[7] == 0) {
-    ver = static_cast<uint8_t>((h[4] - '0') * 100 + (h[5] - '0') * 10 + (h[6] - '0'));
-    if (ver < 35 || ver > 41) return false;
-  } else return false;
-  size = le32(h + 32);
-  hdr = headerSizeFor(ver);
-  return le32(h + 36) == hdr && le32(h + 40) == 0x12345678 && size >= hdr && size <= kMaxDex &&
-         le32(h + 52) < size && le32(h + 60) < size && le32(h + 100) < size;
+// Version por el magic (cdex = 0; dex 035..041); false si el magic no es de un formato conocido.
+bool magicVer(const uint8_t* h, uint8_t& ver) {
+  if (std::memcmp(h, "cdex", 4) == 0) { ver = 0; return true; }
+  if (std::memcmp(h, "dex\n", 4) != 0 || h[4] != '0' || h[5] < '3' || h[5] > '4' || h[6] < '0' || h[6] > '9' || h[7] != 0) return false;
+  ver = static_cast<uint8_t>((h[4] - '0') * 100 + (h[5] - '0') * 10 + (h[6] - '0'));
+  return ver >= 35 && ver <= 41;
+}
+
+// h = cabecera completa del formato (hdr bytes). size = lo que se baja (dex 041: el CONTENEDOR entero, container_size;
+// los offsets de un 041 son relativos a su inicio y pueden apuntar a datos compartidos mas alla del file_size de un header);
+// fsize = file_size de este header (el adler32 lo cubre). Un 041 con header_offset != 0 no es el inicio del contenedor: se descarta.
+bool headerOk(const uint8_t* h, uint8_t ver, uint32_t& size, uint32_t& fsize) {
+  const size_t hdr = headerSizeFor(ver);
+  fsize = le32(h + 32);
+  size = fsize;
+  uint32_t lim = fsize;
+  if (ver >= 41) {
+    size = le32(h + 0x70);
+    if (le32(h + 0x74) != 0 || size < fsize) return false;
+    lim = size;
+  }
+  return le32(h + 36) == hdr && le32(h + 40) == 0x12345678 && fsize >= hdr && size <= kMaxDex &&
+         le32(h + 52) < lim && le32(h + 60) < lim && le32(h + 100) < lim;
 }
 
 // adler32 de [addr+12, addr+size) leido por trozos; false si no se puede leer entero.
@@ -121,12 +133,13 @@ void dexScanInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
   auto tryCand = [&](uint64_t a, const MapRegion& m, const void*) -> bool {
     if (a < skipUntil || isScanSelfHit(a, nullptr, buf.data(), buf.size())) return false;  // dentro del dex anterior / bufer propio
     uint8_t h[0x88], ver = 0;
-    uint32_t size = 0;
-    size_t hdr = 0;
-    if (!safeRead(a, h, kHdr) || !headerOk(h, size, ver, hdr) || !covered(all, a, size)) return false;
+    uint32_t size = 0, fsize = 0;
+    if (!safeRead(a, h, kHdr) || !magicVer(h, ver)) return false;
+    const size_t hdr = headerSizeFor(ver);
     if (hdr > kHdr && !safeRead(a + kHdr, h + kHdr, hdr - kHdr)) return false;
+    if (!headerOk(h, ver, size, fsize) || !covered(all, a, size)) return false;
     if (hits.size() >= maxHits) { truncated = true; resume = a; return true; }
-    uint8_t fl = (checksumMatches(a, size, le32(h + 8)) ? 1 : 0) | (!m.path.empty() && m.path[0] == '/' ? 2 : 0);
+    uint8_t fl = (checksumMatches(a, fsize, le32(h + 8)) ? 1 : 0) | (!m.path.empty() && m.path[0] == '/' ? 2 : 0);
     hits.push_back({a, size, ver, fl, m.path.substr(0, 255)});
     skipUntil = a + size;
     return false;
