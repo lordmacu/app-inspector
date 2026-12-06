@@ -50,7 +50,7 @@ bool clipHit(ClassHit& h, size_t max) {
     h.anns.clear(); h.methods.clear(); h.interfaces.clear();
     h.sig = clipText(h.sig, 512);
     h.super = clipText(h.super, 512);
-    markers.erase(std::remove_if(markers.begin(), markers.end(), [](const AnnHit& m) { return m.kind != 5; }), markers.end());  // el de timeout (incomplete) se conserva: es el unico diagnostico de que el escaneo quedo inconcluso
+    markers.erase(std::remove_if(markers.begin(), markers.end(), [](const AnnHit& m) { return m.kind != 5 && m.kind != 6; }), markers.end());  // incomplete (5) y error (6) se conservan: son el unico diagnostico de que no se pudo inspeccionar la clase
   } else {
     while (total + reserve > max && !h.anns.empty()) { total -= annBytes(h.anns.back()); h.anns.pop_back(); dropA++; }
     while (total + reserve > max && !h.methods.empty()) { total -= jsonLen(h.methods.back().first) + jsonLen(h.methods.back().second) + 22; h.methods.pop_back(); dropM++; }
@@ -67,9 +67,9 @@ bool clipHit(ClassHit& h, size_t max) {
 bool admitAnnotated(size_t bytes, size_t hitBytesFull, bool pageEmpty, size_t budget) { return pageEmpty || bytes + hitBytesFull <= budget; }
 
 // Aviso de que la reflexion de una clase fallo n veces (excepcion de JNI, p. ej. NoClassDefFoundError por una dependencia ausente, o
-// sin marco local): kind 6. La clase se devuelve como diagnostico para que "no se pudo inspeccionar" no parezca "no casa".
+// sin marco local; la causa no se conoce, solo el conteo): kind 6. La clase se devuelve como diagnostico para que "no se pudo inspeccionar" no parezca "no casa".
 AnnHit reflectErrorMarker(int n) {
-  return {6, "", "error de reflexion: " + std::to_string(n) + " llamada(s) fallaron al inspeccionar esta clase (clase o dependencia ausente); sus anotaciones pueden estar incompletas o faltar"};
+  return {6, "", "error de reflexion: " + std::to_string(n) + " llamada(s) de reflexion fallaron al inspeccionar esta clase (causa no determinada; p. ej. una dependencia ausente o falta de memoria); sus anotaciones pueden estar incompletas o faltar"};
 }
 
 // ¿Se devuelve la clase? Confirmada (coincidencia real), escaneo incompleto por plazo o fallos de reflexion (esos dos como diagnostico).

@@ -173,12 +173,16 @@ TEST_CASE("clipHit: si los campos fijos no caben, diagnostico acotado") {
   h.super = "L" + std::string(20000, 'b') + ";";
   h.methods.push_back({"m", "()V"});
   h.anns.push_back({5, "", "plazo agotado"});
+  h.anns.push_back(reflectErrorMarker(3));
   CHECK(clipHit(h, 12 * 1024));
   CHECK(hitBytes(h) <= 12 * 1024);
   CHECK(h.methods.empty());
   int k5 = 0;
   for (const AnnHit& m : h.anns) k5 += m.kind == 5;
+  int k6 = 0;
+  for (const AnnHit& m : h.anns) k6 += m.kind == 6;
   CHECK(k5 == 1);  // el marcador de timeout sobrevive al fallback
+  CHECK(k6 == 1);  // y el de error de reflexion: una clase devuelta solo por un fallo sigue distinguiendose de "no casa"
   REQUIRE_FALSE(h.anns.empty());
   CHECK(h.anns.back().kind == 4);
 }
@@ -188,6 +192,7 @@ TEST_CASE("fallos de reflexion: marcador kind 6 y la clase se devuelve como diag
   AnnHit m = reflectErrorMarker(2);
   CHECK(m.kind == 6);
   CHECK(m.text.find("2 llamada(s)") != std::string::npos);
+  CHECK(m.text.find("causa no determinada") != std::string::npos);
   CHECK(annKeep(false, false, 2));      // sin coincidencias pero con fallos: se devuelve (no desaparece en silencio)
   CHECK(annKeep(true, false, 1));       // coincidencia parcial + fallos
   CHECK_FALSE(annKeep(false, false, 0));  // no casa y se inspecciono entera: no se devuelve
