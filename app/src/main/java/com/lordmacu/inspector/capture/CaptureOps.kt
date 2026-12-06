@@ -60,8 +60,8 @@ object CaptureOps {
         val closed: Set<Pair<String, Int>> = emptySet())
 
     private val FAMILIES = listOf("MessageDigest", "Mac", "Cipher", "Signature", "KeyAgreement")
-    /** Familia crypto de una clase (real, firma o nombre corto del gancho); null = desconocida u ofuscada (compatible con todo). */
-    private fun familyOf(cls: String) = FAMILIES.firstOrNull { cls.contains(it) }
+    /** Clase declarante del gancho (`cap.Clase.método[_h]`, nombre corto). */
+    private fun hookClass(hook: String) = hook.removePrefix("capp.").removePrefix("cap.").substringBeforeLast('.', "")
 
     private val NEEDS_INIT = setOf("Mac", "Cipher", "Signature", "KeyAgreement")
     private val INCOMPLETE = WireValue.Bytes(ByteArray(0), true, 0)  // centinela: entrada que no se puede representar
@@ -122,7 +122,7 @@ object CaptureOps {
             val inst = self?.let(::instanceOf)
             if (self == null || inst == null) {
                 orphans += Orphan(r.id, m, "sin copia this")
-                if (m in INPUT || m in INIT) blind += Blind(r.id, familyOf(r.name.removePrefix("capp.").removePrefix("cap.").substringBeforeLast('.', "")))
+                if (m in INPUT || m in INIT) blind += Blind(r.id, hookClass(r.name).takeIf { it in FAMILIES })
                 stack += Step(r.id, r.ts, m, r.sig, emptyList(), false, r.name) to ("" to 0)  // su retorno se empareja y no sale como huérfano
                 continue
             }
@@ -141,14 +141,18 @@ object CaptureOps {
         // Una entrada sin `this` pudo ser de cualquier instancia de una clase compatible (un Cipher no usa un receptor MessageDigest).
         // (a) completitud de la entrada: afecta a la operación si cae entre el cierre de la anterior de la instancia y el cierre de esta;
         // (b) borde de página: solo importa si cae DESPUÉS del último cierre confirmado de la instancia. Se rastrean por separado y por orden.
-        fun compatible(b: Blind, cls: String) = b.family == null || familyOf(cls) == null || b.family == familyOf(cls)
+        // La clase en ejecución NO prueba la familia (SignatureDigest hereda MessageDigest.update): se usa la clase declarante de los ganchos que
+        // la propia instancia disparó, que sí es cierta. Solo se excluye si ambas raíces son familias conocidas y distintas (no relacionadas).
+        fun compatible(b: Blind, op: Op) = b.family == null || op.steps.any { hookClass(it.hook) !in FAMILIES || hookClass(it.hook) == b.family }
         val byInst = ops.groupBy { it.cls to it.hash }
         for (list in byInst.values) list.forEachIndexed { i, op ->
-            val lo = list.getOrNull(i - 1)?.let { it.closeRetId ?: it.endId } ?: 0L
+            // la incertidumbre se arrastra hasta un RESET CONFIRMADO (un cierre con retorno capturado de esta instancia, o un init capturado
+            // de esta operación): ni una pausa larga ni el fin de la operación anterior prueban que el receptor se reseteó
+            val lo = maxOf(list.take(i).mapNotNull { it.closeRetId }.maxOrNull() ?: 0L, op.steps.firstOrNull { it.method in INIT }?.id ?: 0L)
             val hi = op.closeRetId ?: Long.MAX_VALUE
-            if (blind.any { it.id in (lo + 1) until hi && compatible(it, op.cls) }) op.unattributed = true
+            if (blind.any { it.id in (lo + 1) until hi && compatible(it, op) }) op.unattributed = true
         }
-        val closed = current.filter { (k, op) -> op.closeRetId != null && blind.none { it.id > op.closeRetId!! && compatible(it, k.first) } }.keys
+        val closed = current.filter { (k, op) -> op.closeRetId != null && blind.none { it.id > op.closeRetId!! && compatible(it, op) } }.keys
         return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0, closed = closed)
     }
 }

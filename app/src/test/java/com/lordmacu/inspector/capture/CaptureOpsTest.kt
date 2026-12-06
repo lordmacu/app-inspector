@@ -212,6 +212,33 @@ class CaptureOpsTest {
         assertEquals(1, r2.closed.size)  // el digest() retorno despues: borde limpio para la siguiente operacion
     }
 
+    @Test fun `la incertidumbre de un update ciego cruza una pausa larga hasta un cierre confirmado`() {
+        val d = md(3)
+        // update sin this, pausa > GAP, update capturado y digest: la pausa parte el grupo pero el update ciego sigue contando
+        val caps = call("MessageDigest.update", 10, copy("arg0", bytes("zz"))) +
+            call("MessageDigest.update", 10, d, copy("arg0", bytes("a"))) +
+            call("MessageDigest.digest", 10, d, out = bytes("H"), dt = 3_000_000_000L)
+        val ops = CaptureOps.group(caps).ops
+        assertEquals(2, ops.size)  // la pausa parte el grupo
+        assertTrue(ops.all { it.inputIncomplete })
+        // tras un cierre confirmado la siguiente operacion vuelve a ser fiable
+        val after = caps + call("MessageDigest.update", 10, d, copy("arg0", bytes("b"))) + call("MessageDigest.digest", 10, d, out = bytes("H2"))
+        val last = CaptureOps.group(after).ops.last()
+        assertFalse(last.inputIncomplete)
+    }
+
+    @Test fun `una subclase de MessageDigest se considera compatible con un update ciego de MessageDigest`() {
+        val sd = copy("this", WireValue.Obj("Lcom/x/SignatureDigest;", 8))
+        val caps = call("MessageDigest.update", 10, copy("arg0", bytes("zz"))) +
+            call("MessageDigest.update", 10, sd, copy("arg0", bytes("a"))) + call("MessageDigest.digest", 10, sd, out = bytes("H"))
+        val r = CaptureOps.group(caps)
+        assertTrue(r.ops.single().inputIncomplete)  // el nombre de clase 'Signature...' no lo excluye: el gancho heredado es MessageDigest
+        // en cambio un Cipher ciego no puede ser receptor de un gancho MessageDigest
+        val c2 = call("Cipher.update", 10, copy("arg0", bytes("zz"))) +
+            call("MessageDigest.update", 10, sd, copy("arg0", bytes("a"))) + call("MessageDigest.digest", 10, sd, out = bytes("H"))
+        assertFalse(CaptureOps.group(c2).ops.single().inputIncomplete)
+    }
+
     @Test fun `Cipher update con buffer de salida toma la entrada de los tres primeros argumentos`() {
         val c = mac(1)
         val caps = call("Mac.update", 10, c, copy("arg0", bytes("abcdef")), copy("arg1", WireValue.IntV(1)), copy("arg2", WireValue.IntV(3)),
