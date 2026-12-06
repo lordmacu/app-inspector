@@ -172,6 +172,17 @@ class CaptureOpsTest {
         assertFalse(CaptureOps.group(two, continued = true).ops.last().partial)
     }
 
+    @Test fun `un digest nuevo tras uno cerrado en el borde de pagina no es partial`() {
+        val d = md(3)
+        val prev = call("MessageDigest.update", 10, d, copy("arg0", bytes("a"))) + call("MessageDigest.digest", 10, d, out = bytes("H"))
+        val closed = CaptureOps.group(prev).closed
+        val next = call("MessageDigest.update", 10, d, copy("arg0", bytes("b"))) + call("MessageDigest.digest", 10, d, out = bytes("H2"))
+        assertFalse(CaptureOps.group(next, continued = true, closedBefore = closed).ops.single().partial)   // la instancia ya cerró: digest nuevo
+        assertTrue(CaptureOps.group(next, continued = true).ops.single().partial)                           // sin estado previo: continuación
+        val open = CaptureOps.group(call("MessageDigest.update", 10, d, copy("arg0", bytes("a")))).closed
+        assertTrue(CaptureOps.group(next, continued = true, closedBefore = open).ops.single().partial)       // inconcluso: continuación real
+    }
+
     @Test fun `Cipher update con buffer de salida toma la entrada de los tres primeros argumentos`() {
         val c = mac(1)
         val caps = call("Mac.update", 10, c, copy("arg0", bytes("abcdef")), copy("arg1", WireValue.IntV(1)), copy("arg2", WireValue.IntV(3)),

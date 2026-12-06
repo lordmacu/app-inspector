@@ -51,7 +51,9 @@ object CaptureOps {
     }
 
     class Orphan(val id: Long, val method: String, val reason: String)
-    class Result(val ops: List<Op>, val orphans: List<Orphan>, val scannedTo: Long, val truncated: Boolean = false)
+    class Result(val ops: List<Op>, val orphans: List<Orphan>, val scannedTo: Long, val truncated: Boolean = false,
+        /** Instancias (clase, hash) cuya última operación terminó cerrada: en el borde de página, lo que sigue es un digest NUEVO, no una continuación. */
+        val closed: Set<Pair<String, Int>> = emptySet())
 
     private val NEEDS_INIT = setOf("Mac", "Cipher", "Signature", "KeyAgreement")
     private val INCOMPLETE = WireValue.Bytes(ByteArray(0), true, 0)  // centinela: entrada que no se puede representar
@@ -88,7 +90,7 @@ object CaptureOps {
     private fun str(c: ObjCopy, field: String): String? = (rootNode(c)?.fields?.firstOrNull { it.name == field }?.value as? WireValue.Str)?.text
 
     /** [caps] ascendentes por id. Un paso sin retorno emparejado queda `noReturn`; un retorno sin entrada o una entrada sin copia `this` van a orphans. */
-    fun group(caps: List<Capture>, continued: Boolean = false): Result {
+    fun group(caps: List<Capture>, continued: Boolean = false, closedBefore: Set<Pair<String, Int>> = emptySet()): Result {
         val ops = ArrayList<Op>()
         val orphans = ArrayList<Orphan>()
         val current = HashMap<Pair<String, Int>, Op>()
@@ -119,12 +121,12 @@ object CaptureOps {
             var op = current[inst]
             // sin retorno capturado la op nunca se cierra: un paso final sin anidar también separa la operación siguiente
             if (op == null || (!nested && (op.closed || op.steps.any { it.method in FINAL && !it.nested } || (m in INIT && op.steps.isNotEmpty()) || r.ts - op.steps.last().ts > GAP_NS))) {
-                op = Op(inst.first, inst.second, r.tid, str(self, "algorithm") ?: str(self, "transformation"), continued && current[inst] == null)
+                op = Op(inst.first, inst.second, r.tid, str(self, "algorithm") ?: str(self, "transformation"), continued && current[inst] == null && inst !in closedBefore)
                 current[inst] = op; ops += op
             }
             op.steps += step
             step.op = op
         }
-        return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0)
+        return Result(ops, orphans, caps.maxOfOrNull { it.row.id } ?: 0, closed = current.filterValues { it.closed }.keys)
     }
 }

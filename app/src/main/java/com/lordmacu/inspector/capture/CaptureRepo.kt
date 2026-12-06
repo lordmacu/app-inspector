@@ -46,10 +46,15 @@ class CaptureRepo(store: SessionStore, private val sessionId: Long, private val 
             after = page.last().id
         }
         val caps = rows.mapNotNull { get(it.id) }
-        val all = CaptureOps.group(caps, afterId > 0)
+        // estado de cada instancia en el borde: las filas justo antes de la página (el mismo filtro de nombres) dicen cuáles ya cerraron su digest
+        val closedBefore = if (afterId <= 0) emptySet() else {
+            val back = db.list(sessionId, names, maxOf(0, afterId - CaptureStore.MAX_PAGE), CaptureStore.MAX_PAGE).filter { it.id <= afterId }
+            CaptureOps.group(back.mapNotNull { get(it.id) }).closed
+        }
+        val all = CaptureOps.group(caps, afterId > 0, closedBefore)
         if (all.ops.size <= limit) return CaptureOps.Result(all.ops, all.orphans, caps.lastOrNull()?.row?.id ?: afterId, rows.size >= SCAN)
         val cut = all.ops[limit].id
-        val part = CaptureOps.group(caps.filter { it.row.id < cut }, afterId > 0)
+        val part = CaptureOps.group(caps.filter { it.row.id < cut }, afterId > 0, closedBefore)
         return CaptureOps.Result(part.ops, part.orphans, cut - 1, true)
     }
 
