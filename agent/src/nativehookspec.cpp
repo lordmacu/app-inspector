@@ -118,6 +118,13 @@ bool parseDumpSpec(std::string_view s, std::vector<DumpReg>& out, std::string& e
     size_t comma = s.find(',', pos);
     std::string_view tok = s.substr(pos, (comma == std::string_view::npos ? s.size() : comma) - pos);
     pos = (comma == std::string_view::npos ? s.size() : comma) + 1;
+    if (tok == "ret") {  // token de captura-en-retorno (solo hw; el gating "pide hw" es del llamador)
+      if (maxReg <= kNhookMaxReg) { err = "el token `ret` (captura-en-retorno) solo vale con hw"; return false; }
+      out.push_back({kNhookRetReg, {}, 0});
+      if (out.size() > 32) { err = "demasiados registros"; return false; }
+      if (comma == std::string_view::npos) break;
+      continue;
+    }
     size_t colon = tok.find(':');
     std::string_view head = tok.substr(0, colon);
     auto nextArrow = [](std::string_view t, size_t from) {  // primera "->" o "=>" desde `from`
@@ -196,6 +203,7 @@ std::string formatDump(const std::vector<DumpReg>& spec, const std::function<boo
   std::vector<Item> items;
   size_t budget = kDumpCap, nDeref = 0;
   for (const DumpReg& dr : spec) {
+    if (dr.reg == kNhookRetReg) continue;  // centinela `ret`: el valor de retorno lo añade el emisor hw, no formatDump
     uint64_t v = 0;
     if (!regVal(dr.reg, v)) continue;
     char h[32];
@@ -336,6 +344,7 @@ bool isStpFpLr(uint32_t w) {
 }
 bool isSubSpImm(uint32_t w) { return (w & 0xFFC00000u) == 0xD1000000u && (w & 0x3FFu) == 0x3FFu; }  // SUB sp,sp,#imm12
 bool isRet(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD65F0000u; }  // RET Rn
+bool isPacPrologue(uint32_t w) { return w == 0xD503233Fu || w == 0xD503237Fu; }  // PACIASP / PACIBSP (arranque de función con PAC)
 }  // namespace
 
 bool isSha256Insn(uint32_t w) {
@@ -364,6 +373,31 @@ std::vector<size_t> findInsnRoutine(const uint8_t* buf, size_t n, std::string_vi
     }
     if (out.empty() || out.back() != entry * 4) out.push_back(entry * 4);  // dos clusters de una misma rutina → un prólogo
     i = last + 1;  // saltar el cluster para no re-detectar la misma rutina
+  }
+  return out;
+}
+
+bool isReturnInsn(uint32_t w) {
+  if ((w & 0xFFFFFC1Fu) == 0xD65F0000u) return true;  // RET Rn (incl. RET x30)
+  return w == 0xD65F0BFFu || w == 0xD65F0FFFu;         // RETAA / RETAB (retorno con autenticación de puntero)
+}
+
+std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, size_t cap) {
+  std::vector<size_t> out;
+  if (!buf || cap == 0 || (entryOff & 3u) || entryOff >= n) return out;
+  size_t words = n / 4;
+  // shortcut: ventana de 1024 instrucciones (4 KiB) y hasta `cap` RET por función; una función más grande o con más
+  // salidas no se cubre entera (engánchala por 0xADDR del RET). Heurística de fin de función: tras ver >=1 RET, el
+  // siguiente arranque de función (PACIASP/PACIBSP, STP x29,x30, o SUB sp,sp,#imm) marca la función de al lado y corta.
+  constexpr size_t kMaxWords = 1024;
+  size_t end = std::min(words, entryOff / 4 + kMaxWords);
+  for (size_t i = entryOff / 4; i < end; i++) {
+    uint32_t w = wordAt(buf, i);
+    if (!out.empty() && (isPacPrologue(w) || isStpFpLr(w) || isSubSpImm(w))) break;  // prólogo de la función siguiente
+    if (isReturnInsn(w)) {
+      out.push_back(i * 4);
+      if (out.size() >= cap) break;
+    }
   }
   return out;
 }

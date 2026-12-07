@@ -28,6 +28,8 @@ constexpr uint16_t kNhookMaxDeref = 8192;  // bytes derefeados por registro (top
 constexpr size_t kDumpCap = 16 * 1024;     // tope del texto completo del volcado de un evento (inline y hw)
 constexpr uint8_t kNhookMaxReg = 7;       // registros por defecto (sin --dump) y tope del parser si no se indica otro: x0..x7
 constexpr uint8_t kNhookMaxRegHw = 32;  // tope real de inline (DobbyInstrument) y hw: x0..x30, sp=31, pc=32
+constexpr uint8_t kNhookRetReg = 0xFF;  // DumpReg centinela del token `ret` (captura-en-retorno hw): no es un registro real;
+                                        // marca que el gancho se arma como captura-en-retorno y que se emite el w0 devuelto como `ret`
 constexpr size_t kNhookSlots = 8;         // ganchos nativos concurrentes
 
 // Ids de cable de los ganchos nativos; fuera del rango de los dinamicos (0x4000..) y de la tabla fija.
@@ -105,6 +107,15 @@ bool isSha256Insn(uint32_t word);
 // (STP x29,x30 / SUB sp,sp,#N, o el RET anterior si es asm sin frame) para devolver la ENTRADA, no una direccion a mitad de
 // funcion (enganchar a mitad corromperia el flujo). Una entrada por rutina. Puro.
 std::vector<size_t> findInsnRoutine(const uint8_t* buf, size_t n, std::string_view family);
+
+// true si la palabra es un retorno ARMv8: RET Rn, o RETAA/RETAB (retorno con autenticación de puntero). Puro.
+bool isReturnInsn(uint32_t word);
+
+// Offsets (0-based, alineados a 4) de las instrucciones de retorno de la función que empieza en `entryOff`, para poner un
+// breakpoint de hardware en cada salida (captura-en-retorno). Escanea hacia delante desde la entrada y corta al llegar al
+// prólogo de la función siguiente (tras ver >=1 retorno) o a una ventana/`cap` máximos. Vacío si no hay RET (tail-call puro)
+// o entryOff inválido. Puro; heurístico (best-effort) para código stripped. Ver findReturns en nativehookspec.cpp.
+std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, size_t cap = 8);
 
 // Regiones EJECUTABLES ('x') de /proc/self/maps recortadas a la interseccion con `ranges` (rangos [lo,hi) del modulo
 // segun dl_iterate_phdr; maps no sirve para emparejar por nombre: una lib dentro del APK aparece como base.apk). Puro.

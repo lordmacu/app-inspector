@@ -24,6 +24,11 @@ struct HwHookInfo {
 
 // Devuelve la ranura (0..kNhookSlots-1) o -1 con `err` en espanol.
 int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc, std::string& err);
+// Captura-EN-RETORNO: breakpoint de ejecucion en la ENTRADA (guarda los registros del volcado por hilo) y en cada RET
+// (`retAddrs`), donde lee w0 (= valor devuelto = largo), derefea el buffer guardado y emite "x..=.. ret=0x<w0>". Para
+// SSL_read y cia.: el claro solo esta en el buffer al retornar. Una ranura (como hwHookSet). Ranura o -1 con `err`.
+int hwHookSetReturn(uint64_t entryAddr, const std::vector<uint64_t>& retAddrs, const std::vector<DumpReg>& dump,
+                    uint16_t wireId, const std::string& desc, std::string& err);
 // Watchpoint de ESCRITURA de `len` (1, 2, 4 u 8) bytes en las mismas ranuras y con el mismo lector; cada muestra va a
 // stateHwHit. No cuenta en hwHookInstalled (no es un gancho: nativeHookClearAll no lo quita). Ranura o -1 con `err`.
 int hwWatchSet(uint64_t addr, uint8_t len, uint16_t wireId, const std::string& desc, std::string& err);

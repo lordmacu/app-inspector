@@ -391,18 +391,34 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
   s.dump = dump;  // copia: cada direccion tiene su propia ranura con el mismo spec
   s.dumpSpec = dumpSpec;
   s.desc = desc;
+  bool retCap = false;
+  for (const DumpReg& d : dump) if (d.reg == kNhookRetReg) { retCap = true; break; }
   if (hw) {
     if (!registerDef(s.wireId, slot, s.desc, dumpSpec)) return fail(2, kDefFullMsg);
     std::string herr;
-    int hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr);
+    int hs;
+    if (retCap) {
+      // Localiza los RET de la función desde la entrada (leyendo su código) y arma captura-EN-RETORNO (SSL_read y cía.).
+      uint8_t code[4096];
+      size_t got = safeRead(addr, code, sizeof code);
+      std::vector<size_t> rets = findReturns(code, got, 0);
+      if (rets.empty())
+        return fail(3, "no se encontró un RET tras la entrada " + std::string(addrHex) + " (¿no es el prólogo, o es tail-call puro? engancha el RET por 0xADDR)");
+      std::vector<uint64_t> retAddrs;
+      for (size_t o : rets) retAddrs.push_back(addr + o);
+      hs = hwHookSetReturn(addr, retAddrs, s.dump, s.wireId, s.desc, herr);
+    } else {
+      hs = hwHookSet(addr, s.dump, s.wireId, s.desc, herr);
+    }
     if (hs < 0) return fail(2, herr);
     s.kind = SlotKind::Hw;
     s.hwSlot = hs;
     s.hits.store(0, std::memory_order_relaxed);
     s.used.store(true, std::memory_order_release);
-    LOGI("nhook#%d (hw) enganchado %s en %s", slot, s.desc.c_str(), addrHex);
-    return ArmResult{0, static_cast<uint32_t>(slot), std::string(addrHex) + " " + s.desc + " [hw]", false};
+    LOGI("nhook#%d (hw%s) enganchado %s en %s", slot, retCap ? ",ret" : "", s.desc.c_str(), addrHex);
+    return ArmResult{0, static_cast<uint32_t>(slot), std::string(addrHex) + " " + s.desc + (retCap ? " [hw,ret]" : " [hw]"), false};
   }
+  if (retCap) return fail(6, "la captura-en-retorno (`ret` en --dump) necesita hw:true (el inline solo ve la entrada y tocaría .text, que el anti-tamper detecta)");
   s.kind = SlotKind::Inline;
   s.hits.store(0, std::memory_order_relaxed);
   s.emitted.store(0, std::memory_order_relaxed);  // freno propio de este armado: presupuesto y ritmo desde cero

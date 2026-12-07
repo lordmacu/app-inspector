@@ -40,6 +40,7 @@
 #include "server.h"
 #include "sig.h"
 #include "sslhook.h"
+#include "mapscloak.h"
 #include "statewatch.h"
 #include "memcap.h"
 #include "values.h"
@@ -781,6 +782,7 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
   bool first = true;
   bool nativeTlsDone = false;
   bool memCapDone = false;
+  bool mapsCloakDone = false;
   int follow = 0;
   uint64_t lastScan = 0;
   for (;;) {
@@ -796,6 +798,9 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
       try {
         if (gOpt.nativeTls && !nativeTlsDone) nativeTlsDone = sslHookTry();  // libs recien cargadas
         if (!gOpt.memCapModule.empty() && !memCapDone) memCapDone = memCapTry(gOpt.memCapModule.c_str());  // idem para la captura por GOT
+        // Anti-anti-tamper: GOT-patch de open/syscall de libranger (un SDK nativo) para que sus lecturas crudas de maps no
+        // vean libopenjdkjvmti. No-op en apps sin libranger (Kino incl.): elfGotHook no reescribe nada.
+        if (!mapsCloakDone) mapsCloakDone = mapsCloakTry("ranger");
         nativeHookPrearmTry();  // pre-armados del cfg que esperan su modulo (sin pestillo: VMInit los encola despues de arrancar este hilo)
         if (full) {
           lastScan = now;
@@ -847,11 +852,11 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
   emitterSetCaps(0);  // antes del servidor: un cliente temprano recibe AGENT_CAPS (0 bits) justo despues de HELLO
   int lfd = serverListen(gActivePid);
   if (lfd < 0) { LOGI("inactivo: motivo=socket @inspector.%d", gActivePid); return; }
-  bool ok = startAgentThread(jni, "inspector-emitter", emitterThread, nullptr) &&
-            startAgentThread(jni, "inspector-server", serverThread, reinterpret_cast<void*>(static_cast<intptr_t>(lfd)));
+  bool ok = startAgentThread(jni, "AppMetricsEmit", emitterThread, nullptr) &&
+            startAgentThread(jni, "AppLocalSvc", serverThread, reinterpret_cast<void*>(static_cast<intptr_t>(lfd)));
   LOGI("VMInit pid=%d socket=@inspector.%d hilos=%d trace=%d", gActivePid, gActivePid, ok, gOpt.traceFromStart);
   if (!ok) LOGI("inactivo: motivo=hilos");
-  if (ok && !startAgentThread(jni, "inspector-scan", scanThread, nullptr)) LOGI("escaneo nativo: sin hilo");
+  if (ok && !startAgentThread(jni, "LibScanWorker", scanThread, nullptr)) LOGI("escaneo nativo: sin hilo");
   if (ok) {
     hooksSetStats(gOpt.stats);
     // Ids de los ganchos de excepciones antes de que eventsInit habilite los eventos que los leen.
@@ -882,14 +887,14 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     // AGENT_CAPS (fase 5): las capturas solo si el motor de ganchos dinamicos esta listo; las Tasks 3-5 suman sus bits aqui.
     gCaps = gOpt.hooks && hooksDynamicState() == 2 ? CAP_CAPTURE : 0;
     // Heap (Task 3): hilo inspector-mem propio; necesita can_tag_objects.
-    if (gCanTag) gMemOn.store(startAgentThread(jni, "inspector-mem", memThreadMain, nullptr));
+    if (gCanTag) gMemOn.store(startAgentThread(jni, "HeapSampler", memThreadMain, nullptr));
     if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT | CAP_CLASSES_ASSIGNABLE | CAP_NATIVE_FIND_RANGE | CAP_NHOOK_INSN | CAP_DEX_SCAN | CAP_CLASSES_DECLARES | CAP_CLASSES_ANNOTATIONS;  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
     else LOGI("memoria: no disponible (tags=%d)", gCanTag);
     if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
     // CALL (fase 9): solo con `allow call`. Dos hilos del agente: inspector-call ejecuta, inspector-callwd vigila el tiempo.
     if (gCfg.allowCall) {
-      bool c1 = startAgentThread(jni, "inspector-call", apiCallThreadMain, nullptr);
-      bool c2 = c1 && startAgentThread(jni, "inspector-callwd", apiCallWatchdogMain, nullptr);
+      bool c1 = startAgentThread(jni, "AppRpcExec", apiCallThreadMain, nullptr);
+      bool c2 = c1 && startAgentThread(jni, "AppRpcWatch", apiCallWatchdogMain, nullptr);
       if (c1 && c2) gCaps |= CAP_CALL | CAP_CALL_OBSERVE;
       else LOGI("call: no se pudieron arrancar los hilos de CALL");
     }
@@ -1060,6 +1065,9 @@ bool commonInit(JavaVM* vm, char* options, bool live) {
          gOpt.uid < 0 || gOpt.process.empty() ? "opciones" : "cmdline", cmd.c_str(), gOpt.process.c_str(), gOpt.uid);
     return false;
   }
+  // Lo antes posible (antes de cargar clases de la app y de Application.onCreate): oculta libopenjdkjvmti y el agente de
+  // /proc/self/maps, para que un anti-tamper que escanea maps al init no detecte el agente JVMTI y no congele el arranque.
+  mapsCloakInstall();
   // OnLoad/wrap: runtime debuggable → versión completa. Attach a una app release: el runtime NO es debuggable, la
   // completa falla y solo entra kArtTiVersion (limitado); se reintenta con esa y se sigue (caps defensivas abajo).
   jint tiVer = JVMTI_VERSION_1_2;

@@ -164,6 +164,38 @@ ctl events <pkg> live --category nhook    # ordena por ts → orden de ejecució
 
 Para una vista amplia y aproximada de todo el `.so` (sin el límite de 6) haría falta un perfilador por muestreo (`perf` con callchains); no está implementado.
 
+## Captura EN EL RETORNO (`ret`) — leer el buffer de salida de una función
+
+Algunas funciones rellenan un buffer de salida **durante** la llamada y el largo real es el **valor que devuelven** (`w0`): el caso clásico es `int SSL_read(SSL *ssl, void *buf, int num)`, donde el texto plano queda en `buf` **solo al retornar** y `ret` = bytes leídos. Un gancho de entrada no lo ve.
+
+Añade el token **`ret`** al `--dump` (solo con `--hw`): el gancho se arma como **captura-en-retorno**. El agente pone un breakpoint de hardware en la **entrada** (guarda los registros del `--dump` por hilo) y otro en **cada `RET`** de la función (los localiza escaneando el prólogo→RET), donde lee `w0` y **derefea el buffer con los registros guardados en la entrada**, emitiendo `x0=… x1=…=[hex] ret=0x<w0>`.
+
+```
+# SSL_write: el claro está en la ENTRADA (x1=buf, x2=num) → basta hw de entrada normal
+ctl native-hook <pkg> set <módulo> <SSL_write> --hw --dump 'x0,x1:4096,x2'
+# SSL_read: el claro está AL RETORNAR (x1=buf, largo=w0) → token ret (captura-en-retorno)
+ctl native-hook <pkg> set <módulo> <SSL_read>  --hw --dump 'x0,x1:4096,ret'
+```
+
+- Solo con `--hw` (el inline solo ve la entrada y tocaría `.text`, que el anti-tamper detecta). Sin `--hw` se rechaza.
+- `x0` se captura siempre (es el `w0` devuelto en el `RET`). Pon en el `--dump` los registros de **entrada** que quieras (típico `x0,x1:N`); el buffer `x1` se lee **al retornar**.
+- **Best-effort (carrera):** el deref lo hace el hilo lector de `perf` **después** de que el hilo de la app siga; si el llamador pisa el buffer enseguida puedes ver datos parciales/pisados. Para la ENTRADA (`SSL_write`) no hay carrera (el buffer está estable). Para datos muy efímeros no hay salida limpia sin tocar `.text`.
+- Localiza los `RET` por una heurística (prólogo de la siguiente función corta el escaneo); una función enorme o con muchas salidas puede no cubrirse entera — engancha entonces el `RET` concreto por `0xADDR`.
+
+### Recipe: TLS en claro (request + response) de un BoringSSL estático
+
+Con `SSL_write` (request) + `SSL_read` (response, `ret`) enganchados, `reconstruct algo:"tls"` empareja por conexión (`x0` = `SSL*`) sin tocar el dispositivo:
+
+```
+inspector_native_hook({ pkg, action:"set", module:"<mod>", pattern:"<SSL_write>", hw:true, dump:"x0,x1:4096,x2" })
+inspector_native_hook({ pkg, action:"set", module:"<mod>", pattern:"<SSL_read>",  hw:true, dump:"x0,x1:4096,ret" })
+# …provoca el tráfico en la app…
+inspector_native_hook({ pkg, action:"reconstruct", algo:"tls" })
+# → { conns:[{ ssl, request:{text,hex,len,complete}, response:{…} }], … }
+```
+
+Si el `.so` está en **memoria anónima** (sin módulo con nombre), localiza `SSL_write`/`SSL_read` con `inspector_native_find` (busca en memoria anónima) o un desensamblador y engancha por `0xADDR`.
+
 ## Trampas (validadas en dispositivo, caso example/libprotection)
 - **Engancha la ENTRADA de la función, no a mitad.** Un patrón que casa a mitad de función suele caer junto a un salto relativo (`b.eq`/`b.ne`); al reubicar esas instrucciones el inline-hook corrompe el control de flujo → la función produce basura y la app **crashea** al usar el resultado. Usa un patrón que empiece en el prólogo (`stp x29,x30,…`) para que el match sea la entrada; ahí los registros de argumentos siguen intactos.
 - **Enganchar una lib anti-tamper se detecta.** Si el `.so` comprueba la integridad de su propio código (p. ej. `libprotection.so`), el parche se nota y la app **degrada** (en example: "servidores no disponibles"). El hook inline igual **lee** los registros, pero la app deja de funcionar mientras esté puesto. **Solución: usa `--hw`** (breakpoint de hardware, no toca `.text`; ver abajo). Si ya pusiste uno inline, `native-hook clear` + relanzar la restaura.
@@ -177,5 +209,5 @@ Para una vista amplia y aproximada de todo el `.so` (sin el límite de 6) haría
 ## Seguridad y límites
 - `set` parchea código (inline-hook): solo con permiso de intervenir, opt-in.
 - El deref usa `process_vm_readv` sobre la propia memoria: un puntero no mapeado no provoca `SIGSEGV` (se marca `[?...]`).
-- Valor de retorno: se devuelve intacto; hoy no se vuelca el retorno.
+- Valor de retorno: se devuelve **intacto** (el gancho solo observa). Con el token `ret` del `--dump` (solo `--hw`) se **vuelca** el `w0` devuelto y el buffer de salida al retornar (captura-en-retorno; ver arriba).
 - Al desconectar la PC los ganchos **siguen instalados** (como la captura de TLS nativa); quítalos con `native-hook clear`.

@@ -54,6 +54,23 @@ TEST_CASE("parseDumpSpec: vacío = x0..x7, lista, deref, errores") {
   CHECK_FALSE(parseDumpSpec("x0:", out, err));     // deref vacío
 }
 
+TEST_CASE("parseDumpSpec: token `ret` (captura-en-retorno) solo con hw (maxReg alto)") {
+  std::vector<DumpReg> out;
+  std::string err;
+  CHECK(parseDumpSpec("x0,x1:16,ret", out, err, kNhookMaxRegHw));  // hw: x0, x1:16 y el centinela ret
+  REQUIRE(out.size() == 3);
+  CHECK(out[0].reg == 0);
+  CHECK(out[1].reg == 1);
+  CHECK(out[1].bytes == 16);
+  CHECK(out[2].reg == kNhookRetReg);
+  CHECK(out[2].bytes == 0);
+  CHECK(parseDumpSpec("ret", out, err, kNhookMaxRegHw));  // ret suelto vale en hw
+  REQUIRE(out.size() == 1);
+  CHECK(out[0].reg == kNhookRetReg);
+  CHECK_FALSE(parseDumpSpec("x0,ret", out, err));  // sin maxReg alto (x0..x7, inline/ default): ret no vale
+  CHECK(err.find("ret") != std::string::npos);
+}
+
 TEST_CASE("parseLoc: patrón, absoluta, módulo+offset") {
   NhookLoc p = parseLoc("deadbeef");
   CHECK(p.ok);
@@ -175,6 +192,51 @@ TEST_CASE("findInsnRoutine: dos rutinas separadas -> dos entradas distintas") {
   REQUIRE(r.size() == 2);
   CHECK(r[0] == 0 * 4);
   CHECK(r[1] == 25 * 4);
+}
+
+TEST_CASE("isReturnInsn: RET / RETAA / RETAB sí; otras no") {
+  CHECK(isReturnInsn(0xD65F03C0u));  // RET x30
+  CHECK(isReturnInsn(0xD65F0000u));  // RET x0
+  CHECK(isReturnInsn(0xD65F0BFFu));  // RETAA
+  CHECK(isReturnInsn(0xD65F0FFFu));  // RETAB
+  CHECK_FALSE(isReturnInsn(0xD503201Fu));  // NOP
+  CHECK_FALSE(isReturnInsn(0x14000000u));  // B
+  CHECK_FALSE(isReturnInsn(0xD63F0000u));  // BLR
+}
+
+TEST_CASE("findReturns: función real SSL_read (BoringSSL arm64) -> un único RET en +0x50") {
+  // Prólogo (PACIASP; STP x29,x30; …) + cuerpo con un solo RET (+0x50) y cola slow-path que hace tail-call (sin RET).
+  auto b = words({
+      0xd503233f, 0xa9bd7bfd, 0xf9000bf5, 0xa9024ff4, 0x910003fd, 0xf9404c08, 0xb40001e8, 0xd503201f,
+      0x70db45a3, 0x52800200, 0x2a1f03e1, 0x52800842, 0x528076c4, 0x940070b6, 0x12800013, 0x2a1303e0,
+      0xa9424ff4, 0xf9400bf5, 0xa8c37bfd, 0xd50323bf, 0xd65f03c0, 0x2a0203f3, 0xaa0103f4, 0xaa0003f5,
+      0x9400004b, 0x7100041f, 0x5400034b, 0x7100067f, 0x54fffe6b, 0xf9401aa8, 0x2a1303ea, 0xf9404509,
+      0xeb0a013f, 0x9a8a3133, 0xb4000289, 0xf9404101, 0xaa1403e0, 0xaa1303e2, 0x9400780d, 0xf9401aa8,
+      0xf9404509, 0xeb130129, 0x540001c3, 0xf940410a, 0x8b13014a, 0xa908250a, 0xf9401aa8, 0xf9404509,
+      0xb5fffbe9, 0x91014100, 0x97ffd321, 0x17ffffdc, 0x2a0003f3, 0x17ffffda, 0x2a1f03f3, 0x17ffffd8,
+      0x940070ff});
+  auto r = findReturns(b.data(), b.size(), 0);
+  REQUIRE(r.size() == 1);
+  CHECK(r[0] == 0x50);
+}
+
+TEST_CASE("findReturns: varios RET antes del prólogo de la función siguiente") {
+  constexpr uint32_t RETX = 0xD65F03C0u, PACI = 0xD503233Fu, STPFR = 0xA9BF7BFDu;
+  auto b = words({STPFR, NOP, RETX, NOP, RETX, PACI /*func 2*/, NOP, RETX});  // func 1: RET en +8 y +16; corta en PACI (+20)
+  auto r = findReturns(b.data(), b.size(), 0);
+  REQUIRE(r.size() == 2);
+  CHECK(r[0] == 8);
+  CHECK(r[1] == 16);  // el RET de la func 2 (+28) NO se recoge
+}
+
+TEST_CASE("findReturns: sin RET (tail-call puro) -> vacío; cap respetado; entryOff inválido -> vacío") {
+  constexpr uint32_t RETX = 0xD65F03C0u, B = 0x14000000u;
+  auto tail = words({0xA9BF7BFDu, NOP, B});
+  CHECK(findReturns(tail.data(), tail.size(), 0).empty());
+  auto many = words({RETX, RETX, RETX, RETX});
+  CHECK(findReturns(many.data(), many.size(), 0, 2).size() == 2);  // cap=2
+  CHECK(findReturns(many.data(), many.size(), 3).empty());         // entryOff no alineado a 4 byte-index (3)
+  CHECK(findReturns(many.data(), many.size(), 1000).empty());      // fuera de rango
 }
 
 static const char* kMaps =

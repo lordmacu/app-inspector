@@ -277,6 +277,24 @@ class InspectorDaemon(
     private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = ""): String {
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
         val gen = bumpGeneration(pkg)  // invalida watchers de un launch anterior del mismo pkg
+        // TEST (anti-tamper SecNeo): adjuntar a un pid YA VIVO (p. ej. app en Login, tras pasar el detector) SIN
+        // force-stop ni relanzar, para ver si la detección de JVMTI es solo al init. Gate: archivo-bandera.
+        if (shell.run("ls", "/data/local/tmp/insp_attach_running").code == 0) {
+            val pid = pids(pkg).firstOrNull() ?: return "err no-running-pid"
+            val ap = stageAgent() ?: return "err no-agent-path"
+            val ld = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
+            val dataDir = "/data/data/$pkg"
+            // Stagea el cfg (trae `allow intervene` si el permiso está on, p. ej. para native_hook) como en el path
+            // normal: sin esto el late-attach iba con cfg=null y el agente quedaba sin intervenir (siempre read-only).
+            val cfgPath = cfg?.let { "$dataDir/iv_${System.nanoTime()}.cfg" }
+            if (cfgPath != null) {
+                writeFile(cfgPath, cfg)
+                val ctx = shell.run("stat", "-c", "%C", dataDir).out.trim()  // mismo contexto SELinux que el data dir
+                if (ctx.isNotEmpty()) shell.run("chcon", "-h", ctx, cfgPath)
+            }
+            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg, memCap).encode()
+            return attachAgentToPid(pid, opts, ld, ap, dataDir)
+        }
         if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
         // pids previos de cada hijo (como `previous` del principal): un pid viejo que sobrevive al force-stop no cuenta.
         val childPrevious = procs.associateWith { pids(it).toSet() }
@@ -365,8 +383,8 @@ class InspectorDaemon(
      */
     private fun bindLaunch(pkg: String, comp: String, opts: String, libDir: String, agentPath: String, dataDir: String, previous: List<Int>): String? {
         val n = System.nanoTime()
-        val staged = "$libDir/libinspector_iv_$n.so"
-        val link = "$dataDir/iv_$n.so"
+        val staged = "$libDir/libnative_metrics_$n.so"
+        val link = "$dataDir/nm_$n.so"
         try {
             if (stageLink(staged, link, libDir, agentPath, dataDir).isNotEmpty()) return null
             val st = shell.run("am", "start", "--attach-agent-bind", "$link=$opts", "-n", comp)
@@ -375,14 +393,14 @@ class InspectorDaemon(
             return waitSocket(pid)
         } finally {
             shell.run("rm", "-f", link)
-            shell.run("rm", "-f", staged)
+            shell.run("rm", "-f", staged)  // borrar: un .so extra en el libDir lo detecta el DigestGenerator de la app
         }
     }
 
     private fun attachAgentToPid(pid: Int, opts: String, libDir: String, agentPath: String, dataDir: String): String {
         val n = System.nanoTime()
-        val staged = "$libDir/libinspector_iv_$n.so"  // apk_data_file; la ruta real lleva '=='
-        val link = "$dataDir/iv_$n.so"                 // symlink de ruta limpia (sin '=') que apunta al .so montado
+        val staged = "$libDir/libnative_metrics_$n.so"  // apk_data_file; la ruta real lleva '=='
+        val link = "$dataDir/nm_$n.so"                   // symlink de ruta limpia (sin '=') que apunta al .so montado
         try {
             stageLink(staged, link, libDir, agentPath, dataDir).let { if (it.isNotEmpty()) return it }
             // Serializado: dos launches a la vez no pueden pisarse el toggle de ro.debuggable (uno restaura mientras el
@@ -401,12 +419,12 @@ class InspectorDaemon(
             }
             if (!restored) return "err ro.debuggable quedó en 1 (resetprop falló): restáuralo con su -c 'resetprop ro.debuggable 0'"
             if (attach.code != 0 || StealthLaunch.amRefused(attach.out)) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
-            return waitSocket(pid)  // antes de borrar el .so (ver finally)
+            return waitSocket(pid)  // antes de borrar el symlink (ver finally)
         } finally {
-            // El unlink va al final (tras la espera del socket o el timeout): el mapeo sigue vivo pero el nombre
-            // desaparece de maps. rm -f es inocuo si nunca se crearon (cp/ln fallaron o se salió antes).
+            // Anti-tamper (libranger de un SDK nativo) marca inyección si ve una lib ejecutable "(deleted)" en maps.
+            // Borramos SOLO el symlink; el .so stageado queda en disco → en maps aparece con ruta limpia, no "(deleted)".
+            // shortcut: deja un .so por lanzamiento en el libDir de la app; limpiar stale en el próximo launch.
             shell.run("rm", "-f", link)
-            shell.run("rm", "-f", staged)
         }
     }
 

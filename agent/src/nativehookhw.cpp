@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -44,13 +45,15 @@ struct ThreadBp {
   int fd;
   void* mm;
   size_t mmLen;
+  uint64_t addr = 0;   // direccion de ESTE breakpoint (en captura-en-retorno un hilo tiene varios: entrada + cada RET)
+  uint8_t role = 0;    // 0 = normal / punto de ENTRADA (captura-en-retorno); 1 = punto de RETORNO
 };
 
 struct Slot {
   bool used = false;
   bool watch = false;  // watchpoint de escritura (vigilancia de estado) en vez de breakpoint de ejecucion
   uint8_t len = 4;     // watch: 1, 2, 4 u 8 bytes
-  uint64_t addr = 0;
+  uint64_t addr = 0;   // normal/watch: la direccion; captura-en-retorno: la ENTRADA (para la desc del evento)
   uint64_t regMask = kPcBit;  // solo los registros que hacen falta: el pc (watch) o los del volcado del gancho
   uint16_t wireId = 0;
   std::vector<DumpReg> dump;
@@ -58,6 +61,13 @@ struct Slot {
   std::atomic<uint64_t> hits{0};
   std::vector<ThreadBp> threads;
   std::vector<int> failed;  // tids cuyo perf_event_open fallo (ENOSPC/EACCES...): no se reintentan cada rescaneo mientras vivan
+  // Captura-en-retorno (SSL_read y cía.): el claro esta en el buffer AL RETORNAR y el largo es w0. Un bp de ENTRADA guarda
+  // los registros del volcado por hilo; un bp en cada RET lee w0, derefea el buffer guardado AHORA (lo lee el hilo lector de
+  // perf tras seguir el hilo -> best-effort, puede ver memoria ya pisada) y emite. shortcut: un solo nivel por hilo; una
+  // llamada reentrante en el mismo hilo pisaria el guardado (SSL_read no se reentra).
+  bool retCap = false;
+  std::vector<uint64_t> retAddrs;
+  std::map<int, std::vector<uint64_t>> entrySaved;  // tid -> registros del sample de ENTRADA (en orden de regMask)
 };
 
 Slot gSlots[kNhookSlots];
@@ -85,14 +95,16 @@ std::vector<int> listTids() {
   return t;
 }
 
-// Abre bp + ring para un tid. errno queda en el fallo.
-bool openBp(Slot& s, int tid) {
+void closeBp(ThreadBp& t);  // definido más abajo; lo usa openAllForTid para el rollback
+
+// Abre un bp + ring para un tid en `addr` con el `role` dado. errno queda en el fallo.
+bool openBpAt(Slot& s, int tid, uint64_t addr, uint8_t role) {
   perf_event_attr attr;
   std::memset(&attr, 0, sizeof attr);
   attr.size = sizeof attr;
   attr.type = PERF_TYPE_BREAKPOINT;
   attr.bp_type = s.watch ? HW_BREAKPOINT_W : HW_BREAKPOINT_X;
-  attr.bp_addr = s.addr;
+  attr.bp_addr = addr;
   attr.bp_len = s.watch ? s.len : HW_BREAKPOINT_LEN_4;  // HW_BREAKPOINT_LEN_n == n
   attr.sample_period = 1;
   attr.sample_type = kSampleType;
@@ -108,7 +120,19 @@ bool openBp(Slot& s, int tid) {
   if (mm == MAP_FAILED) { int e = errno; close(fd); errno = e; return false; }
   ioctl(fd, PERF_EVENT_IOC_RESET, 0);
   ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
-  s.threads.push_back({tid, fd, mm, len});
+  s.threads.push_back({tid, fd, mm, len, addr, role});
+  return true;
+}
+
+// Abre TODOS los bp que un hilo necesita para esta ranura: uno en la direccion normal, o (captura-en-retorno) uno en la
+// ENTRADA mas uno en cada RET. All-or-nothing por hilo: si falla alguno se cierran los que abrio y vuelve false (errno del fallo).
+bool openAllForTid(Slot& s, int tid) {
+  size_t before = s.threads.size();
+  auto rollback = [&](int e) { while (s.threads.size() > before) { closeBp(s.threads.back()); s.threads.pop_back(); } errno = e; return false; };
+  if (!s.retCap) return openBpAt(s, tid, s.addr, 0);
+  if (!openBpAt(s, tid, s.addr, 0)) return rollback(errno);  // s.addr = entrada
+  for (uint64_t ra : s.retAddrs)
+    if (!openBpAt(s, tid, ra, 1)) return rollback(errno);
   return true;
 }
 
@@ -130,6 +154,25 @@ size_t safeRead(uint64_t addr, uint8_t* out, size_t n) {
   return r > 0 ? static_cast<size_t>(r) : 0;
 }
 
+// Emite un evento `nhook` con el texto de volcado `dump` (ya formateado), tid y direccion dados. Mismo marco que emitHit.
+void emitDumpFrame(Slot& s, uint32_t tid, uint64_t addr, const std::string& dump) {
+  LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
+  HookFrameBusy busy;  // hilo lector de perf: un native-hook inline sobre malloc/memcpy no reescribe esta trama
+  std::vector<uint8_t>& f = hookFrameBuf();
+  WireWriter w(f);
+  w.begin(MSG_HOOK);
+  w.u64(hookNowNanos());
+  w.u32(tid);
+  w.u16(s.wireId);
+  w.u8(0);
+  w.u64(addr);
+  w.u8(1);
+  w.valueString(dump, kDumpCap);
+  w.end();
+  if (!emit(f.data(), f.size(), Channel::Hooks)) hooksNoteDrop(s.wireId);
+  hookFrameDone();
+}
+
 // Mismo formato que nativehook.cpp::emitHit; los registros vienen del sample (regs[0..32]).
 void emitSample(Slot& s, const ParsedSample& ps) {
   if (s.watch) {  // sin la compuerta de native-hook: la vigilancia no depende de que haya ganchos
@@ -148,23 +191,43 @@ void emitSample(Slot& s, const ParsedSample& ps) {
           return true;
         },
         safeRead);
-    LOGI("nhook-hw#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
-    HookFrameBusy busy;  // hilo lector de perf: un native-hook inline sobre malloc/memcpy no reescribe esta trama
-    std::vector<uint8_t>& f = hookFrameBuf();
-    WireWriter w(f);
-    w.begin(MSG_HOOK);
-    w.u64(hookNowNanos());
-    w.u32(ps.tid);
-    w.u16(s.wireId);
-    w.u8(0);
-    w.u64(s.addr);
-    w.u8(1);
-    w.valueString(dump, kDumpCap);
-    w.end();
-    if (!emit(f.data(), f.size(), Channel::Hooks)) hooksNoteDrop(s.wireId);
-    hookFrameDone();
+    emitDumpFrame(s, ps.tid, s.addr, dump);
   } catch (...) {
   }
+}
+
+// Captura-en-retorno: en el punto de ENTRADA guarda los registros del volcado de este hilo (se leen a la salida).
+void saveEntry(Slot& s, const ParsedSample& ps) {
+  if (!nativeHookActive() || !ps.regs) return;
+  unsigned n = __builtin_popcountll(s.regMask);
+  s.entrySaved[ps.tid].assign(ps.regs, ps.regs + n);  // copia (en orden de regMask) para el RET de este hilo
+}
+
+// Captura-en-retorno: en un punto de RETORNO lee w0 (= valor devuelto = largo real), derefea el buffer con los registros
+// GUARDADOS en la entrada (leidos AHORA) y emite "x..=.. ret=0x<w0>". El recorte por w0 lo hace reconstructTls en el cliente.
+void emitReturn(Slot& s, const ParsedSample& ps) {
+  if (!nativeHookActive() || !ps.regs) return;
+  auto it = s.entrySaved.find(ps.tid);
+  if (it == s.entrySaved.end()) return;  // RET sin entrada vista (bp de entrada perdido / reentrada): no inventar
+  const std::vector<uint64_t>& saved = it->second;
+  uint64_t ret = ps.regs[regIndexInMask(s.regMask, 0)];  // w0 al retornar
+  try {
+    s.hits.fetch_add(1, std::memory_order_relaxed);
+    std::string dump = formatDump(
+        s.dump,
+        [&](uint8_t r, uint64_t& v) {
+          if (r > 32 || !((s.regMask >> r) & 1u)) return false;
+          v = saved[regIndexInMask(s.regMask, r)];  // valor de la ENTRADA
+          return true;
+        },
+        safeRead);
+    char rt[24];
+    std::snprintf(rt, sizeof rt, " ret=0x%llx", static_cast<unsigned long long>(ret));
+    if (dump.size() + std::strlen(rt) <= kDumpCap) dump += rt;
+    emitDumpFrame(s, ps.tid, s.addr, dump);  // s.addr = entrada (direccion estable del evento)
+  } catch (...) {
+  }
+  s.entrySaved.erase(it);
 }
 
 // Muestras que el kernel perdio (ring lleno): cuentan como descartadas de ganchos. shortcut: tope de 64 Ki por registro.
@@ -184,8 +247,13 @@ void drain(Slot& s, ThreadBp& t) {
   readRing(data, dsz, tail, head,
            [&](uint32_t type, const uint8_t* body, size_t n) {
              ParsedSample ps;
-             if (type == PERF_RECORD_SAMPLE && parseSampleRecord(body, n, kSampleType, s.regMask, ps)) emitSample(s, ps);
-             else if (type == kPerfRecordLost) noteLost(s, parseLostRecord(body, n));
+             if (type == PERF_RECORD_SAMPLE && parseSampleRecord(body, n, kSampleType, s.regMask, ps)) {
+               if (!s.retCap) emitSample(s, ps);
+               else if (t.role == 0) saveEntry(s, ps);  // punto de entrada: guarda los registros de este hilo
+               else emitReturn(s, ps);                   // punto de RETORNO: lee w0 y emite con lo guardado
+             } else if (type == kPerfRecordLost) {
+               noteLost(s, parseLostRecord(body, n));
+             }
            },
            &nt);
   __atomic_store_n(&meta->data_tail, nt, __ATOMIC_RELEASE);
@@ -201,12 +269,14 @@ void rescan(Slot& s, const std::vector<int>& cur) {
                  s.failed.end());
   known.insert(known.end(), s.failed.begin(), s.failed.end());
   for (int tid : diffTids(known, cur))
-    if (tid != gReaderTid.load() && !openBp(s, tid)) s.failed.push_back(tid);  // si muere entre medias: ESRCH, se poda al rescanear
+    if (tid != gReaderTid.load() && !openAllForTid(s, tid)) s.failed.push_back(tid);  // uno, o (captura-en-retorno) entrada + RETs
   for (size_t i = 0; i < s.threads.size();) {
     if (std::find(cur.begin(), cur.end(), s.threads[i].tid) == cur.end()) {
+      int dead = s.threads[i].tid;
       drain(s, s.threads[i]);
       closeBp(s.threads[i]);
       s.threads.erase(s.threads.begin() + i);
+      if (s.retCap) s.entrySaved.erase(dead);  // hilo muerto: suelta su estado de entrada pendiente
     } else {
       i++;
     }
@@ -241,7 +311,7 @@ void readerLoop() {
 }
 
 int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& dump, uint16_t wireId, const std::string& desc,
-            std::string& err) {
+            std::string& err, const std::vector<uint64_t>& retAddrs = {}) {
   std::lock_guard<std::mutex> g(gMu);
   int slot = -1;
   for (int i = 0; i < static_cast<int>(kNhookSlots); i++) {
@@ -255,7 +325,11 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
   s.watch = watch;
   s.len = len;
   s.addr = addr;
+  s.retCap = !retAddrs.empty();
+  s.retAddrs = retAddrs;
+  s.entrySaved.clear();
   s.regMask = kPcBit;
+  if (s.retCap) s.regMask |= 1ULL;  // x0 siempre: es el valor devuelto que se lee en el RET
   for (const DumpReg& d : dump) if (d.reg <= 32) s.regMask |= 1ULL << d.reg;
   s.wireId = wireId;
   s.dump = dump;
@@ -266,7 +340,7 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
   int ok = 0, lastErr = 0;
   for (int tid : listTids()) {
     if (tid == gReaderTid.load()) continue;
-    if (openBp(s, tid)) ok++; else { lastErr = errno; s.failed.push_back(tid); }
+    if (openAllForTid(s, tid)) ok++; else { lastErr = errno; s.failed.push_back(tid); }
   }
   if (ok == 0 && watch && (lastErr == ENOSPC || lastErr == EBUSY)) { err = hwRefusalMessage(HwRefusal::CpuWatchpoints, true); return -1; }
   if (ok == 0 && watch && (lastErr == EACCES || lastErr == EPERM)) {
@@ -297,6 +371,12 @@ int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, 
   return setSlot(addr, false, 4, dump, wireId, desc, err);
 }
 
+int hwHookSetReturn(uint64_t entryAddr, const std::vector<uint64_t>& retAddrs, const std::vector<DumpReg>& dump,
+                    uint16_t wireId, const std::string& desc, std::string& err) {
+  if (retAddrs.empty()) { err = "captura-en-retorno sin ningún RET"; return -1; }  // el llamador ya lo valida
+  return setSlot(entryAddr, false, 4, dump, wireId, desc, err, retAddrs);
+}
+
 int hwWatchSet(uint64_t addr, uint8_t len, uint16_t wireId, const std::string& desc, std::string& err) {
   return setSlot(addr, true, len, {}, wireId, desc, err);
 }
@@ -307,6 +387,9 @@ bool hwHookClear(int slot) {
   Slot& s = gSlots[slot];
   for (auto& t : s.threads) closeBp(t);
   s.threads.clear();
+  s.entrySaved.clear();
+  s.retAddrs.clear();
+  s.retCap = false;
   s.used = false;
   if (!s.watch) gInstalled.fetch_sub(1, std::memory_order_acq_rel);
   wake();
