@@ -1,0 +1,12 @@
+# App Inspector SELinux (MIUI/HyperOS). Módulo pequeño y dedicado: solo reglas, sin scripts.
+#
+# El dominio untrusted_app queda ENFORCING aunque `setenforce 0` sea global (lo fuerza MIUI), así que la app
+# Inspector (untrusted_app) no puede hablar con el agente inyectado en la app objetivo (otro untrusted_app, con
+# categorías MCS distintas) sin estas reglas. Magisk las re-aplica tras la recarga de política del arranque, así
+# que SÍ sobreviven reinicios (a diferencia de un tipo propio como inspector_file). NO usa `setenforce 0`.
+
+# connectto: la app Inspector abre el socket @inspector.<pid> del agente (SessionController -> AgentClient).
+allow untrusted_app untrusted_app unix_stream_socket { connectto read write getattr }
+
+# perf_event: breakpoints de hardware (perf_event_open) sobre los hilos de la app objetivo (captura nativa --hw).
+allow untrusted_app untrusted_app perf_event { open read write cpu kernel tracepoint }

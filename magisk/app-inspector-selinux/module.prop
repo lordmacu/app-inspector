@@ -1,0 +1,6 @@
+id=app-inspector-selinux
+name=App Inspector SELinux
+version=v1
+versionCode=1
+author=lordmacu
+description=Reglas SELinux (MIUI/HyperOS) para que la app Inspector (untrusted_app) conecte al socket del agente @inspector.<pid> de la app objetivo (connectto) y abra breakpoints hw (perf_event) entre untrusted_app. Sin esto el inspector da "connect: Permission denied" en dispositivos donde untrusted_app queda enforcing pese a setenforce 0 global.
