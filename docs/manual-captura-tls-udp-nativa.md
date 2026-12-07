@@ -17,6 +17,7 @@ Captura el **texto plano** que pasa por funciones nativas, enganchando con **bre
 
 - APK instalada + APK del módulo (`/data/adb/inspectord/inspector.apk`) + `.so` inyectado (`/data/adb/inspectord/libinspector.so`) = **último build con todo** (verificado por sha256; todos coinciden con `app/build/outputs/apk/debug/app-debug.apk`).
 - MCP apuntando al Redmi (`inspector_device use SERIAL`). "Permitir intervenir" ya activo en el fixture.
+- ⚠️ **Estado al entregar (2026-12-07):** el launch del daemon quedó **wedged** (todo `app-launch` da `err no-running-pid`; el `am start` manual engancha `live:true` un instante y la sesión muere antes de armar). El `pkill` del daemon NO lo recuperó esta vez → **reinicia el Redmi** (`adb reboot`) antes de probar; tras el reinicio el cold-launch vuelve. El fix BTI quedó validado por unit test en arm64, pero su E2E en vivo quedó sin correr por esto.
 
 ### Redeploy tras recompilar (IMPRESCINDIBLE para que el daemon cargue código nuevo)
 
