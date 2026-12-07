@@ -150,6 +150,7 @@ MCP: inspector_native_hook({..., hw:true})
 - **Requisito:** `perf_event_paranoid` bajo: el Inspector le pide al daemon (root) que lo baje a `-1` al poner el gancho, y queda así hasta que el daemon o el Inspector se reinicien.
 - **Hilos:** el breakpoint es **por hilo**; se rescanean hilos nuevos cada ~250 ms, así que un hilo recién creado puede perder sus primeros instantes.
 - **Solo observa:** no reemplaza la función (no hay «orig») ni altera el flujo.
+- **Tope de tasa (control de ruido):** cada ranura emite como mucho **5 eventos/s** (ráfaga de 16), igual que el inline. Un gancho inundado (p. ej. `recvfrom` del live P2P) **tira el exceso antes del deref caro** en vez de ahogar el canal; los `nhook` que ves son una muestra, no todos los paquetes (para contarlos usa el `fd`/`len` del `reconstruct`).
 - **Límite de hardware:** hasta 8 entradas en total (tabla del agente) compartidas por `native-hook --hw` y `state … --hw`; la CPU limita cada tipo por separado: `state --hw` usa watchpoints (~4; el 5º se rechaza con «sin ranura de depuración libre…») y `native-hook --hw` usa breakpoints de ejecución (banco aparte, ~6 en arm64 según la CPU). Si no queda ranura el aviso lo dice; quita alguno con `native-hook clear` o `state unwatch`.
 
 ### Traza nativa ordenada (orden de ejecución de funciones de un `.so`)
@@ -195,6 +196,20 @@ inspector_native_hook({ pkg, action:"reconstruct", algo:"tls" })
 ```
 
 Si el `.so` está en **memoria anónima** (sin módulo con nombre), localiza `SSL_write`/`SSL_read` con `inspector_native_find` (busca en memoria anónima) o un desensamblador y engancha por `0xADDR`.
+
+### Recipe: live P2P / UDP (`sendto` + `recvfrom`) con el peer de cada paquete
+
+Un stream P2P puro va por **UDP** (`sendto` sale, `recvfrom` entra); el *con quién* está en el `sockaddr` que esas llamadas llevan como argumento. ABI arm64: `sendto(fd, buf, len, flags, dest, addrlen)` → `x0`=fd, `x1`=buf, `x2`=len, `x4`=dest (lleno a la **entrada**); `recvfrom(fd, buf, len, flags, src, addrlen)` → `x0`=fd, `x1`=buf, `x4`=src y largo = `ret` (todo lleno **al retornar** → token `ret`, solo `--hw`). Volcá el `sockaddr` con `x4:28` (cubre `sockaddr_in` 16 B y `sockaddr_in6` 28 B).
+
+```
+inspector_native_hook({ pkg, action:"set", module:"libc.so", pattern:"sendto",   hw:true, dump:"x0,x1:1024,x2,x4:28" })
+inspector_native_hook({ pkg, action:"set", module:"libc.so", pattern:"recvfrom", hw:true, dump:"x0,x1:1024,x4:28,ret" })
+# …provoca el tráfico (reproduce el live)…
+inspector_native_hook({ pkg, action:"reconstruct", algo:"udp" })
+# → { flows:[{ fd, messages:[{ dir:"send"|"recv", peer:"10.0.0.5:18084", len, text, hex, complete }] }], … }
+```
+
+`reconstruct algo:"udp"` es **post-proceso puro en el cliente**: agrupa los datagramas por `fd` (`x0`), recorta cada payload a su largo (`x2` en send, `ret` en recv, nunca inventa bytes → `complete:false` si el deref quedó corto) y **decodifica el `sockaddr` de `x4`** a `host:port` (`peer`; `null` si la familia no es `AF_INET`/`AF_INET6` o faltan bytes). Lógica en `tools/inspector-cli/lib/udpreconstruct.js` (tests `test/udpreconstruct.test.js`). Capturar ≠ descifrar: el payload P2P suele ir **cifrado** con clave de contenido propia; esto te da el *quién/cuándo/cuánto* y el *buffer crudo*, no el claro.
 
 ## Trampas (validadas en dispositivo, caso example/libprotection)
 - **Engancha la ENTRADA de la función, no a mitad.** Un patrón que casa a mitad de función suele caer junto a un salto relativo (`b.eq`/`b.ne`); al reubicar esas instrucciones el inline-hook corrompe el control de flujo → la función produce basura y la app **crashea** al usar el resultado. Usa un patrón que empiece en el prólogo (`stp x29,x30,…`) para que el match sea la entrada; ahí los registros de argumentos siguen intactos.

@@ -26,6 +26,7 @@
 #include "nativehook.h"
 #include "nativehookspec.h"
 #include "nativehookhw_spec.h"
+#include "ratelimit.h"
 #include "statenative.h"
 #include "wire.h"
 
@@ -59,6 +60,7 @@ struct Slot {
   std::vector<DumpReg> dump;
   std::string desc;
   std::atomic<uint64_t> hits{0};
+  TokenBucket gate;  // tope de tasa por ranura (como el path inline): un gancho caliente (p. ej. recvfrom del live P2P) inunda
   std::vector<ThreadBp> threads;
   std::vector<int> failed;  // tids cuyo perf_event_open fallo (ENOSPC/EACCES...): no se reintentan cada rescaneo mientras vivan
   // Captura-en-retorno (SSL_read y cía.): el claro esta en el buffer AL RETORNAR y el largo es w0. Un bp de ENTRADA guarda
@@ -181,8 +183,9 @@ void emitSample(Slot& s, const ParsedSample& ps) {
     return;
   }
   if (!nativeHookActive() || !ps.regs) return;
+  s.hits.fetch_add(1, std::memory_order_relaxed);
+  if (!s.gate.take(hookNowNanos())) return;  // tope de tasa: tira el exceso (un gancho inundado) antes del deref caro
   try {
-    s.hits.fetch_add(1, std::memory_order_relaxed);
     std::string dump = formatDump(
         s.dump,
         [&](uint8_t r, uint64_t& v) {
@@ -211,8 +214,9 @@ void emitReturn(Slot& s, const ParsedSample& ps) {
   if (it == s.entrySaved.end()) return;  // RET sin entrada vista (bp de entrada perdido / reentrada): no inventar
   const std::vector<uint64_t>& saved = it->second;
   uint64_t ret = ps.regs[regIndexInMask(s.regMask, 0)];  // w0 al retornar
+  s.hits.fetch_add(1, std::memory_order_relaxed);
+  if (!s.gate.take(hookNowNanos())) { s.entrySaved.erase(it); return; }  // tope de tasa: suelta el estado de entrada igual
   try {
-    s.hits.fetch_add(1, std::memory_order_relaxed);
     std::string dump = formatDump(
         s.dump,
         [&](uint8_t r, uint64_t& v) {
@@ -335,6 +339,7 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
   s.dump = dump;
   s.desc = desc;
   s.hits.store(0, std::memory_order_relaxed);
+  if (!watch) s.gate.reset(kNhookRatePerSec, kNhookRateBurst);  // cubeta llena; re-arm rápido no arrastra deuda (como inline)
   s.threads.clear();
   s.failed.clear();
   int ok = 0, lastErr = 0;
