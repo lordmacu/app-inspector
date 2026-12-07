@@ -34,7 +34,7 @@ Red: `inspector_network` (RO): sin args lista; `id` detalle; `pin`/`unpin`; `rul
 
 Archivos/nativo/dex: `inspector_prefs` (RO, SharedPreferences) · `inspector_file` (RO, data dir, ruta sin `..`) · `inspector_modules` (RO, .so) · `inspector_native_read` (RO) · `inspector_native_find {module,after=scannedTo}` (RO) · `inspector_dex_dump {outDir}` (RO, dex descifrado por packer).
 
-Intervenir ("Permitir intervenir"; limpia con `inspector_undo_all`): `inspector_breakpoint set|wait|resume|frame|hold` · `inspector_rule value|net` (forzar retorno/arg/respuesta) · `inspector_native_hook set|reconstruct` (función nativa arbitraria; X-Sign nativo con `insn:"sha256"`; HMAC BoringSSL con `pattern HMAC_Init_ex`).
+Intervenir ("Permitir intervenir"; limpia con `inspector_undo_all`): `inspector_breakpoint set|wait|resume|frame|hold` · `inspector_rule value|net` (forzar retorno/arg/respuesta) · `inspector_native_hook set|reconstruct` (función nativa arbitraria; X-Sign nativo con `insn:"sha256"`; HMAC BoringSSL con `pattern HMAC_Init_ex`; TLS en claro = engancha `SSL_write` (dump `x0,x1:N,x2`) y `SSL_read` (dump `x0,x1:N,ret`, token `ret` = captura-en-retorno, solo `hw`) y `reconstruct algo:"tls"` → pares request/response; con anti-tamper usa `hw:true` y engancha por `0xADDR` en RX anónima).
 
 Llamar ("Permitir llamar"): `inspector_call {target,args,on|onNew,observe}` · `inspector_webview enable|eval|network|navigate` (enable/eval ejecutan).
 
