@@ -347,6 +347,7 @@ bool isRet(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD65F0000u; }  // RET Rn
 bool isPacPrologue(uint32_t w) { return w == 0xD503233Fu || w == 0xD503237Fu; }  // PACIASP / PACIBSP (arranque de función con PAC)
 bool isIndirectBranchBR(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD61F0000u; }  // BR Rn (PLT / veneer / jump-table)
 bool isDirectB(uint32_t w) { return (w & 0xFC000000u) == 0x14000000u; }            // B imm26 (salto incondicional)
+bool isBti(uint32_t w) { return (w & 0xFFFFFF1Fu) == 0xD503241Fu; }                // BTI {c,j,jc} = inicio de función con PAC/BTI
 }  // namespace
 
 bool isSha256Insn(uint32_t w) {
@@ -403,7 +404,7 @@ std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, s
       if (isIndirectBranchBR(w)) return {};                        // BR Xn antes de cualquier RET
       if (i == entryOff / 4 && isDirectB(w)) return {};            // B target como PRIMERA instrucción = trampolín directo
     }
-    if (!out.empty() && (isPacPrologue(w) || isStpFpLr(w) || isSubSpImm(w))) break;  // prólogo de la función siguiente
+    if (!out.empty() && (isPacPrologue(w) || isStpFpLr(w) || isSubSpImm(w) || isBti(w))) break;  // prólogo de la función siguiente (BTI: stubs de syscall de bionic, p. ej. recvfrom, van pegados y empiezan en BTI)
     if (isReturnInsn(w)) {
       out.push_back(i * 4);
       if (out.size() >= cap) break;

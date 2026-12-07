@@ -253,6 +253,16 @@ TEST_CASE("findReturns: trampolín/veneer (BR o B inicial) -> vacío, no recoge 
   CHECK(findReturns(normal.data(), normal.size(), 0).size() == 1);
 }
 
+TEST_CASE("findReturns: stub de syscall de bionic (recvfrom real) -> corta en el BTI siguiente, un solo RET") {
+  // recvfrom @ libc.so+0xdcbd0 (Redmi): BTI; mov x8,#0xCF; svc; cmn; cneg; b.cond; RET(+0x18); nop; BTI(stub siguiente)
+  auto b = words({0xD503245Fu /*bti*/, 0xD28019E8u /*mov x8*/, 0xD4000001u /*svc*/, 0xB140041Fu /*cmn*/,
+                  0xDA809400u, 0x54FF67C8u /*b.cond*/, 0xD65F03C0u /*RET*/, 0xD503201Fu /*nop*/,
+                  0xD503245Fu /*bti: stub siguiente*/, 0xD28019E8u, 0xD4000001u, 0xD65F03C0u /*RET ajeno*/});
+  auto r = findReturns(b.data(), b.size(), 0);
+  REQUIRE(r.size() == 1);   // solo el RET de recvfrom; corta en el BTI del stub de al lado
+  CHECK(r[0] == 0x18);      // 1(entrada)+1 RET = 2 breakpoints hw -> cabe en el banco
+}
+
 static const char* kMaps =
     "1000-2000 r-xp 00000000 00:00 0 /data/app/libfoo.so\n"
     "2000-3000 r--p 00001000 00:00 0 /data/app/libfoo.so\n"
