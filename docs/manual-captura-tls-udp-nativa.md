@@ -17,7 +17,21 @@ Captura el **texto plano** que pasa por funciones nativas, enganchando con **bre
 
 - APK instalada + APK del módulo (`/data/adb/inspectord/inspector.apk`) + `.so` inyectado (`/data/adb/inspectord/libinspector.so`) = **último build con todo** (verificado por sha256; todos coinciden con `app/build/outputs/apk/debug/app-debug.apk`).
 - MCP apuntando al Redmi (`inspector_device use SERIAL`). "Permitir intervenir" ya activo en el fixture.
-- ⚠️ **Estado al entregar (2026-12-07):** el launch del daemon quedó **wedged** (todo `app-launch` da `err no-running-pid`; el `am start` manual engancha `live:true` un instante y la sesión muere antes de armar). El `pkill` del daemon NO lo recuperó esta vez → **reinicia el Redmi** (`adb reboot`) antes de probar; tras el reinicio el cold-launch vuelve. El fix BTI quedó validado por unit test en arm64, pero su E2E en vivo quedó sin correr por esto.
+
+### ⚠️ Dos bloqueos del Redmi (2026-12-07) — si el inspector no engancha, es casi seguro uno de estos
+
+**1) `err no-running-pid` en TODO `app-launch` (la app ni arranca).** Causa: el flag de test `/data/local/tmp/insp_attach_running` (lo crea el otro agente para la ruta "attach a pid ya vivo" del anti-tamper; `InspectorDaemon.kt:282`). Mientras existe, el daemon NO lanza la app. Vive en `/data/local/tmp` → **sobrevive reinicios**. Fix: `rm -f /data/local/tmp/insp_attach_running`. (Reiniciar el teléfono NO ayuda con esto.)
+
+**2) `connect: Permission denied` / "la sesión terminó" (la app SÍ arranca y el agente inyecta, pero no se puede consultar).** Causa: muro SELinux MCS de MIUI/HyperOS — la app Inspector (`untrusted_app`, categorías p.ej. `c250`) no puede `connectto` el socket `@inspector.<pid>` del objetivo (`untrusted_app`, `c246`). **`setenforce 0` NO sirve**: el dominio `untrusted_app` sale `permissive=0` igual. Esto lo resolvía un **módulo Magisk pequeño** (regla en `sepolicy.rule`, se aplica en cada arranque); un reinicio sin ese módulo deja el muro en pie. Para destrabar sin reinstalar el módulo:
+```
+# reglas en vivo (se pierden al reiniciar):
+magiskpolicy --live 'allow untrusted_app untrusted_app unix_stream_socket *'
+magiskpolicy --live 'allow untrusted_app untrusted_app perf_event { open read write cpu kernel tracepoint }'
+# IMPRESCINDIBLE tras aplicarlas: reiniciar el proceso del Inspector para PURGAR la caché AVC del kernel
+# (si no, el deny cacheado de los primeros intentos sigue dando EACCES aunque la política ya permita):
+am force-stop com.lordmacu.inspector    # el servicio de accesibilidad se re-habilita solo (o: inspector_device prepare)
+```
+Para que sobreviva reinicios hay que dejar esas dos reglas en un `sepolicy.rule` de un módulo Magisk (el "módulo pequeño"). La `perf_event` ya existe en los módulos `zygisk_xuper`/`xuper2` (hoy deshabilitados); el `connectto` no está en ningún módulo habilitado.
 
 ### Redeploy tras recompilar (IMPRESCINDIBLE para que el daemon cargue código nuevo)
 
@@ -45,6 +59,8 @@ Resultado esperado (ya visto): `SSL_read ... ret=0x77` con el buffer = `GET /hel
 ## Prueba B — UDP recvfrom/reconstruct (el fix BTI lo habilita)
 
 `recvfrom` de bionic es un stub de syscall (`BTI; mov x8; svc; ...; RET; BTI`). Antes `findReturns` no reconocía el `BTI` como frontera y recogía RET de los stubs vecinos → pedía 1+8 breakpoints → `no hay breakpoints de ejecución libres`. **Fix:** `BTI` cuenta como inicio de la función siguiente → `recvfrom` queda con 1 RET → 2 breakpoints → arma.
+
+**VALIDADO en vivo (Redmi, sesión 65, 2026-12-07):** `recvfrom --dump 'x0,x1:1024,x4:28,ret' --hw` armó (gancho #0) y capturó: evento `nhook#0 ... recvfrom ... ret=0x40` con el buffer lleno (64 bytes recibidos). Antes del fix daba el error del banco.
 
 ```
 tools/ctl.ps1 native-hook com.lordmacu.fixture set libc.so sendto   --dump 'x0,x1:1024,x2,x4:28'  --hw
