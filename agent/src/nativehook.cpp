@@ -403,7 +403,10 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
       size_t got = safeRead(addr, code, sizeof code);
       std::vector<size_t> rets = findReturns(code, got, 0);
       if (rets.empty())
-        return fail(3, "no se encontró un RET tras la entrada " + std::string(addrHex) + " (¿no es el prólogo, o es tail-call puro? engancha el RET por 0xADDR)");
+        return fail(3, "no se pudo resolver el RET de " + std::string(addrHex) +
+                           ": la entrada parece un trampolín/veneer (salto B/BR a otro sitio antes de retornar, p. ej. la "
+                           "recvfrom de bionic) o un tail-call. Engancha el RET real del cuerpo por 0xADDR (o un símbolo que "
+                           "sea el cuerpo de la función, no un stub)");
       std::vector<uint64_t> retAddrs;
       for (size_t o : rets) retAddrs.push_back(addr + o);
       hs = hwHookSetReturn(addr, retAddrs, s.dump, s.wireId, s.desc, herr);

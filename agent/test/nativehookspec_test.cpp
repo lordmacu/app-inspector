@@ -239,6 +239,20 @@ TEST_CASE("findReturns: sin RET (tail-call puro) -> vacío; cap respetado; entry
   CHECK(findReturns(many.data(), many.size(), 1000).empty());      // fuera de rango
 }
 
+TEST_CASE("findReturns: trampolín/veneer (BR o B inicial) -> vacío, no recoge RET ajenos") {
+  constexpr uint32_t RETX = 0xD65F03C0u;
+  // recvfrom de bionic: adrp x17; add x17,x17,#0x104; br x17  (y micro-stubs con RET justo detrás)
+  constexpr uint32_t ADRP = 0x9009A311u, ADD = 0x91041231u, BR17 = 0xD61F0220u;
+  auto tramp = words({ADRP, ADD, BR17, RETX, RETX, RETX});
+  CHECK(findReturns(tramp.data(), tramp.size(), 0).empty());  // BR antes de cualquier RET: no inventa RET de al lado
+  // B directo como PRIMERA instrucción = trampolín directo
+  auto bfirst = words({0x14000004u, RETX, RETX});
+  CHECK(findReturns(bfirst.data(), bfirst.size(), 0).empty());
+  // pero un B interno (no inicial), tras una entrada normal, NO lo confunde con trampolín: igual encuentra el RET
+  auto normal = words({0xA9BF7BFDu /*stp*/, 0x14000002u /*b interno*/, NOP, RETX});
+  CHECK(findReturns(normal.data(), normal.size(), 0).size() == 1);
+}
+
 static const char* kMaps =
     "1000-2000 r-xp 00000000 00:00 0 /data/app/libfoo.so\n"
     "2000-3000 r--p 00001000 00:00 0 /data/app/libfoo.so\n"

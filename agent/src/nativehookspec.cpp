@@ -345,6 +345,8 @@ bool isStpFpLr(uint32_t w) {
 bool isSubSpImm(uint32_t w) { return (w & 0xFFC00000u) == 0xD1000000u && (w & 0x3FFu) == 0x3FFu; }  // SUB sp,sp,#imm12
 bool isRet(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD65F0000u; }  // RET Rn
 bool isPacPrologue(uint32_t w) { return w == 0xD503233Fu || w == 0xD503237Fu; }  // PACIASP / PACIBSP (arranque de función con PAC)
+bool isIndirectBranchBR(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD61F0000u; }  // BR Rn (PLT / veneer / jump-table)
+bool isDirectB(uint32_t w) { return (w & 0xFC000000u) == 0x14000000u; }            // B imm26 (salto incondicional)
 }  // namespace
 
 bool isSha256Insn(uint32_t w) {
@@ -393,6 +395,14 @@ std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, s
   size_t end = std::min(words, entryOff / 4 + kMaxWords);
   for (size_t i = entryOff / 4; i < end; i++) {
     uint32_t w = wordAt(buf, i);
+    if (out.empty()) {
+      // La entrada es un trampolín/veneer (PLT, thunk de range-extension, tail-call): el símbolo SALTA a otro sitio antes
+      // de retornar, así que un escaneo lineal recogería los RET de las funciones vecinas (en bionic, p. ej. `recvfrom` es
+      // `adrp;add;br x17` → caería en los micro-stubs de syscall de al lado). No se puede resolver el RET de ESTA función
+      // escaneando; devolvemos vacío para que el llamador rechace y pida enganchar el RET real por 0xADDR del cuerpo.
+      if (isIndirectBranchBR(w)) return {};                        // BR Xn antes de cualquier RET
+      if (i == entryOff / 4 && isDirectB(w)) return {};            // B target como PRIMERA instrucción = trampolín directo
+    }
     if (!out.empty() && (isPacPrologue(w) || isStpFpLr(w) || isSubSpImm(w))) break;  // prólogo de la función siguiente
     if (isReturnInsn(w)) {
       out.push_back(i * 4);
