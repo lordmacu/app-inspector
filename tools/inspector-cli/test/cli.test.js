@@ -44,6 +44,13 @@ test('call --sig llega al socket', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [1] --sig (I)V`);
 });
 
+test('methods-live arma la línea con --after y --limit', async () => {
+  await run(NV, 'methods-live', PKG, '--after', '5', '--limit', '50');
+  assert.equal(srv.lines.at(-1), `methods-live ${PKG} --after 5 --limit 50`);
+  await run(NV, 'methods-live', PKG);
+  assert.equal(srv.lines.at(-1), `methods-live ${PKG}`);
+});
+
 test('pin, unpin y call --pin arman la línea', async () => {
   await run(NV, 'pin', PKG, '12');
   assert.equal(srv.lines.at(-1), `pin ${PKG} 12`);

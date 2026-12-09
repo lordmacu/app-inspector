@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PKG = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const KNOWN = ['screen', 'ui', 'launch', 'mapping', 'apps', 'trace', 'events', 'net', 'net-get', 'get', 'methods', 'call', 'allow-call',
-  'sessions', 'find-value', 'heap-text', 'captures', 'capture-get', 'capture-ops', 'heap', 'object', 'statics', 'referrers', 'pin', 'unpin', 'bp', 'rule', 'net-rule', 'iv',
+  'sessions', 'methods-live', 'find-value', 'heap-text', 'captures', 'capture-get', 'capture-ops', 'heap', 'object', 'statics', 'referrers', 'pin', 'unpin', 'bp', 'rule', 'net-rule', 'iv',
   'capture', 'summary', 'bookmarks', 'taps', 'profile', 'jank', 'diff', 'exceptions', 'follow', 'state', 'state-history', 'state-search', 'state-value', 'read',
   'net-pin', 'net-capture-rule', 'snapshot', 'shot', 'ui-tap', 'ui-swipe', 'ui-input', 'native-hook', 'read-file', 'native-read', 'native-find', 'native-hwbp-watch', 'pdump', 'classes', 'dex-scan'];
 const REAL_PHASE3 = ['screen', 'ui', 'launch', 'mapping']; // el servidor real solo hace split(' ') con estos

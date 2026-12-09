@@ -32,12 +32,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_dex_dump', 'inspector_classes', 'inspector_help'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_dex_dump', 'inspector_classes', 'inspector_methods_live', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_swipe', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 37 herramientas: 30 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
+test('--read-only lista 38 herramientas: 31 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 37);
+  assert.equal(tools.length, 38);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -52,7 +52,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 48);
+  assert.equal(tools.length, 49);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -102,6 +102,16 @@ test('inspector_tap / inspector_input arman las líneas ui-tap / ui-input', asyn
     assert.ok((await c.callTool({ name: 'inspector_tap', arguments: { pkg: PKG, id: 1, view: 'x' } })).isError); // los dos
     assert.ok((await c.callTool({ name: 'inspector_input', arguments: { pkg: PKG } })).isError); // ni text ni key
   } finally { srv.dyn = undefined; }
+});
+
+test('inspector_methods_live arma la línea methods-live con after/limit', async () => {
+  const c = await connect();
+  let r = await c.callTool({ name: 'inspector_methods_live', arguments: { pkg: PKG, after: 5, limit: 50 } });
+  assert.ok(!r.isError, text(r));
+  assert.equal(srv.lines.at(-1), `methods-live ${PKG} --after 5 --limit 50`);
+  r = await c.callTool({ name: 'inspector_methods_live', arguments: { pkg: PKG } });
+  assert.ok(!r.isError, text(r));
+  assert.equal(srv.lines.at(-1), `methods-live ${PKG}`);
 });
 
 test('inspector_swipe arma ui-swipe por nodo (dir/frac) y por coordenadas, y valida los modos', async () => {
@@ -387,7 +397,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 48);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 49);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
