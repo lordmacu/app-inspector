@@ -114,6 +114,14 @@ test('inspector_methods_live arma la línea methods-live con after/limit', async
   assert.equal(srv.lines.at(-1), `methods-live ${PKG}`);
 });
 
+test('inspector_classes --all vuelca todas las clases inApp (fuerza in-app) y es excluyente', async () => {
+  const c = await connect();
+  const r = await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, all: true } });
+  assert.ok(!r.isError, text(r));
+  assert.equal(srv.lines.at(-1), `classes ${PKG} --all --in-app --max 100`);
+  assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, all: true, implements: 'a.B' } })).isError);  // XOR
+});
+
 test('inspector_swipe arma ui-swipe por nodo (dir/frac) y por coordenadas, y valida los modos', async () => {
   const c = await connect();
   srv.dyn = (cmd) => (cmd === 'ui-swipe' ? '{"ok":true}' : undefined);

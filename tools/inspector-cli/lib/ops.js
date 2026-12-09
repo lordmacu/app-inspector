@@ -103,7 +103,7 @@ export const ops = {
   pdump: (pkg, address, length, o = {}) => line('pdump', pkg, address, String(length), opt('pid', pidArg(o.pid))),
   nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max), opt('from', o.from), opt('to', o.to), opt('after', o.after), opt('pid', pidArg(o.pid))),
   // Enumera clases cargadas por interfaz (implements) o por retorno JNI (returns); inApp limita al classloader de la app.
-  classes: (pkg, o = {}) => line('classes', pkg, opt('implements', o.implements), opt('returns', o.returns), opt('assignable-to', o.assignableTo), opt('declares', o.declares), opt('annotated', o.annotated), o.inApp && '--in-app', opt('from', o.from), opt('max', o.max)),
+  classes: (pkg, o = {}) => line('classes', pkg, opt('implements', o.implements), opt('returns', o.returns), opt('assignable-to', o.assignableTo), opt('declares', o.declares), opt('annotated', o.annotated), o.all && '--all', o.inApp && '--in-app', opt('from', o.from), opt('max', o.max)),
   // Ganchos nativos: `loc` = patrón hex, `0xADDR` o `+0xOFF`; dump = `x0:32,...`. SET necesita «Permitir intervenir».
   nativeHookSet: (pkg, module, loc, { maxHits, dump, hw, allModules } = {}) =>
     line('native-hook', pkg, 'set', module, loc, opt('max-hits', maxHits), opt('dump', dump), hw && '--hw', allModules && '--all'),
