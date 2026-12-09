@@ -89,6 +89,15 @@ object StealthLaunch {
     /** `u0 <pkg>/<actividad>` en una salida de `dumpsys activity activities`/`window`. */
     private val FOCUS_PKG = Regex("u0 ([\\w.]+)/")
 
-    /** Paquete de la actividad resumida/enfocada en esa salida de dumpsys (token `u0 <pkg>/`); null si no hay. */
-    fun focusedPackage(dumpsysOut: String): String? = FOCUS_PKG.find(dumpsysOut)?.groupValues?.get(1)
+    /** Línea de la actividad RESUMIDA (`mResumedActivity`/`topResumedActivity`), hasta el fin de línea. */
+    private val RESUMED_LINE = Regex("(?i)ResumedActivity.*")
+
+    /**
+     * Paquete de la actividad resumida/enfocada en esa salida de dumpsys (token `u0 <pkg>/`); null si no hay.
+     * Prefiere la línea de la actividad RESUMIDA (inequívoca en volcados multi-sección, donde el primer `u0/` puede
+     * ser una app pausada / en el back stack); si el formato no la trae, cae al primer `u0 <pkg>/` del volcado.
+     */
+    fun focusedPackage(dumpsysOut: String): String? =
+        RESUMED_LINE.find(dumpsysOut)?.value?.let { FOCUS_PKG.find(it)?.groupValues?.get(1) }
+            ?: FOCUS_PKG.find(dumpsysOut)?.groupValues?.get(1)
 }

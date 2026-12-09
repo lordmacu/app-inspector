@@ -1222,19 +1222,41 @@ class DaemonLogicTest {
     }
 
     @Test fun goLateWaitsForForegroundBeforeAttaching() {
-        var dumpN = 0; var catN = 0
+        // App que NO corría: la lanzamos (sin force-stop) y esperamos su foreground antes de adjuntar.
+        var dumpN = 0; var pidN = 0; var catN = 0
         val sh = physical("1", over = {
             when {
-                it[0] == "pidof" -> ShellResult(0, "77\n")
+                it[0] == "pidof" -> ShellResult(0, if (pidN++ == 0) "" else "77\n")   // no corría; aparece tras am start
                 it[0] == "ls" && it.size == 2 && it[1].startsWith("/data/app") -> ShellResult(0, "libDexHelper.so\n")
+                it[0] == "am" && it.getOrNull(1) == "start" -> ShellResult(0, "")
                 it[0] == "dumpsys" && it.getOrNull(1) == "activity" -> ShellResult(0, if (dumpN++ == 0) "  mResumedActivity: u0 com.otra/.X t9" else "  mResumedActivity: u0 com.x/.Main t1")
                 it[0] == "cat" && it[1] == "/proc/net/unix" -> ShellResult(0, if (catN++ >= 1) "0: 00 @inspector.77\n" else "")
                 else -> null
             }
         })
         assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue("lanzó la app (no corría): ${sh.cmds}", sh.cmds.any { it[0] == "am" && it.getOrNull(1) == "start" })
         assertTrue("esperó el foreground (>=2 dumpsys): $dumpN", dumpN >= 2)
         assertTrue("adjuntó tras asentar: ${sh.cmds}", sh.cmds.any { it.contains("attach-agent") && it.contains("77") })
+    }
+
+    @Test fun goLateYaVivaNoEsperaForeground() {
+        // App que YA corría (pasó su splash): se adjunta por margen pid-estable, SIN esperar foreground (exigírselo
+        // colgaría ~settleWaitMs a una app ya viva en background). No debe consultar dumpsys ni relanzar.
+        var dumpN = 0; var catN = 0
+        val sh = physical("1", over = {
+            when {
+                it[0] == "pidof" -> ShellResult(0, "77\n")   // viva todo el tiempo
+                it[0] == "ls" && it.size == 2 && it[1].startsWith("/data/app") -> ShellResult(0, "libDexHelper.so\n")
+                it[0] == "dumpsys" && it.getOrNull(1) == "activity" -> { dumpN++; ShellResult(0, "  mResumedActivity: u0 com.otra/.X t9") }  // nunca foreground
+                it[0] == "cat" && it[1] == "/proc/net/unix" -> ShellResult(0, if (catN++ >= 1) "0: 00 @inspector.77\n" else "")
+                else -> null
+            }
+        })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertEquals("app ya viva: no espera foreground (0 dumpsys): $dumpN", 0, dumpN)
+        assertTrue("sin am start: ${sh.cmds}", sh.cmds.none { it[0] == "am" && it.getOrNull(1) == "start" })
+        assertTrue("adjunta al pid vivo 77: ${sh.cmds}", sh.cmds.any { it.contains("attach-agent") && it.contains("77") })
     }
 
     @Test fun goLateReturnsErrorIfPidDiesBeforeSettling() {

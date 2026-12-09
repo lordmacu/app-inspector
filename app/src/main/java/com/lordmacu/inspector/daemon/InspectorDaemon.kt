@@ -464,13 +464,17 @@ class InspectorDaemon(
         val libDir = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
         val dataDir = "/data/data/$pkg"
         val running = pids(pkg)
+        val wasRunning = running.isNotEmpty()
         val pid = running.firstOrNull() ?: run {
             val comp = launcher(pkg) ?: return "err no-launcher"
             val st = shell.run("am", "start", "-n", comp)  // sin force-stop: no reiniciamos la app
             if (st.code != 0 || StealthLaunch.amRefused(st.out)) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
             waitNewPid(pkg, running) ?: return "err agent-timeout"
         }
-        if (!waitSettled(pkg, pid, gen)) return "err no-settle $pid"
+        // Si la app YA corría, pasó su splash: basta un margen pid-estable (no exigir foreground, que colgaría
+        // ~settleWaitMs a una app ya viva en background). Si la lanzamos nosotros, esperar a que llegue a foreground.
+        val settled = if (wasRunning) { Thread.sleep(settleMarginMs); pid in pids(pkg) } else waitSettled(pkg, pid, gen)
+        if (!settled) return "err no-settle $pid"
         if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"  // ya instrumentado (p. ej. reconnect previo)
         val cfgPath = cfg?.let { "$dataDir/iv_${System.nanoTime()}.cfg" }
         if (cfgPath != null) {

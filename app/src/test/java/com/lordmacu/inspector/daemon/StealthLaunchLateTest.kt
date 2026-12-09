@@ -22,4 +22,19 @@ class StealthLaunchLateTest {
         // estilo de otro device: mismo patrón "u0 <pkg>/"
         assertEquals("com.x.y", StealthLaunch.focusedPackage("topResumedActivity=ActivityRecord{abc u0 com.x.y/.Main t9}"))
     }
+
+    @Test fun focoPrefiereLaActividadResumidaEnVolcadoMultiseccion() {
+        // En un volcado real con varias secciones, el PRIMER `u0 <pkg>/` puede ser una app NO resumida (pausada / en
+        // el back stack). focusedPackage debe devolver la RESUMIDA, no el primer match, o asentaríamos sobre la app
+        // equivocada y el agente entraría en el splash.
+        val multi = """
+            ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+              Display #0 rootTasks:
+                * Task{aaa #12 visible=true}
+                    mLastPausedActivity: ActivityRecord{bbb u0 com.android.launcher3/.Launcher t12}
+                * Task{ccc #13 A=com.example.app3}
+                    topResumedActivity=ActivityRecord{ddd u0 com.example.app3/.MainAty t13}
+        """.trimIndent()
+        assertEquals("com.example.app3", StealthLaunch.focusedPackage(multi))
+    }
 }
