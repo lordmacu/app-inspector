@@ -73,4 +73,22 @@ object StealthLaunch {
             .firstOrNull { it.endsWith(".so") }
             ?.split(Regex("\\s+"))?.firstOrNull { it.startsWith("u:") }
             ?: "u:object_r:apk_data_file:s0"
+
+    /** Marcadores de packers/anti-tamper conocidos (subcadena, case-insensitive) en los nombres de libs de la app. */
+    private val PACKER_MARKERS = listOf(
+        "libdexhelper", "libranger", "libprotection", "libjiagu",
+        "libsecshell", "libshella", "libnesec", "libbangcle",
+    )
+
+    /** true si alguna lib de la app casa un marcador de packer: esas apps van por el camino tardío (attach al vivo, sin relanzar). */
+    fun isAntiTamperApp(libNames: List<String>): Boolean {
+        val lower = libNames.map { it.lowercase() }
+        return PACKER_MARKERS.any { m -> lower.any { it.contains(m) } }
+    }
+
+    /** `u0 <pkg>/<actividad>` en una salida de `dumpsys activity activities`/`window`. */
+    private val FOCUS_PKG = Regex("u0 ([\\w.]+)/")
+
+    /** Paquete de la actividad resumida/enfocada en esa salida de dumpsys (token `u0 <pkg>/`); null si no hay. */
+    fun focusedPackage(dumpsysOut: String): String? = FOCUS_PKG.find(dumpsysOut)?.groupValues?.get(1)
 }
