@@ -102,6 +102,7 @@ constexpr uint32_t CAP_CLASSES_DECLARES = 16384;  // CLASSES acepta el modo 3 (q
 constexpr uint32_t CAP_CLASSES_ANNOTATIONS = 32768;  // CLASSES acepta el modo 4 (anotado) y responde con la cola de anotaciones
 constexpr uint32_t CAP_NATIVE_FIND_RANGE = 8192;  // NATIVE_FIND acepta la cola from/to/after (un agente viejo cierra la conexion si la recibe)
 constexpr uint32_t CAP_NHOOK_INSN = 262144;  // NATIVE_HOOK_SET acepta loc "insn:FAMILIA" (localizar por patron de instrucciones ARMv8)
+constexpr uint32_t CAP_CLASSES_ALL = 524288;  // CLASSES acepta el modo 5 (todas las clases inApp con sus metodos armables)
 // DEX_SCAN (0xA5): busca dex en memoria por magic + cabecera valida. u32 reqId, u16 max (1..64), u8 flags (bit0 all), u64 from, u64 to (0 = sin limite).
 // Respuesta MSG_DEX_HITS: u32 reqId, u8 truncated, u64 scanned, u64 nextFrom, u16 n, (u64 addr, u32 size, u8 ver, u8 flags[bit0 checksumOk, bit1 fileBacked], str region) x n.
 constexpr uint8_t CMD_DEX_SCAN = 0xA5;

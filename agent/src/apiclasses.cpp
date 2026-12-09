@@ -116,7 +116,7 @@ bool returnMatches(const std::string& jniSig, const std::string& want) {
 }
 
 bool methodMatches(int mode, const std::string& name, const std::string& sig, const std::string& q) {
-  return mode == MODE_RETURNS ? returnMatches(sig, q) : mode == MODE_DECLARES && name == q;
+  return mode == MODE_RETURNS ? returnMatches(sig, q) : mode == MODE_ALL ? true : mode == MODE_DECLARES && name == q;
 }
 
 namespace {
@@ -362,6 +362,7 @@ int pickClassByName(const std::vector<ClassCand>& cs, const std::string& dotted,
 void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<ClassHit>& out, int& total, int& scannedTo,
                  bool& truncated, std::string* err, int* nativeSkipped) {
   const bool byMethod = spec.mode == MODE_RETURNS || spec.mode == MODE_DECLARES;
+  const bool all = spec.mode == MODE_ALL;  // modo 5: toda clase inApp, con sus métodos; sin nombre que resolver
   total = 0;
   scannedTo = spec.from;
   truncated = false;
@@ -375,7 +376,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   AnnJni aj;
   if (annotated) aj = annJniInit(ti, jni);
   if (annotated && !aj.ok && err) *err = "no se pudo preparar la reflexion de anotaciones en esta app";
-  if (!byMethod && !annotated) {
+  if (!byMethod && !annotated && !all) {
     bool ambiguous = false;
     jclass local = resolveByName(ti, jni, app, ks, n, spec.name, spec.mode == MODE_IMPLEMENTS, ambiguous);
     if (ambiguous && err) *err = "ambiguo: varias clases cargadas se llaman " + spec.name.substr(spec.name.find_last_of('.') + 1) + "; usa el nombre completo";
@@ -435,6 +436,9 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
         const int reflectErrors = aj.errors - errBefore;
         if (reflectErrors > 0) anns.push_back(reflectErrorMarker(reflectErrors));  // distinto de una coincidencia: no cuenta en total
         keep = annKeep(confirmed, partialClass, reflectErrors);
+      } else if (all) {
+        methodsMatching(ti, k, MODE_ALL, "", methods, nullptr);  // todos los métodos armables de la clase
+        keep = true;  // toda clase inApp entra, con o sin métodos
       } else if (!byMethod)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {
@@ -500,13 +504,13 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
 
 void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   MemReply rep(c.gen, c.reqId);
-  if (c.classSig.empty()) {
+  if (c.classSig.empty() && c.mode != MODE_ALL) {  // el modo 5 (todas) no lleva nombre
     rep.status(6, 0, 0, "falta la interfaz (modo 0), el tipo de retorno JNI (modo 1), la clase (modo 2) o el nombre del metodo (modo 3)");
     return;
   }
   ClassSpec spec;
   spec.mode = c.mode;
-  spec.inApp = c.all != 0;
+  spec.inApp = c.all != 0 || c.mode == MODE_ALL;  // el modo 5 fuerza inApp (sin acotar, volcaría todo el framework)
   spec.from = static_cast<int>(std::min<uint32_t>(c.from, 0x7fffffff));
   spec.limit = std::clamp<int>(c.max ? static_cast<int>(c.max) : 200, 1, 500);
   if (spec.mode == MODE_ANNOTATED && !spec.inApp) {

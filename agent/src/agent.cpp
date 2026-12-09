@@ -888,7 +888,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
     gCaps = gOpt.hooks && hooksDynamicState() == 2 ? CAP_CAPTURE : 0;
     // Heap (Task 3): hilo inspector-mem propio; necesita can_tag_objects.
     if (gCanTag) gMemOn.store(startAgentThread(jni, "HeapSampler", memThreadMain, nullptr));
-    if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT | CAP_CLASSES_ASSIGNABLE | CAP_NATIVE_FIND_RANGE | CAP_NHOOK_INSN | CAP_DEX_SCAN | CAP_CLASSES_DECLARES | CAP_CLASSES_ANNOTATIONS;  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
+    if (gMemOn.load()) gCaps |= CAP_HEAP | CAP_HEAP_TEXT | CAP_CLASSES_ASSIGNABLE | CAP_NATIVE_FIND_RANGE | CAP_NHOOK_INSN | CAP_DEX_SCAN | CAP_CLASSES_DECLARES | CAP_CLASSES_ANNOTATIONS | CAP_CLASSES_ALL;  // texto: IterateThroughHeap con callbacks de primitivos (nota del heap, paso 0)
     else LOGI("memoria: no disponible (tags=%d)", gCanTag);
     if (gMemOn.load() && gCanAlloc) gCaps |= CAP_ALLOC;
     // CALL (fase 9): solo con `allow call`. Dos hilos del agente: inspector-call ejecuta, inspector-callwd vigila el tiempo.

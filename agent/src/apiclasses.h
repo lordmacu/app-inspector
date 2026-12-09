@@ -24,6 +24,10 @@ enum ClassMode { MODE_IMPLEMENTS = 0, MODE_RETURNS = 1, MODE_ASSIGNABLE = 2, MOD
 // La página es un prefijo contiguo y se corta en la primera coincidencia que no cabe (total = coincidencias hasta ahí, no hasta el final).
 constexpr int MODE_ANNOTATED = 4;
 
+// Modo 5 (CAP_CLASSES_ALL): todas las clases del loader de la app (inApp forzado), cada una con TODOS sus métodos {nombre, descriptor JNI}.
+// Sin filtro ni nombre: volcado para descubrir en apps packeadas (las clases reales solo existen tras descifrar). Pagina por índice como los demás.
+constexpr int MODE_ALL = 5;
+
 // Una anotación que casó: kind 0 clase, 1 método, 2 campo, 3 parámetro; member según annMember; text = toString recortado.
 struct AnnHit {
   uint8_t kind;

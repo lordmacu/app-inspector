@@ -72,6 +72,8 @@ TEST_CASE("methodMatches: retorno (modo 1) y nombre exacto (modo 3)") {
   CHECK_FALSE(methodMatches(MODE_DECLARES, "mkSumStringsX", "()V", "mkSumStrings"));  // un prefijo no casa
   CHECK_FALSE(methodMatches(MODE_DECLARES, "kSumStrings", "()V", "mkSumStrings"));
   CHECK_FALSE(methodMatches(MODE_IMPLEMENTS, "a", "()V", "a"));
+  CHECK(methodMatches(MODE_ALL, "cualquiera", "()V", ""));  // modo 5: casa todo (volcado de clases inApp)
+  CHECK(methodMatches(MODE_ALL, "x", "(I)Ljava/lang/String;", "ignorado"));
 }
 
 TEST_CASE("anotaciones: tipo, filtro por subcadena, recorte de texto y member por kind") {
