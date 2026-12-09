@@ -50,6 +50,14 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
   for (const a of ACTIONS) assert.ok(!names.includes(a), a);
 });
 
+test('inspector_trace_set en --read-only: encender/filtrar bloqueado, apagar permitido', async () => {
+  const c = await connect({ readOnly: true });
+  assert.ok((await c.callTool({ name: 'inspector_trace_set', arguments: { pkg: PKG, on: true } })).isError);          // encender la traza perturba la app
+  assert.ok((await c.callTool({ name: 'inspector_trace_set', arguments: { pkg: PKG, exclude: ['io.a.'] } })).isError); // fijar filtros también muta el agente
+  const off = await c.callTool({ name: 'inspector_trace_set', arguments: { pkg: PKG, on: false } });
+  assert.ok(!off.isError, text(off));  // apagar la traza REDUCE la perturbación → permitido en solo lectura
+});
+
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
   assert.equal(tools.length, 50);

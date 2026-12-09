@@ -12,6 +12,7 @@ import com.lordmacu.inspector.mapping.Retrace
 import com.lordmacu.inspector.wire.WireValue
 import com.lordmacu.inspector.screens.ScreenKind
 import com.lordmacu.inspector.screens.ScreenSpan
+import com.lordmacu.inspector.service.AgentRpc
 import com.lordmacu.inspector.service.InspectorConnection
 import com.lordmacu.inspector.service.InspectorService
 import com.lordmacu.inspector.service.SessionState
@@ -277,11 +278,18 @@ open class QueryHandlers(
     }
 
     /** Traza en vivo de una sesión: on/off (time-box) y/o filtros include/exclude. Fire-and-forget: devuelve lo enviado. */
-    open fun traceSet(req: QueryRequest.TraceSet): ByteArray {
-        val rpc = service().rpc(req.pkg) ?: throw QueryException("sin conexión con el agente de ${req.pkg}: lánzala de nuevo con app-launch")
-        runBlocking {
-            req.on?.let { if (it) rpc.traceStart() else rpc.traceStop() }
-            if (req.include.isNotEmpty() || req.exclude.isNotEmpty()) rpc.traceFilters(req.include, req.exclude)
+    open fun traceSet(req: QueryRequest.TraceSet): ByteArray =
+        traceSend(service().rpc(req.pkg) ?: throw QueryException("sin conexión con el agente de ${req.pkg}: lánzala de nuevo con app-launch"), req)
+
+    /** Manda los comandos de traza por [rpc] (seam de prueba). Fire-and-forget; una desconexión del agente se traduce a QueryException, no a error interno. */
+    internal fun traceSend(rpc: AgentRpc, req: QueryRequest.TraceSet): ByteArray {
+        try {
+            runBlocking {
+                req.on?.let { if (it) rpc.traceStart() else rpc.traceStop() }
+                if (req.include.isNotEmpty() || req.exclude.isNotEmpty()) rpc.traceFilters(req.include, req.exclude)
+            }
+        } catch (e: MemoryException) {
+            throw QueryException((e.message ?: "la app se desconectó") + ": lánzala de nuevo con app-launch")
         }
         val sb = StringBuilder("{\"pkg\":${Json.quote(req.pkg)}")
         req.on?.let { sb.append(",\"on\":$it") }

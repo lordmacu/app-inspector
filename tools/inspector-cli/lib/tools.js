@@ -510,7 +510,10 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_trace_set', 'Traza on/off + filtros en vivo',
       'Controla la traza de una sesión VIVA sin relanzar. on:true enciende METHOD_ENTRY (time-box: enciende, toca algo, apaga), on:false la apaga — clave en apps packeadas/anti-tamper, donde dejar la traza prendida deoptimiza ART y colapsa la app. include/exclude fijan filtros por prefijo de clase ("io.appmetrica.", "io.reactivex.") para cortar ruido y enfocar las clases propias. Al menos uno de on/include/exclude. Fire-and-forget: devuelve lo enviado ({pkg, on?, include, exclude, sent}), no confirma que el agente lo aplicó. Los métodos vistos se leen con inspector_methods_live.',
       { pkg, on: z.boolean().optional().describe('true enciende la traza, false la apaga; ausente no toca el on/off'), include: z.array(z.string()).max(32).optional().describe('prefijos de clase a INCLUIR (p. ej. com.miapp.)'), exclude: z.array(z.string()).max(32).optional().describe('prefijos de clase a EXCLUIR (p. ej. io.appmetrica.)') }, ACT,
-      (a, ctx) => send(ctx, ops.traceSet(a.pkg, { on: a.on, include: a.include, exclude: a.exclude }))),
+      (a, ctx) => {
+        if (ctx.readOnly && (a.on === true || a.include?.length || a.exclude?.length)) throw usage('inspector_trace_set: encender la traza o fijar filtros no está disponible en modo solo lectura (sí puedes apagarla con on:false)');
+        return send(ctx, ops.traceSet(a.pkg, { on: a.on, include: a.include, exclude: a.exclude }));
+      }),
     def('inspector_prefs', 'SharedPreferences de la app',
       'Solo lectura. Sin name lista los XML de shared_prefs/ de la app; con name devuelve {name, values:{clave: valor}} ya parseado (string, número, boolean, o arreglo para sets). Si el archivo no es XML (p. ej. un blob cifrado con nombre .xml, como EncryptedSharedPreferences), devuelve {name, kind:"binario", bytes, hexPreview} (primeros 64 B en hex); léelo entero con inspector_file. Lee el data dir con root (la app debe estar habilitada en el Inspector).',
       { pkg, name: z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/).optional().describe('Archivo de shared_prefs, con o sin .xml') }, RO,
