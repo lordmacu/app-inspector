@@ -79,6 +79,7 @@ export const ops = {
   get: (pkg, target) => line('get', pkg, target),
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),
   methodsLive: (pkg, o = {}) => line('methods-live', pkg, opt('after', o.after), opt('limit', o.limit)),
+  traceSet: (pkg, o = {}) => line('trace-set', pkg, o.on === true && '--on', o.on === false && '--off', opt('include', o.include?.length ? o.include.join(',') : undefined), opt('exclude', o.exclude?.length ? o.exclude.join(',') : undefined)),
   modules: (pkg, o = {}) => line('modules', pkg, opt('pid', pidArg(o.pid)), o.procs && '--procs', o.regions && '--regions', o.all && '--all', opt('from', o.from), opt('to', o.to)),
   // `target` = `0xADDR` o `módulo+0xOFF`; len 1..65536 (el servidor lo valida de nuevo)
   nativeRead: (pkg, target, len, o = {}) => line('native-read', pkg, target, String(len), o.b64 && '--b64', opt('pid', pidArg(o.pid))),
