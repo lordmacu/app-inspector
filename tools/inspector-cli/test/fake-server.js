@@ -102,8 +102,9 @@ export async function startFakeServer(opts = {}) {
           || (cmd === 'launch' && !((t[2] === '0' || t[2] === '1') && (() => {
             const rest = t.slice(3);
             const tls = rest.filter((x) => x === 'nativetls=1').length;
+            const late = rest.filter((x) => x === 'late=1').length;
             const mains = rest.filter((x) => x === '0' || x === '1').length;
-            return tls <= 1 && mains <= 1 && rest.length === tls + mains;
+            return tls <= 1 && mains <= 1 && late <= 1 && rest.length === tls + mains + late;
           })()))
           || (cmd === 'mapping' && !(t.length === 4 && versionOk(t[2]) && Number(t[3]) > 0 && Number(t[3]) <= 200 * 1024 * 1024));
         if (bad) { sock.end('err pedido no válido\n'); return; }

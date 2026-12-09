@@ -59,7 +59,7 @@ const DEREF = z.string().regex(new RegExp(`^${DEREF_SPEC}(?:,${DEREF_SPEC}){0,15
 const TOKEN = z.string().regex(/^\d+:hwbp-\d+\.ndjson$/).describe('token de inspector_native_hwbp_watch');
 const armTool = (a, ctx) => {
   if (ctx.readOnly) throw usage('inspector_launch con captures no está disponible en modo solo lectura');
-  return armAndLaunch((r) => send(ctx, r), a.pkg, { captures: a.captures, resetCaptures: a.resetCaptures, launch: { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, waitSeconds: a.wait === false ? undefined : (a.waitSeconds ?? 30) });
+  return armAndLaunch((r) => send(ctx, r), a.pkg, { captures: a.captures, resetCaptures: a.resetCaptures, launch: { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late }, waitSeconds: a.wait === false ? undefined : (a.waitSeconds ?? 30) });
 };
 // las vistas solo se añaden si la respuesta sigue cabiendo en el tope: compact() descartaría copias originales por culpa de ellas
 // se compacta primero (compact es idempotente) y se anota lo que sobrevivió; sin sitio, quedan las copias sin vistas
@@ -680,11 +680,12 @@ export function toolDefinitions({ readOnly = false } = {}) {
       { pkg, trace: z.boolean().optional(),
         wait: z.boolean().optional().describe('esperar a que la app quede grabando (sesión viva nueva) antes de responder; por defecto false'),
         waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)'), main: z.boolean().optional().describe('incluir el hilo principal (UI) en la traza; por defecto no, para no saturar la app'), nativeTls: z.boolean().optional().describe('captura TLS nativo/BoringSSL de la app; por defecto no, usa inline-hook'),
+        late: z.boolean().optional().describe('adjunta a la app YA abierta y asentada SIN relanzarla (evita el crash del splash en apps anti-tamper, packer tipo SecNeo/DexHelper); automático si se detecta un packer. Abre la app y déjala quieta (p. ej. en el login) ANTES de llamar; con captures no graba el arranque'),
         captures: z.array(z.object({ method: z.string().min(3).max(200), sig: z.string().min(1).max(128).optional(), depth: z.number().int().min(1).max(8).optional(),
           this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), rate: z.number().int().min(1).max(1000).optional() })).min(1).max(16).optional()
           .describe('arma estas capturas (como inspector_capture set) ANTES de relanzar, para capturar el arranque; wait pasa a true por defecto; se para al primer error sin relanzar; no en --read-only. Devuelve {steps:[{method,applied,state,reason}], cleared, launched, launch:{ready,sessionId,pid}}'),
         resetCaptures: z.boolean().optional().describe('con captures: vacía ANTES todas las capturas guardadas (también las de predicado). Solo capturas armadas: nunca borra datos de la app') }, ACT,
-      (a, ctx) => a.captures ? armTool(a, ctx) : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
+      (a, ctx) => a.captures ? armTool(a, ctx) : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
     def('inspector_analyze', 'Analizar la app (instalar + habilitar + lanzar + experto)',
       'Empieza a analizar una app: la relanza con traza (como inspector_launch) y PROVISIONA el subagente `inspector-experto` (lo copia a .claude/agents/ si falta) para que guíe qué herramientas del inspector usar. Con apkPath, ANTES de lanzar lee el paquete del APK (aapt2), lo instala si falta (adb install -r) y lo habilita en el Inspector (requiere root; reintenta el launch si la allowlist se pisa). Da apkPath o pkg. Devuelve {pkg, justInstalled (true solo si se instaló en esta llamada), enabled, started, ready, sessionId, pid, helper, directive}. No corre una batería (aún).',
       { pkg: pkg.optional(), apkPath: z.string().min(1).optional().describe('ruta local al APK; si se pasa, instala si falta y habilita antes de lanzar'),

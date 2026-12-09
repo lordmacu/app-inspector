@@ -901,6 +901,13 @@ test('inspector_launch wait=true espera la sesión nueva; waitSeconds corto da e
   } finally { srv.dyn = undefined; }
 });
 
+test('inspector_launch con late:true emite late=1 (attach al vivo sin relanzar)', async () => {
+  const c = await connect();
+  const r = await c.callTool({ name: 'inspector_launch', arguments: { pkg: PKG, trace: true, late: true } });
+  assert.ok(!r.isError, text(r));
+  assert.equal(srv.lines.at(-1), `launch ${PKG} 1 late=1`);
+});
+
 test('inspector_state arma las líneas de cada acción', async () => {
   const c = await connect();
   const call = (arguments_) => c.callTool({ name: 'inspector_state', arguments: { pkg: PKG, ...arguments_ } });
