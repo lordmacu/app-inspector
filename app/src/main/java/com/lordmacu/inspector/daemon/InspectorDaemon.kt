@@ -78,6 +78,8 @@ class InspectorDaemon(
                     if (webviewDbg) k++
                     val memCapTok = a.getOrNull(k)?.takeIf { it.startsWith("memcap=") }?.also { k++ }
                     val memCap = memCapTok?.removePrefix("memcap=") ?: ""
+                    val late = a.getOrNull(k) == "late=1"   // tras memcap=, antes de cfg= (sincronizado con launchLine/cfgLength)
+                    if (late) k++
                     val cfgTok = a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.also { k++ }
                     val include = a.drop(k)
                     val cfg = cfgTok?.let { decodeCfg(it.removePrefix("cfg=").toIntOrNull(), body) }
@@ -86,7 +88,7 @@ class InspectorDaemon(
                         !AgentOptions.validMemCap(memCap) -> "err bad-memcap"
                         cfgTok != null && cfg == null -> "err bad-cfg"
                         !AgentOptions.validInclude(include) -> "err bad-include"
-                        else -> launch(a[1], a[2] == "1", include, exc, cfg, procs, nativeTls, traceMain, webviewDbg, memCap)
+                        else -> launch(a[1], a[2] == "1", include, exc, cfg, procs, nativeTls, traceMain, webviewDbg, memCap, late)
                     }
                 }
                 a[0] == "stop" && a.size == 2 -> stop(a[1])
@@ -287,7 +289,7 @@ class InspectorDaemon(
      * en su carpeta de root y la borra al terminar: nunca lee ni mueve archivos de las carpetas del Inspector, y entre
      * lanzamientos no queda ninguno en disco (un cfg viejo no puede aplicarse a un `launch` posterior).
      */
-    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null, procs: List<String> = emptyList(), nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = ""): String {
+    private fun launch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String? = null, procs: List<String> = emptyList(), nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = "", late: Boolean = false): String {
         if (!PackageGuard.isValidName(pkg)) return "err bad-package"
         val plan = ProcPlan.plan(pkg, procs, scriptDir).getOrElse { return "err ${it.message}" }
         if (shell.run("pm", "path", pkg).let { it.code != 0 || !it.out.contains("package:") }) return "err not-installed"
@@ -296,7 +298,7 @@ class InspectorDaemon(
         // chequear ABI (una app solo-x86 corre en el AVD; el chequeo de 32 bits es solo del camino físico).
         if (!StealthLaunch.isEmulator(shell)) {
             if (StealthLaunch.is32BitApp(shell, pkg)) return "err abi"  // el agente solo existe para arm64/x86_64
-            return stealthLaunch(pkg, trace, include, exc, cfg, procs, nativeTls, traceMain, webviewDbg, memCap)
+            return stealthLaunch(pkg, trace, include, exc, cfg, procs, nativeTls, traceMain, webviewDbg, memCap, late)
         }
         clearPackageWraps(pkg)  // nada armado por un lanzamiento previo (p. ej. un :remoto que ya no se pidió)
         val agentPath = stageAgent() ?: return "err no-agent-path"
@@ -393,7 +395,7 @@ class InspectorDaemon(
      * en un watcher propio ([watchAndAttachChild]) que espera su pid (puede spawnear mucho después, al dar Play) y
      * reusa la misma secuencia de attach ([attachAgentToPid]). No bloquea el `ok` del principal.
      */
-    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = ""): String {
+    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = "", @Suppress("UNUSED_PARAMETER") late: Boolean = false): String {
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
         val gen = bumpGeneration(pkg)  // invalida watchers de un launch anterior del mismo pkg
         // TEST (anti-tamper SecNeo): adjuntar a un pid YA VIVO (p. ej. app en Login, tras pasar el detector) SIN
@@ -662,13 +664,14 @@ class InspectorDaemon(
         fun cfgLength(line: String): Int? {
             val a = line.trim().split(Regex("\\s+"))
             if (a.firstOrNull() != "launch") return null
-            var k = 3  // mismo orden que handle: exc=, main=1, procs=, nativetls=1, cfg=
+            var k = 3  // mismo orden que handle: exc=, main=1, procs=, nativetls=1, webviewdbg=1, memcap=, late=1, cfg=
             if (a.getOrNull(k)?.startsWith("exc=") == true) k++
             if (a.getOrNull(k) == "main=1") k++
             if (a.getOrNull(k)?.startsWith("procs=") == true) k++
             if (a.getOrNull(k) == "nativetls=1") k++
             if (a.getOrNull(k) == "webviewdbg=1") k++
             if (a.getOrNull(k)?.startsWith("memcap=") == true) k++
+            if (a.getOrNull(k) == "late=1") k++
             return a.getOrNull(k)?.takeIf { it.startsWith("cfg=") }?.removePrefix("cfg=")?.toIntOrNull()
         }
 

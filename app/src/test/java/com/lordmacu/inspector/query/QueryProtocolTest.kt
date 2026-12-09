@@ -22,6 +22,10 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Launch("com.x", true, nativeTls = true), QueryProtocol.parse("launch com.x 1 nativetls=1"))
         assertEquals(null, QueryProtocol.parse("launch com.x 1 nativetls=0"))
         assertEquals(QueryRequest.Launch("com.x", true, traceMain = true, nativeTls = true), QueryProtocol.parse("launch com.x 1 1 nativetls=1"))
+        assertEquals(QueryRequest.Launch("com.x", false, late = true), QueryProtocol.parse("launch com.x 0 late=1"))
+        assertEquals(QueryRequest.Launch("com.x", true, nativeTls = true, late = true), QueryProtocol.parse("launch com.x 1 nativetls=1 late=1"))
+        assertEquals(null, QueryProtocol.parse("launch com.x 1 late=0"))    // solo late=1
+        assertNull(QueryProtocol.parse("launch com.x 1 late=1 bogus=1"))    // sigue rechazando tokens desconocidos
         assertNull(QueryProtocol.parse("sh -c ls"))
         assertNull(QueryProtocol.parse("screen"))
     }

@@ -294,6 +294,10 @@ class DaemonLogicTest {
         assertTrue(DaemonClient.launchLine("com.x", true, emptyList(), 1, webviewDbg = true).split(" ").contains("webviewdbg=1"))
         assertFalse(DaemonClient.launchLine("com.x", true, emptyList(), 1).contains("webviewdbg"))
         assertEquals(7, InspectorDaemon.cfgLength(DaemonClient.launchLine("com.x", true, listOf("p."), 0, cfgBytes = 7, traceMain = true)))
+        // late=1: va tras memcap= y antes de cfg=; cfgLength DEBE saltarlo y seguir hallando cfg= (si no, cfg se pierde en silencio)
+        assertTrue(DaemonClient.launchLine("com.x", false, emptyList(), AgentOptions.DEFAULT_EXC, cfgBytes = 42, nativeTls = true, memCap = "libx.so", late = true).let { Regex("memcap=libx\\.so late=1 cfg=42").containsMatchIn(it) })
+        assertFalse(DaemonClient.launchLine("com.x", true, emptyList(), 1).contains("late="))
+        assertEquals(42, InspectorDaemon.cfgLength(DaemonClient.launchLine("com.x", false, emptyList(), AgentOptions.DEFAULT_EXC, cfgBytes = 42, memCap = "libx.so", late = true)))
     }
 
     @Test fun ctlReadsLocalCfgWithoutFollowingLinks() {
