@@ -42,6 +42,9 @@ class QueryProtocolTest {
         assertEquals(QueryRequest.Classes("com.x", null, "[B", true, 5, 50), QueryProtocol.parse("classes com.x --returns [B --in-app --from 5 --max 50"))
         assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, "android.app.Activity"), QueryProtocol.parse("classes com.x --assignable-to android.app.Activity --in-app"))
         assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, null, null, "retrofit2.http."), QueryProtocol.parse("classes com.x --annotated retrofit2.http. --in-app"))
+        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, null, null, null, true), QueryProtocol.parse("classes com.x --all --in-app"))
+        assertEquals(QueryRequest.Classes("com.x", null, null, true, 0, 200, null, null, null, true), QueryProtocol.parse("classes com.x --all"))  // --all fuerza --in-app
+        assertTrue(QueryProtocol.parse("classes com.x --all --implements a.B") is QueryRequest.Invalid)  // --all es excluyente
         assertTrue(QueryProtocol.parse("classes com.x --annotated Firma --returns [B") is QueryRequest.Invalid)  // excluyentes
         assertTrue(QueryProtocol.parse("classes com.x --assignable-to a.B --implements a.C") is QueryRequest.Invalid)
         assertTrue(QueryProtocol.parse("classes com.x") is QueryRequest.Invalid)                             // ni implements ni returns

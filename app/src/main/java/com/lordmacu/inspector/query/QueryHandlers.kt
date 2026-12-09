@@ -1100,8 +1100,8 @@ open class QueryHandlers(
         is QueryRequest.Classes -> {
             val (repo, sid) = memoryRepo(req.pkg)
             if (req.annotated != null && !req.inApp) throw QueryException("--annotated exige --in-app: recorre las clases del loader de la app")
-            val mode = if (req.implements != null) 0 else if (req.assignableTo != null) 2 else if (req.declares != null) 3 else if (req.annotated != null) 4 else 1
-            val query = req.implements ?: req.assignableTo ?: req.declares ?: req.annotated ?: req.returns!!
+            val mode = if (req.all) 5 else if (req.implements != null) 0 else if (req.assignableTo != null) 2 else if (req.declares != null) 3 else if (req.annotated != null) 4 else 1
+            val query = if (req.all) "" else req.implements ?: req.assignableTo ?: req.declares ?: req.annotated ?: req.returns!!
             val r = mem { repo.classes(mode, query, req.inApp, req.from, req.max) }
             NativeMem.classesJson(sid, r, req.annotated != null)
         }
