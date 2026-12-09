@@ -17,7 +17,7 @@ class DaemonLogicTest {
         "pm" -> ShellResult(0, "package:/data/app/~~x/${argv[2]}-y/base.apk\n")
         "getprop" -> ShellResult(0, if (argv.getOrNull(1) == "ro.boot.qemu") "1\n" else "x86_64\n")  // emulador
         "cmd" -> ShellResult(0, "priority=0\ncom.x/.Main\n")
-        "ls" -> if (argv.lastOrNull() == "/data/local/tmp/insp_attach_running") ShellResult(1, "") else ShellResult(0, "")  // marcador ausente: camino normal
+        "ls" -> ShellResult(0, "")  // dir de libs vacío por defecto (sin packer); los tests goLate lo sobreescriben
         else -> ShellResult(0, "")
     }
 
@@ -30,7 +30,7 @@ class DaemonLogicTest {
     private fun registry() = WrapRegistry(File.createTempFile("wraps", ".txt").also { it.delete() })
 
     private fun daemon(shell: Shell, reg: WrapRegistry, allow: Set<String>) =
-        InspectorDaemon(shell, reg, { allow }, 10213, agentWaitMs = 50, writeFile = { _, _ -> })
+        InspectorDaemon(shell, reg, { allow }, 10213, agentWaitMs = 50, writeFile = { _, _ -> }, settleWaitMs = 2_000, settleMarginMs = 0)
 
 
     /** Una escritura que el kernel rechaza no es "ok" ni deja el original olvidado: perf on reintenta y perf off no borra perf.orig. */
@@ -1181,5 +1181,74 @@ class DaemonLogicTest {
         assertTrue(StealthLaunch.isEmulator(FakeShell { if (it[1] == "ro.boot.qemu") ShellResult(0, "1\n") else ShellResult(0, "") }))
         assertTrue(StealthLaunch.isEmulator(FakeShell { if (it[1] == "ro.hardware") ShellResult(0, "ranchu\n") else ShellResult(0, "") }))
         assertFalse(StealthLaunch.isEmulator(FakeShell { if (it[1] == "ro.hardware") ShellResult(0, "qcom\n") else ShellResult(0, "") }))
+    }
+
+    // ---- goLate: attach al proceso vivo sin relanzar (anti-tamper SecNeo) ----
+
+    /** Shell físico para goLate: pidof siempre [pid] (muere desde la llamada [pidDiesFromCall]); libs con/sin packer; dumpsys con foco de [focus]; socket presente desde la llamada [socketFromCall] a cat. */
+    private fun goLateShell(packer: Boolean = true, focus: String = "com.x", pid: String = "77", socketFromCall: Int = 1, pidDiesFromCall: Int = Int.MAX_VALUE): FakeShell {
+        var catN = 0; var pidN = 0
+        return physical("1", over = {
+            when {
+                it[0] == "pidof" -> ShellResult(0, if (pidN++ >= pidDiesFromCall) "" else "$pid\n")
+                it[0] == "ls" && it.size == 2 && it[1].startsWith("/data/app") ->
+                    ShellResult(0, if (packer) "libc++_shared.so\nlibDexHelper.so\nlibranger-jni.so\n" else "libc++_shared.so\nlibijkplayer.so\n")
+                it[0] == "dumpsys" && it.getOrNull(1) == "activity" -> ShellResult(0, "    mResumedActivity: ActivityRecord{x u0 $focus/.Main t1}")
+                it[0] == "cat" && it[1] == "/proc/net/unix" -> ShellResult(0, if (catN++ >= socketFromCall) "0: 00 @inspector.$pid\n" else "")
+                else -> null
+            }
+        })
+    }
+
+    @Test fun goLateAutoDetectsPackerAndAttachesToLivePidWithoutRelaunch() {
+        val sh = goLateShell(packer = true)
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue("sin force-stop: ${sh.cmds}", sh.cmds.none { it[0] == "am" && it.getOrNull(1) == "force-stop" })
+        assertTrue("sin am start: ${sh.cmds}", sh.cmds.none { it[0] == "am" && it.getOrNull(1) == "start" })
+        assertTrue("attach al pid vivo 77: ${sh.cmds}", sh.cmds.any { it.contains("attach-agent") && it.contains("77") })
+    }
+
+    @Test fun goLateByFlagWithoutPacker() {
+        val sh = goLateShell(packer = false)
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1 late=1", 10213))
+        assertTrue("sin force-stop: ${sh.cmds}", sh.cmds.none { it[0] == "am" && it.getOrNull(1) == "force-stop" })
+        assertTrue("attach al pid vivo: ${sh.cmds}", sh.cmds.any { it.contains("attach-agent") })
+    }
+
+    @Test fun normalPathWhenNoPackerAndNoLateFlag() {
+        val sh = goLateShell(packer = false)   // sin packer, sin late → camino de hoy (regresión protegida)
+        daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213)
+        assertTrue("con force-stop: ${sh.cmds}", sh.cmds.any { it[0] == "am" && it.getOrNull(1) == "force-stop" })
+    }
+
+    @Test fun goLateWaitsForForegroundBeforeAttaching() {
+        var dumpN = 0; var catN = 0
+        val sh = physical("1", over = {
+            when {
+                it[0] == "pidof" -> ShellResult(0, "77\n")
+                it[0] == "ls" && it.size == 2 && it[1].startsWith("/data/app") -> ShellResult(0, "libDexHelper.so\n")
+                it[0] == "dumpsys" && it.getOrNull(1) == "activity" -> ShellResult(0, if (dumpN++ == 0) "  mResumedActivity: u0 com.otra/.X t9" else "  mResumedActivity: u0 com.x/.Main t1")
+                it[0] == "cat" && it[1] == "/proc/net/unix" -> ShellResult(0, if (catN++ >= 1) "0: 00 @inspector.77\n" else "")
+                else -> null
+            }
+        })
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue("esperó el foreground (>=2 dumpsys): $dumpN", dumpN >= 2)
+        assertTrue("adjuntó tras asentar: ${sh.cmds}", sh.cmds.any { it.contains("attach-agent") && it.contains("77") })
+    }
+
+    @Test fun goLateReturnsErrorIfPidDiesBeforeSettling() {
+        val sh = goLateShell(packer = true, pidDiesFromCall = 1)  // vivo al detectar, muere en waitSettled
+        val r = daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213)
+        assertTrue("err por pid muerto: $r", r.startsWith("err"))
+        assertTrue("no relanza (usa el pid vivo): ${sh.cmds}", sh.cmds.none { it[0] == "am" && it.getOrNull(1) == "start" })
+        assertTrue("no attach si murió: ${sh.cmds}", sh.cmds.none { it.contains("attach-agent") })
+    }
+
+    @Test fun goLateSkipsReinjectWhenAgentAlreadyPresent() {
+        val sh = goLateShell(packer = true, socketFromCall = 0)  // socket presente desde el inicio
+        assertEquals("ok 77", daemon(sh, registry(), setOf("com.x")).handle("launch com.x 1", 10213))
+        assertTrue("no re-inyecta: ${sh.cmds}", sh.cmds.none { it.contains("attach-agent") })
+        assertTrue("sin force-stop: ${sh.cmds}", sh.cmds.none { it[0] == "am" && it.getOrNull(1) == "force-stop" })
     }
 }

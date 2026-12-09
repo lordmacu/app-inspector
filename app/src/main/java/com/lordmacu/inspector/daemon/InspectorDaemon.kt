@@ -42,6 +42,9 @@ class InspectorDaemon(
     private val pcapExec: (iface: String, port: Int, hostHex: String, seconds: Int, maxPkts: Int) -> String = { _, _, _, _, _ -> error("pcap no cableado") },
     /** Volcado de región a archivo world-readable en SCRIPT_DIR: devuelve "<rutaDevice> <bytes>". */
     private val pdumpExec: (pid: Int, uid: Int, addr: Long, len: Long) -> String = { _, _, _, _ -> error("pdump no cableado") },
+    /** goLate: presupuesto para que la app asiente (foreground) antes del attach, y margen tras verla asentada; inyectables en tests. */
+    private val settleWaitMs: Long = 25_000,
+    private val settleMarginMs: Long = 1_500,
 ) {
     /** pkg -> generación: cada stealthLaunch/stop la incrementa; un watcher de generación vieja no adjunta. */
     private val generation = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -395,27 +398,14 @@ class InspectorDaemon(
      * en un watcher propio ([watchAndAttachChild]) que espera su pid (puede spawnear mucho después, al dar Play) y
      * reusa la misma secuencia de attach ([attachAgentToPid]). No bloquea el `ok` del principal.
      */
-    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = "", @Suppress("UNUSED_PARAMETER") late: Boolean = false): String {
+    private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = "", late: Boolean = false): String {
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
         val gen = bumpGeneration(pkg)  // invalida watchers de un launch anterior del mismo pkg
-        // TEST (anti-tamper SecNeo): adjuntar a un pid YA VIVO (p. ej. app en Login, tras pasar el detector) SIN
-        // force-stop ni relanzar, para ver si la detección de JVMTI es solo al init. Gate: archivo-bandera.
-        if (shell.run("ls", "/data/local/tmp/insp_attach_running").code == 0) {
-            val pid = pids(pkg).firstOrNull() ?: return "err no-running-pid"
-            val ap = stageAgent() ?: return "err no-agent-path"
-            val ld = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
-            val dataDir = "/data/data/$pkg"
-            // Stagea el cfg (trae `allow intervene` si el permiso está on, p. ej. para native_hook) como en el path
-            // normal: sin esto el late-attach iba con cfg=null y el agente quedaba sin intervenir (siempre read-only).
-            val cfgPath = cfg?.let { "$dataDir/iv_${System.nanoTime()}.cfg" }
-            if (cfgPath != null) {
-                writeFile(cfgPath, cfg)
-                val ctx = shell.run("stat", "-c", "%C", dataDir).out.trim()  // mismo contexto SELinux que el data dir
-                if (ctx.isNotEmpty()) shell.run("chcon", "-h", ctx, cfgPath)
-            }
-            val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg, memCap).encode()
-            return attachAgentToPid(pid, opts, ld, ap, dataDir)
-        }
+        // Anti-tamper (packer tipo SecNeo/DexHelper): adjuntar al proceso YA VIVO y asentado (p. ej. en Login, tras
+        // pasar el detector del splash) SIN force-stop ni relanzar. Se activa por el flag `late` o auto-detectando el
+        // packer en las libs de la app. Apps normales (sin packer y sin flag) siguen el camino de siempre.
+        if (late || StealthLaunch.isAntiTamperApp(libNamesOf(pkg)))
+            return goLate(pkg, gen, trace, include, exc, cfg, nativeTls, traceMain, webviewDbg, memCap)
         if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
         // pids previos de cada hijo (como `previous` del principal): un pid viejo que sobrevive al force-stop no cuenta.
         val childPrevious = procs.associateWith { pids(it).toSet() }
@@ -454,6 +444,62 @@ class InspectorDaemon(
         } finally {
             if (cfgPath != null) shell.run("rm", "-f", cfgPath)
         }
+    }
+
+    /** Nombres de los `.so` del dir de libs de la app (para auto-detectar packers); vacío si no se puede listar. */
+    private fun libNamesOf(pkg: String): List<String> {
+        val dir = StealthLaunch.nativeLibDir(shell, pkg) ?: return emptyList()
+        val r = shell.run("ls", dir)
+        return if (r.code != 0) emptyList() else r.out.split(Regex("\\s+")).map { it.trim() }.filter { it.endsWith(".so") }
+    }
+
+    /**
+     * Camino anti-tamper: adjunta al proceso vivo y asentado SIN force-stop ni bind. Si la app ya corre usa su pid; si
+     * no, la lanza con `am start` (sin force-stop) y espera su pid; en ambos casos [waitSettled] espera a que asiente
+     * antes de inyectar. Si el pid ya trae el agente (reconnect previo) no re-inyecta. No atiende `procs=` (los hijos de
+     * una app con packer no se cubren aquí; caso no pedido).
+     */
+    private fun goLate(pkg: String, gen: Int, trace: Boolean, include: List<String>, exc: Int, cfg: String?, nativeTls: Boolean, traceMain: Boolean, webviewDbg: Boolean, memCap: String): String {
+        val agentPath = stageAgent() ?: return "err no-agent-path"
+        val libDir = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
+        val dataDir = "/data/data/$pkg"
+        val running = pids(pkg)
+        val pid = running.firstOrNull() ?: run {
+            val comp = launcher(pkg) ?: return "err no-launcher"
+            val st = shell.run("am", "start", "-n", comp)  // sin force-stop: no reiniciamos la app
+            if (st.code != 0 || StealthLaunch.amRefused(st.out)) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
+            waitNewPid(pkg, running) ?: return "err agent-timeout"
+        }
+        if (!waitSettled(pkg, pid, gen)) return "err no-settle $pid"
+        if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"  // ya instrumentado (p. ej. reconnect previo)
+        val cfgPath = cfg?.let { "$dataDir/iv_${System.nanoTime()}.cfg" }
+        if (cfgPath != null) {
+            writeFile(cfgPath, cfg)
+            val ctx = shell.run("stat", "-c", "%C", dataDir).out.trim()  // mismo contexto SELinux que el data dir
+            if (ctx.isNotEmpty()) shell.run("chcon", "-h", ctx, cfgPath)
+        }
+        val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg, memCap).encode()
+        return try { attachAgentToPid(pid, opts, libDir, agentPath, dataDir) } finally { if (cfgPath != null) shell.run("rm", "-f", cfgPath) }
+    }
+
+    /**
+     * Espera a que [pkg]/[pid] asiente antes del attach (el agente entra cuando el anti-tamper ya no barre el splash):
+     * cuando el paquete enfocado es [pkg], da un margen ([settleMarginMs]) y adjunta si el pid sigue vivo. Devuelve
+     * false si el pid muere (crash de su propio anti-tamper), si vence [settleWaitMs], o si una generación más nueva
+     * toma el relevo. Al vencer el plazo con el pid vivo adjunta igual (best-effort).
+     */
+    private fun waitSettled(pkg: String, pid: Int, gen: Int): Boolean {
+        val deadline = System.currentTimeMillis() + settleWaitMs
+        while (generation[pkg] == gen) {
+            if (pid !in pids(pkg)) return false  // el proceso murió (p. ej. su propio anti-tamper lo tumbó)
+            if (StealthLaunch.focusedPackage(shell.run("dumpsys", "activity", "activities").out) == pkg) {
+                Thread.sleep(settleMarginMs)     // margen para que el arranque asiente (login, no un splash a medias)
+                return pid in pids(pkg)
+            }
+            if (System.currentTimeMillis() >= deadline) return pid in pids(pkg)  // best-effort al vencer el plazo
+            Thread.sleep(300)
+        }
+        return false  // una generación más nueva tomó el relevo
     }
 
     /**
