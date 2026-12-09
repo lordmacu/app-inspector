@@ -254,6 +254,28 @@ open class QueryHandlers(
             "\"exceptions\":{\"count\":$excCount,\"byClass\":${top(byExc, 10)}}}").toByteArray()
     }
 
+    /** Métodos distintos vistos en la sesión viva (o la última) desde el cursor [after] (rowid), en orden de descubrimiento, hasta [limit]. */
+    open fun methodsLive(pkg: String, after: Long, limit: Int): ByteArray {
+        val (store, info) = resolveSession(service(), pkg, null)
+        return methodsLiveJson(store, info, after, limit)
+    }
+
+    /** Nombres crudos del agente: en apps ofuscadas son los reales. Pagina con next→after. */
+    fun methodsLiveJson(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, after: Long, limit: Int): ByteArray {
+        val rows = store.methodsSince(info.id, after).take(limit)
+        val live = info.endedAt == null
+        val sb = StringBuilder("{\"sessionId\":${info.id},\"live\":$live,\"next\":${rows.lastOrNull()?.first ?: after},\"methods\":[")
+        rows.forEachIndexed { i, (_, m) ->
+            if (i > 0) sb.append(',')
+            sb.append("{\"class\":${Json.quote(m.classSig)},\"name\":${Json.quote(m.name)},\"sig\":${Json.quote(m.sig)}}")
+        }
+        sb.append(']')
+        if (after == 0L && rows.isEmpty() && live)
+            sb.append(",\"hint\":\"Sin métodos aún: lanza con traza (app-launch --late --trace) y toca algo en la app.\"")
+        sb.append('}')
+        return sb.toString().toByteArray()
+    }
+
     /** Apariciones de un objeto (por hash o por el primer retorno de un método) en toda la sesión: las primeras [MAX_FOLLOW]. */
     open fun follow(pkg: String, session: Long?, hash: Int?, method: String?): ByteArray {
         val svc = service()

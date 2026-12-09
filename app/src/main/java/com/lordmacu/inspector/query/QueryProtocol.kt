@@ -18,6 +18,7 @@ sealed interface QueryRequest {
     data class Exceptions(val pkg: String, val session: Long?) : QueryRequest
     data class Summary(val pkg: String, val session: Long?) : QueryRequest
     data class Sessions(val pkg: String) : QueryRequest
+    data class MethodsLive(val pkg: String, val after: Long = 0, val limit: Int = 200) : QueryRequest
     /** Contador de retención de escritura (I3): `maxMs`/`p99Ms`/`over15ms`/`count`. Proceso-global; [pkg] solo valida la línea. */
     data class AnalysisPerf(val pkg: String) : QueryRequest
     /** ¿De dónde salió [text] (ya decodificado)? [session] null = live. */
@@ -407,6 +408,11 @@ object QueryProtocol {
                 dec != null && !METHOD_NAME.matches(dec) -> QueryRequest.Invalid("--declares es un nombre de método exacto (letras, dígitos, _ y $; sin '.', ';' ni <init>)")
                 else -> QueryRequest.Classes(pkg, impl, ret, "--in-app" in o, from, max, asg, dec, ann)
             }
+        }
+        "methods-live" -> opts(p, 2, setOf("--after", "--limit"), emptySet())?.let { o ->
+            val after = num(o["--after"], 0, 0, Int.MAX_VALUE)  // cursor rowid (cabe en Int: ninguna sesión tiene 2e9 métodos)
+            val limit = num(o["--limit"], 200, 1, 500)
+            if (after == null || limit == null) null else QueryRequest.MethodsLive(pkg, after.toLong(), limit)
         }
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
         "heap" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls ->

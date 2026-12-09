@@ -105,6 +105,7 @@ class QueryServer(private val handlers: QueryHandlers, private val ownUid: Int, 
                 is QueryRequest.Launch -> QueryProtocol.ok(handlers.launch(req.pkg, req.trace, req.traceMain, req.nativeTls, req.memCap, req.late))
                 is QueryRequest.Reconnect -> QueryProtocol.ok(handlers.reconnect(req.pkg, req.pid))
                 is QueryRequest.Sessions -> QueryProtocol.ok(handlers.sessions(req.pkg))
+                is QueryRequest.MethodsLive -> QueryProtocol.ok(handlers.methodsLive(req.pkg, req.after, req.limit))
                 is QueryRequest.Prefs -> QueryProtocol.ok(handlers.prefs(req.pkg, req.name))
                 is QueryRequest.ReadFile -> QueryProtocol.ok(handlers.readFile(req.pkg, req.path, req.offset, req.len, req.enc))
                 is QueryRequest.Apps -> QueryProtocol.ok(handlers.apps(ownUid))

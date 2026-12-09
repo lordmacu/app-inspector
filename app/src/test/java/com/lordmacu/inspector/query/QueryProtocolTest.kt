@@ -8,6 +8,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueryProtocolTest {
+    @Test fun parsesMethodsLive() {
+        assertEquals(QueryRequest.MethodsLive("com.x"), QueryProtocol.parse("methods-live com.x"))
+        assertEquals(QueryRequest.MethodsLive("com.x", 5, 50), QueryProtocol.parse("methods-live com.x --after 5 --limit 50"))
+        assertNull(QueryProtocol.parse("methods-live com.x --bogus 1"))  // token desconocido
+        assertNull(QueryProtocol.parse("methods-live com.x --after x")) // --after no numérico
+    }
+
     @Test fun parsesScreenUiMappingLaunch() {
         assertEquals(QueryRequest.Screen("com.x"), QueryProtocol.parse("screen com.x"))
         assertEquals(QueryRequest.Ui("com.x"), QueryProtocol.parse("ui com.x"))

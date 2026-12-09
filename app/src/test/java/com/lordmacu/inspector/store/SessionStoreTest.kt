@@ -96,6 +96,25 @@ class SessionStoreTest {
         assertTrue(s.events(id, 0, 10).isEmpty())
     }
 
+    @Test fun methodsSinceReadsIncrementallyInDiscoveryOrder() {
+        val s = SessionStore(ctx, "com.ms")
+        val id = s.openSession("1.0", 1, 1000)
+        s.appendBatch(id, listOf(
+            AgentMessage.MethodDef(10, "La;", "m1", "()V"),
+            AgentMessage.MethodDef(20, "Lb;", "m2", "(I)V"),
+            AgentMessage.MethodDef(30, "Lc;", "m3", "()Z"),
+        ))
+        val all = s.methodsSince(id, 0)
+        assertEquals(listOf(10L, 20L, 30L), all.map { it.second.key })  // orden de descubrimiento (rowid)
+        val cursor = all[0].first                                        // cursor = rowid de la 1ª
+        assertEquals(listOf(20L, 30L), s.methodsSince(id, cursor).map { it.second.key })  // solo lo nuevo
+        assertTrue(s.methodsSince(id, all.last().first).isEmpty())       // nada nuevo tras la última
+        // otra sesión no se mezcla
+        val id2 = s.openSession("1.0", 2, 2000)
+        s.appendBatch(id2, listOf(AgentMessage.MethodDef(99, "Lz;", "mz", "()V")))
+        assertEquals(listOf(10L, 20L, 30L), s.methodsSince(id, 0).map { it.second.key })
+    }
+
     @Test fun perAppFilesAreSeparate() {
         val a = SessionStore(ctx, "com.a")
         val b = SessionStore(ctx, "com.b")
