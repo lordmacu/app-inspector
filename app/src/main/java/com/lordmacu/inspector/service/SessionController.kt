@@ -61,8 +61,8 @@ class SessionController(
     private val scope: CoroutineScope,
     private val recorder: SessionRecorder,
     private val resolve: suspend (String) -> Pair<String, FilterSet>,
-    /** (pkg, trace, include, exc, archivo de arranque o null). */
-    private val daemonLaunch: (String, Boolean, List<String>, Int, String?, Boolean, Boolean, String) -> Result<Int>,
+    /** (pkg, trace, include, exc, archivo de arranque o null, nativeTls, traceMain, memCap, late). */
+    private val daemonLaunch: (String, Boolean, List<String>, Int, String?, Boolean, Boolean, String, Boolean) -> Result<Int>,
     private val connect: (Int) -> AgentLink,
     /** Si viene, sustituye a [connect] y recibe también el paquete (para verificar el uid del socket). */
     private val connectApp: ((String, Int) -> AgentLink)? = null,
@@ -151,7 +151,7 @@ class SessionController(
     }
 
     /** Una sesión por lanzamiento; relanzar la misma app cierra la anterior. */
-    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "") = start(pkg, traceFromStart, reconnectPid = null, traceMain = traceMain, nativeTls = nativeTls, memCap = memCap)
+    fun launch(pkg: String, traceFromStart: Boolean, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false) = start(pkg, traceFromStart, reconnectPid = null, traceMain = traceMain, nativeTls = nativeTls, memCap = memCap, late = late)
 
     /**
      * Tras reiniciarse el Inspector (su proceso murió con apps grabando): si [pkg] no tiene sesión en este
@@ -174,14 +174,14 @@ class SessionController(
         start(pkg, false, reconnectPid = p)
     }
 
-    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "") {
+    private fun start(pkg: String, trace: Boolean, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false) {
         val job: Job
         synchronized(lock) {
             val gen = (gens[pkg] ?: 0) + 1
             gens[pkg] = gen
             val prev = jobs[pkg]
             _live.update { it + (pkg to LiveSession(pkg, 0, 0, 0, trace, SessionState.STARTING, pid = reconnectPid ?: 0)) }
-            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid, traceMain, nativeTls, memCap) }
+            job = scope.launch(start = CoroutineStart.LAZY) { run(gen, pkg, trace, prev, reconnectPid, traceMain, nativeTls, memCap, late) }
             jobs[pkg] = job
         }
         job.start()
@@ -193,7 +193,7 @@ class SessionController(
         if (pid > 0 && runCatching { probe(pkg, pid) }.getOrDefault(false)) disconnected(gen, pkg, pid, msg) else fail(gen, pkg, msg)
     }
 
-    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "") {
+    private suspend fun run(gen: Int, pkg: String, trace: Boolean, prev: Job?, reconnectPid: Int?, traceMain: Boolean = false, nativeTls: Boolean = false, memCap: String = "", late: Boolean = false) {
         var link: AgentLink? = null
         var pid = reconnectPid ?: 0
         // Un solo emisor por conexión: los HOOKS_ADD (pantallas y luego capturas) salen en el orden en que se encolan.
@@ -262,7 +262,7 @@ class SessionController(
                 cfgSent = cfg != null
                 // Un gancho hw pre-armado necesita perf_event_paranoid bajo antes de que arranque la app.
                 if (cfgSent && nhookCfgs.any { it.hw }) pinPerf().onFailure { notices += "No se pudo bajar perf_event_paranoid para los ganchos nativos hw pre-armados (${it.message})" }
-                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls, traceMain, memCap).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
+                pid = daemonLaunch(pkg, trace, filters.include, excMode(pkg), cfg, nativeTls, traceMain, memCap, late).getOrElse { throw LaunchFailure("daemon: ${it.message}") }
             }
             synchronized(lock) { pids[pkg] = pid }
             val l = try { connectApp?.invoke(pkg, pid) ?: connect(pid) } catch (e: IOException) {
