@@ -19,6 +19,7 @@ sealed interface QueryRequest {
     data class Summary(val pkg: String, val session: Long?) : QueryRequest
     data class Sessions(val pkg: String) : QueryRequest
     data class MethodsLive(val pkg: String, val after: Long = 0, val limit: Int = 200) : QueryRequest
+    data class TraceSet(val pkg: String, val on: Boolean?, val include: List<String> = emptyList(), val exclude: List<String> = emptyList()) : QueryRequest
     /** Contador de retención de escritura (I3): `maxMs`/`p99Ms`/`over15ms`/`count`. Proceso-global; [pkg] solo valida la línea. */
     data class AnalysisPerf(val pkg: String) : QueryRequest
     /** ¿De dónde salió [text] (ya decodificado)? [session] null = live. */
@@ -414,6 +415,16 @@ object QueryProtocol {
             val after = num(o["--after"], 0, 0, Int.MAX_VALUE)  // cursor rowid (cabe en Int: ninguna sesión tiene 2e9 métodos)
             val limit = num(o["--limit"], 200, 1, 500)
             if (after == null || limit == null) null else QueryRequest.MethodsLive(pkg, after.toLong(), limit)
+        }
+        "trace-set" -> opts(p, 2, setOf("--include", "--exclude"), setOf("--on", "--off"))?.let { o ->
+            val on = if ("--on" in o) true else if ("--off" in o) false else null
+            val include = o["--include"]?.split(',')?.filter { it.isNotBlank() }?.take(32) ?: emptyList()
+            val exclude = o["--exclude"]?.split(',')?.filter { it.isNotBlank() }?.take(32) ?: emptyList()
+            when {
+                "--on" in o && "--off" in o -> QueryRequest.Invalid("--on y --off no van juntos")
+                on == null && include.isEmpty() && exclude.isEmpty() -> QueryRequest.Invalid("trace-set necesita al menos --on/--off, o --include/--exclude <prefijos separados por coma>")
+                else -> QueryRequest.TraceSet(pkg, on, include, exclude)
+            }
         }
         "heap-histo" -> opts(p, 2, setOf("--top"), emptySet())?.let { o -> num(o["--top"], 100, 1, 5000)?.let { QueryRequest.HeapHisto(pkg, it) } }
         "heap" -> (if (p.size < 3) null else decodeClass(p[2]))?.let { cls ->

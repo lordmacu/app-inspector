@@ -271,8 +271,22 @@ open class QueryHandlers(
         }
         sb.append(']')
         if (after == 0L && rows.isEmpty() && live)
-            sb.append(",\"hint\":\"Sin métodos aún: lanza con traza (app-launch --late --trace) y toca algo en la app.\"")
+            sb.append(",\"hint\":\"Sin métodos aún: enciende la traza en vivo (trace-set <pkg> --on), toca algo y apágala (trace-set <pkg> --off) antes de leer.\"")
         sb.append('}')
+        return sb.toString().toByteArray()
+    }
+
+    /** Traza en vivo de una sesión: on/off (time-box) y/o filtros include/exclude. Fire-and-forget: devuelve lo enviado. */
+    open fun traceSet(req: QueryRequest.TraceSet): ByteArray {
+        val rpc = service().rpc(req.pkg) ?: throw QueryException("sin conexión con el agente de ${req.pkg}: lánzala de nuevo con app-launch")
+        runBlocking {
+            req.on?.let { if (it) rpc.traceStart() else rpc.traceStop() }
+            if (req.include.isNotEmpty() || req.exclude.isNotEmpty()) rpc.traceFilters(req.include, req.exclude)
+        }
+        val sb = StringBuilder("{\"pkg\":${Json.quote(req.pkg)}")
+        req.on?.let { sb.append(",\"on\":$it") }
+        sb.append(",\"include\":[").append(req.include.joinToString(",") { Json.quote(it) }).append(']')
+        sb.append(",\"exclude\":[").append(req.exclude.joinToString(",") { Json.quote(it) }).append("],\"sent\":true}")
         return sb.toString().toByteArray()
     }
 

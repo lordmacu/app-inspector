@@ -477,4 +477,14 @@ class AgentRpcTest {
         val e = try { f.rpc.stateWatch("La;", "x", "", true); null } catch (e: MemoryException) { e }!!
         assertTrue(e.message!!.startsWith("Relanza la app"))
     }
+
+    @Test fun traceCommandsSendFrames() = runTest {
+        val f = Fake(this)
+        f.rpc.traceStart(); f.rpc.traceStop(); f.rpc.traceFilters(listOf("io.a."), listOf("io.b."))
+        assertEquals(0x81, f.type(0))  // start
+        assertEquals(0x82, f.type(1))  // stop
+        assertEquals(0x83, f.type(2))  // filters
+        assertTrue(f.sent[2].contentEquals(com.lordmacu.inspector.wire.Commands.filters(listOf("io.a."), listOf("io.b."))))
+        f.rpc.onDisconnected()
+    }
 }

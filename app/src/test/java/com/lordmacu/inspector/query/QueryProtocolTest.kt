@@ -15,6 +15,16 @@ class QueryProtocolTest {
         assertNull(QueryProtocol.parse("methods-live com.x --after x")) // --after no numérico
     }
 
+    @Test fun parsesTraceSet() {
+        assertEquals(QueryRequest.TraceSet("com.x", true, emptyList(), emptyList()), QueryProtocol.parse("trace-set com.x --on"))
+        assertEquals(QueryRequest.TraceSet("com.x", false, emptyList(), emptyList()), QueryProtocol.parse("trace-set com.x --off"))
+        assertEquals(QueryRequest.TraceSet("com.x", null, listOf("io.a.", "io.b."), listOf("io.c.")), QueryProtocol.parse("trace-set com.x --include io.a.,io.b. --exclude io.c."))
+        assertEquals(QueryRequest.TraceSet("com.x", true, listOf("io.a."), emptyList()), QueryProtocol.parse("trace-set com.x --on --include io.a."))
+        assertTrue(QueryProtocol.parse("trace-set com.x --on --off") is QueryRequest.Invalid)   // excluyentes
+        assertTrue(QueryProtocol.parse("trace-set com.x") is QueryRequest.Invalid)               // ni on/off ni filtros
+        assertEquals(QueryRequest.TraceSet("com.x", null, listOf("a"), emptyList()), QueryProtocol.parse("trace-set com.x --include a,,"))  // sin prefijos vacíos
+    }
+
     @Test fun parsesScreenUiMappingLaunch() {
         assertEquals(QueryRequest.Screen("com.x"), QueryProtocol.parse("screen com.x"))
         assertEquals(QueryRequest.Ui("com.x"), QueryProtocol.parse("ui com.x"))

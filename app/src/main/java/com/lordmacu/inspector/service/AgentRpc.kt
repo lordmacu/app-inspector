@@ -87,6 +87,11 @@ class AgentRpc(
         try { withContext(io) { send(frame) } } catch (e: CancellationException) { throw e } catch (e: Exception) { throw MemoryException(2, DISCONNECTED) }
     }
 
+    /** Traza en vivo (fire-and-forget; sin caps: start/stop/filters los entiende cualquier agente). */
+    suspend fun traceStart() = doSend(Commands.start())
+    suspend fun traceStop() = doSend(Commands.stop())
+    suspend fun traceFilters(include: List<String>, exclude: List<String>) = doSend(Commands.filters(include, exclude))
+
     private suspend fun <T> call(ms: Long, cmd: (Int) -> ByteArray, body: suspend (next: suspend () -> AgentMessage) -> T): T {
         val id = nextReqId()
         val frame = try { cmd(id) } catch (e: IllegalArgumentException) { throw MemoryException(6, "Pedido inválido: ${e.message}") }
