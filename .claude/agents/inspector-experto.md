@@ -32,7 +32,7 @@ Estado en vivo (lee receta `inspector_help estado-en-vivo`): `inspector_state cu
 
 Red: `inspector_network` (RO): sin args lista; `id` detalle; `pin`/`unpin`; `rule-add/list/clear` guarda req+resp completos.
 
-Archivos/nativo/dex: `inspector_prefs` (RO, SharedPreferences) · `inspector_file` (RO, data dir, ruta sin `..`) · `inspector_modules` (RO, .so) · `inspector_native_read` (RO) · `inspector_native_find {module,after=scannedTo}` (RO) · `inspector_dex_dump {outDir}` (RO, dex descifrado por packer).
+Archivos/nativo/dex: `inspector_prefs` (RO, SharedPreferences) · `inspector_file` (RO, data dir, ruta sin `..`) · `inspector_modules` (RO, .so) · `inspector_native_read` (RO) · `inspector_native_find {module,after=scannedTo}` (RO) (con `pid` leen un proceso hijo/fork; `inspector_modules {procs:true}` lista los pids) · `inspector_dex_dump {outDir}` (RO, dex descifrado por packer).
 
 Intervenir ("Permitir intervenir"; limpia con `inspector_undo_all`): `inspector_breakpoint set|wait|resume|frame|hold` · `inspector_rule value|net` (forzar retorno/arg/respuesta) · `inspector_native_hook set|reconstruct` (función nativa arbitraria; X-Sign nativo con `insn:"sha256"`; HMAC BoringSSL con `pattern HMAC_Init_ex`).
 

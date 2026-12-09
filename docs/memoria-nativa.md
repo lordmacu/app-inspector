@@ -50,6 +50,64 @@ ctl native-read com.example.app1 libprotection.so+0xC795 64
 - El PC baja cada dex con `native-read --b64` de 64 KiB a `<outDir>/dex-<dirección>.dex` (`wx`: no pisa; los existentes van a `skipped`; sin archivo parcial si falla; sha256). Si el archivo ya no empieza por magic o su `file_size` cambió, se borra y sale en `skipped` con `changed:true`. `cdex` se informa sin bajarse (`skipped`, `reason:cdex`). Topes por llamada: 64 dex y 256 MiB (`truncated:true`); el escaneo corta a 512 MiB / 15 s por página y se pagina solo con `nextFrom`.
 - Respuesta: `{files:[{path, address, size, version, checksumOk, sha256, region}], skipped, truncated}`, sin bytes. **Aviso:** un dex puede contener secretos. Limitación: si el packer borra la cabecera tras cargar, no aparece (la ruta por la cookie de ART queda para una fase 2). Requiere agente con `CAP_DEX_SCAN`; con uno anterior: «reinicia la app con el Inspector actual».
 
+## Otro proceso de la app (`--pid`)
+`modules`, `native-read` y `native-find` aceptan `--pid N` (MCP: `pid`) para leer la memoria de **otro proceso de la app**, no el del agente. Caso típico: apps que hacen `fork()` (el hijo de un SDK nativo, `com.example.app3`), donde el hijo no tiene agente vivo. Lo lee `inspectord` (root) vía `/proc/<pid>/maps` y `/proc/<pid>/mem`.
+
+- **Obtener el pid**: `modules <pkg> --procs` (MCP: `inspector_modules {procs:true}`) → `{processes:[{pid, ppid, name, main}]}`; `--procs` y `--pid` son excluyentes.
+- **No requiere sesión**: basta que la app esté habilitada. La respuesta trae `sessionId: null` y `"pid": N`.
+- **Seguridad**: solo procesos con el uid de una app habilitada (`err pid-not-app` si no); chequeo anti reutilización de pid (starttime y uid antes y después de abrir `mem`; `err pid-changed`); pid inexistente → `err no-pid`. Los límites son los mismos del agente (lectura 1..65536 B en una región `r` entera; `native-find` con patrón 1..256 B, 512 MiB, 15 s, max 1..200, `after`/`scannedTo`). Las direcciones se reportan sin la etiqueta del byte alto (TBI/MTE).
+- **Qué no hace**: no hookea ni escribe (solo lectura). Los módulos se derivan de `maps` y solo cuentan los que empiezan por cabecera ELF (`ELF`), igual que `dl_iterate_phdr` (excluye dex/apk/fuentes).
+
+```
+modules <pkg> --procs
+native-find <pkg> <patrón> --pid 26141 --module libc.so
+native-read <pkg> libc.so+0x1000 64 --pid 26141
+```
+
+### Listar regiones
+`modules <pkg> --pid N --regions [--from 0x] [--to 0x] [--all]` (MCP: `inspector_modules {pid, regions:true, all?, from?, to?}`) lista las **regiones de memoria** del proceso (no solo los `.so`), p. ej. el heap anónimo alto (`0x79xx…`/`0x7axx…`) donde viven los datos del engine, para apuntar `native-find`/`native-read` con `--from/--to` exactos. Por defecto solo las escribibles (`w`); `--all` incluye todas. `--regions` exige `--pid` y excluye `--procs`; `--from/--to` solo valen con `--regions`.
+
+Respuesta: `{"pid":N,"regions":[{"address":"0x..","size":n,"perms":"rw-p","label":"[anon:scudo:primary]"}],"truncated":bool,"nextFrom":"0x.."|null}`. Tope 200 regiones por llamada: si `truncated`, repite con `--from <nextFrom>`. El `label` es el de `maps` (ruta o `[anon:…]`); vacío = anónima sin nombre.
+
+```
+modules <pkg> --pid 26141 --regions
+modules <pkg> --pid 26141 --regions --all --from 0x7a00000000 --to 0x7b00000000
+```
+
+## HW breakpoint por pid (`native-hwbp`)
+Pone un breakpoint por hardware (ejecución `x`, o dato `w`/`rw`) en una dirección absoluta de otro proceso de la app, vía root y **sin agente ni sesión**. Un helper nativo abre un `perf_event` sobre todos los hilos del pid y devuelve los registros (`x0..x30`, `sp`, `pc`) de cada hit. **No dispara el anti-tamper tipo ranger**: no hace ptrace ni toca `TracerPid`.
+
+```
+native-hwbp <pkg> <0xADDR> --pid N [--type x|w|rw] [--count n] [--timeout ms] [--len n]
+```
+Salida: `{pid, address, opened, of, errno, samples:[{tid, pc, sp, x:[31]}], hits, timedout, alive}`. `opened:0` no es error: la vía falló y `errno` dice por qué (p. ej. `perf_event_paranoid`); `hwbp-failed` lo reporta el daemon si el helper no arranca.
+
+- **Sacar una clave**: pon el bp en la función KDF/cifrado (base del módulo de `modules --pid` + offset), toma `x0..x7` del hit y lee los punteros de los argumentos con `native-read <pkg> 0xPTR <n> --pid N`.
+- **Límites**: `count` 1..64 hits (de cualquier hilo), `timeout` 1..30000 ms (por defecto 5000; la llamada bloquea hasta entonces), `len` 1/2/4/8 (por defecto 4), `type` x/w/rw (por defecto x). El pid debe ser de la app habilitada (uid de app).
+- **Solo lectura de registros**: no escribe en el proceso; al salir el helper desactiva todos los bps.
+
+### hwbp v2: `--deref` y `--ret`
+`--deref reg:off:len[,…]` (reg `x0..x30`/`sp`/`pc`, off hex con signo, len 1..256) lee `len` bytes en `reg+off` de cada hit y añade al sample `deref:[{at, hex}]` (hex vacío si ilegible). `--ret` añade un sample `ret:true` cuando la función retorna: el `x[]` del sample trae los registros de **retorno** (x0 = valor devuelto), pero el `--deref` usa los registros de la **ENTRADA** guardados, así vuelca el **buffer de salida ya relleno** (p. ej. `SSL_read`/una AES-decrypt: `--deref x1:0:N` = el claro al retornar, largo = x0). Best-effort: perf no detiene el hilo, la memoria puede haber cambiado al leerla.
+
+**Chase (doble-deref):** `reg:off:8@off2:len2` — en `reg+off` hay un **puntero** (8 B); se lee `len2` bytes desde `*ptr+off2`. Resuelve en un tiro lo que antes exigía leer el puntero y luego un `native-read` aparte. Caso típico: una `std::string` larga de libc++ (cabecera `[cap:8][size:8][ptr:8]`) cuyo `x0` apunta a la cabecera → `x0:0x10:8@0:64` vuelca los 64 bytes de datos. El `at` del sample es la dirección final leída (`*ptr+off2`), o `0x0` si el puntero no se pudo leer.
+
+### hwbp persistente (`native-hwbp-watch` / `-poll` / `-stop` / `-resume`)
+```
+native-hwbp-watch <pkg> <0xADDR> --pid N [mismos flags; --timeout hasta 600000] [--follow-threads] [--stop]   # -> {token}
+native-hwbp-poll   <pkg> --token t                                                 # -> {done, samples:[…]} (acumulado)
+native-hwbp-stop   <pkg> --token t                                                 # -> {stopped:true}
+native-hwbp-resume <pkg> --pid N                                                    # -> {resumed:true}
+```
+El helper corre desatendido en el daemon y escribe NDJSON; `poll` lo lee, `stop` lo mata y borra el archivo.
+
+**Freeze-on-hit (`--stop`):** en el primer hit contado el helper hace `SIGSTOP` al proceso entero (`"stopped":true` en la línea `done`) y lo deja congelado para inspeccionar heap/estado estable con `native-read`/`modules`; `native-hwbp-resume --pid N` manda `SIGCONT`. `SIGSTOP` **no es ptrace**: no toca `TracerPid`, así que un anti-tamper tipo *ranger* no lo detecta. Best-effort: perf no detiene el hilo en el instante del hit, el `SIGSTOP` cae µs-ms después — fiable para estado persistente (heap, structs vivos), no para un buffer efímero de stack que se sobrescribe en esos µs.
+
+### Captura de red (`pcap`)
+```
+pcap <pkg> --port n [--host a.b.c.d] [--iface i|any] [--seconds 1..120=20] [--max 1..4000=2000]   # -> {devicePath, packets}
+```
+No filtra por pid (filtra con puerto/host). El MCP `inspector_pcap {…, out}` baja el .pcap al PC (`adb exec-out cat`) y devuelve `{pcFile, packets}`; por CLI crudo (`raw`) el archivo queda en `devicePath`.
+
 ## Qué NO hace (pasos aparte)
 - **No engancha** funciones nativas para capturar valores en runtime — eso es el inline-hook (ver `captura-tls-nativa.md` para el precedente con AES/BoringSSL).
 - **Dato ofuscado en reposo**: `native-read` devuelve lo que hay en memoria tal cual. Si una lib guarda un secreto ofuscado/cifrado (p. ej. la clave de example), verás los bytes ofuscados; para el valor *usable* hay que leer el buffer ya descifrado en runtime (ubicarlo con `native-find` cuando exista) o enganchar la primitiva que lo procesa.

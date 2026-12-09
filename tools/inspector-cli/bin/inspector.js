@@ -4,14 +4,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { safeOutPath, writeNew, ops, launchAndWait, readToFile, dexDump, unavailableOf, withSearchHint, withHeapHint } from '../lib/ops.js';
-import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial } from '../lib/transport.js';
+import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial, pullDeviceFile } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
 import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
 import { provisionHelperAgent } from '../lib/helperagent.js';
 import { pkgOfApk, ensureInstalled, ensureEnabled, launchRetrying } from '../lib/apkinstall.js';
 
 const BOOL = new Set(['trace', 'main', 'on-main', 'on-new', 'human', 'no-verify-peer', 'inherited', 'native-tls', 'initial', 'ci', 'hw', 'pin', 'observe', 'watch', 'full', 'off', 'all', 'list', 'reinstall']);
-const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to']);
+const VALUE = new Set(['serial', 'where', 'on', 'timeout', 'session', 'obj', 'after', 'limit', 'poll', 'sig', 'offset', 'len', 'enc', 'class', 'out', 'view', 'id', 'text', 'key', 'from', 'to', 'port', 'host', 'iface', 'seconds', 'max', 'pid', 'filter', 'chain']);
 const usage = (m) => new InspectorError(m, 2);
 
 function parseArgs(argv) {
@@ -32,7 +32,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|pcap|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--wait [segundos]] / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  pcap <pkg> --port n [--host ip] [--iface i|any] [--seconds s] [--max n] [--out archivo.pcap]: captura de red (root) a un .pcap; con --out lo baja al PC\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const isApk = (x) => /\.apk$/i.test(x ?? '') && existsSync(x);
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls') });
@@ -170,6 +170,38 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
       const file = a.o.out ? safeOutPath(a.o.out, 'screenshot --out') : path.join(os.tmpdir(), `inspector-${pkg}-${Date.now()}.png`);
       await writeNew(file, png);
       const result = { path: file, bytes: png.length, screenW: snap.screenW ?? 0, screenH: snap.screenH ?? 0, ...(snap.note ? { note: snap.note } : {}) };
+      out(hum ? human(result) : JSON.stringify(result));
+      return 0;
+    }
+    if (cmd === 'pcap') {
+      const pkg = a.pos[0];
+      if (!pkg || !a.o.port) throw usage('uso: inspector pcap <pkg> --port n [--host ip] [--iface i] [--seconds s] [--max n] [--out archivo.pcap]');
+      const serial = await resolveSerial(g.serial ?? a.o.serial);
+      if (!a.flags.has('no-verify-peer')) await verifyPeer(serial);
+      const res = await ask(ops.pcap(pkg, { port: a.o.port, host: a.o.host, iface: a.o.iface, seconds: a.o.seconds, maxPkts: a.o.max }), serial);
+      let result = res;
+      if (a.o.out) {  // baja el .pcap del device al PC (como screenshot); sin --out queda en devicePath
+        const bytes = await pullDeviceFile(serial, res.devicePath);
+        const file = safeOutPath(a.o.out, 'pcap --out');
+        await writeNew(file, bytes);
+        result = { pcFile: file, packets: res.packets };
+      }
+      out(hum ? human(result) : JSON.stringify(result));
+      return 0;
+    }
+    if (cmd === 'pdump') {
+      const pkg = a.pos[0];
+      if (!pkg || !a.pos[1] || !a.pos[2] || !a.o.pid) throw usage('uso: inspector pdump <pkg> <0xADDR> <len> --pid N [--out archivo.bin]');
+      const serial = await resolveSerial(g.serial ?? a.o.serial);
+      if (!a.flags.has('no-verify-peer')) await verifyPeer(serial);
+      const res = await ask(ops.pdump(pkg, a.pos[1], Number(a.pos[2]), { pid: a.o.pid }), serial);
+      let result = res;
+      if (a.o.out) {  // baja el .bin del device al PC (como pcap); sin --out queda en devicePath
+        const bytes = await pullDeviceFile(serial, res.devicePath);
+        const file = safeOutPath(a.o.out, 'pdump --out');
+        await writeNew(file, bytes);
+        result = { pcFile: file, bytes: res.bytes };
+      }
       out(hum ? human(result) : JSON.stringify(result));
       return 0;
     }

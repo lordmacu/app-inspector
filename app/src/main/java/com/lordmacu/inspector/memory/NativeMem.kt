@@ -35,6 +35,8 @@ object NativeMem {
         modules.firstOrNull { addr.toULong() >= it.base.toULong() && addr.toULong() - it.base.toULong() < it.size.toULong() }
             ?.let { it to addr - it.base }
 
+    private fun pidJ(pid: Int?) = if (pid == null) "" else "\"pid\":$pid,"
+
     fun hex(a: Long) = "0x" + java.lang.Long.toHexString(a)
 
     fun hexDump(d: ByteArray) = d.joinToString(" ") { "%02x".format(Locale.ROOT, it) }
@@ -47,15 +49,15 @@ object NativeMem {
         return ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
 
-    fun findJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.NativeHits, mods: List<NativeModule>) =
-        "{\"sessionId\":$sessionId,\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"scannedTo\":${if (r.scannedTo != 0L) "\"${hex(r.scannedTo)}\"" else "null"},\"hits\":" + r.hits.joinToString(",", "[", "]") {
+    fun findJson(sessionId: Long?, r: com.lordmacu.inspector.wire.AgentMessage.NativeHits, mods: List<NativeModule>, pid: Int? = null) =
+        "{\"sessionId\":$sessionId,${pidJ(pid)}\"truncated\":${r.truncated},\"scannedBytes\":${r.scanned},\"scannedTo\":${if (r.scannedTo != 0L) "\"${hex(r.scannedTo)}\"" else "null"},\"hits\":" + r.hits.joinToString(",", "[", "]") {
             "{\"module\":${locate(it.address, mods)?.let { m -> Json.quote(m.first.name + "+" + hex(m.second)) } ?: "null"}," +
                 "\"address\":\"${hex(it.address)}\",\"patternOffset\":${it.patOff},\"hex\":\"${hexDump(it.ctx)}\",\"ascii\":${Json.quote(ascii(it.ctx))}}"
         } + "}"
 
     /** native-read --b64: solo la dirección y los bytes en base64 (sin hex ni ascii), para bajar un dex entero. */
-    fun readB64Json(addr: Long, data: ByteArray) =
-        "{\"address\":\"${hex(addr)}\",\"length\":${data.size},\"b64\":\"${java.util.Base64.getEncoder().encodeToString(data)}\"}"
+    fun readB64Json(addr: Long, data: ByteArray, pid: Int? = null) =
+        "{${pidJ(pid)}\"address\":\"${hex(addr)}\",\"length\":${data.size},\"b64\":\"${java.util.Base64.getEncoder().encodeToString(data)}\"}"
 
     /** dex-scan: [nextFrom] = desde donde seguir si [truncated]; flags bit0 checksumOk, bit1 fileBacked; ver 0 = cdex. */
     fun dexJson(sessionId: Long, r: com.lordmacu.inspector.wire.AgentMessage.DexHits) =
@@ -63,8 +65,8 @@ object NativeMem {
             "{\"address\":\"${hex(it.address)}\",\"size\":${it.size},\"version\":${it.ver},\"checksumOk\":${it.flags and 1 != 0},\"fileBacked\":${it.flags and 2 != 0},\"region\":${Json.quote(it.region)}}"
         } + "}"
 
-    fun modulesJson(sessionId: Long, mods: List<NativeModule>) =
-        "{\"sessionId\":$sessionId,\"modules\":" + mods.joinToString(",", "[", "]") {
+    fun modulesJson(sessionId: Long?, mods: List<NativeModule>, pid: Int? = null) =
+        "{\"sessionId\":$sessionId,${pidJ(pid)}\"modules\":" + mods.joinToString(",", "[", "]") {
             "{\"name\":${Json.quote(it.name)},\"base\":\"${hex(it.base)}\",\"size\":${it.size},\"path\":${Json.quote(it.path)}}"
         } + "}"
 
@@ -84,8 +86,8 @@ object NativeMem {
                         "{\"member\":${Json.quote(a.member)},\"kind\":\"${ANN_KINDS.getOrElse(a.kind) { "?" }}\",\"text\":${Json.quote(a.text)}}" }) + "}"
             } + (if (annotated) ",\"note\":${Json.quote(ANN_NOTE)}" else "") + "}"
 
-    fun readJson(sessionId: Long, addr: Long, data: ByteArray, at: Pair<NativeModule, Long>?) =
-        "{\"sessionId\":$sessionId,\"address\":\"${hex(addr)}\",\"length\":${data.size}," +
+    fun readJson(sessionId: Long?, addr: Long, data: ByteArray, at: Pair<NativeModule, Long>?, pid: Int? = null) =
+        "{\"sessionId\":$sessionId,${pidJ(pid)}\"address\":\"${hex(addr)}\",\"length\":${data.size}," +
             "\"module\":${at?.let { Json.quote(it.first.name + "+" + hex(it.second)) } ?: "null"}," +
             "\"hex\":\"${hexDump(data)}\",\"ascii\":${Json.quote(ascii(data))}}"
 

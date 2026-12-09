@@ -483,12 +483,78 @@ open class QueryHandlers(
             "\"data\":${Json.quote(com.lordmacu.inspector.daemon.DataDirReader.encode(bytes, enc))}}").toByteArray()
     }
 
-    private fun daemonErr(e: Throwable): String = when (val m = e.message?.removePrefix("err ")?.trim()) {
+    private fun daemonErr(e: Throwable, pkg: String? = null): String = when (val m = e.message?.removePrefix("err ")?.trim()) {
         "not-enabled" -> "la app no está habilitada en el Inspector"
         "not-installed" -> "la app no está instalada"
         "no-file" -> "no existe ese archivo dentro del data dir (o la ruta sale de él)"
+        "not-app-uid" -> "esa app corre con un uid de sistema: no se lee su memoria por pid"
+        "bad-args" -> "argumentos inválidos para el daemon (pid 1..4194304, dirección hex, largo 1..65536)"
+        "no-pid" -> "ese pid no existe"
+        "pid-not-app" -> "ese pid no es de ${pkg ?: "la app"}"
+        "pid-changed" -> "el proceso cambió mientras se leía; reintenta"
+        "unreadable" -> "rango no legible en ese proceso (fuera de una región legible o la lectura falló)"
+        "bad-pattern" -> "patrón inválido: hex en pares de dígitos (1..256 bytes)"
+        "hwbp-failed" -> "el breakpoint no se pudo poner (perf_event_open falló; ¿perf_event_paranoid?)"
         null -> "el daemon no responde"
-        else -> m
+        else -> if (m.startsWith("no-module")) "módulo no cargado en ese pid: ${m.removePrefix("no-module").trim()} (usa modules --pid para ver la lista)" else m
+    }
+
+    private fun hwbpHex(v: Long) = "\"0x${java.lang.Long.toHexString(v)}\""
+    private fun hwbpSamplesJson(ss: List<com.lordmacu.inspector.daemon.DaemonClient.Companion.HwbpSample>) = ss.joinToString(",", "[", "]") { s ->
+        "{\"tid\":${s.tid},\"pc\":${hwbpHex(s.pc)},\"sp\":${hwbpHex(s.sp)},\"x\":${s.x.joinToString(",", "[", "]") { hwbpHex(it) }}" +
+            (if (s.ret) ",\"ret\":true" else "") +
+            (if (s.deref.isEmpty()) "" else ",\"deref\":" + s.deref.joinToString(",", "[", "]") { "{\"at\":${hwbpHex(it.at)},\"hex\":\"${it.hex}\"}" }) + "}"
+    }
+
+    /** Memoria nativa de otro proceso de la app vía inspectord: sin sesión; la app habilitada la valida el daemon. */
+    private fun pidMemory(req: QueryRequest.MemoryQuery): ByteArray {
+        val d = com.lordmacu.inspector.daemon.DaemonClient()
+        fun <T> Result<T>.ok(pkg: String): T = getOrElse { throw QueryException(daemonErr(it, pkg)) }
+        return when (req) {
+            is QueryRequest.Modules ->
+                if (req.procs) {
+                    val ps = d.pprocs(req.pkg).ok(req.pkg)
+                    val pids = ps.map { it.pid }.toSet()
+                    "{\"processes\":" + ps.joinToString(",", "[", "]") {
+                        "{\"pid\":${it.pid},\"ppid\":${it.ppid},\"name\":${Json.quote(it.name)},\"main\":${it.name == req.pkg && it.ppid !in pids}}"
+                    } + "}"
+                } else if (req.regions) {
+                    val pg = d.pregions(req.pkg, req.pid!!, req.from, req.to, !req.all).ok(req.pkg)
+                    "{\"pid\":${req.pid},\"regions\":" + pg.regions.joinToString(",", "[", "]") {
+                        "{\"address\":\"0x${java.lang.Long.toHexString(it.base)}\",\"size\":${it.size},\"perms\":${Json.quote(it.perms)},\"label\":${Json.quote(it.label)}}"
+                    } + ",\"truncated\":${pg.truncated},\"nextFrom\":${if (pg.truncated) "\"0x${java.lang.Long.toHexString(pg.nextFrom)}\"" else "null"}}"
+                } else NativeMem.modulesJson(null, d.pmaps(req.pkg, req.pid!!).ok(req.pkg), req.pid)
+            is QueryRequest.NativeRead -> {
+                val pid = req.pid!!
+                val mods = if (NativeMem.parseModuleOffset(req.spec) != null) d.pmaps(req.pkg, pid).ok(req.pkg) else emptyList()
+                // sin la etiqueta TBI/MTE del byte alto: así la reporta el daemon y así casa con los módulos
+                val addr = try { NativeMem.resolve(req.spec) { mods } and 0x00FFFFFFFFFFFFFFL } catch (e: IllegalArgumentException) { throw QueryException(e.message ?: "dirección inválida") }
+                val data = d.pread(req.pkg, pid, addr, req.len).ok(req.pkg)
+                if (req.b64) NativeMem.readB64Json(addr, data, pid)
+                else NativeMem.readJson(null, addr, data, NativeMem.locate(addr, mods.ifEmpty { d.pmaps(req.pkg, pid).getOrNull() ?: emptyList() }), pid)
+            }
+            is QueryRequest.NativeFind -> {
+                val pid = req.pid!!
+                val r = d.pfind(req.pkg, pid, NativeMem.parseHex(req.hex)!!, req.max, req.from, req.to, req.after, req.module).ok(req.pkg)
+                NativeMem.findJson(null, r, d.pmaps(req.pkg, pid).getOrNull() ?: emptyList(), pid)
+            }
+            // opened==0 no es error: se devuelve igual (informativo; errno dice por qué) y el llamador decide.
+            is QueryRequest.NativeHwbp ->
+                if (req.watch) "{\"token\":${Json.quote(d.phwbpWatch(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret, req.follow, req.stop, req.filterSpec, req.chainSpec).ok(req.pkg))}}"
+                else {
+                    val r = d.phwbp(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret).ok(req.pkg)
+                    "{\"pid\":${req.pid},\"address\":${hwbpHex(req.addr)},\"opened\":${r.opened},\"of\":${r.of},\"errno\":${r.errno},\"samples\":" +
+                        hwbpSamplesJson(r.samples) + ",\"hits\":${r.hits},\"timedout\":${r.timedout},\"alive\":${r.alive}}"
+                }
+            is QueryRequest.NativeHwbpPoll ->
+                if (req.stop) { d.phwbpStop(req.pkg, req.token).ok(req.pkg); "{\"stopped\":true}" }
+                else d.phwbpPoll(req.pkg, req.token).ok(req.pkg).let { (done, ss) -> "{\"done\":$done,\"samples\":${hwbpSamplesJson(ss)}}" }
+            is QueryRequest.NativeHwbpResume -> { d.phwbpResume(req.pkg, req.pid).ok(req.pkg); "{\"resumed\":true}" }
+            // el archivo lo baja el CLI del PC (adb exec-out cat devicePath)
+            is QueryRequest.Pcap -> d.pcap(req.pkg, req.iface, req.port, req.host, req.seconds, req.max).ok(req.pkg).let { (path, n) -> "{\"devicePath\":${Json.quote(path)},\"packets\":$n}" }
+            is QueryRequest.Pdump -> d.pdump(req.pkg, req.pid, req.addr, req.len).ok(req.pkg).let { (path, n) -> "{\"devicePath\":${Json.quote(path)},\"bytes\":$n}" }
+            else -> throw QueryException("Pedido de memoria inválido")
+        }.toByteArray()
     }
 
     open fun sessions(pkg: String): ByteArray {
@@ -967,7 +1033,16 @@ open class QueryHandlers(
      * Comandos de memoria de la PC. Los handles valen mientras la sesión viva siga conectada a la app. Si la PC cierra el socket
      * a mitad, la consulta sigue hasta su fin (máx. ~65 s; alloc, su ventana + 65 s) reteniendo la ranura y el agente: no hay cancelación.
      */
-    open fun memory(req: QueryRequest.MemoryQuery): ByteArray = when (req) {
+    open fun memory(req: QueryRequest.MemoryQuery): ByteArray = when {
+        req is QueryRequest.Modules && (req.pid != null || req.procs) -> pidMemory(req)
+        req is QueryRequest.NativeRead && req.pid != null -> pidMemory(req)
+        req is QueryRequest.NativeFind && req.pid != null -> pidMemory(req)
+        req is QueryRequest.NativeHwbp || req is QueryRequest.NativeHwbpPoll || req is QueryRequest.NativeHwbpResume || req is QueryRequest.Pcap || req is QueryRequest.Pdump -> pidMemory(req)
+        else -> memoryAgent(req)
+    }
+
+    private fun memoryAgent(req: QueryRequest.MemoryQuery): ByteArray = when (req) {
+        is QueryRequest.NativeHwbp, is QueryRequest.NativeHwbpPoll, is QueryRequest.NativeHwbpResume, is QueryRequest.Pcap, is QueryRequest.Pdump -> throw QueryException("se atiende en pidMemory")  // inalcanzable: memory() lo enruta; satisface la exhaustividad
         is QueryRequest.HeapHisto -> {
             val (repo, sid) = memoryRepo(req.pkg)
             val h = mem { repo.histo(req.top) }

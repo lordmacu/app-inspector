@@ -13,7 +13,7 @@ import { annotateBytes } from './render.js';
 import { withRecompute } from './cryptoops.js';
 import os from 'node:os';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, armAndLaunch, readToFile, dexDump } from './ops.js';
-import { InspectorError, listDevices, query, verifyPeer } from './transport.js';
+import { InspectorError, listDevices, query, verifyPeer, pullDeviceFile } from './transport.js';
 import { prepareDevice } from './prepare.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog, pickSection, sectionTitles } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
@@ -53,6 +53,10 @@ const ACT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false 
 const def = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
 // ctx.ask(r) devuelve el JSON del Inspector o lanza InspectorError (un comando que esta versión no conoce: unavailableOf lo reconoce)
 const send = (ctx, r) => ctx.ask(r);
+// spec = reg:off:len, con chase opcional @off2:len2 (en reg+off hay un puntero; lee len2 bytes desde *ptr+off2)
+const DEREF_SPEC = '(?:x(?:[0-9]|[12][0-9]|30)|sp|pc):-?(?:0x)?[0-9a-fA-F]{1,8}:\\d{1,3}(?:@-?(?:0x)?[0-9a-fA-F]{1,8}:\\d{1,3})?';
+const DEREF = z.string().regex(new RegExp(`^${DEREF_SPEC}(?:,${DEREF_SPEC}){0,15}$`));
+const TOKEN = z.string().regex(/^\d+:hwbp-\d+\.ndjson$/).describe('token de inspector_native_hwbp_watch');
 const armTool = (a, ctx) => {
   if (ctx.readOnly) throw usage('inspector_launch con captures no está disponible en modo solo lectura');
   return armAndLaunch((r) => send(ctx, r), a.pkg, { captures: a.captures, resetCaptures: a.resetCaptures, launch: { trace: a.trace, main: a.main, nativeTls: a.nativeTls }, waitSeconds: a.wait === false ? undefined : (a.waitSeconds ?? 30) });
@@ -510,21 +514,32 @@ export function toolDefinitions({ readOnly = false } = {}) {
         enc: z.enum(['text', 'hex', 'base64']).optional() }, RO,
       (a, ctx) => send(ctx, ops.readFile(a.pkg, a.path, { offset: a.offset, len: chunkLen('inspector_file', a.enc, a.len), enc: a.enc }))),
     def('inspector_modules', 'Módulos nativos cargados',
-      'Lista los módulos nativos (.so) cargados en el proceso: {name, base, size, path}. Solo lectura. Sirve para resolver módulo+offset de inspector_native_read.',
-      { pkg }, RO, (a, ctx) => send(ctx, ops.modules(a.pkg))),
+      'Lista los módulos nativos (.so) cargados en el proceso: {name, base, size, path}. Solo lectura. Sirve para resolver módulo+offset de inspector_native_read. Con pid lista los módulos de otro proceso de la app (p. ej. un fork hijo) vía root, sin agente ni sesión; procs:true lista los procesos de la app ({pid, ppid, name, main}) para obtener ese pid (excluyente con pid). Con pid + regions:true lista las regiones de memoria del proceso {address,size,perms,label} (incl. heap anónimo) para apuntar native_read/native_find con from/to; por defecto solo las escribibles, all:true incluye todas; si truncated, reanuda con from=nextFrom.',
+      { pkg, pid: z.number().int().min(1).max(4194304).optional().describe('Pid de otro proceso de la app (p. ej. un fork hijo); léelo vía root sin agente ni sesión. Obtenlo con inspector_modules procs:true'), procs: z.boolean().optional().describe('Lista los procesos de la app en vez de módulos'),
+        regions: z.boolean().optional().describe('Con pid: lista las regiones de memoria {address,size,perms,label} (incl. heap anónimo) para apuntar native_read/native_find con from/to. Por defecto solo las escribibles'),
+        all: z.boolean().optional().describe('Con regions: incluye todas las regiones, no solo las escribibles'),
+        from: z.string().regex(HEX_ADDR).optional().describe('Con regions: dirección inicial 0xADDR (reanuda con el nextFrom de la respuesta)'),
+        to: z.string().regex(HEX_ADDR).optional().describe('Con regions: dirección final (exclusiva) 0xADDR') }, RO, (a, ctx) => {
+        if (a.pid !== undefined && a.procs) throw usage('pid y procs son excluyentes');
+        if (a.regions && a.procs) throw usage('regions y procs son excluyentes');
+        if (a.regions && a.pid === undefined) throw usage('regions exige pid');
+        if (!a.regions && (a.all || a.from !== undefined || a.to !== undefined)) throw usage('all/from/to solo valen con regions');
+        return send(ctx, ops.modules(a.pkg, { pid: a.pid, procs: a.procs, regions: a.regions, all: a.all, from: a.from, to: a.to }));
+      }),
     def('inspector_native_read', 'Leer memoria nativa',
-      'Lee bytes crudos (solo lectura, 1..4096: hex y ascii deben caber en la respuesta de 24 KB) de la memoria nativa del proceso, por address (0xADDR) o por module + offset (hex, p. ej. "0x1a2c"). Devuelve {address, module, hex, ascii}. El agente solo lee si todo el rango está en una región mapeada legible; si no, error.',
+      'Lee bytes crudos (solo lectura, 1..4096: hex y ascii deben caber en la respuesta de 24 KB) de la memoria nativa del proceso, por address (0xADDR) o por module + offset (hex, p. ej. "0x1a2c"). Devuelve {address, module, hex, ascii}. El agente solo lee si todo el rango está en una región mapeada legible; si no, error. Con pid lee otro proceso de la app (p. ej. un fork hijo) vía root sin necesitar agente ni sesión; inspector_modules procs:true lista los procesos para obtener el pid.',
       {
         pkg, address: z.string().regex(/^0x[0-9a-fA-F]{1,16}$/).optional().describe('Dirección absoluta, p. ej. 0x7f12345000'),
         module: z.string().regex(/^[A-Za-z0-9_.+/-]{1,128}$/).optional().describe('Nombre de archivo del módulo (libfoo.so) o una ruta parcial con "/" para desambiguar dos con el mismo nombre (conscrypt/lib64/libcrypto.so)'),
         offset: z.string().regex(/^0x[0-9a-fA-F]{1,16}$/).optional().describe('Offset hex dentro del módulo'),
         length: z.number().int().min(1).max(4096),
+        pid: z.number().int().min(1).max(4194304).optional().describe('Pid de otro proceso de la app (p. ej. un fork hijo); léelo vía root sin agente ni sesión. Obtenlo con inspector_modules procs:true'),
       }, RO, (a, ctx) => {
         if (a.address ? (a.module || a.offset) : !(a.module && a.offset)) throw usage('indica address, o bien module y offset');
-        return send(ctx, ops.nativeRead(a.pkg, a.address ?? `${a.module}+${a.offset}`, a.length));
+        return send(ctx, ops.nativeRead(a.pkg, a.address ?? `${a.module}+${a.offset}`, a.length, { pid: a.pid }));
       }),
     def('inspector_native_find', 'Buscar bytes/texto en memoria nativa',
-      'Busca un patrón (hex, p. ej. "deadbeef", o texto con text=true) en las regiones legibles de la memoria nativa. Acota con module (nombre del .so; mucho más rápido). Devuelve {truncated, scannedBytes, scannedTo, hits:[{module, address, patternOffset, hex, ascii}]} con ~16 B de contexto. Solo lectura; límites: patrón 1..256 B, 512 MiB escaneados, 15 s, max hits 1..200 (truncated=true si se alcanza alguno). Para seguir tras un truncado (o llegar a memoria anónima alta) repite con after=scannedTo; from/to acotan a un rango 0xADDR (mira modules/maps).',
+      'Busca un patrón (hex, p. ej. "deadbeef", o texto con text=true) en las regiones legibles de la memoria nativa. Acota con module (nombre del .so; mucho más rápido). Devuelve {truncated, scannedBytes, scannedTo, hits:[{module, address, patternOffset, hex, ascii}]} con ~16 B de contexto. Solo lectura; límites: patrón 1..256 B, 512 MiB escaneados, 15 s, max hits 1..200 (truncated=true si se alcanza alguno). Para seguir tras un truncado (o llegar a memoria anónima alta) repite con after=scannedTo; from/to acotan a un rango 0xADDR (mira modules/maps). Con pid busca en otro proceso de la app (p. ej. un fork hijo) vía root sin necesitar agente ni sesión; inspector_modules procs:true lista los procesos para obtener el pid.',
       {
         pkg, pattern: z.string().min(1).max(600).describe('Hex (con o sin 0x) o, con text=true, texto'),
         text: z.boolean().optional().describe('el patrón es texto UTF-8 (máx. 128 caracteres)'),
@@ -533,9 +548,99 @@ export function toolDefinitions({ readOnly = false } = {}) {
         from: z.string().regex(HEX_ADDR).optional().describe('Dirección inicial 0xADDR: escanea solo [from,to)'),
         to: z.string().regex(HEX_ADDR).optional().describe('Dirección final (exclusiva) 0xADDR'),
         after: z.string().regex(HEX_ADDR).optional().describe('Reanuda: pasa el scannedTo de la respuesta anterior'),
+        pid: z.number().int().min(1).max(4194304).optional().describe('Pid de otro proceso de la app (p. ej. un fork hijo); léelo vía root sin agente ni sesión. Obtenlo con inspector_modules procs:true'),
       }, RO, (a, ctx) => {
         if (a.text && encText(a.pattern).length > 300) throw usage('el texto es demasiado largo una vez codificado');
-        return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max, from: a.from, to: a.to, after: a.after }), timeoutMs: 40_000 });
+        return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max, from: a.from, to: a.to, after: a.after, pid: a.pid }), timeoutMs: 40_000 });
+      }),
+    def('inspector_native_hwbp', 'HW breakpoint en otro proceso (sin agente)',
+      'Pone un HW breakpoint (ejecución x, o dato w/rw) en una dirección absoluta de otro proceso de la app vía root, SIN agente ni sesión: no dispara anti-tamper tipo ptrace (no toca TracerPid). Vuelca x0..x30/sp/pc de cada hit (hasta count, o hasta timeoutMs). Devuelve {pid, address, opened, of, errno, samples:[{tid, pc, sp, x:[31], ret?, deref?:[{at, hex}]}], hits, timedout, alive}; opened=0 = no se pudo poner (errno dice por qué). Para sacar claves: bp en la función KDF y lee los punteros de los argumentos (x0..x7) con inspector_native_read pid. Solo lee registros; no escribe. deref (reg:off:len,… p. ej. "x0:0:32,sp:0:16") lee len bytes en reg+off de cada hit (best-effort: perf no detiene el hilo); ret:true añade un sample al RETORNO de la función (x[] = regs de retorno, x0 = valor devuelto) cuyo deref usa los regs de la ENTRADA → vuelca el buffer de SALIDA ya relleno (p. ej. SSL_read/AES-decrypt: deref x1 = el claro al retornar). Bloquea hasta timeoutMs (máx. 30 s); para esperas largas usa inspector_native_hwbp_watch.',
+      {
+        pkg, pid: z.number().int().min(1).max(4194304).describe('Pid de otro proceso de la app (inspector_modules procs:true lo lista)'),
+        address: z.string().regex(HEX_ADDR).describe('Dirección absoluta 0xADDR (módulo base + offset, de inspector_modules)'),
+        type: z.enum(['x', 'w', 'rw']).optional().describe('x = ejecución (por defecto), w = escritura, rw = lectura/escritura'),
+        count: z.number().int().min(1).max(64).optional().describe('Hits a juntar (por defecto 1)'),
+        timeoutMs: z.number().int().min(1).max(30000).optional().describe('Espera máxima en ms (por defecto 5000)'),
+        deref: DEREF.optional().describe('reg:off:len[,…] (reg x0..x30/sp/pc, off hex con signo, len 1..256): vuelca esa memoria en cada hit. Chase: reg:off:8@off2:len2 = en reg+off hay un PUNTERO; lee len2 bytes desde *ptr+off2 (p. ej. std::string larga en x0: "x0:0x10:8@0:64")'),
+        ret: z.boolean().optional().describe('también un sample al retornar la función: x[] trae los registros de RETORNO (x0 = valor devuelto) pero el deref usa los registros de la ENTRADA guardados, así vuelca el buffer de SALIDA ya relleno (p. ej. SSL_read/decrypt: deref x1 = el claro al retornar, largo = x0)'),
+        len: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8)]).optional().describe('Largo vigilado en bytes (por defecto 4; usa 4 para x)'),
+      }, RO, (a, ctx) =>
+        send(ctx, { ...ops.nativeHwbp(a.pkg, a.address, { pid: a.pid, type: a.type, count: a.count, timeoutMs: a.timeoutMs, len: a.len, deref: a.deref, ret: a.ret }), timeoutMs: (a.timeoutMs ?? 5000) + 5000 })),
+    def('inspector_native_hwbp_watch', 'HW breakpoint persistente (watch)',
+      'Como inspector_native_hwbp pero DESATENDIDO: lanza el breakpoint en segundo plano en el daemon (hasta count hits o timeoutMs, máx. 600000 = 10 min) y devuelve enseguida {token}. Consulta los hits con inspector_native_hwbp_poll {pkg, token} y detén/limpia con inspector_native_hwbp_stop. Mismos params deref/ret. followThreads:true re-arma el bp sobre threads que nazcan tras armar (perf es por-tid): imprescindible para crypto que corre en un thread creado al conectar (ECDH del handshake). stop:true CONGELA el proceso (SIGSTOP) en el primer hit contado, para inspeccionar heap/estado estable sin que siga corriendo; reanúdalo con inspector_native_hwbp_resume (SIGCONT). SIGSTOP != ptrace: no toca TracerPid (anti-tamper tipo ranger no lo ve). Best-effort: congela µs-ms tras el hit (perf no detiene el hilo en el instante), bueno para estado persistente, no para un buffer efímero de stack. filter filtra los hits por registro/deref (sirve para hookear funciones calientes y quedarte con el contexto buscado). chain arma un watchpoint en una dirección calculada al pegar el bp base, para hallar QUIÉN escribe un buffer cuya dirección solo se conoce en runtime. Limitación de chain: perf es asíncrono, el watchpoint se arma ms después del hit; no sirve si la escritura ocurre µs después del ancla (cripto inline).',
+      {
+        pkg, pid: z.number().int().min(1).max(4194304).describe('Pid de otro proceso de la app (inspector_modules procs:true lo lista)'),
+        address: z.string().regex(HEX_ADDR).describe('Dirección absoluta 0xADDR (módulo base + offset, de inspector_modules)'),
+        type: z.enum(['x', 'w', 'rw']).optional().describe('x = ejecución (por defecto), w = escritura, rw = lectura/escritura'),
+        count: z.number().int().min(1).max(64).optional().describe('Hits a juntar (por defecto 1)'),
+        timeoutMs: z.number().int().min(1).max(600000).optional().describe('Espera máxima en ms (por defecto 5000)'),
+        deref: DEREF.optional().describe('reg:off:len[,…] (reg x0..x30/sp/pc, off hex con signo, len 1..256): vuelca esa memoria en cada hit. Chase: reg:off:8@off2:len2 = en reg+off hay un PUNTERO; lee len2 bytes desde *ptr+off2 (p. ej. std::string larga en x0: "x0:0x10:8@0:64" vuelca sus 64 bytes de datos en un tiro)'),
+        ret: z.boolean().optional().describe('también un sample al retornar la función: x[] trae los registros de RETORNO (x0 = valor devuelto) pero el deref usa los registros de la ENTRADA guardados, así vuelca el buffer de SALIDA ya relleno (p. ej. SSL_read/decrypt: deref x1 = el claro al retornar, largo = x0)'),
+        followThreads: z.boolean().optional().describe('re-arma el bp sobre tids nuevos cada ~40ms (caza threads que nacen tras armar, p. ej. el del ECDH al conectar)'),
+        stop: z.boolean().optional().describe('congela el proceso (SIGSTOP) en el primer hit contado para inspección estable; reanuda con inspector_native_hwbp_resume. No usa ptrace (no toca TracerPid)'),
+        len: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8)]).optional().describe('Largo vigilado en bytes (por defecto 4; usa 4 para x)'),
+        filter: z.string().optional().describe('src:cmp:hexval[,src:cmp:hexval] (AND). src = x0..x30/sp/pc (registro) o dK (bytes del K-ésimo deref). cmp de registro: eq ne lt le gt ge mask; de deref: pre (prefijo) has (contiene). hexval en hex. Solo cuenta/emite el hit si TODAS pasan (p. ej. x2:eq:20 = len==32; d0:pre:<hex> = el deref0 empieza con esos bytes)'),
+        chain: z.string().optional().describe('reg:off:chase:off2:wtype:wlen:oneshot. Al primer hit base que pasa el filtro calcula target = chase ? *(reg+off)+off2 : reg+off y arma ahí un watchpoint (wtype w|rw|x, wlen 1|2|4|8); sus hits (PC que escribe) salen con "chain":true,"watch":"0x..". oneshot=1 desarma los bp base'),
+      }, RO, (a, ctx) =>
+        send(ctx, { ...ops.nativeHwbpWatch(a.pkg, a.address, { pid: a.pid, type: a.type, count: a.count, timeoutMs: a.timeoutMs, len: a.len, deref: a.deref, ret: a.ret, follow: a.followThreads, stop: a.stop, filter: a.filter, chain: a.chain }), timeoutMs: 20_000 })),
+    def('inspector_native_hwbp_resume', 'Reanudar un proceso congelado (freeze-on-hit)',
+      'Reanuda (SIGCONT) el proceso que inspector_native_hwbp_watch congeló con stop:true. Devuelve {resumed:true}. Úsalo tras leer el heap/estado estable mientras estaba parado.',
+      { pkg, pid: z.number().int().min(1).max(4194304).describe('Pid del proceso congelado') }, RO,
+      (a, ctx) => send(ctx, { ...ops.nativeHwbpResume(a.pkg, { pid: a.pid }), timeoutMs: 20_000 })),
+    def('inspector_native_trace_value', 'Rastrear quién lee/escribe un valor en memoria',
+      'Dataflow: localiza un valor en la memoria nativa de otro proceso (value = bytes hex, o address directa) y arma un watchpoint rw con followThreads encima para capturar QUIÉN lo lee/escribe (el pc de cada sample = el sitio que lo toca). Compone inspector_native_find + inspector_native_hwbp_watch(type:rw) en un tiro; devuelve {address, token, matches}. Luego consulta con inspector_native_hwbp_poll {token} los samples (su pc apunta al consumidor, p. ej. el KDF inline que lee un shared). stop:true congela el proceso en el primer acceso para inspeccionarlo estable (reanuda con inspector_native_hwbp_resume). Con value toma el PRIMER match (matches dice cuántos hubo; acota con module si es ambiguo). Solo lectura. OJO: el watchpoint hay que armarlo ANTES de que el valor se lea; para datos que nacen y se consumen en µs (p. ej. salida de X25519 consumida al instante) puede llegar tarde.',
+      {
+        pkg, pid: z.number().int().min(1).max(4194304).describe('Pid del proceso (inspector_modules procs:true lo lista)'),
+        value: z.string().regex(/^(?:[0-9a-fA-F]{2})+$/).max(256).optional().describe('Bytes a localizar, hex (p. ej. "a869c8b4…"); se busca con native-find'),
+        address: z.string().regex(HEX_ADDR).optional().describe('Dirección absoluta 0xADDR del valor (en vez de buscarlo)'),
+        module: z.string().regex(/^[A-Za-z0-9_.+/-]{1,128}$/).optional().describe('Acota la búsqueda de value a este módulo (basename o ruta parcial)'),
+        len: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8)]).optional().describe('Ancho vigilado en bytes (por defecto 8)'),
+        count: z.number().int().min(1).max(64).optional().describe('Accesos a juntar (por defecto 4)'),
+        timeoutMs: z.number().int().min(1).max(600000).optional().describe('Espera máxima en ms (por defecto 60000)'),
+        stop: z.boolean().optional().describe('congela el proceso (SIGSTOP) en el primer acceso; reanuda con inspector_native_hwbp_resume'),
+      }, RO, async (a, ctx) => {
+        let address = a.address, matches = null;
+        if (!address) {
+          if (!a.value) throw usage('inspector_native_trace_value necesita value o address');
+          const found = await send(ctx, { ...ops.nativeFind(a.pkg, a.value, { pid: a.pid, module: a.module, max: 8 }), timeoutMs: 30_000 });
+          matches = found.hits?.length ?? 0;
+          if (!matches) return { address: null, token: null, matches: 0, note: 'value no encontrado: amplía el rango o revisa que el proceso lo tenga en memoria ahora' };
+          address = found.hits[0].address;
+        }
+        const r = await send(ctx, { ...ops.nativeHwbpWatch(a.pkg, address, { pid: a.pid, type: 'rw', count: a.count ?? 4, timeoutMs: a.timeoutMs ?? 60_000, len: a.len ?? 8, follow: true, stop: a.stop }), timeoutMs: 20_000 });
+        return { address, token: r.token, matches, note: 'consulta los samples con inspector_native_hwbp_poll; el pc de cada uno es quien tocó el valor' };
+      }),
+    def('inspector_native_hwbp_poll', 'Consultar un hwbp persistente',
+      'Lee lo capturado hasta ahora por un inspector_native_hwbp_watch. Devuelve {done, samples:[{tid, pc, sp, x:[31], ret?, deref?}]}; done=true cuando terminó (count hits o timeout). Puede repetirse; samples es acumulado.',
+      { pkg, token: TOKEN }, RO, (a, ctx) => send(ctx, { ...ops.nativeHwbpPoll(a.pkg, a.token), timeoutMs: 20_000 })),
+    def('inspector_native_hwbp_stop', 'Detener un hwbp persistente',
+      'Detiene el breakpoint persistente y borra su archivo en el device. Devuelve {stopped:true}.',
+      { pkg, token: TOKEN }, RO, (a, ctx) => send(ctx, { ...ops.nativeHwbpStop(a.pkg, a.token), timeoutMs: 20_000 })),
+    def('inspector_pcap', 'Captura de red a .pcap',
+      'Captura tráfico de red del dispositivo (root) filtrado por puerto (y host IPv4 opcional) durante seconds (1..120, por defecto 20) o hasta maxPkts (1..4000, por defecto 2000) y baja el .pcap al PC (como inspector_screenshot con el PNG). No filtra por pid: filtra con port/host. out = ruta relativa del PC (no se pisa). Devuelve {pcFile, packets}. Bloquea hasta seconds.',
+      { pkg, port: z.number().int().min(1).max(65535), host: z.string().regex(/^(\d{1,3}\.){3}\d{1,3}$/).optional().describe('IPv4 a.b.c.d'),
+        iface: z.string().regex(/^[A-Za-z0-9_.-]{1,16}$/).optional().describe('interfaz (por defecto any)'),
+        seconds: z.number().int().min(1).max(120).optional(), maxPkts: z.number().int().min(1).max(4000).optional(),
+        out: z.string().min(1).describe('archivo .pcap del PC (relativo al directorio actual)') }, RO,
+      async (a, ctx) => {
+        const file = safeOutPath(a.out, 'inspector_pcap out');
+        const serial = await ctx.getSerial();
+        const r = await send(ctx, { ...ops.pcap(a.pkg, { port: a.port, host: a.host, iface: a.iface, seconds: a.seconds ?? 20, maxPkts: a.maxPkts }), serial, timeoutMs: ((a.seconds ?? 20) + 15) * 1000 });
+        await writeNew(file, await pullDeviceFile(serial, r.devicePath));
+        return { pcFile: file, packets: r.packets };
+      }),
+    def('inspector_native_dump', 'Volcar una región de memoria nativa al PC',
+      'Vuelca length bytes crudos desde address de otro proceso de la app (vía root, sin agente ni sesión) a un archivo del PC y lo baja (como inspector_pcap con el .pcap). Para alimentar emulación/análisis offline de una región grande (un módulo .so mapeado, el stack de un hilo, un heap anónimo) de una sola vez, en vez de muchos inspector_native_read de 64 KiB. Volcado best-effort: si el rango cruza una zona no mapeada, corta ahí (bytes < length). Tope 512 MiB. out = ruta relativa del PC (no se pisa). Devuelve {pcFile, bytes}. Solo lectura; puede tardar en regiones grandes. Apunta la región con inspector_modules (base/size) o regions:true (address/size).',
+      { pkg, pid: z.number().int().min(1).max(4194304).describe('Pid del proceso (inspector_modules procs:true lo lista)'),
+        address: z.string().regex(HEX_ADDR).describe('Dirección absoluta 0xADDR (base del módulo + offset, de inspector_modules)'),
+        length: z.number().int().min(1).max(512 * 1024 * 1024).describe('Bytes a volcar (1..536870912)'),
+        out: z.string().min(1).describe('archivo .bin del PC (relativo al directorio actual)') }, RO,
+      async (a, ctx) => {
+        const file = safeOutPath(a.out, 'inspector_native_dump out');
+        const serial = await ctx.getSerial();
+        const r = await send(ctx, { ...ops.pdump(a.pkg, a.address, a.length, { pid: a.pid }), serial, timeoutMs: 180_000 });
+        await writeNew(file, await pullDeviceFile(serial, r.devicePath));
+        return { pcFile: file, bytes: r.bytes };
       }),
     def('inspector_dex_dump', 'Volcar dex en memoria al PC',
       'Busca en la memoria de la app archivos dex descifrados por un packer (magic dex + cabecera válida; también anónimos/InMemoryDexClassLoader) y baja cada uno a outDir/dex-<dirección>.dex en el PC para abrirlo con jadx. Devuelve {files:[{path, address, size, version, checksumOk, sha256, region}], skipped, truncated} SIN los bytes. No pisa archivos (los existentes van a skipped); si la memoria cambió entre el escaneo y la lectura el archivo se borra (skipped con changed:true); los cdex se informan sin bajarse. Topes por llamada: 64 dex y 256 MiB (truncated:true). list=true solo lista (sin outDir). all=true incluye lo respaldado por archivos del sistema/APK (duplicados del disco, por defecto no). from/to acotan el rango 0xADDR. outDir es relativo al directorio actual. AVISO: un dex puede contener secretos (claves, URLs, tokens). Solo lectura; lento en procesos grandes (corta a 512 MiB / 15 s por página).',

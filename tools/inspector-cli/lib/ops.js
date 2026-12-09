@@ -14,6 +14,7 @@ const req = (pkg) => {
   if (!PKG.test(pkg ?? '')) throw new InspectorError(`paquete no válido: ${pkg ?? '(falta)'}`, 2);
   return pkg;
 };
+const pidArg = (v) => (v === undefined || v === null ? v : String(v));
 const line = (cmd, pkg, ...rest) => ({ line: build(cmd, req(pkg), ...rest) });
 
 // Firma, condición, valor, patrón, cabecera y cuerpo de bp/rule/net-rule: el Inspector los lee con %XX (IV_TOKEN de
@@ -77,9 +78,9 @@ export const ops = {
   uiInput: (pkg, { view, text, key } = {}) => line('ui-input', pkg, opt('view', view), opt('text', text === undefined || text === null ? text : encIv(text)), opt('key', key)),
   get: (pkg, target) => line('get', pkg, target),
   methods: (pkg, cls, o = {}) => line('methods', pkg, cls, o.inherited && '--inherited'),
-  modules: (pkg) => line('modules', pkg),
+  modules: (pkg, o = {}) => line('modules', pkg, opt('pid', pidArg(o.pid)), o.procs && '--procs', o.regions && '--regions', o.all && '--all', opt('from', o.from), opt('to', o.to)),
   // `target` = `0xADDR` o `módulo+0xOFF`; len 1..65536 (el servidor lo valida de nuevo)
-  nativeRead: (pkg, target, len, o = {}) => line('native-read', pkg, target, String(len), o.b64 && '--b64'),
+  nativeRead: (pkg, target, len, o = {}) => line('native-read', pkg, target, String(len), o.b64 && '--b64', opt('pid', pidArg(o.pid))),
   // Dex en memoria (agente: magic + cabecera valida); pagina con from = nextFrom.
   dexScan: (pkg, o = {}) => line('dex-scan', pkg, o.all && '--all', opt('from', o.from), opt('to', o.to), opt('max', o.max)),
   // Lee el trozo [offset, offset+len) de un handle (String/byte[]/char[]/arreglo primitivo); len 1..16384, enc text|hex|base64.
@@ -89,7 +90,17 @@ export const ops = {
     return line('read', pkg, String(handle), opt('offset', offset), opt('len', len), opt('enc', enc));
   },
   // `pattern` ya va como hex, o como texto %XX si text; module opcional (acota el escaneo)
-  nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max), opt('from', o.from), opt('to', o.to), opt('after', o.after)),
+  nativeHwbp: (pkg, address, o = {}) => line('native-hwbp', pkg, address, opt('pid', pidArg(o.pid)), opt('type', o.type), opt('count', o.count), opt('timeout', o.timeoutMs), opt('len', o.len), opt('deref', o.deref), o.ret && '--ret'),
+  nativeHwbpWatch: (pkg, address, o = {}) => line('native-hwbp-watch', pkg, address, opt('pid', pidArg(o.pid)), opt('type', o.type), opt('count', o.count), opt('timeout', o.timeoutMs), opt('len', o.len), opt('deref', o.deref), o.ret && '--ret', o.follow && '--follow-threads', o.stop && '--stop', opt('filter', o.filter), opt('chain', o.chain)),
+  nativeHwbpPoll: (pkg, token) => line('native-hwbp-poll', pkg, opt('token', token)),
+  nativeHwbpStop: (pkg, token) => line('native-hwbp-stop', pkg, opt('token', token)),
+  // Reanuda (SIGCONT) un proceso congelado por --stop (freeze-on-hit).
+  nativeHwbpResume: (pkg, o = {}) => line('native-hwbp-resume', pkg, opt('pid', pidArg(o.pid))),
+  // El .pcap queda en el device (devicePath); el PC lo baja con pullDeviceFile.
+  pcap: (pkg, o = {}) => line('pcap', pkg, opt('port', o.port), opt('host', o.host), opt('iface', o.iface), opt('seconds', o.seconds), opt('max', o.maxPkts)),
+  // El .bin queda en el device (devicePath); el PC lo baja con pullDeviceFile.
+  pdump: (pkg, address, length, o = {}) => line('pdump', pkg, address, String(length), opt('pid', pidArg(o.pid))),
+  nativeFind: (pkg, pattern, o = {}) => line('native-find', pkg, pattern, o.text && '--text', opt('module', o.module), opt('max', o.max), opt('from', o.from), opt('to', o.to), opt('after', o.after), opt('pid', pidArg(o.pid))),
   // Enumera clases cargadas por interfaz (implements) o por retorno JNI (returns); inApp limita al classloader de la app.
   classes: (pkg, o = {}) => line('classes', pkg, opt('implements', o.implements), opt('returns', o.returns), opt('assignable-to', o.assignableTo), opt('declares', o.declares), opt('annotated', o.annotated), o.inApp && '--in-app', opt('from', o.from), opt('max', o.max)),
   // Ganchos nativos: `loc` = patrón hex, `0xADDR` o `+0xOFF`; dump = `x0:32,...`. SET necesita «Permitir intervenir».

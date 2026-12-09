@@ -32,12 +32,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_dex_dump', 'inspector_classes', 'inspector_help'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_dex_dump', 'inspector_classes', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_swipe', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 29 herramientas: 22 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
+test('--read-only lista 37 herramientas: 30 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture e inspector_panel sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 29);
+  assert.equal(tools.length, 37);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -52,7 +52,7 @@ test('Review Focus 2: con --read-only no hay herramientas de acción', async () 
 
 test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 40);
+  assert.equal(tools.length, 48);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -387,7 +387,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 40);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 48);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -400,6 +400,24 @@ test('inspector_native_read arma la línea native-read (módulo+offset o direcci
   assert.equal(bad.isError, true);
   await c.callTool({ name: 'inspector_modules', arguments: { pkg: PKG } });
   assert.equal(srv.lines.at(-1), `modules ${PKG}`);
+  await c.callTool({ name: 'inspector_native_read', arguments: { pkg: PKG, address: '0x7f001000', length: 8, pid: 26141 } });
+  assert.equal(srv.lines.at(-1), `native-read ${PKG} 0x7f001000 8 --pid 26141`);
+  await c.callTool({ name: 'inspector_modules', arguments: { pkg: PKG, pid: 26141 } });
+  assert.equal(srv.lines.at(-1), `modules ${PKG} --pid 26141`);
+  await c.callTool({ name: 'inspector_modules', arguments: { pkg: PKG, procs: true } });
+  assert.equal(srv.lines.at(-1), `modules ${PKG} --procs`);
+  await c.callTool({ name: 'inspector_modules', arguments: { pkg: PKG, pid: 7, regions: true } });
+  assert.equal(srv.lines.at(-1), `modules ${PKG} --pid 7 --regions`);
+  await c.callTool({ name: 'inspector_modules', arguments: { pkg: PKG, pid: 7, regions: true, all: true, from: '0x7a00000000', to: '0x7b00000000' } });
+  assert.equal(srv.lines.at(-1), `modules ${PKG} --pid 7 --regions --all --from 0x7a00000000 --to 0x7b00000000`);
+  const before = srv.lines.length;
+  for (const args of [{ regions: true }, { pid: 5, regions: true, procs: true }, { pid: 5, all: true }, { pid: 5, regions: true, from: '7a' }, { pid: 5, procs: true },{ pid: 0 }, { pid: 4194305 }, { pid: 1.5 }]) {
+    const r = await c.callTool({ name: 'inspector_modules', arguments: { pkg: PKG, ...args } });
+    assert.equal(r.isError, true);
+  }
+  const r2 = await c.callTool({ name: 'inspector_native_read', arguments: { pkg: PKG, address: '0x1000', length: 8, pid: 0 } });
+  assert.equal(r2.isError, true);
+  assert.equal(srv.lines.length, before);
 });
 test('inspector_native_find arma la línea native-find (hex o texto, módulo, max)', async () => {
   const c = await connect({ readOnly: true });
@@ -415,6 +433,94 @@ test('inspector_native_find arma la línea native-find (hex o texto, módulo, ma
     assert.equal(r.isError, true);
   }
   assert.equal(srv.lines.length, before);  // validado en el MCP, no llega al daemon
+  await c.callTool({ name: 'inspector_native_find', arguments: { pkg: PKG, pattern: 'aa', pid: 26141 } });
+  assert.equal(srv.lines.at(-1), `native-find ${PKG} aa --pid 26141`);
+});
+
+test('hwbp v2 (deref/ret), watch/poll/stop y pcap arman sus líneas y validan', async () => {
+  const c = await connect({ readOnly: true });
+  const call = (name, args) => c.callTool({ name, arguments: args });
+  await call('inspector_native_hwbp', { pkg: PKG, pid: 9, address: '0x10', deref: 'x0:0:32,sp:-8:16', ret: true });
+  assert.equal(srv.lines.at(-1), `native-hwbp ${PKG} 0x10 --pid 9 --deref x0:0:32,sp:-8:16 --ret`);
+  await call('inspector_native_hwbp_watch', { pkg: PKG, pid: 9, address: '0x10', timeoutMs: 600000, count: 3 });
+  assert.equal(srv.lines.at(-1), `native-hwbp-watch ${PKG} 0x10 --pid 9 --count 3 --timeout 600000`);
+  await call('inspector_native_hwbp_poll', { pkg: PKG, token: '12:hwbp-3.ndjson' });
+  assert.equal(srv.lines.at(-1), `native-hwbp-poll ${PKG} --token 12:hwbp-3.ndjson`);
+  await call('inspector_native_hwbp_stop', { pkg: PKG, token: '12:hwbp-3.ndjson' });
+  assert.equal(srv.lines.at(-1), `native-hwbp-stop ${PKG} --token 12:hwbp-3.ndjson`);
+  // chase (@off2:len2) + followThreads + stop (freeze-on-hit)
+  await call('inspector_native_hwbp_watch', { pkg: PKG, pid: 9, address: '0x10', deref: 'x0:0x10:8@0:64', followThreads: true, stop: true });
+  assert.equal(srv.lines.at(-1), `native-hwbp-watch ${PKG} 0x10 --pid 9 --deref x0:0x10:8@0:64 --follow-threads --stop`);
+  await call('inspector_native_hwbp_watch', { pkg: PKG, pid: 9, address: '0x10', filter: 'x2:eq:20', chain: 'x0:2e8:0:0:w:8:1' });
+  assert.equal(srv.lines.at(-1), `native-hwbp-watch ${PKG} 0x10 --pid 9 --filter x2:eq:20 --chain x0:2e8:0:0:w:8:1`);
+  await call('inspector_native_hwbp_resume', { pkg: PKG, pid: 9 });
+  assert.equal(srv.lines.at(-1), `native-hwbp-resume ${PKG} --pid 9`);
+  const before = srv.lines.length;
+  for (const [n, a] of [['inspector_native_hwbp', { deref: 'x31:0:4' }], ['inspector_native_hwbp', { deref: 'x0:0' }], ['inspector_native_hwbp', { ret: 'si' }],
+    ['inspector_native_hwbp', { deref: 'x0:0x10:8@0' }], ['inspector_native_hwbp', { deref: 'x0:0x10:8@:8' }],
+    ['inspector_native_hwbp_watch', { timeoutMs: 600001 }], ['inspector_native_hwbp_poll', { token: '../x' }], ['inspector_native_hwbp_stop', { token: 'x' }],
+    ['inspector_pcap', { port: 0, out: 'a.pcap' }], ['inspector_pcap', { port: 80, host: 'a.b', out: 'a.pcap' }], ['inspector_pcap', { port: 80, seconds: 121, out: 'a.pcap' }], ['inspector_pcap', { port: 80 }]]) {
+    const r = await call(n, { pkg: PKG, pid: 9, address: '0x10', token: '1:hwbp-1.ndjson', ...a });
+    assert.equal(r.isError, true, n + JSON.stringify(a));
+  }
+  assert.equal(srv.lines.length, before);
+});
+
+test('inspector_native_dump arma la línea pdump y valida address/length/pid', async () => {
+  const c = await connect({ readOnly: true });
+  srv.replies = { pdump: JSON.stringify({ devicePath: '/data/local/tmp/inspectord/dump-1.bin', bytes: 4096 }) };
+  try {
+    // happy path: manda la línea; el pull por adb no existe en el test, así que la llamada termina en error TRAS mandarla
+    await c.callTool({ name: 'inspector_native_dump', arguments: { pkg: PKG, pid: 9, address: '0x7aea222000', length: 4096, out: 'd.bin' } });
+    assert.equal(srv.lines.at(-1), `pdump ${PKG} 0x7aea222000 4096 --pid 9`);
+    const before = srv.lines.length;
+    for (const bad of [{ address: 'zz' }, { length: 0 }, { length: 512 * 1024 * 1024 + 1 }, { out: undefined }, { pid: undefined }]) {
+      const e = await c.callTool({ name: 'inspector_native_dump', arguments: { pkg: PKG, pid: 9, address: '0x10', length: 16, out: 'd.bin', ...bad } });
+      assert.equal(e.isError, true, JSON.stringify(bad));
+    }
+    assert.equal(srv.lines.length, before, 'un argumento inválido no llega al daemon');
+  } finally { delete srv.replies; }
+});
+
+test('inspector_native_hwbp arma la línea native-hwbp (defaults y flags) y valida address/pid', async () => {
+  const c = await connect({ readOnly: true });
+  await c.callTool({ name: 'inspector_native_hwbp', arguments: { pkg: PKG, pid: 26141, address: '0x7f12340000' } });
+  assert.equal(srv.lines.at(-1), `native-hwbp ${PKG} 0x7f12340000 --pid 26141`);
+  await c.callTool({ name: 'inspector_native_hwbp', arguments: { pkg: PKG, pid: 26141, address: '0x7f12340000', type: 'rw', count: 3, timeoutMs: 8000, len: 8 } });
+  assert.equal(srv.lines.at(-1), `native-hwbp ${PKG} 0x7f12340000 --pid 26141 --type rw --count 3 --timeout 8000 --len 8`);
+  const before = srv.lines.length;
+  for (const bad of [{ address: 'zz' }, { address: '12' }, { pid: 0 }, { type: 'q' }, { count: 65 }, { timeoutMs: 30001 }, { len: 3 }, { pid: undefined }]) {
+    const r = await c.callTool({ name: 'inspector_native_hwbp', arguments: { pkg: PKG, pid: 26141, address: '0x10', ...bad } });
+    assert.equal(r.isError, true, JSON.stringify(bad));
+  }
+  assert.equal(srv.lines.length, before);
+});
+
+test('inspector_native_trace_value compone native-find + native-hwbp-watch(rw,follow)', async () => {
+  const c = await connect({ readOnly: true });
+  const text_ = (r) => r.content[0].text;
+  srv.dyn = (cmd) => {
+    if (cmd === 'native-find') return JSON.stringify({ truncated: false, hits: [{ module: 'libx.so+0x10', address: '0x7b00001000', patternOffset: 0, hex: 'aa', ascii: '.' }, { address: '0x7b00002000' }] });
+    if (cmd === 'native-hwbp-watch') return JSON.stringify({ token: '99:hwbp-7.ndjson' });
+    return undefined;
+  };
+  try {
+    // value -> busca, toma el 1er match, arma watch rw+follow
+    let r = JSON.parse(text_(await c.callTool({ name: 'inspector_native_trace_value', arguments: { pkg: PKG, pid: 9, value: 'a869c8b4', module: 'libx.so' } })));
+    assert.equal(r.address, '0x7b00001000'); assert.equal(r.token, '99:hwbp-7.ndjson'); assert.equal(r.matches, 2);
+    assert.equal(srv.lines.at(-2), `native-find ${PKG} a869c8b4 --module libx.so --max 8 --pid 9`);
+    assert.equal(srv.lines.at(-1), `native-hwbp-watch ${PKG} 0x7b00001000 --pid 9 --type rw --count 4 --timeout 60000 --len 8 --follow-threads`);
+    // address directa -> no busca, arma con stop
+    r = JSON.parse(text_(await c.callTool({ name: 'inspector_native_trace_value', arguments: { pkg: PKG, pid: 9, address: '0x7b00009000', stop: true } })));
+    assert.equal(r.address, '0x7b00009000'); assert.equal(r.matches, null);
+    assert.equal(srv.lines.at(-1), `native-hwbp-watch ${PKG} 0x7b00009000 --pid 9 --type rw --count 4 --timeout 60000 --len 8 --follow-threads --stop`);
+  } finally { srv.dyn = undefined; }
+  const before = srv.lines.length;
+  for (const bad of [{ pid: 9 }, { pid: 9, value: 'zz' }, { pid: 9, value: 'abc' }, { pid: 0, address: '0x10' }, { pid: 9, address: 'nope' }]) {
+    const r = await c.callTool({ name: 'inspector_native_trace_value', arguments: { pkg: PKG, ...bad } });
+    assert.equal(r.isError, true, JSON.stringify(bad));
+  }
+  assert.equal(srv.lines.length, before);
 });
 
 test('inspector_native_hook arma las líneas set/list/clear y valida los argumentos', async () => {

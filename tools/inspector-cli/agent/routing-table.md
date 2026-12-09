@@ -78,6 +78,8 @@ Permiso: **RO** = solo lectura (sin permiso) · **mut** = muta/relanza pero sin 
 | Módulos nativos cargados (.so) | `inspector_modules` | — | memoria-nativa | RO |
 | Leer memoria nativa | `inspector_native_read` | address o module+offset | memoria-nativa | RO |
 | Buscar bytes/texto en memoria nativa | `inspector_native_find` | `module` (acota), `after=scannedTo` | memoria-nativa | RO |
+| Leer memoria de un proceso hijo (fork) | `inspector_native_read` / `inspector_native_find` con `pid`; `inspector_modules {procs:true}` para listarlos, `{pid, regions:true}` para ver sus regiones | `pid`, `regions` | memoria-nativa | RO |
+| Volcar registros en una dirección sin disparar anti-tamper (sacar claves/KDF) | `inspector_native_hwbp` | `pid`, `address`, `type` x/w/rw, `count` | memoria-nativa | RO |
 | Volcar dex descifrado por un packer al PC | `inspector_dex_dump` | `outDir` / `list` / `from`,`to` | memoria-nativa | RO |
 
 ## Intervenir (exige "Permitir intervenir"; limpia con inspector_undo_all)

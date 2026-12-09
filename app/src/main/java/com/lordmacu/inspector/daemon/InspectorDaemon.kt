@@ -28,6 +28,20 @@ class InspectorDaemon(
     private val writePerf: (String) -> Boolean = { v -> runCatching { File(PERF_FILE).writeText(v) }.isSuccess },
     /** Raíz de los data dirs (inyectable en tests). */
     private val dataRoot: String = "/data/data",
+    /** Memoria de otros procesos de la app vía /proc y uid de la app (stat del data dir); inyectables en tests. */
+    private val procMem: ProcMem = ProcMem(RealProcFs),
+    private val appUid: (File) -> Int? = { runCatching { android.system.Os.stat(it.path).st_uid }.getOrNull() },
+    /** HW breakpoint por pid (helper nativo): devuelve el stdout del helper (JSON por líneas). El líder cablea el real. */
+    private val hwbpExec: (pid: Int, addr: Long, type: String, count: Int, timeoutMs: Int, len: Int, derefHex: String, ret: Boolean) -> String = { _, _, _, _, _, _, _, _ -> error("hwbp helper no cableado") },
+    /** hwbp persistente: lanza el helper en modo desatendido y devuelve el token `<childpid>:hwbp-<ts>.ndjson`; poll devuelve el archivo crudo; stop mata y borra. El líder los cablea. */
+    private val hwbpWatchExec: (pid: Int, addr: Long, type: String, count: Int, timeoutMs: Int, len: Int, derefHex: String, ret: Boolean, follow: Boolean, stop: Boolean, filterHex: String, chainHex: String) -> String = { _, _, _, _, _, _, _, _, _, _, _, _ -> error("hwbp helper no cableado") },
+    private val hwbpPollExec: (token: String) -> String = { error("hwbp helper no cableado") },
+    private val hwbpStopExec: (token: String) -> Unit = { error("hwbp helper no cableado") },
+    private val hwbpResumeExec: (pid: Int) -> Unit = { error("hwbp helper no cableado") },
+    /** Captura de red: devuelve "<rutaDevice> <paquetes>". */
+    private val pcapExec: (iface: String, port: Int, hostHex: String, seconds: Int, maxPkts: Int) -> String = { _, _, _, _, _ -> error("pcap no cableado") },
+    /** Volcado de región a archivo world-readable en SCRIPT_DIR: devuelve "<rutaDevice> <bytes>". */
+    private val pdumpExec: (pid: Int, uid: Int, addr: Long, len: Long) -> String = { _, _, _, _ -> error("pdump no cableado") },
 ) {
     /** pkg -> generación: cada stealthLaunch/stop la incrementa; un watcher de generación vieja no adjunta. */
     private val generation = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -87,12 +101,117 @@ class InspectorDaemon(
                     if (off == null || len == null || rel == null) "err bad-args"
                     else DataDirReader.readFile(dir, a[1], rel, off, len).let { "ok ${it.total} ${DataDirReader.encode(it.bytes, "base64")}" }
                 }
+                a[0] == "pprocs" && a.size == 2 -> dataRead(a[1]) { dir -> withAppUid(dir) { procMem.pprocs(it) } }
+                a[0] == "pmaps" && a.size == 3 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { uid -> ProcMem.parsePid(a[2])?.let { procMem.pmaps(it, uid) } ?: "err bad-args" }
+                }
+                // pregions <pkg> <pid> <fromHex> <toHex> <0|1 solo escribibles>
+                a[0] == "pregions" && a.size == 6 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { uid ->
+                        val pid = ProcMem.parsePid(a[2]); val from = ProcMem.parseAddr(a[3]); val to = ProcMem.parseAddr(a[4])
+                        val w = when (a[5]) { "0" -> false; "1" -> true; else -> null }
+                        if (pid == null || from == null || to == null || w == null) "err bad-args" else procMem.pregions(pid, uid, from, to, w)
+                    }
+                }
+                a[0] == "pread" && a.size == 5 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { uid ->
+                        val pid = ProcMem.parsePid(a[2]); val addr = ProcMem.parseAddr(a[3]); val len = a[4].toIntOrNull()
+                        if (pid == null || addr == null || len == null || len !in 1..ProcMem.MAX_READ) "err bad-args" else procMem.pread(pid, uid, addr, len)
+                    }
+                }
+                // phwbp <pkg> <pid> <addrHex> <x|w|rw> <count 1..64> <timeoutMs 1..30000> <len 1|2|4|8> <derefHex|-> <ret 0|1> -> ok <base64(stdout del helper)>
+                a[0] == "phwbp" && a.size == 10 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { uid ->
+                        val h = hwbpArgs(a, 30_000)
+                        if (h == null) "err bad-args"
+                        else procMem.ownerError(h.pid, uid)
+                            ?: "ok " + DataDirReader.encode(hwbpExec(h.pid, h.addr, a[4], h.count, h.tmo, h.len, a[8], h.ret).toByteArray(), "base64")
+                    }
+                }
+                // phwbp-watch <pkg> <pid> <addr> <type> <count> <timeoutMs 1..600000> <len> <derefHex|-> <ret> <follow 0|1> <stop 0|1> [<filterHex|-> <chainHex|->] -> ok <token>
+                // filterHex/chainHex = hex(UTF-8) del spec de filtro / cadena de insp_hwbp ("-" o ausentes = sin filtro/cadena)
+                a[0] == "phwbp-watch" && (a.size == 12 || a.size == 14) -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { uid ->
+                        val h = hwbpArgs(a, 600_000)
+                        val follow = when (a[10]) { "0" -> false; "1" -> true; else -> null }
+                        val stop = when (a[11]) { "0" -> false; "1" -> true; else -> null }
+                        val filterHex = if (a.size == 14) a[12] else "-"
+                        val chainHex = if (a.size == 14) a[13] else "-"
+                        val hexOk = { s: String -> s == "-" || (s.length in 2..1024 && s.length % 2 == 0 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) }
+                        if (h == null || follow == null || stop == null || !hexOk(filterHex) || !hexOk(chainHex)) "err bad-args"
+                        else procMem.ownerError(h.pid, uid) ?: ("ok " + hwbpWatchExec(h.pid, h.addr, a[4], h.count, h.tmo, h.len, a[8], h.ret, follow, stop, filterHex, chainHex))
+                    }
+                }
+                // phwbp-poll <pkg> <token> -> ok <done 0|1> <base64(archivo)>
+                a[0] == "phwbp-poll" && a.size == 3 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { _ ->
+                        if (!HWBP_TOKEN.matches(a[2])) "err bad-args"
+                        else hwbpPollExec(a[2]).let { c -> "ok " + (if (c.lineSequence().any { "\"done\":true" in it }) "1" else "0") + " " + DataDirReader.encode(c.toByteArray(), "base64") }
+                    }
+                }
+                a[0] == "phwbp-stop" && a.size == 3 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { _ -> if (!HWBP_TOKEN.matches(a[2])) "err bad-args" else { hwbpStopExec(a[2]); "ok" } }
+                }
+                // phwbp-resume <pkg> <pid> -> ok  (SIGCONT a un proceso congelado por freeze-on-hit)
+                a[0] == "phwbp-resume" && a.size == 3 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { uid ->
+                        val pid = a[2].toIntOrNull()
+                        if (pid == null || pid < 1) "err bad-args"
+                        else procMem.ownerError(pid, uid) ?: run { hwbpResumeExec(pid); "ok" }
+                    }
+                }
+                // pdump <pkg> <pid> <addrHex> <lenHex 1..512MiB> -> ok <rutaDevice> <bytes>  (volcado best-effort para emulación offline)
+                a[0] == "pdump" && a.size == 5 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { uid ->
+                        val pid = ProcMem.parsePid(a[2]); val addr = ProcMem.parseAddr(a[3]); val len = ProcMem.parseAddr(a[4])
+                        if (pid == null || addr == null || len == null || len < 1 || len > ProcMem.MAX_DUMP) "err bad-args"
+                        else procMem.ownerError(pid, uid) ?: ("ok " + pdumpExec(pid, uid, addr, len))
+                    }
+                }
+                // pcap <pkg> <iface|any> <port> <hostHex|-> <seconds 1..120> <maxPkts 1..4000> -> ok <rutaDevice> <paquetes>
+                a[0] == "pcap" && a.size == 7 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { _ ->
+                        val port = a[3].toIntOrNull(); val sec = a[5].toIntOrNull(); val max = a[6].toIntOrNull()
+                        if (!Regex("[A-Za-z0-9_.-]{1,16}").matches(a[2]) || port !in 1..65535 || !Regex("-|([0-9a-f]{2})+").matches(a[4]) || sec !in 1..120 || max !in 1..4000) "err bad-args"
+                        else "ok " + pcapExec(a[2], port!!, a[4], sec!!, max!!)
+                    }
+                }
+                // pfind <pkg> <pid> <patHex> <max> <fromHex> <toHex> <afterHex> [<moduloHex>]
+                a[0] == "pfind" && a.size in 8..9 -> dataRead(a[1]) { dir ->
+                    withAppUid(dir) { uid ->
+                        val pid = ProcMem.parsePid(a[2]); val max = a[4].toIntOrNull()?.takeIf { it >= 0 }
+                        val from = ProcMem.parseAddr(a[5]); val to = ProcMem.parseAddr(a[6]); val after = ProcMem.parseAddr(a[7])
+                        val mod = a.getOrNull(8)?.let { DataDirReader.hexToString(it) ?: "" }  // "" = hex inválido
+                        val pat = ProcMem.parseHexBytes(a[3])
+                        if (pid == null || max == null || from == null || to == null || after == null || mod == "") "err bad-args"
+                        else if (pat == null || pat.size > 256) "err bad-pattern"
+                        else procMem.pfind(pid, uid, pat, max, from, to, after, mod)
+                    }
+                }
                 a[0] == "status" && a.size == 1 -> "ok " + registry.all().keys.map { it.removePrefix(WrapRegistry.PREFIX) }.sorted().joinToString(",")
                 else -> "err bad-command"
             }
         } catch (e: Exception) {
             "err ${e.javaClass.simpleName}: ${e.message}".replace('\n', ' ')
         }
+    }
+
+    /** uid de la app dueña de [dir]; solo uids de aplicación (nunca root/system: dejarían leer system_server). */
+    private class HwbpArgs(val pid: Int, val addr: Long, val count: Int, val tmo: Int, val len: Int, val ret: Boolean)
+
+    /** Valida `<cmd> <pkg> <pid> <addr> <type> <count> <tmo> <len> <derefHex|-> <ret>` (a[0..9]); null si algo no vale. */
+    private fun hwbpArgs(a: List<String>, maxTmo: Int): HwbpArgs? {
+        val pid = ProcMem.parsePid(a[2]); val addr = ProcMem.parseAddr(a[3])
+        val count = a[5].toIntOrNull(); val tmo = a[6].toIntOrNull(); val len = a[7].toIntOrNull()
+        val ret = when (a[9]) { "0" -> false; "1" -> true; else -> return null }
+        if (pid == null || addr == null || a[4] !in listOf("x", "w", "rw") || count !in 1..64 || tmo !in 1..maxTmo || len !in listOf(1, 2, 4, 8)) return null
+        if (!Regex("-|([0-9a-f]{2}){1,512}").matches(a[8])) return null
+        return HwbpArgs(pid, addr, count!!, tmo!!, len!!, ret)
+    }
+
+    private fun withAppUid(dir: File, f: (Int) -> String): String {
+        val uid = appUid(dir) ?: return "err not-installed"
+        return if (ProcMem.isAppUid(uid)) f(uid) else "err not-app-uid"
     }
 
     /** Lectura solo-lectura del data dir de [pkg] (solo apps habilitadas): [f] recibe el directorio. */
@@ -522,6 +641,7 @@ class InspectorDaemon(
             .out.lines().map { it.trim() }.lastOrNull { it.contains('/') }
 
     companion object {
+        private val HWBP_TOKEN = Regex("[0-9]+:hwbp-[0-9]+[.]ndjson")
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
         const val PERF_FILE = "/proc/sys/kernel/perf_event_paranoid"
@@ -693,6 +813,70 @@ class InspectorDaemon(
             return dst.path
         }
 
+        /** Extrae lib/<abi>/<lib> (un helper nativo) de [TRUSTED_APK] a su carpeta root-only, +x. */
+        private fun extractHelper(lib: String): String {
+            val abi = RealShell.run("getprop", "ro.product.cpu.abi").out.trim()
+            val dst = File(File(TRUSTED_APK).parentFile, lib)
+            val tmp = File(dst.path + ".tmp")
+            java.util.zip.ZipFile(TRUSTED_APK).use { z ->
+                val e = z.getEntry("lib/" + (if (abi.startsWith("arm64")) "arm64-v8a" else "x86_64") + "/" + lib)
+                    ?: error("la copia verificada no trae $lib")
+                z.getInputStream(e).use { i -> tmp.outputStream().use { i.copyTo(it) } }
+            }
+            check(tmp.renameTo(dst)) { "no pude mover $lib" }
+            dst.setReadable(true, false); dst.setExecutable(true, false)
+            return dst.path
+        }
+
+        /** Lanza insp_hwbp. [outfile] "-" = síncrono (stdout); ruta = desatendido (fork). [stop] = freeze-on-hit (SIGSTOP). [bin] null = sin copia verificada. */
+        private fun runHwbp(shell: Shell, bin: String?, pid: Int, addr: Long, type: String, count: Int, tmo: Int, len: Int, derefHex: String, ret: Boolean, follow: Boolean, outfile: String, stop: Boolean, filterHex: String = "-", chainHex: String = "-"): String {
+            if (bin == null) error("helper hwbp no disponible (daemon sin copia verificada)")
+            return shell.run(bin, pid.toString(), java.lang.Long.toHexString(addr), type, count.toString(), tmo.toString(),
+                len.toString(), derefHex, if (ret) "1" else "0", if (follow) "1" else "0", outfile, if (stop) "1" else "0", filterHex, chainHex).out
+        }
+
+        /** Arranca un hwbp desatendido a un archivo en SCRIPT_DIR; devuelve el token <childpid>:<basename>. */
+        private fun runHwbpWatch(shell: Shell, bin: String?, pid: Int, addr: Long, type: String, count: Int, tmo: Int, len: Int, derefHex: String, ret: Boolean, follow: Boolean, stop: Boolean, filterHex: String = "-", chainHex: String = "-"): String {
+            val name = "hwbp-${System.currentTimeMillis()}.ndjson"
+            val out = runHwbp(shell, bin, pid, addr, type, count, tmo, len, derefHex, ret, follow, "$SCRIPT_DIR/$name", stop, filterHex, chainHex)
+            val wpid = Regex("\"watch\":(\\d+)").find(out)?.groupValues?.get(1) ?: error("el watcher no arrancó: ${out.take(120)}")
+            return "$wpid:$name"
+        }
+
+        /** Reanuda (SIGCONT) un proceso congelado por un hwbp-watch con stop=true. */
+        private fun runHwbpResume(shell: Shell, pid: Int) { shell.run("kill", "-CONT", pid.toString()) }
+
+        /** Lee el archivo NDJSON del watch (como root). Token ya validado por el handler. */
+        private fun runHwbpPoll(token: String): String {
+            val f = File("$SCRIPT_DIR/${token.substringAfter(':')}")
+            return if (f.exists()) f.readText() else ""
+        }
+
+        /** Mata el watcher y borra su archivo. Token ya validado por el handler. */
+        private fun runHwbpStop(shell: Shell, token: String) {
+            shell.run("kill", token.substringBefore(':'))
+            File("$SCRIPT_DIR/${token.substringAfter(':')}").delete()
+        }
+
+        /** Vuelca [len] bytes desde [addr] del pid a un .bin world-readable en SCRIPT_DIR; devuelve "<ruta> <bytes>". */
+        private fun runPdump(shell: Shell, procMem: ProcMem, pid: Int, uid: Int, addr: Long, len: Long): String {
+            val path = "$SCRIPT_DIR/dump-${System.currentTimeMillis()}.bin"
+            val res = File(path).outputStream().use { procMem.pdump(pid, uid, addr, len, it) }
+            if (!res.startsWith("ok ")) { File(path).delete(); error(res) }
+            shell.run("chmod", "644", path)  // que el CLI lo baje con `adb exec-out cat`
+            return "$path ${res.substringAfter("ok ")}"
+        }
+
+        /** Captura a un .pcap world-readable en SCRIPT_DIR; devuelve "<ruta> <paquetes>". */
+        private fun runPcap(shell: Shell, bin: String?, iface: String, port: Int, hostHex: String, seconds: Int, maxPkts: Int): String {
+            if (bin == null) error("helper pcap no disponible (daemon sin copia verificada)")
+            val path = "$SCRIPT_DIR/cap-${System.currentTimeMillis()}.pcap"
+            val out = shell.run(bin, iface, port.toString(), hostHex, seconds.toString(), maxPkts.toString(), path).out
+            shell.run("chmod", "644", path)  // que el CLI lo baje con `adb exec-out cat` como shell
+            val n = Regex("packets=(\\d+)").find(out)?.groupValues?.get(1) ?: "0"
+            return "$path $n"
+        }
+
         /** El estado root no puede vivir en un directorio controlado por shell: symlink fuera, dueño root, 0755. */
         private fun secureDir() {
             val d = File(SCRIPT_DIR)
@@ -713,10 +897,20 @@ class InspectorDaemon(
             val uid = base.uid ?: error("no pude leer el uid de $DATA_DIR (¿Inspector instalado?)")
             // Agente de la copia verificada (service.sh nos ejecuta desde TRUSTED_APK); sin ella (arranque manual) usa el instalado.
             val agent = if (System.getenv("CLASSPATH") == TRUSTED_APK) extractAgent() else null
+            val helper = if (System.getenv("CLASSPATH") == TRUSTED_APK) runCatching { extractHelper("libinsp_hwbp.so") }.getOrNull() else null
+            val pcapBin = if (System.getenv("CLASSPATH") == TRUSTED_APK) runCatching { extractHelper("libinsp_pcap.so") }.getOrNull() else null
             // Si el Inspector se desinstaló/reinstaló/cambió de uid, cerrar: service.sh re-verifica y relanza.
             val trust = { if (!TrustSnapshot.read(RealShell).stillTrusted(base)) { System.err.println("Inspector cambió: cierro para re-verificar"); exitProcess(3) } }
             val allow = { readAllowlist(java.nio.file.Paths.get("$DATA_DIR/files/enabled-apps.txt")) }
-            val d = InspectorDaemon(RealShell, registry, allow, uid, verifiedAgent = agent)
+            val procMem = ProcMem(RealProcFs)
+            val d = InspectorDaemon(RealShell, registry, allow, uid, verifiedAgent = agent, procMem = procMem,
+                hwbpExec = { pid, addr, type, count, tmo, len, derefHex, ret -> runHwbp(RealShell, helper, pid, addr, type, count, tmo, len, derefHex, ret, false, "-", false) },
+                hwbpWatchExec = { pid, addr, type, count, tmo, len, derefHex, ret, follow, stop, filterHex, chainHex -> runHwbpWatch(RealShell, helper, pid, addr, type, count, tmo, len, derefHex, ret, follow, stop, filterHex, chainHex) },
+                hwbpPollExec = { token -> runHwbpPoll(token) },
+                hwbpStopExec = { token -> runHwbpStop(RealShell, token) },
+                hwbpResumeExec = { pid -> runHwbpResume(RealShell, pid) },
+                pcapExec = { iface, port, hostHex, seconds, maxPkts -> runPcap(RealShell, pcapBin, iface, port, hostHex, seconds, maxPkts) },
+                pdumpExec = { pid, uid2, addr, len -> runPdump(RealShell, procMem, pid, uid2, addr, len) })
             // --hw (perf_event_open) baja paranoid bajo demanda (`perf on`); al salir se restaura, y si el daemon muere sin salir (SIGTERM/SIGKILL) lo restaura el siguiente con recoverPerf.
             d.recoverPerf()  // lo que dejó bajado un daemon anterior muerto con SIGTERM/SIGKILL
             Runtime.getRuntime().addShutdownHook(Thread { d.restorePerf() })

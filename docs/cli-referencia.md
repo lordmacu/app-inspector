@@ -533,9 +533,18 @@ tools\ctl.ps1 mem 4242 --steps /data/local/tmp/pasos.txt
 Leer y buscar en la memoria de cualquier `.so` del proceso (solo lectura). Detalle y ejemplos en [`memoria-nativa.md`](memoria-nativa.md).
 
 ```
-modules <pkg>                                              # .so cargados: name, base, size, path
-native-read <pkg> <módulo+0xOFF | 0xADDR> <len>            # leer bytes (len 1..65536)
-native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC (= scannedTo previo)]   # buscar hex/texto (1..256 B)
+modules <pkg> --pid N --regions [--all] [--from 0xA] [--to 0xB]   # regiones de memoria {address,size,perms,label} de otro proceso (solo escribibles salvo --all; tope 200, sigue con --from nextFrom)
+modules <pkg> [--pid N | --procs]                          # .so cargados: name, base, size, path; --pid = otro proceso de la app; --procs = lista procesos {pid, ppid, name, main}
+native-read <pkg> <módulo+0xOFF | 0xADDR> <len> [--pid N]  # leer bytes (len 1..65536); --pid: otro proceso de la app (vía root, sin agente ni sesión)
+native-find <pkg> <patrón> [--text] [--module <lib.so>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC (= scannedTo previo)] [--pid N]   # buscar hex/texto (1..256 B)
+native-hwbp <pkg> <0xADDR> --pid N [--type x|w|rw] [--count 1..64] [--timeout 1..30000] [--len 1|2|4|8]   # HW bp agentless por pid; vuelca registros por hit
+native-hwbp ... [--deref reg:off:len,…] [--ret]            # v2: vuelca memoria por hit / sample al retorno (deref usa regs de ENTRADA → vuelca el buffer de salida)
+#   chase: --deref reg:off:8@off2:len2  = en reg+off hay un PUNTERO; vuelca len2 bytes desde *ptr+off2 (std::string larga en x0: x0:0x10:8@0:64)
+native-hwbp-watch <pkg> <0xADDR> --pid N [flags] [--follow-threads] [--stop]   # persistente (timeout hasta 600000) -> {token}; --stop = congela (SIGSTOP) en el 1er hit
+native-hwbp-poll <pkg> --token t                            # -> {done, samples}
+native-hwbp-stop <pkg> --token t                            # -> {stopped:true}
+native-hwbp-resume <pkg> --pid N                            # reanuda (SIGCONT) un proceso congelado por --stop -> {resumed:true}
+pcap <pkg> --port n [--host ip] [--iface i] [--seconds 1..120] [--max 1..4000]   # captura de red -> {devicePath, packets}
 dex-scan <pkg> [--all] [--from 0xA] [--to 0xB] [--max n]  # dex en memoria (magic + cabecera válida); pagina con nextFrom
 native-read <pkg> <0xADDR> <len> --b64                      # solo {address,length,b64} (sin hex/ascii)
 inspector dex-dump <pkg> --out <dir> [--list] [--all] [--from 0xA] [--to 0xB]   # (CLI de Node) baja cada dex a <dir>/dex-<addr>.dex; sin bytes en la salida

@@ -36,6 +36,19 @@ export async function runAdb(args) {
 }
 
 
+/** Baja un archivo world-readable del device como bytes (`adb exec-out cat`; sin su). */
+export async function pullDeviceFile(serial, devicePath) {
+  const adb = await adbPath();
+  const args = ['-s', serial, 'exec-out', 'cat', devicePath];
+  const [file, argv] = adb.endsWith('.js') ? [process.execPath, [adb, ...args]] : [adb, args];
+  return new Promise((resolve, reject) => {
+    execFile(file, argv, { timeout: 60_000, windowsHide: true, encoding: 'buffer', maxBuffer: 64 << 20 }, (err, stdout, stderr) => {
+      if (err) reject(new InspectorError(`no se pudo bajar ${devicePath} (${(stderr?.toString() || err.message).trim()})`, 3));
+      else resolve(stdout);
+    });
+  });
+}
+
 /** Dispositivos de `adb devices -l`: serial, estado (device/unauthorized/offline…), modelo y tipo. */
 export async function listDevices() {
   const out = await runAdb(['devices', '-l']);

@@ -53,13 +53,24 @@ sealed interface QueryRequest {
     /** Lee el trozo [offset, offset+len) de un handle (String/byte[]/char[]/arreglo primitivo); [enc] = cómo rendirlo (text|hex|base64, null = por tipo). */
     data class ReadHandle(val pkg: String, val handle: Long, val offset: Long, val len: Int, val enc: String?) : MemoryQuery
     /** Módulos nativos cargados. */
-    data class Modules(val pkg: String) : MemoryQuery
+    data class Modules(val pkg: String, val pid: Int? = null, val procs: Boolean = false, val regions: Boolean = false, val all: Boolean = false, val from: Long = 0, val to: Long = 0) : MemoryQuery
     /** [spec] = `0xADDR` o `módulo+0xOFF`; [len] en 1..65536; [b64] = respuesta solo `{address,length,b64}`. */
-    data class NativeRead(val pkg: String, val spec: String, val len: Int, val b64: Boolean = false) : MemoryQuery
+    data class NativeRead(val pkg: String, val spec: String, val len: Int, val b64: Boolean = false, val pid: Int? = null) : MemoryQuery
+    /** HW breakpoint agentless en [addr] (absoluta) de [pid]: [type] x|w|rw, [count] 1..64, [timeoutMs] 1..30000, [len] 1|2|4|8. */
+    data class NativeHwbp(val pkg: String, val pid: Int, val addr: Long, val type: String, val count: Int, val timeoutMs: Int, val len: Int,
+                          val derefSpec: String? = null, val ret: Boolean = false, val watch: Boolean = false, val follow: Boolean = false, val stop: Boolean = false,
+                          val filterSpec: String? = null, val chainSpec: String? = null) : MemoryQuery
+    /** Consulta ([stop] = false) o detiene ([stop] = true) un hwbp persistente por su [token]. */
+    data class NativeHwbpPoll(val pkg: String, val token: String, val stop: Boolean = false) : MemoryQuery
+    /** Reanuda (SIGCONT) un proceso congelado por un hwbp-watch con --stop. */
+    data class NativeHwbpResume(val pkg: String, val pid: Int) : MemoryQuery
+    /** Captura de red: [host] = IP a.b.c.d o null; [iface] = interfaz o any. */
+    data class Pcap(val pkg: String, val iface: String, val port: Int, val host: String?, val seconds: Int, val max: Int) : MemoryQuery
+    data class Pdump(val pkg: String, val pid: Int, val addr: Long, val len: Long) : MemoryQuery
     /** Busca dex en memoria: [all] incluye lo file-backed del sistema/apk; [from]/[to] acotan (to 0 = sin límite); [max] 1..64. */
     data class DexScan(val pkg: String, val all: Boolean, val from: Long, val to: Long, val max: Int) : MemoryQuery
     /** [hex] = patrón en dígitos hex minúsculas (1..256 bytes); [module] = nombre de archivo o null (todo el proceso); [max] 1..200. */
-    data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0) : MemoryQuery
+    data class NativeFind(val pkg: String, val hex: String, val module: String?, val max: Int, val from: Long = 0, val to: Long = 0, val after: Long = 0, val pid: Int? = null) : MemoryQuery
     /** Enumera clases cargadas: exactamente uno de [implements] (nombre de interfaz), [assignableTo] (clase o interfaz), [declares] (nombre de método exacto), [annotated] (tipo de anotación o *, exige inApp) o [returns] (retorno JNI, p. ej. "[B"). [inApp] limita al classloader de la app; [from] pagina; [max] 1..500. */
     data class Classes(val pkg: String, val implements: String?, val returns: String?, val inApp: Boolean, val from: Int, val max: Int, val assignableTo: String? = null, val declares: String? = null, val annotated: String? = null) : MemoryQuery
     /** Gancho nativo arbitrario: [loc] = patrón hex, `0xADDR` o `+0xOFF`; [dump] = `x0:32,...` (vacío = x0..x7). Requiere allow intervene. */
@@ -276,6 +287,15 @@ object QueryProtocol {
         return (id != null) to id
     }
 
+    // spec = reg:off:len, con chase opcional @off2:len2 (en reg+off hay un puntero; lee len2 bytes desde *ptr+off2)
+    private val DEREF_1 = "(?:x(?:[0-9]|[12][0-9]|30)|sp|pc):-?(?:0x)?[0-9a-fA-F]{1,8}:(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])(?:@-?(?:0x)?[0-9a-fA-F]{1,8}:(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6]))?"
+    private val DEREF_SPEC = Regex("(?:$DEREF_1)(?:,(?:$DEREF_1)){0,15}")
+    private val HWBP_FILTER_SPEC = Regex("[a-zA-Z0-9:,]{1,256}")
+    private val HWBP_CHAIN_SPEC = Regex("[a-zA-Z0-9:_-]{1,128}")
+    private val HWBP_TOKEN = Regex("[0-9]+:hwbp-[0-9]+[.]ndjson")
+
+    private fun pidOf(o: Map<String, String?>): Int? = o["--pid"]?.takeIf { it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 1..4194304 }
+
     private fun isHex(s: String) = s.isNotEmpty() && s.length % 2 == 0 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
     private fun whereBits(w: String?): Int? {
@@ -286,8 +306,73 @@ object QueryProtocol {
     }
 
     private fun parseMemory(cmd: String, pkg: String, p: List<String>): QueryRequest? = when (cmd) {
-        "modules" -> if (p.size == 2) QueryRequest.Modules(pkg) else null
-        "native-read" -> if ((p.size == 4 || (p.size == 5 && p[4] == "--b64")) && NATIVE_SPEC.matches(p[2])) p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it, p.size == 5) } else null
+        "modules" -> opts(p, 2, setOf("--pid", "--from", "--to"), setOf("--procs", "--regions", "--all"))?.let { o ->
+            val pid = pidOf(o)
+            val addrs = listOf("--from", "--to").map { k -> o[k]?.let { v -> if (ADDR_HEX.matches(v)) v.substring(2).toULong(16) else null } ?: if (k in o) null else 0uL }
+            val from = addrs[0]; val to = addrs[1]
+            val reg = "--regions" in o
+            when {
+                "--procs" in o && "--pid" in o -> QueryRequest.Invalid("--procs y --pid son excluyentes")
+                reg && "--procs" in o -> QueryRequest.Invalid("--regions y --procs son excluyentes")
+                reg && "--pid" !in o -> QueryRequest.Invalid("--regions exige --pid")
+                // shortcut: --all/--from/--to fuera de --regions se rechazan (no se ignoran en silencio)
+                !reg && ("--all" in o || "--from" in o || "--to" in o) -> QueryRequest.Invalid("--all/--from/--to solo valen con --regions")
+                "--pid" in o && pid == null -> null
+                from == null || to == null -> null
+                "--to" in o && (to == 0uL || to <= from) -> null
+                else -> QueryRequest.Modules(pkg, pid, "--procs" in o, reg, "--all" in o, from.toLong(), to.toLong())
+            }
+        }
+        "native-read" -> if (p.size >= 4 && NATIVE_SPEC.matches(p[2])) opts(p, 4, setOf("--pid"), setOf("--b64"))?.let { o ->
+            val pid = pidOf(o)
+            if ("--pid" in o && pid == null) null else p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it, "--b64" in o, pid) }
+        } else null
+        // native-hwbp[-watch] <pkg> <0xADDR> [--type x|w|rw] [--count n] [--timeout ms] [--len n] [--deref reg:off:len,…] [--ret] --pid N
+        "native-hwbp", "native-hwbp-watch" -> if (p.size < 3 || !ADDR_HEX.matches(p[2])) null else opts(p, 3, setOf("--pid", "--type", "--count", "--timeout", "--len", "--deref", "--filter", "--chain"), setOf("--ret", "--follow-threads", "--stop"))?.let { o ->
+            val pid = pidOf(o); val watch = cmd == "native-hwbp-watch"
+            // sin recorte: num() coerce-a, aquí un valor fuera de rango es un error
+            fun rng(k: String, def: Int, r: IntRange): Int? = (o[k]?.toIntOrNull() ?: if (k in o) null else def)?.takeIf { it in r }
+            val type = o["--type"] ?: "x"; val count = rng("--count", 1, 1..64); val tmo = rng("--timeout", 5000, 1..(if (watch) 600000 else 30000)); val len = rng("--len", 4, 1..8)
+            val deref = o["--deref"]
+            when {
+                "--pid" !in o -> QueryRequest.Invalid("$cmd exige --pid")
+                pid == null || type !in listOf("x", "w", "rw") || count == null || tmo == null || len == null || len !in listOf(1, 2, 4, 8) -> null
+                deref != null && !DEREF_SPEC.matches(deref) -> null
+                o["--filter"]?.let { !HWBP_FILTER_SPEC.matches(it) } == true -> null
+                o["--chain"]?.let { !HWBP_CHAIN_SPEC.matches(it) } == true -> null
+                else -> QueryRequest.NativeHwbp(pkg, pid, p[2].substring(2).toULong(16).toLong(), type, count, tmo, len, deref, "--ret" in o, watch, "--follow-threads" in o, "--stop" in o, o["--filter"], o["--chain"])
+            }
+        }
+        // native-hwbp-poll|native-hwbp-stop <pkg> --token t
+        "native-hwbp-poll", "native-hwbp-stop" -> opts(p, 2, setOf("--token"), emptySet())?.let { o ->
+            o["--token"]?.takeIf { HWBP_TOKEN.matches(it) }?.let { QueryRequest.NativeHwbpPoll(pkg, it, cmd.endsWith("stop")) }
+        }
+        // native-hwbp-resume <pkg> --pid N  (SIGCONT a un proceso congelado por --stop)
+        "native-hwbp-resume" -> opts(p, 2, setOf("--pid"), emptySet())?.let { o ->
+            val pid = pidOf(o)
+            if ("--pid" !in o) QueryRequest.Invalid("$cmd exige --pid") else pid?.let { QueryRequest.NativeHwbpResume(pkg, it) }
+        }
+        // pcap <pkg> --port n [--host a.b.c.d] [--iface i] [--seconds s] [--max n]
+        "pcap" -> opts(p, 2, setOf("--port", "--host", "--iface", "--seconds", "--max"), emptySet())?.let { o ->
+            fun rng(k: String, def: Int, r: IntRange): Int? = (o[k]?.toIntOrNull() ?: if (k in o) null else def)?.takeIf { it in r }
+            val port = rng("--port", 0, 1..65535); val sec = rng("--seconds", 20, 1..120); val max = rng("--max", 2000, 1..4000)
+            val iface = o["--iface"] ?: "any"; val host = o["--host"]
+            when {
+                "--port" !in o -> QueryRequest.Invalid("pcap exige --port")
+                port == null || sec == null || max == null || !Regex("[A-Za-z0-9_.-]{1,16}").matches(iface) || (host != null && !Regex("(\\d{1,3}[.]){3}\\d{1,3}").matches(host)) -> null
+                else -> QueryRequest.Pcap(pkg, iface, port, host, sec, max)
+            }
+        }
+        // pdump <pkg> <0xADDR> <len bytes: dec o 0xhex, 1..512MiB> --pid N  (vuelca una región a archivo y la baja; para emulación offline)
+        "pdump" -> if (p.size < 4 || !ADDR_HEX.matches(p[2])) null else opts(p, 4, setOf("--pid"), emptySet())?.let { o ->
+            val pid = pidOf(o)
+            val len = p[3].let { if (ADDR_HEX.matches(it)) it.substring(2).toULongOrNull(16) else it.toULongOrNull() }?.toLong()
+            when {
+                "--pid" !in o -> QueryRequest.Invalid("pdump exige --pid")
+                pid == null || len == null || len < 1L || len > (512L shl 20) -> null
+                else -> QueryRequest.Pdump(pkg, pid, p[2].substring(2).toULong(16).toLong(), len)
+            }
+        }
         // dex-scan <pkg> [--all] [--from 0xA] [--to 0xB] [--max n]
         "dex-scan" -> opts(p, 2, setOf("--from", "--to", "--max"), setOf("--all"))?.let { o ->
             val max = num(o["--max"], 64, 1, 64)
@@ -297,7 +382,7 @@ object QueryProtocol {
             else QueryRequest.DexScan(pkg, "--all" in o, from, to, max)
         }
         // native-find <pkg> <patrón> [--text] [--module <lib>] [--max n] [--from 0xA] [--to 0xB] [--after 0xC]: patrón = hex (0x.. o aabbcc) o, con --text, texto %XX
-        "native-find" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--module", "--max", "--from", "--to", "--after"), setOf("--text"))?.let { o ->
+        "native-find" -> if (p.size < 3) QueryRequest.Invalid("Escribe qué buscar") else opts(p, 3, setOf("--module", "--max", "--from", "--to", "--after", "--pid"), setOf("--text"))?.let { o ->
             val max = num(o["--max"], 100, 1, 200)
             val addrs = listOf("--from", "--to", "--after").map { k -> o[k]?.let { v -> if (ADDR_HEX.matches(v)) v.substring(2).toULong(16) else null } ?: if (k in o) null else 0uL }
             val from = addrs[0] ?: 0uL; val to = addrs[1] ?: 0uL; val after = addrs[2] ?: 0uL
@@ -306,9 +391,9 @@ object QueryProtocol {
             val hex = if ("--text" in o) decodeText(p[2])?.toByteArray(Charsets.UTF_8)?.joinToString("") { "%02x".format(it) }
                 else com.lordmacu.inspector.memory.NativeMem.parseHex(p[2])?.joinToString("") { "%02x".format(it) }
             when {
-                max == null || addrs.any { it == null } || toBad || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
+                max == null || addrs.any { it == null } || ("--pid" in o && pidOf(o) == null) || toBad || (mod != null && !NATIVE_MODULE.matches(mod)) -> null
                 hex == null || hex.length > 512 -> QueryRequest.Invalid("Patrón inválido: hex en pares de dígitos (1..256 bytes) o --text con texto %XX")
-                else -> QueryRequest.NativeFind(pkg, hex, mod, max, from.toLong(), to.toLong(), after.toLong())
+                else -> QueryRequest.NativeFind(pkg, hex, mod, max, from.toLong(), to.toLong(), after.toLong(), pidOf(o))
             }
         }
         // classes <pkg> (--implements <interfaz> | --returns <retorno JNI, p. ej. [B>) [--in-app] [--from n] [--max n]
