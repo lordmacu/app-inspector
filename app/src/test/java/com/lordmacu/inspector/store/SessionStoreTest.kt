@@ -104,15 +104,23 @@ class SessionStoreTest {
             AgentMessage.MethodDef(20, "Lb;", "m2", "(I)V"),
             AgentMessage.MethodDef(30, "Lc;", "m3", "()Z"),
         ))
-        val all = s.methodsSince(id, 0)
+        val all = s.methodsSince(id, 0, 100)
         assertEquals(listOf(10L, 20L, 30L), all.map { it.second.key })  // orden de descubrimiento (rowid)
         val cursor = all[0].first                                        // cursor = rowid de la 1ª
-        assertEquals(listOf(20L, 30L), s.methodsSince(id, cursor).map { it.second.key })  // solo lo nuevo
-        assertTrue(s.methodsSince(id, all.last().first).isEmpty())       // nada nuevo tras la última
+        assertEquals(listOf(20L, 30L), s.methodsSince(id, cursor, 100).map { it.second.key })  // solo lo nuevo
+        assertTrue(s.methodsSince(id, all.last().first, 100).isEmpty())  // nada nuevo tras la última
         // otra sesión no se mezcla
         val id2 = s.openSession("1.0", 2, 2000)
         s.appendBatch(id2, listOf(AgentMessage.MethodDef(99, "Lz;", "mz", "()V")))
-        assertEquals(listOf(10L, 20L, 30L), s.methodsSince(id, 0).map { it.second.key })
+        assertEquals(listOf(10L, 20L, 30L), s.methodsSince(id, 0, 100).map { it.second.key })
+    }
+
+    @Test fun methodsSinceCapsAtLimit() {
+        val s = SessionStore(ctx, "com.cap")
+        val id = s.openSession("1.0", 1, 1000)
+        s.appendBatch(id, (1..5).map { AgentMessage.MethodDef(it.toLong(), "L$it;", "m$it", "()V") })
+        val page = s.methodsSince(id, 0, 2)
+        assertEquals(listOf(1L, 2L), page.map { it.second.key })  // LIMIT en SQL: no materializa las 5
     }
 
     @Test fun perAppFilesAreSeparate() {

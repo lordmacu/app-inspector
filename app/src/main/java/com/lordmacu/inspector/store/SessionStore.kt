@@ -625,8 +625,9 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
     }
 
     /** Métodos vistos en la sesión con rowid > [afterRow], en orden de descubrimiento (= inserción). Pair = (rowid cursor, def); el cursor se pasa de vuelta como [afterRow] para leer solo lo nuevo. */
-    fun methodsSince(sessionId: Long, afterRow: Long): List<Pair<Long, AgentMessage.MethodDef>> = readableDatabase.rawQuery(
-        "SELECT rowid, key, class_sig, name, sig FROM methods WHERE session_id=? AND rowid>? ORDER BY rowid", arrayOf("$sessionId", "$afterRow"),
+    // rowid global y monótono entre sesiones: no cambiar a ids por-sesión (rompería el cursor cross-sesión de methods-live).
+    fun methodsSince(sessionId: Long, afterRow: Long, limit: Int): List<Pair<Long, AgentMessage.MethodDef>> = readableDatabase.rawQuery(
+        "SELECT rowid, key, class_sig, name, sig FROM methods WHERE session_id=? AND rowid>? ORDER BY rowid LIMIT ?", arrayOf("$sessionId", "$afterRow", "$limit"),
     ).use { c ->
         buildList { while (c.moveToNext()) add(c.getLong(0) to AgentMessage.MethodDef(c.getLong(1), c.getString(2), c.getString(3), c.getString(4))) }
     }

@@ -262,7 +262,7 @@ open class QueryHandlers(
 
     /** Nombres crudos del agente: en apps ofuscadas son los reales. Pagina con next→after. */
     fun methodsLiveJson(store: com.lordmacu.inspector.store.SessionStore, info: com.lordmacu.inspector.store.SessionInfo, after: Long, limit: Int): ByteArray {
-        val rows = store.methodsSince(info.id, after).take(limit)
+        val rows = store.methodsSince(info.id, after, limit)
         val live = info.endedAt == null
         val sb = StringBuilder("{\"sessionId\":${info.id},\"live\":$live,\"next\":${rows.lastOrNull()?.first ?: after},\"methods\":[")
         rows.forEachIndexed { i, (_, m) ->
