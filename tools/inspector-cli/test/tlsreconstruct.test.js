@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTlsDumpLine, reconstructTls } from '../lib/tlsreconstruct.js';
+import { parseTlsDumpLine, reconstructTls, splitDropMarkers } from '../lib/tlsreconstruct.js';
 
 // Un evento nhook de write (hw ENTRADA): x0=SSL*, x1=buf con deref, x2=len. `quoted`/`cut` imitan la forma real del
 // dispositivo (TextFormat.value envuelve en comillas y añade … si se recortó).
@@ -117,4 +117,12 @@ test('reconstructTls: ret=-1 (SSL_read fallido) se descarta, no se anexan bytes 
     assert.equal(r.conns.length, 0);
     assert.equal(r.unparsed, 1);
   }
+});
+
+test('splitDropMarkers: saca los avisos "dropped=N" (con o sin comillas) y suma N', () => {
+  const evs = [{ text: 'x0=0x10 x1=0x20=[48] x2=0x1' }, { text: 'dropped=3' }, { text: '"dropped=2"' }, { text: 'x0=0x10' }];
+  const r = splitDropMarkers(evs);
+  assert.equal(r.dropped, 5);
+  assert.equal(r.events.length, 2);
+  assert.deepEqual(splitDropMarkers([{ text: 'x0=0x1' }]).dropped, 0);
 });

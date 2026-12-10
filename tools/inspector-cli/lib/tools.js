@@ -20,7 +20,7 @@ import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS, compact } from './compact.js';
 import { applyDecoder } from './decoders.js';
 import { reconstructHmacSha256 } from './hmacreconstruct.js';
-import { reconstructTls } from './tlsreconstruct.js';
+import { reconstructTls, splitDropMarkers } from './tlsreconstruct.js';
 import { reconstructUdp } from './udpreconstruct.js';
 import { diffCaptures } from './diff.js';
 import { provisionHelperAgent } from './helperagent.js';
@@ -674,7 +674,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         annotated: z.string().min(1).max(200).optional().describe('Subcadena del nombre del TIPO de anotación (retrofit2.http., SerializedName) o * para cualquiera; requiere inApp'),
         assignableTo: z.string().min(1).max(200).optional().describe('Clase O interfaz con puntos (android.app.Activity): lista las cargadas asignables a ella (subclases transitivas), sin la propia; resuelve por sufijo si el shading la reubicó'),
         declares: z.string().min(1).max(128).optional().describe('Nombre de método exacto (sin clase ni "."): clases de la app que lo declaran'),
-        all: z.boolean().optional().describe('vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro (fuerza inApp): útil en apps packeadas donde las clases reales solo existen tras descifrar. Las páginas NO son una instantánea: mientras la app aún carga clases, deduplica por clase y repite desde 0 hasta que `total` deje de cambiar'),
+        all: z.boolean().optional().describe('vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro (fuerza inApp): útil en apps packeadas donde las clases reales solo existen tras descifrar. Pagina con from = scannedTo hasta truncated:false (en este modo total solo cuenta hasta el corte de la página). Las páginas NO son una instantánea: justo tras arrancar puede salir vacío; mientras la app aún carga clases, deduplica por clase y repite la pasada completa hasta que no aparezcan clases nuevas'),
         inApp: z.boolean().optional().describe('limitar al classloader de la app (recomendado en apps ofuscadas)'),
         from: z.number().int().min(0).max(1_000_000).optional().describe('índice de clase desde donde paginar (usa el scannedTo de la respuesta anterior)'),
         max: z.number().int().min(1).max(500).optional(),
@@ -825,9 +825,11 @@ export function toolDefinitions({ readOnly = false } = {}) {
             if (batch.length === 0 || r.next === undefined || r.next === null || r.next === after) break;
             after = r.next;
           }
-          if (a.algo === 'tls') return reconstructTls(events);
-          if (a.algo === 'udp') return reconstructUdp(events);
-          return reconstructHmacSha256(events);
+          const { events: evs, dropped } = splitDropMarkers(events);
+          const out = a.algo === 'tls' ? reconstructTls(evs) : a.algo === 'udp' ? reconstructUdp(evs) : reconstructHmacSha256(evs);
+          return dropped > 0
+            ? { ...out, incomplete: true, dropped, warning: `el agente descartó ${dropped} disparos (tope de tasa o ring lleno): el resultado tiene huecos` }
+            : out;
         }
         return send(ctx, ops.nativeHookList(a.pkg));
       }),

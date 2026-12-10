@@ -72,6 +72,7 @@ struct Slot {
   bool retCap = false;
   std::vector<uint64_t> retAddrs;
   std::map<int, std::deque<EntryRec>> entrySaved;  // tid -> ENTRADAS pendientes (time + registros en orden de regMask), acotado
+  uint64_t dropsPending = 0, lastDropNoteNs = 0;  // descartes aún no avisados en el flujo nhook (ver noteDrops)
 };
 
 Slot gSlots[kNhookSlots];
@@ -172,6 +173,18 @@ void emitDumpFrame(Slot& s, uint32_t tid, uint64_t addr, const std::string& dump
   hookFrameDone();
 }
 
+// Descartes (tope de tasa o ring perdido): además de contarlos, los avisa EN el flujo nhook con un evento "dropped=N" para que
+// reconstruct (tls/udp/hmac) marque el resultado incompleto. El primero sale ya; luego como mucho uno por segundo.
+void noteDrops(Slot& s, uint64_t n, uint64_t nowNs, DropWhy why) {
+  for (uint64_t i = 0; i < std::min<uint64_t>(n, 65536); i++) countDropped(Channel::Hooks, why);
+  if (s.watch) return;  // las vigilancias no van por el flujo nhook
+  s.dropsPending += n;
+  if (s.lastDropNoteNs != 0 && nowNs - s.lastDropNoteNs < 1000000000ull) return;
+  s.lastDropNoteNs = nowNs ? nowNs : 1;
+  emitDumpFrame(s, 0, s.addr, "dropped=" + std::to_string(s.dropsPending));
+  s.dropsPending = 0;
+}
+
 // Mismo formato que nativehook.cpp::emitHit; los registros vienen del sample (regs[0..32]).
 void emitSample(Slot& s, const ParsedSample& ps) {
   if (s.watch) {  // sin la compuerta de native-hook: la vigilancia no depende de que haya ganchos
@@ -181,7 +194,7 @@ void emitSample(Slot& s, const ParsedSample& ps) {
   }
   if (!nativeHookActive() || !ps.regs) return;
   s.hits.fetch_add(1, std::memory_order_relaxed);
-  if (!s.gate.take(ps.time)) { countDropped(Channel::Hooks, DropWhy::HotCap); return; }  // tope de tasa: tira el exceso (un gancho inundado) antes del deref caro
+  if (!s.gate.take(ps.time)) { noteDrops(s, 1, ps.time, DropWhy::HotCap); return; }  // tope de tasa: tira el exceso (un gancho inundado) antes del deref caro
   try {
     std::string dump = formatDump(
         s.dump,
@@ -214,7 +227,7 @@ void emitReturn(Slot& s, const ParsedSample& ps) {
   const std::vector<uint64_t>& saved = ent.regs;
   uint64_t ret = ps.regs[regIndexInMask(s.regMask, 0)];  // w0 al retornar
   s.hits.fetch_add(1, std::memory_order_relaxed);
-  if (!s.gate.take(ps.time)) { countDropped(Channel::Hooks, DropWhy::HotCap); return; }  // tope de tasa (la entrada ya se consumio)
+  if (!s.gate.take(ps.time)) { noteDrops(s, 1, ps.time, DropWhy::HotCap); return; }  // tope de tasa (la entrada ya se consumio)
   try {
     std::string dump = formatDump(
         s.dump,
@@ -235,7 +248,7 @@ void emitReturn(Slot& s, const ParsedSample& ps) {
 // Muestras que el kernel perdio (ring lleno): cuentan como descartadas de ganchos. shortcut: tope de 64 Ki por registro.
 void noteLost(Slot& s, uint64_t lost) {
   if (!s.watch && !nativeHookActive()) return;
-  for (uint64_t i = 0; i < std::min<uint64_t>(lost, 65536); i++) countDropped(Channel::Hooks, DropWhy::Other);
+  noteDrops(s, lost, hookNowNanos(), DropWhy::Other);
 }
 
 void drain(Slot& s, ThreadBp& t) {
@@ -337,6 +350,7 @@ int setSlot(uint64_t addr, bool watch, uint8_t len, const std::vector<DumpReg>& 
   s.dump = dump;
   s.desc = desc;
   s.hits.store(0, std::memory_order_relaxed);
+  s.dropsPending = s.lastDropNoteNs = 0;
   if (!watch) s.gate.reset(kNhookRatePerSec, kNhookRateBurst);  // cubeta llena; re-arm rápido no arrastra deuda (como inline)
   s.threads.clear();
   s.failed.clear();

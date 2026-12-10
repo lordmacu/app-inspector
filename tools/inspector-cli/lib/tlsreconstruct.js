@@ -50,6 +50,18 @@ export function parseTlsDumpLine(text) {
 }
 
 // Render legible de un payload HTTP: ASCII imprimible tal cual, lo demás como '.', recortado a HEX_CAP/2 caracteres.
+/** Separa los avisos "dropped=N" que el agente mete en el flujo nhook cuando descarta disparos (tope de tasa / ring perdido).
+ *  → { events: sin los avisos, dropped: suma de N }. Con dropped > 0 lo reconstruido tiene huecos. */
+export function splitDropMarkers(events) {
+  let dropped = 0;
+  const rest = (Array.isArray(events) ? events : []).filter((ev) => {
+    const m = typeof ev?.text === 'string' && /^"?dropped=(\d+)"?$/.exec(ev.text.trim());
+    if (m) dropped += Number(m[1]);
+    return !m;
+  });
+  return { events: rest, dropped };
+}
+
 export function preview(buf) {
   const n = Math.min(buf.length, HEX_CAP / 2);
   let out = '';
