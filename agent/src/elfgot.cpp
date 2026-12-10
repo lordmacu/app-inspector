@@ -21,7 +21,7 @@ uintptr_t fixPtr(uintptr_t bias, uintptr_t p) { return (bias != 0 && p >= bias) 
 
 // Escribe `val` en el slot GOT en `slot` haciendo su pagina escribible (RELRO puede haberla dejado solo-lectura).
 bool writeSlot(void** slot, void* val, void** oldOut) {
-  uintptr_t page = reinterpret_cast<uintptr_t>(slot) & ~static_cast<uintptr_t>(0xFFF);
+  uintptr_t page = reinterpret_cast<uintptr_t>(slot) & ~(static_cast<uintptr_t>(getpagesize()) - 1);  // no 0xFFF fijo: hay paginas de 16 KiB
   size_t len = reinterpret_cast<uintptr_t>(slot) + sizeof(void*) - page;
   if (mprotect(reinterpret_cast<void*>(page), len, PROT_READ | PROT_WRITE) != 0) return false;
   if (oldOut) *oldOut = *slot;

@@ -21,6 +21,7 @@
 #include "mainrun.h"
 #include "sig.h"
 #include "wire.h"
+#include "util.h"
 
 namespace insp {
 
@@ -36,14 +37,7 @@ namespace {
 constexpr uint64_t kDefaultTimeoutMs = 20000;  // timeoutMs 0 = el del agente
 constexpr size_t kStrCap = 16384;              // tope de un String devuelto / mensaje (CALL_RESULT <= 64 KiB)
 
-uint64_t nowNs() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-}
-uint64_t nowMs() { return nowNs() / 1000000ull; }
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 std::string classSigOf(jvmtiEnv* ti, jclass k) {
   char* s = nullptr;
@@ -283,13 +277,13 @@ std::string callBase(const ApiCmd& c) { return c.classSig + "." + c.method + c.s
 
 // Ejecuta la llamada (en el hilo que sea) y arma el CALL_RESULT completo en out.frame.
 void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
-  uint64_t t0 = nowNs();
+  uint64_t t0 = monoNs();
   std::string base = callBase(c);
   auto voidVal = [](WireWriter& w) { w.valueVoid(); };
   auto done = [&](uint8_t status, uint64_t handle, const std::function<void(WireWriter&)>& val, const std::string& ec,
                   const std::string& em) {
     out.status = status;
-    out.durNs = nowNs() - t0;
+    out.durNs = monoNs() - t0;
     out.frame.clear();
     WireWriter w(out.frame);
     writeCallResultHead(w, c.reqId, status, out.durNs, handle);
@@ -318,6 +312,9 @@ void invoke(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c, CallOut& out) {
   jobject recv = nullptr;
   if (!wantStatic) {
     if (c.flags & API_NEW_INST) {
+      jint mods = 0;
+      ti->GetClassModifiers(k, &mods);
+      if (mods & (0x0400 | 0x0200)) { err(6, "", "la clase es abstracta o una interfaz: no se puede instanciar"); return; }
       jmethodID ctor = jni->GetMethodID(k, "<init>", "()V");
       if (jni->ExceptionCheck()) { jni->ExceptionClear(); err(6, "", "la clase no tiene constructor sin argumentos"); return; }
       recv = jni->NewObject(k, ctor);
@@ -468,7 +465,7 @@ void sendStatus(uint64_t gen, uint32_t reqId, uint8_t status, uint64_t durNs = 0
 void emitEvent(const std::string& detail) {
   std::vector<uint8_t> f;
   WireWriter w(f);
-  writeIvEvent(w, nowNs(), (uint32_t)gettid(), 7, 0, 0, detail);
+  writeIvEvent(w, monoNs(), (uint32_t)gettid(), 7, 0, 0, detail);
   emit(f.data(), f.size(), Channel::Hooks);
 }
 
@@ -516,7 +513,7 @@ void runOne(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c) {
   bool main = (c.flags & API_ON_MAIN) != 0;
   uint64_t timeout = c.timeoutMs ? c.timeoutMs : kDefaultTimeoutMs;
   // Ocupado tambien si una on-main vencida sigue corriendo en el hilo principal (su casillero sigue Expired).
-  if (!gExpire.tryBegin(c.reqId, nowMs() + timeout)) { sendStatus(c.gen, c.reqId, 1); return; }
+  if (!gExpire.tryBegin(c.reqId, monoMs() + timeout)) { sendStatus(c.gen, c.reqId, 1); return; }
   gCurGen.store(c.gen);
   gIsMain.store(main);
   clearInterrupt(jni);
@@ -538,7 +535,7 @@ void runOne(jvmtiEnv* ti, JNIEnv* jni, const ApiCmd& c) {
     }
     if (!done) {  // el hilo principal no la corrio a tiempo (el vigia no toca el main): se vence aqui
       uint32_t id;
-      if (gExpire.expireIfDue(nowMs(), id)) sendStatus(c.gen, c.reqId, ST_TIMEOUT);
+      if (gExpire.expireIfDue(monoMs(), id)) sendStatus(c.gen, c.reqId, ST_TIMEOUT);
       mainRunCancel(ti, jni, c.reqId);  // que no corra tarde: nada que escribir a un casillero reusado
       // Si ya corre en el main, el casillero sigue ocupado hasta que onMain->complete() lo cierre (no se acepta otra).
       if (!running) gExpire.finish(c.reqId);
@@ -578,7 +575,7 @@ void JNICALL apiCallWatchdogMain(jvmtiEnv* ti, JNIEnv*, void*) {
     usleep(50 * 1000);
     if (gIsMain.load()) continue;  // una llamada al hilo principal se gestiona sola (no se interrumpe el main)
     uint32_t id;
-    if (gExpire.expireIfDue(nowMs(), id)) {
+    if (gExpire.expireIfDue(monoMs(), id)) {
       sendStatus(gCurGen.load(), id, ST_TIMEOUT);
       if (jthread ct = gCallThread.load()) ti->InterruptThread(ct);  // despierta un Thread.sleep en inspector-call
     }

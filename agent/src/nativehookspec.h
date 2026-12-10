@@ -115,7 +115,10 @@ bool isReturnInsn(uint32_t word);
 // breakpoint de hardware en cada salida (captura-en-retorno). Escanea hacia delante desde la entrada y corta al llegar al
 // prólogo de la función siguiente (tras ver >=1 retorno) o a una ventana/`cap` máximos. Vacío si no hay RET (tail-call puro)
 // o entryOff inválido. Puro; heurístico (best-effort) para código stripped. Ver findReturns en nativehookspec.cpp.
-std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, size_t cap = 8);
+// Tope de RET enganchables: 1 entrada + 5 RET = 6 breakpoints hw (el banco ronda 6). El escaneo por defecto busca uno MÁS para que
+// hwHookSetReturn detecte el exceso y falle en claro en vez de truncar en silencio.
+constexpr size_t kMaxRetHooks = 5;
+std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, size_t cap = kMaxRetHooks + 1);
 
 // Regiones EJECUTABLES ('x') de /proc/self/maps recortadas a la interseccion con `ranges` (rangos [lo,hi) del modulo
 // segun dl_iterate_phdr; maps no sirve para emparejar por nombre: una lib dentro del APK aparece como base.apk). Puro.

@@ -152,6 +152,8 @@ test('la página del panel carga aunque todavía no haya dispositivo resuelto', 
   try {
     const r = await fetch(`http://127.0.0.1:${web.port}/`);
     assert.equal(r.status, 200);
+    assert.equal(r.headers.get('x-frame-options'), 'DENY');
+    assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   } finally { await web.close(); }
 });
 

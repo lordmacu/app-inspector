@@ -641,3 +641,28 @@ TEST_CASE("systemModulePath / moduleMatchesPrearm: offset con basename suelto no
   CHECK(moduleMatchesPrearm(sys, "/apex/com.android.conscrypt/lib64/libcrypto.so", true));  // con ruta: explicito
   CHECK(moduleMatchesPrearm(sys, "conscrypt/lib64/libcrypto.so", true));
 }
+
+TEST_CASE("findReturns: sin RET propio no se desborda a la función vecina (prólogo/BTI c aun con out vacío)") {
+  constexpr uint32_t RETX = 0xD65F03C0u, STPFR = 0xA9BF7BFDu, BTIC = 0xD503245Fu;
+  auto a = words({STPFR, NOP, 0x94000010u /*bl*/, STPFR /*vecina*/, NOP, RETX});
+  CHECK(findReturns(a.data(), a.size(), 0).empty());
+  auto b = words({BTIC, 0xD503233Fu /*paciasp*/, STPFR, NOP, BTIC /*vecina*/, NOP, RETX});
+  CHECK(findReturns(b.data(), b.size(), 0).empty());  // prólogo propio (bti c; paciasp; stp) no corta; la vecina sí
+}
+
+TEST_CASE("findReturns: br de jump-table en el cuerpo y bti j NO son veneer ni frontera") {
+  constexpr uint32_t RETX = 0xD65F03C0u, STPFR = 0xA9BF7BFDu, BR = 0xD61F0100u, BTIJ = 0xD503249Fu, BTIJC = 0xD50324DFu;
+  auto b = words({STPFR, NOP, NOP, NOP, NOP, BR, BTIJ, NOP, RETX, BTIJ, RETX});
+  auto r = findReturns(b.data(), b.size(), 0);
+  REQUIRE(r.size() == 2);
+  CHECK(r[0] == 32);
+  CHECK(r[1] == 40);
+  auto c = words({STPFR, NOP, NOP, NOP, NOP, RETX, BTIJC /*bti jc = inicio de otra función*/, RETX});
+  CHECK(findReturns(c.data(), c.size(), 0).size() == 1);
+}
+
+TEST_CASE("findReturns: tope por defecto = kMaxRetHooks + 1 (para detectar el exceso)") {
+  constexpr uint32_t RETX = 0xD65F03C0u;
+  auto b = words({RETX, RETX, RETX, RETX, RETX, RETX, RETX, RETX});
+  CHECK(findReturns(b.data(), b.size(), 0).size() == kMaxRetHooks + 1);
+}

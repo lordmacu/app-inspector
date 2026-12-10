@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "sig.h"
+#include "util.h"
 
 namespace insp {
 
@@ -356,14 +357,13 @@ bool validateHook(const HookSpec& h, std::string& why) {
 namespace insp {
 
 namespace {
-uint32_t le32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
 void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = static_cast<uint8_t>(v >> (8 * i)); }
 }  // namespace
 
 bool shrinkLastBytes(std::vector<uint8_t>& f, size_t bytesAt, size_t maxFrame, size_t floor) {
   if (f.size() < 5 || bytesAt < 5 || bytesAt + 10 > f.size() || f[bytesAt] != 13) return false;
-  if (static_cast<size_t>(le32(&f[0])) + 4 != f.size()) return false;
-  size_t n = le32(&f[bytesAt + 6]);
+  if (static_cast<size_t>(rd32(&f[0])) + 4 != f.size()) return false;
+  size_t n = rd32(&f[bytesAt + 6]);
   if (bytesAt + 10 + n != f.size() || f.size() <= maxFrame) return false;
   size_t excess = f.size() - maxFrame;
   if (excess >= n || n - excess < floor) return false;

@@ -574,6 +574,22 @@ class SessionStoreTest {
         assertEquals(0, count(s, "sqlite_master WHERE name='val_fts_1'"))
     }
 
+    @Test fun migratesV8ToV9AddsMethodsIndex() {
+        val f = ctx.getDatabasePath("com.mig8.db")
+        f.parentFile!!.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            SessionStore.createSchema(db)
+            db.execSQL("DROP INDEX methods_session")
+            db.execSQL("INSERT INTO sessions(id,name,version_name,pid,started_at,ended_at,dropped,event_count,hook_count) VALUES(1,'a','1.0',10,100,200,0,0,0)")
+            db.execSQL("INSERT INTO methods VALUES(1,4,'La;','m','()V')")
+            db.version = 8
+        }
+        val s = SessionStore(ctx, "com.mig8").also { it.indexObjects = false }
+        assertEquals(9, s.readableDatabase.version)
+        assertEquals(1, s.methodsSince(1, 0, 10).size)
+        assertEquals(1, s.readableDatabase.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE name='methods_session'", null).use { it.moveToFirst(); it.getInt(0) })
+    }
+
     @Test fun migratesV7ToV8WithoutLoss() {
         val f = ctx.getDatabasePath("com.mig7.db")
         f.parentFile!!.mkdirs()
@@ -595,7 +611,7 @@ class SessionStoreTest {
             db.version = 7
         }
         val s = SessionStore(ctx, "com.mig7").also { it.indexObjects = false }
-        assertEquals(8, s.readableDatabase.version)
+        assertEquals(SessionStore.SCHEMA_VERSION, s.readableDatabase.version)
         assertEquals(2, s.events(1, 0, 10).size); assertEquals(1, s.hooks(1, 0, 10, "net").size)
         assertEquals(1, s.methods(1).size); assertEquals(1, s.screens(1).size)
         fun count(t: String) = s.readableDatabase.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }

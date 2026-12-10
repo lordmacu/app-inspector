@@ -16,7 +16,8 @@ jclass pickLoadedClass(jvmtiEnv*, JNIEnv*, const std::string& classSig, PickKind
 
 // Classloader con mas clases que no son del BootClassLoader: el "de la app". Ref local (o nullptr). SOLO desde hilos
 // del agente que pueden hacer JNI (inspector-mem, inspector-call).
-jobject appLoader(jvmtiEnv*, JNIEnv*);
+// skipWebView: descarta loaders con clases del proveedor de WebView (en apps empaquetadas con WebView activo suele ser el mas grande).
+jobject appLoader(jvmtiEnv*, JNIEnv*, bool skipWebView = false);
 
 // CLASS_METHODS (fase 9, Task 3): lectura pura, SOLO desde el hilo inspector-mem (llega 0x98 como MemCmd). Lista los
 // metodos de una clase (resuelta por firma entre classloaders con pickClass de Task 1) y, con el flag API_INHERITED,

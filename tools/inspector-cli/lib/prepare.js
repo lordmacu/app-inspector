@@ -6,6 +6,7 @@ import { writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runAdb, InspectorError } from './transport.js';
+import { sh as adbShell } from './apkinstall.js';
 
 const PKG = 'com.lordmacu.inspector';
 const A11Y = `${PKG}/${PKG}.service.ForegroundWatcher`;
@@ -39,7 +40,7 @@ async function rootScript(run, serial, inner) {
 
 /** Devuelve {serial, profile, daemon, accessibility} con 'ya estaba' | 'lanzado' | 'relanzado' | 'encendida'. run/wait: para las pruebas. */
 export async function prepareDevice(serial, { run = runAdb, wait = sleep } = {}) {
-  const sh = (cmd) => run(['-s', serial, 'shell', cmd]);
+  const sh = (cmd) => adbShell(serial, cmd, run);
   const sockets = async () => {
     const u = await sh('cat /proc/net/unix');
     return { daemon: /@inspectord\s*$/m.test(u), app: /@inspector\.app\s*$/m.test(u) };

@@ -16,6 +16,7 @@
 #include "hooktable.h"
 #include "values.h"
 #include "wire.h"
+#include "util.h"
 
 namespace insp {
 
@@ -25,14 +26,7 @@ int gThrowId = -1, gCatchId = -1;
 jfieldID gDetailMessage;
 
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
-struct LocalFrame {
-  JNIEnv* jni;
-  bool ok;
-  explicit LocalFrame(JNIEnv* j) : jni(j), ok(j->PushLocalFrame(16) == JNI_OK) {}
-  ~LocalFrame() { if (ok) jni->PopLocalFrame(nullptr); }
-};
 
 // "Lcom/x/Y$Z;" -> "com.x.Y$Z"
 std::string dotted(const char* sig) {

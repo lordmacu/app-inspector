@@ -43,9 +43,9 @@ No se repite aquí; sigue estos documentos:
 
 En resumen: instala el APK, activa el permiso de superposición y el servicio de accesibilidad «App Inspector», levanta el daemon (`tools\start-daemon.ps1`), habilita la app en *Apps* y lánzala con inspector.
 
-## Datos: esquema SQLite unificado v8
+## Datos: esquema SQLite unificado v9
 
-Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector (`databases/<paquete>.db`), con las sesiones, eventos, red, pantallas, memoria, capturas y registro de intervención. El esquema actual es la **versión 8** (`SessionStore.SCHEMA_VERSION`): incluye las tablas de análisis (v7) y las de intervención. Al cerrar una sesión puede exportarse un archivo `.inspector` a `Documents/AppInspector/<paquete>/`.
+Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector (`databases/<paquete>.db`), con las sesiones, eventos, red, pantallas, memoria, capturas y registro de intervención. El esquema actual es la **versión 9** (`SessionStore.SCHEMA_VERSION`): incluye las tablas de análisis (v7) y las de intervención. Al cerrar una sesión puede exportarse un archivo `.inspector` a `Documents/AppInspector/<paquete>/`.
 
 ## Índice de documentación
 

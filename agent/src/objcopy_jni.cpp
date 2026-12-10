@@ -13,6 +13,7 @@
 #include "layoutcache.h"
 #include "objcopy.h"
 #include "values.h"
+#include "util.h"
 
 namespace insp {
 
@@ -22,11 +23,6 @@ namespace {
 thread_local CopyScratch<jobject>* tScratch;
 thread_local uint64_t tColdNs;  // tiempo de preparar clases nuevas en el disparo actual (no cuenta para `ms`)
 
-uint64_t monoNs() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-}
 
 // Reloj de los cortes por tiempo (`ms`). En el emulador x86_64 el reloj del sistema es HPET: cada lectura cuesta 10-30 us,
 // mas que copiar un nodo chico. Ahi se reutiliza la ultima lectura mientras el TSC diga que pasaron menos de kTscFresh

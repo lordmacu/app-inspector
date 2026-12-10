@@ -48,3 +48,12 @@ TEST_CASE("filter: gana el prefijo mas largo entre include y exclude") {
   insp::Filter t; t.set({"com.a."}, {"com.a."});
   CHECK_FALSE(t.matches("Lcom/a/X;"));    // empate: gana el exclude
 }
+
+TEST_CASE("filter igualdad: mismo contenido es igual, distinto no") {
+  insp::Filter a, b, c;
+  a.set({"com.a."}, {"com.a.b."});
+  b.set({"com.a."}, {"com.a.b."});
+  c.set({"com.a."}, {});
+  CHECK(a == b);
+  CHECK_FALSE(a == c);
+}

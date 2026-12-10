@@ -77,6 +77,7 @@ import kotlinx.coroutines.withContext
 private const val PAGE = 500
 private const val MAX_ROWS = 2_000
 private const val POLL_MS = 300L
+private const val DEFS_RETRY_MS = 5_000L
 
 private val AgentMessage.key: Long get() = when (this) {
     is AgentMessage.Enter -> key
@@ -151,6 +152,8 @@ internal fun eventDetail(row: EventRow, defs: Map<Long, AgentMessage.MethodDef>,
 internal class TraceFeed(private val store: SessionStore, private val sessionId: Long, private val seqRange: LongRange? = null) {
     private val mutex = Mutex()
     private var lastSeq = 0L
+    private var defsRow = 0L
+    private var lastDefsTry = 0L
     val rows = MutableStateFlow<List<EventRow>>(emptyList())
     val defs = MutableStateFlow<Map<Long, AgentMessage.MethodDef>>(emptyMap())
     val threads = MutableStateFlow<Map<Int, String>>(emptyMap())
@@ -221,7 +224,18 @@ internal class TraceFeed(private val store: SessionStore, private val sessionId:
     /** Recarga métodos/hilos solo cuando aparece una clave o un hilo desconocido. */
     private fun refreshNames(page: List<EventRow>) {
         val d = defs.value
-        if (page.any { it.message.key !in d }) defs.value = store.methods(sessionId)
+        val now = System.currentTimeMillis()
+        // Un METHOD_DEF que nunca llega no debe releer la tabla cada 300 ms: reintento como mucho cada 5 s.
+        if (page.any { it.message.key !in d } && now - lastDefsTry >= DEFS_RETRY_MS) {
+            lastDefsTry = now
+            val merged = HashMap(d)
+            while (true) {
+                val more = store.methodsSince(sessionId, defsRow, 2000)
+                if (more.isEmpty()) break
+                more.forEach { (row, m) -> merged[m.key] = m; defsRow = row }
+            }
+            if (merged.size != d.size) defs.value = merged
+        }
         val t = threads.value
         if (page.any { it.message.tid !in t }) threads.value = store.threads(sessionId)
     }

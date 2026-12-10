@@ -40,7 +40,7 @@ export function pickAapt(sdkDir, fsx = fs) {
 }
 
 // --- impuras (no testeadas: tocan adb/dispositivo) ---
-const sh = (serial, cmd, run) => run(['-s', serial, 'shell', cmd]);
+export const sh = (serial, cmd, run) => run(['-s', serial, 'shell', cmd]);
 
 export async function pkgOfApk(apkPath) {
   const sdk = process.env.ANDROID_HOME || (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk'));

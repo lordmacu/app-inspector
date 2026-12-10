@@ -13,6 +13,7 @@
 #include "hooktable.h"
 #include "ivvalue.h"
 #include "sig.h"
+#include "util.h"
 
 #define RLOG(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -31,7 +32,6 @@ std::atomic<int> gPending{0};
 JavaVM* gVm;
 bool gCanEarly, gCanLocals;
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 // Corta en un limite de caracter UTF-8.
 std::string_view cut(std::string_view s, size_t max) {

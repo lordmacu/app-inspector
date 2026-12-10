@@ -371,7 +371,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return;
 
   const bool annotated = spec.mode == MODE_ANNOTATED;
-  jobject app = spec.inApp || !byMethod ? appLoader(ti, jni) : nullptr;
+  jobject app = spec.inApp || !byMethod ? appLoader(ti, jni, all) : nullptr;
   jobject ifaceG = nullptr;
   AnnJni aj;
   if (annotated) aj = annJniInit(ti, jni);
@@ -448,7 +448,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
     }
     if (keep) {
       if (confirmed) total++;  // un hit solo de diagnostico (kind 5 sin anotaciones confirmadas) no es una coincidencia
-      if (annotated) {  // pagina = prefijo contiguo: en cuanto una coincidencia no cabe, se para (sin contar mas ni coger otra mas chica)
+      if (annotated || all) {  // pagina = prefijo contiguo (modo 5 incluido: methods trae todos los de la clase y un hit grande se recorta): en cuanto una coincidencia no cabe, se para (sin contar mas ni coger otra mas chica)
         ClassHit h;
         h.sig = sigOf(ti, k);
         jclass sup = jni->GetSuperclass(k);
@@ -553,7 +553,7 @@ void classesEnum(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     }
   }
   if (spec.mode == MODE_DECLARES) w.u32(static_cast<uint32_t>(nativeSkipped));  // cola opcional (solo modo 3): nativos no armables
-  if (spec.mode == MODE_ANNOTATED) {  // cola: u16 nAnn, (u16 hit, u8 kind, str member, str text) x nAnn; un decoder viejo la ignora
+  if (spec.mode == MODE_ANNOTATED || spec.mode == MODE_ALL) {  // cola: u16 nAnn, (u16 hit, u8 kind, str member, str text) x nAnn; un decoder viejo la ignora
     uint32_t nAnn = 0;
     for (const ClassHit& h : hits) nAnn += static_cast<uint32_t>(h.anns.size());
     uint32_t left = std::min<uint32_t>(nAnn, 0xFFFF);

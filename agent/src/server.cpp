@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "emitter.h"
+#include "util.h"
 
 namespace insp {
 
@@ -18,7 +19,6 @@ namespace {
 
 constexpr uint32_t kMaxCommand = 64 * 1024;
 
-uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
 
 bool readFull(int fd, uint8_t* b, size_t n) {
   for (size_t off = 0; off < n;) {

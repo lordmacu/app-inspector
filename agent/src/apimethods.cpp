@@ -10,12 +10,12 @@
 #include "classfind.h"
 #include "emitter.h"
 #include "wire.h"
+#include "util.h"
 
 namespace insp {
 
 namespace {
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 std::string classSigOf(jvmtiEnv* ti, jclass k) {
   char* s = nullptr;
@@ -58,19 +58,25 @@ void replyStatus(const ApiCmd& c, uint8_t status) {
 
 // Classloader con mas clases cargadas que no son del BootClassLoader (null). Devuelve una ref local (o nullptr); se
 // usa para desempatar firmas cargadas en varios classloaders y como ámbito "de la app" de inspector_classes.
-jobject appLoader(jvmtiEnv* ti, JNIEnv* jni) {
+jobject appLoader(jvmtiEnv* ti, JNIEnv* jni, bool skipWebView) {
   jint n = 0;
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return nullptr;
   std::vector<std::pair<jobject, int>> counts;  // (ref local al loader, cuantas clases)
+  std::vector<char> webview;                    // paralelo a counts: el loader tiene clases del proveedor de WebView
   for (jint i = 0; i < n; i++) {
     jobject ld = nullptr;
     if (ti->GetClassLoader(ks[i], &ld) == JVMTI_ERROR_NONE && ld) {
+      bool wv = false;
+      if (skipWebView) {  // org.chromium.net (Cronet) lo embeben apps normales: solo los paquetes propios del proveedor
+        std::string s = classSigOf(ti, ks[i]);
+        wv = s.rfind("Lcom/android/webview/", 0) == 0 || s.rfind("Lorg/chromium/android_webview/", 0) == 0;
+      }
       bool found = false;
-      for (auto& p : counts)
-        if (jni->IsSameObject(p.first, ld)) { p.second++; found = true; break; }
+      for (size_t j = 0; j < counts.size(); j++)
+        if (jni->IsSameObject(counts[j].first, ld)) { counts[j].second++; webview[j] = webview[j] || wv; found = true; break; }
       if (found) jni->DeleteLocalRef(ld);
-      else counts.emplace_back(ld, 1);
+      else { counts.emplace_back(ld, 1); webview.push_back(wv); }
     } else if (ld) {
       jni->DeleteLocalRef(ld);
     }
@@ -79,8 +85,10 @@ jobject appLoader(jvmtiEnv* ti, JNIEnv* jni) {
   dealloc(ti, ks);
   jobject best = nullptr;
   int bestN = 0;
-  for (auto& p : counts) {
-    if (p.second > bestN) { if (best) jni->DeleteLocalRef(best); best = p.first; bestN = p.second; }
+  for (size_t j = 0; j < counts.size(); j++) {
+    auto& p = counts[j];
+    if (webview[j]) jni->DeleteLocalRef(p.first);
+    else if (p.second > bestN) { if (best) jni->DeleteLocalRef(best); best = p.first; bestN = p.second; }
     else jni->DeleteLocalRef(p.first);
   }
   return best;

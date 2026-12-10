@@ -20,13 +20,16 @@ export function parseTlsDumpLine(text) {
   if (typeof text !== 'string') return null;
   let s = text.trim();
   if (s.startsWith('"')) s = s.slice(1);   // comilla de apertura de TextFormat.value
-  if (s.endsWith('…')) s = s.slice(0, -1);  // marca de recorte del valor
+  let cut = false;
+  if (s.endsWith('…')) { s = s.slice(0, -1); cut = true; }  // marca de recorte del valor
   if (s.endsWith('"')) s = s.slice(0, -1);  // comilla de cierre
+  cut = cut && !/\s$/.test(s);  // el dispositivo corta a media palabra: el último token puede ser parcial
   s = s.trim();
   if (!s) return null;
   const regs = new Map();
-  for (const tok of s.split(/\s+/)) {
-    if (!tok) continue;
+  const toks = s.split(/\s+/).filter(Boolean);
+  if (cut) toks.pop();
+  for (const tok of toks) {
     const m = TOK.exec(tok);
     if (!m) return null;
     const key = m[1] === 'ret' ? 'ret' : m[2];

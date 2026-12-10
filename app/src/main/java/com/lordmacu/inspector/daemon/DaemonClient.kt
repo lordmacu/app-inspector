@@ -220,7 +220,7 @@ class DaemonClient {
         }
 
         /** `ok <token>` → token (`<childpid>:hwbp-<ts>.ndjson`). */
-        fun parseToken(body: String): String = body.trim().takeIf { Regex("[0-9]+:hwbp-[0-9]+[.]ndjson").matches(it) } ?: bad("token")
+        fun parseToken(body: String): String = body.trim().takeIf { InspectorDaemon.HWBP_TOKEN.matches(it) } ?: bad("token")
 
         /** `<done 0|1> <base64(NDJSON)>` → (done, samples); las líneas opened/done no son samples y una última línea a medio escribir se ignora. */
         fun parsePoll(body: String): Pair<Boolean, List<HwbpSample>> {

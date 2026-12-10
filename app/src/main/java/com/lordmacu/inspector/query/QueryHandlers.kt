@@ -281,13 +281,19 @@ open class QueryHandlers(
     open fun traceSet(req: QueryRequest.TraceSet): ByteArray =
         traceSend(service().rpc(req.pkg) ?: throw QueryException("sin conexión con el agente de ${req.pkg}: lánzala de nuevo con app-launch"), req)
 
+    internal val TRACE_SEND_TIMEOUT_MS = 5_000L
+
     /** Manda los comandos de traza por [rpc] (seam de prueba). Fire-and-forget; una desconexión del agente se traduce a QueryException, no a error interno. */
     internal fun traceSend(rpc: AgentRpc, req: QueryRequest.TraceSet): ByteArray {
         try {
+            // AgentRpc no tiene timeout propio: un socket del agente atascado colgaría el hilo del handler
             runBlocking {
-                req.on?.let { if (it) rpc.traceStart() else rpc.traceStop() }
-                if (req.include.isNotEmpty() || req.exclude.isNotEmpty()) rpc.traceFilters(req.include, req.exclude)
-            }
+                withTimeoutOrNull(TRACE_SEND_TIMEOUT_MS) {
+                    req.on?.let { if (it) rpc.traceStart() else rpc.traceStop() }
+                    if (req.include.isNotEmpty() || req.exclude.isNotEmpty()) rpc.traceFilters(req.include, req.exclude)
+                    true
+                }
+            } ?: throw QueryException("el agente de ${req.pkg} no respondió en ${TRACE_SEND_TIMEOUT_MS / 1000} s: lánzala de nuevo con app-launch")
         } catch (e: MemoryException) {
             throw QueryException((e.message ?: "la app se desconectó") + ": lánzala de nuevo con app-launch")
         }
@@ -584,7 +590,8 @@ open class QueryHandlers(
             }
             // opened==0 no es error: se devuelve igual (informativo; errno dice por qué) y el llamador decide.
             is QueryRequest.NativeHwbp ->
-                if (req.watch) "{\"token\":${Json.quote(d.phwbpWatch(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret, req.follow, req.stop, req.filterSpec, req.chainSpec).ok(req.pkg))}}"
+                if (req.watch) { if (req.stop) requireIntervene(req.pkg)  // stop=true SIGSTOPea el proceso objetivo
+                    "{\"token\":${Json.quote(d.phwbpWatch(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret, req.follow, req.stop, req.filterSpec, req.chainSpec).ok(req.pkg))}}" }
                 else {
                     val r = d.phwbp(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret).ok(req.pkg)
                     "{\"pid\":${req.pid},\"address\":${hwbpHex(req.addr)},\"opened\":${r.opened},\"of\":${r.of},\"errno\":${r.errno},\"samples\":" +
@@ -593,7 +600,7 @@ open class QueryHandlers(
             is QueryRequest.NativeHwbpPoll ->
                 if (req.stop) { d.phwbpStop(req.pkg, req.token).ok(req.pkg); "{\"stopped\":true}" }
                 else d.phwbpPoll(req.pkg, req.token).ok(req.pkg).let { (done, ss) -> "{\"done\":$done,\"samples\":${hwbpSamplesJson(ss)}}" }
-            is QueryRequest.NativeHwbpResume -> { d.phwbpResume(req.pkg, req.pid).ok(req.pkg); "{\"resumed\":true}" }
+            is QueryRequest.NativeHwbpResume -> { requireIntervene(req.pkg); d.phwbpResume(req.pkg, req.pid).ok(req.pkg); "{\"resumed\":true}" }
             // el archivo lo baja el CLI del PC (adb exec-out cat devicePath)
             is QueryRequest.Pcap -> d.pcap(req.pkg, req.iface, req.port, req.host, req.seconds, req.max).ok(req.pkg).let { (path, n) -> "{\"devicePath\":${Json.quote(path)},\"packets\":$n}" }
             is QueryRequest.Pdump -> d.pdump(req.pkg, req.pid, req.addr, req.len).ok(req.pkg).let { (path, n) -> "{\"devicePath\":${Json.quote(path)},\"bytes\":$n}" }

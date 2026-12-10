@@ -409,11 +409,12 @@ class InspectorDaemon(
     private fun stealthLaunch(pkg: String, trace: Boolean, include: List<String>, exc: Int, cfg: String?, procs: List<String>, nativeTls: Boolean = false, traceMain: Boolean = false, webviewDbg: Boolean = false, memCap: String = "", late: Boolean = false): String {
         clearPackageWraps(pkg)  // en físico nunca debe quedar un wrap.<pkg> (detectable) de un lanzamiento previo
         val gen = bumpGeneration(pkg)  // invalida watchers de un launch anterior del mismo pkg
+        val deadline = System.currentTimeMillis() + agentWaitMs  // un solo plazo por launch (el cliente espera LAUNCH_TIMEOUT_MS)
         // Anti-tamper (packer tipo SecNeo/DexHelper): adjuntar al proceso YA VIVO y asentado (p. ej. en Login, tras
         // pasar el detector del splash) SIN force-stop ni relanzar. Se activa por el flag `late` o auto-detectando el
         // packer en las libs de la app. Apps normales (sin packer y sin flag) siguen el camino de siempre.
         if (late || StealthLaunch.isAntiTamperApp(libNamesOf(pkg)))
-            return goLate(pkg, gen, trace, include, exc, cfg, nativeTls, traceMain, webviewDbg, memCap)
+            return goLate(pkg, gen, deadline, trace, include, exc, cfg, nativeTls, traceMain, webviewDbg, memCap, procs.isNotEmpty())
         if (pids(pkg).isNotEmpty()) shell.run("am", "force-stop", pkg)  // sin doble attach a un proceso ya vivo
         // pids previos de cada hijo (como `previous` del principal): un pid viejo que sobrevive al force-stop no cuenta.
         val childPrevious = procs.associateWith { pids(it).toSet() }
@@ -437,12 +438,12 @@ class InspectorDaemon(
             fun lateAttach(): String {
                 val st = shell.run("am", "start", "-n", comp)
                 if (st.code != 0 || StealthLaunch.amRefused(st.out)) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
-                val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
-                return attachAgentToPid(pid, opts, libDir, agentPath, dataDir)
+                val pid = waitNewPid(pkg, previous, deadline) ?: return "err agent-timeout"
+                return attachAgentToPid(pid, opts, libDir, agentPath, dataDir, deadline)
             }
             // bajo `lock`: otro launch puede tener ro.debuggable en 1 de forma temporal (attachAgentToPid); leído así siempre es el real
             val bind = synchronized(lock) { StealthLaunch.bindAttach(shell) }
-            val result = (if (bind) bindLaunch(pkg, comp, opts, libDir, agentPath, dataDir, previous) else null) ?: lateAttach()
+            val result = (if (bind) bindLaunch(pkg, comp, opts, libDir, agentPath, dataDir, previous, deadline) else null) ?: lateAttach()
             if (result.startsWith("ok")) {
                 // Procesos hijos (p. ej. ":streaming"): pueden spawnear mucho después (al dar Play). No bloquea el
                 // retorno del principal: cada uno se adjunta en su propio watcher acotado a childWaitMs.
@@ -467,7 +468,7 @@ class InspectorDaemon(
      * antes de inyectar. Si el pid ya trae el agente (reconnect previo) no re-inyecta. No atiende `procs=` (los hijos de
      * una app con packer no se cubren aquí; caso no pedido).
      */
-    private fun goLate(pkg: String, gen: Int, trace: Boolean, include: List<String>, exc: Int, cfg: String?, nativeTls: Boolean, traceMain: Boolean, webviewDbg: Boolean, memCap: String): String {
+    private fun goLate(pkg: String, gen: Int, deadline: Long, trace: Boolean, include: List<String>, exc: Int, cfg: String?, nativeTls: Boolean, traceMain: Boolean, webviewDbg: Boolean, memCap: String, procsIgnored: Boolean): String {
         val agentPath = stageAgent() ?: return "err no-agent-path"
         val libDir = StealthLaunch.nativeLibDir(shell, pkg) ?: return "err nativelib-dir"
         val dataDir = "/data/data/$pkg"
@@ -477,13 +478,14 @@ class InspectorDaemon(
             val comp = launcher(pkg) ?: return "err no-launcher"
             val st = shell.run("am", "start", "-n", comp)  // sin force-stop: no reiniciamos la app
             if (st.code != 0 || StealthLaunch.amRefused(st.out)) return "err am-start ${st.out.trim().take(120)}".replace('\n', ' ')
-            waitNewPid(pkg, running) ?: return "err agent-timeout"
+            waitNewPid(pkg, running, deadline) ?: return "err agent-timeout"
         }
         // Si la app YA corría, pasó su splash: basta un margen pid-estable (no exigir foreground, que colgaría
         // ~settleWaitMs a una app ya viva en background). Si la lanzamos nosotros, esperar a que llegue a foreground.
-        val settled = if (wasRunning) { Thread.sleep(settleMarginMs); pid in pids(pkg) } else waitSettled(pkg, pid, gen)
+        val settled = if (wasRunning) { Thread.sleep(settleMarginMs); generation[pkg] == gen && pid in pids(pkg) } else waitSettled(pkg, pid, gen, deadline)
         if (!settled) return "err no-settle $pid"
-        if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"  // ya instrumentado (p. ej. reconnect previo)
+        val tail = if (procsIgnored) " procs-ignored" else ""  // goLate no atiende procs=; que el cliente lo sepa
+        if (agentSocketOwned(pid)) return "ok $pid$tail"  // ya instrumentado (p. ej. reconnect previo)
         val cfgPath = cfg?.let { "$dataDir/iv_${System.nanoTime()}.cfg" }
         if (cfgPath != null) {
             writeFile(cfgPath, cfg)
@@ -491,7 +493,7 @@ class InspectorDaemon(
             if (ctx.isNotEmpty()) shell.run("chcon", "-h", ctx, cfgPath)
         }
         val opts = AgentOptions(inspectorUid, pkg, trace, include, exc, cfgPath, nativeTls, traceMain, webviewDbg, memCap).encode()
-        return try { attachAgentToPid(pid, opts, libDir, agentPath, dataDir) } finally { if (cfgPath != null) shell.run("rm", "-f", cfgPath) }
+        return try { attachAgentToPid(pid, opts, libDir, agentPath, dataDir, deadline).let { if (it.startsWith("ok")) it + tail else it } } finally { if (cfgPath != null) shell.run("rm", "-f", cfgPath) }
     }
 
     /**
@@ -500,8 +502,8 @@ class InspectorDaemon(
      * false si el pid muere (crash de su propio anti-tamper), si vence [settleWaitMs], o si una generación más nueva
      * toma el relevo. Al vencer el plazo con el pid vivo adjunta igual (best-effort).
      */
-    private fun waitSettled(pkg: String, pid: Int, gen: Int): Boolean {
-        val deadline = System.currentTimeMillis() + settleWaitMs
+    private fun waitSettled(pkg: String, pid: Int, gen: Int, launchDeadline: Long): Boolean {
+        val deadline = minOf(System.currentTimeMillis() + settleWaitMs, launchDeadline)
         while (generation[pkg] == gen) {
             if (pid !in pids(pkg)) return false  // el proceso murió (p. ej. su propio anti-tamper lo tumbó)
             if (StealthLaunch.focusedPackage(shell.run("dumpsys", "activity", "activities").out) == pkg) {
@@ -520,8 +522,7 @@ class InspectorDaemon(
      * Usa un `.so`/symlink únicos por pid (`System.nanoTime()`) para no pisar el de otro proceso en paralelo.
      */
     /** Primer pid de [pkg] que no estaba en [previous], esperando hasta [agentWaitMs]; null si no aparece. */
-    private fun waitNewPid(pkg: String, previous: List<Int>): Int? {
-        val deadline = System.currentTimeMillis() + agentWaitMs
+    private fun waitNewPid(pkg: String, previous: List<Int>, deadline: Long): Int? {
         while (true) {
             pids(pkg).firstOrNull { it !in previous }?.let { return it }
             if (System.currentTimeMillis() >= deadline) return null
@@ -543,11 +544,15 @@ class InspectorDaemon(
         return ""
     }
 
+    // shortcut: solo por nombre; un squatter del nombre @inspector.<pid> causa como mucho un fallo de attach (los clientes
+    // rechazan al impostor por peer uid). Conectar para verificar el peer NO sirve: el agente lo trataría como cliente (connected/
+    // disconnected), perdería la traza del arranque y borraría los hooks nativos pre-armados.
+    private fun agentSocketOwned(pid: Int): Boolean = hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)
+
     /** `attach-agent` es oneway: espera a que la app haga dlopen (socket `@inspector.<pid>`) ANTES de borrar el .so. */
-    private fun waitSocket(pid: Int): String {
-        val deadline = System.currentTimeMillis() + agentWaitMs
+    private fun waitSocket(pid: Int, deadline: Long): String {
         while (true) {
-            if (hasAgentSocket(shell.run("cat", "/proc/net/unix").out, pid)) return "ok $pid"
+            if (agentSocketOwned(pid)) return "ok $pid"
             if (System.currentTimeMillis() >= deadline) return "err agent-no-socket $pid"
             Thread.sleep(500)
         }
@@ -560,7 +565,7 @@ class InspectorDaemon(
      * ART lo carga dos veces (una antes del bind con cmdline `<pre-initialized>`, que el agente descarta como "inactivo"; otra en el
      * bind, la buena). null = `am start` rechazó la opción o no se pudo montar: el llamador sigue con el attach tardío.
      */
-    private fun bindLaunch(pkg: String, comp: String, opts: String, libDir: String, agentPath: String, dataDir: String, previous: List<Int>): String? {
+    private fun bindLaunch(pkg: String, comp: String, opts: String, libDir: String, agentPath: String, dataDir: String, previous: List<Int>, deadline: Long): String? {
         val n = System.nanoTime()
         val staged = "$libDir/libnative_metrics_$n.so"
         val link = "$dataDir/nm_$n.so"
@@ -568,15 +573,15 @@ class InspectorDaemon(
             if (stageLink(staged, link, libDir, agentPath, dataDir).isNotEmpty()) return null
             val st = shell.run("am", "start", "--attach-agent-bind", "$link=$opts", "-n", comp)
             if (st.code != 0 || StealthLaunch.amRefused(st.out)) return null
-            val pid = waitNewPid(pkg, previous) ?: return "err agent-timeout"
-            return waitSocket(pid)
+            val pid = waitNewPid(pkg, previous, deadline) ?: return "err agent-timeout"
+            return waitSocket(pid, deadline)
         } finally {
             shell.run("rm", "-f", link)
             shell.run("rm", "-f", staged)  // borrar: un .so extra en el libDir lo detecta el DigestGenerator de la app
         }
     }
 
-    private fun attachAgentToPid(pid: Int, opts: String, libDir: String, agentPath: String, dataDir: String): String {
+    private fun attachAgentToPid(pid: Int, opts: String, libDir: String, agentPath: String, dataDir: String, deadline: Long = System.currentTimeMillis() + agentWaitMs): String {
         val n = System.nanoTime()
         val staged = "$libDir/libnative_metrics_$n.so"  // apk_data_file; la ruta real lleva '=='
         val link = "$dataDir/nm_$n.so"                   // symlink de ruta limpia (sin '=') que apunta al .so montado
@@ -598,7 +603,7 @@ class InspectorDaemon(
             }
             if (!restored) return "err ro.debuggable quedó en 1 (resetprop falló): restáuralo con su -c 'resetprop ro.debuggable 0'"
             if (attach.code != 0 || StealthLaunch.amRefused(attach.out)) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
-            return waitSocket(pid)  // antes de borrar el symlink (ver finally)
+            return waitSocket(pid, deadline)  // antes de borrar el symlink (ver finally)
         } finally {
             // Anti-tamper (libranger de un SDK nativo) marca inyección si ve una lib ejecutable "(deleted)" en maps.
             // Borramos SOLO el symlink; el .so stageado queda en disco → en maps aparece con ruta limpia, no "(deleted)".
@@ -701,7 +706,7 @@ class InspectorDaemon(
             .out.lines().map { it.trim() }.lastOrNull { it.contains('/') }
 
     companion object {
-        private val HWBP_TOKEN = Regex("[0-9]+:hwbp-[0-9]+[.]ndjson")
+        internal val HWBP_TOKEN = Regex("[0-9]+:hwbp-[0-9]+[.]ndjson")
         const val SCRIPT_DIR = "/data/local/tmp/inspectord"
         const val DATA_DIR = "/data/data/com.lordmacu.inspector"
         const val PERF_FILE = "/proc/sys/kernel/perf_event_paranoid"
@@ -868,20 +873,7 @@ class InspectorDaemon(
         /** Copia root-only del APK ya verificada (la crea service.sh). */
         const val TRUSTED_APK = "/data/adb/inspectord/inspector.apk"
 
-        /** Extrae lib/<abi>/libinspector.so de [TRUSTED_APK] a su carpeta root-only (tmp + mv). */
-        private fun extractAgent(): String {
-            val abi = RealShell.run("getprop", "ro.product.cpu.abi").out.trim()
-            val dst = File(File(TRUSTED_APK).parentFile, "libinspector.so")
-            val tmp = File(dst.path + ".tmp")
-            java.util.zip.ZipFile(TRUSTED_APK).use { z ->
-                val e = z.getEntry("lib/" + (if (abi.startsWith("arm64")) "arm64-v8a" else "x86_64") + "/libinspector.so")
-                    ?: error("la copia verificada no trae libinspector.so")
-                z.getInputStream(e).use { i -> tmp.outputStream().use { i.copyTo(it) } }
-            }
-            check(tmp.renameTo(dst)) { "no pude mover el agente" }
-            dst.setReadable(true, false)
-            return dst.path
-        }
+        private fun extractAgent(): String = extractHelper("libinspector.so")
 
         /** Extrae lib/<abi>/<lib> (un helper nativo) de [TRUSTED_APK] a su carpeta root-only, +x. */
         private fun extractHelper(lib: String): String {
@@ -996,7 +988,7 @@ class InspectorDaemon(
                 // Un error de accept (o sin memoria) no mata el daemon: se reintenta.
                 val s = try { server.accept() } catch (_: Throwable) { runCatching { Thread.sleep(100) }; continue }
                 try {
-                    trust()
+                    // uid primero; trust() ya corre cada 10 s en su hilo (por conexión era un DoS sobre el hilo de accept)
                     val peer = s.peerCredentials.uid
                     if (peer != uid && peer != 0) { s.close(); continue }
                     if (!admit(slots, s.outputStream)) { s.close(); continue }

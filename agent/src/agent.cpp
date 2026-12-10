@@ -45,6 +45,7 @@
 #include "memcap.h"
 #include "values.h"
 #include "wire.h"
+#include "util.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -145,24 +146,7 @@ struct BusyGuard {  // restaura lo anterior: un callback anidado en una llamada 
   BusyGuard() { tBusy = true; tInCall = false; }
   ~BusyGuard() { tBusy = prevBusy; tInCall = prevCall; }
 };
-// Limpia al salir (tambien por excepcion C++) una excepcion Java que hayamos provocado nosotros.
-struct ClearOwnException {
-  JNIEnv* jni;
-  bool own;
-  ~ClearOwnException() { if (own && jni->ExceptionCheck()) jni->ExceptionClear(); }
-};
-struct LocalFrame {
-  JNIEnv* jni;
-  bool ok;
-  explicit LocalFrame(JNIEnv* j) : jni(j), ok(j->PushLocalFrame(16) == JNI_OK) {}
-  ~LocalFrame() { if (ok) jni->PopLocalFrame(nullptr); }
-};
 
-uint64_t nowNanos() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-}
 
 uint32_t tid() { return tTid ? tTid : (tTid = static_cast<uint32_t>(gettid())); }
 
@@ -173,7 +157,6 @@ void syncDepth() {
   if (e != tEpoch) { tEpoch = e; tDepth = 0; }
 }
 
-void dealloc(void* p) { if (p) gTi->Deallocate(static_cast<unsigned char*>(p)); }
 
 bool classSigOf(JNIEnv* jni, jmethodID m, std::string& out) {
   jclass k = nullptr;
@@ -181,7 +164,7 @@ bool classSigOf(JNIEnv* jni, jmethodID m, std::string& out) {
   if (gTi->GetMethodDeclaringClass(m, &k) != JVMTI_ERROR_NONE || !k) return false;
   bool ok = gTi->GetClassSignature(k, &sig, nullptr) == JVMTI_ERROR_NONE && sig;
   if (ok) out = sig;
-  dealloc(sig);
+  dealloc(gTi, sig);
   jni->DeleteLocalRef(k);
   return ok;
 }
@@ -189,8 +172,8 @@ bool classSigOf(JNIEnv* jni, jmethodID m, std::string& out) {
 MethodInfo* buildInfo(jmethodID m, std::string cls) {
   char *name = nullptr, *sig = nullptr;
   if (gTi->GetMethodName(m, &name, &sig, nullptr) != JVMTI_ERROR_NONE || !name || !sig) {
-    dealloc(name);
-    dealloc(sig);
+    dealloc(gTi, name);
+    dealloc(gTi, sig);
     return nullptr;
   }
   auto* mi = new (std::nothrow) MethodInfo;
@@ -209,8 +192,8 @@ MethodInfo* buildInfo(jmethodID m, std::string cls) {
     delete mi;
     mi = nullptr;
   }
-  dealloc(name);
-  dealloc(sig);
+  dealloc(gTi, name);
+  dealloc(gTi, sig);
   return mi;
 }
 
@@ -266,7 +249,7 @@ bool emitThreadName(jvmtiEnv* ti, JNIEnv* jni, jthread th) {
   if (info.context_class_loader) jni->DeleteLocalRef(info.context_class_loader);
   struct Name {
     char* p;
-    ~Name() { dealloc(p); }
+    ~Name() { dealloc(gTi, p); }
   } name{info.name};
   std::vector<uint8_t>& f = frameBuf();
   WireWriter w(f);
@@ -304,7 +287,7 @@ void methodEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m) {
   size_t argc = std::min<size_t>(mi->parsed.params.size(), 255);
   std::vector<uint8_t>& f = frameBuf();
   WireWriter w(f);
-  w.begin(3); w.u64(nowNanos()); w.u32(tid()); w.u16(depth); w.u64(methodKey(mi));
+  w.begin(3); w.u64(monoNs()); w.u32(tid()); w.u16(depth); w.u64(methodKey(mi));
   w.u8(static_cast<uint8_t>(argc));
   for (size_t i = 0; i < argc; i++) {
     if (clear.own && gCanLocals && i < mi->slots.size() && f.size() <= kFrameBudget)
@@ -330,7 +313,7 @@ void methodExit(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jboolean thr
   bool ref = ret == JType::Object || ret == JType::Array;
   std::vector<uint8_t>& f = frameBuf();
   WireWriter w(f);
-  w.begin(4); w.u64(nowNanos()); w.u32(tid()); w.u16(depth16()); w.u64(methodKey(mi)); w.u8(threw ? 1 : 0);
+  w.begin(4); w.u64(monoNs()); w.u32(tid()); w.u16(depth16()); w.u64(methodKey(mi)); w.u8(threw ? 1 : 0);
   if (threw) w.valueVoid();
   else if (!mi->sigOk || (!clear.own && ref)) w.valueUnreadable();
   else writeReturn(ti, jni, ret, rv, w, gMaxStr.load(std::memory_order_relaxed));
@@ -435,7 +418,7 @@ RateWindow gExcRate{kExceptionsPerSecond};
 struct ExcStat {
   int id;
   uint64_t t0;
-  ~ExcStat() { if (t0 && id >= 0) hooksNoteHit(static_cast<uint16_t>(id), nowNanos() - t0); }
+  ~ExcStat() { if (t0 && id >= 0) hooksNoteHit(static_cast<uint16_t>(id), monoNs() - t0); }
 };
 int gExcThrowHook = -1, gExcCatchHook = -1;
 
@@ -454,9 +437,9 @@ void JNICALL onFieldModification(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodI
 void JNICALL onException(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jobject ex, jmethodID, jlocation) {
   if (tBusy || threadExiting() || !active()) return;
   BusyGuard busy;
-  ExcStat stat{gExcThrowHook, gOpt.stats ? nowNanos() : 0};
+  ExcStat stat{gExcThrowHook, gOpt.stats ? monoNs() : 0};
   try {
-    if (!gExcRate.take(nowNanos())) { countDropped(Channel::Hooks, DropWhy::ExcCap); return; }  // un solo cobro, aqui
+    if (!gExcRate.take(monoNs())) { countDropped(Channel::Hooks, DropWhy::ExcCap); return; }  // un solo cobro, aqui
     announceThread(ti, jni, th);
     eventsOnException(ti, jni, m, loc, ex);
   } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
@@ -465,9 +448,9 @@ void JNICALL onException(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlo
 void JNICALL onExceptionCatch(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, jobject ex) {
   if (tBusy || threadExiting() || !active()) return;
   BusyGuard busy;
-  ExcStat stat{gExcCatchHook, gOpt.stats ? nowNanos() : 0};
+  ExcStat stat{gExcCatchHook, gOpt.stats ? monoNs() : 0};
   try {
-    if (!gExcRate.take(nowNanos())) { countDropped(Channel::Hooks, DropWhy::ExcCap); return; }
+    if (!gExcRate.take(monoNs())) { countDropped(Channel::Hooks, DropWhy::ExcCap); return; }
     announceThread(ti, jni, th);
     eventsOnExceptionCatch(ti, jni, m, loc, ex);
   } catch (...) { countDropped(Channel::Hooks, DropWhy::CppException); }
@@ -563,7 +546,8 @@ void setCapture(bool on) {
 void setFilter(Filter f) {
   std::lock_guard<std::mutex> g(gCtlMu);
   // shortcut: los filtros viejos no se liberan (un callback puede estar leyendolos); cambian pocas veces por sesion.
-  gFilter.store(new Filter(std::move(f)), std::memory_order_release);
+  const Filter* cur = gFilter.load(std::memory_order_acquire);
+  if (!cur || !(*cur == f)) gFilter.store(new Filter(std::move(f)), std::memory_order_release);  // igual: no se filtra otro Filter en cada reconexion
   gGen.fetch_add(1, std::memory_order_acq_rel);
   gEpoch.fetch_add(1);
 }
@@ -761,14 +745,7 @@ int dlCollect(dl_phdr_info* info, size_t, void* arg) {
 
 // /proc/self/maps (los .so sueltos) + dl_iterate_phdr (los de dentro del APK: maps solo muestra base.apk).
 std::vector<NativeLib> scanNativeNow() {
-  std::string maps;
-  if (FILE* f = fopen("/proc/self/maps", "r")) {
-    char buf[8192];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && maps.size() < (8u << 20)) maps.append(buf, n);
-    fclose(f);
-  }
-  std::vector<std::string> paths = pathsFromMaps(maps);
+  std::vector<std::string> paths = pathsFromMaps(readMaps());
   paths.reserve(paths.size() + 512);
   dl_iterate_phdr(dlCollect, &paths);
   return scanPaths(paths);
@@ -791,7 +768,7 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
     if (fresh) follow = 200;  // tras loadLibrary: sondea ~2 s en saltos de 10 ms, para enganchar la .so apenas se mapee (captura la llamada temprana antes de que corra)
     else if (follow > 0) { dirty = true; follow--; }
     bool client = gScanNewClient.exchange(false);
-    uint64_t now = nowNanos();
+    uint64_t now = monoNs();
     // El escaneo completo (maps + dl_iterate_phdr) mantiene el ritmo viejo de 200 ms; solo los intentos baratos van a 10 ms.
     bool full = first || fresh || client || now - lastScan >= (dirty ? 200'000'000ull : 30'000'000'000ull);
     if (full || dirty) {
@@ -846,7 +823,7 @@ uint64_t gLoadNs;  // Agent_OnLoad (CLOCK_MONOTONIC)
 // Lo que requiere una VM viva: socket, hilos del agente, ganchos, eventos, captura. Lo llaman VMInit (camino -agentpath
 // al arrancar) y Agent_OnAttach (camino attach-agent, con la VM ya inicializada). El llamador garantiza active().
 void vmInitSetup(JNIEnv* jni, jthread mainThread) {
-  uint64_t t0 = nowNanos();
+  uint64_t t0 = monoNs();
   initValues(jni);
   bpmuxSetEnv(gTi);  // antes de hooksInit: el motor pone sus breakpoints por bpmux
   emitterSetCaps(0);  // antes del servidor: un cliente temprano recibe AGENT_CAPS (0 bits) justo despues de HELLO
@@ -943,7 +920,7 @@ void vmInitSetup(JNIEnv* jni, jthread mainThread) {
   if (gOpt.nativeTls) { try { sslHookTry(); } catch (...) { LOGI("nativetls: error al iniciar"); } }
   if (!gOpt.memCapModule.empty()) { try { memCapTry(gOpt.memCapModule.c_str()); } catch (...) { LOGI("memcap: error al iniciar"); } }
   if (ok && gOpt.traceFromStart) setCapture(true);
-  uint64_t t1 = nowNanos();
+  uint64_t t1 = monoNs();
   LOGI("tiempos: OnLoad->VMInit %llu ms, VMInit %llu ms", static_cast<unsigned long long>((t0 - gLoadNs) / 1000000),
        static_cast<unsigned long long>((t1 - t0) / 1000000));
 }
@@ -1056,7 +1033,7 @@ bool addFieldModCapability() {
 // (VM ya inicializada): capacidades defensivas y NO se habilita VM_INIT (ya disparó; el llamador corre vmInitSetup a
 // mano). Devuelve false si el agente debe quedar inactivo (el llamador devuelve JNI_OK, nunca JNI_ERR).
 bool commonInit(JavaVM* vm, char* options, bool live) {
-  gLoadNs = nowNanos();
+  gLoadNs = monoNs();
   gOpt = parseOptions(options ? options : "");
   std::string cmd = selfCmdline();
   // shouldActivate(): solo el proceso pedido (ver docs/notes/2026-11-30-sigsys-child.md).

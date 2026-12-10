@@ -9,7 +9,7 @@ class HpackDecoder(private var maxTableSize: Int = 4096) {
         val size get() = nameOctets + valueOctets + 32
     }
 
-    private val dynamic = ArrayList<Entry>() // 0 = más nuevo
+    private val dynamic = ArrayDeque<Entry>() // 0 = más nuevo
     private var dynSize = 0
 
     fun decode(block: ByteArray): List<Pair<String, String>> {
@@ -60,14 +60,14 @@ class HpackDecoder(private var maxTableSize: Int = 4096) {
     private fun insert(e: Entry) {
         evict(e.size)
         if (e.size <= maxTableSize) {
-            dynamic.add(0, e)
+            dynamic.addFirst(e)
             dynSize += e.size
         }
     }
 
     private fun evict(extra: Int) {
         while (dynamic.isNotEmpty() && dynSize + extra > maxTableSize) {
-            dynSize -= dynamic.removeAt(dynamic.size - 1).size
+            dynSize -= dynamic.removeLast().size
         }
     }
 

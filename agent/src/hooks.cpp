@@ -38,6 +38,7 @@
 #include "statewatch.h"
 #include "values.h"
 #include "wire.h"
+#include "util.h"
 
 #define HLOG(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -173,15 +174,14 @@ std::atomic<uint64_t> gPrepareN{0}, gPrepareNs{0};
 // en kCostLocal y tambien dentro de kCostCapture), la copia del grafo y kCostCapEmit = cobro + emit + releaseHookFrameIfBig.
 enum { kCostLocal = 0, kCostFrameCount, kCostEmit, kCostCapture, kCostCopy, kCostCapEmit, kCostKinds };
 std::atomic<uint64_t> gCostN[kCostKinds], gCostNs[kCostKinds];
-uint64_t nowNanos();
 struct Cost {
   int kind;
   uint64_t t0;
-  explicit Cost(int k) : kind(k), t0(gStats ? nowNanos() : 0) {}
+  explicit Cost(int k) : kind(k), t0(gStats ? monoNs() : 0) {}
   ~Cost() {
     if (!t0) return;
     gCostN[kind].fetch_add(1, std::memory_order_relaxed);
-    gCostNs[kind].fetch_add(nowNanos() - t0, std::memory_order_relaxed);
+    gCostNs[kind].fetch_add(monoNs() - t0, std::memory_order_relaxed);
   }
 };
 jclass gByteArray;  // global ref de [B: toda operacion de arreglo se hace solo sobre instancias de [B
@@ -255,26 +255,9 @@ void releaseHookFrameIfBig() {
   if (tHookFrame.capacity() > kHookRingBytes / 2) std::vector<uint8_t>().swap(tHookFrame);
 }
 
-uint64_t nowNanos() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-}
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
-struct LocalFrame {
-  JNIEnv* jni;
-  bool ok;
-  explicit LocalFrame(JNIEnv* j) : jni(j), ok(j->PushLocalFrame(32) == JNI_OK) {}
-  ~LocalFrame() { if (ok) jni->PopLocalFrame(nullptr); }
-};
 
-struct ClearOwnException {
-  JNIEnv* jni;
-  bool own;
-  ~ClearOwnException() { if (own && jni->ExceptionCheck()) jni->ExceptionClear(); }
-};
 
 // HOOK_DEF al registro del emisor (nunca por emit). Solo en transiciones de estado (hookTransition): una vez por
 // gancho, otra si un gancho "no disponible" aparece luego en otro class loader, y "no disponible" forzado si fallo su
@@ -1005,7 +988,7 @@ void writeReturnStep(Ctx& c, WireWriter& w, std::vector<uint8_t>& f, int idx, co
     case StepOp::ConstNull: w.valueNull(); return;
     case StepOp::ElapsedUs:  // microsegundos medidos, emitidos como ms con decimales
       if (c.unwound || !saved || !saved->t0) { w.valueUnreadable(); return; }  // unwound: se descubrio despues, sin duracion
-      w.valueDouble(static_cast<double>((nowNanos() - saved->t0) / 1000ull) / 1000.0);
+      w.valueDouble(static_cast<double>((monoNs() - saved->t0) / 1000ull) / 1000.0);
       return;
     case StepOp::Outcome: w.valueString(c.unwound ? "threw" : "ok", 16); return;
     case StepOp::EntryArgText:
@@ -1121,13 +1104,13 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   std::vector<uint8_t>& f = hookFrame();
   HookFrameBusy frameBusy;
   WireWriter w(f);
-  w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount)); w.u8(phase);
+  w.begin(MSG_HOOK); w.u64(monoNs()); w.u32(static_cast<uint32_t>(gettid())); w.u16(hookWireId(c.a->hook, gCount)); w.u8(phase);
   w.u64(objId); w.u8(static_cast<uint8_t>(nv));
   for (uint8_t i = 0; i < ex.n; i++) {
     const Step& s = ex.steps[i];
     if (isIdStep(s.op)) continue;
     if (f.size() + cap + kValueOverhead > kHookRingBytes) { w.valueUnreadable(); continue; }  // red de seguridad
-    LocalFrame lf(c.jni);  // las refs locales de cada valor se sueltan enseguida
+    LocalFrame lf(c.jni, 32);  // las refs locales de cada valor se sueltan enseguida
     if (!lf.ok) { w.valueUnreadable(); continue; }
     if (phase == 0) writeEntryStep(c, w, f, i, s);
     else writeReturnStep(c, w, f, i, s, *site, saved);
@@ -1136,10 +1119,10 @@ void emitHook(Ctx& c, uint8_t phase, const Extract& ex, uint64_t objId, const Re
   // Contenedor (entrada) o retorno vigilado (stateret): sale como cambio, con el llamador real, y solo por el agrupador.
   if ((c.a->state && phase == 0) || (c.a->stateRet && phase == 1)) {
     {
-      LocalFrame lf(c.jni);  // las clases de los llamadores (stateWriterText) se sueltan enseguida
+      LocalFrame lf(c.jni, 32);  // las clases de los llamadores (stateWriterText) se sueltan enseguida
       stateContainerFrame(f, stateWriterText(c.ti, c.jni, c.th, c.a->m));
     }
-    if (!stateCoalescer().offer(hookWireId(c.a->stateKey, gCount), objId, nowNanos(), f, stateEmitHooks))
+    if (!stateCoalescer().offer(hookWireId(c.a->stateKey, gCount), objId, monoNs(), f, stateEmitHooks))
       countDropped(Channel::Hooks, DropWhy::HotCap);
     releaseHookFrameIfBig();
     return;
@@ -1255,7 +1238,7 @@ void setPort(ConnInfo& ci, jint p) { if (ci.port <= 0 && p > 0) ci.port = p; }
 //    DatagramSocket conectado (connectedAddress/connectedPort), InetSocketAddress (holder: hostname/addr/port).
 void resolveConn(Ctx& c, jobject o, ConnInfo& ci, int depth) {
   if (!o || depth > 4 || ci.done()) return;
-  LocalFrame lf(c.jni);
+  LocalFrame lf(c.jni, 32);
   if (!lf.ok) return;
   std::string s, sig;
   jint p = 0;
@@ -1308,7 +1291,7 @@ void maybeConn(Ctx& c, const HookSpec& h, uint8_t phase, uint64_t objId, jobject
   std::vector<uint8_t>& f = hookFrame();
   HookFrameBusy frameBusy;
   WireWriter w(f);
-  w.begin(MSG_HOOK); w.u64(nowNanos()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(gConnHook));
+  w.begin(MSG_HOOK); w.u64(monoNs()); w.u32(static_cast<uint32_t>(gettid())); w.u16(static_cast<uint16_t>(gConnHook));
   w.u8(phase); w.u64(objId); w.u8(3);
   w.valueString(ci.host, c.maxStr);
   w.valueInt(ci.port);
@@ -1415,7 +1398,7 @@ void onEntry(Ctx& c, const HookSpec& h) {
   uint64_t objId = 0;
   bool served = false;
   if (c.a->wantId && !skip) {
-    LocalFrame lf(c.jni);
+    LocalFrame lf(c.jni, 32);
     if (lf.ok) {
       jobject id = idObject(c);
       objId = identity(c, id);
@@ -1432,7 +1415,7 @@ void onEntry(Ctx& c, const HookSpec& h) {
   }
   if (served) { c.forced = true; return; }
   if ((c.a->state || c.a->stateRet) && !skip) {  // la misma identidad (etiqueta JVMTI) que las vigilancias de campos; 0 si es estatico
-    LocalFrame lf(c.jni);
+    LocalFrame lf(c.jni, 32);
     jobject self = nullptr;
     if (lf.ok && thisObject(c, self)) objId = static_cast<uint64_t>(stateTag(c.ti, self));
   }
@@ -1441,10 +1424,10 @@ void onEntry(Ctx& c, const HookSpec& h) {
     s.depth = depth;
     s.key = c.a;
     s.objId = objId;
-    s.t0 = nowNanos();
+    s.t0 = monoNs();
     s.skip = skip;
     if (c.a->saveEntry && !skip) {
-      LocalFrame lf(c.jni);
+      LocalFrame lf(c.jni, 32);
       for (uint8_t i = 0; i < h.onReturn.n && lf.ok; i++) saveStep(c, h.onReturn.steps[i], s.st[i]);
     }
     SavedGuard own{c.jni, &s};  // las refs del Saved nuevo se sueltan si push lanza antes de apilarlo
@@ -1477,7 +1460,7 @@ void onReturn(Ctx& c, const HookSpec& h, const ReturnSite& site) {
   uint64_t objId = usable ? saved.objId : 0;  // stateret: la etiqueta de `this` guardada en la entrada (0 si es estático)
   if (objId && (h.flags & kHookConn) && !gSeen.contains(objId) && h.onReturn.n > 0) {
     // Recepcion UDP sin conectar: el remitente recien se conoce al volver (paquete guardado o SocketAddress devuelto).
-    LocalFrame lf(c.jni);
+    LocalFrame lf(c.jni, 32);
     jobject ret = nullptr;
     if (lf.ok && site.kind == 'L' && gLocals && c.own) c.ti->GetLocalObject(c.th, 0, site.reg, &ret);
     jobject pkt = nullptr;
@@ -1540,12 +1523,12 @@ std::string captureStackText(Ctx& c, uint64_t deadline, size_t budget, bool& tru
   jint n = 0;
   truncated = false;
   truncated = true;  // sale true salvo que se lean todos los marcos; sin marcos devuelve solo el marcador "..."
-  if (nowNanos() >= deadline) return fitFrames({}, budget, truncated);
+  if (monoNs() >= deadline) return fitFrames({}, budget, truncated);
   if (c.ti->GetStackTrace(c.th, 1, kStackFrames, fr, &n) != JVMTI_ERROR_NONE || n <= 0) return fitFrames({}, budget, truncated);
   truncated = false;
   std::vector<std::string> lines;
   for (jint i = 0; i < n; i++) {
-    if (nowNanos() >= deadline) { truncated = true; break; }  // antes de resolver cada marco, incluido el 0
+    if (monoNs() >= deadline) { truncated = true; break; }  // antes de resolver cada marco, incluido el 0
     jmethodID m = fr[i].method;
     std::string head = gFrameCache.get(reinterpret_cast<uintptr_t>(m), [&] {
       std::string cls, name, sig;
@@ -1579,7 +1562,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
   const Extract& ex = entry ? sp->onEntry : sp->onReturn;
   const CaptureOpts& o = *sp->opts;
   CaptureCounters& cnt = gCapCount[d];
-  uint64_t now = nowNanos(), tsc = copyTsc();  // el TSC junto a `now`: la ventana de reutilizacion del reloj empieza aqui
+  uint64_t now = monoNs(), tsc = copyTsc();  // el TSC junto a `now`: la ventana de reutilizacion del reloj empieza aqui
   // sin presupuesto no se gasta ficha; el presupuesto se cobra despues, con el tamano real
   if (!gCapBudget[d].admit(now) || !gCapBucket[d].take(now)) {
     uint32_t om = cnt.omitted.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -1716,7 +1699,7 @@ void captureFire(Ctx& c, const CaptureSpec* sp, bool entry, const ReturnSite* si
 // cambiaron desde lo ultimo que salio. Va directo a la tanda del emisor (no por un ring).
 void captureSummaries(std::vector<uint8_t>& out) {
   static uint64_t lastNs;
-  uint64_t now = nowNanos();
+  uint64_t now = monoNs();
   if (!gAnyCapture.load(std::memory_order_acquire) || now - lastNs < 1000000000ull) return;
   lastNs = now;
   size_t dyn = slotCount() - gCount;
@@ -1806,7 +1789,7 @@ static bool gAttached = false;  // el agente se cargo con la app viva: sus clase
 void hooksSetAttached(bool on) { gAttached = on; }
 
 void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
-  uint64_t t0 = nowNanos();
+  uint64_t t0 = monoNs();
   struct Done {  // en toda salida: el hilo servidor espera esto antes de atender un HOOKS_ADD
     ~Done() { if (gInitState.load() == 0) gInitState.store(1, std::memory_order_release); }
   } done;
@@ -1884,7 +1867,7 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
   // principal antes de que corra la app): el agente solo se carga al arrancar (wrap), y en VMInit no hay cargada ninguna
   // clase fuera del boot classpath (el codigo de la app aun no corrio). Las del boot classpath se piden por nombre
   // (FindClass: la busca si ya esta cargada o la carga sin inicializar); las demas llegan por ClassPrepare.
-  uint64_t t1 = nowNanos();
+  uint64_t t1 = monoNs();
   int found = 0;
   for (const auto& e : *gByClass) {
     uint16_t id = e.second.front();
@@ -1905,7 +1888,7 @@ void hooksInit(jvmtiEnv* ti, JNIEnv* jni, bool testHooks) {
   }
   // Attach: lo que no es del boot classpath ya esta cargado y ClassPrepare no volvera a pasar por ello.
   if (gAttached && prepare) armLoadedClasses(ti, jni, pendingNonBoot(*gByClass), true);
-  uint64_t t2 = nowNanos();
+  uint64_t t2 = monoNs();
   gInitState.store(2, std::memory_order_release);
   HLOG("ganchos: %zu en la tabla, %d metodos armados; hooksInit %llu ms (tabla %llu, FindClass+armado %d clases %llu)",
        gCount, gArmedN.load(), static_cast<unsigned long long>((t2 - t0) / 1000000),
@@ -1949,7 +1932,7 @@ static bool publishCapture(uint16_t slot, const HookSpec& h) {
     sp = &gCapSpecs.back();
   }
   size_t d = slot - gCount;
-  gCapBucket[d].configure(h.capture->perSec, h.capture->burst, nowNanos());
+  gCapBucket[d].configure(h.capture->perSec, h.capture->burst, monoNs());
   if (gCapCount[d].autoOff.load(std::memory_order_acquire)) {  // re-armada: primero el contador, luego el flag (un hilo con cuenta vieja no la vuelve a apagar)
     gCapCount[d].omitted.store(0, std::memory_order_relaxed);
     gCapCount[d].autoOff.store(false, std::memory_order_release);
@@ -2046,10 +2029,10 @@ void hooksAddDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>& 
   // Las clases ya cargadas solo si hubo lineas nuevas (reenviar el mismo HOOKS_ADD en cada conexion no recorre). El
   // mapa ya esta publicado: una clase preparada durante el recorrido la arma ClassPrepare (arm deduplica).
   if (!fresh.empty()) {
-    uint64_t t0 = nowNanos();
+    uint64_t t0 = monoNs();
     int hit = armLoadedClasses(ti, jni, fresh, false);
     HLOG("ganchos dinamicos: %zu nuevos, GetLoadedClasses (%d con ganchos) en %llu ms", fresh.size(), hit,
-         static_cast<unsigned long long>((nowNanos() - t0) / 1000000));
+         static_cast<unsigned long long>((monoNs() - t0) / 1000000));
     if (!gPrepareOk)  // lo que no estaba cargado nunca llegaria por ClassPrepare
       for (const auto& e : fresh)
         for (uint16_t j : e.second)
@@ -2103,12 +2086,12 @@ void hooksInitDynamic(jvmtiEnv* ti, JNIEnv* jni, const std::vector<std::string>&
 
 void hooksOnClassPrepare(jvmtiEnv* ti, JNIEnv* jni, jclass k) {
   if (!gByClass) return;
-  uint64_t t0 = gStats ? nowNanos() : 0;
+  uint64_t t0 = gStats ? monoNs() : 0;
   drainDeferred(ti, jni);
   resolveIfHooked(ti, jni, k);
   if (gStats) {
     gPrepareN.fetch_add(1, std::memory_order_relaxed);
-    gPrepareNs.fetch_add(nowNanos() - t0, std::memory_order_relaxed);
+    gPrepareNs.fetch_add(monoNs() - t0, std::memory_order_relaxed);
   }
 }
 
@@ -2134,9 +2117,9 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
     ~HitStat() {
       if (!t0) return;
       gHits[id].fetch_add(1, std::memory_order_relaxed);
-      gHitNs[id].fetch_add(nowNanos() - t0, std::memory_order_relaxed);
+      gHitNs[id].fetch_add(monoNs() - t0, std::memory_order_relaxed);
     }
-  } stat{a->hook, gStats ? nowNanos() : 0};
+  } stat{a->hook, gStats ? monoNs() : 0};
   if (!a->bpOn.load(std::memory_order_acquire)) return false;  // categoria apagada (breakpoint ajeno compartido o en vuelo)
   const HookSpec& h = gTable[a->hook];
   if (loc == 0 && a->entryBp && h.onFire) h.onFire();  // antes de cualquier retorno temprano
@@ -2155,7 +2138,7 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
     }
     if (jni->IsSameObject(a->cls, nullptr)) return false;  // clase descargada: el jmethodID ya no es este metodo
     ClearOwnException clear{jni, true};
-    LocalFrame lf(jni);
+    LocalFrame lf(jni, 32);
     if (!lf.ok) { countDropped(Channel::Hooks, DropWhy::NoFrame); return false; }
     if (entry) {
       Ctx c{ti, jni, th, a, true, currentMaxStr(), currentMaxBytes()};
@@ -2168,7 +2151,7 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
     return false;
   }
   ClearOwnException clear{jni, !jni->ExceptionCheck()};  // nunca tocar una excepcion que no sea nuestra
-  LocalFrame lf(jni);
+  LocalFrame lf(jni, 32);
   if (!lf.ok) {
     countDropped(Channel::Hooks, DropWhy::NoFrame);
     if (a->iv == kIvWrite && ivnetActive()) ivnetOnWriteLost(0);   // HOOK de escritura perdido: conexion insegura
@@ -2181,7 +2164,7 @@ static bool fireArmed(jvmtiEnv* ti, JNIEnv* jni, jthread th, const Armed* a, jlo
     return false;
   }
   if (loc == 0 && a->entryBp) {
-    if (a->cap && !a->rate.take(nowNanos())) {  // gancho caliente: el exceso se cuenta y no se procesa
+    if (a->cap && !a->rate.take(monoNs())) {  // gancho caliente: el exceso se cuenta y no se procesa
       countDropped(Channel::Hooks, DropWhy::HotCap);
       if (a->iv == kIvWrite && ivnetActive()) ivnetOnWriteLost(0);
       if (a->track) {
@@ -2259,7 +2242,7 @@ bool hooksOnStateBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, 
   return true;
 }
 
-uint64_t hookNowNanos() { return nowNanos(); }
+uint64_t hookNowNanos() { return monoNs(); }
 
 void hooksSetIntervene(bool on) { gIntervene = on; }
 
@@ -2283,7 +2266,7 @@ bool hooksUnavailable(uint16_t id) {
 // presion de red y (stats=1) disparos y tiempo por gancho. Nunca desde un callback.
 void hooksLogStats() {
   static uint64_t lastNs, lastSig, lastNetSeq;
-  uint64_t now = nowNanos();
+  uint64_t now = monoNs();
   if (now - lastNs < 1000000000ull) return;
   lastNs = now;
   uint64_t netSeq = gNetPressure.seq.load(std::memory_order_acquire);

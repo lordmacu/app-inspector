@@ -210,7 +210,7 @@ export function startWeb({ serial, getSerial = async () => serial, readOnly = fa
       if (!trusted(rq.method, rq.headers, server.address().port)) return json(rs, 403, { error: 'origen no permitido' });
       const u = new URL(rq.url, 'http://127.0.0.1');
       if (rq.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) {
-        rs.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': PAGE.length });
+        rs.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': PAGE.length, 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" });
         return rs.end(PAGE);
       }
       const serial = await getSerial(); // el MCP puede cambiar de dispositivo entre peticiones (la página no lo necesita)

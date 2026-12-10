@@ -512,14 +512,14 @@ const RENDER = {
       const base = S.net.filter(passBase);
       renderTypes(base);
       const rows = sortRows(base.filter((r) => !S.netType || typeOf(r.url) === S.netType));
-      const sc = (st) => `s${String(st || 0).charAt(0) || 0}`;
+      const sc = (st) => `s${esc(String(st || 0).charAt(0) || 0)}`;
       const arrow = (k) => S.netSort.key === k ? (S.netSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
       const thh = (k, label) => `<th class="sort" data-sort="${k}">${label}${arrow(k)}</th>`;
       const header = `<tr>${thh('id', '#')}${thh('method', 'método')}${thh('type', 'tipo')}${thh('status', 'estado')}${thh('ms', 'ms')}${thh('seen', 'hora')}${thh('url', 'URL')}</tr>`;
       const fmtTime = (id) => S.netSeen[id] ? new Date(S.netSeen[id]).toLocaleTimeString() : '—';
-      const rowHtml = (r) => `<tr class="row ${r.id === S.netSel ? 'sel' : ''}" data-id="${r.id}">
-        <td>${r.id}</td><td>${esc(r.method)}</td><td>${esc(typeOf(r.url))}</td>
-        <td class="${sc(r.status)}">${r.status ? r.status : '<span class="muted" title="sin respuesta capturada">—</span>'}</td><td>${r.ms ?? ''}</td><td class="muted">${fmtTime(r.id)}</td>
+      const rowHtml = (r) => `<tr class="row ${r.id === S.netSel ? 'sel' : ''}" data-id="${esc(r.id)}">
+        <td>${esc(r.id)}</td><td>${esc(r.method)}</td><td>${esc(typeOf(r.url))}</td>
+        <td class="${sc(r.status)}">${r.status ? esc(r.status) : '<span class="muted" title="sin respuesta capturada">—</span>'}</td><td>${esc(r.ms ?? '')}</td><td class="muted">${fmtTime(r.id)}</td>
         <td class="url">${esc(r.url)}</td></tr>`;
       let body;
       if (S.netGroup) { // agrupa por dominio con una fila de cabecera por grupo
@@ -561,14 +561,14 @@ const RENDER = {
       if (b == null || b === '') return '<span class="muted">(sin cuerpo)</span>';
       let text = b; try { text = JSON.stringify(JSON.parse(b), null, 2); } catch { /* no es JSON: se muestra tal cual */ }
       const meta = [];
-      if (part.bodyBytes != null) meta.push(part.bodyBytes + ' B');
+      if (part.bodyBytes != null) meta.push(esc(part.bodyBytes) + ' B');
       if (part.encoding) meta.push(esc(part.encoding));
       if (part.truncated) meta.push('recortado');
       return `${meta.length ? `<div class="muted" style="margin-bottom:4px">${meta.join(' · ')}</div>` : ''}<pre>${esc(text)}</pre>`;
     }
     function decodedBlock(d) {
       const meta = [`receta: ${esc(d.decoder)}`];
-      if (d.decodedTotal != null) meta.push(d.decodedTotal + ' B');
+      if (d.decodedTotal != null) meta.push(esc(d.decodedTotal) + ' B');
       if (d.decoded != null && d.decodedTotal != null && d.decodedTotal > d.decoded.length) meta.push('recortado');
       let body = '';
       if (d.decoded != null) { let t = d.decoded; try { t = JSON.stringify(JSON.parse(d.decoded), null, 2); } catch { /* no es JSON */ } body = `<pre>${esc(t)}</pre>`; }
@@ -580,16 +580,16 @@ const RENDER = {
     function detailHtml(d) {
       // error de transporte (sin respuesta) = fatal; un error de descifrado trae respuesta y se muestra en su pestaña
       if (d && d.error && !d.response && !d.request) return `<h3 style="margin-top:0">Petición #${esc(S.netSel)}</h3><p class="err">${esc(d.error)}</p>`;
-      const sc = `s${String(d.status || 0).charAt(0) || 0}`, req = d.request || {}, res = d.response || {};
+      const sc = `s${esc(String(d.status || 0).charAt(0) || 0)}`, req = d.request || {}, res = d.response || {};
       const general = `<table>
         <tr><td class="muted" style="white-space:nowrap">URL</td><td class="url">${esc(d.url || '')}</td></tr>
         <tr><td class="muted">método</td><td>${esc(d.method || '')}</td></tr>
-        <tr><td class="muted">estado</td><td class="${sc}">${d.status ?? '—'}</td></tr>
+        <tr><td class="muted">estado</td><td class="${sc}">${esc(d.status ?? '—')}</td></tr>
         <tr><td class="muted">protocolo</td><td>${esc(d.protocol || '')}</td></tr>
-        <tr><td class="muted">duración</td><td>${d.ms != null ? d.ms + ' ms' : '—'}</td></tr></table>`;
+        <tr><td class="muted">duración</td><td>${d.ms != null ? esc(d.ms) + ' ms' : '—'}</td></tr></table>`;
       return `
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
-          <b>${esc(d.method || '')}</b> <span class="${sc}">${d.status ?? ''}</span>
+          <b>${esc(d.method || '')}</b> <span class="${sc}">${esc(d.status ?? '')}</span>
           <button id="copyAll">copiar JSON</button><button id="copyCurl">cURL</button><button id="copyNode">Node</button>
         </div>
         <div class="controls" id="dsub">
@@ -644,7 +644,7 @@ const RENDER = {
     const lines = S.trace.map((e) => {
       const pad = '  '.repeat(Math.min(e.depth || 0, 30));
       const sig = e.kind === 'exit' ? `← ${esc(e.method)}${e.ret ? ' = ' + esc(e.ret) : ''}` : `${esc(e.method)}(${esc(e.args)})`;
-      return `<div class="ln ${e.threw ? 'threw' : ''}"><span class="en">${e.seq} ${esc(e.thread || e.tid)} </span>${pad}${e.kind === 'enter' ? '→ ' : e.kind === 'exit' ? '' : '· '}${sig}${e.threw ? '  ⚠ threw' : ''}</div>`;
+      return `<div class="ln ${e.threw ? 'threw' : ''}"><span class="en">${esc(e.seq)} ${esc(e.thread || e.tid)} </span>${pad}${e.kind === 'enter' ? '→ ' : e.kind === 'exit' ? '' : '· '}${sig}${e.threw ? '  ⚠ threw' : ''}</div>`;
     }).join('');
     view.innerHTML = `<h3>Traza de métodos <span class="muted">(${S.trace.length} eventos, se autodesplaza)</span></h3><div class="scroll trace" id="tl">${lines || '<span class="muted">sin eventos de traza (¿lanzaste con --trace?)</span>'}</div>`;
     const tl = document.getElementById('tl'); if (tl) tl.scrollTop = tl.scrollHeight;
@@ -669,7 +669,7 @@ const RENDER = {
       const rows = S.events.filter((e) => {
         const hay = `${e.category || ''} ${e.name || ''} ${e.text || ''}`.toLowerCase();
         return terms.every((t) => hay.includes(t));
-      }).map((e) => `<tr><td>${e.seq}</td><td class="muted">${esc(e.category)}</td><td>${esc(e.name)}</td><td>${esc(e.text)}</td></tr>`).join('');
+      }).map((e) => `<tr><td>${esc(e.seq)}</td><td class="muted">${esc(e.category)}</td><td>${esc(e.name)}</td><td>${esc(e.text)}</td></tr>`).join('');
       const el = document.getElementById('el');
       if (el) el.innerHTML = `<table><tr><th>#</th><th>cat</th><th>nombre</th><th>texto</th></tr>${rows || '<tr><td colspan=4 class=muted>sin eventos</td></tr>'}</table>`;
     }
@@ -677,7 +677,7 @@ const RENDER = {
 
   async Pantalla() {
     const j = await api(`/api/screen?pkg=${encodeURIComponent(S.pkg)}`);
-    const cur = (j.current || []).map((c) => `<tr><td>${esc(c.kind)}</td><td>${esc(c.realName || c.name)}</td><td class="muted">${c.since ?? ''}</td></tr>`).join('');
+    const cur = (j.current || []).map((c) => `<tr><td>${esc(c.kind)}</td><td>${esc(c.realName || c.name)}</td><td class="muted">${esc(c.since ?? '')}</td></tr>`).join('');
     const taps = (j.taps || []).map((t) => `<tr><td>${esc(JSON.stringify(t))}</td></tr>`).join('');
     view.innerHTML = `<h3>Pantalla actual <span class="muted">(marcas perdidas: ${j.droppedMarks ?? 0})</span></h3>
       <table><tr><th>tipo</th><th>nombre</th><th>desde</th></tr>${cur || '<tr><td colspan=3 class=muted>—</td></tr>'}</table>
@@ -700,7 +700,7 @@ const RENDER = {
       <td style="padding-left:${6 + (n.depth || 0) * 12}px">${esc((n.cls || '').replace(/^.*\./, ''))}</td>
       <td>${esc(n.viewId || '')}</td><td>${esc(n.text || n.desc || '')}</td></tr>`).join('');
     const w = 300, h = Math.round(w * H / W);
-    const shot = `<div class="shot" style="width:${w}px;height:${h}px">${hasShot ? `<img src="/api/shot?pkg=${enc}&id=${j.id}" onerror="this.remove()">` : ''}<div class="boxes">${boxes}</div></div>${hasShot ? '' : '<p class="muted">sin captura de pantalla</p>'}`;
+    const shot = `<div class="shot" style="width:${w}px;height:${h}px">${hasShot ? `<img src="/api/shot?pkg=${enc}&id=${esc(j.id)}" onerror="this.remove()">` : ''}<div class="boxes">${boxes}</div></div>${hasShot ? '' : '<p class="muted">sin captura de pantalla</p>'}`;
     view.innerHTML = `<div class="controls"><button id="uiref">refrescar</button>
         <input id="uif" placeholder="filtrar clase / id / texto" size="26">
         <label><input type="checkbox" id="uivis"> solo visibles</label>
@@ -903,7 +903,7 @@ const RENDER = {
       if (h.error) return `<span class="err">${esc(h.error)}</span>`;
       const objs = h.objects || [];
       const rows = objs.map((o) => `<tr class="row" data-ref="${esc(o.handle)}"><td>${esc(o.handle)}</td><td>${esc(o.class || o.cls || '')}</td><td class="muted">${esc(o.size ?? '')}</td><td class="muted">${o.hashHex ? '@' + esc(o.hashHex) : ''}</td><td><button class="dlh" data-ref="${esc(o.handle)}" title="descargar los bytes completos (String/byte[]/char[]/arreglo)">descargar</button></td></tr>`).join('');
-      return `<h3>Instancias <span class="muted">(${h.total ?? objs.length}${h.truncated ? ', recortado' : ''})</span></h3><div class="scroll"><table><tr><th>handle</th><th>clase</th><th>tam</th><th>hash</th><th></th></tr>${rows || '<tr><td colspan=5 class=muted>ninguna</td></tr>'}</table></div>`;
+      return `<h3>Instancias <span class="muted">(${esc(h.total ?? objs.length)}${h.truncated ? ', recortado' : ''})</span></h3><div class="scroll"><table><tr><th>handle</th><th>clase</th><th>tam</th><th>hash</th><th></th></tr>${rows || '<tr><td colspan=5 class=muted>ninguna</td></tr>'}</table></div>`;
     }
     function objHtml(o) { return `<h3>Objeto</h3><pre>${esc(JSON.stringify(o, null, 2))}</pre>`; }
     function renderHeap() { document.getElementById('hl').innerHTML = heapHtml(S.heap); document.getElementById('ol').innerHTML = S.object ? objHtml(S.object) : ''; bindHeap(); }
@@ -1028,7 +1028,7 @@ const RENDER = {
       const arr = (x, key) => Array.isArray(x) ? x : (x && x[key]) || [];
       const errOf = (x) => x && x.error ? `<p class="err">${esc(x.error)}</p>` : '';
       const sec = (title, items, kind) => {
-        const rows = items.map((it) => `<tr><td>${esc(it.id ?? '')}</td><td>${esc(JSON.stringify(it))}</td><td>${it.id != null ? `<button class="del" data-kind="${kind}" data-id="${it.id}">borrar</button>` : ''}</td></tr>`).join('');
+        const rows = items.map((it) => `<tr><td>${esc(it.id ?? '')}</td><td>${esc(JSON.stringify(it))}</td><td>${it.id != null ? `<button class="del" data-kind="${kind}" data-id="${esc(it.id)}">borrar</button>` : ''}</td></tr>`).join('');
         return `<h3>${title} (${items.length})</h3><div class="scroll"><table>${rows || '<tr><td class="muted">ninguna</td></tr>'}</table></div>`;
       };
       el('ivlist').innerHTML =

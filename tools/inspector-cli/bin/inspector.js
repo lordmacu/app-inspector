@@ -182,9 +182,8 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
       const res = await ask(ops.pcap(pkg, { port: a.o.port, host: a.o.host, iface: a.o.iface, seconds: a.o.seconds, maxPkts: a.o.max }), serial);
       let result = res;
       if (a.o.out) {  // baja el .pcap del device al PC (como screenshot); sin --out queda en devicePath
-        const bytes = await pullDeviceFile(serial, res.devicePath);
         const file = safeOutPath(a.o.out, 'pcap --out');
-        await writeNew(file, bytes);
+        await pullDeviceFile(serial, res.devicePath, file);
         result = { pcFile: file, packets: res.packets };
       }
       out(hum ? human(result) : JSON.stringify(result));
@@ -198,9 +197,8 @@ export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
       const res = await ask(ops.pdump(pkg, a.pos[1], Number(a.pos[2]), { pid: a.o.pid }), serial);
       let result = res;
       if (a.o.out) {  // baja el .bin del device al PC (como pcap); sin --out queda en devicePath
-        const bytes = await pullDeviceFile(serial, res.devicePath);
         const file = safeOutPath(a.o.out, 'pdump --out');
-        await writeNew(file, bytes);
+        await pullDeviceFile(serial, res.devicePath, file);
         result = { pcFile: file, bytes: res.bytes };
       }
       out(hum ? human(result) : JSON.stringify(result));

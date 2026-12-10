@@ -294,7 +294,7 @@ object QueryProtocol {
     private val DEREF_SPEC = Regex("(?:$DEREF_1)(?:,(?:$DEREF_1)){0,15}")
     private val HWBP_FILTER_SPEC = Regex("[a-zA-Z0-9:,]{1,256}")
     private val HWBP_CHAIN_SPEC = Regex("[a-zA-Z0-9:_-]{1,128}")
-    private val HWBP_TOKEN = Regex("[0-9]+:hwbp-[0-9]+[.]ndjson")
+    private val HWBP_TOKEN get() = com.lordmacu.inspector.daemon.InspectorDaemon.HWBP_TOKEN
 
     private fun pidOf(o: Map<String, String?>): Int? = o["--pid"]?.takeIf { it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 1..4194304 }
 

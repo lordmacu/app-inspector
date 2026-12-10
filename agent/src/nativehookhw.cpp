@@ -30,6 +30,7 @@
 #include "ratelimit.h"
 #include "statenative.h"
 #include "wire.h"
+#include "util.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -114,6 +115,8 @@ bool openBpAt(Slot& s, int tid, uint64_t addr, uint8_t role) {
   attr.sample_regs_user = s.regMask;
   attr.wakeup_events = 1;
   attr.disabled = 1;
+  attr.use_clockid = 1;  // samples en CLOCK_MONOTONIC = el reloj de hookNowNanos(): la compuerta de tasa juzga por hora real del evento
+  attr.clockid = CLOCK_MONOTONIC;
   attr.exclude_kernel = 1;
   attr.exclude_hv = 1;
   int fd = static_cast<int>(perfOpen(&attr, tid));
@@ -149,13 +152,6 @@ void wake() {
   if (gWakeFd >= 0) { uint64_t one = 1; (void)!write(gWakeFd, &one, sizeof one); }
 }
 
-size_t safeRead(uint64_t addr, uint8_t* out, size_t n) {
-  if (n == 0) return 0;
-  iovec local{out, n};
-  iovec remote{reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), n};
-  ssize_t r = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
-  return r > 0 ? static_cast<size_t>(r) : 0;
-}
 
 // Emite un evento `nhook` con el texto de volcado `dump` (ya formateado), tid y direccion dados. Mismo marco que emitHit.
 void emitDumpFrame(Slot& s, uint32_t tid, uint64_t addr, const std::string& dump) {
@@ -185,7 +181,7 @@ void emitSample(Slot& s, const ParsedSample& ps) {
   }
   if (!nativeHookActive() || !ps.regs) return;
   s.hits.fetch_add(1, std::memory_order_relaxed);
-  if (!s.gate.take(hookNowNanos())) { countDropped(Channel::Hooks, DropWhy::HotCap); return; }  // tope de tasa: tira el exceso (un gancho inundado) antes del deref caro
+  if (!s.gate.take(ps.time)) { countDropped(Channel::Hooks, DropWhy::HotCap); return; }  // tope de tasa: tira el exceso (un gancho inundado) antes del deref caro
   try {
     std::string dump = formatDump(
         s.dump,
@@ -194,7 +190,7 @@ void emitSample(Slot& s, const ParsedSample& ps) {
           v = ps.regs[regIndexInMask(s.regMask, r)];
           return true;
         },
-        safeRead);
+        selfReadSome);
     emitDumpFrame(s, ps.tid, s.addr, dump);
   } catch (...) {
   }
@@ -218,7 +214,7 @@ void emitReturn(Slot& s, const ParsedSample& ps) {
   const std::vector<uint64_t>& saved = ent.regs;
   uint64_t ret = ps.regs[regIndexInMask(s.regMask, 0)];  // w0 al retornar
   s.hits.fetch_add(1, std::memory_order_relaxed);
-  if (!s.gate.take(hookNowNanos())) { countDropped(Channel::Hooks, DropWhy::HotCap); return; }  // tope de tasa (la entrada ya se consumio)
+  if (!s.gate.take(ps.time)) { countDropped(Channel::Hooks, DropWhy::HotCap); return; }  // tope de tasa (la entrada ya se consumio)
   try {
     std::string dump = formatDump(
         s.dump,
@@ -227,7 +223,7 @@ void emitReturn(Slot& s, const ParsedSample& ps) {
           v = saved[regIndexInMask(s.regMask, r)];  // valor de la ENTRADA
           return true;
         },
-        safeRead);
+        selfReadSome);
     char rt[24];
     std::snprintf(rt, sizeof rt, " ret=0x%llx", static_cast<unsigned long long>(ret));
     if (dump.size() + std::strlen(rt) <= kDumpCap) dump += rt;
@@ -380,7 +376,8 @@ int hwHookSet(uint64_t addr, const std::vector<DumpReg>& dump, uint16_t wireId, 
 
 int hwHookSetReturn(uint64_t entryAddr, const std::vector<uint64_t>& retAddrs, const std::vector<DumpReg>& dump,
                     uint16_t wireId, const std::string& desc, std::string& err) {
-  if (retAddrs.empty()) { err = "captura-en-retorno sin ningún RET"; return -1; }  // el llamador ya lo valida
+  if (retAddrs.empty()) { err = "captura-en-retorno sin ningún RET"; return -1; }
+  if (retAddrs.size() > kMaxRetHooks) { err = std::to_string(retAddrs.size()) + " RET + entrada > banco de breakpoints (máx " + std::to_string(kMaxRetHooks) + " RET); engancha un RET concreto por 0xADDR"; return -1; }  // el llamador ya lo valida
   return setSlot(entryAddr, false, 4, dump, wireId, desc, err, retAddrs);
 }
 

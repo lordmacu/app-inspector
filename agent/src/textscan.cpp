@@ -1,4 +1,5 @@
 #include "textscan.h"
+#include "util.h"
 
 #include <string.h>
 #include <time.h>
@@ -12,9 +13,7 @@ namespace {
 // Cada 64 Ki posiciones de un lazo O(n*m): true si ya paso el tope del patron.
 inline bool clockExpired(const Needle& nd, size_t i) noexcept {
   if (!nd.deadlineNs || (i & 0xFFFF) != 0 || i == 0) return false;
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  if (static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec) > nd.deadlineNs) nd.expired = true;
+  if (monoNs() > nd.deadlineNs) nd.expired = true;
   return nd.expired;
 }
 

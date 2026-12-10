@@ -125,7 +125,7 @@ class SessionArchiveTest {
         val out = ByteArrayOutputStream()
         SessionArchive.export(src, id, shots, out, tmp)
         val e = entries(out.toByteArray())
-        assertEquals(8, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
+        assertEquals(SessionStore.SCHEMA_VERSION, JSONObject(String(e["manifest.json"]!!)).getInt("schema"))
         val f = File(tmp, "check8.db").also { it.writeBytes(e["session.db"]!!) }
         SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
             fun count(t: String) = db.rawQuery("SELECT COUNT(*) FROM $t", null).use { it.moveToFirst(); it.getInt(0) }

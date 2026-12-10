@@ -16,6 +16,7 @@
 
 #include "ring.h"
 #include "wire.h"
+#include "util.h"
 
 namespace insp {
 
@@ -95,7 +96,6 @@ std::atomic<bool> gWake{false};
 int gClientFd = -1;
 uint64_t gClientGen = 0;  // cambia en cada attach/detach: el emisor detecta cliente nuevo aunque se repita el fd
 
-uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
 uint64_t rd64(const uint8_t* p) { return rd32(p) | static_cast<uint64_t>(rd32(p + 4)) << 32; }
 
 std::atomic<size_t> gIndirect{0};  // bytes fuera del ring sin drenar
@@ -378,11 +378,6 @@ void touchThreadRing() noexcept { (void)tRing.s; }
 static std::atomic<uint64_t> gEmitterLoopNs{0};  // CLOCK_MONOTONIC de la ultima vuelta del emisor
 static std::atomic<size_t> gEmitterPend{0};      // bytes pendientes de enviar al cliente
 
-static uint64_t monoNs() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-}
 
 size_t hookRingFree() noexcept {
   if (tDead) return 0;

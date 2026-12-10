@@ -17,17 +17,18 @@
 #include "memthread.h"
 #include "textscan.h"
 #include "values.h"
+#include "util.h"
 
 namespace insp {
 
 namespace {
 
-constexpr uint64_t kWalkBudgetNs = 10'000'000'000ull;  // IterateThroughHeap (histograma, instancias)
+constexpr uint64_t kWalkBudgetNs = 4'000'000'000ull;   // IterateThroughHeap (histograma, instancias)
 // Texto: una pagina del recorrido. Corta para que recorrido + retenedores (5 s) + envio quepan en el plazo del cliente
 // (30 s); lo que falte se pide con after = scannedTo.
 constexpr uint64_t kTextWalkBudgetNs = 8'000'000'000ull;
 constexpr uint64_t kTextSkipBudgetNs = 8'000'000'000ull;  // saltar lo ya visto: plazo aparte, no gasta el de la pagina
-constexpr uint64_t kRefsBudgetNs = 5'000'000'000ull;   // FollowReferences (retenido por)
+constexpr uint64_t kRefsBudgetNs = 4'000'000'000ull;   // FollowReferences (retenido por)
 constexpr uint64_t kSendBudgetNs = 20'000'000'000ull;  // envio de los HEAP_OBJECT de un find (fuera de la pausa)
 constexpr const char* kRegistryFull = "registro de clases lleno (64 Ki clases): esta clase no se puede etiquetar";
 constexpr uint16_t kHistoTopDefault = 300, kHistoTopMax = 2000;
@@ -38,13 +39,7 @@ constexpr size_t kFrameRoom = kMemReplyMaxBytes - 128 * 1024;
 constexpr jint kAccStatic = 0x0008;
 constexpr size_t kChunk = 256;  // objetos por GetObjectsWithTags: acota las referencias locales vivas
 
-uint64_t nowNs() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-}
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 std::string classSigOf(jvmtiEnv* ti, jclass k) {
   char* s = nullptr;
@@ -369,7 +364,7 @@ jint JNICALL histoCb(jlong classTag, jlong size, jlong*, jint, void* ud) {
   c->acc.add(c->reg->idForTag(classTag), static_cast<uint64_t>(size));
   c->objects++;
   c->bytes += static_cast<uint64_t>(size);
-  if ((c->objects & 4095) == 0 && nowNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
+  if ((c->objects & 4095) == 0 && monoNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
   return 0;
 }
 
@@ -385,7 +380,7 @@ struct FindCtx {
 
 jint JNICALL findCb(jlong classTag, jlong, jlong* tagPtr, jint, void* ud) {
   auto* c = static_cast<FindCtx*>(ud);
-  if ((++c->seen & 4095) == 0 && nowNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
+  if ((++c->seen & 4095) == 0 && monoNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
   uint32_t id = c->reg->idForTag(classTag);
   if (!id || !c->targets->has(id)) return 0;
   c->total++;
@@ -427,7 +422,7 @@ bool classReferrer(jvmtiHeapReferenceKind k) {  // el referente es una clase: ya
 jint JNICALL refsCb(jvmtiHeapReferenceKind kind, const jvmtiHeapReferenceInfo* info, jlong, jlong referrerClassTag,
                     jlong, jlong* tagPtr, jlong* referrerTagPtr, jint, void* ud) {
   auto* c = static_cast<RefsCtx*>(ud);
-  if ((++c->seen & 4095) == 0 && nowNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
+  if ((++c->seen & 4095) == 0 && monoNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
   if (*tagPtr != c->target) return JVMTI_VISIT_OBJECTS;
   if (c->n == c->cap) { c->more = true; return JVMTI_VISIT_ABORT; }
   Ref& r = c->refs[c->n++];
@@ -484,7 +479,7 @@ jint textRecord(TextCtx* c, jlong* tagPtr, uint8_t kind, int32_t pos, int32_t le
 // aunque solo sirva de reloj. Se llama por cada objeto; los de texto se miran en los callbacks de primitivos.
 jint JNICALL textObjCb(jlong, jlong, jlong*, jint, void* ud) {
   auto* c = static_cast<TextCtx*>(ud);
-  WalkStep st = c->walk.onObject(nowNs, kTextWalkBudgetNs);
+  WalkStep st = c->walk.onObject(monoNs, kTextWalkBudgetNs);
   if (st == WalkStep::Skip) return 0;  // ya visto en otra pagina: ni mira ni gasta el plazo de esta
   if (st == WalkStep::Abort) { c->timedOut = true; return JVMTI_VISIT_ABORT; }
   if (!c->armed) { c->armed = true; c->needle->deadlineNs = c->walk.deadline; }  // tambien dentro de los arreglos grandes
@@ -529,7 +524,7 @@ struct TextRefsCtx {
 jint JNICALL textRefsCb(jvmtiHeapReferenceKind kind, const jvmtiHeapReferenceInfo* info, jlong, jlong, jlong,
                         jlong* tagPtr, jlong* referrerTagPtr, jint, void* ud) {
   auto* c = static_cast<TextRefsCtx*>(ud);
-  if ((++c->seen & 4095) == 0 && nowNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
+  if ((++c->seen & 4095) == 0 && monoNs() > c->deadline) { c->aborted = true; return JVMTI_VISIT_ABORT; }
   if (*tagPtr == 0) return JVMTI_VISIT_OBJECTS;
   int32_t h = c->hits->indexOfTag(*tagPtr);
   if (h < 0) return JVMTI_VISIT_OBJECTS;
@@ -588,10 +583,10 @@ void heapHisto(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   ctx.acc.reset(reg.size());
   jvmtiHeapCallbacks cb{};
   cb.heap_iteration_callback = histoCb;
-  uint64_t t0 = nowNs();
+  uint64_t t0 = monoNs();
   ctx.deadline = t0 + kWalkBudgetNs;
   jvmtiError e = ti->IterateThroughHeap(0, nullptr, &cb, &ctx);
-  uint64_t pause = nowNs() - t0;
+  uint64_t pause = monoNs() - t0;
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
   if (ctx.aborted) { rep.status(5, 0, pause, "tiempo agotado (10 s): histograma incompleto"); return; }
   size_t top = c.top ? std::min(c.top, kHistoTopMax) : kHistoTopDefault;
@@ -669,10 +664,10 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   FindCtx ctx{&targets, &reg, &found, &fresh, cap};
   jvmtiHeapCallbacks cb{};
   cb.heap_iteration_callback = findCb;
-  uint64_t t0 = nowNs();
+  uint64_t t0 = monoNs();
   ctx.deadline = t0 + kWalkBudgetNs;
   jvmtiError e = ti->IterateThroughHeap(0, nullptr, &cb, &ctx);
-  uint64_t pause = nowNs() - t0;
+  uint64_t pause = monoNs() - t0;
   std::sort(fresh.begin(), fresh.end());
   auto isFresh = [&](jlong t) { return std::binary_search(fresh.begin(), fresh.end(), t); };
   uint64_t total = ctx.total;
@@ -699,10 +694,10 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
   std::sort(found.begin(), found.end());
   Layouts layouts;  // un orderFields por clase en todo el pedido
-  uint64_t sendDeadline = nowNs() + kSendBudgetNs;
+  uint64_t sendDeadline = monoNs() + kSendBudgetNs;
   bool late = false;
   forEachTagged(ti, jni, found, [&](jobject o, jlong t) {
-    if (nowNs() > sendDeadline) { late = true; return false; }
+    if (monoNs() > sendDeadline) { late = true; return false; }
     return isClassHandle(static_cast<uint64_t>(t)) ? sendClassView(ti, jni, rep, static_cast<jclass>(o), t)
                                                     : sendObject(ti, jni, rep, o, t, 0, &layouts);
   });
@@ -821,10 +816,10 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   cb.heap_iteration_callback = textObjCb;
   if (nd.where & WHERE_STRING) cb.string_primitive_value_callback = textStringCb;
   if (nd.where & (WHERE_CHARS | WHERE_BYTES)) cb.array_primitive_value_callback = textArrayCb;
-  uint64_t t0 = nowNs();
+  uint64_t t0 = monoNs();
   ctx.walk.begin(t0, kTextSkipBudgetNs);
   jvmtiError e = ti->IterateThroughHeap(0, nullptr, &cb, &ctx);
-  uint64_t pause = nowNs() - t0;
+  uint64_t pause = monoNs() - t0;
   for (jlong t : fresh) handlesNote(t, c.gen);
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
   auto count = static_cast<uint32_t>(hits.size());
@@ -855,10 +850,10 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   jint nk = 0;
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&nk, &ks) != JVMTI_ERROR_NONE) { nk = 0; ks = nullptr; }
-  uint64_t t1 = nowNs();
+  uint64_t t1 = monoNs();
   rctx.deadline = t1 + kRefsBudgetNs;
   e = ti->FollowReferences(0, nullptr, nullptr, &rcb, &rctx);
-  uint64_t pause2 = nowNs() - t1;
+  uint64_t pause2 = monoNs() - t1;
   for (jint i = 0; i < nk; i++) jni->DeleteLocalRef(ks[i]);
   dealloc(ti, ks);
   for (jlong t : fresh2) handlesNote(t, c.gen);
@@ -916,12 +911,12 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   // Los pares HEAP_OBJECT + HEAP_REFS, en orden de tag; al primer envio rechazado no sale nada mas (MemReply).
   std::vector<jlong> htags;
   for (size_t i = 0; i < hits.size(); i++) htags.push_back(hits.at(i).tag);
-  uint64_t sendDeadline = nowNs() + kSendBudgetNs;
+  uint64_t sendDeadline = monoNs() + kSendBudgetNs;
   bool late = false;
   // hits va ordenado por tag = orden del recorrido: seguir tras el ultimo enviado (los recogidos por el GC entre medio no se visitan)
   size_t sentN = 0;
   forEachTagged(ti, jni, htags, [&](jobject o, jlong t) {
-    if (nowNs() > sendDeadline) { late = true; return false; }
+    if (monoNs() > sendDeadline) { late = true; return false; }
     auto hi = static_cast<size_t>(hits.indexOfTag(t));
     bool ok = sendTextHit(ti, jni, rep, o, hits.at(hi), refs, hi, outs, rctx.aborted || refsFailed);
     if (ok) sentN = hi + 1;
@@ -1114,10 +1109,10 @@ void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   jint nk = 0;
   jclass* ks = nullptr;
   if (ti->GetLoadedClasses(&nk, &ks) != JVMTI_ERROR_NONE) { nk = 0; ks = nullptr; }
-  uint64_t t0 = nowNs();
+  uint64_t t0 = monoNs();
   ctx.deadline = t0 + kRefsBudgetNs;
   jvmtiError e = ti->FollowReferences(0, nullptr, nullptr, &cb, &ctx);
-  uint64_t pause = nowNs() - t0;
+  uint64_t pause = monoNs() - t0;
   for (jint i = 0; i < nk; i++) jni->DeleteLocalRef(ks[i]);
   dealloc(ti, ks);
   __android_log_print(ANDROID_LOG_INFO, "inspector", "refs: FollowReferences %d en %llu ms: %llu referencias, %zu al objetivo%s (%d clases fijadas)",

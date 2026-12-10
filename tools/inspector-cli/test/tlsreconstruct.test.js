@@ -34,6 +34,17 @@ test('parseTlsDumpLine: xN, ret, deref, recorte ...+N, [?], comillas', () => {
   assert.equal(parseTlsDumpLine(''), null);
 });
 
+test('parseTlsDumpLine: línea recortada a media palabra descarta el último token (x2=0x1f4 cortado a 0x1)', () => {
+  assert.equal(parseTlsDumpLine('"x0=0x10 x1=0x20=[474554202f…0d0a] x2=0x1"…'), null);  // línea del brief: el … interno no casa
+  const line = '"x0=0x10 x1=0x20=[474554202f0d0a] x2=0x1"…';
+  const l = parseTlsDumpLine(line);
+  assert.equal(l.regs.has('2'), false);
+  assert.equal(l.regs.get('0').val, 0x10n);
+  const r = reconstructTls([{ ts: 1, text: line }]);
+  assert.equal(r.conns.length, 0);  // sin longitud fiable: no se inventa request {len:1, complete:true}
+  assert.equal(r.unparsed, 1);
+});
+
 test('reconstructTls: empareja request (write) y response (read) por SSL*', () => {
   const ssl = 0xabcdn;
   const req = Buffer.from('POST /api/apiCore/v3/getData HTTP/1.1\r\nHost: dcs.example.com\r\nCookie: d=X; s=Y\r\n\r\n');

@@ -26,6 +26,7 @@
 #include "steps.h"
 #include "values.h"      // writeObject
 #include "wire.h"
+#include "util.h"
 
 #define BLOG(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -52,10 +53,6 @@ jvmtiEnv* gTi = nullptr;
 bool gCanStep = false;
 jthread gMainThread = nullptr;  // global ref (para el vigia)
 
-uint64_t nowNs() {
-  return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 // --- Breakpoints (mismo patron de "pin" que las reglas de valores) ---
 struct Breakpoint {
@@ -253,7 +250,7 @@ void emitParked(jvmtiEnv* ti, JNIEnv* jni, jthread th, uint32_t parkId, uint16_t
   }
   std::vector<uint8_t> f;
   WireWriter w(f);
-  beginIvParked(w, parkId, bpId, reason, nowNs(), static_cast<uint32_t>(gettid()), timeoutMs, thisHandle, static_cast<uint16_t>(count));
+  beginIvParked(w, parkId, bpId, reason, monoNs(), static_cast<uint32_t>(gettid()), timeoutMs, thisHandle, static_cast<uint16_t>(count));
   for (jint i = 0; i < count; i++) {
     std::string cls, method, sig;
     jclass dc = nullptr;
@@ -398,15 +395,15 @@ void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, u
 
   emitParked(ti, jni, th, parkId, bpId, reason, timeoutMs, gen);
 
-  uint64_t t0 = nowNs();
+  uint64_t t0 = monoNs();
   int blockedSecs = 0;
   bool warned = false;
-  auto nowMs = [] { return nowNs() / 1000000; };
+  auto nowMs = [] { return monoNs() / 1000000; };
   auto every1s = [&] {
     // Pausa sin cliente (p. ej. un pre-armado en el arranque): IV_PARKED se descarto; al conectar uno se le repite, con el plazo que queda.
     if (uint64_t g2 = emitterClientGen(); g2 != gen) {
       gen = g2;
-      uint64_t spent = (nowNs() - t0) / 1000000;
+      uint64_t spent = (monoNs() - t0) / 1000000;
       emitParked(ti, jni, th, parkId, bpId, reason, spent < timeoutMs ? static_cast<uint32_t>(timeoutMs - spent) : 0, gen);
     }
     if (!isMain) watchdogMain(ti, bpId, blockedSecs, warned);
@@ -426,7 +423,7 @@ void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, u
   auto reject = [&](const IvCmd& c) { replyStatus(gen, c.reqId, 7, 0, "no esta en pausa (venció)"); };
 
   ResumeReason why = slot.run(timeoutMs, serve, nowMs, every1s, reject);  // la limpieza (erase + parkRelease) la hace ~ParkGuard
-  emitResumed(gen, parkId, static_cast<uint8_t>(why), nowNs() - t0);
+  emitResumed(gen, parkId, static_cast<uint8_t>(why), monoNs() - t0);
 
   ParkOrder mode = slot.resumeMode();
   if (why == ResumeReason::Order && (mode == ParkOrder::StepInto || mode == ParkOrder::StepOver || mode == ParkOrder::StepOut)) {

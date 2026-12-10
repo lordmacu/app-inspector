@@ -72,7 +72,7 @@ export function hypotheses(calls) {
   const argBuf = (c, i) => full(c.args[i]);
   const srcs = [];
   for (let i = 0; i < nargs; i++) srcs.push([`arg${i}`, (c) => argBuf(c, i)]);
-  if (nargs > 1) srcs.push(['concat(args)', (c) => (c.args.every((a) => full(a)) ? Buffer.concat(c.args.map((a) => a.buf)) : null)]);
+  if (nargs > 1) srcs.push(['concat(args)', (c) => { const bs = Array.from(c.args, full); return bs.every(Boolean) ? Buffer.concat(bs) : null; }]);
   for (const [sn, get] of srcs) {
     cands.push([sn, get]);
     for (const h of HASH) cands.push([`${h}(${sn})`, (c) => { const b = get(c); return b && crypto.createHash(h).update(b).digest(); }]);

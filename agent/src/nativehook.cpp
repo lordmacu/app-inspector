@@ -28,6 +28,7 @@
 #include "nativehookspec.h"
 #include "ratelimit.h"
 #include "wire.h"
+#include "util.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -61,26 +62,7 @@ Slot gSlots[kNhookSlots];
 std::atomic<int> gInstalled{0};
 std::mutex gMu;  // SET/CLEAR/LIST (hilo de memoria); los fakes no lo toman
 
-std::string readMaps() {
-  std::string maps;
-  if (FILE* f = fopen("/proc/self/maps", "r")) {
-    char buf[8192];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && maps.size() < (8u << 20)) maps.append(buf, n);
-    fclose(f);
-  }
-  return maps;
-}
 
-// Lee n bytes de la propia memoria sin arriesgar un SIGSEGV (process_vm_readv devuelve -EFAULT en una pagina sin mapear).
-// Devuelve cuantos copio.
-size_t safeRead(uint64_t addr, uint8_t* out, size_t n) {
-  if (n == 0) return 0;
-  iovec local{out, n};
-  iovec remote{reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), n};
-  ssize_t r = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
-  return r > 0 ? static_cast<size_t>(r) : 0;
-}
 
 // Valor del registro `r` del contexto de Dobby: x0..x28, 29 = fp, 30 = lr, 31 = sp, 32 = pc (la direccion enganchada).
 uint64_t ctxReg(const DobbyRegisterContext* ctx, uint8_t r, uintptr_t pc) {
@@ -113,7 +95,7 @@ void emitHit(Slot& s, const DobbyRegisterContext* ctx) {
     if (!nhookAdmit(em, kNhookMaxEvents)) return;  // por carrera em puede pasar del tope: ese callback NO emite
     const uintptr_t pc = reinterpret_cast<uintptr_t>(s.addr);
     std::string dump = formatDump(
-        s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, safeRead);
+        s.dump, [&](uint8_t r, uint64_t& v) { v = ctxReg(ctx, r, pc); return true; }, selfReadSome);
     LOGI("nhook#%u %s: %s", static_cast<unsigned>((s.wireId - kNativeHookWireBase) % kNhookSlots), s.desc.c_str(), dump.c_str());
     HookFrameBusy busy;
     std::vector<uint8_t>& f = hookFrameBuf();
@@ -222,7 +204,7 @@ std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& mo
     size_t len = static_cast<size_t>(hi - lo);
     if (len == 0 || len > (64u << 20)) continue;  // una region descomunal no se escanea entera
     buf.resize(len);
-    size_t got = safeRead(lo, buf.data(), len);
+    size_t got = selfReadSome(lo, buf.data(), len);
     for (size_t off : findPattern(buf.data(), got, pat.data(), pat.size()))
       if ((lo + off) % kNhookInsnAlign == 0) hits.push_back(lo + off);
     if (hits.size() > 1024) break;  // patron muy generico: el llamador lo rechaza por ambiguo
@@ -232,7 +214,7 @@ std::vector<uint64_t> scanPattern(const std::string& maps, const std::string& mo
 
 // Resuelve `addr` (direccion de runtime) a un nombre de funcion Go via `.gopclntab` del modulo, o "" si el modulo no es Go
 // o no casa. Cachea el pclntab ya parseado por base del modulo (los valores leidos de memoria vienen relocados: `entry` es
-// runtime, se consulta con `addr` directo). Device-only: scan + safeRead reales; las piezas puras van en golang_symtab.
+// runtime, se consulta con `addr` directo). Device-only: scan + selfReadSome reales; las piezas puras van en golang_symtab.
 std::string resolveGoSym(const std::string& module, uint64_t addr) {
   static std::mutex goMu;
   static std::map<uint64_t, GoPcln> goCache;
@@ -262,7 +244,7 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
       for (uint64_t pos = lo; pos < endp && !parsed.ok;) {
         size_t want = static_cast<size_t>(endp - pos);
         buf.resize(want);
-        size_t got = safeRead(pos, buf.data(), want);
+        size_t got = selfReadSome(pos, buf.data(), want);
         if (got == 0) { pos += 0x1000; continue; }  // pagina ilegible: saltarla y seguir con el resto del tramo
         size_t truncAt = SIZE_MAX;
         parsed = goScanPclntab(buf.data(), got, &truncAt);
@@ -273,7 +255,7 @@ std::string resolveGoSym(const std::string& module, uint64_t addr) {
           uint64_t h = pos + truncAt, avail = runEnd - h;
           size_t w2 = avail > kGoCap ? kGoCap : static_cast<size_t>(avail);
           buf.resize(w2);
-          size_t got2 = safeRead(h, buf.data(), w2);
+          size_t got2 = selfReadSome(h, buf.data(), w2);
           parsed = goScanPclntab(buf.data(), got2);
         }
         pos += got < want ? got + 0x1000 : got;  // lectura corta: saltar la pagina que la corto
@@ -294,7 +276,7 @@ std::vector<uint64_t> scanInsn(const std::string& maps, const std::string& modul
     size_t len = static_cast<size_t>(hi - lo);
     if (len == 0 || len > (64u << 20)) continue;
     buf.resize(len);
-    size_t got = safeRead(lo, buf.data(), len);
+    size_t got = selfReadSome(lo, buf.data(), len);
     for (size_t off : findInsnRoutine(buf.data(), got, family)) hits.push_back(lo + off);  // ya alineado a 4
     if (hits.size() > 1024) break;
   }
@@ -401,7 +383,7 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
     if (retCap) {
       // Localiza los RET de la función desde la entrada (leyendo su código) y arma captura-EN-RETORNO (SSL_read y cía.).
       uint8_t code[4096];
-      size_t got = safeRead(addr, code, sizeof code);
+      size_t got = selfReadSome(addr, code, sizeof code);
       std::vector<size_t> rets = findReturns(code, got, 0);
       if (rets.empty())
         return fail(3, "no se pudo resolver el RET de " + std::string(addrHex) +

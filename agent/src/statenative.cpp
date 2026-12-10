@@ -18,6 +18,7 @@
 #include "nativehook.h"
 #include "nativehookhw.h"
 #include "statecore.h"
+#include "util.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -46,14 +47,9 @@ std::condition_variable gPollCv;
 std::vector<NativePoll> gPolls;
 bool gPollThread = false;  // bajo gPollMu
 
-bool selfRead(uint64_t addr, uint8_t* out, uint32_t len) {
-  iovec l{out, len}, r{reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), len};
-  return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == static_cast<ssize_t>(len);
-}
-
 void pollOne(NativePoll& p) {
   if (!gRt[p.id - kStateNativeWireBase].live.load(std::memory_order_acquire)) return;  // sin leer: la lectura base no se pierde
-  PollStep st = stateNativePollStep(p, selfRead);
+  PollStep st = stateNativePollStep(p, selfReadAll);
   if (st == PollStep::Warn) LOGI("estado: región 0x%llx ya no legible", static_cast<unsigned long long>(p.addr));
   if (st != PollStep::Base && st != PollStep::Change) return;
   uint64_t now = hookNowNanos();
@@ -175,8 +171,7 @@ void stateHwHit(uint16_t wireId, uint64_t addr, uint8_t len, uint32_t tid, uint6
   try {
     // Se lee al drenar, no en la escritura: si hubo varias seguidas puede verse una posterior (el valor final es exacto).
     uint8_t v[8];
-    iovec l{v, len}, r{reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), len};
-    bool ok = process_vm_readv(getpid(), &l, 1, &r, 1, 0) == static_cast<ssize_t>(len);
+    bool ok = selfReadAll(addr, v, len);
     Dl_info di{};
     bool named = dladdr(reinterpret_cast<void*>(static_cast<uintptr_t>(pc)), &di) != 0;
     std::string writer = stateNativeWriter(named ? di.dli_fname : nullptr, named ? reinterpret_cast<uintptr_t>(di.dli_fbase) : 0, pc);

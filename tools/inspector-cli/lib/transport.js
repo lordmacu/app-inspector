@@ -1,6 +1,9 @@
 import net from 'node:net';
 import { execFile } from 'node:child_process';
-import { access } from 'node:fs/promises';
+import { access, copyFile, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 
 export class InspectorError extends Error {
@@ -23,30 +26,28 @@ export async function adbPath() {
   return 'adb';
 }
 
-export async function runAdb(args) {
+// SOLO PARA TESTS: un ADB_PATH acabado en .js (adb falso) se ejecuta con node: un .cmd no se puede lanzar sin shell
+async function execAdb(args, opts) {
   const adb = await adbPath();
-  // SOLO PARA TESTS: un ADB_PATH acabado en .js (adb falso) se ejecuta con node: un .cmd no se puede lanzar sin shell
   const [file, argv] = adb.endsWith('.js') ? [process.execPath, [adb, ...args]] : [adb, args];
-  return new Promise((resolve, reject) => {
-    execFile(file, argv, { timeout: 30_000, windowsHide: true }, (err, stdout, stderr) => {
-      if (err) reject(new InspectorError(`no se pudo ejecutar adb (${(stderr || err.message).trim()}): ¿hay un dispositivo conectado?`, 3));
-      else resolve(stdout);
-    });
-  });
+  return new Promise((resolve, reject) => execFile(file, argv, { windowsHide: true, ...opts }, (err, stdout, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(stdout))));
 }
 
+export async function runAdb(args) {
+  try { return await execAdb(args, { timeout: 30_000 }); }
+  catch (err) { throw new InspectorError(`no se pudo ejecutar adb (${(err.stderr || err.message).trim()}): ¿hay un dispositivo conectado?`, 3); }
+}
 
-/** Baja un archivo world-readable del device como bytes (`adb exec-out cat`; sin su). */
-export async function pullDeviceFile(serial, devicePath) {
-  const adb = await adbPath();
-  const args = ['-s', serial, 'exec-out', 'cat', devicePath];
-  const [file, argv] = adb.endsWith('.js') ? [process.execPath, [adb, ...args]] : [adb, args];
-  return new Promise((resolve, reject) => {
-    execFile(file, argv, { timeout: 60_000, windowsHide: true, encoding: 'buffer', maxBuffer: 64 << 20 }, (err, stdout, stderr) => {
-      if (err) reject(new InspectorError(`no se pudo bajar ${devicePath} (${(stderr?.toString() || err.message).trim()})`, 3));
-      else resolve(stdout);
-    });
-  });
+/** Baja un archivo world-readable del device a `dest` (ruta ya validada con safeOutPath) sin cargarlo en memoria:
+ *  `adb pull` a un temporal y copia con COPYFILE_EXCL (no pisa un destino existente). */
+export async function pullDeviceFile(serial, devicePath, dest) {
+  const tmp = path.join(os.tmpdir(), `inspector-pull-${randomBytes(6).toString('hex')}`);
+  try {
+    try { await execAdb(['-s', serial, 'pull', devicePath, tmp], { timeout: 600_000 }); }
+    catch (err) { throw new InspectorError(`no se pudo bajar ${devicePath} (${(err.stderr?.toString() || err.message).trim()})`, 3); }
+    try { await copyFile(tmp, dest, constants.COPYFILE_EXCL); }
+    catch (e) { if (e?.code === 'EEXIST') throw new InspectorError(`ya existe ${dest}: elige otra ruta (no se pisa)`, 2); throw e; }
+  } finally { await rm(tmp, { force: true }); }
 }
 
 /** Dispositivos de `adb devices -l`: serial, estado (device/unauthorized/offline…), modelo y tipo. */

@@ -1,4 +1,5 @@
 #include "ivvalue.h"
+#include "util.h"
 
 #include <cstdio>
 #include <cstring>
@@ -127,7 +128,6 @@ Box gBox[] = {
     {"Ljava/lang/Short;", "java/lang/Short", "S", nullptr, nullptr},
 };
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 bool sigIs(jvmtiEnv* ti, jclass k, std::string_view desc) {
   char* s = nullptr;

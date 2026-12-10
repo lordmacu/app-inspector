@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { pairCalls, diffCaptures } from '../lib/diff.js';
+import { pairCalls, diffCaptures, readCopies, hypotheses } from '../lib/diff.js';
 
 const row = (id, tid, phase) => ({ id, tid, phase });
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -177,4 +177,9 @@ test('los capture-get son secuenciales (el servidor acepta pocas conexiones)', a
   const get = async (id) => { active++; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 2)); active--; return { ...(await f.get(id)), method: 'cap.F.m', sig: 's' }; };
   await diffCaptures({ get, list: serverList((await f.list()).captures), method: 'x.F.m', ids: [1, 2, 3, 4, 5, 6, 7, 8] });
   assert.equal(peak, 1);
+});
+
+test('hypotheses: copias solo de arg1 y ret (args disperso) no revienta', () => {
+  const call = readCopies({ copies: [{ step: 'arg1', root: 'a' }, { step: 'ret', root: 'b' }] });
+  assert.deepEqual(hypotheses([call, call]), []);
 });

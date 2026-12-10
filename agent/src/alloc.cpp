@@ -16,6 +16,7 @@
 #include "emitter.h"
 #include "lines.h"
 #include "memthread.h"
+#include "util.h"
 
 namespace insp {
 
@@ -42,11 +43,6 @@ bool same(const SiteKey& a, const SiteKey& b) {
   for (int i = 0; i < a.n; i++) if (a.m[i] != b.m[i] || a.loc[i] != b.loc[i]) return false;
   return true;
 }
-uint64_t nowNs() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_nsec);
-}
 }  // namespace
 
 void AllocTable::begin(uint32_t sampleEvery) {
@@ -63,7 +59,7 @@ bool AllocTable::sample() noexcept {
   uint32_t n = every_.load(std::memory_order_relaxed);
   if (tOwner != this || tGen != g) {
     tOwner = this; tGen = g; tCount = 0;
-    if (tRng == 0) tRng = static_cast<uint32_t>(mix(static_cast<uint64_t>(gettid()), nowNs())) | 1;
+    if (tRng == 0) tRng = static_cast<uint32_t>(mix(static_cast<uint64_t>(gettid()), monoNs())) | 1;
     tRng ^= tRng << 13; tRng ^= tRng >> 17; tRng ^= tRng << 5;
     tPick = tRng % n;
   }
@@ -185,7 +181,6 @@ std::mutex gMu;
 uint64_t gOwnerGen = 0;  // conexion que corre (0 = ninguna)
 uint32_t gStopReq = 0;   // reqId del ALLOC_STOP pendiente
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 struct Names { std::string cls, method; };
 Names namesOf(jvmtiEnv* ti, JNIEnv* jni, jmethodID m) {
@@ -225,7 +220,7 @@ void allocRun(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
     gOwnerGen = c.gen;
     gStopReq = 0;
   }
-  uint64_t t0 = nowNs();
+  uint64_t t0 = monoNs();
   jvmtiError e = ti->SetEventNotificationMode(JVMTI_ENABLE, JVMTI_EVENT_VM_OBJECT_ALLOC, nullptr);
   if (e != JVMTI_ERROR_NONE) {
     { std::lock_guard<std::mutex> g(gMu); gOwnerGen = 0; }
@@ -246,18 +241,18 @@ void allocRun(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   };
   bool alive = r.status(0, 0, 0, "");
   uint64_t lastResolve = t0;
-  while (alive && nowNs() - t0 < maxNs) {
+  while (alive && monoNs() - t0 < maxNs) {
     usleep(20 * 1000);
     if (emitterClientGen() != c.gen) alive = false;
     {
       std::lock_guard<std::mutex> g(gMu);
       if (gStopReq != 0) break;
     }
-    if (nowNs() - lastResolve >= 1'000'000'000ull) { resolve(tab.snapshot()); lastResolve = nowNs(); }
+    if (monoNs() - lastResolve >= 1'000'000'000ull) { resolve(tab.snapshot()); lastResolve = monoNs(); }
   }
   jvmtiError d = ti->SetEventNotificationMode(JVMTI_DISABLE, JVMTI_EVENT_VM_OBJECT_ALLOC, nullptr);
   if (d != JVMTI_ERROR_NONE) __android_log_print(ANDROID_LOG_INFO, "inspector", "alloc: no se pudo deshabilitar VMObjectAlloc (error %d)", d);
-  uint64_t dur = nowNs() - t0;
+  uint64_t dur = monoNs() - t0;
   uint32_t stopReq;
   {
     std::lock_guard<std::mutex> g(gMu);

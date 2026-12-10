@@ -637,7 +637,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         const file = safeOutPath(a.out, 'inspector_pcap out');
         const serial = await ctx.getSerial();
         const r = await send(ctx, { ...ops.pcap(a.pkg, { port: a.port, host: a.host, iface: a.iface, seconds: a.seconds ?? 20, maxPkts: a.maxPkts }), serial, timeoutMs: ((a.seconds ?? 20) + 15) * 1000 });
-        await writeNew(file, await pullDeviceFile(serial, r.devicePath));
+        await pullDeviceFile(serial, r.devicePath, file);
         return { pcFile: file, packets: r.packets };
       }),
     def('inspector_native_dump', 'Volcar una región de memoria nativa al PC',
@@ -650,7 +650,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         const file = safeOutPath(a.out, 'inspector_native_dump out');
         const serial = await ctx.getSerial();
         const r = await send(ctx, { ...ops.pdump(a.pkg, a.address, a.length, { pid: a.pid }), serial, timeoutMs: 180_000 });
-        await writeNew(file, await pullDeviceFile(serial, r.devicePath));
+        await pullDeviceFile(serial, r.devicePath, file);
         return { pcFile: file, bytes: r.bytes };
       }),
     def('inspector_dex_dump', 'Volcar dex en memoria al PC',
@@ -674,7 +674,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         annotated: z.string().min(1).max(200).optional().describe('Subcadena del nombre del TIPO de anotación (retrofit2.http., SerializedName) o * para cualquiera; requiere inApp'),
         assignableTo: z.string().min(1).max(200).optional().describe('Clase O interfaz con puntos (android.app.Activity): lista las cargadas asignables a ella (subclases transitivas), sin la propia; resuelve por sufijo si el shading la reubicó'),
         declares: z.string().min(1).max(128).optional().describe('Nombre de método exacto (sin clase ni "."): clases de la app que lo declaran'),
-        all: z.boolean().optional().describe('vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro (fuerza inApp): útil en apps packeadas donde las clases reales solo existen tras descifrar'),
+        all: z.boolean().optional().describe('vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro (fuerza inApp): útil en apps packeadas donde las clases reales solo existen tras descifrar. Las páginas NO son una instantánea: mientras la app aún carga clases, deduplica por clase y repite desde 0 hasta que `total` deje de cambiar'),
         inApp: z.boolean().optional().describe('limitar al classloader de la app (recomendado en apps ofuscadas)'),
         from: z.number().int().min(0).max(1_000_000).optional().describe('índice de clase desde donde paginar (usa el scannedTo de la respuesta anterior)'),
         max: z.number().int().min(1).max(500).optional(),

@@ -16,6 +16,7 @@
 #include "statecore.h"
 #include "statenative.h"
 #include "values.h"
+#include "util.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
 
@@ -45,19 +46,13 @@ std::atomic<bool> gCan{false};
 std::atomic<JavaVM*> gVm{nullptr};
 bool gEventOn = false;  // bajo gStateMu
 
-uint64_t nowNs() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
-}
 
 // Solo el hilo emisor. Vacia mientras quede alguna clave, aunque ya no haya vigilancias ni contenedores encendidos.
 void flushHook(std::vector<uint8_t>& out) {
   if (stateCoalescer().empty()) return;
-  stateCoalescer().flush(nowNs(), [&out](const uint8_t* f, size_t n) { out.insert(out.end(), f, f + n); return true; });
+  stateCoalescer().flush(monoNs(), [&out](const uint8_t* f, size_t n) { out.insert(out.end(), f, f + n); return true; });
 }
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 // Bajo gStateMu: publica el mapa y deja el evento encendido solo mientras haya campos armados.
 void publish(jvmtiEnv* ti) {
@@ -174,7 +169,7 @@ jvalue readField(JNIEnv* jni, jclass k, jobject o, jfieldID f, char t) {
 // Un valor leido sale como HOOK fase 0, escritor "", por el agrupador. Sus referencias locales se sueltan enseguida.
 bool emitInitial(jvmtiEnv* ti, JNIEnv* jni, uint16_t id, jclass k, jobject o, jfieldID f, char t, const std::string& name, bool full) {
   if (jni->PushLocalFrame(16) != JNI_OK) { jni->ExceptionClear(); return false; }
-  uint64_t now = nowNs();  // antes de leer: una escritura de la app que llegue despues tiene un ts mayor
+  uint64_t now = monoNs();  // antes de leer: una escritura de la app que llegue despues tiene un ts mayor
   jvalue v = readField(jni, k, o, f, t);
   if (jni->ExceptionCheck()) { jni->ExceptionClear(); jni->PopLocalFrame(nullptr); return false; }
   std::vector<uint8_t> fr;
@@ -402,7 +397,7 @@ void stateOnFieldModification(jvmtiEnv* ti, JNIEnv* jni, jmethodID m, jlocation,
     countDropped(Channel::Hooks, DropWhy::NoFrame);
     return;
   }
-  uint64_t now = nowNs();
+  uint64_t now = monoNs();
   HookFrameBusy busy;
   std::vector<uint8_t>& f = hookFrameBuf();
   bool anyFull = false;  // el mismo campo lo pueden vigilar varias: si alguna es --full, la trama lleva el valor completo

@@ -1,4 +1,5 @@
 #include "layoutcache.h"
+#include "util.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -50,7 +51,6 @@ LayoutCache& layoutCache() {
 
 namespace {
 
-void dealloc(jvmtiEnv* ti, void* p) { if (p) ti->Deallocate(static_cast<unsigned char*>(p)); }
 
 bool declared(jvmtiEnv* ti, jclass k, ClassFields& out) {
   jint n = 0;

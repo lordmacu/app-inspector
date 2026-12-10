@@ -347,7 +347,8 @@ bool isRet(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD65F0000u; }  // RET Rn
 bool isPacPrologue(uint32_t w) { return w == 0xD503233Fu || w == 0xD503237Fu; }  // PACIASP / PACIBSP (arranque de función con PAC)
 bool isIndirectBranchBR(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD61F0000u; }  // BR Rn (PLT / veneer / jump-table)
 bool isDirectB(uint32_t w) { return (w & 0xFC000000u) == 0x14000000u; }            // B imm26 (salto incondicional)
-bool isBti(uint32_t w) { return (w & 0xFFFFFF1Fu) == 0xD503241Fu; }                // BTI {c,j,jc} = inicio de función con PAC/BTI
+bool isBti(uint32_t w) { return (w & 0xFFFFFF1Fu) == 0xD503241Fu; }                // BTI {,c,j,jc} (HINT #32/34/36/38)
+bool isBtiEntry(uint32_t w) { return isBti(w) && (w & 0x40u); }                    // bti c / bti jc (bit 6 = c): destino de CALL = inicio de función; bti j (jump-table) no
 }  // namespace
 
 bool isSha256Insn(uint32_t w) {
@@ -394,17 +395,20 @@ std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, s
   // siguiente arranque de función (PACIASP/PACIBSP, STP x29,x30, o SUB sp,sp,#imm) marca la función de al lado y corta.
   constexpr size_t kMaxWords = 1024;
   size_t end = std::min(words, entryOff / 4 + kMaxWords);
-  for (size_t i = entryOff / 4; i < end; i++) {
+  const size_t start = entryOff / 4;
+  bool inProlog = true;  // el prólogo PROPIO de la entrada (bti c; paciasp; sub sp; stp x29,x30) no es "la función siguiente"
+  for (size_t i = start; i < end; i++) {
     uint32_t w = wordAt(buf, i);
-    if (out.empty()) {
-      // La entrada es un trampolín/veneer (PLT, thunk de range-extension, tail-call): el símbolo SALTA a otro sitio antes
-      // de retornar, así que un escaneo lineal recogería los RET de las funciones vecinas (en bionic, p. ej. `recvfrom` es
-      // `adrp;add;br x17` → caería en los micro-stubs de syscall de al lado). No se puede resolver el RET de ESTA función
-      // escaneando; devolvemos vacío para que el llamador rechace y pida enganchar el RET real por 0xADDR del cuerpo.
-      if (isIndirectBranchBR(w)) return {};                        // BR Xn antes de cualquier RET
-      if (i == entryOff / 4 && isDirectB(w)) return {};            // B target como PRIMERA instrucción = trampolín directo
-    }
-    if (!out.empty() && (isPacPrologue(w) || isStpFpLr(w) || isSubSpImm(w) || isBti(w))) break;  // prólogo de la función siguiente (BTI: stubs de syscall de bionic, p. ej. recvfrom, van pegados y empiezan en BTI)
+    // Trampolín/veneer (PLT, thunk, tail-call): `adrp;add;br` / `ldr;br` / `b` en las primeras instrucciones. Un scan lineal
+    // recogería los RET de las funciones vecinas (en bionic `recvfrom` es `adrp;add;br x17`) -> vacío; el llamador pide 0xADDR.
+    // Un `br` más adentro es un switch jump-table del cuerpo: NO es veneer.
+    if (i - start < 4 && isIndirectBranchBR(w)) return {};
+    if (i == start && isDirectB(w)) return {};  // B target como PRIMERA instrucción = trampolín directo
+    bool isProl = isPacPrologue(w) || isStpFpLr(w) || isSubSpImm(w) || isBti(w);
+    if (inProlog && !isProl) inProlog = false;
+    // Función siguiente: PACIASP/STP x29,x30/BTI c|jc (bti j es destino de jump-table: NO). SUB sp solo tras un RET (podría ser shrink-wrap).
+    // Corta aunque no haya RET (tail-calls): si no, se recogerían los RET de la vecina.
+    if (!inProlog && (isPacPrologue(w) || isStpFpLr(w) || isBtiEntry(w) || (!out.empty() && isSubSpImm(w)))) break;
     if (isReturnInsn(w)) {
       out.push_back(i * 4);
       if (out.size() >= cap) break;

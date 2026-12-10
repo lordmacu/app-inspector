@@ -9,6 +9,7 @@
 
 #include "memthread.h"
 #include "nativemem.h"
+#include "util.h"
 
 namespace insp {
 
@@ -17,16 +18,6 @@ constexpr uint64_t kScanMaxMs = 15000;
 constexpr size_t kChunk = 1 << 20, kHdr = 0x70;
 constexpr uint32_t kMaxDex = 64u << 20;
 
-bool safeRead(uint64_t addr, void* dst, size_t n) {
-  iovec l{dst, n}, r{reinterpret_cast<void*>(static_cast<uintptr_t>(addr)), n};
-  return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == static_cast<ssize_t>(n);
-}
-uint64_t nowMs() {
-  timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<uint64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
-}
-uint32_t le32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
 bool endsWith(std::string_view s, std::string_view e) { return s.size() >= e.size() && s.substr(s.size() - e.size()) == e; }
 
 // [addr, addr+len) cabe en regiones legibles contiguas (regions ordenadas, sin recortar).
@@ -56,16 +47,16 @@ bool magicVer(const uint8_t* h, uint8_t& ver) {
 // fsize = file_size de este header (el adler32 lo cubre). Un 041 con header_offset != 0 no es el inicio del contenedor: se descarta.
 bool headerOk(const uint8_t* h, uint8_t ver, uint32_t& size, uint32_t& fsize) {
   const size_t hdr = headerSizeFor(ver);
-  fsize = le32(h + 32);
+  fsize = rd32(h + 32);
   size = fsize;
   uint32_t lim = fsize;
   if (ver >= 41) {
-    size = le32(h + 0x70);
-    if (le32(h + 0x74) != 0 || size < fsize) return false;
+    size = rd32(h + 0x70);
+    if (rd32(h + 0x74) != 0 || size < fsize) return false;
     lim = size;
   }
-  return le32(h + 36) == hdr && le32(h + 40) == 0x12345678 && fsize >= hdr && size <= kMaxDex &&
-         le32(h + 52) < lim && le32(h + 60) < lim && le32(h + 100) < lim;
+  return rd32(h + 36) == hdr && rd32(h + 40) == 0x12345678 && fsize >= hdr && size <= kMaxDex &&
+         rd32(h + 52) < lim && rd32(h + 60) < lim && rd32(h + 100) < lim;
 }
 
 // adler32 de [addr+12, addr+size) leido por trozos; false si no se puede leer entero.
@@ -74,7 +65,7 @@ bool checksumMatches(uint64_t addr, uint32_t size, uint32_t want) {
   std::vector<uint8_t> buf(64 * 1024);
   for (uint64_t off = 12; off < size;) {
     size_t n = static_cast<size_t>(std::min<uint64_t>(buf.size(), size - off));
-    if (!safeRead(addr + off, buf.data(), n)) return false;
+    if (!selfReadAll(addr + off, buf.data(), n)) return false;
     for (size_t i = 0; i < n; i++) { a = (a + buf[i]) % 65521; b = (b + a) % 65521; }
     off += n;
   }
@@ -126,7 +117,7 @@ void dexScanInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
   const uint32_t maxHits = std::min<uint32_t>(c.max ? c.max : 64, 64);
 
   std::vector<DexHit> hits;
-  uint64_t scanned = 0, t0 = nowMs(), skipUntil = 0, resume = c.addrTo;
+  uint64_t scanned = 0, t0 = monoMs(), skipUntil = 0, resume = c.addrTo;
   bool truncated = false;
   std::vector<char> buf;
   // candidato en `a` (region m): true si hay que cortar (truncated ya puesto)
@@ -134,12 +125,12 @@ void dexScanInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
     if (a < skipUntil || isScanSelfHit(a, nullptr, buf.data(), buf.size())) return false;  // dentro del dex anterior / bufer propio
     uint8_t h[0x88], ver = 0;
     uint32_t size = 0, fsize = 0;
-    if (!safeRead(a, h, kHdr) || !magicVer(h, ver)) return false;
+    if (!selfReadAll(a, h, kHdr) || !magicVer(h, ver)) return false;
     const size_t hdr = headerSizeFor(ver);
-    if (hdr > kHdr && !safeRead(a + kHdr, h + kHdr, hdr - kHdr)) return false;
+    if (hdr > kHdr && !selfReadAll(a + kHdr, h + kHdr, hdr - kHdr)) return false;
     if (!headerOk(h, ver, size, fsize) || !covered(all, a, size)) return false;
     if (hits.size() >= maxHits) { truncated = true; resume = a; return true; }
-    uint8_t fl = (checksumMatches(a, fsize, le32(h + 8)) ? 1 : 0) | (!m.path.empty() && m.path[0] == '/' ? 2 : 0);
+    uint8_t fl = (checksumMatches(a, fsize, rd32(h + 8)) ? 1 : 0) | (!m.path.empty() && m.path[0] == '/' ? 2 : 0);
     hits.push_back({a, size, ver, fl, m.path.substr(0, 255)});
     skipUntil = a + size;
     return false;
@@ -149,10 +140,10 @@ void dexScanInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
     for (const AddrRange& r : clipRegions({{m.lo, m.hi}}, c.addrFrom, c.addrTo, 0)) {
       resume = r.hi;
       for (uint64_t at = r.lo; at < r.hi && !truncated;) {
-        if (scanned >= maxBytes || nowMs() - t0 > kScanMaxMs) { truncated = true; resume = at; break; }
+        if (scanned >= maxBytes || monoMs() - t0 > kScanMaxMs) { truncated = true; resume = at; break; }
         size_t n = static_cast<size_t>(std::min<uint64_t>(kChunk, r.hi - at));
         buf.resize(n);
-        if (!safeRead(at, buf.data(), n)) break;  // la region desaparecio: se abandona solo esa
+        if (!selfReadAll(at, buf.data(), n)) break;  // la region desaparecio: se abandona solo esa
         scanned += n;
         std::vector<size_t> offs = findInBuffer(std::string_view(buf.data(), n), "dex\n0");
         for (size_t o : findInBuffer(std::string_view(buf.data(), n), "cdex0")) offs.push_back(o);
@@ -166,7 +157,7 @@ void dexScanInto(const MemCmd& c, MemReply& rep, uint64_t maxBytes) {
       // un magic de 5 bytes que empieza en los ultimos 4 de la region sigue en el mapping contiguo: no cabe en ningun bufer
       for (uint64_t a = r.hi >= r.lo + 4 ? r.hi - 4 : r.lo; a < r.hi && !truncated; a++) {
         uint8_t mg[5];
-        if (a >= skipUntil && safeRead(a, mg, 5) && (std::memcmp(mg, "dex\n0", 5) == 0 || std::memcmp(mg, "cdex0", 5) == 0)) tryCand(a, m, nullptr);
+        if (a >= skipUntil && selfReadAll(a, mg, 5) && (std::memcmp(mg, "dex\n0", 5) == 0 || std::memcmp(mg, "cdex0", 5) == 0)) tryCand(a, m, nullptr);
       }
     }
     if (truncated) break;

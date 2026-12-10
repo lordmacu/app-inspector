@@ -784,7 +784,12 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
                 AnalysisSchema.upgrade(db)
             }
             if (oldVersion < 8) createIvTables(db)
+            if (oldVersion < 9) createMethodsIndex(db)
         }
+
+        /** v9: methodsSince (WHERE session_id AND rowid>? ORDER BY rowid) sin TEMP B-TREE. Idempotente. */
+        private fun createMethodsIndex(db: SQLiteDatabase) =
+            db.execSQL("CREATE INDEX IF NOT EXISTS methods_session ON methods(session_id)")
 
         /** Esquema completo vigente (bases nuevas, exportación, fixtures). */
         fun createSchema(db: SQLiteDatabase) {
@@ -815,6 +820,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             createMemTables(db)
             AnalysisSchema.upgrade(db)
             createIvTables(db)
+            createMethodsIndex(db)
         }
 
         /** Tablas de intervención (v8). Solo crea: idempotente. `spec` = JSON con claves en inglés. */
@@ -938,7 +944,7 @@ open class SessionStore(context: Context, pkg: String) : SQLiteOpenHelper(
             )
         }
 
-        const val SCHEMA_VERSION = 8
+        const val SCHEMA_VERSION = 9
         /** Sesiones cerradas que se conservan por app; las renombradas/importadas no cuentan para borrar. */
         const val MAX_SESSIONS_PER_APP = 20
         const val SCREEN_CATEGORY = "screen"
