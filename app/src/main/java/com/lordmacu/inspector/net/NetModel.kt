@@ -96,6 +96,7 @@ internal class CappedOut(private val cap: Int) {
 
     // Stream nuevo: ByteArrayOutputStream.reset() conserva el array crecido (hasta el tope por conexión keep-alive).
     fun reset() { o = ByteArrayOutputStream(); overflow = false }
+    val size get() = o.size()
     fun toByteArray(): ByteArray = o.toByteArray()
 }
 

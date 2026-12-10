@@ -4,13 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { InspectorError, runAdb, packageUid } from './transport.js';
+import { PKG } from './ops.js';
 
 const INSP = 'com.lordmacu.inspector';
 const ALLOW = `/data/data/${INSP}/files/enabled-apps.txt`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function parsePkgFromBadging(text) {
-  return /^package:\s+name='([^']+)'/m.exec(String(text))?.[1] ?? null;
+  const n = /^package:\s+name='([^']+)'/m.exec(String(text))?.[1];
+  return n && PKG.test(n) ? n : null;  // va a un `adb shell`: solo nombres de paquete válidos (pkgOfApk lanza si es null)
 }
 
 /** Como writeEnabledFile del Inspector: dedup, sin vacías, alfabético; el "\n" final lo pone quien escribe. */

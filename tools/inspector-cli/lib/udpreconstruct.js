@@ -52,7 +52,8 @@ export function reconstructUdp(events) {
     const missing = payload ? payload.missing : Infinity;
     const sock = line.regs.get('4');                  // peer = sockaddr volcado en x4
     const peer = sock && sock.bytes ? decodeSockaddr(sock.bytes) : null;
-    const len = Number(lenReg.val);
+    const len = Number(BigInt.asIntN(64, lenReg.val));  // ret con signo: recvfrom -1 no es 1.8e19 bytes
+    if (len <= 0) { unparsed++; return; }
     const take = Math.min(len, bytes.length);
     const used = bytes.subarray(0, take);
     const key = fd.val.toString(16);

@@ -204,6 +204,7 @@ class InterventionRepoTest {
     @Test fun everyIvEventRecorded() = runTest {
         val f = Fx(this); val r = f.repo()
         for (i in 1..100) r.onMessage(AgentMessage.IvEvent(i.toLong(), 1, i % 9, i, i.toLong(), "e$i"))
+        r.flush()
         val rows = InterventionStore.log(f.store, f.sid, 0, 1000)
         assertEquals(100, rows.size)
         assertEquals((1..100).map { "e$it" }, rows.map { it.detail })
@@ -219,6 +220,7 @@ class InterventionRepoTest {
         val s = r.state.value
         assertTrue(s.breakpoints.isEmpty() && s.rules.isEmpty() && s.netRules.isEmpty() && s.parked.isEmpty())
         assertEquals(0x95, f.sent.last()[4].toInt() and 0xFF)
+        r.flush()
         assertTrue(InterventionStore.log(f.store, f.sid, 0, 10).single().detail.contains("no confirmó"))
         assertTrue(InterventionStore.rules(f.store, f.sid).all { it.removedTs != null })
     }

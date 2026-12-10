@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <vector>
 
 namespace insp {
@@ -10,6 +11,7 @@ namespace insp {
 
 constexpr uint64_t kPerfSampleIp = 1ULL << 0;
 constexpr uint64_t kPerfSampleTid = 1ULL << 1;
+constexpr uint64_t kPerfSampleTime = 1ULL << 2;
 constexpr uint64_t kPerfSampleRegsUser = 1ULL << 12;
 
 // PERF_RECORD_LOST (type 2): cuerpo {u64 id, u64 lost}. Devuelve las muestras perdidas (0 si el cuerpo es corto).
@@ -32,13 +34,27 @@ size_t sampleRegCount(uint64_t regMask);
 struct ParsedSample {
   uint64_t ip;
   uint32_t tid;
+  uint64_t time;         // PERF_SAMPLE_TIME (reloj de perf; solo comparable entre samples)
   const uint64_t* regs;  // apunta dentro de `rec` (popcount(regMask) valores); nullptr si abi == 0
 };
 
-// Parsea el cuerpo de un PERF_RECORD_SAMPLE con sample_type = IP | TID | REGS_USER: u64 ip, u32 pid, u32 tid, u64 abi,
+// Parsea el cuerpo de un PERF_RECORD_SAMPLE con sample_type = IP | TID | TIME | REGS_USER: u64 ip, u32 pid, u32 tid, u64 time, u64 abi,
 // y si abi != 0, popcount(regMask) x u64. false si el sample_type trae otros campos o el cuerpo esta truncado.
 // `rec` debe estar alineado a 8 bytes (regs se lee como u64*).
 bool parseSampleRecord(const uint8_t* rec, size_t recSize, uint64_t sampleType, uint64_t regMask, ParsedSample& out);
+
+// Captura-en-retorno: entradas pendientes de un hilo (acotadas). Cada RET toma la entrada MAS RECIENTE con time < su time.
+struct EntryRec { uint64_t time; std::vector<uint64_t> regs; };
+constexpr size_t kMaxPendingEntries = 8;
+inline void pushEntry(std::deque<EntryRec>& q, uint64_t time, std::vector<uint64_t> regs) {
+  q.push_back({time, std::move(regs)});
+  if (q.size() > kMaxPendingEntries) q.pop_front();
+}
+inline bool takeEntryFor(std::deque<EntryRec>& q, uint64_t retTime, EntryRec& out) {
+  for (size_t i = q.size(); i-- > 0;)
+    if (q[i].time < retTime) { out = std::move(q[i]); q.erase(q.begin() + static_cast<std::ptrdiff_t>(i)); return true; }
+  return false;
+}
 
 // Lee los registros del ring buffer de datos entre `tail` y `head` (contadores crecientes; posicion = valor % dataSize).
 // Cada registro = perf_event_header {u32 type, u16 misc, u16 size} + cuerpo; si cruza el final se copia a un buffer

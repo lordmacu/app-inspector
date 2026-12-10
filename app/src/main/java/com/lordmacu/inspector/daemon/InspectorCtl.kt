@@ -952,7 +952,8 @@ object InspectorCtl {
 
     /** Cliente con el uid del dueño de /proc/<pid> como esperado: rechaza un socket @inspector.<pid> tomado por otra app. */
     private fun ctlClient(pid: Int): AgentClient {
-        val uid = try { android.system.Os.stat("/proc/$pid").st_uid } catch (e: Exception) {
+        // /proc/<pid>/status, no el st_uid del directorio (0 en apps no-dumpables)
+        val uid = RealProcFs.uidOf(pid) ?: run {
             System.err.println("err no existe el proceso $pid"); exitProcess(1)
         }
         return AgentClient(pid, uid, "pid $pid")

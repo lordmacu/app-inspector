@@ -147,3 +147,13 @@ test('classes recortadas: scannedTo se quita y la pista manda repetir con un max
   assert.equal(r.scannedTo, undefined);
   assert.match(r.hint, /max menor/);
 });
+
+test('methods-live: al recortar una página de métodos, next retrocede al id del último conservado', () => {
+  const methods = Array.from({ length: 400 }, (_, i) => ({ id: i + 1, class: `La/B${i};`, name: 'm', sig: '(' + 'I'.repeat(60) + ')V' }));
+  const r = compact({ sessionId: 1, live: true, next: 400, methods });
+  assert.ok(bytes(r) <= LIMITS.maxResponseBytes);
+  assert.equal(r.truncated, true);
+  assert.ok(r.methods.length < 400);
+  assert.equal(r.next, r.methods.at(-1).id);
+  assert.ok(r.next < 400);
+});

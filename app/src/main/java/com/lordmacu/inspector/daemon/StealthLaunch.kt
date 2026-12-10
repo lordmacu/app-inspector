@@ -97,7 +97,9 @@ object StealthLaunch {
      * Prefiere la línea de la actividad RESUMIDA (inequívoca en volcados multi-sección, donde el primer `u0/` puede
      * ser una app pausada / en el back stack); si el formato no la trae, cae al primer `u0 <pkg>/` del volcado.
      */
-    fun focusedPackage(dumpsysOut: String): String? =
-        RESUMED_LINE.find(dumpsysOut)?.value?.let { FOCUS_PKG.find(it)?.groupValues?.get(1) }
-            ?: FOCUS_PKG.find(dumpsysOut)?.groupValues?.get(1)
+    fun focusedPackage(dumpsysOut: String): String? {
+        val line = RESUMED_LINE.find(dumpsysOut)?.value
+            ?: return FOCUS_PKG.find(dumpsysOut)?.groupValues?.get(1)  // sin línea resumida: formato viejo
+        return FOCUS_PKG.find(line)?.groupValues?.get(1)  // línea sin paquete (`mResumedActivity: null`) => nadie resumido
+    }
 }

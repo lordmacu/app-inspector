@@ -88,3 +88,11 @@ test('inspector_capture clear y diff: líneas y solo lectura', async () => {
     assert.equal((await ro.callTool({ name: 'inspector_capture', arguments: { pkg: PKG, action: 'diff', method: 'a.B.c', limit: 1 } })).isError, true);
   } finally { srv.dyn = undefined; }
 });
+
+test('inspector_analyze con apkPath en --read-only: rechazado sin tocar el dispositivo', async () => {
+  const from = srv.lines.length;
+  const r = await (await connect({ readOnly: true })).callTool({ name: 'inspector_analyze', arguments: { apkPath: '/x/a.apk' } });
+  assert.equal(r.isError, true);
+  assert.match(text(r), /--read-only/);
+  assert.ok(!srv.lines.slice(from).some((l) => l.startsWith('launch')));
+});

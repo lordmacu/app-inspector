@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -37,7 +38,7 @@ namespace insp {
 namespace {
 
 constexpr uint64_t kPcBit = 1ULL << 32;  // x0..x30 = bits 0..30, sp = 31, pc = 32
-constexpr uint64_t kSampleType = kPerfSampleIp | kPerfSampleTid | kPerfSampleRegsUser;
+constexpr uint64_t kSampleType = kPerfSampleIp | kPerfSampleTid | kPerfSampleTime | kPerfSampleRegsUser;
 constexpr size_t kDataPages = 8;  // potencia de 2
 constexpr int kRescanMs = 250;  // shortcut: hilos nuevos se enganchan con hasta 250 ms de retraso; si hace falta instantaneo, enganchar pthread_create
 
@@ -65,11 +66,11 @@ struct Slot {
   std::vector<int> failed;  // tids cuyo perf_event_open fallo (ENOSPC/EACCES...): no se reintentan cada rescaneo mientras vivan
   // Captura-en-retorno (SSL_read y cía.): el claro esta en el buffer AL RETORNAR y el largo es w0. Un bp de ENTRADA guarda
   // los registros del volcado por hilo; un bp en cada RET lee w0, derefea el buffer guardado AHORA (lo lee el hilo lector de
-  // perf tras seguir el hilo -> best-effort, puede ver memoria ya pisada) y emite. shortcut: un solo nivel por hilo; una
-  // llamada reentrante en el mismo hilo pisaria el guardado (SSL_read no se reentra).
+  // perf tras seguir el hilo -> best-effort, puede ver memoria ya pisada) y emite. Cada RET se empareja por PERF_SAMPLE_TIME
+  // con la entrada previa más reciente (cola de 8 por hilo: takeEntryFor en nativehookhw_spec.h).
   bool retCap = false;
   std::vector<uint64_t> retAddrs;
-  std::map<int, std::vector<uint64_t>> entrySaved;  // tid -> registros del sample de ENTRADA (en orden de regMask)
+  std::map<int, std::deque<EntryRec>> entrySaved;  // tid -> ENTRADAS pendientes (time + registros en orden de regMask), acotado
 };
 
 Slot gSlots[kNhookSlots];
@@ -184,7 +185,7 @@ void emitSample(Slot& s, const ParsedSample& ps) {
   }
   if (!nativeHookActive() || !ps.regs) return;
   s.hits.fetch_add(1, std::memory_order_relaxed);
-  if (!s.gate.take(hookNowNanos())) return;  // tope de tasa: tira el exceso (un gancho inundado) antes del deref caro
+  if (!s.gate.take(hookNowNanos())) { countDropped(Channel::Hooks, DropWhy::HotCap); return; }  // tope de tasa: tira el exceso (un gancho inundado) antes del deref caro
   try {
     std::string dump = formatDump(
         s.dump,
@@ -203,7 +204,7 @@ void emitSample(Slot& s, const ParsedSample& ps) {
 void saveEntry(Slot& s, const ParsedSample& ps) {
   if (!nativeHookActive() || !ps.regs) return;
   unsigned n = __builtin_popcountll(s.regMask);
-  s.entrySaved[ps.tid].assign(ps.regs, ps.regs + n);  // copia (en orden de regMask) para el RET de este hilo
+  pushEntry(s.entrySaved[ps.tid], ps.time, std::vector<uint64_t>(ps.regs, ps.regs + n));  // copia (en orden de regMask) para el RET de este hilo
 }
 
 // Captura-en-retorno: en un punto de RETORNO lee w0 (= valor devuelto = largo real), derefea el buffer con los registros
@@ -212,10 +213,12 @@ void emitReturn(Slot& s, const ParsedSample& ps) {
   if (!nativeHookActive() || !ps.regs) return;
   auto it = s.entrySaved.find(ps.tid);
   if (it == s.entrySaved.end()) return;  // RET sin entrada vista (bp de entrada perdido / reentrada): no inventar
-  const std::vector<uint64_t>& saved = it->second;
+  EntryRec ent;
+  if (!takeEntryFor(it->second, ps.time, ent)) return;  // ninguna entrada anterior a este RET: no inventar
+  const std::vector<uint64_t>& saved = ent.regs;
   uint64_t ret = ps.regs[regIndexInMask(s.regMask, 0)];  // w0 al retornar
   s.hits.fetch_add(1, std::memory_order_relaxed);
-  if (!s.gate.take(hookNowNanos())) { s.entrySaved.erase(it); return; }  // tope de tasa: suelta el estado de entrada igual
+  if (!s.gate.take(hookNowNanos())) { countDropped(Channel::Hooks, DropWhy::HotCap); return; }  // tope de tasa (la entrada ya se consumio)
   try {
     std::string dump = formatDump(
         s.dump,
@@ -231,7 +234,6 @@ void emitReturn(Slot& s, const ParsedSample& ps) {
     emitDumpFrame(s, ps.tid, s.addr, dump);  // s.addr = entrada (direccion estable del evento)
   } catch (...) {
   }
-  s.entrySaved.erase(it);
 }
 
 // Muestras que el kernel perdio (ring lleno): cuentan como descartadas de ganchos. shortcut: tope de 64 Ki por registro.

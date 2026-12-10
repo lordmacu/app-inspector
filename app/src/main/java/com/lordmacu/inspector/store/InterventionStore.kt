@@ -70,6 +70,13 @@ object InterventionStore {
         store.writableDatabase.insertOrThrow("iv_log", null, cv)
     }
 
+    /** Varias filas del log en una sola transacción (el grabador las encola para no hacer un commit por golpe de regla). */
+    internal fun addLogs(store: SessionStore, sessionId: Long, rows: List<IvLogRow>) {
+        val db = store.writableDatabase
+        db.beginTransaction()
+        try { rows.forEach { addLog(store, sessionId, it) }; db.setTransactionSuccessful() } finally { db.endTransaction() }
+    }
+
     internal fun addPark(store: SessionStore, sessionId: Long, r: IvParkRow) {
         val cv = ContentValues().apply {
             put("session_id", sessionId); put("park_id", r.parkId); put("bp_id", r.bpId); put("tid", r.tid); put("thread_name", r.threadName)

@@ -9,4 +9,6 @@
 allow untrusted_app untrusted_app unix_stream_socket { connectto read write getattr }
 
 # perf_event: breakpoints de hardware (perf_event_open) sobre los hilos de la app objetivo (captura nativa --hw).
-allow untrusted_app untrusted_app perf_event { open read write cpu kernel tracepoint }
+# Sin cpu/kernel/tracepoint: el agente y insp_hwbp abren eventos por hilo con exclude_kernel=1; esos permisos
+# dejarían a CUALQUIER app espiar CPU/kernel mientras perf_event_paranoid=-1.
+allow untrusted_app untrusted_app perf_event { open read write }

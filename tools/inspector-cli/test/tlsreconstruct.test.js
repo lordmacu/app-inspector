@@ -99,3 +99,11 @@ test('reconstructTls: ignora un evento sin SSL* o sin longitud', () => {
   assert.equal(r.conns.length, 0);
   assert.equal(r.unparsed, 2);
 });
+
+test('reconstructTls: ret=-1 (SSL_read fallido) se descarta, no se anexan bytes viejos', () => {
+  for (const ret of ['0xffffffffffffffff', '0xffffffff']) {
+    const r = reconstructTls([{ ts: 1, text: `x0=0x5 x1=0x8000=[41424344] ret=${ret}` }]);
+    assert.equal(r.conns.length, 0);
+    assert.equal(r.unparsed, 1);
+  }
+});

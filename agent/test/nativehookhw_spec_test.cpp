@@ -26,12 +26,12 @@ void put(std::vector<uint8_t>& b, const void* p, size_t n) {
 }  // namespace
 
 TEST_CASE("parseSampleRecord: ip/tid/regs segun mascara") {
-  const uint64_t type = kPerfSampleIp | kPerfSampleTid | kPerfSampleRegsUser;
+  const uint64_t type = kPerfSampleIp | kPerfSampleTid | kPerfSampleTime | kPerfSampleRegsUser;
   const uint64_t mask = 0b1011;  // 3 registros
   std::vector<uint8_t> b;
-  uint64_t ip = 0x7000001234ULL, abi = 2;
+  uint64_t ip = 0x7000001234ULL, abi = 2, tm = 555;
   uint32_t pid = 100, tid = 4242;
-  put(b, &ip, 8); put(b, &pid, 4); put(b, &tid, 4); put(b, &abi, 8);
+  put(b, &ip, 8); put(b, &pid, 4); put(b, &tid, 4); put(b, &tm, 8); put(b, &abi, 8);
   uint64_t regs[3] = {11, 22, 33};
   put(b, regs, sizeof(regs));
   alignas(8) uint64_t aligned[16];
@@ -41,6 +41,7 @@ TEST_CASE("parseSampleRecord: ip/tid/regs segun mascara") {
   CHECK(parseSampleRecord(rec, b.size(), type, mask, s));
   CHECK(s.ip == ip);
   CHECK(s.tid == 4242);
+  CHECK(s.time == 555);
   REQUIRE(s.regs != nullptr);
   CHECK(s.regs[0] == 11);
   CHECK(s.regs[2] == 33);
@@ -49,8 +50,8 @@ TEST_CASE("parseSampleRecord: ip/tid/regs segun mascara") {
   // abi == 0: sin registros
   abi = 0;
   std::memcpy(aligned, &ip, 8);
-  std::memcpy(reinterpret_cast<uint8_t*>(aligned) + 16, &abi, 8);
-  CHECK(parseSampleRecord(rec, 24, type, mask, s));
+  std::memcpy(reinterpret_cast<uint8_t*>(aligned) + 24, &abi, 8);
+  CHECK(parseSampleRecord(rec, 32, type, mask, s));
   CHECK(s.regs == nullptr);
 }
 
@@ -109,4 +110,18 @@ TEST_CASE("hwRefusalMessage: cada causa dice su remedio") {
   CHECK(cpu == "el CPU no tiene más watchpoints libres (~4): quita alguna vigilancia --hw o usa --poll");
   CHECK(std::string(hwRefusalMessage(HwRefusal::TableFull, false)).find("native-hook --hw") != std::string::npos);
   CHECK(std::string(hwRefusalMessage(HwRefusal::CpuBreakpoints, false)).find("breakpoints de ejecución") != std::string::npos);
+}
+
+TEST_CASE("pareo entrada/retorno: dos entradas y dos RET -> cada RET con su entrada") {
+  std::deque<EntryRec> q;
+  pushEntry(q, 10, {1});
+  pushEntry(q, 20, {2});
+  EntryRec e;
+  CHECK(takeEntryFor(q, 15, e));  // ret1 (t=15) solo ve la entrada t=10
+  CHECK(e.regs == std::vector<uint64_t>{1});
+  CHECK(takeEntryFor(q, 25, e));  // ret2 (t=25) toma la t=20
+  CHECK(e.regs == std::vector<uint64_t>{2});
+  CHECK_FALSE(takeEntryFor(q, 30, e));
+  for (uint64_t i = 0; i < 20; i++) pushEntry(q, 100 + i, {i});
+  CHECK(q.size() == kMaxPendingEntries);  // acotado
 }

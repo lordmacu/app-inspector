@@ -14,6 +14,7 @@
 #include <string>
 
 #include "dobby.h"
+#include "dobbylock.h"
 #include "elfgot.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "inspector", __VA_ARGS__)
@@ -151,7 +152,8 @@ void mapsCloakInstall() {
     void* addr = dlsym(RTLD_DEFAULT, "fopen");
     if (!addr) { LOGI("mapscloak: fopen no resuelto"); return; }
     void* o = nullptr;
-    int rc = DobbyHook(addr, reinterpret_cast<void*>(fakeFopen), &o);
+    int rc;
+    { std::lock_guard<std::mutex> dl(dobbyMutex()); rc = DobbyHook(addr, reinterpret_cast<void*>(fakeFopen), &o); }
     if (rc != 0 || !o) { LOGI("mapscloak: DobbyHook fopen fallo rc=%d", rc); return; }
     gOrigFopen.store(reinterpret_cast<FopenFn>(o), std::memory_order_release);
     LOGI("mapscloak: fopen enganchado, /proc/self/maps filtrado");

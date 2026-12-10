@@ -47,6 +47,6 @@ class MethodsLiveHandlerTest {
         val id = open()
         store.appendBatch(id, listOf(AgentMessage.MethodDef(1, "La;", "a", "()La;")))
         val j = String(handlers.methodsLiveJson(store, info(id), 0, 200))
-        assertTrue(j, j.contains("{\"class\":\"La;\",\"name\":\"a\",\"sig\":\"()La;\"}"))
+        assertTrue(j, j.contains("{\"id\":1,\"class\":\"La;\",\"name\":\"a\",\"sig\":\"()La;\"}"))
     }
 }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include "dobby.h"
+#include "dobbylock.h"
 #include "elfsym.h"
 #include "nettls.h"
 #include "sslpreview.h"
@@ -62,7 +63,8 @@ bool hookOne(const char* sym, void* fake, std::atomic<SslIoFn>* orig, char* hook
   if (!addr) addr = elfFindLoaded("libcrypto", sym, path);
   if (!addr) return false;  // aun no cargada: se reintenta tras la proxima carga de librerias
   void* o = nullptr;
-  int rc = DobbyHook(addr, fake, &o);
+  int rc;
+  { std::lock_guard<std::mutex> dl(dobbyMutex()); rc = DobbyHook(addr, fake, &o); }
   if (rc != 0 || !o) { LOGI("nativetls: DobbyHook %s fallo rc=%d (%s)", sym, rc, path); return false; }
   std::strcpy(hookedPath, path);  // elfFindLoaded la deja terminada en NUL (<= 255)
   orig->store(reinterpret_cast<SslIoFn>(o), std::memory_order_release);

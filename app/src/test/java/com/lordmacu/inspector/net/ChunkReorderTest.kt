@@ -50,6 +50,17 @@ class ChunkReorderTest {
         assertTrue(line, line.contains("pedido: \"{\"n\":42}\"") && line.contains("HTTP/2") && !line.contains("TRUNCADO"))
     }
 
+    @Test fun h2DecoderGoesBrokenWhenBufferedBytesExceedCap() {
+        val dec = Http2Decoder(1, true)
+        dec.feed(true, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toByteArray(), 1, false)
+        val data = ByteArray(16384)
+        for (sid in 1..13 step 2) { // 7 streams abiertos sin END_STREAM, 8 MB cada uno (tope por cuerpo) > 32 MB
+            dec.feed(true, h2Frame(1, 4, sid, hpackLiterals(listOf(":method" to "POST", ":path" to "/y", ":scheme" to "https", ":authority" to "h"))), 2, false)
+            for (i in 0 until 512) { if (dec.broken) break; dec.feed(true, h2Frame(0, 0, sid, data), 3, false) }
+        }
+        assertTrue(dec.broken)
+    }
+
     @Test fun orphanDataExpiresAfterRstStream() {
         val dec = Http2Decoder(1, true)
         dec.feed(true, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toByteArray(), 1, false)

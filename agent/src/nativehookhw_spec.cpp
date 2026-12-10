@@ -18,18 +18,19 @@ size_t sampleRegCount(uint64_t m) {
 }
 
 bool parseSampleRecord(const uint8_t* rec, size_t recSize, uint64_t sampleType, uint64_t regMask, ParsedSample& out) {
-  if (sampleType != (kPerfSampleIp | kPerfSampleTid | kPerfSampleRegsUser)) return false;
-  if (recSize < 24) return false;
+  if (sampleType != (kPerfSampleIp | kPerfSampleTid | kPerfSampleTime | kPerfSampleRegsUser)) return false;
+  if (recSize < 32) return false;
   uint32_t tid;
   std::memcpy(&out.ip, rec, 8);
   std::memcpy(&tid, rec + 12, 4);  // rec+8 = pid
   out.tid = tid;
+  std::memcpy(&out.time, rec + 16, 8);
   uint64_t abi;
-  std::memcpy(&abi, rec + 16, 8);
+  std::memcpy(&abi, rec + 24, 8);
   out.regs = nullptr;
   if (abi == 0) return true;
-  if (recSize - 24 < sampleRegCount(regMask) * 8) return false;
-  out.regs = reinterpret_cast<const uint64_t*>(rec + 24);
+  if (recSize - 32 < sampleRegCount(regMask) * 8) return false;
+  out.regs = reinterpret_cast<const uint64_t*>(rec + 32);
   return true;
 }
 

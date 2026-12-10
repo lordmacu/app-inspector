@@ -6,6 +6,7 @@ import { parsePkgFromBadging, mergeEnabledLines, pickAapt, ensureInstalled } fro
 test('parsePkgFromBadging', () => {
   assert.equal(parsePkgFromBadging("package: name='com.x.y' versionCode='1' versionName='2'\nsdkVersion:'21'"), 'com.x.y');
   assert.equal(parsePkgFromBadging('nada'), null);
+  assert.equal(parsePkgFromBadging("package: name='com.x; reboot' versionCode='1'"), null);
 });
 
 test('mergeEnabledLines: dedup, sin vacías, alfabético, añade si falta', () => {

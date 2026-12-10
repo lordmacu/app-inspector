@@ -43,7 +43,8 @@
 #define MAXT 1024
 static int fds[MAXT]; static void* rings[MAXT]; static int isret[MAXT]; static int ischain[MAXT];
 static unsigned long long retaddr[MAXT]; static int rettid[MAXT]; static int btid[MAXT]; static int nt;
-static unsigned long long entryreg[MAXT][33];  // regs de ENTRADA guardados por ranura de retorno (ret=1)
+#define NENT 8  // entradas pendientes por ranura de retorno: cada RET toma la mas reciente con time < su time
+static unsigned long long entryreg[MAXT][NENT][33]; static unsigned long long entrytime[MAXT][NENT]; static int nentry[MAXT];
 static long PS;
 static int g_pid, mode_ret, g_blen, g_bptype, g_firsterr, g_follow;
 static unsigned long long g_addr;
@@ -65,7 +66,8 @@ static unsigned long long g_addr;
 // chase=1: en reg+off hay un PUNTERO (8B); se lee len bytes desde *ptr+off2 (chase de std::string en un tiro).
 typedef struct { int reg; long long off; int len; int chase; long long off2; } Deref;
 static Deref derefs[16]; static int nderef;
-static int g_stop, g_stopped;   // freeze-on-hit: SIGSTOP al proceso en el primer hit contado (ranger-safe, no ptrace)
+static volatile int g_stop, g_stopped;   // freeze-on-hit: SIGSTOP al proceso en el primer hit contado (ranger-safe, no ptrace)
+static void freeze_target(void) { if (g_stop && !g_stopped) { g_stopped = 1; kill(g_pid, SIGSTOP); } }
 
 // ---- B: filtro condicional ----------------------------------------------------
 enum { CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_MASK, CMP_PRE, CMP_HAS };
@@ -84,7 +86,8 @@ static void cleanup(void) {
         if (fds[i] > 0) { ioctl(fds[i], PERF_EVENT_IOC_DISABLE, 0); close(fds[i]); fds[i] = -1; }
     }
 }
-static void on_sig(int s) { (void)s; cleanup(); _exit(0); }
+// Salida anormal (senal/backstop): si congelamos al objetivo, lo reanuda. En salida normal se queda congelado a proposito (stopped:true; se reanuda con phwbp-resume).
+static void on_sig(int s) { (void)s; cleanup(); if (g_stopped) kill(g_pid, SIGCONT); _exit(0); }
 
 static int bp_len(int len) {
     switch (len) { case 1: return HW_BREAKPOINT_LEN_1; case 2: return HW_BREAKPOINT_LEN_2;
@@ -96,7 +99,7 @@ static int perf_open(int tid, unsigned long long addr, int bptype, int blen) {
     a.type = PERF_TYPE_BREAKPOINT; a.size = sizeof a;
     a.bp_type = bptype; a.bp_addr = addr; a.bp_len = blen;
     a.sample_period = 1;
-    a.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_REGS_USER;
+    a.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_TIME | PERF_SAMPLE_REGS_USER;
     a.sample_regs_user = ((1ULL << NREG) - 1);
     a.disabled = 1; a.exclude_kernel = 1; a.exclude_hv = 1; a.wakeup_events = 1;
     return syscall(__NR_perf_event_open, &a, tid, -1, -1, PERF_FLAG_FD_CLOEXEC);
@@ -313,10 +316,29 @@ static void arm_chain_all(int pid) {
     closedir(d);
 }
 
-static void open_ret_bp(int tid, unsigned long long lr, unsigned long long* entry_r) {
+static void push_entry(int slot, unsigned long long t, unsigned long long* r) {
+    if (nentry[slot] == NENT) {  // lleno: descarta la mas vieja
+        memmove(entryreg[slot][0], entryreg[slot][1], sizeof(entryreg[slot][0]) * (NENT - 1));
+        memmove(&entrytime[slot][0], &entrytime[slot][1], sizeof(entrytime[slot][0]) * (NENT - 1));
+        nentry[slot]--;
+    }
+    memcpy(entryreg[slot][nentry[slot]], r, sizeof(unsigned long long) * NREG);
+    entrytime[slot][nentry[slot]++] = t;
+}
+// Toma (y quita) la entrada mas reciente con time < t, copiando sus regs a out; 0 si no hay.
+static int take_entry(int slot, unsigned long long t, unsigned long long* out) {
+    for (int i = nentry[slot]; i-- > 0;) if (entrytime[slot][i] < t) {
+        memcpy(out, entryreg[slot][i], sizeof(unsigned long long) * NREG);
+        for (int j = i; j + 1 < nentry[slot]; j++) { memcpy(entryreg[slot][j], entryreg[slot][j + 1], sizeof(entryreg[slot][j])); entrytime[slot][j] = entrytime[slot][j + 1]; }
+        nentry[slot]--; return 1;
+    }
+    return 0;
+}
+
+static void open_ret_bp(int tid, unsigned long long lr, unsigned long long* entry_r, unsigned long long etime) {
     if (!lr) return;
     for (int i = 0; i < nt; i++) if (fds[i] > 0 && isret[i] && rettid[i] == tid && retaddr[i] == lr) {
-        memcpy(entryreg[i], entry_r, sizeof(unsigned long long) * NREG); return;  // dedupe: refresca los regs de entrada
+        push_entry(i, etime, entry_r); return;  // dedupe: apila otra entrada pendiente
     }
     int slot = alloc_slot(); if (slot < 0) return;
     int fd = perf_open(tid, lr, HW_BREAKPOINT_X, g_blen);
@@ -325,7 +347,7 @@ static void open_ret_bp(int tid, unsigned long long lr, unsigned long long* entr
     if (rg == MAP_FAILED) { close(fd); return; }
     ioctl(fd, PERF_EVENT_IOC_RESET, 0); ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
     fds[slot] = fd; rings[slot] = rg; isret[slot] = 1; ischain[slot] = 0; rettid[slot] = tid; retaddr[slot] = lr; btid[slot] = tid;
-    memcpy(entryreg[slot], entry_r, sizeof(unsigned long long) * NREG);  // guarda la foto de entrada para el deref al retornar
+    nentry[slot] = 0; push_entry(slot, etime, entry_r);  // guarda la foto de entrada para el deref al retornar
 }
 
 // --follow-threads: perf es por-tid, así que re-arma el bp (base o chain) sobre los tids nuevos y libera los muertos.
@@ -351,23 +373,34 @@ static void drain(int idx, int need, int* hits) {
     char* base = (char*)ring + (m->data_offset ? m->data_offset : (unsigned long long)PS);
     unsigned long long size = m->data_size ? m->data_size : (unsigned long long)PS;
     unsigned long long off = m->data_tail;
+    static unsigned long long rec_[64]; char* rec = (char*)rec_;  // 512 B alineados a 8 (sample ~304 B)
+    if (head - off > size) off = head;  // el kernel piso datos sin leer: se descarta
     while (off < head && *hits < need) {
-        struct perf_event_header* h = (struct perf_event_header*)(base + (off % size));
-        if (h->size == 0) break;
+        // Copia el registro (cabecera + cuerpo) con indice modular: puede cruzar el final del ring de datos.
+        struct perf_event_header hd;
+        for (unsigned i = 0; i < sizeof hd; i++) ((char*)&hd)[i] = base[(off + i) % size];
+        if (hd.size < sizeof hd || hd.size > head - off) break;
+        if (hd.size > sizeof rec_) { off += hd.size; continue; }
+        for (unsigned i = 0; i < hd.size; i++) rec[i] = base[(off + i) % size];
+        struct perf_event_header* h = (struct perf_event_header*)rec;
         if (h->type == PERF_RECORD_SAMPLE) {
             char* p = (char*)h + sizeof(*h);
             unsigned long long ip; memcpy(&ip, p, 8); p += 8; (void)ip;
             unsigned int tid; memcpy(&tid, p + 4, 4); p += 8;
+            unsigned long long stime; memcpy(&stime, p, 8); p += 8;
             unsigned long long abi; memcpy(&abi, p, 8); p += 8; (void)abi;
             unsigned long long r[NREG]; memcpy(r, p, sizeof r);
             if (mode_ret && !isret[idx] && !ischain[idx]) {
-                open_ret_bp((int)tid, get_lr(g_pid, r), r);   // hit de entrada: guarda regs + arma el retorno, no cuenta
+                open_ret_bp((int)tid, get_lr(g_pid, r), r, stime);   // hit de entrada: guarda regs + arma el retorno, no cuenta
             } else if (isret[idx]) {
-                if (g_stop && !g_stopped) { kill(g_pid, SIGSTOP); g_stopped = 1; }
-                emit_sample(tid, r, 1, entryreg[idx], 0);     // deref con los regs de ENTRADA (buffer de salida relleno)
-                (*hits)++;
+                unsigned long long er[NREG];
+                if (take_entry(idx, stime, er)) {              // sin entrada previa: no inventar
+                    freeze_target();
+                    emit_sample(tid, r, 1, er, 0);             // deref con los regs de ENTRADA (buffer de salida relleno)
+                    (*hits)++;
+                }
             } else if (ischain[idx]) {                         // A: hit del watchpoint = el PC que escribe
-                if (g_stop && !g_stopped) { kill(g_pid, SIGSTOP); g_stopped = 1; }
+                freeze_target();
                 emit_sample(tid, r, 0, r, 1);
                 (*hits)++;
             } else if (g_chain) {                              // bp base con cadena: dispara el armado, no cuenta
@@ -380,7 +413,7 @@ static void drain(int idx, int need, int* hits) {
                 }
             } else {                                           // bp base normal (con/ sin filtro)
                 if (filter_pass(r)) {
-                    if (g_stop && !g_stopped) { kill(g_pid, SIGSTOP); g_stopped = 1; }
+                    freeze_target();
                     emit_sample(tid, r, 0, r, 0);
                     (*hits)++;
                 }
@@ -423,7 +456,7 @@ int main(int argc, char** argv) {
     PS = sysconf(_SC_PAGESIZE);
     setvbuf(stdout, 0, _IOLBF, 0);
     atexit(cleanup);
-    signal(SIGTERM, on_sig); signal(SIGINT, on_sig); signal(SIGSEGV, on_sig);
+    signal(SIGTERM, on_sig); signal(SIGINT, on_sig); signal(SIGSEGV, on_sig); signal(SIGALRM, on_sig);
 
     char td[48]; snprintf(td, sizeof td, "/proc/%d/task", pid);
     DIR* d = opendir(td); if (!d) { fprintf(stderr, "sin /proc/%d/task\n", pid); return 1; }

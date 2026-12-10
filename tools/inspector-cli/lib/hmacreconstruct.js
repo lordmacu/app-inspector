@@ -4,45 +4,19 @@
 // (con deref de sus bytes) y x2 = p.len; `block` consume len & ~63 bytes por llamada y deja el resto en dig.
 
 import { createHash } from 'node:crypto';
-
-const RE = /^x(\d+)=0x([0-9a-fA-F]+)(?:=\[(\?|[0-9a-fA-F]*(?:\.\.\.\+\d+)?)\])?$/;
+import { parseTlsDumpLine } from './tlsreconstruct.js';
 
 // Tope de hex del mensaje en la respuesta: compact() del MCP recorta a 512 cualquier campo de texto que no sea de datos
 // (hex/base64 de paginacion), asi que un mensaje largo se devuelve capado explicitamente, con el largo real aparte.
 const MSG_HEX_CAP = 512;
 
-/** Parsea una linea de volcado nhook a { regs: Map<numero, {val:BigInt, bytes:Buffer|null, missing:number}> }.
- *  El `text` de un evento llega del dispositivo como un WireValue.Str: TextFormat.value lo envuelve en comillas literales
- *  ("…") y, si el valor venia recortado, anade … al final. Se quitan antes de tokenizar. bytes = el deref (null si el
- *  registro no se derefeo); missing = bytes que el agente no pudo leer (marca `...+N` o `[?]`). null si algun token no cuadra. */
+/** Como parseTlsDumpLine pero con claves numericas (xN) y sin `ret` (el volcado de block no lo lleva). */
 export function parseDumpLine(text) {
-  if (typeof text !== 'string') return null;
-  let s = text.trim();
-  if (s.startsWith('"')) s = s.slice(1);          // comilla de apertura de TextFormat.value
-  if (s.endsWith('…')) s = s.slice(0, -1);         // marca de recorte del valor (tras la comilla de cierre)
-  if (s.endsWith('"')) s = s.slice(0, -1);         // comilla de cierre
-  s = s.trim();
-  if (!s) return null;
+  const l = parseTlsDumpLine(text);
+  if (!l) return null;
   const regs = new Map();
-  for (const tok of s.split(/\s+/)) {
-    if (!tok) continue;
-    const m = RE.exec(tok);
-    if (!m) return null;
-    const reg = Number(m[1]);
-    const val = BigInt('0x' + m[2]);
-    let bytes = null, missing = 0;
-    if (m[3] !== undefined) {
-      if (m[3] === '?') { bytes = Buffer.alloc(0); missing = Infinity; }  // deref ilegible: faltan todos
-      else {
-        const mt = /\.\.\.\+(\d+)$/.exec(m[3]);
-        const hex = mt ? m[3].slice(0, -mt[0].length) : m[3];
-        bytes = Buffer.from(hex, 'hex');
-        if (mt) missing = Number(mt[1]);  // recorte por tope de evento: faltan N bytes del final
-      }
-    }
-    regs.set(reg, { val, bytes, missing });
-  }
-  return regs.size ? { regs } : null;
+  for (const [k, v] of l.regs) { if (k === 'ret') return null; regs.set(Number(k), v); }
+  return { regs };
 }
 
 const xorByte = (buf, b) => { const o = Buffer.allocUnsafe(buf.length); for (let i = 0; i < buf.length; i++) o[i] = buf[i] ^ b; return o; };

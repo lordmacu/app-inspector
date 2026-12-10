@@ -284,6 +284,8 @@ class ProcMemHandleTest {
         assertEquals("ok 1 " + Base64.getEncoder().encodeToString(file.toByteArray()), d.handle("phwbp-poll com.x.a $tok", 10213))
         assertEquals("err bad-args", d.handle("phwbp-poll com.x.a ../x:hwbp-1.ndjson", 10213))
         assertEquals("err bad-args", d.handle("phwbp-stop com.x.a 1:hwbp-1.txt", 10213))
+        assertEquals("err bad-args", d.handle("phwbp-poll com.x.a 9:hwbp-9.ndjson", 10213))  // token que este daemon no arrancó
+        assertEquals("err bad-args", d.handle("phwbp-stop com.x.a 9:hwbp-9.ndjson", 10213))
         assertEquals("ok", d.handle("phwbp-stop com.x.a $tok", 10213)); assertEquals(tok, stopped)
         assertEquals("ok /data/local/tmp/cap-1.pcap 12", d.handle("pcap com.x.a any 443 31302e302e302e31 20 2000", 10213))
         assertEquals(listOf("any", 443, "31302e302e302e31", 20, 2000), pc)

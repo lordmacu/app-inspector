@@ -83,3 +83,9 @@ test('reconstructUdp: sin eventos reconocidos -> note; ignora evento sin fd o si
   assert.equal(noLen.flows.length, 0);
   assert.equal(noLen.unparsed, 1);
 });
+
+test('reconstructUdp: ret=-1 (recvfrom fallido) se descarta, no se anexan bytes viejos', () => {
+  const r = reconstructUdp([{ ts: 1, text: 'x0=0x7 x1=0x8000=[41424344] x4=0x9000=[] ret=0xffffffffffffffff' }]);
+  assert.equal(r.flows.length, 0);
+  assert.equal(r.unparsed, 1);
+});

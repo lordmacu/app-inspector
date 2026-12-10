@@ -221,7 +221,22 @@ class InterventionRepo(
         if (!s.allowed && (s.breakpoints.isNotEmpty() || s.rules.isNotEmpty() || s.netRules.isNotEmpty() || s.parked.isNotEmpty())) undoAll()
     }
 
-    private fun log(r: IvLogRow) { db { InterventionStore.addLog(store, sessionId, r.copy(seq = logSeq.incrementAndGet())) } }
+    private val logQueue = ArrayList<IvLogRow>()
+    private var lastFlush = Long.MIN_VALUE
+
+    /** Encola la fila (con su seq, en orden) y escribe el lote si pasaron ≥250 ms desde la última escritura. */
+    private fun log(r: IvLogRow) {
+        val t = now()
+        val due = synchronized(logQueue) { logQueue += r.copy(seq = logSeq.incrementAndGet()); lastFlush == Long.MIN_VALUE || t - lastFlush >= LOG_FLUSH_MS }
+        if (due) flush()
+    }
+
+    /** Escribe las filas de log pendientes en una transacción (al cerrar la sesión y antes de leer el log). */
+    fun flush() = synchronized(flushLock) {  // tomar+escribir juntos: dos flush cruzados dejarían un seq alto antes que uno bajo y el lector (pagina por seq) saltaría el bajo
+        val rows = synchronized(logQueue) { lastFlush = now(); logQueue.toList().also { logQueue.clear() } }
+        if (rows.isNotEmpty()) db { InterventionStore.addLogs(store, sessionId, rows) }
+    }
+    private val flushLock = Any()
 
     /** true si el mensaje era de intervención (ya reflejado en el estado y en el almacén). */
     fun onMessage(m: AgentMessage): Boolean {
@@ -249,6 +264,7 @@ class InterventionRepo(
     }
 
     private companion object {
+        const val LOG_FLUSH_MS = 250L
         const val MAX_ID = 0xFFFF - BpConfig.MAX_PREARM  // por encima, los ids de los bp pre-armados (BpConfig.prearmId)
         val RESUME_REASONS = listOf("por orden", "tiempo agotado", "deshacer todo", "cliente desconectado")
         const val NO_HOLD = "Este agente no soporta mantener la pausa (hold): actualiza el Inspector y relanza la app"

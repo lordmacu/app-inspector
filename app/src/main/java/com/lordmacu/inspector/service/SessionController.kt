@@ -513,7 +513,7 @@ class SessionController(
                     }
                 }
                 // Los ganchos de captura (incl. `capp.`) nunca entran en eventCount (solo Enter/Exit): el freno no puede alimentarse de ellos.
-                val rate = if (s.state == SessionState.RECORDING) brake.sample(clock(), s.eventCount + s.dropped) else null
+                val rate = if (s.state == SessionState.RECORDING) brake.sample(clock(), s.eventCount + (s.dropped - s.hookDropped)) else null
                 if (rate != null) {
                     // Demasiados eventos: se pausa la captura para que la app siga usable.
                     runCatching { l.send(Commands.stop()) }
@@ -545,7 +545,7 @@ class SessionController(
             synchronized(lock) {
                 if (links[pkg] === link) links.remove(pkg)
                 rpcs.remove(pkg)?.onDisconnected()
-                ivRepos.remove(pkg)
+                ivRepos.remove(pkg)?.flush()
                 capAdders.remove(pkg)
                 if (gens[pkg] == gen) { stateAdders.remove(pkg); stateRemovers.remove(pkg); stateFws.remove(pkg) }
             }

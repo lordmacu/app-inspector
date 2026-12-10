@@ -63,7 +63,10 @@ void dispatch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
 }
 }  // namespace
 
+void apiBusyBegin();  // agent.cpp
+
 void JNICALL memThreadMain(jvmtiEnv* ti, JNIEnv* jni, void*) {
+  apiBusyBegin();  // su reflexion Java no debe disparar breakpoints/reglas/traza propios ni aparcar el hilo
   allocIgnoreThisThread();
   auto clear = [&] {
     try { handlesClearOld(ti, jni, emitterClientGen()); } catch (...) {}

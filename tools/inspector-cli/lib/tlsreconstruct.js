@@ -82,9 +82,11 @@ export function reconstructTls(events) {
     const buf = line.regs.get('1');
     const bytes = buf && buf.bytes ? buf.bytes : Buffer.alloc(0);
     const missing = buf ? buf.missing : Infinity;
+    const len = Number(BigInt.asIntN(32, lenReg.val));  // ret con signo: -1 (error) no es 4e9 bytes
+    if (len <= 0) { unparsed++; return; }
     const key = ssl.val.toString(16);
     if (!groups.has(key)) groups.set(key, { ssl: ssl.val, writes: [], reads: [] });
-    const chunk = { ts: typeof ev.ts === 'number' ? ev.ts : i, len: Number(lenReg.val), bytes, missing };
+    const chunk = { ts: typeof ev.ts === 'number' ? ev.ts : i, len, bytes, missing };
     (dir === 'read' ? groups.get(key).reads : groups.get(key).writes).push(chunk);
   });
 

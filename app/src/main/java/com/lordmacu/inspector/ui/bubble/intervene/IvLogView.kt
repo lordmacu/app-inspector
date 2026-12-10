@@ -40,7 +40,7 @@ private const val LOG_PAGE = 200
 private const val LOG_POLL_MS = 700L
 
 /** Registro de intervención en vivo (`iv_log`): últimas [LOG_KEEP] filas y las veces que actuó cada regla (acumuladas). */
-internal class IvLogFeed(private val store: SessionStore, private val sessionId: Long) {
+internal class IvLogFeed(private val store: SessionStore, private val sessionId: Long, private val flushPending: () -> Unit = {}) {
     val rows = MutableStateFlow<List<IvLogRow>>(emptyList())
     val hits = MutableStateFlow<Map<Int, Int>>(emptyMap())
     private var last = 0L
@@ -48,6 +48,7 @@ internal class IvLogFeed(private val store: SessionStore, private val sessionId:
 
     /** Bloqueante: IO (la pestaña y el aviso de pausa pueden sondear a la vez). */
     @Synchronized fun poll() {
+        runCatching(flushPending)  // el repo escribe el log por lotes: sin esto, los últimos hits no aparecen hasta el próximo
         var all = rows.value
         var changed = false
         while (true) {

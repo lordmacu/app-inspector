@@ -6,7 +6,7 @@ import { quoteArg } from './quote.js';
 import { InspectorError } from './transport.js';
 
 // Cada operación arma la línea del socket de consultas: { line, timeoutMs? }.
-const PKG = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+export const PKG = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const build = (cmd, ...parts) => parts.flat().filter((p) => p !== undefined && p !== null && p !== false)
   .reduce((acc, p) => acc + ' ' + quoteArg(p), cmd);
 const opt = (name, v) => (v === undefined || v === null ? [] : [`--${name}`, v]);

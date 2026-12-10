@@ -61,8 +61,6 @@ object AnalysisSchema {
         return name
     }
 
-    fun dropValFts(db: SQLiteDatabase, sessionId: Long) = db.execSQL("DROP TABLE IF EXISTS ${valFts(sessionId)}")
-
     /**
      * Renombra `val_fts_<id>` (y sus tablas sombra FTS4) a `val_fts_gone_<id>`, barato (no libera páginas). El `DROP`
      * de una FTS de decenas o cientos de MB libera cada página al WAL (Android compila con SQLITE_SECURE_DELETE), lo

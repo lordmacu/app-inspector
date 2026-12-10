@@ -19,6 +19,7 @@ class StealthLaunchLateTest {
         assertEquals("com.example.app3", StealthLaunch.focusedPackage(a12))
         assertEquals("com.example.app3", StealthLaunch.focusedPackage("  mCurrentFocus=Window{43bee2b u0 com.example.app3/..MainAty}"))
         assertNull(StealthLaunch.focusedPackage("  mResumedActivity: null"))
+        assertNull(StealthLaunch.focusedPackage("  mResumedActivity: null\n  * ActivityRecord{a u0 com.paused.app/.Main t1}"))
         // estilo de otro device: mismo patrón "u0 <pkg>/"
         assertEquals("com.x.y", StealthLaunch.focusedPackage("topResumedActivity=ActivityRecord{abc u0 com.x.y/.Main t9}"))
     }

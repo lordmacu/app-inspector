@@ -146,7 +146,7 @@ class BubbleController(
             feeds[pkg]?.let { old -> if (old.sessionId == sessionId) return@map old else old.jobs.forEach { j -> j.cancel() } }
             val src = StoreHookSource(st)
             // La marca "modificada" de Red sale de IV_EVENT 3 (guardado en iv_log por el repositorio de intervención).
-            val net = NetFeed(src, sessionId, ivLog = { after -> runCatching { InterventionStore.log(st, sessionId, after, 200) }.getOrDefault(emptyList()) })
+            val net = NetFeed(src, sessionId, ivLog = { after -> runCatching { interventions(pkg)?.flush() }; runCatching { InterventionStore.log(st, sessionId, after, 200) }.getOrDefault(emptyList()) })
             val events = EventsFeed(src, sessionId)
             // Al terminar la sesión el feed hace un último sondeo y se detiene (la última foto sigue visible);
             // con el panel oculto sondea cada 1 s.
@@ -194,7 +194,7 @@ class BubbleController(
     /** Registro de intervención de la sesión (acotado; hilo principal). */
     internal fun ivLogFeed(pkg: String, sessionId: Long): com.lordmacu.inspector.ui.bubble.intervene.IvLogFeed {
         ivFeeds[pkg]?.let { if (it.first == sessionId) return it.second }
-        return com.lordmacu.inspector.ui.bubble.intervene.IvLogFeed(storeFor(pkg), sessionId).also { ivFeeds[pkg] = sessionId to it }
+        return com.lordmacu.inspector.ui.bubble.intervene.IvLogFeed(storeFor(pkg), sessionId) { interventions(pkg)?.flush() }.also { ivFeeds[pkg] = sessionId to it }
     }
 
     /** Filas que la lista Red ya tiene de la sesión (vacío si esa pestaña aún no se abrió). */

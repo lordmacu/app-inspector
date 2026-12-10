@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "dobby.h"
+#include "dobbylock.h"
 #include "elfsym.h"
 #include "golang_symtab.h"
 #include "emitter.h"
@@ -346,7 +347,7 @@ bool clearSlot(int i) {
     s.hwSlot = -1;
     return ok;
   }
-  DobbyDestroy(s.addr);  // restaura el codigo original; sin nuevas entradas al pre-handler tras esto
+  { std::lock_guard<std::mutex> dl(dobbyMutex()); DobbyDestroy(s.addr); }  // restaura el codigo original; sin nuevas entradas al pre-handler tras esto
   s.liveAddr.store(0, std::memory_order_release);
   // Los que ya entraron siguen usando dump/desc: se espera a que salgan antes de liberar la ranura (reuso).
   for (int spins = 0; s.inflight.load(std::memory_order_acquire) > 0 && spins < 20000; spins++) sched_yield();
@@ -430,7 +431,8 @@ ArmResult armAddrLocked(uint64_t addr, const std::vector<DumpReg>& dump, const s
   // antes del hook: el primer HOOK nunca llega sin definicion; si no se registra, la ranura no se arma
   if (!registerDef(s.wireId, slot, s.desc, dumpSpec)) return fail(2, kDefFullMsg);
   s.liveAddr.store(addr, std::memory_order_release);  // antes de instalar: el pre-handler puede disparar de inmediato
-  int rc = DobbyInstrument(s.addr, instrumentHandler);
+  int rc;
+  { std::lock_guard<std::mutex> dl(dobbyMutex()); rc = DobbyInstrument(s.addr, instrumentHandler); }
   if (rc != 0) {
     s.liveAddr.store(0, std::memory_order_release);
     return fail(2, "el inline-hook falló (rc=" + std::to_string(rc) + ")");

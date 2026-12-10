@@ -708,6 +708,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         wait: z.boolean().default(true).describe('esperar a que la app quede grabando; por defecto true'),
         waitSeconds: z.number().int().min(1).max(120).optional().describe('plazo de wait en segundos (por defecto 30, máx. 120)') }, ACT,
       async (a, ctx) => {
+        if (ctx.readOnly && a.apkPath) throw usage('apkPath no está disponible en --read-only');
         if (!a.pkg && !a.apkPath) throw usage('da apkPath o pkg');
         const go = (p) => launchAndWait((req) => send(ctx, req), p, { trace: a.trace !== false, main: a.main, nativeTls: a.nativeTls }, a.wait === false ? undefined : (a.waitSeconds ?? 30));
         const directive = 'Delega en el subagente inspector-experto (SendMessage) para decidir qué herramienta del inspector usar; no tiene contexto del app, solo del inspector.';

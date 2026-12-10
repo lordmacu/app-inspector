@@ -3,6 +3,7 @@ package com.lordmacu.inspector.net
 private const val MAX_PENDING = 64
 private const val MAX_CUT_MARKS = 4096
 private const val PENDING_FRAMES = 256
+private const val MAX_BUFFERED = 32 shl 20 // tope de memoria retenida por decodificador (cuerpos + DATA huérfanos + CONTINUATION)
 
 /** Decodifica una conexión HTTP/2 (ambas direcciones) y produce un [HttpExchange] por stream. */
 internal class Http2Decoder(private val connId: Long, private val tls: Boolean) : ConnDecoder {
@@ -58,6 +59,7 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
             if (truncated && !broken) {
                 if (fillCut(d, missing)) pump(d, outgoing, ts, out) else broken = true // hueco: sin sincronía de frames ni de HPACK
             }
+            if (!broken && buffered() > MAX_BUFFERED) broken = true
         } catch (e: HpackException) {
             broken = true
         }
@@ -68,6 +70,14 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
             for (dd in dirs) dd.contBlock = null
         }
         return out
+    }
+
+    private fun buffered(): Long {
+        var n = 0L
+        for (s in streams.values) n += s.reqBody.size + s.respBody.size
+        for (l in pending.values) for (x in l) n += x.payload.size
+        for (dd in dirs) n += dd.contBlock?.size() ?: 0
+        return n
     }
 
     private fun pump(d: Dir, outgoing: Boolean, ts: Long, out: MutableList<NetItem>) {

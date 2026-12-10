@@ -266,9 +266,9 @@ open class QueryHandlers(
         val rows = store.methodsSince(info.id, after, limit)
         val live = info.endedAt == null
         val sb = StringBuilder("{\"sessionId\":${info.id},\"live\":$live,\"next\":${rows.lastOrNull()?.first ?: after},\"methods\":[")
-        rows.forEachIndexed { i, (_, m) ->
+        rows.forEachIndexed { i, (rid, m) ->
             if (i > 0) sb.append(',')
-            sb.append("{\"class\":${Json.quote(m.classSig)},\"name\":${Json.quote(m.name)},\"sig\":${Json.quote(m.sig)}}")
+            sb.append("{\"id\":$rid,\"class\":${Json.quote(m.classSig)},\"name\":${Json.quote(m.name)},\"sig\":${Json.quote(m.sig)}}")
         }
         sb.append(']')
         if (after == 0L && rows.isEmpty() && live)
@@ -1550,6 +1550,7 @@ open class QueryHandlers(
         }
         else -> {
             val svc = service()
+            svc.interventions(req.pkg)?.flush()
             val (store, info) = resolveSession(svc, req.pkg, req.session)
             InterventionJson.log(info.id, InterventionStore.log(store, info.id, req.after, req.limit)).toByteArray()
         }
