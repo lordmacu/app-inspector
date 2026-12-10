@@ -64,7 +64,7 @@ object Commands {
 
     /** CLASSES (0xA4): enumera clases por interfaz ([mode] 0, [query] = nombre con puntos) por retorno JNI ([mode] 1, [query] p. ej. "[B") o por clase/interfaz asignable ([mode] 2, nombre con puntos) o por método declarado ([mode] 3, nombre exacto); [inApp] limita al classloader de la app; [from] índice de paginación; [limit] 1..500. */
     fun classes(reqId: Int, mode: Int, query: String, inApp: Boolean, from: Int, limit: Int): ByteArray {
-        require(mode in 0..5) { "mode fuera de rango: $mode" }
+        require(mode in 0..6) { "mode fuera de rango: $mode" }
         require(from >= 0) { "from negativo: $from" }
         require(limit in 1..500) { "limit fuera de rango: $limit" }
         return mem(0xA4, reqId, byteArrayOf(mode.toByte(), if (inApp) 1 else 0) + le(4) { putInt(from) } + le(2) { putShort(limit.toShort()) } + str(query))

@@ -73,10 +73,10 @@ bool parseMemCmd(uint8_t type, const uint8_t* p, size_t n, MemCmd& out) {
     }
     case CMD_NATIVE_HOOK_CLEAR: ok = r.u16(out.top); break;  // top = id (0xFFFF = todos)
     case CMD_NATIVE_HOOK_LIST: ok = true; break;
-    case CMD_CLASSES: {  // mode (0 interfaz, 1 retorno, 2 asignable a clase o interfaz, 3 declara el metodo, 4 anotado, 5 todas las inApp), inApp, from, limit, query (nombre de interfaz o retorno JNI)
+    case CMD_CLASSES: {  // mode (0 interfaz, 1 retorno, 2 asignable a clase o interfaz, 3 declara el metodo, 4 anotado, 5 todas las inApp, 6 subcadena del nombre VM-wide), inApp, from, limit, query (nombre de interfaz o retorno JNI)
       uint8_t mode = 0, inApp = 0;
       uint16_t lim = 0;
-      ok = r.u8(mode) && r.u8(inApp) && r.u32(out.from) && r.u16(lim) && r.str(out.classSig, kMaxSig) && mode <= 5;  // 5 = MODE_ALL (apiclasses.h; no se incluye por ser test de host)
+      ok = r.u8(mode) && r.u8(inApp) && r.u32(out.from) && r.u16(lim) && r.str(out.classSig, kMaxSig) && mode <= 6;  // 6 = MODE_NAME (apiclasses.h; no se incluye por ser test de host)
       out.mode = mode;
       out.all = inApp;
       out.max = lim;

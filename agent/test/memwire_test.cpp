@@ -178,8 +178,10 @@ TEST_CASE("CLASSES parsea: modo retorno y modo interfaz") {
   CHECK(c.mode == 4);
   REQUIRE(parse("13000000 a4 07000000 05 01 00000000 c800 02000000 5b42", c));
   CHECK(c.mode == 5);  // MODE_ALL
-  // mode > 5 se rechaza; cola corta/sobrante se rechaza
-  CHECK_FALSE(parse("13000000 a4 07000000 06 01 00000000 c800 02000000 5b42", c));
+  REQUIRE(parse("13000000 a4 07000000 06 01 00000000 c800 02000000 5b42", c));
+  CHECK(c.mode == 6);  // MODE_NAME
+  // mode > 6 se rechaza; cola corta/sobrante se rechaza
+  CHECK_FALSE(parse("13000000 a4 07000000 07 01 00000000 c800 02000000 5b42", c));
   CHECK_FALSE(parse("13000000 a4 07000000 01 01 00000000 c800 02000000 5b42", c, 1));
 }
 

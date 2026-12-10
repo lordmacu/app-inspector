@@ -3,6 +3,29 @@
 
 using namespace insp;
 
+TEST_CASE("nameMatches: subcadena del nombre con puntos; solo clases L...;") {
+  CHECK(nameMatches("Lcom/module/net/GetRecommendsResult;", "Result"));
+  CHECK(nameMatches("Lcom/module/net/GetRecommendsResult;", "com.module.net"));  // casa con puntos, no con '/'
+  CHECK_FALSE(nameMatches("Lcom/module/net/GetRecommendsResult;", "com/module"));
+  CHECK_FALSE(nameMatches("Lcom/module/bean/Channel;", "Result"));
+  CHECK_FALSE(nameMatches("[Lcom/module/net/GetRecommendsResult;", "Result"));  // arrays fuera
+  CHECK_FALSE(nameMatches("I", "I"));                                           // primitivos fuera
+  CHECK_FALSE(nameMatches("", "Result"));
+}
+
+TEST_CASE("libExcluded: prefijos de framework/libs grandes; no la app") {
+  CHECK(libExcluded("Landroidx/room/Room;"));
+  CHECK(libExcluded("Lcom/google/gson/Gson;"));
+  CHECK(libExcluded("Lkotlin/Unit;"));
+  CHECK(libExcluded("Lanet/channel/Session;"));
+  CHECK(libExcluded("Ljava/lang/String;"));
+  CHECK(libExcluded("Lmiui/process/IActivityChangeListener;"));          // vendor/ROM
+  CHECK(libExcluded("Lcom/miui/whetstone/server/IWhetstoneActivityManager;"));
+  CHECK_FALSE(libExcluded("Lcom/module/net/GetRecommendsResult;"));  // código de la app: no se excluye
+  CHECK_FALSE(libExcluded("La8/f1;"));                               // paquete ofuscado corto de la app
+  CHECK_FALSE(libExcluded("[Landroidx/room/Room;"));                 // no es clase L...;
+}
+
 TEST_CASE("returnMatches: casa el retorno tras ')'") {
   CHECK(returnMatches("(I)[B", "[B"));
   CHECK_FALSE(returnMatches("(I)V", "[B"));

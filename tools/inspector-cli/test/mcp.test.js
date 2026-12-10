@@ -172,6 +172,8 @@ test('inspector_classes arma classes por interfaz o por retorno JNI y exige exac
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG } })).isError);                                  // ni implements ni returns
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, implements: 'a.B', returns: '[B' } })).isError); // los dos a la vez
   assert.equal(await last({ declares: 'mkSumStrings', inApp: true }), `classes ${PKG} --declares mkSumStrings --in-app --max 100`);
+  assert.equal(await last({ nameContains: 'Result' }), `classes ${PKG} --name-contains Result --max 100`);  // VM-wide, sin --in-app
+  assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, nameContains: 'Result', implements: 'a.B' } })).isError);  // nameContains + implements
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, declares: 'm', returns: '[B' } })).isError);   // declares + returns
   assert.ok((await c.callTool({ name: 'inspector_classes', arguments: { pkg: PKG, declares: 'a.b' } })).isError);                // declares con '.'
 });

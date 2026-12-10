@@ -89,6 +89,32 @@ bool annMatches(const std::string& text, const std::string& filter) {
   return !t.empty() && (filter == "*" || t.find(filter) != std::string::npos);
 }
 
+// Nombre con puntos de una clase L...; ("Lcom/x/Y;" -> "com.x.Y"); "" si no es una clase (array, primitivo).
+static std::string classDotted(const std::string& sig) {
+  if (sig.size() < 2 || sig.front() != 'L' || sig.back() != ';') return "";
+  std::string d = sig.substr(1, sig.size() - 2);
+  for (char& c : d)
+    if (c == '/') c = '.';
+  return d;
+}
+
+bool nameMatches(const std::string& sig, const std::string& q) {
+  std::string d = classDotted(sig);
+  return !d.empty() && d.find(q) != std::string::npos;
+}
+
+bool libExcluded(const std::string& sig) {
+  std::string d = classDotted(sig);
+  if (d.empty()) return false;
+  // Prefijos de framework y librerías grandes que nunca son endpoints de la app: recortan el ruido del barrido por nombre (MODE_NAME).
+  static const char* kLibs[] = {"android.", "androidx.", "com.android.", "java.", "javax.", "kotlin.", "kotlinx.", "dalvik.", "sun.", "libcore.",
+                                "com.google.", "org.", "j$.", "anet.", "com.alibaba.", "com.taobao.", "com.ut.", "com.umeng.",
+                                "miui.", "com.miui.", "com.qualcomm.", "vendor.", "com.xiaomi."};  // vendor/ROM (se colaban en el Redmi)
+  for (const char* p : kLibs)
+    if (d.rfind(p, 0) == 0) return true;  // empieza por el prefijo
+  return false;
+}
+
 std::string clipText(const std::string& s, size_t max) {
   if (s.size() <= max) return s;
   size_t n = max;
@@ -363,6 +389,7 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
                  bool& truncated, std::string* err, int* nativeSkipped) {
   const bool byMethod = spec.mode == MODE_RETURNS || spec.mode == MODE_DECLARES;
   const bool all = spec.mode == MODE_ALL;  // modo 5: toda clase inApp, con sus métodos; sin nombre que resolver
+  const bool byName = spec.mode == MODE_NAME;  // modo 6: subcadena del nombre, VM-wide; sin nombre que resolver ni inApp
   total = 0;
   scannedTo = spec.from;
   truncated = false;
@@ -371,12 +398,12 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   if (ti->GetLoadedClasses(&n, &ks) != JVMTI_ERROR_NONE || !ks) return;
 
   const bool annotated = spec.mode == MODE_ANNOTATED;
-  jobject app = spec.inApp || !byMethod ? appLoader(ti, jni, all) : nullptr;
+  jobject app = spec.inApp || (!byMethod && !byName) ? appLoader(ti, jni, all) : nullptr;  // byName no usa appLoader (que hace OTRO barrido completo de 30k): sin él salvo inApp
   jobject ifaceG = nullptr;
   AnnJni aj;
   if (annotated) aj = annJniInit(ti, jni);
   if (annotated && !aj.ok && err) *err = "no se pudo preparar la reflexion de anotaciones en esta app";
-  if (!byMethod && !annotated && !all) {
+  if (!byMethod && !annotated && !all && !byName) {
     bool ambiguous = false;
     jclass local = resolveByName(ti, jni, app, ks, n, spec.name, spec.mode == MODE_IMPLEMENTS, ambiguous);
     if (ambiguous && err) *err = "ambiguo: varias clases cargadas se llaman " + spec.name.substr(spec.name.find_last_of('.') + 1) + "; usa el nombre completo";
@@ -439,6 +466,9 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
       } else if (all) {
         methodsMatching(ti, k, MODE_ALL, "", methods, nullptr);  // todos los métodos armables de la clase
         keep = true;  // toda clase inApp entra, con o sin métodos
+      } else if (byName) {
+        std::string s = sigOf(ti, k);  // barrido por firma (VM-wide, ve loaders hijos); sin métodos: base por la rama no anotada
+        keep = !libExcluded(s) && nameMatches(s, spec.name);  // excluye prefijos de librerías grandes (androidx, google, kotlin, alibaba…) para recortar el ruido
       } else if (!byMethod)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {

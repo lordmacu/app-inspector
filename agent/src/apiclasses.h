@@ -28,6 +28,10 @@ constexpr int MODE_ANNOTATED = 4;
 // Sin filtro ni nombre: volcado para descubrir en apps packeadas (las clases reales solo existen tras descifrar). Pagina por índice como los demás.
 constexpr int MODE_ALL = 5;
 
+// Modo 6: clases cargadas cuyo nombre con puntos contiene spec.name (subcadena). VM-wide (GetLoadedClasses), NO exige inApp: así ve
+// las clases de classloaders hijos (dex descifrados en memoria, InMemoryDexClassLoader) que `inApp` descartaría. Base (sig/super/interfaces, sin métodos).
+constexpr int MODE_NAME = 6;
+
 // Una anotación que casó: kind 0 clase, 1 método, 2 campo, 3 parámetro; member según annMember; text = toString recortado.
 struct AnnHit {
   uint8_t kind;
@@ -39,6 +43,10 @@ struct AnnHit {
 std::string annType(const std::string& text);
 // true si el tipo de la anotación contiene filter ("*" = cualquiera). Solo el nombre del tipo, no los valores.
 bool annMatches(const std::string& text, const std::string& filter);
+// true si sig es una clase (L...;) cuyo nombre con puntos contiene q (subcadena, sensible a mayúsculas). MODE_NAME.
+bool nameMatches(const std::string& sig, const std::string& q);
+// true si el nombre con puntos de sig empieza por un prefijo de framework o librería grande (androidx., com.google., kotlin., anet.…): se excluye del barrido por nombre.
+bool libExcluded(const std::string& sig);
 // Recorta a max bytes sin partir un carácter UTF-8.
 std::string clipText(const std::string& s, size_t max = 256);
 // "" (clase) | "nombre(sig)" (método; sig = descriptor completo) | "nombre:tipo" (campo) | "nombre(sig)#i" (parámetro i).
