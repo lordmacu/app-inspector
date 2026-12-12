@@ -14,3 +14,7 @@ __pycache__/
 # scratch de análisis / worktrees de agentes (no es fuente; 3.9G+70M)
 .claude/worktrees/
 dexdump_tl/
+
+# capturas y reportes scratch de RE (no son fuente)
+*.pcap
+.*-report.md

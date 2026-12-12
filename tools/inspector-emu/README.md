@@ -34,7 +34,7 @@ son del device: `addr_device = base_device + (addr_ghidra - 0x100000)`.
 
 ## Uso rápido (CLI)
 ```bash
-python insp_emu.py --so ./example/libranger-jni.so --pid 16282 --serial SERIAL \
+python insp_emu.py --so ./example/libranger-jni.so --pid 16282 --serial <serial> \
   --pkg com.example.app3 --init-array 0x8c87b0:83 \
   --enter 0x5930f4 --arg 0x7b98210b90 --arg 0 --arg 0x7b98300000 \
   --dump 0x73cf38:x1@x2 --string 0x796d64:x0
@@ -49,7 +49,7 @@ python insp_emu.py --so ./example/libranger-jni.so --pid 16282 --serial SERIAL \
 ```python
 from insp_emu import FaultEmu
 from unicorn.arm64_const import *
-e = FaultEmu("libranger-jni.so", pid=16282, serial="SERIAL", pkg="com.example.app3")
+e = FaultEmu("libranger-jni.so", pid=16282, serial="<serial>", pkg="com.example.app3")
 e.run_init_array(0x8c87b0, 83)
 # forzar un shared conocido a la salida de scalarmult y saltar la función:
 e.hook(0x79a0b0, lambda em: (em.write(em.reg(UC_ARM64_REG_X0), SHARED), em.ret(em.reg(UC_ARM64_REG_X0))))
@@ -65,7 +65,7 @@ e.call(0x5930f4, conn_device_addr, 0, frame_addr)   # conn_addr = dir del DEVICE
 `python test_insp_emu.py` — device-free: carga libranger, corre `crypto_scalarmult` y lo compara
 con pynacl (valida loader + relocs + stubs + call). Exit 0 = OK.
 
-## Caso de referencia (un SDK nativo)
+## Caso de referencia
 Cerrar la fórmula `frame_key = MD5(shared ++ field2)` del handler 3004 (`FUN_005930f4`): inyectar un
 `shared` conocido en `0x79a0b0`, correr el handler sobre el `conn` vivo (faulting) y volcar el preimage
 del MD5 inline. Ver `docs/inspector-feature-captura-tls-boringssl.md` y la memoria del proyecto.

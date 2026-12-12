@@ -17,7 +17,7 @@ el emulador sí lo hace en el PC, instrucción por instrucción, sobre memoria v
 
 USO COMO LIBRERÍA (lo normal):
     from insp_emu import FaultEmu
-    e = FaultEmu("./example/libranger-jni.so", pid=16282, serial="SERIAL",
+    e = FaultEmu("./example/libranger-jni.so", pid=16282, serial="<serial>",
                  pkg="com.example.app3")
     # correr los 83 ctors de .init_array (pueblan switchdata/globals):
     e.run_init_array(0x8c87b0, 83)
@@ -30,7 +30,7 @@ USO COMO LIBRERÍA (lo normal):
     e.call(0x5930f4, conn_device_addr, 0, frame_addr)   # conn_addr es la dir del DEVICE (>= dev_lo)
 
 USO COMO CLI (caso simple: correr una función y volcar hooks):
-    python insp_emu.py --so libranger-jni.so --pid 16282 --serial SERIAL \
+    python insp_emu.py --so libranger-jni.so --pid 16282 --serial <serial> \
         --pkg com.example.app3 --enter 0x5930f4 --arg 0x7b98210b90 --arg 0 --arg 0x... \
         --dump 0x73cf38:x1@x2 --string 0x796d64:x0 --init-array 0x8c87b0:83
 

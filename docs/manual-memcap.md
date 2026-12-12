@@ -4,9 +4,9 @@ Runbook para que otro agente (u otra persona) ponga en marcha y use la captura `
 ver en claro el HTTP/JSON de una app que cifra dentro de **su propia** `.so` con BoringSSL
 stripped (Cronet propio), donde `--native-tls` **no** llega porque no hay símbolos `SSL_read`/`SSL_write`.
 
-Validado en **Redmi (Android 12, arm64, serie `SERIAL`)** contra **`com.example.app2`** (lib `libapp2_.so`):
+Validado en **Redmi (Android 12, arm64, serie `<serial>`)** contra **`com.example.app2`** (lib `libapp2_.so`):
 capturó enteras `POST /v3/client/playback` y `POST /v3/client/movie-variants` con su cuerpo JSON firmado
-(`deviceId`, `grantId`, `token`, cabecera `X-MOVP-Hybrid-Session`).
+(`deviceId`, `grantId`, `token`, cabecera `X-App-Hybrid-Session`).
 
 ---
 
@@ -45,7 +45,7 @@ Docs: `docs/captura-tls-nativa.md` (sección `--memcap`), `docs/cli-referencia.m
 - Root (Magisk) y la app Inspector **instalada y habilitada** para el paquete objetivo.
 - Su **servicio de accesibilidad activo** (es lo que corre `app-launch`/QueryServer).
 - En físico, **SELinux permisivo** (`setenforce 0`) para que el Inspector consuma la sesión.
-- `$env:ANDROID_SERIAL` apuntando al equipo (aquí `SERIAL`).
+- `$env:ANDROID_SERIAL` apuntando al equipo (aquí `<serial>`).
 
 ## 4. Compilar y desplegar
 
@@ -53,25 +53,25 @@ Docs: `docs/captura-tls-nativa.md` (sección `--memcap`), `docs/cli-referencia.m
 # APK (incluye el agente arm64/x86_64)
 cd /c/dev/app-inspector && ./gradlew :app:assembleDebug
 export MSYS_NO_PATHCONV=1   # evita que Git Bash mangle las rutas de adb
-adb -s SERIAL install -r -d app/build/outputs/apk/debug/app-debug.apk
+adb -s <serial> install -r -d app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Tests del filtro (opcional, corren en el propio dispositivo arm64):
 ```bash
 cmake --build build/memcap-arm64 --target agent_tests
-adb -s SERIAL push build/memcap-arm64/agent_tests /data/local/tmp/mctest/agent_tests
-adb -s SERIAL shell 'cd /data/local/tmp/mctest; chmod 755 agent_tests; ./agent_tests -tc="*HTTP*,*httpOutgoing*,*memcap*"'
+adb -s <serial> push build/memcap-arm64/agent_tests /data/local/tmp/mctest/agent_tests
+adb -s <serial> shell 'cd /data/local/tmp/mctest; chmod 755 agent_tests; ./agent_tests -tc="*HTTP*,*httpOutgoing*,*memcap*"'
 ```
 
 ## 5. Lanzar con captura (la ruta que GRABA)
 
 ```powershell
-$env:ANDROID_SERIAL = "SERIAL"
-adb -s SERIAL shell "su -c 'am force-stop com.example.app2'"
-powershell -File tools/start-daemon.ps1 -Serial SERIAL -Force
-adb -s SERIAL shell "su -c 'settings put secure enabled_accessibility_services com.lordmacu.inspector/com.lordmacu.inspector.service.ForegroundWatcher'"
-adb -s SERIAL shell "su -c 'settings put secure accessibility_enabled 1'"
-adb -s SERIAL shell "su -c 'setenforce 0'"
+$env:ANDROID_SERIAL = "<serial>"
+adb -s <serial> shell "su -c 'am force-stop com.example.app2'"
+powershell -File tools/start-daemon.ps1 -Serial <serial> -Force
+adb -s <serial> shell "su -c 'settings put secure enabled_accessibility_services com.lordmacu.inspector/com.lordmacu.inspector.service.ForegroundWatcher'"
+adb -s <serial> shell "su -c 'settings put secure accessibility_enabled 1'"
+adb -s <serial> shell "su -c 'setenforce 0'"
 # app-launch = crea sesión grabadora (ctl launch directo NO graba)
 powershell -File tools/ctl.ps1 app-launch com.example.app2 --native-tls --memcap libapp2_.so
 ```
@@ -80,7 +80,7 @@ Respuesta esperada: `{"pkg":"com.example.app2","trace":false,"started":true,"sta
 
 **Comprobar que enganchó** (logcat, tag `inspector`):
 ```bash
-adb -s SERIAL logcat -d -s inspector | grep -iE "memcap"
+adb -s <serial> logcat -d -s inspector | grep -iE "memcap"
 # memcap: HOOK_DEF registrado=1
 # memcap: memcpy enganchado por GOT en libapp2_.so (1 slot/s)
 # memcap: memmove enganchado por GOT en libapp2_.so (1 slot/s)
@@ -93,7 +93,7 @@ reintenta al cargar librerías / cada 30 s. Haz la acción que carga la lib (p. 
 
 Helper para correr `InspectorCtl` como root en el dispositivo:
 ```bash
-CTL() { adb -s SERIAL shell "su -c 'CLASSPATH=\$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl $*'"; }
+CTL() { adb -s <serial> shell "su -c 'CLASSPATH=\$(pm path com.lordmacu.inspector | cut -d: -f2) app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl $*'"; }
 ```
 
 ```bash
@@ -116,7 +116,7 @@ Para volcar esas vistas a una **colección Postman** (empareja request↔respons
 - `--memcap` solo está cableado por **CLI `app-launch`**. La tool **MCP** (`inspector_launch`) y la **UI web** no lo
   exponen todavía (cablearlo = espejar `nativeTls` en `tools/inspector-cli/*` y `QueryProtocol` ya hecho el lado Kotlin).
 - `app-launch` no pasa `--procs`: si el claro va por un **proceso hijo** (`:streaming`), ese hijo solo se engancha
-  cuando carga la lib y el reintento lo alcanza. En example el claro útil salió por el proceso principal.
+  cuando carga la lib y el reintento lo alcanza. En la app de ejemplo el claro útil salió por el proceso principal.
 - Cuerpos chicos (peticiones firmadas ~100–150 B) caben en **un** `memcpy` → se ven enteros. **Respuestas grandes**
   (variantes, decenas de KB) salen **fragmentadas** en varios eventos `memcap`; hay que reensamblar a mano por `find-value`.
 - `elfgot` deja la página del slot GOT en R|W (no restaura RELRO). Ver el `shortcut:` en `agent/src/elfgot.cpp`.

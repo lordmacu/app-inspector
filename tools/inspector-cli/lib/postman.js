@@ -3,7 +3,7 @@
 // texto en claro), NO toca el dispositivo. Espejo de tlsreconstruct.js / diff.js.
 //
 // Pareo request<->response: el claro memcap NO pasa por el reensamblador de `net`, asi que cada memcpy es un evento suelto.
-// Patrones vistos en capturas reales (example, sesion 18):
+// Patrones vistos en capturas reales (capturas reales, sesión 18):
 //  - HTTP/1: el cliente manda VARIAS requests seguidas por un hilo y luego recibe sus responses EN ORDEN (4 REQ -> 4 RESP):
 //    cola FIFO por tid (no "la ultima": eso dejaba 3 de cada 4 responses huerfanas).
 //  - el mismo payload se memcpy-a 2-3 veces seguidas, a veces desde otro hilo: se descartan copias identicas recientes.
@@ -74,7 +74,7 @@ const isReqEnvelope = (o) => !!o && typeof o === 'object' && (o.portalCode !== u
 const isRespEnvelope = (o) => !!o && typeof o === 'object' && o.status !== undefined && o.headers !== undefined;
 // Cuerpo de respuesta del portal sin envelope (el claro ya descifrado): {"returnCode":..., "errorMessage":..., "data":...}.
 const isPortalBody = (o) => !!o && typeof o === 'object' && !Array.isArray(o) && o.returnCode !== undefined;
-// Copia = mismo claro a < DUP_NS del anterior identico. Medido en example: las copias de un memcpy caen a < 500 us y las
+// Copia = mismo claro a < DUP_NS del anterior identico. Medido en una captura real: las copias de un memcpy caen a < 500 us y las
 // repeticiones legitimas (4 '200 OK' iguales a 4 requests) a varios ms: por contenido solo, se comian responses reales.
 const DUP_WINDOW = 8, DUP_NS = 1_000_000;
 const tryJson = (text) => { if (!isJson(text)) return null; try { return JSON.parse(text); } catch { return null; } };

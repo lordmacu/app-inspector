@@ -32,7 +32,7 @@ std::atomic<OpenatFn> gOrigOpenat{nullptr};
 std::atomic<SyscallFn> gOrigSyscall{nullptr};
 
 // Subcadenas (en el pathname de una linea de maps) cuyas lineas se ocultan. libopenjdkjvmti es la firma JVMTI que el
-// anti-tamper (libranger de un SDK nativo com.example.app3) busca al escanear /proc/self/maps; los nombres del agente
+// anti-tamper (libranger (anti-tamper que lee /proc/self/maps)) busca al escanear /proc/self/maps; los nombres del agente
 // se filtran por si acaso (el .so stageado y un nombre viejo).
 bool lineHidden(const char* s, size_t len) {
   static const char* pats[] = {"libopenjdkjvmti", "libnative_metrics", "libinspector"};

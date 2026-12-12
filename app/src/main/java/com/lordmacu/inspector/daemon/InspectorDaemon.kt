@@ -618,7 +618,7 @@ class InspectorDaemon(
             if (attach.code != 0 || StealthLaunch.amRefused(attach.out)) return "err attach-agent ${attach.out.trim().take(120)}".replace('\n', ' ')
             return waitSocket(pid, deadline)  // antes de borrar el symlink (ver finally)
         } finally {
-            // Anti-tamper (libranger de un SDK nativo) marca inyección si ve una lib ejecutable "(deleted)" en maps.
+            // Anti-tamper (libranger) marca inyección si ve una lib ejecutable "(deleted)" en maps.
             // Borramos SOLO el symlink; el .so stageado queda en disco → en maps aparece con ruta limpia, no "(deleted)".
             // shortcut: deja un .so por lanzamiento en el libDir de la app; limpiar stale en el próximo launch.
             shell.run("rm", "-f", link)

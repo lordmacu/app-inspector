@@ -60,7 +60,7 @@ test('toPostman: requests concurrentes se anclan por tid, no por orden global', 
   assert.equal(b.response[0].code, 201);
 });
 
-// Patrones medidos en una captura real de example (memcap sesion 18).
+// Patrones medidos en una captura real de una app (memcap, sesión 18).
 const at = (text, tid, ms) => ({ category: 'memcap', tid, ts: Math.round(ms * 1e6), text });
 
 test('toPostman: varias requests seguidas y luego sus responses en orden -> FIFO por hilo, ninguna huerfana', () => {

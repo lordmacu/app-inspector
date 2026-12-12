@@ -776,7 +776,7 @@ void JNICALL scanThread(jvmtiEnv*, JNIEnv*, void*) {
       try {
         if (gOpt.nativeTls && !nativeTlsDone) nativeTlsDone = sslHookTry();  // libs recien cargadas
         if (!gOpt.memCapModule.empty() && !memCapDone) memCapDone = memCapTry(gOpt.memCapModule.c_str());  // idem para la captura por GOT
-        // Anti-anti-tamper: GOT-patch de open/syscall de libranger (un SDK nativo) para que sus lecturas crudas de maps no
+        // Anti-anti-tamper: GOT-patch de open/syscall de libranger para que sus lecturas crudas de maps no
         // vean libopenjdkjvmti. No-op en apps sin libranger (Kino incl.): elfGotHook no reescribe nada.
         if (!mapsCloakDone) mapsCloakDone = mapsCloakTry("ranger");
         nativeHookPrearmTry();  // pre-armados del cfg que esperan su modulo (sin pestillo: VMInit los encola despues de arrancar este hilo)
