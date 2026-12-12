@@ -104,7 +104,7 @@ class DaemonClient {
         runCatching { call("phwbp-watch ${hwbpArgs(pkg, pid, addr, type, count, timeoutMs, len, derefSpec, ret)} ${if (follow) "1" else "0"} ${if (stop) "1" else "0"}${watchTail(filterSpec, chainSpec)} $stack", 15_000) }
             .fold({ r -> parse(r).mapCatching { parseToken(it) } }, { Result.failure(it) })
 
-    fun phwbpPoll(pkg: String, token: String): Result<Pair<Boolean, List<HwbpSample>>> =
+    fun phwbpPoll(pkg: String, token: String): Result<Triple<Boolean, List<HwbpSample>, Boolean>> =
         runCatching { call("phwbp-poll $pkg $token", 15_000) }.fold({ r -> parse(r).mapCatching { parsePoll(it) } }, { Result.failure(it) })
 
     fun phwbpStop(pkg: String, token: String): Result<Unit> =
@@ -236,17 +236,22 @@ class DaemonClient {
         fun parseToken(body: String): String = body.trim().takeIf { InspectorDaemon.HWBP_TOKEN.matches(it) } ?: bad("token")
 
         /** `<done 0|1> <base64(NDJSON)>` → (done, samples); las líneas opened/done no son samples y una última línea a medio escribir se ignora. */
-        fun parsePoll(body: String): Pair<Boolean, List<HwbpSample>> {
+        fun parsePoll(body: String): Triple<Boolean, List<HwbpSample>, Boolean> {
             val f = body.split(' ', limit = 2); if (f.size != 2) bad("poll")
             val done = when (f[0]) { "0" -> false; "1" -> true; else -> bad("poll") }
             val lines = decodeLines(f[1])
+            var retBankFull = false
             val samples = try {
                 lines.mapIndexedNotNull { i, l ->
                     val o = try { org.json.JSONObject(l) } catch (e: org.json.JSONException) { if (i == lines.lastIndex) null else throw e }
-                    if (o != null && o.has("tid")) parseSample(o) else null
+                    when {
+                        o == null -> null
+                        o.has("tid") -> parseSample(o)
+                        else -> { if (o.optBoolean("retBankFull", false)) retBankFull = true; null }  // la línea final `done` trae el aviso (como en phwbp síncrono)
+                    }
                 }
             } catch (e: org.json.JSONException) { bad("poll") }
-            return done to samples
+            return Triple(done, samples, retBankFull)
         }
 
         /** `<rutaDevice> <paquetes>`. */

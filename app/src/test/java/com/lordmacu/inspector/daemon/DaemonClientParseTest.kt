@@ -44,8 +44,11 @@ class DaemonClientParseTest {
         val nd = "{\"opened\":1,\"of\":1,\"errno\":0}\n{\"tid\":1,\"pc\":\"0x1\",\"sp\":\"0x2\",\"x\":[],\"ret\":true}\n"
         val (d0, s0) = c.parsePoll("0 " + b64(nd + "{\"tid\":1,\"pc\"")) // última línea a medio escribir: se ignora
         assertFalse(d0); assertEquals(1, s0.size); assertTrue(s0[0].ret)
-        val (d1, s1) = c.parsePoll("1 " + b64(nd + "{\"done\":true,\"hits\":1,\"timedout\":false,\"alive\":true}\n"))
-        assertTrue(d1); assertEquals(1, s1.size)
+        val (d1, s1, rbf1) = c.parsePoll("1 " + b64(nd + "{\"done\":true,\"hits\":1,\"timedout\":false,\"alive\":true}\n"))
+        assertTrue(d1); assertEquals(1, s1.size); assertFalse(rbf1)
+        // la línea final `done` con retBankFull (banco de bp HW lleno): la vía watch/poll también lo expone
+        val (d2, s2, rbf2) = c.parsePoll("1 " + b64(nd + "{\"done\":true,\"hits\":1,\"timedout\":true,\"alive\":true,\"retBankFull\":true}\n"))
+        assertTrue(d2 && rbf2); assertEquals(1, s2.size)
         assertTrue(fails { c.parsePoll("2 " + b64(nd)) })
         assertEquals("/data/local/tmp/cap-1.pcap" to 12, c.parsePcap("/data/local/tmp/cap-1.pcap 12"))
         assertTrue(fails { c.parsePcap("cap.pcap 12") }); assertTrue(fails { c.parsePcap("/x") })

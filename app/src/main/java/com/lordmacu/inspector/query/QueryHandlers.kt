@@ -615,7 +615,8 @@ open class QueryHandlers(
                 }
             is QueryRequest.NativeHwbpPoll ->
                 if (req.stop) { d.phwbpStop(req.pkg, req.token).ok(req.pkg); "{\"stopped\":true}" }
-                else d.phwbpPoll(req.pkg, req.token).ok(req.pkg).let { (done, ss) -> "{\"done\":$done,\"samples\":${hwbpSamplesJson(ss)}}" }
+                else d.phwbpPoll(req.pkg, req.token).ok(req.pkg).let { (done, ss, retBankFull) ->
+                    "{\"done\":$done,\"samples\":${hwbpSamplesJson(ss)}" + (if (retBankFull) ",\"retBankFull\":true" else "") + "}" }
             is QueryRequest.NativeHwbpResume -> { requireIntervene(req.pkg); d.phwbpResume(req.pkg, req.pid).ok(req.pkg); "{\"resumed\":true}" }
             // el archivo lo baja el CLI del PC (adb exec-out cat devicePath)
             is QueryRequest.Pcap -> d.pcap(req.pkg, req.iface, req.port, req.host, req.seconds, req.max).ok(req.pkg).let { (path, n) -> "{\"devicePath\":${Json.quote(path)},\"packets\":$n}" }
