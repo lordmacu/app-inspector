@@ -62,6 +62,22 @@ nav:
       - ctl · Memoria Java: cli/ctl-memoria.md
       - ctl · Nativo: cli/ctl-nativo.md
       - ctl · Intervenir: cli/ctl-intervenir.md
+  - Recetas:
+      - Portada: recetas/index.md
+      - Primer vistazo: recetas/primer-vistazo.md
+      - Capturar red: recetas/capturar-red.md
+      - Rastrear un valor: recetas/rastrear-un-valor.md
+      - "Seguir las migas de pan: del toque a la petición": recetas/migas-de-pan.md
+      - Clase ofuscada: recetas/clase-ofuscada.md
+      - Vigilar un valor: recetas/vigilar-un-valor.md
+      - Falsear una respuesta: recetas/falsear-respuesta.md
+      - "Pausar en un método: breakpoints y variables locales": recetas/breakpoints.md
+      - Buscar una clave o una palabra en memoria: recetas/buscar-en-memoria.md
+      - Recuperar una clave HMAC: recetas/recuperar-clave-hmac.md
+      - Cripto en memoria: recetas/cripto-en-memoria.md
+      - Capturar TLS nativo (Cronet/BoringSSL del sistema): recetas/captura-tls-nativo.md
+      - Cuando la red va por Go (gomobile): recetas/red-por-go.md
+      - Congelar un proceso en el primer hit (freeze-on-hit): recetas/congelar-proceso.md
 
 plugins:
   - search
@@ -103,6 +119,21 @@ plugins:
             ctl · Memoria Java: ctl · Java memory
             ctl · Nativo: ctl · Native
             ctl · Intervenir: ctl · Intervene
+            Recetas: Recipes
+            Primer vistazo: First look
+            Capturar red: Capture network traffic
+            Rastrear un valor: Trace a value
+            Clase ofuscada: Obfuscated class
+            Vigilar un valor: Watch a value
+            Falsear una respuesta: Fake a response
+            Recuperar una clave HMAC: Recover an HMAC key
+            Cripto en memoria: Crypto in memory
+            "Seguir las migas de pan: del toque a la petición": "Follow the breadcrumbs: from tap to request"
+            "Pausar en un método: breakpoints y variables locales": "Pause on a method: breakpoints and local variables"
+            Buscar una clave o una palabra en memoria: Search memory for a key or a word
+            Capturar TLS nativo (Cronet/BoringSSL del sistema): Capture native TLS (Cronet/system BoringSSL)
+            Cuando la red va por Go (gomobile): When the network goes through Go (gomobile)
+            Congelar un proceso en el primer hit (freeze-on-hit): Freeze a process on first hit (freeze-on-hit)
 
 markdown_extensions:
   - admonition
