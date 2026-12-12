@@ -59,16 +59,8 @@ Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector 
 | [`docs/estado-en-vivo.md`](docs/estado-en-vivo.md) | Estado en vivo: vigilar campos, contenedores y memoria nativa; valor actual, historial y búsqueda (`state`, `inspector_state`). |
 | [`docs/manual-memcap.md`](docs/manual-memcap.md) | Capturar el claro de un cliente nativo que cifra en su propia `.so` (`--memcap`). |
 | [`docs/traza-sin-hilo-principal.md`](docs/traza-sin-hilo-principal.md) | Por qué la traza excluye el hilo principal (UI) por defecto y cómo encenderlo (`--main`). |
-| [`docs/example-flujo-emulador.md`](docs/example-flujo-emulador.md) | Caso la app: flujo de red completo capturado en emulador. |
-| [`docs/metodo-captura-example-inspector.md`](docs/metodo-captura-example-inspector.md) | Cómo se capturó ese flujo: ganchos usados y de dónde salió cada dato. |
-| [`docs/caso-example-catalogo-firmas.md`](docs/caso-example-catalogo-firmas.md) | Caso la app: catálogo y firmas descubiertos solo con el Inspector. |
-| [`docs/caso-example-capa2-y-requisito-webview.md`](docs/caso-example-capa2-y-requisito-webview.md) | Caso la app Animes: descifrado y el requisito de inspeccionar JS en WebView. |
 | [`docs/memoria-nativa.md`](docs/memoria-nativa.md) | Leer memoria de un `.so` (`modules`, `native-read`). |
 | [`docs/hooks-nativos.md`](docs/hooks-nativos.md) | Enganchar funciones nativas por patrón/dirección y volcar registros + memoria (`native-hook`). |
 | [`docs/despliegue-redmi-runbook.md`](docs/despliegue-redmi-runbook.md) | Runbook para desplegar en un teléfono físico (Redmi, Magisk) y sus trampas. |
 | [`docs/protocol.md`](docs/protocol.md) | Protocolo binario agente ↔ Inspector (v3). |
-| [`docs/notes/`](docs/notes) | Notas de sondeo y decisiones técnicas: |
-| | `2026-11-30-sigsys-child.md` causa del hijo que muere con SIGSYS en modo wrap · `2026-12-01-eventos-excepciones.md` eventos `exception.throw`/`exception.catch` · `2026-12-01-ganchos-async-android15.md` ganchos `async.*` · `2026-12-01-ganchos-pantalla-android15.md` ganchos de pantalla e interfaz · `2026-12-01-ganchos-red-android15.md` ganchos de red · `2026-12-01-heap-art-android15.md` heap a pedido en ART · `2026-12-01-intervenir-art-android15.md` intervenir en ART · `2026-12-01-redmi-magisk-selinux.md` Redmi, Magisk y SELinux · `2026-12-01-rendimiento-arranque.md` rendimiento del arranque con el agente · `2026-12-02-native-hook-validacion-example.md` validación de `native-hook` en el Redmi, formación de sesión, trampas de hooks y caso example. |
-| [`docs/superpowers/specs/`](docs/superpowers/specs) | Spec de diseño: `2026-11-30-app-inspector-design.md` (metas, restricciones, arquitectura). |
-| [`docs/superpowers/plans/`](docs/superpowers/plans) | Planes de implementación por fase: `fase1-base`, `fase2-red-eventos`, `fase3-pantallas-ui`, `fase4-extras`, `fase5-memoria`, `fase6-analisis`, `fase7-intervenir`, `fase8-alcance`, `fase9-api-claude`. |
 | [`tools/inspector-cli/README.md`](tools/inspector-cli/README.md) | CLI de Node y servidor MCP: instalación, opciones, tests. |

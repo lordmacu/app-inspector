@@ -68,7 +68,7 @@ function toUrl(scheme, host, target) {
   };
 }
 
-// Envelopes del portal (magis/ranger): el claro NO viene como HTTP/1 sino como JSON. El de bajada lleva status+headers+body
+// Envelopes del portal (SDK propio): el claro NO viene como HTTP/1 sino como JSON. El de bajada lleva status+headers+body
 // DENTRO del JSON (descifrado). Se reconocen por forma, no por dir (el dir del agente marca el de bajada como req por ser JSON).
 const isReqEnvelope = (o) => !!o && typeof o === 'object' && (o.portalCode !== undefined || o.apkVersion !== undefined);
 const isRespEnvelope = (o) => !!o && typeof o === 'object' && o.status !== undefined && o.headers !== undefined;

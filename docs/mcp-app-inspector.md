@@ -62,7 +62,7 @@ Un paso string sin parámetros (`"base64"`) equivale a `{ "op": "base64" }`. El 
 ```json
 {
   "recipes": [
-    { "name": "example-session", "url": "api/client/session",
+    { "name": "app-session", "url": "api/client/session",
       "steps": [
         { "op": "slice", "off": 16 },
         { "op": "aes-ctr", "key": { "hex": "00112233...eeff" }, "nonce": { "body": { "off": 0, "len": 16 } } },

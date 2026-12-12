@@ -73,7 +73,7 @@ const CAPTURE_PRESETS = {
 };
 // Constantes tell-tale de primitivas cripto para localizarlas en memoria (incluso software, sin sha256h, y en .so stripped).
 // Palabras de 32 bits en LE (como las guarda el compilador) y en BE (byte-array); la S-box/Rcon son byte-arrays (sin endianness).
-// Verificado en vivo: la K de SHA-256 (LE) y el Rcon de AES están en libprotection.so de example (cripto software ofuscada).
+// Verificado en vivo: la K de SHA-256 (LE) y el Rcon de AES están en libprotection.so (cripto software ofuscada).
 const CRYPTO_SIGS = [
   { algo: 'SHA-256 K-table', hex: ['982f8a4291443771cffbc0b5a5dbb5e9', '428a2f9871374491b5c0fbcfe9b5dba5'] },
   { algo: 'SHA-256 init', hex: ['67e6096a85ae67bb72f36e3c3af54fa5', '6a09e667bb67ae853c6ef372a54ff53a'] },

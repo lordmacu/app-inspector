@@ -1032,7 +1032,7 @@ test('inspector_launch preset en --read-only da isError (arma capturas)', async 
 });
 
 test('native_hook reconstruct tls: ignora los nhook de OTROS ganchos de la sesión (y sus descartes)', async () => {
-  // Visto en el Redmi (example): HMAC_Init_ex armado junto a SSL_* -> salían "conexiones" con claves de 32 B y sus dropped=
+  // Visto en el Redmi (una app): HMAC_Init_ex armado junto a SSL_* -> salían "conexiones" con claves de 32 B y sus dropped=
   // contaban como huecos de TLS.
   const c = await connect();
   const hex = (s) => Buffer.from(s).toString('hex');

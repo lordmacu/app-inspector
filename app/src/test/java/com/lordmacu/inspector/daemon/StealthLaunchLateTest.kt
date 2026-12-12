@@ -15,7 +15,7 @@ class StealthLaunchLateTest {
     }
 
     @Test fun focoDumpsysParseaPaquete() {
-        val a12 = "    mResumedActivity: ActivityRecord{8e00522 u0 com.example.app3/com.mobile.example.activity.MainAty t2086}"
+        val a12 = "    mResumedActivity: ActivityRecord{8e00522 u0 com.example.app3/com.example.ui.MainActivity t2086}"
         assertEquals("com.example.app3", StealthLaunch.focusedPackage(a12))
         assertEquals("com.example.app3", StealthLaunch.focusedPackage("  mCurrentFocus=Window{43bee2b u0 com.example.app3/..MainAty}"))
         assertNull(StealthLaunch.focusedPackage("  mResumedActivity: null"))
