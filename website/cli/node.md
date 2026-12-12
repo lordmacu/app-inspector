@@ -1010,6 +1010,82 @@ Con `--out` sale `{pcFile, bytes}`.
 
 ---
 
+## `inspector tools` — Listar las herramientas del MCP
+
+Para qué sirve: lista todas las herramientas del MCP (nombre, título y si siguen disponibles en `--read-only`) a partir de las mismas definiciones que usa el servidor MCP.
+
+| | |
+|---|---|
+| **Sintaxis** | `inspector tools [--read-only] [--human]` |
+| **Permiso** | Ninguno (no habla con el dispositivo) |
+| **Equivalente MCP** | [Referencia del MCP](../mcp/index.md) (`tools/list`) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `--read-only` | no | todas | Lista solo las herramientas que existen en modo solo lectura. | `--read-only` |
+| `--human` | no | JSON | Una línea de texto por herramienta (`nombre  título  [read-only]`). | `--human` |
+
+### Ejemplos
+
+```bash
+node tools/inspector-cli/bin/inspector.js tools
+node tools/inspector-cli/bin/inspector.js --human tools --read-only
+```
+
+Sale un arreglo `[{name, title, readOnly}]`; `readOnly: true` marca las herramientas que no cambian nada en el dispositivo.
+
+### Notas y límites
+- Con el nombre de la lista (con o sin el prefijo `inspector_`) se ejecuta con [`inspector tool`](#inspector-tool).
+
+---
+
+## `inspector tool` — Ejecutar cualquier herramienta del MCP
+
+Para qué sirve: ejecuta la herramienta del MCP `<nombre>` con argumentos JSON, validados con su mismo esquema y con el mismo contexto que el servidor MCP. Así el CLI cubre el 100 % del MCP sin duplicar código.
+
+| | |
+|---|---|
+| **Sintaxis** | `inspector tool <nombre> [<json> \| @archivo.json] [--read-only]` |
+| **Permiso** | El de la herramienta elegida (*Permitir llamar* / *Permitir intervenir* se abren con `inspector permission`) |
+| **Equivalente MCP** | La propia herramienta: [referencia del MCP](../mcp/index.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<nombre>` | sí | — | Nombre de la herramienta, con o sin el prefijo `inspector_` (`inspector tools` las lista). Desconocida: código 2. | `trace` |
+| `<json>` | no | `{}` | Argumentos como un objeto JSON, validado con el esquema de la herramienta; si falla, código 2 con el parámetro afectado. En PowerShell, entre comillas simples. | `'{"pkg":"com.example.app","limit":50}'` |
+| `@archivo.json` | no | — | En lugar de `<json>`: lee el objeto de un archivo (forma segura en PowerShell). | `@hook.json` |
+| `--read-only` | no | apagado | Solo existen las herramientas de solo lectura y las acciones que cambian algo se niegan, como en `mcp.js --read-only`. | `--read-only` |
+
+Opciones globales que respeta (antes del comando): `--serial`, `--no-verify-peer`, `--human`.
+
+### Ejemplos
+
+```bash
+# lectura
+node tools/inspector-cli/bin/inspector.js tool apps '{}'
+node tools/inspector-cli/bin/inspector.js --serial 0123456789ABCDEF tool trace '{"pkg":"com.example.app","limit":50}'
+
+# acción con permiso: primero se abre la puerta, luego se interviene
+node tools/inspector-cli/bin/inspector.js permission com.example.app intervene on
+node tools/inspector-cli/bin/inspector.js tool intervention '{"pkg":"com.example.app","action":"status"}'
+
+# argumentos desde un archivo
+node tools/inspector-cli/bin/inspector.js tool inspector_native_hook @hook.json
+```
+
+Imprime el mismo JSON que devolvería el MCP (recortado igual). Un parámetro mal escrito sale como `{"error": "inspector_reconnect: argumentos no válidos: pid: …"}` con código de salida `2`.
+
+### Notas y límites
+- Equivale 1:1 a la [referencia del MCP](../mcp/index.md): los parámetros de cada herramienta están documentados allí.
+- Aquí no hay sesión MCP: el dispositivo se elige con `--serial` (o `ANDROID_SERIAL`/el único conectado) y `inspector_device use` solo vale dentro de ese proceso.
+- Las recetas de descifrado se leen de `~/.inspector/decoders.json`, como en el MCP.
+
+---
+
 ## `inspector raw` — Pedido directo al socket
 
 Para qué sirve: manda una línea tal cual al socket del Inspector, para comandos que este CLI no envuelve (`sessions`, `trace`, `events`, `net`, `heap`, `bp`, `summary`…). Es el mismo vocabulario que `ctl`.

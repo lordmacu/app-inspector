@@ -10,6 +10,8 @@ App Inspector trae **dos CLIs** para la PC. Hacen casi lo mismo que el [MCP](../
 | **Salida** | Una línea `ok …` / `err …` o JSON (ver abajo) | JSON de una línea, o texto con `--human` |
 | **Úsalo cuando** | Necesitas un comando que el CLI de Node no tiene, o trabajas sin Node | Quieres lo mismo que el MCP desde scripts, o hay un tool MCP equivalente |
 
+`inspector tool` da acceso desde la terminal a **todas** las herramientas del MCP (mismo esquema y argumentos JSON); `inspector tools` las lista.
+
 Si ya usas Claude, el [MCP](../mcp/index.md) es el camino normal; estos CLIs sirven para scripts, depuración y comandos que no tienen herramienta MCP.
 
 ## Requisitos
@@ -39,7 +41,7 @@ Muchos comandos de lectura piden `<sesión|live>`: el id de una sesión grabada 
 
 ## Formato de salida
 
-- **`ctl`**: los comandos de control (`status`, `stop`, `agents`, `app-launch`…) imprimen `ok …` si salen bien; los errores salen como `err <mensaje>` (o el mensaje a secas) y el proceso termina con código distinto de 0 (`2` con el texto de uso si los argumentos no cuadran). Los comandos de consulta (traza, red, heap…) devuelven el JSON de la app tal cual. `snapshot --png` y `dump` tienen su propia salida de texto (ver [ctl-lanzar](ctl-lanzar.md)).
+- **`ctl`**: los comandos de control (`status`, `stop`, `agents`, `app-launch`…) imprimen `ok …` si salen bien; los errores salen como `err <mensaje>` (o el mensaje a secas) y el proceso termina con código distinto de 0 (`2` con el texto de uso si los argumentos no cuadran). Los comandos de consulta (traza, red, heap…) devuelven el JSON de la app tal cual. `snapshot --png` y `dump` tienen su propia salida de texto (ver [ctl-lanzar](ctl-lanzar.md)); `pcap` y `pdump` aceptan `--out <archivo-en-la-PC>` para bajar el archivo (ver [ctl-nativo](ctl-nativo.md)).
 - **`inspector`**: imprime un JSON de una línea; con `--human` lo muestra como texto indentado. Los errores salen como `{"error": "…"}` (o `error: …` con `--human`) y el código de salida es `2` (uso incorrecto), `3` (dispositivo o conexión) o `4` (error del Inspector o interno). Opciones globales antes del comando: `--serial <s>`, `--human`, `--no-verify-peer`.
 
 ## Textos con espacios o caracteres especiales (`%XX`)
@@ -60,6 +62,7 @@ La línea viaja por el `sh` del dispositivo y se parte por espacios, así que `t
 | `ui-input` | el valor de `--text` |
 | `trace` | el valor de `--match` y de `--match-re` |
 | `state-search`, `state-history` | el texto / el id |
+| `read-file`, `sqlite` | la ruta (y el SQL de `sqlite`) |
 | `state watch`, `state unwatch`, `state from-view` | el id, y `--sig` / `--class` |
 
 En los demás comandos (por ejemplo `rule`, `net-rule`, `iv`, `ivs`) el texto va **ya codificado por ti** (también `bp`/`rule`, `read-file`, `sqlite`) como `%XX` (UTF-8): `%20` es el espacio, `%2A` es `*`, `%22` son comillas. Lo que codifica el wrapper lo escribes **normal**: si ya lo pasas como `%XX`, se vuelve a codificar (`%` pasa a `%25`), igual que en `heap-text` o `find-value`. Los argumentos JSON de `call` se escriben normales; el wrapper los codifica y `InspectorCtl` los decodifica.
@@ -110,6 +113,13 @@ El CLI de Node no tiene esta limitación: recibe los argumentos tal cual (ponlos
 | `state` | Estado en vivo (campos vigilados) | [ctl-observar](ctl-observar.md) |
 | `state-history` | Historial de un valor vigilado | [ctl-observar](ctl-observar.md) |
 | `state-search` | Buscar un valor en el historial de estado | [ctl-observar](ctl-observar.md) |
+| `state-value` | Valor completo de un cambio de estado | [ctl-observar](ctl-observar.md) |
+| `summary` | Resumen de una sesión | [ctl-observar](ctl-observar.md) |
+| `trace-set` | Encender, apagar y filtrar la traza en vivo | [ctl-observar](ctl-observar.md) |
+| `methods-live` | Métodos vistos en vivo | [ctl-observar](ctl-observar.md) |
+| `prefs` | SharedPreferences de la app | [ctl-observar](ctl-observar.md) |
+| `read-file` | Leer un archivo del data dir | [ctl-observar](ctl-observar.md) |
+| `sqlite` | Consultar una base SQLite de la app | [ctl-observar](ctl-observar.md) |
 | `heap-histo` | Histograma del heap | [ctl-memoria](ctl-memoria.md) |
 | `heap` | Instancias de una clase | [ctl-memoria](ctl-memoria.md) |
 | `object` | Inspeccionar un objeto | [ctl-memoria](ctl-memoria.md) |
@@ -118,6 +128,7 @@ El CLI de Node no tiene esta limitación: recibe los argumentos tal cual (ponlos
 | `unpin` | Soltar un handle | [ctl-memoria](ctl-memoria.md) |
 | `statics` | Campos estáticos de una clase | [ctl-memoria](ctl-memoria.md) |
 | `heap-text` | Buscar texto en el heap | [ctl-memoria](ctl-memoria.md) |
+| `read` | Leer el contenido de un handle | [ctl-memoria](ctl-memoria.md) |
 | `classes` | Listar clases por interfaz o forma | [ctl-memoria](ctl-memoria.md) |
 | `capture` | Armar capturas de objetos de un método | [ctl-memoria](ctl-memoria.md) |
 | `captures` | Consultar capturas | [ctl-memoria](ctl-memoria.md) |
@@ -180,4 +191,6 @@ Detalle en [CLI de Node](node.md). `help` y `devices` no tienen equivalente MCP 
 | `net-capture-rule` | [`inspector_network`](../mcp/red.md) (capture-rule) | [node](node.md) |
 | `pcap` | [`inspector_pcap`](../mcp/red.md) | [node](node.md) |
 | `pdump` | [`inspector_native_dump`](../mcp/memoria-nativa.md) | [node](node.md) |
+| `tools` | [Referencia del MCP](../mcp/index.md) (lista de herramientas) | [node](node.md) |
+| `tool` | Cualquier herramienta del MCP (`inspector tool <nombre> '<json>'`) | [node](node.md) |
 | `raw` | — (pedido directo al socket) | [node](node.md) |

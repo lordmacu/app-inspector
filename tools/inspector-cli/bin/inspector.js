@@ -1,12 +1,16 @@
 #!/usr/bin/env node
-import { realpathSync, existsSync } from 'node:fs';
+import { realpathSync, existsSync, readFileSync } from 'node:fs';
+import { z } from 'zod';
+import { makeCtx } from './mcp.js';
+import { compact } from '../lib/compact.js';
+import { loadDecoders } from '../lib/decoders.js';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { safeOutPath, writeNew, ops, launchAndWait, readToFile, dexDump, unavailableOf, withSearchHint, withHeapHint } from '../lib/ops.js';
 import { query, verifyPeer, close, InspectorError, listDevices, resolveSerial, pullDeviceFile } from '../lib/transport.js';
 import { helpIndex, readTopic, toolsCatalog, pickSection } from '../lib/help.js';
-import { toolDefinitions, captureScreenshot } from '../lib/tools.js';
+import { toolDefinitions, captureScreenshot, closeWebviewSessions } from '../lib/tools.js';
 import { provisionHelperAgent } from '../lib/helperagent.js';
 import { pkgOfApk, ensureInstalled, ensureEnabled, launchRetrying } from '../lib/apkinstall.js';
 
@@ -32,7 +36,7 @@ function parseArgs(argv) {
   return { pos, o, flags };
 }
 
-const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|methods-live|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|pcap|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--late] [--wait [segundos]] (--late: adjunta a la app ya abierta sin relanzarla, para apps anti-tamper) / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  pcap <pkg> --port n [--host ip] [--iface i|any] [--seconds s] [--max n] [--out archivo.pcap]: captura de red (root) a un .pcap; con --out lo baja al PC\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
+const USO = 'uso: inspector [--serial s] [--human] [--no-verify-peer] <devices|help|apps|launch|analyze|reconnect|screen|ui|screenshot|tap|input|get|methods|methods-live|call|pin|unpin|find-value|read|dex-dump|state|prefs|read-file|net-pin|net-capture-rule|permission|pcap|tools|tool|raw> …\n  devices: dispositivos de adb (sin --serial se usa ANDROID_SERIAL o el único conectado)\n  launch <pkg> [--trace] [--main] [--native-tls] [--late] [--wait [segundos]] (--late: adjunta a la app ya abierta sin relanzarla, para apps anti-tamper) / reconnect <pkg> <pid> / permission <pkg> <call|intervene> <on|off>\n  analyze <pkg|ruta.apk> [--reinstall] [--main] [--native-tls]: (con .apk: instala si falta —o reinstala con --reinstall— y habilita) relanza con traza (--main incluye el hilo UI; --native-tls captura TLS nativo), espera sesión y provisiona el subagente inspector-experto en .claude/agents/\n  screenshot <pkg> [--out <archivo.png>]: guarda un PNG de la pantalla (necesita sesión grabando)\n  pcap <pkg> --port n [--host ip] [--iface i|any] [--seconds s] [--max n] [--out archivo.pcap]: captura de red (root) a un .pcap; con --out lo baja al PC\n  tap <pkg> (--view <viewId>|--id <n>) / input <pkg> [--view v] [--text t] [--key back|home|recents|notifications|enter]: necesitan «Permitir intervenir»\n  tools: lista las herramientas del MCP (nombre, título, si está en --read-only)\n  tool <nombre> [<json>|@archivo.json] [--read-only]: ejecuta una herramienta del MCP (con o sin prefijo inspector_) validando con su esquema\n  raw <pkg> <cmd> [args…]: pedido directo al socket (sessions, trace, events, net, heap, bp, summary…) sin interpretar opciones';
 
 const isApk = (x) => /\.apk$/i.test(x ?? '') && existsSync(x);
 const launchOpts = (a) => ({ trace: a.flags.has('trace'), main: a.flags.has('main'), nativeTls: a.flags.has('native-tls'), late: a.flags.has('late') });
@@ -155,10 +159,40 @@ function split(argv) {
   return { g, cmd: argv[i], rest: argv.slice(i + 1) };
 }
 
+/** `tools` y `tool`: el MCP completo desde la línea de comandos (mismas definiciones, esquema zod y contexto que bin/mcp.js). */
+async function toolCommand(cmd, rest, g, hum, out) {
+  let readOnly = false, verify = !g.flags.has('no-verify-peer');
+  const pos = [];
+  for (const x of rest) { if (x === '--read-only') readOnly = true; else if (x === '--human') hum = true; else if (x === '--no-verify-peer') verify = false; else pos.push(x); }
+  const defs = toolDefinitions({ readOnly });
+  if (cmd === 'tools') {
+    const ro = new Set(toolDefinitions({ readOnly: true }).map((t) => t.name));
+    const list = defs.map((t) => ({ name: t.name, title: t.title, readOnly: ro.has(t.name) }));
+    out(hum ? list.map((t) => `${t.name}  ${t.title}${t.readOnly ? '  [read-only]' : ''}`).join('\n') : JSON.stringify(list));
+    return 0;
+  }
+  if (!pos[0] || pos.length > 2) throw usage('uso: inspector tool <nombre> [<json> | @archivo.json] [--read-only]  (inspector tools los lista)');
+  const name = pos[0].startsWith('inspector_') ? pos[0] : `inspector_${pos[0]}`;
+  const t = defs.find((d) => d.name === name);
+  if (!t) throw usage(`herramienta desconocida${readOnly ? ' (en --read-only)' : ''}: ${pos[0]} (inspector tools las lista)`);
+  let raw = pos[1] ?? '{}';
+  if (raw.startsWith('@')) { try { raw = readFileSync(raw.slice(1), 'utf8'); } catch (e) { throw usage(`no se pudo leer ${raw.slice(1)}: ${e.message}`); } }
+  let args;
+  try { args = JSON.parse(raw); } catch (e) { throw usage(`los argumentos no son JSON válido: ${e.message}`); }
+  const v = z.object(t.inputSchema).safeParse(args);
+  if (!v.success) throw usage(`${t.name}: argumentos no válidos: ${v.error.issues.map((i) => `${i.path.join('.') || '(raíz)'}: ${i.message}`).join('; ')}`);
+  let recipes;
+  try { recipes = loadDecoders(); } catch (e) { throw usage(e.message); }
+  const ctx = makeCtx({ serial: g.serial, readOnly, verify, recipes });
+  try { const r = compact(await t.run(v.data, ctx)); out(hum ? human(r) : JSON.stringify(r)); } finally { await closeWebviewSessions(); }
+  return 0;
+}
+
 export async function main(argv, out = (s) => process.stdout.write(s + '\n')) {
   let hum = argv.includes('--human');
   try {
     const { g, cmd, rest } = split(argv);
+    if (cmd === 'tools' || cmd === 'tool') return await toolCommand(cmd, rest, g, hum, out);
     const a = cmd === 'raw' ? { pos: [], o: {}, flags: new Set() } : parseArgs(rest);
     for (const f of g.flags) a.flags.add(f);
     hum = a.flags.has('human');

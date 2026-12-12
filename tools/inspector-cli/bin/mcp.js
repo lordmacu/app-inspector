@@ -55,11 +55,17 @@ function makeAsk({ getSerial, verify, prepare = prepareDevice }) {
 const GO_TOOLS = new Set(['inspector_modules', 'inspector_classes', 'inspector_methods', 'inspector_heap_find']);
 
 /** device: {serial} mutable de este proceso (inspector_device use lo cambia); sin serial se autodetecta en el primer uso. */
-export function createServer({ serial, readOnly = false, verify = true, recipes = null, device = { serial: serial ?? null } } = {}) {
-  const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
+/** Contexto que reciben las herramientas (`run(args, ctx)`); lo comparten el servidor MCP y `inspector tool` (CLI). */
+export function makeCtx({ serial, readOnly = false, verify = true, recipes = null, device = { serial: serial ?? null } } = {}) {
   const getSerial = async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT));
   const panel = makePanel({ device, getSerial, readOnly, verify, recipes });
-  const ctx = { device, getSerial, readOnly, verify, recipes, ask: makeAsk({ getSerial, verify }), panel };
+  return { device, getSerial, readOnly, verify, recipes, ask: makeAsk({ getSerial, verify }), panel };
+}
+
+export function createServer({ serial, readOnly = false, verify = true, recipes = null, device = { serial: serial ?? null } } = {}) {
+  const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
+  const ctx = makeCtx({ readOnly, verify, recipes, device });
+  const panel = ctx.panel;
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
       try {
