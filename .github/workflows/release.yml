@@ -20,6 +20,9 @@ jobs:
           java-version: '17'
 
       - uses: android-actions/setup-android@v3
+        with:
+          # El default incluye el paquete obsoleto 'tools' (ya no está en el repo del SDK) y falla.
+          packages: platform-tools
 
       - name: Instalar el NDK, CMake y la plataforma que pide el proyecto
         run: sdkmanager "platforms;android-36" "ndk;26.1.10909125" "cmake;3.22.1"
