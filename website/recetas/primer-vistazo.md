@@ -38,7 +38,7 @@ Respuesta (recortada):
 {
   "inspectorUid": 10506,
   "apps": [
-    {"pkg": "com.global.latinotv", "enabled": true, "live": false, "pid": 0, "versionName": "5.46.5", "allowCall": true, "intervene": true},
+    {"pkg": "com.example.otraapp", "enabled": true, "live": false, "pid": 0, "versionName": "2.1.0", "allowCall": false, "intervene": false},
     {"pkg": "com.lordmacu.fixture", "enabled": true, "live": true, "pid": 17849, "versionName": "1.0", "allowCall": false, "intervene": true}
   ]
 }

@@ -209,7 +209,7 @@ inspector_pcap {"pkg":"com.lordmacu.fixture","port":9443,"host":"127.0.0.1","ifa
 Respuesta (recortada):
 ```json
 {
-  "pcFile": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\345dbec9164300f6\\d086300f-1bd5-4d29-b58c-8a4e0f16f2c0\\scratchpad\\fixture-net.pcap",
+  "pcFile": "C:\\ruta\\a\\fixture-net.pcap",
   "packets": 601
 }
 ```

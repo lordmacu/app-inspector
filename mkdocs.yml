@@ -41,6 +41,13 @@ nav:
   - Primeros pasos:
       - Instalar la app (APK): instalar-app.md
       - Instalar el MCP: instalar-mcp.md
+  - Guías:
+      - Cómo funciona por dentro: guias/como-funciona.md
+      - La app en el teléfono: guias/en-el-telefono.md
+      - Desplegar en un teléfono físico: guias/telefono-fisico.md
+      - "Red nativa: por dónde empezar": guias/red-nativa.md
+      - Solución de problemas y límites: guias/solucion-de-problemas.md
+      - Glosario: guias/glosario.md
   - Referencia del MCP:
       - Portada: mcp/index.md
       - Primeros pasos: mcp/primeros-pasos.md
@@ -103,6 +110,13 @@ plugins:
           nav_translations:
             Inicio: Home
             Qué es App Inspector: What is App Inspector
+            Guías: Guides
+            Cómo funciona por dentro: How it works inside
+            La app en el teléfono: The app on the phone
+            Desplegar en un teléfono físico: Deploy on a physical phone
+            "Red nativa: por dónde empezar": "Native network: where to start"
+            Solución de problemas y límites: Troubleshooting and limits
+            Glosario: Glossary
             Primeros pasos: Getting started
             Instalar la app (APK): Install the app (APK)
             Instalar el MCP: Install the MCP
