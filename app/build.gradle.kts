@@ -26,6 +26,15 @@ android {
             version = "3.22.1"
         }
     }
+    buildTypes {
+        release {
+            // Firmado con la clave debug para que el APK de release sea instalable sin
+            // configurar un keystore propio (es una herramienta de research, no va a Play).
+            // Sin minify: la app usa reflexión y JVMTI, R8 la rompería.
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     packaging { jniLibs.useLegacyPackaging = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
