@@ -102,6 +102,21 @@ TEST_CASE("IV_BP_SET, SET_LOCAL, INSPECT, NET_RULE_SET parsean") {
   REQUIRE(parseIvCmd(CMD_IV_BP_SET, bp.data(), bp.size(), c));
   CHECK(c.reqId == 1); CHECK(c.id == 2); CHECK(c.classSig == "La;"); CHECK(c.method == "m"); CHECK(c.sig == "()V");
   CHECK(c.line == -1); CHECK(c.flags == 1); CHECK(c.timeoutMs == 5000); CHECK(c.cond == "arg0==1");
+  CHECK_FALSE(c.hasAction);  // sin sufijo (agente viejo): back-compat
+  // G3: sufijo de accion. hasAction=0 (sin accion) sigue siendo valido.
+  auto bp0 = hex("01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31 00");
+  REQUIRE(parseIvCmd(CMD_IV_BP_SET, bp0.data(), bp0.size(), c)); CHECK_FALSE(c.hasAction);
+  // force-return: hasAction=1, tipo=1, value(bool true = 05 01)
+  auto bpf = hex("01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31 01 01 0501");
+  REQUIRE(parseIvCmd(CMD_IV_BP_SET, bpf.data(), bpf.size(), c));
+  CHECK(c.hasAction); CHECK(c.actionType == 1); CHECK(c.value.kind == IV_BOOL); CHECK(c.value.i == 1);
+  // set-local: hasAction=1, tipo=0, depth=0 (0000), slot=3 (0300), value(int 1 = 01 01000000)
+  auto bps = hex("01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31 01 00 0000 0300 01 01000000");
+  REQUIRE(parseIvCmd(CMD_IV_BP_SET, bps.data(), bps.size(), c));
+  CHECK(c.hasAction); CHECK(c.actionType == 0); CHECK(c.depth == 0); CHECK(c.slot == 3); CHECK(c.value.i == 1);
+  // tipo de accion fuera de rango (2) se rechaza
+  auto bpbad = hex("01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 00000000 01 02 0501");
+  CHECK_FALSE(parseIvCmd(CMD_IV_BP_SET, bpbad.data(), bpbad.size(), c));
   auto in = hex("01000000 02000000 0300");
   REQUIRE(parseIvCmd(CMD_IV_INSPECT, in.data(), in.size(), c));
   CHECK(c.parkId == 2); CHECK(c.depth == 3);

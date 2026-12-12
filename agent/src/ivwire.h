@@ -61,6 +61,9 @@ struct IvCmd {
   uint8_t flags = 0, mode = 0, action = 0, argIndex = 0;
   uint32_t timeoutMs = 0, parkId = 0;
   uint16_t depth = 0, slot = 0;
+  // Accion automatica de un breakpoint (G3): sufijo opcional de BP_SET. `depth`/`slot`/`value` reusados para set-local.
+  bool hasAction = false;
+  uint8_t actionType = 0;  // 0 set-local, 1 force-return
   IValue value;
   std::vector<uint8_t> body;
 };

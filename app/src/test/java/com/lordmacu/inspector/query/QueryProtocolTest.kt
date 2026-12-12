@@ -558,6 +558,17 @@ class QueryProtocolTest {
             QueryProtocol.parse("bp com.x set com.x.A.tick --sig %28I%29V --line 12 --once --main --timeout 3 --if arg0%3D%3D1"),
         )
         assertEquals(QueryRequest.Bp("com.x", "set", "com.x.A.tick"), QueryProtocol.parse("bp com.x set com.x.A.tick"))
+        // G3: --action force-return / set-local (valor en %XX)
+        assertEquals(
+            QueryRequest.Bp("com.x", "set", "com.x.A.tick", action = com.lordmacu.inspector.intervene.BpAction.ForceReturn(com.lordmacu.inspector.wire.InputValue.Z(false))),
+            QueryProtocol.parse("bp com.x set com.x.A.tick --action force-return:false"),
+        )
+        assertEquals(
+            QueryRequest.Bp("com.x", "set", "com.x.A.tick", action = com.lordmacu.inspector.intervene.BpAction.SetLocal(0, 3, com.lordmacu.inspector.wire.InputValue.Str("x"))),
+            QueryProtocol.parse("bp com.x set com.x.A.tick --action set-local:3:%22x%22"),
+        )
+        assertNull(QueryProtocol.parse("bp com.x set com.x.A.tick --action bogus"))
+        assertNull(QueryProtocol.parse("bp com.x set com.x.A.tick --action set-local:70000:1"))
         assertEquals(QueryRequest.Bp("com.x", "resume", id = -1, mode = 2), QueryProtocol.parse("bp com.x resume all over"))
         assertEquals(QueryRequest.Bp("com.x", "frame", id = 4, depth = 1), QueryProtocol.parse("bp com.x frame 4 1"))
         assertEquals(QueryRequest.Bp("com.x", "wait", timeoutS = 60), QueryProtocol.parse("bp com.x wait"))

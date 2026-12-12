@@ -395,7 +395,7 @@ void JNICALL onBreakpoint(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jl
       if (n && ls[n - 1].kind != BpKind::Hook) {
         // Reglas (devolver/argumento) primero; si una devolvio, el metodo ya no corre: no se pausa. Si no, puntos de parada.
         if (ivRulesOnEntry(ti, jni, th, m, ls, n)) hooksForgetFrame(ti, jni, th, m);
-        else ivBreakOnEntry(ti, jni, th, m, loc, ls, n);
+        else if (ivBreakOnEntry(ti, jni, th, m, loc, ls, n)) hooksForgetFrame(ti, jni, th, m);  // accion force-return (G3): olvidar el marco falso
       }
     }
   } catch (...) {

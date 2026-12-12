@@ -314,6 +314,12 @@ test('acciones: call y breakpoint arman la línea del protocolo', async () => {
   assert.equal(srv.lines.at(-1), `call ${PKG} a.B.c [] --on-main --observe`);
   await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', once: true, timeoutSeconds: 3 } });
   assert.equal(srv.lines.at(-1), `bp ${PKG} set a.B.c --once --timeout 3`);
+  // G3: acción automática en el set (el valor va en %XX)
+  await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', bpAction: 'force-return:false' } });
+  assert.equal(srv.lines.at(-1), `bp ${PKG} set a.B.c --action force-return:false`);
+  await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', bpAction: 'set-local:3:"x"' } });
+  assert.equal(srv.lines.at(-1), `bp ${PKG} set a.B.c --action set-local:3:%22x%22`);
+  assert.equal((await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'set', method: 'a.B.c', bpAction: 'bogus' } })).isError, true);
   const r = await c.callTool({ name: 'inspector_breakpoint', arguments: { pkg: PKG, action: 'clear' } });
   assert.equal(r.isError, true); // falta id
 });

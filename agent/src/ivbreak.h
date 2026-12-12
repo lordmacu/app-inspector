@@ -41,7 +41,8 @@ bool ivBreakSetLocal(const IvCmd& c);
 bool ivBreakForceReturn(const IvCmd& c);
 
 // Callback del hilo que disparo el breakpoint (despues de los ganchos y las reglas; nunca si hubo ForceEarlyReturn).
-void ivBreakOnEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, const BpListener* ls, size_t n);
+// Devuelve true si una accion automatica (G3) force-return sirvio: el metodo ya no corre y el llamador olvida el marco falso.
+bool ivBreakOnEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, const BpListener* ls, size_t n);
 // Callback SINGLE_STEP del hilo que avanza paso a paso.
 void ivBreakOnSingleStep(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc);
 // ThreadEnd (en el propio hilo): suelta su estado de paso si murio avanzando.

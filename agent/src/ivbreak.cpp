@@ -46,6 +46,9 @@ constexpr uint8_t kEvForceReturn = 9; // el marco 0 de un hilo en pausa devuelto
 constexpr uint8_t kEvMainBlocked = 5; // el hilo principal lleva >=2 s bloqueado mientras otro hilo esta en pausa
 constexpr uint8_t kEvParkFull = 6;    // tope de 4 hilos en pausa: no se pudo pausar
 
+// Tipo de accion automatica de un breakpoint (G3); igual que el sufijo del wire.
+constexpr uint8_t kBpActSetLocal = 0, kBpActForceReturn = 1;
+
 constexpr size_t kMaxBreaks = 256;
 constexpr uint16_t kMaxFrames = 32;
 constexpr uint16_t kMaxLocals = 200;
@@ -70,6 +73,11 @@ struct Breakpoint {
   std::atomic<bool> on{true};      // once: se apaga al primer disparo
   std::atomic<uint32_t> users{0};  // fijado durante el disparo (nunca durante la pausa)
   std::string classSig, method, sig;
+  // Accion automatica (G3): al disparar y pasar la condicion, se ejecuta en el hilo y continua (sin pausar).
+  bool hasAction = false;
+  uint8_t actionType = 0;  // kBpActSetLocal / kBpActForceReturn
+  uint16_t actDepth = 0, actSlot = 0;
+  IValue actValue;
 };
 
 std::atomic<Breakpoint*> gBpSlots[kMaxBreaks];
@@ -570,6 +578,7 @@ IvReply breakSet(jvmtiEnv* ti, JNIEnv* jni, const IvCmd& c, jclass only) {
   b->timeoutMs = c.timeoutMs; b->cond = std::move(cond); b->isStatic = (mods & 0x0008) != 0;
   b->params = std::move(params); b->slots = std::move(slots);
   b->classSig = c.classSig; b->method = c.method; b->sig = c.sig;
+  b->hasAction = c.hasAction; b->actionType = c.actionType; b->actDepth = c.depth; b->actSlot = c.slot; b->actValue = c.value;
   b->on.store(true);  // users NO se toca: un hilo con un puntero viejo pudo fijar el cascaron reusado (el store(0) desbordaria su unpin)
   gBpIds[slot].store(c.id, std::memory_order_release);
   gBpSlots[slot].store(b, std::memory_order_seq_cst);
@@ -690,8 +699,9 @@ bool ivBreakForceReturn(const IvCmd& c) {
   return false;
 }
 
-void ivBreakOnEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, const BpListener* ls, size_t n) {
-  if (jni->ExceptionCheck()) return;  // excepción ajena pendiente: no se toca nada
+// true si sirvio un force-return (el metodo ya no corre: el llamador debe olvidar el marco falso, como con las reglas).
+bool ivBreakOnEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, const BpListener* ls, size_t n) {
+  if (jni->ExceptionCheck()) return false;  // excepción ajena pendiente: no se toca nada
   // Los hilos del agente (emisor/servidor/mem) son nativos: nunca ejecutan el bytecode de la app, asi que no llegan aqui.
   uint32_t me = static_cast<uint32_t>(gettid());
   for (size_t k = 0; k < n; k++) {
@@ -707,10 +717,26 @@ void ivBreakOnEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocatio
     if (go && b->once && !b->on.exchange(false)) go = false;  // otro hilo ya lo uso
     uint16_t bpId = b->id;
     uint32_t timeoutMs = b->timeoutMs;
+    // Accion automatica (G3): corre en este hilo (sin pausa), mientras el pin sostiene b. force-return corta el disparo.
+    int served = -1;  // -1 sin accion; 0 continua (set-local); 1 sirvio (force-return)
+    if (go && b->hasAction) {
+      uint8_t st = 0;
+      std::string msg;
+      if (b->actionType == kBpActForceReturn) {
+        served = forceReturnAt(ti, jni, th, b->actValue, st, msg) ? 1 : 0;
+        if (served == 1) ivEmitEvent(kEvForceReturn, bpId, 0, ivValueText(b->actValue));
+      } else {
+        served = 0;
+        if (setLocalAt(ti, jni, th, b->actDepth, b->actSlot, b->actValue, st, msg))
+          ivEmitEvent(kEvSetLocal, bpId, 0, "set-local marco " + std::to_string(b->actDepth) + " reg " + std::to_string(b->actSlot) + " = " + ivValueText(b->actValue));
+      }
+    }
     unpinBp(b);  // el pin NUNCA se sostiene durante la pausa
     if (jni->ExceptionCheck()) jni->ExceptionClear();
-    if (go) { doPark(ti, jni, th, m, loc, bpId, timeoutMs, 0); return; }  // un solo punto pausa por disparo
+    if (go && served >= 0) return served == 1;  // accion: nunca se pausa; true solo si sirvio el force-return
+    if (go) { doPark(ti, jni, th, m, loc, bpId, timeoutMs, 0); return false; }  // un solo punto pausa por disparo
   }
+  return false;
 }
 
 void ivBreakOnSingleStep(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc) {

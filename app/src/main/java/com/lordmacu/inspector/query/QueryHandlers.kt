@@ -1503,7 +1503,7 @@ open class QueryHandlers(
             return if (liveRecording(req.pkg) == null) "{\"id\":null,\"applied\":\"relaunch\",\"outOfLimit\":${save()}}".toByteArray()
             else {
                 val m = ivResolve(req.pkg, req.method, req.sig)
-                val bid = iv { ivRepo(req.pkg).addBreakpoint(BreakpointSpec(m.classSig, m.name, m.sig, req.line, req.once, req.main, req.timeoutS * 1000, req.cond)) }
+                val bid = iv { ivRepo(req.pkg).addBreakpoint(BreakpointSpec(m.classSig, m.name, m.sig, req.line, req.once, req.main, req.timeoutS * 1000, req.cond, req.action)) }
                 "{\"id\":$bid,\"applied\":\"now\",\"outOfLimit\":${save()}}".toByteArray()
             }
         }

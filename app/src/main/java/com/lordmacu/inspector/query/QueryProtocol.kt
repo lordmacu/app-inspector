@@ -127,6 +127,7 @@ sealed interface QueryRequest {
         val pkg: String, val op: String, val method: String = "", val sig: String? = null, val line: Int = -1, val once: Boolean = false,
         val main: Boolean = false, val timeoutS: Int = 0, val cond: String = "", val id: Int = 0, val mode: Int = 0, val depth: Int = 0,
         val slot: Int = 0, val value: com.lordmacu.inspector.wire.InputValue? = null,
+        val action: com.lordmacu.inspector.intervene.BpAction? = null,
     ) : IvQuery
     /** [op]: return | arg | list | clear. [argIndex] solo en arg. */
     data class Rule(
@@ -691,15 +692,33 @@ object QueryProtocol {
         return f(v)
     }
 
+    /** Acción automática de `bp set` (G3): `set-local:<slot>:<valor>` o `force-return:<valor>`, con el valor en %XX. null = inválida. */
+    private fun parseBpAction(s: String): com.lordmacu.inspector.intervene.BpAction? {
+        fun value(t: String) = decodeTextRaw(t, true)?.let { runCatching { InterventionJson.parseValue(it) }.getOrNull() }
+        return when {
+            s.startsWith("force-return:") -> value(s.removePrefix("force-return:"))?.let { com.lordmacu.inspector.intervene.BpAction.ForceReturn(it) }
+            s.startsWith("set-local:") -> {
+                val rest = s.removePrefix("set-local:")
+                val i = rest.indexOf(':')
+                if (i <= 0) return null
+                val slot = rest.substring(0, i).toIntOrNull()?.takeIf { it in 0..65535 } ?: return null
+                value(rest.substring(i + 1))?.let { com.lordmacu.inspector.intervene.BpAction.SetLocal(0, slot, it) }
+            }
+            else -> null
+        }
+    }
+
     private fun parseBp(pkg: String, p: List<String>): QueryRequest? = when (p.getOrNull(2)) {
         "set" -> if (p.size < 4 || !METHOD_TOKEN.matches(p[3]) || '.' !in p[3]) null
-            else opts(p, 4, setOf("--sig", "--line", "--timeout", "--if"), setOf("--once", "--main"))?.let { o ->
+            else opts(p, 4, setOf("--sig", "--line", "--timeout", "--if", "--action"), setOf("--once", "--main"))?.let { o ->
                 val sig = o["--sig"]?.let { decodeTextRaw(it, true) }
                 val cond = o["--if"]?.let { decodeTextRaw(it, true) }
                 val line = if (o["--line"] == null) -1 else o["--line"]!!.toIntOrNull()?.takeIf { it >= 1 }
                 val to = num(o["--timeout"], 0, 0, 600)
-                if ((o["--sig"] != null && sig == null) || (o["--if"] != null && cond == null) || line == null || to == null) null
-                else QueryRequest.Bp(pkg, "set", p[3], sig, line, "--once" in o, "--main" in o, to, cond ?: "")
+                val action = o["--action"]?.let { parseBpAction(it) }
+                if ((o["--sig"] != null && sig == null) || (o["--if"] != null && cond == null) || line == null || to == null ||
+                    (o["--action"] != null && action == null)) null
+                else QueryRequest.Bp(pkg, "set", p[3], sig, line, "--once" in o, "--main" in o, to, cond ?: "", action = action)
             }
         "list" -> if (p.size == 3) QueryRequest.Bp(pkg, "list") else null
         "clear" -> if (p.size == 4) (if (p[3] == "all") -1 else ivId(p[3]))?.let { QueryRequest.Bp(pkg, "clear", id = it) } else null

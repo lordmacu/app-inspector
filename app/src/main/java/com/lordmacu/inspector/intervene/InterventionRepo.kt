@@ -91,7 +91,7 @@ class InterventionRepo(
     suspend fun addBreakpoint(b: BreakpointSpec): Int {
         gate(); checkCond(b.cond)
         val id = nextId()
-        val st = send({ Commands.ivBpClear(it, id) }) { Commands.ivBpSet(it, id, b.classSig, b.method, b.sig, b.line, flags(b.once, b.mainOnly), b.timeoutMs, b.cond) }
+        val st = send({ Commands.ivBpClear(it, id) }) { Commands.ivBpSet(it, id, b.classSig, b.method, b.sig, b.line, flags(b.once, b.mainOnly), b.timeoutMs, b.cond, b.action) }
         _state.update { it.copy(breakpoints = it.breakpoints + (id to b), bpPending = if (st.count == 0L) it.bpPending + id else it.bpPending) }
         db { InterventionStore.addRule(store, sessionId, id, InterventionStore.KIND_BP, SpecJson.of(b), now()) }
         return id

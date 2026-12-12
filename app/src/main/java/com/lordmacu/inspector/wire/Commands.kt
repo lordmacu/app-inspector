@@ -171,11 +171,20 @@ object Commands {
 
     // Comandos de intervención (fase 7, 0x8C-0x95): todos con `u32 reqId != 0` primero. Solo con `allow intervene` y AGENT_CAPS INTERVENE.
 
-    /** [flags]: bit 1 una vez, bit 2 solo hilo principal. [line] -1 = entrada del método. [timeoutMs] 0 = por defecto. */
-    fun ivBpSet(reqId: Int, bpId: Int, classSig: String, method: String, sig: String, line: Int, flags: Int, timeoutMs: Int, cond: String): ByteArray {
+    /**
+     * [flags]: bit 1 una vez, bit 2 solo hilo principal. [line] -1 = entrada del método. [timeoutMs] 0 = por defecto.
+     * [action] (G3): sufijo `u8 hasAction` y, si hay, `u8 tipo` (0 set-local, 1 force-return) + params. Sin acción, `u8 0`.
+     */
+    fun ivBpSet(reqId: Int, bpId: Int, classSig: String, method: String, sig: String, line: Int, flags: Int, timeoutMs: Int, cond: String, action: com.lordmacu.inspector.intervene.BpAction? = null): ByteArray {
         require(flags in 0..3) { "flags fuera de rango: $flags" }
+        val suffix = when (action) {
+            null -> byteArrayOf(0)
+            is com.lordmacu.inspector.intervene.BpAction.SetLocal ->
+                byteArrayOf(1, 0) + le(4) { putShort(u16(action.depth, "depth")); putShort(u16(action.slot, "slot")) } + value(action.value)
+            is com.lordmacu.inspector.intervene.BpAction.ForceReturn -> byteArrayOf(1, 1) + value(action.value)
+        }
         return iv(0x8C, reqId, le(2) { putShort(u16(bpId, "bpId")) } + str(classSig) + str(method) + str(sig) +
-            le(9) { putInt(line); put(flags.toByte()); putInt(timeoutMs) } + str(cond))
+            le(9) { putInt(line); put(flags.toByte()); putInt(timeoutMs) } + str(cond) + suffix)
     }
     fun ivBpClear(reqId: Int, bpId: Int) = iv(0x8D, reqId, le(2) { putShort(u16(bpId, "bpId")) })
 

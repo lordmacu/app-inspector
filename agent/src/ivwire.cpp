@@ -144,6 +144,16 @@ bool parseIvCmd(uint8_t type, const uint8_t* p, size_t n, IvCmd& out) {
     case CMD_IV_BP_SET:
       ok = r.num(c.id) && r.str(c.classSig) && r.str(c.method) && r.str(c.sig) && r.num(c.line) && r.num(c.flags) &&
            r.num(c.timeoutMs) && r.str(c.cond) && c.flags <= 3;
+      if (ok && r.off < n) {  // sufijo de accion (G3): u8 hasAction [+ u8 tipo + params]; un agente viejo no lo recibe
+        uint8_t has = 0;
+        ok = r.num(has);
+        if (ok && has) {
+          c.hasAction = true;
+          ok = r.num(c.actionType) && c.actionType <= 1;
+          if (ok && c.actionType == 0) ok = r.num(c.depth) && r.num(c.slot) && readValue(r, c.value, 0);  // set-local
+          else if (ok) ok = readValue(r, c.value, 0);  // force-return
+        }
+      }
       break;
     case CMD_IV_BP_CLEAR: case CMD_IV_RULE_CLEAR: case CMD_IV_NET_RULE_CLEAR: ok = r.num(c.id); break;
     case CMD_IV_RESUME: ok = r.num(c.parkId) && r.num(c.mode) && c.mode <= 4; break;

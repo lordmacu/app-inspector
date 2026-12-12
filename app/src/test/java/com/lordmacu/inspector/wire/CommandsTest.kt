@@ -194,8 +194,9 @@ class CommandsTest {
         assertArrayEquals(hex("07000000 8d 01000000 0200"), Commands.ivBpClear(1, 2))
         assertArrayEquals(hex("0b000000 8f 01000000 02000000 0300"), Commands.ivInspect(1, 2, 3))
         assertArrayEquals(hex("05000000 95 01000000"), Commands.ivClearAll(1))
+        // Sin acción (G3): el cuerpo termina con `hasAction=0` (00). Back-compat: el agente lee el sufijo solo si llegó.
         assertArrayEquals(
-            hex("2e000000 8c 01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31"),
+            hex("2f000000 8c 01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31 00"),
             Commands.ivBpSet(1, 2, "La;", "m", "()V", -1, 1, 5000, "arg0==1"),
         )
         assertThrows(IllegalArgumentException::class.java) { Commands.ivClearAll(0) }
@@ -205,6 +206,19 @@ class CommandsTest {
         assertArrayEquals(hex("12000000 90 01000000 02000000 0300 0400 01 05000000"), Commands.ivSetLocal(1, 2, 3, 4, InputValue.I(5)))
         // force-return (G2): len | 0x96 | reqId | parkId | value(bool true = 05 01)
         assertArrayEquals(hex("0b000000 96 01000000 07000000 0501"), Commands.ivForceReturn(1, 7, InputValue.Z(true)))
+    }
+
+    @Test fun ivBpSetWithActionGolden() {
+        // force-return (G3): sufijo hasAction=1, tipo=1, value(bool true = 05 01)
+        assertArrayEquals(
+            hex("32000000 8c 01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31 01 01 0501"),
+            Commands.ivBpSet(1, 2, "La;", "m", "()V", -1, 1, 5000, "arg0==1", com.lordmacu.inspector.intervene.BpAction.ForceReturn(InputValue.Z(true))),
+        )
+        // set-local (G3): sufijo hasAction=1, tipo=0, depth=0 (0000), slot=3 (0300), value(int 1 = 01 01000000)
+        assertArrayEquals(
+            hex("39000000 8c 01000000 0200 03000000 4c613b 01000000 6d 03000000 282956 ffffffff 01 88130000 07000000 61726730 3d3d31 01 00 0000 0300 01 01000000"),
+            Commands.ivBpSet(1, 2, "La;", "m", "()V", -1, 1, 5000, "arg0==1", com.lordmacu.inspector.intervene.BpAction.SetLocal(0, 3, InputValue.I(1))),
+        )
     }
 
     @Test fun noCommandOpcodeCollides() {

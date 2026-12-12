@@ -905,10 +905,18 @@ export function toolDefinitions({ readOnly = false } = {}) {
         id: z.number().int().min(1).max(65535).optional(), parkId: z.union([z.number().int().positive(), z.literal('all')]).optional(),
         step: z.enum(['over', 'into', 'out']).optional(), depth: z.number().int().min(0).max(255).optional(),
         slot: z.number().int().min(0).max(65535).optional(), value: z.string().optional().describe('set-local: 99 | true | false | null | "texto" | #handle (igual que inspector_rule)'),
+        bpAction: z.string().optional().describe('set: acción automática al dispararse (sin pausar): "set-local:<slot>:<valor>" o "force-return:<valor>", valor = 99 | true | false | null | "texto" | #handle'),
       }, DEST, (a, ctx) => {
         const need = (k) => { if (a[k] === undefined) throw usage(`bp ${a.action} necesita ${k}`); return a[k]; };
+        const bpAct = (s) => {
+          if (s === undefined || s === null) return [];
+          let m;
+          if ((m = /^force-return:([\s\S]+)$/.exec(s))) return ['--action', `force-return:${encIv(m[1])}`];
+          if ((m = /^set-local:(\d+):([\s\S]+)$/.exec(s))) return ['--action', `set-local:${m[1]}:${encIv(m[2])}`];
+          throw usage('bp set bpAction: usa "set-local:<slot>:<valor>" o "force-return:<valor>"');
+        };
         const rest = {
-          set: () => ['set', need('method'), ...val('sig', encIv(a.sig)), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', encIv(a.condition))],
+          set: () => ['set', need('method'), ...val('sig', encIv(a.sig)), ...val('line', a.line), ...flag('once', a.once), ...flag('main', a.main), ...val('timeout', a.timeoutSeconds), ...val('if', encIv(a.condition)), ...bpAct(a.bpAction)],
           clear: () => ['clear', a.all ? 'all' : need('id')], hold: () => ['hold', need('parkId')], list: () => ['list'], wait: () => ['wait', ...val('timeout', a.timeoutSeconds)],
           resume: () => ['resume', need('parkId'), ...(a.step ? [a.step] : [])], frame: () => ['frame', need('parkId'), need('depth')],
           'set-local': () => ['set-local', need('parkId'), a.depth ?? 0, need('slot'), encIv(need('value'))],

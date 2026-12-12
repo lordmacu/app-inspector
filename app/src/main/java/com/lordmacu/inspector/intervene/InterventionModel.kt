@@ -43,8 +43,14 @@ class NetRuleSpec(
 
 data class BreakpointSpec(
     val classSig: String, val method: String, val sig: String, val line: Int = -1, val once: Boolean = false,
-    val mainOnly: Boolean = false, val timeoutMs: Int = 0, val cond: String = "",
+    val mainOnly: Boolean = false, val timeoutMs: Int = 0, val cond: String = "", val action: BpAction? = null,
 )
+
+/** Acción automática de un breakpoint (G3): al dispararse y pasar la condición, se ejecuta en el propio hilo y continúa (sin pausar). */
+sealed class BpAction {
+    data class SetLocal(val depth: Int, val slot: Int, val value: InputValue) : BpAction()
+    data class ForceReturn(val value: InputValue) : BpAction()
+}
 
 /** [action] 0 devolver [value] sin ejecutar el método, 1 reemplazar el argumento [argIndex]. */
 data class ValueRuleSpec(
