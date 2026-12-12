@@ -31,11 +31,11 @@ Para qué sirve: buscar instancias vivas de una clase en el heap. Devuelve handl
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `class` | string | sí | — | Nombre completo de la clase (mínimo 1 carácter). |
-| `max` | entero | no | 50 | Máximo de instancias a devolver (1 a 1000). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `class` | string | sí | — | Nombre completo de la clase (mínimo 1 carácter). | `"class": "com.example.app.net.ApiClient"` |
+| `max` | entero | no | 50 | Máximo de instancias a devolver (1 a 1000). | `"max": 100` |
 
 ### Ejemplos
 
@@ -73,16 +73,16 @@ Para qué sirve: abrir un objeto del heap (ver sus campos) o leer por rangos un 
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `ref` | string | sí | — | Handle (`n` o `#n`) o `Clase@hash`. Con `action: "read"` debe ser numérico. |
-| `field` | entero | no | — | `fields`: índice (≥ 0) del campo a abrir. |
-| `action` | `fields` \| `read` | no | `fields` | `fields` muestra los campos; `read` lee el valor grande por rangos. |
-| `offset` | entero | no | 0 | `read`: byte inicial (0 a 2147483647). |
-| `len` | entero | no | 4096 | `read`: bytes por trozo (1 a 15360). Máximo efectivo: 10240 con `hex`, 15360 con `base64`, 4000 con `text` o sin `enc`. Pasarte da error de uso. |
-| `enc` | `text` \| `hex` \| `base64` | no | `text` para `String`/`char[]`; `hex` para bytes y arreglos | `read`: cómo se presenta el trozo. |
-| `out` | string | no | — | `read`: ruta de un archivo del PC donde volcar TODO el valor; no devuelve los bytes. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `ref` | string | sí | — | Handle (`n` o `#n`) o `Clase@hash`. Con `action: "read"` debe ser numérico. | `"ref": "#12"` |
+| `field` | entero | no | — | `fields`: índice (≥ 0) del campo a abrir. | `"field": 3` |
+| `action` | `fields` \| `read` | no | `fields` | `fields` muestra los campos; `read` lee el valor grande por rangos. | `"action": "read"` |
+| `offset` | entero | no | 0 | `read`: byte inicial (0 a 2147483647). | `"offset": 4096` |
+| `len` | entero | no | 4096 | `read`: bytes por trozo (1 a 15360). Máximo efectivo: 10240 con `hex`, 15360 con `base64`, 4000 con `text` o sin `enc`. Pasarte da error de uso. | `"len": 4096` |
+| `enc` | `text` \| `hex` \| `base64` | no | `text` para `String`/`char[]`; `hex` para bytes y arreglos | `read`: cómo se presenta el trozo. | `"enc": "hex"` |
+| `out` | string | no | — | `read`: ruta de un archivo del PC donde volcar TODO el valor; no devuelve los bytes. | `"out": "dumps/payload.bin"` |
 
 ### Acciones
 
@@ -141,10 +141,10 @@ Para qué sirve: leer un valor concreto (un campo estático, un handle) y obtene
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `target` | string | sí | — | Objetivo: `Clase.campo`, `#n` o `Clase@hash` (alfabeto `#A-Za-z0-9_.$@`, hasta 500 caracteres). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `target` | string | sí | — | Objetivo: `Clase.campo`, `#n` o `Clase@hash` (alfabeto `#A-Za-z0-9_.$@`, hasta 500 caracteres). | `"target": "com.example.app.Config.BASE_URL"` |
 
 ### Ejemplos
 
@@ -180,11 +180,11 @@ Para qué sirve: listar los métodos de una clase para saber qué nombre y firma
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `class` | string | sí | — | Nombre completo de la clase. |
-| `inherited` | booleano | no | `false` | Si es `true`, incluye los métodos heredados. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `class` | string | sí | — | Nombre completo de la clase. | `"class": "com.example.app.net.ApiClient"` |
+| `inherited` | booleano | no | `false` | Si es `true`, incluye los métodos heredados. | `"inherited": true` |
 
 ### Ejemplos
 
@@ -222,19 +222,19 @@ Para qué sirve: enumerar clases **cargadas** (incluidas las ofuscadas) por su f
 
 Da **exactamente uno** de los filtros `implements`, `returns`, `assignableTo`, `declares`, `annotated`, `nameContains` o `all`; con más de uno (o ninguno) responde error de uso.
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `implements` | string | filtro | — | Interfaz con puntos (`okhttp3.Interceptor`), 1 a 200 caracteres. Resuelve también por sufijo si el shading la reubicó. |
-| `returns` | string | filtro | — | Retorno JNI de un método armable: `[B` (`byte[]`), `Ljava/lang/String;`… (1 a 64 caracteres). |
-| `assignableTo` | string | filtro | — | Clase o interfaz con puntos (`android.app.Activity`): lista las cargadas asignables a ella (subclases transitivas), sin la propia. Resuelve por sufijo. |
-| `declares` | string | filtro | — | Nombre exacto de método, sin clase ni `.` (letras, dígitos, `_`, `$`; 1 a 128). Devuelve las clases de la app que lo declaran. |
-| `annotated` | string | filtro | — | Subcadena del nombre del TIPO de anotación (`retrofit2.http.`, `SerializedName`) o `*` para cualquiera. **Exige `inApp: true`.** |
-| `nameContains` | string | filtro | — | Subcadena del nombre de clase con puntos (`Result`, `com.module.net`), 1 a 200 caracteres. |
-| `all` | booleano | filtro | `false` | Vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro (fuerza `inApp`). |
-| `inApp` | booleano | no | `false` | Limita al classloader de la app: excluye el framework, incluye código reubicado por shading. Recomendado en apps ofuscadas. |
-| `from` | entero | no | 0 | Índice desde donde paginar (0 a 1000000); usa el `scannedTo` de la respuesta anterior. |
-| `max` | entero | no | 100 | Máximo de clases por página (1 a 500). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `implements` | string | filtro | — | Interfaz con puntos (`okhttp3.Interceptor`), 1 a 200 caracteres. Resuelve también por sufijo si el shading la reubicó. | `"implements": "okhttp3.Interceptor"` |
+| `returns` | string | filtro | — | Retorno JNI de un método armable: `[B` (`byte[]`), `Ljava/lang/String;`… (1 a 64 caracteres). | `"returns": "[B"` |
+| `assignableTo` | string | filtro | — | Clase o interfaz con puntos (`android.app.Activity`): lista las cargadas asignables a ella (subclases transitivas), sin la propia. Resuelve por sufijo. | `"assignableTo": "android.app.Activity"` |
+| `declares` | string | filtro | — | Nombre exacto de método, sin clase ni `.` (letras, dígitos, `_`, `$`; 1 a 128). Devuelve las clases de la app que lo declaran. | `"declares": "sign"` |
+| `annotated` | string | filtro | — | Subcadena del nombre del TIPO de anotación (`retrofit2.http.`, `SerializedName`) o `*` para cualquiera. **Exige `inApp: true`.** | `"annotated": "retrofit2.http."` |
+| `nameContains` | string | filtro | — | Subcadena del nombre de clase con puntos (`Result`, `com.module.net`), 1 a 200 caracteres. | `"nameContains": "Result"` |
+| `all` | booleano | filtro | `false` | Vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro (fuerza `inApp`). | `"all": true` |
+| `inApp` | booleano | no | `false` | Limita al classloader de la app: excluye el framework, incluye código reubicado por shading. Recomendado en apps ofuscadas. | `"inApp": true` |
+| `from` | entero | no | 0 | Índice desde donde paginar (0 a 1000000); usa el `scannedTo` de la respuesta anterior. | `"from": 500` |
+| `max` | entero | no | 100 | Máximo de clases por página (1 a 500). | `"max": 100` |
 
 ### Los filtros, uno a uno
 
@@ -316,11 +316,11 @@ Para qué sirve: evitar que el GC recolecte un handle entre llamadas (o soltarlo
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `action` | `pin` \| `unpin` | sí | — | Fijar o soltar. |
-| `ref` | string | sí | — | Handle (`n` o `#n`); con `unpin` también `all` para soltar todos. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `action` | `pin` \| `unpin` | sí | — | Fijar o soltar. | `"action": "pin"` |
+| `ref` | string | sí | — | Handle (`n` o `#n`); con `unpin` también `all` para soltar todos. | `"ref": "#12"` |
 
 ### Ejemplos
 
@@ -355,14 +355,14 @@ Para qué sirve: cuando un packer descifra el código en memoria, busca esos arc
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `outDir` | string | sí, salvo con `list` | — | Directorio del PC (relativo, sin `..`) donde guardar `dex-<dirección>.dex`. |
-| `list` | booleano | no | `false` | Solo lista los dex hallados, sin descargarlos (no necesita `outDir`). |
-| `all` | booleano | no | `false` | Incluye regiones respaldadas por archivos del sistema/APK (`/system`, `/apex`, `*.apk`, `*.oat`…): duplicados del disco. |
-| `from` | string | no | — | Dirección inicial `0xADDR` (hasta 16 dígitos hex). |
-| `to` | string | no | — | Dirección final, exclusiva, `0xADDR`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `outDir` | string | sí, salvo con `list` | — | Directorio del PC (relativo, sin `..`) donde guardar `dex-<dirección>.dex`. | `"outDir": "dex-out"` |
+| `list` | booleano | no | `false` | Solo lista los dex hallados, sin descargarlos (no necesita `outDir`). | `"list": true` |
+| `all` | booleano | no | `false` | Incluye regiones respaldadas por archivos del sistema/APK (`/system`, `/apex`, `*.apk`, `*.oat`…): duplicados del disco. | `"all": true` |
+| `from` | string | no | — | Dirección inicial `0xADDR` (hasta 16 dígitos hex). | `"from": "0x70000000"` |
+| `to` | string | no | — | Dirección final, exclusiva, `0xADDR`. | `"to": "0x80000000"` |
 
 ### Ejemplos
 

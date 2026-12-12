@@ -26,10 +26,10 @@ Para qué sirve: lee un valor concreto (un campo estático, un objeto vivo por h
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<objetivo>` | sí | — | `Clase.campo`, `#n` (handle) o `Clase@hash`. Alfabeto `#A-Za-z0-9_.$@`, de 1 a 500 caracteres. Exactamente tres argumentos en total: cualquier otro número imprime el `usage` y sale con 2. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<objetivo>` | sí | — | `Clase.campo`, `#n` (handle) o `Clase@hash`. Alfabeto `#A-Za-z0-9_.$@`, de 1 a 500 caracteres. Exactamente tres argumentos en total: cualquier otro número imprime el `usage` y sale con 2. | `com.example.app.Config.BASE_URL` |
 
 `tools/ctl.ps1` codifica el objetivo en `%XX` (`#`, `$` y `@` no pasan crudos por el `sh` del dispositivo); `InspectorCtl` lo decodifica (`apiLine`), lo cita para el socket y **rechaza** los caracteres de control (`err el argumento 2 lleva caracteres de control`). Tú escribes el objetivo tal cual.
 
@@ -60,11 +60,11 @@ Para qué sirve: lista los métodos de una clase para saber qué nombre y firma 
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<Clase>` | sí | — | Nombre completo de la clase. Se acepta una clase de arreglo (`[I`, `[Ljava/lang/String;`) codificada en `%XX`; con este comando `ctl.ps1` **no** la codifica por ti. |
-| `--inherited` | no | desactivado | Incluye también los métodos heredados. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<Clase>` | sí | — | Nombre completo de la clase. Se acepta una clase de arreglo (`[I`, `[Ljava/lang/String;`) codificada en `%XX`; con este comando `ctl.ps1` **no** la codifica por ti. | `com.example.app.net.ApiClient` |
+| `--inherited` | no | desactivado | Incluye también los métodos heredados. | `--inherited` |
 
 ### Ejemplos
 
@@ -91,18 +91,18 @@ Para qué sirve: ejecuta un método **dentro del proceso** de la app y devuelve 
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<Clase.método>` | sí | — | Clase completa + `.` + método (alfabeto `A-Za-z0-9_.$`, hasta 200; debe contener un punto). |
-| `<args-JSON>` | no | `[]` | Arreglo JSON de argumentos: debe empezar por `[` y medir ≤ 3500 caracteres. Es el cuarto argumento y no puede empezar por `--` (si empieza, se toma como una opción y los argumentos quedan en `[]`). |
-| `--on #n\|Clase@hash` | no | — | Receptor: instancia viva sobre la que llamar un método no estático. Sin flag de receptor, el método se toma como **estático**. |
-| `--on-new` | no | desactivado | El agente crea una instancia temporal con el constructor sin argumentos (`<init>()V`) y llama el método sobre ella. No se combina con `--on`. Si la clase no tiene ese constructor o falla, status 6 (`la clase no tiene constructor sin argumentos` / `el constructor falló al crear la instancia`). |
-| `--on-main` | no | desactivado | Ejecuta en el hilo principal. |
-| `--pin` | no | desactivado | Fija el objeto devuelto (su handle sobrevive a los GC hasta `unpin` o hasta cerrar la sesión). Si no se puede fijar (tope de 256), la llamada corre igual y la respuesta trae `note`. |
-| `--observe` | no | desactivado | Dispara las capturas armadas **dentro** de la llamada (nunca breakpoints ni reglas); la respuesta suma lo observado. Arma antes con `capture`. *(El manual en `docs/` no lo lista; está en el parser.)* |
-| `--timeout s` | no | 5 | Tiempo máximo de la llamada: entero de 1 a 60. |
-| `--sig firma` | no | — | Firma JNI para elegir una sobrecarga, p. ej. `([BII)[B` (hasta 600 caracteres). Sin ella y con varias sobrecargas, el error lista las candidatas. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<Clase.método>` | sí | — | Clase completa + `.` + método (alfabeto `A-Za-z0-9_.$`, hasta 200; debe contener un punto). | `com.example.app.util.Hash.sha256Hex` |
+| `<args-JSON>` | no | `[]` | Arreglo JSON de argumentos: debe empezar por `[` y medir ≤ 3500 caracteres. Es el cuarto argumento y no puede empezar por `--` (si empieza, se toma como una opción y los argumentos quedan en `[]`). | `'["hola"]'` |
+| `--on #n\|Clase@hash` | no | — | Receptor: instancia viva sobre la que llamar un método no estático. Sin flag de receptor, el método se toma como **estático**. | `--on '#12'` |
+| `--on-new` | no | desactivado | El agente crea una instancia temporal con el constructor sin argumentos (`<init>()V`) y llama el método sobre ella. No se combina con `--on`. Si la clase no tiene ese constructor o falla, status 6 (`la clase no tiene constructor sin argumentos` / `el constructor falló al crear la instancia`). | `--on-new` |
+| `--on-main` | no | desactivado | Ejecuta en el hilo principal. | `--on-main` |
+| `--pin` | no | desactivado | Fija el objeto devuelto (su handle sobrevive a los GC hasta `unpin` o hasta cerrar la sesión). Si no se puede fijar (tope de 256), la llamada corre igual y la respuesta trae `note`. | `--pin` |
+| `--observe` | no | desactivado | Dispara las capturas armadas **dentro** de la llamada (nunca breakpoints ni reglas); la respuesta suma lo observado. Arma antes con `capture`. *(El manual en `docs/` no lo lista; está en el parser.)* | `--observe` |
+| `--timeout s` | no | 5 | Tiempo máximo de la llamada: entero de 1 a 60. | `--timeout 10` |
+| `--sig firma` | no | — | Firma JNI para elegir una sobrecarga, p. ej. `([BII)[B` (hasta 600 caracteres). Sin ella y con varias sobrecargas, el error lista las candidatas. | `--sig '([B)Ljava/lang/String;'` |
 
 Argumentos JSON:
 - Un texto `"#12"` o `"Clase@hash"` es **texto** para un parámetro String/Object. Para pasar un objeto vivo usa `{"ref":"#12"}` o `{"ref":"Clase@hash"}`.
@@ -159,22 +159,22 @@ Para qué sirve: detiene un hilo al entrar en un método (o en una línea), te d
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<Clase.método>` | sí (`set`) | — | Clase + `.` + método (`A-Za-z0-9_.$`, ≤ 200, con punto). |
-| `--sig s` | no | — | Firma JNI para desambiguar sobrecargas; en `%XX`. Sin ella y con varias sobrecargas, el método no se resuelve. |
-| `--line n` | no | entrada del método | Parar en la línea `n` (entero ≥ 1). |
-| `--once` | no | desactivado | Se dispara una sola vez. |
-| `--main` | no | desactivado | Solo en el hilo principal. |
-| `--timeout s` | no | 0 | Segundos antes de soltar el hilo solo: 0 a 600; `0` = el plazo por defecto del agente. En `wait`: 1 a 60 s, por defecto 60. |
-| `--if c` | no | — | Condición (ver más abajo); en `%XX`. |
-| `--action a` | no | — | Acción automática al disparar (ver más abajo); en `%XX` el valor. |
-| `<id>` | sí (`clear`) | — | Id del punto: 1 a 65535, o `all`. Los ids 65472 a 65535 son los pre-armados. |
-| `<parkId>` | sí | — | Id del hilo detenido (lo da `wait` o `list`). `resume` y `hold` aceptan también `all`; `frame`, `set-local` y `force-return` exigen un parkId concreto (> 0). |
-| `<n>` | sí (`frame`, `set-local`) | — | Marco (profundidad), 0 a 255. |
-| `<slot>` | sí (`set-local`) | — | Número de la variable local: 0 a 65535 (fuera de rango: `El slot debe estar entre 0 y 65535`). |
-| `<valor>` | sí (`set-local`, `force-return`) | — | Ver "Valores" al inicio de la página. |
-| `over\|into\|out` | no | continuar | Modo de paso de `resume`: por encima, entrar o salir. Sin modo, continúa normal. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<Clase.método>` | sí (`set`) | — | Clase + `.` + método (`A-Za-z0-9_.$`, ≤ 200, con punto). | `com.example.app.Auth.login` |
+| `--sig s` | no | — | Firma JNI para desambiguar sobrecargas; en `%XX`. Sin ella y con varias sobrecargas, el método no se resuelve. | `--sig %28Ljava%2Flang%2FString%3B%29Z` |
+| `--line n` | no | entrada del método | Parar en la línea `n` (entero ≥ 1). | `--line 42` |
+| `--once` | no | desactivado | Se dispara una sola vez. | `--once` |
+| `--main` | no | desactivado | Solo en el hilo principal. | `--main` |
+| `--timeout s` | no | 0 | Segundos antes de soltar el hilo solo: 0 a 600; `0` = el plazo por defecto del agente. En `wait`: 1 a 60 s, por defecto 60. | `--timeout 30` |
+| `--if c` | no | — | Condición (ver más abajo); en `%XX`. | `--if arg0%20%3D%3D%2021` |
+| `--action a` | no | — | Acción automática al disparar (ver más abajo); en `%XX` el valor. | `--action force-return:true` |
+| `<id>` | sí (`clear`) | — | Id del punto: 1 a 65535, o `all`. Los ids 65472 a 65535 son los pre-armados. | `all` |
+| `<parkId>` | sí | — | Id del hilo detenido (lo da `wait` o `list`). `resume` y `hold` aceptan también `all`; `frame`, `set-local` y `force-return` exigen un parkId concreto (> 0). | `1` |
+| `<n>` | sí (`frame`, `set-local`) | — | Marco (profundidad), 0 a 255. | `0` |
+| `<slot>` | sí (`set-local`) | — | Número de la variable local: 0 a 65535 (fuera de rango: `El slot debe estar entre 0 y 65535`). | `2` |
+| `<valor>` | sí (`set-local`, `force-return`) | — | Ver "Valores" al inicio de la página. | `99` |
+| `over\|into\|out` | no | continuar | Modo de paso de `resume`: por encima, entrar o salir. Sin modo, continúa normal. | `over` |
 
 ### Acción automática (`--action`)
 Una acción que el agente aplica **sola** cada vez que el punto se dispara, sin que tengas que correr `wait`/`frame`/`set-local`:
@@ -262,15 +262,15 @@ Para qué sirve: deja un cambio **persistente** sobre un método: que devuelva s
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<Clase.método>` | sí | — | Método afectado (`A-Za-z0-9_.$`, ≤ 200, con punto). |
-| `<n>` | sí (`arg`) | — | Índice del argumento desde 0, sin contar `this`: 0 a 254. |
-| `<valor>` | sí | — | Ver "Valores" al inicio; siempre en `%XX` si lleva comillas o `#`. |
-| `--sig s` | no | — | Firma JNI para elegir una sobrecarga; en `%XX`. |
-| `--if c` | no | — | Condición (misma gramática que en `bp`; sección "Condiciones" más arriba); en `%XX`. La regla solo se aplica si se cumple. |
-| `--once` | no | desactivado | La regla se aplica una sola vez. |
-| `<id>` | sí (`clear`) | — | Id de la regla: 1 a 65535 (lo da `list` o el `return`/`arg`, que responden `{id}`). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<Clase.método>` | sí | — | Método afectado (`A-Za-z0-9_.$`, ≤ 200, con punto). | `com.example.app.Auth.login` |
+| `<n>` | sí (`arg`) | — | Índice del argumento desde 0, sin contar `this`: 0 a 254. | `0` |
+| `<valor>` | sí | — | Ver "Valores" al inicio; siempre en `%XX` si lleva comillas o `#`. | `%22hola%22` |
+| `--sig s` | no | — | Firma JNI para elegir una sobrecarga; en `%XX`. | `--sig %28I%29Z` |
+| `--if c` | no | — | Condición (misma gramática que en `bp`; sección "Condiciones" más arriba); en `%XX`. La regla solo se aplica si se cumple. | `--if arg1%20%21%3D%20null` |
+| `--once` | no | desactivado | La regla se aplica una sola vez. | `--once` |
+| `<id>` | sí (`clear`) | — | Id de la regla: 1 a 65535 (lo da `list` o el `return`/`arg`, que responden `{id}`). | `3` |
 
 ### Ejemplos
 
@@ -313,12 +313,12 @@ Para qué sirve: consultar qué hay armado (reglas, puntos, hilos detenidos), le
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `--session id\|live` | no | sesión viva | Sesión cuyo log leer (id numérico > 0 o `live`). |
-| `--after seq` | no | 0 | Solo entradas con secuencia mayor (entero ≥ 0), para paginar. |
-| `--limit n` | no | 200 | Entradas a devolver: 1 a 1000. |
-| `on\|off` | sí (`allow`) | — | Estado del permiso. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `--session id\|live` | no | sesión viva | Sesión cuyo log leer (id numérico > 0 o `live`). | `--session live` |
+| `--after seq` | no | 0 | Solo entradas con secuencia mayor (entero ≥ 0), para paginar. | `--after 100` |
+| `--limit n` | no | 200 | Entradas a devolver: 1 a 1000. | `--limit 50` |
+| `on\|off` | sí (`allow`) | — | Estado del permiso. | `on` |
 
 ### Ejemplos
 
@@ -348,17 +348,17 @@ Para qué sirve: sirve una respuesta HTTP inventada a las peticiones que casen c
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<MÉTODO\|%2A>` | sí | — | Método HTTP en mayúsculas (`GET`, `POST`…, hasta 16 letras `A-Z`), o `%2A` (`*`) para cualquiera. |
-| `<patrón>` | sí | — | Patrón de la URL, en `%XX`. Admite `*`. Si lleva `://`, el `*` de la autoridad (host) no cruza a la ruta; un `*` final tras la autoridad (`https://*`) sí toma también la ruta. Una URL de más de 8 KiB no casa con nada. |
-| `--status n` | no | 200 | Código HTTP: 100 a 599. |
-| `--header K:%20V` | no | — | Cabecera `Nombre: valor` con el espacio codificado (la cabecera decodificada debe contener `": "`). Se repite para varias. |
-| `--body t` | no | cuerpo vacío | Cuerpo en texto, en `%XX`. |
-| `--body-file <ruta>` | no | — | Cuerpo desde un archivo **del dispositivo**: de 1 byte a 1 MiB. Excluyente con `--body`. |
-| `--once` | no | desactivado | La respuesta se sirve una sola vez. |
-| `list` | — | — | Lista las reglas de red (`netRules`). |
-| `clear <id>` | — | — | Quita la regla (id 1 a 65535). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<MÉTODO\|%2A>` | sí | — | Método HTTP en mayúsculas (`GET`, `POST`…, hasta 16 letras `A-Z`), o `%2A` (`*`) para cualquiera. | `GET` |
+| `<patrón>` | sí | — | Patrón de la URL, en `%XX`. Admite `*`. Si lleva `://`, el `*` de la autoridad (host) no cruza a la ruta; un `*` final tras la autoridad (`https://*`) sí toma también la ruta. Una URL de más de 8 KiB no casa con nada. | `example.com%2Fconfig` |
+| `--status n` | no | 200 | Código HTTP: 100 a 599. | `--status 404` |
+| `--header K:%20V` | no | — | Cabecera `Nombre: valor` con el espacio codificado (la cabecera decodificada debe contener `": "`). Se repite para varias. | `--header Content-Type:%20application%2Fjson` |
+| `--body t` | no | cuerpo vacío | Cuerpo en texto, en `%XX`. | `--body %7B%22premium%22%3Atrue%7D` |
+| `--body-file <ruta>` | no | — | Cuerpo desde un archivo **del dispositivo**: de 1 byte a 1 MiB. Excluyente con `--body`. | `--body-file /data/local/tmp/resp.json` |
+| `--once` | no | desactivado | La respuesta se sirve una sola vez. | `--once` |
+| `list` | — | — | Lista las reglas de red (`netRules`). | `list` |
+| `clear <id>` | — | — | Quita la regla (id 1 a 65535). | `clear 2` |
 
 ### Cómo viaja `--body-file`
 La línea del socket está limitada, así que `InspectorCtl` (`netRule`) abre el archivo, comprueba que existe (si no: `err no existe el archivo del cuerpo`, salida 1) y reemplaza `--body-file <ruta>` por `--body-len <bytes>`, enviando los bytes tras la línea. No escribas `--body-len` a mano: es interno (el parser sí lo acepta, pero espera los bytes después de la línea). El resto de argumentos pasa tal cual.
@@ -395,10 +395,10 @@ Para qué sirve: ejecuta un guion de pasos de intervención (reglas, puntos de p
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pid>` | sí | — | Pid del proceso con agente (entero). Debe existir en `/proc`. |
-| `--steps <archivo>` | sí | — | Archivo de pasos **en el dispositivo**. Exactamente tres argumentos tras `ivs`; otra forma imprime el `usage` (salida 2). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pid>` | sí | — | Pid del proceso con agente (entero positivo, de `modules <pkg> --procs`). Debe existir en `/proc`. | `12345` |
+| `--steps <archivo>` | sí | — | Archivo de pasos **en el dispositivo**. Exactamente tres argumentos tras `ivs`; otra forma imprime el `usage` (salida 2). | `--steps /data/local/tmp/iv.txt` |
 
 Sin otros clientes: el agente atiende a uno solo. Si la burbuja o una sesión del Inspector están conectadas, falla con `err no se pudo conectar al agente de <pid> (@inspector.<pid>)…`. Si el agente no manda HELLO en 10 s: `el agente no respondió (sin HELLO)`.
 

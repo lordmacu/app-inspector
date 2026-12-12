@@ -24,16 +24,16 @@ Para qué sirve: lee la traza de métodos de una sesión: qué método se llamó
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `session` | `"live"` o entero | no | sesión viva o última guardada | Sesión a consultar. |
-| `limit` | entero 1–2000 | no | 200 | Eventos por página. |
-| `after` | entero ≥ 0 | no | — | Devuelve solo eventos con `seq` posterior; usa el `next` de la respuesta anterior. |
-| `include` | lista de strings (máx. 8) | no | — | Prefijos de paquete/clase a incluir (alfabeto `A-Za-z0-9_.$`, hasta 200 caracteres cada uno). |
-| `sinceSeconds` | entero 0–86400 | no | — | Solo los últimos N segundos. |
-| `method` | string (1–512) | no | — | Busca métodos por texto (subcadena, sin distinguir mayúsculas) en `clase.método`, real u ofuscado. La respuesta añade `methods:[{method,sig}]` y las filas llevan `sig`. |
-| `regex` | boolean | no | `false` | Si es `true`, `method` es una expresión regular (sin anclar: pon `^`/`$`). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `session` | `"live"` o entero | no | sesión viva o última guardada | Sesión a consultar: entero ≥ 1 (id de `inspector_sessions`), ese mismo número como texto, o `"live"`. | `"session": "live"` |
+| `limit` | entero 1–2000 | no | 200 | Eventos por página. | `"limit": 500` |
+| `after` | entero ≥ 0 | no | — | Devuelve solo eventos con `seq` posterior (entero 0–2147483647); usa el `next` de la respuesta anterior. | `"after": 1840` |
+| `include` | lista de strings (máx. 8) | no | — | Prefijos de paquete/clase a incluir (alfabeto `A-Za-z0-9_.$`, hasta 200 caracteres cada uno). | `"include": ["com.example.app."]` |
+| `sinceSeconds` | entero 0–86400 | no | — | Solo los últimos N segundos. | `"sinceSeconds": 30` |
+| `method` | string (1–512) | no | — | Busca métodos por texto (subcadena, sin distinguir mayúsculas) en `clase.método`, real u ofuscado. La respuesta añade `methods:[{method,sig}]` y las filas llevan `sig`. | `"method": "ApiClient.sign"` |
+| `regex` | boolean | no | `false` | Si es `true`, `method` es una expresión regular (sin anclar: pon `^`/`$`). | `"regex": true` |
 
 ### Ejemplos
 
@@ -81,12 +81,12 @@ Para qué sirve: enciende o apaga la traza de una sesión viva y fija filtros po
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `on` | boolean | no | — | `true` enciende la traza (METHOD_ENTRY), `false` la apaga; ausente no toca el on/off. |
-| `include` | lista de strings (máx. 32) | no | — | Prefijos de clase a INCLUIR, p. ej. `com.example.app.`. |
-| `exclude` | lista de strings (máx. 32) | no | — | Prefijos de clase a EXCLUIR, p. ej. `io.reactivex.`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `on` | boolean | no | — | `true` enciende la traza (METHOD_ENTRY), `false` la apaga; ausente no toca el on/off. | `"on": true` |
+| `include` | lista de strings (máx. 32) | no | — | Prefijos de clase a INCLUIR, p. ej. `com.example.app.`. | `"include": ["com.example.app."]` |
+| `exclude` | lista de strings (máx. 32) | no | — | Prefijos de clase a EXCLUIR, p. ej. `io.reactivex.`. | `"exclude": ["io.reactivex."]` |
 
 Hay que pasar al menos uno de `on`, `include` o `exclude`.
 
@@ -122,11 +122,11 @@ Para qué sirve: da un feed sin repetidos de los métodos distintos ejecutados e
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `after` | entero ≥ 0 | no | 0 (desde el principio) | Cursor: el `next` de la llamada anterior. |
-| `limit` | entero 1–500 | no | — | Máximo de métodos por llamada. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `after` | entero ≥ 0 | no | 0 (desde el principio) | Cursor: entero 0–9007199254740991, el `next` de la llamada anterior; 0 o ausente = desde el principio. | `"after": 4120` |
+| `limit` | entero 1–500 | no | — | Entero 1–500; máximo de métodos por llamada (sin valor propio: lo fija el servidor). | `"limit": 100` |
 
 ### Ejemplos
 
@@ -163,13 +163,13 @@ Para qué sirve: lista eventos de sistema (red, UI, logs, SQL, prefs, excepcione
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `session` | `"live"` o entero | no | sesión viva o última guardada | Sesión a consultar. |
-| `category` | string | no | todas | Categoría a filtrar, p. ej. `net`. |
-| `limit` | entero 1–2000 | no | 200 | Eventos por página. |
-| `after` | entero ≥ 0 | no | — | Eventos con `seq` posterior; usa el `next` anterior. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `session` | `"live"` o entero | no | sesión viva o última guardada | Sesión a consultar: entero ≥ 1 (id de `inspector_sessions`), ese mismo número como texto, o `"live"`. | `"session": "live"` |
+| `category` | string | no | todas | Categoría a filtrar: token de hasta 40 caracteres (`A-Za-z0-9_.-`), p. ej. `net`. Ver la tabla de categorías. | `"category": "net"` |
+| `limit` | entero 1–2000 | no | 200 | Entero 1–2000; eventos por página (200 si se omite). | `"limit": 100` |
+| `after` | entero ≥ 0 | no | — | Eventos con `seq` posterior (entero 0–2147483647); usa el `next` anterior. | `"after": 932` |
 
 ### Categorías
 
@@ -231,13 +231,13 @@ Para qué sirve: busca un texto (un token, una clave, un id) y dice de dónde sa
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `text` | string (1–128) | sí | — | Texto a buscar. |
-| `session` | `"live"` o entero | no | sesión viva o última guardada | Sesión a consultar. |
-| `where` | `all`, `trace`, `heap`, `captures`, `state` | no | `all` | Limita la búsqueda a una parte. |
-| `after` | entero ≥ 0 | no | — | Si `heap` vino `truncated` con `scannedTo`, repite con `after` = `scannedTo` para seguir el recorrido del heap. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `text` | string (1–128) | sí | — | Texto a buscar. | `"text": "eyJhbGciOi"` |
+| `session` | `"live"` o entero | no | sesión viva o última guardada | Sesión a consultar: entero ≥ 1 (id de `inspector_sessions`), ese mismo número como texto, o `"live"`. | `"session": 12` |
+| `where` | `all`, `trace`, `heap`, `captures`, `state` | no | `all` | Limita la búsqueda a una parte. | `"where": "heap"` |
+| `after` | entero ≥ 0 | no | — | Entero 0–2147483647. Si `heap` vino `truncated` con `scannedTo`, repite con `after` = `scannedTo` para seguir el recorrido del heap. Solo afecta a la parte `heap`. | `"after": 120000` |
 
 ### Ejemplos
 
@@ -277,28 +277,28 @@ Para qué sirve: vigila el estado de la app mientras corre: qué valor tiene un 
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `action` | enum | sí | — | `current`, `list`, `watch`, `unwatch`, `frameworks`, `owner`, `history`, `search`, `watch-native`, `from-view`, `value`. |
-| `session` | `"live"` o entero | no | sesión viva o última guardada | Sesión (`current`, `history`, `search`, `value`). |
-| `target` | string (1–300) | según acción | — | `watch`: `Clase.campo`, `Clase.*` o `Clase.método@return`. `unwatch`/`history`: id de la vigilancia (el de `list`/`current`). `watch-native`: `módulo+0xOFF` o `0xDIRECCIÓN`. |
-| `initial` | boolean | no | — | `watch`: emite además el valor actual de las instancias existentes. |
-| `full` | boolean | no | — | `watch`: ese campo emite el valor completo (hasta 64 KiB, no 4096); léelo con `value`. |
-| `sig` | string (1–300) | no | — | `watch` de `Clase.método@return`: firma JNI para desambiguar sobrecargas, p. ej. `(I)Ljava/lang/String;`. |
-| `on` | boolean | según acción | — | `frameworks`: `true` activa los contenedores estándar, `false` los apaga. |
-| `obj` | entero > 0 | según acción | — | `owner`: número del objeto. `history`: filtra por objeto. |
-| `after` | entero ≥ 0 | no | — | `history`: el `next` anterior. `search`: el `scannedTo` si `truncated`. |
-| `limit` | entero 1–4000 | no | — | `history`: 1–2000. `search`: 1–500. `value`: bytes por trozo 1–4000 (por defecto 4000). |
-| `text` | string (1–128) | según acción | — | `search`: texto a buscar. |
-| `ci` | boolean | no | — | `search`: no distingue mayúsculas. |
-| `seq` | entero > 0 | según acción | — | `value`: `seq` del evento cuyo valor completo se lee. |
-| `offset` | entero ≥ 0 | no | 0 | `value`: byte inicial del trozo. |
-| `len` | entero 1–4096 | según acción | — | `watch-native`: bytes a vigilar (con `hw`, solo 1, 2, 4 u 8 alineados). |
-| `hw` | boolean | no | — | `watch-native`: watchpoint de hardware, con escritor; excluyente con `poll`. |
-| `poll` | entero 20–60000 | no | 100 | `watch-native`: sondeo cada N ms. |
-| `class` | string (1–300) | no | `androidx.recyclerview.widget.RecyclerView` | `from-view`: clase de la vista. Sin punto se entiende `androidx.recyclerview.widget.<clase>`. |
-| `watch` | boolean | no | — | `from-view`: `true` vigila de inmediato los candidatos. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `action` | enum | sí | — | Acción a ejecutar; valores permitidos: `current`, `list`, `watch`, `unwatch`, `frameworks`, `owner`, `history`, `search`, `watch-native`, `from-view`, `value`. | `"action": "history"` |
+| `session` | `"live"` o entero | no | sesión viva o última guardada | Solo `current`, `history`, `search` y `value`. Entero ≥ 1, ese número como texto o `"live"`. | `"session": 12` |
+| `target` | string (1–300) | según acción | — | Texto 1–300. `watch`: `Clase.campo`, `Clase.*` o `Clase.método@return`. `unwatch` e `history`: id de la vigilancia (el de `list`/`current`). `watch-native`: `módulo+0xOFF` o `0xDIRECCIÓN`. | `"target": "com.example.app.Session.token"` |
+| `initial` | boolean | no | — | Solo `watch`: emite además el valor actual de las instancias existentes. | `"initial": true` |
+| `full` | boolean | no | — | Solo `watch`: ese campo emite el valor completo (hasta 64 KiB, no 4096); léelo con `value`. | `"full": true` |
+| `sig` | string (1–300) | no | — | Solo `watch` de `Clase.método@return`: firma JNI (texto 1–300) para desambiguar sobrecargas, p. ej. `(I)Ljava/lang/String;`. | `"sig": "(I)Ljava/lang/String;"` |
+| `on` | boolean | según acción | — | Solo `frameworks` (obligatorio ahí): `true` activa los contenedores estándar, `false` los apaga. | `"on": true` |
+| `obj` | entero > 0 | según acción | — | Entero ≥ 1. `owner` (obligatorio): número del objeto. `history`: filtra por objeto. | `"obj": 123` |
+| `after` | entero ≥ 0 | no | — | Entero 0–2147483647. `history`: el `next` anterior. `search`: el `scannedTo` si `truncated`. | `"after": 0` |
+| `limit` | entero 1–4000 | no | — | Entero 1–4000 según la acción. `history`: 1–2000. `search`: 1–500. `value`: bytes por trozo 1–4000 (4000 por defecto). Sin efecto en las demás acciones. | `"limit": 200` |
+| `text` | string (1–128) | según acción | — | Solo `search` (obligatorio): texto a buscar, 1–128 caracteres. | `"text": "eyJhbGciOi"` |
+| `ci` | boolean | no | — | Solo `search`: no distingue mayúsculas. | `"ci": true` |
+| `seq` | entero > 0 | según acción | — | Solo `value` (obligatorio): `seq` (entero 1–2147483647) del evento cuyo valor completo se lee. | `"seq": 1523` |
+| `offset` | entero ≥ 0 | no | 0 | Solo `value`: byte inicial del trozo (entero 0–2147483647; por defecto 0). | `"offset": 4000` |
+| `len` | entero 1–4096 | según acción | — | Solo `watch-native` (obligatorio ahí): bytes a vigilar, entero 1–4096 (con `hw`, solo 1, 2, 4 u 8 alineados). | `"len": 4` |
+| `hw` | boolean | no | — | Solo `watch-native`: watchpoint de hardware, con escritor; excluyente con `poll`. | `"hw": true` |
+| `poll` | entero 20–60000 | no | 100 | Solo `watch-native`: sondeo cada N ms, entero 20–60000 (100 por defecto); excluyente con `hw`. | `"poll": 100` |
+| `class` | string (1–300) | no | `androidx.recyclerview.widget.RecyclerView` | Solo `from-view`: clase de la vista (texto 1–300). Sin punto se entiende `androidx.recyclerview.widget.<clase>`. Por defecto `androidx.recyclerview.widget.RecyclerView`. | `"class": "androidx.recyclerview.widget.RecyclerView"` |
+| `watch` | boolean | no | — | Solo `from-view`: `true` vigila de inmediato los candidatos (no disponible en `--read-only`). | `"watch": true` |
 
 ### Acciones
 

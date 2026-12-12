@@ -28,10 +28,10 @@ Para qué sirve: es el primer gesto cuando no sabes por dónde empezar. Sin argu
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `topic` | string | no | — (sin él, el índice) | Tema de la ayuda. |
-| `section` | string (1–100 car.) | no | — | Solo esa sección `## ` del tema: su número inicial (`"0"` casa `## 0. Receta…`) o el principio de su título. Un tema largo sin `section` trae `sections` (los títulos) y el comienzo. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `topic` | string | no | — (sin él, el índice) | Tema de la ayuda: uno de los temas de abajo (texto libre; uno desconocido da error con la lista). | `"topic": "permisos"` |
+| `section` | string (1–100 car.) | no | — | Solo esa sección `## ` del tema: su número inicial (`"0"` casa `## 0. Receta…`) o el principio de su título. Un tema largo sin `section` trae `sections` (los títulos) y el comienzo. | `"section": "0"` |
 
 Temas disponibles: `flujo`, `permisos`, `limites`, `herramientas`, `estado`, `red`, `memoria`, `api`, `intervenir`, `tls-nativo`, `hooks-nativos`, `memoria-nativa`, `estado-en-vivo`, `panel`, `memcap`. Un tema desconocido da error con la lista de temas.
 
@@ -77,10 +77,10 @@ Para qué sirve: ver qué dispositivos adb hay conectados, cambiar de uno a otro
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `action` | `list` \| `use` \| `prepare` | sí | — | Qué hacer (ver acciones). |
-| `serial` | string (`^[A-Za-z0-9._:-]{1,64}$`) | solo con `use` | — | Serial de adb, tal como sale de `list`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `action` | `list` \| `use` \| `prepare` | sí | — | Qué hacer (ver acciones). | `"action": "use"` |
+| `serial` | string (`^[A-Za-z0-9._:-]{1,64}$`) | solo con `use` | — | Serial de adb, tal como sale de `list`. | `"serial": "emulator-5554"` |
 
 ### Acciones
 
@@ -169,11 +169,11 @@ Cada app tiene tres puertas, todas apagadas por defecto:
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `permission` | `call` \| `intervene` | sí | — | Puerta a cambiar: `call` = «Permitir llamar», `intervene` = «Permitir intervenir». |
-| `on` | boolean | sí | — | `true` enciende, `false` apaga. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `permission` | `call` \| `intervene` | sí | — | Puerta a cambiar: `call` = «Permitir llamar», `intervene` = «Permitir intervenir». | `"permission": "call"` |
+| `on` | boolean | sí | — | `true` enciende, `false` apaga. | `"on": true` |
 
 ### Ejemplos
 
@@ -218,18 +218,18 @@ Para qué sirve: cierra y vuelve a abrir la app para que arranque bajo el agente
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `trace` | boolean | no | — | Arranca con la traza de métodos activada. |
-| `wait` | boolean | no | `false` (con `captures`/`preset`: `true`) | Espera a que la app quede grabando (sesión viva nueva) antes de responder. |
-| `waitSeconds` | integer 1–120 | no | 30 (máx. 120) | Plazo de `wait` en segundos. Si no queda grabando a tiempo, da error. |
-| `main` | boolean | no | `false` | Incluye el hilo principal (UI) en la traza; por defecto no, para no saturar la app. |
-| `nativeTls` | boolean | no | `false` | Captura TLS nativo/BoringSSL (Cronet) de la app; por defecto no, usa inline-hook. |
-| `late` | boolean | no | `false` (automático si se detecta un packer) | Se adjunta a la app ya abierta y asentada, sin relanzarla. |
-| `captures` | array de 1–16 objetos | no | — | Arma estas capturas antes de relanzar, para capturar el arranque. Cada objeto: `method` (string 3–200, obligatorio), `sig` (string 1–128), `depth` (entero 1–8), `this` (boolean), `args` (boolean), `ret` (boolean), `rate` (entero 1–1000). Mismos campos que `inspector_capture set`. |
-| `preset` | `crypto` | no | — | Arma de un tiro toda la cripto Java (`Cipher`/`Mac`/`MessageDigest`/`Signature`: init + update + doFinal/digest/sign/verify, `depth` 2). |
-| `resetCaptures` | boolean | no | `false` | Con `captures`: vacía antes todas las capturas guardadas (también las de predicado). Solo capturas armadas: nunca borra datos de la app. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `trace` | boolean | no | — (omitido = sin traza) | Arranca con la traza de métodos activada. | `"trace": true` |
+| `wait` | boolean | no | `false` (con `captures`/`preset`: `true`) | Espera a que la app quede grabando (sesión viva nueva) antes de responder. | `"wait": true` |
+| `waitSeconds` | integer 1–120 | no | 30 (máx. 120) | Plazo de `wait` en segundos. Si no queda grabando a tiempo, da error. | `"waitSeconds": 60` |
+| `main` | boolean | no | `false` | Incluye el hilo principal (UI) en la traza; por defecto no, para no saturar la app. | `"main": true` |
+| `nativeTls` | boolean | no | `false` | Captura TLS nativo/BoringSSL (Cronet) de la app; por defecto no, usa inline-hook. | `"nativeTls": true` |
+| `late` | boolean | no | `false` (automático si se detecta un packer) | Se adjunta a la app ya abierta y asentada, sin relanzarla. | `"late": true` |
+| `captures` | array de 1–16 objetos | no | — | Arma estas capturas antes de relanzar, para capturar el arranque. Cada objeto: `method` (string 3–200, obligatorio), `sig` (string 1–128), `depth` (entero 1–8), `this` (boolean), `args` (boolean), `ret` (boolean), `rate` (entero 1–1000). Mismos campos que `inspector_capture set`. | `"captures": [{"method": "com.example.app.net.ApiClient.sign", "depth": 2}]` |
+| `preset` | `crypto` | no | — | Arma de un tiro toda la cripto Java (`Cipher`/`Mac`/`MessageDigest`/`Signature`: init + update + doFinal/digest/sign/verify, `depth` 2). | `"preset": "crypto"` |
+| `resetCaptures` | boolean | no | `false` | Con `captures`: vacía antes todas las capturas guardadas (también las de predicado). Solo capturas armadas: nunca borra datos de la app. | `"resetCaptures": true` |
 
 ### Modos
 
@@ -303,16 +303,16 @@ Para qué sirve: arrancar un análisis de punta a punta. Relanza la app con traz
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | uno de `pkg` o `apkPath` | — | Paquete de la app. Si se da con `apkPath` debe coincidir con el del APK. |
-| `apkPath` | string (mín. 1) | uno de `pkg` o `apkPath` | — | Ruta local al APK. Si se pasa, instala si falta y habilita antes de lanzar (requiere root; reintenta el launch si la allowlist se pisa). |
-| `reinstall` | boolean | no | `false` | Con `apkPath`: reinstala (`install -r`) aunque ya esté instalado; por defecto usa el que está. |
-| `main` | boolean | no | `false` | Traza también el hilo principal (UI). |
-| `nativeTls` | boolean | no | `false` | Captura TLS nativo/BoringSSL (Cronet) desde el arranque. |
-| `trace` | boolean | no | `true` | Arranca con la traza activada. |
-| `wait` | boolean | no | `true` | Espera a que la app quede grabando. |
-| `waitSeconds` | integer 1–120 | no | 30 (máx. 120) | Plazo de `wait` en segundos. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | uno de `pkg` o `apkPath` | — | Paquete de la app. Si se da con `apkPath` debe coincidir con el del APK. | `"pkg": "com.example.app"` |
+| `apkPath` | string (mín. 1) | uno de `pkg` o `apkPath` | — | Ruta local al APK. Si se pasa, instala si falta y habilita antes de lanzar (requiere root; reintenta el launch si la allowlist se pisa). | `"apkPath": "./app-release.apk"` |
+| `reinstall` | boolean | no | `false` | Con `apkPath`: reinstala (`install -r`) aunque ya esté instalado; por defecto usa el que está. | `"reinstall": true` |
+| `main` | boolean | no | `false` | Traza también el hilo principal (UI). | `"main": true` |
+| `nativeTls` | boolean | no | `false` | Captura TLS nativo/BoringSSL (Cronet) desde el arranque. | `"nativeTls": true` |
+| `trace` | boolean | no | `true` | Arranca con la traza activada. | `"trace": true` |
+| `wait` | boolean | no | `true` | Espera a que la app quede grabando. | `"wait": true` |
+| `waitSeconds` | integer 1–120 | no | 30 (máx. 120) | Plazo de `wait` en segundos. | `"waitSeconds": 60` |
 
 ### Ejemplos
 
@@ -358,10 +358,10 @@ Para qué sirve: recuperar una sesión que se cayó cuando la app sigue viva, si
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `pid` | integer > 0 | sí | — | `pid` de la app ya inyectada (de `inspector_sessions` o `inspector_apps`). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `pid` | integer > 0 | sí | — | `pid` de la app ya inyectada (de `inspector_sessions` o `inspector_apps`). | `"pid": 12345` |
 
 ### Ejemplos
 
@@ -391,9 +391,9 @@ Para qué sirve: listar las sesiones de captura de una app (la viva y las guarda
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
 
 ### Ejemplos
 
@@ -423,10 +423,10 @@ Para qué sirve: tener de un vistazo qué pasó en una sesión: hilos, red y exc
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `session` | `"live"` o id entero > 0 (número o cadena numérica) | no | `"live"` | Sesión a resumir: la viva o la última guardada si no se da. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `session` | `"live"` o id entero > 0 (número o cadena numérica) | no | `"live"` | Sesión a resumir: la viva o la última guardada si no se da. | `"session": 3` |
 
 ### Ejemplos
 
@@ -461,10 +461,10 @@ Para qué sirve: abrir (o consultar) el panel web de App Inspector, una página 
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `action` | `open` \| `status` | sí | — | `open` abre el panel (idempotente); `status` solo consulta. |
-| `port` | integer 0–65535 | no | un puerto libre | Puerto para `open`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `action` | `open` \| `status` | sí | — | `open` abre el panel (idempotente); `status` solo consulta. | `"action": "open"` |
+| `port` | integer 0–65535 | no | un puerto libre | Puerto para `open`. | `"port": 8765` |
 
 ### Ejemplos
 
@@ -508,11 +508,11 @@ Para qué sirve: subir el `mapping.txt` de R8/ProGuard de una app al Inspector p
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `path` | string | sí | — | Ruta del `mapping.txt` en el PC. Debe ser un archivo de 1 byte a 200 MiB. |
-| `version` | string | no | `versionName` instalada (la de `inspector_apps`) | `versionName` a la que pertenece el mapping, de 1 a 64 caracteres. Si no se da y no se puede leer la instalada, da error pidiéndola. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `path` | string | sí | — | Ruta del `mapping.txt` en el PC. Debe ser un archivo de 1 byte a 200 MiB. | `"path": "mapping.txt"` |
+| `version` | string | no | `versionName` instalada (la de `inspector_apps`) | `versionName` a la que pertenece el mapping, de 1 a 64 caracteres. Si no se da y no se puede leer la instalada, da error pidiéndola. | `"version": "2.3.1"` |
 
 ### Ejemplos
 
@@ -550,9 +550,9 @@ Para qué sirve: dejar la app limpia al terminar (o ante cualquier duda). Quita 
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
 
 ### Ejemplos
 

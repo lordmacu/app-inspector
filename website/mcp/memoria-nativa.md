@@ -30,15 +30,15 @@ Para qué sirve: lista los `.so` cargados en el proceso con su base y tamaño, p
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `pid` | entero 1..4194304 | no | — | Pid de otro proceso de la app; se lee vía root sin agente ni sesión. Excluyente con `procs`. |
-| `procs` | booleano | no | — | Lista los procesos de la app (`{pid, ppid, name, main}`) en vez de módulos. |
-| `regions` | booleano | no | — | Con `pid`: lista las regiones de memoria `{address, size, perms, label}` (incluye heap anónimo). Exige `pid`; excluyente con `procs`. |
-| `all` | booleano | no | — | Con `regions`: incluye todas las regiones, no solo las escribibles. |
-| `from` | string `0xADDR` | no | — | Con `regions`: dirección inicial; reanuda con el `nextFrom` de la respuesta. |
-| `to` | string `0xADDR` | no | — | Con `regions`: dirección final (exclusiva). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `pid` | entero 1..4194304 | no | — | Pid de otro proceso de la app; se lee vía root sin agente ni sesión. Excluyente con `procs`. | `"pid": 12345` |
+| `procs` | booleano | no | — | Lista los procesos de la app (`{pid, ppid, name, main}`) en vez de módulos. | `"procs": true` |
+| `regions` | booleano | no | — | Con `pid`: lista las regiones de memoria `{address, size, perms, label}` (incluye heap anónimo). Exige `pid`; excluyente con `procs`. | `"regions": true` |
+| `all` | booleano | no | — | Con `regions`: incluye todas las regiones, no solo las escribibles. | `"all": true` |
+| `from` | string `0xADDR` | no | — | Con `regions`: dirección inicial; reanuda con el `nextFrom` de la respuesta. | `"from": "0x7a00000000"` |
+| `to` | string `0xADDR` | no | — | Con `regions`: dirección final (exclusiva). | `"to": "0x7b00000000"` |
 
 ### Ejemplos
 
@@ -85,14 +85,14 @@ Para qué sirve: lees bytes crudos de la memoria nativa para ver una estructura,
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `length` | entero 1..4096 | sí | — | Bytes a leer. Hex y ascii deben caber en la respuesta de 24 KB. |
-| `address` | string `0xADDR` | no* | — | Dirección absoluta. Excluyente con `module`/`offset`. |
-| `module` | string | no* | — | Nombre del módulo (`libfoo.so`) o ruta parcial con `/` para desambiguar. Va junto con `offset`. |
-| `offset` | string `0xOFF` | no* | — | Offset hex dentro del módulo. |
-| `pid` | entero 1..4194304 | no | — | Lee otro proceso de la app vía root, sin agente ni sesión. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `length` | entero 1..4096 | sí | — | Bytes a leer. Hex y ascii deben caber en la respuesta de 24 KB. | `"length": 64` |
+| `address` | string `0xADDR` | no* | — | Dirección absoluta. Excluyente con `module`/`offset`. | `"address": "0x7f12345000"` |
+| `module` | string | no* | — | Nombre del módulo (`libfoo.so`) o ruta parcial con `/` para desambiguar. Va junto con `offset`. | `"module": "libfoo.so"` |
+| `offset` | string `0xOFF` | no* | — | Offset hex dentro del módulo. | `"offset": "0x1a2c"` |
+| `pid` | entero 1..4194304 | no | — | Lee otro proceso de la app vía root, sin agente ni sesión. | `"pid": 12345` |
 
 \* Indica `address`, **o bien** `module` y `offset`. Cualquier otra combinación da error de uso.
 
@@ -131,17 +131,17 @@ Para qué sirve: busca un patrón (hex o texto) en las regiones legibles de la m
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `pattern` | string (1..600 caracteres) | sí | — | Hex (con o sin `0x`) o, con `text:true`, texto. |
-| `text` | booleano | no | — | El patrón es texto UTF-8 (máx. 128 caracteres). |
-| `module` | string | no | — | Acota al `.so` indicado (mucho más rápido). Acepta ruta parcial con `/`. |
-| `max` | entero 1..200 | no | 100 en el CLI (ver notas) | Máximo de coincidencias. |
-| `from` | string `0xADDR` | no | — | Escanea solo `[from, to)`. |
-| `to` | string `0xADDR` | no | — | Dirección final (exclusiva). |
-| `after` | string `0xADDR` | no | — | Reanuda: pasa el `scannedTo` de la respuesta anterior. |
-| `pid` | entero 1..4194304 | no | — | Busca en otro proceso de la app vía root, sin agente ni sesión. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `pattern` | string (1..600 caracteres) | sí | — | Hex (con o sin `0x`) o, con `text:true`, texto. | `"pattern": "deadbeef"` |
+| `text` | booleano | no | — | El patrón es texto UTF-8 (máx. 128 caracteres). | `"text": true` |
+| `module` | string | no | — | Acota al `.so` indicado (mucho más rápido). Acepta ruta parcial con `/`. | `"module": "libfoo.so"` |
+| `max` | entero 1..200 | no | 100 en el CLI (ver notas) | Máximo de coincidencias. | `"max": 50` |
+| `from` | string `0xADDR` | no | — | Escanea solo `[from, to)`. | `"from": "0x7a00000000"` |
+| `to` | string `0xADDR` | no | — | Dirección final (exclusiva). | `"to": "0x7b00000000"` |
+| `after` | string `0xADDR` | no | — | Reanuda: pasa el `scannedTo` de la respuesta anterior. | `"after": "0x7a40000000"` |
+| `pid` | entero 1..4194304 | no | — | Busca en otro proceso de la app vía root, sin agente ni sesión. | `"pid": 12345` |
 
 ### Ejemplos
 
@@ -186,15 +186,15 @@ Para qué sirve: encuentra dónde está la criptografía de una librería (inclu
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `module` | string | no | — | `.so` al que acotar (recomendado; sin él escanea toda la memoria). |
-| `pid` | entero 1..4194304 | no | — | Otro proceso de la app, vía root. **Obligatorio con `watch`.** |
-| `max` | entero 1..50 | no | 4 | Máximo de coincidencias por patrón. |
-| `watch` | booleano | no | — | Tras localizar, arma un watchpoint `rw`+follow sobre la primera tabla hallada. Necesita `pid`. |
-| `count` | entero 1..64 | no | 8 | Con `watch`: accesos a juntar. |
-| `timeoutMs` | entero 1..600000 | no | 60000 | Con `watch`: espera máxima en ms. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `module` | string | no | — | `.so` al que acotar (recomendado; sin él escanea toda la memoria). | `"module": "libfoo.so"` |
+| `pid` | entero 1..4194304 | no | — | Otro proceso de la app, vía root. **Obligatorio con `watch`.** | `"pid": 12345` |
+| `max` | entero 1..50 | no | 4 | Máximo de coincidencias por patrón. | `"max": 4` |
+| `watch` | booleano | no | — | Tras localizar, arma un watchpoint `rw`+follow sobre la primera tabla hallada. Necesita `pid`. | `"watch": true` |
+| `count` | entero 1..64 | no | 8 | Con `watch`: accesos a juntar. | `"count": 8` |
+| `timeoutMs` | entero 1..600000 | no | 60000 | Con `watch`: espera máxima en ms. | `"timeoutMs": 60000` |
 
 ### Ejemplos
 
@@ -233,13 +233,13 @@ Para qué sirve: baja de una sola vez una región grande (un `.so` mapeado, el s
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `pid` | entero 1..4194304 | sí | — | Pid del proceso (`inspector_modules` con `procs:true` lo lista). |
-| `address` | string `0xADDR` | sí | — | Dirección absoluta de inicio (base del módulo + offset). |
-| `length` | entero 1..536870912 | sí | — | Bytes a volcar. |
-| `out` | string | sí | — | Archivo `.bin` del PC, ruta relativa al directorio actual. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `pid` | entero 1..4194304 | sí | — | Pid del proceso (`inspector_modules` con `procs:true` lo lista). | `"pid": 12345` |
+| `address` | string `0xADDR` | sí | — | Dirección absoluta de inicio (base del módulo + offset). | `"address": "0x721c78c000"` |
+| `length` | entero 1..536870912 | sí | — | Bytes a volcar. | `"length": 411784` |
+| `out` | string | sí | — | Archivo `.bin` del PC, ruta relativa al directorio actual. | `"out": "libfoo.bin"` |
 
 ### Ejemplos
 

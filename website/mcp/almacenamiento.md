@@ -22,10 +22,10 @@ Para qué sirve: ver las preferencias que guarda la app (`shared_prefs/`), ya pa
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `name` | string | no | — | Archivo de `shared_prefs`, con o sin `.xml`. Solo letras, dígitos, `_`, `.` y `-` (1–200). Sin él, lista los archivos. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `name` | string | no | — | Archivo de `shared_prefs`, con o sin `.xml`. Solo letras, dígitos, `_`, `.` y `-` (1–200). Sin él, lista los archivos. | `"name": "main_prefs"` |
 
 ### Ejemplos
 
@@ -62,13 +62,13 @@ Para qué sirve: leer bytes de cualquier archivo dentro del data dir de la app (
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `path` | string (1–300) | sí | — | Ruta relativa al data dir, p. ej. `files/config.json`. |
-| `offset` | entero ≥ 0 | no | 0 | Byte desde el que leer. |
-| `len` | entero 1–15360 | no | 4096 | Bytes a leer. Máximo real según `enc`: 10240 con `hex`, 15360 con `base64`, 4000 con `text`. |
-| `enc` | string | no | `text` | `text` (UTF-8), `hex` o `base64`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `path` | string (1–300) | sí | — | Ruta relativa al data dir, p. ej. `files/config.json`. | `"path": "files/config.json"` |
+| `offset` | entero ≥ 0 | no | 0 | Byte desde el que leer. | `"offset": 4096` |
+| `len` | entero 1–15360 | no | 4096 | Bytes a leer. Máximo real según `enc`: 10240 con `hex`, 15360 con `base64`, 4000 con `text`. | `"len": 64` |
+| `enc` | string | no | `text` | `text` (UTF-8), `hex` o `base64`. | `"enc": "hex"` |
 
 ### Ejemplos
 
@@ -104,12 +104,12 @@ Para qué sirve: correr SQL de solo lectura sobre una base de la app (por ejempl
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `db` | string (1–300) | sí | — | Ruta relativa al data dir, p. ej. `databases/app.db`. |
-| `query` | string (1–1000) | sí | — | SQL de solo lectura (hasta 1000 caracteres). |
-| `maxRows` | entero 1–1000 | no | 100 | Máximo de filas a devolver. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `db` | string (1–300) | sí | — | Ruta relativa al data dir, p. ej. `databases/app.db`. | `"db": "databases/app.db"` |
+| `query` | string (1–1000) | sí | — | SQL de solo lectura (hasta 1000 caracteres). | `"query": "SELECT * FROM users LIMIT 20"` |
+| `maxRows` | entero 1–1000 | no | 100 | Máximo de filas a devolver. | `"maxRows": 20` |
 
 ### Ejemplos
 

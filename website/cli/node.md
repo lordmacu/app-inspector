@@ -12,12 +12,12 @@ node tools/inspector-cli/bin/inspector.js [--serial s] [--human] [--no-verify-pe
 
 Van **antes** del comando (el comando es la primera palabra que no empieza por `--`). `--serial`, `--human` y `--no-verify-peer` también se aceptan después del comando, salvo con `raw`, donde todo lo que sigue se manda tal cual.
 
-| Opción | Por defecto | Descripción |
-|---|---|---|
-| `--serial s` | autodetección | Serial de `adb` del dispositivo. Falta el valor: error de uso (2). |
-| `--human` | apagado | Salida en texto con sangría (`clave: valor`) en vez de JSON. Los errores salen como `error: <mensaje>`. |
-| `--no-verify-peer` | apagado | Omite la comprobación de que el socket `inspector.app` pertenece al Inspector (uid). Por defecto se verifica antes del primer pedido real. |
-| `--` | — | Fin de opciones: lo que sigue son posicionales aunque empiece por `--` (p. ej. un texto de `find-value`). |
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `--serial s` | autodetección | Serial de `adb` del dispositivo. Falta el valor: error de uso (2). | `--serial 0123456789ABCDEF` |
+| `--human` | apagado | Salida en texto con sangría (`clave: valor`) en vez de JSON. Los errores salen como `error: <mensaje>`. | `--human` |
+| `--no-verify-peer` | apagado | Omite la comprobación de que el socket `inspector.app` pertenece al Inspector (uid). Por defecto se verifica antes del primer pedido real. | `--no-verify-peer` |
+| `--` | — | Fin de opciones: lo que sigue son posicionales aunque empiece por `--` (p. ej. un texto de `find-value`). | `find-value com.example.app -- "--token"` |
 
 **Cómo elige dispositivo.** `--serial`; si no, la variable `ANDROID_SERIAL`; si no, el único dispositivo en estado `device` de `adb devices`. Sin dispositivos: error 3. Con varios: error 2 que los nombra (elige uno con `--serial` o `ANDROID_SERIAL`). Para localizar `adb` se prueban `ADB_PATH`, `ANDROID_HOME/platform-tools` y `%LOCALAPPDATA%\Android\Sdk\platform-tools`, y por último `adb` en el `PATH`.
 
@@ -82,10 +82,10 @@ Para qué sirve: la misma ayuda que el MCP. Sin tema da el índice; con tema, el
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<tema>` | no | índice | Un tema de ayuda (`flujo`, `permisos`, `red`, `estado-en-vivo`…), `herramientas` (catálogo de tools) o `estado` (dispositivos y apps del serial resuelto). Un tema desconocido da error 2 con la lista de temas. |
-| `<sección>` | no | todo el tema | Título o inicio del título de una sección `##` del tema. Si no existe, error 2 con las secciones disponibles. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<tema>` | no | índice | Un tema de ayuda (`flujo`, `permisos`, `red`, `estado-en-vivo`…), `herramientas` (catálogo de tools) o `estado` (dispositivos y apps del serial resuelto). Un tema desconocido da error 2 con la lista de temas. | `estado-en-vivo` |
+| `<sección>` | no | todo el tema | Título o inicio del título de una sección `##` del tema. Si no existe, error 2 con las secciones disponibles. | `0` |
 
 ### Ejemplos
 
@@ -140,14 +140,14 @@ Para qué sirve: relanza la app con (o sin) el agente de traza. Con `--wait` esp
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app (formato `a.b.c`; si no, error 2). |
-| `--trace` | no | apagado | Lanza con el agente de traza de métodos. |
-| `--main` | no | apagado | Incluye el hilo UI en la traza. |
-| `--native-tls` | no | apagado | Captura TLS nativo (Cronet/BoringSSL). |
-| `--late` | no | apagado | Se adjunta a la app ya abierta sin relanzarla (para apps anti-tamper). |
-| `--wait [segundos]` | no | sin espera; sin valor, 30 | Espera hasta que haya una sesión nueva sin cerrar. Debe estar en (0, 120] s o error 2. Devuelve `ready`, `sessionId` y `pid` (o error 3 si vence). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (formato `a.b.c`; si no, error 2). | `com.example.app` |
+| `--trace` | no | apagado | Lanza con el agente de traza de métodos. | `--trace` |
+| `--main` | no | apagado | Incluye el hilo UI en la traza. | `--main` |
+| `--native-tls` | no | apagado | Captura TLS nativo (Cronet/BoringSSL). | `--native-tls` |
+| `--late` | no | apagado | Se adjunta a la app ya abierta sin relanzarla (para apps anti-tamper). | `--late` |
+| `--wait [segundos]` | no | sin espera; sin valor, 30 | Espera hasta que haya una sesión nueva sin cerrar. Debe estar en (0, 120] s o error 2. Devuelve `ready`, `sessionId` y `pid` (o error 3 si vence). | `--wait 60` |
 
 ### Ejemplos
 
@@ -176,12 +176,12 @@ Para qué sirve: lanza con traza y espera la sesión; si le pasas un `.apk`, ant
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg\|ruta.apk>` | sí | — | Paquete, o ruta a un `.apk` existente. |
-| `--reinstall` | no | apagado | Con `.apk`: reinstala aunque ya esté instalada. |
-| `--main` | no | apagado | Traza también el hilo UI. |
-| `--native-tls` | no | apagado | Captura TLS nativo. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg\|ruta.apk>` | sí | — | Paquete, o ruta a un `.apk` existente. | `./app-release.apk` |
+| `--reinstall` | no | apagado | Con `.apk`: reinstala aunque ya esté instalada. | `--reinstall` |
+| `--main` | no | apagado | Traza también el hilo UI. | `--main` |
+| `--native-tls` | no | apagado | Captura TLS nativo. | `--native-tls` |
 
 ### Ejemplos
 
@@ -210,10 +210,10 @@ Para qué sirve: volver a conectar el agente a un proceso que ya corre (pid cono
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<pid>` | sí | — | Pid del proceso (por ejemplo `12345`). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<pid>` | sí | — | Pid del proceso (por ejemplo `12345`). | `12345` |
 
 ### Ejemplos
 
@@ -238,11 +238,11 @@ Para qué sirve: enciende o apaga una de las puertas de una app (*Permitir llama
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `call` \| `intervene` | sí | — | `call` = *Permitir llamar* (equivale a `allow-call`); `intervene` = *Permitir intervenir* (equivale a `iv allow`). |
-| `on` \| `off` | sí | — | Encender o apagar. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `call` \| `intervene` | sí | — | `call` = *Permitir llamar* (equivale a `allow-call`); `intervene` = *Permitir intervenir* (equivale a `iv allow`). | `intervene` |
+| `on` \| `off` | sí | — | Encender o apagar. | `on` |
 
 ### Ejemplos
 
@@ -267,9 +267,9 @@ Para qué sirve: describe la pantalla actual (actividad y vista de la app en pri
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
 
 ### Ejemplos
 
@@ -291,9 +291,9 @@ Para qué sirve: árbol de vistas de la pantalla (clase, `viewId`, texto, límit
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
 
 ### Ejemplos
 
@@ -317,11 +317,11 @@ Para qué sirve: guarda un PNG de la pantalla de la app en la PC. Necesita una s
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. Sin él, error 2. |
-| `--out archivo.png` | no | `inspector-<pkg>-<ms>.png` en la carpeta temporal del sistema | Ruta relativa dentro del directorio actual. No se pisa un archivo existente. |
-| `--no-verify-peer` | no | apagado | Omite la verificación del socket (global). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. Sin él, error 2. | `com.example.app` |
+| `--out archivo.png` | no | `inspector-<pkg>-<ms>.png` en la carpeta temporal del sistema | Ruta relativa dentro del directorio actual. No se pisa un archivo existente. | `--out captura.png` |
+| `--no-verify-peer` | no | apagado | Omite la verificación del socket (global). | `--no-verify-peer` |
 
 ### Ejemplos
 
@@ -348,11 +348,11 @@ Para qué sirve: toca el centro de una vista del árbol de `ui`, por `viewId` o 
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--view viewId` | uno de los dos | — | `viewId` de la vista. |
-| `--id n` | uno de los dos | — | Id numérico del nodo en el árbol de `ui`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--view viewId` | uno de los dos | — | `viewId` de la vista. | `--view com.example.app:id/search` |
+| `--id n` | uno de los dos | — | Id numérico del nodo en el árbol de `ui`. Entero. | `--id 14` |
 
 ### Ejemplos
 
@@ -377,12 +377,12 @@ Para qué sirve: escribe texto en una vista y/o pulsa una tecla de sistema.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--view viewId` | no | — | Vista donde escribir. |
-| `--text t` | uno de `--text` / `--key` | — | Texto a escribir. |
-| `--key k` | uno de `--text` / `--key` | — | `back`, `home`, `recents`, `notifications` o `enter`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--view viewId` | no | — | Vista donde escribir. | `--view com.example.app:id/search` |
+| `--text t` | uno de `--text` / `--key` | — | Texto a escribir. Cadena; con espacios, entre comillas. | `--text "hola mundo"` |
+| `--key k` | uno de `--text` / `--key` | — | `back`, `home`, `recents`, `notifications` o `enter`. | `--key enter` |
 
 ### Ejemplos
 
@@ -407,10 +407,10 @@ Para qué sirve: lee un campo estático, un campo de un objeto fijado o un valor
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<objetivo>` | sí | — | Se manda tal cual al Inspector; la gramática (campo estático, handle…) está en la [referencia de `inspector_get`](../mcp/heap-java.md). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<objetivo>` | sí | — | Se manda tal cual al Inspector; la gramática (campo estático, handle…) está en la [referencia de `inspector_get`](../mcp/heap-java.md). | `com.example.app.net.ApiClient.BASE_URL` |
 
 ### Ejemplos
 
@@ -432,11 +432,11 @@ Para qué sirve: lista los métodos (con firma JNI) de una clase cargada.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<Clase>` | sí | — | Nombre completo, p. ej. `com.example.app.net.ApiClient`. |
-| `--inherited` | no | apagado | Incluye también los métodos heredados. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<Clase>` | sí | — | Nombre completo, p. ej. `com.example.app.net.ApiClient`. | `com.example.app.net.ApiClient` |
+| `--inherited` | no | apagado | Incluye también los métodos heredados. | `--inherited` |
 
 ### Ejemplos
 
@@ -458,11 +458,11 @@ Para qué sirve: métodos que la traza ha visto ejecutarse en la sesión viva, p
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--after cursor` | no | desde el principio | Cursor de la respuesta anterior para seguir. |
-| `--limit n` | no | lo decide el Inspector | Máximo de elementos. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--after cursor` | no | desde el principio | Cursor de la respuesta anterior para seguir. Cadena opaca: el cursor `next` de la respuesta anterior. | `--after 250` |
+| `--limit n` | no | lo decide el Inspector | Máximo de elementos. Entero positivo; el CLI no fija tope propio (lo decide el Inspector). | `--limit 100` |
 
 ### Ejemplos
 
@@ -484,17 +484,17 @@ Para qué sirve: invoca un método de la app (estático, o sobre una instancia) 
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `'Clase.método(args)'` | sí | — | Entre comillas. Los argumentos van como JSON dentro de los paréntesis, p. ej. `'com.example.app.Calc.sumar(2,3)'`. Se validan como un arreglo JSON; si no, error 2. |
-| `--on x` | no | — | Objeto receptor (un handle). |
-| `--on-new` | no | apagado | Crea una instancia nueva como receptor. |
-| `--on-main` | no | apagado | Ejecuta en el hilo principal. |
-| `--pin` | no | apagado | Fija (pin) el resultado como handle. |
-| `--observe` | no | apagado | Observa la llamada sin intervenirla (ver el MCP). |
-| `--timeout s` | no | 5 | Segundos; debe ser positivo. El pedido espera `s + 10` s. |
-| `--sig firma` | no | — | Firma JNI para elegir una sobrecarga. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `'Clase.método(args)'` | sí | — | Entre comillas. Los argumentos van como JSON dentro de los paréntesis, p. ej. `'com.example.app.Calc.sumar(2,3)'`. Se validan como un arreglo JSON; si no, error 2. | `'com.example.app.Calc.sumar(2,3)'` |
+| `--on x` | no | — | Objeto receptor (un handle). Número de handle del objeto (el que dan `pin` o `find-value`). | `--on 12` |
+| `--on-new` | no | apagado | Crea una instancia nueva como receptor. | `--on-new` |
+| `--on-main` | no | apagado | Ejecuta en el hilo principal. | `--on-main` |
+| `--pin` | no | apagado | Fija (pin) el resultado como handle. | `--pin` |
+| `--observe` | no | apagado | Observa la llamada sin intervenirla (ver el MCP). | `--observe` |
+| `--timeout s` | no | 5 | Segundos; debe ser positivo. El pedido espera `s + 10` s. | `--timeout 10` |
+| `--sig firma` | no | — | Firma JNI para elegir una sobrecarga. Firma JNI completa, p. ej. `(II)I`. | `--sig "(II)I"` |
 
 ### Ejemplos
 
@@ -519,10 +519,10 @@ Para qué sirve: fija un objeto del heap para que el recolector no lo libere.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<handle>` | sí | — | Número del objeto (`12` o `#12`); un valor no numérico da error 2. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<handle>` | sí | — | Número del objeto (`12` o `#12`); un valor no numérico da error 2. | `12` |
 
 ### Ejemplos
 
@@ -544,10 +544,10 @@ Para qué sirve: suelta un handle fijado, o todos con `all`.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<handle\|all>` | sí | — | Número del objeto, o `all` para soltar todos. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<handle\|all>` | sí | — | Número del objeto, o `all` para soltar todos. | `all` |
 
 ### Ejemplos
 
@@ -569,13 +569,13 @@ Para qué sirve: busca un texto en el origen (traza), el heap, las capturas y el
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `"<texto>"` | sí | — | Texto a buscar. Una vez codificado admite como máximo 300 caracteres (con acentos o símbolos usa uno más corto). Si empieza por `--`, ponlo tras `--`. |
-| `--where d` | no | `all` | `all`, `trace` (origen), `heap`, `captures` o `state`. Otro valor, error 2. |
-| `--after n` | no | desde el principio | Solo para el heap: el `scannedTo` de una respuesta recortada, para seguir. Debe ser un entero. |
-| `--session s` | no | `live` | Id de sesión o `live`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `"<texto>"` | sí | — | Texto a buscar. Una vez codificado admite como máximo 300 caracteres (con acentos o símbolos usa uno más corto). Si empieza por `--`, ponlo tras `--`. | `"token"` |
+| `--where d` | no | `all` | `all`, `trace` (origen), `heap`, `captures` o `state`. Otro valor, error 2. | `--where heap` |
+| `--after n` | no | desde el principio | Solo para el heap: el `scannedTo` de una respuesta recortada, para seguir. Debe ser un entero. | `--after 4096` |
+| `--session s` | no | `live` | Id de sesión o `live`. Id numérico de sesión o la palabra `live`. | `--session live` |
 
 ### Ejemplos
 
@@ -599,14 +599,14 @@ Para qué sirve: lee un trozo (String, `byte[]`, `char[]`, arreglo primitivo) de
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<handle>` | sí | — | Número del objeto; `Clase@hash` no vale (error 2). |
-| `--offset n` | no | 0 | Desde qué posición leer. |
-| `--len n` | no | lo decide el Inspector | Tamaño del trozo (1 a 16384). |
-| `--enc e` | no | — | `text`, `hex` o `base64`; otro valor, error 2. |
-| `--out archivo` | no | — | Vuelca todo en bucle de trozos de 16384 bytes, siempre en base64 (bytes crudos). Ruta relativa; no pisa. Si falla a medias, no queda archivo parcial. Con `--out` se ignoran `--offset`, `--len` y `--enc`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<handle>` | sí | — | Número del objeto; `Clase@hash` no vale (error 2). | `12` |
+| `--offset n` | no | 0 | Desde qué posición leer. Entero >= 0. | `--offset 128` |
+| `--len n` | no | lo decide el Inspector | Tamaño del trozo (1 a 16384). | `--len 256` |
+| `--enc e` | no | — | `text`, `hex` o `base64`; otro valor, error 2. | `--enc hex` |
+| `--out archivo` | no | — | Vuelca todo en bucle de trozos de 16384 bytes, siempre en base64 (bytes crudos). Ruta relativa; no pisa. Si falla a medias, no queda archivo parcial. Con `--out` se ignoran `--offset`, `--len` y `--enc`. | `--out cuerpo.bin` |
 
 ### Ejemplos
 
@@ -631,14 +631,14 @@ Para qué sirve: encuentra los dex cargados en la memoria de la app (útil con p
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--out directorio` | uno de `--out` / `--list` | — | Directorio relativo dentro del directorio actual (se crea). No pisa archivos (los que ya existen salen en `skipped` con `reason: exists`). |
-| `--list` | uno de `--out` / `--list` | apagado | Solo lista los dex (`address`, `size`, `version`, `checksumOk`, `region`) sin bajar nada. |
-| `--all` | no | apagado | Incluye todas las regiones, no solo las habituales. |
-| `--from 0xADDR` | no | inicio | Dirección donde empezar el escaneo. |
-| `--to 0xADDR` | no | fin | Dirección donde terminar. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--out directorio` | uno de `--out` / `--list` | — | Directorio relativo dentro del directorio actual (se crea). No pisa archivos (los que ya existen salen en `skipped` con `reason: exists`). | `--out dex` |
+| `--list` | uno de `--out` / `--list` | apagado | Solo lista los dex (`address`, `size`, `version`, `checksumOk`, `region`) sin bajar nada. | `--list` |
+| `--all` | no | apagado | Incluye todas las regiones, no solo las habituales. | `--all` |
+| `--from 0xADDR` | no | inicio | Dirección donde empezar el escaneo. Hexadecimal con prefijo `0x`. | `--from 0x7f00000000` |
+| `--to 0xADDR` | no | fin | Dirección donde terminar. Hexadecimal con prefijo `0x`. | `--to 0x7f40000000` |
 
 ### Ejemplos
 
@@ -668,10 +668,10 @@ Para qué sirve: vigila campos, contenedores (StateFlow/LiveData/Compose) y memo
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<subcomando>` | sí | — | Uno de la tabla siguiente; otro da error 2 con la sintaxis. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<subcomando>` | sí | — | Uno de la tabla siguiente; otro da error 2 con la sintaxis. | `current` |
 
 ### Subcomandos
 
@@ -804,10 +804,10 @@ Para qué sirve: lista los archivos de `shared_prefs/` o lee uno, parseado. Solo
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<nombre>` | no | lista | Nombre del archivo de prefs. Sin él, la lista; con él, sus valores. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<nombre>` | no | lista | Nombre del archivo de prefs. Sin él, la lista; con él, sus valores. | `main_prefs` |
 
 ### Ejemplos
 
@@ -832,13 +832,13 @@ Para qué sirve: lee bytes de un archivo bajo `/data/data/<pkg>/`, por rango. So
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<ruta>` | sí | — | Relativa al data dir (`files/x.json`, `databases/a.db`). Se rechazan `..`, rutas absolutas ajenas y enlaces que salgan. |
-| `--offset n` | no | 0 | Desde dónde leer. |
-| `--len n` | no | 4096 | 1 a 65536. |
-| `--enc e` | no | — | `text`, `hex` o `base64`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<ruta>` | sí | — | Relativa al data dir (`files/x.json`, `databases/a.db`). Se rechazan `..`, rutas absolutas ajenas y enlaces que salgan. | `files/config.json` |
+| `--offset n` | no | 0 | Desde dónde leer. Entero >= 0. | `--offset 128` |
+| `--len n` | no | 4096 | 1 a 65536. | `--len 1024` |
+| `--enc e` | no | — | `text`, `hex` o `base64`. | `--enc hex` |
 
 ### Ejemplos
 
@@ -862,12 +862,12 @@ Para qué sirve: SQL de solo lectura sobre una base del data dir, ejecutado en e
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<db>` | sí | — | BD relativa al data dir (`databases/app.db`). |
-| `<query SQL>` | sí | — | Consulta, entre comillas (hasta 1000 caracteres); una escritura falla (`query_only`). |
-| `--max n` | no | 100 | Máximo de filas. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<db>` | sí | — | BD relativa al data dir (`databases/app.db`). | `databases/app.db` |
+| `<query SQL>` | sí | — | Consulta, entre comillas (hasta 1000 caracteres); una escritura falla (`query_only`). | `"SELECT name FROM sqlite_master"` |
+| `--max n` | no | 100 | Máximo de filas. Entero positivo; el CLI no fija tope propio. | `--max 50` |
 
 ### Ejemplos
 
@@ -895,12 +895,12 @@ Para qué sirve: retiene una petición por id para que no se pierda del anillo d
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<id>` | sí | — | Id de la petición (entero >= 1). |
-| `--off` | no | apagado | Suelta la petición en vez de fijarla. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `<id>` | sí | — | Id de la petición (entero >= 1). | `12` |
+| `--off` | no | apagado | Suelta la petición en vez de fijarla. | `--off` |
 
 ### Ejemplos
 
@@ -922,12 +922,12 @@ Para qué sirve: define patrones de URL cuyas peticiones se guardan con el cuerp
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<patrón>` | uno de los tres | — | Patrón de URL a añadir. |
-| `list` | uno de los tres | — | Lista las reglas. |
-| `clear [patrón]` | uno de los tres | — | Sin patrón, borra **todas** las reglas; con patrón, solo esa. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<patrón>` | uno de los tres | — | Patrón de URL a añadir. | `/api/v1/` |
+| `list` | uno de los tres | — | Lista las reglas. | `list` |
+| `clear [patrón]` | uno de los tres | — | Sin patrón, borra **todas** las reglas; con patrón, solo esa. | `clear /api/v1/` |
 
 ### Ejemplos
 
@@ -953,15 +953,15 @@ Para qué sirve: captura paquetes del dispositivo (root) filtrando por puerto y,
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--port n` | sí | — | Puerto, 1 a 65535. |
-| `--host ip` | no | todos | Dirección IPv4 (`a.b.c.d`). |
-| `--iface i` | no | `any` | Interfaz (`wlan0`, `any`…). |
-| `--seconds s` | no | 20 | 1 a 120. |
-| `--max n` | no | 2000 | Máximo de paquetes, 1 a 4000. |
-| `--out archivo.pcap` | no | — | Baja el archivo al PC (ruta relativa, no pisa). Sin él, el archivo queda en el dispositivo y se informa `devicePath`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--port n` | sí | — | Puerto, 1 a 65535. | `--port 443` |
+| `--host ip` | no | todos | Dirección IPv4 (`a.b.c.d`). | `--host 192.0.2.10` |
+| `--iface i` | no | `any` | Interfaz (`wlan0`, `any`…). | `--iface wlan0` |
+| `--seconds s` | no | 20 | 1 a 120. | `--seconds 30` |
+| `--max n` | no | 2000 | Máximo de paquetes, 1 a 4000. | `--max 1000` |
+| `--out archivo.pcap` | no | — | Baja el archivo al PC (ruta relativa, no pisa). Sin él, el archivo queda en el dispositivo y se informa `devicePath`. | `--out trafico.pcap` |
 
 ### Ejemplos
 
@@ -989,13 +989,13 @@ Para qué sirve: vuelca una región de memoria nativa de un proceso a un archivo
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<0xADDR>` | sí | — | Dirección inicial en hexadecimal. |
-| `<len>` | sí | — | Bytes a volcar: decimal o `0x…`, de 1 a 512 MiB. |
-| `--pid N` | sí | — | Proceso del que leer. |
-| `--out archivo.bin` | no | — | Baja el archivo al PC (ruta relativa, no pisa). Sin él, queda en el dispositivo (`devicePath`). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<0xADDR>` | sí | — | Dirección inicial en hexadecimal. | `0x7f00000000` |
+| `<len>` | sí | — | Bytes a volcar: decimal o `0x…`, de 1 a 512 MiB. | `65536` |
+| `--pid N` | sí | — | Proceso del que leer. | `--pid 12345` |
+| `--out archivo.bin` | no | — | Baja el archivo al PC (ruta relativa, no pisa). Sin él, queda en el dispositivo (`devicePath`). | `--out region.bin` |
 
 ### Ejemplos
 
@@ -1022,11 +1022,11 @@ Para qué sirve: manda una línea tal cual al socket del Inspector, para comando
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app (formato `a.b.c`). |
-| `<cmd>` | sí | — | Nombre del comando: minúsculas, dígitos y guiones, empezando por letra. |
-| `[args…]` | no | — | Argumentos sin interpretar. Aquí no se leen `--serial` ni `--human` después de `raw` (ponlos antes). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (formato `a.b.c`). | `com.example.app` |
+| `<cmd>` | sí | — | Nombre del comando: minúsculas, dígitos y guiones, empezando por letra. | `sessions` |
+| `[args…]` | no | — | Argumentos sin interpretar. Aquí no se leen `--serial` ni `--human` después de `raw` (ponlos antes). | `live --limit 50` |
 
 ### Ejemplos
 
@@ -1053,13 +1053,13 @@ Para qué sirve: abre un panel en el navegador (página única que consulta `/ap
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `--serial s` | no | autodetección (como el CLI) | Dispositivo. |
-| `--port n` | no | 0 (puerto libre al azar) | Entero de 0 a 65535; otro valor, error. |
-| `--read-only` | no | apagado (o `APP_INSPECTOR_READ_ONLY=1`) | Rechaza las acciones (reglas, puntos de parada, `undo-all`) con 403. |
-| `--no-verify-peer` | no | apagado | Omite la comprobación del socket. |
-| `--decoders ruta` | no | `~/.inspector/decoders.json` | Archivo de recetas para descifrar respuestas (ver [`docs/mcp-app-inspector.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md)). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `--serial s` | no | autodetección (como el CLI) | Dispositivo. | `--serial 0123456789ABCDEF` |
+| `--port n` | no | 0 (puerto libre al azar) | Entero de 0 a 65535; otro valor, error. | `--port 8765` |
+| `--read-only` | no | apagado (o `APP_INSPECTOR_READ_ONLY=1`) | Rechaza las acciones (reglas, puntos de parada, `undo-all`) con 403. | `--read-only` |
+| `--no-verify-peer` | no | apagado | Omite la comprobación del socket. | `--no-verify-peer` |
+| `--decoders ruta` | no | `~/.inspector/decoders.json` | Archivo de recetas para descifrar respuestas (ver [`docs/mcp-app-inspector.md`](https://github.com/lordmacu/app-inspector/blob/main/docs/mcp-app-inspector.md)). | `--decoders ./decoders.json` |
 
 ### Ejemplos
 

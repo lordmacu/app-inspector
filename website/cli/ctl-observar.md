@@ -22,16 +22,16 @@ Para qué sirve: lista los eventos de la traza de métodos (clase, método, hilo
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. |
-| `--after n` | no | 0 | Solo eventos con `seq` mayor que `n`; para paginar usa el `next` de la respuesta. Entero ≥ 0. |
-| `--limit n` | no | 200 | Cuántos devolver, 1 a 2000 (un valor fuera de rango se ajusta al límite). |
-| `--since-ms n` | no | — | Solo los de los últimos `n` ms de la sesión (≥ 0; tope interno 10^12). |
-| `--include p` | no | — | Prefijo/subcadena de clase o método (`A-Za-z0-9_.$`, hasta 200 caracteres). Se puede repetir, **hasta 8 veces**. |
-| `--match t` | no | — | Busca por subcadena (sin distinguir mayúsculas) entre los métodos de la sesión, con su firma: `Firma.firmar` casa clase **y** método. El texto lo codifica `ctl.ps1`. |
-| `--match-re re` | no | — | Igual pero con expresión regular (sin distinguir mayúsculas); regex inválida da error. El texto lo codifica `ctl.ps1`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. | `live` |
+| `--after n` | no | 0 | Solo eventos con `seq` mayor que `n`; para paginar usa el `next` de la respuesta. Entero ≥ 0. | `--after 1200` |
+| `--limit n` | no | 200 | Cuántos devolver, 1 a 2000 (un valor fuera de rango se ajusta al límite). | `--limit 50` |
+| `--since-ms n` | no | — | Solo los de los últimos `n` ms de la sesión (≥ 0; tope interno 10^12). | `--since-ms 5000` |
+| `--include p` | no | — | Prefijo/subcadena de clase o método (`A-Za-z0-9_.$`, hasta 200 caracteres). Se puede repetir, **hasta 8 veces**. | `--include com.example.app.net` |
+| `--match t` | no | — | Busca por subcadena (sin distinguir mayúsculas) entre los métodos de la sesión, con su firma: `Firma.firmar` casa clase **y** método. El texto lo codifica `ctl.ps1`. | `--match "ApiClient sign"` |
+| `--match-re re` | no | — | Igual pero con expresión regular (sin distinguir mayúsculas); regex inválida da error. El texto lo codifica `ctl.ps1`. | `--match-re "ApiClient\.(login\|sign)"` |
 
 Cada opción se admite una sola vez (salvo `--include`). `--match` y `--match-re` no se combinan entre sí; con `--include` se intersectan. Un valor ausente o una opción desconocida hace que el servidor rechace la línea.
 
@@ -64,13 +64,13 @@ Para qué sirve: lista los eventos de los ganchos del sistema (red, UI, logs, SQ
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `--category c` | no | todas | Categoría (1 a 40 caracteres `A-Za-z0-9_.-`; los nombres vienen de los ganchos de la sesión, p. ej. `net`, `nhook`). |
-| `--after n` | no | 0 | Solo eventos con `seq` mayor que `n` (≥ 0); usa el `next` de la respuesta. |
-| `--limit n` | no | 200 | 1 a 2000 (se ajusta al rango). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `--category c` | no | todas | Categoría (1 a 40 caracteres `A-Za-z0-9_.-`; los nombres vienen de los ganchos de la sesión, p. ej. `net`, `nhook`). | `--category net` |
+| `--after n` | no | 0 | Solo eventos con `seq` mayor que `n` (≥ 0); usa el `next` de la respuesta. | `--after 1200` |
+| `--limit n` | no | 200 | 1 a 2000 (se ajusta al rango). | `--limit 20` |
 
 ### Ejemplos
 
@@ -95,12 +95,12 @@ Para qué sirve: lista los intercambios de red decodificados (HTTP, WebSocket…
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `--url t` | no | — | Solo los que contienen `t` en la URL (hasta 300 caracteres, sin caracteres de control). |
-| `--limit n` | no | 100 | 1 a 500 (se ajusta al rango). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `--url t` | no | — | Solo los que contienen `t` en la URL (hasta 300 caracteres, sin caracteres de control). | `--url api.example.com` |
+| `--limit n` | no | 100 | 1 a 500 (se ajusta al rango). | `--limit 20` |
 
 ### Ejemplos
 
@@ -126,12 +126,12 @@ Para qué sirve: devuelve un intercambio concreto (cabeceras y cuerpo) por su `i
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<id>` | sí | — | Id del intercambio, tal como sale en `net` (entero > 0). |
-| `--max-body n` | no | 8192 | Tope de bytes del cuerpo, 1 a 65536 (se ajusta al rango). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `<id>` | sí | — | Id del intercambio, tal como sale en `net` (entero > 0). | `42` |
+| `--max-body n` | no | 8192 | Tope de bytes del cuerpo, 1 a 65536 (se ajusta al rango). | `--max-body 65536` |
 
 ### Ejemplos
 
@@ -156,12 +156,12 @@ Para qué sirve: fija un intercambio por id para que **no se evicte** (la ventan
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<id>` | sí | — | Id del intercambio de `net` (entero > 0, estable en la sesión). |
-| `--off` | no | fija | Suelta el intercambio en vez de fijarlo. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `<id>` | sí | — | Id del intercambio de `net` (entero > 0, estable en la sesión). | `42` |
+| `--off` | no | fija | Suelta el intercambio en vez de fijarlo. | `--off` |
 
 ### Ejemplos
 
@@ -188,10 +188,10 @@ Para qué sirve: guarda **petición y respuesta completas** (sin recorte) de las
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<patrón-URL>` | sí (para añadir) | — | Subcadena o glob con `*`; no vacío, hasta 300 caracteres, sin controles. `ctl.ps1` lo codifica `%XX` solo. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<patrón-URL>` | sí (para añadir) | — | Subcadena o glob con `*`; no vacío, hasta 300 caracteres, sin controles. `ctl.ps1` lo codifica `%XX` solo. | `api.example.com/variants` |
 
 ### Subcomandos
 
@@ -228,9 +228,9 @@ Para qué sirve: dice qué pantalla (Activity/Fragment/destino) tiene la app en 
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app (exactamente un argumento). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (exactamente un argumento). | `com.example.app` |
 
 ### Ejemplos
 
@@ -255,9 +255,9 @@ Para qué sirve: devuelve el árbol de interfaz actual (lo lee el servicio de ac
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app (exactamente un argumento). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (exactamente un argumento). | `com.example.app` |
 
 ### Ejemplos
 
@@ -283,12 +283,12 @@ Para qué sirve: toca el centro de un nodo por accesibilidad. Más fiable que ad
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--view <viewId>` | uno de los dos | — | `viewId` completo (`pkg:id/foo`, `android:id/...`) o solo el sufijo `foo` (`A-Za-z0-9_.:/-`, hasta 200). |
-| `--id <n>` | uno de los dos | — | `id` del nodo en el árbol de `ui` (entero ≥ 0). |
-| `--long` | no | toque corto | Pulsación larga (~600 ms). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--view <viewId>` | uno de los dos | — | `viewId` completo (`pkg:id/foo`, `android:id/...`) o solo el sufijo `foo` (`A-Za-z0-9_.:/-`, hasta 200). | `--view btn_login` |
+| `--id <n>` | uno de los dos | — | `id` del nodo en el árbol de `ui` (entero ≥ 0). | `--id 17` |
+| `--long` | no | toque corto | Pulsación larga (~600 ms). | `--long` |
 
 Exactamente uno de `--view` o `--id`; con ambos o ninguno da error.
 
@@ -318,14 +318,14 @@ Para qué sirve: desliza el dedo sobre un nodo (scroll) o entre dos puntos.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--view <viewId>` / `--id <n>` | por nodo: uno de los dos | — | Nodo desde cuyo centro se desliza (mismas reglas que en `ui-tap`). |
-| `--dir up\|down\|left\|right` | por nodo: sí | — | Dirección del **dedo**: para bajar por una lista el dedo va `up`. |
-| `--frac f` | no | 0.6 | Fracción del tamaño del nodo que recorre, 0.05 a 1.0 (fuera de rango = error). |
-| `--from x,y` / `--to x,y` | por coordenadas: sí | — | Puntos en píxeles (enteros ≥ 0). |
-| `--dur ms` | no | 300 | Duración del gesto, 50 a 5000 ms (más lento = menos inercia). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--view <viewId>` / `--id <n>` | por nodo: uno de los dos | — | Nodo desde cuyo centro se desliza (mismas reglas que en `ui-tap`). | `--view list_items` o `--id 5` |
+| `--dir up\|down\|left\|right` | por nodo: sí | — | Dirección del **dedo**: para bajar por una lista el dedo va `up`. | `--dir up` |
+| `--frac f` | no | 0.6 | Fracción del tamaño del nodo que recorre, 0.05 a 1.0 (fuera de rango = error). | `--frac 0.6` |
+| `--from x,y` / `--to x,y` | por coordenadas: sí | — | Puntos en píxeles (enteros ≥ 0). | `--from 540,1600` `--to 540,600` |
+| `--dur ms` | no | 300 | Duración del gesto, 50 a 5000 ms (más lento = menos inercia). | `--dur 500` |
 
 Los dos modos (por nodo y por coordenadas) son excluyentes.
 
@@ -353,12 +353,12 @@ Para qué sirve: escribe texto en un campo y/o ejecuta una tecla o acción globa
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--view <viewId>` | no | campo con foco de entrada | Campo donde escribir. |
-| `--text <texto>` | uno de `--text`/`--key` | — | Texto a escribir, normal (`ctl.ps1` lo codifica `%XX`); máximo 300 caracteres decodificados. |
-| `--key k` | uno de `--text`/`--key` | — | `back`, `home`, `recents`, `notifications` o `enter`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--view <viewId>` | no | campo con foco de entrada | Campo donde escribir. | `--view et_user` |
+| `--text <texto>` | uno de `--text`/`--key` | — | Texto a escribir, normal (`ctl.ps1` lo codifica `%XX`); máximo 300 caracteres decodificados. | `--text "hola mundo"` |
+| `--key k` | uno de `--text`/`--key` | — | `back`, `home`, `recents`, `notifications` o `enter`. | `--key back` |
 
 Indica `--text`, `--key` o ambos.
 
@@ -386,10 +386,10 @@ Para qué sirve: lista las excepciones capturadas en una sesión.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. | `live` |
 
 ### Ejemplos
 
@@ -414,13 +414,13 @@ Para qué sirve: sigue un objeto por todas sus apariciones en la traza (el servi
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. |
-| `<hash>` | forma 1 | — | Hash del objeto, **entero decimal**. |
-| `--method <Clase.método>` | forma 2 | — | Método cuyo objeto retornado se sigue (`A-Za-z0-9_.$`, hasta 200). |
-| `--ret` | forma 2 | — | Obligatorio junto con `--method`; es el único flag admitido en esa forma. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. | `live` |
+| `<hash>` | forma 1 | — | Hash del objeto, **entero decimal**. | `1234567` |
+| `--method <Clase.método>` | forma 2 | — | Método cuyo objeto retornado se sigue (`A-Za-z0-9_.$`, hasta 200). | `--method com.example.app.net.ApiClient.login` |
+| `--ret` | forma 2 | — | Obligatorio junto con `--method`; es el único flag admitido en esa forma. | `--ret` |
 
 Las dos formas son exclusivas; cualquier otra combinación da el uso.
 
@@ -448,9 +448,9 @@ Para qué sirve: muestra la retención de escritura del indexado de análisis de
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app (exactamente un argumento). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (exactamente un argumento). | `com.example.app` |
 
 ### Ejemplos
 
@@ -475,13 +475,13 @@ Para qué sirve: ordena los métodos por tiempo propio en una sesión.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. |
-| `--tid t` | no | todos los hilos | Solo ese hilo (entero > 0). |
-| `--top n` | no | 20 | Cuántos métodos, 1 a 200 (se ajusta). |
-| `--app` | no | — | Solo código de la app (paquete = `applicationId`); con R8 sin mapping queda vacío. La app va primero. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. | `live` |
+| `--tid t` | no | todos los hilos | Solo ese hilo (entero > 0). | `--tid 12` |
+| `--top n` | no | 20 | Cuántos métodos, 1 a 200 (se ajusta). | `--top 30` |
+| `--app` | no | — | Solo código de la app (paquete = `applicationId`); con R8 sin mapping queda vacío. La app va primero. | `--app` |
 
 ### Ejemplos
 
@@ -506,10 +506,10 @@ Para qué sirve: árbol de llamadas, tiempos y tirones (jank) del hilo principal
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. No admite más opciones. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión (> 0) o `live`. No admite más opciones. | `live` |
 
 ### Ejemplos
 
@@ -534,10 +534,10 @@ Para qué sirve: lista los toques del usuario y los cambios de pantalla de la se
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live` (exactamente tres argumentos). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live` (exactamente tres argumentos). | `live` |
 
 ### Ejemplos
 
@@ -562,11 +562,11 @@ Para qué sirve: muestra la actividad de la traza que siguió al toque número `
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<n>` | sí | — | Número del toque, como lo lista `taps` (entero ≥ 0). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `<n>` | sí | — | Número del toque, como lo lista `taps` (entero ≥ 0). | `3` |
 
 ### Ejemplos
 
@@ -591,12 +591,12 @@ Para qué sirve: busca un texto o valor en la traza, la red y las capturas de la
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<texto>` | sí | — | Valor a buscar, 1 a 128 caracteres (no vacío). `ctl.ps1` lo codifica `%XX` solo. |
-| `--ci` | no | distingue mayúsculas | Ignora mayúsculas (las capturas siempre las ignoran). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `<texto>` | sí | — | Valor a buscar, 1 a 128 caracteres (no vacío). `ctl.ps1` lo codifica `%XX` solo. | `"Bearer abc123"` |
+| `--ci` | no | distingue mayúsculas | Ignora mayúsculas (las capturas siempre las ignoran). | `--ci` |
 
 ### Ejemplos
 
@@ -623,17 +623,17 @@ Para qué sirve: vigila campos, contenedores (StateFlow/LiveData/Compose) y memo
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | en la forma de valores | — | Valores actuales de lo vigilado. |
-| `--initial` | no | — | (`watch`) emite también el valor actual de las instancias existentes. |
-| `--full` | no | — | (`watch`) ese campo emite el valor completo (hasta 64 KiB). |
-| `--sig <firma>` | no | — | (`watch …@return`) firma JNI para desambiguar sobrecargas. |
-| `--class <clase>` | no | RecyclerView | (`from-view`) otra clase; sin `.` se entiende `androidx.recyclerview.widget.<clase>`. |
-| `--watch` | no | — | (`from-view`) vigila ya los candidatos y, si es `ListAdapter`, enciende `frameworks`. |
-| `--hw` | no | sondeo | (`watch-native`) watchpoint de hardware (1/2/4/8 bytes alineados, con escritor). |
-| `--poll ms` | no | 100 | (`watch-native`) sondeo cada `ms` (mínimo 20); excluyente con `--hw`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | en la forma de valores | — | Valores actuales de lo vigilado. | `live` |
+| `--initial` | no | — | (`watch`) emite también el valor actual de las instancias existentes. | `--initial` |
+| `--full` | no | — | (`watch`) ese campo emite el valor completo (hasta 64 KiB). | `--full` |
+| `--sig <firma>` | no | — | (`watch …@return`) firma JNI para desambiguar sobrecargas. | `--sig "(Ljava/lang/String;)V"` |
+| `--class <clase>` | no | RecyclerView | (`from-view`) otra clase; sin `.` se entiende `androidx.recyclerview.widget.<clase>`. | `--class RecyclerView` |
+| `--watch` | no | — | (`from-view`) vigila ya los candidatos y, si es `ListAdapter`, enciende `frameworks`. | `--watch` |
+| `--hw` | no | sondeo | (`watch-native`) watchpoint de hardware (1/2/4/8 bytes alineados, con escritor). | `--hw` |
+| `--poll ms` | no | 100 | (`watch-native`) sondeo cada `ms` (mínimo 20); excluyente con `--hw`. | `--poll 200` |
 
 ### Subcomandos
 
@@ -676,14 +676,14 @@ Para qué sirve: muestra los cambios (anterior → nuevo, y quién los escribió
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<id>` | sí | — | Id de la vigilancia (`Clase.campo`, `Clase.*`, `Clase.método@return`), `ctl.ps1` lo codifica. |
-| `--obj n` | no | todos | Solo ese objeto (entero). |
-| `--after n` | no | 0 | El `next` de la respuesta anterior (≥ 0). |
-| `--limit n` | no | 200 | 1 a 2000 (se ajusta; `0` se rechaza). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `<id>` | sí | — | Id de la vigilancia (`Clase.campo`, `Clase.*`, `Clase.método@return`), `ctl.ps1` lo codifica. | `com.example.app.ui.MainViewModel.count` |
+| `--obj n` | no | todos | Solo ese objeto (entero). | `--obj 7` |
+| `--after n` | no | 0 | El `next` de la respuesta anterior (≥ 0). | `--after 120` |
+| `--limit n` | no | 200 | 1 a 2000 (se ajusta; `0` se rechaza). | `--limit 50` |
 
 ### Ejemplos
 
@@ -708,14 +708,14 @@ Para qué sirve: busca un texto en los valores del historial de estado y dice d�
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<texto>` | sí | — | Texto a buscar; `ctl.ps1` lo codifica `%XX` (máx. 128 caracteres). |
-| `--ci` | no | distingue mayúsculas | No distingue mayúsculas. |
-| `--after n` | no | 0 | Continúa desde un `scannedTo` previo (≥ 0). |
-| `--limit n` | no | 50 | 1 a 500 (se ajusta; `0` se rechaza). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `<texto>` | sí | — | Texto a buscar; `ctl.ps1` lo codifica `%XX` (máx. 128 caracteres). | `"token abc"` |
+| `--ci` | no | distingue mayúsculas | No distingue mayúsculas. | `--ci` |
+| `--after n` | no | 0 | Continúa desde un `scannedTo` previo (≥ 0). | `--after 120` |
+| `--limit n` | no | 50 | 1 a 500 (se ajusta; `0` se rechaza). | `--limit 50` |
 
 ### Ejemplos
 

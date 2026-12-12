@@ -31,18 +31,18 @@ Para qué sirve: poner un breakpoint de hardware en una dirección de otro proce
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `pid` | integer (1..4194304) | sí | — | Pid de otro proceso de la app (`inspector_modules` con `procs:true` lo lista). |
-| `address` | string | sí | — | Dirección absoluta `0xADDR` (1 a 16 dígitos hex): base del módulo + offset. |
-| `type` | string | no | `x` | `x` = ejecución, `w` = escritura, `rw` = lectura/escritura. |
-| `count` | integer (1..64) | no | 1 | Hits a juntar (de cualquier hilo). |
-| `timeoutMs` | integer (1..30000) | no | 5000 | Espera máxima en ms. La llamada bloquea hasta entonces. |
-| `deref` | string | no | — | `reg:off:len[,…]`: reg `x0..x30`/`sp`/`pc`, `off` hex con signo, `len` 1..256 (hasta 16 entradas). Vuelca esa memoria en cada hit. Chase: `reg:off:8@off2:len2` lee un puntero en `reg+off` y luego `len2` bytes desde `*ptr+off2` (p. ej. `x0:0x10:8@0:64` para una `std::string` larga). |
-| `ret` | boolean | no | — | Añade un sample al **retornar** la función: `x[]` trae los registros de retorno (`x0` = valor devuelto) pero el `deref` usa los registros de la **entrada**, así vuelca el buffer de salida ya relleno. |
-| `len` | 1 · 2 · 4 · 8 | no | 4 | Largo vigilado en bytes. Para `x` usa 4. |
-| `stack` | integer (1..64) | no | — | Desenrolla la pila nativa por frame-pointer (arm64) y añade `stack:["0x..",…]` con las direcciones de retorno de los llamadores. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app (cadena, p. ej. `com.example.app`). | `"pkg": "com.example.app"` |
+| `pid` | integer (1..4194304) | sí | — | Pid de otro proceso de la app (`inspector_modules` con `procs:true` lo lista). | `"pid": 12345` |
+| `address` | string | sí | — | string `0xADDR` (1 a 16 dígitos hex): base del módulo + offset. | `"address": "0x7a1b2c3d40"` |
+| `type` | string | no | `x` | Valores: `x` = ejecución (defecto), `w` = escritura, `rw` = lectura/escritura. | `"type": "w"` |
+| `count` | integer (1..64) | no | 1 | Hits a juntar (de cualquier hilo). | `"count": 3` |
+| `timeoutMs` | integer (1..30000) | no | 5000 | Espera máxima en ms. La llamada bloquea hasta entonces. | `"timeoutMs": 10000` |
+| `deref` | string | no | — | `reg:off:len[,…]` (hasta 16 entradas): `reg` = `x0`..`x30`/`sp`/`pc`, `off` hex con signo (con o sin `0x`), `len` 1..256. Vuelca esa memoria en cada hit. Chase: `reg:off:8@off2:len2` (p. ej. `x0:0x10:8@0:64`) lee un puntero en `reg+off` y luego `len2` bytes desde `*ptr+off2`. | `"deref": "x0:0:32,sp:0:16"` |
+| `ret` | boolean | no | — | boolean. Añade un sample al **retornar** la función: `x[]` trae los registros de retorno (`x0` = valor devuelto) pero el `deref` usa los registros de la **entrada**, así vuelca el buffer de salida ya relleno. | `"ret": true` |
+| `len` | 1 · 2 · 4 · 8 | no | 4 | Valores: `1`, `2`, `4` u `8` (defecto 4). Largo vigilado en bytes. Para `x` usa 4. | `"len": 8` |
+| `stack` | integer (1..64) | no | — | Desenrolla la pila nativa por frame-pointer (arm64) y añade `stack:["0x..",…]` con las direcciones de retorno de los llamadores. | `"stack": 8` |
 
 ### Ejemplos
 
@@ -97,22 +97,22 @@ Para qué sirve: lo mismo que `inspector_native_hwbp`, pero **desatendido**. El 
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `pid` | integer (1..4194304) | sí | — | Pid de otro proceso de la app. |
-| `address` | string | sí | — | Dirección absoluta `0xADDR`. |
-| `type` | string | no | `x` | `x`, `w` o `rw`. |
-| `count` | integer (1..64) | no | 1 | Hits a juntar. |
-| `timeoutMs` | integer (1..600000) | no | 5000 | Espera máxima en ms (máximo 10 min). |
-| `deref` | string | no | — | Igual que en `inspector_native_hwbp` (incluye chase). |
-| `ret` | boolean | no | — | Igual que en `inspector_native_hwbp`. |
-| `followThreads` | boolean | no | — | Re-arma el bp sobre los hilos que nazcan después (cada ~40 ms). `perf` es por hilo: imprescindible para cripto que corre en un hilo creado al conectar (p. ej. el ECDH del handshake). |
-| `stop` | boolean | no | — | Congela el proceso (`SIGSTOP`) en el primer hit contado para inspeccionarlo estable. Se reanuda con `inspector_native_hwbp_resume`. No usa ptrace. |
-| `len` | 1 · 2 · 4 · 8 | no | 4 | Largo vigilado en bytes. |
-| `filter` | string | no | — | `src:cmp:hexval[,…]` (AND). `src` = `x0..x30`/`sp`/`pc` o `dK` (bytes del K-ésimo `deref`). `cmp` de registro: `eq ne lt le gt ge mask`; de deref: `pre` (prefijo) o `has` (contiene). Solo cuenta y emite el hit si pasan todas. |
-| `chain` | string | no | — | `reg:off:chase:off2:wtype:wlen:oneshot`. Al primer hit base que pasa el filtro calcula `target = chase ? *(reg+off)+off2 : reg+off` y arma ahí un watchpoint (`wtype` `w`/`rw`/`x`, `wlen` 1/2/4/8). Sus hits salen con `"chain":true` y `"watch":"0x.."`. `oneshot=1` desarma los bps base. |
-| `stack` | integer (1..64) | no | — | Pila nativa por frame-pointer en cada hit. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app (cadena, p. ej. `com.example.app`). | `"pkg": "com.example.app"` |
+| `pid` | integer (1..4194304) | sí | — | Pid de otro proceso de la app. | `"pid": 12345` |
+| `address` | string | sí | — | string `0xADDR` (1 a 16 dígitos hex): base del módulo + offset. | `"address": "0x7a1b2c3d40"` |
+| `type` | string | no | `x` | Valores: `x` = ejecución (defecto), `w` = escritura, `rw` = lectura/escritura. | `"type": "rw"` |
+| `count` | integer (1..64) | no | 1 | Hits a juntar. | `"count": 5` |
+| `timeoutMs` | integer (1..600000) | no | 5000 | Espera máxima en ms (máximo 10 min). | `"timeoutMs": 120000` |
+| `deref` | string | no | — | Igual que en `inspector_native_hwbp`: `reg:off:len[,…]`, `len` 1..256, hasta 16 entradas (incluye chase `reg:off:8@off2:len2`). | `"deref": "x1:0:32"` |
+| `ret` | boolean | no | — | Igual que en `inspector_native_hwbp`. | `"ret": true` |
+| `followThreads` | boolean | no | — | Re-arma el bp sobre los hilos que nazcan después (cada ~40 ms). `perf` es por hilo: imprescindible para cripto que corre en un hilo creado al conectar (p. ej. el ECDH del handshake). | `"followThreads": true` |
+| `stop` | boolean | no | — | boolean. Congela el proceso (`SIGSTOP`) en el primer hit contado para inspeccionarlo estable. Se reanuda con `inspector_native_hwbp_resume`. No usa ptrace. | `"stop": true` |
+| `len` | 1 · 2 · 4 · 8 | no | 4 | Valores: `1`, `2`, `4` u `8` (defecto 4). Largo vigilado en bytes. | `"len": 4` |
+| `filter` | string | no | — | `src:cmp:hexval[,…]` (AND; `hexval` en hex). `src` = `x0..x30`/`sp`/`pc` o `dK` (bytes del K-ésimo `deref`, empezando en `d0`). `cmp` de registro: `eq ne lt le gt ge mask`; de deref: `pre` (prefijo) o `has` (contiene). Solo cuenta y emite el hit si pasan todas. | `"filter": "x2:eq:20"` |
+| `chain` | string | no | — | `reg:off:chase:off2:wtype:wlen:oneshot`. Al primer hit base que pasa el filtro calcula `target = chase ? *(reg+off)+off2 : reg+off` (`chase` = `0` o `1`) y arma ahí un watchpoint (`wtype` `w`/`rw`/`x`, `wlen` 1/2/4/8). Sus hits salen con `"chain":true` y `"watch":"0x.."`. `oneshot=1` desarma los bps base. | `"chain": "x0:0:0:0:w:8:1"` |
+| `stack` | integer (1..64) | no | — | Pila nativa por frame-pointer en cada hit. | `"stack": 8` |
 
 ### Ejemplos
 
@@ -166,10 +166,10 @@ Para qué sirve: leer lo capturado hasta ahora por un `inspector_native_hwbp_wat
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `token` | string | sí | — | Token devuelto por `inspector_native_hwbp_watch` (forma `<n>:hwbp-<n>.ndjson`). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app (cadena, p. ej. `com.example.app`). | `"pkg": "com.example.app"` |
+| `token` | string | sí | — | Token devuelto por `inspector_native_hwbp_watch` (cadena con forma `<n>:hwbp-<n>.ndjson`, `<n>` = dígitos). | `"token": "123:hwbp-456.ndjson"` |
 
 ### Ejemplos
 
@@ -198,10 +198,10 @@ Para qué sirve: parar el breakpoint persistente y borrar su archivo de captura 
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `token` | string | sí | — | Token de `inspector_native_hwbp_watch`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app (cadena, p. ej. `com.example.app`). | `"pkg": "com.example.app"` |
+| `token` | string | sí | — | Token de `inspector_native_hwbp_watch` (forma `<n>:hwbp-<n>.ndjson`). | `"token": "123:hwbp-456.ndjson"` |
 
 ### Ejemplos
 
@@ -230,10 +230,10 @@ Para qué sirve: reanudar (`SIGCONT`) el proceso que un `inspector_native_hwbp_w
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `pid` | integer (1..4194304) | sí | — | Pid del proceso congelado. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app (cadena, p. ej. `com.example.app`). | `"pkg": "com.example.app"` |
+| `pid` | integer (1..4194304) | sí | — | integer 1..4194304. Pid del proceso congelado. | `"pid": 12345` |
 
 ### Ejemplos
 

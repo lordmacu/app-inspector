@@ -35,18 +35,18 @@ Para qué sirve: ejecuta un método de la app dentro de su proceso y devuelve su
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `method` | string (≥ 1 car.) | sí | — | `Clase.método`, con la clase completa. |
-| `args` | arreglo JSON | no | `[]` | Argumentos. Máx. 3500 caracteres al serializarse. Objeto vivo: `{"ref":"#n"}` o `{"ref":"Clase@hash"}`. Arreglos literales: `{"bytes":"<base64>"}` o `{"hex":"…"}` → `byte[]`; `{"ints":[…]}` → `int[]`; `{"longs":[…]}` → `long[]`; `{"strings":[…]}` → `String[]`. |
-| `on` | string | no | — | Instancia sobre la que llamar un método **no estático**: `#n` (handle) o `Clase@hash`. |
-| `onNew` | boolean | no | — | Crea una instancia temporal con el constructor sin argumentos y llama el método sobre ella. Alternativa a `on`; no se combina con él. |
-| `onMain` | boolean | no | — | Ejecuta la llamada en el hilo principal. |
-| `timeoutSeconds` | entero 1–60 | no | 5 (el del agente) | Tiempo máximo de la llamada. |
-| `sig` | string (≤ 600 car.) | no | — | Firma JNI para elegir una sobrecarga, p. ej. `([BII)[B`. Si hay varias sobrecargas y no la das, el error lista las candidatas. |
-| `observe` | boolean | no | — | Dispara las capturas armadas **dentro** de la llamada (nunca breakpoints ni reglas). La respuesta suma `captures` (≤ 50: `id`, `method`, `phase`, `summary`), `ops` (agrupadas como en `inspector_capture`), `filtered` (solo las del hilo de la llamada) y `capturesComplete`. Arma antes con `inspector_capture` `set` ([capturas.md](capturas.md)). |
-| `pin` | boolean | no | — | Fija el objeto devuelto (su handle) para que el GC no lo recolecte entre llamadas. Se suelta con `inspector_pin` `unpin` ([heap-java.md](heap-java.md)). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `method` | string (≥ 1 car.) | sí | — | `Clase.método`, con la clase completa. | `"method": "com.example.app.util.Hash.sha256Hex"` |
+| `args` | arreglo JSON | no | `[]` | Argumentos. Máx. 3500 caracteres al serializarse. Objeto vivo: `{"ref":"#n"}` o `{"ref":"Clase@hash"}`. Arreglos literales: `{"bytes":"<base64>"}` o `{"hex":"…"}` → `byte[]`; `{"ints":[…]}` → `int[]`; `{"longs":[…]}` → `long[]`; `{"strings":[…]}` → `String[]`. | `"args": ["hola", {"hex": "68656c6c6f"}]` |
+| `on` | string | no | — | Instancia sobre la que llamar un método **no estático**: `#n` (handle) o `Clase@hash`. | `"on": "#12"` |
+| `onNew` | boolean | no | — | Crea una instancia temporal con el constructor sin argumentos y llama el método sobre ella. Alternativa a `on`; no se combina con él. | `"onNew": true` |
+| `onMain` | boolean | no | — | Ejecuta la llamada en el hilo principal. | `"onMain": true` |
+| `timeoutSeconds` | entero 1–60 | no | 5 (el del agente) | Tiempo máximo de la llamada. | `"timeoutSeconds": 10` |
+| `sig` | string (≤ 600 car.) | no | — | Firma JNI para elegir una sobrecarga, p. ej. `([BII)[B`. Si hay varias sobrecargas y no la das, el error lista las candidatas. | `"sig": "([BII)[B"` |
+| `observe` | boolean | no | — | Dispara las capturas armadas **dentro** de la llamada (nunca breakpoints ni reglas). La respuesta suma `captures` (≤ 50: `id`, `method`, `phase`, `summary`), `ops` (agrupadas como en `inspector_capture`), `filtered` (solo las del hilo de la llamada) y `capturesComplete`. Arma antes con `inspector_capture` `set` ([capturas.md](capturas.md)). | `"observe": true` |
+| `pin` | boolean | no | — | Fija el objeto devuelto (su handle) para que el GC no lo recolecte entre llamadas. Se suelta con `inspector_pin` `unpin` ([heap-java.md](heap-java.md)). | `"pin": true` |
 
 La respuesta es `{status, value, handle, exception, ms}`.
 
@@ -107,25 +107,25 @@ Para qué sirve: detiene hilos de la app en un método (o línea) para inspeccio
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `action` | enum | sí | — | `set`, `clear`, `list`, `wait`, `resume`, `hold`, `frame`, `set-local`, `force-return`. Ver [Acciones](#acciones). |
-| `method` | string | `set` | — | `Clase.método` donde poner el punto de parada. |
-| `sig` | string | no | — | Firma JNI para desambiguar sobrecargas (`set`). |
-| `line` | entero ≥ 1 | no | entrada del método | Línea donde parar (`set`). Sin ella, para en la entrada del método. |
-| `once` | boolean | no | — | `set`: el punto desaparece al dispararse la primera vez. |
-| `main` | boolean | no | — | `set`: solo se dispara en el hilo principal. |
-| `timeoutSeconds` | entero 1–60 | no | — | `set`: plazo (en segundos) tras el cual un hilo detenido se reanuda solo; cuenta desde que el hilo se detiene, no desde el `set`. `wait`: cuánto esperar a que algún hilo se detenga (por defecto 60). |
-| `condition` | string | no | — | `set`: una comparación `<origen> (==\|!=) <literal>`; solo para si se cumple. Ver [Condiciones](#condiciones-condition). |
-| `bpAction` | string | no | — | `set`: acción automática al dispararse, **sin pausar**: `set-local:<slot>:<valor>` o `force-return:<valor>`. Valor = `99`, `true`, `false`, `null`, `"texto"` o `#handle`. |
-| `all` | boolean | no | — | `clear`: con `true` quita todos los puntos (incluidos los pre-armados). |
-| `id` | entero 1–65535 | `clear` (si no hay `all`) | — | `clear`: id del punto a quitar. |
-| `parkId` | entero > 0 o `"all"` | según acción | — | Id del hilo detenido (lo da `wait` o `list`). Usado por `resume`, `hold`, `frame`, `set-local`, `force-return`. `"all"` vale en `resume` y `hold`. |
-| `step` | `over` \| `into` \| `out` | no | — | `resume`: continúa paso por encima, entrando o saliendo. Sin él, simplemente continúa. |
-| `depth` | entero 0–255 | `frame` | `0` en `set-local` | Marco de la pila: 0 = el más reciente. |
-| `slot` | entero 0–65535 | `set-local` | — | Ranura de la variable local o argumento a cambiar. |
-| `value` | string | `set-local`, `force-return` | — | Valor nuevo: `99`, `true`, `false`, `null`, `"texto"` o `#handle` (el mismo formato que `inspector_rule`). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `action` | enum | sí | — | `set`, `clear`, `list`, `wait`, `resume`, `hold`, `frame`, `set-local`, `force-return`. Ver [Acciones](#acciones). | `"action": "set"` |
+| `method` | string | `set` | — | `Clase.método` donde poner el punto de parada. | `"method": "com.example.app.auth.Session.login"` |
+| `sig` | string | no | — | Firma JNI para desambiguar sobrecargas (`set`). | `"sig": "(Ljava/lang/String;Ljava/lang/String;)V"` |
+| `line` | entero ≥ 1 | no | entrada del método | Línea donde parar (`set`). Sin ella, para en la entrada del método. | `"line": 42` |
+| `once` | boolean | no | — | `set`: el punto desaparece al dispararse la primera vez. | `"once": true` |
+| `main` | boolean | no | — | `set`: solo se dispara en el hilo principal. | `"main": true` |
+| `timeoutSeconds` | entero 1–60 | no | — | `set`: plazo (en segundos) tras el cual un hilo detenido se reanuda solo; cuenta desde que el hilo se detiene, no desde el `set`. `wait`: cuánto esperar a que algún hilo se detenga (por defecto 60). | `"timeoutSeconds": 30` |
+| `condition` | string | no | — | `set`: una comparación `<origen> (==\|!=) <literal>`; solo para si se cumple. Ver [Condiciones](#condiciones-condition). | `"condition": "arg0 == \"user@example.com\""` |
+| `bpAction` | string | no | — | `set`: acción automática al dispararse, **sin pausar**: `set-local:<slot>:<valor>` o `force-return:<valor>`. Valor = `99`, `true`, `false`, `null`, `"texto"` o `#handle`. | `"bpAction": "force-return:true"` |
+| `all` | boolean | no | — | `clear`: con `true` quita todos los puntos (incluidos los pre-armados). | `"all": true` |
+| `id` | entero 1–65535 | `clear` (si no hay `all`) | — | `clear`: id del punto a quitar. | `"id": 3` |
+| `parkId` | entero > 0 o `"all"` | según acción | — | Id del hilo detenido (lo da `wait` o `list`). Usado por `resume`, `hold`, `frame`, `set-local`, `force-return`. `"all"` vale en `resume` y `hold`. | `"parkId": 1` |
+| `step` | `over` \| `into` \| `out` | no | — | `resume`: continúa paso por encima, entrando o saliendo. Sin él, simplemente continúa. | `"step": "over"` |
+| `depth` | entero 0–255 | `frame` | `0` en `set-local` | Marco de la pila: 0 = el más reciente. | `"depth": 0` |
+| `slot` | entero 0–65535 | `set-local` | — | Ranura de la variable local o argumento a cambiar. | `"slot": 2` |
+| `value` | string | `set-local`, `force-return` | — | Valor nuevo: `99`, `true`, `false`, `null`, `"texto"` o `#handle` (el mismo formato que `inspector_rule`). | `"value": "\"otra-clave\""` |
 
 ### Acciones
 
@@ -228,24 +228,24 @@ Para qué sirve: deja un cambio **persistente** hasta que lo quites: hacer que u
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `kind` | `value` \| `net` | sí | — | Tipo de regla: de valores (método) o de red. |
-| `action` | `add` \| `clear` \| `list` | sí | — | Crear, quitar por `id` o listar. |
-| `valueKind` | `return` \| `arg` | `kind=value`, `add` | — | `return`: el método devuelve `value` sin ejecutarse. `arg`: se sustituye el argumento `argIndex` por `value`. |
-| `method` | string | `kind=value`, `add` | — | `Clase.método` afectado. |
-| `argIndex` | entero 0–255 | `valueKind=arg` | — | Índice del argumento (desde 0, sin contar `this`). |
-| `value` | string | `kind=value`, `add` | — | `99`, `1.5`, `true`, `false`, `null`, `"texto"` o `#handle`. |
-| `sig` | string | no | — | Firma JNI para elegir una sobrecarga (`kind=value`). |
-| `condition` | string | no | — | Una comparación `<origen> (==\|!=) <literal>`; la regla solo se aplica si se cumple. Ver [Condiciones](#condiciones-condition). |
-| `once` | boolean | no | — | La regla se aplica una sola vez. |
-| `id` | entero 1–65534 | `clear` | — | Id de la regla a quitar (lo da `list` o el `add`). |
-| `httpMethod` | string | `kind=net`, `add` | — | Método HTTP en mayúsculas (`GET`, `POST`…) o `*` para cualquiera. |
-| `pattern` | string | `kind=net`, `add` | — | Patrón de la URL a interceptar. |
-| `status` | entero 100–599 | no | 200 | Código HTTP de la respuesta falsa. |
-| `headers` | arreglo de strings | no | — | Cabeceras de la respuesta, cada una `"Nombre: valor"`. |
-| `body` | string | `kind=net`, `add` | — | Cuerpo de la respuesta. Cadena vacía = sin cuerpo. Los cuerpos largos viajan aparte; no hay que hacer nada. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `kind` | `value` \| `net` | sí | — | Tipo de regla: de valores (método) o de red. | `"kind": "value"` |
+| `action` | `add` \| `clear` \| `list` | sí | — | Crear, quitar por `id` o listar. | `"action": "add"` |
+| `valueKind` | `return` \| `arg` | `kind=value`, `add` | — | `return`: el método devuelve `value` sin ejecutarse. `arg`: se sustituye el argumento `argIndex` por `value`. | `"valueKind": "return"` |
+| `method` | string | `kind=value`, `add` | — | `Clase.método` afectado. | `"method": "com.example.app.license.Checker.isPremium"` |
+| `argIndex` | entero 0–255 | `valueKind=arg` | — | Índice del argumento (desde 0, sin contar `this`). | `"argIndex": 0` |
+| `value` | string | `kind=value`, `add` | — | `99`, `1.5`, `true`, `false`, `null`, `"texto"` o `#handle`. | `"value": "true"` |
+| `sig` | string | no | — | Firma JNI para elegir una sobrecarga (`kind=value`). | `"sig": "()Z"` |
+| `condition` | string | no | — | Una comparación `<origen> (==\|!=) <literal>`; la regla solo se aplica si se cumple. Ver [Condiciones](#condiciones-condition). | `"condition": "arg1 != null"` |
+| `once` | boolean | no | — | La regla se aplica una sola vez. | `"once": true` |
+| `id` | entero 1–65534 | `clear` | — | Id de la regla a quitar (lo da `list` o el `add`). | `"id": 3` |
+| `httpMethod` | string | `kind=net`, `add` | — | Método HTTP en mayúsculas (`GET`, `POST`…) o `*` para cualquiera. | `"httpMethod": "GET"` |
+| `pattern` | string | `kind=net`, `add` | — | Patrón de la URL a interceptar. | `"pattern": "example.com/config"` |
+| `status` | entero 100–599 | no | 200 | Código HTTP de la respuesta falsa. | `"status": 200` |
+| `headers` | arreglo de strings | no | — | Cabeceras de la respuesta, cada una `"Nombre: valor"`. | `"headers": ["Content-Type: application/json"]` |
+| `body` | string | `kind=net`, `add` | — | Cuerpo de la respuesta. Cadena vacía = sin cuerpo. Los cuerpos largos viajan aparte; no hay que hacer nada. | `"body": "{\"premium\":true}"` |
 
 ### Acciones
 
@@ -327,13 +327,13 @@ Para qué sirve: consultar qué intervenciones tiene una app (estado) y el regis
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `action` | `"status"` \| `"log"` | sí | — | `status`: estado actual de la intervención; `log`: registro de intervenciones. |
-| `session` | id numérico o `"live"` | no | la viva o la última guardada | Solo `log`: sesión de la que leer el registro. |
-| `after` | entero ≥ 0 | no | 0 | Solo `log`: devuelve las entradas con `seq` posterior (pagina con el `next` de la respuesta). |
-| `limit` | entero 1..1000 | no | 200 | Solo `log`: entradas por página. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `action` | `"status"` \| `"log"` | sí | — | `status`: estado actual de la intervención; `log`: registro de intervenciones. | `"action": "log"` |
+| `session` | id numérico o `"live"` | no | la viva o la última guardada | Solo `log`: sesión de la que leer el registro. | `"session": "live"` |
+| `after` | entero ≥ 0 | no | 0 | Solo `log`: devuelve las entradas con `seq` posterior (pagina con el `next` de la respuesta). | `"after": 120` |
+| `limit` | entero 1..1000 | no | 200 | Solo `log`: entradas por página. | `"limit": 50` |
 
 ### Ejemplos
 

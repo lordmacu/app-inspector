@@ -25,10 +25,10 @@ Para qué sirve: ver qué clases tienen más objetos y más bytes en el heap.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--top n` | no | 100 | Cuántas clases devolver. Rango 1 a 5000. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--top n` | no | 100 | Cuántas clases devolver. Rango 1 a 5000. | `--top 20` |
 
 ### Ejemplos
 
@@ -56,12 +56,12 @@ Para qué sirve: listar las instancias vivas de una clase, con un handle y un re
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<Clase>` | sí | — | Nombre completo, p. ej. `com.example.app.net.ApiClient`. Arreglos: `[I`, `[Ljava/lang/String;`. |
-| `--max n` | no | 200 | Máximo de instancias. Rango 1 a 1000. |
-| `--sub` | no | apagado | Incluye también las subclases. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<Clase>` | sí | — | Nombre completo, p. ej. `com.example.app.net.ApiClient`. Arreglos: `[I`, `[Ljava/lang/String;`. | `com.example.app.net.ApiClient` |
+| `--max n` | no | 200 | Máximo de instancias. Rango 1 a 1000. | `--max 10` |
+| `--sub` | no | apagado | Incluye también las subclases. | `--sub` |
 
 ### Ejemplos
 
@@ -88,12 +88,12 @@ Para qué sirve: ver los campos de un objeto (o los elementos de un arreglo) por
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<handle\|Clase@hash>` | sí | — | Un handle numérico (> 0), o la clase seguida de `@` y el hash en hexadecimal (1 a 8 dígitos). |
-| `--field i` | no | — | Abre el campo número `i` (entero >= 0): el objeto que contiene. |
-| `--from n` | no | 0 | Desde el campo o elemento `n` (paginación de arreglos y listas largas). Entero >= 0. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<handle\|Clase@hash>` | sí | — | Un handle numérico (> 0), o la clase seguida de `@` y el hash en hexadecimal (1 a 8 dígitos). | `42` o `com.example.app.net.ApiClient@1a2b3c` |
+| `--field i` | no | — | Abre el campo número `i` (entero >= 0): el objeto que contiene. | `--field 3` |
+| `--from n` | no | 0 | Desde el campo o elemento `n` (paginación de arreglos y listas largas). Entero >= 0. | `--from 20` |
 
 ### Ejemplos
 
@@ -121,10 +121,10 @@ Para qué sirve: listar los objetos o raíces que mantienen vivo un objeto (úti
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<handle>` | sí | — | Handle numérico (> 0). No admite `Clase@hash`. No lleva más opciones. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<handle>` | sí | — | Handle numérico (> 0). No admite `Clase@hash`. No lleva más opciones. | `42` |
 
 ### Ejemplos
 
@@ -149,10 +149,10 @@ Para qué sirve: evitar que el GC recolecte un objeto entre una consulta y otra.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<handle>` | sí | — | Handle numérico (> 0). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<handle>` | sí | — | Handle numérico (> 0). | `12` |
 
 ### Ejemplos
 
@@ -180,10 +180,10 @@ Para qué sirve: liberar un handle fijado con `pin` (o con `call --pin`), o todo
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<handle\|all>` | sí | — | Un handle numérico (> 0) o la palabra `all` para soltar todos. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<handle\|all>` | sí | — | Un handle numérico (> 0) o la palabra `all` para soltar todos. | `12` o `all` |
 
 ### Ejemplos
 
@@ -206,11 +206,11 @@ Para qué sirve: ver los campos `static` de una clase (singletons, configuració
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<Clase>` | sí | — | Nombre completo de la clase. |
-| `--field i` | no | — | Abre el campo estático número `i` (entero >= 0). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<Clase>` | sí | — | Nombre completo de la clase. | `com.example.app.Config` |
+| `--field i` | no | — | Abre el campo estático número `i` (entero >= 0). | `--field 2` |
 
 ### Ejemplos
 
@@ -235,15 +235,15 @@ Para qué sirve: buscar un texto (o unos bytes) dentro de los `String`, `char[]`
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<texto>` | sí | — | Texto a buscar, hasta 128 caracteres (sin vacío ni caracteres de control). `ctl.ps1` lo codifica `%XX`. |
-| `--ci` | no | apagado | Ignora mayúsculas y minúsculas. |
-| `--hex` | no | apagado | El patrón son bytes en hexadecimal (pares `0-9a-f`, 1 a 256 bytes; los espacios se ignoran). |
-| `--in s,c,b` | no | `s,c,b` | Dónde buscar: `s` = `String`, `c` = `char[]`, `b` = `byte[]`; se pueden combinar con comas. |
-| `--max n` | no | 100 | Máximo de coincidencias. Rango 1 a 500. |
-| `--after n` | no | 0 | Continúa un recorrido recortado: usa el `scannedTo` de la respuesta anterior. Entero >= 0. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<texto>` | sí | — | Texto a buscar, hasta 128 caracteres (sin vacío ni caracteres de control). `ctl.ps1` lo codifica `%XX`. | `"token"` |
+| `--ci` | no | apagado | Ignora mayúsculas y minúsculas. | `--ci` |
+| `--hex` | no | apagado | El patrón son bytes en hexadecimal (pares `0-9a-f`, 1 a 256 bytes; los espacios se ignoran). | `--hex` |
+| `--in s,c,b` | no | `s,c,b` | Dónde buscar: `s` = `String`, `c` = `char[]`, `b` = `byte[]`; se pueden combinar con comas. | `--in s,b` |
+| `--max n` | no | 100 | Máximo de coincidencias. Rango 1 a 500. | `--max 50` |
+| `--after n` | no | 0 | Continúa un recorrido recortado: usa el `scannedTo` de la respuesta anterior. Entero >= 0. | `--after 1048576` |
 
 ### Ejemplos
 
@@ -274,19 +274,19 @@ Para qué sirve: encontrar clases cargadas por lo que implementan, heredan, decl
 
 Da **exactamente uno** de los criterios (`--all` cuenta como uno); si no, el servidor responde con la lista de criterios válidos.
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--implements <interfaz>` | uno de los criterios | — | Clases que implementan esa interfaz. |
-| `--assignable-to <clase>` | uno de los criterios | — | Clases asignables a una clase o interfaz (subclases transitivas, sin la propia). |
-| `--returns <retorno JNI>` | uno de los criterios | — | Clases con métodos que devuelven ese tipo, p. ej. `[B`. En `ctl.ps1` solo pasa el retorno sin `;` (un tipo objeto como `Ljava/lang/String;` rompe el shell interno; usa el MCP para esos). |
-| `--declares <método>` | uno de los criterios | — | Clases que declaran ese método: nombre exacto, sin clase (letras, dígitos, `_` y `$`; sin `<init>`). Un método nativo no se arma por breakpoint: se cuenta en `nativeSkipped` (usa `native-hook`). |
-| `--annotated <tipo>` | uno de los criterios | — | Clases con esa anotación en clase, método, campo o parámetro (subcadena del tipo, p. ej. `retrofit2.http.`). **Exige `--in-app`.** Solo anotaciones con retención RUNTIME. `ctl.ps1` no deja pasar `*`: usa `.` para cualquiera. |
-| `--name-contains <texto>` | uno de los criterios | — | Clases cuyo nombre contiene el texto. |
-| `--all` | uno de los criterios | — | Vuelca todas las clases de la app (fuerza `--in-app`). |
-| `--in-app` | no | apagado | Solo clases del loader de la app (sin el framework). |
-| `--from n` | no | 0 | Desde la clase `n` (paginación). Rango 0 a 1 000 000. |
-| `--max n` | no | 200 | Máximo por página. Rango 1 a 500. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--implements <interfaz>` | uno de los criterios | — | Clases que implementan esa interfaz. | `--implements java.lang.Runnable` |
+| `--assignable-to <clase>` | uno de los criterios | — | Clases asignables a una clase o interfaz (subclases transitivas, sin la propia). | `--assignable-to android.app.Activity` |
+| `--returns <retorno JNI>` | uno de los criterios | — | Clases con métodos que devuelven ese tipo, p. ej. `[B`. En `ctl.ps1` solo pasa el retorno sin `;` (un tipo objeto como `Ljava/lang/String;` rompe el shell interno; usa el MCP para esos). | `--returns [B` |
+| `--declares <método>` | uno de los criterios | — | Clases que declaran ese método: nombre exacto, sin clase (letras, dígitos, `_` y `$`; sin `<init>`). Un método nativo no se arma por breakpoint: se cuenta en `nativeSkipped` (usa `native-hook`). | `--declares sign` |
+| `--annotated <tipo>` | uno de los criterios | — | Clases con esa anotación en clase, método, campo o parámetro (subcadena del tipo, p. ej. `retrofit2.http.`). **Exige `--in-app`.** Solo anotaciones con retención RUNTIME. `ctl.ps1` no deja pasar `*`: usa `.` para cualquiera. | `--annotated retrofit2.http.` |
+| `--name-contains <texto>` | uno de los criterios | — | Clases cuyo nombre contiene el texto. | `--name-contains Api` |
+| `--all` | uno de los criterios | — | Vuelca todas las clases de la app (fuerza `--in-app`). | `--all` |
+| `--in-app` | no | apagado | Solo clases del loader de la app (sin el framework). | `--in-app` |
+| `--from n` | no | 0 | Desde la clase `n` (paginación). Rango 0 a 1 000 000. | `--from 200` |
+| `--max n` | no | 200 | Máximo por página. Rango 1 a 500. | `--max 100` |
 
 ### Ejemplos
 
@@ -323,25 +323,25 @@ Tiene tres formas:
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<Clase.método>` | forma 1 | — | Clase y método separados por el último punto (`com.example.app.net.ApiClient.sign`). |
-| `--sig <firma>` | no | — | Firma JNI para desambiguar sobrecargas, p. ej. `([B)[B`. `ctl.ps1` la codifica `%XX`; máximo 128 caracteres. |
-| `--depth n` | no | 3 | Profundidad de la copia de cada objeto. Rango 1 a 8. |
-| `--rate n` | no | sin tope | Máximo de capturas por segundo. Rango 1 a 1000; el valor es obligatorio. |
-| `--no-this` | no | copia `this` | No copia `this`. |
-| `--no-args` | no | copia los argumentos | No copia los argumentos. |
-| `--no-ret` | no | copia el retorno | No copia el retorno. |
-| `--no-stack` | no | graba la pila | No graba la pila Java de los llamadores. |
-| `--off` | no | — | Apaga la captura de ese método (se aplica al relanzar). |
-| `--returns <retorno JNI>` | forma 2 | — | Captura todo método de la app que devuelva ese tipo, p. ej. `[B`. Solo `--returns` o `--declares`, no ambos. |
-| `--declares <método>` | forma 2 | — | Captura ese nombre de método (exacto, sin clase) en todas las clases de la app que lo declaran. |
-| `--in-app` | forma 2 | — | Obligatorio en la forma por predicado. |
-| `--arm` | no | apagado | En la forma por predicado: arma los métodos (tope 64, firma exacta). Sin `--arm` es un dry-run que solo lista qué armaría. |
-| `--from n` | no | 0 | Dry-run: desde la clase `n`. Rango 0 a 1 000 000. |
-| `--max n` | no | 500 | Dry-run: máximo de clases a examinar. Rango 1 a 500. |
-| `--clear` | forma 3 | — | Vacía las capturas guardadas y la configuración de capturas (va sola, sin más argumentos). Los ganchos vivos siguen hasta relanzar. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<Clase.método>` | forma 1 | — | Clase y método separados por el último punto (`com.example.app.net.ApiClient.sign`). | `com.example.app.net.ApiClient.sign` |
+| `--sig <firma>` | no | — | Firma JNI para desambiguar sobrecargas, p. ej. `([B)[B`. `ctl.ps1` la codifica `%XX`; máximo 128 caracteres. | `--sig '([B)[B'` |
+| `--depth n` | no | 3 | Profundidad de la copia de cada objeto. Rango 1 a 8. | `--depth 2` |
+| `--rate n` | no | sin tope | Máximo de capturas por segundo. Rango 1 a 1000; el valor es obligatorio. | `--rate 10` |
+| `--no-this` | no | copia `this` | No copia `this`. | `--no-this` |
+| `--no-args` | no | copia los argumentos | No copia los argumentos. | `--no-args` |
+| `--no-ret` | no | copia el retorno | No copia el retorno. | `--no-ret` |
+| `--no-stack` | no | graba la pila | No graba la pila Java de los llamadores. | `--no-stack` |
+| `--off` | no | — | Apaga la captura de ese método (se aplica al relanzar). | `--off` |
+| `--returns <retorno JNI>` | forma 2 | — | Captura todo método de la app que devuelva ese tipo, p. ej. `[B`. Solo `--returns` o `--declares`, no ambos. | `--returns [B` |
+| `--declares <método>` | forma 2 | — | Captura ese nombre de método (exacto, sin clase) en todas las clases de la app que lo declaran. | `--declares sign` |
+| `--in-app` | forma 2 | — | Obligatorio en la forma por predicado. | `--in-app` |
+| `--arm` | no | apagado | En la forma por predicado: arma los métodos (tope 64, firma exacta). Sin `--arm` es un dry-run que solo lista qué armaría. | `--arm` |
+| `--from n` | no | 0 | Dry-run: desde la clase `n`. Rango 0 a 1 000 000. | `--from 100` |
+| `--max n` | no | 500 | Dry-run: máximo de clases a examinar. Rango 1 a 500. | `--max 100` |
+| `--clear` | forma 3 | — | Vacía las capturas guardadas y la configuración de capturas (va sola, sin más argumentos). Los ganchos vivos siguen hasta relanzar. | `--clear` |
 
 ### Ejemplos
 
@@ -380,15 +380,15 @@ Para qué sirve: ver las filas de captura guardadas de una sesión, o buscar tex
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--session id\|live` | no | la viva (o la última guardada) | Sesión a leer: id numérico > 0 o `live`. Sirven también sesiones cerradas. |
-| `--method m` | no | todas | Filtra por `Clase.método`, solo el nombre del método, o el nombre de gancho de una fila (`cap.Foo.m_ab12cd`, `capp.…`). Sin coincidencia da 0 filas. |
-| `--limit n` | no | 50 | Máximo de filas. Rango 1 a 200. |
-| `--text <t>` | no | — | Busca ese texto dentro de las capturas (hasta 128 caracteres, `ctl.ps1` lo codifica). Recorre de las más nuevas a las más viejas. |
-| `--before id` | no | — | Solo con `--text`: pagina con el `next` de la respuesta anterior (id > 0). |
-| `--after id` | no | 0 | Solo **sin** `--text`: pagina hacia delante con el `next` anterior. No se combina con `--text`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--session id\|live` | no | la viva (o la última guardada) | Sesión a leer: id numérico > 0 o `live`. Sirven también sesiones cerradas. | `--session live` |
+| `--method m` | no | todas | Filtra por `Clase.método`, solo el nombre del método, o el nombre de gancho de una fila (`cap.Foo.m_ab12cd`, `capp.…`). Sin coincidencia da 0 filas. | `--method java.security.MessageDigest.digest` |
+| `--limit n` | no | 50 | Máximo de filas. Rango 1 a 200. | `--limit 20` |
+| `--text <t>` | no | — | Busca ese texto dentro de las capturas (hasta 128 caracteres, `ctl.ps1` lo codifica). Recorre de las más nuevas a las más viejas. | `--text token` |
+| `--before id` | no | — | Solo con `--text`: pagina con el `next` de la respuesta anterior (id > 0). | `--before 120` |
+| `--after id` | no | 0 | Solo **sin** `--text`: pagina hacia delante con el `next` anterior. No se combina con `--text`. | `--after 50` |
 
 ### Ejemplos
 
@@ -415,14 +415,14 @@ Para qué sirve: agrupar las capturas por operación (típicamente una operació
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--session id\|live` | no | la viva (o la última guardada) | Sesión a leer. |
-| `--method m1,m2` | no | todos | Uno o varios `Clase.método` separados por coma (máximo 8). |
-| `--after id` | no | 0 | Pagina hacia delante con el `next` de la respuesta anterior. |
-| `--limit n` | no | 20 | Operaciones por página. Rango 1 a 50. |
-| `--bytes` | no | apagado | Incluye los `byte[]` en base64. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--session id\|live` | no | la viva (o la última guardada) | Sesión a leer. | `--session 3` |
+| `--method m1,m2` | no | todos | Uno o varios `Clase.método` separados por coma (máximo 8). | `--method javax.crypto.Mac.doFinal,javax.crypto.Cipher.doFinal` |
+| `--after id` | no | 0 | Pagina hacia delante con el `next` de la respuesta anterior. | `--after 50` |
+| `--limit n` | no | 20 | Operaciones por página. Rango 1 a 50. | `--limit 10` |
+| `--bytes` | no | apagado | Incluye los `byte[]` en base64. | `--bytes` |
 
 ### Ejemplos
 
@@ -448,11 +448,11 @@ Para qué sirve: abrir una fila de `captures` con todas sus copias (`this`, argu
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<id>` | sí | — | Id de la captura (entero > 0), tomado de `captures`. |
-| `--session id\|live` | no | la viva (o la última guardada) | Sesión de la captura. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<id>` | sí | — | Id de la captura (entero > 0), tomado de `captures`. | `17` |
+| `--session id\|live` | no | la viva (o la última guardada) | Sesión de la captura. | `--session live` |
 
 ### Ejemplos
 
@@ -476,11 +476,11 @@ Para qué sirve: grabar qué clases se asignan (y desde qué pila) durante unos 
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<seg>` | sí | — | Duración en segundos (entero >= 1); se recorta a 60. |
-| `--every n` | no | 64 | Muestrea 1 de cada `n` asignaciones. Rango 1 a 65536. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<seg>` | sí | — | Duración en segundos (entero >= 1); se recorta a 60. | `10` |
+| `--every n` | no | 64 | Muestrea 1 de cada `n` asignaciones. Rango 1 a 65536. | `--every 128` |
 
 ### Ejemplos
 
@@ -508,13 +508,13 @@ Para qué sirve: encontrar archivos dex cargados en la memoria del proceso (por 
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--all` | no | apagado | Incluye regiones además de las habituales. |
-| `--from 0xA` | no | 0 | Dirección inicial (hexadecimal con `0x`, hasta 16 dígitos). |
-| `--to 0xB` | no | sin tope | Dirección final; debe ser mayor que `--from` y distinta de 0. |
-| `--max n` | no | 64 | Máximo de dex a devolver. Rango 1 a 64. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--all` | no | apagado | Incluye regiones además de las habituales. | `--all` |
+| `--from 0xA` | no | 0 | Dirección inicial (hexadecimal con `0x`, hasta 16 dígitos). | `--from 0x70000000` |
+| `--to 0xB` | no | sin tope | Dirección final; debe ser mayor que `--from` y distinta de 0. | `--to 0x80000000` |
+| `--max n` | no | 64 | Máximo de dex a devolver. Rango 1 a 64. | `--max 8` |
 
 ### Ejemplos
 
@@ -542,10 +542,10 @@ Para qué sirve: ejecutar una serie de consultas de heap, asignaciones y llamada
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pid>` | sí | — | Pid (número) del proceso con el agente. |
-| `--steps <archivo>` | sí | — | Archivo de pasos **en el dispositivo** (p. ej. `/data/local/tmp/pasos.txt`). Debe ir como tercer y cuarto argumento: `mem <pid> --steps <archivo>`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pid>` | sí | — | Pid (número) del proceso con el agente. | `12345` |
+| `--steps <archivo>` | sí | — | Archivo de pasos **en el dispositivo** (p. ej. `/data/local/tmp/pasos.txt`). Debe ir como tercer y cuarto argumento: `mem <pid> --steps <archivo>`. | `--steps /data/local/tmp/pasos.txt` |
 
 ### Formato del archivo de pasos
 
@@ -582,7 +582,10 @@ Histograma del heap (como `heap-histo`).
 |---|---|
 | **Sintaxis** | `histo [top=N]` |
 
-- `top=N`: número de clases. Por defecto 300.
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `top=N` | 300 | Número de clases a listar (entero). | `top=50` |
+
 - Salida: `[mem] histo pausa=… objetos=… bytes=… clases=…` y una línea por clase.
 
 ### `find`
@@ -593,10 +596,12 @@ Instancias de una clase (como `heap`).
 |---|---|
 | **Sintaxis** | `find <firma> [max=N] [sub] [hash=H]` |
 
-- `<firma>`: la clase en firma JVM (`Lcom/example/app/Session;`), obligatoria y sin `=`.
-- `max=N`: por defecto 200.
-- `sub`: incluye subclases.
-- `hash=H`: solo la instancia con ese hash de identidad (decimal o `0x…`).
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `<firma>` | obligatorio | La clase en firma JVM, sin `=`. | `Lcom/example/app/Session;` |
+| `max=N` | 200 | Máximo de instancias (entero). | `max=5` |
+| `sub` | apagado | Incluye subclases (bandera sin valor). | `sub` |
+| `hash=H` | todas | Solo la instancia con ese hash de identidad (decimal o `0x…`). | `hash=0x1a2b3c` |
 
 ### `text`
 
@@ -606,11 +611,15 @@ Busca texto o bytes en el heap (como `heap-text`).
 |---|---|
 | **Sintaxis** | `text "<patrón>" [ci] [hex] [in=s,c,b] [max=N]` |
 
-- El patrón va entre comillas dobles (puede llevar espacios y `=`); sin comillas toma la primera palabra. Aquí se escribe tal cual, **sin** `%XX`.
-- `ci`: ignora mayúsculas. `hex`: el patrón son bytes en hexadecimal (pares, espacios permitidos).
-- El patrón debe tener de 1 a 256 bytes.
-- `in=s,c,b`: dónde buscar (`s` String, `c` char[], `b` byte[]); por defecto los tres.
-- `max=N`: por defecto 100.
+- El patrón va entre comillas dobles (puede llevar espacios y `=`); sin comillas toma la primera palabra. Aquí se escribe tal cual, **sin** `%XX`. Debe tener de 1 a 256 bytes.
+
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `"<patrón>"` | obligatorio | Texto a buscar (o bytes en hexadecimal si lleva `hex`). | `"Bearer "` |
+| `ci` | apagado | Ignora mayúsculas (bandera sin valor). | `ci` |
+| `hex` | apagado | El patrón son bytes en hexadecimal (pares, espacios permitidos). | `hex` |
+| `in=s,c,b` | `s,c,b` | Dónde buscar: `s` String, `c` char[], `b` byte[]; se combinan con comas. | `in=s,b` |
+| `max=N` | 100 | Máximo de coincidencias (entero). | `max=20` |
 
 ### `classes`
 
@@ -620,7 +629,7 @@ Clases que coinciden con una firma.
 |---|---|
 | **Sintaxis** | `classes <firma>` |
 
-- `<firma>` es obligatoria. A diferencia de `ctl classes`, aquí no hay criterios `--implements` ni paginación: es la búsqueda de clases del agente por firma.
+- `<firma>` es obligatoria (p. ej. `classes Lcom/example/app/Session;`). A diferencia de `ctl classes`, aquí no hay criterios `--implements` ni paginación: es la búsqueda de clases del agente por firma.
 
 ### `open`
 
@@ -630,9 +639,11 @@ Abre el objeto que devolvió un paso anterior (como `object`).
 |---|---|
 | **Sintaxis** | `open @k [field=i\|nombre] [from=n]` |
 
-- `@k`: obligatorio.
-- `field=`: índice del campo, o su **nombre** (se resuelve con la última vista de ese objeto; si no existe el campo, el paso falla).
-- `from=n`: por defecto 0.
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `@k` | obligatorio | Handle devuelto por el paso `k`. | `@1` |
+| `field=i\|nombre` | — | Índice del campo, o su **nombre** (se resuelve con la última vista de ese objeto; si no existe el campo, el paso falla). | `field=token` |
+| `from=n` | 0 | Desde el campo o elemento `n` (entero >= 0). | `from=20` |
 
 ### `refs`
 
@@ -642,7 +653,12 @@ Retenedores de un objeto (como `referrers`).
 |---|---|
 | **Sintaxis** | `refs @k [max=N]` |
 
-- `max=N`: por defecto 100. Salida: `[mem] refs status=… n=…` y una línea `ref` por retenedor.
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `@k` | obligatorio | Handle devuelto por el paso `k`. | `@1` |
+| `max=N` | 100 | Máximo de retenedores (entero). | `max=10` |
+
+- Salida: `[mem] refs status=… n=…` y una línea `ref` por retenedor.
 
 ### `alloc-start`
 
@@ -652,8 +668,11 @@ Inicia la grabación de asignaciones (como `alloc`).
 |---|---|
 | **Sintaxis** | `alloc-start [every=N] [ms=M]` |
 
-- `every=N`: muestrea 1 de cada N; por defecto 64.
-- `ms=M`: duración en milisegundos; por defecto 10000.
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `every=N` | 64 | Muestrea 1 de cada N asignaciones (entero). | `every=128` |
+| `ms=M` | 10000 | Duración en milisegundos (entero). | `ms=5000` |
+
 - El resultado (`[mem] alloc …`) llega cuando termina la ventana o con `alloc-stop`; si llega durante un `sleep`, se imprime al terminar la espera.
 
 ### `alloc-stop`
@@ -688,8 +707,11 @@ Lista los métodos de una clase (como `methods`, ver [ctl-intervenir](ctl-interv
 |---|---|
 | **Sintaxis** | `methods <firma> [inherited]` |
 
-- `<firma>`: la clase en firma JVM, obligatoria.
-- `inherited`: incluye los métodos heredados.
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `<firma>` | obligatorio | La clase en firma JVM. | `Lcom/example/app/Session;` |
+| `inherited` | apagado | Incluye los métodos heredados (bandera sin valor). | `inherited` |
+
 - Salida: `[methods] status … n=…` y una línea por método (clase, nombre, firma, modificadores).
 
 ### `call`
@@ -700,11 +722,18 @@ Llama a un método dentro de la app.
 |---|---|
 | **Sintaxis** | `call [main] [static] <clase> <método> <firma> [on=@k] [timeout=ms] [pin=1] <args…>` |
 
-- `main`: ejecuta en el hilo principal. `static`: método estático.
-- `<clase>`, `<método>`, `<firma>`: obligatorios, en ese orden; la firma es JNI, p. ej. `(ILjava/lang/String;)V`.
-- `on=@k`: el objeto receptor es el handle del paso `k` (si no, 0).
-- `timeout=ms`: plazo de la llamada (por defecto 0 = el del agente).
-- `pin=1`: fija el objeto devuelto.
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `main` | apagado | Ejecuta en el hilo principal (bandera sin valor). | `main` |
+| `static` | apagado | Método estático (bandera sin valor). | `static` |
+| `<clase>` | obligatorio | Clase del método; va antes que `<método>`. | `com.example.app.Session` |
+| `<método>` | obligatorio | Nombre del método. | `getToken` |
+| `<firma>` | obligatorio | Firma JNI del método. | `(ILjava/lang/String;)V` |
+| `on=@k` | 0 (sin receptor) | El objeto receptor es el handle del paso `k`. | `on=@1` |
+| `timeout=ms` | 0 (el del agente) | Plazo de la llamada en milisegundos (entero). | `timeout=5000` |
+| `pin=1` | apagado | Fija el objeto devuelto. | `pin=1` |
+| `<args…>` | según la firma | Argumentos en orden (ver abajo). | `42 hola` |
+
 - `<args…>`: tantos como parámetros pida la firma, en orden: enteros para `I`/`J`/`B`/`S`, decimales para `F`/`D`, `true`/`false`/`1` para `Z`, un carácter para `C`, texto para `Ljava/lang/String;` (una sola palabra, sin espacios), y `null` o `@k` para el resto de objetos y arreglos. Si el número no cuadra con la firma, el paso es inválido.
 - Salida: `[call] status <n> <texto> req=… ms=… handle=… <valor>` con el valor tipado (`INT 5`, `LONG 5`, `"texto"`, `OBJ clase@hash`…). Estados: 0 ok, 1 ocupado, 3 no existe, 6 argumento inválido, 8 tipo incompatible, 9 no permitido, 10 ambigua, 11 lanzó, 12 venció el tiempo.
 
@@ -716,7 +745,11 @@ Espera mostrando lo que llegue mientras tanto.
 |---|---|
 | **Sintaxis** | `sleep <ms>` |
 
-- `<ms>` obligatorio, en milisegundos. Útil entre `alloc-start` y la lectura de su resultado.
+| Opción | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|
+| `<ms>` | obligatorio | Milisegundos a esperar (entero). | `sleep 6000` |
+
+- Útil entre `alloc-start` y la lectura de su resultado.
 
 ### Ejemplos
 

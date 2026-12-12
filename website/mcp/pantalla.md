@@ -23,9 +23,9 @@ Para qué sirve: saber qué pantalla o actividad tiene la app ahora, con los spa
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
 
 ### Ejemplos
 
@@ -53,10 +53,10 @@ Para qué sirve: obtener el árbol de vistas accesible de la app, con el tamaño
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `maxNodes` | entero 1–5000 | no | sin tope propio (lo que quepa en ~24 KB) | Baja el máximo de nodos devueltos. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `maxNodes` | entero 1–5000 | no | sin tope propio (lo que quepa en ~24 KB) | Baja el máximo de nodos devueltos. | `"maxNodes": 50` |
 
 ### Ejemplos
 
@@ -90,11 +90,11 @@ Para qué sirve: guardar una captura PNG de la app en pantalla como archivo de t
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `path` | string (1–500) | no | un archivo temporal | Ruta relativa al directorio actual donde guardar el PNG. No pisa archivos existentes. |
-| `base64` | booleano | no | `false` | Además, incluye el PNG en base64 en la respuesta. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `path` | string (1–500) | no | un archivo temporal | Ruta relativa al directorio actual donde guardar el PNG. No pisa archivos existentes. | `"path": "pantalla.png"` |
+| `base64` | booleano | no | `false` | Además, incluye el PNG en base64 en la respuesta. | `"base64": true` |
 
 ### Ejemplos
 
@@ -129,12 +129,12 @@ Para qué sirve: tocar el centro de un nodo del árbol, o mantenerlo pulsado.
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `view` | string (1–200) | uno de `view` o `id` | — | `viewId` del nodo: completo (`com.example.app:id/login`) o solo `login`. |
-| `id` | entero ≥ 0 | uno de `view` o `id` | — | Id del nodo en `inspector_ui_tree`. |
-| `longPress` | booleano | no | `false` | Mantiene el toque ~600 ms (menú contextual, arrastrar). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `view` | string (1–200) | uno de `view` o `id` | — | `viewId` del nodo: completo (`com.example.app:id/login`) o solo `login`. | `"view": "btn_login"` |
+| `id` | entero ≥ 0 | uno de `view` o `id` | — | Id del nodo en `inspector_ui_tree`. | `"id": 14` |
+| `longPress` | booleano | no | `false` | Mantiene el toque ~600 ms (menú contextual, arrastrar). | `"longPress": true` |
 
 ### Ejemplos
 
@@ -175,18 +175,18 @@ Para qué sirve: deslizar el dedo para hacer scroll en una lista o hacer un gest
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `view` | string (1–200) | modo por nodo | — | `viewId` del nodo a deslizar. |
-| `id` | entero ≥ 0 | modo por nodo | — | Id del nodo de `inspector_ui_tree` (alternativa a `view`). |
-| `dir` | `up` \| `down` \| `left` \| `right` | modo por nodo | — | Dirección del dedo. Para bajar por una lista, el dedo va `up`. |
-| `frac` | número 0.05–1 | no | 0.6 | Fracción del nodo que recorre el dedo. |
-| `fromX` | entero ≥ 0 | modo por coordenadas | — | X inicial en píxeles. |
-| `fromY` | entero ≥ 0 | modo por coordenadas | — | Y inicial en píxeles. |
-| `toX` | entero ≥ 0 | modo por coordenadas | — | X final en píxeles. |
-| `toY` | entero ≥ 0 | modo por coordenadas | — | Y final en píxeles. |
-| `durMs` | entero 50–5000 | no | 300 | Duración del gesto en ms; más lento es más controlado y con menos inercia. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `view` | string (1–200) | modo por nodo | — | `viewId` del nodo a deslizar. | `"view": "recycler"` |
+| `id` | entero ≥ 0 | modo por nodo | — | Id del nodo de `inspector_ui_tree` (alternativa a `view`). | `"id": 7` |
+| `dir` | `up` \| `down` \| `left` \| `right` | modo por nodo | — | Dirección del dedo. Para bajar por una lista, el dedo va `up`. | `"dir": "up"` |
+| `frac` | número 0.05–1 | no | 0.6 | Fracción del nodo que recorre el dedo. | `"frac": 0.3` |
+| `fromX` | entero ≥ 0 | modo por coordenadas | — | X inicial en píxeles. | `"fromX": 540` |
+| `fromY` | entero ≥ 0 | modo por coordenadas | — | Y inicial en píxeles. | `"fromY": 1600` |
+| `toX` | entero ≥ 0 | modo por coordenadas | — | X final en píxeles. | `"toX": 540` |
+| `toY` | entero ≥ 0 | modo por coordenadas | — | Y final en píxeles. | `"toY": 600` |
+| `durMs` | entero 50–5000 | no | 300 | Duración del gesto en ms; más lento es más controlado y con menos inercia. | `"durMs": 800` |
 
 ### Acciones
 
@@ -234,12 +234,12 @@ Para qué sirve: escribir texto en un campo y/o pulsar una tecla de sistema.
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `view` | string (1–200) | no | el campo con foco de entrada | `viewId` del campo donde escribir. |
-| `text` | string (1–300 caracteres) | no | — | Texto a poner en el campo. |
-| `key` | enum | no | — | `back`, `home`, `recents`, `notifications` o `enter`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `view` | string (1–200) | no | el campo con foco de entrada | `viewId` del campo donde escribir. | `"view": "search_input"` |
+| `text` | string (1–300 caracteres) | no | — | Texto a poner en el campo. | `"text": "hola"` |
+| `key` | enum | no | — | `back`, `home`, `recents`, `notifications` o `enter`. | `"key": "enter"` |
 
 Indica `text` y/o `key`.
 

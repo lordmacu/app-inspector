@@ -22,20 +22,20 @@ Para qué sirve: cuando quieres ver los argumentos (y los buffers a los que apun
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `action` | enum `set` \| `list` \| `clear` \| `reconstruct` | sí | — | Operación a realizar. |
-| `session` | `"live"` o id numérico | no | la viva o la última guardada | Sesión de la que `reconstruct` lee los eventos `nhook`. |
-| `module` | string | en `set` | — | Nombre de archivo del `.so` (`libcrypto.so` casa cualquier módulo con ese nombre) o ruta parcial con `/` para desambiguar (`conscrypt/lib64/libcrypto.so`). Patrón `^[A-Za-z0-9_.+/-]{1,128}$`. |
-| `pattern` | string | en `set` (o `insn`) | — | Dónde enganchar: nombre de función exportada, `sym:NOMBRE`, patrón de bytes hex (1..64 B), `0xADDR` o `+0xOFF`. Ver [Formas de localizar](#formas-de-localizar). |
-| `insn` | enum `sha256` | no | — | En vez de `pattern`: localiza la rutina por su patrón de instrucciones ARMv8 (bloque `crypto/sha256.block` de Go/gomobile, sin símbolo). |
-| `algo` | enum `hmac-sha256` \| `tls` \| `udp` | en `reconstruct` | — | Algoritmo a reconstruir. Solo para `action:"reconstruct"`. |
-| `dump` | string | no | `x0..x7` sin deref | Registros a volcar y memoria a leer. Ver [Sintaxis de dump](#sintaxis-de-dump). |
-| `maxHits` | integer 1..65535 | no | 1 | Si el patrón casa en más de `maxHits` sitios, **no** engancha (ambiguo). |
-| `hw` | boolean | no | `false` | Solo `set`: breakpoint de hardware (perf) en vez de inline-hook. No modifica `.text`; para libs anti-tamper. |
-| `allModules` | boolean | no | `false` | Solo `set`: si el símbolo/patrón/offset casa en varios módulos cargados, engancha en todos (una ranura por módulo) en vez de rechazar por ambiguo. |
-| `id` | `0`..`7` o `"all"` | en `clear` | — | Ranura a quitar. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app (cadena, p. ej. `com.example.app`). | `"pkg": "com.example.app"` |
+| `action` | enum `set` \| `list` \| `clear` \| `reconstruct` | sí | — | Operación a realizar. Valores: `set`, `list`, `clear`, `reconstruct`. | `"action": "set"` |
+| `session` | `"live"` o id numérico | no | la viva o la última guardada | Sesión de la que `reconstruct` lee los eventos `nhook` (solo `reconstruct`). Valores: `"live"`, un id numérico positivo (`12`) o su forma en cadena (`"12"`, hasta 18 dígitos, sin `0` inicial). | `"session": "live"` |
+| `module` | string | en `set` | — | Nombre de archivo del `.so` (`libcrypto.so` casa cualquier módulo con ese nombre) o ruta parcial con `/` para desambiguar (`conscrypt/lib64/libcrypto.so`). Patrón `^[A-Za-z0-9_.+/-]{1,128}$`. | `"module": "libcrypto.so"` |
+| `pattern` | string | en `set` (o `insn`) | — | Solo `set`. Dónde enganchar: nombre de función exportada, `sym:NOMBRE`, patrón de bytes hex (1..64 B), `0xADDR` o `+0xOFF`. Excluyente con `insn` (indica exactamente uno). Ver [Formas de localizar](#formas-de-localizar). | `"pattern": "SSL_write"` |
+| `insn` | enum `sha256` | no | — | Solo `set`, en vez de `pattern` (excluyente). Único valor: `sha256`. Localiza la rutina por su patrón de instrucciones ARMv8 (bloque `crypto/sha256.block` de Go/gomobile, sin símbolo). | `"insn": "sha256"` |
+| `algo` | enum `hmac-sha256` \| `tls` \| `udp` | en `reconstruct` | — | Solo `reconstruct` (obligatorio ahí). Valores: `hmac-sha256`, `tls`, `udp`. | `"algo": "tls"` |
+| `dump` | string | no | `x0..x7` sin deref | Solo `set`. Lista separada por comas de registros (`x0`..`x30`, `sp`, `pc`) y memoria a leer, con tamaños `:N` de 1..8192 y el token `ret` (solo con `hw:true`). Ver [Sintaxis de dump](#sintaxis-de-dump). | `"dump": "x0,x1:4096,x2"` |
+| `maxHits` | integer 1..65535 | no | 1 | Solo `set`. Entero 1..65535 (defecto 1). Si el patrón casa en más de `maxHits` sitios, **no** engancha (ambiguo). | `"maxHits": 4` |
+| `hw` | boolean | no | `false` | Solo `set`: breakpoint de hardware (perf) en vez de inline-hook. No modifica `.text`; para libs anti-tamper. | `"hw": true` |
+| `allModules` | boolean | no | `false` | Solo `set`: si el símbolo/patrón/offset casa en varios módulos cargados, engancha en todos (una ranura por módulo) en vez de rechazar por ambiguo. | `"allModules": true` |
+| `id` | `0`..`7` o `"all"` | en `clear` | — | Solo `clear` (obligatorio ahí). Ranura a quitar: entero `0`..`7` o la cadena `"all"`. | `"id": "all"` |
 
 ### Acciones
 
@@ -180,18 +180,18 @@ Para qué sirve: cuando conoces un valor (una clave, un secreto derivado) en mem
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app. |
-| `pid` | integer 1..4194304 | sí | — | Pid del proceso (`inspector_modules procs:true` lo lista). |
-| `value` | string hex (≤ 256 caracteres, pares de dígitos) | uno de `value`/`address` | — | Bytes a localizar; se busca con `native_find` y se toma el **primer** match. |
-| `address` | string `0xADDR` | uno de `value`/`address` | — | Dirección absoluta del valor, en vez de buscarlo. |
-| `module` | string | no | — | Acota la búsqueda de `value` a un módulo (basename o ruta parcial). |
-| `len` | `1`, `2`, `4` u `8` | no | 8 | Ancho vigilado en bytes. |
-| `count` | integer 1..64 | no | 4 | Accesos a juntar. |
-| `timeoutMs` | integer 1..600000 | no | 60000 | Espera máxima en ms. |
-| `stop` | boolean | no | — | Congela el proceso (SIGSTOP) en el primer acceso; reanuda con `inspector_native_hwbp_resume`. |
-| `stack` | integer 1..64 | no | — | Añade la pila nativa (frame-pointer, best-effort) de cada acceso, como `stack:["0x…"]`; resuélvela con `inspector_modules`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app (cadena, p. ej. `com.example.app`). | `"pkg": "com.example.app"` |
+| `pid` | integer 1..4194304 | sí | — | Pid del proceso (`inspector_modules procs:true` lo lista). | `"pid": 12345` |
+| `value` | string hex (≤ 256 caracteres, pares de dígitos) | uno de `value`/`address` | — | Bytes a localizar; se busca con `native_find` y se toma el **primer** match. | `"value": "a869c8b4e1f0a3d2"` |
+| `address` | string `0xADDR` | uno de `value`/`address` | — | string `0xADDR` (1 a 16 dígitos hex). Uno de `value`/`address`. Dirección absoluta del valor, en vez de buscarlo. | `"address": "0x7a12345678"` |
+| `module` | string | no | — | Acota la búsqueda de `value` a un módulo (basename o ruta parcial; patrón `^[A-Za-z0-9_.+/-]{1,128}$`). | `"module": "libnative.so"` |
+| `len` | `1`, `2`, `4` u `8` | no | 8 | Ancho vigilado en bytes. | `"len": 8` |
+| `count` | integer 1..64 | no | 4 | Accesos a juntar. | `"count": 4` |
+| `timeoutMs` | integer 1..600000 | no | 60000 | Espera máxima en ms. | `"timeoutMs": 60000` |
+| `stop` | boolean | no | — | Congela el proceso (SIGSTOP) en el primer acceso; reanuda con `inspector_native_hwbp_resume`. | `"stop": true` |
+| `stack` | integer 1..64 | no | — | Añade la pila nativa (frame-pointer, best-effort) de cada acceso, como `stack:["0x…"]`; resuélvela con `inspector_modules`. | `"stack": 8` |
 
 ### Ejemplos
 

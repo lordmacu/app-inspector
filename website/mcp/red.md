@@ -24,14 +24,14 @@ Para qué sirve: listar las peticiones de red de la sesión, ver el detalle (hea
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `session` | `"live"` o id numérico | no | la sesión viva o la última guardada | Sesión de la que leer. |
-| `url` | string | no | — | Patrón de URL para filtrar el listado. |
-| `id` | entero > 0 | no | — | Id de una petición del listado: devuelve su detalle. También lo usan `pin` y `unpin`. |
-| `action` | enum | no | — | Retención: `pin`, `unpin`, `rule-add`, `rule-clear`, `rule-list`. |
-| `pattern` | string | no | — | Patrón de URL para `rule-add` y `rule-clear`. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `session` | `"live"` o id numérico | no | la sesión viva o la última guardada | Sesión de la que leer. | `"session": "live"` |
+| `url` | string | no | — | Patrón de URL para filtrar el listado. | `"url": "api.example.com"` |
+| `id` | entero > 0 | no | — | Id de una petición del listado: devuelve su detalle. También lo usan `pin` y `unpin`. | `"id": 12` |
+| `action` | enum | no | — | Retención: `pin`, `unpin`, `rule-add`, `rule-clear`, `rule-list`. | `"action": "pin"` |
+| `pattern` | string | no | — | Patrón de URL para `rule-add` y `rule-clear`. | `"pattern": "api.example.com/v2/"` |
 
 ### Acciones
 
@@ -116,14 +116,14 @@ Para qué sirve: armar una colección Postman v2.1 a partir de lo capturado, emp
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `session` | `"live"` o id numérico | no | la sesión viva o la última guardada | Sesión de la que exportar. |
-| `out` | string | sí | — | Archivo `.postman_collection.json` del PC, relativo al directorio actual. No pisa archivos existentes. |
-| `name` | string (1–120) | no | el `pkg` | Nombre de la colección. |
-| `source` | `memcap` \| `crypto` | no | `memcap` | `memcap`: claro de memcpy. `crypto`: operaciones de `capture` descifradas por el propio `Cipher`, enteras (sin el truncado de memcap); exige haber capturado `javax.crypto.Cipher`. |
-| `scheme` | `http` \| `https` | no | `https` | Esquema de las URLs (el claro capturado no lo dice). |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `session` | `"live"` o id numérico | no | la sesión viva o la última guardada | Sesión de la que exportar. | `"session": 3` |
+| `out` | string | sí | — | Archivo `.postman_collection.json` del PC, relativo al directorio actual. No pisa archivos existentes. | `"out": "captura.postman_collection.json"` |
+| `name` | string (1–120) | no | el `pkg` | Nombre de la colección. | `"name": "Mi API"` |
+| `source` | `memcap` \| `crypto` | no | `memcap` | `memcap`: claro de memcpy. `crypto`: operaciones de `capture` descifradas por el propio `Cipher`, enteras (sin el truncado de memcap); exige haber capturado `javax.crypto.Cipher`. | `"source": "crypto"` |
+| `scheme` | `http` \| `https` | no | `https` | Esquema de las URLs (el claro capturado no lo dice). | `"scheme": "http"` |
 
 ### Ejemplos
 
@@ -160,15 +160,15 @@ Para qué sirve: capturar paquetes del dispositivo (root) filtrando por puerto y
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `port` | entero 1–65535 | sí | — | Puerto a filtrar. |
-| `host` | string IPv4 `a.b.c.d` | no | — | Filtra además por host. |
-| `iface` | string (1–16 caracteres: letras, números, `_`, `.`, `-`) | no | `any` | Interfaz de red. |
-| `seconds` | entero 1–120 | no | 20 | Duración de la captura. |
-| `maxPkts` | entero 1–4000 | no | 2000 | Corta al llegar a este número de paquetes. |
-| `out` | string | sí | — | Archivo `.pcap` del PC, relativo al directorio actual. No se pisa. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `port` | entero 1–65535 | sí | — | Puerto a filtrar. | `"port": 443` |
+| `host` | string IPv4 `a.b.c.d` | no | — | Filtra además por host. | `"host": "192.0.2.10"` |
+| `iface` | string (1–16 caracteres: letras, números, `_`, `.`, `-`) | no | `any` | Interfaz de red. | `"iface": "wlan0"` |
+| `seconds` | entero 1–120 | no | 20 | Duración de la captura. | `"seconds": 30` |
+| `maxPkts` | entero 1–4000 | no | 2000 | Corta al llegar a este número de paquetes. | `"maxPkts": 200` |
+| `out` | string | sí | — | Archivo `.pcap` del PC, relativo al directorio actual. No se pisa. | `"out": "trafico.pcap"` |
 
 ### Ejemplos
 
@@ -204,17 +204,17 @@ Para qué sirve: operar sobre el WebView de cualquier app (por `pkg`, o por `pid
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `action` | enum | sí | — | `enable`, `targets`, `eval`, `network`, `source`, `navigate`, `reload`, `close`. |
-| `pid` | entero > 0 | no | pid vivo de `pkg` | Pid del proceso del WebView, si corre en otro proceso. |
-| `target` | string | no | la página más reciente | Id o URL (parcial) de la página. |
-| `expression` | string | no | — | `eval`: JS a evaluar en la página. |
-| `seconds` | número 1–50 | no | 3 | `network`: segundos de captura. |
-| `url` | string | no | — | `navigate`: URL a abrir. |
-| `script` | string | no | — | `source`: scriptId o subcadena de URL del script a volcar; sin él, lista los scripts. |
-| `out` | string | no | — | `source`: archivo `.js` del PC (relativo, no se pisa) donde escribir la fuente entera. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `action` | enum | sí | — | `enable`, `targets`, `eval`, `network`, `source`, `navigate`, `reload`, `close`. | `"action": "eval"` |
+| `pid` | entero > 0 | no | pid vivo de `pkg` | Pid del proceso del WebView, si corre en otro proceso. | `"pid": 12345` |
+| `target` | string | no | la página más reciente | Id o URL (parcial) de la página. | `"target": "example.com"` |
+| `expression` | string | no | — | `eval`: JS a evaluar en la página. | `"expression": "document.title"` |
+| `seconds` | número 1–50 | no | 3 | `network`: segundos de captura. | `"seconds": 10` |
+| `url` | string | no | — | `navigate`: URL a abrir. | `"url": "https://example.com/"` |
+| `script` | string | no | — | `source`: scriptId o subcadena de URL del script a volcar; sin él, lista los scripts. | `"script": "player.min.js"` |
+| `out` | string | no | — | `source`: archivo `.js` del PC (relativo, no se pisa) donde escribir la fuente entera. | `"out": "player.js"` |
 
 ### Acciones
 

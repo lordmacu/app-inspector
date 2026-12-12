@@ -31,19 +31,19 @@ Para qué sirve: pide al daemon `inspectord` que mate la app y la arranque con e
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--trace` | no | apagado | Graba la traza de métodos desde el arranque. |
-| `--main` | no | apagado | Incluye el hilo principal (UI) en la traza. Por defecto no: trazarlo satura la UI y dispara ANR. |
-| `--exc 0\|1\|2` | no | `1` | Excepciones: `0` apagado, `1` solo el lanzamiento, `2` lanzamiento y dónde se atrapan (más lento). Cualquier otro valor da el `usage`. |
-| `--include <prefijo>` | no | — | Prefijo de clases a trazar; se repite. Alfabeto `A-Za-z0-9_.$`, 1 a 128 caracteres, hasta 32 prefijos. |
-| `--cfg <archivo>` | no | — | Archivo de arranque **en el dispositivo** (líneas `hook <línea>`, `inc <p>`, `exc <p>`; lo escribe `plan`). Máx. 256 KiB, UTF-8 válido, archivo regular. |
-| `--procs <p1,p2>` | no | — | Procesos secundarios de la app a inyectar, separados por coma. |
-| `--native-tls` | no | apagado | Captura el TLS nativo (BoringSSL/Cronet). |
-| `--webview-dbg` | no | apagado | Abre el depurador del WebView en el proceso de la app. |
-| `--late` | no | apagado | Adjunta al proceso ya vivo sin relanzar (para apps con anti-tamper). |
-| `--memcap <módulo>` | no | — | Captura el claro de un cliente nativo que cifra en su propia lib; ver `app-launch`. Nombre de `.so` con alfabeto `A-Za-z0-9_.+-`, 1 a 128 caracteres, que no empiece por `--`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--trace` | no | apagado | Graba la traza de métodos desde el arranque. | `--trace` |
+| `--main` | no | apagado | Incluye el hilo principal (UI) en la traza. Por defecto no: trazarlo satura la UI y dispara ANR. | `--main` |
+| `--exc 0\|1\|2` | no | `1` | Excepciones: `0` apagado, `1` solo el lanzamiento, `2` lanzamiento y dónde se atrapan (más lento). Cualquier otro valor da el `usage`. | `--exc 2` |
+| `--include <prefijo>` | no | — | Prefijo de clases a trazar; se repite. Alfabeto `A-Za-z0-9_.$`, 1 a 128 caracteres, hasta 32 prefijos. | `--include com.example.app.` |
+| `--cfg <archivo>` | no | — | Archivo de arranque **en el dispositivo** (líneas `hook <línea>`, `inc <p>`, `exc <p>`; lo escribe `plan`). Máx. 256 KiB, UTF-8 válido, archivo regular. | `--cfg /data/local/tmp/app.cfg` |
+| `--procs <p1,p2>` | no | — | Procesos secundarios de la app a inyectar, separados por coma. | `--procs com.example.app:push,com.example.app:sync` |
+| `--native-tls` | no | apagado | Captura el TLS nativo (BoringSSL/Cronet). | `--native-tls` |
+| `--webview-dbg` | no | apagado | Abre el depurador del WebView en el proceso de la app. | `--webview-dbg` |
+| `--late` | no | apagado | Adjunta al proceso ya vivo sin relanzar (para apps con anti-tamper). | `--late` |
+| `--memcap <módulo>` | no | — | Captura el claro de un cliente nativo que cifra en su propia lib; ver `app-launch`. Nombre de `.so` con alfabeto `A-Za-z0-9_.+-`, 1 a 128 caracteres, que no empiece por `--`. | `--memcap libnet_core.so` |
 
 ### Ejemplos
 
@@ -73,14 +73,14 @@ Para qué sirve: pide **a la app Inspector** (no al daemon) que lance la app con
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--trace` | no | apagado | Traza de métodos desde el arranque. |
-| `--main` | no | apagado | Incluye el hilo principal (UI) en la traza; por defecto no, para no saturar la app (ANR). |
-| `--native-tls` | no | apagado | Captura el TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven. Se recomienda **sin** `--trace` (modo liviano). Ver [captura TLS nativa](https://github.com/lordmacu/app-inspector/blob/main/docs/captura-tls-nativa.md). |
-| `--late` | no | apagado | Adjunta al proceso vivo sin relanzar; el propio flujo lo activa solo en apps con anti-tamper. |
-| `--memcap <módulo>` | no | apagado | Captura el claro de un cliente nativo que cifra en su propia lib (sin símbolos, donde `--native-tls` no llega). Engancha por GOT `memcpy`/`memmove` **de ese módulo** (p. ej. `libnet_core.so`) y emite los buffers que parecen HTTP/JSON como eventos `events --category memcap` (no van a `net`). El módulo debe cumplir `AgentOptions.validMemCap`: nombre de `.so` con `A-Za-z0-9_.+-`, 1 a 128 caracteres. Sin valor, con un valor inválido o que empiece por `--`, imprime el `usage`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--trace` | no | apagado | Traza de métodos desde el arranque. | `--trace` |
+| `--main` | no | apagado | Incluye el hilo principal (UI) en la traza; por defecto no, para no saturar la app (ANR). | `--main` |
+| `--native-tls` | no | apagado | Captura el TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven. Se recomienda **sin** `--trace` (modo liviano). Ver [captura TLS nativa](https://github.com/lordmacu/app-inspector/blob/main/docs/captura-tls-nativa.md). | `--native-tls` |
+| `--late` | no | apagado | Adjunta al proceso vivo sin relanzar; el propio flujo lo activa solo en apps con anti-tamper. | `--late` |
+| `--memcap <módulo>` | no | apagado | Captura el claro de un cliente nativo que cifra en su propia lib (sin símbolos, donde `--native-tls` no llega). Engancha por GOT `memcpy`/`memmove` **de ese módulo** (p. ej. `libnet_core.so`) y emite los buffers que parecen HTTP/JSON como eventos `events --category memcap` (no van a `net`). El módulo debe cumplir `AgentOptions.validMemCap`: nombre de `.so` con `A-Za-z0-9_.+-`, 1 a 128 caracteres. Sin valor, con un valor inválido o que empiece por `--`, imprime el `usage`. | `--memcap libnet_core.so` |
 
 `app-launch` solo acepta estos cinco flags; cualquier otro imprime el `usage` y sale con 2. Los flags de `launch` (`--exc`, `--include`, `--cfg`, `--procs`, `--webview-dbg`) no existen aquí.
 
@@ -114,10 +114,10 @@ Para qué sirve: reconecta el Inspector a un agente **ya inyectado** en un proce
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<pid>` | sí | — | Pid entero > 0 de la app ya inyectada (de `sessions` o `apps`). El agente debe seguir vivo en ese pid. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<pid>` | sí | — | Pid entero > 0 de la app ya inyectada (de `sessions` o `apps`). El agente debe seguir vivo en ese pid. | `12345` |
 
 ### Ejemplos
 
@@ -143,9 +143,9 @@ Para qué sirve: detiene la app y limpia el *wrap* del daemon. Imprime `ok`.
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
 
 ### Ejemplos
 
@@ -196,9 +196,9 @@ Para qué sirve: lista los procesos de la app (el principal y los elegidos con `
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
 
 ### Ejemplos
 
@@ -248,10 +248,10 @@ Para qué sirve: enciende o apaga el permiso «Permitir llamar métodos» de una
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `on\|off` | sí | — | Enciende o apaga el permiso; cualquier otro valor da `usage` o error. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `on\|off` | sí | — | Enciende o apaga el permiso; cualquier otro valor da `usage` o error. | `on` |
 
 ### Ejemplos
 
@@ -277,9 +277,9 @@ Para qué sirve: lista las sesiones guardadas de la app (sus ids son los que pid
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
 
 ### Ejemplos
 
@@ -306,10 +306,10 @@ Para qué sirve: guarda en la sesión una instantánea del árbol de interfaz de
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--png <archivo>` | no | sin imagen | Además guarda la captura. **La ruta es de la PC**: `ctl` (en el dispositivo) deja el PNG en un temporal privado (`/data/local/tmp/inspector-shot-<uuid>.png`, permisos `0600`) e imprime `png <ruta>`; el script `ctl.ps1` lo baja con `adb exec-out` a `<archivo>`, borra el temporal del dispositivo e imprime `png -> <ruta> (<n> bytes)`. Sin ruta tras `--png` el script responde `falta la ruta de --png` (código 2). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--png <archivo>` | no | sin imagen | Además guarda la captura. **La ruta es de la PC**: `ctl` (en el dispositivo) deja el PNG en un temporal privado (`/data/local/tmp/inspector-shot-<uuid>.png`, permisos `0600`) e imprime `png <ruta>`; el script `ctl.ps1` lo baja con `adb exec-out` a `<archivo>`, borra el temporal del dispositivo e imprime `png -> <ruta> (<n> bytes)`. Sin ruta tras `--png` el script responde `falta la ruta de --png` (código 2). | `--png C:\temp\shot.png` |
 
 ### Ejemplos
 
@@ -338,11 +338,11 @@ Para qué sirve: sube el `mapping.txt` de R8 de una versión de la app para deso
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<versión>` | sí | — | Versión de la app a la que pertenece el mapping. Solo `A-Za-z0-9._+-` y `%XX` (1 a 200 caracteres); cualquier otro carácter (espacios, etc.) va codificado en `%XX`. |
-| `<mapping.txt>` | sí | — | Ruta **en el dispositivo** de un archivo regular. Si no existe: `err no existe <ruta>`. Tamaño de 1 byte hasta 200 MiB. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<versión>` | sí | — | Versión de la app a la que pertenece el mapping. Solo `A-Za-z0-9._+-` y `%XX` (1 a 200 caracteres); cualquier otro carácter (espacios, etc.) va codificado en `%XX`. | `1.2.3` |
+| `<mapping.txt>` | sí | — | Ruta **en el dispositivo** de un archivo regular. Si no existe: `err no existe <ruta>`. Tamaño de 1 byte hasta 200 MiB. | `/data/local/tmp/mapping.txt` |
 
 ### Ejemplos
 
@@ -368,11 +368,11 @@ Para qué sirve: planifica los ganchos de pantalla (Fragment, Navigation de andr
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app (va en el encabezado del archivo generado). |
-| `--mapping <mapping.txt>` | sí | — | `mapping.txt` de R8, ruta en el dispositivo. |
-| `--out <archivo>` | sí | — | Archivo de arranque a escribir, ruta en el dispositivo. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (va en el encabezado del archivo generado). | `com.example.app` |
+| `--mapping <mapping.txt>` | sí | — | `mapping.txt` de R8, ruta en el dispositivo. | `--mapping /data/local/tmp/mapping.txt` |
+| `--out <archivo>` | sí | — | Archivo de arranque a escribir, ruta en el dispositivo. | `--out /data/local/tmp/app.cfg` |
 
 ### Ejemplos
 
@@ -401,19 +401,19 @@ Para qué sirve: vuelca traza y ganchos en texto hablando **directo con el agent
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pid>` | sí | — | Pid entero del proceso con agente (de `agents` o `sessions`). Si no es un número, `usage`. |
-| `<segundos>` | sí | — | Cuánto tiempo escucha antes de cerrar (entero). Pasado ese tiempo se cierra la conexión. |
-| `--include <prefijo>` | no | preset de exclusión | Filtro de inclusión; se repite. Sin ningún `--include` se aplica el preset de exclusión de la app (`android.`, `androidx.`, `java.`, `kotlin.`, `com.google.`…). |
-| `--limits <n>` | no | del agente | Tope de bytes de cadenas (entero). |
-| `--no-trace` | no | traza activa | No manda START: solo ganchos (siempre activos). |
-| `--pretty` | no | formato estable | Ganchos como `[categoría] nombre #obj valores`. |
-| `--bytes` | no | apagado | Bytes completos (`bytes[N] n=K trunc=0\|1 "…"`) y líneas `DROPPED`. |
-| `--net` | no | apagado | Ganchos de red decodificados (HTTP, WebSocket…), una línea por intercambio. |
-| `--headers` | no | apagado | Implica `--net`; añade las cabeceras (`    > nombre: valor` del pedido, `    < nombre: valor` de la respuesta). |
-| `--hooks-file <archivo>` | no | — | Archivo **del dispositivo**: una línea de la gramática de ganchos por renglón (sin vacías ni `#`); se mandan como HOOKS_ADD (hasta 64 líneas y 64 KiB por lote; si hay más, varios lotes con aviso). |
-| `--mapping <mapping.txt>` | no | — | Archivo del dispositivo: planea los ganchos de androidx (Fragment, Navigation), traduce los `--include` y desofusca las clases. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pid>` | sí | — | Pid entero del proceso con agente (de `agents` o `sessions`). Si no es un número, `usage`. | `12345` |
+| `<segundos>` | sí | — | Cuánto tiempo escucha antes de cerrar (entero). Pasado ese tiempo se cierra la conexión. | `20` |
+| `--include <prefijo>` | no | preset de exclusión | Filtro de inclusión; se repite. Sin ningún `--include` se aplica el preset de exclusión de la app (`android.`, `androidx.`, `java.`, `kotlin.`, `com.google.`…). | `--include com.example.app.` |
+| `--limits <n>` | no | del agente | Tope de bytes de cadenas (entero). | `--limits 4096` |
+| `--no-trace` | no | traza activa | No manda START: solo ganchos (siempre activos). | `--no-trace` |
+| `--pretty` | no | formato estable | Ganchos como `[categoría] nombre #obj valores`. | `--pretty` |
+| `--bytes` | no | apagado | Bytes completos (`bytes[N] n=K trunc=0\|1 "…"`) y líneas `DROPPED`. | `--bytes` |
+| `--net` | no | apagado | Ganchos de red decodificados (HTTP, WebSocket…), una línea por intercambio. | `--net` |
+| `--headers` | no | apagado | Implica `--net`; añade las cabeceras (`    > nombre: valor` del pedido, `    < nombre: valor` de la respuesta). | `--headers` |
+| `--hooks-file <archivo>` | no | — | Archivo **del dispositivo**: una línea de la gramática de ganchos por renglón (sin vacías ni `#`); se mandan como HOOKS_ADD (hasta 64 líneas y 64 KiB por lote; si hay más, varios lotes con aviso). | `--hooks-file /data/local/tmp/hooks.txt` |
+| `--mapping <mapping.txt>` | no | — | Archivo del dispositivo: planea los ganchos de androidx (Fragment, Navigation), traduce los `--include` y desofusca las clases. | `--mapping /data/local/tmp/mapping.txt` |
 
 ### Ejemplos
 

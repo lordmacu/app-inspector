@@ -22,15 +22,15 @@ Para qué sirve: lista los `.so` cargados (con su base y tamaño, para resolver 
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app (habilitada). |
-| `--pid N` | no | proceso del agente | Pid de otro proceso de la app (1..4194304), vía root y sin sesión. Sin `--pid` ni `--procs` se listan los módulos del proceso del agente (exige sesión viva). Excluyente con `--procs`. |
-| `--procs` | no | — | Lista los procesos de la app como `{pid, ppid, name, main}` en vez de módulos. Excluyente con `--pid` y `--regions`. |
-| `--regions` | no | — | Con `--pid`: lista regiones `{address, size, perms, label}` (incluye heap anónimo). Exige `--pid`. |
-| `--all` | no | solo escribibles | Con `--regions`: incluye todas las regiones, no solo las escribibles. |
-| `--from 0xA` | no | 0 | Con `--regions`: dirección inicial; reanuda con el `nextFrom` de la respuesta. |
-| `--to 0xB` | no | sin tope | Con `--regions`: dirección final (exclusiva); debe ser mayor que `--from`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (habilitada). | `com.example.app` |
+| `--pid N` | no | proceso del agente | Pid de otro proceso de la app (1..4194304), vía root y sin sesión. Sin `--pid` ni `--procs` se listan los módulos del proceso del agente (exige sesión viva). Excluyente con `--procs`. | `--pid 12345` |
+| `--procs` | no | — | Lista los procesos de la app como `{pid, ppid, name, main}` en vez de módulos. Excluyente con `--pid` y `--regions`. | `--procs` |
+| `--regions` | no | — | Con `--pid`: lista regiones `{address, size, perms, label}` (incluye heap anónimo). Exige `--pid`. | `--regions` |
+| `--all` | no | solo escribibles | Con `--regions`: incluye todas las regiones, no solo las escribibles. | `--all` |
+| `--from 0xA` | no | 0 | Con `--regions`: dirección inicial; reanuda con el `nextFrom` de la respuesta. | `--from 0x7a00000000` |
+| `--to 0xB` | no | sin tope | Con `--regions`: dirección final (exclusiva); debe ser mayor que `--from`. | `--to 0x7a40000000` |
 
 ### Ejemplos
 
@@ -60,13 +60,13 @@ Para qué sirve: lee bytes crudos de la memoria nativa de un proceso de la app p
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<módulo+0xOFF \| 0xADDR>` | sí | — | `libfoo.so+0x1a2c` (relativo a la base; el módulo admite ruta parcial con `/`) o dirección absoluta `0xADDR` (1 a 16 dígitos hex). |
-| `<len>` | sí | — | Bytes a leer, entero 1..65536. |
-| `--pid N` | no | proceso del agente | Otro proceso de la app, vía root y sin sesión. Sin él se lee el proceso del agente (exige sesión viva). |
-| `--b64` | no | — | La salida trae solo `{address, length, b64}` (sin hex ni ascii). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<módulo+0xOFF \| 0xADDR>` | sí | — | `libfoo.so+0x1a2c` (relativo a la base; el módulo admite ruta parcial con `/`) o dirección absoluta `0xADDR` (1 a 16 dígitos hex). | `libfoo.so+0x1a2c` |
+| `<len>` | sí | — | Bytes a leer, entero 1..65536. | `64` |
+| `--pid N` | no | proceso del agente | Otro proceso de la app, vía root y sin sesión. Sin él se lee el proceso del agente (exige sesión viva). | `--pid 12345` |
+| `--b64` | no | — | La salida trae solo `{address, length, b64}` (sin hex ni ascii). | `--b64` |
 
 ### Ejemplos
 
@@ -95,17 +95,17 @@ Para qué sirve: busca un patrón (hex o texto) en las regiones legibles y devue
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<patrón>` | sí | — | Hex en pares de dígitos (con o sin `0x`; 1..256 bytes). Con `--text`, el texto (hasta 128 caracteres; `ctl.ps1` lo codifica `%XX`). |
-| `--text` | no | — | El patrón es texto UTF-8. `tools\ctl.ps1` lo codifica `%XX` por ti: escríbelo normal, con espacios o acentos (un `%XX` ya puesto se codifica otra vez). |
-| `--module <lib.so>` | no | todo | Acota al módulo (mucho más rápido); admite ruta parcial con `/`. |
-| `--max n` | no | 100 | Máximo de coincidencias, 1..200 (un valor fuera de rango se recorta). |
-| `--from 0xA` | no | 0 | Escanea solo desde esa dirección. |
-| `--to 0xB` | no | sin tope | Dirección final (exclusiva); `0` explícito o menor/igual que `--from`/`--after` se rechaza. |
-| `--after 0xC` | no | 0 | Reanuda: pasa el `scannedTo` de la respuesta anterior. |
-| `--pid N` | no | proceso del agente | Busca en otro proceso de la app, vía root y sin sesión. Sin él, usa el agente (sesión viva). |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<patrón>` | sí | — | Hex en pares de dígitos (con o sin `0x`; 1..256 bytes). Con `--text`, el texto (hasta 128 caracteres; `ctl.ps1` lo codifica `%XX`). | `deadbeef` |
+| `--text` | no | — | El patrón es texto UTF-8. `tools\ctl.ps1` lo codifica `%XX` por ti: escríbelo normal, con espacios o acentos (un `%XX` ya puesto se codifica otra vez). | `--text` |
+| `--module <lib.so>` | no | todo | Acota al módulo (mucho más rápido); admite ruta parcial con `/`. | `--module libfoo.so` |
+| `--max n` | no | 100 | Máximo de coincidencias, 1..200 (un valor fuera de rango se recorta). | `--max 50` |
+| `--from 0xA` | no | 0 | Escanea solo desde esa dirección. | `--from 0x7a00000000` |
+| `--to 0xB` | no | sin tope | Dirección final (exclusiva); `0` explícito o menor/igual que `--from`/`--after` se rechaza. | `--to 0x7a40000000` |
+| `--after 0xC` | no | 0 | Reanuda: pasa el `scannedTo` de la respuesta anterior. | `--after 0x7a40000000` |
+| `--pid N` | no | proceso del agente | Busca en otro proceso de la app, vía root y sin sesión. Sin él, usa el agente (sesión viva). | `--pid 12345` |
 
 ### Ejemplos
 
@@ -144,15 +144,15 @@ Para qué sirve: engancha **cualquier** función de un `.so` y vuelca registros 
 
 ### Argumentos y opciones (`set`)
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<módulo>` | sí | — | Nombre del `.so` (`libcrypto.so`) o ruta parcial con `/`. Patrón `^[A-Za-z0-9_.+/-]{1,128}$`. |
-| `<loc>` | sí | — | Dónde enganchar; ver la tabla siguiente. |
-| `--dump <spec>` | no | `x0..x7` sin deref | Registros y memoria a volcar; ver la gramática más abajo. |
-| `--max-hits n` | no | 1 | Entero 1..65535 (se recorta). Si el patrón casa en más de `n` sitios, **no** engancha (ambiguo). |
-| `--hw` | no | inline | Breakpoint de hardware (`perf`) en lugar de inline-hook: no modifica `.text`, invisible a un chequeo de integridad anti-tamper. |
-| `--all` | no | — | Si el símbolo/patrón/offset casa en varios módulos cargados, engancha en todos (una ranura por módulo) en vez de rechazar por ambiguo; el `where` de cada disparo dice en qué `.so` cayó. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<módulo>` | sí | — | Nombre del `.so` (`libcrypto.so`) o ruta parcial con `/`. Patrón `^[A-Za-z0-9_.+/-]{1,128}$`. | `libcrypto.so` |
+| `<loc>` | sí | — | Dónde enganchar; ver la tabla siguiente. | `SSL_write` |
+| `--dump <spec>` | no | `x0..x7` sin deref | Registros y memoria a volcar; ver la gramática más abajo. | `--dump x0,x1:4096,x2` |
+| `--max-hits n` | no | 1 | Entero 1..65535 (se recorta). Si el patrón casa en más de `n` sitios, **no** engancha (ambiguo). | `--max-hits 2` |
+| `--hw` | no | inline | Breakpoint de hardware (`perf`) en lugar de inline-hook: no modifica `.text`, invisible a un chequeo de integridad anti-tamper. | `--hw` |
+| `--all` | no | — | Si el símbolo/patrón/offset casa en varios módulos cargados, engancha en todos (una ranura por módulo) en vez de rechazar por ambiguo; el `where` de cada disparo dice en qué `.so` cayó. | `--all` |
 
 ### Formas de `<loc>`
 
@@ -227,20 +227,20 @@ Para qué sirve: pone un breakpoint de hardware (ejecución, lectura o escritura
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<0xADDR>` | sí | — | Dirección absoluta (base del módulo + offset; la base sale de [`ctl modules`](#ctl-modules-modulos-procesos-y-regiones-de-memoria)). |
-| `--pid N` | sí | — | Pid de otro proceso de la app. Sin él: «native-hwbp exige --pid». |
-| `--type x\|w\|rw` | no | `x` | Ejecución, escritura o lectura/escritura. |
-| `--count n` | no | 1 | Hits a juntar (de cualquier hilo), 1..64. Fuera de rango se rechaza. |
-| `--timeout ms` | no | 5000 | Espera máxima en ms, 1..30000. La llamada bloquea hasta entonces. |
-| `--len n` | no | 4 | Largo vigilado: 1, 2, 4 u 8 bytes. Para `x` usa 4. |
-| `--deref spec` | no | — | `reg:off:len[,…]` (hasta 16 entradas): `reg` = `x0..x30`/`sp`/`pc`, `off` hex con signo, `len` 1..256. Vuelca esa memoria en cada hit. **Chase:** `reg:off:8@off2:len2` lee un puntero en `reg+off` y luego `len2` bytes desde `*ptr+off2` (p. ej. `x0:0x10:8@0:64` para una `std::string` larga). |
-| `--ret` | no | — | Añade un sample al **retornar** la función: `x[]` trae los registros de retorno (`x0` = valor devuelto), pero `--deref` usa los registros de la **entrada**, así vuelca el buffer de salida ya relleno. |
-| `--filter spec` | no | — | `src:cmp:hexval[,…]` (AND; solo letras, dígitos, `:` y `,`, hasta 256 caracteres). `src` = registro o `dK` (K-ésimo `--deref`); `cmp` de registro: `eq ne lt le gt ge mask`; de deref: `pre` (prefijo) o `has` (contiene). Solo cuenta y emite el hit si pasan todos. |
-| `--chain spec` | no | — | `reg:off:chase:off2:wtype:wlen:oneshot` (hasta 128 caracteres de `A-Za-z0-9:_-`). Al primer hit base que pasa el filtro arma un watchpoint en el objetivo calculado; ver el MCP. |
-| `--stack n` | no | 0 | Pila nativa por frame-pointer, 1..64 (se recorta a 0..64): añade `stack:["0x..",…]` con las direcciones de retorno de los llamadores. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<0xADDR>` | sí | — | Dirección absoluta (base del módulo + offset; la base sale de [`ctl modules`](#ctl-modules-modulos-procesos-y-regiones-de-memoria)). | `0x7a1b2c3d40` |
+| `--pid N` | sí | — | Pid de otro proceso de la app. Sin él: «native-hwbp exige --pid». | `--pid 12345` |
+| `--type x\|w\|rw` | no | `x` | Ejecución, escritura o lectura/escritura. | `--type w` |
+| `--count n` | no | 1 | Hits a juntar (de cualquier hilo), 1..64. Fuera de rango se rechaza. | `--count 3` |
+| `--timeout ms` | no | 5000 | Espera máxima en ms, 1..30000. La llamada bloquea hasta entonces. | `--timeout 10000` |
+| `--len n` | no | 4 | Largo vigilado: 1, 2, 4 u 8 bytes. Para `x` usa 4. | `--len 8` |
+| `--deref spec` | no | — | `reg:off:len[,…]` (hasta 16 entradas): `reg` = `x0..x30`/`sp`/`pc`, `off` hex con signo, `len` 1..256. Vuelca esa memoria en cada hit. **Chase:** `reg:off:8@off2:len2` lee un puntero en `reg+off` y luego `len2` bytes desde `*ptr+off2` (p. ej. `x0:0x10:8@0:64` para una `std::string` larga). | `--deref x0:0:32,sp:0:16` |
+| `--ret` | no | — | Añade un sample al **retornar** la función: `x[]` trae los registros de retorno (`x0` = valor devuelto), pero `--deref` usa los registros de la **entrada**, así vuelca el buffer de salida ya relleno. | `--ret` |
+| `--filter spec` | no | — | `src:cmp:hexval[,…]` (AND; solo letras, dígitos, `:` y `,`, hasta 256 caracteres). `src` = registro o `dK` (K-ésimo `--deref`); `cmp` de registro: `eq ne lt le gt ge mask`; de deref: `pre` (prefijo) o `has` (contiene). Solo cuenta y emite el hit si pasan todos. | `--filter x2:eq:20` |
+| `--chain spec` | no | — | `reg:off:chase:off2:wtype:wlen:oneshot` (hasta 128 caracteres de `A-Za-z0-9:_-`). Al primer hit base que pasa el filtro arma un watchpoint en el objetivo calculado; ver el MCP. | `--chain x0:0:0:0:w:8:1` |
+| `--stack n` | no | 0 | Pila nativa por frame-pointer, 1..64 (se recorta a 0..64): añade `stack:["0x..",…]` con las direcciones de retorno de los llamadores. | `--stack 8` |
 
 ### Ejemplos
 
@@ -282,11 +282,11 @@ Para qué sirve: lo mismo que `native-hwbp`, pero desatendido: corre en segundo 
 
 Acepta los mismos argumentos y flags que [`ctl native-hwbp`](#ctl-native-hwbp-breakpoint-de-hardware-sin-agente) (`--pid` obligatorio, `--type`, `--count`, `--len`, `--deref`, `--ret`, `--filter`, `--chain`, `--stack`) con estas diferencias y añadidos:
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `--timeout ms` | no | 5000 | Aquí el rango es 1..600000 (10 min). |
-| `--follow-threads` | no | — | Re-arma el bp sobre los hilos que nazcan después (cada ~40 ms). `perf` es por hilo: imprescindible para cripto que corre en un hilo creado al conectar (p. ej. el ECDH del handshake). |
-| `--stop` | no | — | Congela el proceso (`SIGSTOP`) en el primer hit contado, para inspeccionarlo estable. Se reanuda con [`ctl native-hwbp-resume`](#ctl-native-hwbp-resume-reanudar-un-proceso-congelado). No usa ptrace. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `--timeout ms` | no | 5000 | Aquí el rango es 1..600000 (10 min). | `--timeout 120000` |
+| `--follow-threads` | no | — | Re-arma el bp sobre los hilos que nazcan después (cada ~40 ms). `perf` es por hilo: imprescindible para cripto que corre en un hilo creado al conectar (p. ej. el ECDH del handshake). | `--follow-threads` |
+| `--stop` | no | — | Congela el proceso (`SIGSTOP`) en el primer hit contado, para inspeccionarlo estable. Se reanuda con [`ctl native-hwbp-resume`](#ctl-native-hwbp-resume-reanudar-un-proceso-congelado). No usa ptrace. | `--stop` |
 
 ### Ejemplos
 
@@ -322,10 +322,10 @@ Para qué sirve: lee lo capturado hasta ahora por un `native-hwbp-watch`, sin de
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--token t` | sí | — | Token devuelto por `native-hwbp-watch`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--token t` | sí | — | Token devuelto por `native-hwbp-watch`. | `--token 123:hwbp-456.ndjson` |
 
 ### Ejemplos
 
@@ -352,10 +352,10 @@ Para qué sirve: para el breakpoint persistente y borra su archivo de captura en
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--token t` | sí | — | Token de `native-hwbp-watch`. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--token t` | sí | — | Token de `native-hwbp-watch`. | `--token 123:hwbp-456.ndjson` |
 
 ### Ejemplos
 
@@ -382,10 +382,10 @@ Para qué sirve: reanuda (`SIGCONT`) el proceso que un `native-hwbp-watch --stop
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `--pid N` | sí | — | Pid del proceso congelado (1..4194304). Sin él: «native-hwbp-resume exige --pid». |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--pid N` | sí | — | Pid del proceso congelado (1..4194304). Sin él: «native-hwbp-resume exige --pid». | `--pid 12345` |
 
 ### Ejemplos
 
@@ -412,14 +412,14 @@ Para qué sirve: captura paquetes del dispositivo (root) filtrando por puerto y,
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app (la captura **no** filtra por pid). |
-| `--port n` | sí | — | Puerto, 1..65535. Sin él: «pcap exige --port». |
-| `--host ip` | no | todos | Host IPv4 `a.b.c.d`. |
-| `--iface i` | no | `any` | Interfaz (`A-Za-z0-9_.-`, hasta 16 caracteres), p. ej. `wlan0`. |
-| `--seconds s` | no | 20 | Duración, 1..120. |
-| `--max n` | no | 2000 | Paquetes máximos, 1..4000. |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (la captura **no** filtra por pid). | `com.example.app` |
+| `--port n` | sí | — | Puerto, 1..65535. Sin él: «pcap exige --port». | `--port 443` |
+| `--host ip` | no | todos | Host IPv4 `a.b.c.d`. | `--host 192.0.2.10` |
+| `--iface i` | no | `any` | Interfaz (`A-Za-z0-9_.-`, hasta 16 caracteres), p. ej. `wlan0`. | `--iface wlan0` |
+| `--seconds s` | no | 20 | Duración, 1..120. | `--seconds 30` |
+| `--max n` | no | 2000 | Paquetes máximos, 1..4000. | `--max 200` |
 
 ### Ejemplos
 
@@ -448,12 +448,12 @@ Para qué sirve: vuelca de una sola vez una región grande (un `.so` mapeado, un
 
 ### Argumentos y opciones
 
-| Argumento / opción | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|
-| `<pkg>` | sí | — | Paquete de la app. |
-| `<0xADDR>` | sí | — | Dirección absoluta de inicio (base del módulo + offset; saca `base` y `size` de `ctl modules`). |
-| `<len>` | sí | — | Bytes a volcar, decimal o `0x` hex, 1..536870912 (512 MiB). |
-| `--pid N` | sí | — | Pid del proceso. Sin él: «pdump exige --pid». |
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<0xADDR>` | sí | — | Dirección absoluta de inicio (base del módulo + offset; saca `base` y `size` de `ctl modules`). | `0x721c78c000` |
+| `<len>` | sí | — | Bytes a volcar, decimal o `0x` hex, 1..536870912 (512 MiB). | `411784` |
+| `--pid N` | sí | — | Pid del proceso. Sin él: «pdump exige --pid». | `--pid 12345` |
 
 ### Ejemplos
 

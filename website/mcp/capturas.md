@@ -23,39 +23,39 @@ Para qué sirve: guardar copia de `this`, argumentos y retorno de un método cad
 
 ### Parámetros
 
-| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
-|---|---|---|---|---|
-| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. |
-| `action` | string | sí | — | `set`, `list`, `get`, `ops`, `clear` o `diff`. |
-| `session` | `"live"` o entero > 0 | no | la viva, o la última guardada | Sesión de la que leer. Acepta un id numérico o `"live"`. |
-| `method` | string (1–200) | según acción | — | `set`: `Clase.método` (con el punto). `list`: filtra por `Clase.método`, solo el nombre del método (incluso de 1 carácter) o el nombre de gancho de una fila (`cap.Foo.m_ab12cd`, `capp.…`). `ops`: uno o varios `Clase.método` separados por coma. `diff`: obligatorio. |
-| `sig` | string (1–128) | no | — | `set`: firma JNI para desambiguar sobrecargas. |
-| `depth` | entero 1–8 | no | 3 | `set`: profundidad de la copia de cada objeto. |
-| `rate` | entero 1–1000 | no | sin tope | `set`: máximo de capturas por segundo. |
-| `this` | boolean | no | true | `set`: `false` no copia `this`. |
-| `args` | boolean | no | true | `set`: `false` no copia los argumentos. |
-| `ret` | boolean | no | true | `set`: `false` no copia el retorno. |
-| `off` | boolean | no | false | `set`: `true` apaga la captura de ese método. |
-| `stack` | boolean | no | true | `set`: `false` no graba la pila Java de los llamadores. |
-| `limit` | entero 1–200 | no | según acción | `list`: máx. filas (1–200). `ops`: operaciones por página (1–50; si no pasas nada se piden 20). `diff`: llamadas a comparar, 2–16 (por defecto 8). |
-| `text` | string (1–128) | no | — | `list`: busca este texto dentro de las capturas. |
-| `before` | entero > 0 | no | — | `list` con `text`: pagina de nuevas a viejas; usa el `next` de la respuesta anterior. |
-| `after` | entero ≥ 0 | no | — | `list` sin `text`, `ops` y `diff`: pagina hacia delante con el `next` anterior. |
-| `id` | entero > 0 | según acción | — | `get`: id de la captura (obligatorio). |
-| `bytes` | boolean | no | false | `ops`: incluye los `byte[]` en base64. |
-| `ids` | arreglo de enteros > 0 (2–32) | no | — | `diff`: ids de capturas explícitos (máx. 32) en vez de paginar. |
-| `where` | objeto | no | — | `set` por predicado (sin `method`): `{ returns \| declares, inApp: true }`. Ver [Captura por predicado](#captura-por-predicado). |
-| `arm` | boolean | no | false | `set` por predicado: `true` arma los métodos (máx. 64); sin él es un dry-run. |
-| `from` | entero ≥ 0 | no | — | `set` por predicado (dry-run): desde la clase n. |
-| `max` | entero 1–500 | no | — | `set` por predicado (dry-run): máx. clases a examinar. |
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app, p. ej. `com.example.app`. | `"pkg": "com.example.app"` |
+| `action` | `set` \| `list` \| `get` \| `ops` \| `clear` \| `diff` | sí | — | Acción a ejecutar (ver [Acciones](#acciones)); cada parámetro de abajo indica a cuáles aplica. | `"action": "set"` |
+| `session` | `"live"` o entero > 0 | no | la viva, o la última guardada | Sesión de la que leer (acciones `list`, `get`, `ops` y `diff`; `set` y `clear` no la usan). Acepta un id numérico o `"live"`. | `"session": "live"` |
+| `method` | string (1–200) | según acción | — | `set`: `Clase.método` (con el punto). `list`: filtra por `Clase.método`, solo el nombre del método (incluso de 1 carácter) o el nombre de gancho de una fila (`cap.Foo.m_ab12cd`, `capp.…`). `ops`: uno o varios `Clase.método` separados por coma. `diff`: obligatorio. | `"method": "com.example.app.net.ApiClient.sign"` |
+| `sig` | string (1–128) | no | — | `set`: firma JNI para desambiguar sobrecargas. | `"sig": "(Ljava/lang/String;)[B"` |
+| `depth` | entero 1–8 | no | 3 | `set`: profundidad de la copia de cada objeto. | `"depth": 3` |
+| `rate` | entero 1–1000 | no | sin tope | `set`: máximo de capturas por segundo. | `"rate": 10` |
+| `this` | boolean | no | true | `set`: `false` no copia `this`. | `"this": false` |
+| `args` | boolean | no | true | `set`: `false` no copia los argumentos. | `"args": false` |
+| `ret` | boolean | no | true | `set`: `false` no copia el retorno. | `"ret": false` |
+| `off` | boolean | no | false | `set`: `true` apaga la captura de ese método. | `"off": true` |
+| `stack` | boolean | no | true | `set`: `false` no graba la pila Java de los llamadores. | `"stack": false` |
+| `limit` | entero 1–200 | no | según acción | `list`: máx. filas (1–200). `ops`: operaciones por página (1–50; si no pasas nada se piden 20). `diff`: llamadas a comparar, 2–16 (por defecto 8). | `"limit": 20` |
+| `text` | string (1–128) | no | — | `list`: busca este texto dentro de las capturas. | `"text": "Bearer"` |
+| `before` | entero > 0 | no | — | `list` con `text`: pagina de nuevas a viejas; usa el `next` de la respuesta anterior. | `"before": 120` |
+| `after` | entero ≥ 0 | no | — | `list` sin `text`, `ops` y `diff`: pagina hacia delante con el `next` anterior. | `"after": 57` |
+| `id` | entero > 0 | según acción | — | `get`: id de la captura (obligatorio). | `"id": 12` |
+| `bytes` | boolean | no | false | `ops`: incluye los `byte[]` en base64. | `"bytes": true` |
+| `ids` | arreglo de enteros > 0 (2–32) | no | — | `diff`: ids de capturas explícitos (máx. 32) en vez de paginar. | `"ids": [12, 15, 19]` |
+| `where` | objeto | no | — | `set` por predicado (sin `method`): `{ returns \| declares, inApp: true }`. Ver [Captura por predicado](#captura-por-predicado). | `"where": { "returns": "[B", "inApp": true }` |
+| `arm` | boolean | no | false | `set` por predicado: `true` arma los métodos (máx. 64); sin él es un dry-run. | `"arm": true` |
+| `from` | entero ≥ 0 | no | — | `set` por predicado (dry-run): desde la clase n. | `"from": 100` |
+| `max` | entero 1–500 | no | — | `set` por predicado (dry-run): máx. clases a examinar. | `"max": 100` |
 
 Dentro de `where`:
 
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `returns` | string (≤200) | Descriptor JNI del retorno, p. ej. `"[B"` o `"Ljava/lang/String;"`. |
-| `declares` | string (≤128) | Nombre de método exacto, sin clase (p. ej. `"mkSumStrings"`): todas las clases de la app que lo declaran. Solo letras, dígitos, `_` y `$`. |
-| `inApp` | boolean | Obligatorio y debe ser `true`. |
+| Campo | Tipo | Descripción | Ejemplo |
+|---|---|---|---|
+| `returns` | string (≤200) | Descriptor JNI del retorno, p. ej. `"[B"` o `"Ljava/lang/String;"`. | `"returns": "[B"` |
+| `declares` | string (≤128) | Nombre de método exacto, sin clase (p. ej. `"mkSumStrings"`): todas las clases de la app que lo declaran. Solo letras, dígitos, `_` y `$`. | `"declares": "sign"` |
+| `inApp` | boolean | Obligatorio y debe ser `true`. | `"inApp": true` |
 
 `where` lleva exactamente uno de `returns` o `declares`.
 

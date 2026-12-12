@@ -50,3 +50,49 @@ for (const c of nodeCmds) {
     assert.ok(hasSection(nodePages, 'inspector', c), `falta la sección de inspector ${c}`);
   });
 }
+
+/** Celdas de una fila de tabla Markdown: `\|` no separa y un `|` dentro de backticks tampoco. */
+export function splitRow(line) {
+  const out = [];
+  let cur = '';
+  let tick = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '\\' && line[i + 1] === '|') { cur += '|'; i++; }
+    else if (c === '`') { tick = !tick; cur += c; }
+    else if (c === '|' && !tick) { out.push(cur.trim()); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur.trim());
+  if (out[0] === '') out.shift();
+  if (out[out.length - 1] === '') out.pop();
+  return out;
+}
+const emptyEx = (c) => !c || c === '—' || c === '-';
+
+test('docs: splitRow separa celdas', () => {
+  assert.deepEqual(splitRow('| a | `b` | c |'), ['a', '`b`', 'c']);
+  assert.deepEqual(splitRow('| a \\| b | c |'), ['a | b', 'c']);
+  assert.deepEqual(splitRow('| `x|y` | z |'), ['`x|y`', 'z']);
+});
+
+const cliFiles = fs.existsSync(cliDir) ? fs.readdirSync(cliDir).filter((f) => f.endsWith('.md')) : [];
+for (const f of cliFiles) {
+  test(`docs-cli: ${f} con columna Ejemplo en cada fila de opciones`, () => {
+    const lines = fs.readFileSync(path.join(cliDir, f), 'utf8').split(/\r?\n/);
+    const errs = [];
+    let sec = '(sin sección)';
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].startsWith('## ')) sec = lines[i].slice(3).trim();
+      const l = lines[i].trim();
+      if (!l.startsWith('| Argumento / opción |') && !l.startsWith('| Opción |')) continue;
+      const head = splitRow(l);
+      if (head[head.length - 1] !== 'Ejemplo') errs.push(`${f} ${sec}: la tabla "${head[0]}" no termina en | Ejemplo |`);
+      for (let k = i + 2; k < lines.length && lines[k].trim().startsWith('|'); k++) {
+        const c = splitRow(lines[k].trim());
+        if (emptyEx(c[c.length - 1])) errs.push(`${f} ${sec}: fila \`${c[0]}\` sin ejemplo`);
+      }
+    }
+    assert.equal(errs.length, 0, errs.join('\n'));
+  });
+}
