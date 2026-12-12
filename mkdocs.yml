@@ -31,13 +31,13 @@ theme:
   features:
     - navigation.sections
     - navigation.top
-    - navigation.instant
     - content.code.copy
     - search.suggest
     - search.highlight
 
 nav:
   - Inicio: index.md
+  - Qué es App Inspector: que-es.md
   - Primeros pasos:
       - Instalar la app (APK): instalar-app.md
       - Instalar el MCP: instalar-mcp.md
@@ -62,6 +62,47 @@ nav:
       - ctl · Memoria Java: cli/ctl-memoria.md
       - ctl · Nativo: cli/ctl-nativo.md
       - ctl · Intervenir: cli/ctl-intervenir.md
+
+plugins:
+  - search
+  - i18n:
+      docs_structure: suffix
+      fallback_to_default: true
+      reconfigure_material: true
+      reconfigure_search: true
+      languages:
+        - locale: es
+          default: true
+          name: Español
+          build: true
+        - locale: en
+          name: English
+          build: true
+          nav_translations:
+            Inicio: Home
+            Qué es App Inspector: What is App Inspector
+            Primeros pasos: Getting started
+            Instalar la app (APK): Install the app (APK)
+            Instalar el MCP: Install the MCP
+            Referencia del MCP: MCP reference
+            Referencia del CLI: CLI reference
+            Portada: Overview
+            Traza y estado: Trace and state
+            Red: Network
+            Pantalla: Screen
+            Heap Java: Java heap
+            Capturas: Captures
+            Almacenamiento: Storage
+            Llamar e intervenir: Call and intervene
+            Memoria nativa: Native memory
+            Hooks nativos: Native hooks
+            Breakpoints de hardware: Hardware breakpoints
+            CLI de Node: Node CLI
+            ctl · Lanzar y sesiones: ctl · Launch and sessions
+            ctl · Observar: ctl · Observe
+            ctl · Memoria Java: ctl · Java memory
+            ctl · Nativo: ctl · Native
+            ctl · Intervenir: ctl · Intervene
 
 markdown_extensions:
   - admonition

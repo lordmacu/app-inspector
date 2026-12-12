@@ -4,6 +4,8 @@ Inspección **dinámica** de apps Android que corren en un dispositivo **con roo
 
 Se maneja desde **Claude** a través de un servidor **MCP** (`app-inspector`), o desde la PC con un CLI.
 
+[¿Qué es App Inspector, qué ventajas tiene y cómo se compara con otras herramientas?](que-es.md)
+
 ## Cómo encaja
 
 - **App Inspector** (Android, Kotlin): la app en el dispositivo — pantalla *Apps*, burbuja flotante con panel (traza, red, eventos, pantalla, memoria, intervenir) y un servicio de accesibilidad.

@@ -1,6 +1,28 @@
 # App Inspector
 
+**Español** · [English](README.en.md)
+
 Herramienta de análisis dinámico de apps Android: observa el comportamiento en tiempo de ejecución (métodos, datos, red, pantalla, heap, memoria nativa) sin modificar ni re-firmar el APK. Pensada para desarrolladores que depuran su propia app en producción e investigadores que documentan protocolos de red. Con permiso explícito, también permite intervenir (cambiar valores, puntos de parada, reglas de red). No requiere decompilar la app ni conocer su código fuente. Requiere un dispositivo o emulador **con root**.
+
+## Por qué App Inspector
+
+- **Sin tocar el APK:** agente JVMTI cargado al arrancar o adjuntado al proceso vivo (*late-attach*).
+- **Pensado para IA:** 58 herramientas MCP con ayuda integrada (`inspector_help`); Claude inspecciona sin que escribas scripts.
+- **Sesiones grabadas y buscables:** SQLite, `inspector_find_value` para rastrear de dónde salió un valor y exportación a Postman.
+- **Red desde dentro de la app:** ve las peticiones de la pila Java sin proxy; TLS nativo con `nativeTls`, `memcap` y ganchos nativos.
+- **Breakpoints de hardware sin agente** (`perf_event_open`, sin `ptrace`, sin cambiar `TracerPid`) y **intervención con puertas por app**, registro, `inspector_undo_all` y modo `--read-only`.
+
+| | App Inspector | Frida / Objection | Xposed / LSPosed | Proxy MITM | jadx (estático) | Depurador de Android Studio |
+|---|---|---|---|---|---|---|
+| ¿Necesita root? | ✅ Sí | ⚠️ frida-server sí; el gadget no, pero reempaqueta | ✅ Sí | ❌ No (la CA en Android 7+ suele exigir root o modificar la app) | ❌ No | ⚠️ No, si la app es depurable |
+| ¿Modifica el APK? | ❌ No | ⚠️ Solo con el gadget | ❌ No | ⚠️ A veces, para confiar en la CA | ❌ No | ❌ No |
+| ¿Hay que escribir scripts? | ❌ No | ⚠️ Scripts JS (Objection trae comandos listos) | ⚠️ Un módulo en Java | ❌ No | ❌ No | ❌ No |
+| HTTPS sin CA ni pinning | ✅ Claro de la capa TLS de Java (Conscrypt), antes de cifrar | ⚠️ Posible con scripts | ⚠️ Posible con un módulo | ⚠️ Requiere su CA; el pinning lo impide | ❌ | ⚠️ No es su función |
+| Heap y objetos vivos | ✅ | ⚠️ Posible con scripts | ⚠️ Solo lo que enganche el módulo | ❌ | ❌ | ✅ En apps depurables |
+| ¿Manejado por IA (MCP)? | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Plataformas | Solo Android | Android, iOS y escritorio | Solo Android | Cualquiera que use proxy | Archivos Android/Java | Android |
+
+✅ = sí, ❌ = no: responden a la pregunta de la fila, no son una valoración. Son herramientas complementarias, no excluyentes. Detalle, límites y cuándo usar cada una: [página completa](https://lordmacu.github.io/app-inspector/que-es/) y [documentación](https://lordmacu.github.io/app-inspector/).
 
 ## Piezas
 
