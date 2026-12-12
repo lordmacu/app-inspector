@@ -942,7 +942,10 @@ test('el servidor anuncia instrucciones que mencionan inspector_help e inspector
 
 test('inspector_help sin tema devuelve el índice y con tema la sección', async () => {
   const c = await connect({ verify: false });
-  assert.match(text(await c.callTool({ name: 'inspector_help', arguments: {} })), /- flujo: /);
+  const idx0 = text(await c.callTool({ name: 'inspector_help', arguments: {} }));
+  assert.match(idx0, /- flujo: /);            // index: los temas
+  assert.match(idx0, /primerPaso/);           // el flujo / primer gesto
+  assert.match(idx0, /inspector_launch/);     // herramientas: todas las tools
   assert.match(text(await c.callTool({ name: 'inspector_help', arguments: { topic: 'permisos' } })), /3\. Permisos/);
   assert.match(text(await c.callTool({ name: 'inspector_help', arguments: { topic: 'herramientas' } })), /inspector_device/);
 });

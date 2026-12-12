@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TOPICS, readTopic, helpIndex, toolsCatalog, INSTRUCTIONS } from '../lib/help.js';
+import { TOPICS, readTopic, helpIndex, toolsCatalog, toolsIndex, INSTRUCTIONS } from '../lib/help.js';
 import { toolDefinitions } from '../lib/tools.js';
 import { InspectorError } from '../lib/transport.js';
 
@@ -27,6 +27,17 @@ test('herramientas lista todas las de toolDefinitions()', () => {
   const cat = toolsCatalog(toolDefinitions());
   for (const d of toolDefinitions()) assert.ok(cat.includes(d.name), d.name);
   assert.match(cat, /inspector_apps.*\(solo lectura\)/);
+});
+
+test('toolsIndex lista todas las tools, compacto, y marca las de solo lectura', () => {
+  const idx = toolsIndex(toolDefinitions());
+  for (const d of toolDefinitions()) assert.ok(idx.includes(`- ${d.name}`), d.name);
+  assert.match(idx, /^- inspector_apps \(solo lectura\): /m);
+  assert.ok(idx.length < toolsCatalog(toolDefinitions()).length, 'debe ser más compacto que el catálogo');
+});
+
+test('INSTRUCTIONS mandan el primer gesto: inspector_help sin argumentos', () => {
+  assert.match(INSTRUCTIONS, /inspector_help SIN argumentos/);
 });
 
 test('tema desconocido da código 2 con la lista de temas', async () => {

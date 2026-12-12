@@ -61,7 +61,12 @@ export const helpIndex = () => Object.entries(TOPICS).map(([k, t]) => `- ${k}: $
 export const toolsCatalog = (defs) => defs.map((d) =>
   `- ${d.name} — ${d.title}${d.annotations?.readOnlyHint ? ' (solo lectura)' : ''}: ${d.description}`).join('\n');
 
+/** Índice compacto: una línea por tool (nombre + título), marca las de solo lectura. Mapa completo para el agente que no sabe por dónde empezar. */
+export const toolsIndex = (defs) => defs.map((d) =>
+  `- ${d.name}${d.annotations?.readOnlyHint ? ' (solo lectura)' : ''}: ${d.title}`).join('\n');
+
 export const INSTRUCTIONS = `App Inspector: mira por dentro una app Android que corre en un dispositivo con root (aunque sea release y esté ofuscada): métodos que se ejecutan y con qué datos, red, pantalla, heap y memoria nativa; y, con permiso, llama métodos y cambia valores o respuestas de red. No modifica ni re-firma el APK.
+¿No sabés por dónde empezar o qué herramienta existe? Primer gesto ante cualquier duda: llamá inspector_help SIN argumentos → índice completo (primerPaso con el flujo, herramientas con TODAS las tools, index con los temas). Para la invocación exacta de una tool, mirá su esquema; para una tarea concreta, inspector_help <tema>.
 Flujo: inspector_apps (elige un pkg habilitado) → inspector_launch {trace:true} → observar (inspector_screen, inspector_ui_tree, inspector_screenshot, inspector_trace, inspector_network, inspector_find_value, inspector_heap_find…) → si hay permiso, inspector_call / inspector_breakpoint / inspector_rule / inspector_tap / inspector_input → inspector_undo_all al terminar.
 Pantalla: inspector_ui_tree da el árbol de vistas (cls, viewId, text, bounds, clickable) y el tamaño de pantalla; inspector_screenshot guarda un PNG en el PC (necesita sesión grabando). Con «Permitir intervenir», inspector_tap toca el centro de un nodo (por viewId o id del árbol, más fiable que adivinar coordenadas) e inspector_input escribe texto o teclas (back/home/recents/notifications/enter).
 Permisos: cada app tiene puertas en el teléfono (habilitada, "Permitir llamar", "Permitir intervenir"). inspector_permission {pkg, permission: call|intervene, on} las enciende o apaga al instante, sin confirmar en el teléfono (la app debe estar habilitada); queda en el log de intervenciones. Sin permiso, la herramienta responde isError: enciéndelo con inspector_permission (por defecto vienen apagadas).
