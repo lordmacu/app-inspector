@@ -32,12 +32,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_sqlite', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_crypto_scan', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_export_postman', 'inspector_dex_dump', 'inspector_classes', 'inspector_methods_live', 'inspector_help'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_sqlite', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_crypto_scan', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_export_postman', 'inspector_dex_dump', 'inspector_classes', 'inspector_methods_live', 'inspector_help', 'inspector_intervention'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_swipe', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 42 herramientas: 34 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture, inspector_panel e inspector_trace_set sin él', async () => {
+test('--read-only lista 44 herramientas: 35 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture, inspector_panel e inspector_trace_set sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 42);
+  assert.equal(tools.length, 44);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -58,9 +58,9 @@ test('inspector_trace_set en --read-only: encender/filtrar bloqueado, apagar per
   assert.ok(!off.isError, text(off));  // apagar la traza REDUCE la perturbación → permitido en solo lectura
 });
 
-test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => { // 53 = 42 read + 11 acciones
+test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => { // 55 = 44 read + 11 acciones
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 53);
+  assert.equal(tools.length, 55);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -440,7 +440,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 53);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 55);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -830,6 +830,38 @@ test('net-rule con cuerpo largo: --body-len y el cuerpo crudo tras la línea (el
   assert.ok(!r.isError, text(r));
   assert.equal(srv.lines.at(-1), `net-rule ${PKG} GET cfg --body-len ${Buffer.byteLength(body)}`);
   assert.equal(srv.bodies.at(-1).toString('utf8'), body);
+});
+
+test('inspector_intervention: status y log con session/after/limit', async () => {
+  const c = await connect({ readOnly: true });
+  const call = async (args) => { const r = await c.callTool({ name: 'inspector_intervention', arguments: { pkg: PKG, ...args } }); assert.ok(!r.isError, text(r)); return srv.lines.at(-1); };
+  assert.equal(await call({ action: 'status' }), `iv ${PKG} status`);
+  assert.equal(await call({ action: 'log' }), `iv ${PKG} log`);
+  assert.equal(await call({ action: 'log', session: 7, after: 3, limit: 50 }), `iv ${PKG} log --session 7 --after 3 --limit 50`);
+  assert.ok((await c.callTool({ name: 'inspector_intervention', arguments: { pkg: PKG, action: 'log', limit: 1001 } })).isError);
+});
+
+test('inspector_mapping: sube el archivo crudo tras la línea, versión por defecto de apps, validaciones; sigue en --read-only', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'map-'));
+  const f = path.join(dir, 'mapping.txt');
+  const body = 'a.B -> a.b:\n    int x -> a\n';
+  fs.writeFileSync(f, body);
+  const c = await connect({ readOnly: true });
+  const r = await c.callTool({ name: 'inspector_mapping', arguments: { pkg: PKG, path: f } });
+  assert.ok(!r.isError, text(r));
+  assert.equal(srv.lines.at(-1), `mapping ${PKG} 1.0 ${body.length}`); // 1.0 = versionName de la respuesta de apps
+  assert.equal(srv.bodies.at(-1).toString('utf8'), body);
+  assert.ok(!(await c.callTool({ name: 'inspector_mapping', arguments: { pkg: PKG, path: f, version: '2.0 beta+1' } })).isError);
+  assert.equal(srv.lines.at(-1), `mapping ${PKG} 2.0%20beta+1 ${body.length}`);
+  const bad = async (args) => (await c.callTool({ name: 'inspector_mapping', arguments: { pkg: PKG, ...args } })).isError;
+  assert.ok(await bad({ path: path.join(dir, 'nada.txt') }));
+  assert.ok(await bad({ path: dir }));
+  fs.writeFileSync(path.join(dir, 'vacio.txt'), '');
+  assert.ok(await bad({ path: path.join(dir, 'vacio.txt') }));
+  assert.ok(await bad({ path: f, version: 'v'.repeat(65) }));
+  srv.dyn = (cmd) => (cmd === 'apps' ? '{"apps":[{"pkg":"com.lordmacu.fixture","versionName":null}]}' : undefined);
+  try { assert.match(text(await c.callTool({ name: 'inspector_mapping', arguments: { pkg: PKG, path: f } })), /pásala en version/); } finally { srv.dyn = undefined; }
+  fs.rmSync(dir, { recursive: true });
 });
 
 test('esquemas zod con los límites del servidor: bp depth, ids, trace include, call args', async () => {

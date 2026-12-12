@@ -496,6 +496,48 @@ Devuelve `{open, url, readOnly, serial}`; la URL es `http://127.0.0.1:<puerto>`.
 
 ---
 
+## `inspector_mapping` — Subir mapping.txt (desofuscar)
+
+Para qué sirve: subir el `mapping.txt` de R8/ProGuard de una app al Inspector para que la traza, el heap y el estado muestren los nombres reales en vez de los ofuscados. El servidor guarda un mapping por versión de la app.
+
+| | |
+|---|---|
+| **Permiso** | Ninguno |
+| **En `--read-only`** | Disponible (no altera la app: solo guarda el mapping en el Inspector) |
+| **Relanza o altera la app** | No |
+
+### Parámetros
+
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
+|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. |
+| `path` | string | sí | — | Ruta del `mapping.txt` en el PC. Debe ser un archivo de 1 byte a 200 MiB. |
+| `version` | string | no | `versionName` instalada (la de `inspector_apps`) | `versionName` a la que pertenece el mapping, de 1 a 64 caracteres. Si no se da y no se puede leer la instalada, da error pidiéndola. |
+
+### Ejemplos
+
+**Subir el mapping de la versión instalada:**
+
+```json
+{ "pkg": "com.example.app", "path": "C:\\proyecto\\app\\build\\outputs\\mapping\\release\\mapping.txt" }
+```
+
+**Indicar la versión a mano:**
+
+```json
+{ "pkg": "com.example.app", "path": "mapping.txt", "version": "2.3.1" }
+```
+
+Devuelve `{pkg, version, classes}`: cuántas clases quedaron cargadas.
+
+### Notas y límites
+
+- Sube el archivo entero (hasta 200 MiB, con un plazo de 120 s). Un corte a medias no pisa el mapping bueno.
+- Úsalo con el mapping de **la misma build** que está instalada; si no, los nombres no casan.
+- Si el servidor rechaza el archivo, el error lo dice («mapping rechazado: …»).
+
+---
+
 ## `inspector_undo_all` — Deshacer todo
 
 Para qué sirve: dejar la app limpia al terminar (o ante cualquier duda). Quita todas las reglas, puntos de parada y pausas activas y reanuda los hilos.

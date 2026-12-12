@@ -12,6 +12,7 @@ import path from 'node:path';
 import { annotateBytes } from './render.js';
 import { withRecompute } from './cryptoops.js';
 import os from 'node:os';
+import { stat, readFile } from 'node:fs/promises';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, armAndLaunch, readToFile, dexDump } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer, pullDeviceFile } from './transport.js';
 import { prepareDevice } from './prepare.js';
@@ -38,6 +39,7 @@ const usage = (m) => new InspectorError(m, 2);
 const encClass = (s) => enc(s, /[A-Za-z0-9_.$-]/);
 const encRef = (r) => (r.includes('@') ? `${encClass(r.slice(0, r.lastIndexOf('@')))}@${r.slice(r.lastIndexOf('@') + 1)}` : r);
 const MAXI = 2147483647;
+const MAX_MAPPING = 200 * 1024 * 1024;
 // Tope de un trozo para que la respuesta quepa en 24 KB: hex = 2 caracteres por byte, base64 = 4/3, texto hasta 6 (un byte de control sale \u00XX).
 const CHUNK_CAP = { hex: 10240, base64: 15360, text: 4000 };
 function chunkLen(what, enc, len, dflt = 4096) {
@@ -358,6 +360,30 @@ export function toolDefinitions({ readOnly = false } = {}) {
     def('inspector_apps', 'Apps inspeccionables',
       'Lista las apps que el Inspector conoce: paquete, si está activa/viva, pid, versión y permisos de intervenir/llamar. Sin parámetros.',
       {}, RO, (a, ctx) => send(ctx, ops.apps())),
+    def('inspector_mapping', 'Subir mapping.txt (desofuscar)',
+      'Sube el mapping.txt de R8/ProGuard de una app al Inspector para que traza, heap y estado muestren los nombres reales. path = ruta del mapping.txt en el PC (archivo de 1 byte a 200 MiB); version = versionName al que pertenece (por defecto la instalada, de inspector_apps; el servidor guarda un mapping por versión; 1..64 caracteres). No toca la app: solo guarda el mapping en el Inspector. Devuelve {pkg, version, classes}.',
+      { pkg, path: z.string().min(1).describe('ruta del mapping.txt en el PC'), version: z.string().min(1).max(64).optional().describe('versionName de la app a la que pertenece el mapping; por defecto la instalada') },
+      ACT, async (a, ctx) => {
+        const st = await stat(a.path).catch(() => null);
+        if (!st?.isFile()) throw usage(`inspector_mapping: ${a.path} no existe o no es un archivo`);
+        if (st.size < 1 || st.size > MAX_MAPPING) throw usage(`inspector_mapping: el mapping debe pesar entre 1 byte y 200 MiB (pesa ${st.size})`);
+        let version = a.version;
+        if (version === undefined) {
+          version = ((await send(ctx, ops.apps())).apps ?? []).find((x) => x.pkg === a.pkg)?.versionName;
+          if (!version) throw usage(`inspector_mapping: no pude obtener la versionName instalada de ${a.pkg}; pásala en version`);
+        }
+        if ([...version].length > 64 || /[\x00-\x1f\x7f]/.test(version)) throw usage('inspector_mapping: version no válida (1..64 caracteres, sin control)');
+        const r = ops.raw(a.pkg, 'mapping', encText(version), st.size);
+        r.timeoutMs = 120_000;
+        r.body = await readFile(a.path);
+        return send(ctx, r);
+      }),
+    def('inspector_intervention', 'Estado y registro de intervenciones',
+      'Solo lectura. action=status: estado de intervención de la app (permisos, reglas y paradas activas). action=log: registro de intervenciones (quién cambió qué y cuándo, incluido el origen PC/teléfono); session (por defecto la viva), after (seq: pagina con el next de la respuesta), limit (1..1000, por defecto 200). Para quitar lo activo: inspector_undo_all; para los permisos: inspector_permission.',
+      { pkg, action: z.enum(['status', 'log']), session, after: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional().describe('log: devuelve entradas con seq posterior'),
+        limit: z.number().int().min(1).max(1000).optional().describe('log: entradas por página (por defecto 200)') }, RO,
+      (a, ctx) => send(ctx, a.action === 'status' ? ops.raw(a.pkg, 'iv', 'status')
+        : ops.raw(a.pkg, 'iv', 'log', ...(a.session === undefined ? [] : val('session', sess(a.session))), ...val('after', a.after), ...val('limit', a.limit)))),
     def('inspector_sessions', 'Sesiones de una app',
       'Lista las sesiones de captura de una app (la viva y las guardadas) con su id. Úsalo para obtener el parámetro session de otras herramientas.',
       { pkg }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'sessions'))),

@@ -315,6 +315,47 @@ Para qué sirve: deja un cambio **persistente** hasta que lo quites: hacer que u
 
 ---
 
+## `inspector_intervention` — Estado y registro de intervenciones
+
+Para qué sirve: consultar qué intervenciones tiene una app (estado) y el registro de lo que se cambió, cuándo y desde dónde (PC o teléfono). Solo lee; para quitar lo activo usa `inspector_undo_all` y para los permisos `inspector_permission` ([primeros-pasos.md](primeros-pasos.md)).
+
+| | |
+|---|---|
+| **Permiso** | Ninguno |
+| **En `--read-only`** | Disponible |
+| **Relanza o altera la app** | No |
+
+### Parámetros
+
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción |
+|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. |
+| `action` | `"status"` \| `"log"` | sí | — | `status`: estado actual de la intervención; `log`: registro de intervenciones. |
+| `session` | id numérico o `"live"` | no | la viva o la última guardada | Solo `log`: sesión de la que leer el registro. |
+| `after` | entero ≥ 0 | no | 0 | Solo `log`: devuelve las entradas con `seq` posterior (pagina con el `next` de la respuesta). |
+| `limit` | entero 1..1000 | no | 200 | Solo `log`: entradas por página. |
+
+### Ejemplos
+
+**Ver el estado:**
+
+```json
+{ "pkg": "com.example.app", "action": "status" }
+```
+
+**Leer el registro por páginas:**
+
+```json
+{ "pkg": "com.example.app", "action": "log", "limit": 50, "after": 120 }
+```
+
+### Notas y límites
+
+- `session`, `after` y `limit` solo se usan con `action:"log"`.
+- Las reglas, paradas y permisos que cambies con [inspector_rule](#inspector_rule-reglas-de-valores-y-de-red) e [inspector_breakpoint](#inspector_breakpoint-puntos-de-parada) quedan en este registro.
+
+---
+
 ## Condiciones (`condition`)
 
 `inspector_breakpoint` (`set`) e `inspector_rule` (`kind=value`) aceptan una condición: **una sola comparación**, evaluada en cada disparo antes de parar o aplicar la regla. Si no se cumple, el disparo se ignora. Va **sin codificar**; el MCP la codifica solo.

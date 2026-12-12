@@ -12,6 +12,8 @@ Permiso: **RO** = solo lectura (sin permiso) · **mut** = muta/relanza pero sin 
 | Empezar a analizar (relanza con traza) | `inspector_launch` | `trace:true`, `wait:true`→{sessionId,pid} | flujo | mut |
 | Recuperar una sesión caída sin relanzar | `inspector_reconnect` | `pkg`,`pid` | flujo | mut |
 | Listar sesiones (viva + guardadas) y sus id | `inspector_sessions` | — | flujo | RO |
+| Desofuscar: subir el mapping.txt de R8 | `inspector_mapping` | `path`, `version?` | flujo | mut |
+| Ver estado/registro de intervenciones | `inspector_intervention` | `status` / `log` | intervenir | RO |
 | Resumen de la sesión (qué pasó, hilos, red, excepciones) | `inspector_summary` | — | flujo | RO |
 | Abrir el panel web | `inspector_panel` | `open`/`status` | panel | RO |
 | Encender/apagar permisos (call/intervene) | `inspector_permission` | `{pkg, permission:call\|intervene, on}` | permisos | RO (cambia puertas) |

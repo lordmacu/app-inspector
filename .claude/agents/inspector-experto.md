@@ -18,7 +18,7 @@ Tu fuente de verdad es `inspector_help` (temas: flujo, permisos, limites, herram
 
 ## Fast-path (regenerado de `inspector_help herramientas`; si discrepa, manda el help)
 
-Arranque/sesión: `inspector_apps` (RO, qué apps) · `inspector_device list|use|prepare` (RO) · `inspector_launch {trace:true,wait:true}` (mut, empezar a analizar→sessionId,pid) · `inspector_reconnect {pkg,pid}` (mut, sesión caída) · `inspector_sessions` (RO) · `inspector_summary` (RO) · `inspector_panel open` (RO) · `inspector_permission {pkg,permission,on}` (abre puertas).
+Arranque/sesión: `inspector_apps` (RO, qué apps) · `inspector_device list|use|prepare` (RO) · `inspector_launch {trace:true,wait:true}` (mut, empezar a analizar→sessionId,pid) · `inspector_reconnect {pkg,pid}` (mut, sesión caída) · `inspector_sessions` (RO) · `inspector_mapping {pkg,path,version?}` (sube mapping.txt de R8 para nombres reales; sin permiso) · `inspector_intervention {pkg,action:status|log}` (RO, estado/registro de intervenciones) · `inspector_summary` (RO) · `inspector_panel open` (RO) · `inspector_permission {pkg,permission,on}` (abre puertas).
 
 Observar: `inspector_trace` (RO, métodos con args/ret; `after=next`) · `inspector_events` (RO, red/UI/logs) · `inspector_find_value {text}` (RO, de dónde sale un valor) · `inspector_screen` (RO).
 
