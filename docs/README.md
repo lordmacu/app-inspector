@@ -99,7 +99,7 @@ Comando CLI `ctl` → herramienta MCP. 🔒 = acción (altera/relanza la app; pi
 
 ## Guías y notas de soporte
 - [despliegue-redmi-runbook.md](despliegue-redmi-runbook.md) — poner una sesión en un dispositivo físico (Redmi): SELinux, accesibilidad, orden que funciona.
-- [instalar-mcp.md](instalar-mcp.md) · [burbuja-guia.md](burbuja-guia.md) — instalar el MCP; la burbuja/permisos en el dispositivo.
+- [instalar-mcp](../website/instalar-mcp.md) · [burbuja-guia.md](burbuja-guia.md) — instalar el MCP; la burbuja/permisos en el dispositivo.
 - [manual-red-nativa-boringssl-go.md](manual-red-nativa-boringssl-go.md) — **empieza por aquí** si la red va nativa: flujo de arranque + árbol de decisión (BoringSSL del sistema vs `.so` propio stripped vs Go).
 - [captura-tls-nativa.md](captura-tls-nativa.md) · [hooks-nativos.md](hooks-nativos.md) · [memoria-nativa.md](memoria-nativa.md) — lo nativo en detalle.
 - [traza-sin-hilo-principal.md](traza-sin-hilo-principal.md) — por qué la traza excluye el hilo UI por defecto.

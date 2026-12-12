@@ -20,7 +20,7 @@ dexdump_tl/
 .*-report.md
 
 # carpeta de RE local, nunca en el repo
-telelatino/
+re-local/
 
 # salida del build de MkDocs
 site/

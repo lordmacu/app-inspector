@@ -38,7 +38,7 @@ No se repite aquí; sigue estos documentos:
 - Usar el CLI desde la PC: [`docs/cli-referencia.md`](docs/cli-referencia.md).
 - Capturar TLS nativo (BoringSSL/Cronet) que los ganchos Java no ven: [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md).
 - Enganchar cualquier función nativa de un `.so` por patrón de bytes o dirección y volcar registros + memoria: [`docs/hooks-nativos.md`](docs/hooks-nativos.md).
-- Instalar el MCP en Claude (Code/Desktop): [`docs/instalar-mcp.md`](docs/instalar-mcp.md).
+- Instalar el MCP en Claude (Code/Desktop): [`website/instalar-mcp.md`](website/instalar-mcp.md).
 - Usarlo desde Claude (MCP): [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) y `tools/inspector-cli/README.md`.
 
 En resumen: instala el APK, activa el permiso de superposición y el servicio de accesibilidad «App Inspector», levanta el daemon (`tools\start-daemon.ps1`), habilita la app en *Apps* y lánzala con inspector.
@@ -53,7 +53,7 @@ Cada app tiene su propia base SQLite en el almacenamiento privado del Inspector 
 |---|---|
 | [`docs/cli-referencia.md`](docs/cli-referencia.md) | Referencia completa de todos los comandos y flags de `ctl`. |
 | [`docs/burbuja-guia.md`](docs/burbuja-guia.md) | Guía de la burbuja, sus pestañas y los interruptores por app. |
-| [`docs/instalar-mcp.md`](docs/instalar-mcp.md) | Cómo instalar el MCP en Claude Code/Desktop y verificarlo. |
+| [`website/instalar-mcp.md`](website/instalar-mcp.md) | Cómo instalar el MCP en Claude Code/Desktop y verificarlo. |
 | [`docs/mcp-app-inspector.md`](docs/mcp-app-inspector.md) | Guía del servidor MCP `app-inspector` para agentes. |
 | [`docs/captura-tls-nativa.md`](docs/captura-tls-nativa.md) | Capturar TLS nativo (BoringSSL/Cronet) con el flag `--native-tls`. |
 | [`docs/estado-en-vivo.md`](docs/estado-en-vivo.md) | Estado en vivo: vigilar campos, contenedores y memoria nativa; valor actual, historial y búsqueda (`state`, `inspector_state`). |

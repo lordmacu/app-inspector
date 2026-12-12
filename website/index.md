@@ -14,7 +14,7 @@ Se maneja desde **Claude** a través de un servidor **MCP** (`app-inspector`), o
 ## Requisitos
 
 - Un **dispositivo o emulador Android con root**.
-- **adb** y **Node ≥ 18** en el `PATH` de la PC.
+- **adb** y **Node ≥ 21** en el `PATH` de la PC.
 - **JDK + Android SDK** para compilar la app (Gradle).
 
 ## Primeros pasos
