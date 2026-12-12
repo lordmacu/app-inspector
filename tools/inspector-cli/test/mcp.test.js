@@ -1471,7 +1471,7 @@ test('inspector_reconnect avisa list_changed también si ops.reconnect lanza sí
 
 test('withGoHint: libgojni/libmg* o go.Seq/refnum añaden hint gomobile; sin Go o con hint previo, no', async () => {
   const { withGoHint } = await import('../lib/ops.js');
-  for (const r of [{ modules: [{ name: 'libgojni.so' }] }, { modules: [{ name: 'libmgXlib.so' }] }, { classes: ['go.Seq$Ref'] }, { methods: ['incGoObjectRef'] }, { x: 'refnum' }]) {
+  for (const r of [{ modules: [{ name: 'libgojni.so' }] }, { modules: [{ name: 'libmgdemo.so' }] }, { classes: ['go.Seq$Ref'] }, { methods: ['incGoObjectRef'] }, { x: 'refnum' }]) {
     const h = withGoHint(r).hint;
     assert.match(h, /heap_find/); assert.match(h, /inspector_methods/); assert.match(h, /inspector_call/); assert.match(h, /Permitir llamar/);
   }

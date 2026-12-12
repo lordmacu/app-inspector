@@ -15,7 +15,7 @@ Reusa el inline-hook **Dobby** que ya va enlazado estáticamente en el agente (e
   - **patrón de bytes** hexadecimales (1..64 bytes, p. ej. `0400001e`): se escanean las regiones **ejecutables** (`x`) del `<módulo>` en `/proc/self/maps` y se engancha donde casa.
   - **`0xADDR`**: dirección absoluta (debe caer en una región ejecutable).
   - **`+0xOFF`**: offset sobre la base de carga del `<módulo>`.
-  - **`insn:FAMILIA`** (MCP: `insn:"sha256"`): localiza la rutina por su **patrón de instrucciones ARMv8**, no por bytes exactos, para primitivas cripto de un binario Go/gomobile **sin símbolo** (X-Sign firmado dentro de `libmgXlib.so`). Hoy solo `sha256`: busca una ventana corta con ≥ 3 instrucciones de la familia SHA-256 (`SHA256H`/`H2`/`SU0`/`SU1`) y **retrocede al prólogo** (`stp x29,x30` / `sub sp,sp,#N`, o el `RET` anterior si es asm sin frame) para enganchar la **entrada**. Requiere un Inspector con `CAP_NHOOK_INSN` (si falta: "reinicia la app con el Inspector actual"). Para este modo usa `--dump x0,x1:8192,x2` (`x0` = `dig`, para agrupar; `x1` = `p.ptr`; `x2` = `p.len`) y luego `reconstruct` (abajo). El emulador x86_64 usa SHANI (otros encodings) y **no** ejercita esta tabla: se valida host-side y en el Redmi con un fixture `.so`.
+  - **`insn:FAMILIA`** (MCP: `insn:"sha256"`): localiza la rutina por su **patrón de instrucciones ARMv8**, no por bytes exactos, para primitivas cripto de un binario Go/gomobile **sin símbolo** (X-Sign firmado dentro de `libgojni.so`). Hoy solo `sha256`: busca una ventana corta con ≥ 3 instrucciones de la familia SHA-256 (`SHA256H`/`H2`/`SU0`/`SU1`) y **retrocede al prólogo** (`stp x29,x30` / `sub sp,sp,#N`, o el `RET` anterior si es asm sin frame) para enganchar la **entrada**. Requiere un Inspector con `CAP_NHOOK_INSN` (si falta: "reinicia la app con el Inspector actual"). Para este modo usa `--dump x0,x1:8192,x2` (`x0` = `dig`, para agrupar; `x1` = `p.ptr`; `x2` = `p.len`) y luego `reconstruct` (abajo). El emulador x86_64 usa SHANI (otros encodings) y **no** ejercita esta tabla: se valida host-side y en el Redmi con un fixture `.so`.
 - `--dump` = qué registros volcar y qué leer de cada uno. Sin `--dump` se vuelcan `x0..x7` sin deref. Gramática (separados por coma; la fuente es `parseDumpSpec` en `agent/src/nativehookspec.cpp`):
   - `REG`: solo el valor del registro. `REG` = `x0..x30`, `sp`, `pc` (inline y `--hw`).
   - `REG:bytes`: valor + `bytes` leídos en la dirección que contiene el registro.
@@ -124,7 +124,7 @@ Es el cross-check del caso difícil.
 
 **Caso difícil — Go/gomobile sin símbolo (`crypto/sha256.block`).** Localiza por instrucción y reconstruye:
 ```
-inspector_native_hook({ pkg, action:"set", module:"libmgXlib.so", insn:"sha256", dump:"x0,x1:8192,x2" })
+inspector_native_hook({ pkg, action:"set", module:"libgojni.so", insn:"sha256", dump:"x0,x1:8192,x2" })
 # …dispara la firma en la app…
 inspector_native_hook({ pkg, action:"reconstruct", algo:"hmac-sha256" })
 ```
@@ -134,7 +134,7 @@ inspector_native_hook({ pkg, action:"reconstruct", algo:"hmac-sha256" })
 
 Salida: `{ digests:[{dig, messageHex, messageLen, verifiedLen}], hmac?:{ keyHex, ipadDig, opadDig, crosschecked } }`. Mensajes > 8 KiB se reconstruyen si llegan repartidos en varias llamadas de ≤ 8192 B cada una; una sola llamada con buffer > 8192 B satura el deref de ese evento y sale como `verifiedLen:false` (señal clara, sin basura). Lógica pura en `tools/inspector-cli/lib/hmacreconstruct.js` (tests `test/hmacreconstruct.test.js`, vectores de `node:crypto`) y en `agent/test/nativehookspec_test.cpp` (`isSha256Insn`/`findInsnRoutine`).
 
-**Símbolos Go por `.gopclntab`.** Aunque el `.symtab` ELF esté strippeado, un binario Go conserva el `pclntab` (mapa PC→función del runtime). El agente lo parsea (Go 1.16+; `agent/src/golang_symtab.{h,cpp}`) y el `where` del evento pasa de `libmgXlib.so+0xOFF` a `libmgXlib.so+0xOFF crypto/sha256.block` cuando resuelve (si no, cae a `+0xOFF`). Automático, sin flag.
+**Símbolos Go por `.gopclntab`.** Aunque el `.symtab` ELF esté strippeado, un binario Go conserva el `pclntab` (mapa PC→función del runtime). El agente lo parsea (Go 1.16+; `agent/src/golang_symtab.{h,cpp}`) y el `where` del evento pasa de `libgojni.so+0xOFF` a `libgojni.so+0xOFF crypto/sha256.block` cuando resuelve (si no, cae a `+0xOFF`). Automático, sin flag.
 
 ## Modo breakpoint de hardware (`--hw`)
 

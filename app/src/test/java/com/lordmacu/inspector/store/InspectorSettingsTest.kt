@@ -108,12 +108,12 @@ class InspectorSettingsTest {
         s.setEnabled("com.sync.store", true)  // en DataStore
         val f = File(ctx.filesDir, "enabled-apps.txt")
         // un script/e2e/adb añade una app escribiendo el archivo directo (no pasa por DataStore); una línea basura se ignora
-        f.writeText("com.sync.store\ncom.android.mgandroid\n/no-valido\n")
+        f.writeText("com.sync.store\ncom.example.app\n/no-valido\n")
         s.syncEnabledFile()
         val store = s.enabledApps.first()
-        assertTrue(store.contains("com.android.mgandroid"))  // promovida a la fuente de verdad: sobrevive al próximo rebuild
+        assertTrue(store.contains("com.example.app"))  // promovida a la fuente de verdad: sobrevive al próximo rebuild
         assertFalse(store.contains("/no-valido"))            // basura filtrada por PackageGuard
-        assertTrue(f.readText().contains("com.android.mgandroid\n"))
+        assertTrue(f.readText().contains("com.example.app\n"))
     }
 
     @Test fun filtersDefaultAndEffectiveIncludeMuted() = runBlocking {

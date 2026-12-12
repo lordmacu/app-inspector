@@ -471,7 +471,7 @@ ArmResult armOne(const std::string& module, const std::string& pattern, const st
                   static_cast<uint32_t>(hits.size()));
     if (allModules) addrs = hits;
     else addrs.push_back(hits.front());
-    symSuffix = " " + loc.symbol;  // libmgXlib.so+0xOFF sha256
+    symSuffix = " " + loc.symbol;  // libgojni.so+0xOFF sha256
   } else if (loc.kind == NhookLocKind::Symbol) {
     if (module.empty()) return fail(6, "indica el módulo que exporta " + loc.symbol);
     ModuleSym m = elfModuleSymbol(module.c_str(), loc.symbol.c_str());
