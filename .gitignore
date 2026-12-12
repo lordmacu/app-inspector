@@ -21,3 +21,6 @@ dexdump_tl/
 
 # carpeta de RE local, nunca en el repo
 telelatino/
+
+# salida del build de MkDocs
+site/

@@ -1,0 +1,53 @@
+site_name: App Inspector
+site_description: >-
+  Inspección dinámica de apps Android con root — métodos, red, pantalla, heap y
+  memoria nativa — manejada desde Claude por un servidor MCP.
+site_url: https://lordmacu.github.io/app-inspector/
+repo_url: https://github.com/lordmacu/app-inspector
+repo_name: lordmacu/app-inspector
+docs_dir: website
+copyright: App Inspector
+
+theme:
+  name: material
+  language: es
+  icon:
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Cambiar a modo oscuro
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Cambiar a modo claro
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.instant
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+
+nav:
+  - Inicio: index.md
+  - Primeros pasos:
+      - Instalar la app (APK): instalar-app.md
+      - Instalar el MCP: instalar-mcp.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.inlinehilite
