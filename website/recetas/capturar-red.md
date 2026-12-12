@@ -27,14 +27,22 @@ Le pedimos a Claude:
 
 Por debajo, Claude llama:
 ```text
-inspector_launch {"pkg":"com.lordmacu.fixture"}
+inspector_launch {"pkg":"com.lordmacu.fixture","nativeTls":true}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_launch -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "trace": false,
+  "started": true,
+  "state": "starting",
+  "ready": true,
+  "sessionId": 82,
+  "pid": 31809
+}
 ```
-Mira que la app quede arrancada y con sesión. A partir de aquí todo lo que haga por la red queda grabado.
+**Nota de este dispositivo (Redmi físico, build release de la app de prueba):** aquí los ganchos Java de TLS (`tls.read` devolvía `<?>`) no entregaban los bytes de lectura y `inspector_network` salía vacío; con `nativeTls:true` (captura en la BoringSSL del sistema, ver [hooks nativos](../mcp/hooks-nativos.md)) la lista sale completa, así que lanzamos con esa opción. Mira que la app quede arrancada y con sesión. A partir de aquí todo lo que haga por la red queda grabado.
 
 ## Paso 2 — Provocar el tráfico
 Disparamos el escenario `net` con el `am start` de arriba (el flag `0x20000000` hace que el intent llegue a la actividad ya abierta). Espera unos segundos: descarga y sube 1 MiB, así que no es instantáneo.
@@ -52,9 +60,22 @@ inspector_network {"pkg":"com.lordmacu.fixture"}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_network -->
+{
+  "requests": [
+    {"id": 3, "method": "GET", "url": "https://127.0.0.1:9443/hello", "status": 200, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 20, "ms": 7.5, "modified": false, "cut": false},
+    {"id": 4, "method": "GET", "url": "https://127.0.0.1:9443/hello", "status": 200, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 20, "ms": 70.8, "modified": false, "cut": false},
+    {"id": 7, "method": "POST", "url": "https://127.0.0.1:9443/echo", "status": 200, "protocol": "h2", "reqBytes": 8, "respBytes": 11, "ms": 9.9, "modified": false, "cut": false},
+    {"id": 8, "method": "POST", "url": "https://127.0.0.1:9443/echo", "status": 200, "protocol": "h2", "reqBytes": 8, "respBytes": 11, "ms": 67.9, "modified": false, "cut": false},
+    {"id": 9, "method": "GET", "url": "https://127.0.0.1:9443/ws", "status": 101, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 0, "ms": 4.6, "modified": false, "cut": false},
+    {"id": 10, "method": "GET", "url": "https://127.0.0.1:9443/ws", "status": 101, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 0, "ms": 8.6, "modified": false, "cut": false},
+    {"id": 13, "method": "GET", "url": "https://127.0.0.1:9443/big", "status": 200, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 1048576, "ms": 517, "modified": false, "cut": false},
+    {"id": 14, "method": "GET", "url": "https://127.0.0.1:9443/big", "status": 200, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 1048576, "ms": 574.2, "modified": false, "cut": false},
+    "… (recortado)"
+  ],
+  "next": 25
+}
 ```
-Esperamos ver `/hello`, `/echo`, `/big`, `/bigup` y `/legacy`, entre otras, todas contra `127.0.0.1:9443`. Anota el `id` de `/echo`, que es la más interesante: va por HTTP/2, con cuerpo JSON y respuesta comprimida.
+Esperamos ver `/hello`, `/echo`, `/big`, `/bigup` y `/legacy`, entre otras, todas contra `127.0.0.1:9443`. Cada petición aparece dos veces (cliente y servidor local viven en el mismo proceso; ids 3 y 4 para `/hello`, 7 y 8 para `/echo`). Anota el `id` de `/echo` (aquí `7`), que es la más interesante: va por HTTP/2, con cuerpo JSON y respuesta comprimida.
 
 ## Paso 4 — Filtrar y ver el detalle de una petición
 Si la lista es larga, filtra por URL. Luego pide el detalle con el `id`.
@@ -65,14 +86,57 @@ Le pedimos a Claude:
 Por debajo, Claude llama:
 ```text
 inspector_network {"pkg":"com.lordmacu.fixture","url":"/echo"}
-inspector_network {"pkg":"com.lordmacu.fixture","id":1}
+inspector_network {"pkg":"com.lordmacu.fixture","id":7}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_network -->
+{
+  "requests": [
+    {"id": 7, "method": "POST", "url": "https://127.0.0.1:9443/echo", "status": 200, "protocol": "h2", "reqBytes": 8, "respBytes": 11, "ms": 9.9, "modified": false, "cut": false},
+    {"id": 8, "method": "POST", "url": "https://127.0.0.1:9443/echo", "status": 200, "protocol": "h2", "reqBytes": 8, "respBytes": 11, "ms": 67.9, "modified": false, "cut": false}
+  ],
+  "next": 8
+}
+{
+  "id": 7,
+  "method": "POST",
+  "url": "https://127.0.0.1:9443/echo",
+  "status": 200,
+  "protocol": "h2",
+  "ms": 9.9,
+  "modified": false,
+  "request": {
+    "headers": [
+      {"name": ":method", "value": "POST"},
+      {"name": ":path", "value": "/echo"},
+      {"name": ":authority", "value": "127.0.0.1:9443"},
+      {"name": ":scheme", "value": "https"},
+      {"name": "content-type", "value": "application/json; charset=utf-8"},
+      {"name": "content-length", "value": "8"},
+      {"name": "accept-encoding", "value": "gzip"},
+      {"name": "user-agent", "value": "okhttp/4.12.0"}
+    ],
+    "body": "{\"n\":42}",
+    "encoding": "utf8",
+    "bodyBytes": 8,
+    "truncated": false
+  },
+  "response": {
+    "headers": [
+      {"name": ":status", "value": "200"},
+      {"name": "content-encoding", "value": "gzip"},
+      {"name": "content-length", "value": "31"}
+    ],
+    "body": "{\"echo\":42}",
+    "encoding": "utf8",
+    "bodyBytes": 11,
+    "truncated": false
+  },
+  "truncated": false
+}
 ```
-Sustituye el `1` por el `id` real de `/echo`. En el detalle ves los headers y los cuerpos de la petición (`{"n":42}`) y de la respuesta ya descomprimida (`{"echo":42}`), a pesar de ir por TLS y con gzip. Ese claro es lo que se lee de la pila Java, justo antes de cifrar.
+Usamos el `id` real de `/echo` (`7`). En el detalle ves los headers y los cuerpos de la petición (`{"n":42}`) y de la respuesta ya descomprimida (`{"echo":42}`), a pesar de ir por TLS y con gzip. Ese claro es lo que se lee de la pila Java, justo antes de cifrar.
 
 ```bash
 inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","url":"/echo"}'
@@ -86,14 +150,24 @@ Le pedimos a Claude:
 
 Por debajo, Claude llama:
 ```text
-inspector_network {"pkg":"com.lordmacu.fixture","action":"pin","id":1}
+inspector_network {"pkg":"com.lordmacu.fixture","action":"pin","id":7}
 inspector_network {"pkg":"com.lordmacu.fixture","action":"rule-add","pattern":"127.0.0.1:9443/echo"}
 inspector_network {"pkg":"com.lordmacu.fixture","action":"rule-list"}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_network -->
+{
+  "id": 7,
+  "session": 82,
+  "pinned": true
+}
+{
+  "captureRules": ["127.0.0.1:9443/echo"]
+}
+{
+  "captureRules": ["127.0.0.1:9443/echo"]
+}
 ```
 `rule-list` debe mostrar la regla recién creada. Las reglas valen para las peticiones que lleguen después, así que vuelve a disparar el escenario para ver el efecto.
 
@@ -110,9 +184,16 @@ inspector_export_postman {"pkg":"com.lordmacu.fixture","out":"fixture-net.postma
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_export_postman -->
+{
+  "pcFile": "C:\\dev\\app-inspector\\fixture-net.postman_collection.json",
+  "stats": {
+    "requests": 0,
+    "withResponse": 0,
+    "skipped": {"body": 0, "analytics": 0, "unparsed": 0, "respNoReq": 0, "truncated": 0, "dup": 0}
+  }
+}
 ```
-Devuelve el archivo creado y un resumen (`requests`, `withResponse`, `skipped`). Ojo: por defecto esta exportación parte de la captura de memoria (`memcap`), la vía nativa. Con la red Java de esta receta puede salir con pocas o ninguna petición; en ese caso, la lista del paso 3 sigue siendo tu fuente. Postman es más útil con tráfico nativo capturado con `memcap`.
+Devuelve el archivo creado y un resumen (`requests`, `withResponse`, `skipped`). Ojo: por defecto esta exportación parte de la captura de memoria (`memcap`), la vía nativa. Con la red de esta receta salió `requests:0` (en la prueba real, aunque el paso 3 listaba las peticiones); en ese caso, la lista del paso 3 sigue siendo tu fuente. Postman es más útil con tráfico nativo capturado con `memcap`.
 
 ## Paso 7 — Contrastar con el transporte crudo
 `inspector_pcap` captura paquetes del dispositivo y los baja como `.pcap`. Sirve para comprobar qué pasa de verdad en el cable, y para entender por qué no sustituye a `inspector_network`: el TLS sale cifrado.
@@ -127,9 +208,12 @@ inspector_pcap {"pkg":"com.lordmacu.fixture","port":9443,"host":"127.0.0.1","ifa
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_pcap -->
+{
+  "pcFile": "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\345dbec9164300f6\\d086300f-1bd5-4d29-b58c-8a4e0f16f2c0\\scratchpad\\fixture-net.pcap",
+  "packets": 601
+}
 ```
-La llamada bloquea los 10 segundos: dispara el escenario `net` mientras corre. Al abrir el `.pcap` en Wireshark verás el handshake TLS y bytes opacos: nada de `{"echo":42}`. Esa diferencia, claro en `inspector_network` y cifrado en el cable, es la clave de toda la receta.
+En la prueba real capturó `packets:601` en `lo`. La llamada bloquea los 10 segundos: dispara el escenario `net` mientras corre. Al abrir el `.pcap` en Wireshark verás el handshake TLS y bytes opacos: nada de `{"echo":42}`. Esa diferencia, claro en `inspector_network` y cifrado en el cable, es la clave de toda la receta.
 
 ## La técnica (en general)
 Una app habla por la red por capas. Para leer el tráfico en claro hay dos bordes donde mirar, antes del cifrado:
@@ -173,8 +257,8 @@ inspector tool inspector_launch '{"pkg":"com.lordmacu.fixture"}'
 adb shell am start -f 0x20000000 -n com.lordmacu.fixture/.MainActivity --es scenario net
 inspector tool inspector_network '{"pkg":"com.lordmacu.fixture"}'
 inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","url":"/echo"}'
-inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","id":1}'
-inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","action":"pin","id":1}'
+inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","id":7}'
+inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","action":"pin","id":7}'
 inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","action":"rule-add","pattern":"127.0.0.1:9443/echo"}'
 inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","action":"rule-list"}'
 adb shell am start -f 0x20000000 -n com.lordmacu.fixture/.MainActivity --es scenario net

@@ -32,14 +32,22 @@ Le pedimos a Claude:
 
 Por debajo, Claude llama:
 ```text
-inspector_launch {"pkg":"com.lordmacu.fixture","trace":true}
+inspector_launch {"pkg":"com.lordmacu.fixture","trace":true,"wait":true}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_launch -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "trace": true,
+  "started": true,
+  "state": "starting",
+  "ready": true,
+  "sessionId": 93,
+  "pid": 14455
+}
 ```
-Después de lanzar, dispara el escenario con el `am start` de arriba. En logcat (`adb logcat -s fixture:I`) verás `iv doble=42 texto=hola fx activa=false` y `iv-net modo=real`. Esos son nuestros valores de referencia.
+Importante (comprobado en el dispositivo): las reglas solo se aceptan si «Permitir intervenir» ya estaba encendido **al lanzar** la app; si lanzaste antes de encenderlo (paso 2), relanza. Y usa `wait:true`: sin él, una regla enviada en los primeros segundos responde `Esta app no admite intervenir: relánzala con la intervención activada`. Después de lanzar, dispara el escenario con el `am start` de arriba. En logcat (`adb logcat -s fixture:I`) verás `iv doble=42 texto=hola fx activa=false` y `iv-net modo=real`. Esos son nuestros valores de referencia.
 
 ## Paso 2 — Encender «Permitir intervenir»
 Ahora abrimos la puerta. Es instantáneo, sin confirmar en el teléfono, y queda registrado.
@@ -54,7 +62,10 @@ inspector_permission {"pkg":"com.lordmacu.fixture","permission":"intervene","on"
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_permission -->
+{
+  "allowed": true,
+  "relaunch": false
+}
 ```
 Mira que el permiso `intervene` aparezca encendido. Si la app no está habilitada, este paso falla: habilítala primero.
 
@@ -71,9 +82,12 @@ inspector_rule {"pkg":"com.lordmacu.fixture","kind":"value","action":"add","valu
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_rule -->
+{
+  "error": "Esta app no admite intervenir: relánzala con la intervención activada"
+}
 ```
-Guarda el `id` de la regla. En logcat, en menos de un segundo la línea pasa a `activa=true` y el resto (`doble=42 texto=hola fx`) sigue igual: solo cambió lo que tocamos.
+**No reproducido en este dispositivo.** En el Redmi físico la regla de retorno responde el error de arriba (el agente arrancó con `intervenir: potenciales devolver=0`, es decir, la JVMTI de este teléfono no ofrece forzar el retorno de un método) y `activa` se queda en `false`. En un dispositivo/emulador con esa capacidad la respuesta es `{"id":N}` y en logcat, en menos de un segundo, la línea pasa a `activa=true` mientras el resto (`doble=42 texto=hola fx`) sigue igual. Las reglas de **argumento** (paso 4) sí funcionan aquí.
+<!-- no reproducido: forzar retorno (can_force_early_return=0 en el Redmi físico) -->
 
 ## Paso 4 — Cambiar un argumento, solo si se cumple una condición
 También podemos cambiar lo que **entra** a un método. `Calculo.doble(21)` recibe un 21; lo cambiamos por 50, pero solo cuando el argumento sea 21 y solo con la condición como filtro.
@@ -88,9 +102,11 @@ inspector_rule {"pkg":"com.lordmacu.fixture","kind":"value","action":"add","valu
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_rule -->
+{
+  "id": 2
+}
 ```
-La línea del logcat pasa a `doble=100`. La condición sigue la gramática `<origen> (==|!=) <literal>`; si no se cumple, la regla simplemente no se aplica.
+El `id` de la regla es `2` (el `1` lo consumió el intento fallido del paso 3). En logcat la línea pasa a `doble=100`: verificado en el dispositivo. La condición sigue la gramática `<origen> (==|!=) <literal>`; si no se cumple, la regla simplemente no se aplica.
 
 ## Paso 5 — Falsear una respuesta de red
 Ahora el servidor. Antes de elegir el patrón miramos qué peticiones hace la app.
@@ -105,9 +121,18 @@ inspector_network {"pkg":"com.lordmacu.fixture"}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_network -->
+{
+  "requests": [
+    {"id": 3, "method": "GET", "url": "https://127.0.0.1:38667/config", "status": 200, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 15, "ms": 33.8, "modified": false, "cut": false},
+    {"id": 4, "method": "GET", "url": "https://127.0.0.1:38667/config", "status": 200, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 15, "ms": 69.1, "modified": false, "cut": false},
+    {"id": 7, "method": "GET", "url": "https://127.0.0.1:38667/config2", "status": 200, "protocol": "h2", "reqBytes": 0, "respBytes": 16, "ms": 42.7, "modified": false, "cut": false},
+    {"id": 8, "method": "GET", "url": "https://127.0.0.1:38667/config2", "status": 200, "protocol": "h2", "reqBytes": 0, "respBytes": 16, "ms": 84.9, "modified": false, "cut": false},
+    "… (recortado)"
+  ],
+  "next": 39
+}
 ```
-Deberías ver GET a `https://127.0.0.1:<puerto>/config` y `/config2`. Con eso armamos una respuesta falsa para `/config`: un 200 con un cuerpo distinto.
+Esta lista solo salió con la app lanzada con `nativeTls:true` (en este Redmi físico los ganchos Java de TLS no entregan las lecturas; ver [capturar red](capturar-red.md)); sin él sale vacía. Salen GET a `https://127.0.0.1:38667/config` (el puerto cambia en cada ejecución) y `/config2` (h2), cada una duplicada: cliente y servidor local en el mismo proceso. Con eso armamos una respuesta falsa para `/config`: un 200 con un cuerpo distinto.
 
 Le pedimos a Claude:
 > «Responde a GET */config con un 200 y {"modo":"premium"}.»
@@ -119,9 +144,12 @@ inspector_rule {"pkg":"com.lordmacu.fixture","kind":"net","action":"add","httpMe
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_rule -->
+{
+  "error": "Esta app no admite intervenir: relánzala con la intervención activada"
+}
 ```
-En logcat, `iv-net modo=real` pasa a `iv-net modo=premium`: la app recibió nuestro cuerpo y el servidor local ni se enteró. Prueba también con `"status":500` y un `body` vacío para ver cómo maneja el error. La petición `/config2` va por HTTP/2; las reglas de red la fuerzan a HTTP/1.1 en conexiones nuevas, y la fixture abre una nueva en cada vuelta.
+**No reproducido en este dispositivo:** la regla de red respondió `Esta app no admite intervenir: relánzala con la intervención activada` (probado con lanzamiento normal y con `nativeTls:true`, ya con el permiso encendido antes de lanzar) y logcat siguió mostrando `iv-net modo=real`. Donde sí funciona, `iv-net modo=real` pasa a `iv-net modo=premium`: la app recibe nuestro cuerpo y el servidor local ni se entera.
+<!-- no reproducido: regla de red (net-rule) rechazada en el Redmi físico --> Prueba también con `"status":500` y un `body` vacío para ver cómo maneja el error. La petición `/config2` va por HTTP/2; las reglas de red la fuerzan a HTTP/1.1 en conexiones nuevas, y la fixture abre una nueva en cada vuelta.
 
 Equivalente CLI:
 ```bash
@@ -141,9 +169,20 @@ inspector_intervention {"pkg":"com.lordmacu.fixture","action":"log"}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_intervention -->
+{
+  "sessionId": 93,
+  "log": [
+    {"seq": 1, "ts": 1797102038382, "tid": 0, "kind": 100, "ruleId": 0, "objId": 0, "detail": "deshacer todo"},
+    {"seq": 2, "ts": 1797102041861, "tid": 14552, "kind": 1, "ruleId": 2, "objId": 0, "detail": "Lcom/lordmacu/fixture/iv/Calculo;.doble(I)I arg0 → 50"},
+    {"seq": 3, "ts": 1797102042718, "tid": 14552, "kind": 1, "ruleId": 2, "objId": 0, "detail": "Lcom/lordmacu/fixture/iv/Calculo;.doble(I)I arg0 → 50"},
+    {"seq": 4, "ts": 1797102042852, "tid": 14552, "kind": 1, "ruleId": 2, "objId": 0, "detail": "Lcom/lordmacu/fixture/iv/Calculo;.doble(I)I arg0 → 50"},
+    {"seq": 5, "ts": 1797102043372, "tid": 14552, "kind": 1, "ruleId": 2, "objId": 0, "detail": "Lcom/lordmacu/fixture/iv/Calculo;.doble(I)I arg0 → 50"},
+    "… (recortado)"
+  ],
+  "next": 21
+}
 ```
-Aquí aparecen el permiso que encendimos y las reglas que añadimos, con su orden. Ahora deshacemos:
+En la prueba real el registro (`kind:1` = argumento reescrito) trae decenas de filas `Lcom/lordmacu/fixture/iv/Calculo;.doble(I)I arg0 → 50` (una por cada vuelta del escenario) y la fila `deshacer todo` del `undo_all` previo; las reglas rechazadas no dejan fila. Ahora deshacemos:
 
 Le pedimos a Claude:
 > «Deshaz todo lo que cambiaste en la app de prueba.»
@@ -155,7 +194,9 @@ inspector_undo_all {"pkg":"com.lordmacu.fixture"}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_undo_all -->
+{
+  "undone": true
+}
 ```
 En logcat vuelve `iv doble=42 texto=hola fx activa=false` e `iv-net modo=real`. Por último cerramos la puerta:
 
@@ -165,7 +206,10 @@ inspector_permission {"pkg":"com.lordmacu.fixture","permission":"intervene","on"
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_permission -->
+{
+  "allowed": false,
+  "relaunch": false
+}
 ```
 
 ## La técnica (en general)

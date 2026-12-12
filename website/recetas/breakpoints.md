@@ -12,7 +12,7 @@ Como esto **pausa hilos y altera valores**, exige el permiso «Permitir interven
 - `inspector_undo_all` — quita puntos, reglas y permisos de intervención al terminar ([referencia](../mcp/primeros-pasos.md)).
 
 ## Preparación
-- App de prueba `com.lordmacu.fixture` instalada y habilitada en el Inspector, lanzada con `inspector_launch {"pkg":"com.lordmacu.fixture","trace":true}`.
+- App de prueba `com.lordmacu.fixture` instalada y habilitada en el Inspector, lanzada con `inspector_launch {"pkg":"com.lordmacu.fixture","trace":true,"wait":true}` **después** de encender «Permitir intervenir» (paso 1): el agente solo arma la intervención si el permiso ya estaba encendido al lanzar.
 - Escenario `intervene`: cada 500 ms registra en logcat `iv doble=42 texto=hola fx activa=false`. El `42` sale de `Calculo.doble(21)`, un método estático `(I)I` que devuelve `x * 2`. Es nuestro blanco.
 - Lo dispara:
 
@@ -33,7 +33,10 @@ inspector_permission {"pkg":"com.lordmacu.fixture","permission":"intervene","on"
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_permission -->
+{
+  "allowed": true,
+  "relaunch": false
+}
 ```
 Comprueba que `intervene` aparezca encendido.
 
@@ -50,7 +53,11 @@ inspector_breakpoint {"pkg":"com.lordmacu.fixture","action":"set","method":"com.
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_breakpoint -->
+{
+  "id": 1,
+  "applied": "now",
+  "outOfLimit": 0
+}
 ```
 Devuelve el `id` del punto. Si no hay sesión viva, queda pre-armado (`applied:"relaunch"`) y se arma en el próximo `inspector_launch`.
 
@@ -67,9 +74,23 @@ inspector_breakpoint {"pkg":"com.lordmacu.fixture","action":"wait","timeoutSecon
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_breakpoint -->
+{
+  "parked": {
+    "parkId": 1,
+    "bpId": 1,
+    "thread": "fx-iv",
+    "tid": 16064,
+    "method": "com.lordmacu.fixture.iv.Calculo.doble",
+    "line": -1,
+    "reason": 0,
+    "remainingMs": 56962,
+    "locals": [
+      {"name": "v0", "type": "I", "slot": 0, "value": 21, "handle": 0}
+    ]
+  }
+}
 ```
-Anota el `parkId` del hilo detenido: lo piden todas las acciones siguientes. Los ejemplos de abajo usan `1`; sustitúyelo por el tuyo. Mientras el hilo está parado, las líneas `iv doble=…` dejan de salir en logcat.
+Anota el `parkId` del hilo detenido: lo piden todas las acciones siguientes. En la ejecución real salió `parkId:1` (los ejemplos de abajo lo usan; sustitúyelo por el tuyo). Mientras el hilo está parado, las líneas `iv doble=…` dejan de salir en logcat.
 
 ## Paso 4 — Inspeccionar el marco
 `frame` lee las variables del marco `depth` (0 = el más reciente, el método donde paramos).
@@ -84,9 +105,15 @@ inspector_breakpoint {"pkg":"com.lordmacu.fixture","action":"frame","parkId":1,"
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_breakpoint -->
+{
+  "parkId": 1,
+  "depth": 0,
+  "locals": [
+    {"name": "v0", "type": "I", "slot": 0, "value": 21, "handle": 0}
+  ]
+}
 ```
-Busca la lista `locals`: ahí debe aparecer el argumento `x` con valor `21` y su número de ranura (`slot`). Ese número es el que usaremos en el siguiente paso; en un método estático de un solo argumento esperamos la `0`, pero lee el tuyo de la respuesta.
+Busca la lista `locals`: ahí aparece el argumento con valor `21` y su número de ranura (`slot`). En esta build release no hay nombres de variables locales: sale como `v0`, `type:"I"`, `slot:0`. Esa ranura (`0`) es la que usamos en el siguiente paso; lee la tuya de la respuesta.
 
 ## Paso 5 — Cambiar una local y continuar
 Cambiamos `x` de 21 a 5 y reanudamos. El método calculará `5 * 2`.
@@ -102,9 +129,14 @@ inspector_breakpoint {"pkg":"com.lordmacu.fixture","action":"resume","parkId":1}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_breakpoint -->
+{
+  "set": true
+}
+{
+  "resumed": 1
+}
 ```
-En logcat (`adb logcat -s fixture:I`) verás una línea con `iv doble=10`. Como el punto era `once`, las siguientes vuelven a `doble=42`: solo alteramos **esa** ejecución.
+En logcat (`adb logcat -s fixture:I`) vimos `iv doble=10` (dos veces seguidas) y después de nuevo `doble=42`: verificado. Como el punto era `once`, las siguientes vuelven a `doble=42`: solo alteramos **esa** ejecución.
 
 ## Paso 6 — Forzar el retorno en lugar de cambiar un argumento
 Otra salida es no dejar que el método calcule nada y devolver directamente un valor. Armamos otro punto, esperamos y usamos `force-return`, que fija el retorno del marco 0 y reanuda el hilo en un solo paso.
@@ -121,9 +153,32 @@ inspector_breakpoint {"pkg":"com.lordmacu.fixture","action":"force-return","park
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_breakpoint -->
+{
+  "id": 2,
+  "applied": "now",
+  "outOfLimit": 0
+}
+{
+  "parked": {
+    "parkId": 2,
+    "bpId": 2,
+    "thread": "fx-iv",
+    "tid": 16064,
+    "method": "com.lordmacu.fixture.iv.Calculo.doble",
+    "line": -1,
+    "reason": 0,
+    "remainingMs": 57158,
+    "locals": [
+      {"name": "v0", "type": "I", "slot": 0, "value": 21, "handle": 0}
+    ]
+  }
+}
+{
+  "error": "Esta app no admite intervenir: relánzala con la intervención activada"
+}
 ```
-Ahora el log muestra `iv doble=99`. Fíjate en que `force-return` no necesita `resume`.
+**No reproducido en este dispositivo:** `force-return` respondió `Esta app no admite intervenir: relánzala con la intervención activada` (el agente arrancó con `intervenir: potenciales devolver=0`: la JVMTI del Redmi físico no puede forzar el retorno de un método), el hilo ya no estaba en pausa al intentar `resume` y el log siguió en `doble=42`. Donde la capacidad existe, el log muestra `iv doble=99` y `force-return` no necesita `resume`. El camino alternativo, que sí funciona aquí, es `set-local` (paso 5) o `bpAction` (paso 7).
+<!-- no reproducido: force-return (can_force_early_return=0 en el Redmi físico) -->
 
 ## Paso 7 — Acción automática, sin pausar
 Cuando no necesitas mirar nada y solo quieres aplicar el cambio cada vez, `bpAction` lo hace sin detener el hilo. Aquí fijamos la ranura 0 en 7 en cada llamada.
@@ -138,9 +193,13 @@ inspector_breakpoint {"pkg":"com.lordmacu.fixture","action":"set","method":"com.
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_breakpoint -->
+{
+  "id": 3,
+  "applied": "now",
+  "outOfLimit": 0
+}
 ```
-El log pasa a `iv doble=14` de forma continua. Para quitarlo, `clear` con su `id` (o `all:true`).
+El `id` del punto es `3` y el log pasa a `iv doble=14` de forma continua (verificado). Para quitarlo, `clear` con su `id` (o `all:true`).
 
 ## Paso 8 — Deshacer
 Siempre cerramos limpiando.
@@ -156,9 +215,21 @@ inspector_undo_all {"pkg":"com.lordmacu.fixture"}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_undo_all -->
+{
+  "breakpoints": [
+    {"id": 3, "class": "com.lordmacu.fixture.iv.Calculo", "method": "doble", "sig": "(I)I", "line": -1, "once": false, "main": false, "timeoutMs": 0, "cond": ""}
+  ],
+  "parked": []
+}
+{
+  "undone": true
+}
+{
+  "breakpoints": [],
+  "parked": []
+}
 ```
-Tras el deshacer, `list` ya no debe mostrar puntos ni hilos detenidos y el log vuelve a `iv doble=42`. `inspector_undo_all` funciona aunque el permiso esté apagado.
+Antes del deshacer `list` mostraba el punto `3`; tras él, `breakpoints:[]` y `parked:[]`, y el log vuelve a `iv doble=42` (verificado). `inspector_undo_all` funciona aunque el permiso esté apagado.
 
 ## La técnica (en general)
 Un **breakpoint** te deja mirar y alterar el estado *justo en un punto concreto del código*, en una ejecución concreta, sin recompilar ni re-firmar. Se aplica cuando necesitas ver qué valores llegan a un método (argumentos, locales intermedias) o probar «¿y si aquí valiera otra cosa?» en una app release u ofuscada: te basta el nombre (aunque sea `a.b.c.d`) y su firma.

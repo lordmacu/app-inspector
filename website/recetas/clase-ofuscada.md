@@ -32,7 +32,12 @@ inspector_launch {"pkg":"com.lordmacu.fixture","trace":true}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_launch -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "trace": true,
+  "started": true,
+  "state": "starting"
+}
 ```
 Mira que la sesión esté activa. Después dispara el escenario `colision` con el `am start` de arriba, para que las dos clases queden cargadas.
 
@@ -49,26 +54,49 @@ inspector_classes {"pkg":"com.lordmacu.fixture","declares":"mkSumStrings","inApp
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_classes -->
+{
+  "sessionId": 88,
+  "truncated": false,
+  "total": 1,
+  "scannedTo": 20472,
+  "classes": [
+    {
+      "class": "Ll1/a;",
+      "super": "Ljava/lang/Object;",
+      "interfaces": [],
+      "methods": [
+        {"name": "mkSumStrings", "sig": "(Ljava/lang/String;Ljava/lang/String;)J"}
+      ]
+    }
+  ]
+}
 ```
-Esperamos `total: 1`: una sola clase, con un nombre ofuscado corto, y el método con su firma JNI completa `(Ljava/lang/String;Ljava/lang/String;)J`. Anota el nombre completo de la clase (incluido el paquete corto): lo usaremos en los pasos siguientes.
+Obtuvimos `total: 1`: una sola clase, con un nombre ofuscado corto, y el método con su firma JNI completa `(Ljava/lang/String;Ljava/lang/String;)J`. Anota el nombre completo de la clase (incluido el paquete corto): lo usaremos en los pasos siguientes.
 
 ## Paso 3 — Ver la otra clase y entender la colisión
-Ahora miramos a la "gemela". Buscamos el método que declara `uno.Firma`.
+Ahora miramos a la "gemela". En el build real R8 también renombró `otro(int)` (a `a`), así que ya no se le puede buscar por `declares:"otro"` (da `total:0`, lo comprobamos); la encontramos por el nombre corto de su paquete, `m1.a`, con `nameContains`.
 
 Le pedimos a Claude:
-> «Y la clase que declara un método llamado otro, ¿cuál es?»
+> «¿Y la gemela? Dime la clase `m1.a`.»
 
 Por debajo, Claude llama:
 ```text
-inspector_classes {"pkg":"com.lordmacu.fixture","declares":"otro","inApp":true}
+inspector_classes {"pkg":"com.lordmacu.fixture","nameContains":"m1.a","inApp":true}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_classes -->
+{
+  "sessionId": 88,
+  "truncated": false,
+  "total": 1,
+  "scannedTo": 20472,
+  "classes": [
+    {"class": "Lm1/a;", "super": "Ljava/lang/Object;", "interfaces": [], "methods": []}
+  ]
+}
 ```
-Compara los dos nombres: terminan igual (el nombre corto) y solo cambia el paquete. Por eso el nombre corto no basta para identificar una clase. El nombre **completo** sí, y la forma lo desambigua: la que declara `mkSumStrings` es una, la que declara `otro` es la otra.
+Compara los dos nombres: `l1.a` y `m1.a` terminan igual (`a`) y solo cambia el paquete (`l1` frente a `m1`). Por eso el nombre corto no basta para identificar una clase. El nombre **completo** sí, y la forma lo desambigua: la que declara `mkSumStrings` es una, la otra es `m1.a`, cuyo método `otro(int)` R8 también renombró.
 
 ## Paso 4 — Buscar por el tipo que devuelve
 A veces no conoces el nombre del método (también puede estar ofuscado). Entonces filtras por el retorno. `mkSumStrings` devuelve `long`, que en JNI es `J`.
@@ -83,12 +111,69 @@ inspector_classes {"pkg":"com.lordmacu.fixture","returns":"J","inApp":true,"max"
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_classes -->
+{
+  "sessionId": 88,
+  "truncated": false,
+  "total": 11,
+  "scannedTo": 20472,
+  "classes": [
+    {
+      "class": "Lx2/g;",
+      "super": "Ljava/lang/Object;",
+      "interfaces": [],
+      "methods": [
+        {"name": "F", "sig": "(Ljava/lang/String;I)J"},
+        {"name": "G", "sig": "(La2/b;)J"},
+        {"name": "b", "sig": "(II)J"},
+        {"name": "q", "sig": "(II)J"}
+      ]
+    },
+    {
+      "class": "LA/b1;",
+      "super": "Ljava/lang/Object;",
+      "interfaces": ["La3/h;"],
+      "methods": [
+        {"name": "j", "sig": "()J"}
+      ]
+    },
+    {
+      "class": "Lw0/b;",
+      "super": "Ljava/lang/Object;",
+      "interfaces": [],
+      "methods": [
+        {"name": "a", "sig": "(IIII)J"},
+        {"name": "f", "sig": "(JJ)J"},
+        {"name": "g", "sig": "(IIII)J"},
+        {"name": "h", "sig": "(JII)J"}
+      ]
+    },
+    {
+      "class": "LR2/j;",
+      "super": "Ljava/lang/Object;",
+      "interfaces": [],
+      "methods": [
+        {"name": "a", "sig": "(I)J"},
+        {"name": "c", "sig": "(FF)J"},
+        {"name": "y", "sig": "(J)J"}
+      ]
+    },
+    {
+      "class": "Lt2/a;",
+      "super": "Ljava/lang/Object;",
+      "interfaces": [],
+      "methods": [
+        {"name": "E", "sig": "(D)J"},
+        {"name": "a", "sig": "(FF)J"}
+      ]
+    },
+    "… (recortado)"
+  ]
+}
 ```
 Salen más clases que antes: `J` es un retorno común. Un filtro por retorno funciona mejor con tipos poco habituales (`[B` para `byte[]`) o combinado con lo que ya sabes de la firma: busca en el resultado el método con `(Ljava/lang/String;Ljava/lang/String;)J`. Si el filtro es muy ancho, acota con `max` y pagina con `from`.
 
 ## Paso 5 — Inspeccionar la clase encontrada
-Con el nombre completo del Paso 2 (aquí usamos `l1.a` como ejemplo: sustitúyelo por el que te dio tu respuesta) listamos sus métodos.
+Con el nombre completo del Paso 2 (en esta ejecución real es `l1.a`; sustitúyelo por el que te dio tu respuesta) listamos sus métodos.
 
 Le pedimos a Claude:
 > «Muéstrame los métodos de esa clase.»
@@ -100,9 +185,15 @@ inspector_methods {"pkg":"com.lordmacu.fixture","class":"l1.a"}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_methods -->
+{
+  "methods": [
+    {"name": "<init>", "sig": "()V", "static": false, "real": "<init>"},
+    {"name": "mkSumStrings", "sig": "(Ljava/lang/String;Ljava/lang/String;)J", "static": false, "real": "mkSumStrings"}
+  ],
+  "truncated": false
+}
 ```
-Debe aparecer `mkSumStrings` con su firma. Si te sale `otro`, tomaste la clase equivocada: vuelve al Paso 3 y compara nombres completos.
+Debe aparecer `mkSumStrings` con su firma. Si no sale `mkSumStrings`, tomaste la clase equivocada (`m1.a`): vuelve al Paso 3 y compara nombres completos.
 
 ## Paso 6 — Encontrar la instancia viva
 El escenario dejó una instancia de cada clase retenida. Con el nombre completo pedimos solo la que nos interesa.
@@ -117,7 +208,16 @@ inspector_heap_find {"pkg":"com.lordmacu.fixture","class":"l1.a","max":5}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_heap_find -->
+{
+  "sessionId": 88,
+  "class": "l1.a",
+  "pauseMs": 82.8,
+  "total": 1,
+  "truncated": false,
+  "objects": [
+    {"handle": 1, "class": "l1.a", "hash": 203316485, "hashHex": "c1e5d05", "size": 8, "fields": []}
+  ]
+}
 ```
 Esperamos una instancia con su handle. Con ese handle puedes seguir con `inspector_object` o `inspector_call` (ver [heap Java](../mcp/heap-java.md) y [llamar e intervenir](../mcp/llamar-e-intervenir.md)).
 
@@ -134,7 +234,11 @@ inspector_mapping {"pkg":"com.lordmacu.fixture","path":"fixture/build/outputs/ma
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_mapping -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "version": "1.0",
+  "classes": 3157
+}
 ```
 Devuelve `{pkg, version, classes}`. Desde ahora, la traza, el heap y el estado muestran `com.lordmacu.fixture.colision.dos.Firma`. Pero **normalmente no lo tendrás** (APK ajeno, sin acceso al build), y por eso importa la técnica de los pasos anteriores.
 
@@ -178,7 +282,7 @@ adb shell am force-stop com.lordmacu.fixture
 inspector tool launch '{"pkg":"com.lordmacu.fixture","trace":true}'
 adb shell am start -f 0x20000000 -n com.lordmacu.fixture/.MainActivity --es scenario colision --ei n 20
 inspector tool classes '{"pkg":"com.lordmacu.fixture","declares":"mkSumStrings","inApp":true}'
-inspector tool classes '{"pkg":"com.lordmacu.fixture","declares":"otro","inApp":true}'
+inspector tool classes '{"pkg":"com.lordmacu.fixture","nameContains":"m1.a","inApp":true}'
 inspector tool classes '{"pkg":"com.lordmacu.fixture","returns":"J","inApp":true,"max":20}'
 inspector tool methods '{"pkg":"com.lordmacu.fixture","class":"l1.a"}'   # sustituir l1.a por el nombre completo del primer classes
 inspector tool heap_find '{"pkg":"com.lordmacu.fixture","class":"l1.a","max":5}'   # idem

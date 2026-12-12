@@ -35,7 +35,15 @@ inspector_launch {"pkg":"com.lordmacu.fixture","trace":true,"main":true,"wait":t
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_launch -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "trace": true,
+  "started": true,
+  "state": "starting",
+  "ready": true,
+  "sessionId": 86,
+  "pid": 6907
+}
 ```
 Con `wait:true` la respuesta trae `ready:true` y el `sessionId`: ya hay una sesión viva grabando.
 
@@ -59,7 +67,26 @@ inspector_find_value {"pkg":"com.lordmacu.fixture","text":"fx-origen-7731","sess
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_find_value -->
+{
+  "origin": {
+    "query": "fx-origen-7731",
+    "first": {"ts": 158398069226344, "src": 0, "seq": 5763, "role": 255, "tid": 7118, "label": "← retorno de Origen.token", "value": "fx-origen-7731"},
+    "origin": {"ts": 158398069226344, "src": 0, "seq": 5763, "role": 255, "tid": 7118, "label": "← retorno de Origen.token", "value": "fx-origen-7731"},
+    "outsideTrace": false,
+    "path": [
+      {"ts": 158398069297907, "src": 0, "seq": 5764, "role": 0, "tid": 7118, "label": "→ arg0 de Cadena.a", "value": "fx-origen-7731"},
+      {"ts": 158398069450303, "src": 0, "seq": 5765, "role": 0, "tid": 7118, "label": "→ arg0 de Cadena.b", "value": "fx-origen-7731"},
+      {"ts": 158398069572021, "src": 0, "seq": 5766, "role": 0, "tid": 7118, "label": "→ arg0 de Cadena.c", "value": "fx-origen-7731"},
+      {"ts": 158398071830615, "src": 0, "seq": 5779, "role": 255, "tid": 7120, "label": "← retorno de Origen.token", "value": "fx-origen-7731"},
+      "… (recortado)"
+    ],
+    "total": 12,
+    "truncated": false
+  },
+  "heap": {"sessionId": 86, "pauseMs": 140.5, "total": 0, "truncated": false, "hits": []},
+  "captures": {"sessionId": 86, "count": 0, "truncated": false, "next": null, "captures": []},
+  "state": {"sessionId": 86, "query": "fx-origen-7731", "matches": [], "first": [], "total": 0, "truncated": false, "scannedTo": 0}
+}
 ```
 La respuesta tiene la forma `{ origin, heap, captures, state }`. Lo que importa es `origin`: según el código del escenario esperamos que su etiqueta apunte al **retorno de `Origen.token`** (ahí nace el valor) y que el recorrido incluya `Cadena.a`, `Cadena.b` y `Cadena.c`, donde el valor viaja como primer argumento. Si aparece `cryptoArg:true` el valor entró como clave o dato de una operación crypto; aquí no debería.
 
@@ -80,7 +107,25 @@ inspector_trace {"pkg":"com.lordmacu.fixture","session":"live","method":"Cadena.
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_trace -->
+{
+  "methods": [
+    {"method": "com.lordmacu.fixture.analisis.Cadena.<clinit>", "sig": "()V"},
+    {"method": "com.lordmacu.fixture.analisis.Cadena.<init>", "sig": "()V"},
+    {"method": "com.lordmacu.fixture.analisis.Cadena.a", "sig": "(Ljava/lang/String;)I"},
+    {"method": "com.lordmacu.fixture.analisis.Cadena.b", "sig": "(Ljava/lang/String;)I"},
+    "… (recortado)"
+  ],
+  "methodsTotal": 6,
+  "events": [
+    {"seq": 5754, "ts": 158398068726136, "tid": 7118, "thread": "fx-handler", "kind": "enter", "depth": 3, "method": "com.lordmacu.fixture.analisis.Cadena.<clinit>", "args": [], "ret": null, "threw": false, "sig": "()V"},
+    {"seq": 5755, "ts": 158398068777751, "tid": 7118, "thread": "fx-handler", "kind": "enter", "depth": 4, "method": "com.lordmacu.fixture.analisis.Cadena.<init>", "args": [], "ret": null, "threw": false, "sig": "()V"},
+    {"seq": 5756, "ts": 158398068811449, "tid": 7118, "thread": "fx-handler", "kind": "exit", "depth": 4, "method": "com.lordmacu.fixture.analisis.Cadena.<init>", "args": null, "ret": "", "threw": false, "sig": "()V"},
+    {"seq": 5757, "ts": 158398068829313, "tid": 7118, "thread": "fx-handler", "kind": "exit", "depth": 3, "method": "com.lordmacu.fixture.analisis.Cadena.<clinit>", "args": null, "ret": "", "threw": false, "sig": "()V"},
+    "… (recortado)"
+  ],
+  "next": 14652,
+  "truncated": false
+}
 ```
 Esperamos filas de `Cadena.a`, `Cadena.b`, `Cadena.c` con `fx-origen-7731` como argumento, en varios hilos (el handler, el executor y `fx-hilo`), cada una más profunda que la anterior. Es la cadena `a → b → c` del código.
 ## Paso 5 — Un valor que viene de la red
@@ -96,9 +141,26 @@ inspector_find_value {"pkg":"com.lordmacu.fixture","text":"fx-red-5521","session
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_find_value -->
+{
+  "origin": {
+    "query": "fx-red-5521",
+    "first": {"ts": 158398645807282, "src": 0, "seq": 13659, "role": 1, "tid": 7124, "label": "→ arg1 de TokenServer.access$gz", "value": "{\"token\":\"fx-red-5521\"}"},
+    "origin": null,
+    "outsideTrace": true,
+    "path": [
+      {"ts": 158398645829365, "src": 0, "seq": 13660, "role": 0, "tid": 7124, "label": "→ arg0 de TokenServer.gz", "value": "{\"token\":\"fx-red-5521\"}"},
+      {"ts": 158398646761969, "src": 0, "seq": 13697, "role": 0, "tid": 7124, "label": "→ arg0 de RealBufferedSink.writeUtf8", "value": "{\"token\":\"fx-red-5521\"}"},
+      {"ts": 158398646787178, "src": 0, "seq": 13698, "role": 0, "tid": 7124, "label": "→ arg0 de Buffer.writeUtf8", "value": "{\"token\":\"fx-red-5521\"}"},
+      {"ts": 158398646809157, "src": 0, "seq": 13699, "role": 2, "tid": 7124, "label": "→ arg2 de Buffer.O", "value": "{\"token\":\"fx-red-5521\"}"},
+      {"ts": 158398669046969, "src": 0, "seq": 14484, "role": 255, "tid": 7121, "label": "← retorno de Buffer.readString", "value": "{\"token\":\"fx-red-5521\"}"},
+      "… (recortado)"
+    ],
+    "total": 13,
+    "truncated": false
+  }
+}
 ```
-Aquí lo que se ve es que el valor aparece como argumento de `Cadena.usar` (y de `Pantalla.mostrar`) en el hilo principal. Pero el servidor de la fixture corre en el mismo proceso, y su propio argumento (`TokenServer.gz`) es anterior a la lectura TLS, así que la regla puede responder «fuera de la traza» en lugar de un origen limpio. Falta la pieza de red.
+Aquí lo que se ve es que el valor aparece como argumento de `Cadena.usar` y de `Pantalla.mostrar` en el hilo principal (hilo `6907`, el pid de la app). Pero el servidor de la fixture corre en el mismo proceso, y su propio argumento (`TokenServer.gz`) es anterior a la lectura TLS, así que la regla puede responder «fuera de la traza» en lugar de un origen limpio. Falta la pieza de red.
 
 ## Paso 6 — Cerrar la sesión para que la red quede indexada
 Los intercambios HTTP de una sesión viva se indexan al cerrarla. Detenemos la app y volvemos a preguntar sobre la sesión guardada (sin `session`, usa la última).
@@ -115,9 +177,33 @@ Espera unos ocho segundos entre ambas llamadas para que termine la indexación.
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_find_value -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "stopped": true
+}
+{
+  "origin": {
+    "query": "fx-red-5521",
+    "first": {"ts": 158398645807282, "src": 0, "seq": 13659, "role": 1, "tid": 7124, "label": "→ arg1 de TokenServer.access$gz", "value": "{\"token\":\"fx-red-5521\"}"},
+    "origin": null,
+    "outsideTrace": true,
+    "path": [
+      {"ts": 158398645829365, "src": 0, "seq": 13660, "role": 0, "tid": 7124, "label": "→ arg0 de TokenServer.gz", "value": "{\"token\":\"fx-red-5521\"}"},
+      {"ts": 158398646761969, "src": 0, "seq": 13697, "role": 0, "tid": 7124, "label": "→ arg0 de RealBufferedSink.writeUtf8", "value": "{\"token\":\"fx-red-5521\"}"},
+      {"ts": 158398646787178, "src": 0, "seq": 13698, "role": 0, "tid": 7124, "label": "→ arg0 de Buffer.writeUtf8", "value": "{\"token\":\"fx-red-5521\"}"},
+      {"ts": 158398646809157, "src": 0, "seq": 13699, "role": 2, "tid": 7124, "label": "→ arg2 de Buffer.O", "value": "{\"token\":\"fx-red-5521\"}"},
+      {"ts": 158398669046969, "src": 0, "seq": 14484, "role": 255, "tid": 7121, "label": "← retorno de Buffer.readString", "value": "{\"token\":\"fx-red-5521\"}"},
+      "… (recortado)"
+    ],
+    "total": 13,
+    "truncated": false
+  },
+  "heap": {"error": "la sesión de com.lordmacu.fixture terminó (pid 6907 ya no responde; la app pudo reiniciarse sola): relánzala con app-launch para reengancharla"},
+  "captures": {"sessionId": 86, "count": 0, "truncated": false, "next": null, "captures": []},
+  "state": {"sessionId": 86, "query": "fx-red-5521", "matches": [], "first": [], "total": 0, "truncated": false, "scannedTo": 0}
+}
 ```
-Ahora `origin` debería mostrar la respuesta de red (`GET /token`) como fuente del valor y, a continuación, `Cadena.usar`: el recorrido completo «llegó por HTTP → pasó a la UI». Con eso ya sabes qué endpoint produce el token sin haber abierto un solo archivo de código.
+En la prueba real, sobre el dispositivo físico, `origin` sigue siendo `null` con `outsideTrace:true` (el primer salto visible es `TokenServer.gz`, el servidor local del propio proceso), así que `find_value` no etiquetó la respuesta de red como origen. Lo que sí entrega es el recorrido completo en `path`: `TokenServer.gz` → `RealBufferedSink.writeUtf8` → … → `ResponseBody.string` → `TokenServer.get` → `AnalisisScenario…` → `Cadena.usar` → `Pantalla.mostrar` (13 saltos): «lo escribió el servidor, lo leyó OkHttp como cuerpo de respuesta y acabó en la UI». Con eso ya sabes de dónde viene el token sin haber abierto un solo archivo de código. (El campo `heap` sale con error porque la sesión ya estaba cerrada, como esperábamos tras `inspector_stop`.)
 
 ```bash
 inspector tool inspector_stop '{"pkg":"com.lordmacu.fixture"}'

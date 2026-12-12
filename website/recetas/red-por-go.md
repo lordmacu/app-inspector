@@ -48,17 +48,17 @@ inspector_modules {"pkg":"com.example.app"}
 Si aparece `libgojni.so`, hay un runtime de Go dentro de la app. Además, el MCP te ayuda: cuando una respuesta de `inspector_modules`, `inspector_classes`, `inspector_methods` o `inspector_heap_find` menciona `libgojni`, `libmg*.so`, `go.Seq`, `incGoObjectRef` o `refnum`, añade un campo `hint` avisando de que la app carga Go (gomobile) y resumiendo esta misma receta.
 
 ## Paso 3 — Encontrar el wrapper Java
-gomobile genera clases Java que sirven de puente hacia Go: la base se llama `go.Seq` y los paquetes de la app suelen salir como `mg…` o con el nombre del paquete Go. Buscamos instancias vivas de la clase wrapper.
+gomobile genera clases Java que sirven de puente hacia Go: la base se llama `go.Seq` y los paquetes de la app suelen salir con el nombre del módulo/paquete Go (por ejemplo `demo.GoBridge`). Buscamos instancias vivas de la clase wrapper.
 
 Le pedimos a Claude:
 > «Busca en el heap instancias de la clase wrapper de Go, la que cuelga de go.Seq.»
 
 Por debajo, Claude llama:
 ```text
-inspector_heap_find {"pkg":"com.example.app","class":"mgxlib.Client","max":5}
+inspector_heap_find {"pkg":"com.example.app","class":"demo.GoBridge","max":5}
 ```
 
-El nombre `mgxlib.Client` es un ejemplo: usa el que veas en el `hint` o en la lista de clases. Cada instancia viene con un handle `#n`.
+El nombre `demo.GoBridge` es un ejemplo inventado: usa el que veas en el `hint` o en la lista de clases. Cada instancia viene con un handle `#n`.
 
 ## Paso 4 — Elegir el método que firma
 Listamos los métodos del wrapper y buscamos uno que reciba lo que la app firma (URL, cuerpo, parámetros) y devuelva `String` o `byte[]`.
@@ -68,7 +68,7 @@ Le pedimos a Claude:
 
 Por debajo, Claude llama:
 ```text
-inspector_methods {"pkg":"com.example.app","class":"mgxlib.Client"}
+inspector_methods {"pkg":"com.example.app","class":"demo.GoBridge"}
 ```
 
 ## Paso 5 — Usar el wrapper como oráculo
@@ -80,7 +80,7 @@ Le pedimos a Claude:
 Por debajo, Claude llama:
 ```text
 inspector_permission {"pkg":"com.example.app","permission":"call","on":true}
-inspector_call {"pkg":"com.example.app","method":"mgxlib.Client.sign","on":"#12","args":["/api/items?page=1"]}
+inspector_call {"pkg":"com.example.app","method":"demo.GoBridge.sign","on":"#12","args":["/api/items?page=1"]}
 ```
 
 Cuidado: llamar a Go desde fuera puede tocar contadores internos o el `refnum` de los objetos de `go.Seq`. Haz pocas llamadas y comprueba que la app sigue estable.
@@ -103,7 +103,7 @@ inspector tool native_find '{"pkg":"com.example.app","pattern":"/api/items","tex
 ```
 
 ## La técnica (en general)
-**Problema.** Los ganchos Java (OkHttp, `HttpURLConnection`, Conscrypt) y el TLS nativo de la libssl del sistema solo ven tráfico que pasa por ellos. Un binario Go trae su propio `crypto/tls` en Go puro, no usa BoringSSL ni `SSL_read`/`SSL_write`, y habla con el kernel por sus propios syscalls. Desde Java solo se ve un puente fino: gomobile empaqueta todo en `libgojni.so` y expone unas pocas clases `go.Seq` y wrappers `mg…`.
+**Problema.** Los ganchos Java (OkHttp, `HttpURLConnection`, Conscrypt) y el TLS nativo de la libssl del sistema solo ven tráfico que pasa por ellos. Un binario Go trae su propio `crypto/tls` en Go puro, no usa BoringSSL ni `SSL_read`/`SSL_write`, y habla con el kernel por sus propios syscalls. Desde Java solo se ve un puente fino: gomobile empaqueta todo en `libgojni.so` y expone unas pocas clases `go.Seq` y los wrappers de cada módulo Go.
 
 **Cómo reconocerlo en cualquier app.** (1) La red «no existe» para `inspector_network` aunque la app funcione; (2) `inspector_modules` muestra `libgojni.so` u otra `.so` grande de Go; (3) al enganchar una dirección en ella, el nombre sale como función Go (`crypto/tls.(*Conn).Read`, `main.*`), porque el inspector los lee del `.gopclntab` aunque el binario esté stripped; (4) el MCP añade el `hint` de gomobile.
 
@@ -115,7 +115,7 @@ Honestamente: no hay un «capturar TLS de Go» de un botón como el de BoringSSL
 
 ## Qué aprendimos
 - Red vacía en `inspector_network` con la app funcionando = red fuera de Java.
-- `libgojni.so`, `go.Seq`, `mg…` y el `hint` del MCP delatan a gomobile.
+- `libgojni.so`, `go.Seq`, los wrappers de módulo Go y el `hint` del MCP delatan a gomobile.
 - Un wrapper Java es una puerta: con `inspector_call` se convierte en oráculo de firma.
 - Para el claro del tráfico, memoria nativa (`inspector_native_find`, `memcap`).
 

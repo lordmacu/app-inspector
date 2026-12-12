@@ -73,11 +73,17 @@ nav:
       - Falsear una respuesta: recetas/falsear-respuesta.md
       - "Pausar en un método: breakpoints y variables locales": recetas/breakpoints.md
       - Buscar una clave o una palabra en memoria: recetas/buscar-en-memoria.md
+      - "Leer this, argumentos, retorno y pila de un método": recetas/capturas-de-metodo.md
       - Recuperar una clave HMAC: recetas/recuperar-clave-hmac.md
       - Cripto en memoria: recetas/cripto-en-memoria.md
       - Capturar TLS nativo (Cronet/BoringSSL del sistema): recetas/captura-tls-nativo.md
       - Cuando la red va por Go (gomobile): recetas/red-por-go.md
       - Congelar un proceso en el primer hit (freeze-on-hit): recetas/congelar-proceso.md
+      - Entrar a una app con anti-tamper (late-attach): recetas/anti-tamper-late.md
+      - "Enganchar sin tocar el .text": recetas/sin-tocar-text.md
+      - Usar la app como oráculo de firma: recetas/oraculo-de-firma.md
+      - Sacar el dex descifrado de memoria: recetas/dex-de-memoria.md
+      - ¿Quién lee este valor?: recetas/quien-lee-un-valor.md
 
 plugins:
   - search
@@ -134,6 +140,12 @@ plugins:
             Capturar TLS nativo (Cronet/BoringSSL del sistema): Capture native TLS (Cronet/system BoringSSL)
             Cuando la red va por Go (gomobile): When the network goes through Go (gomobile)
             Congelar un proceso en el primer hit (freeze-on-hit): Freeze a process on first hit (freeze-on-hit)
+            Entrar a una app con anti-tamper (late-attach): Attach to an anti-tamper app (late-attach)
+            "Enganchar sin tocar el .text": "Hook without touching .text"
+            "Leer this, argumentos, retorno y pila de un método": "Read this, args, return and stack of a method"
+            Usar la app como oráculo de firma: Use the app as a signing oracle
+            Sacar el dex descifrado de memoria: Dump the decrypted dex from memory
+            ¿Quién lee este valor?: Who reads this value?
 
 markdown_extensions:
   - admonition

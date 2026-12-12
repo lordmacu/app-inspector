@@ -24,3 +24,6 @@ re-local/
 
 # salida del build de MkDocs
 site/
+
+# casos de RE reales (datos sensibles): material fuente privado, nunca al repo
+docs/caso-*.md

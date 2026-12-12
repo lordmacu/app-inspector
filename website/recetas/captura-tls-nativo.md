@@ -32,7 +32,15 @@ inspector_launch {"pkg":"com.lordmacu.fixture","nativeTls":true,"wait":true}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_launch -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "trace": false,
+  "started": true,
+  "state": "starting",
+  "ready": true,
+  "sessionId": 83,
+  "pid": 2224
+}
 ```
 Comprueba que la app queda arrancada y con sesión viva. `wait:true` espera a que empiece a grabar antes de responder.
 
@@ -52,9 +60,20 @@ inspector_network {"pkg":"com.lordmacu.fixture"}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_network -->
+{
+  "requests": [
+    {"id": 3, "method": "GET", "url": "https://127.0.0.1:9443/hello", "status": 200, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 20, "ms": 8.3, "modified": false, "cut": false},
+    {"id": 4, "method": "GET", "url": "https://127.0.0.1:9443/hello", "status": 200, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 20, "ms": 72.4, "modified": false, "cut": false},
+    {"id": 7, "method": "POST", "url": "https://127.0.0.1:9443/echo", "status": 200, "protocol": "h2", "reqBytes": 8, "respBytes": 11, "ms": 9.4, "modified": false, "cut": false},
+    {"id": 8, "method": "POST", "url": "https://127.0.0.1:9443/echo", "status": 200, "protocol": "h2", "reqBytes": 8, "respBytes": 11, "ms": 63.9, "modified": false, "cut": false},
+    {"id": 10, "method": "GET", "url": "https://127.0.0.1:9443/ws", "status": 101, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 0, "ms": 4.9, "modified": false, "cut": false},
+    {"id": 11, "method": "GET", "url": "https://127.0.0.1:9443/ws", "status": 101, "protocol": "HTTP/1.1", "reqBytes": 0, "respBytes": 0, "ms": 9, "modified": false, "cut": false},
+    "… (recortado)"
+  ],
+  "next": 25
+}
 ```
-Esperamos `/hello`, `/echo` y `/big` contra `127.0.0.1:9443`, con su estado y tiempo. Anota el `id` de `/echo`.
+Esperamos `/hello`, `/echo` y `/big` contra `127.0.0.1:9443`, con su estado y tiempo. Cada petición sale dos veces (cliente y servidor local, mismo proceso). Anota el `id` de `/echo` (aquí `7`).
 
 ## Paso 4 — Detalle de una petición
 Pedimos el detalle con el `id` para ver headers y cuerpos ya descifrados.
@@ -65,14 +84,56 @@ Le pedimos a Claude:
 Por debajo, Claude llama:
 ```text
 inspector_network {"pkg":"com.lordmacu.fixture","url":"/echo"}
-inspector_network {"pkg":"com.lordmacu.fixture","id":1}
+inspector_network {"pkg":"com.lordmacu.fixture","id":7}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_network -->
+{
+  "requests": [
+    {"id": 7, "method": "POST", "url": "https://127.0.0.1:9443/echo", "status": 200, "protocol": "h2", "reqBytes": 8, "respBytes": 11, "ms": 9.4, "modified": false, "cut": false},
+    {"id": 8, "method": "POST", "url": "https://127.0.0.1:9443/echo", "status": 200, "protocol": "h2", "reqBytes": 8, "respBytes": 11, "ms": 63.9, "modified": false, "cut": false}
+  ],
+  "next": 8
+}
+{
+  "id": 7,
+  "method": "POST",
+  "url": "https://127.0.0.1:9443/echo",
+  "status": 200,
+  "protocol": "h2",
+  "ms": 9.4,
+  "modified": false,
+  "request": {
+    "headers": [
+      {"name": ":method", "value": "POST"},
+      {"name": ":path", "value": "/echo"},
+      {"name": ":authority", "value": "127.0.0.1:9443"},
+      {"name": ":scheme", "value": "https"},
+      {"name": "content-type", "value": "application/json; charset=utf-8"},
+      {"name": "content-length", "value": "8"},
+      "… (recortado)"
+    ],
+    "body": "{\"n\":42}",
+    "encoding": "utf8",
+    "bodyBytes": 8,
+    "truncated": false
+  },
+  "response": {
+    "headers": [
+      {"name": ":status", "value": "200"},
+      {"name": "content-encoding", "value": "gzip"},
+      {"name": "content-length", "value": "31"}
+    ],
+    "body": "{\"echo\":42}",
+    "encoding": "utf8",
+    "bodyBytes": 11,
+    "truncated": false
+  },
+  "truncated": false
+}
 ```
-Sustituye el `1` por el `id` real. Debe verse el cuerpo `{"n":42}` de la petición y `{"echo":42}` en la respuesta, aunque por el cable todo vaya cifrado.
+Aquí el `id` real de `/echo` es `7` (el `8` es la misma petición vista desde el servidor local, que vive en el mismo proceso). Debe verse el cuerpo `{"n":42}` de la petición y `{"echo":42}` en la respuesta, aunque por el cable todo vaya cifrado.
 
 ## Paso 5 — Confirmar que vino del gancho nativo
 Para estar seguros de **por dónde** salió el claro, miramos los eventos crudos de la categoría `net`. Los del gancho nativo se llaman `tls.native.write` y `tls.native.read`, y su id de conexión es el puntero `SSL*`.
@@ -87,9 +148,33 @@ inspector_events {"pkg":"com.lordmacu.fixture","category":"net","limit":20}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_events -->
+{
+  "events": [
+    {"seq": 8732, "ts": 158106972675726, "tid": 2503, "category": "net", "name": "net.conn", "text": "\"127.0.0.1\" 9443 false"},
+    {"seq": 8733, "ts": 158106972686299, "tid": 2503, "category": "net", "name": "tcp.write", "text": "bytes[248] 16030100f3010000ef0303c3bdac9d58037e8b3ce53ed767335dea21a7d9b9ea…"},
+    {"seq": 8735, "ts": 158106982311403, "tid": 2505, "category": "net", "name": "net.conn", "text": "\"127.0.0.1\" 42064 false"},
+    {"seq": 8736, "ts": 158106982556716, "tid": 2505, "category": "net", "name": "tcp.read", "text": "bytes[248] 16030100f3010000ef0303c3bdac9d58037e8b3ce53ed767335dea21a7d9b9ea…"},
+    {"seq": 8737, "ts": 158106983970414, "tid": 2505, "category": "net", "name": "net.conn", "text": "\"127.0.0.1\" 42064 true"},
+    {"seq": 8738, "ts": 158106991326039, "tid": 2503, "category": "net", "name": "tcp.read", "text": "bytes[620] 160303007a02000076030381b91f8373ceb2ac4a7420dd0393730585bd580b1f…"},
+    {"seq": 8739, "ts": 158106991641872, "tid": 2503, "category": "net", "name": "net.conn", "text": "\"127.0.0.1\" 9443 true"},
+    {"seq": 8740, "ts": 158106990686768, "tid": 2505, "category": "net", "name": "tcp.write", "text": "bytes[620] 160303007a02000076030381b91f8373ceb2ac4a7420dd0393730585bd580b1f…"},
+    {"seq": 8789, "ts": 158107012041664, "tid": 2503, "category": "net", "name": "tcp.write", "text": "bytes[64] 14030300010117030300355972b7876cba37c73996cb93018471c5a3ed2a1bd5…"},
+    {"seq": 8790, "ts": 158107017845987, "tid": 2503, "category": "net", "name": "net.conn", "text": "\"127.0.0.1\" 9443 true"},
+    {"seq": 8791, "ts": 158107018010153, "tid": 2503, "category": "net", "name": "tls.native.write", "text": "bytes[119] 474554202f68656c6c6f20485454502f312e310d0a486f73743a203132372e30…"},
+    {"seq": 8792, "ts": 158107012957653, "tid": 2505, "category": "net", "name": "tcp.read", "text": "bytes[64] 14030300010117030300355972b7876cba37c73996cb93018471c5a3ed2a1bd5…"},
+    {"seq": 8793, "ts": 158107014870310, "tid": 2505, "category": "net", "name": "net.conn", "text": "\"127.0.0.1\" 42064 true"},
+    {"seq": 8794, "ts": 158107058481143, "tid": 2503, "category": "net", "name": "tls.native.read", "text": "bytes[39] 485454502f312e3120323030204f4b0d0a436f6e74656e742d4c656e6774683a…"},
+    {"seq": 8795, "ts": 158107050457445, "tid": 2505, "category": "net", "name": "tls.native.read", "text": "bytes[119] 474554202f68656c6c6f20485454502f312e310d0a486f73743a203132372e30…"},
+    {"seq": 8798, "ts": 158107056794112, "tid": 2505, "category": "net", "name": "tls.native.write", "text": "bytes[39] 485454502f312e3120323030204f4b0d0a436f6e74656e742d4c656e6774683a…"},
+    {"seq": 8799, "ts": 158107058740518, "tid": 2505, "category": "net", "name": "tls.native.write", "text": "bytes[20] 7b226d7367223a22686f6c612d6874747031227d"},
+    {"seq": 8800, "ts": 158107090414685, "tid": 2503, "category": "net", "name": "tls.native.read", "text": "bytes[20] 7b226d7367223a22686f6c612d6874747031227d"},
+    {"seq": 8803, "ts": 158107099447445, "tid": 2503, "category": "net", "name": "net.conn", "text": "\"127.0.0.1\" 9443 false"},
+    {"seq": 8804, "ts": 158107099452289, "tid": 2503, "category": "net", "name": "tcp.write", "text": "bytes[251] 16030100f6010000f2030367563cd5e9b2b05669eda02da3ee9198b7f308ebb6…"}
+  ],
+  "next": 8804
+}
 ```
-Busca nombres `tls.native.write` / `tls.native.read`. Si en cambio ves `tls.*` de Java, el claro vino del gancho Java y no del nativo. Con la Conscrypt de plataforma el agente evita duplicar: emite solo el nativo.
+Busca nombres `tls.native.write` / `tls.native.read`. Si en cambio ves `tls.*` de Java, el claro vino del gancho Java y no del nativo. En esta ejecución real, en un Redmi físico con la app de prueba en release, los eventos con el claro son todos `tls.native.*` (sin ningún `tls.write` de Java; `tcp.*` es el cable cifrado y `net.conn` marca las conexiones): el claro salió del gancho nativo.
 
 ```bash
 inspector tool inspector_events '{"pkg":"com.lordmacu.fixture","category":"net","limit":20}'
@@ -137,6 +222,6 @@ inspector tool inspector_launch '{"pkg":"com.lordmacu.fixture","nativeTls":true,
 adb shell am start -f 0x20000000 -n com.lordmacu.fixture/.MainActivity --es scenario net
 inspector tool inspector_network '{"pkg":"com.lordmacu.fixture"}'
 inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","url":"/echo"}'
-inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","id":1}'
+inspector tool inspector_network '{"pkg":"com.lordmacu.fixture","id":7}'
 inspector tool inspector_events '{"pkg":"com.lordmacu.fixture","category":"net","limit":20}'
 -->

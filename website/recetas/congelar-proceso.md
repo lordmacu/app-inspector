@@ -36,7 +36,7 @@ inspector_permission {"pkg":"com.lordmacu.fixture","permission":"intervene","on"
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_permission -->
+{"allowed":true,"relaunch":true}
 ```
 Queda registrado en el log de intervenciones. Al terminar la receta puedes apagarlo con `"on":false`.
 
@@ -53,7 +53,7 @@ inspector_modules {"pkg":"com.lordmacu.fixture","procs":true}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_modules procs -->
+{"processes":[{"pid":22128,"ppid":905,"name":"com.lordmacu.fixture","main":true}]}
 ```
 Busca el proceso con `main:true` y anota su `pid` (en la receta usamos `12345`; sustitúyelo). Ahora los módulos:
 
@@ -62,9 +62,18 @@ inspector_modules {"pkg":"com.lordmacu.fixture","pid":12345}
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_modules -->
+{
+  "sessionId": null,
+  "pid": 22128,
+  "modules": [
+    {"name": "boot.oat", "base": "0x71b24000", "size": 15945728, "path": "/data/misc/apexdata/com.android.art/dalvik-cache/arm64/boot.oat"},
+    {"name": "app_process64", "base": "0x60cac57000", "size": 20480, "path": "/system/bin/app_process64"},
+    "… (recortado: 167 módulos)"
+  ],
+  "truncated": true
+}
 ```
-Anota `base` y `size` de `libcronet_fx.so`: la dirección que vigilaremos tiene que caer dentro de ese rango (es una variable de la `.so`, así que lo hace). Y la dirección exacta sale del log:
+La lista va recortada y `libcronet_fx.so` no aparece por nombre: va mapeada desde `base.apk` (por eso las lecturas de esta receta salen con `module: null`). No importa: la dirección que vigilaremos sale del log. Y la dirección exacta sale del log:
 
 ```bash
 adb logcat -d | grep "estado-nativo dir="
@@ -85,7 +94,7 @@ inspector_native_hwbp_watch {"pkg":"com.lordmacu.fixture","pid":12345,"address":
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_native_hwbp_watch -->
+{"token": "24765:hwbp-159719767540944.ndjson"}
 ```
 Devuelve un `token` y vuelve enseguida: el watch corre en segundo plano en el daemon (hasta 10 minutos). Aquí el hwbp vive en **otro proceso** (el daemon root) y observa el de la app por su `pid`: nada se inyecta en el fixture.
 
@@ -97,9 +106,14 @@ inspector_native_hwbp_poll {"pkg":"com.lordmacu.fixture","token":"12345:hwbp-1.n
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_native_hwbp_poll -->
+{
+  "done": true,
+  "samples": [
+    {"tid": 24790, "pc": "0x7b3d864774", "sp": "0x7b39a34ff0", "x": ["0xb400007bacae4940", "0x6a120e28", "0x1", "… (recortado)"]}
+  ]
+}
 ```
-Qué mirar: `done:true`, un `sample` con `tid`, `pc` (la instrucción de `libcronet_fx.so` que escribió; resuélvela con el módulo del Paso 2) y los registros. El `token` real es el que devolvió el Paso 3. Mientras el proceso esté congelado, el log del escenario deja de avanzar y la app no responde: es lo esperado.
+Qué mirar: `done:true`, un `sample` con `tid`, `pc` (la instrucción de `libcronet_fx.so` que escribió; cae en el mapeo de `base.apk`) y los registros. El `token` real es el que devolvió el Paso 3. Mientras el proceso esté congelado, el log del escenario deja de avanzar y la app no responde: es lo esperado.
 
 ## Paso 5 — Inspeccionar con calma
 Con el proceso parado el estado no cambia. Leemos `fx_estado` dos veces, separadas por unos segundos: debe dar lo mismo.
@@ -114,9 +128,9 @@ inspector_native_read {"pkg":"com.lordmacu.fixture","pid":12345,"address":"0x7a1
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_native_read frozen -->
+{"sessionId": null, "pid": 22128, "address": "0x7b3d8669c0", "length": 4, "module": null, "hex": "01 00 00 00", "ascii": "...."}
 ```
-Los bytes (little-endian) son el valor recién escrito, un número de 1 a 50. Léelo otra vez y comprueba que no se movió: sin congelar, cambiaría cada 100 ms. Esta es la ventaja: puedes leer estructuras enteras, punteros y buffers sin que muten bajo tus pies.
+Los bytes (little-endian) son el valor recién escrito, aquí `01 00 00 00` = 1 (la primera escritura). Léelo otra vez y comprueba que no se movió: sin congelar, cambiaría cada 100 ms. Esta es la ventaja: puedes leer estructuras enteras, punteros y buffers sin que muten bajo tus pies.
 
 ## Paso 6 — Reanudar y limpiar
 Primero reanudamos (`SIGCONT`, se identifica por `pid`) y luego limpiamos el archivo del watch.
@@ -130,16 +144,16 @@ inspector_native_hwbp_resume {"pkg":"com.lordmacu.fixture","pid":12345}
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_native_hwbp_resume -->
+{"resumed": true}
 ```
-Devuelve `{resumed:true}`. Ahora el escenario sigue escribiendo; una lectura nueva debe dar un valor mayor:
+Devuelve `{resumed:true}`. Ahora el escenario sigue escribiendo; una lectura nueva da un valor mayor (aquí `2c` = 44):
 
 ```text
 inspector_native_read {"pkg":"com.lordmacu.fixture","pid":12345,"address":"0x7a1b2c3d40","length":4}
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_native_read resumed -->
+{"sessionId": null, "pid": 22128, "address": "0x7b3d8669c0", "length": 4, "module": null, "hex": "2c 00 00 00", "ascii": ",..."}
 ```
 
 ```text
@@ -147,7 +161,7 @@ inspector_native_hwbp_stop {"pkg":"com.lordmacu.fixture","token":"12345:hwbp-1.n
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_native_hwbp_stop -->
+{"stopped": true}
 ```
 Devuelve `{stopped:true}`.
 

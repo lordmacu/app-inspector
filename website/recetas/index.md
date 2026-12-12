@@ -15,11 +15,17 @@ Todas usan la **app de prueba del repo** (`com.lordmacu.fixture`), para que cual
 | [Falsear una respuesta](falsear-respuesta.md) | Intermedio | Cambiar un retorno y falsear una respuesta de red. |
 | [Pausar en un método: breakpoints y variables locales](breakpoints.md) | Intermedio | Pausar la app en un método y leer sus argumentos y variables locales. |
 | [Buscar una clave o una palabra en memoria](buscar-en-memoria.md) | Intermedio | Buscar una clave o una palabra en la memoria del proceso. |
+| [Leer this, argumentos, retorno y pila de un método](capturas-de-metodo.md) | Intermedio | Copiar `this`/args/retorno y el árbol de llamadas de un método en cada invocación. |
 | [Recuperar una clave HMAC](recuperar-clave-hmac.md) | Avanzado | Recuperar una clave HMAC / reconstruir una firma. |
 | [Cripto en memoria](cripto-en-memoria.md) | Avanzado | Localizar criptografía en memoria nativa. |
 | [Capturar TLS nativo (Cronet/BoringSSL del sistema)](captura-tls-nativo.md) | Avanzado | Capturar tráfico TLS que no pasa por okhttp ni conscrypt. |
 | [Cuando la red va por Go (gomobile)](red-por-go.md) | Avanzado | Qué hacer cuando la red de la app corre en un runtime de Go. |
 | [Congelar un proceso en el primer hit (freeze-on-hit)](congelar-proceso.md) | Avanzado | Congelar el proceso en el primer acierto para inspeccionarlo con calma. |
+| [Entrar a una app con anti-tamper (late-attach)](anti-tamper-late.md) | Avanzado | Entrar sin colgar la app: atachar al vuelo vs reiniciar, y dejar que se asiente. |
+| [Enganchar sin tocar el `.text`](sin-tocar-text.md) | Avanzado | Evitar que un anti-tamper detecte el gancho: hardware en vez de inline. |
+| [Usar la app como oráculo de firma](oraculo-de-firma.md) | Avanzado | heap + call: pedir a la propia app que firme o calcule, sin reversar el algoritmo. |
+| [Sacar el dex descifrado de memoria](dex-de-memoria.md) | Avanzado | Volcar el dex descifrado en runtime cuando el APK está empacado/cifrado. |
+| [¿Quién lee este valor?](quien-lee-un-valor.md) | Avanzado | Watchpoint de hardware que revela quién lee o escribe una constante en memoria. |
 
 ## Uso previsto
 

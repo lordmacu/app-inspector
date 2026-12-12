@@ -36,7 +36,15 @@ inspector_launch {"pkg":"com.lordmacu.fixture","trace":true,"wait":true}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_launch -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "trace": true,
+  "started": true,
+  "state": "starting",
+  "ready": true,
+  "sessionId": 89,
+  "pid": 10642
+}
 ```
 Con `wait:true` llega `ready:true`, `sessionId` y `pid`. Ahora dispara el escenario `text` (comando de Preparación) y espera un par de segundos.
 
@@ -53,9 +61,13 @@ inspector_modules {"pkg":"com.lordmacu.fixture","procs":true}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_modules procs -->
+{
+  "processes": [
+    {"pid": 10642, "ppid": 905, "name": "com.lordmacu.fixture", "main": true}
+  ]
+}
 ```
-Usa el `pid` del proceso con `main:true`. En los ejemplos de abajo ponemos `12345`; sustitúyelo por el tuyo.
+Usa el `pid` del proceso con `main:true`. En los ejemplos de abajo ponemos `10642` (el de esta ejecución); sustitúyelo por el tuyo.
 
 ## Paso 3 — Buscar una palabra (texto)
 Para cadenas (URLs, JSON, correos, nombres) usamos `text:true`: el inspector codifica la palabra en UTF-8 y busca esos bytes.
@@ -65,14 +77,24 @@ Le pedimos a Claude:
 
 Por debajo, Claude llama:
 ```text
-inspector_native_find {"pkg":"com.lordmacu.fixture","pid":12345,"pattern":"correo-fx@ejemplo.test","text":true,"max":10}
+inspector_native_find {"pkg":"com.lordmacu.fixture","pid":10642,"pattern":"correo-fx@ejemplo.test","text":true,"max":10}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_native_find text -->
+{
+  "sessionId": null,
+  "pid": 10642,
+  "truncated": true,
+  "scannedBytes": 536870912,
+  "scannedTo": "0x21ffd600",
+  "hits": [
+    {"module": null, "address": "0x24c5798", "patternOffset": 16, "hex": "10 fd 74 70 00 00 00 00 2c 00 00 00 00 00 00 00 63 6f 72 72 65 6f 2d 66 78 40 65 6a 65 6d 70 6c 6f 2e 74 65 73 74 00 00 e8 22 76 70 77 6d 2b 88 16 00 00 00 63 6f", "ascii": "..tp....,.......correo-fx@ejemplo.test...\"vpwm+.....co"},
+    {"module": null, "address": "0x24c57bc", "patternOffset": 16, "hex": "73 74 00 00 e8 22 76 70 77 6d 2b 88 16 00 00 00 63 6f 72 72 65 6f 2d 66 78 40 65 6a 65 6d 70 6c 6f 2e 74 65 73 74 00 00 00 00 00 00 d0 0b 76 70 00 00 00 00 05 00", "ascii": "st...\"vpwm+.....correo-fx@ejemplo.test........vp......"}
+  ]
+}
 ```
-Cada `hit` trae `address`, `module` (vacío o anónimo si no es una `.so`), `patternOffset` y ~16 bytes de contexto en `hex` y `ascii`. Esperamos al menos dos coincidencias en el heap de ART: la `String` y el `byte[]`. Mira `truncated`, `scannedBytes` y `scannedTo`: te dicen si el escaneo terminó o se cortó por tope.
+Cada `hit` trae `address`, `module` (vacío o anónimo si no es una `.so`), `patternOffset` y ~16 bytes de contexto en `hex` y `ascii`. Esperamos al menos dos coincidencias: en la ejecución real salieron exactamente dos (`0x24c5798` y `0x24c57bc`), la `String` y el `byte[]` (se confirma en el paso 7). Mira `truncated`, `scannedBytes` y `scannedTo`: te dicen si el escaneo terminó o se cortó por tope.
 
 ## Paso 4 — Seguir el recorrido si se truncó
 La búsqueda tiene topes (512 MiB escaneados, 15 s, `max` coincidencias). Si `truncated` es `true`, no significa «no hay más», sino «paré aquí»: se continúa con `after` = `scannedTo` de la respuesta anterior.
@@ -80,16 +102,23 @@ La búsqueda tiene topes (512 MiB escaneados, 15 s, `max` coincidencias). Si `tr
 Le pedimos a Claude:
 > «Sigue buscando desde donde te quedaste la vez anterior.»
 
-Por debajo, Claude llama (sustituye `0x7f00000000` por el `scannedTo` real):
+Por debajo, Claude llama (sustituye `0x21ffd600` por el `scannedTo` real):
 ```text
-inspector_native_find {"pkg":"com.lordmacu.fixture","pid":12345,"pattern":"correo-fx@ejemplo.test","text":true,"max":10,"after":"0x7f00000000"}
+inspector_native_find {"pkg":"com.lordmacu.fixture","pid":10642,"pattern":"correo-fx@ejemplo.test","text":true,"max":10,"after":"0x21ffd600"}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_native_find after -->
+{
+  "sessionId": null,
+  "pid": 10642,
+  "truncated": true,
+  "scannedBytes": 536870912,
+  "scannedTo": "0x41ffac00",
+  "hits": []
+}
 ```
-Si en tu caso el primer escaneo no se truncó, esta llamada simplemente no añade nada nuevo (o devuelve el resto de memoria alta): es seguro repetirla.
+En esta ejecución real el primer escaneo sí se truncó (`scannedTo` `0x21ffd600`, tras 512 MiB) y esta segunda llamada no añadió coincidencias (`hits:[]`; volvió a truncar en `0x41ffac00`): las dos copias del texto estaban en la primera ventana. Es seguro repetirla.
 
 ## Paso 5 — Buscar bytes (hex): la diferencia clave
 Una clave, un IV o una cabecera binaria **no son texto**: pueden tener bytes que no son imprimibles, o no estar codificados como UTF-8. Ahí se busca por `pattern` hex, sin `text`. Para practicar, buscamos los mismos bytes de la palabra, pero escritos como hex (`636f7272656f2d667840656a656d706c6f2e74657374`); debe dar las **mismas direcciones** que el Paso 3.
@@ -99,12 +128,22 @@ Le pedimos a Claude:
 
 Por debajo, Claude llama:
 ```text
-inspector_native_find {"pkg":"com.lordmacu.fixture","pid":12345,"pattern":"636f7272656f2d667840656a656d706c6f2e74657374","max":10}
+inspector_native_find {"pkg":"com.lordmacu.fixture","pid":10642,"pattern":"636f7272656f2d667840656a656d706c6f2e74657374","max":10}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_native_find hex -->
+{
+  "sessionId": null,
+  "pid": 10642,
+  "truncated": true,
+  "scannedBytes": 536870912,
+  "scannedTo": "0x21ffd600",
+  "hits": [
+    {"module": null, "address": "0x24c5798", "patternOffset": 16, "hex": "10 fd 74 70 00 00 00 00 2c 00 00 00 00 00 00 00 63 6f 72 72 65 6f 2d 66 78 40 65 6a 65 6d 70 6c 6f 2e 74 65 73 74 00 00 e8 22 76 70 77 6d 2b 88 16 00 00 00 63 6f", "ascii": "..tp....,.......correo-fx@ejemplo.test...\"vpwm+.....co"},
+    {"module": null, "address": "0x24c57bc", "patternOffset": 16, "hex": "73 74 00 00 e8 22 76 70 77 6d 2b 88 16 00 00 00 63 6f 72 72 65 6f 2d 66 78 40 65 6a 65 6d 70 6c 6f 2e 74 65 73 74 00 00 00 00 00 00 d0 0b 76 70 00 00 00 00 05 00", "ascii": "st...\"vpwm+.....correo-fx@ejemplo.test........vp......"}
+  ]
+}
 ```
 Regla práctica: **texto** para lo que lees como palabra (host, JSON, token en ASCII); **hex** para lo que solo conoces como bytes (una clave de 16/32 bytes que te filtraron, un IV, un *magic number*). Un patrón puede medir 1..256 bytes: usa un prefijo distintivo si la clave es larga.
 
@@ -116,12 +155,20 @@ Le pedimos a Claude:
 
 Por debajo, Claude llama (sustituye la dirección por la tuya menos 0x20):
 ```text
-inspector_native_read {"pkg":"com.lordmacu.fixture","pid":12345,"address":"0x12c00fe0","length":96}
+inspector_native_read {"pkg":"com.lordmacu.fixture","pid":10642,"address":"0x24c5778","length":96}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_native_read -->
+{
+  "sessionId": null,
+  "pid": 10642,
+  "address": "0x24c5778",
+  "length": 96,
+  "module": null,
+  "hex": "88 57 4c 02 b0 57 4c 02 d0 13 40 02 00 00 00 00 10 fd 74 70 00 00 00 00 2c 00 00 00 00 00 00 00 63 6f 72 72 65 6f 2d 66 78 40 65 6a 65 6d 70 6c 6f 2e 74 65 73 74 00 00 e8 22 76 70 77 6d 2b 88 16 00 00…",
+  "ascii": ".WL..WL...@.......tp....,.......correo-fx@ejemplo.test...\"vpwm+.....correo-fx@ejemplo.test......"
+}
 ```
 Devuelve `hex` y `ascii`. En un objeto `String` de ART verás antes del texto la cabecera del objeto y la longitud; en el `byte[]`, su longitud y luego los bytes. Si el rango cae en una zona no legible, la herramienta responde error: acorta `length` o mueve la dirección.
 
@@ -138,7 +185,36 @@ inspector_find_value {"pkg":"com.lordmacu.fixture","text":"correo-fx@ejemplo.tes
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_find_value -->
+{
+  "heap": {
+    "sessionId": 89,
+    "pauseMs": 913.5,
+    "total": 2,
+    "truncated": false,
+    "hits": [
+      {
+        "handle": 1,
+        "class": "java.lang.String",
+        "kind": "string",
+        "offset": 0,
+        "excerpt": "correo-fx@ejemplo.test",
+        "retainers": [
+          {"kind": "field", "handle": 3, "class": "com.lordmacu.fixture.mem.Contacto", "hash": 231144963, "hashHex": "dc6fe03", "via": "correo"}
+        ]
+      },
+      {
+        "handle": 2,
+        "class": "[B",
+        "kind": "byte[]",
+        "offset": 0,
+        "excerpt": "correo-fx@ejemplo.test",
+        "retainers": [
+          {"kind": "field", "handle": 3, "class": "com.lordmacu.fixture.mem.Contacto", "hash": 231144963, "hashHex": "dc6fe03", "via": "firma"}
+        ]
+      }
+    ]
+  }
+}
 ```
 En `heap` aparecen las instancias que contienen el texto (el `String` y el `byte[]` del `Contacto`, con su handle). Con ese handle puedes seguir con `inspector_heap_find`/`inspector_object` para ver qué objeto lo retiene, y con el `origin` (si el método que lo produjo está trazado) saber quién lo fabricó. Si `heap.truncated` trae `scannedTo`, repite con `after` igual que en el Paso 4.
 
@@ -192,13 +268,13 @@ inspector tool inspector_launch '{"pkg":"com.lordmacu.fixture","trace":true,"wai
 adb shell am start -f 0x20000000 -n com.lordmacu.fixture/.MainActivity --es scenario text
 # esperar a "text-done" en logcat (-s fixture:I) y ~3 s más
 inspector tool inspector_modules '{"pkg":"com.lordmacu.fixture","procs":true}'
-# usar el pid con main:true en las siguientes (sustituir 12345)
-inspector tool inspector_native_find '{"pkg":"com.lordmacu.fixture","pid":12345,"pattern":"correo-fx@ejemplo.test","text":true,"max":10}'
-# si truncated:true, usar su scannedTo (sustituir 0x7f00000000); si no, anotar el resultado igualmente
-inspector tool inspector_native_find '{"pkg":"com.lordmacu.fixture","pid":12345,"pattern":"correo-fx@ejemplo.test","text":true,"max":10,"after":"0x7f00000000"}'
-inspector tool inspector_native_find '{"pkg":"com.lordmacu.fixture","pid":12345,"pattern":"636f7272656f2d667840656a656d706c6f2e74657374","max":10}'
-# tomar address del primer hit de texto y restarle 0x20 (sustituir 0x12c00fe0)
-inspector tool inspector_native_read '{"pkg":"com.lordmacu.fixture","pid":12345,"address":"0x12c00fe0","length":96}'
+# usar el pid con main:true en las siguientes (sustituir 10642)
+inspector tool inspector_native_find '{"pkg":"com.lordmacu.fixture","pid":10642,"pattern":"correo-fx@ejemplo.test","text":true,"max":10}'
+# si truncated:true, usar su scannedTo (sustituir 0x21ffd600); si no, anotar el resultado igualmente
+inspector tool inspector_native_find '{"pkg":"com.lordmacu.fixture","pid":10642,"pattern":"correo-fx@ejemplo.test","text":true,"max":10,"after":"0x21ffd600"}'
+inspector tool inspector_native_find '{"pkg":"com.lordmacu.fixture","pid":10642,"pattern":"636f7272656f2d667840656a656d706c6f2e74657374","max":10}'
+# tomar address del primer hit de texto y restarle 0x20 (sustituir 0x24c5778)
+inspector tool inspector_native_read '{"pkg":"com.lordmacu.fixture","pid":10642,"address":"0x24c5778","length":96}'
 inspector tool inspector_find_value '{"pkg":"com.lordmacu.fixture","text":"correo-fx@ejemplo.test","where":"heap"}'
 inspector tool inspector_stop '{"pkg":"com.lordmacu.fixture"}'
 -->

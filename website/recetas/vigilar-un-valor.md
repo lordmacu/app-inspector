@@ -11,6 +11,7 @@ Hoy vamos a responder una pregunta que aparece en cualquier app: «este valor (u
 
 ## Preparación
 - App de prueba (`com.lordmacu.fixture`) instalada y habilitada en el Inspector (`inspector_apps`).
+- La app de prueba instalada es una build release ofuscada (`Sesion` es en realidad `p1.f`): sube antes su `mapping.txt` con `inspector_mapping {"pkg":"com.lordmacu.fixture","path":"fixture/build/outputs/mapping/release/mapping.txt"}`. Sin él, el `target` con nombres reales se queda en «se armará al cargar su clase» y nunca pasa a `activa` (lo comprobamos en el dispositivo).
 - Vigilar **no** necesita «Permitir llamar» ni «Permitir intervenir»: solo observa.
 - El escenario `estado` de la app de prueba crea una `Sesion` y cambia su `token` tres veces (`tok-0`, `tok-1`, `tok-2`, una cada 100 ms); después escribe `contador` 10 000 veces (de 1 a 10 000) y fija `Config.modo` en `fx-estado`. Lo disparamos así:
 
@@ -31,7 +32,13 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"watch","target":"com.lor
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_state watch token -->
+{
+  "id": "com.lordmacu.fixture.estado.Sesion.token",
+  "applied": "relaunch",
+  "watchId": null,
+  "status": "guardada (se aplica al relanzar la app)",
+  "outOfLimit": 0
+}
 ```
 Mira `applied` y `status`: `relaunch` + «guardada (se aplica al relanzar la app)» significa que todavía no hay nadie vigilando, pero lo hará en el próximo arranque con el inspector.
 
@@ -41,7 +48,13 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"watch","target":"com.lor
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_state watch contador -->
+{
+  "id": "com.lordmacu.fixture.estado.Sesion.contador",
+  "applied": "relaunch",
+  "watchId": null,
+  "status": "guardada (se aplica al relanzar la app)",
+  "outOfLimit": 0
+}
 ```
 
 ```bash
@@ -61,7 +74,15 @@ inspector_launch {"pkg":"com.lordmacu.fixture","trace":true,"wait":true}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_launch -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "trace": true,
+  "started": true,
+  "state": "starting",
+  "ready": true,
+  "sessionId": 85,
+  "pid": 5568
+}
 ```
 Con `wait:true` la respuesta trae `ready:true` y el `sessionId`. Ahora disparamos el escenario desde la terminal:
 
@@ -80,7 +101,16 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"list"}
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_state list -->
+{
+  "live": true,
+  "sessionId": 85,
+  "frameworks": false,
+  "frameworksStatus": null,
+  "watches": [
+    {"id": "com.lordmacu.fixture.estado.Sesion.token", "initial": false, "watchId": 28672, "status": "activa"},
+    {"id": "com.lordmacu.fixture.estado.Sesion.contador", "initial": false, "watchId": 28673, "status": "activa"}
+  ]
+}
 ```
 Si ves `activa` en las dos, el escenario ya escribió. Si una sigue en «se armará al cargar su clase», la clase aún no se ha cargado.
 
@@ -95,7 +125,26 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"current"}
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_state current -->
+{
+  "sessionId": 85,
+  "watches": [
+    {
+      "id": "com.lordmacu.fixture.estado.Sesion.token",
+      "hookId": 28672,
+      "objects": [
+        {"obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "token", "value": "\"tok-2\"", "changes": 3, "lastTs": 1797101352742, "writer": "com.lordmacu.fixture.estado.Sesion.setToken(EstadoScenario.kt)", "tid": 5702}
+      ]
+    },
+    {
+      "id": "com.lordmacu.fixture.estado.Sesion.contador",
+      "hookId": 28673,
+      "objects": [
+        {"obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "contador", "value": "10000", "changes": 10000, "lastTs": 1797101353044, "writer": "com.lordmacu.fixture.estado.Sesion.setContador(EstadoScenario.kt)", "tid": 5702}
+      ]
+    }
+  ],
+  "truncated": false
+}
 ```
 Qué mirar, por cada objeto en `objects[]`:
 
@@ -115,7 +164,18 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"history","target":"com.l
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_state history token -->
+{
+  "sessionId": 85,
+  "id": "com.lordmacu.fixture.estado.Sesion.token",
+  "rows": [
+    {"seq": 217, "ts": 1797101352536, "tid": 5702, "obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "token", "prev": null, "value": "\"tok-0\"", "grouped": 0, "initial": false, "writer": "com.lordmacu.fixture.estado.Sesion.setToken(EstadoScenario.kt)"},
+    {"seq": 220, "ts": 1797101352639, "tid": 5702, "obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "token", "prev": "\"tok-0\"", "value": "\"tok-1\"", "grouped": 0, "initial": false, "writer": "com.lordmacu.fixture.estado.Sesion.setToken(EstadoScenario.kt)"},
+    {"seq": 222, "ts": 1797101352743, "tid": 5702, "obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "token", "prev": "\"tok-1\"", "value": "\"tok-2\"", "grouped": 0, "initial": false, "writer": "com.lordmacu.fixture.estado.Sesion.setToken(EstadoScenario.kt)"}
+  ],
+  "next": 277,
+  "truncated": false,
+  "cut": null
+}
 ```
 Cada fila trae `prev` → `value`, hilo y escritor. Esperamos tres cambios: `null → "tok-0"`, `"tok-0" → "tok-1"` y `"tok-1" → "tok-2"`. El primer `prev` es `null` porque el constructor no cuenta como cambio.
 
@@ -125,9 +185,21 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"history","target":"com.l
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_state history contador -->
+{
+  "sessionId": 85,
+  "id": "com.lordmacu.fixture.estado.Sesion.contador",
+  "rows": [
+    {"seq": 224, "ts": 1797101352845, "tid": 5702, "obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "contador", "prev": null, "value": "1", "grouped": 0, "initial": false, "writer": "com.lordmacu.fixture.estado.Sesion.setContador(EstadoScenario.kt)"},
+    {"seq": 225, "ts": 1797101352845, "tid": 5702, "obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "contador", "prev": "1", "value": "2", "grouped": 0, "initial": false, "writer": "com.lordmacu.fixture.estado.Sesion.setContador(EstadoScenario.kt)"},
+    {"seq": 226, "ts": 1797101352845, "tid": 5702, "obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "contador", "prev": "2", "value": "3", "grouped": 0, "initial": false, "writer": "com.lordmacu.fixture.estado.Sesion.setContador(EstadoScenario.kt)"},
+    "… (recortado)"
+  ],
+  "next": 243,
+  "truncated": true,
+  "cut": "limite"
+}
 ```
-Son 10 000 escrituras en una fracción de segundo. El inspector guarda como máximo 50 cambios por segundo por (vigilancia, objeto, campo): lo que sobra se cuenta en `grouped` («N cambios agrupados») en vez de listarse. Lo importante: `changes` sigue sumando todo y **el valor actual siempre es exacto**.
+Son 10 000 escrituras en una fracción de segundo. En la prueba real, las primeras 50 salen una a una y la última fila (`value:"10000"`) trae `grouped:9949`: las ~9 950 restantes quedaron agrupadas (la segunda página, `after:243`, es donde aparece). El inspector guarda como máximo 50 cambios por segundo por (vigilancia, objeto, campo): lo que sobra se cuenta en `grouped` («N cambios agrupados») en vez de listarse. Lo importante: `changes` sigue sumando todo y **el valor actual siempre es exacto**.
 
 ```bash
 inspector tool inspector_state '{"pkg":"com.lordmacu.fixture","action":"history","target":"com.lordmacu.fixture.estado.Sesion.token"}'
@@ -144,7 +216,20 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"search","text":"tok-1"}
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_state search -->
+{
+  "sessionId": 85,
+  "query": "tok-1",
+  "matches": [
+    {"seq": 220, "ts": 1797101352639, "id": "com.lordmacu.fixture.estado.Sesion.token", "obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "token", "value": "\"tok-1\"", "prev": "\"tok-0\"", "writer": "com.lordmacu.fixture.estado.Sesion.setToken(EstadoScenario.kt)", "where": "nuevo"},
+    {"seq": 222, "ts": 1797101352742, "id": "com.lordmacu.fixture.estado.Sesion.token", "obj": 1, "owner": "com.lordmacu.fixture.estado.Sesion", "field": "token", "value": "\"tok-2\"", "prev": "\"tok-1\"", "writer": "com.lordmacu.fixture.estado.Sesion.setToken(EstadoScenario.kt)", "where": "anterior"}
+  ],
+  "first": [
+    {"id": "com.lordmacu.fixture.estado.Sesion.token", "seq": 220, "ts": 1797101352639, "obj": 1, "field": "token", "value": "\"tok-1\"", "writer": "com.lordmacu.fixture.estado.Sesion.setToken(EstadoScenario.kt)", "where": "nuevo"}
+  ],
+  "total": 2,
+  "truncated": false,
+  "scannedTo": 277
+}
 ```
 La respuesta trae `matches`, `first` (primera aparición por vigilancia) y `total`. Si `truncated` es `true` faltan coincidencias: repite con `after` = `scannedTo`.
 
@@ -156,7 +241,11 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"unwatch","target":"com.l
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_state unwatch token -->
+{
+  "id": "com.lordmacu.fixture.estado.Sesion.token",
+  "removed": true,
+  "applied": "now"
+}
 ```
 
 ```text
@@ -164,7 +253,11 @@ inspector_state {"pkg":"com.lordmacu.fixture","action":"unwatch","target":"com.l
 ```
 
 ```json
-<!-- SALIDA-REAL: inspector_state unwatch contador -->
+{
+  "id": "com.lordmacu.fixture.estado.Sesion.contador",
+  "removed": true,
+  "applied": "now"
+}
 ```
 
 ## Qué aprendimos

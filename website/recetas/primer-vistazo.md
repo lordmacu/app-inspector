@@ -35,7 +35,13 @@ inspector_apps {}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_apps -->
+{
+  "inspectorUid": 10506,
+  "apps": [
+    {"pkg": "com.global.latinotv", "enabled": true, "live": false, "pid": 0, "versionName": "5.46.5", "allowCall": true, "intervene": true},
+    {"pkg": "com.lordmacu.fixture", "enabled": true, "live": true, "pid": 17849, "versionName": "1.0", "allowCall": false, "intervene": true}
+  ]
+}
 ```
 Busca `com.lordmacu.fixture` con la puerta «habilitada» encendida. Si no aparece o está apagada, habilítala en el teléfono (o con `inspector_permission` según tu flujo) antes de seguir.
 
@@ -52,7 +58,15 @@ inspector_launch {"pkg":"com.lordmacu.fixture","trace":true,"wait":true}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_launch -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "trace": true,
+  "started": true,
+  "state": "starting",
+  "ready": true,
+  "sessionId": 76,
+  "pid": 24087
+}
 ```
 Con `wait:true` la respuesta trae además `ready:true`, `sessionId` y `pid`: esa es tu sesión viva. Sin `wait` solo verías `state:"starting"` y la app tardaría unos 10 s en quedar grabando.
 
@@ -73,7 +87,21 @@ inspector_screen {"pkg":"com.lordmacu.fixture"}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_screen -->
+{
+  "pkg": "com.lordmacu.fixture",
+  "sessionId": 76,
+  "droppedMarks": 0,
+  "current": [
+    {"kind": "window", "name": "com.android.internal.policy.DecorView (tipo 1)", "realName": "com.android.internal.policy.DecorView (tipo 1)", "since": 157316385572799},
+    {"kind": "activity", "name": "com.lordmacu.fixture.MainActivity", "realName": "com.lordmacu.fixture.MainActivity", "since": 157335017338677}
+  ],
+  "spans": [
+    {"kind": "activity", "name": "com.lordmacu.fixture.MainActivity", "realName": "com.lordmacu.fixture.MainActivity", "start": 157316376231497, "end": 157334530898417},
+    {"kind": "window", "name": "com.android.internal.policy.DecorView (tipo 1)", "realName": "com.android.internal.policy.DecorView (tipo 1)", "start": 157316385572799, "end": null},
+    {"kind": "activity", "name": "com.lordmacu.fixture.MainActivity", "realName": "com.lordmacu.fixture.MainActivity", "start": 157335017338677, "end": null}
+  ],
+  "taps": []
+}
 ```
 Verás la actividad actual (`MainActivity`) y los spans recientes. Necesita el servicio de accesibilidad del Inspector activo y la app en primer plano.
 
@@ -90,9 +118,20 @@ inspector_methods_live {"pkg":"com.lordmacu.fixture","limit":100}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_methods_live -->
+{
+  "sessionId": 76,
+  "live": true,
+  "next": 3637,
+  "methods": [
+    {"id": 3538, "class": "Lmiui/content/res/ThemeZipFile$MyZipFile$1;", "name": "run", "sig": "()V"},
+    {"id": 3539, "class": "Lmiui/content/res/ThemeZipFile$MyZipFile;", "name": "access$000", "sig": "(Lmiui/content/res/ThemeZipFile$MyZipFile;)V"},
+    {"id": 3620, "class": "Lcom/lordmacu/fixture/api/ApiScenario;", "name": "a", "sig": "(LY2/a;IILX2/f;)V"},
+    {"id": 3621, "class": "Lcom/lordmacu/fixture/api/ApiScenario;", "name": "run$lambda$1", "sig": "(LY2/a;IILX2/f;)V"},
+    "… (recortado)"
+  ]
+}
 ```
-La respuesta trae `next` y `methods:[{class,name,sig}]`. Espera ver, entre otros, `com.lordmacu.fixture.api.Reloj.tic` con la firma `(I)I`. Guarda el `next`: la próxima vez que llames con `after` = ese valor solo recibirás métodos nuevos.
+La respuesta trae `next` y `methods:[{class,name,sig}]`. Con `limit:100` salen primero los métodos de arranque del framework y de las librerías (aquí `miui.*` y clases con nombres cortos como `P0/j`); los de la app de prueba van después: en esta ejecución `ApiScenario.a` y `ApiScenario.run$lambda$1` (la app de prueba instalada es una build release, por eso algunos nombres vienen ofuscados). `Reloj.tic` con firma `(I)I` aparece en las páginas siguientes y en la traza del paso 5. Guarda el `next`: la próxima vez que llames con `after` = ese valor solo recibirás métodos nuevos.
 
 ## Paso 5 — Leer la traza acotada a las clases propias
 Una traza completa incluye mucho ruido de framework. Con `include` nos quedamos solo con los prefijos de paquete que nos interesan.
@@ -107,9 +146,19 @@ inspector_trace {"pkg":"com.lordmacu.fixture","include":["com.lordmacu.fixture."
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_trace -->
+{
+  "events": [
+    {"seq": 239012, "ts": 157335018084042, "tid": 24187, "thread": "fx-api", "kind": "enter", "depth": 1, "method": "com.lordmacu.fixture.api.ApiScenario.a", "args": ["a@b1e3445", "120", "9444", "f@227779a"], "ret": null, "threw": false},
+    {"seq": 239013, "ts": 157335018242792, "tid": 24187, "thread": "fx-api", "kind": "enter", "depth": 2, "method": "com.lordmacu.fixture.api.ApiScenario.run$lambda$1", "args": ["a@b1e3445", "120", "9444", "f@227779a"], "ret": null, "threw": false},
+    {"seq": 239700, "ts": 157335070161958, "tid": 24187, "thread": "fx-api", "kind": "enter", "depth": 3, "method": "com.lordmacu.fixture.api.Reloj.<clinit>", "args": [], "ret": null, "threw": false},
+    {"seq": 239701, "ts": 157335070170917, "tid": 24187, "thread": "fx-api", "kind": "enter", "depth": 4, "method": "com.lordmacu.fixture.api.Reloj.<init>", "args": [], "ret": null, "threw": false},
+    "… (recortado)"
+  ],
+  "next": 239702,
+  "truncated": true
+}
 ```
-Cada fila trae `seq`, `ts`, el hilo, `kind`, la profundidad, el método, los argumentos, el retorno y `threw`. Aquí deberías ver llamadas a `Reloj.tic` en el hilo `fx-api` con el argumento `n` creciendo y devolviendo el mismo valor. Mira también `next` y `truncated` al final.
+(Aquí recortada a 4 filas por claridad; en esta ejecución la primera página fue `ApiScenario.a`, `ApiScenario.run$lambda$1` y el arranque de `Reloj`.) Cada fila trae `seq`, `ts`, el hilo, `kind`, la profundidad, el método, los argumentos, el retorno y `threw`. Aquí deberías ver llamadas a `Reloj.tic` en el hilo `fx-api` con el argumento `n` creciendo y devolviendo el mismo valor. Mira también `next` y `truncated` al final.
 
 ## Paso 6 — Paginar: `next` → `after`
 Si hay más eventos que el `limit`, la respuesta trae `next`. Se lo pasamos como `after` para continuar justo donde nos quedamos, sin repetir ni perder nada.
@@ -117,14 +166,24 @@ Si hay más eventos que el `limit`, la respuesta trae `next`. Se lo pasamos como
 Le pedimos a Claude:
 > «Sigue leyendo la traza desde donde lo dejaste.»
 
-Por debajo, Claude llama (sustituye `0` por el `next` real de la respuesta anterior):
+Por debajo, Claude llama (aquí `239702`, el `next` real de la respuesta anterior):
 ```text
-inspector_trace {"pkg":"com.lordmacu.fixture","include":["com.lordmacu.fixture."],"limit":20,"after":0}
+inspector_trace {"pkg":"com.lordmacu.fixture","include":["com.lordmacu.fixture."],"limit":20,"after":239702}
 ```
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_trace -->
+{
+  "events": [
+    {"seq": 239703, "ts": 157335070177427, "tid": 24187, "thread": "fx-api", "kind": "exit", "depth": 3, "method": "com.lordmacu.fixture.api.Reloj.<clinit>", "args": null, "ret": "", "threw": false},
+    {"seq": 239704, "ts": 157335070184354, "tid": 24187, "thread": "fx-api", "kind": "enter", "depth": 3, "method": "com.lordmacu.fixture.api.Reloj.tic", "args": ["1"], "ret": null, "threw": false},
+    {"seq": 239705, "ts": 157335070309406, "tid": 24187, "thread": "fx-api", "kind": "exit", "depth": 3, "method": "com.lordmacu.fixture.api.Reloj.tic", "args": null, "ret": "1", "threw": false},
+    {"seq": 254994, "ts": 157335452020552, "tid": 24192, "thread": "MockWebServer TaskRunner", "kind": "enter", "depth": 4, "method": "com.lordmacu.fixture.api.ApiScenario$run$2.dispatch", "args": ["h@9309d4c"], "ret": null, "threw": false},
+    "… (recortado)"
+  ],
+  "next": 255091,
+  "truncated": true
+}
 ```
 Repite hasta que no lleguen más eventos. Es el mismo patrón en `inspector_events` y `inspector_methods_live`.
 
@@ -141,7 +200,20 @@ inspector_trace {"pkg":"com.lordmacu.fixture","method":"Reloj.tic","limit":10}
 
 Respuesta (recortada):
 ```json
-<!-- SALIDA-REAL: inspector_trace -->
+{
+  "methods": [
+    {"method": "com.lordmacu.fixture.api.Reloj.tic", "sig": "(I)I"}
+  ],
+  "methodsTotal": 1,
+  "events": [
+    {"seq": 239704, "ts": 157335070184354, "tid": 24187, "thread": "fx-api", "kind": "enter", "depth": 3, "method": "com.lordmacu.fixture.api.Reloj.tic", "args": ["1"], "ret": null, "threw": false, "sig": "(I)I"},
+    {"seq": 239705, "ts": 157335070309406, "tid": 24187, "thread": "fx-api", "kind": "exit", "depth": 3, "method": "com.lordmacu.fixture.api.Reloj.tic", "args": null, "ret": "1", "threw": false, "sig": "(I)I"},
+    {"seq": 257920, "ts": 157336497188781, "tid": 24187, "thread": "fx-api", "kind": "enter", "depth": 3, "method": "com.lordmacu.fixture.api.Reloj.tic", "args": ["2"], "ret": null, "threw": false, "sig": "(I)I"},
+    {"seq": 257921, "ts": 157336497220187, "tid": 24187, "thread": "fx-api", "kind": "exit", "depth": 3, "method": "com.lordmacu.fixture.api.Reloj.tic", "args": null, "ret": "2", "threw": false, "sig": "(I)I"}
+  ],
+  "next": 257921,
+  "truncated": true
+}
 ```
 La respuesta añade `methods:[{method,sig}]` con la firma completa de cada coincidencia, y las filas llevan `sig`. Un `tic` por segundo, con `n` = 1, 2, 3…
 
