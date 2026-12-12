@@ -232,7 +232,7 @@ class AnalysisIndexer(private val store: SessionStore, val sessionId: Long, priv
                 val m = try { HookToNetChunk.map(r.hook, def) } catch (e: Exception) { null } ?: return
                 for (x in reorder.offer(m)) assemble(x, r.seq)
             }
-            else -> ValueExtractor.fromHook(r.seq, r.hook).forEach(::addDoc)
+            else -> ValueExtractor.fromHook(r.seq, r.hook, def?.name).forEach(::addDoc)
         }
     }
 

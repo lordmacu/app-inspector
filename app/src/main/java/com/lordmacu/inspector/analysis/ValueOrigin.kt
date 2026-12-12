@@ -19,6 +19,8 @@ data class OriginResult(
     val path: List<ValueHit>, val total: Int, val truncated: Boolean,
     /** Primera candidata a origen aunque `first` sea un argumento (informativo; NO es el origen si [outsideTrace]). */
     val firstCandidate: ValueHit? = null,
+    /** El valor apareció como ENTRADA (arg/clave, rol 0..249) de una op crypto hookeada (evento `crypto` o captura Cipher/Mac/MessageDigest/Signature): pista de que es clave/dato de cifrado, no la salida. */
+    val cryptoArg: Boolean = false,
 )
 
 /**
@@ -43,6 +45,8 @@ data class OriginResult(
 object ValueOrigin {
     private const val MAX_TOKENS = 32
     const val WINDOW = 200
+    /** Clases JCA primitivas: una captura o evento `crypto` sobre ellas con rol de argumento = el valor es entrada/clave de cifrado. */
+    private val CRYPTO_CLASSES = setOf("Cipher", "Mac", "MessageDigest", "Signature", "KeyAgreement")
 
     /** [text] recortado a ~[WINDOW] caracteres alrededor de la primera coincidencia de [q]; null si no la contiene. [q] null = sin filtro. */
     fun window(text: String, q: String?, caseSensitive: Boolean = true): String? {
@@ -112,7 +116,7 @@ object ValueOrigin {
         skipNet: Boolean = true,
     ): List<ValueHit> {
         if (skipNet && def?.category == "net") return emptyList()
-        return ValueExtractor.fromHook(seq, h).mapNotNull { d ->
+        return ValueExtractor.fromHook(seq, h, def?.name).mapNotNull { d ->
             window(d.text, query, caseSensitive)?.let {
                 ValueHit(h.ts, 1, seq, ValueExtractor.decode(d.docid).third, h.tid, "gancho ${def?.name ?: "#" + h.hookId}", it)
             }
@@ -139,6 +143,7 @@ object ValueOrigin {
         store.analysisIndexer(sessionId).ensureIndexed()
         val hits = ArrayList<ValueHit>()
         var capped = false
+        var cryptoArg = false
         val fq = ftsQuery(text)
         if (fq.isNotEmpty()) {
             val db = store.readableDatabase
@@ -156,7 +161,12 @@ object ValueOrigin {
             val mname = { k: Long -> methods[k]?.let { short(names.method(it)) } ?: ("0x" + java.lang.Long.toHexString(k)) }
             for ((seq, src, role) in all.distinctBy { if (it.second == 2) it else Triple(it.first, it.second, 0) }) when (src) {
                 0 -> store.events(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let { hits += hitsFromEvent(seq, it.message, mname, text, caseSensitive) }
-                1 -> store.hooks(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let { hits += hitsFromHook(seq, it.hook, defs[it.hook.hookId], text, caseSensitive) }
+                1 -> store.hooks(sessionId, seq - 1, 1).firstOrNull { it.seq == seq }?.let {
+                    val d = defs[it.hook.hookId]
+                    val hs = hitsFromHook(seq, it.hook, d, text, caseSensitive)
+                    hits += hs
+                    if (d?.category == "crypto" && hs.any { h -> h.role in 0..249 }) cryptoArg = true
+                }
                 // Para src 2 el "seq" del docid es el id de net_x (un intercambio); el seq del hit sigue siendo last_seq.
                 2 -> db.rawQuery("SELECT method, path, start_ts, end_ts, last_seq FROM net_x WHERE session_id=? AND id=?", arrayOf("$sessionId", "$seq")).use { c ->
                     while (c.moveToNext()) {
@@ -188,10 +198,11 @@ object ValueOrigin {
                     val step = path.substringBefore('.').substringBefore('[')
                     val role = when { step == "ret" -> ValueExtractor.ROLE_RET; step == "this" -> 256; else -> step.removePrefix("arg").toIntOrNull() ?: 0 }
                     hits += ValueHit(c.getLong(1), 3, c.getLong(0), role, c.getInt(2), "captura ${c.getString(3)} $path", text)
+                    if (role in 0..249 && c.getString(3).removePrefix("capp.").removePrefix("cap.").substringBefore('.') in CRYPTO_CLASSES) cryptoArg = true
                 }
             }
         }
-        return analyze(text, hits, caseSensitive, limit, capped)
+        return analyze(text, hits, caseSensitive, limit, capped).copy(cryptoArg = cryptoArg)
     }
 
     /** Apariciones de un objeto `Clase@hash` (vía [ObjectQueries]; el índice de objetos lo mantiene el store). */

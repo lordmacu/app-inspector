@@ -46,16 +46,19 @@ static unsigned long long retaddr[MAXT]; static int rettid[MAXT]; static int bti
 #define NENT 8  // entradas pendientes por ranura de retorno: cada RET toma la mas reciente con time < su time
 static unsigned long long entryreg[MAXT][NENT][33]; static unsigned long long entrytime[MAXT][NENT]; static int nentry[MAXT];
 static long PS;
-static int g_pid, mode_ret, g_blen, g_bptype, g_firsterr, g_follow;
+static int g_pid, mode_ret, g_blen, g_bptype, g_firsterr, g_follow, g_stackdepth;
+static int g_ret_bank_full;  // ret: no se pudo armar un bp de retorno por falta de ranura HW (función con muchos call-sites)
 static unsigned long long g_addr;
 
 #if defined(__aarch64__)
   #define NREG 33            // x0..x30, sp(31), pc(32)
   #define REG_SP 31
   #define REG_PC 32
+  #define REG_FP 29          // x29
   #define XCOUNT 31
 #elif defined(__x86_64__)
   #define NREG 16            // AX..R15 incl. SP(7) e IP(8)
+  #define REG_FP 6           // BP (orden perf: AX BX CX DX SI DI BP SP IP)
   #define REG_SP 7
   #define REG_PC 8
   #define XCOUNT 16
@@ -108,6 +111,35 @@ static int perf_open(int tid, unsigned long long addr, int bptype, int blen) {
 static int readmem(int pid, unsigned long long addr, void* out, int len) {
     struct iovec loc = { out, (size_t)len }, rem = { (void*)(uintptr_t)addr, (size_t)len };
     return (int)syscall(__NR_process_vm_readv, pid, &loc, 1, &rem, 1, 0);
+}
+
+static unsigned long long get_lr(int pid, unsigned long long* r);
+
+// Pila nativa best-effort por frame-pointer (arm64 x29/x30; x86_64 rbp/[rsp]): out[0]=lr (llamador directo), luego la
+// cadena de fp ([fp]=fp anterior, [fp+8]=retorno guardado; mismo layout en ambas arch). perf no detiene el hilo, asi que
+// lr/fp pueden estar ya cambiados (prologo corrido): se dedup direcciones iguales. Para si el fp no crece o un lr es 0.
+// Devuelve cuantos marcos escribio (<= max). r tiene NREG registros: solo se indexa con REG_FP (x86_64 = 16, no 29/30).
+static int unwind_fp(unsigned long long* r, unsigned long long* out, int max) {
+    if (max > 64) max = 64;
+    // UVA: quita los bits PAC/TBI de un retorno firmado (ARMv8.3+); < 64 KiB no es código (página nula): el marco ya lo
+    // pisó otra llamada (perf no detiene el hilo; visto en el Redmi: "0x4" tras el llamador real) -> se corta ahí.
+    #define UVA(a) ((a) & 0x0000FFFFFFFFFFFFull)
+    int n = 0; unsigned long long fp = r[REG_FP], lr = UVA(get_lr(g_pid, r)), prev = 0;
+    if (lr >= 0x10000) { out[n++] = lr; prev = lr; }
+    for (int i = 0; i < 128 && n < max && fp; i++) {
+        unsigned long long f[2] = {0, 0};  // [0]=fp anterior, [1]=lr guardado
+        if (readmem(g_pid, fp, f, 16) != 16) break;
+        if (f[0] <= fp) break;             // el fp debe crecer hacia direcciones mayores
+        unsigned long long ra = UVA(f[1]);
+        if (ra < 0x10000) break;
+#if defined(__aarch64__)
+        if (ra & 3) break;  // A64: toda instrucción va alineada a 4; un "retorno" desalineado es basura (visto: ...a92 en marcos de ART)
+#endif
+        if (ra != prev) { out[n++] = ra; prev = ra; }
+        fp = f[0];
+    }
+    #undef UVA
+    return n;
 }
 
 static int alive(int pid) { char p[48]; snprintf(p, sizeof p, "/proc/%d", pid); return access(p, F_OK) == 0; }
@@ -269,6 +301,12 @@ static void emit_sample(unsigned int tid, unsigned long long* r, int ret, unsign
         }
         printf("]");
     }
+    if (g_stackdepth > 0) {
+        unsigned long long st[64]; int ns = unwind_fp(r, st, g_stackdepth);
+        printf(",\"stack\":[");
+        for (int i = 0; i < ns; i++) printf("%s\"0x%llx\"", i ? "," : "", st[i]);
+        printf("]");
+    }
     printf("}\n");
 }
 
@@ -340,9 +378,9 @@ static void open_ret_bp(int tid, unsigned long long lr, unsigned long long* entr
     for (int i = 0; i < nt; i++) if (fds[i] > 0 && isret[i] && rettid[i] == tid && retaddr[i] == lr) {
         push_entry(i, etime, entry_r); return;  // dedupe: apila otra entrada pendiente
     }
-    int slot = alloc_slot(); if (slot < 0) return;
+    int slot = alloc_slot(); if (slot < 0) { g_ret_bank_full = 1; return; }  // banco HW lleno: este retorno no se arma → faltarán samples
     int fd = perf_open(tid, lr, HW_BREAKPOINT_X, g_blen);
-    if (fd < 0) return;
+    if (fd < 0) { g_ret_bank_full = 1; return; }  // perf_open falló (ENOSPC = banco de breakpoints HW lleno): faltarán samples de retorno
     void* rg = mmap(0, PS * 2, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (rg == MAP_FAILED) { close(fd); return; }
     ioctl(fd, PERF_EVENT_IOC_RESET, 0); ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
@@ -366,10 +404,11 @@ static void rescan(int pid) {
 }
 
 // Procesa los PERF_RECORD_SAMPLE del ring idx. Para tras 'need' hits contables.
-static void drain(int idx, int need, int* hits) {
+// headSnap: leer solo hasta esa marca (rings de RET, ver el bucle principal); NULL = hasta el head actual.
+static void drain(int idx, int need, int* hits, const unsigned long long* headSnap) {
     void* ring = rings[idx];
     struct perf_event_mmap_page* m = (struct perf_event_mmap_page*)ring;
-    unsigned long long head = m->data_head; __sync_synchronize();
+    unsigned long long head = headSnap ? *headSnap : m->data_head; __sync_synchronize();
     char* base = (char*)ring + (m->data_offset ? m->data_offset : (unsigned long long)PS);
     unsigned long long size = m->data_size ? m->data_size : (unsigned long long)PS;
     unsigned long long off = m->data_tail;
@@ -425,7 +464,7 @@ static void drain(int idx, int need, int* hits) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 12 || argc > 14) { fprintf(stderr, "uso: %s <pid> <addrHex> <x|w|rw> <count> <timeoutMs> <len> <derefHex|-> <ret 0|1> <follow 0|1> <outfile|-> <stop 0|1> [<filterHex|->] [<chainHex|->]\n", argv[0]); return 2; }
+    if (argc < 12 || argc > 15) { fprintf(stderr, "uso: %s <pid> <addrHex> <x|w|rw> <count> <timeoutMs> <len> <derefHex|-> <ret 0|1> <follow 0|1> <outfile|-> <stop 0|1> [<filterHex|->] [<chainHex|->] [<stackDepth 0..64>]\n", argv[0]); return 2; }
     int pid = atoi(argv[1]); g_pid = pid;
     g_addr = strtoull(argv[2], 0, 16);
     g_bptype = !strcmp(argv[3], "w") ? HW_BREAKPOINT_W
@@ -440,6 +479,8 @@ int main(int argc, char** argv) {
     g_stop = !strcmp(argv[11], "1");
     const char* filterHex = argc > 12 ? argv[12] : "-";
     const char* chainHex  = argc > 13 ? argv[13] : "-";
+    g_stackdepth = argc > 14 ? atoi(argv[14]) : 0;
+    if (g_stackdepth < 0) g_stackdepth = 0; if (g_stackdepth > 64) g_stackdepth = 64;
     if (strcmp(filterHex, "-")) { char raw[1024]; if (unhex(filterHex, raw, sizeof raw) >= 0) parse_filter(raw); }
     if (strcmp(chainHex, "-"))  { char raw[256];  if (unhex(chainHex,  raw, sizeof raw) >= 0) parse_chain(raw); }
 
@@ -489,10 +530,22 @@ int main(int argc, char** argv) {
         int r = poll(pf, np, (int)(left < cap ? left : cap));
         if (r < 0) break;
         if (r == 0) { if (g_need_chain_arm) { arm_chain_all(pid); g_need_chain_arm = 0; } continue; }
-        for (int p = 0; p < np && hits < count; p++) if (pf[p].revents & POLLIN) drain(map[p], count, &hits);
+        if (mode_ret) {
+            // Captura-en-retorno: una RET leída antes que la entrada de su misma llamada se tiraba y dejaba esa entrada vieja en
+            // la cola; otra RET luego la tomaba (largo de una llamada con el BUFFER de otra). Se marca hasta dónde leer cada
+            // ring de RET, se vacían TODAS las entradas (aunque poll no las haya despertado) y recién ahí los RET hasta la marca.
+            // Los rings de RET que abra esa pasada (open_ret_bp) no tienen marca: se leen en la vuelta siguiente.
+            unsigned long long snap[MAXT]; int snapped[MAXT] = {0}; int nt0 = nt;
+            for (int i = 0; i < nt0; i++) if (fds[i] > 0 && isret[i]) { snap[i] = ((struct perf_event_mmap_page*)rings[i])->data_head; snapped[i] = 1; }
+            __sync_synchronize();
+            for (int i = 0; i < nt0 && hits < count; i++) if (fds[i] > 0 && !isret[i]) drain(i, count, &hits, NULL);
+            for (int i = 0; i < nt0 && hits < count; i++) if (fds[i] > 0 && isret[i] && snapped[i]) drain(i, count, &hits, &snap[i]);
+        } else {
+            for (int p = 0; p < np && hits < count; p++) if (pf[p].revents & POLLIN) drain(map[p], count, &hits, NULL);
+        }
         if (g_need_chain_arm) { arm_chain_all(pid); g_need_chain_arm = 0; }  // A: arma el watch tras el trigger
     }
     cleanup();  // congela antes de reportar
-    printf("{\"done\":true,\"hits\":%d,\"timedout\":%s,\"stopped\":%s,\"alive\":%s}\n", hits, timedout ? "true" : "false", g_stopped ? "true" : "false", alive(pid) ? "true" : "false");
+    printf("{\"done\":true,\"hits\":%d,\"timedout\":%s,\"stopped\":%s,\"alive\":%s%s}\n", hits, timedout ? "true" : "false", g_stopped ? "true" : "false", alive(pid) ? "true" : "false", g_ret_bank_full ? ",\"retBankFull\":true" : "");
     return 0;
 }

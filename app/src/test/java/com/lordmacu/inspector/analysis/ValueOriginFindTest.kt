@@ -133,4 +133,39 @@ class ValueOriginFindTest {
         assertTrue(prefix.path.single().approx)
         assertEquals(2, ValueOrigin.find(st, id, "token123", NameResolver.Raw).origin!!.src)
     }
+
+    @Test fun cryptoArgMarksValueSeenAsCipherInput() = runBlocking {
+        val st = store(); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, defs + listOf(
+            CaptureStoreTest.def(1, "cap.Cipher.doFinal.habc"),
+            CaptureStoreTest.hook(5, CaptureStoreTest.copy("fk-9a2c", step = "arg0")),
+        ))
+        assertTrue(ValueOrigin.find(st, id, "fk-9a2c", NameResolver.Raw).cryptoArg)
+    }
+
+    @Test fun cryptoArgFromCryptoEventInputNotOutput() = runBlocking {
+        // evento `crypto` (no captura): Cipher.doFinal emite {entrada, salida} en el RETORNO
+        val st = store(); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, defs + listOf(
+            AgentMessage.HookDef(7, "crypto", "crypto.final"),
+            AgentMessage.Hook(10, 1, 7, 1, 0, listOf(s("in-claro-4411"), s("out-salida-9922"))),
+        ))
+        val inp = ValueOrigin.find(st, id, "in-claro-4411", NameResolver.Raw)
+        assertTrue("la entrada de la op crypto es cryptoArg", inp.cryptoArg)
+        val out = ValueOrigin.find(st, id, "out-salida-9922", NameResolver.Raw)
+        assertFalse("la salida no es cryptoArg", out.cryptoArg)
+        assertEquals("la salida ahora sí se indexa (antes se descartaba)", 1, out.total)
+    }
+
+    @Test fun cryptoArgFalseForOutputOrNonCrypto() = runBlocking {
+        val st = store(); val id = st.openSession("1", 1, 1)
+        st.appendBatch(id, defs + listOf(
+            CaptureStoreTest.def(1, "cap.Cipher.doFinal.habc"),
+            CaptureStoreTest.hook(5, CaptureStoreTest.copy("out-7f3a", step = "ret")),        // salida de crypto, no entrada
+            CaptureStoreTest.def(2, "cap.Repo.load"),
+            CaptureStoreTest.hook(6, CaptureStoreTest.copy("plain-42", step = "arg0"), id = 2), // arg, pero clase no-crypto
+        ))
+        assertFalse(ValueOrigin.find(st, id, "out-7f3a", NameResolver.Raw).cryptoArg)
+        assertFalse(ValueOrigin.find(st, id, "plain-42", NameResolver.Raw).cryptoArg)
+    }
 }

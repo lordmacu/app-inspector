@@ -1,6 +1,8 @@
 #include "apiclasses.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <chrono>
 
 #include "apimethods.h"
@@ -103,9 +105,7 @@ bool nameMatches(const std::string& sig, const std::string& q) {
   return !d.empty() && d.find(q) != std::string::npos;
 }
 
-bool libExcluded(const std::string& sig) {
-  std::string d = classDotted(sig);
-  if (d.empty()) return false;
+bool libPrefixed(const std::string& d) {
   // Prefijos de framework y librerías grandes que nunca son endpoints de la app: recortan el ruido del barrido por nombre (MODE_NAME).
   static const char* kLibs[] = {"android.", "androidx.", "com.android.", "java.", "javax.", "kotlin.", "kotlinx.", "dalvik.", "sun.", "libcore.",
                                 "com.google.", "org.", "j$.", "anet.", "com.alibaba.", "com.taobao.", "com.ut.", "com.umeng.",
@@ -113,6 +113,26 @@ bool libExcluded(const std::string& sig) {
   for (const char* p : kLibs)
     if (d.rfind(p, 0) == 0) return true;  // empieza por el prefijo
   return false;
+}
+
+bool libExcluded(const std::string& sig, const std::string& ownPkg) {
+  std::string d = classDotted(sig);
+  if (d.empty()) return false;
+  // La propia app nunca es ruido aunque su paquete caiga bajo un prefijo (org.telegram…, org.videolan…, com.xiaomi.…, com.taobao.…).
+  if (!ownPkg.empty() && d.rfind(ownPkg + ".", 0) == 0) return false;
+  return libPrefixed(d);
+}
+
+// Paquete de este proceso (cmdline hasta ':' — los procesos hijos son "pkg:nombre"). Local: este .cpp tambien entra en el
+// binario de tests, que no enlaza agent.cpp (selfCmdline).
+static std::string ownPackage() {
+  char b[256] = {0};
+  FILE* f = fopen("/proc/self/cmdline", "re");
+  if (!f) return "";
+  size_t n = fread(b, 1, sizeof b - 1, f);
+  fclose(f);
+  std::string s(b, strnlen(b, n));
+  return s.substr(0, s.find(':'));
 }
 
 std::string clipText(const std::string& s, size_t max) {
@@ -390,6 +410,8 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
   const bool byMethod = spec.mode == MODE_RETURNS || spec.mode == MODE_DECLARES;
   const bool all = spec.mode == MODE_ALL;  // modo 5: toda clase inApp, con sus métodos; sin nombre que resolver
   const bool byName = spec.mode == MODE_NAME;  // modo 6: subcadena del nombre, VM-wide; sin nombre que resolver ni inApp
+  const std::string own = byName ? ownPackage() : std::string();
+  const bool explicitLib = byName && libPrefixed(spec.name);
   total = 0;
   scannedTo = spec.from;
   truncated = false;
@@ -468,7 +490,9 @@ void enumClasses(jvmtiEnv* ti, JNIEnv* jni, const ClassSpec& spec, std::vector<C
         keep = true;  // toda clase inApp entra, con o sin métodos
       } else if (byName) {
         std::string s = sigOf(ti, k);  // barrido por firma (VM-wide, ve loaders hijos); sin métodos: base por la rama no anotada
-        keep = !libExcluded(s) && nameMatches(s, spec.name);  // excluye prefijos de librerías grandes (androidx, google, kotlin, alibaba…) para recortar el ruido
+        // excluye prefijos de librerías grandes (androidx, google, kotlin, alibaba…) para recortar el ruido; nunca la propia app,
+        // ni cuando la consulta misma pide uno de esos prefijos (nameContains "org.telegram" = lo quiere explícitamente)
+        keep = nameMatches(s, spec.name) && (explicitLib || !libExcluded(s, own));
       } else if (!byMethod)
         keep = iface && !jni->IsSameObject(k, iface) && jni->IsAssignableFrom(k, iface);
       else {

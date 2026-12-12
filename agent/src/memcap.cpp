@@ -56,6 +56,7 @@ void cap(const void* s, size_t n) {
   if (!nativeTlsActive()) return;  // agente inactivo / sin cliente: ni filtra ni emite
   const char* p = static_cast<const char*>(s);
   if (!looksLikeHttp(p, n)) return;
+  if (looksLikeP2P(p, n)) return;  // control P2P (la "reproduccion"): ruido que ahogaba el ring; se suelta en origen
   tIn = true;
   try {
     HookFrameBusy busy;  // un native-hook inline sobre memcpy/malloc no reescribe la trama a medio armar
@@ -65,7 +66,7 @@ void cap(const void* s, size_t n) {
     w.u64(hookNowNanos());
     w.u32(static_cast<uint32_t>(gettid()));
     w.u16(kMemCapWireId);
-    w.u8(0);                                   // fase
+    w.u8(httpOutgoing(p, n) ? 0 : 1);          // fase = direccion: 0 peticion (saliente), 1 respuesta (entrante)
     w.u64(0);                                  // sin objId
     w.u8(1);                                   // un valor
     // 16 KB (acotado al ring): un cuerpo HTTP/JSON (variantes, URL resuelta) entra entero; el cap normal de hooks (512) lo cortaba.

@@ -24,7 +24,7 @@ Observar: `inspector_trace` (RO, métodos con args/ret; `after=next`) · `inspec
 
 Clases/nombres ofuscados → `inspector_classes` (RO, da EXACTAMENTE uno): `implements` · `returns` (`[B`) · `assignableTo` · `declares`+`inApp` (R8 repite nombres cortos) · `annotated`+`inApp` (Retrofit/@SerializedName; corre `<clinit>`). Métodos de una clase: `inspector_methods`.
 
-Capturar/crypto → `inspector_capture`: `set {method,depth,this/args/ret,rate,stack}` (mut) · por retorno ofuscado `set where.returns+inApp` dry-run→`arm:true` · por nombre `where.declares` · `list`/`get` id (byte[] entero+pila, RO) · **`ops`** agrupa init→update→doFinal y recomputa HMAC/digest (arma antes Mac.init/update/doFinal o MessageDigest.digest depth 2; RO) · `diff` N llamadas (RO) · `clear` (mut). Reconstruir una firma Java = capturar Mac/MessageDigest y usar `ops`.
+Capturar/crypto → `inspector_capture`: `set {method,depth,this/args/ret,rate,stack}` (mut) · por retorno ofuscado `set where.returns+inApp` dry-run→`arm:true` · por nombre `where.declares` · `list`/`get` id (byte[] entero+pila, RO) · **`ops`** agrupa init→update→doFinal y recomputa HMAC/digest (arma antes Mac.init/update/doFinal o MessageDigest.digest depth 2; RO) · `diff` N llamadas (RO) · `clear` (mut). Reconstruir una firma Java = capturar Mac/MessageDigest y usar `ops`. **Toda la cripto de un tiro (sin adivinar clase):** `inspector_launch {preset:"crypto"}` arma Cipher/Mac/MessageDigest/Signature (depth 2, con pila; mut, relanza) → léela con `ops`.
 
 Heap/valores: `inspector_heap_find` (RO, instancias vivas) · `inspector_object fields|read` (RO) · `inspector_get` (RO) · `inspector_pin` (mut).
 
@@ -32,7 +32,7 @@ Estado en vivo (lee receta `inspector_help estado-en-vivo`): `inspector_state cu
 
 Red: `inspector_network` (RO): sin args lista; `id` detalle; `pin`/`unpin`; `rule-add/list/clear` guarda req+resp completos.
 
-Archivos/nativo/dex: `inspector_prefs` (RO, SharedPreferences) · `inspector_file` (RO, data dir, ruta sin `..`) · `inspector_modules` (RO, .so) · `inspector_native_read` (RO) · `inspector_native_find {module,after=scannedTo}` (RO) (con `pid` leen un proceso hijo/fork; `inspector_modules {procs:true}` lista los pids) · `inspector_dex_dump {outDir}` (RO, dex descifrado por packer).
+Archivos/nativo/dex: `inspector_prefs` (RO, SharedPreferences) · `inspector_file` (RO, data dir, ruta sin `..`) · `inspector_sqlite {db,query}` (RO, SQL sobre una COPIA de una BD del data dir; schema con `SELECT name,sql FROM sqlite_master`) · `inspector_modules` (RO, .so) · `inspector_native_read` (RO) · `inspector_native_find {module,after=scannedTo}` (RO) (con `pid` leen un proceso hijo/fork; `inspector_modules {procs:true}` lista los pids) · `inspector_dex_dump {outDir}` (RO, dex descifrado por packer).
 
 Intervenir ("Permitir intervenir"; limpia con `inspector_undo_all`): `inspector_breakpoint set|wait|resume|frame|hold` · `inspector_rule value|net` (forzar retorno/arg/respuesta) · `inspector_native_hook set|reconstruct` (función nativa arbitraria; X-Sign nativo con `insn:"sha256"`; HMAC BoringSSL con `pattern HMAC_Init_ex`; TLS en claro = engancha `SSL_write` (dump `x0,x1:N,x2`) y `SSL_read` (dump `x0,x1:N,ret`, token `ret` = captura-en-retorno, solo `hw`) y `reconstruct algo:"tls"` → pares request/response; con anti-tamper usa `hw:true` y engancha por `0xADDR` en RX anónima).
 

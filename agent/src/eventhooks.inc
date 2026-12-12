@@ -13,6 +13,8 @@
 #define LOGCLS "android/util/Log"
 #define SQLCLS "android/database/sqlite/SQLiteConnection"
 #define CIPHER "javax/crypto/Cipher"
+#define MAC "javax/crypto/Mac"
+#define MDIGEST "java/security/MessageDigest"
 #define BDCL "dalvik/system/BaseDexClassLoader"
 #define AMPROXY "android/app/IActivityManager$Stub$Proxy"
 #define CTX "android/app/ContextImpl"
@@ -32,6 +34,8 @@
   {INSTR, "execStartActivity", "(Landroid/content/Context;Landroid/os/IBinder;Landroid/os/IBinder;" t INTENT_SIG \
    "ILandroid/os/Bundle;)Landroid/app/Instrumentation$ActivityResult;", "intent", "intent.start", INTENT_VALUES(4), {}}
 #define INITH(sig) {CIPHER, "init", sig, "crypto", "crypto.init", {ARG(0), FIELD(-1, "transformation", STR), FIELD(1, "key", "[B")}, {}}
+// Mac.init(Key[, params]): la Key (SecretKeySpec para HMAC) va en arg0 (no arg1 como Cipher); algoritmo en el receptor.
+#define MACINITH(sig) {MAC, "init", sig, "crypto", "crypto.init", {FIELD(-1, "algorithm", STR), FIELD(0, "key", "[B")}, {}}
 
 const HookSpec kEventHooks[] = {
     // --- logs: Log.println_native es nativo (sin breakpoints): se enganchan los metodos Java que lo llaman ---
@@ -85,6 +89,21 @@ const HookSpec kEventHooks[] = {
     {CIPHER, "update", "([BII)[B", "crypto", "crypto.update", {}, {ARG_BYTES(0, 1, 2), RET()}},
     {CIPHER, "update", "([BII[B)I", "crypto", "crypto.update", {}, {ARG_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, -1)}},
     {CIPHER, "update", "([BII[BI)I", "crypto", "crypto.update", {}, {ARG_BYTES(0, 1, 2), RET_BYTES_FROM_ENTRY(3, 4)}},
+    // --- Mac (HMAC): init (algoritmo + clave), update (entrada), doFinal (salida). Las dos sobrecargas de init
+    //     van ambas a chooseProvider (no delegan entre si), por eso se enganchan las dos. doFinal([B) NO se engancha:
+    //     en libcore hace update(input) + doFinal(), que ya emiten entrada y salida (engancharla duplicaba el final) ---
+    MACINITH("(Ljava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V"),
+    MACINITH("(Ljava/security/Key;)V"),
+    {MAC, "update", "([B)V", "crypto", "crypto.update", {ARG(0)}, {}},
+    {MAC, "update", "([BII)V", "crypto", "crypto.update", {ARG_BYTES(0, 1, 2)}, {}},
+    {MAC, "doFinal", "()[B", "crypto", "crypto.final", {}, {RET()}},
+    // --- MessageDigest: update (entrada), digest (salida). Sin init/clave; el algoritmo del receptor no se lee
+    //     en el retorno (donde esta la salida), asi que el evento no lo trae: para algoritmo + reconstruccion usa el preset.
+    //     digest([B) NO se engancha: es update(input) + digest() (mismo motivo que Mac.doFinal([B))
+    //     shortcut: digest([BII)I y Mac.doFinal([BI)V escriben la salida en un buffer y no se enganchan; si hace falta, RET_BYTES_FROM_ENTRY ---
+    {MDIGEST, "update", "([B)V", "crypto", "crypto.update", {ARG(0)}, {}},
+    {MDIGEST, "update", "([BII)V", "crypto", "crypto.update", {ARG_BYTES(0, 1, 2)}, {}},
+    {MDIGEST, "digest", "()[B", "crypto", "crypto.final", {}, {RET()}},
     // --- carga dinamica ---
     // Constructores de BaseDexClassLoader (los mas internos: DexClassLoader, PathClassLoader, InMemoryDexClassLoader y
     // cualquier subclase propia terminan en uno de ellos): ruta, o bytes restantes de los ByteBuffer.
@@ -106,6 +125,9 @@ const HookSpec kEventHooks[] = {
 #undef LOGCLS
 #undef SQLCLS
 #undef CIPHER
+#undef MAC
+#undef MDIGEST
+#undef MACINITH
 #undef BDCL
 #undef PFILE
 #undef AMPROXY

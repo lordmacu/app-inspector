@@ -33,8 +33,11 @@ object ApiJson {
     fun trace(rows: List<String>, next: Long, truncated: Boolean, methods: List<String>? = null, methodsTotal: Int = 0): String =
         (if (methods == null) "{" else "{\"methods\":${methods.joinToString(",", "[", "]")},\"methodsTotal\":$methodsTotal,") + "\"events\":${rows.joinToString(",", "[", "]")},\"next\":$next,\"truncated\":$truncated}"
 
-    fun eventRow(seq: Long, ts: Long, tid: Int, category: String, name: String, text: String): String =
-        "{\"seq\":$seq,\"ts\":$ts,\"tid\":$tid,\"category\":${Json.quote(category)},\"name\":${Json.quote(name)},\"text\":${text(text, if (category == "nhook") NHOOK_TEXT else Compact.MAX_TEXT)}}"
+    // [dir] "req"/"resp" solo para eventos memcap (de la fase del gancho): deja filtrar "solo peticiones" sin re-parsear el texto.
+    fun eventRow(seq: Long, ts: Long, tid: Int, category: String, name: String, text: String, dir: String? = null): String =
+        "{\"seq\":$seq,\"ts\":$ts,\"tid\":$tid,\"category\":${Json.quote(category)},\"name\":${Json.quote(name)}," +
+            (if (dir != null) "\"dir\":${Json.quote(dir)}," else "") +
+            "\"text\":${text(text, if (category == "nhook" || category == "memcap") NHOOK_TEXT else Compact.MAX_TEXT)}}"
 
     fun events(rows: List<String>, next: Long): String = "{\"events\":${rows.joinToString(",", "[", "]")},\"next\":$next}"
 

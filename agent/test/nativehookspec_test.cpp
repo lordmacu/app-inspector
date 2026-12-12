@@ -650,6 +650,22 @@ TEST_CASE("findReturns: sin RET propio no se desborda a la función vecina (pró
   CHECK(findReturns(b.data(), b.size(), 0).empty());  // prólogo propio (bti c; paciasp; stp) no corta; la vecina sí
 }
 
+TEST_CASE("findReturns: shrink-wrapping (salto condicional antes del stp del marco) no corta la función propia") {
+  constexpr uint32_t RETX = 0xD65F03C0u, STPFR = 0xA9BF7BFDu, LDPFR = 0xA8C17BFDu, MOVN = 0x12800000u /*mov w0,#-1*/;
+  // cbz x0, Lfast(+5); stp; nop; ldp; ret; Lfast: mov; ret; | vecina: stp; ret
+  auto a = words({0xB40000A0u /*cbz x0,+5*/, STPFR, NOP, LDPFR, RETX, MOVN, RETX, STPFR /*vecina*/, RETX});
+  auto ra = findReturns(a.data(), a.size(), 0);
+  REQUIRE(ra.size() == 2);  // antes del fix: vacío (el stp tras el cbz se tomaba por la función siguiente)
+  CHECK(ra[0] == 16);
+  CHECK(ra[1] == 24);       // y NO el RET de la vecina (+32)
+  // cbnz x0, Lwork(+3); mov; ret; Lwork: stp; nop; ldp; ret; | vecina: stp; ret
+  auto b = words({0xB5000060u /*cbnz x0,+3*/, MOVN, RETX, STPFR, NOP, LDPFR, RETX, STPFR /*vecina*/, RETX});
+  auto rb = findReturns(b.data(), b.size(), 0);
+  REQUIRE(rb.size() == 2);  // antes: solo el RET temprano (+8); el stp de Lwork cortaba
+  CHECK(rb[0] == 8);
+  CHECK(rb[1] == 24);
+}
+
 TEST_CASE("findReturns: br de jump-table en el cuerpo y bti j NO son veneer ni frontera") {
   constexpr uint32_t RETX = 0xD65F03C0u, STPFR = 0xA9BF7BFDu, BR = 0xD61F0100u, BTIJ = 0xD503249Fu, BTIJC = 0xD50324DFu;
   auto b = words({STPFR, NOP, NOP, NOP, NOP, BR, BTIJ, NOP, RETX, BTIJ, RETX});

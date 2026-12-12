@@ -31,12 +31,20 @@ class DaemonClient {
         pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
         cfg: String? = null, procs: List<String> = emptyList(), nativeTls: Boolean = false, traceMain: Boolean = false,
         webviewDbg: Boolean = false, memCap: String = "", late: Boolean = false,
-    ): Result<Int> {
+    ): Result<Int> = launchReply(pkg, traceFromStart, include, exc, cfg, procs, nativeTls, traceMain, webviewDbg, memCap, late)
+        .mapCatching { parsePid(it).getOrThrow() }
+
+    /** Como [launch] pero con la respuesta entera (`ok <pid>[ procs-ignored]`): el CLI la muestra para no tragarse el aviso. */
+    fun launchReply(
+        pkg: String, traceFromStart: Boolean, include: List<String> = emptyList(), exc: Int = AgentOptions.DEFAULT_EXC,
+        cfg: String? = null, procs: List<String> = emptyList(), nativeTls: Boolean = false, traceMain: Boolean = false,
+        webviewDbg: Boolean = false, memCap: String = "", late: Boolean = false,
+    ): Result<String> {
         val body = cfg?.toByteArray(Charsets.UTF_8)?.takeIf { it.isNotEmpty() }
         if (body != null && body.size > InspectorDaemon.MAX_CFG_BYTES)
             return Result.failure(RuntimeException("err cfg: el archivo de arranque pasa de ${InspectorDaemon.MAX_CFG_BYTES / 1024} KiB"))
         return runCatching { call(launchLine(pkg, traceFromStart, include, exc, body?.size, procs, nativeTls, traceMain, webviewDbg, memCap, late), LAUNCH_TIMEOUT_MS, body) }
-            .fold({ parsePid(it) }, { Result.failure(it) })
+            .fold({ r -> parsePid(r).map { r.trim() } }, { Result.failure(it) })
     }
 
     /** `ok <pids>` si inspectord responde. */
@@ -56,6 +64,10 @@ class DaemonClient {
     /** `ok <total> <base64>`; la ruta viaja en hex. */
     fun fread(pkg: String, path: String, offset: Long, len: Int): Result<String> =
         runCatching { call("fread $pkg $offset $len ${DataDirReader.stringToHex(path)}", 10_000) }.fold({ parse(it) }, { Result.failure(it) })
+
+    /** `ok <json>` de [DataDirReader.sqliteQuery]; ruta y SQL viajan en hex. */
+    fun sqlexec(pkg: String, db: String, query: String, max: Int): Result<String> =
+        runCatching { call("sqlite $pkg $max ${DataDirReader.stringToHex(db)} ${DataDirReader.stringToHex(query)}", 15_000) }.fold({ parse(it) }, { Result.failure(it) })
 
     /** Procesos de la app (uid de la app, incluye forks). */
     fun pprocs(pkg: String): Result<List<ProcInfo>> =
@@ -83,13 +95,13 @@ class DaemonClient {
     }
 
     /** HW breakpoint (x|w|rw) en [addr] de todos los hilos de [pid]; espera hasta [timeoutMs] + margen. [derefSpec] = `reg:off:len,…` (null = sin deref). */
-    fun phwbp(pkg: String, pid: Int, addr: Long, type: String, count: Int, timeoutMs: Int, len: Int, derefSpec: String? = null, ret: Boolean = false): Result<HwbpResult> =
-        runCatching { call("phwbp ${hwbpArgs(pkg, pid, addr, type, count, timeoutMs, len, derefSpec, ret)}", timeoutMs + 5_000) }
+    fun phwbp(pkg: String, pid: Int, addr: Long, type: String, count: Int, timeoutMs: Int, len: Int, derefSpec: String? = null, ret: Boolean = false, stack: Int = 0): Result<HwbpResult> =
+        runCatching { call("phwbp ${hwbpArgs(pkg, pid, addr, type, count, timeoutMs, len, derefSpec, ret)} $stack", timeoutMs + 5_000) }
             .fold({ r -> parse(r).mapCatching { parseHwbp(decodeLines(it)) } }, { Result.failure(it) })
 
     /** Igual que [phwbp] pero desatendido: devuelve el token para [phwbpPoll]/[phwbpStop]. [stop] = SIGSTOP al proceso en el primer hit (freeze-on-hit). */
-    fun phwbpWatch(pkg: String, pid: Int, addr: Long, type: String, count: Int, timeoutMs: Int, len: Int, derefSpec: String? = null, ret: Boolean = false, follow: Boolean = false, stop: Boolean = false, filterSpec: String? = null, chainSpec: String? = null): Result<String> =
-        runCatching { call("phwbp-watch ${hwbpArgs(pkg, pid, addr, type, count, timeoutMs, len, derefSpec, ret)} ${if (follow) "1" else "0"} ${if (stop) "1" else "0"}${watchTail(filterSpec, chainSpec)}", 15_000) }
+    fun phwbpWatch(pkg: String, pid: Int, addr: Long, type: String, count: Int, timeoutMs: Int, len: Int, derefSpec: String? = null, ret: Boolean = false, follow: Boolean = false, stop: Boolean = false, filterSpec: String? = null, chainSpec: String? = null, stack: Int = 0): Result<String> =
+        runCatching { call("phwbp-watch ${hwbpArgs(pkg, pid, addr, type, count, timeoutMs, len, derefSpec, ret)} ${if (follow) "1" else "0"} ${if (stop) "1" else "0"}${watchTail(filterSpec, chainSpec)} $stack", 15_000) }
             .fold({ r -> parse(r).mapCatching { parseToken(it) } }, { Result.failure(it) })
 
     fun phwbpPoll(pkg: String, token: String): Result<Pair<Boolean, List<HwbpSample>>> =
@@ -208,15 +220,16 @@ class DaemonClient {
         }
 
         class DerefHit(val at: Long, val hex: String)
-        class HwbpSample(val tid: Int, val pc: Long, val sp: Long, val x: List<Long>, val ret: Boolean = false, val deref: List<DerefHit> = emptyList())
-        class HwbpResult(val opened: Int, val of: Int, val errno: Int, val samples: List<HwbpSample>, val hits: Int, val timedout: Boolean, val alive: Boolean)
+        class HwbpSample(val tid: Int, val pc: Long, val sp: Long, val x: List<Long>, val ret: Boolean = false, val deref: List<DerefHit> = emptyList(), val stack: List<Long> = emptyList())
+        class HwbpResult(val opened: Int, val of: Int, val errno: Int, val samples: List<HwbpSample>, val hits: Int, val timedout: Boolean, val alive: Boolean, val retBankFull: Boolean = false)
 
         private fun hwbpHx(s: String): Long = s.removePrefix("0x").let { if (it.isEmpty() || it.length > 16) bad("hwbp") else it.toULongOrNull(16)?.toLong() ?: bad("hwbp") }
 
         private fun parseSample(o: org.json.JSONObject): HwbpSample {
-            val xs = o.getJSONArray("x"); val ds = o.optJSONArray("deref")
+            val xs = o.getJSONArray("x"); val ds = o.optJSONArray("deref"); val st = o.optJSONArray("stack")
             return HwbpSample(o.getInt("tid"), hwbpHx(o.getString("pc")), hwbpHx(o.getString("sp")), List(xs.length()) { hwbpHx(xs.getString(it)) },
-                o.optBoolean("ret", false), if (ds == null) emptyList() else List(ds.length()) { ds.getJSONObject(it).let { d -> DerefHit(hwbpHx(d.getString("at")), d.getString("hex")) } })
+                o.optBoolean("ret", false), if (ds == null) emptyList() else List(ds.length()) { ds.getJSONObject(it).let { d -> DerefHit(hwbpHx(d.getString("at")), d.getString("hex")) } },
+                if (st == null) emptyList() else List(st.length()) { hwbpHx(st.getString(it)) })
         }
 
         /** `ok <token>` → token (`<childpid>:hwbp-<ts>.ndjson`). */
@@ -260,7 +273,7 @@ class DaemonClient {
                 val head = org.json.JSONObject(lines.first()); val tail = org.json.JSONObject(lines.last())
                 if (!head.has("opened") || !tail.optBoolean("done", false)) bad("hwbp")
                 val samples = lines.subList(1, lines.size - 1).map { parseSample(org.json.JSONObject(it)) }
-                return HwbpResult(head.getInt("opened"), head.getInt("of"), head.getInt("errno"), samples, tail.getInt("hits"), tail.getBoolean("timedout"), tail.getBoolean("alive"))
+                return HwbpResult(head.getInt("opened"), head.getInt("of"), head.getInt("errno"), samples, tail.getInt("hits"), tail.getBoolean("timedout"), tail.getBoolean("alive"), tail.optBoolean("retBankFull", false))
             } catch (e: org.json.JSONException) { bad("hwbp") }
         }
 

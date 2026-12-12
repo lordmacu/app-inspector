@@ -34,6 +34,14 @@ class ApiJsonTest {
         assertTrue(ApiJson.eventRow(1, 2, 3, "log", "n", "y".repeat(600)).length < 700)
     }
 
+    @Test fun memcapEventIsRawClearWithDir() {
+        // el claro memcap va CRUDO (sin comillas de TextFormat.value ni \r\n pre-escapados): export_postman parsea `text` tal cual
+        val j = ApiJson.eventRow(1, 2, 3, "memcap", "memcap", "GET /x HTTP/1.1\r\nHost: h\r\n\r\n", "req")
+        assertTrue(j, j.contains("\"dir\":\"req\",\"text\":\"GET /x HTTP/1.1\\r\\nHost: h\\r\\n\\r\\n\""))
+        // 16 KB como nhook (cuerpos JSON del portal), no los 512 del resto
+        assertTrue(ApiJson.eventRow(1, 2, 3, "memcap", "m", "z".repeat(16 * 1024)).contains("z".repeat(16 * 1024)))
+    }
+
     @Test fun netGetBodyCapped() {
         val big = ApiJson.netGet(3, ex("z".repeat(20_000).toByteArray()))
         assertTrue(big.contains("\"truncated\":true"))

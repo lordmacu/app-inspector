@@ -67,6 +67,8 @@ export const ops = {
   // Solo lectura del data dir de la app (con root vía el daemon): prefs = lista o un XML parseado; readFile = bytes por rango.
   prefs: (pkg, name) => line('prefs', pkg, name),
   readFile: (pkg, path, o = {}) => line('read-file', pkg, encIv(path), opt('offset', o.offset), opt('len', o.len), opt('enc', o.enc)),
+  // SQL de solo lectura sobre una BD del data dir, corrido EN EL DISPOSITIVO (SQLite de Android en el daemon): no se baja la BD.
+  sqlite: (pkg, db, query, max) => ({ ...line('sqlite', pkg, encIv(db), encIv(query), opt('max', max)), timeoutMs: 20_000 }),
   screen: (pkg) => line('screen', pkg),
   ui: (pkg) => line('ui', pkg),
   // Toque por viewId o id del árbol `ui`; escribir texto (%XX) y/o una tecla. Necesitan «Permitir intervenir».
@@ -92,8 +94,8 @@ export const ops = {
     return line('read', pkg, String(handle), opt('offset', offset), opt('len', len), opt('enc', enc));
   },
   // `pattern` ya va como hex, o como texto %XX si text; module opcional (acota el escaneo)
-  nativeHwbp: (pkg, address, o = {}) => line('native-hwbp', pkg, address, opt('pid', pidArg(o.pid)), opt('type', o.type), opt('count', o.count), opt('timeout', o.timeoutMs), opt('len', o.len), opt('deref', o.deref), o.ret && '--ret'),
-  nativeHwbpWatch: (pkg, address, o = {}) => line('native-hwbp-watch', pkg, address, opt('pid', pidArg(o.pid)), opt('type', o.type), opt('count', o.count), opt('timeout', o.timeoutMs), opt('len', o.len), opt('deref', o.deref), o.ret && '--ret', o.follow && '--follow-threads', o.stop && '--stop', opt('filter', o.filter), opt('chain', o.chain)),
+  nativeHwbp: (pkg, address, o = {}) => line('native-hwbp', pkg, address, opt('pid', pidArg(o.pid)), opt('type', o.type), opt('count', o.count), opt('timeout', o.timeoutMs), opt('len', o.len), opt('deref', o.deref), o.ret && '--ret', opt('stack', o.stack)),
+  nativeHwbpWatch: (pkg, address, o = {}) => line('native-hwbp-watch', pkg, address, opt('pid', pidArg(o.pid)), opt('type', o.type), opt('count', o.count), opt('timeout', o.timeoutMs), opt('len', o.len), opt('deref', o.deref), o.ret && '--ret', o.follow && '--follow-threads', o.stop && '--stop', opt('filter', o.filter), opt('chain', o.chain), opt('stack', o.stack)),
   nativeHwbpPoll: (pkg, token) => line('native-hwbp-poll', pkg, opt('token', token)),
   nativeHwbpStop: (pkg, token) => line('native-hwbp-stop', pkg, opt('token', token)),
   // Reanuda (SIGCONT) un proceso congelado por --stop (freeze-on-hit).

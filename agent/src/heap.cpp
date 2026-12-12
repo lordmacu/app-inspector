@@ -24,11 +24,13 @@ namespace insp {
 namespace {
 
 constexpr uint64_t kWalkBudgetNs = 4'000'000'000ull;   // IterateThroughHeap (histograma, instancias)
-// Texto: una pagina del recorrido. Corta para que recorrido + retenedores (5 s) + envio quepan en el plazo del cliente
+// Texto: una pagina del recorrido. Corta para que recorrido + retenedores (4 s) + envio quepan en el plazo del cliente
 // (30 s); lo que falte se pide con after = scannedTo.
 constexpr uint64_t kTextWalkBudgetNs = 8'000'000'000ull;
 constexpr uint64_t kTextSkipBudgetNs = 8'000'000'000ull;  // saltar lo ya visto: plazo aparte, no gasta el de la pagina
 constexpr uint64_t kRefsBudgetNs = 4'000'000'000ull;   // FollowReferences (retenido por)
+// Los textos de "tiempo agotado (4 s)" citan estos topes: si cambian, que no compile hasta actualizarlos.
+static_assert(kWalkBudgetNs == 4'000'000'000ull && kRefsBudgetNs == 4'000'000'000ull, "actualiza los \"tiempo agotado (4 s)\" de heap.cpp");
 constexpr uint64_t kSendBudgetNs = 20'000'000'000ull;  // envio de los HEAP_OBJECT de un find (fuera de la pausa)
 constexpr const char* kRegistryFull = "registro de clases lleno (64 Ki clases): esta clase no se puede etiquetar";
 constexpr uint16_t kHistoTopDefault = 300, kHistoTopMax = 2000;
@@ -588,7 +590,7 @@ void heapHisto(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   jvmtiError e = ti->IterateThroughHeap(0, nullptr, &cb, &ctx);
   uint64_t pause = monoNs() - t0;
   if (e != JVMTI_ERROR_NONE) { rep.status(4, 0, pause, jvmtiErr("IterateThroughHeap", e)); return; }
-  if (ctx.aborted) { rep.status(5, 0, pause, "tiempo agotado (10 s): histograma incompleto"); return; }
+  if (ctx.aborted) { rep.status(5, 0, pause, "tiempo agotado (4 s): histograma incompleto"); return; }
   size_t top = c.top ? std::min(c.top, kHistoTopMax) : kHistoTopDefault;
   auto rows = ctx.acc.top(top, reg);
   std::vector<uint8_t> f;
@@ -704,7 +706,7 @@ void heapFind(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   uint32_t count = static_cast<uint32_t>(std::min<uint64_t>(total, 0xFFFFFFFFu));
   if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar los objetos: pide menos (max)");
   else if (untagged) rep.status(5, count, pause, kRegistryFull);
-  else if (more) rep.status(5, count, pause, ctx.aborted ? "tiempo agotado (10 s): hay más" : "hay más que el máximo pedido");
+  else if (more) rep.status(5, count, pause, ctx.aborted ? "tiempo agotado (4 s): hay más" : "hay más que el máximo pedido");
   else rep.status(0, count, pause, "ok");
 }
 
@@ -926,7 +928,7 @@ void heapTextSearch(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   if (late) rep.status(5, count, pause, "tiempo agotado (20 s) al enviar las coincidencias: sigue con after = scannedTo", late && sentN < hits.size() ? cursor : 0);
   else if (cutWalk) rep.status(5, count, pause, cutMsg, cursor);
   else if (refsFailed) rep.status(0, count, pause, jvmtiErr("FollowReferences", e) + ": coincidencias sin retenedores (cada HEAP_REFS lleva 5)");
-  else if (rctx.aborted) rep.status(0, count, pause, "tiempo agotado (5 s) buscando retenedores: pueden faltar (cada HEAP_REFS lleva 5)");
+  else if (rctx.aborted) rep.status(0, count, pause, "tiempo agotado (4 s) buscando retenedores: pueden faltar (cada HEAP_REFS lleva 5)");
   else rep.status(0, count, pause, "ok");
 }
 
@@ -1183,7 +1185,7 @@ void objReferrers(jvmtiEnv* ti, JNIEnv* jni, const MemCmd& c) {
   rep.data(f);
   // OBJ_REFERRERS siempre cierra con REPLY_STATUS: lleva la pausa de FollowReferences (y 5 si HEAP_REFS no entro).
   if (!cut) rep.status(0, n, pause, "ok");
-  else rep.status(5, n, pause, ctx.aborted ? "tiempo agotado (5 s): puede haber más retenedores"
+  else rep.status(5, n, pause, ctx.aborted ? "tiempo agotado (4 s): puede haber más retenedores"
                                            : "hay más retenedores que el máximo pedido");
 }
 

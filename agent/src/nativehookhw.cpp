@@ -185,6 +185,15 @@ void noteDrops(Slot& s, uint64_t n, uint64_t nowNs, DropWhy why) {
   s.dropsPending = 0;
 }
 
+// El primer disparo que SÍ pasa tras una ráfaga avisa lo acumulado (sin esto, lo descartado dentro del segundo siguiente al
+// último aviso solo salía si había OTRO descarte: una ráfaga de 500 se informaba como "dropped=1"). Va antes del disparo.
+void flushDrops(Slot& s, uint64_t nowNs) {
+  if (s.dropsPending == 0) return;
+  s.lastDropNoteNs = nowNs ? nowNs : 1;
+  emitDumpFrame(s, 0, s.addr, "dropped=" + std::to_string(s.dropsPending));
+  s.dropsPending = 0;
+}
+
 // Mismo formato que nativehook.cpp::emitHit; los registros vienen del sample (regs[0..32]).
 void emitSample(Slot& s, const ParsedSample& ps) {
   if (s.watch) {  // sin la compuerta de native-hook: la vigilancia no depende de que haya ganchos
@@ -195,6 +204,7 @@ void emitSample(Slot& s, const ParsedSample& ps) {
   if (!nativeHookActive() || !ps.regs) return;
   s.hits.fetch_add(1, std::memory_order_relaxed);
   if (!s.gate.take(ps.time)) { noteDrops(s, 1, ps.time, DropWhy::HotCap); return; }  // tope de tasa: tira el exceso (un gancho inundado) antes del deref caro
+  flushDrops(s, ps.time);
   try {
     std::string dump = formatDump(
         s.dump,
@@ -228,6 +238,7 @@ void emitReturn(Slot& s, const ParsedSample& ps) {
   uint64_t ret = ps.regs[regIndexInMask(s.regMask, 0)];  // w0 al retornar
   s.hits.fetch_add(1, std::memory_order_relaxed);
   if (!s.gate.take(ps.time)) { noteDrops(s, 1, ps.time, DropWhy::HotCap); return; }  // tope de tasa (la entrada ya se consumio)
+  flushDrops(s, ps.time);
   try {
     std::string dump = formatDump(
         s.dump,
@@ -251,11 +262,14 @@ void noteLost(Slot& s, uint64_t lost) {
   noteDrops(s, lost, hookNowNanos(), DropWhy::Other);
 }
 
-void drain(Slot& s, ThreadBp& t) {
+uint64_t ringHead(const ThreadBp& t) { return __atomic_load_n(&static_cast<perf_event_mmap_page*>(t.mm)->data_head, __ATOMIC_ACQUIRE); }
+
+// [headSnap]: leer solo hasta esa marca (captura-en-retorno, ver drainSlot); null = hasta el head actual.
+void drain(Slot& s, ThreadBp& t, const uint64_t* headSnap = nullptr) {
   auto* meta = static_cast<perf_event_mmap_page*>(t.mm);
   const uint8_t* data = static_cast<const uint8_t*>(t.mm) + getpagesize();
   const uint64_t dsz = static_cast<uint64_t>(kDataPages) * getpagesize();
-  uint64_t head = __atomic_load_n(&meta->data_head, __ATOMIC_ACQUIRE);
+  uint64_t head = headSnap ? *headSnap : ringHead(t);
   uint64_t tail = meta->data_tail;
   if (head - tail > dsz) tail = head;  // el kernel piso datos sin leer: se descarta
   uint64_t nt = tail;
@@ -298,6 +312,19 @@ void rescan(Slot& s, const std::vector<int>& cur) {
   }
 }
 
+// Captura-en-retorno: cada RET se empareja con la entrada más reciente ANTERIOR de su hilo. Si un ring de RET se leía antes
+// que la entrada de esa misma llamada (escrita entre las dos lecturas), la RET se tiraba y la entrada quedaba vieja en la
+// cola; en una carrera posterior otra RET la tomaba = largo de una llamada con el BUFFER de otra (claro equivocado, sin
+// aviso). Orden: marca hasta dónde leer cada ring de RET, vacía TODAS las entradas y recién ahí los RET hasta esa marca:
+// la entrada se escribe antes que su RET, así que toda RET procesada ya tiene su entrada en la cola.
+void drainSlot(Slot& s) {
+  if (!s.retCap) { for (auto& t : s.threads) drain(s, t); return; }
+  std::vector<uint64_t> snap(s.threads.size());
+  for (size_t i = 0; i < s.threads.size(); i++) if (s.threads[i].role != 0) snap[i] = ringHead(s.threads[i]);
+  for (auto& t : s.threads) if (t.role == 0) drain(s, t);
+  for (size_t i = 0; i < s.threads.size(); i++) if (s.threads[i].role != 0) drain(s, s.threads[i], &snap[i]);
+}
+
 void readerLoop() {
   gReaderTid.store(static_cast<int>(gettid()));
   for (;;) {
@@ -314,7 +341,7 @@ void readerLoop() {
     std::lock_guard<std::mutex> g(gMu);
     for (auto& s : gSlots) {
       if (!s.used) continue;
-      for (auto& t : s.threads) drain(s, t);
+      drainSlot(s);
       rescan(s, cur);
     }
     if (!gWatchHits.empty()) {  // aun bajo gMu: despues de hwHookClear no sale ningun stateHwHit de esa ranura

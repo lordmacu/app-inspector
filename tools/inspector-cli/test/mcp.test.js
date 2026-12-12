@@ -32,12 +32,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_dex_dump', 'inspector_classes', 'inspector_methods_live', 'inspector_help'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_sqlite', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_crypto_scan', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_export_postman', 'inspector_dex_dump', 'inspector_classes', 'inspector_methods_live', 'inspector_help'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_swipe', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 39 herramientas: 31 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture, inspector_panel e inspector_trace_set sin él', async () => {
+test('--read-only lista 42 herramientas: 34 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture, inspector_panel e inspector_trace_set sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 39);
+  assert.equal(tools.length, 42);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -58,9 +58,9 @@ test('inspector_trace_set en --read-only: encender/filtrar bloqueado, apagar per
   assert.ok(!off.isError, text(off));  // apagar la traza REDUCE la perturbación → permitido en solo lectura
 });
 
-test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => {
+test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => { // 53 = 42 read + 11 acciones
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 50);
+  assert.equal(tools.length, 53);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -427,7 +427,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 50);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 53);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -475,6 +475,29 @@ test('inspector_native_find arma la línea native-find (hex o texto, módulo, ma
   assert.equal(srv.lines.length, before);  // validado en el MCP, no llega al daemon
   await c.callTool({ name: 'inspector_native_find', arguments: { pkg: PKG, pattern: 'aa', pid: 26141 } });
   assert.equal(srv.lines.at(-1), `native-find ${PKG} aa --pid 26141`);
+});
+
+test('inspector_native_crypto_scan busca cada constante cripto por native-find y etiqueta los hits por algoritmo', async () => {
+  const c = await connect({ readOnly: true });
+  srv.dyn = (cmd) => cmd === 'native-find' ? JSON.stringify({ hits: [{ module: 'libp.so+0xcd2c', address: '0x7b00000d2c', patternOffset: 16 }] })
+    : cmd === 'native-hwbp-watch' ? JSON.stringify({ token: '7:hwbp-1.ndjson' }) : undefined;
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_native_crypto_scan', arguments: { pkg: PKG, module: 'libp.so' } })));
+    const algos = new Set(r.found.map((f) => f.algo));
+    assert.ok(algos.has('SHA-256 K-table') && algos.has('AES S-box'), [...algos].join());
+    assert.equal(r.found[0].module, 'libp.so+0xcd2c');
+    // busca la K de SHA-256 (LE) y la S-box de AES, acotado al módulo
+    assert.ok(srv.lines.includes(`native-find ${PKG} 982f8a4291443771cffbc0b5a5dbb5e9 --module libp.so --max 4`), 'SHA-256 K');
+    assert.ok(srv.lines.includes(`native-find ${PKG} 637c777bf26b6fc53001672bfed7ab76 --module libp.so --max 4`), 'AES S-box');
+    // watch:true -> tapea: arma un rw-watch (follow) sobre la 1ª tabla y devuelve el token
+    const w = JSON.parse(text(await c.callTool({ name: 'inspector_native_crypto_scan', arguments: { pkg: PKG, module: 'libp.so', pid: 9, watch: true } })));
+    assert.equal(w.armed.token, '7:hwbp-1.ndjson');
+    assert.equal(w.armed.address, '0x7b00000d2c');
+    assert.equal(srv.lines.at(-1), `native-hwbp-watch ${PKG} 0x7b00000d2c --pid 9 --type rw --count 8 --timeout 60000 --len 8 --follow-threads`);
+    // watch sin pid -> isError (el watchpoint es por proceso)
+    const bad = await c.callTool({ name: 'inspector_native_crypto_scan', arguments: { pkg: PKG, module: 'libp.so', watch: true } });
+    assert.ok(bad.isError, text(bad));
+  } finally { srv.dyn = undefined; }
 });
 
 test('hwbp v2 (deref/ret), watch/poll/stop y pcap arman sus líneas y validan', async () => {
@@ -632,7 +655,12 @@ async function withDevtools(targets, fn) {
         sock.write(wsOut({ method: 'Network.requestWillBeSent', params: { requestId: 'R1', request: { url: 'https://ex.com/api', method: 'POST' } } }));
         sock.write(wsOut({ method: 'Network.responseReceived', params: { requestId: 'R1', response: { url: 'https://ex.com/api', status: 201, mimeType: 'application/json' } } }));
         sock.write(wsOut({ method: 'Network.loadingFinished', params: { requestId: 'R1', encodedDataLength: 42 } }));
-      } else sock.write(wsOut({ id: m.id, result: { frameId: 'F' } }));
+      } else if (m.method === 'Debugger.enable') {
+        sock.write(wsOut({ id: m.id, result: {} }));
+        sock.write(wsOut({ method: 'Debugger.scriptParsed', params: { scriptId: 'S1', url: 'https://ex.com/app.min.js', length: 1234 } }));
+        sock.write(wsOut({ method: 'Debugger.scriptParsed', params: { scriptId: 'S2', url: 'https://ex.com/vendor.js', length: 50 } }));
+      } else if (m.method === 'Debugger.getScriptSource') sock.write(wsOut({ id: m.id, result: { scriptSource: `/* ${m.params.scriptId} */ console.log(1)` } }));
+      else sock.write(wsOut({ id: m.id, result: { frameId: 'F' } }));
     } });
   });
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
@@ -677,6 +705,22 @@ test('webview network: junta los intercambios durante seconds', async () => {
     assert.ok(!r.isError, text(r));
     const j = JSON.parse(text(r));
     assert.deepEqual(j.exchanges, [{ requestId: 'R1', url: 'https://ex.com/api', method: 'POST', status: 201, mimeType: 'application/json', finished: true, encodedDataLength: 42 }]);
+  });
+});
+
+test('webview source: lista los scripts; con script vuelca la fuente (getScriptSource)', async () => {
+  await withDevtools([T('A', 'https://ex.com/a')], async (st) => {
+    const c = await connect();
+    const list = JSON.parse(text(await wv(c, { action: 'source', seconds: 1 })));
+    // un `debugger;` del JS no debe pausar la página, y el Debugger no queda encendido en la sesión reutilizada
+    const dbg = st.msgs.filter((m) => m.method?.startsWith('Debugger.')).map((m) => m.method);
+    assert.deepEqual(dbg, ['Debugger.enable', 'Debugger.setSkipAllPauses', 'Debugger.disable']);
+    assert.deepEqual(st.msgs.find((m) => m.method === 'Debugger.setSkipAllPauses').params, { skip: true });
+    assert.deepEqual(list.scripts.map((s) => s.url).sort(), ['https://ex.com/app.min.js', 'https://ex.com/vendor.js']);
+    const src = JSON.parse(text(await wv(c, { action: 'source', seconds: 1, script: 'app.min.js' })));
+    assert.equal(src.scriptId, 'S1'); assert.equal(src.url, 'https://ex.com/app.min.js'); assert.match(src.source, /console\.log/);
+    const bad = await wv(c, { action: 'source', seconds: 1, script: 'no-existe.js' });
+    assert.equal(bad.isError, true); assert.match(text(bad), /no hay script/);
   });
 });
 
@@ -946,6 +990,65 @@ test('inspector_launch con late:true emite late=1 (attach al vivo sin relanzar)'
   const r = await c.callTool({ name: 'inspector_launch', arguments: { pkg: PKG, trace: true, late: true } });
   assert.ok(!r.isError, text(r));
   assert.equal(srv.lines.at(-1), `launch ${PKG} 1 late=1`);
+});
+
+test('inspector_launch preset:crypto arma Cipher/Mac/MessageDigest/Signature (depth 2) y relanza', async () => {
+  const c = await connect();
+  const r = await c.callTool({ name: 'inspector_launch', arguments: { pkg: PKG, preset: 'crypto', wait: false } });
+  assert.ok(!r.isError, text(r));
+  const caps = srv.lines.filter((l) => l.startsWith(`capture ${PKG} `));
+  assert.equal(caps.length, 13); // Cipher/Mac/MessageDigest/Signature
+  for (const m of ['javax.crypto.Cipher.doFinal', 'javax.crypto.Mac.doFinal', 'java.security.MessageDigest.digest', 'java.security.Signature.sign'])
+    assert.ok(caps.some((l) => l === `capture ${PKG} ${m} --depth 2`), `falta ${m}: ${caps.join(' | ')}`);
+  assert.ok(srv.lines.some((l) => l.startsWith(`launch ${PKG}`)), 'no relanzó');
+});
+
+test('inspector_launch preset en --read-only da isError (arma capturas)', async () => {
+  const c = await connect({ readOnly: true });
+  const r = await c.callTool({ name: 'inspector_launch', arguments: { pkg: PKG, preset: 'crypto' } });
+  assert.ok(r.isError, text(r));
+});
+
+test('native_hook reconstruct tls: ignora los nhook de OTROS ganchos de la sesión (y sus descartes)', async () => {
+  // Visto en el Redmi (example): HMAC_Init_ex armado junto a SSL_* -> salían "conexiones" con claves de 32 B y sus dropped=
+  // contaban como huecos de TLS.
+  const c = await connect();
+  const hex = (s) => Buffer.from(s).toString('hex');
+  const HMAC = 'nhook#0 libcrypto.so+0xd5858 HMAC_Init_ex [x0,x1:32,x2]';
+  const events = [
+    { seq: 1, ts: 1, tid: 5, category: 'nhook', name: HMAC, text: `"x0=0x7b1314a2b0 x1=0x9=[${'33'.repeat(32)}] x2=0x20"` },
+    { seq: 2, ts: 2, tid: 0, category: 'nhook', name: HMAC, text: '"dropped=9"' },
+    { seq: 3, ts: 3, tid: 7, category: 'nhook', name: 'nhook#7 libssl.so+0x5c110 SSL_write [x0,x1:256,x2]', text: `"x0=0xaa x1=0x10=[${hex('GET / HTTP/1.1\r\n\r\n')}] x2=0x12"` },
+    { seq: 4, ts: 4, tid: 7, category: 'nhook', name: 'nhook#6 libssl.so+0x5bce4 SSL_read [hw,ret]', text: `"x0=0xaa x1=0x20=[${hex('HTTP/1.1 200 OK\r\n\r\n')}] ret=0x13"` },
+  ];
+  srv.dyn = (cmd, t) => cmd !== 'events' ? undefined
+    : JSON.stringify(Number(t[t.indexOf('--after') + 1]) === 0 ? { events, next: 4 } : { events: [], next: 4 });
+  try {
+    const r = JSON.parse(text(await c.callTool({ name: 'inspector_native_hook', arguments: { pkg: PKG, action: 'reconstruct', algo: 'tls' } })));
+    assert.equal(r.conns.length, 1, JSON.stringify(r.conns.map((x) => x.ssl)));
+    assert.equal(r.conns[0].ssl, '0xaa');
+    assert.match(r.conns[0].request.text, /GET \//);
+    assert.match(r.conns[0].response.text, /200 OK/);
+    assert.equal(r.incomplete, undefined, 'el dropped del gancho HMAC no es un hueco de TLS');
+  } finally { srv.dyn = undefined; }
+});
+
+test('inspector_sqlite emite la línea sqlite (db+query en %XX) y pasa el JSON de filas', async () => {
+  const c = await connect();
+  srv.replies = { sqlite: JSON.stringify({ columns: ['name'], rows: [['AnimeEntity']], rowCount: 1, truncated: false }) };
+  try {
+    const r = await c.callTool({ name: 'inspector_sqlite', arguments: { pkg: PKG, db: 'databases/app.db', query: "SELECT name FROM sqlite_master WHERE type='table'", maxRows: 20 } });
+    assert.ok(!r.isError, text(r));
+    assert.equal(srv.lines.at(-1), `sqlite ${PKG} databases/app.db SELECT%20name%20FROM%20sqlite_master%20WHERE%20type=%27table%27 --max 20`);
+    assert.deepEqual(JSON.parse(text(r)).rows, [['AnimeEntity']]);
+    // respuesta sobre el tope de 24 KB: se queda con el mayor prefijo de filas que cabe y marca truncated
+    srv.replies = { sqlite: JSON.stringify({ columns: ['v'], rows: Array.from({ length: 300 }, (_, i) => [`${i}:` + 'x'.repeat(200)]), rowCount: 300, truncated: false }) };
+    const big = JSON.parse(text(await c.callTool({ name: 'inspector_sqlite', arguments: { pkg: PKG, db: 'databases/app.db', query: 'SELECT v FROM t' } })));
+    assert.equal(big.truncated, true);
+    assert.ok(big.rows.length > 50 && big.rows.length < 300, String(big.rows.length));
+    assert.equal(big.rows.at(-1)[0].split(':')[0], String(big.rows.length - 1), 'prefijo contiguo');
+    assert.ok(Buffer.byteLength(JSON.stringify(big)) <= 24 * 1024);
+  } finally { delete srv.replies; }
 });
 
 test('inspector_state arma las líneas de cada acción', async () => {

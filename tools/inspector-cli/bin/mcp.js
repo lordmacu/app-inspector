@@ -58,7 +58,7 @@ const GO_TOOLS = new Set(['inspector_modules', 'inspector_classes', 'inspector_m
 export function createServer({ serial, readOnly = false, verify = true, recipes = null, device = { serial: serial ?? null } } = {}) {
   const server = new McpServer({ name: 'app-inspector', version }, { instructions: INSTRUCTIONS });
   const getSerial = async () => (device.serial ??= await resolveSerial(undefined, MCP_HINT));
-  const panel = makePanel({ getSerial, readOnly, verify, recipes });
+  const panel = makePanel({ device, getSerial, readOnly, verify, recipes });
   const ctx = { device, getSerial, readOnly, verify, recipes, ask: makeAsk({ getSerial, verify }), panel };
   for (const t of toolDefinitions({ readOnly })) {
     server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }, async (args) => {
@@ -85,14 +85,14 @@ export function createServer({ serial, readOnly = false, verify = true, recipes 
 }
 
 /** Único camino del panel web dentro del proceso MCP (--web e inspector_panel): comparte forward, verificación y dispositivo activo. */
-function makePanel({ getSerial, readOnly, verify, recipes = null }) {
+function makePanel({ device, getSerial, readOnly, verify, recipes = null }) {
   let web = null, opening = null;
   const info = async () => (web ? { open: true, url: `http://127.0.0.1:${web.port}`, readOnly, serial: await getSerial().catch(() => null) } : { open: false });
   return {
     status: info,
     url: () => (web ? `http://127.0.0.1:${web.port}` : null),
     open: async (port = 0) => {
-      if (!web) web = await (opening ??= startWeb({ getSerial, readOnly, verify, recipes, port }).finally(() => { opening = null; }));
+      if (!web) web = await (opening ??= startWeb({ device, getSerial, readOnly, verify, recipes, port }).finally(() => { opening = null; }));
       return info();
     },
     close: async () => { const w = web; web = null; await w?.close(); },

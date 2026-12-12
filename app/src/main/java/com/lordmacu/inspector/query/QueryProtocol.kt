@@ -61,7 +61,7 @@ sealed interface QueryRequest {
     /** HW breakpoint agentless en [addr] (absoluta) de [pid]: [type] x|w|rw, [count] 1..64, [timeoutMs] 1..30000, [len] 1|2|4|8. */
     data class NativeHwbp(val pkg: String, val pid: Int, val addr: Long, val type: String, val count: Int, val timeoutMs: Int, val len: Int,
                           val derefSpec: String? = null, val ret: Boolean = false, val watch: Boolean = false, val follow: Boolean = false, val stop: Boolean = false,
-                          val filterSpec: String? = null, val chainSpec: String? = null) : MemoryQuery
+                          val filterSpec: String? = null, val chainSpec: String? = null, val stack: Int = 0) : MemoryQuery
     /** Consulta ([stop] = false) o detiene ([stop] = true) un hwbp persistente por su [token]. */
     data class NativeHwbpPoll(val pkg: String, val token: String, val stop: Boolean = false) : MemoryQuery
     /** Reanuda (SIGCONT) un proceso congelado por un hwbp-watch con --stop. */
@@ -159,6 +159,7 @@ sealed interface QueryRequest {
     data class Prefs(val pkg: String, val name: String?) : QueryRequest
     /** Bytes de [path] (dentro del data dir de [pkg]) desde [offset], hasta [len] (1..65536); [enc] text|hex|base64. Solo lectura. */
     data class ReadFile(val pkg: String, val path: String, val offset: Long, val len: Int, val enc: String) : QueryRequest
+    data class Sqlite(val pkg: String, val db: String, val query: String, val max: Int) : QueryRequest
 
     /** Línea bien formada pero con un argumento inválido que merece su propio mensaje (`err <message>`). */
     data class Invalid(val message: String) : QueryRequest
@@ -234,6 +235,7 @@ object QueryProtocol {
     // texto libre (patrón de heap-text, --sig, --text): siempre %XX; ctl.ps1 lo codifica y InspectorCtl lo pasa tal cual
     // intervenir: lo que deja pasar tools/ctl.ps1 (patrones de URL llevan / : = , @), siempre con %XX para el resto
     private val IV_TOKEN = Regex("^[A-Za-z0-9._+%:/=,@$-]{1,300}$")
+    private val SQL_QUERY = Regex("^[A-Za-z0-9._+%:/=,@$-]{1,3200}$")  // query SQL %XX; cabe en MAX_LINE (4096)
     private val TEXT_TOKEN = Regex("^[A-Za-z0-9._+%-]{1,300}$")
     // ui-input --text: hasta 300 caracteres de cualquier tipo; uno de 4 bytes viaja como 12 (%XX x4) y cabe en MAX_LINE
     private val UI_TEXT_TOKEN = Regex("^[A-Za-z0-9._+%:/=,@$-]{1,3600}$")
@@ -330,7 +332,7 @@ object QueryProtocol {
             if ("--pid" in o && pid == null) null else p[3].toIntOrNull()?.takeIf { it in 1..65536 }?.let { QueryRequest.NativeRead(pkg, p[2], it, "--b64" in o, pid) }
         } else null
         // native-hwbp[-watch] <pkg> <0xADDR> [--type x|w|rw] [--count n] [--timeout ms] [--len n] [--deref reg:off:len,…] [--ret] --pid N
-        "native-hwbp", "native-hwbp-watch" -> if (p.size < 3 || !ADDR_HEX.matches(p[2])) null else opts(p, 3, setOf("--pid", "--type", "--count", "--timeout", "--len", "--deref", "--filter", "--chain"), setOf("--ret", "--follow-threads", "--stop"))?.let { o ->
+        "native-hwbp", "native-hwbp-watch" -> if (p.size < 3 || !ADDR_HEX.matches(p[2])) null else opts(p, 3, setOf("--pid", "--type", "--count", "--timeout", "--len", "--deref", "--filter", "--chain", "--stack"), setOf("--ret", "--follow-threads", "--stop"))?.let { o ->
             val pid = pidOf(o); val watch = cmd == "native-hwbp-watch"
             // sin recorte: num() coerce-a, aquí un valor fuera de rango es un error
             fun rng(k: String, def: Int, r: IntRange): Int? = (o[k]?.toIntOrNull() ?: if (k in o) null else def)?.takeIf { it in r }
@@ -342,7 +344,7 @@ object QueryProtocol {
                 deref != null && !DEREF_SPEC.matches(deref) -> null
                 o["--filter"]?.let { !HWBP_FILTER_SPEC.matches(it) } == true -> null
                 o["--chain"]?.let { !HWBP_CHAIN_SPEC.matches(it) } == true -> null
-                else -> QueryRequest.NativeHwbp(pkg, pid, p[2].substring(2).toULong(16).toLong(), type, count, tmo, len, deref, "--ret" in o, watch, "--follow-threads" in o, "--stop" in o, o["--filter"], o["--chain"])
+                else -> QueryRequest.NativeHwbp(pkg, pid, p[2].substring(2).toULong(16).toLong(), type, count, tmo, len, deref, "--ret" in o, watch, "--follow-threads" in o, "--stop" in o, o["--filter"], o["--chain"], o["--stack"]?.toIntOrNull()?.coerceIn(0, 64) ?: 0)
             }
         }
         // native-hwbp-poll|native-hwbp-stop <pkg> --token t
@@ -814,7 +816,7 @@ object QueryProtocol {
     }
 
     /** Comandos con tope de línea de [MAX_LINE]; los demás siguen en [MAX_LINE_LEGACY] (el servidor corta sin responder). */
-    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "net-pin", "net-capture-rule", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file", "ui-input")
+    internal val NEW_COMMANDS = setOf("apps", "allow-call", "trace", "events", "net", "net-get", "net-pin", "net-capture-rule", "get", "methods", "call", "state", "state-history", "state-search", "state-value", "prefs", "read-file", "sqlite", "ui-input")
 
     private val STATE_ID = Regex("^[A-Za-z0-9._$%+@-]{1,300}$")  // `@` para los ids de retorno (Clase.método@return)
 
@@ -950,6 +952,13 @@ object QueryProtocol {
                     val enc = o["--enc"] ?: "text"
                     if (off == null || len == null || enc !in setOf("text", "hex", "base64")) null
                     else QueryRequest.ReadFile(pkg, path, off, len, enc)
+                }
+            }
+            p[0] == "sqlite" && p.size >= 4 -> decodeTextRaw(p[2], true)?.takeIf { it.length <= 300 }?.let { dbp ->
+                decodeTextRaw(p[3], token = SQL_QUERY)?.takeIf { it.isNotBlank() && it.length <= 1000 && noControl(it) }?.let { q ->
+                    opts(p, 4, setOf("--max"), emptySet())?.let { o ->
+                        num(o["--max"], 100, 1, 1000)?.let { max -> QueryRequest.Sqlite(pkg, dbp, q, max) }
+                    }
                 }
             }
             p[0] == "state" || p[0] == "state-history" || p[0] == "state-search" || p[0] == "state-value" -> parseState(pkg, p)

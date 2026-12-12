@@ -232,7 +232,7 @@ object MemoryJson {
         return "{\"id\":${o.id},\"endId\":${o.endId},\"class\":${Json.quote(o.cls)},${hashes(o.hash)},\"tid\":${o.tid},\"open\":${o.open}" +
             (if (o.partial) ",\"partial\":true" else "") + (if (o.inputIncomplete) ",\"inputIncomplete\":true" else "") + (o.algorithm?.let { ",\"algorithm\":${Json.quote(it)}" } ?: "") +
             ",\"steps\":${o.steps.take(max).joinToString(",", "[", "]") { opStep(it, withBytes) }},\"moreSteps\":${maxOf(0, o.steps.size - max)}" +
-            opt("input", o.input) + opt("output", o.output) + opt("key", o.key) + "}"
+            opt("input", o.input) + opt("output", o.output) + opt("key", o.key) + opt("iv", o.iv) + "}"
     }
 
     /** Operaciones crypto agrupadas por instancia (ver [com.lordmacu.inspector.capture.CaptureOps]). */

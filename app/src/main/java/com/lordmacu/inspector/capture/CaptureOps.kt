@@ -55,6 +55,10 @@ object CaptureOps {
         val key: WireValue.Bytes? get() = steps.firstOrNull { it.method in INIT }?.args?.firstNotNullOfOrNull { a ->
             a.nodes.firstNotNullOfOrNull { n -> n.fields.firstOrNull { it.name == "key" && it.value is WireValue.Bytes }?.value as? WireValue.Bytes }
         }
+        /** `IvParameterSpec.iv`/`GCMParameterSpec.iv` (campo `iv` byte[]) hallado en el argumento de init; null si no hubo IV (p. ej. ECB). Con la key da el descifrado offline. */
+        val iv: WireValue.Bytes? get() = steps.firstOrNull { it.method in INIT }?.args?.firstNotNullOfOrNull { a ->
+            a.nodes.firstNotNullOfOrNull { n -> n.fields.firstOrNull { it.name == "iv" && it.value is WireValue.Bytes }?.value as? WireValue.Bytes }
+        }
     }
 
     class Orphan(val id: Long, val method: String, val reason: String)

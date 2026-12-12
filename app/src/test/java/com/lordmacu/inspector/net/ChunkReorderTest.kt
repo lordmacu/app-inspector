@@ -4,6 +4,7 @@ import com.lordmacu.inspector.wire.AgentMessage.Hook
 import com.lordmacu.inspector.wire.AgentMessage.HookDef
 import com.lordmacu.inspector.wire.WireValue
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -50,7 +51,9 @@ class ChunkReorderTest {
         assertTrue(line, line.contains("pedido: \"{\"n\":42}\"") && line.contains("HTTP/2") && !line.contains("TRUNCADO"))
     }
 
-    @Test fun h2DecoderGoesBrokenWhenBufferedBytesExceedCap() {
+    // Sobre el tope (32 MB) por CUERPOS de streams abiertos: suelta los más grandes y sigue (antes pasaba la conexión a RAW para
+    // siempre). Lo que sigue rompiendo es lo que no se puede soltar sin perder sincronía (CONTINUATION, ver Round2Test).
+    @Test fun h2DecoderShedsBodiesInsteadOfBreakingOverCap() {
         val dec = Http2Decoder(1, true)
         dec.feed(true, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toByteArray(), 1, false)
         val data = ByteArray(16384)
@@ -58,7 +61,7 @@ class ChunkReorderTest {
             dec.feed(true, h2Frame(1, 4, sid, hpackLiterals(listOf(":method" to "POST", ":path" to "/y", ":scheme" to "https", ":authority" to "h"))), 2, false)
             for (i in 0 until 512) { if (dec.broken) break; dec.feed(true, h2Frame(0, 0, sid, data), 3, false) }
         }
-        assertTrue(dec.broken)
+        assertFalse(dec.broken)
     }
 
     @Test fun orphanDataExpiresAfterRstStream() {

@@ -23,6 +23,7 @@ import { reconstructHmacSha256 } from './hmacreconstruct.js';
 import { reconstructTls, splitDropMarkers } from './tlsreconstruct.js';
 import { reconstructUdp } from './udpreconstruct.js';
 import { diffCaptures } from './diff.js';
+import { toPostman, fromOps } from './postman.js';
 import { provisionHelperAgent } from './helperagent.js';
 import { pkgOfApk, ensureInstalled, ensureEnabled, launchRetrying } from './apkinstall.js';
 
@@ -61,6 +62,27 @@ const armTool = (a, ctx) => {
   if (ctx.readOnly) throw usage('inspector_launch con captures no está disponible en modo solo lectura');
   return armAndLaunch((r) => send(ctx, r), a.pkg, { captures: a.captures, resetCaptures: a.resetCaptures, launch: { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late }, waitSeconds: a.wait === false ? undefined : (a.waitSeconds ?? 30) });
 };
+// Preset de capturas (#1 crypto): arma las primitivas JCA de un tiro para leerlas con inspector_capture action:"ops".
+// depth 2 alcanza SecretKeySpec.key / (GCM|Iv)ParameterSpec.iv en el arg de init; this da el algoritmo, ret la salida; el stack (default) da el llamador.
+const CAPTURE_PRESETS = {
+  crypto: ['javax.crypto.Cipher.init', 'javax.crypto.Cipher.update', 'javax.crypto.Cipher.doFinal',
+    'javax.crypto.Mac.init', 'javax.crypto.Mac.update', 'javax.crypto.Mac.doFinal',
+    'java.security.MessageDigest.update', 'java.security.MessageDigest.digest',
+    'java.security.Signature.initSign', 'java.security.Signature.initVerify', 'java.security.Signature.update',
+    'java.security.Signature.sign', 'java.security.Signature.verify'].map((method) => ({ method, depth: 2 })),
+};
+// Constantes tell-tale de primitivas cripto para localizarlas en memoria (incluso software, sin sha256h, y en .so stripped).
+// Palabras de 32 bits en LE (como las guarda el compilador) y en BE (byte-array); la S-box/Rcon son byte-arrays (sin endianness).
+// Verificado en vivo: la K de SHA-256 (LE) y el Rcon de AES están en libprotection.so de example (cripto software ofuscada).
+const CRYPTO_SIGS = [
+  { algo: 'SHA-256 K-table', hex: ['982f8a4291443771cffbc0b5a5dbb5e9', '428a2f9871374491b5c0fbcfe9b5dba5'] },
+  { algo: 'SHA-256 init', hex: ['67e6096a85ae67bb72f36e3c3af54fa5', '6a09e667bb67ae853c6ef372a54ff53a'] },
+  { algo: 'SHA-1 init', hex: ['0123456789abcdeffedcba9876543210f0e1d2c3', '67452301efcdab8998badcfe10325476c3d2e1f0'] },
+  { algo: 'SHA-512 init', hex: ['08c9bcf367e6096a3ba7ca8485ae67bb', '6a09e667f3bcc908bb67ae8584caa73b'] },
+  { algo: 'MD5 T-table', hex: ['78a46ad756b7c7e8db702024eecebdc1', 'd76aa478e8c7b756242070dbc1bdceee'] },
+  { algo: 'AES S-box', hex: ['637c777bf26b6fc53001672bfed7ab76'] },
+  { algo: 'AES Rcon', hex: ['01020408102040801b36'] },
+];
 // las vistas solo se añaden si la respuesta sigue cabiendo en el tope: compact() descartaría copias originales por culpa de ellas
 // se compacta primero (compact es idempotente) y se anota lo que sobrevivió; sin sitio, quedan las copias sin vistas
 // capture-ops: si la respuesta pasa del tope, se repite con la mitad de limit (el Inspector corta en el arranque de la primera operación
@@ -212,6 +234,22 @@ async function collectNetwork(sess, seconds) {
   return { target: sess.target.url, count: ex.size, exchanges: [...ex.values()] };
 }
 
+/** Enciende Debugger y junta los scriptParsed durante `seconds` (enable re-emite los scripts ya cargados). */
+async function collectScripts(sess, seconds) {
+  const scripts = new Map();
+  const h = (p) => { if (p?.scriptId) scripts.set(p.scriptId, { scriptId: p.scriptId, url: p.url || '', length: p.length }); };
+  sess.entry.s.on('Debugger.scriptParsed', h);
+  try {
+    await cdpSend(sess, 'Debugger.enable');
+    // con el Debugger activo un `debugger;` del JS (anti-devtools típico de reproductores) pausaría la página sin fin
+    await cdpSend(sess, 'Debugger.setSkipAllPauses', { skip: true });
+    await new Promise((r) => setTimeout(r, seconds * 1000));
+  } finally {
+    sess.entry.s.off('Debugger.scriptParsed', h);
+  }
+  return [...scripts.values()];
+}
+
 async function webviewRun(a, ctx) {
   // onMain: setWebContentsDebuggingEnabled DEBE correr en el hilo UI ("Toggling ... must be done on the UI thread")
   if (a.action === 'enable') return send(ctx, ops.call(a.pkg, 'android.webkit.WebView.setWebContentsDebuggingEnabled', JSON.stringify([true]), { onMain: true }));
@@ -231,6 +269,23 @@ async function webviewRun(a, ctx) {
     return r.result;
   }
   if (a.action === 'network') return collectNetwork(sess, a.seconds ?? 3);
+  if (a.action === 'source') {
+    let src, t, scripts;
+    try {
+      scripts = await collectScripts(sess, a.seconds ?? 2);
+      if (!a.script) return { target: sess.target.url, scripts: scripts.map((s) => ({ scriptId: s.scriptId, url: s.url, length: s.length })) };
+      t = scripts.find((s) => s.scriptId === a.script) ?? scripts.find((s) => s.url?.includes(a.script));
+      if (!t) throw cdpErr(`no hay script con id o url "${a.script}" (${scripts.length} scripts; usa source sin script para listarlos)`);
+      src = (await cdpSend(sess, 'Debugger.getScriptSource', { scriptId: t.scriptId })).scriptSource ?? '';
+    } finally {
+      // la sesión CDP se reutiliza: no dejar el Debugger encendido en la página (best-effort si la sesión ya cayó)
+      await cdpSend(sess, 'Debugger.disable').catch(() => {});
+    }
+    if (a.out) { const file = safeOutPath(a.out, 'inspector_webview source out'); await writeNew(file, Buffer.from(src, 'utf8')); return { scriptId: t.scriptId, url: t.url, bytes: Buffer.byteLength(src), path: file }; }
+    const cap = CHUNK_CAP.text;
+    return { scriptId: t.scriptId, url: t.url, bytes: Buffer.byteLength(src), source: src.length > cap ? src.slice(0, cap) : src,
+      ...(src.length > cap ? { truncated: true, hint: 'fuente recortada: pasa out=<archivo.js> para volcarla entera' } : {}) };
+  }
   if (a.action === 'navigate') return { target: sess.target.url, ...(await cdpSend(sess, 'Page.navigate', { url: a.url })) };
   return { target: sess.target.url, ...(await cdpSend(sess, 'Page.reload')) }; // reload
 }
@@ -324,8 +379,40 @@ export function toolDefinitions({ readOnly = false } = {}) {
         limit: z.number().int().min(1).max(LIMITS.traceMax).optional(), after: z.number().int().min(0).max(MAXI).optional(),
       }, RO, (a, ctx) => send(ctx, ops.raw(a.pkg, 'events', sess(a.session), ...val('category', a.category),
         ...val('after', a.after), ...val('limit', a.limit ?? LIMITS.traceDefault)))),
+    def('inspector_export_postman', 'Exportar a Postman',
+      'Arma una colección Postman v2.1 con las vistas del portal y la escribe en el PC, emparejando cada response con su request (HTTP/1: cola FIFO por hilo; envelopes del portal: FIFO global, porque req y resp viajan por hilos distintos) y descartando las copias del mismo memcpy (mismo claro a < 1 ms; stats.skipped.dup). Reconoce HTTP/1 y los envelopes JSON del portal (request con portalCode/apkVersion; response con status+headers+body dentro del JSON). Filtra analítica. Post-proceso puro, no toca el dispositivo. source="memcap" (claro de memcpy, por defecto) o "crypto" (ops de capture-ops descifrados por el propio Cipher: entero, sin el truncado de memcap; requiere tener capturado javax.crypto.Cipher). out = ruta .json relativa del PC (no se pisa). scheme http|https (el claro no lo dice; por defecto https). Devuelve {pcFile, stats:{requests, withResponse, skipped}}.',
+      { pkg, session, out: z.string().min(1).describe('archivo .postman_collection.json del PC (relativo al directorio actual)'),
+        name: z.string().min(1).max(120).optional().describe('nombre de la colección (por defecto el pkg)'),
+        source: z.enum(['memcap', 'crypto']).optional(), scheme: z.enum(['http', 'https']).optional() }, RO,
+      async (a, ctx) => {
+        const file = safeOutPath(a.out, 'inspector_export_postman out');
+        let events;
+        if (a.source === 'crypto') {
+          const allOps = [];
+          for (let after = 0; ;) {
+            const r = await send(ctx, { ...ops.captureOps(a.pkg, { session: sess(a.session), after, limit: 200, bytes: true }), timeoutMs: 30_000 });
+            allOps.push(...(r.ops ?? []));
+            const next = r.next ?? r.scannedTo;
+            if (!r.truncated || next === undefined || next === null || next === after) break;
+            after = next;
+          }
+          events = fromOps(allOps);
+        } else {
+          events = [];
+          for (let after = 0; ;) {
+            const r = await send(ctx, ops.raw(a.pkg, 'events', sess(a.session), '--category', 'memcap', '--after', String(after), '--limit', String(LIMITS.traceMax)));
+            const batch = r.events ?? [];
+            events.push(...batch);
+            if (batch.length === 0 || r.next === undefined || r.next === null || r.next === after) break;
+            after = r.next;
+          }
+        }
+        const { collection, stats } = toPostman(events, { name: a.name ?? a.pkg, scheme: a.scheme ?? 'https' });
+        await writeNew(file, Buffer.from(JSON.stringify(collection, null, 2)));
+        return { pcFile: file, stats };
+      }),
     def('inspector_find_value', 'Buscar un valor',
-      'Busca un texto y devuelve { origin, heap, captures, state }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen, state = campos de estado en vivo que lo contienen. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
+      'Busca un texto y devuelve { origin, heap, captures, state }: origin = de dónde sale en la traza/red, heap = coincidencias en el heap vivo (máx. 50), captures = capturas guardadas que lo contienen, state = campos de estado en vivo que lo contienen. origin trae cryptoArg:true si el valor apareció como ENTRADA (arg/clave) de una op crypto hookeada (evento crypto o captura Cipher/Mac/MessageDigest/Signature) = pista de que es clave/dato de cifrado, no la salida. Una parte que esta versión del Inspector aún no ofrece sale como {"unavailable": motivo}, no como error. where limita a una parte.',
       { pkg, text: z.string().min(1).max(128).describe('Texto a buscar (máx. 128 caracteres)'), session, where: z.enum(['all', 'trace', 'heap', 'captures', 'state']).optional(),
         after: z.number().int().min(0).max(MAXI).optional().describe('Si heap vino truncated con scannedTo, repite con after = scannedTo para seguir el recorrido del heap') },
       RO, async (a, ctx) => {
@@ -524,6 +611,23 @@ export function toolDefinitions({ readOnly = false } = {}) {
         offset: z.number().int().min(0).max(MAXI).optional(), len: z.number().int().min(1).max(CHUNK_CAP.base64).optional(),
         enc: z.enum(['text', 'hex', 'base64']).optional() }, RO,
       (a, ctx) => send(ctx, ops.readFile(a.pkg, a.path, { offset: a.offset, len: chunkLen('inspector_file', a.enc, a.len), enc: a.enc }))),
+    def('inspector_sqlite', 'Consultar una BD SQLite de la app',
+      'Solo lectura. Corre SQL sobre una BD SQLite del data dir de la app (databases/…) EN EL DISPOSITIVO, con el motor SQLite de Android (NO se baja al PC): el daemon copia la BD y su -wal a un temporal privado y consulta la copia, así la BD del app no se toca y se ven también las escrituras aún en el WAL; una escritura en query da error (query_only). Tope 256 MiB. db = ruta relativa al data dir (p. ej. databases/app.db). query = SQL (≤1000 car.): el schema con "SELECT name,sql FROM sqlite_master WHERE type=\'table\'", o filas con "SELECT * FROM T LIMIT 20". Devuelve {columns, rows (máx. maxRows), rowCount, truncated}; el texto largo se recorta y los BLOB salen como {blob:len, hex:primeros16B}. Lee el data dir con root (la app debe estar habilitada).',
+      { pkg, db: z.string().min(1).max(300).describe('Ruta relativa al data dir, p. ej. databases/app.db'),
+        query: z.string().min(1).max(1000).describe('SQL de solo lectura (corre read-only en el dispositivo; el archivo no cambia)'),
+        maxRows: z.number().int().min(1).max(1000).optional().describe('máx. filas (por defecto 100)') }, RO,
+      async (a, ctx) => {
+        const r = await send(ctx, ops.sqlite(a.pkg, a.db, a.query, a.maxRows));
+        const fits = () => Buffer.byteLength(JSON.stringify(r)) <= LIMITS.maxResponseBytes;
+        if (Array.isArray(r?.rows) && !fits()) {
+          // mayor prefijo de filas que cabe, por bisección (~10 serializaciones, no una por fila)
+          const all = r.rows; let lo = 0, hi = all.length - 1;
+          r.truncated = true;
+          while (lo < hi) { const k = (lo + hi + 1) >> 1; r.rows = all.slice(0, k); if (fits()) lo = k; else hi = k - 1; }
+          r.rows = all.slice(0, lo);
+        }
+        return r;
+      }),
     def('inspector_modules', 'Módulos nativos cargados',
       'Lista los módulos nativos (.so) cargados en el proceso: {name, base, size, path}. Solo lectura. Sirve para resolver módulo+offset de inspector_native_read. Con pid lista los módulos de otro proceso de la app (p. ej. un fork hijo) vía root, sin agente ni sesión; procs:true lista los procesos de la app ({pid, ppid, name, main}) para obtener ese pid (excluyente con pid). Con pid + regions:true lista las regiones de memoria del proceso {address,size,perms,label} (incl. heap anónimo) para apuntar native_read/native_find con from/to; por defecto solo las escribibles, all:true incluye todas; si truncated, reanuda con from=nextFrom.',
       { pkg, pid: z.number().int().min(1).max(4194304).optional().describe('Pid de otro proceso de la app (p. ej. un fork hijo); léelo vía root sin agente ni sesión. Obtenlo con inspector_modules procs:true'), procs: z.boolean().optional().describe('Lista los procesos de la app en vez de módulos'),
@@ -564,6 +668,39 @@ export function toolDefinitions({ readOnly = false } = {}) {
         if (a.text && encText(a.pattern).length > 300) throw usage('el texto es demasiado largo una vez codificado');
         return send(ctx, { ...ops.nativeFind(a.pkg, a.text ? encText(a.pattern) : a.pattern.replace(/\s+/g, ''), { text: a.text, module: a.module, max: a.max, from: a.from, to: a.to, after: a.after, pid: a.pid }), timeoutMs: 40_000 });
       }),
+    def('inspector_native_crypto_scan', 'Localizar cripto por sus constantes',
+      'Busca en la memoria nativa las CONSTANTES tell-tale de las primitivas cripto (tabla K y estado inicial de SHA-256/SHA-1/SHA-512, tabla T de MD5, S-box y Rcon de AES) para LOCALIZAR la cripto que no se ve por símbolos: software (sin sha256h/aese) y en .so stripped u ofuscado. Devuelve {found:[{algo, module, address, patternOffset}]}. Acota con module (mucho más rápido; sin él escanea toda la memoria, 512 MiB por patrón, puede truncar). Tope total ~45 s: si no alcanza, devuelve lo hallado + incomplete:[algos sin escanear]. Compone inspector_native_find; mismo acceso root (con pid lee otro proceso). Una vez localizada la tabla, la función que la usa está cerca: engánchala con inspector_native_hook o inspector_native_hwbp. Con watch:true además TAPEA en un paso: arma un watchpoint rw+follow sobre la 1ª tabla, que dispara en la LECTURA de la constante DENTRO de la función de compresión (el pc del sample = la función cripto; los registros = el contexto); necesita pid. Consulta con inspector_native_hwbp_poll {token} mientras EJERCITAS la app (la cripto debe ejecutarse en la ventana).',
+      {
+        pkg,
+        module: z.string().regex(/^[A-Za-z0-9_.+/-]{1,128}$/).optional().describe('Nombre del .so para acotar (recomendado; mucho más rápido)'),
+        pid: z.number().int().min(1).max(4194304).optional().describe('Pid de otro proceso de la app; léelo vía root. Obtenlo con inspector_modules procs:true. Obligatorio con watch'),
+        max: z.number().int().min(1).max(50).optional().describe('Máx. hits por patrón (def. 4)'),
+        watch: z.boolean().optional().describe('tras localizar, arma un watchpoint rw+follow sobre la 1ª tabla hallada (tap): sus hits salen con el pc DENTRO de la función cripto. Necesita pid; devuelve armed:{algo,address,token}'),
+        count: z.number().int().min(1).max(64).optional().describe('con watch: accesos a juntar (def. 8)'),
+        timeoutMs: z.number().int().min(1).max(600000).optional().describe('con watch: espera máxima en ms (def. 60000)'),
+      }, RO, async (a, ctx) => {
+        const found = [], incomplete = [];
+        // presupuesto total < el corte ~60 s del cliente MCP: sin module son 13 escaneos de hasta 512 MiB; mejor parcial que perderlo todo
+        const deadline = Date.now() + 45_000;
+        for (const sig of CRYPTO_SIGS) {
+          for (const hex of sig.hex) {
+            const left = deadline - Date.now();
+            if (left < 2_000) { incomplete.push(sig.algo); continue; }
+            let r;
+            try { r = await send(ctx, { ...ops.nativeFind(a.pkg, hex, { module: a.module, max: a.max ?? 4, pid: a.pid }), timeoutMs: Math.min(40_000, left) }); }
+            catch (e) { if (Date.now() < deadline - 1_000) throw e; incomplete.push(sig.algo); continue; }  // solo se traga el corte por presupuesto
+            for (const h of (r.hits || [])) found.push({ algo: sig.algo, module: h.module, address: h.address, patternOffset: h.patternOffset });
+          }
+        }
+        const part = incomplete.length ? { incomplete: [...new Set(incomplete)], hint: 'se agotó el tiempo: acota con module (o pid) y repite' } : {};
+        if (!found.length) return { found, ...part, note: 'sin constantes cripto conocidas (¿cripto por hardware, no estándar, o fuera del rango escaneado? prueba module/pid)' };
+        if (!a.watch) return { found, ...part, note: 'cripto localizada; la función que usa la tabla está cerca — engánchala con inspector_native_hook/hwbp, o repite con watch:true (y pid) para taparla' };
+        if (!a.pid) throw usage('watch:true necesita pid (el watchpoint es por proceso)');
+        const t = found[0];
+        const w = await send(ctx, { ...ops.nativeHwbpWatch(a.pkg, t.address, { pid: a.pid, type: 'rw', len: 8, count: a.count ?? 8, timeoutMs: a.timeoutMs ?? 60_000, follow: true }), timeoutMs: 20_000 });
+        return { found, ...part, armed: { algo: t.algo, address: t.address, token: w.token },
+          note: 'watch armado en la 1ª tabla; EJERCITA la app (login/sync/abrir detalle) y consulta con inspector_native_hwbp_poll {token}: el pc de cada sample = la función de compresión que lee la tabla (la cripto), los registros = el contexto. Luego engánchala con inspector_native_hook y reconstruye.' };
+      }),
     def('inspector_native_hwbp', 'HW breakpoint en otro proceso (sin agente)',
       'Pone un HW breakpoint (ejecución x, o dato w/rw) en una dirección absoluta de otro proceso de la app vía root, SIN agente ni sesión: no dispara anti-tamper tipo ptrace (no toca TracerPid). Vuelca x0..x30/sp/pc de cada hit (hasta count, o hasta timeoutMs). Devuelve {pid, address, opened, of, errno, samples:[{tid, pc, sp, x:[31], ret?, deref?:[{at, hex}]}], hits, timedout, alive}; opened=0 = no se pudo poner (errno dice por qué). Para sacar claves: bp en la función KDF y lee los punteros de los argumentos (x0..x7) con inspector_native_read pid. Solo lee registros; no escribe. deref (reg:off:len,… p. ej. "x0:0:32,sp:0:16") lee len bytes en reg+off de cada hit (best-effort: perf no detiene el hilo); ret:true añade un sample al RETORNO de la función (x[] = regs de retorno, x0 = valor devuelto) cuyo deref usa los regs de la ENTRADA → vuelca el buffer de SALIDA ya relleno (p. ej. SSL_read/AES-decrypt: deref x1 = el claro al retornar). Bloquea hasta timeoutMs (máx. 30 s); para esperas largas usa inspector_native_hwbp_watch.',
       {
@@ -573,10 +710,11 @@ export function toolDefinitions({ readOnly = false } = {}) {
         count: z.number().int().min(1).max(64).optional().describe('Hits a juntar (por defecto 1)'),
         timeoutMs: z.number().int().min(1).max(30000).optional().describe('Espera máxima en ms (por defecto 5000)'),
         deref: DEREF.optional().describe('reg:off:len[,…] (reg x0..x30/sp/pc, off hex con signo, len 1..256): vuelca esa memoria en cada hit. Chase: reg:off:8@off2:len2 = en reg+off hay un PUNTERO; lee len2 bytes desde *ptr+off2 (p. ej. std::string larga en x0: "x0:0x10:8@0:64")'),
-        ret: z.boolean().optional().describe('también un sample al retornar la función: x[] trae los registros de RETORNO (x0 = valor devuelto) pero el deref usa los registros de la ENTRADA guardados, así vuelca el buffer de SALIDA ya relleno (p. ej. SSL_read/decrypt: deref x1 = el claro al retornar, largo = x0)'),
+        ret: z.boolean().optional().describe('también un sample al retornar la función: x[] trae los registros de RETORNO (x0 = valor devuelto) pero el deref usa los registros de la ENTRADA guardados, así vuelca el buffer de SALIDA ya relleno (p. ej. SSL_read/decrypt: deref x1 = el claro al retornar, largo = x0). OJO: arma un bp HW por cada dirección de retorno distinta (call-site); una función con muchos call-sites llena el banco de breakpoints HW y faltan samples — en la vía síncrona la respuesta lo avisa con "retBankFull":true (reduce el alcance o engancha un punto con menos sitios)'),
         len: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8)]).optional().describe('Largo vigilado en bytes (por defecto 4; usa 4 para x)'),
+        stack: z.number().int().min(1).max(64).optional().describe('desenrolla la PILA NATIVA best-effort por frame-pointer (arm64) en cada hit: añade "stack":["0x..",…] con las direcciones de retorno (los llamadores). Resuélvelas a módulo+offset con inspector_modules. Mejor en un bp_x en la ENTRADA de una función; con código sin frame pointer puede quedar corta'),
       }, RO, (a, ctx) =>
-        send(ctx, { ...ops.nativeHwbp(a.pkg, a.address, { pid: a.pid, type: a.type, count: a.count, timeoutMs: a.timeoutMs, len: a.len, deref: a.deref, ret: a.ret }), timeoutMs: (a.timeoutMs ?? 5000) + 5000 })),
+        send(ctx, { ...ops.nativeHwbp(a.pkg, a.address, { pid: a.pid, type: a.type, count: a.count, timeoutMs: a.timeoutMs, len: a.len, deref: a.deref, ret: a.ret, stack: a.stack }), timeoutMs: (a.timeoutMs ?? 5000) + 5000 })),
     def('inspector_native_hwbp_watch', 'HW breakpoint persistente (watch)',
       'Como inspector_native_hwbp pero DESATENDIDO: lanza el breakpoint en segundo plano en el daemon (hasta count hits o timeoutMs, máx. 600000 = 10 min) y devuelve enseguida {token}. Consulta los hits con inspector_native_hwbp_poll {pkg, token} y detén/limpia con inspector_native_hwbp_stop. Mismos params deref/ret. followThreads:true re-arma el bp sobre threads que nazcan tras armar (perf es por-tid): imprescindible para crypto que corre en un thread creado al conectar (ECDH del handshake). stop:true CONGELA el proceso (SIGSTOP) en el primer hit contado, para inspeccionar heap/estado estable sin que siga corriendo; reanúdalo con inspector_native_hwbp_resume (SIGCONT). SIGSTOP != ptrace: no toca TracerPid (anti-tamper tipo ranger no lo ve). Best-effort: congela µs-ms tras el hit (perf no detiene el hilo en el instante), bueno para estado persistente, no para un buffer efímero de stack. filter filtra los hits por registro/deref (sirve para hookear funciones calientes y quedarte con el contexto buscado). chain arma un watchpoint en una dirección calculada al pegar el bp base, para hallar QUIÉN escribe un buffer cuya dirección solo se conoce en runtime. Limitación de chain: perf es asíncrono, el watchpoint se arma ms después del hit; no sirve si la escritura ocurre µs después del ancla (cripto inline).',
       {
@@ -586,14 +724,15 @@ export function toolDefinitions({ readOnly = false } = {}) {
         count: z.number().int().min(1).max(64).optional().describe('Hits a juntar (por defecto 1)'),
         timeoutMs: z.number().int().min(1).max(600000).optional().describe('Espera máxima en ms (por defecto 5000)'),
         deref: DEREF.optional().describe('reg:off:len[,…] (reg x0..x30/sp/pc, off hex con signo, len 1..256): vuelca esa memoria en cada hit. Chase: reg:off:8@off2:len2 = en reg+off hay un PUNTERO; lee len2 bytes desde *ptr+off2 (p. ej. std::string larga en x0: "x0:0x10:8@0:64" vuelca sus 64 bytes de datos en un tiro)'),
-        ret: z.boolean().optional().describe('también un sample al retornar la función: x[] trae los registros de RETORNO (x0 = valor devuelto) pero el deref usa los registros de la ENTRADA guardados, así vuelca el buffer de SALIDA ya relleno (p. ej. SSL_read/decrypt: deref x1 = el claro al retornar, largo = x0)'),
+        ret: z.boolean().optional().describe('también un sample al retornar la función: x[] trae los registros de RETORNO (x0 = valor devuelto) pero el deref usa los registros de la ENTRADA guardados, así vuelca el buffer de SALIDA ya relleno (p. ej. SSL_read/decrypt: deref x1 = el claro al retornar, largo = x0). OJO: arma un bp HW por cada dirección de retorno distinta (call-site); una función con muchos call-sites llena el banco de breakpoints HW y faltan samples — en la vía síncrona la respuesta lo avisa con "retBankFull":true (reduce el alcance o engancha un punto con menos sitios)'),
         followThreads: z.boolean().optional().describe('re-arma el bp sobre tids nuevos cada ~40ms (caza threads que nacen tras armar, p. ej. el del ECDH al conectar)'),
-        stop: z.boolean().optional().describe('congela el proceso (SIGSTOP) en el primer hit contado para inspección estable; reanuda con inspector_native_hwbp_resume. No usa ptrace (no toca TracerPid)'),
+        stop: z.boolean().optional().describe('congela el proceso (SIGSTOP) en el primer hit contado para inspección estable; reanuda con inspector_native_hwbp_resume (inspector_native_hwbp_stop también lo reanuda). No usa ptrace (no toca TracerPid)'),
         len: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8)]).optional().describe('Largo vigilado en bytes (por defecto 4; usa 4 para x)'),
         filter: z.string().optional().describe('src:cmp:hexval[,src:cmp:hexval] (AND). src = x0..x30/sp/pc (registro) o dK (bytes del K-ésimo deref). cmp de registro: eq ne lt le gt ge mask; de deref: pre (prefijo) has (contiene). hexval en hex. Solo cuenta/emite el hit si TODAS pasan (p. ej. x2:eq:20 = len==32; d0:pre:<hex> = el deref0 empieza con esos bytes)'),
         chain: z.string().optional().describe('reg:off:chase:off2:wtype:wlen:oneshot. Al primer hit base que pasa el filtro calcula target = chase ? *(reg+off)+off2 : reg+off y arma ahí un watchpoint (wtype w|rw|x, wlen 1|2|4|8); sus hits (PC que escribe) salen con "chain":true,"watch":"0x..". oneshot=1 desarma los bp base'),
+        stack: z.number().int().min(1).max(64).optional().describe('desenrolla la PILA NATIVA best-effort por frame-pointer (arm64) en cada hit: añade "stack":["0x..",…] con las direcciones de retorno (los llamadores). Resuélvelas a módulo+offset con inspector_modules. Mejor en un bp_x en la ENTRADA de una función; con código sin frame pointer puede quedar corta'),
       }, RO, (a, ctx) =>
-        send(ctx, { ...ops.nativeHwbpWatch(a.pkg, a.address, { pid: a.pid, type: a.type, count: a.count, timeoutMs: a.timeoutMs, len: a.len, deref: a.deref, ret: a.ret, follow: a.followThreads, stop: a.stop, filter: a.filter, chain: a.chain }), timeoutMs: 20_000 })),
+        send(ctx, { ...ops.nativeHwbpWatch(a.pkg, a.address, { pid: a.pid, type: a.type, count: a.count, timeoutMs: a.timeoutMs, len: a.len, deref: a.deref, ret: a.ret, follow: a.followThreads, stop: a.stop, filter: a.filter, chain: a.chain, stack: a.stack }), timeoutMs: 20_000 })),
     def('inspector_native_hwbp_resume', 'Reanudar un proceso congelado (freeze-on-hit)',
       'Reanuda (SIGCONT) el proceso que inspector_native_hwbp_watch congeló con stop:true. Devuelve {resumed:true}. Úsalo tras leer el heap/estado estable mientras estaba parado.',
       { pkg, pid: z.number().int().min(1).max(4194304).describe('Pid del proceso congelado') }, RO,
@@ -609,6 +748,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         count: z.number().int().min(1).max(64).optional().describe('Accesos a juntar (por defecto 4)'),
         timeoutMs: z.number().int().min(1).max(600000).optional().describe('Espera máxima en ms (por defecto 60000)'),
         stop: z.boolean().optional().describe('congela el proceso (SIGSTOP) en el primer acceso; reanuda con inspector_native_hwbp_resume'),
+        stack: z.number().int().min(1).max(64).optional().describe('añade la PILA NATIVA (frame-pointer, best-effort) de cada acceso: "stack":["0x..",…] con los llamadores del sitio que lee/escribe el valor; resuélvelos con inspector_modules'),
       }, RO, async (a, ctx) => {
         let address = a.address, matches = null;
         if (!address) {
@@ -618,14 +758,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
           if (!matches) return { address: null, token: null, matches: 0, note: 'value no encontrado: amplía el rango o revisa que el proceso lo tenga en memoria ahora' };
           address = found.hits[0].address;
         }
-        const r = await send(ctx, { ...ops.nativeHwbpWatch(a.pkg, address, { pid: a.pid, type: 'rw', count: a.count ?? 4, timeoutMs: a.timeoutMs ?? 60_000, len: a.len ?? 8, follow: true, stop: a.stop }), timeoutMs: 20_000 });
+        const r = await send(ctx, { ...ops.nativeHwbpWatch(a.pkg, address, { pid: a.pid, type: 'rw', count: a.count ?? 4, timeoutMs: a.timeoutMs ?? 60_000, len: a.len ?? 8, follow: true, stop: a.stop, stack: a.stack }), timeoutMs: 20_000 });
         return { address, token: r.token, matches, note: 'consulta los samples con inspector_native_hwbp_poll; el pc de cada uno es quien tocó el valor' };
       }),
     def('inspector_native_hwbp_poll', 'Consultar un hwbp persistente',
       'Lee lo capturado hasta ahora por un inspector_native_hwbp_watch. Devuelve {done, samples:[{tid, pc, sp, x:[31], ret?, deref?}]}; done=true cuando terminó (count hits o timeout). Puede repetirse; samples es acumulado.',
       { pkg, token: TOKEN }, RO, (a, ctx) => send(ctx, { ...ops.nativeHwbpPoll(a.pkg, a.token), timeoutMs: 20_000 })),
     def('inspector_native_hwbp_stop', 'Detener un hwbp persistente',
-      'Detiene el breakpoint persistente y borra su archivo en el device. Devuelve {stopped:true}.',
+      'Detiene el breakpoint persistente y borra su archivo en el device. Devuelve {stopped:true}. OJO: si el watch congeló el proceso (stop:true), detenerlo también lo REANUDA (SIGCONT, para no dejar la app colgada hasta un ANR): lee el heap/estado ANTES de llamar a stop; para dejarlo congelado no llames a stop, usa inspector_native_hwbp_resume cuando termines.',
       { pkg, token: TOKEN }, RO, (a, ctx) => send(ctx, { ...ops.nativeHwbpStop(a.pkg, a.token), timeoutMs: 20_000 })),
     def('inspector_pcap', 'Captura de red a .pcap',
       'Captura tráfico de red del dispositivo (root) filtrado por puerto (y host IPv4 opcional) durante seconds (1..120, por defecto 20) o hasta maxPkts (1..4000, por defecto 2000) y baja el .pcap al PC (como inspector_screenshot con el PNG). No filtra por pid: filtra con port/host. out = ruta relativa del PC (no se pisa). Devuelve {pcFile, packets}. Bloquea hasta seconds.',
@@ -674,7 +814,7 @@ export function toolDefinitions({ readOnly = false } = {}) {
         annotated: z.string().min(1).max(200).optional().describe('Subcadena del nombre del TIPO de anotación (retrofit2.http., SerializedName) o * para cualquiera; requiere inApp'),
         assignableTo: z.string().min(1).max(200).optional().describe('Clase O interfaz con puntos (android.app.Activity): lista las cargadas asignables a ella (subclases transitivas), sin la propia; resuelve por sufijo si el shading la reubicó'),
         declares: z.string().min(1).max(128).optional().describe('Nombre de método exacto (sin clase ni "."): clases de la app que lo declaran'),
-        nameContains: z.string().min(1).max(200).optional().describe('Subcadena del nombre de clase con puntos (p. ej. "Result", "com.module.net"): lista las clases cargadas cuyo nombre la contiene. VM-wide, NO exige inApp: así ve las clases de classloaders hijos (dex descifrados en memoria) que inApp descartaría. Sirve para hallar la superficie de endpoints/modelos (*Result, *Req) en apps packeadas sin navegar. Auto-recorta el ruido excluyendo prefijos de framework y librerías grandes (java., android., androidx., com.google., kotlin., anet., com.alibaba., miui., org.…)'),
+        nameContains: z.string().min(1).max(200).optional().describe('Subcadena del nombre de clase con puntos (p. ej. "Result", "com.module.net"): lista las clases cargadas cuyo nombre la contiene. VM-wide, NO exige inApp: así ve las clases de classloaders hijos (dex descifrados en memoria) que inApp descartaría. Sirve para hallar la superficie de endpoints/modelos (*Result, *Req) en apps packeadas sin navegar. Auto-recorta el ruido excluyendo prefijos de framework y librerías grandes (java., android., androidx., com.google., kotlin., anet., com.alibaba., miui., org.…). En apps con anti-tamper de arranque (p. ej. ranger), córrelo con la app ya ASENTADA (abierta un rato), no recién lanzada: durante el arranque el anti-tamper puede cortar la conexión del agente'),
         all: z.boolean().optional().describe('vuelca TODAS las clases del classloader de la app con sus métodos, sin filtro (fuerza inApp): útil en apps packeadas donde las clases reales solo existen tras descifrar. Pagina con from = scannedTo hasta truncated:false (en este modo total solo cuenta hasta el corte de la página). Las páginas NO son una instantánea: justo tras arrancar puede salir vacío; mientras la app aún carga clases, deduplica por clase y repite la pasada completa hasta que no aparezcan clases nuevas'),
         inApp: z.boolean().optional().describe('limitar al classloader de la app (recomendado en apps ofuscadas)'),
         from: z.number().int().min(0).max(1_000_000).optional().describe('índice de clase desde donde paginar (usa el scannedTo de la respuesta anterior)'),
@@ -697,8 +837,13 @@ export function toolDefinitions({ readOnly = false } = {}) {
         captures: z.array(z.object({ method: z.string().min(3).max(200), sig: z.string().min(1).max(128).optional(), depth: z.number().int().min(1).max(8).optional(),
           this: z.boolean().optional(), args: z.boolean().optional(), ret: z.boolean().optional(), rate: z.number().int().min(1).max(1000).optional() })).min(1).max(16).optional()
           .describe('arma estas capturas (como inspector_capture set) ANTES de relanzar, para capturar el arranque; wait pasa a true por defecto; se para al primer error sin relanzar; no en --read-only. Devuelve {steps:[{method,applied,state,reason}], cleared, launched, launch:{ready,sessionId,pid}}'),
+        preset: z.enum(['crypto']).optional().describe('arma de un tiro toda la cripto Java (Cipher/Mac/MessageDigest/Signature: init+update+doFinal/digest/sign/verify, depth 2) para no adivinar qué clase hookear; captura clave/iv/entrada/salida + stack del llamador. Léelas con inspector_capture action:"ops" (agrupa y recalcula HMAC/digest; GCM/asimétrico salen con la clave+claro pero recomputed:n/a). Se combina con captures; relanza (wait por defecto); no en --read-only'),
         resetCaptures: z.boolean().optional().describe('con captures: vacía ANTES todas las capturas guardadas (también las de predicado). Solo capturas armadas: nunca borra datos de la app') }, ACT,
-      (a, ctx) => a.captures ? armTool(a, ctx) : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late }, a.wait ? (a.waitSeconds ?? 30) : undefined)),
+      (a, ctx) => {
+        const caps = [...(a.preset ? CAPTURE_PRESETS[a.preset] : []), ...(a.captures ?? [])];
+        return caps.length ? armTool({ ...a, captures: caps }, ctx)
+          : launchAndWait((r) => send(ctx, r), a.pkg, { trace: a.trace, main: a.main, nativeTls: a.nativeTls, late: a.late }, a.wait ? (a.waitSeconds ?? 30) : undefined);
+      }),
     def('inspector_analyze', 'Analizar la app (instalar + habilitar + lanzar + experto)',
       'Empieza a analizar una app: la relanza con traza (como inspector_launch) y PROVISIONA el subagente `inspector-experto` (lo copia a .claude/agents/ si falta) para que guíe qué herramientas del inspector usar. Con apkPath, ANTES de lanzar lee el paquete del APK (aapt2), lo instala si falta (adb install -r) y lo habilita en el Inspector (requiere root; reintenta el launch si la allowlist se pisa). Da apkPath o pkg. Devuelve {pkg, justInstalled (true solo si se instaló en esta llamada), enabled, started, ready, sessionId, pid, helper, directive}. No corre una batería (aún).',
       { pkg: pkg.optional(), apkPath: z.string().min(1).optional().describe('ruta local al APK; si se pasa, instala si falta y habilita antes de lanzar'),
@@ -741,12 +886,14 @@ export function toolDefinitions({ readOnly = false } = {}) {
         pin: z.boolean().optional().describe('fija el objeto devuelto (su handle) para que el GC no lo recolecte entre llamadas; se suelta con inspector_pin unpin'),
       }, DEST, (a, ctx) => send(ctx, ops.call(a.pkg, a.method, JSON.stringify(a.args ?? []), { on: a.on, onNew: a.onNew, onMain: a.onMain, pin: a.pin, observe: a.observe, timeout: a.timeoutSeconds, sig: a.sig }))),
     def('inspector_webview', 'WebView: depuración, red y JS',
-      'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
+      'Opera sobre el WebView de CUALQUIER app (por pkg, o por pid si el WebView corre en otro proceso); requiere el depurado del WebView habilitado. action: enable (activa WebView.setWebContentsDebuggingEnabled(true) vía call; requiere "Permitir llamar"); targets (lista las páginas); eval (expression: JS evaluado en la página, devuelve el valor; EJECUTA código); network (seconds 1-50, por defecto 3; tope 50 porque el cliente MCP suele cortar ~60 s: captura los intercambios {requestId, url, method, type, timestamp, status, mimeType, finished, encodedDataLength} de la página); source (lista los scripts JS de la página {scriptId, url, length}; con script=scriptId o subcadena de url vuelca su fuente con Debugger.getScriptSource —útil para leer el JS minificado del reproductor—, y con out=<archivo.js> la escribe en el PC en vez de recortarla); navigate (url); reload; close (cierra las sesiones CDP cacheadas de ese pkg, y de ese pid si se da). target = id o url (parcial) de la página; sin él, la más reciente (la primera de /json/list). Sesión CDP reutilizada entre llamadas. Límite de concurrencia: un eval que vence (~30 s) evicciona la sesión compartida y puede truncar una captura network concurrente sobre la misma página (datos parciales, sin crash ni fuga).',
       {
-        pkg, action: z.enum(['enable', 'targets', 'eval', 'network', 'navigate', 'reload', 'close']),
+        pkg, action: z.enum(['enable', 'targets', 'eval', 'network', 'source', 'navigate', 'reload', 'close']),
         pid: z.number().int().positive().optional().describe('pid del proceso del WebView; por defecto el pid vivo de pkg'),
         target: z.string().optional().describe('id o url de la página; por defecto la última'),
         expression: z.string().optional(), seconds: z.number().min(1).max(50).optional(), url: z.string().optional(),
+        script: z.string().optional().describe('source: scriptId o subcadena de url del script a volcar; sin él, lista los scripts'),
+        out: z.string().min(1).optional().describe('source: ruta .js relativa del PC donde volcar la fuente entera (no se pisa)'),
       },
       DEST, webviewRun),
     def('inspector_breakpoint', 'Puntos de parada',
@@ -826,10 +973,16 @@ export function toolDefinitions({ readOnly = false } = {}) {
             if (batch.length === 0 || r.next === undefined || r.next === null || r.next === after) break;
             after = r.next;
           }
-          const { events: evs, dropped } = splitDropMarkers(events);
+          // La sesión junta los nhook de TODOS los ganchos armados (p. ej. HMAC/SHA256 a la vez que SSL_*): visto en el Redmi,
+          // tls los convertía en "conexiones" falsas y contaba sus descartes como huecos propios. Si algún evento nombra la
+          // función del algoritmo, se queda con esos (incluidos sus avisos dropped=); enganchados por +0xOFF no traen nombre:
+          // sin ninguno nombrado se usan todos, como antes.
+          const named = { tls: /\bSSL_(read|write)\b/, udp: /\b(sendto|recvfrom)\b/ }[a.algo];
+          const mine = named ? events.filter((e) => named.test(e.name ?? '')) : [];
+          const { events: evs, dropped } = splitDropMarkers(mine.length ? mine : events);
           const out = a.algo === 'tls' ? reconstructTls(evs) : a.algo === 'udp' ? reconstructUdp(evs) : reconstructHmacSha256(evs);
           return dropped > 0
-            ? { ...out, incomplete: true, dropped, warning: `el agente descartó ${dropped} disparos (tope de tasa o ring lleno): el resultado tiene huecos` }
+            ? { ...out, incomplete: true, dropped, warning: `el agente descartó al menos ${dropped} disparos (tope de tasa o ring lleno): el resultado tiene huecos` }
             : out;
         }
         return send(ctx, ops.nativeHookList(a.pkg));

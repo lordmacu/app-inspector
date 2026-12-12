@@ -86,7 +86,10 @@ internal class CappedOut(private val cap: Int) {
     var overflow = false
         private set
 
+    private var shed = false
+
     fun write(b: ByteArray, off: Int = 0, len: Int = b.size) {
+        if (shed) return
         val room = cap - o.size()
         if (len <= room) o.write(b, off, len) else {
             if (room > 0) o.write(b, off, room)
@@ -95,7 +98,10 @@ internal class CappedOut(private val cap: Int) {
     }
 
     // Stream nuevo: ByteArrayOutputStream.reset() conserva el array crecido (hasta el tope por conexión keep-alive).
-    fun reset() { o = ByteArrayOutputStream(); overflow = false }
+    fun reset() { o = ByteArrayOutputStream(); overflow = false; shed = false }
+
+    /** Suelta lo acumulado y deja de acumular (queda [overflow]): libera memoria sin romper al decodificador que lo usa. */
+    fun shed() { o = ByteArrayOutputStream(); overflow = true; shed = true }
     val size get() = o.size()
     fun toByteArray(): ByteArray = o.toByteArray()
 }

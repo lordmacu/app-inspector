@@ -4,6 +4,22 @@ import { ops, encIv, unavailableOf } from './ops.js';
 import { LIMITS } from './compact.js';
 import { applyDecoder } from './decoders.js';
 import { query, verifyPeer, runAdb, InspectorError } from './transport.js';
+import { z } from 'zod';
+import { toolDefinitions } from './tools.js';
+
+// inspector_panel no tiene sentido desde el propio panel; analyze copia un subagente al .claude/ del directorio de trabajo
+const WEB_SKIP = new Set(['inspector_panel', 'inspector_analyze']);
+/** Herramientas del MCP que el panel ofrece en la pestaña Herramientas (misma validación zod y mismo run). */
+export const webTools = (readOnly) => toolDefinitions({ readOnly }).filter((t) => !WEB_SKIP.has(t.name));
+
+function readBody(rq, max = 262144) {
+  return new Promise((resolve, reject) => {
+    const parts = []; let n = 0;
+    rq.on('data', (c) => { n += c.length; if (n > max) { reject(new InspectorError('cuerpo demasiado grande', 2)); rq.destroy(); } else parts.push(c); });
+    rq.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
+    rq.on('error', reject);
+  });
+}
 
 const PAGE = readFileSync(new URL('../public/index.html', import.meta.url)); // una sola página, cargada una vez
 
@@ -133,7 +149,7 @@ export function routeReq(method, pathname, p, { readOnly = false, recipes = null
         return one(ops.call(pkg, method, p.get('args') || '[]',
           { on: p.get('on') || undefined, onNew: p.get('onNew') === '1', onMain: p.get('onMain') === '1', timeout: p.get('timeout') || undefined }));
       }
-      if (r[0] === 'launch') return one(ops.launch(pkg, { trace: p.get('trace') === '1', main: p.get('main') === '1', nativeTls: p.get('nativeTls') === '1' }));
+      if (r[0] === 'launch') return one(ops.launch(pkg, { trace: p.get('trace') === '1', main: p.get('main') === '1', nativeTls: p.get('nativeTls') === '1', late: p.get('late') === '1' }));
       const pid = p.get('pid'); if (!pid) return { status: 400, error: 'falta pid' };
       return one(ops.reconnect(pkg, Number(pid)));
     }
@@ -204,7 +220,14 @@ export function trusted(method, headers, port) {
   return method === 'GET' || headers['x-inspector'] === '1';
 }
 
-export function startWeb({ serial, getSerial = async () => serial, readOnly = false, verify = true, recipes = null, port = 0, host = '127.0.0.1' } = {}) {
+export function startWeb({ serial, device = { serial }, getSerial = async () => device.serial, readOnly = false, verify = true, recipes = null, port = 0, host = '127.0.0.1' } = {}) {
+  const tools = new Map(webTools(readOnly).map((t) => [t.name, t]));
+  let catalog = null; // JSON Schema de cada herramienta: se arma una vez, a la primera petición
+  // ctx como el del MCP: device es el mismo objeto (inspector_device use cambia el dispositivo del panel y, dentro del MCP, el de la sesión)
+  const ctx = {
+    device, getSerial, readOnly, verify, recipes,
+    ask: async (r) => { const s = r.serial ?? await getSerial(); if (verify) await verifyPeer(s); return query(r.line, { serial: s, timeoutMs: r.timeoutMs, body: r.body }); },
+  };
   const server = http.createServer(async (rq, rs) => {
     try {
       if (!trusted(rq.method, rq.headers, server.address().port)) return json(rs, 403, { error: 'origen no permitido' });
@@ -212,6 +235,19 @@ export function startWeb({ serial, getSerial = async () => serial, readOnly = fa
       if (rq.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) {
         rs.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': PAGE.length, 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" });
         return rs.end(PAGE);
+      }
+      if (rq.method === 'GET' && u.pathname === '/api/tools') {
+        catalog ??= [...tools.values()].map((t) => ({ name: t.name, title: t.title, description: t.description, act: !t.annotations?.readOnlyHint,
+          schema: z.toJSONSchema(z.object(t.inputSchema), { unrepresentable: 'any' }) }));
+        return json(rs, 200, { tools: catalog });
+      }
+      if (rq.method === 'POST' && u.pathname.startsWith('/api/tool/')) {
+        const t = tools.get(u.pathname.slice('/api/tool/'.length));
+        if (!t) return json(rs, 404, { error: 'herramienta desconocida' });
+        let args; try { args = JSON.parse((await readBody(rq)) || '{}'); } catch (e) { return json(rs, 400, { error: e instanceof InspectorError ? e.message : 'el cuerpo no es JSON' }); }
+        const v = z.object(t.inputSchema).safeParse(args);
+        if (!v.success) return json(rs, 400, { error: z.prettifyError(v.error) });
+        return json(rs, 200, (await t.run(v.data, ctx)) ?? {});
       }
       const serial = await getSerial(); // el MCP puede cambiar de dispositivo entre peticiones (la página no lo necesita)
       if (rq.method === 'GET' && u.pathname === '/api/shot') { // PNG binario de una instantánea (no es JSON)

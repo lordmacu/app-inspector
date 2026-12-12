@@ -45,8 +45,10 @@ std::string annType(const std::string& text);
 bool annMatches(const std::string& text, const std::string& filter);
 // true si sig es una clase (L...;) cuyo nombre con puntos contiene q (subcadena, sensible a mayúsculas). MODE_NAME.
 bool nameMatches(const std::string& sig, const std::string& q);
-// true si el nombre con puntos de sig empieza por un prefijo de framework o librería grande (androidx., com.google., kotlin., anet.…): se excluye del barrido por nombre.
-bool libExcluded(const std::string& sig);
+// true si el nombre con puntos [d] empieza por un prefijo de framework o librería grande (androidx., com.google., kotlin., org., anet.…).
+bool libPrefixed(const std::string& d);
+// true si la clase sig cae bajo libPrefixed y NO es de [ownPkg] (el paquete de la app): se excluye del barrido por nombre.
+bool libExcluded(const std::string& sig, const std::string& ownPkg = "");
 // Recorta a max bytes sin partir un carácter UTF-8.
 std::string clipText(const std::string& s, size_t max = 256);
 // "" (clase) | "nombre(sig)" (método; sig = descriptor completo) | "nombre:tipo" (campo) | "nombre(sig)#i" (parámetro i).

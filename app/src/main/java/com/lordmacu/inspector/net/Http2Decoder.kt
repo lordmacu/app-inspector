@@ -59,6 +59,10 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
             if (truncated && !broken) {
                 if (fillCut(d, missing)) pump(d, outgoing, ts, out) else broken = true // hueco: sin sincronía de frames ni de HPACK
             }
+            // Sobre el tope: primero se sueltan los cuerpos más grandes de los streams abiertos (quedan truncados), y el
+            // decodificador sigue: varias descargas grandes en paralelo por una sola conexión h2 no deben pasarla a RAW para
+            // siempre. Solo rompe si lo que queda (DATA huérfanos, CONTINUATION) sigue sin caber: eso no se puede soltar.
+            if (!broken && buffered() > MAX_BUFFERED) shedBodies()
             if (!broken && buffered() > MAX_BUFFERED) broken = true
         } catch (e: HpackException) {
             broken = true
@@ -70,6 +74,11 @@ internal class Http2Decoder(private val connId: Long, private val tls: Boolean) 
             for (dd in dirs) dd.contBlock = null
         }
         return out
+    }
+
+    private fun shedBodies() {
+        val bodies = streams.values.flatMap { listOf(it.reqBody, it.respBody) }.filter { it.size > 0 }.sortedByDescending { it.size }
+        for (b in bodies) { if (buffered() <= MAX_BUFFERED) return; b.shed() }
     }
 
     private fun buffered(): Long {

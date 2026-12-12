@@ -62,6 +62,7 @@ function plan(cmd, a, rawRest) {
     case 'find-value': need(2, '<pkg> "<texto>" [--where all|trace|heap|captures|state] [--after <heap.scannedTo>] [--session <id|live>]'); return ops.findValue(pkg, rest[0], a.o.where, { heapAfter: a.o.after, session: a.o.session });
     case 'prefs': need(1, '<pkg> [<nombre>]'); return ops.prefs(pkg, rest[0]);
     case 'read-file': need(2, '<pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]'); return ops.readFile(pkg, rest[0], { offset: a.o.offset, len: a.o.len, enc: a.o.enc });
+    case 'sqlite': need(3, '<pkg> <db> <query SQL> [--max n]'); return ops.sqlite(pkg, rest[0], rest[1], a.o.max);
     case 'read':
       need(2, '<pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64] [--out archivo]');
       // Con --out el volcado es multipaso (lo arma main con readToFile); aquí solo validamos el handle.

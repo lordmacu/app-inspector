@@ -50,6 +50,30 @@ class Round2Test {
         assertTrue(raw.any { it == bad.toList() })
     }
 
+    @Test fun `HTTP2 varias descargas grandes en paralelo no pasan la conexion a crudo`() {
+        // 5 streams con ~7 MB de respuesta abierta cada uno (35 MB > tope de 32 MB del decodificador) y luego un pedido normal.
+        val a = ConnectionAssembler()
+        a.feed(ch(true, PRE))
+        val ids = listOf(1, 3, 5, 7, 9)
+        for (id in ids) a.feed(ch(true, h2Frame(1, 5, id, hpackLiterals(listOf(":method" to "GET", ":path" to "/big$id", ":authority" to "h")))))
+        for (id in ids) a.feed(ch(false, h2Frame(1, 4, id, hpackLiterals(listOf(":status" to "200")))))
+        var raw = 0
+        repeat(7) { for (id in ids) raw += a.feed(ch(false, h2Frame(0, 0, id, ByteArray(1 shl 20)))).filterIsInstance<RawChunk>().size }
+        assertEquals("el tope suelta cuerpos, no rompe el decodificador", 0, raw)
+        // pedido posterior en la MISMA conexión: antes del fix salía solo como frames crudos (sin HttpExchange)
+        a.feed(ch(true, h2Frame(1, 5, 11, hpackLiterals(listOf(":method" to "GET", ":path" to "/after", ":authority" to "h")))))
+        a.feed(ch(false, h2Frame(1, 4, 11, hpackLiterals(listOf(":status" to "201")))))
+        val out = a.feed(ch(false, h2Frame(0, 1, 11, "ok".toByteArray())))
+        val ex = out.filterIsInstance<HttpExchange>().single { it.url.endsWith("/after") }
+        assertEquals(201, ex.status)
+        // los grandes cierran todos (ninguno se pierde); solo se soltaron los necesarios para volver bajo el tope
+        val big = ids.flatMap { id -> a.feed(ch(false, h2Frame(0, 1, id, ByteArray(0)))).filterIsInstance<HttpExchange>() }
+        assertEquals(ids.size, big.size)
+        assertTrue("alguno quedó truncado al soltarlo", big.any { it.truncated })
+        assertTrue("no se soltó de más", big.any { !it.truncated && it.respBody.size == 7 shl 20 })
+        assertTrue("lo retenido quedó bajo el tope", big.sumOf { it.respBody.size.toLong() } <= 32L shl 20)
+    }
+
     @Test fun `HTTP2 CONTINUATION por encima del tope sale como crudo`() {
         val a = ConnectionAssembler()
         a.feed(ch(true, PRE))

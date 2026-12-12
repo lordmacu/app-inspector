@@ -170,4 +170,74 @@ object DataDirReader {
         "base64" -> java.util.Base64.getEncoder().encodeToString(b)
         else -> String(b, Charsets.UTF_8)
     }
+
+    private const val SQL_CELL_CAP = 2000
+    private const val SQL_DB_CAP = 256L * 1024 * 1024
+
+    /**
+     * Corre [sql] de SOLO LECTURA sobre la BD [rel] del data dir con el SQLite de Android (el daemon tiene framework por app_process).
+     * NO abre la BD del app en sitio: copia la BD y su `-wal` por [open] (la misma vía sin symlinks/TOCTOU que [readFile]) a un
+     * archivo privado en [tmpDir] y consulta la copia; así no crea `-shm`/`-wal` en el data dir del app y ve también lo aún no
+     * checkpointeado. La copia se abre RW solo para que SQLite aplique el `-wal`; `query_only` impide que [sql] escriba.
+     * Copia best-effort: con el app escribiendo a la vez, un `-wal` a medio escribir se descarta por checksum.
+     * Devuelve JSON {columns, rows (máx. [maxRows]), rowCount, truncated}; texto largo recortado y BLOB como {blob,hex}.
+     * Lanza IllegalArgumentException (ruta / tamaño) o una SQLiteException (SQL inválido o escritura), que el llamador traduce a `err`.
+     */
+    fun sqliteQuery(dataDir: File, pkg: String, rel: String, sql: String, maxRows: Int, tmpDir: File,
+                    // solo tests: Robolectric en Windows no tiene /proc/self/fd para [open] (cubierto en DataDirReaderTest)
+                    copier: (String, File) -> Unit = { r, dst -> copyOut(dataDir, pkg, r, dst) }): String {
+        tmpDir.mkdirs()
+        val copy = File.createTempFile("sq-", ".db", tmpDir).also { ownerOnly(it) }
+        try {
+            copier(rel, copy)
+            runCatching { File(copy.path + "-wal").also { ownerOnly(it) }.let { copier("$rel-wal", it) } }  // sin -wal: BD en rollback o ya checkpointeada
+            val db = android.database.sqlite.SQLiteDatabase.openDatabase(copy.path, null,
+                // NO_LOCALIZED_COLLATORS: en RW Android crearía android_metadata y ensuciaría sqlite_master de la copia
+                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE or android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+            try {
+                db.execSQL("PRAGMA query_only=1")
+                return runQuery(db, sql, maxRows)
+            } finally { db.close() }
+        } finally { for (s in listOf("", "-wal", "-shm", "-journal")) File(copy.path + s).delete() }
+    }
+
+    /** Copia [rel] a [dst] por [open] (validado sobre el FD), en trozos de 1 MiB; tope [SQL_DB_CAP]. */
+    private fun copyOut(dataDir: File, pkg: String, rel: String, dst: File) = open(dataDir, pkg, rel).use { o ->
+        require(o.total <= SQL_DB_CAP) { "BD demasiado grande (${o.total} B > ${SQL_DB_CAP} B)" }
+        java.io.FileOutputStream(dst).use { out ->
+            var off = 0L
+            while (off < o.total) { val b = o.pread(off, 1 shl 20); if (b.isEmpty()) break; out.write(b); off += b.size }
+        }
+    }
+
+    /** La copia contiene datos privados del app: solo el dueño (root) la lee, aunque [tmpDir] sea world-readable. */
+    private fun ownerOnly(f: File) {
+        if (!f.exists()) f.createNewFile()
+        f.setReadable(false, false); f.setWritable(false, false); f.setReadable(true, true); f.setWritable(true, true)
+    }
+
+    private fun runQuery(db: android.database.sqlite.SQLiteDatabase, sql: String, maxRows: Int): String =
+        db.rawQuery(sql, null).use { c ->
+            val cols = c.columnNames
+            val sb = StringBuilder(256).append("{\"columns\":[")
+            cols.forEachIndexed { i, name -> if (i > 0) sb.append(','); sb.append(Json.quote(name)) }
+            sb.append("],\"rows\":[")
+            var n = 0; var truncated = false
+            while (c.moveToNext()) {
+                if (n >= maxRows) { truncated = true; break }
+                if (n > 0) sb.append(',')
+                sb.append('[')
+                for (i in cols.indices) { if (i > 0) sb.append(','); sb.append(cell(c, i)) }
+                sb.append(']'); n++
+            }
+            sb.append("],\"rowCount\":").append(n).append(",\"truncated\":").append(truncated).append('}').toString()
+        }
+
+    private fun cell(c: android.database.Cursor, i: Int): String = when (c.getType(i)) {
+        android.database.Cursor.FIELD_TYPE_NULL -> "null"
+        android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(i).toString()
+        android.database.Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i).let { if (it.isFinite()) it.toString() else "null" }
+        android.database.Cursor.FIELD_TYPE_BLOB -> c.getBlob(i).let { b -> "{\"blob\":${b.size},\"hex\":" + Json.quote(b.take(16).joinToString("") { "%02x".format(it) } + if (b.size > 16) "…" else "") + "}" }
+        else -> c.getString(i).let { s -> Json.quote(if (s.length > SQL_CELL_CAP) s.take(SQL_CELL_CAP) + "…" else s) }
+    }
 }

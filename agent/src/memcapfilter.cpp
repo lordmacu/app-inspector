@@ -25,6 +25,14 @@ size_t firstNonSpace(const char* p, size_t n) {
   return i;
 }
 
+// true si `s` aparece en los primeros `cap` bytes de `p`.
+bool has(const char* p, size_t cap, const char* s) {
+  size_t l = std::strlen(s);
+  for (size_t i = 0; i + l <= cap; i++)
+    if (std::memcmp(p + i, s, l) == 0) return true;
+  return false;
+}
+
 }  // namespace
 
 // Ventana de inspeccion: el inicio (linea de peticion/estado HTTP, o apertura de un JSON) cabe de sobra en 512 bytes.
@@ -48,6 +56,20 @@ bool looksLikeHttp(const char* p, size_t n) {
   return false;
 }
 
+bool looksLikeP2P(const char* p, size_t n) {
+  if (!p || n < 8) return false;
+  size_t cap = n < 512 ? n : 512;
+  // Marcas del transporte P2P y de la reproduccion (media/stream): especificas, no casan un request del portal.
+  //  - P2P: peer_id/center_ip/topic:file, host *.peer.
+  //  - media/stream: play_url/mem:// (proxy local), media_prepared, y los content-type de segmento/playlist.
+  static const char* const kMarks[] = {
+      "\"peer_id\"", "\"center_ip\"", "\"topic\":\"file\"", ".peer",
+      "\"play_url\"", "mem://", "media_prepared", "video/MP2T", "mpegurl"};
+  for (const char* m : kMarks)
+    if (has(p, cap, m)) return true;
+  return false;
+}
+
 bool httpOutgoing(const char* p, size_t n) {
   // Respuesta = entrante; peticion y, a falta de linea de estado, un JSON suelto = saliente (heuristica).
   for (size_t i = 0; i + 9 <= (n < 64 ? n : 64); i++)
@@ -56,6 +78,15 @@ bool httpOutgoing(const char* p, size_t n) {
       size_t j = i + 9;
       return !(j < n && p[j] >= '0' && p[j] <= '9');
     }
+  // Response-envelope del portal (HTTP/2): el claro es un JSON con status+headers DENTRO -> es una respuesta (entrante),
+  // aunque no tenga linea de estado HTTP/1. Sin esto, un JSON suelto se marcaria como saliente por defecto.
+  // Sus claves van en orden alfabetico (body, data, err, headers, session, status): empieza por {"body": y ese cuerpo
+  // mide KB en las vistas reales, asi que status/headers caen fuera de la ventana -> se reconoce por el prefijo. Igual el
+  // cuerpo suelto ya descifrado ({"returnCode":...}). El request-envelope empieza por {"apkVersion": (saliente).
+  size_t s = firstNonSpace(p, n);
+  if (matchAt(p, n, s, "{\"body\":") || matchAt(p, n, s, "{\"returnCode\":")) return false;
+  size_t cap = n < 512 ? n : 512;
+  if (has(p, cap, "\"status\":\"") && has(p, cap, "\"headers\":\"")) return false;
   return true;
 }
 

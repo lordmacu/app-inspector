@@ -89,7 +89,11 @@
     <select id="sess"></select>
     <span id="meta" class="muted"></span>
     <span id="perms" class="muted"></span>
-    <button id="relaunch" title="relanza la app con TLS nativo">relanzar</button>
+    <label class="muted" title="arranca con la traza activada"><input type="checkbox" id="rlTrace" checked> traza</label>
+    <label class="muted" title="captura TLS nativo/BoringSSL"><input type="checkbox" id="rlTls" checked> TLS nativo</label>
+    <label class="muted" title="incluye el hilo principal (UI) en la traza"><input type="checkbox" id="rlMain"> hilo main</label>
+    <label class="muted" title="adjunta a la app ya abierta sin relanzarla (anti-tamper / packer)"><input type="checkbox" id="rlLate"> late</label>
+    <button id="relaunch" title="relanza la app con las opciones marcadas">relanzar</button>
     <button id="reconnect" title="reconecta al pid actual sin relanzar">reconectar</button>
     <span id="msg" class="err"></span>
   </div>
@@ -99,7 +103,7 @@
 <div id="modal" class="modal hidden"><div class="modalbox"><button id="modalx" class="modalx" title="cerrar (Esc)">✕</button><div id="modalbody"></div></div></div>
 
 <script>
-const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Excepciones', 'Pantalla', 'Vistas', 'Heap', 'Consola', 'Reglas', 'Estado'];
+const TABS = ['Resumen', 'Red', 'Traza', 'Eventos', 'Excepciones', 'Pantalla', 'Vistas', 'Heap', 'Consola', 'Reglas', 'Estado', 'Herramientas'];
 const S = { pkg: '', sess: 'live', tab: 'Resumen', apps: [], device: { foreground: '', alive: {} }, _appsKey: '', net: [], netSel: null, netDetail: null, netFilter: '', netClear: 0, netDomain: '', _domKey: '', netValTerm: '', netValIds: null, netValChecked: new Set(), detailCache: {}, netType: '', netGroup: false, netRespOnly: false, netSort: { key: 'id', dir: 'desc' }, netSeen: {}, netKnown: new Set(), netPolled: false,
   trace: [], traceSeq: 0, events: [], eventSeq: 0, eventCat: '', eventFilter: '', exc: [], excFilter: '', heap: null, object: null, readOnly: false, busy: false, stOpen: {}, stHist: {}, stOwn: {}, stGen: 0, stFilter: '', stHl: '', stSearch: null };
 
@@ -141,6 +145,13 @@ async function postAct(path, params) { // POST con la cabecera anti-CSRF; lanza 
   return d;
 }
 
+async function tool(name, args = {}) { // misma herramienta que el MCP (validación zod incluida), por POST JSON
+  const r = await fetch(`/api/tool/${name}`, { method: 'POST', headers: { 'x-inspector': '1', 'content-type': 'application/json' }, body: JSON.stringify({ pkg: S.pkg, ...args }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+
 // ---- barra superior ----
 // el MCP puede cambiar de dispositivo (inspector_device use): la sesión, el cursor de traza y las cachés eran del viejo
 function syncSerial(serial) {
@@ -174,7 +185,18 @@ async function pollTop() {
     }
     const a = S.apps.find((x) => x.pkg === S.pkg) || {};
     document.getElementById('meta').textContent = a.pkg ? `pid ${a.pid ?? '—'} · v${a.versionName ?? '?'} · ${liveOf(a) ? 'viva' : 'detenida (proceso muerto)'}${a.pkg === S.device.foreground ? ' · primer plano' : ''}` : '';
-    document.getElementById('perms').textContent = a.pkg ? `intervenir ${a.intervene ? '✓' : '✗'} · llamar ${a.allowCall ? '✓' : '✗'}` : '';
+    const pk = `${a.pkg}:${a.intervene ? 1 : 0}:${a.allowCall ? 1 : 0}:${S.readOnly ? 1 : 0}`;
+    if (pk !== S._permKey) { // interruptores: solo se repintan si cambió algo (no pisa un clic en curso)
+      S._permKey = pk;
+      // on undefined = el Inspector instalado no informa ese estado (versión vieja): se muestra "?" y el clic lo enciende
+      const sw = (perm, on, label) => `<button class="chip${on ? ' on' : ''}" data-perm="${perm}" data-on="${on ? 1 : 0}"${S.readOnly ? ' disabled' : ''} title="${on ? 'apagar' : 'encender'} «${label}»">${label} ${on === undefined ? '?' : on ? '✓' : '✗'}</button>`;
+      const pe = document.getElementById('perms');
+      pe.innerHTML = a.pkg ? sw('intervene', a.intervene, 'intervenir') + sw('call', a.allowCall, 'llamar') : '';
+      pe.querySelectorAll('button').forEach((b) => b.onclick = async () => {
+        try { const r = await tool('inspector_permission', { permission: b.dataset.perm, on: b.dataset.on !== '1' }); setMsg(r && r.relaunch ? 'permiso cambiado: relanza la app para aplicarlo' : ''); S._permKey = ''; pollTop(); }
+        catch (e) { setMsg(e.message); }
+      });
+    }
   } catch (e) {
     document.getElementById('dot').classList.remove('ok');
     document.getElementById('conn').textContent = 'sin conexión';
@@ -241,7 +263,60 @@ function diffHtml(diff) {
   return diff.map((d) => `<span class="muted">+0x${esc(Number(d.off).toString(16))}</span> ${esc(d.old)} → <b>${esc(d.new)}</b>`).join(' · ');
 }
 
+// Campo de formulario desde el JSON Schema de una propiedad: enum → select, boolean → sí/no/—, número → number, resto → texto; array/objeto → JSON
+function fieldHtml(name, sc, req) {
+  const id = `tf_${name}`, d = sc.description ? ` title="${esc(sc.description)}"` : '';
+  const lab = `<label for="${id}"${d}>${esc(name)}${req ? ' *' : ''}</label>`;
+  if (sc.enum) return `${lab}<select id="${id}" data-k="enum"><option value=""></option>${sc.enum.map((v) => `<option>${esc(v)}</option>`).join('')}</select>`;
+  if (sc.type === 'boolean') return `${lab}<select id="${id}" data-k="bool"><option value=""></option><option value="1">sí</option><option value="0">no</option></select>`;
+  if (sc.type === 'integer' || sc.type === 'number') return `${lab}<input id="${id}" data-k="num" type="number" size="8"${sc.minimum != null ? ` min="${sc.minimum}"` : ''}${sc.maximum != null ? ` max="${sc.maximum}"` : ''}>`;
+  if (sc.type === 'array' || sc.type === 'object') return `${lab}<textarea id="${id}" data-k="json" rows="3" cols="40" placeholder="JSON"></textarea>`;
+  return `${lab}<input id="${id}" data-k="str" size="32"${sc.description ? ` placeholder="${esc(sc.description.slice(0, 60))}"` : ''}>`;
+}
+// Lee los valores del formulario: vacío = no se manda (zod aplica sus valores por defecto)
+function formArgs(props) {
+  const out = {};
+  for (const name of Object.keys(props)) {
+    const el = document.getElementById(`tf_${name}`); if (!el) continue;
+    const v = el.value.trim(); if (v === '') continue;
+    const k = el.dataset.k;
+    out[name] = k === 'bool' ? v === '1' : k === 'num' ? Number(v) : k === 'json' ? JSON.parse(v) : v;
+  }
+  return out;
+}
+
 const RENDER = {
+  async Herramientas(fresh) {
+    if (!fresh) return; // interactivo: no se repinta en el poll
+    S.toolCat ??= (await api('/api/tools')).tools;
+    const cat = S.toolCat;
+    view.innerHTML = `<div class="controls">
+        <select id="tsel">${cat.map((t) => `<option value="${esc(t.name)}">${esc(t.name.replace(/^inspector_/, ''))} — ${esc(t.title || '')}${t.act ? ' ⚡' : ''}</option>`).join('')}</select>
+        <span class="muted">⚡ = cambia algo o necesita permiso · la app (pkg) es la elegida arriba</span></div>
+      <div class="card"><div id="tdesc" class="hint" style="white-space:pre-wrap;max-height:9em;overflow:auto"></div><div id="tform" class="cards"></div>
+        <button id="trun">ejecutar</button> <button id="tcopy">copiar resultado</button></div>
+      <pre id="tout" class="muted">—</pre>`;
+    const sel = document.getElementById('tsel');
+    if (S.toolSel && cat.some((t) => t.name === S.toolSel)) sel.value = S.toolSel;
+    let cur;
+    const show = () => {
+      cur = cat.find((t) => t.name === sel.value); S.toolSel = cur.name;
+      const props = { ...(cur.schema.properties || {}) }; delete props.pkg; // pkg sale del desplegable de arriba
+      const req = new Set(cur.schema.required || []);
+      document.getElementById('tdesc').textContent = cur.description || '';
+      document.getElementById('tform').innerHTML = Object.entries(props).map(([n, sc]) => `<div class="field">${fieldHtml(n, sc, req.has(n))}</div>`).join('') || '<span class="muted">sin parámetros</span>';
+    };
+    sel.onchange = show; show();
+    document.getElementById('trun').onclick = async () => {
+      const o = document.getElementById('tout'); o.className = 'muted'; o.textContent = '⏳…';
+      const props = { ...(cur.schema.properties || {}) }; delete props.pkg;
+      let args; try { args = formArgs(props); } catch (e) { o.className = 'err'; o.textContent = `JSON no válido: ${e.message}`; return; }
+      if (cur.act && /launch|reconnect|undo_all|permission|call$/.test(cur.name) && !confirm(`¿Ejecutar ${cur.name} en ${S.pkg}?`)) { o.textContent = '—'; return; }
+      try { o.textContent = JSON.stringify(await tool(cur.name, args), null, 2); o.className = ''; } // zod ignora pkg si la herramienta no lo usa
+      catch (e) { o.className = 'err'; o.textContent = e.message; }
+    };
+    document.getElementById('tcopy').onclick = (e) => copyText(document.getElementById('tout').textContent, e.target);
+  },
   async Consola(fresh) {
     if (!fresh) return; // interactivo: se construye una vez; los botones mandan
     const ro = S.readOnly;
@@ -396,6 +471,7 @@ const RENDER = {
         <button id="nvalb">buscar</button>
         <button id="nexp">exportar</button>
         <button id="nclr" title="oculta lo actual; sigue mostrando lo nuevo">limpiar</button>
+        <button id="ncr" title="URLs cuya petición se retiene completa (no se pierde del anillo)">reglas de captura</button>
         <label class="muted"><input type="checkbox" id="ngrp"${S.netGroup ? ' checked' : ''}> agrupar por dominio</label>
         <label class="muted" title="muchas respuestas h2 no se capturan en el dispositivo"><input type="checkbox" id="nresp"${S.netRespOnly ? ' checked' : ''}> solo con respuesta</label>
         <span id="ncount" class="muted"></span>
@@ -418,6 +494,7 @@ const RENDER = {
     if (fresh) {
       document.getElementById('nfil').oninput = (e) => { S.netFilter = e.target.value.trim(); paintNet(); };
       document.getElementById('ndom').onchange = (e) => { S.netDomain = e.target.value; paintNet(); };
+      document.getElementById('ncr').onclick = captureRules;
       document.getElementById('nclr').onclick = () => { S.netClear = S.net.reduce((m, r) => Math.max(m, r.id || 0), S.netClear); paintNet(); };
       document.getElementById('nexp').onclick = exportNet;
       document.getElementById('ngrp').onchange = (e) => { S.netGroup = e.target.checked; paintNet(); };
@@ -591,6 +668,7 @@ const RENDER = {
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
           <b>${esc(d.method || '')}</b> <span class="${sc}">${esc(d.status ?? '')}</span>
           <button id="copyAll">copiar JSON</button><button id="copyCurl">cURL</button><button id="copyNode">Node</button>
+          <button id="pinReq"${S.readOnly ? ' disabled' : ''} title="retiene esta petición para que no salga del anillo">fijar</button><button id="unpinReq"${S.readOnly ? ' disabled' : ''}>soltar</button>
         </div>
         <div class="controls" id="dsub">
           <button class="chip on" data-p="h">Cabeceras</button>
@@ -633,6 +711,25 @@ const RENDER = {
       });
       const cp = (id, body) => { const el = document.getElementById(id); if (el) el.onclick = () => copyText(body || '', el); };
       cp('cpQ', d.request && d.request.body); cp('cpR', d.response && d.response.body); cp('cpD', d.decoded);
+      const id = S.netSel;
+      const pin = (btnId, off) => { const b = document.getElementById(btnId); if (b && !S.readOnly) b.onclick = async () => {
+        try { await postAct('/api/netpin', { id: String(id), session: S.sess, ...(off ? { off: '1' } : {}) }); b.textContent = off ? '✓ soltada' : '✓ fijada'; } catch (e) { b.textContent = e.message; }
+      }; };
+      pin('pinReq', false); pin('unpinReq', true);
+    }
+    async function captureRules() {
+      openModal('<div class="muted"><span class="spin"></span> cargando reglas…</div>');
+      let j; try { j = await api(`/api/capturerule?${q()}`); } catch (e) { j = { error: e.message }; }
+      if (!modalOpen()) return;
+      const ro = S.readOnly;
+      openModal(`<h3 style="margin-top:0">Reglas de captura (URL)</h3>
+        <div class="hint">Las peticiones cuya URL contiene el patrón se guardan completas aunque el anillo de red rote.</div>
+        <div class="controls"><input id="crp" placeholder="patrón de URL" size="30"><button id="cra"${ro ? ' disabled' : ''}>añadir</button><button id="crc"${ro ? ' disabled' : ''}>borrar todas</button></div>
+        <pre>${esc(JSON.stringify(j, null, 2))}</pre>`);
+      if (ro) return;
+      const act = async (body) => { try { await postAct('/api/capturerule', body); captureRules(); } catch (e) { setMsg(e.message); } };
+      document.getElementById('cra').onclick = () => { const v = document.getElementById('crp').value.trim(); if (v) act({ action: 'add', pattern: v }); };
+      document.getElementById('crc').onclick = () => { if (confirm('¿Borrar todas las reglas de captura?')) act({ action: 'clear' }); };
     }
   },
 
@@ -705,13 +802,38 @@ const RENDER = {
         <input id="uif" placeholder="filtrar clase / id / texto" size="26">
         <label><input type="checkbox" id="uivis"> solo visibles</label>
         <span class="muted">${nodes.length} nodos${j.truncated ? ' · recortado' : ''}${hasShot ? '' : ' · sin captura'}</span></div>
+      <div class="controls" id="uiact">
+        <span class="muted" id="uisel">elige un nodo</span>
+        <button data-a="tap">tocar</button><button data-a="long">pulsación larga</button>
+        <select id="uidir"><option value="up">dedo ↑ (bajar lista)</option><option value="down">dedo ↓</option><option value="left">dedo ←</option><option value="right">dedo →</option></select><button data-a="swipe">deslizar</button>
+        <input id="uitxt" placeholder="texto (campo elegido o con foco)" size="24"><button data-a="text">escribir</button>
+        <span class="muted">teclas</span>${['back', 'home', 'recents', 'enter'].map((k) => `<button data-k="${k}">${k}</button>`).join('')}
+        <span id="uiout" class="muted"></span></div>
       <div class="split" style="grid-template-columns:${w + 4}px 1fr">
         <div>${shot}</div>
         <div class="scroll" style="max-height:76vh"><table><tr><th>clase</th><th>id</th><th>texto</th></tr>${rows || '<tr><td colspan=3 class=muted>sin nodos</td></tr>'}</table></div>
       </div>`;
     document.getElementById('uiref').onclick = () => { S.rendered = null; pollTab(); };
     const byId = (p, i) => document.getElementById(p + i);
+    let selNode = null;
+    // viewId si lo tiene (estable); si no, el id del árbol (puede cambiar si la pantalla cambió: se refresca tras actuar)
+    const target = (n) => (n.viewId ? { view: n.viewId } : { id: n.id ?? nodes.indexOf(n) });
+    const acted = async (p) => {
+      const o = document.getElementById('uiout'); o.textContent = '⏳'; o.className = 'muted';
+      try { const r = await p; o.textContent = `ok ${JSON.stringify(r).slice(0, 160)}`; setTimeout(() => { if (S.tab === 'Vistas') { S.rendered = null; pollTab(); } }, 900); }
+      catch (e) { o.textContent = e.message; o.className = 'err'; }
+    };
+    document.querySelectorAll('#uiact button').forEach((b) => b.onclick = () => {
+      if (b.dataset.k) return acted(tool('inspector_input', { key: b.dataset.k }));
+      const txt = document.getElementById('uitxt').value;
+      if (b.dataset.a === 'text') { if (!txt) return; return acted(tool('inspector_input', { text: txt, ...(selNode && selNode.viewId ? { view: selNode.viewId } : {}) })); }
+      if (!selNode) { document.getElementById('uiout').textContent = 'elige un nodo primero'; return; }
+      if (b.dataset.a === 'swipe') return acted(tool('inspector_swipe', { ...target(selNode), dir: document.getElementById('uidir').value }));
+      return acted(tool('inspector_tap', { ...target(selNode), ...(b.dataset.a === 'long' ? { longPress: true } : {}) }));
+    });
     const select = (i) => {
+      selNode = nodes[i];
+      document.getElementById('uisel').textContent = `${(selNode.cls || '').replace(/^.*\./, '')} ${selNode.viewId || '#' + (selNode.id ?? i)}`;
       view.querySelectorAll('.boxes .sel, tr.node.sel').forEach((e) => e.classList.remove('sel'));
       byId('r', i)?.classList.add('sel'); byId('b', i)?.classList.add('sel'); byId('r', i)?.scrollIntoView({ block: 'nearest' });
     };
@@ -1045,12 +1167,15 @@ const RENDER = {
 document.getElementById('pkg').onchange = (e) => { S.pkg = e.target.value; S.sess = 'live'; resetStreams(); loadSessions(); view.innerHTML = ''; pollTab(); };
 document.getElementById('sess').onchange = (e) => { S.sess = e.target.value; resetStreams(); view.innerHTML = ''; pollTab(); };
 // modo solo lectura: deshabilita relanzar/reconectar/llamar (el servidor igual los rechaza con 403)
-api('/api/config').then((c) => { S.readOnly = !!c.readOnly; if (S.readOnly) { document.getElementById('relaunch').disabled = document.getElementById('reconnect').disabled = true; } }).catch(() => {});
+api('/api/config').then((c) => { S.readOnly = !!c.readOnly; if (S.readOnly) { document.getElementById('relaunch').disabled = document.getElementById('reconnect').disabled = true; S._permKey = ''; } }).catch(() => {});
 document.getElementById('relaunch').onclick = async () => {
   if (S.readOnly || !S.pkg) return;
-  if (!confirm(`¿Relanzar ${S.pkg} con TLS nativo? Se cierra y se abre de nuevo.`)) return;
-  setMsg('relanzando…');
-  try { await postAct('/api/launch', { nativeTls: '1' }); setMsg('relanzada'); resetStreams(); view.innerHTML = ''; S.rendered = null; } catch (e) { setMsg(e.message); }
+  const ck = (id) => document.getElementById(id).checked;
+  const opts = { trace: ck('rlTrace'), nativeTls: ck('rlTls'), main: ck('rlMain'), late: ck('rlLate') };
+  const desc = Object.entries(opts).filter(([, on]) => on).map(([k]) => k).join(', ') || 'sin opciones';
+  if (!confirm(opts.late ? `¿Adjuntar a ${S.pkg} ya abierta (${desc})? No la relanza.` : `¿Relanzar ${S.pkg} (${desc})? Se cierra y se abre de nuevo.`)) return;
+  setMsg(opts.late ? 'adjuntando…' : 'relanzando…');
+  try { await postAct('/api/launch', Object.fromEntries(Object.entries(opts).filter(([, on]) => on).map(([k]) => [k, '1']))); setMsg(opts.late ? 'adjuntada' : 'relanzada'); resetStreams(); view.innerHTML = ''; S.rendered = null; } catch (e) { setMsg(e.message); }
 };
 document.getElementById('reconnect').onclick = async () => {
   if (S.readOnly || !S.pkg) return;

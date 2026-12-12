@@ -1,10 +1,10 @@
 # App Inspector
 
-Inspector de apps Android: te deja ver por dentro una app (aunque sea release y esté ofuscada con R8) mientras corre: qué métodos se ejecutan y con qué datos, qué viaja por la red, qué pantalla está activa, qué hay en el heap, y, si lo permites, cambiar valores, parar hilos y servir respuestas de red falsas. Sin Frida y sin tocar ni re-firmar el APK objetivo. Requiere un dispositivo o emulador **con root**.
+Herramienta de análisis dinámico de apps Android: observa el comportamiento en tiempo de ejecución (métodos, datos, red, pantalla, heap, memoria nativa) sin modificar ni re-firmar el APK. Pensada para desarrolladores que depuran su propia app en producción e investigadores que documentan protocolos de red. Con permiso explícito, también permite intervenir (cambiar valores, puntos de parada, reglas de red). No requiere decompilar la app ni conocer su código fuente. Requiere un dispositivo o emulador **con root**.
 
 ## Piezas
 
-- **Agente C++ JVMTI** (`libinspector.so`): se carga en la app objetivo al arrancar (vía `wrap.<pkg>`, o inyección sigilosa en teléfonos físicos con Magisk) y expone un socket abstracto `@inspector.<pid>`.
+- **Agente C++ JVMTI** (`libinspector.so`): se carga en la app objetivo al arrancar (vía `wrap.<pkg>`, o late-attach en teléfonos físicos con Magisk — el agente se adjunta al proceso ya vivo, sin reiniciar la app) y expone un socket abstracto `@inspector.<pid>`.
 - **Daemon root `inspectord`**: no es un binario aparte, es la clase `InspectorDaemon` ejecutada con `app_process` desde el APK. Lanza/detiene apps con el agente, mantiene el `wrap` y atiende `launch`, `stop` y `agents`.
 - **App Inspector** (Android, Kotlin/Compose): pantalla *Apps* (qué apps inspeccionar y sus permisos), **burbuja** flotante con panel (Traza, Red, Eventos, Pantallas, Interfaz, Filtros, Memoria, Intervenir) y **servicio de accesibilidad** que detecta la app en primer plano y sirve el socket de consultas `@inspector.app`. Guarda las sesiones en SQLite.
 - **CLI y servidor MCP en la PC**: `tools/ctl.ps1` (CLI que corre `InspectorCtl` como root en el dispositivo) y `tools/inspector-cli/` (CLI de Node y servidor MCP `app-inspector` para que Claude inspeccione y maneje apps).

@@ -24,6 +24,19 @@ TEST_CASE("libExcluded: prefijos de framework/libs grandes; no la app") {
   CHECK_FALSE(libExcluded("Lcom/module/net/GetRecommendsResult;"));  // código de la app: no se excluye
   CHECK_FALSE(libExcluded("La8/f1;"));                               // paquete ofuscado corto de la app
   CHECK_FALSE(libExcluded("[Landroidx/room/Room;"));                 // no es clase L...;
+  // la propia app no se excluye aunque su paquete caiga bajo un prefijo de librería (antes: nameContains no veía NADA de ella)
+  CHECK(libExcluded("Lorg/telegram/tgnet/TLRPC;", "org.telegram.messenger"));  // otro paquete org.* (aunque sea del mismo autor): sí
+  CHECK_FALSE(libExcluded("Lorg/telegram/messenger/SendResult;", "org.telegram.messenger"));
+  CHECK_FALSE(libExcluded("Lcom/xiaomi/smarthome/net/Result;", "com.xiaomi.smarthome"));
+  CHECK(libExcluded("Lcom/xiaomi/push/Result;", "com.xiaomi.smarthome"));             // librería de otro paquete xiaomi
+  CHECK(libExcluded("Lorg/telegram/messengerX/A;", "org.telegram.messenger"));      // prefijo de paquete, no de texto
+}
+
+TEST_CASE("libPrefixed: la consulta pide explícitamente un prefijo de librería") {
+  CHECK(libPrefixed("org.telegram"));
+  CHECK(libPrefixed("com.google.android.youtube"));
+  CHECK_FALSE(libPrefixed("Result"));
+  CHECK_FALSE(libPrefixed("com.module.net"));
 }
 
 TEST_CASE("returnMatches: casa el retorno tras ')'") {

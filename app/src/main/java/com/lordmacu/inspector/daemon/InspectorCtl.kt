@@ -945,8 +945,11 @@ object InspectorCtl {
         val text = cfg?.let { p ->
             try { readLocalCfg(java.nio.file.Paths.get(p)) } catch (e: Exception) { println("err cfg: ${e.message}"); exitProcess(1) }
         }
-        DaemonClient().launch(args[1], trace, include, exc, text, procs, nativeTls, traceMain, webviewDbg, memCap, late)
-            .onSuccess { println("ok $it") }
+        DaemonClient().launchReply(args[1], trace, include, exc, text, procs, nativeTls, traceMain, webviewDbg, memCap, late)
+            .onSuccess { r ->
+                println(r)  // `ok <pid>`, más ` procs-ignored` si el daemon fue por late/packer y no atendió --procs
+                if (r.endsWith(" procs-ignored")) println("aviso: --procs no se aplicó (adjuntar tardío por --late o packer detectado): solo el proceso principal tiene agente")
+            }
             .onFailure { println(it.message); exitProcess(1) }
     }
 

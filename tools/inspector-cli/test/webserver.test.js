@@ -347,3 +347,60 @@ test('/api/device incluye el serial vigente y la página reinicia sesión y cach
   sync('wsb'); // cambió el dispositivo
   assert.deepEqual([S.sess, S.pkg, view.innerHTML, calls], ['live', '', '', ['reset', 'sessions']]);
 });
+
+test('routeReq: launch pasa late (adjuntar sin relanzar)', () => {
+  assert.equal(line(routeReq('POST', '/api/launch', q(`pkg=${PKG}&trace=1&late=1`))), `launch ${PKG} 1 late=1`);
+});
+
+test('/api/tools y /api/tool: catálogo del MCP, validación zod y ejecución por el socket', async () => {
+  const fake = await startFakeServer();
+  const adb = makeFakeAdb(fake.port);
+  const prev = { ADB_PATH: process.env.ADB_PATH, SERIAL: process.env.ANDROID_SERIAL };
+  process.env.ADB_PATH = adb.path;
+  process.env.ANDROID_SERIAL = 'emulator-5558';
+  const web = await startWeb({ serial: 'emulator-5558', verify: false });
+  const ro = await startWeb({ serial: 'emulator-5558', verify: false, readOnly: true });
+  const post = (w, name, body) => fetch(`http://127.0.0.1:${w.port}/api/tool/${name}`, { method: 'POST', headers: { 'x-inspector': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const { tools } = await (await fetch(`http://127.0.0.1:${web.port}/api/tools`)).json();
+    const names = tools.map((t) => t.name);
+    for (const n of ['inspector_capture', 'inspector_native_hwbp_watch', 'inspector_tap', 'inspector_permission']) assert.ok(names.includes(n), n);
+    assert.ok(!names.includes('inspector_panel') && !names.includes('inspector_analyze'));
+    assert.deepEqual(tools.find((t) => t.name === 'inspector_capture').schema.properties.action.enum.slice(0, 2), ['set', 'list']);
+    const roNames = (await (await fetch(`http://127.0.0.1:${ro.port}/api/tools`)).json()).tools.map((t) => t.name);
+    assert.ok(!roNames.includes('inspector_tap')); // solo lectura: sin herramientas de acción
+    assert.equal((await post(ro, 'inspector_tap', { pkg: PKG, id: 1 })).status, 404);
+
+    const apps = await (await post(web, 'inspector_apps', {})).json();
+    assert.equal(apps.apps[0].pkg, PKG);
+    const bad = await post(web, 'inspector_tap', { pkg: PKG, id: -1 });
+    assert.equal(bad.status, 400);
+    assert.match((await bad.json()).error, /id/);
+    assert.equal((await post(web, 'inspector_nope', {})).status, 404);
+    const noHdr = await fetch(`http://127.0.0.1:${web.port}/api/tool/inspector_apps`, { method: 'POST', body: '{}' });
+    assert.equal(noHdr.status, 403);
+  } finally {
+    await web.close(); await ro.close();
+    await close();
+    await fake.close();
+    process.env.ADB_PATH = prev.ADB_PATH ?? '';
+    process.env.ANDROID_SERIAL = prev.SERIAL ?? '';
+  }
+});
+
+test('pestaña Herramientas: el formulario se arma del esquema y formArgs tipa y omite vacíos', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(html, /const TABS = \[[^\]]*'Herramientas'/);
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const fh = new Function('esc', `${/function fieldHtml\(name, sc, req\) \{[\s\S]*?\n\}/.exec(html)[0]}; return fieldHtml;`)(esc);
+  assert.match(fh('action', { enum: ['set', 'list'] }, true), /<select id="tf_action" data-k="enum">.*<option>set<\/option>/);
+  assert.match(fh('on', { type: 'boolean' }), /data-k="bool"/);
+  assert.match(fh('depth', { type: 'integer', minimum: 1, maximum: 8 }), /type="number".*min="1".*max="8"/);
+  assert.match(fh('captures', { type: 'array' }), /<textarea/);
+  assert.ok(!fh('x', { type: 'string', description: '"><script>' }).includes('<script>'));
+  const vals = { tf_action: ['enum', 'set'], tf_on: ['bool', '0'], tf_depth: ['num', '3'], tf_captures: ['json', '[{"method":"a.B.c"}]'], tf_sig: ['str', ' '] };
+  const document = { getElementById: (id) => (vals[id] ? { value: vals[id][1], dataset: { k: vals[id][0] } } : null) };
+  const formArgs = new Function('document', `${/function formArgs\(props\) \{[\s\S]*?\n\}/.exec(html)[0]}; return formArgs;`)(document);
+  assert.deepEqual(formArgs({ action: {}, on: {}, depth: {}, captures: {}, sig: {}, missing: {} }),
+    { action: 'set', on: false, depth: 3, captures: [{ method: 'a.B.c' }] });
+});

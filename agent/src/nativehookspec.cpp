@@ -349,6 +349,13 @@ bool isIndirectBranchBR(uint32_t w) { return (w & 0xFFFFFC1Fu) == 0xD61F0000u; }
 bool isDirectB(uint32_t w) { return (w & 0xFC000000u) == 0x14000000u; }            // B imm26 (salto incondicional)
 bool isBti(uint32_t w) { return (w & 0xFFFFFF1Fu) == 0xD503241Fu; }                // BTI {,c,j,jc} (HINT #32/34/36/38)
 bool isBtiEntry(uint32_t w) { return isBti(w) && (w & 0x40u); }                    // bti c / bti jc (bit 6 = c): destino de CALL = inicio de función; bti j (jump-table) no
+// Desplazamiento (en instrucciones, con signo) de un salto CONDICIONAL: b.cond, cbz/cbnz (imm19) o tbz/tbnz (imm14); 0 si no lo es.
+int64_t condBranchOff(uint32_t w) {
+  auto sx = [](uint32_t v, int bits) { return static_cast<int64_t>(static_cast<int32_t>(v << (32 - bits)) >> (32 - bits)); };
+  if ((w & 0xFF000010u) == 0x54000000u || (w & 0x7E000000u) == 0x34000000u) return sx((w >> 5) & 0x7FFFFu, 19);
+  if ((w & 0x7E000000u) == 0x36000000u) return sx((w >> 5) & 0x3FFFu, 14);
+  return 0;
+}
 }  // namespace
 
 bool isSha256Insn(uint32_t w) {
@@ -397,6 +404,10 @@ std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, s
   size_t end = std::min(words, entryOff / 4 + kMaxWords);
   const size_t start = entryOff / 4;
   bool inProlog = true;  // el prólogo PROPIO de la entrada (bti c; paciasp; sub sp; stp x29,x30) no es "la función siguiente"
+  // La función llega al menos hasta el destino más lejano de sus saltos condicionales hacia adelante: con shrink-wrapping
+  // (`cbz x0, Lfast; stp x29,x30…` o `cbnz x0, Lwork; …; ret; Lwork: stp…`) el `stp` del marco va DESPUÉS del primer salto y
+  // no es la función siguiente. Sin esto se cortaba ahí y la función quedaba sin RET (ret-capture no se armaba).
+  size_t reach = 0;
   for (size_t i = start; i < end; i++) {
     uint32_t w = wordAt(buf, i);
     // Trampolín/veneer (PLT, thunk, tail-call): `adrp;add;br` / `ldr;br` / `b` en las primeras instrucciones. Un scan lineal
@@ -408,7 +419,8 @@ std::vector<size_t> findReturns(const uint8_t* buf, size_t n, size_t entryOff, s
     if (inProlog && !isProl) inProlog = false;
     // Función siguiente: PACIASP/STP x29,x30/BTI c|jc (bti j es destino de jump-table: NO). SUB sp solo tras un RET (podría ser shrink-wrap).
     // Corta aunque no haya RET (tail-calls): si no, se recogerían los RET de la vecina.
-    if (!inProlog && (isPacPrologue(w) || isStpFpLr(w) || isBtiEntry(w) || (!out.empty() && isSubSpImm(w)))) break;
+    if (!inProlog && i > reach && (isPacPrologue(w) || isStpFpLr(w) || isBtiEntry(w) || (!out.empty() && isSubSpImm(w)))) break;
+    if (int64_t off = condBranchOff(w); off > 0) reach = std::max(reach, i + static_cast<size_t>(off));
     if (isReturnInsn(w)) {
       out.push_back(i * 4);
       if (out.size() >= cap) break;

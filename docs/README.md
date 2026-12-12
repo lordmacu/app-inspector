@@ -4,6 +4,10 @@ Herramienta para **inspeccionar, analizar e intervenir apps Android** en un disp
 
 Una IA habla normalmente por **MCP** ([`mcp-app-inspector.md`](mcp-app-inspector.md)). El **CLI** `ctl` ([`cli-referencia.md`](cli-referencia.md)) expone lo mismo (y algo más) para la PC/depuración. El canal binario agente↔Inspector está en [`protocol.md`](protocol.md).
 
+## Uso previsto
+
+App Inspector es una herramienta de **análisis dinámico y depuración**. Los casos documentados en esta carpeta ilustran el flujo de inspección de protocolos HTTP/TLS y comportamiento en tiempo de ejecución, con fines de investigación técnica y desarrollo de integraciones. Todos los análisis se realizaron en dispositivos propios con apps instaladas legítimamente.
+
 ---
 
 ## Prompt para la IA operadora

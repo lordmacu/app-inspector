@@ -35,10 +35,25 @@ object ValueExtractor {
         else -> emptyList()
     }
 
-    /** Entrada: un rol por valor (índice). Retorno: el valor es el rol [ROLE_RET]. */
-    fun fromHook(seq: Long, h: AgentMessage.Hook): List<ValDoc> =
-        if (h.phase == 1) h.values.take(MAX_ARGS).mapNotNull { doc(seq, 1, ROLE_RET, it) }.take(1)
-        else budget(h.values.take(MAX_ARGS).mapIndexedNotNull { i, v -> doc(seq, 1, i, v) })
+    /**
+     * Ganchos cuyo RETORNO trae varios valores: índice del que es la salida (los demás son argumentos, rol = su índice).
+     * El wire no dice qué es cada valor (HookDef = id + categoría + nombre), así que se fija por nombre, espejo de
+     * agent/src/eventhooks.inc. Sin esto el primer valor textual salía como "retorno": la ENTRADA de un Cipher.update o la
+     * CLAVE de un prefs.get, y la salida real no se indexaba. Los demás (sql.exec, memcap…) siguen con "el primero".
+     */
+    private fun exitRetIndex(name: String?, n: Int): Int? = when (name) {
+        "crypto.update", "crypto.final" -> n - 1  // {ARG|ARG_BYTES…, RET() | RET_BYTES_FROM_ENTRY}
+        "prefs.get" -> 1                          // {ARG(0)=clave, RET()=valor, FIELD(archivo)}
+        else -> null
+    }
+
+    /** Entrada: un rol por valor (índice). Retorno: el valor es el rol [ROLE_RET] ([name] = HookDef.name, ver [exitRetIndex]). */
+    fun fromHook(seq: Long, h: AgentMessage.Hook, name: String? = null): List<ValDoc> {
+        if (h.phase != 1) return budget(h.values.take(MAX_ARGS).mapIndexedNotNull { i, v -> doc(seq, 1, i, v) })
+        val ri = exitRetIndex(name, h.values.size)?.takeIf { it in h.values.indices && it < MAX_ARGS }
+            ?: return h.values.take(MAX_ARGS).mapNotNull { doc(seq, 1, ROLE_RET, it) }.take(1)
+        return budget(h.values.take(MAX_ARGS).mapIndexedNotNull { i, v -> doc(seq, 1, if (i == ri) ROLE_RET else i, v) })
+    }
 
     private fun budget(docs: List<ValDoc>): List<ValDoc> {
         var left = MAX_MSG_TEXT

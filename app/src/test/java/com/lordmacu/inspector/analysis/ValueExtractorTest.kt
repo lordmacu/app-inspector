@@ -46,6 +46,18 @@ class ValueExtractorTest {
         assertEquals(Triple(9L, 1, 255), ValueExtractor.decode(d.single().docid))
     }
 
+    @Test fun exitWithSeveralValuesUsesTheRealReturn() {
+        fun roles(name: String?, vararg v: String) = ValueExtractor.fromHook(9, Hook(1, 1, 3, 1, 0, v.map { WireValue.Str(it, false) }), name)
+            .map { ValueExtractor.decode(it.docid).third to it.text }
+        // Cipher.update/doFinal: {entrada, salida} -> la entrada es argumento, la salida el retorno (antes: entrada = "retorno")
+        assertEquals(listOf(0 to "claro-entrada", 255 to "cifrado-salida"), roles("crypto.final", "claro-entrada", "cifrado-salida"))
+        // prefs.get: {clave, valor, archivo} -> el valor leído es el retorno (antes: la clave, y el valor no se indexaba)
+        assertEquals(listOf(0 to "auth_token", 255 to "tok-9f2a", 2 to "/data/x.xml"), roles("prefs.get", "auth_token", "tok-9f2a", "/data/x.xml"))
+        // resto (sql.exec, sin nombre): igual que antes, el primer valor textual es el retorno
+        assertEquals(listOf(255 to "SELECT 1"), roles("sql.exec", "SELECT 1", "args", "ok"))
+        assertEquals(listOf(255 to "SELECT 1"), roles(null, "SELECT 1", "args"))
+    }
+
     @Test fun exchangeGivesUrlAndDecodedBodies() {
         val x = HttpExchange(
             1, "GET", "https://127.0.0.1:8443/token", 200, listOf("Accept" to "*/*"), listOf("Content-Type" to "application/json"),

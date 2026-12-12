@@ -45,3 +45,19 @@ test('recompute: inputIncomplete da n/a, no mismatch', () => {
   const h = crypto.createHmac('sha256', 'k').update('msg').digest();
   assert.equal(recompute({ ...op('HmacSHA256', 'msg', h, 'k'), inputIncomplete: true }), 'n/a');
 });
+
+test('recompute: AES-CBC/ECB coincide con key+IV, cambia la key y no', () => {
+  const key = crypto.randomBytes(32), iv = crypto.randomBytes(16), pt = Buffer.from('mensaje de 16+ bytes para cbc');
+  const opIv = (alg, input, out, k, ivb) => ({ ...op(alg, input, out, k), ...(ivb ? { iv: by(Buffer.from(ivb)) } : {}) });
+  // CBC: op captura un cifrado (input=claro, output=cifrado) -> match en el sentido cifrar
+  const enc = crypto.createCipheriv('aes-256-cbc', key, iv); const full = Buffer.concat([enc.update(pt), enc.final()]);
+  assert.equal(recompute(opIv('AES/CBC/PKCS5Padding', pt, full, key, iv)), 'match');
+  // op captura un descifrado (input=cifrado, output=claro) -> match en el sentido descifrar
+  assert.equal(recompute(opIv('AES/CBC/PKCS5Padding', full, pt, key, iv)), 'match');
+  // key equivocada -> mismatch; sin IV en CBC -> n/a
+  assert.equal(recompute(opIv('AES/CBC/PKCS5Padding', pt, full, crypto.randomBytes(32), iv)), 'mismatch');
+  assert.equal(recompute(opIv('AES/CBC/PKCS5Padding', pt, full, key)), 'n/a');
+  // ECB (sin IV)
+  const ecb = crypto.createCipheriv('aes-256-ecb', key, null); const ectp = Buffer.concat([ecb.update(pt), ecb.final()]);
+  assert.equal(recompute(op('AES/ECB/PKCS5Padding', pt, ectp, key)), 'match');
+});

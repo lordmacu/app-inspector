@@ -25,6 +25,18 @@ class TraceSetHandlerTest {
         catch (e: QueryException) { assertTrue(e.message, e.message!!.contains("desconect")) }
     }
 
+    // Agente que no lee: la escritura al socket se queda bloqueada. El handler debe soltarse al vencer el plazo
+    // (antes withTimeoutOrNull no podía cortar la escritura bloqueante y el hilo del handler quedaba colgado igual).
+    @Test fun blockedSocketWriteDoesNotHangTheHandler() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val stuck = rpc { release.await() }
+        val t0 = System.nanoTime()
+        try { handlers.traceSend(stuck, QueryRequest.TraceSet("com.x", true, emptyList(), emptyList()), timeoutMs = 300); fail("debía lanzar QueryException") }
+        catch (e: QueryException) { assertTrue(e.message, e.message!!.contains("no respondió")) }
+        finally { release.countDown() }
+        assertTrue("el handler vuelve al vencer el plazo", (System.nanoTime() - t0) / 1_000_000 < 3_000)
+    }
+
     @Test fun sendsFramesAndReportsSent() {
         val sent = ArrayList<ByteArray>()
         val j = String(handlers.traceSend(rpc { sent += it }, QueryRequest.TraceSet("com.x", false, emptyList(), listOf("io.a."))))

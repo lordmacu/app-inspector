@@ -91,6 +91,6 @@ Requiere «Permitir intervenir» (hay un interruptor en la propia pestaña y se 
 
 **Aviso de pausa** (encima de todas las pestañas): cuando un hilo queda detenido muestra «⏸ …» con **Continuar**, **Paso por encima**, **Entrar**, **Salir**, **Continuar todo (N hilos)**, la lista de marcos (toca uno para ver sus variables), **Ver objeto** (abre Memoria) y **Cambiar** para escribir un nuevo valor de una variable local. Avisa si el hilo principal espera a uno detenido (la app no responde hasta continuar).
 
-## 5. Vistas que existen en el código pero no están enganchadas
+## 5. Análisis fuera de la burbuja
 
-- `ui/bubble/analysis/TapsView.kt` («¿Qué corrió cuando toqué esto?») y `TimesView.kt` («Tiempos» y tirones del hilo principal) están implementadas, pero ningún panel las invoca: no hay pestaña de Análisis en la burbuja. Ese análisis se consulta hoy por CLI/MCP (`taps`, `tap`, `profile`, `jank`).
+- No hay pestaña de Análisis en la burbuja (las vistas sin enganchar `TapsView`/`TimesView` se borraron en la auditoría del 2026-12-10). «¿Qué corrió cuando toqué esto?» y los tiempos/tirones del hilo principal se consultan por CLI/MCP (`taps`, `tap`, `profile`, `jank`).

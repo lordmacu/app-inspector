@@ -284,18 +284,24 @@ open class QueryHandlers(
     internal val TRACE_SEND_TIMEOUT_MS = 5_000L
 
     /** Manda los comandos de traza por [rpc] (seam de prueba). Fire-and-forget; una desconexión del agente se traduce a QueryException, no a error interno. */
-    internal fun traceSend(rpc: AgentRpc, req: QueryRequest.TraceSet): ByteArray {
-        try {
-            // AgentRpc no tiene timeout propio: un socket del agente atascado colgaría el hilo del handler
+    internal fun traceSend(rpc: AgentRpc, req: QueryRequest.TraceSet, timeoutMs: Long = TRACE_SEND_TIMEOUT_MS): ByteArray {
+        // AgentRpc no tiene timeout propio y la escritura al socket es BLOQUEANTE: withTimeout no la corta (withContext espera a
+        // que termine), así que un agente que no lee colgaba el hilo del handler igual. Se manda en un hilo aparte y el handler
+        // espera [timeoutMs]; si vence, el que queda colgado es ese hilo (hasta que se cierre el socket), no el del handler.
+        val f = java.util.concurrent.CompletableFuture.runAsync({
             runBlocking {
-                withTimeoutOrNull(TRACE_SEND_TIMEOUT_MS) {
-                    req.on?.let { if (it) rpc.traceStart() else rpc.traceStop() }
-                    if (req.include.isNotEmpty() || req.exclude.isNotEmpty()) rpc.traceFilters(req.include, req.exclude)
-                    true
-                }
-            } ?: throw QueryException("el agente de ${req.pkg} no respondió en ${TRACE_SEND_TIMEOUT_MS / 1000} s: lánzala de nuevo con app-launch")
-        } catch (e: MemoryException) {
-            throw QueryException((e.message ?: "la app se desconectó") + ": lánzala de nuevo con app-launch")
+                req.on?.let { if (it) rpc.traceStart() else rpc.traceStop() }
+                if (req.include.isNotEmpty() || req.exclude.isNotEmpty()) rpc.traceFilters(req.include, req.exclude)
+            }
+        }) { r -> Thread(r, "trace-send").apply { isDaemon = true }.start() }
+        try {
+            f.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            throw QueryException("el agente de ${req.pkg} no respondió en ${timeoutMs} ms: lánzala de nuevo con app-launch")
+        } catch (e: java.util.concurrent.ExecutionException) {
+            val c = e.cause
+            if (c is MemoryException) throw QueryException((c.message ?: "la app se desconectó") + ": lánzala de nuevo con app-launch")
+            throw c ?: e
         }
         val sb = StringBuilder("{\"pkg\":${Json.quote(req.pkg)}")
         req.on?.let { sb.append(",\"on\":$it") }
@@ -374,7 +380,8 @@ open class QueryHandlers(
         fun hit(h: com.lordmacu.inspector.analysis.ValueHit?) = if (h == null) "null" else
             "{\"ts\":${h.ts},\"src\":${h.src},\"seq\":${h.seq},\"role\":${h.role},\"tid\":${h.tid},\"label\":${Json.quote(h.label)},\"value\":${Json.quote(h.value)}}"
         return ("{\"query\":${Json.quote(r.query)},\"first\":${hit(r.first)},\"origin\":${hit(r.origin)},\"outsideTrace\":${r.outsideTrace}," +
-            "\"path\":[${r.path.joinToString(",") { hit(it) }}],\"total\":${r.total},\"truncated\":${r.truncated}}").toByteArray()
+            "\"path\":[${r.path.joinToString(",") { hit(it) }}],\"total\":${r.total},\"truncated\":${r.truncated}" +
+            (if (r.cryptoArg) ",\"cryptoArg\":true" else "") + "}").toByteArray()
     }
 
     /**
@@ -500,7 +507,8 @@ open class QueryHandlers(
             val l = live[p]
             val v = runCatching { pm.getPackageInfo(p, 0).versionName }.getOrNull()
             "{\"pkg\":${Json.quote(p)},\"enabled\":${p in enabled},\"live\":${l != null},\"pid\":${l?.pid ?: 0}," +
-                "\"versionName\":${v?.let { Json.quote(it) } ?: "null"},\"allowCall\":${p in allow}}"
+                "\"versionName\":${v?.let { Json.quote(it) } ?: "null"},\"allowCall\":${p in allow}," +
+                "\"intervene\":${runBlocking { settings.intervene(p).first() }}}"
         }
         return "{\"inspectorUid\":$inspectorUid,\"apps\":[$rows]}".toByteArray()
     }
@@ -533,12 +541,18 @@ open class QueryHandlers(
             "\"data\":${Json.quote(com.lordmacu.inspector.daemon.DataDirReader.encode(bytes, enc))}}").toByteArray()
     }
 
+    /** SQL de solo lectura sobre una BD del data dir (SQLite de Android en el daemon, sin bajar la BD). */
+    open fun sqlite(pkg: String, db: String, query: String, max: Int): ByteArray =
+        com.lordmacu.inspector.daemon.DaemonClient().sqlexec(pkg, db, query, max).getOrElse { throw QueryException(daemonErr(it)) }.toByteArray()
+
     private fun daemonErr(e: Throwable, pkg: String? = null): String = when (val m = e.message?.removePrefix("err ")?.trim()) {
         "not-enabled" -> "la app no está habilitada en el Inspector"
         "not-installed" -> "la app no está instalada"
         "no-file" -> "no existe ese archivo dentro del data dir (o la ruta sale de él)"
         "not-app-uid" -> "esa app corre con un uid de sistema: no se lee su memoria por pid"
         "bad-args" -> "argumentos inválidos para el daemon (pid 1..4194304, dirección hex, largo 1..65536)"
+        // los tokens viven en la memoria de inspectord (no se pueden validar contra otra app tras un reinicio): visto en el Redmi
+        "unknown-token" -> "ese token no es de una vigilancia viva de esta app (ya se detuvo, o inspectord se reinició y la perdió; su archivo se borra solo en 30 min): arma otra con inspector_native_hwbp_watch"
         "no-pid" -> "ese pid no existe"
         "pid-not-app" -> "ese pid no es de ${pkg ?: "la app"}"
         "pid-changed" -> "el proceso cambió mientras se leía; reintenta"
@@ -553,7 +567,8 @@ open class QueryHandlers(
     private fun hwbpSamplesJson(ss: List<com.lordmacu.inspector.daemon.DaemonClient.Companion.HwbpSample>) = ss.joinToString(",", "[", "]") { s ->
         "{\"tid\":${s.tid},\"pc\":${hwbpHex(s.pc)},\"sp\":${hwbpHex(s.sp)},\"x\":${s.x.joinToString(",", "[", "]") { hwbpHex(it) }}" +
             (if (s.ret) ",\"ret\":true" else "") +
-            (if (s.deref.isEmpty()) "" else ",\"deref\":" + s.deref.joinToString(",", "[", "]") { "{\"at\":${hwbpHex(it.at)},\"hex\":\"${it.hex}\"}" }) + "}"
+            (if (s.deref.isEmpty()) "" else ",\"deref\":" + s.deref.joinToString(",", "[", "]") { "{\"at\":${hwbpHex(it.at)},\"hex\":\"${it.hex}\"}" }) +
+            (if (s.stack.isEmpty()) "" else ",\"stack\":" + s.stack.joinToString(",", "[", "]") { hwbpHex(it) }) + "}"
     }
 
     /** Memoria nativa de otro proceso de la app vía inspectord: sin sesión; la app habilitada la valida el daemon. */
@@ -591,11 +606,12 @@ open class QueryHandlers(
             // opened==0 no es error: se devuelve igual (informativo; errno dice por qué) y el llamador decide.
             is QueryRequest.NativeHwbp ->
                 if (req.watch) { if (req.stop) requireIntervene(req.pkg)  // stop=true SIGSTOPea el proceso objetivo
-                    "{\"token\":${Json.quote(d.phwbpWatch(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret, req.follow, req.stop, req.filterSpec, req.chainSpec).ok(req.pkg))}}" }
+                    "{\"token\":${Json.quote(d.phwbpWatch(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret, req.follow, req.stop, req.filterSpec, req.chainSpec, req.stack).ok(req.pkg))}}" }
                 else {
-                    val r = d.phwbp(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret).ok(req.pkg)
+                    val r = d.phwbp(req.pkg, req.pid, req.addr, req.type, req.count, req.timeoutMs, req.len, req.derefSpec, req.ret, req.stack).ok(req.pkg)
                     "{\"pid\":${req.pid},\"address\":${hwbpHex(req.addr)},\"opened\":${r.opened},\"of\":${r.of},\"errno\":${r.errno},\"samples\":" +
-                        hwbpSamplesJson(r.samples) + ",\"hits\":${r.hits},\"timedout\":${r.timedout},\"alive\":${r.alive}}"
+                        hwbpSamplesJson(r.samples) + ",\"hits\":${r.hits},\"timedout\":${r.timedout},\"alive\":${r.alive}" +
+                        (if (r.retBankFull) ",\"retBankFull\":true" else "") + "}"
                 }
             is QueryRequest.NativeHwbpPoll ->
                 if (req.stop) { d.phwbpStop(req.pkg, req.token).ok(req.pkg); "{\"stopped\":true}" }
@@ -1408,8 +1424,12 @@ open class QueryHandlers(
                 val def = defs[r.hook.hookId]
                 if (req.category == null && def?.category == HookToNetChunk.CATEGORY) continue
                 val h = r.hook
-                val text = TextFormat.special(def, h.values) ?: h.values.joinToString(" ") { TextFormat.value(it, names::cls) }
-                out += ApiJson.eventRow(r.seq, h.ts, h.tid, def?.category ?: "?", def?.name ?: "hook#${h.hookId}", TextFormat.escape(text))
+                val memcap = def?.category == "memcap"
+                // memcap: el claro CRUDO (sin comillas ni \r\n escapados a mano): Json.quote ya lo escapa y export_postman lo parsea tal cual
+                val raw = if (memcap) (h.values.singleOrNull() as? com.lordmacu.inspector.wire.WireValue.Str)?.text else null
+                val text = raw ?: TextFormat.escape(TextFormat.special(def, h.values) ?: h.values.joinToString(" ") { TextFormat.value(it, names::cls) })
+                val dir = if (memcap) (if (h.phase == 0) "req" else "resp") else null
+                out += ApiJson.eventRow(r.seq, h.ts, h.tid, def?.category ?: "?", def?.name ?: "hook#${h.hookId}", text, dir)
                 if (out.size >= req.limit) break
             }
         }

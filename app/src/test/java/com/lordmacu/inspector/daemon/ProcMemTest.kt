@@ -244,11 +244,11 @@ class ProcMemHandleTest {
         var args: List<Any>? = null
         val d = InspectorDaemon(DaemonLogicTest.FakeShell(), WrapRegistry(File.createTempFile("wrap", ".txt").also { it.delete() }),
             { setOf("com.x.a") }, 10213, dataRoot = root.path, procMem = ProcMem(fs), appUid = { 10213 },
-            hwbpExec = { pid, addr, type, count, tmo, len, dh, ret -> args = listOf(pid, addr, type, count, tmo, len, dh, ret); canon })
-        val r = d.handle("phwbp com.x.a 100 7f12340000 rw 3 4000 8 783a303a34 1", 10213)
+            hwbpExec = { pid, addr, type, count, tmo, len, dh, ret, stk -> args = listOf(pid, addr, type, count, tmo, len, dh, ret, stk); canon })
+        val r = d.handle("phwbp com.x.a 100 7f12340000 rw 3 4000 8 783a303a34 1 6", 10213)  // 6 = stackDepth (argv[14])
         assertEquals("ok " + Base64.getEncoder().encodeToString(canon.toByteArray()), r)
         assertEquals(canon, String(Base64.getDecoder().decode(r.removePrefix("ok "))))
-        assertEquals(listOf(100, 0x7f12340000L, "rw", 3, 4000, 8, "783a303a34", true), args)
+        assertEquals(listOf(100, 0x7f12340000L, "rw", 3, 4000, 8, "783a303a34", true, 6), args)
         args = null
         for (bad in listOf("100 1000 q 1 100 4", "100 1000 x 0 100 4", "100 1000 x 65 100 4", "100 1000 x 1 0 4", "100 1000 x 1 30001 4",
             "100 1000 x 1 100 3", "100 1000 x 1 100 16", "0 1000 x 1 100 4", "100 zz x 1 100 4", "100 1000 x a 100 4"))
@@ -267,14 +267,18 @@ class ProcMemHandleTest {
         var file = "{\"opened\":1,\"of\":1,\"errno\":0}\n"
         val d = InspectorDaemon(DaemonLogicTest.FakeShell(), WrapRegistry(File.createTempFile("wrap", ".txt").also { it.delete() }),
             { setOf("com.x.a") }, 10213, dataRoot = root.path, procMem = ProcMem(fs), appUid = { 10213 },
-            hwbpWatchExec = { pid, addr, type, count, tmo, len, dh, ret, follow, stop, fh, ch -> watch = listOf(pid, addr, type, count, tmo, len, dh, ret, follow, stop, fh, ch); tok },
+            hwbpWatchExec = { pid, addr, type, count, tmo, len, dh, ret, follow, stop, fh, ch, stk -> watch = listOf(pid, addr, type, count, tmo, len, dh, ret, follow, stop, fh, ch, stk); tok },
             hwbpPollExec = { file }, hwbpStopExec = { stopped = it }, hwbpResumeExec = { resumed = it },
             pcapExec = { i, port, h, s, m -> pc = listOf(i, port, h, s, m); "/data/local/tmp/cap-1.pcap 12" },
             pdumpExec = { pid, uid, addr, len -> pd = listOf(pid, uid, addr, len); "/data/local/tmp/inspectord/dump-1.bin 4096" })
-        assertEquals("ok $tok", d.handle("phwbp-watch com.x.a 100 1000 x 2 600000 4 - 0 1 1", 10213))
-        assertEquals(listOf(100, 0x1000L, "x", 2, 600000, 4, "-", false, true, true, "-", "-"), watch)
-        assertEquals("ok $tok", d.handle("phwbp-watch com.x.a 100 1000 x 2 600000 4 - 0 1 1 78323a65713a3230 78303a3265383a303a303a773a383a31", 10213))
-        assertEquals(listOf(100, 0x1000L, "x", 2, 600000, 4, "-", false, true, true, "78323a65713a3230", "78303a3265383a303a303a773a383a31"), watch)
+        assertEquals("ok $tok", d.handle("phwbp-watch com.x.a 100 1000 x 2 600000 4 - 0 1 1", 10213))  // size 12: sin stack (back-compat)
+        assertEquals(listOf(100, 0x1000L, "x", 2, 600000, 4, "-", false, true, true, "-", "-", 0), watch)
+        assertEquals("ok $tok", d.handle("phwbp-watch com.x.a 100 1000 x 2 600000 4 - 0 1 1 6", 10213))  // size 13: stackDepth 6, sin filter/chain
+        assertEquals(listOf(100, 0x1000L, "x", 2, 600000, 4, "-", false, true, true, "-", "-", 6), watch)
+        assertEquals("ok $tok", d.handle("phwbp-watch com.x.a 100 1000 x 2 600000 4 - 0 1 1 78323a65713a3230 78303a3265383a303a303a773a383a31", 10213))  // size 14: filter+chain, sin stack
+        assertEquals(listOf(100, 0x1000L, "x", 2, 600000, 4, "-", false, true, true, "78323a65713a3230", "78303a3265383a303a303a773a383a31", 0), watch)
+        assertEquals("ok $tok", d.handle("phwbp-watch com.x.a 100 1000 x 2 600000 4 - 0 1 1 78323a65713a3230 78303a3265383a303a303a773a383a31 9", 10213))  // size 15: filter+chain+stackDepth 9
+        assertEquals(listOf(100, 0x1000L, "x", 2, 600000, 4, "-", false, true, true, "78323a65713a3230", "78303a3265383a303a303a773a383a31", 9), watch)
         assertEquals("err bad-args", d.handle("phwbp-watch com.x.a 100 1000 x 2 600000 4 - 0 1 1 zz -", 10213))
         assertEquals("err bad-args", d.handle("phwbp-watch com.x.a 100 1000 x 2 600001 4 - 0 1 1", 10213))
         assertEquals("ok", d.handle("phwbp-resume com.x.a 100", 10213)); assertEquals(100, resumed)
@@ -284,8 +288,8 @@ class ProcMemHandleTest {
         assertEquals("ok 1 " + Base64.getEncoder().encodeToString(file.toByteArray()), d.handle("phwbp-poll com.x.a $tok", 10213))
         assertEquals("err bad-args", d.handle("phwbp-poll com.x.a ../x:hwbp-1.ndjson", 10213))
         assertEquals("err bad-args", d.handle("phwbp-stop com.x.a 1:hwbp-1.txt", 10213))
-        assertEquals("err bad-args", d.handle("phwbp-poll com.x.a 9:hwbp-9.ndjson", 10213))  // token que este daemon no arrancó
-        assertEquals("err bad-args", d.handle("phwbp-stop com.x.a 9:hwbp-9.ndjson", 10213))
+        assertEquals("err unknown-token", d.handle("phwbp-poll com.x.a 9:hwbp-9.ndjson", 10213))  // token que este daemon no arrancó
+        assertEquals("err unknown-token", d.handle("phwbp-stop com.x.a 9:hwbp-9.ndjson", 10213))
         assertEquals("ok", d.handle("phwbp-stop com.x.a $tok", 10213)); assertEquals(tok, stopped)
         assertEquals("ok /data/local/tmp/cap-1.pcap 12", d.handle("pcap com.x.a any 443 31302e302e302e31 20 2000", 10213))
         assertEquals(listOf("any", 443, "31302e302e302e31", 20, 2000), pc)
