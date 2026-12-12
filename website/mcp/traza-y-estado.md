@@ -441,3 +441,80 @@ Busca los `RecyclerView` vivos y devuelve `candidates` `{recycler, adapter, fiel
 - No se ven las escrituras hechas con `Unsafe`, `VarHandle` o `Atomic*FieldUpdater`, ni el valor inicial del constructor de un contenedor. En apps release, `postValue` puede estar inlineado por R8; `list` → `frameworksStatus` lo indica.
 - Errores típicos: "Ya hay 32 vigilancias…" → `unwatch` las que sobren; "el campo X no está declarado en Y" → vigila la clase que lo declara; "Relanza la app para vigilar…" → `inspector_launch`; "…no está disponible en modo solo lectura" → el MCP corre con `--read-only`. La tabla completa está en el [manual de estado en vivo](https://github.com/lordmacu/app-inspector/blob/main/docs/estado-en-vivo.md).
 - Relacionadas: `inspector_find_value` (incluye la parte `state`), `inspector_capture` ([capturas](capturas.md)) para lo que devuelve un método con pila completa.
+
+
+---
+
+## `inspector_analysis` — Análisis de una sesión grabada
+
+Para qué sirve: cuando ya tienes una sesión grabada (o la viva) y quieres saber dónde gasta tiempo la app, qué tirones tiene el hilo principal, qué toques hizo el usuario y qué corrió tras cada uno, seguir un objeto o ver las excepciones. Es el equivalente MCP de `ctl profile`, `jank`, `taps`, `tap`, `follow` y `exceptions`.
+
+| | |
+|---|---|
+| **Permiso** | Ninguno |
+| **En `--read-only`** | Disponible |
+| **Relanza o altera la app** | No: solo lee la sesión |
+
+### Parámetros
+
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `action` | `profile` \| `jank` \| `taps` \| `tap` \| `follow` \| `exceptions` | sí | — | Qué análisis hacer (ver «Acciones»). | `"action": "profile"` |
+| `session` | `"live"` o id entero > 0 (número o cadena numérica) | no | `"live"` | Sesión a analizar: la viva o la última guardada si no se da. Aplica a todas las acciones. | `"session": 3` |
+| `tid` | integer 1–2147483647 | no | todos los hilos | Solo `profile`: limita el perfil a ese hilo (tid > 0). | `"tid": 12345` |
+| `top` | integer 1–200 | no | 20 | Solo `profile`: cuántas entradas devolver. | `"top": 50` |
+| `appOnly` | boolean | no | `false` | Solo `profile`: `true` deja solo el código de la app (opción `--app`). | `"appOnly": true` |
+| `n` | integer 0–2147483647 | sí con `tap` | — | Solo `tap`: índice del toque, empezando en 0; el índice sale de `action: "taps"`. | `"n": 2` |
+| `hash` | integer −2147483648–2147483647 | con `follow`, uno de `hash` o `method` | — | Solo `follow`: hash del objeto, **entero decimal**. | `"hash": 1234567` |
+| `method` | string (`A-Za-z0-9_.$`, 1–200) | con `follow`, uno de `hash` o `method` | — | Solo `follow`: método cuyo objeto devuelto se sigue; exige `ret: true`. No se combina con `hash`. | `"method": "com.example.app.net.ApiClient.login"` |
+| `ret` | boolean | con `method` | — | Solo `follow` con `method`: debe ser `true`. | `"ret": true` |
+
+### Acciones
+
+| Acción | Para qué | Parámetros que usa |
+|---|---|---|
+| `profile` | Dónde gasta tiempo la app. | `session`, `tid`, `top`, `appOnly` |
+| `jank` | Árbol de llamadas, tiempos y tirones del hilo principal. | `session` |
+| `taps` | Toques y cambios de pantalla, cada toque con su índice. | `session` |
+| `tap` | Qué corrió tras el toque `n`. | `session`, `n` |
+| `follow` | Sigue un objeto por todas sus apariciones en la sesión. | `session`, y `hash` o `method`+`ret` |
+| `exceptions` | Excepciones capturadas en la sesión. | `session` |
+
+### Ejemplos
+
+**Los 20 puntos que más tiempo gastan en la sesión viva:**
+
+```json
+{ "pkg": "com.example.app", "action": "profile" }
+```
+
+**Solo código de la app, de un hilo, de una sesión guardada:**
+
+```json
+{ "pkg": "com.example.app", "action": "profile", "session": 3, "tid": 12345, "top": 50, "appOnly": true }
+```
+
+**Ver los toques y qué corrió tras el tercero:**
+
+```json
+{ "pkg": "com.example.app", "action": "taps", "session": 3 }
+```
+
+```json
+{ "pkg": "com.example.app", "action": "tap", "session": 3, "n": 2 }
+```
+
+**Seguir el objeto que devuelve un método:**
+
+```json
+{ "pkg": "com.example.app", "action": "follow", "session": 3, "method": "com.example.app.net.ApiClient.login", "ret": true }
+```
+
+### Notas y límites
+
+- Cada llamada espera hasta 120 s (los cálculos sobre sesiones grandes pueden tardar). Como el resto de respuestas, se recorta a unos 24 KB (`truncated:true`).
+- `follow` acepta una sola forma: `hash`, o `method` con `ret: true`. El servidor limita a las primeras apariciones.
+- Las excepciones dependen de la opción de captura del lanzamiento; para un resumen general usa [inspector_summary](primeros-pasos.md).
+- El id de sesión sale de [inspector_sessions](primeros-pasos.md). Para ver la traza cruda usa [inspector_trace](traza-y-estado.md).
+- Equivalentes en la línea de comandos: [`ctl profile`, `jank`, `taps`, `tap`, `follow`, `exceptions`](../cli/ctl-observar.md).

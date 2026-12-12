@@ -32,12 +32,12 @@ async function connect(opts = {}) {
 }
 const text = (r) => r.content[0].text;
 const READ = ['inspector_apps', 'inspector_sessions', 'inspector_trace', 'inspector_events', 'inspector_find_value', 'inspector_screen',
-  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_sqlite', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_crypto_scan', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_export_postman', 'inspector_dex_dump', 'inspector_classes', 'inspector_methods_live', 'inspector_help', 'inspector_intervention'];
+  'inspector_ui_tree', 'inspector_screenshot', 'inspector_network', 'inspector_heap_find', 'inspector_object', 'inspector_get', 'inspector_methods', 'inspector_summary', 'inspector_prefs', 'inspector_file', 'inspector_sqlite', 'inspector_modules', 'inspector_native_read', 'inspector_native_find', 'inspector_native_crypto_scan', 'inspector_native_hwbp', 'inspector_native_hwbp_watch', 'inspector_native_hwbp_poll', 'inspector_native_hwbp_stop', 'inspector_native_hwbp_resume', 'inspector_native_trace_value', 'inspector_pcap', 'inspector_native_dump', 'inspector_export_postman', 'inspector_dex_dump', 'inspector_classes', 'inspector_methods_live', 'inspector_help', 'inspector_intervention', 'inspector_analysis', 'inspector_heap_stats'];
 const ACTIONS = ['inspector_call', 'inspector_webview', 'inspector_breakpoint', 'inspector_rule', 'inspector_native_hook', 'inspector_tap', 'inspector_swipe', 'inspector_input', 'inspector_undo_all', 'inspector_permission', 'inspector_pin'];
 
-test('--read-only lista 44 herramientas: 35 con readOnlyHint; inspector_launch, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture, inspector_panel e inspector_trace_set sin él', async () => {
+test('--read-only lista 47 herramientas: 37 con readOnlyHint; inspector_launch, inspector_stop, inspector_analyze, inspector_reconnect, inspector_device, inspector_state, inspector_capture, inspector_panel e inspector_trace_set sin él', async () => {
   const { tools } = await (await connect({ readOnly: true })).listTools();
-  assert.equal(tools.length, 44);
+  assert.equal(tools.length, 47);
   const ro = tools.filter((t) => t.annotations.readOnlyHint === true).map((t) => t.name).sort();
   assert.deepEqual(ro, [...READ].sort());
   const l = tools.find((t) => t.name === 'inspector_launch');
@@ -58,9 +58,9 @@ test('inspector_trace_set en --read-only: encender/filtrar bloqueado, apagar per
   assert.ok(!off.isError, text(off));  // apagar la traza REDUCE la perturbación → permitido en solo lectura
 });
 
-test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => { // 55 = 44 read + 11 acciones
+test('por defecto aparecen las acciones, con readOnlyHint:false para que Claude Code pida permiso', async () => { // 58 = 47 read + 11 acciones
   const { tools } = await (await connect()).listTools();
-  assert.equal(tools.length, 55);
+  assert.equal(tools.length, 58);
   for (const a of ACTIONS) {
     const t = tools.find((x) => x.name === a);
     assert.ok(t, a);
@@ -440,7 +440,7 @@ test('bin/mcp.js por stdio: stdout solo lleva JSON-RPC', async () => {
   const lines = out.split('\n').filter(Boolean);
   assert.equal(lines.length, 3);
   for (const l of lines) assert.equal(JSON.parse(l).jsonrpc, '2.0');
-  assert.equal(JSON.parse(lines[1]).result.tools.length, 55);
+  assert.equal(JSON.parse(lines[1]).result.tools.length, 58);
 });
 
 test('inspector_native_read arma la línea native-read (módulo+offset o dirección) y valida los argumentos', async () => {
@@ -1576,4 +1576,50 @@ test('inspector_capture ops: si no cabe repite con la mitad de limit y conserva 
     assert.equal(r.next, seen.at(-1) * 10);  // el cursor es el del Inspector para ese limit, no el id de una op
     assert.equal(r.ops.length, seen.at(-1));
   } finally { delete srv.dyn; }
+});
+
+test('inspector_analysis: cada acción arma su línea del socket y valida sus parámetros', async () => {
+  const c = await connect({ readOnly: true });
+  const call = (arguments_) => c.callTool({ name: 'inspector_analysis', arguments: { pkg: PKG, ...arguments_ } });
+  const from = srv.lines.length;
+  for (const a of [
+    { action: 'profile', session: 3, tid: 77, top: 5, appOnly: true }, { action: 'profile' }, { action: 'jank' }, { action: 'taps', session: 'live' },
+    { action: 'tap', session: 3, n: 0 }, { action: 'follow', session: 3, hash: 1234567 },
+    { action: 'follow', method: 'com.example.app.net.ApiClient.login', ret: true }, { action: 'exceptions', session: 2 },
+  ]) assert.ok(!(await call(a)).isError, JSON.stringify(a));
+  assert.deepEqual(srv.lines.slice(from).filter((l) => l !== "apps"), [
+    `profile ${PKG} 3 --tid 77 --top 5 --app`, `profile ${PKG} live`, `jank ${PKG} live`, `taps ${PKG} live`,
+    `tap ${PKG} 3 0`, `follow ${PKG} 3 1234567`, `follow ${PKG} live --method com.example.app.net.ApiClient.login --ret`, `exceptions ${PKG} 2`]);
+  const bad = async (a) => { const r = await call(a).catch(() => ({ isError: true })); return r.isError === true; };
+  assert.ok(await bad({ action: 'tap' }));
+  assert.ok(await bad({ action: 'profile', top: 201 }));
+  assert.ok(await bad({ action: 'profile', tid: 0 }));
+  assert.ok(await bad({ action: 'follow' }));
+  assert.ok(await bad({ action: 'follow', hash: 1, method: 'a.B.c', ret: true }));
+  assert.ok(await bad({ action: 'follow', method: 'a.B.c' }));
+  assert.ok(await bad({ action: 'follow', method: 'a b', ret: true }));
+});
+
+test('inspector_heap_stats: histo, statics y alloc arman su línea y validan', async () => {
+  const c = await connect({ readOnly: true });
+  const call = (a) => c.callTool({ name: 'inspector_heap_stats', arguments: { pkg: PKG, ...a } });
+  const from = srv.lines.length;
+  for (const a of [{ action: 'histo' }, { action: 'histo', top: 5000 }, { action: 'statics', class: 'com.example.app.Config', field: 2 },
+    { action: 'statics', class: 'com.example.app.Config' }, { action: 'alloc', seconds: 1 }, { action: 'alloc', seconds: 60, every: 1 }]) assert.ok(!(await call(a)).isError, JSON.stringify(a));
+  assert.deepEqual(srv.lines.slice(from).filter((l) => l !== "apps"), [`heap-histo ${PKG}`, `heap-histo ${PKG} --top 5000`, `statics ${PKG} com.example.app.Config --field 2`,
+    `statics ${PKG} com.example.app.Config`, `alloc ${PKG} 1`, `alloc ${PKG} 60 --every 1`]);
+  const bad = async (a) => { const r = await call(a).catch(() => ({ isError: true })); return r.isError === true; };
+  assert.ok(await bad({ action: 'histo', top: 5001 }));
+  assert.ok(await bad({ action: 'statics' }));
+  assert.ok(await bad({ action: 'alloc' }));
+  assert.ok(await bad({ action: 'alloc', seconds: 61 }));
+  assert.ok(await bad({ action: 'alloc', seconds: 5, every: 65537 }));
+});
+
+test('inspector_stop: existe en --read-only (como inspector_launch) y rechaza un paquete no válido', async () => {
+  const c = await connect({ readOnly: true });
+  const t = (await c.listTools()).tools.find((x) => x.name === 'inspector_stop');
+  assert.equal(t.annotations.readOnlyHint, false);
+  const r = await c.callTool({ name: 'inspector_stop', arguments: { pkg: 'paquete no válido!' } }).catch(() => ({ isError: true }));
+  assert.equal(r.isError, true);
 });

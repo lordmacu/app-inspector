@@ -1,6 +1,6 @@
 # Referencia del MCP
 
-El servidor MCP `app-inspector` (`tools/inspector-cli/bin/mcp.js`) expone a Claude **55 herramientas** `inspector_*`. Claude las llama como cualquier otra herramienta: tú describes lo que quieres averiguar y él elige la herramienta, rellena los parámetros y lee la respuesta. El servidor habla con el dispositivo por `adb`. Para instalarlo, mira [Instalar el MCP](../instalar-mcp.md).
+El servidor MCP `app-inspector` (`tools/inspector-cli/bin/mcp.js`) expone a Claude **58 herramientas** `inspector_*`. Claude las llama como cualquier otra herramienta: tú describes lo que quieres averiguar y él elige la herramienta, rellena los parámetros y lee la respuesta. El servidor habla con el dispositivo por `adb`. Para instalarlo, mira [Instalar el MCP](../instalar-mcp.md).
 
 Las páginas de esta referencia agrupan las herramientas por tema. Cada herramienta tiene su sección con permiso, parámetros, ejemplos y límites. Más abajo está la [tabla de todas las herramientas](#todas-las-herramientas).
 
@@ -28,7 +28,7 @@ Cada app tiene tres puertas, **apagadas por defecto**:
 
 ### Modo `--read-only`
 
-Si arrancas el servidor con `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`), se quitan **11 herramientas de acción** y quedan 44. Son las marcadas con † en la tabla (las que tienen `removedInReadOnly: true` en su ficha): `inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_tap`, `inspector_swipe`, `inspector_input`, `inspector_pin`, `inspector_permission` e `inspector_undo_all`. Otras herramientas siguen disponibles pero rechazan algunas de sus acciones; cada sección lo indica en «En `--read-only`».
+Si arrancas el servidor con `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`), se quitan **11 herramientas de acción** y quedan 47. Son las marcadas con † en la tabla (las que tienen `removedInReadOnly: true` en su ficha): `inspector_call`, `inspector_webview`, `inspector_breakpoint`, `inspector_rule`, `inspector_native_hook`, `inspector_tap`, `inspector_swipe`, `inspector_input`, `inspector_pin`, `inspector_permission` e `inspector_undo_all`. Otras herramientas siguen disponibles pero rechazan algunas de sus acciones; cada sección lo indica en «En `--read-only`».
 
 ### Respuestas recortadas y paginación
 
@@ -74,6 +74,7 @@ Cuando una herramienta falla, responde con `isError: true` y un mensaje. Casos t
 | `inspector_launch` | Relanzar la app | Ninguno | [primeros-pasos](primeros-pasos.md) |
 | `inspector_analyze` | Analizar la app (instalar + habilitar + lanzar + experto) | Ninguno | [primeros-pasos](primeros-pasos.md) |
 | `inspector_reconnect` | Reconectar a la app | Ninguno | [primeros-pasos](primeros-pasos.md) |
+| `inspector_stop` | Detener la app | Ninguno | [primeros-pasos](primeros-pasos.md) |
 | `inspector_undo_all` † | Deshacer todo | Ninguno | [primeros-pasos](primeros-pasos.md) |
 | `inspector_trace` | Traza de métodos | Ninguno | [traza-y-estado](traza-y-estado.md) |
 | `inspector_trace_set` | Traza on/off + filtros en vivo | Ninguno | [traza-y-estado](traza-y-estado.md) |
@@ -81,6 +82,7 @@ Cuando una herramienta falla, responde con `isError: true` y un mensaje. Casos t
 | `inspector_events` | Eventos por categoría | Ninguno | [traza-y-estado](traza-y-estado.md) |
 | `inspector_find_value` | Buscar un valor | Ninguno | [traza-y-estado](traza-y-estado.md) |
 | `inspector_state` | Estado en vivo | Ninguno | [traza-y-estado](traza-y-estado.md) |
+| `inspector_analysis` | Análisis de una sesión grabada | Ninguno | [traza-y-estado](traza-y-estado.md) |
 | `inspector_network` | Red | Ninguno | [red](red.md) |
 | `inspector_export_postman` | Exportar a Postman | Ninguno | [red](red.md) |
 | `inspector_pcap` | Captura de red a .pcap | Ninguno | [red](red.md) |

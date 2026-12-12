@@ -11,6 +11,7 @@ Permiso: **RO** = solo lectura (sin permiso) · **mut** = muta/relanza pero sin 
 | Elegir/cambiar de dispositivo, dejarlo listo | `inspector_device` | `list` / `use`+serial / `prepare` | estado | RO |
 | Empezar a analizar (relanza con traza) | `inspector_launch` | `trace:true`, `wait:true`→{sessionId,pid} | flujo | mut |
 | Recuperar una sesión caída sin relanzar | `inspector_reconnect` | `pkg`,`pid` | flujo | mut |
+| Detener la app (daemon: wrap + force-stop) | `inspector_stop` | `pkg` | flujo | mut |
 | Listar sesiones (viva + guardadas) y sus id | `inspector_sessions` | — | flujo | RO |
 | Desofuscar: subir el mapping.txt de R8 | `inspector_mapping` | `path`, `version?` | flujo | mut |
 | Ver estado/registro de intervenciones | `inspector_intervention` | `status` / `log` | intervenir | RO |
@@ -25,6 +26,10 @@ Permiso: **RO** = solo lectura (sin permiso) · **mut** = muta/relanza pero sin 
 | Ver eventos de sistema (red, UI, logs) | `inspector_events` | `after=next` | flujo | RO |
 | Saber de dónde sale un valor | `inspector_find_value` | `text`, `where` | memoria | RO |
 | Pantalla/actividad actual + toques | `inspector_screen` | — | flujo | RO |
+
+| Dónde gasta tiempo la app / tirones del hilo principal | `inspector_analysis` | `action:profile\|jank`, `tid`,`top`,`appOnly` | flujo | RO |
+| Toques del usuario y qué corrió tras cada uno | `inspector_analysis` | `action:taps\|tap`, `n` | flujo | RO |
+| Seguir un objeto por la sesión / ver excepciones | `inspector_analysis` | `action:follow\|exceptions`, `hash` o `method`+`ret` | flujo | RO |
 
 ## Clases / métodos / nombres ofuscados
 | Quiero… | Tool | Flags/action clave | Tema help | Permiso |
@@ -51,6 +56,7 @@ Permiso: **RO** = solo lectura (sin permiso) · **mut** = muta/relanza pero sin 
 | Quiero… | Tool | Flags/action clave | Tema help | Permiso |
 |---|---|---|---|---|
 | Instancias vivas de una clase | `inspector_heap_find` | `max` | memoria | RO |
+| Histograma de clases / estáticos de una clase / asignaciones | `inspector_heap_stats` | `action:histo\|statics\|alloc`, `top`, `class`,`field`, `seconds`,`every` | memoria | RO (alloc ralentiza ~3×) |
 | Campos de un objeto / leer valor grande | `inspector_object` | `fields` / `read` (rangos, `out`) | memoria | RO |
 | Leer un campo estático / handle | `inspector_get` | — | memoria | RO |
 | Fijar un handle para que no lo recoja el GC | `inspector_pin` | — | memoria | mut |

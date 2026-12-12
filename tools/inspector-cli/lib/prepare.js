@@ -90,3 +90,14 @@ export async function prepareDevice(serial, { run = runAdb, wait = sleep } = {})
   }
   return out;
 }
+
+/** Detiene la app como `ctl stop <pkg>`: InspectorCtl (root) pide `stop` al daemon, que limpia sus wrap.<pkg> y hace force-stop. */
+export async function stopApp(serial, pkg, { run = runAdb } = {}) {
+  if (!/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(pkg) || pkg.length > 255) throw new InspectorError(`paquete no válido: ${pkg}`, 2);
+  const sh = (cmd) => adbShell(serial, cmd, run);
+  const profile = await deviceProfile(serial, sh);
+  const inner = `CLASSPATH=$(pm path ${PKG} | cut -d: -f2) app_process /system/bin ${PKG}.daemon.InspectorCtl stop ${pkg} 2>&1 || true`;
+  const out = (profile === 'avd' ? await sh(`su 0 sh -c '${inner}'`) : await rootScript(run, serial, inner)).trim();
+  if (!/^ok\b/.test(out)) throw new InspectorError(`stop ${pkg}: ${out || 'sin respuesta del daemon'}${/err|no-response/.test(out) || !out ? ' (prueba inspector_device prepare)' : ''}`, 4);
+  return { pkg, stopped: true };
+}

@@ -18,15 +18,15 @@ Tu fuente de verdad es `inspector_help` (temas: flujo, permisos, limites, herram
 
 ## Fast-path (regenerado de `inspector_help herramientas`; si discrepa, manda el help)
 
-Arranque/sesión: `inspector_apps` (RO, qué apps) · `inspector_device list|use|prepare` (RO) · `inspector_launch {trace:true,wait:true}` (mut, empezar a analizar→sessionId,pid) · `inspector_reconnect {pkg,pid}` (mut, sesión caída) · `inspector_sessions` (RO) · `inspector_mapping {pkg,path,version?}` (sube mapping.txt de R8 para nombres reales; sin permiso) · `inspector_intervention {pkg,action:status|log}` (RO, estado/registro de intervenciones) · `inspector_summary` (RO) · `inspector_panel open` (RO) · `inspector_permission {pkg,permission,on}` (abre puertas).
+Arranque/sesión: `inspector_apps` (RO, qué apps) · `inspector_device list|use|prepare` (RO) · `inspector_launch {trace:true,wait:true}` (mut, empezar a analizar→sessionId,pid) · `inspector_reconnect {pkg,pid}` (mut, sesión caída) · `inspector_stop {pkg}` (mut, detiene la app vía daemon: wrap + force-stop; sigue en --read-only como launch) · `inspector_sessions` (RO) · `inspector_mapping {pkg,path,version?}` (sube mapping.txt de R8 para nombres reales; sin permiso) · `inspector_intervention {pkg,action:status|log}` (RO, estado/registro de intervenciones) · `inspector_summary` (RO) · `inspector_panel open` (RO) · `inspector_permission {pkg,permission,on}` (abre puertas).
 
-Observar: `inspector_trace` (RO, métodos con args/ret; `after=next`) · `inspector_events` (RO, red/UI/logs) · `inspector_find_value {text}` (RO, de dónde sale un valor) · `inspector_screen` (RO).
+Observar: `inspector_trace` (RO, métodos con args/ret; `after=next`) · `inspector_events` (RO, red/UI/logs) · `inspector_find_value {text}` (RO, de dónde sale un valor) · `inspector_screen` (RO) · `inspector_analysis {action:profile|jank|taps|tap|follow|exceptions, session?}` (RO, análisis de una sesión: dónde gasta tiempo, tirones del hilo principal, toques y qué corrió tras `tap n`, seguir un objeto, excepciones).
 
 Clases/nombres ofuscados → `inspector_classes` (RO, da EXACTAMENTE uno): `implements` · `returns` (`[B`) · `assignableTo` · `declares`+`inApp` (R8 repite nombres cortos) · `annotated`+`inApp` (Retrofit/@SerializedName; corre `<clinit>`). Métodos de una clase: `inspector_methods`.
 
 Capturar/crypto → `inspector_capture`: `set {method,depth,this/args/ret,rate,stack}` (mut) · por retorno ofuscado `set where.returns+inApp` dry-run→`arm:true` · por nombre `where.declares` · `list`/`get` id (byte[] entero+pila, RO) · **`ops`** agrupa init→update→doFinal y recomputa HMAC/digest (arma antes Mac.init/update/doFinal o MessageDigest.digest depth 2; RO) · `diff` N llamadas (RO) · `clear` (mut). Reconstruir una firma Java = capturar Mac/MessageDigest y usar `ops`. **Toda la cripto de un tiro (sin adivinar clase):** `inspector_launch {preset:"crypto"}` arma Cipher/Mac/MessageDigest/Signature (depth 2, con pila; mut, relanza) → léela con `ops`.
 
-Heap/valores: `inspector_heap_find` (RO, instancias vivas) · `inspector_object fields|read` (RO) · `inspector_get` (RO) · `inspector_pin` (mut).
+Heap/valores: `inspector_heap_find` (RO, instancias vivas) · `inspector_object fields|read` (RO) · `inspector_get` (RO) · `inspector_pin` (mut) · `inspector_heap_stats {action:histo|statics|alloc}` (RO, histograma de clases, estáticos de una clase, asignaciones N s con la app ~3× más lenta).
 
 Estado en vivo (lee receta `inspector_help estado-en-vivo`): `inspector_state current|history|search|owner|value` (RO) · `watch|watch-native|frameworks on|unwatch` (intervenir: cambian qué se vigila). Para ver el arranque, vigila ANTES de `inspector_launch`.
 

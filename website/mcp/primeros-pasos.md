@@ -538,6 +538,41 @@ Devuelve `{pkg, version, classes}`: cuántas clases quedaron cargadas.
 
 ---
 
+## `inspector_stop` — Detener la app
+
+Para qué sirve: cerrar la app inspeccionada y dejar limpio lo que el Inspector preparó para ella. Es el equivalente MCP de `ctl stop`; para volver a abrirla usa [inspector_launch](#inspector_launch-relanzar-la-app).
+
+| | |
+|---|---|
+| **Permiso** | Ninguno |
+| **En `--read-only`** | Disponible (igual que `inspector_launch`: cierra la app, no cambia sus datos) |
+| **Relanza o altera la app** | Sí: la cierra; la sesión viva termina |
+
+### Parámetros
+
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app a detener (nombre de paquete Android válido). | `"pkg": "com.example.app"` |
+
+### Ejemplos
+
+**Detener la app:**
+
+```json
+{ "pkg": "com.example.app" }
+```
+
+Devuelve `{pkg, stopped: true}`.
+
+### Notas y límites
+
+- No usa solo `am force-stop`: el MCP ejecuta `InspectorCtl stop` como root en el dispositivo y el daemon, además de cerrar la app, borra los `wrap.<pkg>` que dejó el lanzamiento y anula los vigilantes de procesos hijos pendientes.
+- Necesita root y `inspectord` vivo; si el daemon no responde, el error lo dice: usa [inspector_device](#inspector_device-dispositivo-activo) con `action: "prepare"`.
+- No borra datos de la app ni la desinstala. Para deshacer reglas e intervenciones antes de cerrar, usa [inspector_undo_all](#inspector_undo_all-deshacer-todo).
+- Equivalente en la línea de comandos: [`ctl stop`](../cli/ctl-lanzar.md).
+
+---
+
 ## `inspector_undo_all` — Deshacer todo
 
 Para qué sirve: dejar la app limpia al terminar (o ante cualquier duda). Quita todas las reglas, puntos de parada y pausas activas y reanuda los hilos.

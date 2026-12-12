@@ -393,3 +393,60 @@ Devuelve `{files:[{path, address, size, version, checksumOk, sha256, region}], s
 - `outDir` es relativo al directorio actual.
 - Aviso: un dex puede contener secretos (claves, URLs, tokens). Trátalo como sensible.
 - Complemento: con `inspector_classes` + `all`/`nameContains` ves las clases cargadas sin bajar el dex.
+
+
+---
+
+## `inspector_heap_stats` — Estadísticas del heap (histograma, estáticos, asignaciones)
+
+Para qué sirve: ver el heap en conjunto en vez de objeto a objeto: qué clases ocupan más (histograma), qué valen los campos estáticos de una clase y qué se asigna durante unos segundos. Equivale a `ctl heap-histo`, `statics` y `alloc`.
+
+| | |
+|---|---|
+| **Permiso** | Ninguno |
+| **En `--read-only`** | Disponible |
+| **Relanza o altera la app** | `histo` y `statics`: No. `alloc`: no cambia su estado, pero la app va ~3 veces más lenta mientras graba |
+
+### Parámetros
+
+| Parámetro | Tipo | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|---|
+| `pkg` | string | sí | — | Paquete de la app. | `"pkg": "com.example.app"` |
+| `action` | `histo` \| `statics` \| `alloc` | sí | — | `histo` = histograma de clases; `statics` = campos estáticos de una clase; `alloc` = grabar asignaciones unos segundos. | `"action": "histo"` |
+| `top` | integer 1–5000 | no | 100 | Solo `histo`: cuántas clases devolver. | `"top": 200` |
+| `class` | string | sí con `statics` | — | Solo `statics`: nombre completo de la clase. | `"class": "com.example.app.Config"` |
+| `field` | integer 0–2147483647 | no | — | Solo `statics`: índice de un campo (el de la lista) para verlo entero. | `"field": 2` |
+| `seconds` | integer 1–60 | sí con `alloc` | — | Solo `alloc`: segundos a grabar. | `"seconds": 10` |
+| `every` | integer 1–65536 | no | 64 | Solo `alloc`: muestrea 1 de cada N asignaciones (1 = todas, más lento). | `"every": 64` |
+
+### Ejemplos
+
+**Las 100 clases con más instancias:**
+
+```json
+{ "pkg": "com.example.app", "action": "histo" }
+```
+
+**Campos estáticos de una clase, y uno de ellos entero:**
+
+```json
+{ "pkg": "com.example.app", "action": "statics", "class": "com.example.app.Config" }
+```
+
+```json
+{ "pkg": "com.example.app", "action": "statics", "class": "com.example.app.Config", "field": 2 }
+```
+
+**Grabar 10 segundos de asignaciones:**
+
+```json
+{ "pkg": "com.example.app", "action": "alloc", "seconds": 10, "every": 64 }
+```
+
+### Notas y límites
+
+- `alloc` bloquea la llamada `seconds` segundos más un margen (plazo de 90 s + `seconds`); mientras graba, la app va unas 3 veces más lenta. Pide `seconds` pequeño y no lo uses en medio de una medición de tiempos. Si pides más de 60 s el servidor lo recorta a 60; esta herramienta ya lo rechaza.
+- Los nombres de clase se muestran desofuscados si subiste el `mapping.txt` con [inspector_mapping](primeros-pasos.md).
+- Con el histograma, sigue con [inspector_heap_find](heap-java.md) para obtener instancias concretas y con [inspector_object](heap-java.md) para abrirlas.
+- Respuesta recortada a unos 24 KB (`truncated:true`).
+- Equivalentes en la línea de comandos: [`ctl heap-histo`, `statics`, `alloc`](../cli/ctl-memoria.md).

@@ -15,7 +15,7 @@ import os from 'node:os';
 import { stat, readFile } from 'node:fs/promises';
 import { safeOutPath, writeNew, ops, enc, encText, encIv, unavailableOf, withSearchHint, withHeapHint, launchAndWait, armAndLaunch, readToFile, dexDump } from './ops.js';
 import { InspectorError, listDevices, query, verifyPeer, pullDeviceFile } from './transport.js';
-import { prepareDevice } from './prepare.js';
+import { prepareDevice, stopApp } from './prepare.js';
 import { TOPICS, readTopic, helpIndex, toolsCatalog, toolsIndex, pickSection, sectionTitles } from './help.js';
 import { listTargets, CdpSession } from './cdp.js';
 import { LIMITS, compact } from './compact.js';
@@ -901,6 +901,50 @@ export function toolDefinitions({ readOnly = false } = {}) {
       'RECONECTA a un agente ya inyectado en <pid> SIN relanzar la app: recupera una sesión que se cayó (la app sigue viva). Devuelve {pkg, pid, started}.',
       { pkg, pid: z.number().int().positive().describe('pid de la app ya inyectada (de inspector_sessions/inspector_apps)') }, ACT,
       (a, ctx) => send(ctx, ops.reconnect(a.pkg, a.pid))),
+    def('inspector_analysis', 'Análisis de una sesión grabada',
+      'Analiza una sesión grabada (o la viva). action: profile (dónde gasta tiempo la app: tid = un hilo, top 1-200 por defecto 20, appOnly = solo código de la app); jank (árbol de llamadas, tiempos y tirones del hilo principal); taps (toques y cambios de pantalla); tap (n = qué corrió tras el toque n, empezando en 0); follow (sigue un objeto por la sesión: hash decimal, o method + ret:true para el objeto que devuelve ese método); exceptions (excepciones capturadas). session = id o "live" (por defecto). Solo lectura; los cálculos pueden tardar (hasta 120 s).',
+      { pkg, action: z.enum(['profile', 'jank', 'taps', 'tap', 'follow', 'exceptions']), session,
+        tid: z.number().int().min(1).max(MAXI).optional().describe('profile: solo ese hilo (tid > 0)'),
+        top: z.number().int().min(1).max(200).optional().describe('profile: cuántas entradas (1-200, por defecto 20)'),
+        appOnly: z.boolean().optional().describe('profile: solo código de la app (--app)'),
+        n: z.number().int().min(0).max(MAXI).optional().describe('tap: índice del toque (>= 0, el que da action taps)'),
+        hash: z.number().int().min(-2147483648).max(MAXI).optional().describe('follow: hash del objeto, entero decimal'),
+        method: z.string().regex(/^[A-Za-z0-9_.$]{1,200}$/, 'method: Clase.método con A-Za-z0-9_.$ (máx. 200)').optional().describe('follow: método cuyo objeto devuelto se sigue; exige ret:true'),
+        ret: z.boolean().optional().describe('follow con method: debe ser true') }, RO,
+      (a, ctx) => {
+        const s = sess(a.session);
+        let args;
+        if (a.action === 'profile') args = [...val('tid', a.tid), ...val('top', a.top), ...flag('app', a.appOnly)];
+        else if (a.action === 'tap') {
+          if (a.n === undefined) throw usage('inspector_analysis tap necesita n');
+          args = [a.n];
+        } else if (a.action === 'follow') {
+          if ((a.hash === undefined) === (a.method === undefined)) throw usage('inspector_analysis follow necesita hash, o method con ret:true (no los dos)');
+          if (a.method !== undefined && a.ret !== true) throw usage('inspector_analysis follow con method exige ret:true');
+          args = a.hash !== undefined ? [a.hash] : ['--method', a.method, '--ret'];
+        } else args = [];
+        return send(ctx, { ...ops.raw(a.pkg, a.action, s, ...args), timeoutMs: 120_000 });
+      }),
+    def('inspector_heap_stats', 'Estadísticas del heap (histograma, estáticos, asignaciones)',
+      'action histo: histograma de clases del heap (top 1-5000, por defecto 100); statics: campos estáticos de una clase (class; field = índice de uno); alloc: graba asignaciones durante seconds (1-60) con la app ~3 veces más lenta mientras graba (every = 1 de cada N, 1-65536, por defecto 64); no cambia el estado de la app. Solo lectura.',
+      { pkg, action: z.enum(['histo', 'statics', 'alloc']),
+        top: z.number().int().min(1).max(5000).optional().describe('histo: cuántas clases (1-5000, por defecto 100)'),
+        class: z.string().min(1).optional().describe('statics: nombre completo de la clase'),
+        field: z.number().int().min(0).max(MAXI).optional().describe('statics: índice de un campo (>= 0) para verlo entero'),
+        seconds: z.number().int().min(1).max(60).optional().describe('alloc: segundos a grabar (1-60); obligatorio'),
+        every: z.number().int().min(1).max(65536).optional().describe('alloc: muestrea 1 de cada N asignaciones (1-65536, por defecto 64)') }, RO,
+      (a, ctx) => {
+        if (a.action === 'histo') return send(ctx, ops.raw(a.pkg, 'heap-histo', ...val('top', a.top)));
+        if (a.action === 'statics') {
+          if (!a.class) throw usage('inspector_heap_stats statics necesita class');
+          return send(ctx, ops.raw(a.pkg, 'statics', encClass(a.class), ...val('field', a.field)));
+        }
+        if (a.seconds === undefined) throw usage('inspector_heap_stats alloc necesita seconds (1-60)');
+        return send(ctx, { ...ops.raw(a.pkg, 'alloc', a.seconds, ...val('every', a.every)), timeoutMs: 90_000 + a.seconds * 1000 });
+      }),
+    def('inspector_stop', 'Detener la app',
+      'DETIENE la app inspeccionada como `ctl stop`: el daemon (root) limpia el wrap del agente y la cierra (force-stop). La sesión viva termina. Devuelve {pkg, stopped}. Para volver a verla, inspector_launch.',
+      { pkg }, ACT, async (a, ctx) => stopApp(await ctx.getSerial(), a.pkg)),
   ];
   if (readOnly) return read;
 

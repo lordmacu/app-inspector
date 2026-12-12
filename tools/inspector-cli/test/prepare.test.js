@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareDevice } from '../lib/prepare.js';
+import { prepareDevice, stopApp } from '../lib/prepare.js';
 
 const A11Y = 'com.lordmacu.inspector/com.lordmacu.inspector.service.ForegroundWatcher';
 
@@ -80,4 +80,16 @@ test('prepare: los servicios de accesibilidad van entre comillas simples (un $In
   const d = fakeDevice({ daemon: true, app: false, a11y: 'com.x/.Svc$Inner' });
   await prepareDevice('emulator-5561', { run: d.run, wait: noWait });
   assert.ok(d.log.some((c) => c === `shell settings put secure enabled_accessibility_services 'com.x/.Svc$Inner:${A11Y}'`), d.log.join('\n'));
+});
+
+test('stopApp en emulador: corre InspectorCtl stop <pkg> como root y exige ok', async () => {
+  const d = fakeDevice({ qemu: true });
+  const base = d.run;
+  d.run = async (args) => (args[3]?.includes('InspectorCtl stop ') ? (d.log.push(args.slice(2).join(' ')), d.stopOut) : base(args));
+  d.stopOut = 'ok\n';
+  assert.deepEqual(await stopApp('emulator-5554', 'com.example.app', { run: d.run }), { pkg: 'com.example.app', stopped: true });
+  assert.ok(d.log.some((c) => c.includes('app_process /system/bin com.lordmacu.inspector.daemon.InspectorCtl stop com.example.app')));
+  d.stopOut = 'err no-response\n';
+  await assert.rejects(stopApp('emulator-5554', 'com.example.app', { run: d.run }), /err no-response/);
+  await assert.rejects(stopApp('emulator-5554', 'x; rm -rf /', { run: d.run }), /no válido/);
 });
