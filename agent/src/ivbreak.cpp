@@ -42,7 +42,7 @@ namespace {
 
 // Tipos de IV_EVENT que emite esta parte.
 constexpr uint8_t kEvSetLocal = 2;    // un local cambiado en una pausa
-constexpr uint8_t kEvForceReturn = 3; // el marco 0 de un hilo en pausa devuelto a la fuerza (G2)
+constexpr uint8_t kEvForceReturn = 9; // el marco 0 de un hilo en pausa devuelto a la fuerza (G2); 3/4/7 ya los pinta el cliente
 constexpr uint8_t kEvMainBlocked = 5; // el hilo principal lleva >=2 s bloqueado mientras otro hilo esta en pausa
 constexpr uint8_t kEvParkFull = 6;    // tope de 4 hilos en pausa: no se pudo pausar
 
@@ -445,7 +445,7 @@ void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, u
       std::string msg;
       bool ok = forceReturnAt(ti, jni, th, c.value, st, msg);
       replyStatus(gen, c.reqId, st, ok ? 1 : 0, msg);
-      if (ok) ivEmitEvent(kEvForceReturn, bpId, 0, "force-return marco 0 = " + ivValueText(c.value));
+      if (ok) ivEmitEvent(kEvForceReturn, bpId, 0, ivValueText(c.value));
     } else {  // CMD_IV_SET_LOCAL
       uint8_t st = 0;
       std::string msg;

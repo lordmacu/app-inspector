@@ -58,6 +58,7 @@ class InterventionLogicTest {
         assertEquals("no se pausó: ya hay 4 hilos en pausa", row(6, "tope"))
         assertEquals("llamada externa: x", row(7, "x"))
         assertEquals("la regla #4 no se aplicó: conexión ambigua", row(8, "conexión ambigua"))
+        assertEquals("forzó el retorno del marco 0: true", row(9, "true"))  // G2: kind propio, no colisiona con el 3
         assertEquals("devolvió un valor: raro", row(0, "raro"))
         assertTrue(Regex("""\d\d:\d\d:\d\d · .*""").matches(ivLogRow(IvLogRow(1, 1_000, 1, 0, 1, 0, d), names)))
     }
@@ -86,8 +87,8 @@ class InterventionLogicTest {
     }
 
     @Test fun hitsAndBreakpointRows() {
-        val rows = listOf(IvLogRow(1, 0, 1, 0, 1, 0, ""), IvLogRow(2, 0, 1, 3, 1, 0, ""), IvLogRow(3, 0, 1, 8, 1, 0, ""), IvLogRow(4, 0, 1, 1, 2, 0, ""))
-        assertEquals(mapOf(1 to 2, 2 to 1), hitCounts(rows))
+        val rows = listOf(IvLogRow(1, 0, 1, 0, 1, 0, ""), IvLogRow(2, 0, 1, 3, 1, 0, ""), IvLogRow(3, 0, 1, 8, 1, 0, ""), IvLogRow(4, 0, 1, 1, 2, 0, ""), IvLogRow(5, 0, 1, 9, 1, 0, ""))
+        assertEquals(mapOf(1 to 2, 2 to 1), hitCounts(rows))  // el force-return (kind 9, bpId 1) NO cuenta como hit de regla
         val b = BreakpointSpec("Lcom/x/Principal;", "tick", "(I)V", once = true, timeoutMs = 20_000, cond = "n > 3")
         assertEquals("#3 Principal.tick · si n > 3 · una vez · máx 20 s · pendiente: la clase o el método aún no están cargados", bpRow(3, b, names, true))
         assertEquals("#5 GET /config* → 200 (0 veces)", netRuleRow(5, NetRuleSpec("GET", "/config*", 200, emptyList(), ByteArray(0)), 0))

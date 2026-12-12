@@ -107,6 +107,7 @@ internal fun ivLogRow(e: IvLogRow, names: NameResolver): String {
         6 -> "no se pausó: ya hay 4 hilos en pausa"
         7 -> "llamada externa: $d"
         8 -> "la regla #${e.ruleId} no se aplicó: $d"
+        9 -> "forzó el retorno del marco 0: $d"
         InterventionStore.LOG_UNDO_ALL -> d.ifEmpty { "deshacer todo" }
         else -> "evento ${e.kind}: $d"
     }
