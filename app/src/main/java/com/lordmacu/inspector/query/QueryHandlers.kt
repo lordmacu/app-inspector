@@ -1496,6 +1496,10 @@ open class QueryHandlers(
         if (req.op == "set") {
             val cfg = com.lordmacu.inspector.intervene.BpConfig(req.method, req.sig, req.line, req.once, req.main, req.timeoutS, req.cond).clamped()
             cfg.error()?.let { throw QueryException(it) }
+            // La acción automática (G3) solo viaja al breakpoint vivo; el spec guardado/pre-armado no la lleva. Sin sesión
+            // viva rechazamos en vez de guardar en silencio (se vería "relaunch" y nunca dispararía).
+            if (req.action != null && liveRecording(req.pkg) == null)
+                throw QueryException("la acción del breakpoint requiere una sesión viva: lanza la app (app-launch/inspector_launch) y arma el bp con la app ya grabando")
             if (bpConfigs(req.pkg).let { cur -> cur.none { it.key == cfg.key } && cur.size >= com.lordmacu.inspector.intervene.BpConfigStore.MAX })
                 throw QueryException("Ya hay ${com.lordmacu.inspector.intervene.BpConfigStore.MAX} puntos de parada guardados (el tope): quita uno con clear")
             val save = { synchronized(cfgLock) { saveBpConfigs(req.pkg, bpConfigs(req.pkg).filter { it.key != cfg.key } + cfg) } }

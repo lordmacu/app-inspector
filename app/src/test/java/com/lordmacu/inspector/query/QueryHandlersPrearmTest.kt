@@ -93,4 +93,13 @@ class QueryHandlersPrearmTest {
         bp("bp $pkg clear all")
         assertTrue(bps.isEmpty())
     }
+
+    @Test fun bpSetWithActionAndNoLiveSessionIsRejected() {
+        // G3/F3: una acción automática exige sesión viva (el spec guardado no la lleva); sin sesión se rechaza, no se guarda.
+        runBlocking { InspectorSettings.getInstance(ctx).setIntervene(pkg, true) }
+        assertTrue(runCatching { bp("bp $pkg set com.x.Auth.login --action force-return:true") }.exceptionOrNull() is QueryException)
+        assertTrue(bps.isEmpty())
+        // Un bp sin acción sigue guardándose como "relaunch" sin sesión viva.
+        assertEquals("relaunch", bp("bp $pkg set com.x.Auth.login").getString("applied"))
+    }
 }
