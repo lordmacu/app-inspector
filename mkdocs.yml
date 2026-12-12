@@ -41,6 +41,27 @@ nav:
   - Primeros pasos:
       - Instalar la app (APK): instalar-app.md
       - Instalar el MCP: instalar-mcp.md
+  - Referencia del MCP:
+      - Portada: mcp/index.md
+      - Primeros pasos: mcp/primeros-pasos.md
+      - Traza y estado: mcp/traza-y-estado.md
+      - Red: mcp/red.md
+      - Pantalla: mcp/pantalla.md
+      - Heap Java: mcp/heap-java.md
+      - Capturas: mcp/capturas.md
+      - Almacenamiento: mcp/almacenamiento.md
+      - Llamar e intervenir: mcp/llamar-e-intervenir.md
+      - Memoria nativa: mcp/memoria-nativa.md
+      - Hooks nativos: mcp/hooks-nativos.md
+      - Breakpoints de hardware: mcp/hwbp.md
+  - Referencia del CLI:
+      - Portada: cli/index.md
+      - CLI de Node: cli/node.md
+      - ctl · Lanzar y sesiones: cli/ctl-lanzar.md
+      - ctl · Observar: cli/ctl-observar.md
+      - ctl · Memoria Java: cli/ctl-memoria.md
+      - ctl · Nativo: cli/ctl-nativo.md
+      - ctl · Intervenir: cli/ctl-intervenir.md
 
 markdown_extensions:
   - admonition

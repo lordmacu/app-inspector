@@ -38,7 +38,7 @@ Opciones de `mcp.js`: `--serial <s>`, `--read-only`, `--no-verify-peer`, `--web 
 - **Preparación automática**: antes del primer pedido a un dispositivo, antes de cada `inspector_launch`/`inspector_reconnect` y tras un fallo de conexión, el MCP comprueba y arregla lo que haría falta a mano: arranca `inspectord` como root si no responde (lo que hace `tools/start-daemon.ps1`; con el módulo Magisk solo mata el viejo y espera a que `service.sh` lo relance) y enciende el servicio de accesibilidad del Inspector si falta `@inspector.app`. El `adb forward` ya lo pone solo. Si ya está bien no cambia nada (~1,5 s). Tras un fallo de conexión no reenvía el pedido (un comando que modifica podría ejecutarse dos veces): responde que ya lo preparó y que se reintente. `inspector_device prepare` lo hace a demanda y devuelve `{daemon, accessibility}` (`ya estaba`, `lanzado`/`relanzado`, `encendida`). No instala la APK: si falta, lo dice.
 - Hace falta `adb` (se busca en `ADB_PATH`, `ANDROID_HOME/platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools` y por último el `adb` del PATH).
 - **Dos modos** (decisión del dueño: las acciones van **activadas por defecto**):
-  - Por defecto: 37 herramientas (26 de lectura/lanzar/dispositivo/ayuda/panel + 11 de acción).
+  - Por defecto: 53 herramientas (42 de lectura/lanzar/dispositivo/ayuda/panel + 11 de acción).
   - `--read-only` (o `APP_INSPECTOR_READ_ONLY=1`): quita las 11 de acción; quedan 26. Por eso el ejemplo declara dos servidores.
   - Las herramientas de acción llevan `readOnlyHint: false`, así que Claude Code pide permiso en cada llamada.
 - **Verificación del par**: antes del primer pedido se compara el uid de `@inspector.app` con el de `com.lordmacu.inspector`. `--no-verify-peer` la omite.
