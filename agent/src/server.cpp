@@ -109,7 +109,7 @@ void readCommands(int fd, const ServerHooks& h) {
       }
       case CMD_IV_BP_SET: case CMD_IV_BP_CLEAR: case CMD_IV_RESUME: case CMD_IV_INSPECT: case CMD_IV_SET_LOCAL:
       case CMD_IV_RULE_SET: case CMD_IV_RULE_CLEAR: case CMD_IV_NET_RULE_SET: case CMD_IV_NET_RULE_CLEAR:
-      case CMD_IV_CLEAR_ALL: {
+      case CMD_IV_CLEAR_ALL: case CMD_IV_FORCE_RETURN: {
         IvCmd cmd;
         if (!parseIvCmd(b[0], b.data() + 1, len - 1, cmd)) return;
         if (h.iv) {

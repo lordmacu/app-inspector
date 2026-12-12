@@ -144,6 +144,18 @@ TEST_CASE("0x8C de 70 KiB corta la conexion") {
   CHECK(gIvN == 0);
 }
 
+TEST_CASE("0x96 (force-return) llega a hooks.iv") {  // regresion G2: el switch de dispatch de server.cpp debe enrutar 0x96
+  insp::ServerHooks h{};
+  h.start = h.stop = h.disconnected = h.connected = nop;
+  h.iv = onIv;
+  auto f = hex("0b000000 96 01000000 02000000 0501");  // reqId 1, parkId 2, value bool true
+  gIvN = 0;
+  feed(f, h);
+  REQUIRE(gIvN == 1);
+  CHECK(gIv.type == insp::CMD_IV_FORCE_RETURN);
+  CHECK(gIv.parkId == 2);
+}
+
 namespace {
 insp::MemCmd gM98;
 int gM98N = 0, gCallN = 0;
