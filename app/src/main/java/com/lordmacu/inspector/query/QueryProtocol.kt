@@ -209,7 +209,7 @@ object QueryProtocol {
     private val MODULE_NAME = Regex("^[A-Za-z0-9_.+/-]{1,128}$")
     // loc del gancho nativo: patrón hex (par, 1..64 bytes), dirección absoluta 0xADDR, u offset +0xOFF (hex implícito ok).
     // ...o un símbolo exportado (sym:NOMBRE, o NOMBRE si no es hex: SHA256_Init); el agente decide patrón o símbolo
-    private val HOOK_LOC = Regex("^(0x[0-9a-fA-F]{1,16}|[+]0x[0-9a-fA-F]{1,16}|[+][0-9a-fA-F]{1,16}|[0-9a-fA-F]{2,128}|(sym:)?[A-Za-z_][A-Za-z0-9_.]{0,254})$")
+    private val HOOK_LOC = Regex("^(insn:[a-z][a-z0-9]{0,31}|0x[0-9a-fA-F]{1,16}|[+]0x[0-9a-fA-F]{1,16}|[+][0-9a-fA-F]{1,16}|[0-9a-fA-F]{2,128}|(sym:)?[A-Za-z_][A-Za-z0-9_.]{0,254})$")
     // x0..x30 | sp | pc; el agente aplica el tope real (x0..x30/sp/pc en inline y con --hw).
     private val DUMP_REG = "(x([0-9]|[12][0-9]|30)|sp|pc)"
     private val DUMP_OFF = "[+](0[xX][0-9a-fA-F]{1,16}|[0-9]{1,19})"
