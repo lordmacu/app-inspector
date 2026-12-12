@@ -453,7 +453,10 @@ void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, u
       std::string msg;
       bool ok = forceReturnAt(ti, jni, th, c.value, st, msg);
       replyStatus(gen, c.reqId, st, ok ? 1 : 0, msg);
-      if (ok) ivEmitEvent(kEvForceReturn, bpId, 0, ivValueText(c.value));
+      // Sigilo: igual que la accion force-return de G3 (agent.cpp:398), al forzar el retorno hay que olvidar el marco que la
+      // traza guardo en la entrada, o el proximo return* a esa profundidad emitiria un EXIT espurio. Solo en exito: si el
+      // ForceEarlyReturn se rechazo, el metodo sigue corriendo y su EXIT real es legitimo.
+      if (ok) { hooksForgetFrame(ti, jni, th, m); ivEmitEvent(kEvForceReturn, bpId, 0, ivValueText(c.value)); }
     } else {  // CMD_IV_SET_LOCAL
       uint8_t st = 0;
       std::string msg;
