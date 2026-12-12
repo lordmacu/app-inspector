@@ -49,7 +49,7 @@ Segundo CLI, sobre el mismo socket de consultas: `node tools/inspector-cli/bin/i
 | `inspector` (Node) | `ctl.ps1` |
 |---|---|
 | `devices`, `help [tema] [sección]`, `permission <pkg> <call\|intervene> <on\|off>` | no existen (`permission` = `allow-call <pkg> on\|off` / `iv <pkg> allow on\|off`) |
-| `prefs`, `read-file`, `read` | no existen (ver §2 y §4) |
+| `prefs`, `read-file`, `read`, `sqlite` | no existen (ver §2 y §4) |
 | `launch <pkg> [--trace] [--main] [--native-tls] [--wait [s]]` (`--wait`: espera a una sesión viva nueva, 30 s por defecto, máx. 120, y devuelve `ready`, `sessionId`, `pid`) | `app-launch <pkg> [--trace] [--main] [--native-tls]` (sin `--wait`) |
 | `reconnect <pkg> <pid>` | `app-reconnect <pkg> <pid>` |
 | `screenshot <pkg> [--out f.png]` | `snapshot <pkg> --png <archivo>` |
@@ -157,6 +157,12 @@ read-file <pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]
 
 - `prefs` sin nombre: `{"files":["main_prefs",...]}` (los XML de `shared_prefs/`). Con nombre: `{"name","values":{clave: valor}}` (string, número, boolean; los `set` salen como arreglo). Un XML con DOCTYPE/ENTITY se rechaza.
 - `read-file`: `<ruta>` relativa al data dir (`files/x.json`, `databases/a.db`, `shared_prefs/p.xml`). `--len` 1..65536 (por defecto 4096). Respuesta: `{"pkg","path","offset","len","total","enc","data"}`; `total` = tamaño del archivo, para seguir con `--offset`. MCP: `inspector_prefs` e `inspector_file` (ambas `readOnlyHint:true`).
+
+```
+sqlite <pkg> <db> <query SQL> [--max n]
+```
+
+- `sqlite` (solo CLI de Node, no `ctl.ps1`): SQL de **solo lectura** sobre una BD del data dir, corrido **en el dispositivo** con el SQLite de Android. No baja la BD al PC: el daemon copia la BD y su `-wal` a un temporal privado y consulta la copia (la del app no se toca, se ven las escrituras aún en el WAL, y una escritura en la `query` falla por `query_only`; tope 256 MiB). `<db>` relativa al data dir (`databases/app.db`); `<query>` ≤1000 car. (schema: `SELECT name,sql FROM sqlite_master WHERE type='table'`). Respuesta `{columns, rows (máx. `--max`, def. 100), rowCount, truncated}`; texto largo recortado, BLOB como `{blob,hex}`. MCP: `inspector_sqlite` (`readOnlyHint:true`).
 
 ### `allow-call`
 Enciende o apaga el permiso «Permitir llamar métodos» de una app (el mismo interruptor de la pantalla Apps). Se lee una vez por pedido: apagarlo a media llamada no la cancela.

@@ -109,6 +109,8 @@ CTL sessions com.example.app2
 
 Desde PowerShell equivale a `tools/ctl.ps1 events com.example.app2 live --category memcap`, etc.
 
+Para volcar esas vistas a una **colección Postman** (empareja request↔response por hilo, reconoce los envelopes del portal y descarta copias y analítica): `inspector_export_postman {pkg, out, source:"memcap"}` (por MCP; post-proceso puro en el PC). `source:"crypto"` usa en su lugar las ops de `capture-ops` descifradas por el propio `Cipher` (enteras, sin el truncado de 16 KiB del memcap). Ver [`mcp-app-inspector.md`](mcp-app-inspector.md).
+
 ## 7. Límites conocidos
 
 - `--memcap` solo está cableado por **CLI `app-launch`**. La tool **MCP** (`inspector_launch`) y la **UI web** no lo
