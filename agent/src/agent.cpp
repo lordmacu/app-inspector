@@ -642,7 +642,7 @@ void clearAllIv(uint8_t reason) {
        b.rules, a.rules, b.breakpoints, a.breakpoints, b.netRules, a.netRules, b.parked, a.parked);
 }
 
-// Intervencion (fase 7, 0x8C-0x95): hilo servidor, durante el comando; siempre termina en un REPLY_STATUS.
+// Intervencion (fase 7, 0x8C-0x96): hilo servidor, durante el comando; siempre termina en un REPLY_STATUS.
 void cmdIv(const IvCmd& c) {
   IvReply r;
   if (!gCfg.allowIntervene) {
@@ -668,6 +668,7 @@ void cmdIv(const IvCmd& c) {
           // pausa, el servidor contesta status 7 aqui.
           case CMD_IV_INSPECT: if (ivBreakInspect(c)) { if (jni->ExceptionCheck()) jni->ExceptionClear(); return; } r.status = 7; r.msg = "no está en pausa"; break;
           case CMD_IV_SET_LOCAL: if (ivBreakSetLocal(c)) { if (jni->ExceptionCheck()) jni->ExceptionClear(); return; } r.status = 7; r.msg = "no está en pausa"; break;
+          case CMD_IV_FORCE_RETURN: if (ivBreakForceReturn(c)) { if (jni->ExceptionCheck()) jni->ExceptionClear(); return; } r.status = 7; r.msg = "no está en pausa"; break;
           case CMD_IV_CLEAR_ALL: clearAllIv(kIvReasonClearAll); r.msg = "todo deshecho"; break;
           default: r.status = 2; r.msg = "no soportado todavía"; break;  // puntos de parada (Task 4)
         }

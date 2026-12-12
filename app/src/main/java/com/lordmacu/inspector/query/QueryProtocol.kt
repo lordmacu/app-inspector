@@ -120,8 +120,8 @@ sealed interface QueryRequest {
     // ---- Intervenir (fase 7): textos ya decodificados (%XX); los ids de punto/regla van en 1..65535 (65472+ = bp pre-armados) ----
     sealed interface IvQuery : QueryRequest
     /**
-     * [op]: set | list | clear | resume | frame | set-local | wait. [method] = `Clase.método`. En clear [id] es el punto (-1 = todos, `clear all`); hold renueva el plazo del parkId; en resume/frame/set-local
-     * es el parkId (-1 = todos); [mode] de resume: 0 seguir, 1 into, 2 over, 3 out. [timeoutS] = tope de la pausa (set) o de la espera (wait).
+     * [op]: set | list | clear | resume | frame | set-local | force-return | wait. [method] = `Clase.método`. En clear [id] es el punto (-1 = todos, `clear all`); hold renueva el plazo del parkId; en resume/frame/set-local/force-return
+     * es el parkId (-1 = todos); [mode] de resume: 0 seguir, 1 into, 2 over, 3 out. [timeoutS] = tope de la pausa (set) o de la espera (wait). force-return devuelve el marco 0 con [value].
      */
     data class Bp(
         val pkg: String, val op: String, val method: String = "", val sig: String? = null, val line: Int = -1, val once: Boolean = false,
@@ -714,6 +714,7 @@ object QueryProtocol {
             if (p[5].toIntOrNull() != null && slot == null) QueryRequest.Invalid("El slot debe estar entre 0 y 65535")
             else if (d == null || slot == null) null else withValue(p[6]) { QueryRequest.Bp(pkg, "set-local", id = ref, depth = d, slot = slot, value = it) }
         } else null
+        "force-return" -> if (p.size == 5) parkRef(p[3])?.takeIf { it > 0 }?.let { ref -> withValue(p[4]) { QueryRequest.Bp(pkg, "force-return", id = ref, value = it) } } else null
         "wait" -> opts(p, 3, setOf("--timeout"), emptySet())?.let { o -> num(o["--timeout"], 60, 1, 60)?.let { QueryRequest.Bp(pkg, "wait", timeoutS = it) } }
         else -> null
     }

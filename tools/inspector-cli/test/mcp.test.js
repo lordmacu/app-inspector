@@ -352,6 +352,9 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_breakpoint', { action: 'set-local', parkId: 1, slot: 3, value: '"x"' }), `bp ${PKG} set-local 1 0 3 %22x%22`);
   assert.equal(await call('inspector_breakpoint', { action: 'set-local', parkId: 1, depth: 2, slot: 3, value: '"x"' }), `bp ${PKG} set-local 1 2 3 %22x%22`);
   assert.equal(await call('inspector_breakpoint', { action: 'set-local', parkId: 1, slot: 0, value: 'true' }), `bp ${PKG} set-local 1 0 0 true`);
+  // force-return (G2): fuerza el retorno del marco 0 del hilo detenido con un valor
+  assert.equal(await call('inspector_breakpoint', { action: 'force-return', parkId: 1, value: '99' }), `bp ${PKG} force-return 1 99`);
+  assert.equal(await call('inspector_breakpoint', { action: 'force-return', parkId: 2, value: '"x"' }), `bp ${PKG} force-return 2 %22x%22`);
   // firma, condición y valor viajan con %XX (sin eso el Inspector responde "pedido no válido" y el MCP decía "no soporta bp")
   assert.equal(await call('inspector_breakpoint', { action: 'set', method: 'a.B.c', sig: '(Ljava/lang/String;[I)V', condition: 'arg0 == 1', once: true }),
     `bp ${PKG} set a.B.c --sig %28Ljava/lang/String%3B%5BI%29V --once --if arg0%20==%201`);
@@ -832,6 +835,8 @@ test('esquemas zod con los límites del servidor: bp depth, ids, trace include, 
   assert.ok(await bad('inspector_breakpoint', { action: 'set-local', parkId: 1, value: '1' }));
   assert.ok(await bad('inspector_breakpoint', { action: 'set-local', parkId: 1, slot: 1 }));
   assert.ok(await bad('inspector_breakpoint', { action: 'set-local', parkId: 1, slot: 65536, value: '1' }));
+  assert.ok(await bad('inspector_breakpoint', { action: 'force-return', value: '1' }));      // falta parkId
+  assert.ok(await bad('inspector_breakpoint', { action: 'force-return', parkId: 1 }));        // falta value
   assert.ok(await bad('inspector_rule', { kind: 'value', action: 'clear', id: 65535 }));
   assert.ok(await bad('inspector_trace', { session: 1, include: Array(9).fill('a.b') }));
   assert.ok(await bad('inspector_trace', { session: 1, include: ['a b'] }));

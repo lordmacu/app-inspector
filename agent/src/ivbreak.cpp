@@ -16,6 +16,7 @@
 #include "hooks.h"       // currentMaxStr
 #include "hooktable.h"   // splitSignature
 #include "ivcond.h"
+#include "ivrules.h"    // forceReturnValue, ivCanEarlyReturn, ivEmitEvent
 #include "ivstate.h"
 #include "ivvalue.h"
 #include "launchcfg.h"     // BpLine (pre-armados)
@@ -41,6 +42,7 @@ namespace {
 
 // Tipos de IV_EVENT que emite esta parte.
 constexpr uint8_t kEvSetLocal = 2;    // un local cambiado en una pausa
+constexpr uint8_t kEvForceReturn = 3; // el marco 0 de un hilo en pausa devuelto a la fuerza (G2)
 constexpr uint8_t kEvMainBlocked = 5; // el hilo principal lleva >=2 s bloqueado mientras otro hilo esta en pausa
 constexpr uint8_t kEvParkFull = 6;    // tope de 4 hilos en pausa: no se pudo pausar
 
@@ -326,6 +328,32 @@ bool setLocalAt(jvmtiEnv* ti, JNIEnv* jni, jthread th, uint16_t depth, uint16_t 
   st = 4; msg = "error JVMTI " + std::to_string(e); return false;
 }
 
+// ForceEarlyReturn del marco 0 (el metodo donde pauso el hilo): tipa por el descriptor de retorno de su firma. Corre en el
+// hilo en pausa (como setLocalAt). status 0 ok / 2 sin capacidad / 8 tipo incompatible / 6 marco opaco / 4 error JVMTI.
+bool forceReturnAt(jvmtiEnv* ti, JNIEnv* jni, jthread th, const IValue& v, uint8_t& st, std::string& msg) {
+  if (!ivCanEarlyReturn()) { st = 2; msg = "no soportado: sin can_force_early_return"; return false; }
+  jmethodID m = nullptr;
+  jlocation loc = 0;
+  if (ti->GetFrameLocation(th, 0, &m, &loc) != JVMTI_ERROR_NONE || !m) { st = 4; msg = "no se pudo leer el marco 0"; return false; }
+  char *nm = nullptr, *sg = nullptr;
+  std::vector<std::string> params;
+  std::string ret;
+  if (ti->GetMethodName(m, &nm, &sg, nullptr) == JVMTI_ERROR_NONE && sg) splitSignature(sg, params, ret);
+  dealloc(ti, nm);
+  dealloc(ti, sg);
+  if (ret.empty()) { st = 4; msg = "no se pudo leer la firma del marco 0"; return false; }
+  if (!ivFitsType(ret, v)) { st = 8; msg = "tipo incompatible con el retorno " + ret; return false; }
+  jobject o = nullptr;
+  if (uint8_t ms = ivMakeObject(ti, jni, v, &o)) { st = ms; msg = ms == 3 ? "el handle ya no existe" : "no se pudo crear el valor"; return false; }
+  if (o && v.kind == IV_HANDLE && !ivAssignable(ti, jni, o, ret)) { jni->DeleteGlobalRef(o); st = 8; msg = "el objeto no es un " + ret; return false; }
+  jvmtiError e = forceReturnValue(ti, th, ret.c_str(), v, o);
+  if (o) jni->DeleteGlobalRef(o);
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  if (e == JVMTI_ERROR_NONE) { st = 0; msg = "retorno forzado"; return true; }
+  if (e == JVMTI_ERROR_OPAQUE_FRAME || e == JVMTI_ERROR_TYPE_MISMATCH || e == JVMTI_ERROR_NO_MORE_FRAMES) { st = 6; msg = "el marco no admite forzar el retorno (opaco o tipo)"; return false; }
+  st = 4; msg = "error JVMTI " + std::to_string(e); return false;
+}
+
 // Vigia del principal (desde un hilo NO principal en pausa, una vez por segundo): >=2 s bloqueado en un monitor -> aviso.
 void watchdogMain(jvmtiEnv* ti, uint16_t bpId, int& blockedSecs, bool& warned) {
   if (warned || !gMainThread) return;
@@ -412,6 +440,12 @@ void doPark(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, u
     if (c.type == CMD_IV_INSPECT) {
       emitFrame(ti, jni, th, c.reqId, parkId, c.depth, gen);
       replyStatus(gen, c.reqId, 0, 0, "marco");
+    } else if (c.type == CMD_IV_FORCE_RETURN) {
+      uint8_t st = 0;
+      std::string msg;
+      bool ok = forceReturnAt(ti, jni, th, c.value, st, msg);
+      replyStatus(gen, c.reqId, st, ok ? 1 : 0, msg);
+      if (ok) ivEmitEvent(kEvForceReturn, bpId, 0, "force-return marco 0 = " + ivValueText(c.value));
     } else {  // CMD_IV_SET_LOCAL
       uint8_t st = 0;
       std::string msg;
@@ -646,6 +680,13 @@ bool ivBreakSetLocal(const IvCmd& c) {
   std::lock_guard<std::mutex> g(gParkMu);
   for (const ParkEntry& e : gParked)
     if (e.parkId == c.parkId) return e.slot->post(ParkOrder::SetLocal, &c);
+  return false;
+}
+
+bool ivBreakForceReturn(const IvCmd& c) {
+  std::lock_guard<std::mutex> g(gParkMu);
+  for (const ParkEntry& e : gParked)
+    if (e.parkId == c.parkId) return e.slot->post(ParkOrder::ForceReturn, &c);
   return false;
 }
 

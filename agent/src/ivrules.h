@@ -62,4 +62,10 @@ bool ivRulesOnEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, const Bp
 // IV_EVENT por el canal de ganchos desde cualquier hilo (descartes contados). Lo usan tambien las Tasks 4 y 5.
 void ivEmitEvent(uint8_t kind, uint16_t ruleId, uint64_t objId, std::string_view detail);
 
+// Fuerza el retorno del marco 0 de `th` con `v` tipado por `retDesc` (descriptor JNI de retorno del metodo); `obj` = global
+// ref ya creada para retornos de objeto/arreglo (nullptr para void/null/primitivos). Lo comparten la regla "devolver" y el
+// force-return en pausa (G2). Un tipo o marco incompatible vuelve como error JVMTI (sin crash).
+jvmtiError forceReturnValue(jvmtiEnv* ti, jthread th, const char* retDesc, const IValue& v, jobject obj);
+bool ivCanEarlyReturn();  // can_force_early_return del agente (gate de la regla y del force-return en pausa)
+
 }  // namespace insp

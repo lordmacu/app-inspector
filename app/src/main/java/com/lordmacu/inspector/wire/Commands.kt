@@ -209,7 +209,10 @@ object Commands {
     fun ivNetRuleClear(reqId: Int, ruleId: Int) = iv(0x94, reqId, le(2) { putShort(u16(ruleId, "ruleId")) })
     fun ivClearAll(reqId: Int) = iv(0x95, reqId, ByteArray(0))
 
-    // Comandos de la API (fase 9, 0x97-0x98): `u32 reqId != 0` primero. 0x96 (GET) reservado: no existe en el agente.
+    /** FORCE_RETURN (G2): fuerza el retorno del marco 0 del hilo detenido [parkId] con [v] (mismo formato que set-local/regla). */
+    fun ivForceReturn(reqId: Int, parkId: Int, v: InputValue) = iv(0x96, reqId, le(4) { putInt(parkId) } + value(v))
+
+    // Comandos de la API (fase 9, 0x97-0x98): `u32 reqId != 0` primero. 0x96 = CMD_IV_FORCE_RETURN (fase 7); el GET quedó sin uso.
 
     /** Tope de argumentos y de `timeoutMs` de CALL en el agente (kMaxApiArgs, kMaxCallTimeoutMs de apiwire.h). */
     const val MAX_CALL_ARGS = 32

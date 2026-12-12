@@ -108,6 +108,9 @@ TEST_CASE("IV_BP_SET, SET_LOCAL, INSPECT, NET_RULE_SET parsean") {
   auto sl = hex("01000000 02000000 0300 0400 01 05000000");
   REQUIRE(parseIvCmd(CMD_IV_SET_LOCAL, sl.data(), sl.size(), c));
   CHECK(c.parkId == 2); CHECK(c.depth == 3); CHECK(c.slot == 4); CHECK(c.value.i == 5);
+  auto fr = hex("01000000 02000000 01 05000000");  // FORCE_RETURN: reqId, parkId, value int
+  REQUIRE(parseIvCmd(CMD_IV_FORCE_RETURN, fr.data(), fr.size(), c));
+  CHECK(c.parkId == 2); CHECK(c.value.i == 5);
   auto nr = hex("01000000 0200 03000000 474554 03000000 2a2f63 01 02000000 6162");
   REQUIRE(parseIvCmd(CMD_IV_NET_RULE_SET, nr.data(), nr.size(), c));
   CHECK(c.httpMethod == "GET"); CHECK(c.pattern == "*/c"); CHECK(c.flags == 1); CHECK(c.body == hex("6162"));
@@ -188,13 +191,14 @@ TEST_CASE("ningun par de constantes de mensaje o comando choca (fases 1-9)") {
   std::vector<uint8_t> cmds{0x81, 0x82, 0x83, 0x84, 0x85, CMD_HEAP_HISTO, CMD_HEAP_FIND, CMD_OBJ_OPEN, CMD_OBJ_REFERRERS,
                             CMD_ALLOC_START, CMD_ALLOC_STOP, CMD_IV_BP_SET, CMD_IV_BP_CLEAR, CMD_IV_RESUME, CMD_IV_INSPECT,
                             CMD_IV_SET_LOCAL, CMD_IV_RULE_SET, CMD_IV_RULE_CLEAR, CMD_IV_NET_RULE_SET, CMD_IV_NET_RULE_CLEAR,
-                            CMD_IV_CLEAR_ALL};
+                            CMD_IV_CLEAR_ALL, CMD_IV_FORCE_RETURN};
   for (auto* v : {&msgs, &cmds}) {
     for (size_t a = 0; a < v->size(); a++)
       for (size_t b = a + 1; b < v->size(); b++) CHECK((*v)[a] != (*v)[b]);
   }
-  // Rangos de la fase 7 y huecos reservados a la fase 9 (0x15-0x17 / 0x96-0x98).
+  // Rangos de la fase 7 y huecos reservados a la fase 9 (0x15-0x17 / 0x97-0x98; 0x96 = CMD_IV_FORCE_RETURN).
   CHECK(MSG_IV_PARKED == 0x11); CHECK(MSG_IV_EVENT == 0x14); CHECK(CMD_IV_BP_SET == 0x8C); CHECK(CMD_IV_CLEAR_ALL == 0x95);
+  CHECK(CMD_IV_FORCE_RETURN == 0x96);
   CHECK(CAP_INTERVENE == 4); CHECK(CAP_STEP == 8); CHECK(CAP_EARLY_RETURN == 16);
 }
 
@@ -204,6 +208,7 @@ TEST_CASE("BP_SET, RULE_SET, SET_LOCAL y NET_RULE_SET cortados en cada byte se r
       {"91", "01000000 0200 03000000 4c613b 01000000 6d 03000000 282949 00 00 0b 13000000 4c6a6176612f6c616e672f496e74656765723b 01 07000000 00000000 01"},
       {"90", "01000000 02000000 0300 0400 09 02000000 6869"},
       {"93", "01000000 0200 03000000 474554 03000000 2a2f63 01 02000000 6162"},
+      {"96", "01000000 02000000 01 05000000"},  // FORCE_RETURN: reqId=1, parkId=2, value int 5
   };
   for (auto& f : frames) {
     uint8_t type = static_cast<uint8_t>(std::stoi(f[0], nullptr, 16));
@@ -221,10 +226,11 @@ TEST_CASE("los rangos reservados a la fase 9 siguen libres") {
   std::vector<uint8_t> cmds{0x81, 0x82, 0x83, 0x84, 0x85, CMD_HEAP_HISTO, CMD_HEAP_FIND, CMD_OBJ_OPEN, CMD_OBJ_REFERRERS,
                             CMD_ALLOC_START, CMD_ALLOC_STOP, CMD_IV_BP_SET, CMD_IV_BP_CLEAR, CMD_IV_RESUME, CMD_IV_INSPECT,
                             CMD_IV_SET_LOCAL, CMD_IV_RULE_SET, CMD_IV_RULE_CLEAR, CMD_IV_NET_RULE_SET, CMD_IV_NET_RULE_CLEAR,
-                            CMD_IV_CLEAR_ALL};
+                            CMD_IV_CLEAR_ALL, CMD_IV_FORCE_RETURN};
   for (uint8_t m : msgs) CHECK_MESSAGE((m < 0x15 || m > 0x17), "mensaje en el rango de la fase 9: " << int(m));
-  for (uint8_t c : cmds) CHECK_MESSAGE((c < 0x96 || c > 0x98), "comando en el rango de la fase 9: " << int(c));
-  for (uint8_t t = 0x96; t <= 0x98; t++) CHECK_FALSE(isIvCommand(t));
+  for (uint8_t c : cmds) CHECK_MESSAGE((c < 0x97 || c > 0x98), "comando en el rango de la fase 9: " << int(c));  // 0x96 = FORCE_RETURN (fase 7)
+  for (uint8_t t = 0x97; t <= 0x98; t++) CHECK_FALSE(isIvCommand(t));
+  CHECK(isIvCommand(CMD_IV_FORCE_RETURN));
   // los bits de AGENT_CAPS de la fase 7 no pisan los de las fases 5 y 9 (32)
   CHECK(((CAP_INTERVENE | CAP_STEP | CAP_EARLY_RETURN) & (CAP_HEAP | CAP_ALLOC | CAP_CAPTURE | CAP_HEAP_TEXT | 32u)) == 0);
 }

@@ -16,9 +16,12 @@ bool ParkSlot::post(ParkOrder o, const IvCmd* c) {
   std::lock_guard<std::mutex> g(m_);
   if (!in_ || o == ParkOrder::None || o == ParkOrder::ResumeAll) return false;   // ResumeAll: solo postResumeAll(why)
   if (o == ParkOrder::Hold) { renew_ = true; cv_.notify_all(); return true; }
-  if (o == ParkOrder::Inspect || o == ParkOrder::SetLocal) {
+  if (o == ParkOrder::Inspect || o == ParkOrder::SetLocal || o == ParkOrder::ForceReturn) {
     if (!c || exitOrder_ != ParkOrder::None) return false;   // ya hay orden de salida: el servidor contesta status 7
     cmds_.push_back(*c);
+    // ForceReturn se sirve en el hilo en pausa (como SetLocal) y ADEMAS sale del bucle: marca la salida ya, pero el bucle
+    // atiende cmds_ antes de mirar exitOrder_, asi que el force-return se ejecuta primero y recien despues se reanuda.
+    if (o == ParkOrder::ForceReturn) { exitOrder_ = o; exitReason_ = ResumeReason::Order; }
   } else if (exitOrder_ == ParkOrder::None) {   // la primera orden de salida gana
     exitOrder_ = o;
     exitReason_ = ResumeReason::Order;

@@ -575,6 +575,12 @@ class QueryProtocolTest {
             QueryRequest.Bp("com.x", "set-local", id = 4, depth = 0, slot = 2, value = com.lordmacu.inspector.wire.InputValue.Str("hi")),
             QueryProtocol.parse("bp com.x set-local 4 0 2 %22hi%22"),
         )
+        assertEquals(
+            QueryRequest.Bp("com.x", "force-return", id = 4, value = com.lordmacu.inspector.wire.InputValue.I(99)),
+            QueryProtocol.parse("bp com.x force-return 4 99"),
+        )
+        assertNull(QueryProtocol.parse("bp com.x force-return all 99"))  // parkId debe ser > 0
+        assertNull(QueryProtocol.parse("bp com.x force-return 4"))        // falta el valor
     }
 
     @Test fun parsesRuleReturnJsonValue() {

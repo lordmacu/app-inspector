@@ -203,6 +203,8 @@ class CommandsTest {
         assertThrows(IllegalArgumentException::class.java) { Commands.ivBpSet(1, 1, "La;", "m", "()V", -1, 4, 0, "") }
         assertThrows(IllegalArgumentException::class.java) { Commands.ivBpSet(1, 1, "La;", "m", "()V", -1, 0, 0, "x".repeat(70000)) }
         assertArrayEquals(hex("12000000 90 01000000 02000000 0300 0400 01 05000000"), Commands.ivSetLocal(1, 2, 3, 4, InputValue.I(5)))
+        // force-return (G2): len | 0x96 | reqId | parkId | value(bool true = 05 01)
+        assertArrayEquals(hex("0b000000 96 01000000 07000000 0501"), Commands.ivForceReturn(1, 7, InputValue.Z(true)))
     }
 
     @Test fun noCommandOpcodeCollides() {
@@ -213,11 +215,12 @@ class CommandsTest {
             Commands.ivBpSet(1, 1, "a", "b", "c", -1, 0, 0, ""), Commands.ivBpClear(1, 1), Commands.ivResume(1, 1, 0), Commands.ivInspect(1, 1, 0),
             Commands.ivSetLocal(1, 1, 0, 0, InputValue.Null), Commands.ivRuleSet(1, 1, "a", "b", "c", 0, 0, InputValue.Null, "", 0),
             Commands.ivRuleClear(1, 1), Commands.ivNetRuleSet(1, 1, "GET", "*", 0, ByteArray(0)), Commands.ivNetRuleClear(1, 1), Commands.ivClearAll(1),
+            Commands.ivForceReturn(1, 1, InputValue.Null),
             Commands.call(1, false, true, "La;", "m", "()V", 0, 0, emptyList()), Commands.classMethods(1, "La;", false),
         ).map { it[4].toInt() and 0xFF }
         assertEquals(frames.size, frames.toSet().size)
         assertEquals((0x8C..0x95).toList(), frames.filter { it in 0x8C..0x95 })
-        assertEquals(listOf(0x97, 0x98), frames.filter { it >= 0x96 && it !in 0x8C..0x95 })  // fase 9 usa 0x97-0x98; 0x96 (GET) reservado sin uso
+        assertEquals(listOf(0x96, 0x97, 0x98), frames.filter { it >= 0x96 && it !in 0x8C..0x95 })  // 0x96 = force-return (fase 7); fase 9 usa 0x97-0x98
     }
 
     @Test fun callGolden() {

@@ -12,7 +12,7 @@ namespace insp {
 // Casillero de un hilo en pausa (fase 7, Task 4). Puro: sin JVMTI; el reloj, la atencion de ordenes y el "cada segundo"
 // se inyectan. Una instancia por hilo en pausa (tope 4, ver parkTryAcquire). El hilo en pausa llama enter() ANTES de mandar
 // IV_PARKED (asi un Resume que llegue enseguida no se pierde) y despues run().
-enum class ParkOrder : uint8_t { None, Continue, StepInto, StepOver, StepOut, Inspect, SetLocal, ResumeAll, Hold };
+enum class ParkOrder : uint8_t { None, Continue, StepInto, StepOver, StepOut, Inspect, SetLocal, ResumeAll, Hold, ForceReturn };
 enum class ResumeReason : uint8_t { Order = 0, Timeout = 1, ClearAll = 2, Disconnected = 3 };
 
 constexpr uint32_t kHoldCapMs = 300000;   // tope duro de una pausa que se renueva (5 min)
@@ -23,8 +23,9 @@ class ParkSlot {
 
   void enter();                                                   // marca el casillero "en pausa"
   // Hilo servidor. false si el casillero no esta en pausa. Inspect/SetLocal se encolan (copia de *c) y se atienden en el hilo
-  // en pausa, que sigue en pausa; el resto es una orden de salida. Con una orden de salida ya
-  // puesta, Inspect/SetLocal devuelven false (el servidor contesta status 7). ResumeAll NO va por aqui: false; usar postResumeAll.
+  // en pausa, que sigue en pausa; ForceReturn tambien se encola y se sirve en el hilo en pausa, pero ademas sale del bucle
+  // (se reanuda tras forzar el retorno); el resto es una orden de salida. Con una orden de salida ya
+  // puesta, Inspect/SetLocal/ForceReturn devuelven false (el servidor contesta status 7). ResumeAll NO va por aqui: false; usar postResumeAll.
   bool post(ParkOrder o, const IvCmd* c = nullptr);
   // Hold: renueva el plazo (vuelve a contar desde ahora, con tope duro max(timeoutMs, kHoldCapMs) desde el inicio); no sale. false si no esta en pausa.
   bool postResumeAll(ResumeReason why);                           // ClearAll (2) o Disconnected (3)

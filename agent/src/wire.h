@@ -40,7 +40,7 @@ constexpr uint8_t CMD_ALLOC_STOP = 0x8B;    // u32 reqId
 // Bits de AGENT_CAPS (4/8/16 son de la fase 7 y 32 de la fase 9).
 constexpr uint32_t CAP_HEAP = 1, CAP_ALLOC = 2, CAP_CAPTURE = 64, CAP_HEAP_TEXT = 128;
 
-// Fase 7 (intervencion, ver docs/protocol.md): mensajes 0x11-0x14 y comandos 0x8C-0x95 (la fase 9 usa 0x16-0x17 / 0x97-0x98; 0x15 y 0x96 sin uso).
+// Fase 7 (intervencion, ver docs/protocol.md): mensajes 0x11-0x14 y comandos 0x8C-0x96 (la fase 9 usa 0x16-0x17 / 0x97-0x98; 0x15 sin uso).
 constexpr uint8_t MSG_IV_PARKED = 0x11;
 constexpr uint8_t MSG_IV_RESUMED = 0x12;
 constexpr uint8_t MSG_IV_FRAME = 0x13;
@@ -55,9 +55,10 @@ constexpr uint8_t CMD_IV_RULE_CLEAR = 0x92;
 constexpr uint8_t CMD_IV_NET_RULE_SET = 0x93;
 constexpr uint8_t CMD_IV_NET_RULE_CLEAR = 0x94;
 constexpr uint8_t CMD_IV_CLEAR_ALL = 0x95;
+constexpr uint8_t CMD_IV_FORCE_RETURN = 0x96;  // u32 reqId, u32 parkId, value: fuerza el retorno del marco 0 del hilo en pausa (G2)
 constexpr uint32_t CAP_INTERVENE = 4, CAP_STEP = 8, CAP_EARLY_RETURN = 16;
 
-// Fase 9 (API, ver docs/protocol.md): mensajes 0x16-0x17 y comandos 0x97-0x98. 0x15 / 0x96 (GET) quedan reservados sin uso.
+// Fase 9 (API, ver docs/protocol.md): mensajes 0x16-0x17 y comandos 0x97-0x98. 0x15 queda reservado sin uso (0x96 = CMD_IV_FORCE_RETURN).
 constexpr uint8_t MSG_CALL_RESULT = 0x16;
 constexpr uint8_t MSG_METHODS = 0x17;
 constexpr uint8_t CMD_CALL = 0x97;

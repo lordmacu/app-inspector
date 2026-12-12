@@ -36,6 +36,9 @@ IvReply ivBreakResume(jvmtiEnv* ti, const IvCmd& c);            // IV_RESUME: co
 // (el hilo en pausa manda la respuesta); false si ese parkId no esta en pausa (el servidor contesta status 7).
 bool ivBreakInspect(const IvCmd& c);
 bool ivBreakSetLocal(const IvCmd& c);
+// IV_FORCE_RETURN (G2): encola en el casillero del hilo en pausa, que fuerza el retorno del marco 0 y se reanuda. true si se
+// encolo (el hilo en pausa manda la respuesta); false si ese parkId no esta en pausa (el servidor contesta status 7).
+bool ivBreakForceReturn(const IvCmd& c);
 
 // Callback del hilo que disparo el breakpoint (despues de los ganchos y las reglas; nunca si hubo ForceEarlyReturn).
 void ivBreakOnEntry(jvmtiEnv* ti, JNIEnv* jni, jthread th, jmethodID m, jlocation loc, const BpListener* ls, size_t n);

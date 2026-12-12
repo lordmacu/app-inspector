@@ -1525,6 +1525,7 @@ open class QueryHandlers(
                 }}}".toByteArray()
             }
             "set-local" -> { iv { repo.setLocal(req.id, req.depth, req.slot, req.value!!) }; "{\"set\":true}".toByteArray() }
+            "force-return" -> { iv { repo.forceReturn(req.id, req.value!!) }; "{\"forcedReturn\":${req.id}}".toByteArray() }
             else -> { // wait: respeta el permiso (no espera 60 s para negarse)
                 iv { repo.requireGate() }
                 // wait: el próximo hilo detenido (o uno que ya lo esté: así no se pierde la carrera con el aviso)

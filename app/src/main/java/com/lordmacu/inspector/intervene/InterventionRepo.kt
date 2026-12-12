@@ -163,6 +163,12 @@ class InterventionRepo(
         send { Commands.ivSetLocal(it, parkId, depth, slot, v) }
     }
 
+    /** Fuerza el retorno del marco 0 del hilo detenido [parkId] con [v]; el agente lo reanuda tras forzarlo. */
+    suspend fun forceReturn(parkId: Int, v: InputValue) {
+        gate()
+        send { Commands.ivForceReturn(it, parkId, v) }
+    }
+
     suspend fun addRule(r: ValueRuleSpec): Int {
         gate(); checkCond(r.cond)
         val id = nextId()

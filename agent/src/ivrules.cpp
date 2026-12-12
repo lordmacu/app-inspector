@@ -205,15 +205,7 @@ jvmtiError applyArg(jvmtiEnv* ti, jthread th, const ValueRule& r) {
 }
 
 jvmtiError forceReturn(jvmtiEnv* ti, jthread th, const ValueRule& r) {
-  jvalue p = ivPrimitive(r.ret[0], r.value);
-  switch (r.ret[0]) {
-    case 'V': return ti->ForceEarlyReturnVoid(th);
-    case 'L': case '[': return ti->ForceEarlyReturnObject(th, r.obj);
-    case 'J': return ti->ForceEarlyReturnLong(th, p.j);
-    case 'F': return ti->ForceEarlyReturnFloat(th, p.f);
-    case 'D': return ti->ForceEarlyReturnDouble(th, p.d);
-    default: return ti->ForceEarlyReturnInt(th, asInt(r.ret[0], p));
-  }
+  return forceReturnValue(ti, th, r.ret.c_str(), r.value, r.obj);
 }
 
 std::string jvmtiWhy(const char* what, jvmtiError e) { return std::string(what) + ": error JVMTI " + std::to_string(e); }
@@ -226,6 +218,22 @@ void eventFor(uint8_t kind, const ValueRule& r, std::string_view prefix = {}) {
 }
 
 }  // namespace
+
+// Switch compartido por la regla "devolver" y el force-return en pausa (G2). `obj` = global ref ya creada para retornos de
+// objeto/arreglo (la crea el llamador, que tiene el JNIEnv). Un tipo o marco incompatible vuelve como error JVMTI (sin crash).
+jvmtiError forceReturnValue(jvmtiEnv* ti, jthread th, const char* retDesc, const IValue& v, jobject obj) {
+  jvalue p = ivPrimitive(retDesc[0], v);
+  switch (retDesc[0]) {
+    case 'V': return ti->ForceEarlyReturnVoid(th);
+    case 'L': case '[': return ti->ForceEarlyReturnObject(th, obj);
+    case 'J': return ti->ForceEarlyReturnLong(th, p.j);
+    case 'F': return ti->ForceEarlyReturnFloat(th, p.f);
+    case 'D': return ti->ForceEarlyReturnDouble(th, p.d);
+    default: return ti->ForceEarlyReturnInt(th, asInt(retDesc[0], p));
+  }
+}
+
+bool ivCanEarlyReturn() { return gCanEarly; }
 
 void ivEmitEvent(uint8_t kind, uint16_t ruleId, uint64_t objId, std::string_view detail) {
   HookFrameBusy busy;
