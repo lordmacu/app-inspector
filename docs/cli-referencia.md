@@ -22,7 +22,8 @@ tools\ctl.ps1 <comando> <pkg> [argumentos...]
   - `get <pkg> <objetivo>`: el objetivo.
   - `call <pkg> <Clase.método> <args-JSON>`: los argumentos JSON (si el cuarto argumento no empieza por `--`) y el valor de `--on` y de `--sig`.
   - `native-hook … --dump <valor>`: el valor (`->` sería una redirección en el `sh` del dispositivo).
-- Todo lo demás se codifica a mano, por ejemplo: valor de `rule`, patrón/cabeceras/cuerpo de `net-rule`, `--sig` y `--if` de `bp`/`rule`, `*` de `net-rule` (como `%2A`) y todo `state`/`state-history`/`state-search` (texto de búsqueda, ids con `*` o `:`, `--sig` de `@return`, `--class`).
+  - `native-find <pkg> <texto> --text`, `ui-input … --text`, `trace … --match`/`--match-re`, `state-search <pkg> <sesión> <texto>`, `state-history <pkg> <sesión> <id>`, `state watch|unwatch <id>`, `state … --sig`/`--class`: el texto o id. Escríbelo normal: un `%XX` ya puesto se codifica otra vez.
+- Todo lo demás se codifica a mano, por ejemplo: valor de `rule`, patrón/cabeceras/cuerpo de `net-rule`, `--sig` y `--if` de `bp`/`rule`, `*` de `net-rule` (como `%2A`) y `read-file`/`sqlite`.
 - Los archivos que reciben `--steps`, `--cfg`, `--hooks-file`, `--mapping`, `--out`, `--body-file` y el `mapping.txt` de `mapping` son **rutas en el dispositivo**, no en la PC (ctl corre allí).
 - `snapshot <pkg> --png <archivo-en-la-PC>`: la ruta de la PC la maneja el script (ctl deja la imagen en un temporal del dispositivo, el script la baja con `adb exec-out` y la borra).
 - `alloc` imprime antes un aviso: mientras se graban asignaciones la app va unas 3 veces más lenta (máx. 60 s).
@@ -263,7 +264,7 @@ Tocar, deslizar o escribir texto/teclas por el servicio de accesibilidad (dispat
 ui-tap <pkg> (--view <viewId> | --id <n>) [--long]
 ui-swipe <pkg> (--view <viewId> | --id <n>) --dir up|down|left|right [--frac 0.0-1.0] [--dur ms]
 ui-swipe <pkg> --from x,y --to x,y [--dur ms]
-ui-input <pkg> [--view <viewId>] [--text <%XX>] [--key back|home|recents|notifications|enter]
+ui-input <pkg> [--view <viewId>] [--text <texto>] [--key back|home|recents|notifications|enter]
 ```
 
 - `ui-tap`: exactamente uno de `--view` (viewId completo `pkg:id/foo` o solo el sufijo `foo`) o `--id` (el `id` del nodo de `ui`). `--long` = pulsación larga (~600 ms). Devuelve el nodo tocado.
@@ -606,19 +607,19 @@ tap <pkg> <sesión|live> <n>
 ```
 
 ### `state`, `state-history`, `state-search` (estado en vivo)
-Vigilar campos, contenedores y memoria nativa, y leer su historial. No exigen «Permitir intervenir»; máx. 32 vigilancias por app. Detalle y recetas: [`estado-en-vivo.md`](estado-en-vivo.md). `ctl.ps1` **no codifica** estos argumentos: ids, texto y firmas con caracteres fuera de `^[A-Za-z0-9_.:/=,@%+$-]+$` van en `%XX` (el id acepta `[A-Za-z0-9._$%+@-]`, así que `*` es `%2A` y `:` es `%3A`).
+Vigilar campos, contenedores y memoria nativa, y leer su historial. No exigen «Permitir intervenir»; máx. 32 vigilancias por app. Detalle y recetas: [`estado-en-vivo.md`](estado-en-vivo.md). `ctl.ps1` codifica solo los ids, el texto, `--sig` y `--class` de estos comandos: escríbelos normales (`Clase.*`, `Clase.m@return`, `token abc`).
 
 ```
 state <pkg> <sesión|live>                                   # valores actuales
 state <pkg> list                                            # vigilancias y su estado
 state <pkg> watch <Clase.campo|Clase.*> [--initial] [--full]
-state <pkg> watch <Clase.método@return> [--sig <firma-%XX>]
+state <pkg> watch <Clase.método@return> [--sig <firma>]
 state <pkg> unwatch <id>
 state <pkg> frameworks on|off
 state <pkg> from-view [--class <clase>] [--watch]
 state <pkg> watch-native <módulo+0xOFF|0xADDR> <len> [--hw | --poll ms]
 state-history <pkg> <sesión|live> <id> [--obj n] [--after n] [--limit n]
-state-search <pkg> <sesión|live> <texto-%XX> [--ci] [--after n] [--limit n]
+state-search <pkg> <sesión|live> <texto> [--ci] [--after n] [--limit n]
 ```
 
 - `watch --initial` emite también el valor actual de las instancias existentes; `--full` hace que ese campo emita el valor completo (hasta 64 KiB). `@return` vigila el valor que devuelve un método; `--sig` (firma JNI) desambigua sobrecargas.

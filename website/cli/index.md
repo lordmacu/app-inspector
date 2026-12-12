@@ -56,8 +56,13 @@ La línea viaja por el `sh` del dispositivo y se parte por espacios, así que `t
 | `call` | la clase.método y los valores de `--on` y `--sig` |
 | `native-hook` | el valor de `--dump` |
 | `heap`, `statics`, `object` | clases de arreglo con `[` o `;` |
+| `native-find` | el patrón, solo con `--text` |
+| `ui-input` | el valor de `--text` |
+| `trace` | el valor de `--match` y de `--match-re` |
+| `state-search`, `state-history` | el texto / el id |
+| `state watch`, `state unwatch`, `state from-view` | el id, y `--sig` / `--class` |
 
-En los demás comandos (por ejemplo `rule`, `net-rule`, `iv`, `ivs`) el texto va **ya codificado por ti** como `%XX` (UTF-8): `%20` es el espacio, `%2A` es `*`, `%22` son comillas. Los argumentos JSON de `call` se escriben normales; el wrapper los codifica y `InspectorCtl` los decodifica.
+En los demás comandos (por ejemplo `rule`, `net-rule`, `iv`, `ivs`) el texto va **ya codificado por ti** (también `bp`/`rule`, `read-file`, `sqlite`) como `%XX` (UTF-8): `%20` es el espacio, `%2A` es `*`, `%22` son comillas. Lo que codifica el wrapper lo escribes **normal**: si ya lo pasas como `%XX`, se vuelve a codificar (`%` pasa a `%25`), igual que en `heap-text` o `find-value`. Los argumentos JSON de `call` se escriben normales; el wrapper los codifica y `InspectorCtl` los decodifica.
 
 El CLI de Node no tiene esta limitación: recibe los argumentos tal cual (ponlos entre comillas en tu shell).
 

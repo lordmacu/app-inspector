@@ -6,7 +6,7 @@ Comandos de **observación** de `ctl` (`tools\ctl.ps1`): leen la traza, los even
     Casi todos estos comandos piden una sesión: un id numérico mayor que 0 (lo da `sessions`) o `live` para la sesión en curso.
 
 !!! note "Texto con `%XX`"
-    La línea del socket se parte por espacios y admite pocos caracteres, así que el texto libre viaja codificado `%XX` (UTF-8). `tools\ctl.ps1` lo codifica solo en `find-value` y `net-capture-rule`. En `trace --match`/`--match-re`, `ui-input --text`, `state-search` y los ids de `state` **no**: pásalos ya en `%XX` (espacio = `%20`, `*` = `%2A`, `:` = `%3A`). Además `ctl.ps1` rechaza cualquier argumento fuera de `A-Za-z0-9_.:/=,@%+$[]-`.
+    La línea del socket se parte por espacios y admite pocos caracteres, así que el texto libre viaja codificado `%XX` (UTF-8). `tools\ctl.ps1` lo codifica solo en `find-value`, `net-capture-rule`, `trace --match`/`--match-re`, `ui-input --text`, `state-search`, `state-history` y los ids de `state` (escríbelos normales; un `%XX` ya puesto se codifica otra vez). Con otros comandos pásalo ya en `%XX` (espacio = `%20`, `*` = `%2A`, `:` = `%3A`). Además `ctl.ps1` rechaza cualquier argumento fuera de `A-Za-z0-9_.:/=,@%+$[]-`.
 
 ---
 
@@ -30,8 +30,8 @@ Para qué sirve: lista los eventos de la traza de métodos (clase, método, hilo
 | `--limit n` | no | 200 | Cuántos devolver, 1 a 2000 (un valor fuera de rango se ajusta al límite). |
 | `--since-ms n` | no | — | Solo los de los últimos `n` ms de la sesión (≥ 0; tope interno 10^12). |
 | `--include p` | no | — | Prefijo/subcadena de clase o método (`A-Za-z0-9_.$`, hasta 200 caracteres). Se puede repetir, **hasta 8 veces**. |
-| `--match t` | no | — | Busca por subcadena (sin distinguir mayúsculas) entre los métodos de la sesión, con su firma: `Firma.firmar` casa clase **y** método. El texto va en `%XX`. |
-| `--match-re re` | no | — | Igual pero con expresión regular (sin distinguir mayúsculas); regex inválida da error. El texto va en `%XX`. |
+| `--match t` | no | — | Busca por subcadena (sin distinguir mayúsculas) entre los métodos de la sesión, con su firma: `Firma.firmar` casa clase **y** método. El texto lo codifica `ctl.ps1`. |
+| `--match-re re` | no | — | Igual pero con expresión regular (sin distinguir mayúsculas); regex inválida da error. El texto lo codifica `ctl.ps1`. |
 
 Cada opción se admite una sola vez (salvo `--include`). `--match` y `--match-re` no se combinan entre sí; con `--include` se intersectan. Un valor ausente o una opción desconocida hace que el servidor rechace la línea.
 
@@ -347,7 +347,7 @@ Para qué sirve: escribe texto en un campo y/o ejecuta una tecla o acción globa
 
 | | |
 |---|---|
-| **Sintaxis** | `tools\ctl.ps1 ui-input <pkg> [--view <viewId>] [--text <%XX>] [--key back\|home\|recents\|notifications\|enter]` |
+| **Sintaxis** | `tools\ctl.ps1 ui-input <pkg> [--view <viewId>] [--text <texto>] [--key back\|home\|recents\|notifications\|enter]` |
 | **Permiso** | *Permitir intervenir* |
 | **Equivalente MCP** | [`inspector_input`](../mcp/pantalla.md) |
 
@@ -357,7 +357,7 @@ Para qué sirve: escribe texto en un campo y/o ejecuta una tecla o acción globa
 |---|---|---|---|
 | `<pkg>` | sí | — | Paquete de la app. |
 | `--view <viewId>` | no | campo con foco de entrada | Campo donde escribir. |
-| `--text <%XX>` | uno de `--text`/`--key` | — | Texto a escribir, **ya codificado `%XX`** (`ctl.ps1` no lo codifica); máximo 300 caracteres decodificados. |
+| `--text <texto>` | uno de `--text`/`--key` | — | Texto a escribir, normal (`ctl.ps1` lo codifica `%XX`); máximo 300 caracteres decodificados. |
 | `--key k` | uno de `--text`/`--key` | — | `back`, `home`, `recents`, `notifications` o `enter`. |
 
 Indica `--text`, `--key` o ambos.
@@ -365,7 +365,7 @@ Indica `--text`, `--key` o ambos.
 ### Ejemplos
 
 ```powershell
-tools\ctl.ps1 ui-input com.example.app --view et_user --text hola%20mundo
+tools\ctl.ps1 ui-input com.example.app --view et_user --text "hola mundo"
 tools\ctl.ps1 ui-input com.example.app --key back
 ```
 
@@ -619,7 +619,7 @@ Para qué sirve: vigila campos, contenedores (StateFlow/LiveData/Compose) y memo
 | **Permiso** | Ninguno |
 | **Equivalente MCP** | [`inspector_state`](../mcp/traza-y-estado.md) |
 
-`ctl.ps1` **no codifica** estos argumentos: ids, firmas y texto con caracteres fuera de `A-Za-z0-9_.:/=,@%+$-` van en `%XX` (el id acepta `A-Za-z0-9._$%+@-`, así que `*` es `%2A` y `:` es `%3A`).
+`ctl.ps1` codifica `%XX` los ids (`watch`, `unwatch`, `state-history`), `--sig` y `--class` de estos comandos: escríbelos normales (`Clase.*`, `Clase.m@return`); un `%XX` ya puesto se codifica otra vez.
 
 ### Argumentos y opciones
 
@@ -629,7 +629,7 @@ Para qué sirve: vigila campos, contenedores (StateFlow/LiveData/Compose) y memo
 | `<sesión\|live>` | en la forma de valores | — | Valores actuales de lo vigilado. |
 | `--initial` | no | — | (`watch`) emite también el valor actual de las instancias existentes. |
 | `--full` | no | — | (`watch`) ese campo emite el valor completo (hasta 64 KiB). |
-| `--sig <firma-%XX>` | no | — | (`watch …@return`) firma JNI para desambiguar sobrecargas. |
+| `--sig <firma>` | no | — | (`watch …@return`) firma JNI para desambiguar sobrecargas. |
 | `--class <clase>` | no | RecyclerView | (`from-view`) otra clase; sin `.` se entiende `androidx.recyclerview.widget.<clase>`. |
 | `--watch` | no | — | (`from-view`) vigila ya los candidatos y, si es `ListAdapter`, enciende `frameworks`. |
 | `--hw` | no | sondeo | (`watch-native`) watchpoint de hardware (1/2/4/8 bytes alineados, con escritor). |
@@ -642,7 +642,7 @@ Para qué sirve: vigila campos, contenedores (StateFlow/LiveData/Compose) y memo
 | (valores) | Valores actuales. | `state <pkg> <sesión\|live>` |
 | `list` | Vigilancias y su estado. | `state <pkg> list` |
 | `watch` (campo) | Vigila un campo o todos los de una clase. | `state <pkg> watch <Clase.campo\|Clase.*> [--initial] [--full]` |
-| `watch` (retorno) | Vigila el valor que devuelve un método. | `state <pkg> watch <Clase.método@return> [--sig <firma-%XX>]` |
+| `watch` (retorno) | Vigila el valor que devuelve un método. | `state <pkg> watch <Clase.método@return> [--sig <firma>]` |
 | `unwatch` | Quita una vigilancia. | `state <pkg> unwatch <id>` |
 | `frameworks` | Enciende/apaga la vigilancia de contenedores. | `state <pkg> frameworks on\|off` |
 | `from-view` | Busca `RecyclerView` vivos y devuelve candidatos `{recycler, adapter, field, tipo, size, elemento}`. | `state <pkg> from-view [--class <clase>] [--watch]` |
@@ -680,7 +680,7 @@ Para qué sirve: muestra los cambios (anterior → nuevo, y quién los escribió
 |---|---|---|---|
 | `<pkg>` | sí | — | Paquete de la app. |
 | `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<id>` | sí | — | Id de la vigilancia (`Clase.campo`, `Clase.*`, `Clase.método@return`), con `%XX` donde haga falta. |
+| `<id>` | sí | — | Id de la vigilancia (`Clase.campo`, `Clase.*`, `Clase.método@return`), `ctl.ps1` lo codifica. |
 | `--obj n` | no | todos | Solo ese objeto (entero). |
 | `--after n` | no | 0 | El `next` de la respuesta anterior (≥ 0). |
 | `--limit n` | no | 200 | 1 a 2000 (se ajusta; `0` se rechaza). |
@@ -702,7 +702,7 @@ Para qué sirve: busca un texto en los valores del historial de estado y dice d�
 
 | | |
 |---|---|
-| **Sintaxis** | `tools\ctl.ps1 state-search <pkg> <sesión\|live> <texto-%XX> [--ci] [--after n] [--limit n]` |
+| **Sintaxis** | `tools\ctl.ps1 state-search <pkg> <sesión\|live> <texto> [--ci] [--after n] [--limit n]` |
 | **Permiso** | Ninguno |
 | **Equivalente MCP** | [`inspector_state`](../mcp/traza-y-estado.md) (`search`) |
 
@@ -712,7 +712,7 @@ Para qué sirve: busca un texto en los valores del historial de estado y dice d�
 |---|---|---|---|
 | `<pkg>` | sí | — | Paquete de la app. |
 | `<sesión\|live>` | sí | — | Id de sesión o `live`. |
-| `<texto-%XX>` | sí | — | Texto a buscar, codificado `%XX` a mano (máx. 128 caracteres decodificados). |
+| `<texto>` | sí | — | Texto a buscar; `ctl.ps1` lo codifica `%XX` (máx. 128 caracteres). |
 | `--ci` | no | distingue mayúsculas | No distingue mayúsculas. |
 | `--after n` | no | 0 | Continúa desde un `scannedTo` previo (≥ 0). |
 | `--limit n` | no | 50 | 1 a 500 (se ajusta; `0` se rechaza). |
@@ -720,7 +720,7 @@ Para qué sirve: busca un texto en los valores del historial de estado y dice d�
 ### Ejemplos
 
 ```powershell
-tools\ctl.ps1 state-search com.example.app live token%20abc --ci
+tools\ctl.ps1 state-search com.example.app live "token abc" --ci
 ```
 
 ### Notas y límites

@@ -98,8 +98,8 @@ Para qué sirve: busca un patrón (hex o texto) en las regiones legibles y devue
 | Argumento / opción | Obligatorio | Por defecto | Descripción |
 |---|---|---|---|
 | `<pkg>` | sí | — | Paquete de la app. |
-| `<patrón>` | sí | — | Hex en pares de dígitos (con o sin `0x`; 1..256 bytes). Con `--text`, el texto codificado `%XX` (hasta 128 caracteres). |
-| `--text` | no | — | El patrón es texto UTF-8. `tools\ctl.ps1` **no** lo codifica por ti: escribe tú los `%XX` de lo que no sea letra, dígito, `.`, `-` o `_`. |
+| `<patrón>` | sí | — | Hex en pares de dígitos (con o sin `0x`; 1..256 bytes). Con `--text`, el texto (hasta 128 caracteres; `ctl.ps1` lo codifica `%XX`). |
+| `--text` | no | — | El patrón es texto UTF-8. `tools\ctl.ps1` lo codifica `%XX` por ti: escríbelo normal, con espacios o acentos (un `%XX` ya puesto se codifica otra vez). |
 | `--module <lib.so>` | no | todo | Acota al módulo (mucho más rápido); admite ruta parcial con `/`. |
 | `--max n` | no | 100 | Máximo de coincidencias, 1..200 (un valor fuera de rango se recorta). |
 | `--from 0xA` | no | 0 | Escanea solo desde esa dirección. |

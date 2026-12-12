@@ -50,6 +50,14 @@ if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'net-capture-rule') {
     if ($CtlArgs[2] -cnotin @('list', 'clear')) { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }
     elseif ($CtlArgs[2] -eq 'clear' -and $CtlArgs.Count -ge 4) { $CtlArgs[3] = ConvertTo-PctText $CtlArgs[3] }
 }
+# Textos libres que el servidor decodifica %XX: native-find --text (el patrón), ui-input --text, trace --match/--match-re, state-search <texto>
+# y los ids/--sig/--class de state*.  Siempre se codifica (un %XX ya escrito se tomaría por literal: '%' -> %25), igual que heap-text/find-value.
+if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'native-find' -and @($CtlArgs | Select-Object -Skip 3) -contains '--text') { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }
+$pctOpts = switch ($CtlArgs[0]) { 'ui-input' { '--text' } 'trace' { '--match', '--match-re' } 'state' { '--sig', '--class' } default { @() } }
+for ($i = 2; $i -lt $CtlArgs.Count - 1; $i++) { if ($CtlArgs[$i] -in $pctOpts) { $CtlArgs[$i + 1] = ConvertTo-PctText $CtlArgs[$i + 1]; $i++ } }
+if ($CtlArgs.Count -ge 4 -and $CtlArgs[0] -eq 'state-search') { $CtlArgs[3] = ConvertTo-PctText $CtlArgs[3] }
+if ($CtlArgs.Count -ge 4 -and $CtlArgs[0] -eq 'state-history') { $CtlArgs[3] = ConvertTo-PctText $CtlArgs[3] }
+if ($CtlArgs.Count -ge 4 -and $CtlArgs[0] -eq 'state' -and $CtlArgs[2] -in 'watch', 'unwatch') { $CtlArgs[3] = ConvertTo-PctText $CtlArgs[3] }
 # API (fase 9): `get <pkg> <objetivo>` y `call <pkg> <Clase.metodo> <args JSON> [--on ..] [--sig ..]`: los argumentos con caracteres que el sh interno
 # no admite ([ ] " # espacios...) viajan %XX; InspectorCtl los decodifica y los cita para el socket.
 if ($CtlArgs.Count -ge 3 -and $CtlArgs[0] -eq 'get') { $CtlArgs[2] = ConvertTo-PctText $CtlArgs[2] }
