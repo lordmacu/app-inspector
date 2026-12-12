@@ -8,8 +8,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 const cliDir = path.join(root, 'website/cli');
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 const pages = (re) => (fs.existsSync(cliDir) ? fs.readdirSync(cliDir).filter((f) => re.test(f)) : []).map((f) => fs.readFileSync(path.join(cliDir, f), 'utf8'));
-const ctlPages = pages(/^ctl-.*\.md$/);
-const nodePages = pages(/^node\.md$/);
+const LANGS = [
+  { name: 'es', ctl: pages(/^ctl-.*(?<!\.en)\.md$/), node: pages(/^node\.md$/), nodeFile: 'node.md', isFile: (f) => f.endsWith('.md') && !f.endsWith('.en.md'),
+    argHeads: ['| Argumento / opción |', '| Opción |'], exampleCol: 'Ejemplo' },
+  { name: 'en', ctl: pages(/^ctl-.*\.en\.md$/), node: pages(/^node\.en\.md$/), nodeFile: 'node.en.md', isFile: (f) => f.endsWith('.en.md'),
+    argHeads: ['| Argument / option |', '| Option |'], exampleCol: 'Example' },
+];
 
 /** ¿Alguna página tiene una línea que empiece por `## \`prefix cmd\``? */
 const hasSection = (mds, prefix, cmd) => mds.some((md) => md.split(/\r?\n/).some((l) => l.startsWith(`## \`${prefix} ${cmd}\``)));
@@ -40,15 +44,17 @@ test('docs-cli: la extracción de comandos de inspector no quedó vacía', () =>
   assert.ok(nodeCmds.length >= 20, `solo se extrajeron ${nodeCmds.length} comandos de inspector`);
 });
 
-for (const c of ctlCmds) {
-  test(`docs-cli: ctl ${c} documentado en website/cli`, () => {
-    assert.ok(hasSection(ctlPages, 'ctl', c), `falta la sección de ctl ${c}`);
-  });
-}
-for (const c of nodeCmds) {
-  test(`docs-cli: inspector ${c} documentado en website/cli/node.md`, () => {
-    assert.ok(hasSection(nodePages, 'inspector', c), `falta la sección de inspector ${c}`);
-  });
+for (const L of LANGS) {
+  for (const c of ctlCmds) {
+    test(`docs-cli[${L.name}]: ctl ${c} documentado en website/cli`, () => {
+      assert.ok(hasSection(L.ctl, 'ctl', c), `[${L.name}] falta la sección "## \`ctl ${c}\`" en website/cli/ctl-*${L.name === 'en' ? '.en' : ''}.md`);
+    });
+  }
+  for (const c of nodeCmds) {
+    test(`docs-cli[${L.name}]: inspector ${c} documentado en website/cli/${L.nodeFile}`, () => {
+      assert.ok(hasSection(L.node, 'inspector', c), `[${L.name}] falta la sección "## \`inspector ${c}\`" en website/cli/${L.nodeFile}`);
+    });
+  }
 }
 
 /** Celdas de una fila de tabla Markdown: `\|` no separa y un `|` dentro de backticks tampoco. */
@@ -76,23 +82,36 @@ test('docs: splitRow separa celdas', () => {
   assert.deepEqual(splitRow('| `x|y` | z |'), ['`x|y`', 'z']);
 });
 
-const cliFiles = fs.existsSync(cliDir) ? fs.readdirSync(cliDir).filter((f) => f.endsWith('.md')) : [];
-for (const f of cliFiles) {
-  test(`docs-cli: ${f} con columna Ejemplo en cada fila de opciones`, () => {
-    const lines = fs.readFileSync(path.join(cliDir, f), 'utf8').split(/\r?\n/);
-    const errs = [];
-    let sec = '(sin sección)';
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].startsWith('## ')) sec = lines[i].slice(3).trim();
-      const l = lines[i].trim();
-      if (!l.startsWith('| Argumento / opción |') && !l.startsWith('| Opción |')) continue;
-      const head = splitRow(l);
-      if (head[head.length - 1] !== 'Ejemplo') errs.push(`${f} ${sec}: la tabla "${head[0]}" no termina en | Ejemplo |`);
-      for (let k = i + 2; k < lines.length && lines[k].trim().startsWith('|'); k++) {
-        const c = splitRow(lines[k].trim());
-        if (emptyEx(c[c.length - 1])) errs.push(`${f} ${sec}: fila \`${c[0]}\` sin ejemplo`);
+const allCli = fs.existsSync(cliDir) ? fs.readdirSync(cliDir).filter((f) => f.endsWith('.md')) : [];
+for (const L of LANGS) {
+  for (const f of allCli.filter(L.isFile)) {
+    test(`docs-cli[${L.name}]: ${f} con columna ${L.exampleCol} en cada fila de opciones`, () => {
+      const lines = fs.readFileSync(path.join(cliDir, f), 'utf8').split(/\r?\n/);
+      const errs = [];
+      let sec = '(sin sección)';
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].startsWith('## ')) sec = lines[i].slice(3).trim();
+        const l = lines[i].trim();
+        if (!L.argHeads.some((h) => l.startsWith(h))) continue;
+        const head = splitRow(l);
+        if (head[head.length - 1] !== L.exampleCol) errs.push(`[${L.name}] ${f} ${sec}: la tabla "${head[0]}" no termina en | ${L.exampleCol} |`);
+        for (let k = i + 2; k < lines.length && lines[k].trim().startsWith('|'); k++) {
+          const c = splitRow(lines[k].trim());
+          if (emptyEx(c[c.length - 1])) errs.push(`[${L.name}] ${f} ${sec}: fila \`${c[0]}\` sin ejemplo`);
+        }
       }
-    }
-    assert.equal(errs.length, 0, errs.join('\n'));
+      assert.equal(errs.length, 0, errs.join('\n'));
+    });
+  }
+}
+
+// Paridad: mismos encabezados "## `…`" (parte en backticks) en cada página ES y su .en.md.
+const headings = (md) => md.split(/\r?\n/).map((l) => /^## `([^`]*)`/.exec(l)).filter(Boolean).map((m) => m[1]);
+for (const f of allCli.filter(LANGS[0].isFile)) {
+  const enF = f.replace(/\.md$/, '.en.md');
+  if (!fs.existsSync(path.join(cliDir, enF))) continue;
+  test(`docs-cli: paridad de encabezados ES/EN en website/cli/${f}`, () => {
+    const h = (x) => headings(fs.readFileSync(path.join(cliDir, x), 'utf8'));
+    assert.deepEqual(h(enF), h(f), `website/cli/${enF}: encabezados distintos a ${f}`);
   });
 }
