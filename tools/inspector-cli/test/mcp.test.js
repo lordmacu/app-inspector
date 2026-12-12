@@ -348,6 +348,10 @@ test('líneas de comando: trace, events, net, net-get, heap, object, rule, net-r
   assert.equal(await call('inspector_breakpoint', { action: 'clear', all: true }), `bp ${PKG} clear all`);
   assert.equal(await call('inspector_breakpoint', { action: 'hold', parkId: 'all' }), `bp ${PKG} hold all`);
   assert.equal(await call('inspector_breakpoint', { action: 'hold', parkId: 4 }), `bp ${PKG} hold 4`);
+  // set-local: cambia un local/arg del marco detenido; valor con el mismo formato que rule
+  assert.equal(await call('inspector_breakpoint', { action: 'set-local', parkId: 1, slot: 3, value: '"x"' }), `bp ${PKG} set-local 1 0 3 %22x%22`);
+  assert.equal(await call('inspector_breakpoint', { action: 'set-local', parkId: 1, depth: 2, slot: 3, value: '"x"' }), `bp ${PKG} set-local 1 2 3 %22x%22`);
+  assert.equal(await call('inspector_breakpoint', { action: 'set-local', parkId: 1, slot: 0, value: 'true' }), `bp ${PKG} set-local 1 0 0 true`);
   // firma, condición y valor viajan con %XX (sin eso el Inspector responde "pedido no válido" y el MCP decía "no soporta bp")
   assert.equal(await call('inspector_breakpoint', { action: 'set', method: 'a.B.c', sig: '(Ljava/lang/String;[I)V', condition: 'arg0 == 1', once: true }),
     `bp ${PKG} set a.B.c --sig %28Ljava/lang/String%3B%5BI%29V --once --if arg0%20==%201`);
@@ -824,6 +828,10 @@ test('esquemas zod con los límites del servidor: bp depth, ids, trace include, 
   const bad = async (name, args) => { let r; try { r = await c.callTool({ name, arguments: { pkg: PKG, ...args } }); } catch { return true; } return r.isError === true; };
   assert.ok(await bad('inspector_breakpoint', { action: 'frame', parkId: 1, depth: 256 }));
   assert.ok(await bad('inspector_breakpoint', { action: 'clear', id: 65536 }));
+  assert.ok(await bad('inspector_breakpoint', { action: 'set-local', slot: 1, value: '1' }));
+  assert.ok(await bad('inspector_breakpoint', { action: 'set-local', parkId: 1, value: '1' }));
+  assert.ok(await bad('inspector_breakpoint', { action: 'set-local', parkId: 1, slot: 1 }));
+  assert.ok(await bad('inspector_breakpoint', { action: 'set-local', parkId: 1, slot: 65536, value: '1' }));
   assert.ok(await bad('inspector_rule', { kind: 'value', action: 'clear', id: 65535 }));
   assert.ok(await bad('inspector_trace', { session: 1, include: Array(9).fill('a.b') }));
   assert.ok(await bad('inspector_trace', { session: 1, include: ['a b'] }));
