@@ -139,7 +139,7 @@ Para qué sirve: detiene la app y limpia el *wrap* del daemon. Imprime `ok`.
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 stop <pkg>` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — |
+| **Equivalente MCP** | [`inspector_stop`](../mcp/primeros-pasos.md) |
 
 ### Argumentos y opciones
 

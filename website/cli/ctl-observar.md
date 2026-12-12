@@ -382,7 +382,7 @@ Para qué sirve: lista las excepciones capturadas en una sesión.
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 exceptions <pkg> <sesión\|live>` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — (el resumen de [`inspector_summary`](../mcp/primeros-pasos.md) incluye excepciones) |
+| **Equivalente MCP** | [`inspector_analysis`](../mcp/traza-y-estado.md) (`action:"exceptions"`) |
 
 ### Argumentos y opciones
 
@@ -410,7 +410,7 @@ Para qué sirve: sigue un objeto por todas sus apariciones en la traza (el servi
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 follow <pkg> <sesión\|live> <hash>` · `tools\ctl.ps1 follow <pkg> <sesión\|live> --method <Clase.método> --ret` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — (la traza del MCP lo cubre con filtros) |
+| **Equivalente MCP** | [`inspector_analysis`](../mcp/traza-y-estado.md) (`action:"follow"`) |
 
 ### Argumentos y opciones
 
@@ -471,7 +471,7 @@ Para qué sirve: ordena los métodos por tiempo propio en una sesión.
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 profile <pkg> <sesión\|live> [--tid t] [--top n] [--app]` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — |
+| **Equivalente MCP** | [`inspector_analysis`](../mcp/traza-y-estado.md) (`action:"profile"`) |
 
 ### Argumentos y opciones
 
@@ -502,7 +502,7 @@ Para qué sirve: árbol de llamadas, tiempos y tirones (jank) del hilo principal
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 jank <pkg> <sesión\|live>` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — |
+| **Equivalente MCP** | [`inspector_analysis`](../mcp/traza-y-estado.md) (`action:"jank"`) |
 
 ### Argumentos y opciones
 
@@ -530,7 +530,7 @@ Para qué sirve: lista los toques del usuario y los cambios de pantalla de la se
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 taps <pkg> <sesión\|live>` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — |
+| **Equivalente MCP** | [`inspector_analysis`](../mcp/traza-y-estado.md) (`action:"taps"`) |
 
 ### Argumentos y opciones
 
@@ -558,7 +558,7 @@ Para qué sirve: muestra la actividad de la traza que siguió al toque número `
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 tap <pkg> <sesión\|live> <n>` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — |
+| **Equivalente MCP** | [`inspector_analysis`](../mcp/traza-y-estado.md) (`action:"tap"`) |
 
 ### Argumentos y opciones
 
@@ -726,3 +726,241 @@ tools\ctl.ps1 state-search com.example.app live "token abc" --ci
 ### Notas y límites
 - Si hay más coincidencias que `--limit`, o se agota el plazo de la búsqueda, la respuesta trae `truncated: true` y `scannedTo` (con más coincidencias que el límite, el `seq` de la última devuelta). Sigue con `--after <scannedTo>` hasta que `truncated` sea `false`.
 - Tiempo máximo: 120 s.
+
+---
+
+## `ctl summary` — Resumen de una sesión
+
+Para qué sirve: una sola respuesta con la fotografía de la sesión: duración, eventos, hilos, red por estado y host, excepciones y más. Es el primer vistazo antes de bajar a `trace`, `net` o `exceptions`.
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 summary <pkg> <sesión\|live>` |
+| **Permiso** | Ninguno |
+| **Equivalente MCP** | [`inspector_summary`](../mcp/primeros-pasos.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | `live` (la sesión más reciente) o un id de sesión entero mayor que 0 (sale de [`ctl sessions`](ctl-lanzar.md)). Cualquier otro valor da «pedido no válido». | `live` |
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 summary com.example.app live
+```
+
+Devuelve un JSON con `sessionId`, `pid`, `versionName`, `startedAt`/`endedAt` (ms epoch), `durationMs`, `live` (`true` si la sesión sigue abierta), contadores `events`, `hooks` y `dropped`, los hilos vistos (`threads.count` y `threads.names`) y los agregados de red y de excepciones de la sesión. Con `live`, si la última sesión ya terminó, el resumen es el de esa sesión (`live:false`).
+
+### Notas y límites
+- Tiempo máximo: 120 s (recorre toda la sesión; en sesiones enormes tarda).
+- Relacionados: [`ctl net`](#ctl-net-intercambios-de-red-decodificados), [`ctl exceptions`](#ctl-exceptions-excepciones-de-una-sesion), [`ctl profile`](#ctl-profile-donde-gasta-tiempo-la-app).
+
+---
+
+## `ctl trace-set` — Encender, apagar y filtrar la traza en vivo
+
+Para qué sirve: enciende o apaga la traza de métodos de una sesión viva sin relanzar la app, y fija los filtros por prefijo de clase. Es la forma de «cronometrar» la traza: enciéndela, toca algo en la app, apágala y lee con [`ctl methods-live`](#ctl-methods-live-metodos-vistos-en-vivo) o `ctl trace`. Dejarla encendida mucho tiempo ralentiza apps empaquetadas o con anti-tamper.
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 trace-set <pkg> [--on \| --off] [--include p1,p2] [--exclude p1,p2]` |
+| **Permiso** | Ninguno (exige sesión viva con el agente conectado) |
+| **Equivalente MCP** | [`inspector_trace_set`](../mcp/traza-y-estado.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app (con sesión viva). | `com.example.app` |
+| `--on` | no | no toca el estado | Enciende la traza de métodos. No va junto con `--off`. | `--on` |
+| `--off` | no | no toca el estado | Apaga la traza. No va junto con `--on`. | `--off` |
+| `--include prefijos` | no | sin filtro | Prefijos de clase a incluir, separados por coma y sin espacios (hasta 32; los vacíos se ignoran). | `--include com.example.app.,okhttp3.` |
+| `--exclude prefijos` | no | sin filtro | Prefijos de clase a excluir, mismo formato y tope. | `--exclude io.analytics.,java.` |
+
+Hace falta **al menos uno** de `--on`, `--off`, `--include` o `--exclude`; si no, el servidor responde «trace-set necesita al menos --on/--off, o --include/--exclude…».
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 trace-set com.example.app --include com.example.app. --exclude java.
+tools\ctl.ps1 trace-set com.example.app --on
+tools\ctl.ps1 trace-set com.example.app --off
+```
+
+Devuelve lo enviado, p. ej. `{"pkg":"com.example.app","on":true,"include":[],"exclude":[],"sent":true}`. Es «dispara y olvida»: no confirma que el agente lo aplicara.
+
+### Notas y límites
+- Sin agente conectado responde «sin conexión con el agente de …: lánzala de nuevo con `app-launch`».
+- Los prefijos viajan tal cual (sin `%XX`): no uses espacios.
+- Tiempo máximo: 30 s.
+
+---
+
+## `ctl methods-live` — Métodos vistos en vivo
+
+Para qué sirve: lista, por páginas, los métodos que el agente ha visto ejecutarse en la sesión actual (clase, nombre y firma), con los nombres crudos del agente (en apps ofuscadas son los reales de la ejecución). Es la salida natural de [`ctl trace-set`](#ctl-trace-set-encender-apagar-y-filtrar-la-traza-en-vivo).
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 methods-live <pkg> [--after n] [--limit n]` |
+| **Permiso** | Ninguno |
+| **Equivalente MCP** | [`inspector_methods_live`](../mcp/traza-y-estado.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `--after n` | no | 0 | Cursor: el `next` de la respuesta anterior (entero 0 a 2147483647); 0 = desde el principio. | `--after 3240` |
+| `--limit n` | no | 200 | Filas por página, 1 a 500; fuera de rango da «pedido no válido». | `--limit 50` |
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 methods-live com.example.app --limit 50
+tools\ctl.ps1 methods-live com.example.app --after 3240 --limit 50
+```
+
+Devuelve `{sessionId, live, next, methods:[{id, class, name, sig}, …]}`. Pide la página siguiente con `--after <next>` hasta que `methods` venga vacío. Si la sesión está viva y aún no hay métodos, añade un `hint` que recuerda encender la traza con `trace-set --on`.
+
+### Notas y límites
+- Opera sobre la sesión más reciente de la app (viva o la última terminada).
+- Tiempo máximo: 30 s.
+
+---
+
+## `ctl state-value` — Valor completo de un cambio de estado
+
+Para qué sirve: `state-history` y `state-search` recortan los valores largos; con `state-value` lees por trozos el valor completo de un evento de estado concreto.
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 state-value <pkg> <sesión\|live> <seq> [--offset n] [--limit n]` |
+| **Permiso** | Ninguno |
+| **Equivalente MCP** | [`inspector_state`](../mcp/traza-y-estado.md) (`value`) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<sesión\|live>` | sí | — | Id de sesión o `live`. | `live` |
+| `<seq>` | sí | — | Número del evento de estado (entero > 0): el `seq` que dan [`ctl state-history`](#ctl-state-history-historial-de-una-vigilancia) y [`ctl state-search`](#ctl-state-search-buscar-en-el-historial-de-estado). | `120` |
+| `--offset n` | no | 0 | Carácter desde el que leer (entero ≥ 0). | `--offset 4096` |
+| `--limit n` | no | 4096 | Caracteres a devolver, 1 a 16384. | `--limit 8192` |
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 state-value com.example.app live 120 --limit 8192
+```
+
+Devuelve el trozo del valor con su posición. Si el `seq` no existe en esa sesión responde `{"sessionId":…,"seq":…,"error":"no existe ese evento de estado en la sesión"}` (sin código de error de proceso).
+
+### Notas y límites
+- Primero arma una vigilancia con [`ctl state`](#ctl-state-estado-en-vivo) y deja que cambie; los `seq` salen de su historial.
+- Tiempo máximo: 120 s.
+
+---
+
+## `ctl prefs` — SharedPreferences de la app
+
+Para qué sirve: lista los archivos de SharedPreferences de la app, o muestra el contenido ya parseado de uno. Lee el data dir con root a través del daemon, sin sesión ni agente.
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 prefs <pkg> [<archivo>]` |
+| **Permiso** | La app debe estar habilitada en el Inspector (si no: «la app no está habilitada en el Inspector») |
+| **Equivalente MCP** | [`inspector_prefs`](../mcp/almacenamiento.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<archivo>` | no | lista todos | Nombre del archivo de prefs **sin** `.xml`: 1 a 200 caracteres de `A-Za-z0-9_.-`. | `settings` |
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 prefs com.example.app
+tools\ctl.ps1 prefs com.example.app settings
+```
+
+Sin archivo devuelve `{"files":["settings", …]}`; con archivo, `{"name":"settings","values":{clave: valor, …}}`.
+
+### Notas y límites
+- Solo lectura. Para el XML crudo usa [`ctl read-file`](#ctl-read-file-leer-un-archivo-del-data-dir) con `shared_prefs/<archivo>.xml`.
+- Tiempo máximo: 60 s.
+
+---
+
+## `ctl read-file` — Leer un archivo del data dir
+
+Para qué sirve: lee por trozos un archivo del directorio de datos de la app (preferencias, bases, cachés, archivos propios) vía root. Solo lectura.
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 read-file <pkg> <ruta> [--offset n] [--len n] [--enc text\|hex\|base64]` |
+| **Permiso** | La app debe estar habilitada en el Inspector |
+| **Equivalente MCP** | [`inspector_file`](../mcp/almacenamiento.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<ruta>` | sí | — | Ruta **relativa al data dir** (hasta 300 caracteres); una ruta que salga de él da «no existe ese archivo dentro del data dir». `ctl.ps1` la codifica `%XX`: escríbela normal. | `shared_prefs/settings.xml` |
+| `--offset n` | no | 0 | Byte desde el que leer (entero ≥ 0). | `--offset 4096` |
+| `--len n` | no | 4096 | Bytes a leer, 1 a 65536. | `--len 16384` |
+| `--enc e` | no | `text` | Codificación de `data`: `text`, `hex` o `base64`. | `--enc hex` |
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 read-file com.example.app shared_prefs/settings.xml --len 200
+tools\ctl.ps1 read-file com.example.app databases/app.db --len 16 --enc hex
+```
+
+Devuelve `{pkg, path, offset, len, total, enc, data}`: `total` es el tamaño del archivo; para seguir, repite con `--offset <offset+len>`. En `text` no se parte un carácter UTF-8 (`len` puede ser algo menor que lo pedido).
+
+### Notas y límites
+- Tiempo máximo: 60 s.
+- Para consultar una base con SQL, mejor [`ctl sqlite`](#ctl-sqlite-consultar-una-base-sqlite-de-la-app).
+
+---
+
+## `ctl sqlite` — Consultar una base SQLite de la app
+
+Para qué sirve: ejecuta SQL de solo lectura sobre una base del data dir de la app, en el dispositivo y con el motor SQLite de Android, sin bajar la base al PC. Se ven también las escrituras que aún estén en el WAL.
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 sqlite <pkg> <db> "<consulta>" [--max n]` |
+| **Permiso** | La app debe estar habilitada en el Inspector |
+| **Equivalente MCP** | [`inspector_sqlite`](../mcp/almacenamiento.md) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<db>` | sí | — | Ruta de la base **relativa al data dir** (hasta 300 caracteres). `ctl.ps1` la codifica `%XX`. | `databases/app.db` |
+| `<consulta>` | sí | — | SQL en **una sola línea** (hasta 1000 caracteres, sin saltos de línea); ponla entre comillas. `ctl.ps1` la codifica `%XX`. Una escritura da error (la base se abre en solo lectura). | `"select name from sqlite_master where type='table'"` |
+| `--max n` | no | 100 | Filas máximas a devolver, 1 a 1000. | `--max 500` |
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 sqlite com.example.app databases/app.db "select name from sqlite_master where type='table'"
+tools\ctl.ps1 sqlite com.example.app databases/app.db "select * from users" --max 20
+```
+
+Devuelve `{columns, rows, rowCount, truncated}`; `truncated:true` si había más filas que `--max`.
+
+### Notas y límites
+- Tiempo máximo: 60 s.
+- Para ver el esquema: `select name, sql from sqlite_master`.

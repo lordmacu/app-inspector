@@ -21,7 +21,7 @@ Para qué sirve: ver qué clases tienen más objetos y más bytes en el heap.
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 heap-histo <pkg> [--top n]` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — (por `inspector raw`, ver [CLI de Node](node.md)) |
+| **Equivalente MCP** | [`inspector_heap_stats`](../mcp/heap-java.md) (`action:"histo"`) |
 
 ### Argumentos y opciones
 
@@ -202,7 +202,7 @@ Para qué sirve: ver los campos `static` de una clase (singletons, configuració
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 statics <pkg> <Clase> [--field i]` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — (por `inspector raw`) |
+| **Equivalente MCP** | [`inspector_heap_stats`](../mcp/heap-java.md) (`action:"statics"`) |
 
 ### Argumentos y opciones
 
@@ -472,7 +472,7 @@ Para qué sirve: grabar qué clases se asignan (y desde qué pila) durante unos 
 |---|---|
 | **Sintaxis** | `tools\ctl.ps1 alloc <pkg> <seg> [--every n]` |
 | **Permiso** | Ninguno |
-| **Equivalente MCP** | — (por `inspector raw`) |
+| **Equivalente MCP** | [`inspector_heap_stats`](../mcp/heap-java.md) (`action:"alloc"`) |
 
 ### Argumentos y opciones
 
@@ -769,3 +769,38 @@ sleep 6000
 - Documentación de la memoria nativa y de otros flujos con `mem`: [memoria nativa](https://github.com/lordmacu/app-inspector/blob/main/docs/memoria-nativa.md).
 - Pasos del mismo estilo para intervenir: `ivs` ([ctl-intervenir](ctl-intervenir.md)).
 - `mem` habla con el agente directamente: no necesita que la app Inspector tenga la sesión registrada, pero exige que no haya otro cliente conectado al agente.
+
+---
+
+## `ctl read` — Leer el contenido de un handle
+
+Para qué sirve: lee por trozos el contenido de un objeto del heap por su handle (el texto de un `String`, los bytes de un `byte[]`…), sin recortes de la vista de [`ctl object`](#ctl-object-abrir-un-objeto).
+
+| | |
+|---|---|
+| **Sintaxis** | `tools\ctl.ps1 read <pkg> <handle> [--offset n] [--len n] [--enc text\|hex\|base64]` |
+| **Permiso** | Ninguno (sesión viva) |
+| **Equivalente MCP** | [`inspector_object`](../mcp/heap-java.md) (`read`) |
+
+### Argumentos y opciones
+
+| Argumento / opción | Obligatorio | Por defecto | Descripción | Ejemplo |
+|---|---|---|---|---|
+| `<pkg>` | sí | — | Paquete de la app. | `com.example.app` |
+| `<handle>` | sí | — | Entero > 0 que dieron `heap`, `heap-text`, `object`… (fíjalo con `pin` si el GC puede llevárselo). | `42` |
+| `--offset n` | no | 0 | Posición inicial (entero 0 a 4294967295). | `--offset 4096` |
+| `--len n` | no | 4096 | Elementos a leer, 1 a 16384. | `--len 8192` |
+| `--enc e` | no | según el tipo del objeto | `text`, `hex` o `base64`. | `--enc hex` |
+
+### Ejemplos
+
+```powershell
+tools\ctl.ps1 read com.example.app 42 --len 200
+tools\ctl.ps1 read com.example.app 42 --offset 4 --len 8 --enc hex
+```
+
+Devuelve `{sessionId, handle, total, offset, len, kind, encoding, chunk, more}`; con `more:true` sigue con `--offset <offset+len>`.
+
+### Notas y límites
+- Si la sesión terminó responde «la sesión … terminó: relánzala con app-launch».
+- Tiempo máximo: 60 s.

@@ -21,9 +21,10 @@ tools\ctl.ps1 <comando> <pkg> [argumentos...]
   - `net-capture-rule <pkg> <patrón>`: el patrón de URL (no `list` ni `clear`); con `clear <patrón>`, también ese patrón.
   - `get <pkg> <objetivo>`: el objetivo.
   - `call <pkg> <Clase.método> <args-JSON>`: los argumentos JSON (si el cuarto argumento no empieza por `--`) y el valor de `--on` y de `--sig`.
+  - `read-file <pkg> <ruta>` y `sqlite <pkg> <db> <SQL>`: la ruta, la base y el SQL.
   - `native-hook … --dump <valor>`: el valor (`->` sería una redirección en el `sh` del dispositivo).
   - `native-find <pkg> <texto> --text`, `ui-input … --text`, `trace … --match`/`--match-re`, `state-search <pkg> <sesión> <texto>`, `state-history <pkg> <sesión> <id>`, `state watch|unwatch <id>`, `state … --sig`/`--class`: el texto o id. Escríbelo normal: un `%XX` ya puesto se codifica otra vez.
-- Todo lo demás se codifica a mano, por ejemplo: valor de `rule`, patrón/cabeceras/cuerpo de `net-rule`, `--sig` y `--if` de `bp`/`rule`, `*` de `net-rule` (como `%2A`) y `read-file`/`sqlite`.
+- Todo lo demás se codifica a mano, por ejemplo: valor de `rule`, patrón/cabeceras/cuerpo de `net-rule`, `--sig` y `--if` de `bp`/`rule`, `*` de `net-rule` (como `%2A`).
 - Los archivos que reciben `--steps`, `--cfg`, `--hooks-file`, `--mapping`, `--out`, `--body-file` y el `mapping.txt` de `mapping` son **rutas en el dispositivo**, no en la PC (ctl corre allí).
 - `snapshot <pkg> --png <archivo-en-la-PC>`: la ruta de la PC la maneja el script (ctl deja la imagen en un temporal del dispositivo, el script la baja con `adb exec-out` y la borra).
 - `alloc` imprime antes un aviso: mientras se graban asignaciones la app va unas 3 veces más lenta (máx. 60 s).
@@ -50,7 +51,6 @@ Segundo CLI, sobre el mismo socket de consultas: `node tools/inspector-cli/bin/i
 | `inspector` (Node) | `ctl.ps1` |
 |---|---|
 | `devices`, `help [tema] [sección]`, `permission <pkg> <call\|intervene> <on\|off>` | no existen (`permission` = `allow-call <pkg> on\|off` / `iv <pkg> allow on\|off`) |
-| `prefs`, `read-file`, `read`, `sqlite` | no existen (ver §2 y §4) |
 | `launch <pkg> [--trace] [--main] [--native-tls] [--wait [s]]` (`--wait`: espera a una sesión viva nueva, 30 s por defecto, máx. 120, y devuelve `ready`, `sessionId`, `pid`) | `app-launch <pkg> [--trace] [--main] [--native-tls]` (sin `--wait`) |
 | `reconnect <pkg> <pid>` | `app-reconnect <pkg> <pid>` |
 | `screenshot <pkg> [--out f.png]` | `snapshot <pkg> --png <archivo>` |
@@ -148,8 +148,8 @@ Lista las apps habilitadas/conocidas por el Inspector (JSON).
 apps
 ```
 
-### `prefs` y `read-file` (solo CLI de Node)
-Existen en el socket de consultas y en el CLI de Node (`inspector prefs`, `inspector read-file`), **no en `ctl.ps1`** (`InspectorCtl` no los conoce: da el `usage`). Solo lectura del data dir de **una app habilitada** (el daemon, que es root, lee; el servidor de consultas no toca esos archivos). Nada fuera de `/data/data/<pkg>/`: se rechazan `..`, rutas absolutas ajenas y symlinks que salgan (se compara la ruta real). No escriben nada. Pueden contener secretos: pide solo el rango que necesites.
+### `prefs`, `read-file` y `sqlite`
+Existen en el socket de consultas, en `ctl.ps1` y en el CLI de Node (`inspector prefs`, `inspector read-file`, `inspector sqlite`). `ctl.ps1` codifica solo `%XX` la ruta de `read-file` y la ruta y el SQL de `sqlite`: escríbelos normales (el SQL entre comillas, en una línea). Solo lectura del data dir de **una app habilitada** (el daemon, que es root, lee; el servidor de consultas no toca esos archivos). Nada fuera de `/data/data/<pkg>/`: se rechazan `..`, rutas absolutas ajenas y symlinks que salgan (se compara la ruta real). No escriben nada. Pueden contener secretos: pide solo el rango que necesites.
 
 ```
 prefs <pkg> [<nombre>]
@@ -163,7 +163,7 @@ read-file <pkg> <ruta> [--offset n] [--len n] [--enc text|hex|base64]
 sqlite <pkg> <db> <query SQL> [--max n]
 ```
 
-- `sqlite` (solo CLI de Node, no `ctl.ps1`): SQL de **solo lectura** sobre una BD del data dir, corrido **en el dispositivo** con el SQLite de Android. No baja la BD al PC: el daemon copia la BD y su `-wal` a un temporal privado y consulta la copia (la del app no se toca, se ven las escrituras aún en el WAL, y una escritura en la `query` falla por `query_only`; tope 256 MiB). `<db>` relativa al data dir (`databases/app.db`); `<query>` ≤1000 car. (schema: `SELECT name,sql FROM sqlite_master WHERE type='table'`). Respuesta `{columns, rows (máx. `--max`, def. 100), rowCount, truncated}`; texto largo recortado, BLOB como `{blob,hex}`. MCP: `inspector_sqlite` (`readOnlyHint:true`).
+- `sqlite`: SQL de **solo lectura** sobre una BD del data dir, corrido **en el dispositivo** con el SQLite de Android. No baja la BD al PC: el daemon copia la BD y su `-wal` a un temporal privado y consulta la copia (la del app no se toca, se ven las escrituras aún en el WAL, y una escritura en la `query` falla por `query_only`; tope 256 MiB). `<db>` relativa al data dir (`databases/app.db`); `<query>` ≤1000 car. (schema: `SELECT name,sql FROM sqlite_master WHERE type='table'`). Respuesta `{columns, rows (máx. `--max`, def. 100), rowCount, truncated}`; texto largo recortado, BLOB como `{blob,hex}`. MCP: `inspector_sqlite` (`readOnlyHint:true`).
 
 ### `allow-call`
 Enciende o apaga el permiso «Permitir llamar métodos» de una app (el mismo interruptor de la pantalla Apps). Se lee una vez por pedido: apagarlo a media llamada no la cancela.
@@ -415,8 +415,8 @@ tools\ctl.ps1 call com.x com.x.Cfg.crear '[]' --pin     # devuelve handle 12, fi
 tools\ctl.ps1 unpin com.x 12
 ```
 
-### `read` (solo CLI de Node)
-No existe en `ctl.ps1` (da el `usage`): `inspector read …` o `inspector raw <pkg> read …`. Lee un valor grande de un handle (`String`, `byte[]`, `char[]` o arreglo primitivo) por rangos, sin el recorte de 8 KB.
+### `read`
+En `ctl.ps1` es `read <pkg> <handle> [--offset n] [--len n] [--enc …]` (sin `--out`); `--out` es del CLI de Node (`inspector read …` o `inspector raw <pkg> read …`). Lee un valor grande de un handle (`String`, `byte[]`, `char[]` o arreglo primitivo) por rangos, sin el recorte de 8 KB.
 
 ```
 read <pkg> <handle> [--offset n] [--len n] [--enc text|hex|base64]
@@ -551,7 +551,8 @@ native-hwbp-watch <pkg> <0xADDR> --pid N [flags] [--follow-threads] [--stop]   #
 native-hwbp-poll <pkg> --token t                            # -> {done, samples}
 native-hwbp-stop <pkg> --token t                            # -> {stopped:true}
 native-hwbp-resume <pkg> --pid N                            # reanuda (SIGCONT) un proceso congelado por --stop -> {resumed:true}
-pcap <pkg> --port n [--host ip] [--iface i] [--seconds 1..120] [--max 1..4000]   # captura de red -> {devicePath, packets}
+pcap <pkg> --port n [--host ip] [--iface i] [--seconds 1..120] [--max 1..4000] [--out <archivo-en-la-PC>]   # captura de red -> {devicePath, packets}; con --out ctl.ps1 baja el .pcap al PC
+pdump <pkg> <0xADDR> <len> --pid N [--out <archivo-en-la-PC>]   # volcado de una región -> {devicePath, bytes}; con --out ctl.ps1 lo baja al PC
 dex-scan <pkg> [--all] [--from 0xA] [--to 0xB] [--max n]  # dex en memoria (magic + cabecera válida); pagina con nextFrom
 native-read <pkg> <0xADDR> <len> --b64                      # solo {address,length,b64} (sin hex/ascii)
 inspector dex-dump <pkg> --out <dir> [--list] [--all] [--from 0xA] [--to 0xB]   # (CLI de Node) baja cada dex a <dir>/dex-<addr>.dex; sin bytes en la salida
@@ -627,7 +628,15 @@ state-search <pkg> <sesión|live> <texto> [--ci] [--after n] [--limit n]
 - `watch-native`: `<len>` 1 a 4096; `--hw` watchpoint de hardware (1/2/4/8 bytes alineados, con escritor); `--poll ms` sondeo (mínimo 20, por defecto 100); son excluyentes. El `<módulo>` del `módulo+0xOFF` admite ruta parcial con `/` para desambiguar dos del mismo nombre.
 - `state-history`: `--limit` 1 a 2000 (por defecto 200); `--obj` filtra un objeto; `--after` = el `next` de la respuesta.
 - `state-search`: `--limit` 1 a 500 (por defecto 50); `--ci` no distingue mayúsculas. Si hay más coincidencias que `--limit`, o se agota el plazo de la búsqueda, devuelve `truncated: true` y `scannedTo`; con más coincidencias que `--limit`, `scannedTo` es el `seq` de la última devuelta. Se sigue con `--after <scannedTo>` hasta que `truncated` sea `false`.
-- El valor completo de un evento (`--full`) se lee con `state-value`, que `InspectorCtl` no tiene: usa `inspector state <pkg> value <seq>` (CLI de Node) o `inspector raw`.
+- El valor completo de un evento (`--full`) se lee por trozos con `state-value <pkg> <sesión|live> <seq> [--offset n] [--limit 1..16384]` (por defecto 4096).
+
+### `summary`, `trace-set`, `methods-live`
+
+```
+summary <pkg> <sesión|live>                                  # resumen de la sesión
+trace-set <pkg> [--on | --off] [--include p1,p2] [--exclude p1,p2]   # traza en vivo; al menos uno; hasta 32 prefijos por lista
+methods-live <pkg> [--after n] [--limit 1..500]              # métodos vistos (def. 200); pagina con next -> --after
+```
 
 ---
 

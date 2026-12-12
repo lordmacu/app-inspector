@@ -406,7 +406,7 @@ Para qué sirve: captura paquetes del dispositivo (root) filtrando por puerto y,
 
 | | |
 |---|---|
-| **Sintaxis** | `tools\ctl.ps1 pcap <pkg> --port n [--host ip] [--iface i] [--seconds s] [--max n]` |
+| **Sintaxis** | `tools\ctl.ps1 pcap <pkg> --port n [--host ip] [--iface i] [--seconds s] [--max n] [--out archivo]` |
 | **Permiso** | Ninguno |
 | **Equivalente MCP** | [`inspector_pcap`](../mcp/red.md) |
 
@@ -420,19 +420,21 @@ Para qué sirve: captura paquetes del dispositivo (root) filtrando por puerto y,
 | `--iface i` | no | `any` | Interfaz (`A-Za-z0-9_.-`, hasta 16 caracteres), p. ej. `wlan0`. | `--iface wlan0` |
 | `--seconds s` | no | 20 | Duración, 1..120. | `--seconds 30` |
 | `--max n` | no | 2000 | Paquetes máximos, 1..4000. | `--max 200` |
+| `--out archivo` | no | no baja nada | Archivo `.pcap` **en la PC** donde `ctl.ps1` baja la captura (con `adb pull`, sobrescribe si existe). Sin él, solo se informa `devicePath`. Lo trata el wrapper, no el servidor. | `--out captura.pcap` |
 
 ### Ejemplos
 
 ```powershell
 tools\ctl.ps1 pcap com.example.app --port 443 --seconds 30
 tools\ctl.ps1 pcap com.example.app --port 8080 --host 192.0.2.10 --iface wlan0 --max 200
+tools\ctl.ps1 pcap com.example.app --port 443 --seconds 30 --out captura.pcap
 ```
 
 Devuelve `{devicePath, packets}`: la ruta del `.pcap` **en el dispositivo** y el número de paquetes. El comando bloquea hasta `--seconds` (o hasta `--max` paquetes).
 
 ### Notas y límites
 
-- `ctl` **no baja el archivo** al PC (solo `snapshot --png` lo hace); descárgalo tú con `adb` desde `devicePath`, o usa el MCP/CLI de Node, que sí lo bajan.
+- Sin `--out`, `ctl` **no baja el archivo**: queda en el dispositivo (`devicePath`). Con `--out <archivo>`, `tools\ctl.ps1` lo baja al PC y escribe `archivo -> <ruta> (<n> bytes)`; el original se queda en el dispositivo.
 - El cliente `ctl` espera la respuesta hasta 90 s: con `--seconds` cercano o superior a 90 puede salir «err tiempo de espera agotado» aunque la captura siga (deducido del código: tope de lectura del socket de 90 000 ms).
 - El tráfico TLS sale cifrado; para el claro usa la captura nativa ([`ctl native-hook`](#ctl-native-hook-ganchos-nativos-arbitrarios)) o [net](ctl-observar.md).
 
@@ -442,7 +444,7 @@ Para qué sirve: vuelca de una sola vez una región grande (un `.so` mapeado, un
 
 | | |
 |---|---|
-| **Sintaxis** | `tools\ctl.ps1 pdump <pkg> <0xADDR> <len> --pid N` |
+| **Sintaxis** | `tools\ctl.ps1 pdump <pkg> <0xADDR> <len> --pid N [--out archivo]` |
 | **Permiso** | Ninguno |
 | **Equivalente MCP** | [`inspector_native_dump`](../mcp/memoria-nativa.md) |
 
@@ -454,11 +456,13 @@ Para qué sirve: vuelca de una sola vez una región grande (un `.so` mapeado, un
 | `<0xADDR>` | sí | — | Dirección absoluta de inicio (base del módulo + offset; saca `base` y `size` de `ctl modules`). | `0x721c78c000` |
 | `<len>` | sí | — | Bytes a volcar, decimal o `0x` hex, 1..536870912 (512 MiB). | `411784` |
 | `--pid N` | sí | — | Pid del proceso. Sin él: «pdump exige --pid». | `--pid 12345` |
+| `--out archivo` | no | no baja nada | Archivo `.bin` **en la PC** donde `ctl.ps1` baja el volcado (`adb pull`, sobrescribe si existe). Sin él, solo se informa `devicePath`. | `--out region.bin` |
 
 ### Ejemplos
 
 ```powershell
 tools\ctl.ps1 pdump com.example.app 0x721c78c000 411784 --pid 12345
+tools\ctl.ps1 pdump com.example.app 0x721c78c000 411784 --pid 12345 --out region.bin
 ```
 
 Devuelve `{devicePath, bytes}`: el archivo queda **en el dispositivo**.
@@ -467,5 +471,5 @@ Devuelve `{devicePath, bytes}`: el archivo queda **en el dispositivo**.
 
 - Volcado best-effort: si el rango cruza una zona no mapeada corta ahí y `bytes` será menor que `<len>`.
 - Funciona vía root, sin agente ni sesión (por eso exige `--pid`). Puede tardar en regiones grandes; el cliente `ctl` espera hasta 90 s.
-- Como en `pcap`, `ctl` no baja el archivo al PC: descárgalo con `adb` desde `devicePath` o usa el MCP (`inspector_native_dump`, que lo baja con `out`).
+- Como en `pcap`, sin `--out` el archivo queda en el dispositivo (`devicePath`); con `--out <archivo>` `tools\ctl.ps1` lo baja al PC.
 - Para regiones anónimas (heap, stack) saca `<0xADDR>` y el tamaño de `ctl modules … --regions`.
