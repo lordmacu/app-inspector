@@ -12,6 +12,52 @@ Es una sola página servida por un proceso Node local, en `http://127.0.0.1:<pue
 !!! warning "Solo tu máquina"
     El panel escucha **solo en `127.0.0.1`** y rechaza con 403 las peticiones cuyo `Host` no sea `127.0.0.1:<puerto>` o `localhost:<puerto>`. Además, toda petición que no sea GET debe traer la cabecera `x-inspector: 1`. Esto frena el DNS rebinding y que otra web abierta en tu navegador lo use. No es accesible desde otra máquina. Si necesitas verlo remotamente, usa un túnel SSH (`ssh -L <puerto>:127.0.0.1:<puerto> host`).
 
+## Las pestañas
+
+Capturas reales del panel contra la app de prueba del repo (`com.lordmacu.fixture`).
+
+### Resumen
+Estado de la sesión viva: pid, versión, cuándo arrancó, eventos capturados, hooks instalados, peticiones de red y sesiones totales.
+
+![Panel — Resumen](../assets/panel/resumen.png)
+
+### Red
+Lista las peticiones (método, tipo, estado, ms, URL), con filtros por dominio y tipo, búsqueda en cabeceras/cuerpo, exportar y reglas de captura. La red de una sesión viva se indexa al cerrarla, así que puede verse «sin peticiones» hasta entonces o al elegir una sesión guardada.
+
+![Panel — Red](../assets/panel/red.png)
+
+### Traza
+La traza de métodos en tiempo real: hilo, entrada (`→`) y retorno (`←`), argumentos y valores devueltos; se autodesplaza.
+
+![Panel — Traza](../assets/panel/traza.png)
+
+### Eventos
+Eventos del sistema por categoría (red, UI, logs, SQL, prefs, excepciones, ganchos nativos…).
+
+![Panel — Eventos](../assets/panel/eventos.png)
+
+### Pantalla y Vistas
+**Pantalla** muestra la actividad y la captura actual; **Vistas** da el árbol de vistas accesible (clase, viewId, texto, bounds).
+
+![Panel — Pantalla](../assets/panel/pantalla.png)
+
+![Panel — Vistas](../assets/panel/vistas.png)
+
+### Heap
+Instancias vivas por clase, para abrir un objeto y leer sus campos.
+
+![Panel — Heap](../assets/panel/heap.png)
+
+### Estado
+Valores vigilados en vivo, con su valor actual, el historial anterior → nuevo y quién lo cambió.
+
+![Panel — Estado](../assets/panel/estado.png)
+
+### Herramientas
+Lanza las herramientas del MCP desde el panel, eligiéndolas de una lista.
+
+![Panel — Herramientas](../assets/panel/herramientas.png)
+
 ## Cómo abrirlo
 
 ### Desde el agente: `inspector_panel`

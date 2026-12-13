@@ -12,6 +12,52 @@ It is a single page served by a local Node process, at `http://127.0.0.1:<port>`
 !!! warning "Your machine only"
     The panel listens **only on `127.0.0.1`** and rejects with 403 any request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`. In addition, every non-GET request must carry the header `x-inspector: 1`. This stops DNS rebinding and prevents another web page open in your browser from using it. It is not reachable from another machine. If you need to see it remotely, use an SSH tunnel (`ssh -L <port>:127.0.0.1:<port> host`).
 
+## The tabs
+
+Real screenshots of the panel against the repo's test app (`com.lordmacu.fixture`).
+
+### Summary
+State of the live session: pid, version, when it started, captured events, installed hooks, network requests and total sessions.
+
+![Panel — Summary](../assets/panel/resumen.png)
+
+### Network
+Lists the requests (method, type, status, ms, URL), with filters by domain and type, search in headers/body, export and capture rules. A live session's network is indexed when you close it, so it may show "no requests" until then or when you pick a saved session.
+
+![Panel — Network](../assets/panel/red.png)
+
+### Trace
+The method trace in real time: thread, entry (`→`) and return (`←`), arguments and returned values; it auto-scrolls.
+
+![Panel — Trace](../assets/panel/traza.png)
+
+### Events
+System events by category (network, UI, logs, SQL, prefs, exceptions, native hooks…).
+
+![Panel — Events](../assets/panel/eventos.png)
+
+### Screen and Views
+**Screen** shows the current activity and screenshot; **Views** gives the accessible view tree (class, viewId, text, bounds).
+
+![Panel — Screen](../assets/panel/pantalla.png)
+
+![Panel — Views](../assets/panel/vistas.png)
+
+### Heap
+Live instances by class, to open an object and read its fields.
+
+![Panel — Heap](../assets/panel/heap.png)
+
+### State
+Watched values live, with their current value, the previous → new history and who changed it.
+
+![Panel — State](../assets/panel/estado.png)
+
+### Tools
+Run the MCP tools from the panel, picking them from a list.
+
+![Panel — Tools](../assets/panel/herramientas.png)
+
 ## How to open it
 
 ### From the agent: `inspector_panel`
